@@ -568,6 +568,9 @@ NSMenuItemBadge* CreateBadge(const electron::ElectronMenuModel::Badge& badge)
   // representedObject and tag, but its presentation state is owned by AppKit.
   if (![state isSourceMenuItem:item] &&
       model->GetRoleAt(index) == u"togglefullscreen") {
+    [(id)item
+        setAllowsKeyEquivalentWhenHidden:(model->IsVisibleAt(index) ||
+                                          model->WorksWhenHiddenAt(index))];
     return;
   }
 
