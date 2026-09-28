@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -19,8 +20,10 @@
 #include "base/memory/ptr_util.h"
 #include "base/no_destructor.h"
 #include "base/power_monitor/power_monitor_source.h"
+#include "base/strings/string_view_util.h"
 #include "base/synchronization/lock.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
@@ -38,6 +41,7 @@
 #include "content/public/browser/video_picture_in_picture_window_controller.h"
 #include "content/public/common/content_switches.h"
 #include "gin/array_buffer.h"
+#include "net/cert/x509_certificate.h"
 #include "shell/browser/api/electron_api_session.h"
 #include "shell/browser/electron_browser_context.h"
 #include "shell/browser/native_peer.h"
@@ -50,6 +54,8 @@
 #include "shell/common/gin_converters/callback_converter.h"
 #include "shell/common/gin_converters/content_converter.h"
 #include "shell/common/gin_converters/gfx_converter.h"
+#include "shell/common/gin_converters/net_converter.h"
+#include "shell/common/gin_converters/value_converter.h"
 #include "shell/common/gin_helper/dictionary.h"
 #include "shell/common/gin_helper/error_thrower.h"
 #include "shell/common/gin_helper/function_template.h"
@@ -650,6 +656,28 @@ v8::Local<v8::Value> GetVideoPictureInPictureLayoutForTesting(
   return result.GetHandle();
 }
 
+[[nodiscard]] v8::Local<v8::Value> ConvertCertificateForTesting(
+    const gin_helper::ErrorThrower thrower,
+    const base::ListValue& chain) {
+  std::vector<std::string_view> der_certs;
+  der_certs.reserve(chain.size());
+  for (const auto& value : chain) {
+    const auto bytes = value.GetIfBlob();
+    if (!bytes) {
+      thrower.ThrowTypeError("Certificate chain entries must be Buffers");
+      return v8::Undefined(thrower.isolate());
+    }
+    der_certs.push_back(base::as_string_view(*bytes));
+  }
+  const auto certificate =
+      net::X509Certificate::CreateFromDERCertChain(der_certs);
+  if (!certificate) {
+    thrower.ThrowTypeError("Certificate chain must contain a valid leaf");
+    return v8::Undefined(thrower.isolate());
+  }
+  return gin::ConvertToV8(thrower.isolate(), certificate);
+}
+
 void Initialize(v8::Local<v8::Object> exports,
                 v8::Local<v8::Value> unused,
                 v8::Local<v8::Context> context,
@@ -708,6 +736,7 @@ void Initialize(v8::Local<v8::Object> exports,
   dict.SetMethod<&SetSystemPickerStubForTesting>(
       "setSystemPickerStubForTesting");
   dict.SetMethod<&GetSystemPickerStubOpenCount>("getSystemPickerStubOpenCount");
+  dict.SetMethod<&ConvertCertificateForTesting>("convertCertificateForTesting");
 }
 
 }  // namespace
