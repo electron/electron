@@ -16,12 +16,51 @@ type FileResponse = { mimeType: string; body?: FileResponseBody };
 type FileResponseBody = {
   file: NodeJS.FileFetchBody;
   stream: ReadableStream<Uint8Array>;
-  signal: AbortSignal;
-  release: () => void;
-  // Whether the URL loader's body would have reached JS by now.
-  arrived: boolean;
+  signal: AbortSignal | undefined;
+  take: () => void;
+  // Turn counter when the Response was created; if it no longer matches
+  // fileResponseTurn, the URL loader's body would have reached JS by now.
+  turn: number;
 };
 const fileResponses = new WeakMap<Response, FileResponse>();
+
+// Matches net::URLRequest::kMaxRedirects so cyclic onBeforeRequest file:
+// redirects fail with ERR_TOO_MANY_REDIRECTS instead of looping forever.
+const MAX_REDIRECTS = 20;
+
+// Detaches abort listeners registered by unread fileBody() streams once the
+// stream is collected, so a long-lived AbortSignal does not pin FileFetchBody.
+const fileBodyAbortCleanup = new FinalizationRegistry<{ signal: AbortSignal; onAbort: () => void }>(
+  ({ signal, onAbort }) => {
+    signal.removeEventListener('abort', onAbort);
+  }
+);
+
+// Constructed outside fileBody() so V8's shared FunctionContext cannot retain
+// fileBody()'s strong `file` or `body` references through `onAbort`.
+function makeFileBodyAbortHandler(
+  signal: AbortSignal,
+  weakFile: WeakRef<NodeJS.FileFetchBody>,
+  weakController: WeakRef<ReadableStreamDefaultController<Uint8Array>>
+): () => void {
+  const onAbort = () => {
+    fileBodyAbortCleanup.unregister(onAbort);
+    weakFile.deref()?.discard();
+    weakController.deref()?.error(abortReason(signal));
+  };
+  return onAbort;
+}
+
+let fileResponseTurn = 0;
+let turnAdvanceScheduled = false;
+function scheduleTurnAdvance() {
+  if (turnAdvanceScheduled) return;
+  turnAdvanceScheduled = true;
+  setImmediate(() => {
+    turnAdvanceScheduled = false;
+    fileResponseTurn++;
+  });
+}
 
 // What the URL loader's request has once it restarts after a webRequest
 // listener redirected it, which a Request can't carry: a URL that can include
@@ -54,8 +93,8 @@ function createDeferredPromise<T, E extends Error = Error>(): {
 
 // The Sec-Fetch-Mode fetchWithURLLoader sets from the request's mode. cors is
 // the default mode, but we can't set mode=cors without an origin.
-function modeHeader(req: Request) {
-  return req.mode && (req.mode !== 'cors' || req.headers.get('origin')) ? req.mode : '';
+function modeHeader(req: Request, origin: string | null | undefined) {
+  return req.mode && (req.mode !== 'cors' || origin) ? req.mode : '';
 }
 
 // SimpleURLLoaderWrapper::Create() throws for these without navigate mode.
@@ -65,7 +104,11 @@ const navigationDestinations = new Set(['document', 'frame', 'iframe', 'fencedfr
 // itself, without a request through the URL loader. A body, a Range header, a
 // network share, an asar archive and an intercepted file: scheme go to the
 // loader, as do the files that getFileInfoForFetch() leaves to it.
-function canFetchFileDirectly(req: Request, init: FetchInit, session: SessionT | undefined): session is SessionT {
+function canFetchFileDirectly(
+  req: Request,
+  bypassCustomProtocolHandlers: boolean,
+  session: SessionT | undefined
+): session is SessionT {
   return (
     session !== undefined &&
     req.url.startsWith('file:///') &&
@@ -75,9 +118,9 @@ function canFetchFileDirectly(req: Request, init: FetchInit, session: SessionT |
     !req.headers.has('range') &&
     !(
       navigationDestinations.has(req.headers.get('sec-fetch-dest') ?? '') &&
-      (req.headers.get('sec-fetch-mode') ?? modeHeader(req)) !== 'navigate'
+      (req.headers.get('sec-fetch-mode') ?? modeHeader(req, req.headers.get('origin'))) !== 'navigate'
     ) &&
-    (!!init?.bypassCustomProtocolHandlers ||
+    (bypassCustomProtocolHandlers ||
       !(session.protocol.isProtocolHandled('file') || session.protocol.isProtocolRegistered('file')))
   );
 }
@@ -87,7 +130,8 @@ function canFetchFileDirectly(req: Request, init: FetchInit, session: SessionT |
 // them. webRequest listeners see the request they describe.
 function urlLoaderOptions(req: Request, restarted: Restarted | undefined) {
   const extraHeaders = new Map<string, [string, string]>();
-  const mode = modeHeader(req);
+  const origin = restarted ? (restarted.initiator ?? '') : (req.headers.get('origin') ?? '');
+  const mode = modeHeader(req, origin);
   if (mode) extraHeaders.set('sec-fetch-mode', ['Sec-Fetch-Mode', mode]);
   for (const [name, value] of req.headers) extraHeaders.set(name, [name, value]);
   const header = (name: string) => extraHeaders.get(name)?.[1] ?? '';
@@ -95,7 +139,8 @@ function urlLoaderOptions(req: Request, restarted: Restarted | undefined) {
     method: req.method,
     url: restarted?.url ?? req.url,
     referrer: restarted ? '' : header('referer'),
-    origin: restarted ? (restarted.initiator ?? '') : header('origin'),
+    referrerPolicy: req.referrerPolicy,
+    origin,
     hasUserActivation: header('sec-fetch-user') === '?1',
     mode: header('sec-fetch-mode'),
     destination: header('sec-fetch-dest'),
@@ -104,17 +149,22 @@ function urlLoaderOptions(req: Request, restarted: Restarted | undefined) {
 }
 
 // The body of a file Response, read from |file| when first asked for, and a
-// function that detaches it from |signal|.
-function fileBody(file: NodeJS.FileFetchBody, signal: AbortSignal) {
-  let onAbort: () => void;
-  const release = () => signal.removeEventListener('abort', onAbort);
+// take() handle that hands ownership of |file| to protocol.handle() while
+// locking the stream so it cannot be cloned or read again in JS.
+function fileBody(file: NodeJS.FileFetchBody, signal: AbortSignal | undefined) {
+  let onAbort: (() => void) | undefined;
+  const release = () => {
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+      fileBodyAbortCleanup.unregister(onAbort);
+      onAbort = undefined;
+    }
+  };
   const body = new ReadableStream<Uint8Array>(
     {
       start(controller) {
-        onAbort = () => {
-          file.discard();
-          controller.error(abortReason(signal));
-        };
+        if (!signal) return;
+        onAbort = makeFileBodyAbortHandler(signal, new WeakRef(file), new WeakRef(controller));
         signal.addEventListener('abort', onAbort, { once: true });
       },
       pull(controller) {
@@ -132,7 +182,17 @@ function fileBody(file: NodeJS.FileFetchBody, signal: AbortSignal) {
     // a body that nothing has read itself.
     { highWaterMark: 0 }
   );
-  return { body, release };
+  if (signal && onAbort) {
+    fileBodyAbortCleanup.register(body, { signal, onAbort }, onAbort);
+  }
+  const take = () => {
+    release();
+    // Locking without reading leaves res.bodyUsed false (never read in JS)
+    // while preventing res.clone(), res.text(), or a second handoff from
+    // invoking pull() on the already-taken FileFetchBody.
+    body.getReader();
+  };
+  return { body, take };
 }
 
 // Dispatches the webRequest events the URL loader's request for |req| would
@@ -147,103 +207,161 @@ async function dispatchFileFetch(
   if (req.signal.aborted) throw abortReason(req.signal);
   const id = webRequest._startFileFetch(urlLoaderOptions(req, restarted));
   if (id === null) return undefined;
-
-  const abort = () => webRequest._abortFileFetch(id);
-  req.signal.addEventListener('abort', abort, { once: true });
-  const verdict = await webRequest._fileFetchBeforeRequest(id).finally(() => {
-    req.signal.removeEventListener('abort', abort);
-  });
+  // An onSendHeaders observer can abort synchronously inside _startFileFetch().
   if (req.signal.aborted) {
     webRequest._abortFileFetch(id);
     throw abortReason(req.signal);
   }
-  if (verdict?.redirectURL) {
+
+  const verdict = await new Promise<Awaited<ReturnType<Electron.WebRequest['_fileFetchBeforeRequest']>>>(
+    (resolve, reject) => {
+      const onAbort = () => {
+        webRequest._abortFileFetch(id);
+        reject(abortReason(req.signal));
+      };
+      req.signal.addEventListener('abort', onAbort, { once: true });
+      webRequest._fileFetchBeforeRequest(id).then(
+        (v) => {
+          req.signal.removeEventListener('abort', onAbort);
+          resolve(v);
+        },
+        (err) => {
+          req.signal.removeEventListener('abort', onAbort);
+          reject(err);
+        }
+      );
+    }
+  );
+  if (req.signal.aborted) {
+    webRequest._abortFileFetch(id);
+    throw abortReason(req.signal);
+  }
+  if (verdict.redirectURL) {
     // What ClientRequest does with the internal redirect a listener makes.
     if (req.redirect === 'error') throw new Error("Attempted to redirect, but redirect policy was 'error'");
     if (req.redirect === 'manual') throw new Error('Redirect was cancelled');
   }
-  if (verdict?.error) throw new Error(verdict.error);
-  if (verdict?.redirectURL) return { url: verdict.redirectURL, sameOrigin: !!verdict.sameOrigin };
+  if (verdict.error) throw new Error(verdict.error);
+  if (verdict.redirectURL) return { url: verdict.redirectURL, sameOrigin: !!verdict.sameOrigin };
   webRequest._fileFetchResponded(id, mimeType, lastModified);
   return undefined;
 }
 
-// Answers a file: fetch as the URL loader would, with the same status,
-// headers, body and webRequest events. Resolves with null when the loader has
-// to.
-async function fetchFile(
-  req: Request,
-  restarted: Restarted | undefined,
-  init: FetchInit,
-  session: SessionT,
-  request: RequestFn
-): Promise<Response | null> {
-  // For a GET, the check also reads the body, so later changes to the file
-  // don't affect it.
-  const info = await getFileInfoForFetch(req.url, req.method === 'GET');
-  if (!info) return null;
-
-  let redirect: Redirect | undefined;
-  try {
-    redirect = await dispatchFileFetch(req, restarted, session.webRequest, info.mimeType, info.lastModified);
-    // A listener can abort the fetch, also from a microtask it queued.
-    if (req.signal.aborted) throw abortReason(req.signal);
-  } catch (err) {
-    info.body?.discard();
-    throw err;
-  }
-  if (redirect) {
-    info.body?.discard();
-    return fetchRestarted(req, restarted, redirect, init, session, request);
-  }
-
-  const resInit = {
-    status: 200,
-    statusText: 'OK',
-    headers: { 'content-type': info.mimeType, 'last-modified': info.lastModified }
-  };
-  // Only a HEAD request has no body to read.
-  if (!info.body) {
-    const res = new Response(null, resInit);
-    fileResponses.set(res, { mimeType: info.mimeType });
-    return res;
-  }
-  const { body: stream, release } = fileBody(info.body, req.signal);
-  const res = new Response(stream, resInit);
-  const body = { file: info.body, stream, signal: req.signal, release, arrived: false };
-  fileResponses.set(res, { mimeType: info.mimeType, body });
-  // The URL loader's body reaches JS in the tasks after its Response does.
-  setImmediate(() => {
-    body.arrived = true;
+// Runs getFileInfoForFetch() for |req|. The check can block on a slow or hung
+// mount, so an abort rejects at once, as it does with the URL loader, and a
+// body the check reads after that is dropped.
+function checkFile(req: Request, canAbort: boolean) {
+  const check = getFileInfoForFetch(req.url, req.method === 'GET');
+  if (!canAbort) return check;
+  const { signal } = req;
+  return new Promise<Awaited<typeof check>>((resolve, reject) => {
+    const onAbort = () => {
+      reject(abortReason(signal));
+      check.then(
+        (late) => late?.body?.discard(),
+        () => {}
+      );
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    check.then(
+      (result) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(result);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
   });
-  return res;
 }
 
-// Fetches what a webRequest listener redirected |req| to, as the URL loader
-// restarts its request (SimpleURLLoaderWrapper::OnRedirect()): the same
-// request for the new URL, with no referrer, and with an Origin header of null
-// when the redirect leaves the origin (net::RedirectUtil::UpdateHttpRequest()).
-function fetchRestarted(
+// Answers a file: fetch as the URL loader would, with the same status,
+// headers, body and webRequest events, following any file-to-file redirects
+// iteratively and falling back to fetchWithURLLoader() when the loader has to.
+async function fetchFileLoop(
   req: Request,
-  restarted: Restarted | undefined,
-  redirect: Redirect,
-  init: FetchInit,
+  bypassCustomProtocolHandlers: boolean,
+  canAbort: boolean,
   session: SessionT,
   request: RequestFn
-) {
-  // A Request can't have a URL with credentials, but the loader's can.
-  const url = new URL(redirect.url);
-  url.username = '';
-  url.password = '';
-  const next = new Request(url, req);
-  if (!redirect.sameOrigin && next.headers.has('origin')) next.headers.set('origin', 'null');
-  return fetchRequest(
-    next,
-    { url: redirect.url, initiator: restarted ? restarted.initiator : (req.headers.get('origin') ?? undefined) },
-    { bypassCustomProtocolHandlers: init?.bypassCustomProtocolHandlers },
-    session,
-    request
-  );
+): Promise<Response> {
+  let restarted: Restarted | undefined;
+  let redirects = 0;
+  do {
+    // For a GET, the check also reads the body, so later changes to the file
+    // don't affect it.
+    const info = await checkFile(req, canAbort);
+    if (!info) break;
+
+    let redirect: Redirect | undefined;
+    if (session.webRequest._hasFileListener()) {
+      try {
+        redirect = await dispatchFileFetch(req, restarted, session.webRequest, info.mimeType, info.lastModified);
+        // A listener can abort the fetch, also from a microtask it queued.
+        if (req.signal.aborted) throw abortReason(req.signal);
+      } catch (err) {
+        info.body?.discard();
+        throw err;
+      }
+    } else if (req.signal.aborted) {
+      info.body?.discard();
+      throw abortReason(req.signal);
+    }
+
+    if (!redirect) {
+      const resInit = {
+        status: 200,
+        statusText: 'OK',
+        headers: { 'content-type': info.mimeType, 'last-modified': info.lastModified }
+      };
+      // Only a HEAD request has no body to read.
+      if (!info.body) {
+        const res = new Response(null, resInit);
+        fileResponses.set(res, { mimeType: info.mimeType });
+        return res;
+      }
+      const signal = canAbort ? req.signal : undefined;
+      const { body: stream, take } = fileBody(info.body, signal);
+      const res = new Response(stream, resInit);
+      const body: FileResponseBody = { file: info.body, stream, signal, take, turn: fileResponseTurn };
+      fileResponses.set(res, { mimeType: info.mimeType, body });
+      // The URL loader's body reaches JS in the tasks after its Response does.
+      scheduleTurnAdvance();
+      return res;
+    }
+
+    info.body?.discard();
+    if (++redirects > MAX_REDIRECTS) throw new Error('net::ERR_TOO_MANY_REDIRECTS');
+    // Fetch what the webRequest listener redirected |req| to, as the URL loader
+    // restarts its request (SimpleURLLoaderWrapper::OnRedirect()): the same
+    // request for the new URL, with no referrer, and with an Origin header of
+    // null when the redirect leaves the origin (net::RedirectUtil::UpdateHttpRequest()).
+    // A Request can't have a URL with credentials, but the loader's can.
+    restarted = {
+      url: redirect.url,
+      initiator: restarted ? restarted.initiator : (req.headers.get('origin') ?? undefined)
+    };
+    let nextUrl: URL;
+    try {
+      nextUrl = new URL(redirect.url);
+    } catch {
+      // GURL accepts some URLs WHATWG URL rejects; leave them to the URL
+      // loader with the updated Origin header.
+      if (!redirect.sameOrigin && req.headers.has('origin')) {
+        req = new Request(req);
+        req.headers.set('origin', 'null');
+      }
+      break;
+    }
+    nextUrl.username = '';
+    nextUrl.password = '';
+    const next = new Request(nextUrl, req);
+    if (!redirect.sameOrigin && next.headers.has('origin')) next.headers.set('origin', 'null');
+    req = next;
+  } while (canFetchFileDirectly(req, bypassCustomProtocolHandlers, session));
+
+  return fetchWithURLLoader(req, restarted, bypassCustomProtocolHandlers, session, request);
 }
 
 // The MIME type the URL loader would have given a Response that net.fetch()
@@ -256,11 +374,12 @@ export function fileResponseMimeType(res: Response): string | undefined {
 // for protocol.handle() to serve itself, and whether the URL loader's body
 // would have reached JS by now.
 export function takeUntouchedFileResponse(res: Response): { file: NodeJS.FileFetchBody; arrived: boolean } | undefined {
-  const body = fileResponses.get(res)?.body;
-  if (!body || res.body !== body.stream || res.bodyUsed || body.stream.locked || body.signal.aborted) return undefined;
-  fileResponses.delete(res);
-  body.release();
-  return { file: body.file, arrived: body.arrived };
+  const entry = fileResponses.get(res);
+  const body = entry?.body;
+  if (!body || res.body !== body.stream || res.bodyUsed || body.stream.locked || body.signal?.aborted) return undefined;
+  entry.body = undefined;
+  body.take();
+  return { file: body.file, arrived: body.turn !== fileResponseTurn };
 }
 
 export function fetchWithSession(
@@ -276,28 +395,18 @@ export function fetchWithSession(
     return Promise.reject(e);
   }
 
-  return fetchRequest(req, undefined, init, session, request);
-}
-
-function fetchRequest(
-  req: Request,
-  restarted: Restarted | undefined,
-  init: FetchInit,
-  session: SessionT | undefined,
-  request: RequestFn
-): Promise<Response> {
-  if (!req.signal.aborted && canFetchFileDirectly(req, init, session)) {
-    return fetchFile(req, restarted, init, session, request).then(
-      (res) => res ?? fetchWithURLLoader(req, restarted, init, session, request)
-    );
+  const bypassCustomProtocolHandlers = !!init?.bypassCustomProtocolHandlers;
+  if (!req.signal.aborted && canFetchFileDirectly(req, bypassCustomProtocolHandlers, session)) {
+    const canAbort = init?.signal != null || input instanceof Request;
+    return fetchFileLoop(req, bypassCustomProtocolHandlers, canAbort, session, request);
   }
-  return fetchWithURLLoader(req, restarted, init, session, request);
+  return fetchWithURLLoader(req, undefined, bypassCustomProtocolHandlers, session, request);
 }
 
 function fetchWithURLLoader(
   req: Request,
   restarted: Restarted | undefined,
-  init: FetchInit,
+  bypassCustomProtocolHandlers: boolean,
   session: SessionT | undefined,
   request: RequestFn
 ) {
@@ -321,6 +430,23 @@ function fetchWithURLLoader(
     // 2. Return p.
     return p.promise;
   }
+
+  const origin = restarted ? restarted.initiator : (req.headers.get('origin') ?? undefined);
+  // We can't set credentials to same-origin unless there's an origin set.
+  const credentials = req.credentials === 'same-origin' && !origin ? 'include' : req.credentials;
+
+  const r = request(
+    allowAnyProtocol({
+      session,
+      method: req.method,
+      url: restarted?.url ?? req.url,
+      origin,
+      credentials,
+      cache: req.cache,
+      referrerPolicy: req.referrerPolicy,
+      redirect: req.redirect
+    })
+  );
 
   let locallyAborted = false;
   req.signal.addEventListener(
@@ -348,27 +474,13 @@ function fetchWithURLLoader(
     { once: true }
   );
 
-  const origin = restarted ? restarted.initiator : (req.headers.get('origin') ?? undefined);
-  // We can't set credentials to same-origin unless there's an origin set.
-  const credentials = req.credentials === 'same-origin' && !origin ? 'include' : req.credentials;
+  (r as any)._urlLoaderOptions.bypassCustomProtocolHandlers = bypassCustomProtocolHandlers;
+  if (restarted) {
+    (r as any)._urlLoaderOptions.referrer = '';
+    (r as any)._urlLoaderOptions.origin = restarted.initiator ?? '';
+  }
 
-  const r = request(
-    allowAnyProtocol({
-      session,
-      method: req.method,
-      url: restarted?.url ?? req.url,
-      origin,
-      credentials,
-      cache: req.cache,
-      referrerPolicy: req.referrerPolicy,
-      redirect: req.redirect
-    })
-  );
-
-  (r as any)._urlLoaderOptions.bypassCustomProtocolHandlers = !!init?.bypassCustomProtocolHandlers;
-  if (restarted) (r as any)._urlLoaderOptions.referrer = '';
-
-  const mode = modeHeader(req);
+  const mode = modeHeader(req, origin);
   if (mode) r.setHeader('Sec-Fetch-Mode', mode);
 
   for (const [k, v] of req.headers) {

@@ -2,6 +2,7 @@ import { net, protocol, session } from 'electron/main';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as originalFs from 'node:original-fs';
 import * as os from 'node:os';
@@ -174,6 +175,7 @@ describe('net module custom protocols', () => {
   describe('file: URLs answered from the file', () => {
     const big = Buffer.alloc(300 * 1024, 'x');
     let dir: string;
+    const fifoWriters: number[] = [];
     const fileUrl = (name: string) => url.pathToFileURL(path.join(dir, name)).toString();
     const newSession = () => session.fromPartition(`net-file-${Math.random()}`);
     // A Range header sends the fetch to the URL loader; for bytes=0- it
@@ -197,6 +199,7 @@ describe('net module custom protocols', () => {
       fs.mkdirSync(path.join(dir, 'sub'));
     });
     afterAll(() => {
+      for (const fd of fifoWriters) fs.closeSync(fd);
       fs.rmSync(dir, { recursive: true, force: true });
     });
 
@@ -300,6 +303,53 @@ describe('net module custom protocols', () => {
     it('rejects with the abort reason when aborted before the response', async () => {
       const controller = new AbortController();
       const response = newSession().fetch(fileUrl('a.js'), { signal: controller.signal });
+      controller.abort(new Error('stopped'));
+      await expect(response).rejects.toThrow('stopped');
+    });
+
+    // The check runs on the thread pool, where a stat or read can block, as
+    // on a hung mount. An abort rejects without waiting for it: only
+    // microtasks run here, and the check answers in a task.
+    it('rejects at once when aborted while the file is checked', async () => {
+      const controller = new AbortController();
+      let settled = false;
+      const outcome = newSession()
+        .fetch(fileUrl('a.js'), { signal: controller.signal })
+        .then(
+          () => 'resolved',
+          (err) => err
+        )
+        .finally(() => {
+          settled = true;
+        });
+      controller.abort(new Error('stopped'));
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(settled).toBe(true);
+      expect(await outcome).toMatchObject({ message: 'stopped' });
+    });
+
+    // Opening a FIFO waits for a writer, so a FIFO goes to the URL loader,
+    // which runs onBeforeRequest before it opens one. An abort rejects at once
+    // while that open waits.
+    ifit(process.platform !== 'win32')('rejects at once when aborted while the URL loader opens a FIFO', async () => {
+      const fifo = path.join(dir, 'fifo');
+      execFileSync('mkfifo', [fifo]);
+      defer(() => {
+        // Lets the open finish, and a retry make the FIFO again. The writer
+        // is closed in afterAll().
+        fifoWriters.push(fs.openSync(fifo, 'r+'));
+        fs.rmSync(fifo);
+      });
+      const ses = newSession();
+      const beforeRequest = new Promise<void>((resolve) => {
+        ses.webRequest.onBeforeRequest((details, callback) => {
+          callback({});
+          resolve();
+        });
+      });
+      const controller = new AbortController();
+      const response = ses.fetch(url.pathToFileURL(fifo).toString(), { signal: controller.signal });
+      await beforeRequest;
       controller.abort(new Error('stopped'));
       await expect(response).rejects.toThrow('stopped');
     });
@@ -581,6 +631,75 @@ describe('net module custom protocols', () => {
         });
         await expect(ses.fetch(fileUrl('a.js'))).rejects.toThrow(/ERR_TOO_MANY_REDIRECTS/);
       });
+
+      it('rejects safely when a redirectURL getter aborts the fetch', async () => {
+        const ses = newSession();
+        const controller = new AbortController();
+        ses.webRequest.onBeforeRequest((details, callback) => {
+          callback({
+            get redirectURL() {
+              controller.abort(new Error('aborted in getter'));
+              return fileUrl('b.css');
+            }
+          });
+        });
+        await expect(ses.fetch(fileUrl('a.js'), { signal: controller.signal })).rejects.toThrow('aborted in getter');
+      });
+
+      it('preserves an empty initiator across a cross-origin redirect', async () => {
+        const run = async (loader: boolean) => {
+          const ses = newSession();
+          const initiators: (string | undefined)[] = [];
+          let secFetchMode: string | null = 'unset';
+          ses.webRequest.onBeforeRequest((details, callback) => {
+            initiators.push(details.initiatorOrigin);
+            callback(details.url === fileUrl('a.js') ? { redirectURL: 'cors://host/x' } : {});
+          });
+          ses.protocol.handle('cors', (req) => {
+            secFetchMode = req.headers.get('sec-fetch-mode');
+            return new Response('ok');
+          });
+          const init = { headers: { Origin: '' } };
+          const res = await (loader ? viaLoader(ses, fileUrl('a.js'), init) : ses.fetch(fileUrl('a.js'), init));
+          expect(await res.text()).toBe('ok');
+          return { initiators, secFetchMode };
+        };
+        const direct = await run(false);
+        expect(direct).toEqual({ initiators: [undefined, undefined], secFetchMode: null });
+        expect(direct).toEqual(await run(true));
+      });
+
+      it('follows a redirect to a URL GURL accepts but WHATWG URL rejects', async () => {
+        const target = 'http://a%20b/x';
+        expect(() => new URL(target)).toThrow();
+        const run = async (loader: boolean) => {
+          const ses = newSession();
+          ses.webRequest.onBeforeRequest((details, callback) => {
+            callback(details.url === fileUrl('a.js') ? { redirectURL: target } : {});
+          });
+          ses.protocol.interceptStringProtocol('http', (request, callback) => callback(request.url));
+          const res = await (loader ? viaLoader(ses, fileUrl('a.js')) : ses.fetch(fileUrl('a.js')));
+          return res.text();
+        };
+        const direct = await run(false);
+        expect(direct).toBe(target);
+        expect(direct).toBe(await run(true));
+      });
+    });
+
+    it('collects an unread abortable file response while its AbortSignal stays alive', async () => {
+      const v8Util = process._linkedBinding('electron_common_v8_util');
+      const ses = newSession();
+      const controller = new AbortController();
+      const weakBody = await (async () => {
+        const res = await ses.fetch(fileUrl('a.js'), { signal: controller.signal });
+        return new WeakRef(res.body!);
+      })();
+      await waitUntil(async () => {
+        await v8Util.requestGarbageCollectionForTesting({ execution: 'async' });
+        return weakBody.deref() === undefined;
+      });
+      expect(controller.signal.aborted).toBe(false);
     });
 
     it('uses a handler registered for file:', async () => {
