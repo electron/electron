@@ -295,7 +295,7 @@ function parseOptions(
     body: null as any,
     useSessionCookies: options.useSessionCookies,
     credentials: options.credentials,
-    origin: options.origin,
+    origin: options.origin || undefined,
     referrerPolicy: options.referrerPolicy,
     cache: options.cache,
     allowNonHttpProtocols: Object.hasOwn(options, kAllowNonHttpProtocols),
@@ -352,9 +352,11 @@ export class ClientRequest extends Writable implements Electron.ClientRequest {
     }
 
     const { redirectPolicy, ...urlLoaderOptions } = parseOptions(options);
-    const urlObj = new URL(urlLoaderOptions.url);
-    if (!urlLoaderOptions.allowNonHttpProtocols && !kHttpProtocols.has(urlObj.protocol)) {
-      throw new Error('ClientRequest only supports http: and https: protocols');
+    if (!urlLoaderOptions.allowNonHttpProtocols) {
+      const urlObj = new URL(urlLoaderOptions.url);
+      if (!kHttpProtocols.has(urlObj.protocol)) {
+        throw new Error('ClientRequest only supports http: and https: protocols');
+      }
     }
     if (urlLoaderOptions.credentials === 'same-origin' && !urlLoaderOptions.origin) {
       throw new Error('credentials: same-origin requires origin to be set');
@@ -453,8 +455,11 @@ export class ClientRequest extends Writable implements Electron.ClientRequest {
       }
       return ret;
     };
-    this._urlLoaderOptions.referrer = this.getHeader('referer') || '';
-    this._urlLoaderOptions.origin = this._urlLoaderOptions.origin || this.getHeader('origin') || '';
+    // net.fetch() sets the referrer and origin of a request a webRequest
+    // listener redirected, which keeps its Referer header and may rewrite
+    // its Origin header to null.
+    this._urlLoaderOptions.referrer ??= this.getHeader('referer') || '';
+    this._urlLoaderOptions.origin ??= this.getHeader('origin') || '';
     this._urlLoaderOptions.hasUserActivation = this.getHeader('sec-fetch-user') === '?1';
     this._urlLoaderOptions.mode = this.getHeader('sec-fetch-mode') || '';
     this._urlLoaderOptions.destination = this.getHeader('sec-fetch-dest') || '';
