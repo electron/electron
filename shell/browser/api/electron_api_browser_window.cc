@@ -394,7 +394,8 @@ gin_helper::WrappableBase* BrowserWindow::New(gin_helper::ErrorThrower thrower,
     return nullptr;
   }
   if (!IsAppShimValid(options, &error_message) ||
-      !IsParentValid(options, &error_message)) {
+      !IsParentValid(options, &error_message) ||
+      !IsFullscreenTitlebarValid(options, &error_message)) {
     thrower.ThrowTypeError(error_message);
     return nullptr;
   }
