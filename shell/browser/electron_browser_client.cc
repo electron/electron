@@ -551,6 +551,9 @@ void ElectronBrowserClient::OverrideWebPreferences(
   prefs->in_forced_colors = native_theme->forced_colors() !=
                             ui::ColorProviderKey::ForcedColors::kNone;
   prefs->preferred_color_scheme = GetPreferredColorScheme(web_contents);
+  // Chrome derives this from its toolbar color; an Electron app draws its own
+  // frame, so the preferred color scheme stands in for it.
+  prefs->preferred_root_scrollbar_color_scheme = prefs->preferred_color_scheme;
 
   SetFontDefaults(prefs);
 
@@ -570,7 +573,8 @@ bool ElectronBrowserClient::WebPreferencesNeedUpdateForColorRelatedStateChanges(
   auto preferred_color_scheme = GetPreferredColorScheme(&web_contents);
   return prefs.preferred_contrast != GetPreferredContrast(*native_theme) ||
          prefs.in_forced_colors != in_forced_colors ||
-         prefs.preferred_color_scheme != preferred_color_scheme;
+         prefs.preferred_color_scheme != preferred_color_scheme ||
+         prefs.preferred_root_scrollbar_color_scheme != preferred_color_scheme;
 }
 
 void ElectronBrowserClient::RegisterPendingSiteInstance(
