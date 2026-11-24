@@ -217,9 +217,9 @@ void BrowserWindow::OnWindowBlur() {
 }
 
 void BrowserWindow::OnWindowFocus() {
-  // focus/blur events might be emitted while closing window. When the views
-  // focus manager already restored focus to another view in this window (a
-  // child WebContentsView the user clicked into), leave it there.
+  // focus/blur events might be emitted while closing window. When focus was
+  // already restored to another view in this window (a child WebContentsView
+  // the user clicked into), leave it there.
   if (auto* api_web_contents = GetLiveWebContents();
       api_web_contents && !FocusIsInAnotherView()) {
     content::WebContents* contents = api_web_contents->web_contents();
@@ -233,16 +233,14 @@ void BrowserWindow::OnWindowFocus() {
   BaseWindow::OnWindowFocus();
 }
 
+#if !BUILDFLAG(IS_MAC)
 bool BrowserWindow::FocusIsInAnotherView() {
-#if BUILDFLAG(IS_MAC)
-  return false;
-#else
   auto* focus_manager = window()->widget()->GetFocusManager();
   auto* focused = focus_manager ? focus_manager->GetFocusedView() : nullptr;
   auto* primary = window()->primary_web_contents_view();
   return focused && primary && !primary->Contains(focused);
-#endif
 }
+#endif
 
 void BrowserWindow::OnWindowIsKeyChanged(bool is_key) {
 #if BUILDFLAG(IS_MAC)
