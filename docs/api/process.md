@@ -48,6 +48,13 @@ beginning to load the web page or the main script.
 
 ### `process.defaultApp` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5421
+```
+-->
+
 A `boolean`. When the app is started by being passed as parameter to the default Electron executable, this
 property is `true` in the main process, otherwise it is `undefined`.
 For example when running the app with `electron .`, it is `true`,
@@ -56,20 +63,48 @@ This can be useful to determine how many arguments will need to be sliced off fr
 
 ### `process.isMainFrame` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16425
+```
+-->
+
 A `boolean`, `true` when the current renderer context is the "main" renderer
 frame. If you want the ID of the current frame you should use `webFrame.routingId`.
 
 ### `process.mas` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2920
+```
+-->
 
 A `boolean`. For Mac App Store build, this property is `true`, for other builds it is
 `undefined`.
 
 ### `process.noAsar`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3641
+```
+-->
+
 A `boolean` that controls ASAR support inside your application. Setting this to `true`
 will disable the support for `asar` archives in Node's built-in modules.
 
 ### `process.noDeprecation`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3372
+```
+-->
 
 A `boolean` (optional) that controls whether or not deprecation warnings are printed to `stderr`.
 Setting this to `true` will silence deprecation warnings. This property is used
@@ -81,21 +116,49 @@ A `string` representing the path to the resources directory.
 
 ### `process.sandboxed` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13505
+```
+-->
+
 A `boolean`. When the renderer process is sandboxed, this property is `true`,
 otherwise it is `undefined`.
 
 ### `process.contextIsolated` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/28030
+```
+-->
 
 A `boolean` that indicates whether the current renderer context has `contextIsolation` enabled.
 It is `undefined` in the main process.
 
 ### `process.throwDeprecation`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3372
+```
+-->
+
 A `boolean` that controls whether or not deprecation warnings will be thrown as
 exceptions. Setting this to `true` will throw errors for deprecations. This
 property is used instead of the `--throw-deprecation` command line flag.
 
 ### `process.traceDeprecation`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3372
+```
+-->
 
 A `boolean` that controls whether or not deprecations printed to `stderr` include
  their stack trace. Setting this to `true` will print stack traces for deprecations.
@@ -124,14 +187,35 @@ A `string` representing Chrome's version string.
 
 ### `process.versions.electron` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1389
+```
+-->
+
 A `string` representing Electron's version string.
 
 ### `process.windowsStore` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5238
+```
+-->
 
 A `boolean`. If the app is running as an MSIX package (including AppX for Windows Store),
 this property is `true`, otherwise it is `undefined`.
 
 ### `process.contextId` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/28007
+```
+-->
 
 A `string` (optional) representing a globally unique ID of the current JavaScript context.
 Each frame has its own JavaScript context. When contextIsolation is enabled, the isolated
@@ -139,6 +223,13 @@ world also has a separate JavaScript context.
 This property is only available in the renderer process.
 
 ### `process.parentPort`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34980
+```
+-->
 
 A [`Electron.ParentPort`](parent-port.md) property if this is a [`UtilityProcess`](utility-process.md)
 (or `null` otherwise) allowing communication with the parent process.
@@ -153,12 +244,26 @@ Causes the main thread of the current process crash.
 
 ### `process.getCreationTime()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13542
+```
+-->
+
 Returns `number | null` - The number of milliseconds since epoch, or `null` if the information is unavailable
 
 Indicates the creation time of the application.
 The time is represented as number of milliseconds since epoch. It returns null if it is unable to get the process creation time.
 
 ### `process.getCPUUsage()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9373
+```
+-->
 
 Returns [`CPUUsage`](structures/cpu-usage.md) - CPU usage of the process this is called in.
 
@@ -169,6 +274,13 @@ Returns [`CPUUsage`](structures/cpu-usage.md) - CPU usage of the process this is
 > [`CPUUsage`](structures/cpu-usage.md) for details.
 
 ### `process.getHeapStatistics()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13183
+```
+-->
 
 Returns `Object`:
 
@@ -186,6 +298,13 @@ Returns an object with V8 heap statistics. Note that all statistics are reported
 
 ### `process.getBlinkMemoryInfo()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/17762
+```
+-->
+
 Returns `Object`:
 
 * `allocated` Integer - Size of all allocated objects in Kilobytes.
@@ -196,6 +315,13 @@ It can be useful for debugging rendering / DOM related memory issues.
 Note that all values are reported in Kilobytes.
 
 ### `process.getProcessMemoryInfo()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5526
+```
+-->
 
 Returns `Promise<ProcessMemoryInfo>` - Resolves with a [ProcessMemoryInfo](structures/process-memory-info.md)
 
@@ -210,6 +336,13 @@ is more representative of the actual pre-compression memory usage of the process
 on macOS.
 
 ### `process.getSystemMemoryInfo()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5526
+```
+-->
 
 Returns `Object`:
 
@@ -235,6 +368,13 @@ that all statistics are reported in Kilobytes.
 
 ### `process.getSystemVersion()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16599
+```
+-->
+
 Returns `string` - The version of the host operating system.
 
 Example:
@@ -252,6 +392,13 @@ console.log(version)
 
 ### `process.takeHeapSnapshot(filePath)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/14456
+```
+-->
+
 * `filePath` string - Path to the output file.
 
 Returns `boolean` - Indicates whether the snapshot has been created successfully.
@@ -260,9 +407,23 @@ Takes a V8 heap snapshot and saves it to `filePath`.
 
 ### `process.hang()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3641
+```
+-->
+
 Causes the main thread of the current process hang.
 
 ### `process.setFdLimit(maxDescriptors)` _macOS_ _Linux_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2642
+```
+-->
 
 * `maxDescriptors` Integer
 

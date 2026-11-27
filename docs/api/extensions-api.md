@@ -1,5 +1,12 @@
 ## Class: Extensions
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45597
+```
+-->
+
 > Load and interact with extensions.
 
 Process: [Main](../glossary.md#main-process)<br />
@@ -13,6 +20,13 @@ a `Session`.
 The following events are available on instances of `Extensions`:
 
 #### Event: 'extension-loaded'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45597
+```
+-->
 
 Returns:
 
@@ -29,6 +43,13 @@ added to the "enabled" set of extensions. This includes:
 
 #### Event: 'extension-unloaded'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45597
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -38,6 +59,13 @@ Emitted after an extension is unloaded. This occurs when
 `Session.removeExtension` is called.
 
 #### Event: 'extension-ready'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45597
+```
+-->
 
 Returns:
 
@@ -52,6 +80,13 @@ initialized to support the start of the extension's background page.
 The following methods are available on instances of `Extensions`:
 
 #### `extensions.loadExtension(path[, options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45597
+```
+-->
 
 * `path` string - Path to a directory containing an unpacked Chrome extension
 * `options` Object (optional)
@@ -103,6 +138,13 @@ This API does not support loading packed (.crx) extensions.
 
 #### `extensions.removeExtension(extensionId)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45597
+```
+-->
+
 * `extensionId` string - ID of extension to remove
 
 Unloads an extension.
@@ -113,6 +155,13 @@ Unloads an extension.
 
 #### `extensions.getExtension(extensionId)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45597
+```
+-->
+
 * `extensionId` string - ID of extension to query
 
 Returns `Extension | null` - The loaded extension with the given ID.
@@ -122,6 +171,13 @@ Returns `Extension | null` - The loaded extension with the given ID.
 > is emitted.
 
 #### `extensions.getAllExtensions()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45597
+```
+-->
 
 Returns `Extension[]` - A list of all loaded extensions.
 

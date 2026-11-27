@@ -24,6 +24,13 @@ The `pushNotification` module emits the following events:
 
 ### Event: 'received-apns-notification' _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/33574
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -38,12 +45,26 @@ The `pushNotification` module has the following methods:
 
 ### `pushNotifications.registerForAPNSNotifications()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/33574
+```
+-->
+
 Returns `Promise<string>`
 
 Registers the app with Apple Push Notification service (APNS) to receive [Badge, Sound, and Alert](https://developer.apple.com/documentation/appkit/nsremotenotificationtype?language=objc) notifications. If registration is successful, the promise will be resolved with the APNS device token. Otherwise, the promise will be rejected with an error message.
 See: https://developer.apple.com/documentation/appkit/nsapplication/1428476-registerforremotenotificationtyp?language=objc
 
 ### `pushNotifications.unregisterForAPNSNotifications()` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/33574
+```
+-->
 
 Unregisters the app from notifications received from APNS.
 

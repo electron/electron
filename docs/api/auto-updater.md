@@ -64,6 +64,13 @@ format and uses the appropriate one.
 
 #### Squirrel.Windows
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/49230
+```
+-->
+
 Apps built with Squirrel.Windows will trigger [custom launch events](https://github.com/Squirrel/Squirrel.Windows/blob/51f5e2cb01add79280a53d51e8d0cfa20f8c9f9f/docs/using/custom-squirrel-events-non-cs.md#application-startup-commands)
 that must be handled by your Electron application to ensure proper setup and teardown.
 
@@ -97,6 +104,13 @@ The `autoUpdater` object emits the following events:
 
 ### Event: 'error'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/162
+```
+-->
+
 Returns:
 
 * `error` Error
@@ -105,18 +119,46 @@ Emitted when there is an error while updating.
 
 ### Event: 'checking-for-update'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/162
+```
+-->
+
 Emitted when checking for an available update has started.
 
 ### Event: 'update-available'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/162
+```
+-->
 
 Emitted when there is an available update. The update is downloaded
 automatically.
 
 ### Event: 'update-not-available'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/162
+```
+-->
+
 Emitted when there is no available update.
 
 ### Event: 'update-downloaded'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/162
+```
+-->
 
 Returns:
 
@@ -174,6 +216,13 @@ changes:
 Sets the `url` and initialize the auto updater.
 
 ### `autoUpdater.getFeedURL()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6486
+```
+-->
 
 Returns `string` - The current update feed URL.
 

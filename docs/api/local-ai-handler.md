@@ -13,6 +13,13 @@ The `localAIHandler` module has the following methods:
 
 ### `localAIHandler.setPromptAPIHandler(promptAPIHandler)` _Experimental_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/50659
+```
+-->
+
 * `promptAPIHandler` Function\<typeof [LanguageModelUtility](language-model-utility.md) | null\>
   * `details` Object
     * `webContentsId` Integer - The [unique id](web-contents.md#contentsid-readonly) of

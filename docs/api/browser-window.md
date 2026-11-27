@@ -223,6 +223,13 @@ remove the reference to the window and avoid using it any more.
 
 #### Event: 'query-session-end' _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/44598
+```
+-->
+
 Returns:
 
 * `event` [WindowSessionEndEvent][window-session-end-event]
@@ -234,6 +241,13 @@ ending the session puts the user at risk of losing data.
 
 #### Event: 'session-end' _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9254
+```
+-->
+
 Returns:
 
 * `event` [WindowSessionEndEvent][window-session-end-event]
@@ -242,29 +256,78 @@ Emitted when a session is about to end due to a shutdown, machine restart, or us
 
 #### Event: 'unresponsive'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/149
+```
+-->
+
 Emitted when the web page becomes unresponsive.
 
 #### Event: 'responsive'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/149
+```
+-->
 
 Emitted when the unresponsive web page becomes responsive again.
 
 #### Event: 'blur'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/149
+```
+-->
+
 Emitted when the window loses focus.
 
 #### Event: 'focus'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/343
+```
+-->
 
 Emitted when the window gains focus.
 
 #### Event: 'show'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4700
+```
+-->
+
 Emitted when the window is shown.
 
 #### Event: 'hide'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4700
+```
+-->
+
 Emitted when the window is hidden.
 
 #### Event: 'ready-to-show'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6026
+```
+-->
 
 Emitted when the web page has been rendered (while not being shown) and window can be displayed without
 a visual flash.
@@ -274,13 +337,34 @@ paint even though `show` is false.  This event will never fire if you use `paint
 
 #### Event: 'maximize'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/862
+```
+-->
+
 Emitted when window is maximized.
 
 #### Event: 'unmaximize'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/862
+```
+-->
+
 Emitted when the window exits from a maximized state.
 
 #### Event: 'minimize'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/862
+```
+-->
 
 Emitted when the window is minimized.
 
@@ -290,9 +374,23 @@ Emitted when the window is minimized.
 
 #### Event: 'restore'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/862
+```
+-->
+
 Emitted when the window is restored from a minimized state.
 
 #### Event: 'will-resize' _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13649
+```
+-->
 
 Returns:
 
@@ -314,15 +412,36 @@ The possible values and behaviors of the `edge` option are platform dependent. P
 
 #### Event: 'resize'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1633
+```
+-->
+
 Emitted after the window has been resized.
 
 #### Event: 'resized' _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/26216
+```
+-->
 
 Emitted once when the window has finished being resized.
 
 This is usually emitted when the window has been resized manually. On macOS, resizing the window with `setBounds`/`setSize` and setting the `animate` parameter to `true` will also emit this event once resizing has finished.
 
 #### Event: 'will-move' _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/14283
+```
+-->
 
 Returns:
 
@@ -335,9 +454,23 @@ Note that this is only emitted when the window is being moved manually. Moving t
 
 #### Event: 'move'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1633
+```
+-->
+
 Emitted when the window is being moved to a new position.
 
 #### Event: 'moved' _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1633
+```
+-->
 
 Emitted once when the window is moved to a new position.
 
@@ -346,21 +479,56 @@ Emitted once when the window is moved to a new position.
 
 #### Event: 'enter-full-screen'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/862
+```
+-->
+
 Emitted when the window enters a full-screen state.
 
 #### Event: 'leave-full-screen'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/862
+```
+-->
 
 Emitted when the window leaves a full-screen state.
 
 #### Event: 'enter-html-full-screen'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1616
+```
+-->
+
 Emitted when the window enters a full-screen state triggered by HTML API.
 
 #### Event: 'leave-html-full-screen'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1616
+```
+-->
+
 Emitted when the window leaves a full-screen state triggered by HTML API.
 
 #### Event: 'always-on-top-changed'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/14951
+```
+-->
 
 Returns:
 
@@ -370,6 +538,13 @@ Returns:
 Emitted when the window is set or unset to show always on top of other windows.
 
 #### Event: 'app-command' _Windows_ _Linux_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2002
+```
+-->
 
 Returns:
 
@@ -403,6 +578,13 @@ The following app commands are explicitly supported on Linux:
 
 #### Event: 'swipe' _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4843
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -418,6 +600,13 @@ set to 'Swipe with two or three fingers'.
 
 #### Event: 'rotate-gesture' _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/19294
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -431,13 +620,34 @@ negative.
 
 #### Event: 'sheet-begin' _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9108
+```
+-->
+
 Emitted when the window opens a sheet.
 
 #### Event: 'sheet-end' _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9108
+```
+-->
+
 Emitted when the window has closed a sheet.
 
 #### Event: 'new-window-for-tab' _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9725
+```
+-->
 
 Emitted when the user clicks the native macOS new tab button. The new
 tab button is only visible if the current `BrowserWindow` has a
@@ -446,6 +656,13 @@ tab button is only visible if the current `BrowserWindow` has a
 You must create a window in this handler in order for macOS tabbing to work as expected.
 
 #### Event: 'system-context-menu' _Windows_ _Linux_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25795
+```
+-->
 
 Returns:
 
@@ -475,12 +692,29 @@ Returns `BrowserWindow | null` - The window that is focused in this application,
 
 #### `BrowserWindow.fromWebContents(webContents)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
+
 * `webContents` [WebContents](web-contents.md)
 
 Returns `BrowserWindow | null` - The window that owns the given `webContents`
 or `null` if the contents are not owned by a window.
 
 #### `BrowserWindow.fromBrowserView(browserView)` _Deprecated_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/11224
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/35658
+    breaking-changes-header: deprecated-browserview
+```
+-->
 
 * `browserView` [BrowserView](browser-view.md)
 
@@ -509,6 +743,13 @@ win.loadURL('https://github.com')
 
 #### `win.webContents` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
+
 A `WebContents` object this window owns. All web page related events and
 operations will be done via it.
 
@@ -524,9 +765,23 @@ A `Integer` property representing the unique ID of the window. Each ID is unique
 
 #### `win.tabbingIdentifier` _macOS_ _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/39980
+```
+-->
+
 A `string` (optional) property that is equal to the `tabbingIdentifier` passed to the `BrowserWindow` constructor or `undefined` if none was set.
 
 #### `win.autoHideMenuBar` _Linux_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18555
+```
+-->
 
 A `boolean` property that determines whether the window menu bar should hide itself automatically. Once set, the menu bar will only show when users press the single `Alt` key.
 
@@ -535,17 +790,45 @@ hide it immediately.
 
 #### `win.simpleFullScreen`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22771
+```
+-->
+
 A `boolean` property that determines whether the window is in simple (pre-Lion) fullscreen mode.
 
 #### `win.fullScreen`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/23145
+```
+-->
 
 A `boolean` property that determines whether the window is in fullscreen mode.
 
 #### `win.focusable` _Windows_ _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/28642
+```
+-->
+
 A `boolean` property that determines whether the window is focusable.
 
 #### `win.visibleOnAllWorkspaces` _macOS_ _Linux_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22771
+```
+-->
 
 A `boolean` property that determines whether the window is visible on all workspaces.
 
@@ -554,9 +837,23 @@ A `boolean` property that determines whether the window is visible on all worksp
 
 #### `win.shadow`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22771
+```
+-->
+
 A `boolean` property that determines whether the window has a shadow.
 
 #### `win.menuBarVisible` _Windows_ _Linux_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22771
+```
+-->
 
 A `boolean` property that determines whether the menu bar should be visible.
 
@@ -565,9 +862,23 @@ A `boolean` property that determines whether the menu bar should be visible.
 
 #### `win.kiosk`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22771
+```
+-->
+
 A `boolean` property that determines whether the window is in kiosk mode.
 
 #### `win.documentEdited` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22771
+```
+-->
 
 A `boolean` property that specifies whether the window’s document has been edited.
 
@@ -575,10 +886,24 @@ The icon in title bar will become gray when set to `true`.
 
 #### `win.representedFilename` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22771
+```
+-->
+
 A `string` property that determines the pathname of the file the window represents,
 and the icon of the file will show in window's title bar.
 
 #### `win.title`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22771
+```
+-->
 
 A `string` property that determines the title of the native window.
 
@@ -587,11 +912,25 @@ A `string` property that determines the title of the native window.
 
 #### `win.minimizable` _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18618
+```
+-->
+
 A `boolean` property that determines whether the window can be manually minimized by user.
 
 On Linux the setter is a no-op, although the getter returns `true`.
 
 #### `win.maximizable` _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18618
+```
+-->
 
 A `boolean` property that determines whether the window can be manually maximized by user.
 
@@ -599,14 +938,35 @@ On Linux the setter is a no-op, although the getter returns `true`.
 
 #### `win.fullScreenable`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18618
+```
+-->
+
 A `boolean` property that determines whether the maximize/zoom window button toggles fullscreen mode or
 maximizes the window.
 
 #### `win.resizable`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18618
+```
+-->
+
 A `boolean` property that determines whether the window can be manually resized by user.
 
 #### `win.closable` _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18618
+```
+-->
 
 A `boolean` property that determines whether the window can be manually closed by user.
 
@@ -614,11 +974,25 @@ On Linux the setter is a no-op, although the getter returns `true`.
 
 #### `win.movable` _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18618
+```
+-->
+
 A `boolean` property that determines Whether the window can be moved by user.
 
 On Linux the setter is a no-op, although the getter returns `true`.
 
 #### `win.excludedFromShownWindowsMenu` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/17404
+```
+-->
 
 A `boolean` property that determines whether the window is excluded from the application’s Windows menu. `false` by default.
 
@@ -639,11 +1013,25 @@ Menu.setApplicationMenu(menu)
 
 #### `win.accessibleTitle`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/19698
+```
+-->
+
 A `string` property that defines an alternative title provided only to
 accessibility tools such as screen readers. This string is not directly
 visible to users.
 
 #### `win.snapped` _Windows_ _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/46079
+```
+-->
 
 A `boolean` property that indicates whether the window is arranged via [Snap.](https://support.microsoft.com/en-us/windows/snap-your-windows-885a9b1e-a983-a3b1-16cd-c531795e6241)
 
@@ -676,6 +1064,13 @@ the app icon if the window or app is not already focused.
 
 #### `win.blur()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1137
+```
+-->
+
 Removes focus from the window.
 
 Not supported on Wayland (Linux).
@@ -686,6 +1081,13 @@ Returns `boolean` - Whether the window is focused.
 
 #### `win.isDestroyed()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3510
+```
+-->
+
 Returns `boolean` - Whether the window is destroyed.
 
 #### `win.show()`
@@ -693,6 +1095,13 @@ Returns `boolean` - Whether the window is destroyed.
 Shows and gives focus to the window.
 
 #### `win.showInactive()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/717
+```
+-->
 
 Shows the window but doesn't focus on it.
 
@@ -708,6 +1117,13 @@ Returns `boolean` - Whether the window is visible to the user in the foreground 
 
 #### `win.isModal()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6140
+```
+-->
+
 Returns `boolean` - Whether current window is a modal window.
 
 #### `win.maximize()`
@@ -720,6 +1136,13 @@ isn't being displayed already.
 Unmaximizes the window.
 
 #### `win.isMaximized()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/437
+```
+-->
 
 Returns `boolean` - Whether the window is maximized.
 
@@ -754,6 +1177,13 @@ Returns `boolean` - Whether the window is in fullscreen mode.
 
 #### `win.setSimpleFullScreen(flag)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10254
+```
+-->
+
 * `flag` boolean
 
 Enters or leaves simple fullscreen mode.
@@ -762,13 +1192,34 @@ Simple fullscreen mode emulates the native fullscreen behavior found in versions
 
 #### `win.isSimpleFullScreen()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10254
+```
+-->
+
 Returns `boolean` - Whether the window is in simple (pre-Lion) fullscreen mode.
 
 #### `win.isNormal()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13290
+```
+-->
+
 Returns `boolean` - Whether the window is in normal state (not maximized, not minimized, not in fullscreen mode).
 
 #### `win.setAspectRatio(aspectRatio[, extraSize])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2250
+```
+-->
 
 * `aspectRatio` Float - The aspect ratio to maintain for some portion of the
 content view.
@@ -795,6 +1246,13 @@ APIs like `win.setSize`.
 To reset an aspect ratio, pass 0 as the `aspectRatio` value: `win.setAspectRatio(0)`.
 
 #### `win.setBackgroundColor(backgroundColor)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/14972
+```
+-->
 
 * `backgroundColor` string - Color in Hex, RGB, RGBA, HSL, HSLA or named CSS color format. The alpha channel is optional for the hex type.
 
@@ -826,6 +1284,13 @@ Sets the background color of the window. See [Setting `backgroundColor`](#settin
 
 #### `win.previewFile(path[, displayName])` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7592
+```
+-->
+
 * `path` string - The absolute path to the file to preview with QuickLook. This
   is important as Quick Look uses the file name and file extension on the path
   to determine the content type of the file to open.
@@ -837,9 +1302,23 @@ Uses [Quick Look][quick-look] to preview a file at a given path.
 
 #### `win.closeFilePreview()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8038
+```
+-->
+
 Closes the currently open [Quick Look][quick-look] panel.
 
 #### `win.setBounds(bounds[, animate])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1545
+```
+-->
 
 * `bounds` Partial\<[Rectangle](structures/rectangle.md)\>
 * `animate` boolean (optional) _macOS_
@@ -868,6 +1347,13 @@ console.log(win.getBounds())
 
 #### `win.getBounds()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1545
+```
+-->
+
 Returns [`Rectangle`](structures/rectangle.md) - The `bounds` of the window as `Object`.
 
 > [!NOTE]
@@ -878,6 +1364,13 @@ Returns [`Rectangle`](structures/rectangle.md) - The `bounds` of the window as `
 
 #### `win.getBackgroundColor()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21448
+```
+-->
+
 Returns `string` - Gets the background color of the window in Hex (`#RRGGBB`) format.
 
 See [Setting `backgroundColor`](#setting-the-backgroundcolor-property).
@@ -886,6 +1379,13 @@ See [Setting `backgroundColor`](#setting-the-backgroundcolor-property).
 > The alpha value is _not_ returned alongside the red, green, and blue values.
 
 #### `win.setContentBounds(bounds[, animate])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6654
+```
+-->
 
 * `bounds` [Rectangle](structures/rectangle.md)
 * `animate` boolean (optional) _macOS_
@@ -897,9 +1397,23 @@ On Wayland (Linux), has the same limitations as `setContentSize` and `setPositio
 
 #### `win.getContentBounds()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6654
+```
+-->
+
 Returns [`Rectangle`](structures/rectangle.md) - The `bounds` of the window's client area as `Object`.
 
 #### `win.getNormalBounds()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13290
+```
+-->
 
 Returns [`Rectangle`](structures/rectangle.md) - Contains the window bounds of the normal state
 
@@ -908,11 +1422,25 @@ Returns [`Rectangle`](structures/rectangle.md) - Contains the window bounds of t
 
 #### `win.setEnabled(enable)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/11832
+```
+-->
+
 * `enable` boolean
 
 Disable or enable the window.
 
 #### `win.isEnabled()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6140
+```
+-->
 
 Returns `boolean` - whether the window is enabled.
 
@@ -932,6 +1460,13 @@ Returns `Integer[]` - Contains the window's width and height.
 
 #### `win.setContentSize(width, height[, animate])`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/327
+```
+-->
+
 * `width` Integer
 * `height` Integer
 * `animate` boolean (optional) _macOS_
@@ -941,6 +1476,13 @@ Resizes the window's client area (e.g. the web page) to `width` and `height`.
 On Wayland (Linux), may not work as some window managers restrict programmatic window resizing.
 
 #### `win.getContentSize()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/327
+```
+-->
 
 Returns `Integer[]` - Contains the window's client area's width and height.
 
@@ -978,11 +1520,25 @@ Returns `boolean` - Whether the window can be manually resized by the user.
 
 #### `win.setMovable(movable)` _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4156
+```
+-->
+
 * `movable` boolean
 
 Sets whether the window can be moved by user. On Linux does nothing.
 
 #### `win.isMovable()` _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4156
+```
+-->
 
 Returns `boolean` - Whether the window can be moved by user.
 
@@ -990,11 +1546,25 @@ On Linux always returns `true`.
 
 #### `win.setMinimizable(minimizable)` _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4156
+```
+-->
+
 * `minimizable` boolean
 
 Sets whether the window can be manually minimized by user. On Linux does nothing.
 
 #### `win.isMinimizable()` _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4156
+```
+-->
 
 Returns `boolean` - Whether the window can be manually minimized by the user.
 
@@ -1002,11 +1572,25 @@ On Linux always returns `true`.
 
 #### `win.setMaximizable(maximizable)` _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4156
+```
+-->
+
 * `maximizable` boolean
 
 Sets whether the window can be manually maximized by user. On Linux does nothing.
 
 #### `win.isMaximizable()` _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4156
+```
+-->
 
 Returns `boolean` - Whether the window can be manually maximized by user.
 
@@ -1014,15 +1598,36 @@ On Linux always returns `true`.
 
 #### `win.setFullScreenable(fullscreenable)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4215
+```
+-->
+
 * `fullscreenable` boolean
 
 Sets whether the maximize/zoom window button toggles fullscreen mode or maximizes the window.
 
 #### `win.isFullScreenable()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4215
+```
+-->
+
 Returns `boolean` - Whether the maximize/zoom window button toggles fullscreen mode or maximizes the window.
 
 #### `win.setClosable(closable)` _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4156
+```
+-->
 
 * `closable` boolean
 
@@ -1030,17 +1635,38 @@ Sets whether the window can be manually closed by user. On Linux does nothing.
 
 #### `win.isClosable()` _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4156
+```
+-->
+
 Returns `boolean` - Whether the window can be manually closed by user.
 
 On Linux always returns `true`.
 
 #### `win.setHiddenInMissionControl(hidden)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/36092
+```
+-->
+
 * `hidden` boolean
 
 Sets whether the window will be hidden when the user toggles into mission control.
 
 #### `win.isHiddenInMissionControl()` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/36092
+```
+-->
 
 Returns `boolean` - Whether the window will be hidden when the user toggles into mission control.
 
@@ -1073,6 +1699,13 @@ Not supported on Wayland (Linux).
 
 #### `win.moveAbove(mediaSourceId)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18926
+```
+-->
+
 * `mediaSourceId` string - Window id in the format of DesktopCapturerSource's id. For example "window:1869:0".
 
 Moves window above the source window in the sense of z-order. If the
@@ -1080,6 +1713,13 @@ Moves window above the source window in the sense of z-order. If the
 this method throws an error.
 
 #### `win.moveTop()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12485
+```
+-->
 
 Moves window to top(z-order) regardless of focus.
 
@@ -1124,6 +1764,13 @@ Returns `string` - The title of the native window.
 
 #### `win.setSheetOffset(offsetY[, offsetX])` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4922
+```
+-->
+
 * `offsetY` Float
 * `offsetX` Float (optional)
 
@@ -1157,6 +1804,13 @@ Starts or stops flashing the window to attract user's attention.
 
 #### `win.setSkipTaskbar(skip)` _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/404
+```
+-->
+
 * `skip` boolean
 
 Makes the window not show in the taskbar.
@@ -1173,6 +1827,13 @@ Returns `boolean` - Whether the window is in kiosk mode.
 
 #### `win.isTabletMode()` _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25209
+```
+-->
+
 Returns `boolean` - Whether the window is in Windows 10 tablet mode.
 
 Since Windows 10 users can [use their PC as tablet](https://support.microsoft.com/en-us/help/17210/windows-10-use-your-pc-like-a-tablet),
@@ -1184,6 +1845,13 @@ can be used to listen to changes to tablet mode.
 
 #### `win.getMediaSourceId()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18926
+```
+-->
+
 Returns `string` - Window id in the format of DesktopCapturerSource's id. For example "window:1324:0".
 
 More precisely the format is `window:id:other_id` where `id` is `HWND` on
@@ -1193,12 +1861,26 @@ top level window.
 
 #### `win.getNativeWindowHandle()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4023
+```
+-->
+
 Returns `Buffer` - The platform-specific handle of the window.
 
 The native type of the handle is `HWND` on Windows, `NSView*` on macOS, and
 `Window` (`unsigned long`) on Linux.
 
 #### `win.hookWindowMessage(message, callback)` _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3231
+```
+-->
 
 * `message` Integer
 * `callback` Function
@@ -1210,17 +1892,38 @@ the message is received in the WndProc.
 
 #### `win.isWindowMessageHooked(message)` _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3231
+```
+-->
+
 * `message` Integer
 
 Returns `boolean` - `true` or `false` depending on whether the message is hooked.
 
 #### `win.unhookWindowMessage(message)` _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3231
+```
+-->
+
 * `message` Integer
 
 Unhook the window message.
 
 #### `win.unhookAllWindowMessages()` _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3231
+```
+-->
 
 Unhooks all of the window messages.
 
@@ -1233,6 +1936,13 @@ will show in window's title bar.
 
 #### `win.getRepresentedFilename()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/493
+```
+-->
+
 Returns `string` - The pathname of the file the window represents.
 
 #### `win.setDocumentEdited(edited)` _macOS_
@@ -1243,6 +1953,13 @@ Specifies whether the window’s document has been edited, and the icon in title
 bar will become gray when set to `true`.
 
 #### `win.isDocumentEdited()` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/493
+```
+-->
 
 Returns `boolean` - Whether the window's document has been edited.
 
@@ -1271,6 +1988,13 @@ Returns `Promise<NativeImage>` - Resolves with a [NativeImage](native-image.md)
 Captures a snapshot of the page within `rect`. Omitting `rect` will capture the whole visible page. If the page is not visible, `rect` may be empty. The page is considered visible when its browser window is hidden and the capturer count is non-zero. If you would like the page to stay hidden, you should ensure that `stayHidden` is set to true. The image has the page's device scale factor (for offscreen rendering, `webPreferences.offscreen.deviceScaleFactor`), so `image.getSize()` is in DIPs and `image.toBitmap()` holds the full-resolution pixels.
 
 #### `win.loadURL(url[, options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3424
+```
+-->
 
 * `url` string
 * `options` Object (optional)
@@ -1329,6 +2053,13 @@ win.loadURL('http://localhost:8000/post', {
 
 #### `win.loadFile(filePath[, options])`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/11565
+```
+-->
+
 * `filePath` string
 * `options` Object (optional)
   * `query` Record\<string, string\> (optional) - Passed to `url.format()`.
@@ -1349,15 +2080,36 @@ Same as `webContents.reload`.
 
 #### `win.setMenu(menu)` _Linux_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/105
+```
+-->
+
 * `menu` Menu | null
 
 Sets the `menu` as the window's menu bar.
 
 #### `win.removeMenu()` _Linux_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16570
+```
+-->
+
 Remove the window's menu bar.
 
 #### `win.setProgressBar(progress[, options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/655
+```
+-->
 
 * `progress` Double
 * `options` Object (optional)
@@ -1379,6 +2131,13 @@ of the app's actual `.desktop` file. Indeterminate mode is not supported.
 
 #### `win.setOverlayIcon(overlay, description)` _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1106
+```
+-->
+
 * `overlay` [NativeImage](native-image.md) | null - the icon to display on the bottom
 right corner of the taskbar icon. If this parameter is `null`, the overlay is
 cleared
@@ -1390,6 +2149,13 @@ convey some sort of application status or to passively notify the user.
 
 #### `win.invalidateShadow()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/32452
+```
+-->
+
 Invalidates the window shadow so that it is recomputed based on the current window shape.
 
 `BrowserWindows` that are transparent can sometimes leave behind visual artifacts on macOS.
@@ -1397,15 +2163,36 @@ This method can be used to clear these artifacts when, for example, performing a
 
 #### `win.setHasShadow(hasShadow)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4202
+```
+-->
+
 * `hasShadow` boolean
 
 Sets whether the window should have a shadow.
 
 #### `win.hasShadow()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4202
+```
+-->
+
 Returns `boolean` - Whether the window has a shadow.
 
 #### `win.setOpacity(opacity)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10667
+```
+-->
 
 * `opacity` number - between 0.0 (fully transparent) and 1.0 (fully opaque)
 
@@ -1414,9 +2201,23 @@ Sets the opacity of the window. Out of bound number values are clamped to the
 
 #### `win.getOpacity()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10667
+```
+-->
+
 Returns `number` - between 0.0 (fully transparent) and 1.0 (fully opaque).
 
 #### `win.setShape(rects)` _Windows_ _Linux_ _Experimental_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13789
+```
+-->
 
 * `rects` [Rectangle[]](structures/rectangle.md) - Sets a shape on the window.
   Passing an empty list reverts the window to being rectangular.
@@ -1428,6 +2229,13 @@ the region will not be received by that window, but will fall through to
 whatever is behind the window.
 
 #### `win.setThumbarButtons(buttons)` _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2400
+```
+-->
 
 * `buttons` [ThumbarButton[]](structures/thumbar-button.md)
 
@@ -1467,6 +2275,13 @@ The `flags` is an array that can include following `string`s:
 
 #### `win.setThumbnailClip(region)` _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6497
+```
+-->
+
 * `region` [Rectangle](structures/rectangle.md) - Region of the window
 
 Sets the region of the window to show as the thumbnail image displayed when
@@ -1476,12 +2291,26 @@ the entire window by specifying an empty region:
 
 #### `win.setThumbnailToolTip(toolTip)` _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6762
+```
+-->
+
 * `toolTip` string
 
 Sets the toolTip that is displayed when hovering over the window thumbnail
 in the taskbar.
 
 #### `win.setAppDetails(options)` _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7952
+```
+-->
 
 * `options` Object
   * `appId` string (optional) - Window's [App User Model ID](https://learn.microsoft.com/en-us/windows/win32/shell/appids).
@@ -1499,6 +2328,13 @@ Sets the properties for the window's taskbar button.
 > together. If one of those properties is not set, then neither will be used.
 
 #### `win.setAccentColor(accentColor)` _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/47741
+```
+-->
 
 * `accentColor` boolean | string | null - The accent color for the window. By default, follows user preference in System Settings. To reset to system default, pass `null`.
 
@@ -1534,6 +2370,13 @@ win.setAccentColor(null)
 
 #### `win.getAccentColor()` _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/47741
+```
+-->
+
 Returns `string | boolean` - the system accent color and highlighting of active window border in Hex RGB format.
 
 If a color has been set for the window that differs from the system accent color, the window accent color will
@@ -1541,9 +2384,23 @@ be returned. Otherwise, a boolean will be returned, with `true` indicating that 
 
 #### `win.showDefinitionForSelection()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/938
+```
+-->
+
 Same as `webContents.showDefinitionForSelection()`.
 
 #### `win.setIcon(icon)` _Windows_ _Linux_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5624
+```
+-->
 
 * `icon` [NativeImage](native-image.md) | string
 
@@ -1557,6 +2414,13 @@ Sets whether the window traffic light buttons should be visible.
 
 #### `win.setAutoHideMenuBar(hide)` _Windows_ _Linux_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/817
+```
+-->
+
 * `hide` boolean
 
 Sets whether the window menu bar should hide itself automatically. Once set the
@@ -1566,9 +2430,23 @@ If the menu bar is already visible, calling `setAutoHideMenuBar(true)` won't hid
 
 #### `win.isMenuBarAutoHide()` _Windows_ _Linux_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/817
+```
+-->
+
 Returns `boolean` - Whether menu bar automatically hides itself.
 
 #### `win.setMenuBarVisibility(visible)` _Windows_ _Linux_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/817
+```
+-->
 
 * `visible` boolean
 
@@ -1576,9 +2454,23 @@ Sets whether the menu bar should be visible. If the menu bar is auto-hide, users
 
 #### `win.isMenuBarVisible()` _Windows_ _Linux_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/817
+```
+-->
+
 Returns `boolean` - Whether the menu bar is visible.
 
 #### `win.isSnapped()` _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/46079
+```
+-->
 
 Returns `boolean` - whether the window is arranged via [Snap.](https://support.microsoft.com/en-us/windows/snap-your-windows-885a9b1e-a983-a3b1-16cd-c531795e6241)
 
@@ -1586,6 +2478,13 @@ The window is snapped via buttons shown when the mouse is hovered over window
 maximize button, or by dragging it to the edges of the screen.
 
 #### `win.setVisibleOnAllWorkspaces(visible[, options])` _macOS_ _Linux_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1309
+```
+-->
 
 * `visible` boolean
 * `options` Object (optional)
@@ -1606,12 +2505,26 @@ Sets whether the window should be visible on all workspaces.
 
 #### `win.isVisibleOnAllWorkspaces()` _macOS_ _Linux_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1309
+```
+-->
+
 Returns `boolean` - Whether the window is visible on all workspaces.
 
 > [!NOTE]
 > This API always returns false on Windows.
 
 #### `win.setIgnoreMouseEvents(ignore[, options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3706
+```
+-->
 
 * `ignore` boolean
 * `options` Object (optional)
@@ -1639,6 +2552,13 @@ new input region is applied with the window's next frame.
 > [the Reference section of this page](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/jj852244(v=ws.11)#reference)).
 
 #### `win.setContentProtection(enable)` _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6175
+```
+-->
 
 * `enable` boolean
 
@@ -1673,9 +2593,23 @@ See [here](https://github.com/electron/electron/issues/48258#issuecomment-326989
 
 #### `win.isContentProtected()` _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/47242
+```
+-->
+
 Returns `boolean` - whether or not content protection is currently enabled.
 
 #### `win.setFocusable(focusable)` _macOS_ _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6023
+```
+-->
 
 * `focusable` boolean
 
@@ -1685,9 +2619,23 @@ On macOS it does not remove the focus from the window.
 
 #### `win.isFocusable()` _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/28642
+```
+-->
+
 Returns `boolean` - Whether the window can be focused.
 
 #### `win.setParentWindow(parent)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6140
+```
+-->
 
 * `parent` BrowserWindow | null
 
@@ -1696,13 +2644,34 @@ current window into a top-level window.
 
 #### `win.getParentWindow()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6140
+```
+-->
+
 Returns `BrowserWindow | null` - The parent window or `null` if there is no parent.
 
 #### `win.getChildWindows()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6140
+```
+-->
+
 Returns `BrowserWindow[]` - All child windows.
 
 #### `win.setAutoHideCursor(autoHide)` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8092
+```
+-->
 
 * `autoHide` boolean
 
@@ -1710,34 +2679,83 @@ Controls whether to hide cursor when typing.
 
 #### `win.selectPreviousTab()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10321
+```
+-->
+
 Selects the previous tab when native tabs are enabled and there are other
 tabs in the window.
 
 #### `win.selectNextTab()` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10321
+```
+-->
 
 Selects the next tab when native tabs are enabled and there are other
 tabs in the window.
 
 #### `win.showAllTabs()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/38965
+```
+-->
+
 Shows or hides the tab overview when native tabs are enabled.
 
 #### `win.mergeAllWindows()` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10321
+```
+-->
 
 Merges all windows into one window with multiple tabs when native tabs
 are enabled and there is more than one open window.
 
 #### `win.moveTabToNewWindow()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10321
+```
+-->
+
 Moves the current tab into a new window if native tabs are enabled and
 there is more than one tab in the current window.
 
 #### `win.toggleTabBar()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10321
+```
+-->
+
 Toggles the visibility of the tab bar if native tabs are enabled and
 there is only one tab in the current window.
 
 #### `win.addTabbedWindow(browserWindow)` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10508
+```
+-->
 
 * `browserWindow` BrowserWindow
 
@@ -1757,6 +2775,13 @@ will remove the vibrancy effect on the window. The `animationDuration` parameter
 
 #### `win.setBackgroundMaterial(material)` _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/38163
+```
+-->
+
 * `material` string
   * `auto` - Let the Desktop Window Manager (DWM) automatically decide the system-drawn backdrop material for this window. This is the default.
   * `none` - Don't draw any system backdrop.
@@ -1773,6 +2798,13 @@ See the [Windows documentation](https://learn.microsoft.com/en-us/windows/win32/
 
 #### `win.setWindowButtonPosition(position)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/37094
+```
+-->
+
 * `position` [Point](structures/point.md) | null
 
 Set a custom position for the traffic light buttons in frameless window.
@@ -1780,10 +2812,24 @@ Passing `null` will reset the position to default.
 
 #### `win.getWindowButtonPosition()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/37094
+```
+-->
+
 Returns `Point | null` - The custom position for the traffic light buttons in
 frameless window, `null` will be returned when there is no custom position.
 
 #### `win.setTouchBar(touchBar)` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
 
 * `touchBar` TouchBar | null
 
@@ -1797,6 +2843,16 @@ machine has a touch bar.
 
 #### `win.setBrowserView(browserView)` _Deprecated_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9166
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/35658
+    breaking-changes-header: deprecated-browserview
+```
+-->
+
 * `browserView` [BrowserView](browser-view.md) | null - Attach `browserView` to `win`.
 If there are other `BrowserView`s attached, they will be removed from
 this window.
@@ -1807,6 +2863,16 @@ this window.
 
 #### `win.getBrowserView()` _Deprecated_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9166
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/35658
+    breaking-changes-header: deprecated-browserview
+```
+-->
+
 Returns `BrowserView | null` - The `BrowserView` attached to `win`. Returns `null`
 if one is not attached. Throws an error if multiple `BrowserView`s are attached.
 
@@ -1815,6 +2881,16 @@ if one is not attached. Throws an error if multiple `BrowserView`s are attached.
 > [`WebContentsView`](web-contents-view.md) class.
 
 #### `win.addBrowserView(browserView)` _Deprecated_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16148
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/35658
+    breaking-changes-header: deprecated-browserview
+```
+-->
 
 * `browserView` [BrowserView](browser-view.md)
 
@@ -1826,6 +2902,16 @@ Replacement API for setBrowserView supporting work with multi browser views.
 
 #### `win.removeBrowserView(browserView)` _Deprecated_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16148
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/35658
+    breaking-changes-header: deprecated-browserview
+```
+-->
+
 * `browserView` [BrowserView](browser-view.md)
 
 > [!WARNING]
@@ -1833,6 +2919,16 @@ Replacement API for setBrowserView supporting work with multi browser views.
 > [`WebContentsView`](web-contents-view.md) class.
 
 #### `win.setTopBrowserView(browserView)` _Deprecated_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/27007
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/35658
+    breaking-changes-header: deprecated-browserview
+```
+-->
 
 * `browserView` [BrowserView](browser-view.md)
 
@@ -1845,6 +2941,16 @@ Throws an error if `browserView` is not attached to `win`.
 
 #### `win.getBrowserViews()` _Deprecated_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16148
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/35658
+    breaking-changes-header: deprecated-browserview
+```
+-->
+
 Returns `BrowserView[]` - a sorted by z-index array of all BrowserViews that have been attached
 with `addBrowserView` or `setBrowserView`. The top-most BrowserView is the last element of the array.
 
@@ -1853,6 +2959,13 @@ with `addBrowserView` or `setBrowserView`. The top-most BrowserView is the last 
 > [`WebContentsView`](web-contents-view.md) class.
 
 #### `win.setTitleBarOverlay(options)` _Windows_ _Linux_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/33066
+```
+-->
 
 * `options` Object
   * `color` String (optional) - The CSS color of the Window Controls Overlay when enabled.

@@ -45,6 +45,13 @@ The `safeStorage` module has the following methods:
 
 ### `safeStorage.isAsyncEncryptionAvailable()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/49054
+```
+-->
+
 Returns `Promise<boolean>` - Resolves with whether encryption is available for
 asynchronous safeStorage operations.
 
@@ -54,11 +61,25 @@ The returned promise resolves once initialization completes.
 
 ### `safeStorage.encryptStringAsync(plainText)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/49054
+```
+-->
+
 * `plainText` string
 
 Returns `Promise<Buffer>` -  An array of bytes representing the encrypted string.
 
 ### `safeStorage.decryptStringAsync(encrypted)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/49054
+```
+-->
 
 * `encrypted` Buffer
 
@@ -70,6 +91,13 @@ Returns `Promise<Object>` - Resolve with an object containing the following:
 
 ### `safeStorage.setUsePlainTextEncryption(usePlainText)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/38873
+```
+-->
+
 * `usePlainText` boolean
 
 This function on Linux will force the module to use an in memory password for creating
@@ -78,6 +106,13 @@ manager cannot be determined for the current active desktop environment. This fu
 is a no-op on Windows and MacOS.
 
 ### `safeStorage.getSelectedStorageBackend()` _Linux_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/38873
+```
+-->
 
 Returns `string` - User friendly name of the password manager selected on Linux.
 
