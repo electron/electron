@@ -411,6 +411,57 @@ describe('contextBridge', () => {
         expect(result).toEqual({ observed: false, value: 'proxied-ok' });
       });
 
+      it('should keep a pending proxied promise alive across garbage collection', async () => {
+        await makeBindingWindow(() => {
+          let settle: (value: string) => void;
+          contextBridge.exposeInMainWorld('example', {
+            getPending: () =>
+              new Promise((resolve) => {
+                settle = resolve;
+              }),
+            settle: () => settle('settled-after-gc')
+          });
+        });
+        // Only the promise returned by .then() on the proxied promise is kept,
+        // so the proxied promise itself is reachable only through the bridge
+        // while the source is pending.
+        await callWithBindings((root: any) => {
+          root.derived = root.example.getPending().then((value: string) => value);
+        });
+        await forceGCOnWindow();
+        const result = await callWithBindings((root: any) => {
+          root.example.settle();
+          return root.derived;
+        });
+        expect(result).toBe('settled-after-gc');
+      });
+
+      it('should reject the proxied promise when its result cannot be sent over the bridge', async () => {
+        await makeBindingWindow(() => {
+          contextBridge.exposeInMainWorld('example', {
+            getPoisoned: () =>
+              new Promise((resolve) =>
+                setTimeout(() =>
+                  resolve({
+                    get boom() {
+                      throw new Error('boom');
+                    }
+                  })
+                )
+              )
+          });
+        });
+        const result = await callWithBindings(async (root: any) => {
+          try {
+            await root.example.getPoisoned();
+            return null;
+          } catch (e) {
+            return [e instanceof Error, (e as Error).message];
+          }
+        });
+        expect(result).toEqual([true, 'Uncaught Error: boom']);
+      });
+
       it('should proxy methods', async () => {
         await makeBindingWindow(() => {
           contextBridge.exposeInMainWorld('example', {
