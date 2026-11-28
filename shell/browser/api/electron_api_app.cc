@@ -758,17 +758,26 @@ void App::AllowCertificateError(
       gin_helper::internal::Event::New(isolate);
   v8::Local<v8::Object> event_object =
       event->GetWrapper(isolate).ToLocalChecked();
-  std::string error = net::ErrorToString(cert_error);
+  v8::Local<v8::Value> url = gin::ConvertToV8(isolate, request_url);
+  v8::Local<v8::Value> error =
+      gin::ConvertToV8(isolate, net::ErrorToString(cert_error));
   v8::Local<v8::Value> cert = gin::ConvertToV8(isolate, ssl_info.cert);
   v8::Local<v8::Value> callback_value =
       gin::ConvertToV8(isolate, adapted_callback);
-  // The same event is emitted on the WebContents, then on app.
-  if (WebContents* api_web_contents = WebContents::From(web_contents)) {
-    api_web_contents->EmitWithoutEvent("certificate-error", event_object,
-                                       request_url, error, cert, callback_value,
+  // The same event is emitted on the WebContents, then on app. A WebContents
+  // listener may invoke `callback` synchronously (invalidating `request_url`)
+  // or destroy `web_contents`, so convert `web_contents` to its V8 wrapper
+  // before the first emit so app still receives the destroyed wrapper.
+  WebContents* api_web_contents =
+      web_contents ? WebContents::From(web_contents) : nullptr;
+  v8::Local<v8::Value> web_contents_value =
+      gin::ConvertToV8(isolate, web_contents);
+  if (api_web_contents) {
+    api_web_contents->EmitWithoutEvent("certificate-error", event_object, url,
+                                       error, cert, callback_value,
                                        is_main_frame_request);
   }
-  EmitWithoutEvent("certificate-error", event_object, web_contents, request_url,
+  EmitWithoutEvent("certificate-error", event_object, web_contents_value, url,
                    error, cert, callback_value, is_main_frame_request);
 
   // Deny the certificate by default.
@@ -806,6 +815,8 @@ base::OnceClosure App::SelectClientCertificate(
   v8::Local<v8::Value> callback_value = gin::ConvertToV8(
       isolate, base::BindOnce(&OnClientCertificateSelected, isolate,
                               shared_delegate, shared_identities));
+  v8::Local<v8::Value> web_contents_value =
+      gin::ConvertToV8(isolate, web_contents);
   // The same event is emitted on the WebContents, then on app. |web_contents|
   // is null for requests that did not originate from a renderer (e.g.
   // net.fetch / utilityProcess); app surfaces those with a null WebContents.
@@ -816,8 +827,8 @@ base::OnceClosure App::SelectClientCertificate(
                                        event_object, host_and_port, certs,
                                        callback_value);
   }
-  EmitWithoutEvent("select-client-certificate", event_object, web_contents,
-                   host_and_port, certs, callback_value);
+  EmitWithoutEvent("select-client-certificate", event_object,
+                   web_contents_value, host_and_port, certs, callback_value);
 
   // Default to first certificate from the platform store. The JS callback may
   // have already run synchronously and moved the identity out, so guard for it.
