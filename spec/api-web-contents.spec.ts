@@ -6845,6 +6845,39 @@ describe('webContents module', { retry: 0 }, () => {
       const result = await w.webContents.executeJavaScript('runTest(true)', true);
       expect(result).toBe(true);
     });
+
+    ifit(isTestingBindingAvailable())('places the mute button at the trailing edge of the bottom controls', async () => {
+      const w = new BrowserWindow({ show: false });
+      await w.loadFile(path.join(fixturesPath, 'api', 'picture-in-picture.html'));
+      await w.webContents.executeJavaScript(
+        `(async () => {
+          if (video.readyState < HTMLMediaElement.HAVE_METADATA) {
+            await new Promise((resolve) => video.addEventListener('loadedmetadata', resolve, { once: true }));
+          }
+          await video.requestPictureInPicture();
+          return true;
+        })()`,
+        true
+      );
+
+      const testing = process._linkedBinding('electron_common_testing');
+      let layout: any = null;
+      await waitUntil(() => {
+        layout = testing.getVideoPictureInPictureLayoutForTesting(w.webContents);
+        return layout !== null;
+      });
+
+      const { windowSize, originBounds, muteButtonBounds: mute } = layout;
+      expect(mute).toBeDefined();
+      // The bounds are logical (unmirrored), so in every locale the mute button
+      // belongs on the bottom row at the trailing edge, not over the source
+      // title at the leading edge of the top row.
+      expect(mute.x).toBeGreaterThan(windowSize.width / 2);
+      expect(mute.y).toBeGreaterThan(windowSize.height / 2);
+      expect(mute.x + mute.width).toBeLessThanOrEqual(windowSize.width);
+      expect(mute.y + mute.height).toBeLessThanOrEqual(windowSize.height);
+      expect(mute.y).toBeGreaterThanOrEqual(originBounds.y + originBounds.height);
+    });
   });
 
   describe('Shared Workers', () => {
