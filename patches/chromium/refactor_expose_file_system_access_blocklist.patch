@@ -62,6 +62,9 @@ It also carries the DCHECK(path.IsAbsolute()) that replaced the
 CHECK(path.IsAbsolute(), base::NotFatalUntil::M161) at the top of
 ShouldBlockAccessToPath() in that version.
 
+As of 160.0.8191.0, it no longer carries the .mvn kBlockWrite suffix rule,
+which was removed upstream again in that version.
+
 diff --git a/chrome/browser/file_system_access/BUILD.gn b/chrome/browser/file_system_access/BUILD.gn
 index a72d5994e39d8f299eb8b297b7907a1327c0a307..a7bd2ac0e07286c65fab2c22183439e747eef8a9 100644
 --- a/chrome/browser/file_system_access/BUILD.gn
@@ -76,10 +79,10 @@ index a72d5994e39d8f299eb8b297b7907a1327c0a307..a7bd2ac0e07286c65fab2c22183439e7
      "file_system_access_permission_context_factory.cc",
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_blocklist.cc b/chrome/browser/file_system_access/chrome_file_system_access_blocklist.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..e67f6ef0bb4d3a9cba58b1243391ea0f4d532fc2
+index 0000000000000000000000000000000000000000..01ae23a3dd9234bb55ed137808074180f963de0c
 --- /dev/null
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_blocklist.cc
-@@ -0,0 +1,844 @@
+@@ -0,0 +1,839 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -417,11 +420,6 @@ index 0000000000000000000000000000000000000000..e67f6ef0bb4d3a9cba58b1243391ea0f
 +      // work. See crbug.com/465668234, crbug.com/553115714,
 +      // crbug.com/571913154, crbug.com/572269631, and crbug.com/577352729.
 +      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".git"),
-+                              BlockType::kBlockWrite),
-+      // Block write access to */.mvn, which holds Maven project and JVM
-+      // configuration (such as jvm.config, maven.config, and extensions.xml),
-+      // see crbug.com/578500839.
-+      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".mvn"),
 +                              BlockType::kBlockWrite),
 +#if BUILDFLAG(IS_WIN)
 +      // Some Windows specific directories to block, basically all apps, the
@@ -925,10 +923,10 @@ index 0000000000000000000000000000000000000000..e67f6ef0bb4d3a9cba58b1243391ea0f
 +  return true;
 +}
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-index cde3f42b3caf1986f093b9f2b842d9d2fe48b996..5562d145357f255080e988c0e30f0cf4d10a2980 100644
+index cb3dafe448295ec200e35796ffa814b0e7a2e1b4..5562d145357f255080e988c0e30f0cf4d10a2980 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-@@ -268,488 +268,8 @@ void ShowFileSystemAccessDangerousFileDialogOnUIThread(
+@@ -268,483 +268,8 @@ void ShowFileSystemAccessDangerousFileDialogOnUIThread(
  }
  #endif
  
@@ -1232,11 +1230,6 @@ index cde3f42b3caf1986f093b9f2b842d9d2fe48b996..5562d145357f255080e988c0e30f0cf4
 -      // crbug.com/571913154, crbug.com/572269631, and crbug.com/577352729.
 -      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".git"),
 -                              BlockType::kBlockWrite),
--      // Block write access to */.mvn, which holds Maven project and JVM
--      // configuration (such as jvm.config, maven.config, and extensions.xml),
--      // see crbug.com/578500839.
--      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".mvn"),
--                              BlockType::kBlockWrite),
 -#if BUILDFLAG(IS_WIN)
 -      // Some Windows specific directories to block, basically all apps, the
 -      // operating system itself, as well as configuration data for apps.
@@ -1417,7 +1410,7 @@ index cde3f42b3caf1986f093b9f2b842d9d2fe48b996..5562d145357f255080e988c0e30f0cf4
  // Match case aliases conservatively when revoking grants, as for removals.
  // This may also revoke a distinct case-variant path on a case-sensitive volume.
  bool IsSamePathIgnoreCase(const base::FilePath& first,
-@@ -758,21 +278,6 @@ bool IsSamePathIgnoreCase(const base::FilePath& first,
+@@ -753,21 +278,6 @@ bool IsSamePathIgnoreCase(const base::FilePath& first,
                              base::FilePath::CompareEqualIgnoreCase);
  }
  
@@ -1439,7 +1432,7 @@ index cde3f42b3caf1986f093b9f2b842d9d2fe48b996..5562d145357f255080e988c0e30f0cf4
  // Returns true if `child_path` is the same as or a descendant of
  // `parent_path`, ignoring case differences. Unlike
  // `base::FilePath::IsParent()`, this handles case-variant paths returned by
-@@ -785,311 +290,17 @@ bool IsPathOrDescendantIgnoreCase(
+@@ -780,311 +290,17 @@ bool IsPathOrDescendantIgnoreCase(
    if (child_path == parent_path || parent_path.IsParent(child_path)) {
      return true;
    }
