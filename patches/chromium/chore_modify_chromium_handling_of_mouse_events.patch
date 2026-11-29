@@ -11,10 +11,10 @@ actions in the non-client caption area.
 draggable regions to allow events to propagate to the underlying renderer.
 
 diff --git a/ui/events/event.h b/ui/events/event.h
-index 490fc0667568a0e207010b16e285e3443d87a0d0..58320d1148b92dcbc07ccb83f5f09e6eee2c9a80 100644
+index 0b6afad52df133b436232b08603cd6e697dd3b2e..8cfa9ad95f6889871917d17a092f9c6189af7c8c 100644
 --- a/ui/events/event.h
 +++ b/ui/events/event.h
-@@ -588,6 +588,9 @@ class EVENTS_EXPORT MouseEvent : public LocatedEvent {
+@@ -595,6 +595,9 @@ class EVENTS_EXPORT MouseEvent : public LocatedEvent {
  
    const PointerDetails& pointer_details() const { return pointer_details_; }
  
@@ -24,7 +24,7 @@ index 490fc0667568a0e207010b16e285e3443d87a0d0..58320d1148b92dcbc07ccb83f5f09e6e
    // Event:
    std::string ToString() const override;
    std::unique_ptr<Event> Clone() const override;
-@@ -617,6 +620,8 @@ class EVENTS_EXPORT MouseEvent : public LocatedEvent {
+@@ -624,6 +627,8 @@ class EVENTS_EXPORT MouseEvent : public LocatedEvent {
  
    // Structure for holding pointer details for implementing PointerEvents API.
    PointerDetails pointer_details_;

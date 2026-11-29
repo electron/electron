@@ -58,7 +58,7 @@ system font by checking if it's kCTFontPriorityAttribute is set to
 system priority.
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index 038ecd8b39cc0b1189084fefedba4159a4ef8a15..ce02486c637fe783ef71d2c8dbdf26a92604f17a 100644
+index 79a5e95f01ad7344e72153f55130b8a50be445f9..e299a8d5b5124185b93fb74b3fa7e4da09147180 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
 @@ -1172,6 +1172,7 @@ component("base") {
@@ -1013,7 +1013,7 @@ index 5b2d4c2531a37e0b99bc31dffb46e8d3ff94a0b0..2d5c9e1e8ab5e6eace41ee66bb6c9d6c
    return kAttributes;
  }
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 6abcc74e2b35bf8ac60157eb15f94abf4c34becb..8b1eaafca498b15b1b6c6be2655a74e2b3f9ab27 100644
+index ff9bdd1d9aa5b9fbe04893c945c50a4265ab7931..53dd563b30e346be7f97b790b9539678b1fe60f7 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -393,6 +393,7 @@ source_set("browser") {
@@ -1059,7 +1059,7 @@ index 119556d1bfc0fa79e75b2eb0bf1c67d10701c52b..94399663cbfb8b54e259da3908d2825c
    ui::AXTreeID parent_ax_tree_id_ = ui::AXTreeIDUnknown();
  
 diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
-index 031d41c19c84c4af95f701b56a6c1f4dd7dfa05b..716b5d4f51ba7eb28116055df9b6f59aed9c0937 100644
+index 71a351a24a92bc4ed745845f93f940e4c8292834..c32071fb828a3639936cd3156971c177940b72f7 100644
 --- a/content/browser/renderer_host/render_widget_host_view_mac.mm
 +++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
 @@ -58,6 +58,7 @@
@@ -1106,7 +1106,7 @@ index 031d41c19c84c4af95f701b56a6c1f4dd7dfa05b..716b5d4f51ba7eb28116055df9b6f59a
  }
  
  bool RenderWidgetHostViewMac::SyncIsWidgetForMainFrame(
-@@ -2615,20 +2622,26 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+@@ -2622,20 +2629,26 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
  void RenderWidgetHostViewMac::GetRenderWidgetAccessibilityToken(
      GetRenderWidgetAccessibilityTokenCallback callback) {
    base::ProcessId pid = getpid();
