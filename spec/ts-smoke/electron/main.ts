@@ -1379,6 +1379,9 @@ const win4 = new BrowserWindow({
   }
 });
 
+// @ts-expect-error Removed API
+new BrowserWindow({ webPreferences: { enableDeprecatedPaste: true } });
+
 win4.webContents.on('paint', (event, dirty, _image) => {
   console.log(dirty, _image.toBitmap());
 });
