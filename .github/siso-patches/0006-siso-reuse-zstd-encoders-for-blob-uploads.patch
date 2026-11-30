@@ -28,10 +28,10 @@ reused and treat a second Close as a no-op.
  2 files changed, 195 insertions(+), 13 deletions(-)
 
 diff --git a/siso/reapi/cas.go b/siso/reapi/cas.go
-index 75e1df7..4eba208 100644
+index 024664b..61cc5ea 100644
 --- a/siso/reapi/cas.go
 +++ b/siso/reapi/cas.go
-@@ -1083,21 +1083,30 @@ func (c *Client) encodeForBatchUpload(ctx context.Context, data blob.Data) (*rpb
+@@ -1099,21 +1099,30 @@ func (c *Client) encodeForBatchUpload(ctx context.Context, data blob.Data) (*rpb
  			Data:   b,
  		}, nil
  	}
@@ -74,7 +74,7 @@ index 75e1df7..4eba208 100644
  		Compressor: compressor,
  	}, nil
  }
-@@ -1317,7 +1326,9 @@ func newEncoderForCompressor(w io.Writer, compressor rpb.Compressor_Value) (io.W
+@@ -1333,7 +1342,9 @@ func newEncoderForCompressor(w io.Writer, compressor rpb.Compressor_Value) (io.W
  	case rpb.Compressor_IDENTITY:
  		return nopWriteCloser{w}, nil
  	case rpb.Compressor_ZSTD:
@@ -85,7 +85,7 @@ index 75e1df7..4eba208 100644
  	case rpb.Compressor_DEFLATE:
  		return flate.NewWriter(w, flate.DefaultCompression)
  	default:
-@@ -1325,6 +1336,51 @@ func newEncoderForCompressor(w io.Writer, compressor rpb.Compressor_Value) (io.W
+@@ -1341,6 +1352,51 @@ func newEncoderForCompressor(w io.Writer, compressor rpb.Compressor_Value) (io.W
  	}
  }
  
@@ -138,11 +138,11 @@ index 75e1df7..4eba208 100644
  	io.Writer
  }
 diff --git a/siso/reapi/cas_test.go b/siso/reapi/cas_test.go
-index ad194a1..33da659 100644
+index 89f6d83..aba2f49 100644
 --- a/siso/reapi/cas_test.go
 +++ b/siso/reapi/cas_test.go
-@@ -616,3 +616,129 @@ func TestCreateBatchUpdateBlobsRequestsWithCompression(t *testing.T) {
- 		t.Errorf("missingBlobs=%d; want=0", m)
+@@ -1101,3 +1101,129 @@ func TestGetWithBatchReadBlobs_LocalCache(t *testing.T) {
+ 		t.Errorf("LocalCache.HasContent(%s) = true after error; want false", missing)
  	}
  }
 +
