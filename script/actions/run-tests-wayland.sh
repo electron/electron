@@ -71,4 +71,8 @@ for _ in {1..100}; do
 	sleep 0.1
 done
 
+# DO NOT MERGE: protocol log of every Wayland request and event, to find what
+# resets the shaped window's input region in the setShape spec.
+export WAYLAND_DEBUG=client
+
 node "$@" --ozone-platform=wayland
