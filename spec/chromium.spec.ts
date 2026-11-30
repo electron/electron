@@ -5712,8 +5712,7 @@ describe('paste execCommand', { tags: ['serial'] }, () => {
   const readClipboard = async (w: BrowserWindow) => {
     await focusWebContents(w.webContents);
 
-    // No user gesture: these tests exercise the permission path, and a
-    // gesture on the requesting frame allows paste by itself.
+    // Run without a user gesture, as an ordinary page script would.
     const { focused, text } = await w.webContents.executeJavaScript(
       `
       new Promise((resolve) => {
@@ -5758,179 +5757,19 @@ describe('paste execCommand', { tags: ['serial'] }, () => {
     expect(await clipboard.readText()).toBe(text);
   });
 
-  it('does not execute with default permissions', async () => {
+  it('is not enabled by a permission check handler that allows everything', async () => {
     const w: BrowserWindow = new BrowserWindow({
       webPreferences: {
-        enableDeprecatedPaste: true,
         session: ses
       }
     });
     await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
-    const text = 'Sync Clipboard Disabled by default permissions';
+    ses.setPermissionCheckHandler(() => true);
+    const text = 'Sync Clipboard Disabled with permissive check handler';
     await clipboard.writeText(text);
     const paste = await readClipboard(w);
     expect(paste).toHaveLength(0);
     expect(await clipboard.readText()).toBe(text);
-  });
-
-  it('does not execute with permission denied', async () => {
-    const w: BrowserWindow = new BrowserWindow({
-      webPreferences: {
-        enableDeprecatedPaste: true,
-        session: ses
-      }
-    });
-    await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
-    ses.setPermissionCheckHandler((webContents, permission) => {
-      if (permission === 'deprecated-sync-clipboard-read') {
-        return false;
-      }
-      return true;
-    });
-    const text = 'Sync Clipboard Disabled by permission denied';
-    await clipboard.writeText(text);
-    const paste = await readClipboard(w);
-    expect(paste).toHaveLength(0);
-    expect(await clipboard.readText()).toBe(text);
-  });
-
-  it('can trigger paste event when permission is granted', async () => {
-    const w: BrowserWindow = new BrowserWindow({
-      webPreferences: {
-        enableDeprecatedPaste: true,
-        session: ses
-      }
-    });
-    await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
-    ses.setPermissionCheckHandler((webContents, permission) => {
-      if (permission === 'deprecated-sync-clipboard-read') {
-        return true;
-      }
-      return false;
-    });
-    const text = 'Sync Clipboard Test';
-    await clipboard.writeText(text);
-    const paste = await readClipboard(w);
-    expect(paste).toBe(text);
-  });
-
-  it('can trigger paste event when permission is granted for child windows', async () => {
-    const w: BrowserWindow = new BrowserWindow({
-      webPreferences: {
-        session: ses
-      }
-    });
-    await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
-    w.webContents.setWindowOpenHandler((details) => {
-      if (details.url === 'about:blank') {
-        return {
-          action: 'allow',
-          overrideBrowserWindowOptions: {
-            webPreferences: {
-              enableDeprecatedPaste: true,
-              session: ses
-            }
-          }
-        };
-      } else {
-        return {
-          action: 'deny'
-        };
-      }
-    });
-    ses.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
-      if (
-        requestingOrigin === `${webContents?.opener?.origin}/` &&
-        details.requestingUrl === 'about:blank' &&
-        permission === 'deprecated-sync-clipboard-read'
-      ) {
-        return true;
-      }
-      return false;
-    });
-    const childPromise = once(w.webContents, 'did-create-window') as Promise<
-      [BrowserWindow, Electron.DidCreateWindowDetails]
-    >;
-    w.webContents.executeJavaScript('window.open("about:blank")', true);
-    const [childWindow] = await childPromise;
-    expect(childWindow.webContents.opener).toBe(w.webContents.mainFrame);
-    const text = 'Sync Clipboard Test for Child Window';
-    await clipboard.writeText(text);
-    const paste = await readClipboard(childWindow);
-    expect(paste).toBe(text);
-  });
-
-  describe('user activation', () => {
-    // A cross-origin iframe next to a main frame that the user just clicked in.
-    let server: http.Server;
-    let crossOriginUrl: string;
-    beforeAll(async () => {
-      server = http.createServer((_req, res) => {
-        res.setHeader('content-type', 'text/html');
-        res.end('<!doctype html><body contenteditable>frame</body>');
-      });
-      crossOriginUrl = (await listen(server)).url;
-    });
-    afterAll(() => server.close());
-
-    const pasteIn = (frame: Electron.WebFrameMain) =>
-      frame.executeJavaScript(
-        `new Promise((resolve) => {
-          const timeout = setTimeout(() => resolve(''), 1000);
-          document.addEventListener('paste', (event) => {
-            clearTimeout(timeout);
-            event.preventDefault();
-            resolve(event.clipboardData.getData('text'));
-          }, { once: true });
-          document.execCommand('paste');
-        })`,
-        false
-      );
-
-    const clickMainFrame = async (w: BrowserWindow) => {
-      await focusWebContents(w.webContents);
-      w.webContents.sendInputEvent({ type: 'mouseDown', x: 5, y: 5, button: 'left', clickCount: 1 });
-      w.webContents.sendInputEvent({ type: 'mouseUp', x: 5, y: 5, button: 'left', clickCount: 1 });
-      await waitUntil(
-        async () => (await w.webContents.mainFrame.executeJavaScript('navigator.userActivation.isActive')) === true
-      );
-    };
-
-    it('lets the frame the user interacted with paste without a permission grant', async () => {
-      const w = new BrowserWindow({ show: true, webPreferences: { enableDeprecatedPaste: true, session: ses } });
-      await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
-      const text = 'paste with activation';
-      clipboard.writeText(text);
-      await clickMainFrame(w);
-      expect(await pasteIn(w.webContents.mainFrame)).toBe(text);
-    });
-
-    it('does not extend a click in the main frame to a cross-origin iframe', async () => {
-      const w = new BrowserWindow({ show: true, webPreferences: { enableDeprecatedPaste: true, session: ses } });
-      await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
-      await w.webContents.executeJavaScript(`new Promise((resolve) => {
-        const f = document.createElement('iframe');
-        f.style.cssText = 'position:absolute;top:200px;left:0;width:200px;height:100px';
-        f.src = ${JSON.stringify(crossOriginUrl)};
-        f.onload = resolve;
-        document.body.appendChild(f);
-      })`);
-      const iframe = w.webContents.mainFrame.frames[0];
-      const checks: string[] = [];
-      ses.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
-        if (permission === 'deprecated-sync-clipboard-read') checks.push(requestingOrigin);
-        return false;
-      });
-      const text = 'main frame click, iframe paste';
-      clipboard.writeText(text);
-      await clickMainFrame(w);
-      expect(await pasteIn(iframe)).toBe('');
-      // The iframe had no activation of its own, so the decision went to the
-      // check handler, attributed to the iframe.
-      expect(checks).not.toHaveLength(0);
-      for (const origin of checks) expect(origin).toBe(`${crossOriginUrl}/`);
-      expect(await clipboard.readText()).toBe(text);
-    });
   });
 });
 

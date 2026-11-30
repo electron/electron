@@ -47,10 +47,6 @@ class ElectronWebContentsUtilityHandlerImpl
   void GetFrameTokenDeprecated(
       int32_t routing_id,
       GetFrameTokenDeprecatedCallback callback) override;
-  void CanAccessClipboardDeprecated(
-      mojom::PermissionName name,
-      const blink::LocalFrameToken& frame_token,
-      CanAccessClipboardDeprecatedCallback callback) override;
   void SetPreloadCodeCache(const std::string& id,
                            const std::vector<uint8_t>& source_hash,
                            mojo_base::BigBuffer cache) override;

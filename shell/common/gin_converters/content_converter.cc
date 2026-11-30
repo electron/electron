@@ -217,8 +217,6 @@ v8::Local<v8::Value> Converter<blink::PermissionType>::ToV8(
       return StringToV8(isolate, "geolocation-approximate");
 
     // Permissions added by Electron
-    case blink::PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ:
-      return StringToV8(isolate, "deprecated-sync-clipboard-read");
     case blink::PermissionType::FILE_SYSTEM:
       return StringToV8(isolate, "fileSystem");
     case blink::PermissionType::ELECTRON_FULLSCREEN:
