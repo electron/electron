@@ -1,1 +1,1 @@
-electron-macos-arm64-1795922982-20092f311f.profdata 335ef6331fb0a56a3cbcdf17e428f8ae56eb23ebd2c090e509e4427962776eae
+electron-macos-arm64-1796074297-38a31facd7.profdata 5668716fd873d7fa58c6da74a0f4d9f0da2f3eee5bccf3a3a3cc3c4adba095e3
