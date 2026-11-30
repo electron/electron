@@ -393,11 +393,33 @@ ifdescribe(hasRealInput && !process.env.ELECTRON_SKIP_NATIVE_MODULE_TESTS)(
         console.log(`[setShape spec] ${message}`);
         return new Error(message);
       };
+      // On Wayland nothing says where a click will land: a focused window is
+      // only picked for the pointer once Weston repaints with the new
+      // stacking, and setShape() reaches the compositor with the next frame.
+      // So nudge the cursor around |point| until |page| sees a move there.
+      const nudgeUntilHovered = async (page: Page, point: Electron.Point, what: string) => {
+        await clearEvents(page);
+        let offset = 0;
+        try {
+          await waitUntil(
+            async () => {
+              offset = offset === 0 ? 2 : 0;
+              await moveTo(inWindow({ x: point.x + offset, y: point.y + offset }));
+              return (await count(page, 'mousemove')) > 0;
+            },
+            { rate: 100 }
+          );
+        } catch {
+          throw await fail(`${what} never got the pointer`);
+        }
+        if (offset !== 0) await moveTo(inWindow(point));
+      };
 
       // Inside first: a click that falls through activates the window below,
       // which a window manager (Weston's desktop-shell) then raises over the
       // shaped window.
       await glide(OUTSIDE, inWindow(INSIDE));
+      if (isWayland) await nudgeUntilHovered(shaped, INSIDE, 'the shaped window, inside its shape,');
       if (canHitTest) {
         const p = toScreen(inWindow(INSIDE));
         await waitUntilAt(p, 'the shaped window being hit tested inside its shape', () =>
@@ -416,6 +438,7 @@ ifdescribe(hasRealInput && !process.env.ELECTRON_SKIP_NATIVE_MODULE_TESTS)(
 
       await clearEvents(shaped);
       await glide(inWindow(INSIDE), inWindow(TARGET_CENTER));
+      if (isWayland) await nudgeUntilHovered(below, TARGET_CENTER, 'the window below, outside the shape,');
       if (canHitTest) {
         const p = toScreen(inWindow(TARGET_CENTER));
         await waitUntilAt(p, 'the window below being hit tested outside the shape', () =>
