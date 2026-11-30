@@ -77,9 +77,9 @@
 # Reports are not delivered to the reporting endpoint. Not root-caused.
 /connection-allowlist/tentative/*
 
-# test_driver.minimize_window() needs CDP Browser.getWindowForTarget.
-# TODO: remove once https://github.com/electron/electron/pull/55945 lands.
-* | * | *Action minimize_window not implemented*
+# test_driver.minimize_window() has no effect: Electron runs in a window under
+# Xvfb with no window manager, so nothing minimizes it.
+* | * | *failed to change window state to 'minimized'*
 /accelerometer/*
 /ambient-light/*
 /gyroscope/*

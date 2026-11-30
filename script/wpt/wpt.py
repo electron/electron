@@ -565,8 +565,6 @@ def runner_command(args, work, p, meta, report, extra):
   cmd += [f"--binary-arg={arg}" for arg in binary_args]
   if args.strip_feature_params:
     cmd.append('--electron-strip-feature-params')
-  if args.reftest_resize:
-    cmd.append('--electron-reftest-resize')
   if not has_ipv6():
     cmd += [
         '--no-enable-webtransport-h3', '--electron-explicit-webdriver-port'
@@ -792,10 +790,6 @@ def main():
       '--strip-feature-params',
       action='store_true',
       help='needed for builds with DCHECKs (electron/electron#55990)')
-  run_parser.add_argument(
-      '--reftest-resize',
-      action='store_true',
-      help='resize the window for reftests (needs electron/electron#55945)')
   run_parser.add_argument('--no-retry', action='store_true')
   run_parser.add_argument('--retry-limit',
                           type=int,

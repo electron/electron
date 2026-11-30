@@ -68,9 +68,8 @@ python3 script/wpt/wpt.py run --work /tmp/wpt --electron-dir ../out/Testing \
 - `baseline_wptfyi.py` builds the `latest` baseline from the wpt.fyi API.
 - `diff.py` compares reports with a baseline and writes the summary.
 - `product/` is a wptrunner product named `electron`. It reuses wptrunner's
-  Chrome support and adds what Electron needs: the shell app, a private X
-  server per browser instead of headless mode, and a reftest executor that
-  does not resize the window.
+  Chrome support and adds what Electron needs: the shell app and a private X
+  server per browser instead of headless mode.
 - `wpt_cli.py` starts the `wpt` command with that product available.
 - `shell/` is the Electron app the tests run in. It opens one window and
   mirrors Chrome's defaults for permissions and popups.

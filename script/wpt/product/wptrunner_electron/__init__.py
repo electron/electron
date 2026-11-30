@@ -11,8 +11,6 @@ Everything is reused from wptrunner's built-in `chrome` product except:
   * Experimental web platform features are off unless asked for, either with
   --enable-experimental or by passing the switches through --binary-arg.
   The chrome product turns them on when nothing is said.
-  * Reftests do not resize the window unless --electron-reftest-resize is
-  given; the shell app makes the content area 800x600 itself.
   * run_info gets the Electron and Chromium versions, so reports say what
   was tested.
 
@@ -72,15 +70,6 @@ def add_arguments(parser):
       "Start a private Xvfb for every browser instance. Windows sharing one X "
       "display take focus, fullscreen and the clipboard from each other.")
   group.add_argument(
-      "--electron-reftest-resize",
-      dest="electron_reftest_resize",
-      action="store_true",
-      default=False,
-      help=
-      "Resize the window for reftests through WebDriver like the chrome product "
-      "does. Needs CDP Browser.getWindowForTarget and Browser.setWindowBounds "
-      "(https://github.com/electron/electron/pull/55945).")
-  group.add_argument(
       "--electron-strip-feature-params",
       dest="electron_strip_feature_params",
       action="store_true",
@@ -131,8 +120,6 @@ def executor_kwargs(logger, test_type, test_environment, run_info_data,
   opts["args"] = args
   if "binary_args" in rv:
     rv["binary_args"] = args
-  if test_type == "reftest":
-    rv["electron_reftest_resize"] = kwargs.get("electron_reftest_resize", False)
   return rv
 
 
@@ -213,42 +200,6 @@ class ElectronBrowser(ChromeBrowser):
     return cmd
 
 
-class ElectronRefTestExecutor(ChromeDriverRefTestExecutor):
-  """Chrome's reftest executor without the window resize.
-
-  ChromeDriver resizes through CDP Browser.setWindowBounds, which Electron
-  does not implement, so the shell app sizes the content area to 800x600.
-
-  TODO: delete this class and the shell app's fixed size once
-  https://github.com/electron/electron/pull/55945 has landed on every
-  branch this runs against.
-  """
-
-  def __init__(self, *args, electron_reftest_resize=False, **kwargs):
-    super().__init__(*args, **kwargs)
-    self._resize = electron_reftest_resize
-
-  def do_test(self, test):
-    if self._resize:
-      return super().do_test(test)
-    size = self.protocol.webdriver.execute_script(
-        "return [window.innerWidth, window.innerHeight];")
-    if list(size) != [800, 600]:
-      self.logger.warning(
-          f"Electron viewport is {size[0]}x{size[1]}, expected 800x600")
-    result = self.implementation.run_test(test)
-    if (leak_part := getattr(self.protocol, "leak",
-                             None)) and (counters := leak_part.check()):
-      result.setdefault("extra", {})["leak_counters"] = counters
-    if self.debug_test and result["status"] in ["PASS", "FAIL", "ERROR"
-                                                ] and "extra" in result:
-      self.protocol.debug.load_reftest_analyzer(test, result)
-    file_result, subtest_results = self.convert_result(test, result)
-    if self.enable_tracing:
-      file_result.extra["trace"] = self.protocol.tracing.get_trace()
-    return file_result, subtest_results
-
-
 def get_product():
   return Product(
       name="electron",
@@ -261,7 +212,7 @@ def get_product():
       get_timeout_multiplier=get_timeout_multiplier,
       executor_classes={
           "testharness": ChromeDriverTestharnessExecutor,
-          "reftest": ElectronRefTestExecutor,
+          "reftest": ChromeDriverRefTestExecutor,
           "print-reftest": ChromeDriverPrintRefTestExecutor,
           "crashtest": ChromeDriverCrashTestExecutor,
           "wdspec": PytestExecutor,
