@@ -8,7 +8,7 @@ categories in use are known / declared.  This patch is required for us
 to introduce a new Electron category for Electron-specific tracing.
 
 diff --git a/base/trace_event/builtin_categories.h b/base/trace_event/builtin_categories.h
-index 512e39ca10dfe2862ff718f74163f1ec15d14628..523bb279be1c197575d3371d55096cdd2d75a68d 100644
+index 45b09f78d091e5970dcbb4b573b96b069e908913..0688424c21e8e0a91c1cad4c82d9bb0b9993962c 100644
 --- a/base/trace_event/builtin_categories.h
 +++ b/base/trace_event/builtin_categories.h
 @@ -136,6 +136,7 @@ PERFETTO_DEFINE_CATEGORIES_IN_NAMESPACE_WITH_ATTRS(

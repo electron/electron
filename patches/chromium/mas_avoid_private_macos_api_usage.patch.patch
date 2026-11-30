@@ -2415,10 +2415,10 @@ index 1f38d4a312b761a227b85e6098de13fa8252c8e6..99103d0539d405be8f2e2f092e620a68
    // Query the display's refresh rate. To get a float number such as 59.95Hz,
    // use 1.0/screen.minimumRefreshInterval instead of
 diff --git a/ui/gfx/BUILD.gn b/ui/gfx/BUILD.gn
-index 361cc1a20a1db1f3a38edbe4fd1973282e4261d7..44c624c9ece11268355469bc614d8413ba8ccbe4 100644
+index c512a73702887f8a04498f62f38283b68db533f2..27481cc9bddc916e4ae65ba234ff300e4b4ac71a 100644
 --- a/ui/gfx/BUILD.gn
 +++ b/ui/gfx/BUILD.gn
-@@ -285,6 +285,8 @@ component("gfx") {
+@@ -301,6 +301,8 @@ component("gfx") {
        "CoreGraphics.framework",
        "CoreText.framework",
      ]
