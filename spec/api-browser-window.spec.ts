@@ -1428,6 +1428,27 @@ describe('BrowserWindow module', { retry: 0 }, () => {
     });
   });
 
+  // Not in the block below, so that it runs on Wayland as well: it depends on
+  // neither focus nor z-order.
+  describe('BrowserWindow.showInactive()', () => {
+    afterEach(closeAllWindows);
+    it('should not restore maximized windows', async () => {
+      const w = new BrowserWindow({ show: false });
+      const maximize = once(w, 'maximize');
+      const shown = once(w, 'show');
+      w.maximize();
+      // TODO(dsanders11): The maximize event isn't firing on macOS for a window initially hidden
+      if (process.platform !== 'darwin') {
+        await maximize;
+      } else {
+        await setTimeout(1000);
+      }
+      w.showInactive();
+      await shown;
+      expect(w.isMaximized()).toBe(true);
+    });
+  });
+
   // Wayland does not allow focus and z-order to be controlled without user input
   ifdescribe(!isWayland)('focus, blur, and z-order', { tags: ['serial'] }, () => {
     let w: BrowserWindow;
@@ -1476,21 +1497,6 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       it('should not focus on window', () => {
         w.showInactive();
         expect(w.isFocused()).toBe(false);
-      });
-
-      it('should not restore maximized windows', async () => {
-        const maximize = once(w, 'maximize');
-        const shown = once(w, 'show');
-        w.maximize();
-        // TODO(dsanders11): The maximize event isn't firing on macOS for a window initially hidden
-        if (process.platform !== 'darwin') {
-          await maximize;
-        } else {
-          await setTimeout(1000);
-        }
-        w.showInactive();
-        await shown;
-        expect(w.isMaximized()).toBe(true);
       });
 
       ifit(process.platform === 'darwin')('should attach child window to parent', async () => {
@@ -2246,7 +2252,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         });
       });
 
-      ifdescribe(!isWayland)('Maximized state', () => {
+      describe('Maximized state', () => {
         it('checks normal bounds when maximized', async () => {
           const bounds = w.getBounds();
           const maximize = once(w, 'maximize');
@@ -2312,7 +2318,8 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           expectBoundsEqual(w.getNormalBounds(), bounds);
         });
 
-        it('correctly reports maximized state after maximizing then minimizing', async () => {
+        // Wayland has no minimized state.
+        ifit(!isWayland)('correctly reports maximized state after maximizing then minimizing', async () => {
           w.destroy();
           w = new BrowserWindow({ show: false });
 
@@ -2352,44 +2359,47 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           }
         );
 
-        it('does not crash if maximized, minimized, then restored to maximized state', () =>
-          new Promise<void>((resolve) => {
-            w.destroy();
-            w = new BrowserWindow({ show: false });
+        ifit(!isWayland)(
+          'does not crash if maximized, minimized, then restored to maximized state',
+          () =>
+            new Promise<void>((resolve) => {
+              w.destroy();
+              w = new BrowserWindow({ show: false });
 
-            w.show();
+              w.show();
 
-            let count = 0;
+              let count = 0;
 
-            w.on('maximize', () => {
-              if (count === 0) {
-                syncSetTimeout(() => {
-                  w.minimize();
-                });
-              }
-              count++;
-            });
+              w.on('maximize', () => {
+                if (count === 0) {
+                  syncSetTimeout(() => {
+                    w.minimize();
+                  });
+                }
+                count++;
+              });
 
-            w.on('minimize', () => {
-              if (count === 1) {
-                syncSetTimeout(() => {
-                  w.restore();
-                });
-              }
-              count++;
-            });
+              w.on('minimize', () => {
+                if (count === 1) {
+                  syncSetTimeout(() => {
+                    w.restore();
+                  });
+                }
+                count++;
+              });
 
-            w.on('restore', () => {
-              try {
-                throw new Error('hey!');
-              } catch (e: any) {
-                expect(e.message).toBe('hey!');
-                resolve();
-              }
-            });
+              w.on('restore', () => {
+                try {
+                  throw new Error('hey!');
+                } catch (e: any) {
+                  expect(e.message).toBe('hey!');
+                  resolve();
+                }
+              });
 
-            w.maximize();
-          }));
+              w.maximize();
+            })
+        );
 
         it('checks normal bounds for maximized transparent window', async () => {
           w.destroy();
@@ -6174,7 +6184,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
     });
   });
 
-  ifdescribe(!isWayland)('max/minimize events', () => {
+  describe('max/minimize events', () => {
     afterEach(closeAllWindows);
     it('emits an event when window is maximized', async () => {
       const w = new BrowserWindow({ show: false });
@@ -6231,7 +6241,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       await unmaximize;
     });
 
-    it('emits an event when window is minimized', async () => {
+    ifit(!isWayland)('emits an event when window is minimized', async () => {
       const w = new BrowserWindow({ show: false });
       const minimize = once(w, 'minimize');
       w.show();
@@ -6487,7 +6497,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
     });
   });
 
-  ifdescribe(!isWayland)('BrowserWindow.maximize()', () => {
+  describe('BrowserWindow.maximize()', () => {
     afterEach(closeAllWindows);
     it('should show the window if it is not currently shown', async () => {
       const w = new BrowserWindow({ show: false });

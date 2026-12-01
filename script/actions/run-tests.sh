@@ -13,30 +13,44 @@ for _ in {1..100}; do
 done
 
 # Without a window manager nothing acts on minimize, maximize or restore
-# requests, so the window state specs cannot pass. The config in fluxbox/ turns
-# off window decorations so that windows keep the bounds the specs ask for.
-# fluxbox rewrites its config files on exit, so it gets a copy in a HOME of its
-# own.
-FLUXBOX_HOME="$(mktemp -d)"
-FLUXBOX_LOG="$FLUXBOX_HOME/fluxbox.log"
-cp -r "$(dirname "$0")/fluxbox" "$FLUXBOX_HOME/.fluxbox"
-HOME="$FLUXBOX_HOME" fluxbox >"$FLUXBOX_LOG" 2>&1 &
-FLUXBOX_PID=$!
+# requests, so the window state specs cannot pass. The config in openbox/rc.xml
+# turns off window decorations, so that windows keep the bounds the specs ask
+# for, and has no key bindings, so that openbox grabs none of the keys the
+# globalShortcut specs register. openbox gets a HOME of its own so that it
+# reads no other config and writes nothing into the real one.
+OPENBOX_HOME="$(mktemp -d)"
+OPENBOX_LOG="$OPENBOX_HOME/openbox.log"
+HOME="$OPENBOX_HOME" openbox --sm-disable --config-file "$(dirname "$0")/openbox/rc.xml" >"$OPENBOX_LOG" 2>&1 &
+OPENBOX_PID=$!
 
-check_fluxbox() {
-	if ! kill -0 "$FLUXBOX_PID" 2>/dev/null; then
-		echo "fluxbox exited $1:" >&2
-		cat "$FLUXBOX_LOG" >&2
+check_openbox() {
+	if ! kill -0 "$OPENBOX_PID" 2>/dev/null; then
+		echo "openbox exited $1:" >&2
+		cat "$OPENBOX_LOG" >&2
 		exit 1
 	fi
 }
 
-sleep 1
-check_fluxbox "on startup"
+# openbox sets _NET_SUPPORTING_WM_CHECK on the root window once it manages the
+# display.
+openbox_ready=false
+for _ in {1..100}; do
+	check_openbox "on startup"
+	if xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id'; then
+		openbox_ready=true
+		break
+	fi
+	sleep 0.1
+done
+if [[ "$openbox_ready" != true ]]; then
+	echo "openbox did not start managing the display:" >&2
+	cat "$OPENBOX_LOG" >&2
+	exit 1
+fi
 
 status=0
 node "$@" || status=$?
 
-check_fluxbox "while the tests were running"
-kill "$FLUXBOX_PID"
+check_openbox "while the tests were running"
+kill "$OPENBOX_PID"
 exit "$status"

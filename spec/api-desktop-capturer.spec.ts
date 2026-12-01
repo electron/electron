@@ -240,9 +240,9 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
     await closeAllWindows();
   });
 
-  // fluxbox, the window manager on Linux CI, stacks the window directly below
-  // the other one for every _NET_RESTACK_WINDOW request, whatever stack mode
-  // was asked for. Without a window manager there are no window sources.
+  // openbox, the window manager on Linux CI, ignores the sibling window in a
+  // _NET_RESTACK_WINDOW request and raises the window to the top of the stack
+  // instead. Without a window manager there are no window sources.
   ifit(process.platform !== 'linux')('moveAbove should move the window at the requested place', async () => {
     // DesktopCapturer.getSources() is guaranteed to return in the correct
     // z-order from foreground to background.
