@@ -8,7 +8,7 @@ reading a file named 'electron' from disk for it and expose the module's own
 keys as its named exports.
 
 diff --git a/lib/internal/modules/esm/translators.js b/lib/internal/modules/esm/translators.js
-index 06f931edaf39a0dc2634db4da14df83bec821bf7..95e99e3bc9b74e4f217225a542b6a0748f6f0c1d 100644
+index 963fb781fe8f60d21263627da172492f64ec689b..35e028907c53be9e1999b35cd290f8c8a7fce48f 100644
 --- a/lib/internal/modules/esm/translators.js
 +++ b/lib/internal/modules/esm/translators.js
 @@ -429,6 +429,10 @@ function cjsPreparseModuleExports(filename, source, format) {

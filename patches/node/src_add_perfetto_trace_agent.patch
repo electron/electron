@@ -10,10 +10,10 @@ Reviewed-By: James M Snell <jasnell@gmail.com>
 Reviewed-By: Ryuhei Shima <shimaryuhei@gmail.com>
 
 diff --git a/node.gyp b/node.gyp
-index 1e2d3666134984bb0aa4e3c4325b891344e7620f..1debcde88911e0c5c5165260285b63c8b1b0de36 100644
+index b01936bfd36f9272f1a72765d9d759ee405df67b..97a7315d08005c20bf34f18d226ca193741212f9 100644
 --- a/node.gyp
 +++ b/node.gyp
-@@ -193,10 +193,11 @@
+@@ -194,10 +194,11 @@
        'src/timers.cc',
        'src/timer_wrap.cc',
        'src/tracing/agent.cc',
@@ -26,7 +26,7 @@ index 1e2d3666134984bb0aa4e3c4325b891344e7620f..1debcde88911e0c5c5165260285b63c8
        'src/tracing/traced_value.cc',
        'src/tty_wrap.cc',
        'src/udp_wrap.cc',
-@@ -331,11 +332,12 @@
+@@ -332,11 +333,12 @@
        'src/tcp_wrap.h',
        'src/timers.h',
        'src/tracing/agent.h',
@@ -41,10 +41,10 @@ index 1e2d3666134984bb0aa4e3c4325b891344e7620f..1debcde88911e0c5c5165260285b63c8
        'src/timer_wrap.h',
        'src/timer_wrap-inl.h',
 diff --git a/src/api/environment.cc b/src/api/environment.cc
-index 4126d4b9f6caf6cbddba403189858c7f0ec60abb..885b9d9e6f9cc4497f27492f5eabcdbbe7f1e902 100644
+index 6eaa9896f1cec1a58192ce0a12d587d1fa7da8fb..3cda2804fae0ea1a78ad207d53310f352a752614 100644
 --- a/src/api/environment.cc
 +++ b/src/api/environment.cc
-@@ -777,14 +777,6 @@ MultiIsolatePlatform* GetMultiIsolatePlatform(IsolateData* env) {
+@@ -779,14 +779,6 @@ MultiIsolatePlatform* GetMultiIsolatePlatform(IsolateData* env) {
    return env->platform();
  }
  
@@ -163,10 +163,10 @@ index dc228f8e1e245d9f4fca8f2f948619304bfed5d5..39e8312ddd7167ee235927e1772f6d4d
  // Functions defined in node.cc that are exposed via the bootstrapper object
  
 diff --git a/src/node_options.h b/src/node_options.h
-index b55fae0a32175fdff7a0c3ecb479297bd035eb7e..0cd2aa0fce832484b26e30af8d9470cb98a3fb0a 100644
+index ce468df16422ef130b622a7301f2d8e6e8816d0f..a74d766a2dd7ef6dd006f145d6a0c20db5ab9fa5 100644
 --- a/src/node_options.h
 +++ b/src/node_options.h
-@@ -333,7 +333,11 @@ class PerProcessOptions : public Options {
+@@ -334,7 +334,11 @@ class PerProcessOptions : public Options {
  
    std::string title;
    std::string trace_event_categories;
@@ -179,7 +179,7 @@ index b55fae0a32175fdff7a0c3ecb479297bd035eb7e..0cd2aa0fce832484b26e30af8d9470cb
    bool zero_fill_all_buffers = false;
    bool debug_arraybuffer_allocations = false;
 diff --git a/src/node_platform.cc b/src/node_platform.cc
-index 6893935e7cf7bc5cc92479f553a1e4827820b71d..bf2dac8f5d9e11f52603c562ff049cabc67eb91e 100644
+index a007fdf79e93974b66733facb7efcc84a72a674d..ecd2b2df67dac4e4458ad05529d447a790bffe1e 100644
 --- a/src/node_platform.cc
 +++ b/src/node_platform.cc
 @@ -477,7 +477,8 @@ NodePlatform::NodePlatform(int thread_pool_size,
@@ -999,7 +999,7 @@ index a7c9b9b5b30ac17160e4dd2659502708f0dfdc5c..dcecbfd976ad16f0e0b45e8273873f7e
  }  // namespace tracing
  }  // namespace node
 diff --git a/src/tracing/traced_value.h b/src/tracing/traced_value.h
-index 0bc9df81d87562243817a6618641a49b602654e3..e04ffff48efbc55cc2221c22be7fd2e0b7d957f1 100644
+index 9d0e4a1d7fcc2d25e9565acd516667e76fd9d63f..4e0e8715aee1383e05b80b5508b7666b6fdbd2f4 100644
 --- a/src/tracing/traced_value.h
 +++ b/src/tracing/traced_value.h
 @@ -11,13 +11,24 @@

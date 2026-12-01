@@ -238,10 +238,10 @@ index 664f878c0671db76cbf68116d224606243ddf501..4ed6d6ecf12ea92129f4d7b7fdb59bcb
    return nullptr;
  }
 diff --git a/src/node_snapshotable.cc b/src/node_snapshotable.cc
-index 643cc0bb244c89178a499082f0532d887e18c24c..2568e857f299f058c15e41b7990412c51064767e 100644
+index a1d346afe4f8326432efe8fced3a667e20194e7f..23489810f7204000522dffe3e4d16408ddfeb854 100644
 --- a/src/node_snapshotable.cc
 +++ b/src/node_snapshotable.cc
-@@ -866,6 +866,19 @@ const std::vector<intptr_t>& SnapshotBuilder::CollectExternalReferences() {
+@@ -869,6 +869,19 @@ const std::vector<intptr_t>& SnapshotBuilder::CollectExternalReferences() {
    return registry->external_references();
  }
  

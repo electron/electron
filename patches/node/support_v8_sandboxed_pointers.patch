@@ -7,10 +7,10 @@ This refactors several allocators to allocate within the V8 memory cage,
 allowing them to be compatible with the V8_SANDBOXED_POINTERS feature.
 
 diff --git a/node.gyp b/node.gyp
-index 62c748b130c7ddec9e429d48925e79d5a395bd73..14f14c79630f19bbf7d319b669614123ef94b148 100644
+index 930a567938cc2c0edbeffacb075d31c80a0f7263..cf74c4ab971f4c0827b291f693abcf54f1f9d46c 100644
 --- a/node.gyp
 +++ b/node.gyp
-@@ -152,6 +152,7 @@
+@@ -153,6 +153,7 @@
        'src/node_sea.cc',
        'src/node_sea_bin.cc',
        'src/node_serdes.cc',
@@ -129,10 +129,10 @@ index 912e07c911c86e23a35e395d720376b3d269bca0..87104ca622b6ad847c8a13b3bc567f67
    auto backing = ArrayBuffer::NewBackingStore(
        mem->data,
 diff --git a/src/node_buffer.cc b/src/node_buffer.cc
-index bc0f03fdc8f37e9564607edf2b4a7eb0ffef49a2..573e1da2c210bf67e813e21daa5a0a48001808e0 100644
+index 92bc3d7ed4ec226cfb6ad70210d92d6e8a6ff6d7..bde2ba3c22cdc51b96d85a5cdf958ecc7394c678 100644
 --- a/src/node_buffer.cc
 +++ b/src/node_buffer.cc
-@@ -1552,7 +1552,7 @@ inline size_t CheckNumberToSize(Local<Value> number) {
+@@ -1644,7 +1644,7 @@ inline size_t CheckNumberToSize(Local<Value> number) {
    CHECK(value >= 0 && value < maxSize);
    size_t size = static_cast<size_t>(value);
  #ifdef V8_ENABLE_SANDBOX
@@ -141,7 +141,7 @@ index bc0f03fdc8f37e9564607edf2b4a7eb0ffef49a2..573e1da2c210bf67e813e21daa5a0a48
  #endif
    return size;
  }
-@@ -1575,6 +1575,26 @@ void CreateUnsafeArrayBuffer(const FunctionCallbackInfo<Value>& args) {
+@@ -1667,6 +1667,26 @@ void CreateUnsafeArrayBuffer(const FunctionCallbackInfo<Value>& args) {
        env->isolate_data()->is_building_snapshot()) {
      buf = ArrayBuffer::New(isolate, size);
    } else {
@@ -168,7 +168,7 @@ index bc0f03fdc8f37e9564607edf2b4a7eb0ffef49a2..573e1da2c210bf67e813e21daa5a0a48
      std::unique_ptr<BackingStore> store = ArrayBuffer::NewBackingStore(
          isolate,
          size,
-@@ -1585,6 +1605,7 @@ void CreateUnsafeArrayBuffer(const FunctionCallbackInfo<Value>& args) {
+@@ -1677,6 +1697,7 @@ void CreateUnsafeArrayBuffer(const FunctionCallbackInfo<Value>& args) {
        THROW_ERR_MEMORY_ALLOCATION_FAILED(env);
        return;
      }
