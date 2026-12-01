@@ -21,6 +21,7 @@ wpt.
 
 import json
 import os
+import shlex
 import subprocess
 
 from wptrunner.browsers import chrome as chrome_product
@@ -70,6 +71,14 @@ def add_arguments(parser):
       "Start a private Xvfb for every browser instance. Windows sharing one X "
       "display take focus, fullscreen and the clipboard from each other.")
   group.add_argument(
+      "--electron-window-manager",
+      dest="electron_window_manager",
+      default=None,
+      help=
+      "Window manager command to start on every private Xvfb, e.g. fluxbox. "
+      "Without one nothing minimizes windows or hands focus on when a window "
+      "closes.")
+  group.add_argument(
       "--electron-strip-feature-params",
       dest="electron_strip_feature_params",
       action="store_true",
@@ -93,6 +102,7 @@ def browser_kwargs(logger, test_type, run_info_data, config, subsuite,
                                      **kwargs)
   rv["explicit_port"] = kwargs.get("electron_explicit_webdriver_port", False)
   rv["xvfb"] = kwargs.get("electron_xvfb", False)
+  rv["window_manager"] = kwargs.get("electron_window_manager")
   return rv
 
 
@@ -156,11 +166,18 @@ def run_info_extras(logger, **kwargs):
 
 class ElectronBrowser(ChromeBrowser):
 
-  def __init__(self, logger, explicit_port=False, xvfb=False, **kwargs):
+  def __init__(self,
+               logger,
+               explicit_port=False,
+               xvfb=False,
+               window_manager=None,
+               **kwargs):
     super().__init__(logger, **kwargs)
     self._explicit_port = explicit_port
     self._use_xvfb = xvfb
     self._xvfb = None
+    self._window_manager = window_manager
+    self._wm = None
 
   def start(self, group_metadata, **kwargs):
     if self._use_xvfb and (self._xvfb is None or self._xvfb.poll() is not None):
@@ -183,15 +200,37 @@ class ElectronBrowser(ChromeBrowser):
       # pylint: disable-next=attribute-defined-outside-init
       self.env = dict(self.env, DISPLAY=f":{display}")
       self.logger.info(f"Electron: private Xvfb on DISPLAY=:{display}")
+      if self._window_manager:
+        self._stop_window_manager()
+        self._wm = subprocess.Popen(  # pylint: disable=consider-using-with
+            shlex.split(self._window_manager),
+            env=self.env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+        try:
+          # It manages windows that are mapped before it is ready too, so
+          # this only catches a window manager that cannot start at all.
+          code = self._wm.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+          pass
+        else:
+          raise RuntimeError(f"{self._window_manager} exited with {code}")
     super().start(group_metadata, **kwargs)
 
   def cleanup(self):
     try:
       super().cleanup()
     finally:
+      self._stop_window_manager()
       if self._xvfb is not None and self._xvfb.poll() is None:
         self._xvfb.terminate()
         self._xvfb = None
+
+  def _stop_window_manager(self):
+    if self._wm is not None and self._wm.poll() is None:
+      self._wm.terminate()
+      self._wm.wait()
+    self._wm = None
 
   def make_command(self):
     cmd = super().make_command()
