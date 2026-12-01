@@ -145,6 +145,23 @@ NSWindow* GetNSWindowForRenderFrameHost(
   return relay->GetNativeWindow()->GetNativeWindow().GetNativeNSWindow();
 }
 
+// Maps the WebAuthn `userVerification` requirement onto AuthenticationServices.
+// Without this, every request goes out with Apple's default (`preferred`), and
+// third-party credential providers such as 1Password then skip user
+// verification and return assertions with the UV flag cleared, which relying
+// parties that require user verification reject.
+ASAuthorizationPublicKeyCredentialUserVerificationPreference
+ToASUserVerificationPreference(device::UserVerificationRequirement uv) {
+  switch (uv) {
+    case device::UserVerificationRequirement::kRequired:
+      return ASAuthorizationPublicKeyCredentialUserVerificationPreferenceRequired;
+    case device::UserVerificationRequirement::kPreferred:
+      return ASAuthorizationPublicKeyCredentialUserVerificationPreferencePreferred;
+    case device::UserVerificationRequirement::kDiscouraged:
+      return ASAuthorizationPublicKeyCredentialUserVerificationPreferenceDiscouraged;
+  }
+}
+
 device::AuthenticatorSupportedOptions BuildOptions() {
   device::AuthenticatorSupportedOptions options;
   options.is_platform_device =
@@ -407,6 +424,8 @@ void ElectronPlatformPasskeysAuthenticator::MakeCredential(
     objc_storage_->expected_challenge = std::move(client_data.challenge);
     objc_storage_->expected_origin = "https://" + request.rp.id;
     objc_storage_->expected_type = "webauthn.create";
+    as_request.userVerificationPreference =
+        ToASUserVerificationPreference(request.user_verification);
 
     // excludedCredentials comes from the
     // ASAuthorizationWebBrowserPlatformPublicKeyCredentialRegistrationRequest
@@ -526,6 +545,8 @@ void ElectronPlatformPasskeysAuthenticator::GetAssertion(
     objc_storage_->expected_challenge = std::move(client_data.challenge);
     objc_storage_->expected_origin = "https://" + request.rp_id;
     objc_storage_->expected_type = "webauthn.get";
+    as_request.userVerificationPreference =
+        ToASUserVerificationPreference(request.user_verification);
 
     if (!request.allow_list.empty()) {
       NSMutableArray* descriptors = [NSMutableArray array];
