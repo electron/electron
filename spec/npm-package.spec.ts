@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import * as childProcess from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
@@ -9,7 +10,7 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { crc32 } from 'node:zlib';
 
-import { defer, listen } from './lib/spec-helpers.ts';
+import { defer, getSpecTimeout, listen } from './lib/spec-helpers.ts';
 
 // npm/index.js is the entry point of the published `electron` package. It exports the path of the Electron
 // executable, which is what `require('electron')` returns and what the `electron` command runs.
@@ -30,6 +31,7 @@ const makePackageDir = () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'electron-npm-package-spec-')));
   defer(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.copyFileSync(path.join(npmDir, 'index.js'), path.join(dir, 'index.js'));
+  fs.copyFileSync(path.join(npmDir, 'package.json'), path.join(dir, 'package.json'));
   return dir;
 };
 
@@ -109,8 +111,17 @@ const makeInstallFixture = async ({ badChecksum = false } = {}) => {
     'electron.d.ts': typeDefinitions
   });
 
+  const packageJsonPath = path.join(packageDir, 'package.json');
+  const npmPackageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')) as {
+    dependencies: Record<string, string>;
+  };
   fs.copyFileSync(path.join(npmDir, 'install.js'), installJs);
-  fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({ version: installVersion }));
+  fs.writeFileSync(packageJsonPath, JSON.stringify({ ...npmPackageJson, version: installVersion }));
+  for (const dep of Object.keys(npmPackageJson.dependencies)) {
+    const link = path.join(packageDir, 'node_modules', dep);
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(path.join(repoRoot, 'node_modules', dep), link, 'junction');
+  }
   const checksum = badChecksum ? '0'.repeat(64) : createHash('sha256').update(zip).digest('hex');
   fs.writeFileSync(path.join(packageDir, 'checksums.json'), JSON.stringify({ [artifact]: checksum }));
 
@@ -137,22 +148,25 @@ const makeInstallFixture = async ({ badChecksum = false } = {}) => {
     )
   );
   const run = (args: string[]) => {
+    const specTimeout = getSpecTimeout();
     const result = execFile(process.execPath, args, {
-      timeout: 10_000,
+      timeout: specTimeout > 5_000 ? specTimeout - 5_000 : specTimeout,
       env: {
         ...env,
         ELECTRON_RUN_AS_NODE: '1',
         ELECTRON_MIRROR: `${url}/`,
         electron_config_cache: cacheDir,
         // Keep the fixture's architecture stable even on macOS under Rosetta.
-        npm_config_arch: process.arch,
-        // Reuse the locked dependencies installed in the checkout, including the extractor used by fiddle-core.
-        NODE_PATH: path.join(repoRoot, 'node_modules')
+        npm_config_arch: process.arch
       }
     });
-    defer(() => {
+    defer(async () => {
       const { child } = result;
-      if (child.exitCode === null && child.signalCode === null) child.kill();
+      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+        const exit = once(child, 'exit');
+        child.kill();
+        await exit;
+      }
     });
     return result;
   };
