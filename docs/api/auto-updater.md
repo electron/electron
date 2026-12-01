@@ -64,13 +64,6 @@ format and uses the appropriate one.
 
 #### Squirrel.Windows
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/49230
-```
--->
-
 Apps built with Squirrel.Windows will trigger [custom launch events](https://github.com/Squirrel/Squirrel.Windows/blob/51f5e2cb01add79280a53d51e8d0cfa20f8c9f9f/docs/using/custom-squirrel-events-non-cs.md#application-startup-commands)
 that must be handled by your Electron application to ensure proper setup and teardown.
 
