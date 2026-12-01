@@ -37,6 +37,19 @@ index 5cb36e707ce2db9f0de25d39c82d6327753b51ff..79f5c3144711b4b39e3ded46c8b7f8e0
  }
  
  template <typename NativeT, typename V8T>
+diff --git a/src/crypto/crypto_random.cc b/src/crypto/crypto_random.cc
+index 79c52a7d08c1e3530d039e449974daa4442d2f39..9dd3722a94583ddf82a181dfbb90a581b9cab301 100644
+--- a/src/crypto/crypto_random.cc
++++ b/src/crypto/crypto_random.cc
+@@ -33,7 +33,7 @@ namespace crypto {
+ namespace {
+ bool IsImmutableBufferSource(Local<Value> buffer) {
+   if (buffer->IsArrayBufferView()) {
+-    return buffer.As<ArrayBufferView>()->Buffer()->IsImmutable();
++    return buffer.As<ArrayBufferView>()->GetBuffer()->IsImmutable();
+   }
+   return buffer->IsArrayBuffer() && buffer.As<ArrayBuffer>()->IsImmutable();
+ }
 diff --git a/src/crypto/crypto_util.cc b/src/crypto/crypto_util.cc
 index f4f442d029c961cc4f031b339ce25b030d368ba6..f70b86020db2cd5f72460ee02d9befdfe1aa53ea 100644
 --- a/src/crypto/crypto_util.cc
