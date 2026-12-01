@@ -18,6 +18,7 @@ childProcess.spawn = (_command, args, options) => {
   console.log(
     JSON.stringify({
       electronPath: options.env.ELECTRON_SPEC_ELECTRON_PATH,
+      keepRunningInstances: options.env.ELECTRON_SPEC_KEEP_RUNNING_INSTANCES,
       skipHeaderAddons: options.env.ELECTRON_SKIP_ELECTRON_HEADER_ADDON_SPECS,
       workerArgs: options.env.ELECTRON_SPEC_WORKER_ARGS
     })

@@ -73,7 +73,8 @@ Use `--electronVersion` by itself to test a published Electron release.
 
 The CI distribution lacks Electron's development headers, so the runner uses
 the dependencies from the root Yarn install and skips native addon specs that
-require those headers.
+require those headers. The runner also skips startup cleanup of processes from
+previous runs when using `--electronPath`.
 
 ## Node.js Smoke Tests
 

@@ -468,6 +468,9 @@ function toVitestInvocation(exe, specDir, runnerArgs) {
     ELECTRON_SPEC_ELECTRON_PATH: exe,
     ELECTRON_SPEC_WORKER_ARGS: electronArgs.join(' ')
   };
+  if (args.electronPath) {
+    env.ELECTRON_SPEC_KEEP_RUNNING_INSTANCES = '1';
+  }
   let command = process.execPath;
   let commandArgs = vitestArgs;
   if (process.platform === 'linux') {
