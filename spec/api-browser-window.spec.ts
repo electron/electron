@@ -1462,8 +1462,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
     });
 
     describe('BrowserWindow.minimize()', () => {
-      // TODO(codebytere): Enable for Linux once maximize/minimize events work in CI.
-      ifit(process.platform !== 'linux')('should not be visible when the window is minimized', async () => {
+      it('should not be visible when the window is minimized', async () => {
         const minimize = once(w, 'minimize');
         w.minimize();
         await minimize;
@@ -1479,8 +1478,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         expect(w.isFocused()).toBe(false);
       });
 
-      // TODO(dsanders11): Enable for Linux once CI plays nice with these kinds of tests
-      ifit(process.platform !== 'linux')('should not restore maximized windows', async () => {
+      it('should not restore maximized windows', async () => {
         const maximize = once(w, 'maximize');
         const shown = once(w, 'show');
         w.maximize();
@@ -1854,7 +1852,10 @@ describe('BrowserWindow module', { retry: 0 }, () => {
     });
 
     describe('BrowserWindow.setFocusable()', () => {
-      it('can set unfocusable window to focusable', async () => {
+      // setFocusable() is not supported on Linux: a window created with
+      // focusable: false is override-redirect for its whole life there, so a
+      // window manager never focuses it.
+      ifit(process.platform !== 'linux')('can set unfocusable window to focusable', async () => {
         const w2 = new BrowserWindow({ focusable: false });
         const w2Focused = once(w2, 'focus');
         w2.setFocusable(true);
@@ -2245,7 +2246,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         });
       });
 
-      ifdescribe(process.platform !== 'linux')('Maximized state', () => {
+      ifdescribe(!isWayland)('Maximized state', () => {
         it('checks normal bounds when maximized', async () => {
           const bounds = w.getBounds();
           const maximize = once(w, 'maximize');
@@ -2299,7 +2300,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           await close;
         });
 
-        it('checks normal bounds when unmaximized', async () => {
+        ifit(process.platform !== 'linux')('checks normal bounds when unmaximized', async () => {
           const bounds = w.getBounds();
           w.once('maximize', () => {
             w.unmaximize();
@@ -2329,23 +2330,27 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           expect(w.isMinimized()).toBe(true);
         });
 
-        it('correctly reports maximized state after maximizing then fullscreening', { tags: ['serial'] }, async () => {
-          w.destroy();
-          w = new BrowserWindow({ show: false });
+        ifit(process.platform !== 'linux')(
+          'correctly reports maximized state after maximizing then fullscreening',
+          { tags: ['serial'] },
+          async () => {
+            w.destroy();
+            w = new BrowserWindow({ show: false });
 
-          w.show();
+            w.show();
 
-          const maximize = once(w, 'maximize');
-          w.maximize();
-          await maximize;
+            const maximize = once(w, 'maximize');
+            w.maximize();
+            await maximize;
 
-          const enterFS = once(w, 'enter-full-screen');
-          w.setFullScreen(true);
-          await enterFS;
+            const enterFS = once(w, 'enter-full-screen');
+            w.setFullScreen(true);
+            await enterFS;
 
-          expect(w.isMaximized()).toBe(false);
-          expect(w.isFullScreen()).toBe(true);
-        });
+            expect(w.isMaximized()).toBe(false);
+            expect(w.isFullScreen()).toBe(true);
+          }
+        );
 
         it('does not crash if maximized, minimized, then restored to maximized state', () =>
           new Promise<void>((resolve) => {
@@ -2403,7 +2408,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           expectBoundsEqual(w.getNormalBounds(), bounds);
         });
 
-        it('does not change size for a frameless window with min size', async () => {
+        ifit(process.platform !== 'linux')('does not change size for a frameless window with min size', async () => {
           w.destroy();
           w = new BrowserWindow({
             show: false,
@@ -2464,7 +2469,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         });
       });
 
-      ifdescribe(process.platform !== 'linux')('Minimized state', () => {
+      ifdescribe(!isWayland)('Minimized state', () => {
         it('checks normal bounds when minimized', async () => {
           const bounds = w.getBounds();
           const minimize = once(w, 'minimize');
@@ -2474,7 +2479,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           expectBoundsEqual(w.getNormalBounds(), bounds);
         });
 
-        it('updates normal bounds after move and minimize', async () => {
+        ifit(process.platform !== 'linux')('updates normal bounds after move and minimize', async () => {
           const pos = [10, 10];
           const move = once(w, 'move');
           w.setPosition(pos[0], pos[1]);
@@ -6169,7 +6174,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
     });
   });
 
-  ifdescribe(process.platform !== 'linux')('max/minimize events', () => {
+  ifdescribe(!isWayland)('max/minimize events', () => {
     afterEach(closeAllWindows);
     it('emits an event when window is maximized', async () => {
       const w = new BrowserWindow({ show: false });
@@ -6192,7 +6197,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       await maximize;
     });
 
-    it('emits only one event when frameless window is maximized', () => {
+    ifit(process.platform !== 'linux')('emits only one event when frameless window is maximized', () => {
       const w = new BrowserWindow({ show: false, frame: false });
       let emitted = 0;
       w.on('maximize', () => emitted++);
@@ -6201,7 +6206,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       expect(emitted).toBe(1);
     });
 
-    it('emits an event when window is unmaximized', async () => {
+    ifit(process.platform !== 'linux')('emits an event when window is unmaximized', async () => {
       const w = new BrowserWindow({ show: false });
       const unmaximize = once(w, 'unmaximize');
       w.show();
@@ -6442,10 +6447,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       w.show();
     });
 
-    // TODO(zcbenz):
-    // This test does not run on Linux CI. See:
-    // https://github.com/electron/electron/issues/28699
-    ifit(process.platform === 'linux' && !process.env.CI)(
+    ifit(process.platform === 'linux' && !isWayland)(
       'should bring a minimized maximized window back to maximized state',
       async () => {
         const w = new BrowserWindow({});
@@ -6485,8 +6487,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
     });
   });
 
-  // TODO(dsanders11): Enable once maximize event works on Linux again on CI
-  ifdescribe(process.platform !== 'linux')('BrowserWindow.maximize()', () => {
+  ifdescribe(!isWayland)('BrowserWindow.maximize()', () => {
     afterEach(closeAllWindows);
     it('should show the window if it is not currently shown', async () => {
       const w = new BrowserWindow({ show: false });
@@ -6521,9 +6522,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       expectBoundsEqual(w.getPosition(), initialPosition);
     });
 
-    // TODO(dsanders11): Enable once minimize event works on Linux again.
-    //                   See https://github.com/electron/electron/issues/28699
-    ifit(process.platform !== 'linux')('should not restore a minimized window', async () => {
+    ifit(!isWayland)('should not restore a minimized window', async () => {
       const w = new BrowserWindow();
       const minimize = once(w, 'minimize');
       w.minimize();
@@ -8808,26 +8807,23 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       }
     );
 
-    ifit(process.platform !== 'linux')(
-      'correctly returns isMaximized() when the window is maximized then minimized',
-      async () => {
-        const w = new BrowserWindow({
-          frame: false,
-          transparent: true
-        });
+    ifit(!isWayland)('correctly returns isMaximized() when the window is maximized then minimized', async () => {
+      const w = new BrowserWindow({
+        frame: false,
+        transparent: true
+      });
 
-        const maximize = once(w, 'maximize');
-        w.maximize();
-        await maximize;
+      const maximize = once(w, 'maximize');
+      w.maximize();
+      await maximize;
 
-        const minimize = once(w, 'minimize');
-        w.minimize();
-        await minimize;
+      const minimize = once(w, 'minimize');
+      w.minimize();
+      await minimize;
 
-        expect(w.isMaximized()).toBe(false);
-        expect(w.isMinimized()).toBe(true);
-      }
-    );
+      expect(w.isMaximized()).toBe(false);
+      expect(w.isMinimized()).toBe(true);
+    });
 
     // Only applicable on Windows where transparent windows can't be maximized.
     ifit(process.platform === 'win32')('can show maximized frameless window', () => {

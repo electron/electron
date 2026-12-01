@@ -98,8 +98,7 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
     expect(sources2).not.toHaveLength(0);
   });
 
-  // Linux doesn't return any window sources.
-  ifit(process.platform !== 'linux')('responds to subsequent calls of different options', async () => {
+  ifit(!isWayland)('responds to subsequent calls of different options', async () => {
     const promise1 = desktopCapturer.getSources({ types: ['window'] });
     await promise1;
 
@@ -107,8 +106,7 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
     await promise2;
   });
 
-  // Linux doesn't return any window sources.
-  ifit(process.platform !== 'linux')('returns an empty display_id for window sources', async () => {
+  ifit(!isWayland)('returns an empty display_id for window sources', async () => {
     const w2 = new BrowserWindow({ width: 200, height: 200 });
     await w2.loadURL('about:blank');
 
@@ -122,7 +120,7 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
     }
   });
 
-  ifit(process.platform !== 'linux')('returns display_ids matching the Screen API', async () => {
+  it('returns display_ids matching the Screen API', async () => {
     const displays = screen.getAllDisplays();
     const sources = await desktopCapturer.getSources({ types: ['screen'] });
     expect(sources).toBeInstanceOf(Array);
@@ -171,8 +169,7 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
     expect(isEmpties.every((e) => e === true)).toBe(true);
   });
 
-  // Linux doesn't return any window sources.
-  ifit(process.platform !== 'linux')('getMediaSourceId should match DesktopCapturerSource.id', async () => {
+  ifit(!isWayland)('getMediaSourceId should match DesktopCapturerSource.id', async () => {
     const w2 = new BrowserWindow({ show: false, width: 100, height: 100, webPreferences: { contextIsolation: false } });
     const wShown = once(w2, 'show');
     const wFocused = once(w2, 'focus');
@@ -195,8 +192,7 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
     expect(mediaSourceId).toBe(foundSource!.id);
   });
 
-  // Linux doesn't return any window sources.
-  ifit(process.platform !== 'linux')('getSources should not incorrectly duplicate window_id', async () => {
+  ifit(!isWayland)('getSources should not incorrectly duplicate window_id', async () => {
     const w2 = new BrowserWindow({ show: false, width: 100, height: 100, webPreferences: { contextIsolation: false } });
     const wShown = once(w2, 'show');
     const wFocused = once(w2, 'focus');
@@ -243,7 +239,7 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
     await closeAllWindows();
   });
 
-  // Linux doesn't return any window sources.
+  // On Linux the window sources do not come back in the z-order this expects.
   ifit(process.platform !== 'linux')('moveAbove should move the window at the requested place', async () => {
     // DesktopCapturer.getSources() is guaranteed to return in the correct
     // z-order from foreground to background.
@@ -328,9 +324,8 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
     }
   });
 
-  // Linux doesn't return any window sources.
   // Tests are sequentially dependent.
-  ifdescribe(process.platform !== 'linux')('fetchWindowIcons', () => {
+  ifdescribe(!isWayland)('fetchWindowIcons', () => {
     let w: BrowserWindow;
     let testSource: Electron.DesktopCapturerSource | undefined;
     let appIcon: Electron.NativeImage | undefined;
@@ -359,15 +354,17 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
       expect(testSource, `The ${w.getTitle()} window was not found by desktopCapturer`).toEqual(expect.anything());
     });
 
+    // The test window has no icon on Linux, so its appIcon is an empty image
+    // and the specs below that look into the image do not apply.
     it('should return a non-null appIcon for the captured window', () => {
       expect(appIcon, 'appIcon property is null or undefined').toEqual(expect.anything());
     });
 
-    it('should return an appIcon that is not an empty image', () => {
+    ifit(process.platform !== 'linux')('should return an appIcon that is not an empty image', () => {
       expect(appIcon?.isEmpty()).toBe(false);
     });
 
-    it('should return an appIcon that encodes to a valid PNG data URL', () => {
+    ifit(process.platform !== 'linux')('should return an appIcon that encodes to a valid PNG data URL', () => {
       const url = appIcon?.toDataURL();
       expect(url).toBeTypeOf('string');
       // This is header 'data:image/png;base64,' length;
@@ -375,7 +372,7 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
       expect(url?.startsWith('data:image/png;base64,')).toBe(true);
     });
 
-    it('should return an appIcon with dimensions greater than 0x0 pixels', () => {
+    ifit(process.platform !== 'linux')('should return an appIcon with dimensions greater than 0x0 pixels', () => {
       const { width, height } = appIcon?.getSize() || { width: 0, height: 0 };
       expect(width).toBeGreaterThan(0);
       expect(height).toBeGreaterThan(0);

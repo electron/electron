@@ -1,0 +1,4 @@
+! Leaves the root window alone. Otherwise fluxbox runs fbsetbg when it starts,
+! which opens a message window when it finds no program to draw a wallpaper
+! with.
+background: unset

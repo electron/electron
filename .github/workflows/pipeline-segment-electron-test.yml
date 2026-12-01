@@ -387,6 +387,17 @@ jobs:
           apt-get update -y
           apt-get install -y --no-install-recommends libxtst6
         fi
+    # The window manager script/actions/run-tests.sh starts on the Xvfb display.
+    - name: Install fluxbox (linux)
+      if: ${{ inputs.target-platform == 'linux' && inputs.display-server != 'wayland' }}
+      run: |
+        if command -v fluxbox >/dev/null; then
+          echo "fluxbox already present"
+        else
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -y
+          apt-get install -y --no-install-recommends fluxbox
+        fi
     - name: Restore Generated Artifacts
       run: ./src/electron/script/actions/restore-artifacts.sh
     - name: Unzip Dist (win)
