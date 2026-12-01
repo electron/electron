@@ -11,7 +11,7 @@ We can fix this by allowing the C++ implementation of legacyMainResolve to use
 a fileExists function that does take Asar into account.
 
 diff --git a/lib/internal/modules/helpers.js b/lib/internal/modules/helpers.js
-index 98d9e04d0c9a2b4f0208be742b5d31038247bfab..26cb56ad45295fcbd71d5d884fd034233c97bce9 100644
+index e30b892ad5eb44bf6a1ad4fc409598b7bfc0da30..a9d7a6f1dcc8f94ada25a179894963ea09ce31bc 100644
 --- a/lib/internal/modules/helpers.js
 +++ b/lib/internal/modules/helpers.js
 @@ -29,7 +29,7 @@ const { validateString } = require('internal/validators');
@@ -45,10 +45,10 @@ index 98d9e04d0c9a2b4f0208be742b5d31038247bfab..26cb56ad45295fcbd71d5d884fd03423
      internalFsBinding.getFormatOfExtensionlessFile(filePath),
    readPackageJSON: (jsonPath, isESM, base, specifier) =>
 diff --git a/src/node_file.cc b/src/node_file.cc
-index 0bc7511ccb545c1b88606e097336a269c9d31482..a8ccbd2e2d71f9c60ae704dd2e1ba51f349f1212 100644
+index b96771217b834656b19ab27eec3ed6d6fb838a3c..d958364757859afb3a2add45ac82a093b08508a5 100644
 --- a/src/node_file.cc
 +++ b/src/node_file.cc
-@@ -5316,13 +5316,25 @@ class CpDirJob final : public AsyncWrap, public ThreadPoolWork {
+@@ -5398,13 +5398,25 @@ class CpDirJob final : public AsyncWrap, public ThreadPoolWork {
  };
  
  BindingData::FilePathIsFileReturnType BindingData::FilePathIsFile(
@@ -75,7 +75,7 @@ index 0bc7511ccb545c1b88606e097336a269c9d31482..a8ccbd2e2d71f9c60ae704dd2e1ba51f
    uv_fs_t req;
  
    int rc = uv_fs_stat(env->event_loop(), &req, file_path.c_str(), nullptr);
-@@ -5380,6 +5392,11 @@ void BindingData::LegacyMainResolve(const FunctionCallbackInfo<Value>& args) {
+@@ -5462,6 +5474,11 @@ void BindingData::LegacyMainResolve(const FunctionCallbackInfo<Value>& args) {
    std::optional<std::string> initial_file_path;
    std::string file_path;
  
@@ -87,7 +87,7 @@ index 0bc7511ccb545c1b88606e097336a269c9d31482..a8ccbd2e2d71f9c60ae704dd2e1ba51f
    if (args.Length() >= 2 && args[1]->IsString()) {
      auto package_config_main = Utf8Value(isolate, args[1]).ToString();
  
-@@ -5400,7 +5417,7 @@ void BindingData::LegacyMainResolve(const FunctionCallbackInfo<Value>& args) {
+@@ -5482,7 +5499,7 @@ void BindingData::LegacyMainResolve(const FunctionCallbackInfo<Value>& args) {
        BufferValue buff_file_path(isolate, local_file_path);
        ToNamespacedPath(env, &buff_file_path);
  
@@ -96,7 +96,7 @@ index 0bc7511ccb545c1b88606e097336a269c9d31482..a8ccbd2e2d71f9c60ae704dd2e1ba51f
          case BindingData::FilePathIsFileReturnType::kIsFile:
            return args.GetReturnValue().Set(i);
          case BindingData::FilePathIsFileReturnType::kIsNotFile:
-@@ -5437,7 +5454,7 @@ void BindingData::LegacyMainResolve(const FunctionCallbackInfo<Value>& args) {
+@@ -5519,7 +5536,7 @@ void BindingData::LegacyMainResolve(const FunctionCallbackInfo<Value>& args) {
      BufferValue buff_file_path(isolate, local_file_path);
      ToNamespacedPath(env, &buff_file_path);
  
