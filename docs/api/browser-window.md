@@ -2408,6 +2408,13 @@ Changes window icon.
 
 #### `win.setWindowButtonVisibility(visible)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13546
+```
+-->
+
 * `visible` boolean
 
 Sets whether the window traffic light buttons should be visible.
@@ -2762,6 +2769,13 @@ added:
 Adds a window as a tab on this window, after the tab for the window instance.
 
 #### `win.setVibrancy(type[, options])` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7898
+```
+-->
 
 * `type` string | null - Can be `titlebar`, `selection`, `menu`, `popover`, `sidebar`, `header`, `sheet`, `window`, `hud`, `fullscreen-ui`, `tooltip`, `content`, `under-window`, or `under-page`. See
   the [macOS documentation][vibrancy-docs] for more details.

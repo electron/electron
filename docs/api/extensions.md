@@ -98,6 +98,13 @@ See [official documentation](https://developer.chrome.com/docs/extensions/refere
 
 ### `chrome.extension`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21814
+```
+-->
+
 The following properties of `chrome.extension` are supported:
 
 - `chrome.extension.lastError`
@@ -221,6 +228,13 @@ All features of this API are supported.
 See [official documentation](https://developer.chrome.com/docs/extensions/reference/system/storage) for more information.
 
 ### `chrome.tabs`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21814
+```
+-->
 
 The following methods of `chrome.tabs` are supported:
 
