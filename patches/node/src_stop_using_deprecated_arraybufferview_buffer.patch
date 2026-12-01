@@ -38,10 +38,10 @@ index 5cb36e707ce2db9f0de25d39c82d6327753b51ff..79f5c3144711b4b39e3ded46c8b7f8e0
  
  template <typename NativeT, typename V8T>
 diff --git a/src/crypto/crypto_util.cc b/src/crypto/crypto_util.cc
-index a99b4f10af24be53f6a101e00259cae825ea19fb..1b817a7d1381e83a58f966bedd757b5701cc9490 100644
+index f4f442d029c961cc4f031b339ce25b030d368ba6..f70b86020db2cd5f72460ee02d9befdfe1aa53ea 100644
 --- a/src/crypto/crypto_util.cc
 +++ b/src/crypto/crypto_util.cc
-@@ -1142,7 +1142,7 @@ MaybeLocal<Value> ToWebCryptoJobResult(Environment* env, Local<Value> value) {
+@@ -1129,7 +1129,7 @@ MaybeLocal<Value> ToWebCryptoJobResult(Environment* env, Local<Value> value) {
    }
  
    if (Buffer::HasInstance(value)) {
@@ -148,7 +148,7 @@ index ca3315d43a355d64a574ff6d60b89fab45475e93..cf729414b748091140c0bfa58eb181c9
    } else {
      THROW_ERR_INVALID_ARG_TYPE(
 diff --git a/src/ffi/fast.cc b/src/ffi/fast.cc
-index 4f6606d502512aa8c9fc7e771b3d184ba09fbcc2..bd5d55cc804c6bcae6957648d9a197d2a175e0c5 100644
+index aaba55e07ba6f0626e5e7ddf60178559a2dd05a8..f7d829a9c2a660f9691cc65495fb86b600c5c121 100644
 --- a/src/ffi/fast.cc
 +++ b/src/ffi/fast.cc
 @@ -125,7 +125,7 @@ uintptr_t PointerFromValue(v8::Local<v8::Value> value) {
@@ -160,20 +160,20 @@ index 4f6606d502512aa8c9fc7e771b3d184ba09fbcc2..bd5d55cc804c6bcae6957648d9a197d2
      return reinterpret_cast<uintptr_t>(static_cast<char*>(data) +
                                         view->ByteOffset());
    }
-@@ -253,7 +253,7 @@ extern "C" uintptr_t node_ffi_fast_buffer_data(v8::Local<v8::Value> value,
+@@ -259,7 +259,7 @@ extern "C" uintptr_t node_ffi_fast_buffer_data(v8::Local<v8::Value> value,
    // lifetimes match the generic path.
    if (value->IsArrayBufferView()) {
      v8::Local<v8::ArrayBufferView> view = value.As<v8::ArrayBufferView>();
 -    if (view->Buffer()->WasDetached()) {
 +    if (view->GetBuffer()->WasDetached()) {
-       if (isolate != nullptr) {
-         // No HandleScope is active during a Fast API call, so open one before
-         // creating the error object.
+       THROW_ERR_INVALID_ARG_VALUE(
+           isolate,
+           "Argument %u is an ArrayBufferView backed by a detached "
 diff --git a/src/ffi/types.cc b/src/ffi/types.cc
-index 5a910e63a3e3fdaea5a7e6176f4d5ba288ef671e..46451f619d59575dad6f74473857d8ac28fc4185 100644
+index 971ca8b6adbbfbfb43714f37eb0cf7555e0872ce..89adf93c24ea99660db051258535c8fa600e7e3b 100644
 --- a/src/ffi/types.cc
 +++ b/src/ffi/types.cc
-@@ -714,7 +714,7 @@ Maybe<FFIArgumentCategory> ToFFIArgument(Environment* env,
+@@ -717,7 +717,7 @@ Maybe<FFIArgumentCategory> ToFFIArgument(Environment* env,
        // invalidating that backing store during the active FFI call is
        // unsupported and dangerous.
        Local<ArrayBufferView> view = arg.As<ArrayBufferView>();
@@ -182,7 +182,7 @@ index 5a910e63a3e3fdaea5a7e6176f4d5ba288ef671e..46451f619d59575dad6f74473857d8ac
          THROW_ERR_INVALID_ARG_VALUE(
              env,
              "Argument %u is an ArrayBufferView backed by a detached "
-@@ -722,7 +722,8 @@ Maybe<FFIArgumentCategory> ToFFIArgument(Environment* env,
+@@ -725,7 +725,8 @@ Maybe<FFIArgumentCategory> ToFFIArgument(Environment* env,
              index);
          return {};
        }
@@ -284,7 +284,7 @@ index efaf53ad2876d5a2176303b50517d9d961eef923..7045f5d832882850d5543997cd214fea
              new ScriptCompiler::CachedData(data + cached_data_buf->ByteOffset(),
                                             cached_data_buf->ByteLength());
 diff --git a/src/node_blob.cc b/src/node_blob.cc
-index a04bc2be0ef5ab65ac39062de0549bb3e4b168c1..3183e7f0ef21d1be79466242ae52e836ccb66740 100644
+index ab4267fb81f04e005ad8ea007325f095b5e408e0..fa5b4fba1f649c4dc1e58799a49078b1af4d5c07 100644
 --- a/src/node_blob.cc
 +++ b/src/node_blob.cc
 @@ -19,6 +19,7 @@ namespace node {
@@ -295,7 +295,7 @@ index a04bc2be0ef5ab65ac39062de0549bb3e4b168c1..3183e7f0ef21d1be79466242ae52e836
  using v8::ArrayBufferView;
  using v8::BackingStore;
  using v8::BackingStoreInitializationMode;
-@@ -76,7 +77,7 @@ void Concat(const FunctionCallbackInfo<Value>& args) {
+@@ -77,7 +78,7 @@ void Concat(const FunctionCallbackInfo<Value>& args) {
      } else {
        CHECK(val->IsArrayBufferView());
        auto view = val.As<ArrayBufferView>();
@@ -304,7 +304,7 @@ index a04bc2be0ef5ab65ac39062de0549bb3e4b168c1..3183e7f0ef21d1be79466242ae52e836
                             view->ByteLength(),
                             view->ByteOffset()});
        total += view->ByteLength();
-@@ -205,13 +206,15 @@ void Blob::New(const FunctionCallbackInfo<Value>& args) {
+@@ -206,13 +207,15 @@ void Blob::New(const FunctionCallbackInfo<Value>& args) {
      Local<Value> entry = sources[i].Get(isolate);
  
      auto entryFromArrayBuffer =
@@ -322,7 +322,7 @@ index a04bc2be0ef5ab65ac39062de0549bb3e4b168c1..3183e7f0ef21d1be79466242ae52e836
            return nullptr;
          }
          return DataQueue::CreateInMemoryEntryFromBackingStore(
-@@ -244,7 +247,7 @@ void Blob::New(const FunctionCallbackInfo<Value>& args) {
+@@ -245,7 +248,7 @@ void Blob::New(const FunctionCallbackInfo<Value>& args) {
      } else if (entry->IsArrayBufferView()) {
        Local<ArrayBufferView> view = entry.As<ArrayBufferView>();
        auto ret = entryFromArrayBuffer(
@@ -332,7 +332,7 @@ index a04bc2be0ef5ab65ac39062de0549bb3e4b168c1..3183e7f0ef21d1be79466242ae52e836
        entries[i] = std::move(ret);
      } else if (Blob::HasInstance(env, entry)) {
 diff --git a/src/node_buffer.cc b/src/node_buffer.cc
-index 1d16813b38095f47cb79c97b6fb29846c9722fcc..68decf6c43fb0762a459929b916e96b76748ec50 100644
+index 448ef5b6049e90355fc6daf09aa6fc7bee70fcd7..92b4511836d91e2c04a593fdcb96490a7b759175 100644
 --- a/src/node_buffer.cc
 +++ b/src/node_buffer.cc
 @@ -56,6 +56,7 @@ namespace node {
@@ -389,7 +389,7 @@ index 1d16813b38095f47cb79c97b6fb29846c9722fcc..68decf6c43fb0762a459929b916e96b7
    if (source_ab->IsSharedArrayBuffer() && target_ab->IsSharedArrayBuffer()) {
      return source_ab.As<SharedArrayBuffer>()->CopyArrayBufferBytes(
          source_offset,
-@@ -1501,7 +1500,7 @@ static bool MaskArgs(Local<Value> source_obj,
+@@ -1489,7 +1488,7 @@ static bool MaskArgs(Local<Value> source_obj,
                       uint32_t mask) {
    CHECK(destination_obj->IsArrayBufferView());
    Local<ArrayBufferView> destination = destination_obj.As<ArrayBufferView>();
@@ -421,10 +421,10 @@ index 661c6ffc4338b9ed594e315752e88a3624228874..6dcb4203f1f4cec7e5e3aff670d86ecd
        data + cached_data_buf->ByteOffset(), cached_data_buf->ByteLength());
    }
 diff --git a/src/node_file.cc b/src/node_file.cc
-index f2fd41ee176bf4e867d3e148dce8a33570ac8c2a..1312471121e46c9a7ca94ce8ffc56dd4bb996e17 100644
+index fcde4f7f75044713874effad072ae1dd34a4c1c7..29664aeb788d103ba498ebd0f679784846d3944a 100644
 --- a/src/node_file.cc
 +++ b/src/node_file.cc
-@@ -3972,7 +3972,7 @@ class WriteFileJob final : public AsyncWrap, public ThreadPoolWork {
+@@ -3986,7 +3986,7 @@ class WriteFileJob final : public AsyncWrap, public ThreadPoolWork {
      // detached or collected meanwhile; a resizable buffer can still have its
      // pages decommitted by a shrink, so its contents are copied instead.
      length_ = view->ByteLength();
@@ -534,10 +534,10 @@ index 6a35e5c5e4c41903d613eaba14d6fb849c8af541..e839fc8cad362306e7712aeb8dcc8eb0
  
    fields[0] = MICROS_PER_SEC * rusage.ru_utime.tv_sec + rusage.ru_utime.tv_usec;
 diff --git a/src/node_sqlite.cc b/src/node_sqlite.cc
-index 4f98c6224c7e096b143cc3a58ca9a7bf614db5fb..c0b5a0d2208f0a6a9ff5423663fe096ba62ea6fc 100644
+index 8341b27a4fa03894b91305d0fc7c4c3da8b43676..05eb8107691d75d0cda0448a854808d14f49c1cd 100644
 --- a/src/node_sqlite.cc
 +++ b/src/node_sqlite.cc
-@@ -1833,7 +1833,7 @@ std::optional<std::string> ValidateDatabasePath(Environment* env,
+@@ -1879,7 +1879,7 @@ std::optional<std::string> ValidateDatabasePath(Environment* env,
      size_t byteOffset = buffer->ByteOffset();
      size_t byteLength = buffer->ByteLength();
      auto data =
@@ -547,7 +547,7 @@ index 4f98c6224c7e096b143cc3a58ca9a7bf614db5fb..c0b5a0d2208f0a6a9ff5423663fe096b
        return std::string(reinterpret_cast<const char*>(data), byteLength);
      }
 diff --git a/src/node_wasi.cc b/src/node_wasi.cc
-index 6c2adc826571daf07798c9aed941a0c8e11e89e2..58f4c73672fae2001896c657419ee0635f5e222d 100644
+index 844221b88983b130cbf078c582c9cba47afd0ff0..0f8076bd273030a964e74c3b3d19917afb7d3226 100644
 --- a/src/node_wasi.cc
 +++ b/src/node_wasi.cc
 @@ -28,6 +28,7 @@ inline void Debug(const WASI& wasi, Args&&... args) {
@@ -558,7 +558,7 @@ index 6c2adc826571daf07798c9aed941a0c8e11e89e2..58f4c73672fae2001896c657419ee063
  using v8::BigInt;
  using v8::CFunction;
  using v8::Context;
-@@ -281,7 +282,7 @@ R WASI::WasiFunction<FT, F, R, Args...>::FastCallback(
+@@ -282,7 +283,7 @@ R WASI::WasiFunction<FT, F, R, Args...>::FastCallback(
      THROW_ERR_WASI_NOT_STARTED(isolate);
      return EinvalError<R>();
    }
@@ -567,7 +567,7 @@ index 6c2adc826571daf07798c9aed941a0c8e11e89e2..58f4c73672fae2001896c657419ee063
    size_t mem_size = ab->ByteLength();
    char* mem_data = static_cast<char*>(ab->Data());
    CHECK_NOT_NULL(mem_data);
-@@ -403,7 +404,7 @@ void WASI::WasiFunction<FT, F, R, Args...>::SlowCallback(
+@@ -408,7 +409,7 @@ void WASI::WasiFunction<FT, F, R, Args...>::SlowCallback(
    }
  
    Local<WasmMemoryObject> memory = PersistentToLocal::Strong(wasi->memory_);
@@ -590,10 +590,10 @@ index d977793eb1369dafb728953d12afa93b82b5b4e5..e372849e57fac6e457fd74e28c88ff79
      size = view->ByteLength();
    } else if (chunk->IsArrayBuffer()) [[likely]] {
 diff --git a/src/node_zlib.cc b/src/node_zlib.cc
-index 3cb736c22aaccb2aa0ddc001718a633226e0575b..b9847e023c686eda89adb854806a2ea264a082dd 100644
+index c87703800fd0b8dff885c2848df63a4a5ce6d265..a6e91a27aa8fa7b949f98b5dfd34cc77084fcb98 100644
 --- a/src/node_zlib.cc
 +++ b/src/node_zlib.cc
-@@ -58,6 +58,7 @@
+@@ -59,6 +59,7 @@
  namespace node {
  
  using v8::ArrayBuffer;
@@ -601,7 +601,7 @@ index 3cb736c22aaccb2aa0ddc001718a633226e0575b..b9847e023c686eda89adb854806a2ea2
  using v8::CFunction;
  using v8::Context;
  using v8::Function;
-@@ -829,7 +830,7 @@ class ZlibStream final : public CompressionStream<ZlibContext> {
+@@ -836,7 +837,7 @@ class ZlibStream final : public CompressionStream<ZlibContext> {
      CHECK(args[4]->IsUint32Array());
      Local<Uint32Array> array = args[4].As<Uint32Array>();
      CHECK_GE(array->Length(), 2);
@@ -611,10 +611,10 @@ index 3cb736c22aaccb2aa0ddc001718a633226e0575b..b9847e023c686eda89adb854806a2ea2
  
      CHECK(args[5]->IsFunction());
 diff --git a/src/quic/data.cc b/src/quic/data.cc
-index f15051da498f320724401c416d8223082c02e273..d6c618da93ce6a5ab76d39639ecdfdfb978aad51 100644
+index 1a1d75b38a669dadec4a25acc2a50180347b6b69..84926db1c021a3a75cfb421d2fd1f5c2f13cf930 100644
 --- a/src/quic/data.cc
 +++ b/src/quic/data.cc
-@@ -128,7 +128,7 @@ Maybe<Store> Store::From(Local<ArrayBufferView> view) {
+@@ -130,7 +130,7 @@ Maybe<Store> Store::From(Local<ArrayBufferView> view) {
    }
    if (length > 0) {
      memcpy(dest->Data(),
@@ -623,7 +623,7 @@ index f15051da498f320724401c416d8223082c02e273..d6c618da93ce6a5ab76d39639ecdfdfb
             length);
    }
    return Just(Store(std::move(dest), length, 0));
-@@ -154,7 +154,7 @@ Store Store::CopyFrom(Local<ArrayBuffer> buffer) {
+@@ -156,7 +156,7 @@ Store Store::CopyFrom(Local<ArrayBuffer> buffer) {
  
  Store Store::CopyFrom(Local<ArrayBufferView> view) {
    Isolate* isolate = Isolate::GetCurrent();
@@ -633,7 +633,7 @@ index f15051da498f320724401c416d8223082c02e273..d6c618da93ce6a5ab76d39639ecdfdfb
    auto offset = view->ByteOffset();
    auto dest = ArrayBuffer::NewBackingStore(
 diff --git a/src/quic/streams.cc b/src/quic/streams.cc
-index 1354ad54c47fbe6f7fc49797b798836280cf8c35..e5404c729f259277bd065aa7f7d2554a6ad19d56 100644
+index c62ceeb2a8e35c7cc410f5caff75984d115f9978..6d67d42fc10c6d58d92575bf07c15c666e04d1de 100644
 --- a/src/quic/streams.cc
 +++ b/src/quic/streams.cc
 @@ -20,6 +20,7 @@ namespace node {
@@ -656,7 +656,7 @@ index 1354ad54c47fbe6f7fc49797b798836280cf8c35..e5404c729f259277bd065aa7f7d2554a
    if (length == 0) return nullptr;
    JS_TRY_ALLOCATE_BACKING_OR_RETURN(env, copy, length, nullptr);
    memcpy(copy->Data(),
-@@ -325,7 +329,8 @@ Maybe<std::shared_ptr<DataQueue>> Stream::GetDataQueueFromSource(
+@@ -328,7 +332,8 @@ Maybe<std::shared_ptr<DataQueue>> Stream::GetDataQueueFromSource(
      auto offset = view->ByteOffset();
      auto length = view->ByteLength();
      if (length > 0) {
@@ -666,7 +666,7 @@ index 1354ad54c47fbe6f7fc49797b798836280cf8c35..e5404c729f259277bd065aa7f7d2554a
        if (!entry) {
          return Nothing<std::shared_ptr<DataQueue>>();
        }
-@@ -1369,8 +1374,8 @@ void Stream::WriteStreamData(const FunctionCallbackInfo<Value>& args) {
+@@ -1363,8 +1368,8 @@ void Stream::WriteStreamData(const FunctionCallbackInfo<Value>& args) {
      auto view = value.As<Uint8Array>();
      auto length = view->ByteLength();
      if (length == 0) return true;
