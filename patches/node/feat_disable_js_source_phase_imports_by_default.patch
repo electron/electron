@@ -18,7 +18,7 @@ Stage 3.
 Upstreamed in https://github.com/nodejs/node/pull/60364
 
 diff --git a/src/node.cc b/src/node.cc
-index 5fa8d2cb9c071b0daf511cd471816253ac4ec64b..de35850c3f100dbb5084b213144841e00929eff0 100644
+index 36692e63954a62ab21fc6ea7dcc06d28d9f88e24..1c8783d90a4d46b44d2cf4d419cda41ffaa58d14 100644
 --- a/src/node.cc
 +++ b/src/node.cc
 @@ -783,7 +783,7 @@ static ExitCode ProcessGlobalArgsInternal(std::vector<std::string>* args,

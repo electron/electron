@@ -12,10 +12,10 @@ Reviewed-By: Yagiz Nizipli <yagiz@nizipli.com>
 Reviewed-By: James M Snell <jasnell@gmail.com>
 
 diff --git a/node.gyp b/node.gyp
-index 1debcde88911e0c5c5165260285b63c8b1b0de36..e9a73b3b5cf580d559d1cac60082c1022fcdc3ac 100644
+index 97a7315d08005c20bf34f18d226ca193741212f9..c9df41671f236e2fb4d60ad18fa094625835dd49 100644
 --- a/node.gyp
 +++ b/node.gyp
-@@ -194,8 +194,6 @@
+@@ -195,8 +195,6 @@
        'src/timer_wrap.cc',
        'src/tracing/agent.cc',
        'src/tracing/agent_perfetto.cc',
@@ -24,7 +24,7 @@ index 1debcde88911e0c5c5165260285b63c8b1b0de36..e9a73b3b5cf580d559d1cac60082c102
        'src/tracing/trace_event.cc',
        'src/tracing/trace_event_perfetto.cc',
        'src/tracing/traced_value.cc',
-@@ -333,10 +331,7 @@
+@@ -334,10 +332,7 @@
        'src/timers.h',
        'src/tracing/agent.h',
        'src/tracing/agent_perfetto.h',

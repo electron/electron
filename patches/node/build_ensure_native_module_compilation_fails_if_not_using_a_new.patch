@@ -7,10 +7,10 @@ Subject: build: ensure native module compilation fails if not using a new
 This should not be upstreamed, it is a quality-of-life patch for downstream module builders.
 
 diff --git a/common.gypi b/common.gypi
-index fd104499992d3b463c8ac6cebfd814cb232d2b2a..2278b296c02ec655dc08d4eb75bd1cc46860b276 100644
+index 8df4f63e0a13e658674f236ef47945108954ff1b..e60e1d99a0452021c13c17a4a0f2201923ee1fb0 100644
 --- a/common.gypi
 +++ b/common.gypi
-@@ -96,6 +96,8 @@
+@@ -97,6 +97,8 @@
      'v8_use_perfetto': 0,
      'tsan%': 0,
  
@@ -19,7 +19,7 @@ index fd104499992d3b463c8ac6cebfd814cb232d2b2a..2278b296c02ec655dc08d4eb75bd1cc4
      ##### end V8 defaults #####
  
      # When building native modules using 'npm install' with the system npm,
-@@ -364,7 +366,8 @@
+@@ -394,7 +396,8 @@
        '_GLIBCXX_USE_CXX11_ABI=1',
        # This help forks when building Node.js on a 32-bit arch as
        # libuv is always compiled with _FILE_OFFSET_BITS=64
@@ -29,7 +29,7 @@ index fd104499992d3b463c8ac6cebfd814cb232d2b2a..2278b296c02ec655dc08d4eb75bd1cc4
      ],
  
      # Forcibly disable -Werror.  We support a wide range of compilers, it's
-@@ -521,6 +524,11 @@
+@@ -551,6 +554,11 @@
            }],
          ],
        }],
@@ -42,10 +42,10 @@ index fd104499992d3b463c8ac6cebfd814cb232d2b2a..2278b296c02ec655dc08d4eb75bd1cc4
        # list in v8/BUILD.gn.
        ['node_enable_experimentals == "true"', {
 diff --git a/configure.py b/configure.py
-index 1b35f195f7ee7547544cc954baf95c725afa8d0b..172aef2c5194574eb298462588ecf76ae2a2e366 100755
+index ec04c4f1221145f671c8f4b8d2d349c4885eecb0..51d8fde92ef621c5680886510122e6c37fe2b4eb 100755
 --- a/configure.py
 +++ b/configure.py
-@@ -1930,6 +1930,7 @@ def configure_library(lib, output, pkgname=None):
+@@ -1941,6 +1941,7 @@ def configure_library(lib, output, pkgname=None, libraries_key='libraries'):
  def configure_v8(o, configs):
    set_configuration_variable(configs, 'v8_enable_v8_checks', release=0, debug=1)
  
@@ -54,7 +54,7 @@ index 1b35f195f7ee7547544cc954baf95c725afa8d0b..172aef2c5194574eb298462588ecf76a
    o['variables']['v8_enable_javascript_promise_hooks'] = 1
    o['variables']['v8_enable_lite_mode'] = 1 if options.v8_lite_mode else 0
 diff --git a/src/node.h b/src/node.h
-index 9f9ba48eb8e2ffcac85dd2147fe631204f2a604e..cba83119bfaf88b360b2f1220611a0c642ec7364 100644
+index da4b6e297d356507c38f1808b3b04658c80d8ca0..6c0cb86b339d9990f2d9f8ec9f14cd173b8e36f2 100644
 --- a/src/node.h
 +++ b/src/node.h
 @@ -22,6 +22,12 @@

@@ -82,10 +82,10 @@ index 1066633daf65d430b5f46e1b226ee3cf70979c33..4d6788b9705911e33d74f9d106374d7a
  
  class ContextifyScript final : CPPGC_MIXIN(ContextifyScript) {
 diff --git a/test/cctest/test_environment.cc b/test/cctest/test_environment.cc
-index 6a48db67baad3d97e3bc8a469e65fc5b07548ffd..45d6e571ba5b1111e4914df6facfba60a5d48e26 100644
+index b328d3865f9efe75838ebe1c94c7bb0ac55a8a69..0f0dff6b2061e69fe0db674100555e66129a7fc0 100644
 --- a/test/cctest/test_environment.cc
 +++ b/test/cctest/test_environment.cc
-@@ -806,15 +806,26 @@ TEST_F(EnvironmentTest, NestedMicrotaskQueue) {
+@@ -839,15 +839,26 @@ TEST_F(EnvironmentTest, NestedMicrotaskQueue) {
    const v8::HandleScope handle_scope(isolate_);
    const Argv argv;
  

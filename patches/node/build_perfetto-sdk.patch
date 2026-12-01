@@ -10,10 +10,10 @@ Reviewed-By: James M Snell <jasnell@gmail.com>
 Reviewed-By: Ryuhei Shima <shimaryuhei@gmail.com>
 
 diff --git a/common.gypi b/common.gypi
-index 8efd211d5cee359c062627e7349ebbc358902911..6cba256e01487eb258ed6500d0033b4b0df8436a 100644
+index 1d9c403f918a649f274d76ddb3188ffc4db6c201..e34954c074a28acf97e9d22c2215ef07e1ffa929 100644
 --- a/common.gypi
 +++ b/common.gypi
-@@ -93,7 +93,7 @@
+@@ -94,7 +94,7 @@
      'v8_enable_sandbox%': 0,
      'v8_enable_v8_checks%': 0,
      'v8_enable_zone_compression%': 0,
@@ -23,10 +23,10 @@ index 8efd211d5cee359c062627e7349ebbc358902911..6cba256e01487eb258ed6500d0033b4b
      'v8_cppgc_microtask_queue%': 0,
  
 diff --git a/configure.py b/configure.py
-index be207803abb3561461792c8ffb5c695fa338f891..4f85c9e477e6c36c8f294a386b194e7208d74e9f 100755
+index 06d6fd87fb4f7ded14c607a65caa71c6f16aacf4..a72a7414ed6c62f834531def96a96b0d8a081ba9 100755
 --- a/configure.py
 +++ b/configure.py
-@@ -1012,6 +1012,12 @@ parser.add_argument('--without-inspector',
+@@ -1013,6 +1013,12 @@ parser.add_argument('--without-inspector',
      default=None,
      help='disable the V8 inspector protocol')
  
@@ -39,7 +39,7 @@ index be207803abb3561461792c8ffb5c695fa338f891..4f85c9e477e6c36c8f294a386b194e72
  parser.add_argument('--shared',
      action='store_true',
      dest='shared',
-@@ -1971,6 +1977,7 @@ def configure_v8(o, configs):
+@@ -1982,6 +1988,7 @@ def configure_v8(o, configs):
    o['variables']['v8_cppgc_microtask_queue'] = 1 if options.v8_enable_cppgc_microtask_queue else 0
    o['variables']['v8_enable_extensible_ro_snapshot'] = 0
    o['variables']['v8_trace_maps'] = 1 if options.trace_maps else 0
@@ -48,11 +48,11 @@ index be207803abb3561461792c8ffb5c695fa338f891..4f85c9e477e6c36c8f294a386b194e72
    o['variables']['node_use_bundled_v8'] = b(not options.without_bundled_v8)
    o['variables']['force_dynamic_crt'] = 1 if options.shared else 0
 diff --git a/node.gyp b/node.gyp
-index 14f14c79630f19bbf7d319b669614123ef94b148..1e2d3666134984bb0aa4e3c4325b891344e7620f 100644
+index cf74c4ab971f4c0827b291f693abcf54f1f9d46c..b01936bfd36f9272f1a72765d9d759ee405df67b 100644
 --- a/node.gyp
 +++ b/node.gyp
-@@ -1339,6 +1339,14 @@
-         }, {
+@@ -1335,6 +1335,14 @@
+         [ 'node_use_quic!="true"', {
            'sources!': [ '<@(node_cctest_quic_sources)' ],
          }],
 +        [ 'v8_use_perfetto==1', {
@@ -66,7 +66,7 @@ index 14f14c79630f19bbf7d319b669614123ef94b148..1e2d3666134984bb0aa4e3c4325b8913
          ['v8_enable_inspector==1', {
            'defines': [
              'HAVE_INSPECTOR=1',
-@@ -1661,6 +1669,14 @@
+@@ -1657,6 +1665,14 @@
              'NODE_USE_NODE_CODE_CACHE=1',
            ],
          }],

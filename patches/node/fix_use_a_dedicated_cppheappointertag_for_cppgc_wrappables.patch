@@ -33,7 +33,7 @@ index 745f2c0526fafc1079b94be875a9e5a519d3a794..f81b087ad21a28ec2385cd0cfae3177a
    obj->SetAlignedPointerInInternalField(
        kEmbedderType, realm->isolate_data()->embedder_id_for_cppgc(), 0);
 diff --git a/src/cppgc_helpers.h b/src/cppgc_helpers.h
-index f1363d5da78f7a3603fb4502489ecf2ee3483fdb..7baf7b11a68c2cbb83bd67a152be74a8533ecdb0 100644
+index 3dfd31bcb29e6072c45144d7f9f13d4d546b7fb8..e7facbf3c1455ad46de5cb986878e6df69b039f2 100644
 --- a/src/cppgc_helpers.h
 +++ b/src/cppgc_helpers.h
 @@ -19,6 +19,25 @@ class Environment;
@@ -63,10 +63,10 @@ index f1363d5da78f7a3603fb4502489ecf2ee3483fdb..7baf7b11a68c2cbb83bd67a152be74a8
   * This is a helper mixin with a BaseObject-like interface to help
   * implementing wrapper objects managed by V8's cppgc (Oilpan) library.
 diff --git a/src/env.cc b/src/env.cc
-index bdcf61bce4618156a8a6dfd6de95b92d6c77c0c5..bae551b5d2c155d6e9f025f671ceeb86de78ef52 100644
+index 04ff34b57d9f490235fc81ca33477d587be51fbf..fbfb790998a2551fac6cb52bd9517899aa3801f2 100644
 --- a/src/env.cc
 +++ b/src/env.cc
-@@ -644,8 +644,7 @@ IsolateData::~IsolateData() {}
+@@ -647,8 +647,7 @@ IsolateData::~IsolateData() {
  void SetCppgcReference(Isolate* isolate,
                         Local<Object> object,
                         v8::Object::Wrappable* wrappable) {
