@@ -62,11 +62,11 @@ eliminating the Node bootstrap recompile.
   config following https://chromium-review.googlesource.com/c/v8/v8/+/7808546.
 
 diff --git a/node.gni b/node.gni
-index 40e4594447de59ba987fa86ba1472811cce353e1..a1308da6a90e4084be1938322c7993c63c98dcd9 100644
+index 9aef2f4338a6d08a350c4e6bb7c3a10bc8095051..000a43f57b1b62ac2b96e2aa3d14a661d0ea753e 100644
 --- a/node.gni
 +++ b/node.gni
-@@ -31,6 +31,13 @@ declare_args() {
-   ]
+@@ -38,6 +38,13 @@ declare_args() {
+   node_module_version = exec_script("$node_path/tools/getmoduleversion.py", [], "value")
  }
  
 +import("$node_v8_path/gni/snapshot_toolchain.gni")
@@ -79,7 +79,7 @@ index 40e4594447de59ba987fa86ba1472811cce353e1..a1308da6a90e4084be1938322c7993c6
  # Equivalent of gyp file's configurations.
  declare_args() {
    # Enable the V8 inspector protocol for use with node.
-@@ -69,14 +76,21 @@ declare_args() {
+@@ -76,14 +83,21 @@ declare_args() {
    # default to https://nodejs.org/download/release/').
    node_release_urlbase = ""
  
@@ -130,10 +130,10 @@ index 051110c9c6e96b91fa966f9dc8cd3a161db6d0b2..7b78ed07d020c6553c9fdf449fa057e5
      isolate->SetCaptureStackTraceForUncaughtExceptions(
          true,
 diff --git a/src/node_constants.cc b/src/node_constants.cc
-index bd3b66414d18402c856e402ef393a571d9075f40..48cad3f83e2fc7cd8dbedb9d65b39216bd25634e 100644
+index daadd7bc74d9373e9941750a528e44499d97ae3a..29f2bd1f21b7c06c624403c6b342ea15c191ffa1 100644
 --- a/src/node_constants.cc
 +++ b/src/node_constants.cc
-@@ -1091,6 +1091,18 @@ void DefineCryptoConstants(Local<Object> target) {
+@@ -1104,6 +1104,18 @@ void DefineCryptoConstants(Local<Object> target) {
  #endif
  }
  
