@@ -52,7 +52,7 @@ index 12ffdb48a0b44b6fad695197d037fcccb138634b..8e340a82f2831bb8f87b0238b36ceeae
    return principal_realm_->has_run_bootstrapping_code();
  }
 diff --git a/src/env.h b/src/env.h
-index 4aadd63536e85e06b90fac290422d72739b666af..9418417043f43b36d8d1f10acaf3fb313aa0c8eb 100644
+index 60bbb60b73a9c2c66ccf9c7beeb957af1434f5f5..a50b50768b5f69f9752a0a6db2dad161de441e0d 100644
 --- a/src/env.h
 +++ b/src/env.h
 @@ -909,6 +909,10 @@ class Environment final : public MemoryRetainer {
