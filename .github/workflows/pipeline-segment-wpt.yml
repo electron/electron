@@ -200,6 +200,12 @@ jobs:
           apt-get update -y
           apt-get install -y --no-install-recommends python3-venv
         fi
+    # The window manager on each test Xvfb; the build image does not have it.
+    - name: Install fluxbox
+      run: |
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -y
+        apt-get install -y --no-install-recommends fluxbox
     - name: Run Web Platform Tests
       timeout-minutes: 150
       run: |

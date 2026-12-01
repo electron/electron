@@ -21,10 +21,10 @@ branch is missing.
 
 You need a Linux build of Electron with its ChromeDriver (`e build` followed by
 `e build -t electron:electron_chromedriver_zip`, or `dist.zip` and
-`chromedriver.zip` from CI unpacked into one directory), plus Python 3, Git and
-Xvfb. `pinned` also needs the Chromium checkout Electron is built in (the
-directory above this repository, or `--chromium-src`) and `vpython3` from
-depot_tools on `PATH`.
+`chromedriver.zip` from CI unpacked into one directory), plus Python 3, Git,
+Xvfb and fluxbox. `pinned` also needs the Chromium checkout Electron is built
+in (the directory above this repository, or `--chromium-src`) and `vpython3`
+from depot_tools on `PATH`.
 
 ```sh
 # Copy the tests out of the Chromium checkout and build the baseline (about
@@ -86,9 +86,10 @@ with WPT's own requirements. Chromium's expectations are also made with a
 fixed set of fonts, `third_party/test_fonts`, and no others, so `pinned` gives
 Electron the same ones through `FONTCONFIG_SYSROOT`, as `run_wpt_tests.py`
 does. What could not be matched for `pinned`: Electron runs in a window under
-Xvfb instead of headless, and a few of the switches are specific to
-`headless_shell` and have no effect on Electron. `--headless` also turns
-Chromium's `PaintHolding` feature off, so the `electron` product passes
+Xvfb instead of headless, with fluxbox as the window manager (configured in
+`fluxbox/` to draw no window decorations), and a few of the switches are
+specific to `headless_shell` and have no effect on Electron. `--headless` also
+turns Chromium's `PaintHolding` feature off, so the `electron` product passes
 `--disable-features=PaintHolding` for both revisions.
 
 Chromium does not run every WPT that way. The tests listed in

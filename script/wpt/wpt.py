@@ -14,6 +14,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -493,6 +494,27 @@ def find_binary(directory, name):
   raise SystemExit(f'{name} not found in {directory}')
 
 
+def window_manager_command(work):
+  """Upstream wpt's CI runs fluxbox next to its Xvfb; without a window
+  manager nothing minimizes a window. The configuration in fluxbox/ only
+  takes its decorations and toolbar away, so that windows are where and as
+  large as the tests ask. fluxbox needs the path of the apps file in its init
+  file and writes that file back when it exits, so both go into the work
+  directory, afresh for every run."""
+  if not shutil.which('fluxbox'):
+    raise SystemExit('fluxbox not found on PATH; the tests run under it '
+                     '(on Debian or Ubuntu: apt-get install fluxbox)')
+  directory = os.path.join(work, 'fluxbox')
+  os.makedirs(directory, exist_ok=True)
+  apps = shutil.copy(os.path.join(HERE, 'fluxbox', 'apps'), directory)
+  with open(os.path.join(HERE, 'fluxbox', 'init'), encoding='utf-8') as f:
+    init_text = f.read()
+  init = os.path.join(directory, 'init')
+  with open(init, 'w', encoding='utf-8') as f:
+    f.write(f'{init_text}session.appsFile:\t{apps}\n')
+  return shlex.join(['fluxbox', '-rc', init])
+
+
 def runner_command(args, work, p, meta, report, extra):
   electron = find_binary(args.electron_dir, 'electron')
   chromedriver = find_binary(args.chromedriver_dir or args.electron_dir,
@@ -506,6 +528,7 @@ def runner_command(args, work, p, meta, report, extra):
       f'--webdriver-binary={chromedriver}',
       f"--electron-app={os.path.join(HERE, 'shell')}",
       '--electron-xvfb',
+      f'--electron-window-manager={window_manager_command(work)}',
       f"--tests={p['tests']}",
       f"--metadata={os.path.join(work, 'metadata')}",
       f'--manifest={manifest}',
