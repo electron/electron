@@ -192,4 +192,4 @@ including Cinnamon, Enlightenment, Unity, GNOME, and KDE.
 [windows-notification-state]: https://github.com/felixrieseberg/windows-notification-state
 [macos-notification-state]: https://github.com/felixrieseberg/macos-notification-state
 [notification-toast-xml]: ../api/notification.md#notificationtoastxml-windows
-[ms-toast-schema]: https://learn.microsoft.com/en-us/windows/apps/design/shell/tiles-and-notifications/toast-xml-schema
+[ms-toast-schema]: https://learn.microsoft.com/en-us/uwp/schemas/tiles/toastschema/schema-root
