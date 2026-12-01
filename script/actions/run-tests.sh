@@ -20,7 +20,9 @@ done
 # reads no other config and writes nothing into the real one.
 OPENBOX_HOME="$(mktemp -d)"
 OPENBOX_LOG="$OPENBOX_HOME/openbox.log"
-HOME="$OPENBOX_HOME" openbox --sm-disable --config-file "$(dirname "$0")/openbox/rc.xml" >"$OPENBOX_LOG" 2>&1 &
+# The path is absolute because openbox does not find a relative one, and then
+# falls back to its default config without saying so.
+HOME="$OPENBOX_HOME" openbox --sm-disable --config-file "$(cd "$(dirname "$0")" && pwd)/openbox/rc.xml" >"$OPENBOX_LOG" 2>&1 &
 OPENBOX_PID=$!
 
 check_openbox() {
