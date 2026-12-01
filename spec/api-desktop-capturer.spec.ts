@@ -3,6 +3,7 @@ import { screen, desktopCapturer, BrowserWindow } from 'electron/main';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { once } from 'node:events';
+import * as path from 'node:path';
 
 import { ifdescribe, ifit, isWayland, waitUntil } from './lib/spec-helpers.ts';
 import { closeAllWindows } from './lib/window-helpers.ts';
@@ -239,7 +240,9 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
     await closeAllWindows();
   });
 
-  // On Linux the window sources do not come back in the z-order this expects.
+  // fluxbox, the window manager on Linux CI, stacks the window directly below
+  // the other one for every _NET_RESTACK_WINDOW request, whatever stack mode
+  // was asked for. Without a window manager there are no window sources.
   ifit(process.platform !== 'linux')('moveAbove should move the window at the requested place', async () => {
     // DesktopCapturer.getSources() is guaranteed to return in the correct
     // z-order from foreground to background.
@@ -335,7 +338,12 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
         width: 200,
         height: 200,
         show: true,
-        title: 'desktop-capturer-test-window'
+        title: 'desktop-capturer-test-window',
+        // On Linux appIcon is the window's own icon, and a window only has
+        // one when the app gives it one.
+        ...(process.platform === 'linux'
+          ? { icon: path.join(import.meta.dirname, 'fixtures', 'assets', 'logo.png') }
+          : {})
       });
       await w.loadURL('about:blank');
       const isTestWindow = (s: Electron.DesktopCapturerSource) => s.name === 'desktop-capturer-test-window';
@@ -354,17 +362,15 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
       expect(testSource, `The ${w.getTitle()} window was not found by desktopCapturer`).toEqual(expect.anything());
     });
 
-    // The test window has no icon on Linux, so its appIcon is an empty image
-    // and the specs below that look into the image do not apply.
     it('should return a non-null appIcon for the captured window', () => {
       expect(appIcon, 'appIcon property is null or undefined').toEqual(expect.anything());
     });
 
-    ifit(process.platform !== 'linux')('should return an appIcon that is not an empty image', () => {
+    it('should return an appIcon that is not an empty image', () => {
       expect(appIcon?.isEmpty()).toBe(false);
     });
 
-    ifit(process.platform !== 'linux')('should return an appIcon that encodes to a valid PNG data URL', () => {
+    it('should return an appIcon that encodes to a valid PNG data URL', () => {
       const url = appIcon?.toDataURL();
       expect(url).toBeTypeOf('string');
       // This is header 'data:image/png;base64,' length;
@@ -372,7 +378,7 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
       expect(url?.startsWith('data:image/png;base64,')).toBe(true);
     });
 
-    ifit(process.platform !== 'linux')('should return an appIcon with dimensions greater than 0x0 pixels', () => {
+    it('should return an appIcon with dimensions greater than 0x0 pixels', () => {
       const { width, height } = appIcon?.getSize() || { width: 0, height: 0 };
       expect(width).toBeGreaterThan(0);
       expect(height).toBeGreaterThan(0);

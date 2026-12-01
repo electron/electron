@@ -1,0 +1,3 @@
+! No key or mouse bindings. Without this file fluxbox installs its default
+! ones, which grab keys such as Control+F1 and Alt+Tab, and globalShortcut
+! cannot register a key that another client has grabbed.
