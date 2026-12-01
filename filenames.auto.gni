@@ -243,7 +243,6 @@ auto_filenames = {
     "../third_party/electron_node/src/crypto/crypto_mac.h",
     "../third_party/electron_node/src/crypto/crypto_pbkdf2.h",
     "../third_party/electron_node/src/crypto/crypto_pkcs12.h",
-    "../third_party/electron_node/src/crypto/crypto_pqc.h",
     "../third_party/electron_node/src/crypto/crypto_random.h",
     "../third_party/electron_node/src/crypto/crypto_rsa.h",
     "../third_party/electron_node/src/crypto/crypto_scrypt.h",
