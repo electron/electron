@@ -19,10 +19,10 @@ args (//electron/build/args/all.gn) rather than by changing their defaults
 here.
 
 diff --git a/configure.py b/configure.py
-index a3769ff2d8798341046935bf1dd1b2783d514a0f..493f6b51fdf2280aaa5f9ac2b4850efc02ea0052 100755
+index ecd325186ac7932d95ca7407366483be20146f29..90e4ea58a7a1bd2c19a5805e87a469e7aaf7ae09 100755
 --- a/configure.py
 +++ b/configure.py
-@@ -2259,7 +2259,7 @@ def configure_v8(o, configs):
+@@ -2332,7 +2332,7 @@ def configure_v8(o, configs):
    # Like V8's own default, the sandbox goes with the shared pointer compression
    # cage. Multi-cage builds give every IsolateGroup its own sandbox, which the
    # array buffer allocator does not know about yet.
@@ -32,10 +32,10 @@ index a3769ff2d8798341046935bf1dd1b2783d514a0f..493f6b51fdf2280aaa5f9ac2b4850efc
    o['variables']['v8_enable_external_code_space'] = 1 if options.enable_pointer_compression else 0
    o['variables']['v8_enable_31bit_smis_on_64bit_arch'] = 1 if options.enable_pointer_compression else 0
 diff --git a/node.gni b/node.gni
-index fa4668a543e2c1d6f084a0ac1e7c6fc4f5d3a1ee..40e4594447de59ba987fa86ba1472811cce353e1 100644
+index 721fa81a0396584dc89775bd8e67fe9f9d272b9e..9aef2f4338a6d08a350c4e6bb7c3a10bc8095051 100644
 --- a/node.gni
 +++ b/node.gni
-@@ -80,6 +80,12 @@ declare_args() {
+@@ -87,6 +87,12 @@ declare_args() {
  
    # Build with Amaro (TypeScript utils).
    node_use_amaro = true

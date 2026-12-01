@@ -11,6 +11,7 @@
   "es-module/test-esm-wasm-vm-source-phase-static",
   "es-module/test-vm-compile-function-lineoffset",
   "parallel/test-bootstrap-modules",
+  "parallel/test-buffer-bytelength-gc",
   "parallel/test-child-process-fork-exec-path",
   "parallel/test-code-cache",
   "parallel/test-domain-error-types",

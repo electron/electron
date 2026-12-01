@@ -63,10 +63,10 @@ index 3dfd31bcb29e6072c45144d7f9f13d4d546b7fb8..e7facbf3c1455ad46de5cb986878e6df
   * This is a helper mixin with a BaseObject-like interface to help
   * implementing wrapper objects managed by V8's cppgc (Oilpan) library.
 diff --git a/src/env.cc b/src/env.cc
-index 7dfdb406b409bdd8dfa6f88d61c9d2adc32e1474..38ba2c5a9b46e5429f0a3377685eb64d4ffc21b4 100644
+index 6f56bf83c07f3297903f880bcdc8aa73b5f1bb06..eaffb8bcc7fc3e7be2614d3dd4a2be1a1b7c3247 100644
 --- a/src/env.cc
 +++ b/src/env.cc
-@@ -659,8 +659,7 @@ IsolateData::~IsolateData() {
+@@ -667,8 +667,7 @@ IsolateData::~IsolateData() {
  void SetCppgcReference(Isolate* isolate,
                         Local<Object> object,
                         v8::Object::Wrappable* wrappable) {

@@ -26,10 +26,10 @@ Electron sets that flag on the environments it creates, or if Electron
 stops routing its internal bindings through process._linkedBinding().
 
 diff --git a/src/node_binding.cc b/src/node_binding.cc
-index 13207268e2c1f6366d3af7ad55861c2be841c4e0..3f4671c3f2d2ed436ddf8f38dd2624da280b7264 100644
+index ee6bc6d6d36988be053ce7509fbf8776d9fa705a..dc0cc84f1c9ab7904c4661d9262bcf549d2d5170 100644
 --- a/src/node_binding.cc
 +++ b/src/node_binding.cc
-@@ -1024,7 +1024,12 @@ void GetLinkedBinding(const FunctionCallbackInfo<Value>& args) {
+@@ -1049,7 +1049,12 @@ void GetLinkedBinding(const FunctionCallbackInfo<Value>& args) {
  
    node::Utf8Value module_name_v(env->isolate(), module_name);
    const char* name = *module_name_v;
