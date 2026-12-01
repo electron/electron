@@ -19,7 +19,6 @@
 #include "base/memory/ptr_util.h"
 #include "base/no_destructor.h"
 #include "base/power_monitor/power_monitor_source.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/synchronization/lock.h"
 #include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
@@ -66,11 +65,6 @@
 #elif BUILDFLAG(IS_WIN)
 #include <windows.h>
 #endif
-
-namespace node::crypto {
-NODE_EXTERN void AddBlockedSPKIForTesting(const uint8_t* sha256_hash);
-NODE_EXTERN void ClearBlockedSPKIsForTesting();
-}  // namespace node::crypto
 
 namespace {
 
@@ -360,20 +354,6 @@ void FlushSessionProxyConfigForTesting(electron::api::Session* session) {
       ->FlushProxyConfigMonitorForTesting();
 }
 
-void AddNodeBlockedSPKIForTesting(gin_helper::ErrorThrower thrower,
-                                  const std::string& hex) {
-  std::vector<uint8_t> hash;
-  if (!base::HexStringToBytes(hex, &hash) || hash.size() != 32) {
-    thrower.ThrowTypeError("expected a 64 character hex SHA-256");
-    return;
-  }
-  node::crypto::AddBlockedSPKIForTesting(hash.data());
-}
-
-void ClearNodeBlockedSPKIsForTesting() {
-  node::crypto::ClearBlockedSPKIsForTesting();
-}
-
 void HoldRepeatingCallbackForTesting(const base::RepeatingClosure& callback) {
   GetCallbackTestingHelper().HoldRepeatingCallback(callback);
 }
@@ -652,8 +632,6 @@ void Initialize(v8::Local<v8::Object> exports,
   dict.SetMethod<&SimulateNetworkServiceCrash>("simulateNetworkServiceCrash");
   dict.SetMethod<&FlushSessionProxyConfigForTesting>(
       "flushSessionProxyConfigForTesting");
-  dict.SetMethod<&AddNodeBlockedSPKIForTesting>("addNodeBlockedSPKI");
-  dict.SetMethod<&ClearNodeBlockedSPKIsForTesting>("clearNodeBlockedSPKIs");
   dict.SetMethod<&SimulatePowerEvent>("simulatePowerEvent");
   dict.SetMethod<&SimulateWebAuthnUvLockedPinSecurityKey>(
       "simulateWebAuthnUvLockedPinSecurityKey");
