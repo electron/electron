@@ -3,7 +3,7 @@
 <!--
 ```YAML history
 added:
-  - pr-url: https://github.com/electron/electron/pull/7884
+  - pr-url: https://github.com/electron/electron/pull/2840
 ```
 -->
 
