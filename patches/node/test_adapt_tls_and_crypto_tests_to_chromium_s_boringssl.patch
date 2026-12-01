@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "electron-claude[bot]"
+ <279139701+electron-claude[bot]@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 13:46:53 +0000
+Subject: test: adapt TLS and crypto tests to Chromium's BoringSSL
+
+Node.js v24.23.0 (https://github.com/nodejs/node/pull/66922) targets
+BoringSSL 0.20261020.0, which is newer than the BoringSSL that Chromium
+ships on this branch:
+
+- TLS 1.3 cipher suite configuration (SSL_CTX_set1_tls13_ciphers) only
+  exists from BORINGSSL_API_VERSION 43. Electron keeps setCipherSuites()
+  a no-op on older BoringSSL, so the tests that depend on it now probe
+  for the feature through the hasTLS13CipherConfiguration helper.
+- Chromium's BoringSSL predates
+  https://boringssl-review.googlesource.com/c/boringssl/+/103849 and
+  still reports UNABLE_TO_VERIFY_LEAF_SIGNATURE for an untrusted leaf.
+
+Independently of the BoringSSL version, BoringSSL always encodes SPKI
+public points uncompressed, so test-crypto-key-reuse-concurrent (added
+in https://github.com/nodejs/node/pull/66413) only checks that a
+compressed input point survives export when the backend preserves it.
+
+This patch can be removed once Chromium's BoringSSL is at API version 43
+or newer and includes the verifier change above, and once upstream
+accounts for BoringSSL's point encoding in that test.
+
+diff --git a/test/common/crypto.js b/test/common/crypto.js
+index 49678e0de43ac0b2568a75d9ef112472c0c16240..2c08a8742a0a179910ad6a30ef91cce45e73364e 100644
+--- a/test/common/crypto.js
++++ b/test/common/crypto.js
+@@ -150,6 +150,18 @@ module.exports = {
+   get hasOpenSSL3() {
+     return hasOpenSSL(3);
+   },
++  // Chromium's BoringSSL may predate the TLS 1.3 cipher configuration API
++  // (BORINGSSL_API_VERSION 43). Node then treats setCipherSuites() as a no-op
++  // and does not reject unknown TLS 1.3 cipher suite names.
++  get hasTLS13CipherConfiguration() {
++    if (!isBoringSSL) return true;
++    try {
++      require('tls').createSecureContext({ ciphers: 'TLS_not_a_cipher' });
++      return false;
++    } catch {
++      return true;
++    }
++  },
+   // opensslCli defined lazily to reduce overhead of spawnSync
+   get opensslCli() {
+     if (opensslCli !== null) return opensslCli;
+diff --git a/test/common/tls.js b/test/common/tls.js
+index a841f96b6147ba7a8dbab73c0df7521b91d9f701..6577ef31aeb903aff8e6a580f2078a44b84c27fe 100644
+--- a/test/common/tls.js
++++ b/test/common/tls.js
+@@ -4,12 +4,12 @@
+ const crypto = require('crypto');
+ const net = require('net');
+ const assert = require('assert');
+-const { isBoringSSL } = require('./crypto');
+ 
+-// BoringSSL reports the missing issuer directly for a lone, non-self-signed
+-// leaf. OpenSSL replaces it with a leaf signature verification error.
+-exports.untrustedLeafErrorCode = isBoringSSL ?
+-  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' : 'UNABLE_TO_VERIFY_LEAF_SIGNATURE';
++// Chromium's BoringSSL predates
++// https://boringssl-review.googlesource.com/c/boringssl/+/103849, so like
++// OpenSSL it still replaces the missing issuer of a lone, non-self-signed leaf
++// with a leaf signature verification error.
++exports.untrustedLeafErrorCode = 'UNABLE_TO_VERIFY_LEAF_SIGNATURE';
+ 
+ exports.ccs = Buffer.from('140303000101', 'hex');
+ 
+diff --git a/test/parallel/test-crypto-key-reuse-concurrent.js b/test/parallel/test-crypto-key-reuse-concurrent.js
+index e33e72a8363067e3ead24e99b0373ac9aeb5907b..a59e8e729f0b7f54861452b71a717b591819bf70 100644
+--- a/test/parallel/test-crypto-key-reuse-concurrent.js
++++ b/test/parallel/test-crypto-key-reuse-concurrent.js
+@@ -312,11 +312,18 @@ if (workerData?.sharedKeyTest) {
+     const compressedPublic = der(
+       0x30, algorithmIdentifier,
+       der(0x03, Buffer.from([0]), expected.compressedPublic));
+-    await run(expected.private, cryptoPeer, {
+-      ...expected,
+-      originalPrivate: expected.private,
+-      originalPublic: compressedPublic,
+-    });
++    // BoringSSL always encodes SPKI public points uncompressed, so the
++    // compressed input form cannot be preserved on export.
++    const preservesPointFormat = createPublicKey({
++      key: compressedPublic, ...spki,
++    }).export(spki).equals(compressedPublic);
++    if (preservesPointFormat) {
++      await run(expected.private, cryptoPeer, {
++        ...expected,
++        originalPrivate: expected.private,
++        originalPublic: compressedPublic,
++      });
++    }
+     const ecPrivateKey = der(
+       0x30, Buffer.from('020101', 'hex'),
+       der(0x04, Buffer.from(privateJwk.d, 'base64url')));
+diff --git a/test/parallel/test-tls-getcipher.js b/test/parallel/test-tls-getcipher.js
+index 560a1b2a6e2557e06022445d539b1d103cec3348..b45ef5390103daa374d197d8284042a034358ac1 100644
+--- a/test/parallel/test-tls-getcipher.js
++++ b/test/parallel/test-tls-getcipher.js
+@@ -22,7 +22,10 @@
+ 'use strict';
+ 
+ const common = require('../common');
+-const { isBoringSSL: commonIsBoringSSL } = require('../common/crypto');
++const {
++  hasTLS13CipherConfiguration,
++  isBoringSSL: commonIsBoringSSL,
++} = require('../common/crypto');
+ 
+ if (!common.hasCrypto)
+   common.skip('missing crypto');
+@@ -109,7 +112,11 @@ tls.createServer({
+     rejectUnauthorized: false
+   }, common.mustCall(() => {
+     const cipher = client.getCipher();
+-    assert.strictEqual(cipher.name, 'TLS_AES_256_GCM_SHA384');
++    // Without TLS 1.3 cipher configuration BoringSSL keeps its own order.
++    const expectedCipher = hasTLS13CipherConfiguration ?
++      'TLS_AES_256_GCM_SHA384' :
++      'TLS_AES_128_GCM_SHA256';
++    assert.strictEqual(cipher.name, expectedCipher);
+     assert.strictEqual(cipher.standardName, cipher.name);
+     assert.strictEqual(cipher.version, isBoringSSL ?
+       'TLSv1/SSLv3' :
+diff --git a/test/parallel/test-tls-set-ciphers-error.js b/test/parallel/test-tls-set-ciphers-error.js
+index 3cfc8c391bf7d5ae207690ba69d9567d81b4f34a..b748172e362fb34468498187af09967a9047e993 100644
+--- a/test/parallel/test-tls-set-ciphers-error.js
++++ b/test/parallel/test-tls-set-ciphers-error.js
+@@ -7,7 +7,10 @@ if (!common.hasCrypto)
+ const assert = require('assert');
+ const tls = require('tls');
+ const fixtures = require('../common/fixtures');
+-const { hasOpenSSL } = require('../common/crypto');
++const {
++  hasOpenSSL,
++  hasTLS13CipherConfiguration,
++} = require('../common/crypto');
+ 
+ {
+   const options = {
+@@ -21,8 +24,12 @@ const { hasOpenSSL } = require('../common/crypto');
+   assert.throws(() => tls.createServer(options, common.mustNotCall()),
+                 /no[_ ]cipher[_ ]match/i);
+   options.ciphers = 'TLS_not_a_cipher';
+-  assert.throws(() => tls.createServer(options, common.mustNotCall()),
+-                /no[_ ]cipher[_ ]match/i);
++  if (hasTLS13CipherConfiguration) {
++    assert.throws(() => tls.createServer(options, common.mustNotCall()),
++                  /no[_ ]cipher[_ ]match/i);
++  } else {
++    tls.createServer(options).close();
++  }
+ }
+ 
+ // Cipher name matching is case-sensitive prior to OpenSSL 4.0, and
+diff --git a/test/parallel/test-tls-set-ciphers.js b/test/parallel/test-tls-set-ciphers.js
+index 0562c808b8d022b88c0792e4a4931ef2595b38e3..026eb9f0bec1432254b658566afbf7ea97ad7028 100644
+--- a/test/parallel/test-tls-set-ciphers.js
++++ b/test/parallel/test-tls-set-ciphers.js
+@@ -7,10 +7,11 @@ if (!common.hasCrypto) {
+ const {
+   hasOpenSSL,
+   hasFIPS,
++  hasTLS13CipherConfiguration,
+   isBoringSSL,
+ } = require('../common/crypto');
+ 
+-if (!hasOpenSSL(3) && !isBoringSSL) {
++if (!hasOpenSSL(3) && !(isBoringSSL && hasTLS13CipherConfiguration)) {
+   common.skip('missing crypto, or OpenSSL version lower than 3');
+ }
+ 
+diff --git a/test/parallel/test-tls13-ciphers.js b/test/parallel/test-tls13-ciphers.js
+index 7cf87557e8dc0b71a003a876784180497c416aeb..c356f6f0a0ded8132ef1026e36bb480485251821 100644
+--- a/test/parallel/test-tls13-ciphers.js
++++ b/test/parallel/test-tls13-ciphers.js
+@@ -7,7 +7,13 @@ const assert = require('assert');
+ const { constants } = require('crypto');
+ const tls = require('tls');
+ const fixtures = require('../common/fixtures');
+-const { hasOpenSSL, isBoringSSL } = require('../common/crypto');
++const {
++  hasOpenSSL,
++  hasTLS13CipherConfiguration,
++  isBoringSSL,
++} = require('../common/crypto');
++if (!hasTLS13CipherConfiguration)
++  common.skip('BoringSSL does not support configuring TLS 1.3 cipher suites');
+ const { spawnSyncAndAssert } = require('../common/child_process');
+ const { connect, keys } = require(fixtures.path('tls-connect'));
+ 

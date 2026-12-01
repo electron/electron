@@ -7,10 +7,10 @@ common.gypi is a file that's included in the node header bundle, despite
 the fact that we do not build node with gyp.
 
 diff --git a/common.gypi b/common.gypi
-index 685e03628195666dd74b53932f99562a33556a43..fd104499992d3b463c8ac6cebfd814cb232d2b2a 100644
+index b772d9292fffd035b5eaaafc1e5d5514f96f6546..8df4f63e0a13e658674f236ef47945108954ff1b 100644
 --- a/common.gypi
 +++ b/common.gypi
-@@ -98,6 +98,23 @@
+@@ -99,6 +99,23 @@
  
      ##### end V8 defaults #####
  
