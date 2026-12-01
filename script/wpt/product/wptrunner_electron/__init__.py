@@ -19,10 +19,12 @@ register_product there), so `wpt run electron ...` works without changes to
 wpt.
 """
 
+import collections
 import json
 import os
 import shlex
 import subprocess
+import threading
 
 from wptrunner.browsers import chrome as chrome_product
 from wptrunner.browsers.base import get_timeout_multiplier, require_arg
@@ -79,6 +81,15 @@ def add_arguments(parser):
       "Without one nothing minimizes windows or hands focus on when a window "
       "closes.")
   group.add_argument(
+      "--electron-window-manager-log",
+      dest="electron_window_manager_log",
+      default=None,
+      help=
+      "File to append the output of the window managers to. Every window "
+      "manager that exits by itself is also noted in <file>.failed, for "
+      "whatever starts wptrunner to check: wptrunner itself only starts the "
+      "browser again.")
+  group.add_argument(
       "--electron-strip-feature-params",
       dest="electron_strip_feature_params",
       action="store_true",
@@ -103,6 +114,7 @@ def browser_kwargs(logger, test_type, run_info_data, config, subsuite,
   rv["explicit_port"] = kwargs.get("electron_explicit_webdriver_port", False)
   rv["xvfb"] = kwargs.get("electron_xvfb", False)
   rv["window_manager"] = kwargs.get("electron_window_manager")
+  rv["window_manager_log"] = kwargs.get("electron_window_manager_log")
   return rv
 
 
@@ -164,6 +176,24 @@ def run_info_extras(logger, **kwargs):
     return {}
 
 
+def _copy_output(stream, tail, log_path, prefix):
+  log = None
+  if log_path:
+    # Several browser instances append to the same file, a line at a time.
+    # pylint: disable-next=consider-using-with
+    log = open(log_path, "a", encoding="utf-8", errors="replace")
+  try:
+    for line in stream:
+      tail.append(line.rstrip())
+      if log:
+        log.write(prefix + line)
+        log.flush()
+  finally:
+    stream.close()
+    if log:
+      log.close()
+
+
 class ElectronBrowser(ChromeBrowser):
 
   def __init__(self,
@@ -171,16 +201,22 @@ class ElectronBrowser(ChromeBrowser):
                explicit_port=False,
                xvfb=False,
                window_manager=None,
+               window_manager_log=None,
                **kwargs):
     super().__init__(logger, **kwargs)
     self._explicit_port = explicit_port
     self._use_xvfb = xvfb
     self._xvfb = None
     self._window_manager = window_manager
+    self._wm_log = window_manager_log
     self._wm = None
+    self._wm_output = None
+    self._wm_reader = None
 
   def start(self, group_metadata, **kwargs):
     if self._use_xvfb and (self._xvfb is None or self._xvfb.poll() is not None):
+      # Whatever ran on the old display is gone with it.
+      self._stop_window_manager(expect_running=False)
       read_fd, write_fd = os.pipe()
       self._xvfb = subprocess.Popen(  # pylint: disable=consider-using-with
           [
@@ -200,21 +236,16 @@ class ElectronBrowser(ChromeBrowser):
       # pylint: disable-next=attribute-defined-outside-init
       self.env = dict(self.env, DISPLAY=f":{display}")
       self.logger.info(f"Electron: private Xvfb on DISPLAY=:{display}")
-      if self._window_manager:
-        self._stop_window_manager()
-        self._wm = subprocess.Popen(  # pylint: disable=consider-using-with
-            shlex.split(self._window_manager),
-            env=self.env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL)
-        try:
-          # It manages windows that are mapped before it is ready too, so
-          # this only catches a window manager that cannot start at all.
-          code = self._wm.wait(timeout=0.5)
-        except subprocess.TimeoutExpired:
-          pass
-        else:
-          raise RuntimeError(f"{self._window_manager} exited with {code}")
+    if self._window_manager and self._use_xvfb:
+      # Checked on every start and not only when the Xvfb is new: wptrunner
+      # answers an exception from start() by calling it again, and the tests
+      # must not run without the window manager on that second call. When it
+      # keeps failing, wptrunner gives up on this browser instance ("Max
+      # restarts exceeded") and its tests are not run.
+      if self._wm is not None and self._wm.poll() is not None:
+        self._window_manager_exited("while the tests ran")
+      if self._wm is None:
+        self._start_window_manager()
     super().start(group_metadata, **kwargs)
 
   def cleanup(self):
@@ -226,10 +257,54 @@ class ElectronBrowser(ChromeBrowser):
         self._xvfb.terminate()
         self._xvfb = None
 
-  def _stop_window_manager(self):
-    if self._wm is not None and self._wm.poll() is None:
+  def _start_window_manager(self):
+    self._wm = subprocess.Popen(  # pylint: disable=consider-using-with
+        shlex.split(self._window_manager),
+        env=self.env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+        errors="replace")
+    self._wm_output = collections.deque(maxlen=30)
+    self._wm_reader = threading.Thread(
+        target=_copy_output,
+        args=(self._wm.stdout, self._wm_output, self._wm_log,
+              f"[{self.env['DISPLAY']} pid {self._wm.pid}] "),
+        daemon=True)
+    self._wm_reader.start()
+    try:
+      # It manages windows that are mapped before it is ready too, so
+      # this only catches a window manager that cannot start at all.
+      self._wm.wait(timeout=0.5)
+    except subprocess.TimeoutExpired:
+      return
+    raise RuntimeError(self._window_manager_exited("at once"))
+
+  def _window_manager_exited(self, when):
+    """Makes the exit visible in the log and to whoever started wptrunner,
+    which reports nothing but test results by itself."""
+    # Programs the window manager started may still hold its output open.
+    self._wm_reader.join(timeout=2)
+    message = (f"The window manager on DISPLAY={self.env['DISPLAY']} "
+               f"({self._window_manager}) exited with "
+               f"{self._wm.returncode} {when}. The end of its output:\n" +
+               "\n".join(self._wm_output))
+    self._wm = None
+    self.logger.error(message)
+    if self._wm_log:
+      with open(f"{self._wm_log}.failed", "a", encoding="utf-8") as f:
+        f.write(f"{message}\n\n")
+    return message
+
+  def _stop_window_manager(self, expect_running=True):
+    if self._wm is None:
+      return
+    if self._wm.poll() is None:
       self._wm.terminate()
       self._wm.wait()
+    elif expect_running:
+      self._window_manager_exited("while the tests ran")
     self._wm = None
 
   def make_command(self):

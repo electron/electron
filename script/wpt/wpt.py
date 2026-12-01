@@ -498,13 +498,23 @@ def window_manager_command(work):
   """Upstream wpt's CI runs fluxbox next to its Xvfb; without a window
   manager nothing minimizes a window. The configuration in fluxbox/ only
   takes its decorations and toolbar away, so that windows are where and as
-  large as the tests ask. fluxbox needs the path of the apps file in its init
-  file and writes that file back when it exits, so both go into the work
-  directory, afresh for every run."""
+  large as the tests ask.
+
+  fluxbox gets a home directory of its own in the work directory, with the
+  configuration in it, written afresh for every run: it needs the path of
+  the apps file in its init file, writes both back when it exits, and makes
+  its other files next to them. The user's own ~/.fluxbox is then never
+  read, and need not be writable, which the home directory is not in CI.
+  .fluxbox has to exist before fluxbox starts: when fluxbox has to make the
+  directory, it also replaces the init file with the system's default.
+
+  FONTCONFIG_SYSROOT is for the browser only (see font_sysroot). fluxbox
+  cannot load the fonts of its theme with it and crashes at once."""
   if not shutil.which('fluxbox'):
     raise SystemExit('fluxbox not found on PATH; the tests run under it '
                      '(on Debian or Ubuntu: apt-get install fluxbox)')
-  directory = os.path.join(work, 'fluxbox')
+  home = os.path.join(work, 'fluxbox')
+  directory = os.path.join(home, '.fluxbox')
   os.makedirs(directory, exist_ok=True)
   apps = shutil.copy(os.path.join(HERE, 'fluxbox', 'apps'), directory)
   with open(os.path.join(HERE, 'fluxbox', 'init'), encoding='utf-8') as f:
@@ -512,7 +522,32 @@ def window_manager_command(work):
   init = os.path.join(directory, 'init')
   with open(init, 'w', encoding='utf-8') as f:
     f.write(f'{init_text}session.appsFile:\t{apps}\n')
-  return shlex.join(['fluxbox', '-rc', init])
+  return shlex.join([
+      'env', '-u', 'FONTCONFIG_SYSROOT', f'HOME={home}', 'fluxbox', '-rc', init
+  ])
+
+
+def window_manager_log(report):
+  """Next to the report, so that CI uploads it with the report."""
+  name = os.path.basename(report).replace('wptreport', 'window-manager')
+  return os.path.join(os.path.dirname(report),
+                      name.replace('-retry', '').replace('.json', '.log'))
+
+
+def check_window_manager(report):
+  """wptrunner starts a browser again when its window manager does not start
+  and carries on with what is left when that keeps failing, so a run whose
+  window managers failed looks like any other. The electron product notes
+  every such failure in a file; tests that ran without a window manager, or
+  not at all, are not results to compare."""
+  failed = f'{window_manager_log(report)}.failed'
+  if not os.path.exists(failed):
+    return
+  with open(failed, encoding='utf-8') as f:
+    failures = f.read().strip().split('\n\n')
+  raise SystemExit(f'A window manager exited {len(failures)} times during the '
+                   f'run (all of them are in {failed}); the results are not '
+                   f'usable. The first time:\n{failures[0]}')
 
 
 def runner_command(args, work, p, meta, report, extra):
@@ -529,6 +564,7 @@ def runner_command(args, work, p, meta, report, extra):
       f"--electron-app={os.path.join(HERE, 'shell')}",
       '--electron-xvfb',
       f'--electron-window-manager={window_manager_command(work)}',
+      f'--electron-window-manager-log={window_manager_log(report)}',
       f"--tests={p['tests']}",
       f"--metadata={os.path.join(work, 'metadata')}",
       f'--manifest={manifest}',
@@ -655,8 +691,15 @@ def cmd_run(args):
         '--chunk-type=id_hash',
     ]
   report = os.path.abspath(os.path.join(args.out, f"{name}.json"))
-  if not run_wptrunner(
-      runner_command(args, work, p, meta, report, extra + args.tests), report):
+  # Left from an earlier run into the same directory.
+  for path in (window_manager_log(report),
+               f'{window_manager_log(report)}.failed'):
+    if os.path.exists(path):
+      os.remove(path)
+  results = run_wptrunner(
+      runner_command(args, work, p, meta, report, extra + args.tests), report)
+  check_window_manager(report)
+  if not results:
     raise SystemExit('wptrunner produced no results')
 
   # Run what failed once more, so that the summary can tell flaky tests from
@@ -683,6 +726,7 @@ def cmd_run(args):
   run_wptrunner(
       runner_command(args, work, p, meta, retry_report,
                      [f'--include-file={include}']), retry_report)
+  check_window_manager(report)
 
 
 def cmd_summarize(args):
@@ -703,6 +747,14 @@ def cmd_summarize(args):
                     f'{len(first_runs)}; some shards did not finish.')
   if not reports:
     problems.append('No reports found.')
+  failed = sorted(p for pattern in args.reports for p in glob.glob(
+      os.path.join(pattern, '**', 'window-manager*.log.failed'), recursive=True))
+  if failed:
+    problems.append(
+        'The window manager did not keep running in every shard '
+        f"({', '.join(os.path.basename(path) for path in failed)} in the "
+        'report artifacts, and the logs of those shards); their results are '
+        'not usable.')
   for report in reports[:1]:
     info = report.get('run_info', {})
     electron = info.get('electron_version', 'unknown')
