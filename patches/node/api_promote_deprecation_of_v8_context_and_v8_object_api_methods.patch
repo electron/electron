@@ -72,10 +72,10 @@ index 5f04e7085f4246b673f8ea629d03cc8b02e93f2a..60d61aef3f8db2e1d43096de580c5127
  
  inline Environment* Environment::GetCurrent(
 diff --git a/src/histogram.cc b/src/histogram.cc
-index 30a095b3c43c015d8569f65362b6b3b619290f7f..2e649644acf7aff3be059cd8ec1c96235d2d44e6 100644
+index 9ad3ce0ad59a77d32736684ee4beb06952111dae..7c22594a2e2a074aac3d342cbe66d626d4f4eed5 100644
 --- a/src/histogram.cc
 +++ b/src/histogram.cc
-@@ -1873,7 +1873,8 @@ HistogramBase::HistogramBase(Environment* env,
+@@ -2010,7 +2010,8 @@ HistogramBase::HistogramBase(Environment* env,
    MakeWeak();
    wrap->SetAlignedPointerInInternalField(
        HistogramImpl::InternalFields::kImplField,
@@ -85,7 +85,7 @@ index 30a095b3c43c015d8569f65362b6b3b619290f7f..2e649644acf7aff3be059cd8ec1c9623
  }
  
  HistogramBase::HistogramBase(Environment* env,
-@@ -1883,7 +1884,8 @@ HistogramBase::HistogramBase(Environment* env,
+@@ -2020,7 +2021,8 @@ HistogramBase::HistogramBase(Environment* env,
    MakeWeak();
    wrap->SetAlignedPointerInInternalField(
        HistogramImpl::InternalFields::kImplField,
@@ -95,7 +95,7 @@ index 30a095b3c43c015d8569f65362b6b3b619290f7f..2e649644acf7aff3be059cd8ec1c9623
  }
  
  void HistogramBase::MemoryInfo(MemoryTracker* tracker) const {
-@@ -2387,7 +2389,8 @@ IntervalHistogram::IntervalHistogram(Environment* env,
+@@ -2524,7 +2526,8 @@ IntervalHistogram::IntervalHistogram(Environment* env,
    MakeWeak();
    wrap->SetAlignedPointerInInternalField(
        HistogramImpl::InternalFields::kImplField,
@@ -105,7 +105,7 @@ index 30a095b3c43c015d8569f65362b6b3b619290f7f..2e649644acf7aff3be059cd8ec1c9623
    uv_timer_init(env->event_loop(), &timer_);
  }
  
-@@ -2479,7 +2482,8 @@ IterationHistogram::IterationHistogram(Environment* env,
+@@ -2616,7 +2619,8 @@ IterationHistogram::IterationHistogram(Environment* env,
    MakeWeak();
    wrap->SetAlignedPointerInInternalField(
        HistogramImpl::InternalFields::kImplField,
@@ -115,7 +115,7 @@ index 30a095b3c43c015d8569f65362b6b3b619290f7f..2e649644acf7aff3be059cd8ec1c9623
    uv_check_init(env->event_loop(), &check_handle_);
    uv_prepare_init(env->event_loop(), &prepare_handle_);
    uv_unref(reinterpret_cast<uv_handle_t*>(&check_handle_));
-@@ -3056,7 +3060,8 @@ HistogramImpl* HistogramImpl::FromJSObject(Local<Value> value) {
+@@ -3237,7 +3241,8 @@ HistogramImpl* HistogramImpl::FromJSObject(Local<Value> value) {
    auto obj = value.As<Object>();
    DCHECK_GE(obj->InternalFieldCount(), HistogramImpl::kInternalFieldCount);
    return static_cast<HistogramImpl*>(
@@ -217,10 +217,10 @@ index d527a4d4c620a30377ce2c0cdb0ff0cb6a11ec66..97756edfce15b2f3647646146683727b
  
  inline Realm* Realm::GetCurrent(
 diff --git a/src/node_snapshotable.cc b/src/node_snapshotable.cc
-index e773fb1ed4e777667fa677b402b20d676e9af4a2..e915e257259aac0ed21f101e537230f448d0402f 100644
+index 06fcc0d81894f91b84ff708c5c3673ccca395dfd..38a1d4d7352caeb1a9faa64cb37b2d9cdb9f9540 100644
 --- a/src/node_snapshotable.cc
 +++ b/src/node_snapshotable.cc
-@@ -1461,7 +1461,8 @@ StartupData SerializeNodeContextInternalFields(Local<Object> holder,
+@@ -1464,7 +1464,8 @@ StartupData SerializeNodeContextInternalFields(Local<Object> holder,
    // For the moment we do not set any internal fields in ArrayBuffer
    // or ArrayBufferViews, so just return nullptr.
    if (holder->IsArrayBuffer() || holder->IsArrayBufferView()) {
@@ -230,7 +230,7 @@ index e773fb1ed4e777667fa677b402b20d676e9af4a2..e915e257259aac0ed21f101e537230f4
      return StartupData{nullptr, 0};
    }
  
-@@ -1481,7 +1482,8 @@ StartupData SerializeNodeContextInternalFields(Local<Object> holder,
+@@ -1484,7 +1485,8 @@ StartupData SerializeNodeContextInternalFields(Local<Object> holder,
                       *holder);
  
    BaseObject* object_ptr = static_cast<BaseObject*>(

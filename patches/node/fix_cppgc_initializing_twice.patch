@@ -12,7 +12,7 @@ This can be removed/refactored once Node.js upgrades to a version of V8
 containing the above CL.
 
 diff --git a/src/node.cc b/src/node.cc
-index 92c5fd8cb66f063e7cb4084b98500f28c60ec29a..5fa8d2cb9c071b0daf511cd471816253ac4ec64b 100644
+index 0fe98bee6226ca30c226fbfff2bca060827ec0b7..36692e63954a62ab21fc6ea7dcc06d28d9f88e24 100644
 --- a/src/node.cc
 +++ b/src/node.cc
 @@ -1294,7 +1294,7 @@ InitializeOncePerProcessInternal(const std::vector<std::string>& args,

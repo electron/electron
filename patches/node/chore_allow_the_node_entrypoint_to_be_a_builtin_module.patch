@@ -8,10 +8,10 @@ they use themselves as the entry point. We should try to upstream some form
 of this.
 
 diff --git a/lib/internal/process/pre_execution.js b/lib/internal/process/pre_execution.js
-index d17da5d9778a61815a92c6864789123894032c11..5f698bbb6354382053032b73205da2fe1b8161cc 100644
+index 286cf16db6a93362b5c5a2a5aee4e2aef8207d40..2a2418370bde7e156e5639fbcb9a4546235cd80c 100644
 --- a/lib/internal/process/pre_execution.js
 +++ b/lib/internal/process/pre_execution.js
-@@ -282,12 +282,14 @@ function patchProcessObject(expandArgv1) {
+@@ -280,12 +280,14 @@ function patchProcessObject(expandArgv1) {
    // the entry point.
    if (expandArgv1 && process.argv[1] && process.argv[1][0] !== '-') {
      // Expand process.argv[1] into a full path.

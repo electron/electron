@@ -22,10 +22,10 @@ against node_path's default even when both are overridden, so gn gen fails
 unless the default points at the real checkout.
 
 diff --git a/configure.py b/configure.py
-index b826e24e3f474f4ec89bafd0a6db3081fadfbef8..1b35f195f7ee7547544cc954baf95c725afa8d0b 100755
+index 99baeebe5d446b1bc195c0e3e30b75f8484a99c8..ec04c4f1221145f671c8f4b8d2d349c4885eecb0 100755
 --- a/configure.py
 +++ b/configure.py
-@@ -1955,7 +1955,7 @@ def configure_v8(o, configs):
+@@ -1966,7 +1966,7 @@ def configure_v8(o, configs):
    # Like V8's own default, the sandbox goes with the shared pointer compression
    # cage. Multi-cage builds give every IsolateGroup its own sandbox, which the
    # array buffer allocator does not know about yet.
