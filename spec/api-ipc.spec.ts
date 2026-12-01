@@ -290,10 +290,11 @@ describe('ipc module', () => {
           w.webContents.executeJavaScript(`(async () => {
             const { ipcRenderer } = require('electron');
             const size = 2 ** 31;
+            // Resizable buffers use V8's page allocator, bypassing the regular ArrayBuffer allocation limit.
             const buffer = new ArrayBuffer(size, { maxByteLength: size });
             ipcRenderer.send('oversized-ipc', buffer);
           })()`)
-        ).to.eventually.be.rejectedWith(/^IPC message exceeds the maximum serialized size\.$/);
+        ).rejects.toThrow(/^IPC message exceeds the maximum serialized size\.$/);
       }
     );
 
@@ -313,12 +314,12 @@ describe('ipc module', () => {
           }})()`
         );
 
-        expect(await received).to.deep.equal([2 ** 29 - 24, 1]);
+        expect(await received).toEqual([2 ** 29 - 24, 1]);
         expect(
           await w.webContents.executeJavaScript(
             `require('electron').ipcRenderer.sendSync('echo-large-sync', 'still alive')`
           )
-        ).to.equal('still alive');
+        ).toBe('still alive');
       }
     );
   });
