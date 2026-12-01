@@ -1581,6 +1581,68 @@ describe('cpp heap', { retry: 0 }, () => {
   });
 
   describe('menu module', () => {
+    it('does not crash when collecting menus and their shared items', async () => {
+      const { remotely } = await startRemoteControlApp(['--js-flags=--expose-gc']);
+      const collected = await remotely(async (snapshotHelper: string) => {
+        const { Menu, MenuItem } = require('electron');
+        const { collectGarbage } = require(snapshotHelper);
+        const refs = (() => {
+          const menu = Menu.buildFromTemplate([{ label: 'Parent', submenu: [{ label: 'Child' }] }]);
+          const other = new Menu();
+          const shared = new MenuItem({ label: 'Shared' });
+          menu.append(shared);
+          other.append(shared);
+          return [menu, other, shared, menu.items[0].submenu, menu.items[0].submenu.items[0]].map(
+            (item) => new WeakRef(item)
+          );
+        })();
+        return collectGarbage(() => refs.every((ref) => ref.deref() === undefined));
+      }, snapshotHelperPath);
+
+      expect(collected).toBe(true);
+    });
+
+    it('keeps a shared item usable after another containing menu is collected', async () => {
+      const { remotely } = await startRemoteControlApp(['--js-flags=--expose-gc']);
+      const result = await remotely(async (snapshotHelper: string) => {
+        const { Menu, MenuItem } = require('electron');
+        const { collectGarbage } = require(snapshotHelper);
+        const menu = new Menu();
+        const shared = new MenuItem({ label: 'Shared' });
+        menu.append(shared);
+        const otherRef = (() => {
+          const other = new Menu();
+          other.append(shared);
+          return new WeakRef(other);
+        })();
+        const collected = await collectGarbage(() => otherRef.deref() === undefined);
+        shared.enabled = false;
+        shared.visible = false;
+        shared.enabled = true;
+        shared.visible = true;
+        return { collected, enabled: menu.items[0].enabled, visible: menu.items[0].visible };
+      }, snapshotHelperPath);
+
+      expect(result).toEqual({ collected: true, enabled: true, visible: true });
+    });
+
+    it('does not crash on exit with live menus and shared items', async () => {
+      const rc = await startRemoteControlApp();
+      const closed = once(rc.process, 'close');
+      await rc.remotely(() => {
+        const { app, Menu, MenuItem } = require('electron');
+        const first = new Menu();
+        const second = new Menu();
+        const shared = new MenuItem({ label: 'Shared' });
+        first.append(shared);
+        second.append(shared);
+        Object.assign(globalThis, { menusAtExit: [first, second] });
+        setTimeout(() => app.quit());
+      });
+
+      expect(await closed).toEqual([0, null]);
+    });
+
     // Regression test for https://github.com/electron/electron/issues/50791
     it('should not leak when rebuilding application menu', async () => {
       const { remotely } = await startRemoteControlApp(['--js-flags=--expose-gc']);

@@ -55,6 +55,12 @@ base::CallbackListSubscription ElectronMenuModel::AddItemStateChangedCallback(
   return item_state_changed_callbacks_.Add(std::move(callback));
 }
 
+void ElectronMenuModel::ClearItemStateSubscriptions() {
+  for (auto& item : items_) {
+    item.state_subscription = {};
+  }
+}
+
 void ElectronMenuModel::NotifyItemStateChanged() {
   item_state_changed_callbacks_.Notify();
 }

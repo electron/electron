@@ -121,6 +121,9 @@ class ElectronMenuModel : public ui::MenuModel {
   base::CallbackListSubscription AddItemStateChangedCallback(
       base::RepeatingClosure callback);
 
+  // Disconnect from GC-managed items before sweeping poisons their callbacks.
+  void ClearItemStateSubscriptions();
+
   // |item| must outlive the model.
   void InsertItemAt(size_t index, Item* item);
   Item* item_at(size_t index) const { return items_[index].item; }
