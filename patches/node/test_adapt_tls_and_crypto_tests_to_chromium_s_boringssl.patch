@@ -16,8 +16,14 @@ ships on this branch:
   https://boringssl-review.googlesource.com/c/boringssl/+/103849 and
   still reports UNABLE_TO_VERIFY_LEAF_SIGNATURE for an untrusted leaf.
 
+Independently of the BoringSSL version, BoringSSL always encodes SPKI
+public points uncompressed, so test-crypto-key-reuse-concurrent (added
+in https://github.com/nodejs/node/pull/66413) only checks that a
+compressed input point survives export when the backend preserves it.
+
 This patch can be removed once Chromium's BoringSSL is at API version 43
-or newer and includes the verifier change above.
+or newer and includes the verifier change above, and once upstream
+accounts for BoringSSL's point encoding in that test.
 
 diff --git a/test/common/crypto.js b/test/common/crypto.js
 index 49678e0de43ac0b2568a75d9ef112472c0c16240..2c08a8742a0a179910ad6a30ef91cce45e73364e 100644
@@ -64,6 +70,34 @@ index a841f96b6147ba7a8dbab73c0df7521b91d9f701..6577ef31aeb903aff8e6a580f2078a44
  
  exports.ccs = Buffer.from('140303000101', 'hex');
  
+diff --git a/test/parallel/test-crypto-key-reuse-concurrent.js b/test/parallel/test-crypto-key-reuse-concurrent.js
+index e33e72a8363067e3ead24e99b0373ac9aeb5907b..a59e8e729f0b7f54861452b71a717b591819bf70 100644
+--- a/test/parallel/test-crypto-key-reuse-concurrent.js
++++ b/test/parallel/test-crypto-key-reuse-concurrent.js
+@@ -312,11 +312,18 @@ if (workerData?.sharedKeyTest) {
+     const compressedPublic = der(
+       0x30, algorithmIdentifier,
+       der(0x03, Buffer.from([0]), expected.compressedPublic));
+-    await run(expected.private, cryptoPeer, {
+-      ...expected,
+-      originalPrivate: expected.private,
+-      originalPublic: compressedPublic,
+-    });
++    // BoringSSL always encodes SPKI public points uncompressed, so the
++    // compressed input form cannot be preserved on export.
++    const preservesPointFormat = createPublicKey({
++      key: compressedPublic, ...spki,
++    }).export(spki).equals(compressedPublic);
++    if (preservesPointFormat) {
++      await run(expected.private, cryptoPeer, {
++        ...expected,
++        originalPrivate: expected.private,
++        originalPublic: compressedPublic,
++      });
++    }
+     const ecPrivateKey = der(
+       0x30, Buffer.from('020101', 'hex'),
+       der(0x04, Buffer.from(privateJwk.d, 'base64url')));
 diff --git a/test/parallel/test-tls-getcipher.js b/test/parallel/test-tls-getcipher.js
 index 560a1b2a6e2557e06022445d539b1d103cec3348..b45ef5390103daa374d197d8284042a034358ac1 100644
 --- a/test/parallel/test-tls-getcipher.js
