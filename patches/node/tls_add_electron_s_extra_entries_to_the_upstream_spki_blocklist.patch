@@ -1,42 +1,22 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Sam Attard <sattard@anthropic.com>
 Date: Tue, 20 Oct 2026 00:10:09 +0000
-Subject: tls: adapt the upstream SPKI blocklist for Electron
+Subject: tls: add Electron's extra entries to the upstream SPKI blocklist
 
 Node.js v24.22.1 ships the SubjectPublicKeyInfo blocklist that Electron
 previously carried in this patch (same compiled-in entries, applied to
-every SSL_CTX via InstallCertVerifyCallback). What remains here is what
-Electron still needs on top of it:
+every SSL_CTX via InstallCertVerifyCallback), and v26.14.0 tests it with
+a fixture CA whose key is a permanent entry (nodejs/node#66949), so the
+test-only runtime extension is gone too.
 
-- Node.js v26.14.0 replaced the test-only list extension on the crypto
-  binding with a fixture CA whose key is a permanent blocklist entry
-  (nodejs/node#66949). Electron's spec extends the list at runtime
-  through its testing binding instead, so keep the process-wide list
-  and mutex and export C++ hooks for it.
-- Add entries that are not yet in the upstream list, mirroring the ones
-  Electron adds to Chromium's net blocklist.
+What remains here are entries that are not yet in the upstream list,
+mirroring the ones Electron adds to Chromium's net blocklist.
 
 diff --git a/src/crypto/crypto_context.cc b/src/crypto/crypto_context.cc
-index 9c8fb8b71286c1918a3c0db3f7cef4418e091c6f..daf68c03dc4b5c94dc3e8121062dcc38b6992bb4 100644
+index 9c8fb8b71286c1918a3c0db3f7cef4418e091c6f..2c7e629dc0cb905547ffca47c4f24d311b7d3dc0 100644
 --- a/src/crypto/crypto_context.cc
 +++ b/src/crypto/crypto_context.cc
-@@ -10,6 +10,7 @@
- #include "ncrypto.h"
- #include "node.h"
- #include "node_buffer.h"
-+#include "node_mutex.h"
- #include "node_options.h"
- #include "util.h"
- #include "v8.h"
-@@ -31,6 +32,7 @@
- #endif
- 
- #include <array>
-+#include <cstring>
- #include <set>
- 
- namespace node {
-@@ -1445,8 +1447,72 @@ constexpr SpkiHash kBlockedSPKIs[] = {
+@@ -1445,6 +1445,49 @@ constexpr SpkiHash kBlockedSPKIs[] = {
      {0x41, 0xc2, 0xd1, 0xc4, 0x24, 0x68, 0x46, 0x6a, 0x54, 0x24, 0x83,
       0x69, 0xf6, 0x65, 0x9a, 0x95, 0x52, 0xc5, 0xa4, 0x16, 0xf8, 0xd5,
       0xfc, 0xd8, 0xdd, 0x55, 0xa8, 0x75, 0xd7, 0x20, 0xaa, 0xc2},
@@ -85,71 +65,4 @@ index 9c8fb8b71286c1918a3c0db3f7cef4418e091c6f..daf68c03dc4b5c94dc3e8121062dcc38
 +     0xb5, 0x29, 0xa8, 0xba, 0x32, 0x54, 0x2e, 0x94, 0x6b, 0x86},
  };
  
-+// Extra entries registered at runtime by the embedder's test-only hooks. The
-+// list is process-wide and TLS handshakes may run on worker threads, so
-+// every access goes through the mutex.
-+Mutex& BlockedSPKIsForTestingMutex() {
-+  static Mutex mutex;
-+  return mutex;
-+}
-+
-+std::vector<SpkiHash>& BlockedSPKIsForTesting() {
-+  static std::vector<SpkiHash> list;
-+  return list;
-+}
-+
-+bool IsBlockedSPKIForTesting(const SpkiHash& digest) {
-+  Mutex::ScopedLock lock(BlockedSPKIsForTestingMutex());
-+  for (const auto& blocked : BlockedSPKIsForTesting()) {
-+    if (digest == blocked) return true;
-+  }
-+  return false;
-+}
-+
  enum class SpkiCheck { kAllowed, kBlocked, kError };
- 
- // Hashes the DER-encoded SubjectPublicKeyInfo of `cert` and looks it up in
-@@ -1470,6 +1536,7 @@ SpkiCheck CheckSPKI(X509* cert) {
-   for (const auto& blocked : kBlockedSPKIs) {
-     if (digest == blocked) return SpkiCheck::kBlocked;
-   }
-+  if (IsBlockedSPKIForTesting(digest)) return SpkiCheck::kBlocked;
-   return SpkiCheck::kAllowed;
- }
- 
-@@ -1589,6 +1656,18 @@ void InstallCertVerifyCallback(SSL_CTX* ctx) {
-   SSL_CTX_set_cert_verify_callback(ctx, CertVerifyCallback, nullptr);
- }
- 
-+void AddBlockedSPKIForTesting(const uint8_t* sha256_hash) {
-+  SpkiHash entry;
-+  memcpy(entry.data(), sha256_hash, entry.size());
-+  Mutex::ScopedLock lock(BlockedSPKIsForTestingMutex());
-+  BlockedSPKIsForTesting().push_back(entry);
-+}
-+
-+void ClearBlockedSPKIsForTesting() {
-+  Mutex::ScopedLock lock(BlockedSPKIsForTestingMutex());
-+  BlockedSPKIsForTesting().clear();
-+}
-+
- void SecureContext::Initialize(Environment* env, Local<Object> target) {
-   Local<Context> context = env->context();
-   SetConstructorFunction(context,
-diff --git a/src/crypto/crypto_context.h b/src/crypto/crypto_context.h
-index 98c208b4106a952c35b246b90377874d41a71834..c2969e75f62ca6f689be0924cfa1c2665ba5e6a4 100644
---- a/src/crypto/crypto_context.h
-+++ b/src/crypto/crypto_context.h
-@@ -33,6 +33,12 @@ X509_STORE* GetOrCreateRootCertStore(Environment* env);
- // creates, since SSL_CTX_set_cert_verify_callback replaces any earlier hook.
- void InstallCertVerifyCallback(SSL_CTX* ctx);
- 
-+// Embedder hooks for the test-only extension of the SPKI blocklist, for
-+// callers that cannot reach the internalBinding('crypto') methods. The hash
-+// is the SHA-256 of a DER-encoded SubjectPublicKeyInfo.
-+NODE_EXTERN void AddBlockedSPKIForTesting(const uint8_t* sha256_hash);
-+NODE_EXTERN void ClearBlockedSPKIsForTesting();
-+
- ncrypto::BIOPointer LoadBIO(Environment* env, v8::Local<v8::Value> v);
- 
- class SecureContext final : public BaseObject {
