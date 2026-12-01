@@ -56,10 +56,10 @@ index a6b4167ba08ca4ff6399b9cdd0eaa809eac339b8..efaf53ad2876d5a2176303b50517d9d9
    CHECK(file_url);
    auto file_path = url::FileURLToPath(env, *file_url);
 diff --git a/src/node_ffi.cc b/src/node_ffi.cc
-index 0cce543e4695a2caaf6fa87bc05d2a0005eea83e..a3c193e8419bcc45e1605e580163504b5d8a7f54 100644
+index 268449304e35bebf1d45c71822a6105b86f1f8b5..7c98f92ad513fc9a46c49e066132d6456f6ed63f 100644
 --- a/src/node_ffi.cc
 +++ b/src/node_ffi.cc
-@@ -589,7 +589,7 @@ void DynamicLibrary::Close(const FunctionCallbackInfo<Value>& args) {
+@@ -664,7 +664,7 @@ void DynamicLibrary::Close(const FunctionCallbackInfo<Value>& args) {
  
  void DynamicLibrary::InvokeFunction(const FunctionCallbackInfo<Value>& args) {
    Environment* env = Environment::GetCurrent(args);
@@ -68,7 +68,7 @@ index 0cce543e4695a2caaf6fa87bc05d2a0005eea83e..a3c193e8419bcc45e1605e580163504b
    CHECK_NOT_NULL(info);
    FFIFunction* fn = info->fn.get();
  
-@@ -661,7 +661,7 @@ void DynamicLibrary::InvokeFunction(const FunctionCallbackInfo<Value>& args) {
+@@ -736,7 +736,7 @@ void DynamicLibrary::InvokeFunction(const FunctionCallbackInfo<Value>& args) {
  
  void DynamicLibrary::InvokeFunctionSB(const FunctionCallbackInfo<Value>& args) {
    Environment* env = Environment::GetCurrent(args);
@@ -116,10 +116,10 @@ index 4fca3a7df94e39422a83df0ad74604d854993a37..c58efbf55617c326d6e7439954a74b91
  }
  
 diff --git a/src/node_util.cc b/src/node_util.cc
-index 04217d6dce9333cf0e5a1c6de711f49b93c46663..0c0166accfe1289bb98001852abe9767da684ae2 100644
+index fe981dc4b1cf4ceabd70d341b3d3023087d6c20d..ca1e3f0d2a5a940d85a3e7a8654f173c6aaf39e6 100644
 --- a/src/node_util.cc
 +++ b/src/node_util.cc
-@@ -382,7 +382,7 @@ static void DefineLazyPropertiesGetter(
+@@ -383,7 +383,7 @@ static void DefineLazyPropertiesGetter(
    }
  
    Realm* realm = Realm::GetCurrent(context);
