@@ -121,7 +121,8 @@ describe('desktopCapturer', { tags: ['serial'], retry: 0 }, () => {
     }
   });
 
-  it('returns display_ids matching the Screen API', async () => {
+  // On Linux display_id comes from XRandR, so there is none on Wayland.
+  ifit(!isWayland)('returns display_ids matching the Screen API', async () => {
     const displays = screen.getAllDisplays();
     const sources = await desktopCapturer.getSources({ types: ['screen'] });
     expect(sources).toBeInstanceOf(Array);

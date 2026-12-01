@@ -2306,6 +2306,8 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           await close;
         });
 
+        // Flaky on Linux: getNormalBounds() can still have the maximized position,
+        // 0, 0, when 'unmaximize' is emitted.
         ifit(process.platform !== 'linux')('checks normal bounds when unmaximized', async () => {
           const bounds = w.getBounds();
           w.once('maximize', () => {
@@ -2337,6 +2339,8 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           expect(w.isMinimized()).toBe(true);
         });
 
+        // On Linux isMaximized() is still true after a maximized window has entered
+        // fullscreen.
         ifit(process.platform !== 'linux')(
           'correctly reports maximized state after maximizing then fullscreening',
           { tags: ['serial'] },
@@ -2418,6 +2422,8 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           expectBoundsEqual(w.getNormalBounds(), bounds);
         });
 
+        // On Linux getNormalBounds() still has the maximized position, 0, 0, when
+        // 'unmaximize' is emitted.
         ifit(process.platform !== 'linux')('does not change size for a frameless window with min size', async () => {
           w.destroy();
           w = new BrowserWindow({
@@ -2489,6 +2495,8 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           expectBoundsEqual(w.getNormalBounds(), bounds);
         });
 
+        // Failed on Linux in local runs under fluxbox. Not tried on CI under
+        // openbox.
         ifit(process.platform !== 'linux')('updates normal bounds after move and minimize', async () => {
           const pos = [10, 10];
           const move = once(w, 'move');
@@ -6207,6 +6215,8 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       await maximize;
     });
 
+    // Expects 'maximize' to have been emitted by the time maximize() returns. On
+    // Linux it is emitted later, when the window manager has maximized the window.
     ifit(process.platform !== 'linux')('emits only one event when frameless window is maximized', () => {
       const w = new BrowserWindow({ show: false, frame: false });
       let emitted = 0;
@@ -6216,6 +6226,8 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       expect(emitted).toBe(1);
     });
 
+    // Calls unmaximize() right after maximize(), without waiting for 'maximize'.
+    // On Linux 'unmaximize' is then never emitted.
     ifit(process.platform !== 'linux')('emits an event when window is unmaximized', async () => {
       const w = new BrowserWindow({ show: false });
       const unmaximize = once(w, 'unmaximize');

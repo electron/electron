@@ -1,16 +1,35 @@
 #!/bin/bash
 set -euo pipefail
 
-export DISPLAY=:99
-Xvfb :99 -screen 0 1024x768x16 -ac &
-XVFB_PID=$!
-
-for _ in {1..100}; do
-	if [[ -S /tmp/.X11-unix/X99 ]]; then
-		break
+XVFB_PID=
+OPENBOX_PID=
+OPENBOX_HOME=
+cleanup() {
+	if [[ -n "$OPENBOX_PID" ]]; then
+		kill "$OPENBOX_PID" >/dev/null 2>&1 || true
 	fi
-	sleep 0.1
-done
+	if [[ -n "$XVFB_PID" ]]; then
+		kill "$XVFB_PID" >/dev/null 2>&1 || true
+	fi
+	if [[ -n "$OPENBOX_HOME" ]]; then
+		rm -rf "$OPENBOX_HOME"
+	fi
+}
+trap cleanup EXIT
+
+# The CI jobs run this script under xvfb-run, which has started an X server and
+# set DISPLAY already. Start one only when there is none.
+export DISPLAY="${DISPLAY:-:99}"
+if ! xprop -root >/dev/null 2>&1; then
+	Xvfb "${DISPLAY%.*}" -screen 0 1024x768x16 -ac &
+	XVFB_PID=$!
+	for _ in {1..100}; do
+		if xprop -root >/dev/null 2>&1; then
+			break
+		fi
+		sleep 0.1
+	done
+fi
 
 # Without a window manager nothing acts on minimize, maximize or restore
 # requests, so the window state specs cannot pass. The config in openbox/rc.xml
@@ -54,5 +73,4 @@ status=0
 node "$@" || status=$?
 
 check_openbox "while the tests were running"
-kill "$OPENBOX_PID"
 exit "$status"
