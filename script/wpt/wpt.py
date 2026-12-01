@@ -501,10 +501,11 @@ def window_manager_command(work):
   large as the tests ask.
 
   fluxbox gets a home directory of its own in the work directory, with the
-  configuration in it, written afresh for every run: it needs the path of
-  the apps file in its init file, writes both back when it exits, and makes
-  its other files next to them. The user's own ~/.fluxbox is then never
-  read, and need not be writable, which the home directory is not in CI.
+  configuration in it, written afresh for every run: it needs the paths of
+  the apps and overlay files in its init file, writes init and apps back
+  when it exits, and makes its other files next to them. The user's own
+  ~/.fluxbox is then never read, and need not be writable, which the home
+  directory is not in CI.
   .fluxbox has to exist before fluxbox starts: when fluxbox has to make the
   directory, it also replaces the init file with the system's default.
 
@@ -517,11 +518,13 @@ def window_manager_command(work):
   directory = os.path.join(home, '.fluxbox')
   os.makedirs(directory, exist_ok=True)
   apps = shutil.copy(os.path.join(HERE, 'fluxbox', 'apps'), directory)
+  overlay = shutil.copy(os.path.join(HERE, 'fluxbox', 'overlay'), directory)
   with open(os.path.join(HERE, 'fluxbox', 'init'), encoding='utf-8') as f:
     init_text = f.read()
   init = os.path.join(directory, 'init')
   with open(init, 'w', encoding='utf-8') as f:
-    f.write(f'{init_text}session.appsFile:\t{apps}\n')
+    f.write(f'{init_text}session.appsFile:\t{apps}\n'
+            f'session.styleOverlay:\t{overlay}\n')
   return shlex.join([
       'env', '-u', 'FONTCONFIG_SYSROOT', f'HOME={home}', 'fluxbox', '-rc', init
   ])
