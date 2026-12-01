@@ -142,6 +142,32 @@ $ gclient sync --with_branch_heads --with_tags
 > Instead of `https://github.com/electron/electron`, you can use your own fork
 > here (something like `https://github.com/<username>/electron`).
 
+#### Using Git mirrors for source dependencies
+
+If you cannot reach an upstream Git host, you can use a trusted mirror without
+editing the checked-in [`DEPS`](../../DEPS) file. After `gclient config` and
+before `gclient sync`, edit the `.gclient` file at the root of your checkout.
+In the solution named `src/electron`, add these entries to its existing
+`custom_vars` dictionary. Replace the example URLs with your mirror's URLs and
+include only the entries you need:
+
+```python
+"custom_vars": {
+    "chromium_git": "https://git.example.org",
+    "nodejs_git": "https://git.example.org/nodejs",
+},
+```
+
+`gclient` appends repository paths from `DEPS` to these base URLs. In this example,
+the mirror must serve `/chromium/src.git` for Chromium and `/nodejs/node.git`
+and `/nodejs/nan.git` for Node.js and NAN. The repositories must contain the
+revisions pinned in `DEPS`. If you need to use a different mirror for the
+Electron repository itself, pass its URL to `gclient config` instead.
+
+Then run `gclient sync --with_branch_heads --with_tags`. These overrides do not
+redirect every download. For example, Chromium dependencies with their own
+source URLs and tools downloaded by hooks may still need network access.
+
 #### A note on pulling/pushing
 
 If you intend to `git pull` or `git push` from the official `electron`
