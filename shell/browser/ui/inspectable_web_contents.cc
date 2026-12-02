@@ -21,6 +21,7 @@
 #include "base/strings/pattern.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/supports_user_data.h"
 #include "base/timer/timer.h"
 #include "base/uuid.h"
 #include "base/values.h"
@@ -108,6 +109,21 @@ constexpr std::string_view kFrontendHostId = "id";
 constexpr std::string_view kFrontendHostMethod = "method";
 constexpr std::string_view kFrontendHostParams = "params";
 constexpr std::string_view kTitleFormat = "Developer Tools - %s";
+
+// Links a managed DevTools frontend to the InspectableWebContents that owns it.
+const void* const kInspectableWebContentsKey = &kInspectableWebContentsKey;
+
+class InspectableWebContentsLink : public base::SupportsUserData::Data {
+ public:
+  explicit InspectableWebContentsLink(InspectableWebContents* owner)
+      : owner_(owner) {}
+
+  InspectableWebContents* owner() const { return owner_; }
+
+ private:
+  // The owner holds the frontend, so it outlives this link.
+  raw_ptr<InspectableWebContents> owner_;
+};
 
 // Mirrors IsLocalDevToolsFrontendURL() in
 // chrome/browser/devtools/devtools_ui_bindings.cc: only the bundled, custom
@@ -351,6 +367,14 @@ class InspectableWebContents::NetworkResourceLoader
 };
 
 // static
+InspectableWebContents* InspectableWebContents::FromDevToolsWebContents(
+    content::WebContents* devtools_web_contents) {
+  auto* link = static_cast<InspectableWebContentsLink*>(
+      devtools_web_contents->GetUserData(kInspectableWebContentsKey));
+  return link ? link->owner() : nullptr;
+}
+
+// static
 void InspectableWebContents::RegisterPrefs(PrefRegistrySimple* registry) {
   registry->RegisterDictionaryPref(kDevToolsBoundsPref,
                                    RectToDictionary(gfx::Rect{0, 0, 800, 600}));
@@ -515,6 +539,9 @@ void InspectableWebContents::ShowDevTools(bool activate) {
     managed_devtools_web_contents_ = content::WebContents::Create(
         content::WebContents::CreateParams(web_contents_->GetBrowserContext()));
     managed_devtools_web_contents_->SetDelegate(this);
+    managed_devtools_web_contents_->SetUserData(
+        kInspectableWebContentsKey,
+        std::make_unique<InspectableWebContentsLink>(this));
     v8::Isolate* isolate = v8::Isolate::GetCurrent();
     v8::HandleScope scope(isolate);
     api::WebContents::FromOrCreate(isolate,
@@ -1388,31 +1415,25 @@ void InspectableWebContents::ReadyToCommitNavigation(
             base::Unretained(this)));
     return;
   }
-}
 
-void InspectableWebContents::DidFinishNavigation(
-    content::NavigationHandle* navigation_handle) {
-  if (navigation_handle->IsInPrimaryMainFrame() ||
-      !navigation_handle->GetURL().SchemeIs("chrome-extension") ||
-      !navigation_handle->HasCommitted())
+  if (!frontend_host_ ||
+      !navigation_handle->GetURL().SchemeIs("chrome-extension"))
     return;
-  content::RenderFrameHost* frame = navigation_handle->GetRenderFrameHost();
+
   auto origin = navigation_handle->GetURL().DeprecatedGetOriginAsURL().spec();
   auto it = extensions_api_.find(origin);
   if (it == extensions_api_.end())
     return;
-  // Injected Script from devtools frontend doesn't expose chrome,
-  // most likely bug in chromium.
-  base::ReplaceFirstSubstringAfterOffset(&it->second, 0, "var chrome",
-                                         "var chrome = window.chrome ");
+
+  // Hand the DevTools extension API to the frame before it commits so that
+  // Blink runs it from DidClearWindowObject(), ahead of any of the extension
+  // page's own scripts. Injecting it after the navigation finishes races the
+  // page and can leave chrome.devtools undefined when the page first runs.
   auto script =
       absl::StrFormat("%s(\"%s\")", it->second,
                       base::Uuid::GenerateRandomV4().AsLowercaseString());
-  // Invoking content::DevToolsFrontendHost::SetupExtensionsAPI(frame, script);
-  // should be enough, but it seems to be a noop currently.
-  frame->ExecuteJavaScriptForTests(base::UTF8ToUTF16(script),
-                                   base::NullCallback(),
-                                   content::ISOLATED_WORLD_ID_GLOBAL);
+  content::DevToolsFrontendHost::SetupExtensionsAPI(
+      navigation_handle->GetRenderFrameHost(), script);
 }
 
 void InspectableWebContents::SendMessageAck(int request_id,

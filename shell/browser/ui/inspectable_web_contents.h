@@ -44,6 +44,12 @@ class InspectableWebContents
  public:
   static void RegisterPrefs(PrefRegistrySimple* pref_registry);
 
+  // Returns the InspectableWebContents that shows |devtools_web_contents| as
+  // its own DevTools frontend, or nullptr. An external frontend set with
+  // SetDevToolsWebContents() is hosted by its own window, so it has none.
+  static InspectableWebContents* FromDevToolsWebContents(
+      content::WebContents* devtools_web_contents);
+
   InspectableWebContents(std::unique_ptr<content::WebContents> web_contents,
                          PrefService* pref_service,
                          bool is_guest);
@@ -56,6 +62,11 @@ class InspectableWebContents
   InspectableWebContentsView* GetView() const;
   content::WebContents* GetWebContents() const;
   content::WebContents* GetDevToolsWebContents() const;
+  // The built-in DevTools frontend, or null when none is open or an app
+  // frontend was assigned by SetDevToolsWebContents().
+  [[nodiscard]] content::WebContents* managed_devtools_web_contents() const {
+    return managed_devtools_web_contents_.get();
+  }
 
   void SetDelegate(InspectableWebContentsDelegate* delegate);
   [[nodiscard]] bool is_guest() const { return is_guest_; }
@@ -226,8 +237,6 @@ class InspectableWebContents
   void OnWebContentsFocused(
       content::RenderWidgetHost* render_widget_host) override;
   void ReadyToCommitNavigation(
-      content::NavigationHandle* navigation_handle) override;
-  void DidFinishNavigation(
       content::NavigationHandle* navigation_handle) override;
 
   // content::WebContentsDelegate:
