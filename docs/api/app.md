@@ -1770,7 +1770,7 @@ Updates the current activity if its type matches `type`, merging the entries fro
 <!--
 ```YAML history
 added:
-  - pr-url: https://github.com/electron/electron/pull/3309
+  - pr-url: https://github.com/electron/electron/pull/1477
 ```
 -->
 
