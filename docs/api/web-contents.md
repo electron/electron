@@ -143,7 +143,7 @@ async function lookupTargetId(browserWindow) {
 <!--
 ```YAML history
 added:
-  - pr-url: https://github.com/electron/electron/pull/6489
+  - pr-url: https://github.com/electron/electron/pull/234
 ```
 -->
 
