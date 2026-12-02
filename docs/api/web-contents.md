@@ -821,7 +821,7 @@ app.whenReady().then(() => {
 <!--
 ```YAML history
 added:
-  - pr-url: https://github.com/electron/electron/pull/17203
+  - pr-url: https://github.com/electron/electron/pull/1616
 ```
 -->
 
