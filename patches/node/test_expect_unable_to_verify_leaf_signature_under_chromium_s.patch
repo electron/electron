@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "electron-claude[bot]"
+ <279139701+electron-claude[bot]@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 14:07:39 +0000
+Subject: test: expect UNABLE_TO_VERIFY_LEAF_SIGNATURE under Chromium's
+ BoringSSL
+
+Node.js now builds and tests against BoringSSL 0.20261020.0, whose
+rewritten verifier reports X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY
+for a lone leaf certificate whose issuer is not in the trust store:
+https://boringssl-review.googlesource.com/c/boringssl/+/103849
+
+The BoringSSL shipped with Chromium 150 predates that change and, like
+OpenSSL, still reports UNABLE_TO_VERIFY_LEAF_SIGNATURE. Hard-code that in
+test/common/tls.js, which every affected test reads the expected code
+from.
+
+This patch can be removed once Chromium's BoringSSL includes the verifier
+rewrite (Chromium 158 and later).
+
+Refs: https://github.com/nodejs/node/pull/66922
+
+diff --git a/test/common/tls.js b/test/common/tls.js
+index a841f96b6147ba7a8dbab73c0df7521b91d9f701..d9a3dc21331f4e380b08cfac5bc64d482de344fc 100644
+--- a/test/common/tls.js
++++ b/test/common/tls.js
+@@ -4,12 +4,12 @@
+ const crypto = require('crypto');
+ const net = require('net');
+ const assert = require('assert');
+-const { isBoringSSL } = require('./crypto');
+ 
+ // BoringSSL reports the missing issuer directly for a lone, non-self-signed
+-// leaf. OpenSSL replaces it with a leaf signature verification error.
+-exports.untrustedLeafErrorCode = isBoringSSL ?
+-  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' : 'UNABLE_TO_VERIFY_LEAF_SIGNATURE';
++// leaf since https://boringssl-review.googlesource.com/c/boringssl/+/103849.
++// Chromium's BoringSSL predates that change and, like OpenSSL, replaces it
++// with a leaf signature verification error.
++exports.untrustedLeafErrorCode = 'UNABLE_TO_VERIFY_LEAF_SIGNATURE';
+ 
+ exports.ccs = Buffer.from('140303000101', 'hex');
+ 

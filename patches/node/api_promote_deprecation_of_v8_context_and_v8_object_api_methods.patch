@@ -72,10 +72,10 @@ index 5f04e7085f4246b673f8ea629d03cc8b02e93f2a..60d61aef3f8db2e1d43096de580c5127
  
  inline Environment* Environment::GetCurrent(
 diff --git a/src/env.cc b/src/env.cc
-index efda30eb1fb1c18bafd64eed46a6fc72e806a02b..beb700dbe9fabcfe7c154a4c9e0f3dd8c95bc52e 100644
+index 1e60e62acff0bf310ff6b9b721c2f5df803af751..a7165f244fbbeb5be9c920f5a48d91869b6d12fc 100644
 --- a/src/env.cc
 +++ b/src/env.cc
-@@ -704,13 +704,16 @@ void TrackingTraceStateObserver::UpdateTraceCategoryState() {
+@@ -707,13 +707,16 @@ void TrackingTraceStateObserver::UpdateTraceCategoryState() {
  void Environment::AssignToContext(Local<v8::Context> context,
                                    Realm* realm,
                                    const ContextInfo& info) {
@@ -96,7 +96,7 @@ index efda30eb1fb1c18bafd64eed46a6fc72e806a02b..beb700dbe9fabcfe7c154a4c9e0f3dd8
  
    // This must not be done before other context fields are initialized.
    ContextEmbedderTag::TagNodeContext(context);
-@@ -725,12 +728,16 @@ void Environment::AssignToContext(Local<v8::Context> context,
+@@ -728,12 +731,16 @@ void Environment::AssignToContext(Local<v8::Context> context,
  
  void Environment::UnassignFromContext(Local<v8::Context> context) {
    if (!context.IsEmpty()) {
@@ -119,10 +119,10 @@ index efda30eb1fb1c18bafd64eed46a6fc72e806a02b..beb700dbe9fabcfe7c154a4c9e0f3dd8
    UntrackContext(context);
  }
 diff --git a/src/histogram.cc b/src/histogram.cc
-index 30a095b3c43c015d8569f65362b6b3b619290f7f..2e649644acf7aff3be059cd8ec1c96235d2d44e6 100644
+index 9ad3ce0ad59a77d32736684ee4beb06952111dae..7c22594a2e2a074aac3d342cbe66d626d4f4eed5 100644
 --- a/src/histogram.cc
 +++ b/src/histogram.cc
-@@ -1873,7 +1873,8 @@ HistogramBase::HistogramBase(Environment* env,
+@@ -2010,7 +2010,8 @@ HistogramBase::HistogramBase(Environment* env,
    MakeWeak();
    wrap->SetAlignedPointerInInternalField(
        HistogramImpl::InternalFields::kImplField,
@@ -132,7 +132,7 @@ index 30a095b3c43c015d8569f65362b6b3b619290f7f..2e649644acf7aff3be059cd8ec1c9623
  }
  
  HistogramBase::HistogramBase(Environment* env,
-@@ -1883,7 +1884,8 @@ HistogramBase::HistogramBase(Environment* env,
+@@ -2020,7 +2021,8 @@ HistogramBase::HistogramBase(Environment* env,
    MakeWeak();
    wrap->SetAlignedPointerInInternalField(
        HistogramImpl::InternalFields::kImplField,
@@ -142,7 +142,7 @@ index 30a095b3c43c015d8569f65362b6b3b619290f7f..2e649644acf7aff3be059cd8ec1c9623
  }
  
  void HistogramBase::MemoryInfo(MemoryTracker* tracker) const {
-@@ -2387,7 +2389,8 @@ IntervalHistogram::IntervalHistogram(Environment* env,
+@@ -2524,7 +2526,8 @@ IntervalHistogram::IntervalHistogram(Environment* env,
    MakeWeak();
    wrap->SetAlignedPointerInInternalField(
        HistogramImpl::InternalFields::kImplField,
@@ -152,7 +152,7 @@ index 30a095b3c43c015d8569f65362b6b3b619290f7f..2e649644acf7aff3be059cd8ec1c9623
    uv_timer_init(env->event_loop(), &timer_);
  }
  
-@@ -2479,7 +2482,8 @@ IterationHistogram::IterationHistogram(Environment* env,
+@@ -2616,7 +2619,8 @@ IterationHistogram::IterationHistogram(Environment* env,
    MakeWeak();
    wrap->SetAlignedPointerInInternalField(
        HistogramImpl::InternalFields::kImplField,
@@ -162,7 +162,7 @@ index 30a095b3c43c015d8569f65362b6b3b619290f7f..2e649644acf7aff3be059cd8ec1c9623
    uv_check_init(env->event_loop(), &check_handle_);
    uv_prepare_init(env->event_loop(), &prepare_handle_);
    uv_unref(reinterpret_cast<uv_handle_t*>(&check_handle_));
-@@ -3056,7 +3060,8 @@ HistogramImpl* HistogramImpl::FromJSObject(Local<Value> value) {
+@@ -3237,7 +3241,8 @@ HistogramImpl* HistogramImpl::FromJSObject(Local<Value> value) {
    auto obj = value.As<Object>();
    DCHECK_GE(obj->InternalFieldCount(), HistogramImpl::kInternalFieldCount);
    return static_cast<HistogramImpl*>(
@@ -293,10 +293,10 @@ index d527a4d4c620a30377ce2c0cdb0ff0cb6a11ec66..97756edfce15b2f3647646146683727b
  
  inline Realm* Realm::GetCurrent(
 diff --git a/src/node_snapshotable.cc b/src/node_snapshotable.cc
-index e773fb1ed4e777667fa677b402b20d676e9af4a2..643cc0bb244c89178a499082f0532d887e18c24c 100644
+index 06fcc0d81894f91b84ff708c5c3673ccca395dfd..a1d346afe4f8326432efe8fced3a667e20194e7f 100644
 --- a/src/node_snapshotable.cc
 +++ b/src/node_snapshotable.cc
-@@ -1370,7 +1370,8 @@ StartupData SerializeNodeContextData(Local<Context> holder,
+@@ -1373,7 +1373,8 @@ StartupData SerializeNodeContextData(Local<Context> holder,
      case ContextEmbedderIndex::kContextifyContext:
      case ContextEmbedderIndex::kRealm:
      case ContextEmbedderIndex::kContextTag: {
@@ -306,7 +306,7 @@ index e773fb1ed4e777667fa677b402b20d676e9af4a2..643cc0bb244c89178a499082f0532d88
        per_process::Debug(
            DebugCategory::MKSNAPSHOT,
            "Serialize context data, index=%d, holder=%p, ptr=%p\n",
-@@ -1461,7 +1462,8 @@ StartupData SerializeNodeContextInternalFields(Local<Object> holder,
+@@ -1464,7 +1465,8 @@ StartupData SerializeNodeContextInternalFields(Local<Object> holder,
    // For the moment we do not set any internal fields in ArrayBuffer
    // or ArrayBufferViews, so just return nullptr.
    if (holder->IsArrayBuffer() || holder->IsArrayBufferView()) {
@@ -316,7 +316,7 @@ index e773fb1ed4e777667fa677b402b20d676e9af4a2..643cc0bb244c89178a499082f0532d88
      return StartupData{nullptr, 0};
    }
  
-@@ -1481,7 +1483,8 @@ StartupData SerializeNodeContextInternalFields(Local<Object> holder,
+@@ -1484,7 +1486,8 @@ StartupData SerializeNodeContextInternalFields(Local<Object> holder,
                       *holder);
  
    BaseObject* object_ptr = static_cast<BaseObject*>(

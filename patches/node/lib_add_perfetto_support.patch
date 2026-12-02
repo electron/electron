@@ -58,7 +58,7 @@ index 8d7204f6cb48f783adc4d1c1eb2de0c83b7fffe2..8ddb8ba81e6c4536f5d9c3042e3a0cbb
  
    // Non-alphabetic chars.
 diff --git a/lib/internal/http.js b/lib/internal/http.js
-index fa33abde27bc8087f1ea4db951917710ba9bac33..4a522fbe75a3c0bedbb6531ef46603de86110c4d 100644
+index 342f5b82d014b73a13f6bd371ab5a23347072653..23034bb227f2259e5485feddb4ebbe12d561f03a 100644
 --- a/lib/internal/http.js
 +++ b/lib/internal/http.js
 @@ -9,11 +9,13 @@ const {
@@ -79,7 +79,7 @@ index fa33abde27bc8087f1ea4db951917710ba9bac33..4a522fbe75a3c0bedbb6531ef46603de
  
  const { URL } = require('internal/url');
  const { Buffer } = require('buffer');
-@@ -48,14 +50,14 @@ function isTraceHTTPEnabled() {
+@@ -57,14 +59,14 @@ function isTraceHTTPEnabled() {
    return httpEnabled[0] > 0;
  }
  

@@ -49,10 +49,10 @@ index b7d0041d0737f7e0315216748e3a5908428c7d1c..b48efd7e1a611dddb5724d65d623c8a2
                                  get_trigger_async_id());
      TRACE_EVENT_NESTABLE_ASYNC_BEGIN1(TRACING_CATEGORY_NODE1(async_hooks),
 diff --git a/src/env.cc b/src/env.cc
-index f72aafe07c039c6d63b74c80cd252f830930d121..65df49c367c6a378ffe1931bf8afa6315388a446 100644
+index 4d9240f9d51b99d9cb1d6fc1fa2b8dda244d9316..5e9e994d9f4d968abef7169303cf376abfc79e31 100644
 --- a/src/env.cc
 +++ b/src/env.cc
-@@ -686,8 +686,8 @@ void TrackingTraceStateObserver::UpdateTraceCategoryState() {
+@@ -689,8 +689,8 @@ void TrackingTraceStateObserver::UpdateTraceCategoryState() {
      return;
    }
  
@@ -63,7 +63,7 @@ index f72aafe07c039c6d63b74c80cd252f830930d121..65df49c367c6a378ffe1931bf8afa631
  
    Isolate* isolate = env_->isolate();
    HandleScope handle_scope(isolate);
-@@ -1053,8 +1053,7 @@ Environment::Environment(IsolateData* isolate_data,
+@@ -1057,8 +1057,7 @@ Environment::Environment(IsolateData* isolate_data,
        time_origin_timestamp_,
        MAYBE_FIELD_PTR(env_info, performance_state));
  
@@ -74,7 +74,7 @@ index f72aafe07c039c6d63b74c80cd252f830930d121..65df49c367c6a378ffe1931bf8afa631
      TRACE_EVENT_NESTABLE_ASYNC_BEGIN1(TRACING_CATEGORY_NODE1(environment),
                                        "Environment",
 diff --git a/src/node.cc b/src/node.cc
-index 92c5fd8cb66f063e7cb4084b98500f28c60ec29a..d7fa3d8fdf23610917723b0bb808e19adc002f76 100644
+index 0fe98bee6226ca30c226fbfff2bca060827ec0b7..adfbffe66db59789c0dfca30217989d770b7bba8 100644
 --- a/src/node.cc
 +++ b/src/node.cc
 @@ -47,6 +47,10 @@
@@ -132,7 +132,7 @@ index 952161d9e2cf1c92c3600fc2da0af594cc3f53bd..17976d01e4f4f2bf87a38a4fdb36fc70
    if (GET_TRACE_ENABLED) {                                                     \
      TRACE_EVENT0(TRACING_CATEGORY_NODE2(fs_dir, sync), TRACE_NAME(syscall));   \
 diff --git a/src/node_file.cc b/src/node_file.cc
-index b6e2d325e338aedcab3e7fa2038e773930f56fcd..b74809f65c60e7c9f5c13b39f7d11a8c49b59fd0 100644
+index 6e5c45aacb4023f3f68cbd396c22208a67ce7b8d..a29009ad02eb1465f98c04daefe96d9d91774ad8 100644
 --- a/src/node_file.cc
 +++ b/src/node_file.cc
 @@ -147,8 +147,7 @@ static const char* get_fs_func_name_by_type(uv_fs_type req_type) {
