@@ -3496,7 +3496,7 @@ process.
 <!--
 ```YAML history
 added:
-  - pr-url: https://github.com/electron/electron/pull/12723
+  - pr-url: https://github.com/electron/electron/pull/234
 ```
 -->
 
