@@ -215,13 +215,6 @@ This property can be dynamically changed.
 
 #### `menuItem.checked`
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/6170
-```
--->
-
 A `boolean` indicating whether the item is checked.
 
 This property can be dynamically changed.
