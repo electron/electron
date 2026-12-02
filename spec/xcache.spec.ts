@@ -63,9 +63,11 @@ ifdescribe(fs.existsSync(xcache) && !process.env.IS_UBSAN)('electron_xcache', ()
     const { info } = generate('1');
     expect(info.snapshot.kind).toBe('node-startup-snapshot');
     const own = new vm.Script('1', { filename: 'probe' }).createCachedData();
-    // SerializedCodeData header: [12] FlagList::Hash, [16] read-only snapshot checksum.
-    expect(info.header.flagHash).toBe('0x' + own.readUInt32LE(12).toString(16).padStart(8, '0'));
-    expect(info.header.roSnapshotChecksum).toBe('0x' + own.readUInt32LE(16).toString(16).padStart(8, '0'));
+    // SerializedCodeData header: [8..40) SHA-256 source hash, [40] FlagList::Hash,
+    // [44] read-only snapshot checksum.
+    expect(info.header.sourceHash).toBe('0x' + own.subarray(8, 40).toString('hex'));
+    expect(info.header.flagHash).toBe('0x' + own.readUInt32LE(40).toString(16).padStart(8, '0'));
+    expect(info.header.roSnapshotChecksum).toBe('0x' + own.readUInt32LE(44).toString(16).padStart(8, '0'));
   });
 
   it('produces a script cache the main process accepts', () => {

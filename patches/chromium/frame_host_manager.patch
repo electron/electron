@@ -6,7 +6,7 @@ Subject: frame_host_manager.patch
 Allows embedder to intercept site instances created by chromium.
 
 diff --git a/content/browser/renderer_host/render_frame_host_manager.cc b/content/browser/renderer_host/render_frame_host_manager.cc
-index 4ee75716be63d6d41d0eea76369ebb6332801421..241c545f390eb98bd2dfca34c5a4364649656cf4 100644
+index 2c7c4601ba3693d9fecb7c58cdb66a8674f6e3f4..e53a766cae98ca5e59030f5a6e9ddda502d366f7 100644
 --- a/content/browser/renderer_host/render_frame_host_manager.cc
 +++ b/content/browser/renderer_host/render_frame_host_manager.cc
 @@ -5080,6 +5080,9 @@ RenderFrameHostManager::GetSiteInstanceForNavigationRequest(

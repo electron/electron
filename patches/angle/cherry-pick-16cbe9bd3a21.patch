@@ -103,7 +103,7 @@ index a5535c9a657dc469fe93552446bd0e48f93a0c7b..19fa0a4b4ed6e7affed7e1d2c11394f4
          // out-of-date therefore we reset the data revision and let updateBufferStorage() handle the
          // copy.
 diff --git a/src/tests/angle_end2end_tests_expectations.txt b/src/tests/angle_end2end_tests_expectations.txt
-index 5f7fb81c180223250d02e686ed34ed264ec18466..25dc41b0a31806165e2c1553b8783f7f77aa2742 100644
+index e3560d7c09510b24f4170c727e16789b7a60131e..c928d58c274cb5ee240f5b08294ffd53974a3523 100644
 --- a/src/tests/angle_end2end_tests_expectations.txt
 +++ b/src/tests/angle_end2end_tests_expectations.txt
 @@ -293,6 +293,7 @@

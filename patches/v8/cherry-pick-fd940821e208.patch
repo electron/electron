@@ -28,10 +28,10 @@ Commit-Queue: Leszek Swirski <leszeks@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#111500}
 
 diff --git a/src/compiler/js-call-reducer.cc b/src/compiler/js-call-reducer.cc
-index ef2524264c242df6c4ba88c291fd4f0d895f0050..a9b7a1c5ee7cb766145428a2ab36fc31d359f97b 100644
+index 79c38aa624a4dbdbc84801b1fb467a9057b45fcb..0f3b05d56ee0814fcbe515cf91d78c8de30d9bd5 100644
 --- a/src/compiler/js-call-reducer.cc
 +++ b/src/compiler/js-call-reducer.cc
-@@ -5330,6 +5330,10 @@ Reduction JSCallReducer::ReduceJSCall(Node* node) {
+@@ -5355,6 +5355,10 @@ Reduction JSCallReducer::ReduceJSCall(Node* node) {
      feedback_target = feedback.AsCall().target();
    } else {
      DCHECK_EQ(p.feedback_relation(), CallFeedbackRelation::kReceiver);
@@ -42,7 +42,7 @@ index ef2524264c242df6c4ba88c291fd4f0d895f0050..a9b7a1c5ee7cb766145428a2ab36fc31
      feedback_target = native_context().function_prototype_apply(broker());
    }
  
-@@ -5352,6 +5356,9 @@ Reduction JSCallReducer::ReduceJSCall(Node* node) {
+@@ -5377,6 +5381,9 @@ Reduction JSCallReducer::ReduceJSCall(Node* node) {
      // Try to further reduce the JSCall {node}.
      return Changed(node).FollowedBy(ReduceJSCall(node));
    } else if (feedback_target.has_value() && feedback_target->IsFeedbackCell()) {
@@ -53,10 +53,10 @@ index ef2524264c242df6c4ba88c291fd4f0d895f0050..a9b7a1c5ee7cb766145428a2ab36fc31
      // TODO(neis): This check seems unnecessary.
      if (feedback_cell.feedback_vector(broker()).has_value()) {
 diff --git a/src/compiler/js-heap-broker.cc b/src/compiler/js-heap-broker.cc
-index 9c629176c82ba82eda4f1ebf72de00066980c330..a9d55b676c326d791ea6e599298f66efc9b41b7c 100644
+index f3aecae78a699cba93b6ceff3ffd0eaebed07d2f..6f76ae5ceffd4d89c21086205551f9cc25b0f1e7 100644
 --- a/src/compiler/js-heap-broker.cc
 +++ b/src/compiler/js-heap-broker.cc
-@@ -818,7 +818,11 @@ ProcessedFeedback const& JSHeapBroker::ReadFeedbackForCall(
+@@ -820,7 +820,11 @@ ProcessedFeedback const& JSHeapBroker::ReadFeedbackForCall(
  
    float frequency = nexus.ComputeCallFrequency();
    SpeculationMode mode = nexus.GetSpeculationMode();
@@ -87,7 +87,7 @@ index a4f1a260d25a334b7900423dfc9c73410beb5b53..12ad2a7e46bf283545b300711b58e7eb
    OptionalHeapObjectRef target() const { return target_; }
    float frequency() const { return frequency_; }
 diff --git a/src/maglev/maglev-graph-builder.cc b/src/maglev/maglev-graph-builder.cc
-index 41e89d9806d2ced1f0abd9ecb8f1673f1ed298be..bbc5374b14ed040a6e4a467a1792f3a824fc20d4 100644
+index d6347b9e75ec0919145bed962f5ca67f92bd1f09..7941f3e66f1e653889b28d209df6985639d8738d 100644
 --- a/src/maglev/maglev-graph-builder.cc
 +++ b/src/maglev/maglev-graph-builder.cc
 @@ -11603,20 +11603,26 @@ ReduceResult MaglevGraphBuilder::BuildCallWithFeedback(

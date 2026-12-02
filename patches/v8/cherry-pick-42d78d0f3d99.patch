@@ -260,10 +260,10 @@ index 47955e35f4cfdffa4056e4968a07e521e7334a62..eb9b756e1524bad269d3fdc7d22a4bf0
      }
  
 diff --git a/test/unittests/api/api-wasm-unittest.cc b/test/unittests/api/api-wasm-unittest.cc
-index 03d251448256f0636992033a0a894a70e69098ee..0c0da3d9399540893d2f549659feef5a07703129 100644
+index 73c5babeb1e401032684c3e3abcd912912ca273f..b95ab0d230bca72784897b9b7810648616639eda 100644
 --- a/test/unittests/api/api-wasm-unittest.cc
 +++ b/test/unittests/api/api-wasm-unittest.cc
-@@ -293,22 +293,83 @@ TEST_F(ApiWasmTest, WasmCompileWithSourceUrl) {
+@@ -420,22 +420,83 @@ TEST_F(ApiWasmTest, WasmCompileWithSourceUrl) {
    Local<Context> context = Context::New(isolate());
    Context::Scope context_scope(context);
  
@@ -356,7 +356,7 @@ index 03d251448256f0636992033a0a894a70e69098ee..0c0da3d9399540893d2f549659feef5a
  TEST_F(ApiWasmTest, WasmStreamingSetCallback) {
    TestWasmStreaming(WasmStreamingMoreFunctionsCanBeSerializedCallback,
                      Promise::kPending);
-@@ -495,14 +556,11 @@ TEST_F(ApiWasmTest, WasmModuleCompilation_SourceUrl) {
+@@ -622,14 +683,11 @@ TEST_F(ApiWasmTest, WasmModuleCompilation_SourceUrl) {
      CHECK_EQ(kSetUrl, module->GetCompiledModule().source_url());
    }
  

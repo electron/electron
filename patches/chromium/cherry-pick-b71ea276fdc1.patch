@@ -84,10 +84,10 @@ index c50e857d6f4bfbea0061bbaf4525af43d4c5d97a..d55bc8cd0f1813a3362bbbc4e258d34e
    Initialize(kHttpUrl, 100);
    Start();
 diff --git a/third_party/blink/web_tests/TestExpectations b/third_party/blink/web_tests/TestExpectations
-index 2bac32eefbc4e330a5608195d8e5579ff7d75a8d..820826c6c4e679808fab81c4e122533418146eaa 100644
+index 27ec59f26f665f4dec8f626daecd6f5f567bf2c7..0d7096c2a5f15bf643b84e176ac0138f520a49d8 100644
 --- a/third_party/blink/web_tests/TestExpectations
 +++ b/third_party/blink/web_tests/TestExpectations
-@@ -6438,9 +6438,6 @@ crbug.com/1396185 accessibility/reach-and-scroll-overflow-div-without-mouse.html
+@@ -6457,9 +6457,6 @@ crbug.com/1396185 accessibility/reach-and-scroll-overflow-div-without-mouse.html
  # TODO(crbug.com/1401396): Re-enable this test
  external/wpt/webrtc/simulcast/setParameters-active.https.html [ Pass Timeout ]
  

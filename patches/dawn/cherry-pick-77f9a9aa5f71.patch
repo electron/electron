@@ -393,7 +393,7 @@ index d904355a0f64546d468871994ef25f8dab53257f..00d8869de9743ec5d5caea6647825a60
  
      Ref<TextureBase> texture;
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index 6952e954b43255062e5cf9c1d13a913e8c6dbb45..4506bc64cbd7fba91e10ab2b670bd5d00bcf7804 100644
+index 02daad2123c1efa8bec664a8ab75171acedf632d..31a892d556a377a263e49864fa4e60e7da16c2d3 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
 @@ -527,6 +527,12 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
@@ -410,7 +410,7 @@ index 6952e954b43255062e5cf9c1d13a913e8c6dbb45..4506bc64cbd7fba91e10ab2b670bd5d0
       {"gl_use_array_length_from_immediate",
        "Use immediate data to replace arrayLength() function calls of dynamic storage buffers. "
 diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
-index 2c4d717a10653fb68da3fa377e406850ead268ac..f80dd25e2938e85004885bd646cbda45da29b31a 100644
+index 451396c25125592155b33145e1574e64027dea34..8137d1ed7e3a7c9d23db376a38b176d9e6a3101f 100644
 --- a/src/dawn/native/Toggles.h
 +++ b/src/dawn/native/Toggles.h
 @@ -131,6 +131,7 @@ enum class Toggle {

@@ -23,10 +23,10 @@ Commit-Queue: Takashi Nakayama <tnak@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1712040}
 
 diff --git a/content/browser/worker_host/dedicated_worker_host.cc b/content/browser/worker_host/dedicated_worker_host.cc
-index cf8c8f6372399a5da8170d09e670ca4dd126fd35..b206e6eb313d68dca8cda62d874bceed13438eeb 100644
+index d87c6b6c0f41e3d5f790a033ef49b6b95e8bc4a8..9330ef4cda6a907ccb11348f3094e6ee7e759016 100644
 --- a/content/browser/worker_host/dedicated_worker_host.cc
 +++ b/content/browser/worker_host/dedicated_worker_host.cc
-@@ -42,6 +42,7 @@
+@@ -43,6 +43,7 @@
  #include "content/browser/worker_host/dedicated_worker_service_impl.h"
  #include "content/browser/worker_host/worker_script_fetcher.h"
  #include "content/browser/worker_host/worker_util.h"
@@ -34,7 +34,7 @@ index cf8c8f6372399a5da8170d09e670ca4dd126fd35..b206e6eb313d68dca8cda62d874bceed
  #include "content/public/browser/browser_context.h"
  #include "content/public/browser/browser_thread.h"
  #include "content/public/browser/network_service_util.h"
-@@ -227,8 +228,8 @@ void DedicatedWorkerHost::CreateLockManager(
+@@ -228,8 +229,8 @@ void DedicatedWorkerHost::CreateLockManager(
      mojo::PendingReceiver<blink::mojom::LockManager> receiver) {
    GetStoragePartitionImpl()->BindLockManager(
        GetWorkerStorageKey(), GetToken().value(), std::move(receiver));
@@ -45,7 +45,7 @@ index cf8c8f6372399a5da8170d09e670ca4dd126fd35..b206e6eb313d68dca8cda62d874bceed
  }
  
  bool DedicatedWorkerHost::OnLockContention() {
-@@ -546,7 +547,6 @@ void DedicatedWorkerHost::DidStartScriptLoad(
+@@ -553,7 +554,6 @@ void DedicatedWorkerHost::DidStartScriptLoad(
      worker_client_security_state_->cross_origin_embedder_policy =
          result->main_script_load_params->response_head->parsed_headers
              ->cross_origin_embedder_policy;
@@ -53,7 +53,7 @@ index cf8c8f6372399a5da8170d09e670ca4dd126fd35..b206e6eb313d68dca8cda62d874bceed
    }
  
    // The worker global scope's document isolation policy is the same as its
-@@ -609,6 +609,18 @@ void DedicatedWorkerHost::DidStartScriptLoad(
+@@ -616,6 +616,18 @@ void DedicatedWorkerHost::DidStartScriptLoad(
    auto policy_container_host = base::MakeRefCounted<PolicyContainerHost>(
        std::move(result->policy_container_policies));
  

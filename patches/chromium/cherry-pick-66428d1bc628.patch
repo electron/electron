@@ -16,10 +16,10 @@ Commit-Queue: Maks Orlovich <morlovich@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1736313}
 
 diff --git a/net/disk_cache/entry_unittest.cc b/net/disk_cache/entry_unittest.cc
-index 08d6aba3ba337470059b3c0c289f4467c00b3323..08284eb887716cbb090c1c05416ddeb86a374c06 100644
+index 7aa2197faf70b5d85f865a1b8d81c86591fe34c0..e7b90f83f179b774fea000de3f1e24a32e0e49d7 100644
 --- a/net/disk_cache/entry_unittest.cc
 +++ b/net/disk_cache/entry_unittest.cc
-@@ -5076,6 +5076,74 @@ TEST_F(DiskCacheEntryTest, SimpleCacheSparseErrorHandling) {
+@@ -5172,6 +5172,74 @@ TEST_F(DiskCacheEntryTest, SimpleCacheSparseErrorHandling) {
    EXPECT_FALSE(base::PathExists(path_s));
  }
  

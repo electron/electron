@@ -94,10 +94,10 @@ index 2875e3903875f911518c5c114576ac50b0d4ee94..5426920b9a335cee62fa62e118538f00
    'testRendererNavigationRedirectWhileUnattached':
        testRendererNavigationRedirectWhileUnattached,
 diff --git a/extensions/browser/script_executor.cc b/extensions/browser/script_executor.cc
-index 2ad16a8b573a74a0c0ace0a8e2a267579959d21c..8f889305e1f9e8d39e91623583ef8aeeca94f7b5 100644
+index 4cdaa429cb01b61462d350cd618dd7e7cdf9d6bf..fbaee3a91b167d2e077fcacae91ba758c8b25bfd 100644
 --- a/extensions/browser/script_executor.cc
 +++ b/extensions/browser/script_executor.cc
-@@ -193,15 +193,12 @@ class Handler : public content::WebContentsObserver {
+@@ -195,15 +195,12 @@ class Handler : public content::WebContentsObserver {
  
  #if BUILDFLAG(ENABLE_PDF)
      if (chrome_pdf::features::IsOopifPdfEnabled()) {

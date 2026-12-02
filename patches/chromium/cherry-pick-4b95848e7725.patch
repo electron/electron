@@ -27,10 +27,10 @@ Commit-Queue: Mason Freed <masonf@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1729189}
 
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index c015f4aa5b0ac57047d701a2fd4c0d80b5610d34..509ad5092fc24ebbbb8db229d4ea6ea457d38c4a 100644
+index 818e2978be207bd323a7d6bca3af72c1b4abd083..a018ff0fecc6b95cad3476951eebc5b3b539542f 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -13915,18 +13915,26 @@ ALWAYS_INLINE void Element::SetAttributeInternal(
+@@ -13907,18 +13907,26 @@ ALWAYS_INLINE void Element::SetAttributeInternal(
        GetElementData()->Attributes().at(index);
    QualifiedName existing_attribute_name = existing_attribute.GetName();
  
@@ -60,7 +60,7 @@ index c015f4aa5b0ac57047d701a2fd4c0d80b5610d34..509ad5092fc24ebbbb8db229d4ea6ea4
      }
      MutableAttributeCollection mutable_attributes =
          EnsureUniqueElementData().Attributes();
-@@ -13938,14 +13946,14 @@ ALWAYS_INLINE void Element::SetAttributeInternal(
+@@ -13930,14 +13938,14 @@ ALWAYS_INLINE void Element::SetAttributeInternal(
        index = mutable_attributes.FindIndex(existing_attribute_name);
      }
      if (index != kNotFound) {
