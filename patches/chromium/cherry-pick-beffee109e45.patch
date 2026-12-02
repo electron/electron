@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stacy Gaikovaia <gaiko@google.com>
+Date: Mon, 23 Nov 2026 13:28:59 -0800
+Subject: [cc/scheduler] No EarlyBMF when source disconnected
+
+There is a way to trick the scheduler into continuing to serve
+begin main frames after LayerTreeHostImpl destruction by timing
+ViewTransition calls with the SendEarlyFinalBeginMainFrame feature
+enabled.
+
+This CL closes the loophole.
+
+Bug: 576628035
+Change-Id: Ifbd7638831cdde286d61f58c4c9ed0f344e09cea
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8839333
+Reviewed-by: Jonathan Ross <jonross@chromium.org>
+Commit-Queue: Stacy Gaikovaia <gaiko@google.com>
+Cr-Commit-Position: refs/heads/main@{#1752440}
+
+diff --git a/cc/scheduler/scheduler.cc b/cc/scheduler/scheduler.cc
+index 69bcf0c7d08d5ba45c7610e99171560502838a47..38ab9703efb9ef0276e439f8f977e66f0fd79a67 100644
+--- a/cc/scheduler/scheduler.cc
++++ b/cc/scheduler/scheduler.cc
+@@ -197,6 +197,14 @@ void Scheduler::SetNeedsOneBeginImplFrame() {
+ // in the last renderer frame of a cross-document view transition.
+ void Scheduler::SendEarlyFinalBeginMainFrame() {
+   TRACE_EVENT0("cc", "Scheduler::SendEarlyFinalBeginMainFrame");
++
++  // If we are no longer observing a begin_frame_source that means that
++  // we either destroyed the LayerTreeFrameSink or ran the scheduler
++  // destructor already. No BeginMainFrame should be sent.
++  if (!observing_begin_frame_source_) {
++    return;
++  }
++
+   // Start from the latest BeginFrameArgs that the scheduler knows about. The
+   // new frame time must not be earlier than the frame time of a BeginFrame
+   // that the scheduler already used, even if that BeginFrame never started an
+diff --git a/cc/scheduler/scheduler_unittest.cc b/cc/scheduler/scheduler_unittest.cc
+index 7f67318d4630eba7759255fdf5f13b91be791b1d..e8283c8ff60f875c6ac688ddebbf161208d368b6 100644
+--- a/cc/scheduler/scheduler_unittest.cc
++++ b/cc/scheduler/scheduler_unittest.cc
+@@ -705,11 +705,11 @@ TEST_P(SchedulerTest, SendEarlyFinalBeginMainFrame_DuringIdle) {
+   EXPECT_ACTIONS("WillBeginImplFrame", "RemoveObserver(this)");
+   client_->Reset();
+ 
+-  // Send immediate last frame synthetically.
++  // Request an immediate begin main frame
+   scheduler_->SendEarlyFinalBeginMainFrame();
+ 
+-  EXPECT_TRUE(client_->IsInsideBeginImplFrame());
+-  EXPECT_ACTIONS("WillBeginImplFrame", "ScheduledActionSendBeginMainFrame");
++  EXPECT_FALSE(client_->IsInsideBeginImplFrame());
++  EXPECT_NO_ACTION();
+ }
+ 
+ TEST_P(SchedulerTest, SendEarlyFinalBeginMainFrame_HalfInterval) {

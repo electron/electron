@@ -1,0 +1,420 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sangbaek Park <sangbaekpark@chromium.org>
+Date: Tue, 24 Nov 2026 11:46:46 -0800
+Subject: media: Retain decoder ownership in DecoderSelector until delivery
+ runs
+
+DecoderSelector::RunSelectDecoderCB() previously moved the selected
+Decoder and DecryptingDemuxerStream directly into a task posted to
+`task_runner_`. Until that task ran, neither DecoderSelector nor
+DecoderStream owned them.
+
+If pipeline teardown (e.g., WebMediaPlayerImpl::Shutdown() posting
+PipelineImpl::RendererWrapper::Stop() and DestructionHelper) ran ahead
+of that queued task on the media thread, destroying DecoderStream and
+DecoderSelector did not destroy the selected Decoder or
+DecryptingDemuxerStream. DestructionHelper could then destroy the
+CdmContext / AesDecryptor (and its CallbackRegistry) on the main thread
+before the media thread dropped the cancelled task, causing a
+use-after-free in ~DecryptingDemuxerStream() and
+CallbackRegistry::Unregister().
+
+Keep `decoder_` and `decrypting_demuxer_stream_` owned by
+DecoderSelector until a weak-bound DeliverSelectedDecoder() task runs
+and hands ownership synchronously to `select_decoder_cb_`. If
+DecoderSelector is destroyed before delivery runs, ~DecoderSelector()
+now invalidates pending tasks and synchronously destroys `decoder_` and
+`decrypting_demuxer_stream_` before returning, aborting selection with
+kFailed.
+
+Verified with new unit tests and by running the browser ASan repro on
+gLinux before (reproduces the UAF in CallbackRegistry::Unregister) and
+after the fix (no crash/ASan error).
+
+Bug: b:589800510
+Change-Id: I994b5e8925205919c11f1e486943efa56c27cf21
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8858251
+Reviewed-by: Ted (Chromium) Meyer <tmathmeyer@chromium.org>
+Commit-Queue: Sangbaek Park <sangbaekpark@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1753585}
+
+diff --git a/media/filters/decoder_selector.cc b/media/filters/decoder_selector.cc
+index d747692e41c3ac6bd2945e08c994d1f0e803d35e..74a546cc5662c28b2306109bdc4a692980aadd8f 100644
+--- a/media/filters/decoder_selector.cc
++++ b/media/filters/decoder_selector.cc
+@@ -272,7 +272,14 @@ void DecoderSelector<StreamType>::OnDecoderInitializeDone(
+     return;
+   }
+ 
+-  RunSelectDecoderCB(std::move(decoder_));
++  // Retain ownership of `decoder_` and `decrypting_demuxer_stream_` until the
++  // posted task runs. Moving them into the posted task would allow them to
++  // outlive `DecoderSelector` (and pipeline dependencies such as `CdmContext`
++  // or `DemuxerStream`) if `this` is destroyed before the task executes.
++  task_runner_->PostTask(
++      FROM_HERE,
++      base::BindOnce(&DecoderSelector<StreamType>::DeliverSelectedDecoder,
++                     weak_this_factory_.GetWeakPtr()));
+ }
+ 
+ template <DemuxerStream::Type StreamType>
+@@ -280,11 +287,24 @@ void DecoderSelector<StreamType>::ReturnSelectionError(DecoderStatus error) {
+   DVLOG(1) << __func__ << ": No decoder selected";
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   DCHECK(!error.is_ok());
++  DCHECK(select_decoder_cb_);
++
++  // Cancel any pending initialization or delivery tasks before destroying
++  // `decoder_` and `decrypting_demuxer_stream_`.
++  weak_this_factory_.InvalidateWeakPtrs();
+ 
++  decoder_.reset();
++  if (stream_ == decrypting_demuxer_stream_.get()) {
++    stream_ = nullptr;
++  }
+   decrypting_demuxer_stream_.reset();
+   decoders_.clear();
+   prefer_prepended_platform_decoder_ = false;
+-  RunSelectDecoderCB(base::unexpected(std::move(error)));
++
++  EndSelectDecoderTrace("null", /*has_decrypting_demuxer_stream=*/false);
++  task_runner_->PostTask(
++      FROM_HERE, base::BindOnce(std::move(select_decoder_cb_),
++                                base::unexpected(std::move(error)), nullptr));
+ }
+ 
+ template <DemuxerStream::Type StreamType>
+@@ -332,25 +352,36 @@ void DecoderSelector<StreamType>::OnDecryptingDemuxerStreamInitializeDone(
+ }
+ 
+ template <DemuxerStream::Type StreamType>
+-void DecoderSelector<StreamType>::RunSelectDecoderCB(
+-    DecoderOrError decoder_or_error) {
++void DecoderSelector<StreamType>::DeliverSelectedDecoder() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   DCHECK(select_decoder_cb_);
++  DCHECK(decoder_);
++
++  EndSelectDecoderTrace(GetDecoderName(decoder_->GetDecoderType()),
++                        !!decrypting_demuxer_stream_);
++
++  // Clear member state before running `select_decoder_cb_` in case it
++  // synchronously calls back into `this` (e.g. FinalizeDecoderSelection()) or
++  // destroys `this`.
++  auto select_decoder_cb = std::move(select_decoder_cb_);
++  auto decoder = std::move(decoder_);
++  auto decrypting_demuxer_stream = std::move(decrypting_demuxer_stream_);
++  std::move(select_decoder_cb)
++      .Run(std::move(decoder), std::move(decrypting_demuxer_stream));
++}
++
++template <DemuxerStream::Type StreamType>
++void DecoderSelector<StreamType>::EndSelectDecoderTrace(
++    const char* decoder_name,
++    bool has_decrypting_demuxer_stream) {
+   TRACE_EVENT_END(
+       "media", GetTracingTrack(this), "type",
+       DemuxerStream::GetTypeName(StreamType), "decoder",
+       base::StringPrintf(
+-          "%s (%s)",
+-          decoder_or_error.has_value()
+-              ? GetDecoderName(decoder_or_error.value()->GetDecoderType())
+-              : "null",
+-          decrypting_demuxer_stream_ ? "encrypted" : "unencrypted"));
++          "%s (%s)", decoder_name,
++          has_decrypting_demuxer_stream ? "encrypted" : "unencrypted"));
+   TRACE_EVENT_END("media",
+                   /* kSelectDecoderTrace */ GetTracingTrack(this));
+-
+-  task_runner_->PostTask(
+-      FROM_HERE,
+-      base::BindOnce(std::move(select_decoder_cb_), std::move(decoder_or_error),
+-                     std::move(decrypting_demuxer_stream_)));
+ }
+ 
+ template <DemuxerStream::Type StreamType>
+diff --git a/media/filters/decoder_selector.h b/media/filters/decoder_selector.h
+index 5433c951e621589e7e025a4e77df2a9297b6febc..2b4d665f415c32fdafd245e1419b83bb3f10b761 100644
+--- a/media/filters/decoder_selector.h
++++ b/media/filters/decoder_selector.h
+@@ -123,7 +123,9 @@ class MEDIA_EXPORT DecoderSelector {
+   void ReturnSelectionError(DecoderStatus error);
+   void InitializeDecryptingDemuxerStream();
+   void OnDecryptingDemuxerStreamInitializeDone(PipelineStatus status);
+-  void RunSelectDecoderCB(DecoderOrError decoder_or_error);
++  void DeliverSelectedDecoder();
++  void EndSelectDecoderTrace(const char* decoder_name,
++                             bool has_decrypting_demuxer_stream);
+   void FilterAndSortAvailableDecoders();
+   void SelectDecoderInternal(SelectDecoderCB select_decoder_cb,
+                              typename Decoder::OutputCB output_cb,
+diff --git a/media/filters/decoder_selector_unittest.cc b/media/filters/decoder_selector_unittest.cc
+index e04e8cf7d6847805a079fab6b08d282d730afb32..b52ab6dda9692eb202ae1cecf5ba7b3a5b45e03c 100644
+--- a/media/filters/decoder_selector_unittest.cc
++++ b/media/filters/decoder_selector_unittest.cc
+@@ -2,23 +2,29 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "media/filters/decoder_selector.h"
++
+ #include <memory>
+ #include <tuple>
+ 
+ #include "base/check.h"
+ #include "base/functional/bind.h"
++#include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/notreached.h"
++#include "base/run_loop.h"
++#include "base/test/bind.h"
+ #include "base/test/gmock_callback_support.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "base/test/task_environment.h"
+ #include "build/build_config.h"
++#include "media/base/callback_registry.h"
+ #include "media/base/demuxer_stream.h"
+ #include "media/base/media_switches.h"
+ #include "media/base/media_util.h"
+ #include "media/base/mock_filters.h"
+ #include "media/base/test_helpers.h"
+-#include "media/filters/decoder_selector.h"
+ #include "media/filters/decrypting_demuxer_stream.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+@@ -139,6 +145,19 @@ class AudioDecoderSelectorTestParam {
+   static void ExpectNotInitialize(MockDecoder* decoder) {
+     EXPECT_CALL(*decoder, Initialize_(_, _, _, _, _)).Times(0);
+   }
++
++  static void ExpectInitializeDeferred(MockDecoder* decoder,
++                                       AudioDecoder::InitCB* captured_init_cb,
++                                       base::RepeatingClosure on_initialize) {
++    EXPECT_CALL(*decoder, Initialize_(_, _, _, _, _))
++        .WillRepeatedly([captured_init_cb, on_initialize](
++                            const AudioDecoderConfig&, CdmContext*,
++                            AudioDecoder::InitCB& init_cb,
++                            const AudioDecoder::OutputCB&, const WaitingCB&) {
++          *captured_init_cb = std::move(init_cb);
++          on_initialize.Run();
++        });
++  }
+ };
+ 
+ // Allocate storage for the member variables.
+@@ -186,6 +205,57 @@ class VideoDecoderSelectorTestParam {
+   static void ExpectNotInitialize(MockDecoder* decoder) {
+     EXPECT_CALL(*decoder, Initialize_(_, _, _, _, _, _)).Times(0);
+   }
++
++  static void ExpectInitializeDeferred(MockDecoder* decoder,
++                                       VideoDecoder::InitCB* captured_init_cb,
++                                       base::RepeatingClosure on_initialize) {
++    EXPECT_CALL(*decoder, Initialize_(_, _, _, _, _, _))
++        .WillRepeatedly([captured_init_cb, on_initialize](
++                            const VideoDecoderConfig&, bool, CdmContext*,
++                            VideoDecoder::InitCB& init_cb,
++                            const VideoDecoder::OutputCB&, const WaitingCB&) {
++          *captured_init_cb = std::move(init_cb);
++          on_initialize.Run();
++        });
++  }
++};
++
++// Mock decoder wrapper that tracks live instances to verify synchronous
++// destruction when DecoderSelector is destroyed.
++template <typename BaseMockDecoder>
++class LiveTrackingMockDecoder : public BaseMockDecoder {
++ public:
++  LiveTrackingMockDecoder(bool is_platform_decoder,
++                          bool supports_decryption,
++                          int decoder_id,
++                          int* live_count)
++      : BaseMockDecoder(is_platform_decoder, supports_decryption, decoder_id),
++        live_count_(live_count) {
++    ++(*live_count_);
++  }
++
++  ~LiveTrackingMockDecoder() override { --(*live_count_); }
++
++ private:
++  raw_ptr<int> live_count_;
++};
++
++// CallbackRegistration wrapper that notifies when unregistered while still
++// delegating to a real CallbackRegistry registration.
++class TrackingCallbackRegistration : public CallbackRegistration {
++ public:
++  TrackingCallbackRegistration(std::unique_ptr<CallbackRegistration> inner,
++                               bool* destroyed)
++      : inner_(std::move(inner)), destroyed_(destroyed) {}
++
++  ~TrackingCallbackRegistration() override {
++    inner_.reset();
++    *destroyed_ = true;
++  }
++
++ private:
++  std::unique_ptr<CallbackRegistration> inner_;
++  raw_ptr<bool> destroyed_;
+ };
+ 
+ // Allocate storate for the member variables.
+@@ -291,6 +361,10 @@ class DecoderSelectorTest : public ::testing::Test {
+   }
+ 
+   std::vector<std::unique_ptr<Decoder>> CreateDecoders() {
++    if (custom_create_decoders_cb_) {
++      return custom_create_decoders_cb_.Run();
++    }
++
+     std::vector<std::unique_ptr<Decoder>> decoders;
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+@@ -404,6 +478,8 @@ class DecoderSelectorTest : public ::testing::Test {
+   bool use_decrypting_decoder_ = false;
+   bool is_selecting_ = false;
+   std::vector<MockDecoderArgs> mock_decoders_to_create_;
++  typename Selector::CreateDecodersCB custom_create_decoders_cb_;
++  base::WeakPtrFactory<Self> weak_factory_{this};
+ };
+ 
+ using VideoDecoderSelectorTest =
+@@ -844,4 +920,136 @@ TEST_F(VideoDecoderSelectorTest, EncryptedStream_PrioritizePlatformDecoders) {
+   this->SelectNextDecoder();
+ }
+ 
++// Regression test for https://crbug.com/589800510: destroying DecoderSelector
++// after a decoder finishes initializing (while delivery of SelectDecoderCB is
++// still pending on the task runner) must synchronously destroy both the
++// selected Decoder and DecryptingDemuxerStream so they cannot outlive
++// CdmContext / CallbackRegistry.
++TYPED_TEST(DecoderSelectorTest,
++           DestroyWhileDeliveryPending_DecryptingDemuxerStream) {
++  using Decoder = typename TestFixture::Decoder;
++  using MockDecoder = typename TestFixture::MockDecoder;
++  using TrackedDecoder = StrictMock<LiveTrackingMockDecoder<MockDecoder>>;
++
++  int live_decoders = 0;
++  typename Decoder::InitCB captured_init_cb;
++  base::RunLoop init_run_loop;
++  this->custom_create_decoders_cb_ =
++      base::BindLambdaForTesting([&live_decoders, &captured_init_cb,
++                                  quit_cb = init_run_loop.QuitClosure()]() {
++        std::vector<std::unique_ptr<Decoder>> decoders;
++        auto decoder = std::make_unique<TrackedDecoder>(
++            /*is_platform_decoder=*/false, /*supports_decryption=*/false,
++            kDecoder1, &live_decoders);
++        TypeParam::ExpectInitializeDeferred(decoder.get(), &captured_init_cb,
++                                            quit_cb);
++        decoders.push_back(std::move(decoder));
++        return decoders;
++      });
++
++  auto event_callbacks =
++      std::make_unique<CallbackRegistry<CdmContext::EventCB::RunType>>();
++  bool registration_destroyed = false;
++
++  this->CreateCdmContext(kDecryptOnly);
++  EXPECT_CALL(*this->cdm_context_, RegisterEventCB(_))
++      .WillOnce([&](CdmContext::EventCB cb) {
++        return std::make_unique<TrackingCallbackRegistration>(
++            event_callbacks->Register(std::move(cb)), &registration_destroyed);
++      });
++  EXPECT_CALL(*this->decryptor_, CancelDecrypt(_));
++
++  this->UseEncryptedDecoderConfig();
++  this->CreateDecoderSelector();
++
++  // Mirror DecoderStream, which binds OnDecoderSelected with a WeakPtr.
++  this->decoder_selector_->BeginDecoderSelection(
++      base::BindOnce(&TestFixture::OnDecoderSelectedThunk,
++                     this->weak_factory_.GetWeakPtr()),
++      base::BindRepeating(&TestFixture::OnOutput, base::Unretained(this)));
++  init_run_loop.Run();
++
++  // DecryptingDemuxerStream initialized and the clear decoder is awaiting
++  // initialization completion.
++  ASSERT_TRUE(captured_init_cb);
++  EXPECT_EQ(live_decoders, 1);
++  EXPECT_FALSE(registration_destroyed);
++
++  // Complete decoder initialization; this posts delivery of the selected
++  // decoder and DecryptingDemuxerStream to the task runner.
++  std::move(captured_init_cb).Run(DecoderStatus::Codes::kOk);
++
++  // Simulate pipeline teardown (e.g. ~DecoderStream) running before the posted
++  // delivery task executes.
++  this->weak_factory_.InvalidateWeakPtrs();
++  this->decoder_selector_.reset();
++
++  // Both the selected decoder and DecryptingDemuxerStream must already be
++  // destroyed before CdmContext / CallbackRegistry are torn down.
++  EXPECT_EQ(live_decoders, 0);
++  EXPECT_TRUE(registration_destroyed);
++  testing::Mock::VerifyAndClearExpectations(this->decryptor_.get());
++
++  // Simulate DestructionHelper destroying CdmContext / AesDecryptor while the
++  // cancelled delivery task is still queued on the media task runner.
++  event_callbacks.reset();
++  this->cdm_context_.reset();
++  this->decryptor_.reset();
++
++  // Drain the queued cancelled delivery task; it must not touch the destroyed
++  // CallbackRegistry or Decryptor.
++  base::RunLoop flush_run_loop;
++  this->task_environment_.GetMainThreadTaskRunner()->PostTask(
++      FROM_HERE, flush_run_loop.QuitClosure());
++  flush_run_loop.Run();
++}
++
++// Verifies that destroying DecoderSelector while delivery of a selected
++// decoder is pending destroys the decoder synchronously and aborts selection
++// with kFailed if the caller's callback is still active.
++TYPED_TEST(DecoderSelectorTest, DestroyWhileDeliveryPending_AbortsSelection) {
++  using Decoder = typename TestFixture::Decoder;
++  using MockDecoder = typename TestFixture::MockDecoder;
++  using TrackedDecoder = StrictMock<LiveTrackingMockDecoder<MockDecoder>>;
++
++  int live_decoders = 0;
++  typename Decoder::InitCB captured_init_cb;
++  base::RunLoop init_run_loop;
++  this->custom_create_decoders_cb_ =
++      base::BindLambdaForTesting([&live_decoders, &captured_init_cb,
++                                  quit_cb = init_run_loop.QuitClosure()]() {
++        std::vector<std::unique_ptr<Decoder>> decoders;
++        auto decoder = std::make_unique<TrackedDecoder>(
++            /*is_platform_decoder=*/false, /*supports_decryption=*/false,
++            kDecoder1, &live_decoders);
++        TypeParam::ExpectInitializeDeferred(decoder.get(), &captured_init_cb,
++                                            quit_cb);
++        decoders.push_back(std::move(decoder));
++        return decoders;
++      });
++
++  this->UseClearDecoderConfig();
++  this->CreateDecoderSelector();
++
++  this->decoder_selector_->BeginDecoderSelection(
++      base::BindOnce(&TestFixture::OnDecoderSelectedThunk,
++                     base::Unretained(this)),
++      base::BindRepeating(&TestFixture::OnOutput, base::Unretained(this)));
++  init_run_loop.Run();
++
++  ASSERT_TRUE(captured_init_cb);
++  EXPECT_EQ(live_decoders, 1);
++
++  std::move(captured_init_cb).Run(DecoderStatus::Codes::kOk);
++
++  // Destroy DecoderSelector before the posted delivery task runs.
++  this->decoder_selector_.reset();
++  EXPECT_EQ(live_decoders, 0);
++
++  base::RunLoop abort_run_loop;
++  EXPECT_CALL(*this, NoDecoderSelected(DecoderStatus::Codes::kFailed))
++      .WillOnce(base::test::RunClosure(abort_run_loop.QuitClosure()));
++  abort_run_loop.Run();
++}
++
+ }  // namespace media

@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Stade <evanstade@microsoft.com>
+Date: Mon, 30 Nov 2026 13:15:25 -0800
+Subject: IDB: improve on regression test for crbug.com/589433703
+
+Replace unit test with browser test (SimpleTest). This makes the test
+less brittle and provides regression coverage for SQLite, even though
+SQLite never suffered from this particular bug.
+
+Bug: 589433703
+Change-Id: I7cef4b550305f73b2b30d9a45c14cf4f70baf953
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8882238
+Reviewed-by: Steve Becker <stevebe@microsoft.com>
+Reviewed-by: Evan Stade <evanstade@microsoft.com>
+Commit-Queue: Evan Stade <evanstade@microsoft.com>
+Cr-Commit-Position: refs/heads/main@{#1758024}
+
+diff --git a/content/browser/indexed_db/indexed_db_browsertest.cc b/content/browser/indexed_db/indexed_db_browsertest.cc
+index cdd57f56f9a509f155b480e2697b6a41ef81b849..21de2a0bf70f6bf73c75ccc7dd885557f7063775 100644
+--- a/content/browser/indexed_db/indexed_db_browsertest.cc
++++ b/content/browser/indexed_db/indexed_db_browsertest.cc
+@@ -797,6 +797,13 @@ IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, NestedBlob) {
+   SimpleTest(GetTestUrl("indexeddb", "nested_blob.html"));
+ }
+ 
++// Regression test for crbug.com/589433703.
++IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest,
++                       ExternalObjectsWithEquivalentKeys) {
++  SimpleTest(
++      GetTestUrl("indexeddb", "external_objects_with_equivalent_keys.html"));
++}
++
+ IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, DbRestoresFromZygoticState) {
+   SimpleTest(GetTestUrl("indexeddb", "db_restores_from_zygotic_state.html"));
+ }
+diff --git a/content/browser/indexed_db/instance/leveldb/leveldb_backing_store_unittest.cc b/content/browser/indexed_db/instance/leveldb/leveldb_backing_store_unittest.cc
+index 5c378bcf279423c611c736346c4b9952bd02219d..c52871fee3245bcc59aba2d09deb8489e704f205 100644
+--- a/content/browser/indexed_db/instance/leveldb/leveldb_backing_store_unittest.cc
++++ b/content/browser/indexed_db/instance/leveldb/leveldb_backing_store_unittest.cc
+@@ -273,37 +273,6 @@ class LevelDbBackingStoreTestWithBlobs
+   bool IncludesFileSystemAccessHandles() override { return false; }
+ };
+ 
+-// Verifies the key comparator used in the external object change maps.
+-// Regression test for crbug.com/589433703
+-TEST_F(LevelDbBackingStoreTestWithBlobs, ExternalObjectsWithEquivalentKeys) {
+-  // Two keys that should be treated as equivalent, even though they don't have
+-  // the same byte-wise serialized representation.
+-  const std::array<IndexedDBKey, 2> keys = {
+-      IndexedDBKey(0.0, blink::mojom::IDBKeyType::Number),
+-      IndexedDBKey(-0.0, blink::mojom::IDBKeyType::Number)};
+-  const IndexedDBValue first("first", {CreateBlobInfo(u"first", "first")});
+-  const IndexedDBValue second("second", {CreateBlobInfo(u"second", "second")});
+-
+-  BackingStore::Database db(*backing_store(),
+-                            BackingStore::DatabaseMetadata{u"name"});
+-  db.metadata().id = 1;
+-  std::unique_ptr<indexed_db::BackingStore::Transaction> transaction =
+-      CreateAndBeginTransaction(db,
+-                                blink::mojom::IDBTransactionMode::ReadWrite);
+-  ASSERT_TRUE(transaction->PutRecord(1, keys[0], first.Clone()).has_value());
+-  ASSERT_TRUE(transaction->PutRecord(1, keys[1], second.Clone()).has_value());
+-
+-  for (const IndexedDBKey& key : keys) {
+-    StatusOr<IndexedDBValue> result = transaction->GetRecord(1, key);
+-    ASSERT_TRUE(result.has_value());
+-    EXPECT_EQ(base::span(result->bits), base::span(second.bits));
+-    ASSERT_EQ(result->external_objects.size(), 1u);
+-    EXPECT_EQ(result->external_objects[0].type(),
+-              second.external_objects[0].type());
+-  }
+-  transaction->Rollback();
+-}
+-
+ // http://crbug.com/1131151
+ // Validate that recovery journal cleanup during a transaction does
+ // not delete blobs that were just written.
+diff --git a/content/test/content_test_bundle_data.filelist b/content/test/content_test_bundle_data.filelist
+index 81917ad4c2d0fc619f5d37562f1dd47abd559d6e..ddbd0bc4e2fe132c91b6b631a13e57a1a89d5d52 100644
+--- a/content/test/content_test_bundle_data.filelist
++++ b/content/test/content_test_bundle_data.filelist
+@@ -8563,6 +8563,8 @@ data/indexeddb/dexie_leak_repro.html
+ data/indexeddb/dexie_leak_repro.js
+ data/indexeddb/disk_full_on_commit.html
+ data/indexeddb/empty_blob.html
++data/indexeddb/external_objects_with_equivalent_keys.html
++data/indexeddb/external_objects_with_equivalent_keys.js
+ data/indexeddb/fill_quota.html
+ data/indexeddb/fill_up_5k.html
+ data/indexeddb/force_close_event.html
+diff --git a/content/test/data/indexeddb/external_objects_with_equivalent_keys.html b/content/test/data/indexeddb/external_objects_with_equivalent_keys.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b138bfd2304ae20ccb428c022f02ce016f1aa17
+--- /dev/null
++++ b/content/test/data/indexeddb/external_objects_with_equivalent_keys.html
+@@ -0,0 +1,11 @@
++<!doctype html>
++<html>
++  <head>
++    <title>IndexedDB blobs with equivalent keys</title>
++    <script src="common.js"></script>
++    <script src="external_objects_with_equivalent_keys.js"></script>
++  </head>
++  <body onload="test()">
++    <div id="status">Starting...</div>
++  </body>
++</html>
+diff --git a/content/test/data/indexeddb/external_objects_with_equivalent_keys.js b/content/test/data/indexeddb/external_objects_with_equivalent_keys.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..a1c8d5a4df38797d437012399b05d2c0b08bb65d
+--- /dev/null
++++ b/content/test/data/indexeddb/external_objects_with_equivalent_keys.js
+@@ -0,0 +1,48 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++async function test() {
++  try {
++    const db = await promiseDeleteThenOpenDb(
++        'equivalent_keys', db => db.createObjectStore('store'));
++    // -0 and 0 are equivalent keys. Overwrite a record with a key of -0 with 0,
++    // and vice versa, and make sure that overwriting works as expected,
++    // specifically within a single transaction where the records contain blobs.
++    for (const keys of [[-0, 0], [0, -0]]) {
++      const direction = Object.is(keys[0], -0) ? '-0 to 0' : '0 to -0';
++      debug(`Testing ${direction}`);
++      const transaction = db.transaction('store', 'readwrite');
++      const completed = new Promise((resolve, reject) => {
++        transaction.oncomplete = resolve;
++        transaction.onabort = () => reject(transaction.error);
++      });
++      const store = transaction.objectStore('store');
++      store.put({value: 'first', blob: new Blob(['first blob'])}, keys[0]);
++      store.put({value: 'second', blob: new Blob(['second blob'])}, keys[1]);
++
++      // Queue both reads before the transaction can commit.
++      const records = [];
++      for (const key of keys) {
++        const request = store.get(key);
++        request.onsuccess = () => records.push(request.result);
++      }
++      await completed;
++
++      for (const record of records) {
++        if (record.value !== 'second') {
++          throw new Error(`${direction}: expected the second record`);
++        }
++        const contents = await record.blob.text();
++        if (contents !== 'second blob') {
++          throw new Error(
++              `${direction}: unexpected blob contents: ${contents}`);
++        }
++      }
++    }
++    db.close();
++    done();
++  } catch (error) {
++    fail(error);
++  }
++}
