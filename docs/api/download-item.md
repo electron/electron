@@ -118,7 +118,7 @@ routine to determine the save path; this usually prompts a save dialog.
 <!--
 ```YAML history
 added:
-  - pr-url: https://github.com/electron/electron/pull/6629
+  - pr-url: https://github.com/electron/electron/pull/4325
 ```
 -->
 
