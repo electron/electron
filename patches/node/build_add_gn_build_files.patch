@@ -16,16 +16,13 @@ regeneration when PDL domain files changed. Should be upstreamed.
 
 node.gni - The node_* declare_args() are configured from Electron's build
 args (//electron/build/args/all.gn) rather than by changing their defaults
-here. The exception is node_path: node_module_version's default in the same
-declare_args() block runs exec_script() on $node_path, and GN evaluates it
-against node_path's default even when both are overridden, so gn gen fails
-unless the default points at the real checkout.
+here.
 
 diff --git a/configure.py b/configure.py
-index a3769ff2d8798341046935bf1dd1b2783d514a0f..493f6b51fdf2280aaa5f9ac2b4850efc02ea0052 100755
+index ecd325186ac7932d95ca7407366483be20146f29..90e4ea58a7a1bd2c19a5805e87a469e7aaf7ae09 100755
 --- a/configure.py
 +++ b/configure.py
-@@ -2259,7 +2259,7 @@ def configure_v8(o, configs):
+@@ -2332,7 +2332,7 @@ def configure_v8(o, configs):
    # Like V8's own default, the sandbox goes with the shared pointer compression
    # cage. Multi-cage builds give every IsolateGroup its own sandbox, which the
    # array buffer allocator does not know about yet.
@@ -35,19 +32,10 @@ index a3769ff2d8798341046935bf1dd1b2783d514a0f..493f6b51fdf2280aaa5f9ac2b4850efc
    o['variables']['v8_enable_external_code_space'] = 1 if options.enable_pointer_compression else 0
    o['variables']['v8_enable_31bit_smis_on_64bit_arch'] = 1 if options.enable_pointer_compression else 0
 diff --git a/node.gni b/node.gni
-index fa4668a543e2c1d6f084a0ac1e7c6fc4f5d3a1ee..6220b9339265051156aaa6ff77a735c8e49c85e1 100644
+index 721fa81a0396584dc89775bd8e67fe9f9d272b9e..9aef2f4338a6d08a350c4e6bb7c3a10bc8095051 100644
 --- a/node.gni
 +++ b/node.gni
-@@ -5,7 +5,7 @@
- # Embedder options.
- declare_args() {
-   # The location of Node.js in source code tree.
--  node_path = "//node"
-+  node_path = "//third_party/electron_node"
- 
-   # The location of V8 - use the one from node's deps by default.
-   node_v8_path = "$node_path/deps/v8"
-@@ -80,6 +80,12 @@ declare_args() {
+@@ -87,6 +87,12 @@ declare_args() {
  
    # Build with Amaro (TypeScript utils).
    node_use_amaro = true
@@ -289,7 +277,7 @@ index 856878c33681a73d41016729dabe48b0a6a80589..91a11852d206b65485fe90fd037a0bd1
      if sys.platform == 'win32':
        files = [ x.replace('\\', '/') for x in files ]
 diff --git a/unofficial.gni b/unofficial.gni
-index 5878f079d94e8becff276619d0ca204c329a6675..2443574f3c2aa7a6ec5bd7027f9dac5a1a51a1d7 100644
+index 5878f079d94e8becff276619d0ca204c329a6675..0658bde90c316a0f938927e26cd0f967e4329403 100644
 --- a/unofficial.gni
 +++ b/unofficial.gni
 @@ -158,32 +158,42 @@ template("node_gn_build") {
@@ -338,7 +326,20 @@ index 5878f079d94e8becff276619d0ca204c329a6675..2443574f3c2aa7a6ec5bd7027f9dac5a
        "$target_gen_dir/node_javascript.cc",
      ] + gypi_values.node_sources
  
-@@ -235,6 +245,10 @@ template("node_gn_build") {
+@@ -216,9 +226,11 @@ template("node_gn_build") {
+     if (node_enable_inspector) {
+       deps += [
+         "$node_inspector_protocol_path:crdtp",
+-        "src/inspector:node_protocol_generated_sources",
+         "src/inspector:v8_inspector_compress_protocol_json",
+       ]
++      # The generated protocol headers are listed in sources, which makes them
++      # public headers of this target, so GN requires a public dependency.
++      public_deps += [ "src/inspector:node_protocol_generated_sources" ]
+       include_dirs = [
+         "$target_gen_dir/src",
+         "$target_gen_dir/src/inspector",
+@@ -235,6 +247,10 @@ template("node_gn_build") {
      }
    }
  
@@ -349,7 +350,7 @@ index 5878f079d94e8becff276619d0ca204c329a6675..2443574f3c2aa7a6ec5bd7027f9dac5a
    executable(target_name) {
      forward_variables_from(invoker, "*")
  
-@@ -326,6 +340,7 @@ template("node_gn_build") {
+@@ -326,6 +342,7 @@ template("node_gn_build") {
    }
  
    executable("node_js2c") {
@@ -357,7 +358,7 @@ index 5878f079d94e8becff276619d0ca204c329a6675..2443574f3c2aa7a6ec5bd7027f9dac5a
      deps = [
        "deps/uv",
        "$node_simdutf_path",
-@@ -340,27 +355,77 @@ template("node_gn_build") {
+@@ -340,27 +357,77 @@ template("node_gn_build") {
      ]
      include_dirs = [
        "src",
@@ -444,7 +445,7 @@ index 5878f079d94e8becff276619d0ca204c329a6675..2443574f3c2aa7a6ec5bd7027f9dac5a
      outputs = [ "$target_gen_dir/node_javascript.cc" ]
  
      # Get the path to node_js2c executable of the host toolchain.
-@@ -374,11 +439,11 @@ template("node_gn_build") {
+@@ -374,11 +441,11 @@ template("node_gn_build") {
          get_label_info(":node_js2c($host_toolchain)", "name") +
          host_executable_suffix
  

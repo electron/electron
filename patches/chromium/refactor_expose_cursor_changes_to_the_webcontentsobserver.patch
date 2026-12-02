@@ -30,10 +30,10 @@ index 9d7adba6ea9b29ceab3891fe712ac273d11b0b91..5b87ed5def8b6ff737cdc59aa577fd49
    // RenderWidgetHost on the primary main frame, and false otherwise.
    virtual bool IsWidgetForPrimaryMainFrame(RenderWidgetHostImpl*);
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index a13e61125094d16083f7d723d6bc390bc5779c75..3a21456819cbf494d38a5b321cc55a9382b01272 100644
+index 25339e304931872fdfdf1aa3ea504a9c4cdf3c47..6eb900078ed4dd6e7cd3b6476f5b22e8a5dd7c7c 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -2255,6 +2255,9 @@ void RenderWidgetHostImpl::SetCursor(const ui::Cursor& cursor) {
+@@ -2290,6 +2290,9 @@ void RenderWidgetHostImpl::SetCursor(const ui::Cursor& cursor) {
    if (view_) {
      view_->UpdateCursor(cursor);
    }
@@ -44,10 +44,10 @@ index a13e61125094d16083f7d723d6bc390bc5779c75..3a21456819cbf494d38a5b321cc55a93
  
  void RenderWidgetHostImpl::ShowContextMenuAtPoint(
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 047ed2ce0159498b3ca6fdf048db0fe405d3f15b..a179195e13753eb8bb7c39880b31fe3952ae8b77 100644
+index e99cfc37c83e3e022000f4eedc88b9d03ca83060..ed65984106cc9ea8655a4aa173c62068b734b276 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -6804,6 +6804,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
+@@ -6832,6 +6832,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
    return text_input_manager_.get();
  }
  
@@ -60,10 +60,10 @@ index 047ed2ce0159498b3ca6fdf048db0fe405d3f15b..a179195e13753eb8bb7c39880b31fe39
      RenderWidgetHostImpl* render_widget_host) {
    return render_widget_host == GetPrimaryMainFrame()->GetRenderWidgetHost();
 diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
-index d804d146e8ab0def93a30fb8329e5ec859b2c88a..967396c4f8167a6b6500b7c03a47508d0aadbf5e 100644
+index 3301172706f129e691ab47a0eeb0ccb14c405ae9..043e18abd9c64489c8fb43b1d559e505d995f6c3 100644
 --- a/content/browser/web_contents/web_contents_impl.h
 +++ b/content/browser/web_contents/web_contents_impl.h
-@@ -1264,6 +1264,7 @@ class CONTENT_EXPORT WebContentsImpl
+@@ -1267,6 +1267,7 @@ class CONTENT_EXPORT WebContentsImpl
    void SendScreenRects() override;
    void SendActiveState(bool active) override;
    TextInputManager* GetTextInputManager() override;
@@ -72,7 +72,7 @@ index d804d146e8ab0def93a30fb8329e5ec859b2c88a..967396c4f8167a6b6500b7c03a47508d
        RenderWidgetHostImpl* render_widget_host) override;
    bool IsShowingContextMenuOnPage() const override;
 diff --git a/content/public/browser/web_contents_observer.h b/content/public/browser/web_contents_observer.h
-index a0021e63c6280a5b207e9dc949af38d08d16cb6a..b9a9f32dec423f8fe53682280cf9d4deba44144b 100644
+index aaa339cb1d9d3d2cd5d75a75e8246c876194008a..051681897fdac441bb32e77ce8a0add7b0229b23 100644
 --- a/content/public/browser/web_contents_observer.h
 +++ b/content/public/browser/web_contents_observer.h
 @@ -33,6 +33,7 @@
@@ -83,7 +83,7 @@ index a0021e63c6280a5b207e9dc949af38d08d16cb6a..b9a9f32dec423f8fe53682280cf9d4de
  #include "ui/base/page_transition_types.h"
  #include "ui/base/window_open_disposition.h"
  
-@@ -674,6 +675,9 @@ class CONTENT_EXPORT WebContentsObserver : public base::CheckedObserver {
+@@ -686,6 +687,9 @@ class CONTENT_EXPORT WebContentsObserver : public base::CheckedObserver {
    // Invoked when the primary main frame changes size.
    virtual void PrimaryMainFrameWasResized(bool width_changed) {}
  
