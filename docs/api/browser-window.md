@@ -1067,7 +1067,7 @@ the app icon if the window or app is not already focused.
 <!--
 ```YAML history
 added:
-  - pr-url: https://github.com/electron/electron/pull/1137
+  - pr-url: https://github.com/electron/electron/pull/4751
 ```
 -->
 
