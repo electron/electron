@@ -11,10 +11,10 @@ node-gyp will use the result of `process.config` that reflects the environment
 in which the binary got built.
 
 diff --git a/common.gypi b/common.gypi
-index 2278b296c02ec655dc08d4eb75bd1cc46860b276..78d6f60dfafaebf8577888824839d3335c6ed840 100644
+index e60e1d99a0452021c13c17a4a0f2201923ee1fb0..4496089c2ce341cfc05a94a1854bd2495c27cec7 100644
 --- a/common.gypi
 +++ b/common.gypi
-@@ -135,6 +135,7 @@
+@@ -136,6 +136,7 @@
          'v8_base': '<(PRODUCT_DIR)/obj.target/tools/v8_gypfiles/libv8_snapshot.a',
        }],
        ['OS=="mac"', {

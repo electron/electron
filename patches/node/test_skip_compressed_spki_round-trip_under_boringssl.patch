@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "electron-claude[bot]"
+ <279139701+electron-claude[bot]@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 14:07:40 +0000
+Subject: test: skip compressed SPKI round-trip under BoringSSL
+
+test-crypto-key-reuse-concurrent expects a public key created from an
+SPKI with a compressed EC point to export the same compressed SPKI.
+BoringSSL does not record the point encoding when parsing an SPKI and
+always marshals the public key uncompressed, so the encoding cannot
+round-trip there. Probe for that and skip the compressed-SPKI run.
+
+This should be upstreamed; remove the patch once Node.js guards the
+test itself or ncrypto preserves the point encoding under BoringSSL.
+
+Refs: https://github.com/nodejs/node/pull/66413
+
+diff --git a/test/parallel/test-crypto-key-reuse-concurrent.js b/test/parallel/test-crypto-key-reuse-concurrent.js
+index e33e72a8363067e3ead24e99b0373ac9aeb5907b..71dfbb6087fda0694180f7c0f44bdde2086b2be4 100644
+--- a/test/parallel/test-crypto-key-reuse-concurrent.js
++++ b/test/parallel/test-crypto-key-reuse-concurrent.js
+@@ -312,11 +312,17 @@ if (workerData?.sharedKeyTest) {
+     const compressedPublic = der(
+       0x30, algorithmIdentifier,
+       der(0x03, Buffer.from([0]), expected.compressedPublic));
+-    await run(expected.private, cryptoPeer, {
+-      ...expected,
+-      originalPrivate: expected.private,
+-      originalPublic: compressedPublic,
+-    });
++    // BoringSSL does not record the point encoding when parsing an SPKI and
++    // always re-encodes the public key uncompressed, so the compressed
++    // encoding cannot round-trip there.
++    if (createPublicKey({ key: compressedPublic, ...spki }).export(spki)
++          .equals(compressedPublic)) {
++      await run(expected.private, cryptoPeer, {
++        ...expected,
++        originalPrivate: expected.private,
++        originalPublic: compressedPublic,
++      });
++    }
+     const ecPrivateKey = der(
+       0x30, Buffer.from('020101', 'hex'),
+       der(0x04, Buffer.from(privateJwk.d, 'base64url')));

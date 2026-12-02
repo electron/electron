@@ -7,7 +7,7 @@ Instead of disabling the tests, flag them as flaky so they still run
 but don't cause CI failures on flakes.
 
 diff --git a/test/parallel/parallel.status b/test/parallel/parallel.status
-index d13efc8ac172c7d698e62f846c7c431225a7b002..cc8247b4e7a17cc24dba657e9bec91c1a840f14a 100644
+index 38581a1e403a44891bae7fd9d5d1c88cf5931ae4..51373e230743187a56f5f41d8d05a94929dfce81 100644
 --- a/test/parallel/parallel.status
 +++ b/test/parallel/parallel.status
 @@ -5,6 +5,19 @@ prefix parallel
@@ -31,7 +31,7 @@ index d13efc8ac172c7d698e62f846c7c431225a7b002..cc8247b4e7a17cc24dba657e9bec91c1
  test-shadow-realm-gc: SKIP
  test-shadow-realm-gc-module: SKIP
 diff --git a/test/sequential/sequential.status b/test/sequential/sequential.status
-index 6b5714500b234b0b9ffb72d6c22c3f4804a6e960..6c60a0f31658433adc171cd23d16409ad460af14 100644
+index f155b6747333e581f6ae35248c538308837241e0..1bcb1ac6a3855e1bb2f563a3953865fa52eefaf5 100644
 --- a/test/sequential/sequential.status
 +++ b/test/sequential/sequential.status
 @@ -7,6 +7,18 @@ prefix sequential
@@ -50,24 +50,21 @@ index 6b5714500b234b0b9ffb72d6c22c3f4804a6e960..6c60a0f31658433adc171cd23d16409a
 +test-diagnostic-dir-cpu-prof: PASS, FLAKY
 +test-worker-prof: PASS, FLAKY
 +test-inspector-stop-profile-after-done: PASS, FLAKY
- # https://github.com/nodejs/node/issues/44898
- test-watch-mode: PASS, FLAKY
- test-watch-mode-inspect: PASS, FLAKY
+ # https://github.com/nodejs/node/issues/47409
+ test-http2-large-file: PASS, FLAKY
+ 
 diff --git a/test/test-runner/test-runner.status b/test/test-runner/test-runner.status
-index 7ad99e20a87e34afb3f6d727d445c01b15166679..1aa210d60a50da68d0de250ebb1f208ff2cfc94b 100644
+index 65ae96eb9e37268a116f45b6d5c8277b99a27242..e1f7909b41a294b7381ff137f143bb5fd96c3b59 100644
 --- a/test/test-runner/test-runner.status
 +++ b/test/test-runner/test-runner.status
-@@ -6,6 +6,13 @@ prefix test-runner
+@@ -5,3 +5,10 @@ prefix test-runner
+ # sample-test                        : PASS,FLAKY
  
  [true] # This section applies to all platforms
- 
++
 +# Watch-mode tests race under parallel load in Electron: the watcher fires an
 +# extra re-run before the assertion, so the expected single-run output
 +# ("tests 1") arrives with accumulated subtests. They pass in isolation.
 +test-run-watch-repeatedly: PASS, FLAKY
 +test-run-watch-run-duration: PASS, FLAKY
 +test-run-watch-without-file: PASS, FLAKY
-+
- [$system==win32]
- # https://github.com/nodejs/node/issues/66056
- test-run-watch-cwd-isolation-none: PASS, FLAKY

@@ -8,10 +8,26 @@ to child processes spawned with `ELECTRON_RUN_AS_NODE` which is used
 by the crashpad client to connect with the handler process.
 
 diff --git a/lib/child_process.js b/lib/child_process.js
-index e72461ea5f73a9ae269ee67ab44ebe548a94df41..8f406f8529a75568c1c2c8d5edfd612024d84fa4 100644
+index a60065e70564b4abfd5da98b2ac2005a0cae2d06..bb42b1b7b1d29299dd9c081e529b8f7ca1a73ef3 100644
 --- a/lib/child_process.js
 +++ b/lib/child_process.js
-@@ -62,6 +62,7 @@ let debug = require('internal/util/debuglog').debuglog(
+@@ -30,6 +30,7 @@ const {
+   ArrayPrototypePush,
+   ArrayPrototypePushApply,
+   ArrayPrototypeSlice,
++  ArrayPrototypeSome,
+   ArrayPrototypeSort,
+   ArrayPrototypeSplice,
+   ArrayPrototypeUnshift,
+@@ -44,6 +45,7 @@ const {
+   StringPrototypeIncludes,
+   StringPrototypeIndexOf,
+   StringPrototypeSlice,
++  StringPrototypeStartsWith,
+   StringPrototypeToUpperCase,
+   SymbolDispose,
+ } = primordials;
+@@ -64,6 +66,7 @@ let debug = require('internal/util/debuglog').debuglog(
  );
  const { Buffer } = require('buffer');
  const { Pipe, constants: PipeConstants } = internalBinding('pipe_wrap');
@@ -19,7 +35,7 @@ index e72461ea5f73a9ae269ee67ab44ebe548a94df41..8f406f8529a75568c1c2c8d5edfd6120
  
  const {
    AbortError,
-@@ -156,7 +157,6 @@ function fork(modulePath, args = [], options) {
+@@ -161,7 +164,6 @@ function fork(modulePath, args = [], options) {
        ArrayPrototypeSplice(execArgv, index - 1, 2);
      }
    }
@@ -27,35 +43,23 @@ index e72461ea5f73a9ae269ee67ab44ebe548a94df41..8f406f8529a75568c1c2c8d5edfd6120
    args = [...execArgv, modulePath, ...args];
  
    if (typeof options.stdio === 'string') {
-@@ -655,6 +655,22 @@ function normalizeSpawnArguments(file, args, options) {
-                     'options.windowsVerbatimArguments');
+@@ -793,6 +795,19 @@ function normalizeSpawnArguments(file, args, options) {
+     }
    }
  
-+  const env = options.env || { ...process.env };
-+
 +  if ((process.platform === 'linux') &&
-+      ObjectPrototypeHasOwnProperty(env, 'ELECTRON_RUN_AS_NODE') &&
-+      (file === process.execPath)) {
++      (file === process.execPath) &&
++      ArrayPrototypeSome(envPairs, (pair) => StringPrototypeStartsWith(pair, 'ELECTRON_RUN_AS_NODE='))) {
 +    // On Linux, pass the file descriptor which crashpad handler process
 +    // uses to monitor the child process and PID of the handler process.
 +    // https://source.chromium.org/chromium/chromium/src/+/110.0.5415.0:components/crash/core/app/crashpad_linux.cc;l=199-206
 +    const fd = getCrashdumpSignalFD();
 +    const pid = getCrashpadHandlerPID();
 +    if (fd !== -1 && pid !== -1) {
-+      env.CRASHDUMP_SIGNAL_FD = fd;
-+      env.CRASHPAD_HANDLER_PID = pid;
++      ArrayPrototypePush(envPairs, `CRASHDUMP_SIGNAL_FD=${fd}`, `CRASHPAD_HANDLER_PID=${pid}`);
 +    }
 +  }
 +
-   if (options.shell) {
-     validateArgumentNullCheck(options.shell, 'options.shell');
-     if (args.length > 0 && !emittedDEP0190Already) {
-@@ -697,8 +713,6 @@ function normalizeSpawnArguments(file, args, options) {
-     ArrayPrototypeUnshift(args, file);
-   }
- 
--  // Shallow copy to guarantee changes won't impact process.env
--  const env = options.env || { ...process.env };
-   const envPairs = [];
- 
-   // process.env.NODE_V8_COVERAGE always propagates, making it possible to
+   return {
+     // Make a shallow copy so we don't clobber the user's options object.
+     __proto__: null,

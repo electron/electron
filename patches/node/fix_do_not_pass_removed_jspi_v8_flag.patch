@@ -13,7 +13,7 @@ Refs: https://github.com/nodejs/node/pull/59941
 Refs: https://chromium-review.googlesource.com/c/v8/v8/+/6937664
 
 diff --git a/src/node.cc b/src/node.cc
-index 899c70c790d01d57127461347bae20b0b3a27ed0..3274fafc29c0a8139194272f94db4ec7ea36a861 100644
+index 0ea7278a9b8fdcb45534f714522b44d21dfcf1ab..a925a952e38a1565133bdec48155bf11afe42e14 100644
 --- a/src/node.cc
 +++ b/src/node.cc
 @@ -790,11 +790,6 @@ static ExitCode ProcessGlobalArgsInternal(std::vector<std::string>* args,

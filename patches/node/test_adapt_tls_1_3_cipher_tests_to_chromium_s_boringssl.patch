@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "electron-claude[bot]"
+ <279139701+electron-claude[bot]@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 14:07:39 +0000
+Subject: test: adapt TLS 1.3 cipher tests to Chromium's BoringSSL
+
+Node.js configures TLS 1.3 cipher suites under BoringSSL through
+SSL_CTX_set1_tls13_ciphers(), which only exists from BoringSSL API
+version 44. Chromium 150 ships API version 41, so Electron keeps
+SSLCtxPointer::setCipherSuites() a no-op there and TLS 1.3 cipher names
+are neither applied nor validated.
+
+Add a hasTLS13CipherConfig() probe to test/common/crypto that detects
+this at runtime, skip the tests that depend on configuring TLS 1.3
+cipher suites, and restore the pre-configuration expectations in the
+tests that only touch it incidentally.
+
+This patch can be removed once Chromium's BoringSSL reaches API version
+44 and the matching guard in deps/ncrypto/ncrypto.cc compiles out.
+
+Refs: https://github.com/nodejs/node/pull/66922
+
+diff --git a/test/common/crypto.js b/test/common/crypto.js
+index 49678e0de43ac0b2568a75d9ef112472c0c16240..e5bdd92c8370c86f6ce06ad08216778f063e512d 100644
+--- a/test/common/crypto.js
++++ b/test/common/crypto.js
+@@ -125,6 +125,22 @@ const hasOpenSSL = (major = 0, minor = 0, patch = 0) => {
+ 
+ const isBoringSSL = process.features.openssl_is_boringssl;
+ 
++// Chromium's BoringSSL predates SSL_CTX_set1_tls13_ciphers() (BoringSSL API
++// version 44), so Node cannot configure TLS 1.3 cipher suites there and
++// silently accepts any TLS_* name. Probe for it instead of assuming.
++let tls13CipherConfig;
++const hasTLS13CipherConfig = () => {
++  if (tls13CipherConfig === undefined) {
++    try {
++      require('tls').createSecureContext({ ciphers: 'TLS_not_a_cipher' });
++      tls13CipherConfig = false;
++    } catch {
++      tls13CipherConfig = true;
++    }
++  }
++  return tls13CipherConfig;
++};
++
+ const hasFIPS = (major = 0, minor = 0, patch = 0) => {
+   return crypto.getFips() === 1 && hasOpenSSL(major, minor, patch);
+ };
+@@ -146,6 +162,7 @@ module.exports = {
+   sec1EncExp,
+   hasOpenSSL,
+   hasFIPS,
++  hasTLS13CipherConfig,
+   isBoringSSL,
+   get hasOpenSSL3() {
+     return hasOpenSSL(3);
+diff --git a/test/parallel/test-tls-getcipher.js b/test/parallel/test-tls-getcipher.js
+index 560a1b2a6e2557e06022445d539b1d103cec3348..1254c3a146c3b0997822c6dd873ebe54a3cb2048 100644
+--- a/test/parallel/test-tls-getcipher.js
++++ b/test/parallel/test-tls-getcipher.js
+@@ -22,7 +22,10 @@
+ 'use strict';
+ 
+ const common = require('../common');
+-const { isBoringSSL: commonIsBoringSSL } = require('../common/crypto');
++const {
++  hasTLS13CipherConfig,
++  isBoringSSL: commonIsBoringSSL,
++} = require('../common/crypto');
+ 
+ if (!common.hasCrypto)
+   common.skip('missing crypto');
+@@ -109,7 +112,12 @@ tls.createServer({
+     rejectUnauthorized: false
+   }, common.mustCall(() => {
+     const cipher = client.getCipher();
+-    assert.strictEqual(cipher.name, 'TLS_AES_256_GCM_SHA384');
++    // Without TLS 1.3 cipher configuration BoringSSL's built-in preference
++    // order applies and selects AES-128.
++    const expectedCipher = hasTLS13CipherConfig() ?
++      'TLS_AES_256_GCM_SHA384' :
++      'TLS_AES_128_GCM_SHA256';
++    assert.strictEqual(cipher.name, expectedCipher);
+     assert.strictEqual(cipher.standardName, cipher.name);
+     assert.strictEqual(cipher.version, isBoringSSL ?
+       'TLSv1/SSLv3' :
+diff --git a/test/parallel/test-tls-set-ciphers-error.js b/test/parallel/test-tls-set-ciphers-error.js
+index 3cfc8c391bf7d5ae207690ba69d9567d81b4f34a..65c947f92dde3f0758dc64e30b0c8e964a716cb0 100644
+--- a/test/parallel/test-tls-set-ciphers-error.js
++++ b/test/parallel/test-tls-set-ciphers-error.js
+@@ -7,7 +7,7 @@ if (!common.hasCrypto)
+ const assert = require('assert');
+ const tls = require('tls');
+ const fixtures = require('../common/fixtures');
+-const { hasOpenSSL } = require('../common/crypto');
++const { hasOpenSSL, hasTLS13CipherConfig } = require('../common/crypto');
+ 
+ {
+   const options = {
+@@ -21,8 +21,13 @@ const { hasOpenSSL } = require('../common/crypto');
+   assert.throws(() => tls.createServer(options, common.mustNotCall()),
+                 /no[_ ]cipher[_ ]match/i);
+   options.ciphers = 'TLS_not_a_cipher';
+-  assert.throws(() => tls.createServer(options, common.mustNotCall()),
+-                /no[_ ]cipher[_ ]match/i);
++  if (hasTLS13CipherConfig()) {
++    assert.throws(() => tls.createServer(options, common.mustNotCall()),
++                  /no[_ ]cipher[_ ]match/i);
++  } else {
++    // TLS 1.3 cipher names are not validated when they cannot be configured.
++    tls.createServer(options).close();
++  }
+ }
+ 
+ // Cipher name matching is case-sensitive prior to OpenSSL 4.0, and
+diff --git a/test/parallel/test-tls-set-ciphers.js b/test/parallel/test-tls-set-ciphers.js
+index 0562c808b8d022b88c0792e4a4931ef2595b38e3..38c989175e8f8c650953a1ea5d9260aa19fa81b1 100644
+--- a/test/parallel/test-tls-set-ciphers.js
++++ b/test/parallel/test-tls-set-ciphers.js
+@@ -7,6 +7,7 @@ if (!common.hasCrypto) {
+ const {
+   hasOpenSSL,
+   hasFIPS,
++  hasTLS13CipherConfig,
+   isBoringSSL,
+ } = require('../common/crypto');
+ 
+@@ -14,6 +15,10 @@ if (!hasOpenSSL(3) && !isBoringSSL) {
+   common.skip('missing crypto, or OpenSSL version lower than 3');
+ }
+ 
++if (isBoringSSL && !hasTLS13CipherConfig()) {
++  common.skip('TLS 1.3 cipher suites cannot be configured');
++}
++
+ const fixtures = require('../common/fixtures');
+ const { inspect } = require('util');
+ 
+diff --git a/test/parallel/test-tls13-ciphers.js b/test/parallel/test-tls13-ciphers.js
+index 7cf87557e8dc0b71a003a876784180497c416aeb..4d47fbd3ed451607126b23548922cd700a8fe487 100644
+--- a/test/parallel/test-tls13-ciphers.js
++++ b/test/parallel/test-tls13-ciphers.js
+@@ -7,7 +7,9 @@ const assert = require('assert');
+ const { constants } = require('crypto');
+ const tls = require('tls');
+ const fixtures = require('../common/fixtures');
+-const { hasOpenSSL, isBoringSSL } = require('../common/crypto');
++const { hasOpenSSL, hasTLS13CipherConfig, isBoringSSL } = require('../common/crypto');
++if (!hasTLS13CipherConfig())
++  common.skip('TLS 1.3 cipher suites cannot be configured');
+ const { spawnSyncAndAssert } = require('../common/child_process');
+ const { connect, keys } = require(fixtures.path('tls-connect'));
+ 

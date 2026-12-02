@@ -13,14 +13,57 @@ cleanly against BoringSSL.
 This is a backport of https://github.com/nodejs/node/pull/66752, which
 switches those call sites to ncrypto's OPENSSL_SIZE_T (size_t under
 BoringSSL, int under OpenSSL). The hunks are kept identical to upstream,
-so this patch can be removed once Electron updates to a Node.js version
+so those hunks can be removed once Electron updates to a Node.js version
 that includes that change.
 
+Node.js also builds ncrypto against a newer BoringSSL than Chromium ships
+here (https://github.com/nodejs/node/pull/66922 pins 0.20261020.0). Two
+ncrypto.cc call sites are guarded on BORINGSSL_API_VERSION:
+
+- SSLPointer::getPeerTempKey() falls back to SSL_get_server_tmp_key(),
+  since the SSL_get_peer_tmp_key() stub only exists from API version 43.
+- SSLCtxPointer::setCipherSuites() stays a no-op, since
+  SSL_CTX_set1_tls13_ciphers() only exists from API version 44.
+
+Both guards compile out automatically once Chromium's BoringSSL is new
+enough, at which point they can be deleted.
+
+diff --git a/deps/ncrypto/ncrypto.cc b/deps/ncrypto/ncrypto.cc
+index 689db4fec2a8c126a77ac98d03e0fabd91678cc5..177f4c53d297ba071d29f8f7a6457b51a7f5d4d1 100644
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -5052,7 +5052,14 @@ bool SSLPointer::isServer() const {
+ EVPKeyPointer SSLPointer::getPeerTempKey() const {
+   if (!ssl_) return {};
+   EVP_PKEY* raw_key = nullptr;
++#if defined(OPENSSL_IS_BORINGSSL) && BORINGSSL_API_VERSION < 43
++  // BoringSSL only gained the SSL_get_peer_tmp_key() compatibility stub in
++  // API version 43; older versions just have the equivalent
++  // SSL_get_server_tmp_key() stub.
++  if (!SSL_get_server_tmp_key(get(), &raw_key)) return {};
++#else
+   if (!SSL_get_peer_tmp_key(get(), &raw_key)) return {};
++#endif
+   return EVPKeyPointer(raw_key);
+ }
+ 
+@@ -5153,6 +5160,11 @@ bool SSLCtxPointer::setCipherSuites(const char* ciphers) {
+   if (!ctx_) return false;
+ #ifndef OPENSSL_IS_BORINGSSL
+   return SSL_CTX_set_ciphersuites(ctx_.get(), ciphers);
++#elif BORINGSSL_API_VERSION < 44
++  // BoringSSL only gained SSL_CTX_set1_tls13_ciphers() in API version 44.
++  // Older versions do not allow API config of TLS 1.3 cipher suites, so
++  // treat this as a no-op.
++  return true;
+ #else
+   constexpr std::array<uint16_t, 3> supported = {
+       SSL_CIPHER_AES_128_GCM_SHA256,
 diff --git a/src/crypto/crypto_common.cc b/src/crypto/crypto_common.cc
-index ea0747511a107c96befd2dae1d7bd56759dd95b6..ad056b5610bc8f0db2137402cecc07e18ff0cd09 100644
+index 57718363d05d15a2725498048a74b94308a9616a..759353f08f035f3a805f01cecfad3e2aee6d21f7 100644
 --- a/src/crypto/crypto_common.cc
 +++ b/src/crypto/crypto_common.cc
-@@ -90,7 +90,7 @@ StackOfX509 CloneSSLCerts(X509Pointer&& cert,
+@@ -93,7 +93,7 @@ StackOfX509 CloneSSLCerts(X509Pointer&& cert,
    if (!peer_certs) return StackOfX509();
    if (cert && !sk_X509_push(peer_certs.get(), cert.release()))
      return StackOfX509();
@@ -29,7 +72,7 @@ index ea0747511a107c96befd2dae1d7bd56759dd95b6..ad056b5610bc8f0db2137402cecc07e1
      X509Pointer cert(X509_dup(sk_X509_value(ssl_certs, i)));
      if (!cert || !sk_X509_push(peer_certs.get(), cert.get()))
        return StackOfX509();
-@@ -106,7 +106,7 @@ MaybeLocal<Object> AddIssuerChainToObject(X509Pointer* cert,
+@@ -109,7 +109,7 @@ MaybeLocal<Object> AddIssuerChainToObject(X509Pointer* cert,
                                            Environment* const env) {
    cert->reset(sk_X509_delete(peer_certs.get(), 0));
    for (;;) {
@@ -61,10 +104,10 @@ index fd56e8e93423126688678bdc80031a861f57f895..66009ad82bf0c74a2e2411e8e39802cc
  
      X509_STORE_add_cert(sc->GetCertStoreOwnedByThisSecureContext(), ca);
 diff --git a/src/crypto/crypto_hash.cc b/src/crypto/crypto_hash.cc
-index 2cf971347b9ea98bf76a8d277a46d7a6842efda6..9391b884e18557815365e0b3c2442e364543ddd0 100644
+index 65735042ec4debed2175aeedcd072878a66931db..666af5bfb27afbf6181eacbdc5f4c3e2c00c046c 100644
 --- a/src/crypto/crypto_hash.cc
 +++ b/src/crypto/crypto_hash.cc
-@@ -380,7 +380,7 @@ void OneShotDigestWithMD(Environment* env,
+@@ -374,7 +374,7 @@ void OneShotDigestWithMD(Environment* env,
    enum encoding output_enc = ParseEncoding(isolate, args[4], args[5], HEX);
  
    bool is_xof = (EVP_MD_flags(md) & EVP_MD_FLAG_XOF) != 0;

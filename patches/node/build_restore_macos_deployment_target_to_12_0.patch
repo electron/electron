@@ -10,10 +10,10 @@ M151, and so we should allow for building until then.
 This patch can be removed at the M151 branch point.
 
 diff --git a/common.gypi b/common.gypi
-index 78d6f60dfafaebf8577888824839d3335c6ed840..ed0feef6e61ba4dccc547f4560fb589a3197ee6d 100644
+index 4496089c2ce341cfc05a94a1854bd2495c27cec7..958449ed89222badafea6cd23426fbbdece827e8 100644
 --- a/common.gypi
 +++ b/common.gypi
-@@ -757,7 +757,7 @@
+@@ -787,7 +787,7 @@
            'GCC_ENABLE_PASCAL_STRINGS': 'NO',        # No -mpascal-strings
            'GCC_STRICT_ALIASING': 'NO',              # -fno-strict-aliasing
            'PREBINDING': 'NO',                       # No -Wl,-prebind
