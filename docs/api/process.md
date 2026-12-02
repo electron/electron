@@ -131,7 +131,7 @@ otherwise it is `undefined`.
 <!--
 ```YAML history
 added:
-  - pr-url: https://github.com/electron/electron/pull/28030
+  - pr-url: https://github.com/electron/electron/pull/28259
 ```
 -->
 
