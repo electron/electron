@@ -832,7 +832,7 @@ Emitted when the window enters a full-screen state triggered by HTML API.
 <!--
 ```YAML history
 added:
-  - pr-url: https://github.com/electron/electron/pull/17203
+  - pr-url: https://github.com/electron/electron/pull/1616
 ```
 -->
 
