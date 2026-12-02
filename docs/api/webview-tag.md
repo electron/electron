@@ -1203,7 +1203,7 @@ Emitted when media starts playing.
 <!--
 ```YAML history
 added:
-  - pr-url: https://github.com/electron/electron/pull/3900
+  - pr-url: https://github.com/electron/electron/pull/3877
 ```
 -->
 
