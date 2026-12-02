@@ -410,7 +410,7 @@ Takes a V8 heap snapshot and saves it to `filePath`.
 <!--
 ```YAML history
 added:
-  - pr-url: https://github.com/electron/electron/pull/3641
+  - pr-url: https://github.com/electron/electron/pull/1998
 ```
 -->
 
