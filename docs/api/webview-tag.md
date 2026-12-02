@@ -1192,7 +1192,7 @@ Fired when the WebContents is destroyed.
 <!--
 ```YAML history
 added:
-  - pr-url: https://github.com/electron/electron/pull/3900
+  - pr-url: https://github.com/electron/electron/pull/3877
 ```
 -->
 
