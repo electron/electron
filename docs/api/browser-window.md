@@ -256,13 +256,6 @@ Emitted when a session is about to end due to a shutdown, machine restart, or us
 
 #### Event: 'unresponsive'
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/149
-```
--->
-
 Emitted when the web page becomes unresponsive.
 
 #### Event: 'responsive'
