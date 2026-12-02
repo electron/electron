@@ -193,7 +193,7 @@ index a78c43615a4c7ff3d68b60e3b0865c959f041fa6..9a7ca376dafc8bbc092ce41c85a36fd7
    EXPECT_FALSE(collector_.IsDeferReceiverBound());
  }
 diff --git a/content/browser/preloading/prerender/prerender_browsertest.cc b/content/browser/preloading/prerender/prerender_browsertest.cc
-index 497a2733b2e670e403393c9280d980972aad9312..0e1de500d2082a17c1bdb369e348b5a658ee0a6c 100644
+index 32b480011d32c58fe84fcada22d4fbcca87344cc..b53e5b61d6552322c4a639718b38d3553f0d1baf 100644
 --- a/content/browser/preloading/prerender/prerender_browsertest.cc
 +++ b/content/browser/preloading/prerender/prerender_browsertest.cc
 @@ -119,6 +119,7 @@
@@ -343,10 +343,10 @@ index 497a2733b2e670e403393c9280d980972aad9312..0e1de500d2082a17c1bdb369e348b5a6
  // background timeout timer is fired.
  void PrerenderBrowserTest::TestCancelPrerendersWhenTimeout(
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index b46c4f597379aa251fa94516dcf4060f5e1f5615..37fc83dc1431a117cc9e2aa98b04a8e4ad70b8e8 100644
+index e8deae4177dc4d16cb9425790e6c450e02725f0f..c4864b9190ba7a0cfc1ae0ea97b3de413179444a 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -2625,6 +2625,15 @@ RenderFrameHostImpl::RenderFrameHostImpl(
+@@ -2631,6 +2631,15 @@ RenderFrameHostImpl::RenderFrameHostImpl(
      set_nav_entry_id(parent_->nav_entry_id());
    }
  
@@ -362,7 +362,7 @@ index b46c4f597379aa251fa94516dcf4060f5e1f5615..37fc83dc1431a117cc9e2aa98b04a8e4
    if (!base::FeatureList::IsEnabled(features::kLazyBrowserInterfaceBroker)) {
      CreateBrokerHolder();
    }
-@@ -5188,8 +5197,9 @@ void RenderFrameHostImpl::RendererDidActivateForPrerendering() {
+@@ -5194,8 +5203,9 @@ void RenderFrameHostImpl::RendererDidActivateForPrerendering() {
      // As per `ReleaseMojoBinderPolicies` method requirement, the policy applier
      // owner should call the method when destroying the object, so we first
      // need to call this method before resetting the unique pointer.
@@ -374,7 +374,7 @@ index b46c4f597379aa251fa94516dcf4060f5e1f5615..37fc83dc1431a117cc9e2aa98b04a8e4
      mojo_binder_policy_applier_.reset();
    }
  }
-@@ -10223,12 +10233,20 @@ void RenderFrameHostImpl::SetCloseListener(
+@@ -10234,12 +10244,20 @@ void RenderFrameHostImpl::SetCloseListener(
  void RenderFrameHostImpl::BindBrowserInterfaceBrokerReceiver(
      mojo::PendingReceiver<blink::mojom::BrowserInterfaceBroker> receiver) {
    // TODO(crbug.com/458719426): Move this call to SetUpMojoConnection.
@@ -396,7 +396,7 @@ index b46c4f597379aa251fa94516dcf4060f5e1f5615..37fc83dc1431a117cc9e2aa98b04a8e4
      // RenderFrameHostImpl will rebind the receiver end of
      // BrowserInterfaceBroker if it receives a new one sent from renderer
      // processes. It happens when renderer processes navigate to a new document,
-@@ -10236,8 +10254,6 @@ void RenderFrameHostImpl::BindBrowserInterfaceBrokerReceiver(
+@@ -10247,8 +10265,6 @@ void RenderFrameHostImpl::BindBrowserInterfaceBrokerReceiver(
      // RenderFrameHostImpl::DidCommitNavigation(). So before binding a new
      // receiver end of BrowserInterfaceBroker, RenderFrameHostImpl should drop
      // all deferred binders to avoid connecting Mojo pipes with old documents.
@@ -405,7 +405,7 @@ index b46c4f597379aa251fa94516dcf4060f5e1f5615..37fc83dc1431a117cc9e2aa98b04a8e4
      mojo_binder_policy_applier_->DropDeferredBinders();
    }
  
-@@ -10250,11 +10266,7 @@ bool RenderFrameHostImpl::ResetBrowserInterfaceBrokerReceiverForTesting() {
+@@ -10261,11 +10277,7 @@ bool RenderFrameHostImpl::ResetBrowserInterfaceBrokerReceiverForTesting() {
    if (!broker_holder_) {
      return true;
    }
@@ -418,7 +418,7 @@ index b46c4f597379aa251fa94516dcf4060f5e1f5615..37fc83dc1431a117cc9e2aa98b04a8e4
  }
  
  void RenderFrameHostImpl::BindAssociatedInterfaceProviderReceiver(
-@@ -13953,13 +13965,7 @@ void RenderFrameHostImpl::CreateBrokerHolder() {
+@@ -13964,13 +13976,7 @@ void RenderFrameHostImpl::CreateBrokerHolder() {
    CHECK(!broker_holder_);
  
    broker_holder_.emplace(this);
@@ -433,7 +433,7 @@ index b46c4f597379aa251fa94516dcf4060f5e1f5615..37fc83dc1431a117cc9e2aa98b04a8e4
      broker_holder_->broker().ApplyMojoBinderPolicies(
          mojo_binder_policy_applier_.get());
    }
-@@ -17705,15 +17711,8 @@ void RenderFrameHostImpl::DidCommitNavigation(
+@@ -17718,15 +17724,8 @@ void RenderFrameHostImpl::DidCommitNavigation(
    }
  
    if (interface_params) {
@@ -451,7 +451,7 @@ index b46c4f597379aa251fa94516dcf4060f5e1f5615..37fc83dc1431a117cc9e2aa98b04a8e4
      }
      BindBrowserInterfaceBrokerReceiver(
          std::move(interface_params->browser_interface_broker_receiver));
-@@ -17727,8 +17726,9 @@ void RenderFrameHostImpl::DidCommitNavigation(
+@@ -17740,8 +17739,9 @@ void RenderFrameHostImpl::DidCommitNavigation(
      // hence possibly from a different security origin, will no longer be
      // dispatched.
      if (!frame_tree_node_->is_on_initial_empty_document()) {
@@ -464,7 +464,7 @@ index b46c4f597379aa251fa94516dcf4060f5e1f5615..37fc83dc1431a117cc9e2aa98b04a8e4
            process, bad_message::RFH_INTERFACE_PROVIDER_MISSING);
  
 diff --git a/content/browser/renderer_host/render_frame_host_impl.h b/content/browser/renderer_host/render_frame_host_impl.h
-index a28168d6ed5a6d72b1f0a69653d08075574752fc..8b6e9e4414a8caf92ab7684995cdaafe5a828c4c 100644
+index 9c101525263aa6e6389756035d571fb5dea86896..95adb9ad693d3d5659f32e5bda4a6effda07ad68 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.h
 +++ b/content/browser/renderer_host/render_frame_host_impl.h
 @@ -1699,7 +1699,9 @@ class CONTENT_EXPORT RenderFrameHostImpl
@@ -489,7 +489,7 @@ index a28168d6ed5a6d72b1f0a69653d08075574752fc..8b6e9e4414a8caf92ab7684995cdaafe
    std::unique_ptr<MojoBinderPolicyApplier> mojo_binder_policy_applier_;
  
    // IPC-friendly token that represents this host.
-@@ -5424,6 +5430,8 @@ class CONTENT_EXPORT RenderFrameHostImpl
+@@ -5422,6 +5428,8 @@ class CONTENT_EXPORT RenderFrameHostImpl
      BrowserInterfaceBrokerImpl<RenderFrameHostImpl, RenderFrameHost*> broker_;
      mojo::Receiver<blink::mojom::BrowserInterfaceBroker> broker_receiver_;
    };

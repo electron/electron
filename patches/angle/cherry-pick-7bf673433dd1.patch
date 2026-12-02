@@ -19,10 +19,10 @@ Reviewed-by: Yuxin Hu <yuxinhu@google.com>
 Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8657342
 
 diff --git a/src/libANGLE/renderer/vulkan/TextureVk.cpp b/src/libANGLE/renderer/vulkan/TextureVk.cpp
-index 89c05110964872e9f52f98734ba298a0b25a7505..0e806e2dc4ca51e82e3d6e1a498d123422bc57fc 100644
+index 75979fa620602f0369cbe619d8408581d21478d7..d3acf4a44db447df2c1d3cee0c5006d86dbec036 100644
 --- a/src/libANGLE/renderer/vulkan/TextureVk.cpp
 +++ b/src/libANGLE/renderer/vulkan/TextureVk.cpp
-@@ -167,11 +167,25 @@ bool CanCopyWithTransferForCopyTexture(vk::Renderer *renderer,
+@@ -171,11 +171,25 @@ bool CanCopyWithTransferForCopyTexture(vk::Renderer *renderer,
      const bool destHasA8    = destAngleFormat.alphaBits == 8;
      const bool destIsSigned = destAngleFormat.isSnorm() || destAngleFormat.isSint();
  
@@ -117,10 +117,10 @@ index 82e0d77b5092a3c44044bda6a46f7a7e5260ab5f..1d2d9a9ce753d49fb498a2409a47027b
  ANGLE_INSTANTIATE_TEST_COMBINE_6(CopyTextureVariationsTest,
                                   CopyTextureVariationsTestPrint,
 diff --git a/src/tests/gl_tests/TextureTest.cpp b/src/tests/gl_tests/TextureTest.cpp
-index cf6f9c844362718ee1342e2a0d6f107b20d66e36..5cccfbf7fadf3e83e4f795dc01be3d3ee0407ecb 100644
+index 26c17372ac204520b2e01aa2480185a799c086ad..87d40b1228b5c892b82cf832083daa488943c2c2 100644
 --- a/src/tests/gl_tests/TextureTest.cpp
 +++ b/src/tests/gl_tests/TextureTest.cpp
-@@ -6029,11 +6029,21 @@ TEST_P(Texture2DTestES3YUV, CopyTextureChromium)
+@@ -6097,11 +6097,21 @@ TEST_P(Texture2DTestES3YUV, CopyTextureChromium)
      verifyResults2D(yuvTexture, expectedRgbColor);
  
      // Create an RGBA texture to copy into

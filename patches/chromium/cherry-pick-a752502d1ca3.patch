@@ -18,10 +18,10 @@ Commit-Queue: David Bienvenu <davidbienvenu@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1726393}
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 022a20f54b4fed1c47e18ba1aa88e7d1d28e03bf..68469b6a6bc3b15db40d5ffbd6ea17146baf066c 100644
+index ea3358525211ce1fd9ed0112ed41785555fe5e38..feee01fabf2f1506fe90debdf8fba7ef75e18525 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -9217,8 +9217,14 @@ void RenderFrameHostImpl::SendAccessibilityEventsToManager(
+@@ -9223,8 +9223,14 @@ void RenderFrameHostImpl::SendAccessibilityEventsToManager(
    }
  
    CHECK(delegate_->GetAccessibilityMode().has_mode(ui::AXMode::kNativeAPIs));
@@ -36,7 +36,7 @@ index 022a20f54b4fed1c47e18ba1aa88e7d1d28e03bf..68469b6a6bc3b15db40d5ffbd6ea1714
    if (accessibility_error) {
      // OnAccessibilityEvents returns false in IPC error conditions.
      UnrecoverableAccessibilityError();
-@@ -11731,7 +11737,11 @@ void RenderFrameHostImpl::HandleAXEvents(
+@@ -11742,7 +11748,11 @@ void RenderFrameHostImpl::HandleAXEvents(
    delegate_->ProcessAccessibilityUpdatesAndEvents(updates_and_events);
  
    // This call steals the contents of the data to avoid copying.
@@ -48,7 +48,7 @@ index 022a20f54b4fed1c47e18ba1aa88e7d1d28e03bf..68469b6a6bc3b15db40d5ffbd6ea1714
  
    // For testing only.
    if (!accessibility_testing_callback_.is_null()) {
-@@ -13803,7 +13813,11 @@ void RenderFrameHostImpl::UpdateAXTreeData() {
+@@ -13814,7 +13824,11 @@ void RenderFrameHostImpl::UpdateAXTreeData() {
    detail.updates[0].has_tree_data = true;
    detail.updates[0].tree_data = GetAXTreeData();
  
@@ -229,7 +229,7 @@ index 1192892760ca3080488652243e68bad6a24e77a7..07fef21cc2b75f5a93e7d12b4da2ee5c
  
  BrowserAccessibilityWin* BrowserAccessibilityComWin::GetOwner() const {
 diff --git a/ui/accessibility/platform/browser_accessibility_manager.cc b/ui/accessibility/platform/browser_accessibility_manager.cc
-index 538d9782860c0399c0701b5a4ebb8ed31f9472ee..c598b420c03d3772bc6d8ec94aae321dc2b15a9f 100644
+index dfd6b8dd4966682bf94967848ec2ecc53d55ce16..49878b3179f363f182abcafa0d801fb7ba3d68fd 100644
 --- a/ui/accessibility/platform/browser_accessibility_manager.cc
 +++ b/ui/accessibility/platform/browser_accessibility_manager.cc
 @@ -11,7 +11,6 @@
@@ -248,7 +248,7 @@ index 538d9782860c0399c0701b5a4ebb8ed31f9472ee..c598b420c03d3772bc6d8ec94aae321d
  #include "ui/accessibility/accessibility_features.h"
  #include "ui/accessibility/ax_common.h"
  #include "ui/accessibility/ax_tree_data.h"
-@@ -506,12 +506,19 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
+@@ -516,12 +516,19 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
    // remove this exclusion.
    base::ScopedSafetyChecksExclusion scoped_unsafe;
  
@@ -269,7 +269,7 @@ index 538d9782860c0399c0701b5a4ebb8ed31f9472ee..c598b420c03d3772bc6d8ec94aae321d
  #endif  // BUILDFLAG(IS_WIN) || DCHECK_IS_ON()
  
    // Update the cached device scale factor.
-@@ -537,6 +544,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
+@@ -547,6 +554,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
        CHECK(delegate_) << ax_tree()->error();
        return false;
      }
@@ -279,7 +279,7 @@ index 538d9782860c0399c0701b5a4ebb8ed31f9472ee..c598b420c03d3772bc6d8ec94aae321d
  
      // It's a bug if we got an update containing more nodes than
      // the size of the resulting tree. If Unserialize succeeded that
-@@ -552,6 +562,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
+@@ -562,6 +572,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
    DCHECK(ax_tree()->root());
  
    EnsureParentConnectionIfNotRootManager();
@@ -289,7 +289,7 @@ index 538d9782860c0399c0701b5a4ebb8ed31f9472ee..c598b420c03d3772bc6d8ec94aae321d
  
    if (!CanFireEvents()) {
      // TODO(accessibility) Change AXEventGenerator() to avoid doing any work
-@@ -611,6 +624,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
+@@ -621,6 +634,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
      defer_load_complete_event_ = false;
      FireSourceEvent(ax::mojom::Event::kLoadComplete,
                      GetBrowserAccessibilityRoot(), -1);
@@ -299,7 +299,7 @@ index 538d9782860c0399c0701b5a4ebb8ed31f9472ee..c598b420c03d3772bc6d8ec94aae321d
    }
  
    // Fire any events related to changes to the tree that come from ancestors of
-@@ -642,6 +658,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
+@@ -652,6 +668,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
      if (focus && focus != event_target && focus->IsDescendantOf(event_target)) {
        FireGeneratedEvent(targeted_event.event_params->event,
                           event_target->node());
@@ -309,7 +309,7 @@ index 538d9782860c0399c0701b5a4ebb8ed31f9472ee..c598b420c03d3772bc6d8ec94aae321d
      } else {
        deferred_events.push_back(targeted_event);
      }
-@@ -661,6 +680,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
+@@ -671,6 +690,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
    }
    if (focus_manager) {
      focus_manager->FireFocusEventsIfNeeded();
@@ -319,7 +319,7 @@ index 538d9782860c0399c0701b5a4ebb8ed31f9472ee..c598b420c03d3772bc6d8ec94aae321d
    }
  
    // Now fire all of the rest of the generated events we previously deferred.
-@@ -683,6 +705,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
+@@ -693,6 +715,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
  
      FireGeneratedEvent(targeted_event.event_params->event,
                         event_target->node());
@@ -329,7 +329,7 @@ index 538d9782860c0399c0701b5a4ebb8ed31f9472ee..c598b420c03d3772bc6d8ec94aae321d
    }
    event_generator().ClearEvents();
  
-@@ -736,6 +761,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
+@@ -746,6 +771,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
      }
  
      FireSourceEvent(event.event_type, retargeted, event.action_request_id);
@@ -339,7 +339,7 @@ index 538d9782860c0399c0701b5a4ebb8ed31f9472ee..c598b420c03d3772bc6d8ec94aae321d
    }
  
    if (received_load_complete_event) {
-@@ -743,12 +771,18 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
+@@ -753,12 +781,18 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
      // the platform independent events have already fired.
      // Some screen readers need a focus event in order to work properly.
      FireFocusEventsIfNeeded();
@@ -358,7 +358,7 @@ index 538d9782860c0399c0701b5a4ebb8ed31f9472ee..c598b420c03d3772bc6d8ec94aae321d
  
    if (!is_post_load_) {
      for (const AXEvent& event : details.events) {
-@@ -2092,14 +2126,14 @@ BrowserAccessibility* BrowserAccessibilityManager::ApproximateHitTest(
+@@ -2102,14 +2136,14 @@ BrowserAccessibility* BrowserAccessibilityManager::ApproximateHitTest(
  }
  
  void BrowserAccessibilityManager::DetachFromParentManager() {

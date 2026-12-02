@@ -20,7 +20,7 @@ Commit-Queue: Toon Verwaest <verwaest@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#110574}
 
 diff --git a/src/maglev/maglev-graph-builder.cc b/src/maglev/maglev-graph-builder.cc
-index 69fe4b26b5ef19e168e9dbde6525739d5623d34d..2d0ecf8d8d985097fdf53c68ec99df412c3f8989 100644
+index 040760d981c496424e31a0678913406b69c39f72..45e7e0b9df8dd39a9f98c35823785f231d7f2d95 100644
 --- a/src/maglev/maglev-graph-builder.cc
 +++ b/src/maglev/maglev-graph-builder.cc
 @@ -14855,6 +14855,9 @@ void MaglevGraphBuilder::MergeIntoFrameState(BasicBlock* predecessor,
@@ -71,7 +71,7 @@ index 69fe4b26b5ef19e168e9dbde6525739d5623d34d..2d0ecf8d8d985097fdf53c68ec99df41
      }
    }
    // If there is no merge state yet, don't create one, but just reduce the
-@@ -16970,6 +16982,9 @@ void MaglevGraphBuilder::ProcessMergePoint(int offset,
+@@ -16973,6 +16985,9 @@ void MaglevGraphBuilder::ProcessMergePoint(int offset,
    if (merge_state.is_loop() && !merge_state.has_context_scope_info()) {
      merge_state.set_context_scope_info(GetCurrentScopeInfo());
    }

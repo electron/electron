@@ -47,10 +47,10 @@ index 1c3376ff87b8f3b714f32a4e5203725d3bceeba9..499fa3432b846145903b7bb0e98fe75c
        To<CompositorKeyframeFilterOperations>(value)->Operations(),
        is_backdrop_filter);
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index bc6671cabbba1becfb2915f7865ea181da712ab4..d761050ed79a8f1e705625d491808a2730ad884f 100644
+index 06f64576917243deee04d68200589bbbf2c0a224..68229bc802848a4ba814abb8030276a2aa70d2e7 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -4549,9 +4549,9 @@ void Element::DidChangeIsInCanvasSubtree() {
+@@ -4552,9 +4552,9 @@ void Element::DidChangeIsInCanvasSubtree() {
      layout_object->SetNeedsPaintPropertyUpdate();
      layout_object->SetSubtreeShouldDoFullPaintInvalidation();
      if (layout_object->HasLayer()) {

@@ -20,10 +20,10 @@ Reviewed-by: Thibaud Michaud <thibaudm@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#110597}
 
 diff --git a/src/compiler/turboshaft/operations.h b/src/compiler/turboshaft/operations.h
-index 6e87f793f6a09003160c73a2c405a6199e39f277..c39f612643704726df238f0318d5a755a2b6f6ed 100644
+index 5ed6d654522838244a1419cc1f775915211b33dc..1d03adbd3f5c429f52f70561dabd0ada38b9d7e8 100644
 --- a/src/compiler/turboshaft/operations.h
 +++ b/src/compiler/turboshaft/operations.h
-@@ -7814,7 +7814,8 @@ struct RttCanonOp : FixedArityOperationT<1, RttCanonOp> {
+@@ -7815,7 +7815,8 @@ struct RttCanonOp : FixedArityOperationT<1, RttCanonOp> {
  struct WasmTypeCheckOp : OperationT<WasmTypeCheckOp> {
    WasmTypeCheckConfig config;
  

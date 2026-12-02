@@ -20,10 +20,10 @@ Cr-Commit-Position: refs/heads/main@{#1717573}
 Electron adaptation notes (45-x-y): html_canvas_element_test.cc: the new SlotAssignmentDuringSetIsInCanvasSubtree test was appended by hand next to tests added by earlier Electron backports at the same location; element.cc merged cleanly.
 
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 4384656d2d63b5ba1363c864fac31b1ca24c1899..8bc5fce4338b508d5697d4b4194902365bcd8696 100644
+index 4d17e691e3e75f811bcf7fdd7c39d5a46c3408a1..8c55af880393d2597027d46406bfa8a58d048d38 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -4444,7 +4444,8 @@ void Element::VerifySubtreeIsInCanvas(bool value) {
+@@ -4447,7 +4447,8 @@ void Element::VerifySubtreeIsInCanvas(bool value) {
    } else if (auto* slot = ToHTMLSlotElementIfSupportsAssignmentOrNull(*this);
               slot && !slot->AssignedNodesNoRecalc().empty()) {
      for (Node* node : slot->AssignedNodesNoRecalc()) {
@@ -33,7 +33,7 @@ index 4384656d2d63b5ba1363c864fac31b1ca24c1899..8bc5fce4338b508d5697d4b419490236
          child->VerifySubtreeIsInCanvas(value);
        }
      }
-@@ -4498,8 +4499,11 @@ void Element::SetIsInCanvasSubtree(bool value) {
+@@ -4501,8 +4502,11 @@ void Element::SetIsInCanvasSubtree(bool value) {
        child.SetIsInCanvasSubtree(value);
      }
    } else if (auto* slot = ToHTMLSlotElementIfSupportsAssignmentOrNull(*this)) {

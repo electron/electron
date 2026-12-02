@@ -33,7 +33,7 @@ call keeps the branch's (task, AllocationType::kYoung) form. No semantic
 change to the fix.
 
 diff --git a/src/maglev/maglev-graph-builder.cc b/src/maglev/maglev-graph-builder.cc
-index bbc5374b14ed040a6e4a467a1792f3a824fc20d4..806e861ec40b3d3d6d2ef141d3f685c632e7fe5c 100644
+index 7941f3e66f1e653889b28d209df6985639d8738d..bd2cd2222d971a3cbd410440fd93cdec18b3f451 100644
 --- a/src/maglev/maglev-graph-builder.cc
 +++ b/src/maglev/maglev-graph-builder.cc
 @@ -640,6 +640,8 @@ void MaglevGraphBuilder::MaglevSubGraphBuilder::MergeIntoLabel(
@@ -155,10 +155,10 @@ index fc4fa2ec83e19646ab86b5b39c76db2b656fa373..804228bd8a141cbf035d23c58fe6910d
    predecessors_[predecessors_so_far_] = predecessor;
  
 diff --git a/src/maglev/maglev-reducer-inl.h b/src/maglev/maglev-reducer-inl.h
-index 50d7d2263784112525a27cc77f5fff0f54699725..ac34ce8b3460b903a9da44079e690297475e6e62 100644
+index 59f7c9c87323b20bd83f34aaf8288185575c14c5..78fa99c930d8a218a38fb46a73733c5d9131d6ca 100644
 --- a/src/maglev/maglev-reducer-inl.h
 +++ b/src/maglev/maglev-reducer-inl.h
-@@ -7040,7 +7040,7 @@ ReduceResult SubgraphBase<DerivedT, BaseT>::TrimPredecessorsAndBind(
+@@ -7044,7 +7044,7 @@ ReduceResult SubgraphBase<DerivedT, BaseT>::TrimPredecessorsAndBind(
                    ? 0
                    : label->merge_state_->predecessors_so_far());
    }
@@ -167,7 +167,7 @@ index 50d7d2263784112525a27cc77f5fff0f54699725..ac34ce8b3460b903a9da44079e690297
    reducer_->set_current_block(nullptr);
    ReducePredecessorCount(label,
                           label->predecessor_count_ - predecessors_so_far);
-@@ -7049,6 +7049,31 @@ ReduceResult SubgraphBase<DerivedT, BaseT>::TrimPredecessorsAndBind(
+@@ -7053,6 +7053,31 @@ ReduceResult SubgraphBase<DerivedT, BaseT>::TrimPredecessorsAndBind(
    return ReduceResult::Done();
  }
  

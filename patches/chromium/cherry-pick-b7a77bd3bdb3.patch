@@ -386,10 +386,10 @@ index 0af4f37d2933a5fef05e9a463f210deb6f83d790..dfd8acdd91c6ad8dff2f28d31f1deafc
 +
  }  // namespace blink
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 7f9a0944a65e56932cf0c78fb68749b96feb364f..dc9e90210d0e727981fda590d8ca281c638b605e 100644
+index 1395ae197d1380a50f4cdea0646ffa9321d5f4b0..aed8976154e9870c6d357ee41bd9b94255952d95 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -6913,6 +6913,13 @@
+@@ -6939,6 +6939,13 @@
        name: "ViewTransitionLongCallbackTimeoutForTesting",
        status: "test",
      },
@@ -404,7 +404,7 @@ index 7f9a0944a65e56932cf0c78fb68749b96feb364f..dc9e90210d0e727981fda590d8ca281c
        name: "VisibilityCollapseColumn",
      },
 diff --git a/third_party/blink/web_tests/VirtualTestSuites b/third_party/blink/web_tests/VirtualTestSuites
-index 9d9a8abb310d95b709e48d03ad95450910b0ffa6..6a02102e4124ef4a0368aa6547368c77c1cb266a 100644
+index 99649f6bdde549e1645a4ba619fcfc3e6d976156..d7135108108f7ac09a9ddf24869f580f19337b06 100644
 --- a/third_party/blink/web_tests/VirtualTestSuites
 +++ b/third_party/blink/web_tests/VirtualTestSuites
 @@ -3517,6 +3517,7 @@
@@ -415,7 +415,7 @@ index 9d9a8abb310d95b709e48d03ad95450910b0ffa6..6a02102e4124ef4a0368aa6547368c77
        "http/tests/inspector-protocol/paint-worklet",
        "http/tests/worklet",
        "inspector-protocol/css/css-get-keyframes-for-view-transitions.js",
-@@ -3556,6 +3557,7 @@
+@@ -3557,6 +3558,7 @@
        "external/wpt/requestidlecallback",
        "external/wpt/scheduler/tentative/yield/yield-priority-idle-callbacks.html",
        "http/tests/devtools/isolated-code-cache",

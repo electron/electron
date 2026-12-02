@@ -98,22 +98,22 @@ index 1c6a39ed061b8a346567215531da9fc9de793f4c..f8daed83257db700b04fcdc7c68aeecb
 +
  }  // namespace content
 diff --git a/content/browser/sandbox_parameters_mac.h b/content/browser/sandbox_parameters_mac.h
-index d72f84d6b618f339e92ab49f36ed9c184a40b558..bc9f12e08657e88e2aa8413ee01c94445d8709a4 100644
+index c46a2c9ce67681a58f58ec9da40d0edfee872d33..d0c9a44664606108045af219f983c528bc55f4d1 100644
 --- a/content/browser/sandbox_parameters_mac.h
 +++ b/content/browser/sandbox_parameters_mac.h
-@@ -23,6 +23,7 @@ enum class Sandbox;
- namespace content {
+@@ -24,6 +24,7 @@ namespace content {
  
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kMacSandboxAllowNetworkSymlinkCreation);
  CONTENT_EXPORT BASE_DECLARE_FEATURE(kMacSandboxRestrictGpuDarwinUserDirs);
 +CONTENT_EXPORT BASE_DECLARE_FEATURE(kMacSandboxAllowRendererPidinfo);
  
  // This populates the sandbox parameters in the client for the given
  // |sandbox_type|. Some parameters may be extracted from the |command_line|.
 diff --git a/content/browser/sandbox_parameters_mac.mm b/content/browser/sandbox_parameters_mac.mm
-index 751ac840245167395e68356eed6c158c904de3c7..574ac0a31de7f804e1c2c71237cbb63255ec8c72 100644
+index ec31dcb737ec87083287a40db17ca8942f351af7..32490943f76c85a55437530b05dd37aa3b7a7321 100644
 --- a/content/browser/sandbox_parameters_mac.mm
 +++ b/content/browser/sandbox_parameters_mac.mm
-@@ -55,6 +55,11 @@
+@@ -59,6 +59,11 @@
  BASE_FEATURE(kMacSandboxRestrictGpuDarwinUserDirs,
               base::FEATURE_ENABLED_BY_DEFAULT);
  
@@ -125,7 +125,7 @@ index 751ac840245167395e68356eed6c158c904de3c7..574ac0a31de7f804e1c2c71237cbb632
  namespace {
  
  std::optional<base::FilePath>& GetNetworkTestCertsDirectory() {
-@@ -226,6 +231,12 @@ void SetupProxyResolverSandboxParameters(
+@@ -234,6 +239,12 @@ void SetupProxyResolverSandboxParameters(
        sandbox::policy::kParamSystemProxyNetworkAccess, /*value=*/false));
  }
  
@@ -138,7 +138,7 @@ index 751ac840245167395e68356eed6c158c904de3c7..574ac0a31de7f804e1c2c71237cbb632
  void SetupWebNNModelCompilationSandboxParameters(
      sandbox::SandboxSerializer* serializer) {
    // CoreML requires access to user temporary directories to write intermediate
-@@ -245,13 +256,15 @@ bool SetupSandboxParameters(sandbox::mojom::Sandbox sandbox_type,
+@@ -253,13 +264,15 @@ bool SetupSandboxParameters(sandbox::mojom::Sandbox sandbox_type,
      case sandbox::mojom::Sandbox::kMirroring:
      case sandbox::mojom::Sandbox::kPrintBackend:
      case sandbox::mojom::Sandbox::kPrintCompositor:

@@ -129,10 +129,10 @@ index 204b3a753c149788d69140da04cc6a3a7ba2c714..7656e1988210870f5c56829bbf977bd8
  }
  
 diff --git a/src/tests/angle_end2end_tests_expectations.txt b/src/tests/angle_end2end_tests_expectations.txt
-index 417ab86653287ae44d5988a7cee934667aa052c5..ccf056ad87fd8c5dff4d8aa9d248b5d0e5f46346 100644
+index 4ec15e7722d0fea29eb8df271dff767e2d4fac0c..ad4873e1645647d9b369c32e783a819d375efa51 100644
 --- a/src/tests/angle_end2end_tests_expectations.txt
 +++ b/src/tests/angle_end2end_tests_expectations.txt
-@@ -3152,6 +3152,21 @@
+@@ -3149,6 +3149,21 @@
  568338695 ARM GLES : ClearTestES3.DrawClearInvalidateClear/* = SKIP
  568338695 PIXEL4ORXL GLES : ClearTestES3.DrawClearInvalidateClear/* = SKIP
  

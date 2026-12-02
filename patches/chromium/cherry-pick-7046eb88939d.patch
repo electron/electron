@@ -41,10 +41,10 @@ index 4442b4a25b98f3e17f9fcec9c8c1997d1d2300fd..e65cdab5c16946833296f299370c0d02
  // Adds an animation to document picture-in-picture resizes.
  BASE_FEATURE(kDocumentPictureInPictureAnimateResize,
 diff --git a/third_party/blink/web_tests/TestExpectations b/third_party/blink/web_tests/TestExpectations
-index 4e2941214e214995f61a4d25d18189dccf720236..820826c6c4e679808fab81c4e122533418146eaa 100644
+index 6ab891835143bb23dba7b77da6f2478ca039639c..0d7096c2a5f15bf643b84e176ac0138f520a49d8 100644
 --- a/third_party/blink/web_tests/TestExpectations
 +++ b/third_party/blink/web_tests/TestExpectations
-@@ -7952,10 +7952,6 @@ crbug.com/40336192 virtual/disable-css-line-clamp/external/wpt/css/css-text/whit
+@@ -7971,10 +7971,6 @@ crbug.com/40336192 virtual/disable-css-line-clamp/external/wpt/css/css-text/whit
  crbug.com/40336192 virtual/disable-css-line-clamp/external/wpt/css/css-text/white-space/text-wrap-balance-line-clamp-007.html [ Failure ]
  crbug.com/40336192 virtual/disable-css-line-clamp/fast/overflow/line-clamp-floats-dont-grow-container.html [ Failure ]
  

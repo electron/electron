@@ -1220,7 +1220,7 @@ index a1068589ad844518038ee7bc15a3de9bc5cba525..1ff781c49f086ec8015c7d3c44567dbe
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index cc0e7c2f7db552e191379aeaccffc4d54e41e8ac..61d253342065d92edd880b6c875ab33836b5e09d 100644
+index 097c6fcd3f14ea5c18ac5195eaf297f3d6ed5662..372086187a804d7dd4f0c77613d0049cbd7dff61 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -652,6 +652,7 @@ static_library("test_support") {
@@ -1240,7 +1240,7 @@ index cc0e7c2f7db552e191379aeaccffc4d54e41e8ac..61d253342065d92edd880b6c875ab338
  }
  
  mojom("content_test_mojo_bindings") {
-@@ -2041,6 +2044,7 @@ test("content_browsertests") {
+@@ -2043,6 +2046,7 @@ test("content_browsertests") {
      "//ui/shell_dialogs",
      "//ui/snapshot",
      "//ui/webui:test_support",
@@ -1248,7 +1248,7 @@ index cc0e7c2f7db552e191379aeaccffc4d54e41e8ac..61d253342065d92edd880b6c875ab338
    ]
  
    if (!(is_chromeos && target_cpu == "arm64" && current_cpu == "arm")) {
-@@ -3419,6 +3423,7 @@ test("content_unittests") {
+@@ -3422,6 +3426,7 @@ test("content_unittests") {
      "//ui/shell_dialogs",
      "//ui/webui:test_support",
      "//url",

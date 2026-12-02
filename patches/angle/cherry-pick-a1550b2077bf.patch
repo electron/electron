@@ -273,7 +273,7 @@ index ed09180defc06e8e6d286133b153f2f832eb401c..a22f974a8ae0fcd7953fbe756ec32745
      return builder;
  }
 diff --git a/src/tests/gl_tests/GLSLTest.cpp b/src/tests/gl_tests/GLSLTest.cpp
-index 06b28ebdd779d90cbeca42ba5af68aceda378b79..c5d9d0133c044dc0b27a4185bf4f55fdb3df1ac5 100644
+index 4a1ee0e36ca95102d35b59affa9d89514febd3bb..631c338e0b1882b596135b20b873d270825e99a0 100644
 --- a/src/tests/gl_tests/GLSLTest.cpp
 +++ b/src/tests/gl_tests/GLSLTest.cpp
 @@ -1555,6 +1555,38 @@ void main()
