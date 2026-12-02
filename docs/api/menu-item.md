@@ -189,13 +189,6 @@ A `string` indicating the item's hover text.
 
 #### `menuItem.enabled`
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/6170
-```
--->
-
 A `boolean` indicating whether the item is enabled.
 
 This property can be dynamically changed.
