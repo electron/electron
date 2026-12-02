@@ -23,6 +23,9 @@
 #include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+#include "chrome/browser/ui/views/overlay/toggle_mute_button.h"
+#include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
 #include "components/prefs/pref_service.h"
 #include "content/browser/media/capture/screenshot_capture_request_impl.h"  // nogncheck
 #include "content/browser/network_service_instance_impl.h"  // nogncheck
@@ -30,7 +33,9 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/desktop_capture.h"
 #include "content/public/browser/network_service_instance.h"
+#include "content/public/browser/picture_in_picture_window_controller.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/browser/video_picture_in_picture_window_controller.h"
 #include "content/public/common/content_switches.h"
 #include "gin/array_buffer.h"
 #include "shell/browser/api/electron_api_session.h"
@@ -43,6 +48,8 @@
 #include "shell/browser/window_list.h"
 #include "shell/common/callback_util.h"
 #include "shell/common/gin_converters/callback_converter.h"
+#include "shell/common/gin_converters/content_converter.h"
+#include "shell/common/gin_converters/gfx_converter.h"
 #include "shell/common/gin_helper/dictionary.h"
 #include "shell/common/gin_helper/error_thrower.h"
 #include "shell/common/gin_helper/function_template.h"
@@ -51,6 +58,7 @@
 #include "shell/common/node_includes.h"
 #include "shell/common/v8_code_cache_test_helpers.h"  // nogncheck
 #include "ui/accessibility/platform/ax_platform.h"
+#include "ui/views/controls/label.h"
 #include "v8/include/cppgc/allocation.h"
 #include "v8/include/cppgc/persistent.h"
 #include "v8/include/v8-cppgc.h"
@@ -607,6 +615,41 @@ void TriggerV8FatalError(v8::Isolate* isolate) {
   v8::Object::New(isolate)->SetInternalField(0, v8::Undefined(isolate));
 }
 
+// Lays out the video Picture-in-Picture window opened by |web_contents| and
+// returns the logical (unmirrored, so the same in RTL locales) bounds of its
+// controls. The title and playback control containers both cover the window
+// from its origin, so their children's bounds are window-relative. Returns
+// null if |web_contents| has no video Picture-in-Picture window open.
+v8::Local<v8::Value> GetVideoPictureInPictureLayoutForTesting(
+    v8::Isolate* isolate,
+    content::WebContents* web_contents) {
+  // Check that |web_contents| owns the active session, and that it is a video
+  // session (a document session has a child WebContents), so that this getter
+  // never attaches a new Picture-in-Picture controller to |web_contents|.
+  auto* manager = PictureInPictureWindowManager::GetInstance();
+  if (!web_contents || manager->GetWebContents() != web_contents ||
+      manager->GetChildWebContents())
+    return v8::Null(isolate);
+  auto* controller = content::PictureInPictureWindowController::
+      GetOrCreateVideoPictureInPictureController(web_contents);
+  // Electron always creates video Picture-in-Picture windows with
+  // CreateVideoOverlayWindow(), which returns a VideoOverlayWindowViews.
+  auto* window =
+      static_cast<VideoOverlayWindowViews*>(controller->GetWindowForTesting());
+  if (!window || !window->IsVisible())
+    return v8::Null(isolate);
+
+  window->OnUpdateControlsBounds();
+
+  auto result = gin_helper::Dictionary::CreateEmpty(isolate);
+  result.Set("windowSize", window->GetBounds().size());
+  result.Set("originBounds", window->origin_for_testing()->bounds());
+  if (window->toggle_mute_button_for_testing())
+    result.Set("muteButtonBounds",
+               window->toggle_mute_button_for_testing()->bounds());
+  return result.GetHandle();
+}
+
 void Initialize(v8::Local<v8::Object> exports,
                 v8::Local<v8::Value> unused,
                 v8::Local<v8::Context> context,
@@ -660,6 +703,8 @@ void Initialize(v8::Local<v8::Object> exports,
       "commitPendingLocalStateWrites");
   dict.SetMethod<&ClearHeldPromiseForTesting>("clearHeldPromiseForTesting");
   dict.SetMethod<&TriggerV8FatalError>("triggerV8FatalError");
+  dict.SetMethod<&GetVideoPictureInPictureLayoutForTesting>(
+      "getVideoPictureInPictureLayoutForTesting");
   dict.SetMethod<&SetSystemPickerStubForTesting>(
       "setSystemPickerStubForTesting");
   dict.SetMethod<&GetSystemPickerStubOpenCount>("getSystemPickerStubOpenCount");
