@@ -2253,6 +2253,17 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       });
 
       describe('Maximized state', () => {
+        // On Linux 'maximize' is emitted when the window manager sets the
+        // maximized state, which it does before it resizes the window, so
+        // getBounds() can still return the old bounds at that point.
+        const waitForMaximizedBounds = async (original: Electron.Rectangle) => {
+          if (process.platform !== 'linux') return;
+          await waitUntil(() => {
+            const { width, height } = w.getBounds();
+            return width !== original.width || height !== original.height;
+          });
+        };
+
         it('checks normal bounds when maximized', async () => {
           const bounds = w.getBounds();
           const maximize = once(w, 'maximize');
@@ -2274,6 +2285,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           await maximize;
 
           const normal = w.getNormalBounds();
+          await waitForMaximizedBounds(original);
           const bounds = w.getBounds();
 
           expect(normal).toEqual(original);
@@ -2296,6 +2308,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           await maximize;
 
           const normal = w.getNormalBounds();
+          await waitForMaximizedBounds(original);
           const bounds = w.getBounds();
 
           expect(normal).toEqual(original);
