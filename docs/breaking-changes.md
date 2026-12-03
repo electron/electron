@@ -116,6 +116,21 @@ child that handles `SIGTERM` decides when, or whether, to exit. A child that
 ignores `SIGTERM` is no longer terminated by `kill()`; have it exit from its
 `SIGTERM` handler instead.
 
+### Behavior Changed: inspector commands that run JavaScript wait for a busy thread
+
+When debugging the main process, a utility process or a worker thread with
+`--inspect`, Chrome DevTools Protocol commands that can run JavaScript, such as
+`Runtime.evaluate`, `Runtime.callFunctionOn` and `Runtime.enable`, are no longer
+handled while that thread is busy running JavaScript. They now run once the
+thread returns to the event loop or pauses. Previously they ran in the middle of
+the busy code. To inspect a thread that does not return, pause it first, with
+`Debugger.pause` or the Pause button in DevTools, and evaluate in the pause.
+
+Commands that do not run JavaScript, such as `Debugger.enable`, `Debugger.pause`
+and the `Profiler` commands, still run while the thread is busy and may be
+answered before earlier commands that are waiting. This matches how Chromium
+handles renderer processes.
+
 ### Removed: `safeStorage.isEncryptionAvailable()`, `safeStorage.encryptString()` and `safeStorage.decryptString()`
 
 The synchronous `safeStorage` methods, deprecated in Electron 45, have been

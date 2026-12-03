@@ -7,10 +7,10 @@ Ensure that licenses for the dependencies introduced by Electron
 are included in `LICENSES.chromium.html`
 
 diff --git a/tools/licenses/licenses.py b/tools/licenses/licenses.py
-index 818189fa8e650c33b7cc0df7f117bba3da22ba13..af57142b0ed34f25ac61b73aaa384e5d3c154c70 100755
+index b11fc8ef8f4d814c265159c2201fd053069bc819..3b84ac11a1dce7925f285ecfc021498280798a54 100755
 --- a/tools/licenses/licenses.py
 +++ b/tools/licenses/licenses.py
-@@ -318,6 +318,36 @@ SPECIAL_CASES = {
+@@ -320,6 +320,36 @@ SPECIAL_CASES = {
      "License": "Apache-2.0",
      "License File": ["//third_party/sample3/the_license"],
    },
