@@ -116,6 +116,21 @@ child that handles `SIGTERM` decides when, or whether, to exit. A child that
 ignores `SIGTERM` is no longer terminated by `kill()`; have it exit from its
 `SIGTERM` handler instead.
 
+### Behavior Changed: inspector commands that run JavaScript wait for a busy thread
+
+When debugging the main process, a utility process or a worker thread with
+`--inspect`, Chrome DevTools Protocol commands that can run JavaScript, such as
+`Runtime.evaluate`, `Runtime.callFunctionOn` and `Runtime.enable`, are no longer
+handled while that thread is busy running JavaScript. They now run once the
+thread returns to the event loop or pauses. Previously they ran in the middle of
+the busy code. To inspect a thread that does not return, pause it first, with
+`Debugger.pause` or the Pause button in DevTools, and evaluate in the pause.
+
+Commands that do not run JavaScript, such as `Debugger.enable`, `Debugger.pause`
+and the `Profiler` commands, still run while the thread is busy and may be
+answered before earlier commands that are waiting. This matches how Chromium
+handles renderer processes.
+
 ### Removed: `safeStorage.isEncryptionAvailable()`, `safeStorage.encryptString()` and `safeStorage.decryptString()`
 
 The synchronous `safeStorage` methods, deprecated in Electron 45, have been
@@ -504,7 +519,7 @@ must also set `Sec-Fetch-Mode` to `navigate`.
 
 ### Removed: Unity desktop environment support on Linux
 
-Unity has not been the default desktop environment in Ubuntu LTS since version 16.04, which is not supported by current versions of Electron. The deprecation does not
+Unity has not been the default desktop environment in Ubuntu LTS since version 16.04, which is not supported by current versions of Electron. The removal does not
 prevent Electron from running on Unity if it is installed in a newer distribution, but it will no longer offer unique functionality. In general, Electron supports
 modern [Freedesktop](https://specifications.freedesktop.org/) standards on Linux rather than APIs which only work in specific environments.
 
@@ -901,7 +916,7 @@ npm install electron --save-dev --ignore-scripts
 # will download the binary on demand before starting electron process
 npx electron .
 
-# subsequent runs will used the binary downloaded from the first run
+# subsequent runs will use the binary downloaded from the first run
 npx electron .
 ```
 
@@ -1477,7 +1492,7 @@ See [crbug.com/332584706](https://issues.chromium.org/issues/332584706) for more
 
 ### Behavior Changed: `window.flashFrame(bool)` will flash dock icon continuously on macOS
 
-This brings the behavior to parity with Windows and Linux. Prior behavior: The first `flashFrame(true)` bounces the dock icon only once (using the [NSInformationalRequest](https://developer.apple.com/documentation/appkit/nsrequestuserattentiontype/nsinformationalrequest) level) and `flashFrame(false)` does nothing. New behavior: Flash continuously until `flashFrame(false)` is called. This uses the [NSCriticalRequest](https://developer.apple.com/documentation/appkit/nsrequestuserattentiontype/nscriticalrequest) level instead. To explicitly use `NSInformationalRequest` to cause a single dock icon bounce, it is still possible to use [`dock.bounce('informational')`](https://www.electronjs.org/docs/latest/api/dock#dockbouncetype-macos).
+This brings the behavior to parity with Windows and Linux. Prior behavior: The first `flashFrame(true)` bounces the dock icon only once (using the [NSInformationalRequest](https://developer.apple.com/documentation/appkit/nsapplication/requestuserattentiontype/informationalrequest?language=objc) level) and `flashFrame(false)` does nothing. New behavior: Flash continuously until `flashFrame(false)` is called. This uses the [NSCriticalRequest](https://developer.apple.com/documentation/appkit/nsapplication/requestuserattentiontype/criticalrequest?language=objc) level instead. To explicitly use `NSInformationalRequest` to cause a single dock icon bounce, it is still possible to use [`dock.bounce('informational')`](https://www.electronjs.org/docs/latest/api/dock#dockbouncetype-macos).
 
 ## Breaking API Changes (30.0)
 

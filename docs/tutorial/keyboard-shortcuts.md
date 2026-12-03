@@ -9,7 +9,7 @@ hide_title: false
 
 ## Accelerators
 
-Accelerators are strings that can be used to represent keyboard shortcuts throughout your Electron.
+Accelerators are strings that can be used to represent keyboard shortcuts throughout your Electron app.
 These strings can contain multiple modifier keys and a single key code joined by the `+` character.
 
 > [!NOTE]
@@ -146,7 +146,7 @@ globalShortcut.register('CommandOrControl+Alt+R', () => {
 })
 ```
 
-To later unregister a shortcut, you can use the [`globalShortcut.unregisterAccelerator`](../api/global-shortcut.md#globalshortcutunregisteraccelerator)
+To later unregister a shortcut, you can use the [`globalShortcut.unregister(accelerator)`](../api/global-shortcut.md#globalshortcutunregisteraccelerator)
 function.
 
 ```js title='Opening a dialog via accelerator (global)'
