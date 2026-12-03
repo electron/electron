@@ -1,0 +1,1785 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eusden Lin <eusdenlin@google.com>
+Date: Mon, 16 Nov 2026 16:49:43 -0800
+Subject: [M158] [chromecast] Validate PCM buffers and DRM subsample sizes
+
+Original change's description:
+> [chromecast] Validate PCM buffers and DRM subsample sizes
+>
+> Reject encrypted or unaligned PCM audio configs and buffers in the
+> Starboard media backend and renderer, and return an empty buffer instead
+> of crashing on invalid or unsupported PCM resampler inputs. Also verify
+> that non-EOS buffers are non-empty and that DRM subsample byte counts
+> match the final buffer size before updating decoder state or writing
+> samples.
+>
+> Bug: 562002448
+> Change-Id: I9342799ebea438619a972dcf8b1e4a24be4d3db0
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8775267
+> Reviewed-by: Richard Nichols <rknichols@google.com>
+> Commit-Queue: Eusden Lin <eusdenlin@google.com>
+> Reviewed-by: Shawn Quereshi <shawnq@google.com>
+> Cr-Commit-Position: refs/heads/main@{#1743788}
+
+(cherry picked from commit f672ed21f6f7e3689a056bb640383558a4e1fd37)
+
+Bug: 586356443,562002448
+Change-Id: I9342799ebea438619a972dcf8b1e4a24be4d3db0
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8827170
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8127@{#1821}
+Cr-Branched-From: df5c5abe6527926adf7ebf8540a8e6a0f9df7945-refs/heads/main@{#1727472}
+
+Electron adaptation notes (43-x-y): the StarboardAudioDecoder,
+StarboardVideoDecoder and DemuxerStreamReader validation hunks were
+re-applied onto this branch's older versions of those functions, which
+do not have the M158-only IsValidConfig() pre-check in SetConfig(),
+the has_pending_pre_init_push_ / CheckForInBandResolutionChange() video
+push path, or the on_first_push_cb_ callback (that block of the upstream
+hunk is dropped). demuxer_stream_reader.cc gains the
+base/numerics/safe_conversions.h include the new range check needs.
+The starboard_video_decoder_test.cc hunks are omitted because their
+M158 test context does not exist here; all other test and production
+hunks are unchanged.
+
+diff --git a/chromecast/starboard/media/media/drm_util.cc b/chromecast/starboard/media/media/drm_util.cc
+index 48449fd794e11b1833e8a3ccc570001b63e9d8ff..f176f5646f5977413fbb4c7fb49a78fc45c1f02f 100644
+--- a/chromecast/starboard/media/media/drm_util.cc
++++ b/chromecast/starboard/media/media/drm_util.cc
+@@ -39,6 +39,28 @@ StarboardDrmSampleInfo* DrmInfoWrapper::GetDrmSampleInfo() {
+   return drm_sample_info_.get();
+ }
+ 
++bool DrmInfoWrapper::VerifySubsamplesMatchSize(size_t buffer_size) const {
++  if (!drm_sample_info_) {
++    return true;
++  }
++
++  if (drm_sample_info_->subsample_mapping.empty()) {
++    return false;
++  }
++
++  base::CheckedNumeric<size_t> total_size = 0;
++  for (const StarboardDrmSubSampleMapping& subsample :
++       drm_sample_info_->subsample_mapping) {
++    if (subsample.clear_byte_count < 0 || subsample.encrypted_byte_count < 0) {
++      return false;
++    }
++    total_size += static_cast<size_t>(subsample.clear_byte_count);
++    total_size += static_cast<size_t>(subsample.encrypted_byte_count);
++  }
++
++  return total_size.IsValid() && total_size.ValueOrDie() == buffer_size;
++}
++
+ // static
+ bool DrmInfoWrapper::VerifySubsamplesMatchSize(
+     const CastDecoderBuffer& buffer) {
+@@ -53,6 +75,11 @@ bool DrmInfoWrapper::VerifySubsamplesMatchSize(
+ 
+   base::CheckedNumeric<size_t> total_size = 0;
+   for (const SubsampleEntry& subsample : decrypt_config->subsamples()) {
++    if (!base::IsValueInRangeForNumericType<int32_t>(subsample.clear_bytes) ||
++        !base::IsValueInRangeForNumericType<int32_t>(subsample.cypher_bytes)) {
++      LOG(ERROR) << "Subsample byte count exceeds supported range.";
++      return false;
++    }
+     total_size += subsample.clear_bytes;
+     total_size += subsample.cypher_bytes;
+   }
+@@ -67,6 +94,40 @@ bool DrmInfoWrapper::VerifySubsamplesMatchSize(
+   return true;
+ }
+ 
++// static
++bool DrmInfoWrapper::VerifySubsamplesMatchSize(
++    const ::media::DecoderBuffer& buffer) {
++  if (buffer.end_of_stream()) {
++    return true;
++  }
++
++  const ::media::DecryptConfig* decrypt_config = buffer.decrypt_config();
++  if (!decrypt_config || decrypt_config->subsamples().empty()) {
++    return true;
++  }
++
++  base::CheckedNumeric<size_t> total_size = 0;
++  for (const ::media::SubsampleEntry& subsample :
++       decrypt_config->subsamples()) {
++    if (!base::IsValueInRangeForNumericType<int32_t>(subsample.clear_bytes) ||
++        !base::IsValueInRangeForNumericType<int32_t>(subsample.cypher_bytes)) {
++      LOG(ERROR) << "Subsample byte count exceeds supported range.";
++      return false;
++    }
++    total_size += subsample.clear_bytes;
++    total_size += subsample.cypher_bytes;
++  }
++
++  if (!total_size.IsValid() || total_size.ValueOrDie() != buffer.size()) {
++    LOG(ERROR) << "Subsample sizes do not equal input size. Total size: "
++               << size_t{total_size.ValueOrDefault(0)}
++               << ", expected size: " << buffer.size();
++    return false;
++  }
++
++  return true;
++}
++
+ DrmInfoWrapper DrmInfoWrapper::Create(const CastDecoderBuffer& buffer) {
+   const CastDecryptConfig* decrypt_config = buffer.decrypt_config();
+   if (!decrypt_config) {
+diff --git a/chromecast/starboard/media/media/drm_util.h b/chromecast/starboard/media/media/drm_util.h
+index 133e019968e16f3b11603e7a1599e9ad18740ba1..d789d1e47ff6bc24426a75d575c08864398e015b 100644
+--- a/chromecast/starboard/media/media/drm_util.h
++++ b/chromecast/starboard/media/media/drm_util.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROMECAST_STARBOARD_MEDIA_MEDIA_DRM_UTIL_H_
+ #define CHROMECAST_STARBOARD_MEDIA_MEDIA_DRM_UTIL_H_
+ 
++#include <cstddef>
+ #include <memory>
+ #include <vector>
+ 
+@@ -40,6 +41,9 @@ class DrmInfoWrapper {
+   // Verifies that the subsamples in `buffer` match its data size.
+   static bool VerifySubsamplesMatchSize(const CastDecoderBuffer& buffer);
+ 
++  // Verifies that explicit subsample mappings in the buffer match its size.
++  static bool VerifySubsamplesMatchSize(const ::media::DecoderBuffer& buffer);
++
+   // DrmInfoWrapper is movable but not copyable.
+   DrmInfoWrapper(DrmInfoWrapper&& other);
+   DrmInfoWrapper& operator=(DrmInfoWrapper&& other);
+@@ -52,6 +56,10 @@ class DrmInfoWrapper {
+   // there is no sample info.
+   StarboardDrmSampleInfo* GetDrmSampleInfo();
+ 
++  // Verifies that the subsample mappings owned by this wrapper match the given
++  // buffer size, or returns true if this wrapper is unencrypted.
++  bool VerifySubsamplesMatchSize(size_t buffer_size) const;
++
+  private:
+   // Constructs a DrmInfoWrapper for unencrypted content. GetDrmSampleInfo()
+   // will return null.
+diff --git a/chromecast/starboard/media/media/drm_util_test.cc b/chromecast/starboard/media/media/drm_util_test.cc
+index 70c75872c1daef5566d1cda4448f3be938000f22..ea42beb95c0e4d2223fe33a6ca5423003999be17 100644
+--- a/chromecast/starboard/media/media/drm_util_test.cc
++++ b/chromecast/starboard/media/media/drm_util_test.cc
+@@ -5,6 +5,8 @@
+ #include "chromecast/starboard/media/media/drm_util.h"
+ 
+ #include <array>
++#include <cstddef>
++#include <cstdint>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -237,10 +239,87 @@ TEST(DrmUtilTest, VerifySubsamplesMatchSizeDetectsInvalidSizes) {
+   std::unique_ptr<::media::DecryptConfig> decrypt_config_3 =
+       ::media::DecryptConfig::CreateCencConfig(
+           std::string(kId), std::string(kIv), {valid_subsample});
+-  auto buffer_3 = base::MakeRefCounted<DecoderBufferAdapter>(
+-      CreateChromiumBuffer(std::move(decrypt_config_3), kBufferData));
++  scoped_refptr<::media::DecoderBuffer> chromium_buffer_3 =
++      CreateChromiumBuffer(std::move(decrypt_config_3), kBufferData);
++  EXPECT_TRUE(DrmInfoWrapper::VerifySubsamplesMatchSize(*chromium_buffer_3));
++  auto buffer_3 = base::MakeRefCounted<DecoderBufferAdapter>(chromium_buffer_3);
+ 
+   EXPECT_TRUE(DrmInfoWrapper::VerifySubsamplesMatchSize(*buffer_3));
++
++  // Empty explicit subsamples on a Chromium DecoderBuffer means the whole
++  // buffer is encrypted.
++  std::unique_ptr<::media::DecryptConfig> empty_subsamples_config =
++      ::media::DecryptConfig::CreateCencConfig(
++          std::string(kId), std::string(kIv), /*subsamples=*/{});
++  scoped_refptr<::media::DecoderBuffer> chromium_buffer_4 =
++      CreateChromiumBuffer(std::move(empty_subsamples_config), kBufferData);
++  EXPECT_TRUE(DrmInfoWrapper::VerifySubsamplesMatchSize(*chromium_buffer_4));
++
++  // Mismatched explicit subsamples on a Chromium DecoderBuffer must fail.
++  std::unique_ptr<::media::DecryptConfig> mismatched_config =
++      ::media::DecryptConfig::CreateCencConfig(
++          std::string(kId), std::string(kIv), {::media::SubsampleEntry(3, 3)});
++  scoped_refptr<::media::DecoderBuffer> chromium_buffer_5 =
++      CreateChromiumBuffer(std::move(mismatched_config), kBufferData);
++  EXPECT_FALSE(DrmInfoWrapper::VerifySubsamplesMatchSize(*chromium_buffer_5));
++
++  // Subsample counts exceeding INT32_MAX must fail cleanly rather than
++  // crashing in checked casts.
++  std::unique_ptr<::media::DecryptConfig> oversized_subsample_config =
++      ::media::DecryptConfig::CreateCencConfig(
++          std::string(kId), std::string(kIv),
++          {::media::SubsampleEntry(0x80000000u, 0)});
++  scoped_refptr<::media::DecoderBuffer> chromium_buffer_6 =
++      CreateChromiumBuffer(std::move(oversized_subsample_config), kBufferData);
++  EXPECT_FALSE(DrmInfoWrapper::VerifySubsamplesMatchSize(*chromium_buffer_6));
++}
++
++TEST(DrmUtilTest, VerifyWrapperSubsamplesMatchBufferSize) {
++  scoped_refptr<::media::DecoderBuffer> unencrypted_buffer =
++      CreateChromiumBuffer(nullptr);
++  DrmInfoWrapper unencrypted = DrmInfoWrapper::Create(*unencrypted_buffer);
++  EXPECT_TRUE(unencrypted.VerifySubsamplesMatchSize(kDefaultBufferData.size()));
++  EXPECT_TRUE(unencrypted.VerifySubsamplesMatchSize(0));
++
++  constexpr std::array<uint8_t, 24> kEncryptedData = {};
++  constexpr std::string_view kId = "drm_id";
++  constexpr std::string_view kIv = "0123456789abcdef";
++  std::unique_ptr<::media::DecryptConfig> decrypt_config =
++      ::media::DecryptConfig::CreateCencConfig(
++          std::string(kId), std::string(kIv), {::media::SubsampleEntry(8, 16)});
++  ASSERT_NE(decrypt_config, nullptr);
++  auto cast_buffer = base::MakeRefCounted<DecoderBufferAdapter>(
++      CreateChromiumBuffer(std::move(decrypt_config), kEncryptedData));
++  DrmInfoWrapper wrapper = DrmInfoWrapper::Create(*cast_buffer);
++  ASSERT_NE(wrapper.GetDrmSampleInfo(), nullptr);
++
++  EXPECT_TRUE(wrapper.VerifySubsamplesMatchSize(24));
++  EXPECT_FALSE(wrapper.VerifySubsamplesMatchSize(12));
++  EXPECT_FALSE(wrapper.VerifySubsamplesMatchSize(16));
++  EXPECT_FALSE(wrapper.VerifySubsamplesMatchSize(48));
++
++  wrapper.GetDrmSampleInfo()->subsample_mapping = {};
++  EXPECT_FALSE(wrapper.VerifySubsamplesMatchSize(0));
++
++  const StarboardDrmSubSampleMapping kNegativeClear = {
++      .clear_byte_count = -1, .encrypted_byte_count = 6};
++  wrapper.GetDrmSampleInfo()->subsample_mapping =
++      base::span_from_ref(kNegativeClear);
++  EXPECT_FALSE(wrapper.VerifySubsamplesMatchSize(5));
++
++  const StarboardDrmSubSampleMapping kNegativeEncrypted = {
++      .clear_byte_count = 6, .encrypted_byte_count = -1};
++  wrapper.GetDrmSampleInfo()->subsample_mapping =
++      base::span_from_ref(kNegativeEncrypted);
++  EXPECT_FALSE(wrapper.VerifySubsamplesMatchSize(5));
++
++  constexpr auto kOverflowMappings =
++      std::to_array<StarboardDrmSubSampleMapping>(
++          {{.clear_byte_count = 0x40000000, .encrypted_byte_count = 0x40000000},
++           {.clear_byte_count = 0x40000000,
++            .encrypted_byte_count = 0x40000005}});
++  wrapper.GetDrmSampleInfo()->subsample_mapping = kOverflowMappings;
++  EXPECT_FALSE(wrapper.VerifySubsamplesMatchSize(5));
+ }
+ 
+ }  // namespace
+diff --git a/chromecast/starboard/media/media/starboard_audio_decoder.cc b/chromecast/starboard/media/media/starboard_audio_decoder.cc
+index dfd818b81346a16405387a9efffdad070bdc3eac..0d01de74409f00b9ef49393648c1b9852e4d471a 100644
+--- a/chromecast/starboard/media/media/starboard_audio_decoder.cc
++++ b/chromecast/starboard/media/media/starboard_audio_decoder.cc
+@@ -14,6 +14,7 @@
+ #include "base/containers/heap_array.h"
+ #include "base/containers/span.h"
+ #include "base/logging.h"
++#include "base/numerics/safe_conversions.h"
+ #include "chromecast/public/media/cast_decoder_buffer.h"
+ #include "chromecast/starboard/chromecast/starboard_cast_api/cast_starboard_api_types.h"
+ #include "chromecast/starboard/media/media/drm_util.h"
+@@ -124,10 +125,15 @@ std::optional<EncryptionScheme> StarboardAudioDecoder::GetEncryptionScheme() {
+ bool StarboardAudioDecoder::SetConfig(const AudioConfig& config) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+-  if ((config.codec == kCodecPCM || config.codec == kCodecPCM_S16BE) &&
+-      config.channel_number > 8) {
+-    LOG(ERROR) << "Config channels exceeds 8, which is not supported.";
+-    return false;
++  if (config.codec == kCodecPCM || config.codec == kCodecPCM_S16BE) {
++    if (config.is_encrypted()) {
++      LOG(ERROR) << "Encrypted PCM audio is not supported.";
++      return false;
++    }
++    if (config.channel_number > 8) {
++      LOG(ERROR) << "Config channels exceeds 8, which is not supported.";
++      return false;
++    }
+   }
+ 
+   config_ = config;
+@@ -179,6 +185,24 @@ BufferStatus StarboardAudioDecoder::PushBuffer(CastDecoderBuffer* buffer) {
+ 
+   DCHECK(audio_sample_info_);
+ 
++  if (!buffer->data() || buffer->data_size() == 0) {
++    LOG(ERROR) << "Empty audio buffers are not supported.";
++    return BufferStatus::kBufferFailed;
++  }
++
++  if (audio_sample_info_->codec == kStarboardAudioCodecPcm) {
++    if (buffer->decrypt_config() != nullptr) {
++      LOG(ERROR) << "Encrypted PCM audio buffers are not supported.";
++      return BufferStatus::kBufferFailed;
++    }
++    if (!IsValidPcmBufferSize(format_to_decode_to_, config_.sample_format,
++                              audio_sample_info_->number_of_channels,
++                              buffer->data_size())) {
++      LOG(ERROR) << "Invalid PCM audio buffer size: " << buffer->data_size();
++      return BufferStatus::kBufferFailed;
++    }
++  }
++
+   // SAFETY: This is not safe, but is necessary since the CastDecoderBuffer API
+   // only exposes its data as a pointer + size.
+   //
+@@ -198,16 +222,27 @@ BufferStatus StarboardAudioDecoder::PushBuffer(CastDecoderBuffer* buffer) {
+     data_copy = base::HeapArray<uint8_t>::CopiedFrom(buffer_span);
+   }
+ 
++  DrmInfoWrapper drm_info = DrmInfoWrapper::Create(*buffer);
++  if (data_copy.empty() ||
++      !base::IsValueInRangeForNumericType<int>(data_copy.size()) ||
++      !drm_info.VerifySubsamplesMatchSize(data_copy.size())) {
++    LOG(ERROR) << "Invalid audio buffer size or DRM subsample mismatch.";
++    return BufferStatus::kBufferFailed;
++  }
++
+   StarboardSampleInfo sample = {};
+   sample.type = kStarboardMediaTypeAudio;
+   sample.timestamp = buffer->timestamp();
+   sample.side_data = base::span<const StarboardSampleSideData>();
+   sample.audio_sample_info = *audio_sample_info_;
+ 
+-  decoded_bytes_ += data_copy.size();
+-
+-  return PushBufferInternal(std::move(sample), DrmInfoWrapper::Create(*buffer),
+-                            std::move(data_copy));
++  const size_t copy_size = data_copy.size();
++  const BufferStatus status = PushBufferInternal(
++      std::move(sample), std::move(drm_info), std::move(data_copy));
++  if (status != BufferStatus::kBufferFailed) {
++    decoded_bytes_ += copy_size;
++  }
++  return status;
+ }
+ 
+ void StarboardAudioDecoder::GetStatistics(Statistics* statistics) {
+diff --git a/chromecast/starboard/media/media/starboard_audio_decoder_test.cc b/chromecast/starboard/media/media/starboard_audio_decoder_test.cc
+index 07bd76f52362e42edd23cfcc20ca3a72d8effaac..0d044be9ba0f0ba0e50284d011a30733dd9e4301 100644
+--- a/chromecast/starboard/media/media/starboard_audio_decoder_test.cc
++++ b/chromecast/starboard/media/media/starboard_audio_decoder_test.cc
+@@ -4,12 +4,14 @@
+ 
+ #include "chromecast/starboard/media/media/starboard_audio_decoder.h"
+ 
++#include <array>
+ #include <cstdint>
+ #include <cstring>
+ #include <memory>
+ #include <vector>
+ 
+ #include "base/logging.h"
++#include "base/test/mock_callback.h"
+ #include "base/test/task_environment.h"
+ #include "chromecast/media/base/cast_decoder_buffer_impl.h"
+ #include "chromecast/media/cma/base/decoder_buffer_adapter.h"
+@@ -184,7 +186,9 @@ class StarboardAudioDecoderTest : public ::testing::Test {
+     StarboardDrmKeyTracker::GetInstance().ClearStateForTesting();
+   }
+ 
+-  ~StarboardAudioDecoderTest() override = default;
++  ~StarboardAudioDecoderTest() override {
++    StarboardDrmKeyTracker::GetInstance().ClearStateForTesting();
++  }
+ 
+   // This should be destructed last.
+   base::test::SingleThreadTaskEnvironment task_environment_;
+@@ -698,6 +702,184 @@ TEST_F(StarboardAudioDecoderTest, ConvertsPcmToS16ForPushBeforeInitialization) {
+   decoder.Initialize(&fake_player_);
+ }
+ 
++struct PcmFormatCase {
++  AudioCodec codec;
++  SampleFormat sample_format;
++  int bytes_per_channel;
++};
++
++constexpr auto kPcmFormatCases = std::to_array<PcmFormatCase>({
++    {.codec = AudioCodec::kCodecPCM,
++     .sample_format = SampleFormat::kSampleFormatS32,
++     .bytes_per_channel = 4},
++    {.codec = AudioCodec::kCodecPCM,
++     .sample_format = SampleFormat::kSampleFormatS24,
++     .bytes_per_channel = 3},
++    {.codec = AudioCodec::kCodecPCM,
++     .sample_format = SampleFormat::kSampleFormatPlanarS16,
++     .bytes_per_channel = 2},
++    {.codec = AudioCodec::kCodecPCM,
++     .sample_format = SampleFormat::kSampleFormatS16,
++     .bytes_per_channel = 2},
++    {.codec = AudioCodec::kCodecPCM_S16BE,
++     .sample_format = SampleFormat::kSampleFormatS16,
++     .bytes_per_channel = 2},
++});
++
++AudioConfig CreatePcmConfig(
++    const PcmFormatCase& format_case,
++    EncryptionScheme encryption_scheme = EncryptionScheme::kUnencrypted) {
++  AudioConfig config;
++  config.codec = format_case.codec;
++  config.channel_layout = ChannelLayout::STEREO;
++  config.sample_format = format_case.sample_format;
++  config.bytes_per_channel = format_case.bytes_per_channel;
++  config.channel_number = 2;
++  config.samples_per_second = 48000;
++  config.encryption_scheme = encryption_scheme;
++  return config;
++}
++
++TEST_F(StarboardAudioDecoderTest, RejectsEncryptedPcmConfig) {
++  for (const PcmFormatCase& format_case : kPcmFormatCases) {
++    for (EncryptionScheme scheme :
++         {EncryptionScheme::kAesCtr, EncryptionScheme::kAesCbc}) {
++      AudioConfig config = CreatePcmConfig(format_case, scheme);
++
++      StarboardAudioDecoder decoder(starboard_.get());
++      EXPECT_FALSE(decoder.SetConfig(config));
++      EXPECT_EQ(decoder.GetAudioSampleInfo(), std::nullopt);
++
++      config.encryption_scheme = EncryptionScheme::kUnencrypted;
++      EXPECT_TRUE(decoder.SetConfig(config));
++    }
++  }
++}
++
++TEST_F(StarboardAudioDecoderTest,
++       RejectsEncryptedPcmBufferAfterUnencryptedConfig) {
++  constexpr char kKeyId[] = "key_id";
++  constexpr char kIv[] = "abcdefghijklmnop";
++  StarboardDrmKeyTracker::GetInstance().AddKey(kKeyId, "session_id");
++
++  const std::vector<uint8_t> buffer_data(24, 0xAB);
++  std::unique_ptr<::media::DecryptConfig> decrypt_config =
++      ::media::DecryptConfig::CreateCencConfig(
++          kKeyId, kIv, {::media::SubsampleEntry(0, buffer_data.size())});
++  ASSERT_NE(decrypt_config, nullptr);
++  scoped_refptr<::media::DecoderBuffer> decoder_buffer =
++      ::media::DecoderBuffer::CopyFrom(buffer_data);
++  decoder_buffer->set_decrypt_config(std::move(decrypt_config));
++  auto encrypted_buffer =
++      base::MakeRefCounted<DecoderBufferAdapter>(decoder_buffer);
++
++  EXPECT_CALL(*starboard_, WriteSample).Times(0);
++
++  for (const PcmFormatCase& format_case : kPcmFormatCases) {
++    const AudioConfig config = CreatePcmConfig(format_case);
++
++    StarboardAudioDecoder decoder(starboard_.get());
++    MockDelegate delegate;
++    base::MockOnceClosure first_push_cb;
++    EXPECT_CALL(first_push_cb, Run()).Times(0);
++
++    decoder.Initialize(&fake_player_);
++    ASSERT_TRUE(decoder.SetConfig(config));
++    decoder.SetDelegate(&delegate);
++    decoder.SetOnFirstPushCallback(first_push_cb.Get());
++
++    EXPECT_EQ(decoder.PushBuffer(encrypted_buffer.get()),
++              MediaPipelineBackend::BufferStatus::kBufferFailed);
++
++    MediaPipelineBackend::AudioDecoder::Statistics stats = {};
++    decoder.GetStatistics(&stats);
++    EXPECT_EQ(stats.decoded_bytes, 0u);
++  }
++}
++
++TEST_F(StarboardAudioDecoderTest, RejectsUnalignedOrSubSamplePcmBuffer) {
++  struct UnalignedPcmCase {
++    PcmFormatCase format;
++    size_t buffer_size;
++  };
++  constexpr auto kUnalignedCases = std::to_array<UnalignedPcmCase>({
++      // Sub-sample 1-byte S32 buffer.
++      {.format = {.codec = AudioCodec::kCodecPCM,
++                  .sample_format = SampleFormat::kSampleFormatS32,
++                  .bytes_per_channel = 4},
++       .buffer_size = 1},
++      // Sample-unaligned 5-byte S32 buffer.
++      {.format = {.codec = AudioCodec::kCodecPCM,
++                  .sample_format = SampleFormat::kSampleFormatS32,
++                  .bytes_per_channel = 4},
++       .buffer_size = 5},
++      // Frame-unaligned 4-byte stereo S32 buffer (one channel missing).
++      {.format = {.codec = AudioCodec::kCodecPCM,
++                  .sample_format = SampleFormat::kSampleFormatS32,
++                  .bytes_per_channel = 4},
++       .buffer_size = 4},
++      // Sample-unaligned 5-byte stereo S24 buffer.
++      {.format = {.codec = AudioCodec::kCodecPCM,
++                  .sample_format = SampleFormat::kSampleFormatS24,
++                  .bytes_per_channel = 3},
++       .buffer_size = 5},
++      // Plane-unaligned 2-byte stereo PlanarS16 buffer.
++      {.format = {.codec = AudioCodec::kCodecPCM,
++                  .sample_format = SampleFormat::kSampleFormatPlanarS16,
++                  .bytes_per_channel = 2},
++       .buffer_size = 2},
++  });
++
++  EXPECT_CALL(*starboard_, WriteSample).Times(0);
++
++  for (const UnalignedPcmCase& test_case : kUnalignedCases) {
++    const AudioConfig config = CreatePcmConfig(test_case.format);
++    const std::vector<uint8_t> buffer_data(test_case.buffer_size, 0x7F);
++    auto buffer = base::MakeRefCounted<DecoderBufferAdapter>(
++        ::media::DecoderBuffer::CopyFrom(buffer_data));
++
++    StarboardAudioDecoder decoder(starboard_.get());
++    MockDelegate delegate;
++    base::MockOnceClosure first_push_cb;
++    EXPECT_CALL(first_push_cb, Run()).Times(0);
++
++    decoder.Initialize(&fake_player_);
++    ASSERT_TRUE(decoder.SetConfig(config));
++    decoder.SetDelegate(&delegate);
++    decoder.SetOnFirstPushCallback(first_push_cb.Get());
++
++    EXPECT_EQ(decoder.PushBuffer(buffer.get()),
++              MediaPipelineBackend::BufferStatus::kBufferFailed);
++
++    MediaPipelineBackend::AudioDecoder::Statistics stats = {};
++    decoder.GetStatistics(&stats);
++    EXPECT_EQ(stats.decoded_bytes, 0u);
++  }
++}
++
++TEST_F(StarboardAudioDecoderTest,
++       RejectsEmptyNonEosBufferBeforeInitialization) {
++  EXPECT_CALL(*starboard_, WriteSample).Times(0);
++
++  auto empty_buffer = base::MakeRefCounted<DecoderBufferAdapter>(
++      base::MakeRefCounted<::media::DecoderBuffer>(0));
++
++  StarboardAudioDecoder decoder(starboard_.get());
++  MockDelegate delegate;
++  base::MockOnceClosure first_push_cb;
++  EXPECT_CALL(first_push_cb, Run()).Times(0);
++
++  ASSERT_TRUE(decoder.SetConfig(GetBasicConfig()));
++  decoder.SetDelegate(&delegate);
++  decoder.SetOnFirstPushCallback(first_push_cb.Get());
++
++  EXPECT_EQ(decoder.PushBuffer(empty_buffer.get()),
++            MediaPipelineBackend::BufferStatus::kBufferFailed);
++
++  // Initializing after a rejected buffer must not replay a failed push.
++  decoder.Initialize(&fake_player_);
++}
++
+ }  // namespace
+ }  // namespace media
+ }  // namespace chromecast
+diff --git a/chromecast/starboard/media/media/starboard_decoder.cc b/chromecast/starboard/media/media/starboard_decoder.cc
+index 3a6133675fe83accc57bb41869e65abb00033cb9..21637de9cdd7f8440d48060104053da6c5123ea2 100644
+--- a/chromecast/starboard/media/media/starboard_decoder.cc
++++ b/chromecast/starboard/media/media/starboard_decoder.cc
+@@ -114,7 +114,12 @@ BufferStatus StarboardDecoder::PushBufferInternal(
+     DrmInfoWrapper drm_info,
+     base::HeapArray<uint8_t> buffer_data) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+-  CHECK(!buffer_data.empty());
++  if (buffer_data.empty() ||
++      !base::IsValueInRangeForNumericType<int>(buffer_data.size()) ||
++      !drm_info.VerifySubsamplesMatchSize(buffer_data.size())) {
++    LOG(ERROR) << "Invalid buffer size or DRM subsample mismatch.";
++    return BufferStatus::kBufferFailed;
++  }
+ 
+   if (!player_) {
+     if (pending_first_push_) {
+diff --git a/chromecast/starboard/media/media/starboard_resampler.cc b/chromecast/starboard/media/media/starboard_resampler.cc
+index e0b364cb572cb6ffc67e8b5915c550881d275ce1..f8851bae387263b8686e639d1f76488670fe6ff3 100644
+--- a/chromecast/starboard/media/media/starboard_resampler.cc
++++ b/chromecast/starboard/media/media/starboard_resampler.cc
+@@ -6,10 +6,13 @@
+ 
+ #include <array>
+ #include <cmath>
++#include <cstddef>
++#include <optional>
++#include <vector>
+ 
+-#include "base/check_op.h"
+ #include "base/logging.h"
+ #include "base/numerics/byte_conversions.h"
++#include "base/numerics/safe_math.h"
+ #include "chromecast/starboard/chromecast/starboard_cast_api/cast_starboard_api_types.h"
+ 
+ namespace chromecast {
+@@ -95,46 +98,38 @@ void WriteDoubleToFloat(double in, base::span<uint8_t> out) {
+       base::allow_nonunique_obj, static_cast<float>(in)));
+ }
+ 
+-// Returns the number of bytes per channel for `format`. `format` must not be
+-// unknown.
+-//
+-// Note that this is different from the implementation of
+-// ::media::SampleFormatToBitsPerChannel(). That one maps S24 to 4 bytes instead
+-// of 3.
+-size_t BytesPerChannel(SampleFormat format) {
++// Returns the number of bytes per channel for the given format, or nullopt if
++// unsupported. Note that this differs from
++// ::media::SampleFormatToBitsPerChannel(), which maps S24 to 4 bytes instead of
++// 3.
++std::optional<size_t> TryGetBytesPerChannel(SampleFormat format) {
+   switch (format) {
+-    case chromecast::media::kSampleFormatU8: {
++    case chromecast::media::kSampleFormatU8:
+       return 1u;
+-    }
+     case chromecast::media::kSampleFormatPlanarS16:
+-    case chromecast::media::kSampleFormatS16: {
++    case chromecast::media::kSampleFormatS16:
+       return 2u;
+-    }
+-    case chromecast::media::kSampleFormatS24: {
++    case chromecast::media::kSampleFormatS24:
+       return 3u;
+-    }
+     case chromecast::media::kSampleFormatPlanarS32:
+     case chromecast::media::kSampleFormatS32:
+     case chromecast::media::kSampleFormatF32:
+-    case chromecast::media::kSampleFormatPlanarF32: {
++    case chromecast::media::kSampleFormatPlanarF32:
+       return 4u;
+-    }
+-    default: {
+-      LOG(FATAL) << "Unsupported sample format: " << format;
+-    }
++    default:
++      return std::nullopt;
+   }
+ }
+ 
+-// Returns the number of bytes per channel for `format`.
+-int BytesPerChannel(StarboardPcmSampleFormat format) {
++std::optional<size_t> TryGetBytesPerChannel(StarboardPcmSampleFormat format) {
+   switch (format) {
+     case kStarboardPcmSampleFormatS16:
+-      return 2;
++      return 2u;
+     case kStarboardPcmSampleFormatS32:
+     case kStarboardPcmSampleFormatF32:
+-      return 4;
++      return 4u;
+     default:
+-      LOG(FATAL) << "Unsupported StarboardPcmSampleFormat: " << format;
++      return std::nullopt;
+   }
+ }
+ 
+@@ -142,7 +137,7 @@ int BytesPerChannel(StarboardPcmSampleFormat format) {
+ // double. `in_audio_codec` is needed because Big Endian S16 data is treated as
+ // its own codec (kCodecPCM_S16BE).
+ //
+-// This function crashes if an invalid in_sample_format is passed to it.
++// Returns nullptr if an unsupported in_sample_format is passed to it.
+ ToDoubleFn GetInputConversionFunction(SampleFormat in_sample_format,
+                                       AudioCodec in_audio_codec) {
+   switch (in_sample_format) {
+@@ -166,13 +161,16 @@ ToDoubleFn GetInputConversionFunction(SampleFormat in_sample_format,
+       return &FloatToDouble;
+     }
+     default: {
+-      LOG(FATAL) << "Unsupported input format: " << in_sample_format;
++      LOG(ERROR) << "Unsupported input format: " << in_sample_format;
++      return nullptr;
+     }
+   }
+ }
+ 
+ // Returns the conversion function needed to convert double values to
+ // `out_sample_format`.
++//
++// Returns nullptr if an unsupported out_sample_format is passed to it.
+ ToOutputFn GetOutputConversionFunction(
+     StarboardPcmSampleFormat out_sample_format) {
+   switch (out_sample_format) {
+@@ -186,7 +184,8 @@ ToOutputFn GetOutputConversionFunction(
+       return &WriteDoubleToFloat;
+     }
+     default: {
+-      LOG(FATAL) << "Unsupported output format: " << out_sample_format;
++      LOG(ERROR) << "Unsupported output format: " << out_sample_format;
++      return nullptr;
+     }
+   }
+ }
+@@ -199,14 +198,19 @@ base::HeapArray<uint8_t> ResamplePCM(base::span<const uint8_t> in_data,
+                                      SampleFormat in_sample_format,
+                                      StarboardPcmSampleFormat out_sample_format,
+                                      AudioCodec in_audio_codec) {
+-  DCHECK_GT(num_channels, 0);
+-
+-  const size_t in_bytes_per_channel = BytesPerChannel(in_sample_format);
+-  const size_t out_bytes_per_channel = BytesPerChannel(out_sample_format);
+-
+-  auto out_data = base::HeapArray<uint8_t>::WithSize(
+-      (in_data.size() * out_bytes_per_channel) / in_bytes_per_channel);
++  if (!IsValidPcmBufferSize(out_sample_format, in_sample_format, num_channels,
++                            in_data.size())) {
++    LOG(ERROR) << "Invalid PCM input parameters for resampling: byte_size="
++               << in_data.size() << ", channels=" << num_channels
++               << ", in_format=" << in_sample_format
++               << ", out_format=" << out_sample_format;
++    return {};
++  }
+ 
++  const std::optional<size_t> in_bytes_per_channel =
++      TryGetBytesPerChannel(in_sample_format);
++  const std::optional<size_t> out_bytes_per_channel =
++      TryGetBytesPerChannel(out_sample_format);
+   // These two functions are used to convert any input type to any output type.
+   // The conversion goes:
+   //   input -> double -> output
+@@ -216,6 +220,24 @@ base::HeapArray<uint8_t> ResamplePCM(base::span<const uint8_t> in_data,
+       GetInputConversionFunction(in_sample_format, in_audio_codec);
+   const ToOutputFn write_output_type =
+       GetOutputConversionFunction(out_sample_format);
++  if (!in_bytes_per_channel.has_value() || !out_bytes_per_channel.has_value() ||
++      convert_to_double == nullptr || write_output_type == nullptr) {
++    LOG(ERROR) << "Unsupported PCM conversion formats: in_format="
++               << in_sample_format << ", out_format=" << out_sample_format;
++    return {};
++  }
++
++  const size_t total_samples = in_data.size() / *in_bytes_per_channel;
++  const base::CheckedNumeric<size_t> out_size =
++      (*in_bytes_per_channel == *out_bytes_per_channel)
++          ? base::CheckedNumeric<size_t>(in_data.size())
++          : base::CheckMul(total_samples, *out_bytes_per_channel);
++  if (!out_size.IsValid()) {
++    LOG(ERROR) << "PCM output buffer size overflow.";
++    return {};
++  }
++
++  auto out_data = base::HeapArray<uint8_t>::WithSize(out_size.ValueOrDie());
+ 
+   const bool is_input_planar =
+       in_sample_format == chromecast::media::kSampleFormatPlanarS16 ||
+@@ -226,6 +248,7 @@ base::HeapArray<uint8_t> ResamplePCM(base::span<const uint8_t> in_data,
+       is_input_planar ? static_cast<size_t>(num_channels) : 1u;
+ 
+   std::vector<size_t> plane_offsets;
++  plane_offsets.reserve(num_planes);
+   for (size_t plane = 0; plane < num_planes; ++plane) {
+     plane_offsets.push_back(plane * (in_data.size() / num_planes));
+   }
+@@ -241,16 +264,15 @@ base::HeapArray<uint8_t> ResamplePCM(base::span<const uint8_t> in_data,
+   //   AAAABBBB
+   // whereas 4 samples of interleaved data would be:
+   //   ABABABAB
+-  for (size_t i = 0;
+-       i * static_cast<size_t>(in_bytes_per_channel) < in_data.size(); ++i) {
++  for (size_t i = 0; i < total_samples; ++i) {
+     const size_t plane = i % num_planes;
+     const size_t index_by_plane = i / num_planes;
+ 
+     write_output_type(
+         convert_to_double(in_data.subspan(
+-            plane_offsets[plane] + index_by_plane * in_bytes_per_channel,
+-            in_bytes_per_channel)),
+-        out_data.subspan(i * out_bytes_per_channel, out_bytes_per_channel));
++            plane_offsets[plane] + index_by_plane * *in_bytes_per_channel,
++            *in_bytes_per_channel)),
++        out_data.subspan(i * *out_bytes_per_channel, *out_bytes_per_channel));
+   }
+ 
+   return out_data;
+@@ -270,10 +292,8 @@ bool RequiresResampling(StarboardPcmSampleFormat format_to_decode_to,
+   return !same_format;
+ }
+ 
+-// Converts from chromium SampleFormat to cast SampleFormat.
+-//
+-// TODO(crbug.com/323610278): remove this after deprecating CMA.
+-SampleFormat ToCastSampleFormat(::media::SampleFormat format) {
++std::optional<SampleFormat> TryToCastSampleFormat(
++    ::media::SampleFormat format) {
+   switch (format) {
+     case ::media::kSampleFormatU8:
+       return kSampleFormatU8;
+@@ -294,43 +314,23 @@ SampleFormat ToCastSampleFormat(::media::SampleFormat format) {
+     case ::media::kSampleFormatPlanarS32:
+       return kSampleFormatPlanarS32;
+     default:
+-      LOG(FATAL) << "Unsupported ::media::SampleFormat: " << format;
++      return std::nullopt;
+   }
+ }
+ 
+-// Converts from chromium AudioCodec to cast AudioCodec.
++// Converts supported Chromium PCM AudioCodec values to Cast AudioCodec.
+ //
+ // TODO(crbug.com/323610278): remove this after deprecating CMA.
+-AudioCodec ToCastAudioCodec(::media::AudioCodec codec) {
++std::optional<AudioCodec> TryToCastAudioCodec(::media::AudioCodec codec) {
+   switch (codec) {
+-    case ::media::AudioCodec::kAAC:
+-      return kCodecAAC;
+-    case ::media::AudioCodec::kMP3:
+-      return kCodecMP3;
+     case ::media::AudioCodec::kPCM:
+       return kCodecPCM;
+     case ::media::AudioCodec::kPCM_S16BE:
+       return kCodecPCM_S16BE;
+-    case ::media::AudioCodec::kVorbis:
+-      return kCodecVorbis;
+-    case ::media::AudioCodec::kOpus:
+-      return kCodecOpus;
+-    case ::media::AudioCodec::kFLAC:
+-      return kCodecFLAC;
+-    case ::media::AudioCodec::kEAC3:
+-      return kCodecEAC3;
+-    case ::media::AudioCodec::kAC3:
+-      return kCodecAC3;
+-    case ::media::AudioCodec::kMpegHAudio:
+-      return kCodecMpegHAudio;
+-    case ::media::AudioCodec::kDTS:
+-      return kCodecDTS;
+-    case ::media::AudioCodec::kDTSXP2:
+-      return kCodecDTSXP2;
+-    case ::media::AudioCodec::kDTSE:
+-      return kCodecDTSE;
+     default:
+-      LOG(FATAL) << "Unsupported audio codec: " << codec;
++      LOG(ERROR) << "Unsupported PCM audio codec: " << codec << " ("
++                 << static_cast<int>(codec) << ")";
++      return std::nullopt;
+   }
+ }
+ 
+@@ -342,6 +342,20 @@ base::HeapArray<uint8_t> ResamplePCMAudioDataForStarboard(
+     AudioCodec audio_codec,
+     int audio_channels,
+     base::span<const uint8_t> in_data) {
++  if (audio_codec != AudioCodec::kCodecPCM &&
++      audio_codec != AudioCodec::kCodecPCM_S16BE) {
++    LOG(ERROR) << "Unsupported PCM audio codec: " << audio_codec;
++    return {};
++  }
++  if (!IsValidPcmBufferSize(format_to_decode_to, format_to_decode_from,
++                            audio_channels, in_data.size())) {
++    LOG(ERROR) << "Invalid PCM buffer size or format: byte_size="
++               << in_data.size() << ", channels=" << audio_channels
++               << ", in_format=" << format_to_decode_from
++               << ", out_format=" << format_to_decode_to;
++    return {};
++  }
++
+   // The check for kCodecPCM is necessary because there is a separate codec,
+   // kCodecPCM_S16BE, which is in Big Endian format instead of Little Endian
+   // like all the other formats. In that case, at minimum we need to change the
+@@ -363,9 +377,65 @@ base::HeapArray<uint8_t> ResamplePCMAudioDataForStarboard(
+     ::media::AudioCodec audio_codec,
+     int audio_channels,
+     base::span<const uint8_t> in_data) {
+-  return ResamplePCMAudioDataForStarboard(
+-      format_to_decode_to, ToCastSampleFormat(format_to_decode_from),
+-      ToCastAudioCodec(audio_codec), audio_channels, in_data);
++  const std::optional<SampleFormat> cast_format =
++      TryToCastSampleFormat(format_to_decode_from);
++  if (!cast_format.has_value()) {
++    LOG(ERROR) << "Unsupported ::media::SampleFormat: "
++               << format_to_decode_from;
++    return {};
++  }
++  const std::optional<AudioCodec> cast_codec = TryToCastAudioCodec(audio_codec);
++  if (!cast_codec.has_value()) {
++    return {};
++  }
++  return ResamplePCMAudioDataForStarboard(format_to_decode_to, *cast_format,
++                                          *cast_codec, audio_channels, in_data);
++}
++
++bool IsValidPcmBufferSize(StarboardPcmSampleFormat format_to_decode_to,
++                          SampleFormat format_to_decode_from,
++                          int audio_channels,
++                          size_t byte_size) {
++  if (byte_size == 0 || audio_channels <= 0) {
++    return false;
++  }
++
++  const std::optional<size_t> in_bytes_per_channel =
++      TryGetBytesPerChannel(format_to_decode_from);
++  const std::optional<size_t> out_bytes_per_channel =
++      TryGetBytesPerChannel(format_to_decode_to);
++  if (!in_bytes_per_channel.has_value() || !out_bytes_per_channel.has_value()) {
++    return false;
++  }
++
++  const base::CheckedNumeric<size_t> frame_bytes = base::CheckMul(
++      *in_bytes_per_channel, static_cast<size_t>(audio_channels));
++  if (!frame_bytes.IsValid()) {
++    return false;
++  }
++  const size_t frame_byte_size = frame_bytes.ValueOrDie();
++  if (byte_size % frame_byte_size != 0) {
++    return false;
++  }
++
++  if (*in_bytes_per_channel == *out_bytes_per_channel) {
++    return true;
++  }
++  const size_t total_samples = byte_size / *in_bytes_per_channel;
++  return base::CheckMul(total_samples, *out_bytes_per_channel).IsValid();
++}
++
++bool IsValidPcmBufferSize(StarboardPcmSampleFormat format_to_decode_to,
++                          ::media::SampleFormat format_to_decode_from,
++                          int audio_channels,
++                          size_t byte_size) {
++  const std::optional<SampleFormat> cast_sample_format =
++      TryToCastSampleFormat(format_to_decode_from);
++  if (!cast_sample_format.has_value()) {
++    return false;
++  }
++  return IsValidPcmBufferSize(format_to_decode_to, *cast_sample_format,
++                              audio_channels, byte_size);
+ }
+ 
+ }  // namespace media
+diff --git a/chromecast/starboard/media/media/starboard_resampler.h b/chromecast/starboard/media/media/starboard_resampler.h
+index 80a9c1b1029d7d2d11bf7a732a674e68d2f19685..30b9911596a7740adfdcc23f402015fae07c3e3f 100644
+--- a/chromecast/starboard/media/media/starboard_resampler.h
++++ b/chromecast/starboard/media/media/starboard_resampler.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROMECAST_STARBOARD_MEDIA_MEDIA_STARBOARD_RESAMPLER_H_
+ #define CHROMECAST_STARBOARD_MEDIA_MEDIA_STARBOARD_RESAMPLER_H_
+ 
++#include <cstddef>
+ #include <cstdint>
+ 
+ #include "base/containers/heap_array.h"
+@@ -23,6 +24,8 @@ namespace media {
+ // input codec, and is used to handle the case of Big Endian input data,
+ // kCodecPCM_S16BE. `audio_channels` is the number of channels in the input
+ // data, and must be greater than 0. `in_data` contains the input PCM data.
++// Returns an empty array if the codec, sample format, channel count, or buffer
++// size is invalid or unsupported.
+ //
+ // TODO: crbug.com/323610278 - remove this when cast no longer uses CMA.
+ base::HeapArray<uint8_t> ResamplePCMAudioDataForStarboard(
+@@ -40,6 +43,20 @@ base::HeapArray<uint8_t> ResamplePCMAudioDataForStarboard(
+     int audio_channels,
+     base::span<const uint8_t> in_data);
+ 
++// Returns true if the PCM buffer byte size is non-zero, frame-aligned for the
++// input sample format and channel count, and can be resampled to the output
++// format without size overflow.
++bool IsValidPcmBufferSize(StarboardPcmSampleFormat format_to_decode_to,
++                          SampleFormat format_to_decode_from,
++                          int audio_channels,
++                          size_t byte_size);
++
++// Same as above, using Chromium media enums.
++bool IsValidPcmBufferSize(StarboardPcmSampleFormat format_to_decode_to,
++                          ::media::SampleFormat format_to_decode_from,
++                          int audio_channels,
++                          size_t byte_size);
++
+ }  // namespace media
+ }  // namespace chromecast
+ 
+diff --git a/chromecast/starboard/media/media/starboard_resampler_test.cc b/chromecast/starboard/media/media/starboard_resampler_test.cc
+index 446a6bd1059e1e1b0781b9a3cd3e177c0e657648..5bacf30e0fa9974bd25675c62f37b7ea96ae5dc3 100644
+--- a/chromecast/starboard/media/media/starboard_resampler_test.cc
++++ b/chromecast/starboard/media/media/starboard_resampler_test.cc
+@@ -7,8 +7,10 @@
+ 
+ #include "chromecast/starboard/media/media/starboard_resampler.h"
+ 
++#include <cstddef>
+ #include <cstdint>
+ #include <cstring>
++#include <limits>
+ #include <memory>
+ #include <vector>
+ 
+@@ -54,7 +56,7 @@ TEST(StarboardResamplerTest, PCM8ToS16) {
+ 
+   // Cast enum version.
+   EXPECT_THAT(ResamplePCMAudioDataForStarboard(kStarboardPcmSampleFormatS16,
+-                                               kSampleFormatU8, kCodecPCM, 2,
++                                               kSampleFormatU8, kCodecPCM, 1,
+                                                buffer_data)
+                   .as_span(),
+               ElementsAreArray(base::as_byte_span(expected_data)));
+@@ -63,7 +65,7 @@ TEST(StarboardResamplerTest, PCM8ToS16) {
+   EXPECT_THAT(
+       ResamplePCMAudioDataForStarboard(
+           kStarboardPcmSampleFormatS16, ::media::SampleFormat::kSampleFormatU8,
+-          ::media::AudioCodec::kPCM, 2, buffer_data)
++          ::media::AudioCodec::kPCM, 1, buffer_data)
+           .as_span(),
+       ElementsAreArray(base::as_byte_span(expected_data)));
+ }
+@@ -75,7 +77,7 @@ TEST(StarboardResamplerTest, PCM8ToS32) {
+ 
+   // Cast enum version.
+   EXPECT_THAT(ResamplePCMAudioDataForStarboard(kStarboardPcmSampleFormatS32,
+-                                               kSampleFormatU8, kCodecPCM, 2,
++                                               kSampleFormatU8, kCodecPCM, 1,
+                                                buffer_data)
+                   .as_span(),
+               ElementsAreArray(base::as_byte_span(expected_data)));
+@@ -84,7 +86,7 @@ TEST(StarboardResamplerTest, PCM8ToS32) {
+   EXPECT_THAT(
+       ResamplePCMAudioDataForStarboard(
+           kStarboardPcmSampleFormatS32, ::media::SampleFormat::kSampleFormatU8,
+-          ::media::AudioCodec::kPCM, 2, buffer_data)
++          ::media::AudioCodec::kPCM, 1, buffer_data)
+           .as_span(),
+       ElementsAreArray(base::as_byte_span(expected_data)));
+ }
+@@ -117,7 +119,7 @@ TEST(StarboardResamplerTest, PCMS16ToS16) {
+ 
+   // Cast enum version.
+   EXPECT_THAT(ResamplePCMAudioDataForStarboard(kStarboardPcmSampleFormatS16,
+-                                               kSampleFormatS16, kCodecPCM, 2,
++                                               kSampleFormatS16, kCodecPCM, 1,
+                                                base::as_byte_span(buffer_data))
+                   .as_span(),
+               ElementsAreArray(base::as_byte_span(expected_data)));
+@@ -126,7 +128,7 @@ TEST(StarboardResamplerTest, PCMS16ToS16) {
+   EXPECT_THAT(
+       ResamplePCMAudioDataForStarboard(
+           kStarboardPcmSampleFormatS16, ::media::SampleFormat::kSampleFormatS16,
+-          ::media::AudioCodec::kPCM, 2, base::as_byte_span(buffer_data))
++          ::media::AudioCodec::kPCM, 1, base::as_byte_span(buffer_data))
+           .as_span(),
+       ElementsAreArray(base::as_byte_span(expected_data)));
+ }
+@@ -139,7 +141,7 @@ TEST(StarboardResamplerTest, PCMS16ToS32) {
+ 
+   // Cast enum version.
+   EXPECT_THAT(ResamplePCMAudioDataForStarboard(kStarboardPcmSampleFormatS32,
+-                                               kSampleFormatS16, kCodecPCM, 2,
++                                               kSampleFormatS16, kCodecPCM, 1,
+                                                base::as_byte_span(buffer_data))
+                   .as_span(),
+               ElementsAreArray(base::as_byte_span(expected_data)));
+@@ -148,7 +150,7 @@ TEST(StarboardResamplerTest, PCMS16ToS32) {
+   EXPECT_THAT(
+       ResamplePCMAudioDataForStarboard(
+           kStarboardPcmSampleFormatS32, ::media::SampleFormat::kSampleFormatS16,
+-          ::media::AudioCodec::kPCM, 2, base::as_byte_span(buffer_data))
++          ::media::AudioCodec::kPCM, 1, base::as_byte_span(buffer_data))
+           .as_span(),
+       ElementsAreArray(base::as_byte_span(expected_data)));
+ }
+@@ -162,7 +164,7 @@ TEST(StarboardResamplerTest, PCMS16ToFloat) {
+ 
+   // Cast enum version.
+   EXPECT_THAT(ResamplePCMAudioDataForStarboard(kStarboardPcmSampleFormatF32,
+-                                               kSampleFormatS16, kCodecPCM, 2,
++                                               kSampleFormatS16, kCodecPCM, 1,
+                                                base::as_byte_span(buffer_data)),
+               MatchesFloatSpan(expected_f32_data));
+ 
+@@ -170,7 +172,7 @@ TEST(StarboardResamplerTest, PCMS16ToFloat) {
+   EXPECT_THAT(
+       ResamplePCMAudioDataForStarboard(
+           kStarboardPcmSampleFormatF32, ::media::SampleFormat::kSampleFormatS16,
+-          ::media::AudioCodec::kPCM, 2, base::as_byte_span(buffer_data)),
++          ::media::AudioCodec::kPCM, 1, base::as_byte_span(buffer_data)),
+       MatchesFloatSpan(expected_f32_data));
+ }
+ 
+@@ -184,7 +186,7 @@ TEST(StarboardResamplerTest, PCMS24ToS16) {
+ 
+   // Cast enum version.
+   EXPECT_THAT(ResamplePCMAudioDataForStarboard(kStarboardPcmSampleFormatS16,
+-                                               kSampleFormatS24, kCodecPCM, 2,
++                                               kSampleFormatS24, kCodecPCM, 1,
+                                                base::as_byte_span(buffer_data))
+                   .as_span(),
+               ElementsAreArray(base::as_byte_span(expected_data)));
+@@ -193,7 +195,7 @@ TEST(StarboardResamplerTest, PCMS24ToS16) {
+   EXPECT_THAT(
+       ResamplePCMAudioDataForStarboard(
+           kStarboardPcmSampleFormatS16, ::media::SampleFormat::kSampleFormatS24,
+-          ::media::AudioCodec::kPCM, 2, base::as_byte_span(buffer_data))
++          ::media::AudioCodec::kPCM, 1, base::as_byte_span(buffer_data))
+           .as_span(),
+       ElementsAreArray(base::as_byte_span(expected_data)));
+ }
+@@ -208,7 +210,7 @@ TEST(StarboardResamplerTest, PCMS24ToS32) {
+ 
+   // Cast enum version.
+   EXPECT_THAT(ResamplePCMAudioDataForStarboard(kStarboardPcmSampleFormatS32,
+-                                               kSampleFormatS24, kCodecPCM, 2,
++                                               kSampleFormatS24, kCodecPCM, 1,
+                                                base::as_byte_span(buffer_data))
+                   .as_span(),
+               ElementsAreArray(base::as_byte_span(expected_data)));
+@@ -217,7 +219,7 @@ TEST(StarboardResamplerTest, PCMS24ToS32) {
+   EXPECT_THAT(
+       ResamplePCMAudioDataForStarboard(
+           kStarboardPcmSampleFormatS32, ::media::SampleFormat::kSampleFormatS24,
+-          ::media::AudioCodec::kPCM, 2, base::as_byte_span(buffer_data))
++          ::media::AudioCodec::kPCM, 1, base::as_byte_span(buffer_data))
+           .as_span(),
+       ElementsAreArray(base::as_byte_span(expected_data)));
+ }
+@@ -229,7 +231,7 @@ TEST(StarboardResamplerTest, PCMS24ToFloat) {
+ 
+   // Cast enum version.
+   EXPECT_THAT(ResamplePCMAudioDataForStarboard(kStarboardPcmSampleFormatF32,
+-                                               kSampleFormatS24, kCodecPCM, 2,
++                                               kSampleFormatS24, kCodecPCM, 1,
+                                                base::as_byte_span(buffer_data)),
+               MatchesFloatSpan(expected_f32_data));
+ 
+@@ -237,7 +239,7 @@ TEST(StarboardResamplerTest, PCMS24ToFloat) {
+   EXPECT_THAT(
+       ResamplePCMAudioDataForStarboard(
+           kStarboardPcmSampleFormatF32, ::media::SampleFormat::kSampleFormatS24,
+-          ::media::AudioCodec::kPCM, 2, base::as_byte_span(buffer_data)),
++          ::media::AudioCodec::kPCM, 1, base::as_byte_span(buffer_data)),
+       MatchesFloatSpan(expected_f32_data));
+ }
+ 
+@@ -270,7 +272,7 @@ TEST(StarboardResamplerTest, PCMS32ToS32) {
+ 
+   // Cast enum version.
+   EXPECT_THAT(ResamplePCMAudioDataForStarboard(kStarboardPcmSampleFormatS32,
+-                                               kSampleFormatS32, kCodecPCM, 2,
++                                               kSampleFormatS32, kCodecPCM, 1,
+                                                base::as_byte_span(buffer_data))
+                   .as_span(),
+               ElementsAreArray(base::as_byte_span(expected_data)));
+@@ -279,7 +281,7 @@ TEST(StarboardResamplerTest, PCMS32ToS32) {
+   EXPECT_THAT(
+       ResamplePCMAudioDataForStarboard(
+           kStarboardPcmSampleFormatS32, ::media::SampleFormat::kSampleFormatS32,
+-          ::media::AudioCodec::kPCM, 2, base::as_byte_span(buffer_data))
++          ::media::AudioCodec::kPCM, 1, base::as_byte_span(buffer_data))
+           .as_span(),
+       ElementsAreArray(base::as_byte_span(expected_data)));
+ }
+@@ -291,7 +293,7 @@ TEST(StarboardResamplerTest, PCMS32ToFloat) {
+ 
+   // Cast enum version.
+   EXPECT_THAT(ResamplePCMAudioDataForStarboard(kStarboardPcmSampleFormatF32,
+-                                               kSampleFormatS32, kCodecPCM, 2,
++                                               kSampleFormatS32, kCodecPCM, 1,
+                                                base::as_byte_span(buffer_data)),
+               MatchesFloatSpan(expected_f32_data));
+ 
+@@ -299,7 +301,7 @@ TEST(StarboardResamplerTest, PCMS32ToFloat) {
+   EXPECT_THAT(
+       ResamplePCMAudioDataForStarboard(
+           kStarboardPcmSampleFormatF32, ::media::SampleFormat::kSampleFormatS32,
+-          ::media::AudioCodec::kPCM, 2, base::as_byte_span(buffer_data)),
++          ::media::AudioCodec::kPCM, 1, base::as_byte_span(buffer_data)),
+       MatchesFloatSpan(expected_f32_data));
+ }
+ 
+@@ -312,7 +314,7 @@ TEST(StarboardResamplerTest, PCMFloatToS16) {
+ 
+   // Cast enum version.
+   EXPECT_THAT(ResamplePCMAudioDataForStarboard(
+-                  kStarboardPcmSampleFormatS16, kSampleFormatF32, kCodecPCM, 2,
++                  kStarboardPcmSampleFormatS16, kSampleFormatF32, kCodecPCM, 1,
+                   base::as_byte_span(base::allow_nonunique_obj, buffer_data))
+                   .as_span(),
+               ElementsAreArray(base::as_byte_span(expected_data)));
+@@ -321,7 +323,7 @@ TEST(StarboardResamplerTest, PCMFloatToS16) {
+   EXPECT_THAT(
+       ResamplePCMAudioDataForStarboard(
+           kStarboardPcmSampleFormatS16, ::media::SampleFormat::kSampleFormatF32,
+-          ::media::AudioCodec::kPCM, 2,
++          ::media::AudioCodec::kPCM, 1,
+           base::as_byte_span(base::allow_nonunique_obj, buffer_data))
+           .as_span(),
+       ElementsAreArray(base::as_byte_span(expected_data)));
+@@ -333,7 +335,7 @@ TEST(StarboardResamplerTest, PCMFloatToS32) {
+ 
+   // Cast enum version.
+   EXPECT_THAT(ResamplePCMAudioDataForStarboard(
+-                  kStarboardPcmSampleFormatS32, kSampleFormatF32, kCodecPCM, 2,
++                  kStarboardPcmSampleFormatS32, kSampleFormatF32, kCodecPCM, 1,
+                   base::as_byte_span(base::allow_nonunique_obj, buffer_data))
+                   .as_span(),
+               ElementsAreArray(base::as_byte_span(expected_data)));
+@@ -342,7 +344,7 @@ TEST(StarboardResamplerTest, PCMFloatToS32) {
+   EXPECT_THAT(
+       ResamplePCMAudioDataForStarboard(
+           kStarboardPcmSampleFormatS32, ::media::SampleFormat::kSampleFormatF32,
+-          ::media::AudioCodec::kPCM, 2,
++          ::media::AudioCodec::kPCM, 1,
+           base::as_byte_span(base::allow_nonunique_obj, buffer_data))
+           .as_span(),
+       ElementsAreArray(base::as_byte_span(expected_data)));
+@@ -528,6 +530,207 @@ TEST(StarboardResamplerTest,
+ 
+ // End of Signed 16 Conversions
+ 
++TEST(StarboardResamplerTest, ValidatesPcmBufferSize) {
++  EXPECT_TRUE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                   kSampleFormatS32,
++                                   /*audio_channels=*/2, /*byte_size=*/8));
++  EXPECT_TRUE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                   kSampleFormatS24,
++                                   /*audio_channels=*/2, /*byte_size=*/6));
++  EXPECT_TRUE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                   kSampleFormatPlanarS16,
++                                   /*audio_channels=*/2, /*byte_size=*/8));
++  EXPECT_TRUE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                   ::media::SampleFormat::kSampleFormatS32,
++                                   /*audio_channels=*/2, /*byte_size=*/16));
++
++  // Empty buffers and non-positive channel counts are invalid.
++  EXPECT_FALSE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                    kSampleFormatS32,
++                                    /*audio_channels=*/2, /*byte_size=*/0));
++  EXPECT_FALSE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                    kSampleFormatS32,
++                                    /*audio_channels=*/0, /*byte_size=*/8));
++  EXPECT_FALSE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                    kSampleFormatS32,
++                                    /*audio_channels=*/-1, /*byte_size=*/8));
++
++  // Sub-sample, sample-unaligned, and channel-unaligned sizes are invalid.
++  EXPECT_FALSE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                    kSampleFormatS32,
++                                    /*audio_channels=*/1, /*byte_size=*/1));
++  EXPECT_FALSE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                    kSampleFormatS32,
++                                    /*audio_channels=*/1, /*byte_size=*/5));
++  EXPECT_FALSE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                    kSampleFormatS32,
++                                    /*audio_channels=*/2, /*byte_size=*/4));
++  EXPECT_FALSE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                    kSampleFormatS24,
++                                    /*audio_channels=*/2, /*byte_size=*/5));
++  EXPECT_FALSE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                    kSampleFormatPlanarS16,
++                                    /*audio_channels=*/2, /*byte_size=*/2));
++  EXPECT_FALSE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                    ::media::SampleFormat::kSampleFormatS32,
++                                    /*audio_channels=*/1, /*byte_size=*/1));
++  EXPECT_FALSE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                    ::media::SampleFormat::kSampleFormatS32,
++                                    /*audio_channels=*/1, /*byte_size=*/5));
++
++  // Unsupported sample formats must return false cleanly without crashing.
++  EXPECT_FALSE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                    kSampleFormatPlanarU8,
++                                    /*audio_channels=*/2, /*byte_size=*/8));
++  EXPECT_FALSE(
++      IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                           ::media::SampleFormat::kSampleFormatPlanarU8,
++                           /*audio_channels=*/2, /*byte_size=*/8));
++  EXPECT_FALSE(IsValidPcmBufferSize(kStarboardPcmSampleFormatS16,
++                                    ::media::SampleFormat::kSampleFormatAc3,
++                                    /*audio_channels=*/2, /*byte_size=*/8));
++
++  // Sizes that would overflow output scaling must be rejected.
++  EXPECT_FALSE(IsValidPcmBufferSize(
++      kStarboardPcmSampleFormatS32, kSampleFormatU8,
++      /*audio_channels=*/1, std::numeric_limits<size_t>::max()));
++}
++
++TEST(StarboardResamplerTest, ReturnsEmptyArrayForInvalidOrUnsupportedInputs) {
++  const std::vector<uint8_t> valid_8_bytes(8, 0);
++  const std::vector<uint8_t> empty_bytes;
++  const std::vector<uint8_t> unaligned_1_byte = {0x01};
++  const std::vector<uint8_t> unaligned_4_bytes(4, 0);
++  const std::vector<uint8_t> unaligned_5_bytes(5, 0);
++
++  // 1. Unsupported Cast SampleFormat values.
++  EXPECT_TRUE(ResamplePCMAudioDataForStarboard(kStarboardPcmSampleFormatS16,
++                                               kSampleFormatPlanarU8, kCodecPCM,
++                                               /*audio_channels=*/2,
++                                               valid_8_bytes)
++                  .empty());
++  EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                  kStarboardPcmSampleFormatS16, kUnknownSampleFormat, kCodecPCM,
++                  /*audio_channels=*/2, valid_8_bytes)
++                  .empty());
++
++  // 2. Unsupported output StarboardPcmSampleFormat values.
++  const auto invalid_out_format = static_cast<StarboardPcmSampleFormat>(999);
++  EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                  invalid_out_format, kSampleFormatS16, kCodecPCM,
++                  /*audio_channels=*/2, valid_8_bytes)
++                  .empty());
++  EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                  invalid_out_format, ::media::SampleFormat::kSampleFormatS16,
++                  ::media::AudioCodec::kPCM, /*audio_channels=*/2,
++                  valid_8_bytes)
++                  .empty());
++
++  // 3. Unsupported Chromium SampleFormat values.
++  EXPECT_TRUE(
++      ResamplePCMAudioDataForStarboard(
++          kStarboardPcmSampleFormatS16, ::media::SampleFormat::kSampleFormatAc3,
++          ::media::AudioCodec::kPCM, /*audio_channels=*/2, valid_8_bytes)
++          .empty());
++  EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                  kStarboardPcmSampleFormatS16,
++                  ::media::SampleFormat::kSampleFormatPlanarU8,
++                  ::media::AudioCodec::kPCM, /*audio_channels=*/2,
++                  valid_8_bytes)
++                  .empty());
++  EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                  kStarboardPcmSampleFormatS16,
++                  ::media::SampleFormat::kUnknownSampleFormat,
++                  ::media::AudioCodec::kPCM, /*audio_channels=*/2,
++                  valid_8_bytes)
++                  .empty());
++
++  // 4. Unsupported Cast and Chromium AudioCodec values.
++  EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                  kStarboardPcmSampleFormatS16, kSampleFormatS16, kCodecAAC,
++                  /*audio_channels=*/2, valid_8_bytes)
++                  .empty());
++  EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                  kStarboardPcmSampleFormatS16, kSampleFormatS32,
++                  kAudioCodecUnknown, /*audio_channels=*/2, valid_8_bytes)
++                  .empty());
++  EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                  kStarboardPcmSampleFormatS16,
++                  ::media::SampleFormat::kSampleFormatS24,
++                  ::media::AudioCodec::kPCM_S24BE, /*audio_channels=*/1,
++                  std::vector<uint8_t>(6, 0))
++                  .empty());
++  EXPECT_TRUE(
++      ResamplePCMAudioDataForStarboard(
++          kStarboardPcmSampleFormatS16, ::media::SampleFormat::kSampleFormatS16,
++          ::media::AudioCodec::kAAC, /*audio_channels=*/2, valid_8_bytes)
++          .empty());
++  EXPECT_TRUE(
++      ResamplePCMAudioDataForStarboard(
++          kStarboardPcmSampleFormatS16, ::media::SampleFormat::kSampleFormatS16,
++          ::media::AudioCodec::kUnknown, /*audio_channels=*/2, valid_8_bytes)
++          .empty());
++
++  // 5. Non-positive channel counts, empty input, and unaligned input buffers
++  // across both resampling and same-format paths.
++  for (int invalid_channels : {0, -1}) {
++    EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                    kStarboardPcmSampleFormatS16, kSampleFormatS32, kCodecPCM,
++                    invalid_channels, valid_8_bytes)
++                    .empty());
++    EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                    kStarboardPcmSampleFormatS32, kSampleFormatS32, kCodecPCM,
++                    invalid_channels, valid_8_bytes)
++                    .empty());
++    EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                    kStarboardPcmSampleFormatS16,
++                    ::media::SampleFormat::kSampleFormatS32,
++                    ::media::AudioCodec::kPCM, invalid_channels, valid_8_bytes)
++                    .empty());
++  }
++
++  EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                  kStarboardPcmSampleFormatS16, kSampleFormatS32, kCodecPCM,
++                  /*audio_channels=*/2, empty_bytes)
++                  .empty());
++  EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                  kStarboardPcmSampleFormatS32, kSampleFormatS32, kCodecPCM,
++                  /*audio_channels=*/2, empty_bytes)
++                  .empty());
++  EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                  kStarboardPcmSampleFormatS16,
++                  ::media::SampleFormat::kSampleFormatS32,
++                  ::media::AudioCodec::kPCM, /*audio_channels=*/2, empty_bytes)
++                  .empty());
++
++  for (const auto& unaligned : {unaligned_1_byte, unaligned_5_bytes}) {
++    EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                    kStarboardPcmSampleFormatS16, kSampleFormatS32, kCodecPCM,
++                    /*audio_channels=*/1, unaligned)
++                    .empty());
++    EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                    kStarboardPcmSampleFormatS32, kSampleFormatS32, kCodecPCM,
++                    /*audio_channels=*/1, unaligned)
++                    .empty());
++    EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                    kStarboardPcmSampleFormatS16,
++                    ::media::SampleFormat::kSampleFormatS32,
++                    ::media::AudioCodec::kPCM, /*audio_channels=*/1, unaligned)
++                    .empty());
++  }
++
++  // Channel-unaligned 2-channel S32 buffer (4 bytes = 1 sample, half a frame).
++  EXPECT_TRUE(ResamplePCMAudioDataForStarboard(
++                  kStarboardPcmSampleFormatS16, kSampleFormatS32, kCodecPCM,
++                  /*audio_channels=*/2, unaligned_4_bytes)
++                  .empty());
++  EXPECT_TRUE(
++      ResamplePCMAudioDataForStarboard(
++          kStarboardPcmSampleFormatS16, ::media::SampleFormat::kSampleFormatS32,
++          ::media::AudioCodec::kPCM, /*audio_channels=*/2, unaligned_4_bytes)
++          .empty());
++}
++
+ }  // namespace
+ }  // namespace media
+ }  // namespace chromecast
+diff --git a/chromecast/starboard/media/media/starboard_video_decoder.cc b/chromecast/starboard/media/media/starboard_video_decoder.cc
+index a901dddc085cae02376126ccbe4502cfb8843a54..a275f58a4fca9bfbbf23765331faf653a7720988 100644
+--- a/chromecast/starboard/media/media/starboard_video_decoder.cc
++++ b/chromecast/starboard/media/media/starboard_video_decoder.cc
+@@ -189,6 +189,12 @@ BufferStatus StarboardVideoDecoder::PushBuffer(CastDecoderBuffer* buffer) {
+     return BufferStatus::kBufferFailed;
+   }
+ 
++  if (!buffer->end_of_stream() &&
++      (!buffer->data() || buffer->data_size() == 0)) {
++    LOG(ERROR) << "Empty video buffers are not supported.";
++    return BufferStatus::kBufferFailed;
++  }
++
+   // At this point the VideoPipelineImpl (the delegate) should be in the
+   // kPlaying state, so it is safe to update the resolution.
+   MediaPipelineBackend::Decoder::Delegate* const delegate = GetDelegate();
+@@ -219,10 +225,13 @@ BufferStatus StarboardVideoDecoder::PushBuffer(CastDecoderBuffer* buffer) {
+   sample.side_data = base::span<const StarboardSampleSideData>();
+   sample.video_sample_info = *video_sample_info_;
+ 
+-  decoded_bytes_ += data_copy.size();
+-
+-  return PushBufferInternal(std::move(sample), DrmInfoWrapper::Create(*buffer),
+-                            std::move(data_copy));
++  const size_t copy_size = data_copy.size();
++  const BufferStatus status = PushBufferInternal(
++      std::move(sample), DrmInfoWrapper::Create(*buffer), std::move(data_copy));
++  if (status != BufferStatus::kBufferFailed) {
++    decoded_bytes_ += copy_size;
++  }
++  return status;
+ }
+ 
+ void StarboardVideoDecoder::GetStatistics(Statistics* statistics) {
+diff --git a/chromecast/starboard/media/renderer/chromium_starboard_conversions.cc b/chromecast/starboard/media/renderer/chromium_starboard_conversions.cc
+index c570cda0f43020d06f3ef68d42190c3d6444516d..1dd1e0e6ef14fc1c1ca02354006dc5cd67929833 100644
+--- a/chromecast/starboard/media/renderer/chromium_starboard_conversions.cc
++++ b/chromecast/starboard/media/renderer/chromium_starboard_conversions.cc
+@@ -264,7 +264,10 @@ std::optional<StarboardAudioSampleInfo> ToStarboardAudioSampleInfo(
+       break;
+     case ::media::AudioCodec::kPCM:
+     case ::media::AudioCodec::kPCM_S16BE:
+-    case ::media::AudioCodec::kPCM_S24BE:
++      if (in_config.is_encrypted()) {
++        LOG(ERROR) << "Encrypted PCM audio is not supported.";
++        return std::nullopt;
++      }
+       out_config.codec = StarboardAudioCodec::kStarboardAudioCodecPcm;
+       break;
+     case ::media::AudioCodec::kOpus:
+diff --git a/chromecast/starboard/media/renderer/chromium_starboard_conversions_test.cc b/chromecast/starboard/media/renderer/chromium_starboard_conversions_test.cc
+index 769cb938dbbbc62ab164cc14ef5dfbe8ffd19267..f858bdded559cb002d9085f9acc5127c53ef65b8 100644
+--- a/chromecast/starboard/media/renderer/chromium_starboard_conversions_test.cc
++++ b/chromecast/starboard/media/renderer/chromium_starboard_conversions_test.cc
+@@ -71,6 +71,35 @@ TEST(StarboardConversionsTest, ReturnsNulloptForInvalidAudioConfig) {
+           /*samples_per_second=*/48000,
+           /*extra_data=*/{}, EncryptionScheme::kCenc)),
+       std::nullopt);
++
++  // Big-endian 24-bit PCM is not supported by the Starboard resampler.
++  EXPECT_EQ(ToStarboardAudioSampleInfo(AudioDecoderConfig(
++                AudioCodec::kPCM_S24BE, SampleFormat::kSampleFormatS24,
++                ChannelLayoutConfig::Stereo(),
++                /*samples_per_second=*/48000,
++                /*extra_data=*/{}, EncryptionScheme::kUnencrypted)),
++            std::nullopt);
++}
++
++TEST(StarboardConversionsTest, RejectsEncryptedPcmAudioConfig) {
++  for (AudioCodec codec : {AudioCodec::kPCM, AudioCodec::kPCM_S16BE}) {
++    for (EncryptionScheme scheme :
++         {EncryptionScheme::kCenc, EncryptionScheme::kCbcs}) {
++      EXPECT_EQ(ToStarboardAudioSampleInfo(
++                    AudioDecoderConfig(codec, SampleFormat::kSampleFormatS16,
++                                       ChannelLayoutConfig::Stereo(),
++                                       /*samples_per_second=*/48000,
++                                       /*extra_data=*/{}, scheme)),
++                std::nullopt);
++    }
++
++    EXPECT_NE(ToStarboardAudioSampleInfo(AudioDecoderConfig(
++                  codec, SampleFormat::kSampleFormatS16,
++                  ChannelLayoutConfig::Stereo(),
++                  /*samples_per_second=*/48000,
++                  /*extra_data=*/{}, EncryptionScheme::kUnencrypted)),
++              std::nullopt);
++  }
+ }
+ 
+ TEST(StarboardConversionsTest, ConvertsValidVideoConfigToStarboardConfig) {
+diff --git a/chromecast/starboard/media/renderer/demuxer_stream_reader.cc b/chromecast/starboard/media/renderer/demuxer_stream_reader.cc
+index 5334cc146b1374e6bda02378db004cce22f1d420..92b5c3e23fa2983f6f8f27b2ac32a799d2cdb91d 100644
+--- a/chromecast/starboard/media/renderer/demuxer_stream_reader.cc
++++ b/chromecast/starboard/media/renderer/demuxer_stream_reader.cc
+@@ -12,6 +12,7 @@
+ #include "base/functional/bind.h"
+ #include "base/hash/hash.h"
+ #include "base/logging.h"
++#include "base/numerics/safe_conversions.h"
+ #include "base/task/bind_post_task.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "chromecast/base/metrics/cast_metrics_helper.h"
+@@ -55,8 +56,7 @@ bool IsResamplingNecessary(const ::media::AudioDecoderConfig& audio_config) {
+   return (audio_config.codec() == ::media::AudioCodec::kPCM &&
+           audio_config.sample_format() !=
+               ::media::SampleFormat::kSampleFormatS16) ||
+-         audio_config.codec() == ::media::AudioCodec::kPCM_S16BE ||
+-         audio_config.codec() == ::media::AudioCodec::kPCM_S24BE;
++         audio_config.codec() == ::media::AudioCodec::kPCM_S16BE;
+ }
+ 
+ // Updates the VideoResolution metric. If `client` is not null, it will be
+@@ -239,16 +239,59 @@ void DemuxerStreamReader::OnReadBuffer(
+     return;
+   }
+ 
++  if (buffer->empty() || !DrmInfoWrapper::VerifySubsamplesMatchSize(*buffer)) {
++    LOG(ERROR) << "Invalid DecoderBuffer size or DRM subsample mapping.";
++    client_->OnError(::media::PIPELINE_ERROR_DECODE);
++    return;
++  }
++
+   if (type == StarboardMediaType::kStarboardMediaTypeAudio) {
++    if (audio_sample_info_ &&
++        audio_sample_info_->codec ==
++            StarboardAudioCodec::kStarboardAudioCodecPcm) {
++      if (buffer->decrypt_config() != nullptr) {
++        LOG(ERROR) << "Encrypted PCM audio buffers are not supported.";
++        client_->OnError(::media::PIPELINE_ERROR_DECODE);
++        return;
++      }
++      if (!IsValidPcmBufferSize(
++              StarboardPcmSampleFormat::kStarboardPcmSampleFormatS16,
++              chromium_audio_config_.sample_format(),
++              chromium_audio_config_.channels(), buffer->size())) {
++        LOG(ERROR) << "Invalid PCM audio buffer size: " << buffer->size();
++        client_->OnError(::media::PIPELINE_ERROR_DECODE);
++        return;
++      }
++    }
+     buffer = convert_audio_fn_.Run(std::move(buffer));
+   }
+ 
++  // StarboardSampleInfo::buffer_size is an int, so reject anything that does
++  // not fit rather than silently truncating the value.
++  if (buffer->empty() ||
++      !base::IsValueInRangeForNumericType<int>(buffer->size())) {
++    LOG(ERROR) << "DecoderBuffer size (" << buffer->size()
++               << ") is invalid for Starboard sample info.";
++    client_->OnError(::media::PIPELINE_ERROR_DECODE);
++    return;
++  }
++
++  // drm_info must not be deleted until after sample_info is passed to
++  // starboard.
++  DrmInfoWrapper drm_info = DrmInfoWrapper::Create(*buffer);
++  if (!drm_info.VerifySubsamplesMatchSize(buffer->size())) {
++    LOG(ERROR) << "DRM subsample sizes do not match buffer size.";
++    client_->OnError(::media::PIPELINE_ERROR_DECODE);
++    return;
++  }
++
+   StarboardSampleInfo sample_info = {};
+   sample_info.type = type;
+   sample_info.buffer = base::span(*buffer).data();
+   sample_info.buffer_size = buffer->size();
+   sample_info.timestamp = buffer->timestamp().InMicroseconds();
+   sample_info.side_data = base::span<const StarboardSampleSideData>();
++  sample_info.drm_info = drm_info.GetDrmSampleInfo();
+ 
+   if (type == StarboardMediaType::kStarboardMediaTypeAudio) {
+     DCHECK(audio_sample_info_);
+@@ -267,11 +310,6 @@ void DemuxerStreamReader::OnReadBuffer(
+     }
+   }
+ 
+-  // drm_info must not be deleted until after sample_info is passed to
+-  // starboard.
+-  DrmInfoWrapper drm_info = DrmInfoWrapper::Create(*buffer);
+-  sample_info.drm_info = drm_info.GetDrmSampleInfo();
+-
+   // For encrypted buffers, we should not push data to starboard util the
+   // buffer's DRM key is available to the CDM. To accomplish this, we check with
+   // the StarboardDrmKeyTracker singleton -- which is updated by the CDM,
+diff --git a/chromecast/starboard/media/renderer/demuxer_stream_reader_test.cc b/chromecast/starboard/media/renderer/demuxer_stream_reader_test.cc
+index 15437e3ee2ac8f4086eed9b7ddad41da466510e3..773c6d9f0d20f6a88dab049048793bee753fd5ff 100644
+--- a/chromecast/starboard/media/renderer/demuxer_stream_reader_test.cc
++++ b/chromecast/starboard/media/renderer/demuxer_stream_reader_test.cc
+@@ -132,7 +132,9 @@ class DemuxerStreamReaderTest : public ::testing::Test {
+     StarboardDrmKeyTracker::GetInstance().ClearStateForTesting();
+   }
+ 
+-  ~DemuxerStreamReaderTest() override = default;
++  ~DemuxerStreamReaderTest() override {
++    StarboardDrmKeyTracker::GetInstance().ClearStateForTesting();
++  }
+ 
+   // This should be destructed last.
+   SingleThreadTaskEnvironment task_environment_;
+@@ -600,6 +602,161 @@ TEST_F(DemuxerStreamReaderTest,
+   RunPendingTasks();
+ }
+ 
++TEST_F(DemuxerStreamReaderTest, RejectsEmptyNonEosVideoBuffer) {
++  constexpr int kSeekTicket = 7;
++  auto empty_buffer = base::MakeRefCounted<DecoderBuffer>(0);
++  StarboardVideoSampleInfo video_sample_info =
++      CreateVideoSample(kBufferData).video_sample_info;
++
++  EXPECT_CALL(handle_eos_cb_, Call).Times(0);
++  EXPECT_CALL(handle_buffer_cb_, Call).Times(0);
++  EXPECT_CALL(renderer_client_, OnVideoNaturalSizeChange).Times(0);
++  EXPECT_CALL(renderer_client_,
++              OnError(HasStatusCode(::media::PIPELINE_ERROR_DECODE)))
++      .Times(1);
++  base::OnceCallback<void(
++      DemuxerStream::Status status,
++      std::vector<scoped_refptr<::media::DecoderBuffer>> buffers)>
++      read_cb;
++  EXPECT_CALL(video_stream_, OnRead).WillOnce(SaveArgByMove<0>(&read_cb));
++
++  DemuxerStreamReader stream_reader(
++      /*audio_stream=*/nullptr, &video_stream_,
++      /*audio_sample_info=*/std::nullopt, video_sample_info,
++      base::BindLambdaForTesting(handle_buffer_cb_.AsStdFunction()),
++      base::BindLambdaForTesting(handle_eos_cb_.AsStdFunction()),
++      &renderer_client_, &metrics_helper_);
++  stream_reader.ReadBuffer(kSeekTicket,
++                           StarboardMediaType::kStarboardMediaTypeVideo);
++
++  ASSERT_FALSE(read_cb.is_null());
++  std::move(read_cb).Run(DemuxerStream::Status::kOk, {empty_buffer});
++  RunPendingTasks();
++}
++
++TEST_F(DemuxerStreamReaderTest, RejectsEncryptedPcmAudioBuffer) {
++  constexpr int kSeekTicket = 7;
++  StarboardDrmKeyTracker::GetInstance().AddKey(std::string(kIdentifier),
++                                               "some_session");
++
++  constexpr auto kPcmBytes = std::to_array<uint8_t>({1, 2, 3, 4, 5, 6, 7, 8});
++  scoped_refptr<DecoderBuffer> buffer = DecoderBuffer::CopyFrom(kPcmBytes);
++  buffer->set_decrypt_config(DecryptConfig::CreateCencConfig(
++      std::string(kIdentifier), std::string(kIv),
++      {::media::SubsampleEntry(0, kPcmBytes.size())}));
++
++  StarboardAudioSampleInfo audio_sample_info =
++      CreateAudioSample(kPcmBytes).audio_sample_info;
++  audio_sample_info.codec = StarboardAudioCodec::kStarboardAudioCodecPcm;
++
++  audio_stream_.set_audio_decoder_config(AudioDecoderConfig(
++      ::media::AudioCodec::kPCM, ::media::SampleFormat::kSampleFormatS16,
++      ::media::ChannelLayoutConfig::Stereo(), 48000, {},
++      ::media::EncryptionScheme::kUnencrypted));
++
++  EXPECT_CALL(handle_eos_cb_, Call).Times(0);
++  EXPECT_CALL(handle_buffer_cb_, Call).Times(0);
++  EXPECT_CALL(renderer_client_,
++              OnError(HasStatusCode(::media::PIPELINE_ERROR_DECODE)))
++      .Times(1);
++  base::OnceCallback<void(
++      DemuxerStream::Status status,
++      std::vector<scoped_refptr<::media::DecoderBuffer>> buffers)>
++      read_cb;
++  EXPECT_CALL(audio_stream_, OnRead).WillOnce(SaveArgByMove<0>(&read_cb));
++
++  DemuxerStreamReader stream_reader(
++      &audio_stream_, /*video_stream=*/nullptr, audio_sample_info,
++      /*video_sample_info=*/std::nullopt,
++      base::BindLambdaForTesting(handle_buffer_cb_.AsStdFunction()),
++      base::BindLambdaForTesting(handle_eos_cb_.AsStdFunction()),
++      &renderer_client_, &metrics_helper_);
++  stream_reader.ReadBuffer(kSeekTicket,
++                           StarboardMediaType::kStarboardMediaTypeAudio);
++
++  ASSERT_FALSE(read_cb.is_null());
++  std::move(read_cb).Run(DemuxerStream::Status::kOk, {buffer});
++  RunPendingTasks();
++}
++
++TEST_F(DemuxerStreamReaderTest, RejectsUnalignedPcmAudioBuffer) {
++  constexpr int kSeekTicket = 7;
++  StarboardAudioSampleInfo audio_sample_info =
++      CreateAudioSample(kBufferData).audio_sample_info;
++  audio_sample_info.codec = StarboardAudioCodec::kStarboardAudioCodecPcm;
++
++  audio_stream_.set_audio_decoder_config(AudioDecoderConfig(
++      ::media::AudioCodec::kPCM, ::media::SampleFormat::kSampleFormatS32,
++      ::media::ChannelLayoutConfig::Mono(), 44100, {},
++      ::media::EncryptionScheme::kUnencrypted));
++
++  for (size_t bad_size : {size_t{1}, size_t{5}}) {
++    const std::vector<uint8_t> raw_bytes(bad_size, 0x7F);
++    scoped_refptr<DecoderBuffer> buffer = DecoderBuffer::CopyFrom(raw_bytes);
++
++    EXPECT_CALL(handle_eos_cb_, Call).Times(0);
++    EXPECT_CALL(handle_buffer_cb_, Call).Times(0);
++    EXPECT_CALL(renderer_client_,
++                OnError(HasStatusCode(::media::PIPELINE_ERROR_DECODE)))
++        .Times(1);
++    base::OnceCallback<void(
++        DemuxerStream::Status status,
++        std::vector<scoped_refptr<::media::DecoderBuffer>> buffers)>
++        read_cb;
++    EXPECT_CALL(audio_stream_, OnRead).WillOnce(SaveArgByMove<0>(&read_cb));
++
++    DemuxerStreamReader stream_reader(
++        &audio_stream_, /*video_stream=*/nullptr, audio_sample_info,
++        /*video_sample_info=*/std::nullopt,
++        base::BindLambdaForTesting(handle_buffer_cb_.AsStdFunction()),
++        base::BindLambdaForTesting(handle_eos_cb_.AsStdFunction()),
++        &renderer_client_, &metrics_helper_);
++    stream_reader.ReadBuffer(kSeekTicket,
++                             StarboardMediaType::kStarboardMediaTypeAudio);
++
++    ASSERT_FALSE(read_cb.is_null());
++    std::move(read_cb).Run(DemuxerStream::Status::kOk, {buffer});
++    RunPendingTasks();
++  }
++}
++
++TEST_F(DemuxerStreamReaderTest, RejectsVideoBufferWithMismatchedDrmSubsamples) {
++  constexpr int kSeekTicket = 7;
++  scoped_refptr<DecoderBuffer> buffer = DecoderBuffer::CopyFrom(kBufferData);
++  buffer->set_decrypt_config(DecryptConfig::CreateCencConfig(
++      std::string(kIdentifier), std::string(kIv),
++      {::media::SubsampleEntry(0, kBufferData.size() + 4)}));
++
++  StarboardVideoSampleInfo video_sample_info =
++      CreateVideoSample(kBufferData).video_sample_info;
++
++  EXPECT_CALL(handle_eos_cb_, Call).Times(0);
++  EXPECT_CALL(handle_buffer_cb_, Call).Times(0);
++  EXPECT_CALL(renderer_client_, OnVideoNaturalSizeChange).Times(0);
++  EXPECT_CALL(renderer_client_, OnWaiting).Times(0);
++  EXPECT_CALL(renderer_client_,
++              OnError(HasStatusCode(::media::PIPELINE_ERROR_DECODE)))
++      .Times(1);
++  base::OnceCallback<void(
++      DemuxerStream::Status status,
++      std::vector<scoped_refptr<::media::DecoderBuffer>> buffers)>
++      read_cb;
++  EXPECT_CALL(video_stream_, OnRead).WillOnce(SaveArgByMove<0>(&read_cb));
++
++  DemuxerStreamReader stream_reader(
++      /*audio_stream=*/nullptr, &video_stream_,
++      /*audio_sample_info=*/std::nullopt, video_sample_info,
++      base::BindLambdaForTesting(handle_buffer_cb_.AsStdFunction()),
++      base::BindLambdaForTesting(handle_eos_cb_.AsStdFunction()),
++      &renderer_client_, &metrics_helper_);
++  stream_reader.ReadBuffer(kSeekTicket,
++                           StarboardMediaType::kStarboardMediaTypeVideo);
++
++  ASSERT_FALSE(read_cb.is_null());
++  std::move(read_cb).Run(DemuxerStream::Status::kOk, {buffer});
++  RunPendingTasks();
++}
++
+ }  // namespace
+ }  // namespace media
+ }  // namespace chromecast

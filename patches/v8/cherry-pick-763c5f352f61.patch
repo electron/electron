@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tiago Vignatti <vignatti@google.com>
+Date: Tue, 24 Nov 2026 14:33:24 -0300
+Subject: [M150-LTS] [sandbox] Bound length in String::ToStdString and
+ ToCString
+
+Original change's description:
+> [sandbox] Bound length in String::ToStdString and ToCString
+>
+> An in-sandbox corrupted String (such as a ConsString DAG of 3-byte UTF-8
+> code units with length 0x55555555) can cause String::ToStdString() and
+> String::ToCString() to compute utf8_bytes == 0xFFFFFFFF via
+> StringCharacterStream::CountUtf8Bytes(). When passed to APIs that cast
+> byte lengths to signed 32-bit integers (such as icu::StringPiece in
+> icu::Locale::forLanguageTag), 0xFFFFFFFF truncates to -1 and triggers an
+> out-of-bounds write in ICU's ultag_parse under ASan sandbox testing.
+>
+> Add SBXCHECK_LE checks bounding length against String::kMaxLength. Since
+> String::kMaxLength is at most (1 << 29) - 24 and each UTF-16 code unit
+> encodes to at most 3 UTF-8 bytes, utf8_bytes is bounded to
+> <= 1,610,612,664 (< INT32_MAX).
+>
+> Load this->length() into a local variable before SBXCHECK_LE in
+> ToStdString() to satisfy DisallowSandboxAccess and avoid a double-fetch,
+> and check ToCString's length parameter against String::kMaxLength rather
+> than re-reading this->length() so concurrent length mutations do not trip
+> an extra check before WriteUtf8Bytes's capacity SBXCHECK_LE.
+>
+> Bug: 579314138
+> Change-Id: Ib47852897719a9635f8c0cc1d99d4cc0e4853cf0
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8716831
+> Auto-Submit: Manish Goregaokar <manishearth@google.com>
+> Reviewed-by: Igor Sheludko <ishell@chromium.org>
+> Commit-Queue: Manish Goregaokar <manishearth@google.com>
+> Cr-Commit-Position: refs/heads/main@{#112037}
+
+(cherry picked from commit 133ba8e4a90f104adfec217e4e87729bf1637b75)
+
+Bug: 585869521, 579314138
+Change-Id: Ib47852897719a9635f8c0cc1d99d4cc0e4853cf0
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8858617
+Reviewed-by: Manish Goregaokar <manishearth@google.com>
+Reviewed-by: Igor Sheludko <ishell@chromium.org>
+Commit-Queue: Tiago Vignatti (xWF) <vignatti@google.com>
+Cr-Commit-Position: refs/branch-heads/15.0@{#190}
+Cr-Branched-From: 0c6c73eea6994260f0a1d88469708360ea60c660-refs/heads/15.0.245@{#1}
+Cr-Branched-From: 03d64f40934c058cd1c6d7e5cead5b757a4faedd-refs/heads/main@{#107679}
+
+diff --git a/src/objects/string.cc b/src/objects/string.cc
+index a83e2acd7b0cba02d3028dba843933badb417b98..7a4ffc5e2e6ebac096fbd1d50cc7790faa273af5 100644
+--- a/src/objects/string.cc
++++ b/src/objects/string.cc
+@@ -26,6 +26,7 @@
+ #include "src/objects/string-comparator.h"
+ #include "src/objects/string-inl.h"
+ #include "src/objects/tagged.h"
++#include "src/sandbox/check.h"
+ #include "src/strings/char-predicates.h"
+ #include "src/strings/string-builder-inl.h"
+ #include "src/strings/string-hasher.h"
+@@ -726,6 +727,7 @@ std::unique_ptr<char[]> String::ToCString(uint32_t offset, uint32_t length,
+                                           size_t* length_return) {
+   DCHECK_LE(length, this->length());
+   DCHECK_LE(offset, this->length() - length);
++  SBXCHECK_LE(length, String::kMaxLength);
+ 
+   StringCharacterStream stream(this, offset);
+ 
+@@ -757,6 +759,7 @@ std::unique_ptr<char[]> String::ToCString(size_t* length_return) {
+ 
+ std::string String::ToStdString() {
+   uint32_t length = this->length();
++  SBXCHECK_LE(length, String::kMaxLength);
+ 
+   StringCharacterStream stream(this, 0);
+   size_t utf8_bytes = stream.CountUtf8Bytes(length);
+diff --git a/test/mjsunit/sandbox/regress/regress-579314138-1.js b/test/mjsunit/sandbox/regress/regress-579314138-1.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..362f2b4bec9dc5e0ef5a55b7c8493f1421f4430b
+--- /dev/null
++++ b/test/mjsunit/sandbox/regress/regress-579314138-1.js
+@@ -0,0 +1,39 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --sandbox-testing
++
++if (typeof Intl !== 'undefined') {
++  // Build a ConsString DAG of 3-byte UTF-8 code units (U+0800) with >= 2^31
++  // virtual characters, keeping intermediate lengths small so JS string
++  // concatenation does not reject them.
++  let s = '\u0800'.repeat(16);
++  for (let i = 0; i < 27; i++) {
++    s = s + s;
++    Sandbox.corruptObjectField(s, 'length', 32);
++  }
++  // 0x55555555 * 3 == 0xFFFFFFFF UTF-8 bytes, which truncates to -1 in ICU's
++  // 32-bit signed StringPiece length.
++  Sandbox.corruptObjectField(s, 'length', 0x55555555);
++
++  const kHeapObjectTag = 1;
++  const taggedOf = obj => Sandbox.getAddressOf(obj) + kHeapObjectTag;
++
++  const fmt = new Intl.NumberFormat('en-US');
++  const expectedLocaleTagged = taggedOf(fmt.resolvedOptions().locale);
++  const fmtSize = Sandbox.getSizeOf(fmt);
++  let localeOffset = -1;
++  for (let offset = 0; offset < fmtSize; offset += 4) {
++    if (Sandbox.readObjectField(fmt, offset, 32) === expectedLocaleTagged) {
++      localeOffset = offset;
++      break;
++    }
++  }
++  assertTrue(localeOffset >= 0);
++
++  Sandbox.corruptObjectField(fmt, localeOffset, taggedOf(s));
++
++  fmt.formatRange(1, 2);
++  assertUnreachable('Corrupted String length should be caught by SBXCHECK');
++}
+diff --git a/test/mjsunit/sandbox/regress/regress-579314138-2.js b/test/mjsunit/sandbox/regress/regress-579314138-2.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..6a8b6fcbd0de17ec29aae83579e32f28b0aaa8ff
+--- /dev/null
++++ b/test/mjsunit/sandbox/regress/regress-579314138-2.js
+@@ -0,0 +1,19 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --sandbox-testing --allow-natives-syntax
++
++let s = '\u0800'.repeat(16);
++for (let i = 0; i < 27; i++) {
++  s = s + s;
++  Sandbox.corruptObjectField(s, 'length', 32);
++}
++Sandbox.corruptObjectField(s, 'length', 0x55555555);
++
++if (typeof Intl !== 'undefined') {
++  new Intl.DisplayNames('en', {type: 'language'}).of(s);
++} else {
++  %StringToCString(s);
++}
++assertUnreachable('Corrupted String length should be caught by SBXCHECK');

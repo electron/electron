@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mingyu Lei <leimy@chromium.org>
+Date: Sun, 15 Nov 2026 22:27:41 -0800
+Subject: [M156] FSA: restrict */.git writes to an allowlist of safe repository
+ paths
+
+Original change's description:
+> FSA: restrict */.git writes to an allowlist of safe repository paths
+>
+> GenerateBlockPaths() previously registered separate kBlockWrite suffix
+> rules for .git/hooks, .git/config, and .git/modules, which did not cover
+> creating a .git directory or gitfile pointer directly or writing other
+> configuration/indirection metadata such as .git/commondir or
+> .git/worktrees/*/commondir.
+>
+> Replace those three suffix rules with a single */.git kBlockWrite rule
+> and delegate write checks under */.git to ShouldBlockAccessToGitPath().
+> That helper blocks .git creation and sensitive metadata by default
+> (including config*, hooks, modules, commondir, worktrees, info, and
+> objects/info), while allowlisting repository data, ref, and index paths
+> under an existing .git directory so web-based Git clients continue to
+> work without weakening stricter ancestor or nested suffix rules.
+>
+> Fixed: 577352729, 576861549, 577139798, 577455555, 576632066
+> Fixed: 577409591, 577457401, 578055395, 553115714, 561604705
+> Fixed: 574832429, 573246916
+> Change-Id: I4c72a918e3b65d04f19a8273b6c5d4e9f0123456
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8672999
+> Commit-Queue: Mingyu Lei <leimy@chromium.org>
+> Reviewed-by: Eriko Kurimoto <elkurin@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1737410}
+
+(cherry picked from commit f8e7fd914c95fc1075209f85b7e7799fb23ae355)
+
+Bug: 583960618,577352729,576861549,577139798,577455555,576632066,577409591,577457401,578055395,553115714,561604705,574832429,573246916
+Change-Id: I4c72a918e3b65d04f19a8273b6c5d4e9f0123456
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8776553
+Reviewed-by: Mingyu Lei <leimy@chromium.org>
+Reviewed-by: Eriko Kurimoto <elkurin@chromium.org>
+Commit-Queue: Mingyu Lei <leimy@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2231}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y): on this branch Electron's
+refactor_expose_file_system_access_blocklist.patch keeps
+GenerateBlockPaths() in chrome_file_system_access_permission_context.h,
+so the block-rule change (replace the .git/config and .git/modules
+suffix rules, and the Windows-only .git/hooks suffix rule this branch
+carries, with the single */.git kBlockWrite rule) is applied there
+instead of in the .cc. ShouldBlockAccessToGitPath() and its hook in
+ShouldBlockAccessToPath() are unchanged; the hook sits after this
+branch's kBlockWrite guard, which still only applies to
+UserAction::kSave. The unittest and browsertest hunks are omitted
+because their M156 context does not exist here. Electron's own forked
+ShouldBlockAccessToPath() in shell/ receives the same change in a
+separate Electron-side commit.
+
+diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
+index 06c5acfc2120deecc29f2310282bc5c3f49708cc..c419b75670bc18a7c3be9fffd6a762c19e40ea2a 100644
+--- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
++++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
+@@ -320,6 +320,109 @@ bool IsParentIgnoreCase(
+          IsPathOrDescendantIgnoreCase(parent_components, child_components);
+ }
+ 
++// Checks if write access (`kSave` or `kProgrammaticWrite`) to `path` should be
++// blocked by a `*/.git` rule rooted at `git_dir`.
++//
++// Creating or overwriting the `.git` entry itself (directory or gitfile
++// pointer) is always blocked, as are configuration, hook, submodule, worktree,
++// `commondir`, and `objects/info` paths that control what Git executes. A
++// narrow allowlist of repository data, ref, and index paths under an existing
++// `.git` directory remains writable so web-based Git clients (e.g.
++// isomorphic-git) continue to work.
++bool ShouldBlockAccessToGitPath(const base::FilePath& git_dir,
++                                const base::FilePath& path,
++                                HandleType handle_type) {
++  base::FilePath relative_path;
++  if (!git_dir.AppendRelativePath(path, &relative_path) ||
++      relative_path.ReferencesParent()) {
++    return true;
++  }
++
++  const std::vector<base::FilePath::StringType> rel_components =
++      relative_path.GetComponents();
++  // `FilePath(".").GetComponents()` is empty when `path` is `<repo>/.git/.`.
++  if (rel_components.empty()) {
++    return true;
++  }
++
++  for (const auto& component : rel_components) {
++    if (component == base::FilePath::kCurrentDirectory ||
++        base::FilePath::CompareEqualIgnoreCase(component,
++                                               FILE_PATH_LITERAL(".git"))) {
++      return true;
++    }
++  }
++
++  // Subtrees under `.git` whose contents hold repository data, refs, or
++  // reflogs rather than executable hooks or configuration.
++  static constexpr base::FilePath::StringViewType kAllowedGitDirectories[] = {
++      FILE_PATH_LITERAL("objects"),
++      FILE_PATH_LITERAL("refs"),
++      FILE_PATH_LITERAL("reftable"),
++      FILE_PATH_LITERAL("logs"),
++  };
++  for (const auto& allowed_dir : kAllowedGitDirectories) {
++    if (base::FilePath::CompareEqualIgnoreCase(rel_components[0],
++                                               allowed_dir)) {
++      if (rel_components.size() == 1) {
++        return handle_type != HandleType::kDirectory;
++      }
++      // Block `.git/objects/info` (such as `alternates` and `http-alternates`),
++      // which can redirect object lookups outside the repository.
++      if (allowed_dir == FILE_PATH_LITERAL("objects") &&
++          base::FilePath::CompareEqualIgnoreCase(rel_components[1],
++                                                 FILE_PATH_LITERAL("info"))) {
++        return true;
++      }
++      return false;
++    }
++  }
++
++  // Top-level files (and atomic lock/staging files) directly under `.git` that
++  // web-based Git clients (e.g. isomorphic-git) update during normal staging,
++  // commit, checkout, branch, fetch, and merge workflows. These files are safe
++  // to allow because Git parses them strictly as binary index entries, hex
++  // object IDs, `ref:` targets, or plain-text commit messages; unlike `config`,
++  // `hooks/*`, `commondir`, `gitdir`, or `objects/info/alternates`, they cannot
++  // configure external commands or redirect Git's repository/object lookup.
++  if (rel_components.size() == 1 && handle_type == HandleType::kFile) {
++    static constexpr base::FilePath::StringViewType kAllowedGitFiles[] = {
++        // Staging area updated by `add`, `checkout`, and `reset`.
++        FILE_PATH_LITERAL("index"),
++        FILE_PATH_LITERAL("index.lock"),
++        // Compacted ref table (`<oid> <refname>`) updated by `fetch` / `gc`.
++        FILE_PATH_LITERAL("packed-refs"),
++        FILE_PATH_LITERAL("packed-refs.lock"),
++        FILE_PATH_LITERAL("packed-refs.new"),
++        // Shallow-clone commit boundary OIDs updated by shallow `fetch`.
++        FILE_PATH_LITERAL("shallow"),
++        FILE_PATH_LITERAL("shallow.lock"),
++        // Current branch symref / commit OID and pseudorefs updated by
++        // `commit`, `checkout`, `fetch`, `merge`, `cherry-pick`, and `revert`.
++        FILE_PATH_LITERAL("HEAD"),
++        FILE_PATH_LITERAL("HEAD.lock"),
++        FILE_PATH_LITERAL("ORIG_HEAD"),
++        FILE_PATH_LITERAL("ORIG_HEAD.lock"),
++        FILE_PATH_LITERAL("FETCH_HEAD"),
++        FILE_PATH_LITERAL("MERGE_HEAD"),
++        FILE_PATH_LITERAL("CHERRY_PICK_HEAD"),
++        FILE_PATH_LITERAL("REVERT_HEAD"),
++        // Plain-text commit/merge message and mode state (`no-ff`).
++        FILE_PATH_LITERAL("MERGE_MSG"),
++        FILE_PATH_LITERAL("MERGE_MODE"),
++        FILE_PATH_LITERAL("COMMIT_EDITMSG"),
++    };
++    for (const auto& allowed_file : kAllowedGitFiles) {
++      if (base::FilePath::CompareEqualIgnoreCase(rel_components[0],
++                                                 allowed_file)) {
++        return false;
++      }
++    }
++  }
++
++  return true;
++}
++
+ // Checks if `path` should be blocked by the `rules`.
+ // The BlockType of the nearest ancestor of a path to check is what
+ // ultimately determines if a path is blocked or not. If a blocked path is a
+@@ -367,6 +470,12 @@ bool ShouldBlockAccessToPath(
+       return false;
+     }
+ 
++    if (block_type == BlockType::kBlockWrite &&
++        base::FilePath::CompareEqualIgnoreCase(block_path.BaseName().value(),
++                                               FILE_PATH_LITERAL(".git"))) {
++      return ShouldBlockAccessToGitPath(block_path, path, handle_type);
++    }
++
+     std::vector<base::FilePath::StringType> block_components =
+         block_path.GetComponents();
+     if (IsPathOrDescendantIgnoreCase(path_components, block_components)) {
+diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
+index bc606b39016361eb7ebc9f42d045a5e5ee49fb31..d412d788ce30491049ed4aa7210af85bdc49c316 100644
+--- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
++++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
+@@ -610,12 +610,14 @@ class ChromeFileSystemAccessPermissionContext
+                                   BlockType::kBlockAllChildren),
+         BlockPath::CreateRelative(base::DIR_HOME, FILE_PATH_LITERAL(".zlogin"),
+                                   BlockType::kBlockAllChildren),
+-        // Block write access to the repository config and to submodule git
+-        // directories, which have their own hooks and config, see
+-        // crbug.com/572269631 and crbug.com/571913154.
+-        BlockPath::CreateSuffix(FILE_PATH_LITERAL(".git/config"),
+-                                BlockType::kBlockWrite),
+-        BlockPath::CreateSuffix(FILE_PATH_LITERAL(".git/modules"),
++        // Block write access to */.git by default (covering .git directory and
++        // gitfile creation, config, hooks, modules, commondir, worktrees, info,
++        // and arbitrary subdirectories); `ShouldBlockAccessToGitPath()` carves
++        // out safe repository data, ref, and index paths under an existing .git
++        // directory so web-based Git clients (e.g. isomorphic-git) continue to
++        // work. See crbug.com/465668234, crbug.com/553115714,
++        // crbug.com/571913154, crbug.com/572269631, and crbug.com/577352729.
++        BlockPath::CreateSuffix(FILE_PATH_LITERAL(".git"),
+                                 BlockType::kBlockWrite),
+         // Block write access to */.mvn, which holds Maven project and JVM
+         // configuration (such as jvm.config, maven.config, and extensions.xml),
+@@ -645,9 +647,6 @@ class ChromeFileSystemAccessPermissionContext
+         // directory, but not whole directories.
+         BlockPath::CreateRelative(base::DIR_IE_INTERNET_CACHE,
+                                   BlockType::kBlockNestedDirectories),
+-        // Block */.git/hooks on Windows, see crbug.com/465668234.
+-        BlockPath::CreateSuffix(FILE_PATH_LITERAL(".git/hooks"),
+-                                BlockType::kBlockWrite),
+   #endif
+   #if BUILDFLAG(IS_MAC)
+         // Similar Mac specific blocks.

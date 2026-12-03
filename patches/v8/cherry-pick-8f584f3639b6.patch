@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Toon Verwaest <verwaest@chromium.org>
+Date: Fri, 6 Nov 2026 11:10:31 +0100
+Subject: [compiler] Kill inlined call nodes in JSInliner and Finalize
+
+JSInliner::InlineCall replaces all uses of the call node via
+ReplaceWithValue, relying on the caller to kill the unreferenced call
+node. However, two paths failed to kill the inlined call node:
+1. JSInliningHeuristic::Finalize called InlineCandidate directly
+   outside GraphReducer::ReduceTop without killing candidate.node.
+2. When inlining a non-returning callee (values.empty()), InlineCall
+   returned Changed(call) (treated as an in-place update) instead of
+   Replace(Dead()).
+
+This left dead JSCall/JSConstruct nodes in the use_edges() of their
+inputs (such as JSCreateArguments), causing HasOnlySafeArgumentsUses
+to bail out on subsequent spread/apply calls on the waitlist.
+
+Bug: 577323082
+TAG=agy
+CONV=fe7078e3-fe0c-4a71-8915-5a7241e23851
+
+Change-Id: I27263d259e38dd625685fd2cd8928c7c084122cb
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8726929
+Commit-Queue: Toon Verwaest <verwaest@chromium.org>
+Auto-Submit: Toon Verwaest <verwaest@chromium.org>
+Reviewed-by: Victor Gomes <victorgomes@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112048}
+
+diff --git a/src/compiler/js-inlining-heuristic.cc b/src/compiler/js-inlining-heuristic.cc
+index 6145ce42af5dd59df1ad9dae5eed87a33f46b637..59b46e2077ee768a66df29076bc24bee9bd70816 100644
+--- a/src/compiler/js-inlining-heuristic.cc
++++ b/src/compiler/js-inlining-heuristic.cc
+@@ -367,7 +367,11 @@ void JSInliningHeuristic::Finalize() {
+         IsSmallWithHeapNumberParam(candidate.own_size) &&
+         total_ignored_bytecode_size_ < max_inlined_bytecode_size_small_total_) {
+       Reduction const reduction = InlineCandidate(candidate, true);
+-      if (reduction.Changed()) return;
++      if (reduction.Changed()) {
++        DCHECK(candidate.node->uses().empty());
++        candidate.node->Kill();
++        return;
++      }
+     }
+ 
+     // Make sure we have some extra budget left, so that any small functions
+@@ -384,7 +388,11 @@ void JSInliningHeuristic::Finalize() {
+     }
+ 
+     Reduction const reduction = InlineCandidate(candidate, false);
+-    if (reduction.Changed()) return;
++    if (reduction.Changed()) {
++      DCHECK(candidate.node->uses().empty());
++      candidate.node->Kill();
++      return;
++    }
+   }
+ }
+ 
+diff --git a/src/compiler/js-inlining.cc b/src/compiler/js-inlining.cc
+index e60015180085f0315af79678ad1c562b4604e01f..e9a90fef16ce92a9dd3e2795c7fd15f56744fae4 100644
+--- a/src/compiler/js-inlining.cc
++++ b/src/compiler/js-inlining.cc
+@@ -241,11 +241,11 @@ Reduction JSInliner::InlineCall(Node* call, Node* new_target, Node* context,
+         graph()->NewNode(common()->EffectPhi(input_count),
+                          static_cast<int>(effects.size()), &effects.front());
+     ReplaceWithValue(call, value_output, effect_output, control_output);
+-    return Changed(value_output);
++    return Replace(value_output);
+   } else {
+     ReplaceWithValue(call, jsgraph()->Dead(), jsgraph()->Dead(),
+                      jsgraph()->Dead());
+-    return Changed(call);
++    return Replace(jsgraph()->Dead());
+   }
+ }
+ 
+diff --git a/test/mjsunit/compiler/call-with-arraylike-or-spread.js b/test/mjsunit/compiler/call-with-arraylike-or-spread.js
+index d4bc8f1251938cdcd5c22acab4e6f08fb278d8a9..0bf3923604b434b476157030d7d02d8b758668c1 100644
+--- a/test/mjsunit/compiler/call-with-arraylike-or-spread.js
++++ b/test/mjsunit/compiler/call-with-arraylike-or-spread.js
+@@ -882,3 +882,72 @@
+   assertFalse(sum_js_got_interpreted);
+   assertOptimized(bar);
+ })();
++
++// Test with 'arguments' passed to another inlined call before spread.
++(function () {
++  "use strict";
++  var sum_js_got_interpreted = null;
++  sum_js_got_interpreted = true;
++  function get_len(a) {
++    let r = a.length;
++    return r + a.length + a.length + a.length + a.length;
++  }
++  function sum_js(a, b, c) {
++    sum_js_got_interpreted = %IsBeingInterpreted();
++    return a + b + c;
++  }
++  function foo() {
++    get_len(arguments);
++    return sum_js(...arguments);
++  }
++  function bar(a, b, c) {
++    return foo(c, b, a);
++  }
++
++  %PrepareFunctionForOptimization(get_len);
++  %PrepareFunctionForOptimization(sum_js);
++  %PrepareFunctionForOptimization(foo);
++  %PrepareFunctionForOptimization(bar);
++  assertEquals('cba', bar('a', 'b', 'c'));
++  assertTrue(sum_js_got_interpreted);
++
++  %OptimizeFunctionOnNextCall(bar);
++  assertEquals('cba', bar('a', 'b', 'c'));
++  assertFalse(sum_js_got_interpreted);
++  assertOptimized(bar);
++})();
++
++// Test with 'arguments' passed to a throwing inlined call before spread.
++(function () {
++  "use strict";
++  var sum_js_got_interpreted = null;
++  sum_js_got_interpreted = true;
++  function always_throws(a) {
++    throw a.length;
++  }
++  function sum_js(a, b, c) {
++    sum_js_got_interpreted = %IsBeingInterpreted();
++    return a + b + c;
++  }
++  function foo() {
++    try {
++      always_throws(arguments);
++    } catch (e) {}
++    return sum_js(...arguments);
++  }
++  function bar(a, b, c) {
++    return foo(c, b, a);
++  }
++
++  %PrepareFunctionForOptimization(always_throws);
++  %PrepareFunctionForOptimization(sum_js);
++  %PrepareFunctionForOptimization(foo);
++  %PrepareFunctionForOptimization(bar);
++  assertEquals('cba', bar('a', 'b', 'c'));
++  assertTrue(sum_js_got_interpreted);
++
++  %OptimizeFunctionOnNextCall(bar);
++  assertEquals('cba', bar('a', 'b', 'c'));
++  assertFalse(sum_js_got_interpreted);
++  assertOptimized(bar);
++})();

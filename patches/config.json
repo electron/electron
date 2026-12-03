@@ -22,5 +22,6 @@
   { "patch_dir": "src/electron/patches/libaom", "repo": "src/third_party/libaom/source/libaom" },
   { "patch_dir": "src/electron/patches/crabbyavif", "repo": "src/third_party/crabbyavif/src" },
   { "patch_dir": "src/electron/patches/zstd", "repo": "src/third_party/zstd/src" },
-  { "patch_dir": "src/electron/patches/dxc", "repo": "src/third_party/dawn/third_party/directx-shader-compiler/src" }
+  { "patch_dir": "src/electron/patches/dxc", "repo": "src/third_party/dawn/third_party/directx-shader-compiler/src" },
+  { "patch_dir": "src/electron/patches/leveldb", "repo": "src/third_party/leveldatabase/src" }
 ]

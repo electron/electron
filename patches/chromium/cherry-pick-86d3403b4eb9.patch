@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nwokedi Idika <nwokedi@chromium.org>
+Date: Mon, 16 Nov 2026 10:18:11 -0800
+Subject: [M156] [CSD] Guard visual extractor across CapturePaintPreview()
+
+Original change's description:
+> [CSD] Guard visual extractor across CapturePaintPreview()
+>
+> **Background**
+> PhishingVisualFeatureExtractor::ExtractFeatures() calls
+> CapturePaintPreview(), which runs a Blink lifecycle update that can
+> synchronously dispatch DOM events. This can ultimately lead to
+> CancelPendingImageEmbedding() deleting PhishingVisualFeatureExtractor
+> while ExtractFeatures() is still on the stack.
+>
+> **The Fix**
+> Snapshot a WeakPtr before CapturePaintPreview() and return
+> early if `this` was destroyed, preventing post-capture member
+> reads/writes and callback dispatch on freed memory.
+>
+> **Testing**
+> Add a virtual CapturePaintPreview() test seam and regression
+> browser tests covering re-entrant destruction on both capture failure
+> and capture success paths.
+>
+> Test: browser_tests --gtest_filter="PhishingClassifierTest.*" (Default + ASan)
+> Bug: 585380054
+> Change-Id: If4add17c54663fde4da1fdfb286d6e2ae7745b82
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8811301
+> Reviewed-by: Sarah Krakowiak <skrakowi@chromium.org>
+> Commit-Queue: Nwokedi Idika <nwokedi@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1744445}
+
+(cherry picked from commit ab953f30dcc2aa66a00ed34df868081ea9e8d23d)
+
+Bug: 585802327,585380054
+Change-Id: If4add17c54663fde4da1fdfb286d6e2ae7745b82
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8825165
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2237}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y): the
+phishing_classifier_browsertest.cc hunks are omitted because their
+M156 test context does not exist here; the
+phishing_visual_feature_extractor.{h,cc} changes are unchanged.
+
+diff --git a/components/safe_browsing/content/renderer/phishing_classifier/phishing_visual_feature_extractor.cc b/components/safe_browsing/content/renderer/phishing_classifier/phishing_visual_feature_extractor.cc
+index 46314e1924d07f142bbcde86e7d60150ae2a58f0..de7bd85eafbe81a4d57ab2b6bd1f50a31429099b 100644
+--- a/components/safe_browsing/content/renderer/phishing_classifier/phishing_visual_feature_extractor.cc
++++ b/components/safe_browsing/content/renderer/phishing_classifier/phishing_visual_feature_extractor.cc
+@@ -77,10 +77,17 @@ void PhishingVisualFeatureExtractor::ExtractFeatures(
+   cc::PaintCanvas* canvas = recorder.beginRecording();
+   canvas->SetPaintPreviewTracker(tracker.get());
+ 
+-  if (!frame->CapturePaintPreview(bounds, canvas,
+-                                  /*include_linked_destinations=*/false,
+-                                  /*skip_accelerated_content=*/true,
+-                                  /*allow_scrollbars=*/false)) {
++  // `CapturePaintPreview()` runs a Blink lifecycle update that can
++  // synchronously dispatch events/script and cancel visual feature extraction,
++  // destroying `this`.
++  base::WeakPtr<PhishingVisualFeatureExtractor> weak_this =
++      weak_factory_.GetWeakPtr();
++  const bool capture_succeeded = CapturePaintPreview(frame, bounds, canvas);
++  if (!weak_this) {
++    return;
++  }
++
++  if (!capture_succeeded) {
+     RunCallback(nullptr);
+     return;
+   }
+@@ -110,4 +117,14 @@ void PhishingVisualFeatureExtractor::RunCallback(
+   std::move(done_callback_).Run(std::move(bitmap));
+ }
+ 
++bool PhishingVisualFeatureExtractor::CapturePaintPreview(
++    blink::WebLocalFrame* frame,
++    const gfx::Rect& bounds,
++    cc::PaintCanvas* canvas) {
++  return frame->CapturePaintPreview(bounds, canvas,
++                                    /*include_linked_destinations=*/false,
++                                    /*skip_accelerated_content=*/true,
++                                    /*allow_scrollbars=*/false);
++}
++
+ }  // namespace safe_browsing
+diff --git a/components/safe_browsing/content/renderer/phishing_classifier/phishing_visual_feature_extractor.h b/components/safe_browsing/content/renderer/phishing_classifier/phishing_visual_feature_extractor.h
+index e90ef22630fcc2a9a73ce42308d3702667ef70de..5e3536c3021927e62f25f70c9740aaea0b885b00 100644
+--- a/components/safe_browsing/content/renderer/phishing_classifier/phishing_visual_feature_extractor.h
++++ b/components/safe_browsing/content/renderer/phishing_classifier/phishing_visual_feature_extractor.h
+@@ -32,10 +32,17 @@ class PhishingVisualFeatureExtractor {
+   PhishingVisualFeatureExtractor& operator=(
+       const PhishingVisualFeatureExtractor&) = delete;
+ 
+-  ~PhishingVisualFeatureExtractor();
++  virtual ~PhishingVisualFeatureExtractor();
+ 
+   void ExtractFeatures(blink::WebLocalFrame* frame, DoneCallback done_callback);
+ 
++ protected:
++  // Virtual seam for tests to simulate re-entrant cancellation during Blink's
++  // paint-preview lifecycle update.
++  virtual bool CapturePaintPreview(blink::WebLocalFrame* frame,
++                                   const gfx::Rect& bounds,
++                                   cc::PaintCanvas* canvas);
++
+  private:
+   void CancelPendingExtraction();
+ 
