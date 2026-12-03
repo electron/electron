@@ -434,7 +434,7 @@ index 661c6ffc4338b9ed594e315752e88a3624228874..6dcb4203f1f4cec7e5e3aff670d86ecd
        data + cached_data_buf->ByteOffset(), cached_data_buf->ByteLength());
    }
 diff --git a/src/node_file.cc b/src/node_file.cc
-index fcde4f7f75044713874effad072ae1dd34a4c1c7..29664aeb788d103ba498ebd0f679784846d3944a 100644
+index 4c12342185c49fd1acdf0926b9590e4817257799..5e592ca6656576fa4431fb520d5655f13b9400be 100644
 --- a/src/node_file.cc
 +++ b/src/node_file.cc
 @@ -3986,7 +3986,7 @@ class WriteFileJob final : public AsyncWrap, public ThreadPoolWork {
