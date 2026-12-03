@@ -1,0 +1,653 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Clemens Backes <clemensb@chromium.org>
+Date: Wed, 25 Nov 2026 16:53:22 +0000
+Subject: [wasm][streaming] Always defer WasmStreaming::Finish
+
+CL https://crrev.com/c/8726930 kept synchronous streaming completion
+when JavaScript execution is allowed on the Isolate because Node.js
+relies on synchronous cached-module deserialization in
+`WasmModuleCompilation::Finish`. However, embedders such as Blink can
+call `WasmStreaming::Finish` inside `blink::ScriptForbiddenScope`, which
+does not enter V8's `DisallowJavascriptExecutionScope`.
+
+Always defer `WasmStreaming::Finish` completion to a non-nestable
+foreground task, and restrict synchronous completion to cached-module
+deserialization via `WasmModuleCompilation::Finish`.
+
+TAG=agy
+CONV=ae887187-970b-4cb4-a9c4-a394bd4201bc
+
+Fixed: 590127500
+Change-Id: Id0f4d14c96e617370fb23c37c70ab52f53a81c04
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8859949
+Commit-Queue: Clemens Backes <clemensb@chromium.org>
+Reviewed-by: Jakob Kummerow <jkummerow@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112795}
+
+diff --git a/src/wasm/module-compiler.cc b/src/wasm/module-compiler.cc
+index 5cabce3a3b870b78bb4ecc798557a86a1c07b318..2a612d5b05b84e58487f9df379419e78abb820f0 100644
+--- a/src/wasm/module-compiler.cc
++++ b/src/wasm/module-compiler.cc
+@@ -2547,7 +2547,8 @@ class AsyncStreamingProcessor final : public StreamingProcessor {
+   void OnAbort() override;
+ 
+   bool Deserialize(base::Vector<const uint8_t> module_bytes,
+-                   base::UniqueArray<const uint8_t>& wire_bytes) override;
++                   base::UniqueArray<const uint8_t>& wire_bytes,
++                   bool can_finish_synchronously) override;
+ 
+  private:
+   void CommitCompilationUnits();
+@@ -2919,26 +2920,6 @@ void AsyncCompileJob::DoSync(Args&&... args) {
+   StartForegroundTask();
+ }
+ 
+-template <typename Step, typename... Args>
+-void AsyncCompileJob::DoImmediatelyOrDefer(Args&&... args) {
+-  NextStep<Step>(std::forward<Args>(args)...);
+-  Isolate* isolate = isolate_specific_info_.isolate_;
+-  DCHECK_EQ(isolate, Isolate::Current());
+-  // We cannot unconditionally spawn a non-nestable foreground task here
+-  // because Node.js relies on synchronous completion of
+-  // WasmModuleCompilation::Finish (e.g. in DeserializeWasmModule). Only defer
+-  // to a non-nestable foreground task when inside an API interrupt or when
+-  // JavaScript execution is disallowed (such as Blink's ScriptForbiddenScope
+-  // during BFCache freeze, see crbug.com/580857997).
+-  if (!isolate->is_executing_api_interrupt() &&
+-      isolate->is_javascript_execution_allowed()) {
+-    std::unique_ptr<CompileStep> step = std::move(step_);
+-    step->Run(this, true);
+-  } else {
+-    StartForegroundTask();
+-  }
+-}
+-
+ template <typename Step, typename... Args>
+ void AsyncCompileJob::DoAsync(Args&&... args) {
+   NextStep<Step>(std::forward<Args>(args)...);
+@@ -3390,8 +3371,7 @@ void AsyncStreamingProcessor::OnFinishedStream(
+                                                   job_->compile_imports_);
+       owns_cache_entry_ = false;
+     }
+-    job_->DoImmediatelyOrDefer<AsyncCompileJob::Fail>(
+-        std::move(failure_reason));
++    job_->DoSync<AsyncCompileJob::Fail>(std::move(failure_reason));
+     return;
+   }
+ 
+@@ -3470,14 +3450,20 @@ void AsyncStreamingProcessor::OnFinishedStream(
+         failed, job_->new_native_module_, isolate);
+     owns_cache_entry_ = false;
+     if (failed) {
+-      job_->DoImmediatelyOrDefer<AsyncCompileJob::Fail>(
+-          "CompilationState failed");
++      job_->DoSync<AsyncCompileJob::Fail>("CompilationState failed");
+       return;
+     }
+   }
+ 
+   if (needs_finish) {
+-    job_->DoImmediatelyOrDefer<AsyncCompileJob::FinishCompilation>(
++    // Always defer completion to a non-nestable foreground task. Embedders
++    // such as Blink can call `WasmStreaming::Finish` inside an API interrupt
++    // (crbug.com/580857997) or while author script is forbidden via
++    // `blink::ScriptForbiddenScope` (which does not set V8's
++    // `DisallowJavascriptExecutionScope`, see crbug.com/590127500), where
++    // resolving compilation promises or running instantiation JS synchronously
++    // on the `Finish` call stack is unsafe.
++    job_->DoSync<AsyncCompileJob::FinishCompilation>(
+         std::move(final_native_module));
+   }
+ }
+@@ -3500,7 +3486,8 @@ void AsyncStreamingProcessor::OnAbort() {
+ 
+ bool AsyncStreamingProcessor::Deserialize(
+     base::Vector<const uint8_t> module_bytes,
+-    base::UniqueArray<const uint8_t>& wire_bytes) {
++    base::UniqueArray<const uint8_t>& wire_bytes,
++    bool can_finish_synchronously) {
+   TRACE_EVENT("v8.wasm", "wasm.Deserialize");
+   Isolate* isolate = job_->isolate_specific_info_.isolate_;
+   // DeserializeNativeModule assumes that it is executed in a HandleScope, and
+@@ -3523,11 +3510,28 @@ bool AsyncStreamingProcessor::Deserialize(
+   CppGCManaged<NativeModule>::Ptr deserialized_native_module =
+       module_object->native_module();
+   job_->wire_bytes_ = ModuleWireBytes(deserialized_native_module->wire_bytes());
+-  IndirectHandle<WasmModuleObject> global_module_object =
+-      isolate->global_handles()->Create(*module_object);
+-  job_->DoImmediatelyOrDefer<AsyncCompileJob::FinishCompilation>(
+-      std::move(deserialized_native_module).as_shared_ptr(),
+-      global_module_object);
++  // Only `WasmModuleCompilation::Finish` sets `can_finish_synchronously`
++  // because Node.js (`DeserializeWasmModule`) relies on synchronous completion
++  // when cached bytes are accepted, and `WasmModuleCompilation` invokes a C++
++  // callback without resolving JS promises or instantiating the module.
++  // `WasmStreaming::Finish` (`can_finish_synchronously == false`) must always
++  // defer to a non-nestable foreground task because embedders like Blink can
++  // call `Finish` inside `blink::ScriptForbiddenScope` without setting V8's
++  // `DisallowJavascriptExecutionScope` (crbug.com/590127500), and even
++  // `WasmModuleCompilation` must defer inside an API interrupt or
++  // `DisallowJavascriptExecutionScope` (crbug.com/580857997).
++  if (can_finish_synchronously && !isolate->is_executing_api_interrupt() &&
++      isolate->is_javascript_execution_allowed()) {
++    std::move(*job_).FinishCompile(
++        std::move(deserialized_native_module).as_shared_ptr(), module_object,
++        /*cache_hit=*/false);
++  } else {
++    IndirectHandle<WasmModuleObject> global_module_object =
++        isolate->global_handles()->Create(*module_object);
++    job_->DoSync<AsyncCompileJob::FinishCompilation>(
++        std::move(deserialized_native_module).as_shared_ptr(),
++        global_module_object);
++  }
+   return true;
+ }
+ 
+diff --git a/src/wasm/module-compiler.h b/src/wasm/module-compiler.h
+index 1ef394fb6b9396871dfc76439d988caa6a45e76a..a982c8551383ede6eb8371a5b18852f12d9f6c53 100644
+--- a/src/wasm/module-compiler.h
++++ b/src/wasm/module-compiler.h
+@@ -206,11 +206,6 @@ class AsyncCompileJob {
+   template <typename Step, typename... Args>
+   void DoSync(Args&&... args);
+ 
+-  // Switches to the compilation step {Step} and executes it immediately if
+-  // allowed on the current stack, or starts a foreground task otherwise.
+-  template <typename Step, typename... Args>
+-  void DoImmediatelyOrDefer(Args&&... args);
+-
+   // Switches to the compilation step {Step} and starts a background task to
+   // execute it.
+   template <typename Step, typename... Args>
+diff --git a/src/wasm/streaming-decoder.cc b/src/wasm/streaming-decoder.cc
+index ba307859e2ec97aea245ef65de02b43dbb8b570a..749d0af9a51d3adda71b45dfed5235dff5b59a55 100644
+--- a/src/wasm/streaming-decoder.cc
++++ b/src/wasm/streaming-decoder.cc
+@@ -352,7 +352,8 @@ size_t StreamingDecoder::DecodingState::ReadBytes(
+ }
+ 
+ void StreamingDecoder::Finish(
+-    const WasmStreaming::ModuleCachingCallback& caching_callback) {
++    const WasmStreaming::ModuleCachingCallback& caching_callback,
++    bool can_finish_synchronously) {
+   TRACE_STREAMING("Finish\n");
+   // {Finish} should not be called after {Finish} or {Abort}.
+   // We check for those explicitly to understand failures like
+@@ -413,12 +414,16 @@ void StreamingDecoder::Finish(
+     struct CachingInterface : public WasmStreaming::ModuleCachingInterface {
+       StreamingDecoder* const decoder;
+       base::UniqueArray<const uint8_t>& wire_bytes;
++      const bool can_finish_synchronously;
+       bool did_try_deserialization = false;
+       bool did_deserialize = false;
+ 
+       CachingInterface(StreamingDecoder* decoder,
+-                       base::UniqueArray<const uint8_t>& wire_bytes)
+-          : decoder(decoder), wire_bytes(wire_bytes) {}
++                       base::UniqueArray<const uint8_t>& wire_bytes,
++                       bool can_finish_synchronously)
++          : decoder(decoder),
++            wire_bytes(wire_bytes),
++            can_finish_synchronously(can_finish_synchronously) {}
+ 
+       // Public API:
+       std::span<const uint8_t> GetWireBytes() const override {
+@@ -433,15 +438,16 @@ void StreamingDecoder::Finish(
+         did_try_deserialization = true;
+         CHECK_EQ(StreamState::kReceivingBytes, decoder->stream_state_);
+         // Move {processor_} to a local variable and mark the stream as
+-        // {kFinished} before calling {Deserialize}. {Deserialize} can
+-        // synchronously finish compilation, invoke embedder/JS callbacks (which
+-        // may destroy the embedder's {StreamingDecoder} reference), and destroy
+-        // the {AsyncCompileJob} (dropping its {StreamingDecoder} reference).
++        // {kFinished} before calling {Deserialize}. When
++        // {can_finish_synchronously} is true, {Deserialize} can synchronously
++        // finish compilation, invoke embedder callbacks (which may destroy the
++        // embedder's {StreamingDecoder} reference), and destroy the
++        // {AsyncCompileJob} (dropping its {StreamingDecoder} reference).
+         decoder->stream_state_ = StreamState::kFinished;
+         std::unique_ptr<StreamingProcessor> processor =
+             std::move(decoder->processor_);
+-        did_deserialize =
+-            processor->Deserialize(base::VectorOf(module_bytes), wire_bytes);
++        did_deserialize = processor->Deserialize(
++            base::VectorOf(module_bytes), wire_bytes, can_finish_synchronously);
+         if (!did_deserialize) {
+           // Deserialization failed; restore {processor_} and {stream_state_}
+           // so {Finish} can fall back to decoding and compiling the wire bytes.
+@@ -451,7 +457,7 @@ void StreamingDecoder::Finish(
+         }
+         return did_deserialize;
+       }
+-    } caching_interface{this, bytes_copy};
++    } caching_interface{this, bytes_copy, can_finish_synchronously};
+ 
+     // Call the embedder.
+     caching_callback(caching_interface);
+@@ -480,9 +486,9 @@ void StreamingDecoder::Finish(
+     Fail();
+   }
+ 
+-  // Calling {OnFinishedStream} calls out to JS. Avoid further callbacks (by
+-  // aborting the stream) by resetting the processor field before calling
+-  // {OnFinishedStream}.
++  // Reset the processor field before calling {OnFinishedStream} so any
++  // subsequent {Abort} while the foreground completion task is pending is a
++  // no-op.
+   const bool failed = !ok();
+   std::unique_ptr<StreamingProcessor> processor =
+       failed ? std::move(failed_processor_) : std::move(processor_);
+diff --git a/src/wasm/streaming-decoder.h b/src/wasm/streaming-decoder.h
+index 9e51a933e15c0c39539a41087a75ed5fe6340df6..77e702b07157ab7fd60b311dd4a2c030ff68a0eb 100644
+--- a/src/wasm/streaming-decoder.h
++++ b/src/wasm/streaming-decoder.h
+@@ -79,7 +79,8 @@ class V8_EXPORT_PRIVATE StreamingProcessor {
+   // taken over by the deserialized module (the parameter will be reset to an
+   // empty vector); otherwise ownership stays with the caller.
+   virtual bool Deserialize(base::Vector<const uint8_t> module_bytes,
+-                           base::UniqueArray<const uint8_t>& wire_bytes) = 0;
++                           base::UniqueArray<const uint8_t>& wire_bytes,
++                           bool can_finish_synchronously) = 0;
+ };
+ 
+ // The StreamingDecoder takes a sequence of byte arrays, each received by a call
+@@ -99,7 +100,12 @@ class V8_EXPORT_PRIVATE StreamingDecoder {
+   // The buffer passed into OnBytesReceived is owned by the caller.
+   void OnBytesReceived(base::Vector<const uint8_t> bytes);
+ 
+-  void Finish(const WasmStreaming::ModuleCachingCallback& caching_callback);
++  // If `can_finish_synchronously` is true, successful cached-module
++  // deserialization via `caching_callback` may invoke the completion callback
++  // synchronously on the current stack (when allowed on the Isolate);
++  // otherwise completion is always deferred to a foreground task.
++  void Finish(const WasmStreaming::ModuleCachingCallback& caching_callback,
++              bool can_finish_synchronously = false);
+ 
+   void Abort();
+ 
+diff --git a/src/wasm/wasm-js.cc b/src/wasm/wasm-js.cc
+index d3294c05b2f4b81ddc67aea1f210fce6450d3366..96bf3fa44cefe30fc24b01de1af34b6f808c34dd 100644
+--- a/src/wasm/wasm-js.cc
++++ b/src/wasm/wasm-js.cc
+@@ -74,7 +74,7 @@ class WasmStreaming::WasmStreamingImpl {
+     // Finish can only be called on the main thread of the isolate.
+     CHECK_EQ(i_isolate_->thread_id(), base::ThreadId::Current());
+     // Hold a local reference in case the embedder destroys `WasmStreaming`
+-    // inside `caching_callback` or `OnCompilationSucceeded`.
++    // inside `caching_callback`.
+     std::shared_ptr<i::wasm::StreamingDecoder> streaming_decoder =
+         streaming_decoder_;
+     streaming_decoder->Finish(caching_callback);
+@@ -198,7 +198,12 @@ class WasmModuleCompilation::Impl {
+         streaming_decoder_;
+     streaming_decoder->InitializeIsolateSpecificInfo(
+         reinterpret_cast<i::Isolate*>(isolate));
+-    streaming_decoder->Finish(caching_callback);
++    // `WasmModuleCompilation` invokes a C++ callback with the compiled
++    // `WasmModuleObject` without resolving JS promises or instantiating the
++    // module, and Node.js (`DeserializeWasmModule`) relies on synchronous
++    // completion when cached module bytes are accepted.
++    streaming_decoder->Finish(caching_callback,
++                              /*can_finish_synchronously=*/true);
+   }
+ 
+   void Abort() { streaming_decoder_->Abort(); }
+diff --git a/test/mjsunit/wasm/regress-590127500.js b/test/mjsunit/wasm/regress-590127500.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..23cbef322d6facec0ee1692dd8ad79de574aaa9e
+--- /dev/null
++++ b/test/mjsunit/wasm/regress-590127500.js
+@@ -0,0 +1,26 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --wasm-test-streaming
++
++d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
++
++const builder = new WasmModuleBuilder();
++builder.addImport('a', 'x', kSig_v_v);
++const wire_bytes = builder.toBuffer();
++
++assertPromiseResult((async function TestInstantiateStreamingDeferred() {
++  const events = [];
++  const promise = WebAssembly.instantiateStreaming(wire_bytes, {
++    a: {
++      get x() {
++        events.push('import_getter');
++        return () => {};
++      },
++    },
++  });
++  Promise.resolve().then(() => events.push('microtask_after_call'));
++  await promise;
++  assertEquals(['microtask_after_call', 'import_getter'], events);
++})());
+diff --git a/test/unittests/api/api-wasm-unittest.cc b/test/unittests/api/api-wasm-unittest.cc
+index 63e5be7ebbc062cabc519be99fbeeaad930dc156..81195f5b3ae1d327b1bcd1450a1564d32a0e00aa 100644
+--- a/test/unittests/api/api-wasm-unittest.cc
++++ b/test/unittests/api/api-wasm-unittest.cc
+@@ -186,6 +186,132 @@ TEST_F(ApiWasmTest, WasmStreamingAbortWithoutReject) {
+   TestWasmStreaming(WasmStreamingCallbackTestAbortNoReject, Promise::kPending);
+ }
+ 
++namespace {
++std::shared_ptr<WasmStreaming>* g_captured_streaming = nullptr;
++
++void CaptureWasmStreamingCallback(const FunctionCallbackInfo<Value>& info) {
++  CHECK_NOT_NULL(g_captured_streaming);
++  CHECK_NULL(*g_captured_streaming);
++  *g_captured_streaming = WasmStreaming::Unpack(info.GetIsolate(), info.Data());
++}
++}  // namespace
++
++// Regression test for crbug.com/590127500: v8::WasmStreaming::Finish must
++// always defer completion (and any user JS callbacks such as import getters or
++// WebAssembly.Module.prototype.then getters) to a foreground task, even when
++// called with JavaScript execution allowed on the Isolate (e.g. inside Blink's
++// ScriptForbiddenScope).
++TEST_F(ApiWasmTest, WasmStreamingFinishDefersJsCallbacks) {
++  using namespace internal::wasm;  // NOLINT(build/namespaces)
++  i::FlagScope<bool> no_cache(&i::v8_flags.wasm_native_module_cache, false);
++  isolate()->SetWasmStreamingCallback(CaptureWasmStreamingCallback);
++
++  HandleScope scope(isolate());
++  Local<Context> context = Context::New(isolate());
++  Context::Scope context_scope(context);
++
++  auto start_streaming = [&](const char* js)
++      -> std::pair<Local<v8::Promise>, std::shared_ptr<WasmStreaming>> {
++    std::shared_ptr<WasmStreaming> captured;
++    g_captured_streaming = &captured;
++    Local<v8::Promise> promise = Local<v8::Promise>::Cast(RunJS(js));
++    isolate()->PerformMicrotaskCheckpoint();
++    g_captured_streaming = nullptr;
++    CHECK_NOT_NULL(captured);
++    return {promise, std::move(captured)};
++  };
++
++  // 1. WebAssembly.instantiateStreaming (OnFinishedStream): import getter must
++  // not run synchronously inside WasmStreaming::Finish.
++  {
++    const uint8_t codeless_module_with_import_bytes[] = {
++        WASM_MODULE_HEADER, SECTION(Type, ENTRY_COUNT(1), SIG_ENTRY_v_v),
++        SECTION(Import, ENTRY_COUNT(1), ADD_COUNT('a'), ADD_COUNT('x'),
++                kExternalFunction, 0)};
++    RunJS("globalThis.ranImportGetter = false;");
++    auto [promise, streaming] = start_streaming(
++        "WebAssembly.instantiateStreaming(null, "
++        "{a: {get x() { globalThis.ranImportGetter = true; return () => {}; "
++        "}}})");
++    streaming->OnBytesReceived(codeless_module_with_import_bytes,
++                               sizeof(codeless_module_with_import_bytes));
++    streaming->Finish({});
++    EXPECT_FALSE(RunJS("globalThis.ranImportGetter")->BooleanValue(isolate()));
++    EXPECT_EQ(v8::Promise::kPending, promise->State());
++
++    EmptyMessageQueues();
++    EXPECT_TRUE(RunJS("globalThis.ranImportGetter")->BooleanValue(isolate()));
++    EXPECT_EQ(v8::Promise::kFulfilled, promise->State());
++  }
++
++  // 2. WebAssembly.instantiateStreaming (Deserialize): import getter must not
++  // run synchronously inside WasmStreaming::Finish on a cached module hit.
++  if (!i::v8_flags.wasm_jitless) {
++    i::FlagScope<bool> no_liftoff(&i::v8_flags.liftoff, false);
++    i::FlagScope<bool> no_lazy_compilation(&i::v8_flags.wasm_lazy_compilation,
++                                           false);
++    const uint8_t module_with_code_and_import_bytes[] = {
++        WASM_MODULE_HEADER, SECTION(Type, ENTRY_COUNT(1), SIG_ENTRY_v_v),
++        SECTION(Import, ENTRY_COUNT(1), ADD_COUNT('a'), ADD_COUNT('x'),
++                kExternalFunction, 0),
++        SECTION(Function, ENTRY_COUNT(1), SIG_INDEX(0)),
++        SECTION(Code, ENTRY_COUNT(1), ADD_COUNT(0, WASM_END))};
++    Local<WasmModuleObject> precompiled_module =
++        WasmModuleObject::Compile(isolate(), module_with_code_and_import_bytes)
++            .ToLocalChecked();
++    OwnedBuffer serialized_module =
++        precompiled_module->GetCompiledModule().Serialize();
++    ASSERT_FALSE(serialized_module.empty());
++
++    RunJS("globalThis.ranCachedImportGetter = false;");
++    auto [promise, streaming] = start_streaming(
++        "WebAssembly.instantiateStreaming(null, "
++        "{a: {get x() { globalThis.ranCachedImportGetter = true; "
++        "return () => {}; }}})");
++    streaming->SetHasCompiledModuleBytes();
++    streaming->OnBytesReceived(module_with_code_and_import_bytes,
++                               sizeof(module_with_code_and_import_bytes));
++    bool accepted_cache = false;
++    streaming->Finish(
++        [&](WasmStreaming::ModuleCachingInterface& caching_interface) {
++          accepted_cache = caching_interface.SetCachedCompiledModuleBytes(
++              serialized_module.as_span());
++        });
++    EXPECT_TRUE(accepted_cache);
++    EXPECT_FALSE(
++        RunJS("globalThis.ranCachedImportGetter")->BooleanValue(isolate()));
++    EXPECT_EQ(v8::Promise::kPending, promise->State());
++
++    EmptyMessageQueues();
++    EXPECT_TRUE(
++        RunJS("globalThis.ranCachedImportGetter")->BooleanValue(isolate()));
++    EXPECT_EQ(v8::Promise::kFulfilled, promise->State());
++  }
++
++  // 3. WebAssembly.compileStreaming: WebAssembly.Module.prototype.then getter
++  // must not run synchronously inside WasmStreaming::Finish.
++  {
++    RunJS(
++        "globalThis.ranThenGetter = false;"
++        "Object.defineProperty(WebAssembly.Module.prototype, 'then', {"
++        "  configurable: true,"
++        "  get() { globalThis.ranThenGetter = true; return undefined; }"
++        "});");
++    auto [promise, streaming] =
++        start_streaming("WebAssembly.compileStreaming(null)");
++    streaming->OnBytesReceived(kMinimalWasmModuleBytes,
++                               sizeof(kMinimalWasmModuleBytes));
++    streaming->Finish({});
++    EXPECT_FALSE(RunJS("globalThis.ranThenGetter")->BooleanValue(isolate()));
++    EXPECT_EQ(v8::Promise::kPending, promise->State());
++
++    EmptyMessageQueues();
++    EXPECT_TRUE(RunJS("globalThis.ranThenGetter")->BooleanValue(isolate()));
++    EXPECT_EQ(v8::Promise::kFulfilled, promise->State());
++    RunJS("delete WebAssembly.Module.prototype.then;");
++  }
++}
++
+ TEST_F(ApiWasmTest, WasmCompileToWasmModuleObject) {
+   Local<Context> context = Context::New(isolate());
+   Context::Scope context_scope(context);
+diff --git a/test/unittests/wasm/streaming-compilation-unittest.cc b/test/unittests/wasm/streaming-compilation-unittest.cc
+index ae0a944f00118dd2f330af14d4e3977ab43e8db6..5373f989b9eee289e5131f170f52edffd2bfbde9 100644
+--- a/test/unittests/wasm/streaming-compilation-unittest.cc
++++ b/test/unittests/wasm/streaming-compilation-unittest.cc
+@@ -2065,6 +2065,7 @@ STREAM_TEST(TestProfilingMidStreaming) {
+ 
+   // Finalize stream, stop profiler and clean up.
+   tester.FinishStream();
++  tester.RunCompilerTasks();
+   CHECK(tester.IsPromiseFulfilled());
+   v8::CpuProfile* profile =
+       cpu_profiler->StopProfiling(v8::String::Empty(isolate));
+@@ -2327,6 +2328,9 @@ STREAM_TEST(FinishStreamInApiInterruptIsDeferred) {
+   StreamTester cached_tester(isolate);
+   cached_tester.SetHasCompiledModuleBytes();
+ 
++  auto interrupt_compilation = std::make_unique<v8::WasmModuleCompilation>();
++  interrupt_compilation->SetHasCompiledModuleBytes();
++
+   struct InterruptData {
+     MockPlatform* platform;
+     ZoneBuffer* valid_bytes;
+@@ -2336,9 +2340,12 @@ STREAM_TEST(FinishStreamInApiInterruptIsDeferred) {
+     StreamTester* compile_error_tester;
+     StreamTester* error_tester;
+     StreamTester* cached_tester;
++    v8::WasmModuleCompilation* interrupt_compilation;
++    bool interrupt_compilation_resolved = false;
+     bool interrupt_ran = false;
+-  } data{platform,        &valid_bytes,          &cached_bytes, &invalid_bytes,
+-         &success_tester, &compile_error_tester, &error_tester, &cached_tester};
++  } data{platform,       &valid_bytes,    &cached_bytes,
++         &invalid_bytes, &success_tester, &compile_error_tester,
++         &error_tester,  &cached_tester,  interrupt_compilation.get()};
+ 
+   isolate->RequestInterrupt(
+       [](v8::Isolate* isolate, void* raw_data) {
+@@ -2366,6 +2373,22 @@ STREAM_TEST(FinishStreamInApiInterruptIsDeferred) {
+         d->cached_tester->stream()->Abort();
+         CHECK(d->cached_tester->IsPromisePending());
+ 
++        d->interrupt_compilation->OnBytesReceived(d->valid_bytes->begin(),
++                                                  d->valid_bytes->size());
++        d->interrupt_compilation->Finish(
++            isolate,
++            [&](WasmStreaming::ModuleCachingInterface& caching_interface) {
++              CHECK(caching_interface.SetCachedCompiledModuleBytes(
++                  base::VectorOf(*d->cached_bytes)));
++            },
++            [d](std::variant<Local<v8::WasmModuleObject>, Local<v8::Value>>
++                    module_or_error) {
++              CHECK(std::holds_alternative<Local<v8::WasmModuleObject>>(
++                  module_or_error));
++              d->interrupt_compilation_resolved = true;
++            });
++        CHECK(!d->interrupt_compilation_resolved);
++
+         // Pumping nestable tasks inside the interrupt must not execute the
+         // non-nestable foreground completion tasks.
+         d->platform->ExecuteNestedTasks();
+@@ -2373,6 +2396,7 @@ STREAM_TEST(FinishStreamInApiInterruptIsDeferred) {
+         CHECK(d->compile_error_tester->IsPromisePending());
+         CHECK(d->error_tester->IsPromisePending());
+         CHECK(d->cached_tester->IsPromisePending());
++        CHECK(!d->interrupt_compilation_resolved);
+ 
+         d->interrupt_ran = true;
+       },
+@@ -2384,38 +2408,87 @@ STREAM_TEST(FinishStreamInApiInterruptIsDeferred) {
+   CHECK(compile_error_tester.IsPromisePending());
+   CHECK(error_tester.IsPromisePending());
+   CHECK(cached_tester.IsPromisePending());
++  CHECK(!data.interrupt_compilation_resolved);
+ 
+   success_tester.RunCompilerTasks();
+   CHECK(success_tester.IsPromiseFulfilled());
+   CHECK(compile_error_tester.IsPromiseRejected());
+   CHECK(error_tester.IsPromiseRejected());
+   CHECK(cached_tester.IsPromiseFulfilled());
++  CHECK(data.interrupt_compilation_resolved);
++
++  // Also verify that StreamTester (like v8::WasmStreaming::Finish) always
++  // defers completion and failure to a foreground task even when JavaScript
++  // execution is allowed on the Isolate (e.g. inside Blink's
++  // ScriptForbiddenScope, which does not set DisallowJavascriptExecutionScope;
++  // see crbug.com/590127500).
++  StreamTester normal_success_tester(isolate);
++  normal_success_tester.OnBytesReceived(valid_bytes.begin(),
++                                        valid_bytes.size());
++  normal_success_tester.RunCompilerTasks();
++  CHECK(normal_success_tester.IsPromisePending());
++
++  StreamTester normal_compile_error_tester(isolate);
++  {
++    FlagScope<bool> eager_compile(&v8_flags.wasm_lazy_compilation, false);
++    normal_compile_error_tester.OnBytesReceived(invalid_code_bytes.begin(),
++                                                invalid_code_bytes.size());
++    normal_compile_error_tester.RunCompilerTasks();
++    CHECK(normal_compile_error_tester.IsPromisePending());
++  }
+ 
+-  // Also verify deferral when JavaScript execution is disallowed outside an API
+-  // interrupt (e.g. Blink's ScriptForbiddenScope during BFCache freeze).
+-  StreamTester no_js_success_tester(isolate);
+-  no_js_success_tester.OnBytesReceived(valid_bytes.begin(), valid_bytes.size());
+-  no_js_success_tester.RunCompilerTasks();
+-  CHECK(no_js_success_tester.IsPromisePending());
+-
+-  StreamTester no_js_cached_tester(isolate);
+-  no_js_cached_tester.SetHasCompiledModuleBytes();
+-  no_js_cached_tester.OnBytesReceived(valid_bytes.begin(), valid_bytes.size());
+-
++  StreamTester normal_error_tester(isolate);
++  normal_error_tester.OnBytesReceived(invalid_bytes.begin(),
++                                      invalid_bytes.size());
++
++  StreamTester normal_cached_tester(isolate);
++  normal_cached_tester.SetHasCompiledModuleBytes();
++  normal_cached_tester.OnBytesReceived(valid_bytes.begin(), valid_bytes.size());
++
++  normal_success_tester.FinishStream();
++  CHECK(normal_success_tester.IsPromisePending());
++  normal_compile_error_tester.FinishStream();
++  CHECK(normal_compile_error_tester.IsPromisePending());
++  normal_error_tester.FinishStream();
++  CHECK(normal_error_tester.IsPromisePending());
++  normal_cached_tester.FinishStreamWithCachedModuleBytes(
++      base::VectorOf(cached_bytes));
++  CHECK(normal_cached_tester.IsPromisePending());
++
++  normal_success_tester.RunCompilerTasks();
++  CHECK(normal_success_tester.IsPromiseFulfilled());
++  CHECK(normal_compile_error_tester.IsPromiseRejected());
++  CHECK(normal_error_tester.IsPromiseRejected());
++  CHECK(normal_cached_tester.IsPromiseFulfilled());
++
++  // Conversely, WasmModuleCompilation::Finish (which finishes cached-module
++  // deserialization synchronously by default, see
++  // TestDestroyDuringDeserializationFinish below) must still defer when
++  // JavaScript execution is disallowed or inside an API interrupt.
++  auto no_js_compilation = std::make_unique<v8::WasmModuleCompilation>();
++  no_js_compilation->SetHasCompiledModuleBytes();
++  no_js_compilation->OnBytesReceived(valid_bytes.begin(), valid_bytes.size());
++  bool no_js_resolved = false;
+   {
+     v8::Isolate::DisallowJavascriptExecutionScope no_js(
+         isolate,
+         v8::Isolate::DisallowJavascriptExecutionScope::THROW_ON_FAILURE);
+-    no_js_success_tester.FinishStream();
+-    CHECK(no_js_success_tester.IsPromisePending());
+-    no_js_cached_tester.FinishStreamWithCachedModuleBytes(
+-        base::VectorOf(cached_bytes));
+-    CHECK(no_js_cached_tester.IsPromisePending());
++    no_js_compilation->Finish(
++        isolate,
++        [&](WasmStreaming::ModuleCachingInterface& caching_interface) {
++          CHECK(caching_interface.SetCachedCompiledModuleBytes(
++              base::VectorOf(cached_bytes)));
++        },
++        [&](std::variant<Local<v8::WasmModuleObject>, Local<v8::Value>>
++                module_or_error) {
++          CHECK(std::holds_alternative<Local<v8::WasmModuleObject>>(
++              module_or_error));
++          no_js_resolved = true;
++        });
++    CHECK(!no_js_resolved);
+   }
+-
+-  no_js_success_tester.RunCompilerTasks();
+-  CHECK(no_js_success_tester.IsPromiseFulfilled());
+-  CHECK(no_js_cached_tester.IsPromiseFulfilled());
++  platform->ExecuteTasks();
++  CHECK(no_js_resolved);
+ }
+ 
+ STREAM_TEST(TestDestroyDuringDeserializationFinish) {
+diff --git a/test/unittests/wasm/streaming-decoder-unittest.cc b/test/unittests/wasm/streaming-decoder-unittest.cc
+index 242676260f5442c974bdb573e9417c59fa074df8..ce148eb12ed24544c0eafa21909d03d55b0e00c7 100644
+--- a/test/unittests/wasm/streaming-decoder-unittest.cc
++++ b/test/unittests/wasm/streaming-decoder-unittest.cc
+@@ -89,7 +89,8 @@ class MockStreamingProcessor : public StreamingProcessor {
+   void OnAbort() override {}
+ 
+   bool Deserialize(base::Vector<const uint8_t> module_bytes,
+-                   base::UniqueArray<const uint8_t>& wire_bytes) override {
++                   base::UniqueArray<const uint8_t>& wire_bytes,
++                   bool can_finish_synchronously) override {
+     return false;
+   }
+ 

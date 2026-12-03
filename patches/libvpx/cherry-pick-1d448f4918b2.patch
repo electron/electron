@@ -1,0 +1,345 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marco Paniconi <marpan@google.com>
+Date: Wed, 18 Nov 2026 03:25:55 +0000
+Subject: vp9: Fix base_mv usage when lower SVC layers are skipped
+
+Only read lower-layer base_mv in find_predictors() and search_new_mv()
+when spatial_layer_id > first_spatial_layer_to_encode, and disable
+use_base_mv and use_partition_reuse when only the top spatial layer is
+encoded.
+
+Added unittest EncodeAPI.SvcDeactivateLowerLayersBaseMv.
+
+Bug: 586941063
+Change-Id: I483d0fbeeff51e15a7517a19d3fa7059f452bce9
+
+diff --git a/test/encode_api_test.cc b/test/encode_api_test.cc
+index e54f94c2077be3b8da291dfd620a17675ec87fda..b006368c24ce79b0b586341eaf00aecbbc182290 100644
+--- a/test/encode_api_test.cc
++++ b/test/encode_api_test.cc
+@@ -4978,6 +4978,263 @@ TEST(EncodeAPI, SvcSimulcastForceKeyFrameBaseLayerDisabled) {
+   ASSERT_EQ(vpx_codec_destroy(&enc), VPX_CODEC_OK);
+ }
+ 
++// Bug: 586941063.
++// Verify that deactivating lower spatial layers in-place
++// (first_spatial_layer_to_encode > 0) does not read stale base_mv or
++// partitions from skipped lower spatial layers.
++TEST(EncodeAPI, SvcDeactivateLowerLayersBaseMv) {
++  constexpr unsigned int kWidth = 1280;
++  constexpr unsigned int kHeight = 720;
++  vpx_codec_iface_t *const iface = vpx_codec_vp9_cx();
++
++  for (int row_mt : { 0, 1 }) {
++    SCOPED_TRACE(row_mt ? "row_mt=1" : "row_mt=0");
++    vpx_codec_enc_cfg_t cfg;
++    ASSERT_EQ(vpx_codec_enc_config_default(iface, &cfg, 0), VPX_CODEC_OK);
++
++    cfg.g_w = kWidth;
++    cfg.g_h = kHeight;
++    cfg.g_threads = 4;
++    cfg.g_error_resilient = VPX_ERROR_RESILIENT_DEFAULT;
++    cfg.g_lag_in_frames = 0;
++    cfg.g_pass = VPX_RC_ONE_PASS;
++    cfg.rc_end_usage = VPX_CBR;
++    cfg.kf_mode = VPX_KF_DISABLED;
++    cfg.rc_dropframe_thresh = 0;
++    cfg.ss_number_layers = 3;
++    cfg.ts_number_layers = 3;
++    cfg.temporal_layering_mode = VP9E_TEMPORAL_LAYERING_MODE_BYPASS;
++    cfg.ts_rate_decimator[0] = 4;
++    cfg.ts_rate_decimator[1] = 2;
++    cfg.ts_rate_decimator[2] = 1;
++
++    auto set_active_bitrates = [&](unsigned int br0, unsigned int br1,
++                                   unsigned int br2) {
++      const unsigned int sl_br[3] = { br0, br1, br2 };
++      cfg.rc_target_bitrate = br0 + br1 + br2;
++      for (int sl = 0; sl < 3; ++sl) {
++        cfg.ss_target_bitrate[sl] = sl_br[sl];
++        cfg.layer_target_bitrate[3 * sl + 0] = sl_br[sl] * 50 / 100;
++        cfg.layer_target_bitrate[3 * sl + 1] = sl_br[sl] * 70 / 100;
++        cfg.layer_target_bitrate[3 * sl + 2] = sl_br[sl];
++      }
++    };
++    set_active_bitrates(150, 400, 1200);
++
++    vpx_codec_ctx_t enc;
++    ASSERT_EQ(vpx_codec_enc_init(&enc, iface, &cfg, 0), VPX_CODEC_OK);
++    ASSERT_EQ(vpx_codec_control(&enc, VP8E_SET_CPUUSED, 7), VPX_CODEC_OK);
++    ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_ROW_MT, row_mt), VPX_CODEC_OK);
++    ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_TILE_COLUMNS, 2), VPX_CODEC_OK);
++
++    vpx_svc_extra_cfg_t svc_cfg = {};
++    for (int i = 0; i < VPX_MAX_LAYERS; ++i) {
++      svc_cfg.max_quantizers[i] = 56;
++      svc_cfg.min_quantizers[i] = 2;
++    }
++    const int scale_den[3] = { 4, 2, 1 };
++    for (int sl = 0; sl < 3; ++sl) {
++      svc_cfg.scaling_factor_num[sl] = 1;
++      svc_cfg.scaling_factor_den[sl] = scale_den[sl];
++      svc_cfg.speed_per_layer[sl] = 7;
++    }
++    ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_SVC_PARAMETERS, &svc_cfg),
++              VPX_CODEC_OK);
++    ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_SVC, 1), VPX_CODEC_OK);
++    ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_SVC_INTER_LAYER_PRED,
++                                INTER_LAYER_PRED_OFF),
++              VPX_CODEC_OK);
++
++    std::vector<SvcLayerPkt> pkts;
++    vpx_codec_priv_output_cx_pkt_cb_pair_t cbp = { CollectSvcLayerPktCallback,
++                                                   &pkts };
++    ASSERT_EQ(vpx_codec_control(&enc, VP9E_REGISTER_CX_CALLBACK,
++                                reinterpret_cast<void *>(&cbp)),
++              VPX_CODEC_OK);
++
++    vpx_image_t *img =
++        vpx_img_alloc(nullptr, VPX_IMG_FMT_I420, kWidth, kHeight, 16);
++    ASSERT_NE(img, nullptr);
++    auto fill_pattern = [&](int frame_idx) {
++      for (unsigned int y = 0; y < kHeight; ++y) {
++        for (unsigned int x = 0; x < kWidth; ++x) {
++          img->planes[VPX_PLANE_Y][y * img->stride[VPX_PLANE_Y] + x] =
++              static_cast<uint8_t>((x * 7 + y * 13 + frame_idx * 29) & 0xff);
++        }
++      }
++      for (int p : { VPX_PLANE_U, VPX_PLANE_V }) {
++        for (unsigned int y = 0; y < kHeight / 2; ++y) {
++          for (unsigned int x = 0; x < kWidth / 2; ++x) {
++            img->planes[p][y * img->stride[p] + x] =
++                static_cast<uint8_t>((x * 3 + y * 5 + frame_idx * 11) & 0xff);
++          }
++        }
++      }
++    };
++
++    vpx_codec_pts_t pts = 0;
++    std::vector<std::vector<uint8_t>> sl1_stream;
++    std::vector<std::vector<uint8_t>> sl2_stream;
++
++    // Frame 0: Encode all 3 spatial layers to cache SL1 geometry (640x360).
++    {
++      fill_pattern(0);
++      vpx_svc_layer_id_t layer_id = {};
++      layer_id.spatial_layer_id = 0;
++      ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_SVC_LAYER_ID, &layer_id),
++                VPX_CODEC_OK);
++      vpx_svc_ref_frame_config_t ref_cfg = {};
++      for (int sl = 0; sl < 3; ++sl) {
++        ref_cfg.lst_fb_idx[sl] = sl;
++        ref_cfg.reference_last[sl] = 0;
++        ref_cfg.update_buffer_slot[sl] = (1 << sl);
++      }
++      ASSERT_EQ(
++          vpx_codec_control(&enc, VP9E_SET_SVC_REF_FRAME_CONFIG, &ref_cfg),
++          VPX_CODEC_OK);
++      pkts.clear();
++      ASSERT_EQ(vpx_codec_encode(&enc, img, pts++, 1, VPX_EFLAG_FORCE_KF,
++                                 VPX_DL_REALTIME),
++                VPX_CODEC_OK);
++      ASSERT_EQ(pkts.size(), 3u);
++      sl1_stream.push_back(pkts[1].data);
++      sl2_stream.push_back(pkts[2].data);
++    }
++
++    // Frame 1: Encode SL0 (320x180) only so cm->prev_frame holds a 320x180
++    // MV buffer while SL1 and SL2 are skipped.
++    {
++      fill_pattern(1);
++      set_active_bitrates(150, 0, 0);
++      ASSERT_EQ(vpx_codec_enc_config_set(&enc, &cfg), VPX_CODEC_OK);
++      vpx_svc_layer_id_t layer_id = {};
++      layer_id.spatial_layer_id = 0;
++      layer_id.temporal_layer_id = 2;
++      for (int sl = 0; sl < 3; ++sl) {
++        layer_id.temporal_layer_id_per_spatial[sl] = 2;
++      }
++      ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_SVC_LAYER_ID, &layer_id),
++                VPX_CODEC_OK);
++      vpx_svc_ref_frame_config_t ref_cfg = {};
++      ref_cfg.lst_fb_idx[0] = 0;
++      ref_cfg.reference_last[0] = 1;
++      ref_cfg.update_buffer_slot[0] = (1 << 3);
++      ASSERT_EQ(
++          vpx_codec_control(&enc, VP9E_SET_SVC_REF_FRAME_CONFIG, &ref_cfg),
++          VPX_CODEC_OK);
++      pkts.clear();
++      ASSERT_EQ(vpx_codec_encode(&enc, img, pts++, 1, 0, VPX_DL_REALTIME),
++                VPX_CODEC_OK);
++      ASSERT_EQ(pkts.size(), 3u);
++      EXPECT_GT(pkts[0].data.size(), 0u);
++      EXPECT_TRUE(pkts[1].data.empty());
++      EXPECT_TRUE(pkts[2].data.empty());
++    }
++
++    // Frames 2-3: Deactivate SL0 and SL1 (first_spatial_layer_to_encode = 2);
++    // SL2 must not read stale SL1 base_mv or partitions.
++    set_active_bitrates(0, 0, 1200);
++    ASSERT_EQ(vpx_codec_enc_config_set(&enc, &cfg), VPX_CODEC_OK);
++    for (int tl : { 2, 0 }) {
++      fill_pattern(static_cast<int>(pts));
++      vpx_svc_layer_id_t layer_id = {};
++      layer_id.spatial_layer_id = 2;
++      layer_id.temporal_layer_id = tl;
++      for (int sl = 0; sl < 3; ++sl) {
++        layer_id.temporal_layer_id_per_spatial[sl] = tl;
++      }
++      ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_SVC_LAYER_ID, &layer_id),
++                VPX_CODEC_OK);
++      vpx_svc_ref_frame_config_t ref_cfg = {};
++      ref_cfg.lst_fb_idx[2] = 2;
++      ref_cfg.reference_last[2] = 1;
++      ref_cfg.update_buffer_slot[2] = (tl == 0) ? (1 << 2) : 0;
++      ASSERT_EQ(
++          vpx_codec_control(&enc, VP9E_SET_SVC_REF_FRAME_CONFIG, &ref_cfg),
++          VPX_CODEC_OK);
++      pkts.clear();
++      ASSERT_EQ(vpx_codec_encode(&enc, img, pts++, 1, 0, VPX_DL_REALTIME),
++                VPX_CODEC_OK);
++      ASSERT_EQ(pkts.size(), 1u);
++      sl2_stream.push_back(pkts[0].data);
++    }
++
++    // Frames 4-5: Encode SL0-only, then {SL1, SL2} with SL0 deactivated
++    // (first_spatial_layer_to_encode = 1); SL1 skips base_mv while populating
++    // MVs and partitions for SL2.
++    {
++      fill_pattern(static_cast<int>(pts));
++      set_active_bitrates(150, 0, 0);
++      ASSERT_EQ(vpx_codec_enc_config_set(&enc, &cfg), VPX_CODEC_OK);
++      vpx_svc_layer_id_t layer_id = {};
++      layer_id.spatial_layer_id = 0;
++      ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_SVC_LAYER_ID, &layer_id),
++                VPX_CODEC_OK);
++      vpx_svc_ref_frame_config_t ref_cfg = {};
++      ref_cfg.lst_fb_idx[0] = 0;
++      ref_cfg.reference_last[0] = 1;
++      ref_cfg.update_buffer_slot[0] = (1 << 4);
++      ASSERT_EQ(
++          vpx_codec_control(&enc, VP9E_SET_SVC_REF_FRAME_CONFIG, &ref_cfg),
++          VPX_CODEC_OK);
++      pkts.clear();
++      ASSERT_EQ(vpx_codec_encode(&enc, img, pts++, 1, 0, VPX_DL_REALTIME),
++                VPX_CODEC_OK);
++      ASSERT_EQ(pkts.size(), 3u);
++      EXPECT_GT(pkts[0].data.size(), 0u);
++      EXPECT_TRUE(pkts[1].data.empty());
++      EXPECT_TRUE(pkts[2].data.empty());
++    }
++    {
++      fill_pattern(static_cast<int>(pts));
++      set_active_bitrates(0, 400, 1200);
++      ASSERT_EQ(vpx_codec_enc_config_set(&enc, &cfg), VPX_CODEC_OK);
++      vpx_svc_layer_id_t layer_id = {};
++      layer_id.spatial_layer_id = 1;
++      layer_id.temporal_layer_id = 1;
++      for (int sl = 0; sl < 3; ++sl) {
++        layer_id.temporal_layer_id_per_spatial[sl] = 1;
++      }
++      ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_SVC_LAYER_ID, &layer_id),
++                VPX_CODEC_OK);
++      vpx_svc_ref_frame_config_t ref_cfg = {};
++      for (int sl = 1; sl < 3; ++sl) {
++        ref_cfg.lst_fb_idx[sl] = sl;
++        ref_cfg.reference_last[sl] = 1;
++        ref_cfg.update_buffer_slot[sl] = (1 << sl);
++      }
++      ASSERT_EQ(
++          vpx_codec_control(&enc, VP9E_SET_SVC_REF_FRAME_CONFIG, &ref_cfg),
++          VPX_CODEC_OK);
++      pkts.clear();
++      ASSERT_EQ(vpx_codec_encode(&enc, img, pts++, 1, 0, VPX_DL_REALTIME),
++                VPX_CODEC_OK);
++      ASSERT_EQ(pkts.size(), 2u);
++      sl1_stream.push_back(pkts[0].data);
++      sl2_stream.push_back(pkts[1].data);
++    }
++
++#if CONFIG_VP9_DECODER
++    // Verify both SL1 and SL2 streams decode cleanly.
++    for (const auto *stream : { &sl1_stream, &sl2_stream }) {
++      vpx_codec_ctx_t dec;
++      ASSERT_EQ(vpx_codec_dec_init(&dec, vpx_codec_vp9_dx(), nullptr, 0),
++                VPX_CODEC_OK);
++      for (const auto &frame : *stream) {
++        EXPECT_EQ(vpx_codec_decode(&dec, frame.data(),
++                                   static_cast<unsigned int>(frame.size()),
++                                   nullptr, 0),
++                  VPX_CODEC_OK);
++      }
++      ASSERT_EQ(vpx_codec_destroy(&dec), VPX_CODEC_OK);
++    }
++#endif  // CONFIG_VP9_DECODER
++
++    vpx_img_free(img);
++    ASSERT_EQ(vpx_codec_destroy(&enc), VPX_CODEC_OK);
++  }
++}
++
+ #if !CONFIG_REALTIME_ONLY
+ // Bug: 586165753.
+ // Verify that downsizing via vpx_codec_enc_config_set() to non-superblock
+diff --git a/vp9/encoder/vp9_pickmode.c b/vp9/encoder/vp9_pickmode.c
+index 4c4f3a8450f047ff9027488512b2384506989a73..891eb9753135caf23a570802fee794a91f43f73b 100644
+--- a/vp9/encoder/vp9_pickmode.c
++++ b/vp9/encoder/vp9_pickmode.c
+@@ -132,6 +132,9 @@ static int mv_refs_rt(VP9_COMP *cpi, const VP9_COMMON *cm, const MACROBLOCK *x,
+     const int prev_layer = cpi->svc.spatial_layer_id - 1;
+     const int index =
+         (mi_col >> 1) + (mi_row >> 1) * cpi->svc.mi_cols[prev_layer];
++    assert(cm->prev_frame != NULL && cm->prev_frame->mvs != NULL);
++    assert(cpi->svc.mi_cols[prev_layer] <= cm->prev_frame->mi_cols &&
++           cpi->svc.mi_rows[prev_layer] <= cm->prev_frame->mi_rows);
+     // prev_frame->mvs[] is allocated to size mi_cols * mi_rows corresponding
+     // to the previous spatial layer, so the index check is against
+     // svc.mi_col/rows[prev_layer].
+@@ -1289,10 +1292,14 @@ static INLINE void find_predictors(
+       vp9_find_mv_refs(cm, xd, xd->mi[0], ref_frame, candidates, mi_row, mi_col,
+                        x->mbmi_ext->mode_context);
+     } else {
++      // Only use base_mv when a lower spatial layer was encoded in this
++      // superframe.
+       const_motion[ref_frame] =
+           mv_refs_rt(cpi, cm, x, xd, tile_info, xd->mi[0], ref_frame,
+                      candidates, &frame_mv[NEWMV][ref_frame], mi_row, mi_col,
+-                     (int)(cpi->svc.use_base_mv && cpi->svc.spatial_layer_id));
++                     (int)(cpi->svc.use_base_mv &&
++                           cpi->svc.spatial_layer_id >
++                               cpi->svc.first_spatial_layer_to_encode));
+     }
+     vp9_find_best_ref_mvs(xd, cm->allow_high_precision_mv, candidates,
+                           &frame_mv[NEARESTMV][ref_frame],
+@@ -1626,7 +1633,9 @@ static int search_new_mv(VP9_COMP *cpi, MACROBLOCK *x,
+         cpi->sf.mv.subpel_search_level, cond_cost_list(cpi, cost_list),
+         x->nmvjointcost, x->mvcost, &dis, &x->pred_sse[ref_frame], NULL, 0, 0,
+         cpi->sf.use_accurate_subpel_search);
+-  } else if (svc->use_base_mv && svc->spatial_layer_id) {
++  } else if (svc->use_base_mv &&
++             svc->spatial_layer_id > svc->first_spatial_layer_to_encode) {
++    // Use base_mv from the lower spatial layer encoded in this superframe.
+     if (frame_mv[NEWMV][ref_frame].as_int != INVALID_MV) {
+       const int pre_stride = xd->plane[0].pre[0].stride;
+       unsigned int base_mv_sse = UINT_MAX;
+diff --git a/vp9/encoder/vp9_svc_layercontext.c b/vp9/encoder/vp9_svc_layercontext.c
+index 3aa72435945760efa18dc55de7e20453c04a7538..7d307deb16eaca3d64fade6105a0dab22471c404 100644
+--- a/vp9/encoder/vp9_svc_layercontext.c
++++ b/vp9/encoder/vp9_svc_layercontext.c
+@@ -928,10 +928,13 @@ int vp9_one_pass_svc_start_layer(VP9_COMP *const cpi) {
+         break;
+       }
+     }
+-    // For non-zero spatial layers: if the previous spatial layer was dropped
+-    // disable the base_mv and partition_reuse features.
++    // For non-zero spatial layers: if the previous spatial layer was dropped,
++    // or if only the top spatial layer is encoded, disable the base_mv and
++    // partition_reuse features.
+     if (svc->spatial_layer_id > 0 &&
+-        svc->drop_spatial_layer[svc->spatial_layer_id - 1]) {
++        (svc->drop_spatial_layer[svc->spatial_layer_id - 1] ||
++         (svc->spatial_layer_id == svc->number_spatial_layers - 1 &&
++          svc->spatial_layer_id == svc->first_spatial_layer_to_encode))) {
+       svc->use_base_mv = 0;
+       svc->use_partition_reuse = 0;
+     }

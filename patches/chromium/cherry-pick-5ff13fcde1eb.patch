@@ -1,0 +1,390 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aeryn Moss <aerynm@google.com>
+Date: Thu, 19 Nov 2026 10:36:53 -0800
+Subject: Add safe-path downcast for BrowserAccessibilityManager
+
+Fixes security vulnerability by replacing unchecked cast of attacker-
+groomable value with checked virtual downcast from `this`.
+
+Bug: 560514888
+Change-Id: Idb3be30b8846c5c955695e6fc2d9d184c5d74931
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8795865
+Commit-Queue: Aeryn Moss <aerynm@google.com>
+Reviewed-by: David Tseng <dtseng@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1749530}
+
+diff --git a/content/browser/accessibility/browser_accessibility_manager_unittest.cc b/content/browser/accessibility/browser_accessibility_manager_unittest.cc
+index c9df7b95a184eb33be6086541f6d497925644fb3..b735d588d040bff0c964c1157a59c7c5e98f525e 100644
+--- a/content/browser/accessibility/browser_accessibility_manager_unittest.cc
++++ b/content/browser/accessibility/browser_accessibility_manager_unittest.cc
+@@ -17,6 +17,7 @@
+ #include "build/build_config.h"
+ #include "build/buildflag.h"
+ #include "ui/accessibility/ax_tree_observer.h"
++#include "ui/accessibility/platform/ax_platform_tree_manager.h"
+ #include "ui/accessibility/platform/browser_accessibility.h"
+ #if BUILDFLAG(IS_WIN)
+ #include "ui/accessibility/platform/browser_accessibility_win.h"
+@@ -84,6 +85,23 @@ class CountingAXTreeObserver : public ui::AXTreeObserver {
+   int node_count_ = 0;
+ };
+ 
++class TestAXPlatformTreeManager : public ui::AXPlatformTreeManager {
++ public:
++  explicit TestAXPlatformTreeManager(const ui::AXTreeUpdate& initial_tree)
++      : ui::AXPlatformTreeManager(std::make_unique<ui::AXTree>(initial_tree)) {}
++  ~TestAXPlatformTreeManager() override = default;
++
++  ui::AXPlatformNode* GetPlatformNodeFromTree(
++      ui::AXNodeID node_id) const override {
++    return nullptr;
++  }
++  ui::AXPlatformNode* GetPlatformNodeFromTree(
++      const ui::AXNode& node) const override {
++    return nullptr;
++  }
++  ui::AXPlatformNodeDelegate* RootDelegate() const override { return nullptr; }
++};
++
+ ui::BrowserAccessibilityManager* CreateBrowserAccessibilityManager(
+     const ui::AXTreeUpdate& initial_tree,
+     ui::AXNodeIdDelegate& node_id_delegate,
+@@ -1788,4 +1806,166 @@ TEST_F(BrowserAccessibilityManagerTest, SetSelectionSendsOffsetTypes) {
+   EXPECT_EQ(ax::mojom::OffsetType::kChild, action_data.focus_offset_type);
+ }
+ 
++// Regression test for b/560514888: non-BrowserAccessibilityManager
++// AXPlatformTreeManager instances (such as views::AtomicViewAXTreeManager) have
++// `is_platform_tree_manager() == true` and are registered in AXTreeManagerMap.
++// Ensure BrowserAccessibilityManager never downcasts them via FromID,
++// GetFromAXNode, GetParentNodeFromParentTreeAsBrowserAccessibility, or
++// GetManagerForRootFrame.
++TEST_F(BrowserAccessibilityManagerTest,
++       DoesNotDowncastNonBrowserAccessibilityPlatformTreeManager) {
++  ui::AXNodeData leaf_child_tree_root;
++  leaf_child_tree_root.id = 1;
++  leaf_child_tree_root.role = ax::mojom::Role::kRootWebArea;
++  TestAXPlatformTreeManager leaf_child_platform_manager(
++      MakeAXTreeUpdateForTesting(leaf_child_tree_root));
++
++  ui::AXNodeData menu_child_tree_root;
++  menu_child_tree_root.id = 1;
++  menu_child_tree_root.role = ax::mojom::Role::kRootWebArea;
++  TestAXPlatformTreeManager menu_child_platform_manager(
++      MakeAXTreeUpdateForTesting(menu_child_tree_root));
++
++  ui::AXNodeData group_child_tree_root;
++  group_child_tree_root.id = 1;
++  group_child_tree_root.role = ax::mojom::Role::kRootWebArea;
++  TestAXPlatformTreeManager group_child_platform_manager(
++      MakeAXTreeUpdateForTesting(group_child_tree_root));
++
++  ui::AXNodeData iframe_child_tree_root;
++  iframe_child_tree_root.id = 1;
++  iframe_child_tree_root.role = ax::mojom::Role::kRootWebArea;
++  TestAXPlatformTreeManager iframe_child_platform_manager(
++      MakeAXTreeUpdateForTesting(iframe_child_tree_root));
++
++  ASSERT_TRUE(leaf_child_platform_manager.is_platform_tree_manager());
++  ASSERT_EQ(&leaf_child_platform_manager,
++            ui::AXTreeManager::FromID(leaf_child_platform_manager.GetTreeID()));
++  EXPECT_EQ(nullptr, ui::BrowserAccessibilityManager::FromAXTreeManager(
++                         &leaf_child_platform_manager));
++  EXPECT_EQ(
++      nullptr,
++      ui::BrowserAccessibilityManager::FromAXTreeManager(
++          static_cast<const ui::AXTreeManager*>(&leaf_child_platform_manager)));
++  EXPECT_EQ(nullptr, ui::BrowserAccessibilityManager::FromID(
++                         leaf_child_platform_manager.GetTreeID()));
++
++  ui::AXNodeData initial_root;
++  initial_root.id = 1;
++  initial_root.role = ax::mojom::Role::kRootWebArea;
++  std::unique_ptr<ui::BrowserAccessibilityManager> manager(
++      CreateBrowserAccessibilityManager(
++          MakeAXTreeUpdateForTesting(initial_root), node_id_delegate_,
++          test_browser_accessibility_delegate_.get()));
++
++  EXPECT_EQ(manager.get(),
++            ui::BrowserAccessibilityManager::FromAXTreeManager(manager.get()));
++  EXPECT_EQ(manager.get(),
++            ui::BrowserAccessibilityManager::FromID(manager->GetTreeID()));
++  EXPECT_EQ(nullptr,
++            manager->GetFromAXNode(leaf_child_platform_manager.GetRoot()));
++
++  // Simulate an incremental renderer update attaching non-BAM
++  // AXPlatformTreeManager trees via kChildTreeId on a leaf host role
++  // (kTextField, where AXNode::IsLeaf() is true), a menu host role (kMenu), a
++  // container host role (kGroup), and an iframe host role (kIframe, which is
++  // never a leaf on any platform including Android).
++  ui::AXNodeData updated_root = initial_root;
++  updated_root.child_ids = {2, 3, 4, 5};
++
++  ui::AXNodeData text_field_host;
++  text_field_host.id = 2;
++  text_field_host.role = ax::mojom::Role::kTextField;
++  text_field_host.AddChildTreeId(leaf_child_platform_manager.GetTreeID());
++
++  ui::AXNodeData menu_host;
++  menu_host.id = 3;
++  menu_host.role = ax::mojom::Role::kMenu;
++  menu_host.AddChildTreeId(menu_child_platform_manager.GetTreeID());
++
++  ui::AXNodeData group_host;
++  group_host.id = 4;
++  group_host.role = ax::mojom::Role::kGroup;
++  group_host.AddChildTreeId(group_child_platform_manager.GetTreeID());
++
++  ui::AXNodeData iframe_host;
++  iframe_host.id = 5;
++  iframe_host.role = ax::mojom::Role::kIframe;
++  iframe_host.AddChildTreeId(iframe_child_platform_manager.GetTreeID());
++
++  ui::AXTreeUpdate incremental_update;
++  incremental_update.root_id = updated_root.id;
++  incremental_update.nodes = {updated_root, text_field_host, menu_host,
++                              group_host, iframe_host};
++
++  ui::AXUpdatesAndEvents events;
++  events.ax_tree_id = manager->GetTreeID();
++  events.updates.push_back(std::move(incremental_update));
++  ASSERT_TRUE(manager->OnAccessibilityEvents(events));
++
++  ui::BrowserAccessibility* text_field_node =
++      manager->GetFromID(text_field_host.id);
++  ASSERT_NE(nullptr, text_field_node);
++  EXPECT_TRUE(text_field_node->IsLeaf());
++  EXPECT_EQ(0u, text_field_node->PlatformChildCount());
++  EXPECT_EQ(nullptr, text_field_node->PlatformGetFirstChild());
++
++  ui::BrowserAccessibility* menu_node = manager->GetFromID(menu_host.id);
++  ASSERT_NE(nullptr, menu_node);
++#if BUILDFLAG(IS_ANDROID)
++  // On Android, BrowserAccessibilityAndroid::ComputeIsLeaf() treats nodes with
++  // zero internal children as leaves via HasOnlyTextChildren().
++  EXPECT_TRUE(menu_node->IsLeaf());
++#else
++  EXPECT_FALSE(menu_node->IsLeaf());
++#endif
++  EXPECT_EQ(0u, menu_node->PlatformChildCount());
++  EXPECT_EQ(nullptr, menu_node->PlatformGetFirstChild());
++
++  ui::BrowserAccessibility* group_node = manager->GetFromID(group_host.id);
++  ASSERT_NE(nullptr, group_node);
++#if BUILDFLAG(IS_ANDROID)
++  EXPECT_TRUE(group_node->IsLeaf());
++#else
++  EXPECT_FALSE(group_node->IsLeaf());
++#endif
++  EXPECT_EQ(0u, group_node->PlatformChildCount());
++  EXPECT_EQ(nullptr, group_node->PlatformGetFirstChild());
++
++  ui::BrowserAccessibility* iframe_node = manager->GetFromID(iframe_host.id);
++  ASSERT_NE(nullptr, iframe_node);
++  EXPECT_FALSE(iframe_node->IsLeaf());
++  EXPECT_EQ(0u, iframe_node->PlatformChildCount());
++  EXPECT_EQ(nullptr, iframe_node->PlatformGetFirstChild());
++
++  // Also verify child-to-parent resolution when a child tree's parent_tree_id
++  // points to a non-BrowserAccessibilityManager AXPlatformTreeManager.
++  ui::AXNodeData child_root;
++  child_root.id = 1;
++  child_root.role = ax::mojom::Role::kRootWebArea;
++  ui::AXTreeUpdate child_update = MakeAXTreeUpdateForTesting(child_root);
++
++  ui::AXNodeData parent_platform_root;
++  parent_platform_root.id = 1;
++  parent_platform_root.role = ax::mojom::Role::kRootWebArea;
++  parent_platform_root.child_ids = {2};
++
++  ui::AXNodeData parent_platform_host;
++  parent_platform_host.id = 2;
++  parent_platform_host.role = ax::mojom::Role::kGroup;
++  parent_platform_host.AddChildTreeId(child_update.tree_data.tree_id);
++
++  TestAXPlatformTreeManager parent_platform_manager(
++      MakeAXTreeUpdateForTesting(parent_platform_root, parent_platform_host));
++
++  child_update.tree_data.parent_tree_id = parent_platform_manager.GetTreeID();
++  std::unique_ptr<ui::BrowserAccessibilityManager> child_manager(
++      CreateBrowserAccessibilityManager(child_update, node_id_delegate_,
++                                        nullptr));
++
++  EXPECT_EQ(nullptr, child_manager->GetManagerForRootFrame());
++  EXPECT_EQ(nullptr,
++            child_manager->GetParentNodeFromParentTreeAsBrowserAccessibility());
++}
++
+ }  // namespace content
+diff --git a/ui/accessibility/platform/ax_platform_tree_manager.cc b/ui/accessibility/platform/ax_platform_tree_manager.cc
+index adc877b4ac21724090f4c998c5edb8c5f9fa61b4..1c4148906a6f599e42d9f40467e8a1093e434c88 100644
+--- a/ui/accessibility/platform/ax_platform_tree_manager.cc
++++ b/ui/accessibility/platform/ax_platform_tree_manager.cc
+@@ -13,6 +13,16 @@ AXPlatformTreeManager::AXPlatformTreeManager(std::unique_ptr<AXTree> tree)
+ 
+ AXPlatformTreeManager::~AXPlatformTreeManager() = default;
+ 
++BrowserAccessibilityManager*
++AXPlatformTreeManager::AsBrowserAccessibilityManager() {
++  return nullptr;
++}
++
++const BrowserAccessibilityManager*
++AXPlatformTreeManager::AsBrowserAccessibilityManager() const {
++  return nullptr;
++}
++
+ void AXPlatformTreeManager::FireSentinelEventForTesting() {}
+ 
+ ui::AXMode AXPlatformTreeManagerDelegate::GetScopedAccessibilityMode() const {
+diff --git a/ui/accessibility/platform/ax_platform_tree_manager.h b/ui/accessibility/platform/ax_platform_tree_manager.h
+index 537fd33bf02b729a876c02bb4e45df7621e62f06..40ff5f31faf9d342c8b436f5857c92e6bedd4ed3 100644
+--- a/ui/accessibility/platform/ax_platform_tree_manager.h
++++ b/ui/accessibility/platform/ax_platform_tree_manager.h
+@@ -14,6 +14,7 @@ namespace ui {
+ 
+ class AXPlatformNode;
+ class AXPlatformNodeDelegate;
++class BrowserAccessibilityManager;
+ 
+ // Abstract interface for a class that manages AXPlatformNodes and is
+ // able to query for them via `GetPlatformNodeFromTree`. Extends
+@@ -26,6 +27,12 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformTreeManager
+   AXPlatformTreeManager& operator=(const AXPlatformTreeManager&) = delete;
+   ~AXPlatformTreeManager() override;
+ 
++  // Returns `this` if this manager is a `BrowserAccessibilityManager`, or
++  // `nullptr` otherwise (for example, `views::AtomicViewAXTreeManager`).
++  virtual BrowserAccessibilityManager* AsBrowserAccessibilityManager();
++  virtual const BrowserAccessibilityManager* AsBrowserAccessibilityManager()
++      const;
++
+   // Returns an AXPlatformNode with the specified and |node_id|.
+   virtual AXPlatformNode* GetPlatformNodeFromTree(AXNodeID node_id) const = 0;
+ 
+diff --git a/ui/accessibility/platform/browser_accessibility_manager.cc b/ui/accessibility/platform/browser_accessibility_manager.cc
+index 42f6be2d9b548ac9c1f9b6661772f868ac7fa2fe..ed88d39357885a09e8449c7a0871e07a0b55c620 100644
+--- a/ui/accessibility/platform/browser_accessibility_manager.cc
++++ b/ui/accessibility/platform/browser_accessibility_manager.cc
+@@ -138,15 +138,37 @@ BrowserAccessibilityManager* BrowserAccessibilityManager::Create(
+ BrowserAccessibilityManager* BrowserAccessibilityManager::FromID(
+     AXTreeID ax_tree_id) {
+   CHECK(ax_tree_id != AXTreeIDUnknown(), base::NotFatalUntil::M163);
+-  auto* manager = AXTreeManager::FromID(ax_tree_id);
+-  // If `manager` does not maintain a list of platform objects (such as
+-  // `BrowserAccessibility`) corresponding to each `AXNode` in its managed tree,
+-  // then we can't cast it to one that does, in this case a
+-  // `BrowserAccessibilityManager`.
++  return FromAXTreeManager(AXTreeManager::FromID(ax_tree_id));
++}
++
++// static
++BrowserAccessibilityManager* BrowserAccessibilityManager::FromAXTreeManager(
++    AXTreeManager* manager) {
+   if (!manager || !manager->is_platform_tree_manager()) {
+     return nullptr;
+   }
+-  return static_cast<BrowserAccessibilityManager*>(manager);
++  return static_cast<AXPlatformTreeManager*>(manager)
++      ->AsBrowserAccessibilityManager();
++}
++
++// static
++const BrowserAccessibilityManager*
++BrowserAccessibilityManager::FromAXTreeManager(const AXTreeManager* manager) {
++  if (!manager || !manager->is_platform_tree_manager()) {
++    return nullptr;
++  }
++  return static_cast<const AXPlatformTreeManager*>(manager)
++      ->AsBrowserAccessibilityManager();
++}
++
++BrowserAccessibilityManager*
++BrowserAccessibilityManager::AsBrowserAccessibilityManager() {
++  return this;
++}
++
++const BrowserAccessibilityManager*
++BrowserAccessibilityManager::AsBrowserAccessibilityManager() const {
++  return this;
+ }
+ 
+ BrowserAccessibilityManager::BrowserAccessibilityManager(
+@@ -338,15 +360,8 @@ BrowserAccessibility* BrowserAccessibilityManager::GetFromAXNode(
+   // TODO(aleventhal) Should we just use |this| as the manager in most cases? It
+   // looks like node->GetManager() may be slow because of AXTreeID usage.
+   if (const AXTreeManager* manager = node->GetManager()) {
+-    // If `manager` does not maintain a list of platform objects (such as
+-    // `BrowserAccessibility`) corresponding to each `AXNode` in its managed
+-    // tree, then we can't cast it to one that does, in this case a
+-    // `BrowserAccessibilityManager`.
+-    if (manager->is_platform_tree_manager()) {
+-      return static_cast<const BrowserAccessibilityManager*>(manager)
+-          ->GetFromID(node->id());
+-    }
+-    return nullptr;
++    const BrowserAccessibilityManager* bam = FromAXTreeManager(manager);
++    return bam ? bam->GetFromID(node->id()) : nullptr;
+   }
+   return GetFromID(node->id());
+ }
+@@ -377,14 +392,6 @@ BrowserAccessibilityManager::GetParentNodeFromParentTreeAsBrowserAccessibility()
+   DCHECK(parent_manager) << "Impossible to have null parent_manager if we "
+                             "already have a parent AXNode.";
+ 
+-  // There is a chance that the parent manager is not a
+-  // `BrowserAccessibilityManager`, like when the manager owns an
+-  // `AXTree` with generated content, which is currently not a platform
+-  // tree manager.
+-  if (!is_platform_tree_manager()) {
+-    return nullptr;
+-  }
+-
+   // Return early when on the root frame if we're not yet supporting
+   // accessibility tree for views (from the ViewsAX project). When the flag is
+   // enabled, the manager on the root frame will be a
+@@ -394,7 +401,10 @@ BrowserAccessibilityManager::GetParentNodeFromParentTreeAsBrowserAccessibility()
+   }
+ 
+   BrowserAccessibilityManager* parent_manager_wrapper =
+-      static_cast<BrowserAccessibilityManager*>(parent_manager);
++      FromAXTreeManager(parent_manager);
++  if (!parent_manager_wrapper) {
++    return nullptr;
++  }
+   BrowserAccessibility* parent_node =
+       parent_manager_wrapper->GetFromAXNode(parent);
+   CHECK_EQ(parent_node->manager(), parent_manager_wrapper,
+@@ -1984,7 +1994,7 @@ BrowserAccessibilityManager::GetManagerForRootFrame() const {
+     return const_cast<BrowserAccessibilityManager*>(this);
+ 
+   BrowserAccessibilityManager* parent_manager =
+-      static_cast<BrowserAccessibilityManager*>(GetParentManager());
++      FromAXTreeManager(GetParentManager());
+   if (!parent_manager) {
+     // This can occur when the child frame has an embedding token, but the
+     // parent element (e.g. <iframe>) does not yet know about the child.
+diff --git a/ui/accessibility/platform/browser_accessibility_manager.h b/ui/accessibility/platform/browser_accessibility_manager.h
+index d83be37e724f34a7a54bf38eba1faf890ae0046d..a5a3deb839f99d21622bfef5a7e680b4a4e06095 100644
+--- a/ui/accessibility/platform/browser_accessibility_manager.h
++++ b/ui/accessibility/platform/browser_accessibility_manager.h
+@@ -127,6 +127,9 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManager
+       AXPlatformTreeManagerDelegate* delegate);
+ 
+   static BrowserAccessibilityManager* FromID(AXTreeID ax_tree_id);
++  static BrowserAccessibilityManager* FromAXTreeManager(AXTreeManager* manager);
++  static const BrowserAccessibilityManager* FromAXTreeManager(
++      const AXTreeManager* manager);
+ 
+   BrowserAccessibilityManager(const BrowserAccessibilityManager&) = delete;
+   BrowserAccessibilityManager& operator=(const BrowserAccessibilityManager&) =
+@@ -158,6 +161,9 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManager
+                                int action_request_id) {}
+ 
+   // AXPlatformTreeManager overrides.
++  BrowserAccessibilityManager* AsBrowserAccessibilityManager() final;
++  const BrowserAccessibilityManager* AsBrowserAccessibilityManager()
++      const final;
+   void FireGeneratedEvent(AXEventGenerator::Event event_type,
+                           const AXNode* node) override;
+ 
