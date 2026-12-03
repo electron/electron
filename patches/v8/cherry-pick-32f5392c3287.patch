@@ -1,0 +1,568 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Olivier=20Fl=C3=BCckiger?= <olivf@chromium.org>
+Date: Wed, 18 Nov 2026 14:02:32 +0000
+Subject: [M158] [sandbox] Load dynamic JS parameter count in builtin prolog
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Original change's description:
+> [sandbox] Load dynamic JS parameter count in builtin prolog
+>
+> Load and cache the dynamic JS parameter count from the JSDispatchTable
+> at the very beginning of TFJ trampoline builtins in EmitBuiltinProlog,
+> before PerformStackCheck or any call/allocation can trigger a GC that
+> frees the unrooted incoming dispatch entry (crbug.com/465487205).
+>
+> Also add IsAtStart() DCHECKs at the load sites.
+>
+> NO_IFTTT=Comment-only update in JSDispatchTable::IsCompatibleCode.
+> Bug: 465487205
+> Fixed: 581560002
+> TAG=agy
+> CONV=5b51cb4f-02e5-465f-898c-5812e7cd1f08
+>
+> Change-Id: Ia394f455749f9f46755782f643cb13fcdd9b3f1c
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8814599
+> Commit-Queue: Omer Katz <omerkatz@chromium.org>
+> Reviewed-by: Michael Lippautz <mlippautz@chromium.org>
+> Commit-Queue: Olivier Flückiger <olivf@chromium.org>
+> Commit-Queue: Michael Lippautz <mlippautz@chromium.org>
+> Reviewed-by: Omer Katz <omerkatz@chromium.org>
+> Auto-Submit: Olivier Flückiger <olivf@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#112287}
+
+(cherry picked from commit 30ec9a072114fa17e28115c7b6aaf133ad82d8a6)
+
+Bug: 588203804,465487205,581560002
+Change-Id: Ia394f455749f9f46755782f643cb13fcdd9b3f1c
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8843918
+Reviewed-by: Michael Lippautz <mlippautz@chromium.org>
+Commit-Queue: Olivier Flückiger <olivf@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.8@{#140}
+Cr-Branched-From: 50e276f4a8110c6458b7a8db41bd0ab91298741d-refs/heads/15.8.62@{#1}
+Cr-Branched-From: 325ad4b6259f4235ee5322c6d3bca9be85be564b-refs/heads/main@{#111169}
+
+Electron adaptation notes (44-x-y): Applied the M158 merge (crrev.com/c/8843918) of the same Change-Id. The hunks in src/builtins/js-trampoline-assembler.{cc,h} (LoadIncomingParameterCount, restructured CompileLazy and TieringBuiltinImpl) and in DebugBreakTrampoline (src/builtins/builtins-internal-gen.cc) were dropped because they re-order parameter-count loads that upstream introduced in crrev.com/c/8450991 ("[sandbox] Verify dispatch handle parameter count across runtime calls"), which is not on this branch: here those trampolines never load the parameter count from the dispatch table, so there is no load to move (ours was kept for those files). Everything else applied as upstream: EmitBuiltinProlog in CodeStubAssembler loading the dynamic JS parameter count for JS trampolines (including the Torque JSToWasm wrappers, which previously used SetSupportsDynamicParameterCount after the stack check) before PerformStackCheck, GetParameterCountFromDispatchHandle, CodeAssembler::IsAtStart / GetJSDispatchHandleParameter, the RawMachineAssembler::IsAtStart DCHECKs, removal of SetSupportsDynamicParameterCount and of the Torque dispatchHandle implicit parameter, and the TSA DCHECK. In test/mjsunit/mjsunit.status only the new regress-581560002 SKIP entry was added (the adjacent upstream context entries do not exist on this branch). Build adaptation: src/builtins/js-trampoline-assembler.h is also kept as ours (its CompileLazy declaration must match the retained .cc definition; the LoadIncomingParameterCount declaration belongs to the dropped trampoline hunks).
+
+diff --git a/src/builtins/base.tq b/src/builtins/base.tq
+index bdcd122eff7cdff05e4cf771f5f41dbab60cbbf7..31d2eee55acbbd06e9130ce9f23b8173f679c4cb 100644
+--- a/src/builtins/base.tq
++++ b/src/builtins/base.tq
+@@ -745,9 +745,6 @@ extern macro Comment(constexpr string): void;
+ extern macro DebugBreak(): void;
+ extern macro PrintStringSimple(String): void;
+ 
+-extern macro SetSupportsDynamicParameterCount(
+-    JSFunction, DispatchHandle): void;
+-
+ // ES6 7.1.4 ToInteger ( argument )
+ transitioning macro ToIntegerImpl(
+     implicit context: Context)(input: JSAny): Number {
+diff --git a/src/builtins/builtins-utils-gen.h b/src/builtins/builtins-utils-gen.h
+index 5e675fe2f508ca2850c1b7b59a27197732523f86..48ad9b8990ed73caa6d77d70273baeba5a303b9e 100644
+--- a/src/builtins/builtins-utils-gen.h
++++ b/src/builtins/builtins-utils-gen.h
+@@ -52,9 +52,7 @@ class CodeAssemblerState;
+   void Builtins::Generate_##Name(compiler::CodeAssemblerState* state) {     \
+     Name##Assembler assembler(state);                                       \
+     state->SetInitialDebugInformation(#Name, __FILE__, __LINE__);           \
+-    if (Builtins::KindOf(Builtin::k##Name) == Builtins::TFJ) {              \
+-      assembler.PerformStackCheck(assembler.GetJSContextParameter());       \
+-    }                                                                       \
++    assembler.EmitBuiltinProlog(Builtin::k##Name);                          \
+     assembler.Generate##Name##Impl();                                       \
+   }                                                                         \
+   void Name##Assembler::Generate##Name##Impl()
+diff --git a/src/builtins/js-to-wasm.tq b/src/builtins/js-to-wasm.tq
+index 8fc7fe1d54d4cc794542036e62e809a637b600ff..7867fdc4c057752c2bfc345ccb836927e9622ca7 100644
+--- a/src/builtins/js-to-wasm.tq
++++ b/src/builtins/js-to-wasm.tq
+@@ -824,34 +824,22 @@ macro JSToWasmWrapperHelper(
+ }
+ 
+ transitioning javascript builtin JSToWasmWrapper(
+-    js-implicit context: NativeContext, receiver: JSAny, target: JSFunction,
+-    dispatchHandle: DispatchHandle)(...arguments): JSAny {
+-  // This is a generic builtin that can be installed on functions with different
+-  // parameter counts, so we need to support that.
+-  SetSupportsDynamicParameterCount(target, dispatchHandle);
+-
++    js-implicit context: NativeContext, receiver: JSAny, target: JSFunction)(
++    ...arguments): JSAny {
+   return JSToWasmWrapperHelper(
+       context, receiver, target, arguments, Promise::kNoPromise);
+ }
+ 
+ transitioning javascript builtin WasmPromising(
+-    js-implicit context: NativeContext, receiver: JSAny, target: JSFunction,
+-    dispatchHandle: DispatchHandle)(...arguments): JSAny {
+-  // This is a generic builtin that can be installed on functions with different
+-  // parameter counts, so we need to support that.
+-  SetSupportsDynamicParameterCount(target, dispatchHandle);
+-
++    js-implicit context: NativeContext, receiver: JSAny, target: JSFunction)(
++    ...arguments): JSAny {
+   return JSToWasmWrapperHelper(
+       context, receiver, target, arguments, Promise::kPromise);
+ }
+ 
+ transitioning javascript builtin WasmStressSwitch(
+-    js-implicit context: NativeContext, receiver: JSAny, target: JSFunction,
+-    dispatchHandle: DispatchHandle)(...arguments): JSAny {
+-  // This is a generic builtin that can be installed on functions with different
+-  // parameter counts, so we need to support that.
+-  SetSupportsDynamicParameterCount(target, dispatchHandle);
+-
++    js-implicit context: NativeContext, receiver: JSAny, target: JSFunction)(
++    ...arguments): JSAny {
+   return JSToWasmWrapperHelper(
+       context, receiver, target, arguments, Promise::kStressSwitch);
+ }
+diff --git a/src/builtins/wasm-interpreter-wrappers.tq b/src/builtins/wasm-interpreter-wrappers.tq
+index 5a1f213f6fafdb5699098ca7efb4339e9892b217..861b254bf662825feb9df4f563e7f7f574d58d54 100644
+--- a/src/builtins/wasm-interpreter-wrappers.tq
++++ b/src/builtins/wasm-interpreter-wrappers.tq
+@@ -69,11 +69,8 @@ macro LocationAllocatorForWasmInterpreterReturns(stack: RawPtr):
+ 
+ 
+ transitioning javascript builtin JSToWasmInterpreterWrapper(
+-    js-implicit context: NativeContext, receiver: JSAny, target: JSFunction,
+-    dispatchHandle: DispatchHandle)(...arguments): JSAny {
+-  // This is a generic builtin that can be installed on functions with different
+-  // parameter counts, so we need to support that.
+-  SetSupportsDynamicParameterCount(target, dispatchHandle);
++    js-implicit context: NativeContext, receiver: JSAny, target: JSFunction)(
++    ...arguments): JSAny {
+   const functionData = target.shared_function_info.wasm_exported_function_data;
+ 
+   const internalFunction = functionData.internal;
+diff --git a/src/codegen/code-stub-assembler.cc b/src/codegen/code-stub-assembler.cc
+index 475220c4d721fe3cb77fb6afbc9532499ba0f301..e5bb49c4e9f0089b3c438098de9716f4931c2bf7 100644
+--- a/src/codegen/code-stub-assembler.cc
++++ b/src/codegen/code-stub-assembler.cc
+@@ -2239,6 +2239,24 @@ TNode<Uint16T> CodeStubAssembler::LoadParameterCountFromJSDispatchTable(
+   return Load<Uint16T>(table, offset);
+ }
+ 
++TNode<Uint16T> CodeStubAssembler::GetParameterCountFromDispatchHandle() {
++  // TODO(crbug.com/465487205): Until incoming JSDispatchHandles are kept alive
++  // via the stack, the parameter count must be loaded at the very start of the
++  // builtin before any runtime call or stack check can trigger a GC and sweep
++  // an unrooted dispatch table entry.
++  DCHECK(IsAtStart());
++  DCHECK(IsJSFunctionCall());
++  TNode<JSDispatchHandleT> dispatch_handle;
++#ifdef V8_JS_LINKAGE_INCLUDES_DISPATCH_HANDLE
++  dispatch_handle = GetJSDispatchHandleParameter();
++#else
++  TNode<JSFunction> function =
++      UncheckedParameter<JSFunction>(kTargetParameterIndex);
++  dispatch_handle = LoadObjectField<JSDispatchHandleT>(
++      function, offsetof(JSFunction, dispatch_handle_));
++#endif
++  return LoadParameterCountFromJSDispatchTable(dispatch_handle);
++}
+ 
+ void CodeStubAssembler::TailCallJSCode(
+     TNode<Code> code, TNode<Context> context, TNode<JSFunction> function,
+@@ -2317,13 +2335,6 @@ TNode<TrustedObject> CodeStubAssembler::ResolveIndirectPointerHandle(
+ 
+ #endif  // V8_ENABLE_SANDBOX
+ 
+-void CodeStubAssembler::SetSupportsDynamicParameterCount(
+-    TNode<JSFunction> callee, TNode<JSDispatchHandleT> dispatch_handle) {
+-  TNode<Uint16T> dynamic_parameter_count =
+-      LoadParameterCountFromJSDispatchTable(dispatch_handle);
+-  SetDynamicJSParameterCount(dynamic_parameter_count);
+-}
+-
+ TNode<JSDispatchHandleT> CodeStubAssembler::InvalidDispatchHandleConstant() {
+   return UncheckedCast<JSDispatchHandleT>(
+       Uint32Constant(kInvalidDispatchHandle.value()));
+@@ -20537,6 +20548,25 @@ IntegerLiteral CodeStubAssembler::ConstexprIntegerLiteralBitwiseOr(
+   return lhs | rhs;
+ }
+ 
++void CodeStubAssembler::EmitBuiltinProlog(Builtin builtin_id) {
++  if (Builtins::KindOf(builtin_id) == Builtins::TFJ) {
++    if (Builtins::IsJSTrampoline(builtin_id)) {
++      // JS trampolines (such as generic Wasm wrappers and DebugBreakTrampoline)
++      // can be installed on functions with different parameter counts and load
++      // the expected parameter count from the JSDispatchTable entry (used to
++      // clean up the caller's argument slots in PopAndReturn for Wasm wrappers,
++      // or re-verified in TailCallJSCode for DebugBreakTrampoline).
++      // TODO(crbug.com/465487205): Until incoming JSDispatchHandles are kept
++      // alive via the stack, this load must happen before the stack check
++      // below, as Runtime::kStackGuard can trigger a GC that sweeps an unrooted
++      // dispatch table entry if the JSFunction's dispatch_handle field in the
++      // heap was concurrently overwritten.
++      SetDynamicJSParameterCount(GetParameterCountFromDispatchHandle());
++    }
++    PerformStackCheck(GetJSContextParameter());
++  }
++}
++
+ void CodeStubAssembler::PerformStackCheck(TNode<Context> context) {
+   Label ok(this), stack_check_interrupt(this, Label::kDeferred);
+ 
+diff --git a/src/codegen/code-stub-assembler.h b/src/codegen/code-stub-assembler.h
+index 2308c07ec3b3bd92239225ae17a151c7e00e4947..3c98c0e392383b9958c78541ad220625e87fd9f0 100644
+--- a/src/codegen/code-stub-assembler.h
++++ b/src/codegen/code-stub-assembler.h
+@@ -4484,6 +4484,8 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
+   // Load the parameter count of a JSDispatchTable entry.
+   TNode<Uint16T> LoadParameterCountFromJSDispatchTable(
+       TNode<JSDispatchHandleT> dispatch_handle);
++  // Load the parameter count of the incoming JS call's dispatch handle.
++  TNode<Uint16T> GetParameterCountFromDispatchHandle();
+ 
+   TNode<UintPtrT> ComputeJSDispatchTableEntryOffset(
+       TNode<JSDispatchHandleT> handle);
+@@ -4507,25 +4509,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
+                       TNode<Object> new_target, TNode<Int32T> arg_count,
+                       TNode<JSDispatchHandleT> dispatch_handle);
+ 
+-  // Indicate that this code must support a dynamic parameter count.
+-  //
+-  // This is used for builtins that must work on functions with different
+-  // parameter counts. In that case, the true JS parameter count is only known
+-  // at runtime and must be obtained in order to compute the total number of
+-  // arguments (which may include padding arguments). The parameter count is
+-  // subsequently available through the corresponding CodeAssembler accessors.
+-  // The target function object and the dispatch handle need to be passed in
+-  // and are used to obtain the actual parameter count of the called function.
+-  //
+-  // This should generally be invoked directly at the start of the function.
+-  //
+-  // TODO(saelo): it would be a bit nicer if this would happen automatically in
+-  // the function prologue for functions marked as requiring this (e.g. via the
+-  // call descriptor). It's not clear if that's worth the effort though for the
+-  // handful of builtins that need this.
+-  void SetSupportsDynamicParameterCount(
+-      TNode<JSFunction> callee, TNode<JSDispatchHandleT> dispatch_handle);
+-
+   // Figure out the SFI's code object using its data field.
+   // If |data_type_out| is provided, the instance type of the function data will
+   // be stored in it. In case the code object is a builtin (data is a Smi),
+@@ -4760,6 +4743,7 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
+ #endif
+   }
+ 
++  void EmitBuiltinProlog(Builtin builtin_id);
+   void PerformStackCheck(TNode<Context> context);
+ 
+   void SetPropertyLength(TNode<Context> context, TNode<JSAny> array,
+diff --git a/src/codegen/turboshaft-builtins-assembler-inl.h b/src/codegen/turboshaft-builtins-assembler-inl.h
+index 2c0c2da77442e958a7abd7263fb6491e9fab487a..5d9c7d05e6115d6c4a50ddf0316fa71fb813a315 100644
+--- a/src/codegen/turboshaft-builtins-assembler-inl.h
++++ b/src/codegen/turboshaft-builtins-assembler-inl.h
+@@ -542,6 +542,10 @@ class BuiltinsReducer : public Next {
+     // TODO(nicohartmann): CSA tracks some debug information here.
+     // Emit stack check.
+     if (Builtins::KindOf(builtin_id) == Builtins::TFJ_TSA) {
++      // JS trampolines require loading the dynamic JS parameter count before
++      // the stack check (see CodeStubAssembler::EmitBuiltinProlog) and are not
++      // currently supported in TSA.
++      DCHECK(!Builtins::IsJSTrampoline(builtin_id));
+       __ PerformStackCheck(__ JSContextParameter());
+     }
+   }
+diff --git a/src/compiler/code-assembler.cc b/src/compiler/code-assembler.cc
+index a3bc06e8a9ddfb0e8df1247cfc9f8d4f64624e9e..48fe9e04b593861ea015bc1eb271e5cc7cf3e871 100644
+--- a/src/compiler/code-assembler.cc
++++ b/src/compiler/code-assembler.cc
+@@ -521,6 +521,21 @@ TNode<Context> CodeAssembler::GetJSContextParameter() {
+       static_cast<int>(call_descriptor->JSParameterCount())));
+ }
+ 
++#ifdef V8_JS_LINKAGE_INCLUDES_DISPATCH_HANDLE
++TNode<JSDispatchHandleT> CodeAssembler::GetJSDispatchHandleParameter() {
++  auto call_descriptor = raw_assembler()->call_descriptor();
++  DCHECK(call_descriptor->IsJSFunctionCall());
++  // In JS call descriptors, implicit register parameters (new.target, argc,
++  // dispatch_handle, context) are indexed immediately after the formal JS stack
++  // parameters (0 .. JSParameterCount() - 1).
++  return UncheckedParameter<JSDispatchHandleT>(
++      Linkage::GetJSCallDispatchHandleParamIndex(
++          static_cast<int>(call_descriptor->JSParameterCount())));
++}
++#endif
++
++bool CodeAssembler::IsAtStart() const { return raw_assembler()->IsAtStart(); }
++
+ bool CodeAssembler::HasDynamicJSParameterCount() {
+   return raw_assembler()->dynamic_js_parameter_count() != nullptr;
+ }
+@@ -532,14 +547,12 @@ TNode<Uint16T> CodeAssembler::DynamicJSParameterCount() {
+ 
+ void CodeAssembler::SetDynamicJSParameterCount(TNode<Uint16T> parameter_count) {
+   DCHECK(!HasDynamicJSParameterCount());
+-  // For code to support a dynamic parameter count, it's static parameter count
+-  // must currently be zero, i.e. varargs. Otherwise we'd also need to ensure
+-  // that the dynamic parameter count is not smaller than the static one.
+-  //
+-  // TODO(saelo): it would probably be a bit nicer if we could assert here that
+-  // IsJSFunctionCall() is true and then use the JSParameterCount() of the
+-  // descriptor instead, but that doesn't work because not all users of this
+-  // feature are TFJ builtins (some are TFC builtins).
++  DCHECK(IsJSFunctionCall());
++  // For code to support a dynamic parameter count, its static parameter count
++  // must currently be zero (kDontAdaptArgumentsSentinel), i.e. varargs.
++  // Otherwise we'd also need to ensure that the dynamic parameter count is not
++  // smaller than the static one.
++  DCHECK_EQ(raw_assembler()->call_descriptor()->JSParameterCount(), 0);
+   DCHECK_EQ(raw_assembler()->call_descriptor()->ParameterSlotCount(), 0);
+   raw_assembler()->set_dynamic_js_parameter_count(parameter_count);
+ }
+diff --git a/src/compiler/code-assembler.h b/src/compiler/code-assembler.h
+index 78f4dd9a2eb9f05a90d8977007c2f5255ef441de..3120baf97eeca2065d664ca8df874219b1518cfd 100644
+--- a/src/compiler/code-assembler.h
++++ b/src/compiler/code-assembler.h
+@@ -726,6 +726,8 @@ class V8_EXPORT_PRIVATE CodeAssembler {
+     return UncheckedCast<UintPtrT>(x);
+   }
+ 
++  bool IsAtStart() const;
++
+   // Support for code with a "dynamic" parameter count.
+   //
+   // Code assembled by our code assembler always has a "static" parameter count
+@@ -735,9 +737,9 @@ class V8_EXPORT_PRIVATE CodeAssembler {
+   // objects with different parameter counts. In that case, the actual
+   // parameter count is only known at runtime. Examples of such builtins
+   // include the CompileLazy builtin and the InterpreterEntryTrampoline, or the
+-  // generic JSToWasm and JSToJS wrappers. These builtins then may have to
+-  // obtain the "dynamic" parameter count, for example to correctly remove all
+-  // function arguments (including padding arguments) from the stack.
++  // generic JSToWasm wrappers. These builtins then may have to obtain the
++  // "dynamic" parameter count, for example to correctly remove all function
++  // arguments (including padding arguments) from the stack.
+   bool HasDynamicJSParameterCount();
+   TNode<Uint16T> DynamicJSParameterCount();
+   void SetDynamicJSParameterCount(TNode<Uint16T> parameter_count);
+@@ -774,6 +776,9 @@ class V8_EXPORT_PRIVATE CodeAssembler {
+   Node* UntypedParameter(int value);
+ 
+   TNode<Context> GetJSContextParameter();
++#ifdef V8_JS_LINKAGE_INCLUDES_DISPATCH_HANDLE
++  TNode<JSDispatchHandleT> GetJSDispatchHandleParameter();
++#endif
+   void Return(TNode<Object> value);
+   void Return(TNode<Object> value1, TNode<Object> value2);
+   void Return(TNode<Object> value1, TNode<Object> value2, TNode<Object> value3);
+diff --git a/src/compiler/raw-machine-assembler.cc b/src/compiler/raw-machine-assembler.cc
+index b93a2fdea0ae86887ab13e2359a4f4ee6379ea1a..42c370ad571869a07d0ac3191686b877cd300915 100644
+--- a/src/compiler/raw-machine-assembler.cc
++++ b/src/compiler/raw-machine-assembler.cc
+@@ -841,6 +841,18 @@ void RawMachineAssembler::SetInitialDebugInformation(
+ 
+ bool RawMachineAssembler::InsideBlock() { return current_block_ != nullptr; }
+ 
++bool RawMachineAssembler::IsAtStart() const {
++  if (current_block_ != schedule_->start()) return false;
++  for (Node* node : *current_block_) {
++    if (node->opcode() == IrOpcode::kCall ||
++        node->opcode() == IrOpcode::kAllocate ||
++        node->opcode() == IrOpcode::kAllocateRaw) {
++      return false;
++    }
++  }
++  return true;
++}
++
+ BasicBlock* RawMachineAssembler::CurrentBlock() {
+   DCHECK(current_block_);
+   return current_block_;
+diff --git a/src/compiler/raw-machine-assembler.h b/src/compiler/raw-machine-assembler.h
+index a8902144a7062b26be07686c4ea53095daa91cac..b59b5c21c900a7e9a2e5263fb36f4148851e12da 100644
+--- a/src/compiler/raw-machine-assembler.h
++++ b/src/compiler/raw-machine-assembler.h
+@@ -1131,6 +1131,7 @@ class V8_EXPORT_PRIVATE RawMachineAssembler {
+   void PrintCurrentBlock(std::ostream& os);
+ #endif  // DEBUG
+   bool InsideBlock();
++  bool IsAtStart() const;
+ 
+   // Add success / exception successor blocks and ends the current block ending
+   // in a potentially throwing call node.
+@@ -1186,15 +1187,11 @@ class V8_EXPORT_PRIVATE RawMachineAssembler {
+   // If we're generating the code for one of these special builtins, this
+   // function will return a node containing the actual JS parameter count.
+   // Otherwise it will be nullptr.
+-  //
+-  // TODO(saelo): it would be a bit nicer if we could automatically determine
+-  // that the dynamic parameter count is required (for example from the call
+-  // descriptor) and then directly fetch it in the prologue and use it in the
+-  // epilogue without the higher-level assemblers having to get involved. It's
+-  // not clear if it's worth the effort though for the handful of builtins that
+-  // work this way though.
+   Node* dynamic_js_parameter_count() { return dynamic_js_parameter_count_; }
+   void set_dynamic_js_parameter_count(Node* parameter_count) {
++    // Must be set at the start of the builtin before any call/GC can sweep an
++    // unrooted dispatch table entry.
++    DCHECK(IsAtStart());
+     dynamic_js_parameter_count_ = parameter_count;
+   }
+ 
+diff --git a/src/sandbox/js-dispatch-table-inl.h b/src/sandbox/js-dispatch-table-inl.h
+index 3150795454433fa59a167e75c70a1689af39fa93..723d25698f9ff8fb4809c1f355cd4c4eae1dba17 100644
+--- a/src/sandbox/js-dispatch-table-inl.h
++++ b/src/sandbox/js-dispatch-table-inl.h
+@@ -473,10 +473,10 @@ bool JSDispatchTable::IsCompatibleCode(Tagged<Code> code,
+ 
+   // Signature mismatch. This is mostly not safe, except for certain varargs
+   // builtins which are able to correctly handle such a mismatch. Examples
+-  // include builtins like the InterpreterEntryTrampoline or the JSToWasm and
+-  // JSToJS wrappers which determine their actual parameter count at runtime
+-  // (see CodeStubAssembler::SetSupportsDynamicParameterCount()), or internal
+-  // builtins that end up tailcalling into other code such as CompileLazy.
++  // include builtins like the InterpreterEntryTrampoline or the JSToWasm
++  // wrappers which determine their actual parameter count at runtime (see
++  // CodeStubAssembler::EmitBuiltinProlog()), or internal builtins that end up
++  // tailcalling into other code such as CompileLazy.
+   //
+   // Currently, we also allow this for testing code (from our test suites).
+   // TODO(saelo): maybe we should also forbid this just to be sure.
+diff --git a/src/torque/constants.h b/src/torque/constants.h
+index b0d1720e65ff50d80ce2e9501cb45c6226aabe42..5ed3104be0ca9e629dcc72cf1a76c60c5ad51288 100644
+--- a/src/torque/constants.h
++++ b/src/torque/constants.h
+@@ -44,7 +44,6 @@ static const char* const EXTERNALPTR_TYPE_STRING = "ExternalPointer";
+ static const char* const CPPHEAPPTR_TYPE_STRING = "CppHeapPointer";
+ static const char* const TRUSTEDPTR_TYPE_STRING = "TrustedPointer";
+ static const char* const PROTECTEDPTR_TYPE_STRING = "ProtectedPointer";
+-static const char* const DISPATCH_HANDLE_TYPE_STRING = "DispatchHandle";
+ static const char* const CONST_STRING_TYPE_STRING = "constexpr string";
+ static const char* const STRING_TYPE_STRING = "String";
+ static const char* const NUMBER_TYPE_STRING = "Number";
+diff --git a/src/torque/implementation-visitor.cc b/src/torque/implementation-visitor.cc
+index 08caa5038e4416c68df79e4a6283599da6fd8c4f..cacaba6b271cd67695651b278de30af0c18ad337 100644
+--- a/src/torque/implementation-visitor.cc
++++ b/src/torque/implementation-visitor.cc
+@@ -660,22 +660,6 @@ void ImplementationVisitor::Visit(Builtin* builtin) {
+                      << "Descriptor::kJSTarget);\n";
+         csa_ccfile() << "  USE(" << generated_name << ");\n";
+         expected_types = {TypeOracle::GetJSFunctionType()};
+-      } else if (param_name == "dispatchHandle") {
+-        if (V8_JS_LINKAGE_INCLUDES_DISPATCH_HANDLE_BOOL) {
+-          csa_ccfile() << "  TNode<JSDispatchHandleT> " << generated_name
+-                       << " = "
+-                          "UncheckedParameter<JSDispatchHandleT>(Descriptor::"
+-                          "kJSDispatchHandle);\n";
+-        } else {
+-          csa_ccfile() << "  TNode<JSDispatchHandleT> " << generated_name
+-                       << " = "
+-                          "ReinterpretCast<JSDispatchHandleT>("
+-                          "LoadJSFunctionDispatchHandle("
+-                          "UncheckedParameter<JSFunction>("
+-                       << "Descriptor::kJSTarget)));\n";
+-        }
+-        csa_ccfile() << "  USE(" << generated_name << ");\n";
+-        expected_types = {TypeOracle::GetDispatchHandleType()};
+       } else {
+         Error(
+             "Unexpected implicit parameter \"", param_name,
+diff --git a/src/torque/type-oracle.h b/src/torque/type-oracle.h
+index b96f347e1bb1c8289737d129f975468a08a971f6..18eddedb16b5168e048dc3bdecbfdd43e957a938 100644
+--- a/src/torque/type-oracle.h
++++ b/src/torque/type-oracle.h
+@@ -213,10 +213,6 @@ class TypeOracle : public base::ContextualClass<TypeOracle> {
+     return Get().GetBuiltinType(PROTECTEDPTR_TYPE_STRING);
+   }
+ 
+-  static const Type* GetDispatchHandleType() {
+-    return Get().GetBuiltinType(DISPATCH_HANDLE_TYPE_STRING);
+-  }
+-
+   static const Type* GetMapType() {
+     return Get().GetBuiltinType(MAP_TYPE_STRING);
+   }
+diff --git a/test/mjsunit/mjsunit.status b/test/mjsunit/mjsunit.status
+index 3a34f78fa34d2b7885e65a916fd2c28f43061634..e7b4a7b893307674bcc8cef0547c029ab72b85f2 100644
+--- a/test/mjsunit/mjsunit.status
++++ b/test/mjsunit/mjsunit.status
+@@ -650,6 +650,7 @@
+ 
+   'sandbox/regress/regress-334120897': [SKIP],
+   'sandbox/regress/regress-349502157': [SKIP],
++  'sandbox/regress/regress-581560002': [SKIP],
+   'sandbox/regress-537948358': [SKIP],
+   'sandbox/wasm-inlining-sigcheck': [SKIP],
+   'sandbox/wasm-signature-verification': [SKIP],
+diff --git a/test/mjsunit/sandbox/regress/regress-581560002.js b/test/mjsunit/sandbox/regress/regress-581560002.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..5ab4a47b252a30100f05b8261b8e7dc8204ef071
+--- /dev/null
++++ b/test/mjsunit/sandbox/regress/regress-581560002.js
+@@ -0,0 +1,70 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --sandbox-testing --shared-strings --allow-natives-syntax
++
++d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
++
++const kArity = 1000;
++const kIterations = 200;
++const builder = new WasmModuleBuilder();
++const sig = makeSig(new Array(kArity).fill(kWasmI32), [kWasmI32]);
++builder.addFunction('f', sig).addBody([kExprI32Const, 7]).exportFunc();
++builder.addFunction('g', sig).addBody([kExprI32Const, 7]).exportFunc();
++const wasmModule = builder.toModule();
++
++const fnB = new WebAssembly.Instance(wasmModule).exports.g;
++const exportsList = Array.from(
++    {length: kIterations}, () => new WebAssembly.Instance(wasmModule).exports.f);
++
++const mem = new Uint32Array(new Sandbox.MemoryView(0, 0x100000000));
++const kDispatchOffset = Sandbox.getFieldOffset(
++    Sandbox.getInstanceTypeIdFor('JS_FUNCTION'), 'dispatch_handle');
++const handleB = mem[(Sandbox.getAddressOf(fnB) + kDispatchOffset) >>> 2];
++
++const shared = new SharedArrayBuffer(32);
++const control = new Int32Array(shared);
++control[3] = handleB;
++control[7] = 0;
++
++const worker = new Worker(function() {
++  onmessage = function(event) {
++    const control = new Int32Array(event.data);
++    const mem = new Uint32Array(new Sandbox.MemoryView(0, 0x100000000));
++    Atomics.store(control, 5, 1);
++    Atomics.notify(control, 5);
++    while (Atomics.load(control, 0) !== 2) {
++      if (Atomics.load(control, 0) !== 1) continue;
++      const idx = Atomics.load(control, 1) >>> 0;
++      const delay = Atomics.load(control, 6);
++      for (let s = 0; s < delay; ++s) Atomics.load(control, 0);
++      if (Atomics.load(control, 0) === 1) {
++        mem[idx] = Atomics.load(control, 3);
++        %SharedGC();
++        Atomics.store(control, 0, 0);
++      }
++    }
++  };
++}, {type: 'function'});
++
++worker.postMessage(shared);
++Atomics.wait(control, 5, 0);
++
++const targets = [fnB];
++for (let i = 1; i < 32; ++i) targets.push(Function('return ' + i));
++
++for (let i = 0; i < kIterations; ++i) {
++  const fnA = exportsList[i];
++  const idx = (Sandbox.getAddressOf(fnA) + kDispatchOffset) >>> 2;
++  targets[0] = fnA;
++  Atomics.store(control, 1, idx);
++  Atomics.store(control, 6, i & 15);
++  Atomics.store(control, 0, 1);
++  const res = targets[control[7] & 31]();
++  while (Atomics.load(control, 0) === 1) {}
++  assertEquals(7, res);
++}
++
++Atomics.store(control, 0, 2);
++worker.terminate();

@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mingyu Lei <leimy@chromium.org>
+Date: Wed, 18 Nov 2026 00:50:02 -0800
+Subject: [M156] FSA: disallow platform path resolution in incognito
+
+Original change's description:
+> FSA: disallow platform path resolution in incognito
+>
+> Off-the-record FileSystemContext instances store sandboxed files in
+> memory via `ObfuscatedFileUtilMemoryDelegate`, but still construct
+> synthetic paths rooted under the parent profile directory. Resolving a
+> platform path for an incognito entry therefore does not correspond to an
+> in-memory backing file and can collide with an on-disk file in the
+> regular profile, causing DoGetPlatformPath to grant
+> `ChildProcessSecurityPolicy` read access to that physical path.
+>
+> Make `FileSystemOperationImpl::SyncGetPlatformPath()` reject incognito
+> contexts with `FILE_ERROR_INVALID_OPERATION` and propagate
+> GetLocalFilePath errors instead of unconditionally returning `FILE_OK`.
+> Also check both `context->is_incognito()` and the `SyncGetPlatformPath`
+> result in `GetPlatformPathOnFileThread` before granting read access on
+> the UI thread.
+>
+> In the follow up CL, we are proposing to remove the API, but the current
+> one will be landed first and ideally cherry picked into previous
+> milestones to fix the vulnerability.
+>
+> Bug: 571250973
+> Change-Id: I9c4d72a1e8f34b605c291847a6e03f12d8b57491
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8773148
+> Reviewed-by: Eriko Kurimoto <elkurin@chromium.org>
+> Commit-Queue: Mingyu Lei <leimy@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1740087}
+
+(cherry picked from commit 066fc3e8df46de61ce0bfbf71ef262d679afa794)
+
+Bug: 584579089,571250973
+Change-Id: I9c4d72a1e8f34b605c291847a6e03f12d8b57491
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8832496
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2295}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Applied the M156 merge (8832496). In content/browser/file_system/browser_file_system_helper.cc GrantReadAccessOnUIThread() still uses DCHECK_CURRENTLY_ON(BrowserThread::UI) on this branch (the CHECK_CURRENTLY_ON/NotFatalUntil form of the context line is not present); the new CHECK(!platform_path.empty()) was added after it. content/browser/file_system/browser_file_system_helper_unittest.cc conflicted (context drift, test-only) and ours was taken, so the DoGetPlatformPath_RegularAndIncognito test was not added; the storage/ unit test additions applied as-is.
+
+diff --git a/content/browser/file_system/browser_file_system_helper.cc b/content/browser/file_system/browser_file_system_helper.cc
+index b5d714d74aee7829c141d04c0b9158891be63224..208efc8f13033e6f181faffb8d6b774a3a53b74f 100644
+--- a/content/browser/file_system/browser_file_system_helper.cc
++++ b/content/browser/file_system/browser_file_system_helper.cc
+@@ -79,6 +79,7 @@ void GrantReadAccessOnUIThread(
+         security_policy_handle,
+     const base::FilePath& platform_path) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  CHECK(!platform_path.empty());
+ 
+   // It is only possible to grant new permissions if the RenderProcessHost still
+   // exists by the time this task runs. If it does exist and doesn't yet have
+@@ -103,13 +104,18 @@ void GetPlatformPathOnFileThread(
+     bool can_read_filesystem_file) {
+   DCHECK(context->default_file_task_runner()->RunsTasksInCurrentSequence());
+ 
+-  if (!can_read_filesystem_file) {
++  if (!can_read_filesystem_file || context->is_incognito()) {
+     std::move(callback).Run(base::FilePath());
+     return;
+   }
+ 
+   base::FilePath platform_path;
+-  context->operation_runner()->SyncGetPlatformPath(url, &platform_path);
++  if (context->operation_runner()->SyncGetPlatformPath(url, &platform_path) !=
++          base::File::FILE_OK ||
++      platform_path.empty()) {
++    std::move(callback).Run(base::FilePath());
++    return;
++  }
+ 
+   GetUIThreadTaskRunner({})->PostTaskAndReply(
+       FROM_HERE,
+diff --git a/storage/browser/file_system/file_system_operation.h b/storage/browser/file_system/file_system_operation.h
+index 8e355e84e341f01510679913136ef2e93b111982..653b967993b376088afb0331f00bd492d135bd5b 100644
+--- a/storage/browser/file_system/file_system_operation.h
++++ b/storage/browser/file_system/file_system_operation.h
+@@ -468,10 +468,10 @@ class FileSystemOperation {
+                              CopyOrMoveOptionSet options,
+                              StatusCallback callback) = 0;
+ 
+-  // Synchronously gets the platform path for the given |url|.
+-  // This may fail if the given |url|'s filesystem type is neither
+-  // temporary nor persistent.
+-  // In such a case, base::File::FILE_ERROR_INVALID_OPERATION will be
++  // Synchronously gets the platform path for the given `url`.
++  // This may fail if the given `url`'s filesystem type is neither
++  // temporary nor persistent, or if the context is in incognito mode.
++  // In such a case, `base::File::FILE_ERROR_INVALID_OPERATION` will be
+   // returned.
+   virtual base::File::Error SyncGetPlatformPath(
+       const FileSystemURL& url,
+diff --git a/storage/browser/file_system/file_system_operation_impl.cc b/storage/browser/file_system/file_system_operation_impl.cc
+index 2c7aa7f717c1dedacad6f606625d1a5ab0ae5609..5961141491076646031ade14d657cbc5f965a612 100644
+--- a/storage/browser/file_system/file_system_operation_impl.cc
++++ b/storage/browser/file_system/file_system_operation_impl.cc
+@@ -381,12 +381,16 @@ base::File::Error FileSystemOperationImpl::SyncGetPlatformPath(
+     const FileSystemURL& url,
+     base::FilePath* platform_path) {
+   CheckOperationType(OperationType::kGetLocalPath);
+-  if (!file_system_context()->IsSandboxFileSystem(url.type()))
++  CHECK(platform_path);
++  *platform_path = base::FilePath();
++  if (!file_system_context()->IsSandboxFileSystem(url.type()) ||
++      file_system_context()->is_incognito()) {
+     return base::File::FILE_ERROR_INVALID_OPERATION;
++  }
+   FileSystemFileUtil* file_util =
+       file_system_context()->sandbox_delegate()->sync_file_util();
+-  file_util->GetLocalFilePath(operation_context_.get(), url, platform_path);
+-  return base::File::FILE_OK;
++  return file_util->GetLocalFilePath(operation_context_.get(), url,
++                                     platform_path);
+ }
+ 
+ FileSystemOperationImpl::FileSystemOperationImpl(
+diff --git a/storage/browser/file_system/file_system_operation_impl_unittest.cc b/storage/browser/file_system/file_system_operation_impl_unittest.cc
+index 6bb747799c1c6d261775bf25a66fdd06cb82b7e8..ee455da00519efbeddf8593f862067340adac412 100644
+--- a/storage/browser/file_system/file_system_operation_impl_unittest.cc
++++ b/storage/browser/file_system/file_system_operation_impl_unittest.cc
+@@ -44,6 +44,7 @@
+ #include "storage/browser/test/mock_quota_manager_proxy.h"
+ #include "storage/browser/test/mock_special_storage_policy.h"
+ #include "storage/browser/test/sandbox_file_system_test_helper.h"
++#include "storage/browser/test/test_file_system_context.h"
+ #include "storage/common/file_system/file_system_util.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
+@@ -1305,4 +1306,57 @@ TEST_F(FileSystemOperationImplTest,
+   EXPECT_EQ(0, GetFileSize("dest"));
+ }
+ 
++TEST_F(FileSystemOperationImplTest, TestSyncGetPlatformPath) {
++  FileSystemURL dir(CreateDirectory("dir"));
++  FileSystemURL file(CreateFile("dir/file"));
++  FileSystemURL nonexistent = URLForPath("dir/nonexistent");
++
++  base::FilePath platform_path;
++  EXPECT_EQ(base::File::FILE_OK,
++            operation_runner()->SyncGetPlatformPath(file, &platform_path));
++  EXPECT_EQ(PlatformPath("dir/file"), platform_path);
++
++  base::FilePath dir_platform_path(FILE_PATH_LITERAL("stale"));
++  EXPECT_EQ(base::File::FILE_ERROR_NOT_FOUND,
++            operation_runner()->SyncGetPlatformPath(dir, &dir_platform_path));
++  EXPECT_TRUE(dir_platform_path.empty());
++
++  base::FilePath nonexistent_platform_path(FILE_PATH_LITERAL("stale"));
++  EXPECT_EQ(base::File::FILE_ERROR_NOT_FOUND,
++            operation_runner()->SyncGetPlatformPath(
++                nonexistent, &nonexistent_platform_path));
++  EXPECT_TRUE(nonexistent_platform_path.empty());
++}
++
++TEST_F(FileSystemOperationImplTest, TestSyncGetPlatformPathIncognito) {
++  // Share the same base directory as the regular test fixture so an on-disk
++  // file exists at the matching numbered slot.
++  FileSystemURL regular_file(CreateFile("file"));
++  ASSERT_TRUE(base::PathExists(PlatformPath("file")));
++
++  scoped_refptr<FileSystemContext> incognito_context =
++      CreateIncognitoFileSystemContextForTesting(
++          base::SingleThreadTaskRunner::GetCurrentDefault(),
++          base::SingleThreadTaskRunner::GetCurrentDefault(),
++          quota_manager_proxy(), base_.GetPath().AppendASCII("filesystem"));
++  SandboxFileSystemTestHelper incognito_file_system;
++  incognito_file_system.SetUp(incognito_context);
++
++  FileSystemURL incognito_file =
++      incognito_file_system.CreateURLFromUTF8("file");
++  EXPECT_EQ(base::File::FILE_OK, AsyncFileTestHelper::CreateFile(
++                                     incognito_context.get(), incognito_file));
++  EXPECT_TRUE(
++      AsyncFileTestHelper::FileExists(incognito_context.get(), incognito_file,
++                                      AsyncFileTestHelper::kDontCheckSize));
++
++  base::FilePath platform_path(FILE_PATH_LITERAL("stale"));
++  EXPECT_EQ(base::File::FILE_ERROR_INVALID_OPERATION,
++            incognito_file_system.operation_runner()->SyncGetPlatformPath(
++                incognito_file, &platform_path));
++  EXPECT_TRUE(platform_path.empty());
++
++  incognito_file_system.TearDown();
++}
++
+ }  // namespace storage

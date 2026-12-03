@@ -1,0 +1,369 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Lippautz <mlippautz@chromium.org>
+Date: Mon, 16 Nov 2026 14:54:28 +0000
+Subject: [M158] [cfi] Enforce JitAllocationType in StartOfAllocationAt
+
+Original change's description:
+> [cfi] Enforce JitAllocationType in StartOfAllocationAt
+>
+> ThreadIsolation::StartOfJitAllocationAt returned the containing JIT
+> allocation without verifying its JitAllocationType. Callers expecting
+> an InstructionStream could receive a kWasmCode allocation, interpreting
+> raw Wasm machine code bytes as trusted Code metadata.
+>
+> Add an expected JitAllocationType parameter to StartOfAllocationAt
+> (defaulting to kInstructionStream) so lookups reject mismatched types.
+>
+> TAG=agy
+> CONV=55fd0b9c-ae5f-4304-9c5c-a2df187230f1
+>
+> Fixed: 582801359
+> Change-Id: I95636fa194046bd16eb5838db71db2c0ac1ddb06
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8824405
+> Reviewed-by: Igor Sheludko <ishell@chromium.org>
+> Commit-Queue: Michael Lippautz <mlippautz@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#112149}
+
+(cherry picked from commit 8a0c2b79b2757d808802e2176ba1da6df990c0d6)
+
+Bug: 587226129,582801359
+Change-Id: I95636fa194046bd16eb5838db71db2c0ac1ddb06
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8832069
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Bot-Commit: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/15.8@{#105}
+Cr-Branched-From: 50e276f4a8110c6458b7a8db41bd0ab91298741d-refs/heads/15.8.62@{#1}
+Cr-Branched-From: 325ad4b6259f4235ee5322c6d3bca9be85be564b-refs/heads/main@{#111169}
+
+Electron adaptation notes (44-x-y): Applied the M158 merge (crrev.com/c/8832069) of the same Change-Id. Prerequisite CL crrev.com/c/8619198 ([profiler] Lookup JIT allocation start under TryLock in profiler, Change-Id Ib3e775b13b7c7fc3b36c184c852e342c16c9d555) was picked first because this fix modifies the std::optional-returning JitPageReference::StartOfAllocationAt and the ThreadIsolation::TryLookupStartOfJitAllocationAt / TryLookupJitPageWithoutBlocking helpers that it introduced (this branch still had CanLookupStartOfJitAllocationAt); with it in place this change applied without further adaptation.
+
+diff --git a/src/common/code-memory-access.cc b/src/common/code-memory-access.cc
+index 1ac339ae38c16661e0b409e4fca7e39bafc642d3..135d38927be243e7c197210a603912c72781e4c3 100644
+--- a/src/common/code-memory-access.cc
++++ b/src/common/code-memory-access.cc
+@@ -472,14 +472,14 @@ void ThreadIsolation::JitPageReference::UnregisterAllocationsExcept(
+ 
+ std::optional<base::Address>
+ ThreadIsolation::JitPageReference::StartOfAllocationAt(
+-    base::Address inner_pointer) {
++    base::Address inner_pointer, JitAllocationType type) {
+   auto it = jit_page_->allocations_.upper_bound(inner_pointer);
+   if (it == jit_page_->allocations_.begin()) {
+     return {};
+   }
+   it--;
+   size_t offset = inner_pointer - it->first;
+-  if (it->second.Size() <= offset) {
++  if (it->second.Size() <= offset || it->second.Type() != type) {
+     return {};
+   }
+   return it->first;
+@@ -617,9 +617,9 @@ void ThreadIsolation::RegisterJitAllocations(Address start,
+   }
+ }
+ 
+-void ThreadIsolation::RegisterJitAllocationForTesting(Address obj,
+-                                                      size_t size) {
+-  RegisterJitAllocation(obj, size, JitAllocationType::kInstructionStream);
++void ThreadIsolation::RegisterJitAllocationForTesting(Address obj, size_t size,
++                                                      JitAllocationType type) {
++  RegisterJitAllocation(obj, size, type);
+ }
+ 
+ // static
+@@ -685,13 +685,13 @@ ThreadIsolation::SplitJitPages(Address addr1, size_t size1, Address addr2,
+ 
+ // static
+ std::optional<Address> ThreadIsolation::StartOfJitAllocationAt(
+-    Address inner_pointer) {
++    Address inner_pointer, JitAllocationType type) {
+   CFIMetadataWriteScope write_scope("StartOfJitAllocationAt");
+   std::optional<JitPageReference> page = TryLookupJitPage(inner_pointer, 1);
+   if (!page) {
+     return {};
+   }
+-  return page->StartOfAllocationAt(inner_pointer);
++  return page->StartOfAllocationAt(inner_pointer, type);
+ }
+ 
+ // static
+@@ -711,14 +711,14 @@ bool ThreadIsolation::WriteProtectMemory(
+ 
+ // static
+ std::optional<Address> ThreadIsolation::TryLookupStartOfJitAllocationAt(
+-    Address inner_pointer) {
++    Address inner_pointer, JitAllocationType type) {
+   CFIMetadataWriteScope write_scope("TryLookupStartOfJitAllocationAt");
+   std::optional<JitPageReference> page =
+       TryLookupJitPageWithoutBlocking(inner_pointer);
+   if (!page) {
+     return {};
+   }
+-  return page->StartOfAllocationAt(inner_pointer);
++  return page->StartOfAllocationAt(inner_pointer, type);
+ }
+ 
+ // static
+diff --git a/src/common/code-memory-access.h b/src/common/code-memory-access.h
+index ca042b66e785bbd9bef3351a3eea3cd2f8f029d9..7dbaa89748a8be6ad7eee59e3a0c196b6be9f5e9 100644
+--- a/src/common/code-memory-access.h
++++ b/src/common/code-memory-access.h
+@@ -197,15 +197,17 @@ class V8_EXPORT ThreadIsolation {
+   // Try to lookup the start of a jit allocation from inside a signal handler,
+   // returning std::nullopt if a required lock is already held.
+   static std::optional<Address> TryLookupStartOfJitAllocationAt(
+-      Address inner_pointer);
+-  static std::optional<Address> StartOfJitAllocationAt(Address inner_pointer);
++      Address inner_pointer, JitAllocationType type);
++  static std::optional<Address> StartOfJitAllocationAt(Address inner_pointer,
++                                                       JitAllocationType type);
+ 
+   // Write-protect a given range of memory. Address and size need to be page
+   // aligned.
+   V8_NODISCARD static bool WriteProtectMemory(
+       Address addr, size_t size, PageAllocator::Permission page_permissions);
+ 
+-  static void RegisterJitAllocationForTesting(Address obj, size_t size);
++  static void RegisterJitAllocationForTesting(Address obj, size_t size,
++                                              JitAllocationType type);
+   static void UnregisterJitAllocationForTesting(Address addr, size_t size);
+ 
+ #if V8_HAS_PKU_JIT_WRITE_PROTECT
+@@ -285,7 +287,7 @@ class V8_EXPORT ThreadIsolation {
+     void UnregisterRange(base::Address addr, size_t size);
+ 
+     std::optional<base::Address> StartOfAllocationAt(
+-        base::Address inner_pointer);
++        base::Address inner_pointer, JitAllocationType type);
+     std::pair<base::Address, JitAllocation&> AllocationContaining(
+         base::Address addr);
+     base::Address EndOfLastAllocation();
+diff --git a/src/execution/frames.cc b/src/execution/frames.cc
+index d16212e958acdf611c9dd35ceb864bcd54a97e05..28a74333fefde9ef878e34dd9376ff00731c916c 100644
+--- a/src/execution/frames.cc
++++ b/src/execution/frames.cc
+@@ -473,7 +473,8 @@ std::optional<bool> IsInterpreterFramePc(Isolate* isolate, Address pc,
+       return false;
+     }
+     std::optional<Address> istream_address =
+-        ThreadIsolation::TryLookupStartOfJitAllocationAt(pc);
++        ThreadIsolation::TryLookupStartOfJitAllocationAt(
++            pc, ThreadIsolation::JitAllocationType::kInstructionStream);
+     if (!istream_address.has_value()) {
+       return {};
+     }
+diff --git a/src/heap/heap.cc b/src/heap/heap.cc
+index 2d21aa31f2456c78a2755b134d52564621f5baac..976bd1c061e99fada1bfc5f90b0215cf8a43fa93 100644
+--- a/src/heap/heap.cc
++++ b/src/heap/heap.cc
+@@ -7421,8 +7421,8 @@ bool Heap::GcSafeInstructionStreamContains(
+ 
+ std::optional<Tagged<InstructionStream>>
+ Heap::GcSafeTryFindInstructionStreamForInnerPointer(Address inner_pointer) {
+-  std::optional<Address> start =
+-      ThreadIsolation::StartOfJitAllocationAt(inner_pointer);
++  std::optional<Address> start = ThreadIsolation::StartOfJitAllocationAt(
++      inner_pointer, ThreadIsolation::JitAllocationType::kInstructionStream);
+   if (start.has_value()) {
+     return UncheckedCast<InstructionStream>(HeapObject::FromAddress(*start));
+   }
+diff --git a/test/unittests/common/thread-isolation-unittest.cc b/test/unittests/common/thread-isolation-unittest.cc
+index 64dd6a8eef44dfab4a47a669c606d4b53f58cf24..3f48254a1475d13d2377d6a52a578d4dda46af34 100644
+--- a/test/unittests/common/thread-isolation-unittest.cc
++++ b/test/unittests/common/thread-isolation-unittest.cc
+@@ -8,6 +8,8 @@
+ namespace v8 {
+ namespace internal {
+ 
++using JitAllocationType = ThreadIsolation::JitAllocationType;
++
+ void InitializeThreadIsolation() {
+   // We don't provide a pkey allocator for the tests in this file, so we need to
+   // disable the force_memory_protection_keys flag.
+@@ -55,14 +57,18 @@ TEST(ThreadIsolation, JitAllocation) {
+   Address address2 = address1 + size;
+   ThreadIsolation::RegisterJitPage(address2, size);
+ 
+-  ThreadIsolation::RegisterJitAllocationForTesting(address2 + size - 1, 1);
+-  ThreadIsolation::RegisterJitAllocationForTesting(address1, 1);
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      address2 + size - 1, 1, JitAllocationType::kInstructionStream);
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      address1, 1, JitAllocationType::kInstructionStream);
+   // An allocation spanning two pages.
+-  ThreadIsolation::RegisterJitAllocationForTesting(address2 - 1, 2);
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      address2 - 1, 2, JitAllocationType::kInstructionStream);
+ 
+   ThreadIsolation::UnregisterJitPage(address1, size);
+   // The spanning allocation should've been released, try to reuse the memory.
+-  ThreadIsolation::RegisterJitAllocationForTesting(address2, 1);
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      address2, 1, JitAllocationType::kInstructionStream);
+   ThreadIsolation::UnregisterJitPage(address2, size);
+ }
+ 
+@@ -73,7 +79,10 @@ TEST(ThreadIsolation, CatchOOBJitAllocation) {
+   size_t size = 0x1000;
+   ThreadIsolation::RegisterJitPage(address1, size);
+   EXPECT_DEATH_IF_SUPPORTED(
+-      { ThreadIsolation::RegisterJitAllocationForTesting(address1 + size, 1); },
++      {
++        ThreadIsolation::RegisterJitAllocationForTesting(
++            address1 + size, 1, JitAllocationType::kInstructionStream);
++      },
+       "");
+   ThreadIsolation::UnregisterJitPage(address1, size);
+ }
+@@ -90,14 +99,16 @@ TEST(ThreadIsolation, MergeJitPages) {
+   ThreadIsolation::RegisterJitPage(address1, size);
+   ThreadIsolation::RegisterJitPage(address3, size);
+ 
+-  ThreadIsolation::RegisterJitAllocationForTesting(address1, 3 * size);
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      address1, 3 * size, JitAllocationType::kInstructionStream);
+   ThreadIsolation::UnregisterJitAllocationForTesting(address1, 3 * size);
+ 
+   // Test merge in both directions
+   ThreadIsolation::UnregisterJitPage(address2, size);
+   ThreadIsolation::RegisterJitPage(address2, size);
+ 
+-  ThreadIsolation::RegisterJitAllocationForTesting(address1, 3 * size);
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      address1, 3 * size, JitAllocationType::kInstructionStream);
+   ThreadIsolation::UnregisterJitAllocationForTesting(address1, 3 * size);
+ 
+   ThreadIsolation::UnregisterJitPage(address2, size);
+@@ -116,11 +127,16 @@ TEST(ThreadIsolation, FreeRange) {
+   ThreadIsolation::RegisterJitPage(address2, size);
+   ThreadIsolation::RegisterJitPage(address3, size);
+ 
+-  ThreadIsolation::RegisterJitAllocationForTesting(address2 - 1, 1);
+-  ThreadIsolation::RegisterJitAllocationForTesting(address2, 1);
+-  ThreadIsolation::RegisterJitAllocationForTesting(address2 + 1, size - 2);
+-  ThreadIsolation::RegisterJitAllocationForTesting(address3 - 1, 1);
+-  ThreadIsolation::RegisterJitAllocationForTesting(address3, 1);
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      address2 - 1, 1, JitAllocationType::kInstructionStream);
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      address2, 1, JitAllocationType::kInstructionStream);
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      address2 + 1, size - 2, JitAllocationType::kInstructionStream);
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      address3 - 1, 1, JitAllocationType::kInstructionStream);
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      address3, 1, JitAllocationType::kInstructionStream);
+ 
+   {
+     WritableJitPage jit_page(address2, size);
+@@ -157,7 +173,8 @@ TEST(ThreadIsolation, InvalidFreeRange) {
+   size_t size = 0x1000;
+   ThreadIsolation::RegisterJitPage(address1, size);
+ 
+-  ThreadIsolation::RegisterJitAllocationForTesting(address1, 2);
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      address1, 2, JitAllocationType::kInstructionStream);
+ 
+   {
+     WritableJitPage jit_page(address1, size);
+@@ -181,46 +198,84 @@ TEST(ThreadIsolation, TryLookupStartOfJitAllocationAt) {
+ 
+   Address alloc1 = address1 + 0x100;
+   size_t alloc1_size = 0x80;
+-  ThreadIsolation::RegisterJitAllocationForTesting(alloc1, alloc1_size);
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      alloc1, alloc1_size, JitAllocationType::kInstructionStream);
+ 
+   Address alloc2 = address2 + 0x200;
+   size_t alloc2_size = 0x40;
+-  ThreadIsolation::RegisterJitAllocationForTesting(alloc2, alloc2_size);
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      alloc2, alloc2_size, JitAllocationType::kInstructionStream);
++
++  Address wasm_alloc = address1 + 0x300;
++  size_t wasm_alloc_size = 0x60;
++  ThreadIsolation::RegisterJitAllocationForTesting(
++      wasm_alloc, wasm_alloc_size, JitAllocationType::kWasmCode);
+ 
+   // Outside any JIT page.
+-  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(address1 - 1),
++  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(
++                address1 - 1, JitAllocationType::kInstructionStream),
+             std::nullopt);
+-  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(address1 + size),
++  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(
++                address1 + size, JitAllocationType::kInstructionStream),
+             std::nullopt);
+ 
+   // Inside JIT page 1, outside alloc1.
+-  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(address1),
++  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(
++                address1, JitAllocationType::kInstructionStream),
+             std::nullopt);
+-  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(alloc1 - 1),
++  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(
++                alloc1 - 1, JitAllocationType::kInstructionStream),
++            std::nullopt);
++  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(
++                alloc1 + alloc1_size, JitAllocationType::kInstructionStream),
+             std::nullopt);
+-  EXPECT_EQ(
+-      ThreadIsolation::TryLookupStartOfJitAllocationAt(alloc1 + alloc1_size),
+-      std::nullopt);
+ 
+   // Inside alloc1.
+-  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(alloc1), alloc1);
+-  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(alloc1 + 1),
++  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(
++                alloc1, JitAllocationType::kInstructionStream),
++            alloc1);
++  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(
++                alloc1 + 1, JitAllocationType::kInstructionStream),
+             alloc1);
+-  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(alloc1 +
+-                                                             alloc1_size - 1),
++  EXPECT_EQ(
++      ThreadIsolation::TryLookupStartOfJitAllocationAt(
++          alloc1 + alloc1_size - 1, JitAllocationType::kInstructionStream),
++      alloc1);
++  EXPECT_EQ(ThreadIsolation::StartOfJitAllocationAt(
++                alloc1, JitAllocationType::kInstructionStream),
+             alloc1);
+ 
++  // Looking for kInstructionStream skips Wasm allocations.
++  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(
++                wasm_alloc, JitAllocationType::kInstructionStream),
++            std::nullopt);
++  EXPECT_EQ(ThreadIsolation::StartOfJitAllocationAt(
++                wasm_alloc, JitAllocationType::kInstructionStream),
++            std::nullopt);
++
++  // Explicit type lookup succeeds for matching type.
++  EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(
++                wasm_alloc, JitAllocationType::kWasmCode),
++            wasm_alloc);
++  EXPECT_EQ(ThreadIsolation::StartOfJitAllocationAt(
++                wasm_alloc, JitAllocationType::kWasmCode),
++            wasm_alloc);
++
+   // While page 1 is locked (e.g., on the interrupted thread), looking up on
+   // page 1 returns std::nullopt instead of deadlocking, while looking up on
+   // page 2 still succeeds.
+   {
+     WritableJitPage locked_page1(address1, size);
+-    EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(alloc1),
++    EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(
++                  alloc1, JitAllocationType::kInstructionStream),
+               std::nullopt);
+-    EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(alloc2 + 10),
++    EXPECT_EQ(ThreadIsolation::TryLookupStartOfJitAllocationAt(
++                  alloc2 + 10, JitAllocationType::kInstructionStream),
+               alloc2);
+   }
+ 
++  ThreadIsolation::UnregisterJitAllocationForTesting(wasm_alloc,
++                                                     wasm_alloc_size);
+   ThreadIsolation::UnregisterJitAllocationForTesting(alloc1, alloc1_size);
+   ThreadIsolation::UnregisterJitAllocationForTesting(alloc2, alloc2_size);
+   ThreadIsolation::UnregisterJitPage(address1, size);

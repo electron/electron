@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shunya Shishido <sisidovski@chromium.org>
+Date: Sun, 15 Nov 2026 22:43:45 -0800
+Subject: [ServiceWorker] Invoke fetch response callbacks directly from Take()
+
+In ServiceWorkerGlobalScope::RespondToFetchEventWithNoResponse(), record
+the event in pending_streaming_upload_fetch_events_ before removing the
+response callback from fetch_response_callbacks_, and invoke
+OnFallback() directly on the returned wrapper rather than storing an
+intermediate raw pointer.
+
+Apply the same inline Take()->Value()->On*() pattern across the sibling
+RespondTo* methods in ServiceWorkerGlobalScope for consistency.
+
+Bug: 565681452
+Change-Id: I565681452b767bc1b1da17c51457dc471a0727d7
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8780196
+Commit-Queue: Shunya Shishido <sisidovski@chromium.org>
+Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1745288}
+
+Electron adaptation notes (44-x-y): the test-only file(s) third_party/blink/renderer/modules/service_worker/service_worker_global_scope_test.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
+index 455f8e640194be8a8405b35a6a17111bf344b6e5..072e631f4ae6df1000c330ffafb2cc9abc89cf1e 100644
+--- a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
++++ b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
+@@ -1068,8 +1068,6 @@ void ServiceWorkerGlobalScope::RespondToFetchEventWithNoResponse(
+   // out.
+   if (!fetch_response_callbacks_.Contains(fetch_event_id))
+     return;
+-  mojom::blink::ServiceWorkerFetchResponseCallback* response_callback =
+-      fetch_response_callbacks_.Take(fetch_event_id)->Value().get();
+ 
+   auto timing = mojom::blink::ServiceWorkerFetchEventTiming::New();
+   timing->dispatch_event_time = event_dispatch_time;
+@@ -1081,8 +1079,14 @@ void ServiceWorkerGlobalScope::RespondToFetchEventWithNoResponse(
+     pending_streaming_upload_fetch_events_.insert(fetch_event_id, fetch_event);
+   }
+ 
+-  response_callback->OnFallback(std::move(request_body), std::move(timing),
+-                                std::move(errors));
++  // Take and invoke the callback after all Oilpan allocations (such as
++  // `pending_streaming_upload_fetch_events_.insert()`), as a GC triggered
++  // after `Take()` would collect the unrooted `HeapMojoRemote` wrapper and
++  // reset its underlying Mojo proxy before `OnFallback()` is called.
++  fetch_response_callbacks_.Take(fetch_event_id)
++      ->Value()
++      ->OnFallback(std::move(request_body), std::move(timing),
++                   std::move(errors));
+ }
+ void ServiceWorkerGlobalScope::OnStreamingUploadCompletion(int fetch_event_id) {
+   pending_streaming_upload_fetch_events_.erase(fetch_event_id);
+@@ -1105,17 +1109,15 @@ void ServiceWorkerGlobalScope::RespondToFetchEvent(
+   if (!fetch_response_callbacks_.Contains(fetch_event_id))
+     return;
+ 
+-  mojom::blink::ServiceWorkerFetchResponseCallback* response_callback =
+-      fetch_response_callbacks_.Take(fetch_event_id)->Value().get();
+-
+   auto timing = mojom::blink::ServiceWorkerFetchEventTiming::New();
+   timing->dispatch_event_time = event_dispatch_time;
+   timing->respond_with_settled_time = respond_with_settled_time;
+ 
+   NoteRespondedToFetchEvent(request_url, range_request);
+ 
+-  response_callback->OnResponse(std::move(response), std::move(timing),
+-                                std::move(errors));
++  fetch_response_callbacks_.Take(fetch_event_id)
++      ->Value()
++      ->OnResponse(std::move(response), std::move(timing), std::move(errors));
+ }
+ 
+ void ServiceWorkerGlobalScope::RespondToFetchEventWithResponseStream(
+@@ -1136,8 +1138,6 @@ void ServiceWorkerGlobalScope::RespondToFetchEventWithResponseStream(
+   // out.
+   if (!fetch_response_callbacks_.Contains(fetch_event_id))
+     return;
+-  mojom::blink::ServiceWorkerFetchResponseCallback* response_callback =
+-      fetch_response_callbacks_.Take(fetch_event_id)->Value().get();
+ 
+   auto timing = mojom::blink::ServiceWorkerFetchEventTiming::New();
+   timing->dispatch_event_time = event_dispatch_time;
+@@ -1145,9 +1145,10 @@ void ServiceWorkerGlobalScope::RespondToFetchEventWithResponseStream(
+ 
+   NoteRespondedToFetchEvent(request_url, range_request);
+ 
+-  response_callback->OnResponseStream(std::move(response),
+-                                      std::move(body_as_stream),
+-                                      std::move(timing), std::move(errors));
++  fetch_response_callbacks_.Take(fetch_event_id)
++      ->Value()
++      ->OnResponseStream(std::move(response), std::move(body_as_stream),
++                         std::move(timing), std::move(errors));
+ }
+ 
+ void ServiceWorkerGlobalScope::DidHandleFetchEvent(
+@@ -1270,9 +1271,9 @@ void ServiceWorkerGlobalScope::RespondToAbortPaymentEvent(
+               perfetto::Flow::ProcessScoped(
+                   event_id, kServiceWorkerGlobalScopeTraceScope));
+   DCHECK(abort_payment_result_callbacks_.Contains(event_id));
+-  payments::mojom::blink::PaymentHandlerResponseCallback* result_callback =
+-      abort_payment_result_callbacks_.Take(event_id)->Value().get();
+-  result_callback->OnResponseForAbortPayment(payment_aborted);
++  abort_payment_result_callbacks_.Take(event_id)
++      ->Value()
++      ->OnResponseForAbortPayment(payment_aborted);
+ }
+ 
+ void ServiceWorkerGlobalScope::DidHandleAbortPaymentEvent(
+@@ -1299,9 +1300,9 @@ void ServiceWorkerGlobalScope::RespondToCanMakePaymentEvent(
+               perfetto::Flow::ProcessScoped(
+                   event_id, kServiceWorkerGlobalScopeTraceScope));
+   DCHECK(can_make_payment_result_callbacks_.Contains(event_id));
+-  payments::mojom::blink::PaymentHandlerResponseCallback* result_callback =
+-      can_make_payment_result_callbacks_.Take(event_id)->Value().get();
+-  result_callback->OnResponseForCanMakePayment(std::move(response));
++  can_make_payment_result_callbacks_.Take(event_id)
++      ->Value()
++      ->OnResponseForCanMakePayment(std::move(response));
+ }
+ 
+ void ServiceWorkerGlobalScope::DidHandleCanMakePaymentEvent(
+@@ -1328,9 +1329,9 @@ void ServiceWorkerGlobalScope::RespondToPaymentRequestEvent(
+               perfetto::Flow::ProcessScoped(
+                   payment_event_id, kServiceWorkerGlobalScopeTraceScope));
+   DCHECK(payment_response_callbacks_.Contains(payment_event_id));
+-  payments::mojom::blink::PaymentHandlerResponseCallback* response_callback =
+-      payment_response_callbacks_.Take(payment_event_id)->Value().get();
+-  response_callback->OnResponseForPaymentRequest(std::move(response));
++  payment_response_callbacks_.Take(payment_event_id)
++      ->Value()
++      ->OnResponseForPaymentRequest(std::move(response));
+ }
+ 
+ void ServiceWorkerGlobalScope::DidHandlePaymentRequestEvent(

@@ -1,0 +1,906 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Antonio Maiorano <amaiorano@google.com>
+Date: Mon, 16 Nov 2026 12:49:29 -0800
+Subject: [M157] Always split oversized B2T/T2B row/image strides
+
+Original change's description:
+> Always split oversized B2T/T2B row/image strides
+>
+> NVIDIA Vulkan drivers treat byte strides in buffer-image copies as
+> signed 32-bit integers, reading or writing at negative offsets when
+> bytesPerRow or multi-slice bytesPerImage >= 2 GiB
+> (crbug.com/583083283).
+>
+> Combined with similar large-stride hardware/driver bugs across Intel,
+> ARM Mali, ImgTec PowerVR, and Qualcomm Adreno:
+> - Remove Toggle::SplitBufferTextureCopyForOversizedRow and split
+>   oversized buffer-texture copies unconditionally on all GPUs/backends.
+> - Also split multi-slice copies when bytesPerImage >= 256 MiB.
+> - Add unit, validation, and 256 MiB / 2 GiB B2T/T2B regression tests.
+>
+> Bug: 583083283
+> Change-Id: If8a13e2595f25041e5ea3904ad9125b1d5a55995
+> Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/358355
+> Commit-Queue: Antonio Maiorano <amaiorano@google.com>
+> Reviewed-by: Corentin Wallez <cwallez@chromium.org>
+
+(cherry picked from commit af858c85ccc3993149d6c1ba7549c99c6a61a287)
+
+Bug: 585407065,583083283
+Change-Id: If8a13e2595f25041e5ea3904ad9125b1d5a55995
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/359975
+Reviewed-by: Brandon Jones <bajones@chromium.org>
+Commit-Queue: Antonio Maiorano <amaiorano@google.com>
+
+Electron adaptation notes (44-x-y): Applied the chromium/8103 (M157) merge of this change. Resolved context-only conflicts in src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h and src/dawn/native/opengl/PhysicalDeviceGL.cpp: the neighbouring toggles VulkanForceAlphaWriteForAlphaToCoverage, GLUseArrayLengthFromImmediate and PolyfillPackUnpack4x8Norm do not exist on this branch (it still has GLUseArrayLengthFromUniform), so the branch's existing toggle entries were kept and only the SplitBufferTextureCopyForOversizedRow toggle definition / enum value / GL vendor defaulting were removed exactly as upstream does. All other hunks (BufferTextureCopyOversizedRow.{h,cpp}, CommandEncoder.cpp, D3D11/D3D12/Vulkan PhysicalDevice toggle removal, tests) applied unchanged.
+
+diff --git a/src/dawn/native/BufferTextureCopyOversizedRow.cpp b/src/dawn/native/BufferTextureCopyOversizedRow.cpp
+index f5fbf5fb4b66e3ae113c86ce85319da9f75478e2..076e0b6399940927dbed13f88248130d00d67247 100644
+--- a/src/dawn/native/BufferTextureCopyOversizedRow.cpp
++++ b/src/dawn/native/BufferTextureCopyOversizedRow.cpp
+@@ -33,9 +33,7 @@
+ #include "src/dawn/common/Math.h"
+ #include "src/dawn/native/Buffer.h"
+ #include "src/dawn/native/CommandAllocator.h"
+-#include "src/dawn/native/Device.h"
+ #include "src/dawn/native/Texture.h"
+-#include "src/dawn/native/Toggles.h"
+ 
+ namespace dawn::native {
+ 
+@@ -46,12 +44,17 @@ namespace {
+ // be checked independently: bytesPerRow == texelsPerRow * bytesPerBlock, so a format with a small
+ // bytesPerBlock (e.g. R8Unorm, 1 byte/texel) can push texelsPerRow past 2^14 while bytesPerRow is
+ // still nowhere near 2^18. See crbug.com/481934465.
+-// These thresholds also cover the larger 256 MiB (2^28 bytes) row pitch overflow / wrap-around
+-// limits on ARM Mali (crbug.com/569161611), ImgTec PowerVR (crbug.com/529867799),
+-// and Qualcomm Adreno (crbug.com/380487895).
++// These thresholds also cover the larger row pitch overflow / wrap-around limits on ARM Mali
++// (2^28 bytes, crbug.com/569161611), ImgTec PowerVR (2^28 bytes, crbug.com/529867799),
++// Qualcomm Adreno (2^28 bytes, crbug.com/380487895), and NVIDIA (2^31 bytes, crbug.com/583083283).
+ constexpr uint64_t kMaxBytesPerRow = 1u << 18;
+ constexpr uint64_t kMaxTexelsPerRow = 1u << 14;
+ 
++// Multi-slice copies also step across images by `bytesPerImage = bytesPerRow * rowsPerImage`.
++// ARM Mali GLES wraps signed 32-bit bit strides at 2^28 bytes (256 MiB), and drivers that compute
++// byte strides in signed 32-bit integers (e.g. NVIDIA Vulkan, crbug.com/583083283) wrap at 2 GiB.
++constexpr uint64_t kMaxBytesPerImage = 1ull << 28;
++
+ // Splits {bufferCopy, textureCopy, copySize} into one sub-copy per unpadded row, in row-major
+ // order, invoking `func(bufferOffset, origin)` for each one. `bufferOffset` is the real
+ // (unclamped) offset of the row in the buffer; `origin` is the texture origin of this row (the
+@@ -81,17 +84,17 @@ void SplitBufferTextureCopyByRow(const BufferCopy& bufferCopy,
+ 
+ }  // namespace
+ 
+-bool NeedsBufferTextureCopySplitForOversizedRow(const DeviceBase* device,
+-                                                const BufferCopy& bufferCopy,
++bool NeedsBufferTextureCopySplitForOversizedRow(const BufferCopy& bufferCopy,
++                                                const BlockExtent3D& copySize,
+                                                 const TypedTexelBlockInfo& blockInfo) {
+-    if (!device->IsToggleEnabled(Toggle::SplitBufferTextureCopyForOversizedRow)) {
+-        return false;
+-    }
+     const bool exceedsMaxBytesPerRow =
+         blockInfo.ToBytes(bufferCopy.blocksPerRow) >= kMaxBytesPerRow;
+     const bool exceedsMaxTexelsPerRow =
+         static_cast<uint64_t>(blockInfo.ToTexelWidth(bufferCopy.blocksPerRow)) >= kMaxTexelsPerRow;
+-    return exceedsMaxBytesPerRow || exceedsMaxTexelsPerRow;
++    const bool exceedsMaxBytesPerImage =
++        copySize.depthOrArrayLayers > BlockCount{1u} &&
++        blockInfo.ToBytes(bufferCopy.blocksPerRow * bufferCopy.rowsPerImage) >= kMaxBytesPerImage;
++    return exceedsMaxBytesPerRow || exceedsMaxTexelsPerRow || exceedsMaxBytesPerImage;
+ }
+ 
+ void SplitCopyTextureToBufferForOversizedRow(CommandAllocator* allocator,
+diff --git a/src/dawn/native/BufferTextureCopyOversizedRow.h b/src/dawn/native/BufferTextureCopyOversizedRow.h
+index 800ce320aa35eaf3063817523a05ad38d47de0b4..c53de7218f22e95ae3a4ebef9c1728527c163bb7 100644
+--- a/src/dawn/native/BufferTextureCopyOversizedRow.h
++++ b/src/dawn/native/BufferTextureCopyOversizedRow.h
+@@ -34,15 +34,14 @@
+ namespace dawn::native {
+ 
+ class CommandAllocator;
+-class DeviceBase;
+ 
+ // Determines whether a buffer<->texture copy needs to be split for oversized rows. This happens
+-// if the SplitBufferTextureCopyForOversizedRow toggle is enabled and `bufferCopy`'s bytes per row
+-// or texels per row overflows the limited-width hardware register field or driver stride
+-// calculation used to store it. See crbug.com/481934465, crbug.com/569161611,
+-// crbug.com/529867799, and crbug.com/380487895.
+-bool NeedsBufferTextureCopySplitForOversizedRow(const DeviceBase* device,
+-                                                const BufferCopy& bufferCopy,
++// when `bufferCopy`'s bytes per row, texels per row, or multi-slice bytes per image overflows the
++// limited-width hardware register field or 32-bit driver stride calculation used across multiple
++// GPU vendors. See crbug.com/481934465, crbug.com/569161611, crbug.com/529867799,
++// crbug.com/380487895, and crbug.com/583083283.
++bool NeedsBufferTextureCopySplitForOversizedRow(const BufferCopy& bufferCopy,
++                                                const BlockExtent3D& copySize,
+                                                 const TypedTexelBlockInfo& blockInfo);
+ 
+ // Applies the oversized-row-pitch workaround to a texture-to-buffer copy: splits
+diff --git a/src/dawn/native/CommandEncoder.cpp b/src/dawn/native/CommandEncoder.cpp
+index 5d1d4a48f54047c7ab76c3a2b2c2e73b759c0cee..35bc60434b5da24911fd60e3663a66325017c2da 100644
+--- a/src/dawn/native/CommandEncoder.cpp
++++ b/src/dawn/native/CommandEncoder.cpp
+@@ -1940,7 +1940,7 @@ void CommandEncoder::APICopyBufferToTexture(const TexelCopyBufferInfo* source,
+ 
+                 return {};
+             }
+-            if (NeedsBufferTextureCopySplitForOversizedRow(GetDevice(), src, blockInfo)) {
++            if (NeedsBufferTextureCopySplitForOversizedRow(src, blockCopySize, blockInfo)) {
+                 SplitCopyBufferToTextureForOversizedRow(allocator, src, dst, blockCopySize,
+                                                         blockInfo);
+                 return {};
+@@ -2047,7 +2047,7 @@ void CommandEncoder::APICopyTextureToBuffer(const TexelCopyTextureInfo* sourceOr
+             }
+ 
+             // Workaround to split copies with oversized rows into per-row copies.
+-            if (NeedsBufferTextureCopySplitForOversizedRow(GetDevice(), dst, blockInfo)) {
++            if (NeedsBufferTextureCopySplitForOversizedRow(dst, blockCopySize, blockInfo)) {
+                 SplitCopyTextureToBufferForOversizedRow(allocator, dst, src, blockCopySize,
+                                                         blockInfo);
+                 return {};
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index 08034ed60298e20c4bacd8beb732e3ce45145b73..f1ac7037f51a2ff0a1528906ac3e4918d9d1aa80 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -527,13 +527,6 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "drivers mis-stride the buffer between layers when bufferImageHeight is padded, corrupting "
+       "every layer after the first.",
+       "https://issues.chromium.org/issues/520126486", ToggleStage::Device}},
+-    {Toggle::SplitBufferTextureCopyForOversizedRow,
+-     {"split_buffer_texture_copy_for_oversized_row",
+-      "Split a buffer-to-texture or texture-to-buffer copy into one copy command per row so its "
+-      "row pitch (bytes) and row width (texels) never overflow hardware register fields or driver "
+-      "stride calculations. Workaround for Intel, ARM, ImgTec, and Qualcomm GPU hardware/driver "
+-      "limitations.",
+-      "https://crbug.com/481934465", ToggleStage::Device}},
+     {Toggle::GLUseArrayLengthFromUniform,
+      {"gl_use_array_length_from_uniform",
+       "Use arrayLengthFromUniform transform to replace arrayLength() function calls of dynamic "
+diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
+index 789723432f4c364badfd2628e590d781e0041d37..c3e17c9cd04ac157707be539d069de633fe6143e 100644
+--- a/src/dawn/native/Toggles.h
++++ b/src/dawn/native/Toggles.h
+@@ -132,7 +132,6 @@ enum class Toggle {
+     UseBlitForUintTextureToBufferCopy,
+     UseBlitForSintTextureToBufferCopy,
+     VulkanSplitBufferTextureCopyForArrayLayers,
+-    SplitBufferTextureCopyForOversizedRow,
+     GLUseArrayLengthFromUniform,
+     D3D11DisableCPUUploadBuffers,
+     UseT2B2TForSRGBTextureCopy,
+diff --git a/src/dawn/native/d3d11/PhysicalDeviceD3D11.cpp b/src/dawn/native/d3d11/PhysicalDeviceD3D11.cpp
+index cfaeccfd5c70dd6de6362078e13a04607264f256..4e4067cb6dfbbd2701d651b396ffa4875f380c7c 100644
+--- a/src/dawn/native/d3d11/PhysicalDeviceD3D11.cpp
++++ b/src/dawn/native/d3d11/PhysicalDeviceD3D11.cpp
+@@ -374,13 +374,6 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         }
+     }
+ 
+-    if (gpu_info::IsIntel(vendorId) || gpu_info::IsQualcommACPI(vendorId) ||
+-        gpu_info::IsQualcommPCI(vendorId)) {
+-        // Workaround Intel (crbug.com/481934465) and Qualcomm (crbug.com/380487895) GPU
+-        // hardware/driver limitations that corrupt buffer<->texture copies with a large row pitch.
+-        deviceToggles->Default(Toggle::SplitBufferTextureCopyForOversizedRow, true);
+-    }
+-
+     // Enable the integer range analysis for shader robustness by default if the corresponding
+     // platform feature is enabled.
+     deviceToggles->Default(
+diff --git a/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp b/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp
+index affbe3684f9df9c1e8f3ee695ae5ae01722265d3..408c15a06eb26b2d6515716f87b2f6bfef28c2f0 100644
+--- a/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp
++++ b/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp
+@@ -914,10 +914,6 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+     }
+ 
+     if (gpu_info::IsIntel(vendorId)) {
+-        // Workaround an Intel GPU hardware limitation that corrupts buffer<->texture copies with
+-        // a large row pitch. See https://crbug.com/481934465.
+-        deviceToggles->Default(Toggle::SplitBufferTextureCopyForOversizedRow, true);
+-
+         // The workaround below is needed on old Intel drivers and newer version of Windows 11.
+         // See http://crbug.com/dawn/2308 for more information.
+         constexpr uint64_t kAffectedMinimumWindowsBuildNumber = 25957u;
+@@ -942,9 +938,6 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+     // See https://crbug.com/411268750 for more information.
+     if (gpu_info::IsQualcommACPI(vendorId)) {
+         deviceToggles->Default(Toggle::UsePackedDepth24UnormStencil8Format, true);
+-        // Workaround a Qualcomm GPU limitation that wraps row offsets at 256 MiB in
+-        // buffer<->texture copies (crbug.com/380487895).
+-        deviceToggles->Default(Toggle::SplitBufferTextureCopyForOversizedRow, true);
+     }
+ 
+     // Enable the integer range analysis for shader robustness by default if the corresponding
+diff --git a/src/dawn/native/opengl/PhysicalDeviceGL.cpp b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
+index d87bf21fffea8e807310a45cce6c3b33d8b3e32d..1b2f1b4053aa2a75a2c672512f2a85d7eb2c005f 100644
+--- a/src/dawn/native/opengl/PhysicalDeviceGL.cpp
++++ b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
+@@ -525,15 +525,6 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+     deviceToggles->Default(Toggle::Limit3DTexturePotFootprintTo4GB,
+                            mVendorId == gpu_info::kVendorID_ImgTec);
+ 
+-    // Workaround hardware/driver limitations on ARM Mali (crbug.com/569161611),
+-    // ImgTec PowerVR (crbug.com/529867799), Intel (crbug.com/481934465), and
+-    // Qualcomm Adreno (crbug.com/380487895) where buffer<->texture copies with a
+-    // large row pitch overflow or wrap around.
+-    if (gpu_info::IsARM(mVendorId) || gpu_info::IsImgTec(mVendorId) ||
+-        gpu_info::IsIntel(mVendorId) || gpu_info::IsQualcommPCI(mVendorId)) {
+-        deviceToggles->Default(Toggle::SplitBufferTextureCopyForOversizedRow, true);
+-    }
+-
+     // Enable the integer range analysis for shader robustness by default if the corresponding
+     // platform feature is enabled.
+     deviceToggles->Default(
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index 56cc2c8a286a8ba973d2f8e4793aa23f84b7b97d..a37e41f81b86781b6b5cb0c537783b0d8ea7aebb 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1120,14 +1120,6 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         deviceToggles->Default(Toggle::VulkanSplitBufferTextureCopyForArrayLayers, true);
+     }
+ 
+-    if (gpu_info::IsIntel(GetVendorId()) || gpu_info::IsImgTec(GetVendorId()) ||
+-        gpu_info::IsQualcommPCI(GetVendorId()) || gpu_info::IsQualcommACPI(GetVendorId())) {
+-        // Workaround Intel (crbug.com/481934465), ImgTec (crbug.com/529867799), and Qualcomm
+-        // (crbug.com/380487895) GPU hardware/driver limitations that corrupt buffer<->texture
+-        // copies with a large row pitch.
+-        deviceToggles->Default(Toggle::SplitBufferTextureCopyForOversizedRow, true);
+-    }
+-
+     // Collapse redundant subgroup min and max operations to workaround a driver crash on some AMD
+     // GPUs.  Should only affect AMD Windows Driver versions < 31.0.22000.0, but because this is a
+     // harmless "optimizing" workaround go ahead enable for all versions. See:
+diff --git a/src/dawn/tests/end2end/CopyTests.cpp b/src/dawn/tests/end2end/CopyTests.cpp
+index 083e8913ce6d49c97a4b795ecfa0f18f20863e6b..e73b507893fab9629cf55d3adb496e118b023fa3 100644
+--- a/src/dawn/tests/end2end/CopyTests.cpp
++++ b/src/dawn/tests/end2end/CopyTests.cpp
+@@ -46,6 +46,7 @@
+ #include "src/dawn/utils/TestUtils.h"
+ #include "src/dawn/utils/TextureUtils.h"
+ #include "src/dawn/utils/WGPUHelpers.h"
++#include "src/utils/numeric.h"
+ 
+ namespace dawn {
+ namespace {
+@@ -2323,6 +2324,147 @@ class CopyTests_T2B_No_Format_Param : public CopyTests, public DawnTest {
+         required.maxBufferSize = supported.maxBufferSize;
+         required.maxStorageBufferBindingSize = supported.maxStorageBufferBindingSize;
+     }
++
++    void TestLargeBytesPerRow(uint32_t bytesPerRow) {
++        constexpr wgpu::TextureFormat kFormat = wgpu::TextureFormat::RGBA8Unorm;
++        constexpr uint32_t kWidth = 2;
++        constexpr uint32_t kHeight = 2;
++        constexpr uint32_t kBytesPerTexel = 4;
++        constexpr wgpu::Extent3D kCopySize = {kWidth, kHeight, 1};
++        const uint64_t bufferSize =
++            utils::RequiredBytesInCopy(bytesPerRow, kHeight, kCopySize, kFormat);
++
++        // Skip on configurations that cannot allocate or bind `bufferSize`.
++#if DAWN_PLATFORM_IS(32_BIT)
++        DAWN_TEST_UNSUPPORTED_IF(bufferSize >= 0x80000000ull);
++#endif
++        DAWN_TEST_UNSUPPORTED_IF(bufferSize >= 0x80000000ull &&
++                                 (IsWARP() || IsSwiftshader() || IsANGLESwiftShader()));
++        // TODO(crbug.com/451338754): Exceeds capture-replay's 2 GiB alloc limit.
++        DAWN_SUPPRESS_TEST_IF(bufferSize >= 0x80000000ull && IsCaptureReplayCheckingEnabled());
++        DAWN_TEST_UNSUPPORTED_IF(GetSupportedLimits().maxBufferSize < bufferSize);
++        DAWN_TEST_UNSUPPORTED_IF(HasToggleEnabled("use_blit_for_t2b") &&
++                                 GetSupportedLimits().maxStorageBufferBindingSize < bufferSize);
++
++        // Create and populate the 2x2 source texture with packed row data.
++        wgpu::TextureDescriptor textureDesc;
++        textureDesc.format = kFormat;
++        textureDesc.size = kCopySize;
++        textureDesc.usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc;
++        wgpu::Texture texture = device.CreateTexture(&textureDesc);
++
++        constexpr uint32_t kRowBytes = kWidth * kBytesPerTexel;
++        constexpr std::array<std::array<uint8_t, kRowBytes>, kHeight> kRows = {{
++            {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88},
++            {0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x12},
++        }};
++        wgpu::TexelCopyTextureInfo dstTextureView =
++            utils::CreateTexelCopyTextureInfo(texture, 0, {0, 0, 0});
++        wgpu::TexelCopyBufferLayout uploadLayout = utils::CreateTexelCopyBufferLayout(0, kRowBytes);
++        queue.WriteTexture(&dstTextureView, kRows.data(), sizeof(kRows), &uploadLayout, &kCopySize);
++
++        // Create the destination buffer, skipping if the device runs out of memory.
++        wgpu::BufferDescriptor bufferDesc;
++        bufferDesc.size = bufferSize;
++        bufferDesc.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc;
++        device.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
++        wgpu::Buffer buffer = device.CreateBuffer(&bufferDesc);
++        wgpu::ErrorType oomResult = wgpu::ErrorType::NoError;
++        device.PopErrorScope(wgpu::CallbackMode::AllowProcessEvents,
++                             [&oomResult](wgpu::PopErrorScopeStatus, wgpu::ErrorType errorType,
++                                          wgpu::StringView) { oomResult = errorType; });
++        WaitForAllOperations();
++        DAWN_TEST_UNSUPPORTED_IF(oomResult == wgpu::ErrorType::OutOfMemory);
++
++        // Copy the texture to the buffer with the oversized `bytesPerRow` and verify both rows.
++        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++        wgpu::TexelCopyTextureInfo srcTextureView =
++            utils::CreateTexelCopyTextureInfo(texture, 0, {0, 0, 0});
++        wgpu::TexelCopyBufferInfo dstBufferView =
++            utils::CreateTexelCopyBufferInfo(buffer, 0, bytesPerRow, kHeight);
++        encoder.CopyTextureToBuffer(&srcTextureView, &dstBufferView, &kCopySize);
++        wgpu::CommandBuffer commands = encoder.Finish();
++        queue.Submit(1, &commands);
++
++        EXPECT_BUFFER_U8_RANGE_EQ(kRows[0].data(), buffer, 0, kRows[0].size());
++        EXPECT_BUFFER_U8_RANGE_EQ(kRows[1].data(), buffer, bytesPerRow, kRows[1].size());
++    }
++
++    void TestLargeBytesPerImage(uint64_t bytesPerImage, wgpu::TextureDimension dimension) {
++        constexpr wgpu::TextureFormat kFormat = wgpu::TextureFormat::RGBA8Unorm;
++        constexpr uint32_t kWidth = 2;
++        constexpr uint32_t kHeight = 2;
++        constexpr uint32_t kDepth = 2;
++        constexpr uint32_t kBytesPerTexel = 4;
++        constexpr uint32_t kBytesPerRow = 256;
++        DAWN_ASSERT(bytesPerImage % kBytesPerRow == 0);
++        const uint32_t rowsPerImage = checked_cast<uint32_t>(bytesPerImage / kBytesPerRow);
++        constexpr wgpu::Extent3D kCopySize = {kWidth, kHeight, kDepth};
++        const uint64_t bufferSize =
++            utils::RequiredBytesInCopy(kBytesPerRow, rowsPerImage, kCopySize, kFormat);
++
++        // Skip on configurations that cannot allocate or bind `bufferSize`.
++#if DAWN_PLATFORM_IS(32_BIT)
++        DAWN_TEST_UNSUPPORTED_IF(bufferSize >= 0x80000000ull);
++#endif
++        DAWN_TEST_UNSUPPORTED_IF(bufferSize >= 0x80000000ull &&
++                                 (IsWARP() || IsSwiftshader() || IsANGLESwiftShader()));
++        // TODO(crbug.com/451338754): Exceeds capture-replay's 2 GiB alloc limit.
++        DAWN_SUPPRESS_TEST_IF(bufferSize >= 0x80000000ull && IsCaptureReplayCheckingEnabled());
++        DAWN_TEST_UNSUPPORTED_IF(GetSupportedLimits().maxBufferSize < bufferSize);
++        DAWN_TEST_UNSUPPORTED_IF(HasToggleEnabled("use_blit_for_t2b") &&
++                                 GetSupportedLimits().maxStorageBufferBindingSize < bufferSize);
++
++        // Create and populate the 2x2x2 source texture with packed row data.
++        wgpu::TextureDescriptor textureDesc;
++        textureDesc.dimension = dimension;
++        textureDesc.format = kFormat;
++        textureDesc.size = kCopySize;
++        textureDesc.usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc;
++        wgpu::Texture texture = device.CreateTexture(&textureDesc);
++
++        constexpr uint32_t kRowBytes = kWidth * kBytesPerTexel;
++        constexpr std::array<std::array<uint8_t, kRowBytes>, size_t{kDepth} * kHeight> kRows = {{
++            {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88},
++            {0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x12},
++            {0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98},
++            {0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0F, 0x23},
++        }};
++        wgpu::TexelCopyTextureInfo dstTextureView =
++            utils::CreateTexelCopyTextureInfo(texture, 0, {0, 0, 0});
++        wgpu::TexelCopyBufferLayout uploadLayout =
++            utils::CreateTexelCopyBufferLayout(0, kRowBytes, kHeight);
++        queue.WriteTexture(&dstTextureView, kRows.data(), sizeof(kRows), &uploadLayout, &kCopySize);
++
++        // Create the destination buffer, skipping if the device runs out of memory.
++        wgpu::BufferDescriptor bufferDesc;
++        bufferDesc.size = bufferSize;
++        bufferDesc.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc;
++        device.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
++        wgpu::Buffer buffer = device.CreateBuffer(&bufferDesc);
++        wgpu::ErrorType oomResult = wgpu::ErrorType::NoError;
++        device.PopErrorScope(wgpu::CallbackMode::AllowProcessEvents,
++                             [&oomResult](wgpu::PopErrorScopeStatus, wgpu::ErrorType errorType,
++                                          wgpu::StringView) { oomResult = errorType; });
++        WaitForAllOperations();
++        DAWN_TEST_UNSUPPORTED_IF(oomResult == wgpu::ErrorType::OutOfMemory);
++
++        // Copy the texture to the buffer with the oversized `bytesPerImage` and verify all rows.
++        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++        wgpu::TexelCopyTextureInfo srcTextureView =
++            utils::CreateTexelCopyTextureInfo(texture, 0, {0, 0, 0});
++        wgpu::TexelCopyBufferInfo dstBufferView =
++            utils::CreateTexelCopyBufferInfo(buffer, 0, kBytesPerRow, rowsPerImage);
++        encoder.CopyTextureToBuffer(&srcTextureView, &dstBufferView, &kCopySize);
++        wgpu::CommandBuffer commands = encoder.Finish();
++        queue.Submit(1, &commands);
++
++        EXPECT_BUFFER_U8_RANGE_EQ(kRows[0].data(), buffer, 0, kRows[0].size());
++        EXPECT_BUFFER_U8_RANGE_EQ(kRows[1].data(), buffer, kBytesPerRow, kRows[1].size());
++        EXPECT_BUFFER_U8_RANGE_EQ(kRows[2].data(), buffer, bytesPerImage, kRows[2].size());
++        EXPECT_BUFFER_U8_RANGE_EQ(kRows[3].data(), buffer, bytesPerImage + kBytesPerRow,
++                                  kRows[3].size());
++    }
+ };
+ 
+ // Regression test for crbug.com/569161611, crbug.com/529867799, and crbug.com/380487895: when
+@@ -2332,51 +2474,30 @@ class CopyTests_T2B_No_Format_Param : public CopyTests, public DawnTest {
+ // GL_INVALID_OPERATION, and Qualcomm Adreno GPUs wrap row 1's offset back to 0. Verify that row 0
+ // and row 1 land at the expected offsets.
+ TEST_P(CopyTests_T2B_No_Format_Param, LargeBytesPerRow256MiB) {
+-    constexpr uint32_t kWidth = 2;
+-    constexpr uint32_t kHeight = 2;
+-    constexpr uint32_t kBytesPerTexel = 4;
+-    constexpr uint32_t kBytesPerRow = 0x10000000u;  // 256 MiB
+-    constexpr uint64_t kBufferSize = kBytesPerRow + kWidth * kBytesPerTexel;
+-
+-    DAWN_TEST_UNSUPPORTED_IF(GetSupportedLimits().maxBufferSize < kBufferSize);
+-    DAWN_TEST_UNSUPPORTED_IF(HasToggleEnabled("use_blit_for_t2b") &&
+-                             GetSupportedLimits().maxStorageBufferBindingSize < kBufferSize);
+-
+-    wgpu::TextureDescriptor textureDesc;
+-    textureDesc.format = wgpu::TextureFormat::RGBA8Unorm;
+-    textureDesc.size = {kWidth, kHeight, 1};
+-    textureDesc.usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc;
+-    wgpu::Texture texture = device.CreateTexture(&textureDesc);
++    TestLargeBytesPerRow(0x10000000u);
++}
+ 
+-    constexpr std::array<uint8_t, 8> kRow0 = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+-    constexpr std::array<uint8_t, 8> kRow1 = {0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x12};
+-    std::array<uint8_t, 256 + 8> uploadData{};
+-    std::ranges::copy(kRow0, uploadData.begin());
+-    std::ranges::copy(kRow1, uploadData.begin() + 256);
++// Regression test for crbug.com/583083283: when copying a multi-row texture to a buffer with
++// bytesPerRow >= 0x80000000 (2 GiB), NVIDIA Vulkan drivers treat the byte row pitch as a signed
++// 32-bit integer and write row 1 at buffer + bytesPerRow - 2^32 (up to 2 GiB below the buffer).
++TEST_P(CopyTests_T2B_No_Format_Param, LargeBytesPerRow2GiB) {
++    TestLargeBytesPerRow(0x80000000u);
++}
+ 
+-    wgpu::TexelCopyTextureInfo dstTextureView =
+-        utils::CreateTexelCopyTextureInfo(texture, 0, {0, 0, 0});
+-    wgpu::TexelCopyBufferLayout uploadLayout = utils::CreateTexelCopyBufferLayout(0, 256, kHeight);
+-    wgpu::Extent3D copySize = {kWidth, kHeight, 1};
+-    queue.WriteTexture(&dstTextureView, uploadData.data(), uploadData.size(), &uploadLayout,
+-                       &copySize);
++TEST_P(CopyTests_T2B_No_Format_Param, LargeBytesPerImage256MiB_2DArray) {
++    TestLargeBytesPerImage(0x10000000ull, wgpu::TextureDimension::e2D);
++}
+ 
+-    wgpu::BufferDescriptor bufferDesc;
+-    bufferDesc.size = kBufferSize;
+-    bufferDesc.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc;
+-    wgpu::Buffer buffer = device.CreateBuffer(&bufferDesc);
++TEST_P(CopyTests_T2B_No_Format_Param, LargeBytesPerImage256MiB_3D) {
++    TestLargeBytesPerImage(0x10000000ull, wgpu::TextureDimension::e3D);
++}
+ 
+-    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+-    wgpu::TexelCopyTextureInfo srcTextureView =
+-        utils::CreateTexelCopyTextureInfo(texture, 0, {0, 0, 0});
+-    wgpu::TexelCopyBufferInfo dstBufferView =
+-        utils::CreateTexelCopyBufferInfo(buffer, 0, kBytesPerRow, kHeight);
+-    encoder.CopyTextureToBuffer(&srcTextureView, &dstBufferView, &copySize);
+-    wgpu::CommandBuffer commands = encoder.Finish();
+-    queue.Submit(1, &commands);
++TEST_P(CopyTests_T2B_No_Format_Param, LargeBytesPerImage2GiB_2DArray) {
++    TestLargeBytesPerImage(0x80000000ull, wgpu::TextureDimension::e2D);
++}
+ 
+-    EXPECT_BUFFER_U8_RANGE_EQ(kRow0.data(), buffer, 0, kRow0.size());
+-    EXPECT_BUFFER_U8_RANGE_EQ(kRow1.data(), buffer, kBytesPerRow, kRow1.size());
++TEST_P(CopyTests_T2B_No_Format_Param, LargeBytesPerImage2GiB_3D) {
++    TestLargeBytesPerImage(0x80000000ull, wgpu::TextureDimension::e3D);
+ }
+ 
+ // A regression test for a bug on D3D12 backend that causes crash when doing texture-to-texture
+@@ -2629,7 +2750,6 @@ DAWN_INSTANTIATE_TEST(CopyTests_T2B_No_Format_Param,
+                       OpenGLBackend(),
+                       OpenGLESBackend(),
+                       OpenGLESBackend({"gl_defer"}),
+-                      OpenGLESBackend({"split_buffer_texture_copy_for_oversized_row"}),
+                       OpenGLESBackend({"use_blit_for_rg11b10ufloat_texture_copy"}),
+                       VulkanBackend(),
+                       VulkanBackend({"use_blit_for_depth32float_texture_to_buffer_copy"}),
+@@ -3476,6 +3596,198 @@ DAWN_INSTANTIATE_TEST_P(CopyTests_B2T,
+                             wgpu::TextureFormat::BGRA8Unorm,
+                         });
+ 
++class CopyTests_B2T_No_Format_Param : public CopyTests, public DawnTest {
++  protected:
++    void GetRequiredLimits(const dawn::utils::ComboLimits& supported,
++                           dawn::utils::ComboLimits& required) override {
++        required.maxBufferSize = supported.maxBufferSize;
++        required.maxStorageBufferBindingSize = supported.maxStorageBufferBindingSize;
++    }
++
++    void TestLargeBytesPerRow(uint32_t bytesPerRow) {
++        constexpr wgpu::TextureFormat kFormat = wgpu::TextureFormat::RGBA8Unorm;
++        constexpr uint32_t kWidth = 2;
++        constexpr uint32_t kHeight = 2;
++        constexpr uint32_t kBytesPerTexel = 4;
++        constexpr wgpu::Extent3D kCopySize = {kWidth, kHeight, 1};
++        const uint64_t bufferSize =
++            utils::RequiredBytesInCopy(bytesPerRow, kHeight, kCopySize, kFormat);
++
++        // Skip on configurations that cannot allocate or bind `bufferSize`.
++#if DAWN_PLATFORM_IS(32_BIT)
++        DAWN_TEST_UNSUPPORTED_IF(bufferSize >= 0x80000000ull);
++#endif
++        DAWN_TEST_UNSUPPORTED_IF(bufferSize >= 0x80000000ull &&
++                                 (IsWARP() || IsSwiftshader() || IsANGLESwiftShader()));
++        // TODO(crbug.com/451338754): Exceeds capture-replay's 2 GiB alloc limit.
++        DAWN_SUPPRESS_TEST_IF(bufferSize >= 0x80000000ull && IsCaptureReplayCheckingEnabled());
++        DAWN_TEST_UNSUPPORTED_IF(GetSupportedLimits().maxBufferSize < bufferSize);
++        DAWN_TEST_UNSUPPORTED_IF(HasToggleEnabled("use_blit_for_b2t") &&
++                                 GetSupportedLimits().maxStorageBufferBindingSize < bufferSize);
++
++        // Create the source buffer, skipping if the device runs out of memory.
++        wgpu::BufferDescriptor bufferDesc;
++        bufferDesc.size = bufferSize;
++        bufferDesc.usage = wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst;
++        device.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
++        wgpu::Buffer buffer = device.CreateBuffer(&bufferDesc);
++        wgpu::ErrorType oomResult = wgpu::ErrorType::NoError;
++        device.PopErrorScope(wgpu::CallbackMode::AllowProcessEvents,
++                             [&oomResult](wgpu::PopErrorScopeStatus, wgpu::ErrorType errorType,
++                                          wgpu::StringView) { oomResult = errorType; });
++        WaitForAllOperations();
++        DAWN_TEST_UNSUPPORTED_IF(oomResult == wgpu::ErrorType::OutOfMemory);
++
++        // Populate only the two row offsets in the source buffer and create the 2x2 texture.
++        constexpr uint32_t kRowBytes = kWidth * kBytesPerTexel;
++        constexpr std::array<std::array<uint8_t, kRowBytes>, kHeight> kRows = {{
++            {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88},
++            {0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x12},
++        }};
++        queue.WriteBuffer(buffer, 0, kRows[0].data(), kRows[0].size());
++        queue.WriteBuffer(buffer, bytesPerRow, kRows[1].data(), kRows[1].size());
++
++        wgpu::TextureDescriptor textureDesc;
++        textureDesc.format = kFormat;
++        textureDesc.size = kCopySize;
++        textureDesc.usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc;
++        wgpu::Texture texture = device.CreateTexture(&textureDesc);
++
++        // Copy the buffer to the texture with the oversized `bytesPerRow` and verify all texels.
++        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++        wgpu::TexelCopyBufferInfo srcBufferView =
++            utils::CreateTexelCopyBufferInfo(buffer, 0, bytesPerRow, kHeight);
++        wgpu::TexelCopyTextureInfo dstTextureView =
++            utils::CreateTexelCopyTextureInfo(texture, 0, {0, 0, 0});
++        encoder.CopyBufferToTexture(&srcBufferView, &dstTextureView, &kCopySize);
++        wgpu::CommandBuffer commands = encoder.Finish();
++        queue.Submit(1, &commands);
++
++        EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(0x11, 0x22, 0x33, 0x44), texture, 0, 0);
++        EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(0x55, 0x66, 0x77, 0x88), texture, 1, 0);
++        EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(0x99, 0xAA, 0xBB, 0xCC), texture, 0, 1);
++        EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(0xDD, 0xEE, 0xFF, 0x12), texture, 1, 1);
++    }
++
++    void TestLargeBytesPerImage(uint64_t bytesPerImage, wgpu::TextureDimension dimension) {
++        constexpr wgpu::TextureFormat kFormat = wgpu::TextureFormat::RGBA8Unorm;
++        constexpr uint32_t kWidth = 2;
++        constexpr uint32_t kHeight = 2;
++        constexpr uint32_t kDepth = 2;
++        constexpr uint32_t kBytesPerTexel = 4;
++        constexpr uint32_t kBytesPerRow = 256;
++        DAWN_ASSERT(bytesPerImage % kBytesPerRow == 0);
++        const uint32_t rowsPerImage = checked_cast<uint32_t>(bytesPerImage / kBytesPerRow);
++        constexpr wgpu::Extent3D kCopySize = {kWidth, kHeight, kDepth};
++        const uint64_t bufferSize =
++            utils::RequiredBytesInCopy(kBytesPerRow, rowsPerImage, kCopySize, kFormat);
++
++        // Skip on configurations that cannot allocate or bind `bufferSize`.
++#if DAWN_PLATFORM_IS(32_BIT)
++        DAWN_TEST_UNSUPPORTED_IF(bufferSize >= 0x80000000ull);
++#endif
++        DAWN_TEST_UNSUPPORTED_IF(bufferSize >= 0x80000000ull &&
++                                 (IsWARP() || IsSwiftshader() || IsANGLESwiftShader()));
++        // TODO(crbug.com/451338754): Exceeds capture-replay's 2 GiB alloc limit.
++        DAWN_SUPPRESS_TEST_IF(bufferSize >= 0x80000000ull && IsCaptureReplayCheckingEnabled());
++        DAWN_TEST_UNSUPPORTED_IF(GetSupportedLimits().maxBufferSize < bufferSize);
++        DAWN_TEST_UNSUPPORTED_IF(HasToggleEnabled("use_blit_for_b2t") &&
++                                 GetSupportedLimits().maxStorageBufferBindingSize < bufferSize);
++
++        // Create the source buffer, skipping if the device runs out of memory.
++        wgpu::BufferDescriptor bufferDesc;
++        bufferDesc.size = bufferSize;
++        bufferDesc.usage = wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst;
++        device.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
++        wgpu::Buffer buffer = device.CreateBuffer(&bufferDesc);
++        wgpu::ErrorType oomResult = wgpu::ErrorType::NoError;
++        device.PopErrorScope(wgpu::CallbackMode::AllowProcessEvents,
++                             [&oomResult](wgpu::PopErrorScopeStatus, wgpu::ErrorType errorType,
++                                          wgpu::StringView) { oomResult = errorType; });
++        WaitForAllOperations();
++        DAWN_TEST_UNSUPPORTED_IF(oomResult == wgpu::ErrorType::OutOfMemory);
++
++        // Populate only the four row offsets across both slices and create the 2x2x2 texture.
++        constexpr uint32_t kRowBytes = kWidth * kBytesPerTexel;
++        constexpr std::array<std::array<uint8_t, kRowBytes>, size_t{kDepth} * kHeight> kRows = {{
++            {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88},
++            {0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x12},
++            {0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98},
++            {0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0F, 0x23},
++        }};
++        queue.WriteBuffer(buffer, 0, kRows[0].data(), kRows[0].size());
++        queue.WriteBuffer(buffer, kBytesPerRow, kRows[1].data(), kRows[1].size());
++        queue.WriteBuffer(buffer, bytesPerImage, kRows[2].data(), kRows[2].size());
++        queue.WriteBuffer(buffer, bytesPerImage + kBytesPerRow, kRows[3].data(), kRows[3].size());
++
++        wgpu::TextureDescriptor textureDesc;
++        textureDesc.dimension = dimension;
++        textureDesc.format = kFormat;
++        textureDesc.size = kCopySize;
++        textureDesc.usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc;
++        wgpu::Texture texture = device.CreateTexture(&textureDesc);
++
++        // Copy the buffer to the texture with the oversized `bytesPerImage` and verify all texels.
++        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++        wgpu::TexelCopyBufferInfo srcBufferView =
++            utils::CreateTexelCopyBufferInfo(buffer, 0, kBytesPerRow, rowsPerImage);
++        wgpu::TexelCopyTextureInfo dstTextureView =
++            utils::CreateTexelCopyTextureInfo(texture, 0, {0, 0, 0});
++        encoder.CopyBufferToTexture(&srcBufferView, &dstTextureView, &kCopySize);
++        wgpu::CommandBuffer commands = encoder.Finish();
++        queue.Submit(1, &commands);
++
++        EXPECT_PIXEL_3D_RGBA8_EQ(utils::RGBA8(0x11, 0x22, 0x33, 0x44), texture, 0, 0, 0);
++        EXPECT_PIXEL_3D_RGBA8_EQ(utils::RGBA8(0x55, 0x66, 0x77, 0x88), texture, 1, 0, 0);
++        EXPECT_PIXEL_3D_RGBA8_EQ(utils::RGBA8(0x99, 0xAA, 0xBB, 0xCC), texture, 0, 1, 0);
++        EXPECT_PIXEL_3D_RGBA8_EQ(utils::RGBA8(0xDD, 0xEE, 0xFF, 0x12), texture, 1, 1, 0);
++        EXPECT_PIXEL_3D_RGBA8_EQ(utils::RGBA8(0x21, 0x32, 0x43, 0x54), texture, 0, 0, 1);
++        EXPECT_PIXEL_3D_RGBA8_EQ(utils::RGBA8(0x65, 0x76, 0x87, 0x98), texture, 1, 0, 1);
++        EXPECT_PIXEL_3D_RGBA8_EQ(utils::RGBA8(0xA9, 0xBA, 0xCB, 0xDC), texture, 0, 1, 1);
++        EXPECT_PIXEL_3D_RGBA8_EQ(utils::RGBA8(0xED, 0xFE, 0x0F, 0x23), texture, 1, 1, 1);
++    }
++};
++
++// Regression test for crbug.com/569161611, crbug.com/529867799, and crbug.com/380487895 in the
++// buffer-to-texture direction with bytesPerRow == 256 MiB.
++TEST_P(CopyTests_B2T_No_Format_Param, LargeBytesPerRow256MiB) {
++    TestLargeBytesPerRow(0x10000000u);
++}
++
++// Regression test for crbug.com/583083283: when copying a buffer to a multi-row texture with
++// bytesPerRow >= 0x80000000 (2 GiB), NVIDIA Vulkan drivers treat the byte row pitch as a signed
++// 32-bit integer and read row 1 from buffer + bytesPerRow - 2^32 (up to 2 GiB below the buffer).
++TEST_P(CopyTests_B2T_No_Format_Param, LargeBytesPerRow2GiB) {
++    TestLargeBytesPerRow(0x80000000u);
++}
++
++TEST_P(CopyTests_B2T_No_Format_Param, LargeBytesPerImage256MiB_2DArray) {
++    TestLargeBytesPerImage(0x10000000ull, wgpu::TextureDimension::e2D);
++}
++
++TEST_P(CopyTests_B2T_No_Format_Param, LargeBytesPerImage256MiB_3D) {
++    TestLargeBytesPerImage(0x10000000ull, wgpu::TextureDimension::e3D);
++}
++
++TEST_P(CopyTests_B2T_No_Format_Param, LargeBytesPerImage2GiB_2DArray) {
++    TestLargeBytesPerImage(0x80000000ull, wgpu::TextureDimension::e2D);
++}
++
++TEST_P(CopyTests_B2T_No_Format_Param, LargeBytesPerImage2GiB_3D) {
++    TestLargeBytesPerImage(0x80000000ull, wgpu::TextureDimension::e3D);
++}
++
++DAWN_INSTANTIATE_TEST(CopyTests_B2T_No_Format_Param,
++                      D3D11Backend(),
++                      D3D11Backend({"d3d11_disable_cpu_buffers"}),
++                      D3D12Backend(),
++                      MetalBackend(),
++                      OpenGLBackend(),
++                      OpenGLESBackend(),
++                      OpenGLESBackend({"gl_defer"}),
++                      VulkanBackend(),
++                      WebGPUBackend());
++
+ TEST_P(CopyTests_T2T, Texture) {
+     constexpr uint32_t kWidth = 256;
+     constexpr uint32_t kHeight = 128;
+diff --git a/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp b/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp
+index 10666cd2522d10ad83d4f809c8b42f807147237c..dc5bbd71f21057bc455737a9d69304a5d217f9f1 100644
+--- a/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp
++++ b/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp
+@@ -29,6 +29,7 @@
+ #include <vector>
+ 
+ #include "src/dawn/common/Enumerator.h"
++#include "src/dawn/native/BufferTextureCopyOversizedRow.h"
+ #include "src/dawn/native/CommandBuffer.h"
+ #include "src/dawn/native/Commands.h"
+ #include "src/dawn/native/ComputePassEncoder.h"
+@@ -410,5 +411,111 @@ TEST_F(CommandBufferEncodingTests, DanglingDestroyedBufferPointerT2B) {
+                          [](wgpu::PopErrorScopeStatus, wgpu::ErrorType, wgpu::StringView) {});
+ }
+ 
++// Verify that multi-slice CopyBufferToTexture and CopyTextureToBuffer with oversized bytesPerRow
++// (>= 256 KiB) are split into per-slice, per-row copy commands with 64-bit buffer offsets.
++TEST_F(CommandBufferEncodingTests, OversizedBytesPerRowSplitsCopyCommands) {
++    constexpr uint32_t kBytesPerRow = 1u << 18;  // 256 KiB
++    constexpr uint32_t kRowsPerImage = 3;
++    constexpr uint64_t kBytesPerImage = uint64_t{kBytesPerRow} * kRowsPerImage;
++    constexpr wgpu::Extent3D kCopySize = {2, 2, 2};
++
++    wgpu::BufferDescriptor bufferDesc = {};
++    bufferDesc.size = utils::RequiredBytesInCopy(kBytesPerRow, kRowsPerImage, kCopySize,
++                                                 wgpu::TextureFormat::RGBA8Unorm);
++    bufferDesc.usage = wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst;
++    wgpu::Buffer buffer = device.CreateBuffer(&bufferDesc);
++
++    wgpu::TextureDescriptor textureDesc = {};
++    textureDesc.size = kCopySize;
++    textureDesc.format = wgpu::TextureFormat::RGBA8Unorm;
++    textureDesc.usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc;
++    wgpu::Texture texture = device.CreateTexture(&textureDesc);
++
++    wgpu::TexelCopyBufferInfo bufferInfo =
++        utils::CreateTexelCopyBufferInfo(buffer, 0, kBytesPerRow, kRowsPerImage);
++    wgpu::TexelCopyTextureInfo textureInfo =
++        utils::CreateTexelCopyTextureInfo(texture, 0, {0, 0, 0});
++
++    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++    encoder.CopyBufferToTexture(&bufferInfo, &textureInfo, &kCopySize);
++    encoder.CopyTextureToBuffer(&textureInfo, &bufferInfo, &kCopySize);
++    wgpu::CommandBuffer commandBuffer = encoder.Finish();
++
++    CommandIterator* commands = FromAPI(commandBuffer.Get())->GetCommandIteratorForTesting();
++    Command commandId;
++    for (uint32_t z = 0; z < kCopySize.depthOrArrayLayers; ++z) {
++        for (uint32_t y = 0; y < kCopySize.height; ++y) {
++            ASSERT_TRUE(commands->NextCommandId(&commandId));
++            ASSERT_EQ(commandId, Command::CopyBufferToTexture);
++            auto* cmd = commands->NextCommand<CopyBufferToTextureCmd>();
++            EXPECT_EQ(cmd->source.offset, z * kBytesPerImage + uint64_t{y} * kBytesPerRow);
++            EXPECT_EQ(cmd->source.blocksPerRow, BlockCount{64u});
++            EXPECT_EQ(cmd->source.rowsPerImage, BlockCount{1u});
++            EXPECT_EQ(cmd->destination.origin,
++                      (TexelOrigin3D{TexelCount{0u}, TexelCount{y}, TexelCount{z}}));
++            EXPECT_EQ(cmd->copySize,
++                      (TexelExtent3D{TexelCount{2u}, TexelCount{1u}, TexelCount{1u}}));
++        }
++    }
++    for (uint32_t z = 0; z < kCopySize.depthOrArrayLayers; ++z) {
++        for (uint32_t y = 0; y < kCopySize.height; ++y) {
++            ASSERT_TRUE(commands->NextCommandId(&commandId));
++            ASSERT_EQ(commandId, Command::CopyTextureToBuffer);
++            auto* cmd = commands->NextCommand<CopyTextureToBufferCmd>();
++            EXPECT_EQ(cmd->destination.offset, z * kBytesPerImage + uint64_t{y} * kBytesPerRow);
++            EXPECT_EQ(cmd->destination.blocksPerRow, BlockCount{64u});
++            EXPECT_EQ(cmd->destination.rowsPerImage, BlockCount{1u});
++            EXPECT_EQ(cmd->source.origin,
++                      (TexelOrigin3D{TexelCount{0u}, TexelCount{y}, TexelCount{z}}));
++            EXPECT_EQ(cmd->copySize,
++                      (TexelExtent3D{TexelCount{2u}, TexelCount{1u}, TexelCount{1u}}));
++        }
++    }
++    EXPECT_FALSE(commands->NextCommandId(&commandId));
++}
++
++// Directly test `NeedsBufferTextureCopySplitForOversizedRow` thresholds without command mocking.
++TEST(BufferTextureCopyOversizedRowTests, NeedsSplit) {
++    constexpr TypedTexelBlockInfo kBlock32B{32, TexelCount{1u}, TexelCount{1u}};
++    constexpr TypedTexelBlockInfo kRGBA32{16, TexelCount{1u}, TexelCount{1u}};
++    constexpr TypedTexelBlockInfo kRGBA8{4, TexelCount{1u}, TexelCount{1u}};
++    constexpr TypedTexelBlockInfo kR8{1, TexelCount{1u}, TexelCount{1u}};
++    constexpr BlockExtent3D kSingleSlice{BlockCount{2u}, BlockCount{2u}, BlockCount{1u}};
++    constexpr BlockExtent3D kMultiSlice{BlockCount{2u}, BlockCount{2u}, BlockCount{2u}};
++
++    auto MakeCopy = [](uint32_t blocksPerRow, uint32_t rowsPerImage) {
++        BufferCopy copy;
++        copy.blocksPerRow = BlockCount{blocksPerRow};
++        copy.rowsPerImage = BlockCount{rowsPerImage};
++        return copy;
++    };
++
++    // bytesPerRow threshold (256 KiB == 16384 RGBA32 blocks, or 8192 32-byte blocks where
++    // texelsPerRow == 8192 < 16384).
++    EXPECT_FALSE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16383, 2), kSingleSlice, kRGBA32));
++    EXPECT_TRUE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16384, 2), kSingleSlice, kRGBA32));
++    EXPECT_FALSE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(8191, 2), kSingleSlice, kBlock32B));
++    EXPECT_TRUE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(8192, 2), kSingleSlice, kBlock32B));
++
++    // texelsPerRow threshold (16384 R8 blocks, even though bytesPerRow == 16 KiB < 256 KiB).
++    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16383, 2), kSingleSlice, kR8));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16384, 2), kSingleSlice, kR8));
++
++    // bytesPerImage threshold (256 MiB == 64 RGBA8 blocks/row * 2^20 rows/image) applies only to
++    // multi-slice copies, and handles max `uint32_t` layout strides without `uint64_t` overflow.
++    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(64, 0x0010'0000), kSingleSlice,
++                                                            kRGBA8));
++    EXPECT_FALSE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(64, 0x000F'FFFF), kMultiSlice, kRGBA8));
++    EXPECT_TRUE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(64, 0x0010'0000), kMultiSlice, kRGBA8));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(0xFFFF'FFFFu / 4, 0xFFFF'FFFFu),
++                                                           kMultiSlice, kRGBA8));
++}
++
+ }  // anonymous namespace
+ }  // namespace dawn::native
+diff --git a/src/dawn/tests/unittests/validation/CopyCommandsValidationTests.cpp b/src/dawn/tests/unittests/validation/CopyCommandsValidationTests.cpp
+index d90da9303cd0ada7e819690b937e77d055fd74b9..8f1d871fafff452383c7b14a2c101c709b1b21fb 100644
+--- a/src/dawn/tests/unittests/validation/CopyCommandsValidationTests.cpp
++++ b/src/dawn/tests/unittests/validation/CopyCommandsValidationTests.cpp
+@@ -330,15 +330,11 @@ TEST_F(CopyCommandTest_BlitForBufferToDepthStencil, EmptyCopy_Stencil) {
+     device.GetQueue().Submit(1, &commands);
+ }
+ 
+-struct CopyCommandTest_SplitBufferTextureCopyForOversizedRow : CopyCommandTest {
+-    std::vector<const char*> GetEnabledToggles() override {
+-        return {"split_buffer_texture_copy_for_oversized_row"};
+-    }
+-};
++class CopyCommandTest_SplitBufferTextureCopyForOversizedRow : public CopyCommandTest {};
+ // Regression test for crbug.com/571648522. Checks that an empty B2T/T2B copy doesn't crash during
+-// submit after its buffer and texture have been released. The crash reproduced with
+-// split_buffer_texture_copy_for_oversized_row enabled: encode a 0-height copy with oversized
+-// bytesPerRow, drop all buffer and texture refs to force their deletion, then submit.
++// submit after its buffer and texture have been released. The crash reproduced when oversized-row
++// copy splitting is active: encode a 0-height copy with oversized bytesPerRow, drop all buffer and
++// texture refs to force their deletion, then submit.
+ TEST_F(CopyCommandTest_SplitBufferTextureCopyForOversizedRow, EmptyCopy_B2T) {
+     constexpr uint32_t kOversizedBytesPerRow = 1u << 18;
+ 
+@@ -400,6 +396,64 @@ TEST_F(CopyCommandTest_SplitBufferTextureCopyForOversizedRow, EmptyCopy_T2B) {
+     device.GetQueue().Submit(1, &commands);
+ }
+ 
++TEST_F(CopyCommandTest_SplitBufferTextureCopyForOversizedRow,
++       EmptyCopy_OversizedBytesPerImage_B2T) {
++    constexpr uint32_t kBytesPerRow = 256;
++    constexpr uint32_t kRowsPerImage = 0x0010'0000u;  // bytesPerImage == 256 MiB
++
++    wgpu::Buffer buffer;
++    wgpu::CommandBuffer commands;
++    {
++        buffer = CreateBuffer(uint64_t{kBytesPerRow} * kRowsPerImage, wgpu::BufferUsage::CopySrc);
++        wgpu::Texture texture = Create2DTexture(4, 4, 1, 2, wgpu::TextureFormat::RGBA8Unorm,
++                                                wgpu::TextureUsage::CopyDst);
++
++        wgpu::TexelCopyBufferInfo bufferInfo = {};
++        bufferInfo.buffer = buffer;
++        bufferInfo.layout.bytesPerRow = kBytesPerRow;
++        bufferInfo.layout.rowsPerImage = kRowsPerImage;
++        wgpu::TexelCopyTextureInfo textureInfo = utils::CreateTexelCopyTextureInfo(texture, 0);
++
++        wgpu::Extent3D copySize = {4, 0, 2};
++        wgpu::CommandEncoder commandEncoder = device.CreateCommandEncoder();
++        commandEncoder.CopyBufferToTexture(&bufferInfo, &textureInfo, &copySize);
++        commands = commandEncoder.Finish();
++    }
++
++    buffer = nullptr;
++    device.GetQueue().Submit(1, &commands);
++}
++
++TEST_F(CopyCommandTest_SplitBufferTextureCopyForOversizedRow,
++       EmptyCopy_OversizedBytesPerImage_T2B) {
++    constexpr uint32_t kBytesPerRow = 256;
++    constexpr uint32_t kRowsPerImage = 0x0010'0000u;  // bytesPerImage == 256 MiB
++
++    wgpu::Buffer buffer;
++    wgpu::Texture texture;
++    wgpu::CommandBuffer commands;
++    {
++        texture = Create2DTexture(4, 4, 1, 2, wgpu::TextureFormat::RGBA8Unorm,
++                                  wgpu::TextureUsage::CopySrc);
++        buffer = CreateBuffer(uint64_t{kBytesPerRow} * kRowsPerImage, wgpu::BufferUsage::CopyDst);
++
++        wgpu::TexelCopyTextureInfo textureInfo = utils::CreateTexelCopyTextureInfo(texture, 0);
++        wgpu::TexelCopyBufferInfo bufferInfo = {};
++        bufferInfo.buffer = buffer;
++        bufferInfo.layout.bytesPerRow = kBytesPerRow;
++        bufferInfo.layout.rowsPerImage = kRowsPerImage;
++
++        wgpu::Extent3D copySize = {4, 0, 2};
++        wgpu::CommandEncoder commandEncoder = device.CreateCommandEncoder();
++        commandEncoder.CopyTextureToBuffer(&textureInfo, &bufferInfo, &copySize);
++        commands = commandEncoder.Finish();
++    }
++
++    buffer = nullptr;
++    texture = nullptr;
++    device.GetQueue().Submit(1, &commands);
++}
++
+ // Test copies between buffer and multiple array layers of an uncompressed texture
+ TEST_F(CopyCommandTest, CopyToMultipleArrayLayers) {
+     wgpu::Texture destination =

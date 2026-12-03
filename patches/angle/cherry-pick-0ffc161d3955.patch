@@ -1,0 +1,716 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhenyao Mo <zmo@chromium.org>
+Date: Sat, 7 Nov 2026 21:12:41 -0800
+Subject: GL: Pause transform feedback before forcing program binding
+
+Linking a program while transform feedback is active and unpaused causes
+ProgramGL::postLinkJobImpl to call StateManagerGL::forceUseProgram.
+Because glUseProgram is rejected by the native driver while transform
+feedback is active and not paused, updating mState.program without first
+pausing transform feedback desynchronizes ANGLE's shadow program binding
+from the native driver state.
+
+Fix this by:
+- Pausing active transform feedback in StateManagerGL::forceUseProgram
+  before changing the native program binding.
+- Updating TransformFeedbackGL::mIsActive and mIsPaused only after the
+  corresponding native GL calls, since useProgram may now re-enter
+  pauseTransformFeedback, and no longer re-binding a potentially deleted
+  previous program on EndTransformFeedback.
+- Using the linking/resolving context's StateManagerGL for
+  forceUseProgram in ProgramGL::postLinkJobImpl. ProgramGL's
+  mStateManager belongs to the context that created the program, whose
+  native context may not be the current one.
+- Unbinding deleted programs via StateManagerGL::deleteProgram in
+  ProgramGL::destroy.
+
+Bug: chromium:582926167
+Test: angle_end2end_tests --gtest_filter=TransformFeedbackTest.Link*
+Change-Id: Ie531e8d6a4e98cd66b90e1a4f101b609dee1590b
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8762798
+Reviewed-by: Ran Wang <wangra@google.com>
+Reviewed-by: Kenneth Russell <kbr@chromium.org>
+Commit-Queue: Zhenyao Mo <zmo@chromium.org>
+
+diff --git a/src/libANGLE/renderer/gl/ProgramGL.cpp b/src/libANGLE/renderer/gl/ProgramGL.cpp
+index 9cde243d4bb642013e6443cbbd7ec48641da7f1e..3bfe246ce129ae0e893f5bc4e00f2d26a391fe34 100644
+--- a/src/libANGLE/renderer/gl/ProgramGL.cpp
++++ b/src/libANGLE/renderer/gl/ProgramGL.cpp
+@@ -23,6 +23,7 @@
+ #include "libANGLE/renderer/gl/RendererGL.h"
+ #include "libANGLE/renderer/gl/ShaderGL.h"
+ #include "libANGLE/renderer/gl/StateManagerGL.h"
++#include "libANGLE/renderer/gl/renderergl_utils.h"
+ #include "libANGLE/trace.h"
+ #include "platform/PlatformMethods.h"
+ #include "platform/autogen/FeaturesGL_autogen.h"
+@@ -109,12 +110,14 @@ class ProgramGL::LinkTaskGL final : public LinkTask
+                bool hasNativeParallelCompile,
+                const FunctionsGL *functions,
+                const gl::Extensions &extensions,
++               StateManagerGL *linkStateManager,
+                GLuint programID,
+                bool passthroughShaders)
+         : mProgram(program),
+           mHasNativeParallelCompile(hasNativeParallelCompile),
+           mFunctions(functions),
+           mExtensions(extensions),
++          mLinkStateManager(linkStateManager),
+           mProgramID(programID),
+           mPassthroughShaders(passthroughShaders)
+     {}
+@@ -140,8 +143,9 @@ class ProgramGL::LinkTaskGL final : public LinkTask
+         // If there is no native parallel compile, do the post-link right away.
+         if (mResult == angle::Result::Continue && !mHasNativeParallelCompile)
+         {
+-            mResult = mProgram->postLinkJobImpl(resources);
++            mResult = mProgram->postLinkJobImpl(resources, mLinkStateManager);
+         }
++        mLinkStateManager = nullptr;
+ 
+         // See comment on mResources
+         mResources = &resources;
+@@ -154,7 +158,8 @@ class ProgramGL::LinkTaskGL final : public LinkTask
+ 
+         if (mResult == angle::Result::Continue && mHasNativeParallelCompile)
+         {
+-            mResult = mProgram->postLinkJobImpl(*mResources);
++            StateManagerGL *stateManager = GetStateManagerGL(context);
++            mResult                      = mProgram->postLinkJobImpl(*mResources, stateManager);
+         }
+ 
+         return mResult;
+@@ -175,6 +180,7 @@ class ProgramGL::LinkTaskGL final : public LinkTask
+     const bool mHasNativeParallelCompile;
+     const FunctionsGL *mFunctions;
+     const gl::Extensions &mExtensions;
++    StateManagerGL *mLinkStateManager;
+     const GLuint mProgramID;
+     const bool mPassthroughShaders;
+ 
+@@ -207,7 +213,7 @@ ProgramGL::~ProgramGL() = default;
+ 
+ void ProgramGL::destroy(const gl::Context *context)
+ {
+-    mFunctions->deleteProgram(mProgramID);
++    GetStateManagerGL(context)->deleteProgram(mProgramID);
+     mProgramID = 0;
+ }
+ 
+@@ -421,9 +427,10 @@ angle::Result ProgramGL::link(const gl::Context *context, std::shared_ptr<LinkTa
+ {
+     ANGLE_TRACE_EVENT0("gpu.angle", "ProgramGL::link");
+ 
+-    *linkTaskOut = std::make_shared<LinkTaskGL>(this, mRenderer->hasNativeParallelCompile(),
+-                                                mFunctions, context->getExtensions(), mProgramID,
+-                                                context->getState().usesPassthroughShaders());
++    StateManagerGL *stateManager = GetStateManagerGL(context);
++    *linkTaskOut                 = std::make_shared<LinkTaskGL>(
++        this, mRenderer->hasNativeParallelCompile(), mFunctions, context->getExtensions(),
++        stateManager, mProgramID, context->getState().usesPassthroughShaders());
+ 
+     return angle::Result::Continue;
+ }
+@@ -567,7 +574,8 @@ angle::Result ProgramGL::linkJobImpl(const gl::Extensions &extensions)
+     return angle::Result::Continue;
+ }
+ 
+-angle::Result ProgramGL::postLinkJobImpl(const gl::ProgramLinkedResources &resources)
++angle::Result ProgramGL::postLinkJobImpl(const gl::ProgramLinkedResources &resources,
++                                         StateManagerGL *stateManager)
+ {
+     ANGLE_TRACE_EVENT0("gpu.angle", "ProgramGL::postLinkJobImpl");
+ 
+@@ -592,9 +600,13 @@ angle::Result ProgramGL::postLinkJobImpl(const gl::ProgramLinkedResources &resou
+         return angle::Result::Stop;
+     }
+ 
++    // glUseProgram applies to the native context that is current, i.e. the one linking or
++    // resolving this program, which may differ from the context that created it (mStateManager).
++    // Use the current context's state manager so that its shadow state and active transform
++    // feedback are the ones updated.
+     if (mFeatures.alwaysCallUseProgramAfterLink.enabled)
+     {
+-        mStateManager->forceUseProgram(mProgramID);
++        stateManager->forceUseProgram(mProgramID);
+     }
+ 
+     linkResources(resources);
+diff --git a/src/libANGLE/renderer/gl/ProgramGL.h b/src/libANGLE/renderer/gl/ProgramGL.h
+index a788d4763444a3a937a91c199512e7a03f4eba2b..0294e85be6d2e09a5bfa8a0d3e9249b80b108658 100644
+--- a/src/libANGLE/renderer/gl/ProgramGL.h
++++ b/src/libANGLE/renderer/gl/ProgramGL.h
+@@ -80,7 +80,8 @@ class ProgramGL : public ProgramImpl
+ 
+     angle::Result passthroughLinkJobImpl(const gl::Extensions &extensions);
+     angle::Result linkJobImpl(const gl::Extensions &extensions);
+-    angle::Result postLinkJobImpl(const gl::ProgramLinkedResources &resources);
++    angle::Result postLinkJobImpl(const gl::ProgramLinkedResources &resources,
++                                  StateManagerGL *stateManager);
+ 
+     void attachShaders();
+     void applyTransformFeedbackState();
+diff --git a/src/libANGLE/renderer/gl/StateManagerGL.cpp b/src/libANGLE/renderer/gl/StateManagerGL.cpp
+index 8930e8b75c955a31dee31cab93b37a1ff479d455..2a137b2b08d3737c52a3a7204a07c4f27df0ab10 100644
+--- a/src/libANGLE/renderer/gl/StateManagerGL.cpp
++++ b/src/libANGLE/renderer/gl/StateManagerGL.cpp
+@@ -422,6 +422,12 @@ void StateManagerGL::useProgram(GLuint program)
+ 
+ void StateManagerGL::forceUseProgram(GLuint program)
+ {
++    // glUseProgram generates GL_INVALID_OPERATION while the current transform feedback is active
++    // and not paused, which would leave mState.program out of sync with the native state.  Pause
++    // it first; syncTransformFeedbackState() resumes it on the next draw if it is still unpaused
++    // in the frontend.
++    pauseTransformFeedback();
++
+     mState.program = program;
+     mFunctions->useProgram(program);
+     mLocalDirtyBits.set(gl::state::DIRTY_BIT_PROGRAM_BINDING);
+@@ -882,9 +888,8 @@ void StateManagerGL::updateDispatchIndirectBufferBinding(const gl::Context *cont
+ 
+ void StateManagerGL::pauseTransformFeedback()
+ {
+-    if (mCurrentTransformFeedback != nullptr)
++    if (mCurrentTransformFeedback != nullptr && mCurrentTransformFeedback->syncPausedState(true))
+     {
+-        mCurrentTransformFeedback->syncPausedState(true);
+         onTransformFeedbackStateChange();
+     }
+ }
+diff --git a/src/libANGLE/renderer/gl/TransformFeedbackGL.cpp b/src/libANGLE/renderer/gl/TransformFeedbackGL.cpp
+index 77b028b0bbee4dd6301811212798d254690669f8..2637abc4709849fc026befa6010bfb3e7971d278 100644
+--- a/src/libANGLE/renderer/gl/TransformFeedbackGL.cpp
++++ b/src/libANGLE/renderer/gl/TransformFeedbackGL.cpp
+@@ -129,38 +129,40 @@ void TransformFeedbackGL::syncActiveState(const gl::Context *context,
+ {
+     if (mIsActive != active)
+     {
+-        mIsActive = active;
+-        mIsPaused = false;
+-
+         mStateManager->bindTransformFeedback(GL_TRANSFORM_FEEDBACK, mTransformFeedbackID);
+-        if (mIsActive)
++
++        // Bind the program associated with this transform feedback for both BeginTransformFeedback
++        // and EndTransformFeedback (implementations disagree about what should happen if a
++        // different program is bound when calling EndTransformFeedback).  The previously bound
++        // program is not restored, as it may have been deleted since; useProgram() marks the
++        // program binding dirty so the current program is re-applied on the next draw.
++        mStateManager->useProgram(mActiveProgram);
++
++        if (active)
+         {
++            ASSERT(!mIsPaused);
+             ASSERT(primitiveMode != gl::PrimitiveMode::InvalidEnum);
+-            mStateManager->useProgram(mActiveProgram);
+             mFunctions->beginTransformFeedback(gl::ToGLenum(primitiveMode));
+         }
+         else
+         {
+-            // Implementations disagree about what should happen if a different program is bound
+-            // when calling EndTransformFeedback. We avoid the ambiguity by always re-binding the
+-            // program associated with this transform feedback.
+-            GLuint previousProgram = mStateManager->getProgramID();
+-            mStateManager->useProgram(mActiveProgram);
+             mFunctions->endTransformFeedback();
+-            // Restore the current program if we changed it.
+-            mStateManager->useProgram(previousProgram);
+         }
++
++        // mIsActive and mIsPaused are only updated after the native calls: useProgram() may call
++        // back into StateManagerGL::pauseTransformFeedback(), which must observe the state of the
++        // native transform feedback from before this transition.
++        mIsActive = active;
++        mIsPaused = false;
+     }
+ }
+ 
+-void TransformFeedbackGL::syncPausedState(bool paused) const
++bool TransformFeedbackGL::syncPausedState(bool paused) const
+ {
+     if (mIsActive && mIsPaused != paused)
+     {
+-        mIsPaused = paused;
+-
+         mStateManager->bindTransformFeedback(GL_TRANSFORM_FEEDBACK, mTransformFeedbackID);
+-        if (mIsPaused)
++        if (paused)
+         {
+             // If we're transitioning from active to paused, the currently bound program must be the
+             // one associated with this transform feedback.
+@@ -174,6 +176,12 @@ void TransformFeedbackGL::syncPausedState(bool paused) const
+             mStateManager->useProgram(mActiveProgram);
+             mFunctions->resumeTransformFeedback();
+         }
++
++        // As in syncActiveState(), mIsPaused is only updated after the native call because
++        // useProgram() may call back into StateManagerGL::pauseTransformFeedback().
++        mIsPaused = paused;
++        return true;
+     }
++    return false;
+ }
+ }  // namespace rx
+diff --git a/src/libANGLE/renderer/gl/TransformFeedbackGL.h b/src/libANGLE/renderer/gl/TransformFeedbackGL.h
+index f7236629a29886917abc7ea2f29414a7f2a7bb67..95364ae64c85b75b73007a57e3455c48a8529445 100644
+--- a/src/libANGLE/renderer/gl/TransformFeedbackGL.h
++++ b/src/libANGLE/renderer/gl/TransformFeedbackGL.h
+@@ -39,7 +39,8 @@ class TransformFeedbackGL : public TransformFeedbackImpl
+     void syncActiveState(const gl::Context *context,
+                          bool active,
+                          gl::PrimitiveMode primitiveMode) const;
+-    void syncPausedState(bool paused) const;
++    // Returns true if the native paused state changed.
++    bool syncPausedState(bool paused) const;
+ 
+   private:
+     const FunctionsGL *mFunctions;
+diff --git a/src/tests/capture_replay_tests/capture_replay_expectations.txt b/src/tests/capture_replay_tests/capture_replay_expectations.txt
+index e140de3836e70537651c1c244f26346b47be7d0e..54f043aea22384593da651f58beb7ec9126a424f 100644
+--- a/src/tests/capture_replay_tests/capture_replay_expectations.txt
++++ b/src/tests/capture_replay_tests/capture_replay_expectations.txt
+@@ -110,6 +110,7 @@
+ 
+ # Uses multiple contexts, don't want to run
+ 40096804 : OcclusionQueriesNoSurfaceTestES3.SwitchingContextsWithQuery/* = SKIP_FOR_CAPTURE
++582926167 : TransformFeedbackTest.LinkSharedProgramAcrossContextsWhileActive/* = SKIP_FOR_CAPTURE
+ 
+ # ES3_1
+ 42264706 : ProgramPipelineTest31.VerifyPpoLinkErrorSignalledCorrectly/* = FAIL
+diff --git a/src/tests/gl_tests/TransformFeedbackTest.cpp b/src/tests/gl_tests/TransformFeedbackTest.cpp
+index 243322c931c3b59f787aa3d6ffb166e4ce6e74b3..92a8d19e4e40b1dc3985d9c16cb4d34d8aa3de70 100644
+--- a/src/tests/gl_tests/TransformFeedbackTest.cpp
++++ b/src/tests/gl_tests/TransformFeedbackTest.cpp
+@@ -5537,6 +5537,431 @@ void main() {
+     glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
+ }
+ 
++struct ScopedTransformFeedbackEnd
++{
++    bool *active;
++    ~ScopedTransformFeedbackEnd()
++    {
++        if (*active)
++        {
++            glEndTransformFeedback();
++        }
++        glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0);
++        glUseProgram(0);
++    }
++};
++
++// On some GL drivers, drawing while transform feedback is paused corrupts driver state so draws
++// after glResumeTransformFeedback() fail to write to the transform feedback buffer even after
++// glEndTransformFeedback() (see OverrunWithPauseAndResume).  Tests that draw while paused still
++// verify the pre-pause draw's captured data (indices 0..2) on all configurations, and skip only
++// the post-resume draw's captured data (indices 3..5) on affected drivers.
++bool CanCaptureAfterResumeFollowingPausedDraw()
++{
++    // Fails on Adreno GL drivers.
++    if (IsOpenGL() && IsAdreno() && IsAndroid())
++    {
++        return false;
++    }
++
++    // Fails on Windows Intel GL drivers.  http://anglebug.com/42263296
++    if (IsOpenGL() && IsIntel() && IsWindows())
++    {
++        return false;
++    }
++
++    return true;
++}
++
++// Test that linking an unrelated program while transform feedback is active and unpaused keeps
++// program state synchronized when pausing transform feedback, switching programs, resuming, or
++// starting a subsequent transform feedback pass.
++//
++// Note: the shaders in the LinkOtherProgramWhileActive* tests are intentionally distinct from the
++// ones used elsewhere.  If an identical program was linked before (e.g. by another test on the
++// same display), the link may be served from the program cache.  That goes through
++// ProgramGL::load() instead of ProgramGL::postLinkJobImpl(), and would not exercise the bug.
++TEST_P(TransformFeedbackTest, LinkOtherProgramWhileActiveThenPauseAndDraw)
++{
++    constexpr char kXfbVS[] = R"(#version 300 es
++out float v_tf;
++void main()
++{
++    vec2 pos = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
++    gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
++    v_tf = float(gl_VertexID + 1);
++})";
++
++    constexpr char kRedFS[] = R"(#version 300 es
++precision mediump float;
++out vec4 color;
++void main()
++{
++    color = vec4(1.0, 0.0, 0.0, 1.0);
++})";
++
++    constexpr char kPlainVS[] = R"(#version 300 es
++void main()
++{
++    vec2 pos = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
++    gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
++})";
++
++    constexpr char kGreenFS[] = R"(#version 300 es
++precision mediump float;
++out vec4 color;
++void main()
++{
++    const float kGreenValue = 1.0;
++    color = vec4(0.0, kGreenValue, 0.0, 1.0);
++})";
++
++    std::vector<std::string> tfVaryings = {"v_tf"};
++    ANGLE_GL_PROGRAM_TRANSFORM_FEEDBACK(xfbProgram, kXfbVS, kRedFS, tfVaryings,
++                                        GL_INTERLEAVED_ATTRIBS);
++
++    glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, mTransformFeedback);
++    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, mTransformFeedbackBuffer);
++
++    bool xfbActive = false;
++    ScopedTransformFeedbackEnd xfbCleanup{&xfbActive};
++
++    glUseProgram(xfbProgram);
++    glBeginTransformFeedback(GL_TRIANGLES);
++    xfbActive = true;
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++
++    // Link an unrelated program while transform feedback is active and unpaused.
++    ANGLE_GL_PROGRAM(otherProgram, kPlainVS, kGreenFS);
++
++    glPauseTransformFeedback();
++    ASSERT_GL_NO_ERROR();
++
++    glUseProgram(otherProgram);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    ASSERT_GL_NO_ERROR();
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
++
++    // Resume transform feedback on the original program and capture a second primitive.
++    glUseProgram(xfbProgram);
++    glResumeTransformFeedback();
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    glEndTransformFeedback();
++    xfbActive = false;
++    ASSERT_GL_NO_ERROR();
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
++
++    {
++        const size_t expectedCount = CanCaptureAfterResumeFollowingPausedDraw() ? 6 : 3;
++        auto captured = MapBufferRange<const float>(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
++                                                    expectedCount * sizeof(float), GL_MAP_READ_BIT);
++        ASSERT_FALSE(captured.empty());
++        for (size_t i = 0; i < captured.size(); ++i)
++        {
++            EXPECT_EQ(static_cast<float>((i % 3) + 1), captured[i]) << "index " << i;
++        }
++        glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
++    }
++
++    // Start a second transform feedback session on the same object after drawing with otherProgram.
++    glUseProgram(otherProgram);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    const std::array<float, 3> kZeroData = {0.0f, 0.0f, 0.0f};
++    glBufferSubData(GL_TRANSFORM_FEEDBACK_BUFFER, 0, sizeof(kZeroData), kZeroData.data());
++    glUseProgram(xfbProgram);
++    glBeginTransformFeedback(GL_TRIANGLES);
++    xfbActive = true;
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    glEndTransformFeedback();
++    xfbActive = false;
++    ASSERT_GL_NO_ERROR();
++
++    {
++        auto captured = MapBufferRange<const float>(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
++                                                    3 * sizeof(float), GL_MAP_READ_BIT);
++        ASSERT_FALSE(captured.empty());
++        for (size_t i = 0; i < captured.size(); ++i)
++        {
++            EXPECT_EQ(static_cast<float>(i + 1), captured[i]) << "index " << i;
++        }
++        glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
++    }
++}
++
++// Test that linking unrelated programs while transform feedback is active and unpaused preserves
++// transform feedback capture on subsequent draws and clean termination without explicit pause.
++TEST_P(TransformFeedbackTest, LinkOtherProgramWhileActiveAndContinueCapture)
++{
++    constexpr char kXfbVS[] = R"(#version 300 es
++out float v_tf;
++void main()
++{
++    vec2 pos = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
++    gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
++    v_tf = float(gl_VertexID + 10);
++})";
++
++    constexpr char kRedFS[] = R"(#version 300 es
++precision mediump float;
++out vec4 color;
++void main()
++{
++    color = vec4(1.0, 0.0, 0.0, 1.0);
++})";
++
++    constexpr char kPlainVS[] = R"(#version 300 es
++void main()
++{
++    vec2 pos = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
++    gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
++})";
++
++    constexpr char kBlueFS[] = R"(#version 300 es
++precision mediump float;
++out vec4 color;
++void main()
++{
++    const float kBlueValue = 1.0;
++    color = vec4(0.0, 0.0, kBlueValue, 1.0);
++})";
++
++    constexpr char kYellowFS[] = R"(#version 300 es
++precision mediump float;
++out vec4 color;
++void main()
++{
++    const float kYellowValue = 1.0;
++    color = vec4(kYellowValue, kYellowValue, 0.0, 1.0);
++})";
++
++    std::vector<std::string> tfVaryings = {"v_tf"};
++    ANGLE_GL_PROGRAM_TRANSFORM_FEEDBACK(xfbProgram, kXfbVS, kRedFS, tfVaryings,
++                                        GL_INTERLEAVED_ATTRIBS);
++
++    glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, mTransformFeedback);
++    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, mTransformFeedbackBuffer);
++
++    bool xfbActive = false;
++    ScopedTransformFeedbackEnd xfbCleanup{&xfbActive};
++
++    glUseProgram(xfbProgram);
++    glBeginTransformFeedback(GL_TRIANGLES);
++    xfbActive = true;
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++
++    // Link an unrelated program and continue drawing with active transform feedback on xfbProgram.
++    ANGLE_GL_PROGRAM(blueProgram, kPlainVS, kBlueFS);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++
++    // Link and delete a temporary program before ending transform feedback.
++    {
++        ANGLE_GL_PROGRAM(tempProgram, kPlainVS, kYellowFS);
++    }
++    glEndTransformFeedback();
++    xfbActive = false;
++    ASSERT_GL_NO_ERROR();
++
++    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    ASSERT_GL_NO_ERROR();
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
++
++    // Create a new program (which may recycle the deleted native ID and hit the program cache) and
++    // verify its draw executes with synchronized program state.
++    ANGLE_GL_PROGRAM(cachedBlueProgram, kPlainVS, kBlueFS);
++    glUseProgram(cachedBlueProgram);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    ASSERT_GL_NO_ERROR();
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
++
++    auto captured = MapBufferRange<const float>(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 6 * sizeof(float),
++                                                GL_MAP_READ_BIT);
++    ASSERT_FALSE(captured.empty());
++    for (size_t i = 0; i < captured.size(); ++i)
++    {
++        EXPECT_EQ(static_cast<float>((i % 3) + 10), captured[i]) << "index " << i;
++    }
++    glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
++}
++
++// Test that creating a program on one context and linking it on a shared context in another
++// virtualization group while transform feedback is active keeps both contexts' program state
++// synchronized, including after the linking context is destroyed.
++TEST_P(TransformFeedbackTest, LinkSharedProgramAcrossContextsWhileActive)
++{
++    EGLWindow *window  = getEGLWindow();
++    EGLDisplay display = window->getDisplay();
++    EGLSurface surface = window->getSurface();
++
++    EGLint extraAttributes1[] = {EGL_CONTEXT_VIRTUALIZATION_GROUP_ANGLE, 1, EGL_NONE};
++    EGLint extraAttributes2[] = {EGL_CONTEXT_VIRTUALIZATION_GROUP_ANGLE, 2, EGL_NONE};
++    if (!IsEGLDisplayExtensionEnabled(display, "EGL_ANGLE_context_virtualization"))
++    {
++        extraAttributes1[0] = EGL_NONE;
++        extraAttributes2[0] = EGL_NONE;
++    }
++
++    EGLContext baseContext = eglGetCurrentContext();
++    EGLContext context1    = EGL_NO_CONTEXT;
++    EGLContext context2    = EGL_NO_CONTEXT;
++
++    struct ScopedContextCleanup
++    {
++        EGLDisplay display;
++        EGLSurface surface;
++        EGLContext baseContext;
++        EGLContext *context1;
++        EGLContext *context2;
++        ~ScopedContextCleanup()
++        {
++            eglMakeCurrent(display, surface, surface, baseContext);
++            if (*context2 != EGL_NO_CONTEXT)
++            {
++                eglDestroyContext(display, *context2);
++            }
++            if (*context1 != EGL_NO_CONTEXT)
++            {
++                eglDestroyContext(display, *context1);
++            }
++        }
++    } cleanup{display, surface, baseContext, &context1, &context2};
++
++    context1 = window->createContext(EGL_NO_CONTEXT, extraAttributes1);
++    ASSERT_NE(context1, EGL_NO_CONTEXT);
++    context2 = window->createContext(context1, extraAttributes2);
++    ASSERT_NE(context2, EGL_NO_CONTEXT);
++
++    constexpr char kXfbVS[] = R"(#version 300 es
++out float v_tf;
++void main()
++{
++    vec2 pos = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
++    gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
++    v_tf = float(gl_VertexID + 1);
++})";
++
++    constexpr char kPlainVS[] = R"(#version 300 es
++void main()
++{
++    vec2 pos = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
++    gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
++})";
++
++    constexpr char kRedFS[] = R"(#version 300 es
++precision mediump float;
++out vec4 color;
++void main()
++{
++    color = vec4(1.0, 0.0, 0.0, 1.0);
++})";
++
++    constexpr char kSharedUniformFS[] = R"(#version 300 es
++precision mediump float;
++uniform vec4 u_colorOffset;
++out vec4 color;
++void main()
++{
++    color = vec4(0.0, 1.0, 0.0, 1.0) + u_colorOffset;
++})";
++
++    ASSERT_EGL_TRUE(eglMakeCurrent(display, surface, surface, context1));
++    {
++        ANGLE_GL_PROGRAM(redProgram, kPlainVS, kRedFS);
++        glUseProgram(redProgram);
++        glDrawArrays(GL_TRIANGLES, 0, 3);
++        ASSERT_GL_NO_ERROR();
++        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
++
++        // Create and attach shaders for sharedProgram on context1 without linking yet.
++        GLShader sharedVS(GL_VERTEX_SHADER);
++        GLShader sharedFS(GL_FRAGMENT_SHADER);
++        const char *vsSrc = kPlainVS;
++        const char *fsSrc = kSharedUniformFS;
++        glShaderSource(sharedVS, 1, &vsSrc, nullptr);
++        glCompileShader(sharedVS);
++        glShaderSource(sharedFS, 1, &fsSrc, nullptr);
++        glCompileShader(sharedFS);
++
++        GLProgram sharedProgram;
++        glAttachShader(sharedProgram, sharedVS);
++        glAttachShader(sharedProgram, sharedFS);
++
++        // Switch to context2, start transform feedback, and link sharedProgram while active.
++        ASSERT_EGL_TRUE(eglMakeCurrent(display, surface, surface, context2));
++        {
++            std::vector<std::string> tfVaryings = {"v_tf"};
++            ANGLE_GL_PROGRAM_TRANSFORM_FEEDBACK(xfbProgram, kXfbVS, kRedFS, tfVaryings,
++                                                GL_INTERLEAVED_ATTRIBS);
++            GLTransformFeedback tf;
++            GLBuffer tfBuffer;
++            glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, tf);
++            glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, tfBuffer);
++            glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, 1024, nullptr, GL_DYNAMIC_COPY);
++            glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, tfBuffer);
++
++            bool xfbActive = false;
++            ScopedTransformFeedbackEnd xfbCleanup{&xfbActive};
++
++            glUseProgram(xfbProgram);
++            glBeginTransformFeedback(GL_TRIANGLES);
++            xfbActive = true;
++            glDrawArrays(GL_TRIANGLES, 0, 3);
++
++            glLinkProgram(sharedProgram);
++            GLint linkStatus = 0;
++            glGetProgramiv(sharedProgram, GL_LINK_STATUS, &linkStatus);
++            ASSERT_EQ(GL_TRUE, linkStatus);
++
++            glPauseTransformFeedback();
++            ASSERT_GL_NO_ERROR();
++
++            // Draw with sharedProgram using its zero-initialized uniform value (green).
++            glUseProgram(sharedProgram);
++            glDrawArrays(GL_TRIANGLES, 0, 3);
++            ASSERT_GL_NO_ERROR();
++            EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
++
++            glUseProgram(xfbProgram);
++            glResumeTransformFeedback();
++            glDrawArrays(GL_TRIANGLES, 0, 3);
++            glEndTransformFeedback();
++            xfbActive = false;
++            ASSERT_GL_NO_ERROR();
++
++            {
++                const size_t expectedCount = CanCaptureAfterResumeFollowingPausedDraw() ? 6 : 3;
++                auto captured =
++                    MapBufferRange<const float>(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
++                                                expectedCount * sizeof(float), GL_MAP_READ_BIT);
++                ASSERT_FALSE(captured.empty());
++                for (size_t i = 0; i < captured.size(); ++i)
++                {
++                    EXPECT_EQ(static_cast<float>((i % 3) + 1), captured[i]) << "index " << i;
++                }
++                glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
++            }
++        }
++
++        // Switch back to context1, destroy context2, and verify binding sharedProgram and updating
++        // its uniform on context1 still works properly.
++        ASSERT_EGL_TRUE(eglMakeCurrent(display, surface, surface, context1));
++        ASSERT_EGL_TRUE(eglDestroyContext(display, context2));
++        context2 = EGL_NO_CONTEXT;
++
++        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
++        glClear(GL_COLOR_BUFFER_BIT);
++        glUseProgram(sharedProgram);
++        GLint offsetLoc = glGetUniformLocation(sharedProgram, "u_colorOffset");
++        ASSERT_NE(-1, offsetLoc);
++        glUniform4f(offsetLoc, 0.0f, -1.0f, 1.0f, 0.0f);
++        glDrawArrays(GL_TRIANGLES, 0, 3);
++        ASSERT_GL_NO_ERROR();
++        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
++        glUseProgram(0);
++    }
++}
++
+ class HardenedTransformFeedbackTest : public TransformFeedbackTest
+ {
+   public:

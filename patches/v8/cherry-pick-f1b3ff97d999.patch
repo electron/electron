@@ -1,0 +1,482 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Lippautz <mlippautz@chromium.org>
+Date: Thu, 12 Nov 2026 21:17:25 +0000
+Subject: [M158] [base] Reject invalid allocation sizes in RegionAllocator
+
+Original change's description:
+> [base] Reject invalid allocation sizes in RegionAllocator
+>
+> RegionAllocator and BoundedPageAllocator assumed all requested sizes
+> were non-zero and within the bounds of the managed region. Under memory
+> corruption, a negative size could underflow to a 0-sized region or wrap
+> around, violating internal tree invariants and causing memory corruption
+> or crashes.
+>
+> Guard against size == 0, size > whole_region_.size(), and invalid
+> trim/grow requests across RegionAllocator and BoundedPageAllocator.
+>
+> Fixed: 582865524
+> Change-Id: I1cedfc86aec54be99539b8f94d002cd36ab38f09
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8775950
+> Reviewed-by: Igor Sheludko <ishell@chromium.org>
+> Commit-Queue: Michael Lippautz <mlippautz@chromium.org>
+> Auto-Submit: Michael Lippautz <mlippautz@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#111850}
+
+(cherry picked from commit 27730a568cc152f235bf559f0dc1e2615657b349)
+
+Bug: 584998633,582865524
+Change-Id: I1cedfc86aec54be99539b8f94d002cd36ab38f09
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8805455
+Reviewed-by: Igor Sheludko <ishell@chromium.org>
+Commit-Queue: Michael Lippautz <mlippautz@chromium.org>
+Commit-Queue: Igor Sheludko <ishell@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.8@{#70}
+Cr-Branched-From: 50e276f4a8110c6458b7a8db41bd0ab91298741d-refs/heads/15.8.62@{#1}
+Cr-Branched-From: 325ad4b6259f4235ee5322c6d3bca9be85be564b-refs/heads/main@{#111169}
+
+Electron adaptation notes (44-x-y): Applied the M158 merge (crrev.com/c/8805455) of the same Change-Id. RegionAllocator::TrimRegion on this branch has no AddressRegion* free_region parameter, so the new whole_region_.size() bound check was inserted into the two-argument signature. In src/sandbox/testing.cc the surrounding upstream context lines registering MAP_TYPE / CLASS_BOILERPLATE_TYPE (and the literal-objects.h include) are not present on this branch and were not added; only the hunks of this fix (context-type loop, SCOPE_INFO_TYPE, ScopeInfo field offsets, scope-info.h include) were ported.
+
+diff --git a/src/base/bounded-page-allocator.cc b/src/base/bounded-page-allocator.cc
+index e471714da8e885ff1a903a337facf6e33bc801ac..95d5dacf59ef3b7087f9aee9a0fec87b02b29793 100644
+--- a/src/base/bounded-page-allocator.cc
++++ b/src/base/bounded-page-allocator.cc
+@@ -44,6 +44,11 @@ void* BoundedPageAllocator::AllocatePages(size_t size, size_t alignment,
+   DCHECK(IsAligned(alignment, region_allocator_.page_size()));
+   DCHECK(IsAligned(alignment, allocate_page_size_));
+ 
++  if (size == 0 || size > region_allocator_.size()) {
++    allocation_status_ = AllocationStatus::kRanOutOfReservation;
++    return nullptr;
++  }
++
+   Address address = RegionAllocator::kAllocationFailure;
+ 
+   Address hint_address = reinterpret_cast<Address>(hint.Address());
+@@ -103,9 +108,13 @@ bool BoundedPageAllocator::AllocatePagesAt(Address address, size_t size,
+                                            PageAllocator::Permission access) {
+   MutexGuard guard(&mutex_);
+ 
++  if (size == 0 || size > region_allocator_.size()) {
++    allocation_status_ = AllocationStatus::kHintedAddressTakenOrNotFound;
++    return false;
++  }
++
+   DCHECK(IsAligned(address, allocate_page_size_));
+   DCHECK(IsAligned(size, allocate_page_size_));
+-
+   DCHECK(region_allocator_.contains(address, size));
+ 
+   if (!region_allocator_.AllocateRegionAt(address, size)) {
+@@ -134,7 +143,7 @@ bool BoundedPageAllocator::ResizeAllocationAt(
+   DCHECK(IsAligned(old_size, commit_page_size_));
+   DCHECK(IsAligned(new_size, commit_page_size_));
+ 
+-  if (new_size < old_size) {
++  if (new_size < old_size || new_size > region_allocator_.size()) {
+     // Shrinking is not supported at the moment.
+     return false;
+   } else if (new_size == old_size) {
+@@ -175,6 +184,11 @@ bool BoundedPageAllocator::ReserveForSharedMemoryMapping(void* ptr,
+                                                          size_t size) {
+   MutexGuard guard(&mutex_);
+ 
++  if (size == 0 || size > region_allocator_.size()) {
++    allocation_status_ = AllocationStatus::kHintedAddressTakenOrNotFound;
++    return false;
++  }
++
+   Address address = reinterpret_cast<Address>(ptr);
+   DCHECK(IsAligned(address, allocate_page_size_));
+   DCHECK(IsAligned(size, commit_page_size_));
+@@ -201,6 +215,10 @@ bool BoundedPageAllocator::ReserveForSharedMemoryMapping(void* ptr,
+ }
+ 
+ bool BoundedPageAllocator::FreePages(void* raw_address, size_t size) {
++  if (size == 0 || size > region_allocator_.size()) {
++    return false;
++  }
++
+   // Careful: we are not locked here, do not touch BoundedPageAllocator
+   // metadata.
+   bool success;
+@@ -241,6 +259,10 @@ bool BoundedPageAllocator::FreePages(void* raw_address, size_t size) {
+ 
+ bool BoundedPageAllocator::ReleasePages(void* raw_address, size_t size,
+                                         size_t new_size) {
++  if (size == 0 || new_size >= size || size > region_allocator_.size()) {
++    return false;
++  }
++
+   Address address = reinterpret_cast<Address>(raw_address);
+   DCHECK(IsAligned(address, allocate_page_size_));
+ 
+diff --git a/src/base/region-allocator.cc b/src/base/region-allocator.cc
+index 82642f6ab8c3230fd281a7ba406a8b7835920e41..601d8d4d67412cb96f287053b0ebee0bf16d81f2 100644
+--- a/src/base/region-allocator.cc
++++ b/src/base/region-allocator.cc
+@@ -105,8 +105,8 @@ void RegionAllocator::FreeListRemoveRegion(Region* region) {
+ RegionAllocator::Region* RegionAllocator::Split(Region* region,
+                                                 size_t new_size) {
+   DCHECK(IsAligned(new_size, page_size_));
+-  DCHECK_NE(new_size, 0);
+-  DCHECK_GT(region->size(), new_size);
++  CHECK_NE(new_size, 0);
++  CHECK_GT(region->size(), new_size);
+ 
+   if (on_split_) on_split_(region->begin(), new_size);
+ 
+@@ -149,7 +149,7 @@ void RegionAllocator::Merge(AllRegionsSet::iterator prev_iter,
+ 
+ RegionAllocator::Address RegionAllocator::AllocateRegion(
+     size_t size, AllocationStrategy allocation_strategy) {
+-  DCHECK_NE(size, 0);
++  if (size == 0 || size > whole_region_.size()) return kAllocationFailure;
+   DCHECK(IsAligned(size, page_size_));
+ 
+   Region* region = nullptr;
+@@ -177,6 +177,7 @@ RegionAllocator::Address RegionAllocator::AllocateRegion(
+ 
+ RegionAllocator::Address RegionAllocator::AllocateRegion(
+     RandomNumberGenerator* rng, size_t size) {
++  if (size == 0 || size > whole_region_.size()) return kAllocationFailure;
+   if (free_size() >= max_load_for_randomization_) {
+     // There is enough free space for trying to randomize the address.
+     size_t random = 0;
+@@ -196,8 +197,8 @@ RegionAllocator::Address RegionAllocator::AllocateRegion(
+ 
+ bool RegionAllocator::AllocateRegionAt(Address requested_address, size_t size,
+                                        RegionState region_state) {
++  if (size == 0 || size > whole_region_.size()) return false;
+   DCHECK(IsAligned(requested_address, page_size_));
+-  DCHECK_NE(size, 0);
+   DCHECK(IsAligned(size, page_size_));
+   DCHECK_NE(region_state, RegionState::kFree);
+ 
+@@ -243,6 +244,7 @@ bool RegionAllocator::AllocateRegionAt(Address requested_address, size_t size,
+ 
+ RegionAllocator::Address RegionAllocator::AllocateAlignedRegion(
+     size_t size, size_t alignment) {
++  if (size == 0 || size > whole_region_.size()) return kAllocationFailure;
+   DCHECK(IsAligned(size, page_size_));
+   DCHECK(IsAligned(alignment, page_size_));
+   DCHECK_GE(alignment, page_size_);
+@@ -258,7 +260,7 @@ RegionAllocator::Address RegionAllocator::AllocateAlignedRegion(
+ 
+   if (!IsAligned(region->begin(), alignment)) {
+     size_t start = RoundUp(region->begin(), alignment);
+-    if (start + size > region->end()) {
++    if (start + size > region->end() || start + size < start) {
+       return kAllocationFailure;
+     }
+     region = Split(region, start - region->begin());
+@@ -281,6 +283,7 @@ RegionAllocator::Address RegionAllocator::AllocateAlignedRegion(
+ RegionAllocator::Address RegionAllocator::AllocateRegion(Address hint,
+                                                          size_t size,
+                                                          size_t alignment) {
++  if (size == 0 || size > whole_region_.size()) return kAllocationFailure;
+   DCHECK(IsAligned(alignment, page_size()));
+   DCHECK(IsAligned(hint, alignment));
+ 
+@@ -302,6 +305,7 @@ RegionAllocator::Address RegionAllocator::AllocateRegion(Address hint,
+ }
+ 
+ size_t RegionAllocator::TrimRegion(Address address, size_t new_size) {
++  if (new_size > whole_region_.size()) return 0;
+   DCHECK(IsAligned(new_size, page_size_));
+ 
+   AllRegionsSet::iterator region_iter = FindRegion(address);
+@@ -316,6 +320,10 @@ size_t RegionAllocator::TrimRegion(Address address, size_t new_size) {
+   // The region must not be in the free list.
+   DCHECK_EQ(free_regions_.find(*region_iter), free_regions_.end());
+ 
++  if (new_size >= region->size()) {
++    return 0;
++  }
++
+   if (new_size > 0) {
+     region = Split(region, new_size);
+     ++region_iter;
+@@ -354,6 +362,9 @@ size_t RegionAllocator::TrimRegion(Address address, size_t new_size) {
+ }
+ 
+ bool RegionAllocator::TryGrowRegion(Address address, size_t new_size) {
++  if (new_size == 0 || new_size > whole_region_.size()) {
++    return false;
++  }
+   DCHECK(IsAligned(new_size, page_size_));
+ 
+   AllRegionsSet::iterator region_iter = FindRegion(address);
+@@ -367,6 +378,10 @@ bool RegionAllocator::TryGrowRegion(Address address, size_t new_size) {
+ 
+   // The region must not be in the free list.
+   DCHECK_EQ(free_regions_.find(*region_iter), free_regions_.end());
++
++  if (new_size <= region->size()) {
++    return false;
++  }
+   DCHECK_LT(region->size(), new_size);
+ 
+   if (!AllocateRegionAt(region->end(), new_size - region->size())) {
+diff --git a/src/sandbox/testing.cc b/src/sandbox/testing.cc
+index 94d46e76dc9adb988aa3da518d8c3c422e1e15e5..aaddb3c6ee282f73446a9828c0115e79d1aad149 100644
+--- a/src/sandbox/testing.cc
++++ b/src/sandbox/testing.cc
+@@ -25,6 +25,7 @@
+ #include "src/objects/fixed-primitive-array-inl.h"
+ #include "src/objects/instance-type.h"
+ #include "src/objects/js-objects.h"
++#include "src/objects/scope-info.h"
+ #include "src/objects/tagged-field-inl.h"
+ #include "src/objects/templates.h"
+ #include "src/sandbox/sandbox.h"
+@@ -1501,7 +1502,12 @@ SandboxTesting::InstanceTypeMap& SandboxTesting::GetInstanceTypeMap() {
+     types["FIXED_DOUBLE_ARRAY_TYPE"] = FIXED_DOUBLE_ARRAY_TYPE;
+     types["WEAK_HOMOMORPHIC_FIXED_ARRAY_TYPE"] =
+         WEAK_HOMOMORPHIC_FIXED_ARRAY_TYPE;
+-    types["NATIVE_CONTEXT_TYPE"] = NATIVE_CONTEXT_TYPE;
++    for (std::underlying_type_t<InstanceType> context_type = FIRST_CONTEXT_TYPE;
++         context_type <= LAST_CONTEXT_TYPE; ++context_type) {
++      InstanceType instance_type = static_cast<InstanceType>(context_type);
++      types[ToString(instance_type)] = instance_type;
++    }
++    types["SCOPE_INFO_TYPE"] = SCOPE_INFO_TYPE;
+ #ifdef V8_ENABLE_WEBASSEMBLY
+     types["WASM_MODULE_OBJECT_TYPE"] = WASM_MODULE_OBJECT_TYPE;
+     types["WASM_INSTANCE_OBJECT_TYPE"] = WASM_INSTANCE_OBJECT_TYPE;
+@@ -1584,8 +1590,19 @@ SandboxTesting::FieldOffsetMap& SandboxTesting::GetFieldOffsetMap() {
+     fields[FIXED_ARRAY_TYPE]["data"] = FixedArray::kHeaderSize;
+     fields[WEAK_HOMOMORPHIC_FIXED_ARRAY_TYPE]["length"] =
+         offsetof(WeakFixedArray, length_);
++    for (std::underlying_type_t<InstanceType> context_type = FIRST_CONTEXT_TYPE;
++         context_type <= LAST_CONTEXT_TYPE; ++context_type) {
++      InstanceType instance_type = static_cast<InstanceType>(context_type);
++      fields[instance_type]["scope_info"] = Context::kScopeInfoOffset;
++      fields[instance_type]["previous"] = Context::kPreviousOffset;
++    }
+     fields[NATIVE_CONTEXT_TYPE]["microtask_queue"] =
+         NativeContext::kMicrotaskQueueOffset;
++    fields[SCOPE_INFO_TYPE]["flags"] = offsetof(ScopeInfo, flags_);
++    fields[SCOPE_INFO_TYPE]["parameter_count"] =
++        offsetof(ScopeInfo, parameter_count_);
++    fields[SCOPE_INFO_TYPE]["context_local_count"] =
++        offsetof(ScopeInfo, context_local_count_);
+ #ifdef V8_INTL_SUPPORT
+     fields[JS_SEGMENTS_TYPE]["icu_iterator_with_text"] =
+         offsetof(JSSegments, icu_iterator_with_text_);
+diff --git a/test/mjsunit/sandbox/regress/regress-582865524.js b/test/mjsunit/sandbox/regress/regress-582865524.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..6d13609f24fb6abe74ec7450edda5d1c4ef585da
+--- /dev/null
++++ b/test/mjsunit/sandbox/regress/regress-582865524.js
+@@ -0,0 +1,60 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --sandbox-testing --expose-gc
++
++const kHeapObjectTag = 1;
++const kSmiShift = 1;
++const kScopeInfoForceContextAllocation = 1 << 23;
++
++const kJSFunctionType = Sandbox.getInstanceTypeIdFor('JS_FUNCTION_TYPE');
++const kFunctionContextType =
++    Sandbox.getInstanceTypeIdFor('FUNCTION_CONTEXT_TYPE');
++const kScopeInfoType = Sandbox.getInstanceTypeIdFor('SCOPE_INFO_TYPE');
++
++const kContextOffset = Sandbox.getFieldOffset(kJSFunctionType, 'context');
++const kScopeInfoOffset =
++    Sandbox.getFieldOffset(kFunctionContextType, 'scope_info');
++const kScopeInfoFlagsOffset = Sandbox.getFieldOffset(kScopeInfoType, 'flags');
++const kScopeInfoContextLocalCountOffset =
++    Sandbox.getFieldOffset(kScopeInfoType, 'context_local_count');
++
++const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
++const read32 = address => memory.getUint32(address >>> 0, true);
++const write32 = (address, value) =>
++    memory.setUint32(address >>> 0, value >>> 0, true);
++
++function outer(mode) {
++  {
++    let local = 1;
++    if (mode === 1) return () => local;
++    return 0;
++  }
++}
++
++const closure = outer(1);
++const context =
++    read32(Sandbox.getAddressOf(closure) + kContextOffset) - kHeapObjectTag;
++const scopeInfo = read32(context + kScopeInfoOffset) - kHeapObjectTag;
++const savedFlags = read32(scopeInfo + kScopeInfoFlagsOffset);
++const savedCount = read32(scopeInfo + kScopeInfoContextLocalCountOffset);
++
++// Corrupt ScopeInfo to have a negative context local count, causing
++// Context::SizeFor to return -16, which underflows to a 0-sized region
++// allocation request in MemoryAllocator.
++write32(
++    scopeInfo + kScopeInfoFlagsOffset,
++    savedFlags | kScopeInfoForceContextAllocation);
++write32(scopeInfo + kScopeInfoContextLocalCountOffset, -8 << kSmiShift);
++
++try {
++  outer(2);
++} catch (e) {
++}
++
++// Restore ScopeInfo
++write32(scopeInfo + kScopeInfoFlagsOffset, savedFlags);
++write32(scopeInfo + kScopeInfoContextLocalCountOffset, savedCount);
++
++gc();
+diff --git a/test/unittests/base/region-allocator-unittest.cc b/test/unittests/base/region-allocator-unittest.cc
+index 3fadc225f2959e31388e0bf3e7cd4653461bdc2c..a4956ff9ca3590c6dc40335811d9bf042c9388d5 100644
+--- a/test/unittests/base/region-allocator-unittest.cc
++++ b/test/unittests/base/region-allocator-unittest.cc
+@@ -3,8 +3,10 @@
+ // found in the LICENSE file.
+ 
+ #include "src/base/region-allocator.h"
+-#include "test/unittests/test-utils.h"
+ 
++#include <limits>
++
++#include "test/unittests/test-utils.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ 
+ namespace v8 {
+@@ -504,5 +506,68 @@ TEST(RegionAllocatorTest, GetLargestFreeRegionSize) {
+   CHECK_EQ(ra.GetLargestFreeRegionSize(), 6 * kPageSize);
+ }
+ 
++TEST(RegionAllocatorTest, InvalidAllocationSizes) {
++  const size_t kPageSize = 4 * KB;
++  const size_t kPageCount = 16;
++  const size_t kSize = kPageSize * kPageCount;
++  const Address kBegin = static_cast<Address>(kPageSize * 153);
++
++  RegionAllocator ra(kBegin, kSize, kPageSize);
++  base::RandomNumberGenerator rng(12345);
++
++  const size_t invalid_sizes[] = {
++      0, kSize + kPageSize, std::numeric_limits<size_t>::max(),
++      static_cast<size_t>(-static_cast<intptr_t>(kPageSize))};
++
++  for (size_t invalid_size : invalid_sizes) {
++    CHECK_EQ(ra.AllocateRegion(invalid_size),
++             RegionAllocator::kAllocationFailure);
++    CHECK_EQ(ra.AllocateRegion(&rng, invalid_size),
++             RegionAllocator::kAllocationFailure);
++    CHECK(!ra.AllocateRegionAt(kBegin, invalid_size));
++    CHECK_EQ(ra.AllocateAlignedRegion(invalid_size, kPageSize),
++             RegionAllocator::kAllocationFailure);
++    CHECK_EQ(ra.AllocateRegion(kBegin, invalid_size, kPageSize),
++             RegionAllocator::kAllocationFailure);
++  }
++
++  // The allocator should remain fully functional and uncorrupted.
++  CHECK_EQ(ra.free_size(), kSize);
++  Address addr = ra.AllocateRegion(kPageSize);
++  CHECK_NE(addr, RegionAllocator::kAllocationFailure);
++  CHECK_EQ(ra.FreeRegion(addr), kPageSize);
++}
++
++TEST(RegionAllocatorTest, InvalidTrimAndGrow) {
++  const size_t kPageSize = 4 * KB;
++  const size_t kPageCount = 16;
++  const size_t kSize = kPageSize * kPageCount;
++  const Address kBegin = static_cast<Address>(kPageSize * 153);
++
++  RegionAllocator ra(kBegin, kSize, kPageSize);
++
++  Address addr = ra.AllocateRegion(4 * kPageSize);
++  CHECK_NE(addr, RegionAllocator::kAllocationFailure);
++
++  // Trimming to current or larger size should return 0.
++  CHECK_EQ(ra.TrimRegion(addr, 4 * kPageSize), 0);
++  CHECK_EQ(ra.TrimRegion(addr, 5 * kPageSize), 0);
++  CHECK_EQ(ra.TrimRegion(addr, kSize + kPageSize), 0);
++  CHECK_EQ(ra.TrimRegion(addr, std::numeric_limits<size_t>::max()), 0);
++
++  // Growing to current, smaller, or out-of-bounds size should return false.
++  CHECK(!ra.TryGrowRegion(addr, 0));
++  CHECK(!ra.TryGrowRegion(addr, 2 * kPageSize));
++  CHECK(!ra.TryGrowRegion(addr, 4 * kPageSize));
++  CHECK(!ra.TryGrowRegion(addr, kSize + kPageSize));
++  CHECK(!ra.TryGrowRegion(addr, std::numeric_limits<size_t>::max()));
++
++  // Valid trim and grow should still work.
++  CHECK_EQ(ra.TrimRegion(addr, 2 * kPageSize), 2 * kPageSize);
++  CHECK(ra.TryGrowRegion(addr, 3 * kPageSize));
++  CHECK_EQ(ra.FreeRegion(addr), 3 * kPageSize);
++  CHECK_EQ(ra.free_size(), kSize);
++}
++
+ }  // namespace base
+ }  // namespace v8
+diff --git a/test/unittests/utils/allocation-unittest.cc b/test/unittests/utils/allocation-unittest.cc
+index 84118a9835cc193ef0492f9b8344091f0fb00bfa..8a374507811256553ca3a6681bc1fc9cf5497592 100644
+--- a/test/unittests/utils/allocation-unittest.cc
++++ b/test/unittests/utils/allocation-unittest.cc
+@@ -12,6 +12,8 @@
+ #include <unistd.h>
+ #endif  // V8_OS_POSIX
+ 
++#include <limits>
++
+ #include "testing/gtest/include/gtest/gtest.h"
+ 
+ namespace v8 {
+@@ -232,5 +234,51 @@ TEST_F(AllocationTest, ResizeMemory) {
+   // memory.
+   CHECK_EQ(*byte_address, 0);
+ }
++
++TEST_F(AllocationTest, BoundedPageAllocatorInvalidSizes) {
++  v8::PageAllocator* page_allocator = v8::internal::GetPlatformPageAllocator();
++  constexpr size_t kReservationSize = 10 * NormalPage::kPageSize;
++
++  VirtualMemory reservation(
++      page_allocator, kReservationSize, v8::PageAllocator::AllocationHint(),
++      NormalPage::kPageSize, PageAllocator::Permission::kReadWrite);
++
++  base::BoundedPageAllocator bpa(
++      page_allocator, reservation.address(), kReservationSize,
++      NormalPage::kPageSize,
++      base::PageInitializationMode::kAllocatedPagesMustBeZeroInitialized,
++      base::PageFreeingMode::kMakeInaccessible);
++
++  const size_t invalid_sizes[] = {
++      0, kReservationSize + NormalPage::kPageSize,
++      std::numeric_limits<size_t>::max(),
++      static_cast<size_t>(-static_cast<intptr_t>(NormalPage::kPageSize))};
++
++  for (size_t invalid_size : invalid_sizes) {
++    CHECK_NULL(bpa.AllocatePages(nullptr, invalid_size, NormalPage::kPageSize,
++                                 PageAllocator::Permission::kReadWrite));
++    CHECK(!bpa.AllocatePagesAt(bpa.begin(), invalid_size,
++                               PageAllocator::Permission::kReadWrite));
++    CHECK(!bpa.ReserveForSharedMemoryMapping(
++        reinterpret_cast<void*>(bpa.begin()), invalid_size));
++    CHECK(!bpa.FreePages(reinterpret_cast<void*>(bpa.begin()), invalid_size));
++    CHECK(!bpa.ReleasePages(reinterpret_cast<void*>(bpa.begin()), invalid_size,
++                            0));
++  }
++
++  // ReleasePages with new_size >= size should fail gracefully.
++  CHECK(!bpa.ReleasePages(reinterpret_cast<void*>(bpa.begin()),
++                          NormalPage::kPageSize, NormalPage::kPageSize));
++  CHECK(!bpa.ReleasePages(reinterpret_cast<void*>(bpa.begin()),
++                          NormalPage::kPageSize, 2 * NormalPage::kPageSize));
++
++  // The allocator should remain fully functional and uncorrupted.
++  void* allocated =
++      bpa.AllocatePages(nullptr, NormalPage::kPageSize, NormalPage::kPageSize,
++                        PageAllocator::Permission::kReadWrite);
++  CHECK_NOT_NULL(allocated);
++  CHECK(bpa.FreePages(allocated, NormalPage::kPageSize));
++}
++
+ }  // namespace internal
+ }  // namespace v8

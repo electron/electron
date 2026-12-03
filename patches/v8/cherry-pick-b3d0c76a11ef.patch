@@ -1,0 +1,206 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Darius Mercadier <dmercadier@chromium.org>
+Date: Wed, 18 Nov 2026 06:07:58 +0100
+Subject: [turbofan] Avoid hoisting TypeGuard in CommonOperatorRed::ReducePhi
+
+The underlying issue here is that TypeGuard in Turbofan doesn't
+have a control output, which means that it can move after a Merge.
+This means that there are no reasons in Turbofan why:
+
+            branch
+          /       \
+         /         \
+        ...        TypeGuard(o, Type::XXX)
+         \          /
+          \        /
+             Merge
+
+couldn't become:
+
+            branch
+          /       \
+         /         \
+        ...        ...
+         \          /
+          \        /
+             Merge
+        TypeGuard(o, Type::XXX)
+
+This is obviously wrong: the TypeGuard here might be valid only
+inside a specific side of the branch. But since TypeGuard doesn't
+have a control output, scheduling it after the Merge is valid (as
+far as Turbofan Sea of Nodes semantics goes).
+
+Fortunately, this is rarely an issue, because the scheduler will
+not naturally move TypeGuards after merges (even though, once again,
+it would be allowed).
+
+However, there is a case where the scheduler has no choice: when
+reducing a `0 < v ? v : 0 - v` Phi to `Word32Select`: the Phi inputs
+don't need to dominate the Phi itself but each come from a different
+predecessor. But inputs of a Select need to dominate the select,
+which leaves the scheduler with no choice but to pull the TypeGuard
+down past a merge.
+
+This fix is a band-aid for this specific case: it prevents this
+reduction from pulling TypeGuards down. As far as I can see,
+there are no other optimizations of Turbofan that could cause the
+same issue. And Turbofan is going away very soon, so I don't mind
+doing this band-aid rather than the proper fix which would be to add
+a control output to TypeGuard.
+
+TAG=agy
+CONV=809d71f0-8ce0-4c78-a712-582106a65987
+
+Fixed: 585625640
+Change-Id: I7077e6c987cb13289bb5a86c3bac7c71c7dce4fc
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8814782
+Commit-Queue: Leszek Swirski <leszeks@chromium.org>
+Reviewed-by: Leszek Swirski <leszeks@chromium.org>
+Auto-Submit: Darius Mercadier <dmercadier@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112255}
+
+diff --git a/src/compiler/common-operator-reducer.cc b/src/compiler/common-operator-reducer.cc
+index b0f327ecf709a4d920352250a3f1860eb7ac5f2c..acaf3334c2f002416a3c15a579ef125e999f38f3 100644
+--- a/src/compiler/common-operator-reducer.cc
++++ b/src/compiler/common-operator-reducer.cc
+@@ -312,8 +312,19 @@ Reduction CommonOperatorReducer::ReducePhi(Node* node) {
+ 
+             if (machine()->Word32Select().IsSupported()) {
+               // Select positive value with conditional move if is supported.
++              // If {vfalse}'s left input (0) is wrapped in a value identity
++              // (e.g. TypeGuard pinned inside {if_false}), we cannot reuse
++              // {vfalse} directly at {merge} as doing so would hoist it out of
++              // {if_false}. Create a fresh Int32Sub using the unwrapped
++              // constant instead.
++              Node* false_value = vfalse;
++              if (NodeProperties::IsValueIdentity(mvfalse.left().node())) {
++                Node* zero = graph()->NewNode(common()->Int32Constant(0));
++                false_value =
++                    graph()->NewNode(machine()->Int32Sub(), zero, vtrue);
++              }
+               Node* abs = graph()->NewNode(machine()->Word32Select().op(), cond,
+-                                           vtrue, vfalse);
++                                           vtrue, false_value);
+               return Replace(abs);
+             } else {
+               // Generate absolute integer value.
+diff --git a/src/compiler/node-properties.h b/src/compiler/node-properties.h
+index a9673b43c36639ea895da3f60f2ec7ad433761d6..8c953e309f1ec280ef0a852d3d560fbaf418051c 100644
+--- a/src/compiler/node-properties.h
++++ b/src/compiler/node-properties.h
+@@ -134,10 +134,10 @@ class V8_EXPORT_PRIVATE NodeProperties {
+ 
+   // Returns whether the node acts as the identity function on a value
+   // input. The input that is passed through is returned via {out_value}.
+-  static bool IsValueIdentity(Node* node, Node** out_value) {
++  static bool IsValueIdentity(Node* node, Node** out_value = nullptr) {
+     switch (node->opcode()) {
+       case IrOpcode::kTypeGuard:
+-        *out_value = GetValueInput(node, 0);
++        if (out_value) *out_value = GetValueInput(node, 0);
+         return true;
+       default:
+         return false;
+diff --git a/test/mjsunit/regress/wasm/regress-585625640.js b/test/mjsunit/regress/wasm/regress-585625640.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..edb8bd70fdd257ce86197d92654e80cae2b80eab
+--- /dev/null
++++ b/test/mjsunit/regress/wasm/regress-585625640.js
+@@ -0,0 +1,96 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax
++
++d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
++
++const builder = new WasmModuleBuilder();
++builder.addFunction('id', kSig_i_i).addBody([kExprLocalGet, 0]).exportFunc();
++const id = builder.instantiate().exports.id;
++
++(function TestDeoptAndVerifier() {
++  function f(x, a, obj, d) {
++    x = x | 0;
++    let y;
++    if (0 < x) {
++      a[0] = d;
++      y = x;
++    } else {
++      a[1] = obj;
++      y = (id(0) - x) | 0;
++    }
++    return y | 0;
++  }
++
++  const obj = {};
++  %PrepareFunctionForOptimization(f);
++  for (let i = 0; i < 5; i++) {
++    f(1, [1.1, 2.2, 3.3, 4.4], obj, 0.5);
++    f(0, [1.1, 2.2, 3.3, 4.4], obj, 0.5);
++  }
++  %OptimizeFunctionOnNextCall(f);
++
++  const a = [1.1, 2.2, 3.3, 4.4];
++  assertEquals(1, f(1, a, obj, 0.5));
++  assertTrue(%HasDoubleElements(a));
++  assertEquals(0.5, a[0]);
++  assertEquals(2.2, a[1]);
++})();
++
++(function TestHoistedElementsTransition() {
++  let leak0 = 0;
++  let leak1 = 0;
++  function f(x, a, b, o1, o2, d) {
++    if (a.length < 4 || b.length < 4) return -1;
++    let y, z0, z1;
++    x = x | 0;
++    if (0 < x) {
++      z0 = a[0];
++      z1 = a[1];
++      b[0] = d;
++      y = x;
++    } else {
++      a[0] = o1;
++      a[1] = o2;
++      b[2] = o1;
++      y = (id(0) - x) | 0;
++      z0 = 1337.7;
++      z1 = 1338.8;
++    }
++    leak0 = z0;
++    leak1 = z1;
++    return y | 0;
++  }
++
++  const source = [1.2, 2.3, 3.4, 4.5];
++  const makeArr = () => source.slice();
++  const o1 = {};
++  const o2 = {};
++
++  const floats = new Float64Array(1);
++  const ints = new Uint32Array(floats.buffer);
++  ints[0] = 0x12345678;
++  ints[1] = 0x42;
++  const d = floats[0];
++
++  %PrepareFunctionForOptimization(f);
++  for (let i = 0; i < 10; i++) {
++    f(i & 1 ? i : -i, makeArr(), makeArr(), o1, o2, d);
++  }
++  %OptimizeFunctionOnNextCall(f);
++
++  const a = makeArr();
++  const b = makeArr();
++  assertEquals(1, f(1, a, b, o1, o2, d));
++  assertTrue(%HasDoubleElements(a));
++  assertTrue(%HasDoubleElements(b));
++  assertEquals(1.2, a[0]);
++  assertEquals(2.3, a[1]);
++  assertEquals(d, b[0]);
++  assertEquals(2.3, b[1]);
++  assertEquals(3.4, b[2]);
++  assertEquals(1.2, leak0);
++  assertEquals(2.3, leak1);
++})();

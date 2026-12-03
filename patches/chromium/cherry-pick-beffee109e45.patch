@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stacy Gaikovaia <gaiko@google.com>
+Date: Mon, 23 Nov 2026 13:28:59 -0800
+Subject: [cc/scheduler] No EarlyBMF when source disconnected
+
+There is a way to trick the scheduler into continuing to serve
+begin main frames after LayerTreeHostImpl destruction by timing
+ViewTransition calls with the SendEarlyFinalBeginMainFrame feature
+enabled.
+
+This CL closes the loophole.
+
+Bug: 576628035
+Change-Id: Ifbd7638831cdde286d61f58c4c9ed0f344e09cea
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8839333
+Reviewed-by: Jonathan Ross <jonross@chromium.org>
+Commit-Queue: Stacy Gaikovaia <gaiko@google.com>
+Cr-Commit-Position: refs/heads/main@{#1752440}
+
+Electron adaptation notes (44-x-y): cc/scheduler/scheduler.cc: the hunk conflicted on context because this branch computes the starting BeginFrameArgs inline in SendEarlyFinalBeginMainFrame() (last_dispatched_begin_main_frame_args_ / begin_impl_frame_tracker_ / pending_begin_frame_args_) rather than via LatestKnownBeginFrameArgs(); resolved by inserting the observing_begin_frame_source_ early-return guard verbatim before the branch's existing args computation. scheduler_unittest.cc applied unchanged.
+
+diff --git a/cc/scheduler/scheduler.cc b/cc/scheduler/scheduler.cc
+index ab5aa334d71d6fc8db7b2f34e82bf2c5c69c08e2..d9c4fb0140e27109f52b358f70f31bd78f61583e 100644
+--- a/cc/scheduler/scheduler.cc
++++ b/cc/scheduler/scheduler.cc
+@@ -195,6 +195,14 @@ void Scheduler::SetNeedsOneBeginImplFrame() {
+ // in the last renderer frame of a cross-document view transition.
+ void Scheduler::SendEarlyFinalBeginMainFrame() {
+   TRACE_EVENT0("cc", "Scheduler::SendEarlyFinalBeginMainFrame");
++
++  // If we are no longer observing a begin_frame_source that means that
++  // we either destroyed the LayerTreeFrameSink or ran the scheduler
++  // destructor already. No BeginMainFrame should be sent.
++  if (!observing_begin_frame_source_) {
++    return;
++  }
++
+   viz::BeginFrameArgs args = last_dispatched_begin_main_frame_args_;
+ 
+   // Ensure we start from the latest known args to avoid sequence number
+diff --git a/cc/scheduler/scheduler_unittest.cc b/cc/scheduler/scheduler_unittest.cc
+index a6fefdae6b3937a04f102e22de8f2d35dd9fc332..f438403a3f0c37e64a58354553c3afd0c24c196b 100644
+--- a/cc/scheduler/scheduler_unittest.cc
++++ b/cc/scheduler/scheduler_unittest.cc
+@@ -698,11 +698,11 @@ TEST_P(SchedulerTest, SendEarlyFinalBeginMainFrame_DuringIdle) {
+   EXPECT_ACTIONS("WillBeginImplFrame", "RemoveObserver(this)");
+   client_->Reset();
+ 
+-  // Send immediate last frame synthetically.
++  // Request an immediate begin main frame
+   scheduler_->SendEarlyFinalBeginMainFrame();
+ 
+-  EXPECT_TRUE(client_->IsInsideBeginImplFrame());
+-  EXPECT_ACTIONS("WillBeginImplFrame", "ScheduledActionSendBeginMainFrame");
++  EXPECT_FALSE(client_->IsInsideBeginImplFrame());
++  EXPECT_NO_ACTION();
+ }
+ 
+ TEST_P(SchedulerTest, SendEarlyFinalBeginMainFrame_HalfInterval) {

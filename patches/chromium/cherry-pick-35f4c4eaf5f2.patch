@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Flack <flackr@chromium.org>
+Date: Fri, 13 Nov 2026 13:21:31 -0800
+Subject: Forbid CSSAnimations::Cancel during animated style and update passes
+
+Flat-tree traversals while computing animated styles
+(StyleResolver::ApplyAnimatedStyle) or applying pending animation and
+timeline updates (PostStyleUpdateScope::ApplyAnimations) must operate on
+clean slot assignments and a stable flat tree. If a shadow root's slot
+assignment is unexpectedly left dirty entering those passes, lazy slot
+recalculation in Node::AssignedSlot() can detach unslotted subtrees and
+call CSSAnimations::Cancel() mid-iteration, clearing timeline and
+animation maps while they are being traversed.
+
+Track StyleEngine::InApplyAnimatedStyleScope alongside
+InApplyAnimationUpdateScope (including on child documents whose pending
+updates are drained by an outer PostStyleUpdateScope) and CHECK in
+CSSAnimations::Cancel() that neither pass is active.
+
+Bug: 584687200
+Change-Id: If5b4ea53471ba89aa016a72fa36ef8b4972cafe0
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8814622
+Reviewed-by: Vladimir Levin <vmpstr@chromium.org>
+Commit-Queue: Robert Flack <flackr@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1744462}
+
+Electron adaptation notes (44-x-y): the test-only file(s) third_party/blink/renderer/core/animation/css/css_animations_test.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/third_party/blink/renderer/core/animation/css/css_animations.cc b/third_party/blink/renderer/core/animation/css/css_animations.cc
+index 145453fdf9897088f050a5f627f4da7bc8eef5d7..18bea998c83124dbcc0136de9f5ee1b445c1d388 100644
+--- a/third_party/blink/renderer/core/animation/css/css_animations.cc
++++ b/third_party/blink/renderer/core/animation/css/css_animations.cc
+@@ -3191,6 +3191,7 @@ HeapVector<Member<Element>> CollectAncestorsToEnsure(Element& element,
+   Element* ancestor = &element;
+   do {
+     ancestor = LayoutTreeBuilderTraversal::ParentElement(*ancestor);
++    CHECK(ancestor);
+     ancestors.push_back(ancestor);
+   } while (ancestor != root);
+   return ancestors;
+@@ -3322,7 +3323,11 @@ const ComputedStyle& CSSAnimations::CalculateAfterChangeStyle(
+   return state.base_style;
+ }
+ 
+-void CSSAnimations::Cancel() {
++void CSSAnimations::Cancel(const Document& document) {
++  const StyleEngine& style_engine = document.GetStyleEngine();
++  CHECK(!style_engine.InApplyAnimatedStyle());
++  CHECK(!style_engine.InApplyAnimationUpdate());
++
+   for (const auto& running_animation : running_animations_) {
+     running_animation->animation->cancel();
+     running_animation->animation->Update(kTimingUpdateOnDemand);
+diff --git a/third_party/blink/renderer/core/animation/css/css_animations.h b/third_party/blink/renderer/core/animation/css/css_animations.h
+index 4fa7a49a7fa25de8b0e35451c447ce906ac30e8e..b47dea9b9ff26c7a693e829ea78b78940feb5356 100644
+--- a/third_party/blink/renderer/core/animation/css/css_animations.h
++++ b/third_party/blink/renderer/core/animation/css/css_animations.h
+@@ -154,7 +154,7 @@ class CORE_EXPORT CSSAnimations final {
+            pending_update_.IsEmpty();
+   }
+   bool HasTimelines() const { return !timeline_data_.IsEmpty(); }
+-  void Cancel();
++  void Cancel(const Document&);
+ 
+   void Trace(Visitor*) const;
+ 
+diff --git a/third_party/blink/renderer/core/css/post_style_update_scope.cc b/third_party/blink/renderer/core/css/post_style_update_scope.cc
+index 45092d010c6a0b5a462858f4f0ba5a94a4b1df59..86338186704b1595cb19abd0070bff2ff4d282e3 100644
+--- a/third_party/blink/renderer/core/css/post_style_update_scope.cc
++++ b/third_party/blink/renderer/core/css/post_style_update_scope.cc
+@@ -84,6 +84,8 @@ void PostStyleUpdateScope::ApplyAnimations() {
+     if (!element_animations) {
+       continue;
+     }
++    StyleEngine::InApplyAnimationUpdateScope element_apply_scope(
++        element->GetDocument().GetStyleEngine());
+     element_animations->CssAnimations().MaybeApplyPendingUpdate(element.Get());
+   }
+ 
+diff --git a/third_party/blink/renderer/core/css/resolver/style_resolver.cc b/third_party/blink/renderer/core/css/resolver/style_resolver.cc
+index 99b87306e9ddad4aa00ad6e4626d35b82427459e..be74c920e42f4559a593601a8a014caadeae1827 100644
+--- a/third_party/blink/renderer/core/css/resolver/style_resolver.cc
++++ b/third_party/blink/renderer/core/css/resolver/style_resolver.cc
+@@ -2586,6 +2586,9 @@ bool StyleResolver::ApplyAnimatedStyle(
+     return false;
+   }
+ 
++  StyleEngine::InApplyAnimatedStyleScope in_apply_animated_style_scope(
++      GetDocument().GetStyleEngine());
++
+   if (HasTimelines(state)) {
+     CSSAnimations::CalculateTimelineUpdate(
+         state.AnimationUpdate(), *animating_element, state.StyleBuilder());
+diff --git a/third_party/blink/renderer/core/css/style_engine.h b/third_party/blink/renderer/core/css/style_engine.h
+index d337f27b07dbef668b40a4f08ac24c2a976691fe..dd0992a78c8afbc892b945ba5dbb59286610ee15 100644
+--- a/third_party/blink/renderer/core/css/style_engine.h
++++ b/third_party/blink/renderer/core/css/style_engine.h
+@@ -431,6 +431,19 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
+   bool HasViewportDependentMediaQueries();
+   bool HasViewportDependentPropertyRegistrations();
+ 
++  class InApplyAnimatedStyleScope {
++    STACK_ALLOCATED();
++
++   public:
++    explicit InApplyAnimatedStyleScope(StyleEngine& engine)
++        : auto_reset_(&engine.in_apply_animated_style_, true) {}
++
++   private:
++    base::AutoReset<bool> auto_reset_;
++  };
++
++  bool InApplyAnimatedStyle() const { return in_apply_animated_style_; }
++
+   class InApplyAnimationUpdateScope {
+     STACK_ALLOCATED();
+ 
+@@ -1082,6 +1095,7 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
+   bool in_scroll_markers_attachment_{false};
+   bool in_dom_removal_{false};
+   bool in_detach_scope_{false};
++  bool in_apply_animated_style_{false};
+   bool in_apply_animation_update_{false};
+   bool in_ensure_computed_style_{false};
+   bool viewport_style_dirty_{false};
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index d1cbf289107f01fad46230dd16c1fae81c5cd19d..42449ca60f7d83a70cfbe4de277784fc639140bc 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -4561,7 +4561,7 @@ void Element::RemovedFrom(ContainerNode& insertion_point) {
+     if (!GetDocument().StatePreservingAtomicMoveInProgress()) {
+       if (ElementAnimations* element_animations =
+               data->GetElementAnimations()) {
+-        element_animations->CssAnimations().Cancel();
++        element_animations->CssAnimations().Cancel(document);
+         element_animations->CssImageAnimations().Clear();
+       }
+     }
+@@ -4802,7 +4802,7 @@ void Element::DetachLayoutTree(bool performing_reattach) {
+     if (ElementAnimations* element_animations = data->GetElementAnimations()) {
+       if (!performing_reattach) {
+         DocumentLifecycle::DetachScope will_detach(GetDocument().Lifecycle());
+-        element_animations->CssAnimations().Cancel();
++        element_animations->CssAnimations().Cancel(GetDocument());
+         element_animations->CssImageAnimations().Clear();
+         element_animations->SetAnimationStyleChange(false);
+       }
+@@ -5667,7 +5667,7 @@ StyleRecalcChange Element::RecalcOwnStyle(
+         // means an animation set display:none, and an animation shouldn't
+         // cancel itself in this case.
+         if (base_is_display_none) {
+-          element_animations->CssAnimations().Cancel();
++          element_animations->CssAnimations().Cancel(GetDocument());
+           element_animations->CssImageAnimations().Clear();
+         }
+       }

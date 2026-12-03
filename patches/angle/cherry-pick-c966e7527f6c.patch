@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yuxin Hu <yuxinhu@google.com>
+Date: Thu, 5 Nov 2026 16:07:58 -0800
+Subject: Vulkan: Keep LoadOp as Load if resolve attachment is present
+
+For a renderpass that:
+1. Does not read from or write to the multisampled color attachment
+2. Has a subpass resolve that resolves the multisampled color
+   attachment to single-sampled color attachment.
+We should keep the LoadOp as Load, because the subpass resolve needs
+to read the multisampled color attachment data.
+
+Add a vulkan performance counter test to verify the loadOp is
+correctly applied to the renderpass.
+Add a test with the same GL operations to add coverage for all backends
+
+Bug: chromium:574210842
+Change-Id: I3b10dbe06b2caab45af2047169dddaceadf7dcd8
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8750162
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Reviewed-by: Amirali Abdolrashidi <abdolrashidi@google.com>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+
+diff --git a/src/libANGLE/renderer/vulkan/vk_helpers.cpp b/src/libANGLE/renderer/vulkan/vk_helpers.cpp
+index 41af449610f933808c3f3a4e3dfda62a811a521a..76eebb9e07821df45120415c8ca69313a84f6502 100644
+--- a/src/libANGLE/renderer/vulkan/vk_helpers.cpp
++++ b/src/libANGLE/renderer/vulkan/vk_helpers.cpp
+@@ -856,9 +856,13 @@ void RenderPassAttachment::finalizeLoadStore(ErrorContext *context,
+                     // afterwards)
+                     break;
+                 case RenderPassLoadOp::Load:
+-                    // Make sure the attachment is neither loaded nor stored (as it's neither used
+-                    // nor invalidated), if possible.
+-                    if (supportsLoadStoreOpNone)
++                    // If the render pass has an active subpass resolve attachment, keep loadOp
++                    // as Load so the resolve operation can read the source data; Otherwise,
++                    // loadOp can be optimized to None.
++                    // storeOp can still be optimized to None regardless of active subpass resolve
++                    // attachment, because the attachment was not modified (mAccess ==
++                    // ResourceAccess::Unused)
++                    if (supportsLoadStoreOpNone && !hasResolveAttachment)
+                     {
+                         *loadOp = RenderPassLoadOp::None;
+                     }
+diff --git a/src/tests/gl_tests/MultisampleTest.cpp b/src/tests/gl_tests/MultisampleTest.cpp
+index 1f0bc01de0e25040b9bfb5558b42f70c66bba879..739091d4772401dc578d6ee6435693a5ab871b95 100644
+--- a/src/tests/gl_tests/MultisampleTest.cpp
++++ b/src/tests/gl_tests/MultisampleTest.cpp
+@@ -1220,6 +1220,71 @@ TEST_P(MultisampleResolveTest, SwitchAttachmentsBeforeResolve)
+     EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::green);
+ }
+ 
++// Test that draw with glColorMask set to false on the multisampled FBO and then resolve. The
++// content in multisampled FBO before the masked draw should be applied to the resolve target
++TEST_P(MultisampleResolveTest, ColorMaskedDrawThenResolve)
++{
++    constexpr GLsizei kWidth  = 16;
++    constexpr GLsizei kHeight = 24;
++
++    // Multisampled framebuffer.
++    GLRenderbuffer msaaRenderbuffer;
++    glBindRenderbuffer(GL_RENDERBUFFER, msaaRenderbuffer);
++    glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_RGBA8, kWidth, kHeight);
++    GLFramebuffer msaaFBO;
++    glBindFramebuffer(GL_FRAMEBUFFER, msaaFBO);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
++                              msaaRenderbuffer);
++    EXPECT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++    // Single-sampled framebuffer, the resolve target.
++    GLTexture resolveTexture;
++    glBindTexture(GL_TEXTURE_2D, resolveTexture);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kWidth, kHeight);
++    GLFramebuffer resolveFBO;
++    glBindFramebuffer(GL_FRAMEBUFFER, resolveFBO);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, resolveTexture, 0);
++    EXPECT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++    ANGLE_GL_PROGRAM(redProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++    ANGLE_GL_PROGRAM(greenProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
++    glViewport(0, 0, kWidth, kHeight);
++
++    // Store red content to the multisampled color attachment.
++    glBindFramebuffer(GL_FRAMEBUFFER, msaaFBO);
++    glClearColor(0, 0, 1, 1);
++    glClear(GL_COLOR_BUFFER_BIT);
++    drawQuad(redProgram, essl1_shaders::PositionAttrib(), 0.5f);
++
++    // Store blue content to the resolved color attachment.
++    glBindFramebuffer(GL_FRAMEBUFFER, resolveFBO);
++    glClear(GL_COLOR_BUFFER_BIT);
++
++    // Flush the commands so far
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
++    ASSERT_GL_NO_ERROR();
++
++    // Issue a masked draw to multisampled framebuffer, which should not change the framebuffer
++    // content because color mask is GL_FALSE
++    glBindFramebuffer(GL_FRAMEBUFFER, msaaFBO);
++    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
++    drawQuad(greenProgram, essl1_shaders::PositionAttrib(), 0.5f);
++    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++
++    // Resolve into the single-sampled framebuffer
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFBO);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, msaaFBO);
++    glBlitFramebuffer(0, 0, kWidth, kHeight, 0, 0, kWidth, kHeight, GL_COLOR_BUFFER_BIT,
++                      GL_NEAREST);
++    ASSERT_GL_NO_ERROR();
++
++    // Reading the resolve target. The result must be the stored content
++    // of the multisampled attachment, which is the red quad drawn earlier
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, resolveFBO);
++    EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::red);
++    ASSERT_GL_NO_ERROR();
++}
++
+ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND_ES31_AND(
+     MultisampleTest,
+     ES3_VULKAN().enable(Feature::EmulatedPrerotation90),
+diff --git a/src/tests/gl_tests/VulkanPerformanceCounterTest.cpp b/src/tests/gl_tests/VulkanPerformanceCounterTest.cpp
+index b281a0b6d7859377b796c6c84bc1816b8cb44060..112307281103b2890558c47677aa3aa250168785 100644
+--- a/src/tests/gl_tests/VulkanPerformanceCounterTest.cpp
++++ b/src/tests/gl_tests/VulkanPerformanceCounterTest.cpp
+@@ -2757,6 +2757,80 @@ TEST_P(VulkanPerformanceCounterTest, ColorMaskedDraw)
+     EXPECT_COLOR_OP_COUNTERS(getPerfCounters(), expected);
+ }
+ 
++TEST_P(VulkanPerformanceCounterTest, ColorMaskedDrawThenSubpassResolve)
++{
++    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled(kPerfMonitorExtensionName));
++
++    constexpr GLsizei kSize = 16;
++
++    // Multisampled framebuffer.
++    GLRenderbuffer msaaRenderbuffer;
++    glBindRenderbuffer(GL_RENDERBUFFER, msaaRenderbuffer);
++    glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_RGBA8, kSize, kSize);
++    GLFramebuffer msaaFBO;
++    glBindFramebuffer(GL_FRAMEBUFFER, msaaFBO);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
++                              msaaRenderbuffer);
++    EXPECT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++    // Single-sampled framebuffer, the resolve target.
++    GLTexture resolveTexture;
++    glBindTexture(GL_TEXTURE_2D, resolveTexture);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kSize, kSize);
++    GLFramebuffer resolveFBO;
++    glBindFramebuffer(GL_FRAMEBUFFER, resolveFBO);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, resolveTexture, 0);
++    EXPECT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++    ANGLE_GL_PROGRAM(redProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++    ANGLE_GL_PROGRAM(greenProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
++    glViewport(0, 0, kSize, kSize);
++
++    // Store red content to the multisampled color attachment.
++    glBindFramebuffer(GL_FRAMEBUFFER, msaaFBO);
++    glClearColor(0, 0, 1, 1);
++    glClear(GL_COLOR_BUFFER_BIT);
++    drawQuad(redProgram, essl1_shaders::PositionAttrib(), 0.5f);
++
++    // Store blue content to the resolved color attachment.
++    glBindFramebuffer(GL_FRAMEBUFFER, resolveFBO);
++    glClear(GL_COLOR_BUFFER_BIT);
++
++    // Flush the commands so far
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
++    ASSERT_GL_NO_ERROR();
++
++    // In the following renderpass, the masked draw doesn't access the attachment, but the
++    // attachment is resolved in the same render pass, so the renderpass LoadOp must still be Load.
++    // The multisampled color attachment: LoadOp:Load, StoreOp:None
++    // The resolved color attachment: LoadOp:DontCare, StoreOp:Store
++    // Expect rpCount+1, color(Clears+0, Loads+1, LoadNones+0, Stores+1, StoreNones+1)
++    angle::VulkanPerfCounters expected;
++    setExpectedCountersForColorOps(getPerfCounters(), 1, 0, 1, 0, 1, 1, &expected);
++    expected.colorAttachmentResolves = getPerfCounters().colorAttachmentResolves + 1;
++
++    glBindFramebuffer(GL_FRAMEBUFFER, msaaFBO);
++    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
++    drawQuad(greenProgram, essl1_shaders::PositionAttrib(), 0.5f);
++    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++
++    // Resolve into the single-sampled framebuffer while the render pass is still open.
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFBO);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, msaaFBO);
++    glBlitFramebuffer(0, 0, kSize, kSize, 0, 0, kSize, kSize, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++    ASSERT_GL_NO_ERROR();
++
++    // Reading the resolve target ends the render pass.  The result must be the stored content
++    // of the multisampled attachment.
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, resolveFBO);
++    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::red);
++
++    EXPECT_EQ(expected.renderPasses, getPerfCounters().renderPasses);
++    EXPECT_EQ(expected.colorAttachmentResolves, getPerfCounters().colorAttachmentResolves);
++    EXPECT_COLOR_OP_COUNTERS(getPerfCounters(), expected);
++    ASSERT_GL_NO_ERROR();
++}
++
+ // Tests that discarded draws results in no load and store.
+ //
+ // - Scenario: rasterizer discard, draw

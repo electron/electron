@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charlie Lao <cclao@google.com>
+Date: Tue, 17 Nov 2026 19:14:59 -0800
+Subject: Vulkan: Derive texture usage flags from the image's format
+
+The format-dependent usage flags of a texture image (color attachment,
+depth/stencil attachment and input attachment) are initialized by
+ensureImageAllocated() based on the format it is given.  redefineLevel()
+passes the format of the level being specified, so these flags reflect
+whichever level was specified last.  The image is however created with
+the format of the base level, using those flags as they are.
+
+If the levels have different formats, the image may thus be created with
+usages its format does not support.  For example, with level 0 as RGBA4
+and level 1 as RGBA8 (specified last), the image for level 0 was created
+with RGBA4's sample-only format and the color attachment usage, which is
+invalid where that format is not renderable, such as R4G4B4A4 on NVIDIA.
+Conversely, the image could be created without usages its format
+supports.
+
+This change renames initImageUsageFlags() to
+updateFormatDependentImageUsageFlags() and makes it only update the
+format-dependent usage flags, leaving the others intact.  initImage()
+now calls it with the format of the image, so these flags are derived
+from the format the image is created with, while the usage flags that
+are added based on how the texture is used (such as storage) are kept.
+As before, ensureImageAllocated() resets the other usage flags to the
+transfer and sampled usages.  This allows the tests affected by this
+issue to be unsuppressed.
+
+Bug: angleproject:42266807
+Bug: angleproject:587407298
+Bug: chromium:580842459
+Change-Id: Ib120484c18af13b16827e97fb642187fe88028a1
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8831255
+Commit-Queue: Charlie Lao <cclao@google.com>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Reviewed-by: Yuxin Hu <yuxinhu@google.com>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+
+Electron adaptation notes (44-x-y): All code hunks (TextureVk.cpp and TextureVk.h: initImageUsageFlags() -> updateFormatDependentImageUsageFlags(), kFormatDependentImageUsageFlags, ensureImageAllocated() and initImage() changes) applied unchanged on top of the earlier Vulkan picks in this series; the milestone candidates 8854822/8854823/8857137 were not needed. src/tests/angle_end2end_tests_expectations.txt conflicted (context drift) and was taken from this branch, dropping the expectation updates.
+
+diff --git a/src/libANGLE/renderer/vulkan/TextureVk.cpp b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+index 35f8a2c845482a71767f7f77ad36dc7cb1efb828..9845e0a6043b935fb7fdb7722de93714787efcca 100644
+--- a/src/libANGLE/renderer/vulkan/TextureVk.cpp
++++ b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+@@ -38,6 +38,10 @@ namespace
+ constexpr VkImageUsageFlags kColorAttachmentImageFlags =
+     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+ 
++// The image usage flags that depend on the format (see updateFormatDependentImageUsageFlags()).
++constexpr VkImageUsageFlags kFormatDependentImageUsageFlags =
++    kColorAttachmentImageFlags | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
++
+ constexpr VkImageUsageFlags kDrawStagingImageFlags =
+     vk::kImageUsageTransferBits | kColorAttachmentImageFlags;
+ 
+@@ -2528,13 +2532,15 @@ void TextureVk::releaseAndDeleteImageAndViews(ContextVk *contextVk)
+     mDescriptorSetCacheManager.releaseKeys(contextVk->getRenderer());
+ }
+ 
+-void TextureVk::initImageUsageFlags(ContextVk *contextVk,
+-                                    const angle::Format &intendedFormat,
+-                                    angle::FormatID actualFormatID)
++void TextureVk::updateFormatDependentImageUsageFlags(ContextVk *contextVk,
++                                                     const angle::Format &intendedFormat,
++                                                     angle::FormatID actualFormatID)
+ {
+     ASSERT(actualFormatID != angle::FormatID::NONE);
+ 
+-    mImageUsageFlags = vk::kImageUsageTransferBits | VK_IMAGE_USAGE_SAMPLED_BIT;
++    // Only the usage flags that depend on the format are updated here.  The rest are kept as they
++    // are, as they are based on how the texture is used (such as storage).
++    mImageUsageFlags &= ~kFormatDependentImageUsageFlags;
+ 
+     // If the image has depth/stencil support, add those as possible usage.
+     vk::Renderer *renderer = contextVk->getRenderer();
+@@ -2574,8 +2580,9 @@ angle::Result TextureVk::ensureImageAllocated(ContextVk *contextVk, const vk::Fo
+         setImageHelper(contextVk, new vk::ImageHelper(), true);
+     }
+ 
+-    initImageUsageFlags(contextVk, format.getIntendedFormat(),
+-                        format.getActualImageFormatID(getRequiredFormatSupport()));
++    mImageUsageFlags = vk::kImageUsageTransferBits | VK_IMAGE_USAGE_SAMPLED_BIT;
++    updateFormatDependentImageUsageFlags(contextVk, format.getIntendedFormat(),
++                                         format.getActualImageFormatID(getRequiredFormatSupport()));
+ 
+     return angle::Result::Continue;
+ }
+@@ -4294,6 +4301,13 @@ angle::Result TextureVk::initImage(ContextVk *contextVk,
+ {
+     vk::Renderer *renderer = contextVk->getRenderer();
+ 
++    // The format-dependent usage flags (such as color attachment) are initialized based on the
++    // format of whichever level was last specified (see redefineLevel()), which is not necessarily
++    // the format the image is created with, i.e. that of the base level.  Derive them from the
++    // image's format instead.
++    updateFormatDependentImageUsageFlags(contextVk, angle::Format::Get(intendedImageFormatID),
++                                         actualImageFormatID);
++
+     // Create the image. For immutable texture, we always allocate the full immutable levels
+     // specified by texStorage call. Otherwise we only try to allocate from base to max levels.
+     const gl::ImageDesc *firstLevelDesc;
+diff --git a/src/libANGLE/renderer/vulkan/TextureVk.h b/src/libANGLE/renderer/vulkan/TextureVk.h
+index e57d01ead611524d50d6855f6c6f683b6dc39a70..f673c7558d43b0dd0555a4668154f8360922d0dd 100644
+--- a/src/libANGLE/renderer/vulkan/TextureVk.h
++++ b/src/libANGLE/renderer/vulkan/TextureVk.h
+@@ -617,9 +617,11 @@ class TextureVk : public TextureImpl, public angle::ObserverInterface
+ 
+     angle::Result ensureMutable(ContextVk *contextVk);
+     angle::Result refreshReadImageViews(ContextVk *contextVk);
+-    void initImageUsageFlags(ContextVk *contextVk,
+-                             const angle::Format &intendedFormat,
+-                             angle::FormatID actualFormatID);
++    // Updates the usage flags that depend on the format (i.e. attachment usages), leaving the
++    // other usage flags intact.
++    void updateFormatDependentImageUsageFlags(ContextVk *contextVk,
++                                              const angle::Format &intendedFormat,
++                                              angle::FormatID actualFormatID);
+     void handleImmutableSamplerTransition(const vk::ImageHelper *previousImage,
+                                           const vk::ImageHelper *nextImage);
+ 

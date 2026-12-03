@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lokbondo Kung <lokokung@google.com>
+Date: Thu, 5 Nov 2026 03:27:56 -0800
+Subject: [d3d12] Track shared texture usage when recording commands.
+
+- Prior to this change, the D3D12 backend only updated a shared
+  texture's last shared texture memory usage serial in
+  SynchronizeTextureBeforeUse(), which is called when the command list
+  is executed. However, the texture's initialized state is updated as
+  soon as the commands are recorded. If the command list was never
+  executed (e.g. because the submit failed or the device was lost),
+  EndAccess was not aware that the texture was used, and could report
+  it as initialized even though the commands initializing it never
+  ran.
+- This change instead updates the usage serial when the texture is
+  added to the shared texture list while recording, like the other
+  backends already do, and no longer updates it in
+  SynchronizeTextureBeforeUse(). This also avoids updating the usage
+  serial after the access already ended when EndAccess flushes the
+  pending commands.
+
+Bug: 577360270
+Change-Id: Ida95b9c6dd4ef57f593e0898d43d9f41e23eaec6
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/355035
+Auto-Submit: Loko Kung <lokokung@google.com>
+Reviewed-by: Antonio Maiorano <amaiorano@google.com>
+Reviewed-by: Corentin Wallez <cwallez@chromium.org>
+Commit-Queue: Antonio Maiorano <amaiorano@google.com>
+
+diff --git a/src/dawn/native/d3d12/TextureD3D12.cpp b/src/dawn/native/d3d12/TextureD3D12.cpp
+index d283f241a6d8f69a931330b5a4ef1c7201cddffb..a57805462aae57aff0f5110434295264450a86aa 100644
+--- a/src/dawn/native/d3d12/TextureD3D12.cpp
++++ b/src/dawn/native/d3d12/TextureD3D12.cpp
+@@ -429,7 +429,6 @@ MaybeError Texture::SynchronizeTextureBeforeUse(CommandRecordingContext* command
+     if (mKeyedMutex != nullptr) {
+         DAWN_TRY(commandContext->AcquireKeyedMutex(mKeyedMutex));
+     }
+-    mLastSharedTextureMemoryUsageSerial = queue->GetPendingCommandSerial();
+     return {};
+ }
+ 
+@@ -629,6 +628,9 @@ void Texture::HandleTransitionSpecialCases(CommandRecordingContext* commandConte
+     // See CommandRecordingContext::ExecuteCommandList.
+     if (mResourceAllocation.GetInfo().mMethod == AllocationMethod::kExternal) {
+         commandContext->AddToSharedTextureList(this);
++        // Track the usage of the texture immediately so that we know the texture was used in the
++        // current access even before the commands are actually submitted.
++        mLastSharedTextureMemoryUsageSerial = GetDevice()->GetQueue()->GetPendingCommandSerial();
+     }
+ }
+ 

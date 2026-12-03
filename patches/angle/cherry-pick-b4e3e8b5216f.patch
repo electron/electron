@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yuxin Hu <yuxinhu@google.com>
+Date: Fri, 6 Nov 2026 17:19:34 -0800
+Subject: Spirv: Use replacement Input varying for interpolate* built-in
+
+If we apply the spirv transformation that makes the varying precision
+match between shader stages, we may replace the original shader input
+varying with a replacement variable, and mark the original input
+varying variable with Private storage type. Then we modify the
+instructions that reference the original input varying to use Private
+storage type.
+However, this will generate incorrect shader code if we have
+interpolate* built-in functions calling on the input varying:
+
+Original shader:
+```
+in highp vec4 var;
+void main() {
+  interpolateAtCentroid(var);
+}
+```
+
+Transformed shader:
+```
+in mediump vec4 replacementVar;
+highp vec4 var;
+void main() {
+  var = replacementVar;
+  interpolateAtCentroid(var);
+}
+```
+
+The interpolate* built-in function requires the parameter storage type
+to be Input, but var has Private storage type.
+
+This change adds a "transformExtInst()" step in the
+SpirvVaryingPrecisionFixer transformer. If the current
+instruction is one of the interpolate* built-in functions,
+transformExtIns() will change the original input varying variable to
+the replacement variable, or to the access chain built on the
+replacement variable.
+
+This change also adds a "transformAccessChain()" step in the
+SpirvVaryingPrecisionFixer transformer. If there is an access chain
+instruction built on original input varying variable, adds an
+additional access chain instruction built on replacement variable,
+and save the mapping of "accessChainOnReplacement" to
+"accessChainOnOriginal", so that "transformExtInst()" step can retrieve
+the "accessChainOnReplacement".
+
+Regression tests are added. Skip the tests on bot devices where there
+are driver bugs on processing interpolate* built-in functions.
+
+Bug: chromium:580873376
+Change-Id: I2bfb99860f76def6eb0d3cd978023c3ac4e82569
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8761816
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Yuxin Hu <yuxinhu@google.com>
+
+Electron adaptation notes (44-x-y): the test-only file(s) src/tests/angle_end2end_tests_expectations.txt, src/tests/gl_tests/GLSLTest.cpp conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/src/libANGLE/renderer/vulkan/spv_utils.cpp b/src/libANGLE/renderer/vulkan/spv_utils.cpp
+index 90aeb22dc0bdb5359aeee6e1306a041ca5704cf7..c2bcb32312e752392d45bada3f169aee80e93b8e 100644
+--- a/src/libANGLE/renderer/vulkan/spv_utils.cpp
++++ b/src/libANGLE/renderer/vulkan/spv_utils.cpp
+@@ -1571,6 +1571,14 @@ class SpirvVaryingPrecisionFixer final : angle::NonCopyable
+                                           spv::StorageClass storageClass,
+                                           spirv::Blob *blobOut);
+ 
++    TransformationState transformExtInst(const uint32_t *instruction, spirv::Blob *blobOut);
++
++    void transformAccessChain(spirv::IdResultType typeId,
++                              spirv::IdResult id,
++                              spirv::IdRef baseId,
++                              const spirv::IdRefList &indexList,
++                              spirv::Blob *blobOut);
++
+     void modifyEntryPointInterfaceList(EntryPointList entryPointList,
+                                        spirv::IdRefList *interfaceList);
+     void addDecorate(spirv::IdRef replacedId, spirv::Blob *blobOut);
+@@ -1644,6 +1652,53 @@ TransformationState SpirvVaryingPrecisionFixer::transformVariable(
+     return TransformationState::Unchanged;
+ }
+ 
++TransformationState SpirvVaryingPrecisionFixer::transformExtInst(const uint32_t *instruction,
++                                                                 spirv::Blob *blobOut)
++{
++    spirv::IdResultType typeId;
++    spirv::IdResult id;
++    spirv::IdRef set;
++    spirv::LiteralExtInstInteger extInst;
++    spirv::IdRefList operands;
++    spirv::ParseExtInst(instruction, &typeId, &id, &set, &extInst, &operands);
++
++    switch (extInst)
++    {
++        case spv::GLSLstd450InterpolateAtCentroid:
++        case spv::GLSLstd450InterpolateAtSample:
++        case spv::GLSLstd450InterpolateAtOffset:
++            ASSERT(operands.size() >= 1);
++            ASSERT(operands[0] < mFixedVaryingId.size());
++            if (mFixedVaryingId[operands[0]].valid())
++            {
++                operands[0] = mFixedVaryingId[operands[0]];
++                spirv::WriteExtInst(blobOut, typeId, id, set, extInst, operands);
++                return TransformationState::Transformed;
++            }
++            break;
++        default:
++            return TransformationState::Unchanged;
++    }
++    return TransformationState::Unchanged;
++}
++
++void SpirvVaryingPrecisionFixer::transformAccessChain(spirv::IdResultType typeId,
++                                                      spirv::IdResult id,
++                                                      spirv::IdRef baseId,
++                                                      const spirv::IdRefList &indexList,
++                                                      spirv::Blob *blobOut)
++{
++    ASSERT(baseId < mFixedVaryingId.size());
++    ASSERT(id < mFixedVaryingId.size());
++    if (mFixedVaryingId[baseId].valid())
++    {
++        mFixedVaryingId[id] = SpirvTransformerBase::GetNewId(blobOut);
++        spirv::WriteAccessChain(blobOut, typeId, mFixedVaryingId[id], mFixedVaryingId[baseId],
++                                indexList);
++    }
++    return;
++}
++
+ void SpirvVaryingPrecisionFixer::writeInputPreamble(
+     const std::vector<const ShaderInterfaceVariableInfo *> &variableInfoById,
+     gl::ShaderType shaderType,
+@@ -4830,6 +4885,13 @@ TransformationState SpirvTransformer::transformExtInstImport(const uint32_t *ins
+ 
+ TransformationState SpirvTransformer::transformExtInst(const uint32_t *instruction)
+ {
++    if (mOptions.useSpirvVaryingPrecisionFixer &&
++        mVaryingPrecisionFixer.transformExtInst(instruction, mSpirvBlobOut) ==
++            TransformationState::Transformed)
++    {
++        return TransformationState::Transformed;
++    }
++
+     sh::vk::spirv::NonSemanticInstruction inst;
+     if (!mNonSemanticInstructions.visitExtInst(instruction, &inst))
+     {
+@@ -5018,19 +5080,24 @@ TransformationState SpirvTransformer::transformAccessChain(const uint32_t *instr
+         }
+     }
+ 
+-    if (mOptions.useSpirvVaryingPrecisionFixer)
++    if (info->activeStages[mOptions.shaderType])
+     {
+-        if (info->activeStages[mOptions.shaderType] &&
++        if (!mOptions.useSpirvVaryingPrecisionFixer ||
+             info->useRelaxedPrecision == PrecisionAdjustmentEnum::kUnchanged)
+         {
+             return TransformationState::Unchanged;
+         }
+-    }
+-    else
+-    {
+-        if (info->activeStages[mOptions.shaderType])
++        // If the fragment shader calls following built-in functions:
++        // interpolateAtCentroid(inputVarying[index])
++        // interpolateAtOffset(inputVarying[index])
++        // interpolateAtSample(inputVarying[index])
++        // And we replace the inputVarying with replacementVarying, we need to generate access chain
++        // instruction on the replaceVarying so that we can modify the functions to take the
++        // replacementVarying[index].
++        if (mOptions.shaderType == gl::ShaderType::Fragment && info->varyingIsInput)
+         {
+-            return TransformationState::Unchanged;
++            mVaryingPrecisionFixer.transformAccessChain(typeId, id, baseId, indexList,
++                                                        mSpirvBlobOut);
+         }
+     }
+ 

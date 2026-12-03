@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kevin Ellis <kevers@google.com>
+Date: Mon, 9 Nov 2026 11:36:11 -0800
+Subject: Improve state validation during scroll timeline snapshot updates
+
+Resolving style-dependent timeline range offsets during snapshot
+validation constructs an ElementResolveContext, which can synchronously
+recalculate slot assignments and run callbacks that modify animations,
+triggers, or layout tree state.
+
+Update ScrollSnapshotTimeline::UpdateSnapshotInternal to snapshot
+triggers and animations into local HeapVectors before iterating and
+re-verify membership on each step. Update Animation::OnValidateSnapshot
+to compute range offset updates on local copies and re-check timeline,
+effect, and range state before applying them, and re-check
+GetComputedStyle() in TimelineOffset::ResolveLength after constructing
+ElementResolveContext.
+
+Bug: 580851141
+Change-Id: I0f48cdc590b118912c6fc222ac2abab821c36381
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8756574
+Commit-Queue: Kevin Ellis <kevers@chromium.org>
+Reviewed-by: David A <awogbemila@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1739435}
+
+Electron adaptation notes (44-x-y): the test-only file(s) third_party/blink/renderer/core/animation/scroll_timeline_test.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/third_party/blink/renderer/core/animation/animation.cc b/third_party/blink/renderer/core/animation/animation.cc
+index fcd1f9daba790fd0b4dca84b8161ef3f5fa994c6..367dffad248a8415149d9a7c666b91691e70df5f 100644
+--- a/third_party/blink/renderer/core/animation/animation.cc
++++ b/third_party/blink/renderer/core/animation/animation.cc
+@@ -2944,6 +2944,10 @@ void Animation::UpdateAutoAlignedStartTime() {
+ }
+ 
+ bool Animation::OnValidateSnapshot(bool snapshot_changed) {
++  if (!timeline_) {
++    return true;
++  }
++  AnimationTimeline* initial_timeline = timeline_;
+   bool needs_update = snapshot_changed;
+ 
+   // Track a change in duration and update hold time if required.
+@@ -2973,16 +2977,37 @@ bool Animation::OnValidateSnapshot(bool snapshot_changed) {
+     if (keyframe_effect->target()) {
+       if (style_dependent_range_start_) {
+         DCHECK(range_start_);
+-        range_changed |= range_start_->UpdateOffset(
+-            keyframe_effect->target(), style_dependent_range_start_);
++        TimelineOffset range_start = *range_start_;
++        CSSValue* range_start_css = style_dependent_range_start_;
++        bool updated = range_start.UpdateOffset(keyframe_effect->target(),
++                                                range_start_css);
++        if (timeline_ == initial_timeline && range_start_ &&
++            style_dependent_range_start_ == range_start_css) {
++          range_start_ = range_start;
++          range_changed |= updated;
++        }
+       }
+-      if (style_dependent_range_end_) {
++      // Updating a style-dependent offset may synchronously recalculate slot
++      // assignments and run script that detaches the animation or modifies its
++      // effect or range offsets.
++      if (style_dependent_range_end_ && timeline_ == initial_timeline &&
++          effect() == keyframe_effect && keyframe_effect->target()) {
+         DCHECK(range_end_);
+-        range_changed |= range_end_->UpdateOffset(keyframe_effect->target(),
+-                                                  style_dependent_range_end_);
++        TimelineOffset range_end = *range_end_;
++        CSSValue* range_end_css = style_dependent_range_end_;
++        bool updated =
++            range_end.UpdateOffset(keyframe_effect->target(), range_end_css);
++        if (timeline_ == initial_timeline && range_end_ &&
++            style_dependent_range_end_ == range_end_css) {
++          range_end_ = range_end;
++          range_changed |= updated;
++        }
+       }
+     }
+   }
++  if (timeline_ != initial_timeline) {
++    return true;
++  }
+ 
+   bool needs_new_start_time = false;
+   switch (CalculateAnimationPlayState()) {
+diff --git a/third_party/blink/renderer/core/animation/scroll_snapshot_timeline.cc b/third_party/blink/renderer/core/animation/scroll_snapshot_timeline.cc
+index f8a85309e060a94e93fa41d24f41571be17c4d10..e4257fe5150a9bae21a243e29e18e342a128d462 100644
+--- a/third_party/blink/renderer/core/animation/scroll_snapshot_timeline.cc
++++ b/third_party/blink/renderer/core/animation/scroll_snapshot_timeline.cc
+@@ -216,9 +216,10 @@ bool ScrollSnapshotTimeline::UpdateSnapshotInternal(bool service_animations) {
+     SetHasPendingCompositorUpdate(true);
+   }
+ 
+-  const HeapHashSet<WeakMember<Animation>>& animations = GetAnimations();
+-
+   auto should_skip_validation = [service_animations](Animation* animation) {
++    if (!animation->TimelineInternal()) {
++      return true;
++    }
+     // For scroll-driven aimations, we should avoid setting a deferred start
+     // time during the update snapshot phase. Instead wait for the validation
+     // phase post layout. Skipping OnValidateSnapshot here is necessary for not
+@@ -240,7 +241,7 @@ bool ScrollSnapshotTimeline::UpdateSnapshotInternal(bool service_animations) {
+     HeapVector<Member<TimelineTrigger>> triggers(GetTriggers());
+     HeapVector<Member<Animation>> animations_to_validate;
+     for (TimelineTrigger* trigger : triggers) {
+-      if (trigger->Update()) {
++      if (!GetTriggers().Contains(trigger) || trigger->Update()) {
+         continue;
+       }
+       snapshot_changed = true;
+@@ -256,7 +257,7 @@ bool ScrollSnapshotTimeline::UpdateSnapshotInternal(bool service_animations) {
+         }
+         // Avoid superfluous snapshot validation, by skipping the call if it
+         // will be invoked in the loop below.
+-        if (animations.Contains(animation) ||
++        if (GetAnimations().Contains(animation) ||
+             should_skip_validation(animation)) {
+           continue;
+         }
+@@ -266,7 +267,8 @@ bool ScrollSnapshotTimeline::UpdateSnapshotInternal(bool service_animations) {
+     for (Animation* animation : animations_to_validate) {
+       // A later TimelineTrigger::Update or earlier OnValidateSnapshot call may
+       // have cancelled `animation` and disassociated it from its trigger.
+-      if (animation->GetTriggers().empty()) {
++      if (animation->GetTriggers().empty() ||
++          should_skip_validation(animation)) {
+         continue;
+       }
+       animation->OnValidateSnapshot(true);
+@@ -274,8 +276,13 @@ bool ScrollSnapshotTimeline::UpdateSnapshotInternal(bool service_animations) {
+     update_triggers_ = false;
+   }
+ 
++  // Validating snapshots may update style-dependent range offsets and
++  // recalculate slot assignments, which can modify the timeline's animation
++  // set.
++  HeapVector<Member<Animation>> animations(GetAnimations());
+   for (Animation* animation : animations) {
+-    if (should_skip_validation(animation)) {
++    if (animation->TimelineInternal() != this ||
++        should_skip_validation(animation)) {
+       continue;
+     }
+     // Compute deferred start times and update animation timing if required.
+diff --git a/third_party/blink/renderer/core/animation/timeline_offset.cc b/third_party/blink/renderer/core/animation/timeline_offset.cc
+index 1c7b5d9600e9572adc06f7b1bae730659438c49e..5fddde71c1a6018241da56e43a19d748467980bd 100644
+--- a/third_party/blink/renderer/core/animation/timeline_offset.cc
++++ b/third_party/blink/renderer/core/animation/timeline_offset.cc
+@@ -247,6 +247,11 @@ Length TimelineOffset::ResolveLength(Element* element, const CSSValue* value) {
+     return Length::Fixed();
+   }
+   ElementResolveContext element_resolve_context(*element);
++  // Constructing ElementResolveContext walks the flat tree and may trigger slot
++  // assignment recalc, which can detach `element`'s layout tree.
++  if (!element->GetComputedStyle()) {
++    return Length::Fixed();
++  }
+   Document& document = element->GetDocument();
+   CSSToLengthConversionData::Flags ignored_flags = 0;
+ 

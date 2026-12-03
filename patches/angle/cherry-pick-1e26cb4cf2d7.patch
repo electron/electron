@@ -1,0 +1,339 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhenyao Mo <zmo@chromium.org>
+Date: Sun, 8 Nov 2026 10:39:52 -0800
+Subject: GL: Don't skip 3D texture recreation without glCopyImageSubData
+
+recreateTextureOnTexImage3dDepthIncrease works around a Qualcomm
+driver bug triggered when glTexImage3D increases the depth of a level
+of a mutable 3D texture in place. The workaround recreates the native
+texture and copies the other levels to it with glCopyImageSubData.
+However, it was skipped entirely when the driver lacks
+glCopyImageSubData (OpenGL ES 3.0/3.1 without GL_EXT_copy_image or
+GL_OES_copy_image), so the in-place redefinition still reached such
+drivers.
+
+Run the workaround regardless of glCopyImageSubData support. The new
+native texture does not need any copy when no other level has
+contents, which covers single-level textures. Otherwise, if
+glCopyImageSubData is unavailable, generate GL_INVALID_OPERATION
+before touching the texture instead of redefining the level in place.
+On hardened contexts such as WebGL contexts, this error loses the
+context, similar to the validating command decoder's
+lose_gl_context_when_increase_texture_3d_depth workaround.
+
+Add white box tests that simulate a driver without glCopyImageSubData
+and inspect the native texture to verify that it is recreated, or
+that the call fails and leaves the texture unchanged.
+
+Bug: chromium:568903530
+Change-Id: I6f508b7acb3f6a72ec9773588da8076ae796f07b
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8770418
+Reviewed-by: Kenneth Russell <kbr@chromium.org>
+Commit-Queue: Zhenyao Mo <zmo@chromium.org>
+Reviewed-by: Ran Wang <wangra@google.com>
+
+diff --git a/src/libANGLE/renderer/gl/TextureGL.cpp b/src/libANGLE/renderer/gl/TextureGL.cpp
+index 31317a56b2f82bdb5eec0eff2be496946cfaefe6..60d3dde49303f07b73dfb86a3b68b6f6ab4f3b9e 100644
+--- a/src/libANGLE/renderer/gl/TextureGL.cpp
++++ b/src/libANGLE/renderer/gl/TextureGL.cpp
+@@ -338,8 +338,7 @@ angle::Result TextureGL::setImageHelper(const gl::Context *context,
+     stateManager->bindTexture(getType(), mTextureID);
+ 
+     if (features.recreateTextureOnTexImage3dDepthIncrease.enabled &&
+-        getType() == gl::TextureType::_3D && !mState.getImmutableFormat() &&
+-        functions->copyImageSubData)
++        getType() == gl::TextureType::_3D && !mState.getImmutableFormat())
+     {
+         ANGLE_TRY(recreateTextureOnTexImage3DDepthIncreaseWorkaround(context, target, level, size));
+     }
+@@ -3234,6 +3233,23 @@ angle::Result TextureGL::recreateTextureOnTexImage3DDepthIncreaseWorkaround(
+         return angle::Result::Continue;
+     }
+ 
++    // The contents of the other levels are preserved in the new texture with glCopyImageSubData.
++    // If it is unavailable and any other level has contents, fail instead of letting the driver
++    // redefine the level in place, which is what triggers the driver bug.  On hardened contexts
++    // (such as WebGL contexts), this error loses the context.  Without other levels to preserve,
++    // the texture can still be recreated.
++    if (functions->copyImageSubData == nullptr)
++    {
++        for (size_t l = 0; l < mState.getImageDescs().size(); ++l)
++        {
++            ANGLE_CHECK(GetImplAs<ContextGL>(context),
++                        l == level || mState.getImageDesc(target, l).size.empty(),
++                        "Increasing the depth of a level of a 3D texture with other levels "
++                        "defined requires glCopyImageSubData.",
++                        GL_INVALID_OPERATION);
++        }
++    }
++
+     GLuint oldTextureID = mTextureID;
+ 
+     stateManager->bindTexture(getType(), oldTextureID);
+diff --git a/src/tests/angle_white_box_tests.gni b/src/tests/angle_white_box_tests.gni
+index b4a2f9847059d3fc952614bee5f503b8e7d5dff6..dc0b2ae11f79b6dd07c793a77db06b705d7431cb 100644
+--- a/src/tests/angle_white_box_tests.gni
++++ b/src/tests/angle_white_box_tests.gni
+@@ -16,7 +16,10 @@ angle_white_box_tests_win_sources = [
+   "gl_tests/D3D11InputLayoutCacheTest.cpp",
+   "gl_tests/D3DTextureTest.cpp",
+ ]
+-angle_white_box_tests_gl_sources = [ "gl_tests/GLReattachTextureToFboTest.cpp" ]
++angle_white_box_tests_gl_sources = [
++  "gl_tests/GLReattachTextureToFboTest.cpp",
++  "gl_tests/GLRecreateTextureOnTexImage3DDepthIncreaseTest.cpp",
++]
+ angle_white_box_tests_vulkan_sources = [
+   "gl_tests/VulkanDescriptorSetTest.cpp",
+   "gl_tests/VulkanFormatTablesTest.cpp",
+diff --git a/src/tests/gl_tests/GLRecreateTextureOnTexImage3DDepthIncreaseTest.cpp b/src/tests/gl_tests/GLRecreateTextureOnTexImage3DDepthIncreaseTest.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..898d8b887bffd53083a5a6df28d0af887e8d4a70
+--- /dev/null
++++ b/src/tests/gl_tests/GLRecreateTextureOnTexImage3DDepthIncreaseTest.cpp
+@@ -0,0 +1,245 @@
++//
++// Copyright 2026 The ANGLE Project Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// GLRecreateTextureOnTexImage3DDepthIncreaseTest:
++//   White box tests for the recreateTextureOnTexImage3dDepthIncrease workaround of the GL backend
++//   on drivers that do not support glCopyImageSubData.  When the workaround is enabled,
++//   glTexImage3D must never increase the depth of a level of a mutable 3D texture in place in the
++//   native driver.
++//
++
++#include "test_utils/ANGLETest.h"
++#include "test_utils/angle_test_instantiate.h"
++// 'None' is defined as 'struct None {};' in
++// third_party/googletest/src/googletest/include/gtest/internal/gtest-type-util.h.
++// But 'None' is also defined as a numeric constant 0L in <X11/X.h>.
++// So we need to include ANGLETest.h first to avoid this conflict.
++
++#include <vector>
++
++#include "common/angleutils.h"
++#include "libANGLE/Context.h"
++#include "libANGLE/Display.h"
++#include "libANGLE/renderer/gl/ContextGL.h"
++#include "libANGLE/renderer/gl/FunctionsGL.h"
++#include "libANGLE/renderer/gl/TextureGL.h"
++#include "test_utils/gl_raii.h"
++#include "util/EGLWindow.h"
++
++using namespace angle;
++
++namespace
++{
++constexpr GLsizei kSize = 4;
++
++// Makes glCopyImageSubData unavailable to the GL backend while in scope, like on drivers that
++// support neither OpenGL 4.3 / OpenGL ES 3.2 nor any of the copy image extensions.
++class ScopedNoCopyImageSubData final : angle::NonCopyable
++{
++  public:
++    explicit ScopedNoCopyImageSubData(const rx::FunctionsGL *functions)
++        : mFunctions(const_cast<rx::FunctionsGL *>(functions)),
++          mCopyImageSubData(mFunctions->copyImageSubData)
++    {
++        mFunctions->copyImageSubData = nullptr;
++    }
++    ~ScopedNoCopyImageSubData() { mFunctions->copyImageSubData = mCopyImageSubData; }
++
++  private:
++    rx::FunctionsGL *mFunctions;
++    decltype(rx::FunctionsGL::copyImageSubData) mCopyImageSubData;
++};
++
++class GLRecreateTextureOnTexImage3DDepthIncreaseTest : public ANGLETest<>
++{
++  protected:
++    GLRecreateTextureOnTexImage3DDepthIncreaseTest()
++    {
++        setWindowWidth(kSize);
++        setWindowHeight(kSize);
++        setConfigRedBits(8);
++        setConfigGreenBits(8);
++        setConfigBlueBits(8);
++        setConfigAlphaBits(8);
++    }
++
++    gl::Context *hackContext() const
++    {
++        egl::Display *display   = static_cast<egl::Display *>(getEGLWindow()->getDisplay());
++        gl::ContextID contextID = {
++            static_cast<GLuint>(reinterpret_cast<uintptr_t>(getEGLWindow()->getContext()))};
++        return display->getContextRef(contextID).get();
++    }
++
++    const rx::FunctionsGL *getFunctionsGL() const
++    {
++        // Hack the angle!
++        return rx::GetImplAs<rx::ContextGL>(hackContext())->getFunctions();
++    }
++
++    GLuint getNativeTextureID(GLuint texture) const
++    {
++        return rx::GetImplAs<rx::TextureGL>(hackContext()->getTexture({texture}))->getTextureID();
++    }
++
++    // Defines level 0 of |texture| as kSize x kSize x 2 filled with red, and level 1 as
++    // kSize/2 x kSize/2 x 1 filled with green.
++    void defineTwoLevels(GLuint texture)
++    {
++        glBindTexture(GL_TEXTURE_3D, texture);
++        const std::vector<GLColor> pixelsRed(kSize * kSize * 2, GLColor::red);
++        glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kSize, kSize, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     pixelsRed.data());
++        const std::vector<GLColor> pixelsGreen((kSize / 2) * (kSize / 2), GLColor::green);
++        glTexImage3D(GL_TEXTURE_3D, 1, GL_RGBA8, kSize / 2, kSize / 2, 1, 0, GL_RGBA,
++                     GL_UNSIGNED_BYTE, pixelsGreen.data());
++    }
++
++    // Redefines |level| of the 3D texture bound to GL_TEXTURE_3D with the size it has in
++    // defineTwoLevels(), except for a depth of 4, filled with blue.
++    void increaseLevelDepth(GLint level)
++    {
++        const GLsizei width = kSize >> level;
++        const std::vector<GLColor> pixelsBlue(width * width * 4, GLColor::blue);
++        glTexImage3D(GL_TEXTURE_3D, level, GL_RGBA8, width, width, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     pixelsBlue.data());
++    }
++
++    // Verifies that |level| of |texture| is |width| x |width| x |depth| and filled with |color|.
++    void verifyLevel(GLuint texture, GLint level, GLsizei width, GLsizei depth, GLColor color)
++    {
++        // Attaching a level other than the base level requires the texture to be mipmap complete.
++        glBindTexture(GL_TEXTURE_3D, texture);
++        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_BASE_LEVEL, level);
++        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, level);
++
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        for (GLint layer = 0; layer < depth; ++layer)
++        {
++            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, level, layer);
++            ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++            EXPECT_PIXEL_RECT_EQ(0, 0, width, width, color);
++        }
++
++        // The level does not have any more layers.
++        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, level, depth);
++        EXPECT_GLENUM_EQ(GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT,
++                         glCheckFramebufferStatus(GL_FRAMEBUFFER));
++        ASSERT_GL_NO_ERROR();
++
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    }
++};
++
++// Test that increasing the depth of the only level of a 3D texture recreates the native texture
++// when glCopyImageSubData is unavailable, as there are no other levels to copy to the new texture.
++TEST_P(GLRecreateTextureOnTexImage3DDepthIncreaseTest, SingleLevelWithoutCopyImageSubData)
++{
++    ScopedNoCopyImageSubData noCopyImageSubData(getFunctionsGL());
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_3D, texture);
++    const std::vector<GLColor> pixelsRed(kSize * kSize, GLColor::red);
++    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kSize, kSize, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 pixelsRed.data());
++    ASSERT_GL_NO_ERROR();
++    const GLuint nativeTextureID = getNativeTextureID(texture);
++
++    // Increase the depth from 1 to 4.
++    increaseLevelDepth(0);
++    ASSERT_GL_NO_ERROR();
++    EXPECT_NE(getNativeTextureID(texture), nativeTextureID);
++
++    verifyLevel(texture, 0, kSize, 4, GLColor::blue);
++}
++
++// Test that other levels defined with a zero extent do not prevent recreating the native texture
++// when glCopyImageSubData is unavailable, as they do not have any contents to copy.
++TEST_P(GLRecreateTextureOnTexImage3DDepthIncreaseTest, ZeroExtentLevelsWithoutCopyImageSubData)
++{
++    ScopedNoCopyImageSubData noCopyImageSubData(getFunctionsGL());
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_3D, texture);
++    const std::vector<GLColor> pixelsRed(kSize * kSize, GLColor::red);
++    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kSize, kSize, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 pixelsRed.data());
++    glTexImage3D(GL_TEXTURE_3D, 1, GL_RGBA8, kSize / 2, kSize / 2, 0, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 nullptr);
++    glTexImage3D(GL_TEXTURE_3D, 2, GL_RGBA8, 0, 0, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    ASSERT_GL_NO_ERROR();
++    const GLuint nativeTextureID = getNativeTextureID(texture);
++
++    // Increase the depth of level 0 from 1 to 4.
++    increaseLevelDepth(0);
++    ASSERT_GL_NO_ERROR();
++    EXPECT_NE(getNativeTextureID(texture), nativeTextureID);
++
++    verifyLevel(texture, 0, kSize, 4, GLColor::blue);
++}
++
++// Test that increasing the depth of a level of a 3D texture fails when glCopyImageSubData is
++// unavailable to copy the contents of the other levels to a new native texture.  The level must
++// not be redefined in place instead, and the texture must be left unchanged.
++TEST_P(GLRecreateTextureOnTexImage3DDepthIncreaseTest, MultipleLevelsWithoutCopyImageSubData)
++{
++    ScopedNoCopyImageSubData noCopyImageSubData(getFunctionsGL());
++
++    for (GLint levelToIncrease : {0, 1})
++    {
++        GLTexture texture;
++        defineTwoLevels(texture);
++        ASSERT_GL_NO_ERROR();
++        const GLuint nativeTextureID = getNativeTextureID(texture);
++
++        increaseLevelDepth(levelToIncrease);
++        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
++        EXPECT_EQ(getNativeTextureID(texture), nativeTextureID);
++
++        verifyLevel(texture, 0, kSize, 2, GLColor::red);
++        verifyLevel(texture, 1, kSize / 2, 1, GLColor::green);
++    }
++}
++
++// Test that redefining a level of a 3D texture without increasing its depth neither recreates the
++// native texture nor fails when glCopyImageSubData is unavailable, even if other levels are
++// defined.
++TEST_P(GLRecreateTextureOnTexImage3DDepthIncreaseTest, NoDepthIncreaseWithoutCopyImageSubData)
++{
++    ScopedNoCopyImageSubData noCopyImageSubData(getFunctionsGL());
++
++    GLTexture texture;
++    defineTwoLevels(texture);
++    ASSERT_GL_NO_ERROR();
++    const GLuint nativeTextureID = getNativeTextureID(texture);
++
++    // Redefine level 0 with the same depth.
++    const std::vector<GLColor> pixelsBlue(kSize * kSize * 2, GLColor::blue);
++    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kSize, kSize, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 pixelsBlue.data());
++    ASSERT_GL_NO_ERROR();
++    EXPECT_EQ(getNativeTextureID(texture), nativeTextureID);
++
++    // Redefine level 0 with a smaller depth.
++    const std::vector<GLColor> pixelsYellow(kSize * kSize, GLColor::yellow);
++    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kSize, kSize, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 pixelsYellow.data());
++    ASSERT_GL_NO_ERROR();
++    EXPECT_EQ(getNativeTextureID(texture), nativeTextureID);
++}
++
++// Disable VirtualizeBaseLevelAndMipchain, which manages the levels of the texture in separate
++// native textures and bypasses the workaround.
++ANGLE_INSTANTIATE_TEST(GLRecreateTextureOnTexImage3DDepthIncreaseTest,
++                       ES3_OPENGL()
++                           .enable(Feature::RecreateTextureOnTexImage3dDepthIncrease)
++                           .disable(Feature::VirtualizeBaseLevelAndMipchain),
++                       ES3_OPENGLES()
++                           .enable(Feature::RecreateTextureOnTexImage3dDepthIncrease)
++                           .disable(Feature::VirtualizeBaseLevelAndMipchain));
++GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLRecreateTextureOnTexImage3DDepthIncreaseTest);
++
++}  // anonymous namespace

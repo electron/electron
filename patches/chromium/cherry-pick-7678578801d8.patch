@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abhishek Madan <abhmadan@chromium.org>
+Date: Mon, 16 Nov 2026 11:29:33 -0800
+Subject: [M156] [FedCM] Return early if closing the pop-up destroys the view
+ or handler
+
+Original change's description:
+> [FedCM] Return early if closing the pop-up destroys the view or handler
+>
+> Previously, if closing the IdP pop-up window destroyed the view or the
+> RequestHandler, the caller kept using it. Now
+> FedCmAccountSelectionView::CloseModalDialog() closes the pop-up through
+> NotifyDelegate(), and RequestHandler's OnClose(), OnResolve() and
+> OnNativeAppLoginFinished() close it through ShowDialog(), which is now
+> [[nodiscard]]. They return early if the view or the RequestHandler was
+> destroyed, and OnResolve() returns false.
+>
+> OnNativeAppLoginFinished() is guarded only for consistency:
+> kLoginFinished comes only from Android, where CloseModalDialog() closes
+> the Custom Tab asynchronously.
+>
+> Add unit tests for the view, FedCmModalDialogView and the three
+> RequestHandler methods.
+>
+> Fixed: 574762567
+> Change-Id: I89c48b66fc258cbdee61f66044b51a1b37992974
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8667960
+> Commit-Queue: Abhishek Madan <abhmadan@chromium.org>
+> Reviewed-by: Yi Gu <yigu@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1735402}
+
+(cherry picked from commit 4f5d44b459bca0cd334d3f6304bdd98ee10234bf)
+
+Bug: 584579228,574762567
+Change-Id: I89c48b66fc258cbdee61f66044b51a1b37992974
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8807974
+Reviewed-by: Abhishek Madan <abhmadan@chromium.org>
+Commit-Queue: Abhishek Madan <abhmadan@chromium.org>
+Reviewed-by: Yi Gu <yigu@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2238}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Hand-ported from the M156 merge (8807974) because content/browser/webid/request_handler.{cc,h} do not exist here (the class is still webid::Request in request.{cc,h}). This branch lacks the Request::ShowDialog() helper introduced by https://chromium-review.googlesource.com/c/chromium/src/+/8329928 ("Guard dialog calls against reentrancy UAF", not merged to M152; its M152 merge 8409465 was never landed and contains conflict markers), so the helper was added minimally: the [[nodiscard]] bool ShowDialog(base::FunctionRef<bool()>) declaration (with the fix's comment and the base/functional/function_ref.h include) in request.h and its upstream definition (WeakPtr check around the callback) in request.cc, without refactoring the other existing dialog calls. OnClose() and OnResolve() now close the modal dialog through ShowDialog() and return early / return false if the Request was destroyed. The OnNativeAppLoginFinished() hunk was dropped because that method (native app login UI) does not exist on this branch. GetRpMode() kept returning rp_mode_ (no spec_ on this branch). The chrome/browser/ui/views/webid/* hunks (view and FedCmModalDialogView plus their unit tests) were dropped because Electron does not build chrome/. In request_unittest.cc the OnClose and OnResolve regression tests were added; the NativeAppLoginFinished test was dropped (feature absent).
+
+diff --git a/content/browser/webid/identity_registry_delegate.h b/content/browser/webid/identity_registry_delegate.h
+index 502fa640ab896a5f643b120931e53b0b614a12ee..48e867a11378a8721968f0197b347117e7affecb 100644
+--- a/content/browser/webid/identity_registry_delegate.h
++++ b/content/browser/webid/identity_registry_delegate.h
+@@ -34,6 +34,9 @@ class IdentityRegistryDelegate {
+   // associated WebContents).
+   // If `account_id` is nullopt, uses the account that was selected in the
+   // account chooser.
++  // Returns false if the token was not accepted, e.g. because the request is
++  // not waiting for one or because closing the modal dialog destroyed `this`.
++  // The IdP's `resolve()` promise is then rejected with a `NotAllowedError`.
+   virtual bool OnResolve(GURL idp_config_url,
+                          const std::optional<std::string>& account_id,
+                          blink::mojom::ResolveTokenParamsPtr params) = 0;
+diff --git a/content/browser/webid/request.cc b/content/browser/webid/request.cc
+index c41f4bc34585a44ef3ca70abea66c0b5f0c0e39d..38c6e09be7cc0dc25c99046c1a337c73d91a4210 100644
+--- a/content/browser/webid/request.cc
++++ b/content/browser/webid/request.cc
+@@ -2074,9 +2074,25 @@ base::WeakPtr<Request> Request::GetWeakPtr() {
+   return weak_ptr_factory_.GetWeakPtr();
+ }
+ 
++bool Request::ShowDialog(base::FunctionRef<bool()> show_dialog_callback) {
++  // Showing a FedCM UI may cause the tab to drop fullscreen or lose focus,
++  // during which the frame may be detached and this Request destroyed. Check
++  // that the Request is still alive before returning true.
++  base::WeakPtr<Request> weak_this = weak_ptr_factory_.GetWeakPtr();
++  if (!show_dialog_callback()) {
++    return false;
++  }
++  return weak_this != nullptr;
++}
++
+ void Request::OnClose() {
+   CHECK(request_service_->GetDialogController());
+-  request_service_->GetDialogController()->CloseModalDialog();
++  if (!ShowDialog([&]() {
++        request_service_->GetDialogController()->CloseModalDialog();
++        return true;
++      })) {
++    return;
++  }
+ 
+   // If we have not gotten a signin status change, abort the flow.
+   // The same goes if we did get a status change but the accounts fetch
+@@ -2119,7 +2135,12 @@ bool Request::OnResolve(GURL idp_config_url,
+     return false;
+   }
+ 
+-  controller->CloseModalDialog();
++  if (!ShowDialog([&]() {
++        controller->CloseModalDialog();
++        return true;
++      })) {
++    return false;
++  }
+ 
+   MarkUserAsSignedIn(idp_config_url, account_id.value_or(account_id_));
+ 
+diff --git a/content/browser/webid/request.h b/content/browser/webid/request.h
+index bca2cc069d1ee80b5488f7d9f890a5fc9774ab9e..24f01705aed2ed30b91ae7d4073eba433bb898c9 100644
+--- a/content/browser/webid/request.h
++++ b/content/browser/webid/request.h
+@@ -12,6 +12,7 @@
+ #include "base/containers/flat_map.h"
+ #include "base/containers/queue.h"
+ #include "base/functional/callback_forward.h"
++#include "base/functional/function_ref.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ref.h"
+ #include "base/memory/scoped_refptr.h"
+@@ -436,6 +437,15 @@ class CONTENT_EXPORT Request
+ 
+   blink::mojom::RpMode GetRpMode() const { return rp_mode_; }
+ 
++  // Runs `show_dialog_callback`, a call to the dialog controller. Returns true
++  // if it returned true, the `Request` was not destroyed, and its request did
++  // not complete. Dialog calls may destroy this `Request`: showing a FedCM UI
++  // may cause the tab to drop fullscreen or lose focus, during which the frame
++  // may be detached, and closing the pop-up may activate another tab, which can
++  // close a window that hosts the RP's frame. If this returns false, the caller
++  // must return early.
++  [[nodiscard]] bool ShowDialog(base::FunctionRef<bool()> show_dialog_callback);
++
+   // If the client metadata has not been received yet the UI may not be able to
+   // show a correct title, so we need to indicate that in the RelyingPartyData.
+   RelyingPartyData CreateRpData(bool client_metadata_received) const;
+diff --git a/content/browser/webid/request_unittest.cc b/content/browser/webid/request_unittest.cc
+index d022495262806a0ebf0d5523eae228c991f42c80..bf071f274ed69d62264c8391f324e62933faf99e 100644
+--- a/content/browser/webid/request_unittest.cc
++++ b/content/browser/webid/request_unittest.cc
+@@ -6619,6 +6619,69 @@ TEST_F(RequestTest, SuccessfulAuthZRequestWithPopUpWindow) {
+   EXPECT_FALSE(DidFetch(FetchedEndpoint::CLIENT_METADATA));
+ }
+ 
++// Tests that the `Request` isn't used after closing the popup destroys it,
++// e.g. if closing the popup activates another tab. Regression tests for
++// crbug.com/574762567.
++class RequestDestroyedDuringCloseModalDialogTest : public RequestTest {
++ protected:
++  // Sets a dialog controller whose `CloseModalDialog()` synchronously destroys
++  // the active `Request`. Returns the dialog controller so that tests can set
++  // more expectations on it.
++  base::WeakPtr<TestDialogController> SetDialogControllerThatDestroysRequest(
++      const MockConfiguration& config) {
++    auto dialog_controller = std::make_unique<TestDialogController>(config);
++    base::WeakPtr<TestDialogController> weak_dialog_controller =
++        dialog_controller->AsWeakPtr();
++    SetDialogController(std::move(dialog_controller));
++    EXPECT_CALL(*weak_dialog_controller, CloseModalDialog).WillOnce([this]() {
++      RequestService::GetOrCreateForCurrentDocument(main_test_rfh())
++          ->DestroyActiveRequestForTesting();
++    });
++    return weak_dialog_controller;
++  }
++};
++
++// Tests the continuation popup calling `close()`.
++TEST_F(RequestDestroyedDuringCloseModalDialogTest, OnClose) {
++  MockConfiguration config = kConfigurationValid;
++  config.continue_on = GURL(kProviderUrlFull).Resolve("/more-permissions.php");
++  base::WeakPtr<TestDialogController> dialog_controller =
++      SetDialogControllerThatDestroysRequest(config);
++  std::unique_ptr<WebContents> modal(CreateTestWebContents());
++  EXPECT_CALL(*dialog_controller, ShowModalDialog)
++      .WillOnce(Return(modal.get()));
++
++  RunDontWaitForCallback(kDefaultRequestParameters, config);
++  ASSERT_TRUE(request_);
++  request_->OnClose();
++  EXPECT_FALSE(request_);
++  // `OnClose()` returned early, before recording the pop-up result.
++  histogram_tester_.ExpectTotalCount("Blink.FedCm.ContinueOn.PopupWindowResult",
++                                     0);
++}
++
++// Tests the continuation popup calling `resolve()`.
++TEST_F(RequestDestroyedDuringCloseModalDialogTest, OnResolve) {
++  MockConfiguration config = kConfigurationValid;
++  config.continue_on = GURL(kProviderUrlFull).Resolve("/more-permissions.php");
++  base::WeakPtr<TestDialogController> dialog_controller =
++      SetDialogControllerThatDestroysRequest(config);
++  std::unique_ptr<WebContents> modal(CreateTestWebContents());
++  EXPECT_CALL(*dialog_controller, ShowModalDialog)
++      .WillOnce(Return(modal.get()));
++
++  RunDontWaitForCallback(kDefaultRequestParameters, config);
++  ASSERT_TRUE(request_);
++  EXPECT_FALSE(request_->OnResolve(GURL(kProviderUrlFull),
++                                   /*account_id=*/std::nullopt,
++                                   blink::mojom::ResolveTokenParams::NewToken(
++                                       base::Value("an-access-token"))));
++  EXPECT_FALSE(request_);
++  // `OnResolve()` returned early, before recording the pop-up result.
++  histogram_tester_.ExpectTotalCount("Blink.FedCm.ContinueOn.PopupWindowResult",
++                                     0);
++}
++
+ // Test the continuation popup calling close().
+ TEST_F(RequestTest, ContinuationPopupCallingClose) {
+   RequestParameters parameters = kDefaultRequestParameters;

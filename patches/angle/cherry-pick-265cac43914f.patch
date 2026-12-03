@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charlie Lao <cclao@google.com>
+Date: Fri, 6 Nov 2026 17:16:51 -0800
+Subject: Vulkan: Don't reformat image to new base level's format
+
+When the base level of a texture changes, respecifyImageStorage()
+decides whether to reformat the current image by comparing its actual
+format with that of the new base level.  This reformat path exists to
+convert the image to its renderable fallback format.  However, if the
+new base level has a different format than the levels held in the
+image, the image's data was converted to the new base level's format
+and staged back to the image's own levels.
+
+For example, with level 0 as RGBA8 and level 1 as RG8, changing the
+base level from 0 to 1 converted level 0's data to RG8.  Changing it
+back to 0 created a new RGBA8 image, in which the RG8 update was
+skipped as incompatible.  Level 0 was thus never written, and since it
+was considered initialized, no robust init clear was staged either,
+leaving stale memory to be sampled.
+
+This change makes the reformat decision and conversion use the image's
+own format.  If the base level changes to a level with a different
+format, the image's levels are now preserved as they are.  If the
+image's format switches to its renderable fallback format, its levels
+are still converted to that format.  Simply skipping the reformat when
+the two formats differ is not enough: the texture may become renderable
+while the base level is at a level with a different format, in which
+case the image's levels must still be converted to their fallback
+format.  A test is added for each scenario.
+
+Bug: chromium:580842459
+Change-Id: If7a79666c09e8a3ebef0e92c623175200e55355d
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8826132
+Commit-Queue: Charlie Lao <cclao@google.com>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+
+Electron adaptation notes (44-x-y): The TextureVk::respecifyImageStorage() hunk conflicted only on context (this branch's reformat condition was still written inline against getBaseLevelFormat()); resolved by taking the upstream block verbatim, i.e. the format is now taken from the image's own intended format via Renderer::getFormat(mImage->getIntendedFormatID()) and the canReformatImage/dstFormat/enabledLevelCount locals were introduced; the body after the condition (reinitImageAsRenderable / stageSelfAsSubresourceUpdates / releaseImage) is unchanged and identical to upstream. The M160 milestone candidate 8850924 was not needed. Test files src/tests/gl_tests/TextureTest.cpp and src/tests/angle_end2end_tests_expectations.txt conflicted (context drift) and were taken from this branch, dropping the new tests and expectation updates.
+
+diff --git a/src/libANGLE/renderer/vulkan/TextureVk.cpp b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+index a6af801e1fc457ff258dad37ccbe2fa1e2fc8b07..35f8a2c845482a71767f7f77ad36dc7cb1efb828 100644
+--- a/src/libANGLE/renderer/vulkan/TextureVk.cpp
++++ b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+@@ -3301,10 +3301,21 @@ angle::Result TextureVk::respecifyImageStorage(ContextVk *contextVk)
+     }
+     else
+     {
+-        const vk::Format &format = getBaseLevelFormat(contextVk->getRenderer());
+-        if (mImage->getActualFormatID() !=
+-                format.getActualImageFormatID(getRequiredFormatSupport()) &&
+-            mImage->getLevelCount() == getMipLevelCount(ImageMipLevels::EnabledLevels))
++        // Reformat the image only if its own format now requires a different actual format, i.e.
++        // the texture has switched to a renderable fallback format.  Note that the format of the
++        // image is used and not that of the base level.  If the base level has changed to a level
++        // with a different format, the image still holds the data of the previous levels, which
++        // must be preserved in their own format.  Converting them to the new base level's format
++        // would stage updates that are incompatible with those levels, leaving them uninitialized
++        // once the image is recreated for them.
++        const vk::Format &format =
++            contextVk->getRenderer()->getFormat(mImage->getIntendedFormatID());
++        const uint32_t enabledLevelCount = getMipLevelCount(ImageMipLevels::EnabledLevels);
++        const angle::Format &dstFormat   = format.getActualImageFormat(getRequiredFormatSupport());
++        const bool canReformatImage      = mImage->getActualFormatID() != dstFormat.id &&
++                                           mImage->getLevelCount() == enabledLevelCount;
++
++        if (canReformatImage)
+         {
+             ANGLE_TRY(reinitImageAsRenderable(contextVk, format));
+         }

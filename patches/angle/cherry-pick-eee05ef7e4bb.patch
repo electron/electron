@@ -1,0 +1,563 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhenyao Mo <zmo@chromium.org>
+Date: Tue, 3 Nov 2026 16:49:34 -0800
+Subject: GL: Fix layer-growth check in TextureGL::setStorage()
+
+The reattachTextureToFboAfterLayerIncrease check in setStorage() almost
+never fired: the frontend has already updated the image descs to the
+new storage size before calling into the backend, and the lookup was
+hardcoded to the 2D array target.
+
+Always signal TextureLayerCountIncreased for layered textures in
+setStorage(). Also fall back to glFramebufferTexture2D for the detach
+when glFramebufferTextureLayer is unavailable, since cube maps now
+reach this path.
+
+Add white box tests that check the native framebuffer attachment, and
+end2end tests for cube map and 3D textures.
+
+Bug: chromium:569165856
+Change-Id: Ib6501f0383d0c1ea57a7a1315653f00684ac530c
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8719086
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Zhenyao Mo <zmo@chromium.org>
+Reviewed-by: Kenneth Russell <kbr@chromium.org>
+
+diff --git a/src/libANGLE/renderer/gl/FramebufferGL.cpp b/src/libANGLE/renderer/gl/FramebufferGL.cpp
+index 4341be32db33211059bc4464f37fe3c6a0d32acd..11bb01d8409e0291adc576aae7179fc9a74b9531 100644
+--- a/src/libANGLE/renderer/gl/FramebufferGL.cpp
++++ b/src/libANGLE/renderer/gl/FramebufferGL.cpp
+@@ -1469,9 +1469,20 @@ angle::Result FramebufferGL::ensureAttachmentsInitialized(
+ angle::Result FramebufferGL::onAttachmentLayerCountChange(gl::FramebufferAttachment *attachment)
+ {
+     ASSERT(!isDefault() && attachment && attachment->isAttached() &&
+-           attachment->type() == GL_TEXTURE && mFunctions->framebufferTextureLayer);
++           attachment->type() == GL_TEXTURE);
+     mStateManager->bindFramebuffer(GL_FRAMEBUFFER, mFramebufferID);
+-    mFunctions->framebufferTextureLayer(GL_FRAMEBUFFER, attachment->getBinding(), 0, 0, 0);
++    // Detaching with a texture of 0 ignores the remaining parameters.  glFramebufferTextureLayer
++    // is not available on ES 2.0 drivers, while cube map textures are, so fall back to
++    // glFramebufferTexture2D in that case.
++    if (mFunctions->framebufferTextureLayer)
++    {
++        mFunctions->framebufferTextureLayer(GL_FRAMEBUFFER, attachment->getBinding(), 0, 0, 0);
++    }
++    else
++    {
++        mFunctions->framebufferTexture2D(GL_FRAMEBUFFER, attachment->getBinding(), GL_TEXTURE_2D, 0,
++                                         0);
++    }
+     return angle::Result::Continue;
+ }
+ 
+diff --git a/src/libANGLE/renderer/gl/TextureGL.cpp b/src/libANGLE/renderer/gl/TextureGL.cpp
+index 4ee70b6566ac1217a3f9d2e241b5b51564d8e274..31317a56b2f82bdb5eec0eff2be496946cfaefe6 100644
+--- a/src/libANGLE/renderer/gl/TextureGL.cpp
++++ b/src/libANGLE/renderer/gl/TextureGL.cpp
+@@ -1523,15 +1523,12 @@ angle::Result TextureGL::setStorage(const gl::Context *context,
+     if (features.reattachTextureToFboAfterLayerIncrease.enabled &&
+         getType() == gl::TextureType::_2DArray)
+     {
+-        for (size_t level = 0; level < levels; level++)
+-        {
+-            const gl::ImageDesc &desc = mState.getImageDesc(gl::TextureTarget::_2DArray, level);
+-            if (size.depth > desc.size.depth)
+-            {
+-                onStateChange(angle::SubjectMessage::TextureLayerCountIncreased);
+-                break;
+-            }
+-        }
++        // gl::Texture::setStorage() replaces the image descs with the new storage sizes before
++        // calling into the backend, so the previous image layout cannot be compared against
++        // here.  Conservatively assume that the number of images grows.  This is cheap: it only
++        // reaches framebuffers that have this texture attached, and TexStorage can be called at
++        // most once per texture since it makes the texture immutable.
++        onStateChange(angle::SubjectMessage::TextureLayerCountIncreased);
+     }
+ 
+     const gl::InternalFormat &originalInternalFormatInfo =
+diff --git a/src/tests/BUILD.gn b/src/tests/BUILD.gn
+index 65320ccf498abfa0df292562bbdb0129ff53327f..c99e29f6c36070c8e62dc2055e3bd359517eeb68 100644
+--- a/src/tests/BUILD.gn
++++ b/src/tests/BUILD.gn
+@@ -549,6 +549,10 @@ if (is_win || is_linux || is_chromeos || is_android || is_fuchsia || is_apple) {
+       sources += angle_white_box_tests_win_sources
+     }
+ 
++    if (angle_enable_gl) {
++      sources += angle_white_box_tests_gl_sources
++    }
++
+     configs += [ "${angle_root}:libANGLE_config" ]
+ 
+     deps = [
+diff --git a/src/tests/angle_end2end_tests_expectations.txt b/src/tests/angle_end2end_tests_expectations.txt
+index 2eb85e103348d7b7dfa23b2789abe3448ee0dc2b..136399fc51d6469ac343388bf204fe1e653eba74 100644
+--- a/src/tests/angle_end2end_tests_expectations.txt
++++ b/src/tests/angle_end2end_tests_expectations.txt
+@@ -47,6 +47,10 @@
+ 480069042 GLES : CopyTextureTest.CubeMapDestLevelPastStorageMips/* = SKIP
+ 480069042 GLES : CopyTextureTest.Texture2DDestLevelPastStorageMips/* = SKIP
+ 
++// Increasing the number of images of a layered texture attached to a framebuffer is unsafe on
++// PowerVR drivers without the ReattachTextureToFboAfterLayerIncrease workaround.
++569165856 PIXEL10 GLES : Texture2DArrayTestES3_ReattachTextureToFbo.*/*_NoReattachTextureToFboAfterLayerIncrease = SKIP
++
+ 381742474 : ShaderStorageBufferTest31.ExceedMaxShaderStorageBlockSize/* = SKIP
+ 
+ // Vulkan color attachment incorrectly configured when GL_RASTERIZER_DISCARD is enabled and no glClear is issued.
+diff --git a/src/tests/angle_white_box_tests.gni b/src/tests/angle_white_box_tests.gni
+index e00afa9c5bdbac1ebcd66e8ede8f3efe238f413c..b4a2f9847059d3fc952614bee5f503b8e7d5dff6 100644
+--- a/src/tests/angle_white_box_tests.gni
++++ b/src/tests/angle_white_box_tests.gni
+@@ -16,6 +16,7 @@ angle_white_box_tests_win_sources = [
+   "gl_tests/D3D11InputLayoutCacheTest.cpp",
+   "gl_tests/D3DTextureTest.cpp",
+ ]
++angle_white_box_tests_gl_sources = [ "gl_tests/GLReattachTextureToFboTest.cpp" ]
+ angle_white_box_tests_vulkan_sources = [
+   "gl_tests/VulkanDescriptorSetTest.cpp",
+   "gl_tests/VulkanFormatTablesTest.cpp",
+diff --git a/src/tests/gl_tests/GLReattachTextureToFboTest.cpp b/src/tests/gl_tests/GLReattachTextureToFboTest.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..d13bc497749d16c6187188787638ea3ef21ba5bb
+--- /dev/null
++++ b/src/tests/gl_tests/GLReattachTextureToFboTest.cpp
+@@ -0,0 +1,331 @@
++//
++// Copyright 2026 The ANGLE Project Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// GLReattachTextureToFboTest:
++//   White box tests for the reattachTextureToFboAfterLayerIncrease workaround of the GL backend.
++//   When the workaround is enabled, a layered texture must be detached from framebuffers in the
++//   native driver before a call that can increase its number of images.  The affected drivers
++//   behave correctly otherwise, so this can only be verified by inspecting native GL state.
++//
++
++#include "test_utils/ANGLETest.h"
++#include "test_utils/angle_test_instantiate.h"
++// 'None' is defined as 'struct None {};' in
++// third_party/googletest/src/googletest/include/gtest/internal/gtest-type-util.h.
++// But 'None' is also defined as a numeric constant 0L in <X11/X.h>.
++// So we need to include ANGLETest.h first to avoid this conflict.
++
++#include "libANGLE/Context.h"
++#include "libANGLE/Display.h"
++#include "libANGLE/renderer/gl/ContextGL.h"
++#include "libANGLE/renderer/gl/FramebufferGL.h"
++#include "libANGLE/renderer/gl/FunctionsGL.h"
++#include "libANGLE/renderer/gl/StateManagerGL.h"
++#include "libANGLE/renderer/gl/TextureGL.h"
++#include "test_utils/gl_raii.h"
++#include "util/EGLWindow.h"
++
++using namespace angle;
++
++namespace
++{
++constexpr GLsizei kSize = 4;
++
++class GLReattachTextureToFboTest : public ANGLETest<>
++{
++  protected:
++    GLReattachTextureToFboTest()
++    {
++        setWindowWidth(kSize);
++        setWindowHeight(kSize);
++        setConfigRedBits(8);
++        setConfigGreenBits(8);
++        setConfigBlueBits(8);
++        setConfigAlphaBits(8);
++    }
++
++    gl::Context *hackContext() const
++    {
++        egl::Display *display   = static_cast<egl::Display *>(getEGLWindow()->getDisplay());
++        gl::ContextID contextID = {
++            static_cast<GLuint>(reinterpret_cast<uintptr_t>(getEGLWindow()->getContext()))};
++        return display->getContextRef(contextID).get();
++    }
++
++    rx::ContextGL *hackANGLE() const
++    {
++        // Hack the angle!
++        return rx::GetImplAs<rx::ContextGL>(hackContext());
++    }
++
++    bool isWorkaroundEnabled()
++    {
++        return getEGLWindow()->isFeatureEnabled(Feature::ReattachTextureToFboAfterLayerIncrease);
++    }
++
++    GLuint getNativeTextureID(GLuint texture) const
++    {
++        return rx::GetImplAs<rx::TextureGL>(hackContext()->getTexture({texture}))->getTextureID();
++    }
++
++    // Returns the name of the texture attached to GL_COLOR_ATTACHMENT0 of |framebuffer| in the
++    // native driver, bypassing ANGLE's frontend state tracking.  Returns 0 if no texture is
++    // attached.
++    GLuint getNativeColorAttachment0TextureID(GLuint framebuffer) const
++    {
++        rx::ContextGL *contextGL         = hackANGLE();
++        const rx::FunctionsGL *functions = contextGL->getFunctions();
++        const rx::FramebufferGL *framebufferGL =
++            rx::GetImplAs<rx::FramebufferGL>(hackContext()->getFramebuffer({framebuffer}));
++
++        // Bind through the state manager, which flags the framebuffer binding dirty bits so that
++        // the application's bindings are restored on the next state sync.
++        contextGL->getStateManager()->bindFramebuffer(GL_FRAMEBUFFER,
++                                                      framebufferGL->getFramebufferID());
++
++        GLint type = GL_NONE;
++        functions->getFramebufferAttachmentParameteriv(
++            GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
++        if (type != GL_TEXTURE)
++        {
++            return 0;
++        }
++
++        GLint name = 0;
++        functions->getFramebufferAttachmentParameteriv(
++            GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
++        return static_cast<GLuint>(name);
++    }
++
++    // Verifies that the texture is attached to |framebuffer| in the native driver.  Must be called
++    // after the framebuffer has been synced, e.g. by reading from it.
++    void expectNativelyAttached(GLuint framebuffer, GLuint texture)
++    {
++        EXPECT_EQ(getNativeColorAttachment0TextureID(framebuffer), getNativeTextureID(texture));
++    }
++
++    // Verifies the native attachment state right after a call that may increase the number of
++    // images of |texture|.  With the workaround, the texture must have been detached natively.
++    // Without it, it must still be attached, which validates that the check is meaningful.
++    void expectNativelyDetachedIfWorkaroundEnabled(GLuint framebuffer, GLuint texture)
++    {
++        const GLuint expected = isWorkaroundEnabled() ? 0u : getNativeTextureID(texture);
++        EXPECT_EQ(getNativeColorAttachment0TextureID(framebuffer), expected);
++    }
++};
++
++class GLReattachTextureToFboTestES31 : public GLReattachTextureToFboTest
++{};
++
++// Test that allocating storage for a 2D array texture with glTexStorage3D while one of its layers
++// is attached to a framebuffer detaches the texture in the native driver.
++TEST_P(GLReattachTextureToFboTest, Texture2DArrayTexStorage3D)
++{
++    for (GLsizei levels : {1, 2})
++    {
++        GLTexture texture;
++        glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
++        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++        const std::vector<GLColor> pixelsRed(kSize * kSize, GLColor::red);
++        glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, kSize, kSize, 1, 0, GL_RGBA,
++                     GL_UNSIGNED_BYTE, pixelsRed.data());
++        ASSERT_GL_NO_ERROR();
++
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 0);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::red);
++        expectNativelyAttached(fbo, texture);
++
++        // Increase the layer count from 1 to 2.
++        glTexStorage3D(GL_TEXTURE_2D_ARRAY, levels, GL_RGBA8, kSize, kSize, 2);
++        ASSERT_GL_NO_ERROR();
++        expectNativelyDetachedIfWorkaroundEnabled(fbo, texture);
++
++        // Using the framebuffer reattaches the texture and renders correctly.
++        const std::vector<GLColor> pixelsGreen(kSize * kSize * 2, GLColor::green);
++        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, kSize, kSize, 2, GL_RGBA, GL_UNSIGNED_BYTE,
++                        pixelsGreen.data());
++        EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::green);
++        expectNativelyAttached(fbo, texture);
++    }
++}
++
++// Test that allocating storage for a 3D texture with glTexStorage3D while one of its slices is
++// attached to a framebuffer detaches the texture in the native driver.
++TEST_P(GLReattachTextureToFboTest, Texture3DTexStorage3D)
++{
++    for (GLsizei levels : {1, 2})
++    {
++        GLTexture texture;
++        glBindTexture(GL_TEXTURE_3D, texture);
++        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++        const std::vector<GLColor> pixelsRed(kSize * kSize, GLColor::red);
++        glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kSize, kSize, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     pixelsRed.data());
++        ASSERT_GL_NO_ERROR();
++
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 0);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::red);
++        expectNativelyAttached(fbo, texture);
++
++        // Increase the depth from 1 to 2.
++        glTexStorage3D(GL_TEXTURE_3D, levels, GL_RGBA8, kSize, kSize, 2);
++        ASSERT_GL_NO_ERROR();
++        expectNativelyDetachedIfWorkaroundEnabled(fbo, texture);
++
++        const std::vector<GLColor> pixelsGreen(kSize * kSize * 2, GLColor::green);
++        glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, kSize, kSize, 2, GL_RGBA, GL_UNSIGNED_BYTE,
++                        pixelsGreen.data());
++        EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::green);
++        expectNativelyAttached(fbo, texture);
++    }
++}
++
++// Test that allocating storage for a cube map texture with glTexStorage2D while one of its faces
++// is attached to a framebuffer detaches the texture in the native driver.  The number of images
++// grows when the storage has more levels than were previously defined.
++TEST_P(GLReattachTextureToFboTest, TextureCubeMapTexStorage2D)
++{
++    for (GLsizei levels : {1, 3})
++    {
++        GLTexture texture;
++        glBindTexture(GL_TEXTURE_CUBE_MAP, texture);
++        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++        const std::vector<GLColor> pixelsRed(kSize * kSize, GLColor::red);
++        for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++             ++face)
++        {
++            glTexImage2D(face, 0, GL_RGBA8, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                         pixelsRed.data());
++        }
++        ASSERT_GL_NO_ERROR();
++
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X,
++                               texture, 0);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::red);
++        expectNativelyAttached(fbo, texture);
++
++        glTexStorage2D(GL_TEXTURE_CUBE_MAP, levels, GL_RGBA8, kSize, kSize);
++        ASSERT_GL_NO_ERROR();
++        expectNativelyDetachedIfWorkaroundEnabled(fbo, texture);
++
++        const std::vector<GLColor> pixelsGreen(kSize * kSize, GLColor::green);
++        glTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, 0, 0, kSize, kSize, GL_RGBA,
++                        GL_UNSIGNED_BYTE, pixelsGreen.data());
++        EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::green);
++        expectNativelyAttached(fbo, texture);
++    }
++}
++
++// Test that allocating storage for a cube map array texture with glTexStorage3D while one of its
++// layer-faces is attached to a framebuffer detaches the texture in the native driver.
++TEST_P(GLReattachTextureToFboTestES31, TextureCubeMapArrayTexStorage3D)
++{
++    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_texture_cube_map_array"));
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_CUBE_MAP_ARRAY, texture);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    // One cube, i.e. 6 layer-faces.
++    const std::vector<GLColor> pixelsRed(kSize * kSize * 6, GLColor::red);
++    glTexImage3D(GL_TEXTURE_CUBE_MAP_ARRAY, 0, GL_RGBA8, kSize, kSize, 6, 0, GL_RGBA,
++                 GL_UNSIGNED_BYTE, pixelsRed.data());
++    ASSERT_GL_NO_ERROR();
++
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 0);
++    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::red);
++    expectNativelyAttached(fbo, texture);
++
++    // Increase the number of cubes from 1 to 2.
++    glTexStorage3D(GL_TEXTURE_CUBE_MAP_ARRAY, 1, GL_RGBA8, kSize, kSize, 12);
++    ASSERT_GL_NO_ERROR();
++    expectNativelyDetachedIfWorkaroundEnabled(fbo, texture);
++
++    const std::vector<GLColor> pixelsGreen(kSize * kSize * 12, GLColor::green);
++    glTexSubImage3D(GL_TEXTURE_CUBE_MAP_ARRAY, 0, 0, 0, 0, kSize, kSize, 12, GL_RGBA,
++                    GL_UNSIGNED_BYTE, pixelsGreen.data());
++    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::green);
++    expectNativelyAttached(fbo, texture);
++}
++
++// Test that increasing the layer count of a 2D array texture with glTexImage3D while one of its
++// layers is attached to a framebuffer detaches the texture in the native driver.
++TEST_P(GLReattachTextureToFboTest, Texture2DArrayTexImage3D)
++{
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    const std::vector<GLColor> pixelsRed(kSize * kSize, GLColor::red);
++    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, kSize, kSize, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 pixelsRed.data());
++    ASSERT_GL_NO_ERROR();
++
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 0);
++    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::red);
++    expectNativelyAttached(fbo, texture);
++
++    const std::vector<GLColor> pixelsGreen(kSize * kSize * 2, GLColor::green);
++    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, kSize, kSize, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 pixelsGreen.data());
++    ASSERT_GL_NO_ERROR();
++    expectNativelyDetachedIfWorkaroundEnabled(fbo, texture);
++
++    EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::green);
++    expectNativelyAttached(fbo, texture);
++}
++
++// Disable VirtualizeBaseLevelAndMipchain so that TexStorage does not recreate the native texture
++// ID (which would implicitly detach it from the bound framebuffer even without
++// ReattachTextureToFboAfterLayerIncrease).
++ANGLE_INSTANTIATE_TEST(GLReattachTextureToFboTest,
++                       ES3_OPENGL()
++                           .enable(Feature::ReattachTextureToFboAfterLayerIncrease)
++                           .disable(Feature::VirtualizeBaseLevelAndMipchain),
++                       ES3_OPENGL()
++                           .disable(Feature::ReattachTextureToFboAfterLayerIncrease)
++                           .disable(Feature::VirtualizeBaseLevelAndMipchain),
++                       ES3_OPENGLES()
++                           .enable(Feature::ReattachTextureToFboAfterLayerIncrease)
++                           .disable(Feature::VirtualizeBaseLevelAndMipchain),
++                       ES3_OPENGLES()
++                           .disable(Feature::ReattachTextureToFboAfterLayerIncrease)
++                           .disable(Feature::VirtualizeBaseLevelAndMipchain));
++GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLReattachTextureToFboTest);
++
++ANGLE_INSTANTIATE_TEST(GLReattachTextureToFboTestES31,
++                       ES31_OPENGL()
++                           .enable(Feature::ReattachTextureToFboAfterLayerIncrease)
++                           .disable(Feature::VirtualizeBaseLevelAndMipchain),
++                       ES31_OPENGL()
++                           .disable(Feature::ReattachTextureToFboAfterLayerIncrease)
++                           .disable(Feature::VirtualizeBaseLevelAndMipchain),
++                       ES31_OPENGLES()
++                           .enable(Feature::ReattachTextureToFboAfterLayerIncrease)
++                           .disable(Feature::VirtualizeBaseLevelAndMipchain),
++                       ES31_OPENGLES()
++                           .disable(Feature::ReattachTextureToFboAfterLayerIncrease)
++                           .disable(Feature::VirtualizeBaseLevelAndMipchain));
++GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLReattachTextureToFboTestES31);
++
++}  // anonymous namespace
+diff --git a/src/tests/gl_tests/TextureTest.cpp b/src/tests/gl_tests/TextureTest.cpp
+index 90c2222e9dd3fcee93123c38a7ade54739585928..acecf28c53e52ebddc74eed929027643cb5e42ba 100644
+--- a/src/tests/gl_tests/TextureTest.cpp
++++ b/src/tests/gl_tests/TextureTest.cpp
+@@ -9872,6 +9872,101 @@ TEST_P(Texture2DArrayTestES3_ReattachTextureToFbo,
+     }
+ }
+ 
++// Test allocating immutable storage with more mip levels for a cube map texture when one of its
++// faces is attached to a framebuffer. http://crbug.com/499602793
++TEST_P(Texture2DArrayTestES3_ReattachTextureToFbo, CubeMapTexStorageWithFramebufferAttached)
++{
++    for (GLsizei levels : {1, 3})
++    {
++        GLTexture cubeTexture;
++        glBindTexture(GL_TEXTURE_CUBE_MAP, cubeTexture);
++        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++        std::vector<GLColor> pixelsRed(4 * 4, GLColor::red);
++        for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++             ++face)
++        {
++            glTexImage2D(face, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixelsRed.data());
++        }
++        ASSERT_GL_NO_ERROR();
++
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X,
++                               cubeTexture, 0);
++        EXPECT_PIXEL_RECT_EQ(0, 0, 4, 4, GLColor::red);
++
++        // Allocate immutable storage, then fill level 0 of all faces with green.
++        glTexStorage2D(GL_TEXTURE_CUBE_MAP, levels, GL_RGBA8, 4, 4);
++        std::vector<GLColor> pixelsGreen(4 * 4, GLColor::green);
++        for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++             ++face)
++        {
++            glTexSubImage2D(face, 0, 0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixelsGreen.data());
++        }
++        ASSERT_GL_NO_ERROR();
++
++        // Verify the attached face points to the new memory (green).
++        EXPECT_PIXEL_RECT_EQ(0, 0, 4, 4, GLColor::green);
++
++        // Clear the attached face to blue and verify.
++        glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
++        glClear(GL_COLOR_BUFFER_BIT);
++        EXPECT_PIXEL_RECT_EQ(0, 0, 4, 4, GLColor::blue);
++
++        // Verify the last level of another face is renderable as well.
++        const GLint lastLevel  = levels - 1;
++        const GLsizei lastSize = 4 >> lastLevel;
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_NEGATIVE_Z,
++                               cubeTexture, lastLevel);
++        glClearColor(1.0f, 1.0f, 0.0f, 1.0f);
++        glClear(GL_COLOR_BUFFER_BIT);
++        EXPECT_PIXEL_RECT_EQ(0, 0, lastSize, lastSize, GLColor::yellow);
++        ASSERT_GL_NO_ERROR();
++    }
++}
++
++// Test allocating immutable storage with more slices for a 3D texture when one of its slices is
++// attached to a framebuffer. http://crbug.com/499602793
++TEST_P(Texture2DArrayTestES3_ReattachTextureToFbo, Texture3DTexStorageWithFramebufferAttached)
++{
++    for (GLsizei levels : {1, 2})
++    {
++        GLTexture texture3D;
++        glBindTexture(GL_TEXTURE_3D, texture3D);
++        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++        std::vector<GLColor> pixelsRed(4 * 4 * 1, GLColor::red);
++        glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, 4, 4, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     pixelsRed.data());
++        ASSERT_GL_NO_ERROR();
++
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture3D, 0, 0);
++        EXPECT_PIXEL_RECT_EQ(0, 0, 4, 4, GLColor::red);
++
++        // Increase depth to 2.
++        std::vector<GLColor> pixelsGreen(4 * 4 * 2, GLColor::green);
++        glTexStorage3D(GL_TEXTURE_3D, levels, GL_RGBA8, 4, 4, 2);
++        glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, 4, 4, 2, GL_RGBA, GL_UNSIGNED_BYTE,
++                        pixelsGreen.data());
++        ASSERT_GL_NO_ERROR();
++
++        // Verify slice 0 points to the new memory (green).
++        EXPECT_PIXEL_RECT_EQ(0, 0, 4, 4, GLColor::green);
++
++        // Verify slice 1 is also green, then clear it to blue and verify.
++        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture3D, 0, 1);
++        EXPECT_PIXEL_RECT_EQ(0, 0, 4, 4, GLColor::green);
++        glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
++        glClear(GL_COLOR_BUFFER_BIT);
++        EXPECT_PIXEL_RECT_EQ(0, 0, 4, 4, GLColor::blue);
++    }
++}
++
+ // Create a 3D texture, use it, then redefine one level without changing dimensions.
+ TEST_P(Texture3DTestES3, RedefineLevelData)
+ {

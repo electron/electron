@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dave Tapuska <dtapuska@chromium.org>
+Date: Tue, 10 Nov 2026 10:58:59 -0800
+Subject: Avoid use-after-free in WidgetInputHandlerImpl::DispatchEvent
+
+Dispatching the original event for a gesture can trigger nested
+execution that destroys the WidgetInputHandlerImpl instance (for
+example, closing a popup).
+
+Hold a scoped_refptr to WidgetInputHandlerManager and check that
+WidgetInputHandlerImpl is still alive with a WeakPtr before proceeding
+to dispatch the gesture event.
+
+Bug: 583473093
+Change-Id: I4306cae1ec697acdca0c5b4cf6bb1afa9b016dd9
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8774857
+Reviewed-by: David Bokan <bokan@chromium.org>
+Commit-Queue: Dave Tapuska <dtapuska@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1740766}
+
+diff --git a/third_party/blink/renderer/platform/widget/input/widget_input_handler_impl.cc b/third_party/blink/renderer/platform/widget/input/widget_input_handler_impl.cc
+index c93b7ec73793613522021b48f816da59bf249f44..a06c74a10b99101fc901b3718705802d4ba917cb 100644
+--- a/third_party/blink/renderer/platform/widget/input/widget_input_handler_impl.cc
++++ b/third_party/blink/renderer/platform/widget/input/widget_input_handler_impl.cc
+@@ -203,11 +203,17 @@ void WidgetInputHandlerImpl::DispatchEvent(
+         original_event_for_gesture,
+     DispatchEventCallback callback) {
+   TRACE_EVENT("input,input.scrolling", "WidgetInputHandlerImpl::DispatchEvent");
++  scoped_refptr<WidgetInputHandlerManager> manager = input_handler_manager_;
+   if (original_event_for_gesture.has_value()) {
+-    input_handler_manager_->DispatchEvent(
+-        std::move(original_event_for_gesture.value()), DispatchEventCallback());
++    base::WeakPtr<WidgetInputHandlerImpl> weak_this =
++        weak_ptr_factory_.GetWeakPtr();
++    manager->DispatchEvent(std::move(original_event_for_gesture.value()),
++                           DispatchEventCallback());
++    if (!weak_this) {
++      return;
++    }
+   }
+-  input_handler_manager_->DispatchEvent(std::move(event), std::move(callback));
++  manager->DispatchEvent(std::move(event), std::move(callback));
+ }
+ 
+ void WidgetInputHandlerImpl::DispatchNonBlockingEvent(
+diff --git a/third_party/blink/renderer/platform/widget/input/widget_input_handler_manager_unittest.cc b/third_party/blink/renderer/platform/widget/input/widget_input_handler_manager_unittest.cc
+index 3786b45531a155446186bcd6ff211c434188b605..651f855cafb41afc79f4ad87e8d0a6aa62688f5f 100644
+--- a/third_party/blink/renderer/platform/widget/input/widget_input_handler_manager_unittest.cc
++++ b/third_party/blink/renderer/platform/widget/input/widget_input_handler_manager_unittest.cc
+@@ -9,11 +9,13 @@
+ #include <thread>
+ #include <vector>
+ 
++#include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/run_loop.h"
+ #include "base/synchronization/waitable_event.h"
++#include "base/task/single_thread_task_runner.h"
+ #include "base/task/thread_pool.h"
+ #include "base/test/bind.h"
+ #include "base/test/run_until.h"
+@@ -25,10 +27,13 @@
+ #include "cc/test/mock_input_handler.h"
+ #include "cc/test/test_task_graph_runner.h"
+ #include "cc/trees/layer_tree_settings.h"
++#include "mojo/public/cpp/bindings/remote.h"
+ #include "mojo/public/cpp/bindings/self_owned_associated_receiver.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/input/web_gesture_event.h"
++#include "third_party/blink/public/common/input/web_touch_event.h"
+ #include "third_party/blink/public/mojom/widget/platform_widget.mojom-blink.h"
+ #include "third_party/blink/public/platform/scheduler/test/renderer_scheduler_test_support.h"
+ #include "third_party/blink/renderer/platform/scheduler/test/fake_widget_scheduler.h"
+@@ -365,4 +370,55 @@ TEST_F(WidgetInputHandlerManagerTest, MultiThreadedHostAccess) {
+   }
+ }
+ 
++TEST_F(WidgetInputHandlerManagerTest,
++       DispatchEventDisconnectsDuringOriginalEvent) {
++  mojo::PendingRemote<mojom::blink::WidgetInputHandlerHost> host_remote;
++  auto host_receiver = host_remote.InitWithNewPipeAndPassReceiver();
++  widget_input_handler_manager_->SetHost(std::move(host_remote));
++
++  mojo::Remote<mojom::blink::WidgetInputHandler> input_handler_remote;
++  widget_input_handler_manager_->AddInterface(
++      input_handler_remote.BindNewPipeAndPassReceiver());
++
++  auto gesture_event = std::make_unique<WebCoalescedInputEvent>(
++      WebGestureEvent(WebInputEvent::Type::kGestureScrollUpdate,
++                      WebInputEvent::kNoModifiers,
++                      WebInputEvent::GetStaticTimeStampForTests(),
++                      WebGestureDevice::kTouchscreen),
++      ui::LatencyInfo());
++  auto touch_event = std::make_unique<WebCoalescedInputEvent>(
++      WebTouchEvent(WebInputEvent::Type::kTouchMove,
++                    WebInputEvent::kNoModifiers,
++                    WebInputEvent::GetStaticTimeStampForTests()),
++      ui::LatencyInfo());
++
++  base::RunLoop outer_run_loop;
++  EXPECT_CALL(*input_handler_proxy_, HandleInputEventWithLatencyInfo(
++                                         testing::_, testing::_, testing::_))
++      .Times(1)
++      .WillOnce([&](std::unique_ptr<blink::WebCoalescedInputEvent> event,
++                    std::unique_ptr<cc::EventMetrics> metrics,
++                    InputHandlerProxy::EventDispositionCallback callback) {
++        EXPECT_EQ(event->Event().GetType(), WebInputEvent::Type::kTouchMove);
++        // Simulate closing the popup and spinning a nested RunLoop (e.g., via
++        // window.print()) during synchronous dispatch of
++        // `original_event_for_gesture`, which disconnects the
++        // WidgetInputHandler pipe and destroys `WidgetInputHandlerImpl`.
++        base::RunLoop nested_run_loop(
++            base::RunLoop::Type::kNestableTasksAllowed);
++        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++            FROM_HERE, base::BindLambdaForTesting([&]() {
++              input_handler_remote.reset();
++              base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++                  FROM_HERE, nested_run_loop.QuitClosure());
++            }));
++        nested_run_loop.Run();
++        outer_run_loop.Quit();
++      });
++
++  input_handler_remote->DispatchEvent(
++      std::move(gesture_event), std::move(touch_event), base::DoNothing());
++  outer_run_loop.Run();
++}
++
+ }  // namespace blink::test

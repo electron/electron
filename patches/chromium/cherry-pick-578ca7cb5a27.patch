@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Saifuddin Hitawala <hitawala@chromium.org>
+Date: Fri, 13 Nov 2026 12:13:22 -0800
+Subject: [viz] Check drawn_rect and output_rect before skipping DrawRenderPass
+
+A malicious renderer may send a RenderPass with output_rect larger
+than drawn_rect and skip DrawRenderPass if the underlying backing
+has the same size. This adjusts CanSkipRenderPass logic to check
+drawn_rect == output_rect similar to how it is done in
+ComputeScissorRectForRenderPass().
+
+Bug: 574788416
+Change-Id: Ic50d4180db89d681b9f4ee0720273f4712d326cb
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8807576
+Reviewed-by: Kyle Charbonneau <kylechar@chromium.org>
+Commit-Queue: Saifuddin Hitawala <hitawala@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1744386}
+
+diff --git a/components/viz/service/display/direct_renderer.cc b/components/viz/service/display/direct_renderer.cc
+index dc776c68b751916a0050d042652722e86c6da41b..d0e0c354e24aed4564e1cf5075245dc9bb258c2f 100644
+--- a/components/viz/service/display/direct_renderer.cc
++++ b/components/viz/service/display/direct_renderer.cc
+@@ -890,7 +890,12 @@ bool DirectRenderer::CanSkipRenderPass(
+         !render_pass->copy_requests.empty()) {
+       return false;
+     }
+-    return IsRenderPassResourceAllocated(render_pass->id);
++    // Reuse the backing only if the drawn rect matches the `output_rect`.
++    // This is similar to handling within ComputeScissorRectForRenderPass, and
++    // avoids awkward situations where `output_rect` is larger than
++    // drawn rect.
++    return GetRenderPassBackingDrawnRect(render_pass->id) ==
++           render_pass->output_rect;
+   }
+ 
+   return false;

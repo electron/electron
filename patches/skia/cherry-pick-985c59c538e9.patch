@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Phillips <robertphillips@google.com>
+Date: Mon, 16 Nov 2026 10:01:12 -0500
+Subject: [ganesh] Fix image filtering mipmap bug
+
+Prior to this CL, image filtering could fall into mipmap mode and, inadvertently, incorporate some "garbage" from scratch textures.
+
+Graphite never autogenerates Mipmaps so doesn't have this issue.
+
+The fix now shares the old downgrade_to_filter() logic between the shader and texture SpecialImage drawing paths.
+
+Bug: 574217654
+Change-Id: I8431485e0ea015d689bb8191df09ab1da3e57497
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1409916
+Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+Commit-Queue: Robert Phillips <robertphillips@google.com>
+
+Electron adaptation notes (44-x-y): the test-only file(s) tests/ImageFilterTest.cpp conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/src/core/SkSpecialImage.cpp b/src/core/SkSpecialImage.cpp
+index 5c52e7e10cf5430641e941a4a7113c837f99f651..58c2ed2f30d908efdf60432b6ad58a6701eb8345 100644
+--- a/src/core/SkSpecialImage.cpp
++++ b/src/core/SkSpecialImage.cpp
+@@ -39,12 +39,27 @@ void SkSpecialImage::draw(SkCanvas* canvas,
+                                                   : SkCanvas::kFast_SrcRectConstraint);
+ }
+ 
++SkSamplingOptions SkSpecialImage::ganeshSafeSampling(const SkSamplingOptions& sampling) const {
++    if (this->isExactFit()) {
++        return sampling;
++    }
++    if (sampling.isAniso() || sampling.useCubic || sampling.mipmap != SkMipmapMode::kNone) {
++        // if we were "fancier" than just bilerp, only do bilerp
++        return SkSamplingOptions(SkFilterMode::kLinear);
++    }
++    return sampling;
++}
++
+ // TODO(skbug.com/40043877): Once bitmap images work with SkImageShader::MakeSubset(), this does not
+ // need to be virtual anymore.
+ sk_sp<SkShader> SkSpecialImage::asShader(SkTileMode tileMode,
+                                          const SkSamplingOptions& sampling,
+                                          const SkMatrix& lm,
+                                          bool strict) const {
++    const SkSamplingOptions safeSampling = this->isGaneshBacked()
++            ? this->ganeshSafeSampling(sampling)
++            : sampling;
++
+     // The special image's logical (0,0) is at its subset's topLeft() so we need to account for
+     // that in the local matrix used when sampling.
+     SkMatrix subsetOrigin = SkMatrix::Translate(-this->subset().topLeft());
+@@ -58,10 +73,10 @@ sk_sp<SkShader> SkSpecialImage::asShader(SkTileMode tileMode,
+         // asImage() w/o a subset makes no copy; create the SkImageShader directly to remember
+         // the subset used to access the image.
+         return SkImageShader::MakeSubset(
+-                this->asImage(), subset, tileMode, tileMode, sampling, &subsetOrigin);
++                this->asImage(), subset, tileMode, tileMode, safeSampling, &subsetOrigin);
+     } else {
+         // Ignore 'subset' other than its origin translation applied to the local matrix.
+-        return this->asImage()->makeShader(tileMode, tileMode, sampling, subsetOrigin);
++        return this->asImage()->makeShader(tileMode, tileMode, safeSampling, subsetOrigin);
+     }
+ }
+ 
+diff --git a/src/core/SkSpecialImage.h b/src/core/SkSpecialImage.h
+index 3d55bb6b8bb4ecb31e75aaf2b23d6baa3386cc7f..6189877ce3a1f3a3d35c756c69f9953b11357e3c 100644
+--- a/src/core/SkSpecialImage.h
++++ b/src/core/SkSpecialImage.h
+@@ -41,7 +41,7 @@ enum {
+  *      - it can only be backed by raster or gpu (no generators)
+  *      - it can be backed by a GrTextureProxy larger than its nominal bounds
+  *      - it can't be drawn tiled
+- *      - it can't be drawn with MIPMAPs
++ *      - [Ganesh] it can't be drawn with MIPMAPs unless its subset covers its entire backing store
+  * It is similar to SkImage in that it abstracts how the pixels are stored/represented.
+  *
+  * Note: the contents of the backing storage outside of the subset rect are undefined.
+@@ -66,6 +66,17 @@ public:
+ 
+     bool isExactFit() const { return fSubset == SkIRect::MakeSize(this->backingStoreDimensions()); }
+ 
++    /**
++     * Returns 'sampling' adjusted so that it is safe to use when drawing or sampling this special
++     * image. Mipmapped and anisotropic sampling build the mip chain from the entire backing store,
++     * and the texels outside of subset() may never have been written (e.g., an approx-fit texture
++     * reused from the scratch pool). So, unless the subset covers the entire backing store (i.e.,
++     * isExactFit()), those are downgraded to bilinear filtering of the base level. Note that the
++     * fit of the underlying texture can't be used for this since it may be shared with other
++     * special images and may already have been exactified by an earlier use.
++     */
++    SkSamplingOptions ganeshSafeSampling(const SkSamplingOptions& sampling) const;
++
+     const SkColorInfo& colorInfo() const { return fColorInfo; }
+     SkAlphaType alphaType() const { return fColorInfo.alphaType(); }
+     SkColorType colorType() const { return fColorInfo.colorType(); }
+diff --git a/src/gpu/ganesh/Device_drawTexture.cpp b/src/gpu/ganesh/Device_drawTexture.cpp
+index c5d2be139a1d5dc8d806bb2f20fb9af8b474f31d..f43e7cd7f1c42c6c03fd939c8305ec8fa9f419d7 100644
+--- a/src/gpu/ganesh/Device_drawTexture.cpp
++++ b/src/gpu/ganesh/Device_drawTexture.cpp
+@@ -237,18 +237,8 @@ void draw_texture(skgpu::ganesh::SurfaceDrawContext* sdc,
+     }
+ }
+ 
+-SkFilterMode downgrade_to_filter(const SkSamplingOptions& sampling) {
+-    SkFilterMode filter = sampling.filter;
+-    if (sampling.isAniso() || sampling.useCubic || sampling.mipmap != SkMipmapMode::kNone) {
+-        // if we were "fancier" than just bilerp, only do bilerp
+-        filter = SkFilterMode::kLinear;
+-    }
+-    return filter;
+-}
+-
+ } // anonymous namespace
+ 
+-
+ //////////////////////////////////////////////////////////////////////////////
+ 
+ namespace skgpu::ganesh {
+@@ -425,7 +415,8 @@ void Device::drawSpecial(SkSpecialImage* special,
+     SkRect dst = SkRect::MakeWH(special->width(), special->height());
+     SkMatrix srcToDst = SkMatrix::RectToRectOrIdentity(src, dst);
+ 
+-    SkSamplingOptions sampling = SkSamplingOptions(downgrade_to_filter(origSampling));
++    const SkSamplingOptions safeSampling = special->ganeshSafeSampling(origSampling);
++
+     GrAA aa = fSurfaceDrawContext->chooseAA(paint);
+     SkCanvas::QuadAAFlags aaFlags = (aa == GrAA::kYes) ? SkCanvas::kAll_QuadAAFlags
+                                                        : SkCanvas::kNone_QuadAAFlags;
+@@ -458,7 +449,7 @@ void Device::drawSpecial(SkSpecialImage* special,
+                           /* dstClip= */nullptr,
+                           aaFlags,
+                           localToDevice,
+-                          sampling,
++                          safeSampling,
+                           paint,
+                           constraint,
+                           srcToDst,

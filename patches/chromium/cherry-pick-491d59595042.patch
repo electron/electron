@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kylechar <kylechar@chromium.org>
+Date: Thu, 19 Nov 2026 17:29:44 -0800
+Subject: Guard against transfer buffer ID wraparound
+
+If the positive int32 space is exhausted just crash. There should never
+be enough transfer buffer allocations to exhaust the ID space so this is
+a defensive guard against intentionally exhausting the ID space to cause
+wrap around. Wraparound could cause ID confusion and potential give a
+site access to resources for a different site hosted in the same
+renderer process.
+
+Bug: 586980309
+Change-Id: I5dafb8d99fb517b7fef82fbe37453fd534c1c1f0
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8845478
+Reviewed-by: Maggie Chen <magchen@chromium.org>
+Commit-Queue: Kyle Charbonneau <kylechar@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1750010}
+
+diff --git a/gpu/command_buffer/common/buffer.cc b/gpu/command_buffer/common/buffer.cc
+index eea27da328c57ae2b3b9531f2677862b97b88f41..4101af5d92521962d12441a749314401f296019d 100644
+--- a/gpu/command_buffer/common/buffer.cc
++++ b/gpu/command_buffer/common/buffer.cc
+@@ -7,6 +7,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include <limits>
+ #include <ostream>
+ 
+ #include "base/atomic_sequence_num.h"
+@@ -126,7 +127,9 @@ uint32_t Buffer::GetRemainingSize(uint32_t data_offset) const {
+ 
+ int32_t GetNextBufferId() {
+   // 0 is a reserved value.
+-  return g_next_buffer_id.GetNext() + 1;
++  int32_t id = g_next_buffer_id.GetNext() + 1;
++  CHECK_NE(id, std::numeric_limits<int32_t>::max());
++  return id;
+ }
+ 
+ base::trace_event::MemoryAllocatorDumpGuid GetBufferGUIDForTracing(
+diff --git a/gpu/command_buffer/common/buffer.h b/gpu/command_buffer/common/buffer.h
+index 4dba192b0d70e6a5dd29cd4a39ad6bd7350d8d97..0f9b326fd8643b8fd877ac44014459bc79582f96 100644
+--- a/gpu/command_buffer/common/buffer.h
++++ b/gpu/command_buffer/common/buffer.h
+@@ -136,7 +136,8 @@ inline scoped_refptr<Buffer> MakeMemoryBuffer(uint32_t size,
+ }
+ 
+ // Generates a process unique buffer ID which can be safely used with
+-// GetBufferGUIDForTracing.
++// GetBufferGUIDForTracing. The return ID will be a positive non-zero integer.
++// The process will terminate if the positive ID space is exhausted.
+ GPU_COMMAND_BUFFER_COMMON_EXPORT int32_t GetNextBufferId();
+ 
+ // Generates GUID which can be used to trace buffer using an Id.

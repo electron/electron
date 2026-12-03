@@ -1,0 +1,454 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Cheng <dcheng@chromium.org>
+Date: Tue, 17 Nov 2026 11:30:37 -0800
+Subject: Defer TextFragmentAnchor element fallback to FinalizeAnchor
+
+At the end of layout, Document::ApplyScrollRestorationLogic() calls
+LocalFrameView::InvokeFragmentAnchor() to scroll to any pending URL
+fragment. When a text fragment directive fails to match,
+TextFragmentAnchor::DidFinishSearch() previously called
+ElementFragmentAnchor::TryCreate() synchronously to fall back to the
+element fragment.
+
+However, ElementFragmentAnchor::TryCreate() has side effects that can
+run script and mutate the DOM: it updates the CSS :target element,
+unlocks content-visibility: auto ancestors, and calls
+DisplayLockUtilities::RevealAutoExpandableAncestors() to synchronously
+dispatch beforematch and reveal hidden="until-found" and <details>
+ancestors. Running this at the end of layout executes script and mutates
+the DOM mid-lifecycle, dirtying style and layout right after the
+document reaches kLayoutClean (regressing DocumentLifecycle to
+kVisualUpdatePending and triggering a DCHECK in FrameCaret).
+
+Furthermore, TextFragmentAnchor::FinalizeAnchor() runs in a pre-rAF
+animation frame task before the frame's style and layout pass, but
+previously called ElementFragmentAnchor::Installed() and Invoke()
+immediately. Because Invoke() scrolls the target into view using
+existing layout geometry without forcing layout, any target revealed or
+dirtied by TryCreate() and beforematch had not been laid out yet and
+failed to scroll into view.
+
+To fix this:
+- Defer ElementFragmentAnchor::TryCreate() from DidFinishSearch() to
+  FinalizeAnchor(), where script execution and DOM mutations are safe.
+- Install the fallback ElementFragmentAnchor on LocalFrameView via
+  SetFragmentAnchor(), which calls Installed() immediately and leaves
+  Invoke() to run after style and layout update later in the same frame.
+
+Bug: 566347708
+Change-Id: I6702c75466b78957b3d7011b619728c832b66871
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8801414
+Reviewed-by: David Bokan <bokan@chromium.org>
+Commit-Queue: Daniel Cheng <dcheng@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1747051}
+
+diff --git a/third_party/blink/renderer/core/display_lock/display_lock_utilities.cc b/third_party/blink/renderer/core/display_lock/display_lock_utilities.cc
+index 6ec359e7055d3c6882bc767d6f2a17d33eb13e08..ffb110b5c49f86ecf9efc76332a94cef091f39bc 100644
+--- a/third_party/blink/renderer/core/display_lock/display_lock_utilities.cc
++++ b/third_party/blink/renderer/core/display_lock/display_lock_utilities.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ 
++#include "base/feature_list.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_context.h"
+@@ -18,6 +19,7 @@
+ #include "third_party/blink/renderer/core/dom/text.h"
+ #include "third_party/blink/renderer/core/editing/editing_boundary.h"
+ #include "third_party/blink/renderer/core/editing/editing_utilities.h"
++#include "third_party/blink/renderer/core/fragment_directive/text_fragment_anchor.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
+ #include "third_party/blink/renderer/core/html/html_details_element.h"
+@@ -26,6 +28,7 @@
+ #include "third_party/blink/renderer/core/layout/layout_shift_tracker.h"
+ #include "third_party/blink/renderer/core/layout/layout_view.h"
+ #include "third_party/blink/renderer/core/speculation_rules/document_speculation_rules.h"
++#include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+ #include "third_party/blink/renderer/platform/heap/member.h"
+ 
+@@ -880,6 +883,9 @@ bool DisplayLockUtilities::IsAutoWithoutLayout(const LayoutObject& object) {
+ // static
+ DisplayLockUtilities::RevealResult
+ DisplayLockUtilities::RevealAutoExpandableAncestors(const Node& target) {
++  DCHECK(target.GetDocument().IsSVGDocument() ||
++         !ScriptForbiddenScope::IsScriptForbidden() ||
++         !base::FeatureList::IsEnabled(kTextFragmentFallbackInFinalizeAnchor));
+   // https://html.spec.whatwg.org/#ancestor-revealing-algorithm
+   enum class AncestorType {
+     kDetails = 0,
+diff --git a/third_party/blink/renderer/core/fragment_directive/text_fragment_anchor.cc b/third_party/blink/renderer/core/fragment_directive/text_fragment_anchor.cc
+index 0fb4b09d8eb16bd566266c6801683a1d9946def6..0871373fb04ed85d89896191addab756551b7a74 100644
+--- a/third_party/blink/renderer/core/fragment_directive/text_fragment_anchor.cc
++++ b/third_party/blink/renderer/core/fragment_directive/text_fragment_anchor.cc
+@@ -5,6 +5,7 @@
+ #include "third_party/blink/renderer/core/fragment_directive/text_fragment_anchor.h"
+ 
+ #include "base/auto_reset.h"
++#include "base/feature_list.h"
+ #include "base/trace_event/typed_macros.h"
+ #include "components/shared_highlighting/core/common/fragment_directives_utils.h"
+ #include "third_party/blink/public/mojom/scroll/scroll_into_view_params.mojom-blink.h"
+@@ -28,6 +29,7 @@
+ #include "third_party/blink/renderer/core/fragment_directive/text_fragment_selector.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "third_party/blink/renderer/core/frame/local_frame_view.h"
+ #include "third_party/blink/renderer/core/layout/layout_object.h"
+ #include "third_party/blink/renderer/core/loader/document_loader.h"
+ #include "third_party/blink/renderer/core/loader/frame_load_request.h"
+@@ -40,6 +42,9 @@
+ 
+ namespace blink {
+ 
++BASE_FEATURE(kTextFragmentFallbackInFinalizeAnchor,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ namespace {
+ 
+ bool CheckSecurityRestrictions(LocalFrame& frame) {
+@@ -360,7 +365,16 @@ void TextFragmentAnchor::FinalizeAnchor() {
+   CHECK_EQ(iteration_, kDone);
+   CHECK_LT(state_, kFinalized);
+ 
+-  if (element_fragment_anchor_) {
++  if (base::FeatureList::IsEnabled(kTextFragmentFallbackInFinalizeAnchor)) {
++    DCHECK(!element_fragment_anchor_);
++    if (!first_match_) {
++      if (ElementFragmentAnchor* element_fragment_anchor =
++              ElementFragmentAnchor::TryCreate(frame_->GetDocument()->Url(),
++                                               *frame_, should_scroll_)) {
++        frame_->View()->SetFragmentAnchor(element_fragment_anchor);
++      }
++    }
++  } else if (element_fragment_anchor_) {
+     element_fragment_anchor_->Installed();
+     element_fragment_anchor_->Invoke();
+     element_fragment_anchor_ = nullptr;
+@@ -522,18 +536,17 @@ void TextFragmentAnchor::DidFinishSearch() {
+ 
+   metrics_->ReportMetrics();
+ 
+-  bool did_find_any_matches = first_match_ != nullptr;
+-
+-  if (!did_find_any_matches) {
++  if (!base::FeatureList::IsEnabled(kTextFragmentFallbackInFinalizeAnchor) &&
++      !first_match_) {
+     DCHECK(!element_fragment_anchor_);
+-    // ElementFragmentAnchor needs to be invoked from FinalizeAnchor
+-    // since it can cause script to run and we may be in a ScriptForbiddenScope
+-    // here.
++    // Legacy path when TextFragmentFallbackInFinalizeAnchor is disabled:
++    // create the fallback ElementFragmentAnchor here and defer Installed() and
++    // Invoke() to FinalizeAnchor() since we may be in a ScriptForbiddenScope.
+     element_fragment_anchor_ = ElementFragmentAnchor::TryCreate(
+         frame_->GetDocument()->Url(), *frame_, should_scroll_);
+   }
+ 
+-  DCHECK(!did_find_any_matches || !element_fragment_anchor_);
++  DCHECK(!first_match_ || !element_fragment_anchor_);
+ 
+   // Finalizing the anchor may cause script execution so schedule a new frame
+   // to perform finalization.
+diff --git a/third_party/blink/renderer/core/fragment_directive/text_fragment_anchor.h b/third_party/blink/renderer/core/fragment_directive/text_fragment_anchor.h
+index 12f31870c4531884ff9424a51d2a10c7681e3e82..560a8f57d94a04844d4e98c9570f15cf5d9f7a1c 100644
+--- a/third_party/blink/renderer/core/fragment_directive/text_fragment_anchor.h
++++ b/third_party/blink/renderer/core/fragment_directive/text_fragment_anchor.h
+@@ -5,6 +5,7 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_FRAGMENT_DIRECTIVE_TEXT_FRAGMENT_ANCHOR_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_FRAGMENT_DIRECTIVE_TEXT_FRAGMENT_ANCHOR_H_
+ 
++#include "base/feature_list.h"
+ #include "third_party/blink/public/mojom/loader/same_document_navigation_type.mojom-blink.h"
+ #include "third_party/blink/public/web/web_frame_load_type.h"
+ #include "third_party/blink/renderer/core/annotation/annotation_agent_container_impl.h"
+@@ -26,6 +27,8 @@ class LocalFrame;
+ class KURL;
+ class TextDirective;
+ 
++CORE_EXPORT BASE_DECLARE_FEATURE(kTextFragmentFallbackInFinalizeAnchor);
++
+ // TextFragmentAnchor is the coordinator class for applying text directives
+ // from the URL (also known as "scroll-to-text") to a document. This class'
+ // purpose is to integrate with Blink's loading and lifecycle states and
+@@ -154,14 +157,14 @@ class CORE_EXPORT TextFragmentAnchor final
+   // Returns true if scrolling was performed, false otherwise.
+   bool EnsureFirstMatchInViewIfNeeded();
+ 
+-  // Called when the search is finished. Reports metrics and activates the
+-  // element fragment anchor if we didn't find a match. Schedules a
++  // Called when the search is finished. Reports metrics and schedules a
+   // finalization task to perform any needed script-running actions and move to
+   // kDone.
+   void DidFinishSearch();
+ 
+-  // Called in an animation frame, performs any nfinal actions that need a
+-  // script-safe section and moves the anchor into the kDone state.
++  // Called in an animation frame, performs any final actions that need a
++  // script-safe section (including falling back to the element fragment anchor
++  // if we didn't find a match) and moves the anchor into the kFinalized state.
+   void FinalizeAnchor();
+ 
+   void ApplyTargetToCommonAncestor(const EphemeralRangeInFlatTree& range);
+@@ -193,8 +196,9 @@ class CORE_EXPORT TextFragmentAnchor final
+   // attached to DOM its annotation will be stored in `first_match_`.
+   Member<const AnnotationAgentImpl> first_match_;
+ 
+-  // If the text fragment anchor is defined as a fragment directive and we don't
+-  // find a match, we fall back to the element anchor if it is present.
++  // Used only when TextFragmentFallbackInFinalizeAnchor is disabled: if the
++  // text fragment anchor is defined as a fragment directive and we don't find
++  // a match, we fall back to the element anchor if it is present.
+   Member<ElementFragmentAnchor> element_fragment_anchor_;
+ 
+   // Timers to call the post load task. `post_load_timer_` is scheduled shortly
+diff --git a/third_party/blink/renderer/core/fragment_directive/text_fragment_anchor_test.cc b/third_party/blink/renderer/core/fragment_directive/text_fragment_anchor_test.cc
+index 098e43172d737942e6c236b2a376b1007c3532e4..117e335aea549c9841e79a0b2b2b9f25cc452299 100644
+--- a/third_party/blink/renderer/core/fragment_directive/text_fragment_anchor_test.cc
++++ b/third_party/blink/renderer/core/fragment_directive/text_fragment_anchor_test.cc
+@@ -1676,6 +1676,78 @@ TEST_F(TextFragmentAnchorTest, NoMatchFoundFallsBackToElementFragment) {
+       << LayoutViewport()->GetScrollOffset().ToString();
+ }
+ 
++// Test that when a text directive fails to match and DidFinishSearch() runs
++// inside a ScriptForbiddenScope (e.g. during a script-forced layout), element
++// fragment fallback is deferred to FinalizeAnchor(), where it can safely
++// dispatch beforematch, reveal the hidden="until-found" target, and scroll it
++// into view after layout updates.
++TEST_F(TextFragmentAnchorTest,
++       FallbackToHiddenUntilFoundElementDefersToFinalizeAnchor) {
++  SimRequest request("https://example.com/test.html#element:~:text=cats",
++                     "text/html");
++  LoadURL("https://example.com/test.html#element:~:text=cats");
++  request.Complete(R"HTML(
++    <!DOCTYPE html>
++    <style>
++      body {
++        height: 3200px;
++      }
++      #spacer {
++        height: 1000px;
++      }
++    </style>
++    <div id="spacer"></div>
++    <div id="element" hidden="until-found">Some text</div>
++    <script>
++      const element = document.getElementById('element');
++      element.addEventListener('beforematch', () => {
++        element.setAttribute(
++            'data-hidden-during-beforematch',
++            String(element.hasAttribute('hidden')));
++        element.setAttribute(
++            'data-scrolly-during-beforematch',
++            String(window.scrollY));
++        // Dirty layout during beforematch to verify that
++        // ElementFragmentAnchor::Invoke() runs after layout is updated.
++        document.getElementById('spacer').style.height = '2000px';
++      });
++    </script>
++  )HTML");
++
++  // Run the initial search at load. Since "cats" is not found, the
++  // TextFragmentAnchor remains active waiting for the post-load retry timer.
++  BeginEmptyFrame();
++  ASSERT_TRUE(GetDocument().View()->GetFragmentAnchor());
++
++  // Advance past the post-load retry timeout so the search completes
++  // (iteration_ == kDone) on the next layout, then force layout from script
++  // so DidFinishSearch() runs inside a ScriptForbiddenScope.
++  task_environment().FastForwardBy(TextFragmentAnchor::PostLoadTaskTimeout());
++  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kJavaScript);
++
++  Element& element = *GetElementById("element");
++  // The element should not be revealed yet because FinalizeAnchor() has not
++  // run.
++  EXPECT_TRUE(element.FastHasAttribute(html_names::kHiddenAttr));
++
++  // In the next animation frame, FinalizeAnchor() runs in pre-rAF tasks to
++  // reveal #element and install the fallback ElementFragmentAnchor, which
++  // scrolls #element into view after layout and is then cleared.
++  Compositor().BeginFrame();
++  EXPECT_FALSE(GetDocument().View()->GetFragmentAnchor());
++
++  EXPECT_FALSE(element.FastHasAttribute(html_names::kHiddenAttr));
++  EXPECT_EQ("true", element.getAttribute(
++                        AtomicString("data-hidden-during-beforematch")));
++  EXPECT_EQ("0", element.getAttribute(
++                     AtomicString("data-scrolly-during-beforematch")));
++  EXPECT_EQ(&element, GetDocument().CssTarget());
++  EXPECT_GE(LayoutViewport()->GetScrollOffset().y(), 2000);
++  EXPECT_TRUE(ViewportRect().Contains(BoundingRectInFrame(element)))
++      << "#element wasn't scrolled into view, viewport's scroll offset: "
++      << LayoutViewport()->GetScrollOffset().ToString();
++}
++
+ // Test that we don't match partial words at the beginning or end of the text.
+ TEST_F(TextFragmentAnchorTest, CheckForWordBoundary) {
+   SimRequest request(
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 5b6f61a856d8635bf9f7c446e756daea5bd80e39..86db93417d6e93c178e0bf5070e38332fbabfdea 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -1540,8 +1540,7 @@ void LocalFrameView::ProcessUrlFragment(const KURL& url,
+       FragmentAnchor::TryCreate(url, *frame_, should_scroll);
+ 
+   if (anchor) {
+-    fragment_anchor_ = anchor;
+-    fragment_anchor_->Installed();
++    SetFragmentAnchor(anchor);
+     // Post-load, same-document navigations need to schedule a frame in which
+     // the fragment anchor will be invoked. It will be done after layout as
+     // part of the lifecycle.
+@@ -1838,6 +1837,12 @@ void LocalFrameView::UpdateBaseBackgroundColorRecursively(
+       });
+ }
+ 
++void LocalFrameView::SetFragmentAnchor(FragmentAnchor* anchor) {
++  DCHECK(anchor);
++  fragment_anchor_ = anchor;
++  fragment_anchor_->Installed();
++}
++
+ void LocalFrameView::InvokeFragmentAnchor() {
+   if (!fragment_anchor_)
+     return;
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.h b/third_party/blink/renderer/core/frame/local_frame_view.h
+index b4bb4e36e5497b9267326ed71aaa953d6eaa747d..1e835ddca138d9ce9a19c8cc9749dd58a414da7c 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.h
++++ b/third_party/blink/renderer/core/frame/local_frame_view.h
+@@ -511,6 +511,7 @@ class CORE_EXPORT LocalFrameView final
+                           bool same_document_navigation,
+                           bool should_scroll = true);
+   FragmentAnchor* GetFragmentAnchor() { return fragment_anchor_.Get(); }
++  void SetFragmentAnchor(FragmentAnchor*);
+   void InvokeFragmentAnchor();
+   void ClearFragmentAnchor();
+ 
+diff --git a/third_party/blink/renderer/core/page/scrolling/element_fragment_anchor.cc b/third_party/blink/renderer/core/page/scrolling/element_fragment_anchor.cc
+index 19a5239d1bc061b9e0ef519d7ac190df79cd68cc..895a21c1c90a0c21f519fb8e9e90d6122ceb62c5 100644
+--- a/third_party/blink/renderer/core/page/scrolling/element_fragment_anchor.cc
++++ b/third_party/blink/renderer/core/page/scrolling/element_fragment_anchor.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/page/scrolling/element_fragment_anchor.h"
+ 
++#include "base/feature_list.h"
+ #include "base/trace_event/typed_macros.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_scroll_into_view_options.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
+@@ -15,6 +16,7 @@
+ #include "third_party/blink/renderer/core/dom/node.h"
+ #include "third_party/blink/renderer/core/editing/frame_selection.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/core/fragment_directive/text_fragment_anchor.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/html/html_details_element.h"
+ #include "third_party/blink/renderer/core/svg/svg_svg_element.h"
+@@ -37,6 +39,8 @@ ElementFragmentAnchor* ElementFragmentAnchor::TryCreate(const KURL& url,
+                                                         bool should_scroll) {
+   DCHECK(frame.GetDocument());
+   Document& doc = *frame.GetDocument();
++  DCHECK(doc.IsSVGDocument() || !ScriptForbiddenScope::IsScriptForbidden() ||
++         !base::FeatureList::IsEnabled(kTextFragmentFallbackInFinalizeAnchor));
+ 
+   // If our URL has no ref, then we have no place we need to jump to.
+   // OTOH If CSS target was set previously, we want to set it to 0, recalc
+@@ -77,6 +81,11 @@ ElementFragmentAnchor* ElementFragmentAnchor::TryCreate(const KURL& url,
+     return nullptr;
+ 
+   DisplayLockUtilities::RevealAutoExpandableAncestors(*anchor_node);
++  // RevealAutoExpandableAncestors() synchronously dispatches `beforematch`,
++  // which can detach the frame.
++  if (!frame.View()) {
++    return nullptr;
++  }
+ 
+   return MakeGarbageCollected<ElementFragmentAnchor>(*anchor_node, frame);
+ }
+diff --git a/third_party/blink/web_tests/external/wpt/html/editing/the-hidden-attribute/beforematch-scroll-to-text-fragment.html b/third_party/blink/web_tests/external/wpt/html/editing/the-hidden-attribute/beforematch-scroll-to-text-fragment.html
+index d7bdcff755c67ba67bcad7670220dd64e34f0917..fec72eac073a80b7458ac5239d2b25ed97636bf9 100644
+--- a/third_party/blink/web_tests/external/wpt/html/editing/the-hidden-attribute/beforematch-scroll-to-text-fragment.html
++++ b/third_party/blink/web_tests/external/wpt/html/editing/the-hidden-attribute/beforematch-scroll-to-text-fragment.html
+@@ -59,6 +59,24 @@ promise_test(async () => {
+     'The page should be scrolled down to foo.');
+ }, 'Verifies that beforematch is only fired on elements targeted by a text fragment when there is both a text fragment and an element fragment.');
+ 
++promise_test(async () => {
++  const key = token();
++  await test_driver.bless('Open a scroll to text fragment URL');
++  window.open(
++    `resources/beforematch-scroll-to-text-fragment-with-anchor-fallback.html?key=${key}#bar:~:text=doesnotexist`,
++    '_blank',
++    'noopener');
++  const results = await fetchResultsNoResolver(key);
++  assert_true(results.barHasHiddenAttribute,
++    'hidden=until-found revealing should not happen until after the script tag loads.');
++  assert_true(results.beforematchFiredOnBar,
++    'bar should get the beforematch event when the text fragment does not match and falls back to the element fragment.');
++  assert_equals(results.pageYOffsetDuringBeforematch, 0,
++    'Scrolling should happen after beforematch is fired.');
++  assert_true(results.pageYOffsetAfterRaf > 0,
++    'The page should be scrolled down to bar.');
++}, 'Verifies that beforematch is fired on an element targeted by an element fragment when a text fragment fails to match.');
++
+ promise_test(async () => {
+   const key = token();
+   await test_driver.bless('Open a scroll to text fragment URL');
+diff --git a/third_party/blink/web_tests/external/wpt/html/editing/the-hidden-attribute/resources/beforematch-scroll-to-text-fragment-with-anchor-fallback.html b/third_party/blink/web_tests/external/wpt/html/editing/the-hidden-attribute/resources/beforematch-scroll-to-text-fragment-with-anchor-fallback.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..8bb1dba8ac4afeb7f8ca71c574a35d51ffd0c321
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/html/editing/the-hidden-attribute/resources/beforematch-scroll-to-text-fragment-with-anchor-fallback.html
+@@ -0,0 +1,49 @@
++<!DOCTYPE html>
++<script src="/scroll-to-text-fragment/stash.js"></script>
++
++<!-- This test is navigated to with the fragment #bar:~:text=doesnotexist -->
++
++<!-- This test uses parser-created elements,
++  unlike beforematch-scroll-to-text-fragment-basic.html,
++  which adds them from JS -->
++<div style="height:10000px"></div>
++<div id=bar hidden=until-found>bar</div>
++
++<script>
++(async () => {
++  const results = {};
++  const key = (new URLSearchParams(window.location.search)).get('key');
++
++  // This should be true. hidden=until-found revealing should not happen until
++  // after the script tag loads.
++  results.barHasHiddenAttribute = bar.hasAttribute('hidden');
++
++  let beforematchResolver = null;
++  const beforematchPromise = new Promise(resolve => {
++    beforematchResolver = resolve;
++  });
++
++  // This should be true. When the text fragment does not match, the browser
++  // should fall back to the element fragment and fire beforematch on bar.
++  results.beforematchFiredOnBar = false;
++  bar.addEventListener('beforematch', () => {
++    results.beforematchFiredOnBar = true;
++    // This should be zero. Scrolling should happen after beforematch is fired.
++    results.pageYOffsetDuringBeforematch = window.pageYOffset;
++    beforematchResolver();
++  });
++
++  if (!results.barHasHiddenAttribute) {
++    // No need to wait for the beforematch event if it will never come.
++    stashResultsThenClose(key, results);
++  } else {
++    await beforematchPromise;
++    await new Promise(requestAnimationFrame);
++    await new Promise(requestAnimationFrame);
++    // This should be greater than zero. Scrolling should happen after the
++    // beforematch event handler.
++    results.pageYOffsetAfterRaf = window.pageYOffset;
++    stashResultsThenClose(key, results);
++  }
++})();
++</script>

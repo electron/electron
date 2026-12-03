@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Victor Gomes <victorgomes@chromium.org>
+Date: Tue, 10 Nov 2026 15:19:59 +0100
+Subject: [maglev] Convert control node inputs before linking BasicBlockRefs
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Ensure switch and control node inputs are converted before linking
+BasicBlockRefs into jump_targets_ so bailing out does not leave
+dangling refs.
+
+Bug: 581676353
+Change-Id: I63dfe482c82d2eaabe5ed2f65acc870e021e59ed
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8780918
+Reviewed-by: Marja Hölttä <marja@chromium.org>
+Commit-Queue: Victor Gomes <victorgomes@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111997}
+
+diff --git a/src/maglev/maglev-graph-builder.cc b/src/maglev/maglev-graph-builder.cc
+index 40e77ce0b59e03a58620265ff724b8fd3d057a68..7f93cebd38522466274939c2ba105d5dea458bae 100644
+--- a/src/maglev/maglev-graph-builder.cc
++++ b/src/maglev/maglev-graph-builder.cc
+@@ -15220,6 +15220,11 @@ ReduceResult MaglevGraphBuilder::VisitSwitchOnSmiNoFeedback() {
+ 
+   if (offsets.size() == 0) return ReduceResult::Done();
+ 
++  // Convert the input before constructing BasicBlockRefs, so bailing out does
++  // not leave dangling refs in jump_targets_.
++  ValueNode* case_value;
++  GET_VALUE_OR_ABORT(case_value, GetInt32(GetAccumulator()));
++
+   int case_value_base = (*offsets.begin()).case_value;
+   BasicBlockRef* targets = zone()->AllocateArray<BasicBlockRef>(offsets.size());
+   for (interpreter::JumpTableTargetOffset offset : offsets) {
+@@ -15227,12 +15232,9 @@ ReduceResult MaglevGraphBuilder::VisitSwitchOnSmiNoFeedback() {
+     new (ref) BasicBlockRef(&jump_targets_[offset.target_offset]);
+   }
+ 
+-  ValueNode* case_value = GetAccumulator();
+-
+-  BasicBlock* block;
+-  GET_BLOCK_OR_ABORT(block, FinishBlock<Switch>({case_value}, case_value_base,
+-                                                targets, offsets.size(),
+-                                                &jump_targets_[next_offset()]));
++  BasicBlock* block =
++      FinishBlockNoAbort<Switch>({case_value}, case_value_base, targets,
++                                 offsets.size(), &jump_targets_[next_offset()]);
+   for (interpreter::JumpTableTargetOffset offset : offsets) {
+     MergeIntoFrameState(block, offset.target_offset);
+   }
+@@ -15617,23 +15619,23 @@ ReduceResult MaglevGraphBuilder::VisitSwitchOnGeneratorState() {
+   MoveNodeBetweenRegisters(iterator_.GetRegisterOperand(0),
+                            interpreter::Register::virtual_accumulator());
+ 
+-  // Switch on generator state.
++  // Switch on generator state. Convert the input before constructing
++  // BasicBlockRefs, so bailing out does not leave dangling refs in
++  // jump_targets_.
++  ValueNode* case_value;
++  if (state->is_tagged()) {
++    GET_VALUE_OR_ABORT(case_value, AddNewNode<UnsafeSmiUntag>({state}));
++  } else {
++    GET_VALUE_OR_ABORT(case_value, GetInt32(state));
++  }
+   int case_value_base = (*offsets.begin()).case_value;
+   BasicBlockRef* targets = zone()->AllocateArray<BasicBlockRef>(offsets.size());
+   for (interpreter::JumpTableTargetOffset offset : offsets) {
+     BasicBlockRef* ref = &targets[offset.case_value - case_value_base];
+     new (ref) BasicBlockRef(&jump_targets_[offset.target_offset]);
+   }
+-  ValueNode* case_value;
+-  if (state->is_tagged()) {
+-    GET_VALUE_OR_ABORT(case_value, AddNewNode<UnsafeSmiUntag>({state}));
+-  } else {
+-    case_value = state;
+-  }
+-  BasicBlock* generator_prologue_block;
+-  GET_BLOCK_OR_ABORT(generator_prologue_block,
+-                     FinishBlock<Switch>({case_value}, case_value_base, targets,
+-                                         offsets.size()));
++  BasicBlock* generator_prologue_block = FinishBlockNoAbort<Switch>(
++      {case_value}, case_value_base, targets, offsets.size());
+   for (interpreter::JumpTableTargetOffset offset : offsets) {
+     MergeIntoFrameState(generator_prologue_block, offset.target_offset);
+   }
+diff --git a/src/maglev/maglev-reducer-inl.h b/src/maglev/maglev-reducer-inl.h
+index 7683306938e997fffb6d91f74019508c0805a916..5287af4a3f93d80e4b204ec1d2bf4c3ae6369974 100644
+--- a/src/maglev/maglev-reducer-inl.h
++++ b/src/maglev/maglev-reducer-inl.h
+@@ -110,10 +110,17 @@ NodeT* MaglevReducer<BaseT>::AddUnbufferedNewNodeNoInputConversion(
+ template <typename BaseT>
+ template <typename ControlNodeT, typename... Args>
+ ReduceResult MaglevReducer<BaseT>::AddNewControlNode(
+-    std::initializer_list<ValueNode*> inputs, Args&&... args) {
++    std::initializer_list<ValueNode*> raw_inputs, Args&&... args) {
++  static_assert(IsFixedInputNode<ControlNodeT>());
++  DCHECK_EQ(raw_inputs.size(), ControlNodeT::kInputCount);
++  // Convert inputs before creating the control node, since ControlNodeT's
++  // constructor links its BasicBlockRefs into jump_targets_ and bailing out
++  // after that would leave dangling refs.
++  std::array<ValueNode*, ControlNodeT::kInputCount> inputs;
++  RETURN_IF_ABORT(ConvertNodeInputs<ControlNodeT>(raw_inputs, inputs));
+   ControlNodeT* control_node = NodeBase::New<ControlNodeT>(
+       zone(), inputs.size(), std::forward<Args>(args)...);
+-  RETURN_IF_ABORT(SetNodeInputs(control_node, inputs));
++  SetNodeInputsNoConversion(control_node, inputs);
+   AttachEagerDeoptInfo(control_node);
+   AttachDeoptCheckpoint(control_node);
+   AttachLazyDeoptInfo(control_node);
+@@ -252,6 +259,25 @@ ReduceResult MaglevReducer<BaseT>::ConvertInputTo(
+   }
+ }
+ 
++template <typename BaseT>
++template <typename NodeT, typename InputsT>
++ReduceResult MaglevReducer<BaseT>::ConvertNodeInputs(
++    InputsT raw_inputs, std::array<ValueNode*, NodeT::kInputCount>& inputs) {
++  // Nodes with zero input count don't have kInputRepresentations defined.
++  if constexpr (NodeT::kInputCount > 0) {
++    constexpr UseReprHintRecording hint = ShouldRecordUseReprHint<NodeT>();
++    int i = 0;
++    for (ValueNode* raw_input : raw_inputs) {
++      DCHECK_NOT_NULL(raw_input);
++      GET_VALUE_OR_ABORT(
++          inputs[i],
++          ConvertInputTo<hint>(raw_input, NodeT::kInputRepresentations[i]));
++      i++;
++    }
++  }
++  return ReduceResult::Done();
++}
++
+ template <typename BaseT>
+ template <typename NodeT, typename InputsT>
+ ReduceResult MaglevReducer<BaseT>::SetNodeInputs(NodeT* node, InputsT inputs) {
+diff --git a/src/maglev/maglev-reducer.h b/src/maglev/maglev-reducer.h
+index 3a3de602c271e41740913f2b99adae4d0cfa0946..539be04ffc848c5fd192f1ffd9d3936aade38572 100644
+--- a/src/maglev/maglev-reducer.h
++++ b/src/maglev/maglev-reducer.h
+@@ -1630,6 +1630,9 @@ class MaglevReducer {
+   // TODO(marja): When we have C++26, `inputs` can be std::span<ValueNode*>,
+   // since std::intializer_list can be converted to std::span.
+   template <typename NodeT, typename InputsT>
++  ReduceResult ConvertNodeInputs(
++      InputsT raw_inputs, std::array<ValueNode*, NodeT::kInputCount>& inputs);
++  template <typename NodeT, typename InputsT>
+   void SetNodeInputsNoConversion(NodeT* node, InputsT inputs);
+   template <typename NodeT>
+   NodeT* AttachExtraInfoAndAddToGraph(NodeT* node);
+diff --git a/test/mjsunit/sandbox/regress-581676353.js b/test/mjsunit/maglev/regress-581676353.js
+similarity index 93%
+rename from test/mjsunit/sandbox/regress-581676353.js
+rename to test/mjsunit/maglev/regress-581676353.js
+index 3954954e1fd4da3e4f78111e084fa487481774c7..878d0f36f73a6c68b342588adcde3078dba89ed3 100644
+--- a/test/mjsunit/sandbox/regress-581676353.js
++++ b/test/mjsunit/maglev/regress-581676353.js
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-// Flags: --sandbox-testing --allow-natives-syntax --verify-bytecode-full
++// Flags: --allow-natives-syntax --verify-bytecode-full
+ 
+ function f(x) {
+   switch (x) {

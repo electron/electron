@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kylechar <kylechar@chromium.org>
+Date: Tue, 24 Nov 2026 14:23:24 -0800
+Subject: [M158] Flush after failed write pixels
+
+Original change's description:
+> Flush after failed write pixels
+>
+> If RasterImplementation WritePixels() encounters a failure in
+> SkCanvas::writePixels() ensure it still flushes and submits all pending
+> work. The discard clear operation, if write pixels is overwriting the
+> whole texture, is already recorded on the SkSurface which can cause a
+> future write access to the same shared image to fail to clear it.
+>
+> There is similar logic CopyPixelsToTexture() which already
+> unconditionally flushed+submitted but didn't check if writePixels()
+> failed. Fix this as well.
+>
+> Lastly change surface->wait() calls in both places to just ignore the
+> return value. The wait() call can fail if GrContext is abandoned but in
+> that case it just doesn't matter. The writePixel() operation that
+> happens afterwards will fail for the same reason.
+>
+> Bug: 574220546
+> Change-Id: I3a71a38ffc8d173f11f9660f6398c00e49ece8ff
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8824713
+> Reviewed-by: Saifuddin Hitawala <hitawala@chromium.org>
+> Commit-Queue: Kyle Charbonneau <kylechar@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1748463}
+
+(cherry picked from commit 0fb2fd26f2e384a35a322b5925e26652d970cc31)
+
+Bug: 589981138,574220546
+Change-Id: I3a71a38ffc8d173f11f9660f6398c00e49ece8ff
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8861131
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8127@{#2460}
+Cr-Branched-From: df5c5abe6527926adf7ebf8540a8e6a0f9df7945-refs/heads/main@{#1727472}
+
+Electron adaptation notes (44-x-y): Applied the M158 merge (8861131) of this change. gpu/command_buffer/service/raster_decoder.cc: the DoWritePixelsINTERNAL hunk conflicted on context because the early-return error paths on this branch do not yet call dest_scoped_access->ApplyBackendSurfaceEndState(); since the fix removes those early returns entirely, the upstream post-image was taken verbatim. gpu/command_buffer/service/copy_shared_image_helper.cc: the formatting-only GraphiteImageReadPixels() call-site hunk was dropped (ours kept) because this branch's GraphiteImageReadPixels() still takes a GrSurfaceOrigin argument; the functional WritePixels hunk applied unchanged.
+
+diff --git a/gpu/command_buffer/service/copy_shared_image_helper.cc b/gpu/command_buffer/service/copy_shared_image_helper.cc
+index d155bbf23c19326684a1ab95de0dd9711f2afedd..fc3b5c5c7864e1ab87e450c6070ee1fdf9b56552 100644
+--- a/gpu/command_buffer/service/copy_shared_image_helper.cc
++++ b/gpu/command_buffer/service/copy_shared_image_helper.cc
+@@ -185,20 +185,26 @@ bool CopyPixelsToTexture(
+   }
+ 
+   if (!begin_semaphores.empty()) {
+-    bool result = dest_scoped_access->surface()->wait(
+-        begin_semaphores.size(), begin_semaphores.data(),
+-        /*deleteSemaphoresAfterWait=*/false);
+-    DCHECK(result);
++    // Wait will only fail if the context is abandoned, in which case it
++    // doesn't matter that it failed.
++    dest_scoped_access->surface()->wait(begin_semaphores.size(),
++                                        begin_semaphores.data(),
++                                        /*deleteSemaphoresAfterWait=*/false);
+   }
+ 
+-  dest_scoped_access->surface()->writePixels(subset, xoffset, yoffset);
++  bool success = dest_scoped_access->surface()->getCanvas()->writePixels(
++      subset.info(), subset.addr(), subset.rowBytes(), xoffset, yoffset);
+ 
+-  bool success = shared_context_state->FlushWriteAccess(dest_scoped_access);
++  // Always flush and submit, even on write failure, to avoid leaving open work
++  // on the SkSurface.
++  success &= shared_context_state->FlushWriteAccess(dest_scoped_access);
+   success &= shared_context_state->SubmitIfNecessary(
+       std::move(end_semaphores),
+       dest_scoped_access->NeedGraphiteContextSubmit());
+ 
+-  if (success && !dest_shared_image->IsCleared()) {
++  if (!success) {
++    upload_error = GL_INVALID_OPERATION;
++  } else if (!dest_shared_image->IsCleared()) {
+     upload_error = DrainGLErrors(gl_api);
+     if (upload_error == GL_NO_ERROR) {
+       dest_shared_image->SetClearedRect(dest_cleared_rect);
+diff --git a/gpu/command_buffer/service/raster_decoder.cc b/gpu/command_buffer/service/raster_decoder.cc
+index f5da27d062fe135ee536acdf1c18b8f8dec9d2bd..50fd4f20eecdf478a235c25b6fece085b7b4a948 100644
+--- a/gpu/command_buffer/service/raster_decoder.cc
++++ b/gpu/command_buffer/service/raster_decoder.cc
+@@ -2043,32 +2043,27 @@ void RasterDecoderImpl::DoWritePixelsINTERNAL(GLint x_offset,
+   DCHECK(surface);
+ 
+   if (!begin_semaphores.empty()) {
+-    bool result =
+-        surface->wait(begin_semaphores.size(), begin_semaphores.data(),
+-                      /*deleteSemaphoresAfterWait=*/false);
+-    if (!result) {
+-      LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glWritePixels",
+-                         "Unable to obtain write access to dest shared image.");
+-      return;
+-    }
++    // Wait will only fail if the context is abandoned, in which case it
++    // doesn't matter that it failed.
++    surface->wait(begin_semaphores.size(), begin_semaphores.data(),
++                  /*deleteSemaphoresAfterWait=*/false);
+   }
+ 
+   auto* canvas = surface->getCanvas();
+-  bool written =
++  bool success =
+       canvas->writePixels(src_info, pixel_data, row_bytes, x_offset, y_offset);
+-  if (!written) {
+-    LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glWritePixels",
+-                       "Failed to write pixels to SkCanvas");
+-    return;
+-  }
+ 
+-  bool success =
+-      shared_context_state_->FlushWriteAccess(dest_scoped_access.get());
++  // Always flush and submit, even on write failure, to avoid leaving open work
++  // on the SkSurface.
++  success &= shared_context_state_->FlushWriteAccess(dest_scoped_access.get());
+   success &= shared_context_state_->SubmitIfNecessary(
+       std::move(end_semaphores),
+       dest_scoped_access->NeedGraphiteContextSubmit());
+-
+-  if (success && !dest_shared_image->IsCleared()) {
++  if (!success) {
++    LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glWritePixels",
++                       "Failed to write pixels to SkCanvas");
++    return;
++  } else if (!dest_shared_image->IsCleared()) {
+     if (gl_api) {
+       GLenum error = DrainGLErrors(gl_api);
+       if (error != GL_NO_ERROR) {

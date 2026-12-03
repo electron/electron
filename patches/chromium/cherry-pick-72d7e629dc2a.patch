@@ -1,0 +1,410 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ali Hijazi <ahijazi@chromium.org>
+Date: Thu, 12 Nov 2026 02:21:48 -0800
+Subject: [M156] [DBSC] Make session deletion re-entrancy safe
+
+Original change's description:
+> [DBSC] Make session deletion re-entrancy safe
+>
+> Deleting a session unblocks its deferred requests synchronously. A
+> restarted request can re-enter SessionServiceImpl and delete other
+> sessions before control returns, which invalidates iterators and
+> references the caller still holds into `unpartitioned_sessions_`.
+>
+> - DeleteSessionAndNotifyInternal() now takes ownership of a node that
+>   was already extracted from `unpartitioned_sessions_`. No references
+>   into the map are held while callbacks run, and re-entrant calls can't
+>   see the session being deleted.
+> - DeleteAllSessions() and GetSessionsForSite() extract the sessions to
+>   delete first and delete them afterwards. GetSessionsForSite()
+>   recomputes the returned range after deleting.
+> - ShouldDefer() iterates over a copy of the session keys, because
+>   starting a proactive refresh can complete and delete a session
+>   synchronously.
+> - Refresh and key-restore failures that delete the session now remove it
+>   before unblocking its waiting requests, so that restarted requests
+>   can't see it either.
+> - RefreshSessionInternal() no longer unblocks the waiting requests a
+>   second time after OnSessionKeyRestored() has done so. That could fail
+>   a request deferred re-entrantly in between, and later trip
+>   CHECK(deferred_reqs) when that request's own key restore completed.
+>
+> A re-entrant deletion of a session that is already being deleted is now
+> a no-op.
+>
+> Fixed: 575007933
+> Test: net_unittests --gtest_filter='SessionServiceImpl*' under ASan
+> Change-Id: Ic25433658c040d3d640a528b129e6d4ad0f93bc7
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8624547
+> Commit-Queue: Ali Hijazi <ahijazi@chromium.org>
+> Reviewed-by: Alex Ilin <alexilin@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1736464}
+
+(cherry picked from commit bd814c1eefaaf858f478420b9cbcb2db3d572d49)
+
+Conflicts resolved in session_service_impl.cc and
+session_service_impl.h: the conflicting lines are comments that
+crrev.com/c/8520158 changed on main, and that CL is not on this branch.
+The resolved code matches main. The branch keeps its own comments for
+RestoreSessionKey() and OnSessionKeyRestored(), because on this branch
+OnSessionKeyRestored() does not run its callback if the session was
+deleted during the key restore.
+
+StartSessionRefresh(): this branch does not have the key restore
+priority from crrev.com/c/8422787, so the RestoreSessionKey() call keeps
+its current arguments.
+
+session_service_impl_unittest.cc: adds CreateRequestWithContext() and
+the LoadSessionWithUnrestoredKey() fixture helper, which are not on this
+branch, and the RestoreSessionBindingKey() expectations take no
+priority.
+
+Bug: 582594431,575007933
+Test: net_unittests --gtest_filter='SessionServiceImpl*' (Linux ASan)
+Change-Id: Ic25433658c040d3d640a528b129e6d4ad0f93bc7
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8795192
+Reviewed-by: Alex Ilin <alexilin@chromium.org>
+Commit-Queue: Ali Hijazi <ahijazi@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2178}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Hand-ported from the M156 merge (chromium-review 8795192) onto the older M152 code of SessionServiceImpl. Renamed helper UnblockWaitingRequests -> UnblockDeferredRequests (its M152 name; same signature). On M152, DeleteSessionAndNotifyInternal() did not yet unblock the waiting requests itself (that was added upstream by the session-prewarming CL a2bbe93af932a, a feature change not picked); the ported node-based DeleteSessionAndNotifyInternal() now does so after the store deletion exactly as the upstream result does, and the now-redundant explicit UnblockDeferredRequests(kFatalError) calls before DeleteSessionAndNotify() in DeferRequestForRefresh (M152 counterpart of StartSessionRefresh) and OnSessionKeyRestored were removed as in the fix. LogSessionDeletionReason() does not exist here, so the M152 inline UmaHistogramEnumeration("Net.DeviceBoundSessions.DeletionReason") was kept. ProactiveRefreshMap maps directly to base::ElapsedTimer on M152, so proactive_node.mapped().Elapsed() is used instead of .mapped().timer.Elapsed() and there is no CompleteProactiveRefresh(). The hunks for AddSessionAndNotify() (replacing an existing session via find/erase -> extract) and for the StartSessionRefresh/OnSessionKeyRestoredForRefresh/RefreshSessionInternal split (removing the extra UnblockWaitingRequests when key restore fails) have no counterpart on M152: AddSession() here just assigns into the map and RefreshSessionInternal() here never unblocked on a missing key, so nothing was ported for them. All other hunks (GetSessionsForSite extract-then-delete and range recompute, ShouldDefer iterating over a copy of the keys, UnblockDeferredRequests extracting both map entries before running callbacks, DeleteSessionAndNotify/DeleteAllSessions using the node overloads, refresh-error and key-restore paths deleting instead of unblocking separately, header declarations and includes) ported verbatim. session_service_impl_unittest.cc: ours taken (test-only, context drift).
+
+diff --git a/net/device_bound_sessions/session_service_impl.cc b/net/device_bound_sessions/session_service_impl.cc
+index fe5e012ab107c8449552247b55adeeb5f086571a..ea04af1591081ae945ab4f0a5bf665779708c8a6 100644
+--- a/net/device_bound_sessions/session_service_impl.cc
++++ b/net/device_bound_sessions/session_service_impl.cc
+@@ -31,6 +31,7 @@
+ #include "net/device_bound_sessions/registration_request_param.h"
+ #include "net/device_bound_sessions/session_binding_utils.h"
+ #include "net/device_bound_sessions/session_display.h"
++#include "net/device_bound_sessions/session_error.h"
+ #include "net/device_bound_sessions/session_store.h"
+ #include "net/ssl/ssl_cert_request_info.h"
+ #include "net/ssl/ssl_private_key.h"
+@@ -448,6 +449,10 @@ void SessionServiceImpl::OnRegistrationComplete(
+ std::ranges::subrange<SessionServiceImpl::SessionsMap::iterator>
+ SessionServiceImpl::GetSessionsForSite(const SchemefulSite& site) {
+   const auto now = base::Time::Now();
++  // Deleting a session can synchronously re-enter this class and modify
++  // `unpartitioned_sessions_`, so expired sessions are extracted first and
++  // deleted only after the iteration below is done.
++  std::vector<SessionsMap::node_type> expired_sessions;
+   // Session keys are sorted by site, then identifier. So the first
+   // element not less than (`site`, "") is the first session for this
+   // site.
+@@ -457,20 +462,34 @@ SessionServiceImpl::GetSessionsForSite(const SchemefulSite& site) {
+     auto curit = it;
+     ++it;
+ 
+-    const auto& [session_key, session] = *curit;
+-    if (now >= session->expiry_date()) {
+-      // Since this deletion is not due to a request, we do not need to
+-      // provide a per-request callback here.
+-      DeleteSessionAndNotifyInternal(DeletionReason::kExpired, curit,
+-                                     base::NullCallback());
++    if (now >= curit->second->expiry_date()) {
++      expired_sessions.push_back(unpartitioned_sessions_.extract(curit));
+     } else {
+-      session->RecordAccess();
++      curit->second->RecordAccess();
+     }
+   }
+ 
+-  return std::ranges::subrange<SessionsMap::iterator>(
+-      unpartitioned_sessions_.lower_bound(SessionKey{site, Session::Id("")}),
+-      it);
++  if (expired_sessions.empty()) {
++    return std::ranges::subrange<SessionsMap::iterator>(
++        unpartitioned_sessions_.lower_bound(SessionKey{site, Session::Id("")}),
++        it);
++  }
++
++  for (SessionsMap::node_type& node : expired_sessions) {
++    // Since this deletion is not due to a request, we do not need to
++    // provide a per-request callback here.
++    DeleteSessionAndNotifyInternal(DeletionReason::kExpired, std::move(node),
++                                   base::NullCallback());
++  }
++
++  // The map may have changed while deleting, so compute the range again.
++  auto begin =
++      unpartitioned_sessions_.lower_bound(SessionKey{site, Session::Id("")});
++  auto end = begin;
++  while (end != unpartitioned_sessions_.end() && end->first.site == site) {
++    ++end;
++  }
++  return std::ranges::subrange<SessionsMap::iterator>(begin, end);
+ }
+ 
+ std::optional<SessionService::DeferralParams> SessionServiceImpl::ShouldDefer(
+@@ -492,7 +511,16 @@ std::optional<SessionService::DeferralParams> SessionServiceImpl::ShouldDefer(
+   DebugHeaderBuilder debug_header_builder;
+   const base::flat_map<SessionKey, RefreshResult>& previous_deferrals =
+       request.device_bound_session_deferrals();
+-  for (const auto& [session_key, session] : GetSessionsForSite(site)) {
++  // Iterate over a copy of the keys: starting a proactive refresh below can
++  // complete synchronously and delete sessions.
++  const std::vector<SessionKey> session_keys = base::ToVector(
++      GetSessionsForSite(site), [](const auto& entry) { return entry.first; });
++  for (const SessionKey& session_key : session_keys) {
++    Session* session = GetSession(session_key);
++    if (!session) {
++      continue;
++    }
++
+     MaybeIncreaseSessionUsage(session_key, request,
+                               SessionUsage::kNoSiteMatchNotInScope);
+ 
+@@ -591,7 +619,6 @@ void SessionServiceImpl::DeferRequestForRefresh(
+                          RefreshTrigger::kMissingCookie, request.GetWeakPtr(),
+                          session_key));
+     } else {
+-      UnblockDeferredRequests(session_key, RefreshResult::kFatalError);
+       DeleteSessionAndNotify(DeletionReason::kFailedToRestoreKey, session_key,
+                              request.device_bound_session_access_callback());
+     }
+@@ -643,18 +670,19 @@ void SessionServiceImpl::UnblockDeferredRequests(
+     std::optional<SessionDisplay> new_session_display,
+     std::optional<bool> is_proactive_refresh_candidate,
+     std::optional<base::TimeDelta> minimum_proactive_refresh_threshold) {
+-  bool has_proactive_request = false;
+-  if (auto it = proactive_requests_.find(session_key);
+-      it != proactive_requests_.end()) {
++  // Remove both entries before running any callbacks, since they can re-enter
++  // this class. Requests deferred re-entrantly then wait for a new refresh
++  // instead of completing with `result`.
++  auto proactive_node = proactive_requests_.extract(session_key);
++  auto deferred_node = deferred_requests_.extract(session_key);
++  const bool has_proactive_request = !proactive_node.empty();
++  const bool has_deferred_request = !deferred_node.empty();
++
++  if (has_proactive_request) {
+     base::UmaHistogramTimes("Net.DeviceBoundSessions.ProactiveRefreshDuration",
+-                            it->second.Elapsed());
+-    proactive_requests_.erase(it);
+-    has_proactive_request = true;
++                            proactive_node.mapped().Elapsed());
+   }
+ 
+-  auto it = deferred_requests_.find(session_key);
+-  bool has_deferred_request = it != deferred_requests_.end();
+-
+   if (has_proactive_request || has_deferred_request) {
+     NotifyIfEventCallbackListeners([&] {
+       return SessionEvent::MakeRefreshEvent(
+@@ -669,8 +697,7 @@ void SessionServiceImpl::UnblockDeferredRequests(
+     return;
+   }
+ 
+-  auto requests = std::move(it->second);
+-  deferred_requests_.erase(it);
++  auto requests = std::move(deferred_node.mapped());
+ 
+   base::UmaHistogramCounts100("Net.DeviceBoundSessions.RequestDeferredCount",
+                               requests.size());
+@@ -847,12 +874,7 @@ void SessionServiceImpl::DeleteSessionAndNotify(
+     return;
+   }
+ 
+-  auto it = unpartitioned_sessions_.find(session_key);
+-  if (it == unpartitioned_sessions_.end()) {
+-    return;
+-  }
+-
+-  DeleteSessionAndNotifyInternal(reason, it, per_request_callback);
++  DeleteSessionAndNotifyInternal(reason, session_key, per_request_callback);
+ }
+ 
+ const Session* SessionServiceImpl::GetSession(
+@@ -983,6 +1005,10 @@ void SessionServiceImpl::DeleteAllSessions(
+     return;
+   }
+ 
++  // Extract all matching sessions before deleting any of them. Deleting a
++  // session can synchronously re-enter this class and modify
++  // `unpartitioned_sessions_`, which would invalidate iterators held here.
++  std::vector<SessionsMap::node_type> sessions_to_delete;
+   for (auto it = unpartitioned_sessions_.begin();
+        it != unpartitioned_sessions_.end();) {
+     auto curit = it;
+@@ -991,10 +1017,15 @@ void SessionServiceImpl::DeleteAllSessions(
+     if (SessionMatchesFilter(curit->first.site, *curit->second,
+                              created_after_time, created_before_time,
+                              origin_and_site_matcher)) {
+-      DeleteSessionAndNotifyInternal(reason, curit, base::NullCallback());
++      sessions_to_delete.push_back(unpartitioned_sessions_.extract(curit));
+     }
+   }
+ 
++  for (SessionsMap::node_type& node : sessions_to_delete) {
++    DeleteSessionAndNotifyInternal(reason, std::move(node),
++                                   base::NullCallback());
++  }
++
+   std::move(completion_callback).Run();
+ }
+ 
+@@ -1016,25 +1047,48 @@ base::CallbackListSubscription SessionServiceImpl::AddEventObserver(
+ 
+ void SessionServiceImpl::DeleteSessionAndNotifyInternal(
+     DeletionReason reason,
+-    SessionServiceImpl::SessionsMap::iterator it,
+-    SessionService::OnAccessCallback per_request_callback) {
++    SessionServiceImpl::SessionsMap::node_type node,
++    SessionService::OnAccessCallback per_request_callback,
++    std::optional<SessionError> fetch_error) {
++  CHECK(!node.empty());
+   base::UmaHistogramEnumeration("Net.DeviceBoundSessions.DeletionReason",
+                                 reason);
+ 
++  // `node` is owned here and is no longer in `unpartitioned_sessions_`, so
++  // these references stay valid even if the calls below re-enter this class.
++  const SessionKey& session_key = node.key();
++  const Session& session = *node.mapped();
++
++  // Delete the session from the store before unblocking the waiting requests,
++  // to keep the store in sync with `unpartitioned_sessions_` if they re-enter
++  // this class (e.g. to save a new session with the same key).
+   if (session_store_) {
+-    session_store_->DeleteSession(it->first);
++    session_store_->DeleteSession(session_key);
+   }
+ 
++  UnblockDeferredRequests(session_key, RefreshResult::kFatalError,
++                          std::move(fetch_error));
++
+   NotifySessionAccess(per_request_callback,
+-                      SessionAccess::AccessType::kTermination, it->first,
+-                      *it->second);
++                      SessionAccess::AccessType::kTermination, session_key,
++                      session);
+   NotifyIfEventCallbackListeners([&] {
+-    return SessionEvent::MakeTerminationEvent(it->first.site,
+-                                              it->first.id.value(),
++    return SessionEvent::MakeTerminationEvent(session_key.site,
++                                              session_key.id.value(),
+                                               /*succeeded=*/true, reason);
+   });
++}
+ 
+-  unpartitioned_sessions_.erase(it);
++void SessionServiceImpl::DeleteSessionAndNotifyInternal(
++    DeletionReason reason,
++    const SessionKey& session_key,
++    SessionService::OnAccessCallback per_request_callback,
++    std::optional<SessionError> fetch_error) {
++  if (auto node = unpartitioned_sessions_.extract(session_key)) {
++    DeleteSessionAndNotifyInternal(reason, std::move(node),
++                                   std::move(per_request_callback),
++                                   std::move(fetch_error));
++  }
+ }
+ 
+ void SessionServiceImpl::NotifySessionAccess(
+@@ -1226,20 +1280,21 @@ SessionError::ErrorType SessionServiceImpl::OnRefreshRequestCompletionInternal(
+               },
+               [&](SessionError error) {
+                 const SessionError::ErrorType error_type = error.type;
+-                std::optional<DeletionReason> deletion_reason =
+-                    error.GetDeletionReason();
+-                if (deletion_reason) {
+-                  DeleteSessionAndNotify(*deletion_reason, session_key,
+-                                         on_access_callback);
++                if (std::optional<DeletionReason> deletion_reason =
++                        error.GetDeletionReason()) {
++                  // Deleting the session also unblocks its waiting requests.
++                  // If it was already deleted while the refresh was in
++                  // flight, they were unblocked then.
++                  DeleteSessionAndNotifyInternal(*deletion_reason, session_key,
++                                                 on_access_callback,
++                                                 std::move(error));
++                } else {
++                  const RefreshResult refresh_result =
++                      error.GetRefreshResult().value_or(
++                          RefreshResult::kUnreachable);
++                  UnblockDeferredRequests(session_key, refresh_result,
++                                          std::move(error));
+                 }
+-
+-                RefreshResult refresh_result =
+-                    error.GetRefreshResult().value_or(
+-                        deletion_reason ? RefreshResult::kFatalError
+-                                        : RefreshResult::kUnreachable);
+-
+-                UnblockDeferredRequests(session_key, refresh_result,
+-                                        std::move(error));
+                 return error_type;
+               }));
+ 
+@@ -1272,15 +1327,15 @@ void SessionServiceImpl::OnSessionKeyRestored(
+         std::optional<unexportable_keys::UnexportableSigningKeyId>)> callback,
+     Session::KeyIdOrError key_id_or_error) {
+   if (!key_id_or_error.has_value()) {
+-    const bool is_persistent_error =
+-        unexportable_keys::IsPersistentError(key_id_or_error.error());
+-    UnblockDeferredRequests(session_key,
+-                            is_persistent_error
+-                                ? RefreshResult::kFatalError
+-                                : RefreshResult::kTransientSigningError);
+-    if (is_persistent_error) {
++    if (unexportable_keys::IsPersistentError(key_id_or_error.error())) {
++      // Deleting the session also unblocks its waiting requests. If it was
++      // already deleted while the key was being restored, they were unblocked
++      // then.
+       DeleteSessionAndNotify(DeletionReason::kFailedToUnwrapKey, session_key,
+                              on_access_callback);
++    } else {
++      UnblockDeferredRequests(session_key,
++                              RefreshResult::kTransientSigningError);
+     }
+     std::move(callback).Run(std::nullopt);
+     return;
+diff --git a/net/device_bound_sessions/session_service_impl.h b/net/device_bound_sessions/session_service_impl.h
+index 83afcc93070676b3a1beb3d2bf4c9a816fcb08df..d558d241cb8db6656e1740d561c1bdb1ec5d6017 100644
+--- a/net/device_bound_sessions/session_service_impl.h
++++ b/net/device_bound_sessions/session_service_impl.h
+@@ -23,6 +23,7 @@
+ #include "net/device_bound_sessions/registration_fetcher.h"
+ #include "net/device_bound_sessions/registration_fetcher_param.h"
+ #include "net/device_bound_sessions/session.h"
++#include "net/device_bound_sessions/session_error.h"
+ #include "net/device_bound_sessions/session_key.h"
+ #include "net/device_bound_sessions/session_service.h"
+ #include "net/device_bound_sessions/session_store.h"
+@@ -225,13 +226,30 @@ class NET_EXPORT SessionServiceImpl : public SessionService {
+   std::ranges::subrange<SessionsMap::iterator> GetSessionsForSite(
+       const SchemefulSite& site);
+ 
+-  // Remove a session from the session map. It also clears the session
+-  // from `session_store_` and notifies any observers (including
+-  // `per_request_callback`) about the termination.
++  // Deletes a session that was already extracted from
++  // `unpartitioned_sessions_`. It also clears the session from
++  // `session_store_`, unblocks the requests waiting on the session with
++  // `RefreshResult::kFatalError`, and notifies any observers (including
++  // `per_request_callback`) about the termination. If set, `fetch_error` is
++  // reported in the refresh event for the unblocked requests.
++  //
++  // Callers must extract the node before calling this, because unblocking
++  // deferred requests can synchronously re-enter this class and modify
++  // `unpartitioned_sessions_`.
+   void DeleteSessionAndNotifyInternal(
+       DeletionReason reason,
+-      SessionsMap::iterator it,
+-      SessionService::OnAccessCallback per_request_callback);
++      SessionsMap::node_type node,
++      SessionService::OnAccessCallback per_request_callback,
++      std::optional<SessionError> fetch_error = std::nullopt);
++
++  // If the session identified by `session_key` exists, extracts it from
++  // `unpartitioned_sessions_` and deletes it with the overload above. Unlike
++  // `DeleteSessionAndNotify()`, this doesn't wait for sessions to load.
++  void DeleteSessionAndNotifyInternal(
++      DeletionReason reason,
++      const SessionKey& session_key,
++      SessionService::OnAccessCallback per_request_callback,
++      std::optional<SessionError> fetch_error = std::nullopt);
+ 
+   // Notify all observers about an access to a session. Will update
+   // `per_request_callback` unconditionally, and any observers in

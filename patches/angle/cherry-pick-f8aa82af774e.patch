@@ -1,0 +1,430 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhenyao Mo <zmo@chromium.org>
+Date: Wed, 11 Nov 2026 15:48:49 -0800
+Subject: GL: Clamp max fragment texture image units to 13 on PowerVR
+
+Add the limitMaxTextureImageUnitsTo13 workaround in FeaturesGL and
+enable it on PowerVR GPUs in nativegl_gl::InitializeFeatures().
+
+In nativegl_gl::GenerateCaps(), clamp
+caps->maxShaderTextureImageUnits[Fragment] to 13 after computing
+combined limits in CapCombinedLimitToESShaders(). Clamping the fragment
+stage limit in ANGLE ensures consistent enforcement across
+GL_MAX_TEXTURE_IMAGE_UNITS queries, the GLSL gl_MaxTextureImageUnits
+built-in constant, and the link-time sampler count validation in
+UniformLinker::flattenUniformsAndCheckCapsForShader() before invoking
+the vendor driver's glLinkProgram().
+
+13 is below the ES 3.0 minimum of 16, so add Pixel 10 expectations for
+the dEQP-GLES3 tests that check this minimum.
+
+Add LinkAndRelinkMaxTextureImageUnits13Test cases in
+LinkAndRelinkTest.cpp covering ESSL 1.00 and ESSL 3.00 active sampler
+counting, gl_MaxTextureImageUnits consistency, struct sampler arrays,
+combined vertex and fragment samplers, and relink transitions.
+
+Bug: chromium:577781532
+Test: angle_end2end_tests --gtest_filter=*LinkAndRelinkMaxTextureImageUnits13*
+Change-Id: If2c224371d3d6a84209ef242def04ae1306ee027
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8794025
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Zhenyao Mo <zmo@chromium.org>
+Reviewed-by: Kenneth Russell <kbr@chromium.org>
+
+Electron adaptation notes (44-x-y): include/platform/gl_features.json and include/platform/autogen/FeaturesGL_autogen.h conflicted because the upstream context entry reject_renderbuffer_storage_wrapping_driver_size does not exist on this branch; added only limit_max_texture_image_units_to_13 after this branch's last GL feature (read_pixels_via_single_attachment_framebuffer). util/autogen/angle_features_autogen.{cpp,h}: inserted only LimitMaxTextureImageUnitsTo13 in sorted position (the upstream context entry LimitMaxVisibilityQueryOffset is not on this branch). Re-ran include/platform/gen_features.py with no further changes. renderergl_utils.cpp: the feature condition uses IsPowerVR(vendor) inline like its neighbours because upstream's isPowerVR local does not exist in this branch's InitializeFeatures(); the GenerateCaps() clamp hunk applied unchanged. src/tests/deqp_support/deqp_gles3_test_expectations.txt (conflict) was taken from this branch; LinkAndRelinkTest.cpp merged cleanly and was kept.
+
+diff --git a/include/platform/autogen/FeaturesGL_autogen.h b/include/platform/autogen/FeaturesGL_autogen.h
+index 21e12632acf1fd6a6e82dae3e5797fb3512ab84b..e0446a914f06f42ba3297ac81e18fdde3dec7d4f 100644
+--- a/include/platform/autogen/FeaturesGL_autogen.h
++++ b/include/platform/autogen/FeaturesGL_autogen.h
+@@ -836,6 +836,12 @@ struct FeaturesGL : FeatureSetBase
+         &members,
+     };
+ 
++    FeatureInfo limitMaxTextureImageUnitsTo13 = {
++        "limitMaxTextureImageUnitsTo13",
++        FeatureCategory::OpenGLWorkarounds,
++        &members,
++    };
++
+ };
+ 
+ inline FeaturesGL::FeaturesGL()  = default;
+diff --git a/include/platform/gl_features.json b/include/platform/gl_features.json
+index bc8f3be7aea4d579b04d376ce9948770d6b694a4..c37eb82f6d4d4e70aac31050a357f7c41d44e971 100644
+--- a/include/platform/gl_features.json
++++ b/include/platform/gl_features.json
+@@ -1108,6 +1108,15 @@
+                 "only the read attachment bound."
+             ],
+             "issue": "https://crbug.com/549347571"
++        },
++        {
++            "name": "limit_max_texture_image_units_to_13",
++            "category": "Workarounds",
++            "description": [
++                "Clamp GL_MAX_TEXTURE_IMAGE_UNITS to 13 so programs with more than 13 active ",
++                "fragment shader samplers are rejected during linking."
++            ],
++            "issue": "https://crbug.com/577781532"
+         }
+     ]
+ }
+diff --git a/src/libANGLE/renderer/gl/renderergl_utils.cpp b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+index c2797bba71d9f3eb4b90c404e259431406ee59a8..0c6650bcbe92590ed21976b750cb9ac5500a71ed 100644
+--- a/src/libANGLE/renderer/gl/renderergl_utils.cpp
++++ b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+@@ -2213,6 +2213,12 @@ void GenerateCaps(const FunctionsGL *functions,
+     {
+         limitations->roundUp3DTextureSizeToPOTForLimit = true;
+     }
++
++    if (features.limitMaxTextureImageUnitsTo13.enabled)
++    {
++        caps->maxShaderTextureImageUnits[gl::ShaderType::Fragment] =
++            std::min(caps->maxShaderTextureImageUnits[gl::ShaderType::Fragment], 13);
++    }
+ }
+ 
+ bool GetSystemInfoVendorIDAndDeviceID(const FunctionsGL *functions,
+@@ -2845,6 +2851,11 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+     // from a framebuffer that has multiple color attachments.
+     ANGLE_FEATURE_CONDITION(features, readPixelsViaSingleAttachmentFramebuffer, IsPowerVR(vendor));
+ 
++    // Clamp GL_MAX_TEXTURE_IMAGE_UNITS to 13 so programs exceeding 13 active fragment samplers
++    // fail linking before reaching the IMG driver.
++    // https://crbug.com/577781532
++    ANGLE_FEATURE_CONDITION(features, limitMaxTextureImageUnitsTo13, IsPowerVR(vendor));
++
+     // Mac Intel drivers are unable to allocate buffers larger than ~1gb
+     ANGLE_FEATURE_CONDITION(features, limitMaxBufferSizeTo1gb, isApple && isIntel);
+ 
+diff --git a/src/tests/gl_tests/LinkAndRelinkTest.cpp b/src/tests/gl_tests/LinkAndRelinkTest.cpp
+index a894889edeeb02eec985f4480319ce7f7e86546e..0dd21ddeb387980f51810b3fdef50cf38bb84a45 100644
+--- a/src/tests/gl_tests/LinkAndRelinkTest.cpp
++++ b/src/tests/gl_tests/LinkAndRelinkTest.cpp
+@@ -6,6 +6,9 @@
+ // LinkAndRelinkFailureTest:
+ //   Link and relink failure tests for rendering pipeline and compute pipeline.
+ 
++#include <algorithm>
++#include <sstream>
++#include <string>
+ #include <vector>
+ #include "test_utils/ANGLETest.h"
+ #include "test_utils/gl_raii.h"
+@@ -1056,6 +1059,273 @@ void main()
+     ASSERT_GL_NO_ERROR();
+ }
+ 
++class LinkAndRelinkMaxTextureImageUnits13Test : public ANGLETest<>
++{
++  protected:
++    LinkAndRelinkMaxTextureImageUnits13Test() {}
++
++    static std::string BuildESSL1FragmentShader(int samplerCount)
++    {
++        std::ostringstream out;
++        out << "precision mediump float;\n";
++        for (int i = 0; i < samplerCount; ++i)
++        {
++            out << "uniform sampler2D u_tex" << i << ";\n";
++        }
++        out << "void main()\n{\n    vec4 acc = vec4(0.0);\n";
++        for (int i = 0; i < samplerCount; ++i)
++        {
++            out << "    acc += texture2D(u_tex" << i << ", vec2(0.5));\n";
++        }
++        out << "    gl_FragColor = acc;\n}\n";
++        return out.str();
++    }
++
++    static std::string BuildESSL3VertexShader(int samplerCount)
++    {
++        std::ostringstream out;
++        out << "#version 300 es\nprecision mediump float;\n";
++        for (int i = 0; i < samplerCount; ++i)
++        {
++            out << "uniform sampler2D u_vs" << i << ";\n";
++        }
++        out << "void main()\n{\n    vec4 acc = vec4(0.0);\n";
++        for (int i = 0; i < samplerCount; ++i)
++        {
++            out << "    acc += texture(u_vs" << i << ", vec2(0.5));\n";
++        }
++        out << "    gl_Position = vec4(0.0, 0.0, 0.0, 1.0) + acc * 0.0001;\n}\n";
++        return out.str();
++    }
++
++    static std::string BuildESSL3FragmentShader(int declaredCount, int activeCount)
++    {
++        std::ostringstream out;
++        out << "#version 300 es\nprecision mediump float;\nout vec4 outColor;\n";
++        for (int i = 0; i < declaredCount; ++i)
++        {
++            out << "uniform sampler2D u_fs" << i << ";\n";
++        }
++        out << "void main()\n{\n    vec4 acc = vec4(0.0);\n";
++        for (int i = 0; i < activeCount; ++i)
++        {
++            out << "    acc += texture(u_fs" << i << ", vec2(0.5));\n";
++        }
++        out << "    outColor = acc;\n}\n";
++        return out.str();
++    }
++
++    static std::string GetProgramInfoLog(GLuint program)
++    {
++        GLint logLength = 0;
++        glGetProgramiv(program, GL_INFO_LOG_LENGTH, &logLength);
++        if (logLength <= 1)
++        {
++            return std::string();
++        }
++        std::vector<char> buffer(static_cast<size_t>(logLength), 0);
++        GLsizei written = 0;
++        glGetProgramInfoLog(program, logLength, &written, buffer.data());
++        return std::string(buffer.data(), static_cast<size_t>(std::max(0, written)));
++    }
++};
++
++class LinkAndRelinkMaxTextureImageUnits13TestES3 : public LinkAndRelinkMaxTextureImageUnits13Test
++{};
++
++// Verify GL_MAX_TEXTURE_IMAGE_UNITS queries, gl_MaxTextureImageUnits built-in constant, and linking
++// 13 active fragment samplers in ESSL 1.00 when LimitMaxTextureImageUnitsTo13 is enabled.
++TEST_P(LinkAndRelinkMaxTextureImageUnits13Test, AllowsUpTo13SamplersAndMatchesBuiltInInESSL1)
++{
++    GLint maxUnitsInt = 0;
++    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &maxUnitsInt);
++    EXPECT_EQ(13, maxUnitsInt);
++
++    GLfloat maxUnitsFloat = 0.0f;
++    glGetFloatv(GL_MAX_TEXTURE_IMAGE_UNITS, &maxUnitsFloat);
++    EXPECT_EQ(13.0f, maxUnitsFloat);
++
++    GLboolean maxUnitsBool = GL_FALSE;
++    glGetBooleanv(GL_MAX_TEXTURE_IMAGE_UNITS, &maxUnitsBool);
++    EXPECT_GL_TRUE(maxUnitsBool);
++
++    // gl_MaxTextureImageUnits in GLSL must match the clamped 13 value.
++    constexpr char kBuiltInCheckFS[] = R"(precision mediump float;
++void main()
++{
++    gl_FragColor = (gl_MaxTextureImageUnits == 13) ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
++})";
++    ANGLE_GL_PROGRAM(builtInProg, essl1_shaders::vs::Simple(), kBuiltInCheckFS);
++    drawQuad(builtInProg, essl1_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
++
++    // 13 active fragment samplers link cleanly.
++    ANGLE_GL_PROGRAM(prog13, essl1_shaders::vs::Simple(), BuildESSL1FragmentShader(13).c_str());
++    EXPECT_NE(0u, prog13.get());
++    EXPECT_GL_NO_ERROR();
++}
++
++// Verify 14 active fragment samplers fail linking with a descriptive info log in ESSL 1.00 when
++// LimitMaxTextureImageUnitsTo13 is enabled.
++TEST_P(LinkAndRelinkMaxTextureImageUnits13Test, Rejects14SamplersInESSL1)
++{
++    GLShader vs14(GL_VERTEX_SHADER);
++    GLShader fs14(GL_FRAGMENT_SHADER);
++    const char *vsSrc       = essl1_shaders::vs::Simple();
++    const std::string fsSrc = BuildESSL1FragmentShader(14);
++    const char *fsSrcPtr    = fsSrc.c_str();
++    glShaderSource(vs14, 1, &vsSrc, nullptr);
++    glCompileShader(vs14);
++    glShaderSource(fs14, 1, &fsSrcPtr, nullptr);
++    glCompileShader(fs14);
++
++    GLint compiled = GL_FALSE;
++    glGetShaderiv(fs14, GL_COMPILE_STATUS, &compiled);
++    EXPECT_GL_TRUE(compiled);
++
++    GLProgram prog14;
++    glAttachShader(prog14, vs14);
++    glAttachShader(prog14, fs14);
++    glLinkProgram(prog14);
++
++    GLint linked = GL_TRUE;
++    glGetProgramiv(prog14, GL_LINK_STATUS, &linked);
++    EXPECT_GL_FALSE(linked);
++    EXPECT_NE(std::string::npos, GetProgramInfoLog(prog14).find("MAX_TEXTURE_IMAGE_UNITS(13)"));
++
++    glUseProgram(prog14);
++    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
++}
++
++// Verify ESSL 3.00 active sampler counting, combined VS+FS samplers, and struct sampler arrays when
++// LimitMaxTextureImageUnitsTo13 is enabled.
++TEST_P(LinkAndRelinkMaxTextureImageUnits13TestES3, EnforcesLimitInESSL3)
++{
++    GLint64 maxUnitsInt64 = 0;
++    glGetInteger64v(GL_MAX_TEXTURE_IMAGE_UNITS, &maxUnitsInt64);
++    EXPECT_EQ(13, maxUnitsInt64);
++
++    const std::string vs0 = BuildESSL3VertexShader(0);
++
++    // 13 active fragment samplers link; 14 declared with only 13 active also link.
++    {
++        ANGLE_GL_PROGRAM(prog13, vs0.c_str(), BuildESSL3FragmentShader(13, 13).c_str());
++        EXPECT_NE(0u, prog13.get());
++
++        ANGLE_GL_PROGRAM(prog14Decl13Active, vs0.c_str(), BuildESSL3FragmentShader(14, 13).c_str());
++        EXPECT_NE(0u, prog14Decl13Active.get());
++    }
++
++    // 4 vertex samplers + 12 fragment samplers (= 16 combined, 12 in fragment) must link.
++    {
++        GLint maxVertexUnits = 0;
++        glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &maxVertexUnits);
++        if (maxVertexUnits >= 4)
++        {
++            ANGLE_GL_PROGRAM(progCombined, BuildESSL3VertexShader(4).c_str(),
++                             BuildESSL3FragmentShader(12, 12).c_str());
++            EXPECT_NE(0u, progCombined.get());
++        }
++    }
++
++    // Array of structs with samplers: 6 * 2 = 12 links; 7 * 2 = 14 fails.
++    auto buildStructArrayFS = [](int pairCount) {
++        std::ostringstream out;
++        out << R"(#version 300 es
++precision mediump float;
++out vec4 outColor;
++struct Pair
++{
++    mediump isampler2D a;
++    mediump usampler2D b;
++};
++uniform Pair u_pairs[)"
++            << pairCount << R"(];
++void main()
++{
++    vec4 acc = vec4(0.0);
++)";
++        for (int i = 0; i < pairCount; ++i)
++        {
++            out << "    acc += vec4(texture(u_pairs[" << i
++                << "].a, vec2(0.5))) + vec4(texture(u_pairs[" << i << "].b, vec2(0.5)));\n";
++        }
++        out << "    outColor = acc;\n}\n";
++        return out.str();
++    };
++    {
++        ANGLE_GL_PROGRAM(progStruct12, vs0.c_str(), buildStructArrayFS(6).c_str());
++        EXPECT_NE(0u, progStruct12.get());
++
++        GLuint vs = CompileShader(GL_VERTEX_SHADER, vs0.c_str());
++        GLuint fs = CompileShader(GL_FRAGMENT_SHADER, buildStructArrayFS(7).c_str());
++        ASSERT_NE(0u, vs);
++        ASSERT_NE(0u, fs);
++
++        GLProgram progStruct14;
++        glAttachShader(progStruct14, vs);
++        glAttachShader(progStruct14, fs);
++        // Flag shaders for deletion and mutate source without recompiling before linking; the
++        // compiled 14-sampler binary must still be rejected and remain attached.
++        const std::string fs0 = BuildESSL3FragmentShader(0, 0);
++        const char *fs0Ptr    = fs0.c_str();
++        glShaderSource(fs, 1, &fs0Ptr, nullptr);
++        glDeleteShader(vs);
++        glDeleteShader(fs);
++        glLinkProgram(progStruct14);
++
++        GLint linked = GL_TRUE;
++        glGetProgramiv(progStruct14, GL_LINK_STATUS, &linked);
++        EXPECT_GL_FALSE(linked);
++        GLint attached = 0;
++        glGetProgramiv(progStruct14, GL_ATTACHED_SHADERS, &attached);
++        EXPECT_EQ(2, attached);
++        EXPECT_NE(std::string::npos,
++                  GetProgramInfoLog(progStruct14).find("MAX_TEXTURE_IMAGE_UNITS(13)"));
++    }
++    EXPECT_GL_NO_ERROR();
++}
++
++// Verify recompile and relink transitions on the same program (14 fail -> 13 pass -> 14 fail) in
++// ESSL 3.00 when LimitMaxTextureImageUnitsTo13 is enabled.
++TEST_P(LinkAndRelinkMaxTextureImageUnits13TestES3, RecompileAndRelinkTransitionsInESSL3)
++{
++    const std::string vs0  = BuildESSL3VertexShader(0);
++    const std::string fs14 = BuildESSL3FragmentShader(14, 14);
++    const std::string fs13 = BuildESSL3FragmentShader(13, 13);
++    const char *vsPtr      = vs0.c_str();
++    const char *fs14Ptr    = fs14.c_str();
++    const char *fs13Ptr    = fs13.c_str();
++
++    GLShader vs(GL_VERTEX_SHADER);
++    GLShader fs(GL_FRAGMENT_SHADER);
++    glShaderSource(vs, 1, &vsPtr, nullptr);
++    glCompileShader(vs);
++    glShaderSource(fs, 1, &fs14Ptr, nullptr);
++    glCompileShader(fs);
++
++    GLProgram prog;
++    glAttachShader(prog, vs);
++    glAttachShader(prog, fs);
++    glLinkProgram(prog);
++    GLint linked = GL_TRUE;
++    glGetProgramiv(prog, GL_LINK_STATUS, &linked);
++    EXPECT_GL_FALSE(linked);
++
++    glShaderSource(fs, 1, &fs13Ptr, nullptr);
++    glCompileShader(fs);
++    glLinkProgram(prog);
++    glGetProgramiv(prog, GL_LINK_STATUS, &linked);
++    EXPECT_GL_TRUE(linked);
++
++    glShaderSource(fs, 1, &fs14Ptr, nullptr);
++    glCompileShader(fs);
++    glLinkProgram(prog);
++    glGetProgramiv(prog, GL_LINK_STATUS, &linked);
++    EXPECT_GL_FALSE(linked);
++    EXPECT_GL_NO_ERROR();
++}
++
+ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(LinkAndRelinkTest);
+ 
+ ANGLE_INSTANTIATE_TEST_ES3(LinkAndRelinkTestES3);
+@@ -1063,4 +1333,16 @@ ANGLE_INSTANTIATE_TEST_ES3(LinkAndRelinkTestES3);
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(LinkAndRelinkTestES31);
+ ANGLE_INSTANTIATE_TEST_ES31(LinkAndRelinkTestES31);
+ 
++GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(LinkAndRelinkMaxTextureImageUnits13Test);
++ANGLE_INSTANTIATE_TEST(LinkAndRelinkMaxTextureImageUnits13Test,
++                       ES2_OPENGL().enable(Feature::LimitMaxTextureImageUnitsTo13),
++                       ES2_OPENGLES().enable(Feature::LimitMaxTextureImageUnitsTo13),
++                       ES3_OPENGL().enable(Feature::LimitMaxTextureImageUnitsTo13),
++                       ES3_OPENGLES().enable(Feature::LimitMaxTextureImageUnitsTo13));
++
++GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(LinkAndRelinkMaxTextureImageUnits13TestES3);
++ANGLE_INSTANTIATE_TEST(LinkAndRelinkMaxTextureImageUnits13TestES3,
++                       ES3_OPENGL().enable(Feature::LimitMaxTextureImageUnitsTo13),
++                       ES3_OPENGLES().enable(Feature::LimitMaxTextureImageUnitsTo13));
++
+ }  // namespace
+diff --git a/util/autogen/angle_features_autogen.cpp b/util/autogen/angle_features_autogen.cpp
+index 76849d29a91e5e7bd5b2f14572768b5490e779fd..94abaee58bc965c1af85f83af53f79a85dd16b33 100644
+--- a/util/autogen/angle_features_autogen.cpp
++++ b/util/autogen/angle_features_autogen.cpp
+@@ -254,6 +254,7 @@ constexpr PackedEnumMap<Feature, const char *> kFeatureNames = {{
+     {Feature::LimitMaxMSAASamplesTo4, "limitMaxMSAASamplesTo4"},
+     {Feature::LimitMaxStorageBufferSize, "limitMaxStorageBufferSize"},
+     {Feature::LimitMaxTextureBytesTo1MB, "limitMaxTextureBytesTo1MB"},
++    {Feature::LimitMaxTextureImageUnitsTo13, "limitMaxTextureImageUnitsTo13"},
+     {Feature::LimitOutputVaryingsTo256AtCompileTime, "limitOutputVaryingsTo256AtCompileTime"},
+     {Feature::LimitSampleCountTo2, "limitSampleCountTo2"},
+     {Feature::LimitShaderVariableFieldsAtCompileTime, "limitShaderVariableFieldsAtCompileTime"},
+diff --git a/util/autogen/angle_features_autogen.h b/util/autogen/angle_features_autogen.h
+index 5cf687f31b8ab48fa4e487c4cec6310d18297a1a..2d641471645e26d1247792e93b76585e19f52c8f 100644
+--- a/util/autogen/angle_features_autogen.h
++++ b/util/autogen/angle_features_autogen.h
+@@ -254,6 +254,7 @@ enum class Feature
+     LimitMaxMSAASamplesTo4,
+     LimitMaxStorageBufferSize,
+     LimitMaxTextureBytesTo1MB,
++    LimitMaxTextureImageUnitsTo13,
+     LimitOutputVaryingsTo256AtCompileTime,
+     LimitSampleCountTo2,
+     LimitShaderVariableFieldsAtCompileTime,

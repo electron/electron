@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brandon Jones <bajones@chromium.org>
+Date: Wed, 11 Nov 2026 11:27:56 -0800
+Subject: Ensure XR framebuffers are not bound before deleting
+
+Updates the OpenXR OpenGL ES backend to ensure that framebuffers
+created for the OpenGLESLayerData are not bound before deleting
+them. This can avoid undefined behavior in some drivers.
+
+Fixed: 568899475
+Change-Id: Id3ad6cd19b9eb2d1dc1a67fb3132c8788339e134
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8785207
+Reviewed-by: Brian Sheedy <bsheedy@chromium.org>
+Commit-Queue: Brian Sheedy <bsheedy@chromium.org>
+Auto-Submit: Brandon Jones <bajones@chromium.org>
+Commit-Queue: Brandon Jones <bajones@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1742032}
+
+diff --git a/device/vr/openxr/android/openxr_graphics_binding_open_gles.cc b/device/vr/openxr/android/openxr_graphics_binding_open_gles.cc
+index a22235b8bf62d9a8f09b8e59ef40c3baf4f11d97..3a97981e8038b3c5ab0d6139e579b012fd21b3f2 100644
+--- a/device/vr/openxr/android/openxr_graphics_binding_open_gles.cc
++++ b/device/vr/openxr/android/openxr_graphics_binding_open_gles.cc
+@@ -26,6 +26,7 @@
+ #include "ui/gl/gl_surface.h"
+ #include "ui/gl/gl_utils.h"
+ #include "ui/gl/init/gl_factory.h"
++#include "ui/gl/scoped_binders.h"
+ #include "ui/gl/scoped_egl_image.h"
+ 
+ namespace device {
+@@ -38,6 +39,12 @@ struct OpenGLESLayerData : public OpenXrCompositionLayer::GraphicsBindingData {
+   OpenGLESLayerData() { type = kOpenGLES; }
+   ~OpenGLESLayerData() override {
+     if (back_buffer_fbo) {
++      GLint bound_fbo = 0;
++      glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound_fbo);
++      if (static_cast<GLuint>(bound_fbo) == back_buffer_fbo) {
++        // Ensure the data layer's framebuffer isn't bound before deleting it.
++        glBindFramebufferEXT(GL_FRAMEBUFFER, 0);
++      }
+       glDeleteFramebuffersEXT(1, &back_buffer_fbo);
+     }
+   }
+@@ -363,7 +370,8 @@ bool OpenXrGraphicsBindingOpenGLES::RenderLayer(
+   if (!open_gles_layer_data.back_buffer_fbo) {
+     glGenFramebuffersEXT(1, &open_gles_layer_data.back_buffer_fbo);
+   }
+-  glBindFramebufferEXT(GL_FRAMEBUFFER, open_gles_layer_data.back_buffer_fbo);
++  gl::ScopedFramebufferBinder scoped_framebuffer_binder(
++      open_gles_layer_data.back_buffer_fbo);
+ 
+   glDisable(GL_CULL_FACE);
+   glDisable(GL_SCISSOR_TEST);

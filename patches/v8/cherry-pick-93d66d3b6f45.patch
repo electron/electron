@@ -1,0 +1,232 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jakob Kummerow <jkummerow@chromium.org>
+Date: Wed, 4 Nov 2026 09:45:36 +0000
+Subject: [compiler] Lower single-input phis via EmitIdentity
+
+When Graph::TurnLoopIntoMerge runs during the final CopyingPhase before
+instruction selection, single-input PhiOps remain in the graph and reach
+InstructionSelector::VisitPhi. Emitting a 1-input PhiInstruction on a
+single-predecessor block places the phi move at the predecessor's END
+gap while LiveRangeConnector and SpillPlacer place boundary moves at the
+block's START gap, allowing the phi move to clobber a live-through
+register before it is moved or spilled.
+
+Lower 1-input PhiOps via EmitIdentity instead of emitting a
+PhiInstruction.
+
+TAG=agy
+CONV=a0e3fca8-a717-4241-9316-724052d629f4
+
+Fixed: 581085888
+Change-Id: I5c2e8f8750a09650e0d69ef8c34073579a31bb55
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8725887
+Commit-Queue: Jakob Kummerow <jkummerow@chromium.org>
+Auto-Submit: Jakob Kummerow <jkummerow@chromium.org>
+Reviewed-by: Matthias Liedtke <mliedtke@chromium.org>
+Commit-Queue: Matthias Liedtke <mliedtke@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111588}
+
+diff --git a/src/compiler/backend/instruction-selector.cc b/src/compiler/backend/instruction-selector.cc
+index 1fb5e860f4c13f5727dcdb03be72620841b6730c..36783da5316fbcc52f6bbb42161b57bfd37ed5f4 100644
+--- a/src/compiler/backend/instruction-selector.cc
++++ b/src/compiler/backend/instruction-selector.cc
+@@ -2095,6 +2095,10 @@ void InstructionSelector::VisitOsrValue(OpIndex node) {
+ void InstructionSelector::VisitPhi(OpIndex node) {
+   const Operation& op = Get(node);
+   DCHECK_EQ(op.input_count, PredecessorCount(current_block_));
++  if (V8_UNLIKELY(op.input_count == 1)) {
++    EmitIdentity(node);
++    return;
++  }
+   PhiInstruction* phi = instruction_zone()->template New<PhiInstruction>(
+       instruction_zone(), GetVirtualRegister(node),
+       static_cast<size_t>(op.input_count));
+diff --git a/test/mjsunit/regress/wasm/regress-581085888.js b/test/mjsunit/regress/wasm/regress-581085888.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..86aec010fe4f1ad7744ae3c393c870363ad80063
+--- /dev/null
++++ b/test/mjsunit/regress/wasm/regress-581085888.js
+@@ -0,0 +1,151 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
++
++const builder = new WasmModuleBuilder();
++const struct = builder.addStruct([makeField(kWasmAnyRef, true)]);
++const id_import = builder.addImport('h', 'id', kSig_i_i);
++builder.addMemory64(1, 1);
++
++const kCount = 6;
++const kPayload = 0x20000000000n;
++for (let i = 0; i <= kCount; ++i) {
++  builder.addGlobal(kWasmI32, true, false);
++}
++
++const kCounter = kCount + 6;
++const kPureCounter = kCounter + 1;
++const kInnerCounter = kCounter + 2;
++const kShifted = kCounter + 3;
++const kRaw = kCounter + 4;
++const kFirst = kCounter + 5;
++const kReference = kFirst + kCount;
++
++const setup = [];
++const touch = [];
++const sum = [
++  kExprLocalGet, kShifted,
++  kExprLocalGet, 4 + kCount, kExprI32ConvertI64, kExprI32Xor,
++  kExprLocalGet, 5 + kCount, kExprI32ConvertI64, kExprI32Xor,
++];
++for (let k = 0; k < kCount; ++k) {
++  setup.push(
++      kExprLocalGet, 4 + k,
++      kExprI32Const, 1,
++      kExprI32Add,
++      kExprLocalSet, kFirst + k);
++  touch.push(
++      kExprLocalGet, kFirst + k,
++      kExprGlobalSet, k + 1);
++  sum.push(
++      kExprLocalGet, kFirst + k,
++      kExprI32Xor);
++}
++
++const sig = makeSig(
++    [
++      kWasmI32, kWasmI32, kWasmI32, kWasmExternRef,
++      ...Array(kCount).fill(kWasmI32), kWasmI64, kWasmI64,
++    ],
++    [kWasmI32]);
++
++builder.addFunction('test', sig)
++    .addLocals(kWasmI64, 1)
++    .addLocals(kWasmI32, 3)
++    .addLocals(kWasmI64, 1)
++    .addLocals(kWasmI32, kCount)
++    .addLocals(kWasmAnyRef, 1)
++    .addBody([
++      ...wasmI64Const(kPayload), kExprLocalSet, kCounter,
++      ...setup,
++      kExprLocalGet, 4 + kCount,
++      kExprLocalGet, 5 + kCount,
++      kExprI64Add,
++      kExprLocalSet, kRaw,
++      kExprLocalGet, kRaw,
++      kExprI32LoadMem8U, 0, 0,
++      kExprDrop,
++      ...touch,
++      kExprBlock, kWasmVoid,
++        kExprLoop, kWasmVoid,
++          kExprLocalGet, kRaw,
++          kExprI32ConvertI64,
++          kExprLocalGet, 2,
++          kExprI32Shl,
++          kExprLocalSet, kShifted,
++          kExprLocalGet, kRaw,
++          kExprI32Const, 0x41,
++          kExprI32StoreMem8, 0, 0,
++          kExprLocalGet, kCounter,
++          ...wasmI64Const(kPayload + 4n),
++          kExprI64GeU,
++          kExprBrIf, 1,
++          kExprLocalGet, 0,
++          kExprIf, kWasmVoid,
++            ...sum,
++            kExprReturn,
++          kExprEnd,
++          kExprLocalGet, 1,
++          kExprLocalSet, kPureCounter,
++          kExprBlock, kWasmVoid,
++            kExprLoop, kWasmVoid,
++              kExprLocalGet, kPureCounter,
++              kExprI32Eqz,
++              kExprBrIf, 1,
++              kExprLocalGet, kPureCounter,
++              kExprI32Const, 1,
++              kExprI32Sub,
++              kExprLocalSet, kPureCounter,
++              kExprBr, 0,
++            kExprEnd,
++          kExprEnd,
++          kExprI32Const, 7,
++          kGCPrefix, kExprRefI31,
++          kExprLocalSet, kReference,
++          kExprLoop, kWasmVoid,
++            kExprLocalGet, 1,
++            kExprLocalSet, kInnerCounter,
++            kExprBlock, kWasmVoid,
++              kExprLoop, kWasmVoid,
++                kExprLocalGet, kInnerCounter,
++                kExprI32Eqz,
++                kExprBrIf, 1,
++                kExprLocalGet, kInnerCounter,
++                kExprCallFunction, id_import,
++                kExprI32Const, 1,
++                kExprI32Sub,
++                kExprLocalSet, kInnerCounter,
++                kExprBr, 0,
++              kExprEnd,
++            kExprEnd,
++            kExprI32Const, 0,
++            kExprGlobalSet, 0,
++            kExprGlobalGet, 0,
++            kExprIf, kWasmVoid,
++              kExprRefNull, kAnyRefCode,
++              kGCPrefix, kExprStructNew, struct,
++              kExprLocalSet, kReference,
++              kExprBr, 1,
++            kExprEnd,
++          kExprEnd,
++          kExprLocalGet, kReference,
++          kGCPrefix, kExprRefCast, struct,
++          kExprLocalGet, 3,
++          kGCPrefix, kExprAnyConvertExtern,
++          kGCPrefix, kExprStructSet, struct, 0,
++          kExprLocalGet, kCounter,
++          kExprI64Const, 1,
++          kExprI64Add,
++          kExprLocalSet, kCounter,
++          kExprBr, 0,
++        kExprEnd,
++      kExprEnd,
++      kExprI32Const, 0,
++    ])
++    .exportFunc();
++
++const instance = builder.instantiate({h: {id: v => v}});
++const args = [...Array(kCount).fill(1), 1n, 1n];
++assertEquals(2 << 21, instance.exports.test(1, 0, 21, {}, ...args));
+diff --git a/test/unittests/compiler/backend/turboshaft-instruction-selector-unittest.cc b/test/unittests/compiler/backend/turboshaft-instruction-selector-unittest.cc
+index c042c09545515ed37a8ba955317b833938e2a145..d965d6bb22a866688c1db21a3a75e48b3b51627b 100644
+--- a/test/unittests/compiler/backend/turboshaft-instruction-selector-unittest.cc
++++ b/test/unittests/compiler/backend/turboshaft-instruction-selector-unittest.cc
+@@ -297,6 +297,27 @@ TARGET_TEST_P(TurboshaftInstructionSelectorPhiTest, Referenceness) {
+   EXPECT_EQ(s.IsReference(phi), s.IsReference(param1));
+ }
+ 
++TARGET_TEST_P(TurboshaftInstructionSelectorPhiTest, SingleInput) {
++  const MachineType type = GetParam();
++  StreamBuilder m(this, type, type);
++  OpIndex param0 = m.Parameter(0);
++  Block* a = m.NewBlock();
++  m.Goto(a);
++  m.Bind(a);
++  OpIndex phi = m.Phi(type.representation(), param0);
++  m.Return(phi);
++  Stream s = m.Build(kAllInstructions);
++  EXPECT_TRUE(s.BlockAt(1)->phis().empty());
++  ASSERT_EQ(3U, s.size());
++  EXPECT_EQ(kArchNop, s[0]->arch_opcode());
++  ASSERT_EQ(1U, s[0]->OutputCount());
++  EXPECT_EQ(s.ToVreg(param0), s.ToVreg(s[0]->OutputAt(0)));
++  EXPECT_EQ(kArchJmp, s[1]->arch_opcode());
++  EXPECT_EQ(kArchRet, s[2]->arch_opcode());
++  ASSERT_EQ(2U, s[2]->InputCount());
++  EXPECT_EQ(s.ToVreg(param0), s.ToVreg(s[2]->InputAt(1)));
++}
++
+ INSTANTIATE_TEST_SUITE_P(
+     TurboshaftInstructionSelectorTest, TurboshaftInstructionSelectorPhiTest,
+     ::testing::Values(MachineType::Float64(), MachineType::Int8(),

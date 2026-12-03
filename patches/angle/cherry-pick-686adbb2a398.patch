@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tzarial <zork@google.com>
+Date: Thu, 29 Oct 2026 22:26:03 +0000
+Subject: Translator: Wrap struct constructors after return
+
+When avoidComplexExpressionsInStructConstructor is enabled (e.g. on
+PowerVR drivers), WrapStructConstructors was running in
+checkAndSimplifyAST before AddDefaultReturnStatements in the ESSL
+and GLSL translators. When a non-void function returning a struct
+containing an array did not end in a return statement,
+AddDefaultReturnStatements synthesized a default return statement
+with nested struct and array constructors that remained unwrapped.
+
+This change moves WrapStructConstructors to run after
+AddDefaultReturnStatements in TranslatorESSL and TranslatorGLSL when
+the IR is not used.
+
+Bug: b/569158181
+Test: angle_end2end_tests --gtest_filter="*StructConstructor*"
+Change-Id: I9e2faf70ba728b3f8b8c4043605e531f0593c2a7
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8683231
+Commit-Queue: Tzarial <zork@chromium.org>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Reviewed-by: Matthew Denton <mpdenton@chromium.org>
+
+Electron adaptation notes (44-x-y): The only conflicts were include-list context in TranslatorESSL.cpp and TranslatorGLSL.cpp, where this branch already has the tree_ops/glsl/ExpandFragmentOutputsToVec4.h include at the insertion point; kept that include and added the WrapStructConstructors.h include next to it in sorted order. All code hunks (Compiler.cpp removal, the two translator call sites after AddDefaultReturnStatements) and the GLSLTest.cpp test applied unchanged.
+
+diff --git a/src/compiler/translator/Compiler.cpp b/src/compiler/translator/Compiler.cpp
+index d8792d53a4cbf18d8cb041e445054126dc5181db..cecb9ba6503696c4fc106d7149fbe9d6b2bd3038 100644
+--- a/src/compiler/translator/Compiler.cpp
++++ b/src/compiler/translator/Compiler.cpp
+@@ -47,7 +47,6 @@
+ #include "compiler/translator/tree_ops/SplitSequenceOperator.h"
+ #include "compiler/translator/tree_ops/glsl/RewriteRepeatedAssignToSwizzled.h"
+ #include "compiler/translator/tree_ops/glsl/UseInterfaceBlockFields.h"
+-#include "compiler/translator/tree_ops/glsl/WrapStructConstructors.h"
+ #include "compiler/translator/tree_ops/glsl/apple/AddAndTrueToLoopCondition.h"
+ #include "compiler/translator/tree_ops/glsl/apple/UnfoldShortCircuitAST.h"
+ #include "compiler/translator/tree_ops/msl/EnsureLoopForwardProgress.h"
+@@ -1139,15 +1138,6 @@ bool TCompiler::checkAndSimplifyAST(TIntermBlock *root,
+         }
+     }
+ 
+-    if (compileOptions.avoidComplexExpressionsInStructConstructor)
+-    {
+-        // Must run after InitializeUninitializedLocals, as that would introduce struct constructors
+-        if (!WrapStructConstructors(this, root, &mSymbolTable))
+-        {
+-            return false;
+-        }
+-    }
+-
+     if (compileOptions.clampPointSize)
+     {
+         if (!ClampPointSize(this, root, mResources.MinPointSize, mResources.MaxPointSize,
+diff --git a/src/compiler/translator/glsl/TranslatorESSL.cpp b/src/compiler/translator/glsl/TranslatorESSL.cpp
+index 69889c40831689df958f2e8e9bdac99b51906850..855558f4bfdc3fd7789f88c3fdad3a4920c53259 100644
+--- a/src/compiler/translator/glsl/TranslatorESSL.cpp
++++ b/src/compiler/translator/glsl/TranslatorESSL.cpp
+@@ -18,6 +18,7 @@
+ #include "compiler/translator/tree_ops/RecordConstantPrecision.h"
+ #include "compiler/translator/tree_ops/RemoveDynamicIndexing.h"
+ #include "compiler/translator/tree_ops/glsl/ExpandFragmentOutputsToVec4.h"
++#include "compiler/translator/tree_ops/glsl/WrapStructConstructors.h"
+ #include "compiler/translator/tree_util/FindSymbolNode.h"
+ #include "compiler/translator/tree_util/ReplaceClipCullDistanceVariable.h"
+ #include "compiler/translator/tree_util/RunAtTheEndOfShader.h"
+@@ -111,6 +112,14 @@ bool TranslatorESSL::translate(TIntermBlock *root,
+             return false;
+         }
+ 
++        if (compileOptions.avoidComplexExpressionsInStructConstructor)
++        {
++            if (!WrapStructConstructors(this, root, &getSymbolTable()))
++            {
++                return false;
++            }
++        }
++
+         // anglebug.com/42265954: The ESSL spec has a bug with images as function arguments. The
+         // recommended workaround is to inline functions that accept image arguments.
+         if (shaderVer >= 310 && !MonomorphizeUnsupportedFunctions(
+diff --git a/src/compiler/translator/glsl/TranslatorGLSL.cpp b/src/compiler/translator/glsl/TranslatorGLSL.cpp
+index 6ee3f56d76a17de0d2f68e736e9fd92c910fd9cd..a3c5ef168ce465a36f5f2951af0ca23ee75f5f6b 100644
+--- a/src/compiler/translator/glsl/TranslatorGLSL.cpp
++++ b/src/compiler/translator/glsl/TranslatorGLSL.cpp
+@@ -19,6 +19,7 @@
+ #include "compiler/translator/tree_ops/RemoveInvariantDeclaration.h"
+ #include "compiler/translator/tree_ops/RewriteTexelFetchOffset.h"
+ #include "compiler/translator/tree_ops/glsl/ExpandFragmentOutputsToVec4.h"
++#include "compiler/translator/tree_ops/glsl/WrapStructConstructors.h"
+ #include "compiler/translator/tree_ops/glsl/apple/RewriteRowMajorMatrices.h"
+ 
+ namespace sh
+@@ -104,6 +105,14 @@ bool TranslatorGLSL::translate(TIntermBlock *root,
+             return false;
+         }
+ 
++        if (compileOptions.avoidComplexExpressionsInStructConstructor)
++        {
++            if (!WrapStructConstructors(this, root, &getSymbolTable()))
++            {
++                return false;
++            }
++        }
++
+         // anglebug.com/42265954: The ESSL spec has a bug with images as function arguments. The
+         // recommended workaround is to inline functions that accept image arguments.
+         if (getShaderVersion() >= 310 &&
+diff --git a/src/tests/gl_tests/GLSLTest.cpp b/src/tests/gl_tests/GLSLTest.cpp
+index 9b7c12ecca225a62a81ce06a30af04f3b9b7eafb..5ca16a9366ddded5dfd83e80204d62ccf19157a1 100644
+--- a/src/tests/gl_tests/GLSLTest.cpp
++++ b/src/tests/gl_tests/GLSLTest.cpp
+@@ -26284,6 +26284,46 @@ void main()
+     ASSERT_GL_NO_ERROR();
+ }
+ 
++// Test that a function returning a struct with an array member and missing a final return
++// statement compiles when AvoidComplexExpressionsInStructConstructor is enabled.
++// https://crbug.com/569158181
++TEST_P(GLSLTest_ES3, StructConstructorDefaultReturnWithArrayMember)
++{
++    constexpr char kFS[] = R"(#version 300 es
++precision highp float;
++uniform int u_zero;
++struct S {
++    float a;
++    float b;
++};
++struct T {
++    S s[2];
++};
++
++T makeT()
++{
++    if (u_zero == 0)
++    {
++        T t;
++        t.s[0] = S(1.0, 0.0);
++        t.s[1] = S(0.0, 1.0);
++        return t;
++    }
++}
++
++out vec4 color;
++void main()
++{
++    T t = makeT();
++    color = vec4(t.s[0].a, t.s[0].b, t.s[1].a, t.s[1].b);
++})";
++
++    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
++    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
++    ASSERT_GL_NO_ERROR();
++}
++
+ // Test that having dynamic indexing of a vector inside the right hand side of logical or works
+ // correctly.
+ TEST_P(GLSLTest_ES3, DynamicIndexingOfVectorOnRightSideOfLogicalOr)

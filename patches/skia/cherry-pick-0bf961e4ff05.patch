@@ -1,0 +1,271 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sarah Rust <sarahrust@google.com>
+Date: Tue, 17 Nov 2026 14:47:10 -0500
+Subject: Call predrawNotify on source-free saveLayer draws.
+
+When saveLayer evaluates an image filter that needs no source input,
+internalSaveLayer draws the filter output directly into the parent
+device and clips the layer empty, bypassing inner draw notifications and
+internalRestore. Gate this immediate filter draw, saveBehind restoration, and root-layer accessTopLayerPixels on predrawNotify, and assert against mutating temporarily immutable raster bitmaps.
+
+SkCanvas::accessTopLayerPixels() now bumps generationID and could trigger a Copy-on-Write.
+
+Bug: b/586036793
+Change-Id: I81d1ea8d6a59a34904dd091d06b980706b39062c
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1431977
+Reviewed-by: Greg Daniel <egdaniel@google.com>
+Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+Commit-Queue: Sarah Rust <sarahrust@google.com>
+
+Electron adaptation notes (44-x-y): Build adaptation: SkPixelRef::isTemporarilyImmutable() does not exist on this branch (it was added by upstream Skia 1410038, not picked), so the one-line private accessor was added to include/core/SkPixelRef.h for the new SkASSERT in notifyPixelsChanged().
+
+diff --git a/include/core/SkPixelRef.h b/include/core/SkPixelRef.h
+index 6598e9230e69443e18953a7d5de3f144f2705129..e68d1507ff3cab11523ff3e5f058f6a0b3357821 100644
+--- a/include/core/SkPixelRef.h
++++ b/include/core/SkPixelRef.h
+@@ -109,6 +109,9 @@ private:
+ 
+     void setTemporarilyImmutable();
+     void restoreMutability();
++    bool isTemporarilyImmutable() const {
++        return fMutability == kTemporarilyImmutable;
++    }
+     friend class SkSurface_Raster;  // For temporary immutable methods above.
+ 
+     void setImmutableWithID(uint32_t genID);
+diff --git a/src/core/SkCanvas.cpp b/src/core/SkCanvas.cpp
+index 2c6eb43ecdc5cf3c849a19b4bdc5130c407dbc57..e877d27c4a022e0194eba2aa3d55b8ebde3758d1 100644
+--- a/src/core/SkCanvas.cpp
++++ b/src/core/SkCanvas.cpp
+@@ -969,7 +969,11 @@ void SkCanvas::internalSaveLayer(const SaveLayerRec& rec,
+         // produce output, or that the filter DAG has no references to the dynamic source image.
+         // In this case it still has an output that we need to render, but do so now since there is
+         // no new layer pushed on the stack and the paired restore() will be a no-op.
+-        if (!filters.empty() && !priorDevice->isNoPixelsDevice()) {
++        //
++        // Because abortLayer() clips out inner draws and no Layer is restored in internalRestore(),
++        // call predrawNotify() here to trigger surface copy-on-write (which updates priorDevice's
++        // backing store in-place) and skip drawing if COW allocation fails.
++        if (!filters.empty() && !priorDevice->isNoPixelsDevice() && this->predrawNotify()) {
+             SkColorInfo filterColorInfo = priorDevice->imageInfo().colorInfo();
+             if (rec.fColorSpace) {
+                 filterColorInfo = filterColorInfo.makeColorSpace(sk_ref_sp(rec.fColorSpace));
+@@ -1158,7 +1162,9 @@ void SkCanvas::internalRestore() {
+     this->topDevice()->popClipStack();
+     this->topDevice()->setGlobalCTM(fMCRec->fMatrix);
+ 
+-    if (backImage) {
++    // Notify the surface before restoring backImage in case a snapshot was taken between
++    // saveBehind and restore().
++    if (backImage && this->predrawNotify()) {
+         SkPaint paint;
+         paint.setBlendMode(SkBlendMode::kDstOver);
+         this->topDevice()->drawSpecial(backImage->fImage.get(),
+@@ -1288,6 +1294,16 @@ void* SkCanvas::accessTopLayerPixels(SkImageInfo* info, size_t* rowBytes, SkIPoi
+ }
+ 
+ bool SkCanvas::onAccessTopLayerPixels(SkPixmap* pmap) {
++    // Check peekPixels() first so non-raster devices fail without triggering unnecessary COW.
++    SkPixmap temp;
++    if (!this->topDevice()->peekPixels(&temp)) {
++        return false;
++    }
++    // If exposing writable pixels for the root device, trigger surface copy-on-write first so any
++    // outstanding snapshot is detached before topDevice()->accessPixels() reads the backing bitmap.
++    if (this->topDevice() == this->rootDevice() && !this->predrawNotify()) {
++        return false;
++    }
+     return this->topDevice()->accessPixels(pmap);
+ }
+ 
+diff --git a/src/core/SkPixelRef.cpp b/src/core/SkPixelRef.cpp
+index bb013d45bfb15e88037aff660e43969ca7e5a743..f7b0d08fd9be2e7206ef4701d7badc7f8a6b1b70 100644
+--- a/src/core/SkPixelRef.cpp
++++ b/src/core/SkPixelRef.cpp
+@@ -102,6 +102,10 @@ void SkPixelRef::callGenIDChangeListeners() {
+ }
+ 
+ void SkPixelRef::notifyPixelsChanged() {
++    // Verifying kTemporarilyImmutable is not set since it's an internal-only state. Public
++    // kImmutable bitmaps (via setImmutable()) historically only log in debug builds to avoid
++    // crashing external callers.
++    SkASSERT(!this->isTemporarilyImmutable());
+ #ifdef SK_DEBUG
+     if (this->isImmutable()) {
+         SkDebugf("========== notifyPixelsChanged called on immutable pixelref");
+diff --git a/tests/SurfaceTest.cpp b/tests/SurfaceTest.cpp
+index 37422532851ff26336414ec586d29a63ca82ab80..61e8f5e337a634083bf9823819e3f0243a96b652 100644
+--- a/tests/SurfaceTest.cpp
++++ b/tests/SurfaceTest.cpp
+@@ -33,6 +33,7 @@
+ #include "include/core/SkSurface.h"
+ #include "include/core/SkTypes.h"
+ #include "include/effects/SkColorMatrix.h"
++#include "include/effects/SkImageFilters.h"
+ #include "include/gpu/GpuTypes.h"
+ #include "include/gpu/ganesh/GrBackendSurface.h"
+ #include "include/gpu/ganesh/GrDirectContext.h"
+@@ -551,6 +552,163 @@ static void test_copy_on_write(skiatest::Reporter* reporter, SkSurface* surface)
+     EXPECT_COPY_ON_WRITE(drawImageRect(testBitmap.asImage(), testRect, SkSamplingOptions()))
+     EXPECT_COPY_ON_WRITE(drawString(testText, 0, 1, ToolUtils::DefaultPortableFont(), testPaint))
+ }
++
++// Checks that every pixel of 'img' inside 'quad' equals 'insideColor' and every other pixel
++// equals 'outsideColor'.
++static void check_image_quad_colors(skiatest::Reporter* reporter,
++                                    GrDirectContext* dContext,
++                                    const sk_sp<SkImage>& img,
++                                    const SkIRect& quad,
++                                    SkColor insideColor,
++                                    SkColor outsideColor) {
++    REPORTER_ASSERT(reporter, img != nullptr);
++    if (!img) {
++        return;
++    }
++    SkBitmap bm;
++    bm.allocPixels(SkImageInfo::MakeN32Premul(img->width(), img->height()));
++    REPORTER_ASSERT(reporter, img->readPixels(dContext, bm.pixmap(), 0, 0));
++    for (int y = 0; y < bm.height(); ++y) {
++        for (int x = 0; x < bm.width(); ++x) {
++            const SkColor expected = quad.contains(x, y) ? insideColor : outsideColor;
++            if (bm.getColor(x, y) != expected) {
++                ERRORF(reporter, "Expected 0x%08x at (%d, %d), got 0x%08x",
++                       expected, x, y, bm.getColor(x, y));
++                return;
++            }
++        }
++    }
++}
++
++static void test_copy_on_write_pixel_preservation(skiatest::Reporter* reporter,
++                                                  SkSurface* surface,
++                                                  GrDirectContext* dContext) {
++    REPORTER_ASSERT(reporter, surface->width() >= 2 && surface->height() >= 2);
++    SkCanvas* canvas = surface->getCanvas();
++    const SkIRect quadIRect = SkIRect::MakeWH(surface->width() / 2, surface->height() / 2);
++    const SkRect quadRect = SkRect::Make(quadIRect);
++    const SkRect fullRect = SkRect::MakeWH(surface->width(), surface->height());
++
++    // Runs 'mutateFn' twice: first after dropping a snapshot (verifying aboutToDraw() restores
++    // mutability without tripping SkPixelRef's kTemporarilyImmutable assert), and second while
++    // retaining a snapshot (verifying kRetain copy-on-write and pixel preservation).
++    auto verifyQuadCOW = [&](SkColor expectedQuadColor, auto&& mutateFn) {
++        canvas->clear(SK_ColorGREEN);
++        const uint32_t droppedID = surface->makeImageSnapshot()->uniqueID();
++        mutateFn();
++        REPORTER_ASSERT(reporter, surface->makeImageSnapshot()->uniqueID() != droppedID);
++
++        canvas->clear(SK_ColorGREEN);
++        const uint32_t genIDBefore = surface->generationID();
++        sk_sp<SkImage> snapBefore = surface->makeImageSnapshot();
++        mutateFn();
++        REPORTER_ASSERT(reporter, surface->generationID() != genIDBefore);
++        sk_sp<SkImage> snapAfter = surface->makeImageSnapshot();
++        REPORTER_ASSERT(reporter, snapBefore != snapAfter);
++        check_image_quad_colors(reporter, dContext, snapBefore,
++                                SkIRect::MakeEmpty(), SK_ColorGREEN, SK_ColorGREEN);
++        check_image_quad_colors(reporter, dContext, snapAfter,
++                                quadIRect, expectedQuadColor, SK_ColorGREEN);
++    };
++
++    // 1. Source-free image filters (Image / <feImage> and Shader / <feFlood>) in saveLayer.
++    SkBitmap filterBM;
++    filterBM.allocPixels(SkImageInfo::MakeN32Premul(quadIRect.width(), quadIRect.height()));
++    filterBM.eraseColor(SK_ColorRED);
++    filterBM.setImmutable();
++    const sk_sp<SkImageFilter> kNoSrcFilters[] = {
++        SkImageFilters::Image(filterBM.asImage(), quadRect, quadRect, SkSamplingOptions()),
++        SkImageFilters::Shader(SkShaders::Color(SK_ColorRED), quadRect),
++    };
++    for (const sk_sp<SkImageFilter>& filter : kNoSrcFilters) {
++        verifyQuadCOW(SK_ColorRED, [&]() {
++            SkPaint filterPaint;
++            filterPaint.setImageFilter(filter);
++            canvas->saveLayer(SkCanvas::SaveLayerRec(nullptr, &filterPaint));
++            canvas->drawRect(fullRect, SkPaint());
++            canvas->restore();
++        });
++    }
++
++    // 2. Snapshot captured between partial saveBehind and restore().
++    {
++        canvas->clear(SK_ColorGREEN);
++        SkCanvasPriv::SaveBehind(canvas, &quadRect);
++        const uint32_t droppedID = surface->makeImageSnapshot()->uniqueID();
++        canvas->restore();
++        REPORTER_ASSERT(reporter, surface->makeImageSnapshot()->uniqueID() != droppedID);
++
++        canvas->clear(SK_ColorGREEN);
++        SkCanvasPriv::SaveBehind(canvas, &quadRect);
++        const uint32_t genIDBefore = surface->generationID();
++        sk_sp<SkImage> snapDuringBehind = surface->makeImageSnapshot();
++        canvas->restore();
++        REPORTER_ASSERT(reporter, surface->generationID() != genIDBefore);
++        sk_sp<SkImage> snapAfterRestore = surface->makeImageSnapshot();
++        REPORTER_ASSERT(reporter, snapDuringBehind != snapAfterRestore);
++        check_image_quad_colors(reporter, dContext, snapDuringBehind,
++                                quadIRect, SK_ColorTRANSPARENT, SK_ColorGREEN);
++        check_image_quad_colors(reporter, dContext, snapAfterRestore,
++                                SkIRect::MakeEmpty(), SK_ColorGREEN, SK_ColorGREEN);
++    }
++
++    // 3. accessTopLayerPixels(): root COW and non-root layer no-COW on raster; no-COW fail on GPU.
++    SkPixmap rootPM;
++    if (surface->peekPixels(&rootPM)) {
++        verifyQuadCOW(SK_ColorRED, [&]() {
++            SkImageInfo info;
++            size_t rowBytes = 0;
++            void* addr = canvas->accessTopLayerPixels(&info, &rowBytes);
++            REPORTER_ASSERT(reporter, addr != nullptr);
++            SkPixmap(info, addr, rowBytes).erase(SK_ColorRED, quadIRect);
++        });
++
++        verifyQuadCOW(SK_ColorBLUE, [&]() {
++            const uint32_t genIDBeforeLayer = surface->generationID();
++            SkPixmap rootBefore;
++            REPORTER_ASSERT(reporter, surface->peekPixels(&rootBefore));
++
++            canvas->saveLayer(nullptr, nullptr);
++            SkImageInfo info;
++            size_t rowBytes = 0;
++            void* layerAddr = canvas->accessTopLayerPixels(&info, &rowBytes);
++            REPORTER_ASSERT(reporter, layerAddr != nullptr);
++            SkPixmap rootDuring;
++            REPORTER_ASSERT(reporter, surface->peekPixels(&rootDuring));
++            REPORTER_ASSERT(reporter, rootDuring.addr() == rootBefore.addr());
++            REPORTER_ASSERT(reporter, surface->generationID() == genIDBeforeLayer);
++            SkPixmap(info, layerAddr, rowBytes).erase(SK_ColorBLUE, quadIRect);
++            canvas->restore();
++        });
++    } else {
++        canvas->clear(SK_ColorGREEN);
++        const uint32_t genIDBefore = surface->generationID();
++        sk_sp<SkImage> snapBefore = surface->makeImageSnapshot();
++        SkImageInfo info;
++        size_t rowBytes = 0;
++        REPORTER_ASSERT(reporter, canvas->accessTopLayerPixels(&info, &rowBytes) == nullptr);
++        REPORTER_ASSERT(reporter, surface->generationID() == genIDBefore);
++        REPORTER_ASSERT(reporter, surface->makeImageSnapshot() == snapBefore);
++    }
++}
++
++DEF_TEST(SurfaceCopyOnWrite_SaveLayerNoSrcInput, reporter) {
++    for (auto& surface_func : {&create_surface, &create_direct_surface}) {
++        auto surface = surface_func(kPremul_SkAlphaType, nullptr);
++        test_copy_on_write_pixel_preservation(reporter, surface.get(), nullptr);
++    }
++}
++#if defined(SK_GANESH)
++DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfaceCopyOnWrite_SaveLayerNoSrcInput_Gpu,
++                                       reporter,
++                                       ctxInfo,
++                                       CtsEnforcement::kNextRelease) {
++    for (auto& surface_func : {&create_gpu_surface, &create_gpu_scratch_surface}) {
++        auto surface = surface_func(ctxInfo.directContext(), kPremul_SkAlphaType, nullptr);
++        test_copy_on_write_pixel_preservation(reporter, surface.get(), ctxInfo.directContext());
++    }
++}
++#endif
+ DEF_TEST(SurfaceCopyOnWrite, reporter) {
+     test_copy_on_write(reporter, create_surface().get());
+ }

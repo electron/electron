@@ -1,0 +1,747 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Amirali Abdolrashidi <abdolrashidi@google.com>
+Date: Fri, 30 Oct 2026 17:36:04 -0700
+Subject: Vulkan: Refresh read imgviews on tex param change
+
+  TextureVk::refreshImageViews() previously released all image views
+managed by ImageViewHelper, including the draw views used by
+framebuffer attachments, and evicted cached framebuffers.
+
+However, texture swizzle and sampler changes only affect sampling/read
+views in shaders; framebuffer attachments always have identity swizzle
+and their views do not depend on sampling parameters. Releasing draw
+views and evicting framebuffers during TextureVk::syncState() was
+unnecessary and caused FramebufferVk to reuse destroyed image view
+handles on subsequent draws, leading to use-after-free errors.
+(e.g., `VUID-VkRenderingAttachmentInfo-imageView-parameter` for
+invalid image view)
+
+* Added ImageViewHelper::releaseReadImageViews() to specifically
+  release read and copy views without destroying draw views or updating
+  the framebuffer cache.
+
+* Renamed TextureVk::refreshImageViews() to refreshReadImageViews(),
+  removing the redundant framebuffer eviction and observer messaging.
+
+* Decoupled image view serials (mImageViewSerial) in ImageViewHelper.
+  * mWriteImageViewSerial
+    * It tracks write image views (used for framebuffer attachments,
+      storage image views, and fragment shading rate), and remains
+      stable as long as the underlying image object does not change.
+
+  * mReadImageViewSerial
+    * It tracks read views (used by TextureVk for descriptor set
+    caching) and is updated whenever read views are refreshed.
+
+  * Renamed:
+    * getSubresourceSerial() --> getSubresourceWriteSerial()
+      * It now uses mWriteColorspace instead of mReadColorspace to
+        avoid cases where read views are released and write serial
+        is queried, which would have used Invalid for read color space.
+    * getSubresourceSerialForColorspace()
+      --> getSubresourceReadSerialForColorspace()
+
+* Added the helper function ReleaseImageView() to simplify releasing
+  single image views.
+
+* Added test to SwizzleTest:
+  TextureSwizzleAttachedToDrawFBOThenFinish
+
+  * The test attaches level 0 of a texture to an FBO while sampling
+    from level 1. A sequence of three draws is issued around a texture
+    swizzle change:
+
+    * Draw 1 primes the backend framebuffer and draw view cache.
+
+    * A redundant glDrawBuffers() call marks the draw framebuffer dirty
+      in the frontend state tracker.
+
+    * A texture swizzle change marks the texture dirty.
+
+    * Draw 2 triggers TextureVk view refresh during state sync.
+      * Previously, this queued the draw view to garbage and re-dirtied
+        the FBO, but the re-dirty was wiped when clearing the initial
+        dirty bit snapshot at the end of State::syncDirtyObjects(),
+        since the framebuffer bit is processed before the texture bit.
+
+    * glFinish() completes GPU work and destroys garbage objects.
+
+    * Draw 3 previously reused the destroyed draw view and FBO handles
+      because the FBO dirty bit was lost, resulting in UAF.
+
+Bug: chromium:576943225
+Change-Id: I96412c9c2d1eac484b367da8fb8923c522730e92
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8712419
+Commit-Queue: Amirali Abdolrashidi <abdolrashidi@google.com>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Reviewed-by: Charlie Lao <cclao@google.com>
+
+Electron adaptation notes (44-x-y): Hand-ported onto the M152 Vulkan backend (all milestone candidates 8824949/8806336/8807237/8807434 carry the same upstream refactors and conflict identically). Level/layer parameter types kept as this branch's gl::LevelIndex / uint32_t instead of gl::OwnerLevel / gl::OwnerLayer (upstream rename 272d37f4cc is not on this branch) in getSubresourceWriteSerial(), getSubresourceReadSerialForColorspace() and the FramebufferVk fragment-shading-rate call site. TextureVk still uses the getImageViews() accessor and initImageViews() (upstream e0a1266883 / 3cff84ba36 renames to mImageView / initReadImageViews are not on this branch), so refreshReadImageViews() calls imageView.releaseReadImageViews() and returns initImageViews(); the framebuffer-eviction loop and onStateChange() call were removed exactly as upstream. Two branch-only call sites were renamed accordingly: the supportsImageFormatList fallback in syncState() sets refreshAllReadImageViews, and ensureMutable() returns refreshReadImageViews(). The ensureImageInitialized() call in syncState() kept the branch's inline ternary form (upstream only hoisted it into a local). SwizzleTest.cpp merged cleanly.
+
+diff --git a/src/libANGLE/renderer/vulkan/FramebufferVk.cpp b/src/libANGLE/renderer/vulkan/FramebufferVk.cpp
+index 1084740276ae1482339ab7a47ebad4f93efc936c..faa1c6f4ab156904948af4b26848f817b3dfd63f 100644
+--- a/src/libANGLE/renderer/vulkan/FramebufferVk.cpp
++++ b/src/libANGLE/renderer/vulkan/FramebufferVk.cpp
+@@ -2068,8 +2068,8 @@ angle::Result FramebufferVk::updateFoveationState(ContextVk *contextVk,
+                                                       foveatedAttachmentSize));
+         ASSERT(mFragmentShadingRateImage.valid());
+ 
+-        serial = mFragmentShadingRateImageView.getSubresourceSerial(gl::LevelIndex(0), 1, 0,
+-                                                                    vk::LayerMode::All);
++        serial = mFragmentShadingRateImageView.getSubresourceWriteSerial(gl::LevelIndex(0), 1, 0,
++                                                                         vk::LayerMode::All);
+     }
+ 
+     // Update state after the possible failure point.
+diff --git a/src/libANGLE/renderer/vulkan/RenderTargetVk.cpp b/src/libANGLE/renderer/vulkan/RenderTargetVk.cpp
+index 048e1b1c716baa83fc1824e5c445015b0fa05d90..163f21eeb5b71ab64297ad503a6d497e63e5792f 100644
+--- a/src/libANGLE/renderer/vulkan/RenderTargetVk.cpp
++++ b/src/libANGLE/renderer/vulkan/RenderTargetVk.cpp
+@@ -88,7 +88,7 @@ vk::ImageOrBufferViewSubresourceSerial RenderTargetVk::getSubresourceSerialImpl(
+ 
+     vk::LayerMode layerMode = vk::GetLayerMode(*mImage, mLayerCount);
+     vk::ImageOrBufferViewSubresourceSerial imageViewSerial =
+-        imageViews->getSubresourceSerial(mLevelIndexGL, 1, mLayerIndex, layerMode);
++        imageViews->getSubresourceWriteSerial(mLevelIndexGL, 1, mLayerIndex, layerMode);
+     return imageViewSerial;
+ }
+ 
+diff --git a/src/libANGLE/renderer/vulkan/TextureVk.cpp b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+index cfc567237d8851583b5de68816177114642bc6d5..a6af801e1fc457ff258dad37ccbe2fa1e2fc8b07 100644
+--- a/src/libANGLE/renderer/vulkan/TextureVk.cpp
++++ b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+@@ -3997,7 +3997,7 @@ angle::Result TextureVk::syncState(const gl::Context *context,
+     localBits.reset(gl::Texture::DIRTY_BIT_BASE_LEVEL);
+     localBits.reset(gl::Texture::DIRTY_BIT_MAX_LEVEL);
+ 
+-    bool refreshAllImageViews = false;
++    bool refreshAllReadImageViews = false;
+ 
+     // For AHBs, the ImageViews are created with VkSamplerYcbcrConversionInfo's chromaFilter
+     // matching min/magFilters as part of the eglEGLImageTargetTexture2DOES() call. However, the
+@@ -4013,7 +4013,7 @@ angle::Result TextureVk::syncState(const gl::Context *context,
+         if (mImage->updateChromaFilter(renderer, chromaFilter))
+         {
+             resetSampler();
+-            refreshAllImageViews = true;
++            refreshAllReadImageViews = true;
+         }
+     }
+ 
+@@ -4023,7 +4023,7 @@ angle::Result TextureVk::syncState(const gl::Context *context,
+         localBits.test(gl::Texture::DIRTY_BIT_SWIZZLE_ALPHA) ||
+         localBits.test(gl::Texture::DIRTY_BIT_ASTC_DECODE_PRECISION))
+     {
+-        refreshAllImageViews = true;
++        refreshAllReadImageViews = true;
+     }
+ 
+     if (localBits.test(gl::Texture::DIRTY_BIT_SRGB_OVERRIDE) ||
+@@ -4041,7 +4041,7 @@ angle::Result TextureVk::syncState(const gl::Context *context,
+ 
+         if (!renderer->getFeatures().supportsImageFormatList.enabled)
+         {
+-            refreshAllImageViews = true;
++            refreshAllReadImageViews = true;
+         }
+     }
+ 
+@@ -4051,9 +4051,9 @@ angle::Result TextureVk::syncState(const gl::Context *context,
+                                                     ? ImageMipLevels::FullMipChainForGenerateMipmap
+                                                     : ImageMipLevels::EnabledLevels));
+ 
+-    if (refreshAllImageViews)
++    if (refreshAllReadImageViews)
+     {
+-        ANGLE_TRY(refreshImageViews(contextVk));
++        ANGLE_TRY(refreshReadImageViews(contextVk));
+     }
+ 
+     if (localBits.none() && mSampler)
+@@ -4904,8 +4904,8 @@ vk::ImageOrBufferViewSubresourceSerial TextureVk::getImageViewSubresourceSerialI
+     // getMipmapMaxLevel will clamp to the max level if it is smaller than the number of mips.
+     uint32_t levelCount = gl::LevelIndex(mState.getMipmapMaxLevel()) - baseLevel + 1;
+ 
+-    return getImageViews().getSubresourceSerialForColorspace(baseLevel, levelCount, 0,
+-                                                             vk::LayerMode::All, colorspace);
++    return getImageViews().getSubresourceReadSerialForColorspace(baseLevel, levelCount, 0,
++                                                                 vk::LayerMode::All, colorspace);
+ }
+ 
+ vk::ImageOrBufferViewSubresourceSerial TextureVk::getBufferViewSerial() const
+@@ -4923,7 +4923,7 @@ vk::ImageOrBufferViewSubresourceSerial TextureVk::getStorageImageViewSerial(
+     gl::LevelIndex baseLevel(
+         getNativeImageLevel(gl::LevelIndex(static_cast<uint32_t>(binding.level))));
+ 
+-    return getImageViews().getSubresourceSerial(baseLevel, 1, nativeLayer, layerMode);
++    return getImageViews().getSubresourceWriteSerial(baseLevel, 1, nativeLayer, layerMode);
+ }
+ 
+ uint32_t TextureVk::getImageViewLayerCount() const
+@@ -4944,7 +4944,7 @@ uint32_t TextureVk::getImageViewLevelCount() const
+                : 1;
+ }
+ 
+-angle::Result TextureVk::refreshImageViews(ContextVk *contextVk)
++angle::Result TextureVk::refreshReadImageViews(ContextVk *contextVk)
+ {
+     vk::ImageViewHelper &imageView = getImageViews();
+     if (mImage == nullptr)
+@@ -4954,34 +4954,14 @@ angle::Result TextureVk::refreshImageViews(ContextVk *contextVk)
+     else
+     {
+         vk::Renderer *renderer = contextVk->getRenderer();
+-        imageView.release(renderer, mImage->getResourceUse());
++        imageView.releaseReadImageViews(renderer, mImage->getResourceUse());
+ 
+         // Since view has changed, some descriptorSet cache maybe obsolete. SO proactively release
+         // cache.
+         mDescriptorSetCacheManager.releaseKeys(renderer);
+-
+-        for (auto &renderTargets : mSingleLayerRenderTargets)
+-        {
+-            for (RenderTargetVector &renderTargetLevels : renderTargets)
+-            {
+-                for (RenderTargetVk &renderTargetVk : renderTargetLevels)
+-                {
+-                    renderTargetVk.releaseFramebuffers(contextVk);
+-                }
+-            }
+-        }
+-        for (auto &renderTargetPair : mMultiLayerRenderTargets)
+-        {
+-            renderTargetPair.second->releaseFramebuffers(contextVk);
+-        }
+     }
+ 
+-    ANGLE_TRY(initImageViews(contextVk, getMipLevelCount(ImageMipLevels::EnabledLevels)));
+-
+-    // Let any Framebuffers know we need to refresh the RenderTarget cache.
+-    onStateChange(angle::SubjectMessage::SubjectChanged);
+-
+-    return angle::Result::Continue;
++    return initImageViews(contextVk, getMipLevelCount(ImageMipLevels::EnabledLevels));
+ }
+ 
+ angle::Result TextureVk::ensureMutable(ContextVk *contextVk)
+@@ -4996,7 +4976,7 @@ angle::Result TextureVk::ensureMutable(ContextVk *contextVk)
+     ANGLE_TRY(respecifyImageStorage(contextVk));
+     ANGLE_TRY(ensureImageInitialized(contextVk, ImageMipLevels::EnabledLevels));
+ 
+-    return refreshImageViews(contextVk);
++    return refreshReadImageViews(contextVk);
+ }
+ 
+ angle::Result TextureVk::ensureRenderable(ContextVk *contextVk,
+@@ -5094,7 +5074,7 @@ angle::Result TextureVk::ensureRenderableWithFormat(ContextVk *contextVk,
+     if (imageWasInitialized)
+     {
+         ANGLE_TRY(ensureImageInitialized(contextVk, ImageMipLevels::EnabledLevels));
+-        ANGLE_TRY(refreshImageViews(contextVk));
++        ANGLE_TRY(refreshReadImageViews(contextVk));
+     }
+ 
+     if (updateResultOut != nullptr)
+diff --git a/src/libANGLE/renderer/vulkan/TextureVk.h b/src/libANGLE/renderer/vulkan/TextureVk.h
+index 04620d3e8ac431da1ea80f703b77f2d328956413..e57d01ead611524d50d6855f6c6f683b6dc39a70 100644
+--- a/src/libANGLE/renderer/vulkan/TextureVk.h
++++ b/src/libANGLE/renderer/vulkan/TextureVk.h
+@@ -616,7 +616,7 @@ class TextureVk : public TextureImpl, public angle::ObserverInterface
+     }
+ 
+     angle::Result ensureMutable(ContextVk *contextVk);
+-    angle::Result refreshImageViews(ContextVk *contextVk);
++    angle::Result refreshReadImageViews(ContextVk *contextVk);
+     void initImageUsageFlags(ContextVk *contextVk,
+                              const angle::Format &intendedFormat,
+                              angle::FormatID actualFormatID);
+diff --git a/src/libANGLE/renderer/vulkan/vk_helpers.cpp b/src/libANGLE/renderer/vulkan/vk_helpers.cpp
+index 76eebb9e07821df45120415c8ca69313a84f6502..1c3b9aa211d063fe5c8b47e8eb598071e4234768 100644
+--- a/src/libANGLE/renderer/vulkan/vk_helpers.cpp
++++ b/src/libANGLE/renderer/vulkan/vk_helpers.cpp
+@@ -102,14 +102,19 @@ bool IsClearValueEqual(VkImageAspectFlags aspect, const VkClearValue &a, const V
+     return depthEqual && stencilEqual;
+ }
+ 
++void ReleaseImageView(ImageView *imageView, GarbageObjects *garbage)
++{
++    if (imageView->valid())
++    {
++        garbage->emplace_back(GetGarbage(imageView));
++    }
++}
++
+ void ReleaseImageViews(ImageViewVector *imageViewVector, GarbageObjects *garbage)
+ {
+     for (ImageView &imageView : *imageViewVector)
+     {
+-        if (imageView.valid())
+-        {
+-            garbage->emplace_back(GetGarbage(&imageView));
+-        }
++        ReleaseImageView(&imageView, garbage);
+     }
+     imageViewVector->clear();
+ }
+@@ -130,10 +135,7 @@ void ReleaseLayerLevelImageViews(LayerLevelImageViewVector *imageViewVector,
+     {
+         for (ImageView &imageView : layerViews)
+         {
+-            if (imageView.valid())
+-            {
+-                garbage->emplace_back(GetGarbage(&imageView));
+-            }
++            ReleaseImageView(&imageView, garbage);
+         }
+     }
+     imageViewVector->clear();
+@@ -156,10 +158,7 @@ void ReleaseSubresourceImageViews(SubresourceImageViewMap *imageViews, GarbageOb
+     for (auto &iter : *imageViews)
+     {
+         std::unique_ptr<ImageView> &imageView = iter.second;
+-        if (imageView->valid())
+-        {
+-            garbage->emplace_back(GetGarbage(imageView.get()));
+-        }
++        ReleaseImageView(imageView.get(), garbage);
+     }
+     imageViews->clear();
+ }
+@@ -12442,16 +12441,23 @@ ImageViewHelper::ImageViewHelper(ImageViewHelper &&other)
+     std::swap(mLevelStorageImageViews, other.mLevelStorageImageViews);
+     std::swap(mLayerLevelStorageImageViews, other.mLayerLevelStorageImageViews);
+     std::swap(mFragmentShadingRateImageView, other.mFragmentShadingRateImageView);
+-    std::swap(mImageViewSerial, other.mImageViewSerial);
++    std::swap(mWriteImageViewSerial, other.mWriteImageViewSerial);
++    std::swap(mReadImageViewSerial, other.mReadImageViewSerial);
+ }
+ 
+ ImageViewHelper::~ImageViewHelper() {}
+ 
+ void ImageViewHelper::init(Renderer *renderer)
+ {
+-    if (!mImageViewSerial.valid())
++    if (!mWriteImageViewSerial.valid())
+     {
+-        mImageViewSerial = renderer->getResourceSerialFactory().generateImageOrBufferViewSerial();
++        mWriteImageViewSerial =
++            renderer->getResourceSerialFactory().generateImageOrBufferViewSerial();
++    }
++    if (!mReadImageViewSerial.valid())
++    {
++        mReadImageViewSerial =
++            renderer->getResourceSerialFactory().generateImageOrBufferViewSerial();
+     }
+ }
+ 
+@@ -12474,14 +12480,8 @@ void ImageViewHelper::release(Renderer *renderer, const ResourceUse &use)
+     ReleaseImageViews(&mPerLevelRangeSamplerExternal2DY2YEXTImageViews, &garbage);
+ 
+     // Release the copy views
+-    if (mLinearCopyImageView.valid())
+-    {
+-        garbage.emplace_back(GetGarbage(&mLinearCopyImageView));
+-    }
+-    if (mSRGBCopyImageView.valid())
+-    {
+-        garbage.emplace_back(GetGarbage(&mSRGBCopyImageView));
+-    }
++    ReleaseImageView(&mLinearCopyImageView, &garbage);
++    ReleaseImageView(&mSRGBCopyImageView, &garbage);
+ 
+     // Release the draw views
+     ReleaseLayerLevelImageViews(&mLayerLevelDrawImageViews, &garbage);
+@@ -12511,18 +12511,42 @@ void ImageViewHelper::release(Renderer *renderer, const ResourceUse &use)
+     mLayerLevelStorageImageViews.clear();
+ 
+     // Release fragment shading rate view
+-    if (mFragmentShadingRateImageView.valid())
++    ReleaseImageView(&mFragmentShadingRateImageView, &garbage);
++
++    if (!garbage.empty())
+     {
+-        garbage.emplace_back(GetGarbage(&mFragmentShadingRateImageView));
++        renderer->collectGarbage(use, std::move(garbage));
+     }
+ 
++    // Update image view serial.
++    mWriteImageViewSerial = renderer->getResourceSerialFactory().generateImageOrBufferViewSerial();
++    mReadImageViewSerial  = renderer->getResourceSerialFactory().generateImageOrBufferViewSerial();
++}
++
++void ImageViewHelper::releaseReadImageViews(Renderer *renderer, const ResourceUse &use)
++{
++    mCurrentBaseMaxLevelHash = 0;
++    mReadColorspace          = ImageViewColorspace::Invalid;
++
++    GarbageObjects garbage;
++    garbage.reserve(6);
++
++    // Release the read views
++    ReleaseImageViews(&mPerLevelRangeLinearReadImageViews, &garbage);
++    ReleaseImageViews(&mPerLevelRangeSRGBReadImageViews, &garbage);
++    ReleaseImageViews(&mPerLevelRangeStencilReadImageViews, &garbage);
++    ReleaseImageViews(&mPerLevelRangeSamplerExternal2DY2YEXTImageViews, &garbage);
++
++    // Release the copy views
++    ReleaseImageView(&mLinearCopyImageView, &garbage);
++    ReleaseImageView(&mSRGBCopyImageView, &garbage);
++
+     if (!garbage.empty())
+     {
+         renderer->collectGarbage(use, std::move(garbage));
+     }
+ 
+-    // Update image view serial.
+-    mImageViewSerial = renderer->getResourceSerialFactory().generateImageOrBufferViewSerial();
++    mReadImageViewSerial = renderer->getResourceSerialFactory().generateImageOrBufferViewSerial();
+ }
+ 
+ bool ImageViewHelper::isImageViewGarbageEmpty() const
+@@ -12585,7 +12609,8 @@ void ImageViewHelper::destroy(VkDevice device)
+     // Destroy fragment shading rate view
+     mFragmentShadingRateImageView.destroy(device);
+ 
+-    mImageViewSerial = kInvalidImageOrBufferViewSerial;
++    mWriteImageViewSerial = kInvalidImageOrBufferViewSerial;
++    mReadImageViewSerial  = kInvalidImageOrBufferViewSerial;
+ }
+ 
+ angle::Result ImageViewHelper::initReadViews(ContextVk *contextVk,
+@@ -12656,7 +12681,7 @@ angle::Result ImageViewHelper::initReadViewsImpl(ContextVk *contextVk,
+                                                  VkImageUsageFlags imageUsageFlags,
+                                                  GLenum astcDecodePrecision)
+ {
+-    ASSERT(mImageViewSerial.valid());
++    ASSERT(mReadImageViewSerial.valid());
+     ASSERT(mReadColorspace != ImageViewColorspace::Invalid);
+ 
+     const VkImageAspectFlags aspectFlags = GetFormatAspectFlags(image.getIntendedFormat());
+@@ -12807,7 +12832,7 @@ angle::Result ImageViewHelper::getLevelStorageImageView(ContextVk *contextVk,
+                                                         angle::FormatID formatID,
+                                                         const ImageView **imageViewOut)
+ {
+-    ASSERT(mImageViewSerial.valid());
++    ASSERT(mWriteImageViewSerial.valid());
+ 
+     if (!mLevelStorageImageViews.contains(formatID))
+     {
+@@ -12842,7 +12867,7 @@ angle::Result ImageViewHelper::getLevelLayerStorageImageView(ContextVk *contextV
+                                                              const ImageView **imageViewOut)
+ {
+     ASSERT(image.valid());
+-    ASSERT(mImageViewSerial.valid());
++    ASSERT(mWriteImageViewSerial.valid());
+     ASSERT(!image.getActualFormat().isBlock);
+ 
+     if (!mLayerLevelStorageImageViews.contains(formatID))
+@@ -12912,7 +12937,7 @@ angle::Result ImageViewHelper::getLevelDrawImageView(ContextVk *contextVk,
+                                                      const ImageView **imageViewOut)
+ {
+     ASSERT(image.valid());
+-    ASSERT(mImageViewSerial.valid());
++    ASSERT(mWriteImageViewSerial.valid());
+     ASSERT(!image.getActualFormat().isBlock);
+ 
+     if (mWriteColorspace == ImageViewColorspace::Invalid)
+@@ -12945,7 +12970,7 @@ angle::Result ImageViewHelper::getLevelLayerDrawImageView(ContextVk *contextVk,
+                                                           const ImageView **imageViewOut)
+ {
+     ASSERT(image.valid());
+-    ASSERT(mImageViewSerial.valid());
++    ASSERT(mWriteImageViewSerial.valid());
+     ASSERT(!image.getActualFormat().isBlock);
+ 
+     if (mWriteColorspace == ImageViewColorspace::Invalid)
+@@ -12980,7 +13005,7 @@ angle::Result ImageViewHelper::getLevelDepthOrStencilImageView(ContextVk *contex
+                                                                const ImageView **imageViewOut)
+ {
+     ASSERT(image.valid());
+-    ASSERT(mImageViewSerial.valid());
++    ASSERT(mWriteImageViewSerial.valid());
+     ASSERT((image.getAspectFlags() & aspect) != 0);
+ 
+     ImageSubresourceRange range = MakeImageSubresourceDrawRange(
+@@ -13013,7 +13038,7 @@ angle::Result ImageViewHelper::getLevelLayerDepthOrStencilImageView(ContextVk *c
+                                                                     const ImageView **imageViewOut)
+ {
+     ASSERT(image.valid());
+-    ASSERT(mImageViewSerial.valid());
++    ASSERT(mWriteImageViewSerial.valid());
+     ASSERT((image.getAspectFlags() & aspect) != 0);
+ 
+     LayerLevelImageViewVector &imageViews = aspect == VK_IMAGE_ASPECT_DEPTH_BIT
+@@ -13054,7 +13079,7 @@ angle::Result ImageViewHelper::getLevelLayerDepthOrStencilImageViewImpl(
+ angle::Result ImageViewHelper::initFragmentShadingRateView(ContextVk *contextVk, ImageHelper *image)
+ {
+     ASSERT(image->valid());
+-    ASSERT(mImageViewSerial.valid());
++    ASSERT(mWriteImageViewSerial.valid());
+ 
+     // Determine if we already have ImageView
+     if (mFragmentShadingRateImageView.valid())
+@@ -13152,26 +13177,32 @@ void ImageViewHelper::updateColorspace(const angle::Format &imageFormat) const
+     ASSERT(mWriteColorspace != ImageViewColorspace::Invalid);
+ }
+ 
+-ImageOrBufferViewSubresourceSerial ImageViewHelper::getSubresourceSerial(gl::LevelIndex levelGL,
+-                                                                         uint32_t levelCount,
+-                                                                         uint32_t layer,
+-                                                                         LayerMode layerMode) const
++ImageOrBufferViewSubresourceSerial ImageViewHelper::getSubresourceWriteSerial(
++    gl::LevelIndex levelGL,
++    uint32_t levelCount,
++    uint32_t layer,
++    LayerMode layerMode) const
+ {
+-    return getSubresourceSerialForColorspace(levelGL, levelCount, layer, layerMode,
+-                                             mReadColorspace);
++    ASSERT(mWriteImageViewSerial.valid());
++
++    ImageOrBufferViewSubresourceSerial serial = {};
++    serial.viewSerial                         = mWriteImageViewSerial;
++    serial.subresource = MakeImageSubresourceReadRange(levelGL, levelCount, layer, layerMode,
++                                                       mWriteColorspace, mWriteColorspace);
++    return serial;
+ }
+ 
+-ImageOrBufferViewSubresourceSerial ImageViewHelper::getSubresourceSerialForColorspace(
++ImageOrBufferViewSubresourceSerial ImageViewHelper::getSubresourceReadSerialForColorspace(
+     gl::LevelIndex levelGL,
+     uint32_t levelCount,
+     uint32_t layer,
+     LayerMode layerMode,
+     ImageViewColorspace readColorspace) const
+ {
+-    ASSERT(mImageViewSerial.valid());
++    ASSERT(mReadImageViewSerial.valid());
+ 
+     ImageOrBufferViewSubresourceSerial serial = {};
+-    serial.viewSerial  = mImageViewSerial;
++    serial.viewSerial                         = mReadImageViewSerial;
+     serial.subresource = MakeImageSubresourceReadRange(levelGL, levelCount, layer, layerMode,
+                                                        readColorspace, mWriteColorspace);
+     return serial;
+diff --git a/src/libANGLE/renderer/vulkan/vk_helpers.h b/src/libANGLE/renderer/vulkan/vk_helpers.h
+index 466cab1bc30fb4268d99adc8b3c31ec396f7a8d0..f435532e4fc2defa5eb24929f6b7a839655e6caf 100644
+--- a/src/libANGLE/renderer/vulkan/vk_helpers.h
++++ b/src/libANGLE/renderer/vulkan/vk_helpers.h
+@@ -3759,14 +3759,15 @@ class ImageViewHelper final : angle::NonCopyable
+     // Creates a fragment shading rate view.
+     angle::Result initFragmentShadingRateView(ContextVk *contextVk, ImageHelper *image);
+ 
+-    // Return unique Serial for an imageView.
+-    ImageOrBufferViewSubresourceSerial getSubresourceSerial(gl::LevelIndex levelGL,
+-                                                            uint32_t levelCount,
+-                                                            uint32_t layer,
+-                                                            LayerMode layerMode) const;
+-
+-    // Return unique Serial for an imageView for a specific colorspace.
+-    ImageOrBufferViewSubresourceSerial getSubresourceSerialForColorspace(
++    // Return unique Serial for a write imageView. Used for framebuffer draw attachments,
++    // storage image views, and fragment shading rate attachments.
++    ImageOrBufferViewSubresourceSerial getSubresourceWriteSerial(gl::LevelIndex levelGL,
++                                                                 uint32_t levelCount,
++                                                                 uint32_t layer,
++                                                                 LayerMode layerMode) const;
++
++    // Return unique Serial for a read imageView for a specific colorspace.
++    ImageOrBufferViewSubresourceSerial getSubresourceReadSerialForColorspace(
+         gl::LevelIndex levelGL,
+         uint32_t levelCount,
+         uint32_t layer,
+@@ -3780,6 +3781,7 @@ class ImageViewHelper final : angle::NonCopyable
+     bool isImageViewGarbageEmpty() const;
+ 
+     void release(Renderer *renderer, const ResourceUse &use);
++    void releaseReadImageViews(Renderer *renderer, const ResourceUse &use);
+ 
+     // Helpers for colorspace state
+     ImageViewColorspace getColorspaceForRead() const { return mReadColorspace; }
+@@ -3977,8 +3979,13 @@ class ImageViewHelper final : angle::NonCopyable
+     // Fragment shading rate view
+     ImageView mFragmentShadingRateImageView;
+ 
+-    // Serial for the image view set. getSubresourceSerial combines it with subresource info.
+-    ImageOrBufferViewSerial mImageViewSerial;
++    // Serial for write image views (used for framebuffer attachments, storage images, and FSR).
++    // It remains stable as long as the underlying VkImage does not change.
++    ImageOrBufferViewSerial mWriteImageViewSerial;
++
++    // Serial for the read (sampled) image views (used by TextureVk for descriptor set caching).
++    // It is updated whenever read image views are released/recreated (e.g., on swizzle changes).
++    ImageOrBufferViewSerial mReadImageViewSerial;
+ };
+ 
+ class BufferViewHelper final : public Resource
+diff --git a/src/tests/gl_tests/SwizzleTest.cpp b/src/tests/gl_tests/SwizzleTest.cpp
+index e0c1ba741a300bbb9280d3ef641a5b8385bf247d..d1367ac04228a5cdc504232456b419c48f412b76 100644
+--- a/src/tests/gl_tests/SwizzleTest.cpp
++++ b/src/tests/gl_tests/SwizzleTest.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "common/unsafe_buffers.h"
+ #include "test_utils/ANGLETest.h"
++#include "test_utils/gl_raii.h"
+ 
+ #include <vector>
+ 
+@@ -208,35 +209,32 @@ class SwizzleIntegerTest : public SwizzleTest
+   protected:
+     void testSetUp() override
+     {
+-        constexpr char kVS[] =
+-            "#version 300 es\n"
+-            "precision highp float;\n"
+-            "in vec4 position;\n"
+-            "out vec2 texcoord;\n"
+-            "\n"
+-            "void main()\n"
+-            "{\n"
+-            "    gl_Position = position;\n"
+-            "    texcoord = (position.xy * 0.5) + 0.5;\n"
+-            "}\n";
+-
+-        constexpr char kFS[] =
+-            "#version 300 es\n"
+-            "precision highp float;\n"
+-            "precision highp usampler2D;\n"
+-            "uniform usampler2D tex;\n"
+-            "in vec2 texcoord;\n"
+-            "out vec4 my_FragColor;\n"
+-            "\n"
+-            "void main()\n"
+-            "{\n"
+-            "    uvec4 s = texture(tex, texcoord);\n"
+-            "    if (s[0] == 1u) s[0] = 255u;\n"
+-            "    if (s[1] == 1u) s[1] = 255u;\n"
+-            "    if (s[2] == 1u) s[2] = 255u;\n"
+-            "    if (s[3] == 1u) s[3] = 255u;\n"
+-            "    my_FragColor = vec4(s) / 255.0;\n"
+-            "}\n";
++        constexpr char kVS[] = R"(#version 300 es
++precision highp float;
++in vec4 position;
++out vec2 texcoord;
++void main()
++{
++    gl_Position = position;
++    texcoord = (position.xy * 0.5) + 0.5;
++})";
++
++        constexpr char kFS[] = R"(#version 300 es
++precision highp float;
++precision highp usampler2D;
++uniform usampler2D tex;
++in vec2 texcoord;
++out vec4 my_FragColor;
++
++void main()
++{
++    uvec4 s = texture(tex, texcoord);
++    if (s[0] == 1u) s[0] = 255u;
++    if (s[1] == 1u) s[1] = 255u;
++    if (s[2] == 1u) s[2] = 255u;
++    if (s[3] == 1u) s[3] = 255u;
++    my_FragColor = vec4(s) / 255.0;
++})";
+ 
+         mProgram = CompileProgram(kVS, kFS);
+         ASSERT_NE(0u, mProgram);
+@@ -500,10 +498,94 @@ TEST_P(SwizzleTest, SubUpdate)
+     EXPECT_PIXEL_COLOR_EQ(0, 0, expectedUpdateData);
+ }
+ 
++// Tests that updating the swizzle state on a texture currently bound as a draw framebuffer
++// attachment (and sampled at a different mip level) does not cause subsequent draws to fail
++// after finishing.
++TEST_P(SwizzleTest, TextureSwizzleAttachedToDrawFBOThenFinish)
++{
++    // Define a texture to use its level 1 for sampling. Its level 0 will be drawn to later.
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_2D, texture);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
++
++    constexpr size_t kWidth  = 64;
++    constexpr size_t kHeight = 64;
++    std::vector<GLColor> texColor(kWidth * kHeight, GLColor(128, 90, 255, 255));
++    glTexStorage2D(GL_TEXTURE_2D, 2, GL_RGBA8, kWidth, kHeight);
++    glTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, kWidth / 2, kHeight / 2, GL_RGBA, GL_UNSIGNED_BYTE,
++                    texColor.data());
++
++    // Bind the draw framebuffer to level 0 of the texture. Keep the read FBO as default.
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
++    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
++    glViewport(0, 0, kWidth, kHeight);
++    ASSERT_GL_NO_ERROR();
++    ASSERT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER));
++
++    // Prepare to draw a full-screen triangle.
++    constexpr char kVS[] = R"(#version 300 es
++in vec2 posIn;
++out vec2 uv;
++void main(){
++    uv = posIn * 0.5 + 0.5;
++    gl_Position = vec4(posIn, 0.0, 1.0);
++})";
++    constexpr char kFS[] = R"(#version 300 es
++precision mediump float;
++uniform sampler2D tex2D;
++in vec2 uv;
++out vec4 outColor;
++void main(){
++    outColor = texture(tex2D, uv);
++})";
++
++    ANGLE_GL_PROGRAM(program, kVS, kFS);
++    glUseProgram(program);
++    glUniform1i(glGetUniformLocation(program, "tex2D"), 0);
++
++    GLVertexArray vao;
++    glBindVertexArray(vao);
++
++    std::vector<GLfloat> posData = {-1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f};
++    GLBuffer posBuffer;
++    glBindBuffer(GL_ARRAY_BUFFER, posBuffer);
++    glBufferData(GL_ARRAY_BUFFER, posData.size() * sizeof(GLfloat), posData.data(), GL_STATIC_DRAW);
++
++    GLint posLoc = glGetAttribLocation(program, "posIn");
++    glEnableVertexAttribArray(posLoc);
++    glVertexAttribPointer(posLoc, 2, GL_FLOAT, GL_FALSE, 0, 0);
++
++    // Issue the first draw call after clearing.
++    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++
++    // Dirty the draw framebuffer bit, followed by changing red swizzling on the texture.
++    const GLenum drawBuffers[] = {GL_COLOR_ATTACHMENT0};
++    glDrawBuffers(1, drawBuffers);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_GREEN);
++
++    // Issue the second draw call, and finish.
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    glFinish();
++
++    // Issue the third draw call.
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++
++    // The sampled red component on the FBO should now reflect the green component due to swizzle.
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
++    EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor(90, 90, 255, 255));
++}
++
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SwizzleTest);
+-ANGLE_INSTANTIATE_TEST_ES3_AND(SwizzleTest);
++ANGLE_INSTANTIATE_TEST_ES3(SwizzleTest);
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SwizzleIntegerTest);
+-ANGLE_INSTANTIATE_TEST_ES3_AND(SwizzleIntegerTest);
++ANGLE_INSTANTIATE_TEST_ES3(SwizzleIntegerTest);
+ 
+ }  // namespace

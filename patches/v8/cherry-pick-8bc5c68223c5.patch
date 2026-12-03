@@ -1,0 +1,517 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Olivier=20Fl=C3=BCckiger?= <olivf@chromium.org>
+Date: Wed, 4 Nov 2026 12:12:17 +0000
+Subject: [builtins] Enforce no-JS execution scopes in InvokeApiFunction
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Builtins::InvokeApiFunction bypassed AllowJavascriptExecution,
+ThrowOnJavascriptExecution, and DumpOnJavascriptExecution checks when
+invoking C++ FunctionTemplate callbacks directly from Execution::Invoke
+or Object::GetPropertyWithAccessor / SetPropertyWithAccessor. Add the
+same no-JS execution checks as Execution::Invoke, exempting only
+side-effect-free API constructor calls (constructors without callbacks,
+marked side-effect-free, or invoked with
+SideEffectType::kHasNoSideEffect).
+
+Also populate OrderedHashMap and OrderedHashSet directly in C++ during
+ValueDeserializer::ReadJSMap and ValueDeserializer::ReadJSSet so that
+ValueDeserializer no longer needs AllowJavascriptExecution scopes.
+
+TAG=agy
+CONV=ceb5e314-f452-4ec2-93cc-b610c8284732
+
+Bug: 576333024
+Change-Id: I1287a5bea14d1dbf51d7084c6d4d580f7d5b752e
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8663232
+Commit-Queue: Olivier Flückiger <olivf@chromium.org>
+Reviewed-by: Igor Sheludko <ishell@chromium.org>
+Auto-Submit: Olivier Flückiger <olivf@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111608}
+
+Electron adaptation notes (44-x-y): the test-only file(s) test/cctest/test-api.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/include/v8-function.h b/include/v8-function.h
+index 18532519f8b89c9932426b4d00ba26f430a3923e..a7ed18e5d39bb3a4acf38b2524171d954de961d2 100644
+--- a/include/v8-function.h
++++ b/include/v8-function.h
+@@ -48,6 +48,10 @@ class V8_EXPORT Function : public Object {
+    * When side effect checks are enabled, passing kHasNoSideEffect allows the
+    * constructor to be invoked without throwing. Calls made within the
+    * constructor are still checked.
++   *
++   * Passing kHasNoSideEffect also allows an API constructor to be instantiated
++   * inside a DisallowJavascriptExecutionScope, provided the constructor
++   * callback itself does not execute JavaScript.
+    */
+   V8_WARN_UNUSED_RESULT MaybeLocal<Object> NewInstanceWithSideEffectType(
+       Local<Context> context, int argc, Local<Value> argv[],
+diff --git a/src/api/api.cc b/src/api/api.cc
+index af4e3b5758c6c484c10d9a3b78a3e2f933828144..01d0ffa18059760f40f414d421937197798b9709 100644
+--- a/src/api/api.cc
++++ b/src/api/api.cc
+@@ -5657,24 +5657,23 @@ MaybeLocal<Object> Function::NewInstanceWithSideEffectType(
+   i::NestedTimedHistogramScope execute_timer(i_isolate->counters()->execute(),
+                                              i_isolate);
+   auto self = Utils::OpenDirectHandle(this);
+-  bool should_set_has_no_side_effect =
+-      side_effect_type == SideEffectType::kHasNoSideEffect &&
+-      i_isolate->should_check_side_effects();
+-  if (should_set_has_no_side_effect) {
++  if (side_effect_type == SideEffectType::kHasNoSideEffect) {
+     CHECK(IsJSFunction(*self) &&
+           i::Cast<i::JSFunction>(*self)->shared()->IsApiFunction());
+-    i::Tagged<i::FunctionTemplateInfo> func_data =
+-        i::Cast<i::JSFunction>(*self)->shared()->api_func_data();
+-    if (func_data->has_callback(i_isolate)) {
+-      if (func_data->has_side_effects()) {
+-        i_isolate->debug()->IgnoreSideEffectsOnNextCallTo(
+-            handle(func_data, i_isolate));
++    if (i_isolate->should_check_side_effects()) {
++      i::Tagged<i::FunctionTemplateInfo> func_data =
++          i::Cast<i::JSFunction>(*self)->shared()->api_func_data();
++      if (func_data->has_callback(i_isolate)) {
++        if (func_data->has_side_effects()) {
++          i_isolate->debug()->IgnoreSideEffectsOnNextCallTo(
++              handle(func_data, i_isolate));
++        }
+       }
+     }
+   }
+   auto args = PrepareArguments(argc, argv);
+-  return api_scope.EscapeMaybe(
+-      Utils::ToMaybeLocal(i::Execution::New(i_isolate, self, self, args)));
++  return api_scope.EscapeMaybe(Utils::ToMaybeLocal(
++      i::Execution::New(i_isolate, self, self, args, side_effect_type)));
+ }
+ 
+ MaybeLocal<v8::Value> Function::Call(v8::Isolate* isolate,
+diff --git a/src/builtins/builtins-api.cc b/src/builtins/builtins-api.cc
+index ff7ef690b6e844d897d1e513aef8f36d9a0e40be..392523fa81c0beae508c011bc3122e69a93d7fa1 100644
+--- a/src/builtins/builtins-api.cc
++++ b/src/builtins/builtins-api.cc
+@@ -154,9 +154,32 @@ MaybeHandle<Object> Builtins::InvokeApiFunction(
+     Isolate* isolate, bool is_construct,
+     DirectHandle<FunctionTemplateInfo> function, DirectHandle<Object> receiver,
+     base::Vector<const DirectHandle<Object>> args,
+-    DirectHandle<HeapObject> new_target) {
++    DirectHandle<HeapObject> new_target,
++    SideEffectType overrider_side_effect_type) {
+   RCS_SCOPE(isolate, RuntimeCallCounterId::kInvokeApiFunction);
+ 
++  if (!is_construct ||
++      (function->has_callback(isolate) && function->has_side_effects() &&
++       overrider_side_effect_type != SideEffectType::kHasNoSideEffect)) {
++    if (!AllowJavascriptExecution::IsAllowed(isolate)) {
++      GRACEFUL_FATAL("Invoke in DisallowJavascriptExecutionScope");
++    }
++    if (!ThrowOnJavascriptExecution::IsAllowed(isolate)) {
++      isolate->ThrowIllegalOperation();
++      return MaybeHandle<Object>();
++    }
++    if (!DumpOnJavascriptExecution::IsAllowed(isolate)) {
++      V8::GetCurrentPlatform()->DumpWithoutCrashing();
++      if (is_construct) {
++        // TODO(crbug.com/576333024): Fix callers to handle empty return values
++        // without a pending exception when DumpOnJavascriptExecution disallows
++        // execution.
++        return isolate->factory()->NewJSObject(isolate->object_function());
++      }
++      return isolate->factory()->undefined_value();
++    }
++  }
++
+   // Do proper receiver conversion for non-strict mode api functions.
+   if (!is_construct && !IsJSReceiver(*receiver)) {
+     ASSIGN_RETURN_ON_EXCEPTION(isolate, receiver,
+diff --git a/src/builtins/builtins.h b/src/builtins/builtins.h
+index e318f9d1de62964a66936a9572007835493eb0f3..ac9797a9f2ec0708e66e709612ec880ea15da07f 100644
+--- a/src/builtins/builtins.h
++++ b/src/builtins/builtins.h
+@@ -5,6 +5,7 @@
+ #ifndef V8_BUILTINS_BUILTINS_H_
+ #define V8_BUILTINS_BUILTINS_H_
+ 
++#include "include/v8-object.h"
+ #include "src/base/bounds.h"
+ #include "src/base/flags.h"
+ #include "src/base/vector.h"
+@@ -429,7 +430,9 @@ class Builtins {
+       DirectHandle<FunctionTemplateInfo> function,
+       DirectHandle<Object> receiver,
+       base::Vector<const DirectHandle<Object>> args,
+-      DirectHandle<HeapObject> new_target);
++      DirectHandle<HeapObject> new_target,
++      SideEffectType overrider_side_effect_type =
++          SideEffectType::kHasSideEffect);
+ 
+   static void Generate_Adaptor(MacroAssembler* masm, int formal_parameter_count,
+                                Address builtin_address);
+diff --git a/src/execution/execution.cc b/src/execution/execution.cc
+index 39d72063ef518cabb520b3f8c0de8213e9d76738..dc0a131e733ed2904fb54d4f88e60745cda9381b 100644
+--- a/src/execution/execution.cc
++++ b/src/execution/execution.cc
+@@ -40,10 +40,11 @@ struct InvokeParams {
+   CPPGC_STACK_ALLOCATED();
+ 
+  public:
+-  static InvokeParams SetUpForNew(
+-      Isolate* isolate, DirectHandle<Object> constructor,
+-      DirectHandle<Object> new_target,
+-      base::Vector<const DirectHandle<Object>> args);
++  static InvokeParams SetUpForNew(Isolate* isolate,
++                                  DirectHandle<Object> constructor,
++                                  DirectHandle<Object> new_target,
++                                  base::Vector<const DirectHandle<Object>> args,
++                                  SideEffectType side_effect_type);
+ 
+   static InvokeParams SetUpForCall(
+       Isolate* isolate, DirectHandle<Object> callable,
+@@ -86,13 +87,15 @@ struct InvokeParams {
+ 
+   bool is_construct;
+   Execution::Target execution_target;
++  SideEffectType overrider_side_effect_type = SideEffectType::kHasSideEffect;
+ };
+ 
+ // static
+ InvokeParams InvokeParams::SetUpForNew(
+     Isolate* isolate, DirectHandle<Object> constructor,
+     DirectHandle<Object> new_target,
+-    base::Vector<const DirectHandle<Object>> args) {
++    base::Vector<const DirectHandle<Object>> args,
++    SideEffectType overrider_side_effect_type) {
+   InvokeParams params;
+   params.target = constructor;
+   params.receiver = isolate->factory()->undefined_value();
+@@ -104,6 +107,7 @@ InvokeParams InvokeParams::SetUpForNew(
+   params.exception_out = nullptr;
+   params.is_construct = true;
+   params.execution_target = Execution::Target::kCallable;
++  params.overrider_side_effect_type = overrider_side_effect_type;
+   return params;
+ }
+ 
+@@ -350,7 +354,8 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
+           function->shared()->api_func_data(), isolate);
+       auto value = Builtins::InvokeApiFunction(
+           isolate, params.is_construct, fun_data, receiver, params.args,
+-          Cast<HeapObject>(params.new_target));
++          Cast<HeapObject>(params.new_target),
++          params.overrider_side_effect_type);
+       bool has_exception = value.is_null();
+       DCHECK_EQ(has_exception, isolate->has_exception());
+       if (has_exception) {
+@@ -419,6 +424,12 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
+   }
+   if (!DumpOnJavascriptExecution::IsAllowed(isolate)) {
+     V8::GetCurrentPlatform()->DumpWithoutCrashing();
++    if (params.is_construct) {
++      // TODO(crbug.com/576333024): Fix callers to handle empty return values
++      // without a pending exception when DumpOnJavascriptExecution disallows
++      // execution.
++      return isolate->factory()->NewJSObject(isolate->object_function());
++    }
+     return isolate->factory()->undefined_value();
+   }
+   isolate->IncrementJavascriptExecutionCounter();
+@@ -630,10 +641,11 @@ MaybeDirectHandle<JSReceiver> Execution::New(
+ MaybeDirectHandle<JSReceiver> Execution::New(
+     Isolate* isolate, DirectHandle<Object> constructor,
+     DirectHandle<Object> new_target,
+-    base::Vector<const DirectHandle<Object>> args) {
++    base::Vector<const DirectHandle<Object>> args,
++    SideEffectType overrider_side_effect_type) {
+   return Cast<JSReceiver>(Invoke(
+-      isolate,
+-      InvokeParams::SetUpForNew(isolate, constructor, new_target, args)));
++      isolate, InvokeParams::SetUpForNew(isolate, constructor, new_target, args,
++                                         overrider_side_effect_type)));
+ }
+ 
+ // static
+diff --git a/src/execution/execution.h b/src/execution/execution.h
+index f623a4a03cd1cb7f777d19caf06f560039e886af..93678925430a624b5610576df03d1cdb5dd77992 100644
+--- a/src/execution/execution.h
++++ b/src/execution/execution.h
+@@ -5,6 +5,7 @@
+ #ifndef V8_EXECUTION_EXECUTION_H_
+ #define V8_EXECUTION_EXECUTION_H_
+ 
++#include "include/v8-object.h"
+ #include "src/base/vector.h"
+ #include "src/common/globals.h"
+ 
+@@ -47,7 +48,9 @@ class Execution final : public AllStatic {
+   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<JSReceiver> New(
+       Isolate* isolate, DirectHandle<Object> constructor,
+       DirectHandle<Object> new_target,
+-      base::Vector<const DirectHandle<Object>> args);
++      base::Vector<const DirectHandle<Object>> args,
++      SideEffectType overrider_side_effect_type =
++          SideEffectType::kHasSideEffect);
+ 
+   // Call a function, just like Call(), but handle don't report exceptions
+   // externally.
+diff --git a/src/objects/value-serializer.cc b/src/objects/value-serializer.cc
+index ebac6f77e39beed8ad8f88328cc59b2b5c5eb656..11f19a5f6f82588f889f6fa52e76c42a953d3261 100644
+--- a/src/objects/value-serializer.cc
++++ b/src/objects/value-serializer.cc
+@@ -19,7 +19,7 @@
+ #include "src/handles/handles-inl.h"
+ #include "src/handles/maybe-handles-inl.h"
+ #include "src/handles/shared-object-conveyor-handles.h"
+-#include "src/heap/factory.h"
++#include "src/heap/factory-inl.h"
+ #include "src/numbers/conversions.h"
+ #include "src/objects/dictionary-inl.h"
+ #include "src/objects/heap-number-inl.h"
+@@ -2049,6 +2049,22 @@ MaybeDirectHandle<JSRegExp> ValueDeserializer::ReadJSRegExp() {
+   return regexp;
+ }
+ 
++namespace {
++
++DirectHandle<Object> CanonicalizeCollectionKey(Isolate* isolate,
++                                               DirectHandle<Object> key) {
++  if (IsString(*key)) {
++    // Deserialized strings are allocated as fresh SeqStrings, whereas
++    // OrderedHashTable CSA lookups require string keys to be internalized
++    // (compared by pointer equality).
++    return isolate->factory()->InternalizeString(Cast<String>(key));
++  }
++  CHECK(!IsHeapNumber(*key) || Cast<HeapNumber>(*key)->value() != 0.0);
++  return key;
++}
++
++}  // namespace
++
+ MaybeDirectHandle<JSMap> ValueDeserializer::ReadJSMap() {
+   // If we are at the end of the stack, abort. This function may recurse.
+   STACK_CHECK(isolate_, MaybeDirectHandle<JSMap>());
+@@ -2058,7 +2074,12 @@ MaybeDirectHandle<JSMap> ValueDeserializer::ReadJSMap() {
+   DirectHandle<JSMap> map = isolate_->factory()->NewJSMap();
+   AddObjectWithID(id, map);
+ 
+-  DirectHandle<JSFunction> map_set = isolate_->map_set();
++  // We can populate the table directly because:
++  // 1) The resulting object is not observable until deserialization is over, so
++  //    we do not need to deal with live iterators.
++  // 2) We are populating the table from a serialized source JSMap table, so the
++  //    keys are already valid/canonicalized (once strings are internalized) and
++  //    do not contain duplicates.
+   uint32_t length = 0;
+   while (true) {
+     SerializationTag tag;
+@@ -2068,16 +2089,19 @@ MaybeDirectHandle<JSMap> ValueDeserializer::ReadJSMap() {
+       break;
+     }
+ 
+-    DirectHandle<Object> args[2];
+-    if (!ReadObject().ToHandle(&args[0]) || !ReadObject().ToHandle(&args[1])) {
++    HandleScope loop_scope(isolate_);
++    DirectHandle<Object> key;
++    DirectHandle<Object> value;
++    if (!ReadObject().ToHandle(&key) || !ReadObject().ToHandle(&value)) {
+       return MaybeDirectHandle<JSMap>();
+     }
+ 
+-    AllowJavascriptExecution allow_js(isolate_);
+-    if (Execution::Call(isolate_, map_set, map, base::VectorOf(args))
+-            .is_null()) {
++    key = CanonicalizeCollectionKey(isolate_, key);
++    Handle<OrderedHashMap> table(Cast<OrderedHashMap>(map->table()), isolate_);
++    if (!OrderedHashMap::Add(isolate_, table, key, value).ToHandle(&table)) {
+       return MaybeDirectHandle<JSMap>();
+     }
++    map->set_table(*table);
+     length += 2;
+   }
+ 
+@@ -2098,7 +2122,13 @@ MaybeDirectHandle<JSSet> ValueDeserializer::ReadJSSet() {
+   uint32_t id = next_id_++;
+   DirectHandle<JSSet> set = isolate_->factory()->NewJSSet();
+   AddObjectWithID(id, set);
+-  DirectHandle<JSFunction> set_add = isolate_->set_add();
++
++  // We can populate the table directly because:
++  // 1) The resulting object is not observable until deserialization is over, so
++  //    we do not need to deal with live iterators.
++  // 2) We are populating the table from a serialized source JSSet table, so the
++  //    keys are already valid/canonicalized (once strings are internalized) and
++  //    do not contain duplicates.
+   uint32_t length = 0;
+   while (true) {
+     SerializationTag tag;
+@@ -2108,14 +2138,17 @@ MaybeDirectHandle<JSSet> ValueDeserializer::ReadJSSet() {
+       break;
+     }
+ 
+-    DirectHandle<Object> args[1];
+-    if (!ReadObject().ToHandle(&args[0])) return MaybeDirectHandle<JSSet>();
++    HandleScope loop_scope(isolate_);
++    DirectHandle<Object> key;
++    if (!ReadObject().ToHandle(&key)) return MaybeDirectHandle<JSSet>();
+ 
+-    AllowJavascriptExecution allow_js(isolate_);
+-    if (Execution::Call(isolate_, set_add, set, base::VectorOf(args))
+-            .is_null()) {
++    key = CanonicalizeCollectionKey(isolate_, key);
++    DirectHandle<OrderedHashSet> table(Cast<OrderedHashSet>(set->table()),
++                                       isolate_);
++    if (!OrderedHashSet::Add(isolate_, table, key).ToHandle(&table)) {
+       return MaybeDirectHandle<JSSet>();
+     }
++    set->set_table(*table);
+     length++;
+   }
+ 
+diff --git a/test/mjsunit/value-serializer.js b/test/mjsunit/value-serializer.js
+index 52c8c865a457e3045ca9df19b6f140053c65386d..2c07919aa1369a1464418d12e8563e87d63f7a64 100644
+--- a/test/mjsunit/value-serializer.js
++++ b/test/mjsunit/value-serializer.js
+@@ -49,3 +49,62 @@ for (var o of objects) {
+   const deserialised = d8.serializer.deserialize(serialised);
+   assertEquals(typeof deserialised, typeof o);
+ }
++
++{
++  const map = new Map([
++    ['foo', 42],
++    ['bar' + 'baz', 99],
++    ['uc16\u2028key', 123],
++    [-0.0, 'zero'],
++    [1.5, 'one_half'],
++    [-2.5, 'minus_two_half'],
++    [NaN, 'nan'],
++  ]);
++  const deserialized = d8.serializer.deserialize(d8.serializer.serialize(map));
++  assertEquals(7, deserialized.size);
++  assertTrue(deserialized.has('foo'));
++  assertEquals(42, deserialized.get('foo'));
++  assertTrue(deserialized.has('barbaz'));
++  assertEquals(99, deserialized.get('barbaz'));
++  assertTrue(deserialized.has('uc16\u2028key'));
++  assertEquals(123, deserialized.get('uc16\u2028key'));
++  assertTrue(deserialized.has(0.0));
++  assertTrue(deserialized.has(-0.0));
++  assertEquals('zero', deserialized.get(0.0));
++  assertEquals('zero', deserialized.get(-0.0));
++  assertTrue(deserialized.has(1.5));
++  assertEquals('one_half', deserialized.get(1.5));
++  assertTrue(deserialized.has(-2.5));
++  assertEquals('minus_two_half', deserialized.get(-2.5));
++  assertTrue(deserialized.has(NaN));
++  assertEquals('nan', deserialized.get(NaN));
++  assertTrue(deserialized.delete('foo'));
++  assertFalse(deserialized.has('foo'));
++  assertEquals(6, deserialized.size);
++}
++
++{
++  const set = new Set([
++    'foo',
++    'bar' + 'baz',
++    'uc16\u2028key',
++    -0.0,
++    0.0,
++    1.5,
++    -2.5,
++    NaN,
++  ]);
++  const deserialized = d8.serializer.deserialize(d8.serializer.serialize(set));
++  assertEquals(7, deserialized.size);
++  assertTrue(deserialized.has('foo'));
++  assertTrue(deserialized.has('barbaz'));
++  assertTrue(deserialized.has('uc16\u2028key'));
++  assertTrue(deserialized.has(0.0));
++  assertTrue(deserialized.has(-0.0));
++  assertTrue(deserialized.has(1.5));
++  assertTrue(deserialized.has(-2.5));
++  assertTrue(deserialized.has(NaN));
++  assertTrue(deserialized.delete('foo'));
++  assertFalse(deserialized.has('foo'));
++  assertEquals(6, deserialized.size);
++}
+diff --git a/test/unittests/objects/value-serializer-unittest.cc b/test/unittests/objects/value-serializer-unittest.cc
+index e26cc8eff6c148e08f6a7239ade30c371761367f..b225e351dd7ce1703cb66b4200ba808964dd79b3 100644
+--- a/test/unittests/objects/value-serializer-unittest.cc
++++ b/test/unittests/objects/value-serializer-unittest.cc
+@@ -288,7 +288,8 @@ class ValueSerializerTest : public TestWithIsolate {
+     return host_object_constructor_template_.Get(isolate())
+         ->GetFunction(context)
+         .ToLocalChecked()
+-        ->NewInstance(context, argc, argv)
++        ->NewInstanceWithSideEffectType(context, argc, argv,
++                                        SideEffectType::kHasNoSideEffect)
+         .ToLocalChecked();
+   }
+ 
+@@ -1770,6 +1771,16 @@ TEST_F(ValueSerializerTest, RoundTripMap) {
+       "m;");
+   ASSERT_TRUE(value->IsMap());
+   ExpectScriptTrue("Array.from(result.keys()).toString() === '1,a,3,2'");
++
++  // NaN and HeapNumber keys must work with Map.prototype.get/has.
++  value = RoundTripTest(
++      "var m = new Map();"
++      "m.set(NaN, 'nan'); m.set(1.5, 'half');"
++      "m;");
++  ASSERT_TRUE(value->IsMap());
++  ExpectScriptTrue("result.size === 2");
++  ExpectScriptTrue("result.get(NaN) === 'nan'");
++  ExpectScriptTrue("result.get(1.5) === 'half'");
+ }
+ 
+ TEST_F(ValueSerializerTest, DecodeMap) {
+@@ -1852,6 +1863,16 @@ TEST_F(ValueSerializerTest, RoundTripSet) {
+       "s;");
+   ASSERT_TRUE(value->IsSet());
+   ExpectScriptTrue("Array.from(result.keys()).toString() === '1,a,3,2'");
++
++  // NaN and HeapNumber keys must work with Set.prototype.has.
++  value = RoundTripTest(
++      "var s = new Set();"
++      "s.add(NaN); s.add(1.5);"
++      "s;");
++  ASSERT_TRUE(value->IsSet());
++  ExpectScriptTrue("result.size === 2");
++  ExpectScriptTrue("result.has(NaN)");
++  ExpectScriptTrue("result.has(1.5)");
+ }
+ 
+ TEST_F(ValueSerializerTest, DecodeSet) {
+@@ -2746,6 +2767,32 @@ TEST_F(ValueSerializerTestWithSharedArrayBufferClone,
+   ExpectScriptTrue("new Uint8Array(result.a).toString() === '0,1,128,255'");
+ }
+ 
++TEST_F(ValueSerializerTestWithSharedArrayBufferClone,
++       SharedArrayBufferCloneErrorCanInvokeApiConstructor) {
++  i::DisableHandleChecksForMockingScope mocking_scope;
++
++  InitializeData({0x00, 0x01, 0x80, 0xFF}, false);
++
++  EXPECT_CALL(serializer_delegate_,
++              GetSharedArrayBufferId(isolate(), input_buffer()))
++      .WillOnce(Return(Just(0U)));
++  EXPECT_CALL(deserializer_delegate_, GetSharedArrayBufferFromId(isolate(), 0U))
++      .WillOnce([this](Isolate* isolate, uint32_t) {
++        EXPECT_FALSE(i::AllowJavascriptExecution::IsAllowed(
++            reinterpret_cast<i::Isolate*>(isolate)));
++        Local<Context> context = deserialization_context();
++        Local<Function> ctor = FunctionTemplate::New(isolate)
++                                   ->GetFunction(context)
++                                   .ToLocalChecked();
++        Local<Object> exception = ctor->NewInstance(context).ToLocalChecked();
++        isolate->ThrowException(exception);
++        return MaybeLocal<SharedArrayBuffer>();
++      });
++
++  std::vector<uint8_t> encoded = EncodeTest(input_buffer());
++  InvalidDecodeTest(encoded);
++}
++
+ #if V8_ENABLE_WEBASSEMBLY
+ TEST_F(ValueSerializerTestWithSharedArrayBufferClone,
+        RoundTripWebAssemblyMemory) {

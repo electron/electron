@@ -1,0 +1,221 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shunya Shishido <sisidovski@chromium.org>
+Date: Sun, 15 Nov 2026 22:44:56 -0800
+Subject: [ServiceWorker] Queue startup during network restriction registration
+
+A stopped worker's network restrictions (connection allowlists) are
+registered with the network service before the worker starts.
+MaybeRegisterNetworkRestrictions() marked them as registered when it
+sent the IPC, not when the reply arrived, and the worker stayed kStopped
+in between. A second StartWorker() in that window skipped the wait and
+started the worker. The reply to the first request then ran
+StartWorkerInternal() on a worker that was no longer stopped. That
+replaced `worker_host_`, and destroying the previous ServiceWorkerHost
+can release the last reference to the version (held by one of its
+ServiceWorkerObjectHosts), deleting the version while
+StartWorkerInternal() was still running on it.
+
+Mark the restrictions as registered only when the network service
+replies, and queue callers that arrive before that. Wait for the
+registration at the top of DidEnsureLiveRegistrationForStartWorker(),
+before any start state is touched. Once the registration is done the
+queued requests run the existing start logic in order, so the first one
+starts the worker and the others find it kStarting. Waiting there also
+keeps concurrent WARM_UP requests from calling
+EmbeddedWorkerInstance::SetPauseInitializingGlobalScope() twice, which
+CHECKs.
+
+Queued requests have not reached `start_callbacks_`, so the destructor
+aborts them and HasWorkInBrowser() counts them. The reply callback also
+runs if the network context is disconnected before replying, so the
+queue is not left waiting forever; StoragePartitionImpl re-sends the
+restrictions to the next network context.
+
+The new ServiceWorkerVersionTest cases cover concurrent, WARM_UP,
+doomed, destroyed and disconnected requests during the registration.
+
+Bug: 562219084
+Change-Id: I081d6fe43e81d0ab86cc50e323a27dd96f575fb9
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8782053
+Commit-Queue: Shunya Shishido <sisidovski@chromium.org>
+Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1745290}
+
+Electron adaptation notes (44-x-y): the test-only file(s) content/browser/service_worker/service_worker_version_unittest.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
+index b5d110fd5aa4a06359e13a9d516a443fe73909a2..491c4c8e23e56a606f28225adad3e98bcce89075 100644
+--- a/content/browser/service_worker/service_worker_version.cc
++++ b/content/browser/service_worker/service_worker_version.cc
+@@ -65,6 +65,7 @@
+ #include "content/public/common/result_codes.h"
+ #include "crypto/hash.h"
+ #include "mojo/public/c/system/types.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
+ #include "net/base/net_errors.h"
+ #include "net/cookies/site_for_cookies.h"
+ #include "net/http/http_response_headers.h"
+@@ -356,6 +357,15 @@ ServiceWorkerVersion::~ServiceWorkerVersion() {
+     std::move(callback).Run(blink::ServiceWorkerStatusCode::kErrorAbort);
+   }
+ 
++  // StartWorker() requests waiting for the network restrictions registration
++  // are not in `start_callbacks_` yet. Running them here aborts them too.
++  std::vector<base::OnceClosure> pending_network_restrictions_callbacks;
++  pending_network_restrictions_callbacks.swap(
++      pending_network_restrictions_callbacks_);
++  for (auto& callback : pending_network_restrictions_callbacks) {
++    std::move(callback).Run();
++  }
++
+   if (context_) {
+     context_->RemoveLiveVersion(version_id_);
+   }
+@@ -2309,7 +2319,8 @@ void ServiceWorkerVersion::OpenWindow(
+ 
+ bool ServiceWorkerVersion::HasWorkInBrowser() const {
+   return !inflight_requests_.IsEmpty() || !start_callbacks_.empty() ||
+-         !warm_up_callbacks_.empty();
++         !warm_up_callbacks_.empty() ||
++         !pending_network_restrictions_callbacks_.empty();
+ }
+ 
+ void ServiceWorkerVersion::OnSimpleEventFinished(
+@@ -2517,6 +2528,47 @@ void ServiceWorkerVersion::DidEnsureLiveRegistrationForStartWorker(
+         blink::ServiceWorkerStatusCode::kErrorStartWorkerFailed));
+     return;
+   }
++
++  // Network restrictions (like connection allowlists) must be registered with
++  // the network service before a stopped worker is started, so that even the
++  // initial script evaluation is subject to them. The registration is
++  // asynchronous. Wait for it before touching any start state, so that
++  // StartWorker() requests arriving in the meantime queue up behind it rather
++  // than starting the worker themselves.
++  if (running_status() == blink::EmbeddedWorkerStatus::kStopped) {
++    MaybeRegisterNetworkRestrictions(base::BindOnce(
++        [](base::WeakPtr<ServiceWorkerVersion> self,
++           ServiceWorkerMetrics::EventType purpose, Status prestart_status,
++           bool is_browser_startup_complete, StatusCallback callback,
++           scoped_refptr<ServiceWorkerRegistration> protect) {
++          // Abort if the version is being destroyed, as its destructor runs the
++          // waiting requests, or if an earlier waiting request destroyed it
++          // (see StartWorkerInternal()).
++          if (!self || self->in_dtor_) {
++            std::move(callback).Run(
++                blink::ServiceWorkerStatusCode::kErrorAbort);
++            return;
++          }
++          self->StartWorkerAfterNetworkRestrictions(
++              purpose, prestart_status, is_browser_startup_complete,
++              std::move(callback), std::move(protect));
++        },
++        weak_factory_.GetWeakPtr(), purpose, prestart_status,
++        is_browser_startup_complete, std::move(callback), std::move(protect)));
++    return;
++  }
++
++  StartWorkerAfterNetworkRestrictions(purpose, prestart_status,
++                                      is_browser_startup_complete,
++                                      std::move(callback), std::move(protect));
++}
++
++void ServiceWorkerVersion::StartWorkerAfterNetworkRestrictions(
++    ServiceWorkerMetrics::EventType purpose,
++    Status prestart_status,
++    bool is_browser_startup_complete,
++    StatusCallback callback,
++    scoped_refptr<ServiceWorkerRegistration> protect) {
+   if (is_redundant()) {
+     RecordStartWorkerResult(purpose, prestart_status, kInvalidTraceId,
+                             is_browser_startup_complete,
+@@ -2633,13 +2685,7 @@ void ServiceWorkerVersion::DidEnsureLiveRegistrationForStartWorker(
+   }
+ 
+   if (running_status() == blink::EmbeddedWorkerStatus::kStopped) {
+-    // Ensure that network restrictions (like connection allowlists) are
+-    // registered with the network service before the worker is started. This
+-    // ensures that even the initial script evaluation is subject to these
+-    // restrictions.
+-    MaybeRegisterNetworkRestrictions(
+-        base::BindOnce(&ServiceWorkerVersion::StartWorkerInternal,
+-                       weak_factory_.GetWeakPtr()));
++    StartWorkerInternal();
+   }
+   // Warning: StartWorkerInternal() might have deleted `this` on failure.
+ }
+@@ -3661,13 +3707,36 @@ void ServiceWorkerVersion::MaybeRegisterNetworkRestrictions(
+     return;
+   }
+ 
+-  network_restrictions_registered_ = true;
++  // `network_restrictions_registered_` is only set once the network service
++  // has replied. Callers arriving before that wait for the registration that
++  // is already in flight.
++  pending_network_restrictions_callbacks_.push_back(std::move(callback));
++  if (pending_network_restrictions_callbacks_.size() > 1) {
++    return;
++  }
++
++  // The reply is dropped if the network context is disconnected first. Proceed
++  // in that case too: StoragePartitionImpl re-sends the restrictions to the
++  // network context it creates next.
+   context_->wrapper()
+       ->storage_partition()
+       ->RestrictNetworkForIdsInNetworkContext(
+           {{network_restrictions_id_,
+             policy_container_host_->policies().connection_allowlists}},
+-          std::move(callback));
++          mojo::WrapCallbackWithDefaultInvokeIfNotRun(base::BindOnce(
++              &ServiceWorkerVersion::OnNetworkRestrictionsRegistered,
++              weak_factory_.GetWeakPtr())));
++}
++
++void ServiceWorkerVersion::OnNetworkRestrictionsRegistered() {
++  network_restrictions_registered_ = true;
++  // The callbacks can call MaybeRegisterNetworkRestrictions() again or delete
++  // `this` (see StartWorkerInternal()), so run them from the stack.
++  std::vector<base::OnceClosure> callbacks;
++  callbacks.swap(pending_network_restrictions_callbacks_);
++  for (auto& callback : callbacks) {
++    std::move(callback).Run();
++  }
+ }
+ 
+ }  // namespace content
+diff --git a/content/browser/service_worker/service_worker_version.h b/content/browser/service_worker/service_worker_version.h
+index 9a43abf16f8f4049f50e56d414381446a775b5c9..e254358a50d6b53284b2ea869a2afe8f61d30a06 100644
+--- a/content/browser/service_worker/service_worker_version.h
++++ b/content/browser/service_worker/service_worker_version.h
+@@ -1055,6 +1055,20 @@ class CONTENT_EXPORT ServiceWorkerVersion
+       StatusCallback callback,
+       blink::ServiceWorkerStatusCode status,
+       scoped_refptr<ServiceWorkerRegistration> registration);
++  // The rest of DidEnsureLiveRegistrationForStartWorker(), with `protect`
++  // being the live registration. A stopped worker first waits for its network
++  // restrictions to be registered (see MaybeRegisterNetworkRestrictions()), so
++  // this can run later and the version can have become redundant by then.
++  void StartWorkerAfterNetworkRestrictions(
++      ServiceWorkerMetrics::EventType purpose,
++      Status prestart_status,
++      bool is_browser_startup_complete,
++      StatusCallback callback,
++      scoped_refptr<ServiceWorkerRegistration> protect);
++  // Called when the network service has registered the network restrictions,
++  // or when the network context was disconnected before replying. Runs
++  // `pending_network_restrictions_callbacks_`.
++  void OnNetworkRestrictionsRegistered();
+   void StartWorkerInternal();
+ 
+   // Returns true if the service worker is known to have work to do because the
+@@ -1457,6 +1471,10 @@ class CONTENT_EXPORT ServiceWorkerVersion
+   // Whether the network restrictions for this worker have been registered with
+   // the network service.
+   bool network_restrictions_registered_ = false;
++  // Callbacks passed to MaybeRegisterNetworkRestrictions() that are waiting
++  // for the registration, which is in flight iff this is non-empty. Run when
++  // the registration is done, or by the destructor.
++  std::vector<base::OnceClosure> pending_network_restrictions_callbacks_;
+ 
+   base::WeakPtrFactory<ServiceWorkerVersion> weak_factory_{this};
+ };

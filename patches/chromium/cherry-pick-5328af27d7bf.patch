@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dave Tapuska <dtapuska@chromium.org>
+Date: Wed, 18 Nov 2026 14:13:49 -0800
+Subject: [M156] Check for popup closure after user activation in
+ WebPagePopupImpl
+
+Original change's description:
+> Check for popup closure after user activation in WebPagePopupImpl
+>
+> Notifying user activation from WebPagePopupImpl input handlers can
+> invoke callbacks (such as Autofill observers) that synchronously close
+> the popup or disconnect the widget host.
+>
+> This CL adds checks for the closing state immediately after
+> NotifyUserActivation calls in WebPagePopupImpl to prevent further event
+> processing on a closing popup. It also adds self-referencing
+> scoped_refptrs during event dispatch to prevent premature destruction,
+> along with unit tests covering widget disconnection during input
+> handling.
+>
+> Bug: b:585726394
+> Change-Id: I2596e8029059746dffebf7c961866745ef02de1f
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8816676
+> Reviewed-by: Vladimir Levin <vmpstr@chromium.org>
+> Commit-Queue: Dave Tapuska <dtapuska@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1745742}
+
+(cherry picked from commit 538c07e4d3aa078bdd8ae5ef92a0c910ce4b465e)
+
+Bug: 586791921,b:585726394
+Change-Id: I2596e8029059746dffebf7c961866745ef02de1f
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8822762
+Reviewed-by: Vladimir Levin <vmpstr@chromium.org>
+Commit-Queue: Dave Tapuska <dtapuska@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2323}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): the main CL does not apply because this branch calls LocalFrame::NotifyUserActivation() with two arguments (no TrustedUserActivationTriggersEnabled() argument); used the M156 merge (CL 8822762) whose base matches. Remaining conflict in web_page_popup_impl.cc include block: this branch has no `base/memory/raw_ptr.h` include in the hunk context, so only the new `base/memory/scoped_refptr.h` include was added. Test file third_party/blink/renderer/core/html/forms/internal_popup_menu_test.cc dropped (took ours) due to context drift. All other hunks applied unchanged.
+
+diff --git a/third_party/blink/renderer/core/exported/web_page_popup_impl.cc b/third_party/blink/renderer/core/exported/web_page_popup_impl.cc
+index 360e7891043f4a37a647dc3441d12a0c5d45646f..6710a10caa0fc179c68bc7498819c2e16c034bfa 100644
+--- a/third_party/blink/renderer/core/exported/web_page_popup_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_page_popup_impl.cc
+@@ -32,6 +32,7 @@
+ #include <memory>
+ 
+ #include "base/functional/callback_helpers.h"
++#include "base/memory/scoped_refptr.h"
+ #include "cc/animation/animation_host.h"
+ #include "cc/animation/animation_timeline.h"
+ #include "cc/base/features.h"
+@@ -785,6 +786,10 @@ WebInputEventResult WebPagePopupImpl::HandleKeyEvent(
+   LocalFrame::NotifyUserActivation(
+       popup_client_->OwnerElement().GetDocument().GetFrame(),
+       mojom::blink::UserActivationNotificationType::kInteraction);
++  // User-activation handlers may synchronously close the popup.
++  if (closing_) {
++    return WebInputEventResult::kNotHandled;
++  }
+   return MainFrame().GetEventHandler().KeyEvent(event);
+ }
+ 
+@@ -844,6 +849,10 @@ WebInputEventResult WebPagePopupImpl::HandleGestureEvent(
+     LocalFrame::NotifyUserActivation(
+         popup_client_->OwnerElement().GetDocument().GetFrame(),
+         mojom::blink::UserActivationNotificationType::kInteraction);
++    // User-activation handlers may synchronously close the popup.
++    if (closing_) {
++      return WebInputEventResult::kNotHandled;
++    }
+     CheckScreenPointInOwnerWindowAndCount(
+         event.PositionInScreen(),
+         WebFeature::kPopupGestureTapExceedsOwnerWindowBounds);
+@@ -901,11 +910,18 @@ WebInputEventResult WebPagePopupImpl::HandleGestureEvent(
+ 
+ void WebPagePopupImpl::HandleMouseDown(LocalFrame& main_frame,
+                                        const WebMouseEvent& event) {
++  if (closing_) {
++    return;
++  }
+   if (IsViewportPointInWindow(event.PositionInWidget().x(),
+                               event.PositionInWidget().y())) {
+     LocalFrame::NotifyUserActivation(
+         popup_client_->OwnerElement().GetDocument().GetFrame(),
+         mojom::blink::UserActivationNotificationType::kInteraction);
++    // User-activation handlers may synchronously close the popup.
++    if (closing_) {
++      return;
++    }
+     CheckScreenPointInOwnerWindowAndCount(
+         event.PositionInScreen(),
+         WebFeature::kPopupMouseDownExceedsOwnerWindowBounds);
+@@ -918,6 +934,9 @@ void WebPagePopupImpl::HandleMouseDown(LocalFrame& main_frame,
+ WebInputEventResult WebPagePopupImpl::HandleMouseWheel(
+     LocalFrame& main_frame,
+     const WebMouseWheelEvent& event) {
++  if (closing_) {
++    return WebInputEventResult::kNotHandled;
++  }
+   if (IsViewportPointInWindow(event.PositionInWidget().x(),
+                               event.PositionInWidget().y())) {
+     CheckScreenPointInOwnerWindowAndCount(
+@@ -998,6 +1017,7 @@ WebInputEventResult WebPagePopupImpl::DispatchBufferedTouchEvents() {
+   if (closing_) {
+     return WebInputEventResult::kNotHandled;
+   }
++  scoped_refptr<WebPagePopupImpl> protector(this);
+   return MainFrame().GetEventHandler().DispatchBufferedTouchEvents();
+ }
+ 
+@@ -1007,6 +1027,7 @@ WebInputEventResult WebPagePopupImpl::HandleInputEvent(
+     return WebInputEventResult::kNotHandled;
+   }
+   DCHECK(!WebInputEvent::IsTouchEventType(event.Event().GetType()));
++  scoped_refptr<WebPagePopupImpl> protector(this);
+   return WidgetEventHandler::HandleInputEvent(event, &MainFrame());
+ }
+ 

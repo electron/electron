@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhenyao Mo <zmo@chromium.org>
+Date: Thu, 12 Nov 2026 13:42:26 -0800
+Subject: GL: Flush before changing draw framebuffer on PowerVR
+
+Add the flushBeforeDrawFramebufferChange workaround in FeaturesGL and
+enable it on PowerVR GPUs in nativegl_gl::InitializeFeatures().
+
+When enabled, StateManagerGL::bindFramebuffer() calls forcefullyFlush()
+before switching GL_FRAMEBUFFER or GL_DRAW_FRAMEBUFFER away from a
+non-zero draw framebuffer, flushing pending rendering while the
+outgoing draw framebuffer is still bound. FramebufferGL::syncState()
+also flushes before modifying attachments in place on the currently
+bound draw framebuffer when recreateFboOnAttachmentRespecification is
+disabled. Flushing before draw framebuffer transitions prevents PowerVR
+GLES drivers from accumulating cross-framebuffer AutoPLS attachment
+records across un-flushed MRT passes.
+
+Add unit tests in StateManagerGL_unittest.cpp and an end-to-end MRT
+transition test in FramebufferTest.cpp.
+
+Bug: chromium:584036299
+Test: angle_unittests --gtest_filter=StateManagerGLTest.*
+Test: angle_end2end_tests --gtest_filter=FlushBeforeDrawFboChangeTest.*
+Change-Id: I7cc3c435771dcef6992255b8bb987b05a1ecd72e
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8807457
+Reviewed-by: Ran Wang <wangra@google.com>
+Commit-Queue: Zhenyao Mo <zmo@chromium.org>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+
+Electron adaptation notes (44-x-y): renderergl_utils.cpp: the new ANGLE_FEATURE_CONDITION was appended after finishBeforeSameTextureCopy using IsPowerVR(vendor) inline like its neighbours (upstream's isPowerVR local does not exist in this branch's InitializeFeatures()); the upstream context line setting validateState is not present on this branch and was not added. The FramebufferGL::syncState() and StateManagerGL::bindFramebuffer() hunks, gl_features.json and all autogen feature files applied automatically (include/platform/gen_features.py re-run with no further changes). Test files: src/libANGLE/renderer/gl/StateManagerGL_unittest.cpp does not exist on this branch (modify/delete conflict) and was dropped; src/tests/gl_tests/FramebufferTest.cpp (conflict) was taken from this branch, dropping the new FlushBeforeDrawFboChangeTest.
+
+diff --git a/include/platform/autogen/FeaturesGL_autogen.h b/include/platform/autogen/FeaturesGL_autogen.h
+index e0446a914f06f42ba3297ac81e18fdde3dec7d4f..ae7d153ca38ac1482713719cfbdd176dc855d90e 100644
+--- a/include/platform/autogen/FeaturesGL_autogen.h
++++ b/include/platform/autogen/FeaturesGL_autogen.h
+@@ -842,6 +842,12 @@ struct FeaturesGL : FeatureSetBase
+         &members,
+     };
+ 
++    FeatureInfo flushBeforeDrawFramebufferChange = {
++        "flushBeforeDrawFramebufferChange",
++        FeatureCategory::OpenGLWorkarounds,
++        &members,
++    };
++
+ };
+ 
+ inline FeaturesGL::FeaturesGL()  = default;
+diff --git a/include/platform/gl_features.json b/include/platform/gl_features.json
+index c37eb82f6d4d4e70aac31050a357f7c41d44e971..8c3dbc123b8a4dd411e13cdcdcb27c8af24daa81 100644
+--- a/include/platform/gl_features.json
++++ b/include/platform/gl_features.json
+@@ -1117,6 +1117,15 @@
+                 "fragment shader samplers are rejected during linking."
+             ],
+             "issue": "https://crbug.com/577781532"
++        },
++        {
++            "name": "flush_before_draw_framebuffer_change",
++            "category": "Workarounds",
++            "description": [
++                "Force a flush before changing a non-default draw framebuffer binding to ",
++                "avoid stale cross-framebuffer state in PowerVR drivers."
++            ],
++            "issue": "https://crbug.com/584036299"
+         }
+     ]
+ }
+diff --git a/src/libANGLE/renderer/gl/FramebufferGL.cpp b/src/libANGLE/renderer/gl/FramebufferGL.cpp
+index a2c800c12a75654255de104ceb6d06fec21e7f54..6c9ae025bfee6980c13423b859a8a8175654bf6f 100644
+--- a/src/libANGLE/renderer/gl/FramebufferGL.cpp
++++ b/src/libANGLE/renderer/gl/FramebufferGL.cpp
+@@ -1581,6 +1581,12 @@ angle::Result FramebufferGL::syncState(const gl::Context *context,
+             activeColorAttachments.set(*mState.getColorAttachmentsMask().begin());
+         }
+     }
++    else if (attachmentsDirty && mHasSyncedAttachments && mFramebufferID != 0 &&
++             stateManager->getFramebufferID(angle::FramebufferBindingDraw) == mFramebufferID &&
++             GetFeaturesGL(context).flushBeforeDrawFramebufferChange.enabled)
++    {
++        stateManager->forcefullyFlush();
++    }
+ 
+     stateManager->bindFramebuffer(GL_FRAMEBUFFER, mFramebufferID);
+ 
+diff --git a/src/libANGLE/renderer/gl/StateManagerGL.cpp b/src/libANGLE/renderer/gl/StateManagerGL.cpp
+index 2a137b2b08d3737c52a3a7204a07c4f27df0ab10..3f153a7db6f91c66d6027266efc4eb662bbb0466 100644
+--- a/src/libANGLE/renderer/gl/StateManagerGL.cpp
++++ b/src/libANGLE/renderer/gl/StateManagerGL.cpp
+@@ -685,6 +685,14 @@ angle::Result StateManagerGL::setPixelPackBuffer(const gl::Context *context,
+ 
+ void StateManagerGL::bindFramebuffer(GLenum type, GLuint framebuffer)
+ {
++    if (type != GL_READ_FRAMEBUFFER && mState.framebuffers[angle::FramebufferBindingDraw] != 0 &&
++        mState.framebuffers[angle::FramebufferBindingDraw] != framebuffer &&
++        mFeatures.flushBeforeDrawFramebufferChange.enabled)
++    {
++        // Flush pending rendering on the outgoing draw framebuffer while still bound.
++        forcefullyFlush();
++    }
++
+     bool framebufferChanged = false;
+     switch (type)
+     {
+diff --git a/src/libANGLE/renderer/gl/renderergl_utils.cpp b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+index 0c6650bcbe92590ed21976b750cb9ac5500a71ed..7968f94b082de39f99d8ca4fc0500f291056e4b2 100644
+--- a/src/libANGLE/renderer/gl/renderergl_utils.cpp
++++ b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+@@ -2863,6 +2863,11 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+     // Avoids an IMG driver bug if the source still has pending rendering.
+     // https://crbug.com/552672183
+     ANGLE_FEATURE_CONDITION(features, finishBeforeSameTextureCopy, IsPowerVR(vendor));
++
++    // Force a flush before switching away from a non-default draw framebuffer to avoid stale
++    // cross-framebuffer attachment state in IMG drivers.
++    // https://crbug.com/584036299
++    ANGLE_FEATURE_CONDITION(features, flushBeforeDrawFramebufferChange, IsPowerVR(vendor));
+ }
+ 
+ void InitializeFrontendFeatures(const FunctionsGL *functions, angle::FrontendFeatures *features)
+diff --git a/util/autogen/angle_features_autogen.cpp b/util/autogen/angle_features_autogen.cpp
+index 94abaee58bc965c1af85f83af53f79a85dd16b33..867a8cb0f42b31a9a1937da8443df8e3d9b9125a 100644
+--- a/util/autogen/angle_features_autogen.cpp
++++ b/util/autogen/angle_features_autogen.cpp
+@@ -192,6 +192,7 @@ constexpr PackedEnumMap<Feature, const char *> kFeatureNames = {{
+     {Feature::FlushAfterEndingTransformFeedback, "flushAfterEndingTransformFeedback"},
+     {Feature::FlushAfterStreamVertexData, "flushAfterStreamVertexData"},
+     {Feature::FlushBeforeDeleteTextureIfCopiedTo, "flushBeforeDeleteTextureIfCopiedTo"},
++    {Feature::FlushBeforeDrawFramebufferChange, "flushBeforeDrawFramebufferChange"},
+     {Feature::FlushBeforeGenerateMipmap, "flushBeforeGenerateMipmap"},
+     {Feature::FlushOnFramebufferChange, "flushOnFramebufferChange"},
+     {Feature::FlushQueriesBeforeDeletingOrUnbindingFbo, "flushQueriesBeforeDeletingOrUnbindingFbo"},
+diff --git a/util/autogen/angle_features_autogen.h b/util/autogen/angle_features_autogen.h
+index 2d641471645e26d1247792e93b76585e19f52c8f..a6563abfe1ea6d7ab17c62a3d1abe265edd5880a 100644
+--- a/util/autogen/angle_features_autogen.h
++++ b/util/autogen/angle_features_autogen.h
+@@ -192,6 +192,7 @@ enum class Feature
+     FlushAfterEndingTransformFeedback,
+     FlushAfterStreamVertexData,
+     FlushBeforeDeleteTextureIfCopiedTo,
++    FlushBeforeDrawFramebufferChange,
+     FlushBeforeGenerateMipmap,
+     FlushOnFramebufferChange,
+     FlushQueriesBeforeDeletingOrUnbindingFbo,

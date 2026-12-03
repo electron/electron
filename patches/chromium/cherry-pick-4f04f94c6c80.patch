@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Koji Ishii <kojii@chromium.org>
+Date: Thu, 26 Nov 2026 19:49:54 -0800
+Subject: [M156] [floats] Avoid mismatched leading floats across ruby columns
+
+Original change's description:
+> [floats] Avoid mismatched leading floats across ruby columns
+>
+> `InlineLayoutAlgorithm::PositionLeadingFloats` previously walked past
+> `InlineItem::kOpenRubyColumn` (whose `IsEmptyItem()` is true) and
+> positioned floats inside `<ruby>` into `LeadingFloats`. Because
+> `LineBreaker::HandleRuby` lays out ruby columns in a sub-`LineBreaker`
+> with empty `LeadingFloats`, those floats were laid out again without
+> advancing `leading_floats_index_`, causing subsequent floats to consume
+> stale `LeadingFloat` entries by index.
+>
+> Fix this by:
+> - Stopping `PositionLeadingFloats` at `kOpenRubyColumn` and bailing when
+>   resuming a ruby break token (`RubyData()`).
+> - Recording each leading float's `InlineItem` index in `LeadingFloat`,
+>   asserting `CHECK_EQ` on `item_index` in `LineBreaker::HandleFloat`, and
+>   matching by `item_index` in `LineBreaker::RewindFloats`.
+>
+> Fixed: 589800513
+> Change-Id: I57750a5c03b1881d368252a5340d609677da8802
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8859290
+> Auto-Submit: Koji Ishii <kojii@chromium.org>
+> Reviewed-by: Kent Tamura <tkent@chromium.org>
+> Commit-Queue: Kent Tamura <tkent@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1753881}
+
+(cherry picked from commit dbefedf27bda4a437d839f76d7737305b353f66a)
+
+Bug: 590348310,589800513
+Change-Id: I57750a5c03b1881d368252a5340d609677da8802
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8857193
+Commit-Queue: Koji Ishii <kojii@chromium.org>
+Reviewed-by: Kent Tamura <tkent@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2448}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): the test-only file(s) third_party/blink/renderer/core/layout/inline/inline_layout_algorithm_test.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
+index 0543789afd6a153af197532257aa3f99ffd17978..402cc3150fab4cbee2ce702aaabac92f1fe11bee 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
+@@ -1737,8 +1737,12 @@ InlineLayoutAlgorithm::DoesRemainderFitInLineWithoutEllipsis(
+ void InlineLayoutAlgorithm::PositionLeadingFloats(
+     ExclusionSpace& exclusion_space,
+     LeadingFloats& leading_floats) {
+-  if (GetBreakToken() && GetBreakToken()->IsInParallelBlockFlow()) {
+-    // Bail, and let the line breaker deal with any kind of parallel flow.
++  if (GetBreakToken() &&
++      (GetBreakToken()->IsInParallelBlockFlow() ||
++       (RuntimeEnabledFeatures::RubySkipLeadingFloatsEnabled() &&
++        GetBreakToken()->RubyData()))) {
++    // Bail, and let the line breaker deal with any kind of parallel flow or
++    // ruby continuation.
+     return;
+   }
+ 
+@@ -1748,9 +1752,13 @@ void InlineLayoutAlgorithm::PositionLeadingFloats(
+   for (; index < items.size(); ++index) {
+     const InlineItem& item = *items[index];
+ 
+-    // Abort if we've found something non-empty.
+-    if (!item.IsEmptyItem())
++    // Abort if we've found something non-empty, or a ruby column (which may
++    // be handled by a sub-LineBreaker with empty LeadingFloats).
++    if (!item.IsEmptyItem() ||
++        (RuntimeEnabledFeatures::RubySkipLeadingFloatsEnabled() &&
++         item.Type() == InlineItem::kOpenRubyColumn)) {
+       break;
++    }
+ 
+     if (item.Type() != InlineItem::kFloating) {
+       continue;
+@@ -1778,7 +1786,7 @@ void InlineLayoutAlgorithm::PositionLeadingFloats(
+       }
+     }
+ 
+-    leading_floats.Add(positioned_float, parallel_break_token);
++    leading_floats.Add(index, positioned_float, parallel_break_token);
+   }
+ 
+   leading_floats.SetHandledIndex(index);
+diff --git a/third_party/blink/renderer/core/layout/inline/leading_floats.h b/third_party/blink/renderer/core/layout/inline/leading_floats.h
+index b21649e71d306de1e243767d4267ebf1830435e5..78e422cc9efb736a7ac24a29f0a6071148a74d4c 100644
+--- a/third_party/blink/renderer/core/layout/inline/leading_floats.h
++++ b/third_party/blink/renderer/core/layout/inline/leading_floats.h
+@@ -19,11 +19,14 @@ struct LeadingFloat {
+   DISALLOW_NEW();
+ 
+  public:
+-  LeadingFloat(const PositionedFloat& positioned_float,
++  LeadingFloat(wtf_size_t item_index,
++               const PositionedFloat& positioned_float,
+                const InlineBreakToken* parallel_flow_break_token)
+-      : positioned_float(positioned_float),
++      : item_index(item_index),
++        positioned_float(positioned_float),
+         parallel_flow_break_token(parallel_flow_break_token) {}
+ 
++  wtf_size_t item_index;
+   PositionedFloat positioned_float;
+   Member<const InlineBreakToken> parallel_flow_break_token;
+ 
+@@ -41,9 +44,11 @@ class CORE_EXPORT LeadingFloats {
+  public:
+   ~LeadingFloats() { floats_.clear(); }
+ 
+-  void Add(const PositionedFloat& positioned_float,
++  void Add(wtf_size_t item_index,
++           const PositionedFloat& positioned_float,
+            const InlineBreakToken* parallel_flow_break_token) {
+-    floats_.emplace_back(positioned_float, parallel_flow_break_token);
++    floats_.emplace_back(item_index, positioned_float,
++                         parallel_flow_break_token);
+   }
+   void SetHandledIndex(wtf_size_t idx) { handled_index_ = idx; }
+ 
+diff --git a/third_party/blink/renderer/core/layout/inline/line_breaker.cc b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+index d874b095c9bca9bb0df4ff494e051f7946099461..b336bab8ebb413423c82b0ac43dc1f06424cdfbd 100644
+--- a/third_party/blink/renderer/core/layout/inline/line_breaker.cc
++++ b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+@@ -3765,12 +3765,19 @@ void LineBreaker::HandleFloat(const InlineItem& item,
+   }
+ 
+   // Make sure we populate the positioned_float inside the |item_result|.
+-  if (current_.item_index <= leading_floats_.HandledIndex() &&
++  const bool use_leading_float_item_index =
++      RuntimeEnabledFeatures::RubySkipLeadingFloatsEnabled();
++  if ((use_leading_float_item_index
++           ? index_before_float.item_index < leading_floats_.HandledIndex()
++           : current_.item_index <= leading_floats_.HandledIndex()) &&
+       !leading_floats_.Empty()) {
+     DCHECK_LT(leading_floats_index_, leading_floats_.Count());
+ 
+     const LeadingFloat& leading_float =
+         leading_floats_.At(leading_floats_index_++);
++    if (use_leading_float_item_index) {
++      CHECK_EQ(leading_float.item_index, index_before_float.item_index);
++    }
+     item_result->positioned_float = leading_float.positioned_float;
+     if (leading_float.parallel_flow_break_token) {
+       line_info->PropagateParallelFlowBreakToken(
+@@ -3879,9 +3886,13 @@ void LineBreaker::RewindFloats(unsigned new_end,
+       // Adjust `leading_floats_index_` if this is a leading float. See
+       // `HandleFloat` and `PositionLeadingFloats`.
+       if (item_index < leading_floats_.HandledIndex()) {
++        const bool use_leading_float_item_index =
++            RuntimeEnabledFeatures::RubySkipLeadingFloatsEnabled();
+         for (unsigned i = 0; i < leading_floats_.Count(); ++i) {
+-          if (leading_floats_.At(i).positioned_float.layout_result ==
+-              item_result.positioned_float->layout_result) {
++          if (use_leading_float_item_index
++                  ? leading_floats_.At(i).item_index == item_index
++                  : leading_floats_.At(i).positioned_float.layout_result ==
++                        item_result.positioned_float->layout_result) {
+             leading_floats_index_ = i;
+             // Need to restore `exclusion_space_` even if leading floats don't
+             // modify `exclusion_space_`, because there may be following
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 6409e51642ebccbe4b1c59a3564ad38f3bb5945e..bf5de04ec1680eb5ecd3fc4482c03a8fc63817ad 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -5393,6 +5393,13 @@
+       name: "RTCSvcScalabilityMode",
+       status: "stable",
+     },
++    {
++      // Prevents PositionLeadingFloats from positioning floats inside ruby
++      // columns, and verifies leading float item indices match in
++      // LineBreaker::HandleFloat. https://crbug.com/589800513
++      name: "RubySkipLeadingFloats",
++      status: "stable",
++    },
+     {
+       // Runs a microtask checkpoint before prepare script in
+       // XML Parser. This was added in M148 and can be removed
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-ruby/crashtests/leading-float-in-ruby-crash.html b/third_party/blink/web_tests/external/wpt/css/css-ruby/crashtests/leading-float-in-ruby-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..6936ed2749572862cf265d58e493bcf0d4d0962e
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-ruby/crashtests/leading-float-in-ruby-crash.html
+@@ -0,0 +1,15 @@
++<!DOCTYPE html>
++<link rel="help" href="https://issues.chromium.org/issues/589800513">
++<style>
++#m { columns: 3; column-fill: auto; height: 100px; width: 750px; gap: 0 }
++#f { float: left; width: 78% }
++#d { container: d / inline-size }
++#cut { display: contents }
++@container d (max-width: 149px) { #cut { display: block; height: 300px } }
++#h { float: left; width: 5px; height: 5px }
++</style>
++<div id="m">
++  <div style="display: flow-root">
++    <ruby><fieldset id="g" style="display: contents"><div id="f"><div id="d"><div id="cut"><div></div></div></div></div></fieldset><rt></rt></ruby><div id="h"></div>text
++  </div>
++</div>

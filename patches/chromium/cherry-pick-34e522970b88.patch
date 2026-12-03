@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Pennington <dpenning@chromium.org>
+Date: Thu, 19 Nov 2026 11:39:20 -0800
+Subject: views: Fix FOR_DROP menu drag and drop teardown UAF
+
+Add ScopedDeletionGuard to MenuController::GetDropCallback so
+MenuRunner and SubmenuView destruction is deferred until GetDropCallback
+unwinds, and return DRAG_NONE from MenuController::OnDragUpdated when
+destruction is pending.
+
+Bug: 565066840
+Change-Id: I930a424f26dc58e1ce7d058978072d2b556774ef
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8834364
+Reviewed-by: Thomas Lukaszewicz <tluk@chromium.org>
+Commit-Queue: David Pennington <dpenning@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1749593}
+
+Electron adaptation notes (44-x-y): the test-only file(s) ui/views/controls/menu/menu_runner_unittest.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/menu_controller.cc
+index 405ea61cc68a421053f48b3d3a3cc32dec0b2d4a..95e57a4b7bd824cc7a2290ac042871ad34d6ea88 100644
+--- a/ui/views/controls/menu/menu_controller.cc
++++ b/ui/views/controls/menu/menu_controller.cc
+@@ -1419,7 +1419,7 @@ int MenuController::OnDragUpdated(SubmenuView* source,
+   // Accessibility events fired as a result of the selection changing may have
+   // closed the menu and deleted `this`. Guard against that.
+   if (destroy_pending_) {
+-    return drop_operation;
++    return ui::DragDropTypes::DRAG_NONE;
+   }
+   SetDropMenuItem(menu_item, drop_position);
+   last_drop_operation_ = drop_operation;
+@@ -1438,6 +1438,7 @@ void MenuController::OnDragExited(SubmenuView* source) {
+ views::View::DropCallback MenuController::GetDropCallback(
+     SubmenuView* source,
+     const ui::DropTargetEvent& event) {
++  ScopedDeletionGuard guard(AsWeakPtr());
+   MenuItemView* drop_target =
+       static_cast<MenuItemView*>(drop_target_tracker_.view());
+   DCHECK(drop_target);

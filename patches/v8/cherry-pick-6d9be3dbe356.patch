@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Lehmann <dlehmann@chromium.org>
+Date: Thu, 5 Nov 2026 15:59:37 +0100
+Subject: [regalloc] Check split bounds in LiveRange::SplitAt
+
+Upgrade the precondition checks in LiveRange::SplitAt from DCHECK to
+CHECK to ensure split positions strictly lie within (Start(), End()).
+
+TAG=agy
+CONV=1b9b6348-029c-4738-9f21-fe11655e0e81
+
+Bug: 561995888
+Change-Id: I4afa33dcc8218e7f4047a047dc6b2f5d4ba17bbc
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8744594
+Reviewed-by: Thibaud Michaud <thibaudm@chromium.org>
+Commit-Queue: Daniel Lehmann <dlehmann@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111709}
+
+diff --git a/src/compiler/backend/register-allocator.cc b/src/compiler/backend/register-allocator.cc
+index 5e609061feff99e81e9fc3f9c34922ddf24e769a..75081c3926de87669bf4d3469a1b924ff856e867 100644
+--- a/src/compiler/backend/register-allocator.cc
++++ b/src/compiler/backend/register-allocator.cc
+@@ -413,8 +413,8 @@ void LiveRange::AdvanceLastProcessedMarker(
+ }
+ 
+ LiveRange* LiveRange::SplitAt(LifetimePosition position, Zone* zone) {
+-  DCHECK(Start() < position);
+-  DCHECK(End() > position);
++  CHECK_LT(Start(), position);
++  CHECK_GT(End(), position);
+ 
+   int new_id = TopLevel()->GetNextChildId();
+   LiveRange* result =
+diff --git a/test/unittests/compiler/regalloc/live-range-unittest.cc b/test/unittests/compiler/regalloc/live-range-unittest.cc
+index 4811187e79a5720a22df455aa3f09b6f76ad3025..ba81728a0ada55668ac83083adcdc2ed82d4e891 100644
+--- a/test/unittests/compiler/regalloc/live-range-unittest.cc
++++ b/test/unittests/compiler/regalloc/live-range-unittest.cc
+@@ -129,7 +129,7 @@ TEST_F(LiveRangeUnitTest, InvalidConstruction) {
+ 
+ TEST_F(LiveRangeUnitTest, SplitInvalidStart) {
+   TopLevelLiveRange* range = TestRangeBuilder(zone()).Build(0, 1);
+-  V8_ASSERT_DEBUG_DEATH(Split(range, 0), ".*");
++  ASSERT_DEATH_IF_SUPPORTED(Split(range, 0), ".*");
+ }
+ 
+ TEST_F(LiveRangeUnitTest, DISABLE_IN_RELEASE(InvalidSplitEnd)) {

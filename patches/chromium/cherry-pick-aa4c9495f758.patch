@@ -1,0 +1,532 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kelvin Jiang <kelvinjiang@chromium.org>
+Date: Wed, 18 Nov 2026 14:26:07 -0800
+Subject: [M156] [Extensions] Validate UTF-8 and duplicate rule IDs in
+ RulesRegistry
+
+Original change's description:
+> [Extensions] Validate UTF-8 and duplicate rule IDs in RulesRegistry
+>
+> Rule IDs containing invalid UTF-8 (such as lone UTF-16 surrogates
+> encoded as WTF-8) can collapse to identical U+FFFD replacement sequences
+> when serialized to JSON in StateStore. On startup replay,
+> RulesRegistry::DeserializeAndAddRules() called AddRulesNoFill() without
+> checking for intra-batch duplicate IDs, allowing duplicate rule IDs to
+> reach subclass AddRulesImpl() implementations.
+>
+> Harden declarative rule registration across RulesRegistry and its
+> subclasses:
+> 1. Reject non-UTF-8 rule IDs (via
+>    base::IsStringUTF8AllowingNoncharacters) and validate intra-batch
+>    uniqueness before mutating used_rule_identifiers_ in
+>    CheckAndFillInOptionalRules() and in AddRulesNoFill().
+> 2. Convert error strings in RulesRegistry::ReportInternalError() with
+>    base::UTF8ToUTF16() instead of base::ASCIIToUTF16() so non-ASCII
+>    duplicate rule IDs do not trip ASCII DCHECKs.
+> 3. Enforce UTF-8 validity, intra-batch uniqueness, and ownership commit
+>    before predicate/trigger indexing in ChromeContentRulesRegistry and
+>    WebRequestRulesRegistry, and upgrade WebRequestRulesRegistry's
+>    RuleTriggers to raw_ptr declared after webrequest_rules_.
+>
+> TAG=agy
+> CONV=6b7416be-0034-4ec8-836b-f0458ffcae19
+>
+> Fixed: 574640360, 575087049
+> Change-Id: Iaaf2397f7770036ab362d5fe9f22f43622845457
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8680079
+> Commit-Queue: Andrea Orru <andreaorru@chromium.org>
+> Auto-Submit: Kelvin Jiang <kelvinjiang@chromium.org>
+> Reviewed-by: Andrea Orru <andreaorru@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1731692}
+
+(cherry picked from commit d86f80b979951b66cab643523a4db540076030d5)
+
+Bug: 580174924,574640360,575087049
+Change-Id: Iaaf2397f7770036ab362d5fe9f22f43622845457
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8829900
+Commit-Queue: Kelvin Jiang <kelvinjiang@chromium.org>
+Reviewed-by: Tim <tjudkins@chromium.org>
+Reviewed-by: Eva Su <evasu@chromium.org>
+Reviewed-by: Kelvin Jiang <kelvinjiang@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2325}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Applied the M156 merge (8829900). All extensions/ parts (new extensions/browser/api/declarative/constants.h and declarative_utils.{h,cc}, BUILD.gn, RulesRegistry UTF-8/duplicate-ID validation in AddRulesNoFill() and the GenerateUniqueId/FillInOptionalIdentifiers path, and the WebRequestRulesRegistry::AddRulesImpl() validation and ownership reordering, plus their unit tests) applied without modification. The chrome/ hunks were dropped because Electron does not build chrome/: chrome/browser/extensions/api/declarative_content/chrome_content_rules_registry.cc (the equivalent validation in ChromeContentRulesRegistry::AddRulesImpl()), chrome_content_rules_registry_unittest.cc, declarative_content_apitest.cc (conflicted), chrome/browser/extensions/api/declarative/rules_registry_with_cache_unittest.cc and chrome/browser/extensions/api/declarative_webrequest/webrequest_rules_registry_unittest.cc.
+
+diff --git a/extensions/browser/BUILD.gn b/extensions/browser/BUILD.gn
+index facf0e37f4cd231025389ddcb5809139dc3b091d..f39a7e212c2fe6009872c7fd89df75b3d5ffcc9f 100644
+--- a/extensions/browser/BUILD.gn
++++ b/extensions/browser/BUILD.gn
+@@ -109,9 +109,12 @@ source_set("browser_sources") {
+     "api/api_resource.h",
+     "api/api_resource_manager.h",
+     "api/constants.h",
++    "api/declarative/constants.h",
+     "api/declarative/declarative_api.cc",
+     "api/declarative/declarative_api.h",
+     "api/declarative/declarative_rule.h",
++    "api/declarative/declarative_utils.cc",
++    "api/declarative/declarative_utils.h",
+     "api/declarative/deduping_factory.h",
+     "api/declarative/rules_cache_delegate.cc",
+     "api/declarative/rules_cache_delegate.h",
+diff --git a/extensions/browser/api/declarative/constants.h b/extensions/browser/api/declarative/constants.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ec2fcddbb8f3a4c542a320734e5c50ce49d369b
+--- /dev/null
++++ b/extensions/browser/api/declarative/constants.h
+@@ -0,0 +1,18 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef EXTENSIONS_BROWSER_API_DECLARATIVE_CONSTANTS_H_
++#define EXTENSIONS_BROWSER_API_DECLARATIVE_CONSTANTS_H_
++
++namespace extensions::declarative {
++
++inline constexpr char kDuplicateRuleIdError[] = "Duplicate rule ID: %s";
++inline constexpr char kInvalidRuleIdError[] =
++    "Invalid rule ID: must be present and valid UTF-8";
++inline constexpr char kErrorCannotRemoveManifestRules[] =
++    "Rules declared in the 'event_rules' manifest field cannot be removed";
++
++}  // namespace extensions::declarative
++
++#endif  // EXTENSIONS_BROWSER_API_DECLARATIVE_CONSTANTS_H_
+diff --git a/extensions/browser/api/declarative/declarative_utils.cc b/extensions/browser/api/declarative/declarative_utils.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..9bf7c741670174f1e1624a6503f84eb6573407e3
+--- /dev/null
++++ b/extensions/browser/api/declarative/declarative_utils.cc
+@@ -0,0 +1,16 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "extensions/browser/api/declarative/declarative_utils.h"
++
++#include "base/strings/string_util.h"
++
++namespace extensions::declarative {
++
++bool IsValidRuleId(const std::optional<std::string>& rule_id) {
++  return rule_id.has_value() &&
++         base::IsStringUTF8AllowingNoncharacters(*rule_id);
++}
++
++}  // namespace extensions::declarative
+diff --git a/extensions/browser/api/declarative/declarative_utils.h b/extensions/browser/api/declarative/declarative_utils.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..6dadf01952f5faaebade513767d1a13db5f70680
+--- /dev/null
++++ b/extensions/browser/api/declarative/declarative_utils.h
+@@ -0,0 +1,19 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef EXTENSIONS_BROWSER_API_DECLARATIVE_DECLARATIVE_UTILS_H_
++#define EXTENSIONS_BROWSER_API_DECLARATIVE_DECLARATIVE_UTILS_H_
++
++#include <optional>
++#include <string>
++
++namespace extensions::declarative {
++
++// Returns true if `rule_id` is present and valid UTF-8 (lone surrogates would
++// be replaced with U+FFFD when serialized to JSON in `StateStore`).
++bool IsValidRuleId(const std::optional<std::string>& rule_id);
++
++}  // namespace extensions::declarative
++
++#endif  // EXTENSIONS_BROWSER_API_DECLARATIVE_DECLARATIVE_UTILS_H_
+diff --git a/extensions/browser/api/declarative/rules_registry.cc b/extensions/browser/api/declarative/rules_registry.cc
+index 376867d3211e64947ccd2b9eb64940123785f972..98dc7d19d69381573869f88bb4b7ca4619b36911 100644
+--- a/extensions/browser/api/declarative/rules_registry.cc
++++ b/extensions/browser/api/declarative/rules_registry.cc
+@@ -6,8 +6,10 @@
+ 
+ #include <algorithm>
+ #include <memory>
++#include <set>
+ #include <utility>
+ 
++#include "base/check.h"
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/strings/stringprintf.h"
+@@ -16,6 +18,8 @@
+ #include "base/values.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
++#include "extensions/browser/api/declarative/constants.h"
++#include "extensions/browser/api/declarative/declarative_utils.h"
+ #include "extensions/browser/api/declarative/rules_cache_delegate.h"
+ #include "extensions/browser/extension_error.h"
+ #include "extensions/browser/extension_registry.h"
+@@ -31,10 +35,7 @@ namespace extensions {
+ 
+ namespace {
+ 
+-const char kSuccess[] = "";
+-const char kDuplicateRuleId[] = "Duplicate rule ID: %s";
+-const char kErrorCannotRemoveManifestRules[] =
+-    "Rules declared in the 'event_rules' manifest field cannot be removed";
++constexpr char kSuccess[] = "";
+ 
+ base::ListValue RulesToValue(
+     const std::vector<const api::events::Rule*>& rules) {
+@@ -96,15 +97,22 @@ std::string RulesRegistry::AddRulesNoFill(
+     std::vector<const api::events::Rule*>* rules_out) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+ 
+-  // Verify that all rule IDs are new.
++  // Verify that all rule IDs are valid UTF-8 and new (including within this
++  // batch, since deserialized rules bypass `CheckAndFillInOptionalRules`).
++  std::set<RuleId> new_rule_ids;
+   for (const auto& rule : rules_in) {
++    if (!declarative::IsValidRuleId(rule.id)) {
++      return declarative::kInvalidRuleIdError;
++    }
+     const RuleId& rule_id = *(rule.id);
+     // Every rule should have a priority assigned.
+     DCHECK(rule.priority);
+     RulesDictionaryKey key(extension_id, rule_id);
+-    if (rules_.find(key) != rules_.end() ||
+-        manifest_rules_.find(key) != manifest_rules_.end())
+-      return base::StringPrintf(kDuplicateRuleId, rule_id.c_str());
++    auto [_, inserted] = new_rule_ids.insert(rule_id);
++    if (rules_.contains(key) || manifest_rules_.contains(key) || !inserted) {
++      return base::StringPrintf(declarative::kDuplicateRuleIdError,
++                                rule_id.c_str());
++    }
+   }
+ 
+   std::vector<const api::events::Rule*> rule_ptrs;
+@@ -124,7 +132,7 @@ std::string RulesRegistry::AddRulesNoFill(
+ 
+     auto insert_result = destination->emplace(key, std::move(rule));
+     // All rule IDs are new so insert had better not have failed.
+-    DCHECK(insert_result.second);
++    CHECK(insert_result.second);
+ 
+     if (rules_out)
+       rule_ptrs.push_back(&(insert_result.first->second));
+@@ -156,6 +164,9 @@ std::string RulesRegistry::AddRulesInternal(
+     return error;
+   FillInOptionalPriorities(&rules_in);
+ 
++  // TODO(crbug.com/40605870): `used_rule_identifiers_` is not rolled back if
++  // `AddRulesNoFill()` fails, and is not populated when stored rules are
++  // replayed in `DeserializeAndAddRules()`.
+   return AddRulesNoFill(extension_id, std::move(rules_in), destination,
+                         rules_out);
+ }
+@@ -180,7 +191,7 @@ std::string RulesRegistry::RemoveRules(
+     RulesDictionaryKey lookup_key(extension_id, rule_id);
+     auto itr = manifest_rules_.find(lookup_key);
+     if (itr != manifest_rules_.end())
+-      return kErrorCannotRemoveManifestRules;
++      return declarative::kErrorCannotRemoveManifestRules;
+   }
+ 
+   std::string error =
+@@ -340,7 +351,7 @@ void RulesRegistry::DeserializeAndAddRules(const ExtensionId& extension_id,
+ void RulesRegistry::ReportInternalError(const ExtensionId& extension_id,
+                                         const std::string& error) {
+   auto error_instance = std::make_unique<InternalError>(
+-      extension_id, base::ASCIIToUTF16(error), logging::LOGGING_ERROR);
++      extension_id, base::UTF8ToUTF16(error), logging::LOGGING_ERROR);
+   ExtensionsBrowserClient::Get()->ReportError(browser_context_,
+                                               std::move(error_instance));
+ }
+@@ -398,25 +409,31 @@ std::string RulesRegistry::GenerateUniqueId(const ExtensionId& extension_id) {
+ std::string RulesRegistry::CheckAndFillInOptionalRules(
+     const ExtensionId& extension_id,
+     std::vector<api::events::Rule>* rules) {
+-  // IDs we have inserted, in case we need to rollback this operation.
+-  // TODO(rdevlin.cronin, avi): Um, this variable is never inserted into; is
+-  // this a bug? https://crbug.com/40605870
+-  std::vector<std::string> rollback_log;
+-
+-  // First we insert all rules with existing identifier, so that generated
+-  // identifiers cannot collide with identifiers passed by the caller.
++  // First verify that all explicit rule IDs are valid UTF-8 and unique (both
++  // against already-used IDs and within this batch) before mutating
++  // `used_rule_identifiers_`.
++  std::set<RuleIdentifier> seen_ids;
+   for (const auto& rule : *rules) {
+-    if (rule.id) {
+-      std::string id = *(rule.id);
+-      if (!IsUniqueId(extension_id, id)) {
+-        RemoveUsedRuleIdentifiers(extension_id, rollback_log);
+-        return "Id " + id + " was used multiple times.";
+-      }
+-      used_rule_identifiers_[extension_id].insert(id);
++    if (!rule.id) {
++      continue;
+     }
++    if (!declarative::IsValidRuleId(rule.id)) {
++      return declarative::kInvalidRuleIdError;
++    }
++    const std::string& id = *rule.id;
++    auto [_, inserted] = seen_ids.insert(id);
++    if (!IsUniqueId(extension_id, id) || !inserted) {
++      return "Id " + id + " was used multiple times.";
++    }
++  }
++
++  // Insert all rules with explicit identifiers first, so that generated
++  // identifiers cannot collide with identifiers passed by the caller.
++  for (const auto& id : seen_ids) {
++    used_rule_identifiers_[extension_id].insert(id);
+   }
+-  // Now we generate IDs in case they were not specified in the rules. This
+-  // cannot fail so we do not need to keep track of a rollback log.
++
++  // Now we generate IDs in case they were not specified in the rules.
+   for (auto& rule : *rules) {
+     if (!rule.id) {
+       rule.id = GenerateUniqueId(extension_id);
+diff --git a/extensions/browser/api/declarative/rules_registry.h b/extensions/browser/api/declarative/rules_registry.h
+index 88e287b994bacfa7f36cee83cc639584ede56954..58b355cc3a5d1b78f105b3d8cf9c71c587c4725a 100644
+--- a/extensions/browser/api/declarative/rules_registry.h
++++ b/extensions/browser/api/declarative/rules_registry.h
+@@ -188,10 +188,11 @@ class RulesRegistry : public base::RefCountedThreadSafe<RulesRegistry> {
+       RulesDictionary* destination,
+       std::vector<const api::events::Rule*>* rules_out);
+ 
+-  // The precondition for calling this method is that all rules have unique IDs.
+-  // AddRules establishes this precondition and calls into this method.
+-  // Stored rules already meet this precondition and so they avoid calling
+-  // CheckAndFillInOptionalRules for improved performance.
++  // Adds `rules_in` to `destination` without filling in optional `id` or
++  // `priority` fields (`priority` must already be set). Validates that all
++  // rule IDs are present, valid UTF-8, and unique. `AddRulesInternal()` fills
++  // optional fields before calling this, whereas stored rules already have
++  // them populated and call this directly.
+   //
+   // Returns an empty string if the function is successful or an error
+   // message otherwise. If the function is successful, and if the
+diff --git a/extensions/browser/api/declarative/rules_registry_unittest.cc b/extensions/browser/api/declarative/rules_registry_unittest.cc
+index 6cf3fbcb9c1976ae7a3cde952d7ba8e638e7aeb2..2885d7d62f4b3456a81e78c346c826e6bfaf1e56 100644
+--- a/extensions/browser/api/declarative/rules_registry_unittest.cc
++++ b/extensions/browser/api/declarative/rules_registry_unittest.cc
+@@ -349,4 +349,56 @@ TEST(RulesRegistryTest, DeleteRuleInManifest) {
+   EXPECT_EQ("manifest_rule_0", *(get_rules[0]->id));
+ }
+ 
++// Regression test for crbug.com/574640360: rule IDs containing invalid UTF-8
++// (such as lone UTF-16 surrogates encoded as WTF-8) or intra-batch duplicate
++// IDs must be rejected without leaking entries in `used_rule_identifiers_`.
++TEST(RulesRegistryTest, RejectsInvalidUtf8AndDuplicateRuleIds) {
++  content::BrowserTaskEnvironment task_environment;
++
++  scoped_refptr<RulesRegistry> registry =
++      new TestRulesRegistry(/*event_name=*/"", key);
++
++  // Distinct lone surrogates U+D800 (\xED\xA0\x80) and U+DC00 (\xED\xB0\x80)
++  // in WTF-8 would both collapse to U+FFFD x3 when persisted to JSON.
++  {
++    std::vector<api::events::Rule> add_rules(3);
++    add_rules[0].id = "valid_before_invalid";
++    add_rules[1].id = "\xED\xA0\x80";
++    add_rules[2].id = "\xED\xB0\x80";
++    std::string error = registry->AddRules(kExtensionId, std::move(add_rules));
++    EXPECT_FALSE(error.empty());
++  }
++
++  std::vector<const api::events::Rule*> get_rules;
++  registry->GetAllRules(kExtensionId, &get_rules);
++  EXPECT_TRUE(get_rules.empty());
++  EXPECT_EQ(0u, registry->GetNumberOfUsedRuleIdentifiersForTesting());
++
++  // Intra-batch duplicate explicit IDs must also fail atomically without
++  // polluting `used_rule_identifiers_`.
++  {
++    std::vector<api::events::Rule> add_rules(2);
++    add_rules[0].id = "dup_id";
++    add_rules[1].id = "dup_id";
++    std::string error = registry->AddRules(kExtensionId, std::move(add_rules));
++    EXPECT_FALSE(error.empty());
++  }
++  EXPECT_EQ(0u, registry->GetNumberOfUsedRuleIdentifiersForTesting());
++
++  // Valid non-ASCII UTF-8 IDs (including U+FFFD and Unicode noncharacters)
++  // and the rolled-back IDs above remain usable.
++  {
++    std::vector<api::events::Rule> add_rules(4);
++    add_rules[0].id = "valid_before_invalid";
++    add_rules[1].id = "dup_id";
++    add_rules[2].id = "\xEF\xBF\xBD";
++    add_rules[3].id = "\xEF\xBF\xBE";
++    std::string error = registry->AddRules(kExtensionId, std::move(add_rules));
++    EXPECT_TRUE(error.empty()) << error;
++  }
++
++  registry->GetAllRules(kExtensionId, &get_rules);
++  EXPECT_EQ(4u, get_rules.size());
++}
++
+ }  // namespace extensions
+diff --git a/extensions/browser/api/declarative_webrequest/webrequest_rules_registry.cc b/extensions/browser/api/declarative_webrequest/webrequest_rules_registry.cc
+index 082c8e4f5152d9c9abff19e58cad103a373edcbb..d670da11afd13e1c5debba1a6cc7d2cc083e976a 100644
+--- a/extensions/browser/api/declarative_webrequest/webrequest_rules_registry.cc
++++ b/extensions/browser/api/declarative_webrequest/webrequest_rules_registry.cc
+@@ -7,10 +7,15 @@
+ #include <algorithm>
+ #include <iterator>
+ #include <limits>
++#include <set>
+ #include <utility>
+ 
++#include "base/check.h"
+ #include "base/functional/bind.h"
++#include "base/strings/stringprintf.h"
+ #include "content/public/browser/browser_thread.h"
++#include "extensions/browser/api/declarative/constants.h"
++#include "extensions/browser/api/declarative/declarative_utils.h"
+ #include "extensions/browser/api/declarative_webrequest/webrequest_condition.h"
+ #include "extensions/browser/api/declarative_webrequest/webrequest_constants.h"
+ #include "extensions/browser/api/web_request/web_request_api_helpers.h"
+@@ -156,11 +161,31 @@ std::string WebRequestRulesRegistry::AddRulesImpl(
+   const Extension* extension = ExtensionRegistry::Get(browser_context())
+                                    ->enabled_extensions()
+                                    .GetByID(extension_id);
+-  RulesMap& registered_rules = webrequest_rules_[extension_id];
++  // Validate all rule IDs before `WebRequestRule::Create()` allocates rules or
++  // temporary `url_matcher_` condition sets.
++  const auto existing_rules_it = webrequest_rules_.find(extension_id);
++  std::set<WebRequestRule::RuleId> seen_rule_ids;
++  for (const api::events::Rule* rule : rules) {
++    // Return an error if the rule ID is missing or not valid UTF-8.
++    if (!declarative::IsValidRuleId(rule->id)) {
++      return declarative::kInvalidRuleIdError;
++    }
++
++    // Reject rule IDs that are already registered for this extension in
++    // `webrequest_rules_` or duplicated within this `rules` batch.
++    const WebRequestRule::RuleId& rule_id(*rule->id);
++    const bool already_registered =
++        existing_rules_it != webrequest_rules_.end() &&
++        existing_rules_it->second.contains(rule_id);
++    auto [_, inserted] = seen_rule_ids.insert(rule_id);
++    if (already_registered || !inserted) {
++      return base::StringPrintf(declarative::kDuplicateRuleIdError,
++                                rule_id.c_str());
++    }
++  }
+ 
+   for (auto* rule : rules) {
+     const WebRequestRule::RuleId& rule_id(*rule->id);
+-    DCHECK(registered_rules.find(rule_id) == registered_rules.end());
+ 
+     std::unique_ptr<WebRequestRule> webrequest_rule = WebRequestRule::Create(
+         url_matcher_.condition_factory(), browser_context(), extension,
+@@ -181,32 +206,37 @@ std::string WebRequestRulesRegistry::AddRulesImpl(
+     return error;
+   }
+ 
+-  // Woohoo, everything worked fine.
++  // All rules were validated and constructed without errors. Move them into
++  // `registered_rules` (which owns each `WebRequestRule`) first so that
++  // `rule_triggers_` and `rules_with_untriggered_conditions_` only store
++  // unowned `WebRequestRule*` pointers to rules owned by `webrequest_rules_`.
++  RulesMap& registered_rules = webrequest_rules_[extension_id];
++  URLMatcherConditionSet::Vector all_new_condition_sets;
++  for (auto& [rule_id, rule] : new_webrequest_rules) {
++    auto [it, inserted] = registered_rules.emplace(rule_id, std::move(rule));
++    CHECK(inserted);
++    const WebRequestRule* registered_rule = it->second.get();
+ 
+-  // Create the triggers.
+-  for (const auto& id_rule_pair : new_webrequest_rules) {
++    // Map each rule's URL condition sets to `registered_rule` in
++    // `rule_triggers_`, and collect them to register in `url_matcher_`.
+     URLMatcherConditionSet::Vector url_condition_sets;
+-    const std::unique_ptr<const WebRequestRule>& rule = id_rule_pair.second;
+-    rule->conditions().GetURLMatcherConditionSets(&url_condition_sets);
++    registered_rule->conditions().GetURLMatcherConditionSets(
++        &url_condition_sets);
+     for (const auto& condition_set : url_condition_sets) {
+-      rule_triggers_[condition_set->id()] = rule.get();
++      rule_triggers_[condition_set->id()] = registered_rule;
++    }
++    all_new_condition_sets.insert(all_new_condition_sets.end(),
++                                  url_condition_sets.begin(),
++                                  url_condition_sets.end());
++
++    // Rules with conditions that don't filter on URLs must be evaluated on
++    // every request regardless of `url_matcher_` matches.
++    if (registered_rule->conditions().HasConditionsWithoutUrls()) {
++      rules_with_untriggered_conditions_.insert(registered_rule);
+     }
+-  }
+-
+-  // Register url patterns in |url_matcher_| and
+-  // |rules_with_untriggered_conditions_|.
+-  URLMatcherConditionSet::Vector all_new_condition_sets;
+-  for (const auto& id_rule_pair : new_webrequest_rules) {
+-    const std::unique_ptr<const WebRequestRule>& rule = id_rule_pair.second;
+-    rule->conditions().GetURLMatcherConditionSets(&all_new_condition_sets);
+-    if (rule->conditions().HasConditionsWithoutUrls())
+-      rules_with_untriggered_conditions_.insert(rule.get());
+   }
+   url_matcher_.AddConditionSets(all_new_condition_sets);
+ 
+-  registered_rules.insert(std::make_move_iterator(new_webrequest_rules.begin()),
+-                          std::make_move_iterator(new_webrequest_rules.end()));
+-
+   ClearCacheOnNavigation();
+ 
+   return std::string();
+@@ -365,9 +395,11 @@ void WebRequestRulesRegistry::AddTriggeredRules(
+   for (const auto& url_match : url_matches) {
+     auto rule_trigger = rule_triggers_.find(url_match);
+     CHECK(rule_trigger != rule_triggers_.end());
+-    if (!result->contains(rule_trigger->second) &&
+-        rule_trigger->second->conditions().IsFulfilled(url_match, request_data))
+-      result->insert(rule_trigger->second);
++    const WebRequestRule* rule = rule_trigger->second.get();
++    if (!result->contains(rule) &&
++        rule->conditions().IsFulfilled(url_match, request_data)) {
++      result->insert(rule);
++    }
+   }
+ }
+ 
+diff --git a/extensions/browser/api/declarative_webrequest/webrequest_rules_registry.h b/extensions/browser/api/declarative_webrequest/webrequest_rules_registry.h
+index 10dff7630b9bc5b3455ba23d6df6936a49acc015..98148dcbb94032abd9c307d6a30ae674089a314e 100644
+--- a/extensions/browser/api/declarative_webrequest/webrequest_rules_registry.h
++++ b/extensions/browser/api/declarative_webrequest/webrequest_rules_registry.h
+@@ -118,7 +118,7 @@ class WebRequestRulesRegistry : public RulesRegistry {
+                            HostPermissionsChecker);
+ 
+   using RuleTriggers =
+-      std::map<base::MatcherStringPattern::ID, const WebRequestRule*>;
++      std::map<base::MatcherStringPattern::ID, raw_ptr<const WebRequestRule>>;
+   using RulesMap =
+       std::map<WebRequestRule::RuleId, std::unique_ptr<const WebRequestRule>>;
+   using URLMatches = std::set<base::MatcherStringPattern::ID>;
+@@ -160,8 +160,11 @@ class WebRequestRulesRegistry : public RulesRegistry {
+                          const WebRequestCondition::MatchData& request_data,
+                          RuleSet* result) const;
+ 
++  std::map<ExtensionId, RulesMap> webrequest_rules_;
++
+   // Map that tells us which WebRequestRule may match under the condition that
+   // the base::MatcherStringPattern::ID was returned by the `url_matcher_`.
++  // Declared after `webrequest_rules_` so owning pointers outlive `raw_ptr`s.
+   RuleTriggers rule_triggers_;
+ 
+   // These rules contain condition sets with conditions without URL attributes.
+@@ -170,8 +173,6 @@ class WebRequestRulesRegistry : public RulesRegistry {
+   std::set<raw_ptr<const WebRequestRule, SetExperimental>>
+       rules_with_untriggered_conditions_;
+ 
+-  std::map<ExtensionId, RulesMap> webrequest_rules_;
+-
+   url_matcher::URLMatcher url_matcher_;
+ };
+ 

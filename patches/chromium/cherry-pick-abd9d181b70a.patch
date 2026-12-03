@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Baron <dbaron@chromium.org>
+Date: Fri, 13 Nov 2026 12:02:29 -0800
+Subject: Make it harder for page popups to have a dangling opener_web_view_.
+
+This fixes some loopholes that allowed page popups to get a dangling
+opener_web_view_ by opening during webview close or moving elements
+between documents.  This could lead to use-after-free.
+
+Fixed: 580868681, 580866198
+Change-Id: I5eff563fcd8f4cd2dd6cba4f74a0f5e7ae899abf
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8785624
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Commit-Queue: David Baron <dbaron@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1744370}
+
+Electron adaptation notes (44-x-y): the test-only file(s) third_party/blink/renderer/core/html/forms/internal_popup_menu_test.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
+index d21b24a2620d383600759c87a92a3c7dc4f50e8c..1d1e8bab480aef5ae9930c7ed24bc0a5235cf63a 100644
+--- a/third_party/blink/renderer/core/exported/web_view_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
+@@ -658,7 +658,9 @@ WebViewImpl::WebViewImpl(
+ 
+ WebViewImpl::~WebViewImpl() {
+   DCHECK(!page_);
+-  DCHECK(!page_popup_);
++  // A page popup must never outlive its opener WebViewImpl: its
++  // `opener_web_view_` is a raw pointer that would dangle.
++  CHECK(!page_popup_);
+ }
+ 
+ void WebViewImpl::SetTabKeyCyclesThroughElements(bool value) {
+@@ -1077,6 +1079,10 @@ WebInputEventResult WebViewImpl::SendContextMenuEvent() {
+ 
+ WebPagePopupImpl* WebViewImpl::OpenPagePopup(PagePopupClient* client) {
+   CHECK(client);
++  if (is_closing_) {
++    // In Close(), we cannot create a new page popup.
++    return nullptr;
++  }
+ 
+   // This guarantees there is never more than 1 PagePopup active at a time.
+   // CancelPagePopup may fire a synchronous change event when a select element
+@@ -1090,7 +1096,21 @@ WebPagePopupImpl* WebViewImpl::OpenPagePopup(PagePopupClient* client) {
+     DCHECK(!page_popup_);
+   }
+ 
+-  LocalFrame* opener_frame = client->OwnerElement().GetDocument().GetFrame();
++  // CancelPagePopup() above (and NotifyPopupOpeningObservers() in the callers)
++  // can run author script synchronously, before the popup client has recorded
++  // the popup it is about to open. That script may move the owner element into
++  // a document that belongs to a different WebView, or into one that is no
++  // longer active. A popup created in that state would be bound to `this`
++  // through `opener_web_view_` while ChromeClientImpl::DocumentDetached() no
++  // longer recognizes it as ours, so it would outlive `this`. Refuse to open
++  // the popup unless the owner still lives in an active document of our Page.
++  Document& owner_document = client->OwnerElement().GetDocument();
++  LocalFrame* opener_frame = owner_document.GetFrame();
++  if (!opener_frame || opener_frame->GetPage() != page_.Get() ||
++      !owner_document.IsActive()) {
++    return nullptr;
++  }
++
+   WebLocalFrameImpl* web_opener_frame =
+       WebLocalFrameImpl::FromFrame(opener_frame);
+ 
+@@ -1217,6 +1237,8 @@ void WebViewImpl::Close() {
+   DCHECK(AllInstances().Contains(this));
+   AllInstances().erase(this);
+ 
++  is_closing_ = true;
++
+   // Ensure if we have a page popup we cancel it immediately as we do not
+   // want page popups to re-enter WebViewImpl during our shutdown.
+   CancelPagePopup();
+diff --git a/third_party/blink/renderer/core/exported/web_view_impl.h b/third_party/blink/renderer/core/exported/web_view_impl.h
+index cf768e1a00d5e95523706354dacb8c5ad5503812..bd3a119ccd1848a10bceef41a32741e015c9d2be 100644
+--- a/third_party/blink/renderer/core/exported/web_view_impl.h
++++ b/third_party/blink/renderer/core/exported/web_view_impl.h
+@@ -1026,6 +1026,9 @@ class CORE_EXPORT WebViewImpl final : public WebView,
+   // native restoration. Reset on each lifecycle update.
+   bool last_page_lifecycle_state_update_restored_from_bfcache_ = false;
+ 
++  // Whether we're currently in Close().
++  bool is_closing_ = false;
++
+   // All the registered observers.
+   base::ObserverList<WebViewObserver> observers_;
+ };
+diff --git a/third_party/blink/renderer/core/html/forms/date_time_chooser_impl.cc b/third_party/blink/renderer/core/html/forms/date_time_chooser_impl.cc
+index 6f88587ab16068dc89fd55e15b3c8560b3abf020..c0473153239a902ebb4ed94919ecc8da15bfa53c 100644
+--- a/third_party/blink/renderer/core/html/forms/date_time_chooser_impl.cc
++++ b/third_party/blink/renderer/core/html/forms/date_time_chooser_impl.cc
+@@ -78,8 +78,14 @@ void DateTimeChooserImpl::Trace(Visitor* visitor) const {
+ }
+ 
+ void DateTimeChooserImpl::EndChooser() {
+-  if (!popup_)
++  if (!popup_) {
++    if (client_) {
++      DateTimeChooserClient* client = client_;
++      client_ = nullptr;
++      client->DidEndChooser();
++    }
+     return;
++  }
+   if (chrome_client_) {
+     chrome_client_->ClosePagePopup(popup_);
+   }
+@@ -289,7 +295,11 @@ void DateTimeChooserImpl::CancelPopup() {
+ void DateTimeChooserImpl::DidClosePopup() {
+   DCHECK(client_);
+   popup_ = nullptr;
+-  client_->DidEndChooser();
++  if (client_) {
++    DateTimeChooserClient* client = client_;
++    client_ = nullptr;
++    client->DidEndChooser();
++  }
+ }
+ 
+ void DateTimeChooserImpl::AdjustSettings(Settings& popup_settings) {
+diff --git a/third_party/blink/renderer/core/page/chrome_client_impl.cc b/third_party/blink/renderer/core/page/chrome_client_impl.cc
+index 014701d235e7211a1d8f19f2760dc0b4bc850c08..1e311374398a140ef1e1bc843e961c252099eb67 100644
+--- a/third_party/blink/renderer/core/page/chrome_client_impl.cc
++++ b/third_party/blink/renderer/core/page/chrome_client_impl.cc
+@@ -821,6 +821,13 @@ ColorChooser* ChromeClientImpl::OpenColorChooser(
+ #endif
+   }
+   controller->OpenUI();
++  if (RuntimeEnabledFeatures::PagePopupEnabled() &&
++      !controller->IsPickerVisible()) {
++    // This can happen if the web view is closing (for example, showPicker()
++    // called during pagehide) or if synchronous script moved the owner
++    // element into another Page or an inactive document during popup opening.
++    return nullptr;
++  }
+   return controller;
+ }
+ 
+@@ -830,8 +837,16 @@ DateTimeChooser* ChromeClientImpl::OpenDateTimeChooser(
+     const DateTimeChooserParameters& parameters) {
+   NotifyPopupOpeningObservers();
+   if (RuntimeEnabledFeatures::InputMultipleFieldsUIEnabled()) {
+-    return MakeGarbageCollected<DateTimeChooserImpl>(frame, picker_client,
+-                                                     parameters);
++    auto* chooser = MakeGarbageCollected<DateTimeChooserImpl>(
++        frame, picker_client, parameters);
++    if (!chooser->IsPickerVisible()) {
++      // This can happen if the web view is closing (for example, showPicker()
++      // called during pagehide) or if synchronous script moved the owner
++      // element into another Page or an inactive document during popup
++      // opening.
++      return nullptr;
++    }
++    return chooser;
+   }
+ 
+   // JavaScript may try to open a date time chooser while one is already open.

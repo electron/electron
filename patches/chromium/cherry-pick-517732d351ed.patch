@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Martin Kreichgauer <martinkr@google.com>
+Date: Thu, 12 Nov 2026 16:20:29 -0800
+Subject: [webauthn] Post FidoHidDevice error callbacks
+
+Because FidoDevice::DeviceTransact forbids implementations from invoking
+the response callback synchronously (i.e., hairpinning), FidoHidDevice
+violated this contract when in State::kMsgError or State::kDeviceError
+by running pending callbacks inline inside Transition(). Callers such as
+Ctap2DeviceOperation::Start() assign to `this->token_` after
+DeviceTransact() returns, which caused a use-after-free write when a
+hairpinned error callback destroyed the owning FidoTask and operation.
+
+Post error callbacks asynchronously in FidoHidDevice::Transition() so
+DeviceTransact() never hairpins.
+
+Fixed: 567370135
+Change-Id: Ibd13065af4e25f4c5f263d97937c20a0315edf39
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8808434
+Commit-Queue: Martin Kreichgauer <martinkr@google.com>
+Reviewed-by: Ken Buchanan <kenrb@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1743602}
+
+Electron adaptation notes (44-x-y): the test-only file(s) device/fido/hid/fido_hid_device_unittest.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/device/fido/hid/fido_hid_device.cc b/device/fido/hid/fido_hid_device.cc
+index 30b01f0b62bf86d21f69b952da69c0c6c0663cf7..8e11673c8677bb445ae86353b46eac73219cfea4 100644
+--- a/device/fido/hid/fido_hid_device.cc
++++ b/device/fido/hid/fido_hid_device.cc
+@@ -14,6 +14,7 @@
+ #include "base/containers/fixed_flat_set.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/location.h"
+ #include "base/logging.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+@@ -153,14 +154,14 @@ void FidoHidDevice::Transition(std::optional<State> next_state) {
+       break;
+     case State::kDeviceError:
+     case State::kMsgError:
+-      base::WeakPtr<FidoHidDevice> self = weak_factory_.GetWeakPtr();
+-      // Executing callbacks may free |this|. Check |self| first.
+-      while (self && !pending_transactions_.empty()) {
+-        // Respond to any pending requests.
++      while (!pending_transactions_.empty()) {
++        // Respond to any pending requests asynchronously so `DeviceTransact`
++        // never hairpins its callback.
+         DeviceCallback pending_cb =
+             std::move(pending_transactions_.front().callback);
+         pending_transactions_.pop_front();
+-        std::move(pending_cb).Run(std::nullopt);
++        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++            FROM_HERE, base::BindOnce(std::move(pending_cb), std::nullopt));
+       }
+       break;
+   }

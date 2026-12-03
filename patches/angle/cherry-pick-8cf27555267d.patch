@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ken Russell <kbr@chromium.org>
+Date: Tue, 3 Nov 2026 14:42:15 -0800
+Subject: PLS: Require complete FBO when attachments exist
+
+Update the ANGLE_shader_pixel_local_storage specification and
+ValidateBeginAndRestorePixelLocalStorageGlobalState() so that
+glBeginPixelLocalStorageANGLE() (and
+glFramebufferPixelLocalStorageRestoreANGLE()) generates
+GL_INVALID_FRAMEBUFFER_OPERATION if the draw framebuffer has any
+attachment and glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) is not
+GL_FRAMEBUFFER_COMPLETE.
+
+Previously, glBeginPixelLocalStorageANGLE() did not check framebuffer
+completeness because a draw framebuffer with only pixel local storage
+planes has status GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT prior to
+activating pixel local storage. However, glBeginPixelLocalStorageANGLE()
+immediately executes load operations on active planes, which can
+synchronize the draw framebuffer in the backend under the assumption
+that any attached images are complete. When a draw framebuffer had an
+incomplete attachment (such as a face of a cube-incomplete cube map),
+backend synchronization could hit assertion failures or out-of-bounds
+memory writes.
+
+Checking ValidateFramebufferComplete() when the draw framebuffer has at
+least one attachment incurs no additional performance penalty because
+ValidateBeginAndRestorePixelLocalStorageGlobalState() already calls
+framebuffer->getSamples(context), which evaluates and caches
+framebuffer->checkStatus(context).
+
+Verified in an ASan build with
+PixelLocalStorageTest.IncompleteCubeMapAttachment,
+PixelLocalStorageValidationTest, and the full PixelLocalStorageTest
+suite.
+
+Co-authored with Gemini.
+
+Bug: chromium:580845687
+Test: angle_end2end_tests --gtest_filter=*IncompleteCubeMapAttachment/*
+Change-Id: I54926b34f7ac62b79e3d3a52ae6625213889e69e
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8719609
+Reviewed-by: Charlie Lao <cclao@google.com>
+Auto-Submit: Kenneth Russell <kbr@chromium.org>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Kenneth Russell <kbr@chromium.org>
+
+Electron adaptation notes (44-x-y): the test-only file(s) src/tests/angle_end2end_tests_expectations.txt, src/tests/gl_tests/PixelLocalStorageTest.cpp conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/extensions/ANGLE_shader_pixel_local_storage.txt b/extensions/ANGLE_shader_pixel_local_storage.txt
+index 14ef4ee833f799c2fc51e920f5a98eb249ec495d..541249f83dfe03d739d8c4d9240c99910f488520 100644
+--- a/extensions/ANGLE_shader_pixel_local_storage.txt
++++ b/extensions/ANGLE_shader_pixel_local_storage.txt
+@@ -342,6 +342,10 @@ Additions to the OpenGL ES Specification, Version 3.0.6
+         draw framebuffer is in an interrupted state. (See section 2.X.2
+         "Interrupting Pixel Local Storage")
+ 
++      * INVALID_FRAMEBUFFER_OPERATION is generated if the draw framebuffer has
++        any attachment, and CheckFramebufferStatus(DRAW_FRAMEBUFFER) is not
++        FRAMEBUFFER_COMPLETE.
++
+       * INVALID_OPERATION is generated if
+         PIXEL_LOCAL_STORAGE_ACTIVE_PLANES_ANGLE is nonzero.
+ 
+diff --git a/src/libANGLE/validationESEXT.cpp b/src/libANGLE/validationESEXT.cpp
+index 4a053e029453f88826932e3641b854014031c693..31cb7bbf3f2d3a9007c324a13e357cde04ed637e 100644
+--- a/src/libANGLE/validationESEXT.cpp
++++ b/src/libANGLE/validationESEXT.cpp
+@@ -1935,6 +1935,16 @@ bool ValidateBeginAndRestorePixelLocalStorageGlobalState(const Context *context,
+         return false;
+     }
+ 
++    // INVALID_FRAMEBUFFER_OPERATION is generated if the draw framebuffer has any attachment, and
++    // CheckFramebufferStatus(DRAW_FRAMEBUFFER) is not FRAMEBUFFER_COMPLETE.
++    const FramebufferAttachment *firstAttachment =
++        framebuffer->getState().getFirstNonNullAttachment();
++    if (firstAttachment != nullptr &&
++        !ValidateFramebufferComplete(context, entryPoint, framebuffer))
++    {
++        return false;
++    }
++
+     // INVALID_OPERATION is generated if the value of SAMPLE_BUFFERS is 1 (i.e., if rendering to a
+     // multisampled framebuffer).
+     if (framebuffer->getSamples(context) != 0)
+@@ -2098,8 +2108,6 @@ bool ValidateBeginAndRestorePixelLocalStorageGlobalState(const Context *context,
+         }
+     }
+ 
+-    const FramebufferAttachment *firstAttachment =
+-        framebuffer->getState().getFirstNonNullAttachment();
+     if (firstAttachment)
+     {
+         // INVALID_OPERATION is generated if the draw framebuffer has other attachments, and its

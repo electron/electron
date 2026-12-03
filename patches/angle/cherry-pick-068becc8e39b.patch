@@ -1,0 +1,519 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Williams <awillia@chromium.org>
+Date: Wed, 11 Nov 2026 03:03:26 +0000
+Subject: GL: Read the last row separately when a pack fills its buffer
+
+Some Mali GLES drivers do not retain the previous contents of pixel pack
+buffer bytes that a readPixels pack leaves unwritten (row padding and
+last-row alignment padding) when the pack fills the buffer, although
+ES 3.2 section 16.1.6 only specifies writing the elements of each pixel.
+
+Add the packLastRowSeparatelyWhenFillingPackBuffer workaround, enabled
+on Mali: when a pack, including its last row's alignment padding, could
+reach the end of the bound pack buffer and does not write every byte up
+to its end, read all but the last row in one call and the last row
+separately with GL_PACK_ALIGNMENT 1. The first call then cannot reach
+the end of the buffer, and the tightly packed last row can only fill it
+by writing all of it.
+
+Splitting the read also works around a second issue on these drivers:
+they count the last row's GL_PACK_ALIGNMENT padding against the buffer's
+size, so a pack into a buffer that ends at the spec's end byte fails
+with GL_INVALID_OPERATION when the last row has alignment padding. After
+the split, neither call has padding past the end of the buffer. This is
+expected to fix conformance2/reading/read-pixels-pack-parameters.html on
+Pixel 6 (currently suppressed under crbug.com/549525860), whose failures
+are all of this kind. The new AlignmentPaddedRowsIntoSpecSizedBuffer
+test mirrors one of them and passes on a Pixel 9 (Mali) only with the
+workaround.
+
+The last-row read advances the destination with pointer arithmetic,
+which is undefined behavior when a pack buffer is bound at offset 0 and
+the destination is null. Advance pack buffer offsets as integers instead
+on that path and for clipped reads. Other sites and backends are tracked
+in anglebug.com/584647615.
+
+Bug: chromium:551017142, angleproject:584647615
+Change-Id: Ia6f160810c0e467cd7cc5cb7ccd23860c294af1b
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8785027
+Reviewed-by: Ran Wang <wangra@google.com>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Ran Wang <wangra@google.com>
+Auto-Submit: Andrew Williams <awillia@chromium.org>
+
+diff --git a/include/platform/autogen/FeaturesGL_autogen.h b/include/platform/autogen/FeaturesGL_autogen.h
+index ae7d153ca38ac1482713719cfbdd176dc855d90e..7b851691a85eb716f14c45c852591ce71c00d7cf 100644
+--- a/include/platform/autogen/FeaturesGL_autogen.h
++++ b/include/platform/autogen/FeaturesGL_autogen.h
+@@ -92,6 +92,12 @@ struct FeaturesGL : FeatureSetBase
+         &members,
+     };
+ 
++    FeatureInfo packLastRowSeparatelyWhenFillingPackBuffer = {
++        "packLastRowSeparatelyWhenFillingPackBuffer",
++        FeatureCategory::OpenGLWorkarounds,
++        &members,
++    };
++
+     FeatureInfo initializeCurrentVertexAttributes = {
+         "initializeCurrentVertexAttributes",
+         FeatureCategory::OpenGLWorkarounds,
+diff --git a/include/platform/gl_features.json b/include/platform/gl_features.json
+index 8c3dbc123b8a4dd411e13cdcdcb27c8af24daa81..e99b6ba6d398c6420db8ae9f27b394c7259cec38 100644
+--- a/include/platform/gl_features.json
++++ b/include/platform/gl_features.json
+@@ -94,6 +94,17 @@
+             ],
+             "issue": "http://crbug.com/529867799"
+         },
++        {
++            "name": "pack_last_row_separately_when_filling_pack_buffer",
++            "category": "Workarounds",
++            "description": [
++                "When a readPixels pack could reach the end of the bound pixel pack buffer and does ",
++                "not write every byte up to its end, read its last row separately. Some Mali drivers ",
++                "do not retain the previous contents of bytes the pack leaves unwritten when it fills ",
++                "the buffer, and count the last row's alignment padding against the buffer's size."
++            ],
++            "issue": "crbug.com/551017142"
++        },
+         {
+             "name": "initialize_current_vertex_attributes",
+             "category": "Workarounds",
+diff --git a/src/libANGLE/renderer/gl/FramebufferGL.cpp b/src/libANGLE/renderer/gl/FramebufferGL.cpp
+index 6c9ae025bfee6980c13423b859a8a8175654bf6f..e4bbcdecdafcd7671adc252b515e926f56f4b3b4 100644
+--- a/src/libANGLE/renderer/gl/FramebufferGL.cpp
++++ b/src/libANGLE/renderer/gl/FramebufferGL.cpp
+@@ -502,6 +502,81 @@ void SetNonDefaultBits(const FramebufferState &state,
+     }
+ }
+ 
++// Advances a readPixels destination by `bytes`. When a pixel pack buffer is bound, `pixels` is an
++// offset into that buffer rather than a pointer to memory, and is null for offset 0. Pointer
++// arithmetic on a null pointer is undefined behavior, so the offset is advanced as an integer
++// instead. For client memory, the caller must ensure that `pixels + bytes` stays within the
++// destination's pack extent.
++// TODO(anglebug.com/584647615): Pass client memory destinations as a span so this can use
++// subspan() instead of pointer arithmetic.
++ANGLE_UNSAFE_BUFFER_USAGE GLubyte *AdvanceReadPixelsDestination(GLubyte *pixels,
++                                                                size_t bytes,
++                                                                bool isPackBufferOffset)
++{
++    if (isPackBufferOffset)
++    {
++        return reinterpret_cast<GLubyte *>(reinterpret_cast<uintptr_t>(pixels) + bytes);
++    }
++    // SAFETY: The caller guarantees that `pixels + bytes` stays within the destination.
++    return ANGLE_UNSAFE_BUFFERS(pixels + bytes);
++}
++
++// Some Mali GLES drivers do not retain the previous contents of pixel pack buffer bytes that a
++// readPixels pack leaves unwritten (row padding and the last row's alignment padding) when the
++// pack fills the buffer. These drivers also count the last row's GL_PACK_ALIGNMENT padding, which
++// the spec does not, so a pack into a buffer that ends at the spec's end byte fails with
++// GL_INVALID_OPERATION when the last row has alignment padding.
++//
++// Reading the last row separately avoids both. The first call stops one row pitch short of the
++// pack's end, and the last row's alignment padding is smaller than a row pitch, so the first call
++// cannot reach the end of the buffer. The last row is then read with GL_PACK_ALIGNMENT 1, so it is
++// tightly packed and can only fill the buffer by writing all of it. Do this whenever the pack,
++// including its last row's alignment padding, could reach the end of the buffer, unless the pack
++// writes every byte up to its end anyway.
++angle::Result ShouldReadLastRowSeparatelyWhenFillingPackBuffer(ContextGL *contextGL,
++                                                               const gl::Extents &size,
++                                                               const gl::PixelPackState &packState,
++                                                               const gl::Buffer *packBuffer,
++                                                               GLenum format,
++                                                               GLenum type,
++                                                               const void *pixels,
++                                                               bool *shouldReadLastRowSeparatelyOut)
++{
++    if (packBuffer == nullptr)
++    {
++        *shouldReadLastRowSeparatelyOut = false;
++        return angle::Result::Continue;
++    }
++
++    const gl::InternalFormat &glFormat = gl::GetInternalFormatInfo(format, type);
++    GLuint rowPitch                    = 0;
++    ANGLE_CHECK_GL_MATH(contextGL, glFormat.computeRowPitch(type, size.width, packState.alignment,
++                                                            packState.rowLength, &rowPitch));
++    GLuint tightRowBytes = 0;
++    ANGLE_CHECK_GL_MATH(contextGL, glFormat.computeRowPitch(type, size.width, /*alignment=*/1,
++                                                            /*rowLength=*/0, &tightRowBytes));
++    GLuint alignedRowBytes = 0;
++    ANGLE_CHECK_GL_MATH(contextGL, glFormat.computeRowPitch(type, size.width, packState.alignment,
++                                                            /*rowLength=*/0, &alignedRowBytes));
++    GLuint endByte = 0;
++    ANGLE_CHECK_GL_MATH(contextGL, glFormat.computePackUnpackEndByte(type, size, packState,
++                                                                     /*is3D=*/false, &endByte));
++
++    const uint64_t lastRowPadding = alignedRowBytes - tightRowBytes;
++    const uint64_t endByteWithLastRowPadding =
++        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pixels)) + endByte + lastRowPadding;
++    // A tightly packed read at offset 0 with no skips writes every byte up to its end, so it
++    // cannot leave anything unwritten even when it fills the buffer. A single row is tightly
++    // packed whatever the row pitch (for example, with a GL_PACK_ROW_LENGTH larger than the
++    // width), because the row pitch only affects where later rows go.
++    const bool packIsTight = pixels == nullptr && packState.skipRows == 0 &&
++                             packState.skipPixels == 0 && lastRowPadding == 0 &&
++                             (size.height == 1 || rowPitch == tightRowBytes);
++    *shouldReadLastRowSeparatelyOut =
++        !packIsTight && endByteWithLastRowPadding >= static_cast<uint64_t>(packBuffer->getSize());
++    return angle::Result::Continue;
++}
++
+ }  // namespace
+ 
+ bool IsEmulatedAlphaChannelTextureAttachment(const gl::FramebufferAttachment *attachment)
+@@ -912,7 +987,10 @@ angle::Result FramebufferGL::readPixelsImpl(const gl::Context *context,
+     if (leftClip || topClip)
+     {
+         // Adjust destination to match portion clipped off left and/or top.
+-        ANGLE_UNSAFE_TODO(outPtr += leftClip * glFormat.pixelBytes + topClip * rowBytes);
++        // SAFETY: `clippedArea` is non-empty and inside `area`, so this is the position of a
++        // pixel of the unclipped pack, which the destination holds.
++        outPtr = ANGLE_UNSAFE_BUFFERS(AdvanceReadPixelsDestination(
++            outPtr, leftClip * glFormat.pixelBytes + topClip * rowBytes, packBuffer != nullptr));
+     }
+ 
+     if (packState.rowLength == 0 && clippedArea.width != area.width)
+@@ -936,16 +1014,22 @@ angle::Result FramebufferGL::readPixelsImpl(const gl::Context *context,
+                                   outPtr);
+     }
+ 
+-    bool useLastRowPaddingWorkaround = false;
++    bool readLastRowSeparately = false;
+     if (features.packLastRowSeparatelyForPaddingInclusion.enabled)
+     {
+         ANGLE_TRY(ShouldApplyLastRowPaddingWorkaround(
+             contextGL, gl::Extents(clippedArea.width, clippedArea.height, 1), packState, packBuffer,
+-            format, type, false, outPtr, &useLastRowPaddingWorkaround));
++            format, type, false, outPtr, &readLastRowSeparately));
++    }
++    if (features.packLastRowSeparatelyWhenFillingPackBuffer.enabled && !readLastRowSeparately)
++    {
++        ANGLE_TRY(ShouldReadLastRowSeparatelyWhenFillingPackBuffer(
++            contextGL, gl::Extents(clippedArea.width, clippedArea.height, 1), packState, packBuffer,
++            format, type, outPtr, &readLastRowSeparately));
+     }
+ 
+     return readPixelsAllAtOnce(context, clippedArea, originalReadFormat, format, type, packState,
+-                               outPtr, useLastRowPaddingWorkaround);
++                               outPtr, readLastRowSeparately);
+ }
+ 
+ angle::Result FramebufferGL::blit(const gl::Context *context,
+@@ -1947,8 +2031,12 @@ angle::Result FramebufferGL::readPixelsAllAtOnce(const gl::Context *context,
+         directPack.alignment = 1;
+         ANGLE_TRY(stateManager->setPixelPackState(context, directPack));
+ 
++        const bool isPackBufferOffset =
++            context->getState().getTargetBuffer(gl::BufferBinding::PixelPack) != nullptr;
+         GLubyte *readbackPixels = workaround.Pixels();
+-        ANGLE_UNSAFE_TODO(readbackPixels += skipBytes + (area.height - 1) * rowBytes);
++        // SAFETY: This is the start of the pack's last row, which the destination holds.
++        readbackPixels = ANGLE_UNSAFE_BUFFERS(AdvanceReadPixelsDestination(
++            readbackPixels, skipBytes + (area.height - 1) * rowBytes, isPackBufferOffset));
+         ANGLE_GL_TRY_ALWAYS_CHECK(
+             context, functions->readPixels(area.x, area.y + area.height - 1, area.width, 1, format,
+                                            type, readbackPixels));
+diff --git a/src/libANGLE/renderer/gl/renderergl_utils.cpp b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+index 7968f94b082de39f99d8ca4fc0500f291056e4b2..5411fbea22d0f3b4a92c6e7948f4c801d6caf478 100644
+--- a/src/libANGLE/renderer/gl/renderergl_utils.cpp
++++ b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+@@ -2368,6 +2368,11 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+     ANGLE_FEATURE_CONDITION(features, packLargeRowLengthSeparatelyPackBuffer,
+                             isMali || IsPowerVR(vendor));
+ 
++    // Mali GLES drivers do not retain the previous contents of pixel pack buffer bytes that a
++    // readPixels pack leaves unwritten when the pack fills the buffer, and count the last row's
++    // alignment padding against the buffer's size. crbug.com/551017142
++    ANGLE_FEATURE_CONDITION(features, packLastRowSeparatelyWhenFillingPackBuffer, isMali);
++
+     std::array<int, 2> powerVRVersion = {0, 0};
+     bool isPowerVRDriver =
+         GetPowerVRDriverVersion(GetVendorString(functions), GetRendererString(functions),
+diff --git a/src/tests/gl_tests/ReadPixelsTest.cpp b/src/tests/gl_tests/ReadPixelsTest.cpp
+index 02c29a2cbb891cb04b369c5676788bb8fe0f01bb..20a63e652708bb0d308d6e8e4336a482ba293e35 100644
+--- a/src/tests/gl_tests/ReadPixelsTest.cpp
++++ b/src/tests/gl_tests/ReadPixelsTest.cpp
+@@ -821,6 +821,242 @@ TEST_P(ReadPixelsPBOTest, PackLargeRowLength)
+     EXPECT_EQ(kExpectedColor, actualColorRow1);
+ }
+ 
++// A readPixels with GL_PACK_ROW_LENGTH padding whose packed data exactly fills the bound pixel pack
++// buffer writes only each row's pixel bytes; the padding bytes between rows keep the buffer's
++// previous contents (ES 3.2 section 16.1.6 only specifies writing the elements of each pixel).
++// Exercises packLastRowSeparatelyWhenFillingPackBuffer on the GL backends.
++TEST_P(ReadPixelsPBOTest, RowPaddedReadIntoExactlySizedBufferPreservesContents)
++{
++    constexpr GLint kReadWidth      = 1;
++    constexpr GLint kReadHeight     = 4;
++    constexpr GLint kRowLength      = 8;
++    constexpr size_t kPixelBytes    = 4;
++    constexpr size_t kRowPitchBytes = kRowLength * kPixelBytes;
++    constexpr size_t kBufferSize    = kRowPitchBytes * (kReadHeight - 1) + kPixelBytes;
++    constexpr uint8_t kDonorByte    = 0xB7;
++    const GLColor kClearColor       = GLColor::red;
++
++    reset(kBufferSize, 4, 4);
++
++    glBindFramebuffer(GL_FRAMEBUFFER, mFBO);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    glClearColor(kClearColor.R / 255.0f, kClearColor.G / 255.0f, kClearColor.B / 255.0f,
++                 kClearColor.A / 255.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++    EXPECT_GL_NO_ERROR();
++
++    std::vector<uint8_t> donor(kBufferSize, kDonorByte);
++    glBindBuffer(GL_PIXEL_PACK_BUFFER, mPBO);
++    glBufferData(GL_PIXEL_PACK_BUFFER, kBufferSize, donor.data(), GL_STREAM_READ);
++    ASSERT_GL_NO_ERROR();
++
++    // Leave a read pending on the buffer first; on affected drivers the padding loss reproduces
++    // when the buffer has pending work.
++    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++    glPixelStorei(GL_PACK_ROW_LENGTH, kRowLength);
++    glReadPixels(0, 0, kReadWidth, kReadHeight, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    EXPECT_GL_NO_ERROR();
++
++    const angle::Span<const uint8_t> bytes = MapBufferRange<const uint8_t>(
++        GL_PIXEL_PACK_BUFFER, /*offset=*/0, kBufferSize, GL_MAP_READ_BIT);
++    ASSERT_EQ(kBufferSize, bytes.size());
++    ASSERT_GL_NO_ERROR();
++
++    const std::array<uint8_t, kPixelBytes> kExpectedPixel = {kClearColor.R, kClearColor.G,
++                                                             kClearColor.B, kClearColor.A};
++    for (size_t i = 0; i < kBufferSize; ++i)
++    {
++        const size_t byteInRow = i % kRowPitchBytes;
++        if (byteInRow < kPixelBytes)
++        {
++            // Rows start at offsets 0, 32, 64, and 96; each holds one pixel.
++            EXPECT_EQ(kExpectedPixel[byteInRow], bytes[i]) << "offset " << i;
++        }
++        else
++        {
++            // Padding bytes must keep the buffer's previous contents.
++            EXPECT_EQ(kDonorByte, bytes[i]) << "offset " << i;
++        }
++    }
++
++    glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
++    EXPECT_GL_NO_ERROR();
++}
++
++// A single-row readPixels whose GL_PACK_ALIGNMENT padding makes the aligned row exactly fill
++// the bound pixel pack buffer writes only the pixel bytes; the trailing bytes keep the
++// buffer's previous contents.
++TEST_P(ReadPixelsPBOTest, AlignmentPaddedSingleRowIntoExactlySizedBufferPreservesContents)
++{
++    constexpr size_t kPixelBytes = 4;
++    constexpr size_t kBufferSize = 8;  // One RGBA pixel aligned up to GL_PACK_ALIGNMENT 8.
++    constexpr uint8_t kDonorByte = 0xB7;
++    const GLColor kClearColor    = GLColor::red;
++
++    reset(kBufferSize, 2, 2);
++
++    glBindFramebuffer(GL_FRAMEBUFFER, mFBO);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    glClearColor(kClearColor.R / 255.0f, kClearColor.G / 255.0f, kClearColor.B / 255.0f,
++                 kClearColor.A / 255.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++    EXPECT_GL_NO_ERROR();
++
++    std::vector<uint8_t> donor(kBufferSize, kDonorByte);
++    glBindBuffer(GL_PIXEL_PACK_BUFFER, mPBO);
++    glBufferData(GL_PIXEL_PACK_BUFFER, kBufferSize, donor.data(), GL_STREAM_READ);
++    ASSERT_GL_NO_ERROR();
++
++    // Leave a read pending on the buffer first; on affected drivers the padding loss reproduces
++    // when the buffer has pending work. With the default GL_PACK_ALIGNMENT of 4 it writes only
++    // the first 4 bytes.
++    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++    glPixelStorei(GL_PACK_ALIGNMENT, 8);
++    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    EXPECT_GL_NO_ERROR();
++
++    const angle::Span<const uint8_t> bytes = MapBufferRange<const uint8_t>(
++        GL_PIXEL_PACK_BUFFER, /*offset=*/0, kBufferSize, GL_MAP_READ_BIT);
++    ASSERT_EQ(kBufferSize, bytes.size());
++    ASSERT_GL_NO_ERROR();
++
++    const std::array<uint8_t, kPixelBytes> kExpectedPixel = {kClearColor.R, kClearColor.G,
++                                                             kClearColor.B, kClearColor.A};
++    for (size_t i = 0; i < kPixelBytes; ++i)
++    {
++        EXPECT_EQ(kExpectedPixel[i], bytes[i]) << "offset " << i;
++    }
++    for (size_t i = kPixelBytes; i < kBufferSize; ++i)
++    {
++        EXPECT_EQ(kDonorByte, bytes[i]) << "offset " << i;
++    }
++
++    glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
++    EXPECT_GL_NO_ERROR();
++}
++
++// A multi-row readPixels whose last row has GL_PACK_ALIGNMENT padding into a pixel pack buffer
++// that ends at the spec's end byte succeeds, writes each row's pixels, and keeps the padding
++// between rows. Mirrors a case of WebGL 2 conformance2/reading/read-pixels-pack-parameters.html.
++TEST_P(ReadPixelsPBOTest, AlignmentPaddedRowsIntoSpecSizedBuffer)
++{
++    constexpr GLint kReadHeight     = 2;
++    constexpr size_t kPixelBytes    = 4;
++    constexpr size_t kRowPitchBytes = 8;  // One RGBA pixel aligned up to GL_PACK_ALIGNMENT 8.
++    constexpr size_t kBufferSize    = kRowPitchBytes * (kReadHeight - 1) + kPixelBytes;
++    constexpr uint8_t kDonorByte    = 0xB7;
++    const GLColor kClearColor       = GLColor::red;
++
++    reset(kBufferSize, 2, 2);
++
++    glBindFramebuffer(GL_FRAMEBUFFER, mFBO);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    glClearColor(kClearColor.R / 255.0f, kClearColor.G / 255.0f, kClearColor.B / 255.0f,
++                 kClearColor.A / 255.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++    EXPECT_GL_NO_ERROR();
++
++    std::vector<uint8_t> donor(kBufferSize, kDonorByte);
++    glBindBuffer(GL_PIXEL_PACK_BUFFER, mPBO);
++    glBufferData(GL_PIXEL_PACK_BUFFER, kBufferSize, donor.data(), GL_STREAM_READ);
++    ASSERT_GL_NO_ERROR();
++
++    glPixelStorei(GL_PACK_ALIGNMENT, 8);
++    glReadPixels(0, 0, 1, kReadHeight, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    EXPECT_GL_NO_ERROR();
++
++    const angle::Span<const uint8_t> bytes = MapBufferRange<const uint8_t>(
++        GL_PIXEL_PACK_BUFFER, /*offset=*/0, kBufferSize, GL_MAP_READ_BIT);
++    ASSERT_EQ(kBufferSize, bytes.size());
++    ASSERT_GL_NO_ERROR();
++
++    const std::array<uint8_t, kPixelBytes> kExpectedPixel = {kClearColor.R, kClearColor.G,
++                                                             kClearColor.B, kClearColor.A};
++    for (size_t i = 0; i < kBufferSize; ++i)
++    {
++        const size_t byteInRow = i % kRowPitchBytes;
++        if (byteInRow < kPixelBytes)
++        {
++            EXPECT_EQ(kExpectedPixel[byteInRow], bytes[i]) << "offset " << i;
++        }
++        else
++        {
++            EXPECT_EQ(kDonorByte, bytes[i]) << "offset " << i;
++        }
++    }
++
++    glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
++    EXPECT_GL_NO_ERROR();
++}
++
++// Same as above for a read that starts below the framebuffer, with GL_PACK_ROW_LENGTH equal to
++// the width. Only the rows inside the framebuffer are checked. Mirrors a case of WebGL 2
++// conformance2/reading/read-pixels-pack-parameters.html. Reads at a non-zero pack buffer offset;
++// see anglebug.com/584647615.
++TEST_P(ReadPixelsPBOTest, ClippedAlignmentPaddedRowsIntoSpecSizedBuffer)
++{
++    constexpr GLint kReadWidth      = 3;
++    constexpr GLint kReadHeight     = 3;
++    constexpr size_t kPixelBytes    = 4;
++    constexpr size_t kRowBytes      = kReadWidth * kPixelBytes;
++    constexpr size_t kRowPitchBytes = 16;  // Three RGBA pixels aligned up to GL_PACK_ALIGNMENT 8.
++    constexpr size_t kReadOffset    = 4;
++    constexpr size_t kBufferSize    = kReadOffset + kRowPitchBytes * (kReadHeight - 1) + kRowBytes;
++    constexpr uint8_t kDonorByte    = 0xB7;
++    const GLColor kClearColor       = GLColor::red;
++
++    reset(kBufferSize, 4, 4);
++
++    glBindFramebuffer(GL_FRAMEBUFFER, mFBO);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    glClearColor(kClearColor.R / 255.0f, kClearColor.G / 255.0f, kClearColor.B / 255.0f,
++                 kClearColor.A / 255.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++    EXPECT_GL_NO_ERROR();
++
++    std::vector<uint8_t> donor(kBufferSize, kDonorByte);
++    glBindBuffer(GL_PIXEL_PACK_BUFFER, mPBO);
++    glBufferData(GL_PIXEL_PACK_BUFFER, kBufferSize, donor.data(), GL_STREAM_READ);
++    ASSERT_GL_NO_ERROR();
++
++    glPixelStorei(GL_PACK_ALIGNMENT, 8);
++    glPixelStorei(GL_PACK_ROW_LENGTH, kReadWidth);
++    glReadPixels(0, -1, kReadWidth, kReadHeight, GL_RGBA, GL_UNSIGNED_BYTE,
++                 reinterpret_cast<void *>(kReadOffset));
++    EXPECT_GL_NO_ERROR();
++
++    const angle::Span<const uint8_t> bytes = MapBufferRange<const uint8_t>(
++        GL_PIXEL_PACK_BUFFER, /*offset=*/0, kBufferSize, GL_MAP_READ_BIT);
++    ASSERT_EQ(kBufferSize, bytes.size());
++    ASSERT_GL_NO_ERROR();
++
++    const std::array<uint8_t, kPixelBytes> kExpectedPixel = {kClearColor.R, kClearColor.G,
++                                                             kClearColor.B, kClearColor.A};
++    // Bytes before the read offset are untouched. Row 0 of the destination is below the
++    // framebuffer and is not checked; rows 1 and 2 are inside it.
++    for (size_t i = 0; i < kReadOffset; ++i)
++    {
++        EXPECT_EQ(kDonorByte, bytes[i]) << "offset " << i;
++    }
++    for (size_t i = kReadOffset + kRowPitchBytes; i < kBufferSize; ++i)
++    {
++        const size_t byteInRow = (i - kReadOffset) % kRowPitchBytes;
++        if (byteInRow < kRowBytes)
++        {
++            EXPECT_EQ(kExpectedPixel[byteInRow % kPixelBytes], bytes[i]) << "offset " << i;
++        }
++        else
++        {
++            EXPECT_EQ(kDonorByte, bytes[i]) << "offset " << i;
++        }
++    }
++
++    glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
++    EXPECT_GL_NO_ERROR();
++}
++
+ class ReadPixelsPBODrawTest : public ReadPixelsPBOTest
+ {
+   protected:
+@@ -2081,7 +2317,10 @@ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
+ ANGLE_INSTANTIATE_TEST_ES2(ReadPixelsPBONVTest);
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(ReadPixelsPBOTest);
+-ANGLE_INSTANTIATE_TEST_ES3(ReadPixelsPBOTest);
++ANGLE_INSTANTIATE_TEST_ES3_AND(
++    ReadPixelsPBOTest,
++    ES3_OPENGL().enable(Feature::PackLastRowSeparatelyWhenFillingPackBuffer),
++    ES3_OPENGLES().enable(Feature::PackLastRowSeparatelyWhenFillingPackBuffer));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(ReadPixelsFloat32TypePBOTest);
+ ANGLE_INSTANTIATE_TEST_ES3(ReadPixelsFloat32TypePBOTest);
+diff --git a/util/autogen/angle_features_autogen.cpp b/util/autogen/angle_features_autogen.cpp
+index 867a8cb0f42b31a9a1937da8443df8e3d9b9125a..4eed49da8a1dfbb32897be611bccd30c60f7d272 100644
+--- a/util/autogen/angle_features_autogen.cpp
++++ b/util/autogen/angle_features_autogen.cpp
+@@ -275,6 +275,7 @@ constexpr PackedEnumMap<Feature, const char *> kFeatureNames = {{
+     {Feature::OverrideSurfaceFormatRGB8ToRGBA8, "overrideSurfaceFormatRGB8ToRGBA8"},
+     {Feature::PackLargeRowLengthSeparatelyPackBuffer, "packLargeRowLengthSeparatelyPackBuffer"},
+     {Feature::PackLastRowSeparatelyForPaddingInclusion, "packLastRowSeparatelyForPaddingInclusion"},
++    {Feature::PackLastRowSeparatelyWhenFillingPackBuffer, "packLastRowSeparatelyWhenFillingPackBuffer"},
+     {Feature::PackOverlappingRowsSeparatelyPackBuffer, "packOverlappingRowsSeparatelyPackBuffer"},
+     {Feature::PadBuffersToMaxVertexAttribStride, "padBuffersToMaxVertexAttribStride"},
+     {Feature::PassHighpToPackUnormSnormBuiltins, "passHighpToPackUnormSnormBuiltins"},
+diff --git a/util/autogen/angle_features_autogen.h b/util/autogen/angle_features_autogen.h
+index a6563abfe1ea6d7ab17c62a3d1abe265edd5880a..4719efa011f7f110f00fc7dfacf37a95a60da01d 100644
+--- a/util/autogen/angle_features_autogen.h
++++ b/util/autogen/angle_features_autogen.h
+@@ -275,6 +275,7 @@ enum class Feature
+     OverrideSurfaceFormatRGB8ToRGBA8,
+     PackLargeRowLengthSeparatelyPackBuffer,
+     PackLastRowSeparatelyForPaddingInclusion,
++    PackLastRowSeparatelyWhenFillingPackBuffer,
+     PackOverlappingRowsSeparatelyPackBuffer,
+     PadBuffersToMaxVertexAttribStride,
+     PassHighpToPackUnormSnormBuiltins,

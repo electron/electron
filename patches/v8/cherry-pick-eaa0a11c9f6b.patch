@@ -1,0 +1,505 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thibaud Michaud <thibaudm@chromium.org>
+Date: Tue, 10 Nov 2026 17:31:04 +0100
+Subject: [compiler] Fix mixed-width FP move cycle resolution
+
+In GapResolver::PerformCycle, floating-point moves may have mixed
+representations (e.g., from DefineSameAsFirst SIMD splat/extract
+instructions or identity moves). Previously, PerformCycle passed the
+destination representation to MoveToTempLocation and MoveTempLocationTo,
+while CodeGenerator::Push sized the temporary stack slot by the source
+representation and CodeGenerator::Pop dropped slots by the passed
+(destination) representation. When the representations had different
+pointer-slot sizes and the cycle fell back to the stack, Push and Pop
+adjusted the stack pointer by different amounts.
+
+Fix this by:
+- Requiring matching representations in IsSwap so 2-move mixed-width
+  cycles do not emit an AssembleSwap past a narrower stack slot.
+- Using the source representation for floating-point temporaries in
+  GapResolver::PerformCycle so Push and Pop always agree on the number
+  of stack slots and wider sources preserve upper lanes when restored to
+  registers.
+- Guarding single-slot Pop fast paths with dropped_slots == 1.
+- Clamping floating-point stack-destination stores in AssembleMove to
+  the narrower of the source and destination representations so wider
+  sources never write past narrower destination stack slots.
+
+Bug: 578667301
+Change-Id: I0f40c103543dc3fa1a47f1f43321bc8974d4178a
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8757412
+Commit-Queue: Thibaud Michaud <thibaudm@chromium.org>
+Reviewed-by: Clemens Backes <clemensb@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111966}
+
+Electron adaptation notes (44-x-y): the test-only file(s) test/cctest/compiler/test-code-generator.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/src/compiler/backend/arm/code-generator-arm.cc b/src/compiler/backend/arm/code-generator-arm.cc
+index c9e5ff98cce4069bcddb730e3306555632235d80..b4aa3d114d87c93c546f0a8557c1826d98b373d5 100644
+--- a/src/compiler/backend/arm/code-generator-arm.cc
++++ b/src/compiler/backend/arm/code-generator-arm.cc
+@@ -4423,6 +4423,7 @@ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
+     __ add(sp, sp, Operand(dropped_slots * kSystemPointerSize));
+   }
+   temp_slots_ -= dropped_slots;
++  DCHECK_GE(temp_slots_, 0);
+ }
+ 
+ void CodeGenerator::PopTempStackSlots() {
+diff --git a/src/compiler/backend/arm64/code-generator-arm64.cc b/src/compiler/backend/arm64/code-generator-arm64.cc
+index eef8f3c2a9706cca51a48b8a474aa43d0988388a..60d044b60b623fe3db293832088dd18e59c7a0d7 100644
+--- a/src/compiler/backend/arm64/code-generator-arm64.cc
++++ b/src/compiler/backend/arm64/code-generator-arm64.cc
+@@ -4747,6 +4747,7 @@ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
+     __ Add(sp, sp, Operand(dropped_slots * kSystemPointerSize));
+   }
+   temp_slots_ -= dropped_slots;
++  DCHECK_GE(temp_slots_, 0);
+ }
+ 
+ void CodeGenerator::PopTempStackSlots() {
+@@ -4853,7 +4854,8 @@ void CodeGenerator::SetPendingMove(MoveOperands* move) {
+     MemOperand src = g.ToMemOperand(&move->source(), masm());
+     MemOperand dst = g.ToMemOperand(&move->destination(), masm());
+     UseScratchRegisterScope temps(masm());
+-    if (move->source().IsSimd128StackSlot()) {
++    if (move->source().IsSimd128StackSlot() &&
++        move->destination().IsSimd128StackSlot()) {
+       VRegister temp = temps.AcquireQ();
+       move_cycle_.scratch_fp_regs.set(temp);
+     } else {
+@@ -4931,11 +4933,13 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
+         __ Str(g.ToRegister(source), dst);
+       } else {
+         VRegister src = g.ToDoubleRegister(source);
+-        if (source->IsFloatRegister() || source->IsDoubleRegister()) {
+-          __ Str(src, dst);
+-        } else {
+-          DCHECK(source->IsSimd128Register());
++        if (source->IsSimd128Register() && destination->IsSimd128StackSlot()) {
+           __ Str(src.Q(), dst);
++        } else {
++          DCHECK(source->IsFloatRegister() || source->IsDoubleRegister() ||
++                 destination->IsFloatStackSlot() ||
++                 destination->IsDoubleStackSlot());
++          __ Str(src, dst);
+         }
+       }
+       return;
+@@ -4946,11 +4950,11 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
+         __ Ldr(g.ToRegister(destination), src);
+       } else {
+         VRegister dst = g.ToDoubleRegister(destination);
+-        if (destination->IsFloatRegister() || destination->IsDoubleRegister()) {
+-          __ Ldr(dst, src);
+-        } else {
+-          DCHECK(destination->IsSimd128Register());
++        if (source->IsSimd128StackSlot()) {
+           __ Ldr(dst.Q(), src);
++        } else {
++          DCHECK(source->IsFloatStackSlot() || source->IsDoubleStackSlot());
++          __ Ldr(dst, src);
+         }
+       }
+       return;
+@@ -4958,7 +4962,7 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
+     case MoveType::kStackToStack: {
+       MemOperand src = g.ToMemOperand(source, masm());
+       MemOperand dst = g.ToMemOperand(destination, masm());
+-      if (source->IsSimd128StackSlot()) {
++      if (source->IsSimd128StackSlot() && destination->IsSimd128StackSlot()) {
+         UseScratchRegisterScope scope(masm());
+         VRegister temp = scope.AcquireQ();
+         __ Ldr(temp, src);
+diff --git a/src/compiler/backend/gap-resolver.cc b/src/compiler/backend/gap-resolver.cc
+index e5d479e8245c19eee56d839e7d1db33e3d31e236..dd7ab756027bbf58f4a4cf00193bc5deb397d94c 100644
+--- a/src/compiler/backend/gap-resolver.cc
++++ b/src/compiler/backend/gap-resolver.cc
+@@ -61,6 +61,7 @@ void GapResolver::Resolve(ParallelMove* moves) {
+     if (!move->IsEliminated()) PerformMove(moves, move);
+   }
+   assembler_->PopTempStackSlots();
++  DCHECK_EQ(assembler_->temp_slots_, 0);
+ }
+ 
+ // Check if a 2-move cycle is a swap. This is not always the case, for instance:
+@@ -70,12 +71,16 @@ void GapResolver::Resolve(ParallelMove* moves) {
+ //
+ // The two stack operands conflict but start at a different stack offset, so a
+ // swap would be incorrect.
+-// In general, swapping is allowed if the conflicting operands:
+-// - Have the same representation, and
+-// - Are the same register, or are stack slots with the same index
++// In general, swapping is allowed if:
++// - The conflicting operands have the same representation and are the same
++//   register, or are stack slots with the same index, and
++// - The two swapped locations have the same representation (otherwise swapping
++//   a wider register with a narrower stack slot would access past the slot).
+ bool IsSwap(MoveOperands* move1, MoveOperands* move2) {
+   return move1->source() == move2->destination() &&
+-         move2->source() == move1->destination();
++         move2->source() == move1->destination() &&
++         LocationOperand::cast(move1->source()).representation() ==
++             LocationOperand::cast(move1->destination()).representation();
+ }
+ 
+ void GapResolver::PerformCycle(const std::vector<MoveOperands*>& cycle) {
+@@ -109,8 +114,18 @@ void GapResolver::PerformCycle(const std::vector<MoveOperands*>& cycle) {
+   // register used during the move cycle, the platform implements
+   // {SetPendingMove}, which marks the registers needed for the given moves.
+   // {MoveToTempLocation} will then choose the location accordingly.
+-  MachineRepresentation rep =
++  MachineRepresentation src_rep =
++      LocationOperand::cast(move1->source()).representation();
++  MachineRepresentation dst_rep =
+       LocationOperand::cast(move1->destination()).representation();
++  // Floating-point moves may have mixed representations (e.g. from same-as-
++  // input SIMD splat/extract instructions or identity moves). Size the
++  // temporary by the source representation so that Push and Pop agree on the
++  // number of stack slots and wider sources preserve upper lanes in registers.
++  // General-purpose moves keep the destination representation because 32-bit
++  // sources may hold 64-bit values due to virtual register renaming.
++  MachineRepresentation rep = IsFloatingPoint(src_rep) ? src_rep : dst_rep;
++  DCHECK_EQ(ElementSizeInPointers(src_rep), ElementSizeInPointers(rep));
+   for (size_t i = 0; i < cycle.size() - 1; ++i) {
+     assembler_->SetPendingMove(cycle[i]);
+   }
+diff --git a/src/compiler/backend/ia32/code-generator-ia32.cc b/src/compiler/backend/ia32/code-generator-ia32.cc
+index 32b8743a1b440f29eda1555c684f70c29ffa1b9d..3773bfd0211fa7e6acb4eede1f57d410302ee864 100644
+--- a/src/compiler/backend/ia32/code-generator-ia32.cc
++++ b/src/compiler/backend/ia32/code-generator-ia32.cc
+@@ -4476,7 +4476,8 @@ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
+   if (dest->IsRegister()) {
+     frame_access_state()->IncreaseSPDelta(-dropped_slots);
+     __ pop(g.ToRegister(dest));
+-  } else if (dest->IsStackSlot() || dest->IsFloatStackSlot()) {
++  } else if ((dest->IsStackSlot() || dest->IsFloatStackSlot()) &&
++             dropped_slots == 1) {
+     frame_access_state()->IncreaseSPDelta(-dropped_slots);
+     __ pop(g.ToOperand(dest));
+   } else {
+@@ -4487,6 +4488,7 @@ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
+     __ add(esp, Immediate(dropped_slots * kSystemPointerSize));
+   }
+   temp_slots_ -= dropped_slots;
++  DCHECK_GE(temp_slots_, 0);
+ }
+ 
+ void CodeGenerator::PopTempStackSlots() {
+@@ -4558,8 +4560,13 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
+       } else {
+         DCHECK(source->IsFPRegister());
+         XMMRegister src = g.ToDoubleRegister(source);
+-        MachineRepresentation rep =
++        MachineRepresentation src_rep =
+             LocationOperand::cast(source)->representation();
++        MachineRepresentation dst_rep =
++            LocationOperand::cast(destination)->representation();
++        MachineRepresentation rep =
++            ElementSizeInBytes(dst_rep) < ElementSizeInBytes(src_rep) ? dst_rep
++                                                                      : src_rep;
+         if (rep == MachineRepresentation::kFloat32) {
+           __ Movss(dst, src);
+         } else if (rep == MachineRepresentation::kFloat64) {
+@@ -4598,8 +4605,13 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
+         __ push(src);
+         __ pop(dst);
+       } else {
+-        MachineRepresentation rep =
++        MachineRepresentation src_rep =
+             LocationOperand::cast(source)->representation();
++        MachineRepresentation dst_rep =
++            LocationOperand::cast(destination)->representation();
++        MachineRepresentation rep =
++            ElementSizeInBytes(dst_rep) < ElementSizeInBytes(src_rep) ? dst_rep
++                                                                      : src_rep;
+         if (rep == MachineRepresentation::kFloat32) {
+           __ Movss(kScratchDoubleReg, src);
+           __ Movss(dst, kScratchDoubleReg);
+diff --git a/src/compiler/backend/loong64/code-generator-loong64.cc b/src/compiler/backend/loong64/code-generator-loong64.cc
+index 5456aff2c1f398bebbbac38b8ac99f1dc8d3876e..05194e3798cf1f1ebb1ae36eae4af043e7650467 100644
+--- a/src/compiler/backend/loong64/code-generator-loong64.cc
++++ b/src/compiler/backend/loong64/code-generator-loong64.cc
+@@ -5306,6 +5306,7 @@ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
+     __ Add_d(sp, sp, Operand(dropped_slots * kSystemPointerSize));
+   }
+   temp_slots_ -= dropped_slots;
++  DCHECK_GE(temp_slots_, 0);
+ }
+ 
+ void CodeGenerator::PopTempStackSlots() {
+diff --git a/src/compiler/backend/mips64/code-generator-mips64.cc b/src/compiler/backend/mips64/code-generator-mips64.cc
+index 0a33c998003f55977a976dedc057f62226914670..424fab8d7ac7a789853ab53ecd75b99c8491d29a 100644
+--- a/src/compiler/backend/mips64/code-generator-mips64.cc
++++ b/src/compiler/backend/mips64/code-generator-mips64.cc
+@@ -4531,6 +4531,7 @@ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
+     __ Daddu(sp, sp, Operand(dropped_slots * kSystemPointerSize));
+   }
+   temp_slots_ -= dropped_slots;
++  DCHECK_GE(temp_slots_, 0);
+ }
+ 
+ void CodeGenerator::PopTempStackSlots() {
+diff --git a/src/compiler/backend/ppc/code-generator-ppc.cc b/src/compiler/backend/ppc/code-generator-ppc.cc
+index 621be2d3bce025b65c84f01068a613349c96c59f..d4319347b7833b5037b122ae8e4497e1d1d9ae29 100644
+--- a/src/compiler/backend/ppc/code-generator-ppc.cc
++++ b/src/compiler/backend/ppc/code-generator-ppc.cc
+@@ -3511,7 +3511,8 @@ AllocatedOperand CodeGenerator::Push(InstructionOperand* source) {
+ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
+   int dropped_slots = ElementSizeInPointers(rep);
+   PPCOperandConverter g(this, nullptr);
+-  if (dest->IsFloatStackSlot() || dest->IsDoubleStackSlot()) {
++  if ((dest->IsFloatStackSlot() || dest->IsDoubleStackSlot()) &&
++      dropped_slots == 1) {
+     frame_access_state()->IncreaseSPDelta(-dropped_slots);
+     UseScratchRegisterScope temps(masm());
+     Register scratch = temps.Acquire();
+@@ -3525,6 +3526,7 @@ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
+     __ addi(sp, sp, Operand(dropped_slots * kSystemPointerSize));
+   }
+   temp_slots_ -= dropped_slots;
++  DCHECK_GE(temp_slots_, 0);
+ }
+ 
+ void CodeGenerator::PopTempStackSlots() {
+diff --git a/src/compiler/backend/riscv/code-generator-riscv.cc b/src/compiler/backend/riscv/code-generator-riscv.cc
+index d9d5238457c71f0cb137be0b913c157e8c6e6a84..9060d0a3e3bb068c15c07b34bb7225fbcd5e8790 100644
+--- a/src/compiler/backend/riscv/code-generator-riscv.cc
++++ b/src/compiler/backend/riscv/code-generator-riscv.cc
+@@ -6136,6 +6136,7 @@ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
+     __ AddWord(sp, sp, Operand(dropped_slots * kSystemPointerSize));
+   }
+   temp_slots_ -= dropped_slots;
++  DCHECK_GE(temp_slots_, 0);
+ }
+ 
+ void CodeGenerator::PopTempStackSlots() {
+diff --git a/src/compiler/backend/s390/code-generator-s390.cc b/src/compiler/backend/s390/code-generator-s390.cc
+index cf5c840dca321c855bd90b7a74748022f0c3d29a..b3eec32a807075b5e18dbb6daf6c651d1095e194 100644
+--- a/src/compiler/backend/s390/code-generator-s390.cc
++++ b/src/compiler/backend/s390/code-generator-s390.cc
+@@ -3827,7 +3827,8 @@ AllocatedOperand CodeGenerator::Push(InstructionOperand* source) {
+ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
+   int dropped_slots = ElementSizeInPointers(rep);
+   S390OperandConverter g(this, nullptr);
+-  if (dest->IsFloatStackSlot() || dest->IsDoubleStackSlot()) {
++  if ((dest->IsFloatStackSlot() || dest->IsDoubleStackSlot()) &&
++      dropped_slots == 1) {
+     frame_access_state()->IncreaseSPDelta(-dropped_slots);
+     __ Pop(r1);
+     __ StoreU64(r1, g.ToMemOperand(dest));
+@@ -3839,6 +3840,7 @@ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
+     __ lay(sp, MemOperand(sp, dropped_slots * kSystemPointerSize));
+   }
+   temp_slots_ -= dropped_slots;
++  DCHECK_GE(temp_slots_, 0);
+ }
+ 
+ void CodeGenerator::PopTempStackSlots() {
+diff --git a/src/compiler/backend/x64/code-generator-x64.cc b/src/compiler/backend/x64/code-generator-x64.cc
+index e1a79565aef9e29e21686a6539cbff82dd2b5367..cd41fc90e4693c23a74ad71b011a2fb6209e4615 100644
+--- a/src/compiler/backend/x64/code-generator-x64.cc
++++ b/src/compiler/backend/x64/code-generator-x64.cc
+@@ -8524,8 +8524,9 @@ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
+   if (dest->IsRegister()) {
+     frame_access_state()->IncreaseSPDelta(-dropped_slots);
+     __ popq(g.ToRegister(dest));
+-  } else if (dest->IsStackSlot() || dest->IsFloatStackSlot() ||
+-             dest->IsDoubleStackSlot()) {
++  } else if ((dest->IsStackSlot() || dest->IsFloatStackSlot() ||
++              dest->IsDoubleStackSlot()) &&
++             dropped_slots == 1) {
+     frame_access_state()->IncreaseSPDelta(-dropped_slots);
+     __ popq(g.ToOperand(dest));
+   } else {
+@@ -8536,6 +8537,7 @@ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
+     __ addq(rsp, Immediate(dropped_slots * kSystemPointerSize));
+   }
+   temp_slots_ -= dropped_slots;
++  DCHECK_GE(temp_slots_, 0);
+ }
+ 
+ void CodeGenerator::PopTempStackSlots() {
+@@ -8739,19 +8741,18 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
+       } else {
+         DCHECK(source->IsFPRegister());
+         XMMRegister src = g.ToDoubleRegister(source);
+-        MachineRepresentation rep =
++        MachineRepresentation src_rep =
+             LocationOperand::cast(source)->representation();
++        MachineRepresentation dst_rep =
++            LocationOperand::cast(destination)->representation();
++        MachineRepresentation rep =
++            ElementSizeInBytes(dst_rep) < ElementSizeInBytes(src_rep) ? dst_rep
++                                                                      : src_rep;
+         if (rep == MachineRepresentation::kSimd128) {
+           __ Movups(dst, src);
+         } else if (rep == MachineRepresentation::kSimd256) {
+           CpuFeatureScope avx_scope(masm(), AVX);
+-          // Whether the ymm source should be used as a xmm.
+-          if (source->IsSimd256Register() &&
+-              destination->IsSimd128StackSlot()) {
+-            __ vmovups(dst, g.ToSimd128Register(source));
+-          } else {
+-            __ vmovups(dst, g.ToSimd256Register(source));
+-          }
++          __ vmovups(dst, g.ToSimd256Register(source));
+         } else {
+           __ Movsd(dst, src);
+         }
+@@ -8802,21 +8803,20 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
+         // 32-bit on the stack.
+         __ movq(dst, kScratchRegister);
+       } else {
+-        MachineRepresentation rep =
++        MachineRepresentation src_rep =
+             LocationOperand::cast(source)->representation();
++        MachineRepresentation dst_rep =
++            LocationOperand::cast(destination)->representation();
++        MachineRepresentation rep =
++            ElementSizeInBytes(dst_rep) < ElementSizeInBytes(src_rep) ? dst_rep
++                                                                      : src_rep;
+         if (rep == MachineRepresentation::kSimd128) {
+           __ Movups(kScratchDoubleReg, src);
+           __ Movups(dst, kScratchDoubleReg);
+         } else if (rep == MachineRepresentation::kSimd256) {
+           CpuFeatureScope avx_scope(masm(), AVX);
+-          if (source->IsSimd256StackSlot() &&
+-              destination->IsSimd128StackSlot()) {
+-            __ vmovups(kScratchDoubleReg, src);
+-            __ vmovups(dst, kScratchDoubleReg);
+-          } else {
+-            __ vmovups(kScratchSimd256Reg, src);
+-            __ vmovups(dst, kScratchSimd256Reg);
+-          }
++          __ vmovups(kScratchSimd256Reg, src);
++          __ vmovups(dst, kScratchSimd256Reg);
+         } else {
+           __ Movsd(kScratchDoubleReg, src);
+           __ Movsd(dst, kScratchDoubleReg);
+diff --git a/test/cctest/compiler/test-gap-resolver.cc b/test/cctest/compiler/test-gap-resolver.cc
+index e79ccec7ec308490a882abffa753f10a5f639c09..3aac184bf03eb7d0fada38a069d36129287bb417 100644
+--- a/test/cctest/compiler/test-gap-resolver.cc
++++ b/test/cctest/compiler/test-gap-resolver.cc
+@@ -253,31 +253,52 @@ class MoveInterpreter : public GapResolver::Assembler {
+     moves->AddMove(*source, stack_slot);
+     state_.ExecuteMove(zone_, source, &stack_slot);
+     sp_delta_ += new_slots;
++    temp_slots_ += new_slots;
+     return stack_slot;
+   }
+ 
+   void Pop(InstructionOperand* dest, MachineRepresentation rep) override {
+-    int new_slots = ElementSizeInPointers(rep);
+-    int temp_slot = kLastFrameSlotId + sp_delta_ + new_slots;
++    int dropped_slots = ElementSizeInPointers(rep);
++    int temp_slot = kLastFrameSlotId + sp_delta_;
+     AllocatedOperand stack_slot(LocationOperand::STACK_SLOT, rep, temp_slot);
+     state_.ExecuteMove(zone_, &stack_slot, dest);
+-    sp_delta_ -= new_slots;
++    sp_delta_ -= dropped_slots;
++    temp_slots_ -= dropped_slots;
++    CHECK_GE(temp_slots_, 0);
+   }
+ 
+   void PopTempStackSlots() override {
+-    sp_delta_ = 0;
++    if (temp_slots_ > 0) {
++      sp_delta_ -= temp_slots_;
++      temp_slots_ = 0;
++    }
++    CHECK_EQ(sp_delta_, 0);
+     state_.ClearTemps();
+   }
+ 
+   void MoveToTempLocation(InstructionOperand* source,
+                           MachineRepresentation rep) final {
+-    state_.MoveToTempLocation(*source);
++    if (pending_scratch_use_) {
++      Push(source);
++    } else {
++      state_.MoveToTempLocation(*source);
++    }
+   }
+   void MoveTempLocationTo(InstructionOperand* dest,
+                           MachineRepresentation rep) final {
+-    state_.MoveFromTempLocation(*dest);
++    if (pending_scratch_use_) {
++      Pop(dest, rep);
++      pending_scratch_use_ = false;
++    } else {
++      state_.MoveFromTempLocation(*dest);
++    }
++  }
++  void SetPendingMove(MoveOperands* move) final {
++    if (move->source().IsAnyStackSlot() &&
++        move->destination().IsAnyStackSlot()) {
++      pending_scratch_use_ = true;
++    }
+   }
+-  void SetPendingMove(MoveOperands* move) final {}
+   void AssembleMove(InstructionOperand* source,
+                     InstructionOperand* destination) override {
+     ParallelMove* moves = zone_->New<ParallelMove>(zone_);
+@@ -286,6 +307,8 @@ class MoveInterpreter : public GapResolver::Assembler {
+   }
+   void AssembleSwap(InstructionOperand* source,
+                     InstructionOperand* destination) override {
++    CHECK_EQ(LocationOperand::cast(source)->representation(),
++             LocationOperand::cast(destination)->representation());
+     ParallelMove* moves = zone_->New<ParallelMove>(zone_);
+     moves->AddMove(*source, *destination);
+     moves->AddMove(*destination, *source);
+@@ -301,6 +324,7 @@ class MoveInterpreter : public GapResolver::Assembler {
+   Zone* const zone_;
+   InterpreterState state_;
+   int sp_delta_ = 0;
++  bool pending_scratch_use_ = false;
+ };
+ 
+ class ParallelMoveCreator : public HandleAndZoneScope {
+@@ -656,6 +680,44 @@ TEST(ComplexParallelMoves) {
+     };
+     RunTest(pmc.Create(moves), zone);
+   }
++  if (kFPAliasing == AliasingKind::kOverlap) {
++    auto f32_reg0 = AllocatedOperand(LocationOperand::REGISTER,
++                                     MachineRepresentation::kFloat32, 0);
++    auto s128_reg1 = AllocatedOperand(LocationOperand::REGISTER,
++                                      MachineRepresentation::kSimd128, 1);
++    auto f32_reg1 = AllocatedOperand(LocationOperand::REGISTER,
++                                     MachineRepresentation::kFloat32, 1);
++    // Cycle with a stack-to-stack move and a narrower-to-wider FP move.
++    {
++      std::vector<InstructionOperand> moves = {
++          s128_reg,  s128_1,     // -
++          s128_1,    s128_5,     // -
++          s128_5,    s128_reg1,  // -
++          s128_reg1, f32_reg0    // -
++      };
++      RunTest(pmc.Create(moves), zone());
++    }
++    // Cycle with a stack-to-stack move and a wider-to-narrower FP move.
++    {
++      std::vector<InstructionOperand> moves = {
++          s128_reg, s128_1,    // -
++          s128_1,   s128_5,    // -
++          s128_5,   f32_reg1,  // -
++          f32_reg1, s128_reg   // -
++      };
++      RunTest(pmc.Create(moves), zone());
++    }
++    // A 2-move cycle between mixed-width FP operands must not use AssembleSwap.
++    {
++      auto f64_slot = AllocatedOperand(LocationOperand::STACK_SLOT,
++                                       MachineRepresentation::kFloat64, 1);
++      std::vector<InstructionOperand> moves = {
++          s128_reg, f64_slot,  // -
++          f64_slot, s128_reg   // -
++      };
++      RunTest(pmc.Create(moves), zone());
++    }
++  }
+ }
+ 
+ TEST(FuzzResolver) {

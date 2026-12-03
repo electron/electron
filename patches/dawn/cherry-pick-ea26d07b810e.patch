@@ -1,0 +1,743 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dneto <dneto@google.com>
+Date: Thu, 12 Nov 2026 09:36:31 -0800
+Subject: [ir] prevent infinite loops: ensure loop increment survives backends
+
+Ensure the loop counter increment always survives through
+to the backend.
+
+If the loop body ends in unreachable, replace it with
+"continue".
+
+This fixes a bug where DXC can deduce a loop has no break,
+and then errors out.
+
+FXC fails on one graphicsfuzz test case.
+
+Fixed: 582926979
+Change-Id: Ia37e6c1fe3d1b0cf08950b7371bf5ee66a6a6964
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/358675
+Commit-Queue: David Neto <dneto@google.com>
+Commit-Queue: James Price <jrprice@google.com>
+Auto-Submit: David Neto <dneto@google.com>
+Reviewed-by: James Price <jrprice@google.com>
+
+Electron adaptation notes (44-x-y): the test-only file(s) test/tint/loops/nested_loops.wgsl.expected.spvasm, test/tint/loops/nested_loops_robustness.wgsl.expected.spvasm conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/src/tint/lang/core/ir/transform/prevent_infinite_loops.cc b/src/tint/lang/core/ir/transform/prevent_infinite_loops.cc
+index 939e059bae12c4b31ec2b7bac64ecb5811e99a8e..2d90c65ac4d22d35979c5d96a74cc5db1c1923ec 100644
+--- a/src/tint/lang/core/ir/transform/prevent_infinite_loops.cc
++++ b/src/tint/lang/core/ir/transform/prevent_infinite_loops.cc
+@@ -97,6 +97,13 @@ struct State {
+             });
+         });
+ 
++        // Ensure the continuing block survives to the backend. Backend
++        // compilers must see the loop counter increment.
++        if (auto* unreachable = loop->Body()->Terminator()->As<Unreachable>()) {
++            b.InsertBefore(unreachable, [&] { b.Continue(loop); });
++            unreachable->Destroy();
++        }
++
+         // Increment the index variable at the top of the continuing block.
+         if (loop->Continuing()->IsEmpty()) {
+             loop->Continuing()->Append(b.NextIteration(loop));
+diff --git a/src/tint/lang/core/ir/transform/prevent_infinite_loops_test.cc b/src/tint/lang/core/ir/transform/prevent_infinite_loops_test.cc
+index e265d432ad2411a3630ba3b45554bb35eab4941e..d1bf3be54975fab136ba78f8cc0ed7b7fb0fad9d 100644
+--- a/src/tint/lang/core/ir/transform/prevent_infinite_loops_test.cc
++++ b/src/tint/lang/core/ir/transform/prevent_infinite_loops_test.cc
+@@ -846,5 +846,93 @@ TEST_F(IR_PreventInfiniteLoopsTest, LoopResults) {
+     EXPECT_EQ(expect, str());
+ }
+ 
++TEST_F(IR_PreventInfiniteLoopsTest, InfiniteLoop_BodyEndIsUnreachable) {
++    auto* func = b.Function("func", ty.void_());
++    b.Append(func->Block(), [&] {  //
++        auto* loop = b.Loop();
++        b.Append(loop->Initializer(), [&] {
++            b.NextIteration(loop);
++
++            b.Append(loop->Body(), [&] {
++                // This actual case from the bug is more complex.
++                auto* ifelse = b.If(true);
++                b.Append(ifelse->True(), [&] {  //
++                    b.Return(func);
++                });
++                // This is the key property.
++                b.Unreachable();
++            });
++        });
++        b.Return(func);
++    });
++
++    auto* src = R"(
++%func = func():void {
++  $B1: {
++    loop [i: $B2, b: $B3] {  # loop_1
++      $B2: {  # initializer
++        next_iteration  # -> $B3
++      }
++      $B3: {  # body
++        if true [t: $B4] {  # if_1
++          $B4: {  # true
++            ret
++          }
++        }
++        unreachable
++      }
++    }
++    ret
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%func = func():void {
++  $B1: {
++    loop [i: $B2, b: $B3, c: $B4] {  # loop_1
++      $B2: {  # initializer
++        %tint_loop_idx:ptr<function, vec2<u32>, read_write> = var vec2<u32>(4294967295u)
++        next_iteration  # -> $B3
++      }
++      $B3: {  # body
++        %3:vec2<u32> = load %tint_loop_idx
++        %4:vec2<bool> = eq %3, vec2<u32>(0u)
++        %5:bool = all %4
++        if %5 [t: $B5] {  # if_1
++          $B5: {  # true
++            exit_loop  # loop_1
++          }
++        }
++        if true [t: $B6] {  # if_2
++          $B6: {  # true
++            ret
++          }
++        }
++        continue  # -> $B4
++      }
++      $B4: {  # continuing
++        %6:u32 = load_vector_element %tint_loop_idx, 0u
++        %tint_low_inc:u32 = sub %6, 1u
++        store_vector_element %tint_loop_idx, 0u, %tint_low_inc
++        %8:bool = eq %tint_low_inc, 4294967295u
++        %tint_carry:u32 = convert %8
++        %10:u32 = load_vector_element %tint_loop_idx, 1u
++        %11:u32 = sub %10, %tint_carry
++        store_vector_element %tint_loop_idx, 1u, %11
++        next_iteration  # -> $B3
++      }
++    }
++    ret
++  }
++}
++)";
++
++    Run(PreventInfiniteLoops);
++
++    EXPECT_EQ(expect, str());
++}
++
+ }  // namespace
+ }  // namespace tint::core::ir::transform
+diff --git a/test/tint/bug/tint/2201.wgsl.expected.dxc.hlsl b/test/tint/bug/tint/2201.wgsl.expected.dxc.hlsl
+index 42d96efbb860aaa048dc258958d866e5267507a0..aaf3305d79f16ae1c71f1ab6753b57a00d9b258b 100644
+--- a/test/tint/bug/tint/2201.wgsl.expected.dxc.hlsl
++++ b/test/tint/bug/tint/2201.wgsl.expected.dxc.hlsl
+@@ -16,7 +16,12 @@ void main() {
+       } else {
+         break;
+       }
+-      /* unreachable */
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+ }
+diff --git a/test/tint/bug/tint/2201.wgsl.expected.fxc.hlsl b/test/tint/bug/tint/2201.wgsl.expected.fxc.hlsl
+index 42d96efbb860aaa048dc258958d866e5267507a0..aaf3305d79f16ae1c71f1ab6753b57a00d9b258b 100644
+--- a/test/tint/bug/tint/2201.wgsl.expected.fxc.hlsl
++++ b/test/tint/bug/tint/2201.wgsl.expected.fxc.hlsl
+@@ -16,7 +16,12 @@ void main() {
+       } else {
+         break;
+       }
+-      /* unreachable */
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+ }
+diff --git a/test/tint/bug/tint/2201.wgsl.expected.glsl b/test/tint/bug/tint/2201.wgsl.expected.glsl
+index 265b21a8d78da9c413a53e9479c7d68496e0382f..936235713384358a34d595d2fb0b07bf5dec9373 100644
+--- a/test/tint/bug/tint/2201.wgsl.expected.glsl
++++ b/test/tint/bug/tint/2201.wgsl.expected.glsl
+@@ -17,7 +17,12 @@ void main() {
+       } else {
+         break;
+       }
+-      /* unreachable */
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+ }
+diff --git a/test/tint/bug/tint/2201.wgsl.expected.msl b/test/tint/bug/tint/2201.wgsl.expected.msl
+index 6646dd85d65772b127961e5fa083b53f3ad8ca98..b844d640a269588ed3d9d2172b799ea966078e36 100644
+--- a/test/tint/bug/tint/2201.wgsl.expected.msl
++++ b/test/tint/bug/tint/2201.wgsl.expected.msl
+@@ -18,7 +18,12 @@ kernel void v() {
+       } else {
+         break;
+       }
+-      /* unreachable */
++      {
++        uint const tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint const tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+ }
+diff --git a/test/tint/bug/tint/2201.wgsl.expected.spvasm b/test/tint/bug/tint/2201.wgsl.expected.spvasm
+index 208442d7f684d37618ca452d05b773977bc2d28b..e6a35db63a036cb78b648a2f6b743fcce2a3fb16 100644
+--- a/test/tint/bug/tint/2201.wgsl.expected.spvasm
++++ b/test/tint/bug/tint/2201.wgsl.expected.spvasm
+@@ -55,7 +55,7 @@
+          %26 = OpLabel
+                OpBranch %9
+          %24 = OpLabel
+-               OpUnreachable
++               OpBranch %7
+           %7 = OpLabel
+          %28 = OpAccessChain %_ptr_Function_uint %tint_loop_idx %uint_0
+          %31 = OpLoad %uint %28 None
+diff --git a/test/tint/bug/tint/2202.wgsl.expected.dxc.hlsl b/test/tint/bug/tint/2202.wgsl.expected.dxc.hlsl
+index c4c5a1af49c7418500e57790e7f8ac6c565f4fc0..42472c2dc53414b0ec2808aaebce6f09deeebbb1 100644
+--- a/test/tint/bug/tint/2202.wgsl.expected.dxc.hlsl
++++ b/test/tint/bug/tint/2202.wgsl.expected.dxc.hlsl
+@@ -20,7 +20,12 @@ void main() {
+           return;
+         }
+       }
+-      /* unreachable */
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/bug/tint/2202.wgsl.expected.fxc.hlsl b/test/tint/bug/tint/2202.wgsl.expected.fxc.hlsl
+index c4c5a1af49c7418500e57790e7f8ac6c565f4fc0..42472c2dc53414b0ec2808aaebce6f09deeebbb1 100644
+--- a/test/tint/bug/tint/2202.wgsl.expected.fxc.hlsl
++++ b/test/tint/bug/tint/2202.wgsl.expected.fxc.hlsl
+@@ -20,7 +20,12 @@ void main() {
+           return;
+         }
+       }
+-      /* unreachable */
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/bug/tint/2202.wgsl.expected.glsl b/test/tint/bug/tint/2202.wgsl.expected.glsl
+index 2d9d3556bb8a959eed3925e0825e72fd56cf5c16..578f1acc35624eb2c430244f96fee18148d07902 100644
+--- a/test/tint/bug/tint/2202.wgsl.expected.glsl
++++ b/test/tint/bug/tint/2202.wgsl.expected.glsl
+@@ -21,7 +21,12 @@ void main() {
+           return;
+         }
+       }
+-      /* unreachable */
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/bug/tint/2202.wgsl.expected.msl b/test/tint/bug/tint/2202.wgsl.expected.msl
+index 771f1f1e3797ca7e45ec470927d3ff67294c2df3..560fc08d58ab42b879db90ca4183ab53a59ff289 100644
+--- a/test/tint/bug/tint/2202.wgsl.expected.msl
++++ b/test/tint/bug/tint/2202.wgsl.expected.msl
+@@ -22,7 +22,12 @@ kernel void v() {
+           return;
+         }
+       }
+-      /* unreachable */
++      {
++        uint const tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint const tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/bug/tint/2202.wgsl.expected.spvasm b/test/tint/bug/tint/2202.wgsl.expected.spvasm
+index eb18ab2260b64cd01a047d3c777ca7110b6eac5f..34fc1cf3c140fe70f91fdcf1147dbbbad0416650 100644
+--- a/test/tint/bug/tint/2202.wgsl.expected.spvasm
++++ b/test/tint/bug/tint/2202.wgsl.expected.spvasm
+@@ -83,7 +83,7 @@
+                OpStore %57 %56 None
+                OpBranch %27
+          %28 = OpLabel
+-               OpUnreachable
++               OpBranch %7
+           %7 = OpLabel
+          %29 = OpAccessChain %_ptr_Function_uint %tint_loop_idx %uint_0
+          %32 = OpLoad %uint %29 None
+diff --git a/test/tint/bug/tint/354627692.wgsl.expected.dxc.hlsl b/test/tint/bug/tint/354627692.wgsl.expected.dxc.hlsl
+index 11f7110d4d12c895f63a5faae61a9000bf75affd..e3f4a2727de7cf4d7aea76e9d83da3d3d87f60e1 100644
+--- a/test/tint/bug/tint/354627692.wgsl.expected.dxc.hlsl
++++ b/test/tint/bug/tint/354627692.wgsl.expected.dxc.hlsl
+@@ -27,7 +27,12 @@ void main() {
+               i = asint((asuint(i) * asuint(int(2))));
+               break;
+             }
+-            /* unreachable */
++            {
++              uint tint_low_inc_1 = (tint_loop_idx_1.x - 1u);
++              tint_loop_idx_1.x = tint_low_inc_1;
++              uint tint_carry_1 = uint((tint_low_inc_1 == 4294967295u));
++              tint_loop_idx_1.y = (tint_loop_idx_1.y - tint_carry_1);
++            }
+           }
+         }
+         if ((i > int(10))) { break; }
+diff --git a/test/tint/bug/tint/354627692.wgsl.expected.fxc.hlsl b/test/tint/bug/tint/354627692.wgsl.expected.fxc.hlsl
+index 11f7110d4d12c895f63a5faae61a9000bf75affd..e3f4a2727de7cf4d7aea76e9d83da3d3d87f60e1 100644
+--- a/test/tint/bug/tint/354627692.wgsl.expected.fxc.hlsl
++++ b/test/tint/bug/tint/354627692.wgsl.expected.fxc.hlsl
+@@ -27,7 +27,12 @@ void main() {
+               i = asint((asuint(i) * asuint(int(2))));
+               break;
+             }
+-            /* unreachable */
++            {
++              uint tint_low_inc_1 = (tint_loop_idx_1.x - 1u);
++              tint_loop_idx_1.x = tint_low_inc_1;
++              uint tint_carry_1 = uint((tint_low_inc_1 == 4294967295u));
++              tint_loop_idx_1.y = (tint_loop_idx_1.y - tint_carry_1);
++            }
+           }
+         }
+         if ((i > int(10))) { break; }
+diff --git a/test/tint/bug/tint/354627692.wgsl.expected.glsl b/test/tint/bug/tint/354627692.wgsl.expected.glsl
+index fd5dc019f903c937827575df555ef31da59cc399..44dbcdf144f94cf21fe7aea223a88eca891dc221 100644
+--- a/test/tint/bug/tint/354627692.wgsl.expected.glsl
++++ b/test/tint/bug/tint/354627692.wgsl.expected.glsl
+@@ -33,7 +33,12 @@ void main() {
+               i = int((v_2 * uint(2)));
+               break;
+             }
+-            /* unreachable */
++            {
++              uint tint_low_inc_1 = (tint_loop_idx_1.x - 1u);
++              tint_loop_idx_1.x = tint_low_inc_1;
++              uint tint_carry_1 = uint((tint_low_inc_1 == 4294967295u));
++              tint_loop_idx_1.y = (tint_loop_idx_1.y - tint_carry_1);
++            }
+           }
+         }
+         if ((i > 10)) { break; }
+diff --git a/test/tint/bug/tint/354627692.wgsl.expected.msl b/test/tint/bug/tint/354627692.wgsl.expected.msl
+index e6da9bb2489463f7de6b8f39f75423711aceeb1f..bf3cbfa98002ea54c637c8a2f28b0bbb2d929020 100644
+--- a/test/tint/bug/tint/354627692.wgsl.expected.msl
++++ b/test/tint/bug/tint/354627692.wgsl.expected.msl
+@@ -33,7 +33,12 @@ kernel void v(device int* v_1 [[buffer(0)]]) {
+               i = as_type<int>((as_type<uint>(i) * as_type<uint>(2)));
+               break;
+             }
+-            /* unreachable */
++            {
++              uint const tint_low_inc_1 = (tint_loop_idx_1.x - 1u);
++              tint_loop_idx_1.x = tint_low_inc_1;
++              uint const tint_carry_1 = uint((tint_low_inc_1 == 4294967295u));
++              tint_loop_idx_1.y = (tint_loop_idx_1.y - tint_carry_1);
++            }
+           }
+         }
+         if ((i > 10)) { break; }
+diff --git a/test/tint/bug/tint/354627692.wgsl.expected.spvasm b/test/tint/bug/tint/354627692.wgsl.expected.spvasm
+index 26d19af8b14d8567997129aa75d3c7474805ca0b..150ee70dbdf9e7d63faf7c733e9f5907d3b9ab1f 100644
+--- a/test/tint/bug/tint/354627692.wgsl.expected.spvasm
++++ b/test/tint/bug/tint/354627692.wgsl.expected.spvasm
+@@ -119,7 +119,7 @@
+                OpStore %i %88 None
+                OpBranch %52
+          %65 = OpLabel
+-               OpBranch %52
++               OpBranch %50
+          %50 = OpLabel
+          %68 = OpAccessChain %_ptr_Function_uint %tint_loop_idx_0 %uint_0
+          %69 = OpLoad %uint %68 None
+diff --git a/test/tint/loops/nested_loops.wgsl.expected.dxc.hlsl b/test/tint/loops/nested_loops.wgsl.expected.dxc.hlsl
+index b368765b12947005dd1763f2c29b26ce1ffd386f..c7ab587cfeffaaf35cadc5a31650c92fae602f64 100644
+--- a/test/tint/loops/nested_loops.wgsl.expected.dxc.hlsl
++++ b/test/tint/loops/nested_loops.wgsl.expected.dxc.hlsl
+@@ -30,8 +30,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return int(0);
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops.wgsl.expected.fxc.hlsl b/test/tint/loops/nested_loops.wgsl.expected.fxc.hlsl
+index b368765b12947005dd1763f2c29b26ce1ffd386f..c7ab587cfeffaaf35cadc5a31650c92fae602f64 100644
+--- a/test/tint/loops/nested_loops.wgsl.expected.fxc.hlsl
++++ b/test/tint/loops/nested_loops.wgsl.expected.fxc.hlsl
+@@ -30,8 +30,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return int(0);
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops.wgsl.expected.glsl b/test/tint/loops/nested_loops.wgsl.expected.glsl
+index 3cbba45a8a9df013200a40c9baaf7a963ea11625..1a03d4035da83d340613a3af3ceea76fdcb2862c 100644
+--- a/test/tint/loops/nested_loops.wgsl.expected.glsl
++++ b/test/tint/loops/nested_loops.wgsl.expected.glsl
+@@ -33,8 +33,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return 0;
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops.wgsl.expected.msl b/test/tint/loops/nested_loops.wgsl.expected.msl
+index dfc60fe456d0ebcbc51b20fdb9fab2e920546b5c..d07cda38937aaaccfbf2ab7f776b4fe15cb8aad7 100644
+--- a/test/tint/loops/nested_loops.wgsl.expected.msl
++++ b/test/tint/loops/nested_loops.wgsl.expected.msl
+@@ -32,8 +32,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return 0;
++      {
++        uint const tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint const tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops_robustness.wgsl.expected.dxc.hlsl b/test/tint/loops/nested_loops_robustness.wgsl.expected.dxc.hlsl
+index b368765b12947005dd1763f2c29b26ce1ffd386f..c7ab587cfeffaaf35cadc5a31650c92fae602f64 100644
+--- a/test/tint/loops/nested_loops_robustness.wgsl.expected.dxc.hlsl
++++ b/test/tint/loops/nested_loops_robustness.wgsl.expected.dxc.hlsl
+@@ -30,8 +30,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return int(0);
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops_robustness.wgsl.expected.fxc.hlsl b/test/tint/loops/nested_loops_robustness.wgsl.expected.fxc.hlsl
+index b368765b12947005dd1763f2c29b26ce1ffd386f..c7ab587cfeffaaf35cadc5a31650c92fae602f64 100644
+--- a/test/tint/loops/nested_loops_robustness.wgsl.expected.fxc.hlsl
++++ b/test/tint/loops/nested_loops_robustness.wgsl.expected.fxc.hlsl
+@@ -30,8 +30,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return int(0);
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops_robustness.wgsl.expected.glsl b/test/tint/loops/nested_loops_robustness.wgsl.expected.glsl
+index 3cbba45a8a9df013200a40c9baaf7a963ea11625..1a03d4035da83d340613a3af3ceea76fdcb2862c 100644
+--- a/test/tint/loops/nested_loops_robustness.wgsl.expected.glsl
++++ b/test/tint/loops/nested_loops_robustness.wgsl.expected.glsl
+@@ -33,8 +33,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return 0;
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops_robustness.wgsl.expected.msl b/test/tint/loops/nested_loops_robustness.wgsl.expected.msl
+index dfc60fe456d0ebcbc51b20fdb9fab2e920546b5c..d07cda38937aaaccfbf2ab7f776b4fe15cb8aad7 100644
+--- a/test/tint/loops/nested_loops_robustness.wgsl.expected.msl
++++ b/test/tint/loops/nested_loops_robustness.wgsl.expected.msl
+@@ -32,8 +32,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return 0;
++      {
++        uint const tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint const tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops_with_continuing.wgsl.expected.dxc.hlsl b/test/tint/loops/nested_loops_with_continuing.wgsl.expected.dxc.hlsl
+index 077edad6b6061f0d74dbfc45ddcebdadfea9cc02..d26eb809901f00d4e75a364a76b65421ca19a491 100644
+--- a/test/tint/loops/nested_loops_with_continuing.wgsl.expected.dxc.hlsl
++++ b/test/tint/loops/nested_loops_with_continuing.wgsl.expected.dxc.hlsl
+@@ -29,8 +29,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return int(0);
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops_with_continuing.wgsl.expected.fxc.hlsl b/test/tint/loops/nested_loops_with_continuing.wgsl.expected.fxc.hlsl
+index 077edad6b6061f0d74dbfc45ddcebdadfea9cc02..d26eb809901f00d4e75a364a76b65421ca19a491 100644
+--- a/test/tint/loops/nested_loops_with_continuing.wgsl.expected.fxc.hlsl
++++ b/test/tint/loops/nested_loops_with_continuing.wgsl.expected.fxc.hlsl
+@@ -29,8 +29,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return int(0);
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops_with_continuing.wgsl.expected.glsl b/test/tint/loops/nested_loops_with_continuing.wgsl.expected.glsl
+index c74f679023833397d9bc5b2d7b1a7d26fa6495e9..8b42ea6c4905392530f35f274fbf42509587972a 100644
+--- a/test/tint/loops/nested_loops_with_continuing.wgsl.expected.glsl
++++ b/test/tint/loops/nested_loops_with_continuing.wgsl.expected.glsl
+@@ -31,8 +31,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return 0;
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops_with_continuing.wgsl.expected.msl b/test/tint/loops/nested_loops_with_continuing.wgsl.expected.msl
+index ff7a2202d87dddfbeca3e5587e31be1071b0be94..5ab27368055d1f41fde126df82d9f198fbb06ef8 100644
+--- a/test/tint/loops/nested_loops_with_continuing.wgsl.expected.msl
++++ b/test/tint/loops/nested_loops_with_continuing.wgsl.expected.msl
+@@ -31,8 +31,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return 0;
++      {
++        uint const tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint const tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops_with_continuing.wgsl.expected.spvasm b/test/tint/loops/nested_loops_with_continuing.wgsl.expected.spvasm
+index 407301cc834e98d6a804946df1d02bd664274500..d4e6c3335400dcaf0007cf273a1b050cf7bd06c4 100644
+--- a/test/tint/loops/nested_loops_with_continuing.wgsl.expected.spvasm
++++ b/test/tint/loops/nested_loops_with_continuing.wgsl.expected.spvasm
+@@ -144,7 +144,7 @@
+          %50 = OpLabel
+                OpBranch %18
+          %49 = OpLabel
+-               OpUnreachable
++               OpBranch %16
+          %16 = OpLabel
+          %51 = OpAccessChain %_ptr_Function_uint %tint_loop_idx %uint_0
+          %54 = OpLoad %uint %51 None
+diff --git a/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.dxc.hlsl b/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.dxc.hlsl
+index 077edad6b6061f0d74dbfc45ddcebdadfea9cc02..d26eb809901f00d4e75a364a76b65421ca19a491 100644
+--- a/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.dxc.hlsl
++++ b/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.dxc.hlsl
+@@ -29,8 +29,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return int(0);
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.fxc.hlsl b/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.fxc.hlsl
+index 077edad6b6061f0d74dbfc45ddcebdadfea9cc02..d26eb809901f00d4e75a364a76b65421ca19a491 100644
+--- a/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.fxc.hlsl
++++ b/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.fxc.hlsl
+@@ -29,8 +29,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return int(0);
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.glsl b/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.glsl
+index c74f679023833397d9bc5b2d7b1a7d26fa6495e9..8b42ea6c4905392530f35f274fbf42509587972a 100644
+--- a/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.glsl
++++ b/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.glsl
+@@ -31,8 +31,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return 0;
++      {
++        uint tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.msl b/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.msl
+index ff7a2202d87dddfbeca3e5587e31be1071b0be94..5ab27368055d1f41fde126df82d9f198fbb06ef8 100644
+--- a/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.msl
++++ b/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.msl
+@@ -31,8 +31,12 @@ int f() {
+           }
+         }
+       }
+-      /* unreachable */
+-      return 0;
++      {
++        uint const tint_low_inc = (tint_loop_idx.x - 1u);
++        tint_loop_idx.x = tint_low_inc;
++        uint const tint_carry = uint((tint_low_inc == 4294967295u));
++        tint_loop_idx.y = (tint_loop_idx.y - tint_carry);
++      }
+     }
+   }
+   /* unreachable */
+diff --git a/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.spvasm b/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.spvasm
+index 407301cc834e98d6a804946df1d02bd664274500..d4e6c3335400dcaf0007cf273a1b050cf7bd06c4 100644
+--- a/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.spvasm
++++ b/test/tint/loops/nested_loops_with_continuing_robustness.wgsl.expected.spvasm
+@@ -144,7 +144,7 @@
+          %50 = OpLabel
+                OpBranch %18
+          %49 = OpLabel
+-               OpUnreachable
++               OpBranch %16
+          %16 = OpLabel
+          %51 = OpAccessChain %_ptr_Function_uint %tint_loop_idx %uint_0
+          %54 = OpLoad %uint %51 None
+diff --git a/test/tint/vk-gl-cts/graphicsfuzz/disc-and-add-in-func-in-loop/0-opt.wgsl.expected.fxc.hlsl b/test/tint/vk-gl-cts/graphicsfuzz/disc-and-add-in-func-in-loop/0-opt.wgsl.expected.fxc.hlsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..43c2f195844a76516f768322277558177b66e719
+--- /dev/null
++++ b/test/tint/vk-gl-cts/graphicsfuzz/disc-and-add-in-func-in-loop/0-opt.wgsl.expected.fxc.hlsl
+@@ -0,0 +1,10 @@
++SKIP: FAIL
++
++    <scrubbed_path>(22,5-15): warning X3557: loop only executes for 0 iteration(s), forcing loop to unroll
++    <scrubbed_path>(39,13-23): warning X3557: loop only executes for 0 iteration(s), forcing loop to unroll
++    <scrubbed_path>(54,17-27): warning X3557: loop only executes for 0 iteration(s), forcing loop to unroll
++    <scrubbed_path>(54,17-27): warning X3557: loop only executes for 0 iteration(s), forcing loop to unroll
++    <scrubbed_path>(39,13-23): warning X3557: loop only executes for 0 iteration(s), forcing loop to unroll
++    <scrubbed_path>(54,17-27): warning X3557: loop only executes for 0 iteration(s), forcing loop to unroll
++    <scrubbed_path>(54,17-27): warning X3557: loop only executes for 0 iteration(s), forcing loop to unroll
++    error X8000: Validation Error: source component 3 in temp r2 not initialized. Opcode #42 (count is 1-based)

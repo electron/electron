@@ -1,0 +1,215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mason Freed <masonf@chromium.org>
+Date: Mon, 26 Oct 2026 23:45:24 -0700
+Subject: Defer HTMLPlugInElement image loads from style recalc to a task
+
+Previously, HTMLPlugInElement::CustomStyleForLayoutObject() invoked
+ImageLoader::UpdateFromElement(kUpdateNormal) directly during style
+recalculation. When an <object> or <embed> transitioned to an image
+type with a cached broken or immediate image resource, ImageLoader took
+the synchronous load path inside style recalc, synchronously firing
+error events or triggering HTMLObjectElement::RenderFallbackContent()
+and DetachLayoutTree() while the style engine was in the middle of
+recalculating style.
+
+Add ImageLoader::kUpdateFromTask (guarded by
+HTMLPlugInDeferStyleRecalcImageLoad) to post the image load update as a
+DOM manipulation task while keeping the document load event delayed
+until the task runs, and update
+Document::InitiateStyleOrLayoutDependentLoadForPrint() to also wait on
+IsDelayingLoadEvent().
+
+Fixed: 575053155
+Bug: 575053155
+Change-Id: I55acfa7c5a7331248fd396776f51679064f2bf85
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8639987
+Reviewed-by: Christoph Schwering <schwering@google.com>
+Reviewed-by: Noam Rosenthal <nrosenthal@google.com>
+Commit-Queue: Noam Rosenthal <nrosenthal@google.com>
+Auto-Submit: Mason Freed <masonf@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1727790}
+
+Electron adaptation notes (44-x-y): the test-only file(s) components/autofill/content/renderer/form_autofill_util_browsertest.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index 52e938b63c7a449137366eb33e27ed19cba1f69f..9587981735ab7411994fe3aeab398466cf47ad0d 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -3676,6 +3676,9 @@ bool Document::InitiateStyleOrLayoutDependentLoadForPrint() {
+     GetStyleEngine().UpdateViewportSize();
+     UpdateStyleAndLayout(DocumentUpdateReason::kPrinting);
+ 
++    if (RuntimeEnabledFeatures::HTMLPlugInDeferStyleRecalcImageLoadEnabled()) {
++      return fetcher_->BlockingRequestCount() > 0 || IsDelayingLoadEvent();
++    }
+     return fetcher_->BlockingRequestCount() > 0;
+   }
+ 
+diff --git a/third_party/blink/renderer/core/html/html_object_element_test.cc b/third_party/blink/renderer/core/html/html_object_element_test.cc
+index cc7812d0c7f5c6df2d4f11973e6ce059cbb0ed4c..dfdd7e1e83d0c26c6d886bd6c5db89f5e4bcb262 100644
+--- a/third_party/blink/renderer/core/html/html_object_element_test.cc
++++ b/third_party/blink/renderer/core/html/html_object_element_test.cc
+@@ -13,7 +13,9 @@
+ #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
+ #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
+ #include "third_party/blink/renderer/core/testing/sim/sim_test.h"
++#include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
+ #include "third_party/blink/renderer/platform/testing/task_environment.h"
++#include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+ 
+ namespace blink {
+ 
+@@ -72,4 +74,28 @@ TEST_F(HTMLObjectElementSimTest, NoLoadOnEnsureComputedStyle) {
+   // performed for 'file.png'.
+ }
+ 
++TEST_F(HTMLObjectElementSimTest, NoSyncLoadInCustomStyleForLayoutObject) {
++  SimRequest request("https://example.com/test.html", "text/html");
++  SimSubresourceRequest image_request("https://example.com/file.png",
++                                      "image/png");
++  LoadURL("https://example.com/test.html");
++  request.Complete(R"HTML(
++     <!doctype html>
++     <div id='container' style='display: none'>
++       <object id='obj' data='file.png' type='image/png'></object>
++     </div>
++  )HTML");
++
++  Element* container = GetElementById("container");
++  ASSERT_TRUE(container);
++  container->removeAttribute(html_names::kStyleAttr);
++  GetDocument().UpdateStyleAndLayoutTree();
++
++  EXPECT_EQ(0, GetDocument().Fetcher()->BlockingRequestCount());
++
++  test::RunPendingTasks();
++  EXPECT_EQ(1, GetDocument().Fetcher()->BlockingRequestCount());
++  image_request.Complete("");
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/html/html_plugin_element.cc b/third_party/blink/renderer/core/html/html_plugin_element.cc
+index fafc63545f15efe55b90f03962b78a1078144a62..c64cb8211c6974abd1f2a5b169bf5df1851b6c92 100644
+--- a/third_party/blink/renderer/core/html/html_plugin_element.cc
++++ b/third_party/blink/renderer/core/html/html_plugin_element.cc
+@@ -943,8 +943,11 @@ const ComputedStyle* HTMLPlugInElement::CustomStyleForLayoutObject(
+     if (!image_loader_) {
+       image_loader_ = MakeGarbageCollected<HTMLImageLoader>(this);
+     }
+-    image_loader_->UpdateFromElement(ImageLoader::kUpdateNormal,
+-                                     /* force_blocking */ true);
++    image_loader_->UpdateFromElement(
++        RuntimeEnabledFeatures::HTMLPlugInDeferStyleRecalcImageLoadEnabled()
++            ? ImageLoader::kUpdateFromTask
++            : ImageLoader::kUpdateNormal,
++        /* force_blocking */ true);
+   }
+   return style;
+ }
+diff --git a/third_party/blink/renderer/core/loader/image_loader.cc b/third_party/blink/renderer/core/loader/image_loader.cc
+index dd4828c0772799cc43295c4eea661086ea36d1ad..df2a31cdee97c9b627453513d7e32ddb1f35c436 100644
+--- a/third_party/blink/renderer/core/loader/image_loader.cc
++++ b/third_party/blink/renderer/core/loader/image_loader.cc
+@@ -391,8 +391,14 @@ inline void ImageLoader::EnqueueImageLoadingMicroTask(
+     UpdateFromElementBehavior update_behavior) {
+   auto task = std::make_unique<Task>(this, update_behavior);
+   pending_task_ = task->GetWeakPtr();
+-  element_->GetDocument().GetAgent().event_loop()->EnqueueMicrotask(
+-      BindOnce(&Task::Run, std::move(task)));
++  if (update_behavior == kUpdateFromTask) {
++    element_->GetDocument()
++        .GetTaskRunner(TaskType::kDOMManipulation)
++        ->PostTask(FROM_HERE, BindOnce(&Task::Run, std::move(task)));
++  } else {
++    element_->GetDocument().GetAgent().event_loop()->EnqueueMicrotask(
++        BindOnce(&Task::Run, std::move(task)));
++  }
+   delay_until_do_update_from_element_ =
+       std::make_unique<IncrementLoadEventDelayCount>(element_->GetDocument());
+ }
+@@ -671,7 +677,8 @@ void ImageLoader::UpdateFromElement(UpdateFromElementBehavior update_behavior,
+ 
+   const KURL image_source_kurl = ImageSourceToKURL(image_source_url);
+   if (ShouldLoadImmediately(image_source_kurl) &&
+-      update_behavior != kUpdateFromMicrotask) {
++      update_behavior != kUpdateFromMicrotask &&
++      update_behavior != kUpdateFromTask) {
+     DoUpdateFromElement(element_->GetExecutionContext()->GetCurrentWorld(),
+                         update_behavior, &image_source_kurl, UpdateType::kSync,
+                         force_blocking);
+diff --git a/third_party/blink/renderer/core/loader/image_loader.h b/third_party/blink/renderer/core/loader/image_loader.h
+index 41365db132fb6be01c324798fa55eac68172fc2c..9bf4a5cb8d2505b4bdfded615ced1712fc37f25c 100644
+--- a/third_party/blink/renderer/core/loader/image_loader.h
++++ b/third_party/blink/renderer/core/loader/image_loader.h
+@@ -64,6 +64,10 @@ class CORE_EXPORT ImageLoader : public GarbageCollected<ImageLoader>,
+     // mechanism. We can't update synchronously, because doing so may invalidate
+     // style, which is forbidden from lazy load callbacks.
+     kUpdateFromMicrotask,
++    // This is the behavior when the update is triggered during style recalc
++    // (HTMLPlugInElement::CustomStyleForLayoutObject). Queue a task rather than
++    // updating synchronously during style recalc.
++    kUpdateFromTask,
+     // This should be the update behavior when the resource was changed (via
+     // 'src', 'srcset' or 'sizes'). Starts a new load even if a previous load of
+     // the same resource have failed, to match Firefox's behavior.
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 41c3af178a17c63712f7ebd2ed9ed3ea572cae3f..71a80369b4d021eef700de7a05e2e73a2d5d0568 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -3636,6 +3636,14 @@
+       name: "HTMLParserYieldByUserTiming",
+       status: "test",
+     },
++    {
++      // Defers image loads triggered from
++      // HTMLPlugInElement::CustomStyleForLayoutObject to a DOM manipulation
++      // task instead of loading synchronously during style recalc.
++      // https://crbug.com/575053155
++      name: "HTMLPlugInDeferStyleRecalcImageLoad",
++      status: "stable",
++    },
+     {
+       // When enabled, specifies visual affordances for printing such as headers,
+       // footers and page numbers, to be PDF annotations.
+diff --git a/third_party/blink/web_tests/external/wpt/html/semantics/embedded-content/the-object-element/object-image-style-recalc-fallback.html b/third_party/blink/web_tests/external/wpt/html/semantics/embedded-content/the-object-element/object-image-style-recalc-fallback.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..f8f5aca1936d8ebe4edda2ad1f303da2a27d80e4
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/html/semantics/embedded-content/the-object-element/object-image-style-recalc-fallback.html
+@@ -0,0 +1,36 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<link rel="author" href="mailto:masonf@chromium.org">
++<link rel="help" href="https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<object id="obj" data="/common/blank.html"><span id="fallback">Fallback</span></object>
++
++<script>
++async_test(t => {
++  const obj = document.getElementById("obj");
++  const fallback = document.getElementById("fallback");
++  obj.addEventListener("load", t.step_func(() => {
++    let pagehideFired = false;
++    obj.contentWindow.addEventListener("pagehide", () => {
++      pagehideFired = true;
++    });
++
++    obj.style.display = "none";
++    obj.offsetTop;
++    assert_false(pagehideFired, "pagehide should not fire when display becomes none");
++
++    obj.addEventListener("error", t.step_func_done(() => {
++      assert_true(pagehideFired, "pagehide should have fired when switching to fallback");
++      assert_greater_than(fallback.offsetWidth, 0, "fallback content should be rendered");
++    }), { once: true });
++
++    obj.data = "data:image/png,invalid";
++    obj.type = "image/png";
++    obj.style.display = "inline";
++    getComputedStyle(obj).display;
++    assert_false(pagehideFired, "pagehide should not fire synchronously before the queued DOM manipulation task runs");
++  }), { once: true });
++}, "Redetermining what <object> represents when data and rendering change must be queued on the DOM manipulation task source");
++</script>

@@ -1,0 +1,608 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nidhi Jaju <nidhijaju@chromium.org>
+Date: Wed, 25 Nov 2026 20:28:06 -0800
+Subject: Reland "disk_cache: Use rename in POSIX MoveCache and check cleanup
+ in RestartCache"
+
+This is a reland of commit 13b9f13fabb4cbf0eb5a14df4d5e3a23e511804f.
+
+The original change broke
+CacheUtilTest.CleanupDirectorySucceedsWhenTargetDirectoryIsInaccessible
+on macOS 13-15 CI builders. On macOS < 26, rename(2) returns EACCES on
+a mode-0 directory, so the test previously passed only because
+base::Move() fell back to CopyDirectory() and ignored the failed
+deletion of the source directory. Update the test to make a child
+directory inaccessible on macOS so MoveCache() can rename cache_dir_
+while asynchronous deletion still encounters an inaccessible directory,
+and assert that cache_dir_ is actually moved away on non-ChromeOS.
+
+Original change's description:
+> disk_cache: Use rename in POSIX MoveCache and check cleanup in RestartCache
+>
+> MoveDirectoryToTemporaryDirectory always moves a cache directory to a
+> sibling path in the same parent directory, so cross-device copy
+> fallback is unnecessary. Update POSIX disk_cache::MoveCache to validate
+> the source and destination paths and use base::ReplaceFile instead of
+> base::Move.
+>
+> Also update disk_cache::DeleteCache to return a boolean result and
+> avoid enumerating non-directory paths when remove_folder is false, and
+> update BackendImpl::RestartCache to check the cleanup result before
+> calling SyncInit(), keeping the backend cleanly disabled if cleanup
+> fails.
+>
+> Bug: 578691708
+> Change-Id: If4b80cad2b722433f67bbd70e34cb792f8f307af
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8850535
+> Reviewed-by: Adam Rice <ricea@chromium.org>
+> Commit-Queue: Nidhi Jaju <nidhijaju@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1753615}
+
+Bug: 578691708
+Cq-Include-Trybots: luci.chromium.try:mac15-arm64-rel
+Change-Id: I3870a1705c0a85c533269cd6d43b2e167e7c1c65
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8855296
+Commit-Queue: Nidhi Jaju <nidhijaju@chromium.org>
+Reviewed-by: Adam Rice <ricea@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1755328}
+
+Electron adaptation notes (44-x-y): net/disk_cache/cache_util.cc conflicts were context drift only and were resolved by hand: the removal of the now-unused base/files/file_enumerator.h include was applied, but the surrounding base/byte_size.h include from upstream context was not added (not present on this branch); the GetTempCacheName() IsLink check was braced to match the fix (this branch still used an unbraced single-line if); the DeleteCache() body was replaced by the fix version verbatim. All other hunks (cache_util.h signature/docs and internal::DeleteCacheContents declaration, the POSIX openat/fstatat/unlinkat-based DeleteCacheContents and rename-only MoveCache, the Windows DeleteCacheContents/MoveCache checks, MoveDirectoryToTemporaryDirectory symlink check, and the BackendImpl RestartCache/CleanupCache/SelfCheck/OnSyncBackendOpComplete hardening) applied verbatim. net/disk_cache/cache_util_unittest.cc: ours taken (test-only, context drift); net/disk_cache/backend_unittest.cc merged cleanly.
+
+diff --git a/net/disk_cache/backend_unittest.cc b/net/disk_cache/backend_unittest.cc
+index 080826078bcec1a55364956e8998f4725c9a69d5..fd785f5cf90afbaf24d5ee6caa4330a7c8a113aa 100644
+--- a/net/disk_cache/backend_unittest.cc
++++ b/net/disk_cache/backend_unittest.cc
+@@ -7,10 +7,12 @@
+ #include <algorithm>
+ #include <memory>
+ #include <optional>
++#include <string>
+ #include <string_view>
+ 
+ #include "base/containers/queue.h"
+ #include "base/files/file.h"
++#include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+@@ -6215,3 +6217,108 @@ TEST_F(DiskCacheTest, TimeToInitDiskCache) {
+   histogram_tester.ExpectTotalCount("HttpCache.TimeToInitDiskCache", 1);
+ }
+ #endif  // !BUILDFLAG(IS_FUCHSIA)
++
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA)
++TEST_F(DiskCacheBackendTest, RestartCacheStaysDisabledOnCleanupFailure) {
++  DisableIntegrityCheck();
++  ASSERT_TRUE(CopyTestCache("bad_rankings"));
++  DisableFirstCleanup();
++  InitCache();
++
++  disk_cache::Entry* entry1 = nullptr;
++  disk_cache::Entry* entry2 = nullptr;
++  std::unique_ptr<TestIterator> iter = CreateIterator();
++  ASSERT_THAT(iter->OpenNextEntry(&entry1), IsOk());
++
++  base::ScopedTempDir external_dir;
++  ASSERT_TRUE(external_dir.CreateUniqueTempDir());
++  const base::FilePath sample_file =
++      external_dir.GetPath().AppendASCII("sample_data.txt");
++  ASSERT_TRUE(base::WriteFile(sample_file, "sample_data"));
++
++  const base::FilePath parent_dir = cache_path_.DirName();
++  const base::FilePath moved_cache = parent_dir.AppendASCII("moved_cache");
++  ASSERT_TRUE(base::ReplaceFile(cache_path_, moved_cache, /*error=*/nullptr));
++  ASSERT_TRUE(base::CreateSymbolicLink(external_dir.GetPath(), cache_path_));
++
++  // Trigger a restart after closing the last open entry.
++  EXPECT_NE(net::OK, iter->OpenNextEntry(&entry2));
++  entry1->Close();
++  FlushQueueForTest();
++  FlushQueueForTest();
++  RunUntilIdle();
++
++  EXPECT_FALSE(base::PathExists(parent_dir.AppendASCII("old_cache_000")));
++  int external_entry_count = 0;
++  base::FileEnumerator ext_enum(external_dir.GetPath(), /*recursive=*/false,
++                                base::FileEnumerator::FILES |
++                                    base::FileEnumerator::DIRECTORIES |
++                                    base::FileEnumerator::SHOW_SYM_LINKS);
++  for (base::FilePath p = ext_enum.Next(); !p.empty(); p = ext_enum.Next()) {
++    EXPECT_EQ(p, sample_file);
++    ++external_entry_count;
++  }
++  EXPECT_EQ(1, external_entry_count);
++
++  std::string contents;
++  ASSERT_TRUE(base::ReadFileToString(sample_file, &contents));
++  EXPECT_EQ("sample_data", contents);
++
++  // Subsequent operations should fail cleanly without crashing.
++  disk_cache::Entry* third_entry = nullptr;
++  EXPECT_NE(net::OK, CreateEntry("third_entry", &third_entry));
++  if (third_entry) {
++    third_entry->Close();
++  }
++  EXPECT_NE(net::OK, DoomAllEntries());
++  FlushQueueForTest();
++  RunUntilIdle();
++
++  ResetCaches();
++  RunUntilIdle();
++  ASSERT_TRUE(base::DeletePathRecursively(cache_path_));
++  ASSERT_TRUE(base::CreateDirectory(cache_path_));
++}
++
++TEST_F(DiskCacheBackendTest, DoomAllEntriesStaysDisabledOnCleanupFailure) {
++  DisableIntegrityCheck();
++  InitCache();
++
++  disk_cache::Entry* entry = nullptr;
++  ASSERT_THAT(CreateEntry("first_entry", &entry), IsOk());
++  entry->Close();
++  FlushQueueForTest();
++
++  base::ScopedTempDir external_dir;
++  ASSERT_TRUE(external_dir.CreateUniqueTempDir());
++  const base::FilePath sample_file =
++      external_dir.GetPath().AppendASCII("sample_data.txt");
++  ASSERT_TRUE(base::WriteFile(sample_file, "sample_data"));
++
++  const base::FilePath moved_cache =
++      cache_path_.DirName().AppendASCII("moved_cache");
++  ASSERT_TRUE(base::ReplaceFile(cache_path_, moved_cache, /*error=*/nullptr));
++  ASSERT_TRUE(base::CreateSymbolicLink(external_dir.GetPath(), cache_path_));
++
++  EXPECT_NE(net::OK, DoomAllEntries());
++  FlushQueueForTest();
++  RunUntilIdle();
++
++  std::string contents;
++  ASSERT_TRUE(base::ReadFileToString(sample_file, &contents));
++  EXPECT_EQ("sample_data", contents);
++  EXPECT_FALSE(base::PathExists(external_dir.GetPath().AppendASCII("index")));
++  EXPECT_FALSE(base::PathExists(external_dir.GetPath().AppendASCII("data_0")));
++
++  EXPECT_NE(net::OK, CreateEntry("after_doom", &entry));
++  if (entry) {
++    entry->Close();
++  }
++
++  ResetCaches();
++  RunUntilIdle();
++  ASSERT_TRUE(base::DeletePathRecursively(cache_path_));
++  ASSERT_TRUE(base::CreateDirectory(cache_path_));
++}
++#endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) &&
++        // !BUILDFLAG(IS_FUCHSIA)
+diff --git a/net/disk_cache/blockfile/backend_impl.cc b/net/disk_cache/blockfile/backend_impl.cc
+index 73cfee8b6d0a1922972fdde13ff9a6b1ca2a0d9c..4dd6abfcd709fef4793b5aecc576fc73d8e125d9 100644
+--- a/net/disk_cache/blockfile/backend_impl.cc
++++ b/net/disk_cache/blockfile/backend_impl.cc
+@@ -925,9 +925,10 @@ void BackendImpl::OnEntryDestroyEnd() {
+ 
+ void BackendImpl::OnSyncBackendOpComplete() {
+   if (consider_evicting_at_op_end_) {
+-    if (data_->header.num_bytes > max_size_ && !read_only_ &&
+-        (up_ticks_ > kTrimDelay || user_flags_ & kNoRandom))
++    if (!disabled_ && data_ && data_->header.num_bytes > max_size_ &&
++        !read_only_ && (up_ticks_ > kTrimDelay || user_flags_ & kNoRandom)) {
+       eviction_.TrimCache(false);
++    }
+     consider_evicting_at_op_end_ = false;
+   }
+ }
+@@ -1203,7 +1204,7 @@ base::RepeatingTimer* BackendImpl::GetTimerForTest() {
+ }
+ 
+ int BackendImpl::SelfCheck() {
+-  if (!init_) {
++  if (!init_ || !data_) {
+     LOG(ERROR) << "Init failed";
+     return ERR_INIT_FAILED;
+   }
+@@ -1566,6 +1567,9 @@ void BackendImpl::StoreStats() {
+ 
+ void BackendImpl::RestartCache(bool failure) {
+   TRACE_EVENT0("disk_cache", "BackendImpl::RestartCache");
++  if (!data_ || !index_) {
++    return;
++  }
+ 
+   int64_t errors = stats_.GetCounter(Stats::FATAL_ERROR);
+   int64_t full_dooms = stats_.GetCounter(Stats::DOOM_CACHE);
+@@ -1573,23 +1577,34 @@ void BackendImpl::RestartCache(bool failure) {
+   int64_t last_report = stats_.GetCounter(Stats::LAST_REPORT);
+ 
+   PrepareForRestart();
++  bool cleanup_succeeded = false;
+   if (failure) {
+     DCHECK(!num_refs_);
+     DCHECK(open_entries_.empty());
+-    CleanupDirectorySync(path_);
++    cleanup_succeeded = CleanupDirectorySync(path_);
+   } else {
+-    DeleteCache(path_, false);
++    cleanup_succeeded = DeleteCache(path_, /*remove_folder=*/false);
+   }
+ 
+-  // Don't call Init() if directed by the unit test: we are simulating a failure
+-  // trying to re-enable the cache.
++  // Don't call Init() if directed by the unit test, or if cleaning up the
++  // previous cache directory failed.
+   if (unit_test_) {
+     init_ = true;  // Let the destructor do proper cleanup.
+-  } else if (SyncInit() == net::OK) {
++  } else if (cleanup_succeeded && SyncInit() == net::OK) {
+     stats_.SetCounter(Stats::FATAL_ERROR, errors);
+     stats_.SetCounter(Stats::DOOM_CACHE, full_dooms);
+     stats_.SetCounter(Stats::DOOM_RECENT, partial_dooms);
+     stats_.SetCounter(Stats::LAST_REPORT, last_report);
++  } else {
++    disabled_ = true;
++    consider_evicting_at_op_end_ = false;
++    timer_.reset();
++    data_ = nullptr;
++    index_table_ = {};
++    index_ = nullptr;
++    block_files_.CloseFiles();
++    rankings_.Reset();
++    init_ = true;  // Let CleanupCache() drain any in-flight I/O.
+   }
+ }
+ 
+@@ -1602,10 +1617,16 @@ void BackendImpl::PrepareForRestart() {
+     new_eviction_ = false;
+ 
+   disabled_ = true;
+-  data_->header.crash = 0;
+-  index_->Flush();
++  consider_evicting_at_op_end_ = false;
++  if (data_) {
++    data_->header.crash = 0;
++  }
++  if (index_) {
++    index_->Flush();
++  }
+   index_ = nullptr;
+   data_ = nullptr;
++  index_table_ = {};
+   block_files_.CloseFiles();
+   rankings_.Reset();
+   init_ = false;
+diff --git a/net/disk_cache/cache_util.cc b/net/disk_cache/cache_util.cc
+index 173cee1dbee04af2ac5f7b17809068a89c4f3bec..e343e1e4377ef9354b8e302eb8bb70e74042b3b3 100644
+--- a/net/disk_cache/cache_util.cc
++++ b/net/disk_cache/cache_util.cc
+@@ -6,7 +6,6 @@
+ 
+ #include <limits>
+ 
+-#include "base/files/file_enumerator.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/files/safe_base_name.h"
+@@ -53,8 +52,9 @@ base::FilePath GetTempCacheName(const base::FilePath& dirname,
+   // We'll attempt to have up to kMaxOldFolders folders for deletion.
+   for (int i = 0; i < kMaxOldFolders; i++) {
+     base::FilePath to_delete = GetPrefixedName(dirname, basename, i);
+-    if (!base::PathExists(to_delete))
++    if (!base::PathExists(to_delete) && !base::IsLink(to_delete)) {
+       return to_delete;
++    }
+   }
+   return base::FilePath();
+ }
+@@ -73,6 +73,9 @@ void CleanupTemporaryDirectories(const base::FilePath& path) {
+ }
+ 
+ bool MoveDirectoryToTemporaryDirectory(const base::FilePath& path) {
++  if (path.empty() || base::IsLink(path)) {
++    return false;
++  }
+   const base::FilePath dirname = path.DirName();
+   const std::optional<base::SafeBaseName> basename =
+       base::SafeBaseName::Create(path);
+@@ -140,24 +143,24 @@ BASE_FEATURE(kChangeGeneratedCodeCacheSizeExperiment,
+              "ChangeGeneratedCodeCacheSize",
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+-void DeleteCache(const base::FilePath& path, bool remove_folder) {
++bool DeleteCache(const base::FilePath& path, bool remove_folder) {
++  if (path.empty() || path.ReferencesParent()) {
++    return false;
++  }
++  const base::FilePath stripped_path = path.StripTrailingSeparators();
+   if (remove_folder) {
+-    if (!base::DeletePathRecursively(path))
++    if (!base::DeletePathRecursively(stripped_path)) {
+       LOG(WARNING) << "Unable to delete cache folder.";
+-    return;
++      return false;
++    }
++    return true;
+   }
+ 
+-  base::FileEnumerator iter(
+-      path,
+-      /* recursive */ false,
+-      base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
+-  for (base::FilePath file = iter.Next(); !file.value().empty();
+-       file = iter.Next()) {
+-    if (!base::DeletePathRecursively(file)) {
+-      LOG(WARNING) << "Unable to delete cache.";
+-      return;
+-    }
++  if (!internal::DeleteCacheContents(stripped_path)) {
++    LOG(WARNING) << "Unable to delete cache.";
++    return false;
+   }
++  return true;
+ }
+ 
+ void CleanupDirectory(const base::FilePath& path,
+diff --git a/net/disk_cache/cache_util.h b/net/disk_cache/cache_util.h
+index 5f3ada11734ad72671f9950e98cfa42cc758e445..8fc5218530e38ddcdcbc3384e9f1b77bec0e1b66 100644
+--- a/net/disk_cache/cache_util.h
++++ b/net/disk_cache/cache_util.h
+@@ -24,19 +24,28 @@ NET_EXPORT_PRIVATE BASE_DECLARE_FEATURE(
+     kChangeGeneratedCodeCacheSizeExperiment);
+ 
+ // Moves the cache files from the given path to another location.
+-// Fails if the destination exists already, or if it doesn't have
+-// permission for the operation.  This is basically a rename operation
+-// for the cache directory.  Returns true if successful.  On ChromeOS,
+-// this moves the cache contents, and leaves the empty cache
+-// directory.
++// Fails if `from_path` is not a regular directory, if the destination exists
++// already, or if it doesn't have permission for the operation. This is a rename
++// operation for the cache directory without a copy fallback. Returns true if
++// successful. On ChromeOS, this moves the cache contents, and leaves the empty
++// cache directory.
+ NET_EXPORT_PRIVATE bool MoveCache(const base::FilePath& from_path,
+                                   const base::FilePath& to_path);
+ 
+ // Deletes the cache files stored on |path|, and optionally also attempts to
+-// delete the folder itself.
+-NET_EXPORT_PRIVATE void DeleteCache(const base::FilePath& path,
++// delete the folder itself. Returns true if all targeted entries were deleted
++// or did not exist, and false on error.
++NET_EXPORT_PRIVATE bool DeleteCache(const base::FilePath& path,
+                                     bool remove_folder);
+ 
++namespace internal {
++// Deletes all entries inside `path` without removing `path` itself. `path` must
++// already have trailing separators stripped. Returns true if `path` does not
++// exist or all entries were deleted, and false if `path` is a symlink, is not a
++// directory, or deletion fails.
++bool DeleteCacheContents(const base::FilePath& path);
++}  // namespace internal
++
+ // Deletes the given directory recursively, asynchronously. `callback` will
+ // called with whether the operation succeeded.
+ // This is done by:
+diff --git a/net/disk_cache/cache_util_posix.cc b/net/disk_cache/cache_util_posix.cc
+index 9ed9cf8372f0636dbd9a68e160277db8ec9b3c76..3d751f8f5f3e6348d286f2f78e138dcde2b27cdb 100644
+--- a/net/disk_cache/cache_util_posix.cc
++++ b/net/disk_cache/cache_util_posix.cc
+@@ -4,15 +4,117 @@
+ 
+ #include "net/disk_cache/cache_util.h"
+ 
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <memory>
++#include <string_view>
++
+ #include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+ #include "base/logging.h"
++#include "base/posix/eintr_wrapper.h"
+ #include "base/strings/string_util.h"
++#include "base/threading/scoped_blocking_call.h"
+ #include "build/build_config.h"
+ 
+ namespace disk_cache {
+ 
++namespace {
++
++struct CloseDir {
++  void operator()(DIR* const dir) const {
++    if (dir) {
++      IGNORE_EINTR(closedir(dir));
++    }
++  }
++};
++
++bool DeleteDirectoryContents(int dir_fd);
++
++bool DeleteEntryAt(int at_fd, const char* name) {
++  struct stat st;
++  if (HANDLE_EINTR(fstatat(at_fd, name, &st, AT_SYMLINK_NOFOLLOW)) < 0) {
++    return errno == ENOENT;
++  }
++
++  if (!S_ISDIR(st.st_mode)) {
++    return unlinkat(at_fd, name, 0) == 0 || errno == ENOENT;
++  }
++
++  const int child_fd = HANDLE_EINTR(
++      openat(at_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
++  if (child_fd < 0) {
++    return errno == ENOENT;
++  }
++
++  if (!DeleteDirectoryContents(child_fd)) {
++    return false;
++  }
++
++  return unlinkat(at_fd, name, AT_REMOVEDIR) == 0 || errno == ENOENT;
++}
++
++// Takes ownership of `dir_fd` and deletes all entries inside it without
++// removing the directory itself or following symlinks.
++bool DeleteDirectoryContents(int dir_fd) {
++  const std::unique_ptr<DIR, CloseDir> dir(fdopendir(dir_fd));
++  if (!dir) {
++    IGNORE_EINTR(close(dir_fd));
++    return false;
++  }
++
++  while (true) {
++    errno = 0;
++    const dirent* const entry = readdir(dir.get());
++    if (!entry) {
++      break;
++    }
++
++    const std::string_view name(entry->d_name);
++    if (name == "." || name == "..") {
++      continue;
++    }
++
++    if (!DeleteEntryAt(dir_fd, entry->d_name)) {
++      return false;
++    }
++  }
++
++  return errno == 0;
++}
++
++}  // namespace
++
++namespace internal {
++
++bool DeleteCacheContents(const base::FilePath& path) {
++  base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
++                                                base::BlockingType::MAY_BLOCK);
++  const int dir_fd = HANDLE_EINTR(open(
++      path.value().c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
++  if (dir_fd < 0) {
++    return errno == ENOENT;
++  }
++  return DeleteDirectoryContents(dir_fd);
++}
++
++}  // namespace internal
++
+ bool MoveCache(const base::FilePath& from_path, const base::FilePath& to_path) {
++  if (from_path.empty() || to_path.empty() || from_path.ReferencesParent() ||
++      to_path.ReferencesParent()) {
++    return false;
++  }
++  const base::FilePath stripped_from = from_path.StripTrailingSeparators();
++  const base::FilePath stripped_to = to_path.StripTrailingSeparators();
++  if (base::IsLink(stripped_from) || !base::DirectoryExists(stripped_from) ||
++      base::IsLink(stripped_to) || base::PathExists(stripped_to)) {
++    return false;
++  }
+ #if BUILDFLAG(IS_CHROMEOS)
+   // For ChromeOS, we don't actually want to rename the cache
+   // directory, because if we do, then it'll get recreated through the
+@@ -20,23 +122,32 @@ bool MoveCache(const base::FilePath& from_path, const base::FilePath& to_path) {
+   // to see these directories anymore in an unmounted encrypted
+   // filesystem, so we just move each item in the cache to a new
+   // directory.
+-  if (!base::CreateDirectory(to_path)) {
++  if (!base::CreateDirectory(stripped_to) || base::IsLink(stripped_to)) {
+     LOG(ERROR) << "Unable to create destination cache directory.";
+     return false;
+   }
+-  base::FileEnumerator iter(from_path, false /* not recursive */,
+-      base::FileEnumerator::DIRECTORIES | base::FileEnumerator::FILES);
++  base::FileEnumerator iter(stripped_from, /*recursive=*/false,
++                            base::FileEnumerator::DIRECTORIES |
++                                base::FileEnumerator::FILES |
++                                base::FileEnumerator::SHOW_SYM_LINKS);
+   for (base::FilePath name = iter.Next(); !name.value().empty();
+        name = iter.Next()) {
+-    base::FilePath destination = to_path.Append(name.BaseName());
+-    if (!base::Move(name, destination)) {
++    if (base::IsLink(name) || base::IsLink(stripped_from) ||
++        base::IsLink(stripped_to)) {
++      LOG(ERROR) << "Unable to move cache item.";
++      return false;
++    }
++    base::FilePath destination = stripped_to.Append(name.BaseName());
++    if (!base::ReplaceFile(name, destination, /*error=*/nullptr)) {
+       LOG(ERROR) << "Unable to move cache item.";
+       return false;
+     }
+   }
+   return true;
+ #else
+-  return base::Move(from_path, to_path);
++  // The destination is on the same filesystem, so use ReplaceFile (rename)
++  // directly rather than base::Move's copy-and-delete fallback.
++  return base::ReplaceFile(stripped_from, stripped_to, /*error=*/nullptr);
+ #endif
+ }
+ 
+diff --git a/net/disk_cache/cache_util_win.cc b/net/disk_cache/cache_util_win.cc
+index 880079ac31d9c648e967a722d6eddcba2d503671..212d6e82b59d51d7cf34429ae1101067de1a2340 100644
+--- a/net/disk_cache/cache_util_win.cc
++++ b/net/disk_cache/cache_util_win.cc
+@@ -6,7 +6,9 @@
+ 
+ #include <windows.h>
+ 
++#include "base/files/file_enumerator.h"
+ #include "base/files/file_path.h"
++#include "base/files/file_util.h"
+ #include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/string_util.h"
+@@ -14,11 +16,48 @@
+ 
+ namespace disk_cache {
+ 
++namespace internal {
++
++bool DeleteCacheContents(const base::FilePath& path) {
++  const DWORD attr = ::GetFileAttributes(path.value().c_str());
++  if (attr == INVALID_FILE_ATTRIBUTES) {
++    const DWORD error = ::GetLastError();
++    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
++  }
++  if (!(attr & FILE_ATTRIBUTE_DIRECTORY) || base::IsLink(path)) {
++    return false;
++  }
++
++  base::FileEnumerator iter(
++      path, /*recursive=*/false,
++      base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
++  for (base::FilePath file = iter.Next(); !file.value().empty();
++       file = iter.Next()) {
++    if (!base::DeletePathRecursively(file)) {
++      return false;
++    }
++  }
++  return true;
++}
++
++}  // namespace internal
++
+ bool MoveCache(const base::FilePath& from_path, const base::FilePath& to_path) {
++  if (from_path.empty() || to_path.empty() || from_path.ReferencesParent() ||
++      to_path.ReferencesParent()) {
++    return false;
++  }
++  const base::FilePath stripped_from = from_path.StripTrailingSeparators();
++  const base::FilePath stripped_to = to_path.StripTrailingSeparators();
++  if (base::IsLink(stripped_from) || !base::DirectoryExists(stripped_from) ||
++      base::IsLink(stripped_to) || base::PathExists(stripped_to)) {
++    return false;
++  }
++
+   // I don't want to use the shell version of move because if something goes
+   // wrong, that version will attempt to move file by file and fail at the end.
+-  bool result =
+-      MoveFileEx(from_path.value().c_str(), to_path.value().c_str(), 0);
++  bool result = MoveFileEx(stripped_from.value().c_str(),
++                           stripped_to.value().c_str(), /*dwFlags=*/0);
+   base::UmaHistogramBoolean("DiskCache.MoveCacheToRestartCache.Windows",
+                             result);
+   if (!result) {

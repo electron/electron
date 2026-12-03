@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vladimir Levin <vmpstr@chromium.org>
+Date: Mon, 16 Nov 2026 11:12:48 -0800
+Subject: Avoid mutating TopLayerElements while iterating in DisplayLockContext
+
+DisplayLockContext::DetermineIfSubtreeHasTopLayerElement() iterates over
+Document::TopLayerElements() while walking up the flat tree via
+FlatTreeTraversal::ParentElement(). When a shadow root has a pending
+slot assignment recalc, FlatTreeTraversal::ParentElement() triggers
+SlotAssignment::RecalcAssignment(), which can mutate
+Document::TopLayerElements() during iteration:
+- If a top-layer element is unslotted, detaching its layout tree disposes
+  its ::backdrop pseudo-element and removes it from TopLayerElements().
+- If slot assignment recalc triggers a forced style recalc (such as when
+  moving an input with a suggested value into a canvas subtree), pending
+  ::backdrop pseudo-elements can be inserted into TopLayerElements(),
+  reallocating and freeing the vector backing during iteration.
+
+Resolve pending slot assignments up front before iterating over
+TopLayerElements()
+
+Bug: 584944291, 585394341
+Change-Id: I2fb32520ee096358ec1a6990c858b332980ce0af
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8805978
+Commit-Queue: Vladimir Levin <vmpstr@chromium.org>
+Reviewed-by: Rune Lillesveen <futhark@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1745918}
+
+Electron adaptation notes (44-x-y): display_lock_context.cc conflict in DetachDescendantTopLayerElements(): this branch's loop still uses `auto top_layer_elements`/`auto top_layer_element` and lacks the upstream `IsBackdropPseudoElement() && parentElement() == element_` early-continue that appears in the hunk context; resolved by inserting only the fix's `if (!top_layer_element->IsInTopLayer()) continue;` guard at the top of the existing loop body. The DetermineIfSubtreeHasTopLayerElement() hunk and the slot_assignment_engine.h include applied unchanged. Test file third_party/blink/renderer/core/display_lock/display_lock_context_test.cc dropped (took ours) due to context drift; the WPT crash test was kept.
+
+diff --git a/third_party/blink/renderer/core/display_lock/display_lock_context.cc b/third_party/blink/renderer/core/display_lock/display_lock_context.cc
+index a3bff0f5dcbe430e6d00f080d35ebbd8e274bedf..3f9bf70c4ad52722ef380762501bdb57a5fd3296 100644
+--- a/third_party/blink/renderer/core/display_lock/display_lock_context.cc
++++ b/third_party/blink/renderer/core/display_lock/display_lock_context.cc
+@@ -18,6 +18,7 @@
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/renderer/core/dom/slot_assignment_engine.h"
+ #include "third_party/blink/renderer/core/editing/frame_selection.h"
+ #include "third_party/blink/renderer/core/editing/selection_template.h"
+ #include "third_party/blink/renderer/core/execution_context/agent.h"
+@@ -1165,6 +1166,26 @@ void DisplayLockContext::DetermineIfSubtreeHasTopLayerElement() {
+   if (!ConnectedToView())
+     return;
+ 
++  if (document_->IsFlatTreeTraversalForbidden() ||
++      document_->IsInSlotAssignmentRecalc()) {
++    ScheduleTopLayerCheck();
++    return;
++  }
++
++  // FlatTreeTraversal::ParentElement() below can trigger a pending slot
++  // assignment recalc, which may mutate Document::TopLayerElements() (for
++  // example by detaching a newly unslotted top-layer element's layout tree and
++  // removing its ::backdrop, or by forcing a style recalc that inserts pending
++  // ::backdrop pseudo-elements and reallocates the vector backing). Resolve
++  // pending slot assignments up front before iterating over TopLayerElements().
++  document_->GetSlotAssignmentEngine().RecalcSlotAssignments();
++  // RecalcSlotAssignments() can synchronously dispatch blur/focusout events
++  // when clearing an input's suggested value in a canvas subtree
++  // (crbug.com/574469802), which may disconnect |element_|.
++  if (!ConnectedToView()) {
++    return;
++  }
++
+   ClearHasTopLayerElement();
+ 
+   // Iterate up the ancestor chain from each top layer element.
+@@ -1241,6 +1262,11 @@ void DisplayLockContext::DetachDescendantTopLayerElements() {
+   // traversing it. Instead of doing that, make a copy.
+   auto top_layer_elements = document_->TopLayerElements();
+   for (auto top_layer_element : top_layer_elements) {
++    // Detaching an outer top-layer element in an earlier iteration can dispose
++    // a nested top-layer element's ::backdrop and remove it from the top layer.
++    if (!top_layer_element->IsInTopLayer()) {
++      continue;
++    }
+     auto* ancestor = top_layer_element.Get();
+     while ((ancestor = FlatTreeTraversal::ParentElement(*ancestor))) {
+       if (ancestor == element_) {
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-contain/content-visibility/content-visibility-top-layer-pending-slot-assignment-crash.html b/third_party/blink/web_tests/external/wpt/css/css-contain/content-visibility/content-visibility-top-layer-pending-slot-assignment-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..3bdfb95704167b8d98c3a523a2f7953c3a7e0935
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-contain/content-visibility/content-visibility-top-layer-pending-slot-assignment-crash.html
+@@ -0,0 +1,36 @@
++<!doctype html>
++<html class="test-wait">
++<meta charset="utf-8">
++<title>CSS Content Visibility: top-layer check with pending slot assignment recalc does not crash</title>
++<link rel="help" href="https://drafts.csswg.org/css-contain/#content-visibility">
++<style>
++  #ticker { content-visibility: hidden; contain: layout style; width: 10px; height: 10px; }
++  dialog { width: 120px; height: 60px; }
++</style>
++<div id="host">
++  <template shadowrootmode="open">
++    <slot name="s">fallback</slot>
++  </template>
++  <dialog id="dlg1" slot="s">top layer 1</dialog>
++  <dialog id="dlg2" slot="s">top layer 2</dialog>
++</div>
++<div id="ticker"></div>
++<script>
++const dlg1 = document.getElementById('dlg1');
++const dlg2 = document.getElementById('dlg2');
++const ticker = document.getElementById('ticker');
++dlg1.showModal();
++dlg2.showModal();
++void document.body.offsetHeight;
++
++requestAnimationFrame(() => {
++  dlg1.setAttribute('slot', 'does-not-exist');
++  dlg2.setAttribute('slot', 'does-not-exist');
++  ticker.remove();
++  document.body.appendChild(ticker);
++  requestAnimationFrame(() => {
++    document.documentElement.classList.remove('test-wait');
++  });
++});
++</script>
++</html>
