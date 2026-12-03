@@ -211,7 +211,7 @@ index d32bb061c04a6d373d743491922431c322bd2816..24626cae225ee8913431a04051db024d
    }
  }
 diff --git a/src/compiler/turboshaft/turbolev-graph-builder.cc b/src/compiler/turboshaft/turbolev-graph-builder.cc
-index a6e00c86105e3f2419d2228740e0cbb1fe298095..21a419b545a67a5d39eb0bd55b96bfe407215b36 100644
+index ce70e2d7d038d7d7cf662f125d1cff5d14690e6c..4b0bde4381c3f0998240655ad76ff8c6a597e6dc 100644
 --- a/src/compiler/turboshaft/turbolev-graph-builder.cc
 +++ b/src/compiler/turboshaft/turbolev-graph-builder.cc
 @@ -2372,8 +2372,11 @@ class GraphBuildingNodeProcessor {
@@ -511,10 +511,10 @@ index ec33f43b1284393db3c0c430e181c3c248e7792b..75e9a56a929f0bdff1a63787dca16fd3
    // writes into this box rather than HeapNumber assignment.
    void CheckDescriptorConsidersNumbersMutable(TNode<Word32T> handler_word,
 diff --git a/src/ic/ic.cc b/src/ic/ic.cc
-index f6e7d6422a2732b2fb142b0c8c3a136592482fc9..d009f8b88968b5d733789bb793444ac1753f6ddb 100644
+index e95ff8d19b27a14392c42a381a683b9920162ea7..45c701aa7219871ae2795ebb8b160e3d870ea866 100644
 --- a/src/ic/ic.cc
 +++ b/src/ic/ic.cc
-@@ -2706,16 +2706,9 @@ MaybeObjectHandle StoreIC::ComputeHandler(LookupIterator* lookup) {
+@@ -2716,16 +2716,9 @@ MaybeObjectHandle StoreIC::ComputeHandler(LookupIterator* lookup) {
            return MaybeObjectHandle(StoreHandler::StoreSharedStructField(
                isolate(), descriptor, index, lookup->representation()));
          }
@@ -533,7 +533,7 @@ index f6e7d6422a2732b2fb142b0c8c3a136592482fc9..d009f8b88968b5d733789bb793444ac1
        }
  
        // -------------- Constant properties --------------
-@@ -3518,10 +3511,9 @@ RUNTIME_FUNCTION(Runtime_StoreIC_Miss) {
+@@ -3528,10 +3521,9 @@ RUNTIME_FUNCTION(Runtime_StoreIC_Miss) {
  
    FeedbackSlot vector_slot = FeedbackVector::ToSlot(slot);
  
@@ -547,7 +547,7 @@ index f6e7d6422a2732b2fb142b0c8c3a136592482fc9..d009f8b88968b5d733789bb793444ac1
    FeedbackSlotKind kind = FeedbackSlotKind::kSetNamedStrict;
    Handle<FeedbackVector> vector = Handle<FeedbackVector>();
    if (!IsUndefined(*maybe_vector)) {
-@@ -3537,6 +3529,9 @@ RUNTIME_FUNCTION(Runtime_StoreIC_Miss) {
+@@ -3547,6 +3539,9 @@ RUNTIME_FUNCTION(Runtime_StoreIC_Miss) {
    RETURN_RESULT_OR_FAILURE(isolate, ic.Store(receiver, key, value));
  }
  
@@ -557,7 +557,7 @@ index f6e7d6422a2732b2fb142b0c8c3a136592482fc9..d009f8b88968b5d733789bb793444ac1
  RUNTIME_FUNCTION(Runtime_DefineNamedOwnIC_Miss) {
    HandleScope scope(isolate);
    DCHECK_EQ(5, args.length());
-@@ -3569,6 +3564,7 @@ RUNTIME_FUNCTION(Runtime_DefineNamedOwnIC_Miss) {
+@@ -3579,6 +3574,7 @@ RUNTIME_FUNCTION(Runtime_DefineNamedOwnIC_Miss) {
    RETURN_RESULT_OR_FAILURE(isolate, ic.Store(receiver, key, value));
  }
  
@@ -594,7 +594,7 @@ index 73eee42791aef1be47dd8efe08e9544d3846b67b..7b62e6c927960ef59ef238ec9c50e863
  
  // SetKeyedProperty <object> <key> <slot>
 diff --git a/src/maglev/maglev-graph-builder.cc b/src/maglev/maglev-graph-builder.cc
-index 2d0ecf8d8d985097fdf53c68ec99df412c3f8989..41e89d9806d2ced1f0abd9ecb8f1673f1ed298be 100644
+index 45e7e0b9df8dd39a9f98c35823785f231d7f2d95..d6347b9e75ec0919145bed962f5ca67f92bd1f09 100644
 --- a/src/maglev/maglev-graph-builder.cc
 +++ b/src/maglev/maglev-graph-builder.cc
 @@ -7021,11 +7021,12 @@ ReduceResult MaglevGraphBuilder::VisitDefineNamedOwnPropertyHelper(
@@ -613,10 +613,10 @@ index 2d0ecf8d8d985097fdf53c68ec99df412c3f8989..41e89d9806d2ced1f0abd9ecb8f1673f
    switch (processed_feedback.kind()) {
      case compiler::ProcessedFeedback::kInsufficient:
 diff --git a/src/maglev/maglev-ir.cc b/src/maglev/maglev-ir.cc
-index 499f75cb9a360eab84f70e6f75a9e748854f997f..b35fab1512e09b276439d74d4b3e86abc0f5e964 100644
+index b80e8d4f8fe3b5f82b2dbe1bd0dc89cabb3718b2..0345f94ea1f13aefc75dfe1671cb9745e9d133c4 100644
 --- a/src/maglev/maglev-ir.cc
 +++ b/src/maglev/maglev-ir.cc
-@@ -5371,10 +5371,16 @@ void SetNamedGeneric::GenerateCode(MaglevAssembler* masm,
+@@ -5384,10 +5384,16 @@ void SetNamedGeneric::GenerateCode(MaglevAssembler* masm,
  
  int DefineNamedOwnGeneric::MaxCallStackArgs() const {
    using D = CallInterfaceDescriptorFor<Builtin::kDefineNamedOwnIC>::type;
@@ -633,7 +633,7 @@ index 499f75cb9a360eab84f70e6f75a9e748854f997f..b35fab1512e09b276439d74d4b3e86ab
    UseFixed(ContextInput(), kContextRegister);
    UseFixed(ObjectInput(), D::GetRegisterParameter(D::kReceiver));
    UseFixed(ValueInput(), D::GetRegisterParameter(D::kValue));
-@@ -5382,14 +5388,25 @@ void DefineNamedOwnGeneric::SetValueLocationConstraints() {
+@@ -5395,14 +5401,25 @@ void DefineNamedOwnGeneric::SetValueLocationConstraints() {
  }
  void DefineNamedOwnGeneric::GenerateCode(MaglevAssembler* masm,
                                           const ProcessingState& state) {
@@ -667,7 +667,7 @@ index 499f75cb9a360eab84f70e6f75a9e748854f997f..b35fab1512e09b276439d74d4b3e86ab
    masm->DefineExceptionHandlerAndLazyDeoptPoint(this);
  }
  
-@@ -9376,7 +9393,7 @@ void SetNamedGeneric::PrintParams(std::ostream& os) const {
+@@ -9389,7 +9406,7 @@ void SetNamedGeneric::PrintParams(std::ostream& os) const {
  }
  
  void DefineNamedOwnGeneric::PrintParams(std::ostream& os) const {
@@ -677,10 +677,10 @@ index 499f75cb9a360eab84f70e6f75a9e748854f997f..b35fab1512e09b276439d74d4b3e86ab
  
  void GapMove::PrintParams(std::ostream& os) const {
 diff --git a/src/maglev/maglev-ir.h b/src/maglev/maglev-ir.h
-index c1b16a843499f102d8d724ba9a3ef9c560e1f1d4..08e70c7e514ab43d00179d45ebc91368bc2c6672 100644
+index 086d44effa383af457ba16e5392bf6b7c533a014..47cd642ec22cc96118bccbb76cbc3a6bcc80e64e 100644
 --- a/src/maglev/maglev-ir.h
 +++ b/src/maglev/maglev-ir.h
-@@ -9977,8 +9977,11 @@ class DefineNamedOwnGeneric
+@@ -9997,8 +9997,11 @@ class DefineNamedOwnGeneric
      : public FixedInputValueNodeT<3, DefineNamedOwnGeneric> {
   public:
    explicit DefineNamedOwnGeneric(uint64_t bitfield, compiler::NameRef name,
@@ -693,7 +693,7 @@ index c1b16a843499f102d8d724ba9a3ef9c560e1f1d4..08e70c7e514ab43d00179d45ebc91368
  
    // The implementation currently calls runtime.
    static constexpr OpProperties kProperties = OpProperties::JSCall();
-@@ -9988,6 +9991,7 @@ class DefineNamedOwnGeneric
+@@ -10008,6 +10011,7 @@ class DefineNamedOwnGeneric
    compiler::NameRef name() const { return name_; }
    compiler::FeedbackSource feedback() const { return feedback_; }
  
@@ -701,7 +701,7 @@ index c1b16a843499f102d8d724ba9a3ef9c560e1f1d4..08e70c7e514ab43d00179d45ebc91368
  
    int MaxCallStackArgs() const;
    void SetValueLocationConstraints();
-@@ -9995,6 +9999,7 @@ class DefineNamedOwnGeneric
+@@ -10015,6 +10019,7 @@ class DefineNamedOwnGeneric
    void PrintParams(std::ostream&) const;
  
   private:

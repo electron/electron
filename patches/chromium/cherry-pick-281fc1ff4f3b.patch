@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mingyu Lei <leimy@chromium.org>
+Date: Mon, 16 Nov 2026 22:28:20 -0800
+Subject: FSA: use GetHandleType() in DoGetCloudIdentifiers()
+
+Now that `FileSystemAccessHandleBase` exposes `GetHandleType()`,
+`DoGetCloudIdentifiers()` can query the handle type directly instead of
+requiring subclasses to pass `HandleType` as a parameter.
+
+Bug: 574804676
+Change-Id: Ida9acc350dfc26558d5e2ee36271517797b70657
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8816295
+Commit-Queue: Mingyu Lei <leimy@chromium.org>
+Reviewed-by: Rakina Zata Amni <rakina@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1746499}
+
+diff --git a/content/browser/file_system_access/file_system_access_directory_handle_impl.cc b/content/browser/file_system_access/file_system_access_directory_handle_impl.cc
+index 0a77fdf180c17aca952f333b12532c4ac0852a22..9e9d61fa184fe16f98ad6154bd0f14b90074b7ed 100644
+--- a/content/browser/file_system_access/file_system_access_directory_handle_impl.cc
++++ b/content/browser/file_system_access/file_system_access_directory_handle_impl.cc
+@@ -1048,9 +1048,7 @@ void FileSystemAccessDirectoryHandleImpl::GetUniqueId(
+ void FileSystemAccessDirectoryHandleImpl::GetCloudIdentifiers(
+     GetCloudIdentifiersCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+-  DoGetCloudIdentifiers(
+-      FileSystemAccessPermissionContext::HandleType::kDirectory,
+-      std::move(callback));
++  DoGetCloudIdentifiers(std::move(callback));
+ }
+ 
+ base::WeakPtr<FileSystemAccessHandleBase>
+diff --git a/content/browser/file_system_access/file_system_access_file_handle_impl.cc b/content/browser/file_system_access/file_system_access_file_handle_impl.cc
+index 9800eabf59bf507a73de2c6375e07431ff98c417..05d55b983f514defec8543f7cfa4a5cb6b7fe179 100644
+--- a/content/browser/file_system_access/file_system_access_file_handle_impl.cc
++++ b/content/browser/file_system_access/file_system_access_file_handle_impl.cc
+@@ -987,8 +987,7 @@ bool FileSystemAccessFileHandleImpl::CanUseCowSwapFile() const {
+ void FileSystemAccessFileHandleImpl::GetCloudIdentifiers(
+     GetCloudIdentifiersCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+-  DoGetCloudIdentifiers(FileSystemAccessPermissionContext::HandleType::kFile,
+-                        std::move(callback));
++  DoGetCloudIdentifiers(std::move(callback));
+ }
+ 
+ base::WeakPtr<FileSystemAccessHandleBase>
+diff --git a/content/browser/file_system_access/file_system_access_handle_base.cc b/content/browser/file_system_access/file_system_access_handle_base.cc
+index 3d277734a2ddab154633382784871cb81fe7697a..0c3a97a0794e77151521b8ce55cbbace2d0263d6 100644
+--- a/content/browser/file_system_access/file_system_access_handle_base.cc
++++ b/content/browser/file_system_access/file_system_access_handle_base.cc
+@@ -856,7 +856,6 @@ void FileSystemAccessHandleBase::DidRemove(
+ }
+ 
+ void FileSystemAccessHandleBase::DoGetCloudIdentifiers(
+-    FileSystemAccessPermissionContext::HandleType handle_type,
+     ContentBrowserClient::GetCloudIdentifiersCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+@@ -876,7 +875,7 @@ void FileSystemAccessHandleBase::DoGetCloudIdentifiers(
+     return;
+   }
+ 
+-  GetContentClient()->browser()->GetCloudIdentifiers(url_, handle_type,
++  GetContentClient()->browser()->GetCloudIdentifiers(url_, GetHandleType(),
+                                                      std::move(callback));
+ }
+ 
+diff --git a/content/browser/file_system_access/file_system_access_handle_base.h b/content/browser/file_system_access/file_system_access_handle_base.h
+index 629b8b4aafabb4567a1554de4359f7e1773d5ca8..ca3a95f4af635b924d9e0834318fac7757195f1f 100644
+--- a/content/browser/file_system_access/file_system_access_handle_base.h
++++ b/content/browser/file_system_access/file_system_access_handle_base.h
+@@ -146,10 +146,10 @@ class CONTENT_EXPORT FileSystemAccessHandleBase {
+       base::OnceCallback<void(blink::mojom::FileSystemAccessErrorPtr)> callback,
+       scoped_refptr<FileSystemAccessLockManager::LockHandle> lock);
+ 
+-  // Implementation for the GetCloudIdentifiers method in the
+-  // blink::mojom::FileSystemAccessFileHandle and DirectoryHandle interfaces.
++  // Implementation for the `GetCloudIdentifiers` method in the
++  // `blink::mojom::FileSystemAccessFileHandle` and `DirectoryHandle`
++  // interfaces.
+   void DoGetCloudIdentifiers(
+-      FileSystemAccessPermissionContext::HandleType handle_type,
+       ContentBrowserClient::GetCloudIdentifiersCallback callback);
+ 
+   // Invokes `callback`, possibly after first requesting the permission
+diff --git a/content/browser/file_system_access/file_system_access_handle_base_unittest.cc b/content/browser/file_system_access/file_system_access_handle_base_unittest.cc
+index 920be14f33d105daca68a65d1f3f1e2fb6a02f04..91fd27df2c060fac9cba51f11ec86de40baf485c 100644
+--- a/content/browser/file_system_access/file_system_access_handle_base_unittest.cc
++++ b/content/browser/file_system_access/file_system_access_handle_base_unittest.cc
+@@ -657,9 +657,7 @@ TEST_P(FileSystemAccessDoRequestReadPermissionTest,
+       blink::mojom::FileSystemAccessErrorPtr,
+       std::vector<blink::mojom::FileSystemAccessCloudIdentifierPtr>>
+       future;
+-  handle.DoGetCloudIdentifiers(
+-      FileSystemAccessPermissionContext::HandleType::kFile,
+-      future.GetCallback());
++  handle.DoGetCloudIdentifiers(future.GetCallback());
+   EXPECT_EQ(future.Get<0>()->status,
+             blink::mojom::FileSystemAccessStatus::kSecurityError);
+ }

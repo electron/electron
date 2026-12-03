@@ -241,10 +241,10 @@ index 1684fa6e85b0d07a5c504d967873c5a497c675c9..04a527a072abe10f31572c58dc27447f
 +
  }  // namespace content
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index e2d129593cb3a4a80a754245aa5dc0b16d8d4bba..bf4845e36422179426aff958b8062ec579be82d1 100644
+index 885e992349e407335ced22b8cc93a5898dd7db1e..aafeb216dce9e0630c2f6428e3a6b5473d37d823 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -905,7 +905,8 @@ ukm::SourceId GetPageUkmSourceId(FrameTreeNode* frame_tree_node) {
+@@ -906,7 +906,8 @@ ukm::SourceId GetPageUkmSourceId(FrameTreeNode* frame_tree_node) {
  }
  
  bool IsMhtmlMimeType(const std::string& mime_type) {

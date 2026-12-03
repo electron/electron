@@ -39,10 +39,10 @@ Three classes of fixes, all of which give the affected symbols strong
 Observed on macOS arm64 official builds; latent on Linux/Windows.
 
 diff --git a/src/env.cc b/src/env.cc
-index beb700dbe9fabcfe7c154a4c9e0f3dd8c95bc52e..f86232b125d9967f3021348cf88f132c391b2e0e 100644
+index a7165f244fbbeb5be9c920f5a48d91869b6d12fc..b675660ca8c65d3d7276de0685632c5fe462b3b3 100644
 --- a/src/env.cc
 +++ b/src/env.cc
-@@ -2445,4 +2445,8 @@ v8::CpuProfile* Environment::StopCpuProfile(v8::ProfilerId profile_id) {
+@@ -2450,4 +2450,8 @@ v8::CpuProfile* Environment::StopCpuProfile(v8::ProfilerId profile_id) {
    return profile;
  }
  
@@ -87,7 +87,7 @@ index 2a36c4e3ddf397f8df6d535bdd61e8a1fb720ebb..4d97fe40c8935f0e23a42e8e7034bcb9
  #endif
  
 diff --git a/src/memory_tracker-inl.h b/src/memory_tracker-inl.h
-index a59452fd994c33c263da9ff0865ef6717d4a81b4..be72ac5f3102b2915eff3fcbcfb51b8af7eafd32 100644
+index 2a8fbd61ac0b57406d433207bd65e79b93ebdfa4..b7df2347a719dd16e3fc74ea07994f3754ec81be 100644
 --- a/src/memory_tracker-inl.h
 +++ b/src/memory_tracker-inl.h
 @@ -63,7 +63,7 @@ class MemoryRetainerNode : public v8::EmbedderGraph::Node {
@@ -126,10 +126,10 @@ index f4094b05b0122377c826828457a842cde0acb2e8..a6a0ffb0ed272b9b05acc9cb32aa7951
  
  NODE_BINDING_PER_ISOLATE_INIT(
 diff --git a/src/node_http2.cc b/src/node_http2.cc
-index 0cf7d4e35ac4ecf7f82d38ff47c7d070a37e1862..bc30bc5d3cb4809a8e4842dacee60b68ba9e05ea 100644
+index 781743b2f69ba1b1ced9a9ab20d322d0b7a23cc3..a2b3a5b2d6a94e000417e09020cd07a65f33a5d4 100644
 --- a/src/node_http2.cc
 +++ b/src/node_http2.cc
-@@ -3832,6 +3832,13 @@ void Http2Session::MaybeNotifyGracefulCloseComplete() {
+@@ -3834,6 +3834,13 @@ void Http2Session::MaybeNotifyGracefulCloseComplete() {
    return;
  }
  }  // namespace http2

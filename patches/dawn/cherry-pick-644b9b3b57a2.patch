@@ -71,7 +71,7 @@ index 0bfb676b971b2bfce8d0bf05236eb6b182ae4f10..800ce320aa35eaf3063817523a05ad38
                                                  const BufferCopy& bufferCopy,
                                                  const TypedTexelBlockInfo& blockInfo);
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index 4506bc64cbd7fba91e10ab2b670bd5d00bcf7804..bb7214aaa1c92b5ac1801b64f344b431f6e1f3a6 100644
+index 31a892d556a377a263e49864fa4e60e7da16c2d3..89594c20b51f4e19ebeb9decaeec6ab4d35cc27e 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
 @@ -530,8 +530,9 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{

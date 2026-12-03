@@ -89,10 +89,10 @@ index c7c39ae8c0632695d8b22023b8e6b1d1cb2e6589..be3034da39fffe541394137e5e8107cf
        uint32_t index, const v8::PropertyCallbackInfo<v8::Boolean>& args);
    static void IndexedPropertyEnumeratorCallback(
 diff --git a/src/node_env_var.cc b/src/node_env_var.cc
-index b38c2f75a92f2d6c1b9c6e7b7aca924653f7494d..2afac129cc3e823f425da781be57b0f877e6d007 100644
+index 24218902cd6919911d4fdb0f27f08b7b5cfbf0d5..1f237fd1c2097ec68204ae7169def98dca904c8a 100644
 --- a/src/node_env_var.cc
 +++ b/src/node_env_var.cc
-@@ -448,7 +448,7 @@ static Intercepted EnvGetter(Local<Name> property,
+@@ -508,7 +508,7 @@ static Intercepted EnvGetter(Local<Name> property,
  
  static Intercepted EnvSetter(Local<Name> property,
                               Local<Value> value,
@@ -101,7 +101,7 @@ index b38c2f75a92f2d6c1b9c6e7b7aca924653f7494d..2afac129cc3e823f425da781be57b0f8
    Environment* env = Environment::GetCurrent(info);
    CHECK(env->has_run_bootstrapping_code());
    // calling env->EmitProcessEnvWarning() sets a variable indicating that
-@@ -529,7 +529,7 @@ static void EnvEnumerator(const PropertyCallbackInfo<Array>& info) {
+@@ -589,7 +589,7 @@ static void EnvEnumerator(const PropertyCallbackInfo<Array>& info) {
  
  static Intercepted EnvDefiner(Local<Name> property,
                                const PropertyDescriptor& desc,
@@ -172,10 +172,10 @@ index 5f5af63486a556f00b1cc3d44ec731f414904626..3132a96abb87f9275080ca0d8b2015b1
    int32_t port = value->Int32Value(env->context()).FromMaybe(0);
  
 diff --git a/src/node_sqlite.cc b/src/node_sqlite.cc
-index 0b32b2a8be3650da0d46f72ee344363fb341b81d..ebdc0e049dd95c388a8e9465c0132d03afcf746a 100644
+index 31ffdc421ff11477bc636b53c55841e3b9699d34..3fed158357fa416752550be581e25f4e0a281949 100644
 --- a/src/node_sqlite.cc
 +++ b/src/node_sqlite.cc
-@@ -853,7 +853,7 @@ Intercepted DatabaseSyncLimits::LimitsGetter(
+@@ -854,7 +854,7 @@ Intercepted DatabaseSyncLimits::LimitsGetter(
  Intercepted DatabaseSyncLimits::LimitsSetter(
      Local<Name> property,
      Local<Value> value,

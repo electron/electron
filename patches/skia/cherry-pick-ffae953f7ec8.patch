@@ -372,10 +372,10 @@ index b1d7892563ebbc17e0db378f2a3a2af6d60fe96e..0276a8e92286a21cdeedb72c6a664c9d
      // an op is not currently preparing of executing.
      OpArgs* fOpArgs = nullptr;
 diff --git a/src/gpu/ganesh/d3d/GrD3DOpsRenderPass.cpp b/src/gpu/ganesh/d3d/GrD3DOpsRenderPass.cpp
-index 5fcea0598d7095e7f7449d917f30daa18053937f..65b248e555606556d7d816606d8877f74ab596b6 100644
+index 968cfbe43d7622ceaf7b18537c03ca385b4624b0..39fda498ed89afd872d4de0ae98be664c4f4ff16 100644
 --- a/src/gpu/ganesh/d3d/GrD3DOpsRenderPass.cpp
 +++ b/src/gpu/ganesh/d3d/GrD3DOpsRenderPass.cpp
-@@ -347,9 +347,7 @@ bool GrD3DOpsRenderPass::inlineUpload(GrOpFlushState* state, GrDeferredTextureUp
+@@ -350,9 +350,7 @@ bool GrD3DOpsRenderPass::inlineUpload(GrOpFlushState* state, GrDeferredTextureUp
  
      // We pass in true here to signal that after the upload we need to set the upload texture's
      // resource state back to D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.
@@ -387,7 +387,7 @@ index 5fcea0598d7095e7f7449d917f30daa18053937f..65b248e555606556d7d816606d8877f7
  
  void GrD3DOpsRenderPass::submit() {
 diff --git a/src/gpu/ganesh/gl/GrGLOpsRenderPass.h b/src/gpu/ganesh/gl/GrGLOpsRenderPass.h
-index 6ed5e9a3ebbbdc3dd4cdd72757008f159b5276ae..764b85f1eadba170cb7c80b20c8fab6c40cce078 100644
+index 35faf6d4008a0348005b184c87e8baf4fa7d062c..abaaa135745dbd6ee1105093374a34e13c5d1ee1 100644
 --- a/src/gpu/ganesh/gl/GrGLOpsRenderPass.h
 +++ b/src/gpu/ganesh/gl/GrGLOpsRenderPass.h
 @@ -43,8 +43,7 @@ public:
@@ -432,10 +432,10 @@ index f40c581410a8daaab24b44ce2dce47599665fdd3..07a66729127bb5ecfcc99b84c1ee0d31
      int numDraws() const { return fNumDraws; }
  
 diff --git a/src/gpu/ganesh/mtl/GrMtlOpsRenderPass.mm b/src/gpu/ganesh/mtl/GrMtlOpsRenderPass.mm
-index 2460fd577f8bc01b51f2e18e9db290828213f9f4..550104eb39c0ab1ffab659e4c1f30b688e52327c 100644
+index c0865ab770d648466c0c9a9e8e01f07a6a2d4fd1..6475ec9ada4526f1fd092742eb53be98fa573fd6 100644
 --- a/src/gpu/ganesh/mtl/GrMtlOpsRenderPass.mm
 +++ b/src/gpu/ganesh/mtl/GrMtlOpsRenderPass.mm
-@@ -187,7 +187,7 @@ static MTLPrimitiveType gr_to_mtl_primitive(GrPrimitiveType primitiveType) {
+@@ -196,7 +196,7 @@ static MTLPrimitiveType gr_to_mtl_primitive(GrPrimitiveType primitiveType) {
  }
  
  bool GrMtlOpsRenderPass::inlineUpload(GrOpFlushState* state, GrDeferredTextureUploadFn& upload) {
@@ -444,7 +444,7 @@ index 2460fd577f8bc01b51f2e18e9db290828213f9f4..550104eb39c0ab1ffab659e4c1f30b68
  
      // If the previous renderCommandEncoder did a resolve without an MSAA store
      // (e.g., if the color attachment is memoryless) we need to copy the contents of
-@@ -198,7 +198,7 @@ static MTLPrimitiveType gr_to_mtl_primitive(GrPrimitiveType primitiveType) {
+@@ -207,7 +207,7 @@ static MTLPrimitiveType gr_to_mtl_primitive(GrPrimitiveType primitiveType) {
          this->setupRenderCommandEncoder(nullptr);
      }
  
@@ -454,7 +454,7 @@ index 2460fd577f8bc01b51f2e18e9db290828213f9f4..550104eb39c0ab1ffab659e4c1f30b68
  
  void GrMtlOpsRenderPass::initRenderState(GrMtlRenderCommandEncoder* encoder) {
 diff --git a/src/gpu/ganesh/vk/GrVkOpsRenderPass.cpp b/src/gpu/ganesh/vk/GrVkOpsRenderPass.cpp
-index 8ffed2a35024f75c0924308b93acc4c0029d32ab..f909454b94bba0194bf44dca6467e3f1068dc99f 100644
+index 4ab149ef1cc2aa51983662fa8c9098d1d425ebc3..b86a25edaebf66e081f85160d5d145570cd74ef8 100644
 --- a/src/gpu/ganesh/vk/GrVkOpsRenderPass.cpp
 +++ b/src/gpu/ganesh/vk/GrVkOpsRenderPass.cpp
 @@ -636,11 +636,9 @@ bool GrVkOpsRenderPass::inlineUpload(GrOpFlushState* state, GrDeferredTextureUpl

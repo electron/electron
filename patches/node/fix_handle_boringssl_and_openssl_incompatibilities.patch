@@ -17,10 +17,10 @@ so this patch can be removed once Electron updates to a Node.js version
 that includes that change.
 
 diff --git a/src/crypto/crypto_common.cc b/src/crypto/crypto_common.cc
-index ea0747511a107c96befd2dae1d7bd56759dd95b6..ad056b5610bc8f0db2137402cecc07e18ff0cd09 100644
+index 57718363d05d15a2725498048a74b94308a9616a..759353f08f035f3a805f01cecfad3e2aee6d21f7 100644
 --- a/src/crypto/crypto_common.cc
 +++ b/src/crypto/crypto_common.cc
-@@ -90,7 +90,7 @@ StackOfX509 CloneSSLCerts(X509Pointer&& cert,
+@@ -93,7 +93,7 @@ StackOfX509 CloneSSLCerts(X509Pointer&& cert,
    if (!peer_certs) return StackOfX509();
    if (cert && !sk_X509_push(peer_certs.get(), cert.release()))
      return StackOfX509();
@@ -29,7 +29,7 @@ index ea0747511a107c96befd2dae1d7bd56759dd95b6..ad056b5610bc8f0db2137402cecc07e1
      X509Pointer cert(X509_dup(sk_X509_value(ssl_certs, i)));
      if (!cert || !sk_X509_push(peer_certs.get(), cert.get()))
        return StackOfX509();
-@@ -106,7 +106,7 @@ MaybeLocal<Object> AddIssuerChainToObject(X509Pointer* cert,
+@@ -109,7 +109,7 @@ MaybeLocal<Object> AddIssuerChainToObject(X509Pointer* cert,
                                            Environment* const env) {
    cert->reset(sk_X509_delete(peer_certs.get(), 0));
    for (;;) {
@@ -61,10 +61,10 @@ index fd56e8e93423126688678bdc80031a861f57f895..66009ad82bf0c74a2e2411e8e39802cc
  
      X509_STORE_add_cert(sc->GetCertStoreOwnedByThisSecureContext(), ca);
 diff --git a/src/crypto/crypto_hash.cc b/src/crypto/crypto_hash.cc
-index 2cf971347b9ea98bf76a8d277a46d7a6842efda6..9391b884e18557815365e0b3c2442e364543ddd0 100644
+index 65735042ec4debed2175aeedcd072878a66931db..666af5bfb27afbf6181eacbdc5f4c3e2c00c046c 100644
 --- a/src/crypto/crypto_hash.cc
 +++ b/src/crypto/crypto_hash.cc
-@@ -380,7 +380,7 @@ void OneShotDigestWithMD(Environment* env,
+@@ -374,7 +374,7 @@ void OneShotDigestWithMD(Environment* env,
    enum encoding output_enc = ParseEncoding(isolate, args[4], args[5], HEX);
  
    bool is_xof = (EVP_MD_flags(md) & EVP_MD_FLAG_XOF) != 0;

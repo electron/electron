@@ -1,0 +1,297 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Olivier=20Fl=C3=BCckiger?= <olivf@chromium.org>
+Date: Mon, 9 Nov 2026 11:20:22 +0000
+Subject: [serializer] Directly internalize string keys during deserialization
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+When reading Map, Set, or JSObject property keys in ValueDeserializer,
+pass InternalizeStrings{true} to ReadObject so string keys are looked
+up and internalized directly from the serialized wire bytes without
+allocating an intermediate young-generation SeqString first.
+
+R=ishell@chromium.org
+TAG=agy
+CONV=ceb5e314-f452-4ec2-93cc-b610c8284732
+
+Bug: 576333024
+Change-Id: Ifbd1a6cacd933b8f5b5216059fa0851668adec59
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8725389
+Commit-Queue: Olivier Flückiger <olivf@chromium.org>
+Reviewed-by: Igor Sheludko <ishell@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111830}
+
+Electron adaptation notes (45-x-y): ReadUtf8String()/ReadTwoByteString() were ported onto 45-x-y's Factory API: InternalizeUtf8String(base::Vector<const char>) instead of std::string_view, NewStringFromUtf8(base::Vector<const char>) instead of the Utf8Variant overload, and bytes.length() instead of bytes.size(). Semantics are unchanged.
+
+diff --git a/src/objects/value-serializer.cc b/src/objects/value-serializer.cc
+index 02b53455422e8a4d023a26fc8e381047047d0c7d..bc94f1b94452a04eba4090773de890b59c7210ee 100644
+--- a/src/objects/value-serializer.cc
++++ b/src/objects/value-serializer.cc
+@@ -11,6 +11,7 @@
+ #include "include/v8-value-serializer.h"
+ #include "include/v8-wasm.h"
+ #include "src/api/api-inl.h"
++#include "src/base/bounds.h"
+ #include "src/base/logging.h"
+ #include "src/base/platform/memory.h"
+ #include "src/execution/isolate.h"
+@@ -1664,12 +1665,13 @@ MaybeDirectHandle<Object> ValueDeserializer::ReadObjectWrapper() {
+   return result;
+ }
+ 
+-MaybeDirectHandle<Object> ValueDeserializer::ReadObject() {
++MaybeDirectHandle<Object> ValueDeserializer::ReadObject(
++    InternalizeStrings internalize_strings) {
+   DisallowJavascriptExecution no_js(isolate_);
+   // If we are at the end of the stack, abort. This function may recurse.
+   STACK_CHECK(isolate_, MaybeDirectHandle<Object>());
+ 
+-  MaybeDirectHandle<Object> result = ReadObjectInternal();
++  MaybeDirectHandle<Object> result = ReadObjectInternal(internalize_strings);
+ 
+   // ArrayBufferView is special in that it consumes the value before it, even
+   // after format version 0.
+@@ -1696,7 +1698,8 @@ MaybeDirectHandle<Object> ValueDeserializer::ReadObject() {
+   return result;
+ }
+ 
+-MaybeDirectHandle<Object> ValueDeserializer::ReadObjectInternal() {
++MaybeDirectHandle<Object> ValueDeserializer::ReadObjectInternal(
++    InternalizeStrings internalize_strings) {
+   SerializationTag tag;
+   if (!ReadTag().To(&tag)) return MaybeDirectHandle<Object>();
+   switch (tag) {
+@@ -1705,7 +1708,7 @@ MaybeDirectHandle<Object> ValueDeserializer::ReadObjectInternal() {
+       if (ReadVarint<uint32_t>().IsNothing()) {
+         return MaybeDirectHandle<Object>();
+       }
+-      return ReadObject();
++      return ReadObject(internalize_strings);
+     case SerializationTag::kUndefined:
+       return isolate_->factory()->undefined_value();
+     case SerializationTag::kNull:
+@@ -1732,11 +1735,11 @@ MaybeDirectHandle<Object> ValueDeserializer::ReadObjectInternal() {
+     case SerializationTag::kBigInt:
+       return ReadBigInt();
+     case SerializationTag::kUtf8String:
+-      return ReadUtf8String();
++      return ReadUtf8String(internalize_strings);
+     case SerializationTag::kOneByteString:
+-      return ReadOneByteString();
++      return ReadOneByteString(internalize_strings);
+     case SerializationTag::kTwoByteString:
+-      return ReadTwoByteString();
++      return ReadTwoByteString(internalize_strings);
+     case SerializationTag::kObjectReference: {
+       uint32_t id;
+       if (!ReadVarint<uint32_t>().To(&id)) return MaybeDirectHandle<Object>();
+@@ -1831,28 +1834,44 @@ MaybeDirectHandle<BigInt> ValueDeserializer::ReadBigInt() {
+ }
+ 
+ MaybeDirectHandle<String> ValueDeserializer::ReadUtf8String(
+-    AllocationType allocation) {
++    InternalizeStrings internalize) {
+   uint32_t utf8_length;
+   if (!ReadVarint<uint32_t>().To(&utf8_length)) return {};
+   // utf8_length is checked in ReadRawBytes.
+   base::Vector<const uint8_t> utf8_bytes;
+   if (!ReadRawBytes(utf8_length).To(&utf8_bytes)) return {};
+-  return isolate_->factory()->NewStringFromUtf8(
+-      base::Vector<const char>::cast(utf8_bytes), allocation);
++  if (internalize && utf8_length <= String::kMaxLength) {
++    if (utf8_length == 0) return isolate_->factory()->empty_string();
++    return isolate_->factory()->InternalizeUtf8String(
++        base::Vector<const char>::cast(utf8_bytes));
++  }
++  DirectHandle<String> string;
++  if (!isolate_->factory()
++           ->NewStringFromUtf8(base::Vector<const char>::cast(utf8_bytes))
++           .ToHandle(&string)) {
++    return {};
++  }
++  if (internalize) {
++    return isolate_->factory()->InternalizeString(string);
++  }
++  return string;
+ }
+ 
+ MaybeDirectHandle<String> ValueDeserializer::ReadOneByteString(
+-    AllocationType allocation) {
++    InternalizeStrings internalize) {
+   uint32_t byte_length;
+   base::Vector<const uint8_t> bytes;
+   if (!ReadVarint<uint32_t>().To(&byte_length)) return {};
+   // byte_length is checked in ReadRawBytes.
+   if (!ReadRawBytes(byte_length).To(&bytes)) return {};
+-  return isolate_->factory()->NewStringFromOneByte(bytes, allocation);
++  if (internalize && base::IsInRange(byte_length, 2u, String::kMaxLength)) {
++    return isolate_->factory()->InternalizeString(bytes);
++  }
++  return isolate_->factory()->NewStringFromOneByte(bytes);
+ }
+ 
+ MaybeDirectHandle<String> ValueDeserializer::ReadTwoByteString(
+-    AllocationType allocation) {
++    InternalizeStrings internalize) {
+   uint32_t byte_length;
+   base::Vector<const uint8_t> bytes;
+   if (!ReadVarint<uint32_t>().To(&byte_length)) return {};
+@@ -1865,17 +1884,29 @@ MaybeDirectHandle<String> ValueDeserializer::ReadTwoByteString(
+   // Allocate an uninitialized string so that we can do a raw memcpy into the
+   // string on the heap (regardless of alignment).
+   if (byte_length == 0) return isolate_->factory()->empty_string();
++  uint32_t char_length = byte_length / sizeof(base::uc16);
++  if (internalize && char_length <= String::kMaxLength &&
++      IsAlignedAddress(bytes.begin(), sizeof(base::uc16))) {
++    base::Vector<const base::uc16> chars(
++        reinterpret_cast<const base::uc16*>(bytes.begin()), char_length);
++    return isolate_->factory()->InternalizeString(chars);
++  }
+   DirectHandle<SeqTwoByteString> string;
+   if (!isolate_->factory()
+-           ->NewRawTwoByteString(byte_length / sizeof(base::uc16), allocation)
++           ->NewRawTwoByteString(char_length)
+            .ToHandle(&string)) {
+     return MaybeDirectHandle<String>();
+   }
+ 
+   // Copy the bytes directly into the new string.
+   // Warning: this uses host endianness.
+-  DisallowGarbageCollection no_gc;
+-  memcpy(string->GetChars(no_gc), bytes.begin(), bytes.length());
++  {
++    DisallowGarbageCollection no_gc;
++    memcpy(string->GetChars(no_gc), bytes.begin(), bytes.length());
++  }
++  if (internalize) {
++    return isolate_->factory()->InternalizeString(string);
++  }
+   return string;
+ }
+ 
+@@ -2094,17 +2125,6 @@ bool IsValidCollectionKey(Tagged<Object> key) {
+   return !IsHeapNumber(key) || Cast<HeapNumber>(key)->value() != 0.0;
+ }
+ 
+-DirectHandle<Object> CanonicalizeCollectionKey(Isolate* isolate,
+-                                               DirectHandle<Object> key) {
+-  if (IsString(*key)) {
+-    // Deserialized strings are allocated as fresh SeqStrings, whereas
+-    // OrderedHashTable CSA lookups require string keys to be internalized
+-    // (compared by pointer equality).
+-    return isolate->factory()->InternalizeString(Cast<String>(key));
+-  }
+-  return key;
+-}
+-
+ }  // namespace
+ 
+ MaybeDirectHandle<JSMap> ValueDeserializer::ReadJSMap() {
+@@ -2134,12 +2154,12 @@ MaybeDirectHandle<JSMap> ValueDeserializer::ReadJSMap() {
+     HandleScope loop_scope(isolate_);
+     DirectHandle<Object> key;
+     DirectHandle<Object> value;
+-    if (!ReadObject().ToHandle(&key) || !IsValidCollectionKey(*key) ||
+-        !ReadObject().ToHandle(&value)) {
++    if (!ReadObject(InternalizeStrings{true}).ToHandle(&key) ||
++        !IsValidCollectionKey(*key) || !ReadObject().ToHandle(&value)) {
+       return MaybeDirectHandle<JSMap>();
+     }
+ 
+-    key = CanonicalizeCollectionKey(isolate_, key);
++    DCHECK_IMPLIES(IsString(*key), IsInternalizedString(*key));
+     Handle<OrderedHashMap> table(Cast<OrderedHashMap>(map->table()), isolate_);
+     if (!OrderedHashMap::Add(isolate_, table, key, value).ToHandle(&table)) {
+       return MaybeDirectHandle<JSMap>();
+@@ -2183,11 +2203,12 @@ MaybeDirectHandle<JSSet> ValueDeserializer::ReadJSSet() {
+ 
+     HandleScope loop_scope(isolate_);
+     DirectHandle<Object> key;
+-    if (!ReadObject().ToHandle(&key) || !IsValidCollectionKey(*key)) {
++    if (!ReadObject(InternalizeStrings{true}).ToHandle(&key) ||
++        !IsValidCollectionKey(*key)) {
+       return MaybeDirectHandle<JSSet>();
+     }
+ 
+-    key = CanonicalizeCollectionKey(isolate_, key);
++    DCHECK_IMPLIES(IsString(*key), IsInternalizedString(*key));
+     DirectHandle<OrderedHashSet> table(Cast<OrderedHashSet>(set->table()),
+                                        isolate_);
+     if (!OrderedHashSet::Add(isolate_, table, key).ToHandle(&table)) {
+@@ -2783,11 +2804,12 @@ Maybe<uint32_t> ValueDeserializer::ReadJSObjectProperties(
+       }
+       if (!transition_was_found) {
+         position_ = start_position;
+-        if (!ReadObject().ToHandle(&key) || !IsValidObjectKey(*key, isolate_)) {
++        if (!ReadObject(InternalizeStrings{true}).ToHandle(&key) ||
++            !IsValidObjectKey(*key, isolate_)) {
+           return Nothing<uint32_t>();
+         }
+         if (IsString(*key)) {
+-          key = isolate_->factory()->InternalizeString(Cast<String>(key));
++          DCHECK(IsInternalizedString(*key));
+           // Don't reuse |transitions| because it could be stale.
+           transitioning = TransitionsAccessor(isolate_, *map)
+                               .FindTransitionToField(Cast<String>(key))
+@@ -2871,7 +2893,8 @@ Maybe<uint32_t> ValueDeserializer::ReadJSObjectProperties(
+     }
+ 
+     DirectHandle<Object> key;
+-    if (!ReadObject().ToHandle(&key) || !IsValidObjectKey(*key, isolate_)) {
++    if (!ReadObject(InternalizeStrings{true}).ToHandle(&key) ||
++        !IsValidObjectKey(*key, isolate_)) {
+       return Nothing<uint32_t>();
+     }
+     DirectHandle<Object> value;
+diff --git a/src/objects/value-serializer.h b/src/objects/value-serializer.h
+index 1f2d20062549815c0ea3b2c8b4be5393017f40b9..85bed2de2f68fbaec2071098d8a8ead8bfef1b16 100644
+--- a/src/objects/value-serializer.h
++++ b/src/objects/value-serializer.h
+@@ -11,6 +11,7 @@
+ #include "src/base/compiler-specific.h"
+ #include "src/base/macros.h"
+ #include "src/base/strings.h"
++#include "src/base/strong-alias.h"
+ #include "src/base/vector.h"
+ #include "src/common/globals.h"
+ #include "src/common/message-template.h"
+@@ -297,11 +298,18 @@ class ValueDeserializer {
+       V8_WARN_UNUSED_RESULT;
+   Maybe<base::Vector<const base::uc16>> ReadRawTwoBytes(size_t size)
+       V8_WARN_UNUSED_RESULT;
+-  MaybeDirectHandle<Object> ReadObject() V8_WARN_UNUSED_RESULT;
++  using InternalizeStrings =
++      base::StrongAlias<struct InternalizeStringsTag, bool>;
++
++  MaybeDirectHandle<Object> ReadObject(
++      InternalizeStrings internalize_strings = InternalizeStrings{
++          false}) V8_WARN_UNUSED_RESULT;
+ 
+   // Like ReadObject, but skips logic for special cases in simulating the
+   // "stack machine".
+-  MaybeDirectHandle<Object> ReadObjectInternal() V8_WARN_UNUSED_RESULT;
++  MaybeDirectHandle<Object> ReadObjectInternal(
++      InternalizeStrings internalize_strings = InternalizeStrings{
++          false}) V8_WARN_UNUSED_RESULT;
+ 
+   // Reads a string intended to be part of a more complicated object.
+   // Before v12, these are UTF-8 strings. After, they can be any encoding
+@@ -312,11 +320,14 @@ class ValueDeserializer {
+   // The tag is assumed to have already been read.
+   MaybeDirectHandle<BigInt> ReadBigInt() V8_WARN_UNUSED_RESULT;
+   MaybeDirectHandle<String> ReadUtf8String(
+-      AllocationType allocation = AllocationType::kYoung) V8_WARN_UNUSED_RESULT;
++      InternalizeStrings internalize = InternalizeStrings{
++          false}) V8_WARN_UNUSED_RESULT;
+   MaybeDirectHandle<String> ReadOneByteString(
+-      AllocationType allocation = AllocationType::kYoung) V8_WARN_UNUSED_RESULT;
++      InternalizeStrings internalize = InternalizeStrings{
++          false}) V8_WARN_UNUSED_RESULT;
+   MaybeDirectHandle<String> ReadTwoByteString(
+-      AllocationType allocation = AllocationType::kYoung) V8_WARN_UNUSED_RESULT;
++      InternalizeStrings internalize = InternalizeStrings{
++          false}) V8_WARN_UNUSED_RESULT;
+   MaybeDirectHandle<JSObject> ReadJSObject() V8_WARN_UNUSED_RESULT;
+   MaybeDirectHandle<JSArray> ReadSparseJSArray() V8_WARN_UNUSED_RESULT;
+   MaybeDirectHandle<JSArray> ReadDenseJSArray() V8_WARN_UNUSED_RESULT;

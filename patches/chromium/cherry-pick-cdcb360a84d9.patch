@@ -1,0 +1,545 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mason Freed <masonf@chromium.org>
+Date: Mon, 23 Nov 2026 09:55:41 -0800
+Subject: Reland "Run HTML-in-canvas work in pass 2 and the lifecycle [6/9]"
+
+This is a reland of commit e5b991ddec908c6b7776e352535437d5a039d2b9.
+Patchset 2 contains the originally landed patch, for comparison.
+
+Why it was reverted:
+InternalPopupMenuTest.DisconnectDuringPopupConstruction (added in
+crrev.com/c/8830170 for crbug.com/586391223) was skipped under #if
+DCHECK_IS_ON() (referencing crbug.com/574469802), so CQ did not run it.
+On non-DCHECK CI bots, the test relied on the old crbug.com/574469802
+behavior where slot assignment recalc synchronously cleared a temporal
+input suggested value and fired blur during showPicker(). With the
+clear deferred to the document lifecycle, blur no longer fires during
+showPicker() (failing BlurCount() == 1), and then
+test::RunPendingTasks() ran the deferred clear and nested a second
+non-nestable RunLoop inside NestedRunLoopOnBlurListener, timing out.
+
+Fix in reland: Remove the #if DCHECK_IS_ON() skip in
+InternalPopupMenuTest.DisconnectDuringPopupConstruction so it runs on
+all builds, assert that blur does not fire and the suggested value is
+still present right after showPicker(), and flush the lifecycle before
+verifying the deferred clear, blur, and popup disconnect.
+
+Original change's description:
+> Run HTML-in-canvas work in pass 2 and the lifecycle [6/9]
+>
+> Design doc: go/fixing-slot-assignment-recalc
+>
+> Element::DidChangeIsInCanvasSubtree() runs as a side effect of slot
+> assignment recalc (pass 2). Recalc is lazy: it runs from the document
+> lifecycle (with script forbidden, before style recalc), and from almost
+> any flat tree read, including reads made in the middle of a DOM
+> mutation. So any code reachable from DidChangeIsInCanvasSubtree() must
+> not run script, dispatch events, mutate the DOM, or move focus (see the
+> rules in slot_assignment.h). Two changes were required to comply with
+> these new constraints.
+>
+> 1. Clearing autofill suggested values. When a form control enters a
+>    canvas subtree, its suggested (autofill preview) value is cleared so
+>    that it can't be drawn into the canvas and read back by script. But
+>    clearing it rebuilds the control's user-agent shadow tree. For
+>    <input type=date>, DateTimeEditElement removes and re-inserts its
+>    fields, which mutates the DOM, can move focus, fires blur, and runs
+>    page script. <select> updates its button text and can show or hide
+>    its popover (firing toggle events). <textarea> mutates its
+>    placeholder. Doing this synchronously is no longer allowed. There is
+>    no point inside recalc where rebuilding a shadow tree is allowed.
+>
+>    So the control is now queued on its document
+>    (Document::ScheduleClearSuggestedValueForCanvas()), and the clear
+>    runs in a new step in
+>    LocalFrameView::UpdateLifecyclePhasesInternal(), next to the
+>    ResizeObserver and container query steps, where script is allowed.
+>    Like those steps, it repeats the lifecycle afterwards, so anything
+>    it dirties (including slot assignment) is updated. The step runs
+>    after pre-paint and before paint, and drawElementImage() only uses
+>    paint records captured at paint, so the suggested value never
+>    reaches a canvas. A recalc outside the lifecycle just leaves the
+>    control queued until the next rendering update. The step terminates,
+>    because each control is cleared once, and SetSuggestedValue()
+>    already refuses new suggested values for controls in a canvas
+>    subtree. The clear re-checks IsInCanvasSubtree(), so a control that
+>    leaves the canvas first keeps its value.
+>
+> 2. Propagating IsInCanvasSubtree() into child frames.
+>    HTMLFrameOwnerElement::DidChangeIsInCanvasSubtree() walks the
+>    content document's flat tree, which is not part of the recalc and
+>    can be dirty. This is unchanged: Element::SetIsInCanvasSubtree()
+>    only uses the *NoRecalc flat tree accessors, so it never starts a
+>    recalc in the child document, and any stale result is corrected
+>    when the child document recalcs, because each assignment change
+>    re-derives the flag from the new flat tree parent.
+>
+> Bug: 582346913, 574469802
+> Change-Id: I0b770ea65899ab7c269e20756cb682c1286ef3d9
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8747044
+> Reviewed-by: Philip Rogers <pdr@chromium.org>
+> Reviewed-by: Stefan Zager <szager@chromium.org>
+> Commit-Queue: Mason Freed <masonf@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1750916}
+
+Bug: 582346913, 574469802, 586391223
+Change-Id: Ie9457cc511f079b267c184170bdcbd64ecc9ce63
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8847526
+Reviewed-by: David Baron <dbaron@chromium.org>
+Commit-Queue: David Baron <dbaron@chromium.org>
+Auto-Submit: Mason Freed <masonf@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1752219}
+
+Electron adaptation notes (45-x-y): DidChangeIsInCanvasSubtree() has no CanvasSubtreePropagation parameter on 45-x-y, so the select/input/textarea overrides keep the branch signatures while gaining ClearSuggestedValueForCanvas(); HTMLInputElement keeps its MaybeReportPiiMetrics() declaration and html_form_control_element_with_state.cc has no base/no_destructor.h include to anchor on. html_canvas_element_test.cc stays at its 45-x-y state because the tests it rewrites exist here only in their earlier M156 form.
+
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index 2f544f73f6bd905d4fd1ac2dbf219fb3d264d8b9..f81985725d230d28237c5de713d577e7f6a202df 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -252,6 +252,7 @@
+ #include "third_party/blink/renderer/core/html/forms/autofill_event.h"
+ #include "third_party/blink/renderer/core/html/forms/email_input_type.h"
+ #include "third_party/blink/renderer/core/html/forms/form_controller.h"
++#include "third_party/blink/renderer/core/html/forms/html_form_control_element_with_state.h"
+ #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
+ #include "third_party/blink/renderer/core/html/forms/html_input_element.h"
+ #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
+@@ -9638,6 +9639,7 @@ void Document::Trace(Visitor* visitor) const {
+   visitor->Trace(property_registry_);
+   visitor->Trace(policy_);
+   visitor->Trace(slot_assignment_engine_);
++  visitor->Trace(form_controls_needing_suggested_value_clear_);
+   visitor->Trace(viewport_data_);
+   visitor->Trace(lazy_load_media_observer_);
+   visitor->Trace(mime_handler_view_before_unload_event_listener_);
+@@ -9681,6 +9683,44 @@ bool Document::IsSlotAssignmentDirty() const {
+          slot_assignment_engine_->HasPendingSlotAssignmentRecalc();
+ }
+ 
++void Document::ScheduleClearSuggestedValueForCanvas(
++    HTMLFormControlElementWithState& control) {
++  form_controls_needing_suggested_value_clear_.insert(&control);
++  if (LocalFrameView* view = View()) {
++    view->ScheduleAnimation();
++  }
++}
++
++void Document::UnscheduleClearSuggestedValueForCanvas(
++    HTMLFormControlElementWithState& control) {
++  if (!form_controls_needing_suggested_value_clear_.empty()) {
++    form_controls_needing_suggested_value_clear_.erase(&control);
++  }
++}
++
++bool Document::ClearScheduledSuggestedValuesForCanvas() {
++  if (form_controls_needing_suggested_value_clear_.empty()) {
++    return false;
++  }
++  // Clearing can run script, which can queue more controls.
++  HeapVector<Member<HTMLFormControlElementWithState>> controls;
++  for (HTMLFormControlElementWithState* control :
++       form_controls_needing_suggested_value_clear_) {
++    controls.push_back(control);
++  }
++  form_controls_needing_suggested_value_clear_.clear();
++  bool changed = false;
++  for (HTMLFormControlElementWithState* control : controls) {
++    if (&control->GetDocument() != this) {
++      continue;
++    }
++    if (control->RunScheduledClearSuggestedValueForCanvas()) {
++      changed = true;
++    }
++  }
++  return changed;
++}
++
+ bool Document::IsFocusAllowed(FocusTrigger trigger,
+                               const LocalFrame& initiator_frame) const {
+   LocalFrame* frame = GetFrame();
+diff --git a/third_party/blink/renderer/core/dom/document.h b/third_party/blink/renderer/core/dom/document.h
+index 166962ca185a49ccfafb008205cfa6cfec991907..0dc9687be3179bbe3aaab54caac9021661d6187b 100644
+--- a/third_party/blink/renderer/core/dom/document.h
++++ b/third_party/blink/renderer/core/dom/document.h
+@@ -213,6 +213,7 @@ class HTMLBodyElement;
+ class HTMLCollection;
+ class HTMLDialogElement;
+ class HTMLElement;
++class HTMLFormControlElementWithState;
+ class HTMLFrameOwnerElement;
+ class HTMLHeadElement;
+ class HTMLImageElement;
+@@ -1983,6 +1984,18 @@ class CORE_EXPORT Document : public ContainerNode,
+   }
+ #endif
+ 
++  // Queues `control` to have its suggested (autofill preview) value cleared,
++  // because it entered a canvas subtree. That can run script, so it can't be
++  // done where controls enter a canvas subtree (e.g. during slot assignment
++  // recalc). See HTMLFormControlElementWithState::
++  // ScheduleClearSuggestedValueForCanvas().
++  void ScheduleClearSuggestedValueForCanvas(HTMLFormControlElementWithState&);
++  void UnscheduleClearSuggestedValueForCanvas(HTMLFormControlElementWithState&);
++  // Clears the suggested values queued above. Can run script. Returns true if
++  // any control's suggested value or autofill state actually changed. Called
++  // from the document lifecycle, before paint.
++  bool ClearScheduledSuggestedValuesForCanvas();
++
+ #if EXPENSIVE_DCHECKS_ARE_ON()
+   void AssertLayoutTreeUpdatedAfterLayout();
+ #endif
+@@ -3177,6 +3190,10 @@ class CORE_EXPORT Document : public ContainerNode,
+ 
+   Member<SlotAssignmentEngine> slot_assignment_engine_;
+ 
++  // See ScheduleClearSuggestedValueForCanvas().
++  HeapHashSet<WeakMember<HTMLFormControlElementWithState>>
++      form_controls_needing_suggested_value_clear_;
++
+   // TODO(tkent): Should it be moved to LocalFrame or LocalFrameView?
+   Member<ViewportData> viewport_data_;
+ 
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index b01eb01fff6639a9ded7cf9324fed741dfa1f45e..7b999efa8e3e8ef7b6833fad238b4ee198612916 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -2540,6 +2540,23 @@ void LocalFrameView::UpdateLifecyclePhasesInternal(
+ 
+   auto old_force_commit_criteria = ForceCommitCriteria();
+ 
++  // Runs `func` on every non-throttled local frame view, with script allowed.
++  // Returns true if `func` returned true for any of them, meaning the
++  // lifecycle needs to be repeated.
++  auto run_with_script_allowed = [this](auto func) -> bool {
++    ScriptForbiddenScope::AllowUserAgentScript allow_script;
++    base::AutoReset<DocumentLifecycle::LifecycleState> saved_target_state(
++        &target_state_, DocumentLifecycle::kUninitialized);
++    bool result = false;
++    ForAllNonThrottledLocalFrameViews(
++        [&func, &result](LocalFrameView& frame_view) {
++          if (func(frame_view)) {
++            result = true;
++          }
++        });
++    return result;
++  };
++
+   // Run style, layout, compositing, and prepaint lifecycle phases, followed by
+   // post-layout steps (such as post-layout intersection observations, resize
+   // observations, container query list notifications, and view transitions).
+@@ -2660,20 +2677,27 @@ void LocalFrameView::UpdateLifecyclePhasesInternal(
+     if (needs_to_repeat_lifecycle)
+       continue;
+ 
+-    {
+-      ScriptForbiddenScope::AllowUserAgentScript allow_script;
+-      base::AutoReset<DocumentLifecycle::LifecycleState> saved_target_state(
+-          &target_state_, DocumentLifecycle::kUninitialized);
+-
+-      ForAllNonThrottledLocalFrameViews(
+-          [&needs_to_repeat_lifecycle,
+-           &target_state](LocalFrameView& frame_view) {
+-            bool result = frame_view.RunResizeObserverSteps(target_state);
+-            needs_to_repeat_lifecycle = needs_to_repeat_lifecycle || result;
+-          });
++    // Clear the suggested (autofill preview) values of form controls that
++    // entered a canvas subtree. That rebuilds their user-agent shadow trees,
++    // which can move focus and run script, so it can't be done where they
++    // enter the canvas subtree (e.g. during slot assignment recalc). It must
++    // happen before paint, so that the suggested values are never painted
++    // into a canvas. See
++    // HTMLFormControlElementWithState::ScheduleClearSuggestedValueForCanvas().
++    if (run_with_script_allowed([](LocalFrameView& frame_view) {
++          return frame_view.frame_->GetDocument()
++              ->ClearScheduledSuggestedValuesForCanvas();
++        })) {
++      if (RuntimeEnabledFeatures::RunSnapshotPostLayoutStateStepsEnabled()) {
++        should_run_post_layout_snapshot_client_steps = true;
++      }
++      continue;
+     }
++
+     // Only run the rest of the steps here if resize observer is done.
+-    if (needs_to_repeat_lifecycle) {
++    if (run_with_script_allowed([target_state](LocalFrameView& frame_view) {
++          return frame_view.RunResizeObserverSteps(target_state);
++        })) {
+       if (RuntimeEnabledFeatures::RunSnapshotPostLayoutStateStepsEnabled()) {
+         should_run_post_layout_snapshot_client_steps = true;
+       }
+@@ -2689,20 +2713,14 @@ void LocalFrameView::UpdateLifecyclePhasesInternal(
+     if (should_run_container_query_list_steps &&
+         RuntimeEnabledFeatures::ElementMatchContainerEnabled()) {
+       should_run_container_query_list_steps = false;
+-      ScriptForbiddenScope::AllowUserAgentScript allow_script;
+-      base::AutoReset<DocumentLifecycle::LifecycleState> saved_target_state(
+-          &target_state_, DocumentLifecycle::kUninitialized);
+-      ForAllNonThrottledLocalFrameViews(
+-          [&needs_to_repeat_lifecycle](LocalFrameView& frame_view) {
+-            bool result = frame_view.RunContainerQueryListSteps();
+-            needs_to_repeat_lifecycle = needs_to_repeat_lifecycle || result;
+-          });
+-    }
+-    if (needs_to_repeat_lifecycle) {
+-      if (RuntimeEnabledFeatures::RunSnapshotPostLayoutStateStepsEnabled()) {
+-        should_run_post_layout_snapshot_client_steps = true;
++      if (run_with_script_allowed([](LocalFrameView& frame_view) {
++            return frame_view.RunContainerQueryListSteps();
++          })) {
++        if (RuntimeEnabledFeatures::RunSnapshotPostLayoutStateStepsEnabled()) {
++          should_run_post_layout_snapshot_client_steps = true;
++        }
++        continue;
+       }
+-      continue;
+     }
+ 
+     // ViewTransition mutates the tree and mirrors post layout transform for
+diff --git a/third_party/blink/renderer/core/html/forms/html_form_control_element_with_state.cc b/third_party/blink/renderer/core/html/forms/html_form_control_element_with_state.cc
+index a913ecaa7724db94bda713e932325be482f142ba..60638d093f4fc2a53f0f291e46f64c362201105e 100644
+--- a/third_party/blink/renderer/core/html/forms/html_form_control_element_with_state.cc
++++ b/third_party/blink/renderer/core/html/forms/html_form_control_element_with_state.cc
+@@ -24,6 +24,7 @@
+ 
+ #include "third_party/blink/renderer/core/html/forms/html_form_control_element_with_state.h"
+ 
++#include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+ #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
+ #include "third_party/blink/renderer/core/html_names.h"
+@@ -141,6 +142,24 @@ HTMLFormControlElementWithState::HTMLFormControlElementWithState(
+ 
+ HTMLFormControlElementWithState::~HTMLFormControlElementWithState() = default;
+ 
++void HTMLFormControlElementWithState::DidMoveToNewDocument(
++    Document& old_document) {
++  HTMLFormControlElement::DidMoveToNewDocument(old_document);
++  old_document.UnscheduleClearSuggestedValueForCanvas(*this);
++  if (IsInCanvasSubtree()) {
++    ScheduleClearSuggestedValueForCanvas();
++  }
++}
++
++void HTMLFormControlElementWithState::ScheduleClearSuggestedValueForCanvas() {
++  GetDocument().ScheduleClearSuggestedValueForCanvas(*this);
++}
++
++bool HTMLFormControlElementWithState::
++    RunScheduledClearSuggestedValueForCanvas() {
++  return IsInCanvasSubtree() && ClearSuggestedValueForCanvas();
++}
++
+ bool HTMLFormControlElementWithState::ShouldAutocomplete() const {
+   if (!Form())
+     return true;
+diff --git a/third_party/blink/renderer/core/html/forms/html_form_control_element_with_state.h b/third_party/blink/renderer/core/html/forms/html_form_control_element_with_state.h
+index f7ae814e4050779befaa2f43f568240de9d5c640..a562a299d5f8b0abb8c797462a9865b8512ab2a7 100644
+--- a/third_party/blink/renderer/core/html/forms/html_form_control_element_with_state.h
++++ b/third_party/blink/renderer/core/html/forms/html_form_control_element_with_state.h
+@@ -69,6 +69,11 @@ class CORE_EXPORT HTMLFormControlElementWithState
+   void DispatchChangeEvent();
+   void DispatchCancelEvent();
+ 
++  // Calls ClearSuggestedValueForCanvas() if this control is still in a canvas
++  // subtree. Can run script. Returns true if that changed anything. Called
++  // from the document lifecycle; see ScheduleClearSuggestedValueForCanvas().
++  bool RunScheduledClearSuggestedValueForCanvas();
++
+  protected:
+   HTMLFormControlElementWithState(const QualifiedName& tag_name, Document&);
+ 
+@@ -76,6 +81,20 @@ class CORE_EXPORT HTMLFormControlElementWithState
+   bool IsFormControlElementWithState() const final;
+ 
+   void ResetImpl() override;
++  void DidMoveToNewDocument(Document& old_document) override;
++
++  // Clearing a suggested value rebuilds the control's user-agent shadow tree,
++  // which can move focus and run script. DidChangeIsInCanvasSubtree() is
++  // reachable from slot assignment recalc, where that is not allowed (rules
++  // R1-R3 in slot_assignment.h), so it calls this instead. This queues the
++  // control on its document, and LocalFrameView::
++  // UpdateLifecyclePhasesInternal() calls
++  // RunScheduledClearSuggestedValueForCanvas() before paint, so the
++  // suggested value is never painted into the canvas.
++  void ScheduleClearSuggestedValueForCanvas();
++  // Clears the suggested value. Returns true if the suggested value or the
++  // autofill state actually changed.
++  virtual bool ClearSuggestedValueForCanvas() { return false; }
+ 
+   // State machine that denotes whether the user made some manual modifications
+   // to the field since page load or form reset. Used for autofill and for
+diff --git a/third_party/blink/renderer/core/html/forms/html_input_element.cc b/third_party/blink/renderer/core/html/forms/html_input_element.cc
+index e202137e693a8b0f1b870ee38456f17f59cdddac..4a052cff06b3a18bbb6aec0e6b19677b5f873973 100644
+--- a/third_party/blink/renderer/core/html/forms/html_input_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_input_element.cc
+@@ -1354,14 +1354,23 @@ void HTMLInputElement::SetSuggestedValue(const String& value) {
+ void HTMLInputElement::DidChangeIsInCanvasSubtree() {
+   TextControlElement::DidChangeIsInCanvasSubtree();
+   // Hide suggested values when under canvas, to prevent leaking this
+-  // information to javascript. Skip when there is nothing to hide:
+-  // SetSuggestedValue() always rebuilds the view, which can move focus and run
+-  // script during slot assignment recalc (crbug.com/574469802).
++  // information to javascript. SetSuggestedValue() always rebuilds the view,
++  // which can mutate the DOM, move focus, and run script, and this can be
++  // called during slot assignment recalc (crbug.com/574469802). So the value
++  // is cleared later in the document lifecycle, before paint.
+   if (IsInCanvasSubtree() && !SuggestedValue().IsNull()) {
+-    SetSuggestedValue(String());
++    ScheduleClearSuggestedValueForCanvas();
+   }
+ }
+ 
++bool HTMLInputElement::ClearSuggestedValueForCanvas() {
++  if (SuggestedValue().IsNull()) {
++    return false;
++  }
++  SetSuggestedValue(String());
++  return true;
++}
++
+ void HTMLInputElement::SetInnerEditorValue(const String& value) {
+   TextControlElement::SetInnerEditorValue(value);
+   if (InnerEditorElement()) {
+diff --git a/third_party/blink/renderer/core/html/forms/html_input_element.h b/third_party/blink/renderer/core/html/forms/html_input_element.h
+index 9a80638775ff24783c7d564473aa22f53dd63f72..8128f9f3cdb686a7802758c5426963db496c5307 100644
+--- a/third_party/blink/renderer/core/html/forms/html_input_element.h
++++ b/third_party/blink/renderer/core/html/forms/html_input_element.h
+@@ -545,6 +545,7 @@ class CORE_EXPORT HTMLInputElement
+   void AdjustStyle(ComputedStyleBuilder&) override;
+ 
+   void MaybeReportPiiMetrics();
++  bool ClearSuggestedValueForCanvas() final;
+ 
+   void DidChangeIsInCanvasSubtree() final;
+ 
+diff --git a/third_party/blink/renderer/core/html/forms/html_select_element.cc b/third_party/blink/renderer/core/html/forms/html_select_element.cc
+index b6d15311839510cec17e47cdd471da4b4c904272..7535690d78201260baa470ad39a7409f02e53535 100644
+--- a/third_party/blink/renderer/core/html/forms/html_select_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_select_element.cc
+@@ -906,11 +906,21 @@ int HTMLSelectElement::SelectedListIndex() const {
+ 
+ void HTMLSelectElement::DidChangeIsInCanvasSubtree() {
+   HTMLFormControlElementWithState::DidChangeIsInCanvasSubtree();
+-  if (IsInCanvasSubtree()) {
++  if (IsInCanvasSubtree() && suggested_option_) {
+     // Hide suggested values when under canvas, to prevent leaking this
+-    // information to javascript.
+-    SetSuggestedOption(nullptr);
++    // information to javascript. SetSuggestedOption() updates the user-agent
++    // shadow tree, which is not allowed during slot assignment recalc, so it
++    // runs later in the document lifecycle, before paint.
++    ScheduleClearSuggestedValueForCanvas();
++  }
++}
++
++bool HTMLSelectElement::ClearSuggestedValueForCanvas() {
++  if (!suggested_option_) {
++    return false;
+   }
++  SetSuggestedOption(nullptr);
++  return true;
+ }
+ 
+ void HTMLSelectElement::OptionSelectionStateChanged(HTMLOptionElement* option,
+diff --git a/third_party/blink/renderer/core/html/forms/html_select_element.h b/third_party/blink/renderer/core/html/forms/html_select_element.h
+index 93305258e9ade3b6ff4160916706044abdcea764..87dbca48e0516723a95b749067c4f7a179ee2417 100644
+--- a/third_party/blink/renderer/core/html/forms/html_select_element.h
++++ b/third_party/blink/renderer/core/html/forms/html_select_element.h
+@@ -541,6 +541,7 @@ class CORE_EXPORT HTMLSelectElement final
+   void UpdateMutationObserver();
+ 
+   void DidChangeIsInCanvasSubtree() final;
++  bool ClearSuggestedValueForCanvas() final;
+ 
+   // last_on_change_option_ is the currently selected option. It provides faster
+   // access to the currently selected option than iterating through each option
+diff --git a/third_party/blink/renderer/core/html/forms/html_text_area_element.cc b/third_party/blink/renderer/core/html/forms/html_text_area_element.cc
+index 0e4f48c29c404101d552e05cec773e56b00859ae..86fc4663d427cb2abba6de0eed46e2be9746b762 100644
+--- a/third_party/blink/renderer/core/html/forms/html_text_area_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_text_area_element.cc
+@@ -748,9 +748,22 @@ void HTMLTextAreaElement::DidChangeIsInCanvasSubtree() {
+   TextControlElement::DidChangeIsInCanvasSubtree();
+   if (IsInCanvasSubtree()) {
+     // Hide suggested values when under canvas, to prevent leaking this
+-    // information to javascript.
+-    SetSuggestedValue(String());
++    // information to javascript. Clearing the value mutates the user-agent
++    // shadow tree, which is not allowed during slot assignment recalc, so it
++    // is cleared later in the document lifecycle, before paint.
++    ScheduleClearSuggestedValueForCanvas();
++  }
++}
++
++bool HTMLTextAreaElement::ClearSuggestedValueForCanvas() {
++  // SetSuggestedValue(String()) also resets the autofill state, so it is
++  // needed even without a suggested value.
++  if (SuggestedValue().IsNull() &&
++      GetAutofillState() == WebAutofillState::kNotFilled) {
++    return false;
+   }
++  SetSuggestedValue(String());
++  return true;
+ }
+ 
+ String HTMLTextAreaElement::validationMessage() const {
+diff --git a/third_party/blink/renderer/core/html/forms/html_text_area_element.h b/third_party/blink/renderer/core/html/forms/html_text_area_element.h
+index c309eb5f72eb58525e4799c181656cfa1ee6319a..2dbd660acc7d629a9240af01bb5c3e3aadaa4681 100644
+--- a/third_party/blink/renderer/core/html/forms/html_text_area_element.h
++++ b/third_party/blink/renderer/core/html/forms/html_text_area_element.h
+@@ -175,6 +175,7 @@ class CORE_EXPORT HTMLTextAreaElement final : public TextControlElement {
+   bool TooShort(const String*, NeedsToCheckDirtyFlag) const;
+ 
+   void DidChangeIsInCanvasSubtree() final;
++  bool ClearSuggestedValueForCanvas() final;
+ 
+   unsigned rows_;
+   unsigned cols_;
+diff --git a/third_party/blink/renderer/core/html/forms/internal_popup_menu_test.cc b/third_party/blink/renderer/core/html/forms/internal_popup_menu_test.cc
+index 191d51d08fff7082c2671b4832f6a4e4ee81b098..a30e9fc91db001dc4cd7d8d2cfa9eb4116f369f1 100644
+--- a/third_party/blink/renderer/core/html/forms/internal_popup_menu_test.cc
++++ b/third_party/blink/renderer/core/html/forms/internal_popup_menu_test.cc
+@@ -1148,18 +1148,12 @@ TEST_F(InternalPopupMenuTest, DisconnectDuringPopupInitialization) {
+   test::RunPendingTasks();
+ }
+ 
+-// Regression test for crbug.com/586391223: a forced opener layout during popup
+-// creation can run script (via slot recalc moving an iframe with a previewed
+-// temporal input into a <canvas> subtree) that spins a nested run loop and
+-// delivers the browser's PopupWidgetHost disconnect.
++// Regression test for crbug.com/586391223 and crbug.com/574469802: a forced
++// opener layout during popup creation must not run script during slot
++// assignment recalc when moving an iframe with a previewed temporal input into
++// a <canvas> subtree. Clearing the suggested value (which rebuilds fields and
++// fires blur) is deferred to the document lifecycle before paint.
+ TEST_F(InternalPopupMenuTest, DisconnectDuringPopupConstruction) {
+-#if DCHECK_IS_ON()
+-  // Reaching this path trips a separate, pre-existing DCHECK:
+-  // SlotAssignment::RecalcAssignment() holds a FlatTreeTraversalForbiddenScope
+-  // while DateTimeEditElement::GetLayout() focuses a rebuilt sub-field.
+-  // See crbug.com/574469802.
+-  GTEST_SKIP() << "Blocked by a pre-existing DCHECK in Element::Focus()";
+-#else
+   if (!RuntimeEnabledFeatures::PagePopupEnabled()) {
+     return;
+   }
+@@ -1227,12 +1221,18 @@ TEST_F(InternalPopupMenuTest, DisconnectDuringPopupConstruction) {
+       mojom::blink::UserActivationNotificationType::kTest);
+   month->showPicker(ASSERT_NO_EXCEPTION);
+ 
++  // Slot assignment recalc during forced layout defers clearing the suggested
++  // value, so blur must not fire synchronously during popup construction.
++  EXPECT_EQ(0, blur_listener->BlurCount());
++  EXPECT_FALSE(month->SuggestedValue().IsNull());
++
++  top_document.View()->UpdateAllLifecyclePhasesForTest();
+   EXPECT_EQ(1, blur_listener->BlurCount());
++  EXPECT_TRUE(month->SuggestedValue().IsNull());
+ 
+   test::RunPendingTasks();
+   EXPECT_FALSE(month->IsPickerVisible());
+   EXPECT_FALSE(web_view->GetPagePopup());
+-#endif
+ }
+ 
+ namespace {

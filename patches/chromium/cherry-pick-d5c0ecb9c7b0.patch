@@ -18,10 +18,10 @@ Commit-Queue: Adam Rice <ricea@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1707308}
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 84295839dd741111822230f6905d4995db7b56ba..7c0be3c96c448032c433c7e71655c9267c5b7861 100644
+index fee3755201ad8e0689124562d14a9b089418763e..e8deae4177dc4d16cb9425790e6c450e02725f0f 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -14876,6 +14876,10 @@ void RenderFrameHostImpl::CreateWebSocketConnector(
+@@ -14883,6 +14883,10 @@ void RenderFrameHostImpl::CreateWebSocketConnector(
      mojo::ReportBadMessage("WebSockets are not allowed in MHTML documents.");
      return;
    }

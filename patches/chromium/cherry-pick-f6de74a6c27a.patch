@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nidhi Jaju <nidhijaju@chromium.org>
+Date: Mon, 16 Nov 2026 19:44:07 -0800
+Subject: [net] Skip closed sessions in QuicSessionPool network notifications
+
+Update QuicSessionPool::OnNetworkConnected(), OnNetworkDisconnected(),
+and OnNetworkMadeDefault() to iterate over GetCurrentSessions() and
+skip sessions whose connections are already closed.
+
+Bug: 577402226
+Test: net_unittests --gtest_filter=*QuicSessionPool*
+Change-Id: I88d7430d2024eeb62b198c2ceff990e5177cf3ea
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8817489
+Reviewed-by: Stefano Duo <stefanoduo@google.com>
+Commit-Queue: Nidhi Jaju <nidhijaju@chromium.org>
+Commit-Queue: Stefano Duo <stefanoduo@google.com>
+Cr-Commit-Position: refs/heads/main@{#1746416}
+
+Electron adaptation notes (45-x-y): quic_session_pool.cc keeps 45-x-y's memory_coordinator_features.h include (memory_limit.h/traits.h are main-only) plus the new weak_ptr.h include; NormalizeCryptoConfigKey() is main-only and was not declared. The new unit tests in quic_session_pool_async_dns_job_unittest.cc and quic_session_pool_test.cc depend on main-only test fixtures (FakeServiceEndpointRequest, MakeUsableDualEndpoint, ...) and were not carried; those two test files stay at their 45-x-y state.
+
+diff --git a/net/quic/quic_chromium_client_session.cc b/net/quic/quic_chromium_client_session.cc
+index 6dc27c562337f4b47292c99915444196e68d282f..71d434a0fb86fc891d51fbd2a64525f6db54a246 100644
+--- a/net/quic/quic_chromium_client_session.cc
++++ b/net/quic/quic_chromium_client_session.cc
+@@ -19,6 +19,7 @@
+ #include "base/logging.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/metrics/sparse_histogram.h"
+@@ -4414,6 +4415,11 @@ QuicChromiumClientSession::CreateSessionAliveCallback() {
+       weak_factory_.GetWeakPtr());
+ }
+ 
++base::WeakPtr<QuicChromiumClientSession>
++QuicChromiumClientSession::GetWeakPtr() {
++  return weak_factory_.GetWeakPtr();
++}
++
+ void QuicChromiumClientSession::PopulateNetErrorDetails(
+     NetErrorDetails* details) const {
+   details->quic_port_migration_detected = port_migration_detected_;
+diff --git a/net/quic/quic_chromium_client_session.h b/net/quic/quic_chromium_client_session.h
+index b8d60c58ea7bac9a31d7e9313bd0d3d27db481c2..8e615f2496f365c59c0243c35e66c72efe06f9d3 100644
+--- a/net/quic/quic_chromium_client_session.h
++++ b/net/quic/quic_chromium_client_session.h
+@@ -25,6 +25,7 @@
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ptr_exclusion.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/observer_list.h"
+ #include "base/observer_list_types.h"
+ #include "base/task/sequenced_task_runner.h"
+@@ -938,6 +939,9 @@ class NET_EXPORT_PRIVATE QuicChromiumClientSession
+   // Creates a callback that returns whether this session is still alive.
+   base::RepeatingCallback<bool()> CreateSessionAliveCallback();
+ 
++  // Returns a WeakPtr to this session.
++  base::WeakPtr<QuicChromiumClientSession> GetWeakPtr();
++
+   // Called when NetworkChangeNotifier notifies observers of a newly
+   // connected network. Migrates this session to the newly connected
+   // network if the session has a pending migration.
+diff --git a/net/quic/quic_session_pool.cc b/net/quic/quic_session_pool.cc
+index 4cf37d116be97d3588df7852759221c12d9ccebd..b2c29cee1ee1cb8aa2f280131ca97e63c4fcd976 100644
+--- a/net/quic/quic_session_pool.cc
++++ b/net/quic/quic_session_pool.cc
+@@ -18,6 +18,7 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/location.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/memory_coordinator/memory_coordinator_features.h"
+ #include "base/metrics/field_trial.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -1467,6 +1468,15 @@ void QuicSessionPool::OnIPAddressChanged(
+   }
+ }
+ 
++QuicSessionPool::WeakSessionList QuicSessionPool::GetCurrentSessions() const {
++  WeakSessionList current_sessions;
++  current_sessions.reserve(all_sessions_.size());
++  for (const auto& session : all_sessions_) {
++    current_sessions.push_back(session->GetWeakPtr());
++  }
++  return current_sessions;
++}
++
+ void QuicSessionPool::OnNetworkConnected(handles::NetworkHandle network) {
+   CollectDataOnPlatformNotification(NETWORK_CONNECTED, network);
+   if (params_.migrate_sessions_on_network_change_v2) {
+@@ -1480,12 +1490,12 @@ void QuicSessionPool::OnNetworkConnected(handles::NetworkHandle network) {
+   }
+   // Broadcast network connected to all sessions.
+   // If migration is not turned on, session will not migrate but collect data.
+-  auto it = all_sessions_.begin();
+-  // Sessions may be deleted while iterating through the set.
+-  while (it != all_sessions_.end()) {
+-    QuicChromiumClientSession* session = it->get();
+-    ++it;
+-    session->OnNetworkConnected(network);
++  WeakSessionList current_sessions = GetCurrentSessions();
++  for (const base::WeakPtr<QuicChromiumClientSession>& session :
++       current_sessions) {
++    if (session && session->connection()->connected()) {
++      session->OnNetworkConnected(network);
++    }
+   }
+   NotifyOnNetworkEvent(net::NetworkChangeEvent::kConnected);
+ }
+@@ -1503,12 +1513,12 @@ void QuicSessionPool::OnNetworkDisconnected(handles::NetworkHandle network) {
+   }
+   // Broadcast network disconnected to all sessions.
+   // If migration is not turned on, session will not migrate but collect data.
+-  auto it = all_sessions_.begin();
+-  // Sessions may be deleted while iterating through the set.
+-  while (it != all_sessions_.end()) {
+-    QuicChromiumClientSession* session = it->get();
+-    ++it;
+-    session->OnNetworkDisconnectedV2(/*disconnected_network*/ network);
++  WeakSessionList current_sessions = GetCurrentSessions();
++  for (const base::WeakPtr<QuicChromiumClientSession>& session :
++       current_sessions) {
++    if (session && session->connection()->connected()) {
++      session->OnNetworkDisconnectedV2(/*disconnected_network*/ network);
++    }
+   }
+   NotifyOnNetworkEvent(net::NetworkChangeEvent::kDisconnected);
+ }
+@@ -1546,12 +1556,12 @@ void QuicSessionPool::OnNetworkMadeDefault(handles::NetworkHandle network) {
+                       });
+   }
+ 
+-  auto it = all_sessions_.begin();
+-  // Sessions may be deleted while iterating through the set.
+-  while (it != all_sessions_.end()) {
+-    QuicChromiumClientSession* session = it->get();
+-    ++it;
+-    session->OnNetworkMadeDefault(network);
++  WeakSessionList current_sessions = GetCurrentSessions();
++  for (const base::WeakPtr<QuicChromiumClientSession>& session :
++       current_sessions) {
++    if (session && session->connection()->connected()) {
++      session->OnNetworkMadeDefault(network);
++    }
+   }
+   if (params_.migrate_sessions_on_network_change_v2) {
+     set_has_quic_ever_worked_on_current_network(false);
+diff --git a/net/quic/quic_session_pool.h b/net/quic/quic_session_pool.h
+index 7456d0105977b9db199ed445bbb750afa02154c8..61d21d0c7e4b6cc19e85a6ed34fa2accac09f206 100644
+--- a/net/quic/quic_session_pool.h
++++ b/net/quic/quic_session_pool.h
+@@ -585,6 +585,7 @@ class NET_EXPORT_PRIVATE QuicSessionPool
+                raw_ptr<QuicChromiumClientSession, CtnExperimental>>;
+   using SessionIdSet = std::set<std::unique_ptr<QuicChromiumClientSession>,
+                                 base::UniquePtrComparator>;
++  using WeakSessionList = std::vector<base::WeakPtr<QuicChromiumClientSession>>;
+   using AliasSet = std::set<QuicSessionAliasKey>;
+   using SessionAliasMap = std::map<QuicChromiumClientSession*, AliasSet>;
+   using SessionSet =
+@@ -842,6 +843,9 @@ class NET_EXPORT_PRIVATE QuicSessionPool
+       enum QuicPlatformNotification notification,
+       handles::NetworkHandle affected_network) const;
+ 
++  // Returns a copy of the current sessions as a list of WeakPtrs.
++  WeakSessionList GetCurrentSessions() const;
++
+   std::unique_ptr<QuicCryptoClientConfigHandle> GetCryptoConfigForTesting(
+       QuicCryptoClientConfigKey key);
+ 

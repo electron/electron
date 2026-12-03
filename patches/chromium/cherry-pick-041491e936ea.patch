@@ -23,41 +23,36 @@ Reviewed-by: Thomas Lukaszewicz <tluk@chromium.org>
 Commit-Queue: Mitsuru Oshima <oshima@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1722585}
 
+Electron adaptation notes (45-x-y): M156 merged this as crrev.com/c/8623541
+and then reverted it in crrev.com/c/8634693 because of an AppMenu-only
+regression (b/576555601) that was later fixed on main in
+chrome/browser/ui/views/app_menu, code Electron does not build. M156
+instead landed crrev.com/c/8848173, which keeps `controller_` across
+OnMenuClosed only for FOR_DROP menus. Electron's MenuDelegate deletes
+itself (and its MenuRunner) in OnMenuClosed, so this patch restores the
+main behavior by dropping the `for_drop_` condition and removes the
+M156-only NonForDropReleaseInOnMenuClosedDestroysSynchronously test,
+which asserts the reverted behavior.
+
 diff --git a/ui/views/controls/menu/menu_runner_impl.cc b/ui/views/controls/menu/menu_runner_impl.cc
-index 29a1113aaf9f3cfb702f447bad0354ab4b546e17..60e9c432c16022410f2a86a127b16c25df37e8aa 100644
+index 57691e3ab71ec34ae97a17864d43abf480c9f244..7ee7701b7f73b35eaaec6fec2b56ad9a7c23612f 100644
 --- a/ui/views/controls/menu/menu_runner_impl.cc
 +++ b/ui/views/controls/menu/menu_runner_impl.cc
-@@ -112,6 +112,9 @@ void MenuRunnerImpl::Release() {
- 
-   bool is_stack_active = controller_ && controller_->IsStackActive();
-   if (is_stack_active) {
-+    // Invlidate the menu runner's weakptrs now because the menu runner is
-+    // considered deleted at this point.
-+    weak_factory_.InvalidateWeakPtrs();
-     // Transfer ownership to controller.
-     controller_->DeferMenuRunnerDestruction(base::WrapUnique(this));
-     return;
-@@ -263,7 +266,6 @@ void MenuRunnerImpl::OnMenuClosed(NotifyType type,
+@@ -266,9 +266,6 @@ void MenuRunnerImpl::OnMenuClosed(NotifyType type,
      return;
    }
    running_ = false;
--  controller_ = nullptr;
+-  if (!for_drop_) {
+-    controller_ = nullptr;
+-  }
    if (menu_->GetDelegate()) {
      // Executing the command may also delete this.
      base::WeakPtr<MenuRunnerImpl> ref(weak_factory_.GetWeakPtr());
 diff --git a/ui/views/controls/menu/menu_runner_unittest.cc b/ui/views/controls/menu/menu_runner_unittest.cc
-index b6dbb5c7b9f7dd75b179fedaacb9b579b91910d7..237b517043ef18d87dd0f3b6273a71726254aeb8 100644
+index 529fea6bfd18702d8bdc2fec6c585a8a24930d2f..da380647e723553a3a8859d1b56c6de5a4619fd9 100644
 --- a/ui/views/controls/menu/menu_runner_unittest.cc
 +++ b/ui/views/controls/menu/menu_runner_unittest.cc
-@@ -39,6 +39,7 @@
- #include "ui/views/test/test_views.h"
- #include "ui/views/test/views_test_base.h"
- #include "ui/views/test/widget_test.h"
-+#include "ui/views/view_tracker.h"
- #include "ui/views/widget/any_widget_observer.h"
- #include "ui/views/widget/native_widget_private.h"
- #include "ui/views/widget/widget.h"
-@@ -1459,6 +1460,29 @@ class ReleaseOnHostHidden : public WidgetObserver {
+@@ -1464,6 +1464,29 @@ class ReleaseOnHostHidden : public WidgetObserver {
    bool fired_ = false;
  };
  
@@ -87,10 +82,42 @@ index b6dbb5c7b9f7dd75b179fedaacb9b579b91910d7..237b517043ef18d87dd0f3b6273a7172
  }  // namespace
  
  // SubmenuView::Hide() calls host_->HideMenuHost() which invokes Widget::Hide(),
-@@ -1499,4 +1523,48 @@ TEST_F(MenuRunnerImplTest, SubmenuHideUseAfterFreeViaWidgetHide) {
-   EXPECT_TRUE(observer.fired());
+@@ -1618,50 +1641,44 @@ TEST_F(MenuRunnerTest,
+   EXPECT_TRUE(delegate.is_drop_performed());
  }
  
+-namespace {
+-
+-class SelfDeletingNonForDropDelegate : public TestMenuDelegate {
+- public:
+-  void set_menu_runner(std::unique_ptr<MenuRunner> runner) {
+-    runner_ = std::move(runner);
+-  }
+-  MenuRunner* menu_runner() { return runner_.get(); }
+-  void set_item_tracker(ViewTracker* tracker) { item_tracker_ = tracker; }
+-
+-  void OnMenuClosed(MenuItemView* menu) override {
+-    TestMenuDelegate::OnMenuClosed(menu);
+-    EXPECT_NE(nullptr, item_tracker_->view());
+-    runner_.reset();
+-    EXPECT_EQ(nullptr, item_tracker_->view());
+-  }
+-
+- private:
+-  std::unique_ptr<MenuRunner> runner_;
+-  raw_ptr<ViewTracker> item_tracker_ = nullptr;
+-};
+-
+-}  // namespace
+-
+-// Regression guard for crbug.com/576555601 on M156: non-FOR_DROP menus (such as
+-// AppMenu) must still destroy their MenuRunnerImpl and view tree synchronously
+-// when released during OnMenuClosed, rather than deferring destruction until
+-// MenuController unwinds.
+-TEST_F(MenuRunnerTest, NonForDropReleaseInOnMenuClosedDestroysSynchronously) {
+-  ViewTracker item_tracker;
+-  SelfDeletingNonForDropDelegate delegate;
+-  delegate.set_item_tracker(&item_tracker);
 +// Verifies that when a MenuDelegate resets its MenuRunner inside OnMenuClosed
 +// while MenuController::SetSelection / MenuItemView::SetSelected is active on
 +// the stack, MenuRunnerImpl destruction (and thus MenuItemView destruction) is
@@ -98,17 +125,24 @@ index b6dbb5c7b9f7dd75b179fedaacb9b579b91910d7..237b517043ef18d87dd0f3b6273a7172
 +TEST_F(MenuRunnerTest,
 +       ReleaseInOnMenuClosedDuringSetSelectedDefersDestruction) {
 +  ReleaseOnMenuClosedDelegate delegate;
-+  auto root = std::make_unique<TestMenuItemView>(&delegate);
-+  MenuItemView* item1 = root->AppendMenuItem(TestCommandIds::kItem1, u"One");
+   auto root = std::make_unique<TestMenuItemView>(&delegate);
+   MenuItemView* item1 = root->AppendMenuItem(TestCommandIds::kItem1, u"One");
+-  item_tracker.SetView(item1);
 +  root->AppendMenuItem(TestCommandIds::kItem2, u"Two");
 +  ViewTracker item_tracker(item1);
-+
+ 
+-  delegate.set_menu_runner(
+-      std::make_unique<MenuRunner>(std::move(root), /*run_types=*/0));
+-  delegate.menu_runner()->RunMenuAt(owner(), /*button_controller=*/nullptr,
+-                                    gfx::Rect(), MenuAnchorPosition::kTopLeft,
+-                                    ui::mojom::MenuSourceType::kNone);
 +  delegate.set_menu_runner(std::make_unique<MenuRunner>(std::move(root), 0));
 +  delegate.menu_runner()->RunMenuAt(
 +      /*parent=*/owner(), /*button_controller=*/nullptr, /*bounds=*/{},
 +      /*anchor=*/MenuAnchorPosition::kTopLeft,
 +      /*source_type=*/ui::mojom::MenuSourceType::kNone);
-+
+ 
+-  MenuController::GetActiveInstance()->Cancel(MenuController::ExitType::kAll);
 +  bool selection_event_fired = false;
 +  item1->GetViewAccessibility().set_accessibility_events_callback(
 +      base::BindLambdaForTesting([&](const ui::AXPlatformNodeDelegate*,
@@ -127,12 +161,8 @@ index b6dbb5c7b9f7dd75b179fedaacb9b579b91910d7..237b517043ef18d87dd0f3b6273a7172
 +
 +  ui::test::EventGenerator generator(GetContext(), owner()->GetNativeWindow());
 +  generator.PressKey(ui::VKEY_DOWN, 0);
-+
+ 
 +  EXPECT_TRUE(selection_event_fired);
-+  EXPECT_EQ(1, delegate.on_menu_closed_called());
-+  EXPECT_EQ(nullptr, delegate.menu_runner());
-+  EXPECT_EQ(nullptr, item_tracker.view());
-+  EXPECT_EQ(nullptr, MenuController::GetActiveInstance());
-+}
-+
- }  // namespace views::test
+   EXPECT_EQ(1, delegate.on_menu_closed_called());
+   EXPECT_EQ(nullptr, delegate.menu_runner());
+   EXPECT_EQ(nullptr, item_tracker.view());

@@ -28,7 +28,7 @@ Commit-Queue: Tianyi Hu <oscarhuthu@gmail.com>
 Cr-Commit-Position: refs/heads/main@{#1713693}
 
 diff --git a/content/browser/preloading/prerender/prerender_browsertest.cc b/content/browser/preloading/prerender/prerender_browsertest.cc
-index 0e1de500d2082a17c1bdb369e348b5a658ee0a6c..a417db9af8e52b420df9b062ba95f9a9b5c4b6b0 100644
+index b53e5b61d6552322c4a639718b38d3553f0d1baf..1c7935101401a9dcdef6512a4d3636eff4c0488e 100644
 --- a/content/browser/preloading/prerender/prerender_browsertest.cc
 +++ b/content/browser/preloading/prerender/prerender_browsertest.cc
 @@ -71,6 +71,7 @@

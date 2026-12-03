@@ -786,7 +786,7 @@ index 581efc9deccc80f7e9806dcc57738fd4542b32d6..01485477e7c806cfa14dfa19a3dbd1cd
  }  // namespace rx
  
 diff --git a/src/libANGLE/renderer/gl/TextureGL.cpp b/src/libANGLE/renderer/gl/TextureGL.cpp
-index c2338d6ae875082664169ece1334f7b095e50669..11f86fc5e7a143a9ee520141a9096abd1b725632 100644
+index 8c54843685053c027a86fa0362bb7e8756d80c80..e1c40a2b89c44a3d0d09a87b6fe18d65546cb93d 100644
 --- a/src/libANGLE/renderer/gl/TextureGL.cpp
 +++ b/src/libANGLE/renderer/gl/TextureGL.cpp
 @@ -447,7 +447,7 @@ angle::Result TextureGL::setImageViaScratchUnpackBuffer(const gl::Context *conte
@@ -798,7 +798,7 @@ index c2338d6ae875082664169ece1334f7b095e50669..11f86fc5e7a143a9ee520141a9096abd
      // Regardless of whether the user supplied data (pixels != nullptr), the pixel unpack buffer
      // must be allocated with the expected amount of data.
      if (uploadBytes > 0)
-@@ -501,7 +501,7 @@ angle::Result TextureGL::setImageViaScratchUnpackBuffer(const gl::Context *conte
+@@ -503,7 +503,7 @@ angle::Result TextureGL::setImageViaScratchUnpackBuffer(const gl::Context *conte
          setLevelInfo(context, target, level, 1, levelInfo);
      }
  
@@ -807,7 +807,7 @@ index c2338d6ae875082664169ece1334f7b095e50669..11f86fc5e7a143a9ee520141a9096abd
  
      contextGL->markWorkSubmitted();
      return angle::Result::Continue;
-@@ -1568,7 +1568,8 @@ angle::Result TextureGL::setStorage(const gl::Context *context,
+@@ -1562,7 +1562,8 @@ angle::Result TextureGL::setStorage(const gl::Context *context,
          else
          {
              // Make sure no pixel unpack buffer is bound
@@ -817,7 +817,7 @@ index c2338d6ae875082664169ece1334f7b095e50669..11f86fc5e7a143a9ee520141a9096abd
  
              const gl::InternalFormat &internalFormatInfo =
                  gl::GetSizedInternalFormatInfo(internalFormat);
-@@ -1685,7 +1686,8 @@ angle::Result TextureGL::setStorage(const gl::Context *context,
+@@ -1681,7 +1682,8 @@ angle::Result TextureGL::setStorage(const gl::Context *context,
          else
          {
              // Make sure no pixel unpack buffer is bound
@@ -827,7 +827,7 @@ index c2338d6ae875082664169ece1334f7b095e50669..11f86fc5e7a143a9ee520141a9096abd
  
              // Internal format must be sized
              ASSERT(internalFormatInfo.sized);
-@@ -1971,7 +1973,8 @@ angle::Result TextureGL::allocateMipmapLevelsForGeneration(const gl::Context *co
+@@ -1969,7 +1971,8 @@ angle::Result TextureGL::allocateMipmapLevelsForGeneration(const gl::Context *co
          if (levelDesc.size != levelSize || *levelDesc.format.info != baseLevelInternalFormat)
          {
              // Make sure no pixel unpack buffer is bound
@@ -837,7 +837,7 @@ index c2338d6ae875082664169ece1334f7b095e50669..11f86fc5e7a143a9ee520141a9096abd
  
              switch (getType())
              {
-@@ -3042,7 +3045,7 @@ angle::Result TextureGL::initializeContentsImpl(const gl::Context *context,
+@@ -3052,7 +3055,7 @@ angle::Result TextureGL::initializeContentsImpl(const gl::Context *context,
      ANGLE_TRY(stateManager->setPixelUnpackState(context, unpackState));
  
      GLuint prevUnpackBuffer = stateManager->getBufferID(gl::BufferBinding::PixelUnpack);
@@ -846,7 +846,7 @@ index c2338d6ae875082664169ece1334f7b095e50669..11f86fc5e7a143a9ee520141a9096abd
  
      stateManager->bindTexture(getType(), mTextureID);
      if (internalFormatInfo.compressed)
-@@ -3115,7 +3118,8 @@ angle::Result TextureGL::initializeContentsImpl(const gl::Context *context,
+@@ -3127,7 +3130,8 @@ angle::Result TextureGL::initializeContentsImpl(const gl::Context *context,
          angle::Span<const uint8_t> uploadSpan;
          if (usePBO)
          {
@@ -856,7 +856,7 @@ index c2338d6ae875082664169ece1334f7b095e50669..11f86fc5e7a143a9ee520141a9096abd
          }
          else
          {
-@@ -3157,7 +3161,8 @@ angle::Result TextureGL::initializeContentsImpl(const gl::Context *context,
+@@ -3169,7 +3173,8 @@ angle::Result TextureGL::initializeContentsImpl(const gl::Context *context,
      // glTexImage call, we need to make sure that the texture data to be uploaded later has the
      // expected unpack state.
      ANGLE_TRY(stateManager->setPixelUnpackState(context, context->getState().getUnpackState()));

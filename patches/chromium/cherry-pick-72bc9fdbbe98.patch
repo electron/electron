@@ -18,21 +18,19 @@ Commit-Queue: Mitsuru Oshima <oshima@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1722638}
 
 diff --git a/ui/views/controls/menu/menu_runner_impl.cc b/ui/views/controls/menu/menu_runner_impl.cc
-index 60e9c432c16022410f2a86a127b16c25df37e8aa..fba113b157289879bdcf9421f7874c0d1b98e873 100644
+index 7ee7701b7f73b35eaaec6fec2b56ad9a7c23612f..fba113b157289879bdcf9421f7874c0d1b98e873 100644
 --- a/ui/views/controls/menu/menu_runner_impl.cc
 +++ b/ui/views/controls/menu/menu_runner_impl.cc
-@@ -110,9 +110,8 @@ void MenuRunnerImpl::Release() {
+@@ -110,8 +110,7 @@ void MenuRunnerImpl::Release() {
      }
    }
  
 -  bool is_stack_active = controller_ && controller_->IsStackActive();
 -  if (is_stack_active) {
--    // Invlidate the menu runner's weakptrs now because the menu runner is
 +  if (controller_ && controller_->IsStackActive()) {
-+    // Invalidate the menu runner's weakptrs now because the menu runner is
+     // Invalidate the menu runner's weakptrs now because the menu runner is
      // considered deleted at this point.
      weak_factory_.InvalidateWeakPtrs();
-     // Transfer ownership to controller.
 @@ -255,14 +254,8 @@ void MenuRunnerImpl::OnMenuClosed(NotifyType type,
  
    if (delete_after_run_) {

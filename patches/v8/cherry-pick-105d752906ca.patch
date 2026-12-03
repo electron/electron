@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thibaud Michaud <thibaudm@chromium.org>
+Date: Wed, 18 Nov 2026 17:52:11 +0100
+Subject: [regalloc] Fail fast on register oversubscription in
+ AllocateBlockedReg
+
+In LinearScanAllocator::AllocateBlockedReg, when every allocatable
+register is active and either fixed or unspillable across
+`current->Start()`, `block_pos[reg]` is set to the sentinel
+`GapFromInstructionIndex(0)` (`0`), clamping `new_end` to `0` (`<
+current->Start()`). Previously, the all-blocked check only matched
+`new_end == current->Start()`, causing `current` to self-insert into
+`unhandled_live_ranges()` and either loop indefinitely (at gap-END
+positions) or fail later in `SpillBetweenUntil`.
+
+Since `new_end <= current->Start()` implies `use_pos[reg] <=
+block_pos[reg] <= current->Start().End()`, any range with a gap before
+`register_use->pos()` has already spilled and returned earlier. Replace
+the dead `SpillBetween` branch with `CHECK_WITH_MSG(new_end >
+current->Start(), ...)` so register oversubscription fails immediately
+with a clear message.
+
+Bug: 561995888
+Change-Id: Id4b603744c68ff3df2b5cbbcad2b65d9efc84cbf
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8816891
+Auto-Submit: Thibaud Michaud <thibaudm@chromium.org>
+Commit-Queue: Thibaud Michaud <thibaudm@chromium.org>
+Reviewed-by: Daniel Lehmann <dlehmann@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112306}
+
+Electron adaptation notes (45-x-y): The replaced SpillBetween() block on 45-x-y passes spill_mode; the replacement CHECK_WITH_MSG is as upstream.
+
+diff --git a/src/compiler/backend/register-allocator.cc b/src/compiler/backend/register-allocator.cc
+index 8186b1c4cc4e6b15f04b429f2bc77fb4ffc8b61f..a950d1ee0ad3f4c0a411d557eea82afcf1178dac 100644
+--- a/src/compiler/backend/register-allocator.cc
++++ b/src/compiler/backend/register-allocator.cc
+@@ -4386,13 +4386,15 @@ void LinearScanAllocator::AllocateBlockedReg(LiveRange* current,
+     new_end = block_pos[reg].Start();
+   }
+ 
+-  // If there is no register available at all, we can only spill this range.
+-  // Happens for instance on entry to deferred code where registers might
+-  // become blocked yet we aim to reload ranges.
+-  if (new_end == current->Start()) {
+-    SpillBetween(current, new_end, register_use->pos(), spill_mode);
+-    return;
+-  }
++  // Reaching new_end <= current->Start() means block_pos[reg].Start() clamped
++  // new_end, so even the best register is already blocked at current->Start()
++  // (use_pos[reg] <= block_pos[reg] <= current->Start().End()). Any range with
++  // a gap before register_use->pos() therefore satisfied use_pos[reg] <
++  // register_use->pos() and spilled above, leaving only oversubscription here.
++  CHECK_WITH_MSG(
++      new_end > current->Start(),
++      "Register oversubscription: instruction requires more registers than "
++      "available");
+ 
+   // Split at the new end if we found one.
+   if (new_end != current->End()) {
+diff --git a/test/unittests/compiler/regalloc/register-allocator-unittest.cc b/test/unittests/compiler/regalloc/register-allocator-unittest.cc
+index b0627fff43e6e6c40cbf394d660a2e4642cbc622..16a06ef46c325f5390d505dfd61f0fe67ef61137 100644
+--- a/test/unittests/compiler/regalloc/register-allocator-unittest.cc
++++ b/test/unittests/compiler/regalloc/register-allocator-unittest.cc
+@@ -855,6 +855,42 @@ TEST_F(RegisterAllocatorTest, AllocateBlockedRegDeferredClampBelowStart) {
+   Allocate();
+ }
+ 
++#if V8_LOGGING_LEVEL == 0
++constexpr const char* kOversubscribedDeathRegex = ".*";
++#else
++constexpr const char* kOversubscribedDeathRegex =
++    "Register oversubscription: instruction requires more registers than "
++    "available";
++#endif
++
++TEST_F(RegisterAllocatorTest, OversubscribedRegistersAtGapEnd) {
++  SetNumRegs(2, 1);
++
++  StartBlock();
++  VReg c0 = DefineConstant();
++  VReg c1 = DefineConstant();
++  VReg c2 = DefineConstant();
++  EmitCall(Slot(-1));
++  EmitI(DeoptArg(c0), DeoptArg(c1), DeoptArg(c2));
++  Return(Reg(c0));
++  EndBlock(Last());
++
++  ASSERT_DEATH_IF_SUPPORTED(Allocate(), kOversubscribedDeathRegex);
++}
++
++TEST_F(RegisterAllocatorTest, OversubscribedRegistersAtInstructionStart) {
++  SetNumRegs(2, 1);
++
++  StartBlock();
++  VReg v0 = Define(Reg());
++  VReg v1 = Define(Reg());
++  VReg out = EmitOI(Reg(), UniqueReg(v0), UniqueReg(v1));
++  Return(Reg(out));
++  EndBlock(Last());
++
++  ASSERT_DEATH_IF_SUPPORTED(Allocate(), kOversubscribedDeathRegex);
++}
++
+ }  // namespace
+ }  // namespace compiler
+ }  // namespace internal

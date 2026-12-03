@@ -80,13 +80,32 @@ index 41955b5c47458fc087fd30deb7b4ebd741998b47..5a51e9cf0f922c4e830997d9a43abb42
          }
          case wc_fuzzer::AudioEncoderApiInvocation::kReset:
 diff --git a/third_party/blink/renderer/modules/webcodecs/audio_encoder_test.cc b/third_party/blink/renderer/modules/webcodecs/audio_encoder_test.cc
-index 1315a1d59c176422d0eca890b473067844c3c695..c8cba9148247e025db644a2afa1972c9b7bd046d 100644
+index 20f3204ff8741752b9cc97262028b0df0e81b7d4..067530ac11ed6f476c3ef206ea28abca82998678 100644
 --- a/third_party/blink/renderer/modules/webcodecs/audio_encoder_test.cc
 +++ b/third_party/blink/renderer/modules/webcodecs/audio_encoder_test.cc
-@@ -162,4 +162,37 @@ TEST_F(AudioEncoderTest, EncodeQueueSize) {
-   encoder->close(es);
- }
+@@ -212,7 +212,7 @@ TEST_F(AudioEncoderTest, SoftwareEncoderCallbacksDeferredWhileFrozenOrPaused) {
+     ASSERT_FALSE(es.HadException());
  
+     {
+-      auto promise = encoder->flush(es);
++      auto promise = encoder->flush(script_state, es);
+       ScriptPromiseTester tester(script_state, promise);
+       tester.WaitUntilSettled();
+       ASSERT_TRUE(tester.IsFulfilled());
+@@ -229,7 +229,7 @@ TEST_F(AudioEncoderTest, SoftwareEncoderCallbacksDeferredWhileFrozenOrPaused) {
+         CreateAudioData(script_state, kChannels, 960, kSampleRate, 0);
+     encoder->encode(audio_data, es);
+     ASSERT_FALSE(es.HadException());
+-    auto flush_promise = encoder->flush(es);
++    auto flush_promise = encoder->flush(script_state, es);
+     ASSERT_FALSE(es.HadException());
+ 
+     task_environment_.RunUntilIdle();
+@@ -251,4 +251,38 @@ TEST_F(AudioEncoderTest, SoftwareEncoderCallbacksDeferredWhileFrozenOrPaused) {
+     EXPECT_GT(collector->count(), 0);
+   }
+ }
++
 +TEST_F(AudioEncoderTest, FlushPromiseCreatedInCallerContext) {
 +  constexpr int kSampleRate = 48000;
 +  constexpr int kChannels = 2;
@@ -122,10 +141,10 @@ index 1315a1d59c176422d0eca890b473067844c3c695..c8cba9148247e025db644a2afa1972c9
 +
  }  // namespace blink
 diff --git a/third_party/blink/renderer/modules/webcodecs/decoder_template.cc b/third_party/blink/renderer/modules/webcodecs/decoder_template.cc
-index 5402d9111d74c1781e55772a09abe89e6a936fb2..24636b68bc38c597af5977c433894323589d8d80 100644
+index 8340bf65460164897b6e498e277a82f0f27d5e05..de7186b23c11aa3df199fb61920229440767dfe7 100644
 --- a/third_party/blink/renderer/modules/webcodecs/decoder_template.cc
 +++ b/third_party/blink/renderer/modules/webcodecs/decoder_template.cc
-@@ -207,6 +207,7 @@ void DecoderTemplate<Traits>::decode(const InputType* chunk,
+@@ -208,6 +208,7 @@ void DecoderTemplate<Traits>::decode(const InputType* chunk,
  
  template <typename Traits>
  ScriptPromise<IDLUndefined> DecoderTemplate<Traits>::flush(
@@ -133,7 +152,7 @@ index 5402d9111d74c1781e55772a09abe89e6a936fb2..24636b68bc38c597af5977c433894323
      ExceptionState& exception_state) {
    DVLOG(3) << __func__;
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-@@ -223,7 +224,7 @@ ScriptPromise<IDLUndefined> DecoderTemplate<Traits>::flush(
+@@ -224,7 +225,7 @@ ScriptPromise<IDLUndefined> DecoderTemplate<Traits>::flush(
    Request* request = MakeGarbageCollected<Request>();
    request->type = Request::Type::kFlush;
    auto* resolver =
@@ -343,10 +362,10 @@ index 1ea81a46467fe8fb257c568c5ddd3604387677d7..fb09055266f339b93d41af6b4a8746d5
        ScriptPromiseTester tester(script_state, promise);
        tester.WaitUntilSettled();
 diff --git a/third_party/blink/renderer/modules/webcodecs/video_encoder_test.cc b/third_party/blink/renderer/modules/webcodecs/video_encoder_test.cc
-index 6a023e5a718d44e1c028385604cb732f551f4078..15de036b5c5dc8bf43c3886d2653e1312dc4967c 100644
+index 15014986b297001835b78c2a0dfea1b9cbc9d85a..f8bcd08bc77d8a1223be8cdca147dc536f491896 100644
 --- a/third_party/blink/renderer/modules/webcodecs/video_encoder_test.cc
 +++ b/third_party/blink/renderer/modules/webcodecs/video_encoder_test.cc
-@@ -240,7 +240,7 @@ TEST_F(VideoEncoderTest, RejectFlushAfterClose) {
+@@ -245,7 +245,7 @@ TEST_F(VideoEncoderTest, RejectFlushAfterClose) {
    ASSERT_FALSE(es.HadException());
    {
      // We need this to make sure that configuration has completed.
@@ -355,7 +374,7 @@ index 6a023e5a718d44e1c028385604cb732f551f4078..15de036b5c5dc8bf43c3886d2653e131
      ScriptPromiseTester tester(script_state, promise);
      tester.WaitUntilSettled();
      ASSERT_TRUE(tester.IsFulfilled());
-@@ -250,7 +250,7 @@ TEST_F(VideoEncoderTest, RejectFlushAfterClose) {
+@@ -255,7 +255,7 @@ TEST_F(VideoEncoderTest, RejectFlushAfterClose) {
        MakeVideoFrame(script_state, config->width(), config->height(), 1),
        MakeGarbageCollected<VideoEncoderEncodeOptions>(), es);
  
@@ -364,7 +383,7 @@ index 6a023e5a718d44e1c028385604cb732f551f4078..15de036b5c5dc8bf43c3886d2653e131
    ASSERT_FALSE(es.HadException());
    ASSERT_FALSE(tester.IsFulfilled());
    ASSERT_FALSE(tester.IsRejected());
-@@ -263,6 +263,28 @@ TEST_F(VideoEncoderTest, RejectFlushAfterClose) {
+@@ -268,6 +268,28 @@ TEST_F(VideoEncoderTest, RejectFlushAfterClose) {
    ASSERT_TRUE(tester.IsRejected());
  }
  
@@ -393,7 +412,7 @@ index 6a023e5a718d44e1c028385604cb732f551f4078..15de036b5c5dc8bf43c3886d2653e131
  TEST_F(VideoEncoderTest, CodecReclamation) {
    V8TestingScope v8_scope;
    auto& es = v8_scope.GetExceptionState();
-@@ -671,7 +693,7 @@ TEST_F(VideoEncoderTest, EncodePreservesVisibleRect) {
+@@ -674,7 +696,7 @@ TEST_F(VideoEncoderTest, EncodePreservesVisibleRect) {
                                   kEncodeSize.height(), 1, kVisibleRect),
                    MakeGarbageCollected<VideoEncoderEncodeOptions>(), es);
  
@@ -402,3 +421,21 @@ index 6a023e5a718d44e1c028385604cb732f551f4078..15de036b5c5dc8bf43c3886d2653e131
    tester.WaitUntilSettled();
    EXPECT_TRUE(tester.IsFulfilled());
  }
+@@ -721,7 +743,7 @@ TEST_F(VideoEncoderTest, SoftwareEncoderCallbacksDeferredWhileFrozenOrPaused) {
+     ASSERT_FALSE(es.HadException());
+ 
+     {
+-      auto promise = encoder->flush(es);
++      auto promise = encoder->flush(script_state, es);
+       ScriptPromiseTester tester(script_state, promise);
+       tester.WaitUntilSettled();
+       ASSERT_TRUE(tester.IsFulfilled());
+@@ -738,7 +760,7 @@ TEST_F(VideoEncoderTest, SoftwareEncoderCallbacksDeferredWhileFrozenOrPaused) {
+         MakeVideoFrame(script_state, config->width(), config->height(), 100),
+         MakeGarbageCollected<VideoEncoderEncodeOptions>(), es);
+     ASSERT_FALSE(es.HadException());
+-    auto flush_promise = encoder->flush(es);
++    auto flush_promise = encoder->flush(script_state, es);
+     ASSERT_FALSE(es.HadException());
+     auto support_promise =
+         VideoEncoder::isConfigSupported(script_state, config, es);

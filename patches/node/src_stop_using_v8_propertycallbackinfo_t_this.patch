@@ -76,10 +76,10 @@ index 53d4de01666271e6bb84b04d3386b7b1cb193cdd..757d39558f7853d39ee0d574152bb381
      THROW_ERR_INVALID_INVOCATION(isolate);
      return;
 diff --git a/src/node_sqlite.cc b/src/node_sqlite.cc
-index f21c7deea5edd85198bb4c015af0d38b42e7d8c9..d1ef4d06f73bcb23686d91df2a0a3d5141e1ba70 100644
+index 1e59746fcec7c803bfaa9d5fed2dec38394cbd96..31596fc608fb60a2f4173e8c7591372234e7c1f2 100644
 --- a/src/node_sqlite.cc
 +++ b/src/node_sqlite.cc
-@@ -827,7 +827,7 @@ Intercepted DatabaseSyncLimits::LimitsGetter(
+@@ -828,7 +828,7 @@ Intercepted DatabaseSyncLimits::LimitsGetter(
    }
  
    DatabaseSyncLimits* limits;
@@ -88,7 +88,7 @@ index f21c7deea5edd85198bb4c015af0d38b42e7d8c9..d1ef4d06f73bcb23686d91df2a0a3d51
  
    Environment* env = limits->env();
    Isolate* isolate = env->isolate();
-@@ -859,7 +859,7 @@ Intercepted DatabaseSyncLimits::LimitsSetter(
+@@ -860,7 +860,7 @@ Intercepted DatabaseSyncLimits::LimitsSetter(
    }
  
    DatabaseSyncLimits* limits;

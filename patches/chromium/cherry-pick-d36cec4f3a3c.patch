@@ -62,10 +62,10 @@ Cr-Commit-Position: refs/branch-heads/8103@{#1517}
 Cr-Branched-From: e7baefea94b4a90087e3043e4a8effec33c2025f-refs/heads/main@{#1717349}
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 5b88779475cfa0204e66a531f5ad2891782c7718..73621eb37393cc27746a43d714b13ad730686ca0 100644
+index c4864b9190ba7a0cfc1ae0ea97b3de413179444a..ea3358525211ce1fd9ed0112ed41785555fe5e38 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -16401,37 +16401,52 @@ bool RenderFrameHostImpl::DidCommitNavigationInternal(
+@@ -16408,37 +16408,52 @@ bool RenderFrameHostImpl::DidCommitNavigationInternal(
      // Guest views currently don't appear to set the origin correctly for
      // synchronous new window commits under MPArch.
      //
@@ -144,10 +144,10 @@ index 5b88779475cfa0204e66a531f5ad2891782c7718..73621eb37393cc27746a43d714b13ad7
        if (!origin_matches) {
          bad_message::ReceivedBadMessage(
 diff --git a/content/browser/security_exploit_browsertest.cc b/content/browser/security_exploit_browsertest.cc
-index 06d2553bce17e7d12fb5817703216c1ac8c3adb2..60445cf6a77555dd9b109460eeec5e2235e02020 100644
+index afdb1bfd39f78e3704118408a0de93e3db7043b3..a82d243fbe8100dc43a6caf5a3a9ed21a8c9e514 100644
 --- a/content/browser/security_exploit_browsertest.cc
 +++ b/content/browser/security_exploit_browsertest.cc
-@@ -4819,6 +4819,214 @@ IN_PROC_BROWSER_TEST_F(SecurityExploitBrowserTest,
+@@ -4903,6 +4903,214 @@ IN_PROC_BROWSER_TEST_F(SecurityExploitBrowserTest,
              kill_waiter.Wait());
  }
  

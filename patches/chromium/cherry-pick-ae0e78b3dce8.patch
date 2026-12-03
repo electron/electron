@@ -40,7 +40,7 @@ index 9f7cc60ef0212e1a83827cf82d5e368102e746d0..916f53f7bd1d295a52030e74fbf9883d
    optional bool timing_allow_passed = 18;
    optional bool has_range_requested = 19;
 diff --git a/content/browser/cache_storage/cache_storage_cache.cc b/content/browser/cache_storage/cache_storage_cache.cc
-index 68b3487af0870d2d63834aebf313a0dcbbd84ca9..0fe6847ee5383a7dde79f0e3515464c6bdff14d8 100644
+index 5d5c6ac3bcce45a72c05e25a8b19e7ce0f0ad973..d990d967774085d0b1fc38389b105d34a19e6fad 100644
 --- a/content/browser/cache_storage/cache_storage_cache.cc
 +++ b/content/browser/cache_storage/cache_storage_cache.cc
 @@ -16,6 +16,7 @@
@@ -97,10 +97,10 @@ index 68b3487af0870d2d63834aebf313a0dcbbd84ca9..0fe6847ee5383a7dde79f0e3515464c6
        put_context->response->request_include_credentials);
    response_metadata->set_timing_allow_passed(
 diff --git a/content/browser/cache_storage/cache_storage_cache_unittest.cc b/content/browser/cache_storage/cache_storage_cache_unittest.cc
-index 30512b4aa66e96bf55d443b1694da3f47e1f944a..f6680b02812f6ffe9fcacd4bead360541f37145c 100644
+index e5a78ac624fbc1d7e3bc12cf6d0d16c44abb5bdb..78c50a2a10fd70f2717225c8f503853714216aa0 100644
 --- a/content/browser/cache_storage/cache_storage_cache_unittest.cc
 +++ b/content/browser/cache_storage/cache_storage_cache_unittest.cc
-@@ -2145,6 +2145,20 @@ TEST_P(CacheStorageCacheTestP, PutResponseType) {
+@@ -2230,6 +2230,20 @@ TEST_P(CacheStorageCacheTestP, PutResponseType) {
        TestResponseType(network::mojom::FetchResponseType::kOpaqueRedirect));
  }
  

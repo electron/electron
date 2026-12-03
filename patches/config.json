@@ -15,5 +15,8 @@
   { "patch_dir": "src/electron/patches/angle", "repo": "src/third_party/angle" },
   { "patch_dir": "src/electron/patches/pdfium", "repo": "src/third_party/pdfium" },
   { "patch_dir": "src/electron/patches/dawn", "repo": "src/third_party/dawn" },
-  { "patch_dir": "src/electron/patches/minigbm", "repo": "src/third_party/minigbm/src" }
+  { "patch_dir": "src/electron/patches/minigbm", "repo": "src/third_party/minigbm/src" },
+  { "patch_dir": "src/electron/patches/zstd", "repo": "src/third_party/zstd/src" },
+  { "patch_dir": "src/electron/patches/leveldb", "repo": "src/third_party/leveldatabase/src" },
+  { "patch_dir": "src/electron/patches/dxc", "repo": "src/third_party/dawn/third_party/directx-shader-compiler/src" }
 ]

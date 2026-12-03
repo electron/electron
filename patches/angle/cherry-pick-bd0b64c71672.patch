@@ -1,0 +1,293 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhenyao Mo <zmo@chromium.org>
+Date: Thu, 12 Nov 2026 13:42:26 -0800
+Subject: GL: Flush before changing draw framebuffer on PowerVR
+
+Add the flushBeforeDrawFramebufferChange workaround in FeaturesGL and
+enable it on PowerVR GPUs in nativegl_gl::InitializeFeatures().
+
+When enabled, StateManagerGL::bindFramebuffer() calls forcefullyFlush()
+before switching GL_FRAMEBUFFER or GL_DRAW_FRAMEBUFFER away from a
+non-zero draw framebuffer, flushing pending rendering while the
+outgoing draw framebuffer is still bound. FramebufferGL::syncState()
+also flushes before modifying attachments in place on the currently
+bound draw framebuffer when recreateFboOnAttachmentRespecification is
+disabled. Flushing before draw framebuffer transitions prevents PowerVR
+GLES drivers from accumulating cross-framebuffer AutoPLS attachment
+records across un-flushed MRT passes.
+
+Add unit tests in StateManagerGL_unittest.cpp and an end-to-end MRT
+transition test in FramebufferTest.cpp.
+
+Bug: chromium:584036299
+Test: angle_unittests --gtest_filter=StateManagerGLTest.*
+Test: angle_end2end_tests --gtest_filter=FlushBeforeDrawFboChangeTest.*
+Change-Id: I7cc3c435771dcef6992255b8bb987b05a1ecd72e
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8807457
+Reviewed-by: Ran Wang <wangra@google.com>
+Commit-Queue: Zhenyao Mo <zmo@chromium.org>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+
+Electron adaptation notes (45-x-y): StateManagerGL_unittest.cpp stays at its 45-x-y state: the new unit tests depend on the main-only MockDriverState/gDriverState stubs. The production hunks and the FramebufferTest.cpp end-to-end test apply as upstream.
+Build adaptation: InitializeFeatures() has no `isPowerVR` local on 45-x-y, so the feature condition uses IsPowerVR(vendor) like the surrounding code.
+
+diff --git a/include/platform/autogen/FeaturesGL_autogen.h b/include/platform/autogen/FeaturesGL_autogen.h
+index 116e33c9cc7e46232383c91f110655c8cfb14c98..cd980cf04a16d504b5c49921164d9ca1ac98fe2b 100644
+--- a/include/platform/autogen/FeaturesGL_autogen.h
++++ b/include/platform/autogen/FeaturesGL_autogen.h
+@@ -843,6 +843,12 @@ struct FeaturesGL : FeatureSetBase
+         &members,
+     };
+ 
++    FeatureInfo flushBeforeDrawFramebufferChange = {
++        "flushBeforeDrawFramebufferChange",
++        FeatureCategory::OpenGLWorkarounds,
++        &members,
++    };
++
+ };
+ 
+ inline FeaturesGL::FeaturesGL()  = default;
+diff --git a/include/platform/gl_features.json b/include/platform/gl_features.json
+index 6eda212160af27e3e607eafb18f1f5cc635182a2..ea4a4ad146338b95f8243f8f2a44c117d0d5bbc4 100644
+--- a/include/platform/gl_features.json
++++ b/include/platform/gl_features.json
+@@ -1117,6 +1117,15 @@
+                 "fragment shader samplers are rejected during linking."
+             ],
+             "issue": "https://crbug.com/577781532"
++        },
++        {
++            "name": "flush_before_draw_framebuffer_change",
++            "category": "Workarounds",
++            "description": [
++                "Force a flush before changing a non-default draw framebuffer binding to ",
++                "avoid stale cross-framebuffer state in PowerVR drivers."
++            ],
++            "issue": "https://crbug.com/584036299"
+         }
+     ]
+ }
+diff --git a/src/libANGLE/renderer/gl/FramebufferGL.cpp b/src/libANGLE/renderer/gl/FramebufferGL.cpp
+index a2c800c12a75654255de104ceb6d06fec21e7f54..6c9ae025bfee6980c13423b859a8a8175654bf6f 100644
+--- a/src/libANGLE/renderer/gl/FramebufferGL.cpp
++++ b/src/libANGLE/renderer/gl/FramebufferGL.cpp
+@@ -1581,6 +1581,12 @@ angle::Result FramebufferGL::syncState(const gl::Context *context,
+             activeColorAttachments.set(*mState.getColorAttachmentsMask().begin());
+         }
+     }
++    else if (attachmentsDirty && mHasSyncedAttachments && mFramebufferID != 0 &&
++             stateManager->getFramebufferID(angle::FramebufferBindingDraw) == mFramebufferID &&
++             GetFeaturesGL(context).flushBeforeDrawFramebufferChange.enabled)
++    {
++        stateManager->forcefullyFlush();
++    }
+ 
+     stateManager->bindFramebuffer(GL_FRAMEBUFFER, mFramebufferID);
+ 
+diff --git a/src/libANGLE/renderer/gl/StateManagerGL.cpp b/src/libANGLE/renderer/gl/StateManagerGL.cpp
+index 1c841a58f2a1a00f9b6678ad768fecb2bdfefd44..99bf96757611dbdadafbac72e5de4d15c71020da 100644
+--- a/src/libANGLE/renderer/gl/StateManagerGL.cpp
++++ b/src/libANGLE/renderer/gl/StateManagerGL.cpp
+@@ -2143,6 +2143,14 @@ angle::Result StateManagerGL::setPixelPackBuffer(const gl::Context *context,
+ 
+ void StateManagerGL::bindFramebuffer(GLenum type, GLuint framebuffer)
+ {
++    if (type != GL_READ_FRAMEBUFFER && mState.framebuffers[angle::FramebufferBindingDraw] != 0 &&
++        mState.framebuffers[angle::FramebufferBindingDraw] != framebuffer &&
++        mFeatures.flushBeforeDrawFramebufferChange.enabled)
++    {
++        // Flush pending rendering on the outgoing draw framebuffer while still bound.
++        forcefullyFlush();
++    }
++
+     bool framebufferChanged = false;
+     switch (type)
+     {
+diff --git a/src/libANGLE/renderer/gl/renderergl_utils.cpp b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+index bcec828fe1932cdaa9d09dea820c5951ff2a50e0..ce27f8d1e680ef924bac676c23abd34141755798 100644
+--- a/src/libANGLE/renderer/gl/renderergl_utils.cpp
++++ b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+@@ -2831,6 +2831,11 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+     // https://crbug.com/552672183
+     ANGLE_FEATURE_CONDITION(features, finishBeforeSameTextureCopy, IsPowerVR(vendor));
+ 
++    // Force a flush before switching away from a non-default draw framebuffer to avoid stale
++    // cross-framebuffer attachment state in IMG drivers.
++    // https://crbug.com/584036299
++    ANGLE_FEATURE_CONDITION(features, flushBeforeDrawFramebufferChange, IsPowerVR(vendor));
++
+     // Default to state validation disabled. It is extremely costly and should only be enabled
+     // explicitly when debugging.
+     ANGLE_FEATURE_CONDITION(features, validateState, false);
+diff --git a/src/tests/gl_tests/FramebufferTest.cpp b/src/tests/gl_tests/FramebufferTest.cpp
+index 79c340557dcc7292fcab314de6e9e7f4ac8306ac..7d110065058bf82ff97e1d3d93efa76fcd19e726 100644
+--- a/src/tests/gl_tests/FramebufferTest.cpp
++++ b/src/tests/gl_tests/FramebufferTest.cpp
+@@ -11293,3 +11293,142 @@ ANGLE_INSTANTIATE_TEST_ES3_AND(
+     FramebufferTest_RecreateFboOnAttachmentRespecification,
+     ES3_OPENGL().enable(Feature::RecreateFboOnAttachmentRespecification),
+     ES3_OPENGLES().enable(Feature::RecreateFboOnAttachmentRespecification));
++
++class FlushBeforeDrawFboChangeTest : public ANGLETest<>
++{
++  protected:
++    FlushBeforeDrawFboChangeTest()
++    {
++        setWindowWidth(8);
++        setWindowHeight(8);
++        setConfigRedBits(8);
++        setConfigGreenBits(8);
++        setConfigBlueBits(8);
++        setConfigAlphaBits(8);
++    }
++};
++
++// Verify chained MRT draws where the second framebuffer has four color attachments plus depth and
++// samples a rendered color attachment from a three-color plus combined depth-stencil framebuffer
++// without an explicit client flush between passes.
++TEST_P(FlushBeforeDrawFboChangeTest, SampledMultiAttachmentTransition)
++{
++    GLint maxColorAttachments = 0;
++    GLint maxDrawBuffers      = 0;
++    glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &maxColorAttachments);
++    glGetIntegerv(GL_MAX_DRAW_BUFFERS, &maxDrawBuffers);
++    ANGLE_SKIP_TEST_IF(maxColorAttachments < 4 || maxDrawBuffers < 4);
++
++    constexpr GLsizei kSize   = 8;
++    constexpr char kVS[]      = R"(#version 300 es
++void main() {
++    vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0,
++                  (gl_VertexID == 2) ? 3.0 : -1.0);
++    gl_Position = vec4(p, 0.0, 1.0);
++})";
++    constexpr char kFSPrime[] = R"(#version 300 es
++precision highp float;
++layout(location = 0) out vec4 c0;
++layout(location = 1) out vec4 c1;
++layout(location = 2) out vec4 c2;
++void main() {
++    c0 = vec4(1.0, 0.0, 0.0, 1.0);
++    c1 = vec4(0.0, 1.0, 0.0, 1.0);
++    c2 = vec4(0.0, 0.0, 1.0, 1.0);
++})";
++    constexpr char kFSNext[]  = R"(#version 300 es
++precision highp float;
++uniform sampler2D sourceTex;
++layout(location = 0) out vec4 c0;
++layout(location = 1) out vec4 c1;
++layout(location = 2) out vec4 c2;
++layout(location = 3) out vec4 c3;
++void main() {
++    vec4 s = texelFetch(sourceTex, ivec2(gl_FragCoord.xy), 0);
++    c0 = vec4(s.r, 1.0, 0.0, 1.0);
++    c1 = vec4(0.0, 1.0, 1.0, 1.0);
++    c2 = vec4(1.0, 0.0, 1.0, 1.0);
++    c3 = vec4(1.0, 1.0, 1.0, 1.0);
++})";
++
++    ANGLE_GL_PROGRAM(primeProg, kVS, kFSPrime);
++    ANGLE_GL_PROGRAM(nextProg, kVS, kFSNext);
++
++    GLFramebuffer fboB;
++    std::array<GLTexture, 4> colorsB;
++    GLTexture depthB;
++    glBindFramebuffer(GL_FRAMEBUFFER, fboB);
++    for (size_t i = 0; i < colorsB.size(); ++i)
++    {
++        glBindTexture(GL_TEXTURE_2D, colorsB[i]);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     nullptr);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i),
++                               GL_TEXTURE_2D, colorsB[i], 0);
++    }
++    glBindTexture(GL_TEXTURE_2D, depthB);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, kSize, kSize, 0, GL_DEPTH_COMPONENT,
++                 GL_UNSIGNED_INT, nullptr);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depthB, 0);
++    constexpr std::array<GLenum, 4> kDrawBufs4 = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
++                                                  GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
++    glDrawBuffers(static_cast<GLsizei>(kDrawBufs4.size()), kDrawBufs4.data());
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++    GLFramebuffer fboA;
++    std::array<GLTexture, 3> colorsA;
++    GLTexture depthStencilA;
++    glBindFramebuffer(GL_FRAMEBUFFER, fboA);
++    for (size_t i = 0; i < colorsA.size(); ++i)
++    {
++        glBindTexture(GL_TEXTURE_2D, colorsA[i]);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     nullptr);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i),
++                               GL_TEXTURE_2D, colorsA[i], 0);
++    }
++    glBindTexture(GL_TEXTURE_2D, depthStencilA);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, kSize, kSize, 0, GL_DEPTH_STENCIL,
++                 GL_UNSIGNED_INT_24_8, nullptr);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
++                           depthStencilA, 0);
++    constexpr std::array<GLenum, 3> kDrawBufs3 = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
++                                                  GL_COLOR_ATTACHMENT2};
++    glDrawBuffers(static_cast<GLsizei>(kDrawBufs3.size()), kDrawBufs3.data());
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++    GLVertexArray vao;
++    glBindVertexArray(vao);
++    glViewport(0, 0, kSize, kSize);
++
++    glUseProgram(primeProg);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    ASSERT_GL_NO_ERROR();
++
++    glBindFramebuffer(GL_FRAMEBUFFER, fboB);
++    glDrawBuffers(static_cast<GLsizei>(kDrawBufs4.size()), kDrawBufs4.data());
++    glUseProgram(nextProg);
++    GLint sourceLoc = glGetUniformLocation(nextProg, "sourceTex");
++    ASSERT_NE(-1, sourceLoc);
++    glActiveTexture(GL_TEXTURE0);
++    glBindTexture(GL_TEXTURE_2D, colorsA[0]);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glUniform1i(sourceLoc, 0);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    ASSERT_GL_NO_ERROR();
++
++    glReadBuffer(GL_COLOR_ATTACHMENT0);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
++    glReadBuffer(GL_COLOR_ATTACHMENT1);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::cyan);
++    glReadBuffer(GL_COLOR_ATTACHMENT2);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::magenta);
++    glReadBuffer(GL_COLOR_ATTACHMENT3);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
++    ASSERT_GL_NO_ERROR();
++}
++
++GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(FlushBeforeDrawFboChangeTest);
++ANGLE_INSTANTIATE_TEST_ES3_AND(FlushBeforeDrawFboChangeTest,
++                               ES3_OPENGL().enable(Feature::FlushBeforeDrawFramebufferChange),
++                               ES3_OPENGLES().enable(Feature::FlushBeforeDrawFramebufferChange));
+diff --git a/util/autogen/angle_features_autogen.cpp b/util/autogen/angle_features_autogen.cpp
+index 7b1a72a448b4a110908d96f5b15704d9c51c080e..a058dff4808a12a3f400d3dd6f1d2fb95d06e0a1 100644
+--- a/util/autogen/angle_features_autogen.cpp
++++ b/util/autogen/angle_features_autogen.cpp
+@@ -194,6 +194,7 @@ constexpr PackedEnumMap<Feature, const char *> kFeatureNames = {{
+     {Feature::FlushAfterEndingTransformFeedback, "flushAfterEndingTransformFeedback"},
+     {Feature::FlushAfterStreamVertexData, "flushAfterStreamVertexData"},
+     {Feature::FlushBeforeDeleteTextureIfCopiedTo, "flushBeforeDeleteTextureIfCopiedTo"},
++    {Feature::FlushBeforeDrawFramebufferChange, "flushBeforeDrawFramebufferChange"},
+     {Feature::FlushBeforeGenerateMipmap, "flushBeforeGenerateMipmap"},
+     {Feature::FlushOnFramebufferChange, "flushOnFramebufferChange"},
+     {Feature::FlushQueriesBeforeDeletingOrUnbindingFbo, "flushQueriesBeforeDeletingOrUnbindingFbo"},
+diff --git a/util/autogen/angle_features_autogen.h b/util/autogen/angle_features_autogen.h
+index 1e19bb7cf4e8c75dc268e64ac2048113e9579502..7e0a366c3fcc85431e2837bda6b54e399ab344e6 100644
+--- a/util/autogen/angle_features_autogen.h
++++ b/util/autogen/angle_features_autogen.h
+@@ -194,6 +194,7 @@ enum class Feature
+     FlushAfterEndingTransformFeedback,
+     FlushAfterStreamVertexData,
+     FlushBeforeDeleteTextureIfCopiedTo,
++    FlushBeforeDrawFramebufferChange,
+     FlushBeforeGenerateMipmap,
+     FlushOnFramebufferChange,
+     FlushQueriesBeforeDeletingOrUnbindingFbo,

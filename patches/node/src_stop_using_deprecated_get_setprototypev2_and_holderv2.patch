@@ -11,10 +11,10 @@ which now have the V2 semantics. Rename the call sites accordingly.
 https://chromium-review.googlesource.com/c/v8/v8/+/7955758
 
 diff --git a/src/api/environment.cc b/src/api/environment.cc
-index 6313d5ce1839fafb175c0e0c74eb39445baed467..4126d4b9f6caf6cbddba403189858c7f0ec60abb 100644
+index 13f8c251749d00543d34a3f72519fea8a0d31dc6..6eaa9896f1cec1a58192ce0a12d587d1fa7da8fb 100644
 --- a/src/api/environment.cc
 +++ b/src/api/environment.cc
-@@ -989,7 +989,7 @@ MaybeLocal<Object> InitializePrivateSymbols(Local<Context> context,
+@@ -991,7 +991,7 @@ MaybeLocal<Object> InitializePrivateSymbols(Local<Context> context,
  
    Local<Object> private_symbols_object;
    if (!private_symbols->NewInstance(context).ToLocal(&private_symbols_object) ||
@@ -23,7 +23,7 @@ index 6313d5ce1839fafb175c0e0c74eb39445baed467..4126d4b9f6caf6cbddba403189858c7f
            .IsNothing()) {
      return MaybeLocal<Object>();
    }
-@@ -1015,7 +1015,7 @@ MaybeLocal<Object> InitializePerIsolateSymbols(Local<Context> context,
+@@ -1017,7 +1017,7 @@ MaybeLocal<Object> InitializePerIsolateSymbols(Local<Context> context,
    Local<Object> per_isolate_symbols_object;
    if (!per_isolate_symbols->NewInstance(context).ToLocal(
            &per_isolate_symbols_object) ||
@@ -83,7 +83,7 @@ index 8004c8ed06cac33853b227df377b8e2bef2af7e2..134fcd561af053e2a42f54398a28abaa
    Local<Module> module = obj->module_.Get(isolate);
    if (module->GetStatus() < Module::kInstantiated) {
 diff --git a/src/node_buffer.cc b/src/node_buffer.cc
-index 573e1da2c210bf67e813e21daa5a0a48001808e0..c631ad615cc8acad6f96a01f4b619e7326149273 100644
+index bde2ba3c22cdc51b96d85a5cdf958ecc7394c678..a24f200dd75d40f1424c7cfe1c21386ddb8f627c 100644
 --- a/src/node_buffer.cc
 +++ b/src/node_buffer.cc
 @@ -279,7 +279,7 @@ MaybeLocal<Uint8Array> New(Environment* env,
@@ -135,10 +135,10 @@ index 51c097e69388a516aa7a9239053367faa4f7595e..d2337033fc1bf538f84c619add57bcc7
      THROW_ERR_INVALID_INVOCATION(isolate);
      return;
 diff --git a/src/node_options.cc b/src/node_options.cc
-index 9ccad939f1aefe38bcd7fa1f906c0e40dfc0adfd..d78133e65c275219a38976d4cde4e81901d906e3 100644
+index e6ac8e00333af5aace5434293474a2f0f969a764..e2f461519aa6ab6c5f2def63c6504e4f7c4567df 100644
 --- a/src/node_options.cc
 +++ b/src/node_options.cc
-@@ -1847,7 +1847,7 @@ void GetCLIOptionsInfo(const FunctionCallbackInfo<Value>& args) {
+@@ -1856,7 +1856,7 @@ void GetCLIOptionsInfo(const FunctionCallbackInfo<Value>& args) {
  
    Local<Map> options = Map::New(isolate);
    if (options
@@ -147,7 +147,7 @@ index 9ccad939f1aefe38bcd7fa1f906c0e40dfc0adfd..d78133e65c275219a38976d4cde4e819
                             env->primordials_safe_map_prototype_object())
            .IsNothing()) {
      return;
-@@ -1888,7 +1888,7 @@ void GetCLIOptionsInfo(const FunctionCallbackInfo<Value>& args) {
+@@ -1897,7 +1897,7 @@ void GetCLIOptionsInfo(const FunctionCallbackInfo<Value>& args) {
    if (!ToV8Value(context, _ppop_instance.aliases_).ToLocal(&aliases)) return;
  
    if (aliases.As<Object>()
@@ -157,10 +157,10 @@ index 9ccad939f1aefe38bcd7fa1f906c0e40dfc0adfd..d78133e65c275219a38976d4cde4e819
            .IsNothing()) {
      return;
 diff --git a/src/node_sqlite.cc b/src/node_sqlite.cc
-index d1ef4d06f73bcb23686d91df2a0a3d5141e1ba70..0b32b2a8be3650da0d46f72ee344363fb341b81d 100644
+index 31596fc608fb60a2f4173e8c7591372234e7c1f2..31ffdc421ff11477bc636b53c55841e3b9699d34 100644
 --- a/src/node_sqlite.cc
 +++ b/src/node_sqlite.cc
-@@ -827,7 +827,7 @@ Intercepted DatabaseSyncLimits::LimitsGetter(
+@@ -828,7 +828,7 @@ Intercepted DatabaseSyncLimits::LimitsGetter(
    }
  
    DatabaseSyncLimits* limits;
@@ -169,7 +169,7 @@ index d1ef4d06f73bcb23686d91df2a0a3d5141e1ba70..0b32b2a8be3650da0d46f72ee344363f
  
    Environment* env = limits->env();
    Isolate* isolate = env->isolate();
-@@ -859,7 +859,7 @@ Intercepted DatabaseSyncLimits::LimitsSetter(
+@@ -860,7 +860,7 @@ Intercepted DatabaseSyncLimits::LimitsSetter(
    }
  
    DatabaseSyncLimits* limits;
@@ -178,7 +178,7 @@ index d1ef4d06f73bcb23686d91df2a0a3d5141e1ba70..0b32b2a8be3650da0d46f72ee344363f
  
    Environment* env = limits->env();
    Isolate* isolate = env->isolate();
-@@ -3253,9 +3253,9 @@ BaseObjectPtr<StatementSyncIterator> StatementExecutionHelper::Iterate(
+@@ -3288,9 +3288,9 @@ BaseObjectPtr<StatementSyncIterator> StatementExecutionHelper::Iterate(
    }
  
    if (iter->object()
