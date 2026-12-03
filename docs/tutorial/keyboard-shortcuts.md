@@ -146,7 +146,7 @@ globalShortcut.register('CommandOrControl+Alt+R', () => {
 })
 ```
 
-To later unregister a shortcut, you can use the [`globalShortcut.unregisterAccelerator`](../api/global-shortcut.md#globalshortcutunregisteraccelerator)
+To later unregister a shortcut, you can use the [`globalShortcut.unregister(accelerator)`](../api/global-shortcut.md#globalshortcutunregisteraccelerator)
 function.
 
 ```js title='Opening a dialog via accelerator (global)'
