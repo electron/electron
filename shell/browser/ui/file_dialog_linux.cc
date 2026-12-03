@@ -86,8 +86,8 @@ constexpr uint32_t kPortalVersionWithOpenDialogDefaultPath = 4;
 constexpr char kXdgPortalRequiredVersionSwitch[] =
     "xdg-portal-required-version";
 
-void LogIfNeededAboutUnsupportedPortalFeature(const DialogSettings& settings,
-                                              uint32_t required_version) {
+void LogIfNeededAboutUnsupportedPortalFeature(const DialogSettings& settings) {
+  const uint32_t required_version = GetRequiredPortalVersion();
   if (settings.default_path.empty())
     return;
   dbus_xdg::RequestXdgDesktopPortal(
@@ -111,7 +111,8 @@ class FileChooserDialog : public ui::SelectFileDialog::Listener {
  public:
   enum class DialogType { OPEN, SAVE };
 
-  FileChooserDialog() : required_portal_version_(ApplyRequiredPortalVersion()) {
+  FileChooserDialog() {
+    GetRequiredPortalVersion();
     dialog_ = ui::SelectFileDialog::Create(this, nullptr);
   }
 
@@ -147,9 +148,6 @@ class FileChooserDialog : public ui::SelectFileDialog::Listener {
   }
 
   void RunOpenDialogImpl(const DialogSettings& settings) {
-    LogIfNeededAboutUnsupportedPortalFeature(settings,
-                                             required_portal_version_);
-
     type_ = DialogType::OPEN;
     ui::SelectFileDialog::FileTypeInfo file_info =
         GetFilterInfo(settings.filters);
@@ -245,7 +243,6 @@ class FileChooserDialog : public ui::SelectFileDialog::Listener {
   }
 
   DialogType type_;
-  const uint32_t required_portal_version_;
   scoped_refptr<ui::SelectFileDialog> dialog_;
   base::OnceCallback<void(gin_helper::Dictionary)> callback_;
   // gin::Dictionary is STACK_ALLOCATED(), but Promise<T> only names T as its
@@ -256,10 +253,6 @@ class FileChooserDialog : public ui::SelectFileDialog::Listener {
 
 }  // namespace
 
-// Reads the switch on every call instead of caching it: an app can append it
-// with app.commandLine.appendSwitch() after startup, and the dialogs that
-// call this have to pick that up. The minimum is process-wide, so a dialog
-// Chromium creates on its own uses whatever the last call here applied.
 uint32_t ApplyRequiredPortalVersion() {
   uint32_t version = 0;
   const std::string value =
@@ -274,8 +267,14 @@ uint32_t ApplyRequiredPortalVersion() {
   return std::max(version, 3u);
 }
 
+uint32_t GetRequiredPortalVersion() {
+  static const uint32_t required_version = ApplyRequiredPortalVersion();
+  return required_version;
+}
+
 bool ShowOpenDialogSync(const DialogSettings& settings,
                         std::vector<base::FilePath>* paths) {
+  LogIfNeededAboutUnsupportedPortalFeature(settings);
   base::RunLoop run_loop(base::RunLoop::Type::kNestableTasksAllowed);
   auto cb = base::BindOnce(
       [](base::RepeatingClosure cb, std::vector<base::FilePath>* file_paths,
@@ -293,6 +292,7 @@ bool ShowOpenDialogSync(const DialogSettings& settings,
 
 void ShowOpenDialog(const DialogSettings& settings,
                     gin_helper::Promise<gin_helper::Dictionary> promise) {
+  LogIfNeededAboutUnsupportedPortalFeature(settings);
   FileChooserDialog* dialog = new FileChooserDialog();
   dialog->RunOpenDialog(std::move(promise), settings);
 }

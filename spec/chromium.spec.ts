@@ -2707,7 +2707,7 @@ describe('chromium features', () => {
         const result = await spawnAndWait(
           process.execPath,
           [path.join(fixturesPath, 'api', 'portal-required-version'), ...args],
-          { timeout: 30000 }
+          { timeout: getSpecTimeout() - 5_000 }
         );
         expect(result.code, result.stderr).toBe(0);
         return result.stdout.match(/^pick: (.+)$/m)?.[1];

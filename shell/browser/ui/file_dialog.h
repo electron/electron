@@ -87,11 +87,19 @@ void ShowSaveDialog(const DialogSettings& settings,
                     gin_helper::Promise<gin_helper::Dictionary> promise);
 
 #if BUILDFLAG(IS_LINUX)
-// Applies --xdg-portal-required-version to the file dialogs of this process
-// and returns the effective minimum portal version (never below Chromium's
-// built-in minimum of 3). The dialogs above apply it themselves; anything else
-// that creates a ui::SelectFileDialog has to call this first.
+// --xdg-portal-required-version sets the minimum portal version for every file
+// dialog of the process. Both functions return the effective minimum (never
+// below Chromium's built-in minimum of 3).
+
+// Applies the switch as it is now. Called at startup, for the dialogs that
+// Chromium creates on its own (e.g. the File System Access pickers).
 uint32_t ApplyRequiredPortalVersion();
+
+// Applies the switch once more on its first call, as an app may have appended
+// it since startup, and keeps that value from then on. The dialogs above call
+// this; anything else here that creates a ui::SelectFileDialog has to call it
+// first.
+uint32_t GetRequiredPortalVersion();
 #endif
 
 #if BUILDFLAG(IS_MAC)

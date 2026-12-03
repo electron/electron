@@ -391,7 +391,7 @@ void FileSelectHelper::RunFileChooserOnUIThread(
   DCHECK(params);
 
 #if BUILDFLAG(IS_LINUX)
-  file_dialog::ApplyRequiredPortalVersion();
+  file_dialog::GetRequiredPortalVersion();
 #endif
 
   select_file_dialog_ = ui::SelectFileDialog::Create(this, nullptr);
