@@ -923,10 +923,10 @@ index 0000000000000000000000000000000000000000..01ae23a3dd9234bb55ed137808074180
 +  return true;
 +}
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-index cb3dafe448295ec200e35796ffa814b0e7a2e1b4..5562d145357f255080e988c0e30f0cf4d10a2980 100644
+index 4ad151eaa40beb0a0d90747d93e39e138324e1e9..3092feecaf9f77d8e1175f38e1d62b88010e30f9 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-@@ -268,483 +268,8 @@ void ShowFileSystemAccessDangerousFileDialogOnUIThread(
+@@ -269,483 +269,8 @@ void ShowFileSystemAccessDangerousFileDialogOnUIThread(
  }
  #endif
  
@@ -1410,7 +1410,7 @@ index cb3dafe448295ec200e35796ffa814b0e7a2e1b4..5562d145357f255080e988c0e30f0cf4
  // Match case aliases conservatively when revoking grants, as for removals.
  // This may also revoke a distinct case-variant path on a case-sensitive volume.
  bool IsSamePathIgnoreCase(const base::FilePath& first,
-@@ -753,21 +278,6 @@ bool IsSamePathIgnoreCase(const base::FilePath& first,
+@@ -754,21 +279,6 @@ bool IsSamePathIgnoreCase(const base::FilePath& first,
                              base::FilePath::CompareEqualIgnoreCase);
  }
  
@@ -1432,14 +1432,14 @@ index cb3dafe448295ec200e35796ffa814b0e7a2e1b4..5562d145357f255080e988c0e30f0cf4
  // Returns true if `child_path` is the same as or a descendant of
  // `parent_path`, ignoring case differences. Unlike
  // `base::FilePath::IsParent()`, this handles case-variant paths returned by
-@@ -780,311 +290,17 @@ bool IsPathOrDescendantIgnoreCase(
+@@ -781,311 +291,17 @@ bool IsPathOrDescendantIgnoreCase(
    if (child_path == parent_path || parent_path.IsParent(child_path)) {
      return true;
    }
 -  return IsPathOrDescendantIgnoreCase(parent_components,
 -                                      child_path.GetComponents());
 -}
--
+ 
 -// Returns true if `parent_components` is a strict parent of
 -// `child_components`, ignoring case differences.
 -bool IsParentIgnoreCase(
@@ -1727,7 +1727,7 @@ index cb3dafe448295ec200e35796ffa814b0e7a2e1b4..5562d145357f255080e988c0e30f0cf4
 -            << nearest_ancestor << " and it's kDontBlockChildren";
 -    return false;
 -  }
- 
+-
 -  // The path we're checking is a file, and the nearest ancestor only blocks
 -  // access to directories. Grant access.
 -  if (handle_type == HandleType::kFile &&
@@ -1752,7 +1752,7 @@ index cb3dafe448295ec200e35796ffa814b0e7a2e1b4..5562d145357f255080e988c0e30f0cf4
  
  #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
-index 5fd89b934075c704dd5ed0782b365b50ccc8830f..216022b8328ff0124f6039ada3ed78fcfd85cd17 100644
+index 8f311ec5b6c991876a86fada9dbf78e7e93b8485..0c8d9a42603bc9a2d0d8ca4549e38e1201087ae9 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
 @@ -246,6 +246,31 @@ class ChromeFileSystemAccessPermissionContext
