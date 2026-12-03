@@ -2698,44 +2698,46 @@ describe('chromium features', () => {
       });
     });
 
-    // The switch applies to a whole app, so each test starts one.
+    // The switch applies to a whole app, so each test starts one. The pick is
+    // the first dialog that app shows: a native dialog shown before it would
+    // apply the switch too.
     describe('--xdg-portal-required-version', () => {
-      // Starts an app that clicks a file input as the first dialog it shows,
-      // and resolves with how the pick ended: 'cancelled' by the mock portal,
-      // or still 'pending' in a dialog of the app's own.
-      const pickInApp = async (requiredVersion: number) => {
-        const child = ChildProcess.spawn(process.execPath, [
-          path.join(fixturesPath, 'api', 'file-input-portal'),
-          `--xdg-portal-required-version=${requiredVersion}`
-        ]);
-        defer(() => {
-          if (child.exitCode === null && child.signalCode === null) {
-            child.kill();
-          }
-        });
-
-        const pattern = /^pick: (\w+)$/m;
-        let output = '';
-        await new Promise<void>((resolve) => {
-          child.stdout.on('data', (data) => {
-            output += data;
-            if (pattern.test(output)) {
-              resolve();
-            }
-          });
-        });
-
-        return output.match(pattern)![1];
+      // Runs the app and resolves with how its pick ended.
+      const pickInApp = async (...args: string[]) => {
+        const result = await spawnAndWait(
+          process.execPath,
+          [path.join(fixturesPath, 'api', 'portal-required-version'), ...args],
+          { timeout: 30000 }
+        );
+        expect(result.code, result.stderr).toBe(0);
+        return result.stdout.match(/^pick: (.+)$/m)?.[1];
       };
 
+      // The app's own dialog cannot be seen or answered from here, so a pick
+      // that went to it shows as one the mock portal neither received nor
+      // cancelled (which it does after a second) within this time.
+      const pendingAfter = '--pending-after=3000';
+
       it('uses the portal for a file input when the portal has the required version', async () => {
-        expect(await pickInApp(portalVersion)).toBe('cancelled');
+        expect(await pickInApp(`--xdg-portal-required-version=${portalVersion}`)).toBe('cancelled');
         expect(await getPortalCalls('OpenFile')).toHaveLength(1);
       });
 
       // https://github.com/electron/electron/issues/56162
       it('does not use the portal for a file input when the portal is older than required', async () => {
-        expect(await pickInApp(portalVersion + 1)).toBe('pending');
+        expect(await pickInApp(`--xdg-portal-required-version=${portalVersion + 1}`, pendingAfter)).toBe('pending');
+        expect(await getPortalCalls('OpenFile')).toHaveLength(0);
+      });
+
+      it('does not use the portal for a file input when the switch is appended once the app is ready', async () => {
+        expect(await pickInApp(`--late-required-version=${portalVersion + 1}`, pendingAfter)).toBe('pending');
+        expect(await getPortalCalls('OpenFile')).toHaveLength(0);
+      });
+
+      it('does not use the portal for showOpenFilePicker() when the portal is older than required', async () => {
+        expect(
+          await pickInApp(`--xdg-portal-required-version=${portalVersion + 1}`, '--pick-with=picker', pendingAfter)
+        ).toBe('pending');
         expect(await getPortalCalls('OpenFile')).toHaveLength(0);
       });
     });
