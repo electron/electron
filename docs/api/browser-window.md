@@ -264,13 +264,6 @@ Emitted when the unresponsive web page becomes responsive again.
 
 #### Event: 'blur'
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/149
-```
--->
-
 Emitted when the window loses focus.
 
 #### Event: 'focus'
