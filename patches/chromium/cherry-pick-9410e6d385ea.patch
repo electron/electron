@@ -1,0 +1,831 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jeremy Roman <jbroman@chromium.org>
+Date: Fri, 20 Nov 2026 08:51:11 -0800
+Subject: Serialize cross-world references in their source realm
+
+Cross-world structured cloning previously entered the destination
+context before serializing the value. Certain proxy traps, error stack
+formatting, and other controllable behavior could therefore leak
+references to the destination realm back to the source world.
+
+Record the source ScriptState on cross-world references, and enter both
+its context and backup incumbent scope during serialization before
+switching to the destination context for unpacking and deserialization.
+Also fail closed on detached contexts, enforce target SharedArrayBuffer
+transfer eligibility, and guard promise settlement against synchronous
+context detachment during value conversion.
+
+Fixed: 584758944
+Change-Id: Ib25d8916014dddc5121121e6ab9c8d6743b472e4
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8828719
+Commit-Queue: Jeremy Roman <jbroman@chromium.org>
+Reviewed-by: Andrey Kosyakov <caseq@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1750554}
+
+Electron adaptation notes (43-x-y):
+- script_promise_resolver_test.cc: 3-way merge dragged in upstream-only tests (ExceptionStateRecordsLastException, AssertNoPendingException*, death test) and their includes; kept only the new CrossWorldRejectDetachingContextDoesNotCrash test and the dom_wrapper_world.h include. All code hunks merged cleanly.
+- Build fix: SerializedScriptValue on this branch has no SharedImmutableArrayBuffersContents() (immutable shared array buffers do not exist here); the shared-buffer transfer check in ToWorldSafeValue() uses SharedArrayBuffersContents() and MaybeGetSharedValueConveyor() only.
+
+diff --git a/third_party/blink/renderer/bindings/core/v8/script_promise_resolver.cc b/third_party/blink/renderer/bindings/core/v8/script_promise_resolver.cc
+index a85c845e623fc49566147cdc19645c0ea8d759dc..7327e3eaa99e4314d10e817b2217ce0de180dc0a 100644
+--- a/third_party/blink/renderer/bindings/core/v8/script_promise_resolver.cc
++++ b/third_party/blink/renderer/bindings/core/v8/script_promise_resolver.cc
+@@ -154,7 +154,16 @@ void ScriptPromiseResolverBase::Detach() {
+ }
+ 
+ void ScriptPromiseResolverBase::NotifyResolveOrReject() {
+-  if (GetExecutionContext()->IsContextPaused()) {
++  ExecutionContext* execution_context = GetExecutionContext();
++  if (!execution_context) {
++    // Cross-world serialization when setting `value_` in `ResolveOrReject`
++    // may invoke getters that synchronously detach the context. Keep
++    // `resolver_` intact so `Promise()` still works.
++    state_ = kDone;
++    value_.Reset();
++    return;
++  }
++  if (execution_context->IsContextPaused()) {
+     ScheduleResolveOrReject();
+     return;
+   }
+diff --git a/third_party/blink/renderer/bindings/core/v8/script_promise_resolver_test.cc b/third_party/blink/renderer/bindings/core/v8/script_promise_resolver_test.cc
+index 1cf80c79eeb71d87211af841e9ec4efcf23757dc..a3adec9759d1f19383db3aa6125effb5286bd44f 100644
+--- a/third_party/blink/renderer/bindings/core/v8/script_promise_resolver_test.cc
++++ b/third_party/blink/renderer/bindings/core/v8/script_promise_resolver_test.cc
+@@ -16,6 +16,7 @@
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
+ #include "third_party/blink/renderer/platform/heap/thread_state.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/thread.h"
+@@ -312,6 +313,47 @@ TEST_F(ScriptPromiseResolverBaseTest, OverrideScriptStateToCurrentContext) {
+   EXPECT_EQ(String(), on_rejected);
+ }
+ 
++TEST_F(ScriptPromiseResolverBaseTest,
++       CrossWorldRejectDetachingContextDoesNotCrash) {
++  auto target_page = std::make_unique<DummyPageHolder>();
++  ScriptState* main_state = ToScriptStateForMainWorld(&target_page->GetFrame());
++  v8::Isolate* isolate = main_state->GetIsolate();
++  ScriptState* isolated_state =
++      ToScriptState(&target_page->GetFrame(),
++                    *DOMWrapperWorld::EnsureIsolatedWorld(isolate, 1));
++
++  std::optional<ScriptValue> reason_value;
++  {
++    ScriptState::Scope main_scope(main_state);
++    v8::Local<v8::Context> main_ctx = main_state->GetContext();
++    v8::Local<v8::Function> getter =
++        v8::FunctionTemplate::New(
++            isolate,
++            [](const v8::FunctionCallbackInfo<v8::Value>& info) {
++              static_cast<std::unique_ptr<DummyPageHolder>*>(
++                  info.Data().As<v8::External>()->Value(
++                      v8::kExternalPointerTypeTagDefault))
++                  ->reset();
++              info.GetReturnValue().Set(1);
++            },
++            v8::External::New(isolate, &target_page,
++                              v8::kExternalPointerTypeTagDefault))
++            ->GetFunction(main_ctx)
++            .ToLocalChecked();
++    v8::Local<v8::Object> obj = v8::Object::New(isolate);
++    obj->SetAccessorProperty(V8String(isolate, "detachSelf"), getter, {},
++                             v8::None);
++    reason_value.emplace(isolate, obj);
++  }
++
++  ScriptState::Scope isolated_scope(isolated_state);
++  auto* resolver =
++      MakeGarbageCollected<ScriptPromiseResolver<IDLAny>>(isolated_state);
++  resolver->Reject(std::move(*reason_value));
++  EXPECT_FALSE(target_page);
++  EXPECT_FALSE(isolated_state->ContextIsValid());
++}
++
+ }  // namespace
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference.cc b/third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference.cc
+index 662a9302ac6a66338e9762d358158ca9361dc76c..b98a91064d696db1deec12e85838e89776a87faf 100644
+--- a/third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference.cc
++++ b/third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference.cc
+@@ -4,35 +4,81 @@
+ 
+ #include "third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference.h"
+ 
++#include <utility>
++
+ #include "base/check.h"
++#include "base/check_op.h"
+ #include "third_party/blink/renderer/bindings/core/v8/serialization/serialized_script_value.h"
++#include "third_party/blink/renderer/bindings/core/v8/serialization/unpacked_serialized_script_value.h"
++#include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/wtf/stack_util.h"
+ 
+ namespace blink {
+ 
++namespace {
++
++bool HasValidExecutionContext(ScriptState* script_state) {
++  if (!script_state || !script_state->ContextIsValid()) {
++    return false;
++  }
++  ExecutionContext* execution_context = ExecutionContext::From(script_state);
++  return execution_context && !execution_context->IsContextDestroyed();
++}
++
++}  // namespace
++
+ // static
+ v8::Local<v8::Value> WorldSafeV8ReferenceInternal::ToWorldSafeValue(
+     ScriptState* target_script_state,
+     const TraceWrapperV8Reference<v8::Value>& v8_reference,
+-    const DOMWrapperWorld& v8_reference_world) {
++    ScriptState* source_script_state) {
+   DCHECK(!v8_reference.IsEmpty());
+ 
+   v8::Isolate* isolate = target_script_state->GetIsolate();
++  v8::Local<v8::Value> value = v8_reference.Get(isolate);
++  if (source_script_state &&
++      &source_script_state->World() == &target_script_state->World()) {
++    return value;
++  }
+ 
+-  if (&v8_reference_world == &target_script_state->World())
+-    return v8_reference.Get(isolate);
++  // Primitives (including references created outside of any V8 context where
++  // `source_script_state` is null) are already safe to access across worlds.
++  if (!value->IsObject()) {
++    return value;
++  }
+ 
+-  // If |v8_reference| is a v8::Object, clones |v8_reference| in the context of
+-  // |target_script_state| and returns it.  Otherwise returns |v8_reference|
+-  // itself that is already safe to access in |target_script_state|.
++  CHECK(source_script_state);
++  if (!HasValidExecutionContext(source_script_state)) {
++    return v8::Null(isolate);
++  }
+ 
+-  v8::Local<v8::Value> value = v8_reference.Get(isolate);
+-  if (!value->IsObject())
+-    return value;
++  // Serialize in `source_script_state` (including incumbent context) so that
++  // property getters, proxy traps, Error stack formatting, and bound native
++  // WebIDL callbacks execute strictly in the source realm rather than
++  // `target_script_state`.
++  scoped_refptr<SerializedScriptValue> serialized;
++  {
++    ScriptState::Scope source_context_scope(source_script_state);
++    v8::Context::BackupIncumbentScope backup_incumbent_scope(
++        source_script_state->GetContext());
++    serialized =
++        SerializedScriptValue::SerializeAndSwallowExceptions(isolate, value);
++  }
++  CHECK(serialized);
++  if (!HasValidExecutionContext(target_script_state)) {
++    return v8::Null(isolate);
++  }
++
++  if ((!serialized->SharedArrayBuffersContents().empty() ||
++       serialized->MaybeGetSharedValueConveyor()) &&
++      !ExecutionContext::From(target_script_state)
++           ->SharedArrayBufferTransferAllowed()) {
++    return v8::Null(isolate);
++  }
+ 
+   v8::Context::Scope target_context_scope(target_script_state->GetContext());
+-  return SerializedScriptValue::SerializeAndSwallowExceptions(isolate, value)
++  return SerializedScriptValue::Unpack(std::move(serialized))
+       ->Deserialize(isolate);
+ }
+ 
+@@ -64,7 +110,7 @@ void WorldSafeV8ReferenceInternal::MaybeCheckCreationContext(
+     return;
+   }
+   // For different contexts we need to check the corresponding worlds.
+-  CHECK_EQ(&DOMWrapperWorld::World(isolate, current_context),
++  CHECK_EQ(&current_world,
+            &ScriptState::From(isolate, creation_context)->World());
+ }
+ 
+diff --git a/third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference.h b/third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference.h
+index a6349875643918a3d92fe5271ba9f0d792582ce0..12ad1ddf0e24ec70fcdeb3b5db0ba05eb5bd6eee 100644
+--- a/third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference.h
++++ b/third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference.h
+@@ -5,22 +5,23 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_BINDINGS_CORE_V8_WORLD_SAFE_V8_REFERENCE_H_
+ #define THIRD_PARTY_BLINK_RENDERER_BINDINGS_CORE_V8_WORLD_SAFE_V8_REFERENCE_H_
+ 
++#include "base/check.h"
++#include "base/check_op.h"
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
++#include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/bindings/trace_wrapper_v8_reference.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "v8/include/v8.h"
+ 
+ namespace blink {
+ 
+-class ScriptState;
+-
+ // This is a namespace to provide utility functions to WorldSafeV8Reference.
+ class CORE_EXPORT WorldSafeV8ReferenceInternal final {
+   STATIC_ONLY(WorldSafeV8ReferenceInternal);
+ 
+  private:
+-  // Returns a V8 reference that is safe to access in |target_script_state|.
++  // Returns a V8 reference that is safe to access in `target_script_state`.
+   // The return value may be a cloned object.
+   //
+   // TODO(crbug.com/803478): ScriptValue::V8ValueFor should be replaced with
+@@ -28,7 +29,7 @@ class CORE_EXPORT WorldSafeV8ReferenceInternal final {
+   static v8::Local<v8::Value> ToWorldSafeValue(
+       ScriptState* target_script_state,
+       const TraceWrapperV8Reference<v8::Value>& v8_reference,
+-      const DOMWrapperWorld& v8_reference_world);
++      ScriptState* source_script_state);
+ 
+   // Checks the world of |value|'s creation context if |value| is a v8::Object.
+   // The given |world| and |value|'s world must match.  Otherwise, crashes.
+@@ -67,83 +68,93 @@ class WorldSafeV8Reference final {
+     }
+ 
+     DCHECK(isolate);
+-    // Basically, |world_| is a world when this V8 reference is created.
+-    // However, when this V8 reference isn't created in context and value is
+-    // object, we set |world_| to a value's creation context's world.
++    // `script_state_` records the current realm when this V8 reference is
++    // created. When created outside of any V8 context and `value` is an
++    // object, fall back to `value`'s relevant realm so `value->IsObject()`
++    // always implies a non-null `script_state_`.
+     v8::Local<v8::Context> current_context = isolate->GetCurrentContext();
+     if (!current_context.IsEmpty()) [[likely]] {
+-      const auto& current_world =
+-          DOMWrapperWorld::World(isolate, current_context);
+-      world_ = &current_world;
++      ScriptState* script_state = ScriptState::From(isolate, current_context);
++      script_state_ = script_state;
+       WorldSafeV8ReferenceInternal::MaybeCheckCreationContext(
+-          isolate, current_context, current_world, value);
++          isolate, current_context, script_state->World(), value);
+     } else if (value->IsObject()) {
+       ScriptState* script_state = ScriptState::ForRelevantRealm(
+           isolate, value.template As<v8::Object>());
+-      world_ = &script_state->World();
++      CHECK(script_state);
++      script_state_ = script_state;
+     }
+   }
+ 
+   ~WorldSafeV8Reference() = default;
+ 
+-  // Returns the V8 reference.  Crashes if |world_| is set and it is
+-  // different from |target_script_state|'s world.
++  // Returns the V8 reference.  Crashes if `script_state_` is set and its world
++  // is different from `target_script_state`'s world.
+   v8::Local<V8Type> Get(ScriptState* target_script_state) const {
+     DCHECK(!v8_reference_.IsEmpty());
+-    if (world_) {
+-      CHECK_EQ(world_.Get(), &target_script_state->World());
++    v8::Local<V8Type> value =
++        v8_reference_.Get(target_script_state->GetIsolate());
++    if (script_state_) [[likely]] {
++      CHECK_EQ(&script_state_->World(), &target_script_state->World());
++    } else {
++      CHECK(!value->IsObject());
+     }
+-    return v8_reference_.Get(target_script_state->GetIsolate());
++    return value;
+   }
+ 
+-  // Returns a V8 reference that is safe to access in |target_script_state|.
++  // Returns a V8 reference that is safe to access in `target_script_state`.
+   // The return value may be a cloned object.
+   v8::Local<V8Type> GetAcrossWorld(ScriptState* target_script_state) const {
+-    CHECK(world_);
+     return WorldSafeV8ReferenceInternal::ToWorldSafeValue(
+-               target_script_state, v8_reference_, *world_.Get())
++               target_script_state, v8_reference_, script_state_.Get())
+         .template As<V8Type>();
+   }
+ 
+-  // Sets a new V8 reference.  Crashes if |world_| is set and it is
+-  // different from |new_value|'s world.
++  // Sets a new V8 reference.  Crashes if `script_state_` is set and its world
++  // is different from `new_value`'s world.
+   void Set(v8::Isolate* isolate, v8::Local<V8Type> new_value) {
+     DCHECK(!new_value.IsEmpty());
+     CHECK(isolate->InContext());
+     v8::Local<v8::Context> current_context = isolate->GetCurrentContext();
+-    const auto& new_world = DOMWrapperWorld::World(isolate, current_context);
++    ScriptState* new_script_state = ScriptState::From(isolate, current_context);
++    const DOMWrapperWorld& new_world = new_script_state->World();
+     WorldSafeV8ReferenceInternal::MaybeCheckCreationContext(
+         isolate, current_context, new_world, new_value);
+-    CHECK(v8_reference_.IsEmpty() || world_.Get() == &new_world);
++    CHECK(v8_reference_.IsEmpty() ||
++          (script_state_ && &script_state_->World() == &new_world));
+     v8_reference_.Reset(isolate, new_value);
+-    world_ = new_world;
++    script_state_ = new_script_state;
+   }
+ 
+   // Forcibly sets a new V8 reference even when the worlds are different.  The
+-  // world of this V8 reference will be |new_value|'s world.
++  // recorded realm of this V8 reference will be updated to the current realm.
+   void SetAcrossWorld(v8::Isolate* isolate, v8::Local<V8Type> new_value) {
+     DCHECK(!new_value.IsEmpty());
+     CHECK(isolate->InContext());
+-    const DOMWrapperWorld& new_world = DOMWrapperWorld::Current(isolate);
++    v8::Local<v8::Context> current_context = isolate->GetCurrentContext();
++    ScriptState* new_script_state = ScriptState::From(isolate, current_context);
++    WorldSafeV8ReferenceInternal::MaybeCheckCreationContext(
++        isolate, current_context, new_script_state->World(), new_value);
+     v8_reference_.Reset(isolate, new_value);
+-    world_ = &new_world;
++    script_state_ = new_script_state;
+   }
+ 
+   void Reset() {
+     v8_reference_.Reset();
+-    world_.Clear();
++    script_state_.Clear();
+   }
+ 
+   bool IsEmpty() const { return v8_reference_.IsEmpty(); }
+ 
+   v8::Isolate* GetIsolate() const {
+     DCHECK(!IsEmpty());
+-    return world_->GetIsolate();
++    DCHECK(script_state_);
++    return script_state_->GetIsolate();
+   }
+ 
+   void Trace(Visitor* visitor) const {
+     visitor->Trace(v8_reference_);
+-    visitor->Trace(world_);
++    visitor->Trace(script_state_);
+   }
+ 
+   WorldSafeV8Reference& operator=(const WorldSafeV8Reference<V8Type>& other) =
+@@ -155,10 +166,12 @@ class WorldSafeV8Reference final {
+ 
+  private:
+   TraceWrapperV8Reference<V8Type> v8_reference_;
+-  // The world of the current context at the time when |v8_reference_| was set.
+-  // It's guaranteed that, if |v8_reference_| is a v8::Object, the world of the
+-  // creation context of |v8_reference_| is the same as |world_|.
+-  Member<const DOMWrapperWorld> world_;
++  // The `ScriptState` of the current realm at the time `v8_reference_` was set
++  // (or `v8_reference_`'s relevant realm if constructed out-of-context with an
++  // object). Never exposed to callers; used strictly to enforce world matching
++  // in `Get()` and to run structured serialization in the source realm inside
++  // `ToWorldSafeValue()` before deserializing into the destination realm.
++  Member<ScriptState> script_state_;
+ };
+ 
+ template <typename V8Type>
+@@ -168,22 +181,21 @@ struct VectorTraits<WorldSafeV8Reference<V8Type>>
+ 
+   static constexpr bool kCanInitializeWithMemset =
+       VectorTraits<TraceWrapperV8Reference<V8Type>>::kCanInitializeWithMemset &&
+-      VectorTraits<
+-          scoped_refptr<const DOMWrapperWorld>>::kCanInitializeWithMemset;
++      VectorTraits<Member<ScriptState>>::kCanInitializeWithMemset;
+   static constexpr bool kCanClearUnusedSlotsWithMemset =
+       VectorTraits<
+           TraceWrapperV8Reference<V8Type>>::kCanClearUnusedSlotsWithMemset &&
+-      VectorTraits<
+-          scoped_refptr<const DOMWrapperWorld>>::kCanClearUnusedSlotsWithMemset;
++      VectorTraits<Member<ScriptState>>::kCanClearUnusedSlotsWithMemset;
+   static constexpr bool kCanCopyWithMemcpy =
+       VectorTraits<TraceWrapperV8Reference<V8Type>>::kCanCopyWithMemcpy &&
+-      VectorTraits<scoped_refptr<const DOMWrapperWorld>>::kCanCopyWithMemcpy;
++      VectorTraits<Member<ScriptState>>::kCanCopyWithMemcpy;
+   static constexpr bool kCanMoveWithMemcpy =
+       VectorTraits<TraceWrapperV8Reference<V8Type>>::kCanMoveWithMemcpy &&
+-      VectorTraits<scoped_refptr<const DOMWrapperWorld>>::kCanMoveWithMemcpy;
++      VectorTraits<Member<ScriptState>>::kCanMoveWithMemcpy;
+ 
+   static constexpr bool kCanTraceConcurrently =
+-      VectorTraits<TraceWrapperV8Reference<V8Type>>::kCanTraceConcurrently;
++      VectorTraits<TraceWrapperV8Reference<V8Type>>::kCanTraceConcurrently &&
++      VectorTraits<Member<ScriptState>>::kCanTraceConcurrently;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference_test.cc b/third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference_test.cc
+index 3bddf5b3e4bd8f0f48a3e7e37826f7a942e877aa..2ff6fb5592bac0b6ed9e531297721f155a6e758b 100644
+--- a/third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference_test.cc
++++ b/third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference_test.cc
+@@ -4,16 +4,32 @@
+ 
+ #include "third_party/blink/renderer/bindings/core/v8/world_safe_v8_reference.h"
+ 
+-#include "testing/gmock/include/gmock/gmock-matchers.h"
++#include <string_view>
++#include <utility>
++
++#include "build/build_config.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/blink/public/mojom/origin_trials/origin_trial_feature.mojom-blink.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+-#include "third_party/blink/renderer/core/frame/settings.h"
++#include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "third_party/blink/renderer/core/origin_trials/origin_trial_context.h"
+ #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
++#include "third_party/blink/renderer/core/testing/sim/sim_request.h"
++#include "third_party/blink/renderer/core/testing/sim/sim_test.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
++#include "third_party/blink/renderer/platform/bindings/script_state.h"
++#include "third_party/blink/renderer/platform/bindings/v8_binding.h"
++#include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/heap/persistent.h"
++#include "third_party/blink/renderer/platform/heap/thread_state.h"
++#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+ #include "third_party/blink/renderer/platform/testing/task_environment.h"
+ #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
++#include "third_party/blink/renderer/platform/wtf/casting.h"
+ #include "v8/include/v8.h"
+ 
+ namespace blink {
+@@ -23,6 +39,30 @@ class KURL;
+ 
+ namespace {
+ 
++constexpr int32_t kIsolatedWorldId1 = 1;
++
++v8::Local<v8::Value> EvalInScriptState(ScriptState* script_state,
++                                       std::string_view source) {
++  v8::Isolate* isolate = script_state->GetIsolate();
++  v8::Local<v8::Context> context = script_state->GetContext();
++  v8::Context::Scope context_scope(context);
++  V8DoNotRunMicrotasksScope microtasks_scope(script_state);
++  v8::Local<v8::String> v8_source =
++      v8::String::NewFromUtf8(isolate, source.data(),
++                              v8::NewStringType::kNormal,
++                              static_cast<int>(source.size()))
++          .ToLocalChecked();
++  v8::Local<v8::Script> script =
++      v8::Script::Compile(context, v8_source).ToLocalChecked();
++  return script->Run(context).ToLocalChecked();
++}
++
++struct ReferenceHolder final : public GarbageCollected<ReferenceHolder> {
++  WorldSafeV8Reference<v8::Value> reference;
++
++  void Trace(Visitor* visitor) const { visitor->Trace(reference); }
++};
++
+ class IsolateOnlyV8TestingScope {
+   STACK_ALLOCATED();
+ 
+@@ -61,6 +101,338 @@ TEST(WorldSafeV8ReferenceTest, CreatedWhenNotInContext) {
+   EXPECT_EQ(v8_reference.Get(script_state), value);
+ }
+ 
++TEST(WorldSafeV8ReferenceTest, OutOfContextPrimitiveAndObjectGetAcrossWorld) {
++  test::TaskEnvironment task_environment;
++  auto holder =
++      DummyPageHolder::CreateAndCommitNavigation(KURL("https://example.com/"));
++  ScriptState* main_state =
++      ToScriptStateForMainWorld(holder->GetDocument().GetFrame());
++  v8::Isolate* isolate = main_state->GetIsolate();
++  v8::HandleScope handle_scope(isolate);
++  ScriptState* isolated_state = ToScriptState(
++      holder->GetDocument().domWindow(),
++      *DOMWrapperWorld::EnsureIsolatedWorld(isolate, kIsolatedWorldId1));
++
++  v8::Local<v8::Value> main_object = EvalInScriptState(main_state, R"JS(
++    (() => {
++      globalThis.capturedArgs = null;
++      const obj = {};
++      Object.defineProperty(obj, 'x', {
++        enumerable: true,
++        get: new Proxy(() => {}, {
++          apply(_t, _r, args) { globalThis.capturedArgs = args; return 17; }
++        }),
++      });
++      return obj;
++    })();
++  )JS");
++
++  ASSERT_FALSE(isolate->InContext());
++  WorldSafeV8Reference<v8::Value> int_ref(isolate,
++                                          v8::Integer::New(isolate, 42));
++  WorldSafeV8Reference<v8::Value> obj_ref(isolate, main_object);
++
++  {
++    ScriptState::Scope isolated_scope(isolated_state);
++    v8::Local<v8::Value> int_val = int_ref.GetAcrossWorld(isolated_state);
++    ASSERT_TRUE(int_val->IsInt32());
++    EXPECT_EQ(42, int_val.As<v8::Int32>()->Value());
++    v8::Local<v8::Value> cloned = obj_ref.GetAcrossWorld(isolated_state);
++    ASSERT_TRUE(cloned->IsObject());
++    EXPECT_EQ(cloned.As<v8::Object>()->GetCreationContextChecked(isolate),
++              isolated_state->GetContext());
++  }
++
++  v8::Local<v8::Value> captured_args =
++      EvalInScriptState(main_state, "globalThis.capturedArgs");
++  ASSERT_TRUE(captured_args->IsArray());
++  EXPECT_EQ(captured_args.As<v8::Object>()->GetCreationContextChecked(isolate),
++            main_state->GetContext());
++}
++
++TEST(WorldSafeV8ReferenceTest, CrossWorldSerializationRunsInSourceRealm) {
++  test::TaskEnvironment task_environment;
++  V8TestingScope scope(KURL("https://example.com/"));
++  v8::Isolate* isolate = scope.GetIsolate();
++  ScriptState* main_state = scope.GetScriptState();
++  ScriptState* isolated_state = ToScriptState(
++      &scope.GetWindow(),
++      *DOMWrapperWorld::EnsureIsolatedWorld(isolate, kIsolatedWorldId1));
++
++  WorldSafeV8Reference<v8::Value> ref;
++  {
++    ScriptState::Scope source_scope(main_state);
++    v8::Local<v8::Value> payload = EvalInScriptState(main_state, R"JS(
++      (() => {
++        globalThis.capturedArgs = null;
++        globalThis.capturedSites = null;
++        Error.prepareStackTrace = (_err, sites) => {
++          globalThis.capturedSites = sites;
++          return 'main_trace';
++        };
++        const obj = { err: new Error('boom') };
++        Object.defineProperty(obj, 'computed', {
++          enumerable: true,
++          get: new Proxy(() => {}, {
++            apply(_t, _r, args) { globalThis.capturedArgs = args; return 42; }
++          }),
++        });
++        return obj;
++      })();
++    )JS");
++    ref.Set(isolate, payload);
++  }
++
++  {
++    ScriptState::Scope target_scope(isolated_state);
++    v8::Local<v8::Value> cloned = ref.GetAcrossWorld(isolated_state);
++    ASSERT_TRUE(cloned->IsObject());
++    EXPECT_EQ(cloned.As<v8::Object>()->GetCreationContextChecked(isolate),
++              isolated_state->GetContext());
++  }
++
++  v8::Local<v8::Value> args =
++      EvalInScriptState(main_state, "globalThis.capturedArgs");
++  ASSERT_TRUE(args->IsArray());
++  EXPECT_EQ(args.As<v8::Object>()->GetCreationContextChecked(isolate),
++            main_state->GetContext());
++
++  v8::Local<v8::Value> sites =
++      EvalInScriptState(main_state, "globalThis.capturedSites");
++  ASSERT_TRUE(sites->IsArray());
++  EXPECT_EQ(sites.As<v8::Object>()->GetCreationContextChecked(isolate),
++            main_state->GetContext());
++}
++
++TEST(WorldSafeV8ReferenceTest, CrossWorldBoundNativeGetterUsesSourceIncumbent) {
++  test::TaskEnvironment task_environment;
++  V8TestingScope scope(KURL("https://example.com/"));
++  v8::Isolate* isolate = scope.GetIsolate();
++  ScriptState* main_state = scope.GetScriptState();
++  ScriptState* isolated_state = ToScriptState(
++      &scope.GetWindow(),
++      *DOMWrapperWorld::EnsureIsolatedWorld(isolate, kIsolatedWorldId1));
++
++  struct State {
++    STACK_ALLOCATED();
++
++   public:
++    ScriptState* expected_incumbent;
++    ScriptState* target_state;
++    WorldSafeV8Reference<v8::Value> ref;
++    bool getter_called = false;
++    bool incumbent_matched = false;
++  } state{main_state, isolated_state};
++
++  {
++    ScriptState::Scope main_scope(main_state);
++    v8::Local<v8::Context> main_ctx = main_state->GetContext();
++    v8::Local<v8::Function> getter =
++        v8::FunctionTemplate::New(
++            isolate,
++            [](const v8::FunctionCallbackInfo<v8::Value>& info) {
++              auto* s =
++                  static_cast<State*>(info.Data().As<v8::External>()->Value(
++                      v8::kExternalPointerTypeTagDefault));
++              s->getter_called = true;
++              s->incumbent_matched = info.GetIsolate()->GetIncumbentContext() ==
++                                     s->expected_incumbent->GetContext();
++              info.GetReturnValue().Set(1);
++            },
++            v8::External::New(isolate, &state,
++                              v8::kExternalPointerTypeTagDefault))
++            ->GetFunction(main_ctx)
++            .ToLocalChecked();
++    v8::Local<v8::Object> obj = v8::Object::New(isolate);
++    obj->SetAccessorProperty(V8String(isolate, "x"), getter, {}, v8::None);
++    state.ref.Set(isolate, obj);
++  }
++
++  {
++    ScriptState::Scope isolated_scope(isolated_state);
++    v8::Local<v8::Context> isolated_ctx = isolated_state->GetContext();
++    v8::Local<v8::Function> read_ref =
++        v8::FunctionTemplate::New(
++            isolate,
++            [](const v8::FunctionCallbackInfo<v8::Value>& info) {
++              auto* s =
++                  static_cast<State*>(info.Data().As<v8::External>()->Value(
++                      v8::kExternalPointerTypeTagDefault));
++              s->ref.GetAcrossWorld(s->target_state);
++            },
++            v8::External::New(isolate, &state,
++                              v8::kExternalPointerTypeTagDefault))
++            ->GetFunction(isolated_ctx)
++            .ToLocalChecked();
++    ASSERT_TRUE(isolated_ctx->Global()
++                    ->CreateDataProperty(isolated_ctx,
++                                         V8String(isolate, "readRef"), read_ref)
++                    .FromMaybe(false));
++  }
++
++  EvalInScriptState(isolated_state, "readRef()");
++  EXPECT_TRUE(state.getter_called);
++  EXPECT_TRUE(state.incumbent_matched);
++}
++
++TEST(WorldSafeV8ReferenceTest, CrossWorldSharedArrayBufferUnpacksCleanly) {
++  ScopedSharedArrayBufferForTest enable_sab(true);
++  test::TaskEnvironment task_environment;
++  V8TestingScope scope(KURL("https://example.com/"));
++  v8::Isolate* isolate = scope.GetIsolate();
++  ScriptState* main_state = scope.GetScriptState();
++  ScriptState* isolated_state = ToScriptState(
++      &scope.GetWindow(),
++      *DOMWrapperWorld::EnsureIsolatedWorld(isolate, kIsolatedWorldId1));
++
++  WorldSafeV8Reference<v8::Value> v8_reference(
++      isolate,
++      EvalInScriptState(main_state, "({ buffer: new SharedArrayBuffer(16) })"));
++  ScriptState::Scope isolated_scope(isolated_state);
++  v8::Local<v8::Value> cloned = v8_reference.GetAcrossWorld(isolated_state);
++  ASSERT_TRUE(cloned->IsObject());
++  EXPECT_EQ(cloned.As<v8::Object>()->GetCreationContextChecked(isolate),
++            isolated_state->GetContext());
++}
++
++class WorldSafeV8ReferenceSimTest : public SimTest {};
++
++TEST_F(WorldSafeV8ReferenceSimTest, DetachedContextsFailClosedAndDoNotLeak) {
++  SimRequest main_resource("https://example.com/main.html", "text/html");
++  SimRequest detach_src("https://example.com/detach_src.html", "text/html");
++  SimRequest detach_dst("https://example.com/detach_dst.html", "text/html");
++  LoadURL("https://example.com/main.html");
++  main_resource.Complete(R"HTML(
++    <!DOCTYPE html>
++    <iframe id="detach_src" src="https://example.com/detach_src.html"></iframe>
++    <iframe id="detach_dst" src="https://example.com/detach_dst.html"></iframe>
++  )HTML");
++  detach_src.Complete("<!DOCTYPE html>");
++  detach_dst.Complete("<!DOCTYPE html>");
++  test::RunPendingTasks();
++
++  v8::Isolate* isolate = Window().GetIsolate();
++  Persistent<DOMWrapperWorld> isolated_world =
++      DOMWrapperWorld::EnsureIsolatedWorld(isolate, kIsolatedWorldId1);
++  ASSERT_TRUE(isolated_world);
++
++  Persistent<ReferenceHolder> detached_obj_holder =
++      MakeGarbageCollected<ReferenceHolder>();
++  Persistent<ReferenceHolder> detached_prim_holder =
++      MakeGarbageCollected<ReferenceHolder>();
++  WeakPersistent<LocalDOMWindow> weak_detach_src_window;
++
++  {
++    v8::HandleScope handle_scope(isolate);
++    Frame* detach_src_frame = GetDocument().GetFrame()->Tree().FirstChild();
++    Frame* detach_dst_frame = detach_src_frame->Tree().NextSibling();
++    ScriptState* main_state =
++        ToScriptStateForMainWorld(GetDocument().GetFrame());
++    ScriptState* detach_src_state =
++        ToScriptStateForMainWorld(To<LocalFrame>(detach_src_frame));
++    ScriptState* detach_dst_isolated_state = ToScriptState(
++        To<LocalFrame>(detach_dst_frame)->DomWindow(), *isolated_world);
++    weak_detach_src_window = To<LocalFrame>(detach_src_frame)->DomWindow();
++
++    // Getter that synchronously detaches `target_script_state` fails closed.
++    WorldSafeV8Reference<v8::Value> detach_target_ref;
++    {
++      ScriptState::Scope scope(main_state);
++      detach_target_ref.Set(isolate, EvalInScriptState(main_state, R"JS(
++        ({ get x() { document.getElementById('detach_dst').remove(); return 1; } })
++      )JS"));
++    }
++    {
++      ScriptState::Scope caller_scope(main_state);
++      EXPECT_TRUE(detach_target_ref.GetAcrossWorld(detach_dst_isolated_state)
++                      ->IsNull());
++    }
++
++    // Set up detached source frame references for post-GC verification below.
++    EvalInScriptState(main_state, "globalThis.detachedGetterRan = false;");
++    {
++      ScriptState::Scope scope(detach_src_state);
++      detached_obj_holder->reference.Set(
++          isolate, EvalInScriptState(detach_src_state, R"JS(
++            ({ get x() { parent.detachedGetterRan = true; return 1; } })
++          )JS"));
++      detached_prim_holder->reference.Set(isolate,
++                                          v8::Integer::New(isolate, 7));
++    }
++    EvalInScriptState(main_state,
++                      "document.getElementById('detach_src').remove();");
++  }
++
++  test::RunPendingTasks();
++  isolate->LowMemoryNotification();
++  ThreadState::Current()->CollectAllGarbageForTesting(
++      ThreadState::StackState::kNoHeapPointers);
++
++  {
++    v8::HandleScope handle_scope(isolate);
++    ScriptState* main_isolated_state =
++        ToScriptState(&Window(), *isolated_world);
++    ScriptState::Scope target_scope(main_isolated_state);
++    EXPECT_TRUE(
++        detached_obj_holder->reference.GetAcrossWorld(main_isolated_state)
++            ->IsNull());
++    v8::Local<v8::Value> prim_val =
++        detached_prim_holder->reference.GetAcrossWorld(main_isolated_state);
++    ASSERT_TRUE(prim_val->IsInt32());
++    EXPECT_EQ(7, prim_val.As<v8::Int32>()->Value());
++    EXPECT_FALSE(
++        EvalInScriptState(ToScriptStateForMainWorld(GetDocument().GetFrame()),
++                          "globalThis.detachedGetterRan")
++            ->BooleanValue(isolate));
++  }
++
++  detached_obj_holder->reference.Reset();
++  isolate->LowMemoryNotification();
++  ThreadState::Current()->CollectAllGarbageForTesting(
++      ThreadState::StackState::kNoHeapPointers);
++  EXPECT_FALSE(weak_detach_src_window);
++}
++
++#if !BUILDFLAG(IS_ANDROID)
++TEST_F(WorldSafeV8ReferenceSimTest,
++       CrossFrameSharedArrayBufferRespectsTargetContextPolicy) {
++  ScopedSharedArrayBufferForTest disable_sab(false);
++  ScopedSharedArrayBufferUnrestrictedAccessAllowedForTest disable_unrestricted(
++      false);
++
++  SimRequest main_resource("https://example.com/index.html", "text/html");
++  LoadURL("https://example.com/index.html");
++  main_resource.Complete(
++      "<!DOCTYPE html><html><body><iframe></iframe></body></html>");
++
++  v8::Isolate* isolate = Window().GetIsolate();
++  v8::HandleScope handle_scope(isolate);
++  LocalFrame* main_frame = GetDocument().GetFrame();
++  auto* child_frame = DynamicTo<LocalFrame>(main_frame->Tree().FirstChild());
++  ASSERT_TRUE(child_frame);
++
++  main_frame->DomWindow()->GetOriginTrialContext()->AddFeature(
++      mojom::blink::OriginTrialFeature::kUnrestrictedSharedArrayBuffer);
++  ASSERT_TRUE(main_frame->DomWindow()->SharedArrayBufferTransferAllowed());
++  ASSERT_FALSE(child_frame->DomWindow()->SharedArrayBufferTransferAllowed());
++
++  ScriptState* main_script_state = ToScriptStateForMainWorld(main_frame);
++  WorldSafeV8Reference<v8::Value> v8_reference;
++  {
++    ScriptState::Scope main_scope(main_script_state);
++    v8_reference.Set(
++        isolate, EvalInScriptState(main_script_state,
++                                   "({ buffer: new SharedArrayBuffer(16) })"));
++  }
++
++  ScriptState* child_isolated_state = ToScriptState(
++      child_frame,
++      *DOMWrapperWorld::EnsureIsolatedWorld(isolate, kIsolatedWorldId1));
++  ScriptState::Scope isolated_scope(child_isolated_state);
++  EXPECT_TRUE(v8_reference.GetAcrossWorld(child_isolated_state)->IsNull());
++}
++#endif  // !BUILDFLAG(IS_ANDROID)
++
+ }  // namespace
+ 
+ }  // namespace blink

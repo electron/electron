@@ -1,0 +1,421 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Stade <evanstade@microsoft.com>
+Date: Wed, 11 Nov 2026 13:26:04 -0800
+Subject: IDB: enforce transaction scope in browser
+
+Bug: 584014868
+Change-Id: I62413e05f52cabb293313c2f5c03318ea5cb11e2
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8785642
+Commit-Queue: Evan Stade <evanstade@microsoft.com>
+Reviewed-by: Steve Becker <stevebe@microsoft.com>
+Reviewed-by: Evan Stade <evanstade@microsoft.com>
+Cr-Commit-Position: refs/heads/main@{#1742157}
+
+Electron adaptation notes (43-x-y):
+- transaction.cc: this branch has no ReportBadMessage(BadMessageReason, ...) helper; the two conflicting hunks (DoPut index check, ObjectStoreAndIndexMustExist) were taken from upstream with those calls spelled as std::move(callback).Run("<same message>"), matching the surrounding branch code. All other hunks applied cleanly.
+
+diff --git a/content/browser/indexed_db/indexed_db_unittest.cc b/content/browser/indexed_db/indexed_db_unittest.cc
+index b82462d1c4f4bdfd2cc74e9d6b68590512201a13..d96cdffec5ef502e9dc121db232a006668747736 100644
+--- a/content/browser/indexed_db/indexed_db_unittest.cc
++++ b/content/browser/indexed_db/indexed_db_unittest.cc
+@@ -682,6 +682,72 @@ TEST_P(IndexedDBTest, InvalidObjectStoreId) {
+   }
+ }
+ 
++// Operations (such as, but not limited to, Put) that try to act on an object
++// store outside the transaction's declared scope should be blocked.
++TEST_P(IndexedDBTest, PutOutsideTransactionScope) {
++  constexpr int64_t kObjectStoreId = 10;
++  constexpr int64_t kOtherObjectStoreId = 20;
++  mojo::Remote<blink::mojom::IDBFactory> factory;
++  BindFactory(factory.BindNewPipeAndPassReceiver(),
++              GetOrCreateBucket(GetTestStorageKey()));
++
++  MojoConnectionHelper mojo_helper;
++  mojo_helper.OpenAndExpectUpgradeNeeded(factory.get());
++  mojo_helper.vc_txn->CreateObjectStore(kObjectStoreId, u"store",
++                                        blink::IndexedDBKeyPath(),
++                                        /*auto_increment=*/false);
++  mojo_helper.vc_txn->CreateObjectStore(kOtherObjectStoreId, u"other",
++                                        blink::IndexedDBKeyPath(),
++                                        /*auto_increment=*/false);
++  base::RunLoop open_loop;
++  EXPECT_CALL(mojo_helper.open_callbacks, MockedOpenSuccess)
++      .WillOnce(RunClosure(open_loop.QuitClosure()));
++  mojo_helper.vc_txn->Commit(0);
++  open_loop.Run();
++
++  mojo::AssociatedRemote<blink::mojom::IDBTransaction> transaction;
++  mojo_helper.database->CreateTransaction(
++      transaction.BindNewEndpointAndPassReceiver(), /*transaction_id=*/2,
++      {kObjectStoreId}, blink::mojom::IDBTransactionMode::ReadWrite,
++      blink::mojom::IDBTransactionDurability::Relaxed);
++
++  mojo::test::BadMessageObserver bad_message_observer;
++  transaction->Put(kOtherObjectStoreId, blink::mojom::IDBValue::New(),
++                   IndexedDBKey(u"key"), blink::mojom::IDBPutMode::AddOrUpdate,
++                   {}, base::DoNothing());
++  EXPECT_EQ("Object store is outside transaction scope",
++            bad_message_observer.WaitForBadMessage());
++}
++
++TEST_P(IndexedDBTest, CreateTransactionWithDeletedObjectStore) {
++  constexpr int64_t kObjectStoreId = 10;
++  mojo::Remote<blink::mojom::IDBFactory> factory;
++  BindFactory(factory.BindNewPipeAndPassReceiver(),
++              GetOrCreateBucket(GetTestStorageKey()));
++
++  MojoConnectionHelper mojo_helper;
++  mojo_helper.OpenAndExpectUpgradeNeeded(factory.get());
++  mojo_helper.vc_txn->CreateObjectStore(kObjectStoreId, u"store",
++                                        blink::IndexedDBKeyPath(),
++                                        /*auto_increment=*/false);
++
++  mojo_helper.vc_txn->DeleteObjectStore(kObjectStoreId);
++  base::RunLoop open_loop;
++  EXPECT_CALL(mojo_helper.open_callbacks, MockedOpenSuccess)
++      .WillOnce(RunClosure(open_loop.QuitClosure()));
++  mojo_helper.vc_txn->Commit(0);
++  open_loop.Run();
++
++  mojo::test::BadMessageObserver bad_message_observer;
++  mojo::AssociatedRemote<blink::mojom::IDBTransaction> transaction;
++  mojo_helper.database->CreateTransaction(
++      transaction.BindNewEndpointAndPassReceiver(), /*transaction_id=*/2,
++      {kObjectStoreId}, blink::mojom::IDBTransactionMode::ReadOnly,
++      blink::mojom::IDBTransactionDurability::Relaxed);
++  EXPECT_EQ("Invalid object_store_id in transaction scope",
++            bad_message_observer.WaitForBadMessage());
++}
++
+ TEST_P(IndexedDBTest, NotifyIndexedDBListChanged) {
+   const int64_t kDBVersion1 = 1;
+   const int64_t kDBVersion2 = 2;
+@@ -2551,7 +2617,11 @@ TEST_F(IndexedDBSqliteTest, BlobReadPutsOffIdleWork) {
+                           blink::mojom::IDBPutMode::AddOnly,
+                           std::vector<IndexedDBIndexKeys>(),
+                           put_callback.Get());
++  base::RunLoop open_loop;
++  EXPECT_CALL(mojo_helper.open_callbacks, MockedOpenSuccess)
++      .WillOnce(RunClosure(open_loop.QuitClosure()));
+   mojo_helper.vc_txn->Commit(0);
++  open_loop.Run();
+ 
+   // Open a read transaction to get the record with the blob and verify reading
+   // the blob resets the idle timer.
+diff --git a/content/browser/indexed_db/instance/connection.cc b/content/browser/indexed_db/instance/connection.cc
+index a9377ade9dffafa9d0e64a0c457ee32aea514517..159033631ef572e50d7a5b8eea4494a361e96036 100644
+--- a/content/browser/indexed_db/instance/connection.cc
++++ b/content/browser/indexed_db/instance/connection.cc
+@@ -187,6 +187,7 @@ Transaction* Connection::CreateVersionChangeTransaction(
+     const std::set<int64_t>& scope,
+     std::unique_ptr<BackingStore::Transaction> backing_store_transaction) {
+   CHECK_EQ(GetTransaction(id), nullptr) << "Duplicate transaction id." << id;
++  CHECK(transactions_.empty());
+ 
+   RecordCreateTransactionHistograms(
+       blink::mojom::IDBTransactionMode::VersionChange);
+@@ -323,6 +324,23 @@ void Connection::CreateTransaction(
+     return;
+   }
+ 
++  if (!transactions_.empty() &&
++      transactions_.begin()->second->mode() ==
++          blink::mojom::IDBTransactionMode::VersionChange) {
++    CHECK_EQ(transactions_.size(), 1U);
++    CHECK_EQ(database_->connections().size(), 1U);
++    receiver_->ReportBadMessage(
++        "Cannot create a transaction during a version change transaction");
++    return;
++  }
++
++  if (std::ranges::any_of(object_store_ids, [this](int64_t object_store_id) {
++        return !database_->IsObjectStoreIdInMetadata(object_store_id);
++      })) {
++    receiver_->ReportBadMessage("Invalid object_store_id in transaction scope");
++    return;
++  }
++
+   if (durability == blink::mojom::IDBTransactionDurability::Default) {
+     switch (GetBucketInfo().durability) {
+       case blink::mojom::BucketDurability::kStrict:
+diff --git a/content/browser/indexed_db/instance/database.cc b/content/browser/indexed_db/instance/database.cc
+index cbd4f62adcb1c6f7db686c7a36c1e820aa04157d..539e0fe76add9f8443e44c9ebd9f0ca893708b5d 100644
+--- a/content/browser/indexed_db/instance/database.cc
++++ b/content/browser/indexed_db/instance/database.cc
+@@ -963,18 +963,6 @@ bool Database::IsObjectStoreIdInMetadata(int64_t object_store_id) const {
+   return metadata().object_stores.contains(object_store_id);
+ }
+ 
+-bool Database::IsObjectStoreIdAndMaybeIndexIdInMetadata(
+-    int64_t object_store_id,
+-    int64_t index_id) const {
+-  if (!IsObjectStoreIdInMetadata(object_store_id)) {
+-    return false;
+-  }
+-  const IndexedDBObjectStoreMetadata& object_store_metadata =
+-      GetObjectStoreMetadata(object_store_id);
+-  return index_id == IndexedDBIndexMetadata::kInvalidId ||
+-         object_store_metadata.indexes.contains(index_id);
+-}
+-
+ storage::mojom::IdbDatabaseMetadataPtr Database::GetIdbInternalsMetadata()
+     const {
+   storage::mojom::IdbDatabaseMetadataPtr info =
+@@ -1112,15 +1100,6 @@ bool Database::CanBeDestroyed() {
+   return !connection_coordinator_.HasTasks() && connections_.empty();
+ }
+ 
+-const IndexedDBObjectStoreMetadata* Database::GetObjectStoreMetadataIfExists(
+-    int64_t object_store_id) const {
+-  auto object_store_it = metadata().object_stores.find(object_store_id);
+-  if (object_store_it != metadata().object_stores.end()) {
+-    return &object_store_it->second;
+-  }
+-  return nullptr;
+-}
+-
+ const IndexedDBObjectStoreMetadata& Database::GetObjectStoreMetadata(
+     int64_t object_store_id) const {
+   auto object_store_it = metadata().object_stores.find(object_store_id);
+diff --git a/content/browser/indexed_db/instance/database.h b/content/browser/indexed_db/instance/database.h
+index f6eaf640dbfea32b9db8177e30850adb20472de5..9a5000cc092299ee1dc7582b2967626ae35230ed 100644
+--- a/content/browser/indexed_db/instance/database.h
++++ b/content/browser/indexed_db/instance/database.h
+@@ -185,8 +185,6 @@ class CONTENT_EXPORT Database {
+       Transaction* transaction);
+ 
+   bool IsObjectStoreIdInMetadata(int64_t object_store_id) const;
+-  bool IsObjectStoreIdAndMaybeIndexIdInMetadata(int64_t object_store_id,
+-                                                int64_t index_id) const;
+ 
+   // Returns metadata relevant to idb-internals.
+   storage::mojom::IdbDatabaseMetadataPtr GetIdbInternalsMetadata() const;
+@@ -310,10 +308,6 @@ class CONTENT_EXPORT Database {
+       std::vector<PartitionedLockManager::PartitionedLockRequest>&
+           lock_requests);
+ 
+-  // Returns `nullptr` if the object store does not exist.
+-  const blink::IndexedDBObjectStoreMetadata* GetObjectStoreMetadataIfExists(
+-      int64_t object_store_id) const;
+-
+   // Gets metadata for the given object store ID, asserting that the object
+   // store exists.
+   const blink::IndexedDBObjectStoreMetadata& GetObjectStoreMetadata(
+diff --git a/content/browser/indexed_db/instance/transaction.cc b/content/browser/indexed_db/instance/transaction.cc
+index e696ea518d5bd9449bb0eb50601a2648c63673e3..2d735ae7465070b440472faa0249b2c1cdf8c5b2 100644
+--- a/content/browser/indexed_db/instance/transaction.cc
++++ b/content/browser/indexed_db/instance/transaction.cc
+@@ -59,6 +59,7 @@ using blink::IndexedDBIndexMetadata;
+ using blink::IndexedDBKey;
+ using blink::IndexedDBKeyPath;
+ using blink::IndexedDBObjectStoreMetadata;
++using blink::mojom::IDBTransactionMode::VersionChange;
+ 
+ namespace content::indexed_db {
+ 
+@@ -457,14 +458,15 @@ void Transaction::Put(int64_t object_store_id,
+ 
+   // This is decremented in DoPut.
+   in_flight_memory_ += value.SizeEstimate();
++  auto [bad_message1, bad_message2] =
++      base::SplitOnceCallback(receiver_.GetBadMessageCallback());
+   ScheduleTask(
+       "PutRecord",
+       base::BindOnce(&Transaction::DoPut, base::Unretained(this),
+                      object_store_id, std::move(value), std::move(key), mode,
+                      std::move(index_keys), std::move(wrapped_callback),
+-                     // The validation checks are a bit too complex to squeeze
+-                     // into a lambda, so they're performed in `DoPut`.
+-                     receiver_.GetBadMessageCallback()));
++                     std::move(bad_message1)),
++      ObjectStoreMustExist(object_store_id, std::move(bad_message2)));
+ }
+ 
+ Status Transaction::DoPut(int64_t object_store_id,
+@@ -490,21 +492,17 @@ Status Transaction::DoPut(int64_t object_store_id,
+             blink::mojom::IDBError::New(code, message)));
+   };
+ 
+-  const IndexedDBObjectStoreMetadata* object_store =
+-      connection_->database()->GetObjectStoreMetadataIfExists(object_store_id);
+-  if (!object_store) {
+-    std::move(bad_message_callback).Run("Invalid object_store_id");
+-    return Status::InvalidArgument("Invalid object_store_id.");
+-  }
++  const IndexedDBObjectStoreMetadata& object_store =
++      connection_->database()->GetObjectStoreMetadata(object_store_id);
+   for (const IndexedDBIndexKeys& it : index_keys) {
+-    if (!object_store->indexes.contains(it.id)) {
++    if (!object_store.indexes.contains(it.id)) {
+       std::move(bad_message_callback).Run("Invalid index id");
+       return Status::InvalidArgument("Invalid index id");
+     }
+   }
+ 
+   if (put_mode != blink::mojom::IDBPutMode::CursorUpdate &&
+-      object_store->auto_increment && !key.IsValid()) {
++      object_store.auto_increment && !key.IsValid()) {
+     IndexedDBKey auto_inc_key = GenerateAutoIncrementKey(object_store_id);
+     key_was_generated = true;
+     if (!auto_inc_key.IsValid()) {
+@@ -536,7 +534,7 @@ Status Transaction::DoPut(int64_t object_store_id,
+ 
+   ASSIGN_OR_RETURN(
+       std::vector<std::unique_ptr<IndexWriter>> index_writers,
+-      MakeIndexWriters(this, *object_store, key, key_was_generated,
++      MakeIndexWriters(this, object_store, key, key_was_generated,
+                        std::move(index_keys)),
+       [&](IndexWriterError error) {
+         switch (error.type) {
+@@ -579,7 +577,7 @@ Status Transaction::DoPut(int64_t object_store_id,
+     }
+   }
+ 
+-  if (object_store->auto_increment &&
++  if (object_store.auto_increment &&
+       put_mode != blink::mojom::IDBPutMode::CursorUpdate &&
+       key.type() == blink::mojom::IDBKeyType::Number) {
+     TRACE_EVENT1("IndexedDB", "Database::PutOperation.AutoIncrement", "txn.id",
+@@ -600,7 +598,7 @@ Status Transaction::DoPut(int64_t object_store_id,
+   }
+ 
+   bucket_context().delegate().on_content_changed.Run(
+-      connection_->database()->name(), object_store->name);
++      connection_->database()->name(), object_store.name);
+   return Status::OK();
+ }
+ 
+@@ -1274,20 +1272,33 @@ blink::mojom::IDBValuePtr Transaction::BuildMojoValue(IndexedDBValue value) {
+ 
+ // static
+ Transaction::VerificationCallback Transaction::ObjectStoreMustExist(
+-    int64_t object_store_id) {
++    int64_t object_store_id,
++    mojo::ReportBadMessageCallback report_bad_message_callback) {
+   return base::BindOnce(
+       [](int64_t object_store_id,
+          mojo::ReportBadMessageCallback report_bad_message_callback,
+          Transaction& transaction) {
+-        if (!transaction.connection_->database()->IsObjectStoreIdInMetadata(
++        // For VC txns, check the object store metadata.
++        if (transaction.mode() == VersionChange &&
++            !transaction.connection_->database()->IsObjectStoreIdInMetadata(
+                 object_store_id)) {
+           std::move(report_bad_message_callback).Run("Invalid object_store_id");
+           return Status::InvalidArgument("Invalid object_store_id.");
+         }
+ 
++        // For non-VC txns, check the txn scope, which was validated against
++        // metadata at creation time.
++        if (transaction.mode() != VersionChange &&
++            !transaction.scope().contains(object_store_id)) {
++          std::move(report_bad_message_callback)
++              .Run("Object store is outside transaction scope");
++          return Status::InvalidArgument(
++              "Object store is outside transaction scope.");
++        }
++
+         return Status::OK();
+       },
+-      object_store_id, mojo::GetBadMessageCallback());
++      object_store_id, std::move(report_bad_message_callback));
+ }
+ 
+ // static
+@@ -1303,10 +1314,23 @@ Transaction::VerificationCallback Transaction::ObjectStoreAndIndexMustExist(
+           std::move(report_bad_message_callback).Run("index_id must be valid");
+           return Status::InvalidArgument("index_id must be valid.");
+         }
+-        if (!transaction.connection_->database()
+-                 ->IsObjectStoreIdAndMaybeIndexIdInMetadata(
+-                     object_store_id,
+-                     index_id.value_or(IndexedDBIndexMetadata::kInvalidId))) {
++        if (transaction.mode() != VersionChange &&
++            !transaction.scope().contains(object_store_id)) {
++          std::move(report_bad_message_callback)
++              .Run("Object store is outside transaction scope");
++          return Status::InvalidArgument(
++              "Object store is outside transaction scope.");
++        }
++
++        // As above, validating the object store ID against the complete object
++        // store list in the metadata is redundant with the scope check for
++        // non-VC txns.
++        const Database& database = *transaction.connection_->database();
++        if ((transaction.mode() == VersionChange &&
++             !database.IsObjectStoreIdInMetadata(object_store_id)) ||
++            (index_id.has_value() &&
++             !database.GetObjectStoreMetadata(object_store_id)
++                  .indexes.contains(*index_id))) {
+           std::move(report_bad_message_callback)
+               .Run("Invalid object_store_id or index_id");
+           return Status::InvalidArgument(
+diff --git a/content/browser/indexed_db/instance/transaction.h b/content/browser/indexed_db/instance/transaction.h
+index 4556d888493fae7afa114da948d0f468168c4b81..8aa299e7f8cacf416563caaf8c31a6eac2e655e4 100644
+--- a/content/browser/indexed_db/instance/transaction.h
++++ b/content/browser/indexed_db/instance/transaction.h
+@@ -31,6 +31,7 @@
+ #include "content/browser/indexed_db/status.h"
+ #include "content/common/content_export.h"
+ #include "mojo/public/cpp/bindings/associated_receiver.h"
++#include "mojo/public/cpp/bindings/message.h"
+ #include "third_party/blink/public/mojom/indexeddb/indexeddb.mojom.h"
+ 
+ namespace content::indexed_db {
+@@ -140,11 +141,15 @@ class CONTENT_EXPORT Transaction : public blink::mojom::IDBTransaction {
+   }
+ 
+   // Common verifiers for mojo messages:
+-  // Verifies that `object_store_id` exists.
+-  static VerificationCallback ObjectStoreMustExist(int64_t object_store_id);
+-  // Verifies that `object_store_id` exists in the metadata. If `index_id` is
+-  // std::nullopt, it is ignored. If it is not nullopt, it must not be kInvalid
+-  // and must exist in the provided object store.
++  // Verifies that `object_store_id` exists for version change transactions,
++  // or is in the transaction's validated scope otherwise.
++  static VerificationCallback ObjectStoreMustExist(
++      int64_t object_store_id,
++      mojo::ReportBadMessageCallback report_bad_message_callback =
++          mojo::GetBadMessageCallback());
++  // As above, plus, verifies the given index exists, unless `index_id` is
++  // std::nullopt. If not nullopt, it must not be kInvalid and must exist in the
++  // provided object store.
+   static VerificationCallback ObjectStoreAndIndexMustExist(
+       int64_t object_store_id,
+       std::optional<int64_t> index_id);
+diff --git a/content/browser/indexed_db/instance/transaction_unittest.cc b/content/browser/indexed_db/instance/transaction_unittest.cc
+index d80bf54310de6e3792bef6bf149fff73658d26f0..92e5bdac4493aaf884b20251d6aed4bfb7b79d9a 100644
+--- a/content/browser/indexed_db/instance/transaction_unittest.cc
++++ b/content/browser/indexed_db/instance/transaction_unittest.cc
+@@ -82,6 +82,30 @@ class TransactionTestBase : public IndexedDBTestBase {
+   std::unique_ptr<Connection> CreateConnection(int priority = 0) {
+     if (db_->connections_.empty()) {
+       db_->OpenInternal();
++      if (!db_->IsObjectStoreIdInMetadata(1)) {
++        PartitionedLockHolder locks;
++        lock_manager().AcquireLocks(
++            db_->BuildLockRequestsForTransaction(
++                blink::mojom::IDBTransactionMode::VersionChange, {}),
++            locks, base::DoNothing());
++        CHECK(!locks.locks.empty());
++
++        std::unique_ptr<BackingStore::Transaction> transaction =
++            db_->backing_store_db()->CreateTransaction(
++                blink::mojom::IDBTransactionDurability::Relaxed,
++                blink::mojom::IDBTransactionMode::VersionChange);
++        CHECK(transaction->Begin(std::move(locks.locks)).ok());
++        CHECK(transaction->SetDatabaseVersion(1).ok());
++        CHECK(transaction
++                  ->CreateObjectStore(1, u"store", blink::IndexedDBKeyPath(),
++                                      /*auto_increment=*/false)
++                  .ok());
++        StatusOr<bool> async_work =
++            transaction->CommitPhaseOne(base::DoNothing(), base::DoNothing());
++        CHECK(async_work.has_value());
++        CHECK(!async_work.value());
++        CHECK(transaction->CommitPhaseTwo().ok());
++      }
+     }
+     return db_->CreateConnection(
+         std::make_unique<DatabaseCallbacks>(mojo::NullAssociatedRemote()),

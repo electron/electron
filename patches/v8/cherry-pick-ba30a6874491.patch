@@ -1,0 +1,397 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jakob Kummerow <jkummerow@chromium.org>
+Date: Mon, 9 Nov 2026 14:52:41 +0000
+Subject: [sandbox] Avoid re-fetching accessors from LookupIterator
+
+LookupIterator::GetAccessors() reads the accessor object from the
+in-sandbox DescriptorArray or property dictionary on each call. Pass
+the already-fetched AccessorInfo (or accessor structure) directly into
+Object::GetPropertyWithAccessor and Object::SetPropertyWithAccessor so
+concurrent in-sandbox modifications cannot swap an AccessorInfo with an
+AccessorPair between validation and invocation.
+
+TAG=agy
+CONV=ac89c6ea-dfda-4fb7-9048-033ce3e56e1a
+
+Fixed: 581436208
+Change-Id: I89492a44ff5c3e53d4c42211bc2de8aca264f9d4
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8776111
+Auto-Submit: Jakob Kummerow <jkummerow@chromium.org>
+Reviewed-by: Toon Verwaest <verwaest@chromium.org>
+Commit-Queue: Toon Verwaest <verwaest@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111963}
+
+Electron adaptation notes (43-x-y):
+- src/objects/js-objects.cc JSReceiver::GetDataProperty: this branch has no allow_allocation guard in the ACCESSOR case (context drift); applied only the handle-based Cast<AccessorInfo>(accessors) and the GetPropertyWithAccessor(it, info) call.
+- JSReceiver::TryGetDataProperty does not exist on this branch, so that hunk has no counterpart and was not carried. All other hunks (objects.h/.cc new overloads, lookup.cc, GetOwnPropertyDescriptor, DefineOwnPropertyIgnoreAttributes, SetSuperProperty, SetPropertyInternal) merged cleanly.
+
+diff --git a/src/objects/js-objects.cc b/src/objects/js-objects.cc
+index 6e3ab89557975f340ae96a6391548b8f2fe0f12c..1af7194994a88141b376543b0b27e9f8f31efa12 100644
+--- a/src/objects/js-objects.cc
++++ b/src/objects/js-objects.cc
+@@ -191,7 +191,7 @@ Handle<Object> JSReceiver::GetDataProperty(LookupIterator* it,
+         // Special handling for AccessorInfo, which behaves like a data
+         // property.
+         if (IsAccessorInfo(*accessors)) {
+-          auto info = Cast<AccessorInfo>(*accessors);
++          auto info = Cast<AccessorInfo>(accessors);
+           if (info->getter_side_effect_type() ==
+               SideEffectType::kHasNoSideEffect) {
+             v8::TryCatch try_catch(
+@@ -199,7 +199,7 @@ Handle<Object> JSReceiver::GetDataProperty(LookupIterator* it,
+             try_catch.SetVerbose(false);
+             try_catch.SetCaptureMessage(false);
+             Handle<Object> result;
+-            if (Object::GetPropertyWithAccessor(it).ToHandle(&result)) {
++            if (Object::GetPropertyWithAccessor(it, info).ToHandle(&result)) {
+               return result;
+             }
+           }
+@@ -2006,13 +2006,19 @@ Maybe<bool> JSReceiver::GetOwnPropertyDescriptor(LookupIterator* it,
+   // 3. Let D be a newly created Property Descriptor with no fields.
+   DCHECK(desc->is_empty());
+   // 4. Let X be O's own property whose key is P.
++  DirectHandle<Object> accessors;
++  if (it->state() == LookupIterator::ACCESSOR) {
++    accessors = it->GetAccessors();
++  }
+   // 5. If X is a data property, then
+-  bool is_accessor_pair = it->state() == LookupIterator::ACCESSOR &&
+-                          IsAccessorPair(*it->GetAccessors());
+-  if (!is_accessor_pair) {
++  if (accessors.is_null() || !IsAccessorPair(*accessors)) {
+     // 5a. Set D.[[Value]] to the value of X's [[Value]] attribute.
++    MaybeHandle<JSAny> maybe_value =
++        accessors.is_null() ? Cast<JSAny>(Object::GetProperty(it))
++                            : Object::GetPropertyWithAccessor(
++                                  it, Cast<AccessorInfo>(accessors));
+     DirectHandle<JSAny> value;
+-    if (!Cast<JSAny>(Object::GetProperty(it)).ToHandle(&value)) {
++    if (!maybe_value.ToHandle(&value)) {
+       DCHECK(isolate->has_exception());
+       return Nothing<bool>();
+     }
+@@ -2021,15 +2027,15 @@ Maybe<bool> JSReceiver::GetOwnPropertyDescriptor(LookupIterator* it,
+     desc->set_writable((attrs & READ_ONLY) == 0);
+   } else {
+     // 6. Else X is an accessor property, so
+-    auto accessors = Cast<AccessorPair>(it->GetAccessors());
++    auto accessor_pair = Cast<AccessorPair>(accessors);
+     DirectHandle<NativeContext> holder_realm(
+         it->GetHolder<JSReceiver>()->GetCreationContext().value(), isolate);
+     // 6a. Set D.[[Get]] to the value of X's [[Get]] attribute.
+-    desc->set_get(AccessorPair::GetComponent(isolate, holder_realm, accessors,
+-                                             ACCESSOR_GETTER));
++    desc->set_get(AccessorPair::GetComponent(isolate, holder_realm,
++                                             accessor_pair, ACCESSOR_GETTER));
+     // 6b. Set D.[[Set]] to the value of X's [[Set]] attribute.
+-    desc->set_set(AccessorPair::GetComponent(isolate, holder_realm, accessors,
+-                                             ACCESSOR_SETTER));
++    desc->set_set(AccessorPair::GetComponent(isolate, holder_realm,
++                                             accessor_pair, ACCESSOR_SETTER));
+   }
+ 
+   // 7. Set D.[[Enumerable]] to the value of X's [[Enumerable]] attribute.
+@@ -3928,7 +3934,8 @@ Maybe<bool> JSObject::DefineOwnPropertyIgnoreAttributes(
+                                                    accessors, attributes));
+           }
+ 
+-          return Object::SetPropertyWithAccessor(it, value, should_throw);
++          return Object::SetPropertyWithAccessor(
++              it, Cast<AccessorInfo>(accessors), value, should_throw);
+         }
+ 
+         it->ReconfigureDataProperty(value, attributes);
+diff --git a/src/objects/lookup.cc b/src/objects/lookup.cc
+index dea6776d0ad489e061842bd5a9524a93395e0f72..5adde8c33550c39396c62193f9c37348bb732bfb 100644
+--- a/src/objects/lookup.cc
++++ b/src/objects/lookup.cc
+@@ -897,8 +897,7 @@ Maybe<bool> LookupIterator::TransitionToAccessorProperty(
+   }
+ 
+   DirectHandle<AccessorPair> pair;
+-  if (state() == ACCESSOR && IsAccessorPair(*GetAccessors())) {
+-    pair = Cast<AccessorPair>(GetAccessors());
++  if (state() == ACCESSOR && TryCast<AccessorPair>(GetAccessors(), &pair)) {
+     // If the component and attributes are identical, nothing has to be done.
+     if (pair->Equals(*getter, *setter)) {
+       if (property_details().attributes() == attributes) {
+@@ -1558,7 +1557,7 @@ bool LookupIterator::LookupCachedProperty(
+   }
+ 
+   DCHECK_EQ(state(), LookupIterator::ACCESSOR);
+-  DCHECK(IsAccessorPair(*GetAccessors()));
++  DCHECK(IsAccessorPair(*accessor_pair));
+ 
+   Tagged<Object> getter = accessor_pair->getter();
+   std::optional<Tagged<Name>> maybe_name =
+diff --git a/src/objects/objects.cc b/src/objects/objects.cc
+index fc4c43b02f0df02a13f8fe01ab43fdb014fd4abb..e9271ebf14c78e0044a892a9070ab49faf50253d 100644
+--- a/src/objects/objects.cc
++++ b/src/objects/objects.cc
+@@ -1579,6 +1579,26 @@ MaybeDirectHandle<JSPrototype> JSProxy::GetPrototype(
+   return handler_proto;
+ }
+ 
++MaybeHandle<JSAny> Object::GetPropertyWithAccessor(
++    LookupIterator* it, DirectHandle<AccessorInfo> info) {
++  Isolate* isolate = it->isolate();
++  DirectHandle<Name> name = it->GetName();
++
++  if (!info->has_getter(isolate)) {
++    return isolate->factory()->undefined_value();
++  }
++
++  PropertyCallbackArguments args(isolate, it->GetHolderForApi());
++  DirectHandle<JSAny> result = args.CallAccessorGetter(isolate, info, name);
++  RETURN_EXCEPTION_IF_EXCEPTION(isolate);
++  Handle<JSAny> reboxed_result(*result, isolate);
++  if (info->replace_on_access()) {
++    RETURN_ON_EXCEPTION(isolate, Accessors::ReplaceAccessorWithDataProperty(
++                                     isolate, args.holder(), name, result));
++  }
++  return reboxed_result;
++}
++
+ MaybeHandle<JSAny> Object::GetPropertyWithAccessor(LookupIterator* it) {
+   Isolate* isolate = it->isolate();
+   DirectHandle<Object> structure = it->GetAccessors();
+@@ -1589,22 +1609,7 @@ MaybeHandle<JSAny> Object::GetPropertyWithAccessor(LookupIterator* it) {
+ 
+   // API style callbacks.
+   if (IsAccessorInfo(*structure)) {
+-    DirectHandle<Name> name = it->GetName();
+-    auto info = Cast<AccessorInfo>(structure);
+-
+-    if (!info->has_getter(isolate)) {
+-      return isolate->factory()->undefined_value();
+-    }
+-
+-    PropertyCallbackArguments args(isolate, it->GetHolderForApi());
+-    DirectHandle<JSAny> result = args.CallAccessorGetter(isolate, info, name);
+-    RETURN_EXCEPTION_IF_EXCEPTION(isolate);
+-    Handle<JSAny> reboxed_result(*result, isolate);
+-    if (info->replace_on_access()) {
+-      RETURN_ON_EXCEPTION(isolate, Accessors::ReplaceAccessorWithDataProperty(
+-                                       isolate, args.holder(), name, result));
+-    }
+-    return reboxed_result;
++    return GetPropertyWithAccessor(it, Cast<AccessorInfo>(structure));
+   }
+ 
+   auto accessor_pair = Cast<AccessorPair>(structure);
+@@ -1640,10 +1645,37 @@ MaybeHandle<JSAny> Object::GetPropertyWithAccessor(LookupIterator* it) {
+ }
+ 
+ Maybe<bool> Object::SetPropertyWithAccessor(LookupIterator* it,
++                                            DirectHandle<AccessorInfo> info,
++                                            DirectHandle<Object> value,
++                                            Maybe<ShouldThrow> should_throw) {
++  Isolate* isolate = it->isolate();
++  DirectHandle<Name> name = it->GetName();
++
++  if (!info->has_setter(isolate)) {
++    // TODO(verwaest): We should not get here anymore once all AccessorInfos
++    // are marked as special_data_property. They cannot both be writable and
++    // not have a setter.
++    return Just(true);
++  }
++
++  PropertyCallbackArguments args(isolate, it->GetHolderForApi(), should_throw);
++  bool result = args.CallAccessorSetter(isolate, info, name, value);
++  RETURN_VALUE_IF_EXCEPTION(isolate, Nothing<bool>());
++  if (!result) {
++    // Make sure TypeError is thrown if necessary in case the callback
++    // failed to set the property.
++    RETURN_FAILURE(isolate, GetShouldThrow(isolate, should_throw),
++                   NewTypeError(MessageTemplate::kStrictCannotSetProperty,
++                                it->GetName(), args.holder()));
++  }
++  return Just(result);
++}
++
++Maybe<bool> Object::SetPropertyWithAccessor(LookupIterator* it,
++                                            DirectHandle<Object> structure,
+                                             DirectHandle<Object> value,
+                                             Maybe<ShouldThrow> should_throw) {
+   Isolate* isolate = it->isolate();
+-  DirectHandle<Object> structure = it->GetAccessors();
+ 
+   // We should never get here to initialize a const with the hole value since a
+   // const declaration would conflict with the setter.
+@@ -1651,28 +1683,8 @@ Maybe<bool> Object::SetPropertyWithAccessor(LookupIterator* it,
+ 
+   // API style callbacks.
+   if (IsAccessorInfo(*structure)) {
+-    DirectHandle<Name> name = it->GetName();
+-    auto info = Cast<AccessorInfo>(structure);
+-
+-    if (!info->has_setter(isolate)) {
+-      // TODO(verwaest): We should not get here anymore once all AccessorInfos
+-      // are marked as special_data_property. They cannot both be writable and
+-      // not have a setter.
+-      return Just(true);
+-    }
+-
+-    PropertyCallbackArguments args(isolate, it->GetHolderForApi(),
++    return SetPropertyWithAccessor(it, Cast<AccessorInfo>(structure), value,
+                                    should_throw);
+-    bool result = args.CallAccessorSetter(isolate, info, name, value);
+-    RETURN_VALUE_IF_EXCEPTION(isolate, Nothing<bool>());
+-    if (!result) {
+-      // Make sure TypeError is thrown if necessary in case the callback
+-      // failed to set the property.
+-      RETURN_FAILURE(isolate, GetShouldThrow(isolate, should_throw),
+-                     NewTypeError(MessageTemplate::kStrictCannotSetProperty,
+-                                  it->GetName(), args.holder()));
+-    }
+-    return Just(result);
+   }
+ 
+   // Regular accessor.
+@@ -2470,7 +2482,7 @@ Maybe<bool> Object::SetPropertyInternal(LookupIterator* it,
+           *found = false;
+           return Nothing<bool>();
+         }
+-        return SetPropertyWithAccessor(it, value, should_throw);
++        return SetPropertyWithAccessor(it, accessors, value, should_throw);
+       }
+       case LookupIterator::TYPED_ARRAY_INDEX_NOT_FOUND: {
+         // IntegerIndexedElementSet converts value to a Number/BigInt prior to
+@@ -2610,15 +2622,17 @@ Maybe<bool> Object::SetSuperProperty(LookupIterator* it,
+         }
+         continue;
+ 
+-      case LookupIterator::ACCESSOR:
+-        if (IsAccessorInfo(*own_lookup.GetAccessors())) {
++      case LookupIterator::ACCESSOR: {
++        DirectHandle<Object> accessors = own_lookup.GetAccessors();
++        if (IsAccessorInfo(*accessors)) {
+           if (own_lookup.IsReadOnly()) {
+             return WriteToReadOnlyProperty(&own_lookup, value, should_throw);
+           }
+-          return Object::SetPropertyWithAccessor(&own_lookup, value,
+-                                                 should_throw);
++          return Object::SetPropertyWithAccessor(
++              &own_lookup, Cast<AccessorInfo>(accessors), value, should_throw);
+         }
+         [[fallthrough]];
++      }
+       case LookupIterator::TYPED_ARRAY_INDEX_NOT_FOUND:
+         return RedefineIncompatibleProperty(isolate, it->GetName(), value,
+                                             should_throw);
+diff --git a/src/objects/objects.h b/src/objects/objects.h
+index 458146d327f9e3f3a099ee736819b927f69299f9..5e0c02bcf61eb2992f695d0a6777f71c24d40af6 100644
+--- a/src/objects/objects.h
++++ b/src/objects/objects.h
+@@ -427,9 +427,14 @@ class Object : public AllStatic {
+ 
+   V8_WARN_UNUSED_RESULT static MaybeHandle<JSAny> GetPropertyWithAccessor(
+       LookupIterator* it);
++  V8_WARN_UNUSED_RESULT static MaybeHandle<JSAny> GetPropertyWithAccessor(
++      LookupIterator* it, DirectHandle<AccessorInfo> info);
+   V8_WARN_UNUSED_RESULT static Maybe<bool> SetPropertyWithAccessor(
+-      LookupIterator* it, DirectHandle<Object> value,
+-      Maybe<ShouldThrow> should_throw);
++      LookupIterator* it, DirectHandle<Object> structure,
++      DirectHandle<Object> value, Maybe<ShouldThrow> should_throw);
++  V8_WARN_UNUSED_RESULT static Maybe<bool> SetPropertyWithAccessor(
++      LookupIterator* it, DirectHandle<AccessorInfo> info,
++      DirectHandle<Object> value, Maybe<ShouldThrow> should_throw);
+ 
+   V8_WARN_UNUSED_RESULT static MaybeHandle<JSAny> GetPropertyWithDefinedGetter(
+       DirectHandle<JSAny> receiver, DirectHandle<JSReceiver> getter);
+diff --git a/test/mjsunit/sandbox/regress/regress-581436208.js b/test/mjsunit/sandbox/regress/regress-581436208.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..7762266e8952a7ebd48f4177e3f412d4fa55ef9f
+--- /dev/null
++++ b/test/mjsunit/sandbox/regress/regress-581436208.js
+@@ -0,0 +1,88 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --sandbox-testing --expose-gc
++
++const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
++const read32 = (addr) => memory.getUint32(addr >>> 0, true);
++const write32 = (addr, val) => memory.setUint32(addr >>> 0, val >>> 0, true);
++const addressOf = (obj) => Sandbox.getAddressOf(obj) >>> 0;
++const tagged = (obj) => (addressOf(obj) + 1) >>> 0;
++
++function findPropertySlot(obj, key) {
++  const map = (read32(addressOf(obj)) - 1) >>> 0;
++  assertTrue((read32(map + 12) & (1 << 21)) !== 0);
++  const dictionary = (read32(addressOf(obj) + 4) - 1) >>> 0;
++  const capacity = read32(dictionary + 16) >>> 1;
++  for (let i = 0; i < capacity; ++i) {
++    const entry = dictionary + 32 + 12 * i;
++    if (read32(entry) === tagged(key)) return entry + 4;
++  }
++  throw new Error('Property slot not found: ' + key);
++}
++
++let hits = 0;
++const victim = [];
++Object.defineProperty(victim, 'stackTraceLimit', {
++  get() {
++    ++hits;
++    return 10;
++  },
++  configurable: true,
++});
++Object.defineProperty(victim, 'keepAlive', {
++  get() {},
++  configurable: true,
++});
++
++const originalPrototype = Object.getPrototypeOf(Error);
++const originalLimit = Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit');
++delete Error.stackTraceLimit;
++Object.setPrototypeOf(Error, victim);
++
++const descriptor = findPropertySlot(victim, 'stackTraceLimit');
++const pair = read32(descriptor);
++// Keep `pair` strongly reachable from `victim`'s NameDictionary while the
++// worker temporarily overwrites `descriptor` with `native`.
++write32(findPropertySlot(victim, 'keepAlive'), pair);
++const native = read32(findPropertySlot(victim, 'length'));
++
++// Tenure `victim` and its property dictionary in OldSpace before racing.
++gc();
++gc();
++
++const control = new Int32Array(new SharedArrayBuffer(8));
++const worker = new Worker(function() {
++  onmessage = function(event) {
++    const {buffer, descriptor, native, pair} = event.data;
++    const control = new Int32Array(buffer);
++    const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
++    Atomics.store(control, 0, 1);
++    while (Atomics.load(control, 1) === 0) {
++      memory.setUint32(descriptor, native, true);
++      memory.setUint32(descriptor, pair, true);
++    }
++    memory.setUint32(descriptor, pair, true);
++    postMessage('done');
++  };
++}, {type: 'function'});
++
++worker.postMessage({buffer: control.buffer, descriptor, native, pair});
++while (Atomics.load(control, 0) === 0) {}
++
++try {
++  for (let i = 0; i < 10 && hits === 0; ++i) {
++    new Error();
++    Object.getOwnPropertyDescriptor(victim, 'stackTraceLimit');
++  }
++} finally {
++  Atomics.store(control, 1, 1);
++  worker.getMessage();
++  worker.terminate();
++  write32(descriptor, pair);
++  Object.setPrototypeOf(Error, originalPrototype);
++  Object.defineProperty(Error, 'stackTraceLimit', originalLimit);
++}
++
++assertEquals(0, hits);

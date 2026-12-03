@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mason Freed <masonf@chromium.org>
+Date: Thu, 29 Oct 2026 10:13:16 -0700
+Subject: Swap event_queue_ before filtering in DispatchEvents
+
+When ScriptedAnimationController::DispatchEvents is called with a
+filter, it previously iterated directly over event_queue_ while
+invoking filter.Run(event). If the filter callback synchronously
+triggers script execution (for example, page_reveal_event_filter
+calling ResolveCrossDocumentViewTransition(), which skips a
+cross-document transition and advances a captured element-scoped view
+transition to its DOM update callback) and that script enqueues new
+events into event_queue_, event_queue_ can reallocate its backing
+buffer while DispatchEvents is still iterating over it.
+
+Swap event_queue_ into a local HeapVector before running the filter
+loop, and append any newly enqueued events to the remaining
+un-dispatched events afterward.
+
+Fixed: 577088251
+Change-Id: I3c3c732c9f11ab6e7de4be3c8ee9a5793520cb28
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8638200
+Commit-Queue: Mason Freed <masonf@chromium.org>
+Auto-Submit: Mason Freed <masonf@chromium.org>
+Reviewed-by: David Baron <dbaron@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1730464}
+
+Electron adaptation notes (43-x-y):
+- scripted_animation_controller_test.cc: the 3-way merge dragged in unrelated upstream tests as context; took the branch file and appended only the new EnqueueEventsDuringDispatchFilter test. Replaced blink::subtle::UnretainedException(&filter_ran) (absent on this branch) with Unretained(&filter_ran), as used by the existing tests in this file.
+
+diff --git a/third_party/blink/renderer/core/dom/scripted_animation_controller.cc b/third_party/blink/renderer/core/dom/scripted_animation_controller.cc
+index 37d9445099898f39d6d5dad862be89c031b63d37..bb60b76a45a9c82b63c3e25282dc732d6b00af6a 100644
+--- a/third_party/blink/renderer/core/dom/scripted_animation_controller.cc
++++ b/third_party/blink/renderer/core/dom/scripted_animation_controller.cc
+@@ -130,8 +130,10 @@ bool ScriptedAnimationController::DispatchEvents(DispatchFilter filter) {
+     events.swap(event_queue_);
+     per_frame_events_.clear();
+   } else {
++    HeapVector<Member<Event>> original_events;
++    original_events.swap(event_queue_);
+     HeapVector<Member<Event>> remaining;
+-    for (auto& event : event_queue_) {
++    for (auto& event : original_events) {
+       if (event && filter.Run(event)) {
+         EraseFromPerFrameEventsMap(event.Get());
+         events.push_back(event.Release());
+@@ -139,6 +141,7 @@ bool ScriptedAnimationController::DispatchEvents(DispatchFilter filter) {
+         remaining.push_back(event.Release());
+       }
+     }
++    remaining.append_range(event_queue_);
+     remaining.swap(event_queue_);
+   }
+ 
+diff --git a/third_party/blink/renderer/core/dom/scripted_animation_controller_test.cc b/third_party/blink/renderer/core/dom/scripted_animation_controller_test.cc
+index 5842c807148313ab3d5ce72dd65ca371ff170795..005d5e95ae0531a63c12642dcec43870b0acff51 100644
+--- a/third_party/blink/renderer/core/dom/scripted_animation_controller_test.cc
++++ b/third_party/blink/renderer/core/dom/scripted_animation_controller_test.cc
+@@ -239,4 +239,58 @@ TEST_F(ScriptedAnimationControllerTest, TestIsInRequestAnimationFrame) {
+   EXPECT_FALSE(Controller().GetExecutionContext()->IsInRequestAnimationFrame());
+ }
+ 
++TEST_F(ScriptedAnimationControllerTest, EnqueueEventsDuringDispatchFilter) {
++  TaskOrderObserver observer;
++
++  GetDocument().addEventListener(
++      AtomicString("first"),
++      MakeGarbageCollected<RunTaskEventListener>(observer.CreateTask(1)));
++  GetDocument().addEventListener(
++      AtomicString("second"),
++      MakeGarbageCollected<RunTaskEventListener>(observer.CreateTask(2)));
++  GetDocument().addEventListener(
++      AtomicString("enqueued_in_filter"),
++      MakeGarbageCollected<RunTaskEventListener>(observer.CreateTask(3)));
++
++  Event* first_event = Event::Create(AtomicString("first"));
++  first_event->SetTarget(&GetDocument());
++  Controller().EnqueueEvent(first_event);
++
++  Event* second_event = Event::Create(AtomicString("second"));
++  second_event->SetTarget(&GetDocument());
++  Controller().EnqueueEvent(second_event);
++
++  // Dispatch only "first" events, while the filter callback enqueues enough
++  // additional events to force `event_queue_` to reallocate its backing buffer.
++  bool filter_ran = false;
++  bool did_dispatch = Controller().DispatchEvents(BindRepeating(
++      [](ScriptedAnimationController* controller, Document* document,
++         bool* filter_ran, Event* event) {
++        if (!*filter_ran) {
++          *filter_ran = true;
++          for (int i = 0; i < 16; ++i) {
++            Event* extra = Event::Create(AtomicString("enqueued_in_filter"));
++            extra->SetTarget(document);
++            controller->EnqueueEvent(extra);
++          }
++        }
++        return event->type() == AtomicString("first");
++      },
++      WrapPersistent(&Controller()), WrapPersistent(&GetDocument()),
++      Unretained(&filter_ran)));
++
++  EXPECT_TRUE(did_dispatch);
++  ASSERT_EQ(1u, observer.Order().size());
++  EXPECT_EQ(1, observer.Order()[0]);
++
++  // Now dispatch all remaining events ("second" followed by the 16 events
++  // enqueued during the filter).
++  EXPECT_TRUE(Controller().DispatchEvents());
++  ASSERT_EQ(18u, observer.Order().size());
++  EXPECT_EQ(2, observer.Order()[1]);
++  for (wtf_size_t i = 2; i < 18; ++i) {
++    EXPECT_EQ(3, observer.Order()[i]);
++  }
++}
++
+ }  // namespace blink

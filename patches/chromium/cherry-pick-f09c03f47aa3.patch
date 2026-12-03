@@ -1,0 +1,396 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aman Verma <amanvr@google.com>
+Date: Mon, 26 Oct 2026 15:43:42 -0700
+Subject: [TouchSelection] Notify client after state changes complete
+
+TouchSelectionController notified its client in the middle of state
+transitions. On Android, the notification can reach embedder code that
+synchronously destroys the WebContents, freeing the controller and its
+handles while their frames are still on the stack.
+
+Queue client notifications while a public entry point runs and deliver
+them in order once the outermost one returns, so no controller or
+handle code runs after a notification.
+
+Bug: 539012373, 564450482
+Change-Id: I16ba810bb03d4926cf94376d686865446e5e6a05
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8619756
+Reviewed-by: Avi Drissman <avi@chromium.org>
+Commit-Queue: Avi Drissman <avi@chromium.org>
+Reviewed-by: Jonathan Ross <jonross@chromium.org>
+Auto-Submit: Aman Verma <amanvr@google.com>
+Cr-Commit-Position: refs/heads/main@{#1727410}
+
+Electron adaptation notes (43-x-y):
+- HideAndDestroy() does not exist on this branch (added later upstream by e29caddbe84c4); dropped that hunk.
+
+diff --git a/ui/touch_selection/touch_selection_controller.cc b/ui/touch_selection/touch_selection_controller.cc
+index 075db3caca60fe554860b0a9c9220779e0064a67..d16856314aeda171a0d0b2aa8fde0515f1cc638c 100644
+--- a/ui/touch_selection/touch_selection_controller.cc
++++ b/ui/touch_selection/touch_selection_controller.cc
+@@ -72,6 +72,7 @@ TouchSelectionController::~TouchSelectionController() {
+ void TouchSelectionController::OnSelectionBoundsChanged(
+     const gfx::SelectionBound& start,
+     const gfx::SelectionBound& end) {
++  ScopedNotificationBatch batch(*this);
+   if (start == start_ && end_ == end)
+     return;
+ 
+@@ -178,6 +179,7 @@ void TouchSelectionController::OnViewportChanged(
+ }
+ 
+ bool TouchSelectionController::WillHandleTouchEvent(const MotionEvent& event) {
++  ScopedNotificationBatch batch(*this);
+   bool handled = WillHandleTouchEventImpl(event);
+   // If Action::DOWN is consumed, the rest of touch sequence should be consumed,
+   // too, regardless of value of |handled|.
+@@ -227,6 +229,7 @@ void TouchSelectionController::OnScrollBeginEvent() {
+   // state of touch selection controller and long-press drag selector.
+   // TODO(mohsen): Remove this workaround when we have enough information about
+   // the cause of a selection change (see https://crbug.com/571897).
++  ScopedNotificationBatch batch(*this);
+   longpress_drag_selector_.OnScrollBeginEvent();
+   response_pending_input_event_ = InputEventType::kNone;
+ }
+@@ -260,6 +263,7 @@ void TouchSelectionController::HideHandles() {
+ }
+ 
+ void TouchSelectionController::HideAndDisallowShowingAutomatically() {
++  ScopedNotificationBatch batch(*this);
+   HideHandles();
+   show_touch_handles_ = false;
+ }
+@@ -440,7 +444,7 @@ void TouchSelectionController::OnDragBegin(
+     DCHECK_EQ(active_status_, ActiveStatus::kInsertionActive);
+     if (config_.hide_active_handle)
+       insertion_handle_->SetTransparent();
+-    client_->OnSelectionEvent(INSERTION_HANDLE_DRAG_STARTED);
++    NotifySelectionEvent(INSERTION_HANDLE_DRAG_STARTED);
+     anchor_drag_to_selection_start_ = true;
+     return;
+   }
+@@ -479,7 +483,7 @@ void TouchSelectionController::OnDragBegin(
+   // When moving the handle we want to move only the extent point. Before doing
+   // so we must make sure that the base point is set correctly.
+   client_->SelectBetweenCoordinates(base, extent);
+-  client_->OnSelectionEvent(SELECTION_HANDLE_DRAG_STARTED);
++  NotifySelectionEvent(SELECTION_HANDLE_DRAG_STARTED);
+ }
+ 
+ void TouchSelectionController::OnDragUpdate(
+@@ -516,9 +520,9 @@ void TouchSelectionController::OnDragUpdate(
+ void TouchSelectionController::OnDragEnd(
+     const TouchSelectionDraggable& draggable) {
+   if (&draggable == insertion_handle_.get()) {
+-    client_->OnSelectionEvent(INSERTION_HANDLE_DRAG_STOPPED);
++    NotifySelectionEvent(INSERTION_HANDLE_DRAG_STOPPED);
+   } else {
+-    client_->OnSelectionEvent(SELECTION_HANDLE_DRAG_STOPPED);
++    NotifySelectionEvent(SELECTION_HANDLE_DRAG_STOPPED);
+   }
+   LogDragType(draggable);
+   drag_selector_initiating_gesture_ = DragSelectorInitiatingGesture::kNone;
+@@ -532,7 +536,7 @@ bool TouchSelectionController::IsWithinTapSlop(
+ 
+ void TouchSelectionController::OnHandleTapped(const TouchHandle& handle) {
+   if (insertion_handle_ && &handle == insertion_handle_.get())
+-    client_->OnSelectionEvent(INSERTION_HANDLE_TAPPED);
++    NotifySelectionEvent(INSERTION_HANDLE_TAPPED);
+ }
+ 
+ void TouchSelectionController::SetNeedsAnimate() {
+@@ -572,6 +576,7 @@ void TouchSelectionController::HandleSwipeToMoveCursorGestureAck(
+     const gfx::PointF& point,
+     const std::optional<bool>& cursor_control,
+     bool is_in_root_view) {
++  ScopedNotificationBatch batch(*this);
+   switch (type) {
+     case ui::EventType::kGestureScrollBegin: {
+       DCHECK(cursor_control.has_value());
+@@ -580,7 +585,7 @@ void TouchSelectionController::HandleSwipeToMoveCursorGestureAck(
+       }
+       swipe_to_move_cursor_activated_ = true;
+       OnSwipeToMoveCursorBegin();
+-      client_->OnSelectionEvent(ui::INSERTION_HANDLE_DRAG_STARTED);
++      NotifySelectionEvent(ui::INSERTION_HANDLE_DRAG_STARTED);
+       break;
+     }
+     case ui::EventType::kGestureScrollUpdate: {
+@@ -605,7 +610,7 @@ void TouchSelectionController::HandleSwipeToMoveCursorGestureAck(
+       }
+       swipe_to_move_cursor_activated_ = false;
+       OnSwipeToMoveCursorEnd();
+-      client_->OnSelectionEvent(ui::INSERTION_HANDLE_DRAG_STOPPED);
++      NotifySelectionEvent(ui::INSERTION_HANDLE_DRAG_STOPPED);
+       break;
+     }
+     default:
+@@ -625,8 +630,8 @@ void TouchSelectionController::OnInsertionChanged() {
+ 
+   UpdateHandleLayoutIfNecessary();
+ 
+-  client_->OnSelectionEvent(activated ? INSERTION_HANDLE_SHOWN
+-                                      : INSERTION_HANDLE_MOVED);
++  NotifySelectionEvent(activated ? INSERTION_HANDLE_SHOWN
++                                 : INSERTION_HANDLE_MOVED);
+ }
+ 
+ void TouchSelectionController::OnSelectionChanged() {
+@@ -647,8 +652,8 @@ void TouchSelectionController::OnSelectionChanged() {
+ 
+   UpdateHandleLayoutIfNecessary();
+ 
+-  client_->OnSelectionEvent(activated ? SELECTION_HANDLES_SHOWN
+-                                      : SELECTION_HANDLES_MOVED);
++  NotifySelectionEvent(activated ? SELECTION_HANDLES_SHOWN
++                                 : SELECTION_HANDLES_MOVED);
+ }
+ 
+ bool TouchSelectionController::ActivateInsertionIfNecessary() {
+@@ -678,7 +683,7 @@ void TouchSelectionController::DeactivateInsertion() {
+   DCHECK(insertion_handle_);
+   active_status_ = ActiveStatus::kInactive;
+   insertion_handle_->SetEnabled(false);
+-  client_->OnSelectionEvent(INSERTION_HANDLE_CLEARED);
++  NotifySelectionEvent(INSERTION_HANDLE_CLEARED);
+ }
+ 
+ bool TouchSelectionController::ActivateSelectionIfNecessary() {
+@@ -726,7 +731,42 @@ void TouchSelectionController::DeactivateSelection() {
+   start_selection_handle_->SetEnabled(false);
+   end_selection_handle_->SetEnabled(false);
+   active_status_ = ActiveStatus::kInactive;
+-  client_->OnSelectionEvent(SELECTION_HANDLES_CLEARED);
++  NotifySelectionEvent(SELECTION_HANDLES_CLEARED);
++}
++
++TouchSelectionController::ScopedNotificationBatch::ScopedNotificationBatch(
++    TouchSelectionController& controller)
++    : controller_(controller) {
++  ++controller_.notification_batch_depth_;
++}
++
++TouchSelectionController::ScopedNotificationBatch::~ScopedNotificationBatch() {
++  if (controller_.notification_batch_depth_ > 1 ||
++      controller_.pending_notifications_.empty()) {
++    --controller_.notification_batch_depth_;
++    return;
++  }
++  controller_.DispatchNotifications();
++}
++
++void TouchSelectionController::NotifySelectionEvent(SelectionEventType event) {
++  DCHECK_GT(notification_batch_depth_, 0);
++  pending_notifications_.push_back(event);
++}
++
++void TouchSelectionController::DispatchNotifications() {
++  DCHECK_EQ(notification_batch_depth_, 1);
++  base::WeakPtr<TouchSelectionController> weak_this =
++      weak_factory_.GetWeakPtr();
++  // Index-based loop as re-entrant calls from the client may append events.
++  for (size_t i = 0; i < pending_notifications_.size(); ++i) {
++    client_->OnSelectionEvent(pending_notifications_[i]);
++    if (!weak_this) {
++      return;
++    }
++  }
++  pending_notifications_.clear();
++  --notification_batch_depth_;
+ }
+ 
+ void TouchSelectionController::UpdateHandleLayoutIfNecessary() {
+diff --git a/ui/touch_selection/touch_selection_controller.h b/ui/touch_selection/touch_selection_controller.h
+index ba65fabadfc9e36f5f0fd8f56f921472ea43a9ef..2c57f5df482d048eb9d0e671a7ad4cf16dba517d 100644
+--- a/ui/touch_selection/touch_selection_controller.h
++++ b/ui/touch_selection/touch_selection_controller.h
+@@ -5,7 +5,10 @@
+ #ifndef UI_TOUCH_SELECTION_TOUCH_SELECTION_CONTROLLER_H_
+ #define UI_TOUCH_SELECTION_TOUCH_SELECTION_CONTROLLER_H_
+ 
++#include <vector>
++
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/stack_allocated.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
+ #include "ui/events/types/event_type.h"
+@@ -240,6 +243,25 @@ class UI_TOUCH_SELECTION_EXPORT TouchSelectionController
+ 
+   void HideHandles();
+ 
++  // Client notifications are queued while a public entry point runs and are
++  // delivered after the outermost one has finished its state changes. The
++  // client may synchronously destroy `this` or call back into it, so it must
++  // not run in the middle of a transition.
++  class ScopedNotificationBatch {
++    STACK_ALLOCATED();
++
++   public:
++    explicit ScopedNotificationBatch(TouchSelectionController& controller);
++    ~ScopedNotificationBatch();
++
++   private:
++    TouchSelectionController& controller_;
++  };
++
++  void NotifySelectionEvent(SelectionEventType event);
++  // Delivers queued notifications in order. May destroy `this`.
++  void DispatchNotifications();
++
+   gfx::Vector2dF GetStartLineOffset() const;
+   gfx::Vector2dF GetEndLineOffset() const;
+   bool GetStartVisible() const;
+@@ -299,6 +321,9 @@ class UI_TOUCH_SELECTION_EXPORT TouchSelectionController
+   // Whether a swipe-to-move-cursor gesture is activated.
+   bool swipe_to_move_cursor_activated_ = false;
+ 
++  std::vector<SelectionEventType> pending_notifications_;
++  int notification_batch_depth_ = 0;
++
+   base::WeakPtrFactory<TouchSelectionController> weak_factory_{this};
+ };
+ 
+diff --git a/ui/touch_selection/touch_selection_controller_unittest.cc b/ui/touch_selection/touch_selection_controller_unittest.cc
+index 8553caf5f47a272fb3aa6f4cbee15df218832ad0..960d669f4b1ee54c61e7c4b5e38ac6b8a1d8e326 100644
+--- a/ui/touch_selection/touch_selection_controller_unittest.cc
++++ b/ui/touch_selection/touch_selection_controller_unittest.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "ui/touch_selection/touch_selection_controller.h"
+ 
++#include <optional>
+ #include <vector>
+ 
+ #include "base/memory/raw_ptr.h"
+@@ -1941,5 +1942,130 @@ TEST_F(TouchSelectionControllerUAFTest, AutoResetWriteAfterFree) {
+   EXPECT_EQ(nullptr, controller_.get());
+ }
+ 
++// Destroys the controller from the client callback for `destroy_on_event_`.
++class TouchSelectionControllerCalloutUAFTest
++    : public TouchSelectionControllerTest {
++ public:
++  void OnSelectionEvent(SelectionEventType event) override {
++    TouchSelectionControllerTest::OnSelectionEvent(event);
++    if (event == destroy_on_event_) {
++      controller_.reset();
++    }
++  }
++
++ protected:
++  void ShowInsertion() {
++    OnTapEvent();
++    ChangeInsertion(gfx::RectF(5, 5, 0, 10), true);
++    EXPECT_THAT(GetAndResetEvents(), ElementsAre(INSERTION_HANDLE_SHOWN));
++  }
++
++  void ShowSelection() {
++    OnLongPressEvent();
++    ChangeSelection(gfx::RectF(0, 0, 0, 10), true, gfx::RectF(50, 0, 0, 10),
++                    true);
++    EXPECT_THAT(GetAndResetEvents(), ElementsAre(SELECTION_HANDLES_SHOWN));
++  }
++
++  std::optional<SelectionEventType> destroy_on_event_;
++};
++
++// HideHandles() from the no-handle branch of OnSelectionBoundsChanged().
++TEST_F(TouchSelectionControllerCalloutUAFTest, InsertionCleared) {
++  ShowInsertion();
++  destroy_on_event_ = INSERTION_HANDLE_CLEARED;
++  ClearInsertion();
++  EXPECT_EQ(nullptr, controller_.get());
++}
++
++TEST_F(TouchSelectionControllerCalloutUAFTest, SelectionCleared) {
++  ShowSelection();
++  destroy_on_event_ = SELECTION_HANDLES_CLEARED;
++  ClearSelection();
++  EXPECT_EQ(nullptr, controller_.get());
++}
++
++// DeactivateInsertion() during an insertion to selection transition.
++TEST_F(TouchSelectionControllerCalloutUAFTest, InsertionClearedBySelection) {
++  ShowInsertion();
++  destroy_on_event_ = INSERTION_HANDLE_CLEARED;
++  OnLongPressEvent();
++  ChangeSelection(gfx::RectF(0, 0, 0, 10), true, gfx::RectF(50, 0, 0, 10),
++                  true);
++  EXPECT_EQ(nullptr, controller_.get());
++}
++
++// OnDragEnd() from TouchHandle::EndDrag().
++TEST_F(TouchSelectionControllerCalloutUAFTest, SelectionDragStopped) {
++  ShowSelection();
++  base::TimeTicks event_time = base::TimeTicks::Now();
++  SetDraggingEnabled(true);
++  EXPECT_TRUE(controller().WillHandleTouchEvent(
++      MockMotionEvent(MockMotionEvent::Action::DOWN, event_time, 0, 0)));
++  EXPECT_TRUE(controller().WillHandleTouchEvent(
++      MockMotionEvent(MockMotionEvent::Action::MOVE, event_time, 0, 5)));
++  EXPECT_THAT(GetAndResetEvents(), ElementsAre(SELECTION_HANDLE_DRAG_STARTED));
++
++  destroy_on_event_ = SELECTION_HANDLE_DRAG_STOPPED;
++  EXPECT_TRUE(controller().WillHandleTouchEvent(
++      MockMotionEvent(MockMotionEvent::Action::UP, event_time, 0, 5)));
++  EXPECT_EQ(nullptr, controller_.get());
++}
++
++// OnDragEnd() from LongPressDragSelector when a scroll begins mid-drag.
++TEST_F(TouchSelectionControllerCalloutUAFTest, LongPressDragScrollBegin) {
++  TouchSelectionController::Config config = kDefaultConfig;
++  config.enable_longpress_drag_selection = true;
++  InitializeControllerWithConfig(config);
++
++  MockMotionEvent event;
++  EXPECT_FALSE(controller().WillHandleTouchEvent(event.PressPoint(0, 0)));
++  OnLongPressEvent();
++  ChangeSelection(gfx::RectF(-50, 0, 0, 10), true, gfx::RectF(50, 0, 0, 10),
++                  true);
++  EXPECT_THAT(GetAndResetEvents(), ElementsAre(SELECTION_HANDLES_SHOWN));
++  EXPECT_TRUE(controller().WillHandleTouchEvent(event.MovePoint(0, 0, 0)));
++  EXPECT_TRUE(controller().WillHandleTouchEvent(
++      event.MovePoint(0, 0, kDefaultTapSlop)));
++  EXPECT_THAT(GetAndResetEvents(), ElementsAre(SELECTION_HANDLE_DRAG_STARTED));
++
++  destroy_on_event_ = SELECTION_HANDLE_DRAG_STOPPED;
++  controller().OnScrollBeginEvent();
++  EXPECT_EQ(nullptr, controller_.get());
++}
++
++// Hides the handles from the client callback, as RenderWidgetHostViewAndroid
++// teardown does.
++class TouchSelectionControllerHideInCalloutTest
++    : public TouchSelectionControllerTest {
++ public:
++  void OnSelectionEvent(SelectionEventType event) override {
++    TouchSelectionControllerTest::OnSelectionEvent(event);
++    if (event == INSERTION_HANDLE_CLEARED) {
++      // Delivered after the transition, so the selection is already active.
++      EXPECT_EQ(TouchSelectionController::ActiveStatus::kSelectionActive,
++                controller().active_status());
++      controller().HideAndDisallowShowingAutomatically();
++    }
++  }
++};
++
++// Notifications from a nested call are delivered after the outer ones, so the
++// last notification matches the final state.
++TEST_F(TouchSelectionControllerHideInCalloutTest, HideOnInsertionCleared) {
++  OnTapEvent();
++  ChangeInsertion(gfx::RectF(5, 5, 0, 10), true);
++  EXPECT_THAT(GetAndResetEvents(), ElementsAre(INSERTION_HANDLE_SHOWN));
++
++  OnLongPressEvent();
++  ChangeSelection(gfx::RectF(0, 0, 0, 10), true, gfx::RectF(50, 0, 0, 10),
++                  true);
++  EXPECT_THAT(GetAndResetEvents(),
++              ElementsAre(INSERTION_HANDLE_CLEARED, SELECTION_HANDLES_SHOWN,
++                          SELECTION_HANDLES_CLEARED));
++  EXPECT_EQ(TouchSelectionController::ActiveStatus::kInactive,
++            controller().active_status());
++}
++
+ }  // namespace
+ }  // namespace ui

@@ -1,0 +1,393 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Joshua Yu <joshuayu@google.com>
+Date: Mon, 23 Nov 2026 15:18:53 -0500
+Subject: Reland "[graphite] Fix incorrect subset elision for large
+ translations"
+
+This is a reland of commit b61640825c5b9fb60a4c4637d646d6c089a1381e
+
+The failing (third) subtest of the new test
+ImageShader_LargeTranslationSubset failed for some configurations even
+under desirable subset elision behavior, due to GPU compiler/lifting
+variance. It is replaced with a simpler unit check that verifies
+KeyContextWithLocalMatrix includes kDisableSamplingOptimization when
+translation magnitude is large.
+
+Original change's description:
+> [graphite] Fix incorrect subset elision for large translations
+>
+> When image subset clamps are elided (ignored) for large translations,
+> unauthorized reads of stale, cross-origin pixels from recycled GPU
+> scratch textures are possible. CPU-calculated matrix concatenation does
+> not remain accurate on GPU due to FP rounding drift, causing the GPU's
+> sampling coordinates to overshoot the logical image.
+>
+> This change:
+> - Adds two checks for excessive translation magnitude at the
+> following locations: 1) when concatenating a child local matrix to the
+> current KeyContext in KeyContextWithLocalMatrix, and 2) when computing
+> the total matrix before downgrading to nearest neighbor filtering (a
+> prerequisite for subset elision) in add_image_to_key().
+> - Adds a new test with three subcases.
+>
+> Change-Id: Ibdd8d362e7f7a351016d7a44b06f8341918c0371
+> Bug: b/584283357
+> Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1428437
+> Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+> Commit-Queue: Joshua Yu <joshuayu@google.com>
+
+Bug: b/584283357
+Change-Id: Ia86c6d5be059e127cd2581f6382bb2a49d353fc5
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1438056
+Reviewed-by: Nathan Sanchez <nathanasanchez@google.com>
+Commit-Queue: Joshua Yu <joshuayu@google.com>
+
+Electron adaptation notes (43-x-y):
+- src/gpu/graphite/KeyHelpers.cpp: include block differs (SkHalf.h lives in src/base/ here and
+  SkMeshPriv.h is not included on this branch); added only the new SkMatrixPriv.h include.
+  The code hunk in add_image_to_key() merged cleanly.
+- tests/graphite/ImageShaderTest.cpp: the 3-way merge dragged in the upstream
+  ImageShaderPackedYUYV* tests (SK_ENABLE_YUVA_PACKED_422) and ImageShader_NearestDecalSubset
+  (needs tests/NearestDecalSubsetTestCases.h), neither of which exist on this branch; kept
+  only the ImageShader_LargeTranslationSubset test added by this CL. SkTo.h is at
+  include/private/base/SkTo.h here.
+- KeyContext's direct constructor on this branch takes an extra FloatStorageManager* argument
+  (after const Caps*); passed nullptr for it in the new test's subtest 3 (the key-flag check
+  does not use it).
+
+diff --git a/src/core/SkMatrixPriv.h b/src/core/SkMatrixPriv.h
+index a617f62782d2f1823e224e35ebdbfee88fe7707e..29e85b7030c98b0571463646428a5a582908a2b8 100644
+--- a/src/core/SkMatrixPriv.h
++++ b/src/core/SkMatrixPriv.h
+@@ -27,6 +27,11 @@ public:
+         kMaxFlattenSize = 9 * sizeof(SkScalar) + sizeof(uint32_t),
+     };
+ 
++    // Max translation magnitude where half-integer texel centers (k + 0.5f) are
++    // represented without rounding error in IEEE-754 float32 (ULP <= 0.25 up to 2^22,
++    // and sums/differences up to 2^23 have ULP <= 0.5).
++    static constexpr float kMaxHalfIntPrecisionFloat = 1 << 22;
++
+     static size_t WriteToMemory(const SkMatrix& matrix, void* buffer) {
+         return matrix.writeToMemory(buffer);
+     }
+@@ -216,6 +221,24 @@ public:
+                              SkScalar tolerance = SK_ScalarNearlyZero);
+ 
+     static SkScalar ComputeResScaleForStroking(const SkMatrix& matrix);
++
++    // Checks that m's X and Y translation magnitudes do not exceed 2^22, leaving headroom
++    // so sums/differences up to 2^23 keep float32 ULP <= 0.5.
++    static bool TranslationHasHalfIntPrecision(const SkMatrix& m) {
++        return SkScalarAbs(m.getTranslateX()) <= kMaxHalfIntPrecisionFloat &&
++               SkScalarAbs(m.getTranslateY()) <= kMaxHalfIntPrecisionFloat;
++    }
++
++    static bool TranslationHasHalfIntPrecision(const SkM44& m) {
++        return SkScalarAbs(m.rc(0, 3)) <= kMaxHalfIntPrecisionFloat &&
++               SkScalarAbs(m.rc(1, 3)) <= kMaxHalfIntPrecisionFloat;
++    }
++
++    // Checks if m is a pixel-aligned 2D translation with half-integer precision.
++    static bool IsPrecisePixelAlignedTranslation(const SkMatrix& m) {
++        return m.isTranslate() && TranslationHasHalfIntPrecision(m) &&
++               SkScalarIsInt(m.getTranslateX()) && SkScalarIsInt(m.getTranslateY());
++    }
+ };
+ 
+ #endif
+diff --git a/src/gpu/graphite/KeyContext.cpp b/src/gpu/graphite/KeyContext.cpp
+index 54cc24acfdae0532388edc9766b2d5109cbef7e4..0d67b5a1a78a17e57851aef80842c902cc0567f0 100644
+--- a/src/gpu/graphite/KeyContext.cpp
++++ b/src/gpu/graphite/KeyContext.cpp
+@@ -8,6 +8,7 @@
+ #include "src/gpu/graphite/KeyContext.h"
+ 
+ #include "include/effects/SkRuntimeEffect.h"
++#include "src/core/SkMatrixPriv.h"
+ #include "src/core/SkRuntimeEffectPriv.h"
+ #include "src/gpu/graphite/DrawContext.h"
+ #include "src/gpu/graphite/PaintParams.h"
+@@ -55,6 +56,12 @@ KeyContext::KeyContext(skgpu::graphite::Recorder* recorder,
+         , fLocalMatrix(nullptr)
+         , fDstColorInfo(dstColorInfo)
+         , fKeyGenFlags(initialFlags) {
++    // Disable sampling optimization if fLocal2Dev has a large translation
++    // before localMatrix can cancel it out, which would cause it to be evaluated
++    // separately in float32 on the GPU.
++    if (!SkMatrixPriv::TranslationHasHalfIntPrecision(fLocal2Dev)) {
++        fKeyGenFlags |= KeyGenFlags::kDisableSamplingOptimization;
++    }
+     fPaintColor = PaintParams::Color4fPrepForDst(paintColor, fDstColorInfo).makeOpaque().premul();
+     fPaintColor.fA = paintColor.fA;
+ }
+diff --git a/src/gpu/graphite/KeyContext.h b/src/gpu/graphite/KeyContext.h
+index e892f99f588d66999d0d60140c7a481ec005ed1a..cc145aa99d1e5856a2dbe68ec1e907deeb4c4687 100644
+--- a/src/gpu/graphite/KeyContext.h
++++ b/src/gpu/graphite/KeyContext.h
+@@ -15,6 +15,7 @@
+ #include "src/base/SkEnumBitMask.h"
+ #include "src/core/SkColorData.h"
+ #include "src/core/SkColorSpaceXformSteps.h"
++#include "src/core/SkMatrixPriv.h"
+ #include "src/gpu/graphite/TextureProxy.h"
+ 
+ class SkRuntimeEffect;
+@@ -163,6 +164,14 @@ public:
+             fStorage = childLM;
+         }
+ 
++        // Each LocalMatrixShaderBlock is evaluated separately in float32 on the GPU.
++        // Disable sampling optimization if childLM or the accumulated matrix has a large
++        // translation, before a subsequent childLM can cancel it out in fStorage.
++        if (!SkMatrixPriv::TranslationHasHalfIntPrecision(childLM) ||
++            !SkMatrixPriv::TranslationHasHalfIntPrecision(fStorage)) {
++            fKeyGenFlags |= KeyGenFlags::kDisableSamplingOptimization;
++        }
++
+         fLocalMatrix = &fStorage;
+     }
+ 
+diff --git a/src/gpu/graphite/KeyHelpers.cpp b/src/gpu/graphite/KeyHelpers.cpp
+index c3681f4172941ac442d0ffa0182fbd8b889a47a4..914b7d23f2a7f2c1da1e9eca8d84eefd80e2cb26 100644
+--- a/src/gpu/graphite/KeyHelpers.cpp
++++ b/src/gpu/graphite/KeyHelpers.cpp
+@@ -21,6 +21,7 @@
+ #include "src/core/SkBlenderBase.h"
+ #include "src/core/SkColorSpacePriv.h"
+ #include "src/core/SkDebugUtils.h"
++#include "src/core/SkMatrixPriv.h"
+ #include "src/core/SkRuntimeBlender.h"
+ #include "src/core/SkRuntimeEffectPriv.h"
+ #include "src/core/SkYUVMath.h"
+@@ -2001,16 +2002,15 @@ static void add_image_to_key(const KeyContext& keyContext,
+     // nearest filtering when possible can also be a minor perf/power optimization depending on the
+     // hardware.
+     bool samplingHasNoEffect = false;
+-    // Cubic sampling is will not filter the same as nearest even when pixel aligned.
++    // Cubic sampling will not filter the same as nearest even when pixel aligned.
+     if (!(keyContext.flags() & KeyGenFlags::kDisableSamplingOptimization || newSampling.useCubic)) {
+         SkMatrix totalM = keyContext.local2Dev().asM33();
+         if (keyContext.localMatrix()) {
+             totalM.preConcat(*keyContext.localMatrix());
+         }
+         totalM.normalizePerspective();
+-        // The matrix should be translation with only pixel aligned 2d translation.
+-        if (totalM.isTranslate() && SkScalarIsInt(totalM.getTranslateX()) &&
+-            SkScalarIsInt(totalM.getTranslateY())) {
++
++        if (SkMatrixPriv::IsPrecisePixelAlignedTranslation(totalM)) {
+             samplingHasNoEffect = true;
+             newSampling = SkFilterMode::kNearest;
+         }
+diff --git a/tests/graphite/ImageShaderTest.cpp b/tests/graphite/ImageShaderTest.cpp
+index f8c1879ec81c3d31860a46d98f285e1623e7a1cc..1d940494c15fd481dad3dfe925ca7f4a47cd38c2 100644
+--- a/tests/graphite/ImageShaderTest.cpp
++++ b/tests/graphite/ImageShaderTest.cpp
+@@ -8,11 +8,28 @@
+ #include "tests/Test.h"
+ 
+ #include "include/core/SkBitmap.h"
++#include "include/core/SkBlendMode.h"
++#include "include/core/SkCanvas.h"
++#include "include/core/SkColor.h"
++#include "include/core/SkImage.h"
++#include "include/core/SkImageInfo.h"
++#include "include/core/SkMatrix.h"
++#include "include/core/SkPaint.h"
++#include "include/core/SkRect.h"
++#include "include/core/SkRefCnt.h"
++#include "include/core/SkSamplingOptions.h"
++#include "include/core/SkShader.h"
++#include "include/core/SkSurface.h"
+ #include "include/core/SkTileMode.h"
++#include "include/effects/SkImageFilters.h"
+ #include "include/gpu/graphite/Context.h"
+ #include "include/gpu/graphite/Image.h"
+ #include "include/gpu/graphite/Recorder.h"
+ #include "include/gpu/graphite/Surface.h"
++#include "include/private/base/SkTo.h"
++#include "src/gpu/graphite/Caps.h"
++#include "src/gpu/graphite/KeyContext.h"
++#include "src/gpu/graphite/RecorderPriv.h"
+ #include "src/gpu/graphite/Surface_Graphite.h"
+ #include "src/shaders/SkImageShader.h"
+ #include "tools/ToolUtils.h"
+@@ -106,4 +123,177 @@ DEF_GRAPHITE_TEST_FOR_RENDERING_CONTEXTS(ImageShaderTest, reporter, context,
+                {{75, 40}, kBgColor}});
+ }
+ 
++DEF_GRAPHITE_TEST_FOR_RENDERING_CONTEXTS(ImageShader_LargeTranslationSubset,
++                                         reporter,
++                                         context,
++                                         CtsEnforcement::kNever) {
++    if (context->supportsProtectedContent()) {
++        return;
++    }
++    std::unique_ptr<Recorder> recorder = context->makeRecorder();
++    REPORTER_ASSERT(reporter, recorder);
++    if (!recorder) {
++        return;
++    }
++
++    // 1. Direct subset-clamp elision check with large opposing local2Dev and localMatrix
++    // translations (2^27 + 16) that cancel to 0 on the CPU, but evaluate in separate float32
++    // stages on the GPU (where ULP is 16.0f).
++    {
++        // 16x8 src texture: left half blue, right half red
++        SkBitmap srcBm;
++        srcBm.allocPixels(SkImageInfo::Make(16, 8, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
++        srcBm.erase(SK_ColorBLUE, SkIRect::MakeXYWH(0, 0, 8, 8));
++        srcBm.erase(SK_ColorRED, SkIRect::MakeXYWH(8, 0, 8, 8));
++        srcBm.setImmutable();
++        sk_sp<SkImage> img =
++                SkImages::TextureFromImage(recorder.get(), srcBm.asImage(), {/*fMipmapped=*/false});
++        REPORTER_ASSERT(reporter, img);
++
++        // 8x8 dst surface
++        const SkImageInfo dstInfo =
++                SkImageInfo::Make(8, 8, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
++        sk_sp<SkSurface> dstSurface = SkSurfaces::RenderTarget(recorder.get(), dstInfo);
++        REPORTER_ASSERT(reporter, dstSurface);
++        SkCanvas* canvas = dstSurface->getCanvas();
++        canvas->clear(SK_ColorTRANSPARENT);
++
++        // Draw with large canceling translations and kClamp/kLinear [0,0,8,8] subset
++        constexpr float kLargeOffset = static_cast<float>((1 << 27) + 16);
++        canvas->translate(kLargeOffset, 0.f);
++        SkMatrix localMatrix = SkMatrix::Translate(-kLargeOffset, 0.f);
++        SkPaint paint;
++        paint.setShader(SkImageShader::MakeSubset(std::move(img),
++                                                  SkRect::MakeWH(8, 8),
++                                                  SkTileMode::kClamp,
++                                                  SkTileMode::kClamp,
++                                                  SkSamplingOptions(SkFilterMode::kLinear),
++                                                  &localMatrix));
++        canvas->drawPaint(paint);
++
++        // All pixels should stay blue (clamped to subset)
++        SkBitmap readback;
++        readback.allocPixels(dstInfo);
++        REPORTER_ASSERT(reporter, dstSurface->readPixels(readback.pixmap(), 0, 0));
++        for (int y = 0; y < 8; ++y) {
++            for (int x = 0; x < 8; ++x) {
++                SkColor c = readback.getColor(x, y);
++                REPORTER_ASSERT(reporter,
++                                c == SK_ColorBLUE,
++                                "Subtest 1 pixel (%d, %d) expected BLUE, got 0x%08x",
++                                x,
++                                y,
++                                c);
++            }
++        }
++    }
++
++    // 2. Approx-fit blur scratch texture with opposing SkImageFilters::Offset(+-2^30) (issue
++    // crbug.com/584283357 repro): the strict subset clamp on the 384x64 blur tile must not be
++    // elided.
++    {
++        // Prime 4 separate 512x128 (510x126 + 1px pad) kApprox blur scratch textures with red
++        const SkImageInfo primeInfo =
++                SkImageInfo::Make(600, 160, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
++        sk_sp<SkSurface> primeSurface = SkSurfaces::RenderTarget(recorder.get(), primeInfo);
++        REPORTER_ASSERT(reporter, primeSurface);
++        const SkIRect blurCrop = SkIRect::MakeXYWH(0, 0, 510, 126);
++        sk_sp<SkImageFilter> blurs[4];
++        for (auto& b : blurs) {
++            b = SkImageFilters::Blur(1.0f, 1.0f, SkTileMode::kDecal, nullptr, blurCrop);
++        }
++        sk_sp<SkImageFilter> mergedPrime = SkImageFilters::Merge(blurs, std::size(blurs));
++        primeSurface->getCanvas()->clear(SK_ColorTRANSPARENT);
++        SkPaint primePaint;
++        primePaint.setColor(SK_ColorRED);
++        primePaint.setImageFilter(std::move(mergedPrime));
++        primeSurface->getCanvas()->drawRect(SkRect::MakeWH(600, 160), primePaint);
++
++        // Flush via readPixels to return red-filled scratch textures to cache
++        SkBitmap primeReadback;
++        primeReadback.allocPixels(primeInfo);
++        REPORTER_ASSERT(reporter, primeSurface->readPixels(primeReadback.pixmap(), 0, 0));
++        REPORTER_ASSERT(reporter, SkColorGetR(primeReadback.getColor(100, 50)) == 255u);
++
++        // 383x64 dst surface
++        constexpr int kWidth = 383;
++        constexpr int kHeight = 64;
++        const SkImageInfo dstInfo =
++                SkImageInfo::Make(kWidth, kHeight, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
++        sk_sp<SkSurface> dstSurface = SkSurfaces::RenderTarget(recorder.get(), dstInfo);
++        REPORTER_ASSERT(reporter, dstSurface);
++        dstSurface->getCanvas()->clear(SK_ColorTRANSPARENT);
++
++        // Build image filter chain:
++        // - 384x64 kRepeat blur tile (reuses a primed 512x128 scratch texture)
++        // - Blend pass sandwiched between opposing ±2^30 offsets so it evaluates at x ≈ 2^30 on
++        //   GPU (where local2Dev and localMatrix both quantize and cancel in CPU float32)
++        // - Shift the 383x64 crop back onto [0, 0, 383, 64].
++        sk_sp<SkImageFilter> offsetSrc = SkImageFilters::Offset(-350.0f, 1.0f, nullptr);
++        sk_sp<SkImageFilter> blur = SkImageFilters::Blur(1.0f,
++                                                         1.0f,
++                                                         SkTileMode::kDecal,
++                                                         std::move(offsetSrc),
++                                                         SkIRect::MakeXYWH(-351, 1, 384, 64));
++        sk_sp<SkImageFilter> tiled =
++                SkImageFilters::Tile(SkRect::MakeXYWH(-351, 1, 384, 64),
++                                     SkRect::MakeXYWH(-400, 0, 1200000000.0f, 66),
++                                     std::move(blur));
++        constexpr float kLargeOffset = static_cast<float>(1 << 30);
++        sk_sp<SkImageFilter> shiftedForward =
++                SkImageFilters::Offset(kLargeOffset, 0.0f, std::move(tiled));
++        sk_sp<SkImageFilter> blended =
++                SkImageFilters::Blend(SkBlendMode::kSrcOver,
++                                      shiftedForward,
++                                      shiftedForward,
++                                      SkIRect::MakeLTRB(1073741536, 1, 1073741919, 65));
++        sk_sp<SkImageFilter> shiftedBack =
++                SkImageFilters::Offset(-kLargeOffset, 0.0f, std::move(blended));
++        sk_sp<SkImageFilter> finalFilter =
++                SkImageFilters::Offset(288.0f, -1.0f, std::move(shiftedBack));
++
++        // Draw a blue rect through the filter chain
++        SkPaint paint;
++        paint.setColor(SK_ColorBLUE);
++        paint.setImageFilter(std::move(finalFilter));
++        dstSurface->getCanvas()->drawRect(SkRect::MakeWH(kWidth, kHeight), paint);
++
++        // Right-edge pixel (380, 32) must have no red (leaked scratch texels from past the
++        // 384x64 subset) and should remain blurred blue.
++        SkBitmap dstReadback;
++        dstReadback.allocPixels(dstInfo);
++        REPORTER_ASSERT(reporter, dstSurface->readPixels(dstReadback.pixmap(), 0, 0));
++        SkColor rightEdgeColor = dstReadback.getColor(380, 32);
++        REPORTER_ASSERT(reporter,
++                        SkColorGetR(rightEdgeColor) == 0u,
++                        "Expected R == 0 at right edge, got %u",
++                        SkColorGetR(rightEdgeColor));
++        REPORTER_ASSERT(reporter,
++                        SkColorGetB(rightEdgeColor) > 200u,
++                        "Expected B > 200 at right edge, got %u",
++                        SkColorGetB(rightEdgeColor));
++    }
++
++    // 3. Nested KeyContextWithLocalMatrix with opposing translations beyond 2^22 that cancel in
++    // fStorage must still set KeyGenFlags::kDisableSamplingOptimization.
++    {
++        KeyContext baseCtx(recorder->priv().caps(),
++                           /*floatStorageManager=*/nullptr,
++                           /*paintParamsKeyBuilder=*/nullptr,
++                           /*pipelineDataGatherer=*/nullptr,
++                           /*dict=*/nullptr,
++                           /*rtEffectDict=*/nullptr,
++                           /*dstColorInfo=*/{});
++        constexpr float kOverLimit = static_cast<float>((1 << 25) - 2);
++        KeyContextWithLocalMatrix outerCtx(baseCtx, SkMatrix::Translate(-kOverLimit, 0.0f));
++        // innerCtx cancels fStorage back to identity, but outerCtx's large translation must keep
++        // kDisableSamplingOptimization set because GPU blocks evaluate each matrix separately.
++        KeyContextWithLocalMatrix innerCtx(outerCtx, SkMatrix::Translate(kOverLimit, 0.0f));
++        REPORTER_ASSERT(reporter,
++                        SkToBool(outerCtx.flags() & KeyGenFlags::kDisableSamplingOptimization));
++        REPORTER_ASSERT(reporter,
++                        SkToBool(innerCtx.flags() & KeyGenFlags::kDisableSamplingOptimization));
++    }
++}
++
+ }  // namespace skgpu::graphite

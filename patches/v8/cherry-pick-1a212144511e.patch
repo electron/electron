@@ -1,0 +1,190 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Igor Sheludko <ishell@chromium.org>
+Date: Thu, 12 Nov 2026 00:20:29 +0100
+Subject: [parser] Fix heritage scope handling when reparsing class
+ initializers
+
+When reparsing a class member initializer function defined inside an
+enclosing class's extends clause, enter ClassScope::HeritageParsingScope
+on the outer class scope and mark the initializer scope with
+RecordNeedsPrivateNameContextChainRecalc() so private name lookups skip
+the extending class.
+
+TAG=agy
+CONV=963da856-a0fe-49b7-8f5d-4369d6d81667
+
+Fixed: 584005343
+Change-Id: I752f1895228aaea31b2305428afda8eab34ecdbe
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8797948
+Auto-Submit: Igor Sheludko <ishell@chromium.org>
+Commit-Queue: Toon Verwaest <verwaest@chromium.org>
+Reviewed-by: Toon Verwaest <verwaest@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111996}
+
+diff --git a/src/parsing/parser.cc b/src/parsing/parser.cc
+index 120402ef3bb4cfb771d785ed78835e03a1576110..c9ce3042a4410b8daae412b869e80698faa7e659 100644
+--- a/src/parsing/parser.cc
++++ b/src/parsing/parser.cc
+@@ -1101,6 +1101,14 @@ void Parser::ParseFunction(Isolate* isolate, ParseInfo* info,
+ 
+   FunctionKind function_kind = flags().function_kind();
+   FunctionLiteral* result;
++  std::optional<ClassScope::HeritageParsingScope> heritage;
++  if (V8_UNLIKELY(shared_info->private_name_lookup_skips_outer_class() &&
++                  original_scope_->is_class_scope())) {
++    // If the function skips the outer class and the outer scope is a class, the
++    // function is in heritage position. Otherwise the function scope's skip bit
++    // will be correctly inherited from the outer scope.
++    heritage.emplace(original_scope_->AsClassScope());
++  }
+   if (V8_UNLIKELY(IsClassInitializerFunction(function_kind))) {
+     // Reparsing of class member initializer functions has to be handled
+     // specially because they require reparsing of the whole class body,
+@@ -1110,14 +1118,6 @@ void Parser::ParseFunction(Isolate* isolate, ParseInfo* info,
+         function_kind, start_position, function_literal_id, end_position,
+         info->function_name());
+     info->set_max_info_id(GetLastInfoId());
+-  } else if (V8_UNLIKELY(shared_info->private_name_lookup_skips_outer_class() &&
+-                         original_scope_->is_class_scope())) {
+-    // If the function skips the outer class and the outer scope is a class, the
+-    // function is in heritage position. Otherwise the function scope's skip bit
+-    // will be correctly inherited from the outer scope.
+-    ClassScope::HeritageParsingScope heritage(original_scope_->AsClassScope());
+-    result = DoParseFunction(isolate, info, start_position, end_position,
+-                             function_literal_id, info->function_name());
+   } else {
+     result = DoParseFunction(isolate, info, start_position, end_position,
+                              function_literal_id, info->function_name());
+@@ -1390,6 +1390,9 @@ FunctionLiteral* Parser::ParseClassForMemberInitialization(
+   }
+ 
+   if (has_error()) return nullptr;
++  if (V8_UNLIKELY(flags().private_name_lookup_skips_outer_class())) {
++    initializer->scope()->RecordNeedsPrivateNameContextChainRecalc();
++  }
+ 
+   DCHECK(IsClassInitializerFunction(initializer_kind));
+ 
+diff --git a/test/mjsunit/regress/regress-584005343.js b/test/mjsunit/regress/regress-584005343.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..a4b3e3a025b1a1abdf4b8fee391e8d2b5b40e2c3
+--- /dev/null
++++ b/test/mjsunit/regress/regress-584005343.js
+@@ -0,0 +1,117 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Test 1: Reparsing class member initializer in heritage position for source
++// positions (CollectSourcePositions).
++{
++  class Outer {
++    #a = 42;
++    static run(o) {
++      let H;
++      class Inner extends (H = class {
++        value = new Error().stack ? o.#a : 0;
++      }, Object) {
++        #a() {}
++      }
++      return new H().value;
++    }
++  }
++  assertEquals(42, Outer.run(new Outer()));
++}
++
++// Test 2: Lazy compilation of class member initializer in heritage position
++// when initial eager bytecode generation overflows the stack.
++{
++  class Outer {
++    #a = 42;
++    static run(o) {
++      if (o === null) return;
++      let H;
++      class Inner extends (H = class {
++        pad = o
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1
++            + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1;
++        value = (() => this && new Error().stack && o.#a)();
++      }, Object) {
++        #a() {}
++      }
++      return new H().value;
++    }
++  }
++
++  let compiled = false;
++  function probe() {
++    try {
++      probe();
++    } catch (e) {
++    }
++    if (!compiled) {
++      try {
++        Outer.run(null);
++        compiled = true;
++      } catch (e) {
++      }
++    }
++  }
++  probe();
++
++  assertEquals(42, Outer.run(new Outer()));
++}
++
++// Test 3: Class member initializer inside a context-less eval in heritage
++// position (original_scope_ is a synthetic EVAL_SCOPE).
++{
++  class Outer {
++    #a = 42;
++    static run(o) {
++      let H;
++      class Inner extends (
++        eval('H = class { value = (() => new Error().stack && o.#a)(); }'),
++        Object
++      ) {
++        #a() {}
++      }
++      return new H().value;
++    }
++  }
++  assertEquals(42, Outer.run(new Outer()));
++}

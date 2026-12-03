@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charlie Lao <cclao@google.com>
+Date: Tue, 17 Nov 2026 19:14:59 -0800
+Subject: Vulkan: Derive texture usage flags from the image's format
+
+The format-dependent usage flags of a texture image (color attachment,
+depth/stencil attachment and input attachment) are initialized by
+ensureImageAllocated() based on the format it is given.  redefineLevel()
+passes the format of the level being specified, so these flags reflect
+whichever level was specified last.  The image is however created with
+the format of the base level, using those flags as they are.
+
+If the levels have different formats, the image may thus be created with
+usages its format does not support.  For example, with level 0 as RGBA4
+and level 1 as RGBA8 (specified last), the image for level 0 was created
+with RGBA4's sample-only format and the color attachment usage, which is
+invalid where that format is not renderable, such as R4G4B4A4 on NVIDIA.
+Conversely, the image could be created without usages its format
+supports.
+
+This change renames initImageUsageFlags() to
+updateFormatDependentImageUsageFlags() and makes it only update the
+format-dependent usage flags, leaving the others intact.  initImage()
+now calls it with the format of the image, so these flags are derived
+from the format the image is created with, while the usage flags that
+are added based on how the texture is used (such as storage) are kept.
+As before, ensureImageAllocated() resets the other usage flags to the
+transfer and sampled usages.  This allows the tests affected by this
+issue to be unsuppressed.
+
+Bug: angleproject:42266807
+Bug: angleproject:587407298
+Bug: chromium:580842459
+Change-Id: Ib120484c18af13b16827e97fb642187fe88028a1
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8831255
+Commit-Queue: Charlie Lao <cclao@google.com>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Reviewed-by: Yuxin Hu <yuxinhu@google.com>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+
+diff --git a/src/libANGLE/renderer/vulkan/TextureVk.cpp b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+index 747203c4a200f1e407bb89c79daa2f02b158eccc..a2096b0b4cf20e6cc68ad187b16c995d9bea65a6 100644
+--- a/src/libANGLE/renderer/vulkan/TextureVk.cpp
++++ b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+@@ -41,6 +41,10 @@ namespace
+ constexpr VkImageUsageFlags kColorAttachmentImageFlags =
+     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+ 
++// The image usage flags that depend on the format (see updateFormatDependentImageUsageFlags()).
++constexpr VkImageUsageFlags kFormatDependentImageUsageFlags =
++    kColorAttachmentImageFlags | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
++
+ constexpr VkImageUsageFlags kDrawStagingImageFlags =
+     vk::kImageUsageTransferBits | kColorAttachmentImageFlags;
+ 
+@@ -2558,13 +2562,15 @@ void TextureVk::releaseAndDeleteImageAndViews(ContextVk *contextVk)
+     mDescriptorSetCacheManager.releaseKeys(contextVk->getRenderer());
+ }
+ 
+-void TextureVk::initImageUsageFlags(ContextVk *contextVk,
+-                                    const angle::Format &intendedFormat,
+-                                    angle::FormatID actualFormatID)
++void TextureVk::updateFormatDependentImageUsageFlags(ContextVk *contextVk,
++                                                     const angle::Format &intendedFormat,
++                                                     angle::FormatID actualFormatID)
+ {
+     ASSERT(actualFormatID != angle::FormatID::NONE);
+ 
+-    mImageUsageFlags = vk::kImageUsageTransferBits | VK_IMAGE_USAGE_SAMPLED_BIT;
++    // Only the usage flags that depend on the format are updated here.  The rest are kept as they
++    // are, as they are based on how the texture is used (such as storage).
++    mImageUsageFlags &= ~kFormatDependentImageUsageFlags;
+ 
+     // If the image has depth/stencil support, add those as possible usage.
+     vk::Renderer *renderer = contextVk->getRenderer();
+@@ -2604,8 +2610,9 @@ angle::Result TextureVk::ensureImageAllocated(ContextVk *contextVk, const vk::Fo
+         setImageHelper(contextVk, new vk::ImageHelper(), gl::TextureType::InvalidEnum, 0, 0, true);
+     }
+ 
+-    initImageUsageFlags(contextVk, format.getIntendedFormat(),
+-                        format.getActualImageFormatID(getRequiredFormatSupport()));
++    mImageUsageFlags = vk::kImageUsageTransferBits | VK_IMAGE_USAGE_SAMPLED_BIT;
++    updateFormatDependentImageUsageFlags(contextVk, format.getIntendedFormat(),
++                                         format.getActualImageFormatID(getRequiredFormatSupport()));
+ 
+     return angle::Result::Continue;
+ }
+@@ -4222,6 +4229,13 @@ angle::Result TextureVk::initImage(ContextVk *contextVk,
+ {
+     vk::Renderer *renderer = contextVk->getRenderer();
+ 
++    // The format-dependent usage flags (such as color attachment) are initialized based on the
++    // format of whichever level was last specified (see redefineLevel()), which is not necessarily
++    // the format the image is created with, i.e. that of the base level.  Derive them from the
++    // image's format instead.
++    updateFormatDependentImageUsageFlags(contextVk, angle::Format::Get(intendedImageFormatID),
++                                         actualImageFormatID);
++
+     // Create the image. For immutable texture, we always allocate the full immutable levels
+     // specified by texStorage call. Otherwise we only try to allocate from base to max levels.
+     const gl::ImageDesc *firstLevelDesc;
+diff --git a/src/libANGLE/renderer/vulkan/TextureVk.h b/src/libANGLE/renderer/vulkan/TextureVk.h
+index 7962ca84940720606d15080b95b9c69c8c98df66..3441129c19a348e0be3f8a5eedd1fd376984d1ef 100644
+--- a/src/libANGLE/renderer/vulkan/TextureVk.h
++++ b/src/libANGLE/renderer/vulkan/TextureVk.h
+@@ -623,9 +623,11 @@ class TextureVk : public TextureImpl, public angle::ObserverInterface
+ 
+     angle::Result ensureMutable(ContextVk *contextVk);
+     angle::Result refreshReadImageViews(ContextVk *contextVk);
+-    void initImageUsageFlags(ContextVk *contextVk,
+-                             const angle::Format &intendedFormat,
+-                             angle::FormatID actualFormatID);
++    // Updates the usage flags that depend on the format (i.e. attachment usages), leaving the
++    // other usage flags intact.
++    void updateFormatDependentImageUsageFlags(ContextVk *contextVk,
++                                              const angle::Format &intendedFormat,
++                                              angle::FormatID actualFormatID);
+     void handleImmutableSamplerTransition(const vk::ImageHelper *previousImage,
+                                           const vk::ImageHelper *nextImage);
+ 
+diff --git a/src/tests/angle_end2end_tests_expectations.txt b/src/tests/angle_end2end_tests_expectations.txt
+index e720dc20044f450e5b0c77dbda68986bbc7b82d5..261d60709f0285cb1266c48414746e236c74982f 100644
+--- a/src/tests/angle_end2end_tests_expectations.txt
++++ b/src/tests/angle_end2end_tests_expectations.txt
+@@ -2424,10 +2424,6 @@
+ 42266649 MALIG710 VULKAN : VulkanPerformanceCounterTest_DepthStencilLoadStoreOps.RenderToTextureUninitializedAndUnusedDepthStencil/* = SKIP
+ 42266649 MALIG710 VULKAN : WebGLCompatibilityTest.FramebufferFloatColorAttachmentMRT/* = SKIP
+ 
+-42266807 VULKAN : Texture2DBaseMaxTestES3.NotColorRenderableWithColorRenderableBeyondMaxLevel/* = SKIP
+-42266807 VULKAN : Texture2DBaseMaxTestES3.DepthRenderableWithColorRenderableBeyondMaxLevel/* = SKIP
+-42266807 VULKAN : Texture2DBaseMaxTestES3.NotColorRenderableAfterColorRenderableBelowBaseLevel/* = SKIP
+-42266807 VULKAN : Texture2DBaseMaxTestES3.DepthRenderableAfterColorRenderableBelowBaseLevel/* = SKIP
+ 42266807 WIN INTEL OPENGL : Texture2DBaseMaxTestES3.NotColorRenderableAfterColorRenderableBelowBaseLevel/* = SKIP
+ 42266807 WIN INTEL OPENGL : Texture2DBaseMaxTestES3.DepthRenderableAfterColorRenderableBelowBaseLevel/* = SKIP
+ 
+@@ -3016,7 +3012,6 @@
+ 
+ 
+ 566108153 WIN NVIDIA VULKAN : RobustResourceInitWithInvalidationTest.InvalidateAfterDrawAndClearZeroStencil/* = SKIP
+-580842459 WIN NVIDIA VULKAN : Texture2DBaseMaxTestES3WithFormatFallback.BaseLevelRoundTripWithRenderableFallback/ES3_Vulkan_ForceRenderableFallbackFormat = SKIP
+ 
+ 568338695 VULKAN : ClearTestES3.DrawClearInvalidateClear/* = SKIP
+ 568338695 ARM GLES : ClearTestES3.DrawClearInvalidateClear/* = SKIP

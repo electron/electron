@@ -1,0 +1,988 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dave Tapuska <dtapuska@chromium.org>
+Date: Fri, 27 Nov 2026 09:18:44 -0800
+Subject: [input] Guard InputRouterImpl and queues against re-entrant
+ destruction
+
+Follow up to crrev.com/c/7776327 and crrev.com/c/8328368.
+
+If a DispatchToRendererCallback observer, input filter, fling callback,
+or ACK callback synchronously destroys the owning RenderWidgetHostImpl /
+InputRouterImpl mid-dispatch, subsequent member accesses in
+InputRouterImpl, its embedded input queues, FlingController,
+RenderInputRouter, and RenderWidgetHostImpl can access freed memory.
+
+Add base::WeakPtr liveness checks across InputRouterImpl,
+PassthroughTouchEventQueue, GestureEventQueue, MouseWheelEventQueue,
+TouchpadPinchEventQueue, FlingController, RenderInputRouter, and
+RenderWidgetHostImpl after callbacks that can synchronously destroy the
+router. Reset uninvoked ScopedDispatchToRendererCallback callbacks
+before returning early, copy queued wheel/pinch events and callbacks to
+stack locals before forwarding, and reset input_router_ before
+mock_widget_input_handler_ in ~MockRenderInputRouter so test teardown
+does not deliver synthetic ACKs into a half-destroyed
+RenderWidgetHostImpl.
+
+Bug: 590071823
+Test: components_unittests --gtest_filter='*EventQueue*:*Fling*'
+Test: content_unittests --gtest_filter='*InputRouter*:*WidgetHost*'
+Change-Id: I7853b3de8b94ece2a270c4343cf1bd70abb18f46
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8840844
+Reviewed-by: Jonathan Ross <jonross@chromium.org>
+Commit-Queue: Dave Tapuska <dtapuska@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1756670}
+
+Electron adaptation notes (43-x-y):
+- render_widget_host_impl.cc: on this branch WebContentsDelegate::HandleKeyboardEvent returns void and DismissUnboundedSurfaceOnKeyDown() does not exist, so the keyboard-ack hunk (which upstream only used to hoist the weak_this local) keeps the branch call; the hoisted weak_this guard was applied as upstream. All other files merged cleanly.
+
+diff --git a/components/input/fling_controller.cc b/components/input/fling_controller.cc
+index 7a95f2c9a3eb8080b3426be7281af3afd623f629..e7b51059f3a435d2c93f1563b5aef8c2901b1dd3 100644
+--- a/components/input/fling_controller.cc
++++ b/components/input/fling_controller.cc
+@@ -258,7 +258,11 @@ void FlingController::ProgressFling(
+       event_generation_time = current_fling_parameters_.fling_start_event_time;
+     }
+ 
++    auto weak_this = weak_ptr_factory_.GetWeakPtr();
+     GenerateAndSendFlingProgressEvents(event_generation_time, delta_to_scroll);
++    if (!weak_this) {
++      return;
++    }
+     last_progress_time_ = current_time;
+   }
+ 
+@@ -330,6 +334,7 @@ void FlingController::GenerateAndSendGestureScrollEvents(
+ void FlingController::GenerateAndSendFlingProgressEvents(
+     base::TimeTicks event_generation_time,
+     const gfx::Vector2dF& delta) {
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+   switch (current_fling_parameters_.source_device) {
+     case blink::WebGestureDevice::kTouchpad: {
+       blink::WebMouseWheelEvent::Phase phase =
+@@ -350,6 +355,9 @@ void FlingController::GenerateAndSendFlingProgressEvents(
+           << "Fling controller doesn't handle flings with source device:"
+           << static_cast<int>(current_fling_parameters_.source_device);
+   }
++  if (!weak_this) {
++    return;
++  }
+   fling_booster_.ObserveProgressFling(current_fling_parameters_.velocity);
+ }
+ 
+@@ -374,13 +382,20 @@ void FlingController::GenerateAndSendFlingEndEvents(
+ }
+ 
+ void FlingController::EndCurrentFling(base::TimeTicks current_time) {
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+   last_progress_time_ = base::TimeTicks();
+ 
+   GenerateAndSendFlingEndEvents(current_time);
++  if (!weak_this) {
++    return;
++  }
+   current_fling_parameters_ = ActiveFlingParameters();
+ 
+   if (fling_curve_) {
+     scheduler_client_->DidStopFlingingOnBrowser(weak_ptr_factory_.GetWeakPtr());
++    if (!weak_this) {
++      return;
++    }
+     TRACE_EVENT_END("input",
+                     /* kFlingTraceName */ perfetto::Track::FromPointer(this));
+   }
+diff --git a/components/input/gesture_event_queue.cc b/components/input/gesture_event_queue.cc
+index 098fa35186225e82c4de7cde3a51dfe2501ff4bd..d2e9077ee2e0efda26122191600c2564ef812d59 100644
+--- a/components/input/gesture_event_queue.cc
++++ b/components/input/gesture_event_queue.cc
+@@ -260,11 +260,16 @@ void GestureEventQueue::SendScrollEndingEventsNow() {
+   if (debouncing_deferral_queue_.empty()) {
+     return;
+   }
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+   GestureWithCallbackQueue debouncing_deferral_queue;
+   debouncing_deferral_queue.swap(debouncing_deferral_queue_);
+   for (auto& gesture_with_callback : debouncing_deferral_queue) {
+-    if (!fling_controller_.ObserveAndMaybeConsumeGestureEvent(
+-            gesture_with_callback)) {
++    const bool consumed = fling_controller_.ObserveAndMaybeConsumeGestureEvent(
++        gesture_with_callback);
++    if (!weak_this) {
++      return;
++    }
++    if (!consumed) {
+       if (gesture_with_callback.event.GetType() ==
+           WebInputEvent::Type::kGestureScrollEnd) {
+         scroll_end_filtered_by_deboucing_deferral_queue_ = false;
+@@ -276,6 +281,9 @@ void GestureEventQueue::SendScrollEndingEventsNow() {
+           .Run(gesture_with_callback.event,
+                DispatchToRendererResult::kNotDispatched);
+     }
++    if (!weak_this) {
++      return;
++    }
+   }
+ }
+ 
+diff --git a/components/input/gesture_event_queue_unittest.cc b/components/input/gesture_event_queue_unittest.cc
+index 8ff53f815fa2367be17a7f5919042b1c9d06ca8d..5047b1e7c1a8494e9f5322fa92863eb772c580cc 100644
+--- a/components/input/gesture_event_queue_unittest.cc
++++ b/components/input/gesture_event_queue_unittest.cc
+@@ -126,6 +126,8 @@ class GestureEventQueueTest : public testing::Test,
+                           input::kDefaultPixelsPerInch);
+   }
+ 
++  void DestroyQueue() { queue_.reset(); }
++
+  protected:
+   static GestureEventQueue::Config DefaultConfig() {
+     return GestureEventQueue::Config();
+@@ -665,4 +667,38 @@ TEST_F(GestureEventQueueTest, SynchronousDestructionDuringAck) {
+   EXPECT_EQ(nullptr, queue());
+ }
+ 
++TEST_F(GestureEventQueueTest, SynchronousDestructionDuringDebounceFlush) {
++  SetUpForDebounce(10);
++  SimulateGestureScrollUpdateEvent(8, -5, 0);
++  EXPECT_EQ(1U, GetAndResetSentGestureEventCount());
++
++  auto queue_deferred = [&](WebInputEvent::Type type,
++                            DispatchToRendererCallback cb) {
++    GestureEventWithLatencyInfo event(
++        blink::SyntheticWebGestureEventBuilder::Build(
++            type, blink::WebGestureDevice::kTouchscreen));
++    ScopedDispatchToRendererCallback scoped(std::move(cb));
++    EXPECT_FALSE(queue()->DebounceOrForwardEvent(event, scoped.callback));
++  };
++
++  queue_deferred(
++      WebInputEvent::Type::kGestureScrollEnd,
++      base::BindOnce(
++          [](GestureEventQueueTest* test, const blink::WebInputEvent&,
++             DispatchToRendererResult) { test->DestroyQueue(); },
++          base::Unretained(this)));
++  bool second_called = false;
++  queue_deferred(
++      WebInputEvent::Type::kGestureTapDown,
++      base::BindOnce([](bool* called, const blink::WebInputEvent&,
++                        DispatchToRendererResult) { *called = true; },
++                     base::Unretained(&second_called)));
++
++  EXPECT_EQ(2U, GestureEventDebouncingQueueSize());
++  FastForwardBy(base::Milliseconds(20));
++
++  EXPECT_EQ(nullptr, queue());
++  EXPECT_FALSE(second_called);
++}
++
+ }  // namespace input
+diff --git a/components/input/input_router_impl.cc b/components/input/input_router_impl.cc
+index ad497a826df405440b77a82247fe1bc260607370..e55f3595bd014d58a7e1d89e01a81eb9fed08dcf 100644
+--- a/components/input/input_router_impl.cc
++++ b/components/input/input_router_impl.cc
+@@ -128,8 +128,12 @@ void InputRouterImpl::SendMouseEvent(
+            ->ShouldSuppressMouseUp())) {
+     // See the comment in `FilterAndSendWebInputEvent` about the order of the
+     // callbacks here.
++    auto weak_this = weak_ptr_factory_.GetWeakPtr();
+     std::move(dispatch_callback)
+         .Run(mouse_event.event, DispatchToRendererResult::kNotDispatched);
++    if (!weak_this) {
++      return;
++    }
+ 
+     std::move(event_result_callback)
+         .Run(mouse_event, blink::mojom::InputEventResultSource::kBrowser,
+@@ -151,7 +155,12 @@ void InputRouterImpl::SendKeyboardEvent(
+     const NativeWebKeyboardEventWithLatencyInfo& key_event,
+     KeyboardEventCallback event_result_callback,
+     DispatchToRendererCallback& dispatch_callback) {
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+   gesture_event_queue_.StopFling();
++  if (!weak_this) {
++    dispatch_callback.Reset();
++    return;
++  }
+   blink::mojom::WidgetInputHandler::DispatchEventCallback callback =
+       base::BindOnce(&InputRouterImpl::KeyboardEventHandled, weak_this_,
+                      key_event, std::move(event_result_callback));
+@@ -167,13 +176,23 @@ void InputRouterImpl::SendGestureEvent(
+ 
+   GestureEventWithLatencyInfo gesture_event(original_gesture_event);
+ 
+-  if (gesture_event_queue_.PassToFlingController(gesture_event)) {
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
++  const bool consumed_by_fling =
++      gesture_event_queue_.PassToFlingController(gesture_event);
++  if (!weak_this) {
++    dispatch_callback.Reset();
++    return;
++  }
++  if (consumed_by_fling) {
+     TRACE_EVENT_INSTANT("input", "FilteredForFling");
+     // See the comment in `FilterAndSendWebInputEvent` about the order of the
+     // callbacks here.
+     std::move(dispatch_callback)
+         .Run(original_gesture_event.event,
+              DispatchToRendererResult::kNotDispatched);
++    if (!weak_this) {
++      return;
++    }
+     disposition_handler_->OnGestureEventAck(
+         gesture_event, blink::mojom::InputEventResultSource::kBrowser,
+         blink::mojom::InputEventResultState::kConsumed);
+@@ -196,12 +215,16 @@ void InputRouterImpl::SendGestureEventWithoutQueueing(
+     DispatchToRendererCallback& dispatch_callback) {
+   TRACE_EVENT0("input", "InputRouterImpl::SendGestureEventWithoutQueueing");
+   DCHECK_NE(existing_result, FilterGestureEventResult::kDelayed);
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+   if (existing_result == FilterGestureEventResult::kFiltered) {
+     TRACE_EVENT_INSTANT("input", "FilteredForTouchAction");
+     // See the comment in `FilterAndSendWebInputEvent` about the order of the
+     // callbacks here.
+     std::move(dispatch_callback)
+         .Run(gesture_event.event, DispatchToRendererResult::kNotDispatched);
++    if (!weak_this) {
++      return;
++    }
+     disposition_handler_->OnGestureEventAck(
+         gesture_event, blink::mojom::InputEventResultSource::kBrowser,
+         blink::mojom::InputEventResultState::kConsumed);
+@@ -210,9 +233,18 @@ void InputRouterImpl::SendGestureEventWithoutQueueing(
+ 
+   // Handle scroll gesture events for stylus writing. If we could not start
+   // writing for any reason, we should not filter the scroll events.
+-  if (HandleGestureScrollForStylusWriting(gesture_event.event)) {
++  const bool handled_for_stylus_writing =
++      HandleGestureScrollForStylusWriting(gesture_event.event);
++  if (!weak_this) {
++    dispatch_callback.Reset();
++    return;
++  }
++  if (handled_for_stylus_writing) {
+     std::move(dispatch_callback)
+         .Run(gesture_event.event, DispatchToRendererResult::kNotDispatched);
++    if (!weak_this) {
++      return;
++    }
+     disposition_handler_->OnGestureEventAck(
+         gesture_event, blink::mojom::InputEventResultSource::kBrowser,
+         blink::mojom::InputEventResultState::kConsumed);
+@@ -236,6 +268,10 @@ void InputRouterImpl::SendGestureEventWithoutQueueing(
+       touch_scroll_started_sent_ = true;
+       touch_event_queue_.PrependTouchScrollNotification(
+           gesture_event.event.primary_unique_touch_event_id);
++      if (!weak_this) {
++        dispatch_callback.Reset();
++        return;
++      }
+     }
+   }
+ 
+@@ -251,6 +287,9 @@ void InputRouterImpl::SendGestureEventWithoutQueueing(
+     // Notify about input event before running the ack below.
+     std::move(client_->GetDispatchToRendererCallback())
+         .Run(gesture_event.event, DispatchToRendererResult::kNotDispatched);
++    if (!weak_this) {
++      return;
++    }
+     disposition_handler_->OnGestureEventAck(
+         gesture_event, blink::mojom::InputEventResultSource::kBrowser,
+         blink::mojom::InputEventResultState::kConsumed);
+@@ -361,21 +400,29 @@ void InputRouterImpl::StopFling() {
+ 
+ void InputRouterImpl::ProcessDeferredGestureEventQueue() {
+   TRACE_EVENT0("input", "InputRouterImpl::ProcessDeferredGestureEventQueue");
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+   GestureEventQueue::GestureWithCallbackQueue deferred_gesture_events =
+       gesture_event_queue_.TakeDeferredEvents();
+   for (auto& it : deferred_gesture_events) {
+     FilterGestureEventResult result =
+         touch_action_filter_.FilterGestureEvent(&(it.event));
+     SendGestureEventWithoutQueueing(it, result, it.dispatch_callback);
++    if (!weak_this) {
++      return;
++    }
+   }
+ }
+ 
+ void InputRouterImpl::SetTouchActionFromMain(cc::TouchAction touch_action) {
+   TRACE_EVENT1("input", "InputRouterImpl::SetTouchActionFromMain",
+                "touch_action", TouchActionToString(touch_action));
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+   touch_action_filter_.OnSetTouchAction(touch_action);
+   touch_event_queue_.StopTimeoutMonitor();
+   ProcessDeferredGestureEventQueue();
++  if (!weak_this) {
++    return;
++  }
+   UpdateTouchAckTimeoutEnabled();
+   touch_event_queue_.OnTouchActionFromMain();
+ }
+@@ -398,10 +445,18 @@ void InputRouterImpl::OnSetCompositorAllowedTouchAction(
+     cc::TouchAction touch_action) {
+   TRACE_EVENT1("input", "InputRouterImpl::OnSetCompositorAllowedTouchAction",
+                "action", cc::TouchActionToString(touch_action));
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+   touch_action_filter_.OnSetCompositorAllowedTouchAction(touch_action);
+   client_->OnSetCompositorAllowedTouchAction(touch_action);
+-  if (touch_action == cc::TouchAction::kAuto)
++  if (!weak_this) {
++    return;
++  }
++  if (touch_action == cc::TouchAction::kAuto) {
+     FlushDeferredGestureQueue();
++    if (!weak_this) {
++      return;
++    }
++  }
+   UpdateTouchAckTimeoutEnabled();
+ }
+ 
+@@ -617,8 +672,12 @@ void InputRouterImpl::SendMouseWheelEventForPinchImmediately(
+   // NeedsWheelEvent. PinchEvent is sent to RenderWidgetHost input observers
+   // below when the callback is run. We pass a new callback below which can then
+   // be used for notifying about synthetic wheel event.
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+   std::move(dispatch_callback)
+       .Run(pinch_event, DispatchToRendererResult::kNotDispatched);
++  if (!weak_this) {
++    return;
++  }
+   {
+     ScopedDispatchToRendererCallback wheel_dispatch_callback(
+         client_->GetDispatchToRendererCallback());
+@@ -655,14 +714,22 @@ void InputRouterImpl::FilterAndSendWebInputEvent(
+   TRACE_EVENT1("input", "InputRouterImpl::FilterAndSendWebInputEvent", "type",
+                WebInputEvent::GetName(input_event.GetType()));
+ 
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+   output_stream_validator_.Validate(input_event);
+   blink::mojom::InputEventResultState filtered_state =
+       client_->FilterInputEvent(input_event, latency_info);
++  if (!weak_this) {
++    dispatch_callback.Reset();
++    return;
++  }
+ 
+   if (WasHandled(filtered_state)) {
+     TRACE_EVENT_INSTANT("input", "InputEventFiltered");
+     std::move(dispatch_callback)
+         .Run(input_event, DispatchToRendererResult::kNotDispatched);
++    if (!weak_this) {
++      return;
++    }
+     if (filtered_state != blink::mojom::InputEventResultState::kUnknown) {
+       std::move(callback).Run(blink::mojom::InputEventResultSource::kBrowser,
+                               latency_info, filtered_state, nullptr, nullptr);
+@@ -672,6 +739,9 @@ void InputRouterImpl::FilterAndSendWebInputEvent(
+ 
+   std::move(dispatch_callback)
+       .Run(input_event, DispatchToRendererResult::kDispatched);
++  if (!weak_this) {
++    return;
++  }
+ 
+   std::unique_ptr<blink::WebCoalescedInputEvent> event =
+       ScaleEvent(input_event, device_scale_factor_, latency_info);
+@@ -820,8 +890,13 @@ void InputRouterImpl::TouchEventHandled(
+   // time the ACK is handled.
+   if (touch_action) {
+     // For main thread ACKs, Blink will directly call SetTouchActionFromMain.
+-    if (source == blink::mojom::InputEventResultSource::kCompositorThread)
++    if (source == blink::mojom::InputEventResultSource::kCompositorThread) {
++      auto weak_this = weak_ptr_factory_.GetWeakPtr();
+       OnSetCompositorAllowedTouchAction(touch_action->touch_action);
++      if (!weak_this) {
++        return;
++      }
++    }
+   }
+ 
+   // TODO(crbug.com/40623448): find a proper way to stop the timeout monitor.
+@@ -856,7 +931,11 @@ void InputRouterImpl::GestureEventHandled(
+   if (overscroll) {
+     DCHECK_EQ(WebInputEvent::Type::kGestureScrollUpdate,
+               gesture_event.event.GetType());
++    auto weak_this = weak_ptr_factory_.GetWeakPtr();
+     DidOverscroll(std::move(overscroll));
++    if (!weak_this) {
++      return;
++    }
+   }
+ 
+   // |gesture_event_queue_| will forward to OnGestureEventAck when appropriate.
+@@ -879,8 +958,13 @@ void InputRouterImpl::MouseWheelEventHandled(
+     client_->DecrementInFlightEventCount(source);
+   event.latency.AddNewLatencyFrom(latency);
+ 
+-  if (overscroll)
++  if (overscroll) {
++    auto weak_this = weak_ptr_factory_.GetWeakPtr();
+     DidOverscroll(std::move(overscroll));
++    if (!weak_this) {
++      return;
++    }
++  }
+ 
+   std::move(callback).Run(event, source, state);
+ }
+diff --git a/components/input/mouse_wheel_event_queue.cc b/components/input/mouse_wheel_event_queue.cc
+index aabc7aa658b0114f664cca41719702173d12b489..fef7c1f1d8fbc618072d78abf92545e921995092 100644
+--- a/components/input/mouse_wheel_event_queue.cc
++++ b/components/input/mouse_wheel_event_queue.cc
+@@ -65,8 +65,6 @@ void MouseWheelEventQueue::QueueEvent(
+       // Terminate the LatencyInfo of the event before it gets coalesced away.
+       event.latency.Terminate();
+ 
+-      std::move(dispatch_callback)
+-          .Run(event.event, DispatchToRendererResult::kNotDispatched);
+       last_event->CoalesceWith(event);
+       // The deltas for the coalesced event change; the corresponding action
+       // might be different now.
+@@ -76,6 +74,8 @@ void MouseWheelEventQueue::QueueEvent(
+       TRACE_EVENT_INSTANT("input", "MouseWheelEventQueue::CoalescedWheelEvent",
+                           "total_dx", last_event->event.delta_x, "total_dy",
+                           last_event->event.delta_y);
++      std::move(dispatch_callback)
++          .Run(event.event, DispatchToRendererResult::kNotDispatched);
+       return;
+     }
+   }
+@@ -242,22 +242,36 @@ void MouseWheelEventQueue::ProcessMouseWheelAck(
+                             blink::WebMouseWheelEvent::kPhaseBegan) {
+       send_wheel_events_async_ = true;
+ 
+-      if (!client_->IsWheelScrollInProgress())
++      if (!client_->IsWheelScrollInProgress()) {
+         SendScrollBegin(scroll_update, synthetic);
++        if (!weak_this) {
++          return;
++        }
++      }
+     }
+ 
+     if (needs_update) {
+       // It is possible that the wheel event with phaseBegan is consumed and
+       // no GSB is sent.
+-      if (!client_->IsWheelScrollInProgress())
++      if (!client_->IsWheelScrollInProgress()) {
+         SendScrollBegin(scroll_update, synthetic);
++        if (!weak_this) {
++          return;
++        }
++      }
+       client_->ForwardGestureEventWithLatencyInfo(scroll_update,
+                                                   ui::LatencyInfo());
++      if (!weak_this) {
++        return;
++      }
+     }
+ 
+     if (current_phase_ended && client_->IsWheelScrollInProgress()) {
+       // Send GSE when GSB is sent and no fling is going to happen next.
+       SendScrollEnd(scroll_update, synthetic);
++      if (!weak_this) {
++        return;
++      }
+     }
+   }
+ 
+@@ -302,11 +316,16 @@ void MouseWheelEventQueue::TryForwardNextEventToRenderer() {
+         WebInputEvent::DispatchType::kEventNonBlocking;
+   }
+ 
++  // Keep stack-local copies of `event` and `dispatch_callback` so they stay
++  // valid if `SendMouseWheelEventImmediately` synchronously destroys `this`.
++  const MouseWheelEventWithLatencyInfo event = *event_sent_for_gesture_ack_;
++  DispatchToRendererCallback dispatch_callback =
++      std::move(event_sent_for_gesture_ack_->dispatch_callback);
+   client_->SendMouseWheelEventImmediately(
+-      *event_sent_for_gesture_ack_,
++      event,
+       base::BindOnce(&MouseWheelEventQueue::ProcessMouseWheelAck,
+                      weak_ptr_factory_.GetWeakPtr()),
+-      event_sent_for_gesture_ack_->dispatch_callback);
++      dispatch_callback);
+ }
+ 
+ void MouseWheelEventQueue::SendScrollEnd(WebGestureEvent update_event,
+diff --git a/components/input/mouse_wheel_event_queue_unittest.cc b/components/input/mouse_wheel_event_queue_unittest.cc
+index ed28ebb931c4f060cc92b1eacede210b7a8b7a77..0436f03f8e3e804ffca89e35b279be3684ea0038 100644
+--- a/components/input/mouse_wheel_event_queue_unittest.cc
++++ b/components/input/mouse_wheel_event_queue_unittest.cc
+@@ -732,4 +732,35 @@ TEST_F(MouseWheelEventQueueTest, SynchronousDestructionDuringAck) {
+   EXPECT_EQ(nullptr, queue_);
+ }
+ 
++TEST_F(MouseWheelEventQueueTest,
++       SynchronousDestructionDuringCoalesceDispatchCallback) {
++  SendMouseWheel(kWheelScrollX, kWheelScrollY, kWheelScrollGlobalX,
++                 kWheelScrollGlobalY, 0, -5, 0, false,
++                 WebMouseWheelEvent::kPhaseBegan,
++                 WebMouseWheelEvent::kPhaseNone);
++  SendMouseWheel(kWheelScrollX, kWheelScrollY, kWheelScrollGlobalX,
++                 kWheelScrollGlobalY, 0, -5, 0, false,
++                 WebMouseWheelEvent::kPhaseChanged,
++                 WebMouseWheelEvent::kPhaseNone);
++  EXPECT_EQ(1U, queued_event_count());
++
++  WebMouseWheelEvent wheel = blink::SyntheticWebMouseWheelEventBuilder::Build(
++      kWheelScrollX, kWheelScrollY, kWheelScrollGlobalX, kWheelScrollGlobalY, 0,
++      -5, 0, ui::ScrollGranularity::kScrollByPixel);
++  wheel.phase = WebMouseWheelEvent::kPhaseChanged;
++  wheel.momentum_phase = WebMouseWheelEvent::kPhaseNone;
++
++  ScopedDispatchToRendererCallback dispatch_callback(base::BindOnce(
++      [](std::unique_ptr<MouseWheelEventQueue>* queue,
++         const blink::WebInputEvent&, DispatchToRendererResult result) {
++        EXPECT_EQ(DispatchToRendererResult::kNotDispatched, result);
++        queue->reset();
++      },
++      base::Unretained(&queue_)));
++  queue_->QueueEvent(MouseWheelEventWithLatencyInfo(wheel),
++                     dispatch_callback.callback);
++
++  EXPECT_EQ(nullptr, queue_);
++}
++
+ }  // namespace input
+diff --git a/components/input/passthrough_touch_event_queue.cc b/components/input/passthrough_touch_event_queue.cc
+index 01afd243946503023a371736e7a223d6864608e2..d8f9994896ddab48de65c04d4aaaa9aa845af3ae 100644
+--- a/components/input/passthrough_touch_event_queue.cc
++++ b/components/input/passthrough_touch_event_queue.cc
+@@ -105,8 +105,12 @@ void PassthroughTouchEventQueue::QueueEvent(
+   TRACE_EVENT0("input", "PassthroughTouchEventQueue::QueueEvent");
+ 
+   if (FilterBeforeForwarding(event.event) != PreFilterResult::kUnfiltered) {
++    auto weak_this = weak_ptr_factory_.GetWeakPtr();
+     std::move(dispatch_callback)
+         .Run(event.event, DispatchToRendererResult::kNotDispatched);
++    if (!weak_this) {
++      return;
++    }
+     client_->OnFilteringTouchEvent(event.event);
+ 
+     TouchEventWithLatencyInfoAndAckState event_with_ack_state = event;
+diff --git a/components/input/passthrough_touch_event_queue_unittest.cc b/components/input/passthrough_touch_event_queue_unittest.cc
+index da816663f31e82251978094c44c6c19beeeaa34b..d04eca923927bbe6c4c9ecb16cd9c167127fe44b 100644
+--- a/components/input/passthrough_touch_event_queue_unittest.cc
++++ b/components/input/passthrough_touch_event_queue_unittest.cc
+@@ -2081,4 +2081,27 @@ TEST_F(PassthroughTouchEventQueueTest, SynchronousDestructionDuringAck) {
+   EXPECT_EQ(nullptr, queue_);
+ }
+ 
++TEST_F(PassthroughTouchEventQueueTest,
++       SynchronousDestructionDuringFilteredDispatchCallback) {
++  PassthroughTouchEventQueue::Config config;
++  config.skip_touch_filter = false;
++  queue_ = std::make_unique<PassthroughTouchEventQueue>(this, config);
++  queue_->OnHasTouchEventHandlers(false);
++
++  blink::SyntheticWebTouchEvent touch;
++  touch.PressPoint(1, 1);
++
++  ScopedDispatchToRendererCallback dispatch_callback(base::BindOnce(
++      [](std::unique_ptr<PassthroughTouchEventQueue>* queue,
++         const blink::WebInputEvent&, DispatchToRendererResult result) {
++        EXPECT_EQ(DispatchToRendererResult::kNotDispatched, result);
++        queue->reset();
++      },
++      base::Unretained(&queue_)));
++  queue_->QueueEvent(TouchEventWithLatencyInfo(touch),
++                     dispatch_callback.callback);
++
++  EXPECT_EQ(nullptr, queue_);
++}
++
+ }  // namespace input
+diff --git a/components/input/render_input_router.cc b/components/input/render_input_router.cc
+index 5862d515c802de2612062cf7d07d02ab02bd9155..0589b0f1cb9a99ec2d482c6056c12fba185ec561 100644
+--- a/components/input/render_input_router.cc
++++ b/components/input/render_input_router.cc
+@@ -561,7 +561,8 @@ void RenderInputRouter::ForwardGestureEventWithLatencyInfo(
+   }
+ 
+   // Delegate must be non-null, due to `IsIgnoringWebInputEvents()` test.
+-  if (delegate_->PreHandleGestureEvent(gesture_event)) {
++  auto weak_this = weak_factory_.GetWeakPtr();
++  if (delegate_->PreHandleGestureEvent(gesture_event) || !weak_this) {
+     return;
+   }
+ 
+@@ -585,17 +586,21 @@ void RenderInputRouter::ForwardWheelEventWithLatencyInfo(
+ 
+ DispatchToRendererCallback RenderInputRouter::GetDispatchToRendererCallback() {
+   return base::BindOnce(&RenderInputRouter::OnInputDispatchedToRendererResult,
+-                        base::Unretained(this));
++                        weak_factory_.GetWeakPtr());
+ }
+ 
+ void RenderInputRouter::OnWheelEventAck(
+     const input::MouseWheelEventWithLatencyInfo& wheel_event,
+     blink::mojom::InputEventResultSource ack_source,
+     blink::mojom::InputEventResultState ack_result) {
++  auto weak_this = weak_factory_.GetWeakPtr();
+   latency_tracker_->OnInputEventAck(wheel_event.event, &wheel_event.latency,
+                                     ack_result);
+   delegate_->NotifyObserversOfInputEventAcks(ack_source, ack_result,
+                                              wheel_event.event);
++  if (!weak_this) {
++    return;
++  }
+ 
+   delegate_->OnWheelEventAck(wheel_event, ack_source, ack_result);
+ }
+@@ -604,9 +609,13 @@ void RenderInputRouter::OnTouchEventAck(
+     const input::TouchEventWithLatencyInfo& event,
+     blink::mojom::InputEventResultSource ack_source,
+     blink::mojom::InputEventResultState ack_result) {
++  auto weak_this = weak_factory_.GetWeakPtr();
+   latency_tracker_->OnInputEventAck(event.event, &event.latency, ack_result);
+   delegate_->NotifyObserversOfInputEventAcks(ack_source, ack_result,
+                                              event.event);
++  if (!weak_this) {
++    return;
++  }
+ 
+   auto* input_event_router = delegate_->GetInputEventRouter();
+ 
+@@ -630,15 +639,22 @@ void RenderInputRouter::OnGestureEventAck(
+     blink::mojom::InputEventResultState ack_result) {
+   TRACE_EVENT1("input", "RenderInputRouter::OnGestureEventAck", "type",
+                blink::WebInputEvent::GetName(event.event.GetType()));
++  auto weak_this = weak_factory_.GetWeakPtr();
+   latency_tracker_->OnInputEventAck(event.event, &event.latency, ack_result);
+   delegate_->NotifyObserversOfInputEventAcks(ack_source, ack_result,
+                                              event.event);
++  if (!weak_this) {
++    return;
++  }
+ 
+   // If the TouchEmulator didn't exist when this GestureEvent was sent, we
+   // shouldn't create it here.
+   if (auto* touch_emulator =
+           delegate_->GetTouchEmulator(/*create_if_necessary=*/false)) {
+     touch_emulator->OnGestureEventAck(event.event, view_input_.get());
++    if (!weak_this) {
++      return;
++    }
+   }
+ 
+   if (view_input_) {
+diff --git a/components/input/touchpad_pinch_event_queue.cc b/components/input/touchpad_pinch_event_queue.cc
+index e88c22a1a68e2b3fac8061ef525ba6a45427a1a0..dac13e95795a6ad8ff72ddb45e97b0f65ac0d482 100644
+--- a/components/input/touchpad_pinch_event_queue.cc
++++ b/components/input/touchpad_pinch_event_queue.cc
+@@ -114,14 +114,14 @@ void TouchpadPinchEventQueue::QueueEvent(
+       // Terminate the LatencyInfo of the event before it gets coalesced away.
+       event.latency.Terminate();
+ 
+-      std::move(dispatch_callback)
+-          .Run(event.event, DispatchToRendererResult::kNotDispatched);
+       last_event->CoalesceWith(event);
+       DCHECK_EQ(blink::WebInputEvent::Type::kGesturePinchUpdate,
+                 last_event->event.GetType());
+       TRACE_EVENT_INSTANT("input",
+                           "TouchpadPinchEventQueue::CoalescedPinchEvent",
+                           "scale", last_event->event.data.pinch_update.scale);
++      std::move(dispatch_callback)
++          .Run(event.event, DispatchToRendererResult::kNotDispatched);
+       return;
+     }
+   }
+@@ -223,11 +223,17 @@ void TouchpadPinchEventQueue::TryForwardNextEventToRenderer() {
+   const MouseWheelEventWithLatencyInfo synthetic_wheel(
+       wheel_event_awaiting_ack, pinch_event_awaiting_ack_->latency);
+ 
++  // Keep stack-local copies of `pinch_event` and `dispatch_callback` so they
++  // stay valid if `SendMouseWheelEventForPinchImmediately` synchronously
++  // destroys `this`.
++  const blink::WebGestureEvent pinch_event = pinch_event_awaiting_ack_->event;
++  DispatchToRendererCallback dispatch_callback =
++      std::move(pinch_event_awaiting_ack_->dispatch_callback);
+   client_->SendMouseWheelEventForPinchImmediately(
+-      pinch_event_awaiting_ack_->event, synthetic_wheel,
++      pinch_event, synthetic_wheel,
+       base::BindOnce(&TouchpadPinchEventQueue::ProcessMouseWheelAck,
+                      weak_ptr_factory_.GetWeakPtr()),
+-      pinch_event_awaiting_ack_->dispatch_callback);
++      dispatch_callback);
+ }
+ 
+ bool TouchpadPinchEventQueue::has_pending() const {
+diff --git a/components/input/touchpad_pinch_event_queue_unittest.cc b/components/input/touchpad_pinch_event_queue_unittest.cc
+index 3ce1231d91637128fb167c9fb8d01ba7e2794678..b0aa343c26e4900c95538dfddedaec6d8b3cb83f 100644
+--- a/components/input/touchpad_pinch_event_queue_unittest.cc
++++ b/components/input/touchpad_pinch_event_queue_unittest.cc
+@@ -676,4 +676,40 @@ TEST_F(TouchpadPinchEventQueueTest,
+   EXPECT_EQ(nullptr, queue_);
+ }
+ 
++TEST_F(TouchpadPinchEventQueueTest,
++       SynchronousDestructionDuringCoalesceDispatchCallback) {
++  EXPECT_CALL(mock_client_,
++              OnGestureEventForPinchAck(
++                  EventHasType(blink::WebInputEvent::Type::kGesturePinchBegin),
++                  blink::mojom::InputEventResultSource::kBrowser,
++                  blink::mojom::InputEventResultState::kIgnored));
++  EXPECT_CALL(mock_client_, SendMouseWheelEventForPinchImmediately(testing::_));
++
++  QueuePinchBegin();
++  QueuePinchUpdate(1.23, false);
++  QueuePinchUpdate(1.23, false);
++
++  blink::WebGestureEvent pinch_update(
++      blink::WebInputEvent::Type::kGesturePinchUpdate,
++      blink::WebInputEvent::kNoModifiers,
++      blink::WebInputEvent::GetStaticTimeStampForTests(),
++      blink::WebGestureDevice::kTouchpad);
++  pinch_update.SetPositionInWidget(gfx::PointF(1, 1));
++  pinch_update.SetPositionInScreen(gfx::PointF(1, 1));
++  pinch_update.SetNeedsWheelEvent(true);
++  pinch_update.data.pinch_update.scale = 1.23;
++
++  ScopedDispatchToRendererCallback dispatch_callback(base::BindOnce(
++      [](std::unique_ptr<TouchpadPinchEventQueue>* queue,
++         const blink::WebInputEvent&, DispatchToRendererResult result) {
++        EXPECT_EQ(DispatchToRendererResult::kNotDispatched, result);
++        queue->reset();
++      },
++      base::Unretained(&queue_)));
++  queue_->QueueEvent(GestureEventWithLatencyInfo(pinch_update),
++                     dispatch_callback.callback);
++
++  EXPECT_EQ(nullptr, queue_);
++}
++
+ }  // namespace input
+diff --git a/content/browser/renderer_host/input/input_router_impl_unittest.cc b/content/browser/renderer_host/input/input_router_impl_unittest.cc
+index 211f4fdb9bdd145347d68e52438a5ba1e273b069..7387901626ccca6c820a2266756d42259b1af1c4 100644
+--- a/content/browser/renderer_host/input/input_router_impl_unittest.cc
++++ b/content/browser/renderer_host/input/input_router_impl_unittest.cc
+@@ -3004,4 +3004,150 @@ TEST_F(InputRouterImplTest, SynchronousDestructionDuringWheelAck) {
+   EXPECT_EQ(nullptr, input_router_);
+ }
+ 
++TEST_F(InputRouterImplTest, SynchronousDestructionDuringDispatchCallback) {
++  blink::WebMouseEvent mouse_event =
++      blink::SyntheticWebMouseEventBuilder::Build(
++          WebInputEvent::Type::kMouseDown, 10, 10, 0);
++  mouse_event.button = blink::WebPointerProperties::Button::kBack;
++
++  input::ScopedDispatchToRendererCallback dispatch_callback(base::BindOnce(
++      [](InputRouterImplTest* test, const blink::WebInputEvent&,
++         input::DispatchToRendererResult result) {
++        EXPECT_EQ(input::DispatchToRendererResult::kDispatched, result);
++        test->DestroyInputRouter();
++      },
++      base::Unretained(this)));
++  input_router_->SendMouseEvent(
++      input::MouseEventWithLatencyInfo(mouse_event),
++      disposition_handler_->CreateMouseEventCallback(),
++      dispatch_callback.callback);
++
++  EXPECT_EQ(nullptr, input_router_);
++  EXPECT_EQ(0, client_->in_flight_event_count());
++  EXPECT_TRUE(GetAndResetDispatchedMessages().empty());
++}
++
++TEST_F(InputRouterImplTest,
++       SynchronousDestructionDuringFilteredDispatchCallback) {
++  client_->set_filter_state(blink::mojom::InputEventResultState::kConsumed);
++  blink::WebMouseEvent mouse_event =
++      blink::SyntheticWebMouseEventBuilder::Build(
++          WebInputEvent::Type::kMouseDown, 10, 10, 0);
++
++  input::ScopedDispatchToRendererCallback dispatch_callback(base::BindOnce(
++      [](InputRouterImplTest* test, const blink::WebInputEvent&,
++         input::DispatchToRendererResult result) {
++        EXPECT_EQ(input::DispatchToRendererResult::kNotDispatched, result);
++        test->DestroyInputRouter();
++      },
++      base::Unretained(this)));
++  input_router_->SendMouseEvent(
++      input::MouseEventWithLatencyInfo(mouse_event),
++      disposition_handler_->CreateMouseEventCallback(),
++      dispatch_callback.callback);
++
++  EXPECT_EQ(nullptr, input_router_);
++  EXPECT_EQ(0U, disposition_handler_->GetAndResetAckCount());
++}
++
++TEST_F(InputRouterImplTest,
++       SynchronousDestructionDuringGestureFlingDispatchCallback) {
++  blink::WebGestureEvent fling_cancel =
++      blink::SyntheticWebGestureEventBuilder::Build(
++          WebInputEvent::Type::kGestureFlingCancel,
++          blink::WebGestureDevice::kTouchscreen);
++
++  input::ScopedDispatchToRendererCallback dispatch_callback(base::BindOnce(
++      [](InputRouterImplTest* test, const blink::WebInputEvent&,
++         input::DispatchToRendererResult result) {
++        EXPECT_EQ(input::DispatchToRendererResult::kNotDispatched, result);
++        test->DestroyInputRouter();
++      },
++      base::Unretained(this)));
++  input_router_->SendGestureEvent(
++      input::GestureEventWithLatencyInfo(fling_cancel),
++      dispatch_callback.callback);
++
++  EXPECT_EQ(nullptr, input_router_);
++  EXPECT_EQ(0U, disposition_handler_->GetAndResetAckCount());
++}
++
++TEST_F(InputRouterImplTest,
++       SynchronousDestructionDuringDeferredGestureQueueFlush) {
++  // Queue a TouchStart with a touch-event handler so that gestures wait for the
++  // main thread allowed touch action (`FilterGestureEventResult::kDelayed`).
++  auto touch_event_consumers = blink::mojom::TouchEventConsumers::New(
++      HasTouchEventHandlers(true), HasHitTestableScrollbar(false));
++  OnHasTouchEventConsumers(std::move(touch_event_consumers));
++  PressTouchPoint(1, 1);
++  SendTouchEvent();
++  DispatchedMessages dispatched_messages = GetAndResetDispatchedMessages();
++  ASSERT_EQ(1U, dispatched_messages.size());
++  dispatched_messages[0]->ToEvent()->CallCallback(
++      blink::mojom::InputEventResultSource::kCompositorThread,
++      ui::LatencyInfo(), blink::mojom::InputEventResultState::kNotConsumed,
++      nullptr, blink::mojom::TouchActionOptional::New(cc::TouchAction::kPan));
++  ASSERT_EQ(1U, disposition_handler_->GetAndResetAckCount());
++
++  blink::WebGestureEvent scroll_begin =
++      blink::SyntheticWebGestureEventBuilder::BuildScrollBegin(
++          2.f, 2.f, blink::WebGestureDevice::kTouchscreen,
++          /*pointer_count=*/1);
++  scroll_begin.primary_pointer_type =
++      blink::WebPointerProperties::PointerType::kPen;
++  input::ScopedDispatchToRendererCallback first_dispatch(base::BindOnce(
++      [](InputRouterImplTest* test, const blink::WebInputEvent&,
++         input::DispatchToRendererResult) { test->DestroyInputRouter(); },
++      base::Unretained(this)));
++  input_router_->SendGestureEvent(
++      input::GestureEventWithLatencyInfo(scroll_begin),
++      first_dispatch.callback);
++  ASSERT_NE(nullptr, input_router_);
++
++  bool second_called = false;
++  blink::WebGestureEvent scroll_update =
++      blink::SyntheticWebGestureEventBuilder::BuildScrollUpdate(
++          0, 10, 0, blink::WebGestureDevice::kTouchscreen);
++  scroll_update.primary_pointer_type =
++      blink::WebPointerProperties::PointerType::kPen;
++  input::ScopedDispatchToRendererCallback second_dispatch(
++      base::BindOnce([](bool* called, const blink::WebInputEvent&,
++                        input::DispatchToRendererResult) { *called = true; },
++                     base::Unretained(&second_called)));
++  input_router_->SendGestureEvent(
++      input::GestureEventWithLatencyInfo(scroll_update),
++      second_dispatch.callback);
++  ASSERT_NE(nullptr, input_router_);
++
++  input_router_->SetTouchActionFromMain(cc::TouchAction::kAuto);
++
++  EXPECT_EQ(nullptr, input_router_);
++  EXPECT_FALSE(second_called);
++}
++
++TEST_F(InputRouterImplTest,
++       SynchronousDestructionDuringPinchWheelDispatchCallback) {
++  blink::WebGestureEvent pinch_event =
++      blink::SyntheticWebGestureEventBuilder::BuildPinchUpdate(
++          1.2f, 10, 10, 0, blink::WebGestureDevice::kTouchpad);
++  blink::WebMouseWheelEvent wheel_event =
++      blink::SyntheticWebMouseWheelEventBuilder::Build(
++          10, 10, 10, 10, 0, 1, WebInputEvent::kControlKey,
++          ui::ScrollGranularity::kScrollByPrecisePixel);
++
++  input::ScopedDispatchToRendererCallback dispatch_callback(base::BindOnce(
++      [](InputRouterImplTest* test, const blink::WebInputEvent&,
++         input::DispatchToRendererResult result) {
++        EXPECT_EQ(input::DispatchToRendererResult::kNotDispatched, result);
++        test->DestroyInputRouter();
++      },
++      base::Unretained(this)));
++  static_cast<input::TouchpadPinchEventQueueClient*>(input_router_.get())
++      ->SendMouseWheelEventForPinchImmediately(
++          pinch_event, input::MouseWheelEventWithLatencyInfo(wheel_event),
++          base::DoNothing(), dispatch_callback.callback);
++
++  EXPECT_EQ(nullptr, input_router_);
++}
++
+ }  // namespace content
+diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
+index 993181a676c2e5f66535e957e91633d4d09ae0c8..cecd109144c4215eef88e6c63714924454c91b55 100644
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -2435,9 +2435,13 @@ void RenderWidgetHostImpl::OnMouseEventAck(
+     const input::MouseEventWithLatencyInfo& mouse_event,
+     blink::mojom::InputEventResultSource ack_source,
+     blink::mojom::InputEventResultState ack_result) {
++  const auto weak_this = weak_factory_.GetWeakPtr();
+   GetRenderInputRouter()->GetLatencyTracker()->OnInputEventAck(
+       mouse_event.event, &mouse_event.latency, ack_result);
+   NotifyObserversOfInputEventAcks(ack_source, ack_result, mouse_event.event);
++  if (!weak_this) {
++    return;
++  }
+ 
+   // Give the delegate the ability to handle a mouse event that wasn't consumed
+   // by the renderer. eg. Back/Forward mouse buttons.
+@@ -2605,9 +2609,13 @@ void RenderWidgetHostImpl::OnKeyboardEventAck(
+     const input::NativeWebKeyboardEventWithLatencyInfo& event,
+     blink::mojom::InputEventResultSource ack_source,
+     blink::mojom::InputEventResultState ack_result) {
++  const auto weak_this = weak_factory_.GetWeakPtr();
+   GetRenderInputRouter()->GetLatencyTracker()->OnInputEventAck(
+       event.event, &event.latency, ack_result);
+   NotifyObserversOfInputEventAcks(ack_source, ack_result, event.event);
++  if (!weak_this) {
++    return;
++  }
+ 
+   bool processed =
+       (blink::mojom::InputEventResultState::kConsumed == ack_result);
+@@ -2744,8 +2752,12 @@ void RenderWidgetHostImpl::NotifyObserversOfInputEventWithSource(
+     const WebInputEvent& event,
+     input::InputEventSource source,
+     bool dispatched_to_renderer) {
++  auto weak_this = weak_factory_.GetWeakPtr();
+   for (auto& observer : input_event_observers_) {
+     observer.OnInputEvent(*this, event, source);
++    if (!weak_this) {
++      return;
++    }
+   }
+   if (dispatched_to_renderer) {
+     delegate_->DidReceiveInputEvent(this, event);
+@@ -2756,8 +2768,12 @@ void RenderWidgetHostImpl::NotifyObserversOfInputEventAcks(
+     blink::mojom::InputEventResultSource ack_source,
+     blink::mojom::InputEventResultState ack_result,
+     const WebInputEvent& event) {
++  auto weak_this = weak_factory_.GetWeakPtr();
+   for (auto& input_event_observer : input_event_observers_) {
+     input_event_observer.OnInputEventAck(*this, ack_source, ack_result, event);
++    if (!weak_this) {
++      return;
++    }
+   }
+ }
+ 
+diff --git a/content/test/mock_render_input_router.cc b/content/test/mock_render_input_router.cc
+index a99493a2ce5838a6be127a568257695afcd04858..33b80912576d789b8b516eaeb9d37e7d0e09a66a 100644
+--- a/content/test/mock_render_input_router.cc
++++ b/content/test/mock_render_input_router.cc
+@@ -22,7 +22,12 @@ MockRenderInputRouter::MockRenderInputRouter(
+   mock_widget_input_handler_ = std::make_unique<MockWidgetInputHandler>();
+ }
+ 
+-MockRenderInputRouter::~MockRenderInputRouter() = default;
++MockRenderInputRouter::~MockRenderInputRouter() {
++  // Destroy `input_router_` before `mock_widget_input_handler_` tears down
++  // pending `DispatchedEventMessage`s so their destructors do not deliver fake
++  // ACKs into a half-destroyed `RenderWidgetHostImpl`.
++  input_router_.reset();
++}
+ 
+ void MockRenderInputRouter::OnTouchEventAck(
+     const input::TouchEventWithLatencyInfo& event,

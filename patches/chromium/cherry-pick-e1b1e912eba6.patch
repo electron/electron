@@ -1,0 +1,191 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thomas Anderson <thomasanderson@chromium.org>
+Date: Mon, 16 Nov 2026 17:07:58 -0800
+Subject: [GTK] Fix dangling Asset reference in WindowFrameProviderGtk
+
+PaintWindowFrame() held a reference into the `assets_` cache across a
+call to GetFrameThicknessDip(), which can insert a new entry into the
+cache and invalidate that reference.
+
+Compute the frame thickness before taking the reference, and store the
+assets in a std::map so references stay valid as entries are added.
+
+Fixed: 585809454
+Change-Id: Iffb4b2c310d7beb5f1731acec5fd21e950472d2a
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8814153
+Reviewed-by: Lei Zhang <thestig@chromium.org>
+Commit-Queue: Thomas Anderson <thomasanderson@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1746298}
+
+Electron adaptation notes (43-x-y):
+- ui/gtk/BUILD.gn: on this branch the other GTK headers are still listed under sources (upstream had already moved them to public) and gtk_unittests has fewer sources; added only window_frame_provider_gtk.h to public (removed from sources) and window_frame_provider_gtk_unittest.cc to the test, plus any upstream test deps the new test needs that were missing here.
+
+diff --git a/ui/gtk/BUILD.gn b/ui/gtk/BUILD.gn
+index 6a963a05e1fb6a3794f369e28433761ce6f099e5..5f1c1e72d3a133f81ac0a7cda8ed9ee24a388439 100644
+--- a/ui/gtk/BUILD.gn
++++ b/ui/gtk/BUILD.gn
+@@ -80,6 +80,7 @@ component("gtk") {
+     "gtk_types.h",
+     "gtk_ui_factory.h",
+     "gtk_util.h",
++    "window_frame_provider_gtk.h",
+   ]
+ 
+   sources = [
+@@ -111,7 +112,6 @@ component("gtk") {
+     "settings_provider_gtk.cc",
+     "settings_provider_gtk.h",
+     "window_frame_provider_gtk.cc",
+-    "window_frame_provider_gtk.h",
+   ]
+ 
+   if (enable_printing) {
+@@ -206,15 +206,18 @@ if (use_gtk) {
+     sources = [
+       "gtk_util_unittest.cc",
+       "run_all_unittests.cc",
++      "window_frame_provider_gtk_unittest.cc",
+     ]
+ 
+     deps = [
+-      ":gtk",
+       "//base",
+       "//base/test:test_support",
+       "//testing/gtest",
++      "//ui/base",
+       "//ui/base/glib",
++      "//ui/gfx",
+       "//ui/linux:linux_ui",
++      ":gtk",
+     ]
+   }
+ } else {
+diff --git a/ui/gtk/window_frame_provider_gtk.cc b/ui/gtk/window_frame_provider_gtk.cc
+index 61fe2426fd4ec1689ed25d24a9a3565461650e12..00a7c9eeac94b1485c9f641fffdccfdfec2006de 100644
+--- a/ui/gtk/window_frame_provider_gtk.cc
++++ b/ui/gtk/window_frame_provider_gtk.cc
+@@ -307,11 +307,14 @@ void WindowFrameProviderGtk::PaintWindowFrame(gfx::Canvas* canvas,
+   gfx::ScopedCanvas scoped_canvas(canvas);
+   float scale = canvas->UndoDeviceScaleFactor();
+ 
++  // GetFrameThicknessDip() may add an entry to `assets_`, so call it before
++  // taking a reference to the asset for `scale`.
++  const gfx::Insets frame_thickness_dip = GetFrameThicknessDip();
+   const auto& asset = GetOrCreateAsset(scale);
+ 
+   const auto input_insets_px = gfx::ScaleToRoundedInsets(input_insets, scale);
+   auto effective_frame_thickness_px =
+-      gfx::ScaleToRoundedInsets(GetFrameThicknessDip(), scale);
++      gfx::ScaleToRoundedInsets(frame_thickness_dip, scale);
+   effective_frame_thickness_px.SetToMax(input_insets_px);
+ 
+   auto client_bounds_px = gfx::ScaleToRoundedRect(rect_dip, scale);
+diff --git a/ui/gtk/window_frame_provider_gtk.h b/ui/gtk/window_frame_provider_gtk.h
+index bac15be59594c30f6badc124b9ece259a1d4c6e8..f6af766d1cd84ce00e91bdd95d03fc10fc89dd5d 100644
+--- a/ui/gtk/window_frame_provider_gtk.h
++++ b/ui/gtk/window_frame_provider_gtk.h
+@@ -5,9 +5,11 @@
+ #ifndef UI_GTK_WINDOW_FRAME_PROVIDER_GTK_H_
+ #define UI_GTK_WINDOW_FRAME_PROVIDER_GTK_H_
+ 
++#include <map>
+ #include <optional>
+ 
+-#include "base/containers/flat_map.h"
++#include "base/component_export.h"
++#include "base/gtest_prod_util.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "ui/base/glib/scoped_gsignal.h"
+ #include "ui/gfx/geometry/insets.h"
+@@ -18,7 +20,8 @@ typedef struct _GtkSettings GtkSettings;
+ 
+ namespace gtk {
+ 
+-class WindowFrameProviderGtk : public ui::WindowFrameProvider {
++class COMPONENT_EXPORT(GTK) WindowFrameProviderGtk
++    : public ui::WindowFrameProvider {
+  public:
+   WindowFrameProviderGtk(ui::FrameType type,
+                          bool solid_frame,
+@@ -44,6 +47,9 @@ class WindowFrameProviderGtk : public ui::WindowFrameProvider {
+                         const gfx::Insets& input_insets) override;
+ 
+  private:
++  FRIEND_TEST_ALL_PREFIXES(WindowFrameProviderGtkTest,
++                           AssetReferencesStayValid);
++
+   // Data and metrics that depend on the scale.
+   struct Asset {
+     Asset();
+@@ -82,8 +88,9 @@ class WindowFrameProviderGtk : public ui::WindowFrameProvider {
+   std::optional<gfx::Insets> top_area_padding_dip_;
+   std::optional<gfx::Insets> top_area_border_dip_;
+ 
+-  // Cached bitmaps and metrics.
+-  base::flat_map<float, Asset> assets_;
++  // Cached bitmaps and metrics. A node-based map keeps references returned by
++  // GetOrCreateAsset() valid when other scales are added.
++  std::map<float, Asset> assets_;
+ 
+   // These signals invalidate the cache on change.
+   ScopedGSignal theme_name_signal_;
+diff --git a/ui/gtk/window_frame_provider_gtk_unittest.cc b/ui/gtk/window_frame_provider_gtk_unittest.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..3328171640a0cfb79e9c56f0d4f996babb7b7533
+--- /dev/null
++++ b/ui/gtk/window_frame_provider_gtk_unittest.cc
+@@ -0,0 +1,54 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/gtk/window_frame_provider_gtk.h"
++
++#include "testing/gtest/include/gtest/gtest.h"
++#include "ui/base/ui_base_types.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/size.h"
++
++namespace gtk {
++
++namespace {
++
++void PaintFrame(WindowFrameProviderGtk& provider, float scale) {
++  gfx::Canvas canvas(gfx::Size(200, 200), scale, /*is_opaque=*/false);
++  provider.PaintWindowFrame(&canvas, gfx::Rect(0, 0, 200, 200),
++                            /*top_area_height=*/40, /*focused=*/true,
++                            gfx::Insets());
++}
++
++}  // namespace
++
++// Painting at a non-1x scale before any metrics are cached must not use stale
++// cache entries.
++TEST(WindowFrameProviderGtkTest, PaintAtHighScaleBeforeMetricsCached) {
++  for (bool tiled : {false, true}) {
++    WindowFrameProviderGtk provider(ui::FrameType::kBrowser,
++                                    /*solid_frame=*/false, tiled,
++                                    /*maximized=*/false);
++    PaintFrame(provider, 2.0f);
++    PaintFrame(provider, 1.5f);
++    PaintFrame(provider, 1.0f);
++    EXPECT_GE(provider.GetFrameThicknessDip().left(), 0);
++  }
++}
++
++// PaintWindowFrame() holds a reference from GetOrCreateAsset() while other
++// scales may be added to the cache, so existing references must stay valid.
++TEST(WindowFrameProviderGtkTest, AssetReferencesStayValid) {
++  WindowFrameProviderGtk provider(ui::FrameType::kBrowser,
++                                  /*solid_frame=*/false, /*tiled=*/false,
++                                  /*maximized=*/false);
++  const auto* asset = &provider.GetOrCreateAsset(2.0f);
++  for (float scale : {1.0f, 1.25f, 1.5f, 1.75f, 3.0f}) {
++    provider.GetOrCreateAsset(scale);
++  }
++  EXPECT_EQ(asset, &provider.GetOrCreateAsset(2.0f));
++}
++
++}  // namespace gtk

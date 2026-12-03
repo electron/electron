@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nathan Sanchez <nathanasanchez@google.com>
+Date: Wed, 11 Nov 2026 12:01:40 -0500
+Subject: [Vulkan] Don't destroy descriptor pools on Imagination
+
+This intentionally leaks any pools which can't be destroyed safely on
+Imagination drivers due to VK_ERROR_OUT_OF_HOST_MEMORY or
+VK_ERROR_OUT_OF_DEVICE_MEMORY in vkAllocateDescriptorSets. This matches
+the approach Dawn took and is okay since we will mark the context lost
+anyways for Ganesh. This is necessary since vkDestroyDescriptorPool may
+be called before the device context is marked as lost due to the OOM.
+
+On Graphite, we currently don't mark the context as lost on OOM, however
+we should fail to allocate more descriptor pools on OOM and this fix
+mitigates the current issue of calling vkDestroyDescriptorPool on
+Imagination. Created crbug.com/584699258 for tracking setting the
+context as lost for when Graphite OOMs.
+
+Fixed: 580859133
+Bug: 580859133
+Change-Id: I26c55553d95e8e786297b06c1513df0365544577
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1423856
+Commit-Queue: Nathan Sanchez <nathanasanchez@google.com>
+Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+
+Electron adaptation notes (43-x-y):
+- src/gpu/graphite/vk/VulkanCaps.cpp: this branch has no `isImagination` local in
+  applyDriverCorrectnessWorkarounds(); added `const bool isImagination =
+  skgpu::kImagination_VkVendor == vendorID;` next to the other vendor locals (as upstream).
+- The 3-way merge also dragged in the unrelated SK_BUILD_FOR_ANDROID
+  fShaderCaps->fSubgroupMaximalReconvergence block (context from a later upstream CL, member
+  does not exist here); dropped it and kept only the fMustLeakDescriptorPoolOnError hunk.
+- src/gpu/ganesh/vk/GrVkDescriptorSetManager.cpp: DescriptorPoolManager::fPool is still a raw
+  `GrVkDescriptorPool*` here (upstream 98b4b23140 turned it into an sk_sp), so the upstream
+  `fPool.reset()` after markLeaked() is written as `fPool->unref(); fPool = nullptr;`, matching
+  how getNewPool()/freeGPUResources() release the pool on this branch.
+
+diff --git a/src/gpu/ganesh/vk/GrVkCaps.cpp b/src/gpu/ganesh/vk/GrVkCaps.cpp
+index 0d7c44126d17748ceff1ec31460cc61a033af09b..09caa7c6373e0b35c7b27a61335d411ff5439498 100644
+--- a/src/gpu/ganesh/vk/GrVkCaps.cpp
++++ b/src/gpu/ganesh/vk/GrVkCaps.cpp
+@@ -580,6 +580,12 @@ void GrVkCaps::applyDriverCorrectnessWorkarounds(const VkPhysicalDevicePropertie
+         fReuseScratchBuffers = false;
+     }
+ 
++    // On Imagination (PowerVR) drivers, when vkAllocateDescriptorSets fails with host or device
++    // OOM, the descriptor pool cannot be destroyed safely (crbug.com/549311485).
++    if (properties.vendorID == skgpu::kImagination_VkVendor) {
++        fMustLeakDescriptorPoolOnError = true;
++    }
++
+     ////////////////////////////////////////////////////////////////////////////
+     // GrCaps workarounds
+     ////////////////////////////////////////////////////////////////////////////
+diff --git a/src/gpu/ganesh/vk/GrVkCaps.h b/src/gpu/ganesh/vk/GrVkCaps.h
+index 74341dd4915d703c960396d12d726c67e9a848dd..dafc06c0ccead65bfdbcc1693fbc4849f82ef2f7 100644
+--- a/src/gpu/ganesh/vk/GrVkCaps.h
++++ b/src/gpu/ganesh/vk/GrVkCaps.h
+@@ -284,6 +284,8 @@ public:
+ 
+     bool supportsMemorylessAttachments() const { return fSupportsMemorylessAttachments; }
+ 
++    bool mustLeakDescriptorPoolOnError() const { return fMustLeakDescriptorPoolOnError; }
++
+ #if defined(GPU_TEST_UTILS)
+     std::vector<GrTest::TestFormatColorTypeCombination> getTestingCombinations() const override;
+ #endif
+@@ -494,6 +496,7 @@ private:
+     bool fMustLoadFullImageWithDiscardableMSAA = false;
+     bool fSupportsDiscardableMSAAForDMSAA = true;
+     bool fSupportsMemorylessAttachments = false;
++    bool fMustLeakDescriptorPoolOnError = false;
+ 
+     uint32_t fMaxDrawIndirectDrawCount = 0;
+ 
+diff --git a/src/gpu/ganesh/vk/GrVkDescriptorPool.cpp b/src/gpu/ganesh/vk/GrVkDescriptorPool.cpp
+index 754513b0a4e01d524628b0c290de7f62713d0cae..6b9b05554f28db78d79f6cbcb544b77d579d9e6d 100644
+--- a/src/gpu/ganesh/vk/GrVkDescriptorPool.cpp
++++ b/src/gpu/ganesh/vk/GrVkDescriptorPool.cpp
+@@ -48,7 +48,9 @@ bool GrVkDescriptorPool::isCompatible(VkDescriptorType type, uint32_t count) con
+ }
+ 
+ void GrVkDescriptorPool::freeGPUData() const {
+-    // Destroying the VkDescriptorPool will automatically free and delete any VkDescriptorSets
+-    // allocated from the pool.
+-    GR_VK_CALL(fGpu->vkInterface(), DestroyDescriptorPool(fGpu->device(), fDescPool, nullptr));
++    if (fDescPool != VK_NULL_HANDLE) {
++        // Destroying the VkDescriptorPool will automatically free and delete any VkDescriptorSets
++        // allocated from the pool.
++        GR_VK_CALL(fGpu->vkInterface(), DestroyDescriptorPool(fGpu->device(), fDescPool, nullptr));
++    }
+ }
+diff --git a/src/gpu/ganesh/vk/GrVkDescriptorPool.h b/src/gpu/ganesh/vk/GrVkDescriptorPool.h
+index 20cd95d5abb5ef32c5da68dc2be226fd50a17185..799788936c9af4a88e0966d7fc058d4517b187a4 100644
+--- a/src/gpu/ganesh/vk/GrVkDescriptorPool.h
++++ b/src/gpu/ganesh/vk/GrVkDescriptorPool.h
+@@ -29,6 +29,9 @@ public:
+ 
+     VkDescriptorPool descPool() const { return fDescPool; }
+ 
++    // Intentially leak the descriptor pool, done for Imagination drivers.
++    void markLeaked() { fDescPool = VK_NULL_HANDLE; }
++
+     // Returns whether or not this descriptor pool could be used, assuming it gets fully reset and
+     // not in use by another draw, to support the requested type and count.
+     bool isCompatible(VkDescriptorType type, uint32_t count) const;
+diff --git a/src/gpu/ganesh/vk/GrVkDescriptorSetManager.cpp b/src/gpu/ganesh/vk/GrVkDescriptorSetManager.cpp
+index 343827b735268ca9b83bf68a31b84a4e5674d416..71c8aa19e08401a2b41596ed146b271a7c4524da 100644
+--- a/src/gpu/ganesh/vk/GrVkDescriptorSetManager.cpp
++++ b/src/gpu/ganesh/vk/GrVkDescriptorSetManager.cpp
+@@ -359,7 +359,16 @@ bool GrVkDescriptorSetManager::DescriptorPoolManager::getNewDescriptorSet(GrVkGp
+     GR_VK_CALL_RESULT(gpu, result, AllocateDescriptorSets(gpu->device(),
+                                                           &dsAllocateInfo,
+                                                           ds));
+-    return result == VK_SUCCESS;
++    if (result != VK_SUCCESS) {
++        if (gpu->vkCaps().mustLeakDescriptorPoolOnError() &&
++            (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY)) {
++            fPool->markLeaked();
++            fPool->unref();
++            fPool = nullptr;
++        }
++        return false;
++    }
++    return true;
+ }
+ 
+ void GrVkDescriptorSetManager::DescriptorPoolManager::freeGPUResources(GrVkGpu* gpu) {
+diff --git a/src/gpu/graphite/vk/VulkanCaps.cpp b/src/gpu/graphite/vk/VulkanCaps.cpp
+index 5d68c8f43b33cb095aa376b2b10d3ac4c7f1e6f3..02bde76a2449c23e68bddf092c9615f2667cd50b 100644
+--- a/src/gpu/graphite/vk/VulkanCaps.cpp
++++ b/src/gpu/graphite/vk/VulkanCaps.cpp
+@@ -583,6 +583,7 @@ void VulkanCaps::applyDriverCorrectnessWorkarounds(const PhysicalDevicePropertie
+     const bool isARM = skgpu::kARM_VkVendor == vendorID;
+     const bool isIntel = skgpu::kIntel_VkVendor == vendorID;
+     const bool isQualcomm = skgpu::kQualcomm_VkVendor == vendorID;
++    const bool isImagination = skgpu::kImagination_VkVendor == vendorID;
+ 
+     const bool isARMProprietary = isARM && VK_DRIVER_ID_ARM_PROPRIETARY == driverID;
+     const bool isIntelWindowsProprietary =
+@@ -658,6 +659,12 @@ void VulkanCaps::applyDriverCorrectnessWorkarounds(const PhysicalDevicePropertie
+     if (isQualcommProprietary && driverVersion < skgpu::DriverVersion(512, 822)) {
+         fMSAARenderToSingleSampledSupport = false;
+     }
++
++    // On Imagination (PowerVR) drivers, when vkAllocateDescriptorSets fails with host or device
++    // OOM, the descriptor pool cannot be destroyed safely (crbug.com/549311485).
++    if (isImagination) {
++        fMustLeakDescriptorPoolOnError = true;
++    }
+ }
+ 
+ void VulkanCaps::initShaderCaps(const EnabledFeatures enabledFeatures, const uint32_t vendorID) {
+diff --git a/src/gpu/graphite/vk/VulkanCaps.h b/src/gpu/graphite/vk/VulkanCaps.h
+index 43557ef4b9512d35db87c68d2a7afee074fa70a6..71911de206ddeb99e31a2fc993da4e8e8536e52a 100644
+--- a/src/gpu/graphite/vk/VulkanCaps.h
++++ b/src/gpu/graphite/vk/VulkanCaps.h
+@@ -90,6 +90,7 @@ public:
+ 
+     bool mustLoadFullImageForMSAA() const { return fMustLoadFullImageForMSAA; }
+     bool sleepAfterLostDeviceWait() const { return fSleepAfterLostDeviceWait; }
++    bool mustLeakDescriptorPoolOnError() const { return fMustLeakDescriptorPoolOnError; }
+ 
+     bool supportsFrameBoundary() const { return fSupportsFrameBoundary; }
+ 
+@@ -222,6 +223,7 @@ private:
+     // Flags to enable workarounds for driver bugs
+     bool fMustLoadFullImageForMSAA = false;
+     bool fSleepAfterLostDeviceWait = false;
++    bool fMustLeakDescriptorPoolOnError = false;
+ 
+     skia_private::TArray<uint32_t> fQueueFamilyTimestampValidBits;
+     float fTimestampPeriod = 1.0f;
+diff --git a/src/gpu/graphite/vk/VulkanDescriptorPool.cpp b/src/gpu/graphite/vk/VulkanDescriptorPool.cpp
+index 484f2127488c7776e503abf707e79cf5517c0645..a1efd63a988f0e2e44c95322ff28009c68bc32a3 100644
+--- a/src/gpu/graphite/vk/VulkanDescriptorPool.cpp
++++ b/src/gpu/graphite/vk/VulkanDescriptorPool.cpp
+@@ -77,10 +77,12 @@ VulkanDescriptorPool::VulkanDescriptorPool(const VulkanSharedContext* context,
+         , fDescSetLayout(layout) {}
+ 
+ VulkanDescriptorPool::~VulkanDescriptorPool() {
+-    // Destroying the VkDescriptorPool will automatically free and delete any VkDescriptorSets
+-    // allocated from the pool.
+-    VULKAN_CALL(fSharedContext->interface(),
+-                DestroyDescriptorPool(fSharedContext->device(), fDescPool, nullptr));
++    if (fDescPool != VK_NULL_HANDLE) {
++        // Destroying the VkDescriptorPool will automatically free and delete any VkDescriptorSets
++        // allocated from the pool.
++        VULKAN_CALL(fSharedContext->interface(),
++                    DestroyDescriptorPool(fSharedContext->device(), fDescPool, nullptr));
++    }
+     if (fDescSetLayout != VK_NULL_HANDLE) {
+         VULKAN_CALL(fSharedContext->interface(),
+                     DestroyDescriptorSetLayout(fSharedContext->device(), fDescSetLayout, nullptr));
+diff --git a/src/gpu/graphite/vk/VulkanDescriptorPool.h b/src/gpu/graphite/vk/VulkanDescriptorPool.h
+index 1bc1835c54f1c498706d92636ef087bb3b2a9240..b05454c10550eac4380bf67e1bc2ae525c190178 100644
+--- a/src/gpu/graphite/vk/VulkanDescriptorPool.h
++++ b/src/gpu/graphite/vk/VulkanDescriptorPool.h
+@@ -32,6 +32,9 @@ public:
+ 
+     VkDescriptorPool descPool() { return fDescPool; }
+ 
++    // Intentially leak the descriptor pool, done for Imagination drivers.
++    void markLeaked() { fDescPool = VK_NULL_HANDLE; }
++
+     const VkDescriptorSetLayout* descSetLayout() {
+         SkASSERT(fDescSetLayout != VK_NULL_HANDLE);
+         return &fDescSetLayout;
+diff --git a/src/gpu/graphite/vk/VulkanDescriptorSet.cpp b/src/gpu/graphite/vk/VulkanDescriptorSet.cpp
+index d25080d554af95169a1b980bd825a39d4320cdff..0870e8c02da89a26388e4c965eb0702a05838729 100644
+--- a/src/gpu/graphite/vk/VulkanDescriptorSet.cpp
++++ b/src/gpu/graphite/vk/VulkanDescriptorSet.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "src/gpu/graphite/vk/VulkanDescriptorSet.h"
+ 
++#include "src/gpu/graphite/vk/VulkanCaps.h"
+ #include "src/gpu/graphite/vk/VulkanDescriptorPool.h"
+ #include "src/gpu/graphite/vk/VulkanGraphiteUtils.h"
+ #include "src/gpu/graphite/vk/VulkanSharedContext.h"
+@@ -15,6 +16,10 @@ namespace skgpu::graphite {
+ 
+ sk_sp<VulkanDescriptorSet> VulkanDescriptorSet::Make(const VulkanSharedContext* ctxt,
+                                                      const sk_sp<VulkanDescriptorPool>& pool) {
++    if (pool->descPool() == VK_NULL_HANDLE) {
++        return nullptr;
++    }
++
+     VkDescriptorSet descSet;
+     VkDescriptorSetAllocateInfo dsAllocateInfo = {};
+     dsAllocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+@@ -26,6 +31,10 @@ sk_sp<VulkanDescriptorSet> VulkanDescriptorSet::Make(const VulkanSharedContext*
+     VULKAN_CALL_RESULT(
+             ctxt, result, AllocateDescriptorSets(ctxt->device(), &dsAllocateInfo, &descSet));
+     if (result != VK_SUCCESS) {
++        if (ctxt->vulkanCaps().mustLeakDescriptorPoolOnError() &&
++            (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY)) {
++            pool->markLeaked();
++        }
+         return nullptr;
+     }
+     return sk_sp<VulkanDescriptorSet>(new VulkanDescriptorSet(ctxt, descSet, pool));

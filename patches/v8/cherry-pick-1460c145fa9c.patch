@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Victor Gomes <victorgomes@chromium.org>
+Date: Tue, 10 Nov 2026 15:18:49 +0100
+Subject: [M150] [maglev] Add SBXCHECK for predecessor index at merge points
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Original change's description:
+> [maglev] Add SBXCHECK for predecessor index at merge points
+>
+> Harden ProcessMergePointPredecessors with an SBXCHECK so orphaned
+> BasicBlockRefs cannot cause out-of-bounds Zone accesses.
+>
+> Fixed: 581676353
+> Change-Id: Id351a6c1b24505bc01e9c0034d1e7bfe676bf717
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8781202
+> Commit-Queue: Victor Gomes <victorgomes@chromium.org>
+> Auto-Submit: Victor Gomes <victorgomes@chromium.org>
+> Reviewed-by: Darius Mercadier <dmercadier@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#111959}
+
+(cherry picked from commit 0a81625b982aadde60b271e60fb2193e3f211a50)
+
+Bug: 590123651,581676353
+Change-Id: Id351a6c1b24505bc01e9c0034d1e7bfe676bf717
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8861144
+Reviewed-by: Victor Gomes <victorgomes@chromium.org>
+Commit-Queue: Victor Gomes <victorgomes@chromium.org>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Reviewed-by: Marja Hölttä <marja@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.0@{#167}
+Cr-Branched-From: 0c6c73eea6994260f0a1d88469708360ea60c660-refs/heads/15.0.245@{#1}
+Cr-Branched-From: 03d64f40934c058cd1c6d7e5cead5b757a4faedd-refs/heads/main@{#107679}
+
+diff --git a/src/maglev/maglev-graph-builder.cc b/src/maglev/maglev-graph-builder.cc
+index a1ddafb8324d0ab37c2d23ffcce119935462244f..5ed63052b5c50def2cd074f5eece9bfc914e48a3 100644
+--- a/src/maglev/maglev-graph-builder.cc
++++ b/src/maglev/maglev-graph-builder.cc
+@@ -17913,6 +17913,7 @@ void MaglevGraphBuilder::ProcessMergePointPredecessors(
+   }
+   BasicBlockRef* old_jump_targets = jump_targets.Reset();
+   while (old_jump_targets != nullptr) {
++    SBXCHECK_GE(predecessor_index, 0);
+     BasicBlock* predecessor = merge_state.predecessor_at(predecessor_index);
+     CHECK(predecessor);
+     ControlNode* control = predecessor->control_node();
+diff --git a/test/mjsunit/sandbox/regress-581676353.js b/test/mjsunit/sandbox/regress-581676353.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..3954954e1fd4da3e4f78111e084fa487481774c7
+--- /dev/null
++++ b/test/mjsunit/sandbox/regress-581676353.js
+@@ -0,0 +1,40 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --sandbox-testing --allow-natives-syntax --verify-bytecode-full
++
++function f(x) {
++  switch (x) {
++    case 0: return 1;
++    case 1: return 2;
++    case 2: return 3;
++    case 3: return 4;
++    case 4: return 5;
++    case 5: return 6;
++  }
++  return 0;
++}
++// Allocate feedback vector and populate embedded switch feedback naturally
++// without setting kManual tiering (since %InstallBytecode discards
++// FeedbackMetadata, which triggers a DCHECK in %OptimizeFunctionOnNextCall).
++for (let i = 0; i < 40; i++) f(0);
++
++const bc = %GetBytecode(f);
++if (bc) {
++  const bytes = new Uint8Array(bc.bytecode);
++  for (let i = 0; i + 5 < bytes.length; i++) {
++    if (bytes[i] === 0x0b && bytes[i + 1] === 0xf9 &&
++        bytes[i + 3] === 0x00 && bytes[i + 4] === 0x06 &&
++        bytes[i + 5] === 0x00) {
++      bytes[i] = 0x0e;      // LdaUndefined
++      bytes[i + 1] = 0x0e;  // LdaUndefined
++      break;
++    }
++  }
++  %InstallBytecode(f, bc);
++}
++
++for (let i = 0; i < 2000; i++) {
++  assertEquals(0, f("skip"));
++}

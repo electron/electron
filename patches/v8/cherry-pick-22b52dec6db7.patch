@@ -1,0 +1,508 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Igor Sheludko <ishell@chromium.org>
+Date: Thu, 5 Nov 2026 13:44:00 +0100
+Subject: [ic] Fix cross-context Object.create(..) and prototype access checks
+
+1. Restrict PrototypeInfo::object_create_map usage to prototypes
+   belonging to the current NativeContext so Object.create(prototype)
+   does not share cached maps across NativeContexts.
+2. Bail out in LookupForRead and StoreIC::LookupForWrite when
+   encountering an ACCESS_CHECK state on a prototype, since IC handlers
+   only support access checks on the lookup start object.
+
+Drive-by: Add MapRef::is_prototype_map() and
+MapRef::BelongsToSameNativeContextAs().
+
+Fixed: 577336108
+
+TAG=agy
+CONV=6f0d3260-8afa-45ce-b18b-a1cccf51ffc6
+
+Change-Id: I072bc7dd0dd3acf22e76c83edc426c8e630e680b
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8716448
+Reviewed-by: Toon Verwaest <verwaest@chromium.org>
+Commit-Queue: Igor Sheludko <ishell@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111692}
+
+Electron adaptation notes (43-x-y):
+- Ordering: this prerequisite CL (8716448) is picked AFTER its dependent CL 8774248 "[objects] Clear cached ObjectCreateMap on JSGlobalProxy map migration", which an earlier hand-port had already landed on this branch with a minimal inlined MapRef::BelongsToSameNativeContextAs(JSHeapBroker*, ContextRef) and a rewritten JSObjectRef::GetObjectCreateMap.
+- src/compiler/heap-refs.{h,cc}: the auto-merge produced the helper twice (the earlier inlined copy next to SharedFunctionInfoRef / is_stable(), and this CL's copy next to MapRef::native_context()). Removed the earlier inlined declaration and definition so the upstream helper exists exactly once at its upstream location (identical body).
+- src/compiler/heap-refs.cc JSObjectRef::GetObjectCreateMap: conflicted on the leftover `map_handle` line from the 8774248 hand-port. Resolved to the exact upstream text as it reads after BOTH CLs (65c72104ea9c): this CL's is_prototype_map()/BelongsToSameNativeContextAs early-outs, then ObjectCreateMap(kAcquireLoad) (the later CL removed the accessing_context argument from the acquire overload), then 8774248's post-load native-context check and JSGlobalProxy stable-map dependency; single `native_context` local.
+- src/objects/prototype-info.h / prototype-info-inl.h: conflicted with 8774248's ClearObjectCreateMap() and comment. Final shape matches upstream after both CLs: ClearObjectCreateMap(), ObjectCreateMap(AcquireLoadTag) without accessing_context (no DCHECK_IMPLIES, as 65c72104ea9c removed it), and ObjectCreateMap(Tagged<Context> accessing_context) with the DCHECK_IMPLIES; SetObjectCreateMap DCHECKs added as upstream.
+- src/compiler/access-info.cc AccessorAccessInfoHelper: upstream pre-image also tests JS_DEFERRED_MODULE_NAMESPACE_TYPE (from an unrelated CL); kept this branch's JS_MODULE_NAMESPACE_TYPE-only condition and applied only the DCHECK change to holder_map.is_prototype_map().
+- All other hunks (builtins-object-gen.cc, object.tq, code-stub-assembler.{h,cc}, ic.cc, map.cc, map.tq) merged cleanly; verified on this branch: Torque-generated LoadMapConstructorOrBackPointerOrNativeContext, exported Torque macro IsNativeContext, LoadContextElementNoCell/LoadJSFunctionPrototypeOrInitialMap, template-less Cast(), Map::BelongsToSameNativeContextAs(Tagged<Map>/Tagged<Context>), Map::prototype(), Isolate::raw_native_context(), LookupIterator::lookup_start_object(), Map::Bits3::IsPrototypeMapBit, HEAP_ACCESSOR_B.
+- test/mjsunit/regress/regress-577336108.js taken verbatim (Realm.owner and %HaveSameMap exist here).
+
+diff --git a/src/builtins/builtins-object-gen.cc b/src/builtins/builtins-object-gen.cc
+index 172ed56c071464568e2a55610b93a9779c5ae00f..26ce56592ec7cf97d254ee225e3c0d700b3dfde1 100644
+--- a/src/builtins/builtins-object-gen.cc
++++ b/src/builtins/builtins-object-gen.cc
+@@ -1283,12 +1283,15 @@ TF_BUILTIN(ObjectCreate, ObjectBuiltinsAssembler) {
+     BIND(&non_null_proto);
+     {
+       new_properties = EmptyFixedArrayConstant();
+-      map = LoadObjectFunctionInitialMap(native_context);
++      TNode<JSFunction> object_function = Cast(LoadContextElementNoCell(
++          native_context, Context::OBJECT_FUNCTION_INDEX));
++      map = CAST(LoadJSFunctionPrototypeOrInitialMap(object_function));
+       GotoIf(TaggedEqual(prototype, LoadMapPrototype(map.value())),
+              &instantiate_map);
++      TNode<Map> prototype_map = LoadMap(CAST(prototype));
+       // Try loading the prototype info.
+       TNode<PrototypeInfo> prototype_info =
+-          LoadMapPrototypeInfo(LoadMap(CAST(prototype)), &call_runtime);
++          LoadMapPrototypeInfo(prototype_map, &call_runtime);
+       Comment("Load ObjectCreateMap from PrototypeInfo");
+       TNode<HeapObject> derived_maps = CAST(LoadObjectField(
+           prototype_info, offsetof(PrototypeInfo, derived_maps_)));
+@@ -1300,6 +1303,20 @@ TF_BUILTIN(ObjectCreate, ObjectBuiltinsAssembler) {
+       TNode<MaybeObject> maybe_map = UncheckedCast<MaybeObject>(LoadObjectField(
+           derived_maps, IntPtrConstant(WeakArrayList::kHeaderSize)));
+       map = CAST(GetHeapObjectAssumeWeak(maybe_map, &call_runtime));
++      // Only use the cached map in PrototypeInfo if the prototype belongs to
++      // the same native context, matching Map::GetObjectCreateMap.
++      TNode<BoolT> is_same_context;
++      {
++        TNode<JSFunction> constructor =
++            CAST(LoadMapConstructorOrBackPointerOrNativeContext(map.value()));
++        // Given that we already have both object_function and the initial map,
++        // this is a faster version of BelongsToSameNativeContextAs.
++        is_same_context = TaggedEqual(constructor, object_function);
++        CSA_DCHECK(this, Word32Equal(is_same_context,
++                                     BelongsToSameNativeContextAs(
++                                         map.value(), native_context)));
++      }
++      GotoIfNot(is_same_context, &call_runtime);
+       Goto(&instantiate_map);
+     }
+ 
+diff --git a/src/builtins/object.tq b/src/builtins/object.tq
+index 5858aa8b4121d0396bb6b12b5599f059cad58d0f..f0363db464c8ba0ff4a1543a65a28257bc3140df 100644
+--- a/src/builtins/object.tq
++++ b/src/builtins/object.tq
+@@ -118,6 +118,18 @@ transitioning builtin CreateObjectWithoutProperties(
+               const theMap = MaybeObjectToStrong(derived_maps.objects[0])
+                   otherwise Runtime;
+               map = UnsafeCast<Map>(theMap);
++              // Only use the cached map in PrototypeInfo if the prototype
++              // belongs to the same native context, matching
++              // Map::GetObjectCreateMap.
++              // Given that we already have both objectFunction and the initial
++              // map, this is a faster version of BelongsToSameNativeContextAs.
++              const constructor =
++                  map.constructor_or_back_pointer_or_native_context;
++              const isSameContext: bool =
++                  TaggedEqual(constructor, objectFunction);
++              dcheck(
++                  isSameContext == BelongsToSameNativeContextAs(map, context));
++              if (!isSameContext) goto Runtime;
+             }
+           }
+         }
+diff --git a/src/codegen/code-stub-assembler.cc b/src/codegen/code-stub-assembler.cc
+index bef7e0c719f680917a785d037da1f2e600f299a3..a8c656241be3d0085b38244824773c4ae0bb35a3 100644
+--- a/src/codegen/code-stub-assembler.cc
++++ b/src/codegen/code-stub-assembler.cc
+@@ -12121,6 +12121,19 @@ TNode<Object> CodeStubAssembler::GetConstructor(TNode<Map> map) {
+   return var_maybe_constructor.value();
+ }
+ 
++TNode<BoolT> CodeStubAssembler::BelongsToSameNativeContextAs(
++    TNode<Map> map, TNode<Context> context) {
++  TNode<Map> context_meta_map = LoadMap(LoadMap(context));
++  // Make sure context_meta_map is both contextful and meta map.
++  CSA_DCHECK(this, TaggedEqual(context_meta_map, LoadMap(context_meta_map)));
++  CSA_DCHECK(
++      this, IsNativeContext(CAST(LoadMapConstructorOrBackPointerOrNativeContext(
++                context_meta_map))));
++
++  TNode<Map> this_meta_map = LoadMap(map);
++  return TaggedEqual(this_meta_map, context_meta_map);
++}
++
+ TNode<NativeContext> CodeStubAssembler::GetCreationContextFromMap(
+     TNode<Map> map, Label* if_bailout) {
+   TNode<Map> meta_map = LoadMap(map);
+diff --git a/src/codegen/code-stub-assembler.h b/src/codegen/code-stub-assembler.h
+index 06e8d2e398f4fa9a0d82ba09e218b8cf0cd67fc0..016e96ea02524665f929e9793eb2b9079abd1145 100644
+--- a/src/codegen/code-stub-assembler.h
++++ b/src/codegen/code-stub-assembler.h
+@@ -2274,6 +2274,8 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
+                                   const Function& materialize_target,
+                                   bool target_is_new);
+ 
++  TNode<BoolT> BelongsToSameNativeContextAs(TNode<Map> map,
++                                            TNode<Context> context);
+   TNode<NativeContext> GetCreationContextFromMap(TNode<Map> map,
+                                                  Label* if_bailout);
+   TNode<NativeContext> GetCreationContext(TNode<JSReceiver> receiver,
+diff --git a/src/compiler/access-info.cc b/src/compiler/access-info.cc
+index 2f1b74390c5999c24951dd6da91a6d1af3258d08..845e6455646ef33b99ce0807e21eef0bb2c4770d 100644
+--- a/src/compiler/access-info.cc
++++ b/src/compiler/access-info.cc
+@@ -54,8 +54,7 @@ bool CanInlinePropertyAccess(MapRef map, AccessMode access_mode) {
+   if (map.IsJSObjectMap()) {
+     if (map.is_dictionary_map()) {
+       if (!V8_DICT_PROPERTY_CONST_TRACKING_BOOL) return false;
+-      return access_mode == AccessMode::kLoad &&
+-             map.object()->is_prototype_map();
++      return access_mode == AccessMode::kLoad && map.is_prototype_map();
+     }
+     return !map.has_named_interceptor() &&
+            // TODO(verwaest): Allowlist contexts to which we have access.
+@@ -788,7 +787,7 @@ PropertyAccessInfo AccessorAccessInfoHelper(
+     MapRef holder_map, OptionalJSObjectRef holder, AccessMode access_mode,
+     AccessorsObjectGetter get_accessors) {
+   if (holder_map.instance_type() == JS_MODULE_NAMESPACE_TYPE) {
+-    DCHECK(holder_map.object()->is_prototype_map());
++    DCHECK(holder_map.is_prototype_map());
+     DirectHandle<PrototypeInfo> proto_info = broker->CanonicalPersistentHandle(
+         Cast<PrototypeInfo>(holder_map.object()->prototype_info()));
+     DirectHandle<JSModuleNamespace> module_namespace =
+@@ -921,7 +920,7 @@ PropertyAccessInfo AccessInfoFactory::ComputeDictionaryProtoAccessInfo(
+     InternalIndex dictionary_index, AccessMode access_mode,
+     PropertyDetails details) const {
+   CHECK(V8_DICT_PROPERTY_CONST_TRACKING_BOOL);
+-  DCHECK(holder.map(broker()).object()->is_prototype_map());
++  DCHECK(holder.map(broker()).is_prototype_map());
+   DCHECK_EQ(access_mode, AccessMode::kLoad);
+ 
+   // We can only inline accesses to constant properties.
+@@ -948,7 +947,7 @@ bool AccessInfoFactory::TryLoadPropertyDetails(
+     InternalIndex* index_out, PropertyDetails* details_out) const {
+   if (map.is_dictionary_map()) {
+     DCHECK(V8_DICT_PROPERTY_CONST_TRACKING_BOOL);
+-    DCHECK(map.object()->is_prototype_map());
++    DCHECK(map.is_prototype_map());
+ 
+     DisallowGarbageCollection no_gc;
+ 
+@@ -1211,7 +1210,7 @@ PropertyAccessInfo AccessInfoFactory::ComputePropertyAccessInfo(
+ 
+     if (V8_DICT_PROPERTY_CONST_TRACKING_BOOL && holder.has_value()) {
+       // At this point, we are past the first loop iteration.
+-      DCHECK(holder->object()->map()->is_prototype_map());
++      DCHECK(holder->map(broker()).is_prototype_map());
+       DCHECK(!holder->map(broker()).equals(receiver_map));
+ 
+       fast_mode_prototype_on_chain =
+diff --git a/src/compiler/heap-refs.cc b/src/compiler/heap-refs.cc
+index 2b8b66da3d3480ba1975ea7763ca92c818cefff3..d67771f202e07a77138bc50c63730a096d974c62 100644
+--- a/src/compiler/heap-refs.cc
++++ b/src/compiler/heap-refs.cc
+@@ -1781,6 +1781,8 @@ HEAP_ACCESSOR_B(Map, bit_field3, NumberOfOwnDescriptors,
+                 Map::Bits3::NumberOfOwnDescriptorsBits)
+ HEAP_ACCESSOR_B(Map, bit_field3, is_migration_target,
+                 Map::Bits3::IsMigrationTargetBit)
++HEAP_ACCESSOR_B(Map, bit_field3, is_prototype_map,
++                Map::Bits3::IsPrototypeMapBit)
+ BIMODAL_ACCESSOR_B(Map, bit_field3, is_extensible, Map::Bits3::IsExtensibleBit)
+ BIMODAL_ACCESSOR_B(Map, bit_field3, construction_counter,
+                    Map::Bits3::ConstructionCounterBits)
+@@ -1995,6 +1997,13 @@ NativeContextRef MapRef::native_context(JSHeapBroker* broker) const {
+   return MakeRefAssumeMemoryFence(broker, object()->native_context());
+ }
+ 
++bool MapRef::BelongsToSameNativeContextAs(JSHeapBroker* broker,
++                                          ContextRef context) const {
++  MapRef this_meta_map = map(broker);
++  MapRef context_meta_map = context.map(broker).map(broker);
++  return this_meta_map.equals(context_meta_map);
++}
++
+ OptionalHeapObjectRef MapRef::GetBackPointer(JSHeapBroker* broker) const {
+   // Keep in sync with Map::GetBackpointer.
+   OptionalObjectRef maybe_bptr =
+@@ -2672,21 +2681,15 @@ int SharedFunctionInfoRef::
+   return object()->internal_formal_parameter_count_without_receiver();
+ }
+ 
+-bool MapRef::BelongsToSameNativeContextAs(JSHeapBroker* broker,
+-                                          ContextRef context) const {
+-  MapRef this_meta_map = map(broker);
+-  MapRef context_meta_map = context.map(broker).map(broker);
+-  return this_meta_map.equals(context_meta_map);
+-}
+-
+ OptionalMapRef JSObjectRef::GetObjectCreateMap(JSHeapBroker* broker) const {
+   MapRef map_ref = map(broker);
+-  DirectHandle<Map> map_handle = map_ref.object();
+   // Note: implemented as an acquire-load.
+-  if (!map_handle->is_prototype_map()) return {};
++  if (!map_ref.is_prototype_map()) return {};
++  NativeContextRef native_context = broker->target_native_context();
++  if (!map_ref.BelongsToSameNativeContextAs(broker, native_context)) return {};
+ 
+   DirectHandle<Object> maybe_proto_info = broker->CanonicalPersistentHandle(
+-      map_handle->prototype_info(kAcquireLoad));
++      map_ref.object()->prototype_info(kAcquireLoad));
+   if (!IsPrototypeInfo(*maybe_proto_info)) return {};
+ 
+   Tagged<MaybeObject> maybe_object_create_map =
+@@ -2697,7 +2700,6 @@ OptionalMapRef JSObjectRef::GetObjectCreateMap(JSHeapBroker* broker) const {
+       maybe_object_create_map.GetHeapObjectAssumeWeak(), kAssumeMemoryFence));
+   // A JSGlobalProxy might have navigated concurrently on the main thread and
+   // populated PrototypeInfo with a map from a different native context.
+-  NativeContextRef native_context = broker->target_native_context();
+   if (!object_create_map.BelongsToSameNativeContextAs(broker, native_context)) {
+     return {};
+   }
+diff --git a/src/compiler/heap-refs.h b/src/compiler/heap-refs.h
+index 21cba2381581c482eb7f9c89f7236e93d851ea06..39e91bd1d1c022fa62cf3f17d12351e7b1488ed8 100644
+--- a/src/compiler/heap-refs.h
++++ b/src/compiler/heap-refs.h
+@@ -960,8 +960,6 @@ class V8_EXPORT_PRIVATE MapRef : public HeapObjectRef {
+   int UnusedPropertyFields() const;
+   ElementsKind elements_kind() const;
+   bool is_stable() const;
+-  bool BelongsToSameNativeContextAs(JSHeapBroker* broker,
+-                                    ContextRef context) const;
+   bool is_constructor() const;
+   bool is_access_check_needed() const;
+   bool is_deprecated() const;
+@@ -978,6 +976,7 @@ class V8_EXPORT_PRIVATE MapRef : public HeapObjectRef {
+   int construction_counter() const;
+   bool is_migration_target() const;
+   bool is_extensible() const;
++  bool is_prototype_map() const;
+   bool supports_fast_array_iteration(JSHeapBroker* broker) const;
+   bool supports_fast_array_resize(JSHeapBroker* broker) const;
+   bool is_abandoned_prototype_map() const;
+@@ -1025,6 +1024,8 @@ class V8_EXPORT_PRIVATE MapRef : public HeapObjectRef {
+   MapRef FindRootMap(JSHeapBroker* broker) const;
+   OptionalObjectRef GetConstructor(JSHeapBroker* broker) const;
+   NativeContextRef native_context(JSHeapBroker* broker) const;
++  bool BelongsToSameNativeContextAs(JSHeapBroker* broker,
++                                    ContextRef context) const;
+ };
+ 
+ struct HolderLookupResult {
+diff --git a/src/ic/ic.cc b/src/ic/ic.cc
+index b79a436e8e9fd8db41917949f7c1b7165142cac8..51c0c070542f415985c67aff720df2493cfe2b0c 100644
+--- a/src/ic/ic.cc
++++ b/src/ic/ic.cc
+@@ -225,8 +225,13 @@ static void LookupForRead(LookupIterator* it, bool is_has_property) {
+         continue;
+       }
+       case LookupIterator::ACCESS_CHECK:
+-        // ICs know how to perform access checks on global proxies.
+-        if (!IsAccessCheckNeeded(*it->GetHolder<JSObject>())) continue;
++        // ICs only support access checks on the lookup start object (when it
++        // is a global proxy), not on objects in the prototype chain.
++        if (it->GetHolder<JSObject>().is_identical_to(
++                it->lookup_start_object()) &&
++            !IsAccessCheckNeeded(*it->GetHolder<JSObject>())) {
++          continue;
++        }
+         return;
+       case LookupIterator::MODULE_NAMESPACE: {
+         if (JSDeferredModuleNamespace::TriggersEvaluation(it)) {
+@@ -2039,8 +2044,13 @@ bool StoreIC::LookupForWrite(LookupIterator* it, DirectHandle<Object> value,
+         continue;
+       }
+       case LookupIterator::ACCESS_CHECK:
+-        // ICs know how to perform access checks on global proxies.
+-        if (!IsAccessCheckNeeded(*it->GetHolder<JSObject>())) continue;
++        // ICs only support access checks on the lookup start object (when it
++        // is a global proxy), not on objects in the prototype chain.
++        if (it->GetHolder<JSObject>().is_identical_to(
++                it->lookup_start_object()) &&
++            !IsAccessCheckNeeded(*it->GetHolder<JSObject>())) {
++          continue;
++        }
+         return false;
+       case LookupIterator::ACCESSOR:
+         return !it->IsReadOnly();
+diff --git a/src/objects/map.cc b/src/objects/map.cc
+index b7a2c73ad5e6c4e93d49186499e9985712aaeb19..806975f5deae81028b86ea75f2152890672477d1 100644
+--- a/src/objects/map.cc
++++ b/src/objects/map.cc
+@@ -979,18 +979,21 @@ DirectHandle<Map> Map::GetObjectCreateMap(Isolate* isolate,
+     if (!js_prototype->map()->is_prototype_map()) {
+       JSObject::OptimizeAsPrototype(js_prototype);
+     }
+-    DirectHandle<PrototypeInfo> info =
+-        Map::GetOrCreatePrototypeInfo(js_prototype, isolate);
+-    // TODO(verwaest): Use inobject slack tracking for this map.
+-    Tagged<HeapObject> map_obj;
+-    if (info->ObjectCreateMap().GetHeapObjectIfWeak(&map_obj)) {
+-      map = direct_handle(Cast<Map>(map_obj), isolate);
+-    } else {
+-      map = Map::CopyInitialMap(isolate, map);
+-      Map::SetPrototype(isolate, map, prototype);
+-      PrototypeInfo::SetObjectCreateMap(info, map, isolate);
++    if (js_prototype->map()->BelongsToSameNativeContextAs(isolate->context())) {
++      DirectHandle<PrototypeInfo> info =
++          Map::GetOrCreatePrototypeInfo(js_prototype, isolate);
++      // TODO(verwaest): Use inobject slack tracking for this map.
++      Tagged<HeapObject> map_obj;
++      if (info->ObjectCreateMap(isolate->context())
++              .GetHeapObjectIfWeak(&map_obj)) {
++        map = direct_handle(Cast<Map>(map_obj), isolate);
++      } else {
++        map = Map::CopyInitialMap(isolate, map);
++        Map::SetPrototype(isolate, map, prototype);
++        PrototypeInfo::SetObjectCreateMap(info, map, isolate);
++      }
++      return map;
+     }
+-    return map;
+   }
+ 
+   return Map::TransitionRootMapToPrototypeForNewObject(isolate, map, prototype);
+diff --git a/src/objects/map.tq b/src/objects/map.tq
+index a32cb5bdc32ecfe48a0b885b900acefcf763767c..2dfee27653f81d59e3794f0abce1c3f7b599a63b 100644
+--- a/src/objects/map.tq
++++ b/src/objects/map.tq
+@@ -141,3 +141,4 @@ macro IsSimpleObjectMap(map: Map): bool {
+ }
+ 
+ extern macro IsSpecialReceiverInstanceType(InstanceType): bool;
++extern macro BelongsToSameNativeContextAs(Map, Context): bool;
+diff --git a/src/objects/prototype-info-inl.h b/src/objects/prototype-info-inl.h
+index 33c29749d45b6891c7004cf33a2d140109ea19c1..858b7639e314c51485019dce6fd33988ee42b4cd 100644
+--- a/src/objects/prototype-info-inl.h
++++ b/src/objects/prototype-info-inl.h
+@@ -103,7 +103,8 @@ void PrototypeInfo::set_cached_handler(int index,
+   cached_handler_[index].store(this, value, mode);
+ }
+ 
+-Tagged<MaybeObject> PrototypeInfo::ObjectCreateMap() {
++Tagged<MaybeObject> PrototypeInfo::ObjectCreateMap(
++    Tagged<Context> accessing_context) {
+   auto derived = derived_maps();
+   if (IsUndefined(derived)) {
+     return Tagged<MaybeObject>();
+@@ -113,6 +114,9 @@ Tagged<MaybeObject> PrototypeInfo::ObjectCreateMap() {
+   DCHECK_GT(derived_list->length().value(), 0);
+   Tagged<MaybeObject> el = derived_list->Get(0);
+   DCHECK(el.IsWeakOrCleared());
++  DCHECK_IMPLIES(!el.IsCleared(),
++                 Cast<Map>(el.GetHeapObjectAssumeWeak())
++                     ->BelongsToSameNativeContextAs(accessing_context));
+   return el;
+ }
+ 
+@@ -142,6 +146,8 @@ void PrototypeInfo::ClearObjectCreateMap() {
+ void PrototypeInfo::SetObjectCreateMap(DirectHandle<PrototypeInfo> info,
+                                        DirectHandle<Map> map,
+                                        Isolate* isolate) {
++  DCHECK(map->BelongsToSameNativeContextAs(isolate->raw_native_context()));
++  DCHECK(map->BelongsToSameNativeContextAs(map->prototype()->map()));
+   if (IsUndefined(info->derived_maps())) {
+     Tagged<WeakArrayList> derived = *isolate->factory()->NewWeakArrayList(1);
+     derived->Set(0, MakeWeak(*map));
+diff --git a/src/objects/prototype-info.h b/src/objects/prototype-info.h
+index b88d56980e454f42969d24f898eec1032a652a73..a599c087ae2d156ad744b0ed8127c56fbbc1f3a0 100644
+--- a/src/objects/prototype-info.h
++++ b/src/objects/prototype-info.h
+@@ -86,7 +86,7 @@ V8_OBJECT class PrototypeInfo : public Struct {
+   // new native context, the caller must verify that the returned map belongs to
+   // the expected native context.
+   inline Tagged<MaybeObject> ObjectCreateMap(AcquireLoadTag);
+-  inline Tagged<MaybeObject> ObjectCreateMap();
++  inline Tagged<MaybeObject> ObjectCreateMap(Tagged<Context> accessing_context);
+ 
+   static inline void AddDerivedMap(DirectHandle<PrototypeInfo> info,
+                                    DirectHandle<Map> to, Isolate* isolate);
+diff --git a/test/mjsunit/regress/regress-577336108.js b/test/mjsunit/regress/regress-577336108.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..130aa3dac4168afb5814de99e11709f56893e8a4
+--- /dev/null
++++ b/test/mjsunit/regress/regress-577336108.js
+@@ -0,0 +1,95 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax
++
++const r = Realm.create();
++const [scope, sub_scope] = Realm.eval(r, `
++  var secret = 1234;
++  var scope = Object.create(globalThis);
++  var sub_scope = Object.create(scope);
++  function rd(o) { return o.secret; }
++  function has(o) { return 'secret' in o; }
++  function wr(o, v) { o.secret = v; }
++  function wr_new(o, v) { o.new_prop = v; }
++  %PrepareFunctionForOptimization(rd);
++  %PrepareFunctionForOptimization(has);
++  %PrepareFunctionForOptimization(wr);
++  %PrepareFunctionForOptimization(wr_new);
++  for (var i = 0; i < 12; i++) {
++    var s = {};
++    s['p' + i] = 1;
++    rd(s);
++    has(s);
++    wr(s, 1);
++  }
++  rd(scope);
++  rd(sub_scope);
++  has(scope);
++  has(sub_scope);
++  wr(Object.create(globalThis), 1234);
++  wr(Object.create(scope), 1234);
++  wr_new(Object.create(globalThis), 1);
++  [scope, sub_scope];
++`);
++
++const g = Realm.global(r);
++const current_realm = Realm.current();
++
++function rd2(o) { return o.secret; }
++function has2(o) { return 'secret' in o; }
++function wr2(o, v) { o.secret = v; }
++%PrepareFunctionForOptimization(rd2);
++%PrepareFunctionForOptimization(has2);
++%PrepareFunctionForOptimization(wr2);
++for (let i = 0; i < 12; i++) {
++  const s = {};
++  s['p' + i] = 1;
++  rd2(s);
++  has2(s);
++  wr2(s, 1);
++}
++
++// 1. Builtin Object.create with cross-realm prototype.
++const o2 = Object.create(g);
++assertEquals(current_realm, Realm.owner(o2));
++assertThrows(() => rd2(o2), TypeError);
++assertThrows(() => has2(o2), TypeError);
++assertThrows(() => wr2(o2, 42), TypeError);
++
++// 2. Optimized Object.create with constant cross-realm prototype
++// (tests JSCreateLowering::ReduceJSCreateObject / JSObjectRef::GetObjectCreateMap).
++function createWithConstantProto() {
++  return Object.create(g);
++}
++%PrepareFunctionForOptimization(createWithConstantProto);
++assertEquals(current_realm, Realm.owner(createWithConstantProto()));
++%OptimizeFunctionOnNextCall(createWithConstantProto);
++const o3 = createWithConstantProto();
++assertEquals(current_realm, Realm.owner(o3));
++assertThrows(() => rd2(o3), TypeError);
++
++// 3. Optimized Object.create with dynamic cross-realm prototype
++// (tests CreateObjectWithoutProperties in object.tq).
++function createWithDynamicProto(proto) {
++  return Object.create(proto);
++}
++%PrepareFunctionForOptimization(createWithDynamicProto);
++assertEquals(current_realm, Realm.owner(createWithDynamicProto({})));
++assertEquals(current_realm, Realm.owner(createWithDynamicProto(g)));
++%OptimizeFunctionOnNextCall(createWithDynamicProto);
++const o4 = createWithDynamicProto(g);
++assertEquals(current_realm, Realm.owner(o4));
++assertTrue(%HaveSameMap(o2, o3));
++assertTrue(%HaveSameMap(o2, o4));
++assertThrows(() => rd2(o4), TypeError);
++
++// 4. Direct access to cross-realm objects with globalThis on their prototype
++// chain (both direct and indirect prototype).
++assertThrows(() => rd2(scope), TypeError);
++assertThrows(() => rd2(sub_scope), TypeError);
++assertThrows(() => has2(scope), TypeError);
++assertThrows(() => has2(sub_scope), TypeError);
++assertThrows(() => wr2(scope, 42), TypeError);
++assertThrows(() => wr2(sub_scope, 42), TypeError);

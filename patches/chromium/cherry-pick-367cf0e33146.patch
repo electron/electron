@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Thu, 26 Nov 2026 18:30:21 -0800
+Subject: [M150-LTS] Copy style attribute in FormatBlockCommand
+
+When replacing a block element, FormatBlockCommand::FormatRange passed
+the const AtomicString& from getAttribute(kStyleAttr) directly into
+setAttribute() on the new block. If WillModifyAttribute() pauses on a
+DevTools DOM breakpoint and script mutates the original element's
+attributes, its AttributeVector can reallocate and leave that reference
+dangling across AppendAttributeInternal(), so hold a local AtomicString
+copy before calling setAttribute().
+
+NO_IFTTT = This CL is to cherry-pick the patch to the M150 branch.
+
+(cherry picked from commit 9523f6f8281809cdfa8173c605bfa358f85e2a7b)
+
+Fixed: 580510975
+Change-Id: I06bf684d5023b465464665220c3780aeeb12b520
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8800723
+Commit-Queue: Dan Clark <daniec@microsoft.com>
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1744769}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8827648
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Reviewed-by: Fahad Mansoor <fahadmansoor@google.com>
+Reviewed-by: Dan Clark <daniec@microsoft.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4683}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/third_party/blink/renderer/core/editing/commands/format_block_command.cc b/third_party/blink/renderer/core/editing/commands/format_block_command.cc
+index 83793ad21db7f370b5dc735c7c3c0f138c4ea58f..09cc52e6c387765475072cb9d0080d67f3976ce1 100644
+--- a/third_party/blink/renderer/core/editing/commands/format_block_command.cc
++++ b/third_party/blink/renderer/core/editing/commands/format_block_command.cc
+@@ -144,9 +144,11 @@ void FormatBlockCommand::FormatRange(
+   if (outer_block != node_after_insertion_position &&
+       To<HTMLElement>(node_after_insertion_position)
+           ->hasAttribute(html_names::kStyleAttr)) {
+-    block_element->setAttribute(html_names::kStyleAttr,
+-                                To<HTMLElement>(node_after_insertion_position)
+-                                    ->getAttribute(html_names::kStyleAttr));
++    // Hold a copy: `setAttribute()` can pause in the debugger and reallocate
++    // `node_after_insertion_position`'s attribute storage.
++    const AtomicString style = To<HTMLElement>(node_after_insertion_position)
++                                   ->getAttribute(html_names::kStyleAttr);
++    block_element->setAttribute(html_names::kStyleAttr, style);
+   }
+ 
+   GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
+diff --git a/third_party/blink/web_tests/inspector-protocol/debugger/domdebugger-attribute-modified-mutation-during-pause-expected.txt b/third_party/blink/web_tests/inspector-protocol/debugger/domdebugger-attribute-modified-mutation-during-pause-expected.txt
+index 8df20dab17593f2c654b2e19c2c375826ad14859..b6e5a7604bdae845f73d06e2f5e186b069f2653f 100644
+--- a/third_party/blink/web_tests/inspector-protocol/debugger/domdebugger-attribute-modified-mutation-during-pause-expected.txt
++++ b/third_party/blink/web_tests/inspector-protocol/debugger/domdebugger-attribute-modified-mutation-during-pause-expected.txt
+@@ -3,4 +3,10 @@ t after grow: updated-after-grow
+ t after shrink: updated-after-shrink
+ t after remove during set: updated-after-remove
+ has t after shrink during remove: false
++New block before style copy: DIV
++New block attributes: []
++Paused before style copy: attribute-modified
++Paused on new block: true
++Source attribute storage mutated: 8 -> 72
++Block after style copy: <div style="color:red">text</div>
+ 
+diff --git a/third_party/blink/web_tests/inspector-protocol/debugger/domdebugger-attribute-modified-mutation-during-pause.js b/third_party/blink/web_tests/inspector-protocol/debugger/domdebugger-attribute-modified-mutation-during-pause.js
+index f98675eb6d7da166bac32d62f52395d418e337e0..711180de9d946af98816a8b5c04f2fc3f24b9233 100644
+--- a/third_party/blink/web_tests/inspector-protocol/debugger/domdebugger-attribute-modified-mutation-during-pause.js
++++ b/third_party/blink/web_tests/inspector-protocol/debugger/domdebugger-attribute-modified-mutation-during-pause.js
+@@ -91,5 +91,62 @@
+   await dp.Debugger.resume();
+   testRunner.log('has t after shrink during remove: ' + await evalPromise);
+ 
++  await dp.DOMDebugger.removeDOMBreakpoint(
++      {nodeId, type: 'attribute-modified'});
++  await session.evaluate(`(() => {
++    document.body.innerHTML =
++        '<div contenteditable id="host">' +
++        '<p id="orig" style="color:red" a1="1" a2="2" a3="3" a4="4" a5="5">' +
++        'text</p></div>';
++    window.orig = document.getElementById('orig');
++    window.orig.setAttribute('a6', '6');
++    const range = document.createRange();
++    range.selectNodeContents(window.orig);
++    getSelection().removeAllRanges();
++    getSelection().addRange(range);
++  })()`);
++  const {result: {root}} = await dp.DOM.getDocument();
++  const {result: {nodeId: hostId}} =
++      await dp.DOM.querySelector({nodeId: root.nodeId, selector: '#host'});
++  await dp.DOMDebugger.setDOMBreakpoint(
++      {nodeId: hostId, type: 'subtree-modified'});
++
++  pausedPromise = dp.Debugger.oncePaused();
++  evalPromise = session.evaluate(`(() => {
++    document.execCommand('formatBlock', false, 'div');
++    return document.getElementById('host').innerHTML;
++  })()`);
++  await pausedPromise;
++  pausedPromise = dp.Debugger.oncePaused();
++  await dp.Debugger.resume();
++  const {params: {data}} = await pausedPromise;
++  const {result: {node: block}} =
++      await dp.DOM.describeNode({nodeId: data.targetNodeId});
++  testRunner.log('New block before style copy: ' + block.nodeName);
++  testRunner.log('New block attributes: ' + JSON.stringify(block.attributes));
++  await dp.DOMDebugger.setDOMBreakpoint(
++      {nodeId: block.nodeId, type: 'attribute-modified'});
++  await dp.DOMDebugger.removeDOMBreakpoint(
++      {nodeId: hostId, type: 'subtree-modified'});
++
++  pausedPromise = dp.Debugger.oncePaused();
++  await dp.Debugger.resume();
++  const {params: {data: attributeData}} = await pausedPromise;
++  testRunner.log('Paused before style copy: ' + attributeData.type);
++  testRunner.log('Paused on new block: ' +
++                 (attributeData.nodeId === block.nodeId));
++  testRunner.log('Source attribute storage mutated: ' +
++                 await session.evaluate(`(() => {
++    const before = window.orig.attributes.length;
++    for (let i = 0; i < 64; ++i) {
++      window.orig.setAttribute('extra' + i, 'v');
++    }
++    return before + ' -> ' + window.orig.attributes.length;
++  })()`));
++  await dp.DOMDebugger.removeDOMBreakpoint(
++      {nodeId: block.nodeId, type: 'attribute-modified'});
++  await dp.Debugger.resume();
++  testRunner.log('Block after style copy: ' + await evalPromise);
++
+   testRunner.completeTest();
+ })

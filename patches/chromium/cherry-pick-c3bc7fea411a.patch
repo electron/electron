@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kai Ninomiya <kainino@chromium.org>
+Date: Mon, 16 Nov 2026 15:27:24 -0800
+Subject: Add some WebGL expectations for FYI
+
+No-Try: true
+Bug: 576731808, 577781532
+Change-Id: Ic6c50ebd6449180b8b3b83b0edadfe99f38a9c9d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8826852
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: Kai Ninomiya <kainino@chromium.org>
+Benign-Change: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: Kai Ninomiya <kainino@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1746215}
+
+Electron adaptation notes (43-x-y):
+- webgl2_conformance_expectations.txt: this branch has no "Pixel 11 Pro XL" section (dragged in as context); added only the two new expectation lines.
+
+diff --git a/content/test/gpu/gpu_tests/test_expectations/webgl2_conformance_expectations.txt b/content/test/gpu/gpu_tests/test_expectations/webgl2_conformance_expectations.txt
+index 8560d96369cea438484ca39593a99c2d1d051fd7..aedbe0981953903f3617ba2edc558ac7fd0d96b2 100644
+--- a/content/test/gpu/gpu_tests/test_expectations/webgl2_conformance_expectations.txt
++++ b/content/test/gpu/gpu_tests/test_expectations/webgl2_conformance_expectations.txt
+@@ -912,6 +912,12 @@ crbug.com/446941342 [ android android-pixel-10 ] deqp/functional/gles3/shaderstr
+ crbug.com/513192891 [ android android-pixel-10 ] conformance/rendering/out-of-bounds-array-buffers.html [ Failure ]
+ crbug.com/513192894 [ android android-pixel-10 ] conformance2/textures/misc/tex-unpack-params.html [ Failure ]
+ 
++# Pixel 11 Pro XL (FYI).
++crbug.com/576731808 [ android android-pixel-11-pro-xl angle-opengles passthrough ] deqp/functional/gles3/texturespecification/texsubimage2d_pbo_2d_00.html [ Failure ]
++
++# Intentionally sub-standard limit value, for a workaround.
++crbug.com/577781532 [ android android-pixel-11-pro-xl ] deqp/functional/gles3/integerstatequery.html [ Failure ]
++
+ ############################
+ # Android Desktop failures #
+ ############################

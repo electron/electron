@@ -1,0 +1,303 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charlie Lao <cclao@google.com>
+Date: Fri, 6 Nov 2026 17:16:51 -0800
+Subject: Vulkan: Don't reformat image to new base level's format
+
+When the base level of a texture changes, respecifyImageStorage()
+decides whether to reformat the current image by comparing its actual
+format with that of the new base level.  This reformat path exists to
+convert the image to its renderable fallback format.  However, if the
+new base level has a different format than the levels held in the
+image, the image's data was converted to the new base level's format
+and staged back to the image's own levels.
+
+For example, with level 0 as RGBA8 and level 1 as RG8, changing the
+base level from 0 to 1 converted level 0's data to RG8.  Changing it
+back to 0 created a new RGBA8 image, in which the RG8 update was
+skipped as incompatible.  Level 0 was thus never written, and since it
+was considered initialized, no robust init clear was staged either,
+leaving stale memory to be sampled.
+
+This change makes the reformat decision and conversion use the image's
+own format.  If the base level changes to a level with a different
+format, the image's levels are now preserved as they are.  If the
+image's format switches to its renderable fallback format, its levels
+are still converted to that format.  Simply skipping the reformat when
+the two formats differ is not enough: the texture may become renderable
+while the base level is at a level with a different format, in which
+case the image's levels must still be converted to their fallback
+format.  A test is added for each scenario.
+
+Bug: chromium:580842459
+Change-Id: If7a79666c09e8a3ebef0e92c623175200e55355d
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8826132
+Commit-Queue: Charlie Lao <cclao@google.com>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+
+Electron adaptation notes (43-x-y):
+- TextureVk::respecifyImageStorage(): this branch still has the pre-refactor single `if` (no
+  enabledLevelCount/dstFormat/canReformatImage locals). Only the format source was switched from
+  getBaseLevelFormat() to renderer->getFormat(mImage->getIntendedFormatID()), together with the
+  upstream comment; the existing condition and reinitImageAsRenderable(contextVk, format) call are
+  unchanged.
+
+diff --git a/src/libANGLE/renderer/vulkan/TextureVk.cpp b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+index ff81fd04b22e37e0bd70e22358080cdcfc890163..747203c4a200f1e407bb89c79daa2f02b158eccc 100644
+--- a/src/libANGLE/renderer/vulkan/TextureVk.cpp
++++ b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+@@ -3322,7 +3322,15 @@ angle::Result TextureVk::respecifyImageStorage(ContextVk *contextVk)
+     }
+     else
+     {
+-        const vk::Format &format = getBaseLevelFormat(contextVk->getRenderer());
++        // Reformat the image only if its own format now requires a different actual format, i.e.
++        // the texture has switched to a renderable fallback format.  Note that the format of the
++        // image is used and not that of the base level.  If the base level has changed to a level
++        // with a different format, the image still holds the data of the previous levels, which
++        // must be preserved in their own format.  Converting them to the new base level's format
++        // would stage updates that are incompatible with those levels, leaving them uninitialized
++        // once the image is recreated for them.
++        const vk::Format &format =
++            contextVk->getRenderer()->getFormat(mImage->getIntendedFormatID());
+         if (mImage->getActualFormatID() !=
+                 format.getActualImageFormatID(getRequiredFormatSupport()) &&
+             mImage->getLevelCount() == getMipLevelCount(ImageMipLevels::EnabledLevels))
+diff --git a/src/tests/angle_end2end_tests_expectations.txt b/src/tests/angle_end2end_tests_expectations.txt
+index 6537b31479be0bc837d5fcbbdc7f99beecda7012..e720dc20044f450e5b0c77dbda68986bbc7b82d5 100644
+--- a/src/tests/angle_end2end_tests_expectations.txt
++++ b/src/tests/angle_end2end_tests_expectations.txt
+@@ -1772,6 +1772,7 @@
+ 40096700 LINUX OPENGL INTEL : MultithreadingTestES3.RenderThenSampleInNewContextWithDifferentPriority/* = SKIP
+ 
+ 42266091 WIN INTEL : *EmulateCopyTexImage2DFromRenderbuffers* = SKIP
++580842459 WIN INTEL OPENGL : Texture2DBaseMaxTestES3.BaseLevelRoundTripWithDifferentFormat/* = SKIP
+ 
+ 42266092 WIN SWIFTSHADER : VulkanPerformanceCounterTest.EndXfbAfterRenderPassClosed/* = SKIP
+ 466331749 SWIFTSHADER : GLSLTest_ES31.ShortCircuitOutOfBoundsAccess/* = SKIP
+@@ -3015,6 +3016,7 @@
+ 
+ 
+ 566108153 WIN NVIDIA VULKAN : RobustResourceInitWithInvalidationTest.InvalidateAfterDrawAndClearZeroStencil/* = SKIP
++580842459 WIN NVIDIA VULKAN : Texture2DBaseMaxTestES3WithFormatFallback.BaseLevelRoundTripWithRenderableFallback/ES3_Vulkan_ForceRenderableFallbackFormat = SKIP
+ 
+ 568338695 VULKAN : ClearTestES3.DrawClearInvalidateClear/* = SKIP
+ 568338695 ARM GLES : ClearTestES3.DrawClearInvalidateClear/* = SKIP
+diff --git a/src/tests/gl_tests/TextureTest.cpp b/src/tests/gl_tests/TextureTest.cpp
+index 826abad66e9d9dd6579aba6eee37b5ddf95fce70..c3fb5610b7bce3d7c56b6c9c2246ec65d0a572b8 100644
+--- a/src/tests/gl_tests/TextureTest.cpp
++++ b/src/tests/gl_tests/TextureTest.cpp
+@@ -7358,6 +7358,201 @@ TEST_P(Texture2DBaseMaxTestES3, DepthRenderableAfterColorRenderableBelowBaseLeve
+     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+ }
+ 
++// Test that a TEXTURE_BASE_LEVEL round trip (0 -> 1 -> 0) when level 1 has a different sized
++// format preserves level 0's contents.
++TEST_P(Texture2DBaseMaxTestES3, BaseLevelRoundTripWithDifferentFormat)
++{
++    constexpr GLsizei kWidth      = 128;
++    constexpr GLsizei kHeight     = 128;
++    constexpr size_t kRounds      = 6;
++    constexpr size_t kFillerCount = 3;
++
++    constexpr char kVS[] = R"(#version 300 es
++void main()
++{
++    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
++    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
++})";
++    constexpr char kFS[] = R"(#version 300 es
++precision highp float;
++uniform sampler2D t;
++out vec4 o;
++void main()
++{
++    o = texture(t, gl_FragCoord.xy / 128.0);
++})";
++
++    ANGLE_GL_PROGRAM(program, kVS, kFS);
++    glUseProgram(program);
++    glUniform1i(glGetUniformLocation(program, "t"), 0);
++
++    GLTexture rt;
++    glBindTexture(GL_TEXTURE_2D, rt);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kWidth, kHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 nullptr);
++
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rt, 0);
++
++    GLFramebuffer fbo2;
++    glViewport(0, 0, kWidth, kHeight);
++
++    auto initTexParams = [](GLTexture &tex) {
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    };
++
++    auto draw = [&](GLuint tex) {
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glDrawArrays(GL_TRIANGLES, 0, 3);
++    };
++
++    const std::vector<GLColor> greenData(kWidth * kHeight, GLColor::green);
++    const std::vector<GLColor> blueData(kWidth * kHeight, GLColor::blue);
++    const std::vector<GLColor> controlLevel1Data((kWidth / 2) * (kHeight / 2),
++                                                 GLColor(0x11, 0x22, 0x33, 255));
++    std::vector<GLubyte> rgData((kWidth / 2) * (kHeight / 2) * 2);
++    for (size_t k = 0; k < rgData.size(); k += 2)
++    {
++        rgData[k]     = 0x11;
++        rgData[k + 1] = 0x22;
++    }
++
++    // Warm up first-use allocations.
++    {
++        GLTexture warmupTex;
++        initTexParams(warmupTex);
++        const std::vector<GLColor> warmupData(8 * 8, GLColor(1, 2, 3, 255));
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     warmupData.data());
++        draw(warmupTex);
++        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(1, 2, 3, 255));
++    }
++    glFinish();
++
++    std::vector<GLTexture> keep(kRounds * kFillerCount + kFillerCount);
++    size_t keepIndex = 0;
++
++    auto runRound = [&](bool sameFormatControl) {
++        GLTexture tex;
++        initTexParams(tex);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kWidth, kHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     greenData.data());
++        if (sameFormatControl)
++        {
++            glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kWidth / 2, kHeight / 2, 0, GL_RGBA,
++                         GL_UNSIGNED_BYTE, controlLevel1Data.data());
++        }
++        else
++        {
++            glTexImage2D(GL_TEXTURE_2D, 1, GL_RG8, kWidth / 2, kHeight / 2, 0, GL_RG,
++                         GL_UNSIGNED_BYTE, rgData.data());
++        }
++
++        // Step A: draw with base level 0.
++        draw(tex);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::green);
++
++        // Step B: draw with base level 1.
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
++        draw(tex);
++        const GLColor expectedLevel1Color =
++            sameFormatControl ? GLColor(0x11, 0x22, 0x33, 255) : GLColor(0x11, 0x22, 0, 255);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, expectedLevel1Color);
++        glFinish();
++
++        // Occupy the memory the step-A image just gave back, so step C's new image gets a
++        // different sub-allocation.
++        for (size_t f = 0; f < kFillerCount; ++f)
++        {
++            GLTexture &filler = keep[keepIndex++];
++            initTexParams(filler);
++            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kWidth, kHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                         blueData.data());
++            draw(filler);
++        }
++        glFinish();
++
++        // Step C: restore base level 0 and sample level 0.
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
++        draw(tex);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::green);
++
++        // Step D: read level 0 directly through an FBO attachment.
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo2);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::green);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
++
++        EXPECT_GL_NO_ERROR();
++    };
++
++    for (size_t i = 0; i < kRounds; ++i)
++    {
++        runRound(false);
++    }
++    runRound(true);
++}
++
++class Texture2DBaseMaxTestES3WithFormatFallback : public Texture2DBaseMaxTestES3
++{};
++
++// Similar to BaseLevelRoundTripWithDifferentFormat, but the texture is made renderable while the
++// base level is at a level with a different format.  Level 0's format (RGBA4) switches to its
++// renderable fallback format (forced by ForceRenderableFallbackFormat), so level 0's data must be
++// preserved and converted to that format.
++TEST_P(Texture2DBaseMaxTestES3WithFormatFallback, BaseLevelRoundTripWithRenderableFallback)
++{
++    constexpr GLsizei kSize = 16;
++
++    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Texture2D(), essl1_shaders::fs::Texture2D());
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_2D, texture);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    // Level 0 is green RGBA4, level 1 is red RGBA8.
++    const std::vector<GLushort> level0Data(kSize * kSize, 0x0F0F);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA4, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4,
++                 level0Data.data());
++    const std::vector<GLColor> level1Data((kSize / 2) * (kSize / 2), GLColor::red);
++    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kSize / 2, kSize / 2, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 level1Data.data());
++    ASSERT_GL_NO_ERROR();
++
++    // Sample level 0.  This allocates the image with RGBA4's non-renderable format.
++    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
++
++    // Switch to level 1 and make the texture renderable by attaching it to a framebuffer.
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
++
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 1);
++    EXPECT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    EXPECT_PIXEL_RECT_EQ(0, 0, kSize / 2, kSize / 2, GLColor::red);
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++
++    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::red);
++
++    // Switch back to level 0.  Its data must be intact.
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
++    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
++    EXPECT_GL_NO_ERROR();
++}
++
+ // Test that the following scenario works:
+ // - change a texture's max level to 0.
+ // - clear the texture with glClear.
+@@ -24592,6 +24787,11 @@ ANGLE_INSTANTIATE_TEST_ES31(Texture2DTestES31PPO);
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(Texture2DBaseMaxTestES3);
+ ANGLE_INSTANTIATE_TEST_ES3(Texture2DBaseMaxTestES3);
+ 
++GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(Texture2DBaseMaxTestES3WithFormatFallback);
++ANGLE_INSTANTIATE_TEST(Texture2DBaseMaxTestES3WithFormatFallback,
++                       ES3_VULKAN().enable(Feature::ForceRenderableFallbackFormat),
++                       ES3_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
++
+ ANGLE_INSTANTIATE_TEST_ES2(Texture3DTestES2);
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(Texture3DTestES3);

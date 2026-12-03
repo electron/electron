@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Omer Katz <omerkatz@chromium.org>
+Date: Mon, 9 Nov 2026 15:28:04 +0100
+Subject: [heap][sandbox] Add and use TrustedHeapLayout::InYoungGeneration
+
+Add `TrustedHeapLayout::InYoungGeneration` to check whether an object is
+in the young generation using out-of-sandbox `BasePage` metadata rather
+than the untrusted in-sandbox `MemoryChunk` flags.
+
+Use `TrustedHeapLayout::InYoungGeneration` in
+`JSArrayBuffer::CreateExtension` and
+`IsolateForPointerCompression::GetExternalPointerTableSpaceFor` so that
+in-sandbox corruption of `MemoryChunk` flags cannot cause a mismatch
+between an `ArrayBufferExtension`'s sweeper generation and its
+`ExternalPointerTable` space.
+
+TAG=agy
+
+Bug: 429538831, 580248117
+Change-Id: I326bc2d4e32055ecc27ec976ef37de3ccd52958c
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8757272
+Commit-Queue: Omer Katz <omerkatz@chromium.org>
+Reviewed-by: Michael Lippautz <mlippautz@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111855}
+
+Electron adaptation notes (43-x-y):
+- src/objects/js-array-buffer.cc: this branch's ArrayBufferExtension constructor and JSArrayBuffer::set_extension do not take heap/isolate (context drift); only HeapLayout::InYoungGeneration was replaced with TrustedHeapLayout::InYoungGeneration.
+- The test-only synchronization-point infrastructure (src/base/synchronization-point-support.h, SYNCHRONIZATION_POINT_TEST_ONLY, %BlockAt/%WaitUntilBlocked/%Resume runtime functions, 'test_only_sync_points' mjsunit variant) does not exist on this branch, so the SYNCHRONIZATION_POINT_TEST_ONLY hooks in array-buffer-sweeper.cc/js-array-buffer.cc, the mjsunit.status entry, and test/mjsunit/sandbox/regress/regress-580248117.js were not carried. The fix itself (TrustedHeapLayout::InYoungGeneration and both call sites) is intact.
+
+diff --git a/src/heap/heap-layout-inl.h b/src/heap/heap-layout-inl.h
+index c99991e7f46dab8320274830aa8289e6965f9454..fdcb025da127d36fd8907becc0c75c3019d03ccc 100644
+--- a/src/heap/heap-layout-inl.h
++++ b/src/heap/heap-layout-inl.h
+@@ -9,6 +9,7 @@
+ // Include the non-inl header before the rest of the headers.
+ 
+ #include "src/flags/flags.h"
++#include "src/heap/base-page-inl.h"
+ #include "src/heap/memory-chunk-inl.h"
+ #include "src/objects/casting.h"
+ #include "src/objects/objects.h"
+@@ -105,6 +106,23 @@ bool TrustedHeapLayout::InBlackAllocatedPage(Tagged<HeapObject> object) {
+   return MemoryChunk::FromHeapObject(object)->Metadata()->is_black_allocated();
+ }
+ 
++// static
++bool TrustedHeapLayout::InYoungGeneration(Tagged<HeapObject> object) {
++#ifdef V8_ENABLE_SANDBOX
++  if constexpr (v8_flags.single_generation.value()) {
++    return false;
++  }
++  if constexpr (v8_flags.sticky_mark_bits.value()) {
++    return InYoungGenerationForStickyMarkbits(object);
++  }
++  const AllocationSpace owner_identity =
++      BasePage::FromHeapObject(object)->owner_identity();
++  return owner_identity == NEW_SPACE || owner_identity == NEW_LO_SPACE;
++#else
++  return HeapLayout::InYoungGeneration(object);
++#endif  // V8_ENABLE_SANDBOX
++}
++
+ }  // namespace v8::internal
+ 
+ #endif  // V8_HEAP_HEAP_LAYOUT_INL_H_
+diff --git a/src/heap/heap-layout.cc b/src/heap/heap-layout.cc
+index eb6e6565dd522df330eaa40958b0b82b4fcab90f..4bc714269ba038fdc2c0639e862c90463f5f45e7 100644
+--- a/src/heap/heap-layout.cc
++++ b/src/heap/heap-layout.cc
+@@ -22,6 +22,18 @@ bool HeapLayout::InYoungGenerationForStickyMarkbits(const MemoryChunk* chunk,
+               .template Get<AccessMode::ATOMIC>();
+ }
+ 
++// static
++bool TrustedHeapLayout::InYoungGenerationForStickyMarkbits(
++    Tagged<HeapObject> object) {
++  CHECK(v8_flags.sticky_mark_bits.value());
++  Isolate* isolate = Isolate::Current();
++  MutablePage* page = MutablePage::FromHeapObject(isolate, object);
++  return !page->IsOnlyOldOrMajorMarkingOn() &&
++         !MarkingBitmap::MarkBitFromAddress(isolate, page->marking_bitmap(),
++                                            object.address())
++              .template Get<AccessMode::ATOMIC>();
++}
++
+ // static
+ void HeapLayout::CheckYoungGenerationConsistency(const MemoryChunk* chunk) {
+   // Young generation objects should only be found in to space when the GC is
+diff --git a/src/heap/heap-layout.h b/src/heap/heap-layout.h
+index 94f67ed8805efa1cf44229def74b3cc3ef417321..f9e6214b53021f872cbec4a038f4f2a6f628076a 100644
+--- a/src/heap/heap-layout.h
++++ b/src/heap/heap-layout.h
+@@ -80,6 +80,13 @@ class TrustedHeapLayout final : public AllStatic {
+   // Returns whether `object` is allocated on a black page (during
+   // incremental/concurrent marking).
+   static V8_INLINE bool InBlackAllocatedPage(Tagged<HeapObject> object);
++
++  // Returns whether `object` is in the young generation.
++  static V8_INLINE bool InYoungGeneration(Tagged<HeapObject> object);
++
++ private:
++  V8_EXPORT_PRIVATE static bool InYoungGenerationForStickyMarkbits(
++      Tagged<HeapObject> object);
+ };
+ 
+ }  // namespace v8::internal
+diff --git a/src/heap/mutable-page.h b/src/heap/mutable-page.h
+index f1018aa5b045f3d7257566c8207446b6103ba6a9..e5f171a96c9fc42a0060fed531b64889b7eb7612 100644
+--- a/src/heap/mutable-page.h
++++ b/src/heap/mutable-page.h
+@@ -81,6 +81,15 @@ class MutablePage : public BasePage {
+   void SetYoungGenerationPageFlags(MarkingMode marking_mode);
+   V8_INLINE void SetMajorGCInProgress();
+   V8_INLINE void ResetMajorGCInProgress();
++  bool IsOnlyOldOrMajorMarkingOn() const {
++#if V8_ENABLE_STICKY_MARK_BITS_BOOL
++    DCHECK(v8_flags.sticky_mark_bits);
++    return trusted_main_thread_flags_ &
++           MemoryChunk::kIsOnlyOldOrMajorGCInProgressMask;
++#else
++    UNREACHABLE();
++#endif
++  }
+   V8_INLINE void ClearFlagsNonExecutable(MemoryChunk::MainThreadFlags flags);
+   V8_INLINE void SetFlagsNonExecutable(
+       MemoryChunk::MainThreadFlags flags,
+diff --git a/src/objects/js-array-buffer.cc b/src/objects/js-array-buffer.cc
+index d4fd17f8155921faeeb20f3ef19e873fa7541cf7..b3da123dabb16f74db0fa3f0d61525ad7911e457 100644
+--- a/src/objects/js-array-buffer.cc
++++ b/src/objects/js-array-buffer.cc
+@@ -320,9 +320,10 @@ ArrayBufferExtension* JSArrayBuffer::CreateExtension(
+   // inaccurate. However, a full GC will sweep both lists and promote all to
+   // old, so it doesn't matter which list initially holds the extension in this
+   // case.
+-  const auto age = HeapLayout::InYoungGeneration(Tagged<JSArrayBuffer>(this))
+-                       ? ArrayBufferExtension::Age::kYoung
+-                       : ArrayBufferExtension::Age::kOld;
++  const auto age =
++      TrustedHeapLayout::InYoungGeneration(Tagged<JSArrayBuffer>(this))
++          ? ArrayBufferExtension::Age::kYoung
++          : ArrayBufferExtension::Age::kOld;
+   ArrayBufferExtension* extension = new ArrayBufferExtension(
+       std::move(backing_store), age, is_shared(), is_resizable_by_js());
+   set_extension(extension);
+diff --git a/src/sandbox/isolate-inl.h b/src/sandbox/isolate-inl.h
+index d560c70b18b11688f5e2a1f548931646506355ff..a0c7977145906982c7611d70ef34ac5496dcb92e 100644
+--- a/src/sandbox/isolate-inl.h
++++ b/src/sandbox/isolate-inl.h
+@@ -104,7 +104,7 @@ IsolateForPointerCompression::GetExternalPointerTableSpaceFor(
+     return isolate_->heap()->read_only_external_pointer_space();
+   }
+ 
+-  if (HeapLayout::InYoungGeneration(HeapObject::FromAddress(host))) {
++  if (TrustedHeapLayout::InYoungGeneration(HeapObject::FromAddress(host))) {
+     return isolate_->heap()->young_external_pointer_space();
+   }
+ 

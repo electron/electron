@@ -1,0 +1,335 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abhishek Madan <abhmadan@chromium.org>
+Date: Wed, 4 Nov 2026 10:34:59 -0800
+Subject: [FedCM] Return early if closing the pop-up destroys the view or
+ handler
+
+Previously, if closing the IdP pop-up window destroyed the view or the
+RequestHandler, the caller kept using it. Now
+FedCmAccountSelectionView::CloseModalDialog() closes the pop-up through
+NotifyDelegate(), and RequestHandler's OnClose(), OnResolve() and
+OnNativeAppLoginFinished() close it through ShowDialog(), which is now
+[[nodiscard]]. They return early if the view or the RequestHandler was
+destroyed, and OnResolve() returns false.
+
+OnNativeAppLoginFinished() is guarded only for consistency:
+kLoginFinished comes only from Android, where CloseModalDialog() closes
+the Custom Tab asynchronously.
+
+Add unit tests for the view, FedCmModalDialogView and the three
+RequestHandler methods.
+
+Fixed: 574762567
+Change-Id: I89c48b66fc258cbdee61f66044b51a1b37992974
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8667960
+Commit-Queue: Abhishek Madan <abhmadan@chromium.org>
+Reviewed-by: Yi Gu <yigu@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1735402}
+
+Electron adaptation notes (43-x-y):
+- This branch predates the RequestHandler split: the request logic lives in
+  RequestService (content/browser/webid/request_service.{h,cc}). The OnClose()
+  and OnResolve() guards were applied there using request_dialog_controller_.
+- RequestService has no ShowDialog() helper (introduced upstream by
+  63a684bc6a908 "[FedCM] Guard dialog calls against reentrancy UAF"); inlined
+  the minimal equivalent ([[nodiscard]] weak-ptr guard, identical body to
+  upstream) and added the base/functional/function_ref.h include.
+- OnNativeAppResult()/OnNativeAppLoginFinished() do not exist on this branch,
+  so that hunk has no counterpart and was dropped.
+- FedCmAccountSelectionView has NotifyDelegateOfAccountSelection() but not the
+  generic NotifyDelegate(base::FunctionRef<void()>) (introduced upstream by
+  830aeea0f06cb); added the minimal equivalent next to it (same body as
+  upstream) so CloseModalDialog() can use it.
+- fedcm_modal_dialog_view_unittest.cc: TestDelegate on this branch lacks the
+  ActivateContents/OpenURLFromTab hooks from 830aeea0f06cb; added only the
+  CloseContents hook needed by the new ClosePopupWindowDeletesView test, plus
+  base/test/bind.h for BindLambdaForTesting.
+- request_handler_unittest.cc tests not carried: the branch unittest fixture
+  has no DestroyActiveRequestHandlerForTesting() and the dialog controller is
+  owned by RequestService itself, so a mock CloseModalDialog() that destroys
+  the service would delete the mock from within its own call.
+
+diff --git a/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.cc b/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.cc
+index b3ac15220750bd876bd99ce5ec06c13ef7a6ec2e..8f1331e276adacbd3eafaa4fc7cace6b1a1437dd 100644
+--- a/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.cc
++++ b/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.cc
+@@ -923,7 +923,12 @@ void FedCmAccountSelectionView::CloseModalDialog() {
+     // This ensures that OnPopupWindowDestroyed is only called when the user
+     // closes the popup.
+     popup_window_->ResetObserver();
+-    popup_window_->ClosePopupWindow();
++
++    // Closing the pop-up can synchronously destroy `this`, e.g. if it activates
++    // another tab.
++    if (!NotifyDelegate([&]() { popup_window_->ClosePopupWindow(); })) {
++      return;
++    }
+     popup_window_.reset();
+ 
+     UpdateDialogVisibilityAndPosition();
+@@ -1051,6 +1056,14 @@ bool FedCmAccountSelectionView::NotifyDelegateOfAccountSelection(
+   return static_cast<bool>(weak_ptr);
+ }
+ 
++bool FedCmAccountSelectionView::NotifyDelegate(
++    base::FunctionRef<void()> notify_callback) {
++  base::WeakPtr<FedCmAccountSelectionView> weak_this =
++      weak_ptr_factory_.GetWeakPtr();
++  notify_callback();
++  return weak_this != nullptr;
++}
++
+ void FedCmAccountSelectionView::ShowVerifyingSheet(
+     const IdentityRequestAccountPtr& account) {
+   const std::u16string title =
+diff --git a/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.h b/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.h
+index d27bcfd0154a75b165da3b072369067e987bb2bd..e3c5a116c81caf4bcab4c14c3488934dc1e7959e 100644
+--- a/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.h
++++ b/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.h
+@@ -7,6 +7,7 @@
+ 
+ #include <memory>
+ 
++#include "base/functional/function_ref.h"
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+@@ -412,6 +413,11 @@ class FedCmAccountSelectionView : public AccountSelectionView,
+       const Account& account,
+       const content::IdentityProviderData& idp_data);
+ 
++  // Runs `notify_callback` while guarding against `this` being deleted, e.g. by
++  // a delegate method or by closing the pop-up window. Returns false if `this`
++  // got deleted. In that case, the caller must early return.
++  [[nodiscard]] bool NotifyDelegate(base::FunctionRef<void()> notify_callback);
++
+   // Shows the verifying sheet.
+   void ShowVerifyingSheet(const IdentityRequestAccountPtr& account);
+ 
+diff --git a/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop_unittest.cc b/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop_unittest.cc
+index d276d8f4fcca0300ddba6618b4a169ab257a67b7..515b7aecf4eb3158d7d80c69afa92369e0721a2e 100644
+--- a/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop_unittest.cc
++++ b/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop_unittest.cc
+@@ -2109,6 +2109,20 @@ TEST_F(FedCmAccountSelectionViewDesktopTest,
+   controller->CloseModalDialog();
+ }
+ 
++// Tests that closing the pop-up window does not use the view if that destroys
++// it, e.g. if closing the pop-up activates another tab. Regression test for
++// crbug.com/574762567.
++TEST_F(FedCmAccountSelectionViewDesktopTest, ClosePopupWindowDestroysView) {
++  std::unique_ptr<TestFedCmAccountSelectionView> controller =
++      CreateAndShow(accounts_);
++  CreateAndShowPopupWindow(*controller);
++  EXPECT_CALL(*controller->GetPopupWindow(), ClosePopupWindow)
++      .WillOnce([&controller]() { controller.reset(); });
++
++  // This should not crash.
++  controller->CloseModalDialog();
++}
++
+ // Tests that opening a popup after a verifying sheet, then closing the popup,
+ // notifies the observer.
+ TEST_F(FedCmAccountSelectionViewDesktopTest,
+diff --git a/chrome/browser/ui/views/webid/fedcm_modal_dialog_view.cc b/chrome/browser/ui/views/webid/fedcm_modal_dialog_view.cc
+index c166bc4e85d7a8fda471979ae847da2fdd18289d..0fda4370ac9c5fa48ddaffbb710b713ebb197f74 100644
+--- a/chrome/browser/ui/views/webid/fedcm_modal_dialog_view.cc
++++ b/chrome/browser/ui/views/webid/fedcm_modal_dialog_view.cc
+@@ -125,6 +125,9 @@ void FedCmModalDialogView::ClosePopupWindow() {
+   content::WebContents* popup = popup_window_;
+   popup_window_ = nullptr;
+   popup->Close();
++  // `this` may be deleted now: closing the pop-up can destroy the
++  // `FedCmAccountSelectionView` that owns this object. Do not access members
++  // after this point.
+ 
+   UMA_HISTOGRAM_ENUMERATION(
+       "Blink.FedCm.IdpSigninStatus.ClosePopupWindowReason",
+diff --git a/chrome/browser/ui/views/webid/fedcm_modal_dialog_view_unittest.cc b/chrome/browser/ui/views/webid/fedcm_modal_dialog_view_unittest.cc
+index a432414761295b8dc32bd9589d7dfa1cdf775167..3109d15f47e3173f110c308407db81634555ca3a 100644
+--- a/chrome/browser/ui/views/webid/fedcm_modal_dialog_view_unittest.cc
++++ b/chrome/browser/ui/views/webid/fedcm_modal_dialog_view_unittest.cc
+@@ -6,6 +6,8 @@
+ 
+ #include <memory>
+ 
++#include "base/functional/callback.h"
++#include "base/test/bind.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "chrome/browser/ui/webid/identity_ui_utils.h"
+ #include "chrome/test/base/testing_profile.h"
+@@ -64,6 +66,12 @@ class TestDelegate : public content::WebContentsDelegate {
+     bounds_ = bounds;
+   }
+ 
++  void CloseContents(content::WebContents* source) override {
++    if (on_close_contents_) {
++      std::move(on_close_contents_).Run();
++    }
++  }
++
+   blink::mojom::DisplayMode GetDisplayMode(
+       const content::WebContents* web_contents) override {
+     return is_fullscreen_ ? blink::mojom::DisplayMode::kFullscreen
+@@ -76,6 +84,10 @@ class TestDelegate : public content::WebContentsDelegate {
+ 
+   void SetIsFullscreen(bool is_fullscreen) { is_fullscreen_ = is_fullscreen; }
+ 
++  void SetOnCloseContents(base::OnceClosure on_close_contents) {
++    on_close_contents_ = std::move(on_close_contents);
++  }
++
+   int opened() const { return opened_; }
+   gfx::Rect bounds() const { return bounds_; }
+   WindowOpenDisposition disposition() const { return disposition_; }
+@@ -84,6 +96,7 @@ class TestDelegate : public content::WebContentsDelegate {
+   int opened_ = 0;
+   bool should_return_null_popup_window_{false};
+   bool is_fullscreen_{false};
++  base::OnceClosure on_close_contents_;
+   gfx::Rect bounds_;
+   WindowOpenDisposition disposition_{WindowOpenDisposition::UNKNOWN};
+ };
+@@ -199,6 +212,52 @@ TEST_F(FedCmModalDialogViewTest, IdpInitiatedCloseMetric) {
+       1);
+ }
+ 
++// Tests that `ClosePopupWindow()` doesn't use `this` if closing the pop-up
++// deletes it, e.g. by destroying the `FedCmAccountSelectionView` that owns it.
++TEST_F(FedCmModalDialogViewTest, ClosePopupWindowDeletesView) {
++  TestDelegate delegate(web_contents());
++
++  auto popup_window_view = std::make_unique<FedCmModalDialogView>(
++      web_contents(), /*observer=*/nullptr);
++  ASSERT_TRUE(popup_window_view->ShowPopupWindow(
++      GURL(u"https://example.com"), /*user_close_cancels_flow=*/true));
++
++  delegate.SetOnCloseContents(base::BindLambdaForTesting(
++      [&popup_window_view]() { popup_window_view.reset(); }));
++  // This should not crash.
++  popup_window_view->ClosePopupWindow();
++
++  EXPECT_FALSE(popup_window_view);
++  histogram_tester_->ExpectUniqueSample(
++      "Blink.FedCm.IdpSigninStatus.ClosePopupWindowReason",
++      static_cast<int>(
++          FedCmModalDialogView::ClosePopupWindowReason::kIdpInitiatedClose),
++      1);
++}
++
++// Tests that `ClosePopupWindow()` doesn't use `this` if closing the pop-up
++// deletes it, e.g. by destroying the `FedCmAccountSelectionView` that owns it.
++TEST_F(FedCmModalDialogViewTest, ClosePopupWindowDeletesView) {
++  TestDelegate delegate(web_contents());
++
++  auto popup_window_view = std::make_unique<FedCmModalDialogView>(
++      web_contents(), /*observer=*/nullptr);
++  ASSERT_TRUE(popup_window_view->ShowPopupWindow(
++      GURL(u"https://example.com"), /*user_close_cancels_flow=*/true));
++
++  delegate.SetOnCloseContents(base::BindLambdaForTesting(
++      [&popup_window_view]() { popup_window_view.reset(); }));
++  // This should not crash.
++  popup_window_view->ClosePopupWindow();
++
++  EXPECT_FALSE(popup_window_view);
++  histogram_tester_->ExpectUniqueSample(
++      "Blink.FedCm.IdpSigninStatus.ClosePopupWindowReason",
++      static_cast<int>(
++          FedCmModalDialogView::ClosePopupWindowReason::kIdpInitiatedClose),
++      1);
++}
++
+ TEST_F(FedCmModalDialogViewTest, PopupWindowDestroyedMetric) {
+   // Override the delegate to test that OpenURLFromTab gets called.
+   TestDelegate delegate(web_contents());
+diff --git a/content/browser/webid/identity_registry_delegate.h b/content/browser/webid/identity_registry_delegate.h
+index dd46c854f8e34c314dc845b154efec93f5714bb7..1fb58e3c717fa2492456d892bbf22c05ec3b5255 100644
+--- a/content/browser/webid/identity_registry_delegate.h
++++ b/content/browser/webid/identity_registry_delegate.h
+@@ -34,6 +34,9 @@ class IdentityRegistryDelegate {
+   // associated WebContents).
+   // If `account_id` is nullopt, uses the account that was selected in the
+   // account chooser.
++  // Returns false if the token was not accepted, e.g. because the request is
++  // not waiting for one or because closing the modal dialog destroyed `this`.
++  // The IdP's `resolve()` promise is then rejected with a `NotAllowedError`.
+   virtual bool OnResolve(GURL idp_config_url,
+                          const std::optional<std::string>& account_id,
+                          blink::mojom::ResolveTokenParamsPtr params) = 0;
+diff --git a/content/browser/webid/request_service.cc b/content/browser/webid/request_service.cc
+index 1e46f5f7c1d32b30893a4e5951e26a07de265630..2f8074693e1a68f02f71d9d023a5f6d675981b93 100644
+--- a/content/browser/webid/request_service.cc
++++ b/content/browser/webid/request_service.cc
+@@ -2417,9 +2417,28 @@ void RequestService::SetDialogControllerForTests(
+   mock_dialog_controller_ = std::move(controller);
+ }
+ 
++bool RequestService::ShowDialog(
++    base::FunctionRef<bool()> show_dialog_callback) {
++  // Dialog calls may destroy this RequestService: showing a FedCM UI may cause
++  // the tab to drop fullscreen or lose focus, during which the frame may be
++  // detached, and closing the pop-up may activate another tab, which can close
++  // a window that hosts the RP's frame. Check that the RequestService is still
++  // alive before returning true.
++  base::WeakPtr<RequestService> weak_this = weak_ptr_factory_.GetWeakPtr();
++  if (!show_dialog_callback()) {
++    return false;
++  }
++  return weak_this != nullptr;
++}
++
+ void RequestService::OnClose() {
+   CHECK(request_dialog_controller_);
+-  request_dialog_controller_->CloseModalDialog();
++  if (!ShowDialog([&]() {
++        request_dialog_controller_->CloseModalDialog();
++        return true;
++      })) {
++    return;
++  }
+ 
+   // If we have not gotten a signin status change, abort the flow.
+   // The same goes if we did get a status change but the accounts fetch
+@@ -2461,7 +2480,12 @@ bool RequestService::OnResolve(GURL idp_config_url,
+     return false;
+   }
+ 
+-  request_dialog_controller_->CloseModalDialog();
++  if (!ShowDialog([&]() {
++        request_dialog_controller_->CloseModalDialog();
++        return true;
++      })) {
++    return false;
++  }
+ 
+   MarkUserAsSignedIn(idp_config_url, account_id.value_or(account_id_));
+ 
+diff --git a/content/browser/webid/request_service.h b/content/browser/webid/request_service.h
+index d2abdc50ada635115954612e9f647e325219a201..c654354a0c9e3f8e55a346baecf453ed05bd1e30 100644
+--- a/content/browser/webid/request_service.h
++++ b/content/browser/webid/request_service.h
+@@ -12,6 +12,7 @@
+ #include "base/containers/flat_map.h"
+ #include "base/containers/queue.h"
+ #include "base/functional/callback_forward.h"
++#include "base/functional/function_ref.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/time/time.h"
+@@ -506,6 +507,15 @@ class CONTENT_EXPORT RequestService
+ 
+   RpMode GetRpMode() const { return rp_mode_; }
+ 
++  // Runs `show_dialog_callback`, a call to the dialog controller. Returns true
++  // if it returned true, the `RequestService` was not destroyed, and its
++  // request did not complete. Dialog calls may destroy this `RequestService`:
++  // showing a FedCM UI may cause the tab to drop fullscreen or lose focus,
++  // during which the frame may be detached, and closing the pop-up may
++  // activate another tab, which can close a window that hosts the RP's frame.
++  // If this returns false, the caller must return early.
++  [[nodiscard]] bool ShowDialog(base::FunctionRef<bool()> show_dialog_callback);
++
+   // If the client metadata has not been received yet the UI may not be able to
+   // show a correct title, so we need to indicate that in the RelyingPartyData.
+   RelyingPartyData CreateRpData(bool client_metadata_received) const;

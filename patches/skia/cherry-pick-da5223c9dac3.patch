@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nathan Sanchez <nathanasanchez@google.com>
+Date: Mon, 9 Nov 2026 21:21:33 +0000
+Subject: [M150-LTS][Ganesh][Vulkan] Check vkWaitForFences success
+
+Fixed: 577400772
+Bug: 577400772
+Change-Id: Ia3a7e1e1328ff7db3cd4b5e894b92d1c467916bf
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1422077
+Commit-Queue: Nathan Sanchez <nathanasanchez@google.com>
+Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+(cherry picked from commit 4926b4bba66d4f12a91c7a3b17fe8282b399b7e4)
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1427436
+Reviewed-by: Nathan Sanchez <nathanasanchez@google.com>
+
+diff --git a/src/gpu/ganesh/vk/GrVkCommandBuffer.cpp b/src/gpu/ganesh/vk/GrVkCommandBuffer.cpp
+index d723362985581ae08c1702363a43f7149d0806e5..eba46d7e0ca7495ce9701c662dfcd94a03bb50bc 100644
+--- a/src/gpu/ganesh/vk/GrVkCommandBuffer.cpp
++++ b/src/gpu/ganesh/vk/GrVkCommandBuffer.cpp
+@@ -696,11 +696,22 @@ bool GrVkPrimaryCommandBuffer::submitToQueue(
+     return true;
+ }
+ 
+-void GrVkPrimaryCommandBuffer::forceSync(GrVkGpu* gpu) {
++bool GrVkPrimaryCommandBuffer::forceSync(GrVkGpu* gpu) {
+     if (fSubmitFence == VK_NULL_HANDLE) {
+-        return;
++        return true;
++    }
++    // On some drivers vkWaitForFences() can spuriously return VK_TIMEOUT when a signal handler
++    // runs. Work around this by retrying on VK_TIMEOUT.
++    VkResult result = VK_TIMEOUT;
++    while (result == VK_TIMEOUT) {
++        GR_VK_CALL_RESULT_NOCHECK(
++                gpu, result, WaitForFences(gpu->device(), 1, &fSubmitFence, true, UINT64_MAX));
++    }
++    if (result != VK_SUCCESS && !gpu->isDeviceLost()) {
++        SkDebugf("vkWaitForFences() failed. Error: %d\n", result);
+     }
+-    GR_VK_CALL_ERRCHECK(gpu, WaitForFences(gpu->device(), 1, &fSubmitFence, true, UINT64_MAX));
++    SkASSERT(VK_SUCCESS == result || VK_ERROR_DEVICE_LOST == result);
++    return result == VK_SUCCESS;
+ }
+ 
+ bool GrVkPrimaryCommandBuffer::finished(GrVkGpu* gpu) {
+diff --git a/src/gpu/ganesh/vk/GrVkCommandBuffer.h b/src/gpu/ganesh/vk/GrVkCommandBuffer.h
+index 82ef3b4bd716ff0a975d743f71a6899f610cc690..ecd91b354ae6bd9fa048f175bec0989af729542d 100644
+--- a/src/gpu/ganesh/vk/GrVkCommandBuffer.h
++++ b/src/gpu/ganesh/vk/GrVkCommandBuffer.h
+@@ -331,7 +331,9 @@ public:
+                        skia_private::TArray<GrVkSemaphore::Resource*>& waitSemaphores,
+                        const GrSubmitInfo&);
+ 
+-    void forceSync(GrVkGpu* gpu);
++    // Blocks until the last submission of this command buffer has finished executing. Returns
++    // false if the wait did not succeed (e.g. VK_ERROR_DEVICE_LOST).
++    bool forceSync(GrVkGpu* gpu);
+ 
+     bool finished(GrVkGpu* gpu);
+ 
+diff --git a/src/gpu/ganesh/vk/GrVkGpu.cpp b/src/gpu/ganesh/vk/GrVkGpu.cpp
+index 52778b0f1b660e7f7b47a0ce808683d85e138a15..7c2ef7663b78f0034c228ecf45689d39c3d554d2 100644
+--- a/src/gpu/ganesh/vk/GrVkGpu.cpp
++++ b/src/gpu/ganesh/vk/GrVkGpu.cpp
+@@ -391,8 +391,9 @@ bool GrVkGpu::submitCommandBuffer(const GrSubmitInfo& submitInfo) {
+     bool didSubmit = fMainCmdBuffer->submitToQueue(this, fQueue, fSemaphoresToSignal,
+                                                    fSemaphoresToWaitOn, submitInfo);
+ 
++    bool syncSucceeded = true;
+     if (didSubmit && submitInfo.fSync == GrSyncCpu::kYes) {
+-        fMainCmdBuffer->forceSync(this);
++        syncSucceeded = fMainCmdBuffer->forceSync(this);
+     }
+ 
+     // We must delete any drawables that had to wait until submit to destroy.
+@@ -432,7 +433,7 @@ bool GrVkGpu::submitCommandBuffer(const GrSubmitInfo& submitInfo) {
+     // released GrVkImage. That barrier needs to be put into a new command buffer and not the old
+     // one that was just submitted.
+     fResourceProvider.checkCommandBuffers();
+-    return didSubmit;
++    return didSubmit && syncSucceeded;
+ }
+ 
+ ///////////////////////////////////////////////////////////////////////////////

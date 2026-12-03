@@ -1,0 +1,509 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andreas Haas <ahaas@google.com>
+Date: Tue, 17 Nov 2026 12:42:52 +0000
+Subject: [compiler] Use TruncateFloat64ToInt64 when input may be minus zero
+
+In RepresentationChanger::GetWord64RepresentationFor, converting a
+floating-point or tagged number in kDoubleRepresentableInt64OrMinusZero
+when the consumer identifies +0 and -0 previously emitted
+ChangeFloat64ToInt64 or ChangeTaggedToInt64.
+
+Both operators lower to ReversibleFloat64ToInt64, which assumes the
+input can be losslessly recovered by converting the resulting Int64
+back to Float64. That assumption does not hold for -0.0: converting
+-0.0 to Int64 produces 0, whose conversion back to Float64 must yield
++0.0 rather than folding back to -0.0.
+
+Keep ChangeFloat64ToInt64 and ChangeTaggedToInt64 for
+kDoubleRepresentableInt64 (which excludes -0.0), and emit
+TruncateFloat64ToInt64 (unboxing tagged inputs via
+ChangeTaggedToFloat64 first) when the input may be -0.0 and the use
+identifies zeros. Also teach SimplifiedLoweringVerifier to propagate
+truncations through TruncateFloat64ToInt64.
+
+Fixed: 585624828
+Change-Id: I202777acb7066fe51b94ac01f0d087421a35b7ff
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8827538
+Reviewed-by: Thibaud Michaud <thibaudm@chromium.org>
+Commit-Queue: Andreas Haas <ahaas@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112330}
+
+Electron adaptation notes (43-x-y):
+- src/compiler/representation-change.cc GetWord64RepresentationFor: this branch checks kDoubleRepresentableInt64 before the kSigned64/kArrayIndex type-check branches (upstream's pre-image nests those checks inside them). The combined `Int64 || (Int64OrMinusZero && IdentifiesZeroAndMinusZero)` conditions in the float32, float64 and tagged paths were split exactly as upstream does: Int64 keeps ChangeFloat64ToInt64/ChangeTaggedToInt64, while Int64OrMinusZero with zero-identifying uses now emits TruncateFloat64ToInt64(kArchitectureDefault) (after ChangeFloat32ToFloat64 / ChangeTaggedToFloat64 respectively). The existing kSigned64 CheckedTaggedToInt64 fallback is unchanged.
+- The unittest diff (test/unittests/compiler/representation-change-unittest.cc) was applied to this branch's cctest test/cctest/compiler/test-representation-change.cc: the kCheckedTaggedToInt64 minus-zero-mode and kTruncateFloat64ToInt64 TruncateKind checks were added to the static CheckChange/CheckTwoChanges helpers, the 5-argument CheckChange now delegates, and the new Word64 cases were added (machine-operator.h include for OpParameter<TruncateKind>).
+- test/unittests/compiler/turboshaft/machine-optimization-reducer-unittest.cc: only the new Float64ToInt64ToFloat64Reversibility test was taken from the conflict block (the rest was upstream-only context); its second half uses TruncateFloat64ToInt64OverflowToMin because this branch has no TruncateFloat64ToInt64OverflowUndefined / kSignedFloatTruncateOverflowUndefined.
+
+diff --git a/src/compiler/representation-change.cc b/src/compiler/representation-change.cc
+index 7f13f6765df2d1551db46a8b3747fad75cabd5cf..f050493694b2a6b203702272daa052467b5a3d36 100644
+--- a/src/compiler/representation-change.cc
++++ b/src/compiler/representation-change.cc
+@@ -1387,12 +1387,16 @@ Node* RepresentationChanger::GetWord64RepresentationFor(
+                 : CheckForMinusZeroMode::kDontCheckForMinusZero,
+             use_info.feedback());
+       }
+-    } else if (output_type.Is(cache_->kDoubleRepresentableInt64) ||
+-               (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
+-                use_info.truncation().IdentifiesZeroAndMinusZero())) {
++    } else if (output_type.Is(cache_->kDoubleRepresentableInt64)) {
+       // float32 -> float64 -> int64
+       node = InsertChangeFloat32ToFloat64(node);
+       op = machine()->ChangeFloat64ToInt64();
++    } else if (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
++               use_info.truncation().IdentifiesZeroAndMinusZero()) {
++      // float32 -> float64 -> int64
++      node = InsertChangeFloat32ToFloat64(node);
++      op =
++          machine()->TruncateFloat64ToInt64(TruncateKind::kArchitectureDefault);
+     } else if (output_type.Is(cache_->kDoubleRepresentableUint64)) {
+       // float32 -> float64 -> uint64
+       node = InsertChangeFloat32ToFloat64(node);
+@@ -1429,10 +1433,12 @@ Node* RepresentationChanger::GetWord64RepresentationFor(
+                 : CheckForMinusZeroMode::kDontCheckForMinusZero,
+             use_info.feedback());
+       }
+-    } else if (output_type.Is(cache_->kDoubleRepresentableInt64) ||
+-               (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
+-                use_info.truncation().IdentifiesZeroAndMinusZero())) {
++    } else if (output_type.Is(cache_->kDoubleRepresentableInt64)) {
+       op = machine()->ChangeFloat64ToInt64();
++    } else if (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
++               use_info.truncation().IdentifiesZeroAndMinusZero()) {
++      op =
++          machine()->TruncateFloat64ToInt64(TruncateKind::kArchitectureDefault);
+     } else if (output_type.Is(cache_->kDoubleRepresentableUint64)) {
+       op = machine()->ChangeFloat64ToUint64();
+     } else if (use_info.type_check() == TypeCheckKind::kSigned64 ||
+@@ -1486,10 +1492,13 @@ Node* RepresentationChanger::GetWord64RepresentationFor(
+                 : CheckForMinusZeroMode::kDontCheckForMinusZero,
+             use_info.feedback());
+       }
+-    } else if (output_type.Is(cache_->kDoubleRepresentableInt64) ||
+-               (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
+-                use_info.truncation().IdentifiesZeroAndMinusZero())) {
++    } else if (output_type.Is(cache_->kDoubleRepresentableInt64)) {
+       op = simplified()->ChangeTaggedToInt64();
++    } else if (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
++               use_info.truncation().IdentifiesZeroAndMinusZero()) {
++      node = InsertChangeTaggedToFloat64(node);
++      op =
++          machine()->TruncateFloat64ToInt64(TruncateKind::kArchitectureDefault);
+     } else if (use_info.type_check() == TypeCheckKind::kSigned64) {
+       op = simplified()->CheckedTaggedToInt64(
+           output_type.Maybe(Type::MinusZero())
+diff --git a/src/compiler/simplified-lowering-verifier.cc b/src/compiler/simplified-lowering-verifier.cc
+index 6d41bbb8a324a69f3e08185c2394e5440cc9b32d..5e89b51737d35e19aa5db53e85b1c11e456dde19 100644
+--- a/src/compiler/simplified-lowering-verifier.cc
++++ b/src/compiler/simplified-lowering-verifier.cc
+@@ -280,7 +280,8 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
+       CheckAndSet(node, InputType(node, 0), InputTruncation(node, 0));
+       break;
+     }
+-    case IrOpcode::kChangeFloat64ToInt64: {
++    case IrOpcode::kChangeFloat64ToInt64:
++    case IrOpcode::kTruncateFloat64ToInt64: {
+       Truncation output_trunc =
+           JoinTruncation(InputTruncation(node, 0), Truncation::Word64());
+       CheckAndSet(node, InputType(node, 0), output_trunc);
+@@ -656,7 +657,6 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
+       CASE(ChangeFloat64ToUint32)
+       CASE(ChangeFloat64ToUint64)
+       CASE(Float64SilenceNaN)
+-      CASE(TruncateFloat64ToInt64)
+       CASE(TruncateFloat64ToUint32)
+       CASE(TruncateFloat32ToInt32)
+       CASE(TruncateFloat32ToUint32)
+diff --git a/test/cctest/compiler/test-representation-change.cc b/test/cctest/compiler/test-representation-change.cc
+index 50c75085bb73054d9903b85d1979ecec42d3076a..3d6ad62d739136fd67daed8108e3e8964ca83603 100644
+--- a/test/cctest/compiler/test-representation-change.cc
++++ b/test/cctest/compiler/test-representation-change.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "src/compiler/access-info.h"
+ #include "src/compiler/js-heap-broker.h"
++#include "src/compiler/machine-operator.h"
+ #include "src/compiler/node-matchers.h"
+ #include "src/compiler/representation-change.h"
+ #include "src/compiler/type-cache.h"
+@@ -318,12 +319,16 @@ static void CheckChange(IrOpcode::Value expected, MachineRepresentation from,
+   CHECK_EQ(n, c->InputAt(0));
+ 
+   if (expected == IrOpcode::kCheckedFloat64ToInt32 ||
+-      expected == IrOpcode::kCheckedFloat64ToInt64) {
++      expected == IrOpcode::kCheckedFloat64ToInt64 ||
++      expected == IrOpcode::kCheckedTaggedToInt64) {
+     CheckForMinusZeroMode mode =
+         from_type.Maybe(Type::MinusZero())
+             ? use_info.minus_zero_check()
+             : CheckForMinusZeroMode::kDontCheckForMinusZero;
+     CHECK_EQ(mode, CheckMinusZeroParametersOf(c->op()).mode());
++  } else if (expected == IrOpcode::kTruncateFloat64ToInt64) {
++    CHECK(TruncateKind::kArchitectureDefault ==
++          OpParameter<TruncateKind>(c->op()));
+   }
+ }
+ 
+@@ -345,6 +350,17 @@ static void CheckTwoChanges(IrOpcode::Value expected2,
+ 
+   CHECK_NE(c1, n);
+   CHECK_EQ(expected1, c1->opcode());
++  if (expected1 == IrOpcode::kCheckedFloat64ToInt32 ||
++      expected1 == IrOpcode::kCheckedFloat64ToInt64) {
++    CheckForMinusZeroMode mode =
++        from_type.Maybe(Type::MinusZero())
++            ? use_info.minus_zero_check()
++            : CheckForMinusZeroMode::kDontCheckForMinusZero;
++    CHECK_EQ(mode, CheckMinusZeroParametersOf(c1->op()).mode());
++  } else if (expected1 == IrOpcode::kTruncateFloat64ToInt64) {
++    CHECK(TruncateKind::kArchitectureDefault ==
++          OpParameter<TruncateKind>(c1->op()));
++  }
+   Node* c2 = c1->InputAt(0);
+   CHECK_NE(c2, n);
+   CHECK_EQ(expected2, c2->opcode());
+@@ -362,16 +378,7 @@ static void CheckTwoChanges(IrOpcode::Value expected2,
+ static void CheckChange(IrOpcode::Value expected, MachineRepresentation from,
+                         Type from_type, MachineRepresentation to,
+                         UseInfo use_info) {
+-  RepresentationChangerTester r;
+-
+-  Node* n = r.Parameter();
+-  Node* use = r.Return(n);
+-  Node* c =
+-      r.changer()->GetRepresentationFor(n, from, from_type, use, use_info);
+-
+-  CHECK_NE(c, n);
+-  CHECK_EQ(expected, c->opcode());
+-  CHECK_EQ(n, c->InputAt(0));
++  CheckChange(expected, from, from_type, use_info);
+ }
+ 
+ TEST(Word64) {
+@@ -421,6 +428,56 @@ TEST(Word64) {
+   CheckChange(IrOpcode::kChangeFloat64ToInt64, MachineRepresentation::kFloat64,
+               TypeCache::Get()->kDoubleRepresentableInt64,
+               MachineRepresentation::kWord64);
++  CheckChange(
++      IrOpcode::kChangeFloat64ToInt64, MachineRepresentation::kFloat64,
++      TypeCache::Get()->kDoubleRepresentableInt64,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kIdentifyZeros, FeedbackSource()));
++  CheckChange(IrOpcode::kTruncateFloat64ToInt64,
++              MachineRepresentation::kFloat64,
++              TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++              MachineRepresentation::kWord64, UseInfo::Word64(kIdentifyZeros));
++  CheckChange(
++      IrOpcode::kTruncateFloat64ToInt64, MachineRepresentation::kFloat64,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kIdentifyZeros, FeedbackSource()));
++  CheckChange(
++      IrOpcode::kTruncateFloat64ToInt64, MachineRepresentation::kFloat64,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo(MachineRepresentation::kWord64, Truncation::Any(kIdentifyZeros),
++              TypeCheckKind::kArrayIndex, FeedbackSource()));
++  CheckChange(
++      IrOpcode::kCheckedFloat64ToInt64, MachineRepresentation::kFloat64,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kDistinguishZeros, FeedbackSource()));
++  CheckChange(
++      IrOpcode::kChangeFloat64ToInt64, MachineRepresentation::kFloat64,
++      TypeCache::Get()->kDoubleRepresentableInt64,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kIdentifyZeros, FeedbackSource()));
++  CheckChange(IrOpcode::kTruncateFloat64ToInt64,
++              MachineRepresentation::kFloat64,
++              TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++              MachineRepresentation::kWord64, UseInfo::Word64(kIdentifyZeros));
++  CheckChange(
++      IrOpcode::kTruncateFloat64ToInt64, MachineRepresentation::kFloat64,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kIdentifyZeros, FeedbackSource()));
++  CheckChange(
++      IrOpcode::kTruncateFloat64ToInt64, MachineRepresentation::kFloat64,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo(MachineRepresentation::kWord64, Truncation::Any(kIdentifyZeros),
++              TypeCheckKind::kArrayIndex, FeedbackSource()));
++  CheckChange(
++      IrOpcode::kCheckedFloat64ToInt64, MachineRepresentation::kFloat64,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kDistinguishZeros, FeedbackSource()));
+   CheckChange(IrOpcode::kChangeFloat64ToUint64, MachineRepresentation::kFloat64,
+               TypeCache::Get()->kDoubleRepresentableUint64,
+               MachineRepresentation::kWord64);
+@@ -449,6 +506,54 @@ TEST(Word64) {
+                   MachineRepresentation::kFloat32,
+                   TypeCache::Get()->kDoubleRepresentableInt64,
+                   MachineRepresentation::kWord64);
++  CheckTwoChanges(
++      IrOpcode::kChangeFloat32ToFloat64, IrOpcode::kTruncateFloat64ToInt64,
++      MachineRepresentation::kFloat32,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64, UseInfo::Word64(kIdentifyZeros));
++  CheckTwoChanges(
++      IrOpcode::kChangeFloat32ToFloat64, IrOpcode::kTruncateFloat64ToInt64,
++      MachineRepresentation::kFloat32,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kIdentifyZeros, FeedbackSource()));
++  CheckTwoChanges(
++      IrOpcode::kChangeFloat32ToFloat64, IrOpcode::kTruncateFloat64ToInt64,
++      MachineRepresentation::kFloat32,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo(MachineRepresentation::kWord64, Truncation::Any(kIdentifyZeros),
++              TypeCheckKind::kArrayIndex, FeedbackSource()));
++  CheckTwoChanges(
++      IrOpcode::kChangeFloat32ToFloat64, IrOpcode::kCheckedFloat64ToInt64,
++      MachineRepresentation::kFloat32,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kDistinguishZeros, FeedbackSource()));
++  CheckTwoChanges(
++      IrOpcode::kChangeFloat32ToFloat64, IrOpcode::kTruncateFloat64ToInt64,
++      MachineRepresentation::kFloat32,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64, UseInfo::Word64(kIdentifyZeros));
++  CheckTwoChanges(
++      IrOpcode::kChangeFloat32ToFloat64, IrOpcode::kTruncateFloat64ToInt64,
++      MachineRepresentation::kFloat32,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kIdentifyZeros, FeedbackSource()));
++  CheckTwoChanges(
++      IrOpcode::kChangeFloat32ToFloat64, IrOpcode::kTruncateFloat64ToInt64,
++      MachineRepresentation::kFloat32,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo(MachineRepresentation::kWord64, Truncation::Any(kIdentifyZeros),
++              TypeCheckKind::kArrayIndex, FeedbackSource()));
++  CheckTwoChanges(
++      IrOpcode::kChangeFloat32ToFloat64, IrOpcode::kCheckedFloat64ToInt64,
++      MachineRepresentation::kFloat32,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kDistinguishZeros, FeedbackSource()));
+   CheckTwoChanges(IrOpcode::kChangeFloat32ToFloat64,
+                   IrOpcode::kChangeFloat64ToUint64,
+                   MachineRepresentation::kFloat32,
+@@ -474,6 +579,70 @@ TEST(Word64) {
+   CheckChange(IrOpcode::kChangeTaggedToInt64, MachineRepresentation::kTagged,
+               TypeCache::Get()->kDoubleRepresentableInt64,
+               MachineRepresentation::kWord64);
++  CheckChange(
++      IrOpcode::kChangeTaggedToInt64, MachineRepresentation::kTagged,
++      TypeCache::Get()->kDoubleRepresentableInt64,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kIdentifyZeros, FeedbackSource()));
++  CheckTwoChanges(
++      IrOpcode::kChangeTaggedToFloat64, IrOpcode::kTruncateFloat64ToInt64,
++      MachineRepresentation::kTagged,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64, UseInfo::Word64(kIdentifyZeros));
++  CheckTwoChanges(
++      IrOpcode::kChangeTaggedToFloat64, IrOpcode::kTruncateFloat64ToInt64,
++      MachineRepresentation::kTaggedPointer,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64, UseInfo::Word64(kIdentifyZeros));
++  CheckTwoChanges(
++      IrOpcode::kChangeTaggedToFloat64, IrOpcode::kTruncateFloat64ToInt64,
++      MachineRepresentation::kTagged,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kIdentifyZeros, FeedbackSource()));
++  CheckTwoChanges(
++      IrOpcode::kChangeTaggedToFloat64, IrOpcode::kTruncateFloat64ToInt64,
++      MachineRepresentation::kTaggedPointer,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kIdentifyZeros, FeedbackSource()));
++  CheckChange(
++      IrOpcode::kCheckedTaggedToInt64, MachineRepresentation::kTagged,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kDistinguishZeros, FeedbackSource()));
++  CheckChange(
++      IrOpcode::kChangeTaggedToInt64, MachineRepresentation::kTagged,
++      TypeCache::Get()->kDoubleRepresentableInt64,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kIdentifyZeros, FeedbackSource()));
++  CheckTwoChanges(
++      IrOpcode::kChangeTaggedToFloat64, IrOpcode::kTruncateFloat64ToInt64,
++      MachineRepresentation::kTagged,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64, UseInfo::Word64(kIdentifyZeros));
++  CheckTwoChanges(
++      IrOpcode::kChangeTaggedToFloat64, IrOpcode::kTruncateFloat64ToInt64,
++      MachineRepresentation::kTaggedPointer,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64, UseInfo::Word64(kIdentifyZeros));
++  CheckTwoChanges(
++      IrOpcode::kChangeTaggedToFloat64, IrOpcode::kTruncateFloat64ToInt64,
++      MachineRepresentation::kTagged,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kIdentifyZeros, FeedbackSource()));
++  CheckTwoChanges(
++      IrOpcode::kChangeTaggedToFloat64, IrOpcode::kTruncateFloat64ToInt64,
++      MachineRepresentation::kTaggedPointer,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kIdentifyZeros, FeedbackSource()));
++  CheckChange(
++      IrOpcode::kCheckedTaggedToInt64, MachineRepresentation::kTagged,
++      TypeCache::Get()->kDoubleRepresentableInt64OrMinusZero,
++      MachineRepresentation::kWord64,
++      UseInfo::CheckedSigned64AsWord64(kDistinguishZeros, FeedbackSource()));
+   CheckChange(IrOpcode::kChangeTaggedSignedToInt64,
+               MachineRepresentation::kTaggedSigned, Type::SignedSmall(),
+               MachineRepresentation::kWord64);
+diff --git a/test/mjsunit/compiler/regress-585624828.js b/test/mjsunit/compiler/regress-585624828.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..a4769275c52ed936975b78b31c4fffec9bd1d4ac
+--- /dev/null
++++ b/test/mjsunit/compiler/regress-585624828.js
+@@ -0,0 +1,89 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax --verify-simplified-lowering
++
++const indexed = 'a'.repeat(16381);
++const minusZeroHolder = [-0];
++
++function checkArrayLengthWithMinusZero(takeWidePath, useWideNumber) {
++  const index = takeWidePath ? (useWideNumber ? 2 ** 40 : -0) : 3;
++  const ch = indexed[index];
++  const arr = new Array(index);
++  const len = arr.length;
++  return [ch, len, 1 / len, Object.is(len, minusZeroHolder[0])];
++}
++
++%PrepareFunctionForOptimization(checkArrayLengthWithMinusZero);
++for (let i = 0; i < 5; i++) {
++  assertEquals(
++      ['a', 3, 1 / 3, false], checkArrayLengthWithMinusZero(false, false));
++  assertEquals(
++      ['a', 0, Infinity, false], checkArrayLengthWithMinusZero(true, false));
++}
++%OptimizeFunctionOnNextCall(checkArrayLengthWithMinusZero);
++assertEquals(
++    ['a', 3, 1 / 3, false], checkArrayLengthWithMinusZero(false, false));
++assertEquals(
++    ['a', 0, Infinity, false], checkArrayLengthWithMinusZero(true, false));
++
++Object.defineProperty(Number.prototype, 'ident', {
++  configurable: true,
++  get() {
++    'use strict';
++    return this;
++  },
++});
++
++const typedArray = new Uint8Array(16);
++typedArray[0] = 7;
++typedArray[3] = 9;
++
++function checkTaggedTypedArrayWithMinusZero(
++    ta, asString, useWideNumber, useMinusZero) {
++  const raw =
++      asString ? 'text' : (useWideNumber ? 2 ** 40 : (useMinusZero ? -0 : 3));
++  const index = raw.ident;
++  return ta[index];
++}
++
++%PrepareFunctionForOptimization(checkTaggedTypedArrayWithMinusZero);
++for (let i = 0; i < 5; i++) {
++  assertEquals(
++      9, checkTaggedTypedArrayWithMinusZero(typedArray, false, false, false));
++  assertEquals(
++      7, checkTaggedTypedArrayWithMinusZero(typedArray, false, false, true));
++}
++%OptimizeFunctionOnNextCall(checkTaggedTypedArrayWithMinusZero);
++assertEquals(
++    9, checkTaggedTypedArrayWithMinusZero(typedArray, false, false, false));
++assertEquals(
++    7, checkTaggedTypedArrayWithMinusZero(typedArray, false, false, true));
++
++function checkBigIntWithMinusZero(useMinusZero) {
++  const value = useMinusZero ? -0 : 3;
++  return BigInt(value);
++}
++
++%PrepareFunctionForOptimization(checkBigIntWithMinusZero);
++assertEquals(3n, checkBigIntWithMinusZero(false));
++assertEquals(0n, checkBigIntWithMinusZero(true));
++%OptimizeFunctionOnNextCall(checkBigIntWithMinusZero);
++assertEquals(3n, checkBigIntWithMinusZero(false));
++assertEquals(0n, checkBigIntWithMinusZero(true));
++
++function checkTaggedBigIntWithMinusZero(asString, useMinusZero) {
++  const raw = asString ? 'text' : (useMinusZero ? -0 : 3);
++  const value = raw.ident;
++  return BigInt(value);
++}
++
++%PrepareFunctionForOptimization(checkTaggedBigIntWithMinusZero);
++for (let i = 0; i < 5; i++) {
++  assertEquals(3n, checkTaggedBigIntWithMinusZero(false, false));
++  assertEquals(0n, checkTaggedBigIntWithMinusZero(false, true));
++}
++%OptimizeFunctionOnNextCall(checkTaggedBigIntWithMinusZero);
++assertEquals(3n, checkTaggedBigIntWithMinusZero(false, false));
++assertEquals(0n, checkTaggedBigIntWithMinusZero(false, true));
+diff --git a/test/unittests/compiler/turboshaft/machine-optimization-reducer-unittest.cc b/test/unittests/compiler/turboshaft/machine-optimization-reducer-unittest.cc
+index 3ca987043a862f6649506b0c5b26f8db1407f3cd..ab5db6ac70096201b26860d20b45fba36fe07961 100644
+--- a/test/unittests/compiler/turboshaft/machine-optimization-reducer-unittest.cc
++++ b/test/unittests/compiler/turboshaft/machine-optimization-reducer-unittest.cc
+@@ -256,4 +256,46 @@ TEST_F(MachineOptimizationReducerTest,
+   EXPECT_GE(reachable_ors, 8);
+ }
+ 
++TEST_F(MachineOptimizationReducerTest, Float64ToInt64ToFloat64Reversibility) {
++  const RegisterRepresentation rep_f64 = RegisterRepresentation::Float64();
++  base::SmallVector<RegisterRepresentation, 1> reps = {rep_f64};
++
++  // ReversibleFloat64ToInt64 excludes -0, so converting back to Float64 folds
++  // to the original input parameter.
++  {
++    auto test = CreateFromGraph(base::VectorOf(reps), [](auto& t) {
++      auto x = t.template GetParameter<Float64>(0);
++      auto i64 = t.Asm().ReversibleFloat64ToInt64(x);
++      auto f64 = t.Asm().ReversibleInt64ToFloat64(i64);
++      t.Asm().Return(f64);
++    });
++
++    test.Run<MachineOptimizationReducer>();
++    const ReturnOp* ret =
++        test.graph().Get(test.graph().LastOperation()).TryCast<ReturnOp>();
++    ASSERT_NE(ret, nullptr);
++    ASSERT_EQ(ret->return_values().size(), 1u);
++    EXPECT_TRUE(test.graph().Get(ret->return_values()[0]).Is<ParameterOp>());
++  }
++
++  // A non-reversible truncation (TruncateFloat64ToInt64OverflowToMin on this
++  // branch) maps -0 to 0, so converting back to Float64 must not fold to the
++  // original input.
++  {
++    auto test = CreateFromGraph(base::VectorOf(reps), [](auto& t) {
++      auto x = t.template GetParameter<Float64>(0);
++      auto i64 = t.Asm().TruncateFloat64ToInt64OverflowToMin(x);
++      auto f64 = t.Asm().ReversibleInt64ToFloat64(i64);
++      t.Asm().Return(f64);
++    });
++
++    test.Run<MachineOptimizationReducer>();
++    const ReturnOp* ret =
++        test.graph().Get(test.graph().LastOperation()).TryCast<ReturnOp>();
++    ASSERT_NE(ret, nullptr);
++    ASSERT_EQ(ret->return_values().size(), 1u);
++    EXPECT_TRUE(test.graph().Get(ret->return_values()[0]).Is<ChangeOp>());
++  }
++}
++
+ }  // namespace v8::internal::compiler::turboshaft

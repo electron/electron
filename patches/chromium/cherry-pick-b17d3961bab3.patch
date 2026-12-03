@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Morten Stenshorne <mstensho@chromium.org>
+Date: Tue, 1 Dec 2026 18:39:33 -0800
+Subject: [M150] Skip layout of fieldset children if display-locked.
+
+Original change's description:
+> Skip layout of fieldset children if display-locked.
+>
+> BlockNode::FirstChild() doesn't return any children if display-locked,
+> but fieldsets are special and use GetFieldsetContent() and
+> GetRenderedLegend() instead of that. Add guards.
+>
+> We *could* add a guard before attempting child layout in the fieldset
+> algorithm, too, but that would suggest that all algorithms would have to
+> worry about this, which isn't necessary. See crrev.com/c/8831561
+>
+> Bug: 589815787
+> Change-Id: I226ecd64ec739f9478bb0693b346a9cb64633ed9
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8852595
+> Auto-Submit: Morten Stenshorne <mstensho@chromium.org>
+> Reviewed-by: Ian Kilpatrick <ikilpatrick@chromium.org>
+> Commit-Queue: Ian Kilpatrick <ikilpatrick@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1753359}
+
+(cherry picked from commit b9836c7432f2146632c49ce0033578f4e6b8bdfe)
+
+Bug: 591639175,589815787
+Change-Id: I226ecd64ec739f9478bb0693b346a9cb64633ed9
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8890139
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4703}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/third_party/blink/renderer/core/layout/block_node.cc b/third_party/blink/renderer/core/layout/block_node.cc
+index 82838090f463868fc12df07b28761faf8ea5dd6c..3563a2d27e173793292cb580392722f517d37563 100644
+--- a/third_party/blink/renderer/core/layout/block_node.cc
++++ b/third_party/blink/renderer/core/layout/block_node.cc
+@@ -1178,6 +1178,9 @@ LayoutInputNode BlockNode::FirstChild() const {
+ BlockNode BlockNode::GetRenderedLegend() const {
+   if (!IsFieldsetContainer())
+     return nullptr;
++  if (ChildLayoutBlockedByDisplayLock()) {
++    return nullptr;
++  }
+   return BlockNode(
+       LayoutFieldset::FindInFlowLegend(*To<LayoutBlock>(box_.Get())));
+ }
+@@ -1185,6 +1188,9 @@ BlockNode BlockNode::GetRenderedLegend() const {
+ BlockNode BlockNode::GetFieldsetContent() const {
+   if (!IsFieldsetContainer())
+     return nullptr;
++  if (ChildLayoutBlockedByDisplayLock()) {
++    return nullptr;
++  }
+   return BlockNode(
+       To<LayoutFieldset>(box_.Get())->FindAnonymousFieldsetContentBox());
+ }
+diff --git a/third_party/blink/renderer/core/layout/forms/fieldset_layout_algorithm.cc b/third_party/blink/renderer/core/layout/forms/fieldset_layout_algorithm.cc
+index c9edb4524be08bdd5935bf9daba64b0e9fd3ec1c..645c804b3aa6350cc0c363d4edf32c22092b5331 100644
+--- a/third_party/blink/renderer/core/layout/forms/fieldset_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/forms/fieldset_layout_algorithm.cc
+@@ -225,12 +225,14 @@ BreakStatus FieldsetLayoutAlgorithm::LayoutChildren() {
+   // all live inside an anonymous child box of the fieldset container.
+   if (content_break_token || !has_seen_all_children) {
+     BlockNode fieldset_content = Node().GetFieldsetContent();
+-    DCHECK(fieldset_content);
+-    BreakStatus break_status =
+-        LayoutFieldsetContent(fieldset_content, content_break_token,
+-                              adjusted_padding_box_size, !!legend);
+-    if (break_status == BreakStatus::kNeedsEarlierBreak) {
+-      return break_status;
++    DCHECK(fieldset_content || Node().ChildLayoutBlockedByDisplayLock());
++    if (fieldset_content) {
++      BreakStatus break_status =
++          LayoutFieldsetContent(fieldset_content, content_break_token,
++                                adjusted_padding_box_size, !!legend);
++      if (break_status == BreakStatus::kNeedsEarlierBreak) {
++        return break_status;
++      }
+     }
+   }
+ 
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-contain/content-visibility/crashtests/fieldset-with-shadowroot.html b/third_party/blink/web_tests/external/wpt/css/css-contain/content-visibility/crashtests/fieldset-with-shadowroot.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..9873feab9115009c3a46c5582e6d314881605bcf
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-contain/content-visibility/crashtests/fieldset-with-shadowroot.html
+@@ -0,0 +1,17 @@
++<!DOCTYPE html>
++<link rel="help" href="https://issues.chromium.org/issues/589815787">
++<fieldset id="fieldset">
++  <div id="host">
++    <template shadowrootmode="open">
++      <div style="position:absolute; position-try-fallbacks:flip-inline;"></div>
++      <slot id="slot"></slot>
++    </template>
++  </div>
++</fieldset>
++<script>
++  document.body.offsetTop;
++  host.shadowRoot.getElementById('slot').style.color = 'red';
++  fieldset.style.contentVisibility = 'hidden';
++  document.body.offsetTop;
++  fieldset.style.cssText = 'width: 500px';
++</script>

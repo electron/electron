@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Darius Mercadier <dmercadier@chromium.org>
+Date: Thu, 26 Nov 2026 12:50:15 +0100
+Subject: [turbofan] Bail out on DeadValue FrameState in spread reduction
+
+During InliningPhase, DeadCodeElimination can replace a
+JSCreateArguments node's FrameState input with DeadValue while the node
+remains on the GraphReducer stack. Reducing a spread/apply call across a
+loop backedge cycle then wraps DeadValue in FrameState, hitting a DCHECK
+or reading out of bounds in release builds. Bail out with NoChange()
+when the FrameState input is DeadValue.
+
+TAG=agy
+CONV=c925344b-02fd-4389-998a-b309c0836a1c
+
+Fixed: 589436704
+Change-Id: Iff7ed0945b545bd6bd28e8d3211cb57ce7dcb061
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8871846
+Commit-Queue: Leszek Swirski <leszeks@chromium.org>
+Reviewed-by: Leszek Swirski <leszeks@chromium.org>
+Auto-Submit: Darius Mercadier <dmercadier@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112676}
+
+diff --git a/src/compiler/js-call-reducer.cc b/src/compiler/js-call-reducer.cc
+index 33e9c6e86d36d86ec101d7ee9739d2c140f0ad25..fdd0d96fbfb8e0f5facb54dfe54fbd77b29517a3 100644
+--- a/src/compiler/js-call-reducer.cc
++++ b/src/compiler/js-call-reducer.cc
+@@ -4885,8 +4885,15 @@ JSCallReducer::ReduceCallOrConstructWithArrayLikeOrSpreadOfCreateArguments(
+   // we can only optimize this in case the {node} was already inlined into
+   // some other function (and same for the {arguments_list}).
+   CreateArgumentsType const type = CreateArgumentsTypeOf(arguments_list->op());
+-  FrameState frame_state =
+-      FrameState{NodeProperties::GetFrameStateInput(arguments_list)};
++  Node* const frame_state_node =
++      NodeProperties::GetFrameStateInput(arguments_list);
++  if (frame_state_node->opcode() == IrOpcode::kDeadValue) {
++    // {arguments_list} may still be on the GraphReducer stack while its
++    // FrameState input has already been replaced with DeadValue by
++    // DeadCodeElimination.
++    return NoChange();
++  }
++  FrameState frame_state{frame_state_node};
+ 
+   int formal_parameter_count;
+   {
+diff --git a/test/mjsunit/compiler/regress-589436704.js b/test/mjsunit/compiler/regress-589436704.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..69a5abcbf5910d5cbd8fdf142bffaebeb05bbc48
+--- /dev/null
++++ b/test/mjsunit/compiler/regress-589436704.js
+@@ -0,0 +1,94 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax
++
++"use strict";
++
++function noop() {}
++%NeverOptimizeFunction(noop);
++
++var sinkFn = noop;
++var nullProtoObj = Object.setPrototypeOf({z: 1}, null);
++function Ctor() {}
++Object.setPrototypeOf(Ctor, null);
++
++function add4(x) {
++  return x + 4;
++}
++
++function makeRestArray(cond, val, ...rest) {
++  if (cond) {
++    val + 2; val + 2; val + 2; val + 2;
++  }
++  return rest;
++}
++
++function toRestArray(...args) {
++  return args;
++}
++
++function getNullProtoObj(val) {
++  val + 1;
++  return nullProtoObj;
++}
++
++function test(cond, x) {
++  let caught;
++  let l0 = 0, l1 = 1, l2 = 2, l3 = 3, l4 = 4,
++      l5 = 5, l6 = 6, l7 = 7, l8 = 8, l9 = 9;
++  let acc = 0;
++  let sink = sinkFn, obj = nullProtoObj, ctor = Ctor;
++  let args = toRestArray(x);
++  let sinkRes = 0, rest, guard = 7, fetched = 7;
++
++  try {
++    return Math.floor(...args);
++  } catch {
++    caught = Date.now(...args);
++  }
++
++  let i = 5;
++  do {
++    sinkRes = sink(l0, l1, l2, l3, l4, l5, l6, l7, l8, l9);
++    fetched = getNullProtoObj(acc);
++    if (fetched instanceof ctor) throw args;
++    let branchVal = cond ? 1 : (x ? 2 : 3);
++    rest = makeRestArray(cond, caught, 1);
++    while (obj instanceof ctor) {
++      sinkFn();
++    }
++    if (cond) {
++      acc + 1;
++      guard = fetched;
++    } else {
++      guard = obj;
++    }
++    acc = add4(...rest);
++    let isNull;
++    if (acc === 5) {
++      if (obj instanceof ctor) isNull = rest;
++      isNull = sinkRes === null;
++    }
++  } while (--i > 0);
++  return acc;
++}
++
++%PrepareFunctionForOptimization(add4);
++%PrepareFunctionForOptimization(makeRestArray);
++%PrepareFunctionForOptimization(toRestArray);
++%PrepareFunctionForOptimization(getNullProtoObj);
++%PrepareFunctionForOptimization(test);
++
++const sym = Symbol('x');
++assertEquals(1, test(false, 1));
++assertEquals(1, test(true, 1));
++assertEquals(5, test(false, sym));
++assertEquals(5, test(true, sym));
++
++%OptimizeFunctionOnNextCall(test);
++assertEquals(1, test(false, 1));
++assertEquals(1, test(true, 1));
++assertEquals(5, test(false, sym));
++assertEquals(5, test(true, sym));

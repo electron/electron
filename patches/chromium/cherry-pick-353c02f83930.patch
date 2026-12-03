@@ -1,0 +1,556 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Wilson <mjwilson@chromium.org>
+Date: Fri, 13 Nov 2026 19:12:31 -0800
+Subject: [WebAudio] Validate renderSizeHint without sampleRate
+
+Previously renderSizeHint was only validated when sampleRate was
+specified.  Add validation against the maximum supported sampleRate
+if not specified, then validate again after the actual device
+sample rate is retrieved.
+
+This also required allocating the AudioListenerHandler arrays with
+TryAllocate() and calling Uninitialize() on rejected contexts.
+
+Fixed: 576427407
+Change-Id: I5af3e0c85ce2185195fe3e878e5ad19f00312856
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8794896
+Reviewed-by: Mahesh Kannan <kmaheshb@google.com>
+Commit-Queue: Michael Wilson <mjwilson@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1744831}
+
+Electron adaptation notes (43-x-y):
+- audio_context.cc: the base-latency computation on this branch reads the
+  frames-per-buffer through GetRealtimeAudioDestinationNode()->GetOwnHandler()
+  and logs with String::Format; kept that and added only the
+  `context_sample_rate > 0.0` guard from upstream.
+- audio_context_test.cc: the 3-way merge dragged in unrelated upstream
+  includes/helpers/tests as context; took only the patch's own additions.
+  renderSizeHint is behind the WebAudioConfigurableRenderQuantum runtime
+  feature on this branch (toggled per test with EnableFeatureFromString), so
+  RenderSizeHintWithoutSampleRate toggles it the same way. Assertions on
+  mock_audio_context_manager()->closed_count() and on
+  AudioContext::MaxChannelCount()/CallbackBufferSize() were dropped because
+  neither exists on this branch.
+- Build fix: AudioArray on this branch has no move/copy assignment, so the AudioListenerHandler constructor releases already-allocated arrays with Allocate(0) instead of `*allocated_values = {}`.
+
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_context.cc b/third_party/blink/renderer/modules/webaudio/audio_context.cc
+index 64cc335435bf3800266d48e15c794e17b29559b8..f8f9f6595b3eee098c3ce954428aa25bd1b2169f 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_context.cc
+@@ -486,46 +486,52 @@ AudioContext* AudioContext::Create(ExecutionContext* context,
+     return nullptr;
+   }
+ 
+-  // Pre-validation for renderSizeHint if sampleRate is provided. This prevents
+-  // allocating excessive memory for clearly invalid renderSizeHint values
+-  // before the AudioContext is fully constructed.
+-  bool render_quantum_frames_validated = false;
+-  if (sample_rate.has_value() && render_quantum_frames.has_value()) {
++  // Validate renderSizeHint before constructing the context, because the
++  // render quantum size drives the size of the buffers allocated during
++  // construction. When sampleRate is not provided the context sample rate is
++  // not known until the audio device has been created, so validate against the
++  // maximum supported sample rate here; the actual bound is checked below.
++  if (render_quantum_frames.has_value()) {
++    const float validation_sample_rate =
++        sample_rate.value_or(audio_utilities::MaxAudioBufferSampleRate());
+     if (!audio_utilities::IsValidRenderQuantumSize(
+-            render_quantum_frames.value(), sample_rate.value())) {
++            render_quantum_frames.value(), validation_sample_rate)) {
+       exception_state.ThrowDOMException(
+           DOMExceptionCode::kNotSupportedError,
+           ExceptionMessages::IndexOutsideRange(
+               "renderSizeHint", render_quantum_frames.value(),
+               audio_utilities::MinRenderQuantumSize(),
+               ExceptionMessages::kInclusiveBound,
+-              audio_utilities::MaxRenderQuantumSize(sample_rate.value()),
++              audio_utilities::MaxRenderQuantumSize(validation_sample_rate),
+               ExceptionMessages::kInclusiveBound));
+       return nullptr;
+     }
+-    render_quantum_frames_validated = true;
+   }
+ 
+   SCOPED_UMA_HISTOGRAM_TIMER("WebAudio.AudioContext.CreateTime");
+   AudioContext* audio_context = MakeGarbageCollected<AudioContext>(
+       window, latency_hint, sample_rate, sink_descriptor,
+       update_echo_cancellation_on_first_start, render_quantum_frames);
++  // Must be called exactly once after construction, even if the context is
++  // rejected below.
++  audio_context->UpdateStateIfNeeded();
+ 
++  // A context rejected after construction must be uninitialized. Otherwise it
++  // stays alive with pending activity until the execution context is destroyed.
+   if (audio_context->HasAllocationFailed()) {
++    audio_context->UninitializeRejectedContext();
+     exception_state.ThrowDOMException(
+         DOMExceptionCode::kNotSupportedError,
+         "The context could not be created due to memory limitation.");
+     return nullptr;
+   }
+ 
+-  ++hardware_context_count;
+-  audio_context->UpdateStateIfNeeded();
+-
+-  // If the render quantum size was not able to be validated before due to the
+-  // sample rate or hardware buffer size not being known, validate it here.
+-  if (!render_quantum_frames_validated &&
+-      !audio_utilities::IsValidRenderQuantumSize(
++  // Now that the context sample rate is known, validate the render quantum
++  // size against it. This cannot fail when sampleRate was provided, because
++  // the exact bound was already checked above.
++  if (!audio_utilities::IsValidRenderQuantumSize(
+           audio_context->renderQuantumSize(), audio_context->sampleRate())) {
++    audio_context->UninitializeRejectedContext();
+     exception_state.ThrowDOMException(
+         DOMExceptionCode::kNotSupportedError,
+         ExceptionMessages::IndexOutsideRange(
+@@ -602,6 +608,7 @@ AudioContext::AudioContext(LocalDOMWindow& window,
+       media_player_receiver_(this, &window),
+       media_player_observer_(&window),
+       stats_update_restrictor_(std::make_unique<StatsUpdateRestrictor>()) {
++  ++hardware_context_count;
+   RecordAudioContextOperation(AudioContextOperation::kCreate);
+   SendLogMessage(__func__, GetAudioContextLogString(latency_hint, sample_rate));
+ 
+@@ -671,7 +678,10 @@ AudioContext::AudioContext(LocalDOMWindow& window,
+                                        ->GetOwnHandler()
+                                        .GetFramesPerBuffer()),
+                static_cast<size_t>(renderQuantumSize()));
+-  base_latency_ = base_latency_frames / static_cast<double>(sampleRate());
++  const double context_sample_rate = sampleRate();
++  base_latency_ = context_sample_rate > 0.0
++                      ? base_latency_frames / context_sample_rate
++                      : 0.0;
+   SendLogMessage(__func__, String::Format("=> (base latency=%.3f seconds))",
+                                           base_latency_));
+ 
+@@ -707,6 +717,14 @@ AudioContext::AudioContext(LocalDOMWindow& window,
+ 
+ void AudioContext::Uninitialize() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
++  // This runs for a context rejected by Create(), via
++  // UninitializeRejectedContext(), and again from ContextDestroyed() if the
++  // context has not been collected by then. Check `is_cleared_` directly rather
++  // than the override, which also reports true for a context that was only
++  // close()d.
++  if (BaseAudioContext::IsContextCleared()) {
++    return;
++  }
+   DCHECK_NE(hardware_context_count, 0u);
+   SendLogMessage(__func__, "");
+   --hardware_context_count;
+@@ -717,6 +735,16 @@ void AudioContext::Uninitialize() {
+   BaseAudioContext::Uninitialize();
+ }
+ 
++void AudioContext::UninitializeRejectedContext() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
++  // The constructor provisionally sets `autoplay_status_` to kFailed, which
++  // MaybeAllowAutoplayWithUnlockType() would have upgraded had the context been
++  // accepted. Drop it so that Uninitialize() does not record it.
++  DCHECK(!autoplay_unlock_type_.has_value());
++  autoplay_status_.reset();
++  Uninitialize();
++}
++
+ AudioContext::~AudioContext() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
+ 
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_context.h b/third_party/blink/renderer/modules/webaudio/audio_context.h
+index d36e7a82a32df4fc9c8c1ddf668316e5b6f297f9..d9d0499547d7171757ddacceae80966d2b5fc0f8 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_context.h
++++ b/third_party/blink/renderer/modules/webaudio/audio_context.h
+@@ -305,6 +305,10 @@ class MODULES_EXPORT AudioContext final
+ 
+   void Uninitialize() override;
+ 
++  // Uninitializes a context that Create() rejects after construction. Script
++  // never observes such a context, so it must not report autoplay metrics.
++  void UninitializeRejectedContext();
++
+   // Returns the AutoplayPolicy currently applying to this instance.
+   AutoplayPolicy::Type GetAutoplayPolicy() const;
+ 
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_context_test.cc b/third_party/blink/renderer/modules/webaudio/audio_context_test.cc
+index b8bddfeb3d76d489507290ec2738b049e9534391..3833f81dc1529d6f302115702b848f988a371d3c 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_context_test.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_context_test.cc
+@@ -11,9 +11,11 @@
+ #include "third_party/blink/renderer/modules/webaudio/delay_node.h"
+ 
+ #include <array>
++#include <limits>
+ #include <memory>
+ 
+ #include "base/synchronization/waitable_event.h"
++#include "base/test/metrics/histogram_tester.h"
+ #include "base/test/run_until.h"
+ #include "base/time/time.h"
+ #include "media/base/audio_timestamp_helper.h"
+@@ -50,6 +52,8 @@
+ #include "third_party/blink/renderer/core/testing/page_test_base.h"
+ #include "third_party/blink/renderer/modules/mediastream/sub_capture_target.h"
+ #include "third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h"
++#include "third_party/blink/renderer/modules/webaudio/audio_listener.h"
++#include "third_party/blink/renderer/modules/webaudio/audio_listener_handler.h"
+ #include "third_party/blink/renderer/modules/webaudio/audio_playback_stats.h"
+ #include "third_party/blink/renderer/modules/webaudio/audio_playout_stats.h"
+ #include "third_party/blink/renderer/modules/webaudio/audio_worklet.h"
+@@ -63,6 +67,7 @@
+ #include "third_party/blink/renderer/modules/webaudio/realtime_audio_destination_node.h"
+ #include "third_party/blink/renderer/modules/webrtc/webrtc_audio_device_impl.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "third_party/blink/renderer/platform/instrumentation/instance_counters.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/event_loop.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/non_main_thread.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
+@@ -368,6 +373,10 @@ class AudioContextTest : public PageTestBase {
+     audio_context->SetContextState(state);
+   }
+ 
++  void UninitializeAudioContext(AudioContext* audio_context) {
++    audio_context->Uninitialize();
++  }
++
+   void ExpectContextBecomesRunningAsync(AudioContext* audio_context) {
+     EXPECT_TRUE(base::test::RunUntil([&]() {
+       return audio_context->ContextState() ==
+@@ -2269,6 +2278,129 @@ TEST_F(AudioContextTest, RenderSizeHint) {
+       "WebAudioConfigurableRenderQuantum", false);
+ }
+ 
++TEST_F(AudioContextTest, RenderSizeHintWithoutSampleRate) {
++  blink::WebRuntimeFeatures::EnableFeatureFromString(
++      "WebAudioConfigurableRenderQuantum", true);
++  // Under this policy the constructor provisionally records an autoplay
++  // failure, which a rejected context must not report.
++  GetFrame().GetSettings()->SetAutoplayPolicy(
++      AutoplayPolicy::Type::kDocumentUserActivationRequired);
++  base::HistogramTester histogram_tester;
++  const int baseline_observers = InstanceCounters::CounterValue(
++      InstanceCounters::kContextLifecycleStateObserverCounter);
++
++  // Coarse pre-validation rejects 0, uint32_t(-1), and > 6 * max_sample_rate
++  // before constructing AudioContext even when sampleRate is omitted.
++  for (uint32_t invalid_hint :
++       {0u, std::numeric_limits<uint32_t>::max(), 4608001u}) {
++    AudioContextOptions* options = AudioContextOptions::Create();
++    options->setRenderSizeHint(
++        MakeGarbageCollected<
++            V8UnionAudioContextRenderSizeCategoryOrUnsignedLong>(invalid_hint));
++    DummyExceptionStateForTesting exception_state;
++    AudioContext* context =
++        AudioContext::Create(GetFrame().DomWindow(), options, exception_state);
++    EXPECT_EQ(context, nullptr);
++    EXPECT_TRUE(exception_state.HadException());
++    EXPECT_EQ(exception_state.CodeAs<DOMExceptionCode>(),
++              DOMExceptionCode::kNotSupportedError);
++    EXPECT_EQ(InstanceCounters::CounterValue(
++                  InstanceCounters::kContextLifecycleStateObserverCounter),
++              baseline_observers);
++  }
++
++  // A hint within the coarse bound [1, 4608000] but exceeding 6 * 44100
++  // (the mock hardware sample rate) fails post-construction validation,
++  // uninitializes cleanly, and becomes eligible for Oilpan collection.
++  {
++    AudioContextOptions* options = AudioContextOptions::Create();
++    options->setRenderSizeHint(
++        MakeGarbageCollected<
++            V8UnionAudioContextRenderSizeCategoryOrUnsignedLong>(264601u));
++    DummyExceptionStateForTesting exception_state;
++    AudioContext* context =
++        AudioContext::Create(GetFrame().DomWindow(), options, exception_state);
++    EXPECT_EQ(context, nullptr);
++    EXPECT_TRUE(exception_state.HadException());
++    EXPECT_EQ(exception_state.CodeAs<DOMExceptionCode>(),
++              DOMExceptionCode::kNotSupportedError);
++  }
++
++  test::RunPendingTasks();
++  WebHeap::CollectAllGarbageForTesting();
++  EXPECT_EQ(InstanceCounters::CounterValue(
++                InstanceCounters::kContextLifecycleStateObserverCounter),
++            baseline_observers);
++
++  // Trigger another post-construction rejection without running GC before
++  // TearDown so ContextDestroyed() exercises Uninitialize() idempotency.
++  AudioContextOptions* options = AudioContextOptions::Create();
++  options->setRenderSizeHint(
++      MakeGarbageCollected<V8UnionAudioContextRenderSizeCategoryOrUnsignedLong>(
++          264601u));
++  DummyExceptionStateForTesting exception_state;
++  EXPECT_EQ(
++      AudioContext::Create(GetFrame().DomWindow(), options, exception_state),
++      nullptr);
++  EXPECT_TRUE(exception_state.HadException());
++
++  // Script never observed the rejected contexts, so they must not contribute
++  // autoplay metrics.
++  histogram_tester.ExpectTotalCount("WebAudio.Autoplay", 0);
++  blink::WebRuntimeFeatures::EnableFeatureFromString(
++      "WebAudioConfigurableRenderQuantum", false);
++}
++
++TEST_F(AudioContextTest, AllocationFailureCleansUpWithoutCrash) {
++  AudioContext* valid_context =
++      AudioContext::Create(GetFrame().DomWindow(),
++                           AudioContextOptions::Create(), ASSERT_NO_EXCEPTION);
++  AudioListener* listener = valid_context->listener();
++  ASSERT_NE(listener, nullptr);
++
++  // Verify AudioListenerHandler falls back cleanly instead of hitting CHECK
++  // when AudioFloatArray allocation fails.
++  scoped_refptr<AudioListenerHandler> failed_listener_handler =
++      AudioListenerHandler::Create(
++          listener->positionX()->Handler(), listener->positionY()->Handler(),
++          listener->positionZ()->Handler(), listener->forwardX()->Handler(),
++          listener->forwardY()->Handler(), listener->forwardZ()->Handler(),
++          listener->upX()->Handler(), listener->upY()->Handler(),
++          listener->upZ()->Handler(), std::numeric_limits<unsigned>::max());
++  EXPECT_TRUE(failed_listener_handler->HasAllocationFailed());
++  {
++    DeferredTaskHandler::GraphAutoLocker locker(
++        valid_context->GetDeferredTaskHandler());
++    failed_listener_handler.reset();
++  }
++
++  // Verify an AudioContext whose internal allocations fail cleans up cleanly
++  // via Uninitialize() and is collected by Oilpan.
++  WeakPersistent<AudioContext> weak_failed_context;
++  {
++    AudioContext* failed_context = MakeGarbageCollected<AudioContext>(
++        *GetFrame().DomWindow(),
++        WebAudioLatencyHint(WebAudioLatencyHint::kCategoryInteractive),
++        /*sample_rate=*/std::nullopt,
++        WebAudioSinkDescriptor(g_empty_string,
++                               GetFrame().DomWindow()->GetLocalFrameToken()),
++        /*update_echo_cancellation_on_first_start=*/false,
++        std::numeric_limits<uint32_t>::max());
++    failed_context->UpdateStateIfNeeded();
++    EXPECT_TRUE(failed_context->HasAllocationFailed());
++    EXPECT_DOUBLE_EQ(failed_context->baseLatency(), 0.0);
++    // The destination has no platform destination.
++    EXPECT_TRUE(failed_context->PlatformBufferDuration().is_zero());
++    UninitializeAudioContext(failed_context);
++    EXPECT_FALSE(failed_context->HasPendingActivity());
++    weak_failed_context = failed_context;
++  }
++
++  test::RunPendingTasks();
++  WebHeap::CollectAllGarbageForTesting();
++  EXPECT_FALSE(weak_failed_context);
++}
++
+ // The state of AudioContext is "suspended" immediately after construction
+ // and transitions to "running" asynchronously.
+ // https://webaudio.github.io/web-audio-api/#AudioContext-constructors
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_listener.cc b/third_party/blink/renderer/modules/webaudio/audio_listener.cc
+index 456da5170ab582faab601dafcd2983fe1718ef5c..b8ea981562ebb38358dc581dd425af4d82408d54 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_listener.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_listener.cc
+@@ -121,6 +121,9 @@ AudioListener::AudioListener(BaseAudioContext& context)
+       forward_x_->Handler(), forward_y_->Handler(), forward_z_->Handler(),
+       up_x_->Handler(), up_y_->Handler(), up_z_->Handler(),
+       deferred_task_handler_->RenderQuantumFrames()));
++  if (Handler().HasAllocationFailed()) {
++    context.SetAllocationFailed();
++  }
+ }
+ 
+ AudioListener::~AudioListener() {
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_listener_handler.cc b/third_party/blink/renderer/modules/webaudio/audio_listener_handler.cc
+index 59412e47942fdde216c7846a33c420563f6970bd..bdcb60ea4857081d32f3b6af131265577504ed10 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_listener_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_listener_handler.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/modules/webaudio/audio_listener_handler.h"
+ 
++#include <array>
++
+ #include "third_party/blink/renderer/modules/webaudio/panner_handler.h"
+ #include "third_party/blink/renderer/platform/audio/hrtf_database_loader.h"
+ 
+@@ -45,16 +47,25 @@ AudioListenerHandler::AudioListenerHandler(
+       forward_z_handler_(&forward_z_handler),
+       up_x_handler_(&up_x_handler),
+       up_y_handler_(&up_y_handler),
+-      up_z_handler_(&up_z_handler),
+-      position_x_values_(render_quantum_frames),
+-      position_y_values_(render_quantum_frames),
+-      position_z_values_(render_quantum_frames),
+-      forward_x_values_(render_quantum_frames),
+-      forward_y_values_(render_quantum_frames),
+-      forward_z_values_(render_quantum_frames),
+-      up_x_values_(render_quantum_frames),
+-      up_y_values_(render_quantum_frames),
+-      up_z_values_(render_quantum_frames) {
++      up_z_handler_(&up_z_handler) {
++  // The render quantum size comes from the user-provided renderSizeHint, so
++  // an allocation failure here must not crash. On failure, release any arrays
++  // that were already allocated and report the failure to the owner, which
++  // propagates it to the context so that the context creation is rejected.
++  const std::array<AudioFloatArray*, 9> value_arrays = {
++      &position_x_values_, &position_y_values_, &position_z_values_,
++      &forward_x_values_,  &forward_y_values_,  &forward_z_values_,
++      &up_x_values_,       &up_y_values_,       &up_z_values_};
++  for (AudioFloatArray* values : value_arrays) {
++    if (!values->TryAllocate(render_quantum_frames)) {
++      has_allocation_failed_ = true;
++      for (AudioFloatArray* allocated_values : value_arrays) {
++        allocated_values->Allocate(0);
++      }
++      break;
++    }
++  }
++
+   // Initialize the cached values with the current values.  Thus, we don't need
+   // to notify any panners because we haved moved.
+   last_position_ = GetPosition();
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_listener_handler.h b/third_party/blink/renderer/modules/webaudio/audio_listener_handler.h
+index 7511c1a2484ead872551ef3956a990c84be1b811..2a390e16f7b52c3b4ce993e371dfe0ce68897a7d 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_listener_handler.h
++++ b/third_party/blink/renderer/modules/webaudio/audio_listener_handler.h
+@@ -5,6 +5,7 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_WEBAUDIO_AUDIO_LISTENER_HANDLER_H_
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_WEBAUDIO_AUDIO_LISTENER_HANDLER_H_
+ 
++#include "third_party/blink/renderer/modules/modules_export.h"
+ #include "third_party/blink/renderer/modules/webaudio/audio_param.h"
+ #include "ui/gfx/geometry/point3_f.h"
+ #include "ui/gfx/geometry/vector3d_f.h"
+@@ -14,7 +15,7 @@ namespace blink {
+ class HRTFDatabaseLoader;
+ class PannerHandler;
+ 
+-class AudioListenerHandler final
++class MODULES_EXPORT AudioListenerHandler final
+     : public ThreadSafeRefCounted<AudioListenerHandler> {
+  public:
+   static scoped_refptr<AudioListenerHandler> Create(
+@@ -31,6 +32,8 @@ class AudioListenerHandler final
+ 
+   ~AudioListenerHandler();
+ 
++  bool HasAllocationFailed() const { return has_allocation_failed_; }
++
+   const gfx::Point3F GetPosition() const {
+     return gfx::Point3F(position_x_handler_->Value(),
+                         position_y_handler_->Value(),
+@@ -144,6 +147,8 @@ class AudioListenerHandler final
+ 
+   // HRTF database loader used by PannerHandlers in the same context.
+   scoped_refptr<HRTFDatabaseLoader> hrtf_database_loader_;
++
++  bool has_allocation_failed_ = false;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+index fcac6608012160cd9829fdcff189e7b47e2abfd0..2e3f970afe58338fc871050d62ab900c81c6a92b 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -125,6 +125,7 @@ OfflineAudioContext* CreateOfflineAudioContext(
+       MakeGarbageCollected<OfflineAudioContext>(
+           window, number_of_channels, number_of_frames, sample_rate,
+           exception_state, render_quantum_frames);
++  audio_context->UpdateStateIfNeeded();
+ 
+   if (audio_context->HasAllocationFailed()) {
+     exception_state.ThrowDOMException(
+@@ -133,8 +134,6 @@ OfflineAudioContext* CreateOfflineAudioContext(
+     return nullptr;
+   }
+ 
+-  audio_context->UpdateStateIfNeeded();
+-
+ #if DEBUG_AUDIONODE_REFERENCES
+   fprintf(stderr, "[%16p]: OfflineAudioContext::OfflineAudioContext()\n",
+           audio_context);
+diff --git a/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc b/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc
+index ea98fb48dcb0a0fcea6de918f5e61d1493062f65..ac73dd9567bb26e2ce75a2015edcc0460937c22b 100644
+--- a/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc
+@@ -206,7 +206,9 @@ void RealtimeAudioDestinationHandler::RestartRendering() {
+ }
+ 
+ uint32_t RealtimeAudioDestinationHandler::MaxChannelCount() const {
+-  return platform_destination_->MaxChannelCount();
++  // `platform_destination_` is null when its creation failed. The context is
++  // then rejected, but the inspector can still query it during teardown.
++  return platform_destination_ ? platform_destination_->MaxChannelCount() : 0;
+ }
+ 
+ double RealtimeAudioDestinationHandler::SampleRate() const {
+@@ -352,7 +354,8 @@ uint32_t RealtimeAudioDestinationHandler::GetCallbackBufferSize() const {
+   DCHECK(IsMainThread());
+   DCHECK(IsInitialized());
+ 
+-  return platform_destination_->CallbackBufferSize();
++  return platform_destination_ ? platform_destination_->CallbackBufferSize()
++                               : 0;
+ }
+ 
+ int RealtimeAudioDestinationHandler::GetFramesPerBuffer() const {
+@@ -367,7 +370,9 @@ base::TimeDelta RealtimeAudioDestinationHandler::GetPlatformBufferDuration()
+   DCHECK(IsMainThread());
+   DCHECK(IsInitialized());
+ 
+-  return platform_destination_->GetPlatformBufferDuration();
++  return platform_destination_
++             ? platform_destination_->GetPlatformBufferDuration()
++             : base::TimeDelta();
+ }
+ 
+ void RealtimeAudioDestinationHandler::CreatePlatformDestination() {
+diff --git a/third_party/blink/web_tests/external/wpt/webaudio/resources/rendersizehint-testing.js b/third_party/blink/web_tests/external/wpt/webaudio/resources/rendersizehint-testing.js
+index 296cb63b329eb2cf056a43af11b1e96b21855fed..d55bbf530176f41d9610e786ead91298ccc1dddd 100644
+--- a/third_party/blink/web_tests/external/wpt/webaudio/resources/rendersizehint-testing.js
++++ b/third_party/blink/web_tests/external/wpt/webaudio/resources/rendersizehint-testing.js
+@@ -86,7 +86,7 @@ function runRenderSizeHintTests(contextType) {
+   });
+ 
+   // Out-of-bounds combinations (should throw NotSupportedError)
+-  invalidNumericCases.forEach(({ sampleRate, hint }) => {
++  invalidNumericCases.forEach(({sampleRate, hint}) => {
+     test(function() {
+       assert_throws_dom('NotSupportedError', () => {
+         if (isOffline) {
+@@ -105,6 +105,35 @@ function runRenderSizeHintTests(contextType) {
+   });
+ 
+   if (!isOffline) {
++    // Out-of-bounds renderSizeHint values must throw NotSupportedError even
++    // when sampleRate is omitted, in which case the bound depends on the
++    // sample rate of the output device. -1 wraps to the maximum unsigned long.
++    test(
++        t => {
++          const defaultContext = new AudioContext();
++          t.add_cleanup(() => {
++            defaultContext.close();
++          });
++          const maxDefaultHint = Math.floor(6 * defaultContext.sampleRate);
++
++          for (const invalidHint of [0, -1, maxDefaultHint + 1]) {
++            assert_throws_dom('NotSupportedError', () => {
++              new AudioContext({renderSizeHint: invalidHint});
++            }, `renderSizeHint ${invalidHint} without sampleRate should throw`);
++          }
++
++          assert_throws_dom(
++              'NotSupportedError',
++              () => {
++                new AudioContext(
++                    {latencyHint: 'playback', renderSizeHint: -1, sinkId: ''});
++              },
++              'Negative renderSizeHint with playback latencyHint and default ' +
++                  'sinkId should throw');
++        },
++        'AudioContext [Throws Exception]: omitted sampleRate with invalid ' +
++            'renderSizeHint');
++
+     // Verify that changing renderQuantumSize affects baseLatency logically.
+     test(t => {
+       const audioContext = new AudioContext();

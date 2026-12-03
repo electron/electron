@@ -1,0 +1,389 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Tue, 24 Nov 2026 04:56:21 +0000
+Subject: [M150-LTS] [debug] Invalidate kNotAssigned assumptions on debugger
+ context stores
+
+When the debugger mutates a context slot statically marked kNotAssigned,
+mark kNotAssigned as unreliable on the isolate, deoptimize existing
+code, and prevent optimizing compilers from constant-folding
+kNotAssigned context slots.
+
+M150-LTS conflict note:
+- Applied the GetContextMaybeAssigned change in
+  MaglevGraphBuilder::GetContextMaybeAssigned (src/maglev/maglev-graph-builder.cc)
+  where the method resides on M150 (moved to MaglevReducer in later refactoring).
+
+TAG=agy
+CONV=cd767d09-7e81-4a12-955c-d0168d204bab
+
+(cherry picked from commit b30c1cdb7fab58961fd40b6b9ef7f373a9d7a568)
+
+Fixed: 583479274
+Change-Id: I4333dbd8ebcf9663277a1751c4f82974429fd92a
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8816183
+Reviewed-by: Toon Verwaest <verwaest@chromium.org>
+Commit-Queue: Toon Verwaest <verwaest@chromium.org>
+Cr-Original-Original-Commit-Position: refs/heads/main@{#112247}
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8853271
+Reviewed-by: Igor Sheludko <ishell@chromium.org>
+Commit-Queue: Igor Sheludko <ishell@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.0@{#177}
+Cr-Branched-From: 0c6c73eea6994260f0a1d88469708360ea60c660-refs/heads/15.0.245@{#1}
+Cr-Branched-From: 03d64f40934c058cd1c6d7e5cead5b757a4faedd-refs/heads/main@{#107679}
+
+diff --git a/src/compiler/bytecode-graph-builder.cc b/src/compiler/bytecode-graph-builder.cc
+index d1dea06e8c81c8bc8fd24a69c7d510cd5c210835..d8d8d15005d3a22195d580909f9622fe0c66fd54 100644
+--- a/src/compiler/bytecode-graph-builder.cc
++++ b/src/compiler/bytecode-graph-builder.cc
+@@ -1721,9 +1721,13 @@ void BytecodeGraphBuilder::VisitLdaContextSlot() {
+ }
+ 
+ void BytecodeGraphBuilder::VisitLdaImmutableContextSlot() {
++  // LdaImmutableContextSlot is emitted for kNotAssigned context slots, which
++  // the debugger may still mutate at runtime.
++  bool immutable =
++      !broker()->isolate()->is_context_slot_not_assigned_unreliable();
+   const Operator* op = javascript()->LoadContextNoCell(
+       bytecode_iterator().GetUnsignedImmediateOperand(2),
+-      bytecode_iterator().GetContextSlotOperand(1), true);
++      bytecode_iterator().GetContextSlotOperand(1), immutable);
+   Node* node = NewNode(op);
+   Node* context =
+       environment()->LookupRegister(bytecode_iterator().GetRegisterOperand(0));
+@@ -1746,8 +1750,12 @@ void BytecodeGraphBuilder::VisitLdaCurrentContextSlot() {
+ }
+ 
+ void BytecodeGraphBuilder::VisitLdaImmutableCurrentContextSlot() {
++  // LdaImmutableCurrentContextSlot is emitted for kNotAssigned context slots,
++  // which the debugger may still mutate at runtime.
++  bool immutable =
++      !broker()->isolate()->is_context_slot_not_assigned_unreliable();
+   const Operator* op = javascript()->LoadContextNoCell(
+-      0, bytecode_iterator().GetContextSlotOperand(0), true);
++      0, bytecode_iterator().GetContextSlotOperand(0), immutable);
+   Node* node = NewNode(op);
+   environment()->BindAccumulator(node);
+ }
+diff --git a/src/compiler/js-heap-broker.cc b/src/compiler/js-heap-broker.cc
+index bffab93ae562bdc7562fde339539cb75f14acab5..7b434ff92c4d9b8708e3c4f144ccb4b730818410 100644
+--- a/src/compiler/js-heap-broker.cc
++++ b/src/compiler/js-heap-broker.cc
+@@ -622,9 +622,11 @@ ProcessedFeedback const& JSHeapBroker::ReadFeedbackForGlobalAccess(
+     OptionalObjectRef contents = context.get(broker, context_slot_index);
+     if (contents.has_value()) CHECK(!contents->IsTheHole());
+ 
+-    return *zone()->New<GlobalAccessFeedback>(
+-        context, context_slot_index,
+-        FeedbackNexus::ImmutabilityBit::decode(number), nexus.kind());
++    // Lexical script-context const slots can be mutated via the debugger.
++    bool immutable = FeedbackNexus::ImmutabilityBit::decode(number) &&
++                     !isolate()->is_context_slot_not_assigned_unreliable();
++    return *zone()->New<GlobalAccessFeedback>(context, context_slot_index,
++                                              immutable, nexus.kind());
+   }
+ 
+   CHECK(IsPropertyCell(*feedback_value));
+diff --git a/src/debug/debug-scopes.cc b/src/debug/debug-scopes.cc
+index e6dca3f983b1d5a457582d569c1f09adc3783cf8..1c4611990135badc0a734447970e2cf7af06815a 100644
+--- a/src/debug/debug-scopes.cc
++++ b/src/debug/debug-scopes.cc
+@@ -1181,11 +1181,17 @@ bool ScopeIterator::SetLocalVariableValue(DirectHandle<String> variable_name,
+           // don't match (https://crbug.com/753338).
+           // Skip the write if the context's ScopeInfo doesn't know anything
+           // about this variable.
+-          if (context_->scope_info()->ContextSlotIndex(*variable_name) !=
+-              index) {
++          VariableLookupResult lookup_result;
++          if (context_->scope_info()->ContextSlotIndex(
++                  *variable_name, &lookup_result) != index) {
+             return false;
+           }
+           Context::Set(context_, index, new_value, isolate_);
++          if (lookup_result.maybe_assigned_flag == kNotAssigned) {
++            // Mutating a kNotAssigned context slot via the debugger invalidates
++            // compiler assumptions that kNotAssigned slots are immutable.
++            isolate_->MarkContextSlotNotAssignedIsUnreliable();
++          }
+           return true;
+ 
+         case VariableLocation::MODULE:
+@@ -1226,6 +1232,11 @@ bool ScopeIterator::SetContextVariableValue(DirectHandle<String> variable_name,
+     return false;
+   }
+   Context::Set(context_, slot_index, new_value, isolate_);
++  if (lookup_result.maybe_assigned_flag == kNotAssigned) {
++    // Mutating a kNotAssigned context slot via the debugger invalidates
++    // compiler assumptions that kNotAssigned slots are immutable.
++    isolate_->MarkContextSlotNotAssignedIsUnreliable();
++  }
+   return true;
+ }
+ 
+@@ -1259,6 +1270,11 @@ bool ScopeIterator::SetScriptVariableValue(DirectHandle<String> variable_name,
+     DirectHandle<Context> script_context(
+         script_contexts->get(lookup_result.context_index), isolate_);
+     Context::Set(script_context, lookup_result.slot_index, new_value, isolate_);
++    if (lookup_result.maybe_assigned_flag == kNotAssigned) {
++      // Mutating a kNotAssigned context slot via the debugger invalidates
++      // compiler assumptions that kNotAssigned slots are immutable.
++      isolate_->MarkContextSlotNotAssignedIsUnreliable();
++    }
+     return true;
+   }
+ 
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index a457006e56c0d36965fd9b70742f3674f97d502c..dddde215a2eb68bd544711436280de1e393f547e 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -8579,5 +8579,15 @@ void Isolate::PrintNumberStringCacheStats(const char* comment,
+   PrintF("\n");
+ }
+ 
++void Isolate::MarkContextSlotNotAssignedIsUnreliable() {
++  if (is_context_slot_not_assigned_unreliable()) return;
++  context_slot_not_assigned_is_unreliable_.store(true,
++                                                 std::memory_order_relaxed);
++  // Abort any in-flight concurrent compilations that may have relied on
++  // kNotAssigned and deoptimize existing optimized code.
++  AbortConcurrentOptimization(BlockingBehavior::kBlock);
++  Deoptimizer::DeoptimizeAll(this);
++}
++
+ }  // namespace internal
+ }  // namespace v8
+diff --git a/src/execution/isolate.h b/src/execution/isolate.h
+index c127aa478ca71c3ea0563cca7ff25f80cda3d78b..f878e72ad2feb69e0a39f78cfb095321c5a42ffe 100644
+--- a/src/execution/isolate.h
++++ b/src/execution/isolate.h
+@@ -2478,6 +2478,16 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+     memory_saver_mode_enabled_ = memory_saver_mode_enabled;
+   }
+ 
++  // Returns true if the debugger has mutated a context slot marked as
++  // kNotAssigned in ScopeInfo, making the kNotAssigned flag unreliable for
++  // constant-folding optimizations in this isolate.
++  bool is_context_slot_not_assigned_unreliable() const {
++    return context_slot_not_assigned_is_unreliable_.load(
++        std::memory_order_relaxed);
++  }
++
++  void MarkContextSlotNotAssignedIsUnreliable();
++
+   void ReportExceptionFunctionCallback(
+       DirectHandle<JSReceiver> receiver,
+       DirectHandle<FunctionTemplateInfo> function,
+@@ -2697,6 +2707,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+ 
+   std::atomic<bool> battery_saver_mode_enabled_ = false;
+   std::atomic<bool> memory_saver_mode_enabled_ = false;
++  std::atomic<bool> context_slot_not_assigned_is_unreliable_ = false;
+ 
+   // Helper function for RunHostImportModuleDynamicallyCallback.
+   // Unpacks import attributes, if present, from the second argument to dynamic
+diff --git a/src/maglev/maglev-graph-builder.cc b/src/maglev/maglev-graph-builder.cc
+index ea058986b2903af6300c5c7180e985e03d6da3e6..c5ebad70bf2d6dce52bf8a41d63f4af5792f4699 100644
+--- a/src/maglev/maglev-graph-builder.cc
++++ b/src/maglev/maglev-graph-builder.cc
+@@ -239,6 +239,10 @@ MaybeAssignedFlag MaglevGraphBuilder::GetContextMaybeAssigned(
+   }
+   int var_index = index - header_length;
+   *mode = scope_info.ContextLocalMode(var_index);
++  // The debugger may have mutated a kNotAssigned context slot at runtime.
++  if (broker()->isolate()->is_context_slot_not_assigned_unreliable()) {
++    return kMaybeAssigned;
++  }
+   return scope_info.ContextLocalMaybeAssignedFlag(var_index);
+ }
+ 
+diff --git a/src/runtime/runtime-scopes.cc b/src/runtime/runtime-scopes.cc
+index b0ea9fd9d70b121c20861d8fa3d6cf4886d27999..4865b84fce2866c9d2b62f049668038ac13cd5a5 100644
+--- a/src/runtime/runtime-scopes.cc
++++ b/src/runtime/runtime-scopes.cc
+@@ -433,6 +433,14 @@ Tagged<Object> DeclareEvalHelper(Isolate* isolate, Handle<String> name,
+     if (index != Context::kNotFound) {
+       DCHECK(holder.is_identical_to(context));
+       Context::Set(context, index, value, isolate);
++      Tagged<ScopeInfo> scope_info = context->scope_info();
++      int var_index = index - scope_info->ContextHeaderLength();
++      if (scope_info->ContextLocalMaybeAssignedFlag(var_index) ==
++          kNotAssigned) {
++        // Debug-evaluate can overwrite a context slot that was statically
++        // marked kNotAssigned when the enclosing scope was parsed.
++        isolate->MarkContextSlotNotAssignedIsUnreliable();
++      }
+       return ReadOnlyRoots(isolate).undefined_value();
+     }
+ 
+@@ -967,6 +975,14 @@ MaybeDirectHandle<Object> StoreLookupSlot(
+     }
+     if ((attributes & READ_ONLY) == 0) {
+       Context::Set(holder_context, index, value, isolate);
++      Tagged<ScopeInfo> scope_info = holder_context->scope_info();
++      int var_index = index - scope_info->ContextHeaderLength();
++      if (scope_info->ContextLocalMaybeAssignedFlag(var_index) ==
++          kNotAssigned) {
++        // Debug-evaluate can overwrite a context slot that was statically
++        // marked kNotAssigned when the enclosing scope was parsed.
++        isolate->MarkContextSlotNotAssignedIsUnreliable();
++      }
+     } else if (!is_sloppy_function_name || is_strict(language_mode)) {
+       THROW_NEW_ERROR(isolate,
+                       NewTypeError(MessageTemplate::kConstAssign, name));
+diff --git a/test/inspector/debugger/context-set-unassigned-optimized-expected.txt b/test/inspector/debugger/context-set-unassigned-optimized-expected.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..06963e147100fc613dd7cd405b10f9c840b030b1
+--- /dev/null
++++ b/test/inspector/debugger/context-set-unassigned-optimized-expected.txt
+@@ -0,0 +1,9 @@
++Tests that Debugger.evaluateOnCallFrame and Debugger.setVariableValue on kNotAssigned context slots deoptimize optimized closures.
++evalScope.read before: 1
++evalScope.read after evaluateOnCallFrame: 100
++evalScope.read re-optimized: 100
++evalScope.read after second evaluateOnCallFrame: 200
++setVarScope.read before: 2
++readScriptConst before: 10
++setVarScope.read after setVariableValue: 300
++readScriptConst after setVariableValue: 400
+diff --git a/test/inspector/debugger/context-set-unassigned-optimized.js b/test/inspector/debugger/context-set-unassigned-optimized.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..4d848a988f427242442d052164f9f111c049a05c
+--- /dev/null
++++ b/test/inspector/debugger/context-set-unassigned-optimized.js
+@@ -0,0 +1,136 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax
++
++const {contextGroup, Protocol} = InspectorTest.start(
++    'Tests that Debugger.evaluateOnCallFrame and Debugger.setVariableValue ' +
++    'on kNotAssigned context slots deoptimize optimized closures.');
++
++contextGroup.addScript(
++    `
++const scriptConst = 10;
++function readScriptConst() {
++  return scriptConst;
++}
++
++function makeScope(initial) {
++  let x = initial;
++  function read() {
++    return x;
++  }
++  function pauseInScope() {
++    debugger;
++  }
++  return {read, pauseInScope};
++}
++
++const evalScope = makeScope(1);
++const setVarScope = makeScope(2);
++
++function optimize(fn) {
++  %PrepareFunctionForOptimization(fn);
++  fn();
++  fn();
++  %OptimizeFunctionOnNextCall(fn);
++  return fn();
++}
++`,
++    0, 0, 'test.js');
++
++(async function test() {
++  await Protocol.Debugger.enable();
++
++  // 1. Debugger.evaluateOnCallFrame mutating a kNotAssigned closure variable.
++  let res = await Protocol.Runtime.evaluate(
++      {expression: 'optimize(evalScope.read)', returnByValue: true});
++  InspectorTest.log('evalScope.read before: ' + res.result.result.value);
++
++  let pausedPromise = Protocol.Debugger.oncePaused();
++  let runPromise =
++      Protocol.Runtime.evaluate({expression: 'evalScope.pauseInScope()'});
++  let {params: {callFrames: [topFrame]}} = await pausedPromise;
++
++  await Protocol.Debugger.evaluateOnCallFrame({
++    callFrameId: topFrame.callFrameId,
++    expression: 'x = 100',
++  });
++  await Protocol.Debugger.resume();
++  await runPromise;
++
++  res = await Protocol.Runtime.evaluate(
++      {expression: 'evalScope.read()', returnByValue: true});
++  InspectorTest.log(
++      'evalScope.read after evaluateOnCallFrame: ' + res.result.result.value);
++
++  // Re-optimize after kNotAssigned was invalidated and mutate again.
++  res = await Protocol.Runtime.evaluate(
++      {expression: 'optimize(evalScope.read)', returnByValue: true});
++  InspectorTest.log('evalScope.read re-optimized: ' + res.result.result.value);
++
++  pausedPromise = Protocol.Debugger.oncePaused();
++  runPromise =
++      Protocol.Runtime.evaluate({expression: 'evalScope.pauseInScope()'});
++  ({params: {callFrames: [topFrame]}} = await pausedPromise);
++
++  await Protocol.Debugger.evaluateOnCallFrame({
++    callFrameId: topFrame.callFrameId,
++    expression: 'x = 200',
++  });
++  await Protocol.Debugger.resume();
++  await runPromise;
++
++  res = await Protocol.Runtime.evaluate(
++      {expression: 'evalScope.read()', returnByValue: true});
++  InspectorTest.log(
++      'evalScope.read after second evaluateOnCallFrame: ' +
++      res.result.result.value);
++
++  // 2. Debugger.setVariableValue mutating kNotAssigned closure and script
++  // variables.
++  res = await Protocol.Runtime.evaluate(
++      {expression: 'optimize(setVarScope.read)', returnByValue: true});
++  InspectorTest.log('setVarScope.read before: ' + res.result.result.value);
++  res = await Protocol.Runtime.evaluate(
++      {expression: 'optimize(readScriptConst)', returnByValue: true});
++  InspectorTest.log('readScriptConst before: ' + res.result.result.value);
++
++  pausedPromise = Protocol.Debugger.oncePaused();
++  runPromise =
++      Protocol.Runtime.evaluate({expression: 'setVarScope.pauseInScope()'});
++  ({params: {callFrames: [topFrame]}} = await pausedPromise);
++
++  const closureScopeIndex =
++      topFrame.scopeChain.findIndex(s => s.type === 'closure');
++  await Protocol.Debugger.setVariableValue({
++    scopeNumber: closureScopeIndex,
++    variableName: 'x',
++    newValue: {value: 300},
++    callFrameId: topFrame.callFrameId,
++  });
++
++  const scriptScopeIndex =
++      topFrame.scopeChain.findIndex(s => s.type === 'script');
++  await Protocol.Debugger.setVariableValue({
++    scopeNumber: scriptScopeIndex,
++    variableName: 'scriptConst',
++    newValue: {value: 400},
++    callFrameId: topFrame.callFrameId,
++  });
++
++  await Protocol.Debugger.resume();
++  await runPromise;
++
++  res = await Protocol.Runtime.evaluate(
++      {expression: 'setVarScope.read()', returnByValue: true});
++  InspectorTest.log(
++      'setVarScope.read after setVariableValue: ' + res.result.result.value);
++  res = await Protocol.Runtime.evaluate(
++      {expression: 'readScriptConst()', returnByValue: true});
++  InspectorTest.log(
++      'readScriptConst after setVariableValue: ' + res.result.result.value);
++
++  await Protocol.Debugger.disable();
++  InspectorTest.completeTest();
++})();

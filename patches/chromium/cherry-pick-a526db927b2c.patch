@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ted Meyer <tmathmeyer@chromium.org>
+Date: Wed, 4 Nov 2026 13:30:41 -0800
+Subject: [HLS] Disallow http -> data url redirection
+
+There is no safe way to allow this. Data URIs that are specified
+directly in the manifest do not get initialized and would not be subject
+to failure.
+
+Bug: 580846503
+Change-Id: Ie3603fe448cf948d70368e78b33d41b4cd34380b
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8717930
+Reviewed-by: Dale Curtis <dalecurtis@chromium.org>
+Commit-Queue: Ted (Chromium) Meyer <tmathmeyer@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1735671}
+
+Electron adaptation notes (43-x-y):
+- hls_data_source_provider_impl.cc: DataSourceInitialized() on this branch has no response-URI handling at all (no TrackOrigin/SetPostRedirectUri/empty-URL rejection). Added only the new check: if DataSource::GetUrlDataOrigin() is a data: URL, fail the read with {ReadStatus::Codes::kError, msg} (the branch ReadCb type) instead of HlsDemuxerStatus::Codes::kNetworkReadError.
+- Unittest: MockDataSourceFactory has no Expect()/DataSourceBehavior here; the test uses PregenerateNextMock() with GetUrlDataOrigin() returning a data: URL and expects ReadStatus::Codes::kError and no Read().
+
+diff --git a/media/filters/hls_data_source_provider_impl.cc b/media/filters/hls_data_source_provider_impl.cc
+index 54ae7b222dd3874aa241b18dfe41dfe647e2ba99..c8e3aac73be1ec47ed1bbe29a6f98be752f46f49 100644
+--- a/media/filters/hls_data_source_provider_impl.cc
++++ b/media/filters/hls_data_source_provider_impl.cc
+@@ -268,6 +268,16 @@ void HlsDataSourceProviderImpl::DataSourceInitialized(
+     if (would_taint_origin_) {
+       stream->set_would_taint_origin();
+     }
++    const GURL response_uri = it->second->GetUrlDataOrigin();
++    if (response_uri.SchemeIs(url::kDataScheme)) {
++      // An HlsDataSourceStream created directly from a data url does not use
++      // this asynchronous initialization process, which means that this data
++      // url response was provided by an http redirect, which is not allowed.
++      std::move(callback).Run(
++          {ReadStatus::Codes::kError, "Redirects to data: URLs are not allowed"});
++      TRACE_EVENT_END("media", perfetto::Track::FromPointer(this));
++      return;
++    }
+   }
+ 
+   if (stream->HasIncompatibleRangeAndOrigin()) {
+diff --git a/media/filters/hls_data_source_provider_impl_unittest.cc b/media/filters/hls_data_source_provider_impl_unittest.cc
+index 1b69d3b3d4a2914db71808b63f5eec110d737dce..7d40334c32b7263b7e2411d3035da006c17e8a21 100644
+--- a/media/filters/hls_data_source_provider_impl_unittest.cc
++++ b/media/filters/hls_data_source_provider_impl_unittest.cc
+@@ -564,4 +564,36 @@ TEST_F(HlsDataSourceProviderImplUnittest, ReadFromDataUrl) {
+   EXPECT_TRUE(error_complete);
+ }
+ 
++TEST_F(HlsDataSourceProviderImplUnittest, RedirectToDataUrlIsDisallowed) {
++  HlsDataSourceProvider::UrlDataSegment segment(GURL("http://example.com"),
++                                                std::nullopt);
++
++  {
++    auto* mock_data_source = factory_->PregenerateNextMock();
++    EXPECT_CALL(*mock_data_source, WouldTaintOrigin())
++        .WillRepeatedly(Return(false));
++    EXPECT_CALL(*mock_data_source, Initialize)
++        .WillOnce(base::test::RunOnceCallback<0>(true));
++    EXPECT_CALL(*mock_data_source, GetUrlDataOrigin())
++        .WillRepeatedly(
++            Return(GURL("data:text/plain;base64,SGVsbG8sIFdvcmxkIQ==")));
++    // It should fail before any Read.
++    EXPECT_CALL(*mock_data_source, Read).Times(0);
++  }
++
++  bool has_error = false;
++  impl_->ReadFromUrl(
++      std::move(segment),
++      base::BindOnce(
++          [](bool* error_canary, HlsDataSourceProvider::ReadResult result) {
++            ASSERT_FALSE(result.has_value());
++            EXPECT_EQ(std::move(result).error(),
++                      HlsDataSourceProvider::ReadStatus::Codes::kError);
++            *error_canary = true;
++          },
++          &has_error));
++  task_environment_.RunUntilIdle();
++  EXPECT_TRUE(has_error);
++}
++
+ }  // namespace media

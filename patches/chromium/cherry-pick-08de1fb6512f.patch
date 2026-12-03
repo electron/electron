@@ -1,0 +1,265 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mason Freed <masonf@chromium.org>
+Date: Mon, 16 Nov 2026 02:10:59 -0800
+Subject: Don't run page script during JavaScript framework detection
+
+DetectFrameworkVersions() read page globals via GetRealNamedProperty(),
+which invokes accessors (getters) and Proxy traps, and parsed versions
+with v8::RegExp::ExecV2(), which calls the page-modifiable
+RegExp.prototype.exec. Detection runs synchronously at load completion,
+which can be reached from frame detach inside a ScriptForbiddenScope
+(e.g. during a rendering update), so page script could run where Blink
+forbids it.
+
+This CL makes detection script-free: properties are only read if they
+are own data properties of non-Proxy objects, and version strings are
+parsed natively in C++ instead of with a RegExp. As defense in depth,
+detection is also skipped entirely if script is forbidden.
+
+Fixed: 584687190
+Change-Id: I7f240be1fffc4c0f46c182970450dcc4cfe04303
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8811954
+Commit-Queue: Noam Rosenthal <nrosenthal@google.com>
+Reviewed-by: Noam Rosenthal <nrosenthal@google.com>
+Auto-Submit: Mason Freed <masonf@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1745418}
+
+Electron adaptation notes (43-x-y):
+- detect_javascript_frameworks.cc: the old ExtractVersion() here used regexp->Exec() (upstream: ExecV2()) and the WordPress/Drupal generator checks are separate if-blocks rather than an else-if chain; applied the native ExtractVersion(const String&) replacement and the call-site changes onto that structure. All other hunks (script-free SafeGetProperty, ScriptForbiddenScope early return, includes) applied cleanly.
+
+diff --git a/chrome/browser/page_load_metrics/observers/javascript_frameworks_ukm_observer_browsertest.cc b/chrome/browser/page_load_metrics/observers/javascript_frameworks_ukm_observer_browsertest.cc
+index 12484dc9fd30299ea29ca9cd6a836833a9cd64f7..3018b71ef34bc407adef78009c16f3dbcb0df5e7 100644
+--- a/chrome/browser/page_load_metrics/observers/javascript_frameworks_ukm_observer_browsertest.cc
++++ b/chrome/browser/page_load_metrics/observers/javascript_frameworks_ukm_observer_browsertest.cc
+@@ -571,3 +571,18 @@ IN_PROC_BROWSER_TEST_F(JavascriptFrameworksUkmObserverBrowserTest,
+       "/page_load_metrics/framework-version-detection/"
+       "not-detected-bad-values.html");
+ }
++
++IN_PROC_BROWSER_TEST_F(JavascriptFrameworksUkmObserverBrowserTest,
++                       NoFrameworkVersionDetectedGetters) {
++  RunNoFrameworkVersionNotDetectedTest(
++      "/page_load_metrics/framework-version-detection/"
++      "not-detected-getters.html");
++}
++
++IN_PROC_BROWSER_TEST_F(JavascriptFrameworksUkmObserverBrowserTest,
++                       NextJSVersionDetectedRegExpExecOverride) {
++  RunSingleFrameworkVersionDetectionTest(
++      "/page_load_metrics/framework-version-detection/"
++      "nextjs-regexp-exec-override.html",
++      "NextJSVersion", std::make_pair(13, 3));
++}
+diff --git a/chrome/test/data/page_load_metrics/framework-version-detection/nextjs-regexp-exec-override.html b/chrome/test/data/page_load_metrics/framework-version-detection/nextjs-regexp-exec-override.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..89e9cee1ed0606823e75ef62a14131985a8b35d5
+--- /dev/null
++++ b/chrome/test/data/page_load_metrics/framework-version-detection/nextjs-regexp-exec-override.html
+@@ -0,0 +1,9 @@
++<!DOCTYPE html>
++<body>
++<script>
++  window.next = {version: '13.3.2-canary.11'};
++  // Framework detection must not run page script, so this override must not
++  // affect the detected version.
++  RegExp.prototype.exec = () => ['99.98', '99', '98'];
++</script>
++</body>
+diff --git a/chrome/test/data/page_load_metrics/framework-version-detection/not-detected-getters.html b/chrome/test/data/page_load_metrics/framework-version-detection/not-detected-getters.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..d5842bcd2615fc28c4a1fa940975e230b6037267
+--- /dev/null
++++ b/chrome/test/data/page_load_metrics/framework-version-detection/not-detected-getters.html
+@@ -0,0 +1,11 @@
++<!DOCTYPE html>
++<body>
++  <script>
++
++// Framework detection must not run page script, so versions exposed only via
++// getters must not be read.
++window.next = {};
++Object.defineProperty(window.next, 'version', {get: () => '13.3'});
++Object.defineProperty(window, 'Vue', {get: () => ({version: '2.1'})});
++  </script>
++</body>
+diff --git a/third_party/blink/renderer/core/script/detect_javascript_frameworks.cc b/third_party/blink/renderer/core/script/detect_javascript_frameworks.cc
+index 0c09098baa338066dea00060b6a05bf9793ac89f..126ca083033c2764fcca69f43bea983f27b0ddd4 100644
+--- a/third_party/blink/renderer/core/script/detect_javascript_frameworks.cc
++++ b/third_party/blink/renderer/core/script/detect_javascript_frameworks.cc
+@@ -21,8 +21,10 @@
+ #include "third_party/blink/renderer/core/workers/worker_thread.h"
+ #include "third_party/blink/renderer/platform/bindings/dom_data_store.h"
+ #include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
++#include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
+ #include "third_party/blink/renderer/platform/bindings/v8_binding.h"
+ #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
++#include "third_party/blink/renderer/platform/wtf/text/ascii_ctype.h"
+ #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_to_number.h"
+ #include "v8/include/v8.h"
+@@ -213,35 +215,34 @@ inline void CheckGlobalStringMatches(
+   }
+ }
+ 
+-int64_t ExtractVersion(v8::Local<v8::RegExp> regexp,
+-                       v8::Local<v8::Context> context,
+-                       v8::Local<v8::Value> version) {
+-  v8::Local<v8::Object> groups;
+-  v8::Local<v8::Value> major;
+-  v8::Local<v8::Value> minor;
+-  bool success =
+-      regexp->Exec(context, version.As<v8::String>()).ToLocal(&groups);
+-  if (!success || !groups->IsArray()) {
+-    return kNoFrameworkVersionDetected;
+-  }
+-  v8::Local<v8::Array> groups_array = groups.As<v8::Array>();
+-  if (!groups_array->Get(context, 1).ToLocal(&major) ||
+-      !groups_array->Get(context, 2).ToLocal(&minor) || !major->IsString() ||
+-      !minor->IsString()) {
+-    return kNoFrameworkVersionDetected;
+-  }
+-
+-  v8::Local<v8::Value> major_number;
+-  v8::Local<v8::Value> minor_number;
+-  if (!major->ToNumber(context).ToLocal(&major_number) ||
+-      !minor->ToNumber(context).ToLocal(&minor_number)) {
+-    return kNoFrameworkVersionDetected;
+-  }
+-
+-  // Major & minor versions are clamped to 8bits to avoid using this as a
+-  // vector to identify users.
+-  return ((major_number->IntegerValue(context).FromMaybe(0) & 0xff) << 8) |
+-         (minor_number->IntegerValue(context).FromMaybe(0) & 0xff);
++// Finds the first match of /([0-9]+)\.([0-9]+)/ in `version`, and returns the
++// major and minor versions, each clamped to 8 bits. This is implemented
++// natively rather than with a v8::RegExp, because executing a RegExp calls the
++// page-modifiable RegExp.prototype.exec, which would run page script.
++int64_t ExtractVersion(const String& version) {
++  const wtf_size_t length = version.length();
++  wtf_size_t i = 0;
++  while (i < length) {
++    if (!IsAsciiDigit(version[i])) {
++      ++i;
++      continue;
++    }
++    // Major & minor versions are clamped to 8bits to avoid using this as a
++    // vector to identify users. Accumulating modulo 256 gives the same result
++    // as clamping the full value.
++    int64_t major = 0;
++    for (; i < length && IsAsciiDigit(version[i]); ++i) {
++      major = (major * 10 + (version[i] - '0')) & 0xff;
++    }
++    if (i + 1 < length && version[i] == '.' && IsAsciiDigit(version[i + 1])) {
++      int64_t minor = 0;
++      for (++i; i < length && IsAsciiDigit(version[i]); ++i) {
++        minor = (minor * 10 + (version[i] - '0')) & 0xff;
++      }
++      return (major << 8) | minor;
++    }
++  }
++  return kNoFrameworkVersionDetected;
+ }
+ 
+ void DetectFrameworkVersions(Document& document,
+@@ -250,28 +251,29 @@ void DetectFrameworkVersions(Document& document,
+                              JavaScriptFrameworkDetectionResult& result,
+                              const AtomicString& detected_ng_version) {
+   v8::Local<v8::Object> global = context->Global();
+-  static constexpr char kVersionPattern[] = "([0-9]+)\\.([0-9]+)";
+-  v8::Local<v8::RegExp> version_regexp;
+-
+-  if (!v8::RegExp::New(context, V8AtomicString(isolate, kVersionPattern),
+-                       v8::RegExp::kNone)
+-           .ToLocal(&version_regexp)) {
+-    return;
+-  }
+ 
++  // Returns the value of the own data property `prop_name` of `object`, or
++  // undefined. This must never run page script, so accessor properties
++  // (getters), interceptors, proxies and the prototype chain are all ignored.
+   auto SafeGetProperty = [&](v8::Local<v8::Value> object,
+                              const char* prop_name) -> v8::Local<v8::Value> {
+-    if (object.IsEmpty() || !object->IsObject()) {
++    if (object.IsEmpty() || !object->IsObject() || object->IsProxy()) {
+       return v8::Undefined(isolate);
+     }
+-
++    v8::Local<v8::Object> obj = object.As<v8::Object>();
++    v8::Local<v8::String> name = V8AtomicString(isolate, prop_name);
++    // HasRealNamedProperty() and HasRealNamedCallbackProperty() only look at
++    // own properties, skip interceptors, and never run script.
++    if (!obj->HasRealNamedProperty(context, name).FromMaybe(false) ||
++        obj->HasRealNamedCallbackProperty(context, name).FromMaybe(true)) {
++      return v8::Undefined(isolate);
++    }
++    // `name` is now known to be an own data property, so this does not run
++    // script.
+     v8::Local<v8::Value> value;
+-    if (!object.As<v8::Object>()
+-             ->GetRealNamedProperty(context, V8AtomicString(isolate, prop_name))
+-             .ToLocal(&value)) {
++    if (!obj->GetRealNamedProperty(context, name).ToLocal(&value)) {
+       return v8::Undefined(isolate);
+     }
+-
+     return value;
+   };
+ 
+@@ -282,18 +284,16 @@ void DetectFrameworkVersions(Document& document,
+     v8::Local<v8::Value> version_string =
+         SafeGetProperty(SafeGetProperty(global, kNext), kVersion);
+     if (!version_string.IsEmpty() && version_string->IsString()) {
+-      version = ExtractVersion(version_regexp, context, version_string);
++      version = ExtractVersion(
++          ToCoreString(isolate, version_string.As<v8::String>()));
+     }
+ 
+     result.detected_versions[JavaScriptFramework::kNext] = version;
+   }
+ 
+   if (!detected_ng_version.IsNull()) {
+-    result.detected_versions[JavaScriptFramework::kAngular] = ExtractVersion(
+-        version_regexp, context,
+-        v8::String::NewFromUtf8(isolate,
+-                                detected_ng_version.GetString().Utf8().c_str())
+-            .FromMaybe(v8::String::Empty(isolate)));
++    result.detected_versions[JavaScriptFramework::kAngular] =
++        ExtractVersion(detected_ng_version.GetString());
+   }
+ 
+   if (result.detected_versions.contains(JavaScriptFramework::kVue)) {
+@@ -304,8 +304,8 @@ void DetectFrameworkVersions(Document& document,
+       v8::Local<v8::Value> version_string =
+           SafeGetProperty(SafeGetProperty(global, kVue2), kVersion);
+       if (!version_string.IsEmpty() && version_string->IsString()) {
+-        result.detected_versions[JavaScriptFramework::kVue] =
+-            ExtractVersion(version_regexp, context, version_string);
++        result.detected_versions[JavaScriptFramework::kVue] = ExtractVersion(
++            ToCoreString(isolate, version_string.As<v8::String>()));
+       }
+     } else {
+       static constexpr char kVue3[] = "__VUE__";
+@@ -348,8 +348,7 @@ void DetectFrameworkVersions(Document& document,
+           StringView version_string = content;
+           version_string.remove_prefix(kWordpressPrefixLength);
+           result.detected_versions[JavaScriptFramework::kWordPress] =
+-              ExtractVersion(version_regexp, context,
+-                             V8String(isolate, version_string));
++              ExtractVersion(version_string.ToString());
+         }
+ 
+         constexpr char kDrupalPrefix[] = "Drupal ";
+@@ -403,6 +402,13 @@ void DetectJavascriptFrameworksOnLoad(Document& document) {
+     return;
+   }
+ 
++  // This can be reached synchronously from frame detach, e.g. during a
++  // rendering update. Detection should never run script, but don't even touch
++  // V8 objects when script is forbidden.
++  if (ScriptForbiddenScope::IsScriptForbidden()) {
++    return;
++  }
++
+   v8::Isolate* const isolate = ToIsolate(frame);
+   // It would be simpler to call `ToScriptStateForMainWorld()`; however, this
+   // forces WindowProxy initialization, which is somewhat expensive.  If the

@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tiago Vignatti <vignatti@google.com>
+Date: Tue, 24 Nov 2026 14:33:52 -0300
+Subject: [M150-LTS] [intl] Use ToStdString for Intl.Locale tag to bound UTF-8
+ length
+
+Original change's description:
+> [intl] Use ToStdString for Intl.Locale tag to bound UTF-8 length
+>
+> ApplyOptionsToTag converted the locale tag with v8::String::Utf8Value
+> and passed its size_t length to icu::LocaleBuilder::setLanguageTag()
+> via a static_cast<int32_t>. With an in-sandbox corrupted flat String
+> (length > String::kMaxLength), String::Utf8Length can return
+> 0xFFFFFFFF, which truncates to -1 in icu::StringPiece. ICU's
+> ultag_parse() then treats the tag as NUL-terminated, uprv_strlen()
+> again truncates to -1, uprv_malloc(0) returns the static zeroMem
+> sentinel, and the terminating NUL is written one byte before it,
+> outside the sandbox.
+>
+> Use String::ToStdString() instead, which since 133ba8e4a90 ("[sandbox]
+> Bound length in String::ToStdString and ToCString") SBXCHECKs the
+> length against String::kMaxLength, bounding the UTF-8 length well
+> below INT32_MAX, and pass the std::string directly to ICU without a
+> narrowing cast. This matches the other Intl entry points that already
+> use ToStdString().
+>
+> Bug: 585869521
+> Change-Id: If399f7d7354b940b891f77cc6f24d80b93e9a4c1
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8826195
+> Reviewed-by: Igor Sheludko <ishell@chromium.org>
+> Commit-Queue: Etienne Pierre-Doray <etiennep@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#112221}
+
+(cherry picked from commit 5796f2ed1d48aac0573c43f55dbc6107823a76c7)
+
+Bug: 585869521
+Change-Id: If399f7d7354b940b891f77cc6f24d80b93e9a4c1
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8859116
+Reviewed-by: Igor Sheludko <ishell@chromium.org>
+Commit-Queue: Etienne Pierre-Doray <etiennep@chromium.org>
+Reviewed-by: Etienne Pierre-Doray <etiennep@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.0@{#192}
+Cr-Branched-From: 0c6c73eea6994260f0a1d88469708360ea60c660-refs/heads/15.0.245@{#1}
+Cr-Branched-From: 03d64f40934c058cd1c6d7e5cead5b757a4faedd-refs/heads/main@{#107679}
+
+diff --git a/src/objects/js-locale.cc b/src/objects/js-locale.cc
+index b70986af085debddfbfd1a5a94cb5c6b8282e035..35b22058304b9102bdbd107b8b9ed1e6e6631519 100644
+--- a/src/objects/js-locale.cc
++++ b/src/objects/js-locale.cc
+@@ -13,7 +13,6 @@
+ #include <string>
+ #include <vector>
+ 
+-#include "src/api/api.h"
+ #include "src/execution/isolate.h"
+ #include "src/heap/factory.h"
+ #include "src/objects/intl-objects.h"
+@@ -311,19 +310,16 @@ bool DuplicateVariants(std::string variants) {
+ Maybe<bool> ApplyOptionsToTag(Isolate* isolate, DirectHandle<String> tag,
+                               DirectHandle<JSReceiver> options,
+                               icu::LocaleBuilder* builder) {
+-  v8::Isolate* v8_isolate = reinterpret_cast<v8::Isolate*>(isolate);
+   if (tag->length() == 0) {
+     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kLocaleNotEmpty));
+   }
+ 
+-  v8::String::Utf8Value bcp47_tag(v8_isolate, v8::Utils::ToLocal(tag));
+-  builder->setLanguageTag(
+-      {*bcp47_tag, static_cast<int32_t>(bcp47_tag.length())});
+-  DCHECK_LT(0, bcp47_tag.length());
+-  DCHECK_NOT_NULL(*bcp47_tag);
++  std::string bcp47_tag = tag->ToStdString();
++  builder->setLanguageTag(bcp47_tag);
++  DCHECK(!bcp47_tag.empty());
+   // 2. If IsStructurallyValidLanguageTag(tag) is false, throw a RangeError
+   // exception.
+-  if (!JSLocale::StartsWithUnicodeLanguageId(*bcp47_tag)) {
++  if (!JSLocale::StartsWithUnicodeLanguageId(bcp47_tag.c_str())) {
+     return Just(false);
+   }
+   UErrorCode status = U_ZERO_ERROR;
+diff --git a/test/mjsunit/mjsunit.status b/test/mjsunit/mjsunit.status
+index f2d2be06bc60b04879cd483f707722030fec22ef..77e927bcd9ac5e784eb4c44c78577611b97751d6 100644
+--- a/test/mjsunit/mjsunit.status
++++ b/test/mjsunit/mjsunit.status
+@@ -184,6 +184,7 @@
+   'regress/regress-498010834': [PASS, SLOW],
+   'regress/regress-crbug-503557995-b': [PASS, ['mode != release or simulator_run', SKIP]],
+   'regress/wasm/regress-810973': [PASS, SLOW],
++  'sandbox/regress/regress-585869521': [PASS, SLOW],
+   'sealed-array-reduce': [PASS, SLOW],
+   'string-replace-gc': [PASS, SLOW],
+   'tools/processor': [PASS, SLOW],
+diff --git a/test/mjsunit/sandbox/regress/regress-585869521.js b/test/mjsunit/sandbox/regress/regress-585869521.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..528c67e4e91f0bb8be9a6a34907aaa8a911454f2
+--- /dev/null
++++ b/test/mjsunit/sandbox/regress/regress-585869521.js
+@@ -0,0 +1,67 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --sandbox-testing
++
++// ApplyOptionsToTag (src/objects/js-locale.cc) must not pass a UTF-8 length
++// >= 2^31 to icu::LocaleBuilder::setLanguageTag(), where it is truncated to
++// int32_t. Build a flat one-byte string whose (corrupted) length is 2^31 and
++// whose characters encode to exactly 0xFFFFFFFF UTF-8 bytes: one ASCII 'e'
++// followed by 2^31 - 1 bytes of 0xff (2 UTF-8 bytes each).
++
++if (typeof Intl !== 'undefined') {
++  const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
++  const u8 = new Uint8Array(memory.buffer);
++
++  const kHeapObjectTag = 1;
++  const kElementsOffset = 8;
++  const kConsStringFirstOffset = 12;
++  const kStringLengthOffset = 8;
++  const kSeqOneByteCharsOffset = 12;
++  const kFixedArrayHeaderSize = 8;
++
++  const kChunkSize = 536 * 1000 * 1000;
++  const kCorruptedLength = 2 ** 31;
++
++  const keepAlive = [];
++  function allocFlatOneByteChunk(size) {
++    const s = '\xff'.repeat(size);
++    // Flatten the ConsString into a SeqOneByteString in large object space.
++    s.indexOf('a');
++    keepAlive.push(s);
++    return memory.getUint32(
++               Sandbox.getAddressOf(s) + kConsStringFirstOffset, true) -
++        kHeapObjectTag;
++  }
++
++  // Allocate > 2GB of 0xff bytes in (typically) contiguous large pages.
++  const chunks = [
++    allocFlatOneByteChunk(kChunkSize), allocFlatOneByteChunk(kChunkSize),
++    allocFlatOneByteChunk(kChunkSize), allocFlatOneByteChunk(kChunkSize),
++    allocFlatOneByteChunk(100 * 1000 * 1000)
++  ];
++  const f1 = chunks[0];
++
++  // Fill the small gaps between consecutive chunks with 0xff so that there are
++  // no NUL bytes in [f1 + kSeqOneByteCharsOffset, +2^31).
++  for (let i = 0; i < chunks.length - 1; i++) {
++    const gapStart = chunks[i] + kSeqOneByteCharsOffset + kChunkSize;
++    const gapEnd = chunks[i + 1] + kSeqOneByteCharsOffset;
++    if (gapStart <= gapEnd && gapEnd - gapStart < 0x100000) {
++      u8.fill(0xff, gapStart, gapEnd);
++    }
++  }
++  u8[f1 + kSeqOneByteCharsOffset] = 0x65;  // 'e'
++
++  // Expose the flat string to JS and corrupt its length.
++  const arr = ['x'];
++  const elements =
++      memory.getUint32(Sandbox.getAddressOf(arr) + kElementsOffset, true) -
++      kHeapObjectTag;
++  memory.setUint32(elements + kFixedArrayHeaderSize, f1 + kHeapObjectTag, true);
++  memory.setUint32(f1 + kStringLengthOffset, kCorruptedLength, true);
++
++  new Intl.Locale(arr[0]);
++  assertUnreachable('Corrupted String length should be caught by SBXCHECK');
++}

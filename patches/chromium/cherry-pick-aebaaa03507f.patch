@@ -1,0 +1,337 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Taiyo Mizuhashi <taiyo@chromium.org>
+Date: Fri, 27 Nov 2026 16:24:09 -0800
+Subject: Prerender: Start pending prerenders asynchronously on visibility
+ change
+
+`OnVisibilityChanged()` started the pending prerender synchronously
+while `WebContents` was notifying the visibility change. Starting a
+navigation can synchronously run arbitrary code, which can destroy
+objects that the code changing the visibility still uses.
+
+Post a non-nestable task to start it instead. The task checks the state
+again when it runs, and repeated visibility changes post at most one
+task.
+
+Also remove the `CHECK` in `CreateAndStartHost()`. With the deferred
+start, `CreateAndStartHost()` can find an older pending host at the head
+of the queue.
+
+TAG=agy
+CONV=41c72d34-bebb-47e0-af99-2c85d1462983
+
+Bug: 553069087
+Fixed: 590484053
+Change-Id: Ieb813a1c7662d16fc7da8e20897f51d04e3aeaeb
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8875784
+Reviewed-by: Hiroki Nakagawa <nhiroki@chromium.org>
+Commit-Queue: Taiyo Mizuhashi <taiyo@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1756921}
+
+Electron adaptation notes (43-x-y):
+- prerender_host_registry_unittest.cc: the merge dragged in upstream-only PrerenderStarterObserver / PrerenderHostRegistryPendingPrerendersTest / CreateAndStartHost_AfterPendingPrerenderFailedToStart (crbug.com/553069087 regression tests), which depend on the is_starting_prerendering_ re-entrancy guard that this branch does not have; they were not carried. Kept the PrerenderHostRegistryStartOnVisibleTest fixture and its four tests (the subject of this fix) and only the base/run_loop.h include.
+- Added the GetPendingPrerendersCountForTesting()/GetPendingPrerenderFrontForTesting() accessors (identical to upstream df48bfc03bcd5) to prerender_host_registry.h because the kept tests use them.
+
+diff --git a/content/browser/preloading/prerender/prerender_host_registry.cc b/content/browser/preloading/prerender/prerender_host_registry.cc
+index 420cca70fc90fc7b7ead4de1ed3742f39a064548..7625275845ce39ffdcfa6823f624f04a801b74ca 100644
+--- a/content/browser/preloading/prerender/prerender_host_registry.cc
++++ b/content/browser/preloading/prerender/prerender_host_registry.cc
+@@ -841,11 +841,18 @@ PrerenderHostId PrerenderHostRegistry::CreateAndStartHost(
+           }
+           break;
+         }
+-        const PrerenderHostId started_prerender_host_id =
+-            StartPrerendering(PrerenderHostId());
+-        CHECK(started_prerender_host_id == prerender_host_id ||
+-              started_prerender_host_id.is_null());
+-        prerender_host_id = started_prerender_host_id;
++        // Note that the started prerender is not necessarily the new one. The
++        // queue can still have other pending requests here, for example, when
++        // the initiator has just become visible and the task to start them
++        // hasn't run yet (see `OnVisibilityChanged()`), or when a request to
++        // start the next prerender was dropped because `StartPrerendering()`
++        // was reentered. In that case, the new one stays pending and its id is
++        // returned below. If the new one failed to start and was cancelled,
++        // the lookup below returns a null id.
++        //
++        // TODO(crbug.com/553069087): Stop dropping reentrant
++        // `StartPrerendering()` requests so that the queue doesn't stall.
++        StartPrerendering(PrerenderHostId());
+       }
+       break;
+     case PreloadingTriggerType::kEmbedder:
+@@ -854,6 +861,11 @@ PrerenderHostId PrerenderHostRegistry::CreateAndStartHost(
+       // the return value of `StartPrerendering` because the requested prerender
+       // might be cancelled due to some restrictions and a null FrameTreeNodeId
+       // should be returned in that case.
++      //
++      // TODO(crbug.com/553069087): If `StartPrerendering()` is reentered, it
++      // returns a null id, but the host is left in `prerender_host_by_id_`
++      // without being started or cancelled. Handle it together with the
++      // reentrancy issue above.
+       const PrerenderHostId started_prerender_host_id =
+           StartPrerendering(prerender_host_id);
+       prerender_host_id = started_prerender_host_id;
+@@ -974,6 +986,33 @@ PrerenderHostId PrerenderHostRegistry::StartPrerendering(
+   return prerender_host.prerender_host_id();
+ }
+ 
++void PrerenderHostRegistry::StartPendingPrerenderingAsync() {
++  // Do nothing if a task has already been scheduled or there is nothing to
++  // start.
++  if (is_start_pending_prerendering_scheduled_ || pending_prerenders_.empty()) {
++    return;
++  }
++  is_start_pending_prerendering_scheduled_ = true;
++
++  // Post a non-nestable task so that the prerender doesn't start in a nested
++  // run loop either, which can also run under an arbitrary callstack.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostNonNestableTask(
++      FROM_HERE,
++      base::BindOnce(&PrerenderHostRegistry::StartPendingPrerendering,
++                     weak_factory_.GetWeakPtr()));
++}
++
++void PrerenderHostRegistry::StartPendingPrerendering() {
++  is_start_pending_prerendering_scheduled_ = false;
++
++  // The state may have changed since the task was posted. For example, another
++  // prerender may have started. `StartPrerendering()` also checks the
++  // visibility of the initiator again.
++  if (running_prerender_host_id_.is_null()) {
++    StartPrerendering(PrerenderHostId());
++  }
++}
++
+ std::set<PrerenderHostId> PrerenderHostRegistry::CancelHosts(
+     const std::vector<PrerenderHostId>& prerender_host_ids,
+     const PrerenderCancellationReason& reason) {
+@@ -1707,9 +1746,13 @@ void PrerenderHostRegistry::OnVisibilityChanged(Visibility visibility) {
+     timeout_timer_for_embedder_.Stop();
+     timeout_timer_for_speculation_rules_.Stop();
+ 
+-    // Start the next prerender if needed.
++    // Start the next prerender if needed. Don't start it synchronously, as
++    // this is called while `WebContents` is notifying the visibility change,
++    // possibly deep inside the code that made the page visible. Starting a
++    // navigation can synchronously run arbitrary code, which may destroy
++    // objects that the caller still uses.
+     if (running_prerender_host_id_.is_null()) {
+-      StartPrerendering(PrerenderHostId());
++      StartPendingPrerenderingAsync();
+     }
+   }
+ }
+diff --git a/content/browser/preloading/prerender/prerender_host_registry.h b/content/browser/preloading/prerender/prerender_host_registry.h
+index 465321fec983a3ad75c4201d12bd42571f612e56..a2ffa9f6276a39d64df3c1a4df9bfb1f9cb0f2f6 100644
+--- a/content/browser/preloading/prerender/prerender_host_registry.h
++++ b/content/browser/preloading/prerender/prerender_host_registry.h
+@@ -250,6 +250,14 @@ class CONTENT_EXPORT PrerenderHostRegistry
+   // Cancels all hosts.
+   void CancelAllHostsForTesting();
+ 
++  size_t GetPendingPrerendersCountForTesting() const {
++    return pending_prerenders_.size();
++  }
++  PrerenderHostId GetPendingPrerenderFrontForTesting() const {
++    return pending_prerenders_.empty() ? PrerenderHostId()
++                                       : pending_prerenders_.front();
++  }
++
+   // Represents the group of prerender limit calculated by PreloadingTriggerType
+   // and SpeculationEagerness on GetPrerenderLimitGroup.
+   enum class PrerenderLimitGroup {
+@@ -331,6 +339,17 @@ class CONTENT_EXPORT PrerenderHostRegistry
+   // when it succeeds, and returns an invalid PrerenderHostId if it's cancelled.
+   PrerenderHostId StartPrerendering(PrerenderHostId prerender_host_id);
+ 
++  // Posts a task to start the pending prerender at the head of
++  // `pending_prerenders_`, unless such a task is already scheduled. Called from
++  // `OnVisibilityChanged()`, where starting a navigation synchronously can run
++  // arbitrary code under the caller that changed the visibility.
++  void StartPendingPrerenderingAsync();
++
++  // Called by the task posted by `StartPendingPrerenderingAsync()`. Starts the
++  // pending prerender at the head of `pending_prerenders_` if there is no
++  // running prerender.
++  void StartPendingPrerendering();
++
+   // Cancels the existing hosts that were triggered by `trigger_types`.
+   void CancelHostsForTriggers(std::vector<PreloadingTriggerType> trigger_types,
+                               const PrerenderCancellationReason& reason);
+@@ -442,6 +461,9 @@ class CONTENT_EXPORT PrerenderHostRegistry
+   base::MemoryPressureListenerRegistration
+       memory_pressure_listener_registration_;
+ 
++  // True while a task posted by `StartPendingPrerenderingAsync()` is pending.
++  bool is_start_pending_prerendering_scheduled_ = false;
++
+   base::ObserverList<Observer> observers_;
+ 
+   base::WeakPtrFactory<PrerenderHostRegistry> weak_factory_{this};
+diff --git a/content/browser/preloading/prerender/prerender_host_registry_unittest.cc b/content/browser/preloading/prerender/prerender_host_registry_unittest.cc
+index 1d8e846623ea121fe6051cbfc2e71814c469092e..a9bdc2773c84d5b7e2db3482cf201ea8388b85c9 100644
+--- a/content/browser/preloading/prerender/prerender_host_registry_unittest.cc
++++ b/content/browser/preloading/prerender/prerender_host_registry_unittest.cc
+@@ -6,7 +6,9 @@
+ 
+ #include <cstdint>
+ 
++#include "base/run_loop.h"
+ #include "base/strings/string_number_conversions.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/test/bind.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "components/variations/scoped_variations_ids_provider.h"
+@@ -353,6 +355,151 @@ TEST_F(PrerenderHostRegistryTest, CreateAndStartHost_SpeculationRule) {
+       "Navigation.TimeToActivatePrerender.SpeculationRule", 1u);
+ }
+ 
++// Regression tests for crbug.com/590484053.
++//
++// Tests that a pending prerender is started in a separate task, not
++// synchronously in `OnVisibilityChanged()`, when the initiator becomes visible.
++class PrerenderHostRegistryStartOnVisibleTest
++    : public PrerenderHostRegistryTest {
++ protected:
++  PrerenderHostId CreateAndStartHostForUrl(const GURL& url) {
++    return registry().CreateAndStartHost(GeneratePrerenderAttributes(
++        url, PreloadingTriggerType::kSpeculationRule, "",
++        blink::mojom::SpeculationEagerness::kImmediate,
++        contents()->GetPrimaryMainFrame()));
++  }
++
++  bool HasStarted(PrerenderHostId host_id) {
++    PrerenderHost* host = registry().FindNonReservedHostById(host_id);
++    return host && host->GetInitialNavigationId().has_value();
++  }
++
++  // Leaves `pending_host_id_` in `pending_prerenders_` while the initiator is
++  // hidden. `ready_host_id_` finishes its prerender initial navigation in the
++  // background, so `pending_host_id_` can't start until the initiator becomes
++  // visible.
++  void QueuePendingPrerenderInBackground() {
++    ready_host_id_ =
++        CreateAndStartHostForUrl(GURL("https://example.com/ready"));
++    ASSERT_TRUE(ready_host_id_);
++    pending_host_id_ =
++        CreateAndStartHostForUrl(GURL("https://example.com/pending"));
++    ASSERT_TRUE(pending_host_id_);
++
++    contents()->WasHidden();
++    CommitPrerenderNavigation(
++        *registry().FindNonReservedHostById(ready_host_id_));
++    ASSERT_FALSE(HasStarted(pending_host_id_));
++    ASSERT_EQ(registry().GetPendingPrerenderFrontForTesting(),
++              pending_host_id_);
++  }
++
++  PrerenderHostId ready_host_id_;
++  PrerenderHostId pending_host_id_;
++};
++
++// The pending prerender should start in a task posted when the initiator
++// becomes visible: not synchronously in `WasShown()`, and not in a nested run
++// loop that the caller of `WasShown()` may run.
++//
++// To check the latter, `WasShown()` is called from a posted task (the outer
++// task), and the outer task then runs a nested run loop. This needs the outer
++// task because a run loop started directly by the test body is not nested and
++// would run the start task. The task posted to the nested loop makes sure that
++// the loop actually runs tasks, while the pending prerender still doesn't
++// start in it. The pending prerender should start after the outer task
++// returns.
++TEST_F(PrerenderHostRegistryStartOnVisibleTest,
++       StartPendingPrerenderAsynchronously) {
++  ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderInBackground());
++
++  // The outer task.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindLambdaForTesting([&]() {
++        // The pending prerender should not start synchronously.
++        contents()->WasShown();
++        EXPECT_FALSE(HasStarted(pending_host_id_));
++        EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 1u);
++
++        // Nor in the nested run loop, even though it runs other tasks.
++        bool nested_task_ran = false;
++        base::RunLoop nested_loop(base::RunLoop::Type::kNestableTasksAllowed);
++        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++            FROM_HERE, base::BindLambdaForTesting([&]() {
++              nested_task_ran = true;
++              nested_loop.Quit();
++            }));
++        nested_loop.Run();
++        EXPECT_TRUE(nested_task_ran);
++        EXPECT_FALSE(HasStarted(pending_host_id_));
++      }));
++
++  // The pending prerender should start in the posted task after the outer task
++  // returns.
++  base::RunLoop().RunUntilIdle();
++  EXPECT_TRUE(HasStarted(pending_host_id_));
++  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 0u);
++}
++
++// The posted task should check the visibility of the initiator again when it
++// runs. If the initiator is hidden before the task runs, the pending prerender
++// should not start until the initiator becomes visible again.
++TEST_F(PrerenderHostRegistryStartOnVisibleTest,
++       DontStartPendingPrerenderIfHiddenBeforeTaskRuns) {
++  ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderInBackground());
++
++  // The initiator gets hidden again before the posted task runs. The pending
++  // prerender should not start.
++  contents()->WasShown();
++  contents()->WasHidden();
++  base::RunLoop().RunUntilIdle();
++  EXPECT_FALSE(HasStarted(pending_host_id_));
++  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 1u);
++
++  // The pending prerender should start when the initiator becomes visible
++  // again.
++  contents()->WasShown();
++  base::RunLoop().RunUntilIdle();
++  EXPECT_TRUE(HasStarted(pending_host_id_));
++}
++
++// `CreateAndStartHost()` can be called while the posted task is pending. It
++// should start the pending prerender at the head of the queue, keep the new one
++// pending, and return the id of the new one. The posted task should then do
++// nothing.
++TEST_F(PrerenderHostRegistryStartOnVisibleTest,
++       CreateAndStartHostBeforeTaskRuns) {
++  ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderInBackground());
++
++  // A new prerender is triggered before the posted task runs.
++  contents()->WasShown();
++  ASSERT_FALSE(HasStarted(pending_host_id_));
++  const PrerenderHostId new_host_id =
++      CreateAndStartHostForUrl(GURL("https://example.com/new"));
++  ASSERT_TRUE(new_host_id);
++  EXPECT_TRUE(HasStarted(pending_host_id_));
++  EXPECT_FALSE(HasStarted(new_host_id));
++  EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), new_host_id);
++
++  // The posted task should do nothing because a prerender is running.
++  base::RunLoop().RunUntilIdle();
++  EXPECT_TRUE(HasStarted(pending_host_id_));
++  ASSERT_TRUE(registry().FindNonReservedHostById(new_host_id));
++  EXPECT_FALSE(HasStarted(new_host_id));
++  EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), new_host_id);
++}
++
++// Destroying `WebContents`, and thus the registry, while the posted task is
++// pending should be safe.
++TEST_F(PrerenderHostRegistryStartOnVisibleTest, DestroyRegistryBeforeTaskRuns) {
++  ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderInBackground());
++
++  contents()->WasShown();
++  ASSERT_FALSE(HasStarted(pending_host_id_));
++  DeleteContents();
++  base::RunLoop().RunUntilIdle();
++}
++
+ TEST_F(PrerenderHostRegistryTest, CreateAndStartHost_Embedder_DirectURLInput) {
+   const GURL kPrerenderingUrl("https://example.com/next");
+   const PrerenderHostId prerender_host_id =
