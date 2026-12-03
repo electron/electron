@@ -101,7 +101,7 @@ index 65f452820b8b8ce20bbb790a635f3aaaa5240ed3..320265b4d0bf06d46803906da1b28a41
   public:
    PermissionManagerWithGeolocationTest() {
 diff --git a/components/permissions/permission_util.cc b/components/permissions/permission_util.cc
-index 27de5449463b341b5e9b0c14f0475fa8b4b079e5..c9ebd900e3c18119c1feb3e5a9b37884850a2610 100644
+index 867fc205aaa787cb05c56f8c1fa6d63e2b2ed92f..b47da08dde4ab059be8959e2c8c44576bc3e3fb4 100644
 --- a/components/permissions/permission_util.cc
 +++ b/components/permissions/permission_util.cc
 @@ -475,9 +475,9 @@ GURL PermissionUtil::GetLastCommittedOriginAsURL(
