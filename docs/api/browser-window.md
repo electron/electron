@@ -260,13 +260,6 @@ Emitted when the web page becomes unresponsive.
 
 #### Event: 'responsive'
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/149
-```
--->
-
 Emitted when the unresponsive web page becomes responsive again.
 
 #### Event: 'blur'
