@@ -923,10 +923,10 @@ index 7549fa480aa5be1cba33f2e1dd8db6f202a6552b..599fe57aceae28bc8992a799cb8d365b
 +
  }  // namespace content
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index 7b5c2d36aa1c141e55ace0686f453b1c8c555933..4bdb0d38d160b5e35977c8a59fe5bebcf2a6f65b 100644
+index 05e8c27b4ec9bfda0dc61c77ff3eb31ad5520e02..3495b58b0770525d95986f26a71ec59fb92115ea 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -2651,9 +2651,13 @@ void RenderWidgetHostImpl::OnMouseEventAck(
+@@ -2647,9 +2647,13 @@ void RenderWidgetHostImpl::OnMouseEventAck(
      const input::MouseEventWithLatencyInfo& mouse_event,
      blink::mojom::InputEventResultSource ack_source,
      blink::mojom::InputEventResultState ack_result) {
@@ -940,7 +940,7 @@ index 7b5c2d36aa1c141e55ace0686f453b1c8c555933..4bdb0d38d160b5e35977c8a59fe5bebc
  
    // Give the delegate the ability to handle a mouse event that wasn't consumed
    // by the renderer. eg. Back/Forward mouse buttons.
-@@ -2822,9 +2826,13 @@ void RenderWidgetHostImpl::OnKeyboardEventAck(
+@@ -2818,9 +2822,13 @@ void RenderWidgetHostImpl::OnKeyboardEventAck(
      const input::NativeWebKeyboardEventWithLatencyInfo& event,
      blink::mojom::InputEventResultSource ack_source,
      blink::mojom::InputEventResultState ack_result) {
@@ -954,7 +954,7 @@ index 7b5c2d36aa1c141e55ace0686f453b1c8c555933..4bdb0d38d160b5e35977c8a59fe5bebc
  
    bool processed =
        (blink::mojom::InputEventResultState::kConsumed == ack_result);
-@@ -2966,8 +2974,12 @@ void RenderWidgetHostImpl::NotifyObserversOfInputEventWithSource(
+@@ -2962,8 +2970,12 @@ void RenderWidgetHostImpl::NotifyObserversOfInputEventWithSource(
      const WebInputEvent& event,
      input::InputEventSource source,
      bool dispatched_to_renderer) {
@@ -967,7 +967,7 @@ index 7b5c2d36aa1c141e55ace0686f453b1c8c555933..4bdb0d38d160b5e35977c8a59fe5bebc
    }
    if (dispatched_to_renderer) {
      delegate_->DidReceiveInputEvent(this, event);
-@@ -2978,8 +2990,12 @@ void RenderWidgetHostImpl::NotifyObserversOfInputEventAcks(
+@@ -2974,8 +2986,12 @@ void RenderWidgetHostImpl::NotifyObserversOfInputEventAcks(
      blink::mojom::InputEventResultSource ack_source,
      blink::mojom::InputEventResultState ack_result,
      const WebInputEvent& event) {
