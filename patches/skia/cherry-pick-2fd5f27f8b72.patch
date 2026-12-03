@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Phillips <robertphillips@google.com>
+Date: Thu, 5 Nov 2026 11:27:03 -0500
+Subject: Skip Protected ImageShaderPackedYUYV* and BlurTransformSubsetClamp
+ tests
+
+These tests call readPixels so cannot be run in Protected mode.
+
+The ImageShaderPackedYUYV* suppression is a follow up to:
+   https://skia-review.git.corp.google.com/c/skia/+/1402257
+
+The BlurTransformSubsetClamp suppression is a follow up to:
+  https://skia-review.git.corp.google.com/c/skia/+/1415356
+
+Bug: chromium:537818862
+Bug: 577401909
+Change-Id: I135247dc6875633f5bb3b1d2d1c2638ddee47362
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1418097
+Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+Reviewed-by: Thomas Smith <thomsmit@google.com>
+Commit-Queue: Robert Phillips <robertphillips@google.com>
+
+Electron adaptation notes (45-x-y): The ImageShaderPackedYUYV* tests do not exist on 45-x-y (skia 1402257 is main-only) and the branch's M156 merge of 1415356 already guards ImageShader_LargeTranslationSubset, so tests/graphite/ImageShaderTest.cpp is unchanged; the FilterResultTest.cpp (BlurTransformSubsetClamp) guard applies as upstream.
+
+diff --git a/tests/FilterResultTest.cpp b/tests/FilterResultTest.cpp
+index 51a9678f7e12d48943ab42042beb18c2ad5661c7..4598675cde8a5b75aa775dfe7031cf9d7597bef7 100644
+--- a/tests/FilterResultTest.cpp
++++ b/tests/FilterResultTest.cpp
+@@ -668,6 +668,20 @@ public:
+     skif::Backend* backend() const { return fBackend.get(); }
+     sk_sp<skif::Backend> refBackend() const { return fBackend; }
+ 
++    bool supportsProtectedContent() const {
++#if defined(SK_GANESH)
++        if (fDirectContext) {
++            return fDirectContext->supportsProtectedContent();
++        }
++#endif
++#if defined(SK_GRAPHITE)
++        if (fRecorder) {
++            return fRecorder->priv().isProtected() == skgpu::Protected::kYes;
++        }
++#endif
++        return false;
++    }
++
+     bool compareImages(const skif::Context& ctx,
+                        SkSpecialImage* expectedImage,
+                        SkIPoint expectedOrigin,
+@@ -2799,6 +2813,10 @@ DEF_TEST_SUITE(BlurTransformSubsetClamp,
+                r,
+                CtsEnforcement::kNever,
+                CtsEnforcement::kNever) {
++    if (r.supportsProtectedContent()) {
++        return;
++    }
++
+     sk_sp<SkColorSpace> colorSpace = SkColorSpace::MakeSRGB();
+ 
+     // Pre-populate the backend's scratch texture pool with red-filled surfaces matching the

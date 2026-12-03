@@ -1,0 +1,293 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yuxin Hu <yuxinhu@google.com>
+Date: Fri, 6 Nov 2026 17:19:34 -0800
+Subject: Spirv: Use replacement Input varying for interpolate* built-in
+
+If we apply the spirv transformation that makes the varying precision
+match between shader stages, we may replace the original shader input
+varying with a replacement variable, and mark the original input
+varying variable with Private storage type. Then we modify the
+instructions that reference the original input varying to use Private
+storage type.
+However, this will generate incorrect shader code if we have
+interpolate* built-in functions calling on the input varying:
+
+Original shader:
+```
+in highp vec4 var;
+void main() {
+  interpolateAtCentroid(var);
+}
+```
+
+Transformed shader:
+```
+in mediump vec4 replacementVar;
+highp vec4 var;
+void main() {
+  var = replacementVar;
+  interpolateAtCentroid(var);
+}
+```
+
+The interpolate* built-in function requires the parameter storage type
+to be Input, but var has Private storage type.
+
+This change adds a "transformExtInst()" step in the
+SpirvVaryingPrecisionFixer transformer. If the current
+instruction is one of the interpolate* built-in functions,
+transformExtIns() will change the original input varying variable to
+the replacement variable, or to the access chain built on the
+replacement variable.
+
+This change also adds a "transformAccessChain()" step in the
+SpirvVaryingPrecisionFixer transformer. If there is an access chain
+instruction built on original input varying variable, adds an
+additional access chain instruction built on replacement variable,
+and save the mapping of "accessChainOnReplacement" to
+"accessChainOnOriginal", so that "transformExtInst()" step can retrieve
+the "accessChainOnReplacement".
+
+Regression tests are added. Skip the tests on bot devices where there
+are driver bugs on processing interpolate* built-in functions.
+
+Bug: chromium:580873376
+Change-Id: I2bfb99860f76def6eb0d3cd978023c3ac4e82569
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8761816
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Yuxin Hu <yuxinhu@google.com>
+
+Electron adaptation notes (45-x-y): Expectation and GLSLTest.cpp additions were inserted without the main-only entries/tests that surround them upstream.
+
+diff --git a/src/libANGLE/renderer/vulkan/spv_utils.cpp b/src/libANGLE/renderer/vulkan/spv_utils.cpp
+index 79a36fbdefdaf747556ae6ec47d7ceb522c423cf..e42024378659ad2cccf57fb52a8a9e1be38b9860 100644
+--- a/src/libANGLE/renderer/vulkan/spv_utils.cpp
++++ b/src/libANGLE/renderer/vulkan/spv_utils.cpp
+@@ -1571,6 +1571,14 @@ class SpirvVaryingPrecisionFixer final : angle::NonCopyable
+                                           spv::StorageClass storageClass,
+                                           spirv::Blob *blobOut);
+ 
++    TransformationState transformExtInst(const uint32_t *instruction, spirv::Blob *blobOut);
++
++    void transformAccessChain(spirv::IdResultType typeId,
++                              spirv::IdResult id,
++                              spirv::IdRef baseId,
++                              const spirv::IdRefList &indexList,
++                              spirv::Blob *blobOut);
++
+     void modifyEntryPointInterfaceList(EntryPointList entryPointList,
+                                        spirv::IdRefList *interfaceList);
+     void addDecorate(spirv::IdRef replacedId, spirv::Blob *blobOut);
+@@ -1644,6 +1652,53 @@ TransformationState SpirvVaryingPrecisionFixer::transformVariable(
+     return TransformationState::Unchanged;
+ }
+ 
++TransformationState SpirvVaryingPrecisionFixer::transformExtInst(const uint32_t *instruction,
++                                                                 spirv::Blob *blobOut)
++{
++    spirv::IdResultType typeId;
++    spirv::IdResult id;
++    spirv::IdRef set;
++    spirv::LiteralExtInstInteger extInst;
++    spirv::IdRefList operands;
++    spirv::ParseExtInst(instruction, &typeId, &id, &set, &extInst, &operands);
++
++    switch (extInst)
++    {
++        case spv::GLSLstd450InterpolateAtCentroid:
++        case spv::GLSLstd450InterpolateAtSample:
++        case spv::GLSLstd450InterpolateAtOffset:
++            ASSERT(operands.size() >= 1);
++            ASSERT(operands[0] < mFixedVaryingId.size());
++            if (mFixedVaryingId[operands[0]].valid())
++            {
++                operands[0] = mFixedVaryingId[operands[0]];
++                spirv::WriteExtInst(blobOut, typeId, id, set, extInst, operands);
++                return TransformationState::Transformed;
++            }
++            break;
++        default:
++            return TransformationState::Unchanged;
++    }
++    return TransformationState::Unchanged;
++}
++
++void SpirvVaryingPrecisionFixer::transformAccessChain(spirv::IdResultType typeId,
++                                                      spirv::IdResult id,
++                                                      spirv::IdRef baseId,
++                                                      const spirv::IdRefList &indexList,
++                                                      spirv::Blob *blobOut)
++{
++    ASSERT(baseId < mFixedVaryingId.size());
++    ASSERT(id < mFixedVaryingId.size());
++    if (mFixedVaryingId[baseId].valid())
++    {
++        mFixedVaryingId[id] = SpirvTransformerBase::GetNewId(blobOut);
++        spirv::WriteAccessChain(blobOut, typeId, mFixedVaryingId[id], mFixedVaryingId[baseId],
++                                indexList);
++    }
++    return;
++}
++
+ void SpirvVaryingPrecisionFixer::writeInputPreamble(
+     const std::vector<const ShaderInterfaceVariableInfo *> &variableInfoById,
+     gl::ShaderType shaderType,
+@@ -4829,6 +4884,13 @@ TransformationState SpirvTransformer::transformExtInstImport(const uint32_t *ins
+ 
+ TransformationState SpirvTransformer::transformExtInst(const uint32_t *instruction)
+ {
++    if (mOptions.useSpirvVaryingPrecisionFixer &&
++        mVaryingPrecisionFixer.transformExtInst(instruction, mSpirvBlobOut) ==
++            TransformationState::Transformed)
++    {
++        return TransformationState::Transformed;
++    }
++
+     sh::vk::spirv::NonSemanticInstruction inst;
+     if (!mNonSemanticInstructions.visitExtInst(instruction, &inst))
+     {
+@@ -5017,19 +5079,24 @@ TransformationState SpirvTransformer::transformAccessChain(const uint32_t *instr
+         }
+     }
+ 
+-    if (mOptions.useSpirvVaryingPrecisionFixer)
++    if (info->activeStages[mOptions.shaderType])
+     {
+-        if (info->activeStages[mOptions.shaderType] &&
++        if (!mOptions.useSpirvVaryingPrecisionFixer ||
+             info->useRelaxedPrecision == PrecisionAdjustmentEnum::kUnchanged)
+         {
+             return TransformationState::Unchanged;
+         }
+-    }
+-    else
+-    {
+-        if (info->activeStages[mOptions.shaderType])
++        // If the fragment shader calls following built-in functions:
++        // interpolateAtCentroid(inputVarying[index])
++        // interpolateAtOffset(inputVarying[index])
++        // interpolateAtSample(inputVarying[index])
++        // And we replace the inputVarying with replacementVarying, we need to generate access chain
++        // instruction on the replaceVarying so that we can modify the functions to take the
++        // replacementVarying[index].
++        if (mOptions.shaderType == gl::ShaderType::Fragment && info->varyingIsInput)
+         {
+-            return TransformationState::Unchanged;
++            mVaryingPrecisionFixer.transformAccessChain(typeId, id, baseId, indexList,
++                                                        mSpirvBlobOut);
+         }
+     }
+ 
+diff --git a/src/tests/angle_end2end_tests_expectations.txt b/src/tests/angle_end2end_tests_expectations.txt
+index 805a1a83f42814972ae14b053a37800412bdeafa..ee8d3d07704e031d3787638ee0becd78557fe448 100644
+--- a/src/tests/angle_end2end_tests_expectations.txt
++++ b/src/tests/angle_end2end_tests_expectations.txt
+@@ -1033,6 +1033,11 @@
+ 465140993 PIXEL6 VULKAN : GLSLTest_ES3_PackUnpackEmulation.PackSnorm2x16/* = SKIP
+ 491488984 PIXEL6 VULKAN : GLSLTest_ES31.HelperInvocationsAfterDiscard/* = SKIP
+ 
++580873376 PIXEL6 VULKAN : GLSLTest_ES3.InterpolateOnVaryingWithPrecisionMismatch/* = SKIP
++580873376 PIXEL6 VULKAN : GLSLTest_ES3.InterpolateOnArrayVaryingWithPrecisionMismatch/* = SKIP
++580873376 PIXEL6 GLES : GLSLTest_ES3.InterpolateOnVaryingWithPrecisionMismatch/* = SKIP
++580873376 PIXEL6 GLES : GLSLTest_ES3.InterpolateOnArrayVaryingWithPrecisionMismatch/* = SKIP
++
+ // Pixel 10 expectations.
+ 480069042 PIXEL10 GLES : AtomicCounterBufferTest31.DependentAtomicCounterBufferChange/* = SKIP
+ 480069042 PIXEL10 GLES : BlitFramebufferANGLETest.BlitWithDepthUserToDefault/* = SKIP
+@@ -1446,6 +1451,7 @@
+ 565371513 PIXEL10 GLES : Texture3DTestES3.GenMipmapThenBlend/* = SKIP
+ 565453056 PIXEL10 GLES : Texture3DTestES3.UploadLayerThenBlend/* = SKIP
+ 565453056 PIXEL10 GLES : RobustResourceInitTestES3.DrawToSliceOf3DBlendReadback/* = SKIP
++580873376 PIXEL10 GLES : GLSLTest_ES3.InterpolateOnVaryingWithPrecisionMismatch/* = SKIP
+ 
+ 480069042 PIXEL10 VULKAN : ClearTextureEXTTestES31Unrenderable.Clear/ES3_1_Vulkan*__GL_RG16_SNORM_EXT_GL_RG_GL_SHORT_GL_TEXTURE_2D_ARRAY = SKIP
+ 480069042 PIXEL10 VULKAN : ClearTextureEXTTestES31Unrenderable.Clear/ES3_1_Vulkan*__GL_RGB32UI_GL_RGB_INTEGER_GL_UNSIGNED_INT_GL_TEXTURE_2D_ARRAY = SKIP
+diff --git a/src/tests/gl_tests/GLSLTest.cpp b/src/tests/gl_tests/GLSLTest.cpp
+index 6e6300cb410d1aa399c0e0636659dc4d60da0c4a..b453e7ed8f6cef72725a1c5e05b649203ee2cb82 100644
+--- a/src/tests/gl_tests/GLSLTest.cpp
++++ b/src/tests/gl_tests/GLSLTest.cpp
+@@ -27362,6 +27362,76 @@ void main()
+     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(1, 10, 2, 3)) << "arr[0]";
+     EXPECT_PIXEL_COLOR_EQ(getWindowWidth() - 1, 0, GLColor(4, 5, 6, 7)) << "arr[1]";
+ }
++
++// Test that when calling interpolateAt* built-in functions on varyings whose precision is
++// mismatched between shader stages, regardless of whether we apply precision fixer in shader
++// translator, the shaders should compile fine.
++TEST_P(GLSLTest_ES3, InterpolateOnVaryingWithPrecisionMismatch)
++{
++    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_OES_shader_multisample_interpolation"));
++    constexpr char kVS[] = R"(#version 300 es
++in highp vec2 position;
++out mediump vec4 v_var;
++void main() {
++v_var = vec4(0.2, 0.25, 0.3, 1.0);
++gl_Position = vec4(position, 0, 1);
++})";
++
++    constexpr char kFS[] = R"(#version 300 es
++#extension GL_OES_shader_multisample_interpolation : require
++precision highp float;
++in highp vec4 v_var;
++out vec4 outColor;
++void main() {
++  outColor = interpolateAtCentroid(v_var)
++           + interpolateAtOffset(v_var, vec2(0.0, 0.0))
++           + interpolateAtSample(v_var, 0);
++})";
++
++    ANGLE_GL_PROGRAM(program, kVS, kFS);
++    ASSERT_GL_NO_ERROR();
++
++    glUseProgram(program);
++    drawQuad(program, "position", 0.5f, 1.0f, true);
++    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(153, 191, 230, 255), 1);
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test that when calling interpolateAt* built-in functions on array type varying whose precision is
++// mismatched between shader stages, regardless of whether we apply precision fixer in shader
++// translator, the shaders should compile fine.
++TEST_P(GLSLTest_ES3, InterpolateOnArrayVaryingWithPrecisionMismatch)
++{
++    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_OES_shader_multisample_interpolation"));
++    constexpr char kVS[] = R"(#version 300 es
++in highp vec2 position;
++out mediump vec4 v_var[3];
++void main() {
++v_var[0] = vec4(0.1, 0.1, 0.1, 1.0);
++v_var[1] = vec4(0.2, 0.2, 0.2, 1.0);
++v_var[2] = vec4(0.3, 0.3, 0.3, 1.0);
++gl_Position = vec4(position, 0, 1);
++})";
++
++    constexpr char kFS[] = R"(#version 300 es
++#extension GL_OES_shader_multisample_interpolation : require
++precision highp float;
++in highp vec4 v_var[3];
++out vec4 outColor;
++void main() {
++  outColor = interpolateAtCentroid(v_var[0])
++           + interpolateAtOffset(v_var[1], vec2(0.0, 0.0))
++           + interpolateAtSample(v_var[2], 0);
++})";
++    ANGLE_GL_PROGRAM(program, kVS, kFS);
++    ASSERT_GL_NO_ERROR();
++
++    glUseProgram(program);
++    drawQuad(program, "position", 0.5f, 1.0f, true);
++    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(153, 153, 153, 255), 1);
++    ASSERT_GL_NO_ERROR();
++}
++
+ }  // anonymous namespace
+ 
+ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND_ES31_AND_ES32(
+@@ -27402,6 +27472,7 @@ ANGLE_INSTANTIATE_TEST_ES3_AND(
+         .enable(Feature::AvoidComplexExpressionsInStructConstructor)
+         .enable(Feature::ForceInitShaderVariables),
+     ES3_VULKAN().enable(Feature::AvoidOpSelectWithMismatchingRelaxedPrecision),
++    ES3_VULKAN().enable(Feature::VaryingsRequireMatchingPrecisionInSpirv),
+     ES3_VULKAN().enable(Feature::ForceInitShaderVariables),
+     ES3_VULKAN().disable(Feature::SupportsSPIRV14),
+     ES3_VULKAN().enable(Feature::EmulatedPrerotation90),

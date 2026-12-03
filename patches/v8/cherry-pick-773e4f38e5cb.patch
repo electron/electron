@@ -1,0 +1,610 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matthias Liedtke <mliedtke@chromium.org>
+Date: Fri, 13 Nov 2026 14:40:02 +0100
+Subject: [compiler] Convert constant-renamed FrameState inputs in
+ UpdateRenames
+
+When VisitNode lowers an operation via EmitIdentity (e.g. single-input
+PhiOp, integer extension/truncation, or Smi TaggedBitcastOp) whose input
+is a ConstantOp, any FrameState UnallocatedOperand referencing that
+operation is renamed to the constant's virtual register in
+InstructionSelector::UpdateRenames.
+
+Walk the FrameStateDescriptor in UpdateRenames after resolving renames
+and convert any UnallocatedOperand that was renamed to a constant into
+an ImmediateOperand via ConstantOperandForDeopt (or mark the descriptor
+entry as kOptimizedOutInput if optimized out or incompatible with the
+slot representation in unreachable code).
+
+Bug: 561995888, 583264297
+Change-Id: I90f130a46832584439ce3ba348cdca7e5ca1e792
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8815374
+Commit-Queue: Matthias Liedtke <mliedtke@chromium.org>
+Reviewed-by: Thibaud Michaud <thibaudm@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112118}
+
+Electron adaptation notes (45-x-y): 45-x-y's OperandForDeopt() carried a slightly different TaggedBitcast-of-Word32-constant branch (UseImmediate64 on 64-bit); the whole constant block is replaced by ConstantOperandForDeopt()/ToConstant() exactly as upstream, which subsumes it.
+
+diff --git a/src/compiler/backend/code-generator.cc b/src/compiler/backend/code-generator.cc
+index 97678a75401e269be274c1f043d5c46531ff32cd..a960529a0286ede76a8fe2a6c4d0ca54f3b22bb1 100644
+--- a/src/compiler/backend/code-generator.cc
++++ b/src/compiler/backend/code-generator.cc
+@@ -1569,6 +1569,11 @@ void CodeGenerator::AddTranslationForOperand(Instruction* instr,
+     CHECK(op->IsImmediate());
+     InstructionOperandConverter converter(this, instr);
+     Constant constant = converter.ToConstant(op);
++    if (type.representation() == MachineRepresentation::kNone) {
++      DCHECK_EQ(FrameStateDescriptor::kImpossibleValue, constant.ToInt32());
++      translations_.StoreOptimizedOut();
++      return;
++    }
+     DeoptimizationLiteral literal;
+ 
+ #if V8_ENABLE_WEBASSEMBLY
+@@ -1621,12 +1626,7 @@ void CodeGenerator::AddTranslationForOperand(Instruction* instr,
+             literal = DeoptimizationLiteral(isolate()->factory()->true_value());
+           }
+         } else {
+-          DCHECK(type == MachineType::Int32() ||
+-                 type == MachineType::Uint32() ||
+-                 type.representation() == MachineRepresentation::kWord32 ||
+-                 type.representation() == MachineRepresentation::kNone);
+-          DCHECK(type.representation() != MachineRepresentation::kNone ||
+-                 constant.ToInt32() == FrameStateDescriptor::kImpossibleValue);
++          CHECK_EQ(type.representation(), MachineRepresentation::kWord32);
+           if (type == MachineType::Uint32()) {
+             literal = DeoptimizationLiteral(
+                 static_cast<double>(static_cast<uint32_t>(constant.ToInt32())));
+diff --git a/src/compiler/backend/instruction-selector-impl.h b/src/compiler/backend/instruction-selector-impl.h
+index 3676b15d36bd940f5d70e0e5e6388274e733fe63..a0c3f7532425c3f1612fc005e6e69d3a461d1f4a 100644
+--- a/src/compiler/backend/instruction-selector-impl.h
++++ b/src/compiler/backend/instruction-selector-impl.h
+@@ -218,6 +218,10 @@ class OperandGenerator : public turboshaft::OperationMatcher {
+     return sequence()->AddImmediate(Constant(immediate));
+   }
+ 
++  InstructionOperand UseImmediate(const Constant& constant) {
++    return sequence()->AddImmediate(constant);
++  }
++
+   InstructionOperand UseImmediate(turboshaft::OpIndex node) {
+     return sequence()->AddImmediate(ToConstant(node));
+   }
+@@ -343,6 +347,7 @@ class OperandGenerator : public turboshaft::OperationMatcher {
+     return selector_->GetVirtualRegister(node);
+   }
+ 
++ public:
+   Constant ToConstant(turboshaft::OpIndex node) {
+     using Kind = turboshaft::ConstantOp::Kind;
+     if (const turboshaft::ConstantOp* constant =
+@@ -413,6 +418,7 @@ class OperandGenerator : public turboshaft::OperationMatcher {
+     UNREACHABLE();
+   }
+ 
++ private:
+   Constant ToNegatedConstant(turboshaft::OpIndex node) {
+     const turboshaft::ConstantOp& constant =
+         selector()->Cast<turboshaft::ConstantOp>(node);
+diff --git a/src/compiler/backend/instruction-selector.cc b/src/compiler/backend/instruction-selector.cc
+index 1ada43a0f86c3219d835c4581a9d825479caf827..f5a6ffe1661c87f564eb7113a07d5610ee05f428 100644
+--- a/src/compiler/backend/instruction-selector.cc
++++ b/src/compiler/backend/instruction-selector.cc
+@@ -451,12 +451,6 @@ OptionalOpIndex InstructionSelector::FindProjection(OpIndex node,
+   return OpIndex::Invalid();
+ }
+ 
+-void InstructionSelector::UpdateRenames(Instruction* instruction) {
+-  for (size_t i = 0; i < instruction->InputCount(); i++) {
+-    TryRename(instruction->InputAt(i));
+-  }
+-}
+-
+ void InstructionSelector::UpdateRenamesInPhi(PhiInstruction* phi) {
+   for (size_t i = 0; i < phi->operands().size(); i++) {
+     int vreg = phi->operands()[i];
+@@ -480,14 +474,16 @@ int InstructionSelector::GetRename(int virtual_register) {
+   return rename;
+ }
+ 
+-void InstructionSelector::TryRename(InstructionOperand* op) {
+-  if (!op->IsUnallocated()) return;
++bool InstructionSelector::TryRename(InstructionOperand* op) {
++  if (!op->IsUnallocated()) return false;
+   UnallocatedOperand* unalloc = UnallocatedOperand::cast(op);
+   int vreg = unalloc->virtual_register();
+   int rename = GetRename(vreg);
+   if (rename != vreg) {
+     *unalloc = UnallocatedOperand(*unalloc, rename);
++    return true;
+   }
++  return false;
+ }
+ 
+ void InstructionSelector::SetRename(OpIndex node, OpIndex rename) {
+@@ -615,76 +611,85 @@ void InstructionSelector::MarkAsRepresentation(MachineRepresentation rep,
+ 
+ namespace {
+ 
+-InstructionOperand OperandForDeopt(Isolate* isolate, OperandGenerator* g,
+-                                   OpIndex input, FrameStateInputKind kind,
+-                                   MachineRepresentation rep) {
+-  if (rep == MachineRepresentation::kNone) {
+-    return g->TempImmediate(FrameStateDescriptor::kImpossibleValue);
+-  }
+-
+-  const Operation& op = g->turboshaft_graph()->Get(input);
+-  if (const ConstantOp* constant = op.TryCast<ConstantOp>()) {
+-    using Kind = ConstantOp::Kind;
+-    switch (constant->kind) {
+-      case Kind::kWord32:
+-      case Kind::kWord64:
+-      case Kind::kSmi:
+-      case Kind::kFloat32:
+-      case Kind::kFloat64:
+-        return g->UseImmediate(input);
+-      case Kind::kNumber:
+-        if (rep == MachineRepresentation::kWord32) {
+-          const double d = constant->number().get_scalar();
+-          Tagged<Smi> smi = Smi::FromInt(static_cast<int32_t>(d));
+-          CHECK_EQ(smi.value(), d);
+-          return g->UseImmediate(static_cast<int32_t>(smi.ptr()));
+-        }
+-        return g->UseImmediate(input);
+-      case Kind::kHeapObject:
+-      case Kind::kCompressedHeapObject:
+-      case Kind::kTrustedHeapObject: {
+-        if (!CanBeTaggedOrCompressedPointer(rep)) {
+-          // If we have inconsistent static and dynamic types, e.g. if we
+-          // smi-check a string, we can get here with a heap object that
+-          // says it is a smi. In that case, we return an invalid instruction
+-          // operand, which will be interpreted as an optimized-out value.
+-
+-          // TODO(jarin) Ideally, we should turn the current instruction
+-          // into an abort (we should never execute it).
+-          return InstructionOperand();
+-        }
+-
+-        Handle<HeapObject> object = constant->handle();
+-        RootIndex root_index;
+-        if (isolate->roots_table().IsRootHandle(object, &root_index) &&
+-            root_index == RootIndex::kOptimizedOut) {
+-          // For an optimized-out object we return an invalid instruction
+-          // operand, so that we take the fast path for optimized-out values.
+-          return InstructionOperand();
++InstructionOperand ConstantOperandForDeopt(Isolate* isolate,
++                                           OperandGenerator* g,
++                                           const Constant& constant,
++                                           MachineType type) {
++  if (!RelocInfo::IsNoInfo(constant.rmode())) return InstructionOperand();
++  MachineRepresentation rep = type.representation();
++  switch (constant.type()) {
++    case Constant::kInt32:
++    case Constant::kInt64: {
++      int64_t value = constant.ToInt64();
++      if (rep == MachineRepresentation::kBit) {
++        return static_cast<uint32_t>(value) <= 1
++                   ? g->UseImmediate(static_cast<int32_t>(value))
++                   : InstructionOperand();
++      }
++      CHECK(rep != MachineRepresentation::kWord8 &&
++            rep != MachineRepresentation::kWord16);
++      if (rep == MachineRepresentation::kWord32) {
++        return g->UseImmediate(static_cast<int32_t>(value));
++      }
++      if (rep == MachineRepresentation::kWord64) {
++        DCHECK(Is64());
++        return g->UseImmediate64(value);
++      }
++      if (rep == MachineRepresentation::kTagged && HAS_SMI_TAG(value)) {
++        if constexpr (Is64()) {
++          return g->UseImmediate64(PointerCompressionIsEnabled()
++                                       ? int64_t{static_cast<uint32_t>(value)}
++                                       : value);
++        } else {
++          return g->UseImmediate(static_cast<int32_t>(value));
+         }
+-
+-        return g->UseImmediate(input);
+       }
+-      default:
+-        UNIMPLEMENTED();
++      return InstructionOperand();
+     }
+-  } else if (const TaggedBitcastOp* bitcast =
+-                 op.TryCast<Opmask::kTaggedBitcastSmi>()) {
+-    const Operation& bitcast_input = g->Get(bitcast->input());
+-    if (const ConstantOp* cst =
+-            bitcast_input.TryCast<Opmask::kWord32Constant>()) {
+-      if constexpr (Is64()) {
+-        return g->UseImmediate64(cst->word32());
+-      } else {
+-        return g->UseImmediate(cst->word32());
++    case Constant::kFloat32:
++      return (rep == MachineRepresentation::kFloat32 ||
++              rep == MachineRepresentation::kTagged)
++                 ? g->UseImmediate(constant)
++                 : InstructionOperand();
++    case Constant::kFloat64:
++      return (rep == MachineRepresentation::kFloat64 ||
++              rep == MachineRepresentation::kTagged)
++                 ? g->UseImmediate(constant)
++                 : InstructionOperand();
++    case Constant::kHeapObject:
++    case Constant::kCompressedHeapObject: {
++      if (constant.type() == Constant::kCompressedHeapObject
++              ? type != MachineType::AnyTagged()
++              : rep != MachineRepresentation::kTagged) {
++        return InstructionOperand();
+       }
+-    } else if (Is64() && bitcast_input.Is<Opmask::kWord64Constant>()) {
+-      if (rep == MachineRepresentation::kWord32) {
+-        return g->UseImmediate(bitcast_input.Cast<ConstantOp>().word32());
+-      } else {
+-        return g->UseImmediate64(bitcast_input.Cast<ConstantOp>().word64());
++      Handle<HeapObject> object = constant.ToHeapObject();
++      RootIndex root_index;
++      if (isolate->roots_table().IsRootHandle(object, &root_index) &&
++          root_index == RootIndex::kOptimizedOut) {
++        return InstructionOperand();
+       }
++      return g->UseImmediate(constant);
++    }
++    case Constant::kExternalReference:
++    case Constant::kRpoNumber:
++      return InstructionOperand();
++  }
++  UNREACHABLE();
++}
++
++InstructionOperand OperandForDeopt(Isolate* isolate, OperandGenerator* g,
++                                   OpIndex input, FrameStateInputKind kind,
++                                   MachineType type) {
++  if (type.representation() == MachineRepresentation::kNone) {
++    return g->TempImmediate(FrameStateDescriptor::kImpossibleValue);
++  }
++
++  if (const ConstantOp* constant = g->Get(input).TryCast<ConstantOp>()) {
++    if (constant->kind == ConstantOp::Kind::kTaggedIndex) {
++      UNIMPLEMENTED();
+     }
++    return ConstantOperandForDeopt(isolate, g, g->ToConstant(input), type);
+   }
+ 
+   switch (kind) {
+@@ -698,8 +703,80 @@ InstructionOperand OperandForDeopt(Isolate* isolate, OperandGenerator* g,
+   UNREACHABLE();
+ }
+ 
++std::optional<size_t> GetFrameStateInputOffset(const Instruction* instruction) {
++  if (instruction->arch_opcode() == kArchDeoptimize) return 0;
++  if (instruction->flags_mode() == kFlags_deoptimize) {
++    return DeoptFrameStateOffsetField::decode(instruction->opcode());
++  }
++  if (!instruction->IsTailCall() && instruction->IsCallWithDescriptorFlags() &&
++      instruction->HasCallDescriptorFlag(CallDescriptor::kNeedsFrameState)) {
++    // Frame state starts at input 1 (after the callee).
++    return 1;
++  }
++  return std::nullopt;
++}
++
+ }  // namespace
+ 
++void InstructionSelector::UpdateRenames(Instruction* instruction) {
++  bool renamed = false;
++  for (size_t i = 0; i < instruction->InputCount(); i++) {
++    renamed |= TryRename(instruction->InputAt(i));
++  }
++  if (!renamed) return;
++
++  // Operations lowered via EmitIdentity (e.g. single-input phis or zero/sign
++  // extensions) may rename FrameState inputs to constants after OperandForDeopt
++  // has already emitted UnallocatedOperands. Convert those into
++  // ImmediateOperands so the register allocator does not materialize them into
++  // registers.
++  std::optional<size_t> frame_state_offset =
++      GetFrameStateInputOffset(instruction);
++  if (!frame_state_offset.has_value()) return;
++
++  ImmediateOperand* state_id_op =
++      ImmediateOperand::cast(instruction->InputAt(*frame_state_offset));
++  int state_id = sequence()->GetImmediate(state_id_op).ToInt32();
++  FrameStateDescriptor* descriptor =
++      sequence()->GetDeoptimizationEntry(state_id).descriptor();
++  size_t input_index = *frame_state_offset + 1;
++  UpdateDeoptFrameStateConstantInputs(instruction, descriptor, &input_index);
++}
++
++void InstructionSelector::UpdateDeoptFrameStateConstantInputs(
++    Instruction* instruction, FrameStateDescriptor* descriptor,
++    size_t* input_index) {
++  if (descriptor->outer_state() != nullptr) {
++    UpdateDeoptFrameStateConstantInputs(instruction, descriptor->outer_state(),
++                                        input_index);
++  }
++  UpdateDeoptStateValueConstantInputs(
++      instruction, descriptor->GetStateValueDescriptors(), input_index);
++}
++
++void InstructionSelector::UpdateDeoptStateValueConstantInputs(
++    Instruction* instruction, StateValueList* values, size_t* input_index) {
++  OperandGenerator g(this);
++  for (auto [desc, nested] : *values) {
++    if (desc->IsNested()) {
++      UpdateDeoptStateValueConstantInputs(instruction, nested, input_index);
++    } else if (desc->IsPlain()) {
++      InstructionOperand* op = instruction->InputAt((*input_index)++);
++      if (!op->IsUnallocated()) continue;
++      int vreg = UnallocatedOperand::cast(op)->virtual_register();
++      if (!sequence()->IsConstant(vreg)) continue;
++      InstructionOperand imm = ConstantOperandForDeopt(
++          isolate(), &g, sequence()->GetConstant(vreg), desc->type());
++      if (imm.IsInvalid()) {
++        *op = g.TempImmediate(FrameStateDescriptor::kImpossibleValue);
++        *desc = StateValueDescriptor::Plain(MachineType::None());
++      } else {
++        *op = imm;
++      }
++    }
++  }
++}
++
+ enum class ObjectType { kRegularObject, kStringConcat };
+ 
+ class TurboshaftStateObjectDeduplicator {
+@@ -779,8 +856,8 @@ size_t AddOperandToStateValueDescriptor(
+         // TODO(nicohartmann@): Fix this once we have explicit truncations.
+         UNIMPLEMENTED();
+       }
+-      InstructionOperand instr_op = OperandForDeopt(
+-          selector->isolate(), g, input, kind, type.representation());
++      InstructionOperand instr_op =
++          OperandForDeopt(selector->isolate(), g, input, kind, type);
+       if (instr_op.kind() == InstructionOperand::INVALID) {
+         // Invalid operand means the value is impossible or optimized-out.
+         values->PushOptimizedOut();
+diff --git a/src/compiler/backend/instruction-selector.h b/src/compiler/backend/instruction-selector.h
+index edc64bfac4ab9e0c3c9cc09d9a33746bf85fd1e7..2d9c7e5e36f13ac6c9c69615d2cd8040d4d784ff 100644
+--- a/src/compiler/backend/instruction-selector.h
++++ b/src/compiler/backend/instruction-selector.h
+@@ -997,11 +997,21 @@ class V8_EXPORT_PRIVATE InstructionSelector final
+ 
+   void MarkAsTableSwitchTarget(const turboshaft::Block* block);
+ 
+-  void TryRename(InstructionOperand* op);
++  bool TryRename(InstructionOperand* op);
+   int GetRename(int virtual_register);
+   void SetRename(turboshaft::OpIndex node, turboshaft::OpIndex rename);
+   void UpdateRenames(Instruction* instruction);
+   void UpdateRenamesInPhi(PhiInstruction* phi);
++  // Converts constant-renamed FrameState inputs (including outer frames) into
++  // ImmediateOperands.
++  void UpdateDeoptFrameStateConstantInputs(Instruction* instruction,
++                                           FrameStateDescriptor* descriptor,
++                                           size_t* input_index);
++  // Converts constant-renamed inputs in {values} (including nested objects)
++  // into ImmediateOperands.
++  void UpdateDeoptStateValueConstantInputs(Instruction* instruction,
++                                           StateValueList* values,
++                                           size_t* input_index);
+ 
+   // Inform the instruction selection that {node} was just defined.
+   void MarkAsDefined(turboshaft::OpIndex node);
+diff --git a/src/compiler/backend/instruction.h b/src/compiler/backend/instruction.h
+index 1846e5781d65a13f521032ffc6d9e2a48acf58d8..5ed928f6fff5fc8551962008b2a8610c65772154 100644
+--- a/src/compiler/backend/instruction.h
++++ b/src/compiler/backend/instruction.h
+@@ -2026,6 +2026,9 @@ class V8_EXPORT_PRIVATE InstructionSequence final
+     DCHECK(constants_.find(virtual_register) == constants_.end());
+     constants_.emplace(virtual_register, constant);
+   }
++  bool IsConstant(int virtual_register) const {
++    return constants_.find(virtual_register) != constants_.end();
++  }
+   Constant GetConstant(int virtual_register) const {
+     auto it = constants_.find(virtual_register);
+     DCHECK(it != constants_.end());
+diff --git a/test/mjsunit/regress/wasm/regress-581795695.js b/test/mjsunit/regress/wasm/regress-581795695.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..f58ec39d5f554f67a788d2076e688cf12f85be48
+--- /dev/null
++++ b/test/mjsunit/regress/wasm/regress-581795695.js
+@@ -0,0 +1,92 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax
++
++d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
++
++const builder = new WasmModuleBuilder();
++const sigCallee = builder.addType(kSig_i_i);
++const sigMain = builder.addType(makeSig(
++    [
++      kWasmI32, kWasmI32, kWasmI32, kWasmI32, kWasmI32,
++      wasmRefNullType(sigCallee), wasmRefNullType(sigCallee),
++    ],
++    [kWasmI32]));
++
++const g0 = builder.addGlobal(kWasmI32, true, false, wasmI32Const(0));
++
++builder.addFunction('callee1', sigCallee)
++    .addBody([kExprLocalGet, 0, kExprI32Const, 1, kExprI32Add])
++    .exportFunc();
++
++builder.addFunction('callee2', sigCallee)
++    .addBody([kExprLocalGet, 0, kExprI32Const, 10, kExprI32Add])
++    .exportFunc();
++
++// Exceed the number of allocatable general-purpose registers on all platforms.
++const kNumLocals = 32;
++const kFirstI32Local = 7;
++const kFirstI64Local = kFirstI32Local + kNumLocals;
++
++const body = [kExprI32Const, 1, kExprGlobalSet, g0.index];
++let expectedSum = 0n;
++for (let i = 0; i < kNumLocals; i++) {
++  const val = 0x41414100 + i;
++  expectedSum += BigInt(val);
++  body.push(...wasmI32Const(val), kExprLocalSet, kFirstI32Local + i);
++}
++
++body.push(kExprBlock, kWasmVoid, kExprLoop, kWasmVoid);
++for (let i = 0; i < kNumLocals; i++) {
++  body.push(
++      kExprLocalGet, kFirstI32Local + i,
++      kExprI64UConvertI32,
++      kExprLocalSet, kFirstI64Local + i);
++}
++body.push(
++    kExprGlobalGet, g0.index,
++    kExprBrIf, 1,
++    kExprBlock, kWasmVoid,
++      kExprLoop, kWasmVoid,
++        kExprLocalGet, 0,
++        kExprBrIf, 1,
++        kExprBr, 0,
++      kExprEnd,
++    kExprEnd);
++for (let i = 0; i < kNumLocals; i++) {
++  body.push(
++      kExprLocalGet, kFirstI32Local + i,
++      kExprI32Const, 1,
++      kExprI32Add,
++      kExprLocalSet, kFirstI32Local + i);
++}
++body.push(kExprBr, 0, kExprEnd, kExprEnd);
++
++body.push(
++    kExprLocalGet, 0,
++    kExprLocalGet, 6,
++    kExprCallRef, sigCallee,
++    kExprLocalGet, 6,
++    kExprCallRef, sigCallee,
++    kExprI64Const, 0);
++for (let i = 0; i < kNumLocals; i++) {
++  body.push(kExprLocalGet, kFirstI64Local + i, kExprI64Add);
++}
++body.push(kExprI32ConvertI64, kExprI32Add);
++
++builder.addFunction('main', sigMain)
++    .addLocals(kWasmI32, kNumLocals)
++    .addLocals(kWasmI64, kNumLocals)
++    .addBody(body)
++    .exportFunc();
++
++const {main, callee1, callee2} = builder.instantiate().exports;
++const baseSumI32 = Number(BigInt.asIntN(32, expectedSum));
++
++assertEquals((baseSumI32 + 2) | 0, main(0, 0, 0, 0, 0, callee1, callee1));
++%WasmTierUpFunction(main);
++assertEquals((baseSumI32 + 2) | 0, main(0, 0, 0, 0, 0, callee1, callee1));
++// Trigger speculative call_ref deoptimization and check FrameState constants.
++assertEquals((baseSumI32 + 20) | 0, main(0, 0, 0, 0, 0, callee1, callee2));
+diff --git a/test/unittests/compiler/backend/turboshaft-instruction-selector-unittest.cc b/test/unittests/compiler/backend/turboshaft-instruction-selector-unittest.cc
+index d965d6bb22a866688c1db21a3a75e48b3b51627b..cf37682711bf279f3ce1d532dab84383b86fd484 100644
+--- a/test/unittests/compiler/backend/turboshaft-instruction-selector-unittest.cc
++++ b/test/unittests/compiler/backend/turboshaft-instruction-selector-unittest.cc
+@@ -327,6 +327,100 @@ INSTANTIATE_TEST_SUITE_P(
+                       MachineType::Uint64(), MachineType::Pointer(),
+                       MachineType::AnyTagged()));
+ 
++TARGET_TEST_F(TurboshaftInstructionSelectorTest,
++              DeoptimizeWithWrappedConstantInputs) {
++  StreamBuilder m(this, MachineType::Int32(), MachineType::AnyTagged());
++  OpIndex closure = m.Parameter(0);
++
++  OpIndex c_i32 = m.Word32Constant(42);
++  OpIndex c_f64 = m.Float64Constant(3.5);
++  OpIndex c_undef = m.UndefinedConstant();
++  OpIndex c_opt_out = m.HeapConstant(isolate()->factory()->optimized_out());
++  OpIndex c_smi_word = m.WordPtrConstant(Smi::FromInt(19).ptr());
++#if V8_TARGET_ARCH_64_BIT
++  OpIndex c_u32_pos = m.Word32Constant(0x70000001);
++  OpIndex c_i64 = m.Int64Constant(0x123456789abcdef0LL);
++  OpIndex c_neg_i32 = m.Word32Constant(-7);
++#endif
++
++  Block* merge = m.NewBlock();
++  m.Goto(merge);
++  m.Bind(merge);
++
++  OpIndex phi_undef = m.Phi(MachineRepresentation::kTagged, c_undef);
++  OpIndex phi_i32 = m.Phi(MachineRepresentation::kWord32, c_i32);
++  OpIndex phi_f64 = m.Phi(MachineRepresentation::kFloat64, c_f64);
++  OpIndex phi_opt_out = m.Phi(MachineRepresentation::kTagged, c_opt_out);
++  OpIndex smi_cast = m.BitcastWordPtrToSmi(c_smi_word);
++
++  FrameStateData::Builder builder;
++  // Closure
++  builder.AddInput(MachineType::AnyTagged(), closure);
++  // Context (uses FrameStateInputKind::kStackSlot)
++  builder.AddInput(MachineType::AnyTagged(), phi_undef);
++  // Locals (use FrameStateInputKind::kAny)
++  builder.AddInput(MachineType::Int32(), phi_i32);
++  builder.AddInput(MachineType::Float64(), phi_f64);
++  builder.AddInput(MachineType::AnyTagged(), phi_opt_out);
++  builder.AddInput(MachineType::AnyTagged(), smi_cast);
++#if V8_TARGET_ARCH_64_BIT
++  builder.AddInput(MachineType::Int64(), m.ChangeUint32ToUint64(c_u32_pos));
++  builder.AddInput(MachineType::Int32(), m.TruncateWord64ToWord32(c_i64));
++  builder.AddInput(MachineType::Int64(), m.ChangeInt32ToInt64(c_neg_i32));
++#endif
++  const int local_count = static_cast<int>(builder.Inputs().size()) - 2;
++  // Accumulator
++  builder.AddUnusedRegister();
++
++  const FrameStateInfo* frame_state_info = zone()->New<FrameStateInfo>(
++      BytecodeOffset(0), OutputFrameStateCombine::Ignore(),
++      m.GetFrameStateFunctionInfo(0, local_count));
++  V<EagerFrameState> frame_state = m.FrameState<EagerFrameState>(
++      builder.Inputs(), builder.inlined(),
++      builder.AllocateFrameStateData(*frame_state_info, zone()));
++  m.Deoptimize(frame_state, DeoptimizeReason::kUnknown, FeedbackSource());
++
++  Stream s = m.Build(kAllExceptNopInstructions);
++  const Instruction* deopt_instr = nullptr;
++  for (size_t i = 0; i < s.size(); ++i) {
++    if (s[i]->arch_opcode() == kArchDeoptimize) {
++      deopt_instr = s[i];
++      break;
++    }
++  }
++  ASSERT_NE(nullptr, deopt_instr);
++  // Input 0: deopt state id; Input 1: closure; Input 2: context;
++  // Inputs 3..: locals.
++  ASSERT_EQ(static_cast<size_t>(3 + local_count), deopt_instr->InputCount());
++  EXPECT_EQ(s.ToVreg(closure), s.ToVreg(deopt_instr->InputAt(1)));
++
++  for (size_t i = 2; i <= 6; ++i) {
++    EXPECT_TRUE(deopt_instr->InputAt(i)->IsImmediate());
++  }
++  EXPECT_TRUE(IsUndefined(*s.ToHeapObject(deopt_instr->InputAt(2))));
++  EXPECT_EQ(42, s.ToInt32(deopt_instr->InputAt(3)));
++  EXPECT_EQ(3.5, s.ToFloat64(deopt_instr->InputAt(4)));
++  EXPECT_EQ(int{FrameStateDescriptor::kImpossibleValue},
++            s.ToInt32(deopt_instr->InputAt(5)));
++#if V8_TARGET_ARCH_64_BIT
++  EXPECT_EQ(static_cast<int64_t>(Smi::FromInt(19).ptr()),
++            s.ToInt64(deopt_instr->InputAt(6)));
++#else
++  EXPECT_EQ(static_cast<int32_t>(Smi::FromInt(19).ptr()),
++            s.ToInt32(deopt_instr->InputAt(6)));
++#endif
++  // Which integer conversions fold to an identity rename (and therefore become
++  // immediates in the deopt input list) depends on the target backend.
++#if V8_TARGET_ARCH_X64
++  EXPECT_EQ(0x70000001LL, s.ToInt64(deopt_instr->InputAt(7)));
++#elif V8_TARGET_ARCH_ARM64
++  EXPECT_EQ(static_cast<int32_t>(0x9abcdef0u),
++            s.ToInt32(deopt_instr->InputAt(8)));
++#elif V8_TARGET_ARCH_LOONG64
++  EXPECT_EQ(-7LL, s.ToInt64(deopt_instr->InputAt(9)));
++#endif
++}
++
+ // TODO(dmercadier): port following tests to Turboshaft.
+ #if 0
+ 

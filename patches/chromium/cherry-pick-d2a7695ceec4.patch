@@ -1,0 +1,280 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Koji Ishii <kojii@chromium.org>
+Date: Mon, 30 Nov 2026 19:12:49 -0800
+Subject: [M156] [Blink] Avoid ICU `u_memcasecmp` on strings with unpaired
+ surrogates
+
+Original change's description:
+> [Blink] Avoid ICU `u_memcasecmp` on strings with unpaired surrogates
+>
+> ICU's `_cmpFold()` (called via `u_memcasecmp()`) has an issue
+> [ICU-23485]. The proposed fix [ICU-PR-4116] is still under
+> review.
+>
+> As a temporary Blink workaround until ICU rolls with the
+> upstream fix, skip `unicode::Umemcasecmp()` in
+> `DeprecatedEqualIgnoringCase()` and fall back to exact
+> code-unit comparison when either input contains an unpaired
+> surrogate.
+>
+> Guard the workaround behind a `base::Feature` kill switch and
+> a compile-time ICU version check (`> 78.2.0`) so future ICU
+> rolls revisit and remove it.
+>
+> [ICU-23485]: https://unicode-org.atlassian.net/browse/ICU-23485
+> [ICU-PR-4116]: https://github.com/unicode-org/icu/pull/4116
+>
+> Fixed: 590586874
+> Change-Id: I98823bb63ff7ff1c98871d237cae8d3112b7b615
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8874344
+> Reviewed-by: Kent Tamura <tkent@chromium.org>
+> Commit-Queue: Kent Tamura <tkent@chromium.org>
+> Auto-Submit: Koji Ishii <kojii@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1756184}
+
+(cherry picked from commit 555b3c3a9e102626fb64a6d68be36a4c9af07699)
+
+Bug: 591216021,590586874
+Change-Id: I98823bb63ff7ff1c98871d237cae8d3112b7b615
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8874031
+Commit-Queue: Koji Ishii <kojii@chromium.org>
+Reviewed-by: Kent Tamura <tkent@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2505}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/third_party/blink/renderer/core/css/font_face_cache_test.cc b/third_party/blink/renderer/core/css/font_face_cache_test.cc
+index b1089dabca9fcb6fc5f87ee99371740c168a8785..2f0ca3844b5b759215d8458946edad9d3d82cc5c 100644
+--- a/third_party/blink/renderer/core/css/font_face_cache_test.cc
++++ b/third_party/blink/renderer/core/css/font_face_cache_test.cc
+@@ -19,6 +19,7 @@
+ #include "third_party/blink/renderer/core/css/style_rule.h"
+ #include "third_party/blink/renderer/core/testing/page_test_base.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/wtf/text/case_folding_hash.h"
+ 
+ namespace blink {
+ 
+@@ -495,4 +496,63 @@ TEST_F(FontFaceCacheTest, ObliqueRangeMatching) {
+       FontSelectionRange({FontSelectionValue(30), FontSelectionValue(35)}));
+ }
+ 
++TEST_F(FontFaceCacheTest, CaseInsensitiveFamilySurrogateCollision) {
++  auto add_family = [&](const AtomicString& family) {
++    CSSFontFamilyValue* family_name = CSSFontFamilyValue::Create(family);
++    auto* src = CSSFontFaceSrcValue::CreateLocal(kFontNameForTesting);
++    CSSValueList* src_value_list = CSSValueList::CreateCommaSeparated();
++    src_value_list->Append(*src);
++    CSSPropertyValue properties[] = {
++        CSSPropertyValue(CSSPropertyName(CSSPropertyID::kFontFamily),
++                         *family_name),
++        CSSPropertyValue(CSSPropertyName(CSSPropertyID::kSrc),
++                         *src_value_list)};
++    auto* descriptor =
++        MakeGarbageCollected<MutableCSSPropertyValueSet>(properties);
++    auto* rule = MakeGarbageCollected<StyleRuleFontFace>(descriptor);
++    CascadeLayered<const StyleRuleFontFace> layered_rule(rule,
++                                                         /*layer=*/nullptr);
++    FontFace* face =
++        FontFace::Create(&GetDocument(), layered_rule, /*is_user_style=*/false);
++    ASSERT_NE(face, nullptr);
++    cache_->Add(rule, face);
++  };
++
++  auto lookup_family = [&](const AtomicString& family) {
++    FontDescription description;
++    description.SetFamily(FontFamily(family, FontFamily::Type::kFamilyName));
++    return cache_->Get(description, family);
++  };
++
++  constexpr UChar kFamilyA[] = {0xD801, 0xD801, 0xDC01, 0xD801,
++                                0xDC01, 0xDC02, 0xEFE1, 0xE001};
++  constexpr UChar kFamilyB[] = {0xD801, 0xDC01, 0xD801, 0xDC01,
++                                0xD801, 0xDC02, 0xE223, 0xE001};
++  const AtomicString family_a{base::span(kFamilyA)};
++  const AtomicString family_b{base::span(kFamilyB)};
++  ASSERT_EQ(DeprecatedCaseFoldingHash::GetHash(family_a.Impl()),
++            DeprecatedCaseFoldingHash::GetHash(family_b.Impl()));
++
++  add_family(family_a);
++  add_family(family_b);
++
++  CSSSegmentedFontFace* seg_a = lookup_family(family_a);
++  CSSSegmentedFontFace* seg_b = lookup_family(family_b);
++  ASSERT_NE(seg_a, nullptr);
++  ASSERT_NE(seg_b, nullptr);
++  EXPECT_NE(seg_a, seg_b);
++
++  // Valid 16-bit case-folded family names containing supplementary characters
++  // still resolve to the same entry.
++  constexpr UChar kSigmaUpper[] = {0x03A3, 0xD801, 0xDC29};
++  constexpr UChar kSigmaLower[] = {0x03C3, 0xD801, 0xDC29};
++  const AtomicString sigma_upper{base::span(kSigmaUpper)};
++  const AtomicString sigma_lower{base::span(kSigmaLower)};
++  add_family(sigma_upper);
++  CSSSegmentedFontFace* seg_upper = lookup_family(sigma_upper);
++  CSSSegmentedFontFace* seg_lower = lookup_family(sigma_lower);
++  ASSERT_NE(seg_upper, nullptr);
++  EXPECT_EQ(seg_upper, seg_lower);
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/wtf/text/string_impl.cc b/third_party/blink/renderer/platform/wtf/text/string_impl.cc
+index bb8b17dc97c0d61c4ae14a7dddf741e175d8d4f7..42f1f0506b27e7c7ea3ab4703e68d518253a6405 100644
+--- a/third_party/blink/renderer/platform/wtf/text/string_impl.cc
++++ b/third_party/blink/renderer/platform/wtf/text/string_impl.cc
+@@ -26,11 +26,13 @@
+ #include "third_party/blink/renderer/platform/wtf/text/string_impl.h"
+ 
+ #include <hwy/highway.h>
++#include <unicode/uvernum.h>
+ 
+ #include <algorithm>
+ #include <memory>
+ 
+ #include "base/compiler_specific.h"
++#include "base/feature_list.h"
+ #include "base/functional/callback.h"
+ #include "base/i18n/string_search.h"
+ #include "base/numerics/safe_conversions.h"
+@@ -59,6 +61,38 @@ namespace blink {
+ 
+ namespace {
+ 
++#if U_ICU_VERSION_MAJOR_NUM > 78 ||   \
++    (U_ICU_VERSION_MAJOR_NUM == 78 && \
++     (U_ICU_VERSION_MINOR_NUM > 2 ||  \
++      (U_ICU_VERSION_MINOR_NUM == 2 && U_ICU_VERSION_PATCHLEVEL_NUM > 0)))
++#error \
++    "ICU has been updated past 78.2.0. Check if ICU-23485 (_cmpFold " \
++    "surrogate rewind) is fixed; if so, remove the "                  \
++    "DeprecatedEqualIgnoringCase unpaired-surrogate workaround "      \
++    "(crbug.com/590586874), otherwise update this version check."
++#endif
++
++// Workaround for ICU-23485 (crbug.com/590586874): avoid calling ICU
++// `u_memcasecmp` (`_cmpFold`) when either string contains an unpaired
++// surrogate.
++BASE_FEATURE(kDeprecatedEqualIgnoringCaseAvoidUnpairedSurrogate,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
++bool HasUnpairedSurrogate(base::span<const UChar> chars) {
++  for (size_t i = 0; i < chars.size(); ++i) {
++    const UChar c = chars[i];
++    if (U16_IS_SURROGATE(c)) {
++      if (U16_IS_SURROGATE_LEAD(c) && i + 1 < chars.size() &&
++          U16_IS_TRAIL(chars[i + 1])) {
++        ++i;
++      } else {
++        return true;
++      }
++    }
++  }
++  return false;
++}
++
+ struct SameSizeAsStringImpl {
+ #if DCHECK_IS_ON()
+   wtf_size_t ref_count_change_count;
+@@ -939,6 +973,11 @@ bool DeprecatedEqualIgnoringCase(base::span<const UChar> a,
+   if (a.data() == b.data()) {
+     return true;
+   }
++  if ((HasUnpairedSurrogate(a) || HasUnpairedSurrogate(b)) &&
++      base::FeatureList::IsEnabled(
++          kDeprecatedEqualIgnoringCaseAvoidUnpairedSurrogate)) {
++    return a == b;
++  }
+   return !unicode::Umemcasecmp(a.data(), b.data(),
+                                base::checked_cast<int>(length));
+ }
+diff --git a/third_party/blink/renderer/platform/wtf/text/string_view_test.cc b/third_party/blink/renderer/platform/wtf/text/string_view_test.cc
+index 122223e5a7b4a82f786e7f6ecb72125006ed3343..550b7e82d3c6991f4e440ed8c350ac37a6a30b28 100644
+--- a/third_party/blink/renderer/platform/wtf/text/string_view_test.cc
++++ b/third_party/blink/renderer/platform/wtf/text/string_view_test.cc
+@@ -618,6 +618,86 @@ TEST(StringViewTest, DeprecatedEqualIgnoringCase) {
+   EXPECT_TRUE(
+       DeprecatedEqualIgnoringCase(base::span_from_cstring(kLigatureFFIAndSSSS),
+                                   base::span_from_cstring(kFFIAndSharpSs)));
++
++  // Valid supplementary case-folding pairs (Deseret U+10401 <-> U+10429).
++  constexpr UChar kDeseretUpper[] = {0xD801, 0xDC01, 0};
++  constexpr UChar kDeseretLower[] = {0xD801, 0xDC29, 0};
++  EXPECT_TRUE(
++      DeprecatedEqualIgnoringCase(base::span_from_cstring(kDeseretUpper),
++                                  base::span_from_cstring(kDeseretLower)));
++  EXPECT_TRUE(
++      DeprecatedEqualIgnoringCase(base::span_from_cstring(kDeseretLower),
++                                  base::span_from_cstring(kDeseretUpper)));
++
++  // Unpaired lead surrogate followed by case-folding units vs. valid
++  // case-folding supplementary pair sharing the same lead surrogate
++  // (crbug.com/590586874 / ICU-23485).
++  constexpr UChar kLeadAndAsciiA[] = {0xD801, 'A', 0};
++  constexpr UChar kLeadAndAsciiACopy[] = {0xD801, 'A', 0};
++  constexpr UChar kLeadAndFullwidthA[] = {0xD801, 0xFF21, 0};
++  constexpr UChar kLeadAndSharpS[] = {0xD801, 0x00DF, 0};
++  EXPECT_TRUE(
++      DeprecatedEqualIgnoringCase(base::span_from_cstring(kLeadAndAsciiA),
++                                  base::span_from_cstring(kLeadAndAsciiACopy)));
++  EXPECT_FALSE(
++      DeprecatedEqualIgnoringCase(base::span_from_cstring(kLeadAndAsciiA),
++                                  base::span_from_cstring(kDeseretUpper)));
++  EXPECT_FALSE(
++      DeprecatedEqualIgnoringCase(base::span_from_cstring(kDeseretUpper),
++                                  base::span_from_cstring(kLeadAndAsciiA)));
++  EXPECT_FALSE(
++      DeprecatedEqualIgnoringCase(base::span_from_cstring(kLeadAndFullwidthA),
++                                  base::span_from_cstring(kDeseretUpper)));
++  EXPECT_FALSE(
++      DeprecatedEqualIgnoringCase(base::span_from_cstring(kDeseretUpper),
++                                  base::span_from_cstring(kLeadAndFullwidthA)));
++  EXPECT_FALSE(
++      DeprecatedEqualIgnoringCase(base::span_from_cstring(kLeadAndSharpS),
++                                  base::span_from_cstring(kDeseretUpper)));
++  EXPECT_FALSE(
++      DeprecatedEqualIgnoringCase(base::span_from_cstring(kDeseretUpper),
++                                  base::span_from_cstring(kLeadAndSharpS)));
++
++  // Non-zero offset with a shared prefix.
++  constexpr UChar kPrefixedLeadAndA[] = {'x', 0xD801, 'A', 0};
++  constexpr UChar kPrefixedDeseretUpper[] = {'x', 0xD801, 0xDC01, 0};
++  EXPECT_FALSE(DeprecatedEqualIgnoringCase(
++      base::span_from_cstring(kPrefixedLeadAndA),
++      base::span_from_cstring(kPrefixedDeseretUpper)));
++  EXPECT_FALSE(DeprecatedEqualIgnoringCase(
++      base::span_from_cstring(kPrefixedDeseretUpper),
++      base::span_from_cstring(kPrefixedLeadAndA)));
++
++  // Both strings contain unpaired surrogates while still aligning a lone lead
++  // surrogate against a folding supplementary pair.
++  constexpr UChar kBothUnpairedA[] = {0xD801, 'A', 0xD800, 0};
++  constexpr UChar kBothUnpairedB[] = {0xD801, 0xDC01, 0xD800, 0};
++  EXPECT_FALSE(
++      DeprecatedEqualIgnoringCase(base::span_from_cstring(kBothUnpairedA),
++                                  base::span_from_cstring(kBothUnpairedB)));
++  EXPECT_FALSE(
++      DeprecatedEqualIgnoringCase(base::span_from_cstring(kBothUnpairedB),
++                                  base::span_from_cstring(kBothUnpairedA)));
++
++  // Leading unpaired trail surrogates at index 0.
++  constexpr UChar kTrail1[] = {0xDC01, 0};
++  constexpr UChar kTrail1Copy[] = {0xDC01, 0};
++  constexpr UChar kTrail2[] = {0xDC02, 0};
++  EXPECT_TRUE(DeprecatedEqualIgnoringCase(
++      base::span_from_cstring(kTrail1), base::span_from_cstring(kTrail1Copy)));
++  EXPECT_FALSE(DeprecatedEqualIgnoringCase(base::span_from_cstring(kTrail1),
++                                           base::span_from_cstring(kTrail2)));
++
++  constexpr UChar kSurrogateSequenceA[] = {
++      0xD801, 0xD801, 0xDC01, 0xD801, 0xDC01, 0xDC02, 0xEFE1, 0xE001, 0};
++  constexpr UChar kSurrogateSequenceB[] = {
++      0xD801, 0xDC01, 0xD801, 0xDC01, 0xD801, 0xDC02, 0xE223, 0xE001, 0};
++  EXPECT_FALSE(DeprecatedEqualIgnoringCase(
++      base::span_from_cstring(kSurrogateSequenceA),
++      base::span_from_cstring(kSurrogateSequenceB)));
++  EXPECT_FALSE(DeprecatedEqualIgnoringCase(
++      base::span_from_cstring(kSurrogateSequenceB),
++      base::span_from_cstring(kSurrogateSequenceA)));
+ }
+ 
+ TEST(StringViewTest, NextCodePointOffset) {

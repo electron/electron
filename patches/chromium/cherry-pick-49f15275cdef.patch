@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Philip Rogers <pdr@chromium.org>
+Date: Fri, 13 Nov 2026 04:35:13 -0800
+Subject: CHECK image_ is detached in SVGImageChromeClient::ChromeDestroyed()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+SVGImage::~SVGImage() unconditionally calls DetachImage() before
+IsolatedSVGDocumentHost::Shutdown(), so
+SVGImageChromeClient::ChromeDestroyed() can CHECK this instead of
+calling DetachImage() again.
+
+Bug: 580343312
+Change-Id: I8d374ba134b364afcec7fac69b80ff71b8e1871d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8808834
+Auto-Submit: Philip Rogers <pdr@chromium.org>
+Reviewed-by: Fredrik Söderquist <fs@opera.com>
+Commit-Queue: Fredrik Söderquist <fs@opera.com>
+Cr-Commit-Position: refs/heads/main@{#1744045}
+
+diff --git a/third_party/blink/renderer/core/svg/graphics/svg_image_chrome_client.cc b/third_party/blink/renderer/core/svg/graphics/svg_image_chrome_client.cc
+index 02d82f1618eaadc39fd0b6b586f0b502844654d1..c6833f3e1783af2ef947ce216d5e8520f84d9540 100644
+--- a/third_party/blink/renderer/core/svg/graphics/svg_image_chrome_client.cc
++++ b/third_party/blink/renderer/core/svg/graphics/svg_image_chrome_client.cc
+@@ -31,6 +31,7 @@
+ #include <algorithm>
+ #include <utility>
+ 
++#include "base/check_op.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "third_party/blink/renderer/core/svg/graphics/svg_image.h"
+ #include "third_party/blink/renderer/platform/graphics/image_observer.h"
+@@ -63,7 +64,8 @@ void SVGImageChromeClient::DetachImage() {
+ }
+ 
+ void SVGImageChromeClient::ChromeDestroyed() {
+-  DetachImage();
++  // `~SVGImage()` detaches `this` before shutting down the document host.
++  CHECK_EQ(image_, nullptr);
+ }
+ 
+ void SVGImageChromeClient::InvalidateContainer() {

@@ -1,0 +1,334 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Clemens Backes <clemensb@chromium.org>
+Date: Wed, 11 Nov 2026 14:32:05 +0000
+Subject: [wasm][sandbox] Prevent clearing non-nullable WasmDispatchTables
+
+Enforce `SBXCHECK(table_type().is_nullable())` when clearing existing
+entries in `WasmDispatchTable::Clear`, check `trusted_dispatch_table`
+instead of untrusted `unsafe_type()` in `WasmTableObject::Set`, check
+`IsTuple2` directly in `WasmTableObject::Get`, and harden
+`WasmTableObject` bounds and type checks against in-sandbox corruption.
+
+TAG=agy
+CONV=c1bc3321-2f53-4412-a403-992e85168a27
+
+Fixed: 582143775
+Change-Id: I9bdb2bbf66873fed91b0bfd5be84c41e27b5dda1
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8775159
+Reviewed-by: Jakob Kummerow <jkummerow@chromium.org>
+Commit-Queue: Clemens Backes <clemensb@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111962}
+
+Electron adaptation notes (45-x-y): WasmTableObject::SetFunctionTableEntry() on 45-x-y still creates the external function through WasmInternalFunction::GetOrCreateExternal(); the DCHECK was replaced by CheckedCast<WasmFuncRef> as upstream while keeping that structure.
+
+diff --git a/src/runtime/runtime-wasm.cc b/src/runtime/runtime-wasm.cc
+index ef593decb3c94eecf21c13c30a120a85325089e4..d2bf237a81ae381d67a1d90d980faf48ad78c78f 100644
+--- a/src/runtime/runtime-wasm.cc
++++ b/src/runtime/runtime-wasm.cc
+@@ -844,7 +844,8 @@ RUNTIME_FUNCTION(Runtime_WasmFunctionTableGet) {
+       Cast<WasmTableObject>(trusted_instance_data->tables()->get(table_index)),
+       isolate);
+   // We only use the runtime call for lazily initialized function references.
+-  DCHECK(table->unsafe_type().ref_type_kind() == wasm::RefTypeKind::kFunction);
++  DCHECK(trusted_instance_data->dispatch_table(table_index) !=
++         *isolate->factory()->empty_wasm_dispatch_table());
+ 
+   if (!table->is_in_bounds(entry_index)) {
+     return ThrowWasmError(isolate, MessageTemplate::kWasmTrapTableOutOfBounds);
+@@ -866,7 +867,8 @@ RUNTIME_FUNCTION(Runtime_WasmFunctionTableSet) {
+       Cast<WasmTableObject>(trusted_instance_data->tables()->get(table_index)),
+       isolate);
+   // We only use the runtime call for lazily initialized function references.
+-  DCHECK(table->unsafe_type().ref_type_kind() == wasm::RefTypeKind::kFunction);
++  DCHECK(trusted_instance_data->dispatch_table(table_index) !=
++         *isolate->factory()->empty_wasm_dispatch_table());
+ 
+   if (!table->is_in_bounds(entry_index)) {
+     return ThrowWasmError(isolate, MessageTemplate::kWasmTrapTableOutOfBounds);
+diff --git a/src/wasm/module-instantiate.cc b/src/wasm/module-instantiate.cc
+index 2ce07a3477a6c7ac7eb4756203e58b6b0cf5d3e4..83dc2db24bef64756f662eba3344f5872ff6c9ff 100644
+--- a/src/wasm/module-instantiate.cc
++++ b/src/wasm/module-instantiate.cc
+@@ -1837,10 +1837,6 @@ bool InstanceBuilder::ProcessImportedTable(int import_index, int table_index,
+       table_object->has_trusted_data()
+           ? table_object->trusted_data(isolate_)->module()
+           : nullptr;
+-  // The security-relevant aspect of this DCHECK is covered by the SBXCHECK_EQ
+-  // below.
+-  DCHECK_IMPLIES(table_object->unsafe_type().has_index(),
+-                 table_type_module != nullptr);
+ 
+   // We need to check type equivalence (rather than subtyping) because tables
+   // are mutable: we cannot allow the importing module to write supertyped
+diff --git a/src/wasm/wasm-objects-inl.h b/src/wasm/wasm-objects-inl.h
+index 693dec1f44f4e63a400db995f83a28cdd1deaddb..454023d4e9bddca1238de2588c61ad5147cb8eea 100644
+--- a/src/wasm/wasm-objects-inl.h
++++ b/src/wasm/wasm-objects-inl.h
+@@ -1168,7 +1168,8 @@ void WasmSuspenderObject::set_reject(Tagged<UnionOf<JSObject, Undefined>> value,
+ 
+ wasm::ValueType WasmTableObject::type(const wasm::WasmModule* module) {
+   wasm::ValueType type = unsafe_type();
+-  SBXCHECK(!type.has_index() || module->has_type(type.ref_index()));
++  SBXCHECK(!type.has_index() ||
++           (module != nullptr && module->has_type(type.ref_index())));
+   return type;
+ }
+ 
+@@ -1188,7 +1189,7 @@ wasm::ValueType WasmTableObject::unsafe_type() {
+   // technically sandbox violations, we should still try to avoid them to keep
+   // fuzzers happy. This SBXCHECK accomplishes that.
+   wasm::ValueType type = wasm::ValueType::FromRawBitField(raw_type());
+-  SBXCHECK(type.is_valid());
++  SBXCHECK(type.is_valid() && type.is_ref());
+   return type;
+ }
+ 
+diff --git a/src/wasm/wasm-objects.cc b/src/wasm/wasm-objects.cc
+index 4c82b3c972299501925cb32788b0669a7499d2fd..fa3bc84687661901d2c20d17368975990cb08cbd 100644
+--- a/src/wasm/wasm-objects.cc
++++ b/src/wasm/wasm-objects.cc
+@@ -299,7 +299,7 @@ int WasmTableObject::Grow(Isolate* isolate, DirectHandle<WasmTableObject> table,
+   uint64_t static_max_size = wasm::max_table_size();
+   uint32_t max_size = static_cast<uint32_t>(std::min(
+       static_max_size, table->maximum_length_u64().value_or(static_max_size)));
+-  DCHECK_LE(old_size, max_size);
++  SBXCHECK_LE(old_size, max_size);
+   if (count > max_size - old_size) return -1;
+ 
+   uint32_t new_size = old_size + count;
+@@ -320,11 +320,8 @@ int WasmTableObject::Grow(Isolate* isolate, DirectHandle<WasmTableObject> table,
+ 
+   bool has_dispatch_table = !dispatch_table.is_identical_to(
+       isolate->factory()->empty_wasm_dispatch_table());
+-  DCHECK_EQ(
+-      table->unsafe_type().ref_type_kind() == wasm::RefTypeKind::kFunction,
+-      has_dispatch_table);
+   if (has_dispatch_table) {
+-    DCHECK_EQ(old_size, dispatch_table->length());
++    SBXCHECK_EQ(old_size, dispatch_table->length());
+     dispatch_table = WasmDispatchTable::Grow(isolate, dispatch_table, new_size);
+     table->set_trusted_dispatch_table(*dispatch_table);
+     DCHECK_EQ(new_size, table->trusted_dispatch_table(isolate)->length());
+@@ -386,9 +383,9 @@ void WasmTableObject::SetFunctionTableEntry(
+     table->entries()->set(entry_index, ReadOnlyRoots(isolate).wasm_null());
+     return;
+   }
+-  DCHECK(IsWasmFuncRef(*entry));
+   DirectHandle<Object> external = WasmInternalFunction::GetOrCreateExternal(
+-      direct_handle(Cast<WasmFuncRef>(*entry)->internal(isolate), isolate));
++      direct_handle(CheckedCast<WasmFuncRef>(*entry)->internal(isolate),
++                    isolate));
+ 
+   UpdateDispatchTableMultiple(isolate, dispatch_table, entry_index, 1,
+                               external);
+@@ -402,53 +399,16 @@ void WasmTableObject::Set(Isolate* isolate, DirectHandle<WasmTableObject> table,
+   // Callers need to perform bounds checks, type check, and error handling.
+   DCHECK(table->is_in_bounds(index));
+ 
+-  DirectHandle<FixedArray> entries(table->entries(), isolate);
+   // The FixedArray is addressed with int's.
+   int entry_index = static_cast<int>(index);
+ 
+-  wasm::ValueType unsafe_type = table->unsafe_type();
+-  if (unsafe_type.has_index()) {
+-    DCHECK(table->has_trusted_data());
+-    const wasm::WasmModule* module = table->trusted_data(isolate)->module();
+-    if (module->has_signature(table->type(module).ref_index())) {
+-      SetFunctionTableEntry(isolate, table, dispatch_table, entry_index, entry);
+-      return;
+-    }
+-    entries->set(entry_index, *entry);
+-    return;
+-  }
+-  switch (unsafe_type.generic_kind()) {
+-    case wasm::GenericKind::kExtern:
+-    case wasm::GenericKind::kString:
+-    case wasm::GenericKind::kStringViewWtf8:
+-    case wasm::GenericKind::kStringViewWtf16:
+-    case wasm::GenericKind::kStringViewIter:
+-    case wasm::GenericKind::kEq:
+-    case wasm::GenericKind::kStruct:
+-    case wasm::GenericKind::kArray:
+-    case wasm::GenericKind::kAny:
+-    case wasm::GenericKind::kI31:
+-    case wasm::GenericKind::kNone:
+-    case wasm::GenericKind::kNoFunc:
+-    case wasm::GenericKind::kNoExtern:
+-    case wasm::GenericKind::kExn:
+-    case wasm::GenericKind::kNoExn:
+-    case wasm::GenericKind::kCont:
+-    case wasm::GenericKind::kNoCont:
+-    case wasm::GenericKind::kWaitqueue:
+-    case wasm::GenericKind::kNoWaitqueue:
+-      entries->set(entry_index, *entry);
+-      return;
+-    case wasm::GenericKind::kFunc:
+-      SetFunctionTableEntry(isolate, table, dispatch_table, entry_index, entry);
+-      return;
+-    case wasm::GenericKind::kBottom:
+-    case wasm::GenericKind::kTop:
+-    case wasm::GenericKind::kVoid:
+-    case wasm::GenericKind::kExternString:
+-      break;
++  bool has_dispatch_table = !dispatch_table.is_identical_to(
++      isolate->factory()->empty_wasm_dispatch_table());
++  if (has_dispatch_table) {
++    SetFunctionTableEntry(isolate, table, dispatch_table, entry_index, entry);
++  } else {
++    table->entries()->set(entry_index, *entry);
+   }
+-  UNREACHABLE();  // Safely catches corrupted values read from the sandbox.
+ }
+ 
+ DirectHandle<Object> WasmTableObject::Get(Isolate* isolate,
+@@ -465,63 +425,14 @@ DirectHandle<Object> WasmTableObject::Get(Isolate* isolate,
+ 
+   if (IsWasmNull(*entry)) return entry;
+   if (IsWasmFuncRef(*entry)) return entry;
++  if (!IsTuple2(*entry)) return entry;
+ 
+-  wasm::ValueType unsafe_type = table->unsafe_type();
+-  if (unsafe_type.has_index()) {
+-    DCHECK(table->has_trusted_data());
+-    const WasmModule* module = table->trusted_data(isolate)->module();
+-    wasm::ModuleTypeIndex element_type = table->type(module).ref_index();
+-    if (module->has_array(element_type) || module->has_struct(element_type) ||
+-        module->has_cont_type(element_type)) {
+-      return entry;
+-    }
+-    DCHECK(module->has_signature(element_type));
+-    // Fall through.
+-  } else {
+-    bool is_func = false;
+-    switch (unsafe_type.generic_kind()) {
+-      case wasm::GenericKind::kStringViewWtf8:
+-      case wasm::GenericKind::kStringViewWtf16:
+-      case wasm::GenericKind::kStringViewIter:
+-      case wasm::GenericKind::kExtern:
+-      case wasm::GenericKind::kString:
+-      case wasm::GenericKind::kEq:
+-      case wasm::GenericKind::kI31:
+-      case wasm::GenericKind::kStruct:
+-      case wasm::GenericKind::kArray:
+-      case wasm::GenericKind::kAny:
+-      case wasm::GenericKind::kNone:
+-      case wasm::GenericKind::kNoFunc:
+-      case wasm::GenericKind::kNoExtern:
+-      case wasm::GenericKind::kExn:
+-      case wasm::GenericKind::kNoExn:
+-      case wasm::GenericKind::kCont:
+-      case wasm::GenericKind::kNoCont:
+-      case wasm::GenericKind::kWaitqueue:
+-      case wasm::GenericKind::kNoWaitqueue:
+-        return entry;
+-      case wasm::GenericKind::kFunc:
+-        // Placeholder; handled below.
+-        is_func = true;
+-        break;
+-      case wasm::GenericKind::kBottom:
+-      case wasm::GenericKind::kTop:
+-      case wasm::GenericKind::kVoid:
+-      case wasm::GenericKind::kExternString:
+-        break;
+-    }
+-    // The code below is sandbox-safe, but we can be more explicit about
+-    // rejecting corruption (invalid {unsafe_type}) here.
+-    if (!is_func) UNREACHABLE();
+-  }
+-
+-  // {entry} is not a valid entry in the table. It has to be a placeholder
+-  // for lazy initialization.
++  // {entry} is a placeholder for lazy initialization.
+   DirectHandle<Tuple2> tuple = Cast<Tuple2>(entry);
+-  auto trusted_instance_data = direct_handle(
+-      Cast<WasmInstanceObject>(tuple->value1())->trusted_data(isolate),
++  DirectHandle<WasmTrustedInstanceData> trusted_instance_data(
++      CheckedCast<WasmInstanceObject>(tuple->value1())->trusted_data(isolate),
+       isolate);
+-  int function_index = Cast<Smi>(tuple->value2()).value();
++  int function_index = CheckedCast<Smi>(tuple->value2()).value();
+ 
+   // Create a WasmInternalFunction and WasmFuncRef for the function if it does
+   // not exist yet, and store it in the table.
+@@ -557,9 +468,8 @@ bool FunctionSigMatchesTable(wasm::CanonicalTypeIndex sig_id,
+   // types before installing the dispatch table entry. There are three
+   // alternative success conditions:
+   // (1) Generic "funcref" tables can hold any function entry.
+-  if (!table_type.has_index() &&
+-      table_type.generic_kind() == wasm::GenericKind::kFunc) {
+-    return true;
++  if (!table_type.has_index()) {
++    return table_type.generic_kind() == wasm::GenericKind::kFunc;
+   }
+   // (2) Most function types are expected to be final, so they can be compared
+   //     cheaply by canonicalized index equality.
+@@ -2385,6 +2295,9 @@ void DispatchTableClear(Tagged<DispatchTable> dispatch_table, int index,
+ 
+ void WasmDispatchTable::Clear(
+     int index, WasmDispatchTable::NewOrExistingEntry new_or_existing) {
++  if (new_or_existing == WasmDispatchTable::kExistingEntry) {
++    SBXCHECK(table_type().is_nullable());
++  }
+   DispatchTableClear<WasmDispatchTable>(this, index, new_or_existing);
+ #if V8_ENABLE_DRUMBRAKE
+   if (v8_flags.wasm_jitless &&
+@@ -3400,7 +3313,8 @@ MaybeDirectHandle<Object> JSToWasmObject(Isolate* isolate,
+                                          const char** error_message) {
+   CanonicalValueType canonical;
+   if (unsafe_expected_type.has_index()) {
+-    SBXCHECK(module->has_type(unsafe_expected_type.ref_index()));
++    SBXCHECK(module != nullptr &&
++             module->has_type(unsafe_expected_type.ref_index()));
+     canonical = module->canonical_type(unsafe_expected_type);
+   } else {
+     // Some code paths did check this before, but to be on the safe side we
+diff --git a/test/mjsunit/sandbox/regress/regress-582143775.js b/test/mjsunit/sandbox/regress/regress-582143775.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..ebefc73f364ae7af390c0d2c0bdc1d0504f72111
+--- /dev/null
++++ b/test/mjsunit/sandbox/regress/regress-582143775.js
+@@ -0,0 +1,44 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --sandbox-testing
++
++d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
++
++const builder = new WasmModuleBuilder();
++const $sig = builder.addType(kSig_v_v);
++const $f0 = builder.addFunction('f0', $sig).addBody([]);
++
++builder.addTable(wasmRefType($sig), 1, 1, [kExprRefFunc, $f0.index])
++    .exportAs('table0');
++builder.addTable(wasmRefNullType($sig), 1, 1)
++    .exportAs('table1');
++
++const instance = builder.instantiate();
++const {table0, table1} = instance.exports;
++
++const kHeapObjectTag = 1;
++const kWasmTableType = Sandbox.getInstanceTypeIdFor('WASM_TABLE_OBJECT_TYPE');
++const kWasmTableRawTypeOffset =
++    Sandbox.getFieldOffset(kWasmTableType, 'raw_type');
++const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
++
++function getPtr(obj) {
++  return Sandbox.getAddressOf(obj) + kHeapObjectTag;
++}
++function getField(obj, offset) {
++  return memory.getUint32(obj + offset - kHeapObjectTag, true);
++}
++function setField(obj, offset, value) {
++  memory.setUint32(obj + offset - kHeapObjectTag, value, true);
++}
++
++// Corrupt non-nullable table0's in-sandbox raw_type to be nullable.
++const nullable_raw_type = getField(getPtr(table1), kWasmTableRawTypeOffset);
++setField(getPtr(table0), kWasmTableRawTypeOffset, nullable_raw_type);
++
++// Clearing an entry in a non-nullable WasmDispatchTable must fail an SBXCHECK.
++table0.set(0, null);
++
++assertUnreachable('Process should have been killed.');

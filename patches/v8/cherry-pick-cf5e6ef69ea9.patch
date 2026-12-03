@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Toon Verwaest <verwaest@chromium.org>
+Date: Thu, 5 Nov 2026 11:43:07 +0100
+Subject: [maglev] Reset Float64BinaryNode static range on partial truncation
+
+When a Float64BinaryNode marked for Int32 truncation cannot itself be
+truncated because at least one input is not Int32, an input subtree may
+still have been truncated modulo 2^32, invalidating the cached static
+range. Since the resulting static range would be wider than Int32
+anyway, reset it to Range::All().
+
+Fixed: 577558169
+TAG=agy
+CONV=4721730d-5038-4bd0-9d19-bc7844e72e48
+
+Change-Id: I5e8fbd5a65ff874c6b4b57aa4cd8983f9a17648d
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8722597
+Auto-Submit: Toon Verwaest <verwaest@chromium.org>
+Reviewed-by: Victor Gomes <victorgomes@chromium.org>
+Commit-Queue: Toon Verwaest <verwaest@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111968}
+
+diff --git a/src/maglev/maglev-truncation.h b/src/maglev/maglev-truncation.h
+index c78aabc428035bbc8451f4d3b150c73b88537da8..63f317f784446801ce5552b83a5d167e6a3c449a 100644
+--- a/src/maglev/maglev-truncation.h
++++ b/src/maglev/maglev-truncation.h
+@@ -552,9 +552,8 @@ class TruncationProcessor {
+     node->OverwriteWith<Int32Add>();
+   }
+ 
+-  template <typename NodeT>
+-
+-  void ProcessFloat64BinaryOp(ValueNode* node) {
++  template <typename NodeT, typename InputNodeT>
++  void ProcessFloat64BinaryOp(InputNodeT* node) {
+     if (!node->can_truncate_to_int32()) return;
+ 
+     switch (NonInt32InputCount(node)) {
+@@ -564,14 +563,20 @@ class TruncationProcessor {
+         TRACE_TRUNCATION("truncating "
+                          << PrintNodeBrief{node} << " to "
+                          << OpcodeToString(Node::opcode_of<NodeT>));
+-        node->OverwriteWith<NodeT>();
++        node->template OverwriteWith<NodeT>();
+         break;
+       case 1:
+         // Convert nodes back to float64 and don't truncate.
+         ConvertInputsToFloat64(node);
+-        break;
++        [[fallthrough]];
+       case 2:
+-        // Don't truncate.
++        // Don't truncate. Either a direct input (case 1) or a transitive
++        // descendant of a Float64 input that hit case 1 (case 2) may have been
++        // truncated to Int32, shifting its value by multiples of 2^32 and
++        // invalidating the pre-truncation range cached on this node during
++        // graph building. Since at least one input is not Int32, the new static
++        // range would be wider than Int32 anyway, so reset it.
++        node->set_range(Range::All());
+         break;
+       default:
+         UNREACHABLE();
+diff --git a/test/mjsunit/regress/regress-577558169.js b/test/mjsunit/regress/regress-577558169.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..e3c1928254f3f8dbd29f7d307f5b4ca6a4271e5e
+--- /dev/null
++++ b/test/mjsunit/regress/regress-577558169.js
+@@ -0,0 +1,89 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax --turbolev
++
++(function TestDirectPartialTruncation() {
++  let escape;
++  const obj = { t: 2 };
++  const big_arr = new Array(0x100000).fill(1);
++  const small_arr = [1.1, 2.2];
++
++  function f(a, s, val) {
++    var x = a | 0;
++    if (x < 100 && small_arr.length > 1) {
++      var z2 = s.length * 8388608;
++      var small = x + (-4294967294);
++      var big = z2 + (-2147483647);
++      var sum1 = (small - big) | 0;
++      escape = big;
++      var dup_small = x + obj.t;
++      var dup = dup_small - big;
++      var v;
++      if ((x & 1) < 2) {
++        v = dup;
++      } else {
++        v = "str";
++      }
++      var r1 = big_arr[v];
++      small_arr[v] = val;
++      return (sum1 | 0) + r1;
++    }
++    return 0;
++  }
++
++  const warm_s = "a".repeat(256);
++  %PrepareFunctionForOptimization(f);
++  for (let i = 0; i < 100; i++) {
++    f(0.5, warm_s, 3.3);
++  }
++  %OptimizeFunctionOnNextCall(f);
++  f(-2147483648 + 100, "", 1.23456789e100);
++  assertEquals(102, small_arr.length);
++  assertEquals(1.23456789e100, small_arr[101]);
++})();
++
++(function TestTransitivePartialTruncation() {
++  let escape1, escape2;
++  const obj = { t: 2 };
++  const big_arr = new Array(0x100000).fill(1);
++  const small_arr = [1.1, 2.2];
++
++  function g(a, s1, s2, val) {
++    var x = a | 0;
++    if (x < 100 && small_arr.length > 1) {
++      var small = x + (-4294967294);
++      var big1 = s1.length * 4194304 + (-2147483646);
++      var big2 = s2.length * 4194304 + (-1);
++      var mid = small - big1;
++      var top = mid - big2;
++      var sum1 = top | 0;
++      escape1 = big1;
++      escape2 = big2;
++      var dup_small = x + obj.t;
++      var dup_mid = dup_small - big1;
++      var dup_top = dup_mid - big2;
++      var v;
++      if ((x & 1) < 2) {
++        v = dup_top;
++      } else {
++        v = "str";
++      }
++      var r1 = big_arr[v];
++      small_arr[v] = val;
++      return (sum1 | 0) + r1;
++    }
++    return 0;
++  }
++
++  const warm_s = "a".repeat(256);
++  %PrepareFunctionForOptimization(g);
++  for (let i = 0; i < 100; i++) {
++    g(0.5, warm_s, warm_s, 3.3);
++  }
++  %OptimizeFunctionOnNextCall(g);
++  g(-2147483648 + 100, "", "", 1.23456789e100);
++  assertEquals(102, small_arr.length);
++  assertEquals(1.23456789e100, small_arr[101]);
++})();

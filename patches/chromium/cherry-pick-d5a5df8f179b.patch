@@ -1,0 +1,352 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lokbondo Kung <lokokung@google.com>
+Date: Wed, 18 Nov 2026 00:58:01 -0800
+Subject: [shared-image] Handle EndAccess() failures in Dawn representations
+
+When a Dawn device loses context or runs Device::Destroy() during an
+active SharedTextureMemory access, SharedTextureMemory::EndAccess() now
+skips backend submission, sets initialized=false, re-exports any
+unconsumed BeginAccess() fences, and returns wgpu::Status::Error.
+Similarly, ExportVulkanImage() returns false on a lost or destroyed
+device.
+
+Update non-D3D Dawn SharedImage representations to handle EndAccess()
+and ExportVulkanImage() failures cleanly:
+- IOSurfaceImageBacking::DawnRepresentation::EndAccess(): log an error
+  instead of CHECK-crashing on wgpu::Status::Error and continue
+  recording any re-exported MTLSharedEvent fences on the backing.
+- DawnOzoneImageRepresentation::EndAccess(): remove the early return on
+  wgpu::Status::Error so it still adopts re-exported SyncFDs and calls
+  OzoneImageBacking::EndAccess() to clear active access tracking.
+- DawnAHardwareBufferImageRepresentation::EndAccess(): remove the early
+  return on wgpu::Status::Error so it populates end_access_sync_fd with
+  any re-exported SyncFD before passing it to EndWrite() or EndRead().
+- ExternalVkImageDawnImageRepresentation::EndAccess(): call
+  ExternalVkImageBacking::EndAccess(), destroy texture_, and return
+  begin_access_semaphores_ via ReleaseSemaphoresWithFenceHelper() when
+  ExportVulkanImage() fails.
+
+Also add CreateSharedImage(), EncodeT2BForReadback(), and
+MapBufferForReadback() helpers in WebGPUMailboxTextureTest alongside a
+regression test covering Queue::WriteTexture() followed by
+Device::Destroy() before dissociating the mailbox. Note that a follow-up
+CL migrates existing tests to these helpers; keeping that cleanup
+separate makes this fix easier to merge.
+
+Bug: 577360270
+Change-Id: Ic0d91a34ce01615558f8bf65d5dd1b17ec330ef2
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8810634
+Reviewed-by: Vasiliy Telezhnikov <vasilyt@chromium.org>
+Commit-Queue: Loko Kung <lokokung@google.com>
+Cr-Commit-Position: refs/heads/main@{#1747776}
+
+diff --git a/gpu/command_buffer/service/shared_image/dawn_ahardwarebuffer_image_representation.cc b/gpu/command_buffer/service/shared_image/dawn_ahardwarebuffer_image_representation.cc
+index 3987123c235f6322b5bfd3224f29ea64b12ad263..24aec0bdf40869a9b80ff970380b275d269273f0 100644
+--- a/gpu/command_buffer/service/shared_image/dawn_ahardwarebuffer_image_representation.cc
++++ b/gpu/command_buffer/service/shared_image/dawn_ahardwarebuffer_image_representation.cc
+@@ -169,7 +169,6 @@ void DawnAHardwareBufferImageRepresentation::EndAccess() {
+   if (shared_texture_memory_.EndAccess(texture_, &end_access_desc) !=
+       wgpu::Status::Success) {
+     LOG(ERROR) << "Failed to end access for texture";
+-    return;
+   }
+ 
+   if (end_access_desc.initialized) {
+diff --git a/gpu/command_buffer/service/shared_image/dawn_ozone_image_representation.cc b/gpu/command_buffer/service/shared_image/dawn_ozone_image_representation.cc
+index b1cf8912af9e09c8ead578bbf81652fa390d1121..003d878b0db599e9d42c596ce0079bcff5d6a745 100644
+--- a/gpu/command_buffer/service/shared_image/dawn_ozone_image_representation.cc
++++ b/gpu/command_buffer/service/shared_image/dawn_ozone_image_representation.cc
+@@ -206,9 +206,6 @@ void DawnOzoneImageRepresentation::EndAccess() {
+   if (shared_texture_memory_.EndAccess(texture_, &end_access_desc) !=
+       wgpu::Status::Success) {
+     LOG(ERROR) << "Failed to end access for DawnOzoneImageRepresentation";
+-    texture_.Destroy();
+-    texture_ = nullptr;
+-    return;
+   }
+ 
+   if (end_access_desc.initialized) {
+diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_dawn_representation.cc b/gpu/command_buffer/service/shared_image/external_vk_image_dawn_representation.cc
+index f2c17c69bcc77b28d69861c4834a866843531d47..4a0a2910a6e08edb7ce27539e6aaf4522be5f927 100644
+--- a/gpu/command_buffer/service/shared_image/external_vk_image_dawn_representation.cc
++++ b/gpu/command_buffer/service/shared_image/external_vk_image_dawn_representation.cc
+@@ -135,33 +135,40 @@ void ExternalVkImageDawnImageRepresentation::EndAccess() {
+   if (!dawn::native::vulkan::ExportVulkanImage(
+           texture_.Get(), VK_IMAGE_LAYOUT_UNDEFINED, &export_info)) {
+     DLOG(ERROR) << "Failed to export Dawn Vulkan image.";
+-  } else {
+-    if (export_info.isInitialized) {
+-      SetCleared();
+-    }
++    backing_impl()->EndAccess(false, ExternalSemaphore(), /*is_gl=*/false);
++    texture_.Destroy();
++    texture_ = nullptr;
++    backing_impl()->ReleaseSemaphoresWithFenceHelper(
++        std::move(begin_access_semaphores_));
++    begin_access_semaphores_.clear();
++    return;
++  }
++
++  if (export_info.isInitialized) {
++    SetCleared();
++  }
+ 
+-    // Exporting to VK_IMAGE_LAYOUT_UNDEFINED means no transition should be
+-    // done. The old/new layouts are the same.
+-    DCHECK_EQ(export_info.releasedOldLayout, export_info.releasedNewLayout);
++  // Exporting to VK_IMAGE_LAYOUT_UNDEFINED means no transition should be
++  // done. The old/new layouts are the same.
++  DCHECK_EQ(export_info.releasedOldLayout, export_info.releasedNewLayout);
+ 
+-    // Save the layout on the GrBackendTexture. Other shared image
+-    // representations read it from here.
+-    GrBackendTexture backend_texture = backing_impl()->backend_texture();
+-    backend_texture.setMutableState(skgpu::MutableTextureStates::MakeVulkan(
+-        export_info.releasedNewLayout, VK_QUEUE_FAMILY_EXTERNAL));
++  // Save the layout on the GrBackendTexture. Other shared image
++  // representations read it from here.
++  GrBackendTexture backend_texture = backing_impl()->backend_texture();
++  backend_texture.setMutableState(skgpu::MutableTextureStates::MakeVulkan(
++      export_info.releasedNewLayout, VK_QUEUE_FAMILY_EXTERNAL));
+ 
+-    // TODO(enga): Handle waiting on multiple semaphores from dawn
+-    DCHECK(export_info.semaphoreHandles.size() == 1);
++  // TODO(enga): Handle waiting on multiple semaphores from dawn
++  DCHECK(export_info.semaphoreHandles.size() == 1);
+ 
+-    // Wrap file descriptor in a handle
+-    SemaphoreHandle handle(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT_KHR,
+-                           base::ScopedFD(export_info.semaphoreHandles[0]));
++  // Wrap file descriptor in a handle
++  SemaphoreHandle handle(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT_KHR,
++                         base::ScopedFD(export_info.semaphoreHandles[0]));
+ 
+-    auto semaphore = ExternalSemaphore::CreateFromHandle(
+-        backing_impl()->context_provider(), std::move(handle));
++  auto semaphore = ExternalSemaphore::CreateFromHandle(
++      backing_impl()->context_provider(), std::move(handle));
+ 
+-    backing_impl()->EndAccess(false, std::move(semaphore), /*is_gl=*/false);
+-  }
++  backing_impl()->EndAccess(false, std::move(semaphore), /*is_gl=*/false);
+ 
+   // Destroy the texture, signaling the semaphore in dawn
+   texture_.Destroy();
+diff --git a/gpu/command_buffer/service/shared_image/iosurface_image_backing.mm b/gpu/command_buffer/service/shared_image/iosurface_image_backing.mm
+index cec30758bf3081eeab248b43e5dec631790d9eca..5eddda3dcea43d6c9523091171d54fda12d42ed0 100644
+--- a/gpu/command_buffer/service/shared_image/iosurface_image_backing.mm
++++ b/gpu/command_buffer/service/shared_image/iosurface_image_backing.mm
+@@ -887,8 +887,10 @@ void EndAccess() override {
+   wgpu::SharedTextureMemoryMetalEndAccessState metal_end_access_state = {};
+   end_access_state.nextInChain = &metal_end_access_state;
+ 
+-  CHECK_EQ(shared_texture_memory_.EndAccess(texture_, &end_access_state),
+-           wgpu::Status::Success);
++  if (shared_texture_memory_.EndAccess(texture_, &end_access_state) !=
++      wgpu::Status::Success) {
++    LOG(ERROR) << "SharedTextureMemory::EndAccess() failed";
++  }
+   CHECK(end_access_state.fenceCount == end_access_state.signaledValueCount);
+ 
+   if (end_access_state.initialized) {
+diff --git a/gpu/command_buffer/tests/webgpu_mailbox_unittest.cc b/gpu/command_buffer/tests/webgpu_mailbox_unittest.cc
+index b25bdcc356da05364ced1fcbd3d4e6f43173ad6f..8e4557544f5677286d32e2a706e91fdd3dc70464 100644
+--- a/gpu/command_buffer/tests/webgpu_mailbox_unittest.cc
++++ b/gpu/command_buffer/tests/webgpu_mailbox_unittest.cc
+@@ -2,7 +2,9 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "base/bits.h"
+ #include "base/compiler_specific.h"
++#include "base/containers/span.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/test/bind.h"
+ #include "build/build_config.h"
+@@ -32,6 +34,8 @@
+ namespace gpu {
+ namespace {
+ 
++using ::testing::Each;
++
+ class MockBufferMapCallback {
+  public:
+   MOCK_METHOD(void,
+@@ -123,6 +127,23 @@ class WebGPUMailboxTestBase : public WebGPUTest {
+                                ComputeNumEntries(sizeof(cmd) + data_size),
+                                &entries_processed);
+   }
++
++  base::span<const uint8_t> MapBufferForReadback(const wgpu::Device& device,
++                                                 const wgpu::Buffer& buffer) {
++    const size_t size = static_cast<size_t>(buffer.GetSize());
++    wgpu::FutureWaitInfo wait_info{buffer.MapAsync(
++        wgpu::MapMode::Read, 0, size, wgpu::CallbackMode::AllowSpontaneous,
++        ToMockBufferMapCallback)};
++    EXPECT_CALL(*mock_buffer_map_callback,
++                Call(wgpu::MapAsyncStatus::Success, testing::_))
++        .Times(1);
++    WaitForFutureCompletion(device, wait_info);
++    // SAFETY: `buffer.GetConstMappedRange(0, size)` returns a valid pointer to
++    // `size` mapped bytes after `MapAsync` succeeds.
++    return UNSAFE_BUFFERS(base::span(
++        static_cast<const uint8_t*>(buffer.GetConstMappedRange(0, size)),
++        size));
++  }
+ };
+ 
+ class WebGPUMailboxTextureTest
+@@ -293,6 +314,55 @@ class WebGPUMailboxTextureTest
+     queue.Submit(1, &commands);
+   }
+ 
++  scoped_refptr<gpu::ClientSharedImage> CreateSharedImage(
++      AccessType access_type = AccessType::ReadWrite,
++      const gfx::Size& size = {1, 1}) {
++    return GetSharedImageInterface()->CreateSharedImage(
++        {GetParam().format, size, gfx::ColorSpace::CreateSRGB(),
++         GetSharedImageUsage(access_type), "TestLabel"},
++        kNullSurfaceHandle);
++  }
++
++  wgpu::Buffer EncodeT2BForReadback(const wgpu::CommandEncoder& encoder,
++                                    const wgpu::Texture& src_texture,
++                                    const wgpu::Extent3D& copy_size = {1, 1, 1},
++                                    const wgpu::Origin3D& src_origin = {},
++                                    uint32_t src_mip_level = 0) {
++    const uint32_t bytes_per_texel = BytesPerTexel(GetParam().format);
++    constexpr uint32_t kBytesPerRowAlignment = 256;
++    const uint32_t bytes_per_row = base::bits::AlignUp(
++        copy_size.width * bytes_per_texel, kBytesPerRowAlignment);
++    const size_t total_rows =
++        static_cast<size_t>(copy_size.height) * copy_size.depthOrArrayLayers;
++    const uint64_t buffer_size = total_rows > 0
++                                     ? (total_rows - 1) * bytes_per_row +
++                                           copy_size.width * bytes_per_texel
++                                     : 0;
++
++    wgpu::BufferDescriptor buffer_desc = {
++        .usage = wgpu::BufferUsage::MapRead | wgpu::BufferUsage::CopyDst,
++        .size = buffer_size,
++    };
++    wgpu::Buffer readback_buffer = device_.CreateBuffer(&buffer_desc);
++
++    wgpu::TexelCopyTextureInfo copy_src = {
++        .texture = src_texture,
++        .mipLevel = src_mip_level,
++        .origin = src_origin,
++    };
++    wgpu::TexelCopyBufferInfo copy_dst = {
++        .layout =
++            {
++                .offset = 0,
++                .bytesPerRow = bytes_per_row,
++                .rowsPerImage = copy_size.height,
++            },
++        .buffer = readback_buffer,
++    };
++    encoder.CopyTextureToBuffer(&copy_src, &copy_dst, &copy_size);
++    return readback_buffer;
++  }
++
+   wgpu::Device device_;
+ };
+ 
+@@ -1518,6 +1588,97 @@ TEST_P(WebGPUMailboxTextureTest,
+                                          std::move(webgpu_scoped_access)));
+ }
+ 
++// Regression test for crbug.com/577360270: queue.WriteTexture() sets Dawn's
++// subresource initialized bit eagerly, while device.Destroy() drops the write.
++// Dissociating the mailbox afterwards must leave an uninitialized SharedImage
++// uncleared.
++TEST_P(WebGPUMailboxTextureTest,
++       WriteTextureThenDestroyDeviceLeavesSharedImageUncleared) {
++  scoped_refptr<gpu::ClientSharedImage> shared_image = CreateSharedImage();
++
++  // Populate the backing with non-zero data first so that if the SharedImage is
++  // erroneously marked cleared after WEBGPU_MAILBOX_DISCARD, subsequent reads
++  // would observe stale non-zero contents.
++  InitializeTextureColor(device_, shared_image, {1.0, 0.0, 0.0, 1.0});
++  WaitForCompletion(device_);
++
++  wgpu::Device write_device = GetNewDevice();
++  gpu::SyncToken sync_token;
++  {
++    wgpu::TextureDescriptor write_desc = {
++        .usage = wgpu::TextureUsage::CopyDst,
++    };
++    std::unique_ptr<WebGPUTextureScopedAccess> write_access =
++        shared_image->BeginWebGPUTextureAccess(
++            webgpu(), gpu::SyncToken(), write_device, write_desc, /*usage=*/0,
++            webgpu::WEBGPU_MAILBOX_DISCARD);
++
++    const uint32_t bytes_per_texel = BytesPerTexel(GetParam().format);
++    std::vector<uint8_t> write_data(bytes_per_texel, 0x41);
++    wgpu::TexelCopyTextureInfo dst = {
++        .texture = write_access->texture(),
++    };
++    wgpu::TexelCopyBufferLayout data_layout = {
++        .bytesPerRow = bytes_per_texel,
++        .rowsPerImage = 1,
++    };
++    wgpu::Extent3D write_size = {1, 1, 1};
++    write_device.GetQueue().WriteTexture(
++        &dst, write_data.data(), write_data.size(), &data_layout, &write_size);
++
++    // Destroy the device before dissociating the mailbox so the recorded
++    // WriteTexture copy is dropped without executing.
++    write_device.Destroy();
++
++    sync_token = WebGPUTextureScopedAccess::EndAccess(std::move(write_access));
++  }
++
++  // Read-only access without a lazy-clearing usage must be rejected (producing
++  // an error texture) because the SharedImage must remain uncleared.
++  {
++    wgpu::TextureDescriptor read_only_desc = {
++        .usage = wgpu::TextureUsage::CopySrc,
++    };
++    std::unique_ptr<WebGPUTextureScopedAccess> read_only_access =
++        shared_image->BeginWebGPUTextureAccess(webgpu(), sync_token, device_,
++                                               read_only_desc, /*usage=*/0,
++                                               webgpu::WEBGPU_MAILBOX_NONE);
++
++    wgpu::CommandEncoder encoder = device_.CreateCommandEncoder();
++    wgpu::Buffer readback_buffer =
++        EncodeT2BForReadback(encoder, read_only_access->texture());
++    EXPECT_WEBGPU_ERROR(device_, wgpu::ErrorType::Validation, encoder.Finish());
++
++    sync_token =
++        WebGPUTextureScopedAccess::EndAccess(std::move(read_only_access));
++    WaitForCompletion(device_);
++  }
++
++  // Accessing with a usage supporting lazy clearing should succeed and lazily
++  // clear the SharedImage to zero rather than exposing the prior red contents
++  // or the dropped WriteTexture data.
++  {
++    wgpu::TextureDescriptor lazy_clear_desc = {
++        .usage =
++            wgpu::TextureUsage::CopySrc | wgpu::TextureUsage::RenderAttachment,
++    };
++    std::unique_ptr<WebGPUTextureScopedAccess> lazy_clear_access =
++        shared_image->BeginWebGPUTextureAccess(webgpu(), sync_token, device_,
++                                               lazy_clear_desc, /*usage=*/0,
++                                               webgpu::WEBGPU_MAILBOX_NONE);
++
++    wgpu::CommandEncoder encoder = device_.CreateCommandEncoder();
++    wgpu::Buffer readback_buffer =
++        EncodeT2BForReadback(encoder, lazy_clear_access->texture());
++    wgpu::CommandBuffer commands = encoder.Finish();
++    device_.GetQueue().Submit(1, &commands);
++
++    WebGPUTextureScopedAccess::EndAccess(std::move(lazy_clear_access));
++
++    EXPECT_THAT(MapBufferForReadback(device_, readback_buffer), Each(0));
++  }
++}
++
+ INSTANTIATE_TEST_SUITE_P(
+     ,
+     WebGPUMailboxTextureTest,

@@ -1,0 +1,410 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Omer Katz <omerkatz@chromium.org>
+Date: Mon, 9 Nov 2026 13:30:12 +0100
+Subject: [heap, sandbox] Use trusted page metadata flags when BasePage is
+ available
+
+Several paths in `src/heap/` already had a trusted page but still
+queried untrusted in-sandbox chunk flags such.
+
+Reading the untrusted in-sandbox evacuation candidate flag allowed
+concurrent in-sandbox corruption to clear the bit after evacuation
+candidate selection, causing an evacuation candidate page to also be
+added to the sweeper, resulting in a sandbox escape.
+
+Replace these untrusted chunk flag checks with their respective
+trusted page flag checks.
+
+TAG=agy
+
+Bug: 581678461, 429538831
+Change-Id: I5b15dc4d9669ad88ca1057ecb7a71a7a471fbab7
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8762631
+Commit-Queue: Omer Katz <omerkatz@chromium.org>
+Reviewed-by: Michael Lippautz <mlippautz@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111832}
+
+diff --git a/src/heap/evacuation-verifier.cc b/src/heap/evacuation-verifier.cc
+index 2fddf0ba4253416903d41278ea031470e8f3e0d6..a1ebc6f31cbcac2e20aacd215053402fbed51cea 100644
+--- a/src/heap/evacuation-verifier.cc
++++ b/src/heap/evacuation-verifier.cc
+@@ -101,7 +101,7 @@ void EvacuationVerifier::VerifyEvacuation(NewSpace* space) {
+ 
+ void EvacuationVerifier::VerifyEvacuation(PagedSpaceBase* space) {
+   for (NormalPage* p : *space) {
+-    if (p->Chunk()->IsEvacuationCandidate()) continue;
++    if (p->is_evacuation_candidate()) continue;
+     VerifyEvacuationOnPage(p->area_start(), p->area_end());
+   }
+ }
+diff --git a/src/heap/heap.cc b/src/heap/heap.cc
+index 75481a0745cc52006401bb8abf75c4379b35da79..800d649f4c07b437e74c53f614bbad2d736544a0 100644
+--- a/src/heap/heap.cc
++++ b/src/heap/heap.cc
+@@ -4386,8 +4386,9 @@ bool Heap::CanReferenceHeapObject(Tagged<HeapObject> obj) {
+   }
+   // `heap()` below is not necessarily `this` as the object may be on a shared
+   // page.
+-  Heap* obj_heap = chunk->Metadata(isolate())->heap();
+-  Heap* expected_heap = chunk->InWritableSharedSpace()
++  BasePage* metadata = chunk->Metadata(isolate());
++  Heap* obj_heap = metadata->heap();
++  Heap* expected_heap = metadata->is_writable_shared()
+                             ? isolate()->shared_space_isolate()->heap()
+                             : this;
+   return obj_heap == expected_heap;
+diff --git a/src/heap/mark-compact-inl.h b/src/heap/mark-compact-inl.h
+index 6761af089e94bcd6c1d008289a05179d74e8060a..038f1f86de2a9ca15f46533af423a388488d0110 100644
+--- a/src/heap/mark-compact-inl.h
++++ b/src/heap/mark-compact-inl.h
+@@ -41,10 +41,11 @@ void MarkCompactCollector::MarkRootObject(
+     DCHECK_EQ(root, Root::kStackRoots);
+     MemoryChunk* chunk = MemoryChunk::FromHeapObject(obj);
+     auto* page = SbxCast<MutablePage>(chunk->Metadata());
+-    if (chunk->IsEvacuationCandidate()) {
++    if (page->is_evacuation_candidate()) {
+       DCHECK(!chunk->InYoungGeneration());
+       ReportAbortedEvacuationCandidateDueToFlags(SbxCast<NormalPage>(page));
+-    } else if (chunk->InYoungGeneration() && !chunk->IsLargePage()) {
++    } else if (page->owner_identity() == NEW_SPACE) {
++      DCHECK(!page->is_large());
+       DCHECK(chunk->IsToPage());
+       if (!page->is_quarantined()) {
+         page->set_is_quarantined(true);
+diff --git a/src/heap/mark-compact.cc b/src/heap/mark-compact.cc
+index 6712456d29aa5a7032bd7280b141853d476c6de3..e887991c393340fad9972c469976f2292f88f494 100644
+--- a/src/heap/mark-compact.cc
++++ b/src/heap/mark-compact.cc
+@@ -682,7 +682,6 @@ void MarkCompactCollector::CollectEvacuationCandidates(PagedSpace* space) {
+ 
+   DCHECK(!sweeper_->sweeping_in_progress());
+   for (NormalPage* p : *space) {
+-    MemoryChunk* chunk = p->Chunk();
+     if (p->never_evacuate() || !p->CanAllocateOnChunk()) {
+       continue;
+     }
+@@ -695,7 +694,7 @@ void MarkCompactCollector::CollectEvacuationCandidates(PagedSpace* space) {
+     // started. This means that sweeping has finished. Furthermore, at the end
+     // of a GC all evacuation candidates are cleared and their slot buffers are
+     // released.
+-    CHECK(!chunk->IsEvacuationCandidate());
++    CHECK(!p->is_evacuation_candidate());
+     CHECK_NULL(p->slot_set<OLD_TO_OLD>());
+     CHECK_NULL(p->typed_slot_set<OLD_TO_OLD>());
+     CHECK(p->SweepingDone());
+@@ -4721,9 +4720,10 @@ class Evacuator final : public Malloced {
+     if (metadata->will_be_promoted()) {
+       return kPageNewToOld;
+     }
+-    if (metadata->Chunk()->InYoungGeneration()) {
++    if (metadata->owner_identity() == NEW_SPACE) {
+       return kObjectsNewToOld;
+     }
++    DCHECK(metadata->is_evacuation_candidate());
+     return kObjectsOldToOld;
+   }
+ 
+@@ -5110,10 +5110,10 @@ class PrecisePagePinningVisitor final : public RootVisitor {
+       // need to be pinned.
+       return;
+     }
+-    if (!should_pin_in_shared_space_ && chunk->InWritableSharedSpace()) {
++    if (!should_pin_in_shared_space_ && page->is_writable_shared()) {
+       return;
+     }
+-    if (chunk->InYoungGeneration()) {
++    if (page->owner_identity() == NEW_SPACE) {
+       // Young gen pages are not considered evacuation candidates. Pinning is
+       // done by marking them as quarantined and promoting the page as is.
+       DCHECK(v8_flags.minor_ms ? chunk->IsToPage() : chunk->IsFromPage());
+@@ -5430,7 +5430,7 @@ class RememberedSetUpdatingItem : public UpdatingItem {
+         marking_state_(heap_->non_atomic_marking_state()),
+         page_(page),
+         record_old_to_shared_slots_(heap->isolate()->has_shared_space() &&
+-                                    !page->Chunk()->InWritableSharedSpace()) {}
++                                    !page->is_writable_shared()) {}
+   ~RememberedSetUpdatingItem() override = default;
+ 
+   void Process() override {
+@@ -5765,8 +5765,7 @@ void CollectRememberedSetUpdatingItems(
+   for (MutablePage* page : *space) {
+     // No need to update pointers on evacuation candidates. Evacuated pages will
+     // be released after this phase.
+-    if (page->Chunk()->IsEvacuationCandidate() &&
+-        !page->evacuation_was_aborted()) {
++    if (page->is_evacuation_candidate() && !page->evacuation_was_aborted()) {
+       continue;
+     }
+     if (page->ContainsAnySlots()) {
+@@ -5890,7 +5889,6 @@ void MarkCompactCollector::UpdatePointersInClientHeap(Isolate* client) {
+ 
+   while (chunk_iterator.HasNext()) {
+     MutablePage* page = chunk_iterator.Next();
+-    MemoryChunk* chunk = page->Chunk();
+ 
+     const auto slot_count = RememberedSet<OLD_TO_SHARED>::Iterate(
+         page,
+@@ -5899,7 +5897,8 @@ void MarkCompactCollector::UpdatePointersInClientHeap(Isolate* client) {
+         },
+         SlotSet::FREE_EMPTY_BUCKETS);
+ 
+-    if (slot_count == 0 || chunk->InYoungGeneration()) {
++    const AllocationSpace owner = page->owner_identity();
++    if (slot_count == 0 || owner == NEW_SPACE || owner == NEW_LO_SPACE) {
+       page->ReleaseSlotSet(OLD_TO_SHARED);
+     }
+ 
+@@ -5937,7 +5936,9 @@ void MarkCompactCollector::UpdatePointersInClientHeap(Isolate* client) {
+                 return UpdateStrongOldToSharedSlot(cage_base, slot);
+               });
+         });
+-    if (typed_slot_count == 0 || chunk->InYoungGeneration()) {
++    DCHECK_NE(owner, NEW_SPACE);
++    DCHECK_NE(owner, NEW_LO_SPACE);
++    if (typed_slot_count == 0) {
+       page->ReleaseTypedSlotSet(OLD_TO_SHARED);
+     }
+   }
+@@ -6185,7 +6186,7 @@ void MarkCompactCollector::StartSweepSpace(PagedSpace* space) {
+     NormalPage* p = *(it++);
+     DCHECK(p->SweepingDone());
+ 
+-    if (p->Chunk()->IsEvacuationCandidate()) {
++    if (p->is_evacuation_candidate()) {
+       DCHECK(!p->is_black_allocated());
+       DCHECK_NE(NEW_SPACE, space->identity());
+       // Will be processed in Evacuate.
+@@ -6356,10 +6357,11 @@ void RootMarkingVisitor::VisitRunningCode(
+   if (istream_or_smi_zero != Smi::zero()) {
+     Tagged<InstructionStream> istream =
+         TrustedCast<InstructionStream>(istream_or_smi_zero);
+-    MemoryChunk* chunk = MemoryChunk::FromHeapObject(istream);
+-    if (chunk->IsEvacuationCandidate()) {
+-      NormalPage* page = SbxCast<NormalPage>(chunk->Metadata());
+-      collector_->ReportAbortedEvacuationCandidateDueToRunningCode(page);
++    BasePage* page =
++        BasePage::FromHeapObject(collector_->heap()->isolate(), istream);
++    if (page->is_evacuation_candidate()) {
++      collector_->ReportAbortedEvacuationCandidateDueToRunningCode(
++          SbxCast<NormalPage>(page));
+     }
+ 
+     VisitRootPointer(Root::kStackRoots, nullptr, istream_or_smi_zero_slot);
+diff --git a/src/heap/marking-barrier.cc b/src/heap/marking-barrier.cc
+index 9ecfabd6af2262e1eee9304d5766d935e6f87adf..335201280132f57128e3ca08e91ae8574bfee95f 100644
+--- a/src/heap/marking-barrier.cc
++++ b/src/heap/marking-barrier.cc
+@@ -175,7 +175,7 @@ void SetGenerationPageFlags(Space* space, MarkingMode marking_mode) {
+                        std::is_same_v<Space, TrustedLargeObjectSpace> ||
+                        std::is_same_v<Space, CodeLargeObjectSpace>) {
+     for (auto* p : *space) {
+-      DCHECK(p->Chunk()->IsLargePage());
++      DCHECK(p->is_large());
+       p->SetOldGenerationPageFlags(marking_mode);
+     }
+   } else if constexpr (std::is_same_v<Space, NewSpace>) {
+@@ -185,7 +185,7 @@ void SetGenerationPageFlags(Space* space, MarkingMode marking_mode) {
+   } else {
+     static_assert(std::is_same_v<Space, NewLargeObjectSpace>);
+     for (auto* p : *space) {
+-      DCHECK(p->Chunk()->IsLargePage());
++      DCHECK(p->is_large());
+       p->SetYoungGenerationPageFlags(marking_mode);
+     }
+   }
+diff --git a/src/heap/memory-allocator.cc b/src/heap/memory-allocator.cc
+index 8aa853062557ab265df4d220c2c5a1e3fc1dea4b..e6afb230c19732fbe439aae0d33bf86818154c07 100644
+--- a/src/heap/memory-allocator.cc
++++ b/src/heap/memory-allocator.cc
+@@ -343,14 +343,13 @@ void MemoryAllocator::FreeReadOnlyPage(ReadOnlyPage* chunk) {
+ }
+ 
+ void MemoryAllocator::PreFreeMemory(MutablePage* chunk_metadata) {
+-  MemoryChunk* chunk = chunk_metadata->Chunk();
+   DCHECK(!chunk_metadata->is_pre_freed());
+   LOG(isolate_, DeleteEvent("MemoryChunk", chunk_metadata));
+   RecordMemoryChunkDestroyed(chunk_metadata);
+   UnregisterMutableMemoryChunk(chunk_metadata);
+   isolate_->heap()->RememberUnmappedPage(
+       reinterpret_cast<Address>(chunk_metadata),
+-      chunk->IsEvacuationCandidate());
++      chunk_metadata->is_evacuation_candidate());
+   chunk_metadata->ReleaseAllAllocatedMemory();
+   chunk_metadata->set_is_pre_freed();
+ }
+@@ -358,7 +357,7 @@ void MemoryAllocator::PreFreeMemory(MutablePage* chunk_metadata) {
+ void MemoryAllocator::PerformFreeMemory(MutablePage* chunk_metadata) {
+   DCHECK(chunk_metadata->is_unregistered());
+   DCHECK(chunk_metadata->is_pre_freed());
+-  DCHECK(!chunk_metadata->Chunk()->InReadOnlySpace());
++  DCHECK(!chunk_metadata->IsReadOnlyPage());
+ 
+   DeleteMemoryChunk(chunk_metadata);
+ }
+diff --git a/src/heap/memory-pool.cc b/src/heap/memory-pool.cc
+index aa8cc8050983f55bb5c4aff84e16698e81d96561..6c95851185952d8b10eced2c3ad3b720f512c77d 100644
+--- a/src/heap/memory-pool.cc
++++ b/src/heap/memory-pool.cc
+@@ -42,7 +42,7 @@ PooledPage PooledPage::Create(NormalPage* metadata, Epoch epoch) {
+   DCHECK_EQ(chunk_reservation.address(), metadata->ChunkAddress());
+ 
+   MemoryChunk* chunk = metadata->Chunk();
+-  DCHECK(!chunk->InReadOnlySpace());
++  DCHECK(!metadata->IsReadOnlyPage());
+ 
+   // Destroy the chunk and the metadata object but do not release the underlying
+   // memory as that is going to be pooled.
+diff --git a/src/heap/scavenger.cc b/src/heap/scavenger.cc
+index 64d996f2b252fb34e12539417f60d2f77d2d8b6d..b030030b8c3cee815fd4242fe835ba249d0f287d 100644
+--- a/src/heap/scavenger.cc
++++ b/src/heap/scavenger.cc
+@@ -1357,12 +1357,12 @@ void ScavengerCollector::QuarantinedPageSweeper::JobTask::Run(
+     NormalPage* page =
+         static_cast<NormalPage*>(chunk->Metadata(heap_->isolate()));
+     DCHECK(!chunk->IsFromPage());
+-    if (chunk->IsToPage()) {
++    if (page->owner_identity() == NEW_SPACE) {
++      DCHECK(chunk->IsToPage());
+       SweepPage(CreateFillerFreeSpaceHandler, chunk, page,
+                 next_page_iterator_->second);
+     } else {
+-      DCHECK_EQ(chunk->Metadata(heap_->isolate())->owner()->identity(),
+-                OLD_SPACE);
++      DCHECK_EQ(page->owner_identity(), OLD_SPACE);
+       base::MutexGuard guard(page->mutex());
+       // If for some reason the page is swept twice, this DCHECK will fail.
+       DCHECK_EQ(page->area_size(), page->allocated_bytes());
+diff --git a/src/heap/sweeper.cc b/src/heap/sweeper.cc
+index 7195f390f59d6e21dac13ccfcb819cf811a004c6..51f3ee502e5d74e08c5fa89189764632fa9ac128 100644
+--- a/src/heap/sweeper.cc
++++ b/src/heap/sweeper.cc
+@@ -679,7 +679,7 @@ void Sweeper::LocalSweeper::ParallelIteratePromotedPage(MutablePage* page) {
+       page->ReleaseSlotSet(SURVIVOR_TO_EXTERNAL_POINTER);
+     } else {
+       DCHECK_EQ(OLD_SPACE, page->owner_identity());
+-      DCHECK(!page->Chunk()->IsEvacuationCandidate());
++      DCHECK(!page->is_evacuation_candidate());
+       const ZappingMode zapping_mode = ShouldZapDeadObjectsOnPage();
+       Address dead_start = page->area_start();
+       for (auto [object, size] :
+@@ -1188,7 +1188,7 @@ void Sweeper::RawSweep(NormalPage* p,
+          space->identity() == TRUSTED_SPACE ||
+          space->identity() == SHARED_TRUSTED_SPACE ||
+          (space->identity() == NEW_SPACE && v8_flags.minor_ms));
+-  DCHECK(!p->Chunk()->IsEvacuationCandidate());
++  DCHECK(!p->is_evacuation_candidate());
+   DCHECK(!p->SweepingDone());
+   DCHECK(!p->is_black_allocated());
+   DCHECK_IMPLIES(space->identity() == NEW_SPACE,
+diff --git a/test/mjsunit/sandbox/regress/regress-581678461.js b/test/mjsunit/sandbox/regress/regress-581678461.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4a115b90ce00f10d5a38131b17ed2976bd5762a
+--- /dev/null
++++ b/test/mjsunit/sandbox/regress/regress-581678461.js
+@@ -0,0 +1,106 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --sandbox-testing --expose-gc --allow-natives-syntax
++// Flags: --no-memory-pool --no-parallel-compaction --max-old-space-size=2054
++
++const kChunkMask = ~0x3ffff;
++const kNotNormalOldPageMask = 0x98;
++
++const mem = new DataView(new Sandbox.MemoryView(0, 0x100000000));
++const pageOf = obj => Sandbox.getAddressOf(obj) & kChunkMask;
++const flagsOf = page => mem.getUint32(page, true);
++const elementsOf = obj => Sandbox.readObjectField(obj, 'elements') & ~1;
++const kDoubleLengthOffset = Sandbox.getFieldOffset(
++    Sandbox.getInstanceTypeIdFor('FIXED_DOUBLE_ARRAY_TYPE'), 'length');
++
++function workerCode() {
++  const kSyncPoint = 'ConcurrentMarkerMajorBgThread';
++  const kEvacuationCandidateFlag = 0x100;
++
++  onmessage = function({data: {pages, capacityField}}) {
++    const mem = new DataView(new Sandbox.MemoryView(0, 0x100000000));
++
++    %BlockAt(kSyncPoint, 10000);
++    postMessage('ready');
++
++    %WaitUntilBlocked(kSyncPoint, 10000);
++
++    for (const page of pages) {
++      const flags = mem.getUint32(page, true);
++      if (flags & kEvacuationCandidateFlag) {
++        mem.setUint32(page, flags & ~kEvacuationCandidateFlag, true);
++      }
++    }
++    mem.setUint32(capacityField, 0x0ffffff0, true);
++
++    %Resume(kSyncPoint);
++    postMessage('done');
++  };
++}
++
++const large = new Array(20000).fill(1.1);
++const youngHolder = [null];
++let population = [];
++for (let i = 0; i < 300000; i++) {
++  population.push({a: i, b: i + 1, c: i + 2, d: i + 3});
++}
++gc();
++gc();
++
++const pageObjs = new Map();
++for (const obj of population) {
++  const page = pageOf(obj);
++  if (flagsOf(page) & kNotNormalOldPageMask) continue;
++  let list = pageObjs.get(page);
++  if (!list) pageObjs.set(page, list = []);
++  list.push(obj);
++}
++population = null;
++
++const fullPages = Array.from(pageObjs.entries())
++                      .filter(([, list]) => list.length >= 7000)
++                      .map(([page]) => page)
++                      .slice(1, -1);
++const nonCandPages = new Set(fullPages.slice(0, 5));
++const pages = fullPages.slice(5);
++
++let anchors = [];
++let lateObjs = [];
++for (const [page, list] of pageObjs.entries()) {
++  if (nonCandPages.has(page)) {
++    lateObjs.push(list);
++  } else {
++    for (let i = 0; i < list.length; i += 64) anchors.push(list[i]);
++  }
++}
++pageObjs.clear();
++gc();
++
++for (let idx = 0; idx < lateObjs.length; idx++) {
++  const list = lateObjs[idx];
++  const step = idx === 0 ? 128 : 16;
++  for (let i = 0; i < list.length; i += step) anchors.push(list[i]);
++}
++lateObjs = null;
++
++const capacityField = elementsOf(large) + kDoubleLengthOffset;
++const origCapacity = mem.getUint32(capacityField, true);
++
++const worker = new Worker(workerCode, {type: 'function'});
++worker.postMessage({pages, capacityField});
++assertEquals('ready', worker.getMessage());
++
++(() => {
++  youngHolder[0] = new Array(16370).fill(1.1);
++})();
++gc();
++mem.setUint32(capacityField, origCapacity, true);
++anchors = null;
++assertEquals('done', worker.getMessage());
++worker.terminate();
++
++for (let i = 0; i < 1000; i++) {
++  new Array(100).fill(i);
++}

@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Igor Sheludko <ishell@chromium.org>
+Date: Fri, 13 Nov 2026 14:57:26 +0100
+Subject: [runtime] Limit recursion depth in HeapObject::HeapObjectShortPrint
+
+ShortPrint of various object types (e.g. JSPrimitiveWrapper, Tuple2,
+Cell, PropertyCell, ContextCell, etc.) recursively calls ShortPrint on
+nested tagged fields. With in-sandbox memory corruption, an attacker can
+construct arbitrarily deep chains or cycles of such objects to exhaust
+the native stack during diagnostic printing.
+
+TAG=agy
+CONV=37a8265c-0a70-4696-9bbb-07d79e940987
+
+Bug: 582140839
+Change-Id: I79e8d73ab5a775fd54e49394d3939b65e272c46e
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8817010
+Reviewed-by: Victor Gomes <victorgomes@chromium.org>
+Commit-Queue: Igor Sheludko <ishell@chromium.org>
+Auto-Submit: Igor Sheludko <ishell@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112100}
+
+diff --git a/src/diagnostics/objects-printer.cc b/src/diagnostics/objects-printer.cc
+index 6686aeb620a6b5f6ab7354d191e9b79a1e89cbef..e1b1290e86187b28886460d2c95392a80ad75074 100644
+--- a/src/diagnostics/objects-printer.cc
++++ b/src/diagnostics/objects-printer.cc
+@@ -11,6 +11,7 @@
+ #include "src/base/logging.h"
+ #include "src/common/assert-scope.h"
+ #include "src/common/globals.h"
++#include "src/common/scoped-modification.h"
+ #include "src/diagnostics/disasm.h"
+ #include "src/diagnostics/disassembler.h"
+ #include "src/execution/frames-inl.h"
+@@ -4311,6 +4312,24 @@ void HeapObject::Print(Tagged<Object> obj, std::ostream& os) {
+ 
+ void HeapObject::HeapObjectShortPrint(std::ostream& os) {
+   os << AsHex::Address(this->ptr()) << " ";
++
++#ifdef V8_ENABLE_SANDBOX
++  // ShortPrint of various object types (e.g. JSPrimitiveWrapper, Tuple2, Cell,
++  // PropertyCell, ContextCell, etc.) recursively calls ShortPrint on nested
++  // tagged fields. With in-sandbox memory corruption, an attacker can construct
++  // arbitrarily deep chains or cycles of such objects to exhaust the native
++  // stack during diagnostic printing. Limit the recursion depth to prevent
++  // stack overflows.
++  thread_local int recursion_depth = 0;
++  constexpr int kMaxShortPrintRecursionDepth = 4;
++  if (recursion_depth >= kMaxShortPrintRecursionDepth) {
++    os << "<...>";
++    return;
++  }
++  ScopedModification<int> recursion_guard(&recursion_depth,
++                                          recursion_depth + 1);
++#endif  // V8_ENABLE_SANDBOX
++
+ #if V8_ENABLE_WEBASSEMBLY
+   if (IsWasmNull(Tagged<HeapObject>(this))) {
+     os << "WasmNull";

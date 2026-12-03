@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Igor Sheludko <ishell@chromium.org>
+Date: Fri, 20 Nov 2026 15:16:09 +0100
+Subject: [lookup] Fix AccessorInfo handling and state reset in Next()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Return undefined in ObjectLookupAccessor when encountering an
+AccessorInfo, as native data properties shadow accessors further up the
+prototype chain per spec.
+
+Also reset state_ to NOT_FOUND in LookupIterator::Next() when leaving
+an ordinary holder so stale state is not carried into
+LookupInSpecialHolder() on subsequent holders.
+
+TAG=agy
+CONV=cec2a1ac-99e7-4b6e-94fc-0316b77ab1a9
+
+Fixed: 586878505
+Change-Id: I3e1d1581388b7a61fdd299da9b4f1274dc737ca9
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8837547
+Reviewed-by: Olivier Flückiger <olivf@chromium.org>
+Auto-Submit: Igor Sheludko <ishell@chromium.org>
+Commit-Queue: Igor Sheludko <ishell@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112405}
+
+diff --git a/src/builtins/builtins-object.cc b/src/builtins/builtins-object.cc
+index 7677d9c3f9936806375ef68d7f25294c77151bda..38b4f3522edb873f355e3587ec22345f93f1a878 100644
+--- a/src/builtins/builtins-object.cc
++++ b/src/builtins/builtins-object.cc
+@@ -122,6 +122,7 @@ Tagged<Object> ObjectLookupAccessor(Isolate* isolate,
+     switch (it.state()) {
+       case LookupIterator::INTERCEPTOR:
+       case LookupIterator::TRANSITION:
++      case LookupIterator::STRING_LOOKUP_START_OBJECT:
+         UNREACHABLE();
+ 
+       case LookupIterator::ACCESS_CHECK:
+@@ -152,7 +153,6 @@ Tagged<Object> ObjectLookupAccessor(Isolate* isolate,
+         }
+         return ObjectLookupAccessor(isolate, prototype, key, component);
+       }
+-      case LookupIterator::STRING_LOOKUP_START_OBJECT:
+       case LookupIterator::WASM_OBJECT:
+         continue;  // Continue to the prototype, if present.
+       case LookupIterator::TYPED_ARRAY_INDEX_NOT_FOUND:
+@@ -181,7 +181,8 @@ Tagged<Object> ObjectLookupAccessor(Isolate* isolate,
+           return *AccessorPair::GetComponent(
+               isolate, holder_realm, Cast<AccessorPair>(maybe_pair), component);
+         }
+-        continue;
++        DCHECK(IsAccessorInfo(*maybe_pair));
++        return ReadOnlyRoots(isolate).undefined_value();
+       }
+     }
+     UNREACHABLE();
+diff --git a/src/objects/lookup.cc b/src/objects/lookup.cc
+index 9ea95f9bf6121c3bee36c8e461f05255304e85e4..301b4cca914d1098e25a65818a16acb1d7a8a091 100644
+--- a/src/objects/lookup.cc
++++ b/src/objects/lookup.cc
+@@ -80,6 +80,7 @@ void LookupIterator::Next() {
+   DCHECK_NE(JSPROXY, state_);
+   DCHECK_NE(TRANSITION, state_);
+   DCHECK_NE(NOT_FOUND, state_);
++  DCHECK_NE(STRING_LOOKUP_START_OBJECT, state_);
+   DisallowGarbageCollection no_gc;
+   has_property_ = false;
+ 
+@@ -90,6 +91,8 @@ void LookupIterator::Next() {
+     state_ = IsElement() ? LookupInSpecialHolder<true>(map, holder)
+                          : LookupInSpecialHolder<false>(map, holder);
+     if (IsFound()) return;
++  } else {
++    state_ = NOT_FOUND;
+   }
+ 
+   IsElement() ? NextInternal<true>(map, holder)
+@@ -99,6 +102,7 @@ void LookupIterator::Next() {
+ template <bool is_element>
+ void LookupIterator::NextInternal(Tagged<Map> orig_map,
+                                   Tagged<JSReceiver> holder) {
++  CHECK_EQ(NOT_FOUND, state_);
+   Tagged<Map> map = orig_map;
+   do {
+     Tagged<JSReceiver> maybe_holder = NextHolder(map);
+diff --git a/test/mjsunit/regress/regress-586878505.js b/test/mjsunit/regress/regress-586878505.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..28556c8a336379c0ccd30365cfdfce79004f80bd
+--- /dev/null
++++ b/test/mjsunit/regress/regress-586878505.js
+@@ -0,0 +1,42 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++const realm = Realm.create();
++const other = Realm.global(realm);
++Realm.eval(realm, `
++  for (const key of ['name', 'length']) {
++    Object.defineProperty(this, key, {
++      get() { return 'secret'; },
++      set() {},
++      configurable: true,
++    });
++  }
++`);
++
++assertThrows(
++    () => Object.prototype.__lookupGetter__.call(other, 'name'), TypeError);
++assertThrows(
++    () => Object.prototype.__lookupSetter__.call(other, 'name'), TypeError);
++
++const plain = Object.setPrototypeOf({}, other);
++assertThrows(
++    () => Object.prototype.__lookupGetter__.call(plain, 'name'), TypeError);
++assertThrows(
++    () => Object.prototype.__lookupSetter__.call(plain, 'name'), TypeError);
++
++for (const [carrier, key] of [
++  [function() {}, 'name'],
++  [function() {}, 'length'],
++  [[], 'length'],
++  [new String('a'), 'length'],
++]) {
++  Object.setPrototypeOf(carrier, other);
++  assertEquals(undefined, Object.prototype.__lookupGetter__.call(carrier, key));
++  assertEquals(undefined, Object.prototype.__lookupSetter__.call(carrier, key));
++}
++
++const proto = {get name() { return 1; }, set name(v) {}};
++const fn = Object.setPrototypeOf(function() {}, proto);
++assertEquals(undefined, fn.__lookupGetter__('name'));
++assertEquals(undefined, fn.__lookupSetter__('name'));

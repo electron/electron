@@ -1,0 +1,261 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ken Russell <kbr@chromium.org>
+Date: Tue, 3 Nov 2026 14:42:15 -0800
+Subject: PLS: Require complete FBO when attachments exist
+
+Update the ANGLE_shader_pixel_local_storage specification and
+ValidateBeginAndRestorePixelLocalStorageGlobalState() so that
+glBeginPixelLocalStorageANGLE() (and
+glFramebufferPixelLocalStorageRestoreANGLE()) generates
+GL_INVALID_FRAMEBUFFER_OPERATION if the draw framebuffer has any
+attachment and glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) is not
+GL_FRAMEBUFFER_COMPLETE.
+
+Previously, glBeginPixelLocalStorageANGLE() did not check framebuffer
+completeness because a draw framebuffer with only pixel local storage
+planes has status GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT prior to
+activating pixel local storage. However, glBeginPixelLocalStorageANGLE()
+immediately executes load operations on active planes, which can
+synchronize the draw framebuffer in the backend under the assumption
+that any attached images are complete. When a draw framebuffer had an
+incomplete attachment (such as a face of a cube-incomplete cube map),
+backend synchronization could hit assertion failures or out-of-bounds
+memory writes.
+
+Checking ValidateFramebufferComplete() when the draw framebuffer has at
+least one attachment incurs no additional performance penalty because
+ValidateBeginAndRestorePixelLocalStorageGlobalState() already calls
+framebuffer->getSamples(context), which evaluates and caches
+framebuffer->checkStatus(context).
+
+Verified in an ASan build with
+PixelLocalStorageTest.IncompleteCubeMapAttachment,
+PixelLocalStorageValidationTest, and the full PixelLocalStorageTest
+suite.
+
+Co-authored with Gemini.
+
+Bug: chromium:580845687
+Test: angle_end2end_tests --gtest_filter=*IncompleteCubeMapAttachment/*
+Change-Id: I54926b34f7ac62b79e3d3a52ae6625213889e69e
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8719609
+Reviewed-by: Charlie Lao <cclao@google.com>
+Auto-Submit: Kenneth Russell <kbr@chromium.org>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Kenneth Russell <kbr@chromium.org>
+
+Electron adaptation notes (45-x-y): angle_end2end_tests_expectations.txt on 45-x-y lacks the neighbouring 577959336/579047121 lines; only this change's expectation was added.
+
+diff --git a/extensions/ANGLE_shader_pixel_local_storage.txt b/extensions/ANGLE_shader_pixel_local_storage.txt
+index c60c54992d70f0e1b11d2413569b9b88c68845a5..111370c546f5bc203d6af6ab664eae08c6ac15d7 100644
+--- a/extensions/ANGLE_shader_pixel_local_storage.txt
++++ b/extensions/ANGLE_shader_pixel_local_storage.txt
+@@ -346,6 +346,10 @@ Additions to the OpenGL ES Specification, Version 3.0.6
+         draw framebuffer is in an interrupted state. (See section 2.X.2
+         "Interrupting Pixel Local Storage")
+ 
++      * INVALID_FRAMEBUFFER_OPERATION is generated if the draw framebuffer has
++        any attachment, and CheckFramebufferStatus(DRAW_FRAMEBUFFER) is not
++        FRAMEBUFFER_COMPLETE.
++
+       * INVALID_OPERATION is generated if
+         PIXEL_LOCAL_STORAGE_ACTIVE_PLANES_ANGLE is nonzero.
+ 
+diff --git a/src/libANGLE/validationESEXT.cpp b/src/libANGLE/validationESEXT.cpp
+index f1a013bd0a12074b6a5b86a3636ee976f24fdfeb..f38c54cf908d064c1763ea0868c596327deb7df8 100644
+--- a/src/libANGLE/validationESEXT.cpp
++++ b/src/libANGLE/validationESEXT.cpp
+@@ -1935,6 +1935,16 @@ bool ValidateBeginAndRestorePixelLocalStorageGlobalState(const Context *context,
+         return false;
+     }
+ 
++    // INVALID_FRAMEBUFFER_OPERATION is generated if the draw framebuffer has any attachment, and
++    // CheckFramebufferStatus(DRAW_FRAMEBUFFER) is not FRAMEBUFFER_COMPLETE.
++    const FramebufferAttachment *firstAttachment =
++        framebuffer->getState().getFirstNonNullAttachment();
++    if (firstAttachment != nullptr &&
++        !ValidateFramebufferComplete(context, entryPoint, framebuffer))
++    {
++        return false;
++    }
++
+     // INVALID_OPERATION is generated if the value of SAMPLE_BUFFERS is 1 (i.e., if rendering to a
+     // multisampled framebuffer).
+     if (framebuffer->getSamples(context) != 0)
+@@ -2110,8 +2120,6 @@ bool ValidateBeginAndRestorePixelLocalStorageGlobalState(const Context *context,
+         }
+     }
+ 
+-    const FramebufferAttachment *firstAttachment =
+-        framebuffer->getState().getFirstNonNullAttachment();
+     if (firstAttachment)
+     {
+         // INVALID_OPERATION is generated if the draw framebuffer has other attachments, and its
+diff --git a/src/tests/angle_end2end_tests_expectations.txt b/src/tests/angle_end2end_tests_expectations.txt
+index c928d58c274cb5ee240f5b08294ffd53974a3523..2acd080225bd9974bac741f9ae95f0aa7c1621db 100644
+--- a/src/tests/angle_end2end_tests_expectations.txt
++++ b/src/tests/angle_end2end_tests_expectations.txt
+@@ -226,6 +226,8 @@
+ 564530612 WIN QUALCOMM D3D11 : HardenedContextBlendTest.AlphaBlendNoAlphaChannelInSrcAndDst/* = SKIP
+ 564530612 WIN QUALCOMM D3D11 : HardenedContextBlendTest.AlphaBlendNoAlphaChannelInSrcAndDst2/* = SKIP
+ 564530612 WIN QUALCOMM D3D11 : HardenedContextBlendTest.AlphaBlendNoAlphaChannelInSrcAndDstArray/* = SKIP
++// Won't fix - driver bug
++580845687 WIN INTEL OPENGL : PixelLocalStorageTest.IncompleteCubeMapAttachment/* = SKIP
+ 
+ 42266241 PIXEL6 VULKAN : VertexAttributeTestES31.MismatchingSignsChangingAttributeType/* = SKIP
+ 42266241 PIXEL6 VULKAN : VertexAttributeTestES31.MismatchingSignsChangingProgramType/* = SKIP
+diff --git a/src/tests/gl_tests/PixelLocalStorageTest.cpp b/src/tests/gl_tests/PixelLocalStorageTest.cpp
+index acdc0ad0cd8b53870ef7daa720250cfb37d78a9f..3b38ef6576420639cc4031468f62c18cb7aa3432 100644
+--- a/src/tests/gl_tests/PixelLocalStorageTest.cpp
++++ b/src/tests/gl_tests/PixelLocalStorageTest.cpp
+@@ -5058,6 +5058,117 @@ TEST_P(PixelLocalStorageTest, EGLRedefineBoundAttachmentsConflict)
+     eglDestroyImageKHR(window->getDisplay(), image);
+ }
+ 
++// Port of poc.html from b/580845687: beginning pixel local storage when a face of a
++// cube-incomplete cube map is attached to the draw framebuffer.
++TEST_P(PixelLocalStorageTest, IncompleteCubeMapAttachment)
++{
++    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_ANGLE_shader_pixel_local_storage"));
++
++    constexpr GLsizei kOldSize = 2048;
++    constexpr GLsizei kNewSize = 1024;
++
++    // 1. Cube map: six kOldSize x kOldSize RGBA8 faces with data, sampled once so ANGLE
++    //    allocates and fills the kOldSize x kOldSize x 6 R8G8B8A8_UNORM VkImage (1 level).
++    GLTexture cube;
++    glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    const std::vector<GLColor> kOldData(kOldSize * kOldSize, GLColor::blue);
++    for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++         ++face)
++    {
++        glTexImage2D(face, 0, GL_RGBA8, kOldSize, kOldSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     kOldData.data());
++    }
++
++    constexpr char kCubeSampleFS[] = R"(#version 300 es
++precision mediump float;
++uniform mediump samplerCube texCube;
++out vec4 my_FragColor;
++void main() {
++    my_FragColor = texture(texCube, vec3(0.0, 0.0, -1.0));
++})";
++    ANGLE_GL_PROGRAM(cubeProgram, essl3_shaders::vs::Simple(), kCubeSampleFS);
++    drawQuad(cubeProgram, essl3_shaders::PositionAttrib(), 0.0f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
++    ASSERT_GL_NO_ERROR();
++
++    // 2. Redefine ONLY the +X face: kNewSize x kNewSize RGB565.
++    const std::vector<GLushort> kNewData(kNewSize * kNewSize, 0xF800u);
++    glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
++    glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, GL_RGB565, kNewSize, kNewSize, 0, GL_RGB,
++                 GL_UNSIGNED_SHORT_5_6_5, kNewData.data());
++    ASSERT_GL_NO_ERROR();
++
++    // 3. Attach the -Z face (layer 5) to a user framebuffer.
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_NEGATIVE_Z,
++                           cube, 0);
++    EXPECT_GLENUM_EQ(GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT,
++                     glCheckFramebufferStatus(GL_FRAMEBUFFER));
++
++    // 4. A texture-backed PLS plane whose size matches the attachment's front-end size.
++    PLSTestTexture plane(GL_RGBA8, kOldSize, kOldSize);
++    glFramebufferTexturePixelLocalStorageANGLE(0, plane, 0, 0, GL_NONE);
++    glDisable(GL_DITHER);
++    ASSERT_GL_NO_ERROR();
++
++    // 5. beginPixelLocalStorageANGLE([GL_LOAD_OP_CLEAR_ANGLE]).
++    //    Because the draw framebuffer has an incomplete cube map attachment, beginning pixel local
++    //    storage must fail with GL_INVALID_FRAMEBUFFER_OPERATION.
++    glBeginPixelLocalStorageANGLE(1, GLenumArray({GL_LOAD_OP_CLEAR_ANGLE}));
++    EXPECT_GL_ERROR(GL_INVALID_FRAMEBUFFER_OPERATION);
++    EXPECT_GL_INTEGER(GL_PIXEL_LOCAL_STORAGE_ACTIVE_PLANES_ANGLE, 0);
++
++    // 6. Complete the cube map again by redefining +X back to kOldSize x kOldSize RGBA8 and verify
++    //    that the framebuffer becomes complete, the -Z face preserved its contents, and pixel
++    //    local storage succeeds.
++    glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
++    glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, GL_RGBA8, kOldSize, kOldSize, 0, GL_RGBA,
++                 GL_UNSIGNED_BYTE, kOldData.data());
++    EXPECT_GLENUM_EQ(GL_FRAMEBUFFER_COMPLETE, glCheckFramebufferStatus(GL_FRAMEBUFFER));
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
++    glBeginPixelLocalStorageANGLE(1, GLenumArray({GL_LOAD_OP_CLEAR_ANGLE}));
++    glEndPixelLocalStorageANGLE(1, GLenumArray({GL_STORE_OP_STORE_ANGLE}));
++    glFinish();
++    ASSERT_GL_NO_ERROR();
++
++    // 7. Also test redefining +X to a larger size than the allocated VkImage and attaching +X.
++    constexpr GLsizei kLargerSize = kOldSize * 2;
++    const std::vector<GLColor> kLargerData(kLargerSize * kLargerSize, GLColor::red);
++    glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, GL_RGBA8, kLargerSize, kLargerSize, 0, GL_RGBA,
++                 GL_UNSIGNED_BYTE, kLargerData.data());
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X,
++                           cube, 0);
++    EXPECT_GLENUM_EQ(GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT,
++                     glCheckFramebufferStatus(GL_FRAMEBUFFER));
++
++    PLSTestTexture largerPlane(GL_RGBA8, kLargerSize, kLargerSize);
++    glFramebufferTexturePixelLocalStorageANGLE(0, largerPlane, 0, 0, GL_NONE);
++    glBeginPixelLocalStorageANGLE(1, GLenumArray({GL_LOAD_OP_CLEAR_ANGLE}));
++    EXPECT_GL_ERROR(GL_INVALID_FRAMEBUFFER_OPERATION);
++    EXPECT_GL_INTEGER(GL_PIXEL_LOCAL_STORAGE_ACTIVE_PLANES_ANGLE, 0);
++
++    // 8. Also test an incomplete cube map whose VkImage has never been allocated (only -Z defined,
++    //    +X undefined).
++    GLTexture unallocatedCube;
++    glBindTexture(GL_TEXTURE_CUBE_MAP, unallocatedCube);
++    glTexImage2D(GL_TEXTURE_CUBE_MAP_NEGATIVE_Z, 0, GL_RGBA8, kNewSize, kNewSize, 0, GL_RGBA,
++                 GL_UNSIGNED_BYTE, kOldData.data());
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_NEGATIVE_Z,
++                           unallocatedCube, 0);
++    EXPECT_GLENUM_EQ(GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT,
++                     glCheckFramebufferStatus(GL_FRAMEBUFFER));
++
++    PLSTestTexture newSizePlane(GL_RGBA8, kNewSize, kNewSize);
++    glFramebufferTexturePixelLocalStorageANGLE(0, newSizePlane, 0, 0, GL_NONE);
++    glBeginPixelLocalStorageANGLE(1, GLenumArray({GL_LOAD_OP_CLEAR_ANGLE}));
++    EXPECT_GL_ERROR(GL_INVALID_FRAMEBUFFER_OPERATION);
++    EXPECT_GL_INTEGER(GL_PIXEL_LOCAL_STORAGE_ACTIVE_PLANES_ANGLE, 0);
++}
++
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(PixelLocalStorageTest);
+ #define PLATFORM(API, BACKEND) API##_##BACKEND()
+ #define PLS_INSTANTIATE_RENDERING_TEST_AND(TEST, API, ...)                                \
+@@ -6514,6 +6625,31 @@ TEST_P(PixelLocalStorageValidationTest, BeginPixelLocalStorageANGLE_framebuffer_
+         "Planes must be less than or equal to GL_MAX_PIXEL_LOCAL_STORAGE_PLANES_ANGLE.");
+     ASSERT_GL_INTEGER(GL_PIXEL_LOCAL_STORAGE_ACTIVE_PLANES_ANGLE, 0);
+ 
++    // INVALID_FRAMEBUFFER_OPERATION is generated if the draw framebuffer has any attachment, and
++    // CheckFramebufferStatus(DRAW_FRAMEBUFFER) is not FRAMEBUFFER_COMPLETE.
++    {
++        GLTexture incompleteTex;
++        glBindTexture(GL_TEXTURE_2D, incompleteTex);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, incompleteTex,
++                               0);
++        glBeginPixelLocalStorageANGLE(1, GLenumArray({GL_DONT_CARE}));
++        EXPECT_GL_SINGLE_ERROR(GL_INVALID_FRAMEBUFFER_OPERATION);
++        EXPECT_GL_SINGLE_ERROR_MSG("Framebuffer is incomplete: Attachment has zero size.");
++        ASSERT_GL_INTEGER(GL_PIXEL_LOCAL_STORAGE_ACTIVE_PLANES_ANGLE, 0);
++
++        GLTexture incompleteCube;
++        glBindTexture(GL_TEXTURE_CUBE_MAP, incompleteCube);
++        glTexImage2D(GL_TEXTURE_CUBE_MAP_NEGATIVE_Z, 0, GL_RGBA8, 100, 100, 0, GL_RGBA,
++                     GL_UNSIGNED_BYTE, nullptr);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_NEGATIVE_Z,
++                               incompleteCube, 0);
++        glBeginPixelLocalStorageANGLE(1, GLenumArray({GL_DONT_CARE}));
++        EXPECT_GL_SINGLE_ERROR(GL_INVALID_FRAMEBUFFER_OPERATION);
++        EXPECT_GL_SINGLE_ERROR_MSG(
++            "Framebuffer is incomplete: Attachment is an incomplete cube map.");
++        ASSERT_GL_INTEGER(GL_PIXEL_LOCAL_STORAGE_ACTIVE_PLANES_ANGLE, 0);
++    }
++
+     // INVALID_FRAMEBUFFER_OPERATION is generated if the draw framebuffer has an image attached to
+     // any color attachment point on or after:
+     //

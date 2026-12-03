@@ -1,0 +1,586 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sarah Rust <sarahrust@google.com>
+Date: Mon, 16 Nov 2026 15:02:15 -0500
+Subject: [ganesh] Enforce 32-bit POT MSAA footprint limit on Imagination GPUs.
+
+Add `GrCaps::fEnforceImageFootprintFitsIn32Bits` and a dimension-aware
+`GrCaps::getRenderTargetSampleCount` overload backed by
+`GrCaps::imageFootprintFitsInto32Bits` to reject multisampled
+render target and dynamic MSAA attachments whose power-of-two-aligned
+color or stencil byte footprint exceeds `UINT32_MAX`.
+Enable this cap for Imagination GPUs in `GrGLCaps` (including ANGLE on
+GL and Vulkan) and `GrVkCaps`, and add unit tests in `GrSurfaceTest`.
+
+Bug: b/584312553
+Bug: b/580868209
+Change-Id: I4bbd9d1647375ed2a24bddc9f95d681f14a2643f
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1430758
+Reviewed-by: Nathan Sanchez <nathanasanchez@google.com>
+Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+Commit-Queue: Sarah Rust <sarahrust@google.com>
+
+diff --git a/include/gpu/ganesh/mock/GrMockTypes.h b/include/gpu/ganesh/mock/GrMockTypes.h
+index d7467d3237b248f114d5c018f23b67ef4de90a52..d6bad21b40a7f856b57bd7c1f9e9b7b68d82b35f 100644
+--- a/include/gpu/ganesh/mock/GrMockTypes.h
++++ b/include/gpu/ganesh/mock/GrMockTypes.h
+@@ -149,6 +149,8 @@ struct GrMockOptions {
+     int fMaxRenderTargetSize = 2048;
+     int fMaxWindowRectangles = 0;
+     int fMaxVertexAttributes = 16;
++    // Simulates drivers that round MSAA attachment dimensions/bpp to powers of two in uint32_t.
++    bool fEnforceImageFootprintFitsIn32Bits = false;
+     std::array<ConfigOptions, kGrColorTypeCnt> fConfigOptions;
+     std::array<ConfigOptions, kSkTextureCompressionTypeCount> fCompressedOptions;
+ 
+diff --git a/src/core/SkSafeMath.h b/src/core/SkSafeMath.h
+index 6c78a9f8b1f0567c7f26ed61136ce6dfe8ca44b6..381284b584de5806d4ca55d4263b26b1ae2a7467 100644
+--- a/src/core/SkSafeMath.h
++++ b/src/core/SkSafeMath.h
+@@ -12,6 +12,7 @@
+ #include "include/private/SkDebug.h" // IWYU pragma: keep
+ #include "include/private/SkTFitsIn.h"
+ 
++#include <bit>
+ #include <cstddef>
+ #include <cstdint>
+ #include <limits>
+@@ -96,6 +97,15 @@ public:
+         return (aligned / alignment) * alignment;
+     }
+ 
++    size_t ceilPow2(size_t x) {
++        constexpr size_t kMaxPow2 = size_t(1) << (std::numeric_limits<size_t>::digits - 1);
++        if (x > kMaxPow2) {
++            fOK = false;
++            return 0;
++        }
++        return std::bit_ceil(x);
++    }
++
+     size_t lcm(size_t a, size_t b) {
+         if (a == 0 || b == 0) {
+             fOK = false;
+diff --git a/src/gpu/ganesh/GrCaps.cpp b/src/gpu/ganesh/GrCaps.cpp
+index cf4c96de0e03c064a1c3df62409a34e361fcf74c..d580000340ded1c572ba4160ed946a06fd75078e 100644
+--- a/src/gpu/ganesh/GrCaps.cpp
++++ b/src/gpu/ganesh/GrCaps.cpp
+@@ -17,13 +17,16 @@
+ #include "include/private/SkDebug.h"
+ #include "include/private/gpu/ganesh/GrTypesPriv.h"
+ #include "src/core/SkCompressedDataUtils.h"
++#include "src/core/SkSafeMath.h"
+ #include "src/gpu/ganesh/GrBackendUtils.h"
+ #include "src/gpu/ganesh/GrRenderTargetProxy.h"
+ #include "src/gpu/ganesh/GrSurface.h"
+ #include "src/gpu/ganesh/GrSurfaceProxy.h"
+ #include "src/gpu/ganesh/GrWindowRectangles.h"
+ 
++#include <algorithm>
+ #include <array>
++#include <cstdint>
+ 
+ GrCaps::GrCaps(const GrContextOptions& options) {
+     fNPOTTextureTileSupport = false;
+@@ -98,6 +101,7 @@ GrCaps::GrCaps(const GrContextOptions& options) {
+     fAvoidReorderingRenderTasks = false;
+     fAvoidDithering = false;
+     fAvoidLineDraws = false;
++    fEnforceImageFootprintFitsIn32Bits = false;
+     fDisablePerspectiveSDFText = false;
+ 
+     fPreferVRAMUseOverFlushes = true;
+@@ -331,6 +335,41 @@ bool GrCaps::canCopySurface(const GrSurfaceProxy* dst, const SkIRect& dstRect,
+     return this->onCanCopySurface(dst, dstRect, src, srcRect);
+ }
+ 
++bool GrCaps::imageFootprintFitsInto32Bits(SkISize dimensions,
++                                          const GrBackendFormat& format,
++                                          int actualSampleCnt) const {
++    // Account for both the color attachment and any multisampled stencil attachment
++    // (e.g. DEPTH24_STENCIL8 = 4 B/px on an R8/RGB565 color target).
++    const size_t stencilBpp = this->avoidStencilBuffers() ? 0 : this->maxStencilBytesPerBlock();
++    const size_t bytesPerBlock = std::max(GrBackendFormatBytesPerBlock(format), stencilBpp);
++    if (dimensions.width() < 1 || dimensions.height() < 1 || bytesPerBlock == 0) {
++        return false;
++    }
++
++    // Round dimensions and texel stride (e.g. RGB8 = 3 B -> 4 B) up to powers of two.
++    SkSafeMath safe;
++    const size_t alignedBpp = safe.ceilPow2(bytesPerBlock);
++    const size_t potW = safe.ceilPow2(static_cast<size_t>(dimensions.width()));
++    const size_t potH = safe.ceilPow2(static_cast<size_t>(dimensions.height()));
++    const size_t potPixels = safe.mul(potW, potH);
++    const size_t bytesPerPixelAllSamples =
++            safe.mul(static_cast<size_t>(actualSampleCnt), alignedBpp);
++    const size_t totalBytes = safe.mul(bytesPerPixelAllSamples, potPixels);
++    (void)safe.castTo<uint32_t>(totalBytes);
++    return safe.ok();
++}
++
++int GrCaps::getRenderTargetSampleCount(int requestedCount,
++                                       const GrBackendFormat& format,
++                                       SkISize dimensions) const {
++    int count = this->getRenderTargetSampleCount(requestedCount, format);
++    if (count > 1 && fEnforceImageFootprintFitsIn32Bits &&
++        !this->imageFootprintFitsInto32Bits(dimensions, format, count)) {
++        return 0;
++    }
++    return count;
++}
++
+ bool GrCaps::validateSurfaceParams(const SkISize& dimensions, const GrBackendFormat& format,
+                                    GrRenderable renderable, int renderTargetSampleCnt,
+                                    skgpu::Mipmapped mipped, GrTextureType textureType) const {
+@@ -356,6 +395,9 @@ bool GrCaps::validateSurfaceParams(const SkISize& dimensions, const GrBackendFor
+         if (dimensions.width() > maxRTSize || dimensions.height() > maxRTSize) {
+             return false;
+         }
++        if (!this->getRenderTargetSampleCount(renderTargetSampleCnt, format, dimensions)) {
++            return false;
++        }
+     } else {
+         // We currently do not support multisampled textures
+         if (renderTargetSampleCnt != 1) {
+@@ -475,8 +517,13 @@ GrDstSampleFlags GrCaps::getDstSampleFlagsForProxy(const GrRenderTargetProxy* rt
+ }
+ 
+ bool GrCaps::supportsDynamicMSAA(const GrRenderTargetProxy* rtProxy) const {
++    const int internalSamples = this->internalMultisampleCount(rtProxy->backendFormat());
+     return rtProxy->numSamples() == 1 &&
+-           this->internalMultisampleCount(rtProxy->backendFormat()) > 1 &&
++           internalSamples > 1 &&
++           (!fEnforceImageFootprintFitsIn32Bits ||
++            this->imageFootprintFitsInto32Bits(rtProxy->backingStoreDimensions(),
++                                               rtProxy->backendFormat(),
++                                               internalSamples)) &&
+            this->onSupportsDynamicMSAA(rtProxy);
+ }
+ 
+diff --git a/src/gpu/ganesh/GrCaps.h b/src/gpu/ganesh/GrCaps.h
+index e86c2f874980fdf3a8065715ab5245d02cc6a626..df83c4d1c69a43ac63fe73123328808498788a14 100644
+--- a/src/gpu/ganesh/GrCaps.h
++++ b/src/gpu/ganesh/GrCaps.h
+@@ -10,6 +10,7 @@
+ 
+ #include "include/core/SkCapabilities.h"
+ #include "include/core/SkRefCnt.h"
++#include "include/core/SkSize.h"
+ #include "include/core/SkTypes.h"
+ #include "include/gpu/GpuTypes.h"
+ #include "include/gpu/ganesh/GrDriverBugWorkarounds.h"
+@@ -289,6 +290,10 @@ public:
+     // sample count is 1 then 1 will be returned if non-MSAA rendering is supported, otherwise 0.
+     // For historical reasons requestedCount==0 is handled identically to requestedCount==1.
+     virtual int getRenderTargetSampleCount(int requestedCount, const GrBackendFormat&) const = 0;
++    // Returns 0 if the requested dimensions and format would exceed device MSAA capabilities.
++    int getRenderTargetSampleCount(int requestedCount,
++                                   const GrBackendFormat&,
++                                   SkISize dimensions) const;
+ 
+     /**
+      * Backends may have restrictions on what types of surfaces support GrGpu::writePixels().
+@@ -589,6 +594,9 @@ protected:
+ #endif
+ 
+     virtual bool onSupportsDynamicMSAA(const GrRenderTargetProxy*) const { return false; }
++    // Maximum bytes-per-pixel of any stencil format Ganesh may attach to a render target, used when
++    // validating multisampled attachment footprints.
++    virtual size_t maxStencilBytesPerBlock() const { return 0; }
+ 
+     std::unique_ptr<GrShaderCaps> fShaderCaps;
+ 
+@@ -642,6 +650,8 @@ protected:
+     bool fAvoidDithering                             : 1;
+     bool fDisablePerspectiveSDFText                  : 1;
+     bool fAvoidLineDraws                             : 1;
++    // Enforce MSAA allocations with 32-bit power-of-two arithmetic.
++    bool fEnforceImageFootprintFitsIn32Bits          : 1;
+ 
+     // ANGLE performance workaround
+     bool fPreferVRAMUseOverFlushes                   : 1;
+@@ -687,6 +697,12 @@ protected:
+ private:
+     void applyOptionsOverrides(const GrContextOptions& options);
+ 
++    // Returns true if an attachment's `samples * alignedBpp * bit_ceil(w) * bit_ceil(h)` byte
++    // footprint fits in uint32_t.
++    bool imageFootprintFitsInto32Bits(SkISize dimensions,
++                                      const GrBackendFormat& format,
++                                      int actualSampleCnt) const;
++
+     virtual void onApplyOptionsOverrides(const GrContextOptions&) {}
+     virtual void onDumpJSON(SkJSONWriter*) const {}
+     virtual bool onSurfaceSupportsWritePixels(const GrSurface*) const = 0;
+diff --git a/src/gpu/ganesh/GrContextThreadSafeProxy.cpp b/src/gpu/ganesh/GrContextThreadSafeProxy.cpp
+index eb5c34e8068217c9054d0f522387d14261957d95..ea179b54db24795e3fe5e222a6fe0c74baf6142a 100644
+--- a/src/gpu/ganesh/GrContextThreadSafeProxy.cpp
++++ b/src/gpu/ganesh/GrContextThreadSafeProxy.cpp
+@@ -96,8 +96,10 @@ GrSurfaceCharacterization GrContextThreadSafeProxy::createCharacterization(
+         return {};
+     }
+ 
+-    sampleCnt = fCaps->getRenderTargetSampleCount(sampleCnt, backendFormat);
+-    SkASSERT(sampleCnt);
++    sampleCnt = fCaps->getRenderTargetSampleCount(sampleCnt, backendFormat, ii.dimensions());
++    if (!sampleCnt) {
++        return {};
++    }
+ 
+     if (willUseGLFBO0 && isTextureable) {
+         return {};
+diff --git a/src/gpu/ganesh/GrGpu.cpp b/src/gpu/ganesh/GrGpu.cpp
+index cc139eb56b3d371df182930fc3d9ca7169aa3401..6ec0da430c68790534aa0a747b7c82d59c97410f 100644
+--- a/src/gpu/ganesh/GrGpu.cpp
++++ b/src/gpu/ganesh/GrGpu.cpp
+@@ -355,6 +355,11 @@ sk_sp<GrTexture> GrGpu::wrapRenderableBackendTexture(const GrBackendTexture& bac
+         backendTex.height() > caps->maxRenderTargetSize()) {
+         return nullptr;
+     }
++    sampleCnt = caps->getRenderTargetSampleCount(
++            sampleCnt, backendTex.getBackendFormat(), backendTex.dimensions());
++    if (!sampleCnt) {
++        return nullptr;
++    }
+     sk_sp<GrTexture> tex =
+             this->onWrapRenderableBackendTexture(backendTex, sampleCnt, ownership, cacheable);
+     SkASSERT(!tex || tex->asRenderTarget());
+@@ -369,7 +374,11 @@ sk_sp<GrRenderTarget> GrGpu::wrapBackendRenderTarget(const GrBackendRenderTarget
+ 
+     const GrCaps* caps = this->caps();
+ 
+-    if (!caps->isFormatRenderable(backendRT.getBackendFormat(), backendRT.sampleCnt())) {
++    // Check that the format is renderable and that any multisampled attachment (including a
++    // Skia-managed stencil companion) fits within the 32-bit byte limit.
++    if (!caps->isFormatRenderable(backendRT.getBackendFormat(), backendRT.sampleCnt()) ||
++        !caps->getRenderTargetSampleCount(
++                backendRT.sampleCnt(), backendRT.getBackendFormat(), backendRT.dimensions())) {
+         return nullptr;
+     }
+ 
+diff --git a/src/gpu/ganesh/GrProxyProvider.cpp b/src/gpu/ganesh/GrProxyProvider.cpp
+index 652709e686d2348a8313a19c9c06f97b88ed2c59..eed74e31bce6d7b2f09faa1340be9a4fb04110cc 100644
+--- a/src/gpu/ganesh/GrProxyProvider.cpp
++++ b/src/gpu/ganesh/GrProxyProvider.cpp
+@@ -696,8 +696,11 @@ sk_sp<GrTextureProxy> GrProxyProvider::wrapRenderableBackendTexture(
+ 
+     GrResourceProvider* resourceProvider = direct->priv().resourceProvider();
+ 
+-    sampleCnt = caps->getRenderTargetSampleCount(sampleCnt, backendTex.getBackendFormat());
+-    SkASSERT(sampleCnt);
++    sampleCnt = caps->getRenderTargetSampleCount(
++            sampleCnt, backendTex.getBackendFormat(), backendTex.dimensions());
++    if (!sampleCnt) {
++        return nullptr;
++    }
+ 
+     sk_sp<GrTexture> tex = resourceProvider->wrapRenderableBackendTexture(
+             backendTex, sampleCnt, ownership, cacheable);
+diff --git a/src/gpu/ganesh/gl/GrGLCaps.cpp b/src/gpu/ganesh/gl/GrGLCaps.cpp
+index b7b863fb30bcf7876b2b73fc02316b701dcd399e..74e36bc9906cf1c15cb197de2e043129cdc28de3 100644
+--- a/src/gpu/ganesh/gl/GrGLCaps.cpp
++++ b/src/gpu/ganesh/gl/GrGLCaps.cpp
+@@ -4113,6 +4113,13 @@ void GrGLCaps::applyDriverCorrectnessWorkarounds(const GrGLContextInfo& ctxInfo,
+         fTransferPixelsToRowBytesSupport = false;
+     }
+ 
++    // Check MSAA allocation sizes using 32-bit power-of-two arithmetic
++    if (ctxInfo.vendor() == GrGLVendor::kImagination ||
++        ctxInfo.angleVendor() == GrGLVendor::kImagination ||
++        ctxInfo.driver() == GrGLDriver::kImagination) {
++        fEnforceImageFootprintFitsIn32Bits = true;
++    }
++
+     // Using MIPs on this GPU seems to be a source of trouble.
+     if (ctxInfo.renderer() == GrGLRenderer::kPowerVR54x) {
+         fMipmapSupport = false;
+@@ -5370,6 +5377,16 @@ bool GrGLCaps::onSupportsDynamicMSAA(const GrRenderTargetProxy* rtProxy) const {
+     return !fDisallowDynamicMSAA;
+ }
+ 
++size_t GrGLCaps::maxStencilBytesPerBlock() const {
++    // GL probes candidate stencil formats lazily when attaching to an FBO, so conservatively use
++    // the largest supported stencil format (e.g. DEPTH24_STENCIL8 = 4 B/px).
++    size_t maxBytes = 0;
++    for (GrGLFormat format : fStencilFormats) {
++        maxBytes = std::max(maxBytes, GrGLFormatBytesPerBlock(format));
++    }
++    return maxBytes;
++}
++
+ uint64_t GrGLCaps::computeFormatKey(const GrBackendFormat& format) const {
+     auto glFormat = GrBackendFormats::AsGLFormat(format);
+     return (uint64_t)(glFormat);
+diff --git a/src/gpu/ganesh/gl/GrGLCaps.h b/src/gpu/ganesh/gl/GrGLCaps.h
+index bd541490dc941099eee9f0e451f861d369aab59c..a0b1415cea0352b886049f17126470b6fea0a998 100644
+--- a/src/gpu/ganesh/gl/GrGLCaps.h
++++ b/src/gpu/ganesh/gl/GrGLCaps.h
+@@ -603,6 +603,7 @@ private:
+     GrDstSampleFlags onGetDstSampleFlagsForProxy(const GrRenderTargetProxy*) const override;
+ 
+     bool onSupportsDynamicMSAA(const GrRenderTargetProxy*) const override;
++    size_t maxStencilBytesPerBlock() const override;
+ 
+     GrGLStandard fStandard = kNone_GrGLStandard;
+ 
+diff --git a/src/gpu/ganesh/gl/GrGLUtil.cpp b/src/gpu/ganesh/gl/GrGLUtil.cpp
+index 76f7d5baf3a1b1ca0cdb350654ae3f01b0a5d135..9ae851d95113ec94f973bd2b19f6cc2e8cc38abf 100644
+--- a/src/gpu/ganesh/gl/GrGLUtil.cpp
++++ b/src/gpu/ganesh/gl/GrGLUtil.cpp
+@@ -668,6 +668,9 @@ static GrGLVendor get_angle_vulkan_vendor(const char* innerString) {
+     if (strstr(innerString, "ARM")) {
+         return GrGLVendor::kARM;
+     }
++    if (strstr(innerString, "Imagination")) {
++        return GrGLVendor::kImagination;
++    }
+ 
+     return GrGLVendor::kOther;
+ }
+diff --git a/src/gpu/ganesh/mock/GrMockCaps.h b/src/gpu/ganesh/mock/GrMockCaps.h
+index 75e604f354f6c2acece1d5a438b9f5ef0b96b391..267baf1f486409b4d82cb48ba381681a99f0e1cc 100644
+--- a/src/gpu/ganesh/mock/GrMockCaps.h
++++ b/src/gpu/ganesh/mock/GrMockCaps.h
+@@ -51,6 +51,7 @@ public:
+         fMaxVertexAttributes = options.fMaxVertexAttributes;
+         fSampleLocationsSupport = true;
+         fSupportsProtectedContent = true;
++        fEnforceImageFootprintFitsIn32Bits = options.fEnforceImageFootprintFitsIn32Bits;
+ 
+         fShaderCaps = std::make_unique<GrShaderCaps>();
+         fShaderCaps->fIntegerSupport = options.fIntegerSupport;
+diff --git a/src/gpu/ganesh/vk/GrVkCaps.cpp b/src/gpu/ganesh/vk/GrVkCaps.cpp
+index 50d144d9cc1e567ba3d68860b5d1f97be9076588..56b6c29c704576ef8c4bec3b9793f7d2efab0338 100644
+--- a/src/gpu/ganesh/vk/GrVkCaps.cpp
++++ b/src/gpu/ganesh/vk/GrVkCaps.cpp
+@@ -599,6 +599,12 @@ void GrVkCaps::applyDriverCorrectnessWorkarounds(const GrContextOptions& context
+     // GrCaps workarounds
+     ////////////////////////////////////////////////////////////////////////////
+ 
++    // Check MSAA sample allocation using 32-bit power-of-two arithmetic
++    // when MSAA is enabled via `fAllowMSAAOnImagination`.
++    if (skgpu::kImagination_VkVendor == properties.vendorID) {
++        fEnforceImageFootprintFitsIn32Bits = true;
++    }
++
+     if (skgpu::kARM_VkVendor == properties.vendorID) {
+         fAvoidWritePixelsFastPath = true; // bugs.skia.org/8064
+     }
+@@ -1851,6 +1857,11 @@ bool GrVkCaps::onSupportsDynamicMSAA(const GrRenderTargetProxy* rtProxy) const {
+            rtProxy->numSamples() == 1;
+ }
+ 
++size_t GrVkCaps::maxStencilBytesPerBlock() const {
++    // Vulkan selects a single preferred stencil format up front during caps initialization.
++    return skgpu::VkFormatBytesPerBlock(fPreferredStencilFormat);
++}
++
+ bool GrVkCaps::renderTargetSupportsDiscardableMSAA(const GrVkRenderTarget* rt) const {
+     return rt->resolveAttachment() &&
+            rt->resolveAttachment()->supportsInputAttachmentUsage() &&
+diff --git a/src/gpu/ganesh/vk/GrVkCaps.h b/src/gpu/ganesh/vk/GrVkCaps.h
+index bf7f2f263df1ca9b11801ac782fbe7a1bef7ddd4..a3bcb13ab01011c1d5b25f15dd884231ca40fff1 100644
+--- a/src/gpu/ganesh/vk/GrVkCaps.h
++++ b/src/gpu/ganesh/vk/GrVkCaps.h
+@@ -389,6 +389,7 @@ private:
+     GrDstSampleFlags onGetDstSampleFlagsForProxy(const GrRenderTargetProxy*) const override;
+ 
+     bool onSupportsDynamicMSAA(const GrRenderTargetProxy*) const override;
++    size_t maxStencilBytesPerBlock() const override;
+ 
+     // ColorTypeInfo for a specific format
+     struct ColorTypeInfo {
+diff --git a/tests/GrSurfaceTest.cpp b/tests/GrSurfaceTest.cpp
+index d882f13d9d68f4798dac8e0ee9e59fdebaa35e8b..b877d1db10b6adf6b4379c49bef198990d947154 100644
+--- a/tests/GrSurfaceTest.cpp
++++ b/tests/GrSurfaceTest.cpp
+@@ -18,14 +18,21 @@
+ #include "include/core/SkSamplingOptions.h"
+ #include "include/core/SkSize.h"
+ #include "include/core/SkString.h"
++#include "include/core/SkSurface.h"
++#include "include/core/SkSurfaceProps.h"
+ #include "include/core/SkTextureCompressionType.h"
+ #include "include/core/SkTypes.h"
+ #include "include/gpu/GpuTypes.h"
+ #include "include/gpu/ganesh/GrBackendSurface.h"
+ #include "include/gpu/ganesh/GrContextOptions.h"
++#include "include/gpu/ganesh/GrContextThreadSafeProxy.h"
+ #include "include/gpu/ganesh/GrDirectContext.h"
+ #include "include/gpu/ganesh/GrTypes.h"
++#include "include/gpu/ganesh/SkSurfaceGanesh.h"
++#include "include/gpu/ganesh/mock/GrMockBackendSurface.h"
++#include "include/gpu/ganesh/mock/GrMockTypes.h"
+ #include "include/private/SkTo.h"
++#include "include/private/chromium/GrSurfaceCharacterization.h"
+ #include "include/private/gpu/ganesh/GrTypesPriv.h"
+ #include "src/core/SkAutoPixmapStorage.h"
+ #include "src/core/SkCompressedDataUtils.h"
+@@ -33,6 +40,7 @@
+ #include "src/gpu/SkBackingFit.h"
+ #include "src/gpu/Swizzle.h"
+ #include "src/gpu/ganesh/GrBackendUtils.h"
++#include "src/gpu/ganesh/GrCanvas.h"
+ #include "src/gpu/ganesh/GrCaps.h"
+ #include "src/gpu/ganesh/GrColorInfo.h"
+ #include "src/gpu/ganesh/GrDataUtils.h"
+@@ -41,6 +49,7 @@
+ #include "src/gpu/ganesh/GrImageInfo.h"
+ #include "src/gpu/ganesh/GrProxyProvider.h"
+ #include "src/gpu/ganesh/GrRenderTarget.h"
++#include "src/gpu/ganesh/GrRenderTargetProxy.h"
+ #include "src/gpu/ganesh/GrResourceCache.h"
+ #include "src/gpu/ganesh/GrResourceProvider.h"
+ #include "src/gpu/ganesh/GrSamplerState.h"
+@@ -540,3 +549,122 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ReadOnlyTexture,
+         }
+     }
+ }
++
++// Regression test verifying that multisampled attachments whose power-of-two byte footprint
++// (`samples * alignedBpp * bit_ceil(w) * bit_ceil(h)`) exceeds UINT32_MAX are rejected when
++// `fEnforceImageFootprintFitsIn32Bits` is enabled.
++DEF_TEST(GrSurfaceMultisamplePOTLimit, reporter) {
++    using Renderability = GrMockOptions::ConfigOptions::Renderability;
++
++    GrMockOptions mockOptions;
++    mockOptions.fMaxTextureSize = 16384;
++    mockOptions.fMaxRenderTargetSize = 16384;
++    mockOptions.fEnforceImageFootprintFitsIn32Bits = true;
++    mockOptions.fConfigOptions[(int)GrColorType::kRGBA_8888].fRenderability = Renderability::kMSAA;
++    mockOptions.fConfigOptions[(int)GrColorType::kRGBA_8888].fTexturable = true;
++    mockOptions.fConfigOptions[(int)GrColorType::kRGBA_F16].fRenderability = Renderability::kMSAA;
++    mockOptions.fConfigOptions[(int)GrColorType::kRGBA_F16].fTexturable = true;
++
++    GrContextOptions ctxOptions;
++    ctxOptions.fInternalMultisampleCount = 4;
++
++    sk_sp<GrDirectContext> dContext = GrDirectContext::MakeMock(&mockOptions, ctxOptions);
++    REPORTER_ASSERT(reporter, dContext);
++    if (!dContext) {
++        return;
++    }
++
++    const GrCaps* caps = dContext->priv().caps();
++    const GrBackendFormat rgbaFormat =
++            caps->getDefaultBackendFormat(GrColorType::kRGBA_8888, GrRenderable::kYes);
++    const SkImageInfo rgba8193x8192 =
++            SkImageInfo::Make(8193, 8192, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
++    const SkImageInfo rgba8193x8193 =
++            SkImageInfo::Make(8193, 8193, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
++
++    // 1. RenderTarget (`validateSurfaceParams`):
++    // 8193x8192 @ 4x RGBA8 (2^31 B) and 8193x8193 @ 1x fit; 8193x8193 @ 4x RGBA8 (2^32 B) and
++    // 8193x8192 @ 4x RGBA_F16 (2^32 B) exceed UINT32_MAX.
++    REPORTER_ASSERT(reporter,
++                    SkSurfaces::RenderTarget(
++                            dContext.get(), skgpu::Budgeted::kNo, rgba8193x8192, 4, nullptr));
++    REPORTER_ASSERT(reporter,
++                    !SkSurfaces::RenderTarget(
++                            dContext.get(), skgpu::Budgeted::kNo, rgba8193x8193, 4, nullptr));
++    REPORTER_ASSERT(reporter,
++                    SkSurfaces::RenderTarget(
++                            dContext.get(), skgpu::Budgeted::kNo, rgba8193x8193, 1, nullptr));
++    REPORTER_ASSERT(
++            reporter,
++            !SkSurfaces::RenderTarget(
++                    dContext.get(),
++                    skgpu::Budgeted::kNo,
++                    SkImageInfo::Make(8193, 8192, kRGBA_F16_SkColorType, kPremul_SkAlphaType),
++                    4,
++                    nullptr));
++
++    // 2. WrapBackendTexture + supportsDynamicMSAA:
++    // 8193x8193 fails with sampleCnt=4, and succeeds at sampleCnt=1 with dynamic MSAA disabled.
++    GrBackendTexture beTex8193 = dContext->createBackendTexture(
++            8193, 8193, kRGBA_8888_SkColorType, skgpu::Mipmapped::kNo, GrRenderable::kYes);
++    REPORTER_ASSERT(reporter, beTex8193.isValid());
++    REPORTER_ASSERT(reporter,
++                    !SkSurfaces::WrapBackendTexture(dContext.get(),
++                                                    beTex8193,
++                                                    kTopLeft_GrSurfaceOrigin,
++                                                    /*sampleCnt=*/4,
++                                                    kRGBA_8888_SkColorType,
++                                                    /*colorSpace=*/nullptr,
++                                                    /*surfaceProps=*/nullptr));
++    auto wrappedSingle = SkSurfaces::WrapBackendTexture(dContext.get(),
++                                                        beTex8193,
++                                                        kTopLeft_GrSurfaceOrigin,
++                                                        /*sampleCnt=*/1,
++                                                        kRGBA_8888_SkColorType,
++                                                        /*colorSpace=*/nullptr,
++                                                        /*surfaceProps=*/nullptr);
++    REPORTER_ASSERT(reporter, wrappedSingle);
++    if (wrappedSingle) {
++        auto* rtp = skgpu::ganesh::TopDeviceTargetProxy(wrappedSingle->getCanvas());
++        REPORTER_ASSERT(reporter, rtp && !caps->supportsDynamicMSAA(rtp));
++    }
++    wrappedSingle.reset();
++    dContext->deleteBackendTexture(beTex8193);
++
++    // 3. WrapBackendRenderTarget & DDL createCharacterization:
++    GrMockRenderTargetInfo mockRTInfo(GrColorType::kRGBA_8888, /*id=*/1);
++    GrBackendRenderTarget beRT8193 =
++            GrBackendRenderTargets::MakeMock(8193, 8193, /*sampleCnt=*/4, 0, mockRTInfo);
++    REPORTER_ASSERT(reporter,
++                    !SkSurfaces::WrapBackendRenderTarget(dContext.get(),
++                                                         beRT8193,
++                                                         kTopLeft_GrSurfaceOrigin,
++                                                         kRGBA_8888_SkColorType,
++                                                         /*colorSpace=*/nullptr,
++                                                         /*surfaceProps=*/nullptr));
++
++    SkSurfaceProps props;
++    auto invalidChar = dContext->threadSafeProxy()->createCharacterization(
++            /*cacheMaxResourceBytes=*/0,
++            rgba8193x8193,
++            rgbaFormat,
++            /*sampleCount=*/4,
++            kTopLeft_GrSurfaceOrigin,
++            props,
++            skgpu::Mipmapped::kNo);
++    REPORTER_ASSERT(reporter, !invalidChar.isValid());
++
++    // 4. When `fEnforceImageFootprintFitsIn32Bits` is unset, 8193x8193 @ 4x RGBA8 is allowed.
++    mockOptions.fEnforceImageFootprintFitsIn32Bits = false;
++    sk_sp<GrDirectContext> unrestrictedContext =
++            GrDirectContext::MakeMock(&mockOptions, ctxOptions);
++    REPORTER_ASSERT(reporter, unrestrictedContext);
++    if (unrestrictedContext) {
++        REPORTER_ASSERT(reporter,
++                        SkSurfaces::RenderTarget(unrestrictedContext.get(),
++                                                 skgpu::Budgeted::kNo,
++                                                 rgba8193x8193,
++                                                 /*sampleCount=*/4,
++                                                 nullptr));
++    }
++}
+diff --git a/tests/SafeMathTest.cpp b/tests/SafeMathTest.cpp
+index f40e06ca0b73b8d808efe7b5ffea41e8ce36bba1..791f94cb435abc1b248eed8ace3e8df06e2021f6 100644
+--- a/tests/SafeMathTest.cpp
++++ b/tests/SafeMathTest.cpp
+@@ -133,3 +133,25 @@ DEF_TEST(SafeMath_Int_Failure, r) {
+     (void)safe.modInt(minInt, -1);
+     REPORTER_ASSERT(r, !safe.ok());
+ }
++
++DEF_TEST(SafeMath_CeilPow2, r) {
++    constexpr size_t max = std::numeric_limits<size_t>::max();
++    constexpr size_t maxPow2 = size_t(1) << (std::numeric_limits<size_t>::digits - 1);
++
++    SkSafeMath safe;
++    REPORTER_ASSERT(r, safe.ceilPow2(0) == 1);
++    REPORTER_ASSERT(r, safe.ceilPow2(1) == 1);
++    REPORTER_ASSERT(r, safe.ceilPow2(2) == 2);
++    REPORTER_ASSERT(r, safe.ceilPow2(3) == 4);
++    REPORTER_ASSERT(r, safe.ceilPow2(8192) == 8192);
++    REPORTER_ASSERT(r, safe.ceilPow2(8193) == 16384);
++    REPORTER_ASSERT(r, safe.ceilPow2(maxPow2) == maxPow2);
++    REPORTER_ASSERT(r, safe.ok());
++
++    (void)safe.ceilPow2(maxPow2 + 1);
++    REPORTER_ASSERT(r, !safe.ok());
++
++    safe = {};
++    (void)safe.ceilPow2(max);
++    REPORTER_ASSERT(r, !safe.ok());
++}
