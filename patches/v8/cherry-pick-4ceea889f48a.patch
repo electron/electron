@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Clemens Backes <clemensb@chromium.org>
+Date: Wed, 11 Nov 2026 14:32:18 +0000
+Subject: [wasm][sandbox] Do not allocate last segment in WasmCodePointerTable
+
+`kInvalidWasmCodePointer` (-1) masks to the last entry of the last
+segment (`WasmCodePointer::kIndexSpaceSize - 1`). Disallow allocating
+that final segment in `WasmCodePointerTable::AllocateUninitializedEntry`
+so calls to `kInvalidWasmCodePointer` always hit an unmapped segment.
+
+TAG=agy
+CONV=c1bc3321-2f53-4412-a403-992e85168a27
+
+Bug: 582143775
+Change-Id: I5ea5fdd0a602d339e468fca95a2aeef46f8f576c
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8794329
+Reviewed-by: Jakob Kummerow <jkummerow@chromium.org>
+Commit-Queue: Clemens Backes <clemensb@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111961}
+
+diff --git a/src/wasm/wasm-code-pointer-table-inl.h b/src/wasm/wasm-code-pointer-table-inl.h
+index d305c69ea0fb79e8ed84416fa24b8baee5f18ecd..fcb3752c00f281b268cdfc808c4613403e32f590 100644
+--- a/src/wasm/wasm-code-pointer-table-inl.h
++++ b/src/wasm/wasm-code-pointer-table-inl.h
+@@ -123,6 +123,13 @@ WasmCodePointer WasmCodePointerTable::AllocateUninitializedEntry() {
+ 
+     // Freelist is (still) empty so extend this space by another segment.
+     auto [segment, freelist] = AllocateAndInitializeSegment();
++    // Do not allocate the last segment, as `kInvalidWasmCodePointer` (-1) masks
++    // to its last entry (`kIndexSpaceSize - 1`) and must remain unmapped so
++    // calls to invalid code pointers reliably crash.
++    if (segment.last_entry() == WasmCodePointer::kIndexSpaceSize - 1) {
++      V8::FatalProcessOutOfMemory(
++          nullptr, "WasmCodePointerTable::AllocateUninitializedEntry");
++    }
+ 
+     // Take out the first entry before we link it to the freelist_head.
+     allocated_entry = AllocateEntryFromFreelistNonAtomic(&freelist);

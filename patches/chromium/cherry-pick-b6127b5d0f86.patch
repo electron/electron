@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Phillips <robertphillips@google.com>
+Date: Mon, 16 Nov 2026 10:05:36 -0800
+Subject: Add SK_LEGACY_SPECIAL_IMAGE_SAMPLING #define to stage Skia bug fix
+
+Bug: 574217654
+Change-Id: If1b282298be70fc2fde9acd7a6742aa6a9ccd828
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8825105
+Reviewed-by: Thomas Smith <thomsmit@google.com>
+Commit-Queue: Robert Phillips <robertphillips@google.com>
+Cr-Commit-Position: refs/heads/main@{#1745827}
+
+Electron adaptation notes (45-x-y): SkUserConfig.h on 45-x-y lacks the neighbouring SK_LEGACY_LINEAR_INSET/SK_ENABLE_YUVA_PACKED_422/SK_LEGACY_SCISSOR defines, so only SK_LEGACY_SPECIAL_IMAGE_SAMPLING is added. The Skia fix this stages (skia 1409916) reached 45-x-y through the M156 merge 1429758, which carries no SK_LEGACY_SPECIAL_IMAGE_SAMPLING guard, so the define is inert on this branch and kept only for fidelity with upstream.
+
+diff --git a/skia/config/SkUserConfig.h b/skia/config/SkUserConfig.h
+index fe1ba045a1b804fc77da9dee1b99f87777f77382..0eef29152c230b35bec6cfe7d8a8a43383b4ff18 100644
+--- a/skia/config/SkUserConfig.h
++++ b/skia/config/SkUserConfig.h
+@@ -149,6 +149,8 @@ SK_API void SkLog_FileLine(const char* file,
+ 
+ #define SK_DISABLE_GRAPHITE_NONINTEGRAL_VARYINGS_FLAT_INTERPOLATION
+ 
++#define SK_LEGACY_SPECIAL_IMAGE_SAMPLING
++
+ ///////////////////////// Imported from BUILD.gn and skia_common.gypi
+ 
+ /* In some places Skia can use static initializers for global initialization,

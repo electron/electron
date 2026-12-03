@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leszek Swirski <leszeks@chromium.org>
+Date: Fri, 6 Nov 2026 13:21:40 +0100
+Subject: [execution] DCHECK frame-type marker invariants on JS frames
+
+Assert in StackFrameIterator::ComputeStackFrameType that Baseline and
+TurboFan JS frames never carry a StackFrame::Type marker in their
+context slot, and that interpreter/baseline entry trampoline frames only
+carry an INTERNAL marker (analogous to Maglev frames calling into the
+runtime for tiering or stack checks). This makes frame-marker
+corruptions fail immediately in debug builds instead of misclassifying
+JS frames during stack iteration.
+
+TAG=agy
+CONV=afba8481-2953-43f8-96ea-f77f55676397
+
+Bug: 581085117
+Change-Id: Ib9438fd57bb888711236f2a0df9f301230c796b6
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8754047
+Auto-Submit: Leszek Swirski <leszeks@chromium.org>
+Commit-Queue: Leszek Swirski <leszeks@chromium.org>
+Reviewed-by: Patrick Thier <pthier@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112083}
+
+diff --git a/src/execution/frames.cc b/src/execution/frames.cc
+index 12cadd2327239004b5be6e71ad6207dc196b4ff9..4bf69e2afa19c1165a55d804bb9053f6521c02d2 100644
+--- a/src/execution/frames.cc
++++ b/src/execution/frames.cc
+@@ -978,10 +978,21 @@ StackFrame::Type StackFrameIterator::ComputeStackFrameType(
+     case CodeKind::BUILTIN:
+     case CodeKind::FOR_TESTING:
+     case CodeKind::FOR_TESTING_JS: {
+-      if (StackFrame::IsTypeMarker(marker)) break;
++      if (StackFrame::IsTypeMarker(marker)) {
++        // An INTERNAL frame can be set up with an associated interpreter or
++        // baseline entry trampoline code object when calling into runtime to
++        // handle tiering or stack checks.
++        DCHECK_IMPLIES(
++            lookup_result.value()->is_interpreter_trampoline_builtin() ||
++                lookup_result.value()->is_baseline_trampoline_builtin(),
++            StackFrame::MarkerToType(marker) == StackFrame::INTERNAL);
++        DCHECK(!lookup_result.value()->is_baseline_leave_frame_builtin());
++        break;
++      }
+       return ComputeBuiltinFrameType(lookup_result.value());
+     }
+     case CodeKind::BASELINE:
++      DCHECK(!StackFrame::IsTypeMarker(marker));
+       // Baseline code can be deoptimized by DiscardBaselineCodeVisitor.
+       if (lookup_result.value()->marked_for_deoptimization()) {
+         return StackFrame::INTERPRETED;
+@@ -998,6 +1009,7 @@ StackFrame::Type StackFrameIterator::ComputeStackFrameType(
+       }
+       return StackFrame::MAGLEV;
+     case CodeKind::TURBOFAN_JS:
++      DCHECK(!StackFrame::IsTypeMarker(marker));
+       return StackFrame::TURBOFAN_JS;
+ #if V8_ENABLE_WEBASSEMBLY
+     case CodeKind::JS_TO_WASM_FUNCTION:

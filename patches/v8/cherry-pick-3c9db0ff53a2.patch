@@ -1,0 +1,387 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Omer Katz <omerkatz@chromium.org>
+Date: Fri, 13 Nov 2026 16:38:48 +0100
+Subject: [sandbox] Fix parameter count race in JSDispatchEntry initialization
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Previously, JSDispatchEntry::MakeJSDispatchEntry stored entrypoint_
+(clearing kFreeEntryTag) before storing encoded_word_ (containing the
+parameter count). A concurrent reader in GetParameterCount() could
+observe a non-free entrypoint_ while encoded_word_ still held 0 from the
+freelist entry, causing the background compiler to emit a direct call
+with 0 arguments to a dispatch entry that finishes initializing with a
+larger parameter count. Similarly, uninitialized (zero-filled) entries
+in a newly allocated segment had entrypoint_ == kNullAddress and
+IsFreelistEntry() == false with a parameter count of 0 before
+InitializeFreeList() tagged them.
+
+This CL fixes the issue by:
+1. Writing the parameter count (in encoded_word_ / parameter_count_)
+   before publishing entrypoint_ / next_free_entry_ with release
+   ordering in MakeJSDispatchEntry.
+2. Adding IsFreelistOrUninitializedEntry() with acquire ordering to
+   reject both freelist entries and uninitialized (zero-filled) entries
+   in GetParameterCount().
+3. Initializing the parameter count of freelist entries in
+   MakeFreelistEntry to 0xffff (kParameterCountMask / kMaxUInt16) rather
+   than 0 (kDontAdaptArgumentsSentinel) so swept entries never hold a
+   valid parameter count.
+
+Bug: 581561328
+Change-Id: If94ae7085bc6a1e238e7dc9b9afcca7dff4d0935
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8814716
+Reviewed-by: Darius Mercadier <dmercadier@chromium.org>
+Reviewed-by: Olivier Flückiger <olivf@chromium.org>
+Commit-Queue: Omer Katz <omerkatz@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112135}
+
+Electron adaptation notes (45-x-y): JSDispatchEntry on 45-x-y has no LA57 code_object_ field, so MakeJSDispatchEntry()/GetCodePointer()/SetCodeAndEntrypointPointer()/MakeFreelistEntry() received only the non-LA57 parts of the change (release store of encoded_word_, parameter count stored before the entrypoint_/next_free_entry_ release store, IsFreelistOrUninitializedEntry() checks, 0xffff freelist parameter count). register-allocation-phase.h gains only the sync point (PrepareCodeOnBackground is main-only) and both includes use src/common/synchronization-point-support.h.
+
+diff --git a/src/compiler/turboshaft/register-allocation-phase.h b/src/compiler/turboshaft/register-allocation-phase.h
+index 2e37f79e15a0474fe7c3ecfaed1d0a60d4f6363c..ccf076216fd238e9dca977dc3ecb59f578ded3bb 100644
+--- a/src/compiler/turboshaft/register-allocation-phase.h
++++ b/src/compiler/turboshaft/register-allocation-phase.h
+@@ -5,6 +5,7 @@
+ #ifndef V8_COMPILER_TURBOSHAFT_REGISTER_ALLOCATION_PHASE_H_
+ #define V8_COMPILER_TURBOSHAFT_REGISTER_ALLOCATION_PHASE_H_
+ 
++#include "src/common/synchronization-point-support.h"
+ #ifdef BUILTIN_BLOCK_POSITION
+ #include "src/compiler/backend/block-position.h"
+ #endif
+@@ -217,6 +218,7 @@ struct AssembleCodePhase {
+     CodeGenerator* code_generator = data->code_generator();
+     DCHECK_NOT_NULL(code_generator);
+     code_generator->AssembleCode();
++    SYNCHRONIZATION_POINT_TEST_ONLY("TurboshaftAfterAssembleCode");
+   }
+ };
+ 
+diff --git a/src/sandbox/js-dispatch-table-inl.h b/src/sandbox/js-dispatch-table-inl.h
+index 5566fc682a0d87da388f90e94755f20157a53933..0d735a6763eee047d07c344c149331b436d1416f 100644
+--- a/src/sandbox/js-dispatch-table-inl.h
++++ b/src/sandbox/js-dispatch-table-inl.h
+@@ -10,6 +10,7 @@
+ 
+ #include <atomic>
+ 
++#include "src/common/synchronization-point-support.h"
+ #include "src/builtins/builtins-inl.h"
+ #include "src/common/code-memory-access-inl.h"
+ #include "src/execution/isolate.h"
+@@ -27,6 +28,7 @@ namespace internal {
+ void JSDispatchEntry::MakeJSDispatchEntry(Address object, Address entrypoint,
+                                           uint16_t parameter_count,
+                                           bool mark_as_alive) {
++  DCHECK(IsFreelistEntry());
+   DCHECK_NE(entrypoint, kNullAddress);
+   DCHECK_EQ(object & kHeapObjectTag, 0);
+   DCHECK_EQ((((object - kObjectPointerOffset) << kObjectPointerShift) >>
+@@ -41,22 +43,44 @@ void JSDispatchEntry::MakeJSDispatchEntry(Address object, Address entrypoint,
+                     (parameter_count & kParameterCountMask);
+   DCHECK(!(payload & kMarkingBit));
+   if (mark_as_alive) payload |= kMarkingBit;
++  // Updates to code_object_/encoded_word_ must use release stores (paired with
++  // acquire loads in GetCodePointer()) so that background threads (such as
++  // concurrent marking) that read the Code pointer do not observe an
++  // uninitialized Code object on the heap.
++  //
++  // In addition, the parameter count (in encoded_word_ on 64-bit, or
++  // parameter_count_ on 32-bit) must be written before the release store to
++  // entrypoint_ (on 64-bit) / next_free_entry_ (on 32-bit) transitions the
++  // entry out of the freelist state. Because that final store uses release
++  // ordering (paired with the acquire load in
++  // IsFreelistOrUninitializedEntry()), preceding stores to the parameter count
++  // (even when relaxed) cannot be reordered past it, preventing concurrent
++  // readers in GetParameterCount() from observing a non-free entry with a stale
++  // parameter count.
++  encoded_word_.store(payload, std::memory_order_release);
+ #ifdef V8_TARGET_ARCH_32_BIT
+   parameter_count_.store(parameter_count, std::memory_order_relaxed);
+-  next_free_entry_.store(0, std::memory_order_relaxed);
+-#endif
++#endif  // V8_TARGET_ARCH_32_BIT
++  SYNCHRONIZATION_POINT_TEST_ONLY("JSDispatchEntryMake");
++#ifdef V8_TARGET_ARCH_32_BIT
+   entrypoint_.store(entrypoint, std::memory_order_relaxed);
+-  encoded_word_.store(payload, std::memory_order_release);
+-  DCHECK(!IsFreelistEntry());
++  next_free_entry_.store(0, std::memory_order_release);
++#else
++  entrypoint_.store(entrypoint, std::memory_order_release);
++#endif  // V8_TARGET_ARCH_32_BIT
++  DCHECK(!IsFreelistOrUninitializedEntry());
+ }
+ 
+ Address JSDispatchEntry::GetEntrypoint() const {
+-  DCHECK(!IsFreelistEntry());
++  DCHECK(!IsFreelistOrUninitializedEntry());
+   return entrypoint_.load(std::memory_order_relaxed);
+ }
+ 
+ Address JSDispatchEntry::GetCodePointer() const {
+-  DCHECK(!IsFreelistEntry());
++  DCHECK(!IsFreelistOrUninitializedEntry());
++  // Use acquire loads (paired with release stores in MakeJSDispatchEntry() and
++  // SetCodeAndEntrypointPointer()) to ensure the target Code object's fields on
++  // the heap are visible before dereferencing the returned pointer.
+   // The pointer tag bit (LSB) of the object pointer is used as marking bit,
+   // and so may be 0 or 1 here. As the return value is a tagged pointer, the
+   // bit must be 1 when returned, so we need to set it here.
+@@ -70,11 +94,11 @@ Tagged<Code> JSDispatchEntry::GetCode() const {
+ }
+ 
+ uint16_t JSDispatchEntry::GetParameterCount() const {
+-  // Loading a pointer out of a freed entry will always result in an invalid
+-  // pointer (e.g. upper bits set or nullptr). However, here we're just loading
+-  // an integer (the parameter count), so we probably want to make sure that
+-  // we're not getting that from a freed entry.
+-  CHECK(!IsFreelistEntry());
++  // Loading a pointer out of a freed or uninitialized entry will always result
++  // in an invalid pointer (e.g. upper bits set or nullptr). However, here we're
++  // just loading an integer (the parameter count), so we must ensure that we're
++  // not getting that from a freed or uninitialized (zero-filled) entry.
++  CHECK(!IsFreelistOrUninitializedEntry());
+ #ifdef V8_TARGET_ARCH_32_BIT
+   return parameter_count_.load(std::memory_order_relaxed);
+ #else
+@@ -222,6 +246,7 @@ void JSDispatchEntry::SetCodeAndEntrypointPointer(Address new_object,
+                                                   Address new_entrypoint,
+                                                   Isolate* isolate) {
+   DCHECK_NE(new_entrypoint, kNullAddress);
++
+   Address old_payload = encoded_word_.load(std::memory_order_relaxed);
+   Address marking_bit = old_payload & kMarkingBit;
+   Address parameter_count = old_payload & kParameterCountMask;
+@@ -246,7 +271,7 @@ void JSDispatchEntry::SetCodeAndEntrypointPointer(Address new_object,
+       new_payload = object | marking_bit | parameter_count;
+     }
+   }
+-  DCHECK(!IsFreelistEntry());
++  DCHECK(!IsFreelistOrUninitializedEntry());
+ }
+ 
+ void JSDispatchEntry::SetEntrypointPointer(Address new_entrypoint) {
+@@ -257,13 +282,30 @@ void JSDispatchEntry::SetEntrypointPointer(Address new_entrypoint) {
+ void JSDispatchEntry::MakeFreelistEntry(uint32_t next_entry_index) {
+ #ifdef V8_TARGET_ARCH_64_BIT
+   Address payload = kFreeEntryTag | next_entry_index;
+-  entrypoint_.store(payload, std::memory_order_relaxed);
++  entrypoint_.store(payload, std::memory_order_release);
+ #else
+   // Store index + 1 such that we can use 0 for non-free entries.
+-  next_free_entry_.store(next_entry_index + 1, std::memory_order_relaxed);
++  next_free_entry_.store(next_entry_index + 1, std::memory_order_release);
+   entrypoint_.store(kNullAddress, std::memory_order_relaxed);
+ #endif
+-  encoded_word_.store(kNullAddress, std::memory_order_relaxed);
++  // Set the parameter count to 0xffff (kMaxUInt16 / kParameterCountMask) rather
++  // than 0 (kDontAdaptArgumentsSentinel) while keeping the marking bit and code
++  // pointer bits zeroed. Since 0xffff exceeds Code::kMaxArguments, a freelist
++  // entry never holds a valid parameter count. This prevents two issues:
++  // 1. Concurrent sweeping in GetParameterCount(): if an entry is swept while a
++  //    background compiler thread is between the
++  //    IsFreelistOrUninitializedEntry() check and the parameter count load in
++  //    GetParameterCount(), or if the relaxed store below is reordered before
++  //    the entrypoint_ store on weak memory models, the reader observes 0xffff
++  //    rather than 0.
++  // 2. Direct parameter count loads in generated code (such as
++  //    LoadParameterCountFromJSDispatchTable), which load the 16-bit parameter
++  //    count directly without checking IsFreelistEntry(), will never match an
++  //    expected parameter count of 0 on a freed entry.
++#ifdef V8_TARGET_ARCH_32_BIT
++  parameter_count_.store(kMaxUInt16, std::memory_order_relaxed);
++#endif
++  encoded_word_.store(kParameterCountMask, std::memory_order_relaxed);
+   DCHECK(IsFreelistEntry());
+ }
+ 
+@@ -275,10 +317,20 @@ bool JSDispatchEntry::IsFreelistEntry(Address entrypoint) const {
+ 
+ bool JSDispatchEntry::IsFreelistEntry() const {
+ #ifdef V8_TARGET_ARCH_64_BIT
+-  auto entrypoint = entrypoint_.load(std::memory_order_relaxed);
++  auto entrypoint = entrypoint_.load(std::memory_order_acquire);
+   return IsFreelistEntry(entrypoint);
+ #else
+-  return next_free_entry_.load(std::memory_order_relaxed) != 0;
++  return next_free_entry_.load(std::memory_order_acquire) != 0;
++#endif
++}
++
++bool JSDispatchEntry::IsFreelistOrUninitializedEntry() const {
++#ifdef V8_TARGET_ARCH_64_BIT
++  auto entrypoint = entrypoint_.load(std::memory_order_acquire);
++  return entrypoint == kNullAddress || IsFreelistEntry(entrypoint);
++#else
++  return next_free_entry_.load(std::memory_order_acquire) != 0 ||
++         entrypoint_.load(std::memory_order_acquire) == kNullAddress;
+ #endif
+ }
+ 
+@@ -438,5 +490,4 @@ bool JSDispatchTable::IsCompatibleCode(Tagged<Code> code,
+ }  // namespace internal
+ }  // namespace v8
+ 
+-
+ #endif  // V8_SANDBOX_JS_DISPATCH_TABLE_INL_H_
+diff --git a/src/sandbox/js-dispatch-table.h b/src/sandbox/js-dispatch-table.h
+index 0912c4037ebe9570d992b13c77ac18c0ad5b0094..7e2a2d7a8def9c25847838a3899bdc7cff7e3f97 100644
+--- a/src/sandbox/js-dispatch-table.h
++++ b/src/sandbox/js-dispatch-table.h
+@@ -54,6 +54,9 @@ struct JSDispatchEntry {
+ 
+   // Returns true if this entry is a freelist entry.
+   inline bool IsFreelistEntry() const;
++  // Returns true if this entry is a freelist entry or an uninitialized
++  // (zero-filled) entry.
++  inline bool IsFreelistOrUninitializedEntry() const;
+ #ifdef V8_TARGET_ARCH_64_BIT
+   // Helper to check if an entry is a freelist entry using an already-loaded
+   // entrypoint value.
+diff --git a/test/mjsunit/sandbox/regress-581561328.js b/test/mjsunit/sandbox/regress-581561328.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..903480aacd862d028be3f84dfcac7dc39dff562f
+--- /dev/null
++++ b/test/mjsunit/sandbox/regress-581561328.js
+@@ -0,0 +1,138 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --sandbox-testing --allow-natives-syntax
++// Flags: --turbofan --no-turbolev --no-optimize-on-next-call-optimizes-to-maglev
++
++const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
++const field = (type, name) =>
++    Sandbox.getFieldOffset(Sandbox.getInstanceTypeIdFor(type), name);
++const dispatchOffset = field('JS_FUNCTION_TYPE', 'dispatch_handle');
++const sharedOffset = field('JS_FUNCTION_TYPE', 'shared_function_info');
++const formalCountOffset =
++    field('SHARED_FUNCTION_INFO_TYPE', 'formal_parameter_count');
++const cellOffset = field('JS_FUNCTION_TYPE', 'feedback_cell');
++const valueOffset = field('FEEDBACK_CELL_TYPE', 'value');
++
++function address(object) {
++  return Sandbox.getAddressOf(object) >>> 0;
++}
++function read32(location) {
++  return memory.getUint32(location, true);
++}
++function write32(location, value) {
++  memory.setUint32(location, value >>> 0, true);
++}
++function dispatch(fn) {
++  return read32(address(fn) + dispatchOffset);
++}
++function shared(fn) {
++  return (read32(address(fn) + sharedOffset) - 1) >>> 0;
++}
++function cell(fn) {
++  return (read32(address(fn) + cellOffset) - 1) >>> 0;
++}
++function setDispatch(fn, handle) {
++  write32(address(fn) + dispatchOffset, handle);
++}
++function setFormalCount(fn, value) {
++  memory.setUint16(shared(fn) + formalCountOffset, value, true);
++}
++
++const undefinedTagged = (address(undefined) + 1) >>> 0;
++const retained = [];
++
++function raceSourceTarget() {
++  return 7;
++}
++function reader() {
++  return raceSourceTarget();
++}
++function makeTarget(q0, q1, q2, q3, q4, q5, q6, q7) {
++  let target;
++  for (let i = 0; i < 2; ++i) {
++    target = function targetChild(q0, q1, q2, q3, q4, q5, q6, q7) {
++      q5 = q4;
++      return 0x4242;
++    };
++  }
++  const spare = function(q0, q1, q2, q3, q4, q5, q6, q7) {};
++  return [spare, target];
++}
++
++%NeverOptimizeFunction(raceSourceTarget);
++%EnsureFeedbackVectorForFunction(raceSourceTarget);
++%NeverOptimizeFunction(makeTarget);
++%PrepareFunctionForOptimization(reader);
++reader();
++reader();
++
++const initialPair = makeTarget();
++let donor = initialPair[0];
++const initialTarget = initialPair[1];
++%NeverOptimizeFunction(initialTarget);
++%CompileBaseline(initialTarget);
++initialTarget();
++retained.push(donor, initialTarget);
++
++function newTarget() {
++  write32(cell(makeTarget) + valueOffset, undefinedTagged);
++  setDispatch(makeTarget, dispatch(donor));
++  const pair = makeTarget();
++  donor = pair[0];
++  retained.push(pair[0], pair[1]);
++  return pair[1];
++}
++%NeverOptimizeFunction(newTarget);
++
++const sab = new SharedArrayBuffer(4);
++const sync = new Int32Array(sab);
++const worker = new Worker(function() {
++  onmessage = function(msg) {
++    const sync = new Int32Array(msg.data ?? msg);
++    Atomics.store(sync, 0, 1);
++    Atomics.notify(sync, 0);
++    Atomics.wait(sync, 0, 1);
++
++    %BlockAt("JSDispatchEntryMake", 10000);
++    %BlockAt("TurboshaftAfterAssembleCode", 10000);
++    Atomics.store(sync, 0, 3);
++    Atomics.notify(sync, 0);
++
++    %WaitUntilBlocked("JSDispatchEntryMake", 10000);
++    %Resume("TurboshaftAssembleCode");
++    %WaitUntilBlocked("TurboshaftAfterAssembleCode", 10000);
++    %Resume("TurboshaftAfterAssembleCode");
++    %Resume("JSDispatchEntryMake");
++  };
++}, {type: 'function'});
++
++worker.postMessage(sab);
++Atomics.wait(sync, 0, 0);
++
++newTarget();
++while (((dispatch(donor) >>> 8) & 2047) >= 2045) {
++  newTarget();
++}
++const wantedHandle = ((dispatch(donor) >>> 8) + 1) << 8;
++
++setFormalCount(raceSourceTarget, 0);
++setDispatch(raceSourceTarget, dispatch(Number));
++
++%BlockAt("TurboshaftAssembleCode", 10000);
++%OptimizeFunctionOnNextCall(reader, "concurrent");
++reader();
++%WaitUntilBlocked("TurboshaftAssembleCode", 10000);
++
++setDispatch(raceSourceTarget, wantedHandle);
++
++Atomics.store(sync, 0, 2);
++Atomics.notify(sync, 0);
++Atomics.wait(sync, 0, 2);
++
++newTarget();
++
++%WaitForBackgroundOptimization();
++memory.setInt32(cell(raceSourceTarget) + valueOffset + 8, 0x10000000, true);
++reader();

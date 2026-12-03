@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thibaud Michaud <thibaudm@chromium.org>
+Date: Wed, 18 Nov 2026 15:33:54 +0100
+Subject: [regalloc] Remove dead slot_for_const_range() logic
+
+Since https://crrev.com/c/8815374, FrameState inputs that get renamed to
+constants via EmitIdentity are rewritten to ImmediateOperands in
+InstructionSelector::UpdateRenames (and direct ConstantOp inputs were
+already lowered to immediates or optimized-out slots in
+OperandForDeopt).
+
+Because OperandForDeopt is the only producer of MUST_HAVE_SLOT
+(HasSlotPolicy) operands, constant live ranges can no longer have
+slot-constrained uses. Remove slot_for_const_range() and the on-demand
+constant spilling path in ConstraintBuilder::MeetConstraintsBefore,
+replace them with DCHECKs, and remove the synthetic unit test for
+constant slot reference maps.
+
+Bug: 561995888, 583264297
+Change-Id: Id88622da95b2445cde27cdd07bea117783781c9e
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8816186
+Reviewed-by: Daniel Lehmann <dlehmann@chromium.org>
+Commit-Queue: Thibaud Michaud <thibaudm@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112299}
+
+Electron adaptation notes (45-x-y): The removed slot_for_const_range() block on 45-x-y did not yet contain the main-only reference-map recording lines; the replacement CHECK_IMPLIES is as upstream.
+
+diff --git a/src/compiler/backend/register-allocator.cc b/src/compiler/backend/register-allocator.cc
+index 77fab36ada17a742443789214ae3d728131ee83f..8186b1c4cc4e6b15f04b429f2bc77fb4ffc8b61f 100644
+--- a/src/compiler/backend/register-allocator.cc
++++ b/src/compiler/backend/register-allocator.cc
+@@ -1201,8 +1201,7 @@ RegisterAllocationData::RegisterAllocationData(
+       preassigned_slot_ranges_(zone),
+       spill_state_(code->InstructionBlockCount(), ZoneVector<LiveRange*>(zone),
+                    zone),
+-      tick_counter_(tick_counter),
+-      slot_for_const_range_(zone) {
++      tick_counter_(tick_counter) {
+   if (kFPAliasing == AliasingKind::kCombine) {
+     fixed_float_live_ranges_.resize(
+         kNumberOfFixedRangesPerRegister * this->config()->num_float_registers(),
+@@ -1677,48 +1676,16 @@ void ConstraintBuilder::MeetConstraintsAfter(int instr_index) {
+ void ConstraintBuilder::MeetConstraintsBefore(int instr_index) {
+   Instruction* second = code()->InstructionAt(instr_index);
+   // Handle fixed input operands of second instruction.
+-  ZoneVector<TopLevelLiveRange*>* spilled_consts = nullptr;
+   for (size_t i = 0; i < second->InputCount(); i++) {
+     InstructionOperand* input = second->InputAt(i);
+     if (input->IsImmediate()) {
+       continue;  // Ignore immediates.
+     }
+     UnallocatedOperand* cur_input = UnallocatedOperand::cast(input);
+-    if (cur_input->HasSlotPolicy()) {
+-      TopLevelLiveRange* range =
+-          data()->GetLiveRangeFor(cur_input->virtual_register());
+-      if (range->HasSpillOperand() && range->GetSpillOperand()->IsConstant()) {
+-        bool already_spilled = false;
+-        if (spilled_consts == nullptr) {
+-          spilled_consts =
+-              allocation_zone()->New<ZoneVector<TopLevelLiveRange*>>(
+-                  allocation_zone());
+-        } else {
+-          auto it =
+-              std::find(spilled_consts->begin(), spilled_consts->end(), range);
+-          already_spilled = it != spilled_consts->end();
+-        }
+-        auto it = data()->slot_for_const_range().find(range);
+-        if (it == data()->slot_for_const_range().end()) {
+-          DCHECK(!already_spilled);
+-          int width = ByteWidthForStackSlot(range->representation());
+-          int index = data()->frame()->AllocateSpillSlot(width);
+-          auto* slot = AllocatedOperand::New(allocation_zone(),
+-                                             LocationOperand::STACK_SLOT,
+-                                             range->representation(), index);
+-          it = data()->slot_for_const_range().emplace(range, slot).first;
+-        }
+-        if (!already_spilled) {
+-          auto* slot = it->second;
+-          int input_vreg = cur_input->virtual_register();
+-          UnallocatedOperand input_copy(UnallocatedOperand::REGISTER_OR_SLOT,
+-                                        input_vreg);
+-          // Spill at every use position for simplicity, this case is very rare.
+-          data()->AddGapMove(instr_index, Instruction::END, input_copy, *slot);
+-          spilled_consts->push_back(range);
+-        }
+-      }
+-    }
++    // OperandForDeopt and UpdateRenames lower all constant FrameState inputs to
++    // immediates
++    CHECK_IMPLIES(cur_input->HasSlotPolicy(),
++                  !code()->IsConstant(cur_input->virtual_register()));
+     if (cur_input->HasFixedPolicy()) {
+       int input_vreg = cur_input->virtual_register();
+       UnallocatedOperand input_copy(UnallocatedOperand::REGISTER_OR_SLOT,
+@@ -2445,8 +2412,8 @@ void LiveRangeBuilder::BuildLiveRanges() {
+     // operand assigned.
+     if (range->HasSpillOperand() && range->GetSpillOperand()->IsConstant()) {
+       for (UsePosition* pos : range->positions()) {
+-        if (pos->type() == UsePositionType::kRequiresSlot ||
+-            pos->type() == UsePositionType::kRegisterOrSlotOrConstant) {
++        DCHECK_NE(pos->type(), UsePositionType::kRequiresSlot);
++        if (pos->type() == UsePositionType::kRegisterOrSlotOrConstant) {
+           continue;
+         }
+         UsePositionType new_type = UsePositionType::kRegisterOrSlot;
+@@ -4758,12 +4725,7 @@ void OperandAssigner::CommitAssignment() {
+     if (top_range->IsEmpty()) continue;
+     InstructionOperand spill_operand;
+     if (top_range->HasSpillOperand()) {
+-      auto it = data()->slot_for_const_range().find(top_range);
+-      if (it != data()->slot_for_const_range().end()) {
+-        spill_operand = *it->second;
+-      } else {
+-        spill_operand = *top_range->GetSpillOperand();
+-      }
++      spill_operand = *top_range->GetSpillOperand();
+     } else if (top_range->HasSpillRange()) {
+       spill_operand = top_range->GetSpillRangeOperand();
+     }
+diff --git a/src/compiler/backend/register-allocator.h b/src/compiler/backend/register-allocator.h
+index f97e57ed03fce3fb76d2d72c640523f4e59ca928..cac16cef8a5fd1c003211c0f30bc11fb03b4debd 100644
+--- a/src/compiler/backend/register-allocator.h
++++ b/src/compiler/backend/register-allocator.h
+@@ -337,10 +337,6 @@ class RegisterAllocationData final : public ZoneObject {
+ 
+   TickCounter* tick_counter() { return tick_counter_; }
+ 
+-  ZoneMap<TopLevelLiveRange*, AllocatedOperand*>& slot_for_const_range() {
+-    return slot_for_const_range_;
+-  }
+-
+  private:
+   Zone* const allocation_zone_;
+   Frame* const frame_;
+@@ -366,7 +362,6 @@ class RegisterAllocationData final : public ZoneObject {
+   RangesWithPreassignedSlots preassigned_slot_ranges_;
+   ZoneVector<ZoneVector<LiveRange*>> spill_state_;
+   TickCounter* const tick_counter_;
+-  ZoneMap<TopLevelLiveRange*, AllocatedOperand*> slot_for_const_range_;
+ };
+ 
+ // Representation of the non-empty interval [start,end[.

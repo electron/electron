@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Steven Perron <stevenperron@google.com>
+Date: Mon, 30 Nov 2026 08:15:52 -0800
+Subject: [M158] DEPS: Update DXC to patched branch
+
+Bug: 586388186
+Change-Id: I8bd90bc7ef67a3ca6c93d0bdf4cb25d37dd0984c
+Fixed: 590972104
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/366396
+Reviewed-by: Natalie Chouinard <chouinard@google.com>
+Commit-Queue: Steven Perron <stevenperron@google.com>
+
+Electron adaptation notes (45-x-y): M158 moved the DirectXShaderCompiler
+pin from b3b126afce51 to 08994f26f78a, the M158 DXC branch carrying
+upstream PR 9145. 45-x-y pins DXC at f869e9f3ec34, so this backport
+moves the pin to 7972ddbf566c instead, the M156 DXC branch commit
+(https://chromium-review.googlesource.com/c/external/github.com/microsoft/DirectXShaderCompiler/+/8867682)
+which is f869e9f3ec34 plus the same fix. gclient resolves Dawn's DEPS
+before Electron's patches are applied, so this pin alone does not change
+the checkout; the fix itself is carried as patches/dxc/cherry-pick-7972ddbf566c.patch
+applied to the pinned DXC source.
+
+diff --git a/DEPS b/DEPS
+index 417438fe6fa2169d4967898cd8fc66ae4fd22982..1719139a94432511c4c17510b75351fabdefb18b 100644
+--- a/DEPS
++++ b/DEPS
+@@ -434,7 +434,7 @@ deps = {
+ 
+   # TODO(crbug.com/566128737): Temporarily pin to preview LinAlg version
+   'third_party/directx-shader-compiler/src': {
+-    'url': '{chromium_git}/external/github.com/microsoft/DirectXShaderCompiler@f869e9f3ec345874890bd724d6ecb518a8a522cb',
++    'url': '{chromium_git}/external/github.com/microsoft/DirectXShaderCompiler@7972ddbf566c6f1791035a1185fdc82bbd49ce15',
+   },
+ 
+   'third_party/directx-headers/src': {

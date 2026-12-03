@@ -1,0 +1,394 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sangwhan Moon <sxm@google.com>
+Date: Mon, 30 Nov 2026 17:07:01 -0800
+Subject: [M156] [Media] Fix CueTimeline bugs on synchronous focusout during
+ cue transfer
+
+Removing a focused cue display box via VTTCue::RemoveDisplayTree()
+synchronously dispatches blur/focusout events. If an event listener
+re-adds or transfers the cue between tracks:
+
+- TextTrack::addCue() could proceed with cue->track() re-populated by
+  the focusout listener, leaving the cue registered in multiple
+  tracks/timelines.
+
+- TextTrack::CueWillChange() removed the display tree before updating
+  cue timing fields, allowing a focusout listener to re-insert the cue
+  into CueTimeline::cue_tree_ under the old interval before
+  CueDidChange() inserted the new interval.
+
+- TextTrack::setMode() and CueTimeline::RemoveCues() removed display
+  trees before updating mode_ or detaching all cues in the list.
+
+Guard these synchronous script re-entrancy points so stale raw
+TextTrackCue* intervals cannot remain in CueTimeline::cue_tree_.
+
+(cherry picked from commit b4084eb65420995e000628110c0792bd8477e52d)
+
+Bug: 568371493, 572139051
+Change-Id: I508f71fdb3387dcb3c1226f113af2c5250f46c8d
+
+diff --git a/third_party/blink/renderer/core/html/track/cue_timeline.cc b/third_party/blink/renderer/core/html/track/cue_timeline.cc
+index 8137bd1d92c4e479ce4bf65e8fe51f77cc4a05e6..2f40bed015d506ffe75939a97709bee4137d6378 100644
+--- a/third_party/blink/renderer/core/html/track/cue_timeline.cc
++++ b/third_party/blink/renderer/core/html/track/cue_timeline.cc
+@@ -85,21 +85,43 @@ void CueTimeline::AddCueInternal(TextTrackCue* cue) {
+ }
+ 
+ void CueTimeline::RemoveCues(TextTrack*, const TextTrackCueList* cues) {
+-  for (wtf_size_t i = 0; i < cues->length(); ++i)
+-    RemoveCueInternal(cues->AnonymousIndexedGetter(i));
++  HeapVector<Member<TextTrackCue>> deactivated_cues;
++  for (wtf_size_t i = 0; i < cues->length(); ++i) {
++    TextTrackCue* cue = cues->AnonymousIndexedGetter(i);
++    if (RemoveCueInternal(cue)) {
++      deactivated_cues.push_back(cue);
++    }
++  }
++  // Remove display trees after all cues have been detached from the timeline,
++  // as RemoveDisplayTree() may synchronously dispatch blur/focusout events that
++  // re-enter CueTimeline.
++  for (TextTrackCue* cue : deactivated_cues) {
++    if (!cue->IsActive()) {
++      cue->RemoveDisplayTree(TextTrackCue::kDontNotifyRegion);
++    }
++  }
+   if (!MediaElement().IsShowPosterFlagSet()) {
+     InvokeTimeMarchesOn();
+   }
+ }
+ 
+ void CueTimeline::RemoveCue(TextTrack*, TextTrackCue* cue) {
+-  RemoveCueInternal(cue);
++  if (RemoveCueInternal(cue)) {
++    // Since the cue will be removed from the media element and likely the
++    // TextTrack might also be destructed, notifying the region of the cue
++    // removal shouldn't be done.
++    cue->RemoveDisplayTree(TextTrackCue::kDontNotifyRegion);
++  }
+   if (!MediaElement().IsShowPosterFlagSet()) {
+     InvokeTimeMarchesOn();
+   }
+ }
+ 
+-void CueTimeline::RemoveCueInternal(TextTrackCue* cue) {
++void CueTimeline::WillChangeCue(TextTrack*, TextTrackCue* cue) {
++  RemoveCueInternal(cue);
++}
++
++bool CueTimeline::RemoveCueInternal(TextTrackCue* cue) {
+   newly_introduced_cues_.erase(cue);
+   CueInterval interval = CreateCueInterval(cue);
+   cue_tree_.Remove(interval);
+@@ -109,11 +131,9 @@ void CueTimeline::RemoveCueInternal(TextTrackCue* cue) {
+     DCHECK(cue->IsActive());
+     currently_active_cues_.EraseAt(index);
+     cue->SetIsActive(false);
+-    // Since the cue will be removed from the media element and likely the
+-    // TextTrack might also be destructed, notifying the region of the cue
+-    // removal shouldn't be done.
+-    cue->RemoveDisplayTree(TextTrackCue::kDontNotifyRegion);
++    return true;
+   }
++  return false;
+ }
+ 
+ void CueTimeline::HideCues(TextTrack*, const TextTrackCueList* cues) {
+diff --git a/third_party/blink/renderer/core/html/track/cue_timeline.h b/third_party/blink/renderer/core/html/track/cue_timeline.h
+index 91bd29ec9eb57275844d225e8f98966675ce8032..49265baf1a210ad818efe6d433c09122f0b63b2d 100644
+--- a/third_party/blink/renderer/core/html/track/cue_timeline.h
++++ b/third_party/blink/renderer/core/html/track/cue_timeline.h
+@@ -61,6 +61,7 @@ class CORE_EXPORT CueTimeline final : public GarbageCollected<CueTimeline> {
+   void AddCue(TextTrack*, TextTrackCue*);
+   void RemoveCues(TextTrack*, const TextTrackCueList*);
+   void RemoveCue(TextTrack*, TextTrackCue*);
++  void WillChangeCue(TextTrack*, TextTrackCue*);
+   void HideCues(TextTrack*, const TextTrackCueList*);
+ 
+   const CueList& CurrentlyActiveCues() const { return currently_active_cues_; }
+@@ -87,7 +88,8 @@ class CORE_EXPORT CueTimeline final : public GarbageCollected<CueTimeline> {
+   HTMLMediaElement& MediaElement() const { return *media_element_; }
+ 
+   void AddCueInternal(TextTrackCue*);
+-  void RemoveCueInternal(TextTrackCue*);
++  // Detaches `cue` from the timeline and returns true if it was active.
++  bool RemoveCueInternal(TextTrackCue*);
+   void TimeMarchesOn();
+   void UpdateActiveCuePastAndFutureNodes();
+ 
+diff --git a/third_party/blink/renderer/core/html/track/cue_timeline_test.cc b/third_party/blink/renderer/core/html/track/cue_timeline_test.cc
+index 81a9cecea0dc4aa429c353fb36465624b6a10df1..76f180076d2db5e143c9a5031b4350ec87d93ba1 100644
+--- a/third_party/blink/renderer/core/html/track/cue_timeline_test.cc
++++ b/third_party/blink/renderer/core/html/track/cue_timeline_test.cc
+@@ -4,15 +4,97 @@
+ 
+ #include "third_party/blink/renderer/core/html/track/cue_timeline.h"
+ 
++#include "base/memory/raw_ptr.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/core/dom/element_traversal.h"
++#include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
++#include "third_party/blink/renderer/core/dom/shadow_root.h"
++#include "third_party/blink/renderer/core/html/html_body_element.h"
+ #include "third_party/blink/renderer/core/html/media/html_video_element.h"
+ #include "third_party/blink/renderer/core/html/track/text_track.h"
++#include "third_party/blink/renderer/core/html/track/text_track_cue_list.h"
+ #include "third_party/blink/renderer/core/html/track/text_track_list.h"
++#include "third_party/blink/renderer/core/html/track/vtt/vtt_cue.h"
++#include "third_party/blink/renderer/core/html/track/vtt/vtt_cue_box.h"
++#include "third_party/blink/renderer/core/loader/empty_clients.h"
++#include "third_party/blink/renderer/core/page/focus_controller.h"
++#include "third_party/blink/renderer/core/page/page.h"
+ #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
++#include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "third_party/blink/renderer/platform/heap/thread_state.h"
++#include "third_party/blink/renderer/platform/media/media_player_client.h"
++#include "third_party/blink/renderer/platform/testing/empty_web_media_player.h"
++#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+ #include "third_party/blink/renderer/platform/testing/task_environment.h"
++#include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+ 
+ namespace blink {
+ 
++namespace {
++
++class TestWebMediaPlayer final : public EmptyWebMediaPlayer {
++ public:
++  ReadyState GetReadyState() const override {
++    return kReadyStateHaveEnoughData;
++  }
++  bool HasVideo() const override { return true; }
++  double Duration() const override { return 10.0; }
++  double CurrentTime() const override { return current_time_; }
++  void Seek(double seconds) override { current_time_ = seconds; }
++  WebTimeRanges Seekable() const override { return WebTimeRanges(0.0, 10.0); }
++
++ private:
++  double current_time_ = 0.0;
++};
++
++class TestLocalFrameClient final : public EmptyLocalFrameClient {
++ public:
++  std::unique_ptr<WebMediaPlayer> CreateWebMediaPlayer(
++      HTMLMediaElement&,
++      const WebMediaPlayerSource&,
++      WebMediaPlayerClient* client) override {
++    client_ = static_cast<MediaPlayerClient*>(client);
++    return std::make_unique<TestWebMediaPlayer>();
++  }
++
++  MediaPlayerClient* client() const { return client_; }
++
++ private:
++  raw_ptr<MediaPlayerClient, UnprotectedInRelease | DanglingUntriaged>
++      client_ = nullptr;
++};
++
++class ReentrantFocusoutListener final : public NativeEventListener {
++ public:
++  ReentrantFocusoutListener(TextTrack* target_track, VTTCue* cue)
++      : target_track_(target_track), cue_(cue) {}
++
++  void Invoke(ExecutionContext*, Event*) override {
++    if (invoked_ || !cue_) {
++      return;
++    }
++    invoked_ = true;
++    target_track_->addCue(cue_);
++  }
++
++  void ClearCue() { cue_ = nullptr; }
++  bool invoked() const { return invoked_; }
++
++  void Trace(Visitor* visitor) const override {
++    visitor->Trace(target_track_);
++    visitor->Trace(cue_);
++    NativeEventListener::Trace(visitor);
++  }
++
++ private:
++  Member<TextTrack> target_track_;
++  Member<VTTCue> cue_;
++  bool invoked_ = false;
++};
++
++}  // namespace
++
+ // Regression test: CueEventTimerFired should not crash when poster flag is set.
+ TEST(CueTimelineTest, CueEventTimerFiredWithPosterFlagSet) {
+   test::TaskEnvironment task_environment;
+@@ -35,4 +117,99 @@ TEST(CueTimelineTest, CueEventTimerFiredWithPosterFlagSet) {
+   cue_timeline.CueEventTimerFired(nullptr);
+ }
+ 
++// Regression test for b/568371493: Transferring or re-adding a cue during
++// synchronous focusout dispatch must not leave stale raw pointers in
++// CueTimeline.
++TEST(CueTimelineTest, CueTransferDuringFocusoutDoesNotLeaveStaleCue) {
++  test::TaskEnvironment task_environment;
++  ScopedOmitBlurEventOnElementRemovalForTest omit_blur_on_removal(false);
++
++  Persistent<TestLocalFrameClient> frame_client =
++      MakeGarbageCollected<TestLocalFrameClient>();
++  auto page_holder = std::make_unique<DummyPageHolder>(gfx::Size(800, 600),
++                                                       nullptr, frame_client);
++  page_holder->GetPage().GetFocusController().SetActive(true);
++  page_holder->GetPage().GetFocusController().SetFocused(true);
++
++  Persistent<HTMLVideoElement> video =
++      MakeGarbageCollected<HTMLVideoElement>(page_holder->GetDocument());
++  page_holder->GetDocument().body()->AppendChild(video);
++  video->SetSrc(AtomicString("http://example.com/foo.mp4"));
++  test::RunPendingTasks();
++  ASSERT_NE(frame_client->client(), nullptr);
++  frame_client->client()->ReadyStateChanged();
++
++  video->setCurrentTime(0.5);
++  frame_client->client()->TimeChanged();
++
++  Persistent<TextTrack> track1 = video->addTextTrack(
++      V8TextTrackKind(V8TextTrackKind::Enum::kSubtitles), AtomicString("t1"),
++      AtomicString("en"), ASSERT_NO_EXCEPTION);
++  Persistent<TextTrack> track2 = video->addTextTrack(
++      V8TextTrackKind(V8TextTrackKind::Enum::kSubtitles), AtomicString("t2"),
++      AtomicString("en"), ASSERT_NO_EXCEPTION);
++  track1->SetModeEnum(TextTrackMode::kShowing);
++  track2->SetModeEnum(TextTrackMode::kShowing);
++
++  auto focus_first_cue_box = [&]() {
++    Document& document = page_holder->GetDocument();
++    VTTCueBox* display_box =
++        Traversal<VTTCueBox>::FirstWithin(*video->UserAgentShadowRoot());
++    ASSERT_NE(display_box, nullptr);
++    display_box->setTabIndex(0);
++    document.UpdateStyleAndLayout(DocumentUpdateReason::kTest);
++    display_box->Focus();
++    ASSERT_EQ(document.FocusedElement(), display_box);
++  };
++
++  [&]() {
++    Document& document = page_holder->GetDocument();
++    auto* cue = VTTCue::Create(document, 0.0, 2.0, "cue text");
++    track1->addCue(cue);
++    ASSERT_TRUE(cue->IsActive());
++    focus_first_cue_box();
++
++    // Case 1: Transferring `cue` to `track2` while focused fires `focusout`,
++    // which re-adds `cue` to `track1`.
++    auto* listener1 =
++        MakeGarbageCollected<ReentrantFocusoutListener>(track1, cue);
++    document.addEventListener(event_type_names::kFocusout, listener1, false);
++    track2->addCue(cue);
++    EXPECT_TRUE(listener1->invoked());
++    EXPECT_EQ(cue->track(), track2);
++    EXPECT_EQ(track1->cues()->length(), 0u);
++    EXPECT_EQ(track2->cues()->length(), 1u);
++    listener1->ClearCue();
++
++    // Case 2: Mutating `startTime` while focused fires `focusout`, which
++    // transfers `cue` to `track1`.
++    focus_first_cue_box();
++    auto* listener2 =
++        MakeGarbageCollected<ReentrantFocusoutListener>(track1, cue);
++    document.addEventListener(event_type_names::kFocusout, listener2, false);
++    cue->setStartTime(1.0);
++    EXPECT_TRUE(listener2->invoked());
++    EXPECT_EQ(cue->track(), track1);
++    listener2->ClearCue();
++
++    track1->removeCue(cue, ASSERT_NO_EXCEPTION);
++    track1->SetModeEnum(TextTrackMode::kDisabled);
++    track2->SetModeEnum(TextTrackMode::kDisabled);
++  }();
++
++  test::RunPendingTasks();
++  ThreadState::Current()->CollectAllGarbageForTesting();
++
++  video->setCurrentTime(0.6);
++  frame_client->client()->TimeChanged();
++  EXPECT_TRUE(video->GetCueTimeline().CurrentlyActiveCues().empty());
++
++  video.Clear();
++  track1.Clear();
++  track2.Clear();
++  frame_client.Clear();
++  page_holder.reset();
++  test::RunPendingTasks();
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/html/track/text_track.cc b/third_party/blink/renderer/core/html/track/text_track.cc
+index 83a09d4a80f8d52720a7e1f0e6d5796431ff4162..2655c071d9baae8ad326b615a8a8b176b77aa27f 100644
+--- a/third_party/blink/renderer/core/html/track/text_track.cc
++++ b/third_party/blink/renderer/core/html/track/text_track.cc
+@@ -121,6 +121,8 @@ void TextTrack::setMode(const V8TextTrackMode& mode) {
+   if (mode_ == mode.AsEnum())
+     return;
+ 
++  mode_ = mode.AsEnum();
++
+   if (cues_ && GetCueTimeline()) {
+     // If mode changes to disabled, remove this track's cues from the client
+     // because they will no longer be accessible from the cues() function.
+@@ -130,9 +132,10 @@ void TextTrack::setMode(const V8TextTrackMode& mode) {
+       GetCueTimeline()->HideCues(this, cues_.Get());
+   }
+ 
+-  mode_ = mode.AsEnum();
+-
+-  if (mode != TextTrackMode::kDisabled && GetReadinessState() == kLoaded) {
++  // Recheck `mode_` in case synchronous script (e.g., blur/focusout during
++  // RemoveCues() or HideCues()) changed the track mode.
++  if (mode != TextTrackMode::kDisabled && mode_ == mode &&
++      GetReadinessState() == kLoaded) {
+     if (cues_ && GetCueTimeline())
+       GetCueTimeline()->AddCues(this, cues_.Get());
+   }
+@@ -223,8 +226,11 @@ void TextTrack::addCue(TextTrackCue* cue) {
+ 
+   // 3. If the given cue is in a text track list of cues, then remove cue
+   // from that text track list of cues.
+-  if (TextTrack* cue_track = cue->track())
++  // Loop in case removing the cue's display tree synchronously fires a
++  // blur/focusout event whose listener re-adds `cue` to a track.
++  while (TextTrack* cue_track = cue->track()) {
+     cue_track->removeCue(cue, ASSERT_NO_EXCEPTION);
++  }
+ 
+   // 4. Add cue to the method's TextTrack object's text track's text track list
+   // of cues.
+@@ -280,9 +286,12 @@ void TextTrack::removeCue(TextTrackCue* cue, ExceptionState& exception_state) {
+ 
+ void TextTrack::CueWillChange(TextTrackCue* cue) {
+   // The cue may need to be repositioned in the media element's interval tree,
+-  // may need to be re-rendered, etc, so remove it before the modification...
+-  if (GetCueTimeline())
+-    GetCueTimeline()->RemoveCue(this, cue);
++  // may need to be re-rendered, etc, so detach it from the timeline before the
++  // modification, but defer display tree removal until CueDidChange() so
++  // synchronous blur/focusout events cannot observe the cue mid-mutation.
++  if (GetCueTimeline()) {
++    GetCueTimeline()->WillChangeCue(this, cue);
++  }
+ }
+ 
+ void TextTrack::CueDidChange(TextTrackCue* cue, bool update_cue_index) {
+@@ -296,11 +305,15 @@ void TextTrack::CueDidChange(TextTrackCue* cue, bool update_cue_index) {
+ 
+   // Since a call to cueDidChange is always preceded by a call to
+   // cueWillChange, the cue should no longer be active when we reach this
+-  // point (since it was removed from the timeline in cueWillChange).
++  // point (since it was detached from the timeline in cueWillChange).
+   DCHECK(!cue->IsActive());
+ 
+-  if (mode_ == TextTrackMode::kDisabled)
++  // Removing the display tree may synchronously dispatch blur/focusout events
++  // whose listeners move the cue or disable the track.
++  cue->RemoveDisplayTree(TextTrackCue::kDontNotifyRegion);
++  if (cue->track() != this || mode_ == TextTrackMode::kDisabled) {
+     return;
++  }
+ 
+   // ... and add it back again if the track is enabled.
+   if (GetCueTimeline())

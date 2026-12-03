@@ -1,0 +1,538 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Fredrickson <cfredric@chromium.org>
+Date: Mon, 2 Nov 2026 02:33:35 -0800
+Subject: Propagate DedicatedWorkerHost policies to nested workers
+
+Previously:
+* DedicatedWorkerHost::DidStartScriptLoad() created a local
+  PolicyContainerHost and dropped its reference when the function
+  returned, while DedicatedWorkerHost::CreateNestedDedicatedWorker()
+  passed creator_policies_ instead of the worker's own
+  PolicyContainerPolicies. As a result, any policies from the worker's
+  script response (such as CSP sandbox flags) were lost when creating
+  nested dedicated workers.
+
+This CL:
+* Stores policy_container_host_ on DedicatedWorkerHost when script load
+  starts
+* Guards CreateNestedDedicatedWorker() against calls before
+  DidStartScriptLoad()
+* Passes policy_container_host_->policies() to nested worker factories
+
+Note that this CL does not change the lifetime of the
+PolicyContainerHost, since a scoped_refptr to it was previously stored
+in the mojo pipe's disconnect handler. This just stores an additional
+shared pointer so that DedicatedWorkerHost can still access the
+PolicyContainerHost directly.
+
+Fixed: 573252246
+Change-Id: Ic3afdf332839f772a0c629c1a492da6d81641745
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8563867
+Reviewed-by: Hiroshige Hayashizaki <hiroshige@chromium.org>
+Commit-Queue: Arthur Sonzogni <arthursonzogni@chromium.org>
+Reviewed-by: Arthur Sonzogni <arthursonzogni@chromium.org>
+Auto-Submit: Chris Fredrickson <cfredric@chromium.org>
+Reviewed-by: Takashi Nakayama <tnak@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1732682}
+
+diff --git a/content/browser/worker_host/dedicated_worker_host.cc b/content/browser/worker_host/dedicated_worker_host.cc
+index 9330ef4cda6a907ccb11348f3094e6ee7e759016..c1f329d754d290cf25806bf75a0513c8733df0c8 100644
+--- a/content/browser/worker_host/dedicated_worker_host.cc
++++ b/content/browser/worker_host/dedicated_worker_host.cc
+@@ -605,6 +605,9 @@ void DedicatedWorkerHost::DidStartScriptLoad(
+     ObserveNetworkServiceCrash(GetStoragePartitionImpl());
+   }
+ 
++  policy_container_host_ = base::MakeRefCounted<PolicyContainerHost>(
++      std::move(result->policy_container_policies));
++
+   // Set up the default network loader factory.
+   bool bypass_redirect_checks = false;
+   result->subresource_loader_factories->pending_default_factory() =
+@@ -613,16 +616,13 @@ void DedicatedWorkerHost::DidStartScriptLoad(
+   result->subresource_loader_factories->set_bypass_redirect_checks(
+       bypass_redirect_checks);
+ 
+-  auto policy_container_host = base::MakeRefCounted<PolicyContainerHost>(
+-      std::move(result->policy_container_policies));
+-
+   // A worker sandboxed without `allow-same-origin` has an opaque origin and
+   // is not eligible to use service workers (mirroring
+   // `NavigationRequest::CommitNavigation()`).
+   if (base::FeatureList::IsEnabled(
+           features::kServiceWorkerDropHandleForCSPSandboxedWorker) &&
+       service_worker_handle_ &&
+-      (policy_container_host->policies().sandbox_flags &
++      (policy_container_host_->policies().sandbox_flags &
+        network::mojom::WebSandboxFlags::kOrigin) ==
+           network::mojom::WebSandboxFlags::kOrigin) {
+     service_worker_handle_.reset();
+@@ -648,7 +648,7 @@ void DedicatedWorkerHost::DidStartScriptLoad(
+     std::tie(container_info, controller) =
+         service_worker_handle_->scoped_service_worker_client()
+             ->CommitResponseAndRelease(
+-                /*rfh_id=*/std::nullopt, policy_container_host->policies(),
++                /*rfh_id=*/std::nullopt, policy_container_host_->policies(),
+                 std::move(coep_reporter), std::move(dip_reporter),
+                 ukm::kInvalidSourceId);
+   }
+@@ -659,7 +659,7 @@ void DedicatedWorkerHost::DidStartScriptLoad(
+       subresource_loader_updater_.BindNewPipeAndPassReceiver(),
+       std::move(controller),
+       BindAndPassRemoteForBackForwardCacheControllerHost(),
+-      policy_container_host->CreatePolicyContainerForBlink(),
++      policy_container_host_->CreatePolicyContainerForBlink(),
+       std::move(coep_reporting_observer), std::move(dip_reporting_observer));
+   if (auto service_worker_client = GetServiceWorkerClient()) {
+     service_worker_client->SetContainerReady();
+@@ -907,6 +907,16 @@ void DedicatedWorkerHost::BindCacheStorage(
+ void DedicatedWorkerHost::CreateNestedDedicatedWorker(
+     mojo::PendingReceiver<blink::mojom::DedicatedWorkerHostFactory> receiver) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
++  if (!policy_container_host_) {
++    // A non-compromised worker will always set its `policy_container_host_` in
++    // DidStartScriptLoad before it starts executing its script, and therefore
++    // will never create a nested worker without first setting
++    // `policy_container_host_`.
++    broker_receiver_.ReportBadMessage(
++        "CreateNestedDedicatedWorker called before policy_container_host_ was "
++        "set");
++    return;
++  }
+   RenderFrameHost* ancestor_render_frame_host =
+       ancestor_document_.AsRenderFrameHostIfValid();
+   if (!ancestor_render_frame_host) {
+@@ -922,8 +932,9 @@ void DedicatedWorkerHost::CreateNestedDedicatedWorker(
+       *ancestor_render_frame_host, std::move(receiver),
+       worker_process_host_->GetID(), /*creator=*/token_, ancestor_document_,
+       GetWorkerStorageKey(), isolation_info_,
+-      worker_client_security_state_->Clone(), creator_policies_,
+-      creator_coep_reporter, network_restrictions_id_);
++      worker_client_security_state_->Clone(),
++      policy_container_host_->policies(), creator_coep_reporter,
++      network_restrictions_id_);
+ }
+ 
+ void DedicatedWorkerHost::CreateIdleManager(
+diff --git a/content/browser/worker_host/dedicated_worker_host.h b/content/browser/worker_host/dedicated_worker_host.h
+index 5bb431950f2b9f752927ab0e946342449f3e4e40..4eb2a7ddb104f6ee47a11204729f806ed075f56f 100644
+--- a/content/browser/worker_host/dedicated_worker_host.h
++++ b/content/browser/worker_host/dedicated_worker_host.h
+@@ -476,6 +476,10 @@ class CONTENT_EXPORT DedicatedWorkerHost final
+   // The policies of the creator context. Used for inheritance.
+   const PolicyContainerPolicies creator_policies_;
+ 
++  // The policy container host for this worker. Initialized in
++  // `DidStartScriptLoad()`.
++  scoped_refptr<PolicyContainerHost> policy_container_host_;
++
+   base::WeakPtrFactory<DedicatedWorkerHost> weak_factory_{this};
+ };
+ 
+diff --git a/content/browser/worker_host/dedicated_worker_service_impl_unittest.cc b/content/browser/worker_host/dedicated_worker_service_impl_unittest.cc
+index 6bafa747a6e9e4b14fdeb196cb238f5ffd955a58..afb679540b946766dc2044336096bf3756389a57 100644
+--- a/content/browser/worker_host/dedicated_worker_service_impl_unittest.cc
++++ b/content/browser/worker_host/dedicated_worker_service_impl_unittest.cc
+@@ -31,6 +31,7 @@
+ #include "content/test/render_document_feature.h"
+ #include "content/test/test_render_view_host.h"
+ #include "content/test/test_web_contents.h"
++#include "mojo/public/cpp/bindings/associated_remote.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "mojo/public/cpp/test_support/test_utils.h"
+ #include "net/base/isolation_info.h"
+@@ -101,11 +102,51 @@ class MockDedicatedWorker
+         receiver_.BindNewPipeAndPassRemote());
+   }
+ 
++  MockDedicatedWorker(
++      mojo::Remote<blink::mojom::DedicatedWorkerHostFactory> factory,
++      const url::Origin& origin)
++      : factory_(std::move(factory)) {
++    auto fetch_client_settings_object =
++        blink::mojom::FetchClientSettingsObject::New();
++    fetch_client_settings_object->policy_container_policies =
++        blink::mojom::PolicyContainerPolicies::New();
++
++    factory_->CreateWorkerHostAndStartScriptLoad(
++        blink::DedicatedWorkerToken(),
++        /*script_url=*/origin.GetURL().Resolve("worker.js"),
++        network::mojom::CredentialsMode::kSameOrigin,
++        std::move(fetch_client_settings_object),
++        mojo::PendingRemote<blink::mojom::BlobURLToken>(),
++        receiver_.BindNewPipeAndPassRemote());
++  }
++
+   ~MockDedicatedWorker() override = default;
+ 
+   // Non-copyable.
+   MockDedicatedWorker(const MockDedicatedWorker& other) = delete;
+ 
++  mojo::Remote<blink::mojom::BrowserInterfaceBroker>&
++  browser_interface_broker() {
++    return browser_interface_broker_;
++  }
++
++  const blink::mojom::PolicyContainerPoliciesPtr& policy_container_policies()
++      const {
++    return policy_container_policies_;
++  }
++
++  mojo::AssociatedRemote<blink::mojom::PolicyContainerHost>&
++  policy_container_host() {
++    return policy_container_host_;
++  }
++
++  mojo::AssociatedRemote<blink::mojom::ServiceWorkerContainerHost>&
++  service_worker_container_host() {
++    return service_worker_container_host_;
++  }
++
++  void FlushForTesting() { receiver_.FlushForTesting(); }
++
+   // blink::mojom::DedicatedWorkerHostFactoryClient:
+   void OnWorkerHostCreated(
+       mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker>
+@@ -130,7 +171,14 @@ class MockDedicatedWorker
+       mojo::PendingReceiver<blink::mojom::ReportingObserver>
+           coep_reporting_observer,
+       mojo::PendingReceiver<blink::mojom::ReportingObserver>
+-          dip_reporting_observer) override {}
++          dip_reporting_observer) override {
++    if (service_worker_container_info) {
++      service_worker_container_host_.Bind(
++          std::move(service_worker_container_info->host_remote));
++    }
++    policy_container_policies_ = std::move(policy_container->policies);
++    policy_container_host_.Bind(std::move(policy_container->remote));
++  }
+   void OnScriptLoadStartFailed() override {}
+ 
+  private:
+@@ -143,6 +191,11 @@ class MockDedicatedWorker
+ 
+   mojo::Remote<blink::mojom::BrowserInterfaceBroker> browser_interface_broker_;
+   mojo::Remote<blink::mojom::DedicatedWorkerHost> remote_host_;
++  mojo::AssociatedRemote<blink::mojom::ServiceWorkerContainerHost>
++      service_worker_container_host_;
++  blink::mojom::PolicyContainerPoliciesPtr policy_container_policies_;
++  mojo::AssociatedRemote<blink::mojom::PolicyContainerHost>
++      policy_container_host_;
+ };
+ 
+ class DedicatedWorkerServiceImplTest : public RenderViewHostImplTestHarness {
+@@ -208,7 +261,7 @@ class DedicatedWorkerServiceImplTest : public RenderViewHostImplTestHarness {
+     PolicyContainerPolicies policies =
+         WorkerScriptFetcher::ComputePolicyContainerPoliciesForTesting(
+             final_response_url, main_script_load_params->response_head.get(),
+-            /*creator_policies=*/nullptr);
++            &host->creator_policies_);
+     host->DidStartScriptLoad(
+         WorkerScriptFetcherResult(std::move(subresource_loader_factories),
+                                   std::move(main_script_load_params),
+@@ -939,4 +992,219 @@ TEST_F(DedicatedWorkerServiceImplTest,
+   EXPECT_FALSE(host->GetServiceWorkerClient());
+ }
+ 
++TEST_F(DedicatedWorkerServiceImplTest,
++       CreateNestedDedicatedWorkerBeforeScriptLoad) {
++  TestDedicatedWorkerServiceObserver observer;
++  base::ScopedObservation<DedicatedWorkerService,
++                          DedicatedWorkerService::Observer>
++      scoped_observation(&observer);
++  scoped_observation.Observe(GetDedicatedWorkerService());
++
++  const GURL kUrl("https://example.com/");
++  std::unique_ptr<TestWebContents> web_contents = CreateWebContents(kUrl);
++  TestRenderFrameHost* render_frame_host = web_contents->GetPrimaryMainFrame();
++  const ChildProcessId render_process_host_id =
++      render_frame_host->GetProcess()->GetID();
++  const auto origin = url::Origin::Create(kUrl);
++  auto mock_dedicated_worker = std::make_unique<MockDedicatedWorker>(
++      render_process_host_id, render_frame_host->GetGlobalId(), origin);
++  observer.RunUntilWorkerEvent();
++  ASSERT_EQ(observer.dedicated_worker_infos().size(), 1u);
++  mock_dedicated_worker->FlushForTesting();
++  ASSERT_TRUE(mock_dedicated_worker->browser_interface_broker().is_bound());
++
++  // Attempting to create a nested dedicated worker before DidStartScriptLoad()
++  // (when policy_container_host_ is null) must report a bad Mojo message rather
++  // than dereferencing a null pointer.
++  mojo::test::BadMessageObserver bad_message_observer;
++  mojo::Remote<blink::mojom::DedicatedWorkerHostFactory> nested_factory;
++  mock_dedicated_worker->browser_interface_broker()->GetInterface(
++      nested_factory.BindNewPipeAndPassReceiver());
++  EXPECT_EQ(
++      "CreateNestedDedicatedWorker called before policy_container_host_ was "
++      "set",
++      bad_message_observer.WaitForBadMessage());
++}
++
++// Tests that nested dedicated workers loaded from local schemes inherit CSP
++// sandbox flags from their parent worker (rather than their grandparent's
++// policies).
++TEST_F(DedicatedWorkerServiceImplTest, NestedWorkersInheritCspSandboxFlags) {
++  TestDedicatedWorkerServiceObserver observer;
++  base::ScopedObservation<DedicatedWorkerService,
++                          DedicatedWorkerService::Observer>
++      scoped_observation(&observer);
++  scoped_observation.Observe(GetDedicatedWorkerService());
++
++  const GURL kUrl("https://example.com/");
++  std::unique_ptr<TestWebContents> web_contents = CreateWebContents(kUrl);
++  TestRenderFrameHost* render_frame_host = web_contents->GetPrimaryMainFrame();
++  const ChildProcessId render_process_host_id =
++      render_frame_host->GetProcess()->GetID();
++  const auto origin = url::Origin::Create(kUrl);
++
++  // 1. Create Worker 1 from the frame, and load its script with
++  // `Content-Security-Policy: sandbox` (`WebSandboxFlags::kOrigin`).
++  auto worker1 = std::make_unique<MockDedicatedWorker>(
++      render_process_host_id, render_frame_host->GetGlobalId(), origin);
++  observer.RunUntilWorkerEvent();
++  ASSERT_EQ(observer.dedicated_worker_infos().size(), 1u);
++  const blink::DedicatedWorkerToken token1 =
++      observer.dedicated_worker_infos().begin()->first;
++  DedicatedWorkerHost* host1 =
++      GetDedicatedWorkerServiceImpl()->GetDedicatedWorkerHostFromToken(token1);
++  ASSERT_TRUE(host1);
++  EXPECT_TRUE(HasServiceWorkerHandle(host1));
++
++  {
++    auto response_head = network::mojom::URLResponseHead::New();
++    response_head->parsed_headers = network::mojom::ParsedHeaders::New();
++    auto csp = network::mojom::ContentSecurityPolicy::New();
++    csp->self_origin = network::mojom::CSPSource::New();
++    csp->header = network::mojom::ContentSecurityPolicyHeader::New();
++    csp->sandbox = network::mojom::WebSandboxFlags::kOrigin;
++    response_head->parsed_headers->content_security_policy.push_back(
++        std::move(csp));
++    DidStartScriptLoad(host1, GURL("https://example.com/worker1.js"),
++                       std::move(response_head));
++    EXPECT_FALSE(HasServiceWorkerHandle(host1));
++  }
++
++  // 2. Worker 1 creates nested Worker 2, loaded from a local scheme (`blob:`)
++  // without any CSP headers. Worker 2 must inherit Worker 1's policy container
++  // policies (including sandbox flags) and drop its service worker handle.
++  mojo::Remote<blink::mojom::DedicatedWorkerHostFactory> factory2;
++  host1->CreateNestedDedicatedWorker(factory2.BindNewPipeAndPassReceiver());
++  auto worker2 =
++      std::make_unique<MockDedicatedWorker>(std::move(factory2), origin);
++  observer.RunUntilWorkerEvent();
++  ASSERT_EQ(observer.dedicated_worker_infos().size(), 2u);
++  blink::DedicatedWorkerToken token2 =
++      std::ranges::find_if(observer.dedicated_worker_infos(),
++                           [&](const auto& pair) {
++                             const auto& [token, info] = pair;
++                             return token != token1;
++                           })
++          ->first;
++  DedicatedWorkerHost* host2 =
++      GetDedicatedWorkerServiceImpl()->GetDedicatedWorkerHostFromToken(token2);
++  ASSERT_TRUE(host2);
++  EXPECT_TRUE(HasServiceWorkerHandle(host2));
++
++  DidStartScriptLoad(host2, GURL("blob:https://example.com/worker2"),
++                     /*response_head=*/nullptr);
++  EXPECT_FALSE(HasServiceWorkerHandle(host2));
++
++  // 3. Worker 2 creates nested Worker 3, also loaded from a local scheme
++  // (`blob:`) without any CSP headers. Worker 3 must also inherit the sandbox
++  // flags from Worker 1 via Worker 2 and drop its service worker handle.
++  mojo::Remote<blink::mojom::DedicatedWorkerHostFactory> factory3;
++  host2->CreateNestedDedicatedWorker(factory3.BindNewPipeAndPassReceiver());
++  auto worker3 =
++      std::make_unique<MockDedicatedWorker>(std::move(factory3), origin);
++  observer.RunUntilWorkerEvent();
++  ASSERT_EQ(observer.dedicated_worker_infos().size(), 3u);
++  blink::DedicatedWorkerToken token3 =
++      std::ranges::find_if(observer.dedicated_worker_infos(),
++                           [&](const auto& pair) {
++                             const auto& [token, info] = pair;
++                             return token != token1 && token != token2;
++                           })
++          ->first;
++  DedicatedWorkerHost* host3 =
++      GetDedicatedWorkerServiceImpl()->GetDedicatedWorkerHostFromToken(token3);
++  ASSERT_TRUE(host3);
++  EXPECT_TRUE(HasServiceWorkerHandle(host3));
++
++  DidStartScriptLoad(host3, GURL("blob:https://example.com/worker3"),
++                     /*response_head=*/nullptr);
++  EXPECT_FALSE(HasServiceWorkerHandle(host3));
++}
++
++// Tests that updates sent over a worker's `blink::mojom::PolicyContainerHost`
++// remote (`SetReferrerPolicy()` and `AddContentSecurityPolicies()`) update the
++// `DedicatedWorkerHost`'s policies and flow into nested local-scheme workers.
++TEST_F(DedicatedWorkerServiceImplTest,
++       NestedWorkersInheritUpdatedPolicyContainerPolicies) {
++  TestDedicatedWorkerServiceObserver observer;
++  base::ScopedObservation<DedicatedWorkerService,
++                          DedicatedWorkerService::Observer>
++      scoped_observation(&observer);
++  scoped_observation.Observe(GetDedicatedWorkerService());
++
++  const GURL kUrl("https://example.com/");
++  std::unique_ptr<TestWebContents> web_contents = CreateWebContents(kUrl);
++  TestRenderFrameHost* render_frame_host = web_contents->GetPrimaryMainFrame();
++  const ChildProcessId render_process_host_id =
++      render_frame_host->GetProcess()->GetID();
++  const auto origin = url::Origin::Create(kUrl);
++
++  // 1. Create Worker 1 from the frame and start its script load.
++  auto worker1 = std::make_unique<MockDedicatedWorker>(
++      render_process_host_id, render_frame_host->GetGlobalId(), origin);
++  observer.RunUntilWorkerEvent();
++  ASSERT_EQ(observer.dedicated_worker_infos().size(), 1u);
++  const blink::DedicatedWorkerToken token1 =
++      observer.dedicated_worker_infos().begin()->first;
++  DedicatedWorkerHost* host1 =
++      GetDedicatedWorkerServiceImpl()->GetDedicatedWorkerHostFromToken(token1);
++  ASSERT_TRUE(host1);
++
++  DidStartScriptLoad(host1, GURL("https://example.com/worker1.js"),
++                     /*response_head=*/nullptr);
++  worker1->FlushForTesting();
++  ASSERT_TRUE(worker1->policy_container_host().is_bound());
++  ASSERT_TRUE(worker1->policy_container_policies());
++  EXPECT_EQ(network::mojom::ReferrerPolicy::kDefault,
++            worker1->policy_container_policies()->referrer_policy);
++  EXPECT_TRUE(
++      worker1->policy_container_policies()->content_security_policies.empty());
++
++  // 2. Simulate the renderer updating Worker 1's PolicyContainerHost via
++  // `SetReferrerPolicy()` and `AddContentSecurityPolicies()`.
++  worker1->policy_container_host()->SetReferrerPolicy(
++      network::mojom::ReferrerPolicy::kNever, blink::InitiatorStateToken());
++  auto csp = network::mojom::ContentSecurityPolicy::New();
++  csp->self_origin = network::mojom::CSPSource::New();
++  csp->header = network::mojom::ContentSecurityPolicyHeader::New();
++  csp->header->header_value = "default-src 'self'";
++  std::vector<network::mojom::ContentSecurityPolicyPtr> csps;
++  csps.push_back(std::move(csp));
++  worker1->policy_container_host()->AddContentSecurityPolicies(
++      std::move(csps), blink::InitiatorStateToken());
++  worker1->policy_container_host().FlushForTesting();
++
++  // 3. Worker 1 creates nested Worker 2, loaded from a local scheme (`blob:`).
++  // Worker 2 must inherit the updated referrer policy and CSP from Worker 1.
++  mojo::Remote<blink::mojom::DedicatedWorkerHostFactory> factory2;
++  host1->CreateNestedDedicatedWorker(factory2.BindNewPipeAndPassReceiver());
++  auto worker2 =
++      std::make_unique<MockDedicatedWorker>(std::move(factory2), origin);
++  observer.RunUntilWorkerEvent();
++  ASSERT_EQ(observer.dedicated_worker_infos().size(), 2u);
++  blink::DedicatedWorkerToken token2 =
++      std::ranges::find_if(observer.dedicated_worker_infos(),
++                           [&](const auto& pair) {
++                             const auto& [token, info] = pair;
++                             return token != token1;
++                           })
++          ->first;
++  DedicatedWorkerHost* host2 =
++      GetDedicatedWorkerServiceImpl()->GetDedicatedWorkerHostFromToken(token2);
++  ASSERT_TRUE(host2);
++
++  DidStartScriptLoad(host2, GURL("blob:https://example.com/worker2"),
++                     /*response_head=*/nullptr);
++  worker2->FlushForTesting();
++  ASSERT_TRUE(worker2->policy_container_policies());
++  EXPECT_EQ(network::mojom::ReferrerPolicy::kNever,
++            worker2->policy_container_policies()->referrer_policy);
++  ASSERT_EQ(
++      1u,
++      worker2->policy_container_policies()->content_security_policies.size());
++  EXPECT_EQ("default-src 'self'", worker2->policy_container_policies()
++                                      ->content_security_policies[0]
++                                      ->header->header_value);
++}
++
+ }  // namespace content
+diff --git a/content/browser/worker_host/shared_worker_host_unittest.cc b/content/browser/worker_host/shared_worker_host_unittest.cc
+index 687761eb64a0f8c7886fa0f29cabe6d9c26655f3..b76b1341f2f2a0f68ec4aaa1678922fc3ef54407 100644
+--- a/content/browser/worker_host/shared_worker_host_unittest.cc
++++ b/content/browser/worker_host/shared_worker_host_unittest.cc
+@@ -103,7 +103,8 @@ class SharedWorkerHostTest : public testing::Test {
+ 
+   base::WeakPtr<SharedWorkerHost> CreateHostWithParams(
+       blink::mojom::SharedWorkerSameSiteCookies same_site_cookies,
+-      bool extended_lifetime) {
++      bool extended_lifetime,
++      PolicyContainerPolicies creator_policies = PolicyContainerPolicies()) {
+     blink::StorageKey creator_storage_key =
+         blink::StorageKey::CreateFirstParty(url::Origin::Create(kWorkerUrl));
+     bool is_opaque_origin_enabled = base::FeatureList::IsEnabled(
+@@ -121,7 +122,7 @@ class SharedWorkerHostTest : public testing::Test {
+     auto host = std::make_unique<SharedWorkerHost>(
+         &service_, instance, site_instance_,
+         std::vector<network::mojom::ContentSecurityPolicyPtr>(),
+-        base::MakeRefCounted<PolicyContainerHost>());
++        base::MakeRefCounted<PolicyContainerHost>(std::move(creator_policies)));
+     auto weak_host = host->AsWeakPtr();
+     service_.worker_hosts_.insert(std::move(host));
+     return weak_host;
+@@ -172,7 +173,7 @@ class SharedWorkerHostTest : public testing::Test {
+     PolicyContainerPolicies policies =
+         WorkerScriptFetcher::ComputePolicyContainerPoliciesForTesting(
+             final_response_url, main_script_load_params->response_head.get(),
+-            /*creator_policies=*/nullptr);
++            &host->creator_policies());
+     host->Start(
+         std::move(factory),
+         blink::mojom::FetchClientSettingsObject::New(
+@@ -798,4 +799,19 @@ TEST_F(SharedWorkerHostTest, ServiceWorkerHandleDroppedWhenCSPSandboxed) {
+   EXPECT_FALSE(HasServiceWorkerHandle(host.get()));
+ }
+ 
++TEST_F(SharedWorkerHostTest, NetworkResponseDoesNotInheritCreatorSandboxFlags) {
++  PolicyContainerPolicies creator_policies;
++  creator_policies.sandbox_flags = network::mojom::WebSandboxFlags::kOrigin;
++  base::WeakPtr<SharedWorkerHost> host = CreateHostWithParams(
++      blink::mojom::SharedWorkerSameSiteCookies::kAll,
++      /*extended_lifetime=*/false, std::move(creator_policies));
++  mojo::PendingRemote<blink::mojom::SharedWorkerFactory> factory;
++  MockSharedWorkerFactory factory_impl(
++      factory.InitWithNewPipeAndPassReceiver());
++
++  StartWorker(host.get(), std::move(factory),
++              GURL("https://www.example.com/w.js"));
++  EXPECT_TRUE(HasServiceWorkerHandle(host.get()));
++}
++
+ }  // namespace content
+diff --git a/content/browser/worker_host/worker_script_fetcher_unittest.cc b/content/browser/worker_host/worker_script_fetcher_unittest.cc
+index c86dcb8e086ef96ca6d0d7f609c21cd233953ff7..6bcac342e5c4e9e3db71b76f4ff8aa39e53b850d 100644
+--- a/content/browser/worker_host/worker_script_fetcher_unittest.cc
++++ b/content/browser/worker_host/worker_script_fetcher_unittest.cc
+@@ -114,6 +114,29 @@ TEST(WorkerScriptFetcherTest, ComputePolicyContainerPolicies_NetworkResponse) {
+             policies.sandbox_flags & network::mojom::WebSandboxFlags::kOrigin);
+ }
+ 
++TEST(
++    WorkerScriptFetcherTest,
++    ComputePolicyContainerPolicies_NetworkResponseDoesNotInheritCreatorSandboxFlags) {
++  auto response_head = network::mojom::URLResponseHead::New();
++  response_head->parsed_headers = network::mojom::ParsedHeaders::New();
++  auto csp = network::mojom::ContentSecurityPolicy::New();
++  csp->self_origin = network::mojom::CSPSource::New();
++  csp->header = network::mojom::ContentSecurityPolicyHeader::New();
++  csp->sandbox = network::mojom::WebSandboxFlags::kOrigin;
++  response_head->parsed_headers->content_security_policy.push_back(
++      std::move(csp));
++
++  PolicyContainerPolicies creator_policies;
++  creator_policies.sandbox_flags =
++      network::mojom::WebSandboxFlags::kStorageAccessByUserActivation;
++
++  PolicyContainerPolicies policies =
++      WorkerScriptFetcher::ComputePolicyContainerPoliciesForTesting(
++          GURL("https://example.com/worker.js"), response_head.get(),
++          &creator_policies);
++  EXPECT_EQ(network::mojom::WebSandboxFlags::kOrigin, policies.sandbox_flags);
++}
++
+ TEST(WorkerScriptFetcherTest, ComputePolicyContainerPolicies_LocalScheme) {
+   auto response_head = network::mojom::URLResponseHead::New();
+   response_head->parsed_headers = network::mojom::ParsedHeaders::New();

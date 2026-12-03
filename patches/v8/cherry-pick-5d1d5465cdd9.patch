@@ -1,0 +1,239 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Simon=20Z=C3=BCnd?= <szuend@chromium.org>
+Date: Fri, 27 Nov 2026 05:34:45 +0000
+Subject: [contexts] Don't install ContextCells in slots without a cell
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Whether a context slot is backed by a ContextCell is decided statically:
+only kMaybeAssigned variables in a scope with context cells use the
+cell-aware loads and stores. Context::Set looked only at the slot
+content and installed a cell whenever the old value was the TdzHole. If
+a hole leaked into a slot without a cell, the next store put a
+ContextCell there and compiled code read the cell itself as the value of
+the variable. REPL-mode `using` declarations also got a cell in such a
+slot.
+
+Consult the ScopeInfo before installing a cell, and CHECK that no hole
+is ever stored as a value. This makes the special case for REPL-mode
+`const` from https://crrev.com/c/6550018 redundant, so remove it.
+
+TAG=agy
+CONV=70cee525-2261-4691-b7a6-4bb626a572cf
+
+Bug: 587035145
+Change-Id: I89f6fe573106922e811d85e809ddfb515eda1bbe
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8870644
+Commit-Queue: Simon Zünd <szuend@chromium.org>
+Reviewed-by: Victor Gomes <victorgomes@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112719}
+
+Electron adaptation notes (45-x-y): docs/runtime/scopes-and-scope-infos.md is an older, unrelated document on 45-x-y and was left unchanged (documentation only).
+
+diff --git a/src/objects/contexts.cc b/src/objects/contexts.cc
+index 69e0506382f97ad32a5d4bd3f2feba94f133b599..c150401b7eb732840127f07658a4c11bd46cfab5 100644
+--- a/src/objects/contexts.cc
++++ b/src/objects/contexts.cc
+@@ -595,17 +595,26 @@ DirectHandle<Object> Context::Get(DirectHandle<Context> context, int index,
+ // static
+ void Context::Set(DirectHandle<Context> context, int index,
+                   DirectHandle<Object> new_value, Isolate* isolate) {
++  // Holes are internal sentinels and never values to store. In particular, a
++  // stored TdzHole would make the next store mistake the slot for an
++  // uninitialized one.
++  CHECK(!IsAnyHole(*new_value));
+   DirectHandle<Object> old_value(context->get(index, kRelaxedLoad), isolate);
+ #ifdef V8_ENABLE_TDZ_HOLE
+   DCHECK(!IsTheHole(*old_value));
+-  DCHECK(!IsTheHole(*new_value));
+ #endif
+   if (!context->HasContextCells()) {
+     context->set(index, *new_value);
+     return;
+   }
+ 
+-  if (IsTdzHole(*old_value)) {
++  // Whether a slot is backed by a cell is decided statically. Compiled code
++  // reads all other slots without expecting a ContextCell, so the content of
++  // the slot alone must never make us install one.
++  const bool may_have_cell =
++      context->scope_info()->ContextSlotMayHaveContextCell(index);
++
++  if (IsTdzHole(*old_value) && may_have_cell) {
+     // Setting the initial value.
+     DirectHandle<ContextCell> cell =
+         isolate->factory()->NewContextCell(Cast<JSAny>(new_value));
+@@ -617,14 +626,10 @@ void Context::Set(DirectHandle<Context> context, int index,
+     context->set(index, *new_value);
+     return;
+   }
++  DCHECK(may_have_cell);
+ 
+   if (IsUndefinedContextCell(*old_value)) {
+     if (IsUndefined(*new_value)) return;
+-    if (IsTdzHole(*new_value)) {
+-      // This can happened in let-variable in function contexts.
+-      context->set(index, *new_value);
+-      return;
+-    }
+     DirectHandle<ContextCell> cell =
+         isolate->factory()->NewContextCell(Cast<JSAny>(new_value));
+     context->set(index, *cell);
+diff --git a/src/objects/scope-info.cc b/src/objects/scope-info.cc
+index 4986c640a57f4f27f4269ea7edcd79d7df897094..fad9cdb27351ab89e2bae438761a8082fc5d9044 100644
+--- a/src/objects/scope-info.cc
++++ b/src/objects/scope-info.cc
+@@ -1048,6 +1048,15 @@ MaybeAssignedFlag ScopeInfo::ContextLocalMaybeAssignedFlag(int var) const {
+   return MaybeAssignedFlagBit::decode(value);
+ }
+ 
++bool ScopeInfo::ContextSlotMayHaveContextCell(int slot_index) const {
++  if (!HasContextCells()) return false;
++  // The header slots and the function name variable never have a cell.
++  int var = slot_index - ContextHeaderLength();
++  if (var < 0 || var >= ContextLocalCount()) return false;
++  // This has to match BytecodeArrayBuilder::StoreContextSlot.
++  return ContextLocalMaybeAssignedFlag(var) == kMaybeAssigned;
++}
++
+ // LINT.IfChange(VariableIsSynthetic)
+ // static
+ bool ScopeInfo::VariableIsSynthetic(Tagged<String> name) {
+diff --git a/src/objects/scope-info.h b/src/objects/scope-info.h
+index e4e517439067d2b28e99b517bfae388773802a59..dc0f7a6ffc78cf23bec2363ed708a4d0f1d0951d 100644
+--- a/src/objects/scope-info.h
++++ b/src/objects/scope-info.h
+@@ -232,6 +232,12 @@ V8_OBJECT class ScopeInfo : public HeapObject {
+   // Return the initialization flag of the given context local.
+   MaybeAssignedFlag ContextLocalMaybeAssignedFlag(int var) const;
+ 
++  // Returns true if compiled code accesses the given context slot through
++  // context cell aware loads and stores, which means the slot may hold a
++  // ContextCell. All other slots must never hold one. Note that this takes a
++  // context slot index, not the index of a context local.
++  bool ContextSlotMayHaveContextCell(int slot_index) const;
++
+   // Return true if this local was introduced by the compiler, and should not be
+   // exposed to the user in a debugger.
+   static bool VariableIsSynthetic(Tagged<String> name);
+diff --git a/src/runtime/runtime-scopes.cc b/src/runtime/runtime-scopes.cc
+index ca51405a57623206e9c6eb322959d6772f044536..97ef80fa4431d131c1776b420fe5309b4372d8a1 100644
+--- a/src/runtime/runtime-scopes.cc
++++ b/src/runtime/runtime-scopes.cc
+@@ -1104,11 +1104,7 @@ RUNTIME_FUNCTION(Runtime_StoreGlobalNoHoleCheckForReplLetOrConst) {
+   CHECK(found);
+   DirectHandle<Context> script_context(
+       script_contexts->get(lookup_result.context_index), isolate);
+-  if (lookup_result.mode == VariableMode::kConst) {
+-    script_context->SetNoCell(lookup_result.slot_index, *value);
+-  } else {
+-    Context::Set(script_context, lookup_result.slot_index, value, isolate);
+-  }
++  Context::Set(script_context, lookup_result.slot_index, value, isolate);
+   return *value;
+ }
+ 
+diff --git a/test/inspector/debugger/debug-evaluate-store-over-leaked-tdz-hole-expected.txt b/test/inspector/debugger/debug-evaluate-store-over-leaked-tdz-hole-expected.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..a353a3222ef08ac516aed5f0f8da73fbc040fd90
+--- /dev/null
++++ b/test/inspector/debugger/debug-evaluate-store-over-leaked-tdz-hole-expected.txt
+@@ -0,0 +1,2 @@
++Tests that a debug-evaluate store over a leaked TdzHole does not install a ContextCell in a context slot without a cell.
++readParam() === 42: true
+diff --git a/test/inspector/debugger/debug-evaluate-store-over-leaked-tdz-hole.js b/test/inspector/debugger/debug-evaluate-store-over-leaked-tdz-hole.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..98d847edb65edec52d2c0d356f677f4dc7ec50da
+--- /dev/null
++++ b/test/inspector/debugger/debug-evaluate-store-over-leaked-tdz-hole.js
+@@ -0,0 +1,36 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax
++
++const {session, contextGroup, Protocol} = InspectorTest.start(
++    'Tests that a debug-evaluate store over a leaked TdzHole does not ' +
++    'install a ContextCell in a context slot without a cell.');
++
++// `param` is context-allocated but never assigned in the source, so compiled
++// code reads its slot without expecting a ContextCell.
++contextGroup.addScript(`
++function host(param) {
++  globalThis.readParam = () => param;
++  debugger;
++}`);
++
++(async function test() {
++  await Protocol.Debugger.enable();
++
++  // %LeakHole(4) is the TdzHole.
++  Protocol.Runtime.evaluate({expression: 'host(%LeakHole(4))'});
++  const {params: {callFrames: [{callFrameId}]}} =
++      await Protocol.Debugger.oncePaused();
++  await Protocol.Debugger.evaluateOnCallFrame(
++      {callFrameId, expression: 'param = 42'});
++  await Protocol.Debugger.resume();
++
++  const {result: {result}} =
++      await Protocol.Runtime.evaluate({expression: 'readParam() === 42'});
++  InspectorTest.log(`readParam() === 42: ${result.value}`);
++
++  await Protocol.Debugger.disable();
++  InspectorTest.completeTest();
++})();
+diff --git a/test/inspector/runtime/evaluate-repl-mode-using-await-using-expected.txt b/test/inspector/runtime/evaluate-repl-mode-using-await-using-expected.txt
+index 399d3f59c1d7b0e21e0b21673c1d7006fc8f3665..121eb79ed23c0fbeaf3dd191592d008e06d87b1a 100644
+--- a/test/inspector/runtime/evaluate-repl-mode-using-await-using-expected.txt
++++ b/test/inspector/runtime/evaluate-repl-mode-using-await-using-expected.txt
+@@ -36,4 +36,24 @@ Tests if `using` and `await using` works in REPL mode.
+             type : object
+         }
+     }
+-}
+\ No newline at end of file
++}
++{
++    id : <messageId>
++    result : {
++        result : {
++            description : 3
++            type : number
++            value : 3
++        }
++    }
++}
++{
++    id : <messageId>
++    result : {
++        result : {
++            description : 4
++            type : number
++            value : 4
++        }
++    }
++}
+diff --git a/test/inspector/runtime/evaluate-repl-mode-using-await-using.js b/test/inspector/runtime/evaluate-repl-mode-using-await-using.js
+index 2b37e6ad958f71ec931edcc085680bba6ebce7c5..62cc607514f9f7a52e8d2e57731cb9518cc1b679 100644
+--- a/test/inspector/runtime/evaluate-repl-mode-using-await-using.js
++++ b/test/inspector/runtime/evaluate-repl-mode-using-await-using.js
+@@ -15,5 +15,17 @@ const {Protocol} = InspectorTest.start(
+     InspectorTest.logMessage(await Protocol.Runtime.evaluate({ expression: 'await using y = { value: 2, [Symbol.asyncDispose]() {throw new Error("fail");}};', replMode: true }));
+     InspectorTest.logMessage(await Protocol.Runtime.evaluate({ expression: 'y', replMode: true }));
+ 
++    // Read the bindings through sloppy eval inside the declaring REPL script.
++    InspectorTest.logMessage(await Protocol.Runtime.evaluate({
++      expression:
++          'using u = { value: 3, [Symbol.dispose]() {} }; eval("u").value',
++      replMode: true
++    }));
++    InspectorTest.logMessage(await Protocol.Runtime.evaluate({
++      expression: 'await using v = { value: 4, [Symbol.asyncDispose]() {} }; ' +
++          'eval("v").value',
++      replMode: true
++    }));
++
+     InspectorTest.completeTest();
+   })();

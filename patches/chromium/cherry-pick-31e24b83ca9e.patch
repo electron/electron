@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thomas Anderson <thomasanderson@chromium.org>
+Date: Wed, 25 Nov 2026 15:03:19 -0800
+Subject: [ozone/wayland] Reject bubble activation while hiding a toplevel
+
+WaylandToplevelWindow::HideNow() iterated over child_bubbles() while
+hiding each bubble. Hiding a bubble deactivates it, and a bubble
+activated while the toplevel is hidden makes the deactivation notify
+the window delegate, which may add, remove or show bubbles and so
+modify the vector during the iteration.
+
+Instead, reject bubble activation for the duration of HideNow(), the
+same way it is rejected while a hide is deferred. Hiding the child
+bubbles then runs no delegate code, and the upfront deactivation of
+the active bubble becomes SetActiveBubble(nullptr).
+
+Fixed: 589323186
+Change-Id: I82a2a2cf32743cc46ef23805914ccfb569bb583d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8847577
+Reviewed-by: Kramer Ge <fangzhoug@chromium.org>
+Commit-Queue: Thomas Anderson <thomasanderson@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1755087}
+
+Electron adaptation notes (45-x-y): 45-x-y tracks the active bubble in WaylandWindow::ActivateBubble() rather than WaylandToplevelWindow::SetActiveBubble() (main moved it in chromium/src 8803877, together with hide_deferred_ from 8773651-era PiP work, neither of which is on this branch). The fix is ported onto that structure: WaylandToplevelWindow::Hide() sets hiding_, deactivates the active bubble through ActivateBubble(nullptr), hides child popup and bubbles with the same weak-pointer/xdg_toplevel_ checks as upstream, and clears hiding_ before xdg_toplevel_ is reset; WaylandWindow::ActivateBubble() rejects activation of a bubble (and skips re-activating the toplevel delegate after deactivation) while the root toplevel is hiding, which mirrors upstream's can_activate() check. The new HidingToplevelRejectsBubbleActivation test was added as upstream.
+
+diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+index 8fbac8ac7da837ec783f86eddfd119223297e544..65fb8709cade3ad7d4aea98e60e6070df8bfce04 100644
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+@@ -167,13 +167,26 @@ void WaylandToplevelWindow::Hide() {
+     return;
+   }
+ 
++  auto weak_this = AsWeakPtr();
++  // Reject bubble activation while hiding so that hiding children runs no
++  // delegate code. Cleared right before `xdg_toplevel_` is reset, which every
++  // early return below with `this` alive implies.
++  hiding_ = true;
++  ActivateBubble(nullptr);
++  if (!weak_this || !xdg_toplevel_) {
++    return;
++  }
+   if (child_popup()) {
+     child_popup()->Hide();
+     set_child_popup(nullptr);
+   }
++  if (!weak_this || !xdg_toplevel_) {
++    return;
++  }
+   for (auto bubble : child_bubbles()) {
+     bubble->Hide();
+   }
++  hiding_ = false;
+ 
+   // Note that the xdg_toplevel object should be destroyed before we touch
+   // anything else in order to provide the compositor a good reference point
+diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.h b/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
+index 15cc9a2d4afed55c79f51ef57763d97c85c36a81..8c2d7230d6f119ee581c243bee94307cf5603ab0 100644
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
+@@ -59,6 +59,8 @@ class WaylandToplevelWindow : public WaylandWindow,
+   // WaylandWindow overrides:
+   void UpdateWindowScale(bool update_bounds) override;
+   WaylandToplevelWindow* AsWaylandToplevelWindow() override;
++  // True while Hide() hides child windows; see WaylandWindow::ActivateBubble().
++  bool hiding() const { return hiding_; }
+ 
+   // Configure related:
+   void HandleToplevelConfigure(int32_t width,
+@@ -266,6 +268,9 @@ class WaylandToplevelWindow : public WaylandWindow,
+   // If it is requested before, it is stored and executed in ack configure.
+   std::optional<std::string> pending_configure_activation_token_ = std::nullopt;
+ 
++  // Set while Hide() hides children; rejects bubble activation meanwhile.
++  bool hiding_ = false;
++
+   raw_ptr<WorkspaceExtensionDelegate> workspace_extension_delegate_ = nullptr;
+ 
+   gfx::ImageSkia initial_icon_;
+diff --git a/ui/ozone/platform/wayland/host/wayland_window.cc b/ui/ozone/platform/wayland/host/wayland_window.cc
+index 010e823ac1447be6869f0811a8e0ce41e2b62356..a7bc392714882339e028d032751b59ddf4522ccc 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_window.cc
+@@ -46,6 +46,7 @@
+ #include "ui/ozone/platform/wayland/host/dump_util.h"
+ #include "ui/ozone/platform/wayland/host/wayland_async_cursor.h"
+ #include "ui/ozone/platform/wayland/host/wayland_bubble.h"
++#include "ui/ozone/platform/wayland/host/wayland_toplevel_window.h"
+ #include "ui/ozone/platform/wayland/host/wayland_connection.h"
+ #include "ui/ozone/platform/wayland/host/wayland_cursor_shape.h"
+ #include "ui/ozone/platform/wayland/host/wayland_data_drag_controller.h"
+@@ -217,6 +218,15 @@ void WaylandWindow::ActivateBubble(WaylandBubble* window) {
+   CHECK(!window || std::ranges::contains(child_bubbles_, window));
+   CHECK(!window || (window->AsWaylandBubble() &&
+                     window->AsWaylandBubble()->activatable()));
++  // Reject bubble activation while the root toplevel is hiding its children,
++  // so that hiding runs no delegate code. See WaylandToplevelWindow::Hide().
++  WaylandWindow* root_window = GetRootParentWindow();
++  WaylandToplevelWindow* root_toplevel =
++      root_window ? root_window->AsWaylandToplevelWindow() : nullptr;
++  const bool hiding = root_toplevel && root_toplevel->hiding();
++  if (window && hiding) {
++    return;
++  }
+   if (active_bubble_ == window) {
+     return;
+   }
+@@ -232,6 +242,13 @@ void WaylandWindow::ActivateBubble(WaylandBubble* window) {
+     }
+   }
+ 
++  if (hiding) {
++    // Only deactivation reaches here while hiding; do not run the toplevel's
++    // activation delegate code.
++    active_bubble_ = nullptr;
++    return;
++  }
++
+   if (window && !weak_window) {
+     return;
+   }
+diff --git a/ui/ozone/platform/wayland/host/wayland_window_unittest.cc b/ui/ozone/platform/wayland/host/wayland_window_unittest.cc
+index 638dae1d01a38e3fa9da7a84559a0c5247959d04..f51202c530e826630c25527db354c26332b43431 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window_unittest.cc
++++ b/ui/ozone/platform/wayland/host/wayland_window_unittest.cc
+@@ -5924,6 +5924,35 @@ TEST_P(WaylandWindowTest, WaylandBubbleShowUaf) {
+   wayland_bubble->Show(false);
+ }
+ 
++
++// Hiding a toplevel must not activate bubbles or the toplevel while its child
++// bubbles are hidden.
++TEST_P(WaylandWindowTest, HidingToplevelRejectsBubbleActivation) {
++  MockWaylandPlatformWindowDelegate bubble_delegate(connection_.get());
++  auto wayland_bubble = CreateWaylandWindowWithParams(
++      PlatformWindowType::kBubble, gfx::Rect(10, 10, 50, 50), &bubble_delegate,
++      window_->GetWidget());
++  ASSERT_TRUE(wayland_bubble);
++  MockWaylandPlatformWindowDelegate other_bubble_delegate(connection_.get());
++  auto other_bubble = CreateWaylandWindowWithParams(
++      PlatformWindowType::kBubble, gfx::Rect(30, 30, 50, 50),
++      &other_bubble_delegate, window_->GetWidget());
++  ASSERT_TRUE(other_bubble);
++  wayland_bubble->Activate();
++  ASSERT_TRUE(wayland_bubble->IsActive());
++
++  EXPECT_CALL(bubble_delegate, OnActivationChanged(false)).WillOnce([&]() {
++    other_bubble->Activate();
++  });
++  EXPECT_CALL(other_bubble_delegate, OnActivationChanged(_)).Times(0);
++  EXPECT_CALL(delegate_, OnActivationChanged(true)).Times(0);
++
++  window_->Hide();
++  EXPECT_FALSE(other_bubble->IsActive());
++  EXPECT_FALSE(wayland_bubble->IsVisible());
++  EXPECT_FALSE(other_bubble->IsVisible());
++}
++
+ TEST_P(WaylandWindowTest, WaylandPopupShowUaf) {
+   MockWaylandPlatformWindowDelegate popup_delegate(connection_.get());
+   PlatformWindowInitProperties properties;
