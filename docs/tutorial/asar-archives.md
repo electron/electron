@@ -7,7 +7,7 @@ hide_title: false
 
 After creating an [application distribution](application-distribution.md), the
 app's source code is usually bundled into an [ASAR archive](https://github.com/electron/asar),
-which is a simple extensive archive format designed for Electron apps. By bundling the app
+which is a simple, extensible archive format designed for Electron apps. By bundling the app
 we can mitigate issues around long path names on Windows, speed up `require` and conceal your source
 code from cursory inspection.
 

@@ -237,8 +237,8 @@ to enable this behavior.
 Even when `nodeIntegration: false` is used, to truly enforce strong isolation
 and prevent the use of Node primitives `contextIsolation` **must** also be used.
 
-Beware that _disabling context isolation_ for a renderer process by setting
-`nodeIntegration: true` _also disables process sandboxing_ for that process.
+Beware that setting `nodeIntegration: true` for a renderer process
+_also disables process sandboxing_ for that process.
 See section below.
 
 :::info
