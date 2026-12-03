@@ -16,10 +16,10 @@ Commit-Queue: Evan Stade <evanstade@microsoft.com>
 Cr-Commit-Position: refs/heads/main@{#1758024}
 
 diff --git a/content/browser/indexed_db/indexed_db_browsertest.cc b/content/browser/indexed_db/indexed_db_browsertest.cc
-index cdd57f56f9a509f155b480e2697b6a41ef81b849..21de2a0bf70f6bf73c75ccc7dd885557f7063775 100644
+index 9517f891962fa134d8de5546616c9273d39db1ec..8386279206886901daf143065909073a37c7d5ba 100644
 --- a/content/browser/indexed_db/indexed_db_browsertest.cc
 +++ b/content/browser/indexed_db/indexed_db_browsertest.cc
-@@ -797,6 +797,13 @@ IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, NestedBlob) {
+@@ -801,6 +801,13 @@ IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, NestedBlob) {
    SimpleTest(GetTestUrl("indexeddb", "nested_blob.html"));
  }
  
@@ -76,10 +76,10 @@ index 5c378bcf279423c611c736346c4b9952bd02219d..c52871fee3245bcc59aba2d09deb8489
  // Validate that recovery journal cleanup during a transaction does
  // not delete blobs that were just written.
 diff --git a/content/test/content_test_bundle_data.filelist b/content/test/content_test_bundle_data.filelist
-index 81917ad4c2d0fc619f5d37562f1dd47abd559d6e..ddbd0bc4e2fe132c91b6b631a13e57a1a89d5d52 100644
+index c04d857e33e4847111c223a990cc25355b03e587..432a8abdbf3803373f15d28ff5ba3272e12de3ae 100644
 --- a/content/test/content_test_bundle_data.filelist
 +++ b/content/test/content_test_bundle_data.filelist
-@@ -8563,6 +8563,8 @@ data/indexeddb/dexie_leak_repro.html
+@@ -8576,6 +8576,8 @@ data/indexeddb/dexie_leak_repro.html
  data/indexeddb/dexie_leak_repro.js
  data/indexeddb/disk_full_on_commit.html
  data/indexeddb/empty_blob.html
