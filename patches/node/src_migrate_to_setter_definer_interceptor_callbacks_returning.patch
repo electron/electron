@@ -195,10 +195,10 @@ index 5f5af63486a556f00b1cc3d44ec731f414904626..3132a96abb87f9275080ca0d8b2015b1
    int32_t port = value->Int32Value(env->context()).FromMaybe(0);
  
 diff --git a/src/node_sqlite.cc b/src/node_sqlite.cc
-index f958161d2b1ee9925dc146ec634221a8e64b3ec8..4f98c6224c7e096b143cc3a58ca9a7bf614db5fb 100644
+index e2344ee50908cd7052dcc3f80021693806b8597c..8341b27a4fa03894b91305d0fc7c4c3da8b43676 100644
 --- a/src/node_sqlite.cc
 +++ b/src/node_sqlite.cc
-@@ -938,7 +938,7 @@ Intercepted DatabaseLimits::LimitsGetter(
+@@ -921,7 +921,7 @@ Intercepted DatabaseLimits::LimitsGetter(
  Intercepted DatabaseLimits::LimitsSetter(
      Local<Name> property,
      Local<Value> value,
@@ -208,10 +208,10 @@ index f958161d2b1ee9925dc146ec634221a8e64b3ec8..4f98c6224c7e096b143cc3a58ca9a7bf
      return Intercepted::kNo;
    }
 diff --git a/src/node_sqlite.h b/src/node_sqlite.h
-index 98f9beabe8f8933df5bccab4a9fc324cffae506e..0f7f6084696a46fdc437ae8496d529ef3303aad5 100644
+index 529cf2b40effa3f8b74013bc69052db1b79ee597..2bba70c3bbaee3f0ba28bdc32c89af55b8b790e1 100644
 --- a/src/node_sqlite.h
 +++ b/src/node_sqlite.h
-@@ -637,7 +637,7 @@ class DatabaseLimits : public BaseObject {
+@@ -649,7 +649,7 @@ class DatabaseLimits : public BaseObject {
    static v8::Intercepted LimitsSetter(
        v8::Local<v8::Name> property,
        v8::Local<v8::Value> value,

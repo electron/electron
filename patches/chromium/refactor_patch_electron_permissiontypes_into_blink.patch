@@ -6,13 +6,13 @@ Subject: refactor: patch electron PermissionTypes into blink
 6387077: [PermissionOptions] Generalize PermissionRequestDescription | https://chromium-review.googlesource.com/c/chromium/src/+/6387077
 
 diff --git a/components/permissions/permission_util.cc b/components/permissions/permission_util.cc
-index f19212da4a431b28218f1e05a8c13f8625af5fde..d5413ca0074aafba7ab68449e8a9e2f777e83ac2 100644
+index 77b6f67b9507155dac9df0033f772a6373f1871b..3356ed1afa5ea760094acb78ae89ba898b460163 100644
 --- a/components/permissions/permission_util.cc
 +++ b/components/permissions/permission_util.cc
-@@ -603,6 +603,15 @@ ContentSettingsType PermissionUtil::PermissionTypeToContentSettingsTypeSafe(
-       return ContentSettingsType::LOCAL_NETWORK;
-     case PermissionType::LOOPBACK_NETWORK:
-       return ContentSettingsType::LOOPBACK_NETWORK;
+@@ -614,6 +614,15 @@ ContentSettingsType PermissionUtil::PermissionTypeToContentSettingsTypeSafe(
+     case PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
+       return ContentSettingsType::
+           PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON;
 +    // Permissions added by Electron
 +    case PermissionType::ELECTRON_FULLSCREEN:
 +    case PermissionType::FILE_SYSTEM:
@@ -26,13 +26,13 @@ index f19212da4a431b28218f1e05a8c13f8625af5fde..d5413ca0074aafba7ab68449e8a9e2f7
        break;
    }
 diff --git a/content/browser/permissions/permission_controller_impl.cc b/content/browser/permissions/permission_controller_impl.cc
-index 122dab13e53a46a1345a28fc010f0fb01e98044f..b598a9e1aa06a4c34bb7a6e026d1d40f00879656 100644
+index 49ff8d0286763172b9172284e8152ac429a16978..8f7bc1a7d36ba46e8b998f6eda535c0f687f4aa3 100644
 --- a/content/browser/permissions/permission_controller_impl.cc
 +++ b/content/browser/permissions/permission_controller_impl.cc
-@@ -96,6 +96,13 @@ PermissionToSchedulingFeature(PermissionType permission_name) {
-     case PermissionType::LOCAL_NETWORK_ACCESS:
+@@ -97,6 +97,13 @@ PermissionToSchedulingFeature(PermissionType permission_name) {
      case PermissionType::LOCAL_NETWORK:
      case PermissionType::LOOPBACK_NETWORK:
+     case PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
 +    // Permissions added by Electron
 +    case PermissionType::FILE_SYSTEM:
 +    case PermissionType::ELECTRON_FULLSCREEN:
@@ -44,13 +44,13 @@ index 122dab13e53a46a1345a28fc010f0fb01e98044f..b598a9e1aa06a4c34bb7a6e026d1d40f
    }
  }
 diff --git a/content/browser/permissions/permission_descriptor_util.cc b/content/browser/permissions/permission_descriptor_util.cc
-index bac9b857e555333ddc21f3cef0c1a62868bc1b76..3b28d557c2bbeb1087071845e554c502c851cd20 100644
+index 957cc94681e7193cb207cfc3ec160051bb1dc5f0..f69211ca1f598300eb7803d70634cf7ee9bceebe 100644
 --- a/content/browser/permissions/permission_descriptor_util.cc
 +++ b/content/browser/permissions/permission_descriptor_util.cc
-@@ -177,6 +177,23 @@ content::PermissionDescriptorUtil::CreatePermissionDescriptorForPermissionType(
-     case blink::PermissionType::LOOPBACK_NETWORK:
+@@ -181,6 +181,23 @@ content::PermissionDescriptorUtil::CreatePermissionDescriptorForPermissionType(
        return CreatePermissionDescriptor(
-           blink::mojom::PermissionName::LOOPBACK_NETWORK);
+           blink::mojom::PermissionName::
+               PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON);
 +    // Permissions added by Electron
 +    case blink::PermissionType::FILE_SYSTEM:
 +      return CreatePermissionDescriptor(
@@ -72,13 +72,13 @@ index bac9b857e555333ddc21f3cef0c1a62868bc1b76..3b28d557c2bbeb1087071845e554c502
        NOTREACHED();
    }
 diff --git a/third_party/blink/common/permissions/permission_utils.cc b/third_party/blink/common/permissions/permission_utils.cc
-index fb044a95f25c9a3b2c79f57bb5176d0ef0273376..6232489f1e8de2daa71e75d202ca62225a5f41d9 100644
+index f4c736df3e3556e6e1f416c6a78e3300ffa3ac08..309827cab8e79752b4e7b8d0567639005038284b 100644
 --- a/third_party/blink/common/permissions/permission_utils.cc
 +++ b/third_party/blink/common/permissions/permission_utils.cc
-@@ -108,6 +108,18 @@ std::string GetPermissionString(PermissionType permission) {
-       return "LocalNetwork";
-     case PermissionType::LOOPBACK_NETWORK:
+@@ -110,6 +110,18 @@ std::string GetPermissionString(PermissionType permission) {
        return "LoopbackNetwork";
+     case PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
+       return "PublicKeyCredentialsRemoteClientDataJson";
 +    case PermissionType::FILE_SYSTEM:
 +      return "FileSystem";
 +    case PermissionType::ELECTRON_FULLSCREEN:
@@ -94,7 +94,7 @@ index fb044a95f25c9a3b2c79f57bb5176d0ef0273376..6232489f1e8de2daa71e75d202ca6222
      case PermissionType::NUM:
        NOTREACHED();
    }
-@@ -187,6 +199,14 @@ PermissionTypeToPermissionsPolicyFeature(PermissionType permission) {
+@@ -192,6 +204,14 @@ PermissionTypeToPermissionsPolicyFeature(PermissionType permission) {
      case PermissionType::NOTIFICATIONS:
      case PermissionType::KEYBOARD_LOCK:
      case PermissionType::POINTER_LOCK:
@@ -109,10 +109,10 @@ index fb044a95f25c9a3b2c79f57bb5176d0ef0273376..6232489f1e8de2daa71e75d202ca6222
        return std::nullopt;
  
      case PermissionType::NUM:
-@@ -362,6 +382,19 @@ std::optional<PermissionType> PermissionDescriptorInfoToPermissionType(
-       return PermissionType::WEB_PRINTING;
-     case PermissionName::SMART_CARD:
+@@ -369,6 +389,19 @@ std::optional<PermissionType> PermissionDescriptorInfoToPermissionType(
        return PermissionType::SMART_CARD;
+     case PermissionName::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
+       return PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON;
 +    // Permissions added by Electron
 +    case PermissionName::FILE_SYSTEM:
 +      return PermissionType::FILE_SYSTEM;
@@ -130,15 +130,15 @@ index fb044a95f25c9a3b2c79f57bb5176d0ef0273376..6232489f1e8de2daa71e75d202ca6222
  }
  
 diff --git a/third_party/blink/public/common/permissions/permission_utils.h b/third_party/blink/public/common/permissions/permission_utils.h
-index fa5d3a372a4aeb0ab8aa681c6cda5b0810ec8ca8..3c892f1df0fdbd6b22a851b966e33e1476c24787 100644
+index 1809be958f9a891b53d680783fe22965d8e77bf8..3af9a29ee95e8e6067163238a2e35a56aae47734 100644
 --- a/third_party/blink/public/common/permissions/permission_utils.h
 +++ b/third_party/blink/public/common/permissions/permission_utils.h
-@@ -70,6 +70,16 @@ enum class PermissionType {
-   LOOPBACK_NETWORK = 45,
+@@ -71,6 +71,16 @@ enum class PermissionType {
    GEOLOCATION_APPROXIMATE = 46,
+   PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON = 47,
  
 +  // Permissions added by Electron
-+  ELECTRON_FIRST = 47,
++  ELECTRON_FIRST = 48,
 +  FILE_SYSTEM = ELECTRON_FIRST,
 +  ELECTRON_FULLSCREEN,
 +  HID,
@@ -151,13 +151,13 @@ index fa5d3a372a4aeb0ab8aa681c6cda5b0810ec8ca8..3c892f1df0fdbd6b22a851b966e33e14
    NUM,
    MIN_VALUE = MIDI_SYSEX,
 diff --git a/third_party/blink/public/mojom/permissions/permission.mojom b/third_party/blink/public/mojom/permissions/permission.mojom
-index 0b90b95064845a2745daeb9844924a67a07ca1a9..5a01af52c7a2d04dd179a494664919811f03bb4f 100644
+index 27c0603d6cb2abed1a133670c79d7cf87b1ebff4..55944972d0a73577810c8eab1a471f3ab206fbea 100644
 --- a/third_party/blink/public/mojom/permissions/permission.mojom
 +++ b/third_party/blink/public/mojom/permissions/permission.mojom
-@@ -46,6 +46,14 @@ enum PermissionName {
-   WEB_PRINTING,
+@@ -47,6 +47,14 @@ enum PermissionName {
    SMART_CARD,
    GEOLOCATION_APPROXIMATE,
+   PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON,
 +
 +  // Permissions added by Electron
 +  FILE_SYSTEM,
@@ -170,13 +170,13 @@ index 0b90b95064845a2745daeb9844924a67a07ca1a9..5a01af52c7a2d04dd179a49466491981
  
  struct MidiPermissionDescriptor {
 diff --git a/third_party/blink/renderer/modules/permissions/permission_utils.cc b/third_party/blink/renderer/modules/permissions/permission_utils.cc
-index 877e3525faf8909a36f2cc7017052fd9553a09fb..076737cf3a9dc58a08c1efddffdddc7334991916 100644
+index 3aaabf3e9ca1e47d2447a408f41fcbe5821d4156..422bb947d1e824046476450d1490ed130c407510 100644
 --- a/third_party/blink/renderer/modules/permissions/permission_utils.cc
 +++ b/third_party/blink/renderer/modules/permissions/permission_utils.cc
-@@ -162,6 +162,20 @@ String PermissionNameToString(PermissionName name) {
-       return "web-printing";
-     case PermissionName::SMART_CARD:
+@@ -164,6 +164,20 @@ String PermissionNameToString(PermissionName name) {
        return "smart-card";
+     case PermissionName::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
+       return "publickey-credentials-remote-client-data-json";
 +
 +    // Permissions added by Electron
 +    case PermissionName::FILE_SYSTEM:

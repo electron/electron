@@ -10,7 +10,8 @@ import {
   type WebContents,
   BaseWindow,
   WebContentsView,
-  Menu
+  Menu,
+  nativeTheme
 } from 'electron/main';
 
 import * as dbus from 'dbus-native';
@@ -4425,6 +4426,134 @@ describe('webContents module', { retry: 0 }, () => {
     });
   });
 
+  describe('color scheme', () => {
+    afterEach(async () => {
+      await closeAllWindows();
+      nativeTheme.themeSource = 'system';
+    });
+
+    const getEffectiveColorScheme = (contents: WebContents) => {
+      return contents.executeJavaScript(
+        "matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'"
+      ) as Promise<'dark' | 'light'>;
+    };
+
+    const waitForColorScheme = async (contents: WebContents, expected: 'dark' | 'light') => {
+      await waitUntil(async () => (await getEffectiveColorScheme(contents)) === expected);
+    };
+
+    it('gets the configured color scheme', () => {
+      const w = new BrowserWindow({ show: false });
+      expect(w.webContents.getColorScheme()).toEqual('inherit');
+
+      w.webContents.setColorScheme('dark');
+      expect(w.webContents.getColorScheme()).toEqual('dark');
+
+      w.webContents.setColorScheme('light');
+      expect(w.webContents.getColorScheme()).toEqual('light');
+
+      w.webContents.setColorScheme();
+      expect(w.webContents.getColorScheme()).toEqual('inherit');
+
+      w.webContents.setColorScheme('dark');
+      w.webContents.setColorScheme(undefined);
+      expect(w.webContents.getColorScheme()).toEqual('inherit');
+
+      w.webContents.setColorScheme('dark');
+      w.webContents.setColorScheme('inherit');
+      expect(w.webContents.getColorScheme()).toEqual('inherit');
+    });
+
+    it('overrides the color scheme for one WebContents', async () => {
+      const overridden = new BrowserWindow({ show: false });
+      const untouched = new BrowserWindow({ show: false });
+      await Promise.all([overridden.loadURL('about:blank'), untouched.loadURL('about:blank')]);
+
+      const systemColorScheme = await getEffectiveColorScheme(overridden.webContents);
+      expect(await getEffectiveColorScheme(untouched.webContents)).toEqual(systemColorScheme);
+
+      overridden.webContents.setColorScheme('dark');
+      await waitForColorScheme(overridden.webContents, 'dark');
+      expect(await getEffectiveColorScheme(untouched.webContents)).toEqual(systemColorScheme);
+
+      overridden.webContents.setColorScheme('light');
+      await waitForColorScheme(overridden.webContents, 'light');
+      expect(await getEffectiveColorScheme(untouched.webContents)).toEqual(systemColorScheme);
+
+      overridden.webContents.setColorScheme('inherit');
+      await waitForColorScheme(overridden.webContents, systemColorScheme);
+    });
+
+    it('takes precedence over nativeTheme.themeSource', async () => {
+      const overridden = new BrowserWindow({ show: false });
+      const followingGlobalTheme = new BrowserWindow({ show: false });
+      await Promise.all([overridden.loadURL('about:blank'), followingGlobalTheme.loadURL('about:blank')]);
+
+      nativeTheme.themeSource = 'light';
+      await Promise.all([
+        waitForColorScheme(overridden.webContents, 'light'),
+        waitForColorScheme(followingGlobalTheme.webContents, 'light')
+      ]);
+
+      overridden.webContents.setColorScheme('dark');
+      await waitForColorScheme(overridden.webContents, 'dark');
+
+      nativeTheme.themeSource = 'dark';
+      await waitForColorScheme(followingGlobalTheme.webContents, 'dark');
+
+      nativeTheme.themeSource = 'light';
+      await waitForColorScheme(followingGlobalTheme.webContents, 'light');
+      expect(await getEffectiveColorScheme(overridden.webContents)).toEqual('dark');
+
+      overridden.webContents.setColorScheme('inherit');
+      await waitForColorScheme(overridden.webContents, 'light');
+
+      nativeTheme.themeSource = 'dark';
+      await Promise.all([
+        waitForColorScheme(overridden.webContents, 'dark'),
+        waitForColorScheme(followingGlobalTheme.webContents, 'dark')
+      ]);
+    });
+
+    it('notifies media query listeners when the color scheme changes', async () => {
+      const w = new BrowserWindow({ show: false });
+      await w.loadURL('about:blank');
+
+      const initialColorScheme = await getEffectiveColorScheme(w.webContents);
+      const expectedColorScheme = initialColorScheme === 'dark' ? 'light' : 'dark';
+      await w.webContents.executeJavaScript(`
+        window.colorSchemeChanges = [];
+        matchMedia('(prefers-color-scheme: dark)').addEventListener('change', event => {
+          window.colorSchemeChanges.push(event.matches ? 'dark' : 'light');
+        });
+      `);
+
+      w.webContents.setColorScheme(expectedColorScheme);
+      await waitUntil(async () => {
+        const changes = await w.webContents.executeJavaScript('window.colorSchemeChanges');
+        return changes.includes(expectedColorScheme);
+      });
+    });
+
+    it('preserves the override across navigations', async () => {
+      const w = new BrowserWindow({ show: false });
+      w.webContents.setColorScheme('dark');
+
+      await w.loadURL('data:text/html,first');
+      expect(await getEffectiveColorScheme(w.webContents)).toEqual('dark');
+
+      await w.loadURL('data:text/html,second');
+      expect(await getEffectiveColorScheme(w.webContents)).toEqual('dark');
+    });
+
+    it('throws for an invalid color scheme', () => {
+      const w = new BrowserWindow({ show: false });
+      expect(() => w.webContents.setColorScheme('sepia' as any)).toThrow(
+        "colorScheme must be one of 'inherit', 'light', or 'dark'"
+      );
+    });
+  });
+
   describe('zoom api', () => {
     const hostZoomMap: Record<string, number> = {
       host1: 0.3,
@@ -6845,6 +6974,42 @@ describe('webContents module', { retry: 0 }, () => {
       const result = await w.webContents.executeJavaScript('runTest(true)', true);
       expect(result).toBe(true);
     });
+
+    ifit(isTestingBindingAvailable())(
+      'places the mute button at the trailing edge of the bottom controls',
+      async () => {
+        const w = new BrowserWindow({ show: false });
+        await w.loadFile(path.join(fixturesPath, 'api', 'picture-in-picture.html'));
+        await w.webContents.executeJavaScript(
+          `(async () => {
+          if (video.readyState < HTMLMediaElement.HAVE_METADATA) {
+            await new Promise((resolve) => video.addEventListener('loadedmetadata', resolve, { once: true }));
+          }
+          await video.requestPictureInPicture();
+          return true;
+        })()`,
+          true
+        );
+
+        const testing = process._linkedBinding('electron_common_testing');
+        let layout: any = null;
+        await waitUntil(() => {
+          layout = testing.getVideoPictureInPictureLayoutForTesting(w.webContents);
+          return layout !== null;
+        });
+
+        const { windowSize, originBounds, muteButtonBounds: mute } = layout;
+        expect(mute).toBeDefined();
+        // The bounds are logical (unmirrored), so in every locale the mute button
+        // belongs on the bottom row at the trailing edge, not over the source
+        // title at the leading edge of the top row.
+        expect(mute.x).toBeGreaterThan(windowSize.width / 2);
+        expect(mute.y).toBeGreaterThan(windowSize.height / 2);
+        expect(mute.x + mute.width).toBeLessThanOrEqual(windowSize.width);
+        expect(mute.y + mute.height).toBeLessThanOrEqual(windowSize.height);
+        expect(mute.y).toBeGreaterThanOrEqual(originBounds.y + originBounds.height);
+      }
+    );
   });
 
   describe('Shared Workers', () => {

@@ -101,7 +101,7 @@ index 3a78877716291eff26d3d2e1d6e3e1a32b8181ed..a6b4167ba08ca4ff6399b9cdd0eaa809
      THROW_ERR_INVALID_INVOCATION(isolate);
      return;
 diff --git a/src/node_buffer.cc b/src/node_buffer.cc
-index 42f1bb3b707b9f7c7a592d40bc42298a4f60098c..1d16813b38095f47cb79c97b6fb29846c9722fcc 100644
+index 037b3974fb5989024373e78be5a0b6567fdd0017..448ef5b6049e90355fc6daf09aa6fc7bee70fcd7 100644
 --- a/src/node_buffer.cc
 +++ b/src/node_buffer.cc
 @@ -286,7 +286,7 @@ MaybeLocal<Uint8Array> New(Environment* env,
@@ -114,10 +114,10 @@ index 42f1bb3b707b9f7c7a592d40bc42298a4f60098c..1d16813b38095f47cb79c97b6fb29846
      return MaybeLocal<Uint8Array>();
    }
 diff --git a/src/node_constants.cc b/src/node_constants.cc
-index 48cad3f83e2fc7cd8dbedb9d65b39216bd25634e..b191aaede5372b6a0329d3cb3f20ea6187ceec7c 100644
+index 29f2bd1f21b7c06c624403c6b342ea15c191ffa1..a4ec48929031570758a2a47c85dab2be8b405f11 100644
 --- a/src/node_constants.cc
 +++ b/src/node_constants.cc
-@@ -1366,7 +1366,7 @@ void CreatePerContextProperties(Local<Object> target,
+@@ -1379,7 +1379,7 @@ void CreatePerContextProperties(Local<Object> target,
    Isolate* isolate = Isolate::GetCurrent();
    Environment* env = Environment::GetCurrent(context);
  
@@ -140,10 +140,10 @@ index 2c06a363b169189ef54feba2ead1abd894dc0188..3557ccc8a1981d5d2691272f8accaa86
  
  ContextifyContext* ContextifyContext::Get(Local<Object> object) {
 diff --git a/src/node_options.cc b/src/node_options.cc
-index c80ef56390f0c0f9a1256d3d4103779b9255eb7d..4c8268f5e34be53c662d7e0543a2f62b7e8d3003 100644
+index 0c6e2d6fd473d3eeea8478bccddaccacfe06a48b..49cff3246b95df7ba951b0a755bcba82d1825e93 100644
 --- a/src/node_options.cc
 +++ b/src/node_options.cc
-@@ -2130,7 +2130,7 @@ void GetCLIOptionsInfo(const FunctionCallbackInfo<Value>& args) {
+@@ -2144,7 +2144,7 @@ void GetCLIOptionsInfo(const FunctionCallbackInfo<Value>& args) {
  
    Local<Map> options = Map::New(isolate);
    if (options
@@ -152,7 +152,7 @@ index c80ef56390f0c0f9a1256d3d4103779b9255eb7d..4c8268f5e34be53c662d7e0543a2f62b
                             env->primordials_safe_map_prototype_object())
            .IsNothing()) {
      return;
-@@ -2171,7 +2171,7 @@ void GetCLIOptionsInfo(const FunctionCallbackInfo<Value>& args) {
+@@ -2185,7 +2185,7 @@ void GetCLIOptionsInfo(const FunctionCallbackInfo<Value>& args) {
    if (!ToV8Value(context, _ppop_instance.aliases_).ToLocal(&aliases)) return;
  
    if (aliases.As<Object>()
@@ -162,10 +162,10 @@ index c80ef56390f0c0f9a1256d3d4103779b9255eb7d..4c8268f5e34be53c662d7e0543a2f62b
            .IsNothing()) {
      return;
 diff --git a/src/node_sqlite.cc b/src/node_sqlite.cc
-index 6ad797a520cbbda6b5fcf28ff896f2a7ec1432d8..f958161d2b1ee9925dc146ec634221a8e64b3ec8 100644
+index d842cc04c6c1a4805904079963f043cf1212003f..e2344ee50908cd7052dcc3f80021693806b8597c 100644
 --- a/src/node_sqlite.cc
 +++ b/src/node_sqlite.cc
-@@ -911,7 +911,7 @@ Intercepted DatabaseLimits::LimitsGetter(
+@@ -894,7 +894,7 @@ Intercepted DatabaseLimits::LimitsGetter(
    }
  
    DatabaseLimits* limits;
@@ -174,7 +174,7 @@ index 6ad797a520cbbda6b5fcf28ff896f2a7ec1432d8..f958161d2b1ee9925dc146ec634221a8
  
    Environment* env = limits->env();
    Isolate* isolate = env->isolate();
-@@ -944,7 +944,7 @@ Intercepted DatabaseLimits::LimitsSetter(
+@@ -927,7 +927,7 @@ Intercepted DatabaseLimits::LimitsSetter(
    }
  
    DatabaseLimits* limits;
@@ -183,7 +183,7 @@ index 6ad797a520cbbda6b5fcf28ff896f2a7ec1432d8..f958161d2b1ee9925dc146ec634221a8
  
    Environment* env = limits->env();
    Isolate* isolate = env->isolate();
-@@ -4221,9 +4221,9 @@ BaseObjectPtr<StatementIterator> StatementExecutionHelper::Iterate(
+@@ -3902,9 +3902,9 @@ BaseObjectPtr<StatementIterator> StatementExecutionHelper::Iterate(
    }
  
    if (iter->object()
@@ -196,10 +196,10 @@ index 6ad797a520cbbda6b5fcf28ff896f2a7ec1432d8..f958161d2b1ee9925dc146ec634221a8
      return BaseObjectPtr<StatementIterator>();
    }
 diff --git a/src/node_util.cc b/src/node_util.cc
-index 39523bd256c8bf22597ba79dd06ea451025ffabb..04217d6dce9333cf0e5a1c6de711f49b93c46663 100644
+index a07c697975daae2e84b585755bb31863accd606f..fe981dc4b1cf4ceabd70d341b3d3023087d6c20d 100644
 --- a/src/node_util.cc
 +++ b/src/node_util.cc
-@@ -369,7 +369,7 @@ static void DefineLazyPropertiesGetter(
+@@ -370,7 +370,7 @@ static void DefineLazyPropertiesGetter(
    // When this getter is invoked in a vm context, the `Realm::GetCurrent(info)`
    // returns a nullptr and retrieve the creation context via `this` object and
    // get the creation Realm.
@@ -208,7 +208,7 @@ index 39523bd256c8bf22597ba79dd06ea451025ffabb..04217d6dce9333cf0e5a1c6de711f49b
    if (!receiver_val->IsObject()) {
      THROW_ERR_INVALID_INVOCATION(isolate);
      return;
-@@ -522,7 +522,7 @@ void Initialize(Local<Object> target,
+@@ -537,7 +537,7 @@ void Initialize(Local<Object> target,
  
    {
      const Local<Object> prototype =

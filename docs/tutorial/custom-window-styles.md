@@ -6,7 +6,7 @@
 
 A frameless window removes all [chrome][] applied by the OS, including window controls.
 
-To create a frameless window, set the [`BaseWindowContructorOptions`][] `frame` param in the `BrowserWindow` constructor to `false`.
+To create a frameless window, set the [`BaseWindowConstructorOptions`][] `frame` param in the `BrowserWindow` constructor to `false`.
 
 ```fiddle docs/fiddles/features/window-customization/custom-window-styles/frameless-windows
 
@@ -21,7 +21,7 @@ decorations, set `hasShadow: false` in the window constructor options.
 ![Transparent Window](../images/transparent-window.png)
 ![Transparent Window in macOS Mission Control](../images/transparent-window-mission-control.png)
 
-To create a fully transparent window, set the [`BaseWindowContructorOptions`][] `transparent` param in the `BrowserWindow` constructor to `true`.
+To create a fully transparent window, set the [`BaseWindowConstructorOptions`][] `transparent` param in the `BrowserWindow` constructor to `true`.
 
 The following fiddle takes advantage of a transparent window and CSS styling to create
 the illusion of a circular window.
@@ -47,6 +47,6 @@ the illusion of a circular window.
 * On _macOS_:
   * The native window shadow will not be shown on a transparent window.
 
-[`BaseWindowContructorOptions`]: ../api/structures/base-window-options.md
+[`BaseWindowConstructorOptions`]: ../api/structures/base-window-options.md
 [`blur()`]: https://developer.mozilla.org/en-US/docs/Web/CSS/filter-function/blur()
 [chrome]: https://developer.mozilla.org/en-US/docs/Glossary/Chrome
