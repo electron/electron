@@ -35,6 +35,10 @@
 #include "ui/shell_dialogs/select_file_policy.h"
 #include "ui/shell_dialogs/selected_file_info.h"
 
+#if BUILDFLAG(IS_LINUX)
+#include "shell/browser/ui/file_dialog.h"
+#endif
+
 using blink::mojom::FileChooserFileInfo;
 using blink::mojom::FileChooserFileInfoPtr;
 using blink::mojom::FileChooserParams;
@@ -385,6 +389,10 @@ void FileSelectHelper::RunFileChooserOnUIThread(
     const base::FilePath& default_file_path,
     FileChooserParamsPtr params) {
   DCHECK(params);
+
+#if BUILDFLAG(IS_LINUX)
+  file_dialog::ApplyRequiredPortalVersion();
+#endif
 
   select_file_dialog_ = ui::SelectFileDialog::Create(this, nullptr);
   if (!select_file_dialog_.get())

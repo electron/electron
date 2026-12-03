@@ -2525,6 +2525,7 @@ describe('chromium features', () => {
     let clearCalls: () => Promise<void>;
     let queueResponse: (uris: string[]) => Promise<void>;
     let clearQueuedResponses: () => Promise<void>;
+    let portalVersion: number;
 
     beforeAll(async () => {
       bus = dbus.sessionBus();
@@ -2535,6 +2536,12 @@ describe('chromium features', () => {
       clearCalls = promisify(mock.ClearCalls.bind(mock));
       queueResponse = promisify(mock.QueueResponse.bind(mock));
       clearQueuedResponses = promisify(mock.ClearQueuedResponses.bind(mock));
+
+      const properties: any = await getInterface('/org/freedesktop/portal/desktop', 'org.freedesktop.DBus.Properties');
+      const getProperty = promisify(properties.Get.bind(properties));
+      // A property is a [signature, [value]] variant pair.
+      const version: any = await getProperty('org.freedesktop.portal.FileChooser', 'version');
+      portalVersion = version[1][0];
     });
 
     afterAll(() => {
@@ -2688,6 +2695,48 @@ describe('chromium features', () => {
         ];
         expect(options.filters).toEqual([customFilter, ['All Files', [[0, '*.*']]]]);
         expect(options.current_filter).toEqual(customFilter);
+      });
+    });
+
+    // The switch applies to a whole app, so each test starts one.
+    describe('--xdg-portal-required-version', () => {
+      // Starts an app that clicks a file input as the first dialog it shows,
+      // and resolves with how the pick ended: 'cancelled' by the mock portal,
+      // or still 'pending' in a dialog of the app's own.
+      const pickInApp = async (requiredVersion: number) => {
+        const child = ChildProcess.spawn(process.execPath, [
+          path.join(fixturesPath, 'api', 'file-input-portal'),
+          `--xdg-portal-required-version=${requiredVersion}`
+        ]);
+        defer(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            child.kill();
+          }
+        });
+
+        const pattern = /^pick: (\w+)$/m;
+        let output = '';
+        await new Promise<void>((resolve) => {
+          child.stdout.on('data', (data) => {
+            output += data;
+            if (pattern.test(output)) {
+              resolve();
+            }
+          });
+        });
+
+        return output.match(pattern)![1];
+      };
+
+      it('uses the portal for a file input when the portal has the required version', async () => {
+        expect(await pickInApp(portalVersion)).toBe('cancelled');
+        expect(await getPortalCalls('OpenFile')).toHaveLength(1);
+      });
+
+      // https://github.com/electron/electron/issues/56162
+      it('does not use the portal for a file input when the portal is older than required', async () => {
+        expect(await pickInApp(portalVersion + 1)).toBe('pending');
+        expect(await getPortalCalls('OpenFile')).toHaveLength(0);
       });
     });
 

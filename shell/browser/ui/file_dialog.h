@@ -86,6 +86,14 @@ std::optional<base::FilePath> ShowSaveDialogSync(
 void ShowSaveDialog(const DialogSettings& settings,
                     gin_helper::Promise<gin_helper::Dictionary> promise);
 
+#if BUILDFLAG(IS_LINUX)
+// Applies --xdg-portal-required-version to the file dialogs of this process
+// and returns the effective minimum portal version (never below Chromium's
+// built-in minimum of 3). The dialogs above apply it themselves; anything else
+// that creates a ui::SelectFileDialog has to call this first.
+uint32_t ApplyRequiredPortalVersion();
+#endif
+
 #if BUILDFLAG(IS_MAC)
 using OpenDialogCallback =
     base::OnceCallback<void(bool canceled,
