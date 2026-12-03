@@ -11,110 +11,9 @@ Subject: feat: separate content settings callback for sync and async clipboard
 This patch adds a new callback to separate these two paths so that we
 can have sync permission checks for the sync path.
 
-Additionally, `blink::PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ`
-has been added to support type conversion in permission policy checks. We have extended
-`blink::PermissionType` in `electron::WebContentsPermissionHelper::PermissionType`
-but it is hard to import the latter into the content permission layer checks.
-
 This patch will be removed when the deprecated sync api support is
 removed.
 
-diff --git a/components/permissions/permission_util.cc b/components/permissions/permission_util.cc
-index f19212da4a431b28218f1e05a8c13f8625af5fde..a9726d11467131d10f33e509de07a37eefe3fdac 100644
---- a/components/permissions/permission_util.cc
-+++ b/components/permissions/permission_util.cc
-@@ -603,7 +603,8 @@ ContentSettingsType PermissionUtil::PermissionTypeToContentSettingsTypeSafe(
-       return ContentSettingsType::LOCAL_NETWORK;
-     case PermissionType::LOOPBACK_NETWORK:
-       return ContentSettingsType::LOOPBACK_NETWORK;
--    case PermissionType::NUM:
-+    case PermissionType::GEOLOCATION_APPROXIMATE:
-+    case PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ:    case PermissionType::NUM:
-       break;
-   }
- 
-diff --git a/content/browser/permissions/permission_controller_impl.cc b/content/browser/permissions/permission_controller_impl.cc
-index 122dab13e53a46a1345a28fc010f0fb01e98044f..e2bd99590e51b0ef5911507f294bdeb7985232f7 100644
---- a/content/browser/permissions/permission_controller_impl.cc
-+++ b/content/browser/permissions/permission_controller_impl.cc
-@@ -96,7 +96,8 @@ PermissionToSchedulingFeature(PermissionType permission_name) {
-     case PermissionType::LOCAL_NETWORK_ACCESS:
-     case PermissionType::LOCAL_NETWORK:
-     case PermissionType::LOOPBACK_NETWORK:
--      return std::nullopt;
-+    case PermissionType::GEOLOCATION_APPROXIMATE:
-+    case PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ:      return std::nullopt;
-   }
- }
- 
-diff --git a/content/browser/permissions/permission_descriptor_util.cc b/content/browser/permissions/permission_descriptor_util.cc
-index bac9b857e555333ddc21f3cef0c1a62868bc1b76..32e63aa8a9e72f761a2413e76f4ff4bd25cc3b92 100644
---- a/content/browser/permissions/permission_descriptor_util.cc
-+++ b/content/browser/permissions/permission_descriptor_util.cc
-@@ -177,7 +177,12 @@ content::PermissionDescriptorUtil::CreatePermissionDescriptorForPermissionType(
-     case blink::PermissionType::LOOPBACK_NETWORK:
-       return CreatePermissionDescriptor(
-           blink::mojom::PermissionName::LOOPBACK_NETWORK);
--    case blink::PermissionType::NUM:
-+    case blink::PermissionType::GEOLOCATION_APPROXIMATE:
-+      return CreatePermissionDescriptor(
-+          blink::mojom::PermissionName::GEOLOCATION_APPROXIMATE);
-+    case blink::PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ:
-+      return CreatePermissionDescriptor(
-+          blink::mojom::PermissionName::DEPRECATED_SYNC_CLIPBOARD_READ);    case blink::PermissionType::NUM:
-       NOTREACHED();
-   }
-   NOTREACHED();
-diff --git a/third_party/blink/common/permissions/permission_utils.cc b/third_party/blink/common/permissions/permission_utils.cc
-index fb044a95f25c9a3b2c79f57bb5176d0ef0273376..51281321d37f69499e06072509fa9aa704b33a85 100644
---- a/third_party/blink/common/permissions/permission_utils.cc
-+++ b/third_party/blink/common/permissions/permission_utils.cc
-@@ -108,7 +108,10 @@ std::string GetPermissionString(PermissionType permission) {
-       return "LocalNetwork";
-     case PermissionType::LOOPBACK_NETWORK:
-       return "LoopbackNetwork";
--    case PermissionType::NUM:
-+    case PermissionType::GEOLOCATION_APPROXIMATE:
-+      return "GeolocationApproximate";
-+    case PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ:
-+      return "DeprecatedSyncClipboardRead";    case PermissionType::NUM:
-       NOTREACHED();
-   }
-   NOTREACHED();
-@@ -187,6 +190,7 @@ PermissionTypeToPermissionsPolicyFeature(PermissionType permission) {
-     case PermissionType::NOTIFICATIONS:
-     case PermissionType::KEYBOARD_LOCK:
-     case PermissionType::POINTER_LOCK:
-+    case PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ:
-       return std::nullopt;
- 
-     case PermissionType::NUM:
-diff --git a/third_party/blink/public/common/permissions/permission_utils.h b/third_party/blink/public/common/permissions/permission_utils.h
-index fa5d3a372a4aeb0ab8aa681c6cda5b0810ec8ca8..c0672a2c9ddd9b9566acab1be1a63b33c37a6796 100644
---- a/third_party/blink/public/common/permissions/permission_utils.h
-+++ b/third_party/blink/public/common/permissions/permission_utils.h
-@@ -69,7 +69,7 @@ enum class PermissionType {
-   LOCAL_NETWORK = 44,
-   LOOPBACK_NETWORK = 45,
-   GEOLOCATION_APPROXIMATE = 46,
--
-+  DEPRECATED_SYNC_CLIPBOARD_READ = 47,
-   // Always keep this at the end.
-   NUM,
-   MIN_VALUE = MIDI_SYSEX,
-diff --git a/third_party/blink/public/mojom/permissions/permission.mojom b/third_party/blink/public/mojom/permissions/permission.mojom
-index 0b90b95064845a2745daeb9844924a67a07ca1a9..34a617acec16daaa1b8736e6127e6d2d7e2e644b 100644
---- a/third_party/blink/public/mojom/permissions/permission.mojom
-+++ b/third_party/blink/public/mojom/permissions/permission.mojom
-@@ -46,7 +46,7 @@ enum PermissionName {
-   WEB_PRINTING,
-   SMART_CARD,
-   GEOLOCATION_APPROXIMATE,
--};
-+  DEPRECATED_SYNC_CLIPBOARD_READ};
- 
- struct MidiPermissionDescriptor {
-   bool sysex;
 diff --git a/third_party/blink/public/platform/web_content_settings_client.h b/third_party/blink/public/platform/web_content_settings_client.h
 index 36410ff29d9c82e59f93fbb82968064bd330dfde..6c3f994e0b184f78bd9442002bb4dfae66e50518 100644
 --- a/third_party/blink/public/platform/web_content_settings_client.h
@@ -151,16 +50,3 @@ index bb195df8d1c565848a3da967b12314f41bfb28d0..35c16d475b189ee777f7c0411764bacf
  }
  
  bool ClipboardCommands::ExecuteCopy(LocalFrame& frame,
-diff --git a/third_party/blink/renderer/modules/permissions/permission_utils.cc b/third_party/blink/renderer/modules/permissions/permission_utils.cc
-index 877e3525faf8909a36f2cc7017052fd9553a09fb..2e5f04a8ad48da0ae2e1a8613b3a59da80a43070 100644
---- a/third_party/blink/renderer/modules/permissions/permission_utils.cc
-+++ b/third_party/blink/renderer/modules/permissions/permission_utils.cc
-@@ -162,6 +162,8 @@ String PermissionNameToString(PermissionName name) {
-       return "web-printing";
-     case PermissionName::SMART_CARD:
-       return "smart-card";
-+    case PermissionName::DEPRECATED_SYNC_CLIPBOARD_READ:
-+      return "deprecated-sync-clipboard-read";
-   }
- }
- 
