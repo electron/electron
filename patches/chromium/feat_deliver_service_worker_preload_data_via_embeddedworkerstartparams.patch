@@ -256,10 +256,10 @@ index dadaf91eb85ea14107346e1833abe4a8603c572f..59341748ee16e0aa37017b63247f0d80
        std::make_unique<ServiceWorkerGlobalScopeProxy>(
            *this, *worker_context_client_, initiator_thread_task_runner),
 diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc
-index ac1692df361c183c7e9e7338e0faf1c02e095b14..aeb41db1f19c42382022d9e8b3f862177473d0f2 100644
+index 88cb9628bf651cda00910016fa349d4a728f713c..f7378cc6ba2ea5e89afff52ea6e6cc9b62028ce8 100644
 --- a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc
 +++ b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc
-@@ -328,6 +328,11 @@ bool ServiceWorkerGlobalScopeProxy::HasUsbEventHandlers() {
+@@ -327,6 +327,11 @@ bool ServiceWorkerGlobalScopeProxy::HasUsbEventHandlers() {
    return WorkerGlobalScope()->HasUsbEventHandlers();
  }
  
