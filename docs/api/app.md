@@ -963,7 +963,7 @@ const file = path.join(app.getPath('desktop'), 'foo.txt')
 app.addRecentDocument(file)
 
 const recents = app.getRecentDocuments()
-console.log(recents) // ['/path/to/desktop/foo.txt'}
+console.log(recents) // ['/path/to/desktop/foo.txt']
 ```
 
 ### `app.setAsDefaultProtocolClient(protocol[, path, args])`
@@ -1671,7 +1671,7 @@ Returns `boolean` - Whether the call succeeded.
 Sets the counter badge for current app. Setting the count to `0` will hide the
 badge.
 
-On macOS, it shows on the Dock icon. On Linux, it shows on docks and taskbars that support the LauncherEntry D-Bus API,
+On macOS, it shows on the Dock icon. On Linux, it shows on docks and taskbars that support the LauncherEntry D-Bus API.
 
 > [!NOTE]
 > On Linux, the badge is associated with the app's `.desktop` file, so
