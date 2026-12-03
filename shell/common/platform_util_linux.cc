@@ -4,6 +4,7 @@
 
 #include "shell/common/platform_util.h"
 
+#include <dlfcn.h>
 #include <fcntl.h>
 
 #include <memory>
@@ -39,7 +40,6 @@
 #include "dbus/bus.h"
 #include "dbus/message.h"
 #include "dbus/object_proxy.h"
-#include "ui/gtk/gtk_compat.h"  // nogncheck
 
 #include "electron/electron_gtk_stubs.h"
 #include "shell/common/platform_util_internal.h"
@@ -492,7 +492,10 @@ void Beep() {
   // TODO: move this elsewhere if / when we start using stubs for more
   // GDK functions than just `gdk_display_beep`.
   if (!electron::IsElectron_gdkInitialized()) {
-    electron::InitializeElectron_gdk(gtk::GetLibGdk());
+    void* libgdk = dlopen("libgtk-4.so.1", RTLD_LAZY | RTLD_NOLOAD);
+    if (!libgdk)
+      libgdk = dlopen("libgdk-3.so.0", RTLD_LAZY | RTLD_GLOBAL);
+    electron::InitializeElectron_gdk(libgdk);
     CHECK(electron::IsElectron_gdkInitialized())
         << "Failed to initialize libgdk";
   }
