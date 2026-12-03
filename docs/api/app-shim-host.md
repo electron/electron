@@ -209,7 +209,7 @@ Sets the text displayed on the shim's Dock icon. An empty string clears it.
 #### `shim.bounce([type])` _Experimental_
 
 * `type` string (optional) - Can be `critical` or `informational`. The default is
- `informational`
+  `informational`.
 
 Bounces the shim's Dock icon, in the same way that
 [`dock.bounce()`](dock.md#dockbouncetype-macos) bounces your app's.

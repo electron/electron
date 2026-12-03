@@ -139,7 +139,7 @@ Let's break down this configuration:
 * `dependencies`: The `node-addon-api` dependency. Similar to the include dirs, this executes a Node.js command to get the proper configuration.
 * `defines`: Preprocessor definitions. Here we're enabling C++ exceptions for node-addon-api.
 Platform-specific settings:
-* `cflags`! and cflags_cc!: Compiler flags for Unix-like systems
+* `cflags!` and `cflags_cc!`: Compiler flags for Unix-like systems
 * `xcode_settings`: Settings specific to macOS/Xcode compiler
 * `msvs_settings`: Settings specific to Microsoft Visual Studio on Windows
 
