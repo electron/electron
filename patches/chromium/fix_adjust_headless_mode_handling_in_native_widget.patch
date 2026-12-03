@@ -67,10 +67,10 @@ index e5dd9575237d59656358e2a632cc690697991e05..5a09f6b9ac2c9ca97f47f5436bd8ce41
    return _headless_info.get();
  }
 diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-index 19a9f92940f93228a8a09080cb880f31123808ff..cbccfb2d6b674c888da1d2355c13fd01248be96d 100644
+index 5669df7c5cce10443909114fdc32636812ed1e17..b27053be9d1489d4f3316c28d351ff631943ed7d 100644
 --- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-@@ -619,7 +619,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+@@ -631,7 +631,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
    is_translucent_window_ = params->is_translucent;
    pending_restoration_data_ = params->state_restoration_data.Clone();
  
@@ -106,7 +106,7 @@ index be83c9634176224a98eb1d93a84766722a106c13..321d66a4b85c0f8657edd98890bcdd0e
    bool is_visible_on_all_workspaces_ = false;
    gfx::Rect window_bounds_before_fullscreen_;
 diff --git a/ui/views/cocoa/native_widget_mac_ns_window_host.mm b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
-index 42ee6c6e8f48319a257c8e304ec50dbe58e9b50d..d7ef5d2ca29c3428183486a05c2a81df454ae8f4 100644
+index f8414123b69a61aaad3a414b246ec3dec7f58995..b7fc55871006d02bec9a389dcbf843a3bcf32006 100644
 --- a/ui/views/cocoa/native_widget_mac_ns_window_host.mm
 +++ b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
 @@ -490,6 +490,7 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
@@ -141,10 +141,10 @@ index 42ee6c6e8f48319a257c8e304ec50dbe58e9b50d..d7ef5d2ca29c3428183486a05c2a81df
  
    // Register the CGWindowID (used to identify this window for video capture)
 diff --git a/ui/views/widget/widget.cc b/ui/views/widget/widget.cc
-index 67bf85843779eeba248189708d146db23f42e4f1..2111319774e8e264c47712623eaf522163fce46b 100644
+index 7718d37f628c957008c86926e40848cfec14acbe..f76ebbea68fc0c14c018a5d2a0aaf4f12bc946db 100644
 --- a/ui/views/widget/widget.cc
 +++ b/ui/views/widget/widget.cc
-@@ -251,6 +251,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
+@@ -265,6 +265,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
    }
  }
  
@@ -163,7 +163,7 @@ index 67bf85843779eeba248189708d146db23f42e4f1..2111319774e8e264c47712623eaf5221
  void Widget::InitParams::SetParent(Widget* parent_widget) {
    SetParent(parent_widget->GetNativeView());
  }
-@@ -522,6 +534,7 @@ void Widget::Init(InitParams params) {
+@@ -536,6 +548,7 @@ void Widget::Init(InitParams params) {
  
    params.child |= (params.type == InitParams::TYPE_CONTROL);
    is_top_level_ = !params.child;
@@ -172,7 +172,7 @@ index 67bf85843779eeba248189708d146db23f42e4f1..2111319774e8e264c47712623eaf5221
  
    if (params.opacity == views::Widget::InitParams::WindowOpacity::kInferred &&
 diff --git a/ui/views/widget/widget.h b/ui/views/widget/widget.h
-index eb20ce4384e49ee78a628056087b1e7c2f8e52dc..b4b269959bcb2c01d7e1a8832d3697a768e8f1b6 100644
+index 4bb2cab987aa8a8445f3e773d6d1d7a844eb9517..dd1289ffeee53ce08235f4d0eee6b369a893ac6e 100644
 --- a/ui/views/widget/widget.h
 +++ b/ui/views/widget/widget.h
 @@ -331,6 +331,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
@@ -209,7 +209,7 @@ index eb20ce4384e49ee78a628056087b1e7c2f8e52dc..b4b269959bcb2c01d7e1a8832d3697a7
    // True if the window size will follow the content preferred size.
    bool is_autosized() const { return is_autosized_; }
  
-@@ -1819,6 +1832,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
+@@ -1823,6 +1836,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
    // If true, the mouse is currently down.
    bool is_mouse_button_pressed_ = false;
  

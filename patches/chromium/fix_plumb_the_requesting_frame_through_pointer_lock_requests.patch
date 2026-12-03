@@ -42,10 +42,10 @@ index 90cfa9056373141a20f2e86e43e33c0c0b1e5cbd..aa7c528f668d267f2e0c86c84e8c831c
        bool unadjusted_movement,
        blink::mojom::WidgetInputHandlerHost::RequestMouseLockCallback
 diff --git a/components/input/input_router_impl.cc b/components/input/input_router_impl.cc
-index d0140d4a01cb3d3e6487c03ae7a82166b0363d75..a3afc4f2f93f128c21dbc7ea30498d02d7e81b71 100644
+index e1c71350ab9a3bb238459c071d1cc8fbfc4a6ecb..c46e9d60a2d80ebb67bc05e866c44bae858e8651 100644
 --- a/components/input/input_router_impl.cc
 +++ b/components/input/input_router_impl.cc
-@@ -435,11 +435,13 @@ void InputRouterImpl::SetAutoscrollSelectionActiveInMainFrame(
+@@ -490,11 +490,13 @@ void InputRouterImpl::SetAutoscrollSelectionActiveInMainFrame(
    client_->SetAutoscrollSelectionActiveInMainFrame(autoscroll_selection);
  }
  
@@ -79,7 +79,7 @@ index 016e12288ec354905f0b172a7f8b6d8ecdff8346..ad387eaf0b1d8e07593419378315ded7
                          RequestMouseLockCallback response) override;
    // Notifies touch action filter and touch event queue whether there are
 diff --git a/components/input/render_input_router.cc b/components/input/render_input_router.cc
-index f50634d22e0b0f78a88b6e3333fe1198773167e4..ab476472853114adb5e8af378d29110c382c39ce 100644
+index 316954d52a6412eb137e0357ea99b94de2377262..df552d576da4d641a4175506e86e9752d105d704 100644
 --- a/components/input/render_input_router.cc
 +++ b/components/input/render_input_router.cc
 @@ -331,11 +331,13 @@ void RenderInputRouter::SetAutoscrollSelectionActiveInMainFrame(
@@ -122,7 +122,7 @@ index 5e736e2267649c5d13395ed09a5333e9999860b8..d7022f291b0ac436f76c287e7d3fd0b8
        bool unadjusted_movement,
        blink::mojom::WidgetInputHandlerHost::RequestMouseLockCallback
 diff --git a/content/browser/renderer_host/render_widget_host_delegate.h b/content/browser/renderer_host/render_widget_host_delegate.h
-index 5b87ed5def8b6ff737cdc59aa577fd49f7ab257a..a9b3a67e80a325079b9519da1a6436d56783e6c9 100644
+index 0f7bd9afaad54ae646d47b68d1bda4ae90732f14..22fc13c747c9dc306cdf7b1d6550de32dda2e1cc 100644
 --- a/content/browser/renderer_host/render_widget_host_delegate.h
 +++ b/content/browser/renderer_host/render_widget_host_delegate.h
 @@ -21,6 +21,7 @@
@@ -133,7 +133,7 @@ index 5b87ed5def8b6ff737cdc59aa577fd49f7ab257a..a9b3a67e80a325079b9519da1a6436d5
  #include "third_party/blink/public/mojom/frame/lifecycle.mojom.h"
  #include "third_party/blink/public/mojom/input/input_handler.mojom-shared.h"
  #include "third_party/blink/public/mojom/manifest/application_context.mojom.h"
-@@ -227,10 +228,13 @@ class CONTENT_EXPORT RenderWidgetHostDelegate {
+@@ -229,10 +230,13 @@ class CONTENT_EXPORT RenderWidgetHostDelegate {
  
    // Requests to lock the mouse. Once the request is approved or rejected,
    // GotResponseToLockPointerRequest() will be called on the requesting render
@@ -152,10 +152,10 @@ index 5b87ed5def8b6ff737cdc59aa577fd49f7ab257a..a9b3a67e80a325079b9519da1a6436d5
    virtual void UnlockPointer(RenderWidgetHostImpl* render_widget_host) {}
  
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index 6eb900078ed4dd6e7cd3b6476f5b22e8a5dd7c7c..d55f7d1ca0964c4439aacb19c2ef8bf87888cea5 100644
+index 280a3e6c5f94fe8a3189e9ff06668e44422730dc..114fe499c6c3ade8a0e1b740a3ccc5c675d92ddf 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -3762,6 +3762,7 @@ void RenderWidgetHostImpl::SetAutoscrollSelectionActiveInMainFrame(
+@@ -3803,6 +3803,7 @@ void RenderWidgetHostImpl::SetAutoscrollSelectionActiveInMainFrame(
  }
  
  void RenderWidgetHostImpl::RequestMouseLock(
@@ -163,7 +163,7 @@ index 6eb900078ed4dd6e7cd3b6476f5b22e8a5dd7c7c..d55f7d1ca0964c4439aacb19c2ef8bf8
      bool from_user_gesture,
      bool unadjusted_movement,
      input::InputRouterImpl::RequestMouseLockCallback response) {
-@@ -3798,7 +3799,7 @@ void RenderWidgetHostImpl::RequestMouseLock(
+@@ -3839,7 +3840,7 @@ void RenderWidgetHostImpl::RequestMouseLock(
      return;
    }
  
@@ -185,10 +185,10 @@ index fa5083eedee7bc1d0c8b731db5e45dbfac919dfd..577a7902251d39fd27d8b7ed7dbd9968
        bool unadjusted_movement,
        input::InputRouterImpl::RequestMouseLockCallback response) override;
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 6d4222d362047d9788d9bf5809426c6c0fcaaa3e..075df1b37a8495becc560dc12397c36da59fa7dd 100644
+index b1df7818e219212fda3763e2b5e8af908b507f92..c6517a472914478fd2146878152b791843cfee6d 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -5560,6 +5560,7 @@ blink::mojom::ApplicationContext WebContentsImpl::GetApplicationContext()
+@@ -5558,6 +5558,7 @@ blink::mojom::ApplicationContext WebContentsImpl::GetApplicationContext()
  
  void WebContentsImpl::RequestToLockPointer(
      RenderWidgetHostImpl* render_widget_host,
@@ -196,7 +196,7 @@ index 6d4222d362047d9788d9bf5809426c6c0fcaaa3e..075df1b37a8495becc560dc12397c36d
      bool user_gesture,
      bool last_unlocked_by_target) {
    OPTIONAL_TRACE_EVENT1("content", "WebContentsImpl::RequestPointerLock",
-@@ -5587,9 +5588,19 @@ void WebContentsImpl::RequestToLockPointer(
+@@ -5585,9 +5586,19 @@ void WebContentsImpl::RequestToLockPointer(
      }
    }
  
@@ -216,7 +216,7 @@ index 6d4222d362047d9788d9bf5809426c6c0fcaaa3e..075df1b37a8495becc560dc12397c36d
      observers_.NotifyObservers(&WebContentsObserver::PointerLockRequested);
      delegate->RequestPointerLock(this, user_gesture, last_unlocked_by_target);
    } else {
-@@ -10281,9 +10292,22 @@ bool WebContentsImpl::HasPointerLockWidgetInParentChain() {
+@@ -10298,9 +10309,22 @@ bool WebContentsImpl::HasPointerLockWidgetInParentChain() {
    return false;
  }
  
@@ -240,7 +240,7 @@ index 6d4222d362047d9788d9bf5809426c6c0fcaaa3e..075df1b37a8495becc560dc12397c36d
      static_cast<SurfaceEmbedConnectorImpl*>(connector)
          ->SetPointerLockWidgetInParentChain(widget);
 diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
-index ae5c15275fb125f2ef2be5be41e3851547905867..32f6d3107e19551c3c4fadc33b06a3a2cbcc022b 100644
+index cb528ebbd3e2bad73c46ea6a7e12e93bbc5b3888..cef53641028527f1b36d855520735db171c1089f 100644
 --- a/content/browser/web_contents/web_contents_impl.h
 +++ b/content/browser/web_contents/web_contents_impl.h
 @@ -1242,6 +1242,7 @@ class CONTENT_EXPORT WebContentsImpl
@@ -260,10 +260,10 @@ index ae5c15275fb125f2ef2be5be41e3851547905867..32f6d3107e19551c3c4fadc33b06a3a2
 +  // frame has gone away.
 +  RenderFrameHostImpl* GetPointerLockRequestingFrame();
 +
-   const std::set<raw_ptr<RenderFrameHostImpl, SetExperimental>>&
-   fullscreen_frames_for_testing() const {
+   const std::set<raw_ptr<RenderFrameHostImpl>>& fullscreen_frames_for_testing()
+       const {
      return fullscreen_frames_;
-@@ -2792,6 +2798,9 @@ class CONTENT_EXPORT WebContentsImpl
+@@ -2786,6 +2792,9 @@ class CONTENT_EXPORT WebContentsImpl
    raw_ptr<RenderWidgetHostImpl, DanglingUntriaged> pointer_lock_widget_ =
        nullptr;
  
@@ -306,10 +306,10 @@ index 32fd54fb77d35b7f1366cfeec96a1c5a507de878..3b7114546138e49d01562750c0fd5de6
            pending_remote<blink.mojom.PointerLockContext>? context);
  };
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-index 1f02eebaef31c50bfddaa12d38a108f0ec5ce8a9..9ff2e72692838b2309a8e25ed8a7d9a64395d750 100644
+index c2567e37ce75ecdc3a81e185d677b8fe2edaa582..ee1b7d201215d721af871d1de00b2c00ab342287 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-@@ -3915,6 +3915,7 @@ void WebFrameWidgetImpl::CancelComposition() {
+@@ -3931,6 +3931,7 @@ void WebFrameWidgetImpl::CancelComposition() {
  }
  
  void WebFrameWidgetImpl::RequestMouseLock(
@@ -317,7 +317,7 @@ index 1f02eebaef31c50bfddaa12d38a108f0ec5ce8a9..9ff2e72692838b2309a8e25ed8a7d9a6
      bool has_transient_user_activation,
      bool request_unadjusted_movement,
      mojom::blink::WidgetInputHandlerHost::RequestMouseLockCallback callback) {
-@@ -3928,7 +3929,7 @@ void WebFrameWidgetImpl::RequestMouseLock(
+@@ -3944,7 +3945,7 @@ void WebFrameWidgetImpl::RequestMouseLock(
    // callback. It does share the same signature as the mojo definition
    // for simplicity.
    if (host) {

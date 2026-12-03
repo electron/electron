@@ -20,10 +20,10 @@ Commit-Queue: Taiyo Mizuhashi <taiyo@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1757496}
 
 diff --git a/content/browser/preloading/prerender/prerender_browsertest.cc b/content/browser/preloading/prerender/prerender_browsertest.cc
-index dd6362a9a215e532daf8e924affef5d1f08ad157..789f515f66ee05d57e3f13cae8ba219e5f91045c 100644
+index 24c99e9634c46c08e93f91cafa62829d38be9f1d..df888c8bf0901f1fcfd1b92f9677938a88c206f3 100644
 --- a/content/browser/preloading/prerender/prerender_browsertest.cc
 +++ b/content/browser/preloading/prerender/prerender_browsertest.cc
-@@ -12277,12 +12277,12 @@ IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
+@@ -12428,12 +12428,12 @@ IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
  }
  
  // Regression test for crbug.com/568719351:
@@ -42,7 +42,7 @@ index dd6362a9a215e532daf8e924affef5d1f08ad157..789f515f66ee05d57e3f13cae8ba219e
  IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
                         EvictBackForwardCacheDuringPrerenderActivationCheck) {
    net::test_server::ControllableHttpResponse response1(
-@@ -12314,31 +12314,38 @@ IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
+@@ -12465,31 +12465,38 @@ IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
    registry_observer.WaitForTrigger(prerender2_url);
  
    // 3. When `prerender2_url` starts its initial navigation (triggered
@@ -94,10 +94,10 @@ index dd6362a9a215e532daf8e924affef5d1f08ad157..789f515f66ee05d57e3f13cae8ba219e
    EXPECT_EQ(web_contents()->GetLastCommittedURL(), initial_url);
  }
 diff --git a/content/browser/preloading/prerender/prerender_host_registry.cc b/content/browser/preloading/prerender/prerender_host_registry.cc
-index 23a4ac8d5cd60cbaefc5ba1c62623d029b55c182..9cde6e586507535fd513080be4cc6e6171c39987 100644
+index ad3018f32118895ef98f0e071eec784b0d3ee0b6..f964e64d3224e47853c7dcb9ddf301d2b3ac359c 100644
 --- a/content/browser/preloading/prerender/prerender_host_registry.cc
 +++ b/content/browser/preloading/prerender/prerender_host_registry.cc
-@@ -1022,6 +1022,13 @@ PrerenderHostId PrerenderHostRegistry::StartPrerendering(
+@@ -1023,6 +1023,13 @@ PrerenderHostId PrerenderHostRegistry::StartPrerendering(
  }
  
  void PrerenderHostRegistry::StartPendingPrerenderingAsync() {
@@ -111,7 +111,7 @@ index 23a4ac8d5cd60cbaefc5ba1c62623d029b55c182..9cde6e586507535fd513080be4cc6e61
    // Do nothing if a task has already been scheduled or there is nothing to
    // start.
    if (is_start_pending_prerendering_scheduled_ || pending_prerenders_.empty()) {
-@@ -1068,7 +1075,7 @@ std::set<PrerenderHostId> PrerenderHostRegistry::CancelHosts(
+@@ -1069,7 +1076,7 @@ std::set<PrerenderHostId> PrerenderHostRegistry::CancelHosts(
  
    // Start another prerender if the running prerender is cancelled.
    if (running_prerender_host_id_.is_null()) {

@@ -8,7 +8,7 @@ such as the background turning black when maximizing the window and
 dynamic background material settings not taking effect.
 
 diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
-index a319d5ce71949a4fdbbb1c61fa75f1fb6042cfbb..198bd3aaa44babe9584fb0c0c3ddf5c3cf75726d 100644
+index 2bd7c1dd3d0c46b501ba212c5a403938d2ca3e1b..0e0713bf93ed5612164ee9178af790cd25fceb62 100644
 --- a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
 +++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
 @@ -275,6 +275,10 @@ bool DesktopWindowTreeHostWin::IsInNativeMoveResizeLoop() const {
@@ -23,7 +23,7 @@ index a319d5ce71949a4fdbbb1c61fa75f1fb6042cfbb..198bd3aaa44babe9584fb0c0c3ddf5c3
  
  void DesktopWindowTreeHostWin::Init(const Widget::InitParams& params) {
 diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h
-index 2d62376267e85dab6ec96adef31edaaaeb936a61..c48aacb163e0a6ee2ed0882854a23a5f5d171251 100644
+index 4cbcc378c6714ffdcfa1329fd0ef8f5d0b5545c8..5528da8624d85913c2723fc016346278a4c11512 100644
 --- a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h
 +++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.h
 @@ -107,6 +107,8 @@ class VIEWS_EXPORT DesktopWindowTreeHostWin
