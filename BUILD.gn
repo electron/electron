@@ -2184,7 +2184,7 @@ dist_zip("libcxxabi_headers_zip") {
 }
 
 action("libcxx_objects_zip") {
-  deps = [ "//buildtools/third_party/libc++" ]
+  deps = [ "//build/config:executable_deps" ]
   script = "build/zip_libcxx.py"
   outputs = [ "$root_build_dir/libcxx_objects.zip" ]
   args = rebase_path(outputs)
