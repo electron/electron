@@ -18,6 +18,7 @@
 #include "extensions/browser/mime_handler/stream_container.h"  // nogncheck
 #include "extensions/common/manifest_handlers/mime_types_handler.h"
 #include "shell/browser/api/electron_api_web_contents.h"
+#include "third_party/blink/public/mojom/loader/transferrable_url_loader.mojom.h"
 
 #if BUILDFLAG(ENABLE_PDF_VIEWER)
 #include "chrome/browser/pdf/pdf_handler_stream_delegate.h"
