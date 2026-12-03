@@ -50,7 +50,7 @@ index b7892ba40f763dfdfcce2942a3832b765d5efbcf..5e17590417b7b490183df49ffd7fef8d
  transitioning macro ToIntegerImpl(
      implicit context: Context)(input: JSAny): Number {
 diff --git a/src/builtins/builtins-internal-gen.cc b/src/builtins/builtins-internal-gen.cc
-index 80ad2d8b56cbc0ab7466d5b8500380d38c35eb56..b75d3039be337a716470f6ebd4557f8da50b4b9c 100644
+index 80ad2d8b56cbc0ab7466d5b8500380d38c35eb56..533d646881a7eb5624693760e3dc2f5464efd20f 100644
 --- a/src/builtins/builtins-internal-gen.cc
 +++ b/src/builtins/builtins-internal-gen.cc
 @@ -88,8 +88,10 @@ TF_BUILTIN(DebugBreakTrampoline, CodeStubAssembler) {
@@ -74,8 +74,14 @@ index 80ad2d8b56cbc0ab7466d5b8500380d38c35eb56..b75d3039be337a716470f6ebd4557f8d
  }
  
  class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
-@@ -1703,8 +1706,11 @@ TF_BUILTIN(InstantiateAsmJs, JSTrampolineAssembler) {
-       LoadJSFunctionDispatchHandle(function));
+@@ -1699,12 +1702,15 @@ TF_BUILTIN(InstantiateAsmJs, JSTrampolineAssembler) {
+   auto dispatch_handle =
+       UncheckedParameter<JSDispatchHandleT>(Descriptor::kDispatchHandle);
+ #else
+-  TNode<JSDispatchHandleT> dispatch_handle = ReinterpretCast<JSDispatchHandleT>(
+-      LoadJSFunctionDispatchHandle(function));
++  auto dispatch_handle = LoadObjectField<JSDispatchHandleT>(
++      function, offsetof(JSFunction, dispatch_handle_));
  #endif
  
 -  // This builtin is used on functions with different parameter counts.
