@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tiago Vignatti <vignatti@google.com>
+Date: Wed, 25 Nov 2026 10:19:18 -0800
+Subject: [M150-LTS] Harden P2PSocketManager::DestroySocket against re-entrance
+
+Original change's description:
+> Harden P2PSocketManager::DestroySocket against re-entrance
+>
+> Bug: 579289829
+> Change-Id: I4d71b64257daa5715a4f8c2aaa681a31bf601108
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8692125
+> Reviewed-by: Guido Urdaneta <guidou@chromium.org>
+> Commit-Queue: Danil Chapovalov <danilchap@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1733760}
+
+(cherry picked from commit ec6aef00ac7d62c27a2b02f0d4e86f70d8b8f997)
+
+Bug: 575525274, 579289829
+Change-Id: I4d71b64257daa5715a4f8c2aaa681a31bf601108
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8844140
+Reviewed-by: Mohamed Omar <mohamedaomar@google.com>
+Reviewed-by: Tomas Gunnarsson <tommi@chromium.org>
+Owners-Override: Mohamed Omar <mohamedaomar@google.com>
+Commit-Queue: Tiago Vignatti (xWF) <vignatti@google.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4674}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socket_manager.cc
+index ffc2c2c133160b43fb623b45f28b23255ed71a3d..90f19122c9698d1b053b7a80ff8344632c7e1200 100644
+--- a/services/network/p2p/socket_manager.cc
++++ b/services/network/p2p/socket_manager.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <stddef.h>
+ 
++#include <memory>
+ #include <optional>
+ #include <utility>
+ 
+@@ -227,7 +228,11 @@ void P2PSocketManager::ResumeNetworkChangeNotifications() {
+ void P2PSocketManager::DestroySocket(P2PSocket* socket) {
+   auto iter = sockets_.find(socket);
+   CHECK(iter != sockets_.end());
++  std::unique_ptr<P2PSocket> owned = std::move(iter->second);
+   sockets_.erase(iter);
++  // Delete `owned` after completing .erase() on the `sockets_` container.
++  // `~P2PSocket may trigger callbacks that would re-enter `P2PSocketManager`.
++  // `sockets_` should be in consistenct state if that happens.
+ }
+ 
+ void P2PSocketManager::DumpPacket(base::span<const uint8_t> packet,

@@ -1,0 +1,440 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Bienvenu <davidbienvenu@chromium.org>
+Date: Tue, 17 Nov 2026 08:56:41 -0800
+Subject: Defer HWNDMessageHandler deletion in WindowEventTarget methods
+
+HWNDMessageHandler::DeleteIfStackUnwound() checks
+message_handling_depth_ to defer deletion while message handling frames
+are on the stack. Previously, ScopedWndProcDepth was only instantiated
+in OnWndProc(), and not in the ui::WindowEventTarget entry points.
+
+Rename ScopedWndProcDepth and in_wnd_proc_depth_ to
+ScopedMessageHandlingDepth and message_handling_depth_, instantiate
+ScopedMessageHandlingDepth in the WindowEventTarget methods, and guard
+dispatch via CanDispatchEvent() so deletion is deferred until those
+frames unwind as well.
+
+Bug: 586246587
+Change-Id: I3128a92dd987b1edc8c45a9ff69421f3cd0ca2c9
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8825900
+Reviewed-by: Keren Zhu <kerenzhu@chromium.org>
+Commit-Queue: David Bienvenu <davidbienvenu@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1746811}
+
+Electron adaptation notes (43-x-y):
+- Cherry-picked from main (bb3d6b30f8b7). No M150 merge of this Change-Id exists (only M156 CL 8859019, M158 CL 8854479, M159 CL 8854363); the M156 variant is content-identical to main apart from adding the base/logging.h and base/process/process_handle.h includes, which is mirrored here.
+- Picked on top of its prerequisites CL 7903604 (3b8750af4486) and CL 8070127 (ea4beba50412), which introduce DestroyHandler()/delete_pending_/ScopedWndProcDepth/DeleteIfStackUnwound on this branch.
+- hwnd_message_handler.cc: the 11 ui::WindowEventTarget methods on this branch have no `if (!delegate_)` guard (upstream CL 8070525, 1f71eb43810d, is not on this branch), so instead of replacing that condition the whole `ScopedMessageHandlingDepth scoped_depth(...); if (!CanDispatchEvent()) {...}` guard is inserted at the top of each method. CanDispatchEvent() (`!delete_pending_ && delegate_`) subsumes the missing null check, so the resulting code matches upstream. The branch's `base::WeakPtr<HWNDMessageHandler> ref` locals and `IsDestroyed(ref)` calls (older WeakPtr model; upstream's no-arg IsDestroyed() comes from CL 8137964, 641f4be8d9a2, not on this branch) are kept after the new guard.
+- hwnd_message_handler_interactive_uitest.cc: includes added as in the M156 merge; the branch's extra HandleWindowSizeChanging()/HandleWindowSizeUnchanged() delegate overrides are kept next to the new HandleGestureEvent(); both new tests are carried verbatim. The HWNDMessageHandlerSkipRedundantWindowActivationTest block that the 3-way merge dragged in (from CL b527a2575e4a, not on this branch) is not added.
+- Reviewer note: on this branch IsDestroyed(ref) still returns false while deletion is only pending. Upstream CL 7972637 (d70557669cf8, "win: Fix crash in touch event handling", 3 lines, applies cleanly here) changed it to `return ref->delete_pending_;`. Without it the pre-existing `if (IsDestroyed(ref))` guards do not fire for a handler whose delegate_ was cleared by DestroyHandler(), and the new DeferredDestructionInWindowEventTarget test's EXPECT_TRUE(handled) would not hold. Not picked here (outside the requested commit set); flagged as PREREQ-NEEDED in the resolve log.
+
+diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
+index 19a31b5b24a803f6b598367ecf53dec043f27045..e88c8abacbd02e4b30d487a16135d4a3166fa435 100644
+--- a/ui/views/win/hwnd_message_handler.cc
++++ b/ui/views/win/hwnd_message_handler.cc
+@@ -310,20 +310,24 @@ bool g_is_in_native_menu_loop = false;
+ 
+ }  // namespace
+ 
+-class HWNDMessageHandler::ScopedWndProcDepth {
++class HWNDMessageHandler::ScopedMessageHandlingDepth {
+  public:
+-  explicit ScopedWndProcDepth(base::WeakPtr<HWNDMessageHandler> handler)
++  explicit ScopedMessageHandlingDepth(base::WeakPtr<HWNDMessageHandler> handler)
+       : handler_(std::move(handler)) {
+     if (handler_) {
+-      ++handler_->in_wnd_proc_depth_;
++      ++handler_->message_handling_depth_;
+     }
+   }
+ 
+-  ~ScopedWndProcDepth() {
++  ScopedMessageHandlingDepth(const ScopedMessageHandlingDepth&) = delete;
++  ScopedMessageHandlingDepth& operator=(const ScopedMessageHandlingDepth&) =
++      delete;
++
++  ~ScopedMessageHandlingDepth() {
+     if (!handler_) {
+       return;
+     }
+-    if (--handler_->in_wnd_proc_depth_ == 0 && handler_->delete_pending_) {
++    if (--handler_->message_handling_depth_ == 0 && handler_->delete_pending_) {
+       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+           FROM_HERE,
+           base::BindOnce(&HWNDMessageHandler::DeleteIfStackUnwound, handler_));
+@@ -561,7 +565,7 @@ void HWNDMessageHandler::DestroyHandler() {
+ }
+ 
+ void HWNDMessageHandler::DeleteIfStackUnwound() {
+-  if (in_wnd_proc_depth_ > 0) {
++  if (message_handling_depth_ > 0) {
+     return;
+   }
+   delete this;
+@@ -1224,7 +1228,8 @@ HICON HWNDMessageHandler::GetSmallWindowIcon() const {
+ LRESULT HWNDMessageHandler::OnWndProc(UINT message,
+                                       WPARAM w_param,
+                                       LPARAM l_param) {
+-  ScopedWndProcDepth scoped_depth(msg_handler_weak_factory_.GetWeakPtr());
++  ScopedMessageHandlingDepth scoped_depth(
++      msg_handler_weak_factory_.GetWeakPtr());
+   if (delete_pending_) {
+     return ::DefWindowProc(hwnd(), message, w_param, l_param);
+   }
+@@ -1316,10 +1321,20 @@ void HWNDMessageHandler::OnInputMethodDestroyed(
+   DestroyAXSystemCaret();
+ }
+ 
++bool HWNDMessageHandler::CanDispatchEvent() const {
++  return !delete_pending_ && delegate_;
++}
++
+ LRESULT HWNDMessageHandler::HandleMouseMessage(unsigned int message,
+                                                WPARAM w_param,
+                                                LPARAM l_param,
+                                                bool* handled) {
++  ScopedMessageHandlingDepth scoped_depth(
++      msg_handler_weak_factory_.GetWeakPtr());
++  if (!CanDispatchEvent()) {
++    *handled = false;
++    return 0;
++  }
+   // Don't track forwarded mouse messages. We expect the caller to track the
+   // mouse.
+   base::WeakPtr<HWNDMessageHandler> ref(msg_handler_weak_factory_.GetWeakPtr());
+@@ -1332,6 +1347,12 @@ LRESULT HWNDMessageHandler::HandleKeyboardMessage(unsigned int message,
+                                                   WPARAM w_param,
+                                                   LPARAM l_param,
+                                                   bool* handled) {
++  ScopedMessageHandlingDepth scoped_depth(
++      msg_handler_weak_factory_.GetWeakPtr());
++  if (!CanDispatchEvent()) {
++    *handled = false;
++    return 0;
++  }
+   base::WeakPtr<HWNDMessageHandler> ref(msg_handler_weak_factory_.GetWeakPtr());
+   LRESULT ret = 0;
+   if ((message == WM_CHAR) || (message == WM_SYSCHAR)) {
+@@ -1347,6 +1368,12 @@ LRESULT HWNDMessageHandler::HandleTouchMessage(unsigned int message,
+                                                WPARAM w_param,
+                                                LPARAM l_param,
+                                                bool* handled) {
++  ScopedMessageHandlingDepth scoped_depth(
++      msg_handler_weak_factory_.GetWeakPtr());
++  if (!CanDispatchEvent()) {
++    *handled = false;
++    return 0;
++  }
+   base::WeakPtr<HWNDMessageHandler> ref(msg_handler_weak_factory_.GetWeakPtr());
+   LRESULT ret = OnTouchEvent(message, w_param, l_param);
+   *handled = IsDestroyed(ref) || msg_handled_;
+@@ -1357,6 +1384,12 @@ LRESULT HWNDMessageHandler::HandlePointerMessage(unsigned int message,
+                                                  WPARAM w_param,
+                                                  LPARAM l_param,
+                                                  bool* handled) {
++  ScopedMessageHandlingDepth scoped_depth(
++      msg_handler_weak_factory_.GetWeakPtr());
++  if (!CanDispatchEvent()) {
++    *handled = false;
++    return 0;
++  }
+   base::WeakPtr<HWNDMessageHandler> ref(msg_handler_weak_factory_.GetWeakPtr());
+   LRESULT ret = OnPointerEvent(message, w_param, l_param);
+   *handled = IsDestroyed(ref) || msg_handled_;
+@@ -1367,6 +1400,12 @@ LRESULT HWNDMessageHandler::HandleInputMessage(unsigned int message,
+                                                WPARAM w_param,
+                                                LPARAM l_param,
+                                                bool* handled) {
++  ScopedMessageHandlingDepth scoped_depth(
++      msg_handler_weak_factory_.GetWeakPtr());
++  if (!CanDispatchEvent()) {
++    *handled = false;
++    return 0;
++  }
+   base::WeakPtr<HWNDMessageHandler> ref(msg_handler_weak_factory_.GetWeakPtr());
+   LRESULT ret = OnInputEvent(message, w_param, l_param);
+   *handled = IsDestroyed(ref) || msg_handled_;
+@@ -1377,6 +1416,12 @@ LRESULT HWNDMessageHandler::HandleScrollMessage(unsigned int message,
+                                                 WPARAM w_param,
+                                                 LPARAM l_param,
+                                                 bool* handled) {
++  ScopedMessageHandlingDepth scoped_depth(
++      msg_handler_weak_factory_.GetWeakPtr());
++  if (!CanDispatchEvent()) {
++    *handled = false;
++    return 0;
++  }
+   base::WeakPtr<HWNDMessageHandler> ref(msg_handler_weak_factory_.GetWeakPtr());
+   LRESULT ret = OnScrollMessage(message, w_param, l_param);
+   *handled = IsDestroyed(ref) || msg_handled_;
+@@ -1387,6 +1432,12 @@ LRESULT HWNDMessageHandler::HandleNcHitTestMessage(unsigned int message,
+                                                    WPARAM w_param,
+                                                    LPARAM l_param,
+                                                    bool* handled) {
++  ScopedMessageHandlingDepth scoped_depth(
++      msg_handler_weak_factory_.GetWeakPtr());
++  if (!CanDispatchEvent()) {
++    *handled = false;
++    return 0;
++  }
+   base::WeakPtr<HWNDMessageHandler> ref(msg_handler_weak_factory_.GetWeakPtr());
+   LRESULT ret = OnNCHitTest(
+       gfx::Point(CR_GET_X_LPARAM(l_param), CR_GET_Y_LPARAM(l_param)));
+@@ -1395,6 +1446,11 @@ LRESULT HWNDMessageHandler::HandleNcHitTestMessage(unsigned int message,
+ }
+ 
+ void HWNDMessageHandler::ApplyPinchZoomScale(float scale) {
++  ScopedMessageHandlingDepth scoped_depth(
++      msg_handler_weak_factory_.GetWeakPtr());
++  if (!CanDispatchEvent()) {
++    return;
++  }
+   POINT cursor_pos = GetCursorPos();
+   ::ScreenToClient(hwnd(), &cursor_pos);
+ 
+@@ -1408,6 +1464,11 @@ void HWNDMessageHandler::ApplyPinchZoomScale(float scale) {
+ }
+ 
+ void HWNDMessageHandler::ApplyPinchZoomBegin() {
++  ScopedMessageHandlingDepth scoped_depth(
++      msg_handler_weak_factory_.GetWeakPtr());
++  if (!CanDispatchEvent()) {
++    return;
++  }
+   POINT cursor_pos = GetCursorPos();
+   ::ScreenToClient(hwnd(), &cursor_pos);
+ 
+@@ -1420,6 +1481,11 @@ void HWNDMessageHandler::ApplyPinchZoomBegin() {
+ }
+ 
+ void HWNDMessageHandler::ApplyPinchZoomEnd() {
++  ScopedMessageHandlingDepth scoped_depth(
++      msg_handler_weak_factory_.GetWeakPtr());
++  if (!CanDispatchEvent()) {
++    return;
++  }
+   POINT cursor_pos = GetCursorPos();
+   ::ScreenToClient(hwnd(), &cursor_pos);
+ 
+@@ -1436,6 +1502,11 @@ void HWNDMessageHandler::ApplyPanGestureEvent(
+     int scroll_y,
+     ui::EventMomentumPhase momentum_phase,
+     ui::ScrollEventPhase phase) {
++  ScopedMessageHandlingDepth scoped_depth(
++      msg_handler_weak_factory_.GetWeakPtr());
++  if (!CanDispatchEvent()) {
++    return;
++  }
+   gfx::Vector2d offset{scroll_x, scroll_y};
+ 
+   POINT root_location = GetCursorPos();
+diff --git a/ui/views/win/hwnd_message_handler.h b/ui/views/win/hwnd_message_handler.h
+index d3de6e0f7dd1b1b265203b3444fca1aa02ebbd87..a1f76ae77b61d967135da0a2ba7cc2d37bed21d4 100644
+--- a/ui/views/win/hwnd_message_handler.h
++++ b/ui/views/win/hwnd_message_handler.h
+@@ -117,7 +117,7 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
+ 
+   void DestroyHandler();
+ 
+-  // Delete `this` if `in_wnd_proc_depth_` is 0.
++  // Delete `this` if `message_handling_depth_` is 0.
+   void DeleteIfStackUnwound();
+ 
+   virtual gfx::Rect GetWindowBoundsInScreen() const;
+@@ -290,7 +290,7 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
+  private:
+   friend class ::views::test::DesktopWindowTreeHostWinTestApi;
+ 
+-  class ScopedWndProcDepth;
++  class ScopedMessageHandlingDepth;
+ 
+   using TouchIDs = std::set<DWORD>;
+   enum class DwmFrameState { kOff, kOn };
+@@ -351,6 +351,8 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
+   gfx::NativeViewAccessible GetParentOfAXFragmentRoot() override;
+   bool IsAXFragmentRootAControlElement() override;
+ 
++  bool CanDispatchEvent() const;
++
+   void ApplyPanGestureEvent(int scroll_x,
+                             int scroll_y,
+                             ui::EventMomentumPhase momentum_phase,
+@@ -932,8 +934,9 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
+ 
+   bool delete_pending_ = false;
+ 
+-  // Tracks how many instances of OnWndProc are on the stack.
+-  int in_wnd_proc_depth_ = 0;
++  // Tracks how many instances of OnWndProc or WindowEventTarget methods are on
++  // the stack.
++  int message_handling_depth_ = 0;
+ 
+   // Returns true if the message handler has been destroyed, and CHECKs that
+   // kDeferHWNDMessageHandlerDestruction is not enabled in that case.
+diff --git a/ui/views/win/hwnd_message_handler_interactive_uitest.cc b/ui/views/win/hwnd_message_handler_interactive_uitest.cc
+index 839043bac83bc000108e97d7a2a6570ca365ae5a..8d94386383e4408f6a85435317d0e8e22e86403e 100644
+--- a/ui/views/win/hwnd_message_handler_interactive_uitest.cc
++++ b/ui/views/win/hwnd_message_handler_interactive_uitest.cc
+@@ -4,7 +4,15 @@
+ 
+ #include <algorithm>
+ #include <memory>
+-
++#include <utility>
++
++#include "base/functional/callback.h"
++#include "base/location.h"
++#include "base/logging.h"
++#include "base/process/process_handle.h"
++#include "base/run_loop.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/test/bind.h"
+ #include "base/test/run_until.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+@@ -110,8 +118,17 @@ class TestHWNDMessageHandlerDelegate : public HWNDMessageHandlerDelegate {
+   void HandleFrameChanged() override {}
+   void HandleNativeFocus(HWND last_focused_window) override {}
+   void HandleNativeBlur(HWND focused_window) override {}
+-  bool HandleMouseEvent(ui::MouseEvent* event) override { return false; }
+-  void HandleKeyEvent(ui::KeyEvent* event) override {}
++  bool HandleMouseEvent(ui::MouseEvent* event) override {
++    if (mouse_event_callback_) {
++      std::move(mouse_event_callback_).Run();
++    }
++    return false;
++  }
++  void set_mouse_event_callback(base::OnceClosure callback) {
++    mouse_event_callback_ = std::move(callback);
++  }
++  void HandleKeyEvent(ui::KeyEvent* event) override { ++key_event_count_; }
++  int key_event_count() const { return key_event_count_; }
+   void HandleTouchEvent(ui::TouchEvent* event) override {}
+   bool HandleIMEMessage(UINT message,
+                         WPARAM w_param,
+@@ -131,7 +148,17 @@ class TestHWNDMessageHandlerDelegate : public HWNDMessageHandlerDelegate {
+   }
+   void PostHandleMSG(UINT message, WPARAM w_param, LPARAM l_param) override {}
+   bool HandleScrollEvent(ui::ScrollEvent* event) override { return false; }
+-  bool HandleGestureEvent(ui::GestureEvent* event) override { return false; }
++  bool HandleGestureEvent(ui::GestureEvent* event) override {
++    ++gesture_event_count_;
++    if (gesture_event_callback_) {
++      std::move(gesture_event_callback_).Run();
++    }
++    return false;
++  }
++  int gesture_event_count() const { return gesture_event_count_; }
++  void set_gesture_event_callback(base::OnceClosure callback) {
++    gesture_event_callback_ = std::move(callback);
++  }
+   void HandleWindowSizeChanging() override {}
+   void HandleWindowSizeUnchanged() override {}
+   void HandleWindowScaleFactorChanged(float window_scale_factor) override {}
+@@ -142,6 +169,10 @@ class TestHWNDMessageHandlerDelegate : public HWNDMessageHandlerDelegate {
+   std::unique_ptr<ui::MockInputMethod> mock_input_method_;
+   int accelerator_handled_count_ = 0;
+   ui::Accelerator last_accelerator_;
++  int key_event_count_ = 0;
++  int gesture_event_count_ = 0;
++  base::OnceClosure mouse_event_callback_;
++  base::OnceClosure gesture_event_callback_;
+ };
+ 
+ }  // namespace
+@@ -357,4 +388,95 @@ TEST_F(HWNDMessageHandlerTest, DeferredDestruction) {
+   EXPECT_FALSE(weak_handler);
+ }
+ 
++TEST_F(HWNDMessageHandlerTest, DeferredDestructionInWindowEventTarget) {
++  TestHWNDMessageHandlerDelegate delegate;
++  HWNDMessageHandler* handler =
++      HWNDMessageHandler::Create(&delegate, "test").release();
++  ASSERT_TRUE(handler);
++  handler->Init(nullptr, gfx::Rect(0, 0, 100, 100));
++  ASSERT_TRUE(handler->hwnd());
++
++  base::WeakPtr<HWNDMessageHandler> weak_handler = handler->GetWeakPtr();
++  ASSERT_TRUE(weak_handler);
++
++  ui::WindowEventTarget* target = handler;
++  bool callback_ran = false;
++  bool nested_task_ran = false;
++  delegate.set_mouse_event_callback(base::BindLambdaForTesting([&]() {
++    callback_ran = true;
++    handler->DestroyHandler();
++    base::RunLoop run_loop(base::RunLoop::Type::kNestableTasksAllowed);
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindLambdaForTesting([&]() {
++          nested_task_ran = true;
++          ASSERT_TRUE(weak_handler);
++          EXPECT_TRUE(weak_handler->delete_pending_);
++
++          bool key_handled = true;
++          target->HandleKeyboardMessage(WM_KEYDOWN, VK_RETURN, 0, &key_handled);
++          EXPECT_FALSE(key_handled);
++          EXPECT_EQ(0, delegate.key_event_count());
++        }));
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, run_loop.QuitClosure());
++    run_loop.Run();
++    EXPECT_TRUE(weak_handler);
++    EXPECT_TRUE(weak_handler->delete_pending_);
++  }));
++
++  bool handled = false;
++  target->HandleMouseMessage(WM_MOUSEMOVE, 0, 0, &handled);
++  EXPECT_TRUE(callback_ran);
++  EXPECT_TRUE(nested_task_ran);
++  EXPECT_TRUE(handled);
++
++  EXPECT_TRUE(base::test::RunUntil([&]() { return !weak_handler; }));
++
++  EXPECT_FALSE(weak_handler);
++}
++
++TEST_F(HWNDMessageHandlerTest, DeferredDestructionInWindowEventTargetGesture) {
++  TestHWNDMessageHandlerDelegate delegate;
++  HWNDMessageHandler* handler =
++      HWNDMessageHandler::Create(&delegate, "test").release();
++  ASSERT_TRUE(handler);
++  handler->Init(nullptr, gfx::Rect(0, 0, 100, 100));
++  ASSERT_TRUE(handler->hwnd());
++
++  base::WeakPtr<HWNDMessageHandler> weak_handler = handler->GetWeakPtr();
++  ASSERT_TRUE(weak_handler);
++
++  ui::WindowEventTarget* target = handler;
++  bool callback_ran = false;
++  bool nested_task_ran = false;
++  delegate.set_gesture_event_callback(base::BindLambdaForTesting([&]() {
++    callback_ran = true;
++    handler->DestroyHandler();
++    base::RunLoop run_loop(base::RunLoop::Type::kNestableTasksAllowed);
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindLambdaForTesting([&]() {
++          nested_task_ran = true;
++          ASSERT_TRUE(weak_handler);
++          EXPECT_TRUE(weak_handler->delete_pending_);
++
++          target->ApplyPinchZoomScale(2.0f);
++          EXPECT_EQ(1, delegate.gesture_event_count());
++        }));
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, run_loop.QuitClosure());
++    run_loop.Run();
++    EXPECT_TRUE(weak_handler);
++    EXPECT_TRUE(weak_handler->delete_pending_);
++  }));
++
++  target->ApplyPinchZoomScale(1.5f);
++  EXPECT_TRUE(callback_ran);
++  EXPECT_TRUE(nested_task_ran);
++  EXPECT_EQ(1, delegate.gesture_event_count());
++
++  EXPECT_TRUE(base::test::RunUntil([&]() { return !weak_handler; }));
++
++  EXPECT_FALSE(weak_handler);
++}
++
+ }  // namespace views

@@ -1,0 +1,375 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Baron <dbaron@chromium.org>
+Date: Fri, 13 Nov 2026 12:02:29 -0800
+Subject: Make it harder for page popups to have a dangling opener_web_view_.
+
+This fixes some loopholes that allowed page popups to get a dangling
+opener_web_view_ by opening during webview close or moving elements
+between documents.  This could lead to use-after-free.
+
+Fixed: 580868681, 580866198
+Change-Id: I5eff563fcd8f4cd2dd6cba4f74a0f5e7ae899abf
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8785624
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Commit-Queue: David Baron <dbaron@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1744370}
+
+Electron adaptation notes (43-x-y):
+- internal_popup_menu_test.cc: the 3-way merge dragged in many unrelated upstream tests as context; took the branch file and added only the new includes, the two new tests and the AdoptingPopupOpeningObserver helper. The ShowPickerOnEventListener helper the tests use (added upstream by an earlier test-only CL) does not exist on this branch, so it was copied verbatim from upstream as well.
+
+diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
+index 3251c43a84e4f866e85673bd3e859945183bc661..730a967f22212c4ff2a16589629fe1a3ab8c26ce 100644
+--- a/third_party/blink/renderer/core/exported/web_view_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
+@@ -644,7 +644,9 @@ WebViewImpl::WebViewImpl(
+ 
+ WebViewImpl::~WebViewImpl() {
+   DCHECK(!page_);
+-  DCHECK(!page_popup_);
++  // A page popup must never outlive its opener WebViewImpl: its
++  // `opener_web_view_` is a raw pointer that would dangle.
++  CHECK(!page_popup_);
+ }
+ 
+ void WebViewImpl::SetTabKeyCyclesThroughElements(bool value) {
+@@ -1053,6 +1055,10 @@ WebInputEventResult WebViewImpl::SendContextMenuEvent() {
+ 
+ WebPagePopupImpl* WebViewImpl::OpenPagePopup(PagePopupClient* client) {
+   CHECK(client);
++  if (is_closing_) {
++    // In Close(), we cannot create a new page popup.
++    return nullptr;
++  }
+ 
+   // This guarantees there is never more than 1 PagePopup active at a time.
+   // CancelPagePopup may fire a synchronous change event when a select element
+@@ -1066,7 +1072,21 @@ WebPagePopupImpl* WebViewImpl::OpenPagePopup(PagePopupClient* client) {
+     DCHECK(!page_popup_);
+   }
+ 
+-  LocalFrame* opener_frame = client->OwnerElement().GetDocument().GetFrame();
++  // CancelPagePopup() above (and NotifyPopupOpeningObservers() in the callers)
++  // can run author script synchronously, before the popup client has recorded
++  // the popup it is about to open. That script may move the owner element into
++  // a document that belongs to a different WebView, or into one that is no
++  // longer active. A popup created in that state would be bound to `this`
++  // through `opener_web_view_` while ChromeClientImpl::DocumentDetached() no
++  // longer recognizes it as ours, so it would outlive `this`. Refuse to open
++  // the popup unless the owner still lives in an active document of our Page.
++  Document& owner_document = client->OwnerElement().GetDocument();
++  LocalFrame* opener_frame = owner_document.GetFrame();
++  if (!opener_frame || opener_frame->GetPage() != page_.Get() ||
++      !owner_document.IsActive()) {
++    return nullptr;
++  }
++
+   WebLocalFrameImpl* web_opener_frame =
+       WebLocalFrameImpl::FromFrame(opener_frame);
+ 
+@@ -1192,6 +1212,8 @@ void WebViewImpl::Close() {
+   DCHECK(AllInstances().Contains(this));
+   AllInstances().erase(this);
+ 
++  is_closing_ = true;
++
+   // Ensure if we have a page popup we cancel it immediately as we do not
+   // want page popups to re-enter WebViewImpl during our shutdown.
+   CancelPagePopup();
+diff --git a/third_party/blink/renderer/core/exported/web_view_impl.h b/third_party/blink/renderer/core/exported/web_view_impl.h
+index 3b62d1deecc864f65827490e3f6e10cf0732e8d0..64ef66b7de0a4b063d62f56eb0b019d74326bc80 100644
+--- a/third_party/blink/renderer/core/exported/web_view_impl.h
++++ b/third_party/blink/renderer/core/exported/web_view_impl.h
+@@ -1004,6 +1004,9 @@ class CORE_EXPORT WebViewImpl final : public WebView,
+   // native restoration. Reset on each lifecycle update.
+   bool last_page_lifecycle_state_update_restored_from_bfcache_ = false;
+ 
++  // Whether we're currently in Close().
++  bool is_closing_ = false;
++
+   // All the registered observers.
+   base::ObserverList<WebViewObserver> observers_;
+ };
+diff --git a/third_party/blink/renderer/core/html/forms/date_time_chooser_impl.cc b/third_party/blink/renderer/core/html/forms/date_time_chooser_impl.cc
+index 6f88587ab16068dc89fd55e15b3c8560b3abf020..c0473153239a902ebb4ed94919ecc8da15bfa53c 100644
+--- a/third_party/blink/renderer/core/html/forms/date_time_chooser_impl.cc
++++ b/third_party/blink/renderer/core/html/forms/date_time_chooser_impl.cc
+@@ -78,8 +78,14 @@ void DateTimeChooserImpl::Trace(Visitor* visitor) const {
+ }
+ 
+ void DateTimeChooserImpl::EndChooser() {
+-  if (!popup_)
++  if (!popup_) {
++    if (client_) {
++      DateTimeChooserClient* client = client_;
++      client_ = nullptr;
++      client->DidEndChooser();
++    }
+     return;
++  }
+   if (chrome_client_) {
+     chrome_client_->ClosePagePopup(popup_);
+   }
+@@ -289,7 +295,11 @@ void DateTimeChooserImpl::CancelPopup() {
+ void DateTimeChooserImpl::DidClosePopup() {
+   DCHECK(client_);
+   popup_ = nullptr;
+-  client_->DidEndChooser();
++  if (client_) {
++    DateTimeChooserClient* client = client_;
++    client_ = nullptr;
++    client->DidEndChooser();
++  }
+ }
+ 
+ void DateTimeChooserImpl::AdjustSettings(Settings& popup_settings) {
+diff --git a/third_party/blink/renderer/core/html/forms/internal_popup_menu_test.cc b/third_party/blink/renderer/core/html/forms/internal_popup_menu_test.cc
+index e3b105ee2930a6cfd30cddffb6eeb1ddbcdec2b2..5c9861bb7ce6fba1766df47d631862d5accc623a 100644
+--- a/third_party/blink/renderer/core/html/forms/internal_popup_menu_test.cc
++++ b/third_party/blink/renderer/core/html/forms/internal_popup_menu_test.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/core/html/forms/internal_popup_menu.h"
+ 
++#include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
+ #include "build/build_config.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/web/web_document.h"
+@@ -11,17 +13,25 @@
+ #include "third_party/blink/renderer/core/css/media_feature_overrides.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
++#include "third_party/blink/renderer/core/event_type_names.h"
+ #include "third_party/blink/renderer/core/exported/web_page_popup_impl.h"
+ #include "third_party/blink/renderer/core/exported/web_view_impl.h"
+ #include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
++#include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
++#include "third_party/blink/renderer/core/html/forms/html_input_element.h"
+ #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
+ #include "third_party/blink/renderer/core/loader/empty_clients.h"
+ #include "third_party/blink/renderer/core/page/page.h"
+ #include "third_party/blink/renderer/core/page/page_popup_controller.h"
++#include "third_party/blink/renderer/core/page/popup_opening_observer.h"
+ #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
+ #include "third_party/blink/renderer/core/testing/page_test_base.h"
++#include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/testing/task_environment.h"
+ #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+ #include "third_party/blink/renderer/platform/testing/url_test_helpers.h"
+@@ -154,6 +164,174 @@ TEST_F(InternalPopupMenuTest, PagePopupControllerUAFAfterOrphanedFree) {
+   controller->setWindowRect(0, 0, 100, 100);
+ }
+ 
++namespace {
++class ShowPickerOnEventListener final : public NativeEventListener {
++ public:
++  ShowPickerOnEventListener(WebViewImpl* web_view, HTMLInputElement* input)
++      : web_view_(web_view), input_(input) {}
++  void Invoke(ExecutionContext*, Event*) override {
++    if (!input_) {
++      return;
++    }
++    LocalFrame::NotifyUserActivation(
++        input_->GetDocument().GetFrame(),
++        mojom::blink::UserActivationNotificationType::kTest);
++    DummyExceptionStateForTesting exception_state;
++    input_->showPicker(exception_state);
++    if (web_view_) {
++      opened_popup_ = web_view_->GetPagePopup();
++      web_view_ = nullptr;
++    }
++  }
++  WebPagePopupImpl* OpenedPopup() const { return opened_popup_.get(); }
++  void Trace(Visitor* visitor) const override {
++    visitor->Trace(input_);
++    NativeEventListener::Trace(visitor);
++  }
++
++ private:
++  raw_ptr<WebViewImpl> web_view_;
++  Member<HTMLInputElement> input_;
++  scoped_refptr<WebPagePopupImpl> opened_popup_;
++};
++}  // namespace
++
++namespace {
++
++class AdoptingPopupOpeningObserver final
++    : public GarbageCollected<AdoptingPopupOpeningObserver>,
++      public PopupOpeningObserver {
++ public:
++  AdoptingPopupOpeningObserver(ChromeClient& chrome_client,
++                               Document& target_document,
++                               Element& element_to_adopt)
++      : chrome_client_(&chrome_client),
++        target_document_(target_document),
++        element_to_adopt_(element_to_adopt) {
++    chrome_client_->RegisterPopupOpeningObserver(this);
++  }
++
++  void Trace(Visitor* visitor) const override {
++    visitor->Trace(chrome_client_);
++    visitor->Trace(target_document_);
++    visitor->Trace(element_to_adopt_);
++  }
++
++  void WillOpenPopup() override {
++    chrome_client_->UnregisterPopupOpeningObserver(this);
++    target_document_->adoptNode(element_to_adopt_, ASSERT_NO_EXCEPTION);
++  }
++
++ private:
++  Member<ChromeClient> chrome_client_;
++  Member<Document> target_document_;
++  Member<Element> element_to_adopt_;
++};
++
++}  // namespace
++
++// See crbug.com/580868681.
++TEST_F(InternalPopupMenuTest, DatePopupNotOpenedWhenOwnerAdoptedDuringOpen) {
++  if (!RuntimeEnabledFeatures::PagePopupEnabled()) {
++    return;
++  }
++
++  frame_test_helpers::WebViewHelper web_view_helper1;
++  WebViewImpl* web_view1 = web_view_helper1.Initialize();
++  frame_test_helpers::WebViewHelper web_view_helper2;
++  WebViewImpl* web_view2 = web_view_helper2.Initialize();
++
++  WebURL base_url = url_test_helpers::ToKURL("http://example.com/");
++  frame_test_helpers::LoadHTMLString(web_view1->MainFrameImpl(), R"HTML(
++    <!DOCTYPE html>
++    <input id="date" type="date">
++  )HTML",
++                                     base_url);
++  frame_test_helpers::LoadHTMLString(web_view2->MainFrameImpl(),
++                                     "<!DOCTYPE html>", base_url);
++
++  Document& document1 =
++      *web_view1->MainFrameImpl()->GetDocument().Unwrap<Document>();
++  Document& document2 =
++      *web_view2->MainFrameImpl()->GetDocument().Unwrap<Document>();
++  document1.View()->UpdateAllLifecyclePhasesForTest();
++  document2.View()->UpdateAllLifecyclePhasesForTest();
++
++  auto* date =
++      To<HTMLInputElement>(document1.getElementById(AtomicString("date")));
++  ASSERT_TRUE(date);
++
++  MakeGarbageCollected<AdoptingPopupOpeningObserver>(
++      web_view1->GetChromeClient(), document2, *date);
++
++  auto* listener =
++      MakeGarbageCollected<ShowPickerOnEventListener>(web_view1, date);
++  document1.domWindow()->addEventListener(event_type_names::kPagehide,
++                                          listener);
++
++  LocalFrame::NotifyUserActivation(
++      document1.GetFrame(),
++      mojom::blink::UserActivationNotificationType::kTest);
++
++  web_view_helper1.Reset();
++
++  EXPECT_FALSE(listener->OpenedPopup());
++  if (WebPagePopupImpl* popup = listener->OpenedPopup()) {
++    static_cast<WidgetBaseClient*>(popup)->GetURLForDebugTrace();
++  }
++}
++
++// See crbug.com/580866198.
++TEST_F(InternalPopupMenuTest, ColorPopupNotOpenedWhenOwnerAdoptedDuringOpen) {
++  if (!RuntimeEnabledFeatures::PagePopupEnabled()) {
++    return;
++  }
++
++  frame_test_helpers::WebViewHelper web_view_helper1;
++  WebViewImpl* web_view1 = web_view_helper1.Initialize();
++  frame_test_helpers::WebViewHelper web_view_helper2;
++  WebViewImpl* web_view2 = web_view_helper2.Initialize();
++
++  WebURL base_url = url_test_helpers::ToKURL("http://example.com/");
++  frame_test_helpers::LoadHTMLString(web_view1->MainFrameImpl(), R"HTML(
++    <!DOCTYPE html>
++    <input id="color" type="color">
++  )HTML",
++                                     base_url);
++  frame_test_helpers::LoadHTMLString(web_view2->MainFrameImpl(),
++                                     "<!DOCTYPE html>", base_url);
++
++  Document& document1 =
++      *web_view1->MainFrameImpl()->GetDocument().Unwrap<Document>();
++  Document& document2 =
++      *web_view2->MainFrameImpl()->GetDocument().Unwrap<Document>();
++  document1.View()->UpdateAllLifecyclePhasesForTest();
++  document2.View()->UpdateAllLifecyclePhasesForTest();
++
++  auto* color =
++      To<HTMLInputElement>(document1.getElementById(AtomicString("color")));
++  ASSERT_TRUE(color);
++
++  MakeGarbageCollected<AdoptingPopupOpeningObserver>(
++      web_view1->GetChromeClient(), document2, *color);
++
++  auto* listener =
++      MakeGarbageCollected<ShowPickerOnEventListener>(web_view1, color);
++  document1.domWindow()->addEventListener(event_type_names::kPagehide,
++                                          listener);
++
++  LocalFrame::NotifyUserActivation(
++      document1.GetFrame(),
++      mojom::blink::UserActivationNotificationType::kTest);
++
++  web_view_helper1.Reset();
++
++  EXPECT_FALSE(listener->OpenedPopup());
++  if (WebPagePopupImpl* popup = listener->OpenedPopup()) {
++    static_cast<WidgetBaseClient*>(popup)->GetURLForDebugTrace();
++  }
++}
++
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/page/chrome_client_impl.cc b/third_party/blink/renderer/core/page/chrome_client_impl.cc
+index 1e8c6fe932ce5621957cf1ad3ddc643adec31347..5cd54233b3d03689b6b8c18b54c5fafd12cff261 100644
+--- a/third_party/blink/renderer/core/page/chrome_client_impl.cc
++++ b/third_party/blink/renderer/core/page/chrome_client_impl.cc
+@@ -797,6 +797,13 @@ ColorChooser* ChromeClientImpl::OpenColorChooser(
+ #endif
+   }
+   controller->OpenUI();
++  if (RuntimeEnabledFeatures::PagePopupEnabled() &&
++      !controller->IsPickerVisible()) {
++    // This can happen if the web view is closing (for example, showPicker()
++    // called during pagehide) or if synchronous script moved the owner
++    // element into another Page or an inactive document during popup opening.
++    return nullptr;
++  }
+   return controller;
+ }
+ 
+@@ -806,8 +813,16 @@ DateTimeChooser* ChromeClientImpl::OpenDateTimeChooser(
+     const DateTimeChooserParameters& parameters) {
+   NotifyPopupOpeningObservers();
+   if (RuntimeEnabledFeatures::InputMultipleFieldsUIEnabled()) {
+-    return MakeGarbageCollected<DateTimeChooserImpl>(frame, picker_client,
+-                                                     parameters);
++    auto* chooser = MakeGarbageCollected<DateTimeChooserImpl>(
++        frame, picker_client, parameters);
++    if (!chooser->IsPickerVisible()) {
++      // This can happen if the web view is closing (for example, showPicker()
++      // called during pagehide) or if synchronous script moved the owner
++      // element into another Page or an inactive document during popup
++      // opening.
++      return nullptr;
++    }
++    return chooser;
+   }
+ 
+   // JavaScript may try to open a date time chooser while one is already open.

@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hannes Payer <hpayer@chromium.org>
+Date: Wed, 11 Nov 2026 11:25:53 +0000
+Subject: [runtime] Walk literal NameDictionary properties in enum order
+
+DeepWalk builds a literal's nested AllocationSite list in descriptor
+insertion order while the boilerplate has fast properties. If the
+boilerplate is later normalized to a NameDictionary by MigrateInstance
+during DeepCopy, iterating hash buckets out of insertion order
+desynchronizes AllocationSiteUsageContext (tripping a DCHECK in Debug
+and misattributing ElementsKind feedback in Release).
+
+Iterate NameDictionary properties via NameDictionary::IterationIndices
+so traversal order matches DeepWalk.
+
+TAG=agy
+CONV=8ebdf8eb-2d79-44c5-929d-ea2f345c1f94
+
+Fixed: 577314726
+Change-Id: I523b35b13ca3a5725fd6682b4a376106418b6422
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8793428
+Reviewed-by: Igor Sheludko <ishell@chromium.org>
+Commit-Queue: Hannes Payer <hpayer@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111941}
+
+diff --git a/src/runtime/runtime-literals.cc b/src/runtime/runtime-literals.cc
+index 7aeb06fc94525527e8b84bea1e098a796eacc798..5b051a7b3fe84e787a95efbc86c02b066fe01258 100644
+--- a/src/runtime/runtime-literals.cc
++++ b/src/runtime/runtime-literals.cc
+@@ -150,15 +150,22 @@ MaybeHandle<JSObject> JSObjectWalkVisitor<ContextObject>::StructureWalk(
+           if (copying) dict->ValueAtPut(i, *value);
+         }
+       } else {
++        // Iterate in enumeration order so traversal stays in sync with the
++        // nested AllocationSite list built by DeepWalk if a fast boilerplate is
++        // later normalized to a NameDictionary by JSObject::MigrateInstance.
+         DirectHandle<NameDictionary> dict(copy->property_dictionary(), isolate);
+-        for (InternalIndex i : dict->IterateEntries()) {
+-          Tagged<Object> raw = dict->ValueAt(i);
++        DirectHandle<FixedArray> key_indices =
++            NameDictionary::IterationIndices(isolate, dict);
++        uint32_t key_indices_len = key_indices->ulength().value();
++        for (uint32_t i = 0; i < key_indices_len; i++) {
++          InternalIndex key_index(Smi::ToInt(key_indices->get(i)));
++          Tagged<Object> raw = dict->ValueAt(key_index);
+           if (!IsJSObject(raw)) continue;
+-          DCHECK(IsName(dict->KeyAt(i)));
++          DCHECK(IsName(dict->KeyAt(key_index)));
+           Handle<JSObject> value(Cast<JSObject>(raw), isolate);
+           ASSIGN_RETURN_ON_EXCEPTION(isolate, value,
+                                      VisitElementOrProperty(copy, value));
+-          if (copying) dict->ValueAtPut(i, *value);
++          if (copying) dict->ValueAtPut(key_index, *value);
+         }
+       }
+     }
+diff --git a/test/mjsunit/regress/regress-577314726.js b/test/mjsunit/regress/regress-577314726.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..688fadf4b578a4e9f1cf5f0ce27a2f9f1fe6cbd3
+--- /dev/null
++++ b/test/mjsunit/regress/regress-577314726.js
+@@ -0,0 +1,40 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax
++
++function make() {
++  return {x: 1, a: [[1]], b: [2], c: [3], d: [4], e: [5],
++          f: [6], g: [7], h: [8], i: [9], j: [10]};
++}
++
++// Allocates the feedback vector and disables heuristic tier-up.
++%PrepareFunctionForOptimization(make);
++make();
++assertTrue(%HasFastProperties(make()));
++
++// Deprecate make's boilerplate map (x: Smi -> Double) and fill the new map's
++// transition array (> kMaxNumberOfTransitions = 1536) so migrating the
++// boilerplate normalizes it. Transitions are weak: keep `o` alive so a GC
++// under gc_stress cannot clear them mid-loop.
++const keep = [];
++for (let n = 0; n < 1600; n++) {
++  const o = {x: 1.5, ['p' + n]: 1, b: 1, c: 1, d: 1, e: 1,
++             f: 1, g: 1, h: 1, i: 1, j: 1};
++  keep.push(o);
++}
++
++const o1 = make();  // Migrates and normalizes the boilerplate.
++assertFalse(%HasFastProperties(o1));
++assertEquals([[1]], o1.a);
++assertEquals([10], o1.j);
++
++// Elements-kind feedback must not reach a sibling's AllocationSite.
++o1.b[0] = 1.5;
++o1.c[0] = {};
++const o2 = make();
++assertTrue(%HasSmiElements(o2.a[0]));
++assertFalse(%HasObjectElements(o2.b));
++assertFalse(%HasDoubleElements(o2.c));
++for (const k of 'defghij') assertTrue(%HasSmiElements(o2[k]));

@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tsuyoshi Horo <horo@chromium.org>
+Date: Sun, 22 Nov 2026 20:56:32 -0800
+Subject: [M150-LTS][blink] Clear background streamer on script revalidation
+
+When a ScriptResource that previously used
+BackgroundResourceScriptStreamer is revalidated,
+SetRevalidatingRequest() cleared streamer_ and cache_consumer_, but did
+not clear background_streamer_.
+
+If the revalidation response subsequently failed (non-304),
+DestroyDecodedDataForFailedRevalidation() cleared source_text_, but
+ResponseReceived() immediately re-installed the stale decoded text from
+the surviving background_streamer_. This caused the resource to execute
+the previous response's text while creating a
+ScriptCachedMetadataHandler bound to the new response, leading to a
+mismatched code cache in V8.
+
+This CL resolves the issue by:
+1. Clearing background_streamer_ in SetRevalidatingRequest(), matching
+   the existing handling of streamer_ and cache_consumer_.
+2. Adding a DCHECK(!background_streamer_) in
+   DestroyDecodedDataForFailedRevalidation().
+3. Adding unit tests for both successful (304) and failed (200)
+   revalidations with background streaming.
+
+This cherry-picked CL excluded the test because of the build breaks on
+M150.
+
+NO_IFTTT = This CL is to cherry-pick the patch to the M150 branch.
+
+(cherry picked from commit 577caa435192dd4674a2366dc6323339e3c1aefe)
+
+Bug: 574605993
+Fixed: 574605993
+Change-Id: Iba6e97f41ea9251ac0664142644ffa3ce1bab225
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8790637
+Commit-Queue: Tsuyoshi Horo <horo@chromium.org>
+Reviewed-by: Kouhei Ueno <kouhei@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1741429}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8811839
+Reviewed-by: Fahad Mansoor <fahadmansoor@google.com>
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Reviewed-by: Tsuyoshi Horo <horo@chromium.org>
+Cr-Commit-Position: refs/branch-heads/7871@{#4653}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/third_party/blink/renderer/core/loader/resource/script_resource.cc b/third_party/blink/renderer/core/loader/resource/script_resource.cc
+index b7576599f8ba9cd856fc64629b9c9173b4e96035..2a2eaf08bd963ecd81350e3a26b151a8bffadd45 100644
+--- a/third_party/blink/renderer/core/loader/resource/script_resource.cc
++++ b/third_party/blink/renderer/core/loader/resource/script_resource.cc
+@@ -349,6 +349,7 @@ void ScriptResource::DestroyDecodedDataForFailedRevalidation() {
+   source_text_ = ParkableString();
+   // Make sure there's no streaming.
+   DCHECK(!streamer_);
++  DCHECK(!background_streamer_);
+   DCHECK_EQ(streaming_state_, StreamingState::kStreamingDisabled);
+   SetDecodedSize(0);
+   DCHECK(!cache_consumer_);
+@@ -363,6 +364,7 @@ void ScriptResource::SetRevalidatingRequest(
+     CHECK(streamer_->IsFinished());
+     streamer_ = nullptr;
+   }
++  background_streamer_ = nullptr;
+   // Revalidation requests don't actually load the current Resource, so disable
+   // streaming.
+   DisableStreaming(ScriptStreamer::NotStreamingReason::kRevalidate);

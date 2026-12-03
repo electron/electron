@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Bienvenu <davidbienvenu@chromium.org>
+Date: Mon, 13 Jul 2026 15:39:05 -0700
+Subject: win: Fix crash in HWNDMessageHandler::IsDestroyed
+
+With deferred HWNDMessageHandler deletion, ::DefWindowProc can run
+a modal message loop which runs the delete task. This CL makes
+sure the message loop unwinds completely before deleting the
+HWNDMessageHandler.
+
+Bug: 533062544
+Change-Id: Ib706e4a0a92cb9d3f70c301d76a35bde8cd1a492
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8070127
+Commit-Queue: David Bienvenu <davidbienvenu@chromium.org>
+Reviewed-by: Jesse McKenna <jessemckenna@google.com>
+Cr-Commit-Position: refs/heads/main@{#1661428}
+
+Electron adaptation notes (43-x-y):
+- Picked unchanged as a prerequisite of CL 8825900 (CVE-2026-141874); it applied cleanly on this branch.
+
+diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
+index 9eb2fb8bb98c6132ed1b3cda4dca80ea162a4740..19a31b5b24a803f6b598367ecf53dec043f27045 100644
+--- a/ui/views/win/hwnd_message_handler.cc
++++ b/ui/views/win/hwnd_message_handler.cc
+@@ -310,6 +310,30 @@ bool g_is_in_native_menu_loop = false;
+ 
+ }  // namespace
+ 
++class HWNDMessageHandler::ScopedWndProcDepth {
++ public:
++  explicit ScopedWndProcDepth(base::WeakPtr<HWNDMessageHandler> handler)
++      : handler_(std::move(handler)) {
++    if (handler_) {
++      ++handler_->in_wnd_proc_depth_;
++    }
++  }
++
++  ~ScopedWndProcDepth() {
++    if (!handler_) {
++      return;
++    }
++    if (--handler_->in_wnd_proc_depth_ == 0 && handler_->delete_pending_) {
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE,
++          base::BindOnce(&HWNDMessageHandler::DeleteIfStackUnwound, handler_));
++    }
++  }
++
++ private:
++  base::WeakPtr<HWNDMessageHandler> handler_;
++};
++
+ // A scoping class that prevents a window from being able to redraw in response
+ // to invalidations that may occur within it for the lifetime of the object.
+ //
+@@ -528,13 +552,21 @@ void HWNDMessageHandler::DestroyHandler() {
+   if (base::FeatureList::IsEnabled(
+           views::features::kDeferHWNDMessageHandlerDestruction)) {
+     delete_pending_ = true;
+-    base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
+-                                                                  this);
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&HWNDMessageHandler::DeleteIfStackUnwound,
++                                  msg_handler_weak_factory_.GetWeakPtr()));
+   } else {
+     delete this;
+   }
+ }
+ 
++void HWNDMessageHandler::DeleteIfStackUnwound() {
++  if (in_wnd_proc_depth_ > 0) {
++    return;
++  }
++  delete this;
++}
++
+ gfx::Rect HWNDMessageHandler::GetWindowBoundsInScreen() const {
+   RECT r;
+   ::GetWindowRect(hwnd(), &r);
+@@ -1192,6 +1224,7 @@ HICON HWNDMessageHandler::GetSmallWindowIcon() const {
+ LRESULT HWNDMessageHandler::OnWndProc(UINT message,
+                                       WPARAM w_param,
+                                       LPARAM l_param) {
++  ScopedWndProcDepth scoped_depth(msg_handler_weak_factory_.GetWeakPtr());
+   if (delete_pending_) {
+     return ::DefWindowProc(hwnd(), message, w_param, l_param);
+   }
+diff --git a/ui/views/win/hwnd_message_handler.h b/ui/views/win/hwnd_message_handler.h
+index 8fac6bdd8986c7928e022599476b448c6abe795b..d3de6e0f7dd1b1b265203b3444fca1aa02ebbd87 100644
+--- a/ui/views/win/hwnd_message_handler.h
++++ b/ui/views/win/hwnd_message_handler.h
+@@ -117,6 +117,9 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
+ 
+   void DestroyHandler();
+ 
++  // Delete `this` if `in_wnd_proc_depth_` is 0.
++  void DeleteIfStackUnwound();
++
+   virtual gfx::Rect GetWindowBoundsInScreen() const;
+   virtual gfx::Rect GetClientAreaBoundsInScreen() const;
+   virtual gfx::Rect GetRestoredBounds() const;
+@@ -287,6 +290,8 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
+  private:
+   friend class ::views::test::DesktopWindowTreeHostWinTestApi;
+ 
++  class ScopedWndProcDepth;
++
+   using TouchIDs = std::set<DWORD>;
+   enum class DwmFrameState { kOff, kOn };
+ 
+@@ -927,6 +932,9 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
+ 
+   bool delete_pending_ = false;
+ 
++  // Tracks how many instances of OnWndProc are on the stack.
++  int in_wnd_proc_depth_ = 0;
++
+   // Returns true if the message handler has been destroyed, and CHECKs that
+   // kDeferHWNDMessageHandlerDestruction is not enabled in that case.
+   static bool IsDestroyed(const base::WeakPtr<HWNDMessageHandler>& ref);

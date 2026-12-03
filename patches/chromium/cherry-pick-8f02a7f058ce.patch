@@ -1,0 +1,529 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lokbondo Kung <lokokung@google.com>
+Date: Sat, 14 Nov 2026 01:22:15 -0800
+Subject: [webgpu] Defer DawnWireServices::Disconnect() on GPU context loss
+
+When GPU context loss occurs on the client thread,
+WebGPUImplementation::OnGpuControlLostContext() previously called
+DawnWireServices::Disconnect() synchronously before invoking
+lost_context_callback_. Because dawn::wire::client::Client::Disconnect()
+synchronously fires spontaneous Dawn callbacks (such as device.lost and
+RequestAdapter()), those callbacks could re-enter Blink/JavaScript and
+tear down the ExecutionContext (and thus DawnControlClientHolder and
+WebGPUImplementation) while
+WebGPUImplementation::OnGpuControlLostContext() was still on the call
+stack, causing a use-after-free when OnGpuControlLostContext() resumed.
+
+Fix this by:
+1. Posting DawnWireServices::Disconnect() to main_task_runner_ from
+   WebGPUImplementation::OnGpuControlLostContext() so Dawn wire
+   callbacks run in a fresh call stack.
+2. Reordering DawnWireServices::Disconnect() to disconnect serializer_
+   and memory_transfer_service_ before wire_client_.Disconnect(), and
+   guarding DawnWireServices::Disconnect() with disconnected_ so
+   synchronous teardown of WebGPUImplementation inside a
+   wire_client_.Disconnect() callback cannot access freed
+   WebGPUImplementation or WebGPUCmdHelper members.
+3. Keeping synchronous api_channel_->Disconnect() in
+   DawnControlClientHolder::Destroy() (when ExecutionContext teardown is
+   already underway and Blink callbacks early-out) while removing the
+   synchronous disconnect from
+   DawnControlClientHolder::MarkContextLost().
+
+Bug: 566646405
+Change-Id: I924e0ef8261346fe9385bcc4fe513752efda564d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8753029
+Commit-Queue: Loko Kung <lokokung@google.com>
+Reviewed-by: Kai Ninomiya <kainino@chromium.org>
+Reviewed-by: Maggie Chen <magchen@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1744902}
+
+Electron adaptation notes (43-x-y):
+- WebGPUImplementation on this branch still took `bool support_locking`
+  (kept in the earlier "[webgpu] Make DawnWireServices::lock_ unconditional"
+  pick because main_task_runner_ was derived from it). This fix posts
+  DawnWireServices::Disconnect() to main_task_runner_ and CHECKs it, so the
+  constructor now takes `scoped_refptr<SequencedTaskRunner> main_task_runner`
+  defaulting to SequencedTaskRunner::GetCurrentDefault() exactly as upstream,
+  and the viz call site no longer passes the bool. As a consequence
+  main_task_runner_ is always set here (as upstream has had since
+  crrev.com/c/7953663), so ProcessEvents() is always posted rather than run
+  inline for in-process contexts.
+- dawn_client_serializer.cc: this branch still has `void* GetCmdSpace()`
+  returning nullptr (upstream: std::optional<std::span<>> GetCommandSpace());
+  kept the branch shape and applied the semantic changes (DCHECK moved after
+  the disconnected check, OnGpuControlLostContextMaybeReentrant() before
+  Disconnect(), client_/helper_ cleared on Disconnect()).
+- dawn_control_client_holder.{cc,h}: DestroyMappableBuffers() does not exist
+  on this branch (dragged in as context); added only the synchronous
+  api_channel_->Disconnect() in Destroy() and made MarkContextLost() private
+  (no external callers here).
+
+diff --git a/gpu/BUILD.gn b/gpu/BUILD.gn
+index 5967cc8dec51900d5932890280acbc962ff05069..f2f3cf2fdd0e4eb604371dda827f0c82c7138bf5 100644
+--- a/gpu/BUILD.gn
++++ b/gpu/BUILD.gn
+@@ -430,8 +430,6 @@ test("gpu_unittests") {
+     "command_buffer/client/transfer_buffer_cmd_copy_helpers_unittest.cc",
+     "command_buffer/client/transfer_buffer_unittest.cc",
+     "command_buffer/client/vertex_array_object_manager_unittest.cc",
+-    "command_buffer/client/webgpu_implementation_unittest.cc",
+-    "command_buffer/client/webgpu_implementation_unittest_autogen.h",
+     "command_buffer/common/buffer_unittest.cc",
+     "command_buffer/common/command_buffer_shared_test.cc",
+     "command_buffer/common/debug_marker_manager_unittest.cc",
+@@ -609,6 +607,8 @@ test("gpu_unittests") {
+ 
+   if (use_dawn) {
+     sources += [
++      "command_buffer/client/webgpu_implementation_unittest.cc",
++      "command_buffer/client/webgpu_implementation_unittest_autogen.h",
+       "command_buffer/service/dawn_caching_interface_unittest.cc",
+       "command_buffer/service/dawn_platform_unittest.cc",
+       "command_buffer/service/gpu_persistent_cache_unittest.cc",
+@@ -680,6 +680,7 @@ test("gpu_unittests") {
+       "//third_party/dawn/src/dawn:cpp",
+       "//third_party/dawn/src/dawn:proc",
+       "//third_party/dawn/src/dawn/native",
++      "//third_party/dawn/src/dawn/wire",
+     ]
+   }
+ 
+diff --git a/gpu/command_buffer/client/dawn_client_serializer.cc b/gpu/command_buffer/client/dawn_client_serializer.cc
+index 7b6e8e1837915a4dfc3b02e2ca31d46bf9b936c3..fc1ef525421a7ec971fa2aa26ed787cd156ac36a 100644
+--- a/gpu/command_buffer/client/dawn_client_serializer.cc
++++ b/gpu/command_buffer/client/dawn_client_serializer.cc
+@@ -43,10 +43,6 @@ void DawnClientSerializer::OnSerializeError() {
+ #endif
+ 
+ void* DawnClientSerializer::GetCmdSpace(size_t size) {
+-  // Note: Dawn will never call this function with |size| >
+-  // GetMaximumAllocationSize().
+-  DCHECK_LE(size, GetMaximumAllocationSize());
+-
+   // The buffer size must be initialized before any commands are serialized.
+   DCHECK_NE(buffer_initial_size_, 0u);
+ 
+@@ -65,10 +61,14 @@ void* DawnClientSerializer::GetCmdSpace(size_t size) {
+   }
+ 
+   if (!transfer_buffer_) {
+-    // The serializer hit a fatal error and was disconnected.
++    // The serializer was disconnected.
+     return nullptr;
+   }
+ 
++  // Note: Dawn will never call this function with |size| >
++  // GetMaximumAllocationSize().
++  DCHECK_LE(size, GetMaximumAllocationSize());
++
+   // Otherwise, flush and reset the command stream.
+   Flush();
+ 
+@@ -80,8 +80,8 @@ void* DawnClientSerializer::GetCmdSpace(size_t size) {
+ 
+   if (!buffer_.valid() || buffer_.size() < size) {
+     DLOG(ERROR) << "Dawn wire transfer buffer allocation failed";
+-    Disconnect();
+     client_->OnGpuControlLostContextMaybeReentrant();
++    Disconnect();
+     return nullptr;
+   }
+ 
+@@ -135,6 +135,8 @@ void DawnClientSerializer::Disconnect() {
+     helper_->Finish();
+     transfer_buffer = nullptr;
+   }
++  client_ = nullptr;
++  helper_ = nullptr;
+ }
+ 
+ bool DawnClientSerializer::Flush() {
+diff --git a/gpu/command_buffer/client/dawn_client_serializer.h b/gpu/command_buffer/client/dawn_client_serializer.h
+index 567422eb06c469c9f1900bfa85b7fd25199d3b52..c3e348da9528fedf99482d3290052b552fedce3f 100644
+--- a/gpu/command_buffer/client/dawn_client_serializer.h
++++ b/gpu/command_buffer/client/dawn_client_serializer.h
+@@ -59,11 +59,8 @@ class DawnClientSerializer : public dawn::wire::CommandSerializer {
+   // dawn::wire::CommandSerializer implementation
+   bool Flush() final;
+ 
+-  // Found dangling on `linux-rel` in
+-  // `gpu_tests.context_lost_integration_test.ContextLostIntegrationTest.
+-  // ContextLost_WebGPUStressRequestDeviceAndRemoveLoop`
+-  raw_ptr<WebGPUImplementation, DanglingUntriaged> client_;
+-  raw_ptr<WebGPUCmdHelper, DanglingUntriaged> helper_;
++  raw_ptr<WebGPUImplementation> client_;
++  raw_ptr<WebGPUCmdHelper> helper_;
+ 
+   raw_ptr<DawnClientMemoryTransferService> memory_transfer_service_;
+   uint32_t put_offset_ = 0;
+diff --git a/gpu/command_buffer/client/implementation_base.cc b/gpu/command_buffer/client/implementation_base.cc
+index 764e31c13f54c88461afa6202050d5ebf9e56d31..9e2ce1edcc4f012fc647a275b35a840145453f2c 100644
+--- a/gpu/command_buffer/client/implementation_base.cc
++++ b/gpu/command_buffer/client/implementation_base.cc
+@@ -23,6 +23,7 @@ namespace gpu {
+ 
+ const uint32_t ImplementationBase::kMaxSizeOfSimpleResult;
+ const uint32_t ImplementationBase::kStartingOffset;
++const unsigned int ImplementationBase::kAlignment;
+ 
+ ImplementationBase::ImplementationBase(CommandBufferHelper* helper,
+                                        TransferBufferInterface* transfer_buffer,
+diff --git a/gpu/command_buffer/client/webgpu_implementation.cc b/gpu/command_buffer/client/webgpu_implementation.cc
+index ab86fb5b34951fcb11ef37e0998f6ae17b760d02..9cf97fae516d78c4a72a16b18c5840f10b21a9b7 100644
+--- a/gpu/command_buffer/client/webgpu_implementation.cc
++++ b/gpu/command_buffer/client/webgpu_implementation.cc
+@@ -64,11 +64,17 @@ WGPUInstance DawnWireServices::GetWGPUInstance() const {
+ void DawnWireServices::Disconnect() {
+   {
+     base::AutoLock lock(lock_);
++    if (disconnected_) {
++      return;
++    }
+     disconnected_ = true;
+   }
+-  wire_client_.Disconnect();
++  // Disconnect command-buffer-backed services before `wire_client_` because
++  // `wire_client_.Disconnect()` synchronously invokes callbacks that may tear
++  // down `WebGPUImplementation` and `WebGPUCmdHelper`.
+   serializer_.Disconnect();
+   memory_transfer_service_.Disconnect();
++  wire_client_.Disconnect();
+ }
+ 
+ void DawnWireServices::HandleCommands(const cmds::DawnReturnCommandsInfo& info,
+@@ -143,15 +149,13 @@ WebGPUImplementation::WebGPUImplementation(
+     WebGPUCmdHelper* helper,
+     TransferBufferInterface* transfer_buffer,
+     GpuControl* gpu_control,
+-    bool support_locking)
++    scoped_refptr<base::SequencedTaskRunner> main_task_runner)
+     : ImplementationBase(helper, transfer_buffer, gpu_control),
+       helper_(helper),
+-      main_task_runner_(support_locking
+-                            ? base::SequencedTaskRunner::GetCurrentDefault()
+-                            : nullptr) {}
++      main_task_runner_(std::move(main_task_runner)) {}
+ 
+ WebGPUImplementation::~WebGPUImplementation() {
+-  LoseContext();
++  lost_ = true;
+ 
+   // Before destroying WebGPUImplementation, all mappable buffers
+   // must be destroyed first. This means that all shared memory mappings are
+@@ -161,6 +165,7 @@ WebGPUImplementation::~WebGPUImplementation() {
+   // blocks that are no longer in use as free.
+ #if BUILDFLAG(USE_DAWN)
+   if (dawn_wire_) {
++    dawn_wire_->Disconnect();
+     dawn_wire_->FreeMappedResources(helper_);
+   }
+ #endif
+@@ -172,15 +177,6 @@ WebGPUImplementation::~WebGPUImplementation() {
+   helper_->Finish();
+ }
+ 
+-void WebGPUImplementation::LoseContext() {
+-  lost_ = true;
+-#if BUILDFLAG(USE_DAWN)
+-  if (dawn_wire_) {
+-    dawn_wire_->Disconnect();
+-  }
+-#endif
+-}
+-
+ gpu::ContextResult WebGPUImplementation::Initialize(
+     const SharedMemoryLimits& limits) {
+   TRACE_EVENT0("gpu", "WebGPUImplementation::Initialize");
+@@ -189,6 +185,7 @@ gpu::ContextResult WebGPUImplementation::Initialize(
+     return result;
+   }
+ 
++#if BUILDFLAG(USE_DAWN)
+   std::unique_ptr<TransferBuffer> transfer_buffer =
+       std::make_unique<TransferBuffer>(helper_);
+   if (!transfer_buffer->Initialize(
+@@ -198,7 +195,6 @@ gpu::ContextResult WebGPUImplementation::Initialize(
+     return gpu::ContextResult::kFatalFailure;
+   }
+ 
+-#if BUILDFLAG(USE_DAWN)
+   dawn_wire_ = base::MakeRefCounted<DawnWireServices>(
+       this, helper_, mapped_memory_.get(), std::move(transfer_buffer));
+ #endif
+@@ -288,7 +284,17 @@ void WebGPUImplementation::SetGLError(GLenum error,
+ 
+ // GpuControlClient implementation.
+ void WebGPUImplementation::OnGpuControlLostContext() {
+-  LoseContext();
++  lost_ = true;
++#if BUILDFLAG(USE_DAWN)
++  if (dawn_wire_) {
++    // Post `Disconnect` to `main_task_runner_` so Dawn callbacks (such as
++    // `device.lost`) run in a fresh call stack and cannot re-entrantly destroy
++    // `this`.
++    CHECK(main_task_runner_);
++    main_task_runner_->PostTask(
++        FROM_HERE, base::BindOnce(&DawnWireServices::Disconnect, dawn_wire_));
++  }
++#endif
+ 
+   // This should never occur more than once.
+   DCHECK(!lost_context_callback_run_);
+diff --git a/gpu/command_buffer/client/webgpu_implementation.h b/gpu/command_buffer/client/webgpu_implementation.h
+index eb10d9340c927d9c693b3994fb6ab3a579ea7f66..b7d5f935ea72318c50b97d9a357915d97e04e2f2 100644
+--- a/gpu/command_buffer/client/webgpu_implementation.h
++++ b/gpu/command_buffer/client/webgpu_implementation.h
+@@ -77,10 +77,12 @@ class DawnWireServices : public APIChannel {
+ class WEBGPU_EXPORT WebGPUImplementation final : public WebGPUInterface,
+                                                  public ImplementationBase {
+  public:
+-  explicit WebGPUImplementation(WebGPUCmdHelper* helper,
+-                                TransferBufferInterface* transfer_buffer,
+-                                GpuControl* gpu_control,
+-                                bool support_locking = false);
++  explicit WebGPUImplementation(
++      WebGPUCmdHelper* helper,
++      TransferBufferInterface* transfer_buffer,
++      GpuControl* gpu_control,
++      scoped_refptr<base::SequencedTaskRunner> main_task_runner =
++          base::SequencedTaskRunner::GetCurrentDefault());
+ 
+   WebGPUImplementation(const WebGPUImplementation&) = delete;
+   WebGPUImplementation& operator=(const WebGPUImplementation&) = delete;
+@@ -159,14 +161,12 @@ class WEBGPU_EXPORT WebGPUImplementation final : public WebGPUInterface,
+  private:
+   const char* GetLogPrefix() const { return "webgpu"; }
+   void CheckGLError() {}
+-  void LoseContext();
+ 
+   raw_ptr<WebGPUCmdHelper> helper_;
+ 
+-  // If set, this is the task runner that any ProcessEvent calls should be
+-  // proxied to. Otherwise, the default behaviour does not call ProcessEvent's
+-  // at all since the callbacks are expected to be AllowSpontaneous in that
+-  // case.
++  // Client-thread task runner used to run Dawn wire callbacks (`ProcessEvents`
++  // and `Disconnect`) in a fresh call stack so they cannot re-entrantly enter
++  // or destroy `this` during `GpuControlClient` notifications.
+   scoped_refptr<base::SequencedTaskRunner> main_task_runner_;
+ 
+ #if BUILDFLAG(USE_DAWN)
+diff --git a/gpu/command_buffer/client/webgpu_implementation_unittest.cc b/gpu/command_buffer/client/webgpu_implementation_unittest.cc
+index 7dc6304caaaebadbc32296f0b024fd2873d32d11..62212a4c22d8ae84c09f5f8b340d6daa036688ac 100644
+--- a/gpu/command_buffer/client/webgpu_implementation_unittest.cc
++++ b/gpu/command_buffer/client/webgpu_implementation_unittest.cc
+@@ -6,10 +6,14 @@
+ 
+ #include "gpu/command_buffer/client/webgpu_implementation.h"
+ 
++#include <dawn/wire/client/webgpu_cpp.h>
++
+ #include <memory>
+ 
+ #include "base/compiler_specific.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/run_loop.h"
++#include "base/test/task_environment.h"
+ #include "gpu/command_buffer/client/client_test_helper.h"
+ #include "gpu/command_buffer/client/mock_transfer_buffer.h"
+ #include "gpu/command_buffer/client/shared_memory_limits.h"
+@@ -34,16 +38,16 @@ namespace webgpu {
+ 
+ class WebGPUImplementationTest : public testing::Test {
+  protected:
+-  static const uint8_t kInitialValue = 0xBD;
+-  static const uint32_t kNumCommandEntries = 500;
+-  static const uint32_t kCommandBufferSizeBytes =
++  static constexpr uint8_t kInitialValue = 0xBD;
++  static constexpr uint32_t kNumCommandEntries = 500;
++  static constexpr uint32_t kCommandBufferSizeBytes =
+       kNumCommandEntries * sizeof(CommandBufferEntry);
+-  static const uint32_t kTransferBufferSize = 512;
++  static constexpr uint32_t kTransferBufferSize = 512;
+ 
+-  static const GLint kMaxCombinedTextureImageUnits = 8;
+-  static const GLint kMaxTextureImageUnits = 8;
+-  static const GLint kMaxTextureSize = 128;
+-  static const GLint kNumCompressedTextureFormats = 0;
++  static constexpr GLint kMaxCombinedTextureImageUnits = 8;
++  static constexpr GLint kMaxTextureImageUnits = 8;
++  static constexpr GLint kMaxTextureSize = 128;
++  static constexpr GLint kNumCompressedTextureFormats = 0;
+ 
+   WebGPUImplementationTest() {}
+ 
+@@ -99,6 +103,9 @@ class WebGPUImplementationTest : public testing::Test {
+   void SetUp() override { ASSERT_TRUE(Initialize()); }
+ 
+   void TearDown() override {
++    if (!gl_) {
++      return;
++    }
+     gl_->FlushCommands();
+     Mock::VerifyAndClear(gl_.get());
+     EXPECT_CALL(*command_buffer_, OnFlush()).Times(AnyNumber());
+@@ -119,6 +126,7 @@ class WebGPUImplementationTest : public testing::Test {
+     return limits;
+   }
+ 
++  base::test::SingleThreadTaskEnvironment task_environment_;
+   std::unique_ptr<MockClientCommandBuffer> command_buffer_;
+   std::unique_ptr<MockClientGpuControl> gpu_control_;
+   std::unique_ptr<WebGPUCmdHelper> helper_;
+@@ -130,5 +138,37 @@ class WebGPUImplementationTest : public testing::Test {
+ 
+ #include "gpu/command_buffer/client/webgpu_implementation_unittest_autogen.h"
+ 
++TEST_F(WebGPUImplementationTest,
++       OnGpuControlLostContextDefersWireClientCallbacks) {
++  base::RunLoop run_loop;
++  bool callback_called = false;
++  wgpu::Instance(gl_->GetAPIChannel()->GetWGPUInstance())
++      .RequestAdapter(
++          nullptr, wgpu::CallbackMode::AllowProcessEvents,
++          [&](wgpu::RequestAdapterStatus status, wgpu::Adapter adapter,
++              wgpu::StringView) {
++            EXPECT_EQ(status, wgpu::RequestAdapterStatus::CallbackCancelled);
++            EXPECT_EQ(adapter, nullptr);
++            callback_called = true;
++            EXPECT_CALL(*gpu_control_, SetGpuControlClient(nullptr)).Times(1);
++            gl_.reset();
++            run_loop.Quit();
++          });
++
++  gl_->OnGpuControlLostContext();
++
++  // Wire client callbacks must not run synchronously inside
++  // `OnGpuControlLostContext()`, where `this` is still on the call stack.
++  EXPECT_FALSE(callback_called);
++  EXPECT_NE(gl_, nullptr);
++
++  EXPECT_CALL(*command_buffer_, OnFlush()).Times(AnyNumber());
++  EXPECT_CALL(*command_buffer_, DestroyTransferBuffer(_)).Times(AtLeast(1));
++  run_loop.Run();
++
++  EXPECT_TRUE(callback_called);
++  EXPECT_EQ(gl_, nullptr);
++}
++
+ }  // namespace webgpu
+ }  // namespace gpu
+diff --git a/gpu/command_buffer/tests/webgpu_test.cc b/gpu/command_buffer/tests/webgpu_test.cc
+index fabfa94cefdfcc3c8e1fedcc409b771afc923192..9f68bdd891e2378c3c1199cd8d1ea28cb744c002 100644
+--- a/gpu/command_buffer/tests/webgpu_test.cc
++++ b/gpu/command_buffer/tests/webgpu_test.cc
+@@ -33,6 +33,15 @@ void CountCallback(int* count) {
+   (*count)++;
+ }
+ 
++void DrainClientTasks(base::TestSimpleTaskRunner* task_runner) {
++  // Client tasks (such as `InProcessCommandBuffer::OnContextLost`) may post
++  // follow-up Dawn callback tasks (`Disconnect` or `ProcessEvents`) onto the
++  // same runner.
++  while (task_runner->HasPendingTask()) {
++    task_runner->RunPendingTasks();
++  }
++}
++
+ }  // anonymous namespace
+ 
+ #define SKIP_TEST_IF(condition) \
+@@ -181,7 +190,7 @@ webgpu::WebGPUDecoder* WebGPUTest::GetDecoder() const {
+ }
+ 
+ void WebGPUTest::RunPendingTasks() {
+-  context_->GetTaskRunner()->RunPendingTasks();
++  DrainClientTasks(context_->GetTaskRunner());
+   gpu_service_holder_->ScheduleGpuMainTask(base::BindOnce(
+       [](webgpu::WebGPUDecoder* decoder) {
+         if (decoder->HasPollingWork()) {
+@@ -229,7 +238,7 @@ void WebGPUTest::PollUntilIdle() {
+         wait.Signal();
+       }));
+   wait.Wait();
+-  context_->GetTaskRunner()->RunPendingTasks();
++  DrainClientTasks(context_->GetTaskRunner());
+ }
+ 
+ wgpu::Device WebGPUTest::GetNewDevice(
+diff --git a/gpu/ipc/webgpu_in_process_context.cc b/gpu/ipc/webgpu_in_process_context.cc
+index 021687fe67c264e605d2993cc0e52868851f1005..9dfaad869057b624cdc0c858db5f01eabf9581fb 100644
+--- a/gpu/ipc/webgpu_in_process_context.cc
++++ b/gpu/ipc/webgpu_in_process_context.cc
+@@ -69,7 +69,8 @@ ContextResult WebGPUInProcessContext::Initialize(
+   transfer_buffer_ = std::make_unique<TransferBuffer>(webgpu_helper.get());
+ 
+   webgpu_implementation_ = std::make_unique<webgpu::WebGPUImplementation>(
+-      webgpu_helper.get(), transfer_buffer_.get(), command_buffer_.get());
++      webgpu_helper.get(), transfer_buffer_.get(), command_buffer_.get(),
++      client_task_runner_);
+   helper_ = std::move(webgpu_helper);
+   webgpu_implementation_->Initialize(memory_limits);
+   return result;
+diff --git a/services/viz/public/cpp/gpu/context_provider_command_buffer.cc b/services/viz/public/cpp/gpu/context_provider_command_buffer.cc
+index fc497204ee7bbcb058ebf355f6d50f07106a357b..69a35135004722aefb5c239d037ffe3ea7df1e75 100644
+--- a/services/viz/public/cpp/gpu/context_provider_command_buffer.cc
++++ b/services/viz/public/cpp/gpu/context_provider_command_buffer.cc
+@@ -285,8 +285,7 @@ gpu::ContextResult ContextProviderCommandBuffer::BindToCurrentSequence() {
+       // The WebGPUImplementation exposes the WebGPUInterface, as well as the
+       // gpu::ContextSupport interface.
+       auto webgpu_impl = std::make_unique<gpu::webgpu::WebGPUImplementation>(
+-          webgpu_helper.get(), transfer_buffer.get(), command_buffer_.get(),
+-          default_task_runner_ != reply_task_runner_);
++          webgpu_helper.get(), transfer_buffer.get(), command_buffer_.get());
+       bind_result_ = webgpu_impl->Initialize(memory_limits_);
+       if (bind_result_ != gpu::ContextResult::kSuccess) {
+         DLOG(ERROR) << "Failed to initialize WebGPUImplementation.";
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.cc b/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.cc
+index ab5ea8c1d07c3038a5a73b597e8a66024f02813b..84e09522bcb516f000f4f3374c3517199620c6c5 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.cc
+@@ -64,6 +64,13 @@ void DawnControlClientHolder::Destroy() {
+       mailbox_texture->Dissociate();
+     }
+   }
++
++  // Disconnect the wire client synchronously so any trailing JavaScript that
++  // executes after `ContextDestroyed()` (e.g. in a frame that just removed
++  // itself) becomes a no-op and cannot allocate shared memory. This cannot
++  // re-enter page script because `ExecutionContext` destruction has already
++  // started, so Blink WebGPU callbacks early-out.
++  api_channel_->Disconnect();
+   MarkContextLost();
+ 
+   // Destroy the WebGPU context.
+@@ -99,10 +106,8 @@ wgpu::Instance DawnControlClientHolder::GetWGPUInstance() const {
+ }
+ 
+ void DawnControlClientHolder::MarkContextLost() {
+-  if (context_lost_) {
+-    return;
+-  }
+-  api_channel_->Disconnect();
++  // Disconnecting `api_channel_` on GPU context loss is handled by
++  // `WebGPUImplementation::OnGpuControlLostContext()`.
+   context_lost_ = true;
+ }
+ 
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.h b/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.h
+index fd19850520a7e7abcee73b128c5c74dce0e37360..e553a835fcdca869badba6c0ea978db12a233fa1 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.h
++++ b/third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.h
+@@ -57,7 +57,6 @@ class PLATFORM_EXPORT DawnControlClientHolder
+   base::WeakPtr<WebGraphicsContext3DProviderWrapper> GetContextProviderWeakPtr()
+       const;
+   wgpu::Instance GetWGPUInstance() const;
+-  void MarkContextLost();
+   bool IsContextLost() const;
+   std::unique_ptr<RecyclableCanvasResource> GetOrCreateCanvasResource(
+       viz::SharedImageFormat format,
+@@ -77,6 +76,8 @@ class PLATFORM_EXPORT DawnControlClientHolder
+   friend class RefCounted<DawnControlClientHolder>;
+   ~DawnControlClientHolder();
+ 
++  void MarkContextLost();
++
+   bool context_lost_ = false;
+   std::unique_ptr<WebGraphicsContext3DProviderWrapper> context_provider_;
+   scoped_refptr<base::SingleThreadTaskRunner> task_runner_;

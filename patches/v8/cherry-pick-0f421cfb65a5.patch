@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Olivier=20Fl=C3=BCckiger?= <olivf@chromium.org>
+Date: Mon, 9 Nov 2026 11:19:40 +0000
+Subject: [serializer] Reject -0.0 Map/Set keys during deserialization
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Crafted or corrupted ValueDeserializer payloads can encode -0.0
+(SerializationTag::kDouble) directly as a JSMap or JSSet key. Fail
+deserialization instead of CHECK-failing when encountering a
+HeapNumber(-0.0) collection key.
+
+Not an actual issue, since serializer input comes from trusted
+sources. However, having the CHECK reachable in d8 triggers the
+various bot armies and it's thus better to handle it.
+
+TAG=agy
+CONV=ceb5e314-f452-4ec2-93cc-b610c8284732
+
+Fixed: 582386964
+Bug: 576333024
+Change-Id: I23e7ed32ea16f04309b793da073ba38d006bca87
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8773789
+Reviewed-by: Igor Sheludko <ishell@chromium.org>
+Auto-Submit: Olivier Flückiger <olivf@chromium.org>
+Commit-Queue: Olivier Flückiger <olivf@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111829}
+
+diff --git a/src/objects/value-serializer.cc b/src/objects/value-serializer.cc
+index 7381eedd3ec91661a5244e5991de895f23a90a6f..c1f296d08c9c1199ce0d4065fbe210cfaf1c6e87 100644
+--- a/src/objects/value-serializer.cc
++++ b/src/objects/value-serializer.cc
+@@ -2060,6 +2060,12 @@ MaybeDirectHandle<JSRegExp> ValueDeserializer::ReadJSRegExp() {
+ 
+ namespace {
+ 
++bool IsValidCollectionKey(Tagged<Object> key) {
++  // Valid ValueSerializer payloads never write -0.0 as a Map/Set key, since
++  // JSMap/JSSet keys are already canonicalized to +0.
++  return !IsHeapNumber(key) || Cast<HeapNumber>(key)->value() != 0.0;
++}
++
+ DirectHandle<Object> CanonicalizeCollectionKey(Isolate* isolate,
+                                                DirectHandle<Object> key) {
+   if (IsString(*key)) {
+@@ -2068,7 +2074,6 @@ DirectHandle<Object> CanonicalizeCollectionKey(Isolate* isolate,
+     // (compared by pointer equality).
+     return isolate->factory()->InternalizeString(Cast<String>(key));
+   }
+-  CHECK(!IsHeapNumber(*key) || Cast<HeapNumber>(*key)->value() != 0.0);
+   return key;
+ }
+ 
+@@ -2101,7 +2106,8 @@ MaybeDirectHandle<JSMap> ValueDeserializer::ReadJSMap() {
+     HandleScope loop_scope(isolate_);
+     DirectHandle<Object> key;
+     DirectHandle<Object> value;
+-    if (!ReadObject().ToHandle(&key) || !ReadObject().ToHandle(&value)) {
++    if (!ReadObject().ToHandle(&key) || !IsValidCollectionKey(*key) ||
++        !ReadObject().ToHandle(&value)) {
+       return MaybeDirectHandle<JSMap>();
+     }
+ 
+@@ -2149,7 +2155,9 @@ MaybeDirectHandle<JSSet> ValueDeserializer::ReadJSSet() {
+ 
+     HandleScope loop_scope(isolate_);
+     DirectHandle<Object> key;
+-    if (!ReadObject().ToHandle(&key)) return MaybeDirectHandle<JSSet>();
++    if (!ReadObject().ToHandle(&key) || !IsValidCollectionKey(*key)) {
++      return MaybeDirectHandle<JSSet>();
++    }
+ 
+     key = CanonicalizeCollectionKey(isolate_, key);
+     DirectHandle<OrderedHashSet> table(Cast<OrderedHashSet>(set->table()),
+diff --git a/test/mjsunit/value-serializer.js b/test/mjsunit/value-serializer.js
+index 2c07919aa1369a1464418d12e8563e87d63f7a64..23b5c34973e38c51eb7e020ec06bf99342567bc1 100644
+--- a/test/mjsunit/value-serializer.js
++++ b/test/mjsunit/value-serializer.js
+@@ -108,3 +108,28 @@ for (var o of objects) {
+   assertFalse(deserialized.has('foo'));
+   assertEquals(6, deserialized.size);
+ }
++
++// Crafted wire payloads encoding -0.0 (kDouble) directly as a Map or Set key
++// should fail deserialization rather than CHECK-failing.
++{
++  const serializedMinusZero = new Uint8Array(d8.serializer.serialize(-0.0));
++  const header = serializedMinusZero.slice(0, 2);
++  const minusZeroDouble = serializedMinusZero.slice(2);
++
++  const setBytes = new Uint8Array([
++    ...header,
++    0x27,  // SerializationTag::kBeginJSSet ("'")
++    ...minusZeroDouble,
++    0x2c, 1,  // SerializationTag::kEndJSSet (","), length 1
++  ]);
++  assertThrows(() => d8.serializer.deserialize(setBytes.buffer), Error);
++
++  const mapBytes = new Uint8Array([
++    ...header,
++    0x3b,  // SerializationTag::kBeginJSMap (";")
++    ...minusZeroDouble,
++    0x54,  // SerializationTag::kTrue ("T")
++    0x3a, 2,  // SerializationTag::kEndJSMap (":"), length 2
++  ]);
++  assertThrows(() => d8.serializer.deserialize(mapBytes.buffer), Error);
++}

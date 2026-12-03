@@ -1,0 +1,271 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+Date: Fri, 20 Nov 2026 12:10:13 -0800
+Subject: [M150] Scope InputDeviceCapabilities to target window for focus
+ events
+
+Original change's description:
+> Scope InputDeviceCapabilities to target window for focus events
+>
+> InputDeviceCapabilities instances are maintained per DOMWindow to ensure
+> they match the document context. During sequential focus navigation
+> across frames, FocusController::AdvanceFocusInDocumentOrder passed the
+> starting window's source_capabilities directly to Element::Focus() in a
+> different document, which then exposed it as
+> FocusEvent.sourceCapabilities in that document.
+>
+> This change updates AdvanceFocusInDocumentOrder to resolve
+> source_capabilities using the target element's DOMWindow before focusing
+> it. In addition, the FocusEvent constructor now always resolves
+> source_capabilities to the object owned by the event's view (or null if
+> there is no view), so no other path can expose another window's
+> InputDeviceCapabilities object through a focus event.
+>
+> Fixed: 577377858
+> Change-Id: I650c6ed245c856eda65a14df487017345049bff3
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8811092
+> Commit-Queue: Joey Arhar <jarhar@chromium.org>
+> Reviewed-by: David Baron <dbaron@chromium.org>
+> Reviewed-by: Joey Arhar <jarhar@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1747327}
+
+(cherry picked from commit 73a011b48804929b7fc6cce09f9e07fbf476e8d6)
+
+Bug: 588434742,577377858
+Change-Id: I650c6ed245c856eda65a14df487017345049bff3
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8840701
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4643}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/third_party/blink/renderer/core/events/focus_event.cc b/third_party/blink/renderer/core/events/focus_event.cc
+index 7d574f6757f7e89e0ca68b8980f7bc19028ad944..aa16c7567394b5ac9abb89a3f1edba13a28e6e17 100644
+--- a/third_party/blink/renderer/core/events/focus_event.cc
++++ b/third_party/blink/renderer/core/events/focus_event.cc
+@@ -30,6 +30,8 @@
+ #include "third_party/blink/renderer/core/dom/events/event_dispatcher.h"
+ #include "third_party/blink/renderer/core/dom/events/event_path.h"
+ #include "third_party/blink/renderer/core/event_interface_names.h"
++#include "third_party/blink/renderer/core/frame/dom_window.h"
++#include "third_party/blink/renderer/core/input/input_device_capabilities.h"
+ 
+ namespace blink {
+ 
+@@ -56,7 +58,14 @@ FocusEvent::FocusEvent(const AtomicString& type,
+               base::TimeTicks::Now(),
+               view,
+               detail,
+-              source_capabilities),
++              // InputDeviceCapabilities objects are owned per DOMWindow.
++              // Always expose the object owned by the window the event is
++              // dispatched in, so that an object from another realm is never
++              // leaked through sourceCapabilities.
++              (source_capabilities && view)
++                  ? view->GetInputDeviceCapabilities()->FiresTouchEvents(
++                        source_capabilities->firesTouchEvents())
++                  : nullptr),
+       related_target_(related_target) {}
+ 
+ FocusEvent::FocusEvent(const AtomicString& type,
+diff --git a/third_party/blink/renderer/core/page/focus_controller.cc b/third_party/blink/renderer/core/page/focus_controller.cc
+index 9eded8bc61bbf3239ca0b990a0a0a96d9f3b39ec..b1b5d382ad57812d1b1c68b354dde16c057de1d4 100644
+--- a/third_party/blink/renderer/core/page/focus_controller.cc
++++ b/third_party/blink/renderer/core/page/focus_controller.cc
+@@ -68,6 +68,7 @@
+ #include "third_party/blink/renderer/core/html/html_slot_element.h"
+ #include "third_party/blink/renderer/core/html_names.h"
+ #include "third_party/blink/renderer/core/input/event_handler.h"
++#include "third_party/blink/renderer/core/input/input_device_capabilities.h"
+ #include "third_party/blink/renderer/core/layout/hit_test_result.h"
+ #include "third_party/blink/renderer/core/layout/layout_box.h"
+ #include "third_party/blink/renderer/core/layout/layout_object.h"
+@@ -1737,6 +1738,20 @@ Element* FindFocusableElementAcrossFocusScopes(
+              : FindFocusableElementAcrossFocusScopesBackward(scope, owner_map);
+ }
+ 
++InputDeviceCapabilities* SourceCapabilitiesForElement(
++    const Element& element,
++    const InputDeviceCapabilities* source_capabilities) {
++  if (!source_capabilities) {
++    return nullptr;
++  }
++  LocalDOMWindow* window = element.GetDocument().domWindow();
++  if (!window) {
++    return nullptr;
++  }
++  return window->GetInputDeviceCapabilities()->FiresTouchEvents(
++      source_capabilities->firesTouchEvents());
++}
++
+ }  // anonymous namespace
+ 
+ FocusController::FocusController(Page* page)
+@@ -2090,9 +2105,10 @@ bool FocusController::AdvanceFocusInDocumentOrder(
+       scroll_marker && scroll_marker->UltimateOriginatingElement() == current &&
+       current->IsKeyboardFocusableSlow()) {
+     SetFocusedFrame(document->GetFrame());
+-    current->Focus(FocusParams(SelectionBehaviorOnFocus::kReset, type,
+-                               source_capabilities, FocusOptions::Create(),
+-                               FocusTrigger::kUserGesture));
++    current->Focus(
++        FocusParams(SelectionBehaviorOnFocus::kReset, type,
++                    SourceCapabilitiesForElement(*current, source_capabilities),
++                    FocusOptions::Create(), FocusTrigger::kUserGesture));
+     return true;
+   }
+ 
+@@ -2194,9 +2210,10 @@ bool FocusController::AdvanceFocusInDocumentOrder(
+ 
+   Frame* new_frame = new_document.GetFrame();
+   SetFocusedFrame(new_frame);
+-  element->Focus(FocusParams(SelectionBehaviorOnFocus::kReset, type,
+-                             source_capabilities, FocusOptions::Create(),
+-                             FocusTrigger::kUserGesture));
++  element->Focus(
++      FocusParams(SelectionBehaviorOnFocus::kReset, type,
++                  SourceCapabilitiesForElement(*element, source_capabilities),
++                  FocusOptions::Create(), FocusTrigger::kUserGesture));
+   return true;
+ }
+ 
+diff --git a/third_party/blink/web_tests/external/wpt/input-device-capabilities/resources/sequential-focus-navigation-child.html b/third_party/blink/web_tests/external/wpt/input-device-capabilities/resources/sequential-focus-navigation-child.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b796f35fc249b9a983fccd6970381d979c8cdc4
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/input-device-capabilities/resources/sequential-focus-navigation-child.html
+@@ -0,0 +1,28 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<input id="child_input">
++<script>
++function describe(capabilities) {
++  return {
++    isNull: capabilities === null,
++    ownRealm: capabilities !== null &&
++        Object.getPrototypeOf(capabilities) ===
++            InputDeviceCapabilities.prototype,
++    firesTouchEvents: capabilities ? capabilities.firesTouchEvents : null,
++  };
++}
++
++// Read sourceCapabilities in this document whenever a key is pressed, so that
++// this document's InputDeviceCapabilities object is exposed to script before
++// focus moves to the parent document.
++document.addEventListener('keydown', e => { e.sourceCapabilities; });
++
++document.getElementById('child_input').addEventListener('focus', e => {
++  parent.postMessage(
++      Object.assign({type: 'focus'}, describe(e.sourceCapabilities)), '*');
++});
++
++window.addEventListener('load', () => {
++  parent.postMessage({type: 'ready'}, '*');
++});
++</script>
+diff --git a/third_party/blink/web_tests/external/wpt/input-device-capabilities/sourcecapabilities-sequential-focus-navigation.tentative.html b/third_party/blink/web_tests/external/wpt/input-device-capabilities/sourcecapabilities-sequential-focus-navigation.tentative.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d58617707e898384ff27a95b837f7765e5081cc
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/input-device-capabilities/sourcecapabilities-sequential-focus-navigation.tentative.html
+@@ -0,0 +1,99 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>FocusEvent.sourceCapabilities across frames during sequential focus navigation</title>
++<link rel="help" href="https://wicg.github.io/input-device-capabilities/">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/resources/testdriver.js"></script>
++<script src="/resources/testdriver-vendor.js"></script>
++<script src="/resources/testdriver-actions.js"></script>
++<script src="/common/get-host-info.sub.js"></script>
++<!--
++  When sequential focus navigation (Tab / Shift+Tab) moves focus between a
++  document and a child frame, the focus event in the receiving document must
++  expose an InputDeviceCapabilities object from its own realm, never the
++  object belonging to the document where the key was pressed.
++-->
++<input id="start">
++<script>
++const TAB = '\uE004';
++const SHIFT = '\uE008';
++const CHILD_PATH =
++    '/input-device-capabilities/resources/sequential-focus-navigation-child.html';
++
++function pressTab() {
++  return new test_driver.Actions().keyDown(TAB).keyUp(TAB).send();
++}
++
++function pressShiftTab() {
++  return new test_driver.Actions()
++      .keyDown(SHIFT).keyDown(TAB).keyUp(TAB).keyUp(SHIFT)
++      .send();
++}
++
++function waitForChildMessage(iframe, type) {
++  return new Promise(resolve => {
++    window.addEventListener('message', function listener(e) {
++      if (e.source === iframe.contentWindow && e.data.type === type) {
++        window.removeEventListener('message', listener);
++        resolve(e.data);
++      }
++    });
++  });
++}
++
++function crossFrameTest(origin, description) {
++  promise_test(async t => {
++    const start = document.getElementById('start');
++
++    // Read sourceCapabilities in this document whenever a key is pressed, so
++    // that this document's InputDeviceCapabilities object is exposed to
++    // script before focus moves to the other document.
++    let keydownCapabilities;
++    const onKeydown = e => { keydownCapabilities = e.sourceCapabilities; };
++    document.addEventListener('keydown', onKeydown);
++    t.add_cleanup(() => document.removeEventListener('keydown', onKeydown));
++
++    const iframe = document.createElement('iframe');
++    iframe.src = origin + CHILD_PATH;
++    const ready = waitForChildMessage(iframe, 'ready');
++    document.body.appendChild(iframe);
++    t.add_cleanup(() => iframe.remove());
++    await ready;
++
++    start.focus();
++    assert_equals(document.activeElement, start, 'initial focus');
++
++    // Tab: from this document into the child frame.
++    const childFocus = waitForChildMessage(iframe, 'focus');
++    await pressTab();
++    const child = await childFocus;
++    assert_not_equals(keydownCapabilities, null,
++                      'keydown in this document has sourceCapabilities');
++    assert_false(child.isNull,
++                 'focus event in the child frame has sourceCapabilities');
++    assert_true(child.ownRealm,
++                'child frame sourceCapabilities belongs to the child realm');
++    assert_false(child.firesTouchEvents,
++                 'child frame sourceCapabilities.firesTouchEvents');
++
++    // Shift+Tab: from the child frame back into this document.
++    const parentFocus = new Promise(resolve => {
++      start.addEventListener('focus', e => resolve(e.sourceCapabilities),
++                             {once: true});
++    });
++    await pressShiftTab();
++    const capabilities = await parentFocus;
++    assert_not_equals(capabilities, null,
++                      'focus event in this document has sourceCapabilities');
++    assert_equals(Object.getPrototypeOf(capabilities),
++                  InputDeviceCapabilities.prototype,
++                  'sourceCapabilities belongs to this realm');
++    assert_false(capabilities.firesTouchEvents,
++                 'sourceCapabilities.firesTouchEvents');
++  }, description);
++}
++
++crossFrameTest(get_host_info().ORIGIN, 'same-origin iframe');
++crossFrameTest(get_host_info().REMOTE_ORIGIN, 'same-site cross-origin iframe');
++</script>

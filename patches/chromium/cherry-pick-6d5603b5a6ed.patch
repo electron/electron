@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lei Zhang <thestig@chromium.org>
+Date: Thu, 12 Nov 2026 21:17:49 -0800
+Subject: [M150] [PDF] Reject re-entrancy in PDFiumPage::Unload()
+
+Original change's description:
+> [PDF] Reject re-entrancy in PDFiumPage::Unload()
+>
+> Trying to unload in the middle of an unload is a bonehead maneuver. Add
+> a new `is_unloading_` bit to check for this and make re-entrant calls
+> into no-ops.
+>
+> Also set `available_` to false for the same duration for good measure.
+> Check `is_unloading_` in MarkAvailable() to avoid unexpected changes to
+> this member variable.
+>
+> Also mark `engine_` as const along the way.
+>
+> Fixed: 583268206
+> Change-Id: Ia4c9c7ddb4c28261a71437c6a86cf119dd15f007
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8778185
+> Reviewed-by: Tom Sepez <tsepez@chromium.org>
+> Commit-Queue: Lei Zhang <thestig@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1740744}
+
+(cherry picked from commit c10e79fc7ed17fbe0e0781f793d9f1a04ffb0da9)
+
+Bug: 584914844,583268206
+Change-Id: Ia4c9c7ddb4c28261a71437c6a86cf119dd15f007
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8813355
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4608}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/pdf/pdfium/pdfium_page.cc b/pdf/pdfium/pdfium_page.cc
+index 901661db7a6a98b542f9ec0adf9b950357902b4f..acbb4d620df082da49c4798f9b13e211643bc33b 100644
+--- a/pdf/pdfium/pdfium_page.cc
++++ b/pdf/pdfium/pdfium_page.cc
+@@ -12,6 +12,7 @@
+ #include <memory>
+ #include <utility>
+ 
++#include "base/auto_reset.h"
+ #include "base/check_op.h"
+ #include "base/containers/span.h"
+ #include "base/containers/to_vector.h"
+@@ -452,6 +453,15 @@ bool PDFiumPage::Unload() {
+     return false;
+   }
+ 
++  // Also do not unload when already unloading.
++  if (is_unloading_) {
++    return false;
++  }
++
++  base::AutoReset scoped_is_unloading(&is_unloading_, true);
++  // Also mark `this` as unavailable for the duration of Unload().
++  base::AutoReset scoped_unavailable(&available_, false);
++
+   text_page_.reset();
+ 
+   if (page_) {
+@@ -2107,6 +2117,10 @@ void PDFiumPage::GenerateAndSendThumbnail(float device_pixel_ratio,
+ }
+ 
+ void PDFiumPage::MarkAvailable() {
++  if (is_unloading_) {
++    return;
++  }
++
+   available_ = true;
+ 
+   // Fulfill pending thumbnail request.
+diff --git a/pdf/pdfium/pdfium_page.h b/pdf/pdfium/pdfium_page.h
+index 9598f2322637a5a3ea0b6daa49f2ab89877bedee..3db33d08b6dc3f8c447ebc239cf79b4d3250113a 100644
+--- a/pdf/pdfium/pdfium_page.h
++++ b/pdf/pdfium/pdfium_page.h
+@@ -532,7 +532,7 @@ class PDFiumPage {
+   void GenerateAndSendThumbnail(float device_pixel_ratio,
+                                 SendThumbnailCallback send_callback);
+ 
+-  raw_ptr<PDFiumEngine> engine_;
++  raw_ptr<PDFiumEngine> const engine_;
+   ScopedFPDFPage page_;
+   ScopedFPDFTextPage text_page_;
+   uint32_t index_;
+@@ -559,6 +559,7 @@ class PDFiumPage {
+   std::set<int> page_object_text_run_breaks_;
+   base::OnceClosure thumbnail_callback_;
+   bool available_ = false;
++  bool is_unloading_ = false;
+ 
+ #if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
+   // Indicates whether Searchify added text to this page or not. Note that if

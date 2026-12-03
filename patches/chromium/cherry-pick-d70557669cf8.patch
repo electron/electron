@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Bienvenu <davidbienvenu@chromium.org>
+Date: Mon, 22 Jun 2026 10:23:34 -0700
+Subject: win: Fix crash in touch event handling
+
+kDeferHWNDMessageHandlerDestruction experiment caused a null
+delegate_ crash in HandlePointerEventTypeTouchOrNonClient.
+
+Also change IsDestroyed to return true if delete_pending_ is true, to
+reflect the fact that the HWNDMessageHandler has been destroyed, but
+not freed.
+
+Bug: 525975532
+Change-Id: Ic40dafe7dc9030e916e80b26d6da4e9fb8560d03
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/7972637
+Commit-Queue: David Bienvenu <davidbienvenu@chromium.org>
+Reviewed-by: Keren Zhu <kerenzhu@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1650407}
+
+Electron adaptation notes (43-x-y):
+- Picked as a prerequisite of "Defer HWNDMessageHandler deletion in WindowEventTarget methods"
+  (Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8825900): it makes
+  IsDestroyed() observe delete_pending_, which that fix's guards and tests rely on. Applied cleanly.
+
+diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
+index e88c8abacbd02e4b30d487a16135d4a3166fa435..f1c70693ef856a498cf18c7aff1e58911ac26016 100644
+--- a/ui/views/win/hwnd_message_handler.cc
++++ b/ui/views/win/hwnd_message_handler.cc
+@@ -3791,7 +3791,7 @@ LRESULT HWNDMessageHandler::HandlePointerEventTypeTouchOrNonClient(
+   base::WeakPtr<HWNDMessageHandler> ref(msg_handler_weak_factory_.GetWeakPtr());
+   delegate_->HandleTouchEvent(&event);
+ 
+-  if (ref) {
++  if (!IsDestroyed(ref)) {
+     // Mark touch released events handled. These will usually turn into tap
+     // gestures, and doing this avoids propagating the event to other windows.
+     if (delegate_->GetFrameMode() == FrameMode::SYSTEM_DRAWN) {
+@@ -3842,7 +3842,7 @@ LRESULT HWNDMessageHandler::HandlePointerEventTypePen(
+     is_pen_active_in_client_area_ = true;
+   }
+ 
+-  if (ref) {
++  if (!IsDestroyed(ref)) {
+     SetMsgHandled(handle_pen_events_in_client_area_);
+   }
+ 
+@@ -4179,7 +4179,7 @@ bool HWNDMessageHandler::IsDestroyed(
+         views::features::kDeferHWNDMessageHandlerDestruction));
+     return true;
+   }
+-  return false;
++  return ref->delete_pending_;
+ }
+ 
+ // static

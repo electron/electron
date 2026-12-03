@@ -1,0 +1,522 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Igor Sheludko <ishell@chromium.org>
+Date: Mon, 9 Nov 2026 17:37:45 +0100
+Subject: [objects] Clear cached ObjectCreateMap on JSGlobalProxy map migration
+
+When a JSGlobalProxy navigates, detaches, or transitions to a remote
+context, its PrototypeInfo is moved to a map with a different meta_map.
+Clear the cached ObjectCreateMap in PrototypeInfo upon such migrations
+and configure the contextless meta_map prior to migrating so that a
+cached map from the old native context is not reused in the new context.
+Also guard concurrent ObjectCreateMap reads and record a stability
+dependency on JSGlobalProxy maps in JSObjectRef::GetObjectCreateMap.
+
+TAG=agy
+CONV=7e50c05a-fc76-4682-ac61-e42c448a48df
+
+Fixed: 583109107
+Bug: 577336108
+Change-Id: I13f025114652fdb3262f8151ea388fc396c68252
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8774248
+Reviewed-by: Toon Verwaest <verwaest@chromium.org>
+Commit-Queue: Igor Sheludko <ishell@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111878}
+
+Electron adaptation notes (43-x-y):
+- This branch lacks the prerequisite 22b52dec6db "[ic] Fix cross-context Object.create(..) and prototype access checks" (CL 8716448), which introduced MapRef::is_prototype_map(), MapRef::BelongsToSameNativeContextAs() and the ObjectCreateMap(Tagged<Context>) overloads. Inlined a minimal MapRef::BelongsToSameNativeContextAs(JSHeapBroker*, ContextRef) with the same body as upstream so the new native-context check and JSGlobalProxy stability dependency in JSObjectRef::GetObjectCreateMap are identical; kept the existing map_handle-based prototype_info lookup. NativeContextRef is obtained via broker->target_native_context() as upstream does.
+- src/objects/prototype-info.h: kept this branch's ObjectCreateMap(AcquireLoadTag)/ObjectCreateMap() declarations (no accessing_context parameter here) and added ClearObjectCreateMap().
+
+diff --git a/src/compiler/heap-refs.cc b/src/compiler/heap-refs.cc
+index cb96a521dbec30c84f562348491dc2bc563493fb..198c6a3151b65623f726899d0fb2b58b420357e4 100644
+--- a/src/compiler/heap-refs.cc
++++ b/src/compiler/heap-refs.cc
+@@ -2650,8 +2650,16 @@ int SharedFunctionInfoRef::
+   return object()->internal_formal_parameter_count_without_receiver();
+ }
+ 
++bool MapRef::BelongsToSameNativeContextAs(JSHeapBroker* broker,
++                                          ContextRef context) const {
++  MapRef this_meta_map = map(broker);
++  MapRef context_meta_map = context.map(broker).map(broker);
++  return this_meta_map.equals(context_meta_map);
++}
++
+ OptionalMapRef JSObjectRef::GetObjectCreateMap(JSHeapBroker* broker) const {
+-  DirectHandle<Map> map_handle = Cast<Map>(map(broker).object());
++  MapRef map_ref = map(broker);
++  DirectHandle<Map> map_handle = map_ref.object();
+   // Note: implemented as an acquire-load.
+   if (!map_handle->is_prototype_map()) return {};
+ 
+@@ -2663,8 +2671,22 @@ OptionalMapRef JSObjectRef::GetObjectCreateMap(JSHeapBroker* broker) const {
+       Cast<PrototypeInfo>(maybe_proto_info)->ObjectCreateMap(kAcquireLoad);
+   if (!maybe_object_create_map.IsWeak()) return {};
+ 
+-  return MapRef(broker->GetOrCreateData(
++  MapRef object_create_map(broker->GetOrCreateData(
+       maybe_object_create_map.GetHeapObjectAssumeWeak(), kAssumeMemoryFence));
++  // A JSGlobalProxy might have navigated concurrently on the main thread and
++  // populated PrototypeInfo with a map from a different native context.
++  NativeContextRef native_context = broker->target_native_context();
++  if (!object_create_map.BelongsToSameNativeContextAs(broker, native_context)) {
++    return {};
++  }
++  if (map_ref.IsJSGlobalProxyMap()) {
++    // Subscribe to map changes on the global proxy so that if it detaches or
++    // navigates to another context, the optimized code is deoptimized and stops
++    // using the pre-navigation ObjectCreateMap.
++    if (!map_ref.is_stable()) return {};
++    broker->dependencies()->DependOnStableMap(map_ref);
++  }
++  return object_create_map;
+ }
+ 
+ bool JSObjectRef::IsArrayOrObjectPrototype(JSHeapBroker* broker) const {
+diff --git a/src/compiler/heap-refs.h b/src/compiler/heap-refs.h
+index 8b66a12029ebf955f3d623a613ad717c7cd76d3b..21cba2381581c482eb7f9c89f7236e93d851ea06 100644
+--- a/src/compiler/heap-refs.h
++++ b/src/compiler/heap-refs.h
+@@ -960,6 +960,8 @@ class V8_EXPORT_PRIVATE MapRef : public HeapObjectRef {
+   int UnusedPropertyFields() const;
+   ElementsKind elements_kind() const;
+   bool is_stable() const;
++  bool BelongsToSameNativeContextAs(JSHeapBroker* broker,
++                                    ContextRef context) const;
+   bool is_constructor() const;
+   bool is_access_check_needed() const;
+   bool is_deprecated() const;
+diff --git a/src/diagnostics/objects-debug.cc b/src/diagnostics/objects-debug.cc
+index aca95c6386548a3ded146c1194eec1d9531829ad..79840c6f57bf1174311eabdc42d347190ffe3428 100644
+--- a/src/diagnostics/objects-debug.cc
++++ b/src/diagnostics/objects-debug.cc
+@@ -896,6 +896,17 @@ void Map::MapVerify(Isolate* isolate) {
+     CHECK(prototype_info() == Smi::zero() ||
+           IsPrototypeInfo(prototype_info()) ||
+           IsPrototypeSharedClosureInfo(prototype_info()));
++    Tagged<PrototypeInfo> proto_info;
++    if (TryGetPrototypeInfo(&proto_info) &&
++        !IsUndefined(proto_info->derived_maps())) {
++      Tagged<WeakArrayList> derived_list =
++          Cast<WeakArrayList>(proto_info->derived_maps());
++      CHECK_GT(derived_list->length().value(), 0);
++      Tagged<MaybeObject> el = derived_list->Get(0);
++      CHECK(el.IsWeakOrCleared());
++      CHECK_IMPLIES(!el.IsCleared(), Cast<Map>(el.GetHeapObjectAssumeWeak())
++                                         ->BelongsToSameNativeContextAs(this));
++    }
+   }
+ }
+ 
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index 7a7a256593aa06610889edd8b7ce94fb4e517730..9eb9b4df16af3d818e75291bc42c7cf56632b472 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -7906,16 +7906,10 @@ void Isolate::DetachGlobal(DirectHandle<NativeContext> env) {
+     DCHECK(!global_proxy_for_api->IsDetachedFrom(env->global_object()));
+   }
+ 
+-  ReadOnlyRoots roots(this);
+   DirectHandle<JSGlobalProxy> global_proxy(env->global_proxy(), this);
+-  // NOTE: Turbofan's JSNativeContextSpecialization and Maglev depend on
+-  // DetachGlobal causing a map change.
+-  JSObject::ForceSetPrototype(this, global_proxy, factory()->null_value());
+-  // Detach the global object from the native context by making its map
+-  // contextless (use the global metamap instead of the contextful one).
+-  global_proxy->map()->set_map(this, roots.meta_map());
+-  global_proxy->map()->set_constructor_or_back_pointer(roots.null_value(),
+-                                                       kRelaxedStore);
++  JSGlobalProxy::MigrateToContextlessMap(
++      this, global_proxy, factory()->null_value(), factory()->null_value(),
++      "DetachGlobal");
+   if (v8_flags.track_detached_contexts) AddDetachedContext(env);
+   DCHECK(global_proxy->IsDetached());
+   env->set_microtask_queue(this, nullptr);
+diff --git a/src/init/bootstrapper.cc b/src/init/bootstrapper.cc
+index f5377c48574772b8314190aaf752fb5970ab2c5d..b432ea53a329ec3a480bc43f5256a6ed219e9ad7 100644
+--- a/src/init/bootstrapper.cc
++++ b/src/init/bootstrapper.cc
+@@ -7254,9 +7254,7 @@ Genesis::Genesis(Isolate* isolate,
+       global_proxy_template->InternalFieldCount());
+ 
+   DirectHandle<JSGlobalProxy> global_proxy;
+-  if (maybe_global_proxy.ToHandle(&global_proxy)) {
+-    global_proxy->map()->set_map(isolate, ReadOnlyRoots(isolate).meta_map());
+-  } else {
++  if (!maybe_global_proxy.ToHandle(&global_proxy)) {
+     global_proxy = factory()->NewUninitializedJSGlobalProxy(proxy_size);
+   }
+ 
+@@ -7273,17 +7271,13 @@ Genesis::Genesis(Isolate* isolate,
+       ApiNatives::InstantiateRemoteObject(global_object_template)
+           .ToHandleChecked();
+ 
+-  // (Re)initialize the global proxy object.
++  // (Re)initialize the global proxy object and configure its hidden prototype
++  // chain on a contextless map.
+   DCHECK_EQ(global_proxy_data->embedder_field_count(),
+             global_proxy_template->InternalFieldCount());
+-  DirectHandle<Map> global_proxy_map = factory()->NewContextlessMap(
+-      JS_GLOBAL_PROXY_TYPE, proxy_size, TERMINAL_FAST_ELEMENTS_KIND);
+-  global_proxy_map->set_is_access_check_needed(true);
+-  global_proxy_map->set_may_have_interesting_properties(true);
+-
+-  // Configure the hidden prototype chain of the global proxy.
+-  JSObject::ForceSetPrototype(isolate, global_proxy, global_object);
+-  global_proxy->map()->SetConstructor(*global_constructor);
++  JSGlobalProxy::MigrateToContextlessMap(isolate, global_proxy, global_object,
++                                         global_constructor,
++                                         "GenesisReinitializeGlobal");
+ 
+   global_proxy_ = global_proxy;
+ }
+diff --git a/src/objects/js-objects.cc b/src/objects/js-objects.cc
+index eba9dfd1cf00929f3ef8d8f1633b7c1ed3b7c3e0..6e3ab89557975f340ae96a6391548b8f2fe0f12c 100644
+--- a/src/objects/js-objects.cc
++++ b/src/objects/js-objects.cc
+@@ -3161,6 +3161,17 @@ void JSObject::UpdatePrototypeUserRegistration(DirectHandle<Map> old_map,
+   DCHECK(old_map->is_prototype_map());
+   DCHECK(new_map->is_prototype_map());
+   bool was_registered = JSObject::UnregisterPrototypeUser(old_map, isolate);
++  if (old_map->map() != new_map->map()) {
++    // Only JSGlobalProxy maps can change their meta_map (upon navigation,
++    // detachment, or remote context reinitialization). Clear the cached
++    // ObjectCreateMap so it is not reused across native contexts.
++    DCHECK(IsJSGlobalProxyMap(*old_map));
++    DCHECK(IsJSGlobalProxyMap(*new_map));
++    if (Tagged<PrototypeInfo> proto_info;
++        old_map->TryGetPrototypeInfo(&proto_info)) {
++      proto_info->ClearObjectCreateMap();
++    }
++  }
+   new_map->set_prototype_info(old_map->prototype_info(), kReleaseStore);
+   old_map->set_prototype_info(Smi::zero(), kReleaseStore);
+   if (v8_flags.trace_prototype_users) {
+@@ -3596,6 +3607,25 @@ void JSObject::ForceSetPrototype(Isolate* isolate,
+   JSObject::MigrateToMap(isolate, object, new_map);
+ }
+ 
++// static
++void JSGlobalProxy::MigrateToContextlessMap(
++    Isolate* isolate, DirectHandle<JSGlobalProxy> global_proxy,
++    DirectHandle<JSPrototype> prototype,
++    DirectHandle<UnionOf<FunctionTemplateInfo, Null>> constructor,
++    const char* reason) {
++  // NOTE: Turbofan's JSNativeContextSpecialization and Maglev depend on
++  // DetachGlobal or navigation causing a map change.
++  DirectHandle<Map> old_map(global_proxy->map(), isolate);
++  DirectHandle<Map> new_map = Map::Copy(isolate, old_map, reason);
++  // Detach the new map from the native context (by using the contextless
++  // meta_map) before migrating so UpdatePrototypeUserRegistration detects the
++  // context change and clears the cached ObjectCreateMap in PrototypeInfo.
++  new_map->set_map(isolate, ReadOnlyRoots(isolate).meta_map());
++  new_map->SetConstructor(*constructor);
++  Map::SetPrototype(isolate, new_map, prototype);
++  JSObject::MigrateToMap(isolate, global_proxy, new_map);
++}
++
+ Maybe<InterceptorResult> JSObject::SetPropertyWithInterceptor(
+     LookupIterator* it, Maybe<ShouldThrow> should_throw,
+     DirectHandle<Object> value) {
+diff --git a/src/objects/js-objects.h b/src/objects/js-objects.h
+index 9ef4c49b41526190f58d6c9cd05a4eab74b0b1f0..5e5991fe9dfb8c6c1d0a74dede4fc3079e46d399 100644
+--- a/src/objects/js-objects.h
++++ b/src/objects/js-objects.h
+@@ -1231,6 +1231,14 @@ V8_OBJECT class JSGlobalProxy : public JSSpecialObject {
+ 
+   static int SizeWithEmbedderFields(int embedder_field_count);
+ 
++  // Migrates |global_proxy| to a new contextless map configured with the given
++  // |prototype| and |constructor|.
++  static void MigrateToContextlessMap(
++      Isolate* isolate, DirectHandle<JSGlobalProxy> global_proxy,
++      DirectHandle<JSPrototype> prototype,
++      DirectHandle<UnionOf<FunctionTemplateInfo, Null>> constructor,
++      const char* reason);
++
+   // Dispatched behavior.
+   DECL_PRINTER(JSGlobalProxy)
+   DECL_VERIFIER(JSGlobalProxy)
+diff --git a/src/objects/prototype-info-inl.h b/src/objects/prototype-info-inl.h
+index 87563d55025e1856d8bf782982143d8d054f2264..33c29749d45b6891c7004cf33a2d140109ea19c1 100644
+--- a/src/objects/prototype-info-inl.h
++++ b/src/objects/prototype-info-inl.h
+@@ -121,7 +121,8 @@ Tagged<MaybeObject> PrototypeInfo::ObjectCreateMap(AcquireLoadTag tag) {
+   if (IsUndefined(derived)) {
+     return Tagged<MaybeObject>();
+   }
+-  // Index 0 is the map for object create
++  // Index 0 is the map for object create. Note: concurrent callers must check
++  // that the returned map belongs to the accessing native context.
+   Tagged<WeakArrayList> derived_list = Cast<WeakArrayList>(derived);
+   DCHECK_GT(derived_list->length().value(), 0);
+   Tagged<MaybeObject> el = derived_list->Get(0);
+@@ -129,6 +130,14 @@ Tagged<MaybeObject> PrototypeInfo::ObjectCreateMap(AcquireLoadTag tag) {
+   return el;
+ }
+ 
++void PrototypeInfo::ClearObjectCreateMap() {
++  auto derived = derived_maps();
++  if (IsUndefined(derived)) return;
++  Tagged<WeakArrayList> derived_list = Cast<WeakArrayList>(derived);
++  DCHECK_GT(derived_list->length().value(), 0);
++  derived_list->set(0, kClearedWeakValue, kReleaseStore);
++}
++
+ // static
+ void PrototypeInfo::SetObjectCreateMap(DirectHandle<PrototypeInfo> info,
+                                        DirectHandle<Map> map,
+diff --git a/src/objects/prototype-info.h b/src/objects/prototype-info.h
+index 370ff657d39462ae5c0203917c20596566c10a6e..b88d56980e454f42969d24f898eec1032a652a73 100644
+--- a/src/objects/prototype-info.h
++++ b/src/objects/prototype-info.h
+@@ -80,6 +80,11 @@ V8_OBJECT class PrototypeInfo : public Struct {
+   static inline void SetObjectCreateMap(DirectHandle<PrototypeInfo> info,
+                                         DirectHandle<Map> map,
+                                         Isolate* isolate);
++  inline void ClearObjectCreateMap();
++  // Concurrent reader for background compilation. Because a JSGlobalProxy may
++  // navigate concurrently on the main thread and reuse this PrototypeInfo in a
++  // new native context, the caller must verify that the returned map belongs to
++  // the expected native context.
+   inline Tagged<MaybeObject> ObjectCreateMap(AcquireLoadTag);
+   inline Tagged<MaybeObject> ObjectCreateMap();
+ 
+diff --git a/test/mjsunit/regress/regress-583109107.js b/test/mjsunit/regress/regress-583109107.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..b5bfc0bfb135c7545152e53e8f38704e0b3f9104
+--- /dev/null
++++ b/test/mjsunit/regress/regress-583109107.js
+@@ -0,0 +1,106 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax --verify-heap
++
++// 1. Cross-origin navigation (Realm.navigate) after Object.create(globalThis).
++{
++  const r = Realm.create();
++  const proxy = Realm.global(r);
++  const [preNavChild, preNavGrandchild, preLitVal] = Realm.eval(r, `
++    globalThis.marker = 'before';
++    function Sub() {}
++    Sub.prototype = globalThis;
++    Reflect.construct(Object, [], Sub);
++    const c = Object.create(globalThis);
++    const gc = Object.create(c);
++    const lit = { __proto__: globalThis, method() { return marker; } };
++    [c, gc, lit.method()];
++  `);
++  assertEquals('before', preLitVal);
++
++  Realm.navigate(r);
++
++  const [postNavRealm, o1, o2, o3, m1, m3, postLitVal] = Realm.eval(r, `
++    globalThis.marker = 'after';
++    const lit = { __proto__: globalThis, method() { return marker; } };
++    function createFromGlobal() {
++      return Object.create(globalThis);
++    }
++    %PrepareFunctionForOptimization(createFromGlobal);
++    const o1 = createFromGlobal();
++    const o2 = createFromGlobal();
++    %OptimizeFunctionOnNextCall(createFromGlobal);
++    const o3 = createFromGlobal();
++    [Realm.current(), o1, o2, o3, o1.marker, o3.marker, lit.method()];
++  `);
++  assertTrue(%HaveSameMap(o1, o2));
++  assertTrue(%HaveSameMap(o1, o3));
++  assertEquals('after', m1);
++  assertEquals('after', m3);
++  assertEquals('after', postLitVal);
++  assertEquals(postNavRealm, Realm.owner(o1));
++  assertEquals(postNavRealm, Realm.owner(o3));
++
++  // Cross-realm Object.create and Reflect.construct on navigated global proxy
++  // from main realm.
++  const fromMain = Object.create(proxy);
++  assertEquals(Realm.current(), Realm.owner(fromMain));
++  function MainSub() {}
++  MainSub.prototype = proxy;
++  const constructedFromMain = Reflect.construct(Object, [], MainSub);
++  assertEquals(Realm.current(), Realm.owner(constructedFromMain));
++
++  // Mutating pre-navigation prototype user registered on global proxy must
++  // cleanly update prototype user registration after navigation.
++  Object.setPrototypeOf(preNavChild, {});
++  assertEquals(undefined, preNavGrandchild.marker);
++}
++
++// 2. Same-origin navigation (Realm.navigateSameOrigin) after Object.create(globalThis).
++{
++  const r = Realm.createAllowCrossRealmAccess();
++  Realm.eval(r, `
++    globalThis.value = 10;
++    Object.create(globalThis);
++  `);
++
++  Realm.navigateSameOrigin(r);
++
++  const [postNavRealm, o1, o2, val] = Realm.eval(r, `
++    globalThis.value = 20;
++    const o1 = Object.create(globalThis);
++    const o2 = Object.create(globalThis);
++    [Realm.current(), o1, o2, o1.value];
++  `);
++  assertTrue(%HaveSameMap(o1, o2));
++  assertEquals(postNavRealm, Realm.owner(o1));
++  assertEquals(20, val);
++}
++
++// 3. DetachGlobal without immediate navigation (Realm.detachGlobal), including
++// deoptimization of pre-detach optimized Object.create(globalThis).
++{
++  const r = Realm.createAllowCrossRealmAccess();
++  const [proxy, preDetachChild, optC, createInOldRealm] = Realm.eval(r, `
++    const g = globalThis;
++    function create() { return Object.create(g); }
++    %PrepareFunctionForOptimization(create);
++    create();
++    const c = create();
++    %OptimizeFunctionOnNextCall(create);
++    const optC = create();
++    [g, c, optC, create];
++  `);
++  assertTrue(%HaveSameMap(preDetachChild, optC));
++
++  Realm.detachGlobal(r);
++
++  const detachedChild = createInOldRealm();
++  assertEquals(r, Realm.owner(detachedChild));
++  assertFalse(%HaveSameMap(preDetachChild, detachedChild));
++  const mainChild = Object.create(proxy);
++  assertEquals(Realm.current(), Realm.owner(mainChild));
++  assertFalse(%HaveSameMap(detachedChild, mainChild));
++}
+diff --git a/test/unittests/objects/global-object-unittest.cc b/test/unittests/objects/global-object-unittest.cc
+index 4d5e7b1464c0e3bed05b9e81941cbc89c6a4e603..67a5de43ac3551d83de30f307e7bdc2c0945d750 100644
+--- a/test/unittests/objects/global-object-unittest.cc
++++ b/test/unittests/objects/global-object-unittest.cc
+@@ -25,6 +25,7 @@
+ // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++#include "src/api/api-inl.h"
+ #include "src/init/v8.h"
+ #include "src/objects/objects-inl.h"
+ #include "test/unittests/test-utils.h"
+@@ -120,4 +121,114 @@ TEST_F(GlobalObjectTest, KeysGlobalObject_SetPrototype) {
+   CHECK(RunJS("a == 'a'")->IsTrue());
+ }
+ 
++TEST_F(GlobalObjectTest, ObjectCreateGlobalProxyAcrossReinitializeAndRemote) {
++  Local<ObjectTemplate> global_template = ObjectTemplate::New(isolate());
++  global_template->SetAccessCheckCallbackAndHandler(
++      [](Local<Context>, Local<Object>, Local<Value>) { return true; },
++      NamedPropertyHandlerConfiguration(
++          [](Local<Name>, const PropertyCallbackInfo<Value>&) {
++            return v8::Intercepted::kNo;
++          }),
++      IndexedPropertyHandlerConfiguration());
++
++  // 1. Reinitialize global proxy in a new context without prior DetachGlobal.
++  Local<Object> proxy;
++  i::DirectHandle<i::Map> env1_map;
++  Local<Context> env1 = Context::New(isolate(), nullptr, global_template);
++  {
++    Context::Scope scope(env1);
++    proxy = env1->Global();
++    Local<Value> v =
++        Script::Compile(env1, NewString("globalThis.tag = 1; "
++                                        "Object.create(globalThis)"))
++            .ToLocalChecked()
++            ->Run(env1)
++            .ToLocalChecked();
++    ASSERT_TRUE(v->IsObject());
++    EXPECT_EQ(env1, v.As<Object>()->GetCreationContextChecked(isolate()));
++    env1_map =
++        i::direct_handle(Utils::OpenDirectHandle(*proxy)->map(), i_isolate());
++  }
++
++  i::DirectHandle<i::Map> env2_map;
++  Local<Context> env2 =
++      Context::New(isolate(), nullptr, global_template, proxy);
++  {
++#ifdef VERIFY_HEAP
++    env1_map->HeapObjectVerify(i_isolate());
++    Utils::OpenDirectHandle(*proxy)->map()->HeapObjectVerify(i_isolate());
++#endif  // VERIFY_HEAP
++    Context::Scope scope(env2);
++    Local<Value> v =
++        Script::Compile(env2, NewString("globalThis.tag = 2; "
++                                        "const o1 = Object.create(globalThis); "
++                                        "const o2 = Object.create(globalThis); "
++                                        "[o1, o2.tag]"))
++            .ToLocalChecked()
++            ->Run(env2)
++            .ToLocalChecked();
++    ASSERT_TRUE(v->IsArray());
++    Local<Array> arr = v.As<Array>();
++    Local<Object> o1 = arr->Get(env2, 0).ToLocalChecked().As<Object>();
++    EXPECT_EQ(env2, o1->GetCreationContextChecked(isolate()));
++    EXPECT_EQ(2,
++              arr->Get(env2, 1).ToLocalChecked()->Int32Value(env2).FromJust());
++    env2_map =
++        i::direct_handle(Utils::OpenDirectHandle(*proxy)->map(), i_isolate());
++  }
++
++  // 2. Transition global proxy through NewRemoteContext and back to
++  // Context::New.
++  Local<Object> remote_proxy =
++      Context::NewRemoteContext(isolate(), global_template, proxy)
++          .ToLocalChecked();
++  EXPECT_EQ(proxy, remote_proxy);
++#ifdef VERIFY_HEAP
++  env2_map->HeapObjectVerify(i_isolate());
++  Utils::OpenDirectHandle(*remote_proxy)->map()->HeapObjectVerify(i_isolate());
++#endif  // VERIFY_HEAP
++  {
++    Context::Scope scope(context());
++    context()
++        ->Global()
++        ->Set(context(), NewString("remoteProxy"), remote_proxy)
++        .Check();
++    Local<Value> v =
++        Script::Compile(context(), NewString("Object.create(remoteProxy)"))
++            .ToLocalChecked()
++            ->Run(context())
++            .ToLocalChecked();
++    ASSERT_TRUE(v->IsObject());
++    EXPECT_EQ(context(), v.As<Object>()->GetCreationContextChecked(isolate()));
++  }
++
++  i::DirectHandle<i::Map> env3_map;
++  Local<Context> env3 =
++      Context::New(isolate(), nullptr, global_template, remote_proxy);
++  {
++    Context::Scope scope(env3);
++    Local<Value> v =
++        Script::Compile(env3, NewString("globalThis.tag = 3; "
++                                        "Object.create(globalThis)"))
++            .ToLocalChecked()
++            ->Run(env3)
++            .ToLocalChecked();
++    ASSERT_TRUE(v->IsObject());
++    Local<Object> o3 = v.As<Object>();
++    EXPECT_EQ(env3, o3->GetCreationContextChecked(isolate()));
++    EXPECT_EQ(3, o3->Get(env3, NewString("tag"))
++                     .ToLocalChecked()
++                     ->Int32Value(env3)
++                     .FromJust());
++    env3_map = i::direct_handle(Utils::OpenDirectHandle(*remote_proxy)->map(),
++                                i_isolate());
++  }
++
++  env3->DetachGlobal();
++#ifdef VERIFY_HEAP
++  env3_map->HeapObjectVerify(i_isolate());
++  Utils::OpenDirectHandle(*remote_proxy)->map()->HeapObjectVerify(i_isolate());
++#endif  // VERIFY_HEAP
++}
++
+ }  // namespace v8

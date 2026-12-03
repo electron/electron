@@ -1,0 +1,659 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Antonio Maiorano <amaiorano@google.com>
+Date: Tue, 17 Nov 2026 11:45:16 -0800
+Subject: Handle oversized strides in Queue::WriteTexture
+
+Backends without persistently mapped staging buffers (D3D11, OpenGL,
+and WGPU) upload directly from caller memory in WriteTextureImpl,
+passing bytesPerRow and rowsPerImage to driver APIs where oversized
+strides can wrap 32-bit bit/byte calculations or overflow signed GLint
+(crbug.com/584005138).
+
+- Clamp unused rowsPerImage (when depthOrArrayLayers == 1) and
+  bytesPerRow (when height == 1 && depthOrArrayLayers == 1) to compact
+  dimensions in QueueBase::WriteTextureInternal.
+- Add a TexelCopyBufferLayout overload of
+  NeedsBufferTextureCopySplitForOversizedRow.
+- Add DeviceBase::SupportsPersistentlyMappedStagingBuffer (false on
+  D3D11, OpenGL, and WGPU) so QueueBase::WriteTextureInternal falls
+  back to WriteTextureUsingStagingBuffer on oversized strides and
+  DynamicUploader::Reserve allocates a dedicated staging buffer.
+- Implement CopyFromStagingToTextureImpl in D3D11 (factoring out
+  Texture::CopyFromBuffer) and OpenGL, and delegate WGPU's
+  implementation to QueueWGPU::WriteTextureImpl.
+- Add unit and end-to-end regression tests.
+
+Bug: 584005138
+Change-Id: I232553b98f67091ed77bd1aae8372e03e4922279
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/359575
+Auto-Submit: Antonio Maiorano <amaiorano@google.com>
+Reviewed-by: Kai Ninomiya <kainino@chromium.org>
+
+Electron adaptation notes (43-x-y):
+- QueueBase::WriteTextureImpl / WriteTextureInternal on this branch take (const void* data, size_t dataSize) instead of Span<const std::byte> and WriteTextureInternal returns MaybeError; WriteTextureUsingStagingBuffer was declared and defined with the same (data, dataSize) signature and the new WriteTextureInternal logic (stride clamping, SupportsPersistentlyMappedStagingBuffer / NeedsBufferTextureCopySplitForOversizedRow dispatch) was ported onto it. dchecked_cast does not exist here, so compactRowsPerImage uses static_cast<uint32_t>; checked_cast is used for compactBytesPerRow as upstream (added the src/dawn/common/Numeric.h include). The base WriteTextureImpl becomes DAWN_UNREACHABLE() as upstream; the same backends (d3d11, opengl, webgpu) override it on this branch.
+- Device.h: only SupportsPersistentlyMappedStagingBuffer() was added (the IsTileBasedRenderer lines in the upstream hunk context are unrelated and absent here).
+- d3d11: the cleanly merged Texture::CopyFromBuffer was adapted to this branch's APIs: Buffer::ScopedMap::GetMappedData() returns uint8_t* (not a Span) and Texture::Write takes const uint8_t*, so the data pointer and row arguments use exactly the code CommandBufferD3D11.cpp used before the factoring (DAWN_UNSAFE_TODO pointer arithmetic, static_cast<uint32_t>), and Buffer::Copy receives stagingBuffer->GetSize() directly as before. Added the <optional> include. CommandBufferD3D11.cpp now delegates to Texture::CopyFromBuffer as upstream.
+- webgpu/DeviceWGPU.cpp: BufferBase::GetMappedRange() (span form) and an enum FromAPI() do not exist here; the delegation to Queue::WriteTextureImpl obtains the mapped pointer via wgpu->bufferGetConstMappedRange(handle, 0, size) exactly as the previous implementation did, and converts the aspect with static_cast<wgpu::TextureAspect>(ToWGPU(dst.aspect)).
+- Tests: QueueMock.h's WriteTextureImpl mock (this branch's (const void*, size_t) variant) was removed as upstream; DeviceMock.cpp already had 'using ::testing::Return' and the ReduceMemoryUsageImpl default, so only the two GetOptimal* defaults were added; AllowedErrorTests keeps this branch's DAWN_OUT_OF_MEMORY_ERROR/ByMove form. The end2end QueueTests.cpp hunks were dropped because they depend on src/utils/heap_array.h, src/utils/span.h, HeapArray, Span::CopyPrefixFrom and SpanAsBytes, none of which exist on this branch. The CommandBufferEncodingTests.cpp NeedsSplitLayout test merged cleanly.
+
+diff --git a/src/dawn/native/BufferTextureCopyOversizedRow.cpp b/src/dawn/native/BufferTextureCopyOversizedRow.cpp
+index 076e0b6399940927dbed13f88248130d00d67247..44ea551b2ba70b68f2033aa4eaed930033df65a5 100644
+--- a/src/dawn/native/BufferTextureCopyOversizedRow.cpp
++++ b/src/dawn/native/BufferTextureCopyOversizedRow.cpp
+@@ -87,8 +87,8 @@ void SplitBufferTextureCopyByRow(const BufferCopy& bufferCopy,
+ bool NeedsBufferTextureCopySplitForOversizedRow(const BufferCopy& bufferCopy,
+                                                 const BlockExtent3D& copySize,
+                                                 const TypedTexelBlockInfo& blockInfo) {
+-    const bool exceedsMaxBytesPerRow =
+-        blockInfo.ToBytes(bufferCopy.blocksPerRow) >= kMaxBytesPerRow;
++    const uint64_t bytesPerRow = blockInfo.ToBytes(bufferCopy.blocksPerRow);
++    const bool exceedsMaxBytesPerRow = bytesPerRow >= kMaxBytesPerRow;
+     const bool exceedsMaxTexelsPerRow =
+         static_cast<uint64_t>(blockInfo.ToTexelWidth(bufferCopy.blocksPerRow)) >= kMaxTexelsPerRow;
+     const bool exceedsMaxBytesPerImage =
+@@ -97,6 +97,20 @@ bool NeedsBufferTextureCopySplitForOversizedRow(const BufferCopy& bufferCopy,
+     return exceedsMaxBytesPerRow || exceedsMaxTexelsPerRow || exceedsMaxBytesPerImage;
+ }
+ 
++bool NeedsBufferTextureCopySplitForOversizedRow(const TexelCopyBufferLayout& layout,
++                                                const BlockExtent3D& copySize,
++                                                const TypedTexelBlockInfo& blockInfo) {
++    // `layout.bytesPerRow` is not required to be a multiple of `blockInfo.byteSize` (e.g. in
++    // `Queue::WriteTexture`), so round up to a whole block count before `BytesToBlocks` (which
++    // asserts divisibility).
++    BufferCopy bufferCopy;
++    bufferCopy.offset = layout.offset;
++    bufferCopy.blocksPerRow =
++        blockInfo.BytesToBlocks(RoundUp(uint64_t{layout.bytesPerRow}, blockInfo.byteSize));
++    bufferCopy.rowsPerImage = BlockCount{layout.rowsPerImage};
++    return NeedsBufferTextureCopySplitForOversizedRow(bufferCopy, copySize, blockInfo);
++}
++
+ void SplitCopyTextureToBufferForOversizedRow(CommandAllocator* allocator,
+                                              const BufferCopy& bufferCopy,
+                                              const TextureCopy& textureCopy,
+diff --git a/src/dawn/native/BufferTextureCopyOversizedRow.h b/src/dawn/native/BufferTextureCopyOversizedRow.h
+index c53de7218f22e95ae3a4ebef9c1728527c163bb7..f3e55844ddfe5cce574acc2d2349dfd394700f6e 100644
+--- a/src/dawn/native/BufferTextureCopyOversizedRow.h
++++ b/src/dawn/native/BufferTextureCopyOversizedRow.h
+@@ -39,11 +39,17 @@ class CommandAllocator;
+ // when `bufferCopy`'s bytes per row, texels per row, or multi-slice bytes per image overflows the
+ // limited-width hardware register field or 32-bit driver stride calculation used across multiple
+ // GPU vendors. See crbug.com/481934465, crbug.com/569161611, crbug.com/529867799,
+-// crbug.com/380487895, and crbug.com/583083283.
++// crbug.com/380487895, crbug.com/583083283, and crbug.com/584005138.
+ bool NeedsBufferTextureCopySplitForOversizedRow(const BufferCopy& bufferCopy,
+                                                 const BlockExtent3D& copySize,
+                                                 const TypedTexelBlockInfo& blockInfo);
+ 
++// Same threshold check for a `TexelCopyBufferLayout` where `bytesPerRow` is not required to be a
++// multiple of `blockInfo.byteSize` (e.g. `Queue::WriteTexture`).
++bool NeedsBufferTextureCopySplitForOversizedRow(const TexelCopyBufferLayout& layout,
++                                                const BlockExtent3D& copySize,
++                                                const TypedTexelBlockInfo& blockInfo);
++
+ // Applies the oversized-row-pitch workaround to a texture-to-buffer copy: splits
+ // {bufferCopy, textureCopy, copySize} into one sub-copy per unpadded row and allocates one
+ // CopyTextureToBufferCmd per sub-copy into `allocator`. Callers should only call this when
+diff --git a/src/dawn/native/Device.h b/src/dawn/native/Device.h
+index 9b38b01dd1e8042b776371616903f39e214bd7d3..79adc47cb7cad4a1fd97ff3ad490a5e7d8690a89 100644
+--- a/src/dawn/native/Device.h
++++ b/src/dawn/native/Device.h
+@@ -432,6 +432,9 @@ class DeviceBase : public ErrorSink,
+     // Whether the backend needs to validate the indirect buffer on GPU.
+     virtual bool NeedsIndirectGPUValidation() const;
+ 
++    // Whether DynamicUploader can keep staging ring buffers persistently mapped across GPU copies.
++    virtual bool SupportsPersistentlyMappedStagingBuffer() const { return true; }
++
+     bool HasFeature(Feature feature) const;
+ 
+     const CombinedLimits& GetLimits() const;
+diff --git a/src/dawn/native/DynamicUploader.cpp b/src/dawn/native/DynamicUploader.cpp
+index f2c90eda4776bcd665b2d729e5b8720ad33bb74a..95b913fe418fe5a7a71d020def6c94c5e5f898b6 100644
+--- a/src/dawn/native/DynamicUploader.cpp
++++ b/src/dawn/native/DynamicUploader.cpp
+@@ -48,8 +48,9 @@ ResultOrError<UploadReservation> DynamicUploader::Reserve(uint64_t allocationSiz
+                                                           uint64_t offsetAlignment) {
+     DAWN_ASSERT(mDevice->IsLockedByCurrentThreadIfNeeded());
+ 
+-    // Disable further sub-allocation should the request be too large.
+-    if (allocationSize > kRingBufferSize) {
++    // Disable further sub-allocation should the request be too large or if the backend does not
++    // support persistently mapped staging ring buffers.
++    if (allocationSize > kRingBufferSize || !mDevice->SupportsPersistentlyMappedStagingBuffer()) {
+         BufferDescriptor bufferDesc = {};
+         bufferDesc.usage = wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::MapWrite;
+         bufferDesc.size = Align(allocationSize, 4);
+diff --git a/src/dawn/native/Queue.cpp b/src/dawn/native/Queue.cpp
+index 7777d919c86ba2627aa24b67f16e8d1d4a7eff3f..8d6c73a6524553fbaaa5b90a28cc4efd9f5e4074 100644
+--- a/src/dawn/native/Queue.cpp
++++ b/src/dawn/native/Queue.cpp
+@@ -43,11 +43,13 @@
+ #include "src/dawn/common/Constants.h"
+ #include "src/dawn/common/Enumerator.h"
+ #include "src/dawn/common/FutureUtils.h"
++#include "src/dawn/common/Numeric.h"
+ #include "src/dawn/common/StringViewUtils.h"
+ #include "src/dawn/common/ityp_span.h"
+ #include "src/dawn/native/BindGroup.h"
+ #include "src/dawn/native/BlitBufferToDepthStencil.h"
+ #include "src/dawn/native/Buffer.h"
++#include "src/dawn/native/BufferTextureCopyOversizedRow.h"
+ #include "src/dawn/native/CommandBuffer.h"
+ #include "src/dawn/native/CommandEncoder.h"
+ #include "src/dawn/native/CommandValidation.h"
+@@ -372,10 +374,32 @@ MaybeError QueueBase::WriteTextureInternal(const TexelCopyTextureInfo* destinati
+         return {};
+     }
+ 
+-    const TexelBlockInfo& blockInfo = GetBlockInfo(destination);
++    const TypedTexelBlockInfo& blockInfo = GetBlockInfo(destination);
+     TexelCopyBufferLayout layout = dataLayout;
+-    ApplyDefaultTexelCopyBufferLayoutOptions(&layout, blockInfo, *writeSize);
+-    return WriteTextureImpl(destination, data, dataSize, layout, *writeSize);
++    ApplyDefaultTexelCopyBufferLayoutOptions(&layout, blockInfo.ToTexelBlockInfo(), *writeSize);
++
++    const BlockExtent3D blockWriteSize = blockInfo.ToBlock(*writeSize);
++    const uint32_t compactBytesPerRow =
++        checked_cast<uint32_t>(blockInfo.ToBytes(blockWriteSize.width));
++    const uint32_t compactRowsPerImage = static_cast<uint32_t>(blockWriteSize.height);
++
++    // Clamp unused strides on single-layer or single-row writes so arbitrary large values (valid
++    // per WebGPU when unused) do not cause integer overflows during upload.
++    if (blockWriteSize.depthOrArrayLayers == BlockCount{1u}) {
++        layout.rowsPerImage = compactRowsPerImage;
++        if (blockWriteSize.height == BlockCount{1u}) {
++            layout.bytesPerRow = compactBytesPerRow;
++        }
++    }
++
++    if (!GetDevice()->SupportsPersistentlyMappedStagingBuffer() &&
++        !NeedsBufferTextureCopySplitForOversizedRow(layout, blockWriteSize, blockInfo)) [[likely]] {
++        DAWN_TRY(WriteTextureImpl(destination, data, dataSize, layout, *writeSize));
++        return {};
++    }
++
++    DAWN_TRY(WriteTextureUsingStagingBuffer(destination, data, dataSize, layout, *writeSize));
++    return {};
+ }
+ 
+ MaybeError QueueBase::WriteTextureImpl(const TexelCopyTextureInfo& destination,
+@@ -383,6 +407,14 @@ MaybeError QueueBase::WriteTextureImpl(const TexelCopyTextureInfo& destination,
+                                        size_t dataSize,
+                                        const TexelCopyBufferLayout& dataLayout,
+                                        const Extent3D& writeSizePixel) {
++    DAWN_UNREACHABLE();
++}
++
++MaybeError QueueBase::WriteTextureUsingStagingBuffer(const TexelCopyTextureInfo& destination,
++                                                     const void* data,
++                                                     size_t dataSize,
++                                                     const TexelCopyBufferLayout& dataLayout,
++                                                     const Extent3D& writeSizePixel) {
+     const TypedTexelBlockInfo& blockInfo = GetBlockInfo(destination);
+     BlockExtent3D writeSize = blockInfo.ToBlock(writeSizePixel);
+ 
+diff --git a/src/dawn/native/Queue.h b/src/dawn/native/Queue.h
+index a3ea2a3885c50bde7ebfe6315a4bf5edd4953893..3c192ca078f3d911aad055c9399962abd7a8883a 100644
+--- a/src/dawn/native/Queue.h
++++ b/src/dawn/native/Queue.h
+@@ -134,6 +134,11 @@ class QueueBase : public ExecutionQueueBase, public WeakRefSupport<QueueBase> {
+                                     size_t dataSize,
+                                     const TexelCopyBufferLayout& dataLayout,
+                                     const Extent3D* writeSize);
++    MaybeError WriteTextureUsingStagingBuffer(const TexelCopyTextureInfo& destination,
++                                              const void* data,
++                                              size_t dataSize,
++                                              const TexelCopyBufferLayout& dataLayout,
++                                              const Extent3D& writeSize);
+     MaybeError CopyTextureForBrowserInternal(const TexelCopyTextureInfo* source,
+                                              const TexelCopyTextureInfo* destination,
+                                              const Extent3D* copySize,
+diff --git a/src/dawn/native/d3d11/CommandBufferD3D11.cpp b/src/dawn/native/d3d11/CommandBufferD3D11.cpp
+index fe04d90b5c9e5b4aa9681698c8157ed5f1cbc070..d3690d56faab2f26c667f2be8fcea99a398b3990 100644
+--- a/src/dawn/native/d3d11/CommandBufferD3D11.cpp
++++ b/src/dawn/native/d3d11/CommandBufferD3D11.cpp
+@@ -394,52 +394,8 @@ MaybeError CommandBuffer::Execute(const ScopedSwapStateCommandRecordingContext*
+                     continue;
+                 }
+ 
+-                auto& src = copy->source;
+-                auto& dst = copy->destination;
+-
+-                Buffer* buffer = ToBackend(src.buffer.Get());
+-                DAWN_TRY(buffer->TrackUsage(commandContext, pendingSerial));
+-
+-                uint64_t bufferOffset = src.offset;
+-                Ref<BufferBase> stagingBuffer;
+-                const TypedTexelBlockInfo& blockInfo = GetBlockInfo(dst);
+-
+-                // If the buffer is not mappable, we need to create a staging buffer and copy the
+-                // data from the buffer to the staging buffer.
+-                std::optional<BufferBase::ScopedUseBuffer> use;
+-                if (!buffer->IsCPUReadable()) {
+-                    // TODO(dawn:1768): use compute shader to copy data from buffer to texture.
+-                    BufferDescriptor desc;
+-                    desc.size =
+-                        ComputeRequiredBytesInCopy(blockInfo, blockInfo.ToBlock(copy->copySize),
+-                                                   src.blocksPerRow, src.rowsPerImage);
+-                    desc.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
+-                    DAWN_TRY_ASSIGN(stagingBuffer, Buffer::Create(ToBackend(GetDevice()),
+-                                                                  Unpack(&desc), commandContext));
+-                    use = stagingBuffer->UseInternal();
+-                    DAWN_TRY(Buffer::Copy(commandContext, buffer, src.offset,
+-                                          stagingBuffer->GetSize(), ToBackend(stagingBuffer.Get()),
+-                                          0));
+-                    buffer = ToBackend(stagingBuffer.Get());
+-                    bufferOffset = 0;
+-                }
+-
+-                Buffer::ScopedMap scopedMap;
+-                DAWN_TRY_ASSIGN(scopedMap, Buffer::ScopedMap::Create(commandContext, buffer,
+-                                                                     wgpu::MapMode::Read));
+-                DAWN_TRY(buffer->EnsureDataInitialized(commandContext));
+-
+-                Texture* texture = ToBackend(dst.texture.Get());
+-                DAWN_TRY(texture->SynchronizeTextureBeforeUse(commandContext));
+-                SubresourceRange subresources = GetSubresourcesAffectedByCopy(dst, copy->copySize);
+-
+-                DAWN_ASSERT(scopedMap.GetMappedData());
+-                const uint8_t* data = DAWN_UNSAFE_TODO(scopedMap.GetMappedData() + bufferOffset);
+-                uint64_t bytesPerRow = blockInfo.ToBytes(src.blocksPerRow);
+-                DAWN_TRY(texture->Write(commandContext, subresources, dst.origin.ToOrigin3D(),
+-                                        copy->copySize.ToExtent3D(), data,
+-                                        static_cast<uint32_t>(bytesPerRow),
+-                                        static_cast<uint32_t>(src.rowsPerImage)));
++                DAWN_TRY(Texture::CopyFromBuffer(commandContext, copy->source, copy->destination,
++                                                 copy->copySize));
+                 break;
+             }
+ 
+diff --git a/src/dawn/native/d3d11/DeviceD3D11.cpp b/src/dawn/native/d3d11/DeviceD3D11.cpp
+index 85321bbad2b670c56bc50e8b457dbbeecaba8011..343c0533c0a7c0a92f7707fe5c63c3dcb4cd117e 100644
+--- a/src/dawn/native/d3d11/DeviceD3D11.cpp
++++ b/src/dawn/native/d3d11/DeviceD3D11.cpp
+@@ -36,6 +36,7 @@
+ #include "dawn/platform/DawnPlatform.h"
+ #include "src/dawn/common/GPUInfo.h"
+ #include "src/dawn/native/ChainUtils.h"
++#include "src/dawn/native/CommandValidation.h"
+ #include "src/dawn/native/DynamicUploader.h"
+ #include "src/dawn/native/Instance.h"
+ #include "src/dawn/native/d3d/D3DError.h"
+@@ -400,6 +401,7 @@ MaybeError Device::CopyFromStagingToBuffer(BufferBase* source,
+                                            uint64_t destinationOffset,
+                                            uint64_t size) {
+     // D3D11 requires that buffers are unmapped before being used in a copy.
++    // TODO(crbug.com/586941722): Make Unmap/UseInternal happen automatically.
+     DAWN_TRY(source->Unmap());
+ 
+     auto scopedUseBuffer = source->UseInternal();
+@@ -414,7 +416,21 @@ MaybeError Device::CopyFromStagingToTextureImpl(BufferBase* source,
+                                                 const TexelCopyBufferLayout& src,
+                                                 const TextureCopy& dst,
+                                                 const Extent3D& copySizePixels) {
+-    return DAWN_UNIMPLEMENTED_ERROR("CopyFromStagingToTextureImpl");
++    // D3D11 requires that buffers are unmapped before being used in a copy.
++    // TODO(crbug.com/586941722): Make Unmap/UseInternal happen automatically.
++    DAWN_TRY(source->Unmap());
++    auto scopedUseBuffer = source->UseInternal();
++
++    const TypedTexelBlockInfo& blockInfo = GetBlockInfo(dst);
++    BufferCopy bufferCopy;
++    bufferCopy.buffer = source;
++    bufferCopy.offset = src.offset;
++    bufferCopy.blocksPerRow = blockInfo.BytesToBlocks(src.bytesPerRow);
++    bufferCopy.rowsPerImage = BlockCount{src.rowsPerImage};
++
++    auto commandContext =
++        ToBackend(GetQueue())->GetScopedPendingCommandContext(QueueBase::SubmitMode::Normal);
++    return Texture::CopyFromBuffer(&commandContext, bufferCopy, dst, copySizePixels);
+ }
+ 
+ const DeviceInfo& Device::GetDeviceInfo() const {
+diff --git a/src/dawn/native/d3d11/DeviceD3D11.h b/src/dawn/native/d3d11/DeviceD3D11.h
+index 1123fb18c379fb3aaf68eda8cdaad042362213f4..282298e46e93b759f249d64dc17c9cdfc224c18d 100644
+--- a/src/dawn/native/d3d11/DeviceD3D11.h
++++ b/src/dawn/native/d3d11/DeviceD3D11.h
+@@ -83,6 +83,7 @@ class Device final : public d3d::Device {
+                                             const TexelCopyBufferLayout& src,
+                                             const TextureCopy& dst,
+                                             const Extent3D& copySizePixels) override;
++    bool SupportsPersistentlyMappedStagingBuffer() const override { return false; }
+     uint32_t GetOptimalBytesPerRowAlignment() const override;
+     uint64_t GetOptimalBufferToTextureCopyOffsetAlignment() const override;
+     float GetTimestampPeriodInNS() const override;
+diff --git a/src/dawn/native/d3d11/TextureD3D11.cpp b/src/dawn/native/d3d11/TextureD3D11.cpp
+index 45a5222976c65e3bf9bea11de4d9de7b03bd6d8d..24d5f0d68205da03d1ae026701410e9e6d3ae39c 100644
+--- a/src/dawn/native/d3d11/TextureD3D11.cpp
++++ b/src/dawn/native/d3d11/TextureD3D11.cpp
+@@ -28,6 +28,7 @@
+ #include "src/dawn/native/d3d11/TextureD3D11.h"
+ 
+ #include <algorithm>
++#include <optional>
+ #include <string>
+ #include <utility>
+ 
+@@ -43,6 +44,7 @@
+ #include "src/dawn/native/ToBackend.h"
+ #include "src/dawn/native/d3d/D3DError.h"
+ #include "src/dawn/native/d3d/UtilsD3D.h"
++#include "src/dawn/native/d3d11/BufferD3D11.h"
+ #include "src/dawn/native/d3d11/CommandRecordingContextD3D11.h"
+ #include "src/dawn/native/d3d11/DeviceD3D11.h"
+ #include "src/dawn/native/d3d11/Forward.h"
+@@ -1038,6 +1040,60 @@ MaybeError Texture::Copy(const ScopedCommandRecordingContext* commandContext,
+     return {};
+ }
+ 
++// static
++MaybeError Texture::CopyFromBuffer(const ScopedCommandRecordingContext* commandContext,
++                                   const BufferCopy& src,
++                                   const TextureCopy& dst,
++                                   const TexelExtent3D& copySize) {
++    DAWN_ASSERT(!copySize.IsEmpty());
++
++    Device* device = ToBackend(dst.texture->GetDevice());
++    ExecutionSerial pendingSerial = device->GetQueue()->GetPendingCommandSerial();
++
++    Buffer* buffer = ToBackend(src.buffer.Get());
++    DAWN_TRY(buffer->TrackUsage(commandContext, pendingSerial));
++
++    uint64_t bufferOffset = src.offset;
++    Ref<BufferBase> stagingBuffer;
++    const TypedTexelBlockInfo& blockInfo = GetBlockInfo(dst);
++
++    // If the buffer is not CPU-readable (e.g. CopySrc | MapWrite buffers > kMaxCPUUploadBufferSize
++    // are backed by write-only D3D11_USAGE_DYNAMIC memory), copy the data into a staging buffer.
++    std::optional<BufferBase::ScopedUseBuffer> use;
++    if (!buffer->IsCPUReadable()) {
++        // TODO(dawn:1768): use compute shader to copy data from buffer to texture.
++        BufferDescriptor desc;
++        desc.size = ComputeRequiredBytesInCopy(blockInfo, blockInfo.ToBlock(copySize),
++                                               src.blocksPerRow, src.rowsPerImage);
++        desc.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
++        {
++            IgnoreLazyClearCountScope scope(device);
++            DAWN_TRY_ASSIGN(stagingBuffer, Buffer::Create(device, Unpack(&desc), commandContext));
++        }
++        use = stagingBuffer->UseInternal();
++        DAWN_TRY(Buffer::Copy(commandContext, buffer, src.offset, stagingBuffer->GetSize(),
++                              ToBackend(stagingBuffer.Get()), 0));
++        buffer = ToBackend(stagingBuffer.Get());
++        bufferOffset = 0;
++    }
++
++    Buffer::ScopedMap scopedMap;
++    DAWN_TRY_ASSIGN(scopedMap,
++                    Buffer::ScopedMap::Create(commandContext, buffer, wgpu::MapMode::Read));
++    DAWN_TRY(buffer->EnsureDataInitialized(commandContext));
++
++    Texture* texture = ToBackend(dst.texture.Get());
++    DAWN_TRY(texture->SynchronizeTextureBeforeUse(commandContext));
++    SubresourceRange subresources = GetSubresourcesAffectedByCopy(dst, copySize);
++
++    DAWN_ASSERT(scopedMap.GetMappedData());
++    const uint8_t* data = DAWN_UNSAFE_TODO(scopedMap.GetMappedData() + bufferOffset);
++    uint64_t bytesPerRow = blockInfo.ToBytes(src.blocksPerRow);
++    return texture->Write(commandContext, subresources, dst.origin.ToOrigin3D(),
++                          copySize.ToExtent3D(), data, static_cast<uint32_t>(bytesPerRow),
++                          static_cast<uint32_t>(src.rowsPerImage));
++}
++
+ // static
+ MaybeError Texture::CopyInternal(const ScopedCommandRecordingContext* commandContext,
+                                  CopyTextureToTextureCmd* copy) {
+diff --git a/src/dawn/native/d3d11/TextureD3D11.h b/src/dawn/native/d3d11/TextureD3D11.h
+index d19e86773d40eca71bf79b3826de054828126d71..ff44dbdd8bf6b8107f37fefb83dd41f3dc542e7c 100644
+--- a/src/dawn/native/d3d11/TextureD3D11.h
++++ b/src/dawn/native/d3d11/TextureD3D11.h
+@@ -40,7 +40,9 @@
+ #include "src/dawn/native/d3d/d3d_platform.h"
+ 
+ namespace dawn::native {
++struct BufferCopy;
+ struct CopyTextureToTextureCmd;
++struct TextureCopy;
+ }  // namespace dawn::native
+ 
+ namespace dawn::native::d3d {
+@@ -100,6 +102,10 @@ class Texture final : public TextureBase {
+                     ReadCallback callback);
+     static MaybeError Copy(const ScopedCommandRecordingContext* commandContext,
+                            CopyTextureToTextureCmd* copy);
++    static MaybeError CopyFromBuffer(const ScopedCommandRecordingContext* commandContext,
++                                     const BufferCopy& src,
++                                     const TextureCopy& dst,
++                                     const TexelExtent3D& copySize);
+ 
+     // As D3D11 SRV doesn't support 'Shader4ComponentMapping' for depth-stencil textures, we can't
+     // sample the stencil component directly. As a workaround we create an internal R8Uint texture,
+diff --git a/src/dawn/native/opengl/DeviceGL.cpp b/src/dawn/native/opengl/DeviceGL.cpp
+index a97f77aa02714c25384a69aa07a6538dbf2a918c..3a9580da5c1d678d744d5173be43fadbc6e76e96 100644
+--- a/src/dawn/native/opengl/DeviceGL.cpp
++++ b/src/dawn/native/opengl/DeviceGL.cpp
+@@ -521,8 +521,37 @@ MaybeError Device::CopyFromStagingToTextureImpl(BufferBase* source,
+                                                 const TexelCopyBufferLayout& src,
+                                                 const TextureCopy& dst,
+                                                 const Extent3D& copySizePixels) {
+-    // If implemented, be sure to call SynchronizeTextureBeforeUse on the destination texture.
+-    return DAWN_UNIMPLEMENTED_ERROR("Device unable to copy from staging buffer to texture.");
++    // TODO(crbug.com/586941722): Make Unmap/UseInternal happen automatically.
++    DAWN_TRY(source->Unmap());
++    auto scopedUseBuffer = source->UseInternal();
++    ToBackend(source)->TrackUsage();
++
++    Texture* texture = ToBackend(dst.texture.Get());
++    DAWN_TRY(texture->SynchronizeTextureBeforeUse());
++
++    SubresourceRange range = GetSubresourcesAffectedByCopy(dst, copySizePixels);
++    bool ensureInitialized = false;
++    if (IsCompleteSubresourceCopiedTo(texture, copySizePixels, dst.mipLevel, dst.aspect)) {
++        texture->SetIsSubresourceContentInitialized(true, range);
++    } else {
++        ensureInitialized = true;
++    }
++
++    return EnqueueGL([ensureInitialized, buffer = Ref<Buffer>(ToBackend(source)),
++                      texture = Ref<Texture>(texture), range, dst, src,
++                      copySizePixels](const OpenGLFunctions& gl) -> MaybeError {
++        if (ensureInitialized) {
++            DAWN_TRY(texture->EnsureSubresourceContentInitialized(gl, range));
++        }
++        DAWN_GL_TRY(gl, BindBuffer(GL_PIXEL_UNPACK_BUFFER, buffer->GetHandle()));
++        TexelCopyBufferLayout dataLayout = src;
++        dataLayout.offset = 0;
++        DAWN_TRY(DoTexSubImage(gl, dst,
++                               reinterpret_cast<const void*>(static_cast<uintptr_t>(src.offset)),
++                               dataLayout, copySizePixels));
++        DAWN_GL_TRY(gl, BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0));
++        return {};
++    });
+ }
+ 
+ void Device::DestroyImpl(DestroyReason reason) {
+diff --git a/src/dawn/native/opengl/DeviceGL.h b/src/dawn/native/opengl/DeviceGL.h
+index fe9e6c036ba818cf546079f2090bf2a2ab786453..31e04f0983c4d34fd3476d9f6a99e8a6ebeb36cf 100644
+--- a/src/dawn/native/opengl/DeviceGL.h
++++ b/src/dawn/native/opengl/DeviceGL.h
+@@ -234,6 +234,7 @@ class Device final : public DeviceBase {
+                                             const TexelCopyBufferLayout& src,
+                                             const TextureCopy& dst,
+                                             const Extent3D& copySizePixels) override;
++    bool SupportsPersistentlyMappedStagingBuffer() const override { return false; }
+ 
+     uint32_t GetOptimalBytesPerRowAlignment() const override;
+     uint64_t GetOptimalBufferToTextureCopyOffsetAlignment() const override;
+diff --git a/src/dawn/native/webgpu/DeviceWGPU.cpp b/src/dawn/native/webgpu/DeviceWGPU.cpp
+index e7cb15ff1f62e94dc52f25fbc4fba39a820c8f0b..9573a2aa8b72bf91f98db7b713b3eb32379a1bf4 100644
+--- a/src/dawn/native/webgpu/DeviceWGPU.cpp
++++ b/src/dawn/native/webgpu/DeviceWGPU.cpp
+@@ -419,20 +419,18 @@ MaybeError Device::CopyFromStagingToTextureImpl(BufferBase* source,
+                                                 const TexelCopyBufferLayout& src,
+                                                 const TextureCopy& dst,
+                                                 const Extent3D& copySizePixels) {
+-    WGPUTexelCopyBufferLayout innerSource = ToWGPU(src);
+-    WGPUTexelCopyTextureInfo innerDestination = ToWGPU(dst);
++    // The staging buffer is kept mapped (see Device::SupportsPersistentlyMappedStagingBuffer), so
++    // upload directly from its mapped memory through Queue::WriteTextureImpl.
+     size_t bufferSize = source->GetSize();
+-    WGPUExtent3D size = ToWGPU(copySizePixels);
+-    wgpu->queueWriteTexture(
+-        ToBackend(GetQueue())->GetInnerHandle(), &innerDestination,
+-        // The staging buffers in the DynamicUploader are assumed in Dawn to be persistently mapped
+-        // buffers that always have the mapped pointer accessible. n the WebGPU backend, to use the
+-        // buffers in a copyB2T we would need to unmap them but the DynamicUploader doesn't support
+-        // that. Instead keep the buffers mapped and use queueWriteTexture to read directly from the
+-        // mapped staging memory.
+-        wgpu->bufferGetConstMappedRange(ToBackend(source)->GetInnerHandle(), 0, bufferSize),
+-        bufferSize, &innerSource, &size);
+-    return {};
++    const void* data =
++        wgpu->bufferGetConstMappedRange(ToBackend(source)->GetInnerHandle(), 0, bufferSize);
++    TexelCopyTextureInfo destination = {};
++    destination.texture = dst.texture.Get();
++    destination.mipLevel = dst.mipLevel;
++    destination.origin = dst.origin.ToOrigin3D();
++    destination.aspect = static_cast<wgpu::TextureAspect>(ToWGPU(dst.aspect));
++    return ToBackend(GetQueue())
++        ->WriteTextureImpl(destination, data, bufferSize, src, copySizePixels);
+ }
+ 
+ MaybeError Device::TickImpl() {
+diff --git a/src/dawn/native/webgpu/DeviceWGPU.h b/src/dawn/native/webgpu/DeviceWGPU.h
+index 801e94043b526a90e9f9776df091e49b227fcc77..23a9574e68fadd0030061e983d993ea44ec43bb3 100644
+--- a/src/dawn/native/webgpu/DeviceWGPU.h
++++ b/src/dawn/native/webgpu/DeviceWGPU.h
+@@ -56,6 +56,7 @@ class Device final : public DeviceBase, public ObjectWGPU<WGPUDevice> {
+ 
+     uint32_t GetOptimalBytesPerRowAlignment() const override;
+     uint64_t GetOptimalBufferToTextureCopyOffsetAlignment() const override;
++    bool SupportsPersistentlyMappedStagingBuffer() const override { return false; }
+ 
+     bool CanResolveSubRect() const override;
+ 
+diff --git a/src/dawn/native/webgpu/QueueWGPU.h b/src/dawn/native/webgpu/QueueWGPU.h
+index def95c0679ea25fe3b4e6887e2f74f32d65b9e06..c30ea64b965ff00758a6f938090932c12ca1a6af 100644
+--- a/src/dawn/native/webgpu/QueueWGPU.h
++++ b/src/dawn/native/webgpu/QueueWGPU.h
+@@ -53,6 +53,7 @@ class Queue final : public QueueBase, public ObjectWGPU<WGPUQueue> {
+     ResultOrError<Ref<SharedFence>> GetOrCreateSharedFence(WGPUSharedFence innerFence);
+ 
+   private:
++    friend class Device;
+     Queue(Device* device, const QueueDescriptor* descriptor);
+     MaybeError SubmitImpl(uint32_t commandCount, CommandBufferBase* const* commands) override;
+     MaybeError WriteBufferImpl(BufferBase* buffer,
+diff --git a/src/dawn/tests/unittests/native/AllowedErrorTests.cpp b/src/dawn/tests/unittests/native/AllowedErrorTests.cpp
+index 42fe402a1654aad80f6ff240f4335b4ca9440a2a..ff10cdac1066c7b98aa56f9144666a54ac7c4348 100644
+--- a/src/dawn/tests/unittests/native/AllowedErrorTests.cpp
++++ b/src/dawn/tests/unittests/native/AllowedErrorTests.cpp
+@@ -119,7 +119,7 @@ TEST_F(AllowedErrorTests, QueueWriteTexture) {
+     Ref<TextureMock> textureMock = AcquireRef(new NiceMock<TextureMock>(mDeviceMock, &desc));
+     wgpu::Texture texture = wgpu::Texture::Acquire(ToAPI(ReturnToAPI(std::move(textureMock))));
+ 
+-    EXPECT_CALL(*(mDeviceMock->GetQueueMock()), WriteTextureImpl)
++    EXPECT_CALL(*mDeviceMock, CopyFromStagingToTextureImpl)
+         .WillOnce(Return(ByMove(DAWN_OUT_OF_MEMORY_ERROR(kOomErrorMessage))));
+ 
+     // Expect the device lost because of the error.
+diff --git a/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp b/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp
+index 1ba30462ad45b08080c0db8cd1b62baf37dcf594..f8934af894f794ec8c5e617c558405673fb4b0e0 100644
+--- a/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp
++++ b/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp
+@@ -516,5 +516,52 @@ TEST(BufferTextureCopyOversizedRowTests, NeedsSplit) {
+                                                            kMultiSlice, kRGBA8));
+ }
+ 
++// Directly test the `TexelCopyBufferLayout` overload of
++// `NeedsBufferTextureCopySplitForOversizedRow`, including non-block-aligned `bytesPerRow`.
++TEST(BufferTextureCopyOversizedRowTests, NeedsSplitLayout) {
++    constexpr TypedTexelBlockInfo kBlock32B{32, TexelCount{1u}, TexelCount{1u}};
++    constexpr TypedTexelBlockInfo kRGBA32{16, TexelCount{1u}, TexelCount{1u}};
++    constexpr TypedTexelBlockInfo kRGBA8{4, TexelCount{1u}, TexelCount{1u}};
++    constexpr TypedTexelBlockInfo kR8{1, TexelCount{1u}, TexelCount{1u}};
++    constexpr BlockExtent3D kSingleSlice{BlockCount{2u}, BlockCount{2u}, BlockCount{1u}};
++    constexpr BlockExtent3D kMultiSlice{BlockCount{2u}, BlockCount{2u}, BlockCount{2u}};
++
++    auto MakeLayout = [](uint32_t bytesPerRow, uint32_t rowsPerImage) {
++        TexelCopyBufferLayout layout = {};
++        layout.bytesPerRow = bytesPerRow;
++        layout.rowsPerImage = rowsPerImage;
++        return layout;
++    };
++
++    // bytesPerRow (256 KiB == 1u << 18) and texelsPerRow (16384, including non-block-aligned
++    // `16383 * 4 + 1` which rounds up to 16384 RGBA8 blocks).
++    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout((1u << 18) - 32, 2),
++                                                            kSingleSlice, kBlock32B));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout((1u << 18) - 31, 2),
++                                                           kSingleSlice, kBlock32B));
++    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout((1u << 18) - 16, 2),
++                                                            kSingleSlice, kRGBA32));
++    EXPECT_TRUE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(1u << 18, 2), kSingleSlice, kRGBA32));
++    EXPECT_FALSE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16383, 2), kSingleSlice, kR8));
++    EXPECT_TRUE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16384, 2), kSingleSlice, kR8));
++    EXPECT_FALSE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16383 * 4, 2), kSingleSlice, kRGBA8));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16383 * 4 + 1, 2),
++                                                           kSingleSlice, kRGBA8));
++
++    // Multi-slice bytesPerImage threshold (256 MiB == 256 * 2^20) and max `uint32_t` strides.
++    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(256, 0x0010'0000),
++                                                            kSingleSlice, kRGBA8));
++    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(256, 0x000F'FFFF),
++                                                            kMultiSlice, kRGBA8));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(256, 0x0010'0000),
++                                                           kMultiSlice, kRGBA8));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(0xFFFF'FFFFu, 0xFFFF'FFFFu),
++                                                           kMultiSlice, kRGBA8));
++}
++
+ }  // anonymous namespace
+ }  // namespace dawn::native
+diff --git a/src/dawn/tests/unittests/native/mocks/DeviceMock.cpp b/src/dawn/tests/unittests/native/mocks/DeviceMock.cpp
+index f51003e677215b683973f5101d2744873e67bf97..2abcf89bc7df788c13134ec083b4bba3369faad0 100644
+--- a/src/dawn/tests/unittests/native/mocks/DeviceMock.cpp
++++ b/src/dawn/tests/unittests/native/mocks/DeviceMock.cpp
+@@ -46,6 +46,7 @@
+ namespace dawn::native {
+ 
+ using ::testing::NiceMock;
++using ::testing::Return;
+ using ::testing::WithArgs;
+ 
+ DeviceMock::DeviceMock(AdapterBase* adapter,
+@@ -122,6 +123,9 @@ DeviceMock::DeviceMock(AdapterBase* adapter,
+             return RenderPipelineMock::Create(this, descriptor);
+         }));
+ 
++    ON_CALL(*this, GetOptimalBytesPerRowAlignment).WillByDefault(Return(1));
++    ON_CALL(*this, GetOptimalBufferToTextureCopyOffsetAlignment).WillByDefault(Return(1));
++
+     // By default, the mock's TickImpl will succeed.
+     ON_CALL(*this, TickImpl).WillByDefault([]() -> MaybeError { return {}; });
+ 
+diff --git a/src/dawn/tests/unittests/native/mocks/QueueMock.h b/src/dawn/tests/unittests/native/mocks/QueueMock.h
+index 6c669b8bcb445473ad0c524864b3bf96814f95fe..e474f106edd931218af8b427e936ac7aea93ce5a 100644
+--- a/src/dawn/tests/unittests/native/mocks/QueueMock.h
++++ b/src/dawn/tests/unittests/native/mocks/QueueMock.h
+@@ -45,14 +45,6 @@ class QueueMock : public QueueBase {
+                 WriteBufferImpl,
+                 (BufferBase*, uint64_t, const void*, size_t),
+                 (override));
+-    MOCK_METHOD(MaybeError,
+-                WriteTextureImpl,
+-                (const TexelCopyTextureInfo&,
+-                 const void*,
+-                 size_t,
+-                 const TexelCopyBufferLayout&,
+-                 const Extent3D&),
+-                (override));
+     MOCK_METHOD(void, DestroyImpl, (DestroyReason), (override));
+ 
+     MOCK_METHOD(ResultOrError<ExecutionSerial>, CheckAndUpdateCompletedSerials, (), (override));

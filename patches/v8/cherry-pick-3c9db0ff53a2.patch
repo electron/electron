@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Omer Katz <omerkatz@chromium.org>
+Date: Fri, 13 Nov 2026 16:38:48 +0100
+Subject: [sandbox] Fix parameter count race in JSDispatchEntry initialization
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Previously, JSDispatchEntry::MakeJSDispatchEntry stored entrypoint_
+(clearing kFreeEntryTag) before storing encoded_word_ (containing the
+parameter count). A concurrent reader in GetParameterCount() could
+observe a non-free entrypoint_ while encoded_word_ still held 0 from the
+freelist entry, causing the background compiler to emit a direct call
+with 0 arguments to a dispatch entry that finishes initializing with a
+larger parameter count. Similarly, uninitialized (zero-filled) entries
+in a newly allocated segment had entrypoint_ == kNullAddress and
+IsFreelistEntry() == false with a parameter count of 0 before
+InitializeFreeList() tagged them.
+
+This CL fixes the issue by:
+1. Writing the parameter count (in encoded_word_ / parameter_count_)
+   before publishing entrypoint_ / next_free_entry_ with release
+   ordering in MakeJSDispatchEntry.
+2. Adding IsFreelistOrUninitializedEntry() with acquire ordering to
+   reject both freelist entries and uninitialized (zero-filled) entries
+   in GetParameterCount().
+3. Initializing the parameter count of freelist entries in
+   MakeFreelistEntry to 0xffff (kParameterCountMask / kMaxUInt16) rather
+   than 0 (kDontAdaptArgumentsSentinel) so swept entries never hold a
+   valid parameter count.
+
+Bug: 581561328
+Change-Id: If94ae7085bc6a1e238e7dc9b9afcca7dff4d0935
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8814716
+Reviewed-by: Darius Mercadier <dmercadier@chromium.org>
+Reviewed-by: Olivier Flückiger <olivf@chromium.org>
+Commit-Queue: Omer Katz <omerkatz@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112135}
+
+Electron adaptation notes (43-x-y):
+- JSDispatchEntry on this branch has no V8_SUPPORT_LA57 code_object_ member, SetCodeAndEntrypointPointer takes no Isolate* (no marking CAS loop), and GetEntrypoint/GetCodePointer use CHECK rather than DCHECK; the fix (parameter count written before the release-ordered entrypoint_/next_free_entry_ publish, IsFreelistOrUninitializedEntry() with acquire loads, 0xffff parameter count on freelist entries, acquire loads in IsFreelistEntry) was applied onto that layout with identical semantics. Added the small IsFreelistEntry(Address) helper (declared upstream by an earlier CL) used by the new code.
+- The test-only synchronization-point infrastructure is absent on this branch, so the SYNCHRONIZATION_POINT_TEST_ONLY hooks/includes in js-dispatch-table-inl.h and register-allocation-phase.h (which here also lacks PrepareCodeOnBackground) and test/mjsunit/sandbox/regress-581561328.js (uses %BlockAt/%WaitUntilBlocked/%Resume) were not carried.
+
+diff --git a/src/sandbox/js-dispatch-table-inl.h b/src/sandbox/js-dispatch-table-inl.h
+index d14c4f4f218a44f1827a41cfb73050255f80887f..d5e51f6e3759bf25a96b448c44e65614fd070e07 100644
+--- a/src/sandbox/js-dispatch-table-inl.h
++++ b/src/sandbox/js-dispatch-table-inl.h
+@@ -23,6 +23,7 @@ namespace internal {
+ void JSDispatchEntry::MakeJSDispatchEntry(Address object, Address entrypoint,
+                                           uint16_t parameter_count,
+                                           bool mark_as_alive) {
++  DCHECK(IsFreelistEntry());
+   DCHECK_EQ(object & kHeapObjectTag, 0);
+   DCHECK_EQ((((object - kObjectPointerOffset) << kObjectPointerShift) >>
+              kObjectPointerShift) +
+@@ -36,22 +37,43 @@ void JSDispatchEntry::MakeJSDispatchEntry(Address object, Address entrypoint,
+                     (parameter_count & kParameterCountMask);
+   DCHECK(!(payload & kMarkingBit));
+   if (mark_as_alive) payload |= kMarkingBit;
++  // Updates to encoded_word_ must use release stores (paired with acquire
++  // loads in GetCodePointer()) so that background threads (such as concurrent
++  // marking) that read the Code pointer do not observe an uninitialized Code
++  // object on the heap.
++  //
++  // In addition, the parameter count (in encoded_word_ on 64-bit, or
++  // parameter_count_ on 32-bit) must be written before the release store to
++  // entrypoint_ (on 64-bit) / next_free_entry_ (on 32-bit) transitions the
++  // entry out of the freelist state. Because that final store uses release
++  // ordering (paired with the acquire load in
++  // IsFreelistOrUninitializedEntry()), preceding stores to the parameter count
++  // (even when relaxed) cannot be reordered past it, preventing concurrent
++  // readers in GetParameterCount() from observing a non-free entry with a stale
++  // parameter count.
++  encoded_word_.store(payload, std::memory_order_release);
+ #ifdef V8_TARGET_ARCH_32_BIT
+   parameter_count_.store(parameter_count, std::memory_order_relaxed);
+-  next_free_entry_.store(0, std::memory_order_relaxed);
+-#endif
++#endif  // V8_TARGET_ARCH_32_BIT
++#ifdef V8_TARGET_ARCH_32_BIT
+   entrypoint_.store(entrypoint, std::memory_order_relaxed);
+-  encoded_word_.store(payload, std::memory_order_release);
+-  DCHECK(!IsFreelistEntry());
++  next_free_entry_.store(0, std::memory_order_release);
++#else
++  entrypoint_.store(entrypoint, std::memory_order_release);
++#endif  // V8_TARGET_ARCH_32_BIT
++  DCHECK(!IsFreelistOrUninitializedEntry());
+ }
+ 
+ Address JSDispatchEntry::GetEntrypoint() const {
+-  CHECK(!IsFreelistEntry());
++  CHECK(!IsFreelistOrUninitializedEntry());
+   return entrypoint_.load(std::memory_order_relaxed);
+ }
+ 
+ Address JSDispatchEntry::GetCodePointer() const {
+-  CHECK(!IsFreelistEntry());
++  CHECK(!IsFreelistOrUninitializedEntry());
++  // Use acquire loads (paired with release stores in MakeJSDispatchEntry() and
++  // SetCodeAndEntrypointPointer()) to ensure the target Code object's fields on
++  // the heap are visible before dereferencing the returned pointer.
+   // The pointer tag bit (LSB) of the object pointer is used as marking bit,
+   // and so may be 0 or 1 here. As the return value is a tagged pointer, the
+   // bit must be 1 when returned, so we need to set it here.
+@@ -65,11 +87,11 @@ Tagged<Code> JSDispatchEntry::GetCode() const {
+ }
+ 
+ uint16_t JSDispatchEntry::GetParameterCount() const {
+-  // Loading a pointer out of a freed entry will always result in an invalid
+-  // pointer (e.g. upper bits set or nullptr). However, here we're just loading
+-  // an integer (the parameter count), so we probably want to make sure that
+-  // we're not getting that from a freed entry.
+-  CHECK(!IsFreelistEntry());
++  // Loading a pointer out of a freed or uninitialized entry will always result
++  // in an invalid pointer (e.g. upper bits set or nullptr). However, here we're
++  // just loading an integer (the parameter count), so we must ensure that we're
++  // not getting that from a freed or uninitialized (zero-filled) entry.
++  CHECK(!IsFreelistOrUninitializedEntry());
+ #ifdef V8_TARGET_ARCH_32_BIT
+   return parameter_count_.load(std::memory_order_relaxed);
+ #else
+@@ -185,6 +207,9 @@ std::optional<JSDispatchHandle> JSDispatchTable::TryAllocateAndInitializeEntry(
+ 
+ void JSDispatchEntry::SetCodeAndEntrypointPointer(Address new_object,
+                                                   Address new_entrypoint) {
++  // Updates to encoded_word_ must use release stores (paired with acquire loads
++  // in GetCodePointer()) so that background threads that read the new Code
++  // pointer do not observe an uninitialized Code object on the heap.
+   Address old_payload = encoded_word_.load(std::memory_order_relaxed);
+   Address marking_bit = old_payload & kMarkingBit;
+   Address parameter_count = old_payload & kParameterCountMask;
+@@ -196,7 +221,7 @@ void JSDispatchEntry::SetCodeAndEntrypointPointer(Address new_object,
+   Address new_payload = object | marking_bit | parameter_count;
+   entrypoint_.store(new_entrypoint, std::memory_order_relaxed);
+   encoded_word_.store(new_payload, std::memory_order_release);
+-  DCHECK(!IsFreelistEntry());
++  DCHECK(!IsFreelistOrUninitializedEntry());
+ }
+ 
+ void JSDispatchEntry::SetEntrypointPointer(Address new_entrypoint) {
+@@ -206,22 +231,55 @@ void JSDispatchEntry::SetEntrypointPointer(Address new_entrypoint) {
+ void JSDispatchEntry::MakeFreelistEntry(uint32_t next_entry_index) {
+ #ifdef V8_TARGET_ARCH_64_BIT
+   Address payload = kFreeEntryTag | next_entry_index;
+-  entrypoint_.store(payload, std::memory_order_relaxed);
++  entrypoint_.store(payload, std::memory_order_release);
+ #else
+   // Store index + 1 such that we can use 0 for non-free entries.
+-  next_free_entry_.store(next_entry_index + 1, std::memory_order_relaxed);
++  next_free_entry_.store(next_entry_index + 1, std::memory_order_release);
+   entrypoint_.store(kNullAddress, std::memory_order_relaxed);
+ #endif
+-  encoded_word_.store(kNullAddress, std::memory_order_relaxed);
++  // Set the parameter count to 0xffff (kMaxUInt16 / kParameterCountMask) rather
++  // than 0 (kDontAdaptArgumentsSentinel) while keeping the marking bit and code
++  // pointer bits zeroed. Since 0xffff exceeds Code::kMaxArguments, a freelist
++  // entry never holds a valid parameter count. This prevents two issues:
++  // 1. Concurrent sweeping in GetParameterCount(): if an entry is swept while a
++  //    background compiler thread is between the
++  //    IsFreelistOrUninitializedEntry() check and the parameter count load in
++  //    GetParameterCount(), or if the relaxed store below is reordered before
++  //    the entrypoint_ store on weak memory models, the reader observes 0xffff
++  //    rather than 0.
++  // 2. Direct parameter count loads in generated code (such as
++  //    LoadParameterCountFromJSDispatchTable), which load the 16-bit parameter
++  //    count directly without checking IsFreelistEntry(), will never match an
++  //    expected parameter count of 0 on a freed entry.
++#ifdef V8_TARGET_ARCH_32_BIT
++  parameter_count_.store(kMaxUInt16, std::memory_order_relaxed);
++#endif
++  encoded_word_.store(kParameterCountMask, std::memory_order_relaxed);
+   DCHECK(IsFreelistEntry());
+ }
+ 
+-bool JSDispatchEntry::IsFreelistEntry() const {
+ #ifdef V8_TARGET_ARCH_64_BIT
+-  auto entrypoint = entrypoint_.load(std::memory_order_relaxed);
++bool JSDispatchEntry::IsFreelistEntry(Address entrypoint) const {
+   return (entrypoint & kFreeEntryTag) == kFreeEntryTag;
++}
++#endif  // V8_TARGET_ARCH_64_BIT
++
++bool JSDispatchEntry::IsFreelistEntry() const {
++#ifdef V8_TARGET_ARCH_64_BIT
++  auto entrypoint = entrypoint_.load(std::memory_order_acquire);
++  return IsFreelistEntry(entrypoint);
++#else
++  return next_free_entry_.load(std::memory_order_acquire) != 0;
++#endif
++}
++
++bool JSDispatchEntry::IsFreelistOrUninitializedEntry() const {
++#ifdef V8_TARGET_ARCH_64_BIT
++  auto entrypoint = entrypoint_.load(std::memory_order_acquire);
++  return entrypoint == kNullAddress || IsFreelistEntry(entrypoint);
+ #else
+-  return next_free_entry_.load(std::memory_order_relaxed) != 0;
++  return next_free_entry_.load(std::memory_order_acquire) != 0 ||
++         entrypoint_.load(std::memory_order_acquire) == kNullAddress;
+ #endif
+ }
+ 
+diff --git a/src/sandbox/js-dispatch-table.h b/src/sandbox/js-dispatch-table.h
+index ea8e7ccf82b4b4392f8742e0d27c01c984517a89..087d8f66cb7f7d636c4aa30267fcb5f3c739f61a 100644
+--- a/src/sandbox/js-dispatch-table.h
++++ b/src/sandbox/js-dispatch-table.h
+@@ -51,6 +51,14 @@ struct JSDispatchEntry {
+ 
+   // Returns true if this entry is a freelist entry.
+   inline bool IsFreelistEntry() const;
++  // Returns true if this entry is a freelist entry or an uninitialized
++  // (zero-filled) entry.
++  inline bool IsFreelistOrUninitializedEntry() const;
++#ifdef V8_TARGET_ARCH_64_BIT
++  // Helper to check if an entry is a freelist entry using an already-loaded
++  // entrypoint value.
++  inline bool IsFreelistEntry(Address entrypoint) const;
++#endif
+ 
+   // Get the index of the next entry on the freelist. This method may be
+   // called even when the entry is not a freelist entry. However, the result

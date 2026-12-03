@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Phillips <robertphillips@google.com>
+Date: Thu, 5 Nov 2026 11:27:03 -0500
+Subject: Skip Protected ImageShaderPackedYUYV* and BlurTransformSubsetClamp
+ tests
+
+These tests call readPixels so cannot be run in Protected mode.
+
+The ImageShaderPackedYUYV* suppression is a follow up to:
+   https://skia-review.git.corp.google.com/c/skia/+/1402257
+
+The BlurTransformSubsetClamp suppression is a follow up to:
+  https://skia-review.git.corp.google.com/c/skia/+/1415356
+
+Bug: chromium:537818862
+Bug: 577401909
+Change-Id: I135247dc6875633f5bb3b1d2d1c2638ddee47362
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1418097
+Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+Reviewed-by: Thomas Smith <thomsmit@google.com>
+Commit-Queue: Robert Phillips <robertphillips@google.com>
+
+diff --git a/tests/FilterResultTest.cpp b/tests/FilterResultTest.cpp
+index 668203de2849eb4896a44c20483948d7d1c37138..4019e7211cdd232348d0d29231f9e35cee835367 100644
+--- a/tests/FilterResultTest.cpp
++++ b/tests/FilterResultTest.cpp
+@@ -666,6 +666,20 @@ public:
+     skif::Backend* backend() const { return fBackend.get(); }
+     sk_sp<skif::Backend> refBackend() const { return fBackend; }
+ 
++    bool supportsProtectedContent() const {
++#if defined(SK_GANESH)
++        if (fDirectContext) {
++            return fDirectContext->supportsProtectedContent();
++        }
++#endif
++#if defined(SK_GRAPHITE)
++        if (fRecorder) {
++            return fRecorder->priv().isProtected() == skgpu::Protected::kYes;
++        }
++#endif
++        return false;
++    }
++
+     bool compareImages(const skif::Context& ctx,
+                        SkSpecialImage* expectedImage,
+                        SkIPoint expectedOrigin,
+@@ -2748,6 +2762,10 @@ DEF_TEST_SUITE(BlurTransformSubsetClamp,
+                r,
+                CtsEnforcement::kNever,
+                CtsEnforcement::kNever) {
++    if (r.supportsProtectedContent()) {
++        return;
++    }
++
+     sk_sp<SkColorSpace> colorSpace = SkColorSpace::MakeSRGB();
+ 
+     // Pre-populate the backend's scratch texture pool with red-filled surfaces matching the

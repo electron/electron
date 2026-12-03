@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Saifuddin Hitawala <hitawala@chromium.org>
+Date: Tue, 24 Nov 2026 10:48:25 -0800
+Subject: [M150] [viz] Check drawn_rect and output_rect before skipping
+ DrawRenderPass
+
+Original change's description:
+> [viz] Check drawn_rect and output_rect before skipping DrawRenderPass
+>
+> A malicious renderer may send a RenderPass with output_rect larger
+> than drawn_rect and skip DrawRenderPass if the underlying backing
+> has the same size. This adjusts CanSkipRenderPass logic to check
+> drawn_rect == output_rect similar to how it is done in
+> ComputeScissorRectForRenderPass().
+>
+> Bug: 574788416
+> Change-Id: Ic50d4180db89d681b9f4ee0720273f4712d326cb
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8807576
+> Reviewed-by: Kyle Charbonneau <kylechar@chromium.org>
+> Commit-Queue: Saifuddin Hitawala <hitawala@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1744386}
+
+(cherry picked from commit 578ca7cb5a2789ceffafb536c84535369f40ae20)
+
+Bug: 588091710,574788416
+Change-Id: Ic50d4180db89d681b9f4ee0720273f4712d326cb
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8859117
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4671}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/components/viz/service/display/direct_renderer.cc b/components/viz/service/display/direct_renderer.cc
+index 3307656809c784c02171ccaf6f04592faa3781f9..dfa660893f401bee09495d87930d507f9ff83fa4 100644
+--- a/components/viz/service/display/direct_renderer.cc
++++ b/components/viz/service/display/direct_renderer.cc
+@@ -878,7 +878,12 @@ bool DirectRenderer::CanSkipRenderPass(
+         !render_pass->copy_requests.empty()) {
+       return false;
+     }
+-    return IsRenderPassResourceAllocated(render_pass->id);
++    // Reuse the backing only if the drawn rect matches the `output_rect`.
++    // This is similar to handling within ComputeScissorRectForRenderPass, and
++    // avoids awkward situations where `output_rect` is larger than
++    // drawn rect.
++    return GetRenderPassBackingDrawnRect(render_pass->id) ==
++           render_pass->output_rect;
+   }
+ 
+   return false;

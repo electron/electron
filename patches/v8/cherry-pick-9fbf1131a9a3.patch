@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leszek Swirski <leszeks@chromium.org>
+Date: Mon, 16 Nov 2026 11:50:07 +0100
+Subject: [snapshot] Ship --code-cache-source-hash-sha256 by default
+
+Enable `--code-cache-source-hash-sha256` by default so code cache
+validation hashes the source string with SHA-256 instead of only
+checking its length.
+
+TAG=agy
+CONV=cac4aabd-941b-45ba-99ad-f5533bef91da
+
+Bug: 582651043, 576984709, 580853040
+Change-Id: I5b61f4462d51897280bd66d1645c53efa1784821
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8726387
+Commit-Queue: Leszek Swirski <leszeks@chromium.org>
+Reviewed-by: Michael Lippautz <mlippautz@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112129}
+
+Electron adaptation notes (43-x-y):
+- Upstream's only hunk moves the --code-cache-source-hash-sha256
+  INTERNAL_FEATURE entry in src/flags/feature-flags.h into the shipped
+  section. feature-flags.h does not exist on this branch (the flag is a
+  plain DEFINE_BOOL in src/flags/flag-definitions.h), so the default is
+  flipped from false to true there instead.
+- The prerequisite "[snapshot] Optional SHA256 code cache source hashing"
+  (CL 8366647, Change-Id Ie8059bf36a3432def729b93773dfffdc6edb294f) was
+  picked immediately before this commit.
+
+diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
+index 357e54ad9880672cd369d506a33d183674f864bb..d30b6f5fc70ebfbc39ad9ce052980abd37fe45d2 100644
+--- a/src/flags/flag-definitions.h
++++ b/src/flags/flag-definitions.h
+@@ -3408,7 +3408,7 @@ DEFINE_BOOL(verify_snapshot_checksum, DEBUG_BOOL,
+             "checksum creation and verification for code caches. Enabled by "
+             "default in debug builds and once per process for Android.")
+ DEFINE_BOOL(
+-    code_cache_source_hash_sha256, false,
++    code_cache_source_hash_sha256, true,
+     "Hash code cache source string with SHA256 instead of string length")
+ DEFINE_DEVELOPER_FLAG(profile_deserialization,
+                       "Print the time it takes to deserialize the snapshot.")

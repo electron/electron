@@ -1,0 +1,517 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aeryn Moss <aerynm@google.com>
+Date: Fri, 27 Nov 2026 08:29:43 -0800
+Subject: [a11y] Validate new root node state in AXTree::Unserialize
+
+Ensure AXTree::ComputePendingChanges,
+AXTree::ComputePendingChangesToNode, and AXTree::UpdateNode enforce
+consistent state invariants when an AXTreeUpdate creates a new root
+node. Previously, an update referencing the pending new root_id inside
+another node's child_ids could pass pending-change validation and cause
+UpdateNode to assign root_ to a node inside the old root's subtree
+before destroying that subtree, leaving root_ in an invalid state.
+
+Add validation in ComputePendingChangesToNode to reject updates where a
+newly created root appears in any node's child_ids. Also verify pending
+root consistency after processing all nodes in ComputePendingChanges
+(including resolving node_id_to_clear to the existing root when
+replacing it, as well as ensuring that the new root is in update.nodes),
+and ensure UpdateNode rejects promoting an existing non-root or parented
+node as a new root. DestroyNodeAndSubtree now nulls AXTree::root_ when
+the root node is the one being destroyed. Updates that add a new root_id
+as a child, remove it, and then make it the root in the same update are
+also rejected.
+
+Bug: 583315524
+Change-Id: I4f6e635fac38c6669fb8cec82c09c72a7540a485
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8861155
+Reviewed-by: Ramin Halavati <rhalavati@chromium.org>
+Commit-Queue: Aeryn Moss <aerynm@google.com>
+Cr-Commit-Position: refs/heads/main@{#1756628}
+
+Electron adaptation notes (43-x-y):
+- ax_tree.cc: the branch uses DCHECK(root_) where upstream has CHECK(root_, base::NotFatalUntil::M163) in ComputePendingChanges(); kept the branch form while applying the GetNodeIdToClear() change. All other hunks merged cleanly.
+
+diff --git a/ui/accessibility/ax_tree.cc b/ui/accessibility/ax_tree.cc
+index 5a97fd0ee7a31cea4b57b93780702117bb9cea6f..d22459f0113ddda127d76fba2f449c49006e9ca7 100644
+--- a/ui/accessibility/ax_tree.cc
++++ b/ui/accessibility/ax_tree.cc
+@@ -1385,16 +1385,7 @@ bool AXTree::Unserialize(const AXTreeUpdate& update) {
+     // ID of the new root.
+     bool root_updated = false;
+     if (update.node_id_to_clear != kInvalidAXNodeID) {
+-      // If the incoming tree was initialized with a root with an id != 1, the
+-      // update won't match the tree created by CreateEmptyDocument In this
+-      // case, the update won't be able to set the right node_id_to_clear.
+-      // If node_id_to_clear was set and the update's root_id doesn't match the
+-      // old_root_id, we assume that the update meant to replace the root.
+-      int node_id_to_clear = update.node_id_to_clear;
+-      if (!GetFromId(node_id_to_clear) && update.root_id == node_id_to_clear &&
+-          update.root_id != old_root_id && root_) {
+-        node_id_to_clear = old_root_id;
+-      }
++      AXNodeID node_id_to_clear = GetNodeIdToClear(update);
+       if (AXNode* cleared_node = GetFromId(node_id_to_clear)) {
+         DCHECK(root_);
+         if (cleared_node == root_) {
+@@ -1754,7 +1745,8 @@ bool AXTree::ComputePendingChanges(const AXTreeUpdate& update,
+   // Otherwise if the root is being replaced, update.root_id should hold the ID
+   // of the new root.
+   if (update.node_id_to_clear != kInvalidAXNodeID) {
+-    if (AXNode* cleared_node = GetFromId(update.node_id_to_clear)) {
++    AXNodeID node_id_to_clear = GetNodeIdToClear(update);
++    if (AXNode* cleared_node = GetFromId(node_id_to_clear)) {
+       DCHECK(root_);
+       if (cleared_node == root_ &&
+           update.root_id != update_state->pending_root_id) {
+@@ -1811,6 +1803,23 @@ bool AXTree::ComputePendingChanges(const AXTreeUpdate& update,
+     }
+   }
+ 
++  if (!update_state->pending_root_id) {
++    ACCESSIBILITY_TREE_UNSERIALIZE_ERROR_HISTOGRAM(
++        AXTreeUnserializeError::kNoRoot);
++    RecordError(*update_state, "Tree has no root.", false);
++    update_state->pending_update_status = AXTreePendingStructureStatus::kFailed;
++    return false;
++  }
++
++  if (update_state->root_will_be_created &&
++      *update_state->pending_root_id != update.root_id) {
++    ACCESSIBILITY_TREE_UNSERIALIZE_ERROR_HISTOGRAM(
++        AXTreeUnserializeError::kNoRoot);
++    RecordError(*update_state, "Update did not include new root.", false);
++    update_state->pending_update_status = AXTreePendingStructureStatus::kFailed;
++    return false;
++  }
++
+   // Track the number of inline text boxes for each AXTreeUpdate.
+   base::UmaHistogramBoolean("Accessibility.InlineTextBoxes.PresentInUpdate",
+                             number_of_inline_textboxes > 0);
+@@ -1837,6 +1846,21 @@ bool AXTree::ComputePendingChanges(const AXTreeUpdate& update,
+   return true;
+ }
+ 
++AXNodeID AXTree::GetNodeIdToClear(const AXTreeUpdate& update) const {
++  // If the incoming tree was initialized with a root with an ID !=
++  // `kInitialEmptyDocumentRootNodeID`, the update won't match the tree created
++  // by `BrowserAccessibilityManager::GetEmptyDocument`. In this case, the
++  // update won't be able to set the right `node_id_to_clear`. If
++  // `node_id_to_clear` was set and the update's `root_id` doesn't match the
++  // old root ID, we assume that the update meant to replace the root.
++  AXNodeID node_id_to_clear = update.node_id_to_clear;
++  if (update.root_id == node_id_to_clear && root_ &&
++      update.root_id != root_->id() && !GetFromId(node_id_to_clear)) {
++    node_id_to_clear = root_->id();
++  }
++  return node_id_to_clear;
++}
++
+ bool AXTree::ComputePendingChangesToNode(const AXNodeData& new_data,
+                                          bool is_new_root,
+                                          AXTreeUpdateState* update_state) {
+@@ -1869,19 +1893,8 @@ bool AXTree::ComputePendingChangesToNode(const AXNodeData& new_data,
+       return false;
+     }
+ 
+-    // Creation is implicit for new root nodes. If |new_data.id| is already
+-    // pending for creation, then it must be a duplicate entry in the tree.
+-    if (!update_state->IncrementPendingCreateNodeCount(new_data.id,
+-                                                       std::nullopt)) {
+-      ACCESSIBILITY_TREE_UNSERIALIZE_ERROR_HISTOGRAM(
+-          AXTreeUnserializeError::kCreationPending);
+-      RecordError(
+-          *update_state,
+-          base::StrCat(
+-              {"Node ", base::NumberToString(new_data.id),
+-               " is already pending for creation, cannot be the new root"}));
+-      return false;
+-    }
++    // Creation is implicit for new root nodes.
++    update_state->IncrementPendingCreateNodeCount(new_data.id, std::nullopt);
+     if (update_state->pending_root_id) {
+       MarkSubtreeForDestruction(*update_state->pending_root_id, update_state);
+     }
+@@ -1903,6 +1916,20 @@ bool AXTree::ComputePendingChangesToNode(const AXNodeData& new_data,
+     return false;
+   }
+ 
++  // A newly created root node cannot have a parent, so it must not appear in
++  // any node's `child_ids`.
++  if (update_state->root_will_be_created &&
++      new_child_id_set.contains(update_state->pending_tree_update->root_id)) {
++    ACCESSIBILITY_TREE_UNSERIALIZE_ERROR_HISTOGRAM(
++        AXTreeUnserializeError::kCreationPendingForChild);
++    RecordError(*update_state,
++                base::StrCat({"Node ",
++                              base::NumberToString(
++                                  update_state->pending_tree_update->root_id),
++                              " is the new root and cannot be a child"}));
++    return false;
++  }
++
+   // Get the existing node in the tree.
+   AXNode* node = GetFromId(new_data.id);
+ 
+@@ -2060,6 +2087,17 @@ bool AXTree::UpdateNode(const AXNodeData& src,
+   // and this is a serious error.
+   AXNode* node = GetFromId(src.id);
+   if (node) {
++    // Check safety before replacing root; `UpdateNode` can still reach here if
++    // a tree is reused after an earlier failed update left stale `child_ids`.
++    if (is_new_root && (node != root_ || node->parent())) {
++      ACCESSIBILITY_TREE_UNSERIALIZE_ERROR_HISTOGRAM(
++          AXTreeUnserializeError::kCreationPending);
++      RecordError(*update_state,
++                  base::StrCat({"Node ", base::NumberToString(src.id),
++                                " already exists as non-root or child node, "
++                                "cannot be the new root"}));
++      return false;
++    }
+     // Node is changing.
+     update_state->pending_node_ids.erase(node->id());
+     UpdateReverseRelations(node, src);
+@@ -2596,6 +2634,11 @@ void AXTree::DestroyNodeAndSubtree(AXNode* node,
+ 
+   auto iter = id_map_.find(id);
+   CHECK(iter != id_map_.end());
++  // Ensure `root_` is never a dangling pointer, even though callers are
++  // expected to clear or replace `root_` first.
++  if (root_ == node) {
++    root_ = nullptr;
++  }
+   std::unique_ptr<AXNode> node_to_delete = std::move(iter->second);
+   id_map_.erase(iter);
+   node = nullptr;
+diff --git a/ui/accessibility/ax_tree.h b/ui/accessibility/ax_tree.h
+index 11599ad066aaf82410e8d7e26dd692661cc1f0f2..a5ccaad0dab245292768d1fb43b745d1801084a2 100644
+--- a/ui/accessibility/ax_tree.h
++++ b/ui/accessibility/ax_tree.h
+@@ -23,6 +23,7 @@
+ #include "ui/accessibility/ax_common.h"
+ #include "ui/accessibility/ax_enums.mojom-forward.h"
+ #include "ui/accessibility/ax_export.h"
++#include "ui/accessibility/ax_node_id_forward.h"
+ #include "ui/accessibility/ax_tree_data.h"
+ #include "ui/accessibility/ax_tree_update.h"
+ 
+@@ -327,6 +328,10 @@ class AX_EXPORT AXTree {
+   bool ComputePendingChanges(const AXTreeUpdate& update,
+                              AXTreeUpdateState* update_state);
+ 
++  // Returns `update.node_id_to_clear` unless that node is an unknown new root
++  // ID replacing the current root, in which case falls back to `root_->id()`.
++  AXNodeID GetNodeIdToClear(const AXTreeUpdate& update) const;
++
+   // Populates |update_state| with information about actions that will
+   // be performed on the tree during the update, such as adding or
+   // removing nodes in the tree. Returns true on success.
+diff --git a/ui/accessibility/ax_tree_unittest.cc b/ui/accessibility/ax_tree_unittest.cc
+index 1819a0135227a5c52008edf9765d29e9e7e94f44..1c18201bfe7fd18643e57cb5727524524518716c 100644
+--- a/ui/accessibility/ax_tree_unittest.cc
++++ b/ui/accessibility/ax_tree_unittest.cc
+@@ -5619,4 +5619,304 @@ TEST(AXTreeTest, InvalidNodeIdZeroUAFRepro) {
+ #endif
+ }
+ 
++TEST(AXTreeTest, NewRootCannotBeCreatedAsChild) {
++  auto make_node = [](AXNodeID id, ax::mojom::Role role,
++                      std::vector<AXNodeID> child_ids) {
++    AXNodeData data;
++    data.id = id;
++    data.role = role;
++    data.child_ids = std::move(child_ids);
++    return data;
++  };
++
++  const std::vector<AXNodeID> kKeptChildren = {1010, 1011, 1012, 1013};
++  AXTreeUpdate initial_state;
++  initial_state.root_id = 1000;
++  initial_state.nodes = {
++      make_node(1000, ax::mojom::Role::kRootWebArea,
++                {1001, 1010, 1011, 1012, 1013}),
++      make_node(1001, ax::mojom::Role::kGenericContainer, {}),
++      make_node(1010, ax::mojom::Role::kGenericContainer, {}),
++      make_node(1011, ax::mojom::Role::kGenericContainer, {}),
++      make_node(1012, ax::mojom::Role::kGenericContainer, {}),
++      make_node(1013, ax::mojom::Role::kGenericContainer, {}),
++  };
++
++  // Case 1: `root_id` names a new node (1002) that is added as a child of an
++  // existing node (1001).
++  {
++    AXTree tree(initial_state);
++    AXTreeUpdate new_root_as_child_update;
++    new_root_as_child_update.root_id = 1002;
++    new_root_as_child_update.nodes = {
++        make_node(1001, ax::mojom::Role::kGenericContainer, {1002}),
++    };
++#if AX_FAIL_FAST_BUILD()
++    EXPECT_DEATH_IF_SUPPORTED(
++        tree.Unserialize(new_root_as_child_update),
++        "Node 1002 is the new root and cannot be a child");
++#else
++    base::HistogramTester histogram_tester;
++    TestAXTreeObserver observer(&tree);
++    EXPECT_FALSE(tree.Unserialize(new_root_as_child_update));
++    EXPECT_EQ("Node 1002 is the new root and cannot be a child", tree.error());
++    histogram_tester.ExpectUniqueSample(
++        "Accessibility.Reliability.Tree.UnserializeError",
++        AXTreeUnserializeError::kCreationPendingForChild, 1);
++    EXPECT_TRUE(observer.node_will_be_deleted_ids().empty());
++    ASSERT_NE(nullptr, tree.root());
++    EXPECT_EQ(1000, tree.root()->id());
++    EXPECT_EQ(nullptr, tree.GetFromId(1002));
++#endif
++  }
++
++  // Case 2: `node_id_to_clear` clears a non-root node (1001), its existing
++  // child (1002) is set as `root_id`, and 1001 tries to add 1002 back as a
++  // child. Exercises `!ShouldPendingNodeExistInTree(update.root_id)` when
++  // computing `root_will_be_created`.
++  {
++    AXTreeUpdate existing_child_state;
++    existing_child_state.root_id = 1000;
++    existing_child_state.nodes = {
++        make_node(1000, ax::mojom::Role::kRootWebArea, {1001}),
++        make_node(1001, ax::mojom::Role::kGenericContainer, {1002}),
++        make_node(1002, ax::mojom::Role::kGenericContainer, {}),
++    };
++    AXTree tree(existing_child_state);
++
++    AXTreeUpdate cleared_child_as_root_update;
++    cleared_child_as_root_update.node_id_to_clear = 1001;
++    cleared_child_as_root_update.root_id = 1002;
++    cleared_child_as_root_update.nodes = {
++        make_node(1001, ax::mojom::Role::kGenericContainer, {1002}),
++    };
++#if AX_FAIL_FAST_BUILD()
++    EXPECT_DEATH_IF_SUPPORTED(
++        tree.Unserialize(cleared_child_as_root_update),
++        "Node 1002 is the new root and cannot be a child");
++#else
++    base::HistogramTester histogram_tester;
++    TestAXTreeObserver observer(&tree);
++    EXPECT_FALSE(tree.Unserialize(cleared_child_as_root_update));
++    EXPECT_EQ("Node 1002 is the new root and cannot be a child", tree.error());
++    histogram_tester.ExpectUniqueSample(
++        "Accessibility.Reliability.Tree.UnserializeError",
++        AXTreeUnserializeError::kCreationPendingForChild, 1);
++    EXPECT_TRUE(observer.node_will_be_deleted_ids().empty());
++    ASSERT_NE(nullptr, tree.root());
++    EXPECT_EQ(1000, tree.root()->id());
++    ASSERT_NE(nullptr, tree.GetFromId(1002));
++    EXPECT_EQ(tree.GetFromId(1001), tree.GetFromId(1002)->parent());
++#endif
++  }
++
++  // Non-regression guard: creating and removing a new child node within the
++  // same update continues to succeed when root_id names the existing root.
++  {
++    AXTree tree(initial_state);
++    AXTreeUpdate valid_existing_root;
++    valid_existing_root.root_id = 1000;
++    valid_existing_root.nodes = {
++        make_node(1001, ax::mojom::Role::kGenericContainer, {1002}),
++        make_node(1002, ax::mojom::Role::kGenericContainer, {}),
++        make_node(1002, ax::mojom::Role::kGenericContainer, {}),
++        make_node(1000, ax::mojom::Role::kRootWebArea, kKeptChildren),
++        make_node(1000, ax::mojom::Role::kRootWebArea, kKeptChildren),
++    };
++    ASSERT_TRUE(tree.Unserialize(valid_existing_root)) << tree.error();
++    ASSERT_NE(nullptr, tree.root());
++    EXPECT_EQ(1000, tree.root()->id());
++    EXPECT_EQ(nullptr, tree.GetFromId(1001));
++    EXPECT_EQ(nullptr, tree.GetFromId(1002));
++    EXPECT_EQ(5, tree.size());
++  }
++}
++
++TEST(AXTreeTest, MissingOrClearedRootInUpdateRejected) {
++  AXTreeUpdate initial_state;
++  initial_state.root_id = 1000;
++  initial_state.nodes.resize(2);
++  initial_state.nodes[0].id = 1000;
++  initial_state.nodes[0].role = ax::mojom::Role::kRootWebArea;
++  initial_state.nodes[0].child_ids = {1001};
++  initial_state.nodes[1].id = 1001;
++  initial_state.nodes[1].role = ax::mojom::Role::kGenericContainer;
++
++  // 1. `root_id` specifies a non-existent node ID (2000), but `nodes` never
++  // provides node 2000.
++  {
++    AXTree tree(initial_state);
++    AXTreeUpdate missing_new_root_update;
++    missing_new_root_update.root_id = 2000;
++    missing_new_root_update.nodes.resize(1);
++    missing_new_root_update.nodes[0].id = 1000;
++    missing_new_root_update.nodes[0].role = ax::mojom::Role::kRootWebArea;
++    missing_new_root_update.nodes[0].child_ids = {1001};
++
++#if AX_FAIL_FAST_BUILD()
++    EXPECT_DEATH_IF_SUPPORTED(tree.Unserialize(missing_new_root_update),
++                              "Update did not include new root.");
++#else
++    base::HistogramTester histogram_tester;
++    TestAXTreeObserver observer(&tree);
++    EXPECT_FALSE(tree.Unserialize(missing_new_root_update));
++    EXPECT_EQ("Update did not include new root.", tree.error());
++    histogram_tester.ExpectUniqueSample(
++        "Accessibility.Reliability.Tree.UnserializeError",
++        AXTreeUnserializeError::kNoRoot, 1);
++    EXPECT_TRUE(observer.node_will_be_deleted_ids().empty());
++    ASSERT_NE(nullptr, tree.root());
++    EXPECT_EQ(1000, tree.root()->id());
++#endif
++  }
++
++  // 2. Clearing the existing root without providing a replacement root fails
++  // before mutating the tree or notifying observers.
++  {
++    AXTree tree(initial_state);
++    AXTreeUpdate clear_root_without_replacement;
++    clear_root_without_replacement.node_id_to_clear = 1000;
++
++#if AX_FAIL_FAST_BUILD()
++    EXPECT_DEATH_IF_SUPPORTED(tree.Unserialize(clear_root_without_replacement),
++                              "Tree has no root.");
++#else
++    base::HistogramTester histogram_tester;
++    TestAXTreeObserver observer(&tree);
++    EXPECT_FALSE(tree.Unserialize(clear_root_without_replacement));
++    EXPECT_EQ("Tree has no root.", tree.error());
++    histogram_tester.ExpectUniqueSample(
++        "Accessibility.Reliability.Tree.UnserializeError",
++        AXTreeUnserializeError::kNoRoot, 1);
++    EXPECT_TRUE(observer.node_will_be_deleted_ids().empty());
++    EXPECT_TRUE(observer.subtree_deleted_ids().empty());
++    EXPECT_TRUE(observer.deleted_ids().empty());
++    ASSERT_NE(nullptr, tree.root());
++    EXPECT_EQ(1000, tree.root()->id());
++#endif
++  }
++
++  // 3. Out-of-sync `node_id_to_clear == root_id` where `nodes` updates an
++  // existing node (1001) before creating the new root (2000) fails cleanly in
++  // `ComputePendingChanges` before mutating the tree or notifying observers.
++  {
++    AXTree tree(initial_state);
++    AXTreeUpdate out_of_sync_update_before_new_root;
++    out_of_sync_update_before_new_root.node_id_to_clear = 2000;
++    out_of_sync_update_before_new_root.root_id = 2000;
++    out_of_sync_update_before_new_root.nodes.resize(2);
++    out_of_sync_update_before_new_root.nodes[0].id = 1001;
++    out_of_sync_update_before_new_root.nodes[0].role =
++        ax::mojom::Role::kGenericContainer;
++    out_of_sync_update_before_new_root.nodes[1].id = 2000;
++    out_of_sync_update_before_new_root.nodes[1].role =
++        ax::mojom::Role::kRootWebArea;
++
++#if AX_FAIL_FAST_BUILD()
++    EXPECT_DEATH_IF_SUPPORTED(
++        tree.Unserialize(out_of_sync_update_before_new_root),
++        "1001 will not be in the tree and is not the new root");
++#else
++    base::HistogramTester histogram_tester;
++    TestAXTreeObserver observer(&tree);
++    EXPECT_FALSE(tree.Unserialize(out_of_sync_update_before_new_root));
++    EXPECT_EQ("1001 will not be in the tree and is not the new root",
++              tree.error());
++    histogram_tester.ExpectUniqueSample(
++        "Accessibility.Reliability.Tree.UnserializeError",
++        AXTreeUnserializeError::kNotInTree, 1);
++    EXPECT_TRUE(observer.node_will_be_deleted_ids().empty());
++    EXPECT_TRUE(observer.subtree_deleted_ids().empty());
++    EXPECT_TRUE(observer.deleted_ids().empty());
++    ASSERT_NE(nullptr, tree.root());
++    EXPECT_EQ(1000, tree.root()->id());
++    EXPECT_NE(nullptr, tree.GetFromId(1001));
++#endif
++  }
++}
++
++TEST(AXTreeTest, ValidRootReplacementSubtreeAndMergedUpdatesSucceed) {
++  auto make_node = [](AXNodeID id, ax::mojom::Role role,
++                      std::vector<AXNodeID> child_ids) {
++    AXNodeData data;
++    data.id = id;
++    data.role = role;
++    data.child_ids = std::move(child_ids);
++    return data;
++  };
++
++  AXTreeUpdate initial_state;
++  initial_state.root_id = 1000;
++  initial_state.nodes = {
++      make_node(1000, ax::mojom::Role::kRootWebArea, {1001, 1002}),
++      make_node(1001, ax::mojom::Role::kGenericContainer, {}),
++      make_node(1002, ax::mojom::Role::kGenericContainer, {}),
++  };
++  AXTree tree(initial_state);
++
++  // 1. Subtree update and reparenting where `root_id` points to an existing
++  // non-root node (1001) keeps `root_` unchanged at 1000.
++  AXTreeUpdate subtree_reparent_update;
++  subtree_reparent_update.root_id = 1001;
++  subtree_reparent_update.nodes = {
++      make_node(1000, ax::mojom::Role::kRootWebArea, {1002}),
++      make_node(1002, ax::mojom::Role::kGenericContainer, {1001}),
++      make_node(1001, ax::mojom::Role::kRegion, {}),
++  };
++  ASSERT_TRUE(tree.Unserialize(subtree_reparent_update)) << tree.error();
++  ASSERT_NE(nullptr, tree.root());
++  EXPECT_EQ(1000, tree.root()->id());
++  ASSERT_NE(nullptr, tree.GetFromId(1001));
++  EXPECT_EQ(ax::mojom::Role::kRegion, tree.GetFromId(1001)->GetRole());
++  EXPECT_EQ(tree.GetFromId(1002), tree.GetFromId(1001)->parent());
++
++  // 2. Valid root replacement without `node_id_to_clear` using fresh IDs.
++  AXTreeUpdate replacement_update;
++  replacement_update.root_id = 2000;
++  replacement_update.nodes = {
++      make_node(2000, ax::mojom::Role::kRootWebArea, {2001}),
++      make_node(2001, ax::mojom::Role::kButton, {}),
++  };
++  ASSERT_TRUE(tree.Unserialize(replacement_update)) << tree.error();
++  ASSERT_NE(nullptr, tree.root());
++  EXPECT_EQ(2000, tree.root()->id());
++  EXPECT_EQ(nullptr, tree.GetFromId(1000));
++  EXPECT_EQ(nullptr, tree.GetFromId(1001));
++  EXPECT_NE(nullptr, tree.GetFromId(2001));
++
++  // 3. Valid merged update that creates a new root (3000) and updates it again
++  // within the same `AXTreeUpdate`.
++  AXTreeUpdate merged_root_update;
++  merged_root_update.root_id = 3000;
++  merged_root_update.nodes = {
++      make_node(3000, ax::mojom::Role::kRootWebArea, {3001}),
++      make_node(3001, ax::mojom::Role::kGenericContainer, {}),
++      make_node(3000, ax::mojom::Role::kRootWebArea, {3001, 3002}),
++      make_node(3002, ax::mojom::Role::kButton, {}),
++  };
++  ASSERT_TRUE(tree.Unserialize(merged_root_update)) << tree.error();
++  ASSERT_NE(nullptr, tree.root());
++  EXPECT_EQ(3000, tree.root()->id());
++  EXPECT_EQ(nullptr, tree.root()->parent());
++  EXPECT_EQ(3, tree.size());
++  EXPECT_EQ(nullptr, tree.GetFromId(2000));
++  EXPECT_NE(nullptr, tree.GetFromId(3001));
++  EXPECT_NE(nullptr, tree.GetFromId(3002));
++
++  // 4. Valid root replacement clearing the old root via `node_id_to_clear` and
++  // reusing a previously existing descendant ID (3001) as the new root.
++  AXTreeUpdate cleared_root_update;
++  cleared_root_update.node_id_to_clear = 3000;
++  cleared_root_update.root_id = 3001;
++  cleared_root_update.nodes = {
++      make_node(3001, ax::mojom::Role::kRootWebArea, {3002}),
++      make_node(3002, ax::mojom::Role::kButton, {}),
++  };
++  ASSERT_TRUE(tree.Unserialize(cleared_root_update)) << tree.error();
++  ASSERT_NE(nullptr, tree.root());
++  EXPECT_EQ(3001, tree.root()->id());
++  EXPECT_EQ(2, tree.size());
++  EXPECT_EQ(nullptr, tree.GetFromId(3000));
++}
++
+ }  // namespace ui

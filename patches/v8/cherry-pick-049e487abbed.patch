@@ -1,0 +1,249 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Tue, 24 Nov 2026 03:32:54 +0000
+Subject: [M150-LTS] [compiler] Forbid JumpThreading across frame transitions
+
+JumpThreading::ComputeForwarding bypassed checks on
+must_construct_frame() and must_deconstruct_frame() whenever
+frame_at_start was true. When B0 constructed a frame and ended in a
+gap-move jump, GapJumpRecord recorded B0 and could forward another
+block (such as a loop backedge) into B0, re-executing prologue frame
+construction on every iteration until stack overflow.
+
+Remove the frame_at_start parameter and always forbid forwarding or
+recording blocks with must_construct_frame() or
+must_deconstruct_frame() for jumps.
+
+TAG=agy
+CONV=2b437b08-6603-4d36-9d53-6aa148a02227
+
+(cherry picked from commit 14a5145e4f07476229c1783d173c348834512f52)
+
+Fixed: 581561827
+Change-Id: I4e9559d84f32ca045a9add5d69f037e7233dd67b
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8816893
+Reviewed-by: Thibaud Michaud <thibaudm@chromium.org>
+Commit-Queue: Thibaud Michaud <thibaudm@chromium.org>
+Cr-Original-Original-Commit-Position: refs/heads/main@{#112131}
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8855375
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Reviewed-by: Darius Mercadier <dmercadier@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.0@{#179}
+Cr-Branched-From: 0c6c73eea6994260f0a1d88469708360ea60c660-refs/heads/15.0.245@{#1}
+Cr-Branched-From: 03d64f40934c058cd1c6d7e5cead5b757a4faedd-refs/heads/main@{#107679}
+
+diff --git a/src/compiler/backend/jump-threading.cc b/src/compiler/backend/jump-threading.cc
+index efd6328c6db82912af1f1cbc8a90787e54cc462e..394b77b551629c1a1b6e3362a487e794847cee1e 100644
+--- a/src/compiler/backend/jump-threading.cc
++++ b/src/compiler/backend/jump-threading.cc
+@@ -125,8 +125,7 @@ struct GapJumpRecord {
+ 
+ bool JumpThreading::ComputeForwarding(Zone* local_zone,
+                                       ZoneVector<RpoNumber>* result,
+-                                      InstructionSequence* code,
+-                                      bool frame_at_start) {
++                                      InstructionSequence* code) {
+   ZoneStack<RpoNumber> stack(local_zone);
+   JumpThreadingState state = {false, *result, stack};
+   state.Clear(code->InstructionBlockCount());
+@@ -156,9 +155,13 @@ bool JumpThreading::ComputeForwarding(Zone* local_zone,
+           // can forward to a block with identical gap-moves.
+           if (instr->arch_opcode() == kArchJmp) {
+             TRACE(" jmp");
++            // Never record or forward a block that constructs or deconstructs a
++            // frame: skipping it drops the frame transition, and forwarding
++            // another block into it (e.g. a loop backedge into B0) re-executes
++            // frame construction.
+             RpoNumber forward_to;
+-            if ((frame_at_start || !(block->must_deconstruct_frame() ||
+-                                     block->must_construct_frame())) &&
++            if (!(block->must_deconstruct_frame() ||
++                  block->must_construct_frame()) &&
+                 record.CanForwardGapJump(instr, block->rpo_number(),
+                                          code->InputRpo(instr, 0),
+                                          &forward_to)) {
+@@ -179,13 +182,10 @@ bool JumpThreading::ComputeForwarding(Zone* local_zone,
+         } else if (instr->arch_opcode() == kArchJmp) {
+           // try to forward the jump instruction.
+           TRACE("  jmp\n");
+-          // if this block deconstructs the frame, we can't forward it.
+-          // TODO(mtrofin): we can still forward if we end up building
+-          // the frame at start. So we should move the decision of whether
+-          // to build a frame or not in the register allocator, and trickle it
+-          // here and to the code generator.
+-          if (frame_at_start || !(block->must_deconstruct_frame() ||
+-                                  block->must_construct_frame())) {
++          // If this block constructs or deconstructs the frame, we can't
++          // forward it.
++          if (!(block->must_deconstruct_frame() ||
++                block->must_construct_frame())) {
+             fw = code->InputRpo(instr, 0);
+           }
+         } else if (instr->IsRet()) {
+diff --git a/src/compiler/backend/jump-threading.h b/src/compiler/backend/jump-threading.h
+index ce9e3949249e74ceceadfa2b73ab96e2f64d1367..755990cafc2421753e5dfe87c0f9e71b1032bac1 100644
+--- a/src/compiler/backend/jump-threading.h
++++ b/src/compiler/backend/jump-threading.h
+@@ -18,7 +18,7 @@ class V8_EXPORT_PRIVATE JumpThreading {
+   // Compute the forwarding map of basic blocks to their ultimate destination.
+   // Returns {true} if there is at least one block that is forwarded.
+   static bool ComputeForwarding(Zone* local_zone, ZoneVector<RpoNumber>* result,
+-                                InstructionSequence* code, bool frame_at_start);
++                                InstructionSequence* code);
+ 
+   // Rewrite the instructions to forward jumps and branches.
+   // May also negate some branches.
+diff --git a/src/compiler/turboshaft/pipelines.h b/src/compiler/turboshaft/pipelines.h
+index c75a296590343a014ec9c45c3e26db1f3d836c59..ca27b772d29cc6033a90eaa783104a6434249eef 100644
+--- a/src/compiler/turboshaft/pipelines.h
++++ b/src/compiler/turboshaft/pipelines.h
+@@ -399,12 +399,9 @@ class V8_EXPORT_PRIVATE Pipeline {
+ 
+     RUN_MAYBE_ABORT(FrameElisionPhase);
+ 
+-    // TODO(mtrofin): move this off to the register allocator.
+-    bool generate_frame_at_start =
+-        data_->sequence()->instruction_blocks().front()->must_construct_frame();
+     // Optimimize jumps.
+     if (v8_flags.turbo_jt) {
+-      RUN_MAYBE_ABORT(JumpThreadingPhase, generate_frame_at_start);
++      RUN_MAYBE_ABORT(JumpThreadingPhase);
+     }
+ 
+     EndPhaseKind();
+diff --git a/src/compiler/turboshaft/register-allocation-phase.h b/src/compiler/turboshaft/register-allocation-phase.h
+index d81b7d563dee94057007412d8fd33758ae01e0a7..2e37f79e15a0474fe7c3ecfaed1d0a60d4f6363c 100644
+--- a/src/compiler/turboshaft/register-allocation-phase.h
++++ b/src/compiler/turboshaft/register-allocation-phase.h
+@@ -200,10 +200,10 @@ struct JumpThreadingPhase {
+   DECL_TURBOSHAFT_PHASE_CONSTANTS_WITH_LEGACY_NAME(JumpThreading)
+   static constexpr bool kOutputIsTraceableGraph = false;
+ 
+-  void Run(PipelineData* data, Zone* temp_zone, bool frame_at_start) {
++  void Run(PipelineData* data, Zone* temp_zone) {
+     ZoneVector<RpoNumber> result(temp_zone);
+-    if (JumpThreading::ComputeForwarding(temp_zone, &result, data->sequence(),
+-                                         frame_at_start)) {
++    if (JumpThreading::ComputeForwarding(temp_zone, &result,
++                                         data->sequence())) {
+       JumpThreading::ApplyForwarding(temp_zone, result, data->sequence());
+     }
+   }
+diff --git a/test/cctest/compiler/test-jump-threading.cc b/test/cctest/compiler/test-jump-threading.cc
+index bc0dc1c500a2946c8717fd5a8905c14ba5e63f07..3a22c7e7dc2137a5acd21337a6ef9364df8fc82f 100644
+--- a/test/cctest/compiler/test-jump-threading.cc
++++ b/test/cctest/compiler/test-jump-threading.cc
+@@ -161,8 +161,7 @@ void VerifyForwarding(TestCode* code, int count, int* expected) {
+   v8::internal::AccountingAllocator allocator;
+   Zone local_zone(&allocator, ZONE_NAME);
+   ZoneVector<RpoNumber> result(&local_zone);
+-  JumpThreading::ComputeForwarding(&local_zone, &result, &code->sequence_,
+-                                   true);
++  JumpThreading::ComputeForwarding(&local_zone, &result, &code->sequence_);
+ 
+   CHECK(count == static_cast<int>(result.size()));
+   for (int i = 0; i < count; i++) {
+diff --git a/test/mjsunit/regress/wasm/regress-simd-581561827.js b/test/mjsunit/regress/wasm/regress-simd-581561827.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..8ab2b26eb9587dd2bea2ee1b570af656972d6a95
+--- /dev/null
++++ b/test/mjsunit/regress/wasm/regress-simd-581561827.js
+@@ -0,0 +1,98 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax --no-debug-code
++
++// Regression test for b/581561827: JumpThreading must not forward a
++// gap-jump block to the function entry block (B0) when B0 constructs a frame,
++// as branching back to B0 re-executes AssembleConstructFrame() and corrupts
++// the stack frame.
++
++d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
++
++const builder = new WasmModuleBuilder();
++const id_mask = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
++
++const g = builder.addGlobal(kWasmI32, true, false);
++const sig_index = builder.addType(makeSig([kWasmS128, kWasmS128], [kWasmI32]));
++
++const leaf = builder.addFunction('leaf', sig_index)
++  .addLocals(kWasmS128, 2)  // local 2 = x, local 3 = tmp
++  .addBody([
++    // Entry block B0: leaf elides kFunctionEntry stack check, so B0 contains
++    // only a ParallelMove (vmovapd xmm0, xmm2) + kArchJmp to the loop header,
++    // while FrameElider sets B0->must_construct_frame() due to kLoop check.
++    kExprLocalGet, 1,
++    kExprLocalGet, 0,
++    ...SimdInstr(kExprI8x16Shuffle), ...id_mask,
++    kExprLocalSet, 2,
++
++    kExprBlock, kWasmI32,
++      kExprLoop, kWasmVoid,
++        kExprGlobalGet, g.index,
++        kExprI32Const, 0,
++        kExprI32LeS,
++        kExprIf, kWasmVoid,
++          kExprLocalGet, 2,
++          ...SimdInstr(kExprI32x4ExtractLane), 0,
++          kExprBr, 2,
++        kExprEnd,
++
++        // Ensure param 1 (b) interferes with loop phi x.
++        kExprLocalGet, 2,
++        kExprLocalGet, 1,
++        ...SimdInstr(kExprI32x4Add),
++        kExprLocalSet, 3,
++
++        kExprGlobalGet, g.index,
++        kExprI32Const, 1,
++        kExprI32Sub,
++        kExprGlobalSet, g.index,
++
++        // Two backedges converging at the loop-merge block allow
++        // MoveOptimizer::OptimizeMerge to bail out at the loop header and then
++        // hoist the shared gap move into the merge block, leaving B0 and the
++        // loop backedge with identical gap moves targeting the loop header.
++        kExprGlobalGet, g.index,
++        kExprI32Const, 1,
++        kExprI32And,
++        kExprIf, kWasmVoid,
++          kExprLocalGet, 1,
++          kExprLocalGet, 3,
++          ...SimdInstr(kExprI8x16Shuffle), ...id_mask,
++          kExprLocalSet, 2,
++          kExprBr, 1,
++        kExprElse,
++          kExprLocalGet, 1,
++          kExprLocalGet, 3,
++          kExprLocalGet, 0,
++          ...SimdInstr(kExprI32x4Add),
++          ...SimdInstr(kExprI8x16Shuffle), ...id_mask,
++          kExprLocalSet, 2,
++          kExprBr, 1,
++        kExprEnd,
++        kExprUnreachable,
++      kExprEnd,
++      kExprI32Const, 0,
++    kExprEnd,
++  ])
++  .exportFunc();
++
++const table = builder.addTable(kWasmAnyFunc, 1, 1);
++builder.addActiveElementSegment(table.index, wasmI32Const(0), [leaf.index]);
++
++builder.addFunction('main', makeSig([kWasmI32, kWasmI32], [kWasmI32]))
++  .addBody([
++    kExprLocalGet, 0,
++    kExprGlobalSet, g.index,
++    kExprI32Const, 7, ...SimdInstr(kExprI32x4Splat),
++    kExprI32Const, 11, ...SimdInstr(kExprI32x4Splat),
++    kExprLocalGet, 1,
++    kExprCallIndirect, sig_index, table.index,
++  ])
++  .exportFunc();
++
++const instance = builder.instantiate();
++%WasmTierUpFunction(instance.exports.leaf);
++assertEquals(11, instance.exports.main(100, 0));

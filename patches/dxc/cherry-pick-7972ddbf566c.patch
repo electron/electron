@@ -1,0 +1,575 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Steven Perron <stevenperron@google.com>
+Date: Tue, 24 Nov 2026 14:02:28 -0500
+Subject: [M156] [ConstantFolding] Do not fold flushable float denormals for
+ trip counts (#9145) (#9167)
+
+Constant folding evaluates float denormals with IEEE results. Unless
+"fp32-denorm-mode" is "preserve", the driver may flush them to zero, so
+the result is non-deterministic. ScalarEvolution used such folds to
+compute a loop's exit count, and IndVarSimplify then removed live loop
+bounds.
+
+When AllowNonDeterministic is false, do not fold FP binary operators,
+fpext, fptrunc or fcmp with such a denormal. Only ScalarEvolution
+disables non-deterministic folds, so other folding is unchanged.
+
+Bug: 586388186
+Fixed: 590971706
+Change-Id: Id41b58457dde427a1a4cae46edd628f5c82f4273
+Reviewed-on: https://chromium-review.googlesource.com/c/external/github.com/microsoft/DirectXShaderCompiler/+/8867682
+Reviewed-by: Natalie Chouinard <chouinard@google.com>
+
+Electron adaptation notes (43-x-y):
+- This branch (DXC 35c1b99e9) lacks the prerequisite M156 backport
+  c2f02d628 "[SCEV] Don't use non-deterministic constant folding for trip
+  counts (#9141)" (CL 8838351), which introduced isConstantNaN and the
+  `const Instruction *I` / `bool AllowNonDeterministic` parameters on
+  ConstantFoldInstOperands. That backport in turn depends on ce61855a9
+  "Make DxilValueCache a FunctionPass analysis (#9094)" and other M156 SCEV
+  changes, so it was not picked.
+- Inlined only the minimal plumbing this fix needs: added the optional
+  `I` and `AllowNonDeterministic` parameters to ConstantFoldInstOperands
+  (header + definition) and passed `I, /*AllowNonDeterministic=*/false`
+  from the two ScalarEvolution call sites (EvaluateExpression and
+  computeSCEVAtScope), matching the #9141 plumbing.
+- The denormal checks in the binary-operator path, the new FPTrunc/FPExt
+  case, mayFlushDenormal and the new ConstantFoldCompareInstOperands
+  overload are taken verbatim; the `isConstantNaN(C)` terms from #9141 are
+  omitted because that function does not exist on this branch (NaN, nsz /
+  fast-math and FP libcall non-determinism checks from #9141 are therefore
+  NOT included).
+- FPTrunc/FPExt were removed from the generic cast case list to avoid
+  duplicate case labels with the new case block.
+
+diff --git a/include/llvm/Analysis/ConstantFolding.h b/include/llvm/Analysis/ConstantFolding.h
+index 292d0a05c661df911574ee741a0fdb4da35e627d..b119fda9ad4ada0d161c966d5739eedf0528ca4a 100644
+--- a/include/llvm/Analysis/ConstantFolding.h
++++ b/include/llvm/Analysis/ConstantFolding.h
+@@ -55,10 +55,23 @@ namespace llvm {
+ /// fold instructions like loads and stores, which have no constant expression
+ /// form.
+ ///
++  // HLSL Change Begin - Backports
++  // https://github.com/llvm/llvm-project/commit/b6e102e08cd35543175459494211a3a15f793302
++  /// In some cases, constant folding may return one value chosen from a set of
++  /// multiple legal return values. Using such a result is usually only valid if
++  /// all uses of the original operation are replaced by the constant-folded
++  /// result. The \p AllowNonDeterministic parameter controls whether this is
++  /// allowed.
++  // Upstream adds the parameter to an overload that takes the instruction. This
++  // LLVM only has this opcode-based function, so the instruction, which is used
++  // to find the function's denormal mode, is passed as the optional \p I.
+   Constant *ConstantFoldInstOperands(unsigned Opcode, Type *DestTy,
+                                      ArrayRef<Constant *> Ops,
+                                      const DataLayout &DL,
+-                                     const TargetLibraryInfo *TLI = nullptr);
++                                     const TargetLibraryInfo *TLI = nullptr,
++                                     const Instruction *I = nullptr,
++                                     bool AllowNonDeterministic = true);
++  // HLSL Change End
+ 
+ /// ConstantFoldCompareInstOperands - Attempt to constant fold a compare
+ /// instruction (icmp/fcmp) with the specified operands.  If it fails, it
+@@ -112,6 +125,17 @@ bool canConstantFoldCallTo(const Function *F);
+ Constant *ConstantFoldCall(Function *F, ArrayRef<Constant *> Operands,
+                            const TargetLibraryInfo *TLI = nullptr);
+ 
++// HLSL Change Begin
++/// Attempt to constant fold the compare instruction \p I with the specified
++/// operands. If \p AllowNonDeterministic is false, returns null instead of
++/// folding a compare of a float denormal that the driver may flush to zero when
++/// it executes \p I.
++Constant *ConstantFoldCompareInstOperands(const Instruction *I, Constant *LHS,
++                                          Constant *RHS, const DataLayout &DL,
++                                          const TargetLibraryInfo *TLI,
++                                          bool AllowNonDeterministic);
++// HLSL Change End
++
+ /// HLSL Change - make these functions external so we can call them from 
+ /// DxilConstantFolding.cpp.
+ Constant *ConstantFoldFP(double(__cdecl *NativeFP)(double), double V, Type *Ty);
+diff --git a/lib/Analysis/ConstantFolding.cpp b/lib/Analysis/ConstantFolding.cpp
+index 0167bdf0a1b36dd1fda9a26e2a424bca1422ce8f..5cc8d528f3afdfd03643e348774ab7a6e7636ad8 100644
+--- a/lib/Analysis/ConstantFolding.cpp
++++ b/lib/Analysis/ConstantFolding.cpp
+@@ -39,6 +39,8 @@
+ 
+ #include "llvm/Analysis/DxilConstantFolding.h" // HLSL Change
+ 
++#include "dxc/DXIL/DxilConstants.h" // HLSL Change
++
+ #ifdef HAVE_FENV_H
+ #include <fenv.h>
+ #endif
+@@ -1004,10 +1006,46 @@ Constant *llvm::ConstantFoldConstantExpression(const ConstantExpr *CE,
+ /// information, due to only being passed an opcode and operands. Constant
+ /// folding using this function strips this information.
+ ///
++// HLSL Change Begin
++// Returns true if \p C is a float denormal, or a vector with one as an element,
++// that the driver may flush to zero when it executes \p I. It may unless the
++// function's "fp32-denorm-mode" is "preserve", so folding it is
++// non-deterministic. Half and double denormals are always kept. Upstream LLVM
++// does not fold such denormals when the function's denormal mode is "dynamic".
++static bool mayFlushDenormal(const Constant *C, const Instruction *I) {
++  if (const ConstantFP *CFP = dyn_cast<ConstantFP>(C)) {
++    if (!CFP->getType()->isFloatTy() || !CFP->getValueAPF().isDenormal())
++      return false;
++    if (!I || !I->getParent())
++      return true;
++    const Function *F = I->getParent()->getParent();
++    return F->getFnAttribute(hlsl::DXIL::kFP32DenormKindString)
++               .getValueAsString() !=
++           hlsl::DXIL::kFP32DenormValuePreserveString;
++  }
++  if (!C->getType()->isVectorTy())
++    return false;
++  for (unsigned i = 0, e = C->getType()->getVectorNumElements(); i != e; ++i) {
++    const Constant *Elt = C->getAggregateElement(i);
++    if (Elt && mayFlushDenormal(Elt, I))
++      return true;
++  }
++  return false;
++}
++// HLSL Change End
++
++// HLSL Change Begin - Backports
++// https://github.com/llvm/llvm-project/commit/b6e102e08cd35543175459494211a3a15f793302
++// Upstream adds the parameter to an overload that takes the instruction. This
++// LLVM only has this opcode-based function, so the instruction is passed as the
++// optional \p I.
+ Constant *llvm::ConstantFoldInstOperands(unsigned Opcode, Type *DestTy,
+                                          ArrayRef<Constant *> Ops,
+                                          const DataLayout &DL,
+-                                         const TargetLibraryInfo *TLI) {
++                                         const TargetLibraryInfo *TLI,
++                                         const Instruction *I,
++                                         bool AllowNonDeterministic) {
++  // HLSL Change End
+   // Handle easy binops first.
+   if (Instruction::isBinaryOp(Opcode)) {
+     if (isa<ConstantExpr>(Ops[0]) || isa<ConstantExpr>(Ops[1])) {
+@@ -1015,7 +1053,17 @@ Constant *llvm::ConstantFoldInstOperands(unsigned Opcode, Type *DestTy,
+         return C;
+     }
+ 
+-    return ConstantExpr::get(Opcode, Ops[0], Ops[1]);
++    // HLSL Change Begin
++    Constant *C = ConstantExpr::get(Opcode, Ops[0], Ops[1]);
++
++    // Flushable denormals are non-deterministic.
++    if (!AllowNonDeterministic)
++      if (mayFlushDenormal(Ops[0], I) || mayFlushDenormal(Ops[1], I) ||
++          mayFlushDenormal(C, I))
++        return nullptr;
++
++    return C;
++    // HLSL Change End
+   }
+ 
+   switch (Opcode) {
+@@ -1066,11 +1114,19 @@ Constant *llvm::ConstantFoldInstOperands(unsigned Opcode, Type *DestTy,
+     }
+ 
+     return ConstantExpr::getCast(Opcode, Ops[0], DestTy);
++  // HLSL Change Begin
++  case Instruction::FPTrunc:
++  case Instruction::FPExt: {
++    Constant *C = ConstantExpr::getCast(Opcode, Ops[0], DestTy);
++    if (!AllowNonDeterministic)
++      if (mayFlushDenormal(Ops[0], I) || mayFlushDenormal(C, I))
++        return nullptr;
++    return C;
++  }
++  // HLSL Change End
+   case Instruction::Trunc:
+   case Instruction::ZExt:
+   case Instruction::SExt:
+-  case Instruction::FPTrunc:
+-  case Instruction::FPExt:
+   case Instruction::UIToFP:
+   case Instruction::SIToFP:
+   case Instruction::FPToUI:
+@@ -1099,6 +1155,20 @@ Constant *llvm::ConstantFoldInstOperands(unsigned Opcode, Type *DestTy,
+   }
+ }
+ 
++// HLSL Change Begin
++Constant *llvm::ConstantFoldCompareInstOperands(const Instruction *I,
++                                                Constant *Ops0, Constant *Ops1,
++                                                const DataLayout &DL,
++                                                const TargetLibraryInfo *TLI,
++                                                bool AllowNonDeterministic) {
++  if (!AllowNonDeterministic &&
++      (mayFlushDenormal(Ops0, I) || mayFlushDenormal(Ops1, I)))
++    return nullptr;
++  return ConstantFoldCompareInstOperands(cast<CmpInst>(I)->getPredicate(), Ops0,
++                                         Ops1, DL, TLI);
++}
++// HLSL Change End
++
+ /// Attempt to constant fold a compare
+ /// instruction (icmp/fcmp) with the specified operands.  If it fails, it
+ /// returns a constant expression of the specified operands.
+diff --git a/lib/Analysis/ScalarEvolution.cpp b/lib/Analysis/ScalarEvolution.cpp
+index 72f5a24010e0ee4a791bc46b43227582d9455313..b9d648d939880eb27e15a3c69d27128bd18549b7 100644
+--- a/lib/Analysis/ScalarEvolution.cpp
++++ b/lib/Analysis/ScalarEvolution.cpp
+@@ -5469,14 +5469,19 @@ static Constant *EvaluateExpression(Value *V, const Loop *L,
+   }
+ 
+   if (CmpInst *CI = dyn_cast<CmpInst>(I))
+-    return ConstantFoldCompareInstOperands(CI->getPredicate(), Operands[0],
+-                                           Operands[1], DL, TLI);
++    // HLSL Change
++    return ConstantFoldCompareInstOperands(CI, Operands[0], Operands[1], DL,
++                                           TLI,
++                                           /*AllowNonDeterministic=*/false);
+   if (LoadInst *LI = dyn_cast<LoadInst>(I)) {
+     if (!LI->isVolatile())
+       return ConstantFoldLoadFromConstPtr(Operands[0], DL);
+   }
++  // HLSL Change Begin - Backports
++  // https://github.com/llvm/llvm-project/commit/b6e102e08cd35543175459494211a3a15f793302
+   return ConstantFoldInstOperands(I->getOpcode(), I->getType(), Operands, DL,
+-                                  TLI);
++                                  TLI, I, /*AllowNonDeterministic=*/false);
++  // HLSL Change End
+ }
+ 
+ /// getConstantEvolutionLoopExitValue - If we know that the specified Phi is
+@@ -5890,14 +5895,21 @@ const SCEV *ScalarEvolution::computeSCEVAtScope(const SCEV *V, const Loop *L) {
+           Constant *C = nullptr;
+           const DataLayout &DL = F->getParent()->getDataLayout();
+           if (const CmpInst *CI = dyn_cast<CmpInst>(I))
+-            C = ConstantFoldCompareInstOperands(CI->getPredicate(), Operands[0],
+-                                                Operands[1], DL, TLI);
++            // HLSL Change
++            C = ConstantFoldCompareInstOperands(
++                CI, Operands[0], Operands[1], DL, TLI,
++                /*AllowNonDeterministic=*/false);
+           else if (const LoadInst *LI = dyn_cast<LoadInst>(I)) {
+             if (!LI->isVolatile())
+               C = ConstantFoldLoadFromConstPtr(Operands[0], DL);
+-          } else
++          } else {
++            // HLSL Change Begin - Backports
++            // https://github.com/llvm/llvm-project/commit/b6e102e08cd35543175459494211a3a15f793302
+             C = ConstantFoldInstOperands(I->getOpcode(), I->getType(), Operands,
+-                                         DL, TLI);
++                                         DL, TLI, I,
++                                         /*AllowNonDeterministic=*/false);
++            // HLSL Change End
++          }
+           if (!C) return V;
+           return getSCEV(C);
+         }
+diff --git a/tools/clang/test/DXC/Passes/IndVarSimplify/denorm-trip-count.ll b/tools/clang/test/DXC/Passes/IndVarSimplify/denorm-trip-count.ll
+new file mode 100644
+index 0000000000000000000000000000000000000000..daba6669793eb2d41ab22efb6fafdf23d0971bf3
+--- /dev/null
++++ b/tools/clang/test/DXC/Passes/IndVarSimplify/denorm-trip-count.ll
+@@ -0,0 +1,302 @@
++; NOTE: Assertions have been autogenerated by utils/update_test_checks.py UTC_ARGS: --version 6
++; RUN: opt < %s -indvars -S | FileCheck %s
++
++; Check that ScalarEvolution does not evaluate a loop through a float denormal
++; when "fp32-denorm-mode" does not say that denormals are kept, so
++; IndVarSimplify keeps the loop bound, and that it does when the mode is
++; "preserve".
++
++target datalayout = "e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64"
++target triple = "dxil-ms-dx"
++
++define i32 @denormal_fmul_any(i32 %stop) #0 {
++; CHECK-LABEL: define i32 @denormal_fmul_any(
++; CHECK-SAME: i32 [[STOP:%.*]]) #[[ATTR0:[0-9]+]] {
++; CHECK-NEXT:  [[ENTRY:.*]]:
++; CHECK-NEXT:    br label %[[LOOP:.*]]
++; CHECK:       [[LOOP]]:
++; CHECK-NEXT:    [[I:%.*]] = phi i32 [ 0, %[[ENTRY]] ], [ [[I_NEXT:%.*]], %[[LATCH:.*]] ]
++; CHECK-NEXT:    [[F:%.*]] = phi float [ 0x3820000000000000, %[[ENTRY]] ], [ [[F_NEXT:%.*]], %[[LATCH]] ]
++; CHECK-NEXT:    [[F_NEXT]] = fmul float [[F]], 5.000000e-01
++; CHECK-NEXT:    [[SCALED:%.*]] = fmul float [[F_NEXT]], 0x47D0000000000000
++; CHECK-NEXT:    [[FCMP:%.*]] = fcmp oeq float [[SCALED]], 5.000000e-01
++; CHECK-NEXT:    [[SCMP:%.*]] = icmp eq i32 [[I]], [[STOP]]
++; CHECK-NEXT:    [[OR_COND:%.*]] = or i1 [[FCMP]], [[SCMP]]
++; CHECK-NEXT:    br i1 [[OR_COND]], label %[[EXIT:.*]], label %[[LATCH]]
++; CHECK:       [[LATCH]]:
++; CHECK-NEXT:    [[I_NEXT]] = add nuw nsw i32 [[I]], 1
++; CHECK-NEXT:    [[BOUND:%.*]] = icmp ult i32 [[I_NEXT]], 128
++; CHECK-NEXT:    br i1 [[BOUND]], label %[[LOOP]], label %[[EXIT]]
++; CHECK:       [[EXIT]]:
++; CHECK-NEXT:    [[RES:%.*]] = phi i32 [ [[I]], %[[LOOP]] ], [ [[I_NEXT]], %[[LATCH]] ]
++; CHECK-NEXT:    ret i32 [[RES]]
++;
++entry:
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %latch ]
++  %f = phi float [ 0x3820000000000000, %entry ], [ %f.next, %latch ]
++  %f.next = fmul float %f, 5.000000e-01
++  %scaled = fmul float %f.next, 0x47D0000000000000
++  %fcmp = fcmp oeq float %scaled, 5.000000e-01
++  br i1 %fcmp, label %exit, label %guard
++
++guard:
++  %scmp = icmp eq i32 %i, %stop
++  br i1 %scmp, label %exit, label %latch
++
++latch:
++  %i.next = add nuw nsw i32 %i, 1
++  %bound = icmp ult i32 %i.next, 128
++  br i1 %bound, label %loop, label %exit
++
++exit:
++  %res = phi i32 [ %i, %loop ], [ %i, %guard ], [ %i.next, %latch ]
++  ret i32 %res
++}
++
++define i32 @denormal_fcmp_any(i32 %stop) #0 {
++; CHECK-LABEL: define i32 @denormal_fcmp_any(
++; CHECK-SAME: i32 [[STOP:%.*]]) #[[ATTR0]] {
++; CHECK-NEXT:  [[ENTRY:.*]]:
++; CHECK-NEXT:    br label %[[LOOP:.*]]
++; CHECK:       [[LOOP]]:
++; CHECK-NEXT:    [[I:%.*]] = phi i32 [ 0, %[[ENTRY]] ], [ [[I_NEXT:%.*]], %[[LATCH:.*]] ]
++; CHECK-NEXT:    [[I_NEXT]] = add i32 [[I]], 1
++; CHECK-NEXT:    [[LATE:%.*]] = icmp ugt i32 [[I]], 2
++; CHECK-NEXT:    [[F:%.*]] = select i1 [[LATE]], float 0x3800000000000000, float 0.000000e+00
++; CHECK-NEXT:    [[FCMP:%.*]] = fcmp une float [[F]], 0.000000e+00
++; CHECK-NEXT:    [[SCMP:%.*]] = icmp eq i32 [[I]], [[STOP]]
++; CHECK-NEXT:    [[OR_COND:%.*]] = or i1 [[FCMP]], [[SCMP]]
++; CHECK-NEXT:    br i1 [[OR_COND]], label %[[EXIT:.*]], label %[[LATCH]]
++; CHECK:       [[LATCH]]:
++; CHECK-NEXT:    [[BOUND:%.*]] = icmp ult i32 [[I_NEXT]], 128
++; CHECK-NEXT:    br i1 [[BOUND]], label %[[LOOP]], label %[[EXIT]]
++; CHECK:       [[EXIT]]:
++; CHECK-NEXT:    [[RES:%.*]] = phi i32 [ [[I]], %[[LOOP]] ], [ [[I_NEXT]], %[[LATCH]] ]
++; CHECK-NEXT:    ret i32 [[RES]]
++;
++entry:
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %latch ]
++  %n = phi i32 [ 0, %entry ], [ %n.next, %latch ]
++  %n.next = add nuw nsw i32 %n, 1
++  %late = icmp ugt i32 %n, 2
++  %f = select i1 %late, float 0x3800000000000000, float 0.000000e+00
++  %fcmp = fcmp une float %f, 0.000000e+00
++  br i1 %fcmp, label %exit, label %guard
++
++guard:
++  %scmp = icmp eq i32 %i, %stop
++  br i1 %scmp, label %exit, label %latch
++
++latch:
++  %i.next = add nuw nsw i32 %i, 1
++  %bound = icmp ult i32 %i.next, 128
++  br i1 %bound, label %loop, label %exit
++
++exit:
++  %res = phi i32 [ %i, %loop ], [ %i, %guard ], [ %i.next, %latch ]
++  ret i32 %res
++}
++
++define i32 @denormal_vector_any(i32 %stop) #0 {
++; CHECK-LABEL: define i32 @denormal_vector_any(
++; CHECK-SAME: i32 [[STOP:%.*]]) #[[ATTR0]] {
++; CHECK-NEXT:  [[ENTRY:.*]]:
++; CHECK-NEXT:    br label %[[LOOP:.*]]
++; CHECK:       [[LOOP]]:
++; CHECK-NEXT:    [[I:%.*]] = phi i32 [ 0, %[[ENTRY]] ], [ [[I_NEXT:%.*]], %[[LATCH:.*]] ]
++; CHECK-NEXT:    [[F:%.*]] = phi <2 x float> [ <float 0x3820000000000000, float 0.000000e+00>, %[[ENTRY]] ], [ [[F_NEXT:%.*]], %[[LATCH]] ]
++; CHECK-NEXT:    [[F_NEXT]] = fmul <2 x float> [[F]], <float 5.000000e-01, float 1.000000e+00>
++; CHECK-NEXT:    [[SCALEDV:%.*]] = fmul <2 x float> [[F_NEXT]], <float 0x47D0000000000000, float 1.000000e+00>
++; CHECK-NEXT:    [[BITS:%.*]] = bitcast <2 x float> [[SCALEDV]] to i64
++; CHECK-NEXT:    [[FCMP:%.*]] = icmp eq i64 [[BITS]], 1056964608
++; CHECK-NEXT:    [[SCMP:%.*]] = icmp eq i32 [[I]], [[STOP]]
++; CHECK-NEXT:    [[OR_COND:%.*]] = or i1 [[FCMP]], [[SCMP]]
++; CHECK-NEXT:    br i1 [[OR_COND]], label %[[EXIT:.*]], label %[[LATCH]]
++; CHECK:       [[LATCH]]:
++; CHECK-NEXT:    [[I_NEXT]] = add nuw nsw i32 [[I]], 1
++; CHECK-NEXT:    [[BOUND:%.*]] = icmp ult i32 [[I_NEXT]], 128
++; CHECK-NEXT:    br i1 [[BOUND]], label %[[LOOP]], label %[[EXIT]]
++; CHECK:       [[EXIT]]:
++; CHECK-NEXT:    [[RES:%.*]] = phi i32 [ [[I]], %[[LOOP]] ], [ [[I_NEXT]], %[[LATCH]] ]
++; CHECK-NEXT:    ret i32 [[RES]]
++;
++entry:
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %latch ]
++  %f = phi <2 x float> [ <float 0x3820000000000000, float 0.000000e+00>, %entry ], [ %f.next, %latch ]
++  %f.next = fmul <2 x float> %f, <float 5.000000e-01, float 1.000000e+00>
++  %scaledv = fmul <2 x float> %f.next, <float 0x47D0000000000000, float 1.000000e+00>
++  %bits = bitcast <2 x float> %scaledv to i64
++  %fcmp = icmp eq i64 %bits, 1056964608
++  br i1 %fcmp, label %exit, label %guard
++
++guard:
++  %scmp = icmp eq i32 %i, %stop
++  br i1 %scmp, label %exit, label %latch
++
++latch:
++  %i.next = add nuw nsw i32 %i, 1
++  %bound = icmp ult i32 %i.next, 128
++  br i1 %bound, label %loop, label %exit
++
++exit:
++  %res = phi i32 [ %i, %loop ], [ %i, %guard ], [ %i.next, %latch ]
++  ret i32 %res
++}
++
++define i32 @denormal_fpext_any(i32 %stop) #0 {
++; CHECK-LABEL: define i32 @denormal_fpext_any(
++; CHECK-SAME: i32 [[STOP:%.*]]) #[[ATTR0]] {
++; CHECK-NEXT:  [[ENTRY:.*]]:
++; CHECK-NEXT:    br label %[[LOOP:.*]]
++; CHECK:       [[LOOP]]:
++; CHECK-NEXT:    [[I:%.*]] = phi i32 [ 0, %[[ENTRY]] ], [ [[I_NEXT:%.*]], %[[LATCH:.*]] ]
++; CHECK-NEXT:    [[I_NEXT]] = add i32 [[I]], 1
++; CHECK-NEXT:    [[LATE:%.*]] = icmp ugt i32 [[I]], 2
++; CHECK-NEXT:    [[F:%.*]] = select i1 [[LATE]], float 0x3800000000000000, float 0.000000e+00
++; CHECK-NEXT:    [[D:%.*]] = fpext float [[F]] to double
++; CHECK-NEXT:    [[FCMP:%.*]] = fcmp une double [[D]], 0.000000e+00
++; CHECK-NEXT:    [[SCMP:%.*]] = icmp eq i32 [[I]], [[STOP]]
++; CHECK-NEXT:    [[OR_COND:%.*]] = or i1 [[FCMP]], [[SCMP]]
++; CHECK-NEXT:    br i1 [[OR_COND]], label %[[EXIT:.*]], label %[[LATCH]]
++; CHECK:       [[LATCH]]:
++; CHECK-NEXT:    [[BOUND:%.*]] = icmp ult i32 [[I_NEXT]], 128
++; CHECK-NEXT:    br i1 [[BOUND]], label %[[LOOP]], label %[[EXIT]]
++; CHECK:       [[EXIT]]:
++; CHECK-NEXT:    [[RES:%.*]] = phi i32 [ [[I]], %[[LOOP]] ], [ [[I_NEXT]], %[[LATCH]] ]
++; CHECK-NEXT:    ret i32 [[RES]]
++;
++entry:
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %latch ]
++  %n = phi i32 [ 0, %entry ], [ %n.next, %latch ]
++  %n.next = add nuw nsw i32 %n, 1
++  %late = icmp ugt i32 %n, 2
++  %f = select i1 %late, float 0x3800000000000000, float 0.000000e+00
++  %d = fpext float %f to double
++  %fcmp = fcmp une double %d, 0.000000e+00
++  br i1 %fcmp, label %exit, label %guard
++
++guard:
++  %scmp = icmp eq i32 %i, %stop
++  br i1 %scmp, label %exit, label %latch
++
++latch:
++  %i.next = add nuw nsw i32 %i, 1
++  %bound = icmp ult i32 %i.next, 128
++  br i1 %bound, label %loop, label %exit
++
++exit:
++  %res = phi i32 [ %i, %loop ], [ %i, %guard ], [ %i.next, %latch ]
++  ret i32 %res
++}
++
++define i32 @denormal_fptrunc_any(i32 %stop) #0 {
++; CHECK-LABEL: define i32 @denormal_fptrunc_any(
++; CHECK-SAME: i32 [[STOP:%.*]]) #[[ATTR0]] {
++; CHECK-NEXT:  [[ENTRY:.*]]:
++; CHECK-NEXT:    br label %[[LOOP:.*]]
++; CHECK:       [[LOOP]]:
++; CHECK-NEXT:    [[I:%.*]] = phi i32 [ 0, %[[ENTRY]] ], [ [[I_NEXT:%.*]], %[[LATCH:.*]] ]
++; CHECK-NEXT:    [[I_NEXT]] = add i32 [[I]], 1
++; CHECK-NEXT:    [[LATE:%.*]] = icmp ugt i32 [[I]], 2
++; CHECK-NEXT:    [[D:%.*]] = select i1 [[LATE]], double 0x3730000000000000, double 0.000000e+00
++; CHECK-NEXT:    [[F:%.*]] = fptrunc double [[D]] to float
++; CHECK-NEXT:    [[BITS:%.*]] = bitcast float [[F]] to i32
++; CHECK-NEXT:    [[FCMP:%.*]] = icmp ne i32 [[BITS]], 0
++; CHECK-NEXT:    [[SCMP:%.*]] = icmp eq i32 [[I]], [[STOP]]
++; CHECK-NEXT:    [[OR_COND:%.*]] = or i1 [[FCMP]], [[SCMP]]
++; CHECK-NEXT:    br i1 [[OR_COND]], label %[[EXIT:.*]], label %[[LATCH]]
++; CHECK:       [[LATCH]]:
++; CHECK-NEXT:    [[BOUND:%.*]] = icmp ult i32 [[I_NEXT]], 128
++; CHECK-NEXT:    br i1 [[BOUND]], label %[[LOOP]], label %[[EXIT]]
++; CHECK:       [[EXIT]]:
++; CHECK-NEXT:    [[RES:%.*]] = phi i32 [ [[I]], %[[LOOP]] ], [ [[I_NEXT]], %[[LATCH]] ]
++; CHECK-NEXT:    ret i32 [[RES]]
++;
++entry:
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %latch ]
++  %n = phi i32 [ 0, %entry ], [ %n.next, %latch ]
++  %n.next = add nuw nsw i32 %n, 1
++  %late = icmp ugt i32 %n, 2
++  %d = select i1 %late, double 0x3730000000000000, double 0.000000e+00
++  %f = fptrunc double %d to float
++  %bits = bitcast float %f to i32
++  %fcmp = icmp ne i32 %bits, 0
++  br i1 %fcmp, label %exit, label %guard
++
++guard:
++  %scmp = icmp eq i32 %i, %stop
++  br i1 %scmp, label %exit, label %latch
++
++latch:
++  %i.next = add nuw nsw i32 %i, 1
++  %bound = icmp ult i32 %i.next, 128
++  br i1 %bound, label %loop, label %exit
++
++exit:
++  %res = phi i32 [ %i, %loop ], [ %i, %guard ], [ %i.next, %latch ]
++  ret i32 %res
++}
++
++define i32 @denormal_fmul_preserve(i32 %stop) #1 {
++; CHECK-LABEL: define i32 @denormal_fmul_preserve(
++; CHECK-SAME: i32 [[STOP:%.*]]) #[[ATTR1:[0-9]+]] {
++; CHECK-NEXT:  [[ENTRY:.*]]:
++; CHECK-NEXT:    br label %[[LOOP:.*]]
++; CHECK:       [[LOOP]]:
++; CHECK-NEXT:    [[I:%.*]] = phi i32 [ 0, %[[ENTRY]] ], [ [[I_NEXT:%.*]], %[[LATCH:.*]] ]
++; CHECK-NEXT:    [[F:%.*]] = phi float [ 0x3820000000000000, %[[ENTRY]] ], [ [[F_NEXT:%.*]], %[[LATCH]] ]
++; CHECK-NEXT:    [[F_NEXT]] = fmul float [[F]], 5.000000e-01
++; CHECK-NEXT:    [[SCALED:%.*]] = fmul float [[F_NEXT]], 0x47D0000000000000
++; CHECK-NEXT:    [[FCMP:%.*]] = fcmp oeq float [[SCALED]], 5.000000e-01
++; CHECK-NEXT:    [[SCMP:%.*]] = icmp eq i32 [[I]], [[STOP]]
++; CHECK-NEXT:    [[OR_COND:%.*]] = or i1 [[FCMP]], [[SCMP]]
++; CHECK-NEXT:    br i1 [[OR_COND]], label %[[EXIT:.*]], label %[[LATCH]]
++; CHECK:       [[LATCH]]:
++; CHECK-NEXT:    [[I_NEXT]] = add nuw nsw i32 [[I]], 1
++; CHECK-NEXT:    br i1 true, label %[[LOOP]], label %[[EXIT]]
++; CHECK:       [[EXIT]]:
++; CHECK-NEXT:    [[RES:%.*]] = phi i32 [ [[I]], %[[LOOP]] ], [ [[I_NEXT]], %[[LATCH]] ]
++; CHECK-NEXT:    ret i32 [[RES]]
++;
++entry:
++  br label %loop
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %latch ]
++  %f = phi float [ 0x3820000000000000, %entry ], [ %f.next, %latch ]
++  %f.next = fmul float %f, 5.000000e-01
++  %scaled = fmul float %f.next, 0x47D0000000000000
++  %fcmp = fcmp oeq float %scaled, 5.000000e-01
++  br i1 %fcmp, label %exit, label %guard
++
++guard:
++  %scmp = icmp eq i32 %i, %stop
++  br i1 %scmp, label %exit, label %latch
++
++latch:
++  %i.next = add nuw nsw i32 %i, 1
++  %bound = icmp ult i32 %i.next, 128
++  br i1 %bound, label %loop, label %exit
++
++exit:
++  %res = phi i32 [ %i, %loop ], [ %i, %guard ], [ %i.next, %latch ]
++  ret i32 %res
++}
++
++attributes #0 = { "fp32-denorm-mode"="any" }
++attributes #1 = { "fp32-denorm-mode"="preserve" }

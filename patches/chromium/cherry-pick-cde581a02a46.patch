@@ -1,0 +1,436 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Colin Blundell <blundell@chromium.org>
+Date: Wed, 18 Nov 2026 02:16:35 -0800
+Subject: [Blink] Add GPUCanvasContext::PaintRenderingResultsToSnapshot unit
+ test
+
+Adds a GPUCanvasContextTest fixture and unit test exercising the
+current behavior of GPUCanvasContext::PaintRenderingResultsToSnapshot()
+across its error/fallback cases (before getCurrentTexture(), when
+CopyTextureToResourceProvider() fails, when the GPUDevice is destroyed,
+and after unconfigure()), in preparation for rationalizing error
+handling in a followup CL.
+
+Bug: 352263194, 585617234
+Change-Id: I5067a0dc53d63905d0767662e2ba02abfd38640f
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8815424
+Reviewed-by: Vasiliy Telezhnikov <vasilyt@chromium.org>
+Commit-Queue: Colin Blundell <blundell@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1747828}
+
+Electron adaptation notes (43-x-y):
+- gpu_canvas_context_test.cc: DawnTestingCommandSerializer
+  (platform/graphics/gpu/dawn_command_serializers.h) comes from the later
+  "spanified Dawn wire APIs" refactor (91639b0335322) that is not on this
+  branch; embedded an equivalent minimal dawn::wire::CommandSerializer (the
+  same helper this branch's webgpu_swap_buffer_provider_test.cc uses) under
+  that name in the test instead.
+- platform/BUILD.gn: the unittest source list on this branch contains
+  webgpu_resource_provider_cache_test.cc rather than
+  webgpu_shared_image_cache_test.cc; the native test support files were moved
+  to the test_support target under use_dawn as upstream.
+
+diff --git a/third_party/blink/renderer/modules/webgpu/BUILD.gn b/third_party/blink/renderer/modules/webgpu/BUILD.gn
+index 0a53ff8538277c5eb6625661f2da7748b512808d..87d8f1eaf15272618f3a292410bb481fa4050e4d 100644
+--- a/third_party/blink/renderer/modules/webgpu/BUILD.gn
++++ b/third_party/blink/renderer/modules/webgpu/BUILD.gn
+@@ -135,4 +135,9 @@ source_set("unit_tests") {
+     "//third_party/blink/renderer/modules",
+     "//third_party/blink/renderer/platform:test_support",
+   ]
++
++  if (use_dawn) {
++    sources += [ "gpu_canvas_context_test.cc" ]
++    deps += [ "//third_party/dawn/src/dawn/wire" ]
++  }
+ }
+diff --git a/third_party/blink/renderer/modules/webgpu/DEPS b/third_party/blink/renderer/modules/webgpu/DEPS
+index 37d348789ec198ccf551d4b7825b6816342ab480..d5e32622fc6f4388cd333fc7978911fa0c56e1e8 100644
+--- a/third_party/blink/renderer/modules/webgpu/DEPS
++++ b/third_party/blink/renderer/modules/webgpu/DEPS
+@@ -20,3 +20,9 @@ include_rules = [
+     "+media/renderers/paint_canvas_video_renderer.h",
+     "+services/metrics/public/cpp/ukm_builders.h",
+ ]
++
++specific_include_rules = {
++    ".*_test\\.cc": [
++        "+components/viz/test/test_context_provider.h",
++    ],
++}
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.h b/third_party/blink/renderer/modules/webgpu/gpu_adapter.h
+index 3c6f39ff5928b631b58936680d9edd6657608c70..1ef05dc729a71a6d1f499165a4bf939dc8bbe928 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.h
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.h
+@@ -10,6 +10,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/modules/modules_export.h"
+ #include "third_party/blink/renderer/modules/webgpu/dawn_object.h"
+ #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+@@ -24,7 +25,8 @@ class GPURequestAdapterOptions;
+ class GPUSupportedFeatures;
+ class GPUSupportedLimits;
+ 
+-class GPUAdapter final : public ScriptWrappable, DawnObject<wgpu::Adapter> {
++class MODULES_EXPORT GPUAdapter final : public ScriptWrappable,
++                                        DawnObject<wgpu::Adapter> {
+   DEFINE_WRAPPERTYPEINFO();
+ 
+  public:
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.h b/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.h
+index 21bdc6f8a2e90acdab38c1a521200d1f96836867..bed7cbb47960c5dafa88b9d0f199cf8cc6a33211 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.h
++++ b/third_party/blink/renderer/modules/webgpu/gpu_canvas_context.h
+@@ -10,6 +10,7 @@
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_gpu_canvas_alpha_mode.h"
+ #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
+ #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context_factory.h"
++#include "third_party/blink/renderer/modules/modules_export.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
+ #include "third_party/blink/renderer/platform/bindings/union_base.h"
+@@ -31,9 +32,10 @@ class V8UnionHTMLCanvasElementOrOffscreenCanvas;
+ 
+ // A GPUCanvasContext does little by itself and basically just binds a canvas
+ // and a GPUSwapChain together and forwards calls from one to the other.
+-class GPUCanvasContext : public ScriptWrappable,
+-                         public CanvasRenderingContext,
+-                         public WebGPUSwapBufferProvider::Client {
++class MODULES_EXPORT GPUCanvasContext
++    : public ScriptWrappable,
++      public CanvasRenderingContext,
++      public WebGPUSwapBufferProvider::Client {
+   DEFINE_WRAPPERTYPEINFO();
+ 
+  public:
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_canvas_context_test.cc b/third_party/blink/renderer/modules/webgpu/gpu_canvas_context_test.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..1fa6e96cdf7dd79e8024572ea9595c1a3e3e1367
+--- /dev/null
++++ b/third_party/blink/renderer/modules/webgpu/gpu_canvas_context_test.cc
+@@ -0,0 +1,260 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "third_party/blink/renderer/modules/webgpu/gpu_canvas_context.h"
++
++#include <dawn/dawn_proc.h>
++#include <dawn/wire/WireClient.h>
++#include <dawn/wire/WireServer.h>
++
++#include <array>
++#include <memory>
++#include <utility>
++
++#include "base/memory/raw_ptr.h"
++#include "components/viz/test/test_context_provider.h"
++#include "gpu/command_buffer/client/webgpu_interface_stub.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
++#include "third_party/blink/renderer/bindings/modules/v8/v8_gpu_canvas_configuration.h"
++#include "third_party/blink/renderer/bindings/modules/v8/v8_gpu_device_descriptor.h"
++#include "third_party/blink/renderer/bindings/modules/v8/v8_gpu_request_adapter_options.h"
++#include "third_party/blink/renderer/bindings/modules/v8/v8_gpu_texture_format.h"
++#include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "third_party/blink/renderer/core/frame/navigator.h"
++#include "third_party/blink/renderer/core/html/canvas/canvas_context_creation_attributes_core.h"
++#include "third_party/blink/renderer/core/html/canvas/canvas_performance_monitor.h"
++#include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
++#include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
++#include "third_party/blink/renderer/modules/webgpu/gpu.h"
++#include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
++#include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
++#include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "third_party/blink/renderer/platform/graphics/gpu/dawn_control_client_holder.h"
++#include "third_party/blink/renderer/platform/graphics/gpu/drawing_buffer_test_helpers.h"
++#include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
++#include "third_party/blink/renderer/platform/graphics/gpu/webgpu_native_test_support.h"
++#include "third_party/blink/renderer/platform/graphics/test/gpu_compositing_test_platform.h"
++#include "third_party/blink/renderer/platform/graphics/test/gpu_test_utils.h"
++#include "third_party/blink/renderer/platform/testing/task_environment.h"
++#include "third_party/blink/renderer/platform/testing/testing_platform_support.h"
++
++namespace blink {
++
++namespace {
++
++// Minimal dawn::wire::CommandSerializer that forwards flushed commands to a
++// CommandHandler. Equivalent to upstream's DawnTestingCommandSerializer, which
++// is not available on this branch.
++class DawnTestingCommandSerializer : public dawn::wire::CommandSerializer {
++ public:
++  size_t GetMaximumAllocationSize() const override {
++    return (buf_.size() * sizeof(decltype(buf_)::value_type));
++  }
++
++  void SetHandler(dawn::wire::CommandHandler* handler) { handler_ = handler; }
++
++  void* GetCmdSpace(size_t size) override {
++    if (size > (buf_.size() * sizeof(decltype(buf_)::value_type))) {
++      return nullptr;
++    }
++    if ((buf_.size() * sizeof(decltype(buf_)::value_type)) - size < offset_) {
++      if (!Flush()) {
++        return nullptr;
++      }
++    }
++    char* result = &buf_[offset_];
++    offset_ += size;
++    return result;
++  }
++
++  bool Flush() override {
++    if (!handler_) {
++      offset_ = 0;
++      return false;
++    }
++    bool success = handler_->HandleCommands(buf_.data(), offset_) != nullptr;
++    offset_ = 0;
++    return success;
++  }
++
++ private:
++  size_t offset_ = 0;
++  std::array<char, 1024 * 1024> buf_;
++  raw_ptr<dawn::wire::CommandHandler> handler_ = nullptr;
++};
++
++}  // namespace
++
++namespace {
++
++class GPUCanvasContextTest : public testing::Test {
++ protected:
++  void SetUp() override {
++    test_context_provider_ = viz::TestContextProvider::CreateRaster();
++    InitializeSharedGpuContext(test_context_provider_.get());
++
++    c2s_serializer_.SetHandler(&wire_server_);
++    s2c_serializer_.SetHandler(&wire_client_);
++#if !BUILDFLAG(USE_DAWN)
++    dawnProcSetProcs(&dawn::wire::client::GetProcs());
++#endif
++
++    wgpu::InstanceDescriptor instance_desc = {};
++    auto reservation = wire_client_.ReserveInstance(
++        reinterpret_cast<WGPUInstanceDescriptor*>(&instance_desc));
++
++    WGPUInstance native_instance = MakeNativeWGPUInstance();
++    wire_server_.InjectInstance(native_instance, reservation.handle);
++    GetDawnNativeProcs().instanceRelease(native_instance);
++
++    instance_ = wgpu::Instance::Acquire(reservation.instance);
++
++    wgpu::RequestAdapterOptions options = {
++        .backendType = wgpu::BackendType::Null,
++    };
++    instance_.RequestAdapter(
++        &options, wgpu::CallbackMode::AllowSpontaneous,
++        [&](wgpu::RequestAdapterStatus, wgpu::Adapter adapter,
++            wgpu::StringView) { adapter_handle_ = std::move(adapter); });
++    ASSERT_TRUE(c2s_serializer_.Flush());
++    ASSERT_TRUE(s2c_serializer_.Flush());
++    ASSERT_NE(adapter_handle_, nullptr);
++
++    wgpu::DeviceDescriptor device_desc = {};
++    adapter_handle_.RequestDevice(
++        &device_desc, wgpu::CallbackMode::AllowSpontaneous,
++        [&](wgpu::RequestDeviceStatus, wgpu::Device device, wgpu::StringView) {
++          device_handle_ = std::move(device);
++        });
++    ASSERT_TRUE(c2s_serializer_.Flush());
++    ASSERT_TRUE(s2c_serializer_.Flush());
++    ASSERT_NE(device_handle_, nullptr);
++
++    page_holder_ = std::make_unique<DummyPageHolder>(gfx::Size(800, 600));
++    page_holder_->GetDocument()
++        .documentElement()
++        ->SetInnerHTMLWithoutTrustedTypes(
++            "<body><canvas id='c' width='10' height='10'></canvas></body>");
++    canvas_ = To<HTMLCanvasElement>(
++        page_holder_->GetDocument().getElementById(AtomicString("c")));
++    ASSERT_NE(canvas_, nullptr);
++  }
++
++  void TearDown() override {
++    CanvasRenderingContext::GetCanvasPerformanceMonitor().ResetForTesting();
++    canvas_ = nullptr;
++    page_holder_.reset();
++    device_handle_ = nullptr;
++    adapter_handle_ = nullptr;
++    instance_ = nullptr;
++    c2s_serializer_.SetHandler(nullptr);
++    s2c_serializer_.SetHandler(nullptr);
++    SharedGpuContext::Reset();
++  }
++
++  std::tuple<GPUCanvasContext*,
++             GPUDevice*,
++             scoped_refptr<DawnControlClientHolder>>
++  CreateConfiguredContext(V8TestingScope& v8_test_scope) {
++    ExecutionContext* execution_context =
++        ExecutionContext::From(v8_test_scope.GetScriptState());
++    Navigator* navigator = page_holder_->GetFrame().DomWindow()->navigator();
++    auto* gpu = MakeGarbageCollected<GPU>(*navigator);
++
++    auto provider = std::make_unique<WebGraphicsContext3DProviderForTests>(
++        std::make_unique<gpu::webgpu::WebGPUInterfaceStub>());
++    auto dawn_control_client = DawnControlClientHolder::Create(
++        std::move(provider),
++        execution_context->GetTaskRunner(TaskType::kWebGPU));
++    gpu->SetDawnControlClientHolderForTesting(dawn_control_client);
++
++    auto* adapter = MakeGarbageCollected<GPUAdapter>(
++        gpu, adapter_handle_, dawn_control_client,
++        GPURequestAdapterOptions::Create());
++    auto* device = MakeGarbageCollected<GPUDevice>(
++        execution_context, dawn_control_client, adapter, String());
++    device->Initialize(device_handle_, GPUDeviceDescriptor::Create(),
++                       /*lost_info=*/nullptr);
++
++    CanvasContextCreationAttributesCore attrs;
++    auto* context = static_cast<GPUCanvasContext*>(
++        canvas_->GetCanvasRenderingContext(execution_context, "webgpu", attrs));
++    EXPECT_NE(context, nullptr);
++
++    auto* config = GPUCanvasConfiguration::Create();
++    config->setDevice(device);
++    config->setFormat(V8GPUTextureFormat::Enum::kRgba8Unorm);
++    DummyExceptionStateForTesting exception_state;
++    context->configure(config, exception_state);
++    EXPECT_FALSE(exception_state.HadException());
++
++    return {context, device, dawn_control_client};
++  }
++
++  test::TaskEnvironment task_environment_;
++  ScopedTestingPlatformSupport<GpuCompositingTestPlatform> platform_;
++  scoped_refptr<viz::TestContextProvider> test_context_provider_;
++
++  DawnTestingCommandSerializer c2s_serializer_;
++  DawnTestingCommandSerializer s2c_serializer_;
++  dawn::wire::WireClient wire_client_{{.serializer = &c2s_serializer_}};
++  dawn::wire::WireServer wire_server_{{.procs = &GetDawnNativeProcs(),
++                                       .serializer = &s2c_serializer_,
++                                       .useSpontaneousCallbacks = true}};
++  wgpu::Instance instance_;
++  wgpu::Adapter adapter_handle_;
++  wgpu::Device device_handle_;
++
++  std::unique_ptr<DummyPageHolder> page_holder_;
++  Persistent<HTMLCanvasElement> canvas_;
++};
++
++TEST_F(GPUCanvasContextTest, PaintRenderingResultsToSnapshotErrorCases) {
++  V8TestingScope v8_test_scope;
++  auto [context, device, dawn_control_client] =
++      CreateConfiguredContext(v8_test_scope);
++
++  // Before getCurrentTexture() is called, there is no texture to copy from.
++  // Currently, PaintRenderingResultsToSnapshot() returns a snapshot of the
++  // uncleared resource provider (except on Linux for kFrontBuffer).
++  EXPECT_NE(context->PaintRenderingResultsToSnapshot(kBackBuffer), nullptr);
++#if BUILDFLAG(IS_LINUX)
++  EXPECT_EQ(context->PaintRenderingResultsToSnapshot(kFrontBuffer), nullptr);
++#else
++  EXPECT_NE(context->PaintRenderingResultsToSnapshot(kFrontBuffer), nullptr);
++#endif
++
++  // Simulate WebGPU context destruction so that getCurrentTexture() produces
++  // an error texture and CopyTextureToResourceProvider() fails.
++  dawn_control_client->Destroy();
++  DummyExceptionStateForTesting exception_state;
++  ASSERT_NE(context->getCurrentTexture(v8_test_scope.GetScriptState(),
++                                       exception_state),
++            nullptr);
++  ASSERT_FALSE(exception_state.HadException());
++
++  // Currently, when CopyTextureToResourceProvider() fails,
++  // PaintRenderingResultsToSnapshot() still returns a snapshot of the resource
++  // provider.
++  EXPECT_NE(context->PaintRenderingResultsToSnapshot(kBackBuffer), nullptr);
++
++  // When the GPUDevice is destroyed while the context is configured,
++  // PaintRenderingResultsToSnapshot() clears the resource provider and returns
++  // a valid fallback snapshot.
++  device->destroy(v8_test_scope.GetIsolate());
++  EXPECT_NE(context->PaintRenderingResultsToSnapshot(kBackBuffer), nullptr);
++
++  // Currently, once the context is unconfigured,
++  // PaintRenderingResultsToSnapshot() still returns a snapshot from the cached
++  // resource provider.
++  context->unconfigure();
++  EXPECT_NE(context->PaintRenderingResultsToSnapshot(kBackBuffer), nullptr);
++}
++
++}  // namespace
++
++}  // namespace blink
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_device.h b/third_party/blink/renderer/modules/webgpu/gpu_device.h
+index 021feeda85e8906fae23fe4ddb5a5c4c1db3277f..da141be0fcb9f31a0304cb0ab14b20fe3aee4459 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_device.h
++++ b/third_party/blink/renderer/modules/webgpu/gpu_device.h
+@@ -14,6 +14,7 @@
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_gpu_texture_format.h"
+ #include "third_party/blink/renderer/core/dom/events/event_target.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
++#include "third_party/blink/renderer/modules/modules_export.h"
+ #include "third_party/blink/renderer/modules/webgpu/dawn_object.h"
+ #include "third_party/blink/renderer/platform/graphics/gpu/webgpu_callback.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+@@ -70,9 +71,9 @@ enum class GPUSingletonWarning {
+   kCount,  // Must be last
+ };
+ 
+-class GPUDevice final : public EventTarget,
+-                        public ExecutionContextClient,
+-                        public DawnObject<wgpu::Device> {
++class MODULES_EXPORT GPUDevice final : public EventTarget,
++                                       public ExecutionContextClient,
++                                       public DawnObject<wgpu::Device> {
+   DEFINE_WRAPPERTYPEINFO();
+   USING_PRE_FINALIZER(GPUDevice, Dispose);
+ 
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index 977ddc19b62f618d85ffe50fbf5686e695033f89..7843d720c7ce8ecc98d0d35b1baf827eb2ba86c9 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -2088,6 +2088,13 @@ static_library("test_support") {
+     ]
+   }
+ 
++  if (use_dawn) {
++    sources += [
++      "graphics/gpu/webgpu_native_test_support.cc",
++      "graphics/gpu/webgpu_native_test_support.h",
++    ]
++  }
++
+   configs += [
+     ":blink_platform_pch",
+     "//third_party/blink/renderer:config",
+@@ -2129,6 +2136,9 @@ static_library("test_support") {
+     "//third_party/blink/renderer/modules",
+     "//third_party/blink/renderer/platform/network:test_support",
+   ]
++  if (use_dawn) {
++    deps += [ "//third_party/dawn/src/dawn/native" ]
++  }
+   allow_circular_includes_from =
+       [ "//third_party/blink/renderer/platform/loader:test_support" ]
+ 
+@@ -2294,8 +2304,6 @@ source_set("blink_platform_unittests_sources") {
+     "graphics/gpu/drawing_buffer_test.cc",
+     "graphics/gpu/shared_gpu_context_test.cc",
+     "graphics/gpu/webgl_image_conversion_test.cc",
+-    "graphics/gpu/webgpu_native_test_support.cc",
+-    "graphics/gpu/webgpu_native_test_support.h",
+     "graphics/gpu/webgpu_resource_provider_cache_test.cc",
+     "graphics/graphics_context_test.cc",
+     "graphics/paint/cull_rect_test.cc",

@@ -1,0 +1,207 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leszek Swirski <leszeks@chromium.org>
+Date: Fri, 6 Nov 2026 11:43:00 +0100
+Subject: [M150] [deoptimizer] Ensure materialized frame slots are HeapObjects
+
+Original change's description:
+> [deoptimizer] Ensure materialized frame slots are HeapObjects
+>
+> StandardFrames and TypedFrames share the stack slot at
+> kContextOrFrameTypeOffset, distinguishing a Context pointer from a
+> frame-type marker by whether the word is a HeapObject or a Smi. If a
+> previously materialized Context in the sandbox is corrupted in-place
+> into a Smi-valued HeapNumber before lazy deoptimization,
+> TranslatedValue::GetValue() unboxes it to a Smi, which can write a
+> frame-type marker into an unoptimized frame's context slot.
+>
+> SBXCHECK that the unoptimized frame's context slot in
+> PushTranslatedContext and all values materialized in
+> Deoptimizer::MaterializeHeapObjects are HeapObjects.
+>
+> TAG=agy
+> CONV=afba8481-2953-43f8-96ea-f77f55676397
+>
+> Fixed: 581085117
+> Change-Id: Ib3f922e6992b58cfd6548fdca90a4915ffe02def
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8754041
+> Reviewed-by: Patrick Thier <pthier@chromium.org>
+> Auto-Submit: Leszek Swirski <leszeks@chromium.org>
+> Commit-Queue: Leszek Swirski <leszeks@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#111745}
+
+(cherry picked from commit 63841e8e21919d9c385d11d135525c4221da460b)
+
+Bug: 590124556,581085117
+Change-Id: Ib3f922e6992b58cfd6548fdca90a4915ffe02def
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8862356
+Reviewed-by: Leszek Swirski <leszeks@chromium.org>
+Commit-Queue: Patrick Thier <pthier@chromium.org>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Reviewed-by: Patrick Thier <pthier@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.0@{#181}
+Cr-Branched-From: 0c6c73eea6994260f0a1d88469708360ea60c660-refs/heads/15.0.245@{#1}
+Cr-Branched-From: 03d64f40934c058cd1c6d7e5cead5b757a4faedd-refs/heads/main@{#107679}
+
+diff --git a/src/deoptimizer/deoptimizer.cc b/src/deoptimizer/deoptimizer.cc
+index 98f5e756db85a9a690f655fa4fd78bcb513b3480..49f41ba22d51c811f37507e9030a0fc7e47a5e39 100644
+--- a/src/deoptimizer/deoptimizer.cc
++++ b/src/deoptimizer/deoptimizer.cc
+@@ -178,11 +178,18 @@ class FrameWriter {
+     DebugPrintOutputValue(cp, "caller's constant_pool\n");
+   }
+ 
+-  void PushTranslatedValue(const TranslatedFrame::iterator& iterator,
+-                           const char* debug_hint = "") {
++  Tagged<Object> PushTranslatedValue(const TranslatedFrame::iterator& iterator,
++                                     const char* debug_hint = "") {
+     CHECK_GE(top_offset_, kSystemPointerSize);
+     top_offset_ -= kSystemPointerSize;
+-    WriteTranslatedValueAt(top_offset_, iterator, debug_hint);
++    return WriteTranslatedValueAt(top_offset_, iterator, debug_hint);
++  }
++
++  void PushTranslatedContext(const TranslatedFrame::iterator& iterator) {
++    Tagged<Object> obj = PushTranslatedValue(iterator, "context");
++    // The context slot of a StandardFrame shares its offset with the frame
++    // type marker of a TypedFrame, so it must never contain a Smi marker.
++    SBXCHECK(IsHeapObject(obj));
+   }
+ 
+   void PushFeedbackVectorForMaterialization(
+@@ -227,9 +234,9 @@ class FrameWriter {
+     return output_address;
+   }
+ 
+-  void WriteTranslatedValueAt(unsigned offset,
+-                              const TranslatedFrame::iterator& iterator,
+-                              const char* debug_hint) {
++  Tagged<Object> WriteTranslatedValueAt(
++      unsigned offset, const TranslatedFrame::iterator& iterator,
++      const char* debug_hint) {
+     Tagged<Object> obj = iterator->GetRawValue();
+     frame_->SetFrameSlot(offset, obj.ptr());
+     if (trace_scope_ != nullptr) {
+@@ -238,6 +245,7 @@ class FrameWriter {
+     }
+     deoptimizer_->QueueValueForMaterialization(output_address(offset), obj,
+                                                iterator);
++    return obj;
+   }
+ 
+   void DebugPrintOutputValue(intptr_t value, const char* debug_hint = "") {
+@@ -2174,7 +2182,7 @@ void Deoptimizer::DoComputeUnoptimizedFrame(TranslatedFrame* translated_frame,
+     }
+   }
+   // Read the context from the translations.
+-  frame_writer.PushTranslatedValue(context_pos, "context");
++  frame_writer.PushTranslatedContext(context_pos);
+ 
+   // The function was mentioned explicitly in the BEGIN_FRAME.
+   frame_writer.PushTranslatedValue(function_iterator, "function");
+@@ -3150,6 +3158,7 @@ void Deoptimizer::MaterializeHeapObjects() {
+ 
+   for (auto& materialization : values_to_materialize_) {
+     DirectHandle<Object> value = materialization.value_->GetValue();
++    SBXCHECK(IsHeapObject(*value));
+ 
+     if (verbose_tracing_enabled()) {
+       PrintF(trace_scope()->file(),
+diff --git a/test/mjsunit/sandbox/regress/regress-581085117.js b/test/mjsunit/sandbox/regress/regress-581085117.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..08d27176d90485df6b3b1377b4d24beb0123c611
+--- /dev/null
++++ b/test/mjsunit/sandbox/regress/regress-581085117.js
+@@ -0,0 +1,93 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --sandbox-testing --expose-gc --allow-natives-syntax
++
++const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
++const contextOffset = Sandbox.getFieldOffset(
++    Sandbox.getInstanceTypeIdFor('JS_FUNCTION'), 'context');
++const heapNumberMap = Sandbox.readObjectField(1.1, 0);
++const heapNumberValueOffset = Sandbox.getFieldOffset(
++    Sandbox.getInstanceTypeIdFor('HEAP_NUMBER_TYPE'), 'value');
++
++let shouldCorrupt = false;
++let savedContextAddr = 0;
++let savedContextWords = [];
++
++function inspectArguments() {
++  if (!shouldCorrupt) return;
++  // Reading inlinedCallee.arguments[0] materializes capturedClosure and its
++  // FunctionContext into MaterializedObjectStore and marks victim for lazy
++  // deoptimization.
++  const closure = inlinedCallee.arguments[0];
++  savedContextAddr = Sandbox.readObjectField(closure, contextOffset) - 1;
++  savedContextWords = [
++    memory.getUint32(savedContextAddr, true),
++    memory.getUint32(savedContextAddr + 4, true),
++    memory.getUint32(savedContextAddr + 8, true),
++  ];
++  // Corrupt the cached FunctionContext in-place into HeapNumber(1.0) so that
++  // lazy deoptimization attempts to unbox it to Smi(1) (raw word 2, matching
++  // the ENTRY frame marker) in victim's context stack slot.
++  memory.setFloat64(savedContextAddr + heapNumberValueOffset, 1, true);
++  memory.setUint32(savedContextAddr, heapNumberMap, true);
++}
++%NeverOptimizeFunction(inspectArguments);
++
++function inlinedCallee(closure) {
++  inspectArguments();
++  return 41;
++}
++
++function afterDeopt() {
++  if (!shouldCorrupt) return;
++  for (let i = 1; i < savedContextWords.length; ++i) {
++    memory.setUint32(savedContextAddr + i * 4, savedContextWords[i], true);
++  }
++  memory.setUint32(savedContextAddr, savedContextWords[0], true);
++  // Trigger stack scanning while victim's deoptimized interpreter frame is
++  // live.
++  gc();
++}
++%NeverOptimizeFunction(afterDeopt);
++
++function victim(value, callback, fakeFrame) {
++  let slot0 = 0;
++  let slot1 = fakeFrame;
++  fakeFrame = 0;
++  let slot2 = (value - 20) | 0;
++  let slot3 = 0;
++  function capturedClosure() {
++    return value;
++  }
++  const result = inlinedCallee(capturedClosure);
++  callback(slot0, slot1, slot2, slot3);
++  return result + 1;
++}
++
++// Construct a non-canonical Smi in slot1 pointing to a synthetic WASM_JSPI
++// exit frame whose saved stack pointer targets 0x414141410000.
++const carrier = new Array(128).fill(1.1);
++const elements = memory.getUint32(Sandbox.getAddressOf(carrier) + 8, true) - 1;
++const fakeOffset = elements + 0x100;
++const pointerBox = [{}, 'row'];
++const pointerElements =
++    memory.getUint32(Sandbox.getAddressOf(pointerBox) + 8, true) - 1;
++memory.setUint32(pointerElements + 8, fakeOffset, true);
++const fakeFrame = pointerBox[0];
++memory.setBigUint64(fakeOffset - 8, 54n, true);
++memory.setBigUint64(fakeOffset - 16, 0x414141410000n, true);
++memory.setBigUint64(fakeOffset - 24, 1n, true);
++memory.setBigUint64(fakeOffset - 32, 0n, true);
++memory.setBigUint64(fakeOffset - 40, 0n, true);
++
++%PrepareFunctionForOptimization(inlinedCallee);
++%PrepareFunctionForOptimization(victim);
++assertEquals(42, victim(17, afterDeopt, 0));
++assertEquals(42, victim(18, afterDeopt, 0));
++%OptimizeFunctionOnNextCall(victim);
++assertEquals(42, victim(17, afterDeopt, 0));
++
++shouldCorrupt = true;
++assertEquals(42, victim(20, afterDeopt, fakeFrame));

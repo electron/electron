@@ -1,0 +1,483 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Clemens Backes <clemensb@chromium.org>
+Date: Wed, 11 Nov 2026 15:12:59 +0000
+Subject: [wasm][streaming] Defer streaming completion to foreground task
+
+`AsyncCompileJob::StartForegroundTask` posts foreground compilation
+tasks as non-nestable so completion and instantiation callbacks never
+run nested inside an API interrupt (https://crrev.com/c/8211879).
+However, `AsyncStreamingProcessor::OnFinishedStream` and
+`AsyncStreamingProcessor::Deserialize` still called `FinishCompile` and
+`Failed` synchronously on the embedder call stack.
+
+We cannot unconditionally spawn a non-nestable foreground task on stream
+completion because Node.js (`DeserializeWasmModule`) relies on
+`WasmModuleCompilation::Finish` completing synchronously. Instead, add
+`AsyncCompileJob::DoImmediatelyOrDefer`, which finishes synchronously on
+the foreground thread unless the isolate is executing an API interrupt
+or JavaScript execution is disallowed (e.g. Blink's
+`ScriptForbiddenScope` during BFCache freeze).
+
+TAG=agy
+CONV=30cd6141-813c-4b7e-806f-de8410ec6f7b
+
+Bug: 580857997
+Change-Id: Icb7340a58c033f6cfea9fca1842708679ab0638b
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8726930
+Commit-Queue: Clemens Backes <clemensb@chromium.org>
+Reviewed-by: Jakob Kummerow <jkummerow@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112011}
+
+Electron adaptation notes (43-x-y):
+- Isolate::is_executing_api_interrupt() does not exist on this branch (introduced by 243aab221bb "[wasm][debug] Disallow relocatable memory growth during API interrupts", CL not picked). Inlined the minimal equivalent: an api_interrupt_depth_ counter maintained by an ApiInterruptScope in Isolate::InvokeApiInterruptCallbacks plus the is_executing_api_interrupt() accessor, identical to upstream.
+- Isolate::is_javascript_execution_allowed() does not exist here; DoImmediatelyOrDefer checks AllowJavascriptExecution/ThrowOnJavascriptExecution/DumpOnJavascriptExecution::IsAllowed(isolate) directly, which is the same condition (javascript_execution_assert && throws && dump). Added src/common/assert-scope.h include.
+- AsyncCompileJob::Fail/Failed() take no failure reason on this branch, so the two Fail call sites use DoImmediatelyOrDefer<AsyncCompileJob::Fail>() without arguments.
+- AsyncStreamingProcessor::Deserialize keeps this branch's wasm_deserialization_time TimedHistogramScope block (context drift).
+- The test lives in test/cctest/wasm/test-streaming-compilation.cc on this branch (git mapped the unittest diff onto it); the MockTaskRunner non-nestable queue changes and the FinishStreamInApiInterruptIsDeferred STREAM_TEST were applied there; two unrelated upstream-only tests that appeared as pre-image context were not imported.
+
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index 9eb9b4df16af3d818e75291bc42c7cf56632b472..a457006e56c0d36965fd9b70742f3674f97d502c 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -11,6 +11,7 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <fstream>
++#include <limits>
+ #include <memory>
+ #include <optional>
+ #include <sstream>
+@@ -2553,6 +2554,19 @@ void Isolate::RequestInterrupt(InterruptCallback callback, void* data) {
+ 
+ void Isolate::InvokeApiInterruptCallbacks() {
+   RCS_SCOPE(this, RuntimeCallCounterId::kInvokeApiInterruptCallbacks);
++  struct ApiInterruptScope {
++    explicit ApiInterruptScope(Isolate* isolate) : isolate_(isolate) {
++      DCHECK_LE(0, isolate_->api_interrupt_depth_);
++      DCHECK_LT(isolate_->api_interrupt_depth_,
++                std::numeric_limits<int>::max());
++      isolate_->api_interrupt_depth_++;
++    }
++    ~ApiInterruptScope() {
++      DCHECK_LT(0, isolate_->api_interrupt_depth_);
++      isolate_->api_interrupt_depth_--;
++    }
++    Isolate* const isolate_;
++  } scope{this};
+   // Note: callback below should be called outside of execution access lock.
+   while (true) {
+     InterruptEntry entry;
+diff --git a/src/execution/isolate.h b/src/execution/isolate.h
+index 9effcef9342303743652a137ee78cf9cce006c1b..c127aa478ca71c3ea0563cca7ff25f80cda3d78b 100644
+--- a/src/execution/isolate.h
++++ b/src/execution/isolate.h
+@@ -1126,6 +1126,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+ 
+   void RequestInterrupt(InterruptCallback callback, void* data);
+   void InvokeApiInterruptCallbacks();
++  bool is_executing_api_interrupt() const { return api_interrupt_depth_ > 0; }
+ 
+   void RequestInvalidateNoProfilingProtector();
+ 
+@@ -2791,6 +2792,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+ 
+   using InterruptEntry = std::pair<InterruptCallback, void*>;
+   std::queue<InterruptEntry> api_interrupts_queue_;
++  int api_interrupt_depth_ = 0;
+ 
+ #define GLOBAL_BACKING_STORE(type, name, initialvalue) type name##_;
+   ISOLATE_INIT_LIST(GLOBAL_BACKING_STORE)
+diff --git a/src/wasm/module-compiler.cc b/src/wasm/module-compiler.cc
+index 3fd454c6af5935eb4970a3bc8f75d6ce0b36ec53..450afd0288fb58192bea4028730683e4f046a18b 100644
+--- a/src/wasm/module-compiler.cc
++++ b/src/wasm/module-compiler.cc
+@@ -16,6 +16,7 @@
+ #include "src/base/platform/semaphore.h"
+ #include "src/base/platform/time.h"
+ #include "src/codegen/compiler.h"
++#include "src/common/assert-scope.h"
+ #include "src/compiler/wasm-compiler.h"
+ #include "src/debug/debug.h"
+ #include "src/handles/global-handles-inl.h"
+@@ -2829,6 +2830,28 @@ void AsyncCompileJob::DoSync(Args&&... args) {
+   StartForegroundTask();
+ }
+ 
++template <typename Step, typename... Args>
++void AsyncCompileJob::DoImmediatelyOrDefer(Args&&... args) {
++  NextStep<Step>(std::forward<Args>(args)...);
++  Isolate* isolate = isolate_specific_info_.isolate_;
++  DCHECK_EQ(isolate, Isolate::Current());
++  // We cannot unconditionally spawn a non-nestable foreground task here
++  // because Node.js relies on synchronous completion of
++  // WasmModuleCompilation::Finish (e.g. in DeserializeWasmModule). Only defer
++  // to a non-nestable foreground task when inside an API interrupt or when
++  // JavaScript execution is disallowed (such as Blink's ScriptForbiddenScope
++  // during BFCache freeze, see crbug.com/580857997).
++  if (!isolate->is_executing_api_interrupt() &&
++      AllowJavascriptExecution::IsAllowed(isolate) &&
++      ThrowOnJavascriptExecution::IsAllowed(isolate) &&
++      DumpOnJavascriptExecution::IsAllowed(isolate)) {
++    std::unique_ptr<CompileStep> step = std::move(step_);
++    step->Run(this, true);
++  } else {
++    StartForegroundTask();
++  }
++}
++
+ template <typename Step, typename... Args>
+ void AsyncCompileJob::DoAsync(Args&&... args) {
+   NextStep<Step>(std::forward<Args>(args)...);
+@@ -2971,21 +2994,38 @@ class AsyncCompileJob::PrepareNativeModule : public CompileStep {
+ //==========================================================================
+ class AsyncCompileJob::FinishCompilation : public CompileStep {
+  public:
+-  explicit FinishCompilation(std::shared_ptr<NativeModule> final_native_module)
+-      : final_native_module_(std::move(final_native_module)) {}
++  explicit FinishCompilation(
++      std::shared_ptr<NativeModule> final_native_module,
++      IndirectHandle<WasmModuleObject> deserialized_module_object = {})
++      : final_native_module_(std::move(final_native_module)),
++        deserialized_module_object_(deserialized_module_object) {}
++
++  ~FinishCompilation() override {
++    GlobalHandles::Destroy(deserialized_module_object_.location());
++  }
+ 
+  private:
+   void RunInForeground(AsyncCompileJob* job) override {
+     TRACE_COMPILE("(3) Compilation finished\n");
+-    DCHECK_EQ(job->isolate_specific_info_.isolate_, Isolate::Current());
++    Isolate* isolate = job->isolate_specific_info_.isolate_;
++    DCHECK_EQ(isolate, Isolate::Current());
++    DirectHandle<WasmModuleObject> deserialized_module_object;
++    if (!deserialized_module_object_.is_null()) {
++      deserialized_module_object =
++          direct_handle(*deserialized_module_object_, isolate);
++      GlobalHandles::Destroy(deserialized_module_object_.location());
++      deserialized_module_object_ = {};
++    }
+     // Then finalize and publish the generated module.
+     // This invalidates the {AsyncCompileJob}.
+-    bool cache_hit = final_native_module_ != job->new_native_module_;
+-    std::move(*job).FinishCompile(std::move(final_native_module_), {},
+-                                  cache_hit);
++    bool cache_hit = deserialized_module_object.is_null() &&
++                     final_native_module_ != job->new_native_module_;
++    std::move(*job).FinishCompile(std::move(final_native_module_),
++                                  deserialized_module_object, cache_hit);
+   }
+ 
+   std::shared_ptr<NativeModule> final_native_module_;
++  IndirectHandle<WasmModuleObject> deserialized_module_object_;
+ };
+ 
+ //==========================================================================
+@@ -3238,9 +3278,7 @@ void AsyncStreamingProcessor::OnFinishedStream(
+                                                   job_->compile_imports_);
+       owns_cache_entry_ = false;
+     }
+-    // Calling {Failed} will invalidate the {AsyncCompileJob} and delete {this}.
+-    HandleScope handle_scope(isolate);
+-    std::move(*job_).Failed();
++    job_->DoImmediatelyOrDefer<AsyncCompileJob::Fail>();
+     return;
+   }
+ 
+@@ -3274,13 +3312,6 @@ void AsyncStreamingProcessor::OnFinishedStream(
+     return;
+   }
+ 
+-  // We have to open a HandleScope and prepare the Context for
+-  // CreateNativeModule, PrepareRuntimeObjects and FinishCompile as this is a
+-  // callback from the embedder.
+-  HandleScope scope(isolate);
+-  SaveAndSwitchContext saved_context(
+-      isolate, *job_->isolate_specific_info_.native_context_);
+-
+   // Record the size of the wire bytes and the number of functions. In
+   // synchronous and asynchronous (non-streaming) compilation, this happens in
+   // {DecodeWasmModule}.
+@@ -3312,18 +3343,15 @@ void AsyncStreamingProcessor::OnFinishedStream(
+     final_native_module = GetWasmEngine()->UpdateNativeModuleCache(
+         failed, job_->new_native_module_, isolate);
+     owns_cache_entry_ = false;
+-    cache_hit = final_native_module != job_->new_native_module_;
+-    // We finally call {Failed} or {FinishCompile}, which will invalidate the
+-    // {AsyncCompileJob} and delete {this}.
+     if (failed) {
+-      std::move(*job_).Failed();
++      job_->DoImmediatelyOrDefer<AsyncCompileJob::Fail>();
+       return;
+     }
+   }
+ 
+   if (needs_finish) {
+-    std::move(*job_).FinishCompile(std::move(final_native_module), {},
+-                                   cache_hit);
++    job_->DoImmediatelyOrDefer<AsyncCompileJob::FinishCompilation>(
++        std::move(final_native_module));
+   }
+ }
+ 
+@@ -3353,8 +3381,8 @@ bool AsyncStreamingProcessor::Deserialize(
+     time_scope.emplace(isolate->counters()->wasm_deserialization_time(),
+                        isolate);
+   }
+-  // DeserializeNativeModule and FinishCompile assume that they are executed in
+-  // a HandleScope, and that a context is set on the isolate.
++  // DeserializeNativeModule assumes that it is executed in a HandleScope, and
++  // that a context is set on the isolate.
+   HandleScope scope(isolate);
+   SaveAndSwitchContext saved_context(
+       isolate, *job_->isolate_specific_info_.native_context_);
+@@ -3373,10 +3401,11 @@ bool AsyncStreamingProcessor::Deserialize(
+   Managed<NativeModule>::Ptr deserialized_native_module =
+       module_object->native_module();
+   job_->wire_bytes_ = ModuleWireBytes(deserialized_native_module->wire_bytes());
+-  // Calling {FinishCompile} deletes the {AsyncCompileJob} and {this}.
+-  std::move(*job_).FinishCompile(
+-      std::move(deserialized_native_module).as_shared_ptr(), module_object,
+-      false);
++  IndirectHandle<WasmModuleObject> global_module_object =
++      isolate->global_handles()->Create(*module_object);
++  job_->DoImmediatelyOrDefer<AsyncCompileJob::FinishCompilation>(
++      std::move(deserialized_native_module).as_shared_ptr(),
++      global_module_object);
+   return true;
+ }
+ 
+diff --git a/src/wasm/module-compiler.h b/src/wasm/module-compiler.h
+index 9f43f3b80acd89bfd86d5a9ff1b5cf7c352fefc3..3a9464dd7b47fd09c620f31180990826361c09e1 100644
+--- a/src/wasm/module-compiler.h
++++ b/src/wasm/module-compiler.h
+@@ -201,6 +201,11 @@ class AsyncCompileJob {
+             typename... Args>
+   void DoSync(Args&&... args);
+ 
++  // Switches to the compilation step {Step} and executes it immediately if
++  // allowed on the current stack, or starts a foreground task otherwise.
++  template <typename Step, typename... Args>
++  void DoImmediatelyOrDefer(Args&&... args);
++
+   // Switches to the compilation step {Step} and starts a background task to
+   // execute it.
+   template <typename Step, typename... Args>
+diff --git a/src/wasm/streaming-decoder.cc b/src/wasm/streaming-decoder.cc
+index d17d98d5cb26997a4ddd868301ec8b8aa0547547..5fc54ed46a9892a5f38566f44d213065632ea429 100644
+--- a/src/wasm/streaming-decoder.cc
++++ b/src/wasm/streaming-decoder.cc
+@@ -431,7 +431,13 @@ void AsyncStreamingDecoder::Finish(
+     // Call the embedder.
+     caching_callback(caching_interface);
+ 
+-    if (caching_interface.did_deserialize) return;
++    if (caching_interface.did_deserialize) {
++      DCHECK(stream_state_ == StreamState::kReceivingBytes ||
++             stream_state_ == StreamState::kDiscarded);
++      stream_state_ = StreamState::kFinished;
++      processor_.reset();
++      return;
++    }
+ 
+     // If we did not deserialize then `wire_bytes` still holds our owned copy.
+     DCHECK_EQ(total_length, bytes_copy.size());
+diff --git a/test/cctest/wasm/test-streaming-compilation.cc b/test/cctest/wasm/test-streaming-compilation.cc
+index e3febb7263688fcaa9f130bc91b0f627d803b259..b70c2eacdd7a8bd22e296648325650367a25c02b 100644
+--- a/test/cctest/wasm/test-streaming-compilation.cc
++++ b/test/cctest/wasm/test-streaming-compilation.cc
+@@ -59,6 +59,7 @@ class MockPlatform final : public TestPlatform {
+   bool IdleTasksEnabled(v8::Isolate* isolate) override { return false; }
+ 
+   void ExecuteTasks() { task_runner_->ExecuteTasks(); }
++  void ExecuteNestedTasks() { task_runner_->ExecuteNestedTasks(); }
+ 
+  private:
+   class MockTaskRunner final : public TaskRunner {
+@@ -71,7 +72,8 @@ class MockPlatform final : public TestPlatform {
+ 
+     void PostNonNestableTaskImpl(std::unique_ptr<Task> task,
+                                  const SourceLocation& location) override {
+-      PostTask(std::move(task));
++      base::MutexGuard lock_scope(&tasks_lock_);
++      non_nestable_tasks_.push(std::move(task));
+     }
+ 
+     void PostDelayedTaskImpl(std::unique_ptr<Task> task,
+@@ -100,12 +102,25 @@ class MockPlatform final : public TestPlatform {
+ 
+     // The test must call this repeatedly if delayed tasks were posted, until
+     // all such tasks have been executed.
+-    void ExecuteTasks() {
++    void ExecuteTasks() { ExecuteTasksImpl(/* include_non_nestable */ true); }
++
++    void ExecuteNestedTasks() {
++      ExecuteTasksImpl(/* include_non_nestable */ false);
++    }
++
++   private:
++    void ExecuteTasksImpl(bool include_non_nestable) {
+       std::queue<std::unique_ptr<v8::Task>> tasks;
+       while (true) {
+         {
+           base::MutexGuard lock_scope(&tasks_lock_);
+           tasks.swap(tasks_);
++          if (include_non_nestable) {
++            while (!non_nestable_tasks_.empty()) {
++              tasks.push(std::move(non_nestable_tasks_.front()));
++              non_nestable_tasks_.pop();
++            }
++          }
+           // Move all delayed tasks which are ready for execution to {tasks_}.
+           base::TimeTicks now = base::TimeTicks::Now();
+           for (auto it = delayed_tasks_.begin(), end = delayed_tasks_.end();
+@@ -129,10 +144,10 @@ class MockPlatform final : public TestPlatform {
+       }
+     }
+ 
+-   private:
+     base::Mutex tasks_lock_;
+     // We do not execute tasks concurrently, so we only need one list of tasks.
+     std::queue<std::unique_ptr<v8::Task>> tasks_;
++    std::queue<std::unique_ptr<v8::Task>> non_nestable_tasks_;
+     std::list<std::pair<std::unique_ptr<v8::Task>, base::TimeTicks>>
+         delayed_tasks_;
+   };
+@@ -1885,6 +1900,137 @@ STREAM_TEST(Regress1334651) {
+   tester.RunCompilerTasks();
+ }
+ 
++// Regression test for crbug.com/580857997: finishing a stream (success,
++// decoding/validation failure, baseline compilation failure, or
++// deserialization) must schedule a non-nestable foreground task rather than
++// completing synchronously inside an API interrupt.
++STREAM_TEST(FinishStreamInApiInterruptIsDeferred) {
++  FlagScope<bool> no_cache(&v8_flags.wasm_native_module_cache, false);
++  Zone zone(reinterpret_cast<i::Isolate*>(isolate)->allocator(), ZONE_NAME);
++  ZoneBuffer valid_bytes = GetValidModuleBytes(&zone);
++  ZoneBuffer cached_bytes =
++      GetValidCompiledModuleBytes(isolate, &zone, valid_bytes);
++  ZoneBuffer invalid_bytes = GetModuleWithInvalidSection(&zone);
++  ZoneBuffer invalid_code_bytes(&zone);
++  {
++    TestSignatures sigs;
++    WasmModuleBuilder builder(&zone);
++    builder.AddFunction(sigs.v_v())->EmitCode({kExprI32Add, kExprEnd});
++    builder.WriteTo(&invalid_code_bytes);
++  }
++
++  StreamTester success_tester(isolate);
++  // Pre-compile the functions so FinishStream() is the last finisher.
++  success_tester.OnBytesReceived(valid_bytes.begin(), valid_bytes.size());
++  success_tester.RunCompilerTasks();
++  CHECK(success_tester.IsPromisePending());
++
++  StreamTester compile_error_tester(isolate);
++  {
++    // Disable lazy compilation so the invalid function body fails in
++    // CompilationState rather than ValidateFunctionsStreamingJob.
++    FlagScope<bool> eager_compile(&v8_flags.wasm_lazy_compilation, false);
++    compile_error_tester.OnBytesReceived(invalid_code_bytes.begin(),
++                                         invalid_code_bytes.size());
++    compile_error_tester.RunCompilerTasks();
++    CHECK(compile_error_tester.IsPromisePending());
++  }
++
++  StreamTester error_tester(isolate);
++  StreamTester cached_tester(isolate);
++  cached_tester.SetHasCompiledModuleBytes();
++
++  struct InterruptData {
++    MockPlatform* platform;
++    ZoneBuffer* valid_bytes;
++    ZoneBuffer* cached_bytes;
++    ZoneBuffer* invalid_bytes;
++    StreamTester* success_tester;
++    StreamTester* compile_error_tester;
++    StreamTester* error_tester;
++    StreamTester* cached_tester;
++    bool interrupt_ran = false;
++  } data{platform,        &valid_bytes,          &cached_bytes, &invalid_bytes,
++         &success_tester, &compile_error_tester, &error_tester, &cached_tester};
++
++  isolate->RequestInterrupt(
++      [](v8::Isolate* isolate, void* raw_data) {
++        i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate);
++        CHECK(i_isolate->is_executing_api_interrupt());
++        auto* d = static_cast<InterruptData*>(raw_data);
++
++        d->success_tester->FinishStream();
++        CHECK(d->success_tester->IsPromisePending());
++
++        d->compile_error_tester->FinishStream();
++        CHECK(d->compile_error_tester->IsPromisePending());
++
++        d->error_tester->OnBytesReceived(d->invalid_bytes->begin(),
++                                         d->invalid_bytes->size());
++        d->error_tester->FinishStream();
++        CHECK(d->error_tester->IsPromisePending());
++
++        d->cached_tester->OnBytesReceived(d->valid_bytes->begin(),
++                                          d->valid_bytes->size());
++        d->cached_tester->FinishStreamWithCachedModuleBytes(
++            base::VectorOf(*d->cached_bytes));
++        // Aborting after FinishStreamWithCachedModuleBytes must be a no-op even
++        // while the FinishCompilation task is still pending.
++        d->cached_tester->stream()->Abort();
++        CHECK(d->cached_tester->IsPromisePending());
++
++        // Pumping nestable tasks inside the interrupt must not execute the
++        // non-nestable foreground completion tasks.
++        d->platform->ExecuteNestedTasks();
++        CHECK(d->success_tester->IsPromisePending());
++        CHECK(d->compile_error_tester->IsPromisePending());
++        CHECK(d->error_tester->IsPromisePending());
++        CHECK(d->cached_tester->IsPromisePending());
++
++        d->interrupt_ran = true;
++      },
++      &data);
++
++  reinterpret_cast<i::Isolate*>(isolate)->stack_guard()->HandleInterrupts();
++  CHECK(data.interrupt_ran);
++  CHECK(success_tester.IsPromisePending());
++  CHECK(compile_error_tester.IsPromisePending());
++  CHECK(error_tester.IsPromisePending());
++  CHECK(cached_tester.IsPromisePending());
++
++  success_tester.RunCompilerTasks();
++  CHECK(success_tester.IsPromiseFulfilled());
++  CHECK(compile_error_tester.IsPromiseRejected());
++  CHECK(error_tester.IsPromiseRejected());
++  CHECK(cached_tester.IsPromiseFulfilled());
++
++  // Also verify deferral when JavaScript execution is disallowed outside an API
++  // interrupt (e.g. Blink's ScriptForbiddenScope during BFCache freeze).
++  StreamTester no_js_success_tester(isolate);
++  no_js_success_tester.OnBytesReceived(valid_bytes.begin(), valid_bytes.size());
++  no_js_success_tester.RunCompilerTasks();
++  CHECK(no_js_success_tester.IsPromisePending());
++
++  StreamTester no_js_cached_tester(isolate);
++  no_js_cached_tester.SetHasCompiledModuleBytes();
++  no_js_cached_tester.OnBytesReceived(valid_bytes.begin(), valid_bytes.size());
++
++  {
++    v8::Isolate::DisallowJavascriptExecutionScope no_js(
++        isolate,
++        v8::Isolate::DisallowJavascriptExecutionScope::THROW_ON_FAILURE);
++    no_js_success_tester.FinishStream();
++    CHECK(no_js_success_tester.IsPromisePending());
++    no_js_cached_tester.FinishStreamWithCachedModuleBytes(
++        base::VectorOf(cached_bytes));
++    CHECK(no_js_cached_tester.IsPromisePending());
++  }
++
++  no_js_success_tester.RunCompilerTasks();
++  CHECK(no_js_success_tester.IsPromiseFulfilled());
++  CHECK(no_js_cached_tester.IsPromiseFulfilled());
++}
++
+ #undef STREAM_TEST
+ 
+ }  // namespace v8::internal::wasm

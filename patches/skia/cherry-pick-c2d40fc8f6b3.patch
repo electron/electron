@@ -1,0 +1,314 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nathan Sanchez <nathanasanchez@google.com>
+Date: Tue, 24 Nov 2026 14:06:29 -0500
+Subject: [SkSL] Only create child symbol tables for required blocks
+
+With compound variable declaration statements, we would create a child
+symbol table when inlining which wasn't required. This would cause the
+symbol table to get cleaned up and unused variables to get deleted which
+caused issues when those variables were later used in an assignment.
+
+This CL ensures we only create child symbol tables when necessary, as
+well as fixing which symbol table we use for the for loop initializer.
+
+Fixed: 589666178
+Bug: 589666178
+Change-Id: I33d8ea11ed6ea2ada1eb53774eeda25709b693b5
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1439576
+Reviewed-by: Alexis Cruz-Ayala <alexisdavidc@google.com>
+
+diff --git a/src/sksl/SkSLInliner.cpp b/src/sksl/SkSLInliner.cpp
+index 20cfc659bd59ab61c526c5d9c0d5da6b9859b6ef..2c446e4a3ed6f5188cd499f4c025401e9d5e349b 100644
+--- a/src/sksl/SkSLInliner.cpp
++++ b/src/sksl/SkSLInliner.cpp
+@@ -353,6 +353,7 @@ std::unique_ptr<Expression> Inliner::inlineExpression(Position pos,
+ std::unique_ptr<Statement> Inliner::inlineStatement(Position pos,
+                                                     VariableRewriteMap* varMap,
+                                                     SymbolTable* symbolTableForStatement,
++                                                    SymbolTable* topLevelSymbolTable,
+                                                     std::unique_ptr<Expression>* resultExpr,
+                                                     Analysis::ReturnComplexity returnComplexity,
+                                                     const Statement& statement,
+@@ -360,8 +361,8 @@ std::unique_ptr<Statement> Inliner::inlineStatement(Position pos,
+                                                     bool isBuiltinCode) {
+     auto stmt = [&](const std::unique_ptr<Statement>& s) -> std::unique_ptr<Statement> {
+         if (s) {
+-            return this->inlineStatement(pos, varMap, symbolTableForStatement, resultExpr,
+-                                         returnComplexity, *s, usage, isBuiltinCode);
++            return this->inlineStatement(pos, varMap, symbolTableForStatement, topLevelSymbolTable,
++                                         resultExpr, returnComplexity, *s, usage, isBuiltinCode);
+         }
+         return nullptr;
+     };
+@@ -375,7 +376,11 @@ std::unique_ptr<Statement> Inliner::inlineStatement(Position pos,
+                                  const Expression* initialValue) -> ModifierFlags {
+         return Transform::AddConstToVarModifiers(variable, initialValue, &usage);
+     };
+-    auto makeWithChildSymbolTable = [&](auto callback) -> std::unique_ptr<Statement> {
++    auto makeWithChildSymbolTable = [&](bool needsChildSymbolTable,
++                                        auto callback) -> std::unique_ptr<Statement> {
++        if (!needsChildSymbolTable) {
++            return callback(/*symbolTable=*/nullptr);
++        }
+         SymbolTable* origSymbolTable = symbolTableForStatement;
+         auto childSymbols = std::make_unique<SymbolTable>(origSymbolTable, isBuiltinCode);
+         symbolTableForStatement = childSymbols.get();
+@@ -389,19 +394,22 @@ std::unique_ptr<Statement> Inliner::inlineStatement(Position pos,
+     ++fInlinedStatementCounter;
+ 
+     switch (statement.kind()) {
+-        case Statement::Kind::kBlock:
+-            return makeWithChildSymbolTable([&](std::unique_ptr<SymbolTable> symbolTable) {
+-                const Block& block = statement.as<Block>();
+-                StatementArray statements;
+-                statements.reserve_exact(block.children().size());
+-                for (const std::unique_ptr<Statement>& child : block.children()) {
+-                    statements.push_back(stmt(child));
+-                }
+-                return Block::Make(pos,
+-                                   std::move(statements),
+-                                   block.blockKind(),
+-                                   std::move(symbolTable));
+-            });
++        case Statement::Kind::kBlock: {
++            const Block& block = statement.as<Block>();
++            return makeWithChildSymbolTable(
++                    block.isScope() && block.symbolTable() != nullptr,
++                    [&](std::unique_ptr<SymbolTable> symbolTable) {
++                        StatementArray statements;
++                        statements.reserve_exact(block.children().size());
++                        for (const std::unique_ptr<Statement>& child : block.children()) {
++                            statements.push_back(stmt(child));
++                        }
++                        return Block::Make(pos,
++                                           std::move(statements),
++                                           block.blockKind(),
++                                           std::move(symbolTable));
++                    });
++        }
+ 
+         case Statement::Kind::kBreak:
+             return BreakStatement::Make(pos);
+@@ -420,33 +428,37 @@ std::unique_ptr<Statement> Inliner::inlineStatement(Position pos,
+             const ExpressionStatement& e = statement.as<ExpressionStatement>();
+             return ExpressionStatement::Make(*fContext, expr(e.expression()));
+         }
+-        case Statement::Kind::kFor:
+-            return makeWithChildSymbolTable([&](std::unique_ptr<SymbolTable> symbolTable) {
+-                const ForStatement& f = statement.as<ForStatement>();
+-                // We need to ensure `initializer` is evaluated first, so that we've already
+-                // remapped its declaration by the time we evaluate `test` and `next`.
+-                std::unique_ptr<Statement> initializerStmt = stmt(f.initializer());
+-                std::unique_ptr<Expression> testExpr = expr(f.test());
+-                std::unique_ptr<Expression> nextExpr = expr(f.next());
+-                std::unique_ptr<Statement> bodyStmt = stmt(f.statement());
+-
+-                std::unique_ptr<LoopUnrollInfo> unrollInfo;
+-                if (f.unrollInfo()) {
+-                    // The for loop's unroll-info points to the Variable in the initializer as the
+-                    // index. This variable has been rewritten into a clone by the inliner, so we
+-                    // need to update the loop-unroll info to point to the clone.
+-                    unrollInfo = std::make_unique<LoopUnrollInfo>(*f.unrollInfo());
+-                    unrollInfo->fIndex = RemapVariable(unrollInfo->fIndex, varMap);
+-                }
+-
+-                return ForStatement::Make(*fContext, pos, ForLoopPositions{},
+-                                          std::move(initializerStmt),
+-                                          std::move(testExpr),
+-                                          std::move(nextExpr),
+-                                          std::move(bodyStmt),
+-                                          std::move(unrollInfo),
+-                                          std::move(symbolTable));
+-            });
++        case Statement::Kind::kFor: {
++            const ForStatement& f = statement.as<ForStatement>();
++            return makeWithChildSymbolTable(
++                    f.symbols() != nullptr,
++                    [&](std::unique_ptr<SymbolTable> symbolTable) {
++                        // We need to ensure `initializer` is evaluated first, so that we've already
++                        // remapped its declaration by the time we evaluate `test` and `next`.
++                        std::unique_ptr<Statement> initializerStmt = stmt(f.initializer());
++                        std::unique_ptr<Expression> testExpr = expr(f.test());
++                        std::unique_ptr<Expression> nextExpr = expr(f.next());
++                        std::unique_ptr<Statement> bodyStmt = stmt(f.statement());
++
++                        std::unique_ptr<LoopUnrollInfo> unrollInfo;
++                        if (f.unrollInfo()) {
++                            // The for loop's unroll-info points to the Variable in the initializer
++                            // as the index. This variable has been rewritten into a clone by the
++                            // inliner, so we need to update the loop-unroll info to point to the
++                            // clone.
++                            unrollInfo = std::make_unique<LoopUnrollInfo>(*f.unrollInfo());
++                            unrollInfo->fIndex = RemapVariable(unrollInfo->fIndex, varMap);
++                        }
++
++                        return ForStatement::Make(*fContext, pos, ForLoopPositions{},
++                                                  std::move(initializerStmt),
++                                                  std::move(testExpr),
++                                                  std::move(nextExpr),
++                                                  std::move(bodyStmt),
++                                                  std::move(unrollInfo),
++                                                  std::move(symbolTable));
++                    });
++        }
+ 
+         case Statement::Kind::kIf: {
+             const IfStatement& i = statement.as<IfStatement>();
+@@ -469,7 +481,8 @@ std::unique_ptr<Statement> Inliner::inlineStatement(Position pos,
+             // replace the function-call expression with the function's return expression.
+             SkASSERT(resultExpr);
+             if (returnComplexity <= Analysis::ReturnComplexity::kSingleSafeReturn) {
+-                *resultExpr = expr(r.expression());
++                *resultExpr = this->inlineExpression(pos, varMap, topLevelSymbolTable,
++                                                     *r.expression());
+                 return Nop::Make();
+             }
+ 
+@@ -615,7 +628,7 @@ Inliner::InlinedCall Inliner::inlineCall(const FunctionCall& call,
+     }
+ 
+     for (const std::unique_ptr<Statement>& stmt : body.children()) {
+-        inlineStatements.push_back(this->inlineStatement(pos, &varMap, symbolTable,
++        inlineStatements.push_back(this->inlineStatement(pos, &varMap, symbolTable, symbolTable,
+                                                          &resultExpr, returnComplexity, *stmt,
+                                                          usage, caller->isBuiltin()));
+     }
+@@ -793,7 +806,7 @@ public:
+             case Statement::Kind::kBlock: {
+                 Block& block = (*stmt)->as<Block>();
+                 for (std::unique_ptr<Statement>& blockStmt : block.children()) {
+-                    this->visitStatement(&blockStmt);
++                    this->visitStatement(&blockStmt, isViableAsEnclosingStatement);
+                 }
+                 break;
+             }
+@@ -819,9 +832,17 @@ public:
+             }
+             case Statement::Kind::kFor: {
+                 ForStatement& forStmt = (*stmt)->as<ForStatement>();
+-                // The initializer and loop body are candidates for inlining.
++                // The initializer and loop body are candidates for inlining. Statements inlined
++                // from the initializer are placed before `forStmt`, so they must use the outer
++                // symbol table rather than `forStmt.symbols()`.
++                if (scopedStackBuilder.foundSymbolTable()) {
++                    fSymbolTableStack.pop_back();
++                }
+                 this->visitStatement(&forStmt.initializer(),
+                                      /*isViableAsEnclosingStatement=*/false);
++                if (scopedStackBuilder.foundSymbolTable()) {
++                    fSymbolTableStack.push_back(forStmt.symbols());
++                }
+                 this->visitStatement(&forStmt.statement());
+ 
+                 // The inliner isn't smart enough to inline the test- or increment-expressions
+diff --git a/src/sksl/SkSLInliner.h b/src/sksl/SkSLInliner.h
+index 25df0fb130ef6ffc160d908039cca4f5da4523e7..ea8b4ccce7408d813a531baa319a0e69b2484f26 100644
+--- a/src/sksl/SkSLInliner.h
++++ b/src/sksl/SkSLInliner.h
+@@ -67,6 +67,7 @@ private:
+     std::unique_ptr<Statement> inlineStatement(Position pos,
+                                                VariableRewriteMap* varMap,
+                                                SymbolTable* symbolTableForStatement,
++                                               SymbolTable* topLevelSymbolTable,
+                                                std::unique_ptr<Expression>* resultExpr,
+                                                Analysis::ReturnComplexity returnComplexity,
+                                                const Statement& statement,
+diff --git a/tests/SkRuntimeEffectTest.cpp b/tests/SkRuntimeEffectTest.cpp
+index a20634941785428953f44af185d9334ebea79a0b..9bafc6dd540b8b7685ac3a63b6a6a18a7129462e 100644
+--- a/tests/SkRuntimeEffectTest.cpp
++++ b/tests/SkRuntimeEffectTest.cpp
+@@ -1916,3 +1916,94 @@ DEF_TEST(SkRuntimeShader_TransformShaderPropagatesChildFailure, r) {
+     REPORTER_ASSERT(r, bm.getColor(2, 2) == SK_ColorBLUE);
+ }
+ 
++DEF_TEST(SkRuntimeShader_InlinerSymbolTableLifetime, r) {
++    auto checkGreenShader = [&](const char* sksl, const SkRuntimeEffect::Options& options) {
++        auto [effect, err] = SkRuntimeEffect::MakeForShader(SkString(sksl), options);
++        REPORTER_ASSERT(r, effect != nullptr, "%s", err.c_str());
++        if (!effect) {
++            return;
++        }
++
++        sk_sp<SkShader> shader = effect->makeShader(/*uniforms=*/nullptr, /*children=*/{});
++        REPORTER_ASSERT(r, shader != nullptr);
++
++        sk_sp<SkSurface> surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(4, 4));
++        surface->getCanvas()->clear(SK_ColorRED);
++
++        SkPaint paint;
++        paint.setShader(shader);
++        surface->getCanvas()->drawPaint(paint);
++
++        SkBitmap bm;
++        bm.allocN32Pixels(4, 4);
++        REPORTER_ASSERT(r, surface->readPixels(bm, 0, 0));
++        REPORTER_ASSERT(r, bm.getColor(0, 0) == SK_ColorGREEN);
++    };
++
++    // Unscoped compound declarations (`S a[2], b[2];`) inside an inlined function must register
++    // their variables and cloned `S[2]` array type in the enclosing scope's SymbolTable rather
++    // than a child SymbolTable on the kCompoundStatement Block; otherwise eliminating that Block
++    // as unreachable frees `S[2]` while subsequent sibling statements still reference it
++    // (crbug.com/589666178).
++    checkGreenShader(
++            "struct S { float x; };"
++            "float helper() {"
++            "    for (int i = 0; i < 1; ++i) {"
++            "        break;"
++            "        S a[2], b[2];"
++            "        a[0].x = 1.0;"
++            "    }"
++            "    return 1.0;"
++            "}"
++            "half4 main(float2 p) {"
++            "    return half4(0, half(helper()), 0, 1);"
++            "}",
++            SkRuntimeEffect::Options{});
++
++    // Also verify reachable compound declarations of struct arrays in inlined functions.
++    checkGreenShader(
++            "struct S { float x; };"
++            "float helper() {"
++            "    S a[2], b[2];"
++            "    a[0].x = 0.25;"
++            "    b[1].x = 0.75;"
++            "    return a[0].x + b[1].x;"
++            "}"
++            "half4 main(float2 p) {"
++            "    return half4(0, half(helper()), 0, 1);"
++            "}",
++            SkRuntimeEffect::Options{});
++
++    // A single-return expression nested inside a scoped Block (`{ return S[2](...)[0].x; }`)
++    // escapes to the call site, so its cloned `S[2]` type must outlive the inner Block.
++    checkGreenShader(
++            "struct S { float x; };"
++            "float helper() {"
++            "    {"
++            "        return S[2](S(1.0), S(0.0))[0].x;"
++            "    }"
++            "}"
++            "half4 main(float2 p) {"
++            "    for (int i = 0; i < 1; ++i) {"
++            "        break;"
++            "        float y = helper();"
++            "    }"
++            "    return half4(0, 1, 0, 1);"
++            "}",
++            SkRuntimeEffectPriv::ES3Options());
++
++    // Functions inlined into a for-loop initializer emit their body statements outside the loop,
++    // so their cloned symbols and types must belong to the outer SymbolTable.
++    checkGreenShader(
++            "struct S { float x; };"
++            "inline float initLoop() {"
++            "    S a[2];"
++            "    a[0].x = 0.0;"
++            "    return a[0].x;"
++            "}"
++            "half4 main(float2 p) {"
++            "    for (float x = initLoop(); x < 1.0; x += 1.0) {}"
++            "    return half4(0, 1, 0, 1);"
++            "}",
++            SkRuntimeEffectPriv::ES3Options());
++}

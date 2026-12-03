@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kritik Bhattarai <slient0x277@gmail.com>
+Date: Tue, 10 Nov 2026 18:02:34 -0800
+Subject: fix(wire): guard against null memoryHandle in
+ OnBufferMapAsyncCallback
+
+PreHandleBufferDestroy synchronously nulls mapState->memoryHandle when a
+BufferDestroy command is processed. When spontaneous callbacks are
+enabled, a concurrent MapAsync completion can trigger
+OnBufferMapAsyncCallback after destruction, leading to a null pointer
+dereference. This captures memoryHandle locally and sets status to
+Aborted if destroyed concurrently to prevent client hangs. Also adds a
+unit test covering this scenario.
+
+Bug: 579210203
+Change-Id: I2eb2bfa6dcf1b2fdf4a5ab90859991dd27942c31
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/354816
+Reviewed-by: Loko Kung <lokokung@google.com>
+Reviewed-by: Corentin Wallez <cwallez@chromium.org>
+Commit-Queue: Loko Kung <lokokung@google.com>
+Reviewed-by: Slient0x <slient0x277@gmail.com>
+
+Electron adaptation notes (43-x-y):
+- This branch predates the upstream MemoryHandle unification (9e55b8ca4e) and the wire Spanify series; BufferMapState still has separate readHandle/writeHandle and CommandExtension is the untemplated {size, std::function<void(char*)>} form. Ported the same guard onto mapState->readHandle: capture readHandle locally, serialize the command with status WGPUMapAsyncStatus_Aborted and return if it is null, and capture readHandle/readData/data by value in the serialize lambda instead of mapState via [&].
+- cmd.status is the C enum WGPUMapAsyncStatus on this branch, so WGPUMapAsyncStatus_Aborted is used instead of wgpu::MapAsyncStatus::Aborted.
+- The new unit test DestroyBeforeSpontaneousMapCompletion applied cleanly; all helpers it uses exist on this branch.
+
+diff --git a/src/dawn/tests/unittests/wire/WireBufferMappingTests.cpp b/src/dawn/tests/unittests/wire/WireBufferMappingTests.cpp
+index 1cb5c95ce08fc054b850a89eba473c340dc6b497..b0a228ee3d29e583d71552a970501fe5dddef4f2 100644
+--- a/src/dawn/tests/unittests/wire/WireBufferMappingTests.cpp
++++ b/src/dawn/tests/unittests/wire/WireBufferMappingTests.cpp
+@@ -1032,5 +1032,22 @@ TEST_P(WireBufferMappingTests, MapInsideCallbackBeforeDestroy) {
+     }
+ }
+ 
++// Check that destroying the buffer before a spontaneous map completion aborts the map.
++TEST_P(WireBufferMappingTests, DestroyBeforeSpontaneousMapCompletion) {
++    if (!IsSpontaneous()) {
++        GTEST_SKIP() << "Spontaneous callbacks required for this test.";
++    }
++
++    wgpu::MapMode mapMode = GetMapMode();
++    MapAsync(mapMode, 0, kBufferSize);
++
++    ExpectWireCallbacksWhen([&](auto& mockCb) {
++        EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Aborted, _)).Times(1);
++
++        buffer.Destroy();
++        FlushCallbacks();
++    });
++}
++
+ }  // anonymous namespace
+ }  // namespace dawn::wire
+diff --git a/src/dawn/wire/server/ServerBuffer.cpp b/src/dawn/wire/server/ServerBuffer.cpp
+index 65797566d43e60f1547ea899eee94a93f5728f38..30a60b5c3e5f20a7e4f4cea7859db05bf4b7386c 100644
+--- a/src/dawn/wire/server/ServerBuffer.cpp
++++ b/src/dawn/wire/server/ServerBuffer.cpp
+@@ -236,19 +236,28 @@ void Server::OnBufferMapAsyncCallback(MapUserdata* data,
+             buffer->mapState.Use([&](auto mapState) {
+                 const void* readData =
+                     mProcs->bufferGetConstMappedRange(data->bufferObj, data->offset, data->size);
++
++                auto* readHandle = mapState->readHandle.get();
++                if (!readHandle) {
++                    cmd.status = WGPUMapAsyncStatus_Aborted;
++                    SerializeCommand(cmd);
++                    return;
++                }
++
+                 size_t readDataUpdateInfoLength =
+-                    mapState->readHandle->SizeOfSerializeDataUpdate(data->offset, data->size);
++                    readHandle->SizeOfSerializeDataUpdate(data->offset, data->size);
+                 cmd.readDataUpdateInfoLength = readDataUpdateInfoLength;
+                 SerializeCommand(
+                     cmd,
+                     // Extensions to replace fields skipped by skip_serialize.
+-                    CommandExtension{readDataUpdateInfoLength, [&](char* readHandleBuffer) {
++                    CommandExtension{readDataUpdateInfoLength,
++                                     [readHandle, readData, data](char* readHandleBuffer) {
+                                          // The in-flight map request returned successfully.
+                                          std::span<const uint8_t> readDataSpan(
+                                              static_cast<const uint8_t*>(readData), data->size);
+                                          std::span<char> readHandleBufferSpan(
+                                              static_cast<char*>(readHandleBuffer), data->size);
+-                                         mapState->readHandle->SerializeDataUpdate(
++                                         readHandle->SerializeDataUpdate(
+                                              readDataSpan, data->offset, readHandleBufferSpan);
+                                      }});
+             });

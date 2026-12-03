@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Toon Verwaest <verwaest@chromium.org>
+Date: Thu, 12 Nov 2026 18:50:59 +0100
+Subject: [compiler] Revisit in-place updates in JSCallReducer::Finalize
+
+JSCallReducer::Finalize previously invoked Reduce(node) directly and
+only called Replace when replacement != node, doing nothing for
+in-place reductions (replacement == node). This left newly added inputs
+unvisited and skipped running other reducers in GraphReducer (such as
+DeadCodeElimination and JSInliningHeuristic) on the updated node.
+
+Call Revisit(node) when replacement == node in JSCallReducer::Finalize
+so GraphReducer visits new inputs and runs all reducers on the node.
+
+Fixed: 577323082
+TAG=agy
+CONV=fe7078e3-fe0c-4a71-8915-5a7241e23851
+
+Change-Id: I3f24525d8d801a21976b69cd51225fa85aeaa069
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8727409
+Commit-Queue: Toon Verwaest <verwaest@chromium.org>
+Reviewed-by: Victor Gomes <victorgomes@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112036}
+
+diff --git a/src/compiler/js-call-reducer.cc b/src/compiler/js-call-reducer.cc
+index 564bf2872a43354c1903292c52d5b7a001029e06..b980bc264f432c1a50331167f8e25c82e30b9d21 100644
+--- a/src/compiler/js-call-reducer.cc
++++ b/src/compiler/js-call-reducer.cc
+@@ -3138,7 +3138,9 @@ void JSCallReducer::Finalize() {
+       Reduction const reduction = Reduce(node);
+       if (reduction.Changed()) {
+         Node* replacement = reduction.replacement();
+-        if (replacement != node) {
++        if (replacement == node) {
++          Revisit(node);
++        } else {
+           Replace(node, replacement, max_id);
+         }
+       }
+diff --git a/test/mjsunit/compiler/regress-577323082.js b/test/mjsunit/compiler/regress-577323082.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..d2a3c61d820030c80eabc646129c02c0798db1a5
+--- /dev/null
++++ b/test/mjsunit/compiler/regress-577323082.js
+@@ -0,0 +1,70 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax --turbofan
++// Flags: --no-optimize-on-next-call-optimizes-to-maglev --no-turbolev
++
++"use strict";
++
++function C() {}
++function nop() {}
++
++function alwaysThrows(x) {
++  if (x) throw 1;
++  throw x.a + x.b + x.c + x.d + x.e + x.f + x.g + x.h;
++}
++
++function inner(ctor, fn) {
++  fn(1);
++  while (ctor) {
++    new ctor(...arguments);
++    Reflect.construct(0, arguments);
++  }
++}
++
++function outer(ctor) {
++  inner(ctor, alwaysThrows);
++}
++
++%PrepareFunctionForOptimization(C);
++%PrepareFunctionForOptimization(nop);
++%PrepareFunctionForOptimization(alwaysThrows);
++%PrepareFunctionForOptimization(inner);
++%PrepareFunctionForOptimization(outer);
++
++assertThrows(() => inner(C, nop), TypeError);
++assertThrows(() => outer(C));
++
++%OptimizeFunctionOnNextCall(outer);
++assertThrows(() => outer(C));
++
++function ext() {}
++%NeverOptimizeFunction(ext);
++
++function cand1(a, b, c, d, e, f, o) {
++  if (a && b && c && d && e && f) return delete o[a];
++  return delete o[b];
++}
++
++function cand2() {
++  ext(); ext(); ext(); ext(); ext();
++  return %IsBeingInterpreted();
++}
++
++function caller(a, b, c, d, e, f, o) {
++  ext();
++  const r2 = cand2();
++  ext();
++  const r1 = cand1(a, b, c, d, e, f, o);
++  return r1 ? r2 : true;
++}
++
++const obj = {};
++%PrepareFunctionForOptimization(cand1);
++%PrepareFunctionForOptimization(cand2);
++%PrepareFunctionForOptimization(caller);
++assertTrue(caller(1, 2, true, true, true, true, obj));
++assertTrue(caller(0, 2, true, true, true, true, obj));
++%OptimizeFunctionOnNextCall(caller);
++assertFalse(caller(1, 2, true, true, true, true, obj));

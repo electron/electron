@@ -1,0 +1,579 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Thu, 26 Nov 2026 03:38:09 +0000
+Subject: [M150-LTS][ganesh] Fix image filtering mipmap bug
+
+Original change's description:
+> [ganesh] Fix image filtering mipmap bug
+>
+> Prior to this CL, image filtering could fall into mipmap mode and, inadvertently, incorporate some "garbage" from scratch textures.
+>
+> Graphite never autogenerates Mipmaps so doesn't have this issue.
+>
+> The fix now shares the old downgrade_to_filter() logic between the shader and texture SpecialImage drawing paths.
+>
+> Bug: 574217654
+> Change-Id: I8431485e0ea015d689bb8191df09ab1da3e57497
+> Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1409916
+> Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+> Commit-Queue: Robert Phillips <robertphillips@google.com>
+
+(cherry picked from commit 985c59c538e9f81c330246d11c8f6e912b1e8d35)
+
+Bug: 587226228,574217654
+Change-Id: I8431485e0ea015d689bb8191df09ab1da3e57497
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1429759
+Auto-Submit: Chrome Cherry Picker <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Bot-Commit: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+(cherry picked from commit 203b98b0d81b6fb57bab1ccee4c2a081e16d8a34)
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1438476
+Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+Reviewed-by: Robert Phillips <robertphillips@google.com>
+Commit-Queue: Robert Phillips <robertphillips@google.com>
+Electron adaptation notes (43-x-y):
+- This M150-LTS merge already contains the [[maybe_unused]] annotations in tests/ImageFilterTest.cpp
+  that upstream landed separately as the follow-up "Fix unused-function compiler complaints in
+  ImageFilterTest" (Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1430856,
+  Change-Id: I6bfccfae91b5ffb3b3b0436331df5052cf33b994), so that follow-up is carried by this patch.
+
+diff --git a/src/core/SkSpecialImage.cpp b/src/core/SkSpecialImage.cpp
+index 48a144cdd86d5fc7ef0881f4c451f08c0e0588a4..a1cd64581e534e8d0323cec1ba882a8da8d1a6ad 100644
+--- a/src/core/SkSpecialImage.cpp
++++ b/src/core/SkSpecialImage.cpp
+@@ -39,12 +39,27 @@ void SkSpecialImage::draw(SkCanvas* canvas,
+                                                   : SkCanvas::kFast_SrcRectConstraint);
+ }
+ 
++SkSamplingOptions SkSpecialImage::ganeshSafeSampling(const SkSamplingOptions& sampling) const {
++    if (this->isExactFit()) {
++        return sampling;
++    }
++    if (sampling.isAniso() || sampling.useCubic || sampling.mipmap != SkMipmapMode::kNone) {
++        // if we were "fancier" than just bilerp, only do bilerp
++        return SkSamplingOptions(SkFilterMode::kLinear);
++    }
++    return sampling;
++}
++
+ // TODO(skbug.com/40043877): Once bitmap images work with SkImageShader::MakeSubset(), this does not
+ // need to be virtual anymore.
+ sk_sp<SkShader> SkSpecialImage::asShader(SkTileMode tileMode,
+                                          const SkSamplingOptions& sampling,
+                                          const SkMatrix& lm,
+                                          bool strict) const {
++    const SkSamplingOptions safeSampling = this->isGaneshBacked()
++            ? this->ganeshSafeSampling(sampling)
++            : sampling;
++
+     // The special image's logical (0,0) is at its subset's topLeft() so we need to account for
+     // that in the local matrix used when sampling.
+     SkMatrix subsetOrigin = SkMatrix::Translate(-this->subset().topLeft());
+@@ -58,10 +73,10 @@ sk_sp<SkShader> SkSpecialImage::asShader(SkTileMode tileMode,
+         // asImage() w/o a subset makes no copy; create the SkImageShader directly to remember
+         // the subset used to access the image.
+         return SkImageShader::MakeSubset(
+-                this->asImage(), subset, tileMode, tileMode, sampling, &subsetOrigin);
++                this->asImage(), subset, tileMode, tileMode, safeSampling, &subsetOrigin);
+     } else {
+         // Ignore 'subset' other than its origin translation applied to the local matrix.
+-        return this->asImage()->makeShader(tileMode, tileMode, sampling, subsetOrigin);
++        return this->asImage()->makeShader(tileMode, tileMode, safeSampling, subsetOrigin);
+     }
+ }
+ 
+diff --git a/src/core/SkSpecialImage.h b/src/core/SkSpecialImage.h
+index 3d55bb6b8bb4ecb31e75aaf2b23d6baa3386cc7f..6189877ce3a1f3a3d35c756c69f9953b11357e3c 100644
+--- a/src/core/SkSpecialImage.h
++++ b/src/core/SkSpecialImage.h
+@@ -41,7 +41,7 @@ enum {
+  *      - it can only be backed by raster or gpu (no generators)
+  *      - it can be backed by a GrTextureProxy larger than its nominal bounds
+  *      - it can't be drawn tiled
+- *      - it can't be drawn with MIPMAPs
++ *      - [Ganesh] it can't be drawn with MIPMAPs unless its subset covers its entire backing store
+  * It is similar to SkImage in that it abstracts how the pixels are stored/represented.
+  *
+  * Note: the contents of the backing storage outside of the subset rect are undefined.
+@@ -66,6 +66,17 @@ public:
+ 
+     bool isExactFit() const { return fSubset == SkIRect::MakeSize(this->backingStoreDimensions()); }
+ 
++    /**
++     * Returns 'sampling' adjusted so that it is safe to use when drawing or sampling this special
++     * image. Mipmapped and anisotropic sampling build the mip chain from the entire backing store,
++     * and the texels outside of subset() may never have been written (e.g., an approx-fit texture
++     * reused from the scratch pool). So, unless the subset covers the entire backing store (i.e.,
++     * isExactFit()), those are downgraded to bilinear filtering of the base level. Note that the
++     * fit of the underlying texture can't be used for this since it may be shared with other
++     * special images and may already have been exactified by an earlier use.
++     */
++    SkSamplingOptions ganeshSafeSampling(const SkSamplingOptions& sampling) const;
++
+     const SkColorInfo& colorInfo() const { return fColorInfo; }
+     SkAlphaType alphaType() const { return fColorInfo.alphaType(); }
+     SkColorType colorType() const { return fColorInfo.colorType(); }
+diff --git a/src/gpu/ganesh/Device_drawTexture.cpp b/src/gpu/ganesh/Device_drawTexture.cpp
+index 3c9f528a5fea8e7daf0642ea5eeb4a500c051e36..0e0f8f66d0c3866e0ac20ece083438a4b3e4d4bb 100644
+--- a/src/gpu/ganesh/Device_drawTexture.cpp
++++ b/src/gpu/ganesh/Device_drawTexture.cpp
+@@ -237,18 +237,8 @@ void draw_texture(skgpu::ganesh::SurfaceDrawContext* sdc,
+     }
+ }
+ 
+-SkFilterMode downgrade_to_filter(const SkSamplingOptions& sampling) {
+-    SkFilterMode filter = sampling.filter;
+-    if (sampling.isAniso() || sampling.useCubic || sampling.mipmap != SkMipmapMode::kNone) {
+-        // if we were "fancier" than just bilerp, only do bilerp
+-        filter = SkFilterMode::kLinear;
+-    }
+-    return filter;
+-}
+-
+ } // anonymous namespace
+ 
+-
+ //////////////////////////////////////////////////////////////////////////////
+ 
+ namespace skgpu::ganesh {
+@@ -425,7 +415,8 @@ void Device::drawSpecial(SkSpecialImage* special,
+     SkRect dst = SkRect::MakeWH(special->width(), special->height());
+     SkMatrix srcToDst = SkMatrix::RectToRectOrIdentity(src, dst);
+ 
+-    SkSamplingOptions sampling = SkSamplingOptions(downgrade_to_filter(origSampling));
++    const SkSamplingOptions safeSampling = special->ganeshSafeSampling(origSampling);
++
+     GrAA aa = fSurfaceDrawContext->chooseAA(paint);
+     SkCanvas::QuadAAFlags aaFlags = (aa == GrAA::kYes) ? SkCanvas::kAll_QuadAAFlags
+                                                        : SkCanvas::kNone_QuadAAFlags;
+@@ -458,7 +449,7 @@ void Device::drawSpecial(SkSpecialImage* special,
+                           /* dstClip= */nullptr,
+                           aaFlags,
+                           localToDevice,
+-                          sampling,
++                          safeSampling,
+                           paint,
+                           constraint,
+                           srcToDst,
+diff --git a/tests/ImageFilterTest.cpp b/tests/ImageFilterTest.cpp
+index 6b00796493174feec720b89ce877bebefbf600a1..187b762640bf28e64fe01a4f495779f503bb17c0 100644
+--- a/tests/ImageFilterTest.cpp
++++ b/tests/ImageFilterTest.cpp
+@@ -94,8 +94,10 @@
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstring>
+-#include <utility>
++#include <functional>
+ #include <limits>
++#include <utility>
++#include <vector>
+ 
+ using namespace skia_private;
+ 
+@@ -2448,3 +2450,405 @@ DEF_TEST(ImageFilter_DrawExtremeMatrixTransform_DoesNotAssert, reporter) {
+     surface->getCanvas()->clear(SK_ColorWHITE);
+     surface->getCanvas()->drawRRect(rr, p);
+ }
++
++namespace {
++
++using CreateSurfaceProc = std::function<sk_sp<SkSurface>(const SkImageInfo&)>;
++using FlushAndSubmitProc = std::function<void()>;
++
++// Fill the scratch texture pool with green 128x128 textures. Approximate-fit textures created
++// afterwards (e.g., 73x73 binned up to 128x128) are then likely to reuse one of them, leaving green
++// in the texels outside of the region that was actually written.
++void seed_green_scratch_textures(const CreateSurfaceProc& createSurface,
++                                 const FlushAndSubmitProc& flushAndSubmit) {
++    const SkImageInfo ii = SkImageInfo::MakeN32Premul(128, 128);
++
++    std::vector<sk_sp<SkSurface>> seeds(8);
++    for (int i = 0; i < 8; ++i) {
++        seeds[i] = createSurface(ii);
++        if (!seeds[i]) {
++            continue;
++        }
++        seeds[i]->getCanvas()->clear(SK_ColorGREEN);
++    }
++
++    flushAndSubmit();  // ensure the green is written to all the textures
++    seeds.clear();     // return the textures to the scratch pool
++    flushAndSubmit();
++}
++
++// The source content of the mipmap tests is white, so every correctly filtered pixel is a shade of
++// gray (r==g==b) over the black background. Any pixel whose green channel exceeds its red/blue
++// channels has absorbed green data from a scratch texture.
++void check_for_green(skiatest::Reporter* reporter, SkSurface* surface) {
++    SkBitmap readback;
++    readback.allocPixels(surface->imageInfo());
++    if (!surface->readPixels(readback, 0, 0)) {
++        ERRORF(reporter, "Read pixels failed");
++        return;
++    }
++
++    static constexpr int kTolerance = 2;
++    int numCorrupted = 0;
++    int maxExcess = 0;
++    for (int y = 0; y < readback.height(); ++y) {
++        for (int x = 0; x < readback.width(); ++x) {
++            SkColor c = readback.getColor(x, y);
++            int r = SkColorGetR(c), g = SkColorGetG(c), b = SkColorGetB(c);
++            int excess = std::max(g - r, g - b);
++            if (excess > kTolerance) {
++                ++numCorrupted;
++                maxExcess = std::max(maxExcess, excess);
++            }
++        }
++    }
++    REPORTER_ASSERT(reporter, numCorrupted == 0,
++                    "%d pixels corrupted (max excess %d)",
++                    numCorrupted,
++                    maxExcess);
++}
++
++// This test tries to get image filtering to use mipmapping and, combined with scratch
++// texture reuse, allow data from a scratch texture to be absorbed into the filtered result.
++[[maybe_unused]] void test_mipmap(skiatest::Reporter* reporter,
++                                  const CreateSurfaceProc& createSurface,
++                                  const FlushAndSubmitProc& flushAndSubmit) {
++    sk_sp<SkSurface> finalSurface = createSurface(SkImageInfo::MakeN32Premul(128, 128));
++
++    // Create a bunch of, appropriately sized, scratch textures that could be reused in
++    // the image filtering process.
++    seed_green_scratch_textures(createSurface, flushAndSubmit);
++
++    // Create the input image filter (solid white). The 73x73 dimensions will be binned
++    // to 128x128.
++    sk_sp<SkImageFilter> input;
++    {
++        const SkImageInfo tmpII = SkImageInfo::MakeN32Premul(73, 73);
++        sk_sp<SkSurface> tmp = createSurface(tmpII);
++        SkCanvas* canvas = tmp->getCanvas();
++        canvas->clear(SK_ColorWHITE);
++        input = SkImageFilters::Image(tmp->makeImageSnapshot(), {});
++    }
++
++    sk_sp<SkImageFilter> innerBlur = SkImageFilters::Blur(2, 2, SkTileMode::kDecal, input);
++
++    sk_sp<SkImageFilter> matrix = SkImageFilters::MatrixTransform(
++            SkMatrix::Scale(0.25, 0.25), {SkFilterMode::kLinear, SkMipmapMode::kLinear}, innerBlur);
++
++    sk_sp<SkImageFilter> outerBlur = SkImageFilters::Blur(2, 2, SkTileMode::kDecal, matrix);
++
++    SkPaint p;
++    p.setImageFilter(outerBlur);
++
++    SkCanvas* finalCanvas = finalSurface->getCanvas();
++    finalCanvas->drawRect(SkRect::MakeWH(128, 128), p);
++
++    check_for_green(reporter, finalSurface.get());
++}
++
++using MakeWithFilterProc = std::function<sk_sp<SkImage>(sk_sp<SkImage> src,
++                                                        const SkImageFilter* filter,
++                                                        const SkIRect& subset,
++                                                        const SkIRect& clipBounds,
++                                                        SkIRect* outSubset,
++                                                        SkIPoint* offset)>;
++
++// SkImages::MakeWithFilter() returns its result via SkSpecialImage::asImage(). On Ganesh, that
++// image wraps an exactified proxy whose texels outside of 'outSubset' were never written. Feeding
++// that image back into SkImageFilters::Image() (correctly using 'outSubset' as the src rect)
++// creates a special image over an already exact-fit proxy. Mipmapped sampling of that special
++// image must still not absorb the unwritten texels.
++[[maybe_unused]] void test_make_with_filter_mipmap(skiatest::Reporter* reporter,
++                                                   const CreateSurfaceProc& createSurface,
++                                                   const FlushAndSubmitProc& flushAndSubmit,
++                                                   const MakeWithFilterProc& makeWithFilter) {
++    sk_sp<SkSurface> finalSurface = createSurface(SkImageInfo::MakeN32Premul(128, 128));
++
++    seed_green_scratch_textures(createSurface, flushAndSubmit);
++
++    // A solid white, exact-fit, source image
++    sk_sp<SkImage> src;
++    {
++        sk_sp<SkSurface> tmp = createSurface(SkImageInfo::MakeN32Premul(73, 73));
++        tmp->getCanvas()->clear(SK_ColorWHITE);
++        src = tmp->makeImageSnapshot();
++    }
++
++    // The filter's 73x73 result will be rendered into a texture binned to 128x128
++    sk_sp<SkImageFilter> blur = SkImageFilters::Blur(2, 2, SkTileMode::kDecal, nullptr);
++    SkIRect outSubset;
++    SkIPoint offset;
++    sk_sp<SkImage> filtered =
++            makeWithFilter(src, blur.get(), src->bounds(), src->bounds(), &outSubset, &offset);
++    if (!filtered) {
++        ERRORF(reporter, "MakeWithFilter failed");
++        return;
++    }
++
++    sk_sp<SkImageFilter> input = SkImageFilters::Image(
++            filtered,
++            SkRect::Make(outSubset),
++            SkRect::MakeWH(outSubset.width(), outSubset.height()),
++            SkSamplingOptions(SkFilterMode::kLinear));
++
++    sk_sp<SkImageFilter> matrix = SkImageFilters::MatrixTransform(
++            SkMatrix::Scale(0.25f, 0.25f), {SkFilterMode::kLinear, SkMipmapMode::kLinear}, input);
++
++    sk_sp<SkImageFilter> outerBlur = SkImageFilters::Blur(2, 2, SkTileMode::kDecal, matrix);
++
++    SkPaint p;
++    p.setImageFilter(outerBlur);
++
++    finalSurface->getCanvas()->drawRect(SkRect::MakeWH(128, 128), p);
++
++    check_for_green(reporter, finalSurface.get());
++}
++
++using MakeTextureImageProc = std::function<sk_sp<SkImage>(sk_sp<SkImage>)>;
++
++// The flip side of the tests above: when an image filter samples an image whose subset covers its
++// entire, exact-fit, backing store, mipmapping is safe and should still be used. This is checked
++// for both the SkDevice::drawSpecial() and SkSpecialImage::asShader() code paths.
++//
++// The source image has vertical stripes with a period of 4 texels (3 white columns followed by 1
++// black column). When it is downscaled by 4x, each destination pixel center maps to the boundary
++// between two white source columns. So, bilinear sampling of the base level stays white, while
++// mipmapped sampling averages each period into ~75% gray.
++[[maybe_unused]] void test_mipmap_exact_fit(skiatest::Reporter* reporter,
++                                            const CreateSurfaceProc& createSurface,
++                                            const MakeTextureImageProc& makeTextureImage) {
++    static constexpr int kSrcSize = 128;
++    static constexpr int kDstSize = kSrcSize / 4;
++
++    SkBitmap stripes;
++    stripes.allocPixels(SkImageInfo::MakeN32Premul(kSrcSize, kSrcSize));
++    stripes.eraseColor(SK_ColorWHITE);
++    for (int x = 3; x < kSrcSize; x += 4) {
++        stripes.erase(SK_ColorBLACK, SkIRect::MakeXYWH(x, 0, 1, kSrcSize));
++    }
++    stripes.setImmutable();
++
++    sk_sp<SkImage> src = makeTextureImage(stripes.asImage());
++    if (!src) {
++        ERRORF(reporter, "Could not create texture image");
++        return;
++    }
++
++    // The full image is used as the src rect so the resulting special image is exact-fit
++    sk_sp<SkImageFilter> image = SkImageFilters::Image(src,
++                                                       SkRect::Make(src->bounds()),
++                                                       SkRect::MakeWH(kDstSize, kDstSize),
++                                                       {SkFilterMode::kLinear,
++                                                        SkMipmapMode::kLinear});
++
++    struct {
++        const char* fName;
++        sk_sp<SkImageFilter> fFilter;
++        SkIRect fCheckBounds;
++    } kCases[] = {
++        // The downscaled image is drawn directly with drawSpecial(). Avoid the outermost pixels.
++        {"drawSpecial", image, SkIRect::MakeWH(kDstSize, kDstSize).makeInset(2, 2)},
++        // The downscaled image is sampled by the blur via asShader(). Avoid the pixels that are
++        // affected by the blur's decal edges.
++        {"asShader",
++         SkImageFilters::Blur(2, 2, SkTileMode::kDecal, image),
++         SkIRect::MakeWH(kDstSize, kDstSize).makeInset(8, 8)},
++    };
++
++    for (const auto& c : kCases) {
++        skiatest::ReporterContext ctx(reporter, c.fName);
++
++        sk_sp<SkSurface> surface = createSurface(SkImageInfo::MakeN32Premul(64, 64));
++        if (!surface) {
++            ERRORF(reporter, "Could not create surface");
++            return;
++        }
++
++        SkCanvas* canvas = surface->getCanvas();
++        canvas->clear(SK_ColorBLACK);
++
++        SkPaint p;
++        p.setImageFilter(c.fFilter);
++        canvas->drawRect(SkRect::MakeWH(64, 64), p);
++
++        SkBitmap readback;
++        readback.allocPixels(surface->imageInfo());
++        if (!surface->readPixels(readback, 0, 0)) {
++            ERRORF(reporter, "Read pixels failed");
++            return;
++        }
++
++        // Without mipmapping, the pixels would be (nearly) white. With mipmapping they should be
++        // ~75% gray (191).
++        static constexpr int kMinMipmapped = 160;
++        static constexpr int kMaxMipmapped = 220;
++        int numNotMipmapped = 0;
++        int minValue = 255, maxValue = 0;
++        for (int y = c.fCheckBounds.fTop; y < c.fCheckBounds.fBottom; ++y) {
++            for (int x = c.fCheckBounds.fLeft; x < c.fCheckBounds.fRight; ++x) {
++                int r = SkColorGetR(readback.getColor(x, y));
++                minValue = std::min(minValue, r);
++                maxValue = std::max(maxValue, r);
++                if (r < kMinMipmapped || r > kMaxMipmapped) {
++                    ++numNotMipmapped;
++                }
++            }
++        }
++        REPORTER_ASSERT(reporter, numNotMipmapped == 0,
++                        "%d pixels not mipmapped (range [%d, %d])",
++                        numNotMipmapped,
++                        minValue,
++                        maxValue);
++    }
++}
++
++}  // anonymous namespace
++
++#if defined(SK_GANESH)
++DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMipmap_Ganesh,
++                                       reporter,
++                                       ctxInfo,
++                                       CtsEnforcement::kNextRelease) {
++    GrDirectContext* dContext = ctxInfo.directContext();
++
++    test_mipmap(reporter,
++                [dContext](const SkImageInfo& ii) -> sk_sp<SkSurface> {
++                    return SkSurfaces::RenderTarget(
++                            dContext, skgpu::Budgeted::kYes, ii, 0, kTestSurfaceOrigin, nullptr);
++                },
++                [dContext]() { dContext->flushAndSubmit(GrSyncCpu::kYes); });
++}
++
++DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMipmap_MakeWithFilter_Ganesh,
++                                       reporter,
++                                       ctxInfo,
++                                       CtsEnforcement::kNextRelease) {
++    GrDirectContext* dContext = ctxInfo.directContext();
++
++    test_make_with_filter_mipmap(
++            reporter,
++            [dContext](const SkImageInfo& ii) -> sk_sp<SkSurface> {
++                return SkSurfaces::RenderTarget(
++                        dContext, skgpu::Budgeted::kYes, ii, 0, kTestSurfaceOrigin, nullptr);
++            },
++            [dContext]() { dContext->flushAndSubmit(GrSyncCpu::kYes); },
++            [dContext](sk_sp<SkImage> src,
++                       const SkImageFilter* filter,
++                       const SkIRect& subset,
++                       const SkIRect& clipBounds,
++                       SkIRect* outSubset,
++                       SkIPoint* offset) {
++                return SkImages::MakeWithFilter(
++                        dContext, std::move(src), filter, subset, clipBounds, outSubset, offset);
++            });
++}
++
++DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMipmap_ExactFit_Ganesh,
++                                       reporter,
++                                       ctxInfo,
++                                       CtsEnforcement::kNextRelease) {
++    GrDirectContext* dContext = ctxInfo.directContext();
++
++    test_mipmap_exact_fit(
++            reporter,
++            [dContext](const SkImageInfo& ii) -> sk_sp<SkSurface> {
++                return SkSurfaces::RenderTarget(
++                        dContext, skgpu::Budgeted::kYes, ii, 0, kTestSurfaceOrigin, nullptr);
++            },
++            [dContext](sk_sp<SkImage> img) {
++                // Ganesh generates the mipmaps on demand, so start w/ a non-mipmapped texture
++                return SkImages::TextureFromImage(dContext, img, skgpu::Mipmapped::kNo);
++            });
++}
++
++// Special images frequently share a single proxy (e.g., via makeSubset() or makePixelOutset()) and
++// any use that goes through SkSpecialImage::asImage() or Device::drawSpecial() exactifies that
++// shared proxy. A later special image wrapping the same proxy then sees an exact-fit proxy even
++// though the texels outside of its subset were never written. Mipmapped sampling of that later
++// special image must still not absorb those texels. This is Ganesh-only since exactification is a
++// Ganesh concept.
++DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMipmap_SharedExactifiedProxy_Ganesh,
++                                       reporter,
++                                       ctxInfo,
++                                       CtsEnforcement::kNextRelease) {
++    GrDirectContext* dContext = ctxInfo.directContext();
++    GrRecordingContext* rContext = dContext;
++
++    auto createSurface = [dContext](const SkImageInfo& ii) -> sk_sp<SkSurface> {
++        return SkSurfaces::RenderTarget(
++                dContext, skgpu::Budgeted::kYes, ii, 0, kTestSurfaceOrigin, nullptr);
++    };
++
++    sk_sp<SkSurface> finalSurface = createSurface(SkImageInfo::MakeN32Premul(32, 32));
++    sk_sp<SkSurface> earlierSurface = createSurface(SkImageInfo::MakeN32Premul(32, 32));
++    if (!finalSurface || !earlierSurface) {
++        ERRORF(reporter, "Could not create surfaces");
++        return;
++    }
++
++    seed_green_scratch_textures(createSurface,
++                                [dContext]() { dContext->flushAndSubmit(GrSyncCpu::kYes); });
++
++    // A solid white special image whose 73x73 approx-fit backing store is binned to 128x128
++    sk_sp<SkDevice> device =
++            rContext->priv().createDevice(skgpu::Budgeted::kYes,
++                                          SkImageInfo::MakeN32Premul(73, 73),
++                                          SkBackingFit::kApprox,
++                                          /*sampleCount=*/1,
++                                          skgpu::Mipmapped::kNo,
++                                          skgpu::Protected::kNo,
++                                          kTestSurfaceOrigin,
++                                          /*props=*/{},
++                                          skgpu::ganesh::Device::InitContents::kUninit);
++    if (!device) {
++        ERRORF(reporter, "Could not create device");
++        return;
++    }
++
++    // Fill the device with white via an image draw. A solid color draw would be converted into a
++    // clear, and Ganesh allows clears of the logical bounds to overflow into the approx-fit
++    // padding, which would overwrite the green we're trying to detect.
++    SkBitmap whiteBM;
++    whiteBM.allocPixels(SkImageInfo::MakeN32Premul(73, 73));
++    whiteBM.eraseColor(SK_ColorWHITE);
++    SkPaint srcPaint;
++    srcPaint.setBlendMode(SkBlendMode::kSrc);
++    device->drawImageRect(whiteBM.asImage().get(),
++                          /*src=*/nullptr,
++                          SkRect::MakeWH(73, 73),
++                          SkSamplingOptions(),
++                          srcPaint,
++                          SkCanvas::kFast_SrcRectConstraint);
++
++    sk_sp<SkSpecialImage> special = device->snapSpecial(SkIRect::MakeWH(73, 73));
++    if (!special) {
++        ERRORF(reporter, "Could not snap special image");
++        return;
++    }
++    REPORTER_ASSERT(reporter, !special->isExactFit());
++
++    // An earlier draw of the special image exactifies the shared proxy
++    special->draw(earlierSurface->getCanvas(), 0, 0);
++
++    // A second special image over the same, now exactified, proxy. Its subset still doesn't cover
++    // the entire backing store.
++    sk_sp<SkSpecialImage> sibling = special->makeSubset(SkIRect::MakeWH(73, 73));
++    REPORTER_ASSERT(reporter, !sibling->isExactFit());
++
++    // Downscale by 4x so that mip level 2 would be sampled. The strict subset constraint clamps the
++    // base level sampling to the white subset, so the only way for green to reach the final result
++    // is through a mip chain built from the entire backing store.
++    SkPaint p;
++    p.setShader(sibling->asShader(SkTileMode::kClamp,
++                                  {SkFilterMode::kLinear, SkMipmapMode::kLinear},
++                                  SkMatrix::Scale(0.25f, 0.25f),
++                                  /*strict=*/true));
++    p.setBlendMode(SkBlendMode::kSrc);
++
++    SkCanvas* finalCanvas = finalSurface->getCanvas();
++    finalCanvas->clear(SK_ColorBLACK);
++    finalCanvas->drawPaint(p);
++
++    check_for_green(reporter, finalSurface.get());
++}
++#endif // SK_GANESH

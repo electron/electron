@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sarah rust <sarahrust@google.com>
+Date: Thu, 19 Nov 2026 13:09:18 -0800
+Subject: Replace accessTopLayerPixels() with imageInfo() in
+ HasClipOrTransform().
+
+HasClipOrTransform() only used SkCanvas::accessTopLayerPixels() to
+read the canvas dimensions for comparing against getDeviceClipBounds().
+Use canvas.imageInfo().bounds() instead, as its sole caller
+(ScrollCanvas) already checks writable pixel access immediately
+afterward via skia::GetWritablePixels().
+This removes an unnecessary caller of SkCanvas::accessTopLayerPixels()
+and avoids bumping the backing bitmap's generation ID inside a
+DCHECK-only helper.
+
+Bug: 586036793
+Change-Id: I29091066489874923bab850549b59c054a9ba28d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8835397
+Reviewed-by: Colin Blundell <blundell@chromium.org>
+Reviewed-by: Greg Daniel <egdaniel@google.com>
+Commit-Queue: Sarah Rust <sarahrust@google.com>
+Cr-Commit-Position: refs/heads/main@{#1749692}
+
+diff --git a/ui/gfx/blit.cc b/ui/gfx/blit.cc
+index feb18ffdd94ee96b5ce54942b7bec08c81ec88af..54ff7baa68e88ef80465a8c31c54e7bc8a2f6ec9 100644
+--- a/ui/gfx/blit.cc
++++ b/ui/gfx/blit.cc
+@@ -31,21 +31,7 @@ bool HasClipOrTransform(SkCanvas& canvas) {
+ 
+   // Now we know the clip is a regular rectangle, make sure it covers the
+   // entire canvas.
+-  SkIRect clip_bounds = canvas.getDeviceClipBounds();
+-
+-  SkImageInfo info;
+-  size_t row_bytes;
+-  void* pixels = canvas.accessTopLayerPixels(&info, &row_bytes);
+-  DCHECK(pixels);
+-  if (!pixels)
+-    return true;
+-
+-  if (clip_bounds.fLeft != 0 || clip_bounds.fTop != 0 ||
+-      clip_bounds.fRight != info.width() ||
+-      clip_bounds.fBottom != info.height())
+-    return true;
+-
+-  return false;
++  return canvas.getDeviceClipBounds() != canvas.imageInfo().bounds();
+ }
+ 
+ }  // namespace

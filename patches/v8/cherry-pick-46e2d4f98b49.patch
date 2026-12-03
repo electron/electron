@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Lehmann <dlehmann@chromium.org>
+Date: Thu, 5 Nov 2026 15:59:37 +0100
+Subject: [M150] [regalloc] Check split bounds in LiveRange::SplitAt
+
+Original change's description:
+> [regalloc] Check split bounds in LiveRange::SplitAt
+>
+> Upgrade the precondition checks in LiveRange::SplitAt from DCHECK to
+> CHECK to ensure split positions strictly lie within (Start(), End()).
+>
+> TAG=agy
+> CONV=1b9b6348-029c-4738-9f21-fe11655e0e81
+>
+> Bug: 561995888
+> Change-Id: I4afa33dcc8218e7f4047a047dc6b2f5d4ba17bbc
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8744594
+> Reviewed-by: Thibaud Michaud <thibaudm@chromium.org>
+> Commit-Queue: Daniel Lehmann <dlehmann@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#111709}
+
+(cherry picked from commit 6d9be3dbe356bb88415314d38d2548dbf2631c47)
+
+Bug: 588091193,561995888
+Change-Id: I4afa33dcc8218e7f4047a047dc6b2f5d4ba17bbc
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8853826
+Reviewed-by: Jakob Linke <jgruber@chromium.org>
+Reviewed-by: Thibaud Michaud <thibaudm@chromium.org>
+Commit-Queue: Thibaud Michaud <thibaudm@chromium.org>
+Commit-Queue: Jakob Linke <jgruber@chromium.org>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/15.0@{#162}
+Cr-Branched-From: 0c6c73eea6994260f0a1d88469708360ea60c660-refs/heads/15.0.245@{#1}
+Cr-Branched-From: 03d64f40934c058cd1c6d7e5cead5b757a4faedd-refs/heads/main@{#107679}
+
+diff --git a/src/compiler/backend/register-allocator.cc b/src/compiler/backend/register-allocator.cc
+index 402b5c1daed5d35231b2ebd8f03d055d8716e88a..385eabc18f78f9423b14002ff127aa2830321d1d 100644
+--- a/src/compiler/backend/register-allocator.cc
++++ b/src/compiler/backend/register-allocator.cc
+@@ -413,8 +413,8 @@ void LiveRange::AdvanceLastProcessedMarker(
+ }
+ 
+ LiveRange* LiveRange::SplitAt(LifetimePosition position, Zone* zone) {
+-  DCHECK(Start() < position);
+-  DCHECK(End() > position);
++  CHECK_LT(Start(), position);
++  CHECK_GT(End(), position);
+ 
+   int new_id = TopLevel()->GetNextChildId();
+   LiveRange* result =
+diff --git a/test/unittests/compiler/regalloc/live-range-unittest.cc b/test/unittests/compiler/regalloc/live-range-unittest.cc
+index 4811187e79a5720a22df455aa3f09b6f76ad3025..ba81728a0ada55668ac83083adcdc2ed82d4e891 100644
+--- a/test/unittests/compiler/regalloc/live-range-unittest.cc
++++ b/test/unittests/compiler/regalloc/live-range-unittest.cc
+@@ -129,7 +129,7 @@ TEST_F(LiveRangeUnitTest, InvalidConstruction) {
+ 
+ TEST_F(LiveRangeUnitTest, SplitInvalidStart) {
+   TopLevelLiveRange* range = TestRangeBuilder(zone()).Build(0, 1);
+-  V8_ASSERT_DEBUG_DEATH(Split(range, 0), ".*");
++  ASSERT_DEATH_IF_SUPPORTED(Split(range, 0), ".*");
+ }
+ 
+ TEST_F(LiveRangeUnitTest, DISABLE_IN_RELEASE(InvalidSplitEnd)) {

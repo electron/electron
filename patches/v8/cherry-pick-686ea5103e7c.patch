@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jakob Linke <jgruber@chromium.org>
+Date: Mon, 16 Nov 2026 15:29:49 +0100
+Subject: [turbofan] Add a checkpoint before the comparefn call in inlined sort
+
+The inlined Array.prototype.sort had no checkpoint between the loop
+headers and the comparefn call. Eager deopts added when lowering the
+call, e.g. argument conversions for an inlined Wasm comparefn, thus
+used the frame state from before the sort and re-executed the sort
+after earlier comparefn calls had already run.
+
+Add a checkpoint with the snapshot continuation before the call.
+
+Fixed: 585624824
+Change-Id: Iff6135ec3b4333c06a7b8ab1c22c1d55a7428dcf
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8822489
+Commit-Queue: Jakob Linke <jgruber@chromium.org>
+Reviewed-by: Darius Mercadier <dmercadier@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112174}
+
+diff --git a/src/compiler/js-call-reducer.cc b/src/compiler/js-call-reducer.cc
+index b980bc264f432c1a50331167f8e25c82e30b9d21..4209d83c6598326486da44e4db8e9e1229cc6ff1 100644
+--- a/src/compiler/js-call-reducer.cc
++++ b/src/compiler/js-call-reducer.cc
+@@ -1900,6 +1900,12 @@ TNode<Object> IteratingArrayBuiltinReducerAssembler::ReduceArrayPrototypeSort(
+         // Load elem = temp_array[j].
+         TNode<Object> elem = LoadElement<Object>(element_access, temp_array, j);
+ 
++        // Lowering the call can add eager deopts on its inputs, e.g. argument
++        // conversions for an inlined Wasm comparefn.  Earlier comparefn calls
++        // may have had side effects, so these deopts must not resume before
++        // the sort.
++        Checkpoint(SortContinueFromSnapshotEagerFrameState(frame_state_params));
++
+         TNode<Object> comparefn_this = UndefinedConstant();
+         TNode<Object> cmp_result =
+             JSCall2(comparefn, comparefn_this, pivot, elem,
+diff --git a/test/mjsunit/regress/wasm/regress-585624824.js b/test/mjsunit/regress/wasm/regress-585624824.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..88a4e84a24de313635a479969d5a5fea867f7dc0
+--- /dev/null
++++ b/test/mjsunit/regress/wasm/regress-585624824.js
+@@ -0,0 +1,49 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax --turbofan
++
++d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
++
++let array;
++let truncate = false;
++function sideEffect() {
++  if (truncate) array.length = 0;
++}
++
++const builder = new WasmModuleBuilder();
++const side_effect = builder.addImport('m', 'sideEffect', kSig_v_v);
++builder.addFunction('compare', kSig_i_ii)
++    .addBody([
++      kExprCallFunction, side_effect,
++      kExprLocalGet, 0,
++      kExprLocalGet, 1,
++      kExprI32Sub,
++    ])
++    .exportFunc();
++const compare = builder.instantiate({m: {sideEffect}}).exports.compare;
++
++// Returns a PACKED_ELEMENTS array.
++function makeArray(last) {
++  const a = [3, 2, {}];
++  a[2] = last;
++  return a;
++}
++
++function sort(a) {
++  return a.sort(compare);
++}
++
++%PrepareFunctionForOptimization(sort);
++sort(makeArray(1));
++sort(makeArray(1));
++%OptimizeFunctionOnNextCall(sort);
++sort(makeArray(1));
++
++// The first comparison truncates the receiver.  The second one deopts while
++// converting "1" to i32, before compare is entered.  The sort must continue
++// from its snapshot of the elements.
++truncate = true;
++array = makeArray('1');
++assertEquals(['1', 2, 3], sort(array));

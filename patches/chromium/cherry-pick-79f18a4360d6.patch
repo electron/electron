@@ -1,0 +1,971 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jiacheng Guo <gjc@google.com>
+Date: Sun, 15 Nov 2026 20:43:04 -0800
+Subject: Make SyncLoadContext owned by the blocked caller in SendSync
+
+Previously, SyncLoadContext was self-owned on the background loading
+thread via ResourceRequestSender::PendingRequestInfo and exposed to
+the blocked caller thread via a raw SyncLoadContext** out-parameter.
+
+Refactor SyncLoadContext so the blocked caller holds a scoped_refptr
+across SendSync() and releases it on the loading task runner via
+ReleaseSoon(), removing the SyncLoadContext** context_for_redirect
+out-parameter.
+
+Bug: 579277904
+Change-Id: I6764aba1ad654a1e8fb5888d3712da848e63117d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8791674
+Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+Commit-Queue: Jiacheng Guo <gjc@google.com>
+Cr-Commit-Position: refs/heads/main@{#1745246}
+
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc
+index c2f5ab52a20856e528e1521aab9694a83b923bf9..36814c9f1805408874b5074a69ac4296c9d72815 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc
+@@ -40,6 +40,7 @@
+ #include "services/network/public/cpp/url_util.h"
+ #include "services/network/public/mojom/fetch_api.mojom.h"
+ #include "services/network/public/mojom/url_response_head.mojom.h"
++#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+ #include "third_party/blink/public/common/client_hints/client_hints.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/loader/inter_process_time_ticks_converter.h"
+@@ -152,32 +153,32 @@ void ResourceRequestSender::SendSync(
+   }
+ 
+   // A task is posted to a separate thread to execute the request so that
+-  // this thread may block on a waitable event. It is safe to pass raw
+-  // pointers to on-stack objects as this stack frame will
+-  // survive until the request is complete.
++  // this thread may block on a waitable event. `context` is held on this stack
++  // frame and released on `task_runner` via `ReleaseSoon` when `SendSync()`
++  // returns, so it outlives all tasks posted to `task_runner` below.
+   scoped_refptr<base::SingleThreadTaskRunner> task_runner =
+       base::ThreadPool::CreateSingleThreadTaskRunner({});
+-  SyncLoadContext* context_for_redirect = nullptr;
++  scoped_refptr<SyncLoadContext> context = SyncLoadContext::Create(task_runner);
++  absl::Cleanup release_context = [&]() {
++    task_runner->ReleaseSoon(FROM_HERE, std::move(context));
++  };
+   PostCrossThreadTask(
+       *task_runner, FROM_HERE,
+-      CrossThreadBindOnce(&SyncLoadContext::StartAsyncWithWaitableEvent,
+-                          std::move(request), task_runner, traffic_annotation,
+-                          loader_options, std::move(pending_factory),
+-                          std::move(throttles), CrossThreadUnretained(response),
+-                          CrossThreadUnretained(&context_for_redirect),
+-                          CrossThreadUnretained(&redirect_or_response_event),
+-                          CrossThreadUnretained(terminate_sync_load_event),
+-                          timeout, std::move(download_to_blob_registry),
+-                          cors_exempt_header_list,
+-                          std::move(resource_load_info_notifier_wrapper)));
++      CrossThreadBindOnce(
++          &SyncLoadContext::StartAsyncWithWaitableEvent,
++          CrossThreadUnretained(context.get()), std::move(request),
++          traffic_annotation, loader_options, std::move(pending_factory),
++          std::move(throttles), CrossThreadUnretained(response),
++          CrossThreadUnretained(&redirect_or_response_event),
++          CrossThreadUnretained(terminate_sync_load_event), timeout,
++          std::move(download_to_blob_registry), cors_exempt_header_list,
++          std::move(resource_load_info_notifier_wrapper)));
+ 
+   // `redirect_or_response_event` will signal when each redirect completes, and
+   // when the final response is complete.
+   redirect_or_response_event.Wait();
+ 
+-  while (context_for_redirect) {
+-    DCHECK(response->redirect_info);
+-
++  while (response->redirect_info.has_value()) {
+     using RefCountedOptionalStringVector =
+         base::RefCountedData<std::optional<std::vector<std::string>>>;
+     const scoped_refptr<RefCountedOptionalStringVector> removed_headers =
+@@ -207,15 +208,15 @@ void ResourceRequestSender::SendSync(
+     CHECK(removed_headers->HasOneRef());
+     redirect_or_response_event.Reset();
+     if (removed_headers->data.has_value()) {
+-      task_runner->PostTask(
+-          FROM_HERE, base::BindOnce(&SyncLoadContext::FollowRedirect,
+-                                    base::Unretained(context_for_redirect),
+-                                    std::move(*removed_headers->data),
+-                                    std::move(*modified_headers->data)));
++      task_runner->PostTask(FROM_HERE,
++                            base::BindOnce(&SyncLoadContext::FollowRedirect,
++                                           base::Unretained(context.get()),
++                                           std::move(*removed_headers->data),
++                                           std::move(*modified_headers->data)));
+     } else {
+-      task_runner->PostTask(
+-          FROM_HERE, base::BindOnce(&SyncLoadContext::CancelRedirect,
+-                                    base::Unretained(context_for_redirect)));
++      task_runner->PostTask(FROM_HERE,
++                            base::BindOnce(&SyncLoadContext::CancelRedirect,
++                                           base::Unretained(context.get())));
+     }
+     redirect_or_response_event.Wait();
+   }
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
+index 555a7bdfde8c6439f68040979f969a3e904a7693..084fc9794e8c14517a14967f3f9387ce5213e6dd 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
+@@ -35,7 +35,7 @@
+ namespace blink {
+ 
+ // An inner helper class to manage the SyncLoadContext's events and timeouts,
+-// so that we can stop or resumse all of them at once.
++// so that we can stop or resume all of them at once.
+ class SyncLoadContext::SignalHelper final {
+  public:
+   SignalHelper(SyncLoadContext* context,
+@@ -53,23 +53,37 @@ class SyncLoadContext::SignalHelper final {
+     Start(timeout);
+   }
+ 
+-  void SignalRedirectOrResponseComplete() {
++  void SignalRedirectComplete() {
+     abort_watcher_.StopWatching();
+-    if (timeout_timer_)
++    if (timeout_timer_) {
+       timeout_timer_->Stop();
++    }
+     redirect_or_response_event_->Signal();
+   }
+ 
++  base::WaitableEvent* TakeEventForCompletion() {
++    abort_watcher_.StopWatching();
++    if (timeout_timer_) {
++      timeout_timer_->Stop();
++    }
++    base::WaitableEvent* event = redirect_or_response_event_;
++    redirect_or_response_event_ = nullptr;
++    abort_event_ = nullptr;
++    return event;
++  }
++
+   bool RestartAfterRedirect() {
+-    if (abort_event_ && abort_event_->IsSignaled())
++    if (abort_event_ && abort_event_->IsSignaled()) {
+       return false;
++    }
+ 
+     base::TimeDelta timeout_remainder = base::TimeDelta::Max();
+     if (timeout_timer_) {
+       timeout_remainder =
+           timeout_timer_->desired_run_time() - base::TimeTicks::Now();
+-      if (timeout_remainder <= base::TimeDelta())
++      if (timeout_remainder <= base::TimeDelta()) {
+         return false;
++      }
+     }
+     Start(timeout_remainder);
+     return true;
+@@ -99,16 +113,27 @@ class SyncLoadContext::SignalHelper final {
+ };
+ 
+ // static
++scoped_refptr<SyncLoadContext> SyncLoadContext::Create(
++    scoped_refptr<base::SingleThreadTaskRunner> loading_task_runner) {
++  return base::AdoptRef(new SyncLoadContext(std::move(loading_task_runner)));
++}
++
++SyncLoadContext::SyncLoadContext(
++    scoped_refptr<base::SingleThreadTaskRunner> task_runner)
++    : task_runner_(std::move(task_runner)) {}
++
++SyncLoadContext::~SyncLoadContext() {
++  DCHECK(task_runner_->BelongsToCurrentThread());
++}
++
+ void SyncLoadContext::StartAsyncWithWaitableEvent(
+     std::unique_ptr<network::ResourceRequest> request,
+-    scoped_refptr<base::SingleThreadTaskRunner> loading_task_runner,
+     const net::NetworkTrafficAnnotationTag& traffic_annotation,
+     uint32_t loader_options,
+     std::unique_ptr<network::PendingSharedURLLoaderFactory>
+         pending_url_loader_factory,
+     std::vector<std::unique_ptr<URLLoaderThrottle>> throttles,
+     SyncLoadResponse* response,
+-    SyncLoadContext** context_for_redirect,
+     base::WaitableEvent* redirect_or_response_event,
+     base::WaitableEvent* abort_event,
+     base::TimeDelta timeout,
+@@ -116,15 +141,13 @@ void SyncLoadContext::StartAsyncWithWaitableEvent(
+     const Vector<String>& cors_exempt_header_list,
+     std::unique_ptr<ResourceLoadInfoNotifierWrapper>
+         resource_load_info_notifier_wrapper) {
+-  scoped_refptr<SyncLoadContext> context(base::AdoptRef(new SyncLoadContext(
+-      request.get(), std::move(pending_url_loader_factory), response,
+-      context_for_redirect, redirect_or_response_event, abort_event, timeout,
+-      std::move(download_to_blob_registry), loading_task_runner)));
+-  context->resource_request_sender_->SendAsync(
+-      std::move(request), std::move(loading_task_runner), traffic_annotation,
+-      loader_options, cors_exempt_header_list, context,
+-      context->url_loader_factory_, std::move(throttles),
+-      std::move(resource_load_info_notifier_wrapper),
++  InitializeRequest(request.get(), std::move(pending_url_loader_factory),
++                    response, redirect_or_response_event, abort_event, timeout,
++                    std::move(download_to_blob_registry));
++  resource_request_sender_->SendAsync(
++      std::move(request), task_runner_, traffic_annotation, loader_options,
++      cors_exempt_header_list, base::WrapRefCounted(this), url_loader_factory_,
++      std::move(throttles), std::move(resource_load_info_notifier_wrapper),
+       /*code_cache_host=*/nullptr,
+       /*evict_from_bfcache_callback=*/
+       base::OnceCallback<void(mojom::blink::RendererEvictionReason)>(),
+@@ -132,28 +155,28 @@ void SyncLoadContext::StartAsyncWithWaitableEvent(
+       base::RepeatingCallback<void(size_t)>());
+ }
+ 
+-SyncLoadContext::SyncLoadContext(
++void SyncLoadContext::InitializeRequest(
+     network::ResourceRequest* request,
+     std::unique_ptr<network::PendingSharedURLLoaderFactory> url_loader_factory,
+     SyncLoadResponse* response,
+-    SyncLoadContext** context_for_redirect,
+     base::WaitableEvent* redirect_or_response_event,
+     base::WaitableEvent* abort_event,
+     base::TimeDelta timeout,
+-    mojo::PendingRemote<mojom::blink::BlobRegistry> download_to_blob_registry,
+-    scoped_refptr<base::SingleThreadTaskRunner> task_runner)
+-    : response_(response),
+-      context_for_redirect_(context_for_redirect),
+-      body_watcher_(FROM_HERE, mojo::SimpleWatcher::ArmingPolicy::MANUAL),
+-      download_to_blob_registry_(std::move(download_to_blob_registry)),
+-      task_runner_(std::move(task_runner)),
+-      signals_(std::make_unique<SignalHelper>(this,
+-                                              redirect_or_response_event,
+-                                              abort_event,
+-                                              timeout)) {
+-  if (download_to_blob_registry_)
++    mojo::PendingRemote<mojom::blink::BlobRegistry> download_to_blob_registry) {
++  DCHECK(task_runner_->BelongsToCurrentThread());
++  CHECK(!response_);
++  response_ = response;
++  response_->redirect_info.reset();
++
++  if (download_to_blob_registry) {
++    download_to_blob_registry_.Bind(std::move(download_to_blob_registry));
+     mode_ = Mode::kBlob;
++  }
+ 
++  body_watcher_ = std::make_unique<mojo::SimpleWatcher>(
++      FROM_HERE, mojo::SimpleWatcher::ArmingPolicy::MANUAL, task_runner_);
++  signals_ = std::make_unique<SignalHelper>(this, redirect_or_response_event,
++                                            abort_event, timeout);
+   url_loader_factory_ =
+       network::SharedURLLoaderFactory::Create(std::move(url_loader_factory));
+ 
+@@ -168,8 +191,6 @@ SyncLoadContext::SyncLoadContext(
+       request->headers.HasHeader(net::HttpRequestHeaders::kAuthorization);
+ }
+ 
+-SyncLoadContext::~SyncLoadContext() {}
+-
+ void SyncLoadContext::OnUploadProgress(uint64_t position, uint64_t size) {}
+ 
+ void SyncLoadContext::OnReceivedRedirect(
+@@ -188,10 +209,9 @@ void SyncLoadContext::OnReceivedRedirect(
+   response_->url = redirect_info.new_url;
+   response_->head = std::move(head);
+   response_->redirect_info = redirect_info;
+-  *context_for_redirect_ = this;
+ 
+   follow_redirect_callback_ = std::move(follow_redirect_callback);
+-  signals_->SignalRedirectOrResponseComplete();
++  signals_->SignalRedirectComplete();
+ }
+ 
+ void SyncLoadContext::FollowRedirect(std::vector<std::string> removed_headers,
+@@ -200,7 +220,6 @@ void SyncLoadContext::FollowRedirect(std::vector<std::string> removed_headers,
+   if (deferred_completion_status_) {
+     follow_redirect_callback_.Reset();
+     response_->redirect_info.reset();
+-    *context_for_redirect_ = nullptr;
+     OnCompletedRequest(
+         *std::exchange(deferred_completion_status_, std::nullopt));
+     return;
+@@ -211,7 +230,6 @@ void SyncLoadContext::FollowRedirect(std::vector<std::string> removed_headers,
+   }
+ 
+   response_->redirect_info.reset();
+-  *context_for_redirect_ = nullptr;
+   std::move(follow_redirect_callback_)
+       .Run(std::move(removed_headers), std::move(modified_headers));
+ }
+@@ -220,7 +238,6 @@ void SyncLoadContext::CancelRedirect() {
+   follow_redirect_callback_.Reset();
+   deferred_completion_status_.reset();
+   response_->redirect_info.reset();
+-  *context_for_redirect_ = nullptr;
+ 
+   response_->error_code = net::ERR_ABORTED;
+   CompleteRequest();
+@@ -257,13 +274,13 @@ void SyncLoadContext::OnReceivedResponse(
+   mode_ = Mode::kDataPipe;
+   // setup datapipe to read.
+   body_handle_ = std::move(body);
+-  body_watcher_.Watch(
++  body_watcher_->Watch(
+       body_handle_.get(),
+       MOJO_HANDLE_SIGNAL_READABLE | MOJO_HANDLE_SIGNAL_PEER_CLOSED,
+       MOJO_TRIGGER_CONDITION_SIGNALS_SATISFIED,
+       base::BindRepeating(&SyncLoadContext::OnBodyReadable,
+                           base::Unretained(this)));
+-  body_watcher_.ArmOrNotify();
++  body_watcher_->ArmOrNotify();
+ }
+ 
+ void SyncLoadContext::OnTransferSizeUpdated(int transfer_size_diff) {}
+@@ -277,8 +294,8 @@ void SyncLoadContext::OnCompletedRequest(
+   }
+   if (follow_redirect_callback_) {
+     // Defer completion until FollowRedirect() or CancelRedirect() runs so
+-    // `response_` is not mutated and `this` is not deleted while the calling
+-    // thread is handling the redirect.
++    // `response_` is not mutated and `redirect_or_response_event` is not
++    // signaled while the calling thread is handling the redirect.
+     if (!deferred_completion_status_) {
+       network::URLLoaderCompletionStatus deferred_status = status;
+       // Completing with `net::OK` before the redirect is followed means no
+@@ -304,7 +321,7 @@ void SyncLoadContext::OnCompletedRequest(
+   response_->head->encoded_body_length =
+       network::mojom::EncodedBodyLength::New(status.encoded_body_length);
+   if ((blob_response_started_ && !blob_finished_) || body_handle_.is_valid()) {
+-    // The body is still begin downloaded as a Blob, or being read through the
++    // The body is still being downloaded as a Blob, or being read through the
+     // handle. Wait until it's completed.
+     return;
+   }
+@@ -316,8 +333,9 @@ void SyncLoadContext::OnFinishCreatingBlob(
+   DCHECK(!Completed());
+   blob_finished_ = true;
+   response_->downloaded_blob = blob;
+-  if (request_completed_)
++  if (request_completed_) {
+     CompleteRequest();
++  }
+ }
+ 
+ void SyncLoadContext::OnBodyReadable(MojoResult,
+@@ -328,21 +346,22 @@ void SyncLoadContext::OnBodyReadable(MojoResult,
+   MojoResult result =
+       body_handle_->BeginReadData(MOJO_READ_DATA_FLAG_NONE, buffer);
+   if (result == MOJO_RESULT_SHOULD_WAIT) {
+-    body_watcher_.ArmOrNotify();
++    body_watcher_->ArmOrNotify();
+     return;
+   }
+   if (result == MOJO_RESULT_FAILED_PRECONDITION) {
+     // Whole body has been read.
+     body_handle_.reset();
+-    body_watcher_.Cancel();
+-    if (request_completed_)
++    body_watcher_->Cancel();
++    if (request_completed_) {
+       CompleteRequest();
++    }
+     return;
+   }
+   if (result != MOJO_RESULT_OK) {
+     // Something went wrong.
+     body_handle_.reset();
+-    body_watcher_.Cancel();
++    body_watcher_->Cancel();
+     response_->error_code = net::ERR_FAILED;
+     CompleteRequest();
+     return;
+@@ -354,13 +373,13 @@ void SyncLoadContext::OnBodyReadable(MojoResult,
+     response_->data->Append(buffer);
+   }
+   body_handle_->EndReadData(buffer.size());
+-  body_watcher_.ArmOrNotify();
++  body_watcher_->ArmOrNotify();
+ }
+ 
+ void SyncLoadContext::OnAbort(base::WaitableEvent* event) {
+   DCHECK(!Completed());
+   body_handle_.reset();
+-  body_watcher_.Cancel();
++  body_watcher_->Cancel();
+   response_->error_code = net::ERR_ABORTED;
+   CompleteRequest();
+ }
+@@ -370,7 +389,7 @@ void SyncLoadContext::OnTimeout() {
+   // the OneShotTimer must have been stopped.
+   DCHECK(!Completed());
+   body_handle_.reset();
+-  body_watcher_.Cancel();
++  body_watcher_->Cancel();
+   response_->error_code = net::ERR_TIMED_OUT;
+   CompleteRequest();
+ }
+@@ -380,14 +399,15 @@ void SyncLoadContext::CompleteRequest() {
+   DCHECK(!body_handle_.is_valid());
+   CHECK(!follow_redirect_callback_);
+   CHECK(!deferred_completion_status_);
+-  CHECK(!*context_for_redirect_);
+-  body_watcher_.Cancel();
+-  signals_->SignalRedirectOrResponseComplete();
+-  signals_ = nullptr;
+-  response_ = nullptr;
+-
+-  // This will indirectly cause this object to be deleted.
++  body_watcher_->Cancel();
+   resource_request_sender_->DeletePendingRequest(task_runner_);
++
++  // Clear stack pointers before waking the blocked calling thread so no raw_ptr
++  // references the caller's stack frame once SendSync() returns.
++  base::WaitableEvent* completed_event = signals_->TakeEventForCompletion();
++  signals_.reset();
++  response_ = nullptr;
++  completed_event->Signal();
+ }
+ 
+ bool SyncLoadContext::Completed() const {
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.h b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.h
+index 7964afe1ce33394829df939019798fa7aa60b6a6..bf37bacb6b3b9ecdce5b87444813533dcf20579e 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.h
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.h
+@@ -5,10 +5,13 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_LOADER_FETCH_URL_LOADER_SYNC_LOAD_CONTEXT_H_
+ #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_LOADER_FETCH_URL_LOADER_SYNC_LOAD_CONTEXT_H_
+ 
++#include <memory>
+ #include <optional>
++#include <string>
+ #include <vector>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
+ #include "base/synchronization/waitable_event_watcher.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/timer/timer.h"
+@@ -37,38 +40,49 @@ class ResourceLoadInfoNotifierWrapper;
+ class URLLoaderThrottle;
+ struct SyncLoadResponse;
+ 
+-// This class owns the context necessary to perform an asynchronous request
+-// while the main thread is blocked so that it appears to be synchronous.
++// This class owns the context necessary to perform an asynchronous request on a
++// background `loading_task_runner` while the calling thread is blocked so that
++// it appears to be synchronous.
++//
++// Ownership model: Created on the calling thread via `Create()` (with initial
++// refcount 1 and detached sequence checker), bound and used on
++// `loading_task_runner`, and released on `loading_task_runner` via
++// `SequencedTaskRunner::ReleaseSoon()` once the blocked caller finishes.
++//
+ // There are a couple of modes to load a request:
+-//   1) kDataPipe; body is received on a data pipe passed on
+-//      OnStartLoadingResponseBody(), and the body is set to response_.data.
++//   1) kDataPipe: body is received on a data pipe passed on
++//      OnReceivedResponse(), and the body is set to response_.data.
+ //   2) kBlob: body is received on a data pipe passed on
+-//      OnStartLoadingResponseBody(), and wraps the data pipe with a
+-//      SerializedBlobPtr.
++//      OnReceivedResponse(), and wraps the data pipe with a BlobDataHandle.
+ class BLINK_PLATFORM_EXPORT SyncLoadContext : public ResourceRequestClient {
+  public:
+-  // Begins a new asynchronous request on whatever sequence this method is
+-  // called on. |completed_event| will be signalled when the request is complete
+-  // and |response| will be populated with the response data. |abort_event|
+-  // will be signalled from the main thread to abort the sync request on a
+-  // worker thread when the worker thread is being terminated.
+-  // The pointer whose address is `context_for_redirect` is held by the caller
+-  // that is blocked on this method, so it will remain valid until the operation
+-  // completes. If there are redirects, `context_for_redirect` will point to the
+-  // callee context.
+-  // If |download_to_blob_registry| is not null, it is used to
+-  // redirect the download to a blob, with the resulting blob populated in
+-  // |response|.
+-  static void StartAsyncWithWaitableEvent(
++  // Creates a `SyncLoadContext` bound to `loading_task_runner`. The caller must
++  // not copy the returned `scoped_refptr` on the calling thread and must
++  // release it on `loading_task_runner` via `ReleaseSoon()`.
++  static scoped_refptr<SyncLoadContext> Create(
++      scoped_refptr<base::SingleThreadTaskRunner> loading_task_runner);
++
++  SyncLoadContext(const SyncLoadContext&) = delete;
++  SyncLoadContext& operator=(const SyncLoadContext&) = delete;
++  ~SyncLoadContext() override;
++
++  // Begins a new asynchronous request on `loading_task_runner`.
++  // `completed_event` will be signalled when each redirect or the final
++  // response completes, and `response` will be populated with redirect or
++  // response data (`response->redirect_info` is engaged iff a redirect awaits
++  // `FollowRedirect()` or `CancelRedirect()`). `abort_event` will be signalled
++  // from the main thread to abort the sync request on a worker thread when the
++  // worker thread is being terminated.
++  // If `download_to_blob_registry` is not null, it is used to redirect the
++  // download to a blob, with the resulting blob populated in `response`.
++  void StartAsyncWithWaitableEvent(
+       std::unique_ptr<network::ResourceRequest> request,
+-      scoped_refptr<base::SingleThreadTaskRunner> loading_task_runner,
+       const net::NetworkTrafficAnnotationTag& traffic_annotation,
+       uint32_t loader_options,
+       std::unique_ptr<network::PendingSharedURLLoaderFactory>
+           pending_url_loader_factory,
+       std::vector<std::unique_ptr<URLLoaderThrottle>> throttles,
+       SyncLoadResponse* response,
+-      SyncLoadContext** context_for_redirect,
+       base::WaitableEvent* completed_event,
+       base::WaitableEvent* abort_event,
+       base::TimeDelta timeout,
+@@ -77,28 +91,27 @@ class BLINK_PLATFORM_EXPORT SyncLoadContext : public ResourceRequestClient {
+       std::unique_ptr<ResourceLoadInfoNotifierWrapper>
+           resource_load_info_notifier_wrapper);
+ 
+-  SyncLoadContext(const SyncLoadContext&) = delete;
+-  SyncLoadContext& operator=(const SyncLoadContext&) = delete;
+-  ~SyncLoadContext() override;
+-
+   void FollowRedirect(std::vector<std::string> removed_headers,
+                       net::HttpRequestHeaders modified_headers);
+   void CancelRedirect();
+ 
+  private:
+   friend class SyncLoadContextTest;
++  class SignalHelper;
+ 
+-  SyncLoadContext(
+-      network::ResourceRequest* request,
+-      std::unique_ptr<network::PendingSharedURLLoaderFactory>
+-          url_loader_factory,
+-      SyncLoadResponse* response,
+-      SyncLoadContext** context_for_redirect,
+-      base::WaitableEvent* completed_event,
+-      base::WaitableEvent* abort_event,
+-      base::TimeDelta timeout,
+-      mojo::PendingRemote<mojom::blink::BlobRegistry> download_to_blob_registry,
++  explicit SyncLoadContext(
+       scoped_refptr<base::SingleThreadTaskRunner> task_runner);
++
++  void InitializeRequest(network::ResourceRequest* request,
++                         std::unique_ptr<network::PendingSharedURLLoaderFactory>
++                             url_loader_factory,
++                         SyncLoadResponse* response,
++                         base::WaitableEvent* completed_event,
++                         base::WaitableEvent* abort_event,
++                         base::TimeDelta timeout,
++                         mojo::PendingRemote<mojom::blink::BlobRegistry>
++                             download_to_blob_registry);
++
+   // ResourceRequestClient implementation:
+   void OnUploadProgress(uint64_t position, uint64_t size) override;
+   void OnReceivedRedirect(
+@@ -122,21 +135,15 @@ class BLINK_PLATFORM_EXPORT SyncLoadContext : public ResourceRequestClient {
+   void CompleteRequest();
+   bool Completed() const;
+ 
+-  // This raw pointer will remain valid for the lifetime of this object because
+-  // it remains on the stack until |event_| is signaled.
+-  // Set to null after CompleteRequest() is called.
+-  raw_ptr<SyncLoadResponse> response_;
++  // This raw pointer will remain valid until CompleteRequest() signals the
++  // completion event because it remains on the caller's stack.
++  // Set to null before CompleteRequest() signals the final event.
++  raw_ptr<SyncLoadResponse> response_ = nullptr;
+ 
+   // Used when handling a redirect. It is set in OnReceivedRedirect(), and
+   // called when FollowRedirect() is called from the original thread.
+   FollowRedirectCallback follow_redirect_callback_;
+ 
+-  // This raw pointer will be set to `this` when receiving redirects on
+-  // independent thread and set to nullptr in `FollowRedirect()` or
+-  // `CancelRedirect()` on the same thread after `redirect_or_response_event_`
+-  // is signaled, which protects it against race condition.
+-  raw_ptr<SyncLoadContext*> context_for_redirect_;
+-
+   // Stores the completion status if OnCompletedRequest() arrives while a
+   // redirect is being handled on the calling thread.
+   std::optional<network::URLLoaderCompletionStatus> deferred_completion_status_;
+@@ -146,9 +153,9 @@ class BLINK_PLATFORM_EXPORT SyncLoadContext : public ResourceRequestClient {
+ 
+   // Used when Mode::kDataPipe.
+   mojo::ScopedDataPipeConsumerHandle body_handle_;
+-  mojo::SimpleWatcher body_watcher_;
++  std::unique_ptr<mojo::SimpleWatcher> body_watcher_;
+ 
+-  // State necessary to run a request on an independent thread.
++  // State necessary to run a request on `task_runner_`.
+   scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
+   std::unique_ptr<ResourceRequestSender> resource_request_sender_;
+ 
+@@ -165,7 +172,6 @@ class BLINK_PLATFORM_EXPORT SyncLoadContext : public ResourceRequestClient {
+ 
+   scoped_refptr<base::SingleThreadTaskRunner> task_runner_;
+ 
+-  class SignalHelper;
+   std::unique_ptr<SignalHelper> signals_;
+ };
+ 
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context_unittest.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context_unittest.cc
+index 43d49767d35d596d70c44eed275be770062737d5..399a8aade4affb6149653bc48fa2bae1404d2578 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context_unittest.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context_unittest.cc
+@@ -23,6 +23,7 @@
+ #include "services/network/public/mojom/url_response_head.mojom.h"
+ #include "services/network/test/test_url_loader_factory.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+ #include "third_party/blink/public/platform/resource_load_info_notifier_wrapper.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_response.h"
+@@ -86,7 +87,9 @@ class MockResourceRequestSender : public ResourceRequestSender {
+ 
+   void DeletePendingRequest(
+       scoped_refptr<base::SequencedTaskRunner> task_runner) override {
+-    task_runner->ReleaseSoon(FROM_HERE, std::move(client_));
++    if (client_) {
++      task_runner->ReleaseSoon(FROM_HERE, std::move(client_));
++    }
+   }
+ 
+  private:
+@@ -103,47 +106,55 @@ class SyncLoadContextTest : public testing::Test {
+     ASSERT_TRUE(loading_thread_.StartAndWaitForTesting());
+   }
+ 
+-  void StartAsyncWithWaitableEventOnLoadingThread(
++  void TearDown() override {
++    // Flush `loading_thread_` so any pending `ReleaseSoon` tasks run cleanly
++    // before test teardown.
++    loading_thread_.FlushForTesting();
++  }
++
++  scoped_refptr<SyncLoadContext> StartAsyncWithWaitableEventOnLoadingThread(
+       std::unique_ptr<network::ResourceRequest> request,
+       std::unique_ptr<network::PendingSharedURLLoaderFactory> pending_factory,
+       SyncLoadResponse* out_response,
+-      SyncLoadContext** context_for_redirect,
+       base::WaitableEvent* redirect_or_response_event) {
++    scoped_refptr<SyncLoadContext> context =
++        SyncLoadContext::Create(loading_thread_.task_runner());
+     loading_thread_.task_runner()->PostTask(
+         FROM_HERE,
+-        base::BindOnce(
+-            &SyncLoadContext::StartAsyncWithWaitableEvent, std::move(request),
+-            loading_thread_.task_runner(), TRAFFIC_ANNOTATION_FOR_TESTS,
+-            0 /* loader_options */, std::move(pending_factory),
+-            std::vector<std::unique_ptr<URLLoaderThrottle>>(), out_response,
+-            context_for_redirect, redirect_or_response_event,
+-            nullptr /* terminate_sync_load_event */,
+-            base::Seconds(60) /* timeout */,
+-            mojo::NullRemote() /* download_to_blob_registry */,
+-            Vector<String>() /* cors_exempt_header_list */,
+-            std::make_unique<ResourceLoadInfoNotifierWrapper>(
+-                /*resource_load_info_notifier=*/nullptr,
+-                task_environment_.GetMainThreadTaskRunner())));
++        base::BindOnce(&SyncLoadContext::StartAsyncWithWaitableEvent,
++                       base::Unretained(context.get()), std::move(request),
++                       TRAFFIC_ANNOTATION_FOR_TESTS, 0 /* loader_options */,
++                       std::move(pending_factory),
++                       std::vector<std::unique_ptr<URLLoaderThrottle>>(),
++                       out_response, redirect_or_response_event,
++                       nullptr /* terminate_sync_load_event */,
++                       base::Seconds(60) /* timeout */,
++                       mojo::NullRemote() /* download_to_blob_registry */,
++                       Vector<String>() /* cors_exempt_header_list */,
++                       std::make_unique<ResourceLoadInfoNotifierWrapper>(
++                           /*resource_load_info_notifier=*/nullptr,
++                           task_environment_.GetMainThreadTaskRunner())));
++    return context;
+   }
+ 
+   static void RunSyncLoadContextViaDataPipe(
++      SyncLoadContext* context,
+       network::ResourceRequest* request,
+       SyncLoadResponse* response,
+-      SyncLoadContext** context_for_redirect,
+       std::string expected_data,
+-      base::WaitableEvent* redirect_or_response_event,
+-      scoped_refptr<base::SingleThreadTaskRunner> task_runner) {
+-    DCHECK(task_runner->BelongsToCurrentThread());
+-    auto context = base::AdoptRef(new SyncLoadContext(
++      base::WaitableEvent* redirect_or_response_event) {
++    DCHECK(context->task_runner_->BelongsToCurrentThread());
++    context->InitializeRequest(
+         request, std::make_unique<MockPendingSharedURLLoaderFactory>(),
+-        response, context_for_redirect, redirect_or_response_event,
++        response, redirect_or_response_event,
+         nullptr /* terminate_sync_load_event */,
+         base::Seconds(60) /* timeout */,
+-        mojo::NullRemote() /* download_to_blob_registry */, task_runner));
++        mojo::NullRemote() /* download_to_blob_registry */);
+ 
+     auto mock_resource_request_sender =
+         std::make_unique<MockResourceRequestSender>();
+-    mock_resource_request_sender->CreatePendingRequest(context);
++    mock_resource_request_sender->CreatePendingRequest(
++        base::WrapRefCounted(context));
+     context->resource_request_sender_ = std::move(mock_resource_request_sender);
+ 
+     mojo::ScopedDataPipeProducerHandle producer_handle;
+@@ -162,25 +173,25 @@ class SyncLoadContextTest : public testing::Test {
+   }
+ 
+   static void SimulateRedirectAndPrematureCompletion(
++      SyncLoadContext* context,
+       network::ResourceRequest* request,
+       const GURL& redirect_url,
+       const network::URLLoaderCompletionStatus& completion_status,
+       SyncLoadResponse* response,
+-      SyncLoadContext** context_for_redirect,
+       base::WaitableEvent* redirect_or_response_event,
+-      base::WaitableEvent* completion_flushed_event,
+-      scoped_refptr<base::SingleThreadTaskRunner> task_runner) {
+-    DCHECK(task_runner->BelongsToCurrentThread());
+-    auto context = base::AdoptRef(new SyncLoadContext(
++      base::WaitableEvent* completion_flushed_event) {
++    DCHECK(context->task_runner_->BelongsToCurrentThread());
++    context->InitializeRequest(
+         request, std::make_unique<MockPendingSharedURLLoaderFactory>(),
+-        response, context_for_redirect, redirect_or_response_event,
++        response, redirect_or_response_event,
+         nullptr /* terminate_sync_load_event */,
+         base::Seconds(60) /* timeout */,
+-        mojo::NullRemote() /* download_to_blob_registry */, task_runner));
++        mojo::NullRemote() /* download_to_blob_registry */);
+ 
+     auto mock_resource_request_sender =
+         std::make_unique<MockResourceRequestSender>();
+-    mock_resource_request_sender->CreatePendingRequest(context);
++    mock_resource_request_sender->CreatePendingRequest(
++        base::WrapRefCounted(context));
+     context->resource_request_sender_ = std::move(mock_resource_request_sender);
+ 
+     net::RedirectInfo redirect_info;
+@@ -192,13 +203,18 @@ class SyncLoadContextTest : public testing::Test {
+         }));
+     context->OnCompletedRequest(completion_status);
+ 
+-    // Post an extra task on `task_runner` so any premature ReleaseSoon task
+-    // would execute before the test thread posts FollowRedirect/CancelRedirect.
+-    task_runner->PostTask(
++    // Post an extra task on `task_runner_` so any premature ReleaseSoon task
++    // executes before the test thread posts FollowRedirect/CancelRedirect.
++    context->task_runner_->PostTask(
+         FROM_HERE, base::BindOnce(&base::WaitableEvent::Signal,
+                                   base::Unretained(completion_flushed_event)));
+   }
+ 
++  static bool IsContextCompletedOnLoadingThread(
++      const SyncLoadContext* context) {
++    return context->Completed();
++  }
++
+  protected:
+   base::test::TaskEnvironment task_environment_;
+   base::Thread loading_thread_;
+@@ -208,19 +224,22 @@ TEST_F(SyncLoadContextTest, StartAsyncWithWaitableEvent) {
+   GURL expected_url = GURL("https://example.com");
+   std::string expected_data = "foobarbaz";
+ 
+-  // Create and exercise SyncLoadContext on the |loading_thread_|.
++  // Create SyncLoadContext owned on this thread, running on `loading_thread_`.
+   auto request = std::make_unique<network::ResourceRequest>();
+   request->url = expected_url;
+   auto pending_factory = std::make_unique<MockPendingSharedURLLoaderFactory>();
+   pending_factory->factory()->AddResponse(expected_url.spec(), expected_data);
+   SyncLoadResponse response;
+-  SyncLoadContext* context_for_redirect = nullptr;
+   base::WaitableEvent redirect_or_response_event(
+       base::WaitableEvent::ResetPolicy::MANUAL,
+       base::WaitableEvent::InitialState::NOT_SIGNALED);
+-  StartAsyncWithWaitableEventOnLoadingThread(
+-      std::move(request), std::move(pending_factory), &response,
+-      &context_for_redirect, &redirect_or_response_event);
++  scoped_refptr<SyncLoadContext> context =
++      StartAsyncWithWaitableEventOnLoadingThread(
++          std::move(request), std::move(pending_factory), &response,
++          &redirect_or_response_event);
++  absl::Cleanup release_context = [&]() {
++    loading_thread_.task_runner()->ReleaseSoon(FROM_HERE, std::move(context));
++  };
+ 
+   // Wait until the response is received.
+   redirect_or_response_event.Wait();
+@@ -230,26 +249,40 @@ TEST_F(SyncLoadContextTest, StartAsyncWithWaitableEvent) {
+   ASSERT_TRUE(response.data);
+   EXPECT_EQ(expected_data,
+             std::string(response.data->begin()->data(), response.data->size()));
++
++  // Verify the caller-owned `context` remains alive even after
++  // `CompleteRequest` and `PendingRequestInfo` deletion have flushed on
++  // `loading_thread_`.
++  loading_thread_.FlushForTesting();
++  bool is_completed = false;
++  loading_thread_.task_runner()->PostTask(
++      FROM_HERE, base::BindLambdaForTesting([&]() {
++        is_completed = IsContextCompletedOnLoadingThread(context.get());
++      }));
++  loading_thread_.FlushForTesting();
++  EXPECT_TRUE(is_completed);
+ }
+ 
+ TEST_F(SyncLoadContextTest, ResponseBodyViaDataPipe) {
+   GURL expected_url = GURL("https://example.com");
+   std::string expected_data = "foobarbaz";
+ 
+-  // Create and exercise SyncLoadContext on the |loading_thread_|.
+   auto request = std::make_unique<network::ResourceRequest>();
+   request->url = expected_url;
+   SyncLoadResponse response;
+   base::WaitableEvent redirect_or_response_event(
+       base::WaitableEvent::ResetPolicy::MANUAL,
+       base::WaitableEvent::InitialState::NOT_SIGNALED);
+-  SyncLoadContext* context_for_redirect = nullptr;
++  scoped_refptr<SyncLoadContext> context =
++      SyncLoadContext::Create(loading_thread_.task_runner());
++  absl::Cleanup release_context = [&]() {
++    loading_thread_.task_runner()->ReleaseSoon(FROM_HERE, std::move(context));
++  };
+   loading_thread_.task_runner()->PostTask(
+       FROM_HERE,
+       base::BindOnce(&SyncLoadContextTest::RunSyncLoadContextViaDataPipe,
+-                     request.get(), &response, &context_for_redirect,
+-                     expected_data, &redirect_or_response_event,
+-                     loading_thread_.task_runner()));
++                     base::Unretained(context.get()), request.get(), &response,
++                     expected_data, &redirect_or_response_event));
+ 
+   // Wait until the response is received.
+   redirect_or_response_event.Wait();
+@@ -270,7 +303,6 @@ TEST_F(SyncLoadContextTest, RedirectCompletedBeforeFollowRedirect) {
+   status.extended_error_code = 42;
+ 
+   SyncLoadResponse response;
+-  SyncLoadContext* context_for_redirect = nullptr;
+   base::WaitableEvent redirect_or_response_event(
+       base::WaitableEvent::ResetPolicy::MANUAL,
+       base::WaitableEvent::InitialState::NOT_SIGNALED);
+@@ -278,18 +310,21 @@ TEST_F(SyncLoadContextTest, RedirectCompletedBeforeFollowRedirect) {
+       base::WaitableEvent::ResetPolicy::MANUAL,
+       base::WaitableEvent::InitialState::NOT_SIGNALED);
+ 
++  scoped_refptr<SyncLoadContext> context =
++      SyncLoadContext::Create(loading_thread_.task_runner());
++  absl::Cleanup release_context = [&]() {
++    loading_thread_.task_runner()->ReleaseSoon(FROM_HERE, std::move(context));
++  };
+   loading_thread_.task_runner()->PostTask(
+       FROM_HERE,
+       base::BindOnce(
+           &SyncLoadContextTest::SimulateRedirectAndPrematureCompletion,
+-          request.get(), redirect_url, status, &response, &context_for_redirect,
+-          &redirect_or_response_event, &completion_flushed_event,
+-          loading_thread_.task_runner()));
++          base::Unretained(context.get()), request.get(), redirect_url, status,
++          &response, &redirect_or_response_event, &completion_flushed_event));
+ 
+   redirect_or_response_event.Wait();
+   completion_flushed_event.Wait();
+ 
+-  ASSERT_NE(nullptr, context_for_redirect);
+   ASSERT_TRUE(response.redirect_info.has_value());
+   EXPECT_EQ(redirect_url, response.redirect_info->new_url);
+ 
+@@ -297,11 +332,10 @@ TEST_F(SyncLoadContextTest, RedirectCompletedBeforeFollowRedirect) {
+   loading_thread_.task_runner()->PostTask(
+       FROM_HERE,
+       base::BindOnce(&SyncLoadContext::FollowRedirect,
+-                     base::Unretained(context_for_redirect),
++                     base::Unretained(context.get()),
+                      std::vector<std::string>(), net::HttpRequestHeaders()));
+   redirect_or_response_event.Wait();
+ 
+-  EXPECT_EQ(nullptr, context_for_redirect);
+   EXPECT_FALSE(response.redirect_info.has_value());
+   EXPECT_EQ(net::ERR_CONNECTION_RESET, response.error_code);
+   EXPECT_EQ(42, response.extended_error_code);
+@@ -313,7 +347,6 @@ TEST_F(SyncLoadContextTest, RedirectCompletedBeforeCancelRedirect) {
+   const GURL redirect_url("https://example.com/redirected");
+ 
+   SyncLoadResponse response;
+-  SyncLoadContext* context_for_redirect = nullptr;
+   base::WaitableEvent redirect_or_response_event(
+       base::WaitableEvent::ResetPolicy::MANUAL,
+       base::WaitableEvent::InitialState::NOT_SIGNALED);
+@@ -321,26 +354,29 @@ TEST_F(SyncLoadContextTest, RedirectCompletedBeforeCancelRedirect) {
+       base::WaitableEvent::ResetPolicy::MANUAL,
+       base::WaitableEvent::InitialState::NOT_SIGNALED);
+ 
++  scoped_refptr<SyncLoadContext> context =
++      SyncLoadContext::Create(loading_thread_.task_runner());
++  absl::Cleanup release_context = [&]() {
++    loading_thread_.task_runner()->ReleaseSoon(FROM_HERE, std::move(context));
++  };
+   loading_thread_.task_runner()->PostTask(
+       FROM_HERE,
+       base::BindOnce(
+           &SyncLoadContextTest::SimulateRedirectAndPrematureCompletion,
+-          request.get(), redirect_url,
++          base::Unretained(context.get()), request.get(), redirect_url,
+           network::URLLoaderCompletionStatus(net::ERR_FAILED), &response,
+-          &context_for_redirect, &redirect_or_response_event,
+-          &completion_flushed_event, loading_thread_.task_runner()));
++          &redirect_or_response_event, &completion_flushed_event));
+ 
+   redirect_or_response_event.Wait();
+   completion_flushed_event.Wait();
+ 
+-  ASSERT_NE(nullptr, context_for_redirect);
++  ASSERT_TRUE(response.redirect_info.has_value());
+   redirect_or_response_event.Reset();
+   loading_thread_.task_runner()->PostTask(
+       FROM_HERE, base::BindOnce(&SyncLoadContext::CancelRedirect,
+-                                base::Unretained(context_for_redirect)));
++                                base::Unretained(context.get())));
+   redirect_or_response_event.Wait();
+ 
+-  EXPECT_EQ(nullptr, context_for_redirect);
+   EXPECT_FALSE(response.redirect_info.has_value());
+   EXPECT_EQ(net::ERR_ABORTED, response.error_code);
+ }
+@@ -351,7 +387,6 @@ TEST_F(SyncLoadContextTest, RedirectCompletedWithUnexpectedOkBeforeFollow) {
+   const GURL redirect_url("https://example.com/redirected");
+ 
+   SyncLoadResponse response;
+-  SyncLoadContext* context_for_redirect = nullptr;
+   base::WaitableEvent redirect_or_response_event(
+       base::WaitableEvent::ResetPolicy::MANUAL,
+       base::WaitableEvent::InitialState::NOT_SIGNALED);
+@@ -359,28 +394,31 @@ TEST_F(SyncLoadContextTest, RedirectCompletedWithUnexpectedOkBeforeFollow) {
+       base::WaitableEvent::ResetPolicy::MANUAL,
+       base::WaitableEvent::InitialState::NOT_SIGNALED);
+ 
++  scoped_refptr<SyncLoadContext> context =
++      SyncLoadContext::Create(loading_thread_.task_runner());
++  absl::Cleanup release_context = [&]() {
++    loading_thread_.task_runner()->ReleaseSoon(FROM_HERE, std::move(context));
++  };
+   loading_thread_.task_runner()->PostTask(
+       FROM_HERE,
+       base::BindOnce(
+           &SyncLoadContextTest::SimulateRedirectAndPrematureCompletion,
+-          request.get(), redirect_url,
++          base::Unretained(context.get()), request.get(), redirect_url,
+           network::URLLoaderCompletionStatus(net::OK), &response,
+-          &context_for_redirect, &redirect_or_response_event,
+-          &completion_flushed_event, loading_thread_.task_runner()));
++          &redirect_or_response_event, &completion_flushed_event));
+ 
+   redirect_or_response_event.Wait();
+   completion_flushed_event.Wait();
+ 
+-  ASSERT_NE(nullptr, context_for_redirect);
++  ASSERT_TRUE(response.redirect_info.has_value());
+   redirect_or_response_event.Reset();
+   loading_thread_.task_runner()->PostTask(
+       FROM_HERE,
+       base::BindOnce(&SyncLoadContext::FollowRedirect,
+-                     base::Unretained(context_for_redirect),
++                     base::Unretained(context.get()),
+                      std::vector<std::string>(), net::HttpRequestHeaders()));
+   redirect_or_response_event.Wait();
+ 
+-  EXPECT_EQ(nullptr, context_for_redirect);
+   EXPECT_FALSE(response.redirect_info.has_value());
+   EXPECT_EQ(net::ERR_FAILED, response.error_code);
+ }

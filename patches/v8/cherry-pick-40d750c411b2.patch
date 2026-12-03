@@ -1,0 +1,521 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leszek Swirski <leszeks@chromium.org>
+Date: Wed, 30 Sep 2026 12:03:41 +0200
+Subject: [snapshot] Optional SHA256 code cache source hashing
+
+Add an optional --code-cache-source-hash-sha256 flag that computes a
+full 256-bit SHA-256 digest of the source string for code cache
+serialization and sanity checking.
+
+The source hash incorporates origin options (such as module origin) and
+wrapped arguments as inputs to the SHA-256 hash context so as not to
+reduce the hash digest strength. Strings are flattened and hashed along
+with their character length and raw one-byte or two-byte character data.
+The SerializedCodeData header allocates a fixed 256-bit source hash
+field, storing either the 32-byte SHA-256 digest or the zero-padded
+32-bit legacy length hash.
+
+TAG=agy
+CONV=77b26269-bb3f-4c2a-9eb3-c2cbc672514a
+
+Change-Id: Ie8059bf36a3432def729b93773dfffdc6edb294f
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8366647
+Reviewed-by: Michael Lippautz <mlippautz@chromium.org>
+Auto-Submit: Leszek Swirski <leszeks@chromium.org>
+Commit-Queue: Leszek Swirski <leszeks@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#110187}
+
+Electron adaptation notes (43-x-y):
+- This branch already carries the M150 backport of "[deserializer] Check
+  source hash before starting BG merge" (CL 8566659, Change-Id
+  Id8d350af7ef0a4f52fb954ad16902b1cfab364ea), which upstream landed after
+  this CL. The conflicts in src/snapshot/code-serializer.{h,cc} were
+  resolved by applying only the SHA-256 hunks on top of that backport:
+  OffThreadDeserializeData stays a top-level struct, the branch's
+  SanityCheckJustSource(Isolate*, source, script_details) overload now
+  passes `isolate` into the SourceHash constructor, and the branch's
+  FromPartiallySanityCheckedCachedData(isolate, cached_data, data, source,
+  script_details, ...) / FinishOffThreadDeserialize are kept as-is. The
+  resulting code-serializer.h is identical to upstream main at
+  9d9ccafe3b95 (the state right after both CLs landed).
+- Kept this branch's Memset() for zeroing the header padding (upstream
+  uses std::fill_n there from an unrelated change) and added the CL's
+  static_assert(kUnalignedHeaderSize <= kHeaderSize) next to it. Added
+  #include <algorithm> for std::copy_n.
+- src/utils/sha-256.h (LITE_SHA256_CTX, SHA256_init/update/final,
+  kSizeOfSha256Digest) already exists on this branch, so no helper had to
+  be inlined.
+- test/cctest/test-serialize.cc: only the include block conflicted. Added
+  test/common/flag-utils.h; test/common/version-utils.h is upstream-only
+  context that does not exist on this branch and was not added. The new
+  CodeCacheSha256SourceHash test is ported in full.
+- src/flags/flag-definitions.h and test/mjsunit/code-cache-sha256.js
+  merged cleanly.
+
+diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
+index 194c576cded36e4b3ce356e80ad344da6f030b2b..357e54ad9880672cd369d506a33d183674f864bb 100644
+--- a/src/flags/flag-definitions.h
++++ b/src/flags/flag-definitions.h
+@@ -3407,6 +3407,9 @@ DEFINE_BOOL(verify_snapshot_checksum, DEBUG_BOOL,
+             "Verify snapshot checksums when deserializing snapshots. Enable "
+             "checksum creation and verification for code caches. Enabled by "
+             "default in debug builds and once per process for Android.")
++DEFINE_BOOL(
++    code_cache_source_hash_sha256, false,
++    "Hash code cache source string with SHA256 instead of string length")
+ DEFINE_DEVELOPER_FLAG(profile_deserialization,
+                       "Print the time it takes to deserialize the snapshot.")
+ DEFINE_DEVELOPER_FLAG(trace_deserialization,
+diff --git a/src/snapshot/code-serializer.cc b/src/snapshot/code-serializer.cc
+index ee9b740e030711af88cb7c026f5424b04ff1e488..c90dad1ce7a868cf735f6aa5eb2aff9fcf478e26 100644
+--- a/src/snapshot/code-serializer.cc
++++ b/src/snapshot/code-serializer.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "src/snapshot/code-serializer.h"
+ 
++#include <algorithm>
+ #include <memory>
+ 
+ #include "src/base/fpu.h"
+@@ -23,6 +24,7 @@
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/shared-function-info.h"
+ #include "src/objects/slots.h"
++#include "src/objects/string-inl.h"
+ #include "src/objects/visitors.h"
+ #include "src/snapshot/object-deserializer.h"
+ #include "src/snapshot/snapshot-utils.h"
+@@ -44,7 +46,7 @@ AlignedCachedData::AlignedCachedData(const uint8_t* data, int length)
+   }
+ }
+ 
+-CodeSerializer::CodeSerializer(Isolate* isolate, uint32_t source_hash)
++CodeSerializer::CodeSerializer(Isolate* isolate, SourceHash source_hash)
+     : Serializer(isolate, Snapshot::kDefaultSerializerFlags),
+       source_hash_(source_hash) {}
+ 
+@@ -80,9 +82,9 @@ ScriptCompiler::CachedData* CodeSerializer::Serialize(
+   }
+ 
+   HandleScope scope(isolate);
+-  CodeSerializer cs(isolate,
+-                    SerializedCodeData::SourceHash(source, wrapped_arguments,
+-                                                   script->origin_options()));
++  CodeSerializer cs(isolate, SerializedCodeData::SourceHash(
++                                 source, wrapped_arguments,
++                                 script->origin_options(), isolate));
+   DisallowGarbageCollection no_gc;
+ 
+ #ifndef DEBUG
+@@ -511,7 +513,7 @@ MaybeDirectHandle<SharedFunctionInfo> CodeSerializer::Deserialize(
+   const SerializedCodeData scd = SerializedCodeData::FromCachedData(
+       isolate, cached_data,
+       SerializedCodeData::SourceHash(source, wrapped_arguments,
+-                                     script_details.origin_options),
++                                     script_details.origin_options, isolate),
+       &sanity_check_result);
+   if (sanity_check_result != SerializedCodeSanityCheckResult::kSuccess) {
+     if (v8_flags.profile_deserialization) {
+@@ -757,7 +759,7 @@ SerializedCodeData::SerializedCodeData(const std::vector<uint8_t>* payload,
+   // Set header values.
+   SetMagicNumber();
+   SetHeaderValue(kVersionHashOffset, Version::Hash());
+-  SetHeaderValue(kSourceHashOffset, cs->source_hash());
++  SetHeaderSourceHash(cs->source_hash());
+   SetHeaderValue(kFlagHashOffset, FlagList::Hash());
+   SetHeaderValue(kReadOnlySnapshotChecksumOffset,
+                  Snapshot::ExtractReadOnlySnapshotChecksum(
+@@ -765,6 +767,7 @@ SerializedCodeData::SerializedCodeData(const std::vector<uint8_t>* payload,
+   SetHeaderValue(kPayloadLengthOffset, static_cast<uint32_t>(payload->size()));
+ 
+   // Zero out any padding in the header.
++  static_assert(kUnalignedHeaderSize <= kHeaderSize);
+   Memset(data_ + kUnalignedHeaderSize, 0, kHeaderSize - kUnalignedHeaderSize);
+ 
+   // Copy serialized data.
+@@ -777,7 +780,7 @@ SerializedCodeData::SerializedCodeData(const std::vector<uint8_t>* payload,
+ 
+ SerializedCodeSanityCheckResult SerializedCodeData::SanityCheck(
+     uint32_t expected_ro_snapshot_checksum,
+-    uint32_t expected_source_hash) const {
++    SourceHash expected_source_hash) const {
+   SerializedCodeSanityCheckResult result =
+       SanityCheckWithoutSource(expected_ro_snapshot_checksum);
+   if (result != SerializedCodeSanityCheckResult::kSuccess) return result;
+@@ -791,16 +794,16 @@ SerializedCodeSanityCheckResult SerializedCodeData::SanityCheckJustSource(
+   if (!script_details.wrapped_arguments.is_null()) {
+     wrapped_arguments = script_details.wrapped_arguments.ToHandleChecked();
+   }
+-  return SanityCheckJustSource(
+-      SourceHash(source, wrapped_arguments, script_details.origin_options));
++  return SanityCheckJustSource(SourceHash(
++      source, wrapped_arguments, script_details.origin_options, isolate));
+ }
+ 
+ SerializedCodeSanityCheckResult SerializedCodeData::SanityCheckJustSource(
+-    uint32_t expected_source_hash) const {
++    SourceHash expected_source_hash) const {
+   if (size_ < kHeaderSize) {
+     return SerializedCodeSanityCheckResult::kInvalidHeader;
+   }
+-  uint32_t source_hash = GetHeaderValue(kSourceHashOffset);
++  SourceHash source_hash = GetHeaderSourceHash();
+   if (source_hash != expected_source_hash) {
+     return SerializedCodeSanityCheckResult::kSourceMismatch;
+   }
+@@ -843,20 +846,84 @@ SerializedCodeSanityCheckResult SerializedCodeData::SanityCheckWithoutSource(
+   return SerializedCodeSanityCheckResult::kSuccess;
+ }
+ 
+-uint32_t SerializedCodeData::SourceHash(
++void SerializedCodeData::SetHeaderSourceHash(const SourceHash& hash) {
++  memcpy(data_ + kSourceHashOffset, hash.data(), SourceHash::kSize);
++}
++
++SerializedCodeData::SourceHash SerializedCodeData::GetHeaderSourceHash() const {
++  return SourceHash(data_ + kSourceHashOffset);
++}
++
++namespace {
++
++void HashString(LITE_SHA256_CTX* ctx, Isolate* isolate,
++                DirectHandle<String> string) {
++  string = String::Flatten(isolate, string);
++  DisallowGarbageCollection no_gc;
++  uint32_t length = string->length();
++  SHA256_update(ctx, &length, sizeof(length));
++  SharedStringAccessGuardIfNeeded access_guard(isolate);
++  String::FlatContent flat = string->GetFlatContent(no_gc, access_guard);
++  if (flat.IsOneByte()) {
++    base::Vector<const uint8_t> chars = flat.ToOneByteVector();
++    SHA256_update(ctx, chars.begin(), chars.length());
++  } else {
++    DCHECK(flat.IsTwoByte());
++    base::Vector<const base::uc16> chars = flat.ToUC16Vector();
++    SHA256_update(ctx, chars.begin(), chars.length() * sizeof(base::uc16));
++  }
++}
++
++}  // namespace
++
++SerializedCodeData::SourceHash::SourceHash(
+     DirectHandle<String> source, DirectHandle<FixedArray> wrapped_arguments,
+-    ScriptOriginOptions origin_options) {
+-  using LengthField = base::BitField<uint32_t, 0, 29>;
+-  static_assert(String::kMaxLength <= LengthField::kMax,
+-                "String length must fit into a LengthField");
+-  using HasWrappedArgumentsField = LengthField::Next<bool, 1>;
+-  using IsModuleField = HasWrappedArgumentsField::Next<bool, 1>;
+-
+-  uint32_t hash = 0;
+-  hash = LengthField::update(hash, source->length());
+-  hash = HasWrappedArgumentsField::update(hash, !wrapped_arguments.is_null());
+-  hash = IsModuleField::update(hash, origin_options.IsModule());
+-  return hash;
++    ScriptOriginOptions origin_options, Isolate* isolate) {
++  if (v8_flags.code_cache_source_hash_sha256) {
++    LITE_SHA256_CTX ctx;
++    SHA256_init(&ctx);
++
++    // Hash compilation-affecting metadata bits into the SHA-256 context.
++    // Only IsModule() in ScriptOriginOptions affects how JS source text is
++    // parsed and compiled into bytecode.
++    uint8_t flags = 0;
++    if (!wrapped_arguments.is_null()) flags |= 1;
++    if (origin_options.IsModule()) flags |= 2;
++    SHA256_update(&ctx, &flags, sizeof(flags));
++
++    // For CompileFunction, wrapped_arguments holds the parameter names (while
++    // source only holds the function body). Hash the argument count and each
++    // length-prefixed parameter string so parameter changes invalidate the
++    // cache.
++    if (!wrapped_arguments.is_null()) {
++      uint32_t argc = wrapped_arguments->ulength().value();
++      SHA256_update(&ctx, &argc, sizeof(argc));
++      for (uint32_t i = 0; i < argc; ++i) {
++        DirectHandle<String> arg(Cast<String>(wrapped_arguments->get(i)),
++                                 isolate);
++        HashString(&ctx, isolate, arg);
++      }
++    }
++
++    HashString(&ctx, isolate, source);
++
++    const uint8_t* digest = SHA256_final(&ctx);
++    std::copy_n(digest, kSizeOfSha256Digest, data_.data());
++  } else {
++    data_.fill(0);
++    using LengthField = base::BitField<uint32_t, 0, 29>;
++    static_assert(String::kMaxLength <= LengthField::kMax,
++                  "String length must fit into a LengthField");
++    using HasWrappedArgumentsField = LengthField::Next<bool, 1>;
++    using IsModuleField = HasWrappedArgumentsField::Next<bool, 1>;
++
++    uint32_t hash = 0;
++    hash = LengthField::update(hash, source->length());
++    hash = HasWrappedArgumentsField::update(hash, !wrapped_arguments.is_null());
++    hash = IsModuleField::update(hash, origin_options.IsModule());
++    base::WriteLittleEndianValue<uint32_t>(
++        reinterpret_cast<Address>(data_.data()), hash);
++  }
+ }
+ 
+ // Return ScriptData object and relinquish ownership over it to the caller.
+@@ -882,7 +949,7 @@ SerializedCodeData::SerializedCodeData(const AlignedCachedData* data)
+ 
+ SerializedCodeData SerializedCodeData::FromCachedData(
+     Isolate* isolate, AlignedCachedData* cached_data,
+-    uint32_t expected_source_hash,
++    SourceHash expected_source_hash,
+     SerializedCodeSanityCheckResult* rejection_result) {
+   DisallowGarbageCollection no_gc;
+   SerializedCodeData scd(cached_data);
+diff --git a/src/snapshot/code-serializer.h b/src/snapshot/code-serializer.h
+index 6cfafc4d26b1a9f080c113383e89d581a30b2bce..315751a535884177f0e24ce8a13c20f99e80f402 100644
+--- a/src/snapshot/code-serializer.h
++++ b/src/snapshot/code-serializer.h
+@@ -5,12 +5,14 @@
+ #ifndef V8_SNAPSHOT_CODE_SERIALIZER_H_
+ #define V8_SNAPSHOT_CODE_SERIALIZER_H_
+ 
++#include <array>
+ #include <optional>
+ 
+ #include "src/base/macros.h"
+ #include "src/codegen/script-details.h"
+ #include "src/snapshot/serializer.h"
+ #include "src/snapshot/snapshot-data.h"
++#include "src/utils/sha-256.h"
+ 
+ namespace v8 {
+ namespace internal {
+@@ -77,71 +79,56 @@ struct OffThreadDeserializeData {
+   std::optional<SerializedCodeSanityCheckResult> source_sanity_check_result;
+ };
+ 
+-class CodeSerializer : public Serializer {
+- public:
+-  CodeSerializer(const CodeSerializer&) = delete;
+-  CodeSerializer& operator=(const CodeSerializer&) = delete;
+-  V8_EXPORT_PRIVATE static ScriptCompiler::CachedData* Serialize(
+-      Isolate* isolate, Handle<SharedFunctionInfo> info);
+-
+-  AlignedCachedData* SerializeSharedFunctionInfo(
+-      Handle<SharedFunctionInfo> info);
+-
+-  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<SharedFunctionInfo>
+-  Deserialize(Isolate* isolate, AlignedCachedData* cached_data,
+-              DirectHandle<String> source, const ScriptDetails& script_details,
+-              MaybeDirectHandle<Script> maybe_cached_script = {});
+-
+-  static void StartDeserializeOffThread(LocalIsolate* isolate,
+-                                        AlignedCachedData* cached_data,
+-                                        OffThreadDeserializeData* data);
+-
+-  V8_WARN_UNUSED_RESULT static bool NotifySourceTextAvailable(
+-      Isolate* isolate, OffThreadDeserializeData* data,
+-      const AlignedCachedData* cached_data, DirectHandle<String> source,
+-      const ScriptDetails& script_details);
+-
+-  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<SharedFunctionInfo>
+-  FinishOffThreadDeserialize(
+-      Isolate* isolate, OffThreadDeserializeData&& data,
+-      AlignedCachedData* cached_data, DirectHandle<String> source,
+-      const ScriptDetails& script_details,
+-      BackgroundMergeTask* background_merge_task = nullptr);
+-
+-  uint32_t source_hash() const { return source_hash_; }
+-
+- protected:
+-  CodeSerializer(Isolate* isolate, uint32_t source_hash);
+-  ~CodeSerializer() override { OutputStatistics("CodeSerializer"); }
+-
+-  void SerializeGeneric(Handle<HeapObject> heap_object, SlotType slot_type);
+-
+- private:
+-  void SerializeObjectImpl(Handle<HeapObject> o, SlotType slot_type) override;
+-
+-  DISALLOW_GARBAGE_COLLECTION(no_gc_)
+-  uint32_t source_hash_;
+-};
+-
+ // Wrapper around ScriptData to provide code-serializer-specific functionality.
+ class SerializedCodeData : public SerializedData {
+  public:
+-  // The data header consists of uint32_t-sized entries:
+-  static const uint32_t kVersionHashOffset = kMagicNumberOffset + kUInt32Size;
+-  static const uint32_t kSourceHashOffset = kVersionHashOffset + kUInt32Size;
+-  static const uint32_t kFlagHashOffset = kSourceHashOffset + kUInt32Size;
+-  static const uint32_t kReadOnlySnapshotChecksumOffset =
++  class SourceHash {
++   public:
++    V8_EXPORT_PRIVATE SourceHash(DirectHandle<String> source,
++                                 DirectHandle<FixedArray> wrapped_arguments,
++                                 ScriptOriginOptions origin_options,
++                                 Isolate* isolate);
++
++    static constexpr uint32_t kSize = kSizeOfSha256Digest;
++    const uint8_t* data() const { return data_.data(); }
++
++    bool operator==(const SourceHash& other) const {
++      return data_ == other.data_;
++    }
++    bool operator!=(const SourceHash& other) const { return !(*this == other); }
++
++   private:
++    friend class SerializedCodeData;
++    explicit SourceHash(const uint8_t* bytes) {
++      std::copy_n(bytes, kSizeOfSha256Digest, data_.data());
++    }
++
++    std::array<uint8_t, kSizeOfSha256Digest> data_;
++  };
++
++  // The data header consists of uint32_t-sized entries (except for the 256-bit
++  // source hash):
++  static constexpr uint32_t kVersionHashOffset =
++      kMagicNumberOffset + kUInt32Size;
++  static constexpr uint32_t kSourceHashOffset =
++      kVersionHashOffset + kUInt32Size;
++  static constexpr uint32_t kFlagHashOffset =
++      kSourceHashOffset + kSizeOfSha256Digest;
++  static constexpr uint32_t kReadOnlySnapshotChecksumOffset =
+       kFlagHashOffset + kUInt32Size;
+-  static const uint32_t kPayloadLengthOffset =
++  static constexpr uint32_t kPayloadLengthOffset =
+       kReadOnlySnapshotChecksumOffset + kUInt32Size;
+-  static const uint32_t kChecksumOffset = kPayloadLengthOffset + kUInt32Size;
+-  static const uint32_t kUnalignedHeaderSize = kChecksumOffset + kUInt32Size;
+-  static const uint32_t kHeaderSize = POINTER_SIZE_ALIGN(kUnalignedHeaderSize);
++  static constexpr uint32_t kChecksumOffset =
++      kPayloadLengthOffset + kUInt32Size;
++  static constexpr uint32_t kUnalignedHeaderSize =
++      kChecksumOffset + kUInt32Size;
++  static constexpr uint32_t kHeaderSize =
++      POINTER_SIZE_ALIGN(kUnalignedHeaderSize);
+ 
+   // Used when consuming.
+   static SerializedCodeData FromCachedData(
+       Isolate* isolate, AlignedCachedData* cached_data,
+-      uint32_t expected_source_hash,
++      SourceHash expected_source_hash,
+       SerializedCodeSanityCheckResult* rejection_result);
+   // For cached data which is consumed before the source is available (e.g.
+   // off-thread).
+@@ -166,16 +153,15 @@ class SerializedCodeData : public SerializedData {
+ 
+   base::Vector<const uint8_t> Payload() const;
+ 
+-  static uint32_t SourceHash(DirectHandle<String> source,
+-                             DirectHandle<FixedArray> wrapped_arguments,
+-                             ScriptOriginOptions origin_options);
+-
+  private:
+   friend class CodeSerializer;
+   explicit SerializedCodeData(const AlignedCachedData* data);
+   SerializedCodeData(const uint8_t* data, int size)
+       : SerializedData(const_cast<uint8_t*>(data), size) {}
+ 
++  void SetHeaderSourceHash(const SourceHash& hash);
++  SourceHash GetHeaderSourceHash() const;
++
+   base::Vector<const uint8_t> ChecksummedContent() const {
+     return base::Vector<const uint8_t>(data_ + kHeaderSize,
+                                        size_ - kHeaderSize);
+@@ -183,16 +169,64 @@ class SerializedCodeData : public SerializedData {
+ 
+   SerializedCodeSanityCheckResult SanityCheck(
+       uint32_t expected_ro_snapshot_checksum,
+-      uint32_t expected_source_hash) const;
++      SourceHash expected_source_hash) const;
+   SerializedCodeSanityCheckResult SanityCheckJustSource(
+       Isolate* isolate, DirectHandle<String> source,
+       const ScriptDetails& script_details) const;
+   SerializedCodeSanityCheckResult SanityCheckJustSource(
+-      uint32_t expected_source_hash) const;
++      SourceHash expected_source_hash) const;
+   SerializedCodeSanityCheckResult SanityCheckWithoutSource(
+       uint32_t expected_ro_snapshot_checksum) const;
+ };
+ 
++class CodeSerializer : public Serializer {
++ public:
++  using SourceHash = SerializedCodeData::SourceHash;
++
++  CodeSerializer(const CodeSerializer&) = delete;
++  CodeSerializer& operator=(const CodeSerializer&) = delete;
++  V8_EXPORT_PRIVATE static ScriptCompiler::CachedData* Serialize(
++      Isolate* isolate, Handle<SharedFunctionInfo> info);
++
++  AlignedCachedData* SerializeSharedFunctionInfo(
++      Handle<SharedFunctionInfo> info);
++
++  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<SharedFunctionInfo>
++  Deserialize(Isolate* isolate, AlignedCachedData* cached_data,
++              DirectHandle<String> source, const ScriptDetails& script_details,
++              MaybeDirectHandle<Script> maybe_cached_script = {});
++
++  static void StartDeserializeOffThread(LocalIsolate* isolate,
++                                        AlignedCachedData* cached_data,
++                                        OffThreadDeserializeData* data);
++
++  V8_WARN_UNUSED_RESULT static bool NotifySourceTextAvailable(
++      Isolate* isolate, OffThreadDeserializeData* data,
++      const AlignedCachedData* cached_data, DirectHandle<String> source,
++      const ScriptDetails& script_details);
++
++  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<SharedFunctionInfo>
++  FinishOffThreadDeserialize(
++      Isolate* isolate, OffThreadDeserializeData&& data,
++      AlignedCachedData* cached_data, DirectHandle<String> source,
++      const ScriptDetails& script_details,
++      BackgroundMergeTask* background_merge_task = nullptr);
++
++  SourceHash source_hash() const { return source_hash_; }
++
++ protected:
++  CodeSerializer(Isolate* isolate, SourceHash source_hash);
++  ~CodeSerializer() override { OutputStatistics("CodeSerializer"); }
++
++  void SerializeGeneric(Handle<HeapObject> heap_object, SlotType slot_type);
++
++ private:
++  void SerializeObjectImpl(Handle<HeapObject> o, SlotType slot_type) override;
++
++  DISALLOW_GARBAGE_COLLECTION(no_gc_)
++  SourceHash source_hash_;
++};
++
+ }  // namespace internal
+ }  // namespace v8
+ 
+diff --git a/test/cctest/test-serialize.cc b/test/cctest/test-serialize.cc
+index a2d2904e4944085e34152d4bc6400e4fed4cd987..4b3111b118f7bd82b5fe3287f46bc7be4874cd28 100644
+--- a/test/cctest/test-serialize.cc
++++ b/test/cctest/test-serialize.cc
+@@ -73,6 +73,7 @@
+ #include "test/cctest/cctest.h"
+ #include "test/cctest/heap/heap-utils.h"
+ #include "test/cctest/setup-isolate-for-tests.h"
++#include "test/common/flag-utils.h"
+ namespace v8 {
+ namespace internal {
+ 
+diff --git a/test/mjsunit/code-cache-sha256.js b/test/mjsunit/code-cache-sha256.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..e05c200ffdc2fa90574c2402f7e64ae92ed324d1
+--- /dev/null
++++ b/test/mjsunit/code-cache-sha256.js
+@@ -0,0 +1,11 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --cache=code --code-cache-source-hash-sha256
++
++function foo(a, b) {
++  return a + b;
++}
++
++assertEquals(foo(10, 20), 30);

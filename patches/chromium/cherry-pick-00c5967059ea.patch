@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rune Lillesveen <futhark@chromium.org>
+Date: Wed, 25 Nov 2026 01:22:56 -0800
+Subject: Fix concurrent Oilpan marking races in CSSSelectorList
+
+Oilpan marks an object as fully constructed when MakeGarbageCollected()
+finishes, which orders constructor writes before a concurrent marker
+calls Trace(). Populate first_selector_ inside CSSSelectorList
+constructors instead of after MakeGarbageCollected() returns, and read
+the list terminator via IsLastInSelectorListForOilpan() in Trace() so
+concurrent marking does not race with either list initialization or
+main-thread selector bucketing.
+
+Bug: 586990502
+
+Change-Id: Ie32c059cf0e3e271c3de0f8cc7f0933a05f3bfc3
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8847012
+Reviewed-by: Michael Lippautz <mlippautz@chromium.org>
+Commit-Queue: Rune Lillesveen <futhark@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1754328}
+
+Electron adaptation notes (43-x-y):
+- CSSSelectorList::Empty() on this branch allocates a fresh list (no ThreadSpecific<Persistent> cache) and AdoptSelectorVector() has no base::checked_cast; both kept their branch shape while moving the first_selector_ initialisation into the new constructors exactly as upstream. Header, Copy() and Trace() hunks merged cleanly.
+
+diff --git a/third_party/blink/renderer/core/css/css_selector_list.cc b/third_party/blink/renderer/core/css/css_selector_list.cc
+index d4ed15eb04a2f802c42c01dfb73f82ea386ebe4d..70bc2a31ed864fae1ee0af4478bd756633b2898e 100644
+--- a/third_party/blink/renderer/core/css/css_selector_list.cc
++++ b/third_party/blink/renderer/core/css/css_selector_list.cc
+@@ -37,8 +37,6 @@ namespace blink {
+ CSSSelectorList* CSSSelectorList::Empty() {
+   CSSSelectorList* list =
+       MakeGarbageCollected<CSSSelectorList>(base::PassKey<CSSSelectorList>());
+-  new (list->first_selector_) CSSSelector();
+-  list->first_selector_[0].SetMatch(CSSSelector::kInvalidList);
+   DCHECK(!list->IsValid());
+   return list;
+ }
+@@ -50,15 +48,9 @@ CSSSelectorList* CSSSelectorList::Copy() const {
+ 
+   unsigned length = ComputeLength();
+   DCHECK(length);
+-  CSSSelectorList* list = MakeGarbageCollected<CSSSelectorList>(
++  return MakeGarbageCollected<CSSSelectorList>(
+       AdditionalBytes(sizeof(CSSSelector) * (length - 1)),
+-      base::PassKey<CSSSelectorList>());
+-  for (unsigned i = 0; i < length; ++i) {
+-    UNSAFE_BUFFERS(new (&list->first_selector_[i])
+-                       CSSSelector(first_selector_[i]));
+-  }
+-
+-  return list;
++      base::PassKey<CSSSelectorList>(), *this, length);
+ }
+ 
+ HeapVector<CSSSelector> CSSSelectorList::Copy(
+@@ -88,11 +80,9 @@ CSSSelectorList* CSSSelectorList::AdoptSelectorVector(
+     return CSSSelectorList::Empty();
+   }
+ 
+-  CSSSelectorList* list = MakeGarbageCollected<CSSSelectorList>(
++  return MakeGarbageCollected<CSSSelectorList>(
+       AdditionalBytes(sizeof(CSSSelector) * (selector_vector.size() - 1)),
+-      base::PassKey<CSSSelectorList>());
+-  AdoptSelectorVector(selector_vector, list->first_selector_);
+-  return list;
++      base::PassKey<CSSSelectorList>(), selector_vector);
+ }
+ 
+ unsigned CSSSelectorList::ComputeLength() const {
+@@ -166,7 +156,7 @@ void CSSSelectorList::Trace(Visitor* visitor) const {
+ 
+   for (int i = 0;; ++i) {
+     visitor->Trace(UNSAFE_BUFFERS(first_selector_[i]));
+-    if (UNSAFE_BUFFERS(first_selector_[i].IsLastInSelectorList())) {
++    if (UNSAFE_BUFFERS(first_selector_[i].IsLastInSelectorListForOilpan())) {
+       break;
+     }
+   }
+diff --git a/third_party/blink/renderer/core/css/css_selector_list.h b/third_party/blink/renderer/core/css/css_selector_list.h
+index a2fb97f1b3f66c147afb8a8f2a61ee0fe28735bf..2f382a2d08b7226467bebe09f92942793bee9522 100644
+--- a/third_party/blink/renderer/core/css/css_selector_list.h
++++ b/third_party/blink/renderer/core/css/css_selector_list.h
+@@ -73,8 +73,27 @@ class CORE_EXPORT CSSSelectorList : public GarbageCollected<CSSSelectorList> {
+   // TODO(sesse): Consider making this a singleton.
+   static CSSSelectorList* Empty();
+ 
+-  // Do not call; for Empty() and AdoptSelectorVector() only.
+-  explicit CSSSelectorList(base::PassKey<CSSSelectorList>) {}
++  // Do not call; for Empty() only.
++  explicit CSSSelectorList(base::PassKey<CSSSelectorList>) {
++    first_selector_[0].SetMatch(CSSSelector::kInvalidList);
++  }
++
++  // Do not call; for AdoptSelectorVector() and Copy() only. These populate
++  // the trailing selector array inside the constructor: concurrent marking
++  // may only trace an object once it is flagged as fully constructed, and
++  // that flag is what orders the writes below before a marker's Trace().
++  CSSSelectorList(base::PassKey<CSSSelectorList>,
++                  base::span<CSSSelector> selector_vector) {
++    AdoptSelectorVector(selector_vector, first_selector_);
++  }
++  CSSSelectorList(base::PassKey<CSSSelectorList>,
++                  const CSSSelectorList& other,
++                  unsigned length) {
++    for (unsigned i = 0; i < length; ++i) {
++      UNSAFE_BUFFERS(new (&first_selector_[i])
++                         CSSSelector(other.first_selector_[i]));
++    }
++  }
+ 
+   CSSSelectorList(CSSSelectorList&& o) {
+     UNSAFE_BUFFERS(

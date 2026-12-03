@@ -1,0 +1,254 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shrek Shao <shrekshao@google.com>
+Date: Thu, 12 Nov 2026 15:13:40 -0800
+Subject: [opengl] Limit texture image units to 13 on PowerVR
+
+The WebGL workaround for the PowerVR driver bug with shaders using
+more than 13 texture image units isn't applied to Dawn's GL backend.
+
+Add the adapter toggle gl_limit_texture_image_units_to_13, enabled by
+default on ImgTec, that:
+- clamps maxSampledTexturesPerShaderStage and maxSamplersPerShaderStage
+  to 13 on both the adapter and the device.
+- rejects pipelines using more than 13 texture units in a stage, as
+  frontend validation can undercount them.
+
+Bug: 580872855
+Change-Id: I0aa8958860650dfff797b59a3218f62009b465fb
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/358395
+Commit-Queue: Shrek Shao <shrekshao@google.com>
+Reviewed-by: Corentin Wallez <cwallez@chromium.org>
+Reviewed-by: Brandon Jones <bajones@chromium.org>
+
+Electron adaptation notes (43-x-y):
+- All conflicts were context drift only: Toggles.h/.cpp context referenced newer upstream toggles (LimitMaxTextureBytesTo1MB, VulkanUseDescriptorUpdateTemplate, D3D12DisableRelaxedBufferTextureCopyAlignmentForCompressedFormats) that do not exist on this branch; only GLLimitTextureImageUnitsTo13 and its ToggleInfo entry were added, after Limit3DTexturePotFootprintTo4GB.
+- Adapter.cpp / Device.cpp: this branch still has the maxImmediateSize=0 blocklist block at the insertion point; the new LimitGLTextureImageUnits clamp was added as a separate if-statement right after it (still after ApplyLimitTiers / GetDefaultLimits, as upstream).
+- opengl/PhysicalDeviceGL.cpp: SetupBackendAdapterToggles is non-empty here (DecomposeUniformBuffers default); the GLLimitTextureImageUnitsTo13 default was appended to it.
+- Limits.h/.cpp, opengl/ShaderModuleGL.cpp, MaxLimitTests.cpp and webgpu-cts/compat-expectations.txt merged cleanly and were verified against this branch's symbols.
+
+diff --git a/src/dawn/native/Adapter.cpp b/src/dawn/native/Adapter.cpp
+index 25fecd3dbf534dfec54f3abcbfb1476ab650a080..a7eac6233af5abb48923e364c99dd183abccc8ce 100644
+--- a/src/dawn/native/Adapter.cpp
++++ b/src/dawn/native/Adapter.cpp
+@@ -110,6 +110,11 @@ void AdapterBase::UpdateLimits() {
+     if (!GetInstance()->HasFeature(wgpu::WGSLLanguageFeatureName::ImmediateAddressSpace)) {
+         mLimits.v1.maxImmediateSize = 0;
+     }
++
++    // Applied after tiering as the clamped limits are below the lowest tier.
++    if (mTogglesState.IsEnabled(Toggle::GLLimitTextureImageUnitsTo13)) {
++        LimitGLTextureImageUnits(&mLimits);
++    }
+ }
+ 
+ const CombinedLimits& AdapterBase::GetLimits() const {
+diff --git a/src/dawn/native/Device.cpp b/src/dawn/native/Device.cpp
+index ea511b0c679e6c969f8cc06bfddeb6265136c4b0..417b9f27cbd1cfa2c7e8a2d030505fd489420e99 100644
+--- a/src/dawn/native/Device.cpp
++++ b/src/dawn/native/Device.cpp
+@@ -339,6 +339,11 @@ DeviceBase::DeviceBase(AdapterBase* adapter,
+         mLimits.v1.maxImmediateSize = 0;
+     }
+ 
++    // The default limits are used even if the adapter supports less, so clamp them explicitly.
++    if (IsToggleEnabled(Toggle::GLLimitTextureImageUnitsTo13)) {
++        LimitGLTextureImageUnits(&mLimits);
++    }
++
+     // Get texelCopyBufferRowAlignmentLimits from physical device
+     mLimits.texelCopyBufferRowAlignmentLimits =
+         GetPhysicalDevice()->GetLimits().texelCopyBufferRowAlignmentLimits;
+diff --git a/src/dawn/native/Limits.cpp b/src/dawn/native/Limits.cpp
+index c3d0bc1a9d1dc6c7a608eb405df740c551d45e99..59b6d822655d6ab063d920c1d6e753969a8a86c0 100644
+--- a/src/dawn/native/Limits.cpp
++++ b/src/dawn/native/Limits.cpp
+@@ -348,6 +348,13 @@ LimitsForShaderModuleParseRequest LimitsForShaderModuleParseRequest::Create(cons
+ #undef DAWN_INTERNAL_LIMITS_FOREACH_MEMBER_ASSIGNMENT
+ #undef DAWN_INTERNAL_LIMITS_MEMBER_ASSIGNMENT
+ 
++void LimitGLTextureImageUnits(CombinedLimits* limits) {
++    limits->v1.maxSampledTexturesPerShaderStage =
++        std::min(limits->v1.maxSampledTexturesPerShaderStage, kLimitedGLTextureImageUnits);
++    limits->v1.maxSamplersPerShaderStage =
++        std::min(limits->v1.maxSamplersPerShaderStage, kLimitedGLTextureImageUnits);
++}
++
+ void NormalizeLimits(CombinedLimits* limits) {
+     // Enforce internal Dawn constants for some limits to ensure they don't go over fixed limits
+     // in Dawn's internal code.
+diff --git a/src/dawn/native/Limits.h b/src/dawn/native/Limits.h
+index 89f625b6a971b625df2388d2ff2b0cdb436ecb51..29b904fd317c1b5738dbed2c5a8ca70d2db84fa0 100644
+--- a/src/dawn/native/Limits.h
++++ b/src/dawn/native/Limits.h
+@@ -133,6 +133,13 @@ void UnpackLimitsIn(const Limits* chainedLimits, CombinedLimits* out);
+ // Apply limit tiers to |limits|
+ void ApplyLimitTiers(CombinedLimits* limits);
+ 
++// The number of texture image units allowed by Toggle::GLLimitTextureImageUnitsTo13.
++inline constexpr uint32_t kLimitedGLTextureImageUnits = 13;
++
++// Clamp the limits bounding the number of GL texture image units used per shader stage for
++// Toggle::GLLimitTextureImageUnitsTo13.
++void LimitGLTextureImageUnits(CombinedLimits* limits);
++
+ // Returns a copy of |limits| where limit tiers are applied.
+ CombinedLimits ApplyLimitTiers(const CombinedLimits& limits);
+ 
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index 9a2a58d4b131eadf6485aaf51862be7dfb533367..d491b62f2fa55eb2d6514e204b9fdab2b02aa914 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -922,6 +922,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "Synthesize an OutOfMemory error on 3D texture creation if the power-of-two rounded byte "
+       "footprint of the texture is 4 GiB or larger. Works around a PowerVR driver bug.",
+       "https://crbug.com/497202432", ToggleStage::Device}},
++    {Toggle::GLLimitTextureImageUnitsTo13,
++     {"gl_limit_texture_image_units_to_13",
++      "Limit maxSampledTexturesPerShaderStage and maxSamplersPerShaderStage to 13, and reject "
++      "shaders using more than 13 GL texture image units. Works around a PowerVR driver bug.",
++      "https://crbug.com/580872855", ToggleStage::Adapter}},
+ 
+     // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
+ }};
+diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
+index 4faf85938968fa5f3ca5ff6e808df6a0adba9777..afd73bd845efbe443ca58e75140e4cdb09194fc6 100644
+--- a/src/dawn/native/Toggles.h
++++ b/src/dawn/native/Toggles.h
+@@ -224,6 +224,7 @@ enum class Toggle {
+     DisableTransientAttachment,
+     AutoMapBackendBuffer,
+     Limit3DTexturePotFootprintTo4GB,
++    GLLimitTextureImageUnitsTo13,
+ 
+     EnumCount,
+     InvalidEnum = EnumCount,
+diff --git a/src/dawn/native/opengl/PhysicalDeviceGL.cpp b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
+index bc478590fe4c124be28f3e47d58fa057a13cd276..94eaec1d72e11462fd75be7ce061fdd848015501 100644
+--- a/src/dawn/native/opengl/PhysicalDeviceGL.cpp
++++ b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
+@@ -424,6 +424,11 @@ void PhysicalDevice::SetupBackendAdapterToggles(dawn::platform::Platform* platfo
+     adapterToggles->Default(
+         Toggle::DecomposeUniformBuffers,
+         platform->IsFeatureEnabled(platform::Features::kWebGPUDecomposeUniformBuffers));
++
++    // (crbug.com/580872855): PowerVR drivers have memory safety issues with shaders using more
++    // than 13 texture image units.
++    adapterToggles->Default(Toggle::GLLimitTextureImageUnitsTo13,
++                            mVendorId == gpu_info::kVendorID_ImgTec);
+ }
+ 
+ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platform,
+diff --git a/src/dawn/native/opengl/ShaderModuleGL.cpp b/src/dawn/native/opengl/ShaderModuleGL.cpp
+index f5e304ae0fda2c909f4facff0e7fb38bc3010b17..36706bc38909980064e81a04d0bbd85389bd0200 100644
+--- a/src/dawn/native/opengl/ShaderModuleGL.cpp
++++ b/src/dawn/native/opengl/ShaderModuleGL.cpp
+@@ -399,6 +399,20 @@ ResultOrError<GLuint> ShaderModule::CompileShader(
+         GenerateCombinedSamplerInfo(entryPointMetaData, bindings, layout, &combinedSamplers,
+                                     &(req.tintOptions.sampler_texture_to_name),
+                                     &(req.tintOptions.placeholder_sampler_bind_point));
++
++        // Each combined texture/sampler uses one GL texture unit per array element. Frontend
++        // validation can undercount them, since the GL backend may add additional combined
++        // samplers. This checks the final number prior to shader program linking to prevent
++        // creation of an invalid pipeline.
++        if (GetDevice()->IsToggleEnabled(Toggle::GLLimitTextureImageUnitsTo13)) {
++            uint32_t textureUnits = 0;
++            for (const CombinedSampler& combined : combinedSamplers) {
++                textureUnits += static_cast<uint32_t>(combined.textureLocation.shaderArraySize);
++            }
++            DAWN_INVALID_IF(textureUnits > kLimitedGLTextureImageUnits,
++                            "Stage (%s) uses %u texture units, more than the maximum of %u.", stage,
++                            textureUnits, kLimitedGLTextureImageUnits);
++        }
+         *combinedSamplersOut = std::move(combinedSamplers);
+     }
+ 
+diff --git a/src/dawn/tests/end2end/MaxLimitTests.cpp b/src/dawn/tests/end2end/MaxLimitTests.cpp
+index b9d1e7dc1568e82e5f4812538a23fbe77ff7fdf3..a72d704584c1a78e9aed755c54cf84f03cf7e0da 100644
+--- a/src/dawn/tests/end2end/MaxLimitTests.cpp
++++ b/src/dawn/tests/end2end/MaxLimitTests.cpp
+@@ -1424,5 +1424,52 @@ DAWN_INSTANTIATE_TEST(MaxVertexAttributesPipelineCreationTests,
+                       VulkanBackend(),
+                       WebGPUBackend());
+ 
++// Tests for the gl_limit_texture_image_units_to_13 toggle. Uses the default limits, as they must be
++// clamped even when not requested.
++class GLLimitTextureImageUnitsTests : public DawnTest {
++  protected:
++    static constexpr uint32_t kLimit = 13;
++
++    wgpu::RenderPipeline CreatePipeline(uint32_t textureCount) {
++        std::string fs = "@group(0) @binding(0) var s : sampler;\n";
++        for (uint32_t i = 0; i < textureCount; ++i) {
++            fs += "@group(0) @binding(" + std::to_string(i + 1) + ") var t" + std::to_string(i) +
++                  " : texture_2d<f32>;\n";
++        }
++        fs += "@fragment fn main() -> @location(0) vec4f {\n  var c = vec4f(0);\n";
++        for (uint32_t i = 0; i < textureCount; ++i) {
++            fs += "  c += textureSampleLevel(t" + std::to_string(i) + ", s, vec2f(0), 0);\n";
++        }
++        fs += "  return c;\n}\n";
++
++        utils::ComboRenderPipelineDescriptor desc;
++        desc.vertex.module = utils::CreateShaderModule(device, R"(
++            @vertex fn main() -> @builtin(position) vec4f {
++                return vec4f(0, 0, 0, 1);
++            })");
++        desc.cFragment.module = utils::CreateShaderModule(device, fs);
++        return device.CreateRenderPipeline(&desc);
++    }
++};
++
++// The adapter and device limits are clamped by the toggle.
++TEST_P(GLLimitTextureImageUnitsTests, Limits) {
++    EXPECT_TRUE(HasToggleEnabled("gl_limit_texture_image_units_to_13"));
++
++    EXPECT_EQ(GetAdapterLimits().maxSampledTexturesPerShaderStage, kLimit);
++    EXPECT_EQ(GetAdapterLimits().maxSamplersPerShaderStage, kLimit);
++    EXPECT_EQ(GetSupportedLimits().maxSampledTexturesPerShaderStage, kLimit);
++    EXPECT_EQ(GetSupportedLimits().maxSamplersPerShaderStage, kLimit);
++}
++
++// A pipeline can use 13 texture units in a stage, but not 14.
++TEST_P(GLLimitTextureImageUnitsTests, Pipeline) {
++    CreatePipeline(kLimit);
++    ASSERT_DEVICE_ERROR(CreatePipeline(kLimit + 1));
++}
++
++DAWN_INSTANTIATE_TEST(GLLimitTextureImageUnitsTests,
++                      OpenGLESBackend({"gl_limit_texture_image_units_to_13"}));
++
+ }  // anonymous namespace
+ }  // namespace dawn
+diff --git a/webgpu-cts/compat-expectations.txt b/webgpu-cts/compat-expectations.txt
+index 116aa56e684315645d59dabda61b067b0b721d3a..decd05a9bbeeb35dd5508d3b66dfa56e060f1cd8 100644
+--- a/webgpu-cts/compat-expectations.txt
++++ b/webgpu-cts/compat-expectations.txt
+@@ -680,6 +680,27 @@ crbug.com/342840940 [ angle-opengl arch-x86_64 compat-min-es31 desktop display-s
+ 
+ crbug.com/444283285 [ android-14 android-pixel-6 ] webgpu:api,validation,createBindGroupLayout:max_resources_per_stage,in_pipeline_layout:* [ Failure ]
+ 
++# PowerVR on OpenGLES limits maxSampledTexturesPerShaderStage and
++# maxSamplersPerShaderStage to 13, below the spec minimum of 16, to work around a
++# driver bug.
++crbug.com/580872855 [ android-pixel-10 ] webgpu:api,operation,adapter,requestDevice:default: [ Failure ]
++crbug.com/580872855 [ android-pixel-10 ] webgpu:api,operation,adapter,requestDevice:limit,worse_than_default:limit="maxSampledTexturesPerShaderStage" [ Failure ]
++crbug.com/580872855 [ android-pixel-10 ] webgpu:api,operation,adapter,requestDevice:limit,worse_than_default:limit="maxSamplersPerShaderStage" [ Failure ]
++crbug.com/580872855 [ android-pixel-10 ] webgpu:api,operation,adapter,requestDevice:limits,supported:limit="maxSampledTexturesPerShaderStage" [ Failure ]
++crbug.com/580872855 [ android-pixel-10 ] webgpu:api,operation,adapter,requestDevice:limits,supported:limit="maxSamplersPerShaderStage" [ Failure ]
++crbug.com/580872855 [ android-pixel-10 ] webgpu:api,validation,capability_checks,limits,maxSampledTexturesPerShaderStage:createBindGroupLayout,at_over:limitTest="atMaximum";* [ Failure ]
++crbug.com/580872855 [ android-pixel-10 ] webgpu:api,validation,capability_checks,limits,maxSampledTexturesPerShaderStage:createPipeline,at_over:limitTest="atMaximum";* [ Failure ]
++crbug.com/580872855 [ android-pixel-10 ] webgpu:api,validation,capability_checks,limits,maxSampledTexturesPerShaderStage:createPipelineLayout,at_over:limitTest="atMaximum";* [ Failure ]
++crbug.com/580872855 [ android-pixel-10 ] webgpu:api,validation,capability_checks,limits,maxSamplersPerShaderStage:createBindGroupLayout,at_over:limitTest="atMaximum";* [ Failure ]
++crbug.com/580872855 [ android-pixel-10 ] webgpu:api,validation,capability_checks,limits,maxSamplersPerShaderStage:createPipeline,at_over:limitTest="atMaximum";* [ Failure ]
++crbug.com/580872855 [ android-pixel-10 ] webgpu:api,validation,capability_checks,limits,maxSamplersPerShaderStage:createPipelineLayout,at_over:limitTest="atMaximum";* [ Failure ]
++crbug.com/580872855 [ android-pixel-10 ] webgpu:compat,api,validation,pipeline_creation:texture_sampler_combos:pass=true;numCombos="1";numNonSampled="max";numExternal=0;useSame=false;* [ Failure ]
++crbug.com/580872855 [ android-pixel-10 ] webgpu:idl,javascript:limits:type="adapter" [ Failure ]
++crbug.com/580872855 [ android-pixel-10 ] webgpu:idl,javascript:limits:type="device" [ Failure ]
++
++# Failed in the same run as the above, likely unrelated.
++crbug.com/580872855 [ android-pixel-10 ] webgpu:api,validation,capability_checks,limits,maxStorageBuffersPerShaderStage:createPipeline,at_over:limitTest="atMaximum";testValueName="overLimit";async=false;bindingCombination="compute" [ Failure ]
++
+ # Untriaged failures of Pixel 10
+ # See crbug.com/40238674 and crbug.com/475503907
+ # WARNING due to persistent timeouts these all needed to Skip rather than Failure
