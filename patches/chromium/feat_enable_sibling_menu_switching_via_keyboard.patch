@@ -11,10 +11,10 @@ bars rather than WinUI: Right switches from any depth when the selected item has
 submenu, and Left switches whenever there is no nested submenu to close.
 
 diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/menu_controller.cc
-index 492028cb2f3a590853aef537d62686a544064dca..2d076e418f8cd4d8832f696b75dcb3e613a0936a 100644
+index e9fa75035d914b9122444041d0c3c0438f007599..75c372fdb1d7a0a64fee8ef574b748e2e049d320 100644
 --- a/ui/views/controls/menu/menu_controller.cc
 +++ b/ui/views/controls/menu/menu_controller.cc
-@@ -2550,9 +2550,9 @@ bool MenuController::OnKeyPressed(const ui::KeyEvent& event) {
+@@ -2541,9 +2541,9 @@ bool MenuController::OnKeyPressed(const ui::KeyEvent& event) {
          break;
        }
        if (base::i18n::IsRTL()) {
@@ -26,7 +26,7 @@ index 492028cb2f3a590853aef537d62686a544064dca..2d076e418f8cd4d8832f696b75dcb3e6
        }
        break;
  
-@@ -2561,9 +2561,9 @@ bool MenuController::OnKeyPressed(const ui::KeyEvent& event) {
+@@ -2552,9 +2552,9 @@ bool MenuController::OnKeyPressed(const ui::KeyEvent& event) {
          break;
        }
        if (base::i18n::IsRTL()) {
@@ -38,7 +38,7 @@ index 492028cb2f3a590853aef537d62686a544064dca..2d076e418f8cd4d8832f696b75dcb3e6
        }
        break;
  
-@@ -4093,6 +4093,49 @@ void MenuController::CloseSubmenu() {
+@@ -4086,6 +4086,49 @@ void MenuController::CloseSubmenu() {
    SetSelection(item_to_select, SELECTION_UPDATE_IMMEDIATELY);
  }
  
@@ -89,10 +89,10 @@ index 492028cb2f3a590853aef537d62686a544064dca..2d076e418f8cd4d8832f696b75dcb3e6
      MenuItemView* parent,
      char16_t key,
 diff --git a/ui/views/controls/menu/menu_controller.h b/ui/views/controls/menu/menu_controller.h
-index 80c7766f9cd7f767db5ded1acbc9e4ac3b2d99c2..718f204caef7c1dd84385a6be342acf4bfbfd971 100644
+index 32efe4fe6be4303b5c6c25c854aa503aa603479c..ff92df850b7f67c4e8373d83c5dbf0f4314cdf59 100644
 --- a/ui/views/controls/menu/menu_controller.h
 +++ b/ui/views/controls/menu/menu_controller.h
-@@ -684,6 +684,15 @@ class VIEWS_EXPORT MenuController final : public gfx::AnimationDelegate,
+@@ -683,6 +683,15 @@ class VIEWS_EXPORT MenuController final : public gfx::AnimationDelegate,
    // If possible, closes the submenu.
    void CloseSubmenu();
  
