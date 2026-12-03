@@ -759,17 +759,21 @@ void App::AllowCertificateError(
   v8::Local<v8::Object> event_object =
       event->GetWrapper(isolate).ToLocalChecked();
   std::string error = net::ErrorToString(cert_error);
+  // |request_url| and |ssl_info| belong to the SSLErrorHandler that |callback|
+  // owns, so a listener that runs the callback frees them. Convert them before
+  // any listener runs.
+  v8::Local<v8::Value> url = gin::ConvertToV8(isolate, request_url);
   v8::Local<v8::Value> cert = gin::ConvertToV8(isolate, ssl_info.cert);
   v8::Local<v8::Value> callback_value =
       gin::ConvertToV8(isolate, adapted_callback);
   // The same event is emitted on the WebContents, then on app.
   if (WebContents* api_web_contents = WebContents::From(web_contents)) {
-    api_web_contents->EmitWithoutEvent("certificate-error", event_object,
-                                       request_url, error, cert, callback_value,
+    api_web_contents->EmitWithoutEvent("certificate-error", event_object, url,
+                                       error, cert, callback_value,
                                        is_main_frame_request);
   }
-  EmitWithoutEvent("certificate-error", event_object, web_contents, request_url,
-                   error, cert, callback_value, is_main_frame_request);
+  EmitWithoutEvent("certificate-error", event_object, web_contents, url, error,
+                   cert, callback_value, is_main_frame_request);
 
   // Deny the certificate by default.
   if (!event->GetDefaultPrevented())
