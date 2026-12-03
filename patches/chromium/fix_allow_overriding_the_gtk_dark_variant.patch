@@ -1,0 +1,262 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alex Page <hi@alexpage.dev>
+Date: Mon, 30 Nov 2026 09:00:00 +0000
+Subject: fix: allow overriding the GTK dark variant
+
+nativeTheme.themeSource must select the GTK dark or light variant for the
+native menu bar and menus (electron/electron#28887). PortalSettingsLinux
+pushes the system color scheme into GTK with SetDarkTheme() at startup and on
+every change, which would undo that choice. Observing NativeTheme
+notifications and reapplying SetDarkTheme loses system updates that match the
+override (GTK correctly emits no notification) and briefly applies the system
+variant before correcting it.
+
+Keep the application override in GtkUi, separate from SetDarkTheme's system
+preference. This cannot be implemented by a NativeTheme observer: it must
+intercept SetDarkTheme before its unchanged-value check. Qt and other toolkits
+do not implement this capability.
+
+This API should be proposed upstream. Remove this patch once LinuxUiTheme
+provides a native-widget override which preserves the latest system preference
+and does not replace the settings portal's web color scheme.
+
+Assisted-By: OpenAI, pi
+
+diff --git a/ui/gtk/gtk_ui.cc b/ui/gtk/gtk_ui.cc
+index 9023214a63c98227438d9c5422a139ece6fa69e3..50483753659a02c2f1fc46e6e2db4e04b4084638 100644
+--- a/ui/gtk/gtk_ui.cc
++++ b/ui/gtk/gtk_ui.cc
+@@ -622,6 +622,22 @@ void GtkUi::SetShutdownCb(base::OnceClosure shutdown_cb) {
+ }
+ 
+ void GtkUi::SetDarkTheme(bool dark) {
++  system_prefer_dark_ = dark;
++  ApplyDarkTheme(dark_theme_override_.value_or(dark));
++}
++
++void GtkUi::SetDarkThemeOverride(std::optional<bool> dark) {
++  if (dark_theme_override_ == dark) {
++    return;
++  }
++  if (!dark_theme_override_) {
++    system_prefer_dark_ = PreferDarkTheme();
++  }
++  dark_theme_override_ = dark;
++  ApplyDarkTheme(dark.value_or(system_prefer_dark_));
++}
++
++void GtkUi::ApplyDarkTheme(bool dark) {
+   // `g_object_set()` unconditionally resets GTK CSS values and emits
+   // `notify::gtk-application-prefer-dark-theme` even when the property already
+   // equals `dark`, causing an expensive full theme rebuild.
+@@ -629,6 +645,7 @@ void GtkUi::SetDarkTheme(bool dark) {
+     return;
+   }
+   auto* settings = gtk_settings_get_default();
++  pending_dark_theme_write_ = dark;
+   g_object_set(settings, "gtk-application-prefer-dark-theme", dark, nullptr);
+   // `OnThemeChanged()` will be called via the
+   // `notify::gtk-application-prefer-dark-theme` handler to update the colors.
+@@ -804,6 +821,22 @@ gfx::Size GtkUi::GetPdfPaperSize(printing::PrintingContextLinux* context) {
+ #endif
+ 
+ void GtkUi::OnThemeChanged(GtkSettings* settings, GtkParamSpec* param) {
++  // Distinguish our own writes from desktop GTK settings changes. A write
++  // made inside this callback can notify after g_object_set() returns, so a
++  // scoped "currently writing" flag would not be sufficient.
++  if (g_strcmp0(g_param_spec_get_name(G_PARAM_SPEC(param)),
++                "gtk-application-prefer-dark-theme") == 0) {
++    const bool dark = PreferDarkTheme();
++    if (pending_dark_theme_write_ == dark) {
++      pending_dark_theme_write_.reset();
++    } else {
++      system_prefer_dark_ = dark;
++      if (dark_theme_override_ && dark != *dark_theme_override_) {
++        ApplyDarkTheme(*dark_theme_override_);
++        return;
++      }
++    }
++  }
+   ClearStyleColorCache();
+   UpdateDeviceScaleFactor();
+   // Recompute values derived from the theme (e.g. `NativeThemeGtk`'s color
+diff --git a/ui/gtk/gtk_ui.h b/ui/gtk/gtk_ui.h
+index 9f655ed4b612d3d0a0a7be7c3d054030e22dab80..55aec0ff09a069aea9e1297fab8edcdd6e3d6de4 100644
+--- a/ui/gtk/gtk_ui.h
++++ b/ui/gtk/gtk_ui.h
+@@ -107,6 +107,7 @@ class GtkUi : public ui::LinuxUiAndTheme {
+   void GetInactiveSelectionFgColor(SkColor* color) const override;
+   bool PreferDarkTheme() const override;
+   void SetDarkTheme(bool dark) override;
++  void SetDarkThemeOverride(std::optional<bool> dark) override;
+   void SetColorScheme(std::optional<bool> prefer_dark) override;
+   void SetAccentColor(std::optional<SkColor> accent_color) override;
+   std::unique_ptr<ui::NavButtonProvider> CreateNavButtonProvider(
+@@ -121,6 +122,8 @@ class GtkUi : public ui::LinuxUiAndTheme {
+ 
+   void OnThemeChanged(GtkSettings* settings, GtkParamSpec* param);
+ 
++  void ApplyDarkTheme(bool dark);
++
+   void OnCursorThemeNameChanged(GtkSettings* settings, GtkParamSpec* param);
+ 
+   void OnCursorThemeSizeChanged(GtkSettings* settings, GtkParamSpec* param);
+@@ -168,6 +171,12 @@ class GtkUi : public ui::LinuxUiAndTheme {
+ 
+   std::optional<SkColor> accent_color_;
+ 
++  // Keep portal updates even when they match the active override and therefore
++  // do not cause a GTK notification.
++  bool system_prefer_dark_ = false;
++  std::optional<bool> dark_theme_override_;
++  std::optional<bool> pending_dark_theme_write_;
++
+   std::optional<gfx::FontRenderParams> default_font_render_params_;
+ 
+   std::unique_ptr<SettingsProvider> settings_provider_;
+diff --git a/ui/gtk/gtk_ui_unittest.cc b/ui/gtk/gtk_ui_unittest.cc
+index dcb37c7973194e74d55c98f926ac9144633f569d..2e1a2c537f0e51122dc94f7b0c9bc849775cfee3 100644
+--- a/ui/gtk/gtk_ui_unittest.cc
++++ b/ui/gtk/gtk_ui_unittest.cc
+@@ -57,6 +57,8 @@ class GtkUiTest : public testing::Test {
+   void SetUp() override {
+     settings_ = GetDefaultGtkSettings();
+     ASSERT_TRUE(settings_);
++    g_object_get(settings_, "gtk-application-prefer-dark-theme",
++                 &original_prefer_dark_, nullptr);
+     gchar* font_name = nullptr;
+     g_object_get(settings_, "gtk-font-name", &font_name, nullptr);
+     original_font_name_ = font_name ? font_name : "";
+@@ -66,6 +68,8 @@ class GtkUiTest : public testing::Test {
+   void TearDown() override {
+     g_object_set(settings_, "gtk-font-name", original_font_name_.c_str(),
+                  nullptr);
++    g_object_set(settings_, "gtk-application-prefer-dark-theme",
++                 original_prefer_dark_, nullptr);
+     ui::ColorProviderManager::ResetForTesting();
+   }
+ 
+@@ -77,6 +81,7 @@ class GtkUiTest : public testing::Test {
+ 
+  private:
+   std::string original_font_name_;
++  gboolean original_prefer_dark_ = false;
+ };
+ 
+ }  // namespace
+@@ -114,4 +119,99 @@ TEST_F(GtkUiTest, DefaultFontFollowsGtkFontName) {
+   EXPECT_GT(gtk_ui->GetDefaultFontDescription().size_pixels, small_size);
+ }
+ 
++TEST_F(GtkUiTest, DarkThemeOverrideRestoresLatestSystemPreference) {
++  StubLinuxUiDelegate delegate;
++  auto gtk_ui = BuildGtkUi();
++  ASSERT_TRUE(gtk_ui->Initialize());
++
++  for (bool forced_dark : {false, true}) {
++    SCOPED_TRACE(forced_dark);
++    gtk_ui->SetDarkTheme(!forced_dark);
++    gtk_ui->SetDarkThemeOverride(forced_dark);
++    EXPECT_EQ(gtk_ui->PreferDarkTheme(), forced_dark);
++
++    // The system moves to the same value as the override: GTK emits nothing,
++    // but clearing the override must still restore this new preference.
++    gtk_ui->SetDarkTheme(forced_dark);
++    gtk_ui->SetDarkThemeOverride(std::nullopt);
++    EXPECT_EQ(gtk_ui->PreferDarkTheme(), forced_dark);
++
++    gtk_ui->SetDarkThemeOverride(forced_dark);
++    gtk_ui->SetDarkTheme(!forced_dark);
++    EXPECT_EQ(gtk_ui->PreferDarkTheme(), forced_dark);
++    gtk_ui->SetDarkThemeOverride(std::nullopt);
++    EXPECT_EQ(gtk_ui->PreferDarkTheme(), !forced_dark);
++  }
++}
++
++TEST_F(GtkUiTest, SwitchingOverridesDoesNotReplaceSystemPreference) {
++  StubLinuxUiDelegate delegate;
++  auto gtk_ui = BuildGtkUi();
++  ASSERT_TRUE(gtk_ui->Initialize());
++
++  for (bool system_dark : {false, true}) {
++    SCOPED_TRACE(system_dark);
++    gtk_ui->SetDarkTheme(system_dark);
++    gtk_ui->SetDarkThemeOverride(!system_dark);
++    gtk_ui->SetDarkThemeOverride(system_dark);
++    gtk_ui->SetDarkThemeOverride(!system_dark);
++    gtk_ui->SetDarkThemeOverride(std::nullopt);
++    EXPECT_EQ(gtk_ui->PreferDarkTheme(), system_dark);
++  }
++}
++
++TEST_F(GtkUiTest, DarkThemeOverrideIgnoresRepeatedAssignments) {
++  StubLinuxUiDelegate delegate;
++  auto gtk_ui = BuildGtkUi();
++  ASSERT_TRUE(gtk_ui->Initialize());
++  gtk_ui->SetDarkTheme(false);
++  gtk_ui->SetDarkThemeOverride(true);
++
++  CountingNativeThemeObserver observer;
++  base::ScopedObservation<ui::NativeTheme, ui::NativeThemeObserver> observation(
++      &observer);
++  observation.Observe(gtk_ui->GetNativeTheme());
++
++  gtk_ui->SetDarkThemeOverride(true);
++  gtk_ui->SetDarkTheme(false);
++  EXPECT_TRUE(gtk_ui->PreferDarkTheme());
++  EXPECT_EQ(observer.count(), 0);
++}
++
++TEST_F(GtkUiTest, DarkThemeOverridePreservesPortalColorScheme) {
++  StubLinuxUiDelegate delegate;
++  auto gtk_ui = BuildGtkUi();
++  ASSERT_TRUE(gtk_ui->Initialize());
++
++  for (bool system_dark : {false, true}) {
++    SCOPED_TRACE(system_dark);
++    gtk_ui->SetDarkTheme(system_dark);
++    gtk_ui->SetColorScheme(system_dark);
++    const auto expected = system_dark
++                              ? ui::NativeTheme::PreferredColorScheme::kDark
++                              : ui::NativeTheme::PreferredColorScheme::kLight;
++    gtk_ui->SetDarkThemeOverride(!system_dark);
++    EXPECT_EQ(gtk_ui->PreferDarkTheme(), !system_dark);
++    EXPECT_EQ(gtk_ui->GetNativeTheme()->preferred_color_scheme(), expected);
++    gtk_ui->SetDarkThemeOverride(std::nullopt);
++    EXPECT_EQ(gtk_ui->GetNativeTheme()->preferred_color_scheme(), expected);
++  }
++}
++
++TEST_F(GtkUiTest, DarkThemeOverrideSurvivesGtkSettingsChanges) {
++  StubLinuxUiDelegate delegate;
++  auto gtk_ui = BuildGtkUi();
++  ASSERT_TRUE(gtk_ui->Initialize());
++  for (bool system_dark : {false, true}) {
++    SCOPED_TRACE(system_dark);
++    gtk_ui->SetDarkTheme(!system_dark);
++    gtk_ui->SetDarkThemeOverride(true);
++    g_object_set(settings_, "gtk-application-prefer-dark-theme", system_dark,
++                 nullptr);
++    EXPECT_TRUE(gtk_ui->PreferDarkTheme());
++    gtk_ui->SetDarkThemeOverride(std::nullopt);
++    EXPECT_EQ(gtk_ui->PreferDarkTheme(), system_dark);
++  }
++}
++
+ }  // namespace gtk
+diff --git a/ui/linux/linux_ui.h b/ui/linux/linux_ui.h
+index 57538f6e177d5538d0c690aadbb0b81d966af355..49cc3721e6b4dcd61c2a9cd54e7a3fe8e391c240 100644
+--- a/ui/linux/linux_ui.h
++++ b/ui/linux/linux_ui.h
+@@ -343,6 +343,11 @@ class COMPONENT_EXPORT(LINUX_UI) LinuxUiTheme {
+   // setting is provided by org.freedesktop.appearance instead of the toolkit.
+   virtual void SetDarkTheme(bool dark) = 0;
+ 
++  // Override the native widget variant without replacing the system preference
++  // supplied to SetDarkTheme(). Clearing the override restores that preference.
++  // Only GTK supports this; other toolkits ignore it.
++  virtual void SetDarkThemeOverride(std::optional<bool> dark) {}
++
+   // Route the org.freedesktop.appearance color-scheme preference into the
+   // toolkit's `OsSettingsProvider`, which sources the web
+   // `NativeTheme::preferred_color_scheme()`. `std::nullopt` means "no

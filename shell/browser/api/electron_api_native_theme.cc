@@ -20,6 +20,12 @@
 #include "v8/include/cppgc/persistent.h"
 #include "v8/include/v8-cppgc.h"
 
+#if BUILDFLAG(IS_LINUX)
+#include "ui/color/system_theme.h"
+#include "ui/linux/linux_ui.h"
+#include "ui/linux/linux_ui_factory.h"
+#endif
+
 namespace electron::api {
 
 gin::WrapperInfo NativeTheme::kWrapperInfo =
@@ -87,9 +93,49 @@ void NativeTheme::SetThemeSource(ThemeSource override) {
           system_color_scheme_override_);
       break;
   }
-  // TODO(MarshallOfSound): Update all existing browsers windows to use GTK dark
-  // theme
+#if BUILDFLAG(IS_LINUX)
+  UpdateGtkDarkThemeOverride();
+#endif
 }
+
+#if BUILDFLAG(IS_LINUX)
+// The menu bar, menus and GTK dialogs take their colors from the GTK theme,
+// which the preferred color scheme override does not reach.
+void NativeTheme::UpdateGtkDarkThemeOverride() {
+  std::optional<bool> prefer_dark;
+  switch (theme_source_) {
+    case ThemeSource::kForcedDark:
+      prefer_dark = true;
+      break;
+    case ThemeSource::kForcedLight:
+      prefer_dark = false;
+      break;
+    case ThemeSource::kSystem:
+      break;
+  }
+  if (auto* gtk_theme = ui::GetLinuxUiTheme(ui::SystemTheme::kGtk)) {
+    gtk_theme->SetDarkThemeOverride(prefer_dark);
+    return;
+  }
+  // GTK is initialized once the message loop runs, after an app can first set
+  // themeSource. Try once more then; GTK may also be unavailable.
+  if (gtk_override_pending_)
+    return;
+  gtk_override_pending_ = true;
+  v8::Isolate* isolate = JavascriptEnvironment::GetIsolate();
+  content::GetUIThreadTaskRunner({})->PostTask(
+      FROM_HERE,
+      base::BindOnce(&NativeTheme::ApplyPendingGtkDarkThemeOverride,
+                     gin::WrapPersistent(weak_factory_.GetWeakCell(
+                         isolate->GetCppHeap()->GetAllocationHandle()))));
+}
+
+void NativeTheme::ApplyPendingGtkDarkThemeOverride() {
+  gtk_override_pending_ = false;
+  if (ui::GetLinuxUiTheme(ui::SystemTheme::kGtk))
+    UpdateGtkDarkThemeOverride();
+}
+#endif
 
 NativeTheme::ThemeSource NativeTheme::GetThemeSource() const {
   return theme_source_;

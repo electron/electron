@@ -58,6 +58,10 @@ class NativeTheme final : public gin::Wrappable<NativeTheme>,
   void UpdateMacOSAppearanceForOverrideValue(ThemeSource override);
 #endif
   ThemeSource GetThemeSource() const;
+#if BUILDFLAG(IS_LINUX)
+  void UpdateGtkDarkThemeOverride();
+  void ApplyPendingGtkDarkThemeOverride();
+#endif
   bool ShouldUseDarkColors();
   bool ShouldUseHighContrastColors();
   bool ShouldUseDarkColorsForSystemIntegratedUI();
@@ -78,6 +82,9 @@ class NativeTheme final : public gin::Wrappable<NativeTheme>,
   std::optional<bool> should_use_dark_colors_for_system_integrated_ui_ =
       std::nullopt;
   ThemeSource theme_source_ = ThemeSource::kSystem;
+#if BUILDFLAG(IS_LINUX)
+  bool gtk_override_pending_ = false;
+#endif
   // What kSystem goes back to: dark under --force-dark-mode, otherwise unset.
   const std::optional<ui::NativeTheme::PreferredColorScheme>
       system_color_scheme_override_ =
