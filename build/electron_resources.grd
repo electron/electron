@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- The Resource ids for messages start from 31750 and for includes
-     it starts from 31950, make sure they don't overlap when the limit
-     exceeds in //tools/gritsettings/resource_ids -->
+<!-- The resource IDs for messages start from 65000 and for includes
+     from 65200, configured in //electron/build/resource_ids so they stay
+     above Chromium's IDs in //tools/gritsettings/resource_ids.spec. -->
 <grit latest_public_release="0" current_release="1"
       source_lang_id="en">
   <outputs>
