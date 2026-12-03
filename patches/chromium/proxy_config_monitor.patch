@@ -6,7 +6,7 @@ Subject: proxy_config_monitor.patch
 Allow monitoring proxy config changes for a pref service.
 
 diff --git a/chrome/browser/net/proxy_config_monitor.cc b/chrome/browser/net/proxy_config_monitor.cc
-index 606a0cd81b813055910b60a2f55421f0debadd75..f8664fca112f0180dd4c4a7a1e9fa7a7744be83e 100644
+index 7adb478929cd8af2123385ba71ed9e2540eb2f3f..b3947affd4f7a322a4c0e4d73886cf87bdd77210 100644
 --- a/chrome/browser/net/proxy_config_monitor.cc
 +++ b/chrome/browser/net/proxy_config_monitor.cc
 @@ -12,8 +12,10 @@
@@ -18,9 +18,9 @@ index 606a0cd81b813055910b60a2f55421f0debadd75..f8664fca112f0180dd4c4a7a1e9fa7a7
  #include "chrome/browser/profiles/profile.h"
 +#endif
  #include "components/enterprise/buildflags/buildflags.h"
+ #include "components/proxy_config/dynamic_routing_overlay_provider.h"
  #include "components/proxy_config/pref_proxy_config_tracker_impl.h"
- #include "content/public/browser/browser_thread.h"
-@@ -29,12 +31,13 @@
+@@ -31,12 +33,13 @@
  #include "chrome/browser/ash/profiles/profile_helper.h"
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
@@ -35,7 +35,7 @@ index 606a0cd81b813055910b60a2f55421f0debadd75..f8664fca112f0180dd4c4a7a1e9fa7a7
  ProxyConfigMonitor::ProxyConfigMonitor(Profile* profile,
                                         bool record_affiliation_metrics) {
    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
-@@ -73,6 +76,7 @@ ProxyConfigMonitor::ProxyConfigMonitor(Profile* profile,
+@@ -76,6 +79,7 @@ ProxyConfigMonitor::ProxyConfigMonitor(Profile* profile,
  
    proxy_config_service_->AddObserver(this);
  }
@@ -43,7 +43,7 @@ index 606a0cd81b813055910b60a2f55421f0debadd75..f8664fca112f0180dd4c4a7a1e9fa7a7
  
  ProxyConfigMonitor::ProxyConfigMonitor(PrefService* local_state) {
    CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI) ||
-@@ -180,8 +184,10 @@ void ProxyConfigMonitor::OnLazyProxyConfigPoll() {
+@@ -183,8 +187,10 @@ void ProxyConfigMonitor::OnLazyProxyConfigPoll() {
  void ProxyConfigMonitor::OnPACScriptError(int32_t line_number,
                                            const std::string& details) {
    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
@@ -54,7 +54,7 @@ index 606a0cd81b813055910b60a2f55421f0debadd75..f8664fca112f0180dd4c4a7a1e9fa7a7
  }
  
  void ProxyConfigMonitor::OnRequestMaybeFailedDueToProxySettings(
-@@ -197,7 +203,9 @@ void ProxyConfigMonitor::OnRequestMaybeFailedDueToProxySettings(
+@@ -200,7 +206,9 @@ void ProxyConfigMonitor::OnRequestMaybeFailedDueToProxySettings(
      return;
    }
  

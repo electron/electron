@@ -12,7 +12,7 @@ invisible state of the `viz::DisplayScheduler` owned
 by the `ui::Compositor`.
 
 diff --git a/ui/compositor/compositor.cc b/ui/compositor/compositor.cc
-index 1637ee68a14286817500bb07be7150cc658996f8..9d4da7fdbf454f6b995fe8d293147da303a76c6c 100644
+index ba299700a235421a05618faa1d2ebce21fa1a90e..34ec9b9725cb4999b1531e6b4328d07b830dcf4f 100644
 --- a/ui/compositor/compositor.cc
 +++ b/ui/compositor/compositor.cc
 @@ -362,9 +362,11 @@ void Compositor::SetLayerTreeFrameSink(
@@ -29,7 +29,7 @@ index 1637ee68a14286817500bb07be7150cc658996f8..9d4da7fdbf454f6b995fe8d293147da3
      display_private_->SetDisplayColorSpaces(display_color_spaces_);
      display_private_->SetDisplayColorMatrix(
          gfx::SkM44ToTransform(display_color_matrix_));
-@@ -607,9 +609,11 @@ void Compositor::SetVisible(bool visible) {
+@@ -609,9 +611,11 @@ void Compositor::SetVisible(bool visible) {
    // updated then. We need to call this even if the visibility hasn't changed,
    // for the same reason.
    if (display_private_) {
@@ -43,7 +43,7 @@ index 1637ee68a14286817500bb07be7150cc658996f8..9d4da7fdbf454f6b995fe8d293147da3
    }
  
    if (changed) {
-@@ -1080,6 +1084,17 @@ void Compositor::MaybeUpdateObserveBeginFrame() {
+@@ -1082,6 +1086,17 @@ void Compositor::MaybeUpdateObserveBeginFrame() {
        host_begin_frame_observer_->GetBoundRemote());
  }
  

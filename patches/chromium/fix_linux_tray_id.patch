@@ -13,7 +13,7 @@ https://github.com/electron/electron/pull/48675#issuecomment-3452781711
 for more info.
 
 diff --git a/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc b/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
-index 3f363b42f64b965b52a6f697424615684c13cffe..62df60a6ea945dcf62e047c02142b619abab2048 100644
+index 1a0ae82b628a5a3cdb84b2f127df5c1086b81ab4..fd4b21cbdc196fc59a31e125e3a105f39132b52e 100644
 --- a/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
 +++ b/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
 @@ -141,8 +141,9 @@ int NextServiceId() {

@@ -101,10 +101,10 @@ index a13cd92bc70a5eb20cfc46469a6be481766d793c..b26653958baa3a35b6f9a6b4f5deee2e
    // universal access privilege.
    WeakMember<WindowAgent> universal_access_agent_;
 diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
-index 85109a1dd937a488cf364039c36f619c0c2ea2ec..1ed3e08c8afb1b4625fd22e3b4b5086827f27c11 100644
+index bf5b73308a09f7fb0656510b1872323db7533543..4652c870f85b417792ce27bb9e0ad77cc55c7e9d 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.cc
 +++ b/third_party/blink/renderer/core/loader/document_loader.cc
-@@ -2810,22 +2810,16 @@ bool ShouldReuseDOMWindow(LocalDOMWindow* window,
+@@ -2815,22 +2815,16 @@ bool ShouldReuseDOMWindow(LocalDOMWindow* window,
    return *window_coi_key == *navigation_coi_key;
  }
  
@@ -131,7 +131,7 @@ index 85109a1dd937a488cf364039c36f619c0c2ea2ec..1ed3e08c8afb1b4625fd22e3b4b50868
  }
  
  // Inheriting cases use their agent's AgentClusterKey value, which is set
-@@ -2937,7 +2931,7 @@ void DocumentLoader::InitializeWindow(Document* owner_document) {
+@@ -2942,7 +2936,7 @@ void DocumentLoader::InitializeWindow(Document* owner_document) {
      // WindowAgentFactory::GetAgentForOrigin(), as the two conditions below hand
      // out universal WindowAgent objects, and thus override the AgentClusterKey
      // provided by the browser process.

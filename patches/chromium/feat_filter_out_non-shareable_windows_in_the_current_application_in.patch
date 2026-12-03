@@ -21,7 +21,7 @@ protecting a window during an active capture will not take effect until the
 next filter update or stream restart.
 
 diff --git a/content/browser/media/capture/native_screen_capture_picker_mac.mm b/content/browser/media/capture/native_screen_capture_picker_mac.mm
-index 8936f0d60d2cc4c0f0da4f3ffd9d0481ee441bfd..630223df82bb5ceb9bfc8431706e98b3eea9f238 100644
+index 4fedf3b33d4e553777dae4720f2f26698af90f0f..6d977d5d1ff231666a3db0b12b2a8daff0a3d77f 100644
 --- a/content/browser/media/capture/native_screen_capture_picker_mac.mm
 +++ b/content/browser/media/capture/native_screen_capture_picker_mac.mm
 @@ -567,7 +567,8 @@ void API_AVAILABLE(macos(14.0))

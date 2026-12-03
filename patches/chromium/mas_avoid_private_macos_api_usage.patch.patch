@@ -58,10 +58,10 @@ system font by checking if it's kCTFontPriorityAttribute is set to
 system priority.
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index 79a5e95f01ad7344e72153f55130b8a50be445f9..e299a8d5b5124185b93fb74b3fa7e4da09147180 100644
+index 0fad0db8d1ecdfdf26f571d405041f8b9391f91b..71b0d441fc2094e4c256755c2b12ba24da245886 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
-@@ -1172,6 +1172,7 @@ component("base") {
+@@ -1170,6 +1170,7 @@ component("base") {
      "//build:ios_buildflags",
      "//build/config/compiler:compiler_buildflags",
      "//third_party/modp_b64",
@@ -82,10 +82,10 @@ index f2e33bd815cb93747e20d6591068dc7d1e1789a8..51a4eb83881d83122408787a4f002a4c
    }
  }
 diff --git a/base/allocator/early_zone_registration_apple.cc b/base/allocator/early_zone_registration_apple.cc
-index 416e541436d201aabca26cdbf7e8477103bd014c..8c5f92b03d67e5f0587b0e94209690611e3b082a 100644
+index 2df2324e0a62b10d209a7db97832cb63b85ae385..d0009426e849de20f9f8c4837fcd96a3e7cb2093 100644
 --- a/base/allocator/early_zone_registration_apple.cc
 +++ b/base/allocator/early_zone_registration_apple.cc
-@@ -197,15 +197,33 @@ void EarlyMallocZoneRegistration() {
+@@ -210,15 +210,33 @@ void EarlyMallocZoneRegistration() {
    // a duplicate even when a binary copy of this code exists.
    if (allocator_shim::IsZoneAlreadyRegistered(
            allocator_shim::kDelegatingZoneName)) {
@@ -119,7 +119,7 @@ index 416e541436d201aabca26cdbf7e8477103bd014c..8c5f92b03d67e5f0587b0e9420969061
    }
  
    // Register puts the new zone at the end, unregister swaps the new zone with
-@@ -229,7 +247,16 @@ void EarlyMallocZoneRegistration() {
+@@ -242,7 +260,16 @@ void EarlyMallocZoneRegistration() {
  
    // Sanity check.
    if (allocator_shim::GetDefaultMallocZoneOrDie() != &g_delegating_zone) {
@@ -137,10 +137,10 @@ index 416e541436d201aabca26cdbf7e8477103bd014c..8c5f92b03d67e5f0587b0e9420969061
  }
  
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
-index 208e2977234538d38578b7b7cecbaa9b433eac64..0c4ae55279cecb355d9d7a391207d27b67995513 100644
+index b8ce863cb1ef5d7032b73681e8cf081764c32fc3..b73e46ee149e445da396b22b768e0bb52fe2acfd 100644
 --- a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
 +++ b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
-@@ -1049,6 +1049,7 @@ if (is_clang_or_gcc) {
+@@ -1053,6 +1053,7 @@ if (is_clang_or_gcc) {
        ":allocator_base",
        ":allocator_core",
        ":buildflags",
@@ -149,7 +149,7 @@ index 208e2977234538d38578b7b7cecbaa9b433eac64..0c4ae55279cecb355d9d7a391207d27b
    }
  }  # if (is_clang_or_gcc)
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/early_zone_registration_utils_apple.h b/base/allocator/partition_allocator/src/partition_alloc/shim/early_zone_registration_utils_apple.h
-index 725b3d78c27d9621500d8193b0b4e45c6103cff0..cd3580fb4b7261b5d8e6ff691214e432c0170dc4 100644
+index 67360adec84fbba6769437dd0f0e8d9cc1476348..bd3b75ca59aa00dc489183c9cdef94f8f7735545 100644
 --- a/base/allocator/partition_allocator/src/partition_alloc/shim/early_zone_registration_utils_apple.h
 +++ b/base/allocator/partition_allocator/src/partition_alloc/shim/early_zone_registration_utils_apple.h
 @@ -12,16 +12,21 @@
@@ -420,7 +420,7 @@ index 212b93095214422112afd346e36cd2838891725b..80b417c1a022c287acae948b51d6f7c8
  
  using crypto::apple::KeychainV2;
 diff --git a/components/remote_cocoa/app_shim/BUILD.gn b/components/remote_cocoa/app_shim/BUILD.gn
-index 58cedf9d498f265684b210e23795d6de118267db..95e59981d738ef68f996d03f14f319e471347543 100644
+index daaa357e3c29c03e1d86b8b8235a2023c3c66699..e17220277193be81e023099632ef7e1c68e4ef4d 100644
 --- a/components/remote_cocoa/app_shim/BUILD.gn
 +++ b/components/remote_cocoa/app_shim/BUILD.gn
 @@ -86,6 +86,7 @@ component("app_shim") {
@@ -851,7 +851,7 @@ index e309a32483dbd394f255e57d9221107d372d222d..e5dd9575237d59656358e2a632cc6906
  
  - (NSWindow*)rootWindow {
 diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-index e8ae750358dfc4e18b2b2644eb1e7df7d1f1d79a..5669df7c5cce10443909114fdc32636812ed1e17 100644
+index ea96c198cf4b135c37a36c249dc1ae7159dd0ff0..ec5ba5687da8459f0a4f70d477c0cc4e3004b266 100644
 --- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 @@ -44,6 +44,7 @@
@@ -979,10 +979,10 @@ index 010c713090e5038dc90db131c8f621422d30c03b..20c35e887a0496ee609c077e3b0494bd
  
    void ForwardKeyboardEvent(const input::NativeWebKeyboardEvent& key_event,
 diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-index 5b2d4c2531a37e0b99bc31dffb46e8d3ff94a0b0..2d5c9e1e8ab5e6eace41ee66bb6c9d6c400ab45b 100644
+index 38c0c7a9ae6de3770a0e57fc89ba47ba544374e2..f04c74d3c46360a7e52d7fe0024dce9d253d222e 100644
 --- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
 +++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-@@ -40,6 +40,7 @@
+@@ -39,6 +39,7 @@
  #import "content/public/browser/render_widget_host_view_mac_delegate.h"
  #include "content/public/browser/scoped_accessibility_mode.h"
  #include "content/public/common/content_features.h"
@@ -1013,7 +1013,7 @@ index 5b2d4c2531a37e0b99bc31dffb46e8d3ff94a0b0..2d5c9e1e8ab5e6eace41ee66bb6c9d6c
    return kAttributes;
  }
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index ff9bdd1d9aa5b9fbe04893c945c50a4265ab7931..53dd563b30e346be7f97b790b9539678b1fe60f7 100644
+index fb2f16d9ceed83f1371cfa62718724ff80ee1bc6..48b704413c33e4d849372d097407c5e1815efd74 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -393,6 +393,7 @@ source_set("browser") {
@@ -1059,10 +1059,10 @@ index 119556d1bfc0fa79e75b2eb0bf1c67d10701c52b..94399663cbfb8b54e259da3908d2825c
    ui::AXTreeID parent_ax_tree_id_ = ui::AXTreeIDUnknown();
  
 diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
-index 71a351a24a92bc4ed745845f93f940e4c8292834..c32071fb828a3639936cd3156971c177940b72f7 100644
+index 11d310734936e54e19c0d5788a66a413e3252c93..57d4e499c4b48e4f8cc2dd99f448157bb3e077f7 100644
 --- a/content/browser/renderer_host/render_widget_host_view_mac.mm
 +++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
-@@ -58,6 +58,7 @@
+@@ -57,6 +57,7 @@
  #include "content/public/browser/render_widget_host.h"
  #include "content/public/browser/web_contents.h"
  #include "content/public/common/page_visibility_state.h"
@@ -1134,10 +1134,10 @@ index 71a351a24a92bc4ed745845f93f940e4c8292834..c32071fb828a3639936cd3156971c177
  
  ///////////////////////////////////////////////////////////////////////////////
 diff --git a/content/common/BUILD.gn b/content/common/BUILD.gn
-index dcc12175129e939fc99b98976183030626b969ed..77730e3dc56785757fe724fdde321c76aa6ea878 100644
+index dfd244e3727d0b0fe7fd8993a49fd226e72ecfff..d9342f365106c01b0ecefe00dc7a20698809c574 100644
 --- a/content/common/BUILD.gn
 +++ b/content/common/BUILD.gn
-@@ -280,6 +280,7 @@ source_set("common") {
+@@ -278,6 +278,7 @@ source_set("common") {
      "//ui/shell_dialogs",
      "//url",
      "//url/ipc:url_ipc",
@@ -1146,10 +1146,10 @@ index dcc12175129e939fc99b98976183030626b969ed..77730e3dc56785757fe724fdde321c76
  
    defines = []
 diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
-index 2128bcfe25d32e8c23afc4800b0dc6795559f5bf..78d916a94d6baffc2d2acc12e77bcd704c7b5f08 100644
+index b4a4a8fb4a71bf5d2e9ee97143e7992eef38e8ac..c0d504875aa89f0eb893be45bd1a62fe2b97d37d 100644
 --- a/content/renderer/BUILD.gn
 +++ b/content/renderer/BUILD.gn
-@@ -316,6 +316,7 @@ target(link_target_type, "renderer") {
+@@ -315,6 +315,7 @@ target(link_target_type, "renderer") {
      "//ui/strings:auto_image_annotation_strings_grit",
      "//url",
      "//v8",
@@ -1228,10 +1228,10 @@ index a1068589ad844518038ee7bc15a3de9bc5cba525..1ff781c49f086ec8015c7d3c44567dbe
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index e8420cf2501204a33d220dc2518d8510ea4fce02..ed16cddba365b3461bd65572d8ed5066725de549 100644
+index fa3d5faba5e3b2bc5f5e92c7c313be4ada3e757a..af53f61750c38166cd5cc94d8e10eea4c6579525 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -649,6 +649,7 @@ static_library("test_support") {
+@@ -648,6 +648,7 @@ static_library("test_support") {
      "//url",
      "//url/mojom:url_mojom_gurl",
      "//v8",
@@ -1239,7 +1239,7 @@ index e8420cf2501204a33d220dc2518d8510ea4fce02..ed16cddba365b3461bd65572d8ed5066
    ]
  
    data_deps = [
-@@ -1131,6 +1132,8 @@ static_library("browsertest_support") {
+@@ -1130,6 +1131,8 @@ static_library("browsertest_support") {
    }
  
    configs += [ "//v8:external_startup_data" ]
@@ -1256,7 +1256,7 @@ index e8420cf2501204a33d220dc2518d8510ea4fce02..ed16cddba365b3461bd65572d8ed5066
    ]
  
    if (!(is_chromeos && target_cpu == "arm64" && current_cpu == "arm")) {
-@@ -3487,6 +3491,7 @@ test("content_unittests") {
+@@ -3484,6 +3488,7 @@ test("content_unittests") {
      "//ui/shell_dialogs",
      "//ui/webui:test_support",
      "//url",
@@ -1825,7 +1825,7 @@ index eb81a70e4d5d5cd3e6ae9b45f8cd1c795ea76c51..9921ccb10d3455600eddd85f77f10228
  
  }  // namespace sandbox
 diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
-index 675d962c271ce44eb4ae5bf8643d8774b7505fe8..e18d87f8366d3edda7a97ea2c13ca8afeeffb9ca 100644
+index 2f1cdb910c6413339838aae3b4d984440a87e0c2..8bbf0d1ff1d824033a6fe1105596c23cbe3644a3 100644
 --- a/third_party/blink/renderer/core/BUILD.gn
 +++ b/third_party/blink/renderer/core/BUILD.gn
 @@ -446,6 +446,7 @@ component("core") {
@@ -2089,7 +2089,7 @@ index 7361f529c65a7e3da05324b01525ed5fc6eb3358..66671f4adb2f2f6e45e9bdc8a96c75dd
  
      if (is_ios) {
 diff --git a/ui/accessibility/platform/browser_accessibility_manager_mac.mm b/ui/accessibility/platform/browser_accessibility_manager_mac.mm
-index 5fef39743eacb677aeda45fdd76af909aaed9154..b345cb366e9d2417a5edc6b0131e416b6c955a1f 100644
+index 51a973fa5bb30a07614f3bdf99abc33beb3c567e..fa4c4454c51e8c4c6f65be756e0325de61717b77 100644
 --- a/ui/accessibility/platform/browser_accessibility_manager_mac.mm
 +++ b/ui/accessibility/platform/browser_accessibility_manager_mac.mm
 @@ -17,6 +17,7 @@
@@ -2126,7 +2126,7 @@ index 5fef39743eacb677aeda45fdd76af909aaed9154..b345cb366e9d2417a5edc6b0131e416b
  
        // Use native VoiceOver support for live regions.
        BrowserAccessibilityCocoa* retained_node = native_node;
-@@ -764,6 +769,7 @@ void PostAnnouncementNotification(NSString* announcement,
+@@ -766,6 +771,7 @@ void PostAnnouncementNotification(NSString* announcement,
      return window == [NSApp accessibilityFocusedWindow];
    }
  
@@ -2134,7 +2134,7 @@ index 5fef39743eacb677aeda45fdd76af909aaed9154..b345cb366e9d2417a5edc6b0131e416b
    // TODO(accessibility): We need a solution to the problem described below.
    // If the window is NSAccessibilityRemoteUIElement, there are some challenges:
    // 1. NSApp is the browser which spawned the PWA, and what it considers the
-@@ -792,6 +798,7 @@ void PostAnnouncementNotification(NSString* announcement,
+@@ -794,6 +800,7 @@ void PostAnnouncementNotification(NSString* announcement,
    if ([window isKindOfClass:[NSAccessibilityRemoteUIElement class]]) {
      return true;
    }
@@ -2171,10 +2171,10 @@ index 9423a2891552e8df3ea5b05c720ab11795c4b92d..610c479ef03759d3082b42d7a402cbea
    // Accessible object
    if (AXElementWrapper::IsValidElement(value)) {
 diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
-index e8432d33f69299ce5a7c9d9eb8fc1d39e89ec223..b9b112239c17d0a35240d7160d0a49fd23488fd4 100644
+index d886d310c660baf32f5551ef77b674b392a5aebe..735363e2285944bab4217faf658181028bec1053 100644
 --- a/ui/base/BUILD.gn
 +++ b/ui/base/BUILD.gn
-@@ -361,6 +361,13 @@ component("base") {
+@@ -360,6 +360,13 @@ component("base") {
      ]
    }
  
@@ -2415,10 +2415,10 @@ index 1f38d4a312b761a227b85e6098de13fa8252c8e6..99103d0539d405be8f2e2f092e620a68
    // Query the display's refresh rate. To get a float number such as 59.95Hz,
    // use 1.0/screen.minimumRefreshInterval instead of
 diff --git a/ui/gfx/BUILD.gn b/ui/gfx/BUILD.gn
-index c512a73702887f8a04498f62f38283b68db533f2..27481cc9bddc916e4ae65ba234ff300e4b4ac71a 100644
+index 8c72d101cf5c7ca01089b24aaf466879d809af1a..64fb832138926b124c203610bc75130e9fa7391a 100644
 --- a/ui/gfx/BUILD.gn
 +++ b/ui/gfx/BUILD.gn
-@@ -301,6 +301,8 @@ component("gfx") {
+@@ -302,6 +302,8 @@ component("gfx") {
        "CoreGraphics.framework",
        "CoreText.framework",
      ]
@@ -2466,10 +2466,10 @@ index 84060d2c442e2786e12d9837e0128bc4536d7d0b..933f2020ae89a02a39e21a7115b5f651
      // enough.
      return PlatformFontMac::SystemFontType::kGeneral;
 diff --git a/ui/views/BUILD.gn b/ui/views/BUILD.gn
-index 409bbe5eb8ec4d7c5524ce1ee5e2002da4a45d63..471273e289b97805dab792732d21234992ba9bd2 100644
+index 07196c07906baf09cfd6c211ba5de754ac25f82b..ff5cd8ba1e2739759b16957dbc87f78633915783 100644
 --- a/ui/views/BUILD.gn
 +++ b/ui/views/BUILD.gn
-@@ -801,6 +801,8 @@ component("views") {
+@@ -802,6 +802,8 @@ component("views") {
        "IOSurface.framework",
        "QuartzCore.framework",
      ]
@@ -2478,7 +2478,7 @@ index 409bbe5eb8ec4d7c5524ce1ee5e2002da4a45d63..471273e289b97805dab792732d212349
    }
  
    if (is_win) {
-@@ -1215,6 +1217,8 @@ source_set("test_support") {
+@@ -1216,6 +1218,8 @@ source_set("test_support") {
      "//ui/base/mojom:ui_base_types",
    ]
  

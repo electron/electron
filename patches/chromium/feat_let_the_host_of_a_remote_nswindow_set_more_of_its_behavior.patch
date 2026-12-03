@@ -52,7 +52,7 @@ index 520372cf08e431f0ecafded4272c1bf49f4877aa..4c265d14262c8983e959943b31edec55
  
    raw_ptr<NativeWidgetNSWindowBridge> parent_ =
 diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-index b27053be9d1489d4f3316c28d351ff631943ed7d..e4e9ca951fcce9784050fa924983d65a76cf0907 100644
+index 1d31c92b816f4455d84e6430b6199fea8a81b80a..3b06244023a01ac64ab65d878cd56503b70f2660 100644
 --- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 @@ -1647,6 +1647,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
