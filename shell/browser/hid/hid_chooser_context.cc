@@ -276,7 +276,7 @@ void HidChooserContext::GrantDevicePermission(
     auto* permission_manager = static_cast<ElectronPermissionManager*>(
         browser_context_->GetPermissionControllerDelegate());
 
-    permission_manager->GrantDevicePermission(blink::PermissionType::HID,
+    permission_manager->GrantDevicePermission(ElectronPermissionType::kHid,
                                               origin, DeviceInfoToValue(device),
                                               browser_context_);
   } else {
@@ -310,8 +310,8 @@ void HidChooserContext::RevokePersistentDevicePermission(
     const device::mojom::HidDeviceInfo& device) {
   auto* permission_manager = static_cast<ElectronPermissionManager*>(
       browser_context_->GetPermissionControllerDelegate());
-  permission_manager->RevokeDevicePermission(blink::PermissionType::HID, origin,
-                                             DeviceInfoToValue(device),
+  permission_manager->RevokeDevicePermission(ElectronPermissionType::kHid,
+                                             origin, DeviceInfoToValue(device),
                                              browser_context_);
   RevokeEphemeralDevicePermission(origin, device);
 }
@@ -350,7 +350,7 @@ bool HidChooserContext::HasDevicePermission(
   auto* permission_manager = static_cast<ElectronPermissionManager*>(
       browser_context_->GetPermissionControllerDelegate());
   return permission_manager->CheckDevicePermission(
-      blink::PermissionType::HID, origin, DeviceInfoToValue(device),
+      ElectronPermissionType::kHid, origin, DeviceInfoToValue(device),
       browser_context_);
 }
 

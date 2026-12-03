@@ -25,7 +25,6 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/disallow_activation_reason.h"
-#include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
@@ -154,7 +153,7 @@ class FileSystemAccessPermissionContext::PermissionGrantImpl
                   type_ == GrantType::kWrite ? "writable" : "readable");
 
       bool granted = permission_manager->CheckPermissionWithDetails(
-          blink::PermissionType::FILE_SYSTEM, nullptr, origin_.GetURL(),
+          ElectronPermissionType::kFileSystem, nullptr, origin_.GetURL(),
           std::move(details));
       return granted ? PermissionStatus::GRANTED : PermissionStatus::DENIED;
     }
@@ -253,11 +252,9 @@ class FileSystemAccessPermissionContext::PermissionGrantImpl
     details.Set("fileAccessType",
                 type_ == GrantType::kWrite ? "writable" : "readable");
 
-    const blink::PermissionType type = blink::PermissionType::FILE_SYSTEM;
     permission_manager->RequestPermissionWithDetails(
-        content::PermissionDescriptorUtil::
-            CreatePermissionDescriptorForPermissionType(type),
-        rfh, rfh->HasTransientUserActivation(), std::move(details),
+        ElectronPermissionType::kFileSystem, rfh,
+        rfh->HasTransientUserActivation(), std::move(details),
         base::BindOnce(&PermissionGrantImpl::OnPermissionRequestResult, this,
                        std::move(callback)));
   }
