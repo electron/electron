@@ -378,6 +378,7 @@ asar("default_app_asar") {
 
 grit("resources") {
   source = "build/electron_resources.grd"
+  resource_ids = "//electron/build/resource_ids"
 
   outputs = [
     "grit/electron_resources.h",
