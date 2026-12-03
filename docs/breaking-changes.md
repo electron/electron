@@ -858,7 +858,7 @@ npm install electron --save-dev --ignore-scripts
 # will download the binary on demand before starting electron process
 npx electron .
 
-# subsequent runs will used the binary downloaded from the first run
+# subsequent runs will use the binary downloaded from the first run
 npx electron .
 ```
 

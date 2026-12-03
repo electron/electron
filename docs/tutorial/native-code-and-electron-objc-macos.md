@@ -321,9 +321,9 @@ We're still missing the table view to display our todos. Let's add that to the b
 // Previous code...
 
 - (void)setupWindow {
-  // Previous setupWindow() code...
+    // Previous setupWindow() code...
 
-  // Create a scroll view for the table
+    // Create a scroll view for the table
     NSScrollView *scrollView = [[NSScrollView alloc] initWithFrame:NSMakeRect(20, 20, 360, 230)];
     [scrollView setBorderType:NSBezelBorder];
     [scrollView setHasVerticalScroller:YES];
@@ -366,7 +366,7 @@ This concludes the UI elements in `setupWindow()`, so we can now move on to busi
 
 ### Implementing the "Add Todo" Functionality
 
-Next, let's implement the `addTodo:` method to handle adding new todos. We'll need to do two sets of operations here: First, we need to handle our native UI and perform operations like getting the data out of our UI elements or resetting them. Then, we also need notify our JavaScript world about the newly added todo.
+Next, let's implement the `addTodo:` method to handle adding new todos. We'll need to do two sets of operations here: First, we need to handle our native UI and perform operations like getting the data out of our UI elements or resetting them. Then, we also need to notify our JavaScript world about the newly added todo.
 
 In the interest of keeping this tutorial easy to follow, we'll do this in two steps.
 

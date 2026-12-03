@@ -9,7 +9,7 @@ hide_title: false
 
 ## Accelerators
 
-Accelerators are strings that can be used to represent keyboard shortcuts throughout your Electron.
+Accelerators are strings that can be used to represent keyboard shortcuts throughout your Electron app.
 These strings can contain multiple modifier keys and a single key code joined by the `+` character.
 
 > [!NOTE]
