@@ -1,0 +1,554 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ted Janeczko <tjaneczko@google.com>
+Date: Fri, 20 Nov 2026 03:22:01 -0800
+Subject: [M158] Enforce worker script origin match for ServiceWorker clients
+
+Original change's description:
+> Enforce worker script origin match for ServiceWorker clients
+>
+> Previously, GetStorageKeyFromDedicatedWorkerHost() and
+> GetStorageKeyFromSharedWorkerHost() replaced the worker's StorageKey
+> origin with the script URL's origin via WithOrigin(), and
+> ServiceWorkerMainResourceLoaderInterceptor did not check whether the
+> script URL was same-origin with the worker's StorageKey. A cross-origin
+> worker script request or redirect from an unsandboxed renderer could
+> therefore promote the worker's StorageKey and match another origin's
+> ServiceWorker registration.
+>
+> Check that the script URL's origin matches the worker's StorageKey
+> origin (unless --disable-web-security is enabled for non-blob URLs) in
+> CreateForWorker() and across redirects in MaybeCreateLoader(), resetting
+> the unclaimed ServiceWorkerClient on mismatch. Remove the WithOrigin()
+> substitution in favor of a CHECK that the origins match.
+>
+> Bug: 585383394
+> Change-Id: I27e1d9035f7968e2ea18e87a975772e3ffcc4a80
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8828807
+> Reviewed-by: Eriko Kurimoto <elkurin@chromium.org>
+> Commit-Queue: Ted Janeczko <tjaneczko@google.com>
+> Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1747853}
+
+(cherry picked from commit d031101f5da20129016fbd01f0615b7e9f537357)
+
+Bug: 587681450,585383394
+Change-Id: I27e1d9035f7968e2ea18e87a975772e3ffcc4a80
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8845886
+Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+Commit-Queue: Ted Janeczko <tjaneczko@google.com>
+Cr-Commit-Position: refs/branch-heads/8127@{#2075}
+Cr-Branched-From: df5c5abe6527926adf7ebf8540a8e6a0f9df7945-refs/heads/main@{#1727472}
+
+Electron adaptation notes (44-x-y): Applied the M158 merge (8845886). content/browser/service_worker/service_worker_main_resource_loader_interceptor.cc conflicted only in the constructor, which on this branch still uses DCHECK_CURRENTLY_ON(BrowserThread::UI)/DCHECK(handle_) instead of the CHECK/NotFatalUntil forms; the new worker_storage_key parameter and worker_storage_key_ initializer were added while keeping this branch's DCHECKs. The origin/blob checks in CanWorkerAccessServiceWorkers(), the worker re-validation in MaybeCreateLoader(), ServiceWorkerMainResourceHandle::ResetServiceWorkerClient() and the ResolveWorkerStorageKeyForUpdateUrls() change applied as upstream. content/browser/worker_host/worker_script_loader_factory_unittest.cc conflicted only in #include lines (context drift) and was resolved by merging the include lists; its new tests were kept (all referenced helpers exist here). content/browser/worker_host/worker_browsertest.cc conflicted (test-only, include and context drift) and ours was taken.
+
+diff --git a/content/browser/service_worker/service_worker_client.cc b/content/browser/service_worker/service_worker_client.cc
+index f65ddd3902ebbdbaed76c40b44aa77923c9dd221..be57c70b9bc5540311951c34e9eacfff2865bb07 100644
+--- a/content/browser/service_worker/service_worker_client.cc
++++ b/content/browser/service_worker/service_worker_client.cc
+@@ -600,13 +600,20 @@ std::optional<blink::StorageKey> GetStorageKeyFromRenderFrameHost(
+   return frame_host->CalculateStorageKey(origin, nonce);
+ }
+ 
+-// For dedicated/shared worker cases, if a storage key is returned, it will have
+-// its origin replaced by |origin| (the script URL's origin). The worker's own
+-// StorageKey origin is never opaque here:
+-// ServiceWorkerMainResourceLoaderInterceptor::CreateForWorker() refuses to
+-// create a ServiceWorkerClient for opaque-origin workers, so this substitution
+-// cannot turn an opaque worker into a client matching its precursor origin's
+-// registrations (crbug.com/578670204).
++// For dedicated/shared worker cases, the worker's `StorageKey` must never be
++// opaque (ineligible workers are excluded prior to `ServiceWorkerClient`
++// creation) and must match `origin` unless `--disable-web-security` is enabled.
++blink::StorageKey ResolveWorkerStorageKeyForUpdateUrls(
++    const blink::StorageKey& worker_storage_key,
++    const url::Origin& origin) {
++  DUMP_WILL_BE_CHECK(!worker_storage_key.origin().opaque());
++  if (service_worker_security_utils::IsWebSecurityDisabled()) {
++    return worker_storage_key.WithOrigin(origin);
++  }
++  CHECK(worker_storage_key.origin().IsSameOriginWith(origin));
++  return worker_storage_key;
++}
++
+ std::optional<blink::StorageKey> GetStorageKeyFromDedicatedWorkerHost(
+     content::StoragePartition* storage_partition,
+     blink::DedicatedWorkerToken dedicated_worker_token,
+@@ -616,8 +623,8 @@ std::optional<blink::StorageKey> GetStorageKeyFromDedicatedWorkerHost(
+   auto* worker_host =
+       worker_service->GetDedicatedWorkerHostFromToken(dedicated_worker_token);
+   if (worker_host) {
+-    DUMP_WILL_BE_CHECK(!worker_host->GetWorkerStorageKey().origin().opaque());
+-    return worker_host->GetWorkerStorageKey().WithOrigin(origin);
++    return ResolveWorkerStorageKeyForUpdateUrls(
++        worker_host->GetWorkerStorageKey(), origin);
+   }
+   return std::nullopt;
+ }
+@@ -631,8 +638,8 @@ std::optional<blink::StorageKey> GetStorageKeyFromSharedWorkerHost(
+   auto* worker_host =
+       worker_service->GetSharedWorkerHostFromToken(shared_worker_token);
+   if (worker_host) {
+-    DUMP_WILL_BE_CHECK(!worker_host->GetWorkerStorageKey().origin().opaque());
+-    return worker_host->GetWorkerStorageKey().WithOrigin(origin);
++    return ResolveWorkerStorageKeyForUpdateUrls(
++        worker_host->GetWorkerStorageKey(), origin);
+   }
+   return std::nullopt;
+ }
+diff --git a/content/browser/service_worker/service_worker_main_resource_handle.cc b/content/browser/service_worker/service_worker_main_resource_handle.cc
+index 4cd3f0044247e60a1e065fe34ec18849bb81354b..d1694bd14a8ca4e1f80897b193f10d288d2e4993 100644
+--- a/content/browser/service_worker/service_worker_main_resource_handle.cc
++++ b/content/browser/service_worker/service_worker_main_resource_handle.cc
+@@ -49,6 +49,11 @@ void ServiceWorkerMainResourceHandle::set_service_worker_client(
+   CHECK(service_worker_client());
+ }
+ 
++void ServiceWorkerMainResourceHandle::ResetServiceWorkerClient() {
++  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
++  std::exchange(scoped_service_worker_client_, nullptr).reset();
++}
++
+ base::WeakPtr<ServiceWorkerClient>
+ ServiceWorkerMainResourceHandle::service_worker_client() {
+   if (!scoped_service_worker_client_) {
+diff --git a/content/browser/service_worker/service_worker_main_resource_handle.h b/content/browser/service_worker/service_worker_main_resource_handle.h
+index 0ce94e19a4178e6e1b098bce98b35aac96143a86..71393206284efbca15d2857b24a4cd5e10a4fbdd 100644
+--- a/content/browser/service_worker/service_worker_main_resource_handle.h
++++ b/content/browser/service_worker/service_worker_main_resource_handle.h
+@@ -61,6 +61,14 @@ class CONTENT_EXPORT ServiceWorkerMainResourceHandle {
+       ScopedServiceWorkerClient scoped_service_worker_client,
+       const net::IsolationInfo& isolation_info);
+ 
++  // Destroys the unclaimed `ScopedServiceWorkerClient` if the request becomes
++  // ineligible for service worker control (e.g., upon redirect), while keeping
++  // `*this` alive so worker script loaders continue tracking host liveness.
++  // Ownership is extracted before destruction in case releasing the client
++  // drops the last worker refcount on the `RenderProcessHost` and synchronously
++  // destroys the owning worker host and `*this`.
++  void ResetServiceWorkerClient();
++
+   base::WeakPtr<ServiceWorkerClient> service_worker_client();
+ 
+   base::WeakPtr<ServiceWorkerClient> parent_service_worker_client() {
+diff --git a/content/browser/service_worker/service_worker_main_resource_loader_interceptor.cc b/content/browser/service_worker/service_worker_main_resource_loader_interceptor.cc
+index cf6bd61caa7101c9fe67bf45a31dd50b9aa3cff4..f3d5e52fe87e5390d5cb627b56a073939c69da90 100644
+--- a/content/browser/service_worker/service_worker_main_resource_loader_interceptor.cc
++++ b/content/browser/service_worker/service_worker_main_resource_loader_interceptor.cc
+@@ -28,6 +28,7 @@
+ #include "content/public/common/url_constants.h"
+ #include "net/base/url_util.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "url/origin.h"
+ #include "url/url_constants.h"
+ 
+ namespace content {
+@@ -82,15 +83,24 @@ bool ShouldCreateForWorker(
+ }
+ 
+ // Returns false if a worker with `worker_storage_key` hosted in `process_id`
+-// must never match that origin's service worker registrations: a worker with an
+-// opaque StorageKey origin (e.g. created by a sandboxed frame), or a process
+-// that is not allowed to access the origin's data.
+-bool CanWorkerAccessServiceWorkers(
+-    ChildProcessId process_id,
+-    const blink::StorageKey& worker_storage_key) {
+-  return !worker_storage_key.origin().opaque() &&
+-         ChildProcessSecurityPolicyImpl::GetInstance()->CanAccessDataForOrigin(
+-             process_id.GetUnsafeValue(), worker_storage_key.origin());
++// must never match `request_url`'s service worker registrations: a worker with
++// an opaque StorageKey origin (e.g. created by a sandboxed frame), a
++// cross-origin `request_url` (unless `--disable-web-security` is enabled for
++// non-blob URLs), or a process that is not allowed to access the origin's data.
++bool CanWorkerAccessServiceWorkers(ChildProcessId process_id,
++                                   const blink::StorageKey& worker_storage_key,
++                                   const GURL& request_url) {
++  if (worker_storage_key.origin().opaque()) {
++    return false;
++  }
++  if (!worker_storage_key.origin().IsSameOriginWith(
++          url::Origin::Create(request_url)) &&
++      (request_url.SchemeIsBlob() ||
++       !service_worker_security_utils::IsWebSecurityDisabled())) {
++    return false;
++  }
++  return ChildProcessSecurityPolicyImpl::GetInstance()->CanAccessDataForOrigin(
++      process_id.GetUnsafeValue(), worker_storage_key.origin());
+ }
+ 
+ }  // namespace
+@@ -227,7 +237,8 @@ ServiceWorkerMainResourceLoaderInterceptor::CreateForWorker(
+     return nullptr;
+   }
+ 
+-  if (!CanWorkerAccessServiceWorkers(process_id, worker_storage_key)) {
++  if (!CanWorkerAccessServiceWorkers(process_id, worker_storage_key,
++                                     resource_request.url)) {
+     return nullptr;
+   }
+ 
+@@ -255,7 +266,7 @@ ServiceWorkerMainResourceLoaderInterceptor::CreateForWorker(
+   }
+ 
+   return base::WrapUnique(new ServiceWorkerMainResourceLoaderInterceptor(
+-      std::move(navigation_handle)));
++      std::move(navigation_handle), worker_storage_key));
+ }
+ 
+ ServiceWorkerMainResourceLoaderInterceptor::
+@@ -273,12 +284,26 @@ void ServiceWorkerMainResourceLoaderInterceptor::MaybeCreateLoader(
+ 
+   ServiceWorkerContextCore* context_core =
+       handle_->context_wrapper()->context();
+-  if (!context_core || !browser_context) {
++  if (!context_core || !browser_context || !handle_->service_worker_client()) {
+     CompleteWithoutLoader(std::move(loader_callback),
+                           handle_->service_worker_client());
+     return;
+   }
+ 
++  if (handle_->service_worker_client()->IsContainerForWorkerClient()) {
++    CHECK(worker_storage_key_.has_value(), base::NotFatalUntil::M160);
++    if (!ShouldCreateForWorker(tentative_resource_request.url,
++                               handle_->parent_service_worker_client()) ||
++        !CanWorkerAccessServiceWorkers(
++            handle_->service_worker_client()->GetProcessId(),
++            *worker_storage_key_, tentative_resource_request.url)) {
++      handle_->ResetServiceWorkerClient();
++      CompleteWithoutLoader(std::move(loader_callback),
++                            /*service_worker_client=*/nullptr);
++      return;
++    }
++  }
++
+   if ((tentative_resource_request.destination ==
+            network::mojom::RequestDestination::kSharedWorker &&
+        base::FeatureList::IsEnabled(kSharedWorkerBlobURLFix) &&
+@@ -355,8 +380,10 @@ void ServiceWorkerMainResourceLoaderInterceptor::CompleteWithoutLoader(
+ 
+ ServiceWorkerMainResourceLoaderInterceptor::
+     ServiceWorkerMainResourceLoaderInterceptor(
+-        base::WeakPtr<ServiceWorkerMainResourceHandle> handle)
+-    : handle_(std::move(handle)) {
++        base::WeakPtr<ServiceWorkerMainResourceHandle> handle,
++        std::optional<blink::StorageKey> worker_storage_key)
++    : handle_(std::move(handle)),
++      worker_storage_key_(std::move(worker_storage_key)) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+   DCHECK(handle_);
+   CHECK(handle_->scoped_service_worker_client());
+diff --git a/content/browser/service_worker/service_worker_main_resource_loader_interceptor.h b/content/browser/service_worker/service_worker_main_resource_loader_interceptor.h
+index bbd02f773cdf890adb505ac7c072bfd98844c30a..e79a05ed1c3329ba8e520f50470ff5ad23f77f52 100644
+--- a/content/browser/service_worker/service_worker_main_resource_loader_interceptor.h
++++ b/content/browser/service_worker/service_worker_main_resource_loader_interceptor.h
+@@ -6,6 +6,7 @@
+ #define CONTENT_BROWSER_SERVICE_WORKER_SERVICE_WORKER_MAIN_RESOURCE_LOADER_INTERCEPTOR_H_
+ 
+ #include <memory>
++#include <optional>
+ 
+ #include "base/memory/weak_ptr.h"
+ #include "content/browser/loader/navigation_loader_interceptor.h"
+@@ -20,12 +21,9 @@
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "services/network/public/cpp/single_request_url_loader_factory.h"
+ #include "services/network/public/mojom/fetch_api.mojom.h"
++#include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "third_party/blink/public/mojom/service_worker/service_worker_provider.mojom.h"
+ 
+-namespace blink {
+-class StorageKey;
+-}  // namespace blink
+-
+ namespace content {
+ 
+ class ServiceWorkerMainResourceHandle;
+@@ -106,8 +104,9 @@ class CONTENT_EXPORT ServiceWorkerMainResourceLoaderInterceptor final
+  private:
+   friend class ServiceWorkerMainResourceLoaderInterceptorTest;
+ 
+-  ServiceWorkerMainResourceLoaderInterceptor(
+-      base::WeakPtr<ServiceWorkerMainResourceHandle> handle);
++  explicit ServiceWorkerMainResourceLoaderInterceptor(
++      base::WeakPtr<ServiceWorkerMainResourceHandle> handle,
++      std::optional<blink::StorageKey> worker_storage_key = std::nullopt);
+ 
+   // Returns true if a ServiceWorkerMainResourceLoaderInterceptor should be
+   // created for a navigation to |url|.
+@@ -131,6 +130,9 @@ class CONTENT_EXPORT ServiceWorkerMainResourceLoaderInterceptor final
+   // TODO(falken): Arrange things so |handle_| outlives |this| for workers too.
+   const base::WeakPtr<ServiceWorkerMainResourceHandle> handle_;
+ 
++  // Non-nullopt when created for a dedicated or shared worker.
++  const std::optional<blink::StorageKey> worker_storage_key_;
++
+   // Handles a single request. Set to a new instance on redirects.
+   std::unique_ptr<ServiceWorkerControlleeRequestHandler> request_handler_;
+ };
+diff --git a/content/browser/worker_host/worker_script_loader_factory_unittest.cc b/content/browser/worker_host/worker_script_loader_factory_unittest.cc
+index f576c015403950f8a086538f608350871fb1bb01..d1a00da6353116f4eb07d4d4cc93836846f0184d 100644
+--- a/content/browser/worker_host/worker_script_loader_factory_unittest.cc
++++ b/content/browser/worker_host/worker_script_loader_factory_unittest.cc
+@@ -7,25 +7,40 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/run_loop.h"
+ #include "base/test/run_until.h"
++#include "base/test/scoped_command_line.h"
++#include "content/browser/isolation_context.h"
++#include "content/browser/origin_agent_cluster_isolation_state.h"
++#include "content/browser/process_lock.h"
++#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
+ #include "content/browser/service_worker/embedded_worker_test_helper.h"
+ #include "content/browser/service_worker/service_worker_client.h"
+ #include "content/browser/service_worker/service_worker_context_core.h"
+ #include "content/browser/service_worker/service_worker_context_wrapper.h"
+ #include "content/browser/service_worker/service_worker_main_resource_handle.h"
+ #include "content/browser/worker_host/worker_script_loader.h"
++#include "content/browser/storage_partition_impl.h"
++#include "content/browser/url_info.h"
++#include "content/browser/worker_host/dedicated_worker_host.h"
++#include "content/browser/worker_host/dedicated_worker_service_impl.h"
++#include "content/public/browser/storage_partition_config.h"
++#include "content/public/common/content_switches.h"
+ #include "content/public/test/browser_task_environment.h"
+ #include "content/test/fake_network_url_loader_factory.h"
+ #include "net/base/ip_address.h"
+ #include "net/base/ip_endpoint.h"
+ #include "net/base/isolation_info.h"
++#include "net/storage_access_api/status.h"
+ #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
+ #include "net/url_request/redirect_info.h"
+ #include "services/network/public/cpp/wrapper_shared_url_loader_factory.h"
++#include "services/network/public/mojom/client_security_state.mojom.h"
++#include "services/network/public/mojom/early_hints.mojom.h"
+ #include "services/network/public/mojom/fetch_api.mojom.h"
+ #include "services/network/public/mojom/ip_address_space.mojom.h"
+ #include "services/network/test/test_url_loader_client.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/common/tokens/tokens.h"
++#include "third_party/blink/public/mojom/worker/dedicated_worker_host.mojom.h"
+ 
+ namespace content {
+ 
+@@ -67,6 +82,33 @@ class WorkerScriptLoaderFactoryTest : public testing::Test {
+   }
+ 
+  protected:
++  struct RegisteredDedicatedWorkerHost {
++    blink::DedicatedWorkerToken token;
++    std::unique_ptr<DedicatedWorkerHost> host;
++    mojo::Remote<blink::mojom::DedicatedWorkerHost> remote;
++  };
++
++  RegisteredDedicatedWorkerHost CreateRegisteredDedicatedWorkerHost(
++      const url::Origin& origin,
++      const blink::StorageKey& storage_key) {
++    EXPECT_TRUE(helper_->mock_render_process_host()->Init());
++    auto* storage_partition = static_cast<StoragePartitionImpl*>(
++        helper_->mock_render_process_host()->GetStoragePartition());
++    RegisteredDedicatedWorkerHost registered;
++    registered.host = std::make_unique<DedicatedWorkerHost>(
++        static_cast<DedicatedWorkerServiceImpl*>(
++            storage_partition->GetDedicatedWorkerService()),
++        registered.token, helper_->mock_render_process_host(),
++        DedicatedWorkerCreator(GlobalRenderFrameHostId()), WeakDocumentPtr(),
++        origin, storage_key, origin,
++        net::IsolationInfo::CreateTransient(/*nonce=*/std::nullopt),
++        network::mojom::ClientSecurityState::New(), PolicyContainerPolicies(),
++        /*creator_coep_reporter=*/nullptr, base::UnguessableToken::Create(),
++        registered.remote.BindNewPipeAndPassReceiver(),
++        net::StorageAccessApiStatus::kNone);
++    return registered;
++  }
++
+   mojo::PendingRemote<network::mojom::URLLoader> CreateTestLoaderAndStart(
+       const GURL& url,
+       WorkerScriptLoaderFactory* factory,
+@@ -380,6 +422,188 @@ TEST_F(WorkerScriptLoaderFactoryTest, BlobUrlWorkerParentOriginMismatch) {
+             matching_handle->service_worker_client()->key());
+ }
+ 
++// Tests that a cross-origin worker script URL does not create a
++// ServiceWorkerClient for either dedicated or shared workers.
++TEST_F(WorkerScriptLoaderFactoryTest, CrossOriginScriptSkipsServiceWorker) {
++  GURL worker_origin_url("https://www.example.com/");
++  GURL cross_origin_script_url("https://other.example.com/worker.js");
++
++  for (const DedicatedOrSharedWorkerToken& worker_token :
++       {DedicatedOrSharedWorkerToken(blink::DedicatedWorkerToken()),
++        DedicatedOrSharedWorkerToken(blink::SharedWorkerToken())}) {
++    auto handle = std::make_unique<ServiceWorkerMainResourceHandle>(
++        helper_->context_wrapper(), base::DoNothing(),
++        /*fetch_event_client_id=*/"");
++    auto factory = std::make_unique<WorkerScriptLoaderFactory>(
++        helper_->mock_render_process_id(), worker_token,
++        blink::StorageKey::CreateFirstParty(
++            url::Origin::Create(worker_origin_url)),
++        net::IsolationInfo::CreateForInternalRequest(
++            url::Origin::Create(worker_origin_url)),
++        handle.get(), browser_context_getter_, network_loader_factory_);
++
++    network::TestURLLoaderClient client;
++    mojo::PendingRemote<network::mojom::URLLoader> loader =
++        CreateTestLoaderAndStart(cross_origin_script_url, factory.get(),
++                                 &client);
++    base::RunLoop().RunUntilIdle();
++
++    EXPECT_FALSE(handle->service_worker_client());
++    factory->GetScriptLoader()->OnFetcherCallbackCalled();
++    client.RunUntilComplete();
++    EXPECT_EQ(net::OK, client.completion_status().error_code);
++  }
++}
++
++// Tests that a cross-origin redirect on a worker script load discards the
++// reserved ServiceWorkerClient while keeping the handle alive for fallback,
++// and remains cleared across subsequent redirect hops.
++TEST_F(WorkerScriptLoaderFactoryTest,
++       CrossOriginRedirectResetsServiceWorkerClient) {
++  GURL url("https://www.example.com/worker.js");
++  const url::Origin origin = url::Origin::Create(url);
++  const blink::StorageKey storage_key =
++      blink::StorageKey::CreateFirstParty(origin);
++
++  RegisteredDedicatedWorkerHost registered_host =
++      CreateRegisteredDedicatedWorkerHost(origin, storage_key);
++
++  network_loader_factory_instance_->DeferHandleRequest();
++
++  for (const DedicatedOrSharedWorkerToken& worker_token :
++       {DedicatedOrSharedWorkerToken(registered_host.token),
++        DedicatedOrSharedWorkerToken(blink::SharedWorkerToken())}) {
++    auto handle = std::make_unique<ServiceWorkerMainResourceHandle>(
++        helper_->context_wrapper(), base::DoNothing(),
++        /*fetch_event_client_id=*/"");
++    auto factory = std::make_unique<WorkerScriptLoaderFactory>(
++        helper_->mock_render_process_id(), worker_token, storage_key,
++        net::IsolationInfo::CreateForInternalRequest(origin), handle.get(),
++        browser_context_getter_, network_loader_factory_);
++
++    network::TestURLLoaderClient client;
++    mojo::PendingRemote<network::mojom::URLLoader> remote_loader =
++        CreateTestLoaderAndStart(url, factory.get(), &client);
++    mojo::Remote<network::mojom::URLLoader> loader(std::move(remote_loader));
++    ASSERT_TRUE(base::test::RunUntil(
++        [&]() { return factory->GetScriptLoader() != nullptr; }));
++    base::RunLoop().RunUntilIdle();
++    EXPECT_TRUE(handle->service_worker_client());
++
++    net::RedirectInfo redirect_info;
++    redirect_info.status_code = 302;
++    redirect_info.new_method = "GET";
++    redirect_info.new_url = GURL("https://other.example.com/worker.js");
++    factory->GetScriptLoader()->OnReceiveRedirect(
++        redirect_info, network::mojom::URLResponseHead::New());
++    client.RunUntilRedirectReceived();
++    ASSERT_TRUE(client.has_received_redirect());
++
++    loader->FollowRedirect(/*headers_update_params=*/{},
++                           /*new_url=*/std::nullopt);
++    base::RunLoop().RunUntilIdle();
++
++    EXPECT_TRUE(handle);
++    EXPECT_FALSE(handle->service_worker_client());
++
++    // Even if a subsequent redirect hop returns to the original origin, the
++    // discarded client must not be resurrected or crash InitializeForRequest.
++    client.ClearHasReceivedRedirect();
++    net::RedirectInfo redirect_back;
++    redirect_back.status_code = 302;
++    redirect_back.new_method = "GET";
++    redirect_back.new_url = GURL("https://www.example.com/final.js");
++    factory->GetScriptLoader()->OnReceiveRedirect(
++        redirect_back, network::mojom::URLResponseHead::New());
++    client.RunUntilRedirectReceived();
++    loader->FollowRedirect(/*headers_update_params=*/{},
++                           /*new_url=*/std::nullopt);
++    base::RunLoop().RunUntilIdle();
++
++    EXPECT_TRUE(handle);
++    EXPECT_FALSE(handle->service_worker_client());
++  }
++}
++
++// Tests that `--disable-web-security` allows cross-origin HTTP(S) worker
++// scripts to create a ServiceWorkerClient, while still rejecting cross-origin
++// `blob:` worker scripts.
++TEST_F(WorkerScriptLoaderFactoryTest,
++       DisableWebSecurityAllowsCrossOriginHttpButSkipsCrossOriginBlob) {
++  base::test::ScopedCommandLine command_line;
++  command_line.GetProcessCommandLine()->AppendSwitch(
++      switches::kDisableWebSecurity);
++
++  GURL worker_origin_url("https://www.example.com/");
++  GURL cross_origin_http_url("https://other.example.com/worker.js");
++  GURL cross_origin_blob_url(
++      "blob:https://other.example.com/49146318-7a89-4041-9bcc-36e6b6eeef86");
++
++  // Cross-origin HTTP(S) script is allowed under `--disable-web-security`.
++  {
++    const url::Origin worker_origin = url::Origin::Create(worker_origin_url);
++    const blink::StorageKey worker_storage_key =
++        blink::StorageKey::CreateFirstParty(worker_origin);
++    RegisteredDedicatedWorkerHost registered_host =
++        CreateRegisteredDedicatedWorkerHost(worker_origin, worker_storage_key);
++
++    auto factory = std::make_unique<WorkerScriptLoaderFactory>(
++        helper_->mock_render_process_id(),
++        DedicatedOrSharedWorkerToken(registered_host.token), worker_storage_key,
++        net::IsolationInfo::CreateForInternalRequest(worker_origin),
++        service_worker_handle_.get(), browser_context_getter_,
++        network_loader_factory_);
++
++    network::TestURLLoaderClient client;
++    mojo::PendingRemote<network::mojom::URLLoader> loader =
++        CreateTestLoaderAndStart(cross_origin_http_url, factory.get(), &client);
++    base::RunLoop().RunUntilIdle();
++
++    ASSERT_TRUE(service_worker_handle_->service_worker_client());
++    EXPECT_EQ(blink::StorageKey::CreateFirstParty(
++                  url::Origin::Create(cross_origin_http_url)),
++              service_worker_handle_->service_worker_client()->key());
++    factory->GetScriptLoader()->OnFetcherCallbackCalled();
++    client.RunUntilComplete();
++    EXPECT_EQ(net::OK, client.completion_status().error_code);
++  }
++
++  // Cross-origin `blob:` script is still rejected even with
++  // `--disable-web-security` and a parent ServiceWorkerClient.
++  {
++    const url::Origin cross_origin = url::Origin::Create(cross_origin_http_url);
++    ScopedServiceWorkerClient parent_client =
++        helper_->context()
++            ->service_worker_client_owner()
++            .CreateServiceWorkerClientForWindow(
++                /*are_ancestors_secure=*/true, FrameTreeNodeId());
++    parent_client->UpdateUrls(
++        cross_origin_http_url, cross_origin,
++        blink::StorageKey::CreateFirstParty(cross_origin));
++    auto blob_handle = std::make_unique<ServiceWorkerMainResourceHandle>(
++        helper_->context_wrapper(), base::DoNothing(),
++        /*fetch_event_client_id=*/"", parent_client.AsWeakPtr());
++
++    auto factory = std::make_unique<WorkerScriptLoaderFactory>(
++        helper_->mock_render_process_id(), DedicatedOrSharedWorkerToken(),
++        blink::StorageKey::CreateFirstParty(
++            url::Origin::Create(worker_origin_url)),
++        net::IsolationInfo::CreateForInternalRequest(
++            url::Origin::Create(worker_origin_url)),
++        blob_handle.get(), browser_context_getter_, network_loader_factory_);
++
++    network::TestURLLoaderClient client;
++    mojo::PendingRemote<network::mojom::URLLoader> loader =
++        CreateTestLoaderAndStart(cross_origin_blob_url, factory.get(), &client);
++    base::RunLoop().RunUntilIdle();
++
++    EXPECT_FALSE(blob_handle->service_worker_client());
++    factory->GetScriptLoader()->OnFetcherCallbackCalled();
++    client.RunUntilComplete();
++    EXPECT_EQ(net::OK, client.completion_status().error_code);
++  }
++}
++
+ // TODO(falken): Add a test for a shared worker that's controlled by a service
+ // worker.
+ 

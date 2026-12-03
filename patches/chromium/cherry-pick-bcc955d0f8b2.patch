@@ -1,0 +1,595 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brandon Jones <bajones@chromium.org>
+Date: Fri, 20 Nov 2026 17:49:43 -0800
+Subject: [M158] Fix UAF in WebXR swap chains
+
+Original change's description:
+> Fix UAF in WebXR swap chains
+>
+> Ensures that WebXR swap chains and related utilities don't retain
+> invalid references to a GL context via SharedImages when a context
+> loss happens.
+>
+> Fixed: 569370395
+> Change-Id: I35fbc4ee2d400fb6c22de92d03f61d2397777863
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8822963
+> Reviewed-by: Brian Sheedy <bsheedy@chromium.org>
+> Commit-Queue: Brandon Jones <bajones@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1748295}
+
+(cherry picked from commit ae145098204c99aefc2a9cf20060c85eb4a3561e)
+
+Bug: 587682114,569370395
+Change-Id: I35fbc4ee2d400fb6c22de92d03f61d2397777863
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8842070
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8127@{#2140}
+Cr-Branched-From: df5c5abe6527926adf7ebf8540a8e6a0f9df7945-refs/heads/main@{#1727472}
+
+Electron adaptation notes (44-x-y): Applied the M158 merge (8842070) of this change. xr_webgl_swap_chain.h/.cc: this branch predates the texture-array composition layer work (upstream 0bc62a8e0982), so XRWebGLSharedImageSwapChain has no TransferToSharedImageHolder()/DoneWithSharedBuffer() overrides; the hunks adding the "if (!layer()) return nullptr;" guard to DoneWithSharedBuffer() and the override declarations have no counterpart and were dropped, while the DestructionObserver/OnContextDestroyed declaration was added. The constructor keeps the branch's CHECK_EQ(descriptor.layers, 1) and ProduceTexture() keeps the branch's CHECK(content_image_data.sync_token.HasData()) and GL_TEXTURE_2D target (upstream 068c2f93838d / texture-array changes not present); only <utility> was added to the includes (base/functional/callback_helpers.h was upstream context, not needed here). xr_webgl_drawing_buffer.cc: TransferToSharedImageHolder() ported to return nullptr early on ContextLost() and CHECK(buffer) after SwapColorBuffers(); the branch's remaining produce_sync_token.HasData() condition (removed upstream by 23564530d657 as redundant, not present here) is kept as a CHECK to preserve existing behaviour. All other hunks applied unchanged.
+
+diff --git a/third_party/blink/renderer/modules/xr/xr_session.cc b/third_party/blink/renderer/modules/xr/xr_session.cc
+index ab92ed6b9867aac058a95b970f2b28638401ee63..a2e3d8335417dcd3febd81d9a2706b998fa81dc6 100644
+--- a/third_party/blink/renderer/modules/xr/xr_session.cc
++++ b/third_party/blink/renderer/modules/xr/xr_session.cc
+@@ -2349,8 +2349,14 @@ void XRSession::OnFrame(double timestamp,
+     for (auto& binding : graphics_bindings_) {
+       gpu::SyncToken camera_sync_token = binding->OnFrameEnd();
+       if (camera_sync_token.HasData()) {
+-        transport_delegate->VerifySyncToken(camera_sync_token);
+-        camera_sync_tokens.push_back(camera_sync_token);
++        if (!camera_sync_token.verified_flush()) {
++          if (auto* binding_delegate = binding->GetTransportDelegate()) {
++            binding_delegate->VerifySyncToken(camera_sync_token);
++          }
++        }
++        if (camera_sync_token.verified_flush()) {
++          camera_sync_tokens.push_back(camera_sync_token);
++        }
+       }
+     }
+ 
+@@ -2366,6 +2372,8 @@ void XRSession::OnFrame(double timestamp,
+       xr_->frameProvider()->SubmitFrame(transport_delegate);
+     }
+ 
++    layer_shared_image_manager_.Reset();
++
+     // Ensure the XRFrame cannot be used outside the callbacks.
+     animation_frame_->Deactivate();
+     animation_frame_ = nullptr;
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc b/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
+index 020b626939ac88c89dc03dc7ca67e34859455f51..3c658894b14827e813fb1199aa44d9d5d8f7232a 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
+@@ -462,6 +462,9 @@ XRWebGLSubImage* XRWebGLBinding::getViewSubImage(
+     ExceptionState& exception_state) {
+   CHECK(layer);
+   CHECK(view);
++  if (!ValidateSessionAndContext(exception_state)) {
++    return nullptr;
++  }
+ 
+   auto* drawing_context = layer->drawing_context();
+   CHECK(drawing_context);
+@@ -471,6 +474,17 @@ XRWebGLSubImage* XRWebGLBinding::getViewSubImage(
+     return nullptr;
+   }
+ 
++  // This cast is safe because if the layer is from the same session that
++  // created the binding, as checked above, then it must have been created using
++  // an XRWebGLBinding.
++  XRWebGLBinding* gl_binding = static_cast<XRWebGLBinding*>(layer->binding());
++  if (gl_binding->context() != this->context()) {
++    exception_state.ThrowDOMException(
++        DOMExceptionCode::kInvalidStateError,
++        "Layer was not created with the same context as this binding.");
++    return nullptr;
++  }
++
+   if (!view || view->session() != session()) {
+     exception_state.ThrowDOMException(
+         DOMExceptionCode::kInvalidStateError,
+@@ -478,6 +492,13 @@ XRWebGLSubImage* XRWebGLBinding::getViewSubImage(
+     return nullptr;
+   }
+ 
++  XRFrame* frame = view->frame();
++  if (!frame || !frame->IsActive() || !frame->IsAnimationFrame()) {
++    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
++                                      "Invalid frame state.");
++    return nullptr;
++  }
++
+   if (!session()->renderState()->HasLayer(layer)) {
+     exception_state.ThrowTypeError(
+         "Layer is not included in the active render state.");
+@@ -526,11 +547,22 @@ XRWebGLSubImage* XRWebGLBinding::getSubImage(XRCompositionLayer* layer,
+     return nullptr;
+   }
+ 
++  // This cast is safe because if the layer is from the same session that
++  // created the binding, as checked above, then it must have been created using
++  // an XRWebGLBinding.
++  XRWebGLBinding* gl_binding = static_cast<XRWebGLBinding*>(layer->binding());
++  if (gl_binding->context() != this->context()) {
++    exception_state.ThrowDOMException(
++        DOMExceptionCode::kInvalidStateError,
++        "Layer was not created with the same context as this binding.");
++    return nullptr;
++  }
++
+   // Check the frame state.
+   if (frame->session() != session() || !frame->IsActive() ||
+       !frame->IsAnimationFrame()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+-                                      "Invalid frame state.");
++                                      "Frame is not active.");
+     return nullptr;
+   }
+ 
+@@ -695,6 +727,20 @@ WebGLTexture* XRWebGLBinding::getCameraImage(XRCamera* camera,
+     return nullptr;
+   }
+ 
++  if (session()->ended()) {
++    exception_state.ThrowDOMException(
++        DOMExceptionCode::kInvalidStateError,
++        "Cannot get camera image for a session which has ended.");
++    return nullptr;
++  }
++
++  if (webgl_context_->isContextLost()) {
++    exception_state.ThrowDOMException(
++        DOMExceptionCode::kInvalidStateError,
++        "Cannot get camera image for a lost WebGL context.");
++    return nullptr;
++  }
++
+   // This resource is freed in OnFrameEnd.
+   return camera_helper_->GetCameraTexture();
+ }
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_cubemap_swap_chain.cc b/third_party/blink/renderer/modules/xr/xr_webgl_cubemap_swap_chain.cc
+index cb57f7b0a1ad762b836c2b6a73627e181c23c370..7ddc1aa588a1b54a7ba4474da9c4ea4b6af55b78 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_cubemap_swap_chain.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_cubemap_swap_chain.cc
+@@ -222,6 +222,7 @@ void XRWebGLCubemapSwapChain::OnFrameEnd() {
+ 
+   gpu::gles2::GLES2Interface* gl = context()->ContextGL();
+   if (!gl) {
++    wrapped_swapchain_->OnFrameEnd();
+     return;
+   }
+ 
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_drawing_buffer_swap_chain.cc b/third_party/blink/renderer/modules/xr/xr_webgl_drawing_buffer_swap_chain.cc
+index 821e0e8641af290f7aa864d1611e70c054253e50..c0fbf0775648ded8575dabc86e5781b6ef574958 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_drawing_buffer_swap_chain.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_drawing_buffer_swap_chain.cc
+@@ -53,10 +53,16 @@ XRWebGLDrawingBufferSwapChain::XRWebGLDrawingBufferSwapChain(
+ }
+ 
+ XRWebGLDrawingBufferSwapChain::~XRWebGLDrawingBufferSwapChain() {
+-  drawing_buffer_->BeginDestruction();
++  if (drawing_buffer_) {
++    drawing_buffer_->BeginDestruction();
++  }
+ }
+ 
+ WebGLUnownedTexture* XRWebGLDrawingBufferSwapChain::ProduceTexture() {
++  if (context()->isContextLost()) {
++    return nullptr;
++  }
++
+   GLuint owned_texture = drawing_buffer_->GetCurrentColorBufferTextureId();
+ 
+   return MakeGarbageCollected<WebGLUnownedTexture>(context(), owned_texture,
+@@ -70,6 +76,9 @@ XRWebGLDrawingBufferSwapChain::TransferToSharedImageHolder() {
+     // Notify our WebGLUnownedTexture that we have deleted it.
+     static_cast<WebGLUnownedTexture*>(texture)->OnGLDeleteTextures();
+   }
++  if (!drawing_buffer_) {
++    return nullptr;
++  }
+   return drawing_buffer_->TransferToSharedImageHolder();
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_drawing_context.cc b/third_party/blink/renderer/modules/xr/xr_webgl_drawing_context.cc
+index 1df6cc8e0f0f3b291ad6091151665f3d9b41da30..c5d21c0c71bf21d08214b50510bf7d5210808382 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_drawing_context.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_drawing_context.cc
+@@ -47,7 +47,8 @@ uint16_t XRWebGLDrawingContext::TextureArrayLength() const {
+ }
+ 
+ bool XRWebGLDrawingContext::TextureWasQueried() const {
+-  return color_swap_chain_->texture_was_queried();
++  return color_swap_chain_->texture_was_queried() && webgl_context_ &&
++         !webgl_context_->isContextLost();
+ }
+ 
+ void XRWebGLDrawingContext::OnFrameStart() {
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_swap_chain.cc b/third_party/blink/renderer/modules/xr/xr_webgl_swap_chain.cc
+index 9cc8af256db07b8b5efb3ab8b96a9c208b81ea5e..fd8a68bebbac189d49951e435224e3392c614a96 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_swap_chain.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_swap_chain.cc
+@@ -4,11 +4,15 @@
+ 
+ #include "third_party/blink/renderer/modules/xr/xr_webgl_swap_chain.h"
+ 
++#include <utility>
++
+ #include "base/notreached.h"
++#include "gpu/command_buffer/client/gles2_interface.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_framebuffer.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_texture.h"
+ #include "third_party/blink/renderer/modules/xr/xr_layer_shared_image_manager.h"
++#include "third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.h"
+ #include "third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h"
+ 
+ namespace blink {
+@@ -286,14 +290,39 @@ XRWebGLSharedImageSwapChain::XRWebGLSharedImageSwapChain(
+   CHECK_EQ(descriptor.layers, 1);
+ }
+ 
++XRWebGLSharedImageSwapChain::~XRWebGLSharedImageSwapChain() = default;
++
++void XRWebGLSharedImageSwapChain::Dispose() {
++  EndTextureAccess(/*verify_sync_token=*/false);
++}
++
+ WebGLUnownedTexture* XRWebGLSharedImageSwapChain::ProduceTexture() {
+-  gpu::gles2::GLES2Interface* context_gl = context()->ContextGL();
++  if (!context() || context()->isContextLost()) {
++    return nullptr;
++  }
++
++  DrawingBuffer* drawing_buffer = context()->GetDrawingBuffer();
++  if (!drawing_buffer || drawing_buffer->destroyed()) {
++    return nullptr;
++  }
++
++  base::WeakPtr<WebGraphicsContext3DProviderWrapper> context_provider_wrapper =
++      drawing_buffer->ContextProviderWeakPtr();
++  if (!context_provider_wrapper) {
++    return nullptr;
++  }
++
++  gpu::gles2::GLES2Interface* context_gl =
++      context_provider_wrapper->ContextProvider().ContextGL();
+   if (!context_gl) {
+     return nullptr;
+   }
+ 
+-  const XRSharedImageData& content_image_data = layer()->SharedImage();
++  if (!layer()) {
++    return nullptr;
++  }
+ 
++  const XRSharedImageData& content_image_data = layer()->SharedImage();
+   if (!content_image_data.shared_image) {
+     return nullptr;
+   }
+@@ -301,7 +330,13 @@ WebGLUnownedTexture* XRWebGLSharedImageSwapChain::ProduceTexture() {
+   CHECK(content_image_data.sync_token.HasData());
+ 
+   // Create a texture backed by the shared image.
++  CHECK(!context_provider_wrapper_);
+   CHECK(!shared_image_texture_);
++  CHECK(!shared_image_scoped_access_);
++
++  context_provider_wrapper_ = std::move(context_provider_wrapper);
++  context_provider_wrapper_->AddObserver(this);
++
+   shared_image_texture_ =
+       content_image_data.shared_image->CreateGLTexture(context_gl);
+   shared_image_scoped_access_ =
+@@ -312,17 +347,51 @@ WebGLUnownedTexture* XRWebGLSharedImageSwapChain::ProduceTexture() {
+       context(), shared_image_texture_->id(), GL_TEXTURE_2D);
+ }
+ 
+-void XRWebGLSharedImageSwapChain::OnFrameEnd() {
+-  WebGLUnownedTexture* texture = ResetCurrentTexture();
+-  if (texture) {
+-    DCHECK(shared_image_texture_);
++void XRWebGLSharedImageSwapChain::EndTextureAccess(bool verify_sync_token) {
++  gpu::gles2::GLES2Interface* gl =
++      context_provider_wrapper_
++          ? context_provider_wrapper_->ContextProvider().ContextGL()
++          : nullptr;
++
++  if (shared_image_scoped_access_) {
++    if (gl && !verify_sync_token) {
++      gl->Flush();
++    }
++
+     sync_token_ = gpu::SharedImageTexture::ScopedAccess::EndAccess(
+         std::move(shared_image_scoped_access_));
++    if (verify_sync_token && sync_token_.HasData() && gl) {
++      int8_t* sync_token_data = sync_token_.GetData();
++      gl->VerifySyncTokensCHROMIUM(&sync_token_data, 1);
++    }
++  }
++
++  if (shared_image_texture_) {
+     shared_image_texture_.reset();
++  }
+ 
++  if (context_provider_wrapper_) {
++    context_provider_wrapper_->RemoveObserver(this);
++    context_provider_wrapper_.reset();
++  }
++
++  if (WebGLUnownedTexture* texture = ResetCurrentTexture()) {
+     // Notify our WebGLUnownedTexture that we have deleted it.
+-    static_cast<WebGLUnownedTexture*>(texture)->OnGLDeleteTextures();
++    texture->OnGLDeleteTextures();
+   }
+ }
+ 
++void XRWebGLSharedImageSwapChain::OnFrameStart() {
++  XRWebGLSwapChain::OnFrameStart();
++  sync_token_ = gpu::SyncToken();
++}
++
++void XRWebGLSharedImageSwapChain::OnContextDestroyed() {
++  EndTextureAccess(/*verify_sync_token=*/true);
++}
++
++void XRWebGLSharedImageSwapChain::OnFrameEnd() {
++  EndTextureAccess(/*verify_sync_token=*/false);
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_swap_chain.h b/third_party/blink/renderer/modules/xr/xr_webgl_swap_chain.h
+index b9954a2aabcae17a75c133aa57e32690b7b97d3d..84e5e32853be3cf2d555b1d9ce01c7f92cbc0c5d 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_swap_chain.h
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_swap_chain.h
+@@ -5,12 +5,16 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_XR_XR_WEBGL_SWAP_CHAIN_H_
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_XR_XR_WEBGL_SWAP_CHAIN_H_
+ 
++#include <memory>
++
++#include "base/memory/weak_ptr.h"
+ #include "gpu/command_buffer/common/sync_token.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_unowned_texture.h"
+ #include "third_party/blink/renderer/modules/xr/xr_swap_chain.h"
+ #include "third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h"
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
++#include "third_party/blink/renderer/platform/graphics/web_graphics_context_3d_provider_wrapper.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/member.h"
+ #include "third_party/blink/renderer/platform/heap/prefinalizer.h"
+@@ -111,24 +115,37 @@ class XRWebGLStaticSwapChain final : public XRWebGLSwapChain {
+   void OnFrameEnd() override;
+ 
+  private:
+-  GLuint owned_texture_;
++  GLuint owned_texture_ = 0;
+ };
+ 
+ // A swap chain backed by SharedImages
+-class XRWebGLSharedImageSwapChain final : public XRWebGLSwapChain {
++class XRWebGLSharedImageSwapChain final
++    : public XRWebGLSwapChain,
++      public WebGraphicsContext3DProviderWrapper::DestructionObserver {
++  USING_PRE_FINALIZER(XRWebGLSharedImageSwapChain, Dispose);
++
+  public:
+   XRWebGLSharedImageSwapChain(WebGLRenderingContextBase*,
+                               const XRWebGLSwapChain::Descriptor&,
+                               bool webgl2);
+-  ~XRWebGLSharedImageSwapChain() override = default;
++  ~XRWebGLSharedImageSwapChain() override;
++
++  void Dispose();
+ 
+   WebGLUnownedTexture* ProduceTexture() override;
+ 
++  void OnFrameStart() override;
+   void OnFrameEnd() override;
+ 
++  // WebGraphicsContext3DProviderWrapper::DestructionObserver:
++  void OnContextDestroyed() override;
++
+   gpu::SyncToken GetSyncToken() const override { return sync_token_; }
+ 
+  private:
++  void EndTextureAccess(bool verify_sync_token);
++
++  base::WeakPtr<WebGraphicsContext3DProviderWrapper> context_provider_wrapper_;
+   std::unique_ptr<gpu::SharedImageTexture> shared_image_texture_;
+   std::unique_ptr<gpu::SharedImageTexture::ScopedAccess>
+       shared_image_scoped_access_;
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_texture_array_swap_chain.cc b/third_party/blink/renderer/modules/xr/xr_webgl_texture_array_swap_chain.cc
+index d097ea875b9934154a353ffd4164fa9f7768f0ac..200f1ffe8d6bdb63223466bf65f7f3e59abb3342 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_texture_array_swap_chain.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_texture_array_swap_chain.cc
+@@ -99,6 +99,7 @@ void XRWebGLTextureArraySwapChain::OnFrameEnd() {
+ 
+   gpu::gles2::GLES2Interface* gl = context()->ContextGL();
+   if (!gl) {
++    wrapped_swap_chain_->OnFrameEnd();
+     return;
+   }
+ 
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_frame_transport.cc b/third_party/blink/renderer/platform/graphics/gpu/xr_frame_transport.cc
+index df08043458dbf768619b0391a5b148845d7175c7..4e7073fe5f567902aa77fb9e2be2a89b06bae6a8 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_frame_transport.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_frame_transport.cc
+@@ -104,6 +104,11 @@ bool XRFrameTransport::FrameSubmit(
+           SUBMIT_AS_TEXTURE_HANDLE) {
+ #if BUILDFLAG(IS_WIN)
+     TRACE_EVENT0("gpu", "XRFrameTransport::CopyImage");
++    if (delegate->IsContextLost()) {
++      FrameSubmitMissing(vr_presentation_provider,
++                         std::move(camera_export_result), vr_frame_id);
++      return false;
++    }
+     // Update last_transfer_succeeded_ value. This should usually complete
+     // without waiting.
+     if (transport_options_->wait_for_transfer_notification) {
+@@ -173,6 +178,8 @@ bool XRFrameTransport::FrameSubmit(
+                  DRAW_INTO_TEXTURE_MAILBOX) {
+     TRACE_EVENT0("gpu", "XRFrameTransport::SubmitFrameDrawnIntoTexture");
+     if (delegate->IsContextLost()) {
++      FrameSubmitMissing(vr_presentation_provider,
++                         std::move(camera_export_result), vr_frame_id);
+       return false;
+     }
+     if (waiting_for_previous_frame_render_) {
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+index 0de143fa7da50423b3d760b731c2327724273563..9f1215e0fcb214b5e90856205e45a037ebbdfd81 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+@@ -641,30 +641,17 @@ void XRWebGLDrawingBuffer::SwapColorBuffers() {
+ 
+ std::unique_ptr<SharedImageHolder>
+ XRWebGLDrawingBuffer::TransferToSharedImageHolder() {
+-  scoped_refptr<ColorBuffer> buffer;
+-  bool success = false;
+-
+-  // Ensure the context isn't lost and the framebuffer is complete before
+-  // continuing.
+-  if (!ContextLost()) {
+-    SwapColorBuffers();
+-
+-    buffer = front_color_buffer_;
+-
+-    // This should only fail if the context is lost during the buffer swap.
+-    if (buffer->produce_sync_token.HasData()) {
+-      success = true;
+-    }
++  // Ensure the context isn't lost before swapping and exporting the buffer.
++  if (ContextLost()) {
++    return nullptr;
+   }
+ 
+-  // If we can't get a mailbox, simply crash here since the image returned
+-  // by the current function will be used in XRFrameProvider::SubmitLayer()
+-  // later, where an UnacceleratedStaticBitmapImage will cause a crash anyway.
+-  // The only situation in which this could happen is when two or more calls
+-  // to transferToImageBitmap are made back-to-back, if the framebuffer is
+-  // incomplete (likely due to a failed buffer allocation), or when the
+-  // context gets lost.
+-  CHECK(success) << "WebXR requires hardware-accelerated rendering to texture";
++  SwapColorBuffers();
++  scoped_refptr<ColorBuffer> buffer = front_color_buffer_;
++  CHECK(buffer);
++  // This should only fail if the context is lost during the buffer swap.
++  CHECK(buffer->produce_sync_token.HasData())
++      << "WebXR requires hardware-accelerated rendering to texture";
+ 
+   // This holds a ref on the XRWebGLDrawingBuffer that will keep it alive
+   // until the mailbox is released (and while the callback is running).
+diff --git a/third_party/blink/web_tests/external/wpt/webxr/layers/xrWebGLBinding_context_loss.https.html b/third_party/blink/web_tests/external/wpt/webxr/layers/xrWebGLBinding_context_loss.https.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..3156856a27f103510e376023d6e6f28c4342e798
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/webxr/layers/xrWebGLBinding_context_loss.https.html
+@@ -0,0 +1,102 @@
++<!DOCTYPE html>
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="../resources/webxr_util.js"></script>
++<script src="../resources/webxr_test_constants.js"></script>
++
++<script>
++  const SESSION_INIT = { requiredFeatures: ['local'] };
++
++  function nextFrame(session) {
++    return new Promise((resolve) =>
++      session.requestAnimationFrame((time, frame) => resolve(frame)));
++  }
++
++  xr_session_promise_test(
++    "Losing WebGL context during an XR animation frame rejects getViewSubImage and does not crash",
++    async (session, controller, t, { gl, glLayer }) => {
++      const refSpace = await session.requestReferenceSpace('local');
++      const binding = new XRWebGLBinding(session, gl);
++      const projectionLayer = binding.createProjectionLayer({ depthFormat: 0 });
++
++      await new Promise((resolve) => {
++        session.requestAnimationFrame((time, frame) => {
++          t.step(() => {
++            const pose = frame.getViewerPose(refSpace);
++            assert_not_equals(pose, null, "Viewer pose must be available.");
++            assert_greater_than(pose.views.length, 0, "At least one view must exist.");
++
++            // Dirty the active baseLayer framebuffer before losing the context
++            // to exercise post-callback frame submission with a lost context.
++            gl.bindFramebuffer(gl.FRAMEBUFFER, glLayer.framebuffer);
++            gl.clearColor(1.0, 0.0, 0.0, 1.0);
++            gl.clear(gl.COLOR_BUFFER_BIT);
++
++            const loseContext = gl.getExtension('WEBGL_lose_context');
++            loseContext.loseContext();
++            assert_true(gl.isContextLost(), "WebGL context must now be lost.");
++
++            assert_throws_dom(
++              'InvalidStateError',
++              () => binding.getViewSubImage(projectionLayer, pose.views[0]),
++              "getViewSubImage() must throw InvalidStateError once context is lost.");
++          });
++          resolve();
++        });
++      });
++
++      // Ensure subsequent frames after context loss still execute cleanly.
++      await nextFrame(session);
++    },
++    TRACKED_IMMERSIVE_DEVICE,
++    'immersive-vr',
++    SESSION_INIT);
++
++  xr_session_promise_test(
++    "getViewSubImage rejects inactive frames, ended sessions, and layers created by another context",
++    async (session, controller, t, { gl }) => {
++      const refSpace = await session.requestReferenceSpace('local');
++      const binding = new XRWebGLBinding(session, gl);
++      const projectionLayer = binding.createProjectionLayer({ depthFormat: 0 });
++
++      const otherCanvas = document.createElement('canvas');
++      const otherGl = otherCanvas.getContext('webgl');
++      await otherGl.makeXRCompatible();
++      const otherBinding = new XRWebGLBinding(session, otherGl);
++
++      let savedView = null;
++      await new Promise((resolve) => {
++        session.requestAnimationFrame((time, frame) => {
++          t.step(() => {
++            const pose = frame.getViewerPose(refSpace);
++            assert_not_equals(pose, null);
++            savedView = pose.views[0];
++
++            assert_throws_dom(
++              'InvalidStateError',
++              () => otherBinding.getViewSubImage(projectionLayer, savedView),
++              "getViewSubImage() must reject a layer created by a binding with a different context.");
++          });
++          resolve();
++        });
++      });
++
++      // Yield to a macrotask so XRSession::OnFrame() finishes and deactivates
++      // the XRFrame after microtasks drain.
++      await new Promise((resolve) => t.step_timeout(resolve, 0));
++
++      assert_throws_dom(
++        'InvalidStateError',
++        () => binding.getViewSubImage(projectionLayer, savedView),
++        "getViewSubImage() must throw InvalidStateError outside an active animation frame.");
++
++      await session.end();
++      assert_throws_dom(
++        'InvalidStateError',
++        () => binding.getViewSubImage(projectionLayer, savedView),
++        "getViewSubImage() must throw InvalidStateError on an ended session.");
++    },
++    TRACKED_IMMERSIVE_DEVICE,
++    'immersive-vr',
++    SESSION_INIT);
++</script>

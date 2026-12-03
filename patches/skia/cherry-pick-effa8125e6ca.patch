@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thomas Smith <thomsmit@google.com>
+Date: Tue, 17 Nov 2026 14:43:17 -0500
+Subject: [graphite] Ensure depth is reset for draws which overwritesAllPixels
+
+* Draws which overwritesAllPixels cause the drawContext to discard previous draws (they would have been fully covered, making their contents moot). However, this did not reset the fCurrentDepth used by the boundsManager. Done enough times, this could cause the depth to wrap, allowing a draw to be rendered out of painters order.
+
+* Now fCurrentDepth, fDisjointStencilSet, and fColorDepthBoundsManager are reset if a overwriting draw is encountered, and the depth is not the initial clear depth. (This is done to avoid resetting the managers if not necessary.)
+
+Bug: b/586169898
+Change-Id: I4a6c05d8996ac1b1276e389c20dc1efbabb6b8ba
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1430858
+Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+Commit-Queue: Thomas Smith <thomsmit@google.com>
+
+diff --git a/src/gpu/graphite/Device.cpp b/src/gpu/graphite/Device.cpp
+index ee2b06111c1623d181eccef23e0c88eb03351cde..5f7753770c89eecea06bcb7dbd088509c8ebcadb 100644
+--- a/src/gpu/graphite/Device.cpp
++++ b/src/gpu/graphite/Device.cpp
+@@ -1733,6 +1733,19 @@ void Device::drawGeometry(const Transform& localToDevice,
+                                      clipElements.empty() &&
+                                      clip.scissor().contains(this->bounds());
+     if (overwritesAllPixels) {
++        if (fCurrentDepth != DrawOrder::kClearDepth) {
++            // Both branches below drop every draw recorded so far from the DrawList. Reset the
++            // Device-side ordering state for those dropped draws so the 16-bit sequences cannot
++            // saturate or wrap across clear-delimited batches. Guarding on fCurrentDepth avoids
++            // redundant resets on start-of-pass clears (which would otherwise drop
++            // HybridBoundsManager's cached grid allocation).
++            if (!fRecorder->priv().caps()->useDrawListLayer()) {
++                fColorDepthBoundsManager->reset();
++                fDisjointStencilSet->reset();
++            }
++            fCurrentDepth = DrawOrder::kClearDepth;
++        }
++
+         if (std::optional<SkColor4f> color = extract_paint_color(paint, fDC->colorInfo())) {
+             // Fullscreen clear, so nothing has to be rendered at all
+             fDC->clear(*color);
+diff --git a/tests/graphite/DeviceTest.cpp b/tests/graphite/DeviceTest.cpp
+index 80b75b3f21cae48b224debca6ce8cde8ea406b1d..b2e6562f686a9ef10c7402626115e2f7bc084113 100644
+--- a/tests/graphite/DeviceTest.cpp
++++ b/tests/graphite/DeviceTest.cpp
+@@ -9,9 +9,11 @@
+ 
+ #include "include/core/SkBitmap.h"
+ #include "include/core/SkCanvas.h"
++#include "include/core/SkPaint.h"
+ #include "include/core/SkPathBuilder.h"
+ #include "include/core/SkPixmap.h"
+ #include "include/core/SkVertices.h"
++#include "include/effects/SkGradient.h"
+ #include "include/gpu/graphite/Context.h"
+ #include "include/gpu/graphite/Recorder.h"
+ #include "include/gpu/graphite/Surface.h"
+@@ -147,4 +149,111 @@ DEF_GRAPHITE_TEST_FOR_ALL_CONTEXTS(DeviceTestClipRenderStepLimits,
+     REPORTER_ASSERT(reporter, recording != nullptr);
+ }
+ 
++// Tests that promoting a full-device flood fill to clear() or discard() resets Device draw-ordering
++// state so 16-bit CompressedPaintersOrder and PaintersDepth sequences do not saturate or wrap
++// across clear-delimited batches.
++DEF_GRAPHITE_TEST_FOR_ALL_CONTEXTS(DeviceTestClearResetsOrderingState,
++                                   reporter,
++                                   context,
++                                   CtsEnforcement::kNextRelease) {
++    if (context->supportsProtectedContent()) {
++        return;
++    }
++
++    std::unique_ptr<Recorder> recorder = context->makeRecorder();
++    SkImageInfo ii = SkImageInfo::Make(SkISize::Make(64, 64),
++                                       SkColorType::kRGBA_8888_SkColorType,
++                                       SkAlphaType::kPremul_SkAlphaType);
++    sk_sp<SkSurface> surface = SkSurfaces::RenderTarget(recorder.get(), ii);
++    SkCanvas* canvas = surface->getCanvas();
++
++    // 1. Accumulate > 65535 overlapping translucent draws across clear-delimited batches smaller
++    //    than DrawListBase::kMaxRenderSteps so no automatic flush is triggered. Without resetting
++    //    ordering state on clear(), CompressedPaintersOrder saturates at 0xFFFF.
++    SkPaint translucentRed;
++    translucentRed.setColor(0x80FF0000);
++    for (int batch = 0; batch < 66; ++batch) {
++        for (int i = 0; i < 1000; ++i) {
++            canvas->drawRect(SkRect::MakeWH(64, 64), translucentRed);
++        }
++        canvas->clear(SK_ColorBLACK);
++    }
++
++    // Issue an opaque shader flood-fill, which promotes to fDC->discard() + a fullscreen draw.
++    constexpr SkPoint kPts[] = {{0.f, 0.f}, {64.f, 64.f}};
++    constexpr SkColor4f kGreenStops[] = {{0.f, 1.f, 0.f, 1.f}, {0.f, 0.95f, 0.f, 1.f}};
++    SkPaint gradientPaint;
++    gradientPaint.setShader(
++            SkShaders::LinearGradient(kPts, {{kGreenStops, {}, SkTileMode::kClamp}, {}}));
++    canvas->drawPaint(gradientPaint);
++
++    // Follow with a translucent concave path using kStrokeAndFill_Style so stencil-then-cover is
++    // chosen. If CompressedPaintersOrder saturated at 0xFFFF, next() wraps to 0 and this path sorts
++    // ahead of the flood-fill and occludes it in the depth buffer.
++    SkPath concavePath = SkPathBuilder()
++                                 .moveTo(4.f, 4.f)
++                                 .lineTo(60.f, 4.f)
++                                 .lineTo(60.f, 60.f)
++                                 .lineTo(32.f, 50.f)
++                                 .lineTo(4.f, 60.f)
++                                 .close()
++                                 .detach();
++    SkPaint pathPaint;
++    pathPaint.setColor(0x80FF0000);
++    pathPaint.setStyle(SkPaint::kStrokeAndFill_Style);
++    pathPaint.setStrokeWidth(1.f);
++    canvas->drawPath(concavePath, pathPaint);
++
++    SkBitmap bitmap;
++    SkPixmap pixmap;
++    bitmap.allocPixels(ii);
++    SkAssertResult(bitmap.peekPixels(&pixmap));
++    if (!surface->readPixels(pixmap, 0, 0)) {
++        ERRORF(reporter, "readPixels failed");
++        return;
++    }
++
++    // 50% red blended over ~100% green should be opaque with both red and green ~120..135.
++    SkColor center = pixmap.getColor(32, 32);
++    REPORTER_ASSERT(reporter,
++                    SkColorGetA(center) == 0xFF &&
++                    SkColorGetR(center) >= 115 && SkColorGetR(center) <= 140 &&
++                    SkColorGetG(center) >= 110 && SkColorGetG(center) <= 140 &&
++                    SkColorGetB(center) == 0,
++                    "Expected 50%% red over opaque green at (32, 32), found %08x",
++                    center);
++
++    // 2. Also verify PaintersDepth does not wrap across clears (e.g. even when DrawListLayer is
++    //    enabled): advance 65534 depths across clears, then draw opaque blue followed by opaque
++    //    green in the same pass. Without resetting fCurrentDepth on clear(), blue gets depth 0xFFFF
++    //    (depthAsFloat 0.0f) and green wraps to 0 (depthAsFloat 1.0f), so green fails the depth
++    //    test against the earlier blue draw.
++    SkPaint opaqueBlue;
++    opaqueBlue.setColor(SK_ColorBLUE);
++    SkPaint opaqueGreen;
++    opaqueGreen.setColor(SK_ColorGREEN);
++    for (int batch = 0; batch < 65; ++batch) {
++        for (int i = 0; i < 1008; ++i) {
++            canvas->drawRect(SkRect::MakeXYWH(8, 8, 32, 32), opaqueGreen);
++        }
++        canvas->clear(SK_ColorRED);
++    }
++    for (int i = 0; i < 14; ++i) {
++        canvas->drawRect(SkRect::MakeXYWH(8, 8, 32, 32), opaqueGreen);
++    }
++    canvas->clear(SK_ColorRED);
++    canvas->drawRect(SkRect::MakeXYWH(8, 8, 32, 32), opaqueBlue);
++    canvas->drawRect(SkRect::MakeXYWH(8, 8, 32, 32), opaqueGreen);
++
++    if (!surface->readPixels(pixmap, 0, 0)) {
++        ERRORF(reporter, "readPixels failed");
++        return;
++    }
++    SkColor depthTestColor = pixmap.getColor(16, 16);
++    REPORTER_ASSERT(reporter,
++                    depthTestColor == SK_ColorGREEN,
++                    "Expected opaque green at (16, 16), found %08x",
++                    depthTestColor);
++}
++
+ }  // namespace skgpu::graphite

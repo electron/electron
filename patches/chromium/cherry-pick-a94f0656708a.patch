@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shunya Shishido <sisidovski@chromium.org>
+Date: Fri, 20 Nov 2026 00:12:53 -0800
+Subject: [ServiceWorker] Protect ServiceWorkerVersion across re-entrant calls
+
+When an active ServiceWorkerVersion is in kStopping after
+OnRequestTermination() called EmbeddedWorkerInstance::Stop() directly,
+no ref-holding callback is in stop_callbacks_, so
+ServiceWorkerRegistration::active_version_ can hold the last reference
+to the version. ServiceWorkerRegistration::ActivateWaitingVersion()
+then replaces active_version_ (its StopWorker() call adds no ref in
+kStopping), so the version is destroyed when activation returns.
+
+NavigateClient() calls service_worker_client_utils::NavigateClient(),
+which can reach ActivateWaitingVersion() synchronously via
+ServiceWorkerControlleeRequestHandler, and then reads `script_url_` and
+`context_` in NotifyClientNavigated(). OnNoWorkInBrowser() has the same
+problem: ServiceWorkerRegistration::OnNoWork() can activate a waiting
+version synchronously before `observers_` are iterated. OpenWindow()
+follows the same pattern as NavigateClient() with
+service_worker_client_utils::OpenWindow() and NotifyWindowOpened().
+
+Hold a scoped_refptr to `this` across these calls and add unit tests
+that drop the last reference to the version during each call.
+
+Bug: 583907056
+Change-Id: Idbe2e4a20f17d4cfdefd3be01172a2b673f1150e
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8773494
+Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+Commit-Queue: Shunya Shishido <sisidovski@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1750230}
+
+Electron adaptation notes (44-x-y): the test-only file(s) content/browser/service_worker/service_worker_version_unittest.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
+index 491c4c8e23e56a606f28225adad3e98bcce89075..163690fb232b619e3bf7a3df1275286fbb1279f6 100644
+--- a/content/browser/service_worker/service_worker_version.cc
++++ b/content/browser/service_worker/service_worker_version.cc
+@@ -2176,6 +2176,10 @@ void ServiceWorkerVersion::NavigateClient(const std::string& client_uuid,
+     return;
+   }
+ 
++  // Protect `this` across NavigateClient(), which can synchronously activate a
++  // waiting version or run `callback` and drop the last reference to `this`
++  // before NotifyClientNavigated() reads `script_url_`.
++  scoped_refptr<ServiceWorkerVersion> protect(this);
+   service_worker_client_utils::NavigateClient(
+       url, script_url_, key_, service_worker_client->GetRenderFrameHostId(),
+       BuildClientSecurityState(), policy_container_host(), context_,
+@@ -2307,6 +2311,10 @@ void ServiceWorkerVersion::OpenWindow(
+     return;
+   }
+ 
++  // Protect `this` across OpenWindow(), which can synchronously run `callback`
++  // and drop the last reference to `this` before NotifyWindowOpened() reads
++  // `script_url_`.
++  scoped_refptr<ServiceWorkerVersion> protect(this);
+   // TODO(crbug.com/379869738) Remove GetUnsafeValue.
+   service_worker_client_utils::OpenWindow(
+       url, script_url_, key_, embedded_worker_->embedded_worker_id(),
+@@ -3313,6 +3321,10 @@ void ServiceWorkerVersion::CleanUpExternalRequest(
+ void ServiceWorkerVersion::OnNoWorkInBrowser() {
+   DCHECK(!HasWorkInBrowser());
+   if (context_ && worker_is_idle_on_renderer_) {
++    // Protect `this` because ServiceWorkerRegistration::OnNoWork() can
++    // synchronously activate a waiting version and drop the registration's
++    // reference to `this` before `observers_` are notified.
++    scoped_refptr<ServiceWorkerVersion> protect(this);
+     scoped_refptr<ServiceWorkerRegistration> registration =
+         context_->GetLiveRegistration(registration_id());
+     if (registration) {

@@ -1,0 +1,213 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lokbondo Kung <lokokung@google.com>
+Date: Wed, 18 Nov 2026 02:41:20 -0800
+Subject: [M158] [webgpu] Make DawnWireServices::lock_ unconditional
+
+Original change's description:
+> [webgpu] Make DawnWireServices::lock_ unconditional
+>
+> Since crrev.com/c/7953663 changed WebGPUImplementation's
+> main_task_runner_ to always initialize to
+> SequencedTaskRunner::GetCurrentDefault(), the support_locking parameter
+> on WebGPUImplementation's constructor has been unused, and
+> WebGPUImplementation::Initialize() (which passed
+> `main_task_runner_ != nullptr`) has already been unconditionally
+> enabling DawnWireServices::lock_.
+>
+> Remove the unused support_locking parameter from WebGPUImplementation
+> and DawnWireServices and store DawnWireServices::lock_ as a non-optional
+> base::Lock directly, as multithreaded wire handling is intended to be
+> enabled permanently.
+>
+> Bug: 566646405
+> Change-Id: Id91e44c351c6038071a64e26ac452235f4dd4a39
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8798665
+> Reviewed-by: Maggie Chen <magchen@chromium.org>
+> Commit-Queue: Loko Kung <lokokung@google.com>
+> Cr-Commit-Position: refs/heads/main@{#1743386}
+
+(cherry picked from commit a4d25b86544ffd9c661423e29c45309905308034)
+
+Bug: 587226267,566646405
+Change-Id: Id91e44c351c6038071a64e26ac452235f4dd4a39
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8833144
+Commit-Queue: Loko Kung <lokokung@google.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8127@{#1933}
+Cr-Branched-From: df5c5abe6527926adf7ebf8540a8e6a0f9df7945-refs/heads/main@{#1727472}
+
+Electron adaptation notes (44-x-y): Applied the M158 merge (8833144) of this change. gpu/command_buffer/client/webgpu_implementation.cc: the DawnWireServices constructor hunk conflicted on context because this branch constructs memory_transfer_service_(mapped_memory) without the kWebGPUUseDedicatedTransferBuffer feature argument; resolved by removing the support_locking parameter and the optional lock_ initializer while keeping the branch's memory_transfer_service_ initializer. All other hunks applied unchanged.
+
+diff --git a/gpu/command_buffer/client/webgpu_implementation.cc b/gpu/command_buffer/client/webgpu_implementation.cc
+index c444f8c5e1514079ea3f8a50aba8262ed146d761..dacb585040b852d97d513dc707f18eba9a6f7d80 100644
+--- a/gpu/command_buffer/client/webgpu_implementation.cc
++++ b/gpu/command_buffer/client/webgpu_implementation.cc
+@@ -14,7 +14,6 @@
+ #include "base/numerics/checked_math.h"
+ #include "base/run_loop.h"
+ #include "base/trace_event/trace_event.h"
+-#include "base/types/optional_util.h"
+ #include "gpu/command_buffer/client/dawn_client_memory_transfer_service.h"
+ #include "gpu/command_buffer/client/dawn_client_serializer.h"
+ #include "gpu/command_buffer/client/gpu_control.h"
+@@ -35,10 +34,8 @@ DawnWireServices::DawnWireServices(
+     WebGPUImplementation* webgpu_implementation,
+     WebGPUCmdHelper* helper,
+     MappedMemoryManager* mapped_memory,
+-    std::unique_ptr<TransferBuffer> transfer_buffer,
+-    bool support_locking)
+-    : lock_(support_locking ? std::make_optional<base::Lock>() : std::nullopt),
+-      memory_transfer_service_(mapped_memory),
++    std::unique_ptr<TransferBuffer> transfer_buffer)
++    : memory_transfer_service_(mapped_memory),
+       serializer_(webgpu_implementation,
+                   helper,
+                   &memory_transfer_service_,
+@@ -66,7 +63,7 @@ WGPUInstance DawnWireServices::GetWGPUInstance() const {
+ 
+ void DawnWireServices::Disconnect() {
+   {
+-    base::AutoLockMaybe lock(OptionalToPtr(lock_));
++    base::AutoLock lock(lock_);
+     disconnected_ = true;
+   }
+   wire_client_.Disconnect();
+@@ -80,7 +77,7 @@ void DawnWireServices::HandleCommands(
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("gpu.dawn"), "DawnReturnCommands",
+               perfetto::TerminatingFlow::Global(trace_id));
+ 
+-  base::AutoLockMaybe lock(OptionalToPtr(lock_));
++  base::AutoLock lock(lock_);
+   if (disconnected_) {
+     return;
+   }
+@@ -96,29 +93,29 @@ void DawnWireServices::ProcessEvents() {
+ dawn::wire::ReservedBuffer DawnWireServices::ReserveBuffer(
+     WGPUDevice device,
+     const WGPUBufferDescriptor* desc) {
+-  base::AutoLockMaybe lock(OptionalToPtr(lock_));
++  base::AutoLock lock(lock_);
+   return wire_client_.ReserveBuffer(device, desc);
+ }
+ 
+ dawn::wire::ReservedTexture DawnWireServices::ReserveTexture(
+     WGPUDevice device,
+     const WGPUTextureDescriptor* desc) {
+-  base::AutoLockMaybe lock(OptionalToPtr(lock_));
++  base::AutoLock lock(lock_);
+   return wire_client_.ReserveTexture(device, desc);
+ }
+ 
+ void DawnWireServices::Commit() {
+-  base::AutoLockMaybe lock(OptionalToPtr(lock_));
++  base::AutoLock lock(lock_);
+   serializer_.Commit();
+ }
+ 
+ void DawnWireServices::SetAwaitingFlush(bool awaiting_flush) {
+-  base::AutoLockMaybe lock(OptionalToPtr(lock_));
++  base::AutoLock lock(lock_);
+   serializer_.SetAwaitingFlush(awaiting_flush);
+ }
+ 
+ bool DawnWireServices::EnsureAwaitingFlush() {
+-  base::AutoLockMaybe lock(OptionalToPtr(lock_));
++  base::AutoLock lock(lock_);
+   // If there is already a flush waiting, we don't need to flush.
+   // We only want to ask for a flush on state transition from
+   // false -> true.
+@@ -132,7 +129,7 @@ bool DawnWireServices::EnsureAwaitingFlush() {
+ }
+ 
+ void DawnWireServices::FreeMappedResources(WebGPUCmdHelper* helper) {
+-  base::AutoLockMaybe lock(OptionalToPtr(lock_));
++  base::AutoLock lock(lock_);
+   memory_transfer_service_.FreeHandles(helper);
+ }
+ #endif
+@@ -145,8 +142,7 @@ void DawnWireServices::FreeMappedResources(WebGPUCmdHelper* helper) {
+ WebGPUImplementation::WebGPUImplementation(
+     WebGPUCmdHelper* helper,
+     TransferBufferInterface* transfer_buffer,
+-    GpuControl* gpu_control,
+-    bool support_locking)
++    GpuControl* gpu_control)
+     : ImplementationBase(helper, transfer_buffer, gpu_control),
+       helper_(helper),
+       main_task_runner_(base::SequencedTaskRunner::GetCurrentDefault()) {}
+@@ -201,8 +197,7 @@ gpu::ContextResult WebGPUImplementation::Initialize(
+ 
+ #if BUILDFLAG(USE_DAWN)
+   dawn_wire_ = base::MakeRefCounted<DawnWireServices>(
+-      this, helper_, mapped_memory_.get(), std::move(transfer_buffer),
+-      main_task_runner_ != nullptr);
++      this, helper_, mapped_memory_.get(), std::move(transfer_buffer));
+ #endif
+ 
+   return gpu::ContextResult::kSuccess;
+diff --git a/gpu/command_buffer/client/webgpu_implementation.h b/gpu/command_buffer/client/webgpu_implementation.h
+index 6c80ac752f7bd597e22b21bea2bfb863fbe384c9..5ad1932996952f43d5a17d6f168c29bb3f4e36c7 100644
+--- a/gpu/command_buffer/client/webgpu_implementation.h
++++ b/gpu/command_buffer/client/webgpu_implementation.h
+@@ -9,12 +9,13 @@
+ #include <dawn/wire/WireClient.h>
+ 
+ #include <memory>
+-#include <optional>
+ #include <utility>
+ #include <vector>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/synchronization/lock.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "base/thread_annotations.h"
+ #include "gpu/command_buffer/client/dawn_client_memory_transfer_service.h"
+ #include "gpu/command_buffer/client/dawn_client_serializer.h"
+ #include "gpu/command_buffer/client/dawn_wire_client.h"
+@@ -40,8 +41,7 @@ class DawnWireServices : public APIChannel {
+   DawnWireServices(WebGPUImplementation* webgpu_implementation,
+                    WebGPUCmdHelper* helper,
+                    MappedMemoryManager* mapped_memory,
+-                   std::unique_ptr<TransferBuffer> transfer_buffer,
+-                   bool support_locking = false);
++                   std::unique_ptr<TransferBuffer> transfer_buffer);
+ 
+   base::WeakPtr<DawnWireServices> AsWeakPtr();
+ 
+@@ -65,9 +65,9 @@ class DawnWireServices : public APIChannel {
+ 
+  private:
+   // Lock to access internal Dawn wire related state.
+-  mutable std::optional<base::Lock> lock_ = std::nullopt;
++  mutable base::Lock lock_;
+ 
+-  bool disconnected_ = false;
++  bool disconnected_ GUARDED_BY(lock_) = false;
+   DawnClientMemoryTransferService memory_transfer_service_;
+   DawnClientSerializer serializer_;
+   DawnWireClient wire_client_;
+@@ -81,8 +81,7 @@ class WEBGPU_EXPORT WebGPUImplementation final : public WebGPUInterface,
+  public:
+   explicit WebGPUImplementation(WebGPUCmdHelper* helper,
+                                 TransferBufferInterface* transfer_buffer,
+-                                GpuControl* gpu_control,
+-                                bool support_locking = false);
++                                GpuControl* gpu_control);
+ 
+   WebGPUImplementation(const WebGPUImplementation&) = delete;
+   WebGPUImplementation& operator=(const WebGPUImplementation&) = delete;
+diff --git a/services/viz/public/cpp/gpu/context_provider_command_buffer.cc b/services/viz/public/cpp/gpu/context_provider_command_buffer.cc
+index 8355ff12d09acd125fc33261e72eb0353164baec..39b508694a921505b6f1eacd3a5a32c26351dd6d 100644
+--- a/services/viz/public/cpp/gpu/context_provider_command_buffer.cc
++++ b/services/viz/public/cpp/gpu/context_provider_command_buffer.cc
+@@ -285,8 +285,7 @@ gpu::ContextResult ContextProviderCommandBuffer::BindToCurrentSequence() {
+       // The WebGPUImplementation exposes the WebGPUInterface, as well as the
+       // gpu::ContextSupport interface.
+       auto webgpu_impl = std::make_unique<gpu::webgpu::WebGPUImplementation>(
+-          webgpu_helper.get(), transfer_buffer.get(), command_buffer_.get(),
+-          default_task_runner_ != reply_task_runner_);
++          webgpu_helper.get(), transfer_buffer.get(), command_buffer_.get());
+       bind_result_ = webgpu_impl->Initialize(memory_limits_);
+       if (bind_result_ != gpu::ContextResult::kSuccess) {
+         DLOG(ERROR) << "Failed to initialize WebGPUImplementation.";

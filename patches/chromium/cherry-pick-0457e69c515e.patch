@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mason Freed <masonf@chromium.org>
+Date: Thu, 29 Oct 2026 10:13:16 -0700
+Subject: Swap event_queue_ before filtering in DispatchEvents
+
+When ScriptedAnimationController::DispatchEvents is called with a
+filter, it previously iterated directly over event_queue_ while
+invoking filter.Run(event). If the filter callback synchronously
+triggers script execution (for example, page_reveal_event_filter
+calling ResolveCrossDocumentViewTransition(), which skips a
+cross-document transition and advances a captured element-scoped view
+transition to its DOM update callback) and that script enqueues new
+events into event_queue_, event_queue_ can reallocate its backing
+buffer while DispatchEvents is still iterating over it.
+
+Swap event_queue_ into a local HeapVector before running the filter
+loop, and append any newly enqueued events to the remaining
+un-dispatched events afterward.
+
+Fixed: 577088251
+Change-Id: I3c3c732c9f11ab6e7de4be3c8ee9a5793520cb28
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8638200
+Commit-Queue: Mason Freed <masonf@chromium.org>
+Auto-Submit: Mason Freed <masonf@chromium.org>
+Reviewed-by: David Baron <dbaron@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1730464}
+
+Electron adaptation notes (44-x-y): the test-only file(s) third_party/blink/renderer/core/dom/scripted_animation_controller_test.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/third_party/blink/renderer/core/dom/scripted_animation_controller.cc b/third_party/blink/renderer/core/dom/scripted_animation_controller.cc
+index 3eaee73e368c8e74992cec2e0e13b03f7760fcc1..08491ccd7bd4692ad12cf033cc234f67377080e8 100644
+--- a/third_party/blink/renderer/core/dom/scripted_animation_controller.cc
++++ b/third_party/blink/renderer/core/dom/scripted_animation_controller.cc
+@@ -132,8 +132,10 @@ bool ScriptedAnimationController::DispatchEvents(DispatchFilter filter) {
+     events.swap(event_queue_);
+     per_frame_events_.clear();
+   } else {
++    HeapVector<Member<Event>> original_events;
++    original_events.swap(event_queue_);
+     HeapVector<Member<Event>> remaining;
+-    for (auto& event : event_queue_) {
++    for (auto& event : original_events) {
+       if (event && filter.Run(event)) {
+         EraseFromPerFrameEventsMap(event.Get());
+         events.push_back(event.Release());
+@@ -141,6 +143,7 @@ bool ScriptedAnimationController::DispatchEvents(DispatchFilter filter) {
+         remaining.push_back(event.Release());
+       }
+     }
++    remaining.append_range(event_queue_);
+     remaining.swap(event_queue_);
+   }
+ 

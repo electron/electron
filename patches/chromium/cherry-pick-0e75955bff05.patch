@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dibyajyoti Pal <dibyapal@google.com>
+Date: Thu, 19 Nov 2026 08:07:15 -0800
+Subject: [Notifications] Check the registration of persistent notifications
+
+The renderer sends the service worker registration ID of a persistent
+notification, and the browser stores the ID with the notification. Click
+and close events later go to that registration. The browser does not
+check if the registration belongs to the caller, or the correct origin
+that stored that persistent notification.
+
+BlinkNotificationServiceImpl now rejects a registration that is not live
+or that has a different storage key than the caller. It returns an error
+and does not kill the renderer. NotificationEventDispatcherImpl now
+dispatches events only to a registration of the notification's origin.
+This also covers notifications that are already stored with registration
+IDs that are different from the intended caller.
+
+Bug: 562619165
+Change-Id: Ia5e258f45f264a236da4599cc1b0987bcc4c679e
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8826103
+Reviewed-by: Rakina Zata Amni <rakina@chromium.org>
+Commit-Queue: Dibyajyoti Pal <dibyapal@chromium.org>
+Reviewed-by: Min Qin <qinmin@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1749336}
+
+Electron adaptation notes (44-x-y): the test-only file(s) content/browser/notifications/blink_notification_service_impl_unittest.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/content/browser/notifications/blink_notification_service_impl.cc b/content/browser/notifications/blink_notification_service_impl.cc
+index 8fffcf234422c72bed7d189d2e5978f6ef27925e..db83bd817febc2d8d6956a429986a326c7d0746c 100644
+--- a/content/browser/notifications/blink_notification_service_impl.cc
++++ b/content/browser/notifications/blink_notification_service_impl.cc
+@@ -329,6 +329,16 @@ void BlinkNotificationServiceImpl::DisplayPersistentNotification(
+     return;
+   }
+ 
++  // `service_worker_registration_id` comes from the renderer, and click and
++  // close events are later dispatched to the registration stored with the
++  // notification. A normal renderer only sends the ID of a live registration
++  // with its own storage key, so reject any other ID before anything is
++  // written or replaced.
++  if (!registration || registration->key() != storage_key_) {
++    std::move(callback).Run(PersistentNotificationError::DATABASE_ERROR);
++    return;
++  }
++
+   base::UmaHistogramBoolean(
+       "Notifications.PersistentNotificationThirdPartyCount",
+       storage_key_if_3psp_enabled.IsThirdPartyContext());
+diff --git a/content/browser/notifications/notification_event_dispatcher_impl.cc b/content/browser/notifications/notification_event_dispatcher_impl.cc
+index 02550f2165e4af0a4b027ff7bef0318940644806..95807cb51a4f1b21d231e1d18aea8473710768c5 100644
+--- a/content/browser/notifications/notification_event_dispatcher_impl.cc
++++ b/content/browser/notifications/notification_event_dispatcher_impl.cc
+@@ -25,6 +25,7 @@
+ #include "content/public/common/persistent_notification_status.h"
+ #include "third_party/blink/public/common/notifications/platform_notification_data.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "url/origin.h"
+ 
+ namespace content {
+ namespace {
+@@ -117,6 +118,19 @@ void DispatchNotificationEventOnRegistration(
+   if (service_worker_status == blink::ServiceWorkerStatusCode::kOk) {
+     DCHECK(service_worker_registration->active_version());
+ 
++    // The registration ID in the database row comes from the renderer. Only
++    // dispatch to a registration of the notification's origin. Rows written
++    // before `BlinkNotificationServiceImpl` checked the ID can violate this.
++    if (service_worker_registration->key().origin() !=
++        url::Origin::Create(notification_database_data.origin)) {
++      GetUIThreadTaskRunner({})->PostTask(
++          FROM_HERE,
++          base::BindOnce(std::move(dispatch_complete_callback),
++                         PersistentNotificationStatus::kServiceWorkerMissing,
++                         blink::ServiceWorkerStatusCode::kErrorNotFound));
++      return;
++    }
++
+     std::move(dispatch_event_action)
+         .Run(service_worker_registration.get(), notification_database_data,
+              std::move(dispatch_complete_callback));
+diff --git a/content/browser/storage_partition_impl.h b/content/browser/storage_partition_impl.h
+index 4935fa5ec4f57f281dfdb7c8a04e62233a7b4019..92d7d2e9b7dc7821ca859acdff3681bcee8e6955 100644
+--- a/content/browser/storage_partition_impl.h
++++ b/content/browser/storage_partition_impl.h
+@@ -641,6 +641,7 @@ class CONTENT_EXPORT StoragePartitionImpl
+ 
+   friend class BackgroundSyncManagerTest;
+   friend class BackgroundSyncServiceImplTestHarness;
++  friend class BlinkNotificationServiceImplTest;
+   friend class CookieStoreManagerTest;
+   friend class PaymentAppContentUnitTestBase;
+   friend class ServiceWorkerRegistrationTest;

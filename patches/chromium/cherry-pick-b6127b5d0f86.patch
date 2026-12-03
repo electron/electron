@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Phillips <robertphillips@google.com>
+Date: Mon, 16 Nov 2026 10:05:36 -0800
+Subject: Add SK_LEGACY_SPECIAL_IMAGE_SAMPLING #define to stage Skia bug fix
+
+Bug: 574217654
+Change-Id: If1b282298be70fc2fde9acd7a6742aa6a9ccd828
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8825105
+Reviewed-by: Thomas Smith <thomsmit@google.com>
+Commit-Queue: Robert Phillips <robertphillips@google.com>
+Cr-Commit-Position: refs/heads/main@{#1745827}
+
+diff --git a/skia/config/SkUserConfig.h b/skia/config/SkUserConfig.h
+index 8ba62b2d7b2190e68ae74c0361baa7b7d79f6cc0..cf6faa0b2ec509fb07a95a77103a7b201d00151d 100644
+--- a/skia/config/SkUserConfig.h
++++ b/skia/config/SkUserConfig.h
+@@ -145,6 +145,8 @@ SK_API void SkLog_FileLine(const char* file,
+ 
+ #define SK_GRAPHITE_USE_LEGACY_RRECT_CLIP_SHADER
+ 
++#define SK_LEGACY_SPECIAL_IMAGE_SAMPLING
++
+ ///////////////////////// Imported from BUILD.gn and skia_common.gypi
+ 
+ /* In some places Skia can use static initializers for global initialization,

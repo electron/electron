@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrey Kosyakov <caseq@chromium.org>
+Date: Tue, 10 Nov 2026 11:10:55 -0800
+Subject: Assure underlying element is of expected type when upgrading a
+ customized element
+
+Fixed: 574609481
+Change-Id: I5429defe5f1bd0ac4ada598a32441e3de7e4a49c
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8776877
+Commit-Queue: Andrey Kosyakov <caseq@chromium.org>
+Reviewed-by: Nate Chapin <japhet@chromium.org>
+Auto-Submit: Andrey Kosyakov <caseq@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1740785}
+
+diff --git a/third_party/blink/renderer/bindings/core/v8/v8_html_constructor.cc b/third_party/blink/renderer/bindings/core/v8/v8_html_constructor.cc
+index 95145d0b5b1023d034fcbee04f07209ea68fa926..b8c8dcfca9f4ae77d5599ad10083576a00e3eb4b 100644
+--- a/third_party/blink/renderer/bindings/core/v8/v8_html_constructor.cc
++++ b/third_party/blink/renderer/bindings/core/v8/v8_html_constructor.cc
+@@ -147,6 +147,12 @@ void V8HTMLConstructor::HtmlConstructor(
+     }
+   }
+   const WrapperTypeInfo* wrapper_type = element->GetWrapperTypeInfo();
++
++  if (wrapper_type != &wrapper_type_info) {
++    V8ThrowException::ThrowTypeError(isolate,
++                                     "Unexpected type for customized element");
++    return;
++  }
+   v8::Local<v8::Object> wrapper = V8DOMWrapper::AssociateObjectWithWrapper(
+       isolate, element, wrapper_type, info.This());
+   // If the element had a wrapper, we now update and return that

@@ -1,0 +1,278 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Darius Mercadier <dmercadier@chromium.org>
+Date: Fri, 20 Nov 2026 15:48:24 +0100
+Subject: [M156] [turboshaft] Check Load rep when folding map loads
+
+Original change's description:
+> [turboshaft] Check Load rep when folding map loads
+>
+> In unreachable code, load elimination and index adjustments can produce
+> a non-tagged or raw LoadOp on a HeapObject constant at offset 0 (for
+> example, a Float64 element load whose folded byte offset wraps to 0).
+> MachineOptimizationReducer::ReduceLoad previously constant-folded any
+> offset-0 load on a HeapObject constant into a Tagged HeapConstant,
+> producing an invalid representation for downstream operations.
+>
+> Require kind.tagged_base, !kind.is_atomic(), and a TaggedPointer or
+> AnyTagged loaded_rep when constant-folding map loads (and similarly
+> require kind.tagged_base and !kind.is_atomic() when folding String
+> length loads).
+>
+> TAG=agy
+> CONV=cc8d5a3c-7ec7-4f1c-8e57-c3711ceb223a
+>
+> Fixed: 585625644
+> Change-Id: I1e3083eb29bf99c319df5d2f7dfa46f82e6232f3
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8815047
+> Auto-Submit: Darius Mercadier <dmercadier@chromium.org>
+> Commit-Queue: Manos Koukoutos <manoskouk@chromium.org>
+> Reviewed-by: Manos Koukoutos <manoskouk@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#112284}
+
+(cherry picked from commit a7644692f02377e1d10a96a6d24dcdef479b4bd5)
+
+Bug: 588196584,585625644
+Change-Id: I1e3083eb29bf99c319df5d2f7dfa46f82e6232f3
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8848583
+Reviewed-by: Darius Mercadier <dmercadier@chromium.org>
+Commit-Queue: Darius Mercadier <dmercadier@chromium.org>
+Reviewed-by: Manos Koukoutos <manoskouk@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.6@{#163}
+Cr-Branched-From: b976f35da8356fcf4e5e176d1d810ba6a6f05718-refs/heads/15.6.75@{#1}
+Cr-Branched-From: a424b0597aab8e27f12ea4a700bae3961fa1a076-refs/heads/main@{#110135}
+
+diff --git a/src/compiler/turboshaft/machine-optimization-reducer.h b/src/compiler/turboshaft/machine-optimization-reducer.h
+index 10743cdfd2c72c23f3ed9c559e0fbda48b7c196c..a71d9edc3ac1b19c3d35dbf18398206b3b68c55b 100644
+--- a/src/compiler/turboshaft/machine-optimization-reducer.h
++++ b/src/compiler/turboshaft/machine-optimization-reducer.h
+@@ -2282,11 +2282,15 @@ class MachineOptimizationReducer : public Next {
+       break;
+     }
+ 
+-    if (!index.valid() && matcher_.Is<ConstantOp>(base_idx)) {
+-      const ConstantOp& base = matcher_.Cast<ConstantOp>(base_idx);
+-      if (base.kind == any_of(ConstantOp::Kind::kHeapObject,
+-                              ConstantOp::Kind::kCompressedHeapObject)) {
+-        if (offset == offsetof(HeapObject, map_)) {
++    if (kind.tagged_base && !kind.is_atomic && !index.valid()) {
++      if (const ConstantOp* base = matcher_.TryCast<ConstantOp>(base_idx);
++          base != nullptr &&
++          base->kind == any_of(ConstantOp::Kind::kHeapObject,
++                               ConstantOp::Kind::kCompressedHeapObject)) {
++        if (offset == offsetof(HeapObject, map_) &&
++            loaded_rep == any_of(MemoryRepresentation::TaggedPointer(),
++                                 MemoryRepresentation::AnyTagged())) {
++          DCHECK_EQ(result_rep, RegisterRepresentation::Tagged());
+           // Only few loads should be loading the map from a ConstantOp
+           // HeapObject, so unparking the JSHeapBroker here rather than before
+           // the optimization pass itself it probably more efficient.
+@@ -2299,7 +2303,7 @@ class MachineOptimizationReducer : public Next {
+           if (broker != nullptr) {
+             UnparkedScopeIfNeeded scope(broker);
+             AllowHandleDereference allow_handle_dereference;
+-            OptionalMapRef map = TryMakeRef(broker, base.handle()->map());
++            OptionalMapRef map = TryMakeRef(broker, base->handle()->map());
+             if (MapLoadCanBeConstantFolded(map)) {
+               return __ HeapConstant(map->object());
+             }
+@@ -2307,7 +2311,7 @@ class MachineOptimizationReducer : public Next {
+         }
+         // TODO(dmercadier): consider constant-folding other accesses, in
+         // particular for constant objects (ie, if
+-        // base.handle()->InReadOnlySpace() is true). We have to be a bit
++        // base->handle()->InReadOnlySpace() is true). We have to be a bit
+         // careful though, because loading could be invalid (since we could
+         // be in unreachable code). (all objects have a map, so loading the map
+         // should always be safe, regardless of whether we are generating
+diff --git a/test/mjsunit/wasm/turboshaft/regress-585625644.js b/test/mjsunit/wasm/turboshaft/regress-585625644.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..ce7e513f77bffdc0d70b785b8cfd78220d6b6a34
+--- /dev/null
++++ b/test/mjsunit/wasm/turboshaft/regress-585625644.js
+@@ -0,0 +1,186 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax --no-debug-code
++
++d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
++
++const builder = new WasmModuleBuilder();
++const pairType = builder.addStruct([
++  makeField(kWasmExternRef, true),
++  makeField(kWasmExternRef, true),
++]);
++const externArrType = builder.addArray(kWasmExternRef);
++const pairArrType = builder.addArray(wasmRefNullType(pairType));
++const f64ArrType = builder.addArray(kWasmF64);
++
++builder.addFunction('id', makeSig([kWasmI32], [kWasmI32]))
++    .addBody([kExprLocalGet, 0])
++    .exportFunc();
++
++builder.addFunction('arrLen', makeSig([kWasmExternRef], [kWasmI32]))
++    .addBody([
++      kExprLocalGet, 0,
++      kGCPrefix, kExprAnyConvertExtern,
++      kGCPrefix, kExprRefCast, kArrayRefCode,
++      kGCPrefix, kExprArrayLen,
++    ])
++    .exportFunc();
++
++builder.addFunction('setExternArr', makeSig(
++    [kWasmExternRef, kWasmExternRef, kWasmExternRef, kWasmI32, kWasmI32], []))
++    .addBody([
++      kExprLocalGet, 0, kGCPrefix, kExprAnyConvertExtern,
++      kGCPrefix, kExprRefCast, externArrType,
++      kExprLocalGet, 3, kExprLocalGet, 1,
++      kGCPrefix, kExprArraySet, externArrType,
++      kExprLocalGet, 0, kGCPrefix, kExprAnyConvertExtern,
++      kGCPrefix, kExprRefCast, externArrType,
++      kExprLocalGet, 4, kExprLocalGet, 2,
++      kGCPrefix, kExprArraySet, externArrType,
++    ])
++    .exportFunc();
++
++builder.addFunction('writeField0', makeSig(
++    [kWasmExternRef, kWasmExternRef, kWasmI32], []))
++    .addBody([
++      kExprLocalGet, 0, kGCPrefix, kExprAnyConvertExtern,
++      kGCPrefix, kExprRefCast, pairArrType,
++      kExprLocalGet, 2,
++      kGCPrefix, kExprArrayGet, pairArrType,
++      kExprLocalGet, 1,
++      kGCPrefix, kExprStructSet, pairType, 0,
++    ])
++    .exportFunc();
++
++builder.addFunction('writeField1', makeSig(
++    [kWasmExternRef, kWasmExternRef, kWasmI32], []))
++    .addBody([
++      kExprLocalGet, 0, kGCPrefix, kExprAnyConvertExtern,
++      kGCPrefix, kExprRefCast, pairArrType,
++      kExprLocalGet, 2,
++      kGCPrefix, kExprArrayGet, pairArrType,
++      kExprLocalGet, 1,
++      kGCPrefix, kExprStructSet, pairType, 1,
++    ])
++    .exportFunc();
++
++builder.addFunction('roundtripF64', makeSig(
++    [kWasmExternRef, kWasmI32, kWasmF64], [kWasmF64]))
++    .addBody([
++      kExprLocalGet, 0, kGCPrefix, kExprAnyConvertExtern,
++      kGCPrefix, kExprRefCast, f64ArrType,
++      kExprLocalGet, 1, kExprLocalGet, 2,
++      kGCPrefix, kExprArraySet, f64ArrType,
++      kExprLocalGet, 0, kGCPrefix, kExprAnyConvertExtern,
++      kGCPrefix, kExprRefCast, f64ArrType,
++      kExprLocalGet, 1,
++      kGCPrefix, kExprArrayGet, f64ArrType,
++    ])
++    .exportFunc();
++
++builder.addFunction('truncF64', makeSig([kWasmF64], [kWasmI32]))
++    .addBody([
++      kExprLocalGet, 0,
++      kExprI64SConvertF64,
++      kExprI32ConvertI64,
++      kExprI32Const, 0,
++      kExprI32And,
++    ])
++    .exportFunc();
++
++builder.addFunction('mkExternArr', makeSig([], [wasmRefType(externArrType)]))
++    .addBody([kExprI32Const, 2, kGCPrefix, kExprArrayNewDefault, externArrType])
++    .exportFunc();
++
++builder.addFunction('mkPairArr', makeSig([], [wasmRefType(pairArrType)]))
++    .addBody([
++      kGCPrefix, kExprStructNewDefault, pairType,
++      kGCPrefix, kExprStructNewDefault, pairType,
++      kGCPrefix, kExprArrayNewFixed, pairArrType, 2,
++    ])
++    .exportFunc();
++
++builder.addFunction('mkF64Arr', makeSig([], [wasmRefType(f64ArrType)]))
++    .addBody([kExprI32Const, 2, kGCPrefix, kExprArrayNewDefault, f64ArrType])
++    .exportFunc();
++
++const {
++  id,
++  arrLen,
++  setExternArr,
++  writeField0,
++  writeField1,
++  roundtripF64,
++  truncF64,
++  mkExternArr,
++  mkPairArr,
++  mkF64Arr,
++} = builder.instantiate().exports;
++
++const extArr = mkExternArr();
++const pairArr = mkPairArr();
++const f64Arr = mkF64Arr();
++const constObj = {x: 1};
++
++const u32View = new Uint32Array(8);
++const f64View = new Float64Array(u32View.buffer);
++
++function keepRegsLive(val) {
++  let m0 = u32View[0];
++  let m1 = u32View[1];
++  let m2 = u32View[4];
++  f64View[2] = val;
++  u32View[3] = m0 ^ m1 ^ m2;
++  return val;
++}
++
++const K = 2 ** 34;
++const step = x => x + x - K;
++const step4 = x => step(step(step(step(x))));
++const step16 = x => step4(step4(step4(step4(x))));
++
++function unreachableLoad(a, d, doubleArr, smiArr, z, off) {
++  let neg = (roundtripF64(f64Arr, 0, -2147483648) | 0) >> 1;
++  if (arrLen(a) === z) {
++    setExternArr(a, doubleArr, smiArr, 0, 1);
++  } else {
++    setExternArr(a, doubleArr, smiArr, 0, 1);
++  }
++  writeField0(d, constObj, 0);
++  writeField1(d, neg, 1);
++  let q = Math.max(-1024, (0 - smiArr.length) | 0);
++  let t = step16(step4(step4(step4(step(step(step(K + q)))))));
++  let idx = t - K - 1 + (off | 0);
++  return keepRegsLive(doubleArr[id(0) ? -0 : idx]);
++}
++
++function main(a, doubleArr, smiArr, z, takeDead) {
++  let r;
++  if (takeDead) {
++    r = unreachableLoad(a, a, doubleArr, smiArr, z, 0);
++  } else {
++    let v = doubleArr[0];
++    u32View[0] = truncF64(v + 128);
++    r = v;
++  }
++  return r + 0.2;
++}
++
++%PrepareFunctionForOptimization(step);
++%PrepareFunctionForOptimization(step4);
++%PrepareFunctionForOptimization(step16);
++%PrepareFunctionForOptimization(keepRegsLive);
++%PrepareFunctionForOptimization(unreachableLoad);
++%PrepareFunctionForOptimization(main);
++
++for (let i = 0; i < 20; i++) {
++  unreachableLoad(extArr, pairArr, [1.5], [], (i % 2) * 2, 1);
++  main(extArr, [3.4], [], i % 2, false);
++  assertThrows(
++      () => main(extArr, [3.4], [], i % 2, true), WebAssembly.RuntimeError);
++}
++
++%OptimizeFunctionOnNextCall(main);
++assertEquals(3.6, main(extArr, [3.4], [], 0, false));

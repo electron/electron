@@ -1,0 +1,528 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tzarial <zork@google.com>
+Date: Sun, 8 Nov 2026 16:25:16 +0000
+Subject: GL: Read pixels via scratch FBO for MRT
+
+Read through a temporary framebuffer with only the read attachment bound
+when reading pixels from a framebuffer with multiple color attachments.
+
+This avoids a bug on PowerVR / IMG drivers where readback from an MRT
+framebuffer reads the wrong render target union arm and leaks memory.
+
+Bug: b/549347571
+Test: angle_end2end_tests --gtest_filter="*ReadPixelsMultipleColorAttachments*"
+Change-Id: I8017205fd8903c3ef347d739aa97a7531eed01d8
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8466369
+Reviewed-by: Kenneth Russell <kbr@chromium.org>
+Reviewed-by: Ran Wang <wangra@google.com>
+Commit-Queue: Tzarial <zork@chromium.org>
+
+Electron adaptation notes (44-x-y): include/platform/gl_features.json conflicted only in the neighbouring entry: this branch has recreate_fbo_on_attachment_respecification (issue crbug.com/551065275) as the last GL feature where upstream had disable_pixel_local_storage; kept the branch entries intact and appended the new read_pixels_via_single_attachment_framebuffer entry after them. The autogen files (include/platform/autogen/FeaturesGL_autogen.h, util/autogen/angle_features_autogen.{cpp,h}) merged automatically; re-ran include/platform/gen_features.py which produced no further changes, confirming they are consistent with the json. In renderergl_utils.cpp the feature condition was changed from the upstream isPowerVR local (which does not exist in this branch's InitializeFeatures()) to the inline IsPowerVR(vendor) call used by neighbouring conditions. Build adaptation: BindFramebufferAttachment() on this branch is the void, context-less overload (the angle::Result-returning form came with upstream 584e3da98f, not on this branch), so the scratch-framebuffer path calls it as void and keeps result = angle::Result::Continue.
+
+diff --git a/include/platform/autogen/FeaturesGL_autogen.h b/include/platform/autogen/FeaturesGL_autogen.h
+index c9b8029aa607727a22b06df9c3f39f8b6bf6ed91..dee06d50d5812869f0ebcf40506bf6cc1c13ab71 100644
+--- a/include/platform/autogen/FeaturesGL_autogen.h
++++ b/include/platform/autogen/FeaturesGL_autogen.h
+@@ -824,6 +824,12 @@ struct FeaturesGL : FeatureSetBase
+         &members,
+     };
+ 
++    FeatureInfo readPixelsViaSingleAttachmentFramebuffer = {
++        "readPixelsViaSingleAttachmentFramebuffer",
++        FeatureCategory::OpenGLWorkarounds,
++        &members,
++    };
++
+ };
+ 
+ inline FeaturesGL::FeaturesGL()  = default;
+diff --git a/include/platform/gl_features.json b/include/platform/gl_features.json
+index a11a36cc684eecf1d6d025ca0024a14951571031..f47d49354262a892e6a90914db6ac36dc42919b9 100644
+--- a/include/platform/gl_features.json
++++ b/include/platform/gl_features.json
+@@ -1088,6 +1088,16 @@
+                 "Prevents driver hash collisions on PowerVR hardware."
+             ],
+             "issue": "http://crbug.com/551065275"
++        },
++        {
++            "name": "read_pixels_via_single_attachment_framebuffer",
++            "category": "Workarounds",
++            "description": [
++                "Some drivers return incorrect data when reading pixels back from a framebuffer ",
++                "that has multiple color attachments. Read through a temporary framebuffer with ",
++                "only the read attachment bound."
++            ],
++            "issue": "https://crbug.com/549347571"
+         }
+     ]
+ }
+diff --git a/src/libANGLE/renderer/gl/FramebufferGL.cpp b/src/libANGLE/renderer/gl/FramebufferGL.cpp
+index 11bb01d8409e0291adc576aae7179fc9a74b9531..a2c800c12a75654255de104ceb6d06fec21e7f54 100644
+--- a/src/libANGLE/renderer/gl/FramebufferGL.cpp
++++ b/src/libANGLE/renderer/gl/FramebufferGL.cpp
+@@ -819,7 +819,6 @@ angle::Result FramebufferGL::readPixels(const gl::Context *context,
+     const FunctionsGL *functions      = GetFunctionsGL(context);
+     StateManagerGL *stateManager      = GetStateManagerGL(context);
+     const angle::FeaturesGL &features = GetFeaturesGL(context);
+-    gl::PixelPackState packState      = pack;
+ 
+     // Clip read area to framebuffer.
+     const auto *readAttachment = mState.getReadPixelsAttachment(format);
+@@ -847,15 +846,57 @@ angle::Result FramebufferGL::readPixels(const gl::Context *context,
+                     GL_INVALID_OPERATION);
+     }
+ 
+-    GLenum framebufferTarget =
+-        stateManager->getHasSeparateFramebufferBindings() ? GL_READ_FRAMEBUFFER : GL_FRAMEBUFFER;
+-    stateManager->bindFramebuffer(framebufferTarget, mFramebufferID);
++    GLuint scratchFramebuffer = 0;
++    angle::Result result      = angle::Result::Continue;
++    if (features.readPixelsViaSingleAttachmentFramebuffer.enabled &&
++        readAttachment == mState.getReadAttachment() &&
++        (mState.getColorAttachmentsMask().count() > 1 || mState.getReadIndex() != 0))
++    {
++        // Read through a temporary framebuffer that has only the read attachment bound.
++        functions->genFramebuffers(1, &scratchFramebuffer);
++        stateManager->bindFramebuffer(GL_FRAMEBUFFER, scratchFramebuffer);
++        BindFramebufferAttachment(functions, GL_COLOR_ATTACHMENT0, readAttachment, features);
++    }
++    else
++    {
++        GLenum framebufferTarget = stateManager->getHasSeparateFramebufferBindings()
++                                       ? GL_READ_FRAMEBUFFER
++                                       : GL_FRAMEBUFFER;
++        stateManager->bindFramebuffer(framebufferTarget, mFramebufferID);
++    }
++
++    if (result == angle::Result::Continue)
++    {
++        result = readPixelsImpl(context, area, clippedArea, format, readFormat, readType, pack,
++                                packBuffer, pixels);
++    }
++
++    if (scratchFramebuffer != 0)
++    {
++        stateManager->deleteFramebuffer(scratchFramebuffer);
++    }
++
++    return result;
++}
++
++angle::Result FramebufferGL::readPixelsImpl(const gl::Context *context,
++                                            const gl::Rectangle &area,
++                                            const gl::Rectangle &clippedArea,
++                                            GLenum originalReadFormat,
++                                            GLenum format,
++                                            GLenum type,
++                                            const gl::PixelPackState &pack,
++                                            gl::Buffer *packBuffer,
++                                            void *pixels) const
++{
++    ContextGL *contextGL              = GetImplAs<ContextGL>(context);
++    const angle::FeaturesGL &features = GetFeaturesGL(context);
++    gl::PixelPackState packState      = pack;
+ 
+-    const gl::InternalFormat &glFormat = gl::GetInternalFormatInfo(readFormat, readType);
++    const gl::InternalFormat &glFormat = gl::GetInternalFormatInfo(format, type);
+     GLuint rowBytes                    = 0;
+-    ANGLE_CHECK_GL_MATH(contextGL,
+-                        glFormat.computeRowPitch(readType, area.width, packState.alignment,
+-                                                 packState.rowLength, &rowBytes));
++    ANGLE_CHECK_GL_MATH(contextGL, glFormat.computeRowPitch(type, area.width, packState.alignment,
++                                                            packState.rowLength, &rowBytes));
+ 
+     bool useOverlappingRowsWorkaround = features.packOverlappingRowsSeparatelyPackBuffer.enabled &&
+                                         packBuffer && packState.rowLength != 0 &&
+@@ -883,7 +924,7 @@ angle::Result FramebufferGL::readPixels(const gl::Context *context,
+ 
+     // We want to use rowLength, but that might not be supported.
+     bool cannotSetDesiredRowLength =
+-        packState.rowLength && !GetImplAs<ContextGL>(context)->getNativeExtensions().packSubimageNV;
++        packState.rowLength && !contextGL->getNativeExtensions().packSubimageNV;
+ 
+     bool usePackSkipWorkaround = features.emulatePackSkipRowsAndPackSkipPixels.enabled &&
+                                  (packState.skipRows != 0 || packState.skipPixels != 0);
+@@ -891,7 +932,7 @@ angle::Result FramebufferGL::readPixels(const gl::Context *context,
+     if (cannotSetDesiredRowLength || useOverlappingRowsWorkaround || useLargeRowLengthWorkaround ||
+         usePackSkipWorkaround)
+     {
+-        return readPixelsRowByRow(context, clippedArea, format, readFormat, readType, packState,
++        return readPixelsRowByRow(context, clippedArea, originalReadFormat, format, type, packState,
+                                   outPtr);
+     }
+ 
+@@ -900,10 +941,10 @@ angle::Result FramebufferGL::readPixels(const gl::Context *context,
+     {
+         ANGLE_TRY(ShouldApplyLastRowPaddingWorkaround(
+             contextGL, gl::Extents(clippedArea.width, clippedArea.height, 1), packState, packBuffer,
+-            readFormat, readType, false, outPtr, &useLastRowPaddingWorkaround));
++            format, type, false, outPtr, &useLastRowPaddingWorkaround));
+     }
+ 
+-    return readPixelsAllAtOnce(context, clippedArea, format, readFormat, readType, packState,
++    return readPixelsAllAtOnce(context, clippedArea, originalReadFormat, format, type, packState,
+                                outPtr, useLastRowPaddingWorkaround);
+ }
+ 
+diff --git a/src/libANGLE/renderer/gl/FramebufferGL.h b/src/libANGLE/renderer/gl/FramebufferGL.h
+index 055755d2a4b0ec01f5c8c3150d51dbd5de301eae..0c6f4d73b2e454e7f18ad585e7ebf21c584d4421 100644
+--- a/src/libANGLE/renderer/gl/FramebufferGL.h
++++ b/src/libANGLE/renderer/gl/FramebufferGL.h
+@@ -123,6 +123,16 @@ class FramebufferGL : public FramebufferImpl
+         const GLenum *attachments,
+         std::vector<GLenum> *modifiedAttachments) const;
+ 
++    angle::Result readPixelsImpl(const gl::Context *context,
++                                 const gl::Rectangle &area,
++                                 const gl::Rectangle &clippedArea,
++                                 GLenum originalReadFormat,
++                                 GLenum format,
++                                 GLenum type,
++                                 const gl::PixelPackState &pack,
++                                 gl::Buffer *packBuffer,
++                                 void *pixels) const;
++
+     angle::Result readPixelsRowByRow(const gl::Context *context,
+                                      const gl::Rectangle &area,
+                                      GLenum originalReadFormat,
+diff --git a/src/libANGLE/renderer/gl/renderergl_utils.cpp b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+index ae0dbc0919e18a91efc84e6264fe22416e19cb0c..7a3eb0f926bec14b268bafd846f3e349d959d1ab 100644
+--- a/src/libANGLE/renderer/gl/renderergl_utils.cpp
++++ b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+@@ -2837,6 +2837,10 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+ 
+     ANGLE_FEATURE_CONDITION(features, recreateFboOnAttachmentRespecification, IsPowerVR(vendor));
+ 
++    // https://crbug.com/549347571 -- IMG drivers may return incorrect data when reading pixels back
++    // from a framebuffer that has multiple color attachments.
++    ANGLE_FEATURE_CONDITION(features, readPixelsViaSingleAttachmentFramebuffer, IsPowerVR(vendor));
++
+     // Mac Intel drivers are unable to allocate buffers larger than ~1gb
+     ANGLE_FEATURE_CONDITION(features, limitMaxBufferSizeTo1gb, isApple && isIntel);
+ 
+diff --git a/src/tests/gl_tests/ReadPixelsTest.cpp b/src/tests/gl_tests/ReadPixelsTest.cpp
+index 16be4495652e1f205ad4811750d48cb96156622f..02c29a2cbb891cb04b369c5676788bb8fe0f01bb 100644
+--- a/src/tests/gl_tests/ReadPixelsTest.cpp
++++ b/src/tests/gl_tests/ReadPixelsTest.cpp
+@@ -1791,6 +1791,286 @@ TEST_P(ReadPixelsWebGLErrorTest, FormatIsDepthComponent)
+     EXPECT_GL_ERROR(GL_INVALID_ENUM);
+ }
+ 
++// Test class for reading pixels from framebuffers with multiple color attachments.
++class ReadPixelsMultipleColorAttachmentsTest : public ANGLETest<>
++{
++  protected:
++    static constexpr int kSize = 16;
++
++    void makeAttachedTexture(GLTexture &texture, GLenum attachment)
++    {
++        glBindTexture(GL_TEXTURE_2D, texture);
++        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kSize, kSize);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, texture, 0);
++    }
++
++    void verifyReadColor(GLenum readBuffer, const GLColor &color)
++    {
++        glReadBuffer(readBuffer);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, color);
++        EXPECT_GL_NO_ERROR();
++    }
++};
++
++// Test that reading pixels from each color attachment of a framebuffer with multiple color
++// attachments returns that attachment's data.
++TEST_P(ReadPixelsMultipleColorAttachmentsTest, ReadFromEachAttachment)
++{
++    constexpr char kFS[] = R"(#version 300 es
++precision highp float;
++layout(location = 0) out vec4 color0;
++layout(location = 1) out vec4 color1;
++layout(location = 2) out vec4 color2;
++layout(location = 3) out vec4 color3;
++void main()
++{
++    color0 = vec4(1.0, 0.0, 0.0, 1.0);
++    color1 = vec4(0.0, 1.0, 0.0, 1.0);
++    color2 = vec4(0.0, 0.0, 1.0, 1.0);
++    color3 = vec4(1.0, 1.0, 0.0, 1.0);
++})";
++
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++
++    constexpr size_t kAttachmentCount = 4;
++    std::array<GLTexture, kAttachmentCount> textures;
++    std::array<GLenum, kAttachmentCount> drawBuffers;
++    for (size_t i = 0; i < kAttachmentCount; ++i)
++    {
++        drawBuffers[i] = static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i);
++        makeAttachedTexture(textures[i], drawBuffers[i]);
++    }
++    glDrawBuffers(kAttachmentCount, drawBuffers.data());
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    ASSERT_GL_NO_ERROR();
++
++    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
++    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
++    ASSERT_GL_NO_ERROR();
++
++    const std::array<GLColor, kAttachmentCount> kColors = {GLColor::red, GLColor::green,
++                                                           GLColor::blue, GLColor::yellow};
++
++    // Read the attachments back in an order that switches the read buffer between reads.
++    for (size_t i : {1u, 3u, 0u, 2u, 1u})
++    {
++        verifyReadColor(static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i), kColors[i]);
++    }
++}
++
++// Test that reading into a pixel pack buffer from a framebuffer with multiple color attachments
++// returns the selected attachment's data.
++TEST_P(ReadPixelsMultipleColorAttachmentsTest, ReadFromEachAttachmentWithPBO)
++{
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++
++    std::array<GLTexture, 2> textures;
++    makeAttachedTexture(textures[0], GL_COLOR_ATTACHMENT0);
++    makeAttachedTexture(textures[1], GL_COLOR_ATTACHMENT1);
++
++    constexpr std::array<GLenum, 2> kDrawBuffers = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
++    glDrawBuffers(2, kDrawBuffers.data());
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++    constexpr std::array<float, 4> kRed   = {1.0f, 0.0f, 0.0f, 1.0f};
++    constexpr std::array<float, 4> kGreen = {0.0f, 1.0f, 0.0f, 1.0f};
++    glClearBufferfv(GL_COLOR, 0, kRed.data());
++    glClearBufferfv(GL_COLOR, 1, kGreen.data());
++    ASSERT_GL_NO_ERROR();
++
++    GLBuffer pbo;
++    glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
++    glBufferData(GL_PIXEL_PACK_BUFFER, kSize * kSize * 4, nullptr, GL_STREAM_READ);
++
++    const std::array<GLColor, 2> kColors = {GLColor::red, GLColor::green};
++    for (size_t i : {1u, 0u, 1u})
++    {
++        glReadBuffer(static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i));
++        glReadPixels(0, 0, kSize, kSize, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        ASSERT_GL_NO_ERROR();
++
++        const void *mappedPtr =
++            glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, kSize * kSize * 4, GL_MAP_READ_BIT);
++        ASSERT_NE(nullptr, mappedPtr);
++        const auto &pixels = *static_cast<const std::array<GLColor, kSize * kSize> *>(mappedPtr);
++        for (size_t j = 0; j < pixels.size(); ++j)
++        {
++            EXPECT_EQ(kColors[i], pixels[j]) << "pixel " << j;
++        }
++        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
++        ASSERT_GL_NO_ERROR();
++    }
++}
++
++// Test that a read area extending outside a framebuffer with multiple renderbuffer color
++// attachments only writes the in-bounds region of the destination.
++TEST_P(ReadPixelsMultipleColorAttachmentsTest, ClippedReadFromRenderbufferAttachment)
++{
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++
++    std::array<GLRenderbuffer, 2> renderbuffers;
++    for (size_t i = 0; i < 2; ++i)
++    {
++        glBindRenderbuffer(GL_RENDERBUFFER, renderbuffers[i]);
++        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, kSize, kSize);
++        glFramebufferRenderbuffer(GL_FRAMEBUFFER, static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i),
++                                  GL_RENDERBUFFER, renderbuffers[i]);
++    }
++
++    constexpr std::array<GLenum, 2> kDrawBuffers = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
++    glDrawBuffers(2, kDrawBuffers.data());
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++    constexpr std::array<float, 4> kRed  = {1.0f, 0.0f, 0.0f, 1.0f};
++    constexpr std::array<float, 4> kBlue = {0.0f, 0.0f, 1.0f, 1.0f};
++    glClearBufferfv(GL_COLOR, 0, kRed.data());
++    glClearBufferfv(GL_COLOR, 1, kBlue.data());
++    ASSERT_GL_NO_ERROR();
++
++    // Read an area that extends past every edge of the framebuffer.
++    constexpr int kOffset   = 4;
++    constexpr int kReadSize = kSize + 2 * kOffset;
++    const GLColor kSentinel(1, 2, 3, 4);
++    std::vector<GLColor> pixels(kReadSize * kReadSize, kSentinel);
++    glReadBuffer(GL_COLOR_ATTACHMENT1);
++    glReadPixels(-kOffset, -kOffset, kReadSize, kReadSize, GL_RGBA, GL_UNSIGNED_BYTE,
++                 pixels.data());
++    EXPECT_GL_NO_ERROR();
++
++    for (int y = 0; y < kReadSize; ++y)
++    {
++        for (int x = 0; x < kReadSize; ++x)
++        {
++            const bool inBounds =
++                x >= kOffset && x < kOffset + kSize && y >= kOffset && y < kOffset + kSize;
++            EXPECT_EQ(inBounds ? GLColor::blue : kSentinel, pixels[y * kReadSize + x])
++                << "at (" << x << ", " << y << ")";
++        }
++    }
++}
++
++// Test reading from a framebuffer whose color attachments are layers of a 2D array texture.
++TEST_P(ReadPixelsMultipleColorAttachmentsTest, ReadFromTextureArrayLayerAttachments)
++{
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
++    glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8, kSize, kSize, 2);
++
++    // Attach the layers in reverse order.
++    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 1);
++    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, texture, 0, 0);
++
++    constexpr std::array<GLenum, 2> kDrawBuffers = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
++    glDrawBuffers(2, kDrawBuffers.data());
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++    constexpr std::array<float, 4> kGreen  = {0.0f, 1.0f, 0.0f, 1.0f};
++    constexpr std::array<float, 4> kYellow = {1.0f, 1.0f, 0.0f, 1.0f};
++    glClearBufferfv(GL_COLOR, 0, kGreen.data());
++    glClearBufferfv(GL_COLOR, 1, kYellow.data());
++    ASSERT_GL_NO_ERROR();
++
++    verifyReadColor(GL_COLOR_ATTACHMENT1, GLColor::yellow);
++    verifyReadColor(GL_COLOR_ATTACHMENT0, GLColor::green);
++}
++
++// Test reading integer data from each color attachment of a framebuffer with multiple integer
++// color attachments.
++TEST_P(ReadPixelsMultipleColorAttachmentsTest, ReadFromEachIntegerAttachment)
++{
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++
++    std::array<GLTexture, 2> textures;
++    for (size_t i = 0; i < 2; ++i)
++    {
++        glBindTexture(GL_TEXTURE_2D, textures[i]);
++        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8UI, kSize, kSize);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i),
++                               GL_TEXTURE_2D, textures[i], 0);
++    }
++
++    constexpr std::array<GLenum, 2> kDrawBuffers = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
++    glDrawBuffers(2, kDrawBuffers.data());
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++    constexpr std::array<std::array<GLuint, 4>, 2> kValues = {{{11, 22, 33, 44}, {55, 66, 77, 88}}};
++    glClearBufferuiv(GL_COLOR, 0, kValues[0].data());
++    glClearBufferuiv(GL_COLOR, 1, kValues[1].data());
++    ASSERT_GL_NO_ERROR();
++
++    for (size_t i : {1u, 0u})
++    {
++        glReadBuffer(static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + i));
++        const GLColor32UI expectedColor(kValues[i][0], kValues[i][1], kValues[i][2], kValues[i][3]);
++        EXPECT_PIXEL_RECT32UI_EQ(0, 0, kSize, kSize, expectedColor);
++        EXPECT_GL_NO_ERROR();
++    }
++}
++
++// Test reading from a single color attachment bound at a non-zero slot, both when
++// GL_COLOR_ATTACHMENT0 was never attached and when it was detached after an MRT draw.
++TEST_P(ReadPixelsMultipleColorAttachmentsTest, ReadFromSingleNonZeroAttachment)
++{
++    // Case 1: Only GL_COLOR_ATTACHMENT1 is attached (GL_COLOR_ATTACHMENT0 was never attached).
++    {
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++
++        GLTexture tex1;
++        makeAttachedTexture(tex1, GL_COLOR_ATTACHMENT1);
++
++        constexpr std::array<GLenum, 2> kDrawBuffers = {GL_NONE, GL_COLOR_ATTACHMENT1};
++        glDrawBuffers(2, kDrawBuffers.data());
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++        constexpr std::array<float, 4> kGreen = {0.0f, 1.0f, 0.0f, 1.0f};
++        glClearBufferfv(GL_COLOR, 1, kGreen.data());
++        ASSERT_GL_NO_ERROR();
++
++        verifyReadColor(GL_COLOR_ATTACHMENT1, GLColor::green);
++    }
++
++    // Case 2: GL_COLOR_ATTACHMENT0 is detached after an MRT draw, leaving only
++    // GL_COLOR_ATTACHMENT1 bound.
++    {
++        constexpr char kFS[] = R"(#version 300 es
++precision highp float;
++layout(location = 0) out vec4 color0;
++layout(location = 1) out vec4 color1;
++void main()
++{
++    color0 = vec4(1.0, 0.0, 0.0, 1.0);
++    color1 = vec4(0.0, 0.0, 1.0, 1.0);
++})";
++
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++
++        GLTexture tex0;
++        GLTexture tex1;
++        makeAttachedTexture(tex0, GL_COLOR_ATTACHMENT0);
++        makeAttachedTexture(tex1, GL_COLOR_ATTACHMENT1);
++
++        constexpr std::array<GLenum, 2> kDrawBuffers = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
++        glDrawBuffers(2, kDrawBuffers.data());
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++        ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
++        drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
++        ASSERT_GL_NO_ERROR();
++
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
++        verifyReadColor(GL_COLOR_ATTACHMENT1, GLColor::blue);
++    }
++}
++
+ }  // anonymous namespace
+ 
+ // Use this to select which configurations (e.g. which renderer, which GLES major version) these
+@@ -1824,3 +2104,9 @@ ANGLE_INSTANTIATE_TEST_ES3(ReadPixelsErrorTest);
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(ReadPixelsWebGLErrorTest);
+ ANGLE_INSTANTIATE_TEST_ES3(ReadPixelsWebGLErrorTest);
++
++GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(ReadPixelsMultipleColorAttachmentsTest);
++ANGLE_INSTANTIATE_TEST_ES3_AND(
++    ReadPixelsMultipleColorAttachmentsTest,
++    ES3_OPENGL().enable(Feature::ReadPixelsViaSingleAttachmentFramebuffer),
++    ES3_OPENGLES().enable(Feature::ReadPixelsViaSingleAttachmentFramebuffer));
+diff --git a/util/autogen/angle_features_autogen.cpp b/util/autogen/angle_features_autogen.cpp
+index 11eeaed5cff9d60a0c6d8994a36b2401330e3eae..7f491ae87d3d9a738f327d3d7ed6358e6a1d505a 100644
+--- a/util/autogen/angle_features_autogen.cpp
++++ b/util/autogen/angle_features_autogen.cpp
+@@ -302,6 +302,7 @@ constexpr PackedEnumMap<Feature, const char *> kFeatureNames = {{
+     {Feature::ProvokingVertex, "provokingVertex"},
+     {Feature::QueryCounterBitsGeneratesErrors, "queryCounterBitsGeneratesErrors"},
+     {Feature::ReadPixelsUsingImplementationColorReadFormatForNorm16, "readPixelsUsingImplementationColorReadFormatForNorm16"},
++    {Feature::ReadPixelsViaSingleAttachmentFramebuffer, "readPixelsViaSingleAttachmentFramebuffer"},
+     {Feature::ReapplyUBOBindingsAfterUsingBinaryProgram, "reapplyUBOBindingsAfterUsingBinaryProgram"},
+     {Feature::ReattachFboDepthStencilOnReallocation, "reattachFboDepthStencilOnReallocation"},
+     {Feature::ReattachTextureToFboAfterLayerIncrease, "reattachTextureToFboAfterLayerIncrease"},
+diff --git a/util/autogen/angle_features_autogen.h b/util/autogen/angle_features_autogen.h
+index f6895cdf8361d49a9fb176cc01fb72baac2c51ec..d20c0086d3b14140e76e7934e76c1bd1703ff8e4 100644
+--- a/util/autogen/angle_features_autogen.h
++++ b/util/autogen/angle_features_autogen.h
+@@ -302,6 +302,7 @@ enum class Feature
+     ProvokingVertex,
+     QueryCounterBitsGeneratesErrors,
+     ReadPixelsUsingImplementationColorReadFormatForNorm16,
++    ReadPixelsViaSingleAttachmentFramebuffer,
+     ReapplyUBOBindingsAfterUsingBinaryProgram,
+     ReattachFboDepthStencilOnReallocation,
+     ReattachTextureToFboAfterLayerIncrease,

@@ -1,0 +1,341 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leszek Swirski <leszeks@chromium.org>
+Date: Fri, 20 Nov 2026 13:47:27 +0100
+Subject: [M156] [compiler] Respect kTaggedPointer in SimplifiedLowering
+
+Original change's description:
+> [compiler] Respect kTaggedPointer in SimplifiedLowering
+>
+> TruncatingUseInfoFromRepresentation previously returned
+> UseInfo::AnyTagged() for MachineRepresentation::kTaggedPointer. When
+> EscapeAnalysis scalar-replaced a PropertyArray during backing-store
+> growth, a Phi over HeapObject-checked numbers could unbox to Float64 and
+> re-tag to a Smi, storing a Smi into a HeapObject property slot.
+>
+> Return UseInfo::TaggedPointer() for kTaggedPointer (keeping the pointer
+> write barrier on stores when boxing kTaggedSigned inputs) and add
+> ChangeTaggedToTaggedPointer to box Smis into HeapNumbers without
+> deoptimizing.
+>
+> TAG=agy
+> CONV=c3c5082e-1fe3-4c15-9023-d84c817b1832
+>
+> Fixed: 585624825
+> Change-Id: I64ed711fe4f62b5c093fde6d4650ff423c380b8b
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8831147
+> Commit-Queue: Leszek Swirski <leszeks@chromium.org>
+> Reviewed-by: Darius Mercadier <dmercadier@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#112387}
+
+(cherry picked from commit 33cdb11f68893281913768cdd81aceea14f11a7d)
+
+Bug: 588740156,585624825
+Change-Id: I64ed711fe4f62b5c093fde6d4650ff423c380b8b
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8850442
+Commit-Queue: Darius Mercadier <dmercadier@chromium.org>
+Reviewed-by: Darius Mercadier <dmercadier@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.6@{#177}
+Cr-Branched-From: b976f35da8356fcf4e5e176d1d810ba6a6f05718-refs/heads/15.6.75@{#1}
+Cr-Branched-From: a424b0597aab8e27f12ea4a700bae3961fa1a076-refs/heads/main@{#110135}
+
+diff --git a/src/compiler/opcodes.h b/src/compiler/opcodes.h
+index d74406bfe7b02fce15675f6bcb4d084130b48b93..2ccf8ff93332bf70a4e2e57ca300293e45f14ea3 100644
+--- a/src/compiler/opcodes.h
++++ b/src/compiler/opcodes.h
+@@ -278,6 +278,7 @@
+   V(ChangeTaggedToUint32)                     \
+   V(ChangeTaggedToFloat64)                    \
+   V(ChangeTaggedToTaggedSigned)               \
++  V(ChangeTaggedToTaggedPointer)              \
+   V(ChangeSmiOrHoleToFloat64)                 \
+   V(ChangeNumberOrHoleToFloat64)              \
+   V(ChangeInt31ToTaggedSigned)                \
+diff --git a/src/compiler/representation-change.cc b/src/compiler/representation-change.cc
+index 7f13f6765df2d1551db46a8b3747fad75cabd5cf..c520a91ece02d01bbdf2cac62c22d9808cdedfb6 100644
+--- a/src/compiler/representation-change.cc
++++ b/src/compiler/representation-change.cc
+@@ -510,6 +510,8 @@ Node* RepresentationChanger::GetTaggedPointerRepresentationFor(
+       op = simplified()->ChangeFloat64ToTaggedPointer();
+     } else if (output_type.Is(Type::SignedBigInt64()) &&
+                use_info.type_check() == TypeCheckKind::kBigInt) {
++      // Non-kBigInt uses of kWord64 BigInts are already rematerialized in
++      // GetRepresentationFor.
+       op = simplified()->ChangeInt64ToBigInt();
+     } else if (output_type.Is(Type::UnsignedBigInt64()) &&
+                use_info.type_check() == TypeCheckKind::kBigInt) {
+@@ -531,6 +533,13 @@ Node* RepresentationChanger::GetTaggedPointerRepresentationFor(
+     if (output_type.Is(Type::Number())) {
+       // float64 -> tagged
+       op = simplified()->ChangeFloat64ToTaggedPointer();
++    } else if (output_type.Is(Type::NumberOrUndefined())) {
++      // ChangeFloat64OrUndefinedToTagged always produces a HeapNumber or
++      // Undefined, never a Smi.
++      op = simplified()->ChangeFloat64OrUndefinedToTagged(
++          output_type.Maybe(Type::MinusZero())
++              ? CheckForMinusZeroMode::kCheckForMinusZero
++              : CheckForMinusZeroMode::kDontCheckForMinusZero);
+     } else {
+       return TypeError(node, output_rep, output_type,
+                        MachineRepresentation::kTaggedPointer);
+@@ -556,8 +565,13 @@ Node* RepresentationChanger::GetTaggedPointerRepresentationFor(
+                !output_type.Maybe(Type::SignedSmall())) {
+       DCHECK_NE(output_rep, MachineRepresentation::kTaggedSigned);
+       return node;
+-    } else {
++    } else if (use_info.type_check() != TypeCheckKind::kNone) {
++      DCHECK_EQ(use_info.type_check(), TypeCheckKind::kHeapObject);
+       op = simplified()->CheckedTaggedToTaggedPointer(use_info.feedback());
++    } else {
++      // Known-Smi inputs are folded to HeapNumber allocation by
++      // SimplifiedOptimizationReducer::ReduceConvert.
++      op = simplified()->ChangeTaggedToTaggedPointer();
+     }
+   } else {
+     return TypeError(node, output_rep, output_type,
+diff --git a/src/compiler/simplified-lowering-verifier.cc b/src/compiler/simplified-lowering-verifier.cc
+index 6d41bbb8a324a69f3e08185c2394e5440cc9b32d..31d9dad242436039561a2df5323697931d646f1f 100644
+--- a/src/compiler/simplified-lowering-verifier.cc
++++ b/src/compiler/simplified-lowering-verifier.cc
+@@ -513,6 +513,7 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
+       CASE(ChangeTaggedToUint32)
+       CASE(ChangeTaggedToFloat64)
+       CASE(ChangeTaggedToTaggedSigned)
++      CASE(ChangeTaggedToTaggedPointer)
+       CASE(ChangeSmiOrHoleToFloat64)
+       CASE(ChangeNumberOrHoleToFloat64)
+       CASE(ChangeInt64ToTagged)
+diff --git a/src/compiler/simplified-lowering.cc b/src/compiler/simplified-lowering.cc
+index 84576026600e2985c83e7d335d81f391bf76ae3b..977f6fd629c1c7f075d840f10f266c73a555371e 100644
+--- a/src/compiler/simplified-lowering.cc
++++ b/src/compiler/simplified-lowering.cc
+@@ -157,6 +157,7 @@ UseInfo TruncatingUseInfoFromRepresentation(
+     case MachineRepresentation::kTaggedSigned:
+       return UseInfo::TaggedSigned();
+     case MachineRepresentation::kTaggedPointer:
++      return UseInfo::TaggedPointer();
+     case MachineRepresentation::kTagged:
+     case MachineRepresentation::kIndirectPointer:
+     case MachineRepresentation::kMapWord:
+@@ -1650,8 +1651,11 @@ class RepresentationSelector {
+     } else if (base_taggedness == kTaggedBase &&
+                CanBeTaggedPointer(field_representation)) {
+       Type value_type = NodeProperties::GetType(value);
+-      if (value_representation == MachineRepresentation::kTaggedSigned) {
+-        // Write barriers are only for stores of heap objects.
++      if (field_representation != MachineRepresentation::kTaggedPointer &&
++          value_representation == MachineRepresentation::kTaggedSigned) {
++        // Write barriers are only for stores of heap objects. Stores to
++        // kTaggedPointer fields convert kTaggedSigned inputs into HeapNumbers
++        // during ProcessInput, so they still require a write barrier.
+         return kNoWriteBarrier;
+       }
+       if (field_type.Is(Type::BooleanOrNullOrUndefined()) ||
+diff --git a/src/compiler/simplified-operator-reducer.cc b/src/compiler/simplified-operator-reducer.cc
+index 1714eb3de8cde69acabac294b17bc756ab4726fd..de1e01fba6945d0a5f107142765cd24be5906384 100644
+--- a/src/compiler/simplified-operator-reducer.cc
++++ b/src/compiler/simplified-operator-reducer.cc
+@@ -31,7 +31,11 @@ Decision DecideObjectIsSmi(Node* const input) {
+   }
+   if (m.IsAllocate()) return Decision::kFalse;
+   if (m.IsChangeBitToTagged()) return Decision::kFalse;
++  if (m.IsChangeFloat64OrUndefinedToTagged()) return Decision::kFalse;
++  if (m.IsChangeFloat64ToTaggedPointer()) return Decision::kFalse;
++  if (m.IsChangeTaggedToTaggedPointer()) return Decision::kFalse;
+   if (m.IsChangeInt31ToTaggedSigned()) return Decision::kTrue;
++  if (m.IsChangeTaggedToTaggedSigned()) return Decision::kTrue;
+   if (m.IsHeapConstant()) return Decision::kFalse;
+   return Decision::kUnknown;
+ }
+@@ -237,6 +241,13 @@ Reduction SimplifiedOperatorReducer::Reduce(Node* node) {
+       }
+       break;
+     }
++    case IrOpcode::kChangeTaggedToTaggedPointer: {
++      Node* const input = node->InputAt(0);
++      if (DecideObjectIsSmi(input) == Decision::kFalse) {
++        return Replace(input);
++      }
++      break;
++    }
+     case IrOpcode::kCheckedTaggedToTaggedPointer: {
+       Node* const input = node->InputAt(0);
+       switch (DecideObjectIsSmi(input)) {
+diff --git a/src/compiler/simplified-operator.cc b/src/compiler/simplified-operator.cc
+index 47a492b0136328b4653e7196f74af3dd0b80ec6b..c8b9f8f723536050d90e4374579ceb958a51d3c0 100644
+--- a/src/compiler/simplified-operator.cc
++++ b/src/compiler/simplified-operator.cc
+@@ -936,6 +936,7 @@ bool operator==(AssertNotNullParameters const& lhs,
+   V(ChangeTaggedToUint32, Operator::kNoProperties, 1, 0)                     \
+   V(ChangeTaggedToFloat64, Operator::kNoProperties, 1, 0)                    \
+   V(ChangeTaggedToTaggedSigned, Operator::kNoProperties, 1, 0)               \
++  V(ChangeTaggedToTaggedPointer, Operator::kNoProperties, 1, 0)              \
+   V(ChangeSmiOrHoleToFloat64, Operator::kNoProperties, 1, 0)                 \
+   V(ChangeNumberOrHoleToFloat64, Operator::kNoProperties, 1, 0)              \
+   V(ChangeFloat64ToTaggedPointer, Operator::kNoProperties, 1, 0)             \
+diff --git a/src/compiler/simplified-operator.h b/src/compiler/simplified-operator.h
+index f97271fad95402724d2793ca42bcb8d46c0e32b6..ddf347620bde4c6aabb981fabb80dc96f4c47ea7 100644
+--- a/src/compiler/simplified-operator.h
++++ b/src/compiler/simplified-operator.h
+@@ -1070,6 +1070,7 @@ class V8_EXPORT_PRIVATE SimplifiedOperatorBuilder final
+   const Operator* ChangeTaggedToUint32();
+   const Operator* ChangeTaggedToFloat64();
+   const Operator* ChangeTaggedToTaggedSigned();
++  const Operator* ChangeTaggedToTaggedPointer();
+   const Operator* ChangeSmiOrHoleToFloat64();
+   const Operator* ChangeNumberOrHoleToFloat64();
+   const Operator* ChangeInt31ToTaggedSigned();
+diff --git a/src/compiler/turboshaft/assembler.h b/src/compiler/turboshaft/assembler.h
+index e77b4e2efb3c1c4bd9b22e875d47b36826b014a7..48ddd820cba508ec8ac7659cb9b32280d3555ca6 100644
+--- a/src/compiler/turboshaft/assembler.h
++++ b/src/compiler/turboshaft/assembler.h
+@@ -2221,6 +2221,10 @@ class AssemblerOpInterface : public Next {
+     return V<Boolean>::Cast(
+         Convert(input, ConvertOp::Kind::kObject, ConvertOp::Kind::kBoolean));
+   }
++  V<HeapObject> ConvertToHeapObject(V<Object> input) {
++    return V<HeapObject>::Cast(
++        Convert(input, ConvertOp::Kind::kObject, ConvertOp::Kind::kHeapObject));
++  }
+   V<String> ConvertNumberToString(V<Number> input) {
+     return V<String>::Cast(
+         Convert(input, ConvertOp::Kind::kNumber, ConvertOp::Kind::kString));
+diff --git a/src/compiler/turboshaft/graph-builder.cc b/src/compiler/turboshaft/graph-builder.cc
+index e841f82270937f41ae05f13d97e19d37d9040fb2..d6042054425a942e1a20a771019c9e157c798c9f 100644
+--- a/src/compiler/turboshaft/graph-builder.cc
++++ b/src/compiler/turboshaft/graph-builder.cc
+@@ -1036,6 +1036,8 @@ OpIndex GraphBuilder::Process(
+       return __ Convert(Map(node->InputAt(0)),
+                         ConvertOp::Kind::kNumberOrOddball,
+                         ConvertOp::Kind::kSmi);
++    case IrOpcode::kChangeTaggedToTaggedPointer:
++      return __ ConvertToHeapObject(Map(node->InputAt(0)));
+ 
+     case IrOpcode::kCheckedTaggedToTaggedSigned: {
+       DCHECK(dominating_frame_state.valid());
+diff --git a/src/compiler/turboshaft/machine-lowering-reducer-inl.h b/src/compiler/turboshaft/machine-lowering-reducer-inl.h
+index 792d25eaf93ec958ada2d5204d7a874548a0da19..5d3204ce74d6630002a4ded25e1336a671e92d49 100644
+--- a/src/compiler/turboshaft/machine-lowering-reducer-inl.h
++++ b/src/compiler/turboshaft/machine-lowering-reducer-inl.h
+@@ -900,6 +900,15 @@ class MachineLoweringReducer : public Next {
+         BIND(done, result);
+         return result;
+       }
++      case ConvertOp::Kind::kHeapObject: {
++        DCHECK_EQ(from, ConvertOp::Kind::kObject);
++        ScopedVar<HeapObject> result(this, V<HeapObject>::Cast(input));
++        IF (UNLIKELY(__ ObjectIsSmi(input))) {
++          result =
++              __ ConvertInt32ToHeapNumber(__ UntagSmi(V<Smi>::Cast(input)));
++        }
++        return result;
++      }
+       default:
+         UNREACHABLE();
+     }
+diff --git a/src/compiler/turboshaft/operations.cc b/src/compiler/turboshaft/operations.cc
+index a944a0d953baf8be9de09d40936ab3f2d5eb25fe..8b36b97517a1d21f7d4b2cbd9b8f4b07a70c1d09 100644
+--- a/src/compiler/turboshaft/operations.cc
++++ b/src/compiler/turboshaft/operations.cc
+@@ -1376,6 +1376,8 @@ std::ostream& operator<<(std::ostream& os, ConvertOp::Kind kind) {
+   switch (kind) {
+     case ConvertOp::Kind::kObject:
+       return os << "Object";
++    case ConvertOp::Kind::kHeapObject:
++      return os << "HeapObject";
+     case ConvertOp::Kind::kBoolean:
+       return os << "Boolean";
+     case ConvertOp::Kind::kNumber:
+@@ -2490,6 +2492,22 @@ IsSmiDecision DecideObjectIsSmi(const Graph& graph, V<Object> idx, int depth) {
+     }
+     case Opcode::kAllocate:
+       return IsSmiDecision::kFalse;
++    case Opcode::kConvert: {
++      switch (op.Cast<ConvertOp>().to) {
++        case ConvertOp::Kind::kHeapObject:
++        case ConvertOp::Kind::kBoolean:
++        case ConvertOp::Kind::kString:
++          return IsSmiDecision::kFalse;
++        case ConvertOp::Kind::kSmi:
++          return IsSmiDecision::kTrue;
++        case ConvertOp::Kind::kObject:
++        case ConvertOp::Kind::kNumber:
++        case ConvertOp::Kind::kNumberOrOddball:
++        case ConvertOp::Kind::kPlainPrimitive:
++          return IsSmiDecision::kUnknown;
++      }
++      UNREACHABLE();
++    }
+     case Opcode::kConvertUntaggedToJSPrimitive: {
+       using Kind = ConvertUntaggedToJSPrimitiveOp::JSPrimitiveKind;
+       switch (op.Cast<ConvertUntaggedToJSPrimitiveOp>().kind) {
+diff --git a/src/compiler/turboshaft/operations.h b/src/compiler/turboshaft/operations.h
+index 18272c24f843f8c5fd276babc4f8762c6a5f1e6c..ef3498d86b1198127b0ffbd805dea3a9a7208f69 100644
+--- a/src/compiler/turboshaft/operations.h
++++ b/src/compiler/turboshaft/operations.h
+@@ -5265,6 +5265,7 @@ struct ObjectIsNumericValueOp
+ struct ConvertOp : FixedArityOperationT<1, ConvertOp> {
+   enum class Kind : uint8_t {
+     kObject,
++    kHeapObject,
+     kBoolean,
+     kNumber,
+     kNumberOrOddball,
+@@ -10777,8 +10778,8 @@ TURBOSHAFT_THROWING_OPERATIONS_LIST(THROWING_OP_LOOKS_VALID)
+ // instance, a SmiConstant is always a Smi, and a HeapObject constant is never a
+ // Smi.
+ enum class IsSmiDecision : uint8_t { kUnknown, kTrue, kFalse };
+-IsSmiDecision DecideObjectIsSmi(const Graph& graph, V<Object> idx,
+-                                int depth = 0);
++V8_EXPORT_PRIVATE IsSmiDecision DecideObjectIsSmi(const Graph& graph,
++                                                  V<Object> idx, int depth = 0);
+ 
+ }  // namespace v8::internal::compiler::turboshaft
+ 
+diff --git a/src/compiler/turboshaft/simplified-optimization-reducer.h b/src/compiler/turboshaft/simplified-optimization-reducer.h
+index 75f1274d902c5d62d11caee66c7283137241e3fd..3236c166d9c64a2a7e16c7b9e16481c6bee163f1 100644
+--- a/src/compiler/turboshaft/simplified-optimization-reducer.h
++++ b/src/compiler/turboshaft/simplified-optimization-reducer.h
+@@ -164,6 +164,29 @@ class SimplifiedOptimizationReducer : public Next {
+     goto no_change;
+   }
+ 
++  V<Object> REDUCE(Convert)(V<Object> input, ConvertOp::Kind from,
++                            ConvertOp::Kind to) {
++    LABEL_BLOCK(no_change) { return Next::ReduceConvert(input, from, to); }
++    if (ShouldSkipOptimizationStep()) goto no_change;
++
++    if (to == ConvertOp::Kind::kHeapObject) {
++      switch (__ DecideObjectIsSmi(input)) {
++        case IsSmiDecision::kFalse:
++          return input;
++        case IsSmiDecision::kTrue:
++          return __ ConvertInt32ToHeapNumber(__ UntagSmi(V<Smi>::Cast(input)));
++        case IsSmiDecision::kUnknown:
++          break;
++      }
++    }
++    if (to == ConvertOp::Kind::kSmi &&
++        __ DecideObjectIsSmi(input) == IsSmiDecision::kTrue) {
++      return input;
++    }
++
++    goto no_change;
++  }
++
+   OpIndex REDUCE(ObjectIs)(V<Object> input, ObjectIsOp::Kind kind,
+                            ObjectIsOp::InputAssumptions input_assumptions) {
+     LABEL_BLOCK(no_change) {
+diff --git a/src/compiler/verifier.cc b/src/compiler/verifier.cc
+index 2552221cd7e8e43ae0ff08ad6f2c22917915ffb2..398f1bddb1e2308d0a6f0aef411da939942bc0b0 100644
+--- a/src/compiler/verifier.cc
++++ b/src/compiler/verifier.cc
+@@ -1487,7 +1487,8 @@ void Verifier::Visitor::Check(Node* node, const AllNodes& all) {
+       // CheckTypeIs(node, to));
+       break;
+     }
+-    case IrOpcode::kChangeTaggedToTaggedSigned:      // Fall through.
++    case IrOpcode::kChangeTaggedToTaggedSigned:
++    case IrOpcode::kChangeTaggedToTaggedPointer:
+       break;
+     case IrOpcode::kTruncateTaggedToFloat64PreserveUndefined:
+     case IrOpcode::kTruncateTaggedToFloat64: {

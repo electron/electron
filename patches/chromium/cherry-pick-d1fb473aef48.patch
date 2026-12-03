@@ -1,0 +1,588 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Clark <daniec@microsoft.com>
+Date: Fri, 13 Nov 2026 12:03:04 -0800
+Subject: Ensure EditorCommand stays bound to its Document
+
+EditorCommand previously held only a LocalFrame pointer and re-queried
+frame_->GetDocument() across layout updates and synchronous event
+dispatch. If a navigation committed a new Document in the same
+LocalFrame during those steps, the command or query could proceed
+against the newly committed Document instead of the Document it was
+created for.
+
+Record the originating Document on EditorCommand (creating it before
+GetCommand() updates style and layout tree), and abort execution or
+queries if that Document is no longer the frame's current Document.
+
+Fixed: 584675195
+Change-Id: If8f7a1017382c596a973947c9b0e8b945289dd1c
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8803675
+Commit-Queue: Dan Clark <daniec@microsoft.com>
+Reviewed-by: Kent Tamura <tkent@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1744371}
+
+Electron adaptation notes (44-x-y): editor_command.h conflict: this branch declares `LocalFrame* const frame_;` without the `= nullptr` initializer; resolved by taking the upstream member declarations (`frame_ = nullptr` and the new `Document* const document_ = nullptr`). editor_command.cc conflict: the upstream hunk converting EnabledInTextControlOrEditableText() has no counterpart because that function does not exist on this branch (added upstream in 0be93869fc53b); the hunk was dropped. Conversely, this branch still has EnabledRangeInEditableText() (removed upstream by flag cleanup 0c748ca452fbc before the fix), so its `UpdateStyleAndLayout(DocumentUpdateReason::kEditing)` call was converted to the same `if (!UpdateStyleAndLayoutForCommand(frame)) return false;` guard that the fix applies to every other Enabled* function. All other hunks (helper, EditorCommand ctor/IsCurrentDocument/Execute/CanExecute/IsEnabled/GetState/Value/GetTargetRanges, document_exec_command.cc, editing_command_test.cc) applied unchanged.
+
+diff --git a/third_party/blink/renderer/core/editing/commands/document_exec_command.cc b/third_party/blink/renderer/core/editing/commands/document_exec_command.cc
+index e052fd0cfb44db48698323f3339dd7d665590f48..67c06c9648ffd90e5fb492de9e3e6f7ca2a05dd0 100644
+--- a/third_party/blink/renderer/core/editing/commands/document_exec_command.cc
++++ b/third_party/blink/renderer/core/editing/commands/document_exec_command.cc
+@@ -55,9 +55,10 @@ EditorCommand GetCommand(Document* document, const String& command_name) {
+   if (!frame || frame->GetDocument() != document)
+     return EditorCommand();
+ 
++  EditorCommand command =
++      frame->GetEditor().CreateCommand(command_name, EditorCommandSource::kDom);
+   document->UpdateStyleAndLayoutTree();
+-  return frame->GetEditor().CreateCommand(command_name,
+-                                          EditorCommandSource::kDom);
++  return command;
+ }
+ 
+ // Trusted Types requires that HTML (or Script, or script URLs) to be
+diff --git a/third_party/blink/renderer/core/editing/commands/editing_command_test.cc b/third_party/blink/renderer/core/editing/commands/editing_command_test.cc
+index 3c004a62c8a56d08dec0f744215ba48c6e420a9c..8d400a912f82b81730b0b7efd8d08d6c31be496b 100644
+--- a/third_party/blink/renderer/core/editing/commands/editing_command_test.cc
++++ b/third_party/blink/renderer/core/editing/commands/editing_command_test.cc
+@@ -4,8 +4,14 @@
+ 
+ #include <array>
+ 
++#include "base/functional/callback.h"
++#include "base/test/bind.h"
+ #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
++#include "third_party/blink/public/platform/web_policy_container.h"
++#include "third_party/blink/public/web/web_navigation_params.h"
++#include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
+ #include "third_party/blink/renderer/core/dom/focus_params.h"
++#include "third_party/blink/renderer/core/dom/shadow_root.h"
+ #include "third_party/blink/renderer/core/dom/static_range.h"
+ #include "third_party/blink/renderer/core/editing/commands/editing_command_type.h"
+ #include "third_party/blink/renderer/core/editing/commands/editor_command.h"
+@@ -13,9 +19,22 @@
+ #include "third_party/blink/renderer/core/editing/editor.h"
+ #include "third_party/blink/renderer/core/editing/frame_selection.h"
+ #include "third_party/blink/renderer/core/editing/selection_template.h"
++#include "third_party/blink/renderer/core/editing/set_selection_options.h"
+ #include "third_party/blink/renderer/core/editing/testing/editing_test_base.h"
++#include "third_party/blink/renderer/core/event_type_names.h"
++#include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
++#include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
++#include "third_party/blink/renderer/core/html/html_html_element.h"
++#include "third_party/blink/renderer/core/html/html_iframe_element.h"
++#include "third_party/blink/renderer/core/svg_names.h"
++#include "third_party/blink/renderer/core/testing/mock_policy_container_host.h"
++#include "third_party/blink/renderer/core/testing/sim/sim_request.h"
++#include "third_party/blink/renderer/core/testing/sim/sim_test.h"
++#include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/loader/static_data_navigation_body_loader.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+ 
+ namespace blink {
+@@ -194,4 +213,225 @@ TEST_F(EditingCommandTest, RemoveFormatInPlaintextOnly) {
+       << "removeFormat should be enabled in richly editable";
+ }
+ 
++namespace {
++
++void CommitHtmlNavigation(LocalFrame& frame,
++                          const KURL& url,
++                          const char* html) {
++  auto params = WebNavigationParams::CreateWithEmptyHTMLForTesting(url);
++  params->body_loader = std::make_unique<StaticDataNavigationBodyLoader>();
++  MockPolicyContainerHost mock_policy_container_host;
++  params->policy_container = std::make_unique<WebPolicyContainer>(
++      WebPolicyContainerPolicies(),
++      mock_policy_container_host.BindNewEndpointAndPassDedicatedRemote());
++  frame.Loader().CommitNavigation(std::move(params), /*extra_data=*/nullptr);
++  Document* doc = frame.GetDocument();
++  if (!doc->documentElement()) {
++    doc->AppendChild(MakeGarbageCollected<HTMLHtmlElement>(*doc));
++  }
++  doc->documentElement()->SetInnerHTMLWithoutTrustedTypes(
++      String::FromUtf8(html));
++}
++
++class CallbackEventListener final : public NativeEventListener {
++ public:
++  explicit CallbackEventListener(base::RepeatingClosure callback)
++      : callback_(std::move(callback)) {}
++
++  void Invoke(ExecutionContext*, Event*) override { callback_.Run(); }
++
++ private:
++  base::RepeatingClosure callback_;
++};
++
++class ContextDestroyObserver final
++    : public GarbageCollected<ContextDestroyObserver>,
++      public ExecutionContextLifecycleObserver {
++ public:
++  ContextDestroyObserver(ExecutionContext* context, base::OnceClosure callback)
++      : ExecutionContextLifecycleObserver(context),
++        callback_(std::move(callback)) {}
++
++  void ContextDestroyed() override {
++    if (callback_) {
++      std::move(callback_).Run();
++    }
++  }
++
++  void Trace(Visitor* visitor) const override {
++    ExecutionContextLifecycleObserver::Trace(visitor);
++  }
++
++ private:
++  base::OnceClosure callback_;
++};
++
++class EditingCommandSubframeTest : public SimTest {
++ public:
++  void TearDown() override {
++    if (subframe_ && subframe_->IsLoading()) {
++      subframe_->Loader().StopAllLoaders(/*abort_client=*/true);
++    }
++    observer_ = nullptr;
++    subframe_ = nullptr;
++    SimTest::TearDown();
++  }
++
++  void SetUpSubframeWithUseRebuildCallback(base::OnceClosure on_use_rebuilt) {
++    SimRequest main_resource("https://example.com/", "text/html");
++    LoadURL("https://example.com/");
++
++    main_resource.Complete(
++        "<!doctype html><body>"
++        "<svg width='9' height='9'><defs><rect id='r1' width='2' height='2'/>"
++        "<rect id='r2' width='2' height='2'/></defs>"
++        "<use id='target_use' href='#r1'/></svg>"
++        "<iframe id='subframe'></iframe></body>");
++    Compositor().BeginFrame();
++
++    subframe_ = To<LocalFrame>(
++        To<HTMLIFrameElement>(GetElementById("subframe"))->ContentFrame());
++    ASSERT_TRUE(subframe_);
++
++    Element* use = GetElementById("target_use");
++    ShadowRoot* root = use->UserAgentShadowRoot();
++    ASSERT_TRUE(root);
++    auto* nested_frame = MakeGarbageCollected<HTMLIFrameElement>(GetDocument());
++    root->AppendChild(nested_frame);
++    auto* nested_window = To<LocalDOMWindow>(nested_frame->contentWindow());
++    ASSERT_TRUE(nested_window);
++    observer_ = MakeGarbageCollected<ContextDestroyObserver>(
++        nested_window, std::move(on_use_rebuilt));
++    Compositor().BeginFrame();
++  }
++
++  void ScheduleUseRebuild() {
++    GetElementById("target_use")
++        ->setAttribute(svg_names::kHrefAttr, AtomicString("#r2"));
++  }
++
++  LocalFrame& Subframe() const { return *subframe_; }
++
++ private:
++  Persistent<LocalFrame> subframe_;
++  Persistent<ContextDestroyObserver> observer_;
++};
++
++}  // namespace
++
++TEST_F(EditingCommandSubframeTest,
++       InsertHtmlNoOpWhenFrameNavigatesDuringLayout) {
++  bool did_navigate = false;
++  SetUpSubframeWithUseRebuildCallback(base::BindLambdaForTesting([&]() {
++    did_navigate = true;
++    CommitHtmlNavigation(Subframe(), KURL("https://example.com/next.html"),
++                         "<body contenteditable>next</body>");
++    Document* next_doc = Subframe().GetDocument();
++    Subframe().Selection().SetSelection(
++        SelectionInDomTree::Builder()
++            .SelectAllChildren(*next_doc->body())
++            .Build(),
++        SetSelectionOptions::Builder().SetDoNotSetFocus(true).Build());
++  }));
++
++  Document& initial_doc = *Subframe().GetDocument();
++  initial_doc.setDesignMode("on");
++  initial_doc.body()->SetInnerHTMLWithoutTrustedTypes("initial");
++  Subframe().Selection().SetSelection(
++      SelectionInDomTree::Builder()
++          .SelectAllChildren(*initial_doc.body())
++          .Build(),
++      SetSelectionOptions());
++  Compositor().BeginFrame();
++
++  const EditorCommand command = Subframe().GetEditor().CreateCommand(
++      "InsertHTML", EditorCommandSource::kDom);
++  ScheduleUseRebuild();
++  EXPECT_FALSE(command.Execute("<b id='inserted'>inserted</b>"));
++  EXPECT_TRUE(did_navigate);
++  Document* next_doc = Subframe().GetDocument();
++  ASSERT_NE(&initial_doc, next_doc);
++  EXPECT_EQ(KURL("https://example.com/next.html"), next_doc->Url());
++  EXPECT_EQ(nullptr, next_doc->getElementById(AtomicString("inserted")));
++  EXPECT_EQ("next", next_doc->body()->GetInnerHTMLString());
++}
++
++TEST_F(EditingCommandSubframeTest,
++       QueryCommandValueEmptyWhenFrameNavigatesDuringLayout) {
++  SetUpSubframeWithUseRebuildCallback(base::BindLambdaForTesting([&]() {
++    CommitHtmlNavigation(
++        Subframe(), KURL("https://example.com/next.html"),
++        "<body contenteditable style='color: rgb(1, 2, 3)'>styled</body>");
++    Document* next_doc = Subframe().GetDocument();
++    Subframe().Selection().SetSelection(
++        SelectionInDomTree::Builder()
++            .SelectAllChildren(*next_doc->body())
++            .Build(),
++        SetSelectionOptions::Builder().SetDoNotSetFocus(true).Build());
++  }));
++
++  Document& initial_doc = *Subframe().GetDocument();
++  initial_doc.setDesignMode("on");
++  initial_doc.body()->SetInnerHTMLWithoutTrustedTypes("initial");
++  Subframe().Selection().SetSelection(
++      SelectionInDomTree::Builder()
++          .SelectAllChildren(*initial_doc.body())
++          .Build(),
++      SetSelectionOptions());
++  Compositor().BeginFrame();
++
++  const EditorCommand command = Subframe().GetEditor().CreateCommand(
++      "ForeColor", EditorCommandSource::kDom);
++  ScheduleUseRebuild();
++  EXPECT_EQ(String(), command.Value());
++  EXPECT_EQ(KURL("https://example.com/next.html"),
++            Subframe().GetDocument()->Url());
++}
++
++TEST_F(EditingCommandSubframeTest,
++       FindStringNoOpWhenFrameNavigatesDuringLayout) {
++  SetUpSubframeWithUseRebuildCallback(base::BindLambdaForTesting([&]() {
++    CommitHtmlNavigation(Subframe(), KURL("https://example.com/next.html"),
++                         "<body>sample-text</body>");
++  }));
++
++  const EditorCommand command = Subframe().GetEditor().CreateCommand(
++      "FindString", EditorCommandSource::kDom);
++  ScheduleUseRebuild();
++  EXPECT_FALSE(command.Execute("sample-text"));
++  EXPECT_EQ(KURL("https://example.com/next.html"),
++            Subframe().GetDocument()->Url());
++}
++
++TEST_F(EditingCommandTest, ExecuteNoOpWhenBeforeInputNavigatesToNewDocument) {
++  NavigateTo(KURL("https://example.com/"));
++  Selection().SetSelection(
++      SetSelectionTextToBody("<div id='ed' contenteditable>^initial|</div>"),
++      SetSelectionOptions());
++  Element* div = GetElementById("ed");
++  div->Focus();
++
++  Document& initial_doc = GetDocument();
++  div->addEventListener(event_type_names::kBeforeinput,
++                        MakeGarbageCollected<CallbackEventListener>(
++                            base::BindLambdaForTesting([&]() {
++                              CommitHtmlNavigation(
++                                  GetFrame(),
++                                  KURL("https://example.com/next.html"),
++                                  "<body contenteditable>next</body>");
++                              Document* next_doc = GetFrame().GetDocument();
++                              next_doc->body()->Focus();
++                              GetFrame().Selection().SetSelection(
++                                  SelectionInDomTree::Builder()
++                                      .SelectAllChildren(*next_doc->body())
++                                      .Build(),
++                                  SetSelectionOptions());
++                            })));
++
++  EXPECT_FALSE(GetFrame().GetEditor().ExecuteCommand("InsertText", "inserted"));
++  ASSERT_NE(&initial_doc, &GetDocument());
++  EXPECT_EQ(KURL("https://example.com/next.html"), GetDocument().Url());
++  EXPECT_EQ("next", GetDocument().body()->GetInnerHTMLString());
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/editing/commands/editor_command.cc b/third_party/blink/renderer/core/editing/commands/editor_command.cc
+index e07a1f1bde606eedde2f45c2f12f2ad996657c9d..1718826e071d05b1eb09b3de9a35faf3c04136ef 100644
+--- a/third_party/blink/renderer/core/editing/commands/editor_command.cc
++++ b/third_party/blink/renderer/core/editing/commands/editor_command.cc
+@@ -1129,6 +1129,14 @@ static bool SupportedFromMenuOrKeyBinding(LocalFrame*) {
+ 
+ // Enabled functions
+ 
++// Updates style and layout, returning true if `frame` is still attached to the
++// same `Document` afterward (i.e. neither detached nor navigated).
++static bool UpdateStyleAndLayoutForCommand(LocalFrame& frame) {
++  Document* const document = frame.GetDocument();
++  document->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  return frame.GetDocument() == document && document->GetFrame() == &frame;
++}
++
+ static bool Enabled(LocalFrame&, Event*, EditorCommandSource) {
+   return true;
+ }
+@@ -1141,7 +1149,9 @@ static bool EnabledVisibleSelection(LocalFrame& frame,
+     return false;
+   }
+ 
+-  frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!UpdateStyleAndLayoutForCommand(frame)) {
++    return false;
++  }
+ 
+   if (source == EditorCommandSource::kMenuOrKeyBinding &&
+       !frame.Selection().SelectionHasFocus()) {
+@@ -1165,7 +1175,9 @@ static bool EnabledVisibleSelectionAndMark(LocalFrame& frame,
+     return false;
+   }
+ 
+-  frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!UpdateStyleAndLayoutForCommand(frame)) {
++    return false;
++  }
+ 
+   if (source == EditorCommandSource::kMenuOrKeyBinding &&
+       !frame.Selection().SelectionHasFocus()) {
+@@ -1188,7 +1200,9 @@ static bool EnableCaretInEditableText(LocalFrame& frame,
+     return false;
+   }
+ 
+-  frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!UpdateStyleAndLayoutForCommand(frame)) {
++    return false;
++  }
+ 
+   if (source == EditorCommandSource::kMenuOrKeyBinding &&
+       !frame.Selection().SelectionHasFocus()) {
+@@ -1215,7 +1229,9 @@ static bool EnabledInEditableText(LocalFrame& frame,
+     }
+   }
+ 
+-  frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!UpdateStyleAndLayoutForCommand(frame)) {
++    return false;
++  }
+   if (source == EditorCommandSource::kMenuOrKeyBinding &&
+       !frame.Selection().SelectionHasFocus()) {
+     return false;
+@@ -1256,7 +1272,9 @@ static bool EnabledInRichlyEditableText(LocalFrame& frame,
+     return false;
+   }
+ 
+-  frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!UpdateStyleAndLayoutForCommand(frame)) {
++    return false;
++  }
+   if (source == EditorCommandSource::kMenuOrKeyBinding &&
+       !frame.Selection().SelectionHasFocus()) {
+     return false;
+@@ -1275,7 +1293,9 @@ static bool EnabledRangeInEditableText(LocalFrame& frame,
+     return false;
+   }
+ 
+-  frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!UpdateStyleAndLayoutForCommand(frame)) {
++    return false;
++  }
+   if (source == EditorCommandSource::kMenuOrKeyBinding &&
+       !frame.Selection().SelectionHasFocus()) {
+     return false;
+@@ -1293,7 +1313,9 @@ static bool EnabledRangeInRichlyEditableText(LocalFrame& frame,
+     return false;
+   }
+ 
+-  frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!UpdateStyleAndLayoutForCommand(frame)) {
++    return false;
++  }
+   if (source == EditorCommandSource::kMenuOrKeyBinding &&
+       !frame.Selection().SelectionHasFocus()) {
+     return false;
+@@ -1329,7 +1351,9 @@ static bool EnabledUnselect(LocalFrame& frame,
+     return false;
+   }
+ 
+-  frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!UpdateStyleAndLayoutForCommand(frame)) {
++    return false;
++  }
+ 
+   // The term "visible" here includes a caret in editable text or a range in any
+   // text.
+@@ -1349,7 +1373,9 @@ static bool EnabledSelectAll(LocalFrame& frame,
+ 
+   // TODO(editing-dev): The use of UpdateStyleAndLayout
+   // needs to be audited.  See http://crbug.com/590369 for more details.
+-  frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!UpdateStyleAndLayoutForCommand(frame)) {
++    return false;
++  }
+   const VisibleSelection& selection =
+       frame.Selection().ComputeVisibleSelectionInDomTree();
+   if (selection.IsNone()) {
+@@ -2106,12 +2132,17 @@ EditorCommand::EditorCommand()
+ EditorCommand::EditorCommand(const EditorInternalCommand* command,
+                              EditorCommandSource source,
+                              LocalFrame* frame)
+-    : command_(command), source_(source), frame_(command ? frame : nullptr) {
++    : command_(command),
++      source_(source),
++      frame_(command ? frame : nullptr),
++      document_((command && frame) ? frame->GetDocument() : nullptr) {
+   // Use separate assertions so we can tell which bad thing happened.
+   if (!command) {
+     DCHECK(!frame_);
++    DCHECK(!document_);
+   } else {
+     DCHECK(frame_);
++    DCHECK(document_);
+   }
+ }
+ 
+@@ -2120,6 +2151,11 @@ LocalFrame& EditorCommand::GetFrame() const {
+   return *frame_;
+ }
+ 
++bool EditorCommand::IsCurrentDocument() const {
++  return frame_ && document_ && frame_->GetDocument() == document_ &&
++         document_->GetFrame() == frame_;
++}
++
+ bool EditorCommand::Execute(const String& parameter,
+                             Event* triggering_event) const {
+   if (!CanExecute(triggering_event)) {
+@@ -2144,16 +2180,15 @@ bool EditorCommand::Execute(const String& parameter,
+           undo_step = *frame_->GetEditor().GetUndoStack().RedoSteps().begin();
+         }
+       }
+-      Node* target_node =
+-          undo_step ? undo_step->StartingRootEditableElement()
+-                    : EventTargetNodeForDocument(frame_->GetDocument());
++      Node* target_node = undo_step ? undo_step->StartingRootEditableElement()
++                                    : EventTargetNodeForDocument(document_);
+       if (DispatchBeforeInputEditorCommand(target_node, input_type,
+                                            GetTargetRanges()) !=
+           DispatchEventResult::kNotCanceled) {
+         return true;
+       }
+-      // 'beforeinput' event handler may destroy target frame.
+-      if (frame_->GetDocument()->GetFrame() != frame_) {
++      // 'beforeinput' event handler may destroy or navigate target frame.
++      if (!IsCurrentDocument()) {
+         return false;
+       }
+     }
+@@ -2199,14 +2234,14 @@ bool EditorCommand::Execute(const String& parameter,
+   // ExecuteFindString/Editor::FindString will hit bad style/layout data.
+   DisplayLockDocumentState::ScopedForceActivatableDisplayLocks forced_locks;
+   if (command_->command_type == EditingCommandType::kFindString) {
+-    forced_locks.Add(GetFrame()
+-                         .GetDocument()
+-                         ->GetDisplayLockDocumentState()
++    forced_locks.Add(document_->GetDisplayLockDocumentState()
+                          .GetScopedForceActivatableLocks());
+   }
+ 
+-  GetFrame().GetDocument()->UpdateStyleAndLayout(
+-      DocumentUpdateReason::kEditing);
++  document_->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!IsCurrentDocument()) {
++    return false;
++  }
+   return command_->execute(*frame_, triggering_event, source_, parameter);
+ }
+ 
+@@ -2218,7 +2253,8 @@ bool EditorCommand::CanExecute(Event* triggering_event) const {
+   if (IsEnabled(triggering_event)) {
+     return true;
+   }
+-  return IsSupported() && frame_ && command_->can_execute(*frame_, source_);
++  return IsSupported() && IsCurrentDocument() &&
++         command_->can_execute(*frame_, source_);
+ }
+ 
+ bool EditorCommand::IsSupported() const {
+@@ -2235,24 +2271,27 @@ bool EditorCommand::IsSupported() const {
+ }
+ 
+ bool EditorCommand::IsEnabled(Event* triggering_event) const {
+-  if (!IsSupported() || !frame_) {
++  if (!IsSupported() || !IsCurrentDocument()) {
+     return false;
+   }
+-  return command_->is_enabled(*frame_, triggering_event, source_);
++  return command_->is_enabled(*frame_, triggering_event, source_) &&
++         IsCurrentDocument();
+ }
+ 
+ EditingTriState EditorCommand::GetState(Event* triggering_event) const {
+-  if (!IsSupported() || !frame_) {
++  if (!IsSupported() || !IsCurrentDocument()) {
+     return EditingTriState::kFalse;
+   }
+-  return command_->state(*frame_, triggering_event);
++  const EditingTriState state = command_->state(*frame_, triggering_event);
++  return IsCurrentDocument() ? state : EditingTriState::kFalse;
+ }
+ 
+ String EditorCommand::Value(Event* triggering_event) const {
+-  if (!IsSupported() || !frame_) {
++  if (!IsSupported() || !IsCurrentDocument()) {
+     return String();
+   }
+-  return command_->value(*command_, *frame_, triggering_event);
++  const String value = command_->value(*command_, *frame_, triggering_event);
++  return IsCurrentDocument() ? value : String();
+ }
+ 
+ bool EditorCommand::IsTextInsertion() const {
+@@ -2269,8 +2308,11 @@ int EditorCommand::IdForHistogram() const {
+ }
+ 
+ const GCedStaticRangeVector* EditorCommand::GetTargetRanges() const {
+-  const Node* target = EventTargetNodeForDocument(frame_->GetDocument());
+-  if (!IsSupported() || !frame_ || !target || !IsRichlyEditable(*target)) {
++  if (!IsSupported() || !IsCurrentDocument()) {
++    return nullptr;
++  }
++  const Node* target = EventTargetNodeForDocument(document_);
++  if (!target || !IsRichlyEditable(*target)) {
+     return nullptr;
+   }
+ 
+diff --git a/third_party/blink/renderer/core/editing/commands/editor_command.h b/third_party/blink/renderer/core/editing/commands/editor_command.h
+index 308532fecbfe6b6caae538e0499f989cdc06d203..f2f3ccef2eeb5f6708dcbd0fe8f8b6326a750318 100644
+--- a/third_party/blink/renderer/core/editing/commands/editor_command.h
++++ b/third_party/blink/renderer/core/editing/commands/editor_command.h
+@@ -38,6 +38,7 @@
+ 
+ namespace blink {
+ 
++class Document;
+ class EditorInternalCommand;
+ class Event;
+ class LocalFrame;
+@@ -71,6 +72,7 @@ class CORE_EXPORT EditorCommand {
+ 
+  private:
+   LocalFrame& GetFrame() const;
++  bool IsCurrentDocument() const;
+ 
+   FRIEND_TEST_ALL_PREFIXES(EditingCommandTest,
+                            DeleteSoftLineBackwardTargetRanges);
+@@ -80,7 +82,8 @@ class CORE_EXPORT EditorCommand {
+ 
+   const EditorInternalCommand* command_;
+   const EditorCommandSource source_;
+-  LocalFrame* const frame_;
++  LocalFrame* const frame_ = nullptr;
++  Document* const document_ = nullptr;
+ };
+ 
+ }  // namespace blink

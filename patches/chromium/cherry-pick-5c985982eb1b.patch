@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thomas Anderson <thomasanderson@chromium.org>
+Date: Thu, 26 Nov 2026 11:01:42 -0800
+Subject: [M158] [ozone/wayland] Reject bubble activation while hiding a
+ toplevel
+
+Original change's description:
+> [ozone/wayland] Reject bubble activation while hiding a toplevel
+>
+> WaylandToplevelWindow::HideNow() iterated over child_bubbles() while
+> hiding each bubble. Hiding a bubble deactivates it, and a bubble
+> activated while the toplevel is hidden makes the deactivation notify
+> the window delegate, which may add, remove or show bubbles and so
+> modify the vector during the iteration.
+>
+> Instead, reject bubble activation for the duration of HideNow(), the
+> same way it is rejected while a hide is deferred. Hiding the child
+> bubbles then runs no delegate code, and the upfront deactivation of
+> the active bubble becomes SetActiveBubble(nullptr).
+>
+> Fixed: 589323186
+> Change-Id: I82a2a2cf32743cc46ef23805914ccfb569bb583d
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8847577
+> Reviewed-by: Kramer Ge <fangzhoug@chromium.org>
+> Commit-Queue: Thomas Anderson <thomasanderson@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1755087}
+
+M158 merge notes: the branch has WaylandToplevelWindow::Hide() and
+WaylandWindow::ActivateBubble() instead of HideNow() and the toplevel
+SetActiveBubble(). Activation is rejected through a new virtual
+WaylandWindow::CanActivateBubble(), which WaylandToplevelWindow
+overrides to return false while `hiding_` is set; while rejected,
+clearing the active bubble does not notify the toplevel delegate.
+Hide() sets `hiding_`, calls ActivateBubble(nullptr) and hides the
+child bubbles through a WeakPtr snapshot, since bubbles on the branch
+may still have active bubbles of their own. The test activates the
+toplevel first because branch bubbles are only active within an active
+toplevel, and destroys the windows before teardown because the branch
+lacks trunk commit 2099425aa2ebc, without which the test server may
+destroy leftover surface resources on the main thread.
+
+(cherry picked from commit 31e24b83ca9e5dc1544e72266a4d1652a6cb0ab3)
+
+Bug: 590700463,589323186
+Change-Id: I82a2a2cf32743cc46ef23805914ccfb569bb583d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8869450
+Reviewed-by: Kramer Ge <fangzhoug@chromium.org>
+Commit-Queue: Thomas Anderson <thomasanderson@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8127@{#2629}
+Cr-Branched-From: df5c5abe6527926adf7ebf8540a8e6a0f9df7945-refs/heads/main@{#1727472}
+
+Electron adaptation notes (44-x-y): Hand-ported from the M158 merge (chromium-review 8869450), which is structurally closest to this branch (bubble activation still lives in WaylandWindow::ActivateBubble() here and the new WaylandWindow::CanActivateBubble() hook applied as-is). In WaylandToplevelWindow::Hide(), HideChildPopups() does not exist on this branch (added later by CL e76aa30ba03aa), so the pre-existing M152 code "if (child_popup()) { child_popup()->Hide(); set_child_popup(nullptr); }" was kept with the same weak_this/xdg_toplevel_ liveness check inserted between the Hide() and set_child_popup(nullptr) as upstream places after HideChildPopups(). All other hunks (hiding_ flag set around hiding children, ActivateBubble(nullptr) upfront, iterating over WeakPtr copies of child_bubbles(), CanActivateBubble() override and its checks in WaylandWindow::ActivateBubble(), unittest) applied verbatim.
+
+diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+index 0983d63662235a11c80907dd55000f42554d5251..de8d76c862d1b361866140651157639067a3d983 100644
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+@@ -171,13 +171,38 @@ void WaylandToplevelWindow::Hide() {
+     return;
+   }
+ 
++  auto weak_this = AsWeakPtr();
++  // Reject bubble activation while hiding so that hiding children doesn't
++  // reactivate a bubble or this toplevel. Cleared right before `xdg_toplevel_`
++  // is reset, which every early return below with `this` alive implies.
++  hiding_ = true;
++  ActivateBubble(nullptr);
++  if (!weak_this || !xdg_toplevel_) {
++    return;
++  }
+   if (child_popup()) {
+     child_popup()->Hide();
++    if (!weak_this || !xdg_toplevel_) {
++      return;
++    }
+     set_child_popup(nullptr);
+   }
+-  for (auto bubble : child_bubbles()) {
+-    bubble->Hide();
++  // Bubbles may have active bubbles of their own, so hiding one may still run
++  // delegate code that adds or removes bubbles.
++  std::vector<base::WeakPtr<WaylandWindow>> bubbles;
++  bubbles.reserve(child_bubbles().size());
++  for (WaylandBubble* bubble : child_bubbles()) {
++    bubbles.push_back(bubble->AsWeakPtr());
+   }
++  for (const auto& bubble : bubbles) {
++    if (bubble) {
++      bubble->Hide();
++    }
++    if (!weak_this || !xdg_toplevel_) {
++      return;
++    }
++  }
++  hiding_ = false;
+ 
+   // Note that the xdg_toplevel object should be destroyed before we touch
+   // anything else in order to provide the compositor a good reference point
+@@ -1057,6 +1082,10 @@ void WaylandToplevelWindow::OnDecorationModeChanged() {
+   }
+ }
+ 
++bool WaylandToplevelWindow::CanActivateBubble() const {
++  return !hiding_;
++}
++
+ void WaylandToplevelWindow::UpdateWindowMask() {
+   std::vector<gfx::Rect> region{gfx::Rect({}, latched_state().size_px)};
+   root_surface()->set_opaque_region(
+diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.h b/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
+index 83a9cb9d53e2988e3294e0488a2b8bd3bee62e9e..1cb3a5571bd6e19e11f0767907af531f36a96093 100644
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
+@@ -170,6 +170,7 @@ class WaylandToplevelWindow : public WaylandWindow,
+   // Calls UpdateWindowShape, set_input_region and set_opaque_region for this
+   // toplevel window.
+   void UpdateWindowMask() override;
++  bool CanActivateBubble() const override;
+ 
+   void UpdateSystemModal();
+ 
+@@ -230,6 +231,9 @@ class WaylandToplevelWindow : public WaylandWindow,
+   bool is_xdg_active_ = false;
+   bool is_suspended_ = false;
+ 
++  // Set while Hide() hides children; rejects bubble activation meanwhile.
++  bool hiding_ = false;
++
+   // Id of the chromium app passed through
+   // PlatformWindowInitProperties::wm_class_name. This is used by Wayland
+   // compositor to identify the app, unite it's windows into the same stack of
+diff --git a/ui/ozone/platform/wayland/host/wayland_window.cc b/ui/ozone/platform/wayland/host/wayland_window.cc
+index 69366453b10e2bf022417d5cac5536d165436acf..30f1aad4e268325057f965a342682ad750bac893 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_window.cc
+@@ -226,7 +226,7 @@ void WaylandWindow::ActivateBubble(WaylandBubble* window) {
+   CHECK(!window || std::ranges::contains(child_bubbles_, window));
+   CHECK(!window || (window->AsWaylandBubble() &&
+                     window->AsWaylandBubble()->activatable()));
+-  if (active_bubble_ == window) {
++  if (active_bubble_ == window || (window && !CanActivateBubble())) {
+     return;
+   }
+ 
+@@ -256,12 +256,16 @@ void WaylandWindow::ActivateBubble(WaylandBubble* window) {
+     if (active_bubble_) {
+       active_bubble_->delegate()->OnActivationChanged(true);
+     }
+-  } else {
++  } else if (CanActivateBubble()) {
+     auto weak_this = AsWeakPtr();
+     delegate()->OnActivationChanged(IsActive());
+   }
+ }
+ 
++bool WaylandWindow::CanActivateBubble() const {
++  return true;
++}
++
+ void WaylandWindow::SetWindowScale(float new_scale) {
+   DCHECK_GE(new_scale, 0.f);
+   auto state = GetLatestRequestedState();
+diff --git a/ui/ozone/platform/wayland/host/wayland_window.h b/ui/ozone/platform/wayland/host/wayland_window.h
+index 7d82e02ad1b7ab23b006e1a25a0283a49b425159..6a734418f294ee36194efd55f75c4d8c2819760e 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window.h
++++ b/ui/ozone/platform/wayland/host/wayland_window.h
+@@ -421,6 +421,9 @@ class WaylandWindow : public PlatformWindow,
+   // Updates mask for this window.
+   virtual void UpdateWindowMask() = 0;
+ 
++  // Returns false while bubble activation must be rejected.
++  virtual bool CanActivateBubble() const;
++
+   // [Deprecated]
+   // If the given |bounds_px| violates size constraints set for this window,
+   // fixes them so they don't.
+diff --git a/ui/ozone/platform/wayland/host/wayland_window_unittest.cc b/ui/ozone/platform/wayland/host/wayland_window_unittest.cc
+index e15b77e1244ce89de56147cfd6b36db46b9997c7..68e3d8fcf05ddbefa5eaa449f2c723b926feadd6 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window_unittest.cc
++++ b/ui/ozone/platform/wayland/host/wayland_window_unittest.cc
+@@ -5876,6 +5876,47 @@ TEST_P(WaylandWindowTest, WaylandBubbleRemoveBubbleUaf) {
+   window_->RemoveBubble(wayland_bubble->AsWaylandBubble());
+ }
+ 
++// Hiding a toplevel must not activate bubbles or the toplevel while its child
++// bubbles are hidden.
++TEST_P(WaylandWindowTest, HidingToplevelRejectsBubbleActivation) {
++  auto active = MakeStateArray({XDG_TOPLEVEL_STATE_ACTIVATED});
++  SendConfigureEvent(surface_id_, {0, 0}, active);
++  AdvanceFrameToCurrent(window_.get(), delegate_);
++  VerifyAndClearExpectations();
++
++  MockWaylandPlatformWindowDelegate bubble_delegate(connection_.get());
++  auto wayland_bubble = CreateWaylandWindowWithParams(
++      PlatformWindowType::kBubble, gfx::Rect(10, 10, 50, 50), &bubble_delegate,
++      window_->GetWidget());
++  ASSERT_TRUE(wayland_bubble);
++  MockWaylandPlatformWindowDelegate other_bubble_delegate(connection_.get());
++  auto other_bubble = CreateWaylandWindowWithParams(
++      PlatformWindowType::kBubble, gfx::Rect(30, 30, 50, 50),
++      &other_bubble_delegate, window_->GetWidget());
++  ASSERT_TRUE(other_bubble);
++  wayland_bubble->Activate();
++  ASSERT_TRUE(wayland_bubble->IsActive());
++
++  EXPECT_CALL(bubble_delegate, OnActivationChanged(false)).WillOnce([&]() {
++    other_bubble->Activate();
++  });
++  EXPECT_CALL(other_bubble_delegate, OnActivationChanged(::testing::_))
++      .Times(0);
++  EXPECT_CALL(delegate_, OnActivationChanged(true)).Times(0);
++
++  window_->Hide();
++  EXPECT_FALSE(other_bubble->IsActive());
++  EXPECT_FALSE(wayland_bubble->IsVisible());
++  EXPECT_FALSE(other_bubble->IsVisible());
++
++  // Destroy the windows while the test server still processes requests.
++  // Otherwise their surface resources may be destroyed on the main thread
++  // during teardown after hiding used them on the server thread.
++  wayland_bubble.reset();
++  other_bubble.reset();
++  window_.reset();
++}
++
+ TEST_P(WaylandWindowTest, WaylandBubbleUpdateWindowScaleUaf) {
+   MockWaylandPlatformWindowDelegate bubble_delegate(connection_.get());
+   gfx::Rect bubble_bounds(10, 10, 50, 50);

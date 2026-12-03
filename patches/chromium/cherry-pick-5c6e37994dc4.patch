@@ -1,0 +1,294 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brandon Jones <bajones@chromium.org>
+Date: Tue, 17 Nov 2026 15:50:00 -0800
+Subject: Fix UAF in XRCameraUpdateHelper
+
+Ensures that XRCameraUpdateHelper does not attempt to use a lost
+context, and that the camera textures it produces cannot be
+accessed once the object is destroyed.
+
+Fixed: 571871625
+Change-Id: Ic787ab7467fddf7638551659509173d2927519a5
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8793632
+Reviewed-by: Brian Sheedy <bsheedy@chromium.org>
+Reviewed-by: Kai Ninomiya <kainino@chromium.org>
+Commit-Queue: Brandon Jones <bajones@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1747381}
+
+diff --git a/third_party/blink/renderer/modules/xr/xr_camera_update_helper.cc b/third_party/blink/renderer/modules/xr/xr_camera_update_helper.cc
+index 737db768549b0c3129b496d66cb93d57b60d9986..678b3313650dfaf87cf34c70fff7ab82ae920b3a 100644
+--- a/third_party/blink/renderer/modules/xr/xr_camera_update_helper.cc
++++ b/third_party/blink/renderer/modules/xr/xr_camera_update_helper.cc
+@@ -4,10 +4,14 @@
+ 
+ #include "third_party/blink/renderer/modules/xr/xr_camera_update_helper.h"
+ 
++#include <utility>
++
++#include "gpu/command_buffer/client/gles2_interface.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_unowned_texture.h"
+ #include "third_party/blink/renderer/modules/xr/xr_layer_shared_image_manager.h"
+ #include "third_party/blink/renderer/modules/xr/xr_session.h"
++#include "third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.h"
+ 
+ namespace blink {
+ 
+@@ -16,9 +20,19 @@ XRCameraUpdateHelper::XRCameraUpdateHelper(
+     WebGLRenderingContextBase* webgl_context)
+     : session_(session), webgl_context_(webgl_context) {}
+ 
++XRCameraUpdateHelper::~XRCameraUpdateHelper() = default;
++
++void XRCameraUpdateHelper::Dispose() {
++  EndCameraTextureAccess();
++}
++
+ WebGLTexture* XRCameraUpdateHelper::GetCameraTexture() {
+   DVLOG(1) << __func__;
+ 
++  if (!webgl_context_ || webgl_context_->isContextLost()) {
++    return nullptr;
++  }
++
+   // We already have a WebGL texture for the camera image - return it:
+   if (camera_image_texture_) {
+     return camera_image_texture_.Get();
+@@ -48,6 +62,27 @@ void XRCameraUpdateHelper::MaybeAccessCameraTexture() {
+   }
+   did_try_to_access_camera_texture_ = true;
+ 
++  if (!webgl_context_ || webgl_context_->isContextLost()) {
++    return;
++  }
++
++  DrawingBuffer* drawing_buffer = webgl_context_->GetDrawingBuffer();
++  if (!drawing_buffer || drawing_buffer->destroyed()) {
++    return;
++  }
++
++  base::WeakPtr<WebGraphicsContext3DProviderWrapper> context_provider_wrapper =
++      drawing_buffer->ContextProviderWeakPtr();
++  if (!context_provider_wrapper) {
++    return;
++  }
++
++  gpu::gles2::GLES2Interface* gl =
++      context_provider_wrapper->ContextProvider().ContextGL();
++  if (!gl) {
++    return;
++  }
++
+   const XRSharedImageData& camera_image_data =
+       session_->LayerSharedImageManager().CameraSharedImage();
+ 
+@@ -57,73 +92,98 @@ void XRCameraUpdateHelper::MaybeAccessCameraTexture() {
+     scoped_refptr<gpu::ClientSharedImage> buffer_shared_image =
+         camera_image_data.shared_image;
+     gpu::SyncToken buffer_sync_token = camera_image_data.sync_token;
+-    gpu::gles2::GLES2Interface* gl =
+-        webgl_context_->GetDrawingBuffer()->ContextGL();
+ 
+     DVLOG(3) << __func__
+              << ": buffer_sync_token=" << buffer_sync_token.ToDebugString();
+-    if (buffer_shared_image) {
+-      camera_image_shared_image_texture_ =
+-          buffer_shared_image->CreateGLTexture(gl);
+-      DVLOG(3) << __func__ << ": camera_image_shared_image_texture_->id()="
+-               << camera_image_shared_image_texture_->id();
+-      uint32_t texture_target = buffer_shared_image->GetTextureTarget();
+-      camera_image_texture_scoped_access_ =
+-          camera_image_shared_image_texture_->BeginAccess(buffer_sync_token,
+-                                                          /*readonly=*/true);
+-      gl->BindTexture(texture_target,
+-                      camera_image_texture_scoped_access_->texture_id());
+-    }
++    CHECK(!context_provider_wrapper_);
++    CHECK(!camera_image_shared_image_texture_);
++    CHECK(!camera_image_texture_scoped_access_);
++
++    context_provider_wrapper_ = std::move(context_provider_wrapper);
++    context_provider_wrapper_->AddObserver(this);
++
++    camera_image_shared_image_texture_ =
++        buffer_shared_image->CreateGLTexture(gl);
++    DVLOG(3) << __func__ << ": camera_image_shared_image_texture_->id()="
++             << camera_image_shared_image_texture_->id();
++    uint32_t texture_target = buffer_shared_image->GetTextureTarget();
++    camera_image_texture_scoped_access_ =
++        camera_image_shared_image_texture_->BeginAccess(buffer_sync_token,
++                                                        /*readonly=*/true);
++    gl->BindTexture(texture_target,
++                    camera_image_texture_scoped_access_->texture_id());
+   }
+ }
+ 
+-gpu::SyncToken XRCameraUpdateHelper::OnFrameEnd() {
+-  did_try_to_access_camera_texture_ = false;
++gpu::SyncToken XRCameraUpdateHelper::EndCameraTextureAccess() {
+   gpu::SyncToken sync_token;
+ 
+-  // The session_ might have ended in the middle of the frame. Only perform the
+-  // main work of OnFrameEnd if it's still valid. Otherwise, simply ensure the
+-  // shared image access is properly ended.
+-  if (session_->ended()) {
+-    if (camera_image_texture_scoped_access_) {
+-      sync_token = gpu::SharedImageTexture::ScopedAccess::EndAccess(
+-          std::move(camera_image_texture_scoped_access_));
+-      camera_image_shared_image_texture_.reset();
++  if (camera_image_texture_scoped_access_) {
++    sync_token = gpu::SharedImageTexture::ScopedAccess::EndAccess(
++        std::move(camera_image_texture_scoped_access_));
++    if (sync_token.HasData() && context_provider_wrapper_) {
++      if (gpu::gles2::GLES2Interface* gl =
++              context_provider_wrapper_->ContextProvider().ContextGL()) {
++        int8_t* sync_token_data = sync_token.GetData();
++        gl->VerifySyncTokensCHROMIUM(&sync_token_data, 1);
++      }
+     }
+-    return sync_token;
+   }
+ 
+-  if (session_->immersive()) {
+-    // Need to stop accessing the camera image texture before calling
+-    // `SubmitLayer` so that we stop using it before the sync token
+-    // that `SubmitLayer` will generate.
+-    if (camera_image_shared_image_texture_) {
++  if (camera_image_shared_image_texture_) {
++    DVLOG(3) << __func__
++             << ": deleting camera image texture, "
++                "camera_image_shared_image_texture_->id()="
++             << camera_image_shared_image_texture_->id();
++    camera_image_shared_image_texture_.reset();
++  }
++
++  if (context_provider_wrapper_) {
++    context_provider_wrapper_->RemoveObserver(this);
++    context_provider_wrapper_.reset();
++  }
++
++  // Notify our WebGLUnownedTexture (created from
++  // camera_image_shared_image_texture_) that we have deleted it. Also,
++  // release the reference since we no longer need it (note that it could
++  // still be kept alive by the JS application, but should be a defunct
++  // object).
++  if (camera_image_texture_) {
++    camera_image_texture_->OnGLDeleteTextures();
++    camera_image_texture_ = nullptr;
++  }
++
++  return sync_token;
++}
++
++void XRCameraUpdateHelper::OnContextDestroyed() {
++  gpu::SyncToken sync_token = EndCameraTextureAccess();
++  if (sync_token.HasData()) {
++    pending_camera_sync_token_ = sync_token;
++  }
++}
++
++gpu::SyncToken XRCameraUpdateHelper::OnFrameEnd() {
++  did_try_to_access_camera_texture_ = false;
++  gpu::SyncToken sync_token =
++      std::exchange(pending_camera_sync_token_, gpu::SyncToken());
++
++  // Need to stop accessing the camera image texture before calling
++  // `SubmitFrame` so that we stop using it before the sync token
++  // is exported back to the XR runtime.
++  if (camera_image_shared_image_texture_ ||
++      camera_image_texture_scoped_access_) {
++    if (!session_->ended()) {
+       const XRSharedImageData& camera_image_data =
+           session_->LayerSharedImageManager().CameraSharedImage();
+ 
+       // We shouldn't ever have a camera texture if the holder wasn't present:
+       CHECK(camera_image_data.shared_image);
+-
+-      DVLOG(3) << __func__
+-               << ": deleting camera image texture, "
+-                  "camera_image_shared_image_texture_->id()="
+-               << camera_image_shared_image_texture_->id();
+-
+-      sync_token = gpu::SharedImageTexture::ScopedAccess::EndAccess(
+-          std::move(camera_image_texture_scoped_access_));
+-      camera_image_shared_image_texture_.reset();
+-
+-      // Notify our WebGLUnownedTexture (created from
+-      // camera_image_shared_image_texture_) that we have deleted it. Also,
+-      // release the reference since we no longer need it (note that it could
+-      // still be kept alive by the JS application, but should be a defunct
+-      // object).
+-      if (camera_image_texture_) {
+-        camera_image_texture_->OnGLDeleteTextures();
+-        camera_image_texture_ = nullptr;
+-      }
+     }
++
++    sync_token = EndCameraTextureAccess();
+   }
++
+   return sync_token;
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/xr/xr_camera_update_helper.h b/third_party/blink/renderer/modules/xr/xr_camera_update_helper.h
+index 193bfca0a2b4b26b54a8240cfe7f676589e626f3..f327ad19d7058060c32de0edb4c1012a858e0dfe 100644
+--- a/third_party/blink/renderer/modules/xr/xr_camera_update_helper.h
++++ b/third_party/blink/renderer/modules/xr/xr_camera_update_helper.h
+@@ -5,10 +5,16 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_XR_XR_CAMERA_UPDATE_HELPER_H_
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_XR_XR_CAMERA_UPDATE_HELPER_H_
+ 
++#include <memory>
++
++#include "base/memory/weak_ptr.h"
+ #include "gpu/command_buffer/client/client_shared_image.h"
++#include "gpu/command_buffer/common/sync_token.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_unowned_texture.h"
++#include "third_party/blink/renderer/platform/graphics/web_graphics_context_3d_provider_wrapper.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/member.h"
++#include "third_party/blink/renderer/platform/heap/prefinalizer.h"
+ 
+ namespace blink {
+ 
+@@ -16,24 +22,37 @@ class WebGLRenderingContextBase;
+ class WebGLTexture;
+ class XRSession;
+ 
+-class XRCameraUpdateHelper : public GarbageCollected<XRCameraUpdateHelper> {
++class XRCameraUpdateHelper final
++    : public GarbageCollected<XRCameraUpdateHelper>,
++      public WebGraphicsContext3DProviderWrapper::DestructionObserver {
++  USING_PRE_FINALIZER(XRCameraUpdateHelper, Dispose);
++
+  public:
+-  explicit XRCameraUpdateHelper(XRSession* session,
+-                                WebGLRenderingContextBase* webgl_context);
++  XRCameraUpdateHelper(XRSession* session,
++                       WebGLRenderingContextBase* webgl_context);
++  ~XRCameraUpdateHelper() override;
++
++  void Dispose();
+ 
+   WebGLTexture* GetCameraTexture();
+   gpu::SyncToken OnFrameEnd();
+ 
++  // WebGraphicsContext3DProviderWrapper::DestructionObserver:
++  void OnContextDestroyed() override;
++
+   void Trace(Visitor*) const;
+ 
+  private:
+   void MaybeAccessCameraTexture();
++  gpu::SyncToken EndCameraTextureAccess();
+ 
+   Member<XRSession> session_;
+   Member<WebGLRenderingContextBase> webgl_context_;
++  base::WeakPtr<WebGraphicsContext3DProviderWrapper> context_provider_wrapper_;
+   std::unique_ptr<gpu::SharedImageTexture> camera_image_shared_image_texture_;
+   std::unique_ptr<gpu::SharedImageTexture::ScopedAccess>
+       camera_image_texture_scoped_access_;
++  gpu::SyncToken pending_camera_sync_token_;
+ 
+   bool did_try_to_access_camera_texture_ = false;
+   // WebGL texture that points to the |camera_image_texture_|. Must be

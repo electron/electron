@@ -1,0 +1,281 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thibaud Michaud <thibaudm@chromium.org>
+Date: Fri, 20 Nov 2026 18:51:46 +0100
+Subject: [M156] [compiler] Preserve 64-bit GP sources in mixed-width move
+ cycles
+
+Original change's description:
+> [compiler] Preserve 64-bit GP sources in mixed-width move cycles
+>
+> On 64-bit targets, general-purpose moves in GapResolver::PerformCycle
+> can mix 32-bit and 64-bit representations in either direction:
+> - 32-bit source to 64-bit destination (e.g. virtual register renaming of
+>   zero-extended 32-bit operations), and
+> - 64-bit source to 32-bit destination (e.g. x64 64-bit right shift by 32
+>   truncated to 32 bits with DefineSameAsFirst).
+>
+> Previously, PerformCycle always chose dst_rep for GP temporaries. On x64,
+> when a 64-bit-to-32-bit move was resolved via kScratchRegister, the
+> second leg (MoveTempLocationTo) saw 32-bit representations on both
+> operands and emitted movl, zeroing the upper 32 bits before the 64-bit
+> shift read them.
+>
+> Use WiderGpRepresentation(src_rep, dst_rep) for GP temporaries so both
+> legs match Use32BitMove(source, destination) across all GP
+> representations including kWord64, kSandboxedPointer, and uncompressed
+> kTagged* values.
+>
+> Bug: 585624832
+> Change-Id: I69f97b64a7d53a84b9b45a66f0faa6bf408c7781
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8815243
+> Reviewed-by: Clemens Backes <clemensb@chromium.org>
+> Reviewed-by: Daniel Lehmann <dlehmann@chromium.org>
+> Commit-Queue: Thibaud Michaud <thibaudm@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#112263}
+
+(cherry picked from commit e1b2c1bc740a9f9f23d4d9e8bb2d7f6a1412d8c8)
+
+Bug: 587681266,585624832
+Change-Id: I69f97b64a7d53a84b9b45a66f0faa6bf408c7781
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8848586
+Owners-Override: Jakob Kummerow <jkummerow@chromium.org>
+Reviewed-by: Clemens Backes <clemensb@chromium.org>
+Reviewed-by: Jakob Kummerow <jkummerow@chromium.org>
+Commit-Queue: Thibaud Michaud <thibaudm@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.6@{#158}
+Cr-Branched-From: b976f35da8356fcf4e5e176d1d810ba6a6f05718-refs/heads/15.6.75@{#1}
+Cr-Branched-From: a424b0597aab8e27f12ea4a700bae3961fa1a076-refs/heads/main@{#110135}
+
+Electron adaptation notes (44-x-y): the test-only file(s) test/cctest/compiler/test-code-generator.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/src/compiler/backend/gap-resolver.cc b/src/compiler/backend/gap-resolver.cc
+index dd7ab756027bbf58f4a4cf00193bc5deb397d94c..af940a705ba6be09d8ce45c32a6aa43eacfef16e 100644
+--- a/src/compiler/backend/gap-resolver.cc
++++ b/src/compiler/backend/gap-resolver.cc
+@@ -25,6 +25,19 @@ MoveOperandKind GetKind(const InstructionOperand& move) {
+   return IsFloatingPoint(loc_op.representation()) ? kFpReg : kGpReg;
+ }
+ 
++// Returns the wider in-register GP representation (matching Is32BitOperand in
++// 64-bit backends' Use32BitMove helpers).
++MachineRepresentation WiderGpRepresentation(const InstructionOperand& src,
++                                            const InstructionOperand& dst) {
++  MachineRepresentation src_rep = LocationOperand::cast(src).representation();
++  if constexpr (kSystemPointerSize == 8) {
++    if (Is32BitOperand(src)) {
++      return LocationOperand::cast(dst).representation();
++    }
++  }
++  return src_rep;
++}
++
+ }  // namespace
+ 
+ void GapResolver::Resolve(ParallelMove* moves) {
+@@ -116,15 +129,26 @@ void GapResolver::PerformCycle(const std::vector<MoveOperands*>& cycle) {
+   // {MoveToTempLocation} will then choose the location accordingly.
+   MachineRepresentation src_rep =
+       LocationOperand::cast(move1->source()).representation();
+-  MachineRepresentation dst_rep =
+-      LocationOperand::cast(move1->destination()).representation();
+-  // Floating-point moves may have mixed representations (e.g. from same-as-
+-  // input SIMD splat/extract instructions or identity moves). Size the
+-  // temporary by the source representation so that Push and Pop agree on the
+-  // number of stack slots and wider sources preserve upper lanes in registers.
+-  // General-purpose moves keep the destination representation because 32-bit
+-  // sources may hold 64-bit values due to virtual register renaming.
+-  MachineRepresentation rep = IsFloatingPoint(src_rep) ? src_rep : dst_rep;
++  // Splitting {source -> destination} into {source -> temp[rep]} followed by
++  // {temp[rep] -> destination} must preserve all live bits of {source} in
++  // {temp} and match the width behavior of a direct {source -> destination}
++  // move:
++  // - For FP/SIMD, {source} never holds valid bits wider than {src_rep} (and
++  //   {Push} sizes stack temporaries from {src_rep}), so {rep = src_rep}
++  //   preserves all bits in {temp}, makes {temp[src_rep] -> destination} match
++  //   a direct move, and keeps {Push} and {Pop} balanced.
++  // - For GP on 64-bit targets, virtual register renaming allows a 32-bit
++  //   source to hold a zero-extended 64-bit value when {dst_rep} is 64-bit (so
++  //   {source -> temp[rep]} needs a 64-bit {rep}), while same-as-input
++  //   instructions such as x64 64-bit shifts with a 32-bit output require a
++  //   64-bit source to keep its upper bits into a 32-bit destination (so
++  //   {temp[rep] -> destination} also needs a 64-bit {rep}). Choosing the wider
++  //   GP representation satisfies both legs and matches {Use32BitMove(source,
++  //   destination)}.
++  MachineRepresentation rep =
++      IsFloatingPoint(src_rep)
++          ? src_rep
++          : WiderGpRepresentation(move1->source(), move1->destination());
+   DCHECK_EQ(ElementSizeInPointers(src_rep), ElementSizeInPointers(rep));
+   for (size_t i = 0; i < cycle.size() - 1; ++i) {
+     assembler_->SetPendingMove(cycle[i]);
+diff --git a/src/compiler/backend/instruction.h b/src/compiler/backend/instruction.h
+index 2f07ae1d85860442b31fb12bf6af55506503409f..aa7e7b9b1855a1e421c06198cba385ce374bea18 100644
+--- a/src/compiler/backend/instruction.h
++++ b/src/compiler/backend/instruction.h
+@@ -796,6 +796,24 @@ uint64_t InstructionOperand::GetCanonicalizedValue() const {
+   return this->value_;
+ }
+ 
++// Returns whether a general-purpose {LocationOperand} (register or stack slot)
++// has a 32-bit representation. Note that {ElementSizeInBytes} cannot be used
++// here because under pointer compression {kTagged*} and {kProtectedPointer}
++// have 4-byte on-heap size but occupy full 64-bit registers and stack slots on
++// 64-bit targets.
++inline bool Is32BitOperand(const InstructionOperand& operand) {
++  DCHECK(operand.IsLocationOperand());
++  MachineRepresentation rep = LocationOperand::cast(operand).representation();
++  if constexpr (kSystemPointerSize == 4) {
++    return rep != MachineRepresentation::kWord64;
++  }
++  return rep == MachineRepresentation::kWord32 || IsAnyCompressed(rep);
++}
++
++inline bool Is32BitOperand(const InstructionOperand* operand) {
++  return Is32BitOperand(*operand);
++}
++
+ // Required for maps that don't care about machine type.
+ struct CompareOperandModuloType {
+   bool operator()(const InstructionOperand& a,
+diff --git a/src/compiler/backend/loong64/code-generator-loong64.cc b/src/compiler/backend/loong64/code-generator-loong64.cc
+index 05194e3798cf1f1ebb1ae36eae4af043e7650467..bf977877fedf55143a518279630fb3fc2ddd34bc 100644
+--- a/src/compiler/backend/loong64/code-generator-loong64.cc
++++ b/src/compiler/backend/loong64/code-generator-loong64.cc
+@@ -5451,14 +5451,6 @@ void CodeGenerator::SetPendingMove(MoveOperands* move) {
+ 
+ namespace {
+ 
+-bool Is32BitOperand(InstructionOperand* operand) {
+-  DCHECK(operand->IsStackSlot() || operand->IsRegister());
+-  MachineRepresentation mr = LocationOperand::cast(operand)->representation();
+-  return mr == MachineRepresentation::kWord32 ||
+-         mr == MachineRepresentation::kCompressed ||
+-         mr == MachineRepresentation::kCompressedPointer;
+-}
+-
+ // When we need only 32 bits, move only 32 bits, otherwise the destination
+ // register' upper 32 bits may contain dirty data.
+ bool Use32BitMove(InstructionOperand* source, InstructionOperand* destination) {
+diff --git a/src/compiler/backend/mips64/code-generator-mips64.cc b/src/compiler/backend/mips64/code-generator-mips64.cc
+index 424fab8d7ac7a789853ab53ecd75b99c8491d29a..3f130fb7789cc40f7c5c335ed6ea335c1c03ea52 100644
+--- a/src/compiler/backend/mips64/code-generator-mips64.cc
++++ b/src/compiler/backend/mips64/code-generator-mips64.cc
+@@ -4621,14 +4621,6 @@ void CodeGenerator::SetPendingMove(MoveOperands* move) {
+ 
+ namespace {
+ 
+-bool Is32BitOperand(InstructionOperand* operand) {
+-  DCHECK(operand->IsStackSlot() || operand->IsRegister());
+-  MachineRepresentation mr = LocationOperand::cast(operand)->representation();
+-  return mr == MachineRepresentation::kWord32 ||
+-         mr == MachineRepresentation::kCompressed ||
+-         mr == MachineRepresentation::kCompressedPointer;
+-}
+-
+ // When we need only 32 bits, move only 32 bits, otherwise the destination
+ // register' upper 32 bits may contain dirty data.
+ bool Use32BitMove(InstructionOperand* source, InstructionOperand* destination) {
+diff --git a/src/compiler/backend/riscv/code-generator-riscv.cc b/src/compiler/backend/riscv/code-generator-riscv.cc
+index 9060d0a3e3bb068c15c07b34bb7225fbcd5e8790..93bd935dffa6ee659d3048272bc6ba9e2fa7f783 100644
+--- a/src/compiler/backend/riscv/code-generator-riscv.cc
++++ b/src/compiler/backend/riscv/code-generator-riscv.cc
+@@ -5747,13 +5747,6 @@ void CodeGenerator::SetPendingMove(MoveOperands* move) {
+ }
+ 
+ namespace {
+-bool Is32BitOperand(InstructionOperand* operand) {
+-  DCHECK(operand->IsStackSlot() || operand->IsRegister());
+-  MachineRepresentation mr = LocationOperand::cast(operand)->representation();
+-  return mr == MachineRepresentation::kWord32 ||
+-         mr == MachineRepresentation::kCompressed ||
+-         mr == MachineRepresentation::kCompressedPointer;
+-}
+ 
+ // When we need only 32 bits, move only 32 bits, otherwise the destination
+ // register' upper 32 bits may contain dirty data.
+diff --git a/src/compiler/backend/x64/code-generator-x64.cc b/src/compiler/backend/x64/code-generator-x64.cc
+index cd41fc90e4693c23a74ad71b011a2fb6209e4615..9dd6cf38e797a38d01beb8988499e8c76973e323 100644
+--- a/src/compiler/backend/x64/code-generator-x64.cc
++++ b/src/compiler/backend/x64/code-generator-x64.cc
+@@ -8603,14 +8603,6 @@ void CodeGenerator::SetPendingMove(MoveOperands* move) {
+ 
+ namespace {
+ 
+-bool Is32BitOperand(InstructionOperand* operand) {
+-  DCHECK(operand->IsStackSlot() || operand->IsRegister());
+-  MachineRepresentation mr = LocationOperand::cast(operand)->representation();
+-  return mr == MachineRepresentation::kWord32 ||
+-         mr == MachineRepresentation::kCompressed ||
+-         mr == MachineRepresentation::kCompressedPointer;
+-}
+-
+ // When we need only 32 bits, move only 32 bits. Benefits:
+ // - Save a byte here and there (depending on the destination
+ //   register; "movl eax, ..." is smaller than "movq rax, ...").
+diff --git a/test/mjsunit/wasm/regress-585624832.js b/test/mjsunit/wasm/regress-585624832.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..35d6c6cebb31140dd039fd821f2e4ec042e89ed0
+--- /dev/null
++++ b/test/mjsunit/wasm/regress-585624832.js
+@@ -0,0 +1,61 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --no-liftoff
++
++d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
++
++const builder = new WasmModuleBuilder();
++const array = builder.addArray(kWasmI64);
++const arrayRef = wasmRefNullType(array);
++builder.addMemory(1, 1, false);
++const get = i => [kExprLocalGet, i];
++const set = i => [kExprLocalSet, i];
++const numbers = [0, 1, 2, 3, 4];
++const old = 8, shifted = 9, firstNumber = 10, remainder = 16, len = 17;
++
++// The cmpxchgs and division constrain rax and rdx. The i64 source of the
++// shift must keep its upper 32 bits through the move cycle into its
++// same-as-input Word32 result.
++const make = builder.addFunction('make',
++    makeSig([kWasmI64, kWasmI64, kWasmI64, ...numbers.map(() => kWasmF64)],
++            [arrayRef])).addLocals(kWasmI64, 9).addLocals(kWasmI32, 1);
++const cmpxchg = [
++  kExprI32Const, 0, ...get(firstNumber + 2), ...get(firstNumber),
++  kAtomicPrefix, kExprI64AtomicCompareExchange, 3, 0
++];
++make.addBody([
++  ...get(2), ...get(0), kExprI64RemU, ...set(remainder),
++  ...get(remainder), kExprI64Const, 32, kExprI64ShrU, ...set(shifted),
++  ...numbers.flatMap(
++      i => [...get(3 + i), kExprI64ReinterpretF64, ...set(firstNumber + i)]),
++  ...cmpxchg, ...set(old),
++  ...get(shifted), kExprI32ConvertI64, ...set(len),
++  ...cmpxchg, kExprDrop,
++  ...get(old), ...get(firstNumber), kExprI64DivU,
++  ...numbers.slice(1).flatMap(i => [...get(firstNumber + i), kExprI64Add]),
++  ...get(remainder), kExprI64Xor, ...get(len), kGCPrefix, kExprArrayNew, array
++]).exportFunc();
++
++builder.addFunction('array_len', makeSig([arrayRef], [kWasmI32]))
++    .addBody([kExprLocalGet, 0, kGCPrefix, kExprArrayLen])
++    .exportFunc();
++
++builder.addFunction('array_get', makeSig([arrayRef, kWasmI32], [kWasmI64]))
++    .addBody([kExprLocalGet, 0, kExprLocalGet, 1, kGCPrefix, kExprArrayGet, array])
++    .exportFunc();
++
++const bits = new BigInt64Array(1);
++const number = new Float64Array(bits.buffer);
++const inputs = numbers.map(i => {
++  bits[0] = BigInt(i + 1);
++  return number[0];
++});
++const wasm = builder.instantiate().exports;
++
++const x = (128n << 32n) | 0x12345678n;
++const arr = wasm.make(-1n, 0n, x, ...inputs);
++assertEquals(128, wasm.array_len(arr));
++assertEquals(x ^ 14n, wasm.array_get(arr, 0));
++assertEquals(x ^ 14n, wasm.array_get(arr, 127));

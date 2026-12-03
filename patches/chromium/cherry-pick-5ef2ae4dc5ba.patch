@@ -1,0 +1,387 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alex Moshchuk <alexmos@chromium.org>
+Date: Fri, 20 Nov 2026 17:55:17 -0800
+Subject: [M158] Only treat MHTML responses as MHTML for allowed schemes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Original change's description:
+> Only treat MHTML responses as MHTML for allowed schemes
+>
+> NavigationRequest::OnResponseStarted() marked a navigation as MHTML
+> (is_mhtml_or_subframe_) based only on the response's MIME type. Normally
+> download_utils::MustDownload() turns MHTML responses from other schemes
+> into downloads first, but that check doesn't cover every response that
+> reaches NavigationRequest. For example, it skips responses without
+> HttpResponseHeaders. Subframes of an MHTML document get special
+> treatment in the browser (they stay in the main frame's SiteInstance
+> and are loaded from the archive), so the browser shouldn't rely on the
+> download decision alone here.
+>
+> This CL makes NavigationRequest only treat a response as MHTML if its
+> URL scheme is one that MHTML archives can be loaded from, matching
+> blink::MHTMLArchive::CanLoadArchive(): the schemes in
+> url::GetLocalSchemes() (file: plus embedder-registered ones, such as
+> externalfile: on ChromeOS), http(s), and content: on Android. A
+> rendered MHTML response from any other scheme now fails with
+> ERR_BLOCKED_BY_RESPONSE, like the existing check for MHTML in
+> subframes.
+>
+> MustDownload() is unchanged, so MHTML served over http(s) without
+> headers (e.g. Android offline pages) still renders.
+>
+> Bug: 583926256
+> Change-Id: I90238c3a40e5769e244a0a3dc95f0bf3a4ad6323
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8826478
+> Commit-Queue: Alex Moshchuk <alexmos@chromium.org>
+> Reviewed-by: Łukasz Anforowicz <lukasza@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1748729}
+
+(cherry picked from commit 98b7a0e1fc432e37d61af06c9339a6e05324d929).
+
+Bug: 588196924,583926256
+Change-Id: I90238c3a40e5769e244a0a3dc95f0bf3a4ad6323
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8848846
+Reviewed-by: Łukasz Anforowicz <lukasza@chromium.org>
+Commit-Queue: Alex Moshchuk <alexmos@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8127@{#2142}
+Cr-Branched-From: df5c5abe6527926adf7ebf8540a8e6a0f9df7945-refs/heads/main@{#1727472}
+
+Electron adaptation notes (44-x-y): Applied the M158 merge (8848846). content/browser/renderer_host/navigation_request.cc conflicted only on context: the new CanLoadMhtmlArchiveFromURL() helper was placed after this branch's IsSharedStorageWritableEligibleForNavigationRequest() (which the merge context did not expect), and the brace-less "if (is_mhtml_archive) is_mhtml_or_subframe_ = true;" of this branch was replaced by the upstream braced form using can_load_mhtml_archive. The ERR_BLOCKED_BY_RESPONSE check for non-loadable MHTML schemes applied as upstream. content/browser/navigation_mhtml_browsertest.cc conflicted only in #include lines (context drift); the include list was merged and the new tests kept.
+
+diff --git a/content/browser/navigation_mhtml_browsertest.cc b/content/browser/navigation_mhtml_browsertest.cc
+index 7749e5765fb6bb0080996a606f623c9242fbad24..3d9985ae1c060b60de3807d939a6239d08eb5efa 100644
+--- a/content/browser/navigation_mhtml_browsertest.cc
++++ b/content/browser/navigation_mhtml_browsertest.cc
+@@ -19,6 +19,8 @@
+ #include "content/browser/bad_message.h"
+ #include "content/browser/renderer_host/navigation_request.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
++#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
++#include "content/browser/storage_partition_impl.h"
+ #include "content/browser/web_contents/web_contents_impl.h"
+ #include "content/common/content_navigation_policy.h"
+ #include "content/common/frame.mojom.h"
+@@ -37,6 +39,8 @@
+ #include "content/test/frame_host_interceptor.h"
+ #include "mojo/public/c/system/trap.h"
+ #include "mojo/public/c/system/types.h"
++#include "mojo/public/cpp/bindings/receiver_set.h"
++#include "mojo/public/cpp/bindings/remote.h"
+ #include "mojo/public/cpp/system/data_pipe.h"
+ #include "mojo/public/cpp/system/handle_signals_state.h"
+ #include "mojo/public/cpp/system/simple_watcher.h"
+@@ -48,8 +52,11 @@
+ #include "services/network/public/cpp/url_loader_completion_status.h"
+ #include "services/network/public/cpp/web_sandbox_flags.h"
+ #include "services/network/public/mojom/url_response_head.mojom.h"
++#include "storage/browser/blob/blob_url_registry.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/page_state/page_state.h"
++#include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "third_party/blink/public/mojom/blob/blob.mojom.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
+ #include "url/url_constants.h"
+@@ -151,6 +158,17 @@ class MhtmlArchive {
+   std::string content_;
+ };
+ 
++// Writes `archive` to a file and returns the file's contents.
++std::string ReadMhtmlArchive(MhtmlArchive& archive) {
++  const GURL file_url = archive.Write("index.mhtml");
++  base::ScopedAllowBlockingForTesting allow_blocking;
++  base::FilePath path;
++  std::string contents;
++  EXPECT_TRUE(net::FileURLToFilePath(file_url, &path));
++  EXPECT_TRUE(base::ReadFileToString(path, &contents));
++  return contents;
++}
++
+ }  // namespace
+ 
+ // An MHTML document with an iframe. The iframe's document is found in the
+@@ -1194,12 +1212,17 @@ namespace {
+ // this does not derive the MIME type from HttpResponseHeaders (which lowercases
+ // it). This mimics embedder loaders, such as WebView's handling of
+ // shouldInterceptRequest(), that pass app-supplied MIME types through as-is.
++// If `with_headers` is false, the response has no HttpResponseHeaders, like
++// responses from some embedder loaders (e.g., Android offline pages).
+ void WriteResponseWithRawMimeType(const std::string& mime_type,
+                                   const std::string& body,
+-                                  network::mojom::URLLoaderClient* client) {
++                                  network::mojom::URLLoaderClient* client,
++                                  bool with_headers = true) {
+   auto head = network::mojom::URLResponseHead::New();
+-  head->headers =
+-      base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK");
++  if (with_headers) {
++    head->headers =
++        base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK");
++  }
+   head->mime_type = mime_type;
+ 
+   mojo::ScopedDataPipeProducerHandle producer_handle;
+@@ -1274,14 +1297,7 @@ IN_PROC_BROWSER_TEST_F(NavigationMhtmlCaseSensitiveMustDownloadBrowserTest,
+         base::StringPrintf("<iframe src=\"%s\"></iframe>",
+                            iframe_url.spec().c_str()));
+     mhtml_archive.AddHtmlDocument(iframe_url, "<iframe></iframe>");
+-    const GURL mhtml_file_url = mhtml_archive.Write("index.mhtml");
+-    std::string archive_body;
+-    {
+-      base::ScopedAllowBlockingForTesting allow_blocking;
+-      base::FilePath archive_path;
+-      ASSERT_TRUE(net::FileURLToFilePath(mhtml_file_url, &archive_path));
+-      ASSERT_TRUE(base::ReadFileToString(archive_path, &archive_body));
+-    }
++    const std::string archive_body = ReadMhtmlArchive(mhtml_archive);
+ 
+     const GURL http_url("http://example.com/archive");
+     bool saw_iframe_network_request = false;
+@@ -1322,4 +1338,167 @@ IN_PROC_BROWSER_TEST_F(NavigationMhtmlCaseSensitiveMustDownloadBrowserTest,
+   }
+ }
+ 
++namespace {
++
++// A blink::mojom::Blob implementation that, when Load() is called, responds
++// with an MHTML archive. This simulates a blob URL backed by a Blob that a
++// compromised renderer implements, so it controls the whole response head.
++class MhtmlBlob : public blink::mojom::Blob {
++ public:
++  MhtmlBlob(std::string body, bool with_headers, bool intercepted_by_plugin)
++      : body_(std::move(body)),
++        with_headers_(with_headers),
++        intercepted_by_plugin_(intercepted_by_plugin) {}
++
++  mojo::PendingRemote<blink::mojom::Blob> BindNewPipeAndPassRemote() {
++    mojo::PendingRemote<blink::mojom::Blob> remote;
++    receivers_.Add(this, remote.InitWithNewPipeAndPassReceiver());
++    return remote;
++  }
++
++  // blink::mojom::Blob:
++  void Clone(mojo::PendingReceiver<blink::mojom::Blob> receiver) override {
++    receivers_.Add(this, std::move(receiver));
++  }
++  void AsDataPipeGetter(
++      mojo::PendingReceiver<network::mojom::DataPipeGetter>) override {
++    NOTREACHED();
++  }
++  void ReadAll(mojo::ScopedDataPipeProducerHandle,
++               mojo::PendingRemote<blink::mojom::BlobReaderClient>) override {
++    NOTREACHED();
++  }
++  void ReadRange(uint64_t,
++                 uint64_t,
++                 mojo::ScopedDataPipeProducerHandle,
++                 mojo::PendingRemote<blink::mojom::BlobReaderClient>) override {
++    NOTREACHED();
++  }
++  void Load(
++      mojo::PendingReceiver<network::mojom::URLLoader> loader,
++      const std::string& method,
++      const net::HttpRequestHeaders&,
++      mojo::PendingRemote<network::mojom::URLLoaderClient> client) override {
++    loader_receiver_ = std::move(loader);
++    client_.reset();
++    client_.Bind(std::move(client));
++
++    auto head = network::mojom::URLResponseHead::New();
++    if (with_headers_) {
++      head->headers =
++          base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK");
++    }
++    head->mime_type = "multipart/related";
++    head->intercepted_by_plugin = intercepted_by_plugin_;
++
++    mojo::ScopedDataPipeProducerHandle producer_handle;
++    mojo::ScopedDataPipeConsumerHandle consumer_handle;
++    CHECK_EQ(MOJO_RESULT_OK, mojo::CreateDataPipe(body_.size(), producer_handle,
++                                                  consumer_handle));
++    CHECK_EQ(MOJO_RESULT_OK,
++             producer_handle->WriteAllData(base::as_byte_span(body_)));
++
++    client_->OnReceiveResponse(std::move(head), std::move(consumer_handle),
++                               std::nullopt);
++    client_->OnComplete(network::URLLoaderCompletionStatus(net::OK));
++  }
++  void ReadSideData(ReadSideDataCallback) override { NOTREACHED(); }
++  void CaptureSnapshot(CaptureSnapshotCallback callback) override {
++    std::move(callback).Run(0, std::nullopt);
++  }
++  void GetInternalUUID(GetInternalUUIDCallback callback) override {
++    std::move(callback).Run("");
++  }
++
++ private:
++  const std::string body_;
++  const bool with_headers_;
++  const bool intercepted_by_plugin_;
++  mojo::ReceiverSet<blink::mojom::Blob> receivers_;
++  // Retain the receiver so the endpoint does not signal disconnect.
++  mojo::PendingReceiver<network::mojom::URLLoader> loader_receiver_;
++  mojo::Remote<network::mojom::URLLoaderClient> client_;
++};
++
++class NavigationMhtmlBlobBrowserTest : public NavigationMhtmlBrowserTest {
++ protected:
++  // Navigates the main frame to a blob URL backed by an MhtmlBlob and checks
++  // that the response isn't committed as an MHTML document.
++  void ExpectMhtmlFromBlobIsBlocked(bool with_headers,
++                                    bool intercepted_by_plugin) {
++    ASSERT_TRUE(embedded_test_server()->Start());
++    const GURL url = embedded_test_server()->GetURL("a.test", "/title1.html");
++    const url::Origin origin = url::Origin::Create(url);
++    ASSERT_TRUE(NavigateToURL(shell(), url));
++
++    MhtmlArchive mhtml_archive;
++    mhtml_archive.AddHtmlDocument(GURL("http://example.com"), "MHTML content");
++    MhtmlBlob blob(ReadMhtmlArchive(mhtml_archive), with_headers,
++                   intercepted_by_plugin);
++
++    const GURL blob_url("blob:" + origin.Serialize() +
++                        "/33221100-0000-0000-0000-000000000000");
++    RenderFrameHostImpl* rfh = main_frame_host();
++    ASSERT_TRUE(static_cast<StoragePartitionImpl*>(rfh->GetStoragePartition())
++                    ->GetBlobUrlRegistry()
++                    ->AddUrlMapping(blob_url, blob.BindNewPipeAndPassRemote(),
++                                    blink::StorageKey::CreateFirstParty(origin),
++                                    origin,
++                                    rfh->GetProcess()->GetDeprecatedID()));
++
++    NavigationHandleObserver observer(web_contents(), blob_url);
++    EXPECT_FALSE(NavigateToURL(shell(), blob_url));
++    EXPECT_FALSE(observer.is_download());
++    EXPECT_TRUE(observer.is_error());
++    EXPECT_EQ(net::ERR_BLOCKED_BY_RESPONSE, observer.net_error_code());
++    EXPECT_FALSE(main_frame_host()->is_mhtml_document());
++  }
++};
++
++}  // namespace
++
++// An MHTML response from a blob URL without HttpResponseHeaders isn't turned
++// into a download by download_utils::MustDownload(), but it must not commit
++// as an MHTML document, since blob: isn't a scheme MHTML can be loaded from.
++IN_PROC_BROWSER_TEST_F(NavigationMhtmlBlobBrowserTest,
++                       MhtmlFromBlobWithoutHeadersIsBlocked) {
++  ExpectMhtmlFromBlobIsBlocked(/*with_headers=*/false,
++                               /*intercepted_by_plugin=*/false);
++}
++
++// An MHTML response from a blob URL whose response head claims it was
++// intercepted by a plugin isn't turned into a download, but it must not
++// commit as an MHTML document either.
++IN_PROC_BROWSER_TEST_F(NavigationMhtmlBlobBrowserTest,
++                       MhtmlFromBlobInterceptedByPluginIsBlocked) {
++  ExpectMhtmlFromBlobIsBlocked(/*with_headers=*/true,
++                               /*intercepted_by_plugin=*/true);
++}
++
++// MHTML served over http(s) without HttpResponseHeaders must still render as
++// MHTML. Embedders rely on this: e.g., Android offline pages serve saved MHTML
++// archives at their original http(s) URLs without headers.
++IN_PROC_BROWSER_TEST_F(NavigationMhtmlBrowserTest,
++                       MhtmlOverHttpWithoutHeadersIsRendered) {
++  MhtmlArchive mhtml_archive;
++  mhtml_archive.AddHtmlDocument(GURL("http://example.com"), "MHTML content");
++  const std::string archive_body = ReadMhtmlArchive(mhtml_archive);
++
++  const GURL url("http://example.com/archive");
++  URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
++      [&](URLLoaderInterceptor::RequestParams* params) {
++        if (params->url_request.url != url) {
++          return false;
++        }
++        WriteResponseWithRawMimeType("multipart/related", archive_body,
++                                     params->client.get(),
++                                     /*with_headers=*/false);
++        return true;
++      }));
++
++  EXPECT_TRUE(NavigateToURL(shell(), url));
++  EXPECT_EQ(url, main_frame_host()->GetLastCommittedURL());
++  EXPECT_TRUE(main_frame_host()->is_mhtml_document());
++}
++
+ }  // namespace content
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+index 6fd33d6e52de9f26a31a85da37928c3065755c5b..149f0b9e3d5548ba364259bd425547882ae6e7f0 100644
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -240,6 +240,7 @@
+ #include "ui/compositor/compositor_lock.h"
+ #include "url/origin.h"
+ #include "url/url_constants.h"
++#include "url/url_util.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "content/browser/renderer_host/navigation_transitions/navigation_entry_screenshot_cache.h"
+@@ -942,6 +943,27 @@ bool IsSharedStorageWritableEligibleForNavigationRequest(
+       network::mojom::PermissionsPolicyFeature::kSharedStorage, origin);
+ }
+ 
++// Returns whether an MHTML archive may be loaded from `url`. This matches the
++// schemes allowed by blink::MHTMLArchive::CanLoadArchive(): the schemes in
++// url::GetLocalSchemes() (file: plus embedder-registered ones, such as
++// externalfile: on ChromeOS), http(s), and content: on Android.
++// TODO(crbug.com/587464221): Share this with
++// blink::MHTMLArchive::CanLoadArchive().
++bool CanLoadMhtmlArchiveFromURL(const GURL& url) {
++  if (std::ranges::contains(url::GetLocalSchemes(), url.scheme())) {
++    return true;
++  }
++  if (url.SchemeIsHTTPOrHTTPS()) {
++    return true;
++  }
++#if BUILDFLAG(IS_ANDROID)
++  if (url.SchemeIs(url::kContentScheme)) {
++    return true;
++  }
++#endif  // BUILDFLAG(IS_ANDROID)
++  return false;
++}
++
+ std::optional<base::SafeRef<RenderFrameHostImpl>>
+ GetRenderFrameHostForBackForwardCacheRestore(FrameTreeNode* frame_tree_node,
+                                              NavigationEntryImpl* entry) {
+@@ -5009,8 +5031,11 @@ void NavigationRequest::OnResponseStarted(
+   RecordAddressSpaceFeature();
+ 
+   const bool is_mhtml_archive = IsMhtmlMimeType(response_head_->mime_type);
+-  if (is_mhtml_archive)
++  const bool can_load_mhtml_archive =
++      is_mhtml_archive && CanLoadMhtmlArchiveFromURL(GetURL());
++  if (can_load_mhtml_archive) {
+     is_mhtml_or_subframe_ = true;
++  }
+ 
+   if (CheckCSPEmbeddedEnforcement() ==
+       CSPEmbeddedEnforcementResult::BLOCK_RESPONSE) {
+@@ -5177,6 +5202,24 @@ void NavigationRequest::OnResponseStarted(
+     return;
+   }
+ 
++  // MHTML archives may only be rendered from the schemes that Blink can load
++  // them from. Subframes of an MHTML document are loaded from the archive and
++  // get special treatment in the browser (e.g., they stay in the main frame's
++  // SiteInstance), so the browser must not treat a document from any other
++  // scheme as MHTML. download_utils::MustDownload() usually turns such
++  // responses into downloads, and then we've already returned above because
++  // `response_should_be_rendered_` is false. But it doesn't cover all of them
++  // (e.g., responses without HttpResponseHeaders), so check this here too.
++  if (is_mhtml_archive && !can_load_mhtml_archive) {
++    OnRequestFailedInternal(
++        network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_RESPONSE),
++        false /* skip_throttles */, std::nullopt /* error_page_content */,
++        false /* collapse_frame */);
++    // DO NOT ADD CODE after this. The previous call to
++    // OnRequestFailedInternal has destroyed the NavigationRequest.
++    return;
++  }
++
+   const std::optional<network::mojom::BlockedByResponseReason>
+       coep_requires_blocking = EnforceCOEP();
+   if (coep_requires_blocking) {

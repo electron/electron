@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marco Paniconi <marpan@google.com>
+Date: Wed, 18 Nov 2026 03:25:55 +0000
+Subject: vp9: Fix base_mv usage when lower SVC layers are skipped
+
+Only read lower-layer base_mv in find_predictors() and search_new_mv()
+when spatial_layer_id > first_spatial_layer_to_encode, and disable
+use_base_mv and use_partition_reuse when only the top spatial layer is
+encoded.
+
+Added unittest EncodeAPI.SvcDeactivateLowerLayersBaseMv.
+
+Bug: 586941063
+Change-Id: I483d0fbeeff51e15a7517a19d3fa7059f452bce9
+
+Electron adaptation notes (44-x-y): the test-only file(s) test/encode_api_test.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/vp9/encoder/vp9_pickmode.c b/vp9/encoder/vp9_pickmode.c
+index 93b2089dde38d7ae455b8591af236694a5460284..267e3a7a39e015d1065cb20496155e50b7a9822b 100644
+--- a/vp9/encoder/vp9_pickmode.c
++++ b/vp9/encoder/vp9_pickmode.c
+@@ -132,6 +132,9 @@ static int mv_refs_rt(VP9_COMP *cpi, const VP9_COMMON *cm, const MACROBLOCK *x,
+     const int prev_layer = cpi->svc.spatial_layer_id - 1;
+     const int index =
+         (mi_col >> 1) + (mi_row >> 1) * cpi->svc.mi_cols[prev_layer];
++    assert(cm->prev_frame != NULL && cm->prev_frame->mvs != NULL);
++    assert(cpi->svc.mi_cols[prev_layer] <= cm->prev_frame->mi_cols &&
++           cpi->svc.mi_rows[prev_layer] <= cm->prev_frame->mi_rows);
+     // prev_frame->mvs[] is allocated to size mi_cols * mi_rows corresponding
+     // to the previous spatial layer, so the index check is against
+     // svc.mi_col/rows[prev_layer].
+@@ -1289,10 +1292,14 @@ static INLINE void find_predictors(
+       vp9_find_mv_refs(cm, xd, xd->mi[0], ref_frame, candidates, mi_row, mi_col,
+                        x->mbmi_ext->mode_context);
+     } else {
++      // Only use base_mv when a lower spatial layer was encoded in this
++      // superframe.
+       const_motion[ref_frame] =
+           mv_refs_rt(cpi, cm, x, xd, tile_info, xd->mi[0], ref_frame,
+                      candidates, &frame_mv[NEWMV][ref_frame], mi_row, mi_col,
+-                     (int)(cpi->svc.use_base_mv && cpi->svc.spatial_layer_id));
++                     (int)(cpi->svc.use_base_mv &&
++                           cpi->svc.spatial_layer_id >
++                               cpi->svc.first_spatial_layer_to_encode));
+     }
+     vp9_find_best_ref_mvs(xd, cm->allow_high_precision_mv, candidates,
+                           &frame_mv[NEARESTMV][ref_frame],
+@@ -1626,7 +1633,9 @@ static int search_new_mv(VP9_COMP *cpi, MACROBLOCK *x,
+         cpi->sf.mv.subpel_search_level, cond_cost_list(cpi, cost_list),
+         x->nmvjointcost, x->mvcost, &dis, &x->pred_sse[ref_frame], NULL, 0, 0,
+         cpi->sf.use_accurate_subpel_search);
+-  } else if (svc->use_base_mv && svc->spatial_layer_id) {
++  } else if (svc->use_base_mv &&
++             svc->spatial_layer_id > svc->first_spatial_layer_to_encode) {
++    // Use base_mv from the lower spatial layer encoded in this superframe.
+     if (frame_mv[NEWMV][ref_frame].as_int != INVALID_MV) {
+       const int pre_stride = xd->plane[0].pre[0].stride;
+       unsigned int base_mv_sse = UINT_MAX;
+diff --git a/vp9/encoder/vp9_svc_layercontext.c b/vp9/encoder/vp9_svc_layercontext.c
+index 2d03bcaa86a1753020f2cb1691148b889a21734f..b3b1efc74a7dd87054f599ccaa177c2fe6107c34 100644
+--- a/vp9/encoder/vp9_svc_layercontext.c
++++ b/vp9/encoder/vp9_svc_layercontext.c
+@@ -948,10 +948,13 @@ int vp9_one_pass_svc_start_layer(VP9_COMP *const cpi) {
+         break;
+       }
+     }
+-    // For non-zero spatial layers: if the previous spatial layer was dropped
+-    // disable the base_mv and partition_reuse features.
++    // For non-zero spatial layers: if the previous spatial layer was dropped,
++    // or if only the top spatial layer is encoded, disable the base_mv and
++    // partition_reuse features.
+     if (svc->spatial_layer_id > 0 &&
+-        svc->drop_spatial_layer[svc->spatial_layer_id - 1]) {
++        (svc->drop_spatial_layer[svc->spatial_layer_id - 1] ||
++         (svc->spatial_layer_id == svc->number_spatial_layers - 1 &&
++          svc->spatial_layer_id == svc->first_spatial_layer_to_encode))) {
+       svc->use_base_mv = 0;
+       svc->use_partition_reuse = 0;
+     }

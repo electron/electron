@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Taiyo Mizuhashi <taiyo@chromium.org>
+Date: Mon, 30 Nov 2026 03:50:36 -0800
+Subject: Prerender: Start pending prerenders asynchronously in CancelHosts()
+
+Reuse `StartPendingPrerenderingAsync()` from `CancelHosts()` so the
+next pending prerender starts in the same non-nestable task used by
+`OnVisibilityChanged()`. Drop cancelled entries at the head of
+`pending_prerenders_` before posting so no task is scheduled when
+nothing is startable.
+
+TAG=agy
+CONV=6dd8ad96-d9c5-487b-995d-051a87e3ba9a
+
+Bug: 591057393, 590484053
+Change-Id: I45cd744429248a0c043de000de33de40a1c709fb
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8872412
+Reviewed-by: Hiroki Nakagawa <nhiroki@chromium.org>
+Commit-Queue: Taiyo Mizuhashi <taiyo@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1757496}
+
+Electron adaptation notes (44-x-y): the test-only file(s) content/browser/preloading/prerender/prerender_host_registry_unittest.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/content/browser/preloading/prerender/prerender_browsertest.cc b/content/browser/preloading/prerender/prerender_browsertest.cc
+index a288befe951371b3010c5df3b42535c08efdfb07..3a1500f612ed9f03b8c6b6ce5c92ee3379bb0cd1 100644
+--- a/content/browser/preloading/prerender/prerender_browsertest.cc
++++ b/content/browser/preloading/prerender/prerender_browsertest.cc
+@@ -11926,12 +11926,12 @@ IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
+ }
+ 
+ // Regression test for crbug.com/568719351:
+-// Verifies that if a BackForwardCache restore navigation triggers prerender
+-// activation checks in NavigationRequest::BeginNavigation(), and cancelling a
+-// matching prerender synchronously starts a queued pending prerender whose
+-// navigation evicts the BFCached page being restored (synchronously destroying
+-// the primary main frame's NavigationRequest), BeginNavigation() does not
+-// access `this` after it is destroyed.
++// Verifies that when a BackForwardCache restore navigation triggers prerender
++// activation checks in NavigationRequest::BeginNavigation(), cancelling a
++// matching prerender does not synchronously start a queued pending prerender
++// inside BeginNavigation(). Instead, the queued prerender starts asynchronously
++// in a posted task after BeginNavigation() returns, and if that evicts the
++// BFCached page being restored, the navigation restarts and completes cleanly.
+ IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
+                        EvictBackForwardCacheDuringPrerenderActivationCheck) {
+   net::test_server::ControllableHttpResponse response1(
+@@ -11963,31 +11963,38 @@ IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
+   registry_observer.WaitForTrigger(prerender2_url);
+ 
+   // 3. When `prerender2_url` starts its initial navigation (triggered
+-  // synchronously when `prerender1_url` is cancelled during
++  // asynchronously in a posted task after `prerender1_url` is cancelled during
+   // `FindPotentialHostToActivate()`), evict `initial_rfh` from BFCache (e.g.
+   // simulating ServiceWorker activation evicting BFCached controllees). This
+-  // synchronously calls `RestartBackForwardCachedNavigationAsync()` and
+-  // destroys the in-flight BFCache restore `NavigationRequest`.
++  // calls `RestartBackForwardCachedNavigationAsync()` and destroys the
++  // in-flight BFCache restore `NavigationRequest`.
++  bool prerender2_started = false;
+   bool evicted_during_prerender2_start = false;
+   base::RunLoop primary_page_changed_loop;
+   testing::NiceMock<MockWebContentsObserver> observer(web_contents());
+   ON_CALL(observer, DidStartNavigation(testing::_))
+       .WillByDefault([&](NavigationHandle* navigation_handle) {
+-        if (navigation_handle->GetURL() == prerender2_url &&
+-            initial_rfh->IsInBackForwardCache()) {
+-          evicted_during_prerender2_start = true;
+-          initial_rfh->EvictFromBackForwardCacheWithReason(
+-              BackForwardCacheMetrics::NotRestoredReason::
+-                  kServiceWorkerVersionActivation);
++        if (navigation_handle->GetURL() == prerender2_url) {
++          prerender2_started = true;
++          if (initial_rfh->IsInBackForwardCache()) {
++            evicted_during_prerender2_start = true;
++            initial_rfh->EvictFromBackForwardCacheWithReason(
++                BackForwardCacheMetrics::NotRestoredReason::
++                    kServiceWorkerVersionActivation);
++          }
+         }
+       });
+   ON_CALL(observer, PrimaryPageChanged(testing::_))
+       .WillByDefault([&](Page&) { primary_page_changed_loop.Quit(); });
+ 
+-  // 4. Navigate back to `initial_url`. The BFCache restore navigation is
+-  // restarted as a normal navigation and should complete without crashing.
++  // 4. Navigate back to `initial_url`. `prerender2_url` should not start
++  // synchronously inside `BeginNavigation()`; it starts in a posted task after
++  // `GoBackOrForward()` returns. Whether that task runs before or after the
++  // BFCache restore commits depends on task ordering, so only check that the
++  // navigation completes without crashing.
+   shell()->GoBackOrForward(-1);
+-  EXPECT_TRUE(evicted_during_prerender2_start);
++  EXPECT_FALSE(prerender2_started);
++  EXPECT_FALSE(evicted_during_prerender2_start);
+   primary_page_changed_loop.Run();
+   EXPECT_EQ(web_contents()->GetLastCommittedURL(), initial_url);
+ }
+diff --git a/content/browser/preloading/prerender/prerender_host_registry.cc b/content/browser/preloading/prerender/prerender_host_registry.cc
+index d7abbc30e7dc6fb8e67eb24fd928cf6b31f9105e..5511d0b3bb36b1ca81baa1bb8d00ba18443b8167 100644
+--- a/content/browser/preloading/prerender/prerender_host_registry.cc
++++ b/content/browser/preloading/prerender/prerender_host_registry.cc
+@@ -1027,6 +1027,13 @@ PrerenderHostId PrerenderHostRegistry::StartPrerendering(
+ }
+ 
+ void PrerenderHostRegistry::StartPendingPrerenderingAsync() {
++  // Drop cancelled requests at the head of the queue so that no task is posted
++  // when there is nothing to start.
++  while (!pending_prerenders_.empty() &&
++         !prerender_host_by_id_.contains(pending_prerenders_.front())) {
++    pending_prerenders_.pop_front();
++  }
++
+   // Do nothing if a task has already been scheduled or there is nothing to
+   // start.
+   if (is_start_pending_prerendering_scheduled_ || pending_prerenders_.empty()) {
+@@ -1073,7 +1080,7 @@ std::set<PrerenderHostId> PrerenderHostRegistry::CancelHosts(
+ 
+   // Start another prerender if the running prerender is cancelled.
+   if (running_prerender_host_id_.is_null()) {
+-    StartPrerendering(PrerenderHostId());
++    StartPendingPrerenderingAsync();
+   }
+ 
+   return cancelled_ids;
+diff --git a/content/browser/preloading/prerender/prerender_host_registry.h b/content/browser/preloading/prerender/prerender_host_registry.h
+index 09ca1481fc9d57656a592da05cb3f4f893aed942..b18fe0916078705608fa66a4d28313d888243938 100644
+--- a/content/browser/preloading/prerender/prerender_host_registry.h
++++ b/content/browser/preloading/prerender/prerender_host_registry.h
+@@ -361,8 +361,7 @@ class CONTENT_EXPORT PrerenderHostRegistry : public WebContentsObserver,
+ 
+   // Posts a task to start the pending prerender at the head of
+   // `pending_prerenders_`, unless such a task is already scheduled. Called from
+-  // `OnVisibilityChanged()`, where starting a navigation synchronously can run
+-  // arbitrary code under the caller that changed the visibility.
++  // `OnVisibilityChanged()` and `CancelHosts()`.
+   void StartPendingPrerenderingAsync();
+ 
+   // Called by the task posted by `StartPendingPrerenderingAsync()`. Starts the

@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Phillips <robertphillips@google.com>
+Date: Wed, 18 Nov 2026 12:09:35 -0500
+Subject: [ganesh] Call the submitted procs during abandon
+
+In this instance the bandaid patch seems reasonable.
+
+Calling abandonContext blocks the normal path for these callbacks to be invoked so fulfilling the contract in abandon seems reasonable.
+
+Bug: 585389786
+Change-Id: I058b22bc53041dbc514f5e3df4d4437346c6c71d
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1432936
+Commit-Queue: Robert Phillips <robertphillips@google.com>
+Reviewed-by: Nathan Sanchez <nathanasanchez@google.com>
+
+diff --git a/src/gpu/ganesh/GrGpu.cpp b/src/gpu/ganesh/GrGpu.cpp
+index cc139eb56b3d371df182930fc3d9ca7169aa3401..2d616f20fdf995d553a49c3ab89fdc0e5c9e854c 100644
+--- a/src/gpu/ganesh/GrGpu.cpp
++++ b/src/gpu/ganesh/GrGpu.cpp
+@@ -49,7 +49,13 @@ void GrGpu::initCaps(sk_sp<const GrCaps> caps) {
+     fCaps = std::move(caps);
+ }
+ 
+-void GrGpu::disconnect(DisconnectType type) {}
++void GrGpu::disconnect(DisconnectType type) {
++    // The context is going away (abandoned or cleanly torn down) and nothing
++    // will ever be submitted again.  Deliver the pending submitted-procs now,
++    // while the clients that registered them can still be alive, instead of
++    // deferring them to ~GrGpu() at an arbitrary later time.
++    this->callSubmittedProcs(false);
++}
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+ 

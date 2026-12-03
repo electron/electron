@@ -1,0 +1,336 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Igor Sheludko <ishell@chromium.org>
+Date: Wed, 25 Nov 2026 11:20:32 +0100
+Subject: [M156] [compiler] Guard JSToObject unwrap in fast for..in
+ optimizations
+
+Original change's description:
+> [compiler] Guard JSToObject unwrap in fast for..in optimizations
+>
+> Looking through JSToObject(receiver) in JSForInNext is only valid when
+> the receiver is a JSReceiver; for primitives, JSToObject allocates a
+> distinct wrapper that may carry its own enumerable properties.
+>
+> Restrict unwrapping on potentially-primitive inputs to implicit
+> for..in/with ToObject operations and guard the unwrapped receiver with
+> CheckReceiver.
+>
+> TAG=agy
+> CONV=4209665e-ac58-4ffd-ab56-678fbff957b4
+>
+> Fixed: 585624823
+> Change-Id: I1cf853f3f5026a4eb3a85fe98a9b5cccdc21c5ad
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8856283
+> Commit-Queue: Igor Sheludko <ishell@chromium.org>
+> Reviewed-by: Darius Mercadier <dmercadier@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#112595}
+
+(cherry picked from commit b2343687a3959b509bffdf462b9bb071d60f54f2)
+
+Bug: 590699549,585624823
+Change-Id: I1cf853f3f5026a4eb3a85fe98a9b5cccdc21c5ad
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8873333
+Bot-Commit: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/15.6@{#186}
+Cr-Branched-From: b976f35da8356fcf4e5e176d1d810ba6a6f05718-refs/heads/15.6.75@{#1}
+Cr-Branched-From: a424b0597aab8e27f12ea4a700bae3961fa1a076-refs/heads/main@{#110135}
+
+Electron adaptation notes (44-x-y): Applied the M156 merge (crrev.com/c/8873333) of the same Change-Id. The only conflict was the insertion point of JSOperatorBuilder::ToObject(ToObjectMode) in src/compiler/js-operator.cc: upstream places it before its UNOP_WITH_EMBEDDED_FEEDBACK macro, which does not exist on this branch, so it was inserted before this branch's UNARY_OP macro at the same position (after the cached-operator definitions). No other changes.
+
+diff --git a/src/compiler/bytecode-graph-builder.cc b/src/compiler/bytecode-graph-builder.cc
+index 00097615c716e3e7c3b311aed07c1852c81f2b31..4ae3ebd691f224c3cc3faae7ecab7f1bbdf62bd2 100644
+--- a/src/compiler/bytecode-graph-builder.cc
++++ b/src/compiler/bytecode-graph-builder.cc
+@@ -3753,7 +3753,7 @@ void BytecodeGraphBuilder::VisitToName() {
+ }
+ 
+ void BytecodeGraphBuilder::VisitToObject() {
+-  BuildCastOperator(javascript()->ToObject());
++  BuildCastOperator(javascript()->ToObject(ToObjectMode::kForInOrWith));
+ }
+ 
+ void BytecodeGraphBuilder::VisitToString() {
+diff --git a/src/compiler/js-call-reducer.cc b/src/compiler/js-call-reducer.cc
+index cdb4039217d3550bc3b4335b35685453f5a8bd4b..4fa73451c9381fbf28b37bfebf226f20ac78049f 100644
+--- a/src/compiler/js-call-reducer.cc
++++ b/src/compiler/js-call-reducer.cc
+@@ -3643,18 +3643,28 @@ Reduction JSCallReducer::ReduceObjectPrototypeHasOwnProperty(Node* node) {
+   // is no observable side effect between the {JSForInNext} and the
+   // {JSCall} to Object.prototype.hasOwnProperty.
+   //
+-  // Also note that it's safe to look through the {JSToObject}, since the
+-  // Object.prototype.hasOwnProperty does an implicit ToObject anyway, and
+-  // these operations are not observable.
++  // Looking through {JSToObject(receiver)} is only valid when {receiver} is a
++  // JSReceiver; for primitives, {JSToObject} allocates a distinct wrapper.
+   if (name->opcode() == IrOpcode::kJSForInNext) {
+     JSForInNextNode n(name);
+     if (n.Parameters().mode() != ForInMode::kGeneric) {
+       Node* object = n.receiver();
+       Node* cache_type = n.cache_type();
+-      if (object->opcode() == IrOpcode::kJSToObject) {
+-        object = NodeProperties::GetValueInput(object, 0);
++      bool check_receiver = false;
++      if (object->opcode() == IrOpcode::kJSToObject &&
++          NodeProperties::GetValueInput(object, 0) == receiver) {
++        if (!NodeProperties::CanBePrimitive(broker(), receiver, effect)) {
++          object = receiver;
++        } else if (ToObjectModeOf(object->op()) == ToObjectMode::kForInOrWith) {
++          object = receiver;
++          check_receiver = true;
++        }
+       }
+       if (object == receiver) {
++        if (check_receiver) {
++          receiver = effect = graph()->NewNode(simplified()->CheckReceiver(),
++                                               receiver, effect, control);
++        }
+         // No need to repeat the map check if we can prove that there's no
+         // observable side effect between {effect} and {name].
+         if (!NodeProperties::NoObservableSideEffectBetween(effect, name)) {
+diff --git a/src/compiler/js-native-context-specialization.cc b/src/compiler/js-native-context-specialization.cc
+index 9190169778bdb40c4bc6bbfa166f153b2729f0f3..63e35c4a21c3b878dd473225a18eb51bec265107 100644
+--- a/src/compiler/js-native-context-specialization.cc
++++ b/src/compiler/js-native-context-specialization.cc
+@@ -2923,9 +2923,8 @@ Reduction JSNativeContextSpecialization::ReduceJSLoadPropertyWithEnumeratedKey(
+   //       |  |
+   //   JSLoadProperty (insufficient feedback)
+ 
+-  // Also note that it's safe to look through the {JSToObject}, since the
+-  // [[Get]] operation does an implicit ToObject anyway, and these operations
+-  // are not observable.
++  // Looking through {JSToObject(receiver)} is only valid when {receiver} is a
++  // JSReceiver; for primitives, {JSToObject} allocates a distinct wrapper.
+ 
+   DCHECK_EQ(IrOpcode::kJSLoadProperty, node->opcode());
+   Node* receiver = NodeProperties::GetValueInput(node, 0);
+@@ -2940,11 +2939,23 @@ Reduction JSNativeContextSpecialization::ReduceJSLoadPropertyWithEnumeratedKey(
+   Node* object = name.receiver();
+   Node* cache_type = name.cache_type();
+   Node* index = name.index();
+-  if (object->opcode() == IrOpcode::kJSToObject) {
+-    object = NodeProperties::GetValueInput(object, 0);
++  bool check_receiver = false;
++  if (object->opcode() == IrOpcode::kJSToObject &&
++      NodeProperties::GetValueInput(object, 0) == receiver) {
++    if (!NodeProperties::CanBePrimitive(broker(), receiver, Effect{effect})) {
++      object = receiver;
++    } else if (ToObjectModeOf(object->op()) == ToObjectMode::kForInOrWith) {
++      object = receiver;
++      check_receiver = true;
++    }
+   }
+   bool speculating_object_is_receiver = false;
+-  if (object != receiver) {
++  if (object == receiver) {
++    if (check_receiver) {
++      receiver = effect = graph()->NewNode(simplified()->CheckReceiver(),
++                                           receiver, effect, control);
++    }
++  } else {
+     JSLoadPropertyNode n(node);
+     PropertyAccess const& p = n.Parameters();
+ 
+@@ -2952,9 +2963,10 @@ Reduction JSNativeContextSpecialization::ReduceJSLoadPropertyWithEnumeratedKey(
+         FeedbackSource(p.feedback()), AccessMode::kLoad, std::nullopt,
+         v8_flags.homomorphic_ic);
+     // When the feedback is uninitialized, it is either a load from a
+-    // {GetEnumeratedKeyedProperty} which always hits the enum cache, or a keyed
+-    // load that had never been reached. In either case, we can check the map
+-    // of the receiver and use the enum cache if the map match the {cache_type}.
++    // {GetEnumeratedKeyedProperty} which always hits the enum cache, or a
++    // keyed load that had never been reached. In either case, we can check
++    // the map of the receiver and use the enum cache if the map match the
++    // {cache_type}.
+     if (feedback.kind() != ProcessedFeedback::kInsufficient) {
+       return NoChange();
+     }
+diff --git a/src/compiler/js-operator.cc b/src/compiler/js-operator.cc
+index 519746a3d668614746bf26953fe9190dfe2a1f5d..2d049f4426e32823b6aa8b26541580253b0a2721 100644
+--- a/src/compiler/js-operator.cc
++++ b/src/compiler/js-operator.cc
+@@ -782,6 +782,23 @@ size_t hash_value(ForOfNextParameters const& p) {
+   return FeedbackSource::Hash()(p.callFeedback());
+ }
+ 
++size_t hash_value(ToObjectMode mode) { return static_cast<uint8_t>(mode); }
++
++std::ostream& operator<<(std::ostream& os, ToObjectMode mode) {
++  switch (mode) {
++    case ToObjectMode::kExplicit:
++      return os << "Explicit";
++    case ToObjectMode::kForInOrWith:
++      return os << "ForInOrWith";
++  }
++  UNREACHABLE();
++}
++
++ToObjectMode ToObjectModeOf(const Operator* op) {
++  DCHECK_EQ(IrOpcode::kJSToObject, op->opcode());
++  return OpParameter<ToObjectMode>(op);
++}
++
+ size_t hash_value(ForInMode const& mode) { return static_cast<uint8_t>(mode); }
+ 
+ std::ostream& operator<<(std::ostream& os, ForInMode const& mode) {
+@@ -886,7 +903,6 @@ Type JSWasmCallNode::TypeForWasmReturnKind(wasm::ValueKind kind) {
+   V(ToBigInt, Operator::kNoProperties, 1, 1)                             \
+   V(ToBigIntConvertNumber, Operator::kNoProperties, 1, 1)                \
+   V(ToNumeric, Operator::kNoProperties, 1, 1)                            \
+-  V(ToObject, Operator::kFoldable, 1, 1)                                 \
+   V(ToString, Operator::kNoProperties, 1, 1)                             \
+   V(Create, Operator::kNoProperties, 2, 1)                               \
+   V(CreateIterResultObject, Operator::kEliminatable, 2, 1)               \
+@@ -933,6 +949,14 @@ struct JSOperatorGlobalCache final {
+   Name##Operator k##Name##Operator;
+   CACHED_OP_LIST(CACHED_OP)
+ #undef CACHED_OP
++
++  struct ToObjectOperator final : public Operator1<ToObjectMode> {
++    explicit ToObjectOperator(ToObjectMode mode)
++        : Operator1<ToObjectMode>(IrOpcode::kJSToObject, Operator::kFoldable,
++                                  "JSToObject", 1, 1, 1, 1, 1, 2, mode) {}
++  };
++  ToObjectOperator kToObjectExplicitOperator{ToObjectMode::kExplicit};
++  ToObjectOperator kToObjectForInOrWithOperator{ToObjectMode::kForInOrWith};
+ };
+ 
+ namespace {
+@@ -949,6 +973,16 @@ JSOperatorBuilder::JSOperatorBuilder(Zone* zone)
+ CACHED_OP_LIST(CACHED_OP)
+ #undef CACHED_OP
+ 
++const Operator* JSOperatorBuilder::ToObject(ToObjectMode mode) {
++  switch (mode) {
++    case ToObjectMode::kExplicit:
++      return &cache_.kToObjectExplicitOperator;
++    case ToObjectMode::kForInOrWith:
++      return &cache_.kToObjectForInOrWithOperator;
++  }
++  UNREACHABLE();
++}
++
+ #define UNARY_OP(JSName, Name)                                                \
+   const Operator* JSOperatorBuilder::Name(FeedbackSource const& feedback) {   \
+     FeedbackParameter parameters(feedback);                                   \
+diff --git a/src/compiler/js-operator.h b/src/compiler/js-operator.h
+index 156e4b31110b46666f91eb36734860a81dc12596..05417768f921210438d1e3c58b3345e30fbe91c5 100644
+--- a/src/compiler/js-operator.h
++++ b/src/compiler/js-operator.h
+@@ -933,6 +933,18 @@ std::ostream& operator<<(std::ostream&, ForOfNextParameters const&);
+ 
+ const ForOfNextParameters& ForOfNextParametersOf(const Operator* op);
+ 
++// Distinguishes explicit ToObject conversions (e.g. Object(x), where a boxed
++// primitive wrapper can escape and acquire own properties) from implicit
++// Bytecode::kToObject conversions emitted for for..in / with statements.
++enum class ToObjectMode : uint8_t {
++  kExplicit,
++  kForInOrWith,
++};
++size_t hash_value(ToObjectMode);
++V8_EXPORT_PRIVATE std::ostream& operator<<(std::ostream&, ToObjectMode);
++V8_EXPORT_PRIVATE ToObjectMode ToObjectModeOf(const Operator* op)
++    V8_WARN_UNUSED_RESULT;
++
+ enum class ForInMode : uint8_t {
+   kUseEnumCacheKeysAndIndices,
+   kUseEnumCacheKeys,
+@@ -1059,7 +1071,8 @@ class V8_EXPORT_PRIVATE JSOperatorBuilder final
+   const Operator* ToBigInt();
+   const Operator* ToBigIntConvertNumber();
+   const Operator* ToNumeric();
+-  const Operator* ToObject();
++  const Operator* ToObject() { return ToObject(ToObjectMode::kExplicit); }
++  const Operator* ToObject(ToObjectMode mode);
+   const Operator* ToString();
+ 
+   const Operator* Create();
+diff --git a/test/mjsunit/compiler/regress-585624823.js b/test/mjsunit/compiler/regress-585624823.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff3ac1aee1d6fb80161968ab757609c0f4fa12b1
+--- /dev/null
++++ b/test/mjsunit/compiler/regress-585624823.js
+@@ -0,0 +1,80 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax --turbofan
++
++// Pre-initialize the transition map and EnumCache on Number wrappers so the
++// first call to each test function below records fast enum-cache feedback.
++{
++  const warm = Object(0);
++  warm.own = 42;
++  for (const k in warm) {
++  }
++}
++
++function readField(x) {
++  const n = Number(x);
++  const w = Object(n);
++  w.own = 42;
++  for (const k in w) return n[k];
++}
++
++%PrepareFunctionForOptimization(readField);
++assertEquals(undefined, readField(7));
++assertEquals(undefined, readField(1.1));
++%OptimizeFunctionOnNextCall(readField);
++assertEquals(undefined, readField(7));
++assertEquals(undefined, readField(1.1));
++assertOptimized(readField);
++
++function readFieldCold(x, load) {
++  const n = Number(x);
++  const w = Object(n);
++  w.own = 42;
++  for (const k in w) {
++    if (load) return n[k];
++  }
++}
++
++%PrepareFunctionForOptimization(readFieldCold);
++assertEquals(undefined, readFieldCold(7, false));
++assertEquals(undefined, readFieldCold(1.1, false));
++%OptimizeFunctionOnNextCall(readFieldCold);
++assertEquals(undefined, readFieldCold(7, true));
++%OptimizeFunctionOnNextCall(readFieldCold);
++assertEquals(undefined, readFieldCold(1.1, true));
++
++function hasField(x) {
++  const n = Number(x);
++  const w = Object(n);
++  w.own = 42;
++  for (const k in w) {
++    return Object.prototype.hasOwnProperty.call(n, k);
++  }
++}
++
++%PrepareFunctionForOptimization(hasField);
++assertFalse(hasField(7));
++assertFalse(hasField(1.1));
++%OptimizeFunctionOnNextCall(hasField);
++assertFalse(hasField(7));
++assertFalse(hasField(1.1));
++assertOptimized(hasField);
++
++function readWrapper(x) {
++  const n = Number(x);
++  const w = Object(n);
++  w.own = 42;
++  for (const k in w) {
++    if (Object.prototype.hasOwnProperty.call(w, k)) return w[k];
++  }
++}
++
++%PrepareFunctionForOptimization(readWrapper);
++assertEquals(42, readWrapper(7));
++assertEquals(42, readWrapper(1.1));
++%OptimizeFunctionOnNextCall(readWrapper);
++assertEquals(42, readWrapper(7));
++assertEquals(42, readWrapper(1.1));
++assertOptimized(readWrapper);

@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ted Meyer <tmathmeyer@chromium.org>
+Date: Wed, 4 Nov 2026 13:30:41 -0800
+Subject: [HLS] Disallow http -> data url redirection
+
+There is no safe way to allow this. Data URIs that are specified
+directly in the manifest do not get initialized and would not be subject
+to failure.
+
+Bug: 580846503
+Change-Id: Ie3603fe448cf948d70368e78b33d41b4cd34380b
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8717930
+Reviewed-by: Dale Curtis <dalecurtis@chromium.org>
+Commit-Queue: Ted (Chromium) Meyer <tmathmeyer@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1735671}
+
+Electron adaptation notes (44-x-y): media/filters/hls_data_source_provider_impl.cc hand-ported to this branch's HlsDataSourceProviderImpl: the redirected URL is read via DataSource::GetUrlAfterRedirects() (GetUrlDataOrigin() does not exist here), the empty-URL error keeps the branch's {ReadStatus::Codes::kError, "Invalid security origin for non-existent URL"} result and the file:// error keeps the branch's ReadResult(ReadStatus::Codes::kError, HlsDemuxerStatus{kInvalidContentScheme}) form; the new data: redirect rejection reports base::unexpected(HlsDemuxerStatus::Codes::kNetworkReadError), the same form this function already uses for data URL failures on this branch, so the new RedirectToDataUrlIsDisallowed unittest applies unchanged. Control flow (early return on empty URL, reject data: scheme, reject file: scheme, then TrackOrigin/SetPostRedirectUri) matches upstream. Build adaptation: HlsDataSourceProvider::ReadResult on this branch is still ReadStatus::Or<std::unique_ptr<HlsDataSourceStream>> (M156+ switched it to base::expected), so the new data: redirect rejection reports ReadResult(ReadStatus::Codes::kError, HlsDemuxerStatus{HlsDemuxerStatus::Codes::kNetworkReadError}) instead of base::unexpected(kNetworkReadError); the new unit test still compares against HlsDemuxerStatus::Codes::kNetworkReadError (media_unittests are not built by Electron).
+
+diff --git a/media/filters/hls_data_source_provider_impl.cc b/media/filters/hls_data_source_provider_impl.cc
+index b437dab59b01087c30b7e59c3edc7a4e3f792185..491633eabe92c6860bdce3d72194ae0932053d8f 100644
+--- a/media/filters/hls_data_source_provider_impl.cc
++++ b/media/filters/hls_data_source_provider_impl.cc
+@@ -229,35 +229,45 @@ void HlsDataSourceProviderImpl::DataSourceInitialized(
+       stream->set_did_redirect();
+     }
+     const auto& response_uri = it->second->GetUrlAfterRedirects();
+-    if (!response_uri.is_empty()) {
+-      if (!response_uri.SchemeIs("data")) {
+-        stream->TrackOrigin(url::Origin::Create(response_uri));
+-      }
+-      if (response_uri.SchemeIs("file")) {
+-        // For a base page loaded via the file:// protocol, the chrome network
+-        // stack allows media content loaded directly via src=, but for security
+-        // reasons, does not allow arbitrary reads from other file:// urls (ie,
+-        // via JS using `fetch()`).
+-        // Since HLS provides the ability to play local manifests with variable
+-        // substitution, a file:// hosted playlist could theoretically make
+-        // range requests to any arbitrary other file:// uri and test for
+-        // playback.
+-
+-        // As a result, the only thing we can do is block HLS from using the
+-        // file:// protocol entirely.
+-        std::move(callback).Run(ReadResult(
+-            ReadStatus::Codes::kError,
+-            HlsDemuxerStatus{HlsDemuxerStatus::Codes::kInvalidContentScheme}));
+-        TRACE_EVENT_END("media", GetTracingTrack(this));
+-        return;
+-      }
+-      stream->SetPostRedirectUri(response_uri);
+-    } else {
++    if (response_uri.is_empty()) {
+       std::move(callback).Run({ReadStatus::Codes::kError,
+                                "Invalid security origin for non-existent URL"});
+       TRACE_EVENT_END("media", GetTracingTrack(this));
+       return;
+     }
++
++    if (response_uri.SchemeIs(url::kDataScheme)) {
++      // An HlsDataSourceStream created directly from a data url does not use
++      // this asynchronous initialization process, which means that this data
++      // url response was provided by an http redirect, which is not allowed.
++      std::move(callback).Run(
++          ReadResult(ReadStatus::Codes::kError,
++                     HlsDemuxerStatus{HlsDemuxerStatus::Codes::kNetworkReadError}));
++      TRACE_EVENT_END("media", GetTracingTrack(this));
++      return;
++    }
++
++    if (response_uri.SchemeIsFile()) {
++      // For a base page loaded via the file:// protocol, the chrome network
++      // stack allows media content loaded directly via src=, but for security
++      // reasons, does not allow arbitrary reads from other file:// urls (ie,
++      // via JS using `fetch()`).
++      // Since HLS provides the ability to play local manifests with variable
++      // substitution, a file:// hosted playlist could theoretically make
++      // range requests to any arbitrary other file:// uri and test for
++      // playback.
++
++      // As a result, the only thing we can do is block HLS from using the
++      // file:// protocol entirely.
++      std::move(callback).Run(ReadResult(
++          ReadStatus::Codes::kError,
++          HlsDemuxerStatus{HlsDemuxerStatus::Codes::kInvalidContentScheme}));
++      TRACE_EVENT_END("media", GetTracingTrack(this));
++      return;
++    }
++
++    stream->TrackOrigin(url::Origin::Create(response_uri));
++    stream->SetPostRedirectUri(response_uri);
+   }
+ 
+   if (stream->SecurityInfo().HasIncompatibleRangeAndOrigin()) {
+diff --git a/media/filters/hls_data_source_provider_impl_unittest.cc b/media/filters/hls_data_source_provider_impl_unittest.cc
+index bfb1b0e269cf93ae495365b9cdf246fa1b2a0e96..b83f1432216b601aba2373c1f6f5b7cf57eac481 100644
+--- a/media/filters/hls_data_source_provider_impl_unittest.cc
++++ b/media/filters/hls_data_source_provider_impl_unittest.cc
+@@ -391,4 +391,30 @@ TEST_F(HlsDataSourceProviderImplUnittest, ReadFromDataUrl) {
+   EXPECT_TRUE(error_complete);
+ }
+ 
++TEST_F(HlsDataSourceProviderImplUnittest, RedirectToDataUrlIsDisallowed) {
++  HlsDataSourceProvider::UrlDataSegment segment(GURL("http://example.com"),
++                                                std::nullopt);
++
++  {
++    MockDataSourceFactory::DataSourceBehavior params;
++    params.original_uri = GURL("http://example.com");
++    params.redirect_uri = "data:text/plain;base64,SGVsbG8sIFdvcmxkIQ==";
++    factory_->Expect(std::move(params));
++  }
++
++  bool has_error = false;
++  impl_->ReadFromUrl(
++      std::move(segment),
++      base::BindOnce(
++          [](bool* error_canary, HlsDataSourceProvider::ReadResult result) {
++            ASSERT_FALSE(result.has_value());
++            EXPECT_EQ(result.error(),
++                      HlsDemuxerStatus::Codes::kNetworkReadError);
++            *error_canary = true;
++          },
++          &has_error));
++  task_environment_.RunUntilIdle();
++  EXPECT_TRUE(has_error);
++}
++
+ }  // namespace media

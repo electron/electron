@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lokbondo Kung <lokokung@google.com>
+Date: Fri, 6 Nov 2026 08:21:42 -0800
+Subject: [native] Acquire leftover pending fences after flushing in EndAccess.
+
+- Prior to this change, SharedResourceMemory::EndAccess acquired the
+  pending BeginAccess fences that weren't waited on yet before flushing
+  the commands using the resource. Backends that only acquire and wait
+  on the pending fences when commands are submitted (e.g. D3D12 in
+  SynchronizeTextureBeforeUse, Vulkan in OnBeforeSubmit) then found no
+  fences when EndAccess flushed commands that were recorded but not yet
+  submitted (e.g. a queue.writeTexture in a passive pending context),
+  so those commands did not wait on the previous producer.
+- This change acquires the leftover pending fences after flushing, and
+  removes the now redundant SynchronizeTextureBeforeUse call in the
+  D3D12 CopyFromStagingToTextureImpl which worked around this issue.
+
+Bug: 577360270
+Change-Id: I37a8fe7305365d2075bfb940a14c003ff92c5977
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/356855
+Auto-Submit: Loko Kung <lokokung@google.com>
+Reviewed-by: Corentin Wallez <cwallez@chromium.org>
+Commit-Queue: Corentin Wallez <cwallez@chromium.org>
+
+diff --git a/src/dawn/native/SharedResourceMemory.cpp b/src/dawn/native/SharedResourceMemory.cpp
+index 3d8bc744db580e46fd79ef2e2d60caf02c23e140..08e38285b6c0db867a6b6f0c9405f958d9e46b71 100644
+--- a/src/dawn/native/SharedResourceMemory.cpp
++++ b/src/dawn/native/SharedResourceMemory.cpp
+@@ -304,12 +304,6 @@ MaybeError SharedResourceMemory::EndAccess(Resource* resource, EndAccessState* s
+     }
+ 
+     PendingFenceList fenceList;
+-    // The state transitions to NotAccessed if the exclusive access ends, or the last concurrent
+-    // read ends. When this occurs, acquire any pending fences that may remain. This occurs if
+-    // the accesses never acquired them.
+-    if (mContents->mSharedResourceAccessState == SharedResourceAccessState::NotAccessed) {
+-        mContents->AcquirePendingFences(&fenceList);
+-    }
+ 
+     DAWN_CHECK(!resource->IsError());
+     ExecutionSerial lastUsageSerial = resource->OnEndAccess();
+@@ -336,6 +330,18 @@ MaybeError SharedResourceMemory::EndAccess(Resource* resource, EndAccessState* s
+         }
+     }
+ 
++    // The state transitions to NotAccessed if the exclusive access ends, or the last concurrent
++    // read ends. When this occurs, acquire any pending fences that may remain. This occurs if
++    // the accesses never acquired them. Note that this must happen after EndAccessInternal, which
++    // flushes the commands using the resource, since backends may only acquire and wait on the
++    // pending fences when those commands are submitted. Otherwise, the fences would be returned
++    // here without the submitted commands waiting on them.
++    if (mContents->mSharedResourceAccessState == SharedResourceAccessState::NotAccessed) {
++        PendingFenceList pendingFences;
++        mContents->AcquirePendingFences(&pendingFences);
++        fenceList.insert(fenceList.end(), pendingFences.begin(), pendingFences.end());
++    }
++
+     // Copy the fences to the output state.
+     if (size_t fenceCount = fenceList.size()) {
+         auto fences = HeapArray<SharedFenceBase*>(fenceCount);
+diff --git a/src/dawn/native/d3d12/DeviceD3D12.cpp b/src/dawn/native/d3d12/DeviceD3D12.cpp
+index 06b1aed8ca3af6ea2dd17259dccc2f1790c12041..5eb990043b60ff77606d5d91669c4f12ae14ed0d 100644
+--- a/src/dawn/native/d3d12/DeviceD3D12.cpp
++++ b/src/dawn/native/d3d12/DeviceD3D12.cpp
+@@ -595,7 +595,6 @@ MaybeError Device::CopyFromStagingToTextureImpl(BufferBase* source,
+         ToBackend(GetQueue())->GetPendingCommandContext(QueueBase::SubmitMode::Passive);
+ 
+     Texture* texture = ToBackend(dst.texture.Get());
+-    DAWN_TRY(texture->SynchronizeTextureBeforeUse(commandContext));
+ 
+     SubresourceRange range = GetSubresourcesAffectedByCopy(dst, copySizePixels);
+     if (IsCompleteSubresourceCopiedTo(texture, copySizePixels, dst.mipLevel, dst.aspect)) {

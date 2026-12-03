@@ -1,0 +1,566 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julia Lavrova <jlavrova@google.com>
+Date: Mon, 9 Nov 2026 04:29:18 +0000
+Subject: [SkScalerContext] Harden mask-filtered getImage
+
+When a mask filter is set, SkScalerContext::getImage regenerates the
+unfiltered glyph via a second makeGlyph() load whose path availability,
+mask format, or bounds may diverge from origGlyph when a font scaler
+retains state across glyph loads (such as FreeType Type 1 or TrueType).
+In that path, getImage previously inspected origGlyph's stale path and
+format during path rasterization, aborted or overflowed sub-byte rows
+when formats diverged or were not 1-byte-per-pixel, rejected overlapping
+kSDF_Format masks, and multiplied clipped row counts by 3 instead of
+stepping and clearing all three full k3D_Format planes.
+
+Delegate path rasterization to generateImageFromPath(*unfilteredGlyph,
+...), require matching 1-byte-per-pixel formats (kA8, k3D, or kSDF)
+before copying the filtered overlap, zero origGlyph.imageSize() when
+clipping, and step k3D_Format planes by their unclipped
+computeImageSize() strides.
+
+Without the fix, SkScalerContext_GetImageMaskFormatMismatchAndSubByte
+crashes under ASAN with use-after-poison (64-byte write past an 80-byte
+kBW_Format buffer) and aborts on srcMask.fFormat == origGlyph.fMaskFormat;
+SkScalerContext_GetImageClipped3DAndSDF fails 140 assertions on unzeroed
+k3D_Format planes and corrupted plane strides; and
+SkScalerContext_GetImageFromPathDivergence aborts with SIGILL in
+GenerateImageFromPath on kARGB32_Format.
+
+Tested:
+- Skia dm --src tests --nogpu -m SkStrike SkScalerContext DistanceField
+  Blur Emboss: 32/32 passed in Debug and Release+ASAN (Linux x86_64,
+  Clang 22.1.0, FreeType)
+- Flutter Engine txt_benchmarks A/B (20 interleaved rounds, Release,
+  Linux x86_64, FreeType): NEUTRAL (JustifyLayout 0.9952
+  [0.9861, 1.0149]; LongLayout 0.9888 [0.9800, 0.9986]; ShortLayout
+  0.9831 [0.9699, 0.9969]; TextBigO/1024 1.0059 [0.9952, 1.0159])
+- Chromium component build with patched third_party/skia (Release with
+  DCHECKs, Linux x86_64, Clang 24.0.0git, FreeType/Fontations):
+  skia_unittests (79/79 passed) and blink_platform_unittests
+  --gtest_filter="*Font*:*Glyph*" (255/256 passed, 1 skipped for
+  missing Noto Nastaliq Urdu font)
+- Skia trybots (all green):
+  Test-Ubuntu24.04-Clang-GCE-CPU-AVX2-x86_64-Debug-All-ASAN
+  Test-Mac14-Clang-MacMini8.1-CPU-AVX2-x86_64-Debug-All-NativeFonts_Fontations
+- Canary-G3: google3 CheckTestsSkia and CheckSkiaDependents passed;
+  CheckTestsSkiaDependents had 4 infra aborts and 1 failure in a YouTube
+  RPC error-space test with no Skia frames that fails the same way on
+  an unrelated canary
+- Canary-Chromium: 55 of 59 Chromium CQ builders passed; the 4 failures
+  are ios-simulator patch-apply errors in bot_update
+- Not tested: Windows DirectWrite and Android NDK font backends; GPU
+  rendering trybots
+
+Bug: chromium:574221666, chromium:574236375, chromium:576811175
+Assisted-by: Gemini 4 Carbon (High)
+Change-Id: I2aaf5e4636b7ea8118ce56a3326bdd89c41b1161
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1421656
+Reviewed-by: Alexis Cruz-Ayala <alexisdavidc@google.com>
+Commit-Queue: Julia Lavrova <jlavrova@google.com>
+
+diff --git a/src/core/SkScalerContext.cpp b/src/core/SkScalerContext.cpp
+index 919015e9f9baf219f90eb25af0081a396b4ad7d4..1d1338772c864580ae77ff9e05ad2b47a5eb4cad 100644
+--- a/src/core/SkScalerContext.cpp
++++ b/src/core/SkScalerContext.cpp
+@@ -606,6 +606,9 @@ void SkScalerContext::GenerateImageFromPath(
+     }
+ }
+ 
++// Rasterizes or path-renders origGlyph into its pre-allocated origGlyph.fImage buffer, applying
++// fMaskFilter if set by regenerating the unfiltered glyph, filtering it, and clipping or zeroing
++// origGlyph.fImage when consecutive loads diverge
+ void SkScalerContext::getImage(const SkGlyph& origGlyph) {
+     SkASSERT(origGlyph.fAdvancesBoundsFormatAndInitialPathDone);
+ 
+@@ -641,25 +644,16 @@ void SkScalerContext::getImage(const SkGlyph& origGlyph) {
+         unfilteredGlyph = &tmpGlyph;
+     }
+ 
++    // Inspect unfilteredGlyph's reloaded path and format rather than origGlyph's initial load,
++    // since consecutive makeGlyph() loads may diverge in path availability, bounds, or format
+     if (!fGenerateImageFromPath) {
+         generateImage(*unfilteredGlyph, unfilteredGlyph->fImage);
+     } else {
+-        SkASSERT(origGlyph.setPathHasBeenCalled());
+-        const SkPath* devPath = origGlyph.path();
+-
+-        if (!devPath) {
++        SkASSERT(unfilteredGlyph->setPathHasBeenCalled());
++        if (!unfilteredGlyph->path()) {
+             generateImage(*unfilteredGlyph, unfilteredGlyph->fImage);
+         } else {
+-            SkMaskBuilder mask(static_cast<uint8_t*>(unfilteredGlyph->fImage),
+-                               unfilteredGlyph->iRect(), unfilteredGlyph->rowBytes(),
+-                               unfilteredGlyph->maskFormat());
+-            SkASSERT(SkMask::kARGB32_Format != origGlyph.fMaskFormat);
+-            SkASSERT(SkMask::kARGB32_Format != mask.fFormat);
+-            const bool doBGR = SkToBool(fRec.fFlags & SkScalerContext::kLCD_BGROrder_Flag);
+-            const bool doVert = SkToBool(fRec.fFlags & SkScalerContext::kLCD_Vertical_Flag);
+-            const bool a8LCD = SkToBool(fRec.fFlags & SkScalerContext::kGenA8FromLCD_Flag);
+-            const bool hairline = origGlyph.pathIsHairline();
+-            GenerateImageFromPath(mask, *devPath, fPreBlend, doBGR, doVert, a8LCD, hairline);
++            this->generateImageFromPath(*unfilteredGlyph, unfilteredGlyph->fImage);
+         }
+     }
+ 
+@@ -693,19 +687,28 @@ void SkScalerContext::getImage(const SkGlyph& origGlyph) {
+             memcpy(srcMask.image(), unfilteredGlyph->fImage, imageSize);
+         }
+ 
+-        SkASSERT_RELEASE(srcMask.fFormat == origGlyph.fMaskFormat);
+         SkMaskBuilder dstMask = SkMaskBuilder(static_cast<uint8_t*>(origGlyph.fImage),
+                                               origGlyph.iRect(), origGlyph.rowBytes(),
+                                               origGlyph.maskFormat());
+         SkIRect origBounds = dstMask.fBounds;
+ 
+-        // If the unfiltered and the filtered bounds diverged so far that they do not
+-        // overlap, there is nothing valid to copy; leave origGlyph's image cleared
+-        if (!SkIRect::Intersects(srcMask.fBounds, dstMask.fBounds)) {
++        // The clipping and row-copy below assumes matching 1-byte-per-pixel masks (kA8, k3D,
++        // or kSDF); if consecutive loads diverged in format, are not 1-byte-per-pixel, or do
++        // not overlap, clear origGlyph's image and bail out
++        const bool isBytePerPixelFormat = srcMask.fFormat == SkMask::kA8_Format ||
++                                          srcMask.fFormat == SkMask::k3D_Format ||
++                                          srcMask.fFormat == SkMask::kSDF_Format;
++        if (srcMask.fFormat != origGlyph.fMaskFormat || !isBytePerPixelFormat ||
++            !SkIRect::Intersects(srcMask.fBounds, dstMask.fBounds)) {
+             sk_bzero(origGlyph.fImage, origGlyph.imageSize());
+             return;
+         }
+ 
++        // Capture full single-plane byte strides before fBounds is clipped to the intersection
++        const size_t srcPlaneBytes = srcMask.computeImageSize();
++        const size_t dstPlaneBytes = dstMask.computeImageSize();
++        SkASSERT(srcPlaneBytes > 0 && dstPlaneBytes > 0);
++
+         // Find the intersection of src and dst while updating the fImages.
+         if (srcMask.fBounds.fTop < dstMask.fBounds.fTop) {
+             int32_t topDiff = dstMask.fBounds.fTop - srcMask.fBounds.fTop;
+@@ -752,20 +755,22 @@ void SkScalerContext::getImage(const SkGlyph& origGlyph) {
+         const uint8_t* src = srcMask.fImage;
+         uint8_t* dst = dstMask.image();
+ 
+-        if (SkMask::k3D_Format == srcMask.fFormat) {
+-            // we have to copy 3 times as much
+-            height *= 3;
+-        }
+-
+-        // If not filling the full original glyph, clear it out first.
++        // Clear all planes (including k3D_Format's multiply and add planes) when clipping
+         if (dstMask.fBounds != origBounds) {
+-            sk_bzero(origGlyph.fImage, origGlyph.fHeight * origGlyph.rowBytes());
++            sk_bzero(origGlyph.fImage, origGlyph.imageSize());
+         }
+ 
+-        while (--height >= 0) {
+-            memcpy(dst, src, width);
+-            src += srcRB;
+-            dst += dstRB;
++        // k3D_Format stores 3 full planes of computeImageSize() bytes each, so step each plane
++        // from its unclipped plane base rather than multiplying the clipped row count by 3
++        const int planes = (SkMask::k3D_Format == srcMask.fFormat) ? 3 : 1;
++        for (int plane = 0; plane < planes; ++plane) {
++            const uint8_t* planeSrc = src + plane * srcPlaneBytes;
++            uint8_t* planeDst = dst + plane * dstPlaneBytes;
++            for (int y = 0; y < height; ++y) {
++                memcpy(planeDst, planeSrc, width);
++                planeSrc += srcRB;
++                planeDst += dstRB;
++            }
+         }
+     }
+ }
+diff --git a/tests/SkStrikeTest.cpp b/tests/SkStrikeTest.cpp
+index 77d9ede64d34cbc17a951299195bc77feae35e99..af9d4f2dfa5c55491920e2ce9bf2a192f1c75832 100644
+--- a/tests/SkStrikeTest.cpp
++++ b/tests/SkStrikeTest.cpp
+@@ -37,7 +37,9 @@
+ #include "src/core/SkTaskGroup.h"
+ #include "src/core/SkWriteBuffer.h"
+ #include "src/core/SkZip.h"
++#include "src/effects/SkEmbossMaskFilter.h"
+ #include "src/text/StrikeForGPU.h"
++#include "src/text/gpu/SDFMaskFilter.h"
+ #include "tests/Test.h"
+ #include "tools/ToolUtils.h"
+ #include "tools/fonts/FontToolUtils.h"
+@@ -50,6 +52,7 @@
+ #include <functional>
+ #include <initializer_list>
+ #include <memory>
++#include <optional>
+ #include <tuple>
+ #include <vector>
+ 
+@@ -385,3 +388,370 @@ DEF_TEST(SkScalerContext_GetImageNonDeterministicBounds, reporter) {
+     }
+ }
+ 
++namespace {
++// Creates a synthetic typeface whose first and subsequent glyph metric queries return
++// caller-specified bounds, mask formats, and optional outline paths, while generateImage() fills
++// raster glyph buffers with 0xAA
++sk_sp<SkTypeface> make_sequenced_typeface(SkRect firstBounds,
++                                          SkMask::Format firstFormat,
++                                          SkRect secondBounds,
++                                          SkMask::Format secondFormat,
++                                          std::optional<SkPath> firstPath = std::nullopt,
++                                          std::optional<SkPath> secondPath = std::nullopt) {
++    class SequencedTypeface final : public TestEmptyTypeface {
++    public:
++        SequencedTypeface(SkRect firstBounds,
++                          SkMask::Format firstFormat,
++                          SkRect secondBounds,
++                          SkMask::Format secondFormat,
++                          std::optional<SkPath> firstPath,
++                          std::optional<SkPath> secondPath)
++                : fFirstBounds(firstBounds)
++                , fFirstFormat(firstFormat)
++                , fSecondBounds(secondBounds)
++                , fSecondFormat(secondFormat)
++                , fFirstPath(std::move(firstPath))
++                , fSecondPath(std::move(secondPath)) {}
++
++    protected:
++        std::unique_ptr<SkScalerContext> onCreateScalerContext(
++                const SkScalerContextEffects& effects, const SkDescriptor* desc) const override {
++            class ScalerContext final : public SkScalerContext {
++            public:
++                ScalerContext(SequencedTypeface& tf,
++                              const SkScalerContextEffects& effects,
++                              const SkDescriptor* desc)
++                        : SkScalerContext(tf, effects, desc), fTypeface(tf) {}
++
++            protected:
++                GlyphMetrics generateMetrics(const SkGlyph&, SkArenaAlloc*) override {
++                    const bool isFirst = (fMetricsCallCount++ == 0);
++                    GlyphMetrics mx(isFirst ? fTypeface.fFirstFormat : fTypeface.fSecondFormat);
++                    const std::optional<SkPath>& path =
++                            isFirst ? fTypeface.fFirstPath : fTypeface.fSecondPath;
++                    if (path.has_value()) {
++                        mx.generatedPath = GeneratedPath{*path, false};
++                    } else {
++                        // Force the raster getImage() path instead of drawing from a glyph path
++                        mx.neverRequestPath = true;
++                    }
++                    mx.bounds = isFirst ? fTypeface.fFirstBounds : fTypeface.fSecondBounds;
++                    return mx;
++                }
++
++                void generateImage(const SkGlyph& glyph, void* imageBuffer) override {
++                    memset(imageBuffer, 0xAA, glyph.rowBytes() * glyph.height());
++                }
++
++                std::optional<GeneratedPath> generatePath(const SkGlyph&) override {
++                    return std::nullopt;
++                }
++
++                void generateFontMetrics(SkFontMetrics*) override {}
++
++            private:
++                const SequencedTypeface& fTypeface;
++                int fMetricsCallCount = 0;
++            };
++
++            return std::make_unique<ScalerContext>(
++                    *const_cast<SequencedTypeface*>(this), effects, desc);
++        }
++
++    private:
++        const SkRect fFirstBounds;
++        const SkMask::Format fFirstFormat;
++        const SkRect fSecondBounds;
++        const SkMask::Format fSecondFormat;
++        const std::optional<SkPath> fFirstPath;
++        const std::optional<SkPath> fSecondPath;
++    };
++
++    return sk_make_sp<SequencedTypeface>(firstBounds,
++                                         firstFormat,
++                                         secondBounds,
++                                         secondFormat,
++                                         std::move(firstPath),
++                                         std::move(secondPath));
++}
++}  // namespace
++
++// Verifies that getImage() zeroes the destination buffer instead of overflowing 1-bit rows
++// or aborting when consecutive glyph loads diverge in bounds or mask format under a mask filter
++DEF_TEST(SkScalerContext_GetImageMaskFormatMismatchAndSubByte, reporter) {
++    // 1-bit kBW_Format with a no-op blur (sigma 0.1) and wider second-load bounds: a byte-per-pixel
++    // fallback copy would write 64 bytes per row into 8-byte (64-bit) destination rows
++    {
++        sk_sp<SkTypeface> tf = make_sequenced_typeface(SkRect::MakeWH(64, 10),
++                                                       SkMask::kBW_Format,
++                                                       SkRect::MakeWH(72, 20),
++                                                       SkMask::kBW_Format);
++        SkFont font(tf, 16.0f);
++        font.setEdging(SkFont::Edging::kAlias);
++        SkPaint paint;
++        paint.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 0.1f));
++
++        SkStrikeSpec strikeSpec =
++                SkStrikeSpec::MakeMask(font,
++                                       paint,
++                                       SkSurfaceProps(0, kUnknown_SkPixelGeometry),
++                                       SkScalerContextFlags::kNone,
++                                       SkMatrix::I());
++        std::unique_ptr<SkScalerContext> context = strikeSpec.createScalerContext();
++
++        char storage[1024];
++        memset(storage, 0x5A, sizeof(storage));
++        SkArenaAlloc alloc(storage, sizeof(storage), 1024);
++        SkGlyph glyph = context->makeGlyph(SkPackedGlyphID((SkGlyphID)1), &alloc);
++        REPORTER_ASSERT(reporter, glyph.maskFormat() == SkMask::kBW_Format);
++        REPORTER_ASSERT(reporter, glyph.imageSize() > 0 && glyph.imageSize() == 80);
++        REPORTER_ASSERT(reporter, glyph.setImage(&alloc, context.get()));
++
++        const uint8_t* bytes = static_cast<const uint8_t*>(glyph.image());
++        for (size_t i = 0; i < glyph.imageSize(); ++i) {
++            REPORTER_ASSERT(reporter, bytes[i] == 0);
++        }
++    }
++
++    // filterMask() succeeds on initial kA8 bounds (setting origGlyph to k3D_Format), then rejects
++    // the second load's kBW_Format glyph, leaving srcMask.fFormat != origGlyph.fMaskFormat
++    {
++        SkEmbossMaskFilter::Light light{{1.0f, 1.0f, 1.0f}, 0, 128, 16};
++        sk_sp<SkTypeface> tf = make_sequenced_typeface(SkRect::MakeWH(10, 10),
++                                                       SkMask::kA8_Format,
++                                                       SkRect::MakeWH(10, 10),
++                                                       SkMask::kBW_Format);
++        SkFont font(tf, 16.0f);
++        SkPaint paint;
++        paint.setMaskFilter(SkEmbossMaskFilter::Make(1.0f, light));
++
++        SkStrikeSpec strikeSpec =
++                SkStrikeSpec::MakeMask(font,
++                                       paint,
++                                       SkSurfaceProps(0, kUnknown_SkPixelGeometry),
++                                       SkScalerContextFlags::kNone,
++                                       SkMatrix::I());
++        std::unique_ptr<SkScalerContext> context = strikeSpec.createScalerContext();
++
++        char storage[1024];
++        memset(storage, 0x5A, sizeof(storage));
++        SkArenaAlloc alloc(storage, sizeof(storage), 1024);
++        SkGlyph glyph = context->makeGlyph(SkPackedGlyphID((SkGlyphID)1), &alloc);
++        REPORTER_ASSERT(reporter, glyph.maskFormat() == SkMask::k3D_Format);
++        REPORTER_ASSERT(reporter, glyph.imageSize() > 0 && glyph.imageSize() == 300);
++        REPORTER_ASSERT(reporter, glyph.setImage(&alloc, context.get()));
++
++        const uint8_t* bytes = static_cast<const uint8_t*>(glyph.image());
++        for (size_t i = 0; i < glyph.imageSize(); ++i) {
++            REPORTER_ASSERT(reporter, bytes[i] == 0);
++        }
++    }
++}
++
++// Verifies that clipped mask-filtered glyphs zero all 3 k3D planes and step by per-plane strides,
++// while still copying overlapping 1-byte-per-pixel kSDF masks
++DEF_TEST(SkScalerContext_GetImageClipped3DAndSDF, reporter) {
++    {
++        SkEmbossMaskFilter::Light light{{1.0f, 1.0f, 1.0f}, 0, 128, 16};
++        sk_sp<SkTypeface> tf = make_sequenced_typeface(SkRect::MakeWH(10, 10),
++                                                       SkMask::kA8_Format,
++                                                       SkRect::MakeWH(10, 6),
++                                                       SkMask::kA8_Format);
++        SkFont font(tf, 16.0f);
++        SkPaint paint;
++        paint.setMaskFilter(SkEmbossMaskFilter::Make(1.0f, light));
++
++        SkStrikeSpec strikeSpec =
++                SkStrikeSpec::MakeMask(font,
++                                       paint,
++                                       SkSurfaceProps(0, kUnknown_SkPixelGeometry),
++                                       SkScalerContextFlags::kNone,
++                                       SkMatrix::I());
++        std::unique_ptr<SkScalerContext> context = strikeSpec.createScalerContext();
++
++        char storage[1024];
++        memset(storage, 0x5A, sizeof(storage));
++        SkArenaAlloc alloc(storage, sizeof(storage), 1024);
++        SkGlyph glyph = context->makeGlyph(SkPackedGlyphID((SkGlyphID)1), &alloc);
++        REPORTER_ASSERT(reporter, glyph.maskFormat() == SkMask::k3D_Format);
++        REPORTER_ASSERT(reporter, glyph.imageSize() == 300);
++        REPORTER_ASSERT(reporter, glyph.setImage(&alloc, context.get()));
++
++        const uint8_t* bytes = static_cast<const uint8_t*>(glyph.image());
++        for (int plane = 0; plane < 3; ++plane) {
++            const uint8_t* planeBytes = bytes + plane * 100;
++            // Rows 6..9 lie outside the 10x6 second-load bounds and must be zero in all 3 planes
++            for (int i = 60; i < 100; ++i) {
++                REPORTER_ASSERT(reporter, planeBytes[i] == 0);
++            }
++        }
++        // Alpha plane (0) carries 0xAA and multiply plane (1) carries ambient >= 128 in rows 0..5
++        for (int i = 0; i < 60; ++i) {
++            REPORTER_ASSERT(reporter, bytes[i] == 0xAA);
++            REPORTER_ASSERT(reporter, bytes[100 + i] >= 128);
++        }
++    }
++
++#if !defined(SK_DISABLE_SDF_TEXT)
++    {
++        sk_sp<SkTypeface> tf = make_sequenced_typeface(SkRect::MakeWH(10, 10),
++                                                       SkMask::kA8_Format,
++                                                       SkRect::MakeWH(8, 10),
++                                                       SkMask::kA8_Format);
++        SkFont font(tf, 16.0f);
++        SkPaint paint;
++        paint.setMaskFilter(sktext::gpu::SDFMaskFilter::Make());
++
++        SkStrikeSpec strikeSpec =
++                SkStrikeSpec::MakeMask(font,
++                                       paint,
++                                       SkSurfaceProps(0, kUnknown_SkPixelGeometry),
++                                       SkScalerContextFlags::kNone,
++                                       SkMatrix::I());
++        std::unique_ptr<SkScalerContext> context = strikeSpec.createScalerContext();
++
++        char storage[2048];
++        memset(storage, 0x5A, sizeof(storage));
++        SkArenaAlloc alloc(storage, sizeof(storage), 2048);
++        SkGlyph glyph = context->makeGlyph(SkPackedGlyphID((SkGlyphID)1), &alloc);
++        REPORTER_ASSERT(reporter, glyph.maskFormat() == SkMask::kSDF_Format);
++        REPORTER_ASSERT(reporter, glyph.width() == 18 && glyph.height() == 18);
++        REPORTER_ASSERT(reporter, glyph.setImage(&alloc, context.get()));
++
++        const uint8_t* bytes = static_cast<const uint8_t*>(glyph.image());
++        bool hasNonZeroOverlap = false;
++        for (int y = 0; y < 18; ++y) {
++            for (int x = 0; x < 16; ++x) {
++                hasNonZeroOverlap |= (bytes[y * 18 + x] != 0);
++            }
++            for (int x = 16; x < 18; ++x) {
++                REPORTER_ASSERT(reporter, bytes[y * 18 + x] == 0);
++            }
++        }
++        REPORTER_ASSERT(reporter, hasNonZeroOverlap);
++    }
++#endif
++}
++
++// Verifies that path-rendered mask-filtered glyphs inspect and rasterize the reloaded unfiltered
++// glyph's path and format rather than stale state from the initial glyph load
++DEF_TEST(SkScalerContext_GetImageFromPathDivergence, reporter) {
++    // Load 1 returns a stroked kA8 outline path while Load 2 diverges to a non-outline kARGB32
++    // raster glyph; getImage() must fall back to generateImage() so blur extracts kARGB32 alpha
++    // instead of passing kARGB32 to GenerateImageFromPath
++    {
++        sk_sp<SkTypeface> tf = make_sequenced_typeface(SkRect::MakeWH(10, 10),
++                                                       SkMask::kA8_Format,
++                                                       SkRect::MakeWH(10, 10),
++                                                       SkMask::kARGB32_Format,
++                                                       SkPath::Rect(SkRect::MakeWH(10, 10)),
++                                                       std::nullopt);
++        SkFont font(tf, 16.0f);
++        SkPaint paint;
++        paint.setStyle(SkPaint::kStroke_Style);
++        paint.setStrokeWidth(1.0f);
++        paint.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 1.0f));
++
++        SkStrikeSpec strikeSpec =
++                SkStrikeSpec::MakeMask(font,
++                                       paint,
++                                       SkSurfaceProps(0, kUnknown_SkPixelGeometry),
++                                       SkScalerContextFlags::kNone,
++                                       SkMatrix::I());
++        std::unique_ptr<SkScalerContext> context = strikeSpec.createScalerContext();
++
++        char storage[2048];
++        memset(storage, 0x5A, sizeof(storage));
++        SkArenaAlloc alloc(storage, sizeof(storage), 2048);
++        SkGlyph glyph = context->makeGlyph(SkPackedGlyphID((SkGlyphID)1), &alloc);
++        REPORTER_ASSERT(reporter, glyph.maskFormat() == SkMask::kA8_Format);
++        REPORTER_ASSERT(reporter, glyph.imageSize() > 0);
++        REPORTER_ASSERT(reporter, glyph.setImage(&alloc, context.get()));
++
++        const uint8_t* bytes = static_cast<const uint8_t*>(glyph.image());
++        bool hasNonZero = false;
++        for (size_t i = 0; i < glyph.imageSize(); ++i) {
++            hasNonZero |= (bytes[i] != 0);
++        }
++        REPORTER_ASSERT(reporter, hasNonZero);
++    }
++
++    // Reverse divergence: Load 1 is a non-outline kARGB32 glyph rejected by SkEmbossMaskFilter
++    // while Load 2 returns a kA8 outline path; getImage() must not assert on origGlyph.fMaskFormat
++    // and must zero origGlyph when emboss produces k3D against origGlyph's kARGB32
++    {
++        SkEmbossMaskFilter::Light light{{1.0f, 1.0f, 1.0f}, 0, 128, 16};
++        sk_sp<SkTypeface> tf = make_sequenced_typeface(SkRect::MakeWH(10, 10),
++                                                       SkMask::kARGB32_Format,
++                                                       SkRect::MakeWH(10, 10),
++                                                       SkMask::kA8_Format,
++                                                       std::nullopt,
++                                                       SkPath::Rect(SkRect::MakeWH(10, 10)));
++        SkFont font(tf, 16.0f);
++        SkPaint paint;
++        paint.setStyle(SkPaint::kStroke_Style);
++        paint.setStrokeWidth(1.0f);
++        paint.setMaskFilter(SkEmbossMaskFilter::Make(1.0f, light));
++
++        SkStrikeSpec strikeSpec =
++                SkStrikeSpec::MakeMask(font,
++                                       paint,
++                                       SkSurfaceProps(0, kUnknown_SkPixelGeometry),
++                                       SkScalerContextFlags::kNone,
++                                       SkMatrix::I());
++        std::unique_ptr<SkScalerContext> context = strikeSpec.createScalerContext();
++
++        char storage[2048];
++        memset(storage, 0x5A, sizeof(storage));
++        SkArenaAlloc alloc(storage, sizeof(storage), 2048);
++        SkGlyph glyph = context->makeGlyph(SkPackedGlyphID((SkGlyphID)1), &alloc);
++        REPORTER_ASSERT(reporter, glyph.maskFormat() == SkMask::kARGB32_Format);
++        REPORTER_ASSERT(reporter, glyph.imageSize() > 0);
++        REPORTER_ASSERT(reporter, glyph.setImage(&alloc, context.get()));
++
++        const uint8_t* bytes = static_cast<const uint8_t*>(glyph.image());
++        for (size_t i = 0; i < glyph.imageSize(); ++i) {
++            REPORTER_ASSERT(reporter, bytes[i] == 0);
++        }
++    }
++
++    // Load 1 returns a hollow 20x20 stroked frame while Load 2 shifts to a 2x2 inner stroked rect
++    // inside the hollow center; rasterizing Load 1's stale path into Load 2's [7..13, 7..13] mask
++    // would produce an all-zero image instead of the blurred inner rect
++    {
++        sk_sp<SkTypeface> tf = make_sequenced_typeface(SkRect::MakeWH(20, 20),
++                                                       SkMask::kA8_Format,
++                                                       SkRect::MakeXYWH(9, 9, 2, 2),
++                                                       SkMask::kA8_Format,
++                                                       SkPath::Rect(SkRect::MakeWH(20, 20)),
++                                                       SkPath::Rect(SkRect::MakeXYWH(9, 9, 2, 2)));
++        SkFont font(tf, 16.0f);
++        SkPaint paint;
++        paint.setStyle(SkPaint::kStroke_Style);
++        paint.setStrokeWidth(2.0f);
++        paint.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 0.5f));
++
++        SkStrikeSpec strikeSpec =
++                SkStrikeSpec::MakeMask(font,
++                                       paint,
++                                       SkSurfaceProps(0, kUnknown_SkPixelGeometry),
++                                       SkScalerContextFlags::kNone,
++                                       SkMatrix::I());
++        std::unique_ptr<SkScalerContext> context = strikeSpec.createScalerContext();
++
++        char storage[4096];
++        memset(storage, 0x5A, sizeof(storage));
++        SkArenaAlloc alloc(storage, sizeof(storage), 4096);
++        SkGlyph glyph = context->makeGlyph(SkPackedGlyphID((SkGlyphID)1), &alloc);
++        REPORTER_ASSERT(reporter, glyph.maskFormat() == SkMask::kA8_Format);
++        REPORTER_ASSERT(reporter, glyph.imageSize() > 0);
++        REPORTER_ASSERT(reporter, glyph.setImage(&alloc, context.get()));
++
++        const uint8_t* bytes = static_cast<const uint8_t*>(glyph.image());
++        bool hasNonZero = false;
++        for (size_t i = 0; i < glyph.imageSize(); ++i) {
++            hasNonZero |= (bytes[i] != 0);
++        }
++        REPORTER_ASSERT(reporter, hasNonZero);
++    }
++}

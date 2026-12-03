@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rakina Zata Amni <rakina@chromium.org>
+Date: Fri, 27 Nov 2026 01:16:07 -0800
+Subject: Protect in-flight BFCache restores from cache-size pruning
+
+Evicting a cached RenderFrameHost that is currently being restored by
+an in-flight NavigationRequest synchronously resets that request via
+RestartBackForwardCachedNavigationAsync(). When triggered inside
+OnVisibilityChanged() (for example after an intervening commit cleared
+pending_entry_ while showing a modal dialog or laying out an infobar)
+or when a cached renderer acknowledges a visibility lifecycle update,
+resetting the NavigationRequest can drop the last reference to an
+initiator SiteInstance and terminate an unused renderer process beneath
+synchronous UI observers.
+
+Skip any entry currently being restored by the primary main frame's
+in-flight NavigationRequest in EnforceCacheSizeLimitInternal(),
+including prioritized_entry_ eviction under critical memory pressure,
+while still allowing unrelated cached entries to be pruned.
+
+Fixed: 590077507
+Change-Id: I7208430a618dcefc3f41a1de5dc383a00d86fcc8
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8854578
+Commit-Queue: Rakina Zata Amni <rakina@chromium.org>
+Reviewed-by: Fergal Daly <fergal@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1756335}
+
+Electron adaptation notes (44-x-y): the test-only file(s) content/browser/back_forward_cache/back_forward_cache_impl_unittest.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/content/browser/back_forward_cache/back_forward_cache_impl.cc b/content/browser/back_forward_cache/back_forward_cache_impl.cc
+index 40700ae3988ecc24efcbde185c2f05229e8bc808..15dd24ff58eefcab52fcbbccd35f7a42cb032faf 100644
+--- a/content/browser/back_forward_cache/back_forward_cache_impl.cc
++++ b/content/browser/back_forward_cache/back_forward_cache_impl.cc
+@@ -1424,6 +1424,13 @@ size_t BackForwardCacheImpl::EnforceCacheSizeLimitInternal(
+   using NotRestoredReason = BackForwardCacheMetrics::NotRestoredReason;
+   using Level = BackForwardCachePrioritizedEntryExperimentLevel;
+ 
++  NavigationRequest* in_flight_request =
++      web_contents_->GetPrimaryFrameTree().root()->navigation_request();
++  RenderFrameHostImpl* restoring_rfh =
++      in_flight_request
++          ? in_flight_request->GetRenderFrameHostRestoredFromBackForwardCache()
++          : nullptr;
++
+   size_t count = 0;
+   bool did_evict_any_entry = false;
+   auto prioritized_level = GetBackForwardCachePrioritizedEntryExperimentLevel();
+@@ -1445,6 +1452,11 @@ size_t BackForwardCacheImpl::EnforceCacheSizeLimitInternal(
+     if (rfh->is_evicted_from_back_forward_cache()) {
+       continue;
+     }
++    // Skip the entry if an in-flight navigation is currently restoring it, so
++    // cache-size pruning never cancels or restarts an active BFCache restore.
++    if (rfh == restoring_rfh) {
++      continue;
++    }
+     // Skip the entry if it doesn't have foregrounded progress and the eviction
+     // is against foreground limit.
+     if (reason == NotRestoredReason::kForegroundCacheLimit &&
+@@ -1489,6 +1501,8 @@ size_t BackForwardCacheImpl::EnforceCacheSizeLimitInternal(
+   if (
+       // the prioritized entry is set
+       prioritized_entry_ != entries_.end() &&
++      // it is not currently being restored by an in-flight navigation
++      prioritized_entry_->get()->render_frame_host() != restoring_rfh &&
+       // the cache limit is 0 (e.g. due to critical memory pressure)
+       limit == 0 &&
+       // the level is `prioritize-unless-should-clear-all-and-no-eviction`

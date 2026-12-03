@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: James Price <jrprice@google.com>
+Date: Tue, 24 Nov 2026 06:43:51 -0800
+Subject: [M156] [metal] Enable full polyfill for extractBits
+
+Original change's description:
+> [metal] Enable full polyfill for extractBits
+>
+> This avoids a driver bug that incorrectly treats offset=32, count=0 as
+> undefined behavior.
+>
+> Fixed: 587021111
+> Change-Id: Ie5d07afc00278eb91235bea0c86223cbf357521f
+> Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/360955
+> Commit-Queue: James Price <jrprice@google.com>
+> Commit-Queue: David Neto <dneto@google.com>
+> Reviewed-by: David Neto <dneto@google.com>
+
+(cherry picked from commit ce281c466b2257a504122cbb7e202d5e1a8b780f)
+
+Bug: 588740434,587021111
+Change-Id: Ie5d07afc00278eb91235bea0c86223cbf357521f
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/362795
+Reviewed-by: David Neto <dneto@google.com>
+
+Electron adaptation notes (44-x-y): Applied the chromium/8078 (M156) merge of this change and resolved context-only conflicts. src/dawn/native/Toggles.{cpp,h}: the neighbouring ClearDepthWithDraw / VulkanScalarizeClipDistances toggles do not exist here, so MetalPolyfillExtractBits was appended after this branch's last toggle (GLLimitTextureImageUnitsTo13). src/dawn/native/metal/PhysicalDeviceMTL.mm: this branch still defaults MetalFixU32DivMod unconditionally (no IsMacOSVersionAtLeast(26, 6, 1) gating), that code was left as is and the MetalPolyfillExtractBits default was added right after it inside the same Apple-GPU block. src/dawn/native/metal/ShaderModuleMTL.mm, src/tint/lang/msl/writer/common/options.h and src/tint/lang/msl/writer/writer_fuzz.cc: the polyfill_bool_vec_dynamic_store workaround and the non_constant_zero_offset fuzz option do not exist on this branch, so only the polyfill_extract_bits field / TINT_REFLECT entries / assignments were added after fix_u32_div_mod. src/tint/lang/msl/writer/raise/raise.cc applied unchanged. src/dawn/tests/end2end/ShaderTests.cpp: only this change's ExtractBitsInDeadBranchRobustness test was added; the unrelated XclipseBitwiseAndSelectBuiltinBug test that appeared in the merge context was not taken.
+
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index 15afb5c10fb02cafdbce8aa4f17e78aca9268192..ac8376a42c6859a51cdbd41202790304531f2689 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -938,6 +938,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "Limit maxSampledTexturesPerShaderStage and maxSamplersPerShaderStage to 13, and reject "
+       "shaders using more than 13 GL texture image units. Works around a PowerVR driver bug.",
+       "https://crbug.com/580872855", ToggleStage::Adapter}},
++    {Toggle::MetalPolyfillExtractBits,
++     {"metal_polyfill_extract_bits",
++      "Use the full polyfill for extractBits() instead of clamping to work around an Apple Metal "
++      "compiler bug.",
++      "https://crbug.com/587021111", ToggleStage::Device}},
+ 
+     // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
+ }};
+diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
+index fd3d0e0f6a79509263123eaf96322d55e42b7dfe..563145a3e496784d025fc0d9c4ecf1d01e272b56 100644
+--- a/src/dawn/native/Toggles.h
++++ b/src/dawn/native/Toggles.h
+@@ -227,6 +227,7 @@ enum class Toggle {
+     AutoMapBackendBuffer,
+     Limit3DTexturePotFootprintTo4GB,
+     GLLimitTextureImageUnitsTo13,
++    MetalPolyfillExtractBits,
+ 
+     EnumCount,
+     InvalidEnum = EnumCount,
+diff --git a/src/dawn/native/metal/PhysicalDeviceMTL.mm b/src/dawn/native/metal/PhysicalDeviceMTL.mm
+index 2d7e99505cdcb76ce49aca674e3f16075d57f9eb..b3add20fb0bd79497ce5855888eec6041eac9562 100644
+--- a/src/dawn/native/metal/PhysicalDeviceMTL.mm
++++ b/src/dawn/native/metal/PhysicalDeviceMTL.mm
+@@ -560,6 +560,10 @@ bool IsGPUCounterSupported(id<MTLDevice> device,
+ 
+         // TODO(517225032): Gate on macOS version when a fix is released.
+         deviceToggles->Default(Toggle::MetalFixU32DivMod, true);
++
++        // Workaround for Apple Metal compiler bug with extract_bits(x, 32, 0) causing UB
++        // (crbug.com/587021111).
++        deviceToggles->Default(Toggle::MetalPolyfillExtractBits, true);
+     }
+ 
+     // Local testing shows the workaround is needed on AMD Radeon HD 8870M (gcn-1) MacOS 12.1;
+diff --git a/src/dawn/native/metal/ShaderModuleMTL.mm b/src/dawn/native/metal/ShaderModuleMTL.mm
+index 4b4967b5ceb0316c2018e42423ef856393cdf80d..7369521609938aaa51328e154ef1906613c83efe 100644
+--- a/src/dawn/native/metal/ShaderModuleMTL.mm
++++ b/src/dawn/native/metal/ShaderModuleMTL.mm
+@@ -363,6 +363,8 @@
+         device->IsToggleEnabled(Toggle::CollapseSubgroupMinMax);
+     req.tintOptions.workarounds.fix_u32_div_mod =
+         device->IsToggleEnabled(Toggle::MetalFixU32DivMod);
++    req.tintOptions.workarounds.polyfill_extract_bits =
++        device->IsToggleEnabled(Toggle::MetalPolyfillExtractBits);
+ 
+     req.tintOptions.extensions.disable_demote_to_helper =
+         device->IsToggleEnabled(Toggle::DisableDemoteToHelper);
+diff --git a/src/dawn/tests/end2end/ShaderTests.cpp b/src/dawn/tests/end2end/ShaderTests.cpp
+index d4776f9d90c48cfde37e9bcff54f4ba7a67c7a0a..3a97b9358e2aca19cfb131e9b2b09f91f7e599cc 100644
+--- a/src/dawn/tests/end2end/ShaderTests.cpp
++++ b/src/dawn/tests/end2end/ShaderTests.cpp
+@@ -3728,6 +3728,54 @@ fn main(in : FSIn) -> @location(0) vec4f {
+     readbackBuffer.Unmap();
+ }
+ 
++// Regression test for Metal robustness bypass where extractBits(x, 32u, 0u) inside an
++// out-of-bounds branch caused Apple's Metal compiler to treat the branch as unreachable and
++// eliminate the robustness clamp on another buffer access (crbug.com/587021111).
++TEST_P(ShaderTests, ExtractBitsInDeadBranchRobustness) {
++    constexpr uint32_t kWriteIndex = 16;
++    constexpr uint32_t kWriteVal = 0xE7E7E7E7u;
++
++    const char* shader = R"(
++@group(0) @binding(0) var<uniform> U : vec4<u32>;
++@group(0) @binding(1) var<storage, read_write> output : array<u32, 16>;
++@compute @workgroup_size(1) fn main() {
++  let i = U.y;
++  if (i > 15u) {
++    output[extractBits(U.x, 32u, 0u)] = 42u;
++  }
++  output[i] = U.z;
++}
++)";
++
++    // Output buffer: 128 bytes (32 u32s), filled with zeros. Only the first 64 bytes (16 u32s) are
++    // bound to the shader.
++    wgpu::Buffer output = CreateBuffer(
++        32, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc);
++
++    wgpu::Buffer bufU = CreateBuffer({5, kWriteIndex, kWriteVal, 0},
++                                     wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst);
++
++    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
++    wgpu::BindGroup bindGroup = utils::MakeBindGroup(
++        device, pipeline.GetBindGroupLayout(0), {{0, bufU}, {1, output, 0, 16 * sizeof(uint32_t)}});
++
++    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
++    pass.SetPipeline(pipeline);
++    pass.SetBindGroup(0, bindGroup);
++    pass.DispatchWorkgroups(1);
++    pass.End();
++    wgpu::CommandBuffer commands = encoder.Finish();
++    queue.Submit(1, &commands);
++
++    // Make sure the write inside the branch is executed.
++    uint32_t expectedFirst = 42;
++    EXPECT_BUFFER_U32_RANGE_EQ(&expectedFirst, output, 0, 1);
++    // With robustness enabled, the unbound portion of `output` must remain untouched.
++    std::vector<uint32_t> expectedUnbound(16, 0);
++    EXPECT_BUFFER_U32_RANGE_EQ(expectedUnbound.data(), output, 16 * sizeof(uint32_t), 16);
++}
++
+ DAWN_INSTANTIATE_TEST(ShaderTests,
+                       D3D11Backend(),
+                       D3D12Backend(),
+diff --git a/src/tint/lang/msl/writer/common/options.h b/src/tint/lang/msl/writer/common/options.h
+index 0d82090008718cec5d7952b5c8b01832a8e65f12..6035193345b0b1db21043b8ebbf3be813203e8e9 100644
+--- a/src/tint/lang/msl/writer/common/options.h
++++ b/src/tint/lang/msl/writer/common/options.h
+@@ -130,6 +130,9 @@ struct Options {
+         /// Set to `true` to work around a driver bug with u32 divide and modulo operations.
+         bool fix_u32_div_mod = false;
+ 
++        /// Set to `true` to use the full polyfill for `extractBits()` instead of clamping.
++        bool polyfill_extract_bits = false;
++
+         TINT_REFLECT(Workarounds,
+                      scalarize_max_min_clamp,
+                      disable_module_constant_f16,
+@@ -140,7 +143,8 @@ struct Options {
+                      polyfill_tanh_f16,
+                      replace_workgroup_bool_with_u32,
+                      collapse_subgroup_min_max,
+-                     fix_u32_div_mod);
++                     fix_u32_div_mod,
++                     polyfill_extract_bits);
+         TINT_REFLECT_HASH_CODE(Workarounds);
+ 
+         bool operator==(const Workarounds&) const = default;
+diff --git a/src/tint/lang/msl/writer/raise/raise.cc b/src/tint/lang/msl/writer/raise/raise.cc
+index 71400bc3aa1c44909a8c7f41e06e78b301d7ad3b..05cf306b44ede7ebe168d504e168f4a50ce507e2 100644
+--- a/src/tint/lang/msl/writer/raise/raise.cc
++++ b/src/tint/lang/msl/writer/raise/raise.cc
+@@ -164,7 +164,9 @@ Result<RaiseResult> Raise(core::ir::Module& module, const Options& options) {
+             .clamp_float = options.workarounds.polyfill_clamp_float,
+             .abs_signed_int = true,
+             .degrees = true,
+-            .extract_bits = core::ir::transform::BuiltinPolyfillLevel::kClampOrRangeCheck,
++            .extract_bits = options.workarounds.polyfill_extract_bits
++                                ? core::ir::transform::BuiltinPolyfillLevel::kFull
++                                : core::ir::transform::BuiltinPolyfillLevel::kClampOrRangeCheck,
+             .fwidth_fine = true,
+             .insert_bits = core::ir::transform::BuiltinPolyfillLevel::kClampOrRangeCheck,
+             .radians = true,
+diff --git a/src/tint/lang/msl/writer/writer_fuzz.cc b/src/tint/lang/msl/writer/writer_fuzz.cc
+index f769781749bedb9a78022fcef5f7915908c87fa3..511ebeffdeafe7036447c22c355719d032207b31 100644
+--- a/src/tint/lang/msl/writer/writer_fuzz.cc
++++ b/src/tint/lang/msl/writer/writer_fuzz.cc
+@@ -64,6 +64,7 @@ struct FuzzedOptions {
+     bool replace_workgroup_bool_with_u32;
+     bool collapse_subgroup_min_max;
+     bool fix_u32_div_mod;
++    bool polyfill_extract_bits;
+ 
+     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+     TINT_REFLECT(FuzzedOptions,
+@@ -87,7 +88,8 @@ struct FuzzedOptions {
+                  polyfill_tanh_f16,
+                  replace_workgroup_bool_with_u32,
+                  collapse_subgroup_min_max,
+-                 fix_u32_div_mod);
++                 fix_u32_div_mod,
++                 polyfill_extract_bits);
+     TINT_REFLECT_HASH_CODE(FuzzedOptions);
+ };
+ 
+@@ -147,6 +149,7 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+     options.group_to_argument_buffer_info = fuzzed_options.group_to_argument_buffer_info;
+     options.substitute_overrides_config = fuzzed_options.substitute_overrides_config;
+     options.workarounds.fix_u32_div_mod = fuzzed_options.fix_u32_div_mod;
++    options.workarounds.polyfill_extract_bits = fuzzed_options.polyfill_extract_bits;
+ 
+     options.bindings = GenerateBindings(module, ep_name, false, false);
+     options.immediate_binding_point = BindingPoint(0, 30);

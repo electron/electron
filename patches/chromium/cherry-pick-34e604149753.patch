@@ -1,0 +1,322 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ramin Halavati <rhalavati@chromium.org>
+Date: Tue, 24 Nov 2026 22:39:05 -0800
+Subject: Clear AXTree extra announcement nodes during root updates
+
+On Linux and Windows, AXTree::extra_announcement_nodes_ holds two
+generated nodes whose parent pointers point to the tree root. Previously
+they were only scheduled for clearing when updating the existing root
+and cleared after the tree update finished, so swapping or removing the
+root freed the old root first and left dangling parent pointers.
+
+- Detect missing, replaced, destroyed, or updated roots in
+  ComputePendingChanges().
+- Notify observers and reset extra announcement nodes inside
+  AXTree::Unserialize() before the old root can be freed, removing the
+  old post-update clearing path.
+- Add unit tests covering same-tree root swaps.
+
+AX-Relnotes: n/a
+Bug: 584204083
+Change-Id: Idb636c1e705782a21bac0249e05e1dbb4aab5d6d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8857316
+Commit-Queue: Ramin Halavati <rhalavati@chromium.org>
+Reviewed-by: Lucas Radaelli <lucasradaelli@google.com>
+Cr-Commit-Position: refs/heads/main@{#1754219}
+
+Electron adaptation notes (44-x-y): the test-only file(s) ui/accessibility/platform/browser_accessibility_auralinux_unittest.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/ui/accessibility/ax_tree.cc b/ui/accessibility/ax_tree.cc
+index efd370be5428f03e98b370d78c50926531b79c44..548e93d4d8ae271ce56d221fdfb758627f29f653 100644
+--- a/ui/accessibility/ax_tree.cc
++++ b/ui/accessibility/ax_tree.cc
+@@ -1258,6 +1258,21 @@ bool AXTree::Unserialize(const AXTreeUpdate& update) {
+     }
+   }
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  if (update_state.should_clear_extra_announcement_nodes &&
++      extra_announcement_nodes_) {
++    // Notify observers and record both generated IDs for deletion before
++    // OnAtomicUpdateStarting so platform wrappers are erased before reset.
++    AXNode& assertive_node = extra_announcement_nodes_->AssertiveNode();
++    AXNode& polite_node = extra_announcement_nodes_->PoliteNode();
++    observers_.Notify(&AXTreeObserver::OnNodeWillBeDeleted, this,
++                      &assertive_node);
++    observers_.Notify(&AXTreeObserver::OnNodeWillBeDeleted, this, &polite_node);
++    update_state.deleting_node_ids.insert(assertive_node.id());
++    update_state.deleting_node_ids.insert(polite_node.id());
++  }
++#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++
+   // Notify observers of nodes that are about to change their ignored state or
+   // their data. This must be done before applying any updates to the tree. This
+   // is iterating in reverse order so that we only notify once per node id, and
+@@ -1330,6 +1345,15 @@ bool AXTree::Unserialize(const AXTreeUpdate& update) {
+   {
+     ScopedTreeUpdateInProgressStateSetter tree_update_in_progress(*this);
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++    // Reset extra announcement nodes before node_id_to_clear or UpdateNode can
++    // free the previous root, keeping their parent pointers valid throughout.
++    if (update_state.should_clear_extra_announcement_nodes &&
++        extra_announcement_nodes_) {
++      extra_announcement_nodes_.reset();
++    }
++#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++
+     // Update the tree data. Do not call `UpdateDataForTesting` since this
+     // method should be used only for testing, but importantly, we want to defer
+     // the `OnTreeDataChanged` event until after the tree has finished updating.
+@@ -1520,7 +1544,6 @@ bool AXTree::Unserialize(const AXTreeUpdate& update) {
+         }
+       }
+     }
+-
+   }  // tree_update_in_progress.
+ 
+   if (update_state.old_tree_data) {
+@@ -1585,12 +1608,6 @@ bool AXTree::Unserialize(const AXTreeUpdate& update) {
+   observers_.Notify(&AXTreeObserver::OnAtomicUpdateFinished, this,
+                     root_->id() != old_root_id, changes);
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+-  if (update_state.should_clear_extra_announcement_nodes) {
+-    ClearExtraAnnouncementNodes();
+-  }
+-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+-
+ #if AX_FAIL_FAST_BUILD()
+   CheckTreeConsistency(update);
+ #endif
+@@ -1752,11 +1769,19 @@ bool AXTree::ComputePendingChanges(const AXTreeUpdate& update,
+   // Populate |update_state| with all of the changes that will be performed
+   // on the tree during the update.
+   int number_of_inline_textboxes = 0;
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  bool root_in_update = false;
++#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   for (const AXNodeData& new_data : update_state->pending_tree_update->nodes) {
+     if (new_data.id == kInvalidAXNodeID) {
+       RecordError(*update_state, "Node ID is invalid.");
+       return false;
+     }
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++    if (root_ && new_data.id == root_->id()) {
++      root_in_update = true;
++    }
++#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+     bool is_new_root =
+         update_state->root_will_be_created && new_data.id == update.root_id;
+     if (!ComputePendingChangesToNode(new_data, is_new_root, update_state)) {
+@@ -1779,6 +1804,19 @@ bool AXTree::ComputePendingChanges(const AXTreeUpdate& update,
+   }
+ 
+   update_state->pending_update_status = AXTreePendingStructureStatus::kComplete;
++
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  // Compute after pending_update_status is kComplete because
++  // GetPendingDestroyNodeCount() checks that pending structure analysis ended.
++  // Latch unconditionally so extra announcement nodes created during
++  // pre-mutation observer callbacks are still cleared before the old root is
++  // freed.
++  if (!root_ || update_state->root_will_be_created || root_in_update ||
++      update_state->GetPendingDestroyNodeCount(root_->id()) > 0) {
++    update_state->should_clear_extra_announcement_nodes = true;
++  }
++#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++
+   return true;
+ }
+ 
+@@ -2589,14 +2627,6 @@ bool AXTree::CreateNewChildVector(
+     AXTreeUpdateState* update_state) {
+   DCHECK(GetTreeUpdateInProgressState());
+   bool success = true;
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+-  // If the root node has children added, clear the extra announcement nodes,
+-  // which should always have their indices as the last two children of the root
+-  // node. They will be recreated if needed, and given the correct indices.
+-  if (node == root() && extra_announcement_nodes_) {
+-    update_state->should_clear_extra_announcement_nodes = true;
+-  }
+-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   new_children->reserve(new_child_ids.size());
+   size_t i = 0;
+   for (AXNodeID child_id : new_child_ids) {
+diff --git a/ui/accessibility/ax_tree_unittest.cc b/ui/accessibility/ax_tree_unittest.cc
+index 02d5b744882ec4435078fa119a1267a3db92ad36..1819a0135227a5c52008edf9765d29e9e7e94f44 100644
+--- a/ui/accessibility/ax_tree_unittest.cc
++++ b/ui/accessibility/ax_tree_unittest.cc
+@@ -5347,6 +5347,171 @@ TEST(AXTreeTest, LinuxExtraAnnouncementNodeIndices) {
+     EXPECT_EQ(1U, polite_node.GetUnignoredIndexInParent());
+   }
+ }
++
++namespace {
++
++class ExtraAnnouncementDeletionObserver final : public AXTreeObserver {
++ public:
++  ExtraAnnouncementDeletionObserver(AXTree* tree, AXNodeID expected_parent_id)
++      : expected_parent_id_(expected_parent_id) {
++    observation_.Observe(tree);
++  }
++  ~ExtraAnnouncementDeletionObserver() override = default;
++
++  void Reset(AXNodeID expected_parent_id) {
++    expected_parent_id_ = expected_parent_id;
++    will_be_deleted_generated_ids_.clear();
++    starting_deleting_ids_.clear();
++    deleted_generated_ids_.clear();
++    atomic_update_finished_count_ = 0;
++  }
++
++  void OnNodeWillBeDeleted(AXTree* tree, AXNode* node) override {
++    if (node->IsGenerated()) {
++      will_be_deleted_generated_ids_.push_back(node->id());
++      // Extra announcement nodes must still have a valid parent while
++      // OnNodeWillBeDeleted runs.
++      ASSERT_NE(nullptr, node->GetUnignoredParent());
++      EXPECT_EQ(expected_parent_id_, node->GetUnignoredParent()->id());
++    }
++  }
++
++  void OnAtomicUpdateStarting(
++      AXTree* tree,
++      const absl::flat_hash_set<AXNodeID>& deleting_nodes,
++      const absl::flat_hash_set<AXNodeID>& reparenting_nodes) override {
++    starting_deleting_ids_.insert(deleting_nodes.begin(), deleting_nodes.end());
++  }
++
++  void OnNodeDeleted(AXTree* tree, AXNodeID node_id) override {
++    if (node_id < 0 && node_id > kInitialEmptyDocumentRootNodeID) {
++      deleted_generated_ids_.push_back(node_id);
++    }
++  }
++
++  void OnAtomicUpdateFinished(AXTree* tree,
++                              bool root_changed,
++                              const std::vector<Change>& changes) override {
++    ++atomic_update_finished_count_;
++    if (root_changed) {
++      EXPECT_EQ(nullptr, tree->extra_announcement_nodes());
++    }
++  }
++
++  const std::vector<AXNodeID>& will_be_deleted_generated_ids() const {
++    return will_be_deleted_generated_ids_;
++  }
++  const absl::flat_hash_set<AXNodeID>& starting_deleting_ids() const {
++    return starting_deleting_ids_;
++  }
++  const std::vector<AXNodeID>& deleted_generated_ids() const {
++    return deleted_generated_ids_;
++  }
++  int atomic_update_finished_count() const {
++    return atomic_update_finished_count_;
++  }
++
++ private:
++  AXNodeID expected_parent_id_ = kInvalidAXNodeID;
++  std::vector<AXNodeID> will_be_deleted_generated_ids_;
++  absl::flat_hash_set<AXNodeID> starting_deleting_ids_;
++  std::vector<AXNodeID> deleted_generated_ids_;
++  int atomic_update_finished_count_ = 0;
++  base::ScopedObservation<AXTree, AXTreeObserver> observation_{this};
++};
++
++}  // namespace
++
++TEST(AXTreeTest, ExtraAnnouncementNodesClearedDuringRootSwap) {
++  AXNodeData root1;
++  root1.id = 1;
++  root1.role = ax::mojom::Role::kRootWebArea;
++  AXNodeData child1;
++  child1.id = 2;
++  child1.role = ax::mojom::Role::kGenericContainer;
++  root1.child_ids = {child1.id};
++
++  AXTreeUpdate initial_state;
++  initial_state.root_id = root1.id;
++  initial_state.nodes = {root1, child1};
++
++  AXTree tree(initial_state);
++  tree.CreateExtraAnnouncementNodes();
++  ASSERT_TRUE(tree.extra_announcement_nodes());
++  const AXNodeID first_assertive_id =
++      tree.extra_announcement_nodes()->AssertiveNode().id();
++  const AXNodeID first_polite_id =
++      tree.extra_announcement_nodes()->PoliteNode().id();
++
++  ExtraAnnouncementDeletionObserver observer(&tree, root1.id);
++
++  // Replace the root in-place without setting node_id_to_clear.
++  AXNodeData root2;
++  root2.id = 3;
++  root2.role = ax::mojom::Role::kRootWebArea;
++  AXNodeData child2;
++  child2.id = 4;
++  child2.role = ax::mojom::Role::kParagraph;
++  root2.child_ids = {child2.id};
++
++  AXTreeUpdate swap_update;
++  swap_update.root_id = root2.id;
++  swap_update.nodes = {root2, child2};
++
++  ASSERT_TRUE(tree.Unserialize(swap_update));
++  EXPECT_FALSE(tree.extra_announcement_nodes());
++  EXPECT_EQ(1, observer.atomic_update_finished_count());
++  EXPECT_THAT(
++      observer.will_be_deleted_generated_ids(),
++      ::testing::UnorderedElementsAre(first_assertive_id, first_polite_id));
++  EXPECT_TRUE(observer.starting_deleting_ids().contains(first_assertive_id));
++  EXPECT_TRUE(observer.starting_deleting_ids().contains(first_polite_id));
++  EXPECT_THAT(
++      observer.deleted_generated_ids(),
++      ::testing::UnorderedElementsAre(first_assertive_id, first_polite_id));
++
++  // Recreate announcement nodes via a child of the new root and confirm their
++  // parent pointers reference the new root.
++  AXNode* new_child = tree.GetFromId(child2.id);
++  ASSERT_NE(nullptr, new_child);
++  AXNode* new_assertive = new_child->GetExtraAnnouncementNode(
++      ax::mojom::AriaNotificationPriority::kHigh);
++  AXNode* new_polite = new_child->GetExtraAnnouncementNode(
++      ax::mojom::AriaNotificationPriority::kNormal);
++  ASSERT_NE(nullptr, new_assertive);
++  ASSERT_NE(nullptr, new_polite);
++  EXPECT_EQ(tree.root(), new_assertive->GetUnignoredParent());
++  EXPECT_EQ(tree.root(), new_polite->GetUnignoredParent());
++  EXPECT_EQ(1U, new_assertive->index_in_parent());
++
++  // Replace the root again, this time with node_id_to_clear set to root2.
++  observer.Reset(root2.id);
++  const AXNodeID second_assertive_id = new_assertive->id();
++  const AXNodeID second_polite_id = new_polite->id();
++
++  AXNodeData root3;
++  root3.id = 5;
++  root3.role = ax::mojom::Role::kRootWebArea;
++  AXTreeUpdate clear_and_swap_update;
++  clear_and_swap_update.node_id_to_clear = root2.id;
++  clear_and_swap_update.root_id = root3.id;
++  clear_and_swap_update.nodes = {root3};
++
++  ASSERT_TRUE(tree.Unserialize(clear_and_swap_update));
++  EXPECT_FALSE(tree.extra_announcement_nodes());
++  EXPECT_EQ(1, observer.atomic_update_finished_count());
++  EXPECT_THAT(
++      observer.will_be_deleted_generated_ids(),
++      ::testing::UnorderedElementsAre(second_assertive_id, second_polite_id));
++  EXPECT_THAT(
++      observer.deleted_generated_ids(),
++      ::testing::UnorderedElementsAre(second_assertive_id, second_polite_id));
++
++  AXNode* third_assertive = tree.root()->GetExtraAnnouncementNode(
++      ax::mojom::AriaNotificationPriority::kHigh);
++  ASSERT_NE(nullptr, third_assertive);
++  EXPECT_EQ(tree.root(), third_assertive->GetUnignoredParent());
++}
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+ 
+ #if AX_FAIL_FAST_BUILD()

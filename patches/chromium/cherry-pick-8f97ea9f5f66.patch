@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ted Meyer <tmathmeyer@chromium.org>
+Date: Tue, 3 Nov 2026 14:42:01 -0800
+Subject: [HLS] Intercept data: URLs in HlsDataSourceProviderImpl
+
+When HLS gets a data: url, it must be loaded directly, rather than pass
+through chrome's network stack and become interceptable by workers.
+
+There doesn't seem to be a way around including the net/base/data_url in
+the media deps, but it's a pretty small include (ie, not all of +net)
+
+Bug: 580846503
+Change-Id: I9a72b02c729142a78c432fd72ee4e3de64163a3a
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8710954
+Reviewed-by: Dale Curtis <dalecurtis@chromium.org>
+Commit-Queue: Ted (Chromium) Meyer <tmathmeyer@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1734484}
+
+Electron adaptation notes (44-x-y): HlsDataSourceProvider::ReadResult on this branch is still ReadStatus::Or<std::unique_ptr<HlsDataSourceStream>> (M156+ switched it to base::expected), so the two data: URL failure paths report ReadResult(ReadStatus::Codes::kError, HlsDemuxerStatus{HlsDemuxerStatus::Codes::kNetworkReadError}) instead of base::unexpected(kNetworkReadError). All other hunks (media/DEPS, data: URL interception, unit tests) applied unchanged; the unit tests still compare against HlsDemuxerStatus::Codes::kNetworkReadError (media_unittests are not built by Electron).
+
+diff --git a/media/DEPS b/media/DEPS
+index 32b9d2f956573ab15fa3314c3fd7551a52e62a99..0dfe1e33fda8475ca8c9c22f4693b2dfc1d6f6b0 100644
+--- a/media/DEPS
++++ b/media/DEPS
+@@ -42,6 +42,9 @@ include_rules = [
+ ]
+ 
+ specific_include_rules = {
++  "hls_data_source_provider_impl.cc": [
++    "+net/base/data_url.h",
++  ],
+   "audio_manager_unittest.cc": [
+     "+chromeos/ash/components/dbus"
+   ],
+diff --git a/media/filters/hls_data_source_provider_impl.cc b/media/filters/hls_data_source_provider_impl.cc
+index 4ed09dc7a1e1dfb7437572f38f34f564e97bfb8d..b437dab59b01087c30b7e59c3edc7a4e3f792185 100644
+--- a/media/filters/hls_data_source_provider_impl.cc
++++ b/media/filters/hls_data_source_provider_impl.cc
+@@ -13,7 +13,9 @@
+ #include "media/base/cross_origin_data_source.h"
+ #include "media/filters/hls_demuxer_status.h"
+ #include "media/formats/hls/types.h"
++#include "net/base/data_url.h"
+ #include "third_party/perfetto/include/perfetto/tracing/track.h"
++#include "url/url_constants.h"
+ 
+ namespace media {
+ 
+@@ -96,6 +98,36 @@ void HlsDataSourceProviderImpl::ReadFromExistingStream(
+   if (stream->RequiresInit()) {
+     auto [new_uri, cache_mode, range_mode, encoding_mode] =
+         stream->GetSegmentInfo();
++    if (new_uri.SchemeIs(url::kDataScheme)) {
++      // If the stream points to a data-schemed URL load it directly.
++      std::string mime_type, charset, data;
++      if (!net::DataURL::Parse(new_uri, &mime_type, &charset, &data) ||
++          data.empty()) {
++        std::move(callback).Run(
++            ReadResult(ReadStatus::Codes::kError,
++                       HlsDemuxerStatus{HlsDemuxerStatus::Codes::kNetworkReadError}));
++        return;
++      }
++      base::span<const uint8_t> bytes = base::as_byte_span(data);
++      if (range_mode == DataSource::RangeMode::kRangeRequest) {
++        stream->set_requires_range_request();
++        const size_t start = stream->read_position();
++        const size_t end = stream->max_read_position().value();
++        if (start >= end || end > bytes.size()) {
++          std::move(callback).Run(
++              ReadResult(ReadStatus::Codes::kError,
++                       HlsDemuxerStatus{HlsDemuxerStatus::Codes::kNetworkReadError}));
++          return;
++        }
++        bytes = bytes.subspan(start, end - start);
++      }
++      stream->LockStreamForWriting(bytes.size()).copy_from(bytes);
++      stream->UnlockStreamPostWrite(bytes.size(), true);
++      stream->SetPostRedirectUri(std::move(new_uri));
++      std::move(callback).Run(std::move(stream));
++      return;
++    }
++
+     TRACE_EVENT_BEGIN("media", "HLS::CreateDataSource", GetTracingTrack(this),
+                       "uri", new_uri);
+     data_source_factory_->Create(
+diff --git a/media/filters/hls_data_source_provider_impl_unittest.cc b/media/filters/hls_data_source_provider_impl_unittest.cc
+index 45ed7b210c6b511bd42686e3290f5d12bc5ddcbf..bfb1b0e269cf93ae495365b9cdf246fa1b2a0e96 100644
+--- a/media/filters/hls_data_source_provider_impl_unittest.cc
++++ b/media/filters/hls_data_source_provider_impl_unittest.cc
+@@ -314,4 +314,81 @@ TEST_F(HlsDataSourceProviderImplUnittest, TestCrossOriginRangeRequest) {
+ }
+ 
+ 
++TEST_F(HlsDataSourceProviderImplUnittest, ReadFromDataUrl) {
++  EXPECT_CALL(*factory_, Setup).Times(0);
++
++  const GURL data_url("data:text/plain;base64,SGVsbG8sIFdvcmxkIQ==");
++  bool read_complete = false;
++  impl_->ReadFromUrl(
++      {data_url, std::nullopt},
++      base::BindOnce(
++          [](const GURL& expected_url, bool* complete_canary,
++             HlsDataSourceProvider::ReadResult result) {
++            ASSERT_TRUE(result.has_value());
++            auto stream = std::move(result).value();
++            EXPECT_EQ(stream->AsString(), "Hello, World!");
++            EXPECT_EQ(stream->buffer_size(), 13u);
++            EXPECT_EQ(stream->read_position(), 13u);
++            EXPECT_FALSE(stream->CanReadMore());
++            EXPECT_FALSE(stream->RequiresInit());
++            EXPECT_EQ(stream->uri(), expected_url);
++            EXPECT_TRUE(stream->SecurityInfo().response_origins.empty());
++            *complete_canary = true;
++          },
++          data_url, &read_complete));
++  task_environment_.RunUntilIdle();
++  EXPECT_TRUE(read_complete);
++
++  // Ranged read on a data: URL.
++  bool ranged_complete = false;
++  impl_->ReadFromUrl(
++      {data_url, hls::types::ByteRange::Validate(5, 7)},
++      base::BindOnce(
++          [](bool* complete_canary, HlsDataSourceProvider::ReadResult result) {
++            ASSERT_TRUE(result.has_value());
++            auto stream = std::move(result).value();
++            EXPECT_EQ(stream->AsString(), "World");
++            EXPECT_EQ(stream->buffer_size(), 5u);
++            EXPECT_EQ(stream->read_position(), 12u);
++            EXPECT_FALSE(stream->CanReadMore());
++            EXPECT_FALSE(stream->RequiresInit());
++            EXPECT_TRUE(stream->SecurityInfo().has_range_request);
++            *complete_canary = true;
++          },
++          &ranged_complete));
++  task_environment_.RunUntilIdle();
++  EXPECT_TRUE(ranged_complete);
++
++  // Out-of-bounds ranged read on a data: URL should fail with
++  // kNetworkReadError.
++  bool oob_ranged_error = false;
++  impl_->ReadFromUrl(
++      {data_url, hls::types::ByteRange::Validate(10, 7)},
++      base::BindOnce(
++          [](bool* error_canary, HlsDataSourceProvider::ReadResult result) {
++            ASSERT_FALSE(result.has_value());
++            EXPECT_EQ(result.error(),
++                      HlsDemuxerStatus::Codes::kNetworkReadError);
++            *error_canary = true;
++          },
++          &oob_ranged_error));
++  task_environment_.RunUntilIdle();
++  EXPECT_TRUE(oob_ranged_error);
++
++  // Empty or invalid data: URL should fail with kNetworkReadError.
++  bool error_complete = false;
++  impl_->ReadFromUrl(
++      {GURL("data:text/plain;base64,"), std::nullopt},
++      base::BindOnce(
++          [](bool* error_canary, HlsDataSourceProvider::ReadResult result) {
++            ASSERT_FALSE(result.has_value());
++            EXPECT_EQ(result.error(),
++                      HlsDemuxerStatus::Codes::kNetworkReadError);
++            *error_canary = true;
++          },
++          &error_complete));
++  task_environment_.RunUntilIdle();
++  EXPECT_TRUE(error_complete);
++}
++
+ }  // namespace media

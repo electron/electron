@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Igor Sheludko <ishell@chromium.org>
+Date: Thu, 12 Nov 2026 13:13:32 +0100
+Subject: [test] Speed up regress-584005343 under --gc-stress
+
+Reduce recursion depth and step unwinding attempts in probe() so
+compilation hits the inner-initializer stack overflow window in a few
+StackOverflow calls instead of triggering hundreds of full-heap GCs
+under --gc-stress.
+
+TAG=agy
+CONV=31fcf4fa-8cc7-4056-9e94-0d833bac7012
+
+Bug: 584005343
+Change-Id: Ibf6a77cae2202b6c779405a21f39db537b9f5242
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8802836
+Reviewed-by: Jakob Kummerow <jkummerow@chromium.org>
+Auto-Submit: Igor Sheludko <ishell@chromium.org>
+Commit-Queue: Jakob Kummerow <jkummerow@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112013}
+
+diff --git a/test/mjsunit/regress/regress-584005343.js b/test/mjsunit/regress/regress-584005343.js
+index a4b3e3a025b1a1abdf4b8fee391e8d2b5b40e2c3..58647f9c2c8caabea838047e0c12334b974c8cd0 100644
+--- a/test/mjsunit/regress/regress-584005343.js
++++ b/test/mjsunit/regress/regress-584005343.js
+@@ -78,13 +78,28 @@
+     }
+   }
+ 
++  // Under --gc-stress (--verify-heap --stress-compaction), every StackOverflow
++  // triggers a full-heap GC and stack walk. Use 64 dummy parameters (~568 bytes
++  // per frame) to keep max recursion depth low, and only attempt compilation
++  // every 32 unwinding frames (~18 KB) so we hit the window where Outer.run
++  // compiles (~42 KB) while the inner <instance_members_initializer> overflows
++  // (>120 KB) in a handful of StackOverflow calls instead of hundreds.
+   let compiled = false;
+-  function probe() {
++  function probe(
++      d,
++      a00, a01, a02, a03, a04, a05, a06, a07,
++      a08, a09, a10, a11, a12, a13, a14, a15,
++      a16, a17, a18, a19, a20, a21, a22, a23,
++      a24, a25, a26, a27, a28, a29, a30, a31,
++      a32, a33, a34, a35, a36, a37, a38, a39,
++      a40, a41, a42, a43, a44, a45, a46, a47,
++      a48, a49, a50, a51, a52, a53, a54, a55,
++      a56, a57, a58, a59, a60, a61, a62, a63) {
+     try {
+-      probe();
++      probe(d + 1);
+     } catch (e) {
+     }
+-    if (!compiled) {
++    if (!compiled && d % 32 === 0) {
+       try {
+         Outer.run(null);
+         compiled = true;
+@@ -92,7 +107,7 @@
+       }
+     }
+   }
+-  probe();
++  probe(0);
+ 
+   assertEquals(42, Outer.run(new Outer()));
+ }

@@ -1,0 +1,204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Simon=20Z=C3=BCnd?= <szuend@chromium.org>
+Date: Thu, 26 Nov 2026 06:09:29 +0000
+Subject: [debug] Add TDZ checks for module bindings in lookup slots
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Debug-evaluate compiles free identifiers as dynamic lookups. When such a
+lookup resolved to a module import or export, LoadLookupSlot returned
+the cell value without a TDZ check, so reading an uninitialized binding
+produced the raw TdzHole as a value. StoreLookupSlot likewise wrote to
+bindings that were not yet initialized.
+
+Throw a ReferenceError in both cases, matching the existing checks for
+context slots.
+
+Fixed: 587035145
+Change-Id: I7618537c1411be6db55cf0a316a14ee706dfe8a3
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8870345
+Commit-Queue: Simon Zünd <szuend@chromium.org>
+Reviewed-by: Benedikt Meurer <bmeurer@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112643}
+
+Electron adaptation notes (44-x-y): Build adaptation: IsTdzHole() does not exist on V8 15.2 (uninitialized module bindings still hold the_hole, which is what the existing context-slot checks in this file test), so both new TDZ checks use IsTheHole().
+
+diff --git a/src/runtime/runtime-scopes.cc b/src/runtime/runtime-scopes.cc
+index 6b0f22a9cd009b44e2c1d0eed2a7c585309b1031..29468f3349926094924146bdface1fd1adb22099 100644
+--- a/src/runtime/runtime-scopes.cc
++++ b/src/runtime/runtime-scopes.cc
+@@ -865,9 +865,17 @@ MaybeDirectHandle<Object> LoadLookupSlot(
+ 
+   if (!holder.is_null() && IsSourceTextModule(*holder)) {
+     Handle<Object> receiver = isolate->factory()->undefined_value();
+-    if (receiver_return) *receiver_return = receiver;
+-    return SourceTextModule::LoadVariable(
++    Handle<Object> value = SourceTextModule::LoadVariable(
+         isolate, Cast<SourceTextModule>(holder), index);
++    // Check for uninitialized bindings. This looks at the value rather than
++    // at {flag}, so that it also covers imports, whose cell belongs to the
++    // exporting module. The hole must never escape as a value.
++    if (IsTheHole(*value)) {
++      THROW_NEW_ERROR(isolate,
++                      NewReferenceError(MessageTemplate::kNotDefined, name));
++    }
++    if (receiver_return) *receiver_return = receiver;
++    return value;
+   }
+   if (index != Context::kNotFound) {
+     DCHECK(IsContext(*holder));
+@@ -985,9 +993,14 @@ MaybeDirectHandle<Object> StoreLookupSlot(
+     // In case of JSProxy, an exception might have been thrown.
+     if (isolate->has_exception()) return MaybeDirectHandle<Object>();
+   } else if (IsSourceTextModule(*holder)) {
++    DirectHandle<SourceTextModule> module = Cast<SourceTextModule>(holder);
++    // Check for uninitialized bindings, see LoadLookupSlot.
++    if (IsTheHole(*SourceTextModule::LoadVariable(isolate, module, index))) {
++      THROW_NEW_ERROR(isolate,
++                      NewReferenceError(MessageTemplate::kNotDefined, name));
++    }
+     if ((attributes & READ_ONLY) == 0) {
+-      SourceTextModule::StoreVariable(Cast<SourceTextModule>(holder), index,
+-                                      value);
++      SourceTextModule::StoreVariable(module, index, value);
+     } else {
+       THROW_NEW_ERROR(isolate,
+                       NewTypeError(MessageTemplate::kConstAssign, name));
+diff --git a/test/inspector/debugger/evaluate-on-call-frame-module-tdz-expected.txt b/test/inspector/debugger/evaluate-on-call-frame-module-tdz-expected.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..66c278cf2d7a6e0cb56e62531a62ab06955c6860
+--- /dev/null
++++ b/test/inspector/debugger/evaluate-on-call-frame-module-tdz-expected.txt
+@@ -0,0 +1,28 @@
++Tests that Debugger.evaluateOnCallFrame respects the TDZ of module bindings.
++Paused in a function, bindings in TDZ:
++  exportedLet => throws ReferenceError: exportedLet is not defined
++  typeof exportedLet => throws ReferenceError: exportedLet is not defined
++  exportedConst => throws ReferenceError: exportedConst is not defined
++  ExportedClass => throws ReferenceError: ExportedClass is not defined
++  importedLet => throws ReferenceError: importedLet is not defined
++  exportedLet = 4 => throws ReferenceError: exportedLet is not defined
++  exportedConst = 4 => throws ReferenceError: exportedConst is not defined
++  importedLet = 4 => throws ReferenceError: importedLet is not defined
++  param = exportedLet => throws ReferenceError: exportedLet is not defined
++  param = importedLet, param = 5 => throws ReferenceError: importedLet is not defined
++  param => 1
++Paused at module top-level, bindings in TDZ:
++  exportedLet => throws ReferenceError: exportedLet is not defined
++  importedLet => throws ReferenceError: importedLet is not defined
++  exportedLet = 4 => throws ReferenceError: exportedLet is not defined
++  readParam() => 1
++Paused at module top-level, initialized:
++  exportedLet => 2
++  importedLet => 2
++  exportedConst => 3
++  typeof ExportedClass => function
++  exportedLet = 4 => 4
++  importedLet => 4
++  exportedConst = 4 => throws TypeError: Assignment to constant variable.
++  importedLet = 5 => throws TypeError: Assignment to constant variable.
++  readParam() => 1
+diff --git a/test/inspector/debugger/evaluate-on-call-frame-module-tdz.js b/test/inspector/debugger/evaluate-on-call-frame-module-tdz.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ba79b92e8a1917e3305dba43aaf90965ad127d9
+--- /dev/null
++++ b/test/inspector/debugger/evaluate-on-call-frame-module-tdz.js
+@@ -0,0 +1,97 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++const {session, contextGroup, Protocol} = InspectorTest.start(
++    'Tests that Debugger.evaluateOnCallFrame respects the TDZ of module ' +
++    'bindings.');
++
++const moduleName = 'evaluate-on-call-frame-module-tdz.mjs';
++
++// The module imports from itself so that it also has an import binding that
++// is still in its TDZ while the module body runs.
++const moduleSource = `
++import {exportedLet as importedLet} from '${moduleName}';
++
++function host(param) {
++  globalThis.readParam = () => param;
++  debugger;
++}
++host(1);
++debugger;
++
++export let exportedLet = 2;
++export const exportedConst = 3;
++export class ExportedClass {}
++debugger;
++`;
++
++async function evaluate(callFrameId, expression) {
++  const response =
++      await Protocol.Debugger.evaluateOnCallFrame({callFrameId, expression});
++  if (response.error) {
++    InspectorTest.log(`  ${expression} => error ${response.error.message}`);
++    return;
++  }
++  const {result, exceptionDetails} = response.result;
++  if (exceptionDetails) {
++    const [message] = exceptionDetails.exception.description.split('\n');
++    InspectorTest.log(`  ${expression} => throws ${message}`);
++  } else {
++    InspectorTest.log(`  ${expression} => ${result.value}`);
++  }
++}
++
++async function evaluateAllOnPause(title, expressions) {
++  const {params: {callFrames: [{callFrameId}]}} =
++      await Protocol.Debugger.oncePaused();
++  InspectorTest.log(title);
++  for (const expression of expressions) {
++    await evaluate(callFrameId, expression);
++  }
++  await Protocol.Debugger.resume();
++}
++
++(async function test() {
++  await Protocol.Debugger.enable();
++  contextGroup.addModule(moduleSource, moduleName);
++
++  await evaluateAllOnPause('Paused in a function, bindings in TDZ:', [
++    // Reads.
++    'exportedLet',
++    'typeof exportedLet',
++    'exportedConst',
++    'ExportedClass',
++    'importedLet',
++    // Writes.
++    'exportedLet = 4',
++    'exportedConst = 4',
++    'importedLet = 4',
++    // The value of an uninitialized binding must not reach other variables.
++    'param = exportedLet',
++    'param = importedLet, param = 5',
++    'param',
++  ]);
++
++  await evaluateAllOnPause('Paused at module top-level, bindings in TDZ:', [
++    'exportedLet',
++    'importedLet',
++    'exportedLet = 4',
++    'readParam()',
++  ]);
++
++  await evaluateAllOnPause('Paused at module top-level, initialized:', [
++    'exportedLet',
++    'importedLet',
++    'exportedConst',
++    'typeof ExportedClass',
++    'exportedLet = 4',
++    'importedLet',
++    'exportedConst = 4',
++    'importedLet = 5',
++    'readParam()',
++  ]);
++
++  await Protocol.Debugger.disable();
++  InspectorTest.completeTest();
++})();

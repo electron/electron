@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Olivier=20Fl=C3=BCckiger?= <olivf@chromium.org>
+Date: Wed, 11 Nov 2026 15:26:14 +0000
+Subject: [debug] Deopt topmost frame in Debug::ProcessCompileEvent
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Hoist the topmost-frame deoptimization from Debug::HandleDebugBreak into
+Deoptimizer::DeoptimizeTopmostFrame and also call it before opening
+AllowJavascriptExecution in Debug::ProcessCompileEvent when JS execution
+is disallowed or an API interrupt is executing. Also exclude JSObjects
+with interceptors from the EnterV8NoScriptScope fast-path in
+v8::Object::DefineOwnProperty, and add DCHECKs that JS execution is
+allowed at side-effecting API entry points.
+
+TAG=agy
+CONV=f36194df-85fb-4436-a5dd-252cfa445949
+
+Bug: 576333024
+Change-Id: I518877c364c3515b464fd107552a2dd03e223262
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8670428
+Auto-Submit: Olivier Flückiger <olivf@chromium.org>
+Commit-Queue: Darius Mercadier <dmercadier@chromium.org>
+Reviewed-by: Simon Zünd <szuend@chromium.org>
+Reviewed-by: Darius Mercadier <dmercadier@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112089}
+
+Electron adaptation notes (44-x-y): In Debug::HandleDebugBreak the pre-existing topmost-frame deoptimization block on this branch (from the earlier pick "[debug] Deoptimize topmost optimized frame on debugger break", which calls the two-argument DeoptimizeFunction and sits in a void-returning function) was removed and replaced by the hoisted Deoptimizer::DeoptimizeTopmostFrame call exactly as upstream; the upstream context lines about blackboxed functions / "return false" were not introduced because that function still returns void and has different surrounding code here. Test changes to test/unittests/api/api-unittest.cc were dropped: that file does not exist on this branch (API tests still live in test/cctest/test-api.cc, where ours was taken).
+
+diff --git a/src/api/api.cc b/src/api/api.cc
+index 01d0ffa18059760f40f414d421937197798b9709..69883d7ad3e57532a7c060367681318370dad894 100644
+--- a/src/api/api.cc
++++ b/src/api/api.cc
+@@ -4814,14 +4814,17 @@ Maybe<bool> v8::Object::DefineOwnProperty(v8::Local<v8::Context> context,
+   desc.set_value(i::Cast<i::JSAny>(value_obj));
+ 
+   if (i::IsJSObject(*self)) {
+-    // If it's not a JSProxy, i::JSReceiver::DefineOwnProperty should never run
+-    // a script.
+-    EnterV8NoScriptScope<> api_scope{i_isolate, context,
+-                                     RCCId::kAPI_Object_DefineOwnProperty};
+-    return i::JSReceiver::DefineOwnProperty(i_isolate, self, key_obj, &desc,
+-                                            Just(i::kDontThrow));
++    i::DirectHandle<i::JSObject> js_obj = i::Cast<i::JSObject>(self);
++    if (!js_obj->HasNamedInterceptor() && !js_obj->HasIndexedInterceptor()) {
++      // A plain JSObject without interceptors does not run script in
++      // i::JSReceiver::DefineOwnProperty.
++      EnterV8NoScriptScope<> api_scope{i_isolate, context,
++                                       RCCId::kAPI_Object_DefineOwnProperty};
++      return i::JSReceiver::DefineOwnProperty(i_isolate, self, key_obj, &desc,
++                                              Just(i::kDontThrow));
++    }
+   }
+-  // JSProxy or WasmObject or other non-JSObject.
++  // JSObject with interceptors, JSProxy, WasmObject, or other non-JSObject.
+   EnterV8Scope<> api_scope{i_isolate, context,
+                            RCCId::kAPI_Object_DefineOwnProperty};
+   // Even though we said kDontThrow, there might be accessors that do throw.
+@@ -9189,6 +9192,7 @@ std::shared_ptr<i::BackingStore> ToInternal(
+ Maybe<bool> v8::ArrayBuffer::Detach(v8::Local<v8::Value> key) {
+   auto obj = Utils::OpenDirectHandle(this);
+   i::Isolate* i_isolate = i::Isolate::Current();
++  DCHECK(i::AllowJavascriptExecution::IsAllowed(i_isolate));
+   Utils::ApiCheck(obj->is_detachable(), "v8::ArrayBuffer::Detach",
+                   "Only detachable ArrayBuffers can be detached");
+   Local<Context> context =
+@@ -9417,7 +9421,11 @@ Local<ArrayBuffer> v8::ArrayBufferView::Buffer() {
+         i::Cast<i::JSArrayBuffer>(data_view->buffer()), i_isolate));
+   } else {
+     DCHECK(IsJSTypedArray(*obj));
+-    return Utils::ToLocal(i::Cast<i::JSTypedArray>(*obj)->GetBuffer(i_isolate));
++    i::DirectHandle<i::JSTypedArray> typed_array =
++        i::Cast<i::JSTypedArray>(obj);
++    DCHECK_IMPLIES(typed_array->is_on_heap(),
++                   i::AllowJavascriptExecution::IsAllowed(i_isolate));
++    return Utils::ToLocal(typed_array->GetBuffer(i_isolate));
+   }
+ }
+ 
+@@ -12076,6 +12084,7 @@ void HeapProfiler::QueryObjects(Local<Context> v8_context,
+   i::Isolate* isolate = i::Isolate::Current();
+   i::HeapProfiler* profiler = reinterpret_cast<i::HeapProfiler*>(this);
+   DCHECK_EQ(isolate, profiler->isolate());
++  DCHECK(i::AllowJavascriptExecution::IsAllowed(isolate));
+   EnterV8NoScriptNoExceptionScope api_scope(isolate);
+   profiler->QueryObjects(Utils::OpenDirectHandle(*v8_context), predicate,
+                          objects);
+diff --git a/src/debug/debug.cc b/src/debug/debug.cc
+index 8570886ec65555b98ef43adaec7d6e7f55c9eb29..e2d9de82c780da4876e1bffc402c0ca04419fa46 100644
+--- a/src/debug/debug.cc
++++ b/src/debug/debug.cc
+@@ -2824,6 +2824,13 @@ void Debug::ProcessCompileEvent(bool has_compile_error,
+   DebugScope debug_scope(this);
+   HandleScope scope(isolate_);
+   DisableBreak no_recursive_break(this);
++  // Re-allowing JS for the compile-event callback inside a no-JS scope or an
++  // API interrupt (where DisallowJavascriptExecution may be disabled or already
++  // overridden) can run script that invalidates optimized-code assumptions.
++  if (!AllowJavascriptExecution::IsAllowed(isolate_) ||
++      isolate_->is_executing_api_interrupt()) {
++    Deoptimizer::DeoptimizeTopmostFrame(isolate_);
++  }
+   AllowJavascriptExecution allow_script(isolate_);
+   {
+     RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebuggerCallback);
+@@ -2890,6 +2897,10 @@ void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
+   StackLimitCheck check(isolate_);
+   if (check.HasOverflowed()) return;
+ 
++  // A debugger pause can execute arbitrary JS and mutate heap state, so
++  // deoptimize the topmost optimized JS frame to discard load-eliminated state.
++  Deoptimizer::DeoptimizeTopmostFrame(isolate_);
++
+   HandleScope scope(isolate_);
+   MaybeHandle<FixedArray> break_points;
+   {
+@@ -2904,19 +2915,6 @@ void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
+       DirectHandle<JSFunction> function(frame->function(), isolate_);
+       DirectHandle<SharedFunctionInfo> shared(function->shared(), isolate_);
+ 
+-      // If the top frame is optimized, deoptimize it. A debugger pause can
+-      // execute arbitrary JS (e.g. via evaluation or inspector listeners),
+-      // which can modify heap state (like detaching typed arrays). We must
+-      // deoptimize the execution stack to discard any load-eliminated values
+-      // (like backing store pointers or array lengths) that could be
+-      // invalidated. We only need to deoptimize the topmost frame because any
+-      // caller frames are at a call site, which acts as a memory serialization
+-      // barrier, forcing them to reload all heap state upon return anyway.
+-      if (frame->is_optimized()) {
+-        Deoptimizer::DeoptimizeFunction(*function,
+-                                        LazyDeoptimizeReason::kDebugger);
+-      }
+-
+       // kScheduled and kOOM breaks are triggered by the stack check. While we
+       // could pause here, the JSFunction didn't have time yet to create and
+       // push its context. Instead, we step into the function and pause at the
+diff --git a/src/deoptimizer/deoptimizer.cc b/src/deoptimizer/deoptimizer.cc
+index 67cfbaeaf3a5f9f17604e48d7fcff0092316ff7a..106226266fd69b63a10238f42ba752804284cbd8 100644
+--- a/src/deoptimizer/deoptimizer.cc
++++ b/src/deoptimizer/deoptimizer.cc
+@@ -520,6 +520,28 @@ void Deoptimizer::DeoptimizeFunction(Tagged<JSFunction> function,
+   }
+ }
+ 
++// static
++void Deoptimizer::DeoptimizeTopmostFrame(Isolate* isolate) {
++  DisallowGarbageCollection no_gc;
++  DCHECK(!isolate->heap()->IsInGC());
++  // If the top frame is optimized, deoptimize it. A debugger pause or
++  // interrupt that re-allows JS can modify heap state (like detaching or
++  // moving typed arrays). We must deoptimize the execution stack to
++  // discard any load-eliminated values (like backing store pointers or
++  // array lengths) that could be invalidated. We only need to deoptimize
++  // the topmost frame because any caller frames are at a call site, which
++  // acts as a memory serialization barrier, forcing them to reload all
++  // heap state upon return anyway.
++  JavaScriptStackFrameIterator it(isolate);
++  if (!it.done()) {
++    JavaScriptFrame* frame = it.frame();
++    if (frame->is_optimized()) {
++      DeoptimizeFunction(frame->function(), LazyDeoptimizeReason::kDebugger,
++                         frame->LookupCode());
++    }
++  }
++}
++
+ // static
+ void Deoptimizer::DeoptimizeAllOptimizedCodeWithFunction(
+     Isolate* isolate, DirectHandle<SharedFunctionInfo> function) {
+diff --git a/src/deoptimizer/deoptimizer.h b/src/deoptimizer/deoptimizer.h
+index 7c70e4c38b72996a79f723d6581b421220844b28..1799a07161e56b987c05d090aac084db3420621d 100644
+--- a/src/deoptimizer/deoptimizer.h
++++ b/src/deoptimizer/deoptimizer.h
+@@ -111,6 +111,11 @@ class Deoptimizer : public Malloced {
+                                  LazyDeoptimizeReason reason,
+                                  Tagged<Code> code = {});
+ 
++  // If the topmost JavaScript frame on the stack is optimized, deoptimize it.
++  // The topmost optimized JS frame (if any) must be at a lazy-deopt safepoint
++  // (e.g. a stack check or JS/runtime call).
++  V8_EXPORT_PRIVATE static void DeoptimizeTopmostFrame(Isolate* isolate);
++
+   // Deoptimize all code in the given isolate.
+   V8_EXPORT_PRIVATE static void DeoptimizeAll(Isolate* isolate);
+ 

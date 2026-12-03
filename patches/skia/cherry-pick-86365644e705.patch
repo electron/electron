@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Ludwig <michaelludwig@google.com>
+Date: Thu, 5 Nov 2026 14:59:37 -0500
+Subject: [skif] Use float2 for displacement filter offset
+
+Displacement calculated with fp16 can end up rounding in a way that
+disagrees with the fp32 bounds calculations.
+
+Bug: 574222027
+Change-Id: I962bbae74d92ed6c74db3ad58be82d62f2a15424
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1418477
+Reviewed-by: Jorge Betancourt <jmbetancourt@google.com>
+Reviewed-by: Robert Phillips <robertphillips@google.com>
+Commit-Queue: Michael Ludwig <michaelludwig@google.com>
+
+diff --git a/src/core/SkKnownRuntimeEffects.cpp b/src/core/SkKnownRuntimeEffects.cpp
+index 8d5ca9b53159811f3996a81b0237881945050010..9003b19f9d45ec229b87b115b499ac6dc13199f8 100644
+--- a/src/core/SkKnownRuntimeEffects.cpp
++++ b/src/core/SkKnownRuntimeEffects.cpp
+@@ -269,7 +269,7 @@ SkRuntimeEffect* make_displacement_shader() {
+     static constexpr char kDisplacementShaderCode[] =
+         "uniform shader displMap;"
+         "uniform shader colorMap;"
+-        "uniform half2 scale;"
++        "uniform float2 scale;"
+         "uniform half4 xSelect;" // Only one of RGBA will be 1, the rest are 0
+         "uniform half4 ySelect;"
+ 
+diff --git a/src/sksl/generated/sksl_rt_shader.minified.sksl b/src/sksl/generated/sksl_rt_shader.minified.sksl
+index 50a39b747dbb976b40578af52bac3cfe9765f1a5..1f10fcb1b200031f7a6c2a788eb23a2a29feb53a 100644
+--- a/src/sksl/generated/sksl_rt_shader.minified.sksl
++++ b/src/sksl/generated/sksl_rt_shader.minified.sksl
+@@ -3,21 +3,21 @@ static constexpr char SKSL_MINIFIED_sksl_rt_shader[] =
+ ",0.,0.,saturate(dot(half3(.2126,.7152,.0722),a)));}half4 sk_decal(shader a,"
+ "float2 b,float4 c){half4 e=half4(c-b.xyxy)*half4(-1.,-1.,1.,1.);e=saturate("
+ "e+.5);return(((e.x*e.y)*e.z)*e.w)*a.eval(b);}half4 sk_displacement(shader a"
+-",shader b,float2 c,half2 d,half4 e,half4 f){half4 g=saturate(unpremul(a.eval"
+-"(c)));half2 h=half2(dot(g,e),dot(g,f));h=d*(h-.5);return b.eval(c+float2(h)"
+-");}half4 sk_magnifier(shader a,float2 b,float4 c,float4 d,float2 e){float2 f"
+-"=d.xy+d.zw*b;float2 g=min(b-c.xy,c.zw-b)*e;float h=all(lessThan(g,2..xx))?2."
+-"-length(2.-g):min(g.x,g.y);h=saturate(h);return a.eval(mix(b,f,h*h));}$pure"
+-" half3 $b(half3 a){half b=max(max(a.x,a.y),a.z);half e=min(min(a.x,a.y),a.z"
+-");half f=b-e;half g=1./f;half i=half(a.y<a.z?6.:0.);half j=.166666672*(b==e"
+-"?0.:(a.x>=a.y&&a.x>=a.z?g*(a.y-a.z)+i:(a.y>=a.z?g*(a.z-a.x)+2.:g*(a.x-a.y)+"
+-"4.)));half k=b+e;half m=k*.5;half n=b==e?0.:f/(m>.5?2.-k:k);return half3(j,"
+-"n,m);}half3 sk_high_contrast(half3 a,half b,half c,half d){if(b==1.)a=dot(half3"
+-"(.2126,.7152,.0722),a).xxx;if(c==1.)a=1.-a;else if(c==2.){a=$b(a);a.z=1.-a."
+-"z;a=$hsl_to_rgb(a);}return saturate(mix(half3(.5),a,d));}$pure half3 $c(half3"
+-" a,half3 b,half3 c,half d){const half3 e=half3(.25,.5,.25);half3 f=half3(a."
+-"x,b.x,c.x);half3 g=half3(a.z,b.z,c.z);half h=dot(e,c)-dot(e,a);half i=dot(e"
+-",g)-dot(e,f);return normalize(half3(d*half2(h,i),1.));}half4 sk_normal(shader"
++",shader b,float2 c,float2 d,half4 e,half4 f){half4 g=saturate(unpremul(a.eval"
++"(c)));float2 h=float2(float(dot(g,e)),float(dot(g,f)));h=d*(h-.5);return b."
++"eval(c+h);}half4 sk_magnifier(shader a,float2 b,float4 c,float4 d,float2 e)"
++"{float2 f=d.xy+d.zw*b;float2 g=min(b-c.xy,c.zw-b)*e;float h=all(lessThan(g,"
++"2..xx))?2.-length(2.-g):min(g.x,g.y);h=saturate(h);return a.eval(mix(b,f,h*"
++"h));}$pure half3 $b(half3 a){half b=max(max(a.x,a.y),a.z);half e=min(min(a."
++"x,a.y),a.z);half f=b-e;half g=1./f;half i=half(a.y<a.z?6.:0.);half j=.166666672"
++"*(b==e?0.:(a.x>=a.y&&a.x>=a.z?g*(a.y-a.z)+i:(a.y>=a.z?g*(a.z-a.x)+2.:g*(a.x"
++"-a.y)+4.)));half k=b+e;half m=k*.5;half n=b==e?0.:f/(m>.5?2.-k:k);return half3"
++"(j,n,m);}half3 sk_high_contrast(half3 a,half b,half c,half d){if(b==1.)a=dot"
++"(half3(.2126,.7152,.0722),a).xxx;if(c==1.)a=1.-a;else if(c==2.){a=$b(a);a.z"
++"=1.-a.z;a=$hsl_to_rgb(a);}return saturate(mix(half3(.5),a,d));}$pure half3 $c"
++"(half3 a,half3 b,half3 c,half d){const half3 e=half3(.25,.5,.25);half3 f=half3"
++"(a.x,b.x,c.x);half3 g=half3(a.z,b.z,c.z);half h=dot(e,c)-dot(e,a);half i=dot"
++"(e,g)-dot(e,f);return normalize(half3(d*half2(h,i),1.));}half4 sk_normal(shader"
+ " a,float2 b,float4 c,half d){half3 e=half3(a.eval(clamp(b+ -1..xx,c.xy,c.zw"
+ ")).w,a.eval(clamp(b+float2(-1.,0.),c.xy,c.zw)).w,a.eval(clamp(b+float2(-1.,"
+ "1.),c.xy,c.zw)).w);half3 f=half3(a.eval(clamp(b+float2(0.,-1.),c.xy,c.zw))."
+diff --git a/src/sksl/generated/sksl_rt_shader.unoptimized.sksl b/src/sksl/generated/sksl_rt_shader.unoptimized.sksl
+index b3c09b83f7aa0ca76f694138d804b0905f9443b8..14803c26c4a750e81e4d2231a11a65cedfed634f 100644
+--- a/src/sksl/generated/sksl_rt_shader.unoptimized.sksl
++++ b/src/sksl/generated/sksl_rt_shader.unoptimized.sksl
+@@ -4,46 +4,46 @@ static constexpr char SKSL_MINIFIED_sksl_rt_shader[] =
+ " image,float2 coord,float4 decalBounds){half4 d=half4(decalBounds-coord.xyxy"
+ ")*half4(-1.,-1.,1.,1.);d=saturate(d+.5);return(((d.x*d.y)*d.z)*d.w)*image.eval"
+ "(coord);}half4 sk_displacement(shader displMap,shader colorMap,float2 coord"
+-",half2 scale,half4 xSelect,half4 ySelect){half4 displColor=saturate(unpremul"
+-"(displMap.eval(coord)));half2 displ=half2(dot(displColor,xSelect),dot(displColor"
+-",ySelect));displ=scale*(displ-.5);return colorMap.eval(coord+float2(displ))"
+-";}half4 sk_magnifier(shader src,float2 coord,float4 lensBounds,float4 zoomXform"
+-",float2 invInset){float2 zoomCoord=zoomXform.xy+zoomXform.zw*coord;float2 edgeInset"
+-"=min(coord-lensBounds.xy,lensBounds.zw-coord)*invInset;float weight=all(lessThan"
+-"(edgeInset,2..xx))?2.-length(2.-edgeInset):min(edgeInset.x,edgeInset.y);weight"
+-"=saturate(weight);return src.eval(mix(coord,zoomCoord,weight*weight));}$pure"
+-" half3 $high_contrast_rgb_to_hsl(half3 c){half mx=max(max(c.x,c.y),c.z);half"
+-" mn=min(min(c.x,c.y),c.z);half d=mx-mn;half invd=1./d;half g_lt_b=half(c.y<"
+-"c.z?6.:0.);half h=.166666672*(mx==mn?0.:(c.x>=c.y&&c.x>=c.z?invd*(c.y-c.z)+"
+-"g_lt_b:(c.y>=c.z?invd*(c.z-c.x)+2.:invd*(c.x-c.y)+4.)));half sum=mx+mn;half"
+-" l=sum*.5;half s=mx==mn?0.:d/(l>.5?2.-sum:sum);return half3(h,s,l);}half3 sk_high_contrast"
+-"(half3 color,half grayscale,half invertStyle,half contrast){if(grayscale==1."
+-")color=dot(half3(.2126,.7152,.0722),color).xxx;if(invertStyle==1.)color=1.-"
+-"color;else if(invertStyle==2.){color=$high_contrast_rgb_to_hsl(color);color"
+-".z=1.-color.z;color=$hsl_to_rgb(color);}return saturate(mix(half3(.5),color"
+-",contrast));}$pure half3 $normal_filter(half3 alphaC0,half3 alphaC1,half3 alphaC2"
+-",half negSurfaceDepth){const half3 kSobel=half3(.25,.5,.25);half3 alphaR0=half3"
+-"(alphaC0.x,alphaC1.x,alphaC2.x);half3 alphaR2=half3(alphaC0.z,alphaC1.z,alphaC2"
+-".z);half nx=dot(kSobel,alphaC2)-dot(kSobel,alphaC0);half ny=dot(kSobel,alphaR2"
+-")-dot(kSobel,alphaR0);return normalize(half3(negSurfaceDepth*half2(nx,ny),1."
+-"));}half4 sk_normal(shader alphaMap,float2 coord,float4 edgeBounds,half negSurfaceDepth"
+-"){half3 alphaC0=half3(alphaMap.eval(clamp(coord+ -1..xx,edgeBounds.xy,edgeBounds"
+-".zw)).w,alphaMap.eval(clamp(coord+float2(-1.,0.),edgeBounds.xy,edgeBounds.zw"
+-")).w,alphaMap.eval(clamp(coord+float2(-1.,1.),edgeBounds.xy,edgeBounds.zw))"
+-".w);half3 alphaC1=half3(alphaMap.eval(clamp(coord+float2(0.,-1.),edgeBounds"
+-".xy,edgeBounds.zw)).w,alphaMap.eval(clamp(coord,edgeBounds.xy,edgeBounds.zw"
+-")).w,alphaMap.eval(clamp(coord+float2(0.,1.),edgeBounds.xy,edgeBounds.zw))."
+-"w);half3 alphaC2=half3(alphaMap.eval(clamp(coord+float2(1.,-1.),edgeBounds."
+-"xy,edgeBounds.zw)).w,alphaMap.eval(clamp(coord+float2(1.,0.),edgeBounds.xy,"
+-"edgeBounds.zw)).w,alphaMap.eval(clamp(coord+1..xx,edgeBounds.xy,edgeBounds."
+-"zw)).w);half mainAlpha=alphaC1.y;return half4($normal_filter(alphaC0,alphaC1"
+-",alphaC2,negSurfaceDepth),mainAlpha);}$pure half3 $surface_to_light(half lightType"
+-",half3 lightPos,half3 lightDir,half3 coord){return lightType>=0.?normalize("
+-"lightPos-coord):lightDir;}$pure half $spotlight_scale(half3 lightDir,half3 surfaceToLight"
+-",half cosCutoffAngle,half spotFalloff){const half kConeAAThreshold=.016;const"
+-" half kConeScale=62.4999962;half cosAngle=-dot(surfaceToLight,lightDir);if("
+-"cosAngle<cosCutoffAngle)return 0.;else{half scale=pow(cosAngle,spotFalloff)"
+-";return cosAngle<cosCutoffAngle+kConeAAThreshold?(scale*(cosAngle-cosCutoffAngle"
++",float2 scale,half4 xSelect,half4 ySelect){half4 displColor=saturate(unpremul"
++"(displMap.eval(coord)));float2 displ=float2(float(dot(displColor,xSelect)),"
++"float(dot(displColor,ySelect)));displ=scale*(displ-.5);return colorMap.eval"
++"(coord+displ);}half4 sk_magnifier(shader src,float2 coord,float4 lensBounds"
++",float4 zoomXform,float2 invInset){float2 zoomCoord=zoomXform.xy+zoomXform."
++"zw*coord;float2 edgeInset=min(coord-lensBounds.xy,lensBounds.zw-coord)*invInset"
++";float weight=all(lessThan(edgeInset,2..xx))?2.-length(2.-edgeInset):min(edgeInset"
++".x,edgeInset.y);weight=saturate(weight);return src.eval(mix(coord,zoomCoord"
++",weight*weight));}$pure half3 $high_contrast_rgb_to_hsl(half3 c){half mx=max"
++"(max(c.x,c.y),c.z);half mn=min(min(c.x,c.y),c.z);half d=mx-mn;half invd=1./"
++"d;half g_lt_b=half(c.y<c.z?6.:0.);half h=.166666672*(mx==mn?0.:(c.x>=c.y&&c"
++".x>=c.z?invd*(c.y-c.z)+g_lt_b:(c.y>=c.z?invd*(c.z-c.x)+2.:invd*(c.x-c.y)+4."
++")));half sum=mx+mn;half l=sum*.5;half s=mx==mn?0.:d/(l>.5?2.-sum:sum);return"
++" half3(h,s,l);}half3 sk_high_contrast(half3 color,half grayscale,half invertStyle"
++",half contrast){if(grayscale==1.)color=dot(half3(.2126,.7152,.0722),color)."
++"xxx;if(invertStyle==1.)color=1.-color;else if(invertStyle==2.){color=$high_contrast_rgb_to_hsl"
++"(color);color.z=1.-color.z;color=$hsl_to_rgb(color);}return saturate(mix(half3"
++"(.5),color,contrast));}$pure half3 $normal_filter(half3 alphaC0,half3 alphaC1"
++",half3 alphaC2,half negSurfaceDepth){const half3 kSobel=half3(.25,.5,.25);half3"
++" alphaR0=half3(alphaC0.x,alphaC1.x,alphaC2.x);half3 alphaR2=half3(alphaC0.z"
++",alphaC1.z,alphaC2.z);half nx=dot(kSobel,alphaC2)-dot(kSobel,alphaC0);half ny"
++"=dot(kSobel,alphaR2)-dot(kSobel,alphaR0);return normalize(half3(negSurfaceDepth"
++"*half2(nx,ny),1.));}half4 sk_normal(shader alphaMap,float2 coord,float4 edgeBounds"
++",half negSurfaceDepth){half3 alphaC0=half3(alphaMap.eval(clamp(coord+ -1..xx"
++",edgeBounds.xy,edgeBounds.zw)).w,alphaMap.eval(clamp(coord+float2(-1.,0.),edgeBounds"
++".xy,edgeBounds.zw)).w,alphaMap.eval(clamp(coord+float2(-1.,1.),edgeBounds.xy"
++",edgeBounds.zw)).w);half3 alphaC1=half3(alphaMap.eval(clamp(coord+float2(0."
++",-1.),edgeBounds.xy,edgeBounds.zw)).w,alphaMap.eval(clamp(coord,edgeBounds."
++"xy,edgeBounds.zw)).w,alphaMap.eval(clamp(coord+float2(0.,1.),edgeBounds.xy,"
++"edgeBounds.zw)).w);half3 alphaC2=half3(alphaMap.eval(clamp(coord+float2(1.,"
++"-1.),edgeBounds.xy,edgeBounds.zw)).w,alphaMap.eval(clamp(coord+float2(1.,0."
++"),edgeBounds.xy,edgeBounds.zw)).w,alphaMap.eval(clamp(coord+1..xx,edgeBounds"
++".xy,edgeBounds.zw)).w);half mainAlpha=alphaC1.y;return half4($normal_filter"
++"(alphaC0,alphaC1,alphaC2,negSurfaceDepth),mainAlpha);}$pure half3 $surface_to_light"
++"(half lightType,half3 lightPos,half3 lightDir,half3 coord){return lightType"
++">=0.?normalize(lightPos-coord):lightDir;}$pure half $spotlight_scale(half3 lightDir"
++",half3 surfaceToLight,half cosCutoffAngle,half spotFalloff){const half kConeAAThreshold"
++"=.016;const half kConeScale=62.4999962;half cosAngle=-dot(surfaceToLight,lightDir"
++");if(cosAngle<cosCutoffAngle)return 0.;else{half scale=pow(cosAngle,spotFalloff"
++");return cosAngle<cosCutoffAngle+kConeAAThreshold?(scale*(cosAngle-cosCutoffAngle"
+ "))*kConeScale:scale;}}$pure half4 $compute_lighting(half3 color,half shininess"
+ ",half materialType,half lightType,half3 normal,half3 lightDir,half3 surfaceToLight"
+ ",half cosCutoffAngle,half spotFalloff){if(lightType>0.)color*=$spotlight_scale"
+diff --git a/src/sksl/sksl_rt_shader.sksl b/src/sksl/sksl_rt_shader.sksl
+index 03378cb0bc748939a1813938643202e8c3d180a9..a73f413baaabecb6efb27cfec5df93ab49a7f4e0 100644
+--- a/src/sksl/sksl_rt_shader.sksl
++++ b/src/sksl/sksl_rt_shader.sksl
+@@ -19,11 +19,11 @@ half4 sk_decal(shader image, float2 coord, float4 decalBounds) {
+ half4 sk_displacement(shader displMap,
+                       shader colorMap,
+                       float2 coord,
+-                      half2 scale,
++                      float2 scale,
+                       half4 xSelect,  // Only one of RGBA will be 1, the rest are 0
+                       half4 ySelect) {
+     half4 displColor = saturate(unpremul(displMap.eval(coord)));
+-    half2 displ = half2(dot(displColor, xSelect), dot(displColor, ySelect));
++    float2 displ = float2(dot(displColor, xSelect), dot(displColor, ySelect));
+     displ = scale * (displ - 0.5);
+     return colorMap.eval(coord + displ);
+ }

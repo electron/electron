@@ -1,0 +1,438 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhenyao Mo <zmo@chromium.org>
+Date: Thu, 12 Nov 2026 10:47:50 -0800
+Subject: GL: Limit expanded variable fields per shader on PowerVR
+
+Add the limitShaderVariableFieldsAtCompileTime workaround in FeaturesGL,
+enabled on PowerVR GPUs in nativegl_gl::InitializeFeatures(), and pass
+it to the shader translator via ShCompileOptions.
+
+When enabled, TParseContext::checkVariableFieldCount() caps the
+cumulative count of declared variables and recursively expanded struct
+and interface-block fields in a shader to 32,768. PowerVR GLES drivers
+index and serialize global variable and struct member info maps with
+16-bit integers, wrapping at 65,536 entries.
+
+Add compiler and WebGL 2 validation tests covering top-level scalar and
+1D array variables, struct constructors, and nested structs in uniform
+blocks.
+
+Bug: chromium:583945831
+Test: angle_unittests --gtest_filter=*TooMany*
+Test: angle_end2end_tests --gtest_filter=*NestedStructsInUniformBlocks*
+Change-Id: Ie9b7216133004366376b746abc499eb648061ca2
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8800569
+Reviewed-by: Kenneth Russell <kbr@chromium.org>
+Reviewed-by: Ran Wang <wangra@google.com>
+Commit-Queue: Zhenyao Mo <zmo@chromium.org>
+
+Electron adaptation notes (44-x-y): include/GLSLANG/ShaderLang.h: this branch still has the skipAllValidationAndTransforms bit where upstream had the spare unused2 bit, so limitShaderVariableFieldsAtCompileTime was added as a new bit right after it (before transformFloatUniformTo16Bits), and ANGLE_SH_VERSION was bumped relative to this branch (420 -> 421) instead of 431 -> 432. util/autogen/angle_features_autogen.{cpp,h}: inserted only LimitShaderVariableFieldsAtCompileTime in sorted position; the upstream context entry LimitVaryingsAtCompileTime does not exist on this branch (it has limitOutputVaryingsTo256AtCompileTime instead) and was not added. include/platform/gl_features.json and FeaturesGL_autogen.h merged automatically and include/platform/gen_features.py was re-run with no further changes. renderergl_utils.cpp: the feature condition uses IsPowerVR(vendor) inline like its neighbours because the isPowerVR local of upstream InitializeFeatures() does not exist on this branch. src/tests/compiler_tests/ShaderValidation_test.cpp (include-list conflict) was taken from this branch, dropping the new compiler tests; GLSLValidationTest.cpp merged cleanly and was kept.
+
+diff --git a/include/GLSLANG/ShaderLang.h b/include/GLSLANG/ShaderLang.h
+index 6b68b7e368f0e6c48499f695471694415e945b7b..f8ace1109ae8cfdcbd5bb84fede079dd96012acb 100644
+--- a/include/GLSLANG/ShaderLang.h
++++ b/include/GLSLANG/ShaderLang.h
+@@ -26,7 +26,7 @@
+ 
+ // Version number for shader translation API.
+ // It is incremented every time the API changes.
+-#define ANGLE_SH_VERSION 420
++#define ANGLE_SH_VERSION 421
+ 
+ enum ShShaderSpec
+ {
+@@ -468,6 +468,10 @@ struct ShCompileOptions
+     // still be reflected.
+     uint64_t skipAllValidationAndTransforms : 1;
+ 
++    // Limit the total number of declared variables and expanded struct/interface-block fields per
++    // shader to work around driver bugs.
++    uint64_t limitShaderVariableFieldsAtCompileTime : 1;
++
+     uint64_t transformFloatUniformTo16Bits : 1;
+ 
+     // Whether the ANGLE IR should be used.  Ineffective if ANGLE is built without IR support.
+diff --git a/include/platform/autogen/FeaturesGL_autogen.h b/include/platform/autogen/FeaturesGL_autogen.h
+index dee06d50d5812869f0ebcf40506bf6cc1c13ab71..21e12632acf1fd6a6e82dae3e5797fb3512ab84b 100644
+--- a/include/platform/autogen/FeaturesGL_autogen.h
++++ b/include/platform/autogen/FeaturesGL_autogen.h
+@@ -764,6 +764,12 @@ struct FeaturesGL : FeatureSetBase
+         &members,
+     };
+ 
++    FeatureInfo limitShaderVariableFieldsAtCompileTime = {
++        "limitShaderVariableFieldsAtCompileTime",
++        FeatureCategory::OpenGLWorkarounds,
++        &members,
++    };
++
+     FeatureInfo avoidComplexExpressionsInStructConstructor = {
+         "avoidComplexExpressionsInStructConstructor",
+         FeatureCategory::OpenGLWorkarounds,
+diff --git a/include/platform/gl_features.json b/include/platform/gl_features.json
+index f47d49354262a892e6a90914db6ac36dc42919b9..bc8f3be7aea4d579b04d376ce9948770d6b694a4 100644
+--- a/include/platform/gl_features.json
++++ b/include/platform/gl_features.json
+@@ -1004,6 +1004,16 @@
+             ],
+             "issue": "http://crbug.com/529991907"
+         },
++        {
++            "name": "limit_shader_variable_fields_at_compile_time",
++            "category": "Workarounds",
++            "description": [
++                "Limit the total number of declared variables and expanded struct and ",
++                "interface-block fields per shader at compile time to work around a PowerVR ",
++                "driver bug."
++            ],
++            "issue": "https://crbug.com/583945831"
++        },
+         {
+             "name": "avoid_complex_expressions_in_struct_constructor",
+             "category": "Workarounds",
+diff --git a/src/compiler/translator/ParseContext.cpp b/src/compiler/translator/ParseContext.cpp
+index 891069a9a38832abff9829d1a0d78d61d038f723..1ea2130d93707051642056ece675d15ae442dcca 100644
+--- a/src/compiler/translator/ParseContext.cpp
++++ b/src/compiler/translator/ParseContext.cpp
+@@ -54,6 +54,11 @@ constexpr size_t kWebGLMaxVariableSizeInBytes        = static_cast<size_t>(2) *
+ constexpr size_t kWebGLMaxPrivateVariableSizeInBytes = static_cast<size_t>(64) * 1024;
+ constexpr size_t kWebGLMaxTotalPrivateVariableSizeInBytes = static_cast<size_t>(16) * 1024 * 1024;
+ 
++// Limit the total number of declared variables and expanded struct/interface-block fields in a
++// shader.  Some drivers use 16-bit integers to index and serialize global variable and struct
++// member info maps, overflowing at 65536 entries.
++constexpr size_t kMaxTotalShaderVariableFields = 32768;
++
+ // The 1024 character identifier limit, `-2` for the `_u`
+ constexpr size_t kMaxAvailableIdentifierLength = 1022;
+ 
+@@ -436,6 +441,61 @@ angle::base::CheckedNumeric<size_t> CalculateVariableSize(const TType *type, boo
+     return isStd140 ? kVec4Size : type->getNominalSize() * sizeof(float);
+ }
+ 
++// Calculate the number of declared variable and recursively expanded struct/interface-block fields
++// contributed by a variable or field of |type|.
++angle::base::CheckedNumeric<size_t> CalculateVariableFieldCount(
++    const TType *type,
++    TMap<const TFieldListCollection *, size_t> *validatedFieldCollectionCounts)
++{
++    if (type->getBasicType() == EbtStruct || type->getBasicType() == EbtInterfaceBlock)
++    {
++        const TFieldListCollection *fieldCollection =
++            type->getBasicType() == EbtStruct
++                ? static_cast<const TFieldListCollection *>(type->getStruct())
++                : static_cast<const TFieldListCollection *>(type->getInterfaceBlock());
++
++        size_t collectionFieldCount = 0;
++        auto iter                   = validatedFieldCollectionCounts->find(fieldCollection);
++        if (iter != validatedFieldCollectionCounts->end())
++        {
++            collectionFieldCount = iter->second;
++        }
++        else
++        {
++            angle::base::CheckedNumeric<size_t> checkedCollectionFields = 1;
++            for (const TField *field : fieldCollection->fields())
++            {
++                checkedCollectionFields +=
++                    CalculateVariableFieldCount(field->type(), validatedFieldCollectionCounts);
++            }
++            collectionFieldCount =
++                checkedCollectionFields.ValueOrDefault(std::numeric_limits<size_t>::max());
++            (*validatedFieldCollectionCounts)[fieldCollection] = collectionFieldCount;
++        }
++
++        angle::base::CheckedNumeric<size_t> totalFields = collectionFieldCount;
++        for (unsigned int arraySize : type->getArraySizes())
++        {
++            totalFields *= std::max(arraySize, 1u);
++        }
++        return totalFields;
++    }
++
++    // Non-struct, non-interface-block variables (e.g. scalars, vectors, matrices, and
++    // one-dimensional arrays of basic types) count as a single variable entry.  For arrays of
++    // arrays, getArraySizes()[0] is the innermost array dimension, so multiplying only the outer
++    // dimensions counts each innermost one-dimensional array as one entry.
++    angle::base::CheckedNumeric<size_t> totalFields = 1;
++    if (type->isArrayOfArrays())
++    {
++        for (size_t i = 1; i < type->getArraySizes().size(); ++i)
++        {
++            totalFields *= std::max(type->getArraySizes()[i], 1u);
++        }
++    }
++    return totalFields;
++}
++
+ unsigned int GetMaxUniformBlocksForShaderType(sh::GLenum shaderType,
+                                               const ShCompileOptions &options,
+                                               const ShBuiltInResources &resources)
+@@ -2078,6 +2138,29 @@ bool TParseContext::checkVariableSize(const TSourceLoc &line,
+     return true;
+ }
+ 
++bool TParseContext::checkVariableFieldCount(const TSourceLoc &line,
++                                            const ImmutableString &identifier,
++                                            const TType *type)
++{
++    if (!mCompileOptions.limitShaderVariableFieldsAtCompileTime)
++    {
++        return true;
++    }
++
++    const angle::base::CheckedNumeric<size_t> fieldCount =
++        CalculateVariableFieldCount(type, &mValidatedFieldCollectionCounts);
++    mTotalVariableFields += fieldCount;
++    if (mTotalVariableFields.ValueOrDefault(std::numeric_limits<size_t>::max()) >
++        kMaxTotalShaderVariableFields)
++    {
++        error(line, "Number of declared variable fields exceeds implementation-defined limit",
++              identifier);
++        return false;
++    }
++
++    return true;
++}
++
+ void TParseContext::checkVaryingLocations(const TSourceLoc &line, const TVariable *variable)
+ {
+     // This function only checks those varyings with explicit locations for the purposes of conflict
+@@ -2453,6 +2536,10 @@ bool TParseContext::declareVariable(const TSourceLoc &line,
+     {
+         return false;
+     }
++    if (sized == GeomTessArray::Sized && !checkVariableFieldCount(line, identifier, type))
++    {
++        return false;
++    }
+     checkVariableLocations(line, *variable);
+ 
+     // Declare the variable in IR
+@@ -5947,6 +6034,7 @@ void TParseContext::sizeUnsizedArrayTypes(uint32_t arraySize)
+ 
+     for (const TVariable *variable : mDeferredArrayVariablesToSize)
+     {
++        checkVariableFieldCount(kNoSourceLoc, variable->name(), &variable->getType());
+         declareIRVariable(variable, GeomTessArray::Sized);
+     }
+     mDeferredArrayVariablesToSize.clear();
+@@ -6323,6 +6411,7 @@ TIntermFunctionDefinition *TParseContext::addFunctionDefinition(
+     {
+         const TVariable *param = mCurrentFunction->getParam(paramIndex);
+         checkVariableSize(functionPrototype->getLine(), param->name(), &param->getType());
++        checkVariableFieldCount(functionPrototype->getLine(), param->name(), &param->getType());
+     }
+ 
+     if (functionBody == nullptr)
+@@ -6679,6 +6768,10 @@ TIntermTyped *TParseContext::addConstructor(TFunctionLookup *fnCall, const TSour
+     }
+ 
+     checkVariableSize(line, ImmutableString(""), &type);
++    if (type.getBasicType() == EbtStruct || type.isArrayOfArrays())
++    {
++        checkVariableFieldCount(line, kEmptyImmutableString, &type);
++    }
+ 
+     if (!checkConstructorArguments(line, arguments, type))
+     {
+@@ -7165,6 +7258,10 @@ TIntermDeclaration *TParseContext::addInterfaceBlock(
+                       instanceName.empty() ? SymbolType::Empty : instanceSymbolType);
+ 
+     checkVariableSize(nameLine, blockName, interfaceBlockType);
++    if (sized == GeomTessArray::Sized)
++    {
++        checkVariableFieldCount(nameLine, blockName, interfaceBlockType);
++    }
+     checkVariableLocations(nameLine, instanceVariable);
+     declareIRVariable(instanceVariable, sized);
+ 
+diff --git a/src/compiler/translator/ParseContext.h b/src/compiler/translator/ParseContext.h
+index 7c0443484df46b527284aac86ebd49f78037e2b7..32a79716bad3cc470acf3b761c82904995442e95 100644
+--- a/src/compiler/translator/ParseContext.h
++++ b/src/compiler/translator/ParseContext.h
+@@ -765,6 +765,9 @@ class TParseContext : angle::NonCopyable
+     bool checkVariableSize(const TSourceLoc &line,
+                            const ImmutableString &identifier,
+                            const TType *type);
++    bool checkVariableFieldCount(const TSourceLoc &line,
++                                 const ImmutableString &identifier,
++                                 const TType *type);
+     void checkVaryingLocations(const TSourceLoc &line, const TVariable *variable);
+     void checkFragmentOutputLocations(const TSourceLoc &line, const TVariable *variable);
+     void checkVariableLocations(const TSourceLoc &line, const TVariable *variable);
+@@ -928,6 +931,11 @@ class TParseContext : angle::NonCopyable
+     angle::base::CheckedNumeric<size_t> mTotalPrivateVariablesSize;
+     // Tracks if a type has been validated as safe in checkVariableSize.
+     TMap<TType, size_t> mValidatedVariableTypeSizes;
++    // Keeps track of the total number of declared variables and expanded struct/interface-block
++    // fields in the shader.
++    angle::base::CheckedNumeric<size_t> mTotalVariableFields;
++    // Caches the recursively expanded field count of each struct or interface block collection.
++    TMap<const TFieldListCollection *, size_t> mValidatedFieldCollectionCounts;
+ 
+     // Track state related to control flow, used for various validation:
+     //
+diff --git a/src/libANGLE/renderer/gl/ShaderGL.cpp b/src/libANGLE/renderer/gl/ShaderGL.cpp
+index ab40bee6a49bb2c487c921b0ebdceea99a7f23b4..82700a1c3b464617a963bfd78a7d2fa4923509b5 100644
+--- a/src/libANGLE/renderer/gl/ShaderGL.cpp
++++ b/src/libANGLE/renderer/gl/ShaderGL.cpp
+@@ -281,6 +281,11 @@ std::shared_ptr<ShaderTranslateTask> ShaderGL::compile(const gl::Context *contex
+         options->limitOutputVaryingsTo256 = true;
+     }
+ 
++    if (features.limitShaderVariableFieldsAtCompileTime.enabled)
++    {
++        options->limitShaderVariableFieldsAtCompileTime = true;
++    }
++
+     return std::shared_ptr<ShaderTranslateTask>(
+         new ShaderTranslateTaskGL(functions, mShaderID, contextGL->hasNativeParallelCompile()));
+ }
+diff --git a/src/libANGLE/renderer/gl/renderergl_utils.cpp b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+index 7a3eb0f926bec14b268bafd846f3e349d959d1ab..c2797bba71d9f3eb4b90c404e259431406ee59a8 100644
+--- a/src/libANGLE/renderer/gl/renderergl_utils.cpp
++++ b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+@@ -2820,6 +2820,10 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+     // crbug.com/529991907
+     ANGLE_FEATURE_CONDITION(features, limitOutputVaryingsTo256AtCompileTime, IsPowerVR(vendor));
+ 
++    // PowerVR GL drivers use 16-bit integers to index and serialize global variable and struct
++    // member info maps, wrapping at 65536 entries. crbug.com/583945831
++    ANGLE_FEATURE_CONDITION(features, limitShaderVariableFieldsAtCompileTime, IsPowerVR(vendor));
++
+     // crbug.com/529509587 -- IMG GLSL frontend OOB-writes during semantic analysis of a struct
+     // constructor whose array-typed member receives a constant array-constructor argument with a
+     // precision mismatch.  The workaround avoids all complex expressions, not just constant arrays
+diff --git a/src/tests/gl_tests/GLSLValidationTest.cpp b/src/tests/gl_tests/GLSLValidationTest.cpp
+index 73157780c34106c6cd3aace7211d23fc0c89877d..08324b60d2ee0070665282ac0b0c3e4d07c52f32 100644
+--- a/src/tests/gl_tests/GLSLValidationTest.cpp
++++ b/src/tests/gl_tests/GLSLValidationTest.cpp
+@@ -3240,6 +3240,91 @@ void main() {
+                   "'s' : Size of declared variable exceeds implementation-defined limit");
+ }
+ 
++class WebGL2GLSLValidationTest_LimitShaderVariableFields : public WebGL2GLSLValidationTest
++{};
++
++// Validate that uniform blocks with nested structs whose cumulative expanded field count exceeds
++// the per-shader limit are rejected when LimitShaderVariableFieldsAtCompileTime is enabled, while
++// those within the limit are accepted.
++TEST_P(WebGL2GLSLValidationTest_LimitShaderVariableFields,
++       NestedStructsInUniformBlocksExceedFieldLimit)
++{
++    ANGLE_SKIP_TEST_IF(
++        !getEGLWindow()->isFeatureEnabled(Feature::LimitShaderVariableFieldsAtCompileTime));
++
++    constexpr char kValidVS[] = R"(#version 300 es
++precision highp float;
++
++struct S0 {
++    float f0; float f1; float f2; float f3;
++    float f4; float f5; float f6; float f7;
++    float f8; float f9; float f10; float f11;
++    float f12; float f13; float f14; float f15;
++};
++
++struct S1 {
++    S0 f0; S0 f1; S0 f2; S0 f3;
++    S0 f4; S0 f5; S0 f6; S0 f7;
++    S0 f8; S0 f9; S0 f10; S0 f11;
++    S0 f12; S0 f13; S0 f14; S0 f15;
++};
++
++struct S2 {
++    S1 f0; S1 f1; S1 f2; S1 f3;
++    S1 f4; S1 f5; S1 f6; S1 f7;
++    S1 f8; S1 f9; S1 f10; S1 f11;
++    S1 f12; S1 f13; S1 f14; S1 f15;
++};
++
++layout(std140) uniform B0 { S2 g0; S2 g1; S2 g2; } b0;
++layout(std140) uniform B1 { S2 g3; S2 g4; S2 g5; } b1;
++out float linkedValue;
++
++void main() {
++    linkedValue = b0.g0.f0.f0.f0 + b1.g3.f0.f0.f0;
++    gl_Position = vec4(linkedValue, 0.0, 0.0, 1.0);
++})";
++
++    validateSuccess(GL_VERTEX_SHADER, kValidVS);
++
++    constexpr char kExcessiveVS[] = R"(#version 300 es
++precision highp float;
++
++struct S0 {
++    float f0; float f1; float f2; float f3;
++    float f4; float f5; float f6; float f7;
++    float f8; float f9; float f10; float f11;
++    float f12; float f13; float f14; float f15;
++};
++
++struct S1 {
++    S0 f0; S0 f1; S0 f2; S0 f3;
++    S0 f4; S0 f5; S0 f6; S0 f7;
++    S0 f8; S0 f9; S0 f10; S0 f11;
++    S0 f12; S0 f13; S0 f14; S0 f15;
++};
++
++struct S2 {
++    S1 f0; S1 f1; S1 f2; S1 f3;
++    S1 f4; S1 f5; S1 f6; S1 f7;
++    S1 f8; S1 f9; S1 f10; S1 f11;
++    S1 f12; S1 f13; S1 f14; S1 f15;
++};
++
++layout(std140) uniform B0 { S2 g0; S2 g1; S2 g2; } b0;
++layout(std140) uniform B1 { S2 g3; S2 g4; S2 g5; } b1;
++layout(std140) uniform B2 { S2 g6; S2 g7; S2 g8; } b2;
++out float linkedValue;
++
++void main() {
++    linkedValue = b0.g0.f0.f0.f0 + b1.g3.f0.f0.f0 + b2.g6.f0.f0.f0;
++    gl_Position = vec4(linkedValue, 0.0, 0.0, 1.0);
++})";
++
++    validateError(GL_VERTEX_SHADER, kExcessiveVS,
++                  "'B2' : Number of declared variable fields exceeds implementation-defined limit");
++}
++
+ // Test that too large color outputs are rejected
+ TEST_P(WebGL2GLSLValidationTest, LargeColorOutput)
+ {
+@@ -10226,6 +10311,11 @@ ANGLE_INSTANTIATE_TEST(GLSLValidationTest_ES3_LimitOutputVaryings,
+                        ES3_OPENGL().enable(Feature::LimitOutputVaryingsTo256AtCompileTime),
+                        ES3_OPENGLES().enable(Feature::LimitOutputVaryingsTo256AtCompileTime));
+ 
++GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WebGL2GLSLValidationTest_LimitShaderVariableFields);
++ANGLE_INSTANTIATE_TEST(WebGL2GLSLValidationTest_LimitShaderVariableFields,
++                       ES3_OPENGL().enable(Feature::LimitShaderVariableFieldsAtCompileTime),
++                       ES3_OPENGLES().enable(Feature::LimitShaderVariableFieldsAtCompileTime));
++
+ ANGLE_INSTANTIATE_TEST_ES2_AND(WebGLGLSLValidationExtensionDisableTest,
+                                ES2_OPENGL().enable(Feature::AllowExtensionDisableAfterNonPpTokens));
+ 
+diff --git a/util/autogen/angle_features_autogen.cpp b/util/autogen/angle_features_autogen.cpp
+index 7f491ae87d3d9a738f327d3d7ed6358e6a1d505a..76849d29a91e5e7bd5b2f14572768b5490e779fd 100644
+--- a/util/autogen/angle_features_autogen.cpp
++++ b/util/autogen/angle_features_autogen.cpp
+@@ -256,6 +256,7 @@ constexpr PackedEnumMap<Feature, const char *> kFeatureNames = {{
+     {Feature::LimitMaxTextureBytesTo1MB, "limitMaxTextureBytesTo1MB"},
+     {Feature::LimitOutputVaryingsTo256AtCompileTime, "limitOutputVaryingsTo256AtCompileTime"},
+     {Feature::LimitSampleCountTo2, "limitSampleCountTo2"},
++    {Feature::LimitShaderVariableFieldsAtCompileTime, "limitShaderVariableFieldsAtCompileTime"},
+     {Feature::LimitWebglMaxTextureSizeTo4096, "limitWebglMaxTextureSizeTo4096"},
+     {Feature::LimitWebglMaxTextureSizeTo8192, "limitWebglMaxTextureSizeTo8192"},
+     {Feature::LinkJobIsThreadSafe, "linkJobIsThreadSafe"},
+diff --git a/util/autogen/angle_features_autogen.h b/util/autogen/angle_features_autogen.h
+index d20c0086d3b14140e76e7934e76c1bd1703ff8e4..5cf687f31b8ab48fa4e487c4cec6310d18297a1a 100644
+--- a/util/autogen/angle_features_autogen.h
++++ b/util/autogen/angle_features_autogen.h
+@@ -256,6 +256,7 @@ enum class Feature
+     LimitMaxTextureBytesTo1MB,
+     LimitOutputVaryingsTo256AtCompileTime,
+     LimitSampleCountTo2,
++    LimitShaderVariableFieldsAtCompileTime,
+     LimitWebglMaxTextureSizeTo4096,
+     LimitWebglMaxTextureSizeTo8192,
+     LinkJobIsThreadSafe,

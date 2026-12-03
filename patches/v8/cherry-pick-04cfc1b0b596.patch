@@ -1,0 +1,260 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Clemens Backes <clemensb@chromium.org>
+Date: Fri, 20 Nov 2026 15:40:15 +0000
+Subject: [M158] [wasm][streaming] Defer streaming completion to foreground
+ task
+
+Original change's description:
+> [wasm][streaming] Defer streaming completion to foreground task
+>
+> `AsyncCompileJob::StartForegroundTask` posts foreground compilation
+> tasks as non-nestable so completion and instantiation callbacks never
+> run nested inside an API interrupt (https://crrev.com/c/8211879).
+> However, `AsyncStreamingProcessor::OnFinishedStream` and
+> `AsyncStreamingProcessor::Deserialize` still called `FinishCompile` and
+> `Failed` synchronously on the embedder call stack.
+>
+> We cannot unconditionally spawn a non-nestable foreground task on stream
+> completion because Node.js (`DeserializeWasmModule`) relies on
+> `WasmModuleCompilation::Finish` completing synchronously. Instead, add
+> `AsyncCompileJob::DoImmediatelyOrDefer`, which finishes synchronously on
+> the foreground thread unless the isolate is executing an API interrupt
+> or JavaScript execution is disallowed (e.g. Blink's
+> `ScriptForbiddenScope` during BFCache freeze).
+>
+> TAG=agy
+> CONV=30cd6141-813c-4b7e-806f-de8410ec6f7b
+>
+> Bug: 580857997
+> Change-Id: Icb7340a58c033f6cfea9fca1842708679ab0638b
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8726930
+> Commit-Queue: Clemens Backes <clemensb@chromium.org>
+> Reviewed-by: Jakob Kummerow <jkummerow@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#112011}
+
+(cherry picked from commit 1647b6e2f1d4ad86e67682ad5c778c02567354be)
+
+Bug: 586791424,580857997
+Change-Id: Icb7340a58c033f6cfea9fca1842708679ab0638b
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8840495
+Commit-Queue: Clemens Backes <clemensb@chromium.org>
+Reviewed-by: Jakob Kummerow <jkummerow@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.8@{#120}
+Cr-Branched-From: 50e276f4a8110c6458b7a8db41bd0ab91298741d-refs/heads/15.8.62@{#1}
+Cr-Branched-From: 325ad4b6259f4235ee5322c6d3bca9be85be564b-refs/heads/main@{#111169}
+
+Electron adaptation notes (44-x-y): Applied the M158 merge (crrev.com/c/8840495) of the same Change-Id. Isolate::is_javascript_execution_allowed() does not exist on this branch (it was introduced upstream by crrev.com/c/8254819), so the accessor was added verbatim to src/execution/isolate.h and isolate-inl.h (javascript_execution_assert() && javascript_execution_throws() && javascript_execution_dump()) for DoImmediatelyOrDefer to use. In AsyncStreamingProcessor::OnFinishedStream the upstream context line SetCrashKey("CompilationState failed") is not present on this branch (streaming crash keys were added later upstream) and was not introduced; in AsyncStreamingProcessor::Deserialize the branch still has the wasm_deserialization_time TimedHistogramScope (removed upstream), which was kept with the updated comment. Test changes to test/unittests/wasm/streaming-compilation-unittest.cc were dropped: that file does not exist on this branch (the streaming tests still live in test/cctest/wasm/test-streaming-compilation.cc, where ours was taken).
+
+diff --git a/src/execution/isolate-inl.h b/src/execution/isolate-inl.h
+index 6b704e0f13da98e8a2900757b6cddb37dc3e7554..753d13cae0b54c36c2e55e9275420802d06c4ef0 100644
+--- a/src/execution/isolate-inl.h
++++ b/src/execution/isolate-inl.h
+@@ -125,6 +125,11 @@ bool Isolate::is_execution_terminating() {
+          i::ReadOnlyRoots(this).termination_exception();
+ }
+ 
++bool Isolate::is_javascript_execution_allowed() const {
++  return javascript_execution_assert() && javascript_execution_throws() &&
++         javascript_execution_dump();
++}
++
+ #ifdef DEBUG
+ Tagged<Object> Isolate::VerifyBuiltinsResult(Tagged<Object> result) {
+   if (is_execution_terminating() && !v8_flags.strict_termination_checks) {
+diff --git a/src/execution/isolate.h b/src/execution/isolate.h
+index c9159e532e4483a89058fbb5957bd7ff1c13d78b..dbaea5c759c1dded342df6277704f6cb632938fb 100644
+--- a/src/execution/isolate.h
++++ b/src/execution/isolate.h
+@@ -878,6 +878,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+   inline bool is_catchable_by_javascript(Tagged<Object> exception);
+   inline bool is_catchable_by_wasm(Tagged<Object> exception);
+   inline bool is_execution_terminating();
++  inline bool is_javascript_execution_allowed() const;
+ 
+   // JS execution stack (see frames.h).
+   static Address c_entry_fp(ThreadLocalTop* thread) {
+diff --git a/src/wasm/module-compiler.cc b/src/wasm/module-compiler.cc
+index 65e42c8c9fbde33cbefb50ba384ef2a15334d8e5..b2ff0ce158b31d0bf7464ba1b82e2034007ba711 100644
+--- a/src/wasm/module-compiler.cc
++++ b/src/wasm/module-compiler.cc
+@@ -2820,6 +2820,26 @@ void AsyncCompileJob::DoSync(Args&&... args) {
+   StartForegroundTask();
+ }
+ 
++template <typename Step, typename... Args>
++void AsyncCompileJob::DoImmediatelyOrDefer(Args&&... args) {
++  NextStep<Step>(std::forward<Args>(args)...);
++  Isolate* isolate = isolate_specific_info_.isolate_;
++  DCHECK_EQ(isolate, Isolate::Current());
++  // We cannot unconditionally spawn a non-nestable foreground task here
++  // because Node.js relies on synchronous completion of
++  // WasmModuleCompilation::Finish (e.g. in DeserializeWasmModule). Only defer
++  // to a non-nestable foreground task when inside an API interrupt or when
++  // JavaScript execution is disallowed (such as Blink's ScriptForbiddenScope
++  // during BFCache freeze, see crbug.com/580857997).
++  if (!isolate->is_executing_api_interrupt() &&
++      isolate->is_javascript_execution_allowed()) {
++    std::unique_ptr<CompileStep> step = std::move(step_);
++    step->Run(this, true);
++  } else {
++    StartForegroundTask();
++  }
++}
++
+ template <typename Step, typename... Args>
+ void AsyncCompileJob::DoAsync(Args&&... args) {
+   NextStep<Step>(std::forward<Args>(args)...);
+@@ -2962,21 +2982,38 @@ class AsyncCompileJob::PrepareNativeModule : public CompileStep {
+ //==========================================================================
+ class AsyncCompileJob::FinishCompilation : public CompileStep {
+  public:
+-  explicit FinishCompilation(std::shared_ptr<NativeModule> final_native_module)
+-      : final_native_module_(std::move(final_native_module)) {}
++  explicit FinishCompilation(
++      std::shared_ptr<NativeModule> final_native_module,
++      IndirectHandle<WasmModuleObject> deserialized_module_object = {})
++      : final_native_module_(std::move(final_native_module)),
++        deserialized_module_object_(deserialized_module_object) {}
++
++  ~FinishCompilation() override {
++    GlobalHandles::Destroy(deserialized_module_object_.location());
++  }
+ 
+  private:
+   void RunInForeground(AsyncCompileJob* job) override {
+     TRACE_COMPILE("(3) Compilation finished\n");
+-    DCHECK_EQ(job->isolate_specific_info_.isolate_, Isolate::Current());
++    Isolate* isolate = job->isolate_specific_info_.isolate_;
++    DCHECK_EQ(isolate, Isolate::Current());
++    DirectHandle<WasmModuleObject> deserialized_module_object;
++    if (!deserialized_module_object_.is_null()) {
++      deserialized_module_object =
++          direct_handle(*deserialized_module_object_, isolate);
++      GlobalHandles::Destroy(deserialized_module_object_.location());
++      deserialized_module_object_ = {};
++    }
+     // Then finalize and publish the generated module.
+     // This invalidates the {AsyncCompileJob}.
+-    bool cache_hit = final_native_module_ != job->new_native_module_;
+-    std::move(*job).FinishCompile(std::move(final_native_module_), {},
+-                                  cache_hit);
++    bool cache_hit = deserialized_module_object.is_null() &&
++                     final_native_module_ != job->new_native_module_;
++    std::move(*job).FinishCompile(std::move(final_native_module_),
++                                  deserialized_module_object, cache_hit);
+   }
+ 
+   std::shared_ptr<NativeModule> final_native_module_;
++  IndirectHandle<WasmModuleObject> deserialized_module_object_;
+ };
+ 
+ //==========================================================================
+@@ -3226,9 +3263,7 @@ void AsyncStreamingProcessor::OnFinishedStream(
+                                                   job_->compile_imports_);
+       owns_cache_entry_ = false;
+     }
+-    // Calling {Failed} will invalidate the {AsyncCompileJob} and delete {this}.
+-    HandleScope handle_scope(isolate);
+-    std::move(*job_).Failed();
++    job_->DoImmediatelyOrDefer<AsyncCompileJob::Fail>();
+     return;
+   }
+ 
+@@ -3261,13 +3296,6 @@ void AsyncStreamingProcessor::OnFinishedStream(
+     return;
+   }
+ 
+-  // We have to open a HandleScope and prepare the Context for
+-  // CreateNativeModule, PrepareRuntimeObjects and FinishCompile as this is a
+-  // callback from the embedder.
+-  HandleScope scope(isolate);
+-  SaveAndSwitchContext saved_context(
+-      isolate, *job_->isolate_specific_info_.native_context_);
+-
+   // Record the size of the wire bytes and the number of functions. In
+   // synchronous and asynchronous (non-streaming) compilation, this happens in
+   // {DecodeWasmModule}.
+@@ -3313,18 +3341,15 @@ void AsyncStreamingProcessor::OnFinishedStream(
+     final_native_module = GetWasmEngine()->UpdateNativeModuleCache(
+         failed, job_->new_native_module_, isolate);
+     owns_cache_entry_ = false;
+-    cache_hit = final_native_module != job_->new_native_module_;
+-    // We finally call {Failed} or {FinishCompile}, which will invalidate the
+-    // {AsyncCompileJob} and delete {this}.
+     if (failed) {
+-      std::move(*job_).Failed();
++      job_->DoImmediatelyOrDefer<AsyncCompileJob::Fail>();
+       return;
+     }
+   }
+ 
+   if (needs_finish) {
+-    std::move(*job_).FinishCompile(std::move(final_native_module), {},
+-                                   cache_hit);
++    job_->DoImmediatelyOrDefer<AsyncCompileJob::FinishCompilation>(
++        std::move(final_native_module));
+   }
+ }
+ 
+@@ -3354,8 +3379,8 @@ bool AsyncStreamingProcessor::Deserialize(
+     time_scope.emplace(isolate->counters()->wasm_deserialization_time(),
+                        isolate);
+   }
+-  // DeserializeNativeModule and FinishCompile assume that they are executed in
+-  // a HandleScope, and that a context is set on the isolate.
++  // DeserializeNativeModule assumes that it is executed in a HandleScope, and
++  // that a context is set on the isolate.
+   HandleScope scope(isolate);
+   SaveAndSwitchContext saved_context(
+       isolate, *job_->isolate_specific_info_.native_context_);
+@@ -3374,10 +3399,11 @@ bool AsyncStreamingProcessor::Deserialize(
+   Managed<NativeModule>::Ptr deserialized_native_module =
+       module_object->native_module();
+   job_->wire_bytes_ = ModuleWireBytes(deserialized_native_module->wire_bytes());
+-  // Calling {FinishCompile} deletes the {AsyncCompileJob} and {this}.
+-  std::move(*job_).FinishCompile(
+-      std::move(deserialized_native_module).as_shared_ptr(), module_object,
+-      false);
++  IndirectHandle<WasmModuleObject> global_module_object =
++      isolate->global_handles()->Create(*module_object);
++  job_->DoImmediatelyOrDefer<AsyncCompileJob::FinishCompilation>(
++      std::move(deserialized_native_module).as_shared_ptr(),
++      global_module_object);
+   return true;
+ }
+ 
+diff --git a/src/wasm/module-compiler.h b/src/wasm/module-compiler.h
+index c2fcea0016ae128fc373f66663d457b0d60be1f4..b500be21b29d2e4b6dad323ee3b4e139efdbbf37 100644
+--- a/src/wasm/module-compiler.h
++++ b/src/wasm/module-compiler.h
+@@ -212,6 +212,11 @@ class AsyncCompileJob {
+             typename... Args>
+   void DoSync(Args&&... args);
+ 
++  // Switches to the compilation step {Step} and executes it immediately if
++  // allowed on the current stack, or starts a foreground task otherwise.
++  template <typename Step, typename... Args>
++  void DoImmediatelyOrDefer(Args&&... args);
++
+   // Switches to the compilation step {Step} and starts a background task to
+   // execute it.
+   template <typename Step, typename... Args>
+diff --git a/src/wasm/streaming-decoder.cc b/src/wasm/streaming-decoder.cc
+index b2348f06dbed9b58efb247fbceb55bada03d63f8..18d220f0e2d395e8a416f5425badc799b182f8fb 100644
+--- a/src/wasm/streaming-decoder.cc
++++ b/src/wasm/streaming-decoder.cc
+@@ -439,7 +439,13 @@ void StreamingDecoder::Finish(
+     // Call the embedder.
+     caching_callback(caching_interface);
+ 
+-    if (caching_interface.did_deserialize) return;
++    if (caching_interface.did_deserialize) {
++      DCHECK(stream_state_ == StreamState::kReceivingBytes ||
++             stream_state_ == StreamState::kDiscarded);
++      stream_state_ = StreamState::kFinished;
++      processor_.reset();
++      return;
++    }
+ 
+     // If we did not deserialize then `wire_bytes` still holds our owned copy.
+     DCHECK_EQ(total_length, bytes_copy.size());

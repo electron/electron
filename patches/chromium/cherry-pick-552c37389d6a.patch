@@ -1,0 +1,331 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Baron <dbaron@chromium.org>
+Date: Wed, 11 Nov 2026 18:33:31 -0800
+Subject: Copy-construct AtomicStrings rather than holding references to
+ attribute storage.
+
+This fixes the underlying bug and also fixes a number of other things
+that Gemini found when I asked it to look for similar pieces of code
+that also need fixing.
+
+This makes changes that are similar to those in
+commit 4b95848e7725c0f2a92a138dddb63cf1dd093bb8.
+
+Fixed: 580509784
+Change-Id: I412acb28b819dadcc0c535e178a73e4e247b8e06
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8775572
+Reviewed-by: Mason Freed <masonf@chromium.org>
+Commit-Queue: David Baron <dbaron@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1742470}
+
+Electron adaptation notes (44-x-y): svg_element.cc conflict in SVGElement::SynchronizeAttributeInShadowInstances(): the upstream hunk context contains the SvgInstanceSyncOptimizationEnabled()/MayHaveInstances() early-return, which does not exist on this branch; resolved by applying only the signature change (`const AtomicString& value` -> `AtomicString value`) and its explanatory comment, leaving the function body as on this branch. Test file third_party/blink/renderer/core/dom/element_test.cc dropped (took ours) due to context drift (missing includes and neighbouring FreezeHoverForOpenPopup test on this branch). All other hunks (element.h/.cc AppendAttributeInternal by-value parameters, media interstitials, svg_element.h, web_tests) applied unchanged.
+
+diff --git a/third_party/blink/renderer/bindings/modules/v8/v8_element_test.cc b/third_party/blink/renderer/bindings/modules/v8/v8_element_test.cc
+index e0db1a6b41fa18e8708f928c881b36277684e253..e8c5c4a9fbf347728a48141bb49b8fe32cd1a945 100644
+--- a/third_party/blink/renderer/bindings/modules/v8/v8_element_test.cc
++++ b/third_party/blink/renderer/bindings/modules/v8/v8_element_test.cc
+@@ -63,7 +63,7 @@ TEST_F(V8ElementTest, SetAttributeOperationCallback) {
+   AtomicString test_attribute("test-attribute-name");
+   EXPECT_EQ(test_attribute.Impl()->RefCountChangeCountForTesting(), 10u);
+   AtomicString test_value("test-attribute-value");
+-  EXPECT_EQ(test_value.Impl()->RefCountChangeCountForTesting(), 8u);
++  EXPECT_EQ(test_value.Impl()->RefCountChangeCountForTesting(), 10u);
+ #endif
+ 
+   // Trigger a low memory notification. This will signal V8 to clear its
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 129e2822d5d3859d22d9269d6b96aafbaa35ac3c..0180fab1211e557ec1fbb1f8ee27f4056cd37a55 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -8197,9 +8197,12 @@ void Element::RemoveAttributeInternal(wtf_size_t index,
+   // where removing all attributes send us into O(n²)).
+ }
+ 
+-void Element::AppendAttributeInternal(const QualifiedName& name,
+-                                      const AtomicString& value,
++void Element::AppendAttributeInternal(QualifiedName name,
++                                      AtomicString value,
+                                       AttributeModificationReason reason) {
++  // `name` and `value` are passed by value because they may be references
++  // into `ElementData::Attributes()`, which can be reallocated by
++  // `WillModifyAttribute()`, `Append()`, or `DidAddAttribute()`.
+   if (reason !=
+       AttributeModificationReason::kBySynchronizationOfLazyAttribute) {
+     WillModifyAttribute(name, g_null_atom, value);
+@@ -13707,10 +13710,10 @@ ALWAYS_INLINE void Element::SetAttributeInternal(
+   QualifiedName existing_attribute_name = existing_attribute.GetName();
+ 
+   // `new_value` may be a reference into `ElementData::Attributes()`, which can
+-  // be reallocated if `WillModifyAttribute()` pauses in the debugger and script
+-  // mutates attributes. Copy it here (rather than taking `new_value` by value
+-  // in `SetAttributeInternal`, which would add refcount churn to the
+-  // `AppendAttributeInternal` fast path).
++  // be reallocated if `WillModifyAttribute()` runs script (e.g. by pausing in
++  // the debugger) and mutates attributes. Copy it in the branches that invoke
++  // `WillModifyAttribute()` (and in `AppendAttributeInternal()`) rather than
++  // taking `new_value` by value in `SetAttributeInternal()`.
+   if (new_value == existing_attribute.Value()) {
+     if (reason !=
+         AttributeModificationReason::kBySynchronizationOfLazyAttribute) {
+diff --git a/third_party/blink/renderer/core/dom/element.h b/third_party/blink/renderer/core/dom/element.h
+index 795dd7f711f4e0594337762936b7f39f7f0e99f5..7ab6be5d20c7077527877ece0bab24705e015d49 100644
+--- a/third_party/blink/renderer/core/dom/element.h
++++ b/third_party/blink/renderer/core/dom/element.h
+@@ -2559,8 +2559,8 @@ class CORE_EXPORT Element : public ContainerNode {
+                             const QualifiedName&,
+                             const AtomicString& value,
+                             AttributeModificationReason);
+-  void AppendAttributeInternal(const QualifiedName&,
+-                               const AtomicString& value,
++  void AppendAttributeInternal(QualifiedName,
++                               AtomicString value,
+                                AttributeModificationReason);
+   void RemoveAttributeInternal(wtf_size_t index, AttributeModificationReason);
+   AtomicString TrustedTypesCheckForAttribute(const QualifiedName&,
+diff --git a/third_party/blink/renderer/core/html/media/html_video_element_test.cc b/third_party/blink/renderer/core/html/media/html_video_element_test.cc
+index bcf4818d9b7f192079fb8a81009cfbdf271df369..4937f38c5eeca4206c8c6d489b313d9cf057738e 100644
+--- a/third_party/blink/renderer/core/html/media/html_video_element_test.cc
++++ b/third_party/blink/renderer/core/html/media/html_video_element_test.cc
+@@ -382,6 +382,38 @@ TEST_P(HTMLVideoElementTest, PictureInPictureInterstitial_Reattach) {
+   GetDocument().body()->removeChild(video());
+ }
+ 
++TEST_P(HTMLVideoElementTest, PictureInPictureInterstitialOnPosterImageChanged) {
++  scoped_refptr<cc::Layer> layer = cc::Layer::Create();
++  SetFakeCcLayer(layer.get());
++
++  video()->SetBooleanAttribute(html_names::kControlsAttr, true);
++  video()->SetSrc(AtomicString("http://example.com/foo.mp4"));
++  test::RunPendingTasks();
++
++  EXPECT_CALL(*MockWebMediaPlayer(),
++              OnDisplayTypeChanged(WebMediaPlayer::DisplayType::kInline));
++  video()->OnEnteredPictureInPicture();
++
++  // Setting the poster attribute updates the PictureInPictureInterstitial's
++  // background image src without crashing or reading from dangling references.
++  video()->setAttribute(html_names::kPosterAttr,
++                        AtomicString("http://example.com/poster.png"));
++
++  // Verify the interstitial background image received the src attribute.
++  ShadowRoot* shadow_root = video()->UserAgentShadowRoot();
++  ASSERT_NE(shadow_root, nullptr);
++  auto* interstitial = To<Element>(shadow_root->firstChild());
++  ASSERT_NE(interstitial, nullptr);
++  auto* background_image = To<Element>(interstitial->firstChild());
++  ASSERT_NE(background_image, nullptr);
++  EXPECT_EQ(AtomicString("http://example.com/poster.png"),
++            background_image->getAttribute(html_names::kSrcAttr));
++
++  EXPECT_CALL(*MockWebMediaPlayer(),
++              OnDisplayTypeChanged(WebMediaPlayer::DisplayType::kInline));
++  SetFakeCcLayer(nullptr);
++}
++
+ TEST_P(HTMLVideoElementTest, EffectivelyFullscreen_DisplayType) {
+   video()->SetSrc(AtomicString("http://example.com/foo.mp4"));
+   test::RunPendingTasks();
+diff --git a/third_party/blink/renderer/core/html/media/media_remoting_interstitial.cc b/third_party/blink/renderer/core/html/media/media_remoting_interstitial.cc
+index 8a9054609cc14afee2bf2c1c2bfef2bb932880ad..2585ba446dc542d48d047465386716dff3eb8e2e 100644
+--- a/third_party/blink/renderer/core/html/media/media_remoting_interstitial.cc
++++ b/third_party/blink/renderer/core/html/media/media_remoting_interstitial.cc
+@@ -38,9 +38,12 @@ MediaRemotingInterstitial::MediaRemotingInterstitial(
+   background_image_ = MakeGarbageCollected<HTMLImageElement>(GetDocument());
+   background_image_->SetShadowPseudoId(
+       AtomicString("-internal-media-interstitial-background-image"));
+-  background_image_->setAttribute(
+-      html_names::kSrcAttr,
+-      videoElement.FastGetAttribute(html_names::kPosterAttr));
++  // construct a new AtomicString (reference-counting its internals) rather
++  // than pass a reference to the element's attribute storage that might not
++  // stay valid.
++  AtomicString poster_image_url =
++      videoElement.FastGetAttribute(html_names::kPosterAttr);
++  background_image_->setAttribute(html_names::kSrcAttr, poster_image_url);
+   AppendChild(background_image_);
+ 
+   cast_icon_ = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+@@ -145,9 +148,12 @@ void MediaRemotingInterstitial::DidMoveToNewDocument(Document& old_document) {
+ }
+ 
+ void MediaRemotingInterstitial::OnPosterImageChanged() {
+-  background_image_->setAttribute(
+-      html_names::kSrcAttr,
+-      GetVideoElement().FastGetAttribute(html_names::kPosterAttr));
++  // construct a new AtomicString (reference-counting its internals) rather
++  // than pass a reference to the element's attribute storage that might not
++  // stay valid.
++  AtomicString poster_image_url =
++      GetVideoElement().FastGetAttribute(html_names::kPosterAttr);
++  background_image_->setAttribute(html_names::kSrcAttr, poster_image_url);
+ }
+ 
+ void MediaRemotingInterstitial::Trace(Visitor* visitor) const {
+diff --git a/third_party/blink/renderer/core/html/media/picture_in_picture_interstitial.cc b/third_party/blink/renderer/core/html/media/picture_in_picture_interstitial.cc
+index f1966265151a47ddc2f1d151dde4de70fe6c05ac..f872d62217261515a837b42634c6faea252f87c4 100644
+--- a/third_party/blink/renderer/core/html/media/picture_in_picture_interstitial.cc
++++ b/third_party/blink/renderer/core/html/media/picture_in_picture_interstitial.cc
+@@ -73,9 +73,12 @@ PictureInPictureInterstitial::PictureInPictureInterstitial(
+   background_image_ = MakeGarbageCollected<HTMLImageElement>(GetDocument());
+   background_image_->SetShadowPseudoId(
+       AtomicString("-internal-media-interstitial-background-image"));
+-  background_image_->setAttribute(
+-      html_names::kSrcAttr,
+-      videoElement.FastGetAttribute(html_names::kPosterAttr));
++  // construct a new AtomicString (reference-counting its internals) rather
++  // than pass a reference to the element's attribute storage that might not
++  // stay valid.
++  AtomicString poster_image_url =
++      videoElement.FastGetAttribute(html_names::kPosterAttr);
++  background_image_->setAttribute(html_names::kSrcAttr, poster_image_url);
+   ParserAppendChild(background_image_);
+ 
+   message_element_ = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+@@ -170,9 +173,12 @@ void PictureInPictureInterstitial::ToggleInterstitialTimerFired(TimerBase*) {
+ }
+ 
+ void PictureInPictureInterstitial::OnPosterImageChanged() {
+-  background_image_->setAttribute(
+-      html_names::kSrcAttr,
+-      GetVideoElement().FastGetAttribute(html_names::kPosterAttr));
++  // construct a new AtomicString (reference-counting its internals) rather
++  // than pass a reference to the element's attribute storage that might not
++  // stay valid.
++  AtomicString poster_image_url =
++      GetVideoElement().FastGetAttribute(html_names::kPosterAttr);
++  background_image_->setAttribute(html_names::kSrcAttr, poster_image_url);
+ }
+ 
+ void PictureInPictureInterstitial::Trace(Visitor* visitor) const {
+diff --git a/third_party/blink/renderer/core/svg/svg_element.cc b/third_party/blink/renderer/core/svg/svg_element.cc
+index 11c23fdfc77198e7c6b52e3d1cdfc844b898a252..6484231673ff31f4393393fe25b77c2dc4b81221 100644
+--- a/third_party/blink/renderer/core/svg/svg_element.cc
++++ b/third_party/blink/renderer/core/svg/svg_element.cc
+@@ -935,8 +935,11 @@ void SVGElement::InvalidateStyleAttribute(
+     bool only_changed_independent_properties) {
+   Element::InvalidateStyleAttribute(only_changed_independent_properties);
+   if (!InstancesForElement().empty()) {
+-    SynchronizeAttributeInShadowInstances(html_names::kStyleAttr,
+-                                          getAttribute(html_names::kStyleAttr));
++    // construct a new AtomicString (reference-counting its internals) rather
++    // than pass a reference to the element's attribute storage that might not
++    // live long enough.
++    AtomicString style_value = getAttribute(html_names::kStyleAttr);
++    SynchronizeAttributeInShadowInstances(html_names::kStyleAttr, style_value);
+   }
+ }
+ 
+@@ -1178,7 +1181,12 @@ SMILTimeContainer* SVGElement::GetTimeContainer() const {
+ 
+ void SVGElement::SynchronizeAttributeInShadowInstances(
+     const QualifiedName& name,
+-    const AtomicString& value) {
++    AtomicString value) {
++  // `value` is passed by value because it may be a reference to an attribute
++  // in this element's attribute vector (e.g. from InvalidateStyleAttribute()).
++  // Setting attributes on shadow instances can trigger script or mutations
++  // that reallocate this element's attributes. Hold our own reference for the
++  // duration of the loop.
+   HeapHashSet<WeakMember<SVGElement>> instances = InstancesForElement();
+   for (SVGElement* instance : instances) {
+     instance->SetAttributeWithoutValidation(name, value);
+diff --git a/third_party/blink/renderer/core/svg/svg_element.h b/third_party/blink/renderer/core/svg/svg_element.h
+index ddf10789ad4f2f7cc8c532b73e2dc94fe249de3e..a20ec8dbe2eec10ae6c7da2320bb5ee0a03d5c20 100644
+--- a/third_party/blink/renderer/core/svg/svg_element.h
++++ b/third_party/blink/renderer/core/svg/svg_element.h
+@@ -282,7 +282,7 @@ class CORE_EXPORT SVGElement : public Element {
+   SMILTimeContainer* GetTimeContainer() const;
+ 
+   void SynchronizeAttributeInShadowInstances(const QualifiedName& name,
+-                                             const AtomicString& value);
++                                             AtomicString value);
+ 
+   SVGAnimatedString& EnsureClassName() const;
+ 
+diff --git a/third_party/blink/web_tests/inspector-protocol/debugger/domdebugger-append-attribute-mutation-during-pause-expected.txt b/third_party/blink/web_tests/inspector-protocol/debugger/domdebugger-append-attribute-mutation-during-pause-expected.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..6075bbbdb11ecd8197b111193a6ba94a673e6796
+--- /dev/null
++++ b/third_party/blink/web_tests/inspector-protocol/debugger/domdebugger-append-attribute-mutation-during-pause-expected.txt
+@@ -0,0 +1,5 @@
++Tests mutating element attribute vector while paused on an attribute-modified DOM breakpoint during attribute append.
++new-attr-grow: val-grow
++new-attr-reentrant: outer-val
++new-attr-shrink: val-shrink
++
+diff --git a/third_party/blink/web_tests/inspector-protocol/debugger/domdebugger-append-attribute-mutation-during-pause.js b/third_party/blink/web_tests/inspector-protocol/debugger/domdebugger-append-attribute-mutation-during-pause.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca14875311b12b796260aa7a7921cd940cb5fdec
+--- /dev/null
++++ b/third_party/blink/web_tests/inspector-protocol/debugger/domdebugger-append-attribute-mutation-during-pause.js
+@@ -0,0 +1,70 @@
++(async function(/** @type {import('test_runner').TestRunner} */ testRunner) {
++  const {session, dp} = await testRunner.startHTML(
++      '<div id="target" a1="1" a2="2" a3="3">Target</div>',
++      'Tests mutating element attribute vector while paused on an attribute-modified DOM breakpoint during attribute append.');
++
++  await dp.Debugger.enable();
++  await dp.DOM.enable();
++
++  const {result: doc} = await dp.DOM.getDocument({depth: 10});
++  const nodeId = doc.root.children[0].children[1].children[0].nodeId;
++  await dp.DOMDebugger.setDOMBreakpoint({nodeId, type: 'attribute-modified'});
++
++  // 1. Grow attribute vector during pause in AppendAttributeInternal.
++  let pausedPromise = dp.Debugger.oncePaused();
++  let evalPromise = session.evaluate(`(() => {
++    const el = document.getElementById('target');
++    el.setAttribute('new-attr-grow', 'val-grow');
++    return el.getAttribute('new-attr-grow');
++  })()`);
++  await pausedPromise;
++  await dp.Runtime.evaluate({
++    expression: `(() => {
++      const el = document.getElementById('target');
++      for (let i = 0; i < 32; ++i) {
++        el.setAttribute('extra' + i, 'v');
++      }
++    })()`
++  });
++  await dp.Debugger.resume();
++  testRunner.log('new-attr-grow: ' + await evalPromise);
++
++  // 2. Re-entrant append of the same attribute during pause in
++  // AppendAttributeInternal.
++  pausedPromise = dp.Debugger.oncePaused();
++  evalPromise = session.evaluate(`(() => {
++    const el = document.getElementById('target');
++    el.setAttribute('new-attr-reentrant', 'outer-val');
++    return el.getAttribute('new-attr-reentrant');
++  })()`);
++  await pausedPromise;
++  await dp.Runtime.evaluate({
++    expression: `(() => {
++      const el = document.getElementById('target');
++      el.setAttribute('new-attr-reentrant', 'inner-val');
++    })()`
++  });
++  await dp.Debugger.resume();
++  testRunner.log('new-attr-reentrant: ' + await evalPromise);
++
++  // 3. Shrink attribute vector during pause in AppendAttributeInternal.
++  pausedPromise = dp.Debugger.oncePaused();
++  evalPromise = session.evaluate(`(() => {
++    const el = document.getElementById('target');
++    el.setAttribute('new-attr-shrink', 'val-shrink');
++    return el.getAttribute('new-attr-shrink');
++  })()`);
++  await pausedPromise;
++  await dp.Runtime.evaluate({
++    expression: `(() => {
++      const el = document.getElementById('target');
++      for (let i = 0; i < 32; ++i) {
++        el.removeAttribute('extra' + i);
++      }
++    })()`
++  });
++  await dp.Debugger.resume();
++  testRunner.log('new-attr-shrink: ' + await evalPromise);
++
++  testRunner.completeTest();
++})

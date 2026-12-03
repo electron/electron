@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andreas Haas <ahaas@google.com>
+Date: Fri, 20 Nov 2026 10:27:30 +0000
+Subject: [fastapi] Use fp() when comparing against BackupIncumbentScope
+
+Fast C API calls jump directly from optimized JS to C++ without pushing
+an ExitFrame, so unwinding reconstructs the caller JS frame with a null
+stack pointer. When a BackupIncumbentScope is active,
+GetIncumbentContextSlow() compared it.frame()->sp() against the backup
+scope address, failing DCHECK(!InFastCCall()) in debug builds and
+treating sp() as 0 in release builds.
+
+Compare against it.frame()->fp() instead. BackupIncumbentScope always
+lives in a C++ frame outside JS frames, so fp() is valid on Fast C API
+caller frames and gives the same stack ordering as sp().
+
+TAG=agy
+CONV=a61a7105-2402-4b59-8006-3e079864d24e
+
+Bug: 587455884
+Change-Id: Ie1acba73b0146a99e5c3410357e6daf587222b5e
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8837774
+Reviewed-by: Jakob Kummerow <jkummerow@chromium.org>
+Commit-Queue: Andreas Haas <ahaas@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112480}
+
+Electron adaptation notes (44-x-y): the test-only file(s) test/cctest/test-api-incumbent.cc conflicted on this branch (context drift) and were left unchanged (ours); every non-test hunk applied via 3-way merge without modification.
+
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index 6fc437cce257057b0987a2ad55578029f3e1fce8..82536da312c168de35127898d2bdab3dbc208035 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -4375,13 +4375,16 @@ DirectHandle<NativeContext> Isolate::GetIncumbentContextSlow() {
+   // 1st candidate: most-recently-entered author function's context
+   // if it's newer than the last Context::BackupIncumbentScope entry.
+   //
+-  // NOTE: This code assumes that the stack grows downward.
++  // NOTE: This code assumes that the stack grows downward. Compare against
++  // fp() rather than sp(), because sp() is kNullAddress on reconstructed
++  // Fast C API caller frames whereas fp() is valid and BackupIncumbentScope
++  // always resides outside JS frames.
+   Address top_backup_incumbent =
+       top_backup_incumbent_scope()
+           ? top_backup_incumbent_scope()->JSStackComparableAddressPrivate()
+           : 0;
+   if (!it.done() &&
+-      (!top_backup_incumbent || it.frame()->sp() < top_backup_incumbent)) {
++      (!top_backup_incumbent || it.frame()->fp() < top_backup_incumbent)) {
+     Tagged<Context> context = Cast<Context>(it.frame()->context());
+     // If the topmost_script_having_context is set then it must be correct.
+     if (DEBUG_BOOL && !topmost_script_having_context().is_null()) {

@@ -1,0 +1,255 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julia Lavrova <jlavrova@google.com>
+Date: Sun, 22 Nov 2026 16:19:11 +0000
+Subject: [ganesh] Drop mask domain in SoftwarePathRenderer
+
+SoftwarePathRenderer::DrawToTargetWithShapeMask passed a CPU-mapped
+maskDomain to GrTextureEffect::MakeSubset. Because GrTextureEffect
+insets nearest-neighbor clamp bounds by 0.5 + 1/512, an exact
+[0.5, size - 0.5] domain for masks larger than 1px never skips the
+shader clamp, whereas float32 rounding under huge cancelled
+translations and non-unit scales can pull maskDomain inward, drop the
+clamp, and sample stale texels from reused approx-fit A8 mask textures.
+Omit maskDomain so approx-fit masks that do not fill the backing
+texture always clamp to maskSubset.
+
+Without the fix, SoftwarePathRenderer_HugeTranslateStaysInMaskSubset
+fails 30 assertions (15 on OpenGL and 15 on Vulkan across scales 1.25
+and 1.5 with translations 1e7 and 3e7, with 62-179 pixels depending on
+stale texels).
+
+Tested:
+- Skia dm --src tests --config gl vk --match SoftwarePathRenderer
+  PathRenderer GrTextureEffect DrawPath ClipStack (44/44 unit tests
+  passed on Linux 7.1.6 x86_64, Debug GN build, GCC 15.2.0, OpenGL and
+  Vulkan)
+- Skia trybot:
+  Test-Ubuntu24.04-Clang-NUC11TZi5-GPU-IntelIrisXe-x86_64-Debug-All-DDL3_ASAN_Vulkan
+- Canary-G3, Canary-Flutter and Canary-Android passed
+- Canary-Chromium: only failure is the known flake
+  conformance/rendering/preservedrawingbuffer-leak.html in
+  webgl2_conformance_webgl_on_webgpu_tests (AMD Linux); the retry
+  without the patch passed 10/10
+Not tested:
+- Metal, Dawn/Graphite, Direct3D, Android/iOS/macOS/Windows GPU drivers
+
+Bug: chromium:589186681
+Assisted-by: Claude Opus 5.5 (Medium)
+Change-Id: I9e0f27a815b24962ce7944ad61c26281f4b19098
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1436011
+Commit-Queue: Julia Lavrova <jlavrova@google.com>
+Reviewed-by: Nathan Sanchez <nathanasanchez@google.com>
+
+diff --git a/gn/tests.gni b/gn/tests.gni
+index e6d4eb20c1267861453a63e3d0db60fe70e514cc..647c3142ff1d55694c338ed85dbf7e2ffe22fb08 100644
+--- a/gn/tests.gni
++++ b/gn/tests.gni
+@@ -516,6 +516,7 @@ ganesh_tests_sources = [
+   "$_tests/Skbug6653.cpp",
+   "$_tests/SlugTest.cpp",
+   "$_tests/SmallPathRendererTest.cpp",
++  "$_tests/SoftwarePathRendererTest.cpp",
+   "$_tests/SrcSrcOverBatchTest.cpp",
+   "$_tests/StencilClearTest.cpp",
+   "$_tests/SurfaceDrawContextTest.cpp",
+diff --git a/src/gpu/ganesh/ops/SoftwarePathRenderer.cpp b/src/gpu/ganesh/ops/SoftwarePathRenderer.cpp
+index a03dccc3c54566617f2499bba56cb17e2c71b3d4..465d6de54f875887147d89b21e27450072695714 100644
+--- a/src/gpu/ganesh/ops/SoftwarePathRenderer.cpp
++++ b/src/gpu/ganesh/ops/SoftwarePathRenderer.cpp
+@@ -268,13 +268,14 @@ void SoftwarePathRenderer::DrawToTargetWithShapeMask(
+     // initialized (0,0 to deviceSpaceRectToDraw.size()). To combat this, manually pass in the
+     // subset and domain to enable subset clamping.
+     SkRect maskSubset = SkRect::Make(deviceSpaceRectToDraw.size());
+-    SkRect maskDomain = maskMatrix.mapRect(invert.mapRect(dstRect.makeInset(0.5f, 0.5f)));
++    // Omit a CPU-computed domain: GrTextureEffect insets kNearest bounds by 0.5 + 1/512 so an
++    // exact [0.5, size - 0.5] domain (> 1px) never skips clamping, whereas float rounding under
++    // large cancelled translations can pull it inward and expose stale approx-fit mask texels
+     paint.setCoverageFragmentProcessor(GrTextureEffect::MakeSubset(std::move(view),
+                                                                    kPremul_SkAlphaType,
+                                                                    maskMatrix,
+                                                                    GrSamplerState::Filter::kNearest,
+                                                                    maskSubset,
+-                                                                   maskDomain,
+                                                                    *sdc->caps()));
+     DrawNonAARect(sdc, std::move(paint), userStencilSettings, clip, SkMatrix::I(),
+                   dstRect, invert);
+diff --git a/tests/BUILD.bazel b/tests/BUILD.bazel
+index a0b75824c7e9fdc109e685c1ed3316536133ed25..de193077ef51f14e649bd86ecceb16408daf0ff3 100644
+--- a/tests/BUILD.bazel
++++ b/tests/BUILD.bazel
+@@ -505,6 +505,7 @@ filegroup(
+         "Skbug6653.cpp",
+         "SlugTest.cpp",
+         "SmallPathRendererTest.cpp",
++        "SoftwarePathRendererTest.cpp",
+         "SrcSrcOverBatchTest.cpp",
+         "StencilClearTest.cpp",
+         "SurfaceDrawContextTest.cpp",
+diff --git a/tests/SoftwarePathRendererTest.cpp b/tests/SoftwarePathRendererTest.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..b782d054665cd3f6ecdd8baa3108685e687ea99b
+--- /dev/null
++++ b/tests/SoftwarePathRendererTest.cpp
+@@ -0,0 +1,162 @@
++/*
++ * Copyright 2026 Google LLC
++ *
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file.
++ */
++
++#include "include/core/SkPathBuilder.h"
++#include "include/gpu/ganesh/GrContextOptions.h"
++#include "include/gpu/ganesh/GrDirectContext.h"
++#include "src/gpu/ganesh/GrFixedClip.h"
++#include "src/gpu/ganesh/GrPaint.h"
++#include "src/gpu/ganesh/GrPixmap.h"
++#include "src/gpu/ganesh/GrStyle.h"
++#include "src/gpu/ganesh/SurfaceDrawContext.h"
++#include "tests/Test.h"
++#include "tools/gpu/ContextType.h"
++
++#include <array>
++#include <vector>
++
++static void only_allow_software(GrContextOptions* options) {
++    options->fGpuPathRenderers = GpuPathRenderers::kNone;
++}
++
++static constexpr int kSurfaceSize = 64;
++
++// Concave and volatile, so it goes to the software path renderer without a cached exact-fit
++// mask
++static SkPath notched_square(float left, float size) {
++    float right = left + size;
++    return SkPathBuilder()
++            .moveTo(left, left)
++            .lineTo(right, left)
++            .lineTo(right, right)
++            .lineTo(left + size / 2, left + size / 2)
++            .lineTo(left, right)
++            .close()
++            .setIsVolatile(true)
++            .detach();
++}
++
++// Fills the whole approx-fit 64x64 mask texture with full or almost no coverage, then releases
++// it so the next smaller mask reuses it with these texels outside its subset
++static void draw_stale_mask(GrDirectContext* dContext,
++                            skgpu::ganesh::SurfaceDrawContext* sdc,
++                            bool fullCoverage) {
++    SkPath path = fullCoverage ? notched_square(0, kSurfaceSize)
++                               : SkPathBuilder()
++                                         .moveTo(0, 0)
++                                         .lineTo(0.25f, 0)
++                                         .lineTo(0, 0.25f)
++                                         .close()
++                                         .moveTo(64, 64)
++                                         .lineTo(63.75f, 64)
++                                         .lineTo(64, 63.75f)
++                                         .close()
++                                         .setIsVolatile(true)
++                                         .detach();
++    sdc->drawPath(nullptr,
++                  GrPaint(),
++                  GrAA::kYes,
++                  SkMatrix::I(),
++                  path,
++                  GrStyle(SkStrokeRec::kFill_InitStyle));
++    dContext->flushAndSubmit(GrSyncCpu::kYes);
++}
++
++static std::vector<uint32_t> draw_clipped(skiatest::Reporter* reporter,
++                                          GrDirectContext* dContext,
++                                          skgpu::ganesh::SurfaceDrawContext* sdc,
++                                          float scale,
++                                          float translate,
++                                          int left,
++                                          int size) {
++    sdc->clear(SK_PMColor4fTRANSPARENT);
++    GrPaint paint;
++    paint.setColor4f(SK_PMColor4fWHITE);
++    SkMatrix viewMatrix = SkMatrix::Scale(scale, scale).preTranslate(translate, translate);
++    // The scissor, not the path, defines the mask bounds, so the mask edges do not lie on the
++    // float grid of the path coordinates
++    GrFixedClip clip(sdc->dimensions(), SkIRect::MakeXYWH(left, left, size, size));
++    sdc->drawPath(&clip,
++                  std::move(paint),
++                  GrAA::kYes,
++                  viewMatrix,
++                  notched_square((left - 3) / scale - translate, (size + 6) / scale),
++                  GrStyle(SkStrokeRec::kFill_InitStyle));
++    std::vector<uint32_t> pixels(kSurfaceSize * kSurfaceSize);
++    GrImageInfo info(
++            GrColorType::kRGBA_8888, kPremul_SkAlphaType, nullptr, kSurfaceSize, kSurfaceSize);
++    bool ok = sdc->readPixels(dContext, GrPixmap(info, pixels.data(), kSurfaceSize * 4), {0, 0});
++    REPORTER_ASSERT(reporter, ok);
++    return pixels;
++}
++
++// Contract: software path masks use approx-fit textures whose texels outside the mask hold stale
++// data from prior draws. Even when a large view translation cancelled by path coords loses float
++// precision in mask-space mapping, rendered coverage must depend only on the mask subset itself.
++// Zero translation and unit scale serve as precision-preserving controls
++DEF_GANESH_TEST_FOR_CONTEXTS(SoftwarePathRenderer_HugeTranslateStaysInMaskSubset,
++                             skgpu::IsRenderingContext,
++                             reporter,
++                             ctxInfo,
++                             only_allow_software,
++                             CtsEnforcement::kNever) {
++    auto dContext = ctxInfo.directContext();
++    if (dContext->supportsProtectedContent()) {
++        return;
++    }
++    auto sdc = skgpu::ganesh::SurfaceDrawContext::Make(dContext,
++                                                       GrColorType::kRGBA_8888,
++                                                       nullptr,
++                                                       SkBackingFit::kExact,
++                                                       {kSurfaceSize, kSurfaceSize},
++                                                       SkSurfaceProps(),
++                                                       /*label=*/{});
++    if (!sdc) {
++        return;
++    }
++
++    dContext->freeGpuResources();
++    static constexpr std::array<float, 3> kScales = {1.f, 1.25f, 1.5f};
++    static constexpr std::array<float, 3> kTranslates = {0.f, 1e7f, 3e7f};
++    for (float scale : kScales) {
++        for (float translate : kTranslates) {
++            for (int left = 1; left <= 8; ++left) {
++                for (int size = 33; size <= 40; ++size) {
++                    std::array<std::vector<uint32_t>, 2> results;
++                    for (int stale = 0; stale < 2; ++stale) {
++                        draw_stale_mask(dContext, sdc.get(), stale == 1);
++                        results[stale] = draw_clipped(
++                                reporter, dContext, sdc.get(), scale, translate, left, size);
++                    }
++                    uint32_t interior = results[0][(left + 1) * kSurfaceSize + (left + 1)];
++                    REPORTER_ASSERT(reporter,
++                                    interior == 0xFFFFFFFF,
++                                    "scale %g, translate %g, left %d, size %d: "
++                                    "interior pixel 0x%08x != 0xFFFFFFFF",
++                                    scale,
++                                    translate,
++                                    left,
++                                    size,
++                                    interior);
++                    int diffs = 0;
++                    for (int i = 0; i < kSurfaceSize * kSurfaceSize; ++i) {
++                        diffs += results[0][i] != results[1][i];
++                    }
++                    REPORTER_ASSERT(reporter,
++                                    diffs == 0,
++                                    "scale %g, translate %g, left %d, size %d: "
++                                    "%d pixels depend on stale texels",
++                                    scale,
++                                    translate,
++                                    left,
++                                    size,
++                                    diffs);
++                }
++            }
++        }
++    }
++}

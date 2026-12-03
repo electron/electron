@@ -1,0 +1,559 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jiacheng Guo <gjc@google.com>
+Date: Sun, 15 Nov 2026 20:40:16 -0800
+Subject: Defer SyncLoadContext completion while handling redirects
+
+When SyncLoadContext receives a redirect during a synchronous load, it
+hands control to the blocked calling thread to inspect the redirect
+before posting FollowRedirect() or CancelRedirect(). If the request
+completes or disconnects on the background thread during that window,
+completing immediately mutates SyncLoadResponse concurrently and tears
+down SyncLoadContext while the calling thread still references it.
+
+Defer OnCompletedRequest() into deferred_completion_status_ while a
+redirect callback is pending, and apply or clear the deferred status
+once FollowRedirect() or CancelRedirect() runs. Also enforce redirect
+state invariants with CHECKs and add unit tests.
+
+Bug: 579277904
+Change-Id: Iab3fa31a2aa012cfdb253cc3401ca97772f6c099
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8794028
+Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+Commit-Queue: Jiacheng Guo <gjc@google.com>
+Cr-Commit-Position: refs/heads/main@{#1745245}
+
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender_unittest.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender_unittest.cc
+index 2ce6a48db693ca3b3536c47c1a8f90bfd14d4fcc..fe250764fbdf62f40d0bedebbccd5c3e9d457610 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender_unittest.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender_unittest.cc
+@@ -1999,6 +1999,186 @@ TEST_F(ResourceRequestSenderSyncTest, SendSyncRedirectCancel) {
+   EXPECT_FALSE(response.data);
+ }
+ 
++TEST_F(ResourceRequestSenderSyncTest,
++       SendSyncRedirectCompleteBeforeFollowRedirect) {
++  base::WaitableEvent complete_processed_event(
++      base::WaitableEvent::ResetPolicy::MANUAL,
++      base::WaitableEvent::InitialState::NOT_SIGNALED);
++
++  scoped_refptr<MockRequestClient> mock_client =
++      base::MakeRefCounted<MockRequestClient>();
++  mock_client->SetOnReceivedRedirectCallback(base::BindLambdaForTesting(
++      [&](const net::RedirectInfo& redirect_info,
++          network::mojom::URLResponseHeadPtr head,
++          ResourceRequestClient::FollowRedirectCallback callback) {
++        EXPECT_EQ(GURL(kRedirectedUrl), redirect_info.new_url);
++        complete_processed_event.Wait();
++        std::move(callback).Run({}, {});
++      }));
++
++  auto loader_factory = base::MakeRefCounted<
++      FakeURLLoaderFactoryForBackgroundThread>(base::BindLambdaForTesting(
++      [&](mojo::PendingReceiver<network::mojom::URLLoader> loader,
++          mojo::PendingRemote<network::mojom::URLLoaderClient> client) {
++        std::unique_ptr<MockLoader> mock_loader =
++            std::make_unique<MockLoader>();
++        MockLoader* mock_loader_ptr = mock_loader.get();
++        mojo::MakeSelfOwnedReceiver(std::move(mock_loader), std::move(loader));
++
++        mojo::Remote<network::mojom::URLLoaderClient> loader_client(
++            std::move(client));
++
++        net::RedirectInfo redirect_info;
++        redirect_info.new_url = GURL(kRedirectedUrl);
++        loader_client->OnReceiveRedirect(
++            redirect_info, network::mojom::URLResponseHead::New());
++        loader_client->OnComplete(
++            network::URLLoaderCompletionStatus(net::ERR_FAILED));
++
++        scoped_refptr<RefCountedURLLoaderClientRemote> refcounted_client =
++            base::MakeRefCounted<RefCountedURLLoaderClientRemote>(
++                std::move(loader_client));
++        refcounted_client->data.FlushAsyncForTesting(
++            base::BindLambdaForTesting([&]() {
++              base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++                  FROM_HERE,
++                  base::BindOnce(&base::WaitableEvent::Signal,
++                                 base::Unretained(&complete_processed_event)));
++            }));
++
++        mock_loader_ptr->SetFollowRedirectCallback(base::BindRepeating(
++            [](scoped_refptr<RefCountedURLLoaderClientRemote> refcounted_client,
++               const std::vector<std::string>& removed_headers,
++               const net::HttpRequestHeaders& modified_headers) {
++              // FollowRedirect() must not be called after OnComplete().
++              NOTREACHED();
++            },
++            std::move(refcounted_client)));
++      }));
++
++  SyncLoadResponse response = SendSync(mock_client, std::move(loader_factory));
++  EXPECT_EQ(net::ERR_FAILED, response.error_code);
++  EXPECT_FALSE(response.redirect_info.has_value());
++  EXPECT_FALSE(response.data);
++}
++
++TEST_F(ResourceRequestSenderSyncTest,
++       SendSyncRedirectCompleteBeforeCancelRedirect) {
++  base::WaitableEvent complete_processed_event(
++      base::WaitableEvent::ResetPolicy::MANUAL,
++      base::WaitableEvent::InitialState::NOT_SIGNALED);
++
++  scoped_refptr<MockRequestClient> mock_client =
++      base::MakeRefCounted<MockRequestClient>();
++  mock_client->SetOnReceivedRedirectCallback(base::BindLambdaForTesting(
++      [&](const net::RedirectInfo& redirect_info,
++          network::mojom::URLResponseHeadPtr head,
++          ResourceRequestClient::FollowRedirectCallback callback) {
++        EXPECT_EQ(GURL(kRedirectedUrl), redirect_info.new_url);
++        complete_processed_event.Wait();
++        // Don't call callback to cancel the request.
++      }));
++
++  auto loader_factory = base::MakeRefCounted<
++      FakeURLLoaderFactoryForBackgroundThread>(base::BindLambdaForTesting(
++      [&](mojo::PendingReceiver<network::mojom::URLLoader> loader,
++          mojo::PendingRemote<network::mojom::URLLoaderClient> client) {
++        std::unique_ptr<MockLoader> mock_loader =
++            std::make_unique<MockLoader>();
++        MockLoader* mock_loader_ptr = mock_loader.get();
++        mojo::MakeSelfOwnedReceiver(std::move(mock_loader), std::move(loader));
++
++        mojo::Remote<network::mojom::URLLoaderClient> loader_client(
++            std::move(client));
++
++        net::RedirectInfo redirect_info;
++        redirect_info.new_url = GURL(kRedirectedUrl);
++        loader_client->OnReceiveRedirect(
++            redirect_info, network::mojom::URLResponseHead::New());
++        loader_client->OnComplete(
++            network::URLLoaderCompletionStatus(net::ERR_FAILED));
++
++        scoped_refptr<RefCountedURLLoaderClientRemote> refcounted_client =
++            base::MakeRefCounted<RefCountedURLLoaderClientRemote>(
++                std::move(loader_client));
++        refcounted_client->data.FlushAsyncForTesting(
++            base::BindLambdaForTesting([&]() {
++              base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++                  FROM_HERE,
++                  base::BindOnce(&base::WaitableEvent::Signal,
++                                 base::Unretained(&complete_processed_event)));
++            }));
++
++        mock_loader_ptr->SetFollowRedirectCallback(base::BindRepeating(
++            [](scoped_refptr<RefCountedURLLoaderClientRemote> refcounted_client,
++               const std::vector<std::string>& removed_headers,
++               const net::HttpRequestHeaders& modified_headers) {
++              // FollowRedirect() must not be called.
++              NOTREACHED();
++            },
++            std::move(refcounted_client)));
++      }));
++
++  SyncLoadResponse response = SendSync(mock_client, std::move(loader_factory));
++  EXPECT_EQ(net::ERR_ABORTED, response.error_code);
++  EXPECT_FALSE(response.redirect_info.has_value());
++  EXPECT_FALSE(response.data);
++}
++
++TEST_F(ResourceRequestSenderSyncTest,
++       SendSyncRedirectMojoDisconnectBeforeFollowRedirect) {
++  base::WaitableEvent disconnect_processed_event(
++      base::WaitableEvent::ResetPolicy::MANUAL,
++      base::WaitableEvent::InitialState::NOT_SIGNALED);
++
++  scoped_refptr<MockRequestClient> mock_client =
++      base::MakeRefCounted<MockRequestClient>();
++  mock_client->SetOnReceivedRedirectCallback(base::BindLambdaForTesting(
++      [&](const net::RedirectInfo& redirect_info,
++          network::mojom::URLResponseHeadPtr head,
++          ResourceRequestClient::FollowRedirectCallback callback) {
++        EXPECT_EQ(GURL(kRedirectedUrl), redirect_info.new_url);
++        disconnect_processed_event.Wait();
++        std::move(callback).Run({}, {});
++      }));
++
++  auto loader_factory =
++      base::MakeRefCounted<FakeURLLoaderFactoryForBackgroundThread>(
++          base::BindLambdaForTesting(
++              [&](mojo::PendingReceiver<network::mojom::URLLoader> loader,
++                  mojo::PendingRemote<network::mojom::URLLoaderClient> client) {
++                mojo::MakeSelfOwnedReceiver(std::make_unique<MockLoader>(),
++                                            std::move(loader));
++
++                mojo::Remote<network::mojom::URLLoaderClient> loader_client(
++                    std::move(client));
++
++                net::RedirectInfo redirect_info;
++                redirect_info.new_url = GURL(kRedirectedUrl);
++                loader_client->OnReceiveRedirect(
++                    redirect_info, network::mojom::URLResponseHead::New());
++                // Drop the URLLoaderClient remote while the redirect is being
++                // handled on the calling thread, triggering
++                // ThrottlingURLLoader's disconnect handler ->
++                // OnComplete(ERR_ABORTED).
++                loader_client.reset();
++                base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++                    FROM_HERE, base::BindLambdaForTesting([&]() {
++                      base::SingleThreadTaskRunner::GetCurrentDefault()
++                          ->PostTask(
++                              FROM_HERE,
++                              base::BindOnce(&base::WaitableEvent::Signal,
++                                             base::Unretained(
++                                                 &disconnect_processed_event)));
++                    }));
++              }));
++
++  SyncLoadResponse response = SendSync(mock_client, std::move(loader_factory));
++  EXPECT_EQ(net::ERR_ABORTED, response.error_code);
++  EXPECT_FALSE(response.redirect_info.has_value());
++  EXPECT_FALSE(response.data);
++}
++
+ class TimeConversionTest : public ResourceRequestSenderTest {
+  public:
+   void PerformTest(network::mojom::URLResponseHeadPtr response_head) {
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
+index a2e82a6a01e9d9d82f9855541a68f3d0d640ccbe..25a4defed56810c32ecb866aab96d2a28a8e67be 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <optional>
+ #include <string>
++#include <utility>
+ 
+ #include "base/byte_size.h"
+ #include "base/check_op.h"
+@@ -176,7 +177,9 @@ void SyncLoadContext::OnReceivedRedirect(
+     const net::RedirectInfo& redirect_info,
+     network::mojom::URLResponseHeadPtr head,
+     FollowRedirectCallback follow_redirect_callback) {
+-  DCHECK(!Completed());
++  CHECK(!Completed());
++  CHECK(!follow_redirect_callback_);
++  CHECK(!deferred_completion_status_);
+ 
+   if (has_authorization_header_ &&
+       !url::IsSameOriginWith(response_->url, redirect_info.new_url)) {
+@@ -195,19 +198,29 @@ void SyncLoadContext::OnReceivedRedirect(
+ void SyncLoadContext::FollowRedirect(std::vector<std::string> removed_headers,
+                                      net::HttpRequestHeaders modified_headers) {
+   CHECK(follow_redirect_callback_);
++  if (deferred_completion_status_) {
++    follow_redirect_callback_.Reset();
++    response_->redirect_info.reset();
++    *context_for_redirect_ = nullptr;
++    OnCompletedRequest(
++        *std::exchange(deferred_completion_status_, std::nullopt));
++    return;
++  }
+   if (!signals_->RestartAfterRedirect()) {
+     CancelRedirect();
+     return;
+   }
+ 
+-  response_->redirect_info = net::RedirectInfo();
++  response_->redirect_info.reset();
+   *context_for_redirect_ = nullptr;
+   std::move(follow_redirect_callback_)
+       .Run(std::move(removed_headers), std::move(modified_headers));
+ }
+ 
+ void SyncLoadContext::CancelRedirect() {
+-  response_->redirect_info = net::RedirectInfo();
++  follow_redirect_callback_.Reset();
++  deferred_completion_status_.reset();
++  response_->redirect_info.reset();
+   *context_for_redirect_ = nullptr;
+ 
+   response_->error_code = net::ERR_ABORTED;
+@@ -218,7 +231,9 @@ void SyncLoadContext::OnReceivedResponse(
+     network::mojom::URLResponseHeadPtr head,
+     mojo::ScopedDataPipeConsumerHandle body,
+     std::optional<mojo_base::BigBuffer> cached_metadata) {
+-  DCHECK(!Completed());
++  CHECK(!Completed());
++  CHECK(!follow_redirect_callback_);
++  CHECK(!deferred_completion_status_);
+   response_->head = std::move(head);
+ 
+   if (!body) {
+@@ -262,6 +277,24 @@ void SyncLoadContext::OnCompletedRequest(
+     // the response.
+     return;
+   }
++  if (follow_redirect_callback_) {
++    // Defer completion until FollowRedirect() or CancelRedirect() runs so
++    // `response_` is not mutated and `this` is not deleted while the calling
++    // thread is handling the redirect.
++    if (!deferred_completion_status_) {
++      network::URLLoaderCompletionStatus deferred_status = status;
++      // Completing with `net::OK` before the redirect is followed means no
++      // final `OnReceivedResponse()` was received. Coerce it to `ERR_FAILED`
++      // so `URLLoader::LoadSynchronously()` does not treat the unfollowed
++      // redirect's URL and headers as a valid final response in release builds
++      // (where `MojoURLLoaderClient::OnComplete()`'s `DCHECK` is compiled out).
++      if (deferred_status.error_code == net::OK) {
++        deferred_status.error_code = net::ERR_FAILED;
++      }
++      deferred_completion_status_ = std::move(deferred_status);
++    }
++    return;
++  }
+   request_completed_ = true;
+   response_->error_code = status.error_code;
+   response_->extended_error_code = status.extended_error_code;
+@@ -346,6 +379,9 @@ void SyncLoadContext::OnTimeout() {
+ void SyncLoadContext::CompleteRequest() {
+   DCHECK(blob_finished_ || (mode_ != Mode::kBlob));
+   DCHECK(!body_handle_.is_valid());
++  CHECK(!follow_redirect_callback_);
++  CHECK(!deferred_completion_status_);
++  CHECK(!*context_for_redirect_);
+   body_watcher_.Cancel();
+   signals_->SignalRedirectOrResponseComplete();
+   signals_ = nullptr;
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.h b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.h
+index 37104774cd6736719278edf16df3c58c917e0c4e..104fc02f9310d14b0f5b939ef4317ba7c1dd7322 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.h
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.h
+@@ -5,6 +5,7 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_LOADER_FETCH_URL_LOADER_SYNC_LOAD_CONTEXT_H_
+ #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_LOADER_FETCH_URL_LOADER_SYNC_LOAD_CONTEXT_H_
+ 
++#include <optional>
+ #include <vector>
+ 
+ #include "base/byte_size.h"
+@@ -17,6 +18,7 @@
+ #include "mojo/public/cpp/system/simple_watcher.h"
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "services/network/public/cpp/url_loader_completion_status.h"
+ #include "third_party/blink/public/mojom/blob/blob_registry.mojom-blink.h"
+ #include "third_party/blink/public/platform/web_common.h"
+ #include "third_party/blink/public/platform/web_string.h"
+@@ -136,6 +138,10 @@ class BLINK_PLATFORM_EXPORT SyncLoadContext : public ResourceRequestClient {
+   // is signaled, which protects it against race condition.
+   raw_ptr<SyncLoadContext*> context_for_redirect_;
+ 
++  // Stores the completion status if OnCompletedRequest() arrives while a
++  // redirect is being handled on the calling thread.
++  std::optional<network::URLLoaderCompletionStatus> deferred_completion_status_;
++
+   enum class Mode { kInitial, kDataPipe, kBlob };
+   Mode mode_ = Mode::kInitial;
+ 
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context_unittest.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context_unittest.cc
+index 0e6c59dfdbf170b4c97e1122ad6b658993b23116..43d49767d35d596d70c44eed275be770062737d5 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context_unittest.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context_unittest.cc
+@@ -3,17 +3,24 @@
+ // found in the LICENSE file.
+ 
+ #include "third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.h"
++
+ #include "base/functional/bind.h"
+ #include "base/memory/ptr_util.h"
++#include "base/synchronization/waitable_event.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "base/test/bind.h"
+ #include "base/test/task_environment.h"
+ #include "base/threading/thread.h"
+ #include "base/time/time.h"
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "mojo/public/cpp/system/data_pipe_utils.h"
++#include "net/http/http_request_headers.h"
+ #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
++#include "net/url_request/redirect_info.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "services/network/public/cpp/url_loader_completion_status.h"
++#include "services/network/public/mojom/url_response_head.mojom.h"
+ #include "services/network/test/test_url_loader_factory.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/platform/resource_load_info_notifier_wrapper.h"
+@@ -79,7 +86,7 @@ class MockResourceRequestSender : public ResourceRequestSender {
+ 
+   void DeletePendingRequest(
+       scoped_refptr<base::SequencedTaskRunner> task_runner) override {
+-    client_.reset();
++    task_runner->ReleaseSoon(FROM_HERE, std::move(client_));
+   }
+ 
+  private:
+@@ -154,6 +161,44 @@ class SyncLoadContextTest : public testing::Test {
+     mojo::BlockingCopyFromString(expected_data, producer_handle);
+   }
+ 
++  static void SimulateRedirectAndPrematureCompletion(
++      network::ResourceRequest* request,
++      const GURL& redirect_url,
++      const network::URLLoaderCompletionStatus& completion_status,
++      SyncLoadResponse* response,
++      SyncLoadContext** context_for_redirect,
++      base::WaitableEvent* redirect_or_response_event,
++      base::WaitableEvent* completion_flushed_event,
++      scoped_refptr<base::SingleThreadTaskRunner> task_runner) {
++    DCHECK(task_runner->BelongsToCurrentThread());
++    auto context = base::AdoptRef(new SyncLoadContext(
++        request, std::make_unique<MockPendingSharedURLLoaderFactory>(),
++        response, context_for_redirect, redirect_or_response_event,
++        nullptr /* terminate_sync_load_event */,
++        base::Seconds(60) /* timeout */,
++        mojo::NullRemote() /* download_to_blob_registry */, task_runner));
++
++    auto mock_resource_request_sender =
++        std::make_unique<MockResourceRequestSender>();
++    mock_resource_request_sender->CreatePendingRequest(context);
++    context->resource_request_sender_ = std::move(mock_resource_request_sender);
++
++    net::RedirectInfo redirect_info;
++    redirect_info.new_url = redirect_url;
++    context->OnReceivedRedirect(
++        redirect_info, network::mojom::URLResponseHead::New(),
++        base::BindOnce([](std::vector<std::string>, net::HttpRequestHeaders) {
++          NOTREACHED();
++        }));
++    context->OnCompletedRequest(completion_status);
++
++    // Post an extra task on `task_runner` so any premature ReleaseSoon task
++    // would execute before the test thread posts FollowRedirect/CancelRedirect.
++    task_runner->PostTask(
++        FROM_HERE, base::BindOnce(&base::WaitableEvent::Signal,
++                                  base::Unretained(completion_flushed_event)));
++  }
++
+  protected:
+   base::test::TaskEnvironment task_environment_;
+   base::Thread loading_thread_;
+@@ -216,4 +261,128 @@ TEST_F(SyncLoadContextTest, ResponseBodyViaDataPipe) {
+             std::string(response.data->begin()->data(), response.data->size()));
+ }
+ 
++TEST_F(SyncLoadContextTest, RedirectCompletedBeforeFollowRedirect) {
++  auto request = std::make_unique<network::ResourceRequest>();
++  request->url = GURL("https://example.com/start");
++  const GURL redirect_url("https://example.com/redirected");
++
++  network::URLLoaderCompletionStatus status(net::ERR_CONNECTION_RESET);
++  status.extended_error_code = 42;
++
++  SyncLoadResponse response;
++  SyncLoadContext* context_for_redirect = nullptr;
++  base::WaitableEvent redirect_or_response_event(
++      base::WaitableEvent::ResetPolicy::MANUAL,
++      base::WaitableEvent::InitialState::NOT_SIGNALED);
++  base::WaitableEvent completion_flushed_event(
++      base::WaitableEvent::ResetPolicy::MANUAL,
++      base::WaitableEvent::InitialState::NOT_SIGNALED);
++
++  loading_thread_.task_runner()->PostTask(
++      FROM_HERE,
++      base::BindOnce(
++          &SyncLoadContextTest::SimulateRedirectAndPrematureCompletion,
++          request.get(), redirect_url, status, &response, &context_for_redirect,
++          &redirect_or_response_event, &completion_flushed_event,
++          loading_thread_.task_runner()));
++
++  redirect_or_response_event.Wait();
++  completion_flushed_event.Wait();
++
++  ASSERT_NE(nullptr, context_for_redirect);
++  ASSERT_TRUE(response.redirect_info.has_value());
++  EXPECT_EQ(redirect_url, response.redirect_info->new_url);
++
++  redirect_or_response_event.Reset();
++  loading_thread_.task_runner()->PostTask(
++      FROM_HERE,
++      base::BindOnce(&SyncLoadContext::FollowRedirect,
++                     base::Unretained(context_for_redirect),
++                     std::vector<std::string>(), net::HttpRequestHeaders()));
++  redirect_or_response_event.Wait();
++
++  EXPECT_EQ(nullptr, context_for_redirect);
++  EXPECT_FALSE(response.redirect_info.has_value());
++  EXPECT_EQ(net::ERR_CONNECTION_RESET, response.error_code);
++  EXPECT_EQ(42, response.extended_error_code);
++}
++
++TEST_F(SyncLoadContextTest, RedirectCompletedBeforeCancelRedirect) {
++  auto request = std::make_unique<network::ResourceRequest>();
++  request->url = GURL("https://example.com/start");
++  const GURL redirect_url("https://example.com/redirected");
++
++  SyncLoadResponse response;
++  SyncLoadContext* context_for_redirect = nullptr;
++  base::WaitableEvent redirect_or_response_event(
++      base::WaitableEvent::ResetPolicy::MANUAL,
++      base::WaitableEvent::InitialState::NOT_SIGNALED);
++  base::WaitableEvent completion_flushed_event(
++      base::WaitableEvent::ResetPolicy::MANUAL,
++      base::WaitableEvent::InitialState::NOT_SIGNALED);
++
++  loading_thread_.task_runner()->PostTask(
++      FROM_HERE,
++      base::BindOnce(
++          &SyncLoadContextTest::SimulateRedirectAndPrematureCompletion,
++          request.get(), redirect_url,
++          network::URLLoaderCompletionStatus(net::ERR_FAILED), &response,
++          &context_for_redirect, &redirect_or_response_event,
++          &completion_flushed_event, loading_thread_.task_runner()));
++
++  redirect_or_response_event.Wait();
++  completion_flushed_event.Wait();
++
++  ASSERT_NE(nullptr, context_for_redirect);
++  redirect_or_response_event.Reset();
++  loading_thread_.task_runner()->PostTask(
++      FROM_HERE, base::BindOnce(&SyncLoadContext::CancelRedirect,
++                                base::Unretained(context_for_redirect)));
++  redirect_or_response_event.Wait();
++
++  EXPECT_EQ(nullptr, context_for_redirect);
++  EXPECT_FALSE(response.redirect_info.has_value());
++  EXPECT_EQ(net::ERR_ABORTED, response.error_code);
++}
++
++TEST_F(SyncLoadContextTest, RedirectCompletedWithUnexpectedOkBeforeFollow) {
++  auto request = std::make_unique<network::ResourceRequest>();
++  request->url = GURL("https://example.com/start");
++  const GURL redirect_url("https://example.com/redirected");
++
++  SyncLoadResponse response;
++  SyncLoadContext* context_for_redirect = nullptr;
++  base::WaitableEvent redirect_or_response_event(
++      base::WaitableEvent::ResetPolicy::MANUAL,
++      base::WaitableEvent::InitialState::NOT_SIGNALED);
++  base::WaitableEvent completion_flushed_event(
++      base::WaitableEvent::ResetPolicy::MANUAL,
++      base::WaitableEvent::InitialState::NOT_SIGNALED);
++
++  loading_thread_.task_runner()->PostTask(
++      FROM_HERE,
++      base::BindOnce(
++          &SyncLoadContextTest::SimulateRedirectAndPrematureCompletion,
++          request.get(), redirect_url,
++          network::URLLoaderCompletionStatus(net::OK), &response,
++          &context_for_redirect, &redirect_or_response_event,
++          &completion_flushed_event, loading_thread_.task_runner()));
++
++  redirect_or_response_event.Wait();
++  completion_flushed_event.Wait();
++
++  ASSERT_NE(nullptr, context_for_redirect);
++  redirect_or_response_event.Reset();
++  loading_thread_.task_runner()->PostTask(
++      FROM_HERE,
++      base::BindOnce(&SyncLoadContext::FollowRedirect,
++                     base::Unretained(context_for_redirect),
++                     std::vector<std::string>(), net::HttpRequestHeaders()));
++  redirect_or_response_event.Wait();
++
++  EXPECT_EQ(nullptr, context_for_redirect);
++  EXPECT_FALSE(response.redirect_info.has_value());
++  EXPECT_EQ(net::ERR_FAILED, response.error_code);
++}
++
+ }  // namespace blink

@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tsuyoshi Horo <horo@chromium.org>
+Date: Tue, 10 Nov 2026 20:53:14 -0800
+Subject: [blink] Clear background streamer on script revalidation
+
+When a ScriptResource that previously used
+BackgroundResourceScriptStreamer is revalidated,
+SetRevalidatingRequest() cleared streamer_ and cache_consumer_, but did
+not clear background_streamer_.
+
+If the revalidation response subsequently failed (non-304),
+DestroyDecodedDataForFailedRevalidation() cleared source_text_, but
+ResponseReceived() immediately re-installed the stale decoded text from
+the surviving background_streamer_. This caused the resource to execute
+the previous response's text while creating a
+ScriptCachedMetadataHandler bound to the new response, leading to a
+mismatched code cache in V8.
+
+This CL resolves the issue by:
+1. Clearing background_streamer_ in SetRevalidatingRequest(), matching
+   the existing handling of streamer_ and cache_consumer_.
+2. Adding a DCHECK(!background_streamer_) in
+   DestroyDecodedDataForFailedRevalidation().
+3. Adding unit tests for both successful (304) and failed (200)
+   revalidations with background streaming.
+
+Fixed: 574605993
+Change-Id: Iba6e97f41ea9251ac0664142644ffa3ce1bab225
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8790637
+Commit-Queue: Tsuyoshi Horo <horo@chromium.org>
+Reviewed-by: Kouhei Ueno <kouhei@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1741429}
+
+diff --git a/third_party/blink/renderer/bindings/core/v8/script_streamer_test.cc b/third_party/blink/renderer/bindings/core/v8/script_streamer_test.cc
+index 07f3761f53a345c144c709a31e623c088dd1452c..fb9aaaa216f5b528ae2bf6e7f14cb57881385cfc 100644
+--- a/third_party/blink/renderer/bindings/core/v8/script_streamer_test.cc
++++ b/third_party/blink/renderer/bindings/core/v8/script_streamer_test.cc
+@@ -2239,6 +2239,109 @@ TEST_P(BackgroundResourceScriptStreamerTest,
+   task_environment_.RunUntilIdle();
+ }
+ 
++TEST_P(BackgroundResourceScriptStreamerTest, ResourceSetRevalidatingRequest) {
++  V8TestingScope scope;
++  Init(scope.GetIsolate());
++  RunInBackgroundThread(base::BindLambdaForTesting([&]() {
++    network::mojom::URLResponseHeadPtr head = CreateURLResponseHead();
++    std::optional<mojo_base::BigBuffer> cached_metadata;
++    EXPECT_TRUE(background_response_processor_->MaybeStartProcessingResponse(
++        head, consumer_handle_, cached_metadata,
++        background_resource_fetch_task_runner_,
++        &background_response_processor_client_));
++  }));
++  AppendData(kLargeEnoughScript);
++  producer_handle_.reset();
++  background_response_processor_client_.WaitUntilFinished();
++  EXPECT_TRUE(resource_->HasBackgroundStreamerWithDecodedData());
++
++  Finish();
++  RunUntilResourceLoaded();
++  EXPECT_TRUE(resource_->HasBackgroundStreamerWithDecodedData());
++
++  while (resource_->HasClientsOrObservers()) {
++    resource_->RemoveClient(resource_client_);
++  }
++  ResourceRequest request(resource_->Url());
++  resource_->SetRevalidatingRequest(request);
++  EXPECT_FALSE(resource_->HasBackgroundStreamerWithDecodedData());
++
++  EXPECT_EQ(resource_->NoStreamerReason(),
++            ScriptStreamer::NotStreamingReason::
++                kBackgroundResponseProcessorWillBeUsed);
++
++  ResourceResponse revalidation_response(resource_->Url());
++  revalidation_response.SetHttpStatusCode(304);
++  resource_->ResponseReceived(revalidation_response);
++  resource_->FinishForTest();
++
++  EXPECT_EQ(resource_->GetSourceText().ToString(), kLargeEnoughScript);
++  CheckNotStreamingReason(ScriptStreamer::NotStreamingReason::
++                              kBackgroundResponseProcessorWillBeUsed);
++}
++
++TEST_P(BackgroundResourceScriptStreamerTest,
++       FailedRevalidationUpdatesSourceText) {
++  V8TestingScope scope;
++  Init(scope.GetIsolate());
++  RunInBackgroundThread(base::BindLambdaForTesting([&]() {
++    network::mojom::URLResponseHeadPtr head = CreateURLResponseHead();
++    std::optional<mojo_base::BigBuffer> cached_metadata;
++    EXPECT_TRUE(background_response_processor_->MaybeStartProcessingResponse(
++        head, consumer_handle_, cached_metadata,
++        background_resource_fetch_task_runner_,
++        &background_response_processor_client_));
++  }));
++  AppendData(kLargeEnoughScript);
++  producer_handle_.reset();
++  background_response_processor_client_.WaitUntilFinished();
++  Finish();
++  RunUntilResourceLoaded();
++  EXPECT_EQ(resource_->GetSourceText().ToString(), kLargeEnoughScript);
++
++  // Simulate revalidation when the initial load did not consume the streamer.
++  while (resource_->HasClientsOrObservers()) {
++    resource_->RemoveClient(resource_client_);
++  }
++  resource_->SetRevalidatingRequest(ResourceRequestHead(url_));
++
++  ResourceResponse revalidation_response(url_);
++  revalidation_response.SetHttpStatusCode(200);
++  resource_->ResponseReceived(revalidation_response);
++
++  constexpr std::string_view kUpdatedScript =
++      "function bar() { return 42; } bar();";
++  resource_->AppendData(kUpdatedScript);
++  resource_->FinishForTest();
++
++  EXPECT_EQ(resource_->GetSourceText().ToString(), String(kUpdatedScript));
++
++  ClassicScript* classic_script = CreateClassicScript();
++  EXPECT_FALSE(classic_script->Streamer());
++  EXPECT_EQ(classic_script->NotStreamingReason(),
++            ScriptStreamer::NotStreamingReason::
++                kBackgroundResponseProcessorWillBeUsed);
++
++  v8::TryCatch try_catch(scope.GetIsolate());
++  v8::Local<v8::Script> script;
++  v8::ScriptCompiler::CompileOptions compile_options;
++  V8CodeCache::ProduceCacheOptions produce_cache_options;
++  v8::ScriptCompiler::NoCacheReason no_cache_reason;
++  std::tie(compile_options, produce_cache_options, no_cache_reason) =
++      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kDefault,
++                                     *classic_script);
++  ASSERT_TRUE(V8ScriptRunner::CompileScript(
++                  scope.GetScriptState(), *classic_script,
++                  classic_script->CreateScriptOrigin(scope.GetIsolate()),
++                  compile_options, no_cache_reason)
++                  .ToLocal(&script));
++  EXPECT_FALSE(try_catch.HasCaught());
++
++  v8::Local<v8::Value> result;
++  ASSERT_TRUE(script->Run(scope.GetContext()).ToLocal(&result));
++  EXPECT_EQ(result.As<v8::Int32>()->Value(), 42);
++}
++
+ class WasmStreamingDummyModulator : public DummyModulator {
+  public:
+   explicit WasmStreamingDummyModulator(ScriptState* script_state)
+diff --git a/third_party/blink/renderer/core/loader/resource/script_resource.cc b/third_party/blink/renderer/core/loader/resource/script_resource.cc
+index 8b9f16164d6cb9164e0db16c240999722bcfc3a6..c61b0f5c59f277a4401529251624575a72d2593a 100644
+--- a/third_party/blink/renderer/core/loader/resource/script_resource.cc
++++ b/third_party/blink/renderer/core/loader/resource/script_resource.cc
+@@ -351,6 +351,7 @@ void ScriptResource::DestroyDecodedDataForFailedRevalidation() {
+   source_text_ = ParkableString();
+   // Make sure there's no streaming.
+   DCHECK(!streamer_);
++  DCHECK(!background_streamer_);
+   DCHECK_EQ(streaming_state_, StreamingState::kStreamingDisabled);
+   SetDecodedSize(0);
+   DCHECK(!cache_consumer_);
+@@ -365,6 +366,7 @@ void ScriptResource::SetRevalidatingRequest(
+     CHECK(streamer_->IsFinished());
+     streamer_ = nullptr;
+   }
++  background_streamer_ = nullptr;
+   // Revalidation requests don't actually load the current Resource, so disable
+   // streaming.
+   DisableStreaming(ScriptStreamer::NotStreamingReason::kRevalidate);

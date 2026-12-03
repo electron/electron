@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Igor Sheludko <ishell@chromium.org>
+Date: Fri, 13 Nov 2026 14:57:26 +0100
+Subject: [M158] [runtime] Limit recursion depth in
+ HeapObject::HeapObjectShortPrint
+
+Original change's description:
+> [runtime] Limit recursion depth in HeapObject::HeapObjectShortPrint
+>
+> ShortPrint of various object types (e.g. JSPrimitiveWrapper, Tuple2,
+> Cell, PropertyCell, ContextCell, etc.) recursively calls ShortPrint on
+> nested tagged fields. With in-sandbox memory corruption, an attacker can
+> construct arbitrarily deep chains or cycles of such objects to exhaust
+> the native stack during diagnostic printing.
+>
+> TAG=agy
+> CONV=37a8265c-0a70-4696-9bbb-07d79e940987
+>
+> Bug: 582140839
+> Change-Id: I79e8d73ab5a775fd54e49394d3939b65e272c46e
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8817010
+> Reviewed-by: Victor Gomes <victorgomes@chromium.org>
+> Commit-Queue: Igor Sheludko <ishell@chromium.org>
+> Auto-Submit: Igor Sheludko <ishell@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#112100}
+
+(cherry picked from commit 37455befd58007f7c5cf35ee47254d15296299cd)
+
+Bug: 586067220,582140839
+Change-Id: I79e8d73ab5a775fd54e49394d3939b65e272c46e
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8819031
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Bot-Commit: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/15.8@{#87}
+Cr-Branched-From: 50e276f4a8110c6458b7a8db41bd0ab91298741d-refs/heads/15.8.62@{#1}
+Cr-Branched-From: 325ad4b6259f4235ee5322c6d3bca9be85be564b-refs/heads/main@{#111169}
+
+Electron adaptation notes (44-x-y): Applied the M158 merge (crrev.com/c/8819031) of the same Change-Id. HeapObject::HeapObjectShortPrint on this branch has no leading V8_ENABLE_WEBASSEMBLY IsWasmNull early-return (upstream context only), so the recursion-depth guard was inserted directly after the address print; no other changes.
+
+diff --git a/src/diagnostics/objects-printer.cc b/src/diagnostics/objects-printer.cc
+index e9be458051ee45c66b864bfdebcd61fada24a75f..9c15bbd240aebe8f0e7fce1ac0afa9f7f335dfea 100644
+--- a/src/diagnostics/objects-printer.cc
++++ b/src/diagnostics/objects-printer.cc
+@@ -11,6 +11,7 @@
+ #include "src/base/logging.h"
+ #include "src/common/assert-scope.h"
+ #include "src/common/globals.h"
++#include "src/common/scoped-modification.h"
+ #include "src/diagnostics/disasm.h"
+ #include "src/diagnostics/disassembler.h"
+ #include "src/execution/frames-inl.h"
+@@ -4275,6 +4276,23 @@ void HeapObject::Print(Tagged<Object> obj, std::ostream& os) {
+ void HeapObject::HeapObjectShortPrint(std::ostream& os) {
+   os << AsHex::Address(this->ptr()) << " ";
+ 
++#ifdef V8_ENABLE_SANDBOX
++  // ShortPrint of various object types (e.g. JSPrimitiveWrapper, Tuple2, Cell,
++  // PropertyCell, ContextCell, etc.) recursively calls ShortPrint on nested
++  // tagged fields. With in-sandbox memory corruption, an attacker can construct
++  // arbitrarily deep chains or cycles of such objects to exhaust the native
++  // stack during diagnostic printing. Limit the recursion depth to prevent
++  // stack overflows.
++  thread_local int recursion_depth = 0;
++  constexpr int kMaxShortPrintRecursionDepth = 4;
++  if (recursion_depth >= kMaxShortPrintRecursionDepth) {
++    os << "<...>";
++    return;
++  }
++  ScopedModification<int> recursion_guard(&recursion_depth,
++                                          recursion_depth + 1);
++#endif  // V8_ENABLE_SANDBOX
++
+   if (Is<String>(this)) {
+     HeapStringAllocator allocator;
+     StringStream accumulator(&allocator);

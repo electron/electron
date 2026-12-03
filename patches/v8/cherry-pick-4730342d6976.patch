@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Igor Sheludko <ishell@chromium.org>
+Date: Thu, 26 Nov 2026 13:18:53 +0100
+Subject: [objects] Propagate AddImpl failure in StringWrapperElementsAccessor
+
+Propagate the Maybe<bool> result from BackingStoreAccessor::AddImpl in
+StringWrapperElementsAccessor::AddImpl so dictionary capacity overflow
+exceptions are not left pending on normal return.
+
+TAG=agy
+CONV=67128249-21e1-437a-8493-947ed5eb38da
+
+Fixed: 586978794
+Change-Id: Ib1e5d1c429c52e61197dc2ca932cfc8b2e0187af
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8871748
+Auto-Submit: Igor Sheludko <ishell@chromium.org>
+Commit-Queue: Igor Sheludko <ishell@chromium.org>
+Reviewed-by: Jakob Linke <jgruber@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112691}
+
+diff --git a/src/objects/elements.cc b/src/objects/elements.cc
+index 22375d60c95b79f5bd3c39d3592b8b90b7f2488d..b1830efd1079718fb081726f44ade5149a56818e 100644
+--- a/src/objects/elements.cc
++++ b/src/objects/elements.cc
+@@ -5757,9 +5757,8 @@ class StringWrapperElementsAccessor
+       MAYBE_RETURN(GrowCapacityAndConvertImpl(isolate, object, new_capacity),
+                    Nothing<bool>());
+     }
+-    BackingStoreAccessor::AddImpl(isolate, object, index, value, attributes,
+-                                  new_capacity);
+-    return Just(true);
++    return BackingStoreAccessor::AddImpl(isolate, object, index, value,
++                                         attributes, new_capacity);
+   }
+ 
+   static void ReconfigureImpl(Isolate* isolate, DirectHandle<JSObject> object,
+diff --git a/test/mjsunit/lower_limits_mode/regress/regress-586978794.js b/test/mjsunit/lower_limits_mode/regress/regress-586978794.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa2adab82e8a4054830a675112c821d771ccfd33
+--- /dev/null
++++ b/test/mjsunit/lower_limits_mode/regress/regress-586978794.js
+@@ -0,0 +1,32 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++const s = new String('abc');
++Object.defineProperty(s, 3, {value: 0, configurable: false});
++
++let next_index = 4;
++assertThrows(() => {
++  for (;; next_index++) {
++    s[next_index] = next_index;
++  }
++}, RangeError, /Invalid array length/);
++
++assertFalse(Object.hasOwn(s, next_index));
++assertThrows(() => {
++  s[next_index] = 1;
++}, RangeError, /Invalid array length/);
++assertThrows(
++    () => Object.defineProperty(s, next_index, {value: 1, configurable: true}),
++    RangeError, /Invalid array length/);
++assertFalse(Object.hasOwn(s, next_index));
++
++let caught_value = null;
++try {
++  throw 'sample_value';
++} catch (e) {
++  caught_value = e;
++}
++assertEquals('sample_value', caught_value);
++assertEquals('a', s[0]);
++assertEquals(0, s[3]);

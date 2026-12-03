@@ -1,0 +1,176 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charlie Lao <cclao@google.com>
+Date: Thu, 5 Nov 2026 14:59:21 -0800
+Subject: Vulkan: Skip streamed attribs in XFB write hazard check
+
+VertexArrayVk caches pointers to the BufferHelpers of its streamed
+attributes (client memory or emulated divisor), which are suballocated
+from the per-context mStreamedVertexBuffers. If another VAO grows one
+of these DynamicBuffers, the old BufferHelper is freed at the next
+submission while the unbound VAO still points to it.
+
+Active streamed attributes are streamed again before each draw, and
+those with an emulated divisor are also re-synced when their VAO is
+rebound, as the cached buffer serial no longer matches the GL buffer.
+Client memory attributes of the default VAO, however, keep the stale
+pointer until the next draw. When the VAO is bound while transform
+feedback is active, onVertexArrayChange() inspects the buffers of all
+enabled attributes for a transform feedback write hazard, accessing
+the freed BufferHelper.
+
+That check is unnecessary for streamed and default attributes: their
+buffers are internal and only written by the host, so they cannot have
+been written by transform feedback. (The GL buffer of an emulated
+divisor attribute is read on the CPU when streamed, which already waits
+for pending GPU writes.) This CL limits the check to enabled
+non-streamed attributes, so the possibly stale buffers of streamed
+attributes are not accessed before setupDraw() streams them again. A
+regression test is added that reproduces the use-after-free under ASAN.
+
+Bug: chromium:577141997
+Change-Id: Ia97ec590c57c67a09bc39b88f20f7a9a291be0d8
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8750102
+Reviewed-by: Amirali Abdolrashidi <abdolrashidi@google.com>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Charlie Lao <cclao@google.com>
+
+diff --git a/src/libANGLE/renderer/vulkan/ContextVk.cpp b/src/libANGLE/renderer/vulkan/ContextVk.cpp
+index 2dc9ef5abb9a5b8aa33e99118baf9318e38fe350..fc56351d5601b086c64f2e340d20b0d3bde7d730 100644
+--- a/src/libANGLE/renderer/vulkan/ContextVk.cpp
++++ b/src/libANGLE/renderer/vulkan/ContextVk.cpp
+@@ -9113,9 +9113,21 @@ angle::Result ContextVk::onVertexArrayChange(const gl::AttributesMask dirtyAttri
+ 
+     if (ANGLE_UNLIKELY(mCurrentTransformFeedbackQueueSerial.valid()))
+     {
++        // Only enabled non-streamed attributes need to be checked, as only they source their data
++        // from GL buffer objects, which may have been written by transform feedback.  Default
++        // attributes and streamed attributes (client memory or emulated divisor) use internal
++        // buffers suballocated from mStreamedVertexBuffers, which are written by the host.  (The
++        // GL buffer of an emulated divisor attribute is read on the CPU when streamed, which
++        // already waits for any pending GPU write.)  Additionally, mStreamedVertexBuffers may have
++        // been reallocated (and the old BufferHelpers freed) since the streamed attributes were
++        // last streamed, e.g. while the vertex array was not bound, so their buffers must not be
++        // accessed until they are streamed again by setupDraw().
++        const gl::AttributesMask enabledNonStreamingAttribDirtyBits =
++            dirtyAttribBits & vertexArray.getCurrentEnabledAttribsMask() &
++            ~vertexArray.getStreamingVertexAttribsMask();
+         const gl::AttribArray<vk::BufferHelper *> &buffers = vertexArray.getCurrentArrayBuffers();
+         bool breakRenderPass                               = false;
+-        for (size_t attribIndex : dirtyAttribBits)
++        for (size_t attribIndex : enabledNonStreamingAttribDirtyBits)
+         {
+             ASSERT(buffers[attribIndex] != nullptr);
+             if (buffers[attribIndex]->writtenByCommandBuffer(mCurrentTransformFeedbackQueueSerial))
+diff --git a/src/tests/gl_tests/VertexAttributeTest.cpp b/src/tests/gl_tests/VertexAttributeTest.cpp
+index cd822d73ed2275a4c09ef4436708b720b36a6a76..74d1f3611f6589f55f41690e60dab47ba870930d 100644
+--- a/src/tests/gl_tests/VertexAttributeTest.cpp
++++ b/src/tests/gl_tests/VertexAttributeTest.cpp
+@@ -7184,6 +7184,108 @@ void main()
+     EXPECT_PIXEL_RECT_EQ(0, 0, w, h, GLColor::green);
+ }
+ 
++// Test that a client-memory attribute cached on the default VAO does not use a dangling buffer
++// pointer after the per-context streamed vertex DynamicBuffer grows and commands are submitted,
++// when the default VAO is rebound while transform feedback is active.  Rebinding a VAO while
++// transform feedback writes are recorded in the open render pass makes the Vulkan backend check
++// the vertex buffers for a transform feedback write -> vertex read hazard, before streamed
++// attributes are refreshed by the next draw.
++TEST_P(VertexAttributeTestES3, ClientAttribAfterDynamicBufferGrowthAndRebindDuringTransformFeedback)
++{
++    constexpr char kVS[] = R"(#version 300 es
++layout(location = 0) in vec4 attrib;
++out vec4 captured;
++void main()
++{
++    captured = attrib;
++    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
++    gl_PointSize = 1.0;
++})";
++
++    constexpr char kFS[] = R"(#version 300 es
++precision mediump float;
++out vec4 fragColor;
++void main()
++{
++    fragColor = vec4(1.0, 0.0, 0.0, 1.0);
++})";
++
++    const std::vector<std::string> tfVaryings = {"captured"};
++    ANGLE_GL_PROGRAM_TRANSFORM_FEEDBACK(program, kVS, kFS, tfVaryings, GL_INTERLEAVED_ATTRIBS);
++    glUseProgram(program);
++
++    // The values of attribute 0 for the two draws captured with transform feedback.
++    constexpr std::array<GLfloat, 4> kBufferValue = {1.0f, 2.0f, 3.0f, 4.0f};
++    constexpr std::array<GLfloat, 4> kClientValue = {5.0f, 6.0f, 7.0f, 8.0f};
++
++    GLBuffer xfbBuffer;
++    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, xfbBuffer);
++    glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, 2 * sizeof(kBufferValue), nullptr, GL_STATIC_READ);
++    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, xfbBuffer);
++
++    // Step 1: Default VAO -- attribute 0 sourced from client memory.  The Vulkan backend streams it
++    // through a per-context buffer for attribute 0, which this draw caches on the default VAO.
++    glBindVertexArray(0);
++    glBindBuffer(GL_ARRAY_BUFFER, 0);
++    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, kClientValue.data());
++    glEnableVertexAttribArray(0);
++    glDrawArrays(GL_POINTS, 0, 1);
++    ASSERT_GL_NO_ERROR();
++
++    // Step 2: vaoB -- attribute 0 with divisor 256.  The Vulkan backend caps the native divisor at
++    // 255 and emulates larger ones by streaming the attribute through the same per-context buffer.
++    // Draw 4096 instances (reading 16 elements) to grow that buffer beyond its initial block size.
++    const std::vector<GLfloat> instanceData(16 * 4, 0.0f);
++    GLBuffer instanceBuffer;
++    glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer);
++    glBufferData(GL_ARRAY_BUFFER, instanceData.size() * sizeof(GLfloat), instanceData.data(),
++                 GL_STATIC_DRAW);
++
++    GLVertexArray vaoB;
++    glBindVertexArray(vaoB);
++    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, nullptr);
++    glEnableVertexAttribArray(0);
++    glVertexAttribDivisor(0, 256);
++    glDrawArraysInstanced(GL_POINTS, 0, 1, 4096);
++    ASSERT_GL_NO_ERROR();
++
++    // Step 3: Submit and finish commands so the old block, still referenced by the default VAO, is
++    // released.
++    glFinish();
++
++    // Step 4: vaoC -- attribute 0 from a regular buffer.  Draw with transform feedback active, so
++    // the open render pass records transform feedback writes.
++    GLBuffer valueBuffer;
++    glBindBuffer(GL_ARRAY_BUFFER, valueBuffer);
++    glBufferData(GL_ARRAY_BUFFER, sizeof(kBufferValue), kBufferValue.data(), GL_STATIC_DRAW);
++
++    GLVertexArray vaoC;
++    glBindVertexArray(vaoC);
++    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, nullptr);
++    glEnableVertexAttribArray(0);
++
++    glBeginTransformFeedback(GL_POINTS);
++    glDrawArrays(GL_POINTS, 0, 1);
++    ASSERT_GL_NO_ERROR();
++
++    // Step 5: Rebind the default VAO while transform feedback is still active, and draw.
++    glBindVertexArray(0);
++    glDrawArrays(GL_POINTS, 0, 1);
++    glEndTransformFeedback();
++    ASSERT_GL_NO_ERROR();
++
++    // Each draw must have captured its own value of attribute 0.
++    const GLfloat *captured = static_cast<const GLfloat *>(glMapBufferRange(
++        GL_TRANSFORM_FEEDBACK_BUFFER, 0, 2 * sizeof(kBufferValue), GL_MAP_READ_BIT));
++    ASSERT_NE(nullptr, captured);
++    for (size_t i = 0; i < kBufferValue.size(); ++i)
++    {
++        EXPECT_EQ(kBufferValue[i], captured[i]);
++        EXPECT_EQ(kClientValue[i], captured[kBufferValue.size() + i]);
++    }
++    glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
++}
++
+ // Ensure a large offset is not interpreted as negative.
+ TEST_P(VertexAttributeTestES3, LargeAttribPointerOffsetNoCrash)
+ {

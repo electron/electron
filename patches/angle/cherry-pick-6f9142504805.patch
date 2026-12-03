@@ -1,0 +1,339 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gregg Tavares <gman@google.com>
+Date: Wed, 18 Nov 2026 05:05:40 +0000
+Subject: Translator: Don't multiply variable field counts by array size
+
+When limitShaderVariableFieldsAtCompileTime is enabled on PowerVR GPUs
+(crbug.com/583945831), CalculateVariableFieldCount() caps the cumulative
+count of declared variables and expanded struct/interface-block fields
+in a shader to 32,768 so that PowerVR's 16-bit serialized global-info
+map (llvmGlobalInfo::asGlobalInfoMap) cannot wrap at 65,536 entries.
+
+Previously, CalculateVariableFieldCount() treated 1D arrays of basic
+types as a single entry, but multiplied the expanded field count of
+struct and interface-block types by their array dimensions (and
+multiplied arrays of arrays of basic types by outer dimensions). This
+caused WebGPU Compatibility Mode shaders with large arrays of small
+structs in storage blocks (e.g. 7,442 elements in WebGPU CTS builtin
+expression tests) to be rejected at compile time.
+
+In PowerVR's shader compiler (glslTypeGen::GetArrayTypeRefForGLSLType,
+llvmGlobalInfo::AddGlobalInfo, and AddStructureMemberGlobalInfo),
+multi-dimensional arrays are flattened into a single 1D LLVM array and
+arrays of basic or struct types are not expanded per array element in
+asGlobalInfoMap: AddGlobalInfo inserts one entry for the array symbol
+and one representative '.X.0' array-element entry, and
+AddStructureMemberGlobalInfo unwraps the array type once and recurses
+once per declared struct member regardless of array length.
+
+Update CalculateVariableFieldCount() to add 1 for the representative
+array-element entry when a struct or interface-block type is an array
+and count arrays of basic types as a single entry rather than
+multiplying by array dimensions.
+
+Also remove the deprecated compiler_tests tests added for
+limitShaderVariableFieldsAtCompileTime in
+b77c129b4c9d7c3d2773440afa16d63b4a95d305 per
+src/tests/compiler_tests/README.md, consolidating validation coverage
+in src/tests/gl_tests/GLSLValidationTest.cpp.
+
+Bug: chromium:583945831
+Bug: chromium:585469470
+Test: angle_end2end_tests --gtest_filter=*LimitShaderVariableFields*
+Change-Id: Id41f530008f7754bc88e2b67d32f8427899cd6db
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8834436
+Commit-Queue: Gregg Tavares <gman@chromium.org>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+
+diff --git a/src/compiler/translator/ParseContext.cpp b/src/compiler/translator/ParseContext.cpp
+index 1ea2130d93707051642056ece675d15ae442dcca..f60be040e344162b72a56c6fb761127e94e94316 100644
+--- a/src/compiler/translator/ParseContext.cpp
++++ b/src/compiler/translator/ParseContext.cpp
+@@ -55,8 +55,9 @@ constexpr size_t kWebGLMaxPrivateVariableSizeInBytes = static_cast<size_t>(64) *
+ constexpr size_t kWebGLMaxTotalPrivateVariableSizeInBytes = static_cast<size_t>(16) * 1024 * 1024;
+ 
+ // Limit the total number of declared variables and expanded struct/interface-block fields in a
+-// shader.  Some drivers use 16-bit integers to index and serialize global variable and struct
+-// member info maps, overflowing at 65536 entries.
++// shader for limitShaderVariableFieldsAtCompileTime.  PowerVR GLES drivers use 16-bit integers to
++// index and serialize global variable and struct member info maps
++// (llvmGlobalInfo::asGlobalInfoMap), overflowing at 65,536 entries (crbug.com/583945831).
+ constexpr size_t kMaxTotalShaderVariableFields = 32768;
+ 
+ // The 1024 character identifier limit, `-2` for the `_u`
+@@ -442,7 +443,17 @@ angle::base::CheckedNumeric<size_t> CalculateVariableSize(const TType *type, boo
+ }
+ 
+ // Calculate the number of declared variable and recursively expanded struct/interface-block fields
+-// contributed by a variable or field of |type|.
++// contributed by a variable or field of |type| for limitShaderVariableFieldsAtCompileTime.
++//
++// NOTE: This counting model is specific to how PowerVR's GLSL compiler populates
++// llvmGlobalInfo::asGlobalInfoMap (crbug.com/583945831):
++//   - Each variable or struct/interface-block member adds 1 entry for the symbol itself.
++//   - Multi-dimensional arrays are flattened into a 1D array, and any array adds 1 representative
++//     ".X.0" element entry rather than expanding per array element.
++//   - Struct and interface-block types (including arrays of structs) recurse once over their
++//     declared member fields regardless of array length.
++// If another driver requires a different counting model (such as multiplying by array lengths), a
++// separate compile option or counting mode should be used.
+ angle::base::CheckedNumeric<size_t> CalculateVariableFieldCount(
+     const TType *type,
+     TMap<const TFieldListCollection *, size_t> *validatedFieldCollectionCounts)
+@@ -473,27 +484,22 @@ angle::base::CheckedNumeric<size_t> CalculateVariableFieldCount(
+             (*validatedFieldCollectionCounts)[fieldCollection] = collectionFieldCount;
+         }
+ 
++        // PowerVR's llvmGlobalInfo::asGlobalInfoMap records a single representative ".X.0" entry
++        // for an array of structs/interface blocks and recurses on the struct's fields once,
++        // rather than expanding each array element.
+         angle::base::CheckedNumeric<size_t> totalFields = collectionFieldCount;
+-        for (unsigned int arraySize : type->getArraySizes())
++        if (type->isArray())
+         {
+-            totalFields *= std::max(arraySize, 1u);
++            totalFields += 1;
+         }
+         return totalFields;
+     }
+ 
+-    // Non-struct, non-interface-block variables (e.g. scalars, vectors, matrices, and
+-    // one-dimensional arrays of basic types) count as a single variable entry.  For arrays of
+-    // arrays, getArraySizes()[0] is the innermost array dimension, so multiplying only the outer
+-    // dimensions counts each innermost one-dimensional array as one entry.
+-    angle::base::CheckedNumeric<size_t> totalFields = 1;
+-    if (type->isArrayOfArrays())
+-    {
+-        for (size_t i = 1; i < type->getArraySizes().size(); ++i)
+-        {
+-            totalFields *= std::max(type->getArraySizes()[i], 1u);
+-        }
+-    }
+-    return totalFields;
++    // Non-struct, non-interface-block variables (e.g. scalars, vectors, matrices, and arrays of
++    // basic types) count as a single variable entry.  PowerVR flattens multi-dimensional arrays
++    // into a single 1D LLVM array and records one symbol entry plus one ".X.0" element entry in
++    // llvmGlobalInfo::asGlobalInfoMap.
++    return 1;
+ }
+ 
+ unsigned int GetMaxUniformBlocksForShaderType(sh::GLenum shaderType,
+@@ -6768,7 +6774,7 @@ TIntermTyped *TParseContext::addConstructor(TFunctionLookup *fnCall, const TSour
+     }
+ 
+     checkVariableSize(line, ImmutableString(""), &type);
+-    if (type.getBasicType() == EbtStruct || type.isArrayOfArrays())
++    if (type.getBasicType() == EbtStruct)
+     {
+         checkVariableFieldCount(line, kEmptyImmutableString, &type);
+     }
+diff --git a/src/tests/gl_tests/GLSLValidationTest.cpp b/src/tests/gl_tests/GLSLValidationTest.cpp
+index 08324b60d2ee0070665282ac0b0c3e4d07c52f32..c989b9c1e02355a325ec1d1c8ce6a9afcb5d61d2 100644
+--- a/src/tests/gl_tests/GLSLValidationTest.cpp
++++ b/src/tests/gl_tests/GLSLValidationTest.cpp
+@@ -3323,6 +3323,193 @@ void main() {
+ 
+     validateError(GL_VERTEX_SHADER, kExcessiveVS,
+                   "'B2' : Number of declared variable fields exceeds implementation-defined limit");
++
++    // Uniform blocks containing large arrays of structs (including structs with array members and
++    // nested struct arrays) should not multiply the struct's field count by the array sizes.
++    // Under the old multiplying model, each block is 1 + 60 * (1 + 16 * 5 + 4) = 5,101 fields,
++    // so 7 blocks would total 35,707 > 32,768 (while staying under 16 KB per block in std140).
++    constexpr char kLargeStructArrayInUniformBlockVS[] = R"(#version 300 es
++precision highp float;
++
++struct S0 {
++    float f0; float f1; float f2; float f3;
++};
++
++struct S1 {
++    S0 s0[16];
++    float f0; float f1; float f2; float f3;
++};
++
++layout(std140) uniform B0 { S1 a[60]; } b0;
++layout(std140) uniform B1 { S1 a[60]; } b1;
++layout(std140) uniform B2 { S1 a[60]; } b2;
++layout(std140) uniform B3 { S1 a[60]; } b3;
++layout(std140) uniform B4 { S1 a[60]; } b4;
++layout(std140) uniform B5 { S1 a[60]; } b5;
++layout(std140) uniform B6 { S1 a[60]; } b6;
++out float linkedValue;
++
++void main() {
++    linkedValue = b0.a[0].s0[0].f0 + b1.a[0].s0[0].f0 + b2.a[0].s0[0].f0 + b3.a[0].s0[0].f0 +
++                  b4.a[0].s0[0].f0 + b5.a[0].s0[0].f0 + b6.a[0].s0[0].f0;
++    gl_Position = vec4(linkedValue, 0.0, 0.0, 1.0);
++})";
++
++    validateSuccess(GL_VERTEX_SHADER, kLargeStructArrayInUniformBlockVS);
++
++    // An array of interface blocks should also count the block's fields once (+1 for the array)
++    // rather than multiplying by the array length (3 * 13,108 = 39,324 > 32,768 under the old
++    // model).
++    constexpr char kUniformBlockArrayVS[] = R"(#version 300 es
++precision highp float;
++
++struct S0 {
++    float f0; float f1; float f2; float f3;
++    float f4; float f5; float f6; float f7;
++    float f8; float f9; float f10; float f11;
++    float f12; float f13; float f14; float f15;
++};
++
++struct S1 {
++    S0 f0; S0 f1; S0 f2; S0 f3;
++    S0 f4; S0 f5; S0 f6; S0 f7;
++    S0 f8; S0 f9; S0 f10; S0 f11;
++    S0 f12; S0 f13; S0 f14; S0 f15;
++};
++
++struct S2 {
++    S1 f0; S1 f1; S1 f2; S1 f3;
++    S1 f4; S1 f5; S1 f6; S1 f7;
++    S1 f8; S1 f9; S1 f10; S1 f11;
++    S1 f12; S1 f13; S1 f14; S1 f15;
++};
++
++layout(std140) uniform B0 { S2 g0; S2 g1; S2 g2; } b0[3];
++out float linkedValue;
++
++void main() {
++    linkedValue = b0[0].g0.f0.f0.f0 + b0[1].g1.f0.f0.f0 + b0[2].g2.f0.f0.f0;
++    gl_Position = vec4(linkedValue, 0.0, 0.0, 1.0);
++})";
++
++    validateSuccess(GL_VERTEX_SHADER, kUniformBlockArrayVS);
++}
++
++// Validate that temporary struct constructors in expressions count toward the variable field limit
++// when LimitShaderVariableFieldsAtCompileTime is enabled.
++TEST_P(WebGL2GLSLValidationTest_LimitShaderVariableFields, NestedStructConstructorsExceedFieldLimit)
++{
++    ANGLE_SKIP_TEST_IF(
++        !getEGLWindow()->isFeatureEnabled(Feature::LimitShaderVariableFieldsAtCompileTime));
++
++    auto buildShader = [](size_t s2ConstructorCount) {
++        std::ostringstream shader;
++        shader << R"(#version 300 es
++precision highp float;
++
++struct S0 {
++    float f0; float f1; float f2; float f3;
++    float f4; float f5; float f6; float f7;
++    float f8; float f9; float f10; float f11;
++    float f12; float f13; float f14; float f15;
++};
++
++struct S1 {
++    S0 f0; S0 f1; S0 f2; S0 f3;
++    S0 f4; S0 f5; S0 f6; S0 f7;
++    S0 f8; S0 f9; S0 f10; S0 f11;
++    S0 f12; S0 f13; S0 f14; S0 f15;
++};
++
++struct S2 {
++    S1 f0; S1 f1; S1 f2; S1 f3;
++    S1 f4; S1 f5; S1 f6; S1 f7;
++    S1 f8; S1 f9; S1 f10; S1 f11;
++    S1 f12; S1 f13; S1 f14; S1 f15;
++};
++
++uniform float u;
++
++void main() {
++    S0 s0 = S0(u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
++               0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
++    S1 s1 = S1(s0, s0, s0, s0, s0, s0, s0, s0,
++               s0, s0, s0, s0, s0, s0, s0, s0);
++    float sum = 0.0;
++)";
++        for (size_t i = 0; i < s2ConstructorCount; ++i)
++        {
++            shader << "    sum += S2(s1, s1, s1, s1, s1, s1, s1, s1, "
++                      "s1, s1, s1, s1, s1, s1, s1, s1).f0.f0.f0;\n";
++        }
++        shader << "    gl_Position = vec4(sum, 0.0, 0.0, 1.0);\n}\n";
++        return shader.str();
++    };
++
++    const std::string validVS     = buildShader(6);
++    const std::string excessiveVS = buildShader(8);
++
++    validateSuccess(GL_VERTEX_SHADER, validVS.c_str());
++    validateError(GL_VERTEX_SHADER, excessiveVS.c_str(),
++                  "Number of declared variable fields exceeds implementation-defined limit");
++}
++
++class GLSLValidationTest_ES31_LimitShaderVariableFields : public GLSLValidationTest_ES31
++{};
++
++// Validate that large 1D/2D arrays of basic types and 1D/2D arrays of structs in ES 3.1 storage
++// blocks do not multiply field counts by array dimensions when
++// LimitShaderVariableFieldsAtCompileTime is enabled.
++TEST_P(GLSLValidationTest_ES31_LimitShaderVariableFields, ArraysInStorageBlocksDoNotMultiplyFields)
++{
++    ANGLE_SKIP_TEST_IF(
++        !getEGLWindow()->isFeatureEnabled(Feature::LimitShaderVariableFieldsAtCompileTime));
++
++    // Large 1D arrays and two 20,000x2 arrays of floats (which would have counted as 40,000 entries
++    // under the old outer-dimension multiplication model) each count as a single entry.
++    constexpr char kLargeBasicArraysCS[] = R"(#version 310 es
++layout(local_size_x = 1) in;
++
++layout(std430, binding = 0) buffer B0 {
++    float a1d_0[20000];
++    float a1d_1[20000];
++    float a0[20000][2];
++    float a1[20000][2];
++    float outVal;
++} b0;
++
++void main() {
++    b0.outVal = b0.a1d_0[0] + b0.a1d_1[0] + b0.a0[0][0] + b0.a1[0][0];
++})";
++
++    validateSuccess(GL_COMPUTE_SHADER, kLargeBasicArraysCS);
++
++    // Large 1D and 2D arrays of structs (with array members and nested struct arrays) in a storage
++    // block, mirroring WebGPU Compatibility Mode shaders (crbug.com/585469470).
++    constexpr char kLargeStructArraysInStorageBlockCS[] = R"(#version 310 es
++layout(local_size_x = 1) in;
++
++struct S0 {
++    vec2 f0[4];
++};
++
++struct S1 {
++    S0 s0[4];
++    vec2 f0;
++    vec2 f1;
++};
++
++layout(std430, binding = 0) buffer B0 {
++    S0 s0[7442];
++    S1 s1[7442][2];
++    vec2 outVal;
++} b0;
++
++void main() {
++    b0.outVal = b0.s0[0].f0[0] + b0.s1[0][0].s0[0].f0[0] + b0.s1[0][0].f0 + b0.s1[0][0].f1;
++})";
++
++    validateSuccess(GL_COMPUTE_SHADER, kLargeStructArraysInStorageBlockCS);
+ }
+ 
+ // Test that too large color outputs are rejected
+@@ -10316,6 +10503,11 @@ ANGLE_INSTANTIATE_TEST(WebGL2GLSLValidationTest_LimitShaderVariableFields,
+                        ES3_OPENGL().enable(Feature::LimitShaderVariableFieldsAtCompileTime),
+                        ES3_OPENGLES().enable(Feature::LimitShaderVariableFieldsAtCompileTime));
+ 
++GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_ES31_LimitShaderVariableFields);
++ANGLE_INSTANTIATE_TEST(GLSLValidationTest_ES31_LimitShaderVariableFields,
++                       ES31_OPENGL().enable(Feature::LimitShaderVariableFieldsAtCompileTime),
++                       ES31_OPENGLES().enable(Feature::LimitShaderVariableFieldsAtCompileTime));
++
+ ANGLE_INSTANTIATE_TEST_ES2_AND(WebGLGLSLValidationExtensionDisableTest,
+                                ES2_OPENGL().enable(Feature::AllowExtensionDisableAfterNonPpTokens));
+ 

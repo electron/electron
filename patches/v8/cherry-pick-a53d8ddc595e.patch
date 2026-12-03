@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thibaud Michaud <thibaudm@chromium.org>
+Date: Wed, 18 Nov 2026 14:22:36 +0100
+Subject: [compiler] Reuse Is32BitOperand in MoveOptimizer::LoadCompare
+
+Replace the local Is64BitsWide helper in move-optimizer.cc with
+!Is32BitOperand(op) from instruction.h. Beyond deduplicating the
+pointer-compression check, this ensures LoadCompare also prefers
+kSandboxedPointer, kProtectedPointer, kTaggedSigned, and uncompressed
+kTagged* destinations over 32-bit GP destinations on 64-bit builds when
+selecting a load group's representative.
+
+Bug: 585624832
+Change-Id: Ia9fbe9bcbabbda5d906fab76f7fb68c3aa2038c5
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8836780
+Reviewed-by: Daniel Lehmann <dlehmann@chromium.org>
+Commit-Queue: Thibaud Michaud <thibaudm@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112276}
+
+Electron adaptation notes (44-x-y): The removal of the local Is64BitsWide helper conflicted only because the surrounding upstream context (an ARM64-only IsOneInstrConstant helper and an x64-only IsSimd256 helper from unrelated upstream changes) does not exist on this branch; Is64BitsWide was removed and the LoadCompare hunk applied exactly as upstream, no context helpers were introduced.
+
+diff --git a/src/compiler/backend/move-optimizer.cc b/src/compiler/backend/move-optimizer.cc
+index 3edcd13b83b566ed021e4e618462727215dd4552..b0b4e5ba410ca4e99d77b607a4b5f7791133d452 100644
+--- a/src/compiler/backend/move-optimizer.cc
++++ b/src/compiler/backend/move-optimizer.cc
+@@ -445,20 +445,6 @@ bool IsSlot(const InstructionOperand& op) {
+   return op.IsStackSlot() || op.IsFPStackSlot();
+ }
+ 
+-bool Is64BitsWide(const InstructionOperand& op) {
+-  MachineRepresentation rep = LocationOperand::cast(&op)->representation();
+-#if V8_COMPRESS_POINTERS
+-  // We can't use {ElementSizeInBytes} because it's made for on-heap object
+-  // slots and assumes that kTagged == kCompressed, whereas for the purpose
+-  // here we specifically need to distinguish those cases.
+-  return (rep == MachineRepresentation::kTagged ||
+-          rep == MachineRepresentation::kTaggedPointer ||
+-          rep == MachineRepresentation::kWord64);
+-#else
+-  return rep == MachineRepresentation::kWord64;
+-#endif
+-}
+-
+ bool LoadCompare(const MoveOperands* a, const MoveOperands* b) {
+   if (!a->source().EqualsCanonicalized(b->source())) {
+     return a->source().CompareCanonicalized(b->source());
+@@ -467,13 +453,9 @@ bool LoadCompare(const MoveOperands* a, const MoveOperands* b) {
+   // In particular, replacing an uncompressed pointer with a compressed
+   // pointer is disallowed.
+   if (a->destination().IsLocationOperand() &&
+-      b->destination().IsLocationOperand()) {
+-    if (Is64BitsWide(a->destination()) && !Is64BitsWide(b->destination())) {
+-      return true;
+-    }
+-    if (!Is64BitsWide(a->destination()) && Is64BitsWide(b->destination())) {
+-      return false;
+-    }
++      b->destination().IsLocationOperand() &&
++      Is32BitOperand(a->destination()) != Is32BitOperand(b->destination())) {
++    return !Is32BitOperand(a->destination());
+   }
+   if (IsSlot(a->destination()) && !IsSlot(b->destination())) return false;
+   if (!IsSlot(a->destination()) && IsSlot(b->destination())) return true;

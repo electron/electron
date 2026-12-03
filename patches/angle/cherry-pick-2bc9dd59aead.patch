@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charlie Lao <cclao@google.com>
+Date: Wed, 4 Nov 2026 13:19:01 -0800
+Subject: Vulkan: Reset all cached default attribs on VAO bind
+
+VertexArrayVk caches pointers to the BufferHelpers of its default
+attributes, which are suballocated from the per-context
+mStreamedVertexBuffers. If another VAO grows one of these
+DynamicBuffers, the old BufferHelper is freed at the next submission
+while the unbound VAO still points to it.
+
+When the VAO is rebound, only the cached default attributes that are
+not used by the current program were reset, relying on
+handleDirtyGraphicsDefaultAttribs() to reallocate the used ones before
+the next draw. However, the state may be synced without a draw (e.g.
+a multi-draw where every draw has a zero count), and the program may
+then change to one that does not use that attribute location.
+handleDirtyGraphicsDefaultAttribs() then skips the attribute, while
+the vertex buffers handler still binds and tracks every attribute up to
+the program's max active attribute location, accessing the freed
+BufferHelper.
+
+This CL resets all cached default attributes to the empty buffer on VAO
+bind. The ones used by the program are reallocated by
+handleDirtyGraphicsDefaultAttribs() before they are used. A regression
+test is added that reproduces the use-after-free under ASAN.
+
+Bug: chromium:577141997
+Change-Id: Ib73e28e1cd441f08b1527b1ead8cde515360a722
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8750101
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Reviewed-by: Amirali Abdolrashidi <abdolrashidi@google.com>
+Commit-Queue: Charlie Lao <cclao@google.com>
+
+diff --git a/src/libANGLE/renderer/vulkan/ContextVk.cpp b/src/libANGLE/renderer/vulkan/ContextVk.cpp
+index 85b4616ef7af70e6d40163fdd9c8df8a9ed3f3ca..2dc9ef5abb9a5b8aa33e99118baf9318e38fe350 100644
+--- a/src/libANGLE/renderer/vulkan/ContextVk.cpp
++++ b/src/libANGLE/renderer/vulkan/ContextVk.cpp
+@@ -5728,10 +5728,20 @@ angle::Result ContextVk::syncState(const gl::Context *context,
+                 break;
+             case gl::state::DIRTY_BIT_VERTEX_ARRAY_BINDING:
+             {
+-                gl::AttributesMask staleDefaultAttribsMask =
+-                    vertexArrayVk->getCurrentDefaultAttribsMask() &
+-                    ~programExecutable->getAttributesMask();
+-                vertexArrayVk->syncDirtyDisabledAttribs(this, staleDefaultAttribsMask);
++                // The default attribute buffers cached in the newly bound vertex array are
++                // suballocated from mStreamedVertexBuffers, which may have been reallocated (and
++                // the old BufferHelpers freed) while this vertex array was not bound.  Reset all of
++                // them to the empty buffer; the active ones are reallocated by
++                // handleDirtyGraphicsDefaultAttribs() before they are used.
++                //
++                // Note that the active ones cannot be left stale in anticipation of that update:
++                // the state may be synced without a draw (e.g. a multi-draw where every draw is a
++                // no-op), and the program may change before the next draw.  In that case,
++                // handleDirtyGraphicsDefaultAttribs() skips attributes that are not used by the new
++                // program, while the vertex buffers handler still binds (and tracks) every
++                // attribute up to the program's max active attribute location.
++                vertexArrayVk->syncDirtyDisabledAttribs(
++                    this, vertexArrayVk->getCurrentDefaultAttribsMask());
+                 invalidateDefaultAttributes(context->getActiveDefaultAttribsMask());
+                 ANGLE_TRY(onVertexArrayChange(vertexArrayVk->getCurrentEnabledAttribsMask()));
+                 ANGLE_TRY(onIndexBufferChange(vertexArrayVk->getCurrentElementArrayBuffer()));
+diff --git a/src/tests/gl_tests/VertexAttributeTest.cpp b/src/tests/gl_tests/VertexAttributeTest.cpp
+index a7e13840d4f5ae718e3d6b2342553274dfecf920..cd822d73ed2275a4c09ef4436708b720b36a6a76 100644
+--- a/src/tests/gl_tests/VertexAttributeTest.cpp
++++ b/src/tests/gl_tests/VertexAttributeTest.cpp
+@@ -7069,6 +7069,121 @@ TEST_P(VertexAttributeResizeTest, ResizeMergedStreamedAttribSwitchProgramUnderOt
+     RunMergedStreamedAttribResize(true);
+ }
+ 
++// Test that a disabled (default) attribute slot cached on a VAO does not retain a dangling buffer
++// pointer after the per-context streamed vertex DynamicBuffer grows, commands are submitted, the
++// VAO is rebound and synced via a zero-count multi-draw, and the active program is switched to one
++// that does not use that attribute location (while still having a higher active attribute
++// location).
++TEST_P(VertexAttributeTestES3, DefaultAttribAfterDynamicBufferGrowthAndNoopMultiDraw)
++{
++    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_ANGLE_multi_draw"));
++
++    // Program 1 reads attribute locations {0, 1}; Program 2 reads {0, 2} (location 1 unused,
++    // maxActiveAttribLocation = 3).  Each outputs its non-position attribute as the color.
++    constexpr char kVS1[] = R"(#version 300 es
++layout(location = 0) in vec2 position;
++layout(location = 1) in vec4 color1;
++out vec4 vColor;
++void main()
++{
++    gl_Position = vec4(position, 0.0, 1.0);
++    gl_PointSize = 1.0;
++    vColor = color1;
++})";
++
++    constexpr char kVS2[] = R"(#version 300 es
++layout(location = 0) in vec2 position;
++layout(location = 2) in vec4 color2;
++out vec4 vColor;
++void main()
++{
++    gl_Position = vec4(position, 0.0, 1.0);
++    vColor = color2;
++})";
++
++    constexpr char kFS[] = R"(#version 300 es
++precision mediump float;
++in vec4 vColor;
++out vec4 fragColor;
++void main()
++{
++    fragColor = vColor;
++})";
++
++    ANGLE_GL_PROGRAM(program1, kVS1, kFS);
++    ANGLE_GL_PROGRAM(program2, kVS2, kFS);
++
++    // Default values of attributes 1 and 2, which stay disabled on vaoA.
++    glVertexAttrib4f(1, 1.0f, 0.0f, 0.0f, 1.0f);
++    glVertexAttrib4f(2, 0.0f, 1.0f, 0.0f, 1.0f);
++
++    // A triangle that covers the whole window.
++    constexpr std::array<GLfloat, 6> kPositions = {-1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f};
++    GLBuffer positionBuffer;
++    glBindBuffer(GL_ARRAY_BUFFER, positionBuffer);
++    glBufferData(GL_ARRAY_BUFFER, sizeof(kPositions), kPositions.data(), GL_STATIC_DRAW);
++
++    // Instanced data for vaoB: with a divisor of 256, 4096 instances read 16 vec4 elements.
++    const std::vector<GLfloat> instanceData(16 * 4, 0.0f);
++    GLBuffer instanceBuffer;
++    glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer);
++    glBufferData(GL_ARRAY_BUFFER, instanceData.size() * sizeof(GLfloat), instanceData.data(),
++                 GL_STATIC_DRAW);
++
++    const int w = getWindowWidth();
++    const int h = getWindowHeight();
++
++    // Step 1: vaoA -- attribute 0 enabled, attributes 1 and 2 disabled.
++    GLVertexArray vaoA;
++    glBindVertexArray(vaoA);
++    glBindBuffer(GL_ARRAY_BUFFER, positionBuffer);
++    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
++    glEnableVertexAttribArray(0);
++
++    // Step 2: Draw with program1 so the default value of attribute 1 is cached on vaoA.
++    glUseProgram(program1);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    ASSERT_GL_NO_ERROR();
++    EXPECT_PIXEL_RECT_EQ(0, 0, w, h, GLColor::red);
++
++    // Step 3: vaoB -- attribute 1 enabled with divisor 256.  The Vulkan backend caps the native
++    // divisor at 255 and emulates larger ones by streaming the attribute through the same
++    // per-context buffer that holds the default value of attribute 1.
++    GLVertexArray vaoB;
++    glBindVertexArray(vaoB);
++    glBindBuffer(GL_ARRAY_BUFFER, positionBuffer);
++    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
++    glEnableVertexAttribArray(0);
++    glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer);
++    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 0, nullptr);
++    glEnableVertexAttribArray(1);
++    glVertexAttribDivisor(1, 256);
++
++    // Step 4: Draw 4096 instances to grow that buffer beyond its initial block size.  The output
++    // of this draw is irrelevant.
++    glDrawArraysInstanced(GL_POINTS, 0, 1, 4096);
++    ASSERT_GL_NO_ERROR();
++
++    // Step 5: Submit and finish commands so the old block, still referenced by vaoA, is released.
++    glFinish();
++
++    // Step 6: Rebind vaoA while program1 is still current and sync state without a backend draw
++    // via a zero-count multi-draw.
++    glBindVertexArray(vaoA);
++    const GLint first   = 0;
++    const GLsizei count = 0;
++    glMultiDrawArraysANGLE(GL_TRIANGLES, &first, &count, 1);
++    ASSERT_GL_NO_ERROR();
++
++    // Step 7: Switch to program2 (where location 1 is unused, but location 2 is active) and draw.
++    // Attribute 2 must be sourced from its default value.
++    glUseProgram(program2);
++    glClear(GL_COLOR_BUFFER_BIT);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    ASSERT_GL_NO_ERROR();
++    EXPECT_PIXEL_RECT_EQ(0, 0, w, h, GLColor::green);
++}
++
+ // Ensure a large offset is not interpreted as negative.
+ TEST_P(VertexAttributeTestES3, LargeAttribPointerOffsetNoCrash)
+ {

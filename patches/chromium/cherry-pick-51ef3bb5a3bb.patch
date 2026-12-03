@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lokbondo Kung <lokokung@google.com>
+Date: Tue, 17 Nov 2026 18:49:30 -0800
+Subject: [shared-image] Use EndAccess() initialized state in EndAccessDawn()
+
+D3DImageBacking::EndAccessDawn() previously queried
+dawn::native::IsTextureSubresourceInitialized() and called SetCleared()
+before acquiring the backing lock or calling
+SharedTextureMemory::EndAccess(). When Queue::WriteTexture() records a
+copy into Dawn's passive pending command context and Device::Destroy()
+discards those commands before DissociateMailbox(), Dawn's CPU-side
+subresource initialized bit stays set even though the GPU copy never
+executes and SharedTextureMemory::EndAccess() reports
+initialized=false. Reading IsTextureSubresourceInitialized() directly
+therefore marked an unwritten D3D11 texture as cleared.
+
+Update D3DImageBacking::EndAccessDawn() to promote the cleared state via
+SetClearedInternal() from SharedTextureMemoryEndAccessState::initialized
+after SharedTextureMemory::EndAccess(), and log an error if EndAccess()
+fails. Move the direct IsTextureSubresourceInitialized() check (using
+SetClearedInternal() under the backing lock) into the persistent
+Graphite Dawn access branch, which keeps access open and skips
+EndAccess().
+
+Also add CreateSharedImage() and CreateDawnD3D12Device() helpers in
+D3DImageBackingFactoryTest alongside a regression test covering
+Queue::WriteTexture() followed by Device::Destroy() before ending Dawn
+access. Note that a follow-up CL migrates existing tests to these
+helpers; keeping that cleanup separate makes this fix easier to merge.
+
+Bug: 577360270
+Change-Id: I578f960732b784b99d01231029ba7ab842751448
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8801371
+Commit-Queue: Loko Kung <lokokung@google.com>
+Reviewed-by: Vasiliy Telezhnikov <vasilyt@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1747561}
+
+diff --git a/gpu/command_buffer/service/shared_image/d3d_image_backing.cc b/gpu/command_buffer/service/shared_image/d3d_image_backing.cc
+index 0bfd539045127254d3cf52b0a10a7c4956933916..e0a902644b65547c385d85ec800d0596d20ff400 100644
+--- a/gpu/command_buffer/service/shared_image/d3d_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/d3d_image_backing.cc
+@@ -1384,10 +1384,6 @@ wgpu::Texture D3DImageBacking::BeginAccessDawn(
+ void D3DImageBacking::EndAccessDawn(const wgpu::Device& device,
+                                     wgpu::Texture texture) {
+   DCHECK(texture);
+-  if (dawn::native::IsTextureSubresourceInitialized(texture.Get(), 0, 1, 0,
+-                                                    1)) {
+-    SetCleared();
+-  }
+   AutoLock auto_lock(this);
+ 
+   // If this is graphite access, and the access is already open, skip EndAccess
+@@ -1395,6 +1391,10 @@ void D3DImageBacking::EndAccessDawn(const wgpu::Device& device,
+   if (persistent_graphite_dawn_access_ &&
+       persistent_graphite_dawn_access_->IsGraphiteDevice(device)) {
+     DCHECK_EQ(persistent_graphite_dawn_access_->texture().Get(), texture.Get());
++    if (dawn::native::IsTextureSubresourceInitialized(texture.Get(), 0, 1, 0,
++                                                      1)) {
++      SetClearedInternal();
++    }
+     persistent_graphite_dawn_access_->SetNeedFlushCommands(true);
+ 
+     CheckForDawnDeviceLoss(
+@@ -1425,9 +1425,16 @@ void D3DImageBacking::EndAccessDawn(const wgpu::Device& device,
+   // EndAccess returns a null fence handle if the device was lost, but that's
+   // OK since we check for it explicitly below.
+   wgpu::SharedTextureMemoryEndAccessState end_state = {};
+-  shared_texture_memory.EndAccess(texture.Get(), &end_state);
++  if (shared_texture_memory.EndAccess(texture.Get(), &end_state) !=
++      wgpu::Status::Success) {
++    LOG(ERROR) << "SharedTextureMemory::EndAccess() failed.";
++  }
+   CHECK(end_state.fenceCount == end_state.signaledValueCount);
+ 
++  if (end_state.initialized) {
++    SetClearedInternal();
++  }
++
+   D3DSharedFenceSet signaled_fences;
+   if (use_cross_device_fence_synchronization()) {
+     auto& cached_fences = dawn_signaled_fences_map_[device.Get()];
+diff --git a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory_unittest.cc b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory_unittest.cc
+index 8a73e12474423a047c9ee6e9fda479fe353b45fe..f58da39cb6e1653963b8bd3ec49da43e6a6733ee 100644
+--- a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory_unittest.cc
++++ b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory_unittest.cc
+@@ -260,6 +260,46 @@ class D3DImageBackingFactoryTest
+     CheckSkiaPixels(scoped_read_access.get(), size, expected_color);
+   }
+ 
++  std::unique_ptr<SharedImageRepresentationFactoryRef> CreateSharedImage(
++      gpu::SharedImageUsageSet usage,
++      const gfx::Size& size = gfx::Size(1, 1),
++      viz::SharedImageFormat format = viz::SinglePlaneFormat::kRGBA_8888,
++      const gfx::ColorSpace& color_space = gfx::ColorSpace::CreateSRGB()) {
++    auto backing = shared_image_factory_->CreateSharedImage(
++        Mailbox::Generate(),
++        {format, size, color_space, kTopLeft_GrSurfaceOrigin,
++         kPremul_SkAlphaType, usage, "TestLabel"},
++        gpu::kNullSurfaceHandle, /*is_thread_safe=*/false);
++    if (!backing) {
++      return nullptr;
++    }
++    return shared_image_manager_.Register(std::move(backing),
++                                          memory_type_tracker_.get());
++  }
++
++  wgpu::Device CreateDawnD3D12Device() {
++    static constexpr auto kTimedWaitAny =
++        wgpu::InstanceFeatureName::TimedWaitAny;
++    wgpu::InstanceDescriptor instance_desc = {
++        .requiredFeatureCount = 1,
++        .requiredFeatures = &kTimedWaitAny,
++    };
++    dawn::native::Instance instance(&instance_desc);
++
++    wgpu::RequestAdapterOptions adapter_options;
++    adapter_options.backendType = wgpu::BackendType::D3D12;
++    std::vector<dawn::native::Adapter> adapters =
++        instance.EnumerateAdapters(&adapter_options);
++    if (adapters.empty()) {
++      return nullptr;
++    }
++
++    wgpu::DeviceDescriptor device_descriptor;
++    device_descriptor.requiredFeatureCount = std::size(kRequiredFeatures);
++    device_descriptor.requiredFeatures = kRequiredFeatures;
++    return wgpu::Device::Acquire(adapters[0].CreateDevice(&device_descriptor));
++  }
++
+   void CheckDawnPixels(
+       DawnImageRepresentation::ScopedAccess* scoped_read_access,
+       const wgpu::Instance& instance,
+@@ -852,6 +892,61 @@ TEST_P(D3DImageBackingFactoryTest, UnclearDawn_SkiaFails) {
+   EXPECT_EQ(scoped_read_access, nullptr);
+ }
+ 
++// Regression test for crbug.com/577360270: queue.WriteTexture() sets Dawn's
++// subresource initialized bit eagerly, while device.Destroy() drops the write.
++// EndAccessDawn() must use SharedTextureMemoryEndAccessState::initialized so
++// the backing stays uncleared and Skia refuses read access.
++TEST_P(D3DImageBackingFactoryTest,
++       DawnWriteTextureDestroyBeforeEndAccess_SkiaFails) {
++  std::unique_ptr<SharedImageRepresentationFactoryRef> factory_ref =
++      CreateSharedImage(SHARED_IMAGE_USAGE_DISPLAY_READ |
++                        SHARED_IMAGE_USAGE_WEBGPU_WRITE);
++  ASSERT_NE(factory_ref, nullptr);
++
++  wgpu::Device device = CreateDawnD3D12Device();
++  ASSERT_NE(device, nullptr);
++  {
++    auto dawn_representation =
++        shared_image_representation_factory_->ProduceDawn(
++            factory_ref->mailbox(), device, wgpu::BackendType::D3D12, {},
++            context_state_);
++    ASSERT_TRUE(dawn_representation);
++
++    auto dawn_scoped_access = dawn_representation->BeginScopedAccess(
++        wgpu::TextureUsage::CopyDst,
++        SharedImageRepresentation::AllowUnclearedAccess::kYes);
++    ASSERT_TRUE(dawn_scoped_access);
++
++    wgpu::Texture texture(dawn_scoped_access->texture());
++    const std::array<uint8_t, 4> write_data = {0, 255, 0, 255};
++    wgpu::TexelCopyTextureInfo dst = {
++        .texture = texture,
++    };
++    wgpu::TexelCopyBufferLayout data_layout = {
++        .bytesPerRow = 4,
++        .rowsPerImage = 1,
++    };
++    wgpu::Extent3D write_size = {1, 1, 1};
++    device.GetQueue().WriteTexture(&dst, write_data.data(), write_data.size(),
++                                   &data_layout, &write_size);
++
++    // Destroy the device before ending access so the passive WriteTexture copy
++    // is discarded without executing.
++    device.Destroy();
++  }
++
++  EXPECT_FALSE(factory_ref->IsCleared());
++
++  auto skia_representation = shared_image_representation_factory_->ProduceSkia(
++      factory_ref->mailbox(), context_state_);
++  ASSERT_NE(skia_representation, nullptr);
++
++  std::unique_ptr<SkiaImageRepresentation::ScopedReadAccess>
++      scoped_read_access =
++          skia_representation->BeginScopedReadAccess(nullptr, nullptr);
++  EXPECT_EQ(scoped_read_access, nullptr);
++}
++
+ // Test that Skia trying to access uninitialized SharedImage will fail
+ TEST_P(D3DImageBackingFactoryTest, SkiaAccessFirstFails) {
+   // Create a mailbox.

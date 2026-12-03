@@ -1,0 +1,490 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Steven Perron <stevenperron@google.com>
+Date: Thu, 19 Nov 2026 09:27:20 -0500
+Subject: [M158] Make DxilValueCache a FunctionPass analysis (#9094)
+
+As an ImmutablePass, DxilValueCache was never invalidated. This is not
+the intended use of ImmutablePass, since the DxilValueCache analysis can
+change as the code changes. The motivating example is Reassociate
+rewriting an expression in place:
+
+```
+%b = %a + 1 // %a is provably a constant, so %b is as well.
+%c = %d + %b
+
+==>
+
+%b = %d + 1 // %b is no longer a constant, but DxilValueCache still
+            // thinks it is.
+%c = %b + %a
+```
+
+The stale data in DxilValueCache can lead other transformations to make
+mistakes; here DxilRemoveDeadBlocks deleted a live loop exit.
+
+The solution is to change DxilValueCache from an ImmutablePass to a
+FunctionPass, modeled after LazyValueInfo and its LazyValueInfoCache.
+That way the pass manager invalidates it after any pass that does not
+claim to preserve it. Module passes that use it now query it per
+function.
+
+ScalarEvolution is modified to use a local DxilValueCache instead. The
+loop passes preserve ScalarEvolution but not DxilValueCache, and the
+legacy pass manager does not invalidate an analysis when one it depends
+on is invalidated. Because ScalarEvolution queries the cache lazily,
+after those passes have run, a shared instance could still hold values
+computed before they rewrote the function. A cache that lives only for
+one exhaustive trip count evaluation avoids that.
+
+(cherry picked from commit 05baf815d)
+
+Bug: 587681469
+Change-Id: I26023484458bb4056bf7b58299aeb910f643c3fa
+Reviewed-on: https://chromium-review.googlesource.com/c/external/github.com/microsoft/DirectXShaderCompiler/+/8838028
+Reviewed-by: Antonio Maiorano <amaiorano@google.com>
+Reviewed-by: Natalie Chouinard <chouinard@google.com>
+
+diff --git a/include/llvm/Analysis/DxilValueCache.h b/include/llvm/Analysis/DxilValueCache.h
+index 355baae73e732b2e9aec54650c8ad08ee69b93b0..6731b8f7e9e220b91d4fc4d034be6cf7c7092dd7 100644
+--- a/include/llvm/Analysis/DxilValueCache.h
++++ b/include/llvm/Analysis/DxilValueCache.h
+@@ -21,7 +21,7 @@ class Constant;
+ class ConstantInt;
+ class PHINode;
+ 
+-struct DxilValueCache : public ImmutablePass {
++struct DxilValueCache : public FunctionPass {
+   static char ID;
+ 
+   // Special Weak Value to Weak Value map.
+@@ -42,6 +42,8 @@ struct DxilValueCache : public ImmutablePass {
+     };
+     ValueMap<const Value *, ValueEntry> Map;
+     Value *Get(Value *V);
++    // Returns the cached value for V, or null, without computing anything.
++    Value *Lookup(const Value *V) const;
+     void Set(Value *Key, Value *V);
+     bool Seen(Value *v);
+     void SetSentinel(Value *V);
+@@ -57,6 +59,7 @@ struct DxilValueCache : public ImmutablePass {
+ private:
+   WeakValueMap Map;
+   bool (*ShouldSkipCallback)(Value *V) = nullptr;
++  Function *F = nullptr;
+ 
+   void MarkUnreachable(BasicBlock *BB);
+   bool IsUnreachable_(BasicBlock *BB);
+@@ -74,6 +77,9 @@ public:
+   StringRef getPassName() const override;
+   DxilValueCache();
+   void getAnalysisUsage(AnalysisUsage &) const override;
++  bool runOnFunction(Function &F) override;
++  void releaseMemory() override { ResetAll(); }
++  void print(raw_ostream &OS, const Module *M = nullptr) const override;
+ 
+   void dump() const;
+   Value *GetValue(Value *V, DominatorTree *DT = nullptr);
+diff --git a/lib/Analysis/DxilValueCache.cpp b/lib/Analysis/DxilValueCache.cpp
+index 0eeb83ac6c51b43f9a49dce726ad6a6bf1383037..a866f1362266d0f3f3a61a4a35b873fcc1d068ec 100644
+--- a/lib/Analysis/DxilValueCache.cpp
++++ b/lib/Analysis/DxilValueCache.cpp
+@@ -376,6 +376,22 @@ Value *DxilValueCache::WeakValueMap::Get(Value *V) {
+   return Result;
+ }
+ 
++Value *DxilValueCache::WeakValueMap::Lookup(const Value *V) const {
++  auto FindIt = Map.find(V);
++  if (FindIt == Map.end())
++    return nullptr;
++
++  const ValueEntry &Entry = FindIt->second;
++  if (Entry.IsStale())
++    return nullptr;
++
++  Value *Result = Entry.Value;
++  if (Sentinel && Result == Sentinel.get())
++    return nullptr;
++
++  return Result;
++}
++
+ void DxilValueCache::WeakValueMap::SetSentinel(Value *Key) {
+   Map[Key].Set(Key, GetSentinel(Key->getContext()));
+ }
+@@ -469,12 +485,35 @@ Value *DxilValueCache::TryGetCachedValue(Value *V) {
+   return V;
+ }
+ 
+-DxilValueCache::DxilValueCache() : ImmutablePass(ID) {
++DxilValueCache::DxilValueCache() : FunctionPass(ID) {
+   initializeDxilValueCachePass(*PassRegistry::getPassRegistry());
+ }
+ 
+ StringRef DxilValueCache::getPassName() const { return "Dxil Value Cache"; }
+ 
++bool DxilValueCache::runOnFunction(Function &Fn) {
++  F = &Fn;
++  // Values are computed lazily by GetValue, so just drop the previous entries.
++  ResetAll();
++  return false;
++}
++
++void DxilValueCache::print(raw_ostream &OS, const Module *) const {
++  // Print the cached entries in function order without computing new ones.
++  for (const BasicBlock &BB : *F) {
++    if (Map.Lookup(&BB)) {
++      OS << "  ";
++      BB.printAsOperand(OS, /*PrintType=*/false);
++      OS << "\n  -->  unreachable\n";
++    }
++    for (const Instruction &I : BB) {
++      if (Value *V = Map.Lookup(&I)) {
++        OS << I << "\n  -->  " << *V << "\n";
++      }
++    }
++  }
++}
++
+ Value *DxilValueCache::GetValue(Value *V, DominatorTree *DT) {
+   if (dyn_cast<Constant>(V))
+     return V;
+@@ -608,4 +647,4 @@ char DxilValueCache::ID;
+ 
+ Pass *llvm::createDxilValueCachePass() { return new DxilValueCache(); }
+ 
+-INITIALIZE_PASS(DxilValueCache, DEBUG_TYPE, "Dxil Value Cache", false, false)
++INITIALIZE_PASS(DxilValueCache, DEBUG_TYPE, "Dxil Value Cache", false, true)
+diff --git a/lib/Analysis/ScalarEvolution.cpp b/lib/Analysis/ScalarEvolution.cpp
+index 72f5a24010e0ee4a791bc46b43227582d9455313..0d2c63cf422c3a9cb2a18c91c699b32197627a02 100644
+--- a/lib/Analysis/ScalarEvolution.cpp
++++ b/lib/Analysis/ScalarEvolution.cpp
+@@ -127,7 +127,6 @@ INITIALIZE_PASS_DEPENDENCY(AssumptionCacheTracker)
+ INITIALIZE_PASS_DEPENDENCY(LoopInfoWrapperPass)
+ INITIALIZE_PASS_DEPENDENCY(DominatorTreeWrapperPass)
+ INITIALIZE_PASS_DEPENDENCY(TargetLibraryInfoWrapperPass)
+-INITIALIZE_PASS_DEPENDENCY(DxilValueCache) // HLSL Change
+ INITIALIZE_PASS_END(ScalarEvolution, "scalar-evolution",
+                 "Scalar Evolution Analysis", false, true)
+ char ScalarEvolution::ID = 0;
+@@ -5582,7 +5581,12 @@ const SCEV *ScalarEvolution::ComputeExitCountExhaustively(const Loop *L,
+                                                           Value *Cond,
+                                                           bool ExitWhen) {
+   // PHINode *PN = getConstantEvolvingPHI(Cond, L); // HLSL Change
+-  PHINode *PN = getConstantEvolvingPHI(Cond, L, &getAnalysis<DxilValueCache>()); // HLSL Change
++  // HLSL Change begin
++  // Loop passes preserve ScalarEvolution without preserving DxilValueCache, so
++  // use a private cache that only lives for this evaluation.
++  DxilValueCache DVC;
++  PHINode *PN = getConstantEvolvingPHI(Cond, L, &DVC);
++  // HLSL Change end
+   if (!PN) return getCouldNotCompute();
+ 
+   // If the loop is canonicalized, the PHI will have exactly two entries.
+@@ -5606,7 +5610,8 @@ const SCEV *ScalarEvolution::ComputeExitCountExhaustively(const Loop *L,
+     // HLSL Change begin
+     // If we don't have a constant, try getting a constant from the value cache.
+     if (!StartCST)
+-      if (Constant *C = getAnalysis<DxilValueCache>().GetConstValue(PHI->getIncomingValue(!SecondIsBackedge)))
++      if (Constant *C =
++              DVC.GetConstValue(PHI->getIncomingValue(!SecondIsBackedge)))
+         StartCST = C;
+     // HLSL Change end
+ 
+@@ -5620,19 +5625,16 @@ const SCEV *ScalarEvolution::ComputeExitCountExhaustively(const Loop *L,
+   SmallVector<std::pair<Instruction *, Constant *>, 4> KnownInvariantOps;
+   if (Instruction *CondI = dyn_cast<Instruction>(Cond)) {
+     SmallVector<Instruction *, 4> Worklist;
+-    DxilValueCache *DVC = &getAnalysis<DxilValueCache>();
+ 
+     Worklist.push_back(CondI);
+     while (Worklist.size()) {
+       Instruction *I = Worklist.pop_back_val();
+ 
+-      if (Constant *C = DVC->GetConstValue(I)) {
++      if (Constant *C = DVC.GetConstValue(I)) {
+         KnownInvariantOps.push_back({ I, C });
+-      }
+-      else if (CurrentIterVals.count(I)) {
++      } else if (CurrentIterVals.count(I)) {
+         continue;
+-      }
+-      else if (L->contains(I)) {
++      } else if (L->contains(I)) {
+         for (Use &U : I->operands()) {
+           if (Instruction *OpI = dyn_cast<Instruction>(U.get())) {
+             Worklist.push_back(OpI);
+@@ -8183,7 +8185,6 @@ void ScalarEvolution::getAnalysisUsage(AnalysisUsage &AU) const {
+   AU.addRequiredTransitive<LoopInfoWrapperPass>();
+   AU.addRequiredTransitive<DominatorTreeWrapperPass>();
+   AU.addRequired<TargetLibraryInfoWrapperPass>();
+-  AU.addRequired<DxilValueCache>(); // HLSL Change
+ }
+ 
+ bool ScalarEvolution::hasLoopInvariantBackedgeTakenCount(const Loop *L) {
+diff --git a/lib/HLSL/DxilCondenseResources.cpp b/lib/HLSL/DxilCondenseResources.cpp
+index 09dd9cea642fd0ac92397d0566dbcb4762df4518..0ae1b8d6591e88d116242cd31e22fa2ed74715c8 100644
+--- a/lib/HLSL/DxilCondenseResources.cpp
++++ b/lib/HLSL/DxilCondenseResources.cpp
+@@ -310,26 +310,21 @@ static bool GetConstantLegalGepForSplitAlloca(GetElementPtrInst *gep,
+   return false;
+ }
+ 
+-static bool LegalizeResourceArrays(Module &M, DxilValueCache *DVC) {
++static bool LegalizeResourceArrays(Function &F, DxilValueCache *DVC) {
+   SmallVector<AllocaInst *, 16> Allocas;
+ 
+   bool Changed = false;
+ 
+   // Find all allocas
+-  for (Function &F : M) {
+-    if (F.empty())
+-      continue;
+-
+-    BasicBlock &BB = F.getEntryBlock();
+-    for (Instruction &I : BB) {
+-      if (AllocaInst *AI = dyn_cast<AllocaInst>(&I)) {
+-        Type *ty = AI->getAllocatedType();
+-        // Only handle single dimentional array. Since this pass runs after
+-        // MultiDimArrayToOneDimArray, it should handle all arrays.
+-        if (ty->isArrayTy() &&
+-            hlsl::dxilutil::IsHLSLResourceType(ty->getArrayElementType()))
+-          Allocas.push_back(AI);
+-      }
++  BasicBlock &BB = F.getEntryBlock();
++  for (Instruction &I : BB) {
++    if (AllocaInst *AI = dyn_cast<AllocaInst>(&I)) {
++      Type *ty = AI->getAllocatedType();
++      // Only handle single dimentional array. Since this pass runs after
++      // MultiDimArrayToOneDimArray, it should handle all arrays.
++      if (ty->isArrayTy() &&
++          hlsl::dxilutil::IsHLSLResourceType(ty->getArrayElementType()))
++        Allocas.push_back(AI);
+     }
+   }
+ 
+@@ -405,31 +400,25 @@ static inline void GatherResources(const std::vector<std::unique_ptr<T>> &List,
+   }
+ }
+ 
+-static bool LegalizeResources(Module &M, DxilValueCache *DVC) {
+-
++static bool LegalizeResourcePHIs(Function &F, DxilValueCache *DVC,
++                                 SmallVectorImpl<Instruction *> &DCEWorklist) {
+   bool Changed = false;
+ 
+-  Changed |= LegalizeResourceArrays(M, DVC);
+-
+   // Simple pass to collect resource PHI's
+   SmallVector<PHINode *, 8> PHIs;
+ 
+-  for (Function &F : M) {
+-    for (BasicBlock &BB : F) {
+-      for (Instruction &I : BB) {
+-        if (PHINode *PN = dyn_cast<PHINode>(&I)) {
+-          if (hlsl::dxilutil::IsHLSLResourceType(PN->getType())) {
+-            PHIs.push_back(PN);
+-          }
+-        } else {
+-          break;
++  for (BasicBlock &BB : F) {
++    for (Instruction &I : BB) {
++      if (PHINode *PN = dyn_cast<PHINode>(&I)) {
++        if (hlsl::dxilutil::IsHLSLResourceType(PN->getType())) {
++          PHIs.push_back(PN);
+         }
++      } else {
++        break;
+       }
+     }
+   }
+ 
+-  SmallVector<Instruction *, 8> DCEWorklist;
+-
+   // Try to simplify those PHI's with DVC and collect them in DCEWorklist
+   for (unsigned Attempt = 0, MaxAttempt = PHIs.size(); Attempt < MaxAttempt;
+        Attempt++) {
+@@ -451,6 +440,25 @@ static bool LegalizeResources(Module &M, DxilValueCache *DVC) {
+       break;
+   }
+ 
++  return Changed;
++}
++
++static bool LegalizeResources(Module &M, Pass *P) {
++
++  bool Changed = false;
++
++  SmallVector<Instruction *, 8> DCEWorklist;
++
++  // Each getAnalysis(F) reruns the analysis and empties the cache, so query it
++  // once per function.
++  for (Function &F : M) {
++    if (F.empty())
++      continue;
++    DxilValueCache *DVC = &P->getAnalysis<DxilValueCache>(F);
++    Changed |= LegalizeResourceArrays(F, DVC);
++    Changed |= LegalizeResourcePHIs(F, DVC, DCEWorklist);
++  }
++
+   // Collect Resource GV loads
+   for (GlobalVariable &GV : M.globals()) {
+     Type *Ty = GV.getType()->getPointerElementType();
+@@ -560,8 +568,7 @@ public:
+       return bChanged;
+ 
+     {
+-      DxilValueCache *DVC = &getAnalysis<DxilValueCache>();
+-      bool bLocalChanged = LegalizeResources(M, DVC);
++      bool bLocalChanged = LegalizeResources(M, this);
+       if (bLocalChanged) {
+         // Remove unused resources.
+         DM.RemoveResourcesWithUnusedSymbols();
+diff --git a/lib/HLSL/DxilNoOptLegalize.cpp b/lib/HLSL/DxilNoOptLegalize.cpp
+index 65ac1ba49a7af66d3baf9c3152978d213a997be6..1db357c21b746faa1e3f10a8e03225ff0d755e44 100644
+--- a/lib/HLSL/DxilNoOptLegalize.cpp
++++ b/lib/HLSL/DxilNoOptLegalize.cpp
+@@ -105,8 +105,11 @@ public:
+ 
+   bool runOnModule(Module &M) override {
+     bool Changed = false;
+-    DxilValueCache *DVC = &getAnalysis<DxilValueCache>();
+     for (Function &F : M) {
++      if (F.empty()) {
++        continue;
++      }
++      DxilValueCache *DVC = &getAnalysis<DxilValueCache>(F);
+       for (BasicBlock &BB : F) {
+         for (auto it = BB.begin(), end = BB.end(); it != end;) {
+           Instruction *I = &*(it++);
+diff --git a/tools/clang/test/DXC/Passes/DxilRemoveDeadBlocks/stale-value-cache.ll b/tools/clang/test/DXC/Passes/DxilRemoveDeadBlocks/stale-value-cache.ll
+new file mode 100644
+index 0000000000000000000000000000000000000000..f20b415dca95e9bc9fa6fc4b0f90c42dc7db6b77
+--- /dev/null
++++ b/tools/clang/test/DXC/Passes/DxilRemoveDeadBlocks/stale-value-cache.ll
+@@ -0,0 +1,85 @@
++; NOTE: Assertions have been autogenerated by utils/update_test_checks.py UTC_ARGS: --version 6
++; RUN: opt < %s -loop-unroll -reassociate -gvn -dxil-remove-dead-blocks -S | FileCheck %s
++
++; Check that dxil-remove-dead-blocks does not fold the loop exit using a value
++; that DxilValueCache computed for %X before reassociate rewrote %X in place.
++
++target datalayout = "e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64"
++target triple = "dxil-ms-dx"
++
++declare i1 @dx.break()
++declare void @sink(i32)
++
++define void @f(i32 %a, i32 %c, i32 %stop) {
++; CHECK-LABEL: define void @f(
++; CHECK-SAME: i32 [[A:%.*]], i32 [[C:%.*]], i32 [[STOP:%.*]]) {
++; CHECK-NEXT:  [[ENTRY:.*]]:
++; CHECK-NEXT:    br label %[[OUTER:.*]]
++; CHECK:       [[OUTER]]:
++; CHECK-NEXT:    [[I:%.*]] = phi i32 [ 0, %[[ENTRY]] ], [ [[X:%.*]], %[[LATCH:.*]] ]
++; CHECK-NEXT:    [[BRK:%.*]] = call i1 @dx.break()
++; CHECK-NEXT:    br label %[[BRANCH_MERGE:.*]]
++; CHECK:       [[BRANCH_MERGE]]:
++; CHECK-NEXT:    [[X]] = add i32 [[I]], 1
++; CHECK-NEXT:    [[ROOT:%.*]] = add i32 [[X]], 0
++; CHECK-NEXT:    br label %[[INNER:.*]]
++; CHECK:       [[INNER]]:
++; CHECK-NEXT:    [[S:%.*]] = phi i32 [ 0, %[[BRANCH_MERGE]] ], [ [[S_NEXT:%.*]], %[[INNER]] ]
++; CHECK-NEXT:    [[S_NEXT]] = add i32 [[S]], 1
++; CHECK-NEXT:    [[SQ:%.*]] = mul i32 [[S_NEXT]], [[S_NEXT]]
++; CHECK-NEXT:    [[RX:%.*]] = xor i32 [[ROOT]], [[C]]
++; CHECK-NEXT:    [[SUM:%.*]] = add i32 [[SQ]], [[RX]]
++; CHECK-NEXT:    [[INNER_DONE:%.*]] = icmp uge i32 [[SUM]], 4
++; CHECK-NEXT:    br i1 [[INNER_DONE]], label %[[BODY:.*]], label %[[INNER]]
++; CHECK:       [[BODY]]:
++; CHECK-NEXT:    call void @sink(i32 [[ROOT]])
++; CHECK-NEXT:    [[USER_STOP:%.*]] = icmp eq i32 [[I]], [[STOP]]
++; CHECK-NEXT:    br i1 [[USER_STOP]], label %[[EXIT:.*]], label %[[LATCH]]
++; CHECK:       [[LATCH]]:
++; CHECK-NEXT:    [[BOUND:%.*]] = icmp ult i32 [[X]], 1024
++; CHECK-NEXT:    br i1 [[BOUND]], label %[[OUTER]], label %[[EXIT]]
++; CHECK:       [[EXIT]]:
++; CHECK-NEXT:    ret void
++;
++entry:
++  br label %outer
++
++outer:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %latch ]
++  br label %branch_cond
++
++branch_cond:
++  %brk = call i1 @dx.break()
++  br i1 %brk, label %branch_merge, label %branch_else
++
++branch_else:
++  br label %branch_merge
++
++branch_merge:
++  %p1 = phi i32 [ 0, %branch_cond ], [ %a, %branch_else ]
++  %X = add i32 %p1, 1
++  %root = add i32 %X, %i
++  br label %inner
++
++inner:
++  %s = phi i32 [ 0, %branch_merge ], [ %s.next, %inner ]
++  %s.next = add i32 %s, 1
++  %sq = mul i32 %s.next, %s.next
++  %rx = xor i32 %root, %c
++  %sum = add i32 %sq, %rx
++  %inner_done = icmp uge i32 %sum, 4
++  br i1 %inner_done, label %body, label %inner
++
++body:
++  call void @sink(i32 %root)
++  %user_stop = icmp eq i32 %i, %stop
++  br i1 %user_stop, label %exit, label %latch
++
++latch:
++  %i.next = add i32 %i, 1
++  %bound = icmp ult i32 %i.next, 1024
++  br i1 %bound, label %outer, label %exit
++
++exit:
++  ret void
++}
+diff --git a/tools/clang/test/DXC/Passes/DxilValueCache/invalidate-after-reassociate.ll b/tools/clang/test/DXC/Passes/DxilValueCache/invalidate-after-reassociate.ll
+new file mode 100644
+index 0000000000000000000000000000000000000000..6a14438a83bc8217972af0c4229a3785111921e9
+--- /dev/null
++++ b/tools/clang/test/DXC/Passes/DxilValueCache/invalidate-after-reassociate.ll
+@@ -0,0 +1,35 @@
++; RUN: opt < %s -analyze -dxil-elim-vector -dxil-value-cache -reassociate -dxil-value-cache | FileCheck %s
++
++; dxil-elim-vector resolves %ext through %X and leaves %X cached as 1.
++; reassociate then rewrites %X in place from (%p1 + 1) to (%i + 1), so the
++; cache printed after it must be a new, empty one rather than the stale entry.
++
++; CHECK: Printing analysis 'Dxil Value Cache' for function 'f':
++; CHECK: %X = add i32 %p1, 1
++; CHECK-NEXT: -->  i32 1
++; CHECK: Printing analysis 'Dxil Value Cache' for function 'f':
++; CHECK-NOT: %X
++
++target datalayout = "e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64"
++target triple = "dxil-ms-dx"
++
++declare i1 @dx.break()
++declare void @sink(i32)
++
++define void @f(i32 %a, i32 %i) {
++entry:
++  %brk = call i1 @dx.break()
++  br i1 %brk, label %branch_merge, label %branch_else
++
++branch_else:
++  br label %branch_merge
++
++branch_merge:
++  %p1 = phi i32 [ 0, %entry ], [ %a, %branch_else ]
++  %X = add i32 %p1, 1
++  %root = add i32 %X, %i
++  %vec = insertelement <2 x i32> undef, i32 %X, i32 0
++  %ext = extractelement <2 x i32> %vec, i32 0
++  call void @sink(i32 %root)
++  ret void
++}

@@ -1,0 +1,175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aman Verma <amanvr@google.com>
+Date: Fri, 30 Oct 2026 14:02:17 -0700
+Subject: [TouchSelection] Keep drag events in order when a move hides
+ selection
+
+TouchSelectionControllerClientChildFrame synchronously hides the
+selection when it can't convert a point into the child frame. When
+that happens from OnDragBegin(), the client gets DRAG_STOPPED and
+HANDLES_CLEARED before DRAG_STARTED and is left in a dragging state.
+LongPressDragSelector also re-enters kDragging after the hide reset
+it, and keeps consuming the touch sequence.
+
+Queue DRAG_STARTED before asking the client to select, enter
+kDragging before calling OnDragBegin(), and skip the drag update in
+OnDragUpdate() once the selection is gone.
+
+Bug: 539012373
+Change-Id: Ie0b192d30ead2101872708cbfbbd351c33b8f1d5
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8666203
+Commit-Queue: Aman Verma <amanvr@google.com>
+Reviewed-by: Avi Drissman <avi@chromium.org>
+Reviewed-by: Jonathan Ross <jonross@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1731840}
+
+diff --git a/ui/touch_selection/longpress_drag_selector.cc b/ui/touch_selection/longpress_drag_selector.cc
+index 7f6066f2d86ac9a567ad48cef40987e6cd5ecc74..1727c3a6c06dc590f2cb7db6cdad2ee2e6ef652a 100644
+--- a/ui/touch_selection/longpress_drag_selector.cc
++++ b/ui/touch_selection/longpress_drag_selector.cc
+@@ -102,8 +102,10 @@ bool LongPressDragSelector::WillHandleTouchEvent(const MotionEvent& event) {
+ 
+   gfx::PointF extent = extend_selection_start ? selection_start : selection_end;
+   longpress_drag_selection_offset_ = extent - position;
+-  client_->OnDragBegin(*this, extent);
++  // Set first, as OnDragBegin() can synchronously deactivate the selection,
++  // which resets the state.
+   SetState(SelectionState::kDragging);
++  client_->OnDragBegin(*this, extent);
+   return true;
+ }
+ 
+diff --git a/ui/touch_selection/touch_selection_controller.cc b/ui/touch_selection/touch_selection_controller.cc
+index d16856314aeda171a0d0b2aa8fde0515f1cc638c..99012c71214a282073224d33564f93a9f24e97f6 100644
+--- a/ui/touch_selection/touch_selection_controller.cc
++++ b/ui/touch_selection/touch_selection_controller.cc
+@@ -480,10 +480,13 @@ void TouchSelectionController::OnDragBegin(
+     base::RecordAction(base::UserMetricsAction("SelectionChanged"));
+   selection_handle_dragged_ = true;
+ 
++  // Queued first, as SelectBetweenCoordinates() can synchronously hide the
++  // selection and its DRAG_STOPPED and HANDLES_CLEARED must follow this.
++  NotifySelectionEvent(SELECTION_HANDLE_DRAG_STARTED);
++
+   // When moving the handle we want to move only the extent point. Before doing
+   // so we must make sure that the base point is set correctly.
+   client_->SelectBetweenCoordinates(base, extent);
+-  NotifySelectionEvent(SELECTION_HANDLE_DRAG_STARTED);
+ }
+ 
+ void TouchSelectionController::OnDragUpdate(
+@@ -500,6 +503,11 @@ void TouchSelectionController::OnDragUpdate(
+   else
+     client_->MoveRangeSelectionExtent(line_position);
+ 
++  // The move can synchronously hide the selection, which ends the drag.
++  if (active_status_ == ActiveStatus::kInactive) {
++    return;
++  }
++
+   // We use the bound middle point to restrict the ability to move up and
+   // down, but let user move it more freely in horizontal direction.
+   if (&draggable == &longpress_drag_selector_) {
+diff --git a/ui/touch_selection/touch_selection_controller_unittest.cc b/ui/touch_selection/touch_selection_controller_unittest.cc
+index 960d669f4b1ee54c61e7c4b5e38ac6b8a1d8e326..2bbb84739b0a830a1aef80995220e497f30f6ed9 100644
+--- a/ui/touch_selection/touch_selection_controller_unittest.cc
++++ b/ui/touch_selection/touch_selection_controller_unittest.cc
+@@ -2067,5 +2067,98 @@ TEST_F(TouchSelectionControllerHideInCalloutTest, HideOnInsertionCleared) {
+             controller().active_status());
+ }
+ 
++// Hides the selection from the client's move calls, as
++// TouchSelectionControllerClientChildFrame does when it can't convert a point
++// into the child frame.
++class TouchSelectionControllerHideOnMoveTest
++    : public TouchSelectionControllerTest {
++ public:
++  void MoveCaret(const gfx::PointF& position) override {
++    TouchSelectionControllerTest::MoveCaret(position);
++    controller().HideAndDisallowShowingAutomatically();
++  }
++
++  void SelectBetweenCoordinates(const gfx::PointF& base,
++                                const gfx::PointF& extent) override {
++    TouchSelectionControllerTest::SelectBetweenCoordinates(base, extent);
++    controller().HideAndDisallowShowingAutomatically();
++  }
++
++  void OnDragUpdate(const TouchSelectionDraggable::Type type,
++                    const gfx::PointF& position) override {
++    TouchSelectionControllerTest::OnDragUpdate(type, position);
++    ++drag_update_count_;
++  }
++
++ protected:
++  int drag_update_count_ = 0;
++};
++
++TEST_F(TouchSelectionControllerHideOnMoveTest, SelectionDragBegin) {
++  OnLongPressEvent();
++  ChangeSelection(gfx::RectF(0, 0, 0, 10), true, gfx::RectF(50, 0, 0, 10),
++                  true);
++  EXPECT_THAT(GetAndResetEvents(), ElementsAre(SELECTION_HANDLES_SHOWN));
++
++  SetDraggingEnabled(true);
++  base::TimeTicks event_time = base::TimeTicks::Now();
++  EXPECT_TRUE(controller().WillHandleTouchEvent(
++      MockMotionEvent(MockMotionEvent::Action::DOWN, event_time, 0, 0)));
++  EXPECT_THAT(GetAndResetEvents(), ElementsAre(SELECTION_HANDLE_DRAG_STARTED,
++                                               SELECTION_HANDLE_DRAG_STOPPED,
++                                               SELECTION_HANDLES_CLEARED));
++  EXPECT_EQ(TouchSelectionController::ActiveStatus::kInactive,
++            controller().active_status());
++
++  EXPECT_TRUE(controller().WillHandleTouchEvent(
++      MockMotionEvent(MockMotionEvent::Action::UP, event_time, 0, 0)));
++  EXPECT_THAT(GetAndResetEvents(), IsEmpty());
++}
++
++TEST_F(TouchSelectionControllerHideOnMoveTest, LongPressDragBegin) {
++  TouchSelectionController::Config config = kDefaultConfig;
++  config.enable_longpress_drag_selection = true;
++  InitializeControllerWithConfig(config);
++
++  MockMotionEvent event;
++  EXPECT_FALSE(controller().WillHandleTouchEvent(event.PressPoint(0, 0)));
++  OnLongPressEvent();
++  ChangeSelection(gfx::RectF(-50, 0, 0, 10), true, gfx::RectF(50, 0, 0, 10),
++                  true);
++  EXPECT_THAT(GetAndResetEvents(), ElementsAre(SELECTION_HANDLES_SHOWN));
++  EXPECT_TRUE(controller().WillHandleTouchEvent(event.MovePoint(0, 0, 0)));
++  EXPECT_TRUE(controller().WillHandleTouchEvent(
++      event.MovePoint(0, 0, kDefaultTapSlop)));
++  EXPECT_THAT(GetAndResetEvents(), ElementsAre(SELECTION_HANDLE_DRAG_STARTED,
++                                               SELECTION_HANDLE_DRAG_STOPPED,
++                                               SELECTION_HANDLES_CLEARED));
++
++  // The drag selector was reset, so the rest of the sequence isn't consumed.
++  EXPECT_FALSE(controller().WillHandleTouchEvent(
++      event.MovePoint(0, 0, 2 * kDefaultTapSlop)));
++  EXPECT_FALSE(controller().WillHandleTouchEvent(event.ReleasePoint()));
++  EXPECT_THAT(GetAndResetEvents(), IsEmpty());
++}
++
++TEST_F(TouchSelectionControllerHideOnMoveTest, InsertionDragUpdate) {
++  OnTapEvent();
++  ChangeInsertion(gfx::RectF(10, 0, 0, 10), true);
++  EXPECT_THAT(GetAndResetEvents(), ElementsAre(INSERTION_HANDLE_SHOWN));
++
++  SetDraggingEnabled(true);
++  base::TimeTicks event_time = base::TimeTicks::Now();
++  EXPECT_TRUE(controller().WillHandleTouchEvent(
++      MockMotionEvent(MockMotionEvent::Action::DOWN, event_time, 0, 0)));
++  EXPECT_THAT(GetAndResetEvents(), ElementsAre(INSERTION_HANDLE_DRAG_STARTED));
++
++  EXPECT_TRUE(controller().WillHandleTouchEvent(
++      MockMotionEvent(MockMotionEvent::Action::MOVE, event_time, 0, 5)));
++  EXPECT_TRUE(GetAndResetCaretMoved());
++  EXPECT_THAT(GetAndResetEvents(), ElementsAre(INSERTION_HANDLE_DRAG_STOPPED,
++                                               INSERTION_HANDLE_CLEARED));
++  // No magnifier update after the insertion was hidden.
++  EXPECT_EQ(0, drag_update_count_);
++}
++
+ }  // namespace
+ }  // namespace ui

@@ -1,0 +1,316 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mingyu Lei <leimy@chromium.org>
+Date: Tue, 24 Nov 2026 02:17:53 -0800
+Subject: [M158] FSA: validate source entry type before moving or renaming
+
+Original change's description:
+> FSA: validate source entry type before moving or renaming
+>
+> Previously, `FileSystemAccessHandleBase::Move()` and `Rename()` did not
+> verify that the source entry on disk still matched the handle's type
+> (such as replacing a regular file with a directory), allowing a stale
+> FileSystemFileHandle to rename a directory and only checking destination
+> permissions and blocklist rules as `HandleType::kFile`.
+>
+> Add `GetHandleType()` to FileSystemAccessHandleBase and its subclasses,
+> pass it to `GetRenamePermission()` and `RunWithSensitiveEntryAccess()`,
+> and verify under the exclusive move locks that `url()` still exists as a
+> matching file or directory before performing the move.
+>
+> Fixed: 574804676
+> Change-Id: I9c4e72b85f10a34d692c817e5b04fa93c62814de
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8775387
+> Commit-Queue: Mingyu Lei <leimy@chromium.org>
+> Reviewed-by: Fergal Daly <fergal@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1745262}
+
+(cherry picked from commit 36a0f18351bcaa89a84a3a3e9b208cc7e3724828)
+
+Bug: 587224436,574804676
+Change-Id: I9c4e72b85f10a34d692c817e5b04fa93c62814de
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8839420
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8127@{#2416}
+Cr-Branched-From: df5c5abe6527926adf7ebf8540a8e6a0f9df7945-refs/heads/main@{#1727472}
+
+Electron adaptation notes (44-x-y): Hand-ported from the M158 merge (8839420). This branch predates the RunWithSensitiveEntryAccess()/AccessTrigger refactor of FileSystemAccessHandleBase, so: the HandleType alias (using HandleType = FileSystemAccessPermissionContext::HandleType) was added to file_system_access_handle_base.h because the new virtual GetHandleType() and the subclass overrides rely on it; in GetRenamePermission() and DidTakeMoveLocks() the hard-coded FileSystemAccessPermissionContext::HandleType::kFile was replaced by GetHandleType() inside this branch's existing GetSharedHandleStateForNonSandboxedPath(..., UserAction::kNone) and permission_context()->ConfirmSensitiveEntryAccess(..., UserAction::kSave, ...) calls; DidVerifySensitiveEntryAccessForMove() keeps this branch's signature (callback, locks, SensitiveEntryResult) and its existing SensitiveEntryResult check, after which the new FileExists/DirectoryExists source check and the new DidConfirmSourceExistsForMove() continuation were inserted exactly as upstream. This pick also provides the FileSystemAccessHandleBase::GetHandleType() declaration that the already-applied pick of https://chromium-review.googlesource.com/c/chromium/src/+/8816295 ("FSA: use GetHandleType() in DoGetCloudIdentifiers()") references. chrome/browser/file_system_access/chrome_file_system_access_permission_context_browsertest.cc was dropped (Electron does not build chrome/). file_system_access_directory_handle_impl_unittest.cc conflicted (its new tests mock ConfirmSensitiveEntryAccess_ with AccessTrigger, absent here) and ours was taken; in file_system_access_file_handle_impl_unittest.cc the SourceReplacedByDirectoryFails test and the rename-test hunk were kept while the unrelated NoReadAccess/NoReadAccessWriteOnlyDest tests that the 3-way merge pulled in from context (crbug.com/523741272, a different change) were not added.
+
+diff --git a/content/browser/file_system_access/file_system_access_directory_handle_impl.cc b/content/browser/file_system_access/file_system_access_directory_handle_impl.cc
+index 444c6d1657c69bde7c71e160e237d8556194f21e..78d9c2458a36b2f36b6380a1402a566b4e29c32c 100644
+--- a/content/browser/file_system_access/file_system_access_directory_handle_impl.cc
++++ b/content/browser/file_system_access/file_system_access_directory_handle_impl.cc
+@@ -998,4 +998,9 @@ FileSystemAccessDirectoryHandleImpl::AsWeakPtr() {
+   return weak_factory_.GetWeakPtr();
+ }
+ 
++FileSystemAccessHandleBase::HandleType
++FileSystemAccessDirectoryHandleImpl::GetHandleType() const {
++  return HandleType::kDirectory;
++}
++
+ }  // namespace content
+diff --git a/content/browser/file_system_access/file_system_access_directory_handle_impl.h b/content/browser/file_system_access/file_system_access_directory_handle_impl.h
+index 39f71540d38997974a0dbc3f92353ae3f933c693..9087127ba1219c1e5ef183e68ef1458af570f5bf 100644
+--- a/content/browser/file_system_access/file_system_access_directory_handle_impl.h
++++ b/content/browser/file_system_access/file_system_access_directory_handle_impl.h
+@@ -190,6 +190,8 @@ class CONTENT_EXPORT FileSystemAccessDirectoryHandleImpl
+       FileSystemAccessPermissionContext::HandleType handle_type);
+ 
+   base::WeakPtr<FileSystemAccessHandleBase> AsWeakPtr() override;
++  // Returns `HandleType::kDirectory` for directory handles.
++  HandleType GetHandleType() const override;
+ 
+   base::WeakPtrFactory<FileSystemAccessDirectoryHandleImpl> weak_factory_
+       GUARDED_BY_CONTEXT(sequence_checker_){this};
+diff --git a/content/browser/file_system_access/file_system_access_file_handle_impl.cc b/content/browser/file_system_access/file_system_access_file_handle_impl.cc
+index ca486c4d4a4820d7fe2912945b185115493dc78d..a292251c3821b66dadd419d893300d0e9d573f5b 100644
+--- a/content/browser/file_system_access/file_system_access_file_handle_impl.cc
++++ b/content/browser/file_system_access/file_system_access_file_handle_impl.cc
+@@ -943,4 +943,9 @@ FileSystemAccessFileHandleImpl::AsWeakPtr() {
+   return weak_factory_.GetWeakPtr();
+ }
+ 
++FileSystemAccessHandleBase::HandleType
++FileSystemAccessFileHandleImpl::GetHandleType() const {
++  return HandleType::kFile;
++}
++
+ }  // namespace content
+diff --git a/content/browser/file_system_access/file_system_access_file_handle_impl.h b/content/browser/file_system_access/file_system_access_file_handle_impl.h
+index fa78049c44a4523236b2ed68017f99f3c113a70c..290ff38e9d925d609d350162a2267bf24a1c4e0d 100644
+--- a/content/browser/file_system_access/file_system_access_file_handle_impl.h
++++ b/content/browser/file_system_access/file_system_access_file_handle_impl.h
+@@ -213,6 +213,8 @@ class CONTENT_EXPORT FileSystemAccessFileHandleImpl
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+   base::WeakPtr<FileSystemAccessHandleBase> AsWeakPtr() override;
++  // Returns `HandleType::kFile` for file handles.
++  HandleType GetHandleType() const override;
+ 
+   base::WeakPtrFactory<FileSystemAccessFileHandleImpl> weak_factory_
+       GUARDED_BY_CONTEXT(sequence_checker_){this};
+diff --git a/content/browser/file_system_access/file_system_access_file_handle_impl_unittest.cc b/content/browser/file_system_access/file_system_access_file_handle_impl_unittest.cc
+index 2fc6b6cf2d8ceda75a853eee914229873892b63a..cd1b3a75b1d345d52a3afdd087cfa8a0af2a043e 100644
+--- a/content/browser/file_system_access/file_system_access_file_handle_impl_unittest.cc
++++ b/content/browser/file_system_access/file_system_access_file_handle_impl_unittest.cc
+@@ -1076,6 +1076,29 @@ TEST_F(FileSystemAccessFileHandleImplRenameTest, HasWriteAccess) {
+   EXPECT_TRUE(base::PathExists(renamed_file));
+ }
+ 
++TEST_F(FileSystemAccessFileHandleImplRenameTest,
++       SourceReplacedByDirectoryFails) {
++  base::FilePath source_path = dir_.GetPath().AppendASCII("source.ext");
++  ASSERT_TRUE(base::WriteFile(source_path, "sample_data"));
++  base::FilePath renamed_path = dir_.GetPath().AppendASCII("renamed.ext");
++
++  auto handle = GetHandleWithPermissions(
++      source_path, /*read_grant=*/allow_grant_, /*write_grant=*/allow_grant_);
++
++  // Replace the source file with a directory at the same path.
++  ASSERT_TRUE(base::DeleteFile(source_path));
++  ASSERT_TRUE(base::CreateDirectory(source_path));
++  ASSERT_TRUE(
++      base::WriteFile(source_path.AppendASCII("nested.txt"), "sample_data"));
++
++  base::test::TestFuture<blink::mojom::FileSystemAccessErrorPtr> future;
++  handle->Rename(renamed_path.BaseName().AsUTF8Unsafe(), future.GetCallback());
++  EXPECT_EQ(future.Get()->status, FileSystemAccessStatus::kFileError);
++  EXPECT_EQ(future.Get()->file_error, base::File::FILE_ERROR_NOT_A_FILE);
++  EXPECT_TRUE(base::DirectoryExists(source_path));
++  EXPECT_FALSE(base::PathExists(renamed_path));
++}
++
+ class FileSystemAccessFileHandleImplMoveTest
+     : public FileSystemAccessFileHandleImplTestBase {};
+ 
+@@ -1157,6 +1180,39 @@ TEST_F(FileSystemAccessFileHandleImplMoveTest, HasDestWriteAccess) {
+   EXPECT_TRUE(base::PathExists(renamed_file));
+ }
+ 
++TEST_F(FileSystemAccessFileHandleImplMoveTest, SourceReplacedByDirectoryFails) {
++  base::FilePath dest_dir;
++  ASSERT_TRUE(base::CreateTemporaryDirInDir(
++      dir_.GetPath(), FILE_PATH_LITERAL("dest"), &dest_dir));
++  base::FilePath source_path = dir_.GetPath().AppendASCII("source.ext");
++  ASSERT_TRUE(base::WriteFile(source_path, "sample_data"));
++  base::FilePath moved_path = dest_dir.AppendASCII("moved.ext");
++
++  auto dest_dir_handle =
++      GetDirectoryHandleWithPermissions(dest_dir, /*read_grant=*/allow_grant_,
++                                        /*write_grant=*/allow_grant_);
++  auto handle = GetHandleWithPermissions(
++      source_path, /*read_grant=*/allow_grant_, /*write_grant=*/allow_grant_);
++
++  // Replace the source file with a directory at the same path.
++  ASSERT_TRUE(base::DeleteFile(source_path));
++  ASSERT_TRUE(base::CreateDirectory(source_path));
++  ASSERT_TRUE(
++      base::WriteFile(source_path.AppendASCII("nested.txt"), "sample_data"));
++
++  mojo::PendingRemote<blink::mojom::FileSystemAccessTransferToken> dir_remote;
++  manager_->CreateTransferToken(*dest_dir_handle,
++                                dir_remote.InitWithNewPipeAndPassReceiver());
++
++  base::test::TestFuture<blink::mojom::FileSystemAccessErrorPtr> future;
++  handle->Move(std::move(dir_remote), moved_path.BaseName().AsUTF8Unsafe(),
++               future.GetCallback());
++  EXPECT_EQ(future.Get()->status, FileSystemAccessStatus::kFileError);
++  EXPECT_EQ(future.Get()->file_error, base::File::FILE_ERROR_NOT_A_FILE);
++  EXPECT_TRUE(base::DirectoryExists(source_path));
++  EXPECT_FALSE(base::PathExists(moved_path));
++}
++
+ #if BUILDFLAG(IS_ANDROID)
+ TEST_F(FileSystemAccessFileHandleImplMoveTest,
+        ContentUriRenameMoveNotSupported) {
+diff --git a/content/browser/file_system_access/file_system_access_file_writer_impl.cc b/content/browser/file_system_access/file_system_access_file_writer_impl.cc
+index 61ca9176d4642531dc97962654d9353d1ef582ac..876a07f7ceb3182d81b8a8467d42acfa42eb7431 100644
+--- a/content/browser/file_system_access/file_system_access_file_writer_impl.cc
++++ b/content/browser/file_system_access/file_system_access_file_writer_impl.cc
+@@ -334,4 +334,9 @@ FileSystemAccessFileWriterImpl::AsWeakPtr() {
+   return weak_factory_.GetWeakPtr();
+ }
+ 
++FileSystemAccessHandleBase::HandleType
++FileSystemAccessFileWriterImpl::GetHandleType() const {
++  return HandleType::kFile;
++}
++
+ }  // namespace content
+diff --git a/content/browser/file_system_access/file_system_access_file_writer_impl.h b/content/browser/file_system_access/file_system_access_file_writer_impl.h
+index fa4eb7774f3f6b25b6d5f9f2babe3d366db534cb..1dfff472c2bc71f9e673bb1820a9bf6e5a395800 100644
+--- a/content/browser/file_system_access/file_system_access_file_writer_impl.h
++++ b/content/browser/file_system_access/file_system_access_file_writer_impl.h
+@@ -152,6 +152,8 @@ class CONTENT_EXPORT FileSystemAccessFileWriterImpl
+   bool did_start_close_ GUARDED_BY_CONTEXT(sequence_checker_) = false;
+ 
+   base::WeakPtr<FileSystemAccessHandleBase> AsWeakPtr() override;
++  // Returns `HandleType::kFile` for file writers.
++  HandleType GetHandleType() const override;
+ 
+   base::WeakPtrFactory<FileSystemAccessFileWriterImpl> weak_factory_
+       GUARDED_BY_CONTEXT(sequence_checker_){this};
+diff --git a/content/browser/file_system_access/file_system_access_handle_base.cc b/content/browser/file_system_access/file_system_access_handle_base.cc
+index 834bb33870372895c2d2fdc8e03540473012fa72..adb411d346ce90cc05674b49e1514d5886243575 100644
+--- a/content/browser/file_system_access/file_system_access_handle_base.cc
++++ b/content/browser/file_system_access/file_system_access_handle_base.cc
+@@ -365,9 +365,7 @@ FileSystemAccessHandleBase::GetRenamePermission(
+   SharedHandleState destination_shared_handle_state =
+       manager()->GetSharedHandleStateForNonSandboxedPath(
+           content::PathInfo(destination_url.virtual_path(), new_entry_name),
+-          context().storage_key,
+-          // TODO(crbug.com/40198034): Support directory moves.
+-          FileSystemAccessPermissionContext::HandleType::kFile,
++          context().storage_key, GetHandleType(),
+           FileSystemAccessPermissionContext::UserAction::kNone);
+ 
+   if (destination_shared_handle_state.write_grant->GetStatus() ==
+@@ -619,9 +617,7 @@ void FileSystemAccessHandleBase::DidTakeMoveLocks(
+             : PathType::kExternal,
+         destination_url.path()};
+     manager()->permission_context()->ConfirmSensitiveEntryAccess(
+-        context().storage_key.origin(), path_info,
+-        // TODO(crbug.com/40198034): Update once moving directory is supported.
+-        FileSystemAccessPermissionContext::HandleType::kFile,
++        context().storage_key.origin(), path_info, GetHandleType(),
+         // This must be kSave as the move operation will save the file.
+         FileSystemAccessPermissionContext::UserAction::kSave,
+         context().frame_id,
+@@ -659,6 +655,36 @@ void FileSystemAccessHandleBase::DidVerifySensitiveEntryAccessForMove(
+     return;
+   }
+ 
++  // Confirm that the source entry still exists and matches this handle's type
++  // while the exclusive lock on `url()` is held.
++  auto exists_operation =
++      GetHandleType() == HandleType::kDirectory
++          ? &storage::FileSystemOperationRunner::DirectoryExists
++          : &storage::FileSystemOperationRunner::FileExists;
++  manager()->DoFileSystemOperation(
++      FROM_HERE, exists_operation,
++      base::BindOnce(&FileSystemAccessHandleBase::DidConfirmSourceExistsForMove,
++                     AsWeakPtr(), std::move(destination_url),
++                     has_overwrite_permission, has_transient_user_activation,
++                     std::move(locks), std::move(callback)),
++      url());
++}
++
++void FileSystemAccessHandleBase::DidConfirmSourceExistsForMove(
++    storage::FileSystemURL destination_url,
++    bool has_overwrite_permission,
++    bool has_transient_user_activation,
++    std::vector<scoped_refptr<LockHandle>> locks,
++    base::OnceCallback<void(blink::mojom::FileSystemAccessErrorPtr)> callback,
++    base::File::Error result) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++
++  if (result != base::File::FILE_OK) {
++    locks.clear();
++    std::move(callback).Run(file_system_access_error::FromFileError(result));
++    return;
++  }
++
+   // Only allow overwriting moves if we have write access to the destination or
+   // the parent directory write permission.
+   if (has_overwrite_permission) {
+@@ -690,6 +716,7 @@ void FileSystemAccessHandleBase::ConfirmMoveWillNotOverwriteDestination(
+       result == base::File::FILE_ERROR_NOT_EMPTY ||
+       result == base::File::FILE_ERROR_NOT_A_FILE ||
+       result == base::File::FILE_ERROR_INVALID_OPERATION) {
++    locks.clear();
+     std::move(callback).Run(file_system_access_error::FromStatus(
+         blink::mojom::FileSystemAccessStatus::kInvalidModificationError));
+     return;
+diff --git a/content/browser/file_system_access/file_system_access_handle_base.h b/content/browser/file_system_access/file_system_access_handle_base.h
+index 618e2baf920603e8216fc4a2b9fc82244bf32303..3340d59468a1eee2ce6d4f504946cb970cca1f85 100644
+--- a/content/browser/file_system_access/file_system_access_handle_base.h
++++ b/content/browser/file_system_access/file_system_access_handle_base.h
+@@ -48,6 +48,7 @@ class CONTENT_EXPORT FileSystemAccessHandleBase {
+   using BindingContext = FileSystemAccessManagerImpl::BindingContext;
+   using SharedHandleState = FileSystemAccessManagerImpl::SharedHandleState;
+   using PermissionStatus = blink::mojom::PermissionStatus;
++  using HandleType = FileSystemAccessPermissionContext::HandleType;
+ 
+   FileSystemAccessHandleBase(FileSystemAccessManagerImpl* manager,
+                              const BindingContext& context,
+@@ -173,6 +174,9 @@ class CONTENT_EXPORT FileSystemAccessHandleBase {
+  protected:
+   virtual base::WeakPtr<FileSystemAccessHandleBase> AsWeakPtr() = 0;
+ 
++  // Returns the handle type (`kFile` or `kDirectory`) represented by `this`.
++  virtual HandleType GetHandleType() const = 0;
++
+   // Checks whether the handle represents a non-sandboxed file system path
+   // bound to a third-party execution context. Sandboxed file systems (OPFS)
+   // are partitioned by storage key and exempt from third-party restrictions.
+@@ -236,6 +240,15 @@ class CONTENT_EXPORT FileSystemAccessHandleBase {
+       std::vector<scoped_refptr<FileSystemAccessLockManager::LockHandle>> locks,
+       FileSystemAccessPermissionContext::SensitiveEntryResult
+           sensitive_entry_result);
++  // Invoked after confirming that the source entry at `url()` still exists and
++  // matches `GetHandleType()` while holding exclusive move `locks`.
++  void DidConfirmSourceExistsForMove(
++      storage::FileSystemURL destination_url,
++      bool has_overwrite_permission,
++      bool has_transient_user_activation,
++      std::vector<scoped_refptr<FileSystemAccessLockManager::LockHandle>> locks,
++      base::OnceCallback<void(blink::mojom::FileSystemAccessErrorPtr)> callback,
++      base::File::Error result);
+   // Only called if the move operation is not allowed to overwrite the target.
+   void ConfirmMoveWillNotOverwriteDestination(
+       const storage::FileSystemURL& destination_url,
+diff --git a/content/browser/file_system_access/file_system_access_handle_base_unittest.cc b/content/browser/file_system_access/file_system_access_handle_base_unittest.cc
+index c2bef1575ff1bc54141ba2d99517c5853555ed9f..ef1da5a1189ce0c31e5f7c2a9cb43e76f8ac6a6a 100644
+--- a/content/browser/file_system_access/file_system_access_handle_base_unittest.cc
++++ b/content/browser/file_system_access/file_system_access_handle_base_unittest.cc
+@@ -113,6 +113,8 @@ class TestFileSystemAccessHandle : public FileSystemAccessHandleBase {
+   base::WeakPtr<FileSystemAccessHandleBase> AsWeakPtr() override {
+     return weak_factory_.GetWeakPtr();
+   }
++  // Returns `HandleType::kFile` for test handle instances.
++  HandleType GetHandleType() const override { return HandleType::kFile; }
+   base::WeakPtrFactory<TestFileSystemAccessHandle> weak_factory_{this};
+ };
+ 

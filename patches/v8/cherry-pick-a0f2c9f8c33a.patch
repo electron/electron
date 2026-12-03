@@ -1,0 +1,655 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Victor Gomes <victorgomes@chromium.org>
+Date: Tue, 17 Nov 2026 14:53:19 +0100
+Subject: [compiler] Preserve control inputs on non-cell context operations
+
+Without a control dependency, lowered context field loads can be
+scheduled before a resumable loop's SwitchOnGeneratorState.
+
+Fixed: 585625642
+Change-Id: I85234f903d70fd2b732c682b38d83ff120902a4c
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8830267
+Auto-Submit: Victor Gomes <victorgomes@chromium.org>
+Reviewed-by: Darius Mercadier <dmercadier@chromium.org>
+Commit-Queue: Victor Gomes <victorgomes@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112223}
+
+diff --git a/src/compiler/js-native-context-specialization.cc b/src/compiler/js-native-context-specialization.cc
+index b601a245a391e1a8a730781d4d755c7938125ad1..8b0bb851a6d01e41f1c7a4e135c3650e16592e9d 100644
+--- a/src/compiler/js-native-context-specialization.cc
++++ b/src/compiler/js-native-context-specialization.cc
+@@ -1245,7 +1245,7 @@ Reduction JSNativeContextSpecialization::ReduceJSLoadGlobal(Node* node) {
+       value = effect =
+           graph()->NewNode(javascript()->LoadContextNoCell(
+                                0, feedback.slot_index(), feedback.immutable()),
+-                           script_context, effect);
++                           script_context, effect, control);
+     }
+     ReplaceWithValue(node, value, effect, control);
+     return Replace(value);
+diff --git a/src/compiler/js-operator.cc b/src/compiler/js-operator.cc
+index c8b7e6265ab804971234c3723b8f918a45da219d..519746a3d668614746bf26953fe9190dfe2a1f5d 100644
+--- a/src/compiler/js-operator.cc
++++ b/src/compiler/js-operator.cc
+@@ -1399,7 +1399,7 @@ const Operator* JSOperatorBuilder::HasContextExtension(size_t depth) {
+       IrOpcode::kJSHasContextExtension,         // opcode
+       Operator::kNoWrite | Operator::kNoThrow,  // flags
+       "JSHasContextExtension",                  // name
+-      0, 1, 0, 1, 1, 0,                         // counts
++      0, 1, 1, 1, 1, 0,                         // counts
+       depth);                                   // parameter
+ }
+ 
+@@ -1410,7 +1410,7 @@ const Operator* JSOperatorBuilder::LoadContextNoCell(size_t depth, size_t index,
+       IrOpcode::kJSLoadContextNoCell,            // opcode
+       Operator::kNoWrite | Operator::kNoThrow,   // flags
+       "JSLoadContextNoCell",                     // name
+-      0, 1, 0, 1, 1, 0,                          // counts
++      0, 1, 1, 1, 1, 0,                          // counts
+       access);                                   // parameter
+ }
+ 
+diff --git a/src/compiler/js-typed-lowering.cc b/src/compiler/js-typed-lowering.cc
+index 4b0e999c362cc61e02e925c9d2f290bb395ed30d..540b1c9185fcb1d80d07d13743fc0fd5ad2df99d 100644
+--- a/src/compiler/js-typed-lowering.cc
++++ b/src/compiler/js-typed-lowering.cc
+@@ -1586,7 +1586,7 @@ Reduction JSTypedLowering::ReduceJSHasContextExtension(Node* node) {
+   Node* effect = NodeProperties::GetEffectInput(node);
+   TNode<Context> context =
+       TNode<Context>::UncheckedCast(NodeProperties::GetContextInput(node));
+-  Node* control = graph()->start();
++  Node* control = NodeProperties::GetControlInput(node);
+ 
+   JSGraphAssembler gasm(broker(), jsgraph_, jsgraph_->zone(),
+                         BranchSemantics::kJS);
+@@ -1621,7 +1621,7 @@ Reduction JSTypedLowering::ReduceJSLoadContextNoCell(Node* node) {
+   ContextAccess const& access = ContextAccessOf(node->op());
+   Node* effect = NodeProperties::GetEffectInput(node);
+   Node* context = NodeProperties::GetContextInput(node);
+-  Node* control = graph()->start();
++  Node* control = NodeProperties::GetControlInput(node);
+   for (size_t i = 0; i < access.depth(); ++i) {
+     context = effect = graph()->NewNode(
+         simplified()->LoadField(
+@@ -1630,7 +1630,6 @@ Reduction JSTypedLowering::ReduceJSLoadContextNoCell(Node* node) {
+   }
+   node->ReplaceInput(0, context);
+   node->ReplaceInput(1, effect);
+-  node->AppendInput(jsgraph()->zone(), control);
+   NodeProperties::ChangeOp(
+       node,
+       simplified()->LoadField(AccessBuilder::ForContextSlot(access.index())));
+@@ -1711,7 +1710,7 @@ Reduction JSTypedLowering::ReduceJSStoreContextNoCell(Node* node) {
+   ContextAccess const& access = ContextAccessOf(node->op());
+   Node* effect = NodeProperties::GetEffectInput(node);
+   Node* context = NodeProperties::GetContextInput(node);
+-  Node* control = graph()->start();
++  Node* control = NodeProperties::GetControlInput(node);
+   Node* value = NodeProperties::GetValueInput(node, 0);
+   for (size_t i = 0; i < access.depth(); ++i) {
+     context = effect = graph()->NewNode(
+diff --git a/test/cctest/compiler/test-js-context-specialization.cc b/test/cctest/compiler/test-js-context-specialization.cc
+index 3478222b77fcae634c8673b5f6ceb2174461b81f..c56830412fb2006700b54ecbe4edf4b22f32196d 100644
+--- a/test/cctest/compiler/test-js-context-specialization.cc
++++ b/test/cctest/compiler/test-js-context-specialization.cc
+@@ -97,6 +97,7 @@ void ContextSpecializationTester::CheckContextInputAndDepthChanges(
+     Node* node, DirectHandle<Context> expected_new_context_object,
+     size_t expected_new_depth) {
+   ContextAccess access = ContextAccessOf(node->op());
++  Node* expected_control = NodeProperties::GetControlInput(node);
+   Reduction r = spec()->Reduce(node);
+   CHECK(r.Changed());
+ 
+@@ -104,6 +105,7 @@ void ContextSpecializationTester::CheckContextInputAndDepthChanges(
+   CHECK_EQ(IrOpcode::kHeapConstant, new_context->opcode());
+   HeapObjectMatcher match(new_context);
+   CHECK_EQ(Cast<Context>(*match.ResolvedValue()), *expected_new_context_object);
++  CHECK_EQ(NodeProperties::GetControlInput(r.replacement()), expected_control);
+ 
+   ContextAccess new_access = ContextAccessOf(r.replacement()->op());
+   CHECK_EQ(new_access.depth(), expected_new_depth);
+@@ -114,11 +116,13 @@ void ContextSpecializationTester::CheckContextInputAndDepthChanges(
+ void ContextSpecializationTester::CheckContextInputAndDepthChanges(
+     Node* node, Node* expected_new_context, size_t expected_new_depth) {
+   ContextAccess access = ContextAccessOf(node->op());
++  Node* expected_control = NodeProperties::GetControlInput(node);
+   Reduction r = spec()->Reduce(node);
+   CHECK(r.Changed());
+ 
+   Node* new_context = NodeProperties::GetContextInput(r.replacement());
+   CHECK_EQ(new_context, expected_new_context);
++  CHECK_EQ(NodeProperties::GetControlInput(r.replacement()), expected_control);
+ 
+   ContextAccess new_access = ContextAccessOf(r.replacement()->op());
+   CHECK_EQ(new_access.depth(), expected_new_depth);
+@@ -171,19 +175,23 @@ TEST(ReduceJSLoadContextNoCell0) {
+   Node* deep_const_context =
+       t.jsgraph()->ConstantNoHole(MakeRef(t.broker(), subcontext2), t.broker());
+   Node* param_context = t.graph()->NewNode(t.common()->Parameter(0), start);
++  Node* branch = t.graph()->NewNode(t.common()->Branch(), param_context, start);
++  Node* control = t.graph()->NewNode(t.common()->IfTrue(), branch);
+ 
+   {
+     // Mutable slot, constant context, depth = 0 => do nothing.
+-    Node* load = t.graph()->NewNode(
+-        t.javascript()->LoadContextNoCell(0, 0, false), const_context, start);
++    Node* load =
++        t.graph()->NewNode(t.javascript()->LoadContextNoCell(0, 0, false),
++                           const_context, start, control);
+     Reduction r = t.spec()->Reduce(load);
+     CHECK(!r.Changed());
+   }
+ 
+   {
+     // Mutable slot, non-constant context, depth = 0 => do nothing.
+-    Node* load = t.graph()->NewNode(
+-        t.javascript()->LoadContextNoCell(0, 0, false), param_context, start);
++    Node* load =
++        t.graph()->NewNode(t.javascript()->LoadContextNoCell(0, 0, false),
++                           param_context, start, control);
+     Reduction r = t.spec()->Reduce(load);
+     CHECK(!r.Changed());
+   }
+@@ -193,13 +201,14 @@ TEST(ReduceJSLoadContextNoCell0) {
+     Node* load =
+         t.graph()->NewNode(t.javascript()->LoadContextNoCell(
+                                2, Context::GLOBAL_EVAL_FUN_INDEX, false),
+-                           deep_const_context, start);
++                           deep_const_context, start, control);
+     Reduction r = t.spec()->Reduce(load);
+     CHECK(r.Changed());
+     Node* new_context_input = NodeProperties::GetContextInput(r.replacement());
+     CHECK_EQ(IrOpcode::kHeapConstant, new_context_input->opcode());
+     HeapObjectMatcher match(new_context_input);
+     CHECK_EQ(*native, Cast<Context>(*match.ResolvedValue()));
++    CHECK_EQ(control, NodeProperties::GetControlInput(r.replacement()));
+     ContextAccess access = ContextAccessOf(r.replacement()->op());
+     CHECK_EQ(Context::GLOBAL_EVAL_FUN_INDEX, static_cast<int>(access.index()));
+     CHECK_EQ(0, static_cast<int>(access.depth()));
+@@ -208,8 +217,9 @@ TEST(ReduceJSLoadContextNoCell0) {
+ 
+   {
+     // Immutable slot, constant context, depth = 0 => specialize.
+-    Node* load = t.graph()->NewNode(
+-        t.javascript()->LoadContextNoCell(0, slot, true), const_context, start);
++    Node* load =
++        t.graph()->NewNode(t.javascript()->LoadContextNoCell(0, slot, true),
++                           const_context, start, control);
+     Reduction r = t.spec()->Reduce(load);
+     CHECK(r.Changed());
+     CHECK(r.replacement() != load);
+@@ -241,60 +251,62 @@ TEST(ReduceJSLoadContextNoCell1) {
+       t.graph()->NewNode(create_function_context, context0, start, start);
+   Node* context2 =
+       t.graph()->NewNode(create_function_context, context1, start, start);
++  Node* branch = t.graph()->NewNode(t.common()->Branch(), context0, start);
++  Node* control = t.graph()->NewNode(t.common()->IfTrue(), branch);
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(0, slot_index, false), context2,
+-        start);
++        start, control);
+     CHECK(!t.spec()->Reduce(load).Changed());
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+-        t.javascript()->LoadContextNoCell(0, slot_index, true), context2,
+-        start);
++        t.javascript()->LoadContextNoCell(0, slot_index, true), context2, start,
++        control);
+     CHECK(!t.spec()->Reduce(load).Changed());
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(1, slot_index, false), context2,
+-        start);
++        start, control);
+     t.CheckContextInputAndDepthChanges(load, context1, 0);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+-        t.javascript()->LoadContextNoCell(1, slot_index, true), context2,
+-        start);
++        t.javascript()->LoadContextNoCell(1, slot_index, true), context2, start,
++        control);
+     t.CheckContextInputAndDepthChanges(load, context1, 0);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(2, slot_index, false), context2,
+-        start);
++        start, control);
+     t.CheckContextInputAndDepthChanges(load, context0, 0);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+-        t.javascript()->LoadContextNoCell(2, slot_index, true), context2,
+-        start);
++        t.javascript()->LoadContextNoCell(2, slot_index, true), context2, start,
++        control);
+     t.CheckContextInputAndDepthChanges(load, context0, 0);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(3, slot_index, false), context2,
+-        start);
++        start, control);
+     t.CheckContextInputAndDepthChanges(load, context0, 1);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+-        t.javascript()->LoadContextNoCell(3, slot_index, true), context2,
+-        start);
++        t.javascript()->LoadContextNoCell(3, slot_index, true), context2, start,
++        control);
+     t.CheckContextInputAndDepthChanges(load, context0, 1);
+   }
+ }
+@@ -333,60 +345,63 @@ TEST(ReduceJSLoadContextNoCell2) {
+       t.graph()->NewNode(create_function_context, context0, start, start);
+   Node* context2 =
+       t.graph()->NewNode(create_function_context, context1, start, start);
++  Node* param = t.graph()->NewNode(t.common()->Parameter(0), start);
++  Node* branch = t.graph()->NewNode(t.common()->Branch(), param, start);
++  Node* control = t.graph()->NewNode(t.common()->IfTrue(), branch);
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(0, slot_index, false), context2,
+-        start);
++        start, control);
+     CHECK(!t.spec()->Reduce(load).Changed());
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+-        t.javascript()->LoadContextNoCell(0, slot_index, true), context2,
+-        start);
++        t.javascript()->LoadContextNoCell(0, slot_index, true), context2, start,
++        control);
+     CHECK(!t.spec()->Reduce(load).Changed());
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(1, slot_index, false), context2,
+-        start);
++        start, control);
+     t.CheckContextInputAndDepthChanges(load, context1, 0);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+-        t.javascript()->LoadContextNoCell(1, slot_index, true), context2,
+-        start);
++        t.javascript()->LoadContextNoCell(1, slot_index, true), context2, start,
++        control);
+     t.CheckContextInputAndDepthChanges(load, context1, 0);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(2, slot_index, false), context2,
+-        start);
++        start, control);
+     t.CheckContextInputAndDepthChanges(load, context0, 0);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(2, Context::EXTENSION_INDEX, true),
+-        context2, start);
++        context2, start, control);
+     t.CheckChangesToValue(load, slot_value1);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(3, slot_index, false), context2,
+-        start);
++        start, control);
+     t.CheckContextInputAndDepthChanges(load, context_object0, 0);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(3, Context::EXTENSION_INDEX, true),
+-        context2, start);
++        context2, start, control);
+     t.CheckChangesToValue(load, slot_value0);
+   }
+ }
+@@ -428,60 +443,62 @@ TEST(ReduceJSLoadContextNoCell3) {
+       t.graph()->NewNode(create_function_context, context0, start, start);
+   Node* context2 =
+       t.graph()->NewNode(create_function_context, context1, start, start);
++  Node* branch = t.graph()->NewNode(t.common()->Branch(), context0, start);
++  Node* control = t.graph()->NewNode(t.common()->IfTrue(), branch);
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(0, slot_index, false), context2,
+-        start);
++        start, control);
+     CHECK(!t.spec()->Reduce(load).Changed());
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+-        t.javascript()->LoadContextNoCell(0, slot_index, true), context2,
+-        start);
++        t.javascript()->LoadContextNoCell(0, slot_index, true), context2, start,
++        control);
+     CHECK(!t.spec()->Reduce(load).Changed());
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(1, slot_index, false), context2,
+-        start);
++        start, control);
+     t.CheckContextInputAndDepthChanges(load, context1, 0);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+-        t.javascript()->LoadContextNoCell(1, slot_index, true), context2,
+-        start);
++        t.javascript()->LoadContextNoCell(1, slot_index, true), context2, start,
++        control);
+     t.CheckContextInputAndDepthChanges(load, context1, 0);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(2, slot_index, false), context2,
+-        start);
++        start, control);
+     t.CheckContextInputAndDepthChanges(load, context_object1, 0);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(2, Context::EXTENSION_INDEX, true),
+-        context2, start);
++        context2, start, control);
+     t.CheckChangesToValue(load, slot_value1);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(3, slot_index, false), context2,
+-        start);
++        start, control);
+     t.CheckContextInputAndDepthChanges(load, context_object0, 0);
+   }
+ 
+   {
+     Node* load = t.graph()->NewNode(
+         t.javascript()->LoadContextNoCell(3, Context::EXTENSION_INDEX, true),
+-        context2, start);
++        context2, start, control);
+     t.CheckChangesToValue(load, slot_value0);
+   }
+ }
+diff --git a/test/mjsunit/compiler/regress-585625642.js b/test/mjsunit/compiler/regress-585625642.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..7ab2fe7e786852520388b8d2890119d1baf0c137
+--- /dev/null
++++ b/test/mjsunit/compiler/regress-585625642.js
+@@ -0,0 +1,134 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax
++
++// 1. JSLoadContextNoCell (depth = 0, 2, 3) and JSStoreContextNoCell (depth = 2)
++//    inside resumable generator loops with a smaller inner BlockContext.
++function makeGenerator() {
++  {
++    let outer_mut = 0;
++    const outer_const = 100;
++    () => [outer_mut, outer_const];
++    {
++      let mid_block = 0;
++      () => mid_block;
++
++      return function* gen(opt, flag, val, k) {
++        const x0 = val, x1 = val, x2 = val, x3 = val, x4 = val,
++              x5 = val, x6 = val, x7 = val, x8 = val, x9 = val;
++        () => [x0, x1, x2, x3, x4, x5, x6, x7, x8, x9];
++        for (let i = 0; i < 2; i++) {
++          if (opt === 1) {
++            const a = x9;
++            const b = outer_const;
++            outer_mut = a;
++            return a + b;
++          }
++          do {
++            if (opt === 2) return x9 + mid_block;
++            if (!flag) {
++              if (val === null) return 0.1 + (k === null);
++              {
++                const s = val;
++                () => s;
++                const resumed = yield val;
++                if (val === undefined) return 0.1 + (k === null);
++                if (resumed !== undefined) return s + outer_mut;
++              }
++            }
++            if (opt === -1) continue;
++            break;
++          } while (true);
++        }
++        return x9;
++      };
++    }
++  }
++}
++
++const gen = makeGenerator();
++%PrepareFunctionForOptimization(gen);
++for (let i = 0; i < 10; i++) {
++  assertEquals({value: 142, done: true}, gen(1, false, 42, 1).next());
++  assertEquals({value: 42, done: true}, gen(2, false, 42, 1).next());
++  assertEquals({value: 1.1, done: true}, gen(0, false, null, null).next());
++
++  let g1 = gen(0, false, undefined, null);
++  assertEquals({value: undefined, done: false}, g1.next());
++  assertEquals({value: 1.1, done: true}, g1.next());
++
++  let g2 = gen(0, false, 7, 1);
++  assertEquals({value: 7, done: false}, g2.next());
++  assertEquals({value: 49, done: true}, g2.next('done'));
++
++  let g3 = gen(0, true, 9, 1);
++  assertEquals({value: 9, done: true}, g3.next());
++}
++
++%OptimizeFunctionOnNextCall(gen);
++
++assertEquals({value: 142, done: true}, gen(1, false, 42, 1).next());
++assertEquals({value: 42, done: true}, gen(2, false, 42, 1).next());
++assertEquals({value: 1.1, done: true}, gen(0, false, null, null).next());
++
++let g1 = gen(0, false, undefined, null);
++assertEquals({value: undefined, done: false}, g1.next());
++assertEquals({value: 1.1, done: true}, g1.next());
++
++let g2 = gen(0, false, 7, 1);
++assertEquals({value: 7, done: false}, g2.next());
++assertEquals({value: 49, done: true}, g2.next('done'));
++
++let g3 = gen(0, true, 9, 1);
++assertEquals({value: 9, done: true}, g3.next());
++
++let g = gen(0, false, 13, 1);
++assertEquals({value: 13, done: false}, g.next());
++assertEquals({value: 13, done: false}, g.next());
++assertEquals({value: 13, done: true}, g.next());
++
++// 2. JSHasContextExtension (depth = 0 and depth = 1 via
++//    CheckContextExtensionsSlowPath when loop-header context is a Phi merging
++//    FunctionContext and a smaller BlockContext).
++function makeSloppyLookupGenerator() {
++  {
++    let target = 55;
++    () => target;
++    {
++      let mid = 0;
++      () => mid;
++      return function* lookupGen(use_eval, opt, val) {
++        if (use_eval) eval('var shadowed = 1;');
++        for (let i = 0; i < 2; i++) {
++          if (opt) return target;
++          {
++            const s = val;
++            () => s;
++            yield s;
++          }
++        }
++        return target;
++      };
++    }
++  }
++}
++
++const lookupGen = makeSloppyLookupGenerator();
++%PrepareFunctionForOptimization(lookupGen);
++for (let i = 0; i < 10; i++) {
++  assertEquals({value: 55, done: true}, lookupGen(false, true, 3).next());
++  let lg = lookupGen(false, false, 3);
++  assertEquals({value: 3, done: false}, lg.next());
++  assertEquals({value: 3, done: false}, lg.next());
++  assertEquals({value: 55, done: true}, lg.next());
++}
++
++%OptimizeFunctionOnNextCall(lookupGen);
++
++assertEquals({value: 55, done: true}, lookupGen(false, true, 3).next());
++let lg = lookupGen(false, false, 8);
++assertEquals({value: 8, done: false}, lg.next());
++assertEquals({value: 8, done: false}, lg.next());
++assertEquals({value: 55, done: true}, lg.next());
+diff --git a/test/unittests/compiler/js-typed-lowering-unittest.cc b/test/unittests/compiler/js-typed-lowering-unittest.cc
+index cacceae2f8ca6b13e4981c870d62506a9e04c526..99eea3ebe98e98edb2a35de98cb3f641314b6fdd 100644
+--- a/test/unittests/compiler/js-typed-lowering-unittest.cc
++++ b/test/unittests/compiler/js-typed-lowering-unittest.cc
+@@ -311,34 +311,79 @@ TEST_F(JSTypedLoweringTest, JSShiftRightLogicalWithUnsigned32AndUnsigned32) {
+   EXPECT_THAT(r.replacement(), IsNumberShiftRightLogical(lhs, rhs));
+ }
+ 
++// -----------------------------------------------------------------------------
++// JSHasContextExtension
++
++TEST_F(JSTypedLoweringTest, JSHasContextExtension) {
++  Node* const context = Parameter(Type::Any(), 0);
++  Node* const effect = graph()->start();
++  Node* const branch = graph()->NewNode(
++      common()->Branch(), Parameter(Type::Boolean(), 1), graph()->start());
++  Node* const control = graph()->NewNode(common()->IfTrue(), branch);
++
++  Node* const has_ext0 = graph()->NewNode(javascript()->HasContextExtension(0),
++                                          context, effect, control);
++  Node* const sentinel0 =
++      graph()->NewNode(common()->EffectPhi(1), has_ext0, control);
++  Reduction const r0 = Reduce(has_ext0);
++  ASSERT_TRUE(r0.Changed());
++  EXPECT_THAT(
++      NodeProperties::GetEffectInput(sentinel0),
++      IsLoadField(
++          AccessBuilder::ForScopeInfoFlags(),
++          IsLoadField(AccessBuilder::ForContextSlot(Context::SCOPE_INFO_INDEX),
++                      context, effect, control),
++          _, control));
++
++  Node* const has_ext1 = graph()->NewNode(javascript()->HasContextExtension(1),
++                                          context, effect, control);
++  Node* const sentinel1 =
++      graph()->NewNode(common()->EffectPhi(1), has_ext1, control);
++  Reduction const r1 = Reduce(has_ext1);
++  ASSERT_TRUE(r1.Changed());
++  EXPECT_THAT(
++      NodeProperties::GetEffectInput(sentinel1),
++      IsLoadField(
++          AccessBuilder::ForScopeInfoFlags(),
++          IsLoadField(AccessBuilder::ForContextSlot(Context::SCOPE_INFO_INDEX),
++                      IsLoadField(AccessBuilder::ForContextSlotKnownPointer(
++                                      Context::PREVIOUS_INDEX),
++                                  context, effect, control),
++                      _, control),
++          _, control));
++}
++
+ // -----------------------------------------------------------------------------
+ // JSLoadContextNoCell
+ 
+ TEST_F(JSTypedLoweringTest, JSLoadContextNoCell) {
+-  Node* const context = Parameter(Type::Any());
++  Node* const context = Parameter(Type::Any(), 0);
+   Node* const effect = graph()->start();
++  Node* const branch = graph()->NewNode(
++      common()->Branch(), Parameter(Type::Boolean(), 1), graph()->start());
++  Node* const control = graph()->NewNode(common()->IfTrue(), branch);
+   static bool kBooleans[] = {false, true};
+   TRACED_FOREACH(size_t, index, kIndices) {
+     TRACED_FOREACH(bool, immutable, kBooleans) {
+       Reduction const r1 = Reduce(
+           graph()->NewNode(javascript()->LoadContextNoCell(0, index, immutable),
+-                           context, effect));
++                           context, effect, control));
+       ASSERT_TRUE(r1.Changed());
+       EXPECT_THAT(r1.replacement(),
+                   IsLoadField(AccessBuilder::ForContextSlot(index), context,
+-                              effect, graph()->start()));
++                              effect, control));
+ 
+       Reduction const r2 = Reduce(
+           graph()->NewNode(javascript()->LoadContextNoCell(1, index, immutable),
+-                           context, effect));
++                           context, effect, control));
+       ASSERT_TRUE(r2.Changed());
+       EXPECT_THAT(
+           r2.replacement(),
+           IsLoadField(AccessBuilder::ForContextSlot(index),
+                       IsLoadField(AccessBuilder::ForContextSlotKnownPointer(
+                                       Context::PREVIOUS_INDEX),
+-                                  context, effect, graph()->start()),
+-                      _, graph()->start()));
++                                  context, effect, control),
++                      _, control));
+     }
+   }
+ }
+@@ -347,9 +392,11 @@ TEST_F(JSTypedLoweringTest, JSLoadContextNoCell) {
+ // JSStoreContextNoCell
+ 
+ TEST_F(JSTypedLoweringTest, JSStoreContextNoCell) {
+-  Node* const context = Parameter(Type::Any());
++  Node* const context = Parameter(Type::Any(), 0);
+   Node* const effect = graph()->start();
+-  Node* const control = graph()->start();
++  Node* const branch = graph()->NewNode(
++      common()->Branch(), Parameter(Type::Boolean(), 1), graph()->start());
++  Node* const control = graph()->NewNode(common()->IfTrue(), branch);
+   TRACED_FOREACH(size_t, index, kIndices) {
+     TRACED_FOREACH(Type, type, kJSTypes) {
+       Node* const value = Parameter(type);
+@@ -371,7 +418,7 @@ TEST_F(JSTypedLoweringTest, JSStoreContextNoCell) {
+           IsStoreField(AccessBuilder::ForContextSlot(index),
+                        IsLoadField(AccessBuilder::ForContextSlotKnownPointer(
+                                        Context::PREVIOUS_INDEX),
+-                                   context, effect, graph()->start()),
++                                   context, effect, control),
+                        value, _, control));
+     }
+   }

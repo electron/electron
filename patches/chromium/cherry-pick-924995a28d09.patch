@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lokbondo Kung <lokokung@google.com>
+Date: Mon, 16 Nov 2026 15:28:44 -0800
+Subject: [content] Remove unused GrDirectContext.h include in renderer
+
+WebGraphicsContext3DProviderImpl::GetGrContext() was removed in
+crrev.com/c/6954040, leaving the GrDirectContext.h include unused aside
+from transitively providing MAX_MSAA_SAMPLE_COUNT_2. Replace it with a
+direct include of gpu/config/gpu_driver_bug_workaround_type.h and
+qualify gpu::MAX_MSAA_SAMPLE_COUNT_2.
+
+Bug: 566646405
+Change-Id: Ice77dc356bf219a8d5ea2572dbd69e5395676b31
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8786845
+Reviewed-by: Kai Ninomiya <kainino@chromium.org>
+Auto-Submit: Loko Kung <lokokung@google.com>
+Commit-Queue: Loko Kung <lokokung@google.com>
+Cr-Commit-Position: refs/heads/main@{#1746217}
+
+diff --git a/content/renderer/webgraphicscontext3d_provider_impl.cc b/content/renderer/webgraphicscontext3d_provider_impl.cc
+index 750e7d8c7fc940c77d967a7c929106229a09a91a..9663c3e2bc00f10ee65b868c2f106e059ee8caf8 100644
+--- a/content/renderer/webgraphicscontext3d_provider_impl.cc
++++ b/content/renderer/webgraphicscontext3d_provider_impl.cc
+@@ -11,9 +11,9 @@
+ #include "cc/tiles/gpu_image_decode_cache.h"
+ #include "content/public/common/content_switches.h"
+ #include "gpu/command_buffer/client/context_support.h"
++#include "gpu/config/gpu_driver_bug_workaround_type.h"
+ #include "gpu/config/gpu_feature_info.h"
+ #include "services/viz/public/cpp/gpu/context_provider_command_buffer.h"
+-#include "third_party/skia/include/gpu/ganesh/GrDirectContext.h"
+ 
+ namespace content {
+ 
+@@ -92,8 +92,9 @@ WebGraphicsContext3DProviderImpl::GetWebglPreferences() const {
+         base::CommandLine::ForCurrentProcess();
+     auto gpu_feature_info = GetGpuFeatureInfo();
+ 
+-    if (gpu_feature_info.IsWorkaroundEnabled(MAX_MSAA_SAMPLE_COUNT_2))
++    if (gpu_feature_info.IsWorkaroundEnabled(gpu::MAX_MSAA_SAMPLE_COUNT_2)) {
+       prefs.msaa_sample_count = 2;
++    }
+ 
+     if (command_line->HasSwitch(switches::kWebglMSAASampleCount)) {
+       std::string sample_count =

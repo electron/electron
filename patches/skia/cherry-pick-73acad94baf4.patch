@@ -1,0 +1,809 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Greg Daniel <egdaniel@google.com>
+Date: Thu, 5 Nov 2026 10:09:06 -0500
+Subject: Account for AA coordinate extrapolation in subset clamping
+
+When coverage anti-aliasing is enabled (either via paint AA or an AA
+clip cropping a quad in attemptQuadOptimization) or when rendering with
+MSAA (which evaluates fragment varyings at pixel centers up to
+sqrt(2)/2 device pixels outside a rotated quad edge, or 0.5 device
+pixels for axis-aligned edges), device-space quad edges are outset by
+0.5 device pixels (or 1.0 device pixel for subpixel hairlines) and
+local texture coordinates are extrapolated along the local-to-device
+gradient. Under minification or strong skew, this extrapolation can
+reach many texels beyond the original subset or 1px filter padding,
+reading uninitialized texels from approximate-fit (SkBackingFit::kApprox)
+backing textures.
+
+- In skif::FilterResult::analyzeBounds() (shared across Ganesh,
+  Graphite, and Raster), only allow the BoundsScope::kCanDrawDirectly
+  fast path to rely on the 1px pixel padding with AA when the minimum
+  scale factor is at least 1.0 (assuming standard 4x MSAA for rotated
+  edges, where covered pixel centers are within sqrt(10)/8 ~= 0.40 px
+  of an edge) and the unclipped image is not scaled to a subpixel
+  hairline. In FilterResult::draw(), require kStrict_SrcRectConstraint
+  when drawing makePixelOutset() with a non-pixel-aligned transform so
+  linear filtering or clip-induced AA outsetting cannot sample beyond
+  the 1px transparent border.
+- In Ganesh's TextureOp::Make() and TextureOpImpl, inset the subset by
+  kLinearInset plus the per-axis AA extrapolation distance
+  (devAAOutset * localSize / devSize) for axis-aligned quads in
+  safe_to_ignore_subset_rect(), and only pass the local rect as a
+  safe domain to GrTextureEffect::MakeSubset() when AA is disabled.
+- In Device::drawEdgeAAImage(), do not pass src as a safe domain when
+  the clip is anti-aliased or the target uses MSAA/DMSAA.
+- As additional protection for non-FilterResult callers drawing
+  non-exact proxies with kFast_SrcRectConstraint (note that
+  Device::drawSpecial() calls exactify() for kFast draws), clamp to
+  proxy->getBoundsRect() in TextureOp::Make(), TextureOpImpl's batch
+  constructor, and the DMSAA/reduced-shader branch of
+  SurfaceDrawContext::drawTexture().
+
+Bug: 577401909
+Change-Id: I8abaa6dbe65e98fe1d071ab4023b4af244e31a64
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1415356
+Commit-Queue: Greg Daniel <egdaniel@google.com>
+Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+
+diff --git a/src/core/SkImageFilterTypes.cpp b/src/core/SkImageFilterTypes.cpp
+index 52a0bd84e9016dacb8195e57fa62937c1cd2da78..6589a979b75c5c011a1c6bea005669e9f545e098 100644
+--- a/src/core/SkImageFilterTypes.cpp
++++ b/src/core/SkImageFilterTypes.cpp
+@@ -751,6 +751,15 @@ SkEnumBitMask<FilterResult::BoundsAnalysis> FilterResult::analyzeBounds(
+     }
+     bool hasPixelPadding = fBoundary != PixelBoundary::kUnknown;
+ 
++    float scaleFactors[2];
++    std::optional<bool> hasScaleFactors;
++    auto getScaleFactors = [&]() {
++        if (!hasScaleFactors.has_value()) {
++            hasScaleFactors = SkMatrix(netTransform).getMinMaxScales(scaleFactors);
++        }
++        return *hasScaleFactors;
++    };
++
+     if (!SkRectPriv::QuadContainsRect(netM44,
+                                       decalLeaks ? safeImageBounds : imageBounds,
+                                       pixelCenterBounds,
+@@ -763,8 +772,7 @@ SkEnumBitMask<FilterResult::BoundsAnalysis> FilterResult::analyzeBounds(
+             // Some amount of decal tiling will be visible in the output so check the relative size
+             // of the decal interpolation from texel to dst space; if it's not close to 1 it needs
+             // to be handled specially to keep rendering methods visually consistent.
+-            float scaleFactors[2];
+-            if (!(SkMatrix(netTransform).getMinMaxScales(scaleFactors) &&
++            if (!(getScaleFactors() &&
+                     SkScalarNearlyEqual(scaleFactors[0], 1.f, 0.2f) &&
+                     SkScalarNearlyEqual(scaleFactors[1], 1.f, 0.2f))) {
+                 analysis |= BoundsAnalysis::kRequiresDecalInLayerSpace;
+@@ -781,22 +789,43 @@ SkEnumBitMask<FilterResult::BoundsAnalysis> FilterResult::analyzeBounds(
+         return analysis; // skip sampling analysis
+     } else if (scope == BoundsScope::kCanDrawDirectly &&
+                !(analysis & BoundsAnalysis::kHasLayerFillingEffect)) {
+-        // When drawing the image directly, the geometry is limited to the image. If the texels
+-        // are pixel aligned, then it is safe to skip shader-based tiling.
++        // When drawing the image directly, the geometry is limited to the image. It is safe to
++        // skip shader-based tiling when:
++        // 1. Sampling is nearest-neighbor or bilinear and the draw is pixel-aligned.
++        // 2. We can clamp to a 1px transparent boundary via a non-AA outset draw in draw()
++        //    (NOTE: draw() must use kStrict_SrcRectConstraint on makePixelOutset() whenever the
++        //    draw is not pixel-aligned so filtering or clip-induced AA outsetting cannot sample
++        //    beyond the 1px border).
++        // 3. Sampling is nearest-neighbor or bilinear, there is 1px padding, the minimum scale
++        //    factor is >= 1, and the unclipped image is not a hairline
++        //    (SurfaceDrawContext::attemptQuadOptimization refuses to crop a quad into a subpixel
++        //    hairline). Without minification, coordinate extrapolation from MSAA, filtering, and
++        //    anti-aliasing outsets stays within the 1px padding; minified draws are harder to
++        //    reason about and fall through to the QuadContainsRectMask check below.
++        const bool canUseTransparentPadding = hasPixelPadding &&
++                                              this->canClampToTransparentBoundary(analysis) &&
++                                              fSamplingOptions == kDefaultSampling;
+         const bool nnOrBilerp = fSamplingOptions == kDefaultSampling ||
+                                 fSamplingOptions == kNearestNeighbor;
+-        if (nnOrBilerp && (hasPixelPadding || isPixelAligned)) {
++        if ((nnOrBilerp && isPixelAligned) || canUseTransparentPadding) {
++            return analysis;
++        }
++        if (hasPixelPadding && nnOrBilerp &&
++            getScaleFactors() &&
++            scaleFactors[0] >= 1.f &&
++            fImage->width() * scaleFactors[0] >= 1.f &&
++            fImage->height() * scaleFactors[0] >= 1.f) {
+             return analysis;
+         }
+     }
+ 
+     // 3. Would image pixels outside of its subset be sampled if shader-clamping is skipped?
+ 
+-    // Include the padding for sampling analysis and inset the dst by 1/2 px to represent where the
+-    // sampling is evaluated at.
++    // Include the padding for sampling analysis
+     if (hasPixelPadding) {
+         safeImageBounds.outset(1.f, 1.f);
+     }
++    // Inset the dst by 1/2 px to represent where shader sampling is evaluated at.
+     pixelCenterBounds.inset(kHalfPixel, kHalfPixel);
+ 
+     // True if all corners of 'pixelCenterBounds' are on the inside of each edge of
+@@ -1306,8 +1335,17 @@ void FilterResult::draw(const Context& ctx,
+ #endif
+             }
+             netTransform.preTranslate(-1.f, -1.f);
++            // makePixelOutset() consumes the 1px transparent border, so if the draw is not
++            // pixel-aligned, clamp to the outset subset so filtering or clip-induced AA
++            // outsetting cannot sample beyond the 1px border (analyzeBounds() relies on this when
++            // returning early for canUseTransparentPadding). This is not recorded via
++            // ctx.markShaderBasedTilingRequired() because Stats tracks when kRequiresShaderTiling
++            // prevented using the transparent border optimization.
++            SkCanvas::SrcRectConstraint constraint = pixelAligned
++                    ? SkCanvas::kFast_SrcRectConstraint
++                    : SkCanvas::kStrict_SrcRectConstraint;
+             device->drawSpecial(fImage->makePixelOutset().get(), netTransform, sampling, paint,
+-                                SkCanvas::kFast_SrcRectConstraint);
++                                constraint);
+         } else {
+             paint.setAntiAlias(true);
+             SkCanvas::SrcRectConstraint constraint = SkCanvas::kFast_SrcRectConstraint;
+diff --git a/src/gpu/ganesh/Device_drawTexture.cpp b/src/gpu/ganesh/Device_drawTexture.cpp
+index a545f28392f20182a61d537986369e0fefa4af0e..c5d2be139a1d5dc8d806bb2f20fb9af8b474f31d 100644
+--- a/src/gpu/ganesh/Device_drawTexture.cpp
++++ b/src/gpu/ganesh/Device_drawTexture.cpp
+@@ -188,12 +188,13 @@ void draw_texture(skgpu::ganesh::SurfaceDrawContext* sdc,
+     // rect would access pixels outside the proxy's content area without the constraint.
+     if (constraint != SkCanvas::kStrict_SrcRectConstraint && !proxy->isFunctionallyExact()) {
+         // Conservative estimate of how much a coord could be outset from src rect:
+-        // 1/2 pixel for AA and 1/2 pixel for filtering. Linear filtering uses a 1/2 pixel kernel,
+-        // and nearest filtering under high magnification can snap onto the texel just outside the
+-        // subset due to limited sub-texel precision (e.g. Vulkan: subTexelPrecisionBits >= 4).
+-        float buffer = 0.5f * (aaFlags != GrQuadAAFlags::kNone) + GrTextureEffect::kLinearInset;
++        // 1/2 pixel for linear filtering, or 1/2 + epsilon for nearest filtering under high
++        // magnification due to limited sub-texel precision (e.g. Vulkan:
++        // subTexelPrecisionBits >= 4). AA-induced coordinate extrapolation for non-exact proxies
++        // is handled downstream via the proxy-bounds subset in TextureOp::Make/TextureOpImpl and
++        // the caps-aware GrTextureEffect::Make overload in SurfaceDrawContext::drawTexture().
+         SkRect safeBounds = proxy->getBoundsRect();
+-        safeBounds.inset(buffer, buffer);
++        safeBounds.inset(GrTextureEffect::kLinearInset, GrTextureEffect::kLinearInset);
+         if (!safeBounds.contains(srcRect)) {
+             constraint = SkCanvas::kStrict_SrcRectConstraint;
+         }
+@@ -313,10 +314,17 @@ void Device::drawEdgeAAImage(const SkImage* image,
+ 
+     bool restrictToSubset = SkCanvas::kStrict_SrcRectConstraint == constraint;
+ 
+-    // If we have to outset for AA then we will generate texture coords outside the src rect. The
+-    // same happens for any mask filter that extends the bounds rendered in the dst.
+-    // This is conservative as a mask filter does not have to expand the bounds rendered.
+-    bool coordsAllInsideSrcRect = aaFlags == GrQuadAAFlags::kNone && !mf;
++    // If we have to outset for AA (either from edge flags or an AA clip cropping the quad) or
++    // evaluate fragment varyings at MSAA pixel centers outside the quad, we can generate texture
++    // coords outside the src rect. The same happens for any mask filter that extends the bounds
++    // rendered in the dst. This is conservative as a mask filter does not have to expand the bounds
++    // rendered. Note: !sdc->alwaysAntialias() must be checked before isClipAntiAliased(), which
++    // asserts !fSurfaceDrawContext->alwaysAntialias() when encountering non-AA clip elements.
++    bool coordsAllInsideSrcRect = aaFlags == GrQuadAAFlags::kNone &&
++                                  !mf &&
++                                  !sdc->alwaysAntialias() &&
++                                  sdc->chooseAAType(GrAA::kNo) == GrAAType::kNone &&
++                                  !this->isClipAntiAliased();
+ 
+     // Check for optimization to drop the src rect constraint when using linear filtering.
+     // TODO: Just rely on image to handle this.
+diff --git a/src/gpu/ganesh/SurfaceDrawContext.cpp b/src/gpu/ganesh/SurfaceDrawContext.cpp
+index c6caae4d25c326ddada54a49b331a2bc0a8e321b..22a1644c9fda916ddba1fc8f5adbdd48bd7a7776 100644
+--- a/src/gpu/ganesh/SurfaceDrawContext.cpp
++++ b/src/gpu/ganesh/SurfaceDrawContext.cpp
+@@ -623,7 +623,9 @@ void SurfaceDrawContext::drawTexture(const GrClip* clip,
+                                              GrSamplerState(filter, mm), srcRect,
+                                              *this->caps());
+         } else {
+-            fp = GrTextureEffect::Make(view, srcAlphaType, SkMatrix::I(), filter, mm);
++            fp = GrTextureEffect::Make(view, srcAlphaType, SkMatrix::I(),
++                                       GrSamplerState(GrSamplerState::WrapMode::kClamp, filter, mm),
++                                       *this->caps());
+         }
+         if (colorSpaceXform) {
+             fp = GrColorSpaceXformEffect::Make(std::move(fp), std::move(colorSpaceXform));
+diff --git a/src/gpu/ganesh/ops/TextureOp.cpp b/src/gpu/ganesh/ops/TextureOp.cpp
+index 75101a845aa39a77f59b0a239baf9b24dbb42019..7d6c4ccf049e25498847069cc7ecdef58523488a 100644
+--- a/src/gpu/ganesh/ops/TextureOp.cpp
++++ b/src/gpu/ganesh/ops/TextureOp.cpp
+@@ -237,12 +237,35 @@ bool safe_to_ignore_subset_rect(GrAAType aaType, GrSamplerState::Filter filter,
+         }
+     }
+ 
+-    // If the local quad is inset by at least 0.5 pixels into the subset rect's bounds, the
+-    // sampler shouldn't overshoot, even when antialiasing and filtering is taken into account.
+-    if (subsetRect.makeInset(GrTextureEffect::kLinearInset,
+-                             GrTextureEffect::kLinearInset)
+-                  .contains(localBounds)) {
+-        return true;
++    // If the local quad is inset into the subset rect's bounds by at least the filter radius
++    // (kLinearInset) plus any AA-induced coordinate extrapolation, the sampler shouldn't overshoot.
++    // When anti-aliasing is enabled on an axis-aligned quad, coverage AA outsets vertices by 0.5
++    // device pixels (or 1.0 device pixel for hairlines) and MSAA evaluates fragment varyings at
++    // pixel centers up to 0.5 device pixels outside an axis-aligned edge.
++    if (aaType == GrAAType::kNone) {
++        return subsetRect.makeInset(GrTextureEffect::kLinearInset,
++                                    GrTextureEffect::kLinearInset)
++                         .contains(localBounds);
++    }
++
++    if (quad.fDevice.quadType() == GrQuad::Type::kAxisAligned &&
++        quad.fLocal.quadType() == GrQuad::Type::kAxisAligned) {
++        SkSize devSize = axis_aligned_quad_size(quad.fDevice);
++        SkSize locSize = axis_aligned_quad_size(quad.fLocal);
++        if (devSize.fWidth > 0.f && devSize.fHeight > 0.f) {
++            float devAAOutset = GrQuadUtils::WillUseHairline(quad.fDevice, aaType, quad.fEdgeFlags)
++                                        ? 1.f
++                                        : 0.5f;
++            float scaleX = locSize.fWidth / devSize.fWidth;
++            float scaleY = locSize.fHeight / devSize.fHeight;
++            if (quad.fLocal.x(2) == quad.fLocal.x(0)) {
++                using std::swap;
++                swap(scaleX, scaleY);
++            }
++            float insetX = GrTextureEffect::kLinearInset + devAAOutset * scaleX;
++            float insetY = GrTextureEffect::kLinearInset + devAAOutset * scaleY;
++            return subsetRect.makeInset(insetX, insetY).contains(localBounds);
++        }
+     }
+ 
+     // The subset rect cannot be ignored safely.
+@@ -620,14 +643,20 @@ private:
+ 
+             // Calculate metadata for the entry
+             const SkRect* subsetForQuad = nullptr;
++            SkRect proxyBoundsRect;
+             if (constraint == SkCanvas::kStrict_SrcRectConstraint) {
++                subsetForQuad = &set[q].fSrcRect;
++            } else if (!curProxy->isFunctionallyExact()) {
++                proxyBoundsRect = curProxy->getBoundsRect();
++                subsetForQuad = &proxyBoundsRect;
++            }
++            if (subsetForQuad) {
+                 // Check (briefly) if the subset rect is actually needed for this set entry.
+-                SkRect* subsetRect = &set[q].fSrcRect;
+-                if (!subsetRect->contains(curProxy->backingStoreBoundsRect())) {
+-                    if (!safe_to_ignore_subset_rect(aaForQuad, filterForQuad, quad, *subsetRect)) {
+-                        netSubset = Subset::kYes;
+-                        subsetForQuad = subsetRect;
+-                    }
++                if (subsetForQuad->contains(curProxy->backingStoreBoundsRect()) ||
++                    safe_to_ignore_subset_rect(aaForQuad, filterForQuad, quad, *subsetForQuad)) {
++                    subsetForQuad = nullptr;
++                } else {
++                    netSubset = Subset::kYes;
+                 }
+             }
+ 
+@@ -1209,6 +1238,12 @@ GrOp::Owner TextureOp::Make(GrRecordingContext* context,
+                             GrAAType aaType,
+                             DrawQuad* quad,
+                             const SkRect* subset) {
++    SkRect proxyBoundsRect;
++    if (!subset && !proxyView.proxy()->isFunctionallyExact()) {
++        proxyBoundsRect = proxyView.proxy()->getBoundsRect();
++        subset = &proxyBoundsRect;
++    }
++
+     // Apply optimizations that are valid whether or not using TextureOp or FillRectOp
+     if (subset && subset->contains(proxyView.proxy()->backingStoreBoundsRect())) {
+         // No need for a shader-based subset if hardware clamping achieves the same effect
+@@ -1246,7 +1281,7 @@ GrOp::Owner TextureOp::Make(GrRecordingContext* context,
+         const auto& caps = *context->priv().caps();
+         if (subset) {
+             SkRect localRect;
+-            if (quad->fLocal.asRect(&localRect)) {
++            if (aaType == GrAAType::kNone && quad->fLocal.asRect(&localRect)) {
+                 fp = GrTextureEffect::MakeSubset(std::move(proxyView), alphaType, SkMatrix::I(),
+                                                  samplerState, *subset, localRect, caps);
+             } else {
+diff --git a/tests/FilterResultTest.cpp b/tests/FilterResultTest.cpp
+index 840164937cf514ae0621a626a7f88eae315ad1d6..4ffba83accbe915c7f055183a40a53bec665c56d 100644
+--- a/tests/FilterResultTest.cpp
++++ b/tests/FilterResultTest.cpp
+@@ -59,6 +59,7 @@
+ #include "src/gpu/graphite/SpecialImage_Graphite.h"
+ #include "src/gpu/graphite/TextureProxyView.h"
+ #include "src/gpu/graphite/TextureUtils.h"
++#include "tools/graphite/GraphiteTestContext.h"
+ #endif
+ 
+ 
+@@ -164,9 +165,20 @@ public:
+                 return ShaderSampleMode::kShaderTile;
+             }
+         }
+-        // If we got here, it will be drawn directly but a clamp can be needed if the data outside
+-        // the image is unknown and sampling might pull those values in accidentally.
+-        if (image.fBoundary == FilterResult::PixelBoundary::kUnknown) {
++        // If we got here, it will be drawn directly, but a clamp can still be needed if:
++        // - the data outside the image is unknown (no 1px padding),
++        // - cubic or anisotropic sampling is used (kernel radius > 1px padding), or
++        // - the transform has perspective or a minimum scale factor < 1 (where coverage-AA or MSAA
++        //   outsetting can extrapolate beyond the 1px padding).
++        // Note: when canClampToTransparentBoundary() is used, draw() clamps to makePixelOutset()
++        // without recording markShaderBasedTilingRequired(), so fNumShaderClampedDraws remains 0.
++        float scales[2];
++        bool isCubicOrAniso = image.sampling().useCubic || image.sampling().isAniso();
++        bool hasPerspectiveOrMinification =
++                !SkMatrix(image.fTransform).getMinMaxScales(scales) || scales[0] < 1.f;
++        if (image.fBoundary == FilterResult::PixelBoundary::kUnknown ||
++            isCubicOrAniso ||
++            hasPerspectiveOrMinification) {
+             return ShaderSampleMode::kShaderClamp;
+         } else {
+             return ShaderSampleMode::kFast;
+@@ -1355,13 +1367,12 @@ sk_sp<SkColorFilter> affect_transparent(SkColor4f color) {
+ 
+ #if defined(SK_GRAPHITE)
+ #define DEF_GRAPHITE_TEST_SUITE(name, ctsEnforcement)                            \
+-    DEF_CONDITIONAL_GRAPHITE_TEST_FOR_ALL_CONTEXTS(FilterResult_graphite_##name, \
+-                                                   skgpu::IsNativeBackend,       \
+-                                                   r,                            \
+-                                                   context,                      \
+-                                                   testContext,                  \
+-                                                   true,                         \
+-                                                   ctsEnforcement) {             \
++    DEF_GRAPHITE_TEST_FOR_CONTEXTS(FilterResult_graphite_##name,                 \
++                                   skgpu::IsNativeBackend,                       \
++                                   r,                                            \
++                                   context,                                      \
++                                   testContext,                                  \
++                                   ctsEnforcement) {                             \
+         using namespace skgpu::graphite;                                         \
+         auto recorder = context->makeRecorder();                                 \
+         TestRunner runner(r, recorder.get());                                    \
+@@ -2780,4 +2791,159 @@ DEF_TEST_SUITE(MakeFromImage,
+                 "Containing src rect is clipped and dst is scaled on both axes");
+ }
+ 
++DEF_TEST_SUITE(BlurTransformSubsetClamp,
++               r,
++               CtsEnforcement::kNever,
++               CtsEnforcement::kNever) {
++    sk_sp<SkColorSpace> colorSpace = SkColorSpace::MakeSRGB();
++
++    // Pre-populate the backend's scratch texture pool with red-filled surfaces matching the
++    // approximate-fit backing sizes allocated by the blur engine:
++    // - Case 1 blurs [-8, -8, 98, 58] (106x66, plus 1px padding = 108x68) -> 128x128 kApprox.
++    //   128x128 is listed twice because intermediate blur passes may hold one 128x128 scratch
++    //   texture live while allocating the final output texture.
++    // - Case 2 blurs [-12, -12, 122, 57] (134x69, plus 1px padding = 136x71) -> 256x128 kApprox.
++    auto populateScratchWithRed = [&]() {
++        for (SkISize sz : {SkISize{128, 128}, SkISize{256, 128}, SkISize{128, 128}}) {
++            sk_sp<SkDevice> dev = r.backend()->makeDevice(sz, colorSpace);
++            if (dev) {
++                SkCanvas canvas(dev);
++                canvas.clear(SK_ColorRED);
++                dev->setImmutable();
++                (void)dev->snapSpecial(SkIRect::MakeSize(sz));
++            }
++        }
++    };
++
++    auto makeBlueFilterResult = [&](SkISize size) {
++        sk_sp<SkDevice> srcDev = r.backend()->makeDevice(size, colorSpace);
++        SkCanvas srcCanvas(srcDev);
++        srcCanvas.clear(SK_ColorBLUE);
++        srcDev->setImmutable();
++        return FilterResult(srcDev->snapSpecial(SkIRect::MakeSize(size)),
++                            LayerSpace<SkIPoint>({0, 0}));
++    };
++
++    auto checkNoRedPixels = [&](SkCanvas& dstCanvas, SkISize size, const char* label) {
++        SkBitmap bm;
++        bm.allocPixels(SkImageInfo::Make(size, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
++        REPORTER_ASSERT(r, dstCanvas.readPixels(bm, 0, 0));
++        int badPixels = 0;
++        int firstX = -1, firstY = -1;
++        SkColor firstColor = 0;
++        for (int y = 0; y < bm.height(); ++y) {
++            for (int x = 0; x < bm.width(); ++x) {
++                SkColor c = bm.getColor(x, y);
++                if (SkColorGetR(c) != 0) {
++                    if (badPixels == 0) {
++                        firstX = x;
++                        firstY = y;
++                        firstColor = c;
++                    }
++                    ++badPixels;
++                }
++            }
++        }
++        REPORTER_ASSERT(r,
++                        badPixels == 0,
++                        "%s: %d pixels had red > 0 (first at (%d, %d) = 0x%08x)",
++                        label,
++                        badPixels,
++                        firstX,
++                        firstY,
++                        firstColor);
++    };
++
++    // Note: On Graphite and raster backends, `stats.fNumShaderClampedDraws == 1` is the primary
++    // assertion that shader-based clamping was not dropped, while `checkNoRedPixels` additionally
++    // verifies that Ganesh's kApprox scratch texture slack is not sampled into the output.
++
++    // Case 1: AA-clipped minified blur.
++    {
++        populateScratchWithRed();
++
++        Context blurCtx{r.refBackend(),
++                        Mapping(),
++                        LayerSpace<SkIRect>(SkIRect::MakeLTRB(-8, -8, 98, 58)),
++                        /*source=*/{},
++                        colorSpace.get(),
++                        /*stats=*/nullptr};
++        FilterResult blueSrc = makeBlueFilterResult({90, 50});
++        FilterResult::Builder builder(blurCtx);
++        builder.add(blueSrc);
++        FilterResult blurred = builder.blur(LayerSpace<SkSize>({2.5f, 2.5f}));
++        REPORTER_ASSERT(r, blurred.image());
++        if (!blurred.image()) {
++            return;
++        }
++        if (blurred.image()->isGaneshBacked()) {
++            REPORTER_ASSERT(r, !blurred.image()->isExactFit());
++        }
++
++        Stats stats;
++        Context xformCtx = blurCtx.withNewDesiredOutput(
++                LayerSpace<SkIRect>(SkIRect::MakeWH(64, 128)));
++        FilterResultTestAccess::TrackStats(&xformCtx, &stats);
++        SkMatrix minMatrix = SkMatrix::RectToRect(SkRect::MakeLTRB(-8.f, -8.f, 98.f, 58.f),
++                                                  SkRect::MakeLTRB(2.58f, 0.f, 4.32f, 95.f));
++        FilterResult minified = blurred.applyTransform(
++                xformCtx, LayerSpace<SkMatrix>(minMatrix), FilterResult::kDefaultSampling);
++
++        sk_sp<SkDevice> dstDev = r.backend()->makeDevice({64, 128}, colorSpace);
++        SkCanvas dstCanvas(dstDev);
++        dstCanvas.clear(SK_ColorBLACK);
++        dstCanvas.save();
++        dstCanvas.clipRect(SkRect::MakeLTRB(2.6f, 1.f, 4.3f, 94.f),
++                           SkClipOp::kIntersect,
++                           /*doAntiAlias=*/true);
++        FilterResultTestAccess::Draw(
++                xformCtx, dstDev.get(), minified, /*preserveDeviceState=*/true);
++        dstCanvas.restore();
++
++        REPORTER_ASSERT(r, stats.fNumShaderClampedDraws == 1);
++        checkNoRedPixels(dstCanvas, {64, 128}, "Case 1 (minified AA-clipped blur)");
++    }
++
++    // Case 2: Blur drawn under a strong skew transform on the destination device.
++    {
++        populateScratchWithRed();
++
++        Stats stats;
++        Context blurCtx{r.refBackend(),
++                        Mapping(),
++                        LayerSpace<SkIRect>(SkIRect::MakeLTRB(-12, -12, 122, 57)),
++                        /*source=*/{},
++                        colorSpace.get(),
++                        /*stats=*/nullptr};
++        FilterResult blueSrc = makeBlueFilterResult({110, 45});
++        FilterResult::Builder builder(blurCtx);
++        builder.add(blueSrc);
++        FilterResult blurred = builder.blur(LayerSpace<SkSize>({4.f, 4.f}));
++        REPORTER_ASSERT(r, blurred.image());
++        if (!blurred.image()) {
++            return;
++        }
++        if (blurred.image()->isGaneshBacked()) {
++            REPORTER_ASSERT(r, !blurred.image()->isExactFit());
++        }
++
++        FilterResultTestAccess::TrackStats(&blurCtx, &stats);
++        sk_sp<SkDevice> dstDev = r.backend()->makeDevice({256, 256}, colorSpace);
++        SkCanvas dstCanvas(dstDev);
++        dstCanvas.clear(SK_ColorBLACK);
++        dstCanvas.save();
++        const float skewX = std::tan(SkDegreesToRadians(88.f));
++        SkMatrix m;
++        m.setTranslate(128.f - 55.f - skewX * 22.5f, 128.f - 22.5f);
++        m.preSkew(skewX, 0.f);
++        dstCanvas.concat(m);
++        FilterResultTestAccess::Draw(blurCtx, dstDev.get(), blurred, /*preserveDeviceState=*/true);
++        dstCanvas.restore();
++
++        REPORTER_ASSERT(r, stats.fNumShaderClampedDraws == 1);
++        checkNoRedPixels(dstCanvas, {256, 256}, "Case 2 (skewed blur)");
++    }
++}
++DEF_GRAPHITE_TEST_SUITE(BlurTransformSubsetClamp, CtsEnforcement::kNever)
++
+ } // anonymous namespace
+diff --git a/tests/TextureOpTest.cpp b/tests/TextureOpTest.cpp
+index 5ad888a34a7d81b0a0e8433d4e0021578dc3d037..6bf89ced714706e2df314306f458e9f4b5a13ad8 100644
+--- a/tests/TextureOpTest.cpp
++++ b/tests/TextureOpTest.cpp
+@@ -10,6 +10,7 @@
+ #include "include/core/SkBlendMode.h"
+ #include "include/core/SkCanvas.h"
+ #include "include/core/SkColor.h"
++#include "include/core/SkColorFilter.h"
+ #include "include/core/SkImage.h"
+ #include "include/core/SkImageInfo.h"
+ #include "include/core/SkMatrix.h"
+@@ -31,9 +32,11 @@
+ #include "src/gpu/SkBackingFit.h"
+ #include "src/gpu/Swizzle.h"
+ #include "src/gpu/ganesh/GrAppliedClip.h"
++#include "src/gpu/ganesh/GrCanvas.h"
+ #include "src/gpu/ganesh/GrCaps.h"
+ #include "src/gpu/ganesh/GrColorSpaceXform.h"
+ #include "src/gpu/ganesh/GrDirectContextPriv.h"
++#include "src/gpu/ganesh/GrOpsTypes.h"
+ #include "src/gpu/ganesh/GrProcessorSet.h"
+ #include "src/gpu/ganesh/GrProxyProvider.h"
+ #include "src/gpu/ganesh/GrRecordingContextPriv.h"
+@@ -403,4 +406,268 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(TextureOpNearestSubsetOvershootTest,
+     }
+ }
+ 
++DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(TextureOpCoverageAASubsetClampTest,
++                                       reporter,
++                                       ctxInfo,
++                                       CtsEnforcement::kNever) {
++    GrDirectContext* dContext = ctxInfo.directContext();
++
++    auto checkNoRedPixels = [&](SkSurface* dstSurface, const char* label) {
++        SkBitmap bm;
++        bm.allocPixels(dstSurface->imageInfo());
++        REPORTER_ASSERT(reporter, dstSurface->readPixels(bm, 0, 0));
++        int badPixels = 0;
++        int firstX = -1, firstY = -1;
++        SkColor firstColor = 0;
++        for (int y = 0; y < bm.height(); ++y) {
++            for (int x = 0; x < bm.width(); ++x) {
++                SkColor c = bm.getColor(x, y);
++                if (SkColorGetR(c) != 0) {
++                    if (badPixels == 0) {
++                        firstX = x;
++                        firstY = y;
++                        firstColor = c;
++                    }
++                    ++badPixels;
++                }
++            }
++        }
++        REPORTER_ASSERT(reporter,
++                        badPixels == 0,
++                        "%s: %d pixels had red > 0 (first at (%d, %d) = 0x%08x)",
++                        label,
++                        badPixels,
++                        firstX,
++                        firstY,
++                        firstColor);
++    };
++
++    auto srcSurface = SkSurfaces::RenderTarget(
++            dContext,
++            skgpu::Budgeted::kYes,
++            SkImageInfo::Make(128, 64, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
++    auto dstSurface = SkSurfaces::RenderTarget(
++            dContext,
++            skgpu::Budgeted::kYes,
++            SkImageInfo::Make(16, 32, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
++    if (!srcSurface || !dstSurface) {
++        return;
++    }
++
++    SkPaint bluePaint;
++    bluePaint.setColor(SK_ColorBLUE);
++    bluePaint.setBlendMode(SkBlendMode::kSrc);
++    srcSurface->getCanvas()->clear(SK_ColorRED);
++    srcSurface->getCanvas()->drawRect(SkRect::MakeWH(64, 64), bluePaint);
++    sk_sp<SkImage> img = srcSurface->makeImageSnapshot();
++
++    SkPaint aaPaint;
++    aaPaint.setAntiAlias(true);
++
++    // 1. TextureOpImpl path: crop all four edges with an AA clip so the local quad is > 0.5 texels
++    // inside the [0, 0, 64, 64] subset, while ~35x minification in x causes the 0.5px coverage-AA
++    // fringe to extrapolate ~18 texels past the subset edge unless clamped.
++    {
++        SkCanvas* canvas = dstSurface->getCanvas();
++        canvas->clear(SK_ColorBLACK);
++        canvas->save();
++        canvas->clipRect(SkRect::MakeLTRB(2.6f, 2.f, 4.3f, 30.f),
++                         SkClipOp::kIntersect,
++                         /*doAntiAlias=*/true);
++        canvas->drawImageRect(img,
++                              SkRect::MakeWH(64, 64),
++                              SkRect::MakeLTRB(2.58f, 1.f, 4.32f, 31.f),
++                              SkSamplingOptions(SkFilterMode::kLinear),
++                              &aaPaint,
++                              SkCanvas::kStrict_SrcRectConstraint);
++        canvas->restore();
++        checkNoRedPixels(dstSurface.get(), "TextureOpImpl strict AA subset");
++    }
++
++    // 2. FillRectOp fallback in TextureOp::Make (non-kSrcOver blend mode): isolates both
++    // safe_to_ignore_subset_rect() and the aaType == kNone domain guard on GrTextureEffect.
++    {
++        dstSurface->getCanvas()->clear(SK_ColorBLACK);
++        auto* srcSDC = skgpu::ganesh::TopDeviceSurfaceDrawContext(srcSurface->getCanvas());
++        auto* dstSDC = skgpu::ganesh::TopDeviceSurfaceDrawContext(dstSurface->getCanvas());
++        const SkRect subset = SkRect::MakeWH(64, 64);
++        SkPoint srcQuad[4], dstQuad[4];
++        SkRect::MakeLTRB(2.f, 2.f, 62.f, 62.f).toQuad(srcQuad);
++        SkRect::MakeLTRB(2.58f, 1.f, 4.32f, 31.f).toQuad(dstQuad);
++        dstSDC->drawTextureQuad(nullptr,
++                                srcSDC->readSurfaceView(),
++                                GrColorType::kRGBA_8888,
++                                kPremul_SkAlphaType,
++                                GrSamplerState::Filter::kLinear,
++                                GrSamplerState::MipmapMode::kNone,
++                                SkBlendMode::kPlus,
++                                {1.f, 1.f, 1.f, 1.f},
++                                srcQuad,
++                                dstQuad,
++                                GrQuadAAFlags::kAll,
++                                &subset,
++                                SkMatrix::I(),
++                                nullptr);
++        checkNoRedPixels(dstSurface.get(), "TextureOp::Make FillRectOp fallback");
++    }
++
++    // 3. Device::drawEdgeAAImage() general FP path: non-AA paint with a color filter (forcing the
++    // FP path), cropped by an AA clip with nearest filtering and fractional src edges.
++    {
++        SkCanvas* canvas = dstSurface->getCanvas();
++        canvas->clear(SK_ColorBLACK);
++        canvas->save();
++        SkPaint cfPaint;
++        cfPaint.setColorFilter(SkColorFilters::LinearToSRGBGamma());
++        canvas->clipRect(SkRect::MakeLTRB(2.6f, 2.f, 4.3f, 30.f),
++                         SkClipOp::kIntersect,
++                         /*doAntiAlias=*/true);
++        canvas->drawImageRect(img,
++                              SkRect::MakeLTRB(0.6f, 0.6f, 63.4f, 63.4f),
++                              SkRect::MakeLTRB(2.58f, 1.f, 4.32f, 31.f),
++                              SkSamplingOptions(SkFilterMode::kNearest),
++                              &cfPaint,
++                              SkCanvas::kStrict_SrcRectConstraint);
++        canvas->restore();
++        checkNoRedPixels(dstSurface.get(), "drawEdgeAAImage general FP path");
++    }
++
++    // 4. Non-exact (SkBackingFit::kApprox) proxy paths with kFast_SrcRectConstraint, AA, and
++    // minification: clear a 65x64 kApprox surface (backed by 128x64) to red (which clears the full
++    // backing store via a load-op clear), then fill [0, 0, 65, 64] with blue using two sub-rects so
++    // attemptQuadOptimization does not promote a full-bounds draw into a full-backing-store clear.
++    {
++        auto approxSDC = skgpu::ganesh::SurfaceDrawContext::Make(
++                dContext,
++                GrColorType::kRGBA_8888,
++                nullptr,
++                SkBackingFit::kApprox,
++                SkISize::Make(65, 64),
++                SkSurfaceProps(),
++                "ApproxMinSDC",
++                1,
++                skgpu::Mipmapped::kNo,
++                skgpu::Protected::kNo,
++                kTopLeft_GrSurfaceOrigin);
++        if (approxSDC) {
++            REPORTER_ASSERT(reporter, !approxSDC->asSurfaceProxy()->isFunctionallyExact());
++            approxSDC->clear(SkPMColor4f{1.f, 0.f, 0.f, 1.f});
++            auto fillBlue = [&](const SkRect& r) {
++                GrPaint p;
++                p.setColor4f({0.f, 0.f, 1.f, 1.f});
++                approxSDC->drawRect(nullptr, std::move(p), GrAA::kNo, SkMatrix::I(), r);
++            };
++            fillBlue(SkRect::MakeLTRB(0.f, 0.f, 64.f, 64.f));
++            fillBlue(SkRect::MakeLTRB(64.f, 0.f, 65.f, 64.f));
++
++            // Use a srcRect inset by > 0.5 texels inside the 65x64 logical bounds so
++            // draw_texture() does not upgrade kFast to kStrict on srcRect.
++            const SkRect srcRect = SkRect::MakeLTRB(2.f, 2.f, 63.f, 62.f);
++            const SkRect dstRect = SkRect::MakeLTRB(2.58f, 1.f, 4.32f, 31.f);
++
++            SkSurfaceProps dmsaaProps(SkSurfaceProps::kDynamicMSAA_Flag, kUnknown_SkPixelGeometry);
++            auto dmsaaDstSurface = SkSurfaces::RenderTarget(
++                    dContext,
++                    skgpu::Budgeted::kYes,
++                    SkImageInfo::Make(16, 32, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
++                    /*sampleCount=*/1,
++                    kTopLeft_GrSurfaceOrigin,
++                    &dmsaaProps);
++
++            for (SkSurface* target : {dstSurface.get(), dmsaaDstSurface.get()}) {
++                if (!target) {
++                    continue;
++                }
++                const bool isDMSAA = (target == dmsaaDstSurface.get());
++                auto* targetSDC = skgpu::ganesh::TopDeviceSurfaceDrawContext(target->getCanvas());
++
++                // (a) SurfaceDrawContext::drawTexture with kFast (tests TextureOp::Make
++                // proxy-bounds subset and the DMSAA branch of SurfaceDrawContext::drawTexture).
++                target->getCanvas()->clear(SK_ColorBLACK);
++                targetSDC->drawTexture(nullptr,
++                                       approxSDC->readSurfaceView(),
++                                       kPremul_SkAlphaType,
++                                       GrSamplerState::Filter::kLinear,
++                                       GrSamplerState::MipmapMode::kNone,
++                                       SkBlendMode::kSrcOver,
++                                       {1.f, 1.f, 1.f, 1.f},
++                                       srcRect,
++                                       dstRect,
++                                       GrQuadAAFlags::kAll,
++                                       SkCanvas::kFast_SrcRectConstraint,
++                                       SkMatrix::I(),
++                                       nullptr);
++                checkNoRedPixels(target,
++                                 isDMSAA ? "drawTexture kApprox with kFast (DMSAA)"
++                                         : "drawTexture kApprox with kFast");
++
++                // (b) SurfaceDrawContext::drawTextureSet with kFast (tests TextureOpImpl batch
++                // constructor proxy-bounds subset).
++                target->getCanvas()->clear(SK_ColorBLACK);
++                GrTextureSetEntry entry{approxSDC->readSurfaceView(),
++                                        kPremul_SkAlphaType,
++                                        srcRect,
++                                        dstRect,
++                                        /*fDstClipQuad=*/nullptr,
++                                        /*fPreViewMatrix=*/nullptr,
++                                        {1.f, 1.f, 1.f, 1.f},
++                                        GrQuadAAFlags::kAll};
++                targetSDC->drawTextureSet(nullptr,
++                                          &entry,
++                                          /*cnt=*/1,
++                                          /*proxyRunCnt=*/1,
++                                          GrSamplerState::Filter::kLinear,
++                                          GrSamplerState::MipmapMode::kNone,
++                                          SkBlendMode::kSrcOver,
++                                          SkCanvas::kFast_SrcRectConstraint,
++                                          SkMatrix::I(),
++                                          nullptr,
++                                          /*setMayHavePersp=*/false);
++                checkNoRedPixels(target,
++                                 isDMSAA ? "drawTextureSet kApprox with kFast (DMSAA)"
++                                         : "drawTextureSet kApprox with kFast");
++            }
++        }
++    }
++
++    // 5. DMSAA destination surface with a non-AA clipRect and QuadAAFlags::kNone on the general FP
++    // path of Device::drawEdgeAAImage(): ensures !sdc->alwaysAntialias() is checked before
++    // Device::isClipAntiAliased() (which asserts !alwaysAntialias() on non-AA clip elements).
++    {
++        SkSurfaceProps dmsaaProps(SkSurfaceProps::kDynamicMSAA_Flag, kUnknown_SkPixelGeometry);
++        auto dmsaaDst = SkSurfaces::RenderTarget(
++                dContext,
++                skgpu::Budgeted::kYes,
++                SkImageInfo::Make(16, 32, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
++                /*sampleCount=*/1,
++                kTopLeft_GrSurfaceOrigin,
++                &dmsaaProps);
++        if (dmsaaDst) {
++            SkCanvas* canvas = dmsaaDst->getCanvas();
++            canvas->clear(SK_ColorBLACK);
++            canvas->save();
++            // Must be smaller than the device: a device-sized clip is discarded by ClipStack,
++            // leaving no non-AA element for isClipAntiAliased() to visit.
++            canvas->clipRect(
++                    SkRect::MakeLTRB(1, 1, 15, 31), SkClipOp::kIntersect, /*doAntiAlias=*/false);
++            SkPaint cfPaint;
++            cfPaint.setColorFilter(SkColorFilters::LinearToSRGBGamma());
++            SkCanvas::ImageSetEntry setEntry(img,
++                                             SkRect::MakeLTRB(2.f, 2.f, 62.f, 62.f),
++                                             SkRect::MakeLTRB(2.58f, 1.f, 4.32f, 31.f),
++                                             /*alpha=*/1.f,
++                                             SkCanvas::kNone_QuadAAFlags);
++            canvas->experimental_DrawEdgeAAImageSet(&setEntry,
++                                                    /*cnt=*/1,
++                                                    /*dstClips=*/nullptr,
++                                                    /*preViewMatrices=*/nullptr,
++                                                    SkSamplingOptions(SkFilterMode::kLinear),
++                                                    &cfPaint,
++                                                    SkCanvas::kStrict_SrcRectConstraint);
++            canvas->restore();
++            checkNoRedPixels(dmsaaDst.get(), "DMSAA non-AA clipRect with DrawEdgeAAImageSet");
++        }
++    }
++}
++
+ 
