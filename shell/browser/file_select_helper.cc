@@ -390,10 +390,6 @@ void FileSelectHelper::RunFileChooserOnUIThread(
     FileChooserParamsPtr params) {
   DCHECK(params);
 
-#if BUILDFLAG(IS_LINUX)
-  file_dialog::GetRequiredPortalVersion();
-#endif
-
   select_file_dialog_ = ui::SelectFileDialog::Create(this, nullptr);
   if (!select_file_dialog_.get())
     return;
@@ -427,6 +423,12 @@ void FileSelectHelper::RunFileChooserOnUIThread(
   // any) is not valid since the user can take unbounded time to choose the
   // file.
   base::HangWatcher::InvalidateActiveExpectations();
+
+#if BUILDFLAG(IS_LINUX)
+  // The portal version is checked when the dialog is shown, not when it is
+  // created.
+  file_dialog::GetRequiredPortalVersion();
+#endif
 
   select_file_dialog_->SelectFile(
       dialog_type_, params->title, default_file_path, select_file_types_.get(),

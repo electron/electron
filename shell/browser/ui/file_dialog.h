@@ -97,7 +97,7 @@ uint32_t ApplyRequiredPortalVersion();
 
 // Applies the switch once more on its first call, as an app may have appended
 // it since startup, and keeps that value from then on. The dialogs above call
-// this; anything else here that creates a ui::SelectFileDialog has to call it
+// this; anything else here that shows a ui::SelectFileDialog has to call it
 // first.
 uint32_t GetRequiredPortalVersion();
 #endif
