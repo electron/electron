@@ -1,0 +1,637 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Slobodan Pejic <slobodan@chromium.org>
+Date: Tue, 1 Dec 2026 15:37:58 -0800
+Subject: [M156] Guard PaymentRequest re-entrant teardown and tear down on
+ discard
+
+Original change's description:
+> Guard PaymentRequest re-entrant teardown and tear down on discard
+>
+> When a Payment Handler responds, PaymentRequestDialogView hides the
+> handler's WebView (via ShowProcessingSpinner() or ShowErrorMessage()).
+> Hiding that opaque Aura window can synchronously transition an occluded
+> merchant tab to VISIBLE via WindowOcclusionTracker and trigger a
+> synchronous early RenderFrameHost swap when NavigationController has
+> needs_reload_ set (for example after kWebContentsDiscard or a crashed
+> subframe on a hidden tab). That synchronously destroys PaymentRequest
+> and ServiceWorkerPaymentApp while both are still on the call stack.
+>
+> Fix the synchronous re-entrancy hazards:
+> - Guard PaymentRequest::OnPaymentResponseAvailable() with a WeakPtr
+>   across delegate_->ShowProcessingSpinner().
+> - Clear ServiceWorkerPaymentApp::delegate_ via std::exchange before
+>   invoking OnInstrumentDetailsReady/Error in OnPaymentAppResponse().
+> - Guard PaymentRequestDialogView::ShowErrorMessage(),
+>   ResizeDialogWindow(), and HideProcessingSpinner() against re-entrant
+>   teardown across view_stack_->Push().
+>
+> Also prevent zombie PaymentRequests on discarded documents under
+> kWebContentsDiscard (which preserves the active RenderFrameHost and its
+> DocumentServices until reload):
+> - Override PaymentRequest::WasDiscarded() to record ABORT_REASON_OTHER
+>   and tear down via ResetAndDeleteThis() when WebContents::WasDiscarded()
+>   is true.
+> - Reject new PaymentRequests in CreatePaymentRequest() and
+>   PaymentRequest::Init() when the hosting WebContents was already
+>   discarded.
+>
+> Bug: 590196550
+> Change-Id: I012fc4112c63690aefc826f820bdf569820ba87d
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8868666
+> Auto-Submit: Slobodan Pejic <slobodan@chromium.org>
+> Reviewed-by: Jayden Nikifork <nikifork@google.com>
+> Commit-Queue: Slobodan Pejic <slobodan@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1756007}
+
+(cherry picked from commit ec77c9e0a38437c56c4932774610d1a0d9c10ee1)
+
+Bug: 590972662,590196550
+Change-Id: I012fc4112c63690aefc826f820bdf569820ba87d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8867576
+Reviewed-by: Darwin Yang <darwinyang@chromium.org>
+Reviewed-by: Slobodan Pejic <slobodan@chromium.org>
+Commit-Queue: Slobodan Pejic <slobodan@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2519}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y): in
+PaymentRequestDialogView::ShowErrorMessage() the post-Push() weak-pointer
+guard is inserted directly before HideProcessingSpinner(), because the
+kPaymentRequestMandatoryPaymentAppUi resize block that follows it
+upstream does not exist on this branch. All other hunks apply as-is.
+
+diff --git a/chrome/browser/payments/payment_request_factory.cc b/chrome/browser/payments/payment_request_factory.cc
+index 68313c3b713e3a6da467709969e4ebb991efadc4..ee2ebc0eb667b19c1b89dc54de1e3362ae820ded 100644
+--- a/chrome/browser/payments/payment_request_factory.cc
++++ b/chrome/browser/payments/payment_request_factory.cc
+@@ -14,6 +14,7 @@
+ #include "components/payments/core/payment_request_metrics.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
+ #include "mojo/public/cpp/bindings/message.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-shared.h"
+ 
+@@ -71,6 +72,15 @@ void CreatePaymentRequest(
+     return;
+   }
+ 
++  content::WebContents* web_contents =
++      content::WebContents::FromRenderFrameHost(render_frame_host);
++  if (!web_contents || web_contents->WasDiscarded()) {
++    // Under kWebContentsDiscard, a discarded RenderFrameHost remains active
++    // until reload, and WasDiscarded() has already been notified. Reject new
++    // PaymentRequests on the discarded document.
++    return;
++  }
++
+   if (!render_frame_host->IsFeatureEnabled(
+           network::mojom::PermissionsPolicyFeature::kPayment)) {
+     mojo::ReportBadMessage("Permissions policy blocks Payment");
+diff --git a/chrome/browser/ui/views/payments/payment_request_dialog_view.cc b/chrome/browser/ui/views/payments/payment_request_dialog_view.cc
+index 463cdc0e830af6fb401d97f5758ec25585236f0d..746964fd5c8f7a6e0d3595866b258430aa3709f7 100644
+--- a/chrome/browser/ui/views/payments/payment_request_dialog_view.cc
++++ b/chrome/browser/ui/views/payments/payment_request_dialog_view.cc
+@@ -170,16 +170,26 @@ void PaymentRequestDialogView::CloseDialog() {
+ }
+ 
+ void PaymentRequestDialogView::ShowErrorMessage() {
+-  if (being_closed_ || !request_->spec()) {
++  if (being_closed_ || !request_ || !request_->spec()) {
+     return;
+   }
+ 
++  // Pushing with `animate = false` synchronously hides covered sheets
++  // (including any Payment Handler WebView). Hiding that opaque Aura window
++  // synchronously recomputes occlusion, which can transition a discarded or
++  // needs-reload merchant tab to VISIBLE and tear down `request_` (and, when
++  // widget close is synchronous, this dialog) before Push() returns.
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+   view_stack_->Push(CreateViewAndInstallController(
+                         std::make_unique<ErrorMessageViewController>(
+                             request_->spec(), request_->state(),
+                             weak_ptr_factory_.GetWeakPtr()),
+                         &controller_map_),
+                     /* animate = */ false);
++  if (!weak_this || being_closed_ || !request_) {
++    return;
++  }
++
+   HideProcessingSpinner();
+ 
+   if (observer_for_testing_) {
+@@ -539,6 +549,11 @@ void PaymentRequestDialogView::EditorViewUpdated() {
+ }
+ 
+ void PaymentRequestDialogView::HideProcessingSpinner() {
++  // OnDialogClosed() sets `being_closed_`; nothing remains to update or notify
++  // once the dialog is tearing down.
++  if (being_closed_) {
++    return;
++  }
+   throbber_->Stop();
+   // TODO(crbug.com/40894873): Instead of setting the throbber to invisible, can
+   // we destroy and remove it from the view when it's not being used?
+@@ -743,6 +758,12 @@ void PaymentRequestDialogView::OnOcclusionStateChanged(bool occluded) {
+ }
+ 
+ void PaymentRequestDialogView::ResizeDialogWindow() {
++  // Because CloseDialog() posts Widget::Close() asynchronously when
++  // kPaymentRequestMandatoryPaymentAppUi is enabled, `request_` can be
++  // destroyed before OnDialogClosed() runs.
++  if (!request_) {
++    return;
++  }
+   content::WebContents* const web_contents = request_->web_contents();
+   if (GetWidget() && web_contents) {
+     constrained_window::UpdateWebContentsModalDialogPosition(
+diff --git a/components/payments/content/payment_request.cc b/components/payments/content/payment_request.cc
+index bd4bb14a64717f6fcd327bf660bf36764fa57e60..a9c9fd8a74bbb559574407429e8b2d70c91c2a55 100644
+--- a/components/payments/content/payment_request.cc
++++ b/components/payments/content/payment_request.cc
+@@ -174,6 +174,12 @@ void PaymentRequest::Init(
+     return;
+   }
+ 
++  if (!web_contents() || web_contents()->WasDiscarded()) {
++    RecordFirstAbortReason(JourneyLogger::ABORT_REASON_OTHER);
++    ResetAndDeleteThis();
++    return;
++  }
++
+   journey_logger_.RecordCheckoutStep(
+       JourneyLogger::CheckoutFunnelStep::kInitiated);
+   is_initialized_ = true;
+@@ -892,8 +898,16 @@ void PaymentRequest::OnPaymentResponseAvailable(
+   // apps request a CVC, so they are always interactive at this point. A payment
+   // handler may elect to be non-interactive by not showing a confirmation page
+   // to the user.
+-  if (delegate_->IsInteractive())
++  if (delegate_->IsInteractive()) {
++    // ShowProcessingSpinner() can synchronously change view visibility and
++    // trigger re-entrant teardown of the document or WebContents, deleting
++    // `this`.
++    auto weak_this = weak_ptr_factory_.GetWeakPtr();
+     delegate_->ShowProcessingSpinner();
++    if (!weak_this) {
++      return;
++    }
++  }
+ 
+   client_->OnPaymentResponse(std::move(response));
+ }
+@@ -1050,6 +1064,21 @@ void PaymentRequest::ReadyToCommitNavigation(
+                              : JourneyLogger::ABORT_REASON_MERCHANT_NAVIGATION);
+ }
+ 
++void PaymentRequest::WasDiscarded() {
++  // WebContentsImpl::Discard() notifies observers even when
++  // FrameTree::Discard() declines the discard (e.g., pending-commit
++  // navigation), leaving WebContents::WasDiscarded() false.
++  if (!web_contents() || !web_contents()->WasDiscarded()) {
++    return;
++  }
++  // Under kWebContentsDiscard, discarding a tab preserves the RenderFrameHost
++  // and its DocumentServices until the next reload. Tear down the
++  // PaymentRequest immediately so it and its dialog cannot outlive the
++  // discarded document.
++  RecordFirstAbortReason(JourneyLogger::ABORT_REASON_OTHER);
++  ResetAndDeleteThis();
++}
++
+ void PaymentRequest::WillBeDestroyed(
+     content::DocumentServiceDestructionReason reason) {
+   switch (reason) {
+diff --git a/components/payments/content/payment_request.h b/components/payments/content/payment_request.h
+index 8220db11bb846bfcef18346df7e4c56735c5f368..fff378d464dc9da8453d5f1c31d7d553758eac38 100644
+--- a/components/payments/content/payment_request.h
++++ b/components/payments/content/payment_request.h
+@@ -46,7 +46,8 @@ enum class SPCTransactionMode;
+ // been used to track the lifetime of the RenderFrameHost, which is now done by
+ // DocumentService. Instead, the WebContentsObserver is used to watch for
+ // navigations that would destroy this object's document _in the future_ in
+-// order to record metrics.
++// order to record metrics, and for WebContents discard (which under
++// kWebContentsDiscard preserves the RenderFrameHost until reload).
+ class PaymentRequest : public content::DocumentService<mojom::PaymentRequest>,
+                        public PaymentHandlerHost::Delegate,
+                        public PaymentRequestSpec::Observer,
+@@ -110,6 +111,7 @@ class PaymentRequest : public content::DocumentService<mojom::PaymentRequest>,
+   // WebContentsObserver:
+   void ReadyToCommitNavigation(
+       content::NavigationHandle* navigation_handle) override;
++  void WasDiscarded() override;
+ 
+   // PaymentRequestState::Delegate:
+   void OnPaymentResponseAvailable(mojom::PaymentResponsePtr response) override;
+diff --git a/components/payments/content/payment_request_unittest.cc b/components/payments/content/payment_request_unittest.cc
+index 21d8a88edfc53e9358affab99f9fee19fa2d2022..b7f5e00111930482758e3438a69557e04ee76552 100644
+--- a/components/payments/content/payment_request_unittest.cc
++++ b/components/payments/content/payment_request_unittest.cc
+@@ -8,45 +8,42 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/functional/callback_helpers.h"
++#include "base/notreached.h"
+ #include "base/test/bind.h"
++#include "base/test/metrics/histogram_tester.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "components/autofill/core/browser/data_manager/test_personal_data_manager.h"
+ #include "components/payments/content/mock_content_payment_request_delegate.h"
+ #include "components/payments/content/payment_request_display_manager.h"
++#include "components/payments/core/payment_request_metrics.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_features.h"
+ #include "content/public/test/test_renderer_host.h"
++#include "mojo/public/cpp/bindings/receiver.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "mojo/public/cpp/test_support/test_utils.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/blink/public/mojom/payments/payment_request.mojom-test-utils.h"
+ #include "third_party/blink/public/mojom/payments/payment_request.mojom.h"
+ 
+ namespace payments {
+ namespace {
+ 
+-class PaymentRequestValidationTest : public content::RenderViewHostTestHarness,
+-                                     public testing::WithParamInterface<bool> {
++class PaymentRequestTestBase : public content::RenderViewHostTestHarness {
+  protected:
+-  PaymentRequestValidationTest() = default;
+-  ~PaymentRequestValidationTest() override = default;
++  PaymentRequestTestBase() = default;
++  ~PaymentRequestTestBase() override = default;
+ 
+   void SetUp() override {
+     content::RenderViewHostTestHarness::SetUp();
+-    if (IsSecurePaymentConfirmationEnabled()) {
+-      scoped_features_.InitAndEnableFeature(
+-          ::features::kSecurePaymentConfirmation);
+-    } else {
+-      scoped_features_.InitAndDisableFeature(
+-          ::features::kSecurePaymentConfirmation);
+-    }
+     personal_data_manager_.test_address_data_manager()
+         .SetAutofillProfileEnabled(false);
+     NavigateAndCommit(page_url_);
+   }
+ 
+-  bool IsSecurePaymentConfirmationEnabled() const { return GetParam(); }
+-
+   std::unique_ptr<testing::NiceMock<MockContentPaymentRequestDelegate>>
+   CreateMockDelegate() {
+     auto delegate = std::make_unique<
+@@ -66,6 +63,41 @@ class PaymentRequestValidationTest : public content::RenderViewHostTestHarness,
+     return delegate;
+   }
+ 
++  mojom::PaymentDetailsPtr CreateDummyDetails() {
++    auto details = mojom::PaymentDetails::New();
++    details->id = "12345";
++    details->total = mojom::PaymentItem::New();
++    details->total->label = "Total";
++    details->total->amount = mojom::PaymentCurrencyAmount::New();
++    details->total->amount->currency = "USD";
++    details->total->amount->value = "1.00";
++    return details;
++  }
++
++  const GURL page_url_{"https://a.com"};
++  autofill::TestPersonalDataManager personal_data_manager_;
++  PaymentRequestDisplayManager display_manager_;
++};
++
++class PaymentRequestValidationTest : public PaymentRequestTestBase,
++                                     public testing::WithParamInterface<bool> {
++ protected:
++  PaymentRequestValidationTest() = default;
++  ~PaymentRequestValidationTest() override = default;
++
++  void SetUp() override {
++    if (IsSecurePaymentConfirmationEnabled()) {
++      scoped_features_.InitAndEnableFeature(
++          ::features::kSecurePaymentConfirmation);
++    } else {
++      scoped_features_.InitAndDisableFeature(
++          ::features::kSecurePaymentConfirmation);
++    }
++    PaymentRequestTestBase::SetUp();
++  }
++
++  bool IsSecurePaymentConfirmationEnabled() const { return GetParam(); }
++
+   mojom::PaymentMethodDataPtr CreateSpcMethodData() {
+     auto spc_method = mojom::PaymentMethodData::New();
+     spc_method->supported_method = "secure-payment-confirmation";
+@@ -89,20 +121,6 @@ class PaymentRequestValidationTest : public content::RenderViewHostTestHarness,
+     return spc_method;
+   }
+ 
+-  mojom::PaymentDetailsPtr CreateDummyDetails() {
+-    auto details = mojom::PaymentDetails::New();
+-    details->id = "12345";
+-    details->total = mojom::PaymentItem::New();
+-    details->total->label = "Total";
+-    details->total->amount = mojom::PaymentCurrencyAmount::New();
+-    details->total->amount->currency = "USD";
+-    details->total->amount->value = "1.00";
+-    return details;
+-  }
+-
+-  const GURL page_url_{"https://a.com"};
+-  autofill::TestPersonalDataManager personal_data_manager_;
+-  PaymentRequestDisplayManager display_manager_;
+   base::test::ScopedFeatureList scoped_features_;
+ };
+ 
+@@ -332,7 +350,136 @@ TEST_P(PaymentRequestValidationTest,
+   EXPECT_FALSE(weak_request);
+ }
+ 
++class MockPaymentRequestClient
++    : public mojom::PaymentRequestClientInterceptorForTesting {
++ public:
++  mojom::PaymentRequestClient* GetForwardingInterface() override {
++    NOTREACHED();
++  }
++  MOCK_METHOD(void,
++              OnPaymentResponse,
++              (mojom::PaymentResponsePtr response),
++              (override));
++};
++
++// Tests that OnPaymentResponseAvailable handles synchronous teardown of the
++// hosting document / WebContents (and therefore PaymentRequest) during
++// ShowProcessingSpinner() without dereferencing freed memory or notifying the
++// client.
++TEST_P(PaymentRequestValidationTest,
++       OnPaymentResponseAvailableWithSynchronousWebContentsDestruction) {
++  auto delegate = CreateMockDelegate();
++  auto* delegate_ptr = delegate.get();
++
++  mojo::Remote<mojom::PaymentRequest> payment_request;
++  PaymentRequest* request = new PaymentRequest(
++      std::move(delegate), payment_request.BindNewPipeAndPassReceiver());
++  base::WeakPtr<PaymentRequest> weak_request = request->GetWeakPtr();
++
++  MockPaymentRequestClient mock_client;
++  mojo::Receiver<mojom::PaymentRequestClient> client_receiver(&mock_client);
++
++  std::vector<mojom::PaymentMethodDataPtr> method_data;
++  method_data.push_back(CreateSpcMethodData());
++
++  payment_request->Init(client_receiver.BindNewPipeAndPassRemote(),
++                        std::move(method_data), CreateDummyDetails(),
++                        mojom::PaymentOptions::New());
++  payment_request.FlushForTesting();
++  ASSERT_TRUE(weak_request);
++
++  ON_CALL(*delegate_ptr, IsInteractive()).WillByDefault(testing::Return(true));
++  EXPECT_CALL(*delegate_ptr, ShowProcessingSpinner()).WillOnce([this] {
++    DeleteContents();
++  });
++  EXPECT_CALL(mock_client, OnPaymentResponse).Times(0);
++
++  mojom::PaymentResponsePtr response = mojom::PaymentResponse::New();
++  response->method_name = "https://a.com";
++  response->stringified_details = "{}";
++  response->payer = mojom::PayerDetail::New();
++  request->OnPaymentResponseAvailable(std::move(response));
++  client_receiver.FlushForTesting();
++
++  EXPECT_FALSE(weak_request);
++}
++
+ INSTANTIATE_TEST_SUITE_P(All, PaymentRequestValidationTest, testing::Bool());
+ 
++class PaymentRequestDiscardTest : public PaymentRequestTestBase {
++ protected:
++  PaymentRequestDiscardTest() {
++    scoped_features_.InitAndEnableFeature(::features::kWebContentsDiscard);
++  }
++
++  std::vector<mojom::PaymentMethodDataPtr> CreateDummyMethodData() {
++    std::vector<mojom::PaymentMethodDataPtr> method_data;
++    auto method = mojom::PaymentMethodData::New();
++    method->supported_method = "https://a.com";
++    method->stringified_data = "{}";
++    method_data.push_back(std::move(method));
++    return method_data;
++  }
++
++ private:
++  base::test::ScopedFeatureList scoped_features_;
++};
++
++// Tests that discarding the hosting WebContents under kWebContentsDiscard
++// immediately destroys the PaymentRequest, closes its dialog, and records
++// kAbortedOther.
++TEST_F(PaymentRequestDiscardTest, WasDiscardedDestroysPaymentRequest) {
++  base::HistogramTester histogram_tester;
++  auto delegate = CreateMockDelegate();
++  auto* delegate_ptr = delegate.get();
++
++  mojo::Remote<mojom::PaymentRequest> payment_request;
++  PaymentRequest* request = new PaymentRequest(
++      std::move(delegate), payment_request.BindNewPipeAndPassReceiver());
++  base::WeakPtr<PaymentRequest> weak_request = request->GetWeakPtr();
++
++  mojo::PendingRemote<mojom::PaymentRequestClient> client_remote;
++  auto dummy_receiver = client_remote.InitWithNewPipeAndPassReceiver();
++
++  payment_request->Init(std::move(client_remote), CreateDummyMethodData(),
++                        CreateDummyDetails(), mojom::PaymentOptions::New());
++  payment_request.FlushForTesting();
++  ASSERT_TRUE(weak_request);
++
++  EXPECT_CALL(*delegate_ptr, CloseDialog()).Times(1);
++
++  web_contents()->Discard(base::NullCallback());
++
++  EXPECT_FALSE(weak_request);
++  histogram_tester.ExpectUniqueSample("PaymentRequest.Outcome",
++                                      PaymentRequestOutcome::kAbortedOther, 1);
++}
++
++// Tests that initializing a PaymentRequest on an already-discarded WebContents
++// immediately tears it down instead of keeping a zombie request alive.
++TEST_F(PaymentRequestDiscardTest,
++       InitOnAlreadyDiscardedWebContentsDestroysPaymentRequest) {
++  web_contents()->Discard(base::NullCallback());
++  ASSERT_TRUE(web_contents()->WasDiscarded());
++
++  base::HistogramTester histogram_tester;
++  auto delegate = CreateMockDelegate();
++  mojo::Remote<mojom::PaymentRequest> payment_request;
++  PaymentRequest* request = new PaymentRequest(
++      std::move(delegate), payment_request.BindNewPipeAndPassReceiver());
++  base::WeakPtr<PaymentRequest> weak_request = request->GetWeakPtr();
++
++  mojo::PendingRemote<mojom::PaymentRequestClient> client_remote;
++  auto dummy_receiver = client_remote.InitWithNewPipeAndPassReceiver();
++
++  payment_request->Init(std::move(client_remote), CreateDummyMethodData(),
++                        CreateDummyDetails(), mojom::PaymentOptions::New());
++  payment_request.FlushForTesting();
++
++  EXPECT_FALSE(weak_request);
++  histogram_tester.ExpectUniqueSample("PaymentRequest.Outcome",
++                                      PaymentRequestOutcome::kAbortedOther, 1);
++}
++
+ }  // namespace
+ }  // namespace payments
+diff --git a/components/payments/content/service_worker_payment_app.cc b/components/payments/content/service_worker_payment_app.cc
+index 2f60d7fe6ef2099e869b39a719a063ae2c84329f..204cf5d1324c1cf27c45701d697b621cdc6948dc 100644
+--- a/components/payments/content/service_worker_payment_app.cc
++++ b/components/payments/content/service_worker_payment_app.cc
+@@ -369,14 +369,19 @@ ServiceWorkerPaymentApp::CreatePaymentRequestEventData() {
+ 
+ void ServiceWorkerPaymentApp::OnPaymentAppResponse(
+     mojom::PaymentHandlerResponsePtr response) {
+-  if (!delegate_)
++  // Clear `delegate_` before notifying it, since the callback may
++  // synchronously destroy `this` (via PaymentRequest teardown).
++  base::WeakPtr<PaymentApp::Delegate> delegate =
++      std::exchange(delegate_, nullptr);
++  if (!delegate) {
+     return;
++  }
+ 
+   if (response->response_type ==
+       mojom::PaymentEventResponseType::PAYMENT_EVENT_SUCCESS) {
+     DCHECK(!response->method_name.empty());
+     DCHECK(!response->stringified_details.empty());
+-    delegate_->OnInstrumentDetailsReady(
++    delegate->OnInstrumentDetailsReady(
+         response->method_name, response->stringified_details,
+         PayerData(response->payer_name.value_or(""),
+                   response->payer_email.value_or(""),
+@@ -391,13 +396,11 @@ void ServiceWorkerPaymentApp::OnPaymentAppResponse(
+     DCHECK(response->payer_phone.value_or("").empty());
+     DCHECK(!response->shipping_address);
+     DCHECK(response->shipping_option.value_or("").empty());
+-    delegate_->OnInstrumentDetailsError(
++    delegate->OnInstrumentDetailsError(
+         response->response_type,
+         std::string(ConvertPaymentEventResponseTypeToErrorString(
+             response->response_type)));
+   }
+-
+-  delegate_ = nullptr;
+ }
+ 
+ bool ServiceWorkerPaymentApp::IsCompleteForPayment() const {
+diff --git a/components/payments/content/service_worker_payment_app_unittest.cc b/components/payments/content/service_worker_payment_app_unittest.cc
+index 4cdeca350630c93edf1a8764fc77675dd60027bf..eb1a5b46ba9fecd56b196cc29320d930e5928d7b 100644
+--- a/components/payments/content/service_worker_payment_app_unittest.cc
++++ b/components/payments/content/service_worker_payment_app_unittest.cc
+@@ -25,7 +25,8 @@
+ namespace payments {
+ 
+ class ServiceWorkerPaymentAppTest : public testing::Test,
+-                                    public PaymentRequestSpec::Observer {
++                                    public PaymentRequestSpec::Observer,
++                                    public PaymentApp::Delegate {
+  public:
+   ServiceWorkerPaymentAppTest() {
+     web_contents_ =
+@@ -43,6 +44,24 @@ class ServiceWorkerPaymentAppTest : public testing::Test,
+ 
+   void OnSpecUpdated() override {}
+ 
++  // PaymentApp::Delegate:
++  void OnInstrumentDetailsReady(const std::string& method_name,
++                                const std::string& stringified_details,
++                                const PayerData& payer_data) override {
++    on_instrument_details_ready_called_ = true;
++    if (destroy_app_on_delegate_callback_) {
++      ResetApp();
++    }
++  }
++
++  void OnInstrumentDetailsError(mojom::PaymentEventResponseType error,
++                                const std::string& error_message) override {
++    on_instrument_details_error_called_ = true;
++    if (destroy_app_on_delegate_callback_) {
++      ResetApp();
++    }
++  }
++
+   void SetUp() override {
+     mojom::PaymentDetailsPtr details = mojom::PaymentDetails::New();
+     mojom::PaymentItemPtr total = mojom::PaymentItem::New();
+@@ -182,6 +201,23 @@ class ServiceWorkerPaymentAppTest : public testing::Test,
+     return app_->GetCanMakePaymentEventSkippedForTesting();
+   }
+ 
++  void AttachSelfAsDelegate() {
++    app_->delegate_ = weak_ptr_factory_.GetWeakPtr();
++  }
++
++  void TriggerOnPaymentAppResponse(mojom::PaymentHandlerResponsePtr response) {
++    app_->OnPaymentAppResponse(std::move(response));
++  }
++
++  void ResetApp() {
++    icon_bitmap_ = nullptr;
++    app_.reset();
++  }
++
++  bool destroy_app_on_delegate_callback_ = false;
++  bool on_instrument_details_ready_called_ = false;
++  bool on_instrument_details_error_called_ = false;
++
+  private:
+   content::BrowserTaskEnvironment task_environment_;
+   content::TestBrowserContext browser_context_;
+@@ -334,4 +370,46 @@ TEST_F(ServiceWorkerPaymentAppTest, IsValidForModifier) {
+   EXPECT_FALSE(GetApp()->IsValidForModifier(/*method=*/"foo-bar"));
+ }
+ 
++// Tests that OnPaymentAppResponse() does not access freed members when
++// OnInstrumentDetailsReady() synchronously destroys the
++// ServiceWorkerPaymentApp.
++TEST_F(ServiceWorkerPaymentAppTest,
++       OnPaymentAppResponseSuccessWithSynchronousDestruction) {
++  CreateInstalledServiceWorkerPaymentApp(/*with_url_method=*/true);
++  destroy_app_on_delegate_callback_ = true;
++  AttachSelfAsDelegate();
++
++  mojom::PaymentHandlerResponsePtr response =
++      mojom::PaymentHandlerResponse::New();
++  response->response_type =
++      mojom::PaymentEventResponseType::PAYMENT_EVENT_SUCCESS;
++  response->method_name = "https://bobpay.test";
++  response->stringified_details = "{}";
++
++  TriggerOnPaymentAppResponse(std::move(response));
++
++  EXPECT_TRUE(on_instrument_details_ready_called_);
++  EXPECT_EQ(nullptr, GetApp());
++}
++
++// Tests that OnPaymentAppResponse() does not access freed members when
++// OnInstrumentDetailsError() synchronously destroys the
++// ServiceWorkerPaymentApp.
++TEST_F(ServiceWorkerPaymentAppTest,
++       OnPaymentAppResponseErrorWithSynchronousDestruction) {
++  CreateInstalledServiceWorkerPaymentApp(/*with_url_method=*/true);
++  destroy_app_on_delegate_callback_ = true;
++  AttachSelfAsDelegate();
++
++  mojom::PaymentHandlerResponsePtr response =
++      mojom::PaymentHandlerResponse::New();
++  response->response_type =
++      mojom::PaymentEventResponseType::PAYMENT_EVENT_REJECT;
++
++  TriggerOnPaymentAppResponse(std::move(response));
++
++  EXPECT_TRUE(on_instrument_details_error_called_);
++  EXPECT_EQ(nullptr, GetApp());
++}
++
+ }  // namespace payments

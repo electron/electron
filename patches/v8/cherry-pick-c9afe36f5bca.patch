@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pthier <pthier@chromium.org>
+Date: Tue, 27 Oct 2026 12:57:04 +0100
+Subject: [M156] [regexp] Clear padding after trimming in replace
+
+Original change's description:
+> [regexp] Clear padding after trimming in replace
+>
+> StringReplaceGlobalRegExpWithEmptyString didn't clear the padding after
+> trimming the answer to the final length.
+>
+> Fixed: 576957750
+> Change-Id: If5f6409fb1bfa6ee618b2f5bc9df1becfab9113d
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8669920
+> Commit-Queue: Jakob Linke <jgruber@chromium.org>
+> Auto-Submit: Patrick Thier <pthier@chromium.org>
+> Reviewed-by: Jakob Linke <jgruber@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#111224}
+
+(cherry picked from commit f4563ea8072a3f552d395236b3fb46ae4c39465c)
+
+Bug: 583015153,576957750
+Change-Id: If5f6409fb1bfa6ee618b2f5bc9df1becfab9113d
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8824464
+Reviewed-by: Patrick Thier <pthier@chromium.org>
+Reviewed-by: Jakob Linke <jgruber@chromium.org>
+Commit-Queue: Patrick Thier <pthier@chromium.org>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/15.6@{#138}
+Cr-Branched-From: b976f35da8356fcf4e5e176d1d810ba6a6f05718-refs/heads/15.6.75@{#1}
+Cr-Branched-From: a424b0597aab8e27f12ea4a700bae3961fa1a076-refs/heads/main@{#110135}
+
+diff --git a/src/runtime/runtime-regexp.cc b/src/runtime/runtime-regexp.cc
+index f511747729396e106c759565121ab0b27a375123..525f5f91df53a5b78af1105877a0af8b009b4175 100644
+--- a/src/runtime/runtime-regexp.cc
++++ b/src/runtime/runtime-regexp.cc
+@@ -831,6 +831,7 @@ StringReplaceGlobalRegExpWithEmptyString(
+   int delta = allocated_string_size - string_size;
+ 
+   answer->set_length(position);
++  answer->ClearPadding();
+   if (delta == 0) return *answer;
+ 
+   Address end_of_string = answer->address() + string_size;
+diff --git a/test/mjsunit/regress/regress-576957750.js b/test/mjsunit/regress/regress-576957750.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..178c066aa7adfe0f254d7209db2890e4664e53f3
+--- /dev/null
++++ b/test/mjsunit/regress/regress-576957750.js
+@@ -0,0 +1,11 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++let re = /\d/g;
++const replacer = { toString() { re.lastIndex = 0; return ""; } };
++function foo(subject) {
++  re.lastIndex = -1;
++  return subject.replace(re, replacer);
++}
++assertEquals('abcdefg', foo('abcdefg1234567'));

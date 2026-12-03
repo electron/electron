@@ -1,0 +1,318 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thomas Nguyen <tungnh@chromium.org>
+Date: Mon, 23 Nov 2026 23:56:41 -0800
+Subject: [M156] Notify UrlListManager observers on destruction
+
+PopupBlockerTabHelper and FramebustBlockTabHelper are owned by
+tabs::TabFeatures, which is torn down during tab close before the
+WebContents teardown that closes an open content setting bubble. The
+"Pop-ups blocked" and "Redirect blocked" bubble models observe the
+helpers' UrlListManager, so they can outlive the manager they observe.
+
+Add UrlListManager::Observer::OnUrlListManagerDestroying(), called from
+the manager's destructor, and have both bubble models stop observing in
+response. Also make the bubble models' OnListItemClicked() handle the
+tab helper no longer being available.
+
+(cherry picked from commit b3e0c169981773e1e839561cf2ca2198ba244829)
+
+Bug: 583313828
+Fixed: 588203610
+Change-Id: Ib1bc535e8acb48d0f58037b2ec22a04da74b8ec3
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8776927
+Reviewed-by: Andy Paicu <andypaicu@chromium.org>
+Reviewed-by: Charles Harrison <csharrison@chromium.org>
+Commit-Queue: Thomas Nguyen <tungnh@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1747927}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8847035
+Owners-Override: Daniel Yip <danielyip@google.com>
+Reviewed-by: Daniel Yip <danielyip@google.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2403}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y): this branch's
+ContentSettingFramebustBlockBubbleModel::OnListItemClicked() still
+looks up the helper through FramebustBlockTabHelper::FromWebContents()
+(there is no tabs::TabInterface accessor on M150), so the upstream
+null-check is applied to that accessor instead. The
+content_setting_bubble_model_browsertest.cc,
+framebust_block_browsertest.cc and browser_tests BUILD.gn hunks are
+omitted because their M156 test context does not exist here; the
+components/blocked_content and bubble-model changes are unchanged.
+
+diff --git a/chrome/browser/ui/content_settings/content_setting_bubble_model.cc b/chrome/browser/ui/content_settings/content_setting_bubble_model.cc
+index 8eea24851126af15b0e041d213a7305573121348..7183da7f67eafb0c0226258882bde23e2240c001 100644
+--- a/chrome/browser/ui/content_settings/content_setting_bubble_model.cc
++++ b/chrome/browser/ui/content_settings/content_setting_bubble_model.cc
+@@ -938,8 +938,10 @@ class ContentSettingPopupBubbleModel
+   // ContentSettingBubbleModel:
+   void CommitChanges() override;
+ 
+-  // PopupBlockerTabHelper::Observer:
++  // UrlListManager::Observer:
+   void BlockedUrlAdded(int32_t id, const GURL& url) override;
++  void OnUrlListManagerDestroying(
++      blocked_content::UrlListManager* manager) override;
+ 
+  private:
+   void OnListItemClicked(int index, const ui::Event& event) override;
+@@ -979,10 +981,18 @@ void ContentSettingPopupBubbleModel::BlockedUrlAdded(int32_t id,
+   AddListItem(CreateUrlListItem(id, url));
+ }
+ 
++void ContentSettingPopupBubbleModel::OnUrlListManagerDestroying(
++    blocked_content::UrlListManager* manager) {
++  url_list_observation_.Reset();
++}
++
+ void ContentSettingPopupBubbleModel::OnListItemClicked(int index,
+                                                        const ui::Event& event) {
+   auto* helper =
+       blocked_content::PopupBlockerTabHelper::FromWebContents(web_contents());
++  if (!helper) {
++    return;
++  }
+   helper->ShowBlockedPopup(item_id_from_item_index(index),
+                            ui::DispositionFromEventFlags(event.flags()));
+   RemoveListItem(index);
+@@ -1716,8 +1726,16 @@ ContentSettingFramebustBlockBubbleModel::
+ void ContentSettingFramebustBlockBubbleModel::OnListItemClicked(
+     int index,
+     const ui::Event& event) {
+-  FramebustBlockTabHelper::FromWebContents(web_contents())
+-      ->OnBlockedUrlClicked(index);
++  auto* helper = FramebustBlockTabHelper::FromWebContents(web_contents());
++  if (!helper) {
++    return;
++  }
++  helper->OnBlockedUrlClicked(index);
++}
++
++void ContentSettingFramebustBlockBubbleModel::OnUrlListManagerDestroying(
++    blocked_content::UrlListManager* manager) {
++  url_list_observation_.Reset();
+ }
+ 
+ ContentSettingFramebustBlockBubbleModel*
+diff --git a/chrome/browser/ui/content_settings/content_setting_bubble_model.h b/chrome/browser/ui/content_settings/content_setting_bubble_model.h
+index 2a5891baac23a418679e0244ad9450f61909013e..d0dc7060e712c95fe05f97f34f26d4084d862aa8 100644
+--- a/chrome/browser/ui/content_settings/content_setting_bubble_model.h
++++ b/chrome/browser/ui/content_settings/content_setting_bubble_model.h
+@@ -660,6 +660,8 @@ class ContentSettingFramebustBlockBubbleModel
+ 
+   // UrlListManager::Observer:
+   void BlockedUrlAdded(int32_t id, const GURL& blocked_url) override;
++  void OnUrlListManagerDestroying(
++      blocked_content::UrlListManager* manager) override;
+ 
+  private:
+   ListItem CreateListItem(const GURL& url);
+diff --git a/components/blocked_content/BUILD.gn b/components/blocked_content/BUILD.gn
+index afe0eef872e7f21eccfd79718ac45c82520012f3..c17112a58b20e7d7963df48f6e27ff41d2648b33 100644
+--- a/components/blocked_content/BUILD.gn
++++ b/components/blocked_content/BUILD.gn
+@@ -76,6 +76,7 @@ source_set("unit_tests") {
+     "popup_blocker_tab_helper_unittest.cc",
+     "safe_browsing_triggered_popup_blocker_unittest.cc",
+     "subresource_filter_abusive_unittest.cc",
++    "url_list_manager_unittest.cc",
+   ]
+   deps = [
+     ":blocked_content",
+@@ -95,6 +96,7 @@ source_set("unit_tests") {
+     "//content/test:test_support",
+     "//net:test_support",
+     "//testing/gtest",
++    "//url",
+   ]
+   if (is_android) {
+     sources += [ "android/popup_blocked_message_delegate_unittest.cc" ]
+diff --git a/components/blocked_content/url_list_manager.cc b/components/blocked_content/url_list_manager.cc
+index f2d998d9dd71890f1e3997399912e6e6d08080d2..5e5dce4b5eac651b938346d52248a0fcaadd2d90 100644
+--- a/components/blocked_content/url_list_manager.cc
++++ b/components/blocked_content/url_list_manager.cc
+@@ -9,7 +9,11 @@ namespace blocked_content {
+ 
+ UrlListManager::UrlListManager() = default;
+ 
+-UrlListManager::~UrlListManager() = default;
++UrlListManager::~UrlListManager() {
++  for (auto& observer : observers_) {
++    observer.OnUrlListManagerDestroying(this);
++  }
++}
+ 
+ void UrlListManager::AddObserver(Observer* observer) {
+   observers_.AddObserver(observer);
+diff --git a/components/blocked_content/url_list_manager.h b/components/blocked_content/url_list_manager.h
+index 0abc30e4d1ab5a16ebf402cbcff3753ac8c2e9db..161d0cc2137c295c3cd9d84144fa6feda080584c 100644
+--- a/components/blocked_content/url_list_manager.h
++++ b/components/blocked_content/url_list_manager.h
+@@ -25,6 +25,13 @@ class UrlListManager {
+    public:
+     virtual ~Observer() = default;
+     virtual void BlockedUrlAdded(int32_t id, const GURL& url) = 0;
++
++    // Called when the UrlListManager is being destroyed. Observers must stop
++    // observing (e.g. reset their ScopedObservation) and must not touch the
++    // manager afterwards. The owning tab helper may be destroyed before UI
++    // surfaces that observe it (e.g. content setting bubbles), so observers
++    // that can outlive the manager must handle this.
++    virtual void OnUrlListManagerDestroying(UrlListManager* manager) {}
+   };
+ 
+   UrlListManager();
+diff --git a/components/blocked_content/url_list_manager_unittest.cc b/components/blocked_content/url_list_manager_unittest.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..b1b0f47fac427ca44a06aaa75536981f9d2b929f
+--- /dev/null
++++ b/components/blocked_content/url_list_manager_unittest.cc
+@@ -0,0 +1,148 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/blocked_content/url_list_manager.h"
++
++#include <cstdint>
++#include <memory>
++#include <vector>
++
++#include "base/scoped_observation.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "url/gurl.h"
++
++namespace blocked_content {
++namespace {
++
++// Observer that resets its ScopedObservation when the manager is destroyed,
++// mirroring what UI surfaces (e.g. content setting bubbles) that can outlive
++// the manager must do.
++class ResettingObserver : public UrlListManager::Observer {
++ public:
++  explicit ResettingObserver(UrlListManager* manager) {
++    observation_.Observe(manager);
++  }
++
++  // UrlListManager::Observer:
++  void BlockedUrlAdded(int32_t id, const GURL& url) override {
++    added_ids_.push_back(id);
++  }
++  void OnUrlListManagerDestroying(UrlListManager* manager) override {
++    ++destroying_count_;
++    destroying_manager_address_ = reinterpret_cast<uintptr_t>(manager);
++    EXPECT_TRUE(observation_.IsObservingSource(manager));
++    observation_.Reset();
++  }
++
++  bool IsObserving() const { return observation_.IsObserving(); }
++  int destroying_count() const { return destroying_count_; }
++  // The address is recorded as an integer instead of a raw_ptr because the
++  // manager is destroyed right after the notification.
++  uintptr_t destroying_manager_address() const {
++    return destroying_manager_address_;
++  }
++  const std::vector<int32_t>& added_ids() const { return added_ids_; }
++
++ private:
++  std::vector<int32_t> added_ids_;
++  int destroying_count_ = 0;
++  uintptr_t destroying_manager_address_ = 0;
++  base::ScopedObservation<UrlListManager, UrlListManager::Observer>
++      observation_{this};
++};
++
++// Observer that relies on the default (no-op) OnUrlListManagerDestroying and
++// unregisters manually before the manager goes away.
++class PassiveObserver : public UrlListManager::Observer {
++ public:
++  void BlockedUrlAdded(int32_t id, const GURL& url) override { ++added_; }
++  int added() const { return added_; }
++
++ private:
++  int added_ = 0;
++};
++
++TEST(UrlListManagerTest, NotifiesBlockedUrlAdded) {
++  auto manager = std::make_unique<UrlListManager>();
++  ResettingObserver observer(manager.get());
++
++  manager->NotifyObservers(1, GURL("https://a.test"));
++  manager->NotifyObservers(2, GURL("https://b.test"));
++
++  EXPECT_EQ((std::vector<int32_t>{1, 2}), observer.added_ids());
++  EXPECT_EQ(0, observer.destroying_count());
++}
++
++// Tests that an observer that outlives the manager is told about the
++// manager's destruction and can stop observing.
++TEST(UrlListManagerTest, ObserverOutlivingManagerIsNotifiedAndCanReset) {
++  auto manager = std::make_unique<UrlListManager>();
++  const uintptr_t manager_address = reinterpret_cast<uintptr_t>(manager.get());
++  auto observer = std::make_unique<ResettingObserver>(manager.get());
++  ASSERT_TRUE(observer->IsObserving());
++
++  manager.reset();
++
++  EXPECT_EQ(1, observer->destroying_count());
++  EXPECT_EQ(manager_address, observer->destroying_manager_address());
++  EXPECT_FALSE(observer->IsObserving());
++
++  // Destroying the observer after the manager must not touch the manager.
++  observer.reset();
++}
++
++TEST(UrlListManagerTest, AllObserversNotifiedWhileResettingDuringIteration) {
++  auto manager = std::make_unique<UrlListManager>();
++  ResettingObserver observer1(manager.get());
++  ResettingObserver observer2(manager.get());
++  ResettingObserver observer3(manager.get());
++
++  // Every observer removes itself from within the destruction notification;
++  // the iteration must still reach all of them exactly once.
++  manager.reset();
++
++  for (const ResettingObserver* observer :
++       {&observer1, &observer2, &observer3}) {
++    EXPECT_EQ(1, observer->destroying_count());
++    EXPECT_FALSE(observer->IsObserving());
++  }
++}
++
++TEST(UrlListManagerTest, RemovedObserverIsNotNotifiedOfDestruction) {
++  auto manager = std::make_unique<UrlListManager>();
++  auto observer = std::make_unique<ResettingObserver>(manager.get());
++  ResettingObserver remaining(manager.get());
++
++  // An observer destroyed before the manager unregisters itself normally.
++  observer.reset();
++  manager->NotifyObservers(7, GURL("https://c.test"));
++  manager.reset();
++
++  EXPECT_EQ((std::vector<int32_t>{7}), remaining.added_ids());
++  EXPECT_EQ(1, remaining.destroying_count());
++}
++
++TEST(UrlListManagerTest, DefaultDestroyingNotificationIsNoOp) {
++  auto manager = std::make_unique<UrlListManager>();
++  PassiveObserver passive;
++  ResettingObserver resetting(manager.get());
++  manager->AddObserver(&passive);
++
++  manager->NotifyObservers(3, GURL("https://d.test"));
++  EXPECT_EQ(1, passive.added());
++
++  // The passive observer does not override OnUrlListManagerDestroying(); the
++  // manager must still notify everyone else.
++  manager.reset();
++  EXPECT_EQ(1, resetting.destroying_count());
++}
++
++TEST(UrlListManagerTest, ManagerWithoutObserversDestroysCleanly) {
++  auto manager = std::make_unique<UrlListManager>();
++  manager->NotifyObservers(1, GURL("https://e.test"));
++  manager.reset();
++}
++
++}  // namespace
++}  // namespace blocked_content

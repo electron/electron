@@ -1,0 +1,198 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Ding <alanding@chromium.org>
+Date: Mon, 23 Nov 2026 13:40:16 -0800
+Subject: [M156] [optimization_guide] Defer SetInput() callbacks to avoid UAF
+
+Original change's description:
+> [optimization_guide] Defer SetInput() callbacks to avoid UAF
+>
+> AIManager binds ownership of a pending OnDeviceSession into its
+> SetInput() callback, causing a use-after-free if SessionImpl or
+> OnDeviceContext runs or drops that callback with `this` still on the
+> stack, and hanging/leaking if GetOrCreateSession() has an empty input
+> context or the service disconnects mid-prefill.
+>
+> Wrap non-null callbacks with base::BindPostTaskToCurrentDefault() in
+> SessionImpl::AddContextImpl() (adding one task hop rather than brittle
+> per-branch ordering alone), read `feature_` before running callbacks,
+> and resolve `callback_` on empty input or session/client disconnect.
+>
+> Fixed: 570347667, 562796602
+> Test: components_unittests --gtest_filter=SessionImplTest.SetInput*
+> Cq-Exclude-Trybots: luci.chrome.try:optimization_guide-win64
+> Change-Id: I0c4cc79bacb3114ee0f34c8ee56a9406a3fb22bf
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8821456
+> Reviewed-by: Mike Wittman <wittman@chromium.org>
+> Commit-Queue: Alan Ding <alanding@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1747440}
+
+(cherry picked from commit ca9dfbc33011bf87313b8fb346c57f68f3d3f96f)
+
+Bug: 587681029,570347667,562796602
+Change-Id: I0c4cc79bacb3114ee0f34c8ee56a9406a3fb22bf
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8846003
+Reviewed-by: Mike Wittman <wittman@chromium.org>
+Commit-Queue: Alan Ding <alanding@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2396}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y): the
+session_impl_unittest.cc hunks are omitted because that test file
+does not exist on this branch; the production changes in
+on_device_context.{h,cc}, session_impl.cc and
+on_device_capability.h are unchanged.
+
+diff --git a/components/optimization_guide/core/model_execution/on_device_capability.h b/components/optimization_guide/core/model_execution/on_device_capability.h
+index 6a083576b61ea6921d69b4f45e2b482a9163b104..d512ef5cba138173cabe7a1d9670a95e19a8be8d 100644
+--- a/components/optimization_guide/core/model_execution/on_device_capability.h
++++ b/components/optimization_guide/core/model_execution/on_device_capability.h
+@@ -250,7 +250,8 @@ class OnDeviceSession {
+   // for use in later prompt templates based on the request. Calling this will
+   // cancel any ongoing executions and invoke their 'callback' methods with
+   // the 'kCancelled' error. `callback` will be called with either the number
+-  // of tokens processed from `request` or an error.
++  // of tokens processed from `request` or an error, and may safely destroy
++  // `this` session.
+   using SetInputCallback =
+       base::OnceCallback<void(base::expected<size_t, OnDeviceError>)>;
+   virtual void SetInput(MultimodalMessage request,
+diff --git a/components/optimization_guide/core/model_execution/on_device_context.cc b/components/optimization_guide/core/model_execution/on_device_context.cc
+index 68260695b29af8735260e3cc2f95c8731c96a5e6..b4d335b13dc2f9d6c3e0247b2b243749b8ccf380 100644
+--- a/components/optimization_guide/core/model_execution/on_device_context.cc
++++ b/components/optimization_guide/core/model_execution/on_device_context.cc
+@@ -4,9 +4,11 @@
+ 
+ #include "components/optimization_guide/core/model_execution/on_device_context.h"
+ 
++#include "base/functional/bind.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/to_string.h"
++#include "base/types/expected.h"
+ #include "components/optimization_guide/core/model_execution/multimodal_message.h"
+ #include "components/optimization_guide/core/model_execution/on_device_capability.h"
+ #include "components/optimization_guide/core/optimization_guide_features.h"
+@@ -111,6 +113,8 @@ OnDeviceContext::OnDeviceContext(OnDeviceOptions opts,
+                                  mojom::OnDeviceFeature feature)
+     : opts_(std::move(opts)), feature_(feature) {
+   CHECK(opts_.session_params.sampling_params.has_value());
++  clients_.set_disconnect_handler(base::BindRepeating(
++      &OnDeviceContext::OnDisconnect, base::Unretained(this)));
+ }
+ OnDeviceContext::~OnDeviceContext() = default;
+ 
+@@ -160,11 +164,14 @@ OnDeviceContext::GetOrCreateSession() {
+   params->temperature = opts_.session_params.sampling_params->temperature;
+   opts_.model_client->StartSession(session_.BindNewPipeAndPassReceiver(),
+                                    std::move(params));
+-  session_.reset_on_disconnect();
++  session_.set_disconnect_handler(
++      base::BindOnce(&OnDeviceContext::OnDisconnect, base::Unretained(this)));
+   session_->SetPriority(priority_);
+   tokens_processed_ = 0;
+   if (input_->pieces.size() > 0) {
+     Append(input_->Clone());
++  } else if (callback_) {
++    std::move(callback_).Run(0);
+   }
+   return session_;
+ }
+@@ -189,7 +196,8 @@ std::unique_ptr<OnDeviceContext> OnDeviceContext::Clone() {
+   CloneSession(context->session_.BindNewPipeAndPassReceiver(),
+                /*logged_request=*/nullptr, /*ignore_context=*/false);
+   context->SetPriority(priority_);
+-  context->session_.reset_on_disconnect();
++  context->session_.set_disconnect_handler(base::BindOnce(
++      &OnDeviceContext::OnDisconnect, base::Unretained(context.get())));
+   return context;
+ }
+ 
+@@ -218,9 +226,23 @@ void OnDeviceContext::Append(on_device_model::mojom::InputPtr input) {
+   session_->Append(std::move(options), std::move(pending));
+ }
+ 
++void OnDeviceContext::OnDisconnect() {
++  session_.reset();
++  clients_.Clear();
++  tokens_processed_ = 0;
++  if (callback_) {
++    std::move(callback_).Run(base::unexpected(OnDeviceError::kGenericFailure));
++  }
++}
++
+ void OnDeviceContext::OnComplete(uint32_t tokens_processed) {
+   tokens_processed_ += tokens_processed;
+   clients_.Remove(clients_.current_receiver());
++  base::UmaHistogramCounts10000(
++      base::StrCat({"OptimizationGuide.ModelExecution."
++                    "OnDeviceContextTokensProcessed.",
++                    base::ToString(feature_)}),
++      tokens_processed);
+   if (clients_.empty() && callback_) {
+     // TODO(crbug.com/406585895): tokens_processed_ will not include tokens that
+     // were processed when this OnDeviceContext was created by calling Clone().
+@@ -228,11 +250,6 @@ void OnDeviceContext::OnComplete(uint32_t tokens_processed) {
+     // instead.
+     std::move(callback_).Run(tokens_processed_);
+   }
+-  base::UmaHistogramCounts10000(
+-      base::StrCat({"OptimizationGuide.ModelExecution."
+-                    "OnDeviceContextTokensProcessed.",
+-                    base::ToString(feature_)}),
+-      tokens_processed);
+ }
+ 
+ }  // namespace optimization_guide
+diff --git a/components/optimization_guide/core/model_execution/on_device_context.h b/components/optimization_guide/core/model_execution/on_device_context.h
+index 0ca62879c8b3a5b41d3806bfcfb32479283911ef..40e5752102db8d798039bed64e2ac99366f92125 100644
+--- a/components/optimization_guide/core/model_execution/on_device_context.h
++++ b/components/optimization_guide/core/model_execution/on_device_context.h
+@@ -93,6 +93,7 @@ class OnDeviceContext : public on_device_model::mojom::ContextClient {
+ 
+  private:
+   void Append(on_device_model::mojom::InputPtr input);
++  void OnDisconnect();
+ 
+   // on_device_model::mojom::ContextClient:
+   void OnComplete(uint32_t tokens_processed) override;
+diff --git a/components/optimization_guide/core/model_execution/session_impl.cc b/components/optimization_guide/core/model_execution/session_impl.cc
+index 8302706a4d022dd01d092c64e14a7996b4aaddbc..b4f19cc1b8d5198bee964fc4d6edf55d6db4942e 100644
+--- a/components/optimization_guide/core/model_execution/session_impl.cc
++++ b/components/optimization_guide/core/model_execution/session_impl.cc
+@@ -14,6 +14,7 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/to_string.h"
++#include "base/task/bind_post_task.h"
+ #include "base/time/time.h"
+ #include "base/timer/elapsed_timer.h"
+ #include "base/token.h"
+@@ -92,11 +93,14 @@ const TokenLimits& SessionImpl::GetTokenLimits() const {
+ 
+ void SessionImpl::SetInput(MultimodalMessage request,
+                            SetInputCallback callback) {
++  // `AddContextImpl()` may destroy `this` synchronously (e.g., via
++  // `on_device_execution_->Cancel()`, or if `BindPostTask` fails at shutdown).
++  const mojom::OnDeviceFeature feature = feature_;
+   const auto result = AddContextImpl(std::move(request), std::move(callback));
+   base::UmaHistogramEnumeration(
+       base::StrCat(
+           {"OptimizationGuide.ModelExecution.OnDeviceAddContextResult.",
+-           GetVariantName(feature_)}),
++           GetVariantName(feature)}),
+       result);
+ }
+ 
+@@ -109,8 +113,10 @@ SessionImpl::AddContextResult SessionImpl::AddContextImpl(
+     MultimodalMessage request,
+     SetInputCallback callback) {
+   if (callback) {
+-    callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+-        std::move(callback), base::unexpected(OnDeviceError::kCancelled));
++    // Never run or destroy `callback` on this stack, as it may own `this`.
++    callback = base::BindPostTaskToCurrentDefault(
++        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++            std::move(callback), base::unexpected(OnDeviceError::kCancelled)));
+   }
+   context_ = std::move(request);
+   context_start_time_ = base::TimeTicks::Now();

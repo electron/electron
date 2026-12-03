@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mingyu Lei <leimy@chromium.org>
+Date: Wed, 18 Nov 2026 00:25:56 -0800
+Subject: [M156] FSA: block remote desktop client-drive UNC paths on Windows
+
+Original change's description:
+> FSA: block remote desktop client-drive UNC paths on Windows
+>
+> Inside Windows Remote Desktop Services (RDP, Azure Virtual Desktop,
+> Windows 365, Hyper-V Enhanced Session, and Horizon TSDR) and Citrix HDX
+> Client Drive Mapping sessions, the client machine's drives and shared
+> folders are exposed via the \\tsclient and \\Client UNC redirectors.
+> Because "tsclient" and "Client" are valid DNS names and drive-letter
+> blocklist rules only match the session host's local drives, non-admin
+> redirected paths such as \\tsclient\C\Users\<user>\.ssh or
+> \\Client\C\Users\<user>\.bashrc were not caught by MaybeIsLocalUNCPath()
+> or ShouldBlockAccessToPath().
+>
+> Add "tsclient" and "client" to IsLocalUNCServer() so sensitive-entry
+> checks reject remote-session client-drive UNC paths (including case
+> variants, forward-slash UNC syntax, and trailing-dot FQDN forms).
+>
+> Fixed: 569370393
+> Change-Id: Iba30ac533d632f4432298dc3c190e4f958c87b49
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8774907
+> Reviewed-by: Fergal Daly <fergal@chromium.org>
+> Commit-Queue: Mingyu Lei <leimy@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1740232}
+
+(cherry picked from commit d036c0a1290b911cdafb00fed39ffc5fd6a1cfba)
+
+Bug: 584579130,569370393
+Change-Id: Iba30ac533d632f4432298dc3c190e4f958c87b49
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8829764
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2294}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y): applied on top of the
+IsLocalUNCServer() prerequisite
+(https://chromium-review.googlesource.com/c/chromium/src/+/8424981).
+The production hunk applies as-is; the unittest hunks are omitted
+because their M156 context does not exist here. Electron's own forked
+copy of IsLocalUNCServer() in shell/ receives the same change in a
+separate Electron-side commit.
+
+diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
+index 6a785b5fdea80f3f85a5478dfac54b30eacba1ee..b4ebe38904bba1d9b2fadd94e64788d20617eab3 100644
+--- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
++++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
+@@ -249,6 +249,9 @@ bool IsLocalUNCServer(base::FilePath::StringViewType server) {
+       FILE_PATH_LITERAL(".host"),
+       FILE_PATH_LITERAL("vboxsvr"),
+       FILE_PATH_LITERAL("vboxsrv"),
++      // Remote desktop client-drive redirectors (RDP/Horizon, Citrix HDX).
++      FILE_PATH_LITERAL("tsclient"),
++      FILE_PATH_LITERAL("client"),
+   };
+   for (const auto& candidate : kLocalServers) {
+     if (base::FilePath::CompareEqualIgnoreCase(server, candidate)) {
+@@ -259,8 +262,8 @@ bool IsLocalUNCServer(base::FilePath::StringViewType server) {
+ }
+ 
+ // Returns true if the path is a Universal Naming Convention (UNC) path pointing
+-// to a local system path, device namespace, WSL loopback redirector, or
+-// hypervisor host-share namespace.
++// to a local system path, device namespace, WSL loopback redirector,
++// hypervisor host-share namespace, or remote-session client drive redirector.
+ bool MaybeIsLocalUNCPath(const base::FilePath& path) {
+   if (!path.IsNetwork()) {
+     return false;

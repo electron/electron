@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Sun, 22 Nov 2026 20:49:53 -0800
+Subject: [M150-LTS][Autofill] Validate selected_option_text and selected_text
+ lengths
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+This CL adds the missing string length check for Autofill's
+FormFieldData::selected_text() and
+FormFieldData::selected_option_text().
+
+TAG=agy
+CONV=58320372-4c63-4beb-9b1a-c8492478a80c
+
+NO_IFTTT = This CL is to cherry-pick the patch to the M150 branch.
+
+(cherry picked from commit 8a6c1c939138a8e5360770c5f6566de5de40cba0)
+
+Bug: 578657256
+Change-Id: Ic197254b5c237df840ec7013ce2dcb376a6a6964
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8815143
+Reviewed-by: Dominic Battré <battre@chromium.org>
+Commit-Queue: Christoph Schwering <schwering@google.com>
+Cr-Original-Commit-Position: refs/heads/main@{#1745705}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8834162
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Reviewed-by: Christoph Schwering <schwering@google.com>
+Reviewed-by: Fahad Mansoor <fahadmansoor@google.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4651}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/components/autofill/core/browser/geo/country_names_for_locale.cc b/components/autofill/core/browser/geo/country_names_for_locale.cc
+index e25fea9bb4a2fc4ddba479636ea5340bb16ebfa6..9810fd5259d769f0258ba2e67c3cb593c4d133a4 100644
+--- a/components/autofill/core/browser/geo/country_names_for_locale.cc
++++ b/components/autofill/core/browser/geo/country_names_for_locale.cc
+@@ -20,6 +20,7 @@
+ #include "base/strings/string_util.h"
+ #include "base/strings/string_view_util.h"
+ #include "components/autofill/core/browser/geo/country_data.h"
++#include "components/autofill/core/common/autofill_constants.h"
+ #include "components/autofill/core/common/autofill_l10n_util.h"
+ #include "third_party/icu/source/common/unicode/locid.h"
+ #include "third_party/icu/source/common/unicode/utypes.h"
+@@ -102,13 +103,15 @@ CountryNamesForLocale::~CountryNamesForLocale() = default;
+ 
+ const std::string& CountryNamesForLocale::GetCountryCode(
+     std::u16string_view country_name) const {
+-  // As recommended[1] by ICU, initialize the buffer size to four times the
+-  // source string length.
+-  // [1] http://userguide.icu-project.org/collation/api#TOC-Examples
+-  if (!collator_) {
++  // Reject oversized inputs before allocating or calling ICU `getSortKey()`,
++  // which can overflow its internal 32-bit byte counter on huge strings.
++  if (!collator_ || country_name.size() > kMaxStringLength) {
+     return base::EmptyString();
+   }
+ 
++  // As recommended[1] by ICU, initialize the buffer size to four times the
++  // source string length.
++  // [1] http://userguide.icu-project.org/collation/api#TOC-Examples
+   auto buffer = base::HeapArray<uint8_t>::WithSize(country_name.size() * 4);
+   const std::string sort_key = GetSortKey(*collator_, country_name, buffer);
+   if (auto it = localized_names_.find(sort_key); it != localized_names_.end()) {
+diff --git a/components/autofill/core/common/autofill_data_validation.cc b/components/autofill/core/common/autofill_data_validation.cc
+index cd751e714a615d5a6b9a954a46dbbe9e461f6490..203bcac4e51b98188e7467200d237bd90b365a37 100644
+--- a/components/autofill/core/common/autofill_data_validation.cc
++++ b/components/autofill/core/common/autofill_data_validation.cc
+@@ -35,6 +35,9 @@ bool IsValidOption(const SelectOption& option) {
+ bool IsValidFormFieldData(const FormFieldData& field) {
+   return IsValidString16(field.label()) && IsValidString16(field.name()) &&
+          IsValidString16(field.value()) &&
++         field.selected_text().size() <= kMaxSelectedTextLength &&
++         (!field.selected_option_text().has_value() ||
++          IsValidString16(*field.selected_option_text())) &&
+          mojom::IsKnownEnumValue(field.form_control_type()) &&
+          (!field.IsSelectElement() || field.max_length() == 0) &&
+          IsValidString(field.autocomplete_attribute()) &&

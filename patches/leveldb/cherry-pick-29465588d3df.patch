@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: leveldb Team <no-reply@google.com>
+Date: Wed, 4 Nov 2026 15:56:34 +0000
+Subject: Prevent potential integer overflow when validating block entry
+ lengths.
+
+Avoids an unsigned integer overflow that could occur when adding non_shared and value_length from a corrupt file by checking the remaining buffer space in two steps instead of summing the lengths.
+
+PiperOrigin-RevId: 1013853426
+
+diff --git a/table/block.cc b/table/block.cc
+index 3b1525770b63d533a108469b7f64f75f61025a6d..742ced8307744e25ed3f9f84b5b33e362e9a1812 100644
+--- a/table/block.cc
++++ b/table/block.cc
+@@ -68,7 +68,8 @@ static inline const char* DecodeEntry(const char* p, const char* limit,
+     if ((p = GetVarint32Ptr(p, limit, value_length)) == nullptr) return nullptr;
+   }
+ 
+-  if (static_cast<uint32_t>(limit - p) < (*non_shared + *value_length)) {
++  if (static_cast<uint32_t>(limit - p) < *non_shared ||
++      static_cast<uint32_t>(limit - p) - *non_shared < *value_length) {
+     return nullptr;
+   }
+   return p;
+diff --git a/table/table_test.cc b/table/table_test.cc
+index aea0697624d3ad3ac4e2385ac39d62307f6f88e3..6788e305509d5b1ae16d97fb36707b0218104fb9 100644
+--- a/table/table_test.cc
++++ b/table/table_test.cc
+@@ -19,6 +19,7 @@
+ #include "table/block.h"
+ #include "table/block_builder.h"
+ #include "table/format.h"
++#include "util/coding.h"
+ #include "util/random.h"
+ #include "util/testutil.h"
+ 
+@@ -639,6 +640,29 @@ TEST_F(Harness, ZeroRestartPointsInBlock) {
+   delete iter;
+ }
+ 
++TEST_F(Harness, CorruptedBlockEntryLengthOverflow) {
++  std::string data;
++  PutVarint32(&data, 0);           // shared = 0
++  PutVarint32(&data, 1);           // non_shared = 1
++  PutVarint32(&data, 0xffffffff);  // value_length = UINT32_MAX (wraps with 1)
++  data.push_back('a');             // 1 key byte so limit - p == 1
++  PutFixed32(&data, 0);            // restart[0] = 0
++  PutFixed32(&data, 1);            // num_restarts = 1
++
++  BlockContents contents;
++  contents.data = Slice(data);
++  contents.cachable = false;
++  contents.heap_allocated = false;
++  Block block(contents);
++  Iterator* iter = block.NewIterator(BytewiseComparator());
++
++  iter->SeekToFirst();
++  EXPECT_FALSE(iter->Valid());
++  EXPECT_TRUE(iter->status().IsCorruption());
++
++  delete iter;
++}
++
+ // Test the empty key
+ TEST_F(Harness, SimpleEmptyKey) {
+   for (int i = 0; i < kNumTestArgs; i++) {
