@@ -69,6 +69,10 @@ Menu::~Menu() {
   RemoveModelObserver();
 }
 
+void Menu::Dispose() {
+  model_->ClearItemStateSubscriptions();
+}
+
 void Menu::Trace(cppgc::Visitor* visitor) const {
   gin::Wrappable<Menu>::Trace(visitor);
   visitor->Trace(parent_);

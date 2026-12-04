@@ -22,6 +22,7 @@
 #include "ui/base/mojom/menu_source_type.mojom-forward.h"
 #include "v8/include/cppgc/garbage-collected.h"
 #include "v8/include/cppgc/member.h"
+#include "v8/include/cppgc/prefinalizer.h"
 #include "v8/include/v8-traced-handle.h"
 
 #if BUILDFLAG(IS_MAC)
@@ -49,6 +50,8 @@ class Menu : public gin::Wrappable<Menu>,
              public gin_helper::Constructible<Menu>,
              public ElectronMenuModel::Delegate,
              private ElectronMenuModel::Observer {
+  CPPGC_USING_PRE_FINALIZER(Menu, Dispose);
+
  public:
   static Menu* New(gin::Arguments* args);
 
@@ -169,6 +172,7 @@ class Menu : public gin::Wrappable<Menu>,
   void OnMenuWillShow() override;
 
  private:
+  void Dispose();
   int GenerateGroupId(int pos);
 
   std::unique_ptr<ElectronMenuModel> model_;
