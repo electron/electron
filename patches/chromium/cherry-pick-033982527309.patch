@@ -26,7 +26,7 @@ Commit-Queue: Devlin Cronin <rdevlin.cronin@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1720622}
 
 diff --git a/extensions/renderer/extension_frame_helper.cc b/extensions/renderer/extension_frame_helper.cc
-index 1e26053159afd86852b10ee11ac76ac5e858fc54..4dc088c5b38a3c3340caa6ff46988ae7282f8d65 100644
+index 5273756a5fca9337b2bffa61e09b988fe7ba3f1b..7faa27b43289319441b0e7230f09a5491259e884 100644
 --- a/extensions/renderer/extension_frame_helper.cc
 +++ b/extensions/renderer/extension_frame_helper.cc
 @@ -397,6 +397,8 @@ void ExtensionFrameHelper::ReadyToCommitNavigation(
