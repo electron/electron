@@ -17,7 +17,6 @@ mas_avoid_private_macos_api_usage.patch.patch
 add_didinstallconditionalfeatures.patch
 desktop_media_list.patch
 proxy_config_monitor.patch
-gritsettings_resource_ids.patch
 isolate_holder.patch
 notification_provenance.patch
 dump_syms.patch
