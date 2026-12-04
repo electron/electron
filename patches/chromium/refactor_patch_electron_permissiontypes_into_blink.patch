@@ -6,15 +6,14 @@ Subject: refactor: patch electron PermissionTypes into blink
 6387077: [PermissionOptions] Generalize PermissionRequestDescription | https://chromium-review.googlesource.com/c/chromium/src/+/6387077
 
 diff --git a/components/permissions/permission_util.cc b/components/permissions/permission_util.cc
-index 490e15d65cd408696412e2456cfefc5d339f40be..18a96c40ac6907bbc81e03acd195eecd73abfd55 100644
+index 77b6f67b9507155dac9df0033f772a6373f1871b..3356ed1afa5ea760094acb78ae89ba898b460163 100644
 --- a/components/permissions/permission_util.cc
 +++ b/components/permissions/permission_util.cc
-@@ -614,7 +614,16 @@ ContentSettingsType PermissionUtil::PermissionTypeToContentSettingsTypeSafe(
+@@ -614,6 +614,15 @@ ContentSettingsType PermissionUtil::PermissionTypeToContentSettingsTypeSafe(
      case PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
        return ContentSettingsType::
            PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON;
 +    // Permissions added by Electron
-     case PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ:
 +    case PermissionType::ELECTRON_FULLSCREEN:
 +    case PermissionType::FILE_SYSTEM:
 +    case PermissionType::HID:
@@ -27,15 +26,14 @@ index 490e15d65cd408696412e2456cfefc5d339f40be..18a96c40ac6907bbc81e03acd195eecd
        break;
    }
 diff --git a/content/browser/permissions/permission_controller_impl.cc b/content/browser/permissions/permission_controller_impl.cc
-index e9b6a4fccfda7a90ac9a93379d54d23cb67de1a3..99a533f52a0cb5414dc233763fe40136010488f5 100644
+index 49ff8d0286763172b9172284e8152ac429a16978..8f7bc1a7d36ba46e8b998f6eda535c0f687f4aa3 100644
 --- a/content/browser/permissions/permission_controller_impl.cc
 +++ b/content/browser/permissions/permission_controller_impl.cc
-@@ -97,7 +97,14 @@ PermissionToSchedulingFeature(PermissionType permission_name) {
+@@ -97,6 +97,13 @@ PermissionToSchedulingFeature(PermissionType permission_name) {
      case PermissionType::LOCAL_NETWORK:
      case PermissionType::LOOPBACK_NETWORK:
      case PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
 +    // Permissions added by Electron
-     case PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ:
 +    case PermissionType::FILE_SYSTEM:
 +    case PermissionType::ELECTRON_FULLSCREEN:
 +    case PermissionType::HID:
@@ -46,17 +44,14 @@ index e9b6a4fccfda7a90ac9a93379d54d23cb67de1a3..99a533f52a0cb5414dc233763fe40136
    }
  }
 diff --git a/content/browser/permissions/permission_descriptor_util.cc b/content/browser/permissions/permission_descriptor_util.cc
-index 02db0c057df45b1e495d45a5b27b4085947c03ba..8d313b66f13e1ac29a7e7d175d047a6eb00f2128 100644
+index 957cc94681e7193cb207cfc3ec160051bb1dc5f0..f69211ca1f598300eb7803d70634cf7ee9bceebe 100644
 --- a/content/browser/permissions/permission_descriptor_util.cc
 +++ b/content/browser/permissions/permission_descriptor_util.cc
-@@ -181,9 +181,26 @@ content::PermissionDescriptorUtil::CreatePermissionDescriptorForPermissionType(
+@@ -181,6 +181,23 @@ content::PermissionDescriptorUtil::CreatePermissionDescriptorForPermissionType(
        return CreatePermissionDescriptor(
            blink::mojom::PermissionName::
                PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON);
 +    // Permissions added by Electron
-     case blink::PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ:
-       return CreatePermissionDescriptor(
-           blink::mojom::PermissionName::DEPRECATED_SYNC_CLIPBOARD_READ);
 +    case blink::PermissionType::FILE_SYSTEM:
 +      return CreatePermissionDescriptor(
 +          blink::mojom::PermissionName::FILE_SYSTEM);
@@ -77,13 +72,13 @@ index 02db0c057df45b1e495d45a5b27b4085947c03ba..8d313b66f13e1ac29a7e7d175d047a6e
        NOTREACHED();
    }
 diff --git a/third_party/blink/common/permissions/permission_utils.cc b/third_party/blink/common/permissions/permission_utils.cc
-index 3f28fad6e5c2e838d74410935201a1d83bff7d6e..9e754aea8526cb87c673e9dc0d7fb0c244956406 100644
+index f4c736df3e3556e6e1f416c6a78e3300ffa3ac08..309827cab8e79752b4e7b8d0567639005038284b 100644
 --- a/third_party/blink/common/permissions/permission_utils.cc
 +++ b/third_party/blink/common/permissions/permission_utils.cc
-@@ -112,6 +112,18 @@ std::string GetPermissionString(PermissionType permission) {
+@@ -110,6 +110,18 @@ std::string GetPermissionString(PermissionType permission) {
+       return "LoopbackNetwork";
+     case PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
        return "PublicKeyCredentialsRemoteClientDataJson";
-     case PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ:
-       return "DeprecatedSyncClipboardRead";
 +    case PermissionType::FILE_SYSTEM:
 +      return "FileSystem";
 +    case PermissionType::ELECTRON_FULLSCREEN:
@@ -99,13 +94,12 @@ index 3f28fad6e5c2e838d74410935201a1d83bff7d6e..9e754aea8526cb87c673e9dc0d7fb0c2
      case PermissionType::NUM:
        NOTREACHED();
    }
-@@ -194,7 +206,15 @@ PermissionTypeToPermissionsPolicyFeature(PermissionType permission) {
+@@ -192,6 +204,14 @@ PermissionTypeToPermissionsPolicyFeature(PermissionType permission) {
      case PermissionType::NOTIFICATIONS:
      case PermissionType::KEYBOARD_LOCK:
      case PermissionType::POINTER_LOCK:
 +
 +    // Permissions added by Electron
-     case PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ:
 +    case PermissionType::ELECTRON_FULLSCREEN:
 +    case PermissionType::FILE_SYSTEM:
 +    case PermissionType::HID:
@@ -115,13 +109,11 @@ index 3f28fad6e5c2e838d74410935201a1d83bff7d6e..9e754aea8526cb87c673e9dc0d7fb0c2
        return std::nullopt;
  
      case PermissionType::NUM:
-@@ -372,6 +392,21 @@ std::optional<PermissionType> PermissionDescriptorInfoToPermissionType(
+@@ -369,6 +389,19 @@ std::optional<PermissionType> PermissionDescriptorInfoToPermissionType(
        return PermissionType::SMART_CARD;
      case PermissionName::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
        return PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON;
 +    // Permissions added by Electron
-+    case PermissionName::DEPRECATED_SYNC_CLIPBOARD_READ:
-+      return PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ;
 +    case PermissionName::FILE_SYSTEM:
 +      return PermissionType::FILE_SYSTEM;
 +    case PermissionName::ELECTRON_FULLSCREEN:
@@ -138,40 +130,36 @@ index 3f28fad6e5c2e838d74410935201a1d83bff7d6e..9e754aea8526cb87c673e9dc0d7fb0c2
  }
  
 diff --git a/third_party/blink/public/common/permissions/permission_utils.h b/third_party/blink/public/common/permissions/permission_utils.h
-index 6c6c0acdbf65349e540b7bb230fa4f6658616f88..31abce40537917476493f8e62e2bcf08e477feb9 100644
+index 1809be958f9a891b53d680783fe22965d8e77bf8..3af9a29ee95e8e6067163238a2e35a56aae47734 100644
 --- a/third_party/blink/public/common/permissions/permission_utils.h
 +++ b/third_party/blink/public/common/permissions/permission_utils.h
-@@ -70,9 +70,17 @@ enum class PermissionType {
-   LOOPBACK_NETWORK = 45,
+@@ -71,6 +71,16 @@ enum class PermissionType {
    GEOLOCATION_APPROXIMATE = 46,
    PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON = 47,
--  DEPRECATED_SYNC_CLIPBOARD_READ = 48,
  
--  // Always keep this at the end.
 +  // Permissions added by Electron
 +  ELECTRON_FIRST = 48,
-+  DEPRECATED_SYNC_CLIPBOARD_READ = ELECTRON_FIRST,
-+  FILE_SYSTEM,
++  FILE_SYSTEM = ELECTRON_FIRST,
 +  ELECTRON_FULLSCREEN,
 +  HID,
 +  OPEN_EXTERNAL,
 +  SERIAL,
 +  USB,
-+  ELECTRON_LAST = USB,  // Always keep this at the end.
++  ELECTRON_LAST = USB,
++
+   // Always keep this at the end.
    NUM,
    MIN_VALUE = MIDI_SYSEX,
- };
 diff --git a/third_party/blink/public/mojom/permissions/permission.mojom b/third_party/blink/public/mojom/permissions/permission.mojom
-index 5d1b39f329962a8a5a45f6c89a229bf996bcb428..6ed9b570f03a757be5166e4bc66bf15cc3228ec1 100644
+index 27c0603d6cb2abed1a133670c79d7cf87b1ebff4..55944972d0a73577810c8eab1a471f3ab206fbea 100644
 --- a/third_party/blink/public/mojom/permissions/permission.mojom
 +++ b/third_party/blink/public/mojom/permissions/permission.mojom
-@@ -47,9 +47,16 @@ enum PermissionName {
+@@ -47,6 +47,14 @@ enum PermissionName {
    SMART_CARD,
    GEOLOCATION_APPROXIMATE,
    PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON,
 +
 +  // Permissions added by Electron
-   DEPRECATED_SYNC_CLIPBOARD_READ,
 +  FILE_SYSTEM,
 +  ELECTRON_FULLSCREEN,
 +  HID,
@@ -179,22 +167,18 @@ index 5d1b39f329962a8a5a45f6c89a229bf996bcb428..6ed9b570f03a757be5166e4bc66bf15c
 +  SERIAL,
 +  USB
  };
--
+ 
  struct MidiPermissionDescriptor {
-   bool sysex;
- };
 diff --git a/third_party/blink/renderer/modules/permissions/permission_utils.cc b/third_party/blink/renderer/modules/permissions/permission_utils.cc
-index 832cf37496d01b4177b3f98cce187750a0921a97..3f3f8cf5a5c6d5a52b68f40ab78d4235a60b73c0 100644
+index 3aaabf3e9ca1e47d2447a408f41fcbe5821d4156..422bb947d1e824046476450d1490ed130c407510 100644
 --- a/third_party/blink/renderer/modules/permissions/permission_utils.cc
 +++ b/third_party/blink/renderer/modules/permissions/permission_utils.cc
-@@ -164,8 +164,22 @@ String PermissionNameToString(PermissionName name) {
+@@ -164,6 +164,20 @@ String PermissionNameToString(PermissionName name) {
        return "smart-card";
      case PermissionName::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
        return "publickey-credentials-remote-client-data-json";
 +
 +    // Permissions added by Electron
-     case PermissionName::DEPRECATED_SYNC_CLIPBOARD_READ:
-       return "deprecated-sync-clipboard-read";
 +    case PermissionName::FILE_SYSTEM:
 +      return "file-system";
 +    case PermissionName::ELECTRON_FULLSCREEN:

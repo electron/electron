@@ -356,13 +356,8 @@ bool ElectronPermissionManager::CheckPermissionWithDetails(
       IsGeolocationDisabledViaCommandLine())
     return false;
 
-  if (check_handler_.is_null()) {
-    if (permission == blink::PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ) {
-      return false;
-    } else {
-      return true;
-    }
-  }
+  if (check_handler_.is_null())
+    return true;
 
   auto* web_contents =
       render_frame_host
