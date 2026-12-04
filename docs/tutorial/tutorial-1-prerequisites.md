@@ -5,18 +5,15 @@ slug: tutorial-prerequisites
 hide_title: false
 ---
 
-:::info Follow along the tutorial
-
-This is **part 1** of the Electron tutorial.
-
-1. **[Prerequisites][prerequisites]**
-1. [Building your First App][building your first app]
-1. [Using Preload Scripts][preload]
-1. [Adding Features][features]
-1. [Packaging Your Application][packaging]
-1. [Publishing and Updating][updates]
-
-:::
+> [!NOTE]
+> This is **part 1** of the Electron tutorial.
+>
+> 1. **[Prerequisites][prerequisites]**
+> 1. [Building your First App][building your first app]
+> 1. [Using Preload Scripts][preload]
+> 1. [Adding Features][features]
+> 1. [Packaging Your Application][packaging]
+> 1. [Publishing and Updating][updates]
 
 Electron is a framework for building desktop applications using JavaScript,
 HTML, and CSS. By embedding [Chromium][chromium] and [Node.js][node] into a
@@ -79,12 +76,9 @@ use the [GitHub Desktop][] app if you prefer using a visual interface over the c
 We recommend that you create a local Git repository and publish it to GitHub before starting
 the tutorial, and commit your code after every step.
 
-:::info Installing Git via GitHub Desktop
-
-GitHub Desktop will install the latest version of Git on your system if you don't already have
-it installed.
-
-:::
+> [!NOTE]
+> GitHub Desktop will install the latest version of Git on your system if you don't already have
+> it installed.
 
 ### Node.js and npm
 
@@ -92,14 +86,11 @@ To begin developing an Electron app, you need to install the [Node.js][node-down
 runtime and its bundled npm package manager onto your system. We recommend that you
 use the latest long-term support (LTS) version.
 
-:::tip
-
-Please install Node.js using pre-built installers for your platform.
-You may encounter incompatibility issues with different development tools otherwise.
-If you are using macOS, we recommend using a package manager like [Homebrew][] or
-[nvm][] to avoid any directory permission issues.
-
-:::
+> [!TIP]
+> Please install Node.js using pre-built installers for your platform.
+> You may encounter incompatibility issues with different development tools otherwise.
+> If you are using macOS, we recommend using a package manager like [Homebrew][] or
+> [nvm][] to avoid any directory permission issues.
 
 To check that Node.js was installed correctly, you can use the `-v` flag when
 running the `node` and `npm` commands. These should print out the installed
@@ -112,18 +103,15 @@ $ npm -v
 8.7.0
 ```
 
-:::caution
-
-Although you need Node.js installed locally to scaffold an Electron project,
-Electron **does not use your system's Node.js installation to run its code**. Instead, it
-comes bundled with its own Node.js runtime. This means that your end users do not
-need to install Node.js themselves as a prerequisite to running your app.
-
-To check which version of Node.js is running in your app, you can access the global
-[`process.versions`][] variable in the main process or preload script. You can also reference
-[https://releases.electronjs.org/releases.json](https://releases.electronjs.org/releases.json).
-
-:::
+> [!WARNING]
+> Although you need Node.js installed locally to scaffold an Electron project,
+> Electron **does not use your system's Node.js installation to run its code**. Instead, it
+> comes bundled with its own Node.js runtime. This means that your end users do not
+> need to install Node.js themselves as a prerequisite to running your app.
+>
+> To check which version of Node.js is running in your app, you can access the global
+> [`process.versions`][] variable in the main process or preload script. You can also reference
+> [https://releases.electronjs.org/releases.json](https://releases.electronjs.org/releases.json).
 
 <!-- Links -->
 
