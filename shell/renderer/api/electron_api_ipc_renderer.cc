@@ -334,7 +334,7 @@ struct EmitterMethods {
                      bool* internal,
                      std::string* channel) {
     v8::Isolate* isolate = info.GetIsolate();
-    v8::Local<v8::Object> data = info.DataV2().As<v8::Value>().As<v8::Object>();
+    v8::Local<v8::Object> data = info.Data().As<v8::Value>().As<v8::Object>();
     *internal = data->GetInternalField(kInternal).As<v8::Value>()->IsTrue();
     if (!gin::ConvertFromV8(isolate,
                             data->GetInternalField(kTransport).As<v8::Value>(),
