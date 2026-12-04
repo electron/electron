@@ -54,7 +54,7 @@ class TrackableObject : public TrackableObjectBase, public EventEmitter<T> {
     if (!wrapper.IsEmpty()) {
       wrapper->SetAlignedPointerInInternalField(
           0, nullptr, v8::kEmbedderDataTypeTagDefault);
-      gin_helper::WrappableBase::wrapper_.ClearWeak();
+      gin_helper::WrappableBase::wrapper_.ClearWeak<void>();
     }
   }
 
