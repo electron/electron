@@ -119,7 +119,7 @@ index 7cc98d9653b48896b794cdb00c5d7272db27cca9..ce07502e24e0b0f688e50c00b27e84da
    // The delegate will be owned by the manager. It's valid to return nullptr.
    virtual SpeechRecognitionManagerDelegate*
 diff --git a/content/public/renderer/content_renderer_client.h b/content/public/renderer/content_renderer_client.h
-index 72c4d2f042afd428f2bf945bf54de873f256ca21..492694475e63e441a09a264cbbb2fc4fd585c3f1 100644
+index cde924d79c67e9312f393c54c45bd6fc92509d0f..f12789494c7e2740064107abffa1526a8202fe3f 100644
 --- a/content/public/renderer/content_renderer_client.h
 +++ b/content/public/renderer/content_renderer_client.h
 @@ -24,6 +24,7 @@
@@ -148,10 +148,10 @@ index 72c4d2f042afd428f2bf945bf54de873f256ca21..492694475e63e441a09a264cbbb2fc4f
    // `outermost_origin` is only set if it is an extension scheme, otherwise
    // it will be null. It is null to avoid leaking unnecessary information into
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index 1bf6dd81ef8e85cbd7c5d70f503c64c4d89c7527..93016ac2f07a76112a407eade082e439f65d4d6d 100644
+index 66f2012d78a44889b993c8153cb7aa3cf9284f44..ba147e6cd327a59c752553099fdb41e7eae4ca3a 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -6998,6 +6998,14 @@ WebView* RenderFrameImpl::CreateNewWindow(
+@@ -6997,6 +6997,14 @@ WebView* RenderFrameImpl::CreateNewWindow(
      return nullptr;
    }
  

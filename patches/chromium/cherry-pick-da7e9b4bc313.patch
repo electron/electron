@@ -57,10 +57,10 @@ index ac8fe1d6ae1e8db336958fa2bc73de21a95fa20d..4c721066a125e31d2132485479271a59
   public:
    // Creates a new EmbeddedWorkerInstanceClientImpl instance bound to
 diff --git a/content/renderer/service_worker/service_worker_context_client.cc b/content/renderer/service_worker/service_worker_context_client.cc
-index 2f82efc2d130e350fe6edd289202fb31ece3645f..8c03067d79c3a44322c6d53678e17c2946b586a5 100644
+index d65f227d8715ad89236910ded5fee3209d0d6558..9a742175be65950b5ee6747c1c4158919bc8104e 100644
 --- a/content/renderer/service_worker/service_worker_context_client.cc
 +++ b/content/renderer/service_worker/service_worker_context_client.cc
-@@ -490,7 +490,11 @@ void ServiceWorkerContextClient::OnNavigationPreloadError(
+@@ -489,7 +489,11 @@ void ServiceWorkerContextClient::OnNavigationPreloadError(
                perfetto::Flow::ProcessScoped(fetch_event_id,
                                              kServiceWorkerContextClientScope));
    proxy_->OnNavigationPreloadError(fetch_event_id, std::move(error));
@@ -73,7 +73,7 @@ index 2f82efc2d130e350fe6edd289202fb31ece3645f..8c03067d79c3a44322c6d53678e17c29
  }
  
  void ServiceWorkerContextClient::OnNavigationPreloadComplete(
-@@ -509,7 +513,11 @@ void ServiceWorkerContextClient::OnNavigationPreloadComplete(
+@@ -508,7 +512,11 @@ void ServiceWorkerContextClient::OnNavigationPreloadComplete(
    proxy_->OnNavigationPreloadComplete(fetch_event_id, completion_time,
                                        encoded_data_length, encoded_body_length,
                                        decoded_body_length);
@@ -87,7 +87,7 @@ index 2f82efc2d130e350fe6edd289202fb31ece3645f..8c03067d79c3a44322c6d53678e17c29
  
  void ServiceWorkerContextClient::SendWorkerStarted(
 diff --git a/content/renderer/service_worker/service_worker_context_client.h b/content/renderer/service_worker/service_worker_context_client.h
-index b3def35a3fb42a73c6f88e897ff0948841850648..278d1a0dbcc0936acfc5f2342185c1beb25b1c86 100644
+index c698d80d5c1efdd5e715fc3b40a9d47fc1a44f8d..829e4d40843e06c4fa0eaad3ac0783210fe7864d 100644
 --- a/content/renderer/service_worker/service_worker_context_client.h
 +++ b/content/renderer/service_worker/service_worker_context_client.h
 @@ -17,6 +17,7 @@
