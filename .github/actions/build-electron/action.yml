@@ -120,6 +120,19 @@ runs:
       run: | # zizmor: ignore[github-env] composite action; only run by trusted push/pull_request pipelines, value is build config
         GN_APPENDED_ARGS="$GN_APPENDED_ARGS target_cpu=\"$TARGET_ARCH\""
         echo "GN_EXTRA_ARGS=$GN_APPENDED_ARGS" >> $GITHUB_ENV
+    # PR builds use testing.gn, where generate_chromium_licenses defaults to
+    # false and //electron:chromium_licenses copies a sample page. Roller PRs
+    # generate the real LICENSES.chromium.html so a roll that breaks
+    # script/generate-credits.py fails in the PR rather than in a release.
+    # Roller branches are only built on pull_request, where head_ref is set.
+    - name: Set GN_EXTRA_ARGS for Roller PRs
+      shell: bash
+      if: ${{ startsWith(github.head_ref, 'roller/') }}
+      run: | # zizmor: ignore[github-env] composite action; only run by trusted push/pull_request pipelines, value is build config
+        case " $GN_EXTRA_ARGS " in
+          *" generate_chromium_licenses=true "*) ;;
+          *) echo "GN_EXTRA_ARGS=$GN_EXTRA_ARGS generate_chromium_licenses=true" >> $GITHUB_ENV ;;
+        esac
     - name: Add Clang problem matcher
       shell: bash
       run: echo "::add-matcher::src/electron/.github/problem-matchers/clang.json"
