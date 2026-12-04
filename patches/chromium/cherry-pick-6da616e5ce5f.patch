@@ -586,7 +586,7 @@ index 16dbb1227a3876feda5dfeaf67ddd980c94fb70c..e5d8276ab535efbef43fa7fcd4a1209f
    void DidReceiveResponseForClassicScript(
        WorkerClassicScriptLoader* classic_script_loader);
 diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc
-index d6f1b42b62e9e145329f5b565916652ab292163d..faff2afc18a6aa9128857cb7768711b43955f3b6 100644
+index c8ff0443430c1c9e4dda4aef2966baf65eb83c2c..ac6acb24dccdc7325ebc6afce9324870143da728 100644
 --- a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc
 +++ b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc
 @@ -122,7 +122,8 @@ void ServiceWorkerGlobalScopeProxy::CountFeature(WebFeature feature) {
