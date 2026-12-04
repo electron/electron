@@ -95,6 +95,8 @@
 #endif
 
 #if BUILDFLAG(IS_WIN)
+#include <windows.h>
+
 #include "chrome/browser/win/chrome_select_file_dialog_factory.h"
 #include "components/os_crypt/async/browser/os_crypt_win.h"
 #include "shell/browser/win/install_dir_access.h"
@@ -275,6 +277,14 @@ int ElectronBrowserMainParts::PreEarlyInitialization() {
 #endif
 #if BUILDFLAG(IS_MAC)
   screen_ = std::make_unique<display::ScopedNativeScreen>();
+#endif
+#if BUILDFLAG(IS_WIN)
+  // If the browser process has no attached console (e.g. launched detached),
+  // restore default Ctrl+C handling so child consoles and terminals
+  // spawned from the app handle correctly.
+  if (::GetConsoleWindow() == nullptr) {
+    ::SetConsoleCtrlHandler(nullptr, FALSE);
+  }
 #endif
 
   ui::ColorProviderManager::Get().AppendColorProviderInitializer(
