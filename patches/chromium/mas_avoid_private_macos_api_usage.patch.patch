@@ -58,10 +58,10 @@ system font by checking if it's kCTFontPriorityAttribute is set to
 system priority.
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index 79a5e95f01ad7344e72153f55130b8a50be445f9..e299a8d5b5124185b93fb74b3fa7e4da09147180 100644
+index ce01ff2a30de7af43ca57c585c6f316668ff3cca..b93d9f5fe57cf2895bd7293833accfe5a126371d 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
-@@ -1172,6 +1172,7 @@ component("base") {
+@@ -1170,6 +1170,7 @@ component("base") {
      "//build:ios_buildflags",
      "//build/config/compiler:compiler_buildflags",
      "//third_party/modp_b64",
@@ -137,10 +137,10 @@ index 416e541436d201aabca26cdbf7e8477103bd014c..8c5f92b03d67e5f0587b0e9420969061
  }
  
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
-index 208e2977234538d38578b7b7cecbaa9b433eac64..0c4ae55279cecb355d9d7a391207d27b67995513 100644
+index d5d517b5919987cfe405ca1bf47f580dad78d8ce..e12b5a9179d65c4442c4d426399280abbc7cbc7e 100644
 --- a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
 +++ b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
-@@ -1049,6 +1049,7 @@ if (is_clang_or_gcc) {
+@@ -1050,6 +1050,7 @@ if (is_clang_or_gcc) {
        ":allocator_base",
        ":allocator_core",
        ":buildflags",
@@ -1134,7 +1134,7 @@ index 71a351a24a92bc4ed745845f93f940e4c8292834..c32071fb828a3639936cd3156971c177
  
  ///////////////////////////////////////////////////////////////////////////////
 diff --git a/content/common/BUILD.gn b/content/common/BUILD.gn
-index dcc12175129e939fc99b98976183030626b969ed..77730e3dc56785757fe724fdde321c76aa6ea878 100644
+index 1e20149413e8d4fd439bd02242f57239cbe76dfb..6b8b299136d55f1973f90b30700ba19b24111763 100644
 --- a/content/common/BUILD.gn
 +++ b/content/common/BUILD.gn
 @@ -280,6 +280,7 @@ source_set("common") {
@@ -1146,10 +1146,10 @@ index dcc12175129e939fc99b98976183030626b969ed..77730e3dc56785757fe724fdde321c76
  
    defines = []
 diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
-index 2128bcfe25d32e8c23afc4800b0dc6795559f5bf..78d916a94d6baffc2d2acc12e77bcd704c7b5f08 100644
+index 59cebec9f9f8f82a50a2b7938d22e176c0c60256..306d943afbf82b0bbcec88be097ea73f985d5936 100644
 --- a/content/renderer/BUILD.gn
 +++ b/content/renderer/BUILD.gn
-@@ -316,6 +316,7 @@ target(link_target_type, "renderer") {
+@@ -315,6 +315,7 @@ target(link_target_type, "renderer") {
      "//ui/strings:auto_image_annotation_strings_grit",
      "//url",
      "//v8",
@@ -1228,7 +1228,7 @@ index a1068589ad844518038ee7bc15a3de9bc5cba525..1ff781c49f086ec8015c7d3c44567dbe
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index e8420cf2501204a33d220dc2518d8510ea4fce02..ed16cddba365b3461bd65572d8ed5066725de549 100644
+index 0f8cb79068d5eee2af9d98656114f9ee7ef95e9d..19ef9822d7b1b916bd29e7055f1feb14f414fb1f 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -649,6 +649,7 @@ static_library("test_support") {
@@ -1256,7 +1256,7 @@ index e8420cf2501204a33d220dc2518d8510ea4fce02..ed16cddba365b3461bd65572d8ed5066
    ]
  
    if (!(is_chromeos && target_cpu == "arm64" && current_cpu == "arm")) {
-@@ -3487,6 +3491,7 @@ test("content_unittests") {
+@@ -3488,6 +3492,7 @@ test("content_unittests") {
      "//ui/shell_dialogs",
      "//ui/webui:test_support",
      "//url",
@@ -2415,10 +2415,10 @@ index 1f38d4a312b761a227b85e6098de13fa8252c8e6..99103d0539d405be8f2e2f092e620a68
    // Query the display's refresh rate. To get a float number such as 59.95Hz,
    // use 1.0/screen.minimumRefreshInterval instead of
 diff --git a/ui/gfx/BUILD.gn b/ui/gfx/BUILD.gn
-index c512a73702887f8a04498f62f38283b68db533f2..27481cc9bddc916e4ae65ba234ff300e4b4ac71a 100644
+index dc5094897ca98778bba023e030bed9f3c5c391c5..437a6e1043cdb2f164438e4f63e09c66d5bcfaa8 100644
 --- a/ui/gfx/BUILD.gn
 +++ b/ui/gfx/BUILD.gn
-@@ -301,6 +301,8 @@ component("gfx") {
+@@ -302,6 +302,8 @@ component("gfx") {
        "CoreGraphics.framework",
        "CoreText.framework",
      ]

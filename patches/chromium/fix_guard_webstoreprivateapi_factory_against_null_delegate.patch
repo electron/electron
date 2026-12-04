@@ -24,10 +24,10 @@ implementation instead.  Since Electron does not support the webstorePrivate
 API, it is more concise to carry this patch.
 
 diff --git a/extensions/browser/api/webstore_private/webstore_private_api.cc b/extensions/browser/api/webstore_private/webstore_private_api.cc
-index 1447e9595cce56ca8d103816eb7f23256870390e..151f3fa555fc3fdf911a75d37d6a27da203f1135 100644
+index cfc19b7d9fbbd6741567203035f5c67238e641e2..53327001a71dc08507a4fbbc1c0b8ab790d208ca 100644
 --- a/extensions/browser/api/webstore_private/webstore_private_api.cc
 +++ b/extensions/browser/api/webstore_private/webstore_private_api.cc
-@@ -519,6 +519,12 @@ WebstorePrivateApi::PopApprovalForTesting(  // IN-TEST
+@@ -521,6 +521,12 @@ WebstorePrivateApi::PopApprovalForTesting(  // IN-TEST
  
  // static
  void WebstorePrivateApi::EnsureAssociatedFactoryBuilt() {

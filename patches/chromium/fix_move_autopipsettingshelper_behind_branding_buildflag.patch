@@ -9,7 +9,7 @@ to support content settings UI. The support pulls in chrome content settings
 and UI code which are not valid in the scope of Electron.
 
 diff --git a/chrome/browser/picture_in_picture/picture_in_picture_window_manager.cc b/chrome/browser/picture_in_picture/picture_in_picture_window_manager.cc
-index 31dd053e4d96e74813d8387b281cef1afbba05f8..9d82a7687488b3a7619ce8400ea1096f60f5072f 100644
+index d96d3a7b969eba62969c1e0b98094af3fe65fa7c..582346b819b97af7d4e2495adfdd542649c4dd96 100644
 --- a/chrome/browser/picture_in_picture/picture_in_picture_window_manager.cc
 +++ b/chrome/browser/picture_in_picture/picture_in_picture_window_manager.cc
 @@ -6,6 +6,7 @@
@@ -93,18 +93,18 @@ index 31dd053e4d96e74813d8387b281cef1afbba05f8..9d82a7687488b3a7619ce8400ea1096f
  
  #if !BUILDFLAG(IS_ANDROID)
 +#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
- void PictureInPictureWindowManager::EnterStandaloneDocumentPictureInPicture(
+ bool PictureInPictureWindowManager::EnterStandaloneDocumentPictureInPicture(
      content::WebContents* parent_web_contents,
      std::unique_ptr<content::WebContents> child_web_contents,
-@@ -782,6 +790,7 @@ void PictureInPictureWindowManager::EnterStandaloneDocumentPictureInPicture(
-                                show_mode);
+@@ -783,6 +791,7 @@ bool PictureInPictureWindowManager::EnterStandaloneDocumentPictureInPicture(
    document_pip_host_ = host->GetWeakPtr();
+   return accepted;
  }
 +#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
  
  std::unique_ptr<AutoPipSettingOverlayView>
  PictureInPictureWindowManager::GetOverlayView(
-@@ -792,6 +801,7 @@ PictureInPictureWindowManager::GetOverlayView(
+@@ -793,6 +802,7 @@ PictureInPictureWindowManager::GetOverlayView(
      return nullptr;
    }
  
@@ -112,7 +112,7 @@ index 31dd053e4d96e74813d8387b281cef1afbba05f8..9d82a7687488b3a7619ce8400ea1096f
    // It would be nice to create this in `EnterPictureInPicture*`, but detecting
    // auto-pip while pip is in the process of opening doesn't work.
    //
-@@ -830,6 +840,8 @@ PictureInPictureWindowManager::GetOverlayView(
+@@ -831,6 +841,8 @@ PictureInPictureWindowManager::GetOverlayView(
    }
  
    return overlay_view;
@@ -122,7 +122,7 @@ index 31dd053e4d96e74813d8387b281cef1afbba05f8..9d82a7687488b3a7619ce8400ea1096f
  
  PictureInPictureOcclusionTracker*
 diff --git a/chrome/browser/picture_in_picture/picture_in_picture_window_manager.h b/chrome/browser/picture_in_picture/picture_in_picture_window_manager.h
-index 7c391b3c037e891a6c190a283ed06afc7d9c38f6..d84a22bb14a8100182bd6ccc716812bb90ce9b35 100644
+index ed7c793d2373289fa12f2bc3a527f60300cd396b..16046a2877e5e13c36c24def6b1e7447e57e0640 100644
 --- a/chrome/browser/picture_in_picture/picture_in_picture_window_manager.h
 +++ b/chrome/browser/picture_in_picture/picture_in_picture_window_manager.h
 @@ -13,6 +13,7 @@
@@ -141,7 +141,7 @@ index 7c391b3c037e891a6c190a283ed06afc7d9c38f6..d84a22bb14a8100182bd6ccc716812bb
    // Shows a standalone Document Picture-in-Picture window using a
    // `DocumentPipHost` instead of a `Browser`. Used when the
    // `kDocumentPipStandaloneWindow` feature is enabled. Takes ownership of the
-@@ -235,6 +237,7 @@ class PictureInPictureWindowManager {
+@@ -237,6 +239,7 @@ class PictureInPictureWindowManager {
        std::unique_ptr<content::WebContents> child_web_contents,
        blink::mojom::PictureInPictureWindowOptions pip_options,
        bool user_gesture);
@@ -149,7 +149,7 @@ index 7c391b3c037e891a6c190a283ed06afc7d9c38f6..d84a22bb14a8100182bd6ccc716812bb
  
    std::unique_ptr<AutoPipSettingOverlayView> GetOverlayView(
        views::View* anchor_view,
-@@ -412,10 +415,12 @@ class PictureInPictureWindowManager {
+@@ -414,10 +417,12 @@ class PictureInPictureWindowManager {
  
    std::unique_ptr<PictureInPictureWindowManagerUmaHelper> uma_helper_;
  
