@@ -336,8 +336,7 @@ class SpellCheckerHolder final : private content::RenderFrameObserver {
     delete this;
   }
 
-  void WillReleaseScriptContext(v8::Isolate* const isolate,
-                                v8::Local<v8::Context> context,
+  void WillReleaseScriptContext(v8::Local<v8::Context> context,
                                 int world_id) final {
     // Unset spell checker when the script context is going to be released, as
     // the spell check implementation lives there.
@@ -1097,7 +1096,7 @@ void ListenHook(const v8::FunctionCallbackInfo<v8::Value>& info) {
       frame->EnsureIsolatedWorldCreatedEvent(isolate, self);
   }
   v8::Local<v8::Function> method =
-      info.DataV2().As<v8::Value>().As<v8::Function>();
+      info.Data().As<v8::Value>().As<v8::Function>();
   v8::LocalVector<v8::Value> args(isolate);
   for (int i = 0; i < info.Length(); ++i)
     args.push_back(info[i]);

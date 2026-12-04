@@ -29,7 +29,7 @@ index b6da61a76551f1de95b8cfb0a1167b14040f3dd1..9413492f8e0fd6c5371c66329e1ad6d4
  
    // Returns the http referrer of original request which initited this load.
 diff --git a/third_party/blink/renderer/core/loader/document_loader.h b/third_party/blink/renderer/core/loader/document_loader.h
-index 20126f986a39c7f7c2de598833f817d2840615f9..04978054e7f567bd30d2a46f94c4605ef433cd9a 100644
+index 7372bc788e93f0460ce2a93f0b779f3d9b725f41..316dcbb92719081de0977f34c2d7e9cd90bc8db9 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.h
 +++ b/third_party/blink/renderer/core/loader/document_loader.h
 @@ -330,7 +330,7 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,

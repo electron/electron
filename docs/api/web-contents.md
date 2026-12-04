@@ -2085,12 +2085,9 @@ just like [`postMessage`][], so prototype chains will not be
 included. Sending Functions, Promises, Symbols, WeakMaps, or WeakSets will
 throw an exception.
 
-:::warning
-
-Sending non-standard JavaScript types such as DOM objects or
-special Electron objects will throw an exception.
-
-:::
+> [!WARNING]
+> Sending non-standard JavaScript types such as DOM objects or
+> special Electron objects will throw an exception.
 
 For additional reading, refer to [Electron's IPC guide](../tutorial/ipc.md).
 

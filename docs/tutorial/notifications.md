@@ -106,14 +106,11 @@ In production, Electron will also detect that Squirrel was used and will automat
 `app.setAppUserModelId()` with the correct value. During development, you may have
 to call [`app.setAppUserModelId()`][set-app-user-model-id] yourself.
 
-:::info Notifications in development
-
-To quickly bootstrap notifications during development, adding
-`node_modules\electron\dist\electron.exe` to your Start Menu also does the
-trick. Navigate to the file in Explorer, right-click and 'Pin to Start Menu'.
-Then, call `app.setAppUserModelId(process.execPath)` in the main process to see notifications.
-
-:::
+> [!NOTE]
+> To quickly bootstrap notifications during development, adding
+> `node_modules\electron\dist\electron.exe` to your Start Menu also does the
+> trick. Navigate to the file in Explorer, right-click and 'Pin to Start Menu'.
+> Then, call `app.setAppUserModelId(process.execPath)` in the main process to see notifications.
 
 #### Use advanced notifications
 

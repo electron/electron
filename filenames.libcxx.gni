@@ -1110,6 +1110,7 @@ libcxx_headers = [
   "//third_party/libc++/src/include/__iterator/projected.h",
   "//third_party/libc++/src/include/__iterator/ranges_iterator_traits.h",
   "//third_party/libc++/src/include/__iterator/readable_traits.h",
+  "//third_party/libc++/src/include/__iterator/repeat_iterator.h",
   "//third_party/libc++/src/include/__iterator/reverse_access.h",
   "//third_party/libc++/src/include/__iterator/reverse_iterator.h",
   "//third_party/libc++/src/include/__iterator/segmented_iterator.h",

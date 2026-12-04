@@ -67,11 +67,11 @@ index b22069b55f46d3c1eff1c26c1f6f4edb70fe4902..133c3802fbf65c33b18d224eb6215174
        const WebSecurityOrigin& origin) {
      return ProtocolHandlerSecurityLevel::kStrict;
 diff --git a/third_party/blink/renderer/core/workers/worker_thread.cc b/third_party/blink/renderer/core/workers/worker_thread.cc
-index a2cc24876393d65fe5957969d1d770466296cf4c..725ef19729d22ceae6963a33b78ce56d02dae868 100644
+index b681f7d3b904866c584235061da7e4b152339520..963053715da7a381e1935791a98e25729e753405 100644
 --- a/third_party/blink/renderer/core/workers/worker_thread.cc
 +++ b/third_party/blink/renderer/core/workers/worker_thread.cc
-@@ -786,6 +786,12 @@ void WorkerThread::PrepareForShutdownOnWorkerThread() {
-   }
+@@ -821,6 +821,12 @@ void WorkerThread::PrepareForShutdownOnWorkerThread() {
+   backing_thread_weak_factory_ = std::nullopt;
    pause_handle_.reset();
  
 +  {
@@ -80,6 +80,6 @@ index a2cc24876393d65fe5957969d1d770466296cf4c..725ef19729d22ceae6963a33b78ce56d
 +        GlobalScope()->ScriptController()->GetContext());
 +  }
 +
-   if (WorkerThreadDebugger* debugger = WorkerThreadDebugger::From(GetIsolate()))
-     debugger->WorkerThreadDestroyed(this);
- 
+   // The debugger has already been notified if shutdown was deferred.
+   if (WorkerThreadDebugger* debugger = WorkerThreadDebugger::From(GetIsolate());
+       debugger && !is_shutdown_deferred_) {

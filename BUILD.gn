@@ -42,6 +42,10 @@ declare_args() {
   # same mechanism that makes V8's mksnapshot cross-arch correct. Cross-OS is
   # untested and stays off.
   electron_generate_js2c_code_cache = host_os == target_os
+
+  # Generating the credits file requires walking the full source tree for
+  # third-party licenses, which is slow in developer builds.
+  generate_chromium_licenses = is_official_build
 }
 
 if (is_mac) {
@@ -65,9 +69,27 @@ if (is_mac) {
 }
 
 if (is_linux) {
+  import("//build/config/linux/gtk/gtk.gni")
   import("//build/config/linux/pkg_config.gni")
   import("//electron/build/linux/strip_binary.gni")
   import("//tools/generate_stubs/rules.gni")
+
+  pkg_config("electron_gtk_config") {
+    packages = [
+      "gmodule-2.0",
+      "gthread-2.0",
+    ]
+    if (gtk_version == 3) {
+      packages += [ "gtk+-3.0" ]
+    } else {
+      assert(gtk_version == 4)
+      packages += [ "gtk4" ]
+    }
+  }
+
+  group("electron_gtk") {
+    public_configs = [ ":electron_gtk_config" ]
+  }
 
   pkg_config("gio_unix") {
     packages = [ "gio-unix-2.0" ]
@@ -350,8 +372,41 @@ asar("default_app_asar") {
   outputs = [ "$root_out_dir/resources/default_app.asar" ]
 }
 
+action("electron_resource_ids") {
+  script = "build/generate_resource_ids.py"
+  inputs = [
+    "build/resource_ids.spec",
+    "//build/action_helpers.py",
+    "//build/gn_helpers.py",
+    "//tools/gritsettings/resource_ids.spec",
+  ]
+
+  # The script imports GRIT's modules from //tools/grit. Like
+  # :electron_generate_preload_realm_bindings, read GRIT's own .pydeps so that
+  # upstream changes to those modules are picked up on rolls.
+  _grit_pydeps = "//tools/grit/grit.pydeps"
+  _grit_pydeps_entries =
+      filter_exclude(read_file(_grit_pydeps, "list lines"), [ "#*" ])
+  inputs +=
+      rebase_path(_grit_pydeps_entries, ".", "//tools/grit") + [ _grit_pydeps ]
+
+  outputs = [ "$target_gen_dir/resource_ids" ]
+  depfile = "$target_gen_dir/$target_name.d"
+  args = [
+    "--chromium-spec",
+    rebase_path("//tools/gritsettings/resource_ids.spec", root_build_dir),
+    "--electron-spec",
+    rebase_path("build/resource_ids.spec", root_build_dir),
+    "--output",
+    rebase_path(outputs[0], root_build_dir),
+    "--depfile",
+    rebase_path(depfile, root_build_dir),
+  ]
+}
+
 grit("resources") {
   source = "build/electron_resources.grd"
+  resource_ids = "$target_gen_dir/resource_ids"
 
   outputs = [
     "grit/electron_resources.h",
@@ -385,7 +440,10 @@ grit("resources") {
     grit_flags += [ "--translate-genders" ]
   }
 
-  deps = [ ":copy_shell_devtools_discovery_page" ]
+  deps = [
+    ":copy_shell_devtools_discovery_page",
+    ":electron_resource_ids",
+  ]
 
   output_dir = "$target_gen_dir"
 }
@@ -849,9 +907,9 @@ source_set("electron_lib") {
   if (is_linux) {
     libs = [ "xshmfence" ]
     deps += [
+      ":electron_gtk",
       ":electron_gtk_stubs",
       ":libnotify_loader",
-      "//build/config/linux/gtk",
       "//components/crash/content/browser",
       "//components/os_crypt/async/browser:freedesktop_secret_key_provider",
       "//components/os_crypt/async/browser:posix_key_provider",
@@ -870,10 +928,7 @@ source_set("electron_lib") {
     ]
     if (ozone_platform_x11) {
       sources += filenames.lib_sources_linux_x11
-      public_deps += [
-        "//ui/base/x",
-        "//ui/ozone/platform/x11",
-      ]
+      public_deps += [ "//ui/base/x" ]
     }
     configs += [ ":gio_unix" ]
     defines += [
@@ -958,6 +1013,7 @@ source_set("electron_lib") {
       "//extensions/common",
       "//extensions/common:core_api_provider",
       "//extensions/renderer",
+      "//services/preferences/public/cpp",
     ]
   }
 
@@ -2024,10 +2080,35 @@ copy("electron_license") {
   outputs = [ "$root_build_dir/{{source_file_part}}" ]
 }
 
-copy("chromium_licenses") {
-  deps = [ "//components/resources:about_credits" ]
-  sources = [ "$root_gen_dir/components/resources/about_credits.html" ]
-  outputs = [ "$root_build_dir/LICENSES.chromium.html" ]
+if (generate_chromium_licenses) {
+  action("chromium_licenses") {
+    script = "//electron/script/generate-credits.py"
+    depfile = "$target_gen_dir/$target_name.d"
+
+    inputs = [
+      "//components/webui/about/resources/about_credits.tmpl",
+      "//components/webui/about/resources/about_credits_entry.tmpl",
+      "//components/webui/about/resources/about_credits_reciprocal.tmpl",
+      "//electron/build/licenses/README.chromium",
+      "//tools/licenses/licenses.py",
+      "//tools/licenses/spdx_writer.py",
+    ]
+
+    outputs = [ "$root_build_dir/LICENSES.chromium.html" ]
+
+    args = [
+      "credits",
+      "--target-os=$target_os",
+      "--depfile",
+      rebase_path(depfile, root_build_dir),
+      rebase_path(outputs[0], root_build_dir),
+    ]
+  }
+} else {
+  copy("chromium_licenses") {
+    sources = [ "//components/resources/sample_credits.html" ]
+    outputs = [ "$root_build_dir/LICENSES.chromium.html" ]
+  }
 }
 
 group("licenses") {

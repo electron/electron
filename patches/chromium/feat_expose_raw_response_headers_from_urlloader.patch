@@ -17,7 +17,7 @@ headers, moving forward we should find a way in upstream to provide
 access to these headers for loader clients created on the browser process.
 
 diff --git a/services/network/public/cpp/resource_request.cc b/services/network/public/cpp/resource_request.cc
-index 93f741e20c9376c3da56eb2b0949a9df7c766c79..ac217d27eb2f916782617e606044eddd04a77bff 100644
+index ce7cc4170bc6ce3807ea95dbd47a57a88488076c..8ff567d580481bd1d8b73fc74f065f851a3e3e5e 100644
 --- a/services/network/public/cpp/resource_request.cc
 +++ b/services/network/public/cpp/resource_request.cc
 @@ -203,6 +203,7 @@ ResourceRequest::TrustedParams& ResourceRequest::TrustedParams::operator=(

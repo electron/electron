@@ -23,7 +23,7 @@ index 698796d04639d6b1bfe51d118cf331e89f07ebf1..02f3cba7d7854a75dc6b360ddf786f5e
      return receiver_.BindNewEndpointAndPassDedicatedRemote();
    }
 diff --git a/content/browser/renderer_host/render_view_host_impl.cc b/content/browser/renderer_host/render_view_host_impl.cc
-index 6bb3743b27844b6b98bafd836bd2efdf8c19711d..454df39da05dccdbf3a7ed237f0e20cea6d53059 100644
+index 732ef05fa2687f3f5b4bd77705834ae8dd14a33c..20d51bf39371ffe68dc2a6b7d8bab2dedc611dd9 100644
 --- a/content/browser/renderer_host/render_view_host_impl.cc
 +++ b/content/browser/renderer_host/render_view_host_impl.cc
 @@ -768,6 +768,11 @@ void RenderViewHostImpl::SetBackgroundOpaque(bool opaque) {
@@ -51,7 +51,7 @@ index a4880729dc407cbf1dfe770f7ae17ee8bd61e979..26453ebab0170d45d1c5529f9532b15c
    void SendRendererPreferencesToRenderer(
        const blink::RendererPreferences& preferences);
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index 967fd329cbd8d301a4e081e494a0b50d7b9dd5be..b65e2d2276c31e65358b4362c37017aeb39c42e9 100644
+index a5af29b33a7e7215ad7885220f5d75839667d7b4..3cc9b5c7fe0bb616008eaab7022247e460eb3d29 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
 @@ -796,8 +796,8 @@ void RenderWidgetHostViewAura::ShowImpl(PageVisibilityState page_visibility) {
@@ -116,7 +116,7 @@ index 877c89baa8b3b54a304c7c12d34b6a3c6764e38e..2bc3686ecd8936d3376a76ece297d5ff
    // Visibility -----------------------------------------------------------
  
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
-index b197d6d3469802da6d933bd0906369d05bbfb361..dd52333a01ad6211db55f3ddc3045bdbee87910c 100644
+index 582cfd87865e5207c48c7e28170a55d36ebbdb5f..5db0fc9208ea9fdfb20dd6cdd932e45b613adc36 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.cc
 +++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
 @@ -580,6 +580,7 @@ WebViewImpl::WebViewImpl(
@@ -127,7 +127,7 @@ index b197d6d3469802da6d933bd0906369d05bbfb361..dd52333a01ad6211db55f3ddc3045bdb
    SetVisibilityState(visibility, /*is_initial_state=*/true);
    if (prerender_param) {
      page_->SetIsPrerendering(true);
-@@ -2650,6 +2651,13 @@ void WebViewImpl::SetPageLifecycleStateInternal(
+@@ -2652,6 +2653,13 @@ void WebViewImpl::SetPageLifecycleStateInternal(
    TRACE_EVENT2("navigation", "WebViewImpl::SetPageLifecycleStateInternal",
                 "old_state", old_state, "new_state", new_state);
  
@@ -141,7 +141,7 @@ index b197d6d3469802da6d933bd0906369d05bbfb361..dd52333a01ad6211db55f3ddc3045bdb
    bool storing_in_bfcache = new_state->is_in_back_forward_cache &&
                              !old_state->is_in_back_forward_cache;
    bool restoring_from_bfcache = !new_state->is_in_back_forward_cache &&
-@@ -4390,10 +4398,26 @@ PageScheduler* WebViewImpl::Scheduler() const {
+@@ -4392,10 +4400,26 @@ PageScheduler* WebViewImpl::Scheduler() const {
    return GetPage()->GetPageScheduler();
  }
  

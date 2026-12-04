@@ -17,7 +17,7 @@ as this patch already did in sandboxes.
 Upstream bug: https://issues.chromium.org/issues/554905106
 
 diff --git a/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc b/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
-index 62df60a6ea945dcf62e047c02142b619abab2048..59091b7f7456076d45e53dd695aacfe11c980c34 100644
+index fd4b21cbdc196fc59a31e125e3a105f39132b52e..c53b7f11df72cbbea14fcae52c3f1aca002d1bd4 100644
 --- a/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
 +++ b/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
 @@ -30,7 +30,6 @@

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "electron-claude[bot]"
+ <279139701+electron-claude[bot]@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 22:25:54 +0000
+Subject: build: exempt electron targets from check_includes_strict
+
+Chromium sharded the global //* check_includes_strict exception into a
+per-directory allowlist in //build/strict_deps_failures.gni. Electron is
+not a Chromium directory, so its targets became strictly checked and
+gn check fails with thousands of public_deps violations. Exempt
+//electron/* the same way every Chromium directory currently is.
+
+diff --git a/.gn b/.gn
+index daa33c9a88d67fca53f4212b39b496acb0380c21..db7f70481641d3da942367cf5dfd52f0dba77ebc 100644
+--- a/.gn
++++ b/.gn
+@@ -9,6 +9,15 @@ import("//build/no_check_generated_targets_untriaged.gni")
+ import("//build/strict_deps_failures.gni")
+ import("//third_party/angle/dotfile_settings.gni")
+ 
++# Electron targets are not covered by the check_includes_strict directory
++# allowlist in //build/strict_deps_failures.gni, so exempt them here the same
++# way the global //* exception did before it was sharded per directory.
++check_includes_strict_exceptions += [
++  {
++    includer = "//electron/*"
++  },
++]
++
+ # The location of the build configuration file.
+ buildconfig = "//build/config/BUILDCONFIG.gn"
+ 

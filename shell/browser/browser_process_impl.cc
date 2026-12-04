@@ -204,6 +204,8 @@ void BrowserProcessImpl::PostEarlyInitialization() {
 #if BUILDFLAG(IS_LINUX)
   os_crypt_async::SecretPortalKeyProvider::RegisterLocalPrefs(
       pref_registry.get());
+  os_crypt_async::FreedesktopSecretKeyProvider::RegisterLocalPrefs(
+      pref_registry.get());
 #endif
 
   pref_registry->RegisterDictionaryPref(electron::kWindowStates);
@@ -551,8 +553,8 @@ void BrowserProcessImpl::CreateOSCryptAsync() {
   providers.emplace_back(
       /*precedence=*/10u,
       std::make_unique<os_crypt_async::FreedesktopSecretKeyProvider>(
-          password_store, electron::GetApplicationName(), freedesktop_config,
-          nullptr));
+          password_store, electron::GetApplicationName(), local_state(),
+          freedesktop_config, nullptr));
 #endif  // BUILDFLAG(IS_LINUX)
 
 #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC)
