@@ -29,10 +29,9 @@ To distribute your app manually, you need to download Electron's
 containing your app should be named `app` and placed in Electron's resources
 directory as shown in the following examples.
 
-:::note
-The location of Electron's prebuilt binaries is indicated
-with `electron/` in the examples below.
-:::
+> [!NOTE]
+> The location of Electron's prebuilt binaries is indicated
+> with `electron/` in the examples below.
 
 ```plain title='macOS'
 electron/Electron.app/Contents/Resources/app/
@@ -112,16 +111,13 @@ MyApp.app/Contents
             └── MyApp Helper
 ```
 
-:::note
-
-it is also possible to rebrand Electron by changing the product name and
-building it from source. To do this you need to set the build argument
-corresponding to the product name (`electron_product_name = "YourProductName"`)
-in the `args.gn` file and rebuild.
-
-Keep in mind this is not recommended as setting up the environment to compile
-from source is not trivial and takes significant time.
-
-:::
+> [!NOTE]
+> it is also possible to rebrand Electron by changing the product name and
+> building it from source. To do this you need to set the build argument
+> corresponding to the product name (`electron_product_name = "YourProductName"`)
+> in the `args.gn` file and rebuild.
+>
+> Keep in mind this is not recommended as setting up the environment to compile
+> from source is not trivial and takes significant time.
 
 [asar]: https://github.com/electron/asar

@@ -62,12 +62,9 @@ Check the _Icon Scaling_ section in the Windows [App Icon Construction][icons] r
 
 [icons]: https://learn.microsoft.com/en-us/windows/apps/design/style/iconography/app-icon-construction#icon-scaling
 
-:::note
-
-EXIF metadata is currently not supported and will not be taken into account during
-image encoding and decoding.
-
-:::
+> [!NOTE]
+> EXIF metadata is currently not supported and will not be taken into account during
+> image encoding and decoding.
 
 ## High Resolution Image
 

@@ -39,11 +39,8 @@ tasks (such as interacting with the filesystem, making changes to the system, or
 subprocesses) by delegating these tasks to the main process via inter-process
 communication (IPC).
 
-:::note
-
-For more info on inter-process communication, check out our [IPC guide](./ipc.md).
-
-:::
+> [!NOTE]
+> For more info on inter-process communication, check out our [IPC guide](./ipc.md).
 
 ### Preload scripts
 
