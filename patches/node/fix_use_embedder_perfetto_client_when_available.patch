@@ -103,10 +103,10 @@ index 88bb63ead2d3d620dea6b54db043a404b484ead9..4eac195eb14d219e0b1539e5db3b3075
  }
  
 diff --git a/node.gni b/node.gni
-index a1308da6a90e4084be1938322c7993c63c98dcd9..cb62951bcf4992f6e5d25440e9a8455d9101fa3e 100644
+index 000a43f57b1b62ac2b96e2aa3d14a661d0ea753e..01ada9295bbbb8f8e33ff82c0d4658b06ff0463f 100644
 --- a/node.gni
 +++ b/node.gni
-@@ -65,6 +65,10 @@ declare_args() {
+@@ -72,6 +72,10 @@ declare_args() {
    # Initialize v8 platform during node.js startup.
    node_use_v8_platform = true
  
@@ -132,10 +132,10 @@ index 7b7930187bd5307d5de9ed5f9069aaab5c269e34..387c3fdde43c0c603d9f196d74e0440e
                                  get_trigger_async_id());
      TRACE_EVENT_NESTABLE_ASYNC_BEGIN1(TRACING_CATEGORY_NODE1(async_hooks),
 diff --git a/src/env.cc b/src/env.cc
-index 38ba2c5a9b46e5429f0a3377685eb64d4ffc21b4..01114f34db383f87006d922a2106fcc692e8b23e 100644
+index eaffb8bcc7fc3e7be2614d3dd4a2be1a1b7c3247..8d645e3dcd0d08d9aa7839ee23036fcf0024c855 100644
 --- a/src/env.cc
 +++ b/src/env.cc
-@@ -701,8 +701,8 @@ void TrackingTraceStateObserver::UpdateTraceCategoryState() {
+@@ -709,8 +709,8 @@ void TrackingTraceStateObserver::UpdateTraceCategoryState() {
      return;
    }
  
@@ -146,7 +146,7 @@ index 38ba2c5a9b46e5429f0a3377685eb64d4ffc21b4..01114f34db383f87006d922a2106fcc6
  
    Isolate* isolate = env_->isolate();
    HandleScope handle_scope(isolate);
-@@ -1088,8 +1088,7 @@ Environment::Environment(IsolateData* isolate_data,
+@@ -1096,8 +1096,7 @@ Environment::Environment(IsolateData* isolate_data,
        time_origin_timestamp_,
        MAYBE_FIELD_PTR(env_info, performance_state));
  
@@ -157,7 +157,7 @@ index 38ba2c5a9b46e5429f0a3377685eb64d4ffc21b4..01114f34db383f87006d922a2106fcc6
      TRACE_EVENT_NESTABLE_ASYNC_BEGIN1(TRACING_CATEGORY_NODE1(environment),
                                        "Environment",
 diff --git a/src/node.cc b/src/node.cc
-index 163070b501c5310bfcfdf848db7c730775072890..cda7acb7c01f66306ff5f4524cbbaecac15bf3e5 100644
+index e6a1c7d577ce2768315791b8b77cbde97b62c904..a5865d3b53ec533525c7525456dbae2c9455eb8f 100644
 --- a/src/node.cc
 +++ b/src/node.cc
 @@ -47,6 +47,10 @@
@@ -170,8 +170,8 @@ index 163070b501c5310bfcfdf848db7c730775072890..cda7acb7c01f66306ff5f4524cbbaeca
 +
  #if HAVE_OPENSSL
  #include "ncrypto.h"
- #if OPENSSL_VERSION_MAJOR >= 3
-@@ -1198,6 +1202,14 @@ InitializeOncePerProcessInternal(const std::vector<std::string>& args,
+ #include "node_crypto.h"
+@@ -1195,6 +1199,14 @@ InitializeOncePerProcessInternal(const std::vector<std::string>& args,
      }
    }
  
@@ -201,7 +201,7 @@ index d33cfafb2869c4f2980be5e44bcd6242cdfa2b86..1538123dc5a5c8d34e14e7df6ed9afdf
      TRACE_EVENT_BEGIN1(TRACING_CATEGORY_NODE2(vm, script),
                         "ContextifyScript::New",
 diff --git a/src/node_dir.cc b/src/node_dir.cc
-index eca5140b642351e278a235a04e313fd3ad10d3ec..6c8c5bd559161a4745135d297a018665391711e7 100644
+index ca7fc340bcdb4b2f9245aeb8d1b82dcf824a5b98..34bae4bfbbb841c90a9f92e30dbe73ecb58e8bd9 100644
 --- a/src/node_dir.cc
 +++ b/src/node_dir.cc
 @@ -61,8 +61,7 @@ static const char* get_dir_func_name_by_type(uv_fs_type req_type) {
@@ -215,7 +215,7 @@ index eca5140b642351e278a235a04e313fd3ad10d3ec..6c8c5bd559161a4745135d297a018665
    if (GET_TRACE_ENABLED) {                                                     \
      TRACE_EVENT0(TRACING_CATEGORY_NODE2(fs_dir, sync), TRACE_NAME(syscall));   \
 diff --git a/src/node_file.cc b/src/node_file.cc
-index a8ccbd2e2d71f9c60ae704dd2e1ba51f349f1212..f2fd41ee176bf4e867d3e148dce8a33570ac8c2a 100644
+index d958364757859afb3a2add45ac82a093b08508a5..fcde4f7f75044713874effad072ae1dd34a4c1c7 100644
 --- a/src/node_file.cc
 +++ b/src/node_file.cc
 @@ -153,8 +153,7 @@ static const char* get_fs_func_name_by_type(uv_fs_type req_type) {
@@ -509,7 +509,7 @@ index 60add492d36ae0e99959209aff6a307b505d44c5..17b990455e7d6a791998ab304418c256
  
  #endif  // SRC_TRACING_TRACE_EVENT_PERFETTO_H_
 diff --git a/unofficial.gni b/unofficial.gni
-index 783d5261f3b34bf41bc9d22ca189465028414b1a..0f18b0ea64df3a353c9187595bbe2ef4d3bba5d1 100644
+index 76015267a82b2a99a1b1a3a2250fc25f3df60373..8ccbddbb1d1b2f4107e1b45753854454ed3791f7 100644
 --- a/unofficial.gni
 +++ b/unofficial.gni
 @@ -62,6 +62,11 @@ template("node_gn_build") {
@@ -532,15 +532,15 @@ index 783d5261f3b34bf41bc9d22ca189465028414b1a..0f18b0ea64df3a353c9187595bbe2ef4
        "//build/config/compiler:no_exit_time_destructors"
      ]
      public_configs = [
-@@ -213,6 +219,7 @@ template("node_gn_build") {
-       "//third_party/zstd:headers",
+@@ -212,6 +218,7 @@ template("node_gn_build") {
+       "//third_party/zstd:decompress",
        "$node_simdutf_path",
        "$node_v8_path:v8_libplatform",
 +      "$node_v8_path:v8_tracing",
      ]
  
      cflags_cc = [
-@@ -229,6 +236,12 @@ template("node_gn_build") {
+@@ -228,6 +235,12 @@ template("node_gn_build") {
        "$target_gen_dir/node_javascript.cc",
      ] + gypi_values.node_sources
  

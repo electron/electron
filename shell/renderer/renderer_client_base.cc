@@ -30,6 +30,7 @@
 #include "shell/common/node_util.h"
 #include "shell/common/options_switches.h"
 #include "shell/common/plugin.mojom.h"
+#include "shell/common/v8_util.h"
 #include "shell/common/world_ids.h"
 #include "shell/renderer/api/context_bridge/object_cache.h"
 #include "shell/renderer/api/electron_api_context_bridge.h"
@@ -353,6 +354,19 @@ void RendererClientBase::SetRuntimeFeaturesDefaultsBeforeBlinkInitialization() {
 #endif
 }
 
+// Both the sandboxed and unsandboxed renderer clients need this. Content's
+// default implementation assumes Crashpad forwards SIGSEGV to V8 on Linux, but
+// Electron only sets that up after crashReporter.start() has been called.
+void RendererClientBase::SetUpWebAssemblyTrapHandler() {
+#if ((BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)) && \
+     defined(ARCH_CPU_X86_64)) ||                                       \
+    ((BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)) && defined(ARCH_CPU_ARM64))
+  if (electron::fuses::IsWasmTrapHandlersEnabled()) {
+    electron::SetUpWebAssemblyTrapHandler();
+  }
+#endif
+}
+
 void RendererClientBase::ExposeInterfacesToBrowser(mojo::BinderMap* binders) {
   // NOTE: Do not add binders directly within this method. Instead, modify the
   // definition of |ExposeElectronRendererInterfacesToBrowser()| to ensure
@@ -594,7 +608,6 @@ void RendererClientBase::DidInitializeServiceWorkerContextOnWorkerThread(
 
 void RendererClientBase::WillEvaluateServiceWorkerOnWorkerThread(
     blink::WebServiceWorkerContextProxy* context_proxy,
-    v8::Isolate* const v8_isolate,
     v8::Local<v8::Context> v8_context,
     int64_t service_worker_version_id,
     const GURL& service_worker_scope,
@@ -603,7 +616,7 @@ void RendererClientBase::WillEvaluateServiceWorkerOnWorkerThread(
 #if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
   extensions_renderer_client_->dispatcher()
       ->WillEvaluateServiceWorkerOnWorkerThread(
-          context_proxy, v8_isolate, v8_context, service_worker_version_id,
+          context_proxy, v8_context, service_worker_version_id,
           service_worker_scope, script_url, service_worker_token);
 #endif
 }

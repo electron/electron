@@ -8,10 +8,10 @@ an API override to replace the native `ReadFileSync` in the `modules`
 binding.
 
 diff --git a/src/env_properties.h b/src/env_properties.h
-index 69cc0d2ea93040d8cd60338563e623190786c45f..7eba1f363e1b659d59fad53db96016c43724e4ec 100644
+index dae83758330667c012f0012b859137902047fe2d..82cf3dcf497184e7cfaf3466f12cd469bd254ab7 100644
 --- a/src/env_properties.h
 +++ b/src/env_properties.h
-@@ -514,6 +514,7 @@
+@@ -520,6 +520,7 @@
    V(maybe_cache_generated_source_map, v8::Function)                            \
    V(messaging_deserialize_create_object, v8::Function)                         \
    V(message_port, v8::Object)                                                  \
@@ -20,11 +20,11 @@ index 69cc0d2ea93040d8cd60338563e623190786c45f..7eba1f363e1b659d59fad53db96016c4
    V(performance_entry_callback, v8::Function)                                  \
    V(prepare_stack_trace_callback, v8::Function)                                \
 diff --git a/src/node_modules.cc b/src/node_modules.cc
-index ec4f6bdd79a8b4463c56ca94f927b18a1fc71ce7..f45935d9977fb1cc0cd527fcfaf6e61bdd8e08ae 100644
+index f88fc461f4d602d23054feb9b11b109bd8e3c900..42a016baebcee5a2639052d43562a172550a9bc8 100644
 --- a/src/node_modules.cc
 +++ b/src/node_modules.cc
-@@ -23,12 +23,14 @@ namespace modules {
- using v8::Array;
+@@ -24,12 +24,14 @@ using v8::Array;
+ using v8::Boolean;
  using v8::Context;
  using v8::External;
 +using v8::Function;
@@ -38,7 +38,7 @@ index ec4f6bdd79a8b4463c56ca94f927b18a1fc71ce7..f45935d9977fb1cc0cd527fcfaf6e61b
  using v8::Name;
  using v8::NewStringType;
  using v8::Null;
-@@ -229,6 +231,7 @@ bool BindingData::ParsePackageJSON(Realm* realm,
+@@ -238,6 +240,7 @@ bool BindingData::ParsePackageJSON(Realm* realm,
  
  const BindingData::PackageConfig* BindingData::GetPackageJSON(
      Realm* realm, std::string_view path, ErrorContext* error_context) {
@@ -46,7 +46,7 @@ index ec4f6bdd79a8b4463c56ca94f927b18a1fc71ce7..f45935d9977fb1cc0cd527fcfaf6e61b
    auto binding_data = realm->GetBindingData<BindingData>();
  
    auto cache_entry = binding_data->package_configs_.find(path.data());
-@@ -246,8 +249,47 @@ const BindingData::PackageConfig* BindingData::GetPackageJSON(
+@@ -255,8 +258,47 @@ const BindingData::PackageConfig* BindingData::GetPackageJSON(
  
    PackageConfig package_config{};
    package_config.file_path = path;
@@ -95,7 +95,7 @@ index ec4f6bdd79a8b4463c56ca94f927b18a1fc71ce7..f45935d9977fb1cc0cd527fcfaf6e61b
    if (read_error < 0) {
      // No file at this path, a path component that is not a directory, or a
      // "package.json" that is itself a directory all mean there is no package
-@@ -282,6 +324,12 @@ const BindingData::PackageConfig* BindingData::GetPackageJSON(
+@@ -291,6 +333,12 @@ const BindingData::PackageConfig* BindingData::GetPackageJSON(
    return &*cached.first->second;
  }
  
@@ -108,7 +108,7 @@ index ec4f6bdd79a8b4463c56ca94f927b18a1fc71ce7..f45935d9977fb1cc0cd527fcfaf6e61b
  void BindingData::ReadPackageJSON(const FunctionCallbackInfo<Value>& args) {
    CHECK_GE(args.Length(), 1);  // path, [is_esm, base, specifier]
    CHECK(args[0]->IsString());  // path
-@@ -686,6 +734,8 @@ void SaveCompileCacheEntry(const FunctionCallbackInfo<Value>& args) {
+@@ -777,6 +825,8 @@ void SaveCompileCacheEntry(const FunctionCallbackInfo<Value>& args) {
  void BindingData::CreatePerIsolateProperties(IsolateData* isolate_data,
                                               Local<ObjectTemplate> target) {
    Isolate* isolate = isolate_data->isolate();
@@ -117,7 +117,7 @@ index ec4f6bdd79a8b4463c56ca94f927b18a1fc71ce7..f45935d9977fb1cc0cd527fcfaf6e61b
    SetMethod(isolate, target, "readPackageJSON", ReadPackageJSON);
    SetMethod(isolate, target, "parsePackageJSON", ParsePackageJSONBinding);
    SetMethod(isolate,
-@@ -765,6 +815,8 @@ void BindingData::CreatePerContextProperties(Local<Object> target,
+@@ -857,6 +907,8 @@ void BindingData::CreatePerContextProperties(Local<Object> target,
  
  void BindingData::RegisterExternalReferences(
      ExternalReferenceRegistry* registry) {
@@ -127,10 +127,10 @@ index ec4f6bdd79a8b4463c56ca94f927b18a1fc71ce7..f45935d9977fb1cc0cd527fcfaf6e61b
    registry->Register(ParsePackageJSONBinding);
    registry->Register(GetNearestParentPackageJSONType);
 diff --git a/src/node_modules.h b/src/node_modules.h
-index 544177312652379bb6d0a286a180de9bee864d72..1be7da7a2ab84e3cf736a5223034c708a6fa9e15 100644
+index 997f428b3a1c2fff602644c0753fd37a7c88a3e7..16568886ce4d23794da5831ab4f5626dde166d8b 100644
 --- a/src/node_modules.h
 +++ b/src/node_modules.h
-@@ -54,6 +54,8 @@ class BindingData : public SnapshotableObject {
+@@ -55,6 +55,8 @@ class BindingData : public SnapshotableObject {
    SET_SELF_SIZE(BindingData)
    SET_MEMORY_INFO_NAME(BindingData)
  

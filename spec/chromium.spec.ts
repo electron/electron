@@ -36,6 +36,7 @@ import {
   ifdescribe,
   defer,
   focusWebContents,
+  getSpecTimeout,
   itremote,
   listen,
   spawnAndWait,
@@ -568,6 +569,52 @@ describe('web security', () => {
   });
 });
 
+describe('WebAssembly traps', () => {
+  // The fixture runs the module in a separate app so a regression shows up as
+  // a crashed process rather than taking down the spec runner.
+  const runWasmTrapFixture = async (mode: string, ...args: string[]) => {
+    const appPath = path.join(fixturesPath, 'apps', 'wasm-trap', 'main.js');
+    const timeout = getSpecTimeout() - 5_000;
+    const result = await spawnAndWait(process.execPath, [appPath, mode, ...args], { timeout });
+    const resultLine = result.stdout.split(/\r?\n/).find((line) => line.startsWith('RESULT '));
+    return { ...result, resultLine };
+  };
+
+  const places = {
+    main: 'the main process',
+    sandboxed: 'a sandboxed renderer',
+    unsandboxed: 'an unsandboxed renderer'
+  };
+  for (const [mode, where] of Object.entries(places)) {
+    it(`throws a catchable RuntimeError for an out-of-bounds access in ${where}`, async () => {
+      const { code, signal, stderr, resultLine } = await runWasmTrapFixture(mode);
+      expect(resultLine, `code ${code} signal ${signal} stderr ${stderr}`).toBe(
+        'RESULT caught RuntimeError: memory access out of bounds'
+      );
+    });
+  }
+
+  ifit(process.platform === 'linux')(
+    'throws a catchable RuntimeError in the main process after crashReporter.start()',
+    async () => {
+      const crashesDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'electron-wasm-trap-'));
+      defer(() => fs.promises.rm(crashesDir, { recursive: true, force: true }));
+      const { code, signal, stderr, resultLine } = await runWasmTrapFixture('main-crash-reporter', crashesDir);
+      // The Crashpad handler is a separate process, so give it a moment to
+      // finish writing a dump if the trap reached it.
+      await setTimeout(1000);
+      const dumps = ['completed', 'new', 'pending'].flatMap((dir) => {
+        const dirPath = path.join(crashesDir, dir);
+        return fs.existsSync(dirPath) ? fs.readdirSync(dirPath).filter((file) => file.endsWith('.dmp')) : [];
+      });
+      expect(resultLine, `code ${code} signal ${signal} stderr ${stderr}`).toBe(
+        'RESULT caught RuntimeError: memory access out of bounds'
+      );
+      expect(dumps).toEqual([]);
+    }
+  );
+});
+
 describe('command line switches', () => {
   let appProcess: ChildProcess.ChildProcessWithoutNullStreams | undefined;
   afterEach(() => {
@@ -696,8 +743,73 @@ describe('command line switches', () => {
         NodeJS.ReadableStream
       ];
       const pipe = new PipeTransport(stdio[3], stdio[4]);
+      const response = new Promise((resolve) => {
+        pipe.onmessage = resolve;
+      });
+      const exited = once(appProcess, 'exit');
+      // 'close' comes after the pipes have been drained, so a reply that was
+      // written is seen first.
+      const closed = once(appProcess, 'close').then(() => null);
       pipe.send({ id: 1, method: 'Browser.close', params: {} });
-      await once(appProcess, 'exit');
+      // As in Chrome, the reply is best-effort: the pipe can be shut down
+      // before it has been written, and then the client only sees EOF.
+      const reply = await Promise.race([response, closed]);
+      if (reply !== null) expect(reply).toEqual({ id: 1, result: {} });
+      await exited;
+    });
+    it('should handle Browser window commands for a target', async () => {
+      const rc = await startRemoteControlApp(['--remote-debugging-pipe'], {
+        stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe']
+      });
+      const stdio = rc.process.stdio as unknown as [
+        NodeJS.WritableStream,
+        NodeJS.ReadableStream,
+        NodeJS.ReadableStream,
+        NodeJS.WritableStream,
+        NodeJS.ReadableStream
+      ];
+      const pipe = new PipeTransport(stdio[3], stdio[4]);
+      const pending = new Map<number, (message: any) => void>();
+      pipe.onmessage = (message: any) => {
+        pending.get(message.id)?.(message);
+        pending.delete(message.id);
+      };
+      let lastId = 0;
+      const send = (method: string, params: object = {}) =>
+        new Promise<any>((resolve) => {
+          const id = ++lastId;
+          pending.set(id, resolve);
+          pipe.send({ id, method, params });
+        });
+
+      const windowId = await rc.remotely(async () => {
+        const { BrowserWindow } = require('electron');
+        const w = new BrowserWindow({ show: false });
+        await w.loadURL('about:blank');
+        return w.id;
+      });
+
+      // This session is attached to the browser target, which has no window.
+      const { error } = await send('Browser.getWindowForTarget');
+      expect(error.message).toBe('No web contents in the target');
+
+      // ChromeDriver passes the page's targetId instead.
+      const { targetInfos } = (await send('Target.getTargets')).result;
+      const page = targetInfos.find((info: any) => info.type === 'page');
+      const { result } = await send('Browser.getWindowForTarget', { targetId: page.targetId });
+      expect(result.windowId).toBe(windowId);
+
+      const setBounds = await send('Browser.setWindowBounds', { windowId, bounds: { width: 320, height: 240 } });
+      expect(setBounds.result).toEqual({});
+      const size = await rc.remotely((id: number) => {
+        return require('electron').BrowserWindow.fromId(id).getSize();
+      }, windowId);
+      expect(size).toEqual([320, 240]);
+      const { bounds } = (await send('Browser.getWindowBounds', { windowId })).result;
+      expect(bounds).toMatchObject({ width: 320, height: 240, windowState: 'normal' });
+
+      const notFound = await send('Browser.getWindowBounds', { windowId: windowId + 1000 });
+      expect(notFound.error.message).toBe('Browser window not found');
     });
   });
 
@@ -898,6 +1010,74 @@ describe('command line switches', () => {
       const sessionB = await clientB.attachToPage();
       await waitUntil(async () => (await innerSize(clientB, sessionB)) === originalSize);
       clientB.socket.close();
+    });
+
+    it('should handle Browser window commands', async () => {
+      const appPath = path.join(fixturesPath, 'apps', 'remote-debugging-emulation');
+      appProcess = ChildProcess.spawn(process.execPath, [appPath, '--remote-debugging-port=0']);
+
+      let stderr = '';
+      const browserWsUrl = await new Promise<string>((resolve, reject) => {
+        appProcess!.stderr.on('data', (data: Buffer) => {
+          stderr += data.toString();
+          const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderr);
+          if (m) {
+            appProcess!.stderr.removeAllListeners('data');
+            resolve(m[1]);
+          }
+        });
+        appProcess!.on('exit', () =>
+          reject(new Error(`Process exited before DevTools URL was found. stderr: ${stderr}`))
+        );
+      });
+
+      const socket = new WebSocket(browserWsUrl);
+      await once(socket, 'open');
+      defer(() => socket.close());
+      let nextId = 1;
+      const pending = new Map<number, (message: any) => void>();
+      socket.on('message', (data) => {
+        const message = JSON.parse(data.toString());
+        pending.get(message.id)?.(message);
+        pending.delete(message.id);
+      });
+      const send = (method: string, params: unknown = {}, sessionId?: string) =>
+        new Promise<any>((resolve) => {
+          const id = nextId++;
+          pending.set(id, resolve);
+          socket.send(JSON.stringify({ id, method, params, sessionId }));
+        });
+
+      // The window may not exist yet when the DevTools server comes up.
+      let page: any;
+      await waitUntil(async () => {
+        const { targetInfos } = (await send('Target.getTargets')).result;
+        page = targetInfos.find((target: any) => target.type === 'page');
+        return page !== undefined;
+      });
+      const { sessionId } = (await send('Target.attachToTarget', { targetId: page.targetId, flatten: true })).result;
+
+      // Without a targetId, the command applies to the session's own target.
+      const forTarget = await send('Browser.getWindowForTarget', {}, sessionId);
+      expect(forTarget.sessionId).toBe(sessionId);
+      const { windowId } = forTarget.result;
+      expect(forTarget.result.bounds).toMatchObject({ windowState: 'normal' });
+
+      const unknownTarget = await send('Browser.getWindowForTarget', { targetId: 'unknown' });
+      expect(unknownTarget.error.message).toBe('No target with given id');
+
+      const setBounds = await send('Browser.setWindowBounds', { windowId, bounds: { width: 500, height: 300 } });
+      expect(setBounds.result).toEqual({});
+      const { bounds } = (await send('Browser.getWindowBounds', { windowId })).result;
+      expect(bounds).toMatchObject({ width: 500, height: 300, windowState: 'normal' });
+
+      const combined = await send('Browser.setWindowBounds', {
+        windowId,
+        bounds: { width: 500, windowState: 'maximized' }
+      });
+      expect(combined.error.message).toBe(
+        "The 'minimized', 'maximized' and 'fullscreen' states cannot be combined with 'left', 'top', 'width' or 'height'"
+      );
     });
   });
 
@@ -2496,9 +2676,11 @@ describe('chromium features', () => {
         expect(calls).toHaveLength(1);
         // Filters are a(sa(us)): a name and its (type, glob) patterns, where
         // type 0 is a glob. Chromium adds an "All Files" filter after them.
+        // The name lists the patterns after the description
+        // (https://chromium-review.googlesource.com/c/chromium/src/+/8866586).
         const options = getLoggedOptions(calls[0]);
         const customFilter = [
-          'Custom Files',
+          'Custom Files (*.png, *.txt)',
           [
             [0, '*.[pP][nN][gG]'],
             [0, '*.[tT][xX][tT]']
@@ -2921,6 +3103,24 @@ describe('chromium features', () => {
           new Promise((resolve) => { worker.port.onmessage = e => resolve(e.data); })
         `);
         expect(data).toBe('undefined undefined undefined undefined');
+      });
+
+      it('works with --enable-experimental-web-platform-features', async () => {
+        const appPath = path.join(fixturesPath, 'apps', 'shared-worker-experimental-features');
+        const args = [appPath];
+        if (process.platform === 'darwin') args.push('--use-mock-keychain');
+        appProcess = ChildProcess.spawn(process.execPath, args);
+        defer(() => {
+          if (appProcess?.pid) appProcess.kill();
+        });
+
+        let output = '';
+        appProcess.stdout.on('data', (data) => {
+          output += data;
+        });
+        const [code] = await once(appProcess, 'close');
+        expect(output).toContain('title: hello');
+        expect(code).toBe(0);
       });
     });
   });
