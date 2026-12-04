@@ -130,11 +130,10 @@ const win = new BrowserWindow()
 win.setWindowButtonVisibility(false)
 ```
 
-:::note
-Given the number of APIs available, there are many ways of achieving this. For instance,
-combining `frame: false` with `win.setWindowButtonVisibility(true)` will yield the same
-layout outcome as setting `titleBarStyle: 'hidden'`.
-:::
+> [!NOTE]
+> Given the number of APIs available, there are many ways of achieving this. For instance,
+> combining `frame: false` with `win.setWindowButtonVisibility(true)` will yield the same
+> layout outcome as setting `titleBarStyle: 'hidden'`.
 
 #### Custom window controls
 
@@ -144,10 +143,9 @@ through the `titleBarOverlay` option in the `BrowserWindow` constructor. When `t
 is enabled, the window controls become exposed in their default position, and DOM elements
 cannot use the area underneath this region.
 
-:::note
-`titleBarOverlay` requires the `titleBarStyle` param in the `BrowserWindow` constructor
-to have a value other than `default`.
-:::
+> [!NOTE]
+> `titleBarOverlay` requires the `titleBarStyle` param in the `BrowserWindow` constructor
+> to have a value other than `default`.
 
 The custom title bar tutorial covers a [basic example][Add native window controls] of exposing
 window controls by setting `titleBarOverlay: true`. The height, color (_Windows_ _Linux_), and
@@ -173,11 +171,10 @@ const win = new BrowserWindow({
 })
 ```
 
-:::note
-Once your title bar overlay is enabled from the main process, you can access the overlay's
-color and dimension values from a renderer using a set of readonly
-[JavaScript APIs][overlay-javascript-apis] and [CSS Environment Variables][overlay-css-env-vars].
-:::
+> [!NOTE]
+> Once your title bar overlay is enabled from the main process, you can access the overlay's
+> color and dimension values from a renderer using a set of readonly
+> [JavaScript APIs][overlay-javascript-apis] and [CSS Environment Variables][overlay-css-env-vars].
 
 [Add native window controls]: #add-native-window-controls-windows-linux
 [`BaseWindowConstructorOptions`]: ../api/structures/base-window-options.md

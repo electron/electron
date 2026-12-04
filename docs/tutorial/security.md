@@ -7,14 +7,13 @@ toc_max_heading_level: 3
 ---
 # Security
 
-:::info Reporting security issues
-For information on how to properly disclose an Electron vulnerability,
-see [SECURITY.md](../../SECURITY.md).
-
-For upstream Chromium vulnerabilities: Electron keeps up to date with alternating
-Chromium releases. For more information, see the
-[Electron Release Timelines](../tutorial/electron-timelines.md) document.
-:::
+> [!NOTE]
+> For information on how to properly disclose an Electron vulnerability,
+> see [SECURITY.md](../../SECURITY.md).
+>
+> For upstream Chromium vulnerabilities: Electron keeps up to date with alternating
+> Chromium releases. For more information, see the
+> [Electron Release Timelines](../tutorial/electron-timelines.md) document.
 
 ## Preface
 
@@ -75,23 +74,21 @@ an attacker somehow manages to change said content (either by attacking the
 source directly, or by sitting between your app and the actual destination), they
 will be able to execute native code on the user's machine.
 
-:::warning
-Under no circumstances should you load and execute remote code with
-Node.js integration enabled. Instead, use only local files (packaged together
-with your application) to execute Node.js code. To display remote content, use
-the [`<webview>`][webview-tag] tag or a [`WebContentsView`][web-contents-view]
-and make sure to disable the `nodeIntegration` and enable `contextIsolation`.
-:::
+> [!WARNING]
+> Under no circumstances should you load and execute remote code with
+> Node.js integration enabled. Instead, use only local files (packaged together
+> with your application) to execute Node.js code. To display remote content, use
+> the [`<webview>`][webview-tag] tag or a [`WebContentsView`][web-contents-view]
+> and make sure to disable the `nodeIntegration` and enable `contextIsolation`.
 
-:::info Electron security warnings
-Security warnings and recommendations are printed to the developer console.
-They only show up when the binary's name is Electron, indicating that a developer
-is currently looking at the console.
-
-You can force-enable or force-disable these warnings by setting
-`ELECTRON_ENABLE_SECURITY_WARNINGS` or `ELECTRON_DISABLE_SECURITY_WARNINGS` on
-either `process.env` or the `window` object.
-:::
+> [!NOTE]
+> Security warnings and recommendations are printed to the developer console.
+> They only show up when the binary's name is Electron, indicating that a developer
+> is currently looking at the console.
+>
+> You can force-enable or force-disable these warnings by setting
+> `ELECTRON_ENABLE_SECURITY_WARNINGS` or `ELECTRON_DISABLE_SECURITY_WARNINGS` on
+> either `process.env` or the `window` object.
 
 ## Checklist: Security recommendations
 
@@ -157,9 +154,8 @@ browserWindow.loadURL('https://example.com')
 
 ### 2. Do not enable Node.js integration for remote content
 
-:::info
-This recommendation is the default behavior in Electron since 5.0.0.
-:::
+> [!NOTE]
+> This recommendation is the default behavior in Electron since 5.0.0.
 
 It is paramount that you do not enable Node.js integration in any renderer
 ([`BrowserWindow`][browser-window], [`WebContentsView`][web-contents-view], or
@@ -222,9 +218,8 @@ API to remotely loaded content via the [contextBridge API](../api/context-bridge
 
 ### 3. Enable Context Isolation
 
-:::info
-Context Isolation is the default behavior in Electron since 12.0.0.
-:::
+> [!NOTE]
+> Context Isolation is the default behavior in Electron since 12.0.0.
 
 Context isolation is an Electron feature that allows developers to run code
 in preload scripts and in Electron APIs in a dedicated JavaScript context. In
@@ -241,22 +236,20 @@ Beware that setting `nodeIntegration: true` for a renderer process
 _also disables process sandboxing_ for that process.
 See section below.
 
-:::info
-For more information on what `contextIsolation` is and how to enable it please
-see our dedicated [Context Isolation](context-isolation.md) document.
-:::
+> [!NOTE]
+> For more information on what `contextIsolation` is and how to enable it please
+> see our dedicated [Context Isolation](context-isolation.md) document.
 
 ### 4. Enable process sandboxing
 
-:::info
-This recommendation is the default behavior in Electron since 20.0.0.
-
-Additionally, process sandboxing can be enforced for all renderer processes
-application wide: [Enabling the sandbox globally](sandbox.md#enabling-the-sandbox-globally)
-
-_Disabling context isolation_ (see above) _also disables process sandboxing_,
-regardless of the default, `sandbox: false` or globally enabled sandboxing!
-:::
+> [!NOTE]
+> This recommendation is the default behavior in Electron since 20.0.0.
+>
+> Additionally, process sandboxing can be enforced for all renderer processes
+> application wide: [Enabling the sandbox globally](sandbox.md#enabling-the-sandbox-globally)
+>
+> _Disabling context isolation_ (see above) _also disables process sandboxing_,
+> regardless of the default, `sandbox: false` or globally enabled sandboxing!
 
 [Sandboxing](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/design/sandbox.md)
 is a Chromium feature that uses the operating system to
@@ -264,10 +257,9 @@ significantly limit what renderer processes have access to. You should enable
 the sandbox in all renderers. Loading, reading or processing any untrusted
 content in an unsandboxed process, including the main process, is not advised.
 
-:::info
-For more information on what Process Sandboxing is and how to enable it please
-see our dedicated [Process Sandboxing](sandbox.md) document.
-:::
+> [!NOTE]
+> For more information on what Process Sandboxing is and how to enable it please
+> see our dedicated [Process Sandboxing](sandbox.md) document.
 
 ### 5. Handle session permission requests from remote content
 
@@ -311,9 +303,8 @@ Note: `session.defaultSession` is only available after `app.whenReady` is called
 
 ### 6. Do not disable `webSecurity`
 
-:::info
-This recommendation is Electron's default.
-:::
+> [!NOTE]
+> This recommendation is Electron's default.
 
 You may have already guessed that disabling the `webSecurity` property on a
 renderer process ([`BrowserWindow`][browser-window],
@@ -414,9 +405,8 @@ be useful in some cases to set a policy on a page directly in the markup using a
 
 ### 8. Do not enable `allowRunningInsecureContent`
 
-:::info
-This recommendation is Electron's default.
-:::
+> [!NOTE]
+> This recommendation is Electron's default.
 
 By default, Electron will not allow websites loaded over `HTTPS` to load and
 execute scripts, CSS, or plugins from insecure sources (`HTTP`). Setting the
@@ -449,9 +439,8 @@ const mainWindow = new BrowserWindow({})
 
 ### 9. Do not enable experimental features
 
-:::info
-This recommendation is Electron's default.
-:::
+> [!NOTE]
+> This recommendation is Electron's default.
 
 Advanced users of Electron can enable experimental Chromium features using the
 `experimentalFeatures` property.
@@ -483,9 +472,8 @@ const mainWindow = new BrowserWindow({})
 
 ### 10. Do not use `enableBlinkFeatures`
 
-:::info
-This recommendation is Electron's default.
-:::
+> [!NOTE]
+> This recommendation is Electron's default.
 
 Blink is the name of the rendering engine behind Chromium. As with
 `experimentalFeatures`, the `enableBlinkFeatures` property allows developers to
@@ -517,9 +505,8 @@ const mainWindow = new BrowserWindow()
 
 ### 11. Do not use `allowpopups` for WebViews
 
-:::info
-This recommendation is Electron's default.
-:::
+> [!NOTE]
+> This recommendation is Electron's default.
 
 If you are using [`<webview>`][webview-tag], you might need the pages and scripts
 loaded in your `<webview>` tag to open new windows. The `allowpopups` attribute
@@ -857,10 +844,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
 })
 ```
 
-:::info
-For more information on what `contextIsolation` is and how to use it to secure your app,
-please see the [Context Isolation](context-isolation.md) document.
-:::
+> [!NOTE]
+> For more information on what `contextIsolation` is and how to use it to secure your app,
+> please see the [Context Isolation](context-isolation.md) document.
 
 [breaking-changes]: ../breaking-changes.md
 [browser-window]: ../api/browser-window.md
