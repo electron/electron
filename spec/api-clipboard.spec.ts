@@ -7,7 +7,7 @@ import { Buffer } from 'node:buffer';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { ifdescribe, ifit } from './lib/spec-helpers.ts';
+import { ifdescribe, ifit, isWayland } from './lib/spec-helpers.ts';
 
 const BOOKMARK_MIME = 'electron application/bookmark';
 const FIND_TEXT_MIME = 'electron application/findtext';
@@ -486,7 +486,13 @@ describe('clipboard module', { tags: ['serial'] }, () => {
   // but operates against a *separate* system buffer, so writes to the
   // selection clipboard must not affect the regular system clipboard and
   // vice-versa.
-  ifdescribe(process.platform === 'linux')('clipboard.selection (Linux)', () => {
+  //
+  // Weston (the Wayland CI compositor) has no primary selection protocol.
+  // With no seat Chromium falls back to an in process clipboard that keeps a
+  // selection anyway, but the bundled Weston's ui-controls seat makes it use
+  // the real Wayland clipboard, where the selection buffer is unavailable.
+  const hasSelectionBuffer = !(isWayland && process.env.ELECTRON_TEST_WAYLAND_UI_CONTROLS);
+  ifdescribe(process.platform === 'linux' && hasSelectionBuffer)('clipboard.selection (Linux)', () => {
     it('exposes a selection namespace mirroring the top-level surface', () => {
       expect(clipboard.selection).toBeTypeOf('object');
       expect(clipboard.selection!.read).toBeTypeOf('function');
