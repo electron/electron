@@ -30,7 +30,7 @@ index 118ad9d075a6d169cc83aa13e7b2acc8cbd6cbf7..0f7bd9afaad54ae646d47b68d1bda4ae
    // RenderWidgetHost on the primary main frame, and false otherwise.
    virtual bool IsWidgetForPrimaryMainFrame(RenderWidgetHostImpl*);
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index c7041e8e887d8d2e58e7738cf836c3ebf0b7e180..280a3e6c5f94fe8a3189e9ff06668e44422730dc 100644
+index 5306e99b6e7d28f3d9c21500b06602f64fc2067e..77db35ae200940a86780333881e6413f4ac96cf3 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
 @@ -2299,6 +2299,9 @@ void RenderWidgetHostImpl::SetCursor(const ui::Cursor& cursor) {
@@ -44,10 +44,10 @@ index c7041e8e887d8d2e58e7738cf836c3ebf0b7e180..280a3e6c5f94fe8a3189e9ff06668e44
  
  void RenderWidgetHostImpl::ShowContextMenuAtPoint(
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 21690d7a89de62d298ec3f208b73ad787caa3379..631ba12b363f0289e79600d5da0619cdd0284fc5 100644
+index 3c15c70a92f18837b0dc27583d423382e2ebfbdd..36eb64b7b6d019f8269d1681b476042c3a1e8249 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -6846,6 +6846,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
+@@ -6848,6 +6848,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
    return text_input_manager_.get();
  }
  
@@ -60,10 +60,10 @@ index 21690d7a89de62d298ec3f208b73ad787caa3379..631ba12b363f0289e79600d5da0619cd
      RenderWidgetHostImpl* render_widget_host) {
    return render_widget_host == GetPrimaryMainFrame()->GetRenderWidgetHost();
 diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
-index 95f37808a56f60a78b207c805332ad421d9cf7ef..cb528ebbd3e2bad73c46ea6a7e12e93bbc5b3888 100644
+index 2c89577b71075d12152020fe1389d0086710035d..a65e9a5bfe62874d231c2043e448fef3db0c50f6 100644
 --- a/content/browser/web_contents/web_contents_impl.h
 +++ b/content/browser/web_contents/web_contents_impl.h
-@@ -1270,6 +1270,7 @@ class CONTENT_EXPORT WebContentsImpl
+@@ -1271,6 +1271,7 @@ class CONTENT_EXPORT WebContentsImpl
    void SendScreenRects() override;
    void SendActiveState(bool active) override;
    TextInputManager* GetTextInputManager() override;

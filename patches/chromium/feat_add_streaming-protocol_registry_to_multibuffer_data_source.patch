@@ -104,7 +104,7 @@ index 3de117a1b242c5881e7e94eb9b204ffa449c5623..e4450d8da26fda240f6e9b8dcce89475
    using InitializeCB = base::OnceCallback<void(bool)>;
    void Initialize(InitializeCB init_cb) override;
 diff --git a/third_party/blink/renderer/platform/media/resource_multi_buffer_data_provider.cc b/third_party/blink/renderer/platform/media/resource_multi_buffer_data_provider.cc
-index b67d14078a2a171560a85df2576068e6fdaec5b0..27350bc8291f43b961e8f2c57b47c249384dada1 100644
+index 8705ca4a773748a636cb2a5310cfd9d8fbe68219..f67263e8201e95315dbbdb1c04e5c33a7a3eb8a9 100644
 --- a/third_party/blink/renderer/platform/media/resource_multi_buffer_data_provider.cc
 +++ b/third_party/blink/renderer/platform/media/resource_multi_buffer_data_provider.cc
 @@ -8,6 +8,7 @@

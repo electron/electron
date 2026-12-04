@@ -41,10 +41,10 @@ index 3909e70dc1425c2cb02624f4b3017784a2ae6c9d..a57b92f02085d6392e6d9d0cc037df6b
    // Returns whether `Initialize` has already been invoked in the process.
    // Initialization is a one-way operation (i.e., this method cannot return
 diff --git a/gin/v8_initializer.cc b/gin/v8_initializer.cc
-index 40fd293d3546ff51c443d5ef74f418e1ea8d481c..796a4848f25b20579fa34c9b608a649929f10e78 100644
+index 87a0e906b78b8261d4e92ebbae5213093225c47c..f1be5a82b9364bb9579c34437a44c0e8d7e79261 100644
 --- a/gin/v8_initializer.cc
 +++ b/gin/v8_initializer.cc
-@@ -563,7 +563,8 @@ void SetFeatureFlags() {
+@@ -559,7 +559,8 @@ void SetFeatureFlags() {
  void V8Initializer::Initialize(IsolateHolder::ScriptMode mode,
                                 const std::string& js_command_line_flags,
                                 bool disallow_v8_feature_flag_overrides,
@@ -54,7 +54,7 @@ index 40fd293d3546ff51c443d5ef74f418e1ea8d481c..796a4848f25b20579fa34c9b608a6499
    static bool v8_is_initialized = false;
    if (v8_is_initialized)
      return;
-@@ -578,7 +579,8 @@ void V8Initializer::Initialize(IsolateHolder::ScriptMode mode,
+@@ -574,7 +575,8 @@ void V8Initializer::Initialize(IsolateHolder::ScriptMode mode,
    }
    SetFlags(mode, js_command_line_flags);
  

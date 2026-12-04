@@ -34,10 +34,10 @@ index 5afcb7d7bca550bad9399d63cb577375c0eeefe6..13fb2e97df35738f5bbce8053de920fa
    virtual void DidClearWindowObject() {}
    virtual void DidChangeScrollOffset(blink::mojom::ScrollType) {}
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index bb57630d05d5862ea7d3a46e8d19fcc6094f7557..db4f9cfb4ec08039faa2df9930e176835762464f 100644
+index 0bb482ba4fa516ddf35c84ca70b6f3e51d575875..983c1e6225a3e2959ae871b514e827543b9bac7f 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -4635,10 +4635,11 @@ void RenderFrameImpl::DidInstallConditionalFeatures(
+@@ -4627,10 +4627,11 @@ void RenderFrameImpl::DidInstallConditionalFeatures(
    }
  }
  
