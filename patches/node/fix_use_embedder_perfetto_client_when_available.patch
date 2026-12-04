@@ -215,7 +215,7 @@ index ca7fc340bcdb4b2f9245aeb8d1b82dcf824a5b98..34bae4bfbbb841c90a9f92e30dbe73ec
    if (GET_TRACE_ENABLED) {                                                     \
      TRACE_EVENT0(TRACING_CATEGORY_NODE2(fs_dir, sync), TRACE_NAME(syscall));   \
 diff --git a/src/node_file.cc b/src/node_file.cc
-index d958364757859afb3a2add45ac82a093b08508a5..fcde4f7f75044713874effad072ae1dd34a4c1c7 100644
+index b96771217b834656b19ab27eec3ed6d6fb838a3c..4c12342185c49fd1acdf0926b9590e4817257799 100644
 --- a/src/node_file.cc
 +++ b/src/node_file.cc
 @@ -153,8 +153,7 @@ static const char* get_fs_func_name_by_type(uv_fs_type req_type) {
