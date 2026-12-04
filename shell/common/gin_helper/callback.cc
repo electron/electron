@@ -42,7 +42,7 @@ struct TranslatorHolder {
   }
   ~TranslatorHolder() {
     if (!handle.IsEmpty()) {
-      handle.ClearWeak();
+      handle.ClearWeak<void>();
       handle.Reset();
     }
   }
