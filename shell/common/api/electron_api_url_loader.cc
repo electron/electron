@@ -1098,7 +1098,8 @@ void SimpleURLLoaderWrapper::OnRedirect(
   // See if navigation network isolation key needs to be updated.
   request_->trusted_params->isolation_info =
       request_->trusted_params->isolation_info.CreateForRedirect(
-          url::Origin::Create(request_->url));
+          url::Origin::Create(request_->url),
+          request_->update_first_party_url_on_redirect);
 
   request_->referrer = GURL(redirect_info.new_referrer);
   request_->referrer_policy = redirect_info.new_referrer_policy;
