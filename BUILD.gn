@@ -2068,7 +2068,29 @@ if (generate_chromium_licenses) {
     ]
   }
 } else {
+  # These builds skip the full-tree scan, but still check Electron's own
+  # license metadata so that CI catches errors in it before an official build.
+  action("chromium_licenses_metadata_check") {
+    script = "//electron/script/generate-credits.py"
+    depfile = "$target_gen_dir/$target_name.d"
+
+    inputs = [
+      "//electron/build/licenses/README.chromium",
+      "//tools/licenses/licenses.py",
+    ]
+
+    outputs = [ "$target_gen_dir/$target_name.stamp" ]
+
+    args = [
+      "check-metadata",
+      "--depfile",
+      rebase_path(depfile, root_build_dir),
+      rebase_path(outputs[0], root_build_dir),
+    ]
+  }
+
   copy("chromium_licenses") {
+    deps = [ ":chromium_licenses_metadata_check" ]
     sources = [ "//components/resources/sample_credits.html" ]
     outputs = [ "$root_build_dir/LICENSES.chromium.html" ]
   }
