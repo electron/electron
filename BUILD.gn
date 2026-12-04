@@ -1013,6 +1013,7 @@ source_set("electron_lib") {
       "//extensions/common",
       "//extensions/common:core_api_provider",
       "//extensions/renderer",
+      "//services/preferences/public/cpp",
     ]
   }
 

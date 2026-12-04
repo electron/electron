@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: John Kleinschmidt <jkleinsc@electronjs.org>
+Date: Fri, 4 Dec 2026 13:54:11 -0500
+Subject: test: allow createUncachedExternalString global
+
+V8's externalize-string extension now also installs
+createUncachedExternalString() when --expose-externalize-string is
+passed, so tests that enable the extension must allow it in the
+leaked globals check.
+
+This should be upstreamed when Node.js picks up the V8 change.
+
+diff --git a/test/parallel/test-buffer-bytelength-strings.js b/test/parallel/test-buffer-bytelength-strings.js
+index 99e4d5b9e01be92955c66e3632502dedb92ad9e3..37b94d836b4df94aa0defd1ea755ccd1e41f3e35 100644
+--- a/test/parallel/test-buffer-bytelength-strings.js
++++ b/test/parallel/test-buffer-bytelength-strings.js
+@@ -16,6 +16,7 @@ common.allowGlobals(
+   createExternalizableTwoByteString,
+   externalizeString,
+   isOneByteString,
++  globalThis.createUncachedExternalString,
+   globalThis.x,
+ );
+ 
+diff --git a/test/parallel/test-fs-write.js b/test/parallel/test-fs-write.js
+index d87a9e8d3e3ae990efb56bb6ca92cba0fc537fe5..656011e2b1fca3311fffe07e9df8812c2c8134a8 100644
+--- a/test/parallel/test-fs-write.js
++++ b/test/parallel/test-fs-write.js
+@@ -53,6 +53,7 @@ common.allowGlobals(
+   createExternalizableTwoByteString,
+   externalizeString,
+   isOneByteString,
++  globalThis.createUncachedExternalString,
+   globalThis.x,
+ );
+ 

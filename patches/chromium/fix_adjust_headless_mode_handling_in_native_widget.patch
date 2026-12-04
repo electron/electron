@@ -67,7 +67,7 @@ index e5dd9575237d59656358e2a632cc690697991e05..5a09f6b9ac2c9ca97f47f5436bd8ce41
    return _headless_info.get();
  }
 diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-index 5669df7c5cce10443909114fdc32636812ed1e17..b27053be9d1489d4f3316c28d351ff631943ed7d 100644
+index ec5ba5687da8459f0a4f70d477c0cc4e3004b266..1d31c92b816f4455d84e6430b6199fea8a81b80a 100644
 --- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 @@ -631,7 +631,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
@@ -141,10 +141,10 @@ index f8414123b69a61aaad3a414b246ec3dec7f58995..b7fc55871006d02bec9a389dcbf843a3
  
    // Register the CGWindowID (used to identify this window for video capture)
 diff --git a/ui/views/widget/widget.cc b/ui/views/widget/widget.cc
-index 7718d37f628c957008c86926e40848cfec14acbe..f76ebbea68fc0c14c018a5d2a0aaf4f12bc946db 100644
+index 14f7ae406783de95f8c42ca36e4eb82a5a669ea4..839db134746b1eb4e7e309e5233825333aa4560e 100644
 --- a/ui/views/widget/widget.cc
 +++ b/ui/views/widget/widget.cc
-@@ -265,6 +265,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
+@@ -266,6 +266,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
    }
  }
  
@@ -163,7 +163,7 @@ index 7718d37f628c957008c86926e40848cfec14acbe..f76ebbea68fc0c14c018a5d2a0aaf4f1
  void Widget::InitParams::SetParent(Widget* parent_widget) {
    SetParent(parent_widget->GetNativeView());
  }
-@@ -536,6 +548,7 @@ void Widget::Init(InitParams params) {
+@@ -537,6 +549,7 @@ void Widget::Init(InitParams params) {
  
    params.child |= (params.type == InitParams::TYPE_CONTROL);
    is_top_level_ = !params.child;

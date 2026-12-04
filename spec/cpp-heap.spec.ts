@@ -69,7 +69,7 @@ describe('cpp heap', { retry: 0 }, () => {
             await window.webContents.takeHeapSnapshot(snapshotPath);
             try {
               return countHeapSnapshotNodes(await readFile(snapshotPath), {
-                markers: { name: 'PerContextCacheSentinel', type: 'object' }
+                markers: { name: 'PerContextCacheSentinel', type: 'object', instancesOnly: true }
               }).markers;
             } finally {
               await unlink(snapshotPath);

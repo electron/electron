@@ -6,10 +6,10 @@ Subject: expose WebBlob::Path to allow embedders to get file paths
 Used to replace the File.path augmentation Electron currently implements.  This is safer / more web-standard technique.
 
 diff --git a/third_party/blink/public/web/web_blob.h b/third_party/blink/public/web/web_blob.h
-index 9d8b44628a8e7ffebaed2e21d005aa3c79007602..9a9da206b6c3a4c42bb8542b3a93d45042f03a5d 100644
+index 66a82e61f65a780e3dafd9e73f40e8febe2c310b..4d521ce3ffdf538acfd3aecbb45450b9ef02da89 100644
 --- a/third_party/blink/public/web/web_blob.h
 +++ b/third_party/blink/public/web/web_blob.h
-@@ -69,6 +69,7 @@ class BLINK_EXPORT WebBlob {
+@@ -66,6 +66,7 @@ class BLINK_EXPORT WebBlob {
    void Reset();
    void Assign(const WebBlob&);
    CrossVariantMojoRemote<mojom::BlobInterfaceBase> CloneBlobRemote() const;
@@ -18,18 +18,18 @@ index 9d8b44628a8e7ffebaed2e21d005aa3c79007602..9a9da206b6c3a4c42bb8542b3a93d450
    bool IsNull() const { return private_.IsNull(); }
  
 diff --git a/third_party/blink/renderer/core/exported/web_blob.cc b/third_party/blink/renderer/core/exported/web_blob.cc
-index 2010b2bc9bab2b7f4be09cf28f1ee3c192f28398..31c627ccc83fdae101fbd1710270e43c39cf01f7 100644
+index b5ad5ab802eebda186267deb95705893f7b858bb..637c3558ef13b51a73a683582d5e2df2eab75e8a 100644
 --- a/third_party/blink/renderer/core/exported/web_blob.cc
 +++ b/third_party/blink/renderer/core/exported/web_blob.cc
-@@ -42,6 +42,7 @@
- #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+@@ -40,6 +40,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_blob.h"
  #include "third_party/blink/renderer/core/fileapi/blob.h"
- #include "third_party/blink/renderer/core/fileapi/file_backed_blob_factory_dispatcher.h"
 +#include "third_party/blink/renderer/core/fileapi/file.h"
  #include "third_party/blink/renderer/platform/blob/blob_data.h"
  #include "third_party/blink/renderer/platform/file_metadata.h"
  #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
-@@ -87,6 +88,14 @@ WebBlob::CloneBlobRemote() const {
+@@ -75,6 +76,14 @@ WebBlob::CloneBlobRemote() const {
    return private_->AsMojoBlob();
  }
  

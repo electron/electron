@@ -939,7 +939,7 @@ void FileSystemAccessPermissionContext::MaybeRestoreReadPermission(
     grant_it->second->SetStatus(PermissionStatus::GRANTED);
 }
 
-void FileSystemAccessPermissionContext::NotifyEntryRemoved(
+void FileSystemAccessPermissionContext::NotifyEntryRemovalAttempted(
     const url::Origin& origin,
     const content::PathInfo& path) {
   CHECK(base::FeatureList::IsEnabled(
