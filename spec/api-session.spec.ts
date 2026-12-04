@@ -2065,6 +2065,47 @@ describe('session module', { retry: 0 }, () => {
         rangeServer.close();
       }
     });
+
+    it('resumes from the offset of a partial file at the save path', async () => {
+      const sourcePath = path.join(fixtures, 'assets', 'logo.png');
+      const source = fs.readFileSync(sourcePath);
+      const offset = 4096;
+      const downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'electron-resume-'));
+      defer(() => fs.rmSync(downloadDir, { recursive: true, force: true }));
+      // Electron writes partial data straight to the save path, so the
+      // partial file has no .crdownload extension.
+      const downloadFilePath = path.join(downloadDir, 'logo.png');
+      fs.writeFileSync(downloadFilePath, source.subarray(0, offset));
+
+      const rangeHeaders: (string | undefined)[] = [];
+      const rangeServer = http.createServer((req, res) => {
+        rangeHeaders.push(req.headers.range);
+        send(req, req.url!, { root: fixtures, etag: false }).pipe(res);
+      });
+      defer(() => rangeServer.close());
+      const { url } = await listen(rangeServer);
+
+      const w = new BrowserWindow({ show: false });
+      const resumed = new Promise<Electron.DownloadItem>((resolve) => {
+        w.webContents.session.once('will-download', (e, item) => {
+          item.on('done', () => resolve(item));
+          item.resume();
+        });
+      });
+      w.webContents.session.createInterruptedDownload({
+        path: downloadFilePath,
+        urlChain: [`${url}/assets/logo.png`],
+        mimeType: 'image/png',
+        offset,
+        length: source.length,
+        lastModified: fs.statSync(sourcePath).mtime.toUTCString()
+      });
+      const item = await resumed;
+      expect(item.getState()).toBe('completed');
+      expect(item.savePath).toBe(downloadFilePath);
+      expect(rangeHeaders).toEqual([`bytes=${offset}-`]);
+      expect(fs.readFileSync(downloadFilePath).equals(source)).toBe(true);
+    });
   });
 
   describe('ses.setPermissionRequestHandler(handler)', () => {
