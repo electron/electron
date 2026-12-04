@@ -506,9 +506,17 @@ void DownloadIdCallback(content::DownloadManager* download_manager,
                         const std::string& etag,
                         const base::Time& start_time,
                         uint32_t id) {
+  // DownloadManager only accepts a `.crdownload` partial file for a
+  // resumable interrupted item and otherwise drops the item's target path and
+  // partial state. Keep `path` as the target so the item's save path survives;
+  // without a usable partial file the download restarts when resumed.
+  const base::FilePath current_path =
+      path.MatchesExtension(FILE_PATH_LITERAL(".crdownload"))
+          ? path
+          : base::FilePath();
   download_manager->CreateDownloadItem(
-      base::Uuid::GenerateRandomV4().AsLowercaseString(), id, path, path,
-      url_chain, GURL(),
+      base::Uuid::GenerateRandomV4().AsLowercaseString(), id, current_path,
+      path, url_chain, GURL(),
       content::StoragePartitionConfig::CreateDefault(
           download_manager->GetBrowserContext()),
       GURL(), GURL(), std::nullopt, mime_type, mime_type, start_time,
