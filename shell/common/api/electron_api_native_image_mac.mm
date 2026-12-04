@@ -19,6 +19,7 @@
 #include "gin/arguments.h"
 #include "shell/common/gin_converters/image_converter.h"
 #include "shell/common/gin_helper/dictionary.h"
+#include "shell/common/gin_helper/error_thrower.h"
 #include "shell/common/gin_helper/handle.h"
 #include "shell/common/gin_helper/promise.h"
 #include "shell/common/node_util.h"
@@ -277,6 +278,21 @@ NativeImage* NativeImage::CreateFromNamedImage(gin::Arguments* args,
 
     return CreateFromPNG(args->isolate(), base::apple::NSDataToSpan(png_data));
   }
+}
+
+v8::Local<v8::Value> NativeImage::GetNativeHandle(
+    gin_helper::ErrorThrower thrower) {
+  v8::Isolate* const isolate = thrower.isolate();
+  // Returns an empty handle with an exception pending if the current context
+  // has no Node.js environment to create a Buffer in, as in a sandboxed
+  // preload.
+  if (IsEmpty())
+    return electron::Buffer::Copy(isolate, base::span<const uint8_t>())
+        .FromMaybe(v8::Local<v8::Value>());
+
+  void* ptr = (__bridge void*)image_.AsNSImage();
+  return electron::Buffer::Copy(isolate, base::byte_span_from_ref(ptr))
+      .FromMaybe(v8::Local<v8::Value>());
 }
 
 void NativeImage::SetTemplateImage(bool setAsTemplate) {
