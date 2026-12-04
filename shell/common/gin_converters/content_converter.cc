@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "base/containers/fixed_flat_map.h"
+#include "base/notreached.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "content/public/browser/context_menu_params.h"
 #include "content/public/browser/permission_result.h"
@@ -218,28 +219,37 @@ v8::Local<v8::Value> Converter<blink::PermissionType>::ToV8(
     case blink::PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
       return StringToV8(isolate,
                         "publickey-credentials-remote-client-data-json");
-
-    // Permissions added by Electron
-    case blink::PermissionType::DEPRECATED_SYNC_CLIPBOARD_READ:
-      return StringToV8(isolate, "deprecated-sync-clipboard-read");
-    case blink::PermissionType::FILE_SYSTEM:
-      return StringToV8(isolate, "fileSystem");
-    case blink::PermissionType::ELECTRON_FULLSCREEN:
-      return StringToV8(isolate, "fullscreen");
-    case blink::PermissionType::HID:
-      return StringToV8(isolate, "hid");
-    case blink::PermissionType::OPEN_EXTERNAL:
-      return StringToV8(isolate, "openExternal");
-    case blink::PermissionType::SERIAL:
-      return StringToV8(isolate, "serial");
-    case blink::PermissionType::USB:
-      return StringToV8(isolate, "usb");
-
     case blink::PermissionType::NUM:
       break;
   }
 
   return StringToV8(isolate, "unknown");
+}
+
+// static
+v8::Local<v8::Value> Converter<electron::PermissionType>::ToV8(
+    v8::Isolate* isolate,
+    const electron::PermissionType& val) {
+  if (const auto* blink_type = std::get_if<blink::PermissionType>(&val)) {
+    return Converter<blink::PermissionType>::ToV8(isolate, *blink_type);
+  }
+  switch (std::get<electron::ElectronPermissionType>(val)) {
+    case electron::ElectronPermissionType::kDeprecatedSyncClipboardRead:
+      return StringToV8(isolate, "deprecated-sync-clipboard-read");
+    case electron::ElectronPermissionType::kFileSystem:
+      return StringToV8(isolate, "fileSystem");
+    case electron::ElectronPermissionType::kFullscreen:
+      return StringToV8(isolate, "fullscreen");
+    case electron::ElectronPermissionType::kHid:
+      return StringToV8(isolate, "hid");
+    case electron::ElectronPermissionType::kOpenExternal:
+      return StringToV8(isolate, "openExternal");
+    case electron::ElectronPermissionType::kSerial:
+      return StringToV8(isolate, "serial");
+    case electron::ElectronPermissionType::kUsb:
+      return StringToV8(isolate, "usb");
+  }
+  NOTREACHED();
 }
 
 // static
