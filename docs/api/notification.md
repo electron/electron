@@ -182,11 +182,8 @@ Notification.removeGroup('chat-thread-1')
 
 Objects created with `new Notification` emit the following events:
 
-:::info
-
-Some events are only available on specific operating systems and are labeled as such.
-
-:::
+> [!NOTE]
+> Some events are only available on specific operating systems and are labeled as such.
 
 #### Event: 'show'
 
