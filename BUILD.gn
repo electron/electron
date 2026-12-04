@@ -372,11 +372,22 @@ action("electron_resource_ids") {
   script = "build/generate_resource_ids.py"
   inputs = [
     "build/resource_ids.spec",
+    "//build/action_helpers.py",
+    "//build/gn_helpers.py",
     "//tools/gritsettings/resource_ids.spec",
   ]
+
+  # The script imports GRIT's modules from //tools/grit. Like
+  # :electron_generate_preload_realm_bindings, read GRIT's own .pydeps so that
+  # upstream changes to those modules are picked up on rolls.
+  _grit_pydeps = "//tools/grit/grit.pydeps"
+  _grit_pydeps_entries =
+      filter_exclude(read_file(_grit_pydeps, "list lines"), [ "#*" ])
+  inputs +=
+      rebase_path(_grit_pydeps_entries, ".", "//tools/grit") + [ _grit_pydeps ]
+
   outputs = [ "$target_gen_dir/resource_ids" ]
   depfile = "$target_gen_dir/$target_name.d"
-  deps = [ "//tools/grit:grit_sources" ]
   args = [
     "--chromium-spec",
     rebase_path("//tools/gritsettings/resource_ids.spec", root_build_dir),
