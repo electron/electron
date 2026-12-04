@@ -43,6 +43,10 @@ declare_args() {
   # same mechanism that makes V8's mksnapshot cross-arch correct. Cross-OS is
   # untested and stays off.
   electron_generate_js2c_code_cache = host_os == target_os
+
+  # Generating the credits file requires walking the full source tree for
+  # third-party licenses, which is slow in developer builds.
+  generate_chromium_licenses = is_official_build
 }
 
 if (is_mac) {
@@ -1844,10 +1848,35 @@ copy("electron_license") {
   outputs = [ "$root_build_dir/{{source_file_part}}" ]
 }
 
-copy("chromium_licenses") {
-  deps = [ "//components/resources:about_credits" ]
-  sources = [ "$root_gen_dir/components/resources/about_credits.html" ]
-  outputs = [ "$root_build_dir/LICENSES.chromium.html" ]
+if (generate_chromium_licenses) {
+  action("chromium_licenses") {
+    script = "//electron/script/generate-credits.py"
+    depfile = "$target_gen_dir/$target_name.d"
+
+    inputs = [
+      "//components/webui/about/resources/about_credits.tmpl",
+      "//components/webui/about/resources/about_credits_entry.tmpl",
+      "//components/webui/about/resources/about_credits_reciprocal.tmpl",
+      "//electron/build/licenses/README.chromium",
+      "//tools/licenses/licenses.py",
+      "//tools/licenses/spdx_writer.py",
+    ]
+
+    outputs = [ "$root_build_dir/LICENSES.chromium.html" ]
+
+    args = [
+      "credits",
+      "--target-os=$target_os",
+      "--depfile",
+      rebase_path(depfile, root_build_dir),
+      rebase_path(outputs[0], root_build_dir),
+    ]
+  }
+} else {
+  copy("chromium_licenses") {
+    sources = [ "//components/resources/sample_credits.html" ]
+    outputs = [ "$root_build_dir/LICENSES.chromium.html" ]
+  }
 }
 
 group("licenses") {
