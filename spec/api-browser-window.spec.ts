@@ -7873,17 +7873,6 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         const parentLeaveFS = once(parent, 'leave-full-screen');
         parent.setFullScreen(false);
         await parentLeaveFS;
-
-        // That isn't enough on its own. On CI this test finishes in about
-        // 900ms, while one window entering and leaving fullscreen takes about
-        // 1300ms, so some of the 'leave-full-screen' events above arrive
-        // before the shared fullscreen Space is gone. The next test's window
-        // then asks for fullscreen while it is still going away, and AppKit
-        // drops that request without any callback. Close both windows and
-        // give the Space time to finish before the next test starts.
-        await closeWindow(child, { assertNotWindows: false });
-        await closeWindow(parent, { assertNotWindows: false });
-        await setTimeout(1500);
       });
 
       it('should be able to load a URL while transitioning to fullscreen', async () => {
@@ -7894,6 +7883,15 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         // timeout, which sanitizer builds raise, keeping some of it for
         // leaving fullscreen at the end.
         const deadline = Date.now() + getSpecTimeout() - 5000;
+
+        // On CI the borderless child test above finishes in about 900ms,
+        // while one window entering and leaving fullscreen takes about
+        // 1300ms, so its fullscreen Space can still be going away after its
+        // windows have left fullscreen and closed. Our best guess is that
+        // AppKit then drops this window's fullscreen request, so let the
+        // Space settle first. 1500ms is a guess: Space teardown isn't
+        // observable from the API.
+        await setTimeout(1500);
 
         const w = new BrowserWindow({ fullscreen: true });
         const fired: string[] = [];
