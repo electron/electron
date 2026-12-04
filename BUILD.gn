@@ -350,9 +350,30 @@ asar("default_app_asar") {
   outputs = [ "$root_out_dir/resources/default_app.asar" ]
 }
 
+action("electron_resource_ids") {
+  script = "build/generate_resource_ids.py"
+  inputs = [
+    "build/resource_ids.spec",
+    "//tools/gritsettings/resource_ids.spec",
+  ]
+  outputs = [ "$target_gen_dir/resource_ids" ]
+  depfile = "$target_gen_dir/$target_name.d"
+  deps = [ "//tools/grit:grit_sources" ]
+  args = [
+    "--chromium-spec",
+    rebase_path("//tools/gritsettings/resource_ids.spec", root_build_dir),
+    "--electron-spec",
+    rebase_path("build/resource_ids.spec", root_build_dir),
+    "--output",
+    rebase_path(outputs[0], root_build_dir),
+    "--depfile",
+    rebase_path(depfile, root_build_dir),
+  ]
+}
+
 grit("resources") {
   source = "build/electron_resources.grd"
-  resource_ids = "//electron/build/resource_ids"
+  resource_ids = "$target_gen_dir/resource_ids"
 
   outputs = [
     "grit/electron_resources.h",
@@ -386,7 +407,10 @@ grit("resources") {
     grit_flags += [ "--translate-genders" ]
   }
 
-  deps = [ ":copy_shell_devtools_discovery_page" ]
+  deps = [
+    ":copy_shell_devtools_discovery_page",
+    ":electron_resource_ids",
+  ]
 
   output_dir = "$target_gen_dir"
 }
