@@ -2052,6 +2052,7 @@ if (generate_chromium_licenses) {
       "//components/webui/about/resources/about_credits.tmpl",
       "//components/webui/about/resources/about_credits_entry.tmpl",
       "//components/webui/about/resources/about_credits_reciprocal.tmpl",
+      "//electron/build/licenses/README.chromium",
       "//tools/licenses/licenses.py",
       "//tools/licenses/spdx_writer.py",
     ]
