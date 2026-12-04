@@ -56,9 +56,27 @@ if (is_mac) {
 }
 
 if (is_linux) {
+  import("//build/config/linux/gtk/gtk.gni")
   import("//build/config/linux/pkg_config.gni")
   import("//electron/build/linux/strip_binary.gni")
   import("//tools/generate_stubs/rules.gni")
+
+  pkg_config("electron_gtk_config") {
+    packages = [
+      "gmodule-2.0",
+      "gthread-2.0",
+    ]
+    if (gtk_version == 3) {
+      packages += [ "gtk+-3.0" ]
+    } else {
+      assert(gtk_version == 4)
+      packages += [ "gtk4" ]
+    }
+  }
+
+  group("electron_gtk") {
+    public_configs = [ ":electron_gtk_config" ]
+  }
 
   pkg_config("gio_unix") {
     packages = [ "gio-unix-2.0" ]
@@ -748,9 +766,9 @@ source_set("electron_lib") {
   if (is_linux) {
     libs = [ "xshmfence" ]
     deps += [
+      ":electron_gtk",
       ":electron_gtk_stubs",
       ":libnotify_loader",
-      "//build/config/linux/gtk",
       "//components/crash/content/browser",
       "//components/os_crypt/async/browser:freedesktop_secret_key_provider",
       "//components/os_crypt/async/browser:posix_key_provider",
@@ -769,10 +787,7 @@ source_set("electron_lib") {
     ]
     if (ozone_platform_x11) {
       sources += filenames.lib_sources_linux_x11
-      public_deps += [
-        "//ui/base/x",
-        "//ui/ozone/platform/x11",
-      ]
+      public_deps += [ "//ui/base/x" ]
     }
     configs += [ ":gio_unix" ]
     defines += [
