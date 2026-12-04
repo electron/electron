@@ -239,3 +239,8 @@ jobs:
       run: |
         cd src/electron
         node script/copy-pipeline-segment-publish.js --check
+    - name: Run Git Excludes Tests
+      shell: bash
+      run: |
+        cd src/electron
+        python3 script/update-git-excludes-test.py

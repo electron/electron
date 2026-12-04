@@ -119,6 +119,16 @@ pre_deps_hooks = [
 
 hooks = [
   {
+    'name': 'update_git_excludes',
+    'condition': 'checkout_chromium and process_deps',
+    'pattern': 'src/electron',
+    'action': [
+      'python3',
+      'src/electron/script/update-git-excludes.py',
+      'src',
+    ],
+  },
+  {
     'name': 'patch_chromium',
     'condition': '(checkout_chromium and apply_patches) and process_deps',
     'pattern': 'src/electron',
