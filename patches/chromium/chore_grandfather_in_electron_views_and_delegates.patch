@@ -45,7 +45,7 @@ index b801213e3ea2b02c89469ee317e0ff14acd2b5a2..4b12968f72e0b56bd39347be1c93419d
      // These existing cases are "grandfathered in", but there shouldn't be more.
      // See comments atop class.
 diff --git a/ui/views/widget/widget_delegate.h b/ui/views/widget/widget_delegate.h
-index 9a7f5a25c98f0f648ee9411f84e3c7cb2c835e60..5aed5c092079a4f9ce964f159ef26fb852fe6f9c 100644
+index f9ca3dd8bb87728381c389bbf42837e0c39cdfa8..c1e1e0ea115d141c4c7ade1c9eceb9a1a22ef27f 100644
 --- a/ui/views/widget/widget_delegate.h
 +++ b/ui/views/widget/widget_delegate.h
 @@ -161,6 +161,12 @@ namespace crostini {
@@ -77,7 +77,7 @@ index 9a7f5a25c98f0f648ee9411f84e3c7cb2c835e60..5aed5c092079a4f9ce964f159ef26fb8
      // DO NOT ADD TO THIS LIST!
      // These existing cases are "grandfathered in", but there shouldn't be more.
      // See comments atop `RegisterDeleteDelegateCallback()`.
-@@ -896,6 +904,7 @@ class VIEWS_EXPORT WidgetDelegateView : public WidgetDelegate, public View {
+@@ -897,6 +905,7 @@ class VIEWS_EXPORT WidgetDelegateView : public WidgetDelegate, public View {
    const View* AsView(AsViewPassKey) const override;
  
   private:

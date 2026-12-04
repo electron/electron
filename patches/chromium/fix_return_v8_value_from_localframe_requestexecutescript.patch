@@ -107,10 +107,10 @@ index 6841bce2ef6f2f405fde6581358ce65cb6b57a27..3a5b516fb2fb577da7801d9ae8494f0c
                              mojom::blink::WantResultOption,
                              mojom::blink::PromiseResultOption,
 diff --git a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc b/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
-index 1f4dd8a17cf03d079d21cc17585e8a933fcf96db..3004a368d5c26e49e3365d21798fa614a23ba860 100644
+index 13debe7e1f9e93886c25aa013af06283e6fe4ba3..77663c8d2ca073055e21d8cd624f3b9dcc3dcc80 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
-@@ -1045,6 +1045,7 @@ void LocalFrameMojoHandler::JavaScriptExecuteRequestInIsolatedWorld(
+@@ -1046,6 +1046,7 @@ void LocalFrameMojoHandler::JavaScriptExecuteRequestInIsolatedWorld(
              std::move(callback).Run(value ? std::move(*value) : base::Value());
            },
            std::move(callback)),

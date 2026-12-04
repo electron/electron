@@ -44,10 +44,10 @@ index 2b7023500ee8539cab082ec297d8345e1759226b..07732220b62a64c0e12be83491edbc1d
  
  void RenderWidgetHostImpl::ShowContextMenuAtPoint(
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 847097f5925e7c3a2f31cb1bbc4ca73337c94623..1ca1d5e88379df950aa904028907793fad962c06 100644
+index 588191b1dca67259044bf1edc1998837c48798b8..217437dd0465e0aeff34fbc284b75ed2afdade49 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -6894,6 +6894,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
+@@ -6903,6 +6903,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
    return text_input_manager_.get();
  }
  

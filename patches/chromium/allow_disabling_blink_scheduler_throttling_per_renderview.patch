@@ -116,7 +116,7 @@ index 877c89baa8b3b54a304c7c12d34b6a3c6764e38e..2bc3686ecd8936d3376a76ece297d5ff
    // Visibility -----------------------------------------------------------
  
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
-index fb5d6f574da996485137c58d91cac270961ec689..fe94bf7aaebe8ad03d620a38dbb3918eadd4349b 100644
+index 582cfd87865e5207c48c7e28170a55d36ebbdb5f..5db0fc9208ea9fdfb20dd6cdd932e45b613adc36 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.cc
 +++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
 @@ -580,6 +580,7 @@ WebViewImpl::WebViewImpl(

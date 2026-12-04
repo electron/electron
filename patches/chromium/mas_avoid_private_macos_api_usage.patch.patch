@@ -58,7 +58,7 @@ system font by checking if it's kCTFontPriorityAttribute is set to
 system priority.
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index 0fad0db8d1ecdfdf26f571d405041f8b9391f91b..71b0d441fc2094e4c256755c2b12ba24da245886 100644
+index 38b84a4fa2866338359da0421ec1e5b7c5022e22..c93d4f3f227c633180b881cc45060b9134bcd219 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
 @@ -1170,6 +1170,7 @@ component("base") {
@@ -1335,10 +1335,10 @@ index d73f8e50af2722299724592b73c817034b8e3b3d..bd7748cbf0be3aab349aa8ad1590e628
  
  base::WeakPtr<BluetoothLowEnergyAdapterApple>
 diff --git a/gpu/ipc/service/BUILD.gn b/gpu/ipc/service/BUILD.gn
-index a283079f181f2d1a621c3b4092134c44a3d34b53..125cd0e817c6ed5e5e7b615b877701b762ebf125 100644
+index 42cc1f5130fc1fa0194b42da2f1130fc01700ca6..c74d5cf6d34ffec97a3022d6180fc9e7f5cd892a 100644
 --- a/gpu/ipc/service/BUILD.gn
 +++ b/gpu/ipc/service/BUILD.gn
-@@ -134,6 +134,7 @@ component("service") {
+@@ -136,6 +136,7 @@ component("service") {
          "QuartzCore.framework",
        ]
        defines += [ "GL_SILENCE_DEPRECATION" ]
@@ -2171,10 +2171,10 @@ index 9423a2891552e8df3ea5b05c720ab11795c4b92d..610c479ef03759d3082b42d7a402cbea
    // Accessible object
    if (AXElementWrapper::IsValidElement(value)) {
 diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
-index d886d310c660baf32f5551ef77b674b392a5aebe..735363e2285944bab4217faf658181028bec1053 100644
+index d325eaa85d881b477a13d5ce8f1e74ed924115ff..8c545e87cae37dc4fcccb0f35e0440455853fe7c 100644
 --- a/ui/base/BUILD.gn
 +++ b/ui/base/BUILD.gn
-@@ -360,6 +360,13 @@ component("base") {
+@@ -362,6 +362,13 @@ component("base") {
      ]
    }
  
@@ -2188,7 +2188,7 @@ index d886d310c660baf32f5551ef77b674b392a5aebe..735363e2285944bab4217faf65818102
    if (is_ios) {
      sources += [
        "device_form_factor_ios.mm",
-@@ -516,6 +523,12 @@ component("base") {
+@@ -518,6 +525,12 @@ component("base") {
      "//url",
    ]
  
@@ -2466,10 +2466,10 @@ index 84060d2c442e2786e12d9837e0128bc4536d7d0b..933f2020ae89a02a39e21a7115b5f651
      // enough.
      return PlatformFontMac::SystemFontType::kGeneral;
 diff --git a/ui/views/BUILD.gn b/ui/views/BUILD.gn
-index 07196c07906baf09cfd6c211ba5de754ac25f82b..ff5cd8ba1e2739759b16957dbc87f78633915783 100644
+index c16d081ef147fe7965dd1efbea12ab978afd2a6f..0cf37e78edf089c62f063a7fdbf93b9f93d34dff 100644
 --- a/ui/views/BUILD.gn
 +++ b/ui/views/BUILD.gn
-@@ -802,6 +802,8 @@ component("views") {
+@@ -804,6 +804,8 @@ component("views") {
        "IOSurface.framework",
        "QuartzCore.framework",
      ]
@@ -2478,7 +2478,7 @@ index 07196c07906baf09cfd6c211ba5de754ac25f82b..ff5cd8ba1e2739759b16957dbc87f786
    }
  
    if (is_win) {
-@@ -1216,6 +1218,8 @@ source_set("test_support") {
+@@ -1218,6 +1220,8 @@ source_set("test_support") {
      "//ui/base/mojom:ui_base_types",
    ]
  

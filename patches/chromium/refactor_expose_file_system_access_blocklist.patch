@@ -66,7 +66,7 @@ As of 160.0.8191.0, it no longer carries the .mvn kBlockWrite suffix rule,
 which was removed upstream again in that version.
 
 diff --git a/chrome/browser/file_system_access/BUILD.gn b/chrome/browser/file_system_access/BUILD.gn
-index a72d5994e39d8f299eb8b297b7907a1327c0a307..a7bd2ac0e07286c65fab2c22183439e747eef8a9 100644
+index 2e671459229a00418da53e17a9cbb45359976207..b106705d887420b8cd67df0d5adaef01d5a22f04 100644
 --- a/chrome/browser/file_system_access/BUILD.gn
 +++ b/chrome/browser/file_system_access/BUILD.gn
 @@ -40,6 +40,7 @@ source_set("file_system_access") {
