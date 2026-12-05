@@ -16,6 +16,13 @@ Process: [Main](../glossary.md#main-process)
 
 ## Class: Notification
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9269
+```
+-->
+
 > Create OS desktop notifications
 
 Process: [Main](../glossary.md#main-process)
@@ -34,9 +41,23 @@ The `Notification` class has the following static methods:
 
 #### `Notification.isSupported()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9269
+```
+-->
+
 Returns `boolean` - Whether or not desktop notifications are supported on the current system
 
 #### `Notification.handleActivation(callback)` _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/49919
+```
+-->
 
 * `callback` Function
   * `details` [ActivationArguments](structures/activation-arguments.md) - Details about the notification activation.
@@ -78,6 +99,13 @@ app.whenReady().then(() => {
 
 #### `Notification.getHistory()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/50325
+```
+-->
+
 Returns `Promise<Notification[]>` - Resolves with an array of `Notification` objects representing all delivered notifications still present in Notification Center.
 
 Each returned `Notification` is a live object connected to the corresponding delivered notification. Interaction events (`click`, `reply`, `action`, `close`) will fire on these objects when the user interacts with the notification in Notification Center. This is useful after an app restart to re-attach event handlers to notifications from a previous session.
@@ -117,6 +145,13 @@ app.whenReady().then(async () => {
 
 #### `Notification.remove(id)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/51182
+```
+-->
+
 * `id` (string | string[]) - The notification identifier(s) to remove. These correspond to the `id` values set in the [`Notification` constructor](#new-notificationoptions).
 
 Removes one or more delivered notifications from Notification Center by their identifier(s).
@@ -133,6 +168,13 @@ Notification.remove(['msg-1', 'msg-2', 'msg-3'])
 
 #### `Notification.removeAll()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/51182
+```
+-->
+
 Removes all of the app's delivered notifications from Notification Center.
 
 ```js
@@ -142,6 +184,13 @@ Notification.removeAll()
 ```
 
 #### `Notification.removeGroup(groupId)` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/51182
+```
+-->
 
 * `groupId` string - The group identifier of the notifications to remove. This corresponds to the `groupId` value set in the [`Notification` constructor](#new-notificationoptions).
 
@@ -187,6 +236,13 @@ Objects created with `new Notification` emit the following events:
 
 #### Event: 'show'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9269
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -213,6 +269,13 @@ app.whenReady().then(() => {
 
 #### Event: 'click'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9269
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -236,6 +299,13 @@ app.whenReady().then(() => {
 ```
 
 #### Event: 'close'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9269
+```
+-->
 
 Returns:
 
@@ -267,6 +337,13 @@ app.whenReady().then(() => {
 
 #### Event: 'reply' _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9269
+```
+-->
+
 Returns:
 
 * `details` Event\<\>
@@ -294,6 +371,13 @@ app.whenReady().then(() => {
 ```
 
 #### Event: 'action'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9837
+```
+-->
 
 Returns:
 
@@ -331,6 +415,13 @@ app.whenReady().then(() => {
 
 #### Event: 'failed' _macOS_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25401
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -360,6 +451,13 @@ Objects created with the `new Notification()` constructor have the following ins
 
 #### `notification.show()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9269
+```
+-->
+
 Immediately shows the notification to the user. Unlike the web notification API,
 instantiating a `new Notification()` does not immediately show it to the user. Instead, you need to
 call this method before the OS will display it.
@@ -387,6 +485,13 @@ app.whenReady().then(() => {
 
 #### `notification.close()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10944
+```
+-->
+
 Dismisses the notification.
 
 On Windows, calling `notification.close()` while the notification is visible on screen will dismiss the notification and remove it from the Action Center. If `notification.close()` is called after the notification is no longer visible on screen, calling `notification.close()` will try remove it from the Action Center.
@@ -411,49 +516,133 @@ app.whenReady().then(() => {
 
 #### `notification.id` _macOS_ _Windows_ _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/50097
+```
+-->
+
 A `string` property representing the unique identifier of the notification. This is set at construction time — either from the `id` option or as a generated UUID if none was provided.
 
 #### `notification.groupId` _macOS_ _Windows_ _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/50097
+```
+-->
 
 A `string` property representing the group identifier of the notification. Notifications with the same `groupId` will be visually grouped together in Notification Center (macOS) or Action Center (Windows).
 
 #### `notification.groupTitle` _Windows_ _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/50328
+```
+-->
+
 A `string` property representing the title of the notification group header.
 
 #### `notification.title`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9269
+```
+-->
 
 A `string` property representing the title of the notification.
 
 #### `notification.subtitle`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9903
+```
+-->
+
 A `string` property representing the subtitle of the notification.
 
 #### `notification.body`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9269
+```
+-->
 
 A `string` property representing the body of the notification.
 
 #### `notification.replyPlaceholder`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9269
+```
+-->
+
 A `string` property representing the reply placeholder of the notification.
 
 #### `notification.sound`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10293
+```
+-->
 
 A `string` property representing the sound of the notification.
 
 #### `notification.closeButtonText`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/11654
+```
+-->
+
 A `string` property representing the close button text of the notification.
 
 #### `notification.silent`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9269
+```
+-->
 
 A `boolean` property representing whether the notification is silent.
 
 #### `notification.hasReply`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9269
+```
+-->
+
 A `boolean` property representing whether the notification has a reply action.
 
 #### `notification.urgency` _Linux_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/20152
+```
+-->
 
 A `string` property representing the urgency level of the notification. Can be 'normal', 'critical', or 'low'.
 
@@ -461,15 +650,36 @@ Default is 'low' - see [NotifyUrgency](https://developer-old.gnome.org/notificat
 
 #### `notification.timeoutType` _Linux_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/20153
+```
+-->
+
 A `string` property representing the type of timeout duration for the notification. Can be 'default' or 'never'.
 
 If `timeoutType` is set to 'never', the notification never expires. It stays open until closed by the calling API or the user.
 
 #### `notification.actions`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9837
+```
+-->
+
 A [`NotificationAction[]`](structures/notification-action.md) property representing the actions of the notification.
 
 #### `notification.toastXml` _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25401
+```
+-->
 
 A `string` property representing the custom Toast XML of the notification.
 

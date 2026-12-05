@@ -1,5 +1,12 @@
 ## Class: Cookies
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1981
+```
+-->
+
 > Query and modify a session's cookies.
 
 Process: [Main](../glossary.md#main-process)<br />
@@ -52,6 +59,13 @@ The following events are available on instances of `Cookies`:
 
 #### Event: 'changed'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7398
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -80,6 +94,13 @@ The following methods are available on instances of `Cookies`:
 
 #### `cookies.get(filter)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1981
+```
+-->
+
 * `filter` Object
   * `url` string (optional) - Retrieves cookies which are associated with
     `url`. Empty implies retrieving cookies of all URLs.
@@ -97,6 +118,13 @@ Sends a request to get all cookies matching `filter`, and resolves a promise wit
 the response.
 
 #### `cookies.set(details)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1981
+```
+-->
 
 * `details` Object
   * `url` string - The URL to associate the cookie with. The promise will be rejected if the URL is invalid.
@@ -119,6 +147,13 @@ Sets a cookie with `details`.
 
 #### `cookies.remove(url, name)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1981
+```
+-->
+
 * `url` string - The URL associated with the cookie.
 * `name` string - The name of cookie to remove.
 
@@ -127,6 +162,13 @@ Returns `Promise<void>` - A promise which resolves when the cookie has been remo
 Removes the cookies matching `url` and `name`.
 
 #### `cookies.flushStore()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9194
+```
+-->
 
 Returns `Promise<void>` - A promise which resolves when the cookie store has been flushed.
 

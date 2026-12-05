@@ -96,6 +96,13 @@ Play the beep sound.
 
 ### `shell.writeShortcutLink(shortcutPath[, operation], options)` _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6623
+```
+-->
+
 * `shortcutPath` string
 * `operation` string (optional) - Default is `create`, can be one of following:
   * `create` - Creates a new shortcut, overwriting if necessary.
@@ -109,6 +116,13 @@ Returns `boolean` - Whether the shortcut was created successfully.
 Creates or updates a shortcut link at `shortcutPath`.
 
 ### `shell.readShortcutLink(shortcutPath)` _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6623
+```
+-->
 
 * `shortcutPath` string
 

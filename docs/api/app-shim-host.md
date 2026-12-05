@@ -1,5 +1,12 @@
 ## Class: AppShimHost
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
+
 > Show windows under a separate app with its own Dock icon.
 
 > [!NOTE]
@@ -132,6 +139,13 @@ Other differences from a regular window:
 
 #### Event: 'activate' _Experimental_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -142,6 +156,13 @@ while it is already running.
 
 #### Event: 'open-file' _Experimental_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -151,6 +172,13 @@ Emitted when the user opens a file with the shim.
 
 #### Event: 'open-url' _Experimental_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -159,6 +187,13 @@ Returns:
 Emitted when the user opens a URL with the shim.
 
 #### Event: 'quit-requested' _Experimental_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
 
 Returns:
 
@@ -177,6 +212,13 @@ without waiting for it.
 
 #### Event: 'disconnected' _Experimental_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -188,9 +230,23 @@ windows that were created in the shim have already been closed.
 
 #### `shim.isConnected()` _Experimental_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
+
 Returns `boolean` - Whether the shim's process is still connected.
 
 #### `shim.satisfiesCodeRequirement(requirement)` _Experimental_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
 
 * `requirement` string - A [code requirement](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/RequirementLang/RequirementLang.html).
 
@@ -202,11 +258,25 @@ Throws if `requirement` cannot be parsed.
 
 #### `shim.setBadge(text)` _Experimental_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
+
 * `text` string
 
 Sets the text displayed on the shim's Dock icon. An empty string clears it.
 
 #### `shim.bounce([type])` _Experimental_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
 
 * `type` string (optional) - Can be `critical` or `informational`. The default is
   `informational`.
@@ -216,9 +286,23 @@ Bounces the shim's Dock icon, in the same way that
 
 #### `shim.cancelBounce()` _Experimental_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
+
 Cancels a bounce started by `shim.bounce()`.
 
 #### `shim.setApplicationMenu(menu)` _Experimental_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
 
 * `menu` [Menu](menu.md) | null
 
@@ -239,6 +323,13 @@ menus is opened, and after an item is clicked.
 
 #### `shim.quit()` _Experimental_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
+
 Quits the shim's process and closes its windows. The windows do not emit
 `close` events. They emit `closed` shortly after this method returns.
 `shim.isConnected()` returns `false` as soon as this method returns.
@@ -247,14 +338,35 @@ Quits the shim's process and closes its windows. The windows do not emit
 
 #### `shim.pid` _Readonly_ _Experimental_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
+
 A `number` representing the process ID of the shim.
 
 #### `shim.bundlePath` _Readonly_ _Experimental_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
 
 A `string` representing the path of the app bundle that the shim's process was
 launched from.
 
 #### `shim.bundleId` _Readonly_ _Experimental_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/54932
+```
+-->
 
 A `string` representing the bundle identifier from that bundle's `Info.plist`.
 This value is not verified, so do not use it to decide whether to trust the

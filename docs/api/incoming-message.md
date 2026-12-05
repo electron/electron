@@ -1,5 +1,12 @@
 ## Class: IncomingMessage
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 > Handle responses to HTTP/HTTPS requests.
 
 Process: [Main](../glossary.md#main-process), [Utility](../glossary.md#utility-process)<br />
@@ -12,6 +19,13 @@ interface and is therefore an [EventEmitter][event-emitter].
 
 #### Event: 'data'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 Returns:
 
 * `chunk` Buffer - A chunk of response body's data.
@@ -21,13 +35,34 @@ applicative code.
 
 #### Event: 'end'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 Indicates that response body has ended. Must be placed before 'data' event.
 
 #### Event: 'aborted'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 Emitted when a request has been canceled during an ongoing HTTP transaction.
 
 #### Event: 'error'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
 
 Returns:
 
@@ -44,13 +79,34 @@ An `IncomingMessage` instance has the following readable properties:
 
 #### `response.statusCode`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 An `Integer` indicating the HTTP response status code.
 
 #### `response.statusMessage`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 A `string` representing the HTTP status message.
 
 #### `response.headers`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
 
 A `Record<string, string | string[]>` representing the HTTP response headers. The `headers` object is
 formatted as follows:
@@ -66,6 +122,13 @@ formatted as follows:
 
 #### `response.httpVersion`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 A `string` indicating the HTTP protocol version number. Typical values are '1.0'
 or '1.1'. Additionally `httpVersionMajor` and `httpVersionMinor` are two
 Integer-valued readable properties that return respectively the HTTP major and
@@ -73,15 +136,36 @@ minor version numbers.
 
 #### `response.httpVersionMajor`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 An `Integer` indicating the HTTP protocol major version number.
 
 #### `response.httpVersionMinor`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
 
 An `Integer` indicating the HTTP protocol minor version number.
 
 [event-emitter]: https://nodejs.org/api/events.html#events_class_eventemitter
 
 #### `response.rawHeaders`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/31853
+```
+-->
 
 A `string[]` containing the raw HTTP response headers exactly as they were
 received. The keys and values are in the same list. It is not a list of

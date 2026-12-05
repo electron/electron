@@ -1,5 +1,12 @@
 ## Class: NavigationHistory
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41577
+```
+-->
+
 > Manage a list of navigation entries, representing the user's browsing history within the application.
 
 Process: [Main](../glossary.md#main-process)<br />
@@ -20,13 +27,34 @@ forward through the user's browsing history.
 
 #### `navigationHistory.canGoBack()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41752
+```
+-->
+
 Returns `boolean` - Whether the browser can go back to previous web page.
 
 #### `navigationHistory.canGoForward()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41752
+```
+-->
+
 Returns `boolean` - Whether the browser can go forward to next web page.
 
 #### `navigationHistory.canGoToOffset(offset)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41752
+```
+-->
 
 * `offset` Integer
 
@@ -34,13 +62,34 @@ Returns `boolean` - Whether the web page can go to the specified relative `offse
 
 #### `navigationHistory.clear()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41752
+```
+-->
+
 Clears the navigation history.
 
 #### `navigationHistory.getActiveIndex()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41577
+```
+-->
+
 Returns `Integer` - The index of the current page, from which we would go back/forward or reload.
 
 #### `navigationHistory.getEntryAtIndex(index)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41577
+```
+-->
 
 * `index` Integer
 
@@ -50,13 +99,34 @@ If index is out of bounds (greater than history length or less than 0), null wil
 
 #### `navigationHistory.goBack()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41752
+```
+-->
+
 Makes the browser go back a web page.
 
 #### `navigationHistory.goForward()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41752
+```
+-->
+
 Makes the browser go forward a web page.
 
 #### `navigationHistory.goToIndex(index)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41752
+```
+-->
 
 * `index` Integer
 
@@ -64,15 +134,36 @@ Navigates browser to the specified absolute web page index.
 
 #### `navigationHistory.goToOffset(offset)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41752
+```
+-->
+
 * `offset` Integer
 
 Navigates to the specified relative offset from the current entry.
 
 #### `navigationHistory.length()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41577
+```
+-->
+
 Returns `Integer` - History length.
 
 #### `navigationHistory.removeEntryAtIndex(index)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/42014
+```
+-->
 
 * `index` Integer
 
@@ -82,9 +173,23 @@ Returns `boolean` - Whether the navigation entry was removed from the webContent
 
 #### `navigationHistory.getAllEntries()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/42014
+```
+-->
+
 Returns [`NavigationEntry[]`](structures/navigation-entry.md) - WebContents complete history.
 
 #### `navigationHistory.restore(options)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45433
+```
+-->
 
 Restores navigation history and loads the given entry in the in stack. Will make a best effort
 to restore not just the navigation stack but also the state of the individual pages - for instance

@@ -1,5 +1,12 @@
 ## Class: TouchBarGroup
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
+
 > Create a group in the touch bar for native macOS applications
 
 Process: [Main](../glossary.md#main-process)<br />

@@ -71,6 +71,13 @@ The `protocol` module has the following methods:
 
 ### `protocol.registerSchemesAsPrivileged(customSchemes)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16416
+```
+-->
+
 * `customSchemes` [CustomScheme[]](structures/custom-scheme.md)
 
 > [!NOTE]
@@ -123,6 +130,13 @@ responses by default. The `stream` flag configures those elements to correctly
 expect streaming responses.
 
 ### `protocol.handle(scheme, handler)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/36674
+```
+-->
 
 * `scheme` string - scheme to handle, for example `https` or `my-app`. This is
   the bit before the `:` in a URL.
@@ -196,12 +210,26 @@ See the MDN docs for [`Request`](https://developer.mozilla.org/en-US/docs/Web/AP
 
 ### `protocol.unhandle(scheme)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/36674
+```
+-->
+
 * `scheme` string - scheme for which to remove the handler.
 
 Removes a protocol handler registered with `protocol.handle` or a source
 registered with `protocol.registerSource`.
 
 ### `protocol.registerSource(scheme, source)` _Experimental_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/53220
+```
+-->
 
 * `scheme` string - a custom scheme registered with `protocol.registerSchemesAsPrivileged`.
 * `source` [ProtocolSource](structures/protocol-source.md)
@@ -254,12 +282,26 @@ these requests as to any other.
 
 ### `protocol.getSource(scheme)` _Experimental_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/53220
+```
+-->
+
 * `scheme` string
 
 Returns [`ProtocolSource | null`](structures/protocol-source.md) - The source
 registered for `scheme` with `protocol.registerSource`, or `null`.
 
 ### `protocol.isProtocolHandled(scheme)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2474
+```
+-->
 
 * `scheme` string
 
