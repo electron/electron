@@ -660,7 +660,7 @@ index 174ebd93d094a30789520c36f219577295ed0825..5d19f1e3090bd43df51010ef512033eb
  // The NSWindow used by BridgedNativeWidget. Provides hooks into AppKit that
  // can only be accomplished by overriding methods.
 diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
-index e309a32483dbd394f255e57d9221107d372d222d..e5dd9575237d59656358e2a632cc690697991e05 100644
+index f0d2480c757ab8856cd2283ba1465a9f71201435..a9ae95861b907c05e72d2d76d37b34d9d0803039 100644
 --- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 @@ -24,6 +24,7 @@
@@ -739,7 +739,7 @@ index e309a32483dbd394f255e57d9221107d372d222d..e5dd9575237d59656358e2a632cc6906
  @implementation NativeWidgetMacNSWindow {
   @private
    CommandDispatcher* __strong _commandDispatcher;
-@@ -300,6 +324,7 @@ - (BOOL)ancestorsUpdateCursorWhileKey {
+@@ -301,6 +325,7 @@ - (BOOL)ancestorsUpdateCursorWhileKey {
  // bubbles and the find bar, but these should not be movable.
  // Instead, let's push this up to the parent window which should be
  // the browser.
@@ -747,7 +747,7 @@ index e309a32483dbd394f255e57d9221107d372d222d..e5dd9575237d59656358e2a632cc6906
  - (void)_zoomToScreenEdge:(NSUInteger)edge {
    if (self.parentWindow) {
      [self.parentWindow _zoomToScreenEdge:edge];
-@@ -307,6 +332,7 @@ - (void)_zoomToScreenEdge:(NSUInteger)edge {
+@@ -308,6 +333,7 @@ - (void)_zoomToScreenEdge:(NSUInteger)edge {
      [super _zoomToScreenEdge:edge];
    }
  }
@@ -755,7 +755,7 @@ index e309a32483dbd394f255e57d9221107d372d222d..e5dd9575237d59656358e2a632cc6906
  
  // This override helps diagnose lifetime issues in crash stacktraces by
  // inserting a symbol on NativeWidgetMacNSWindow and should be kept even if it
-@@ -473,6 +499,8 @@ - (NSAccessibilityRole)accessibilityRole {
+@@ -474,6 +500,8 @@ - (NSAccessibilityRole)accessibilityRole {
  
  // NSWindow overrides.
  
@@ -764,7 +764,7 @@ index e309a32483dbd394f255e57d9221107d372d222d..e5dd9575237d59656358e2a632cc6906
  + (Class)frameViewClassForStyleMask:(NSWindowStyleMask)windowStyle {
    if (windowStyle & NSWindowStyleMaskTitled) {
      if (Class customFrame = [NativeWidgetMacNSWindowTitledFrame class])
-@@ -484,6 +512,8 @@ + (Class)frameViewClassForStyleMask:(NSWindowStyleMask)windowStyle {
+@@ -485,6 +513,8 @@ + (Class)frameViewClassForStyleMask:(NSWindowStyleMask)windowStyle {
    return [super frameViewClassForStyleMask:windowStyle];
  }
  
@@ -773,7 +773,7 @@ index e309a32483dbd394f255e57d9221107d372d222d..e5dd9575237d59656358e2a632cc6906
  // Constrains the frame rect during an active window move loop so that the top
  // of the window does not exceed the menu bar / visible top of the display,
  // while allowing smooth unrestricted dragging across display boundaries without
-@@ -611,6 +641,8 @@ - (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen*)screen {
+@@ -612,6 +642,8 @@ - (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen*)screen {
    return [super constrainFrameRect:frameRect toScreen:screen];
  }
  
@@ -782,7 +782,7 @@ index e309a32483dbd394f255e57d9221107d372d222d..e5dd9575237d59656358e2a632cc6906
  // AppKit's internal screen layout manager invokes
  // _setFrame:fromAdjustmentToScreen: and _setFrameAfterMove: asynchronously
  // during screen layout changes or display boundary transitions to adjust the
-@@ -651,6 +683,8 @@ - (void)_setFrameAfterMove:(NSRect)frameRect {
+@@ -656,6 +688,8 @@ - (void)_setFrameAfterMove:(NSRect)frameRect {
    }
  }
  
@@ -791,7 +791,7 @@ index e309a32483dbd394f255e57d9221107d372d222d..e5dd9575237d59656358e2a632cc6906
  - (NSWindow*)topmostVisibleChildModalWindow {
    if (!_bridge) {
      return nil;
-@@ -694,12 +728,14 @@ - (BOOL)_usesCustomDrawing {
+@@ -699,12 +733,14 @@ - (BOOL)_usesCustomDrawing {
  // if it were valid to set that style for windows, setting the window style
  // recalculates and re-caches a bunch of stuff, so a surgical override is the
  // cleanest approach.
@@ -806,7 +806,7 @@ index e309a32483dbd394f255e57d9221107d372d222d..e5dd9575237d59656358e2a632cc6906
  
  + (void)_getExteriorResizeEdgeThicknesses:
              (NSEdgeAndCornerThicknesses*)outThicknesses
-@@ -1031,9 +1067,11 @@ - (id)archiver:(NSKeyedArchiver*)archiver willEncodeObject:(id)object {
+@@ -1036,9 +1072,11 @@ - (id)archiver:(NSKeyedArchiver*)archiver willEncodeObject:(id)object {
  }
  
  - (void)saveRestorableState {
@@ -818,7 +818,7 @@ index e309a32483dbd394f255e57d9221107d372d222d..e5dd9575237d59656358e2a632cc6906
  
    // Certain conditions, such as in the Speedometer 3 benchmark, can trigger a
    // rapid succession of calls to saveRestorableState. If there's no pending
-@@ -1100,6 +1138,7 @@ - (void)reallySaveRestorableState {
+@@ -1105,6 +1143,7 @@ - (void)reallySaveRestorableState {
  // affects its restorable state changes.
  - (void)invalidateRestorableState {
    [super invalidateRestorableState];
@@ -826,7 +826,7 @@ index e309a32483dbd394f255e57d9221107d372d222d..e5dd9575237d59656358e2a632cc6906
    if ([self _isConsideredOpenForPersistentState]) {
      if (_willUpdateRestorableState)
        return;
-@@ -1112,6 +1151,7 @@ - (void)invalidateRestorableState {
+@@ -1117,6 +1156,7 @@ - (void)invalidateRestorableState {
      _willUpdateRestorableState = NO;
      [NSObject cancelPreviousPerformRequestsWithTarget:self];
    }
@@ -834,7 +834,7 @@ index e309a32483dbd394f255e57d9221107d372d222d..e5dd9575237d59656358e2a632cc6906
  }
  
  // On newer SDKs, _canMiniaturize respects NSWindowStyleMaskMiniaturizable in
-@@ -1290,6 +1330,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
+@@ -1295,6 +1335,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
    // Since _removeFromGroups: is not documented it could go away in newer
    // versions of macOS. If the selector does not exist, DumpWithoutCrashing() so
    // we hear about the change.
@@ -842,7 +842,7 @@ index e309a32483dbd394f255e57d9221107d372d222d..e5dd9575237d59656358e2a632cc6906
    if (![NSWindow instancesRespondToSelector:@selector(_removeFromGroups:)]) {
      base::debug::DumpWithoutCrashing();
      return;
-@@ -1307,6 +1348,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
+@@ -1312,6 +1353,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
        [currentWindow _removeFromGroups:child];
      }
    }
@@ -908,7 +908,7 @@ index ea96c198cf4b135c37a36c249dc1ae7159dd0ff0..ec5ba5687da8459f0a4f70d477c0cc4e
    // Beware: This view was briefly removed (in favor of a bare CALayer) in
    // https://crrev.com/c/1236675. The ordering of unassociated layers relative
 diff --git a/components/viz/service/BUILD.gn b/components/viz/service/BUILD.gn
-index dc982113385d805b9d58b1fbfadeef0b64de1f08..ab299965e4c24a0fd3ef120e996340c7266d0965 100644
+index 8b347385c3a230dafeff82360f42f7540578afd3..4eb8aad0994518dd1fcc045b533f5135e7c51b31 100644
 --- a/components/viz/service/BUILD.gn
 +++ b/components/viz/service/BUILD.gn
 @@ -392,6 +392,7 @@ viz_component("service") {
@@ -919,7 +919,7 @@ index dc982113385d805b9d58b1fbfadeef0b64de1f08..ab299965e4c24a0fd3ef120e996340c7
    }
  
    if (is_ios) {
-@@ -754,6 +755,7 @@ viz_source_set("unit_tests") {
+@@ -759,6 +760,7 @@ viz_source_set("unit_tests") {
        "frame_sinks/external_begin_frame_source_mac_unittest.cc",
      ]
      frameworks = [ "IOSurface.framework" ]

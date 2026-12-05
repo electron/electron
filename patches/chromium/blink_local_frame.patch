@@ -49,7 +49,7 @@ index 812e91c38d4040d2cd49ab812339fcafc806492d..95bc1f7c4300bd8c39448777c02d33d1
    // its owning reference back to our owning LocalFrame.
    client_->Detached(type);
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index 0ee7c5b218a8452a8b5e1e2cb1f79ec9a2f67af6..bd23cdbc1b5b8c466d1913c2514f93b46f924766 100644
+index c34f2417998baee5d73a4469ee92af7b1ac1db56..047c76e6688ecf9651665fe732509b962c9d93bc 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
 @@ -814,10 +814,6 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
