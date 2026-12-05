@@ -3,6 +3,7 @@ import { BrowserWindow, utilityProcess } from 'electron/main';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import * as childProcess from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -39,8 +40,8 @@ describe('modules support', () => {
       });
 
       ifit(process.platform === 'win32')('can be required if electron.exe is renamed', async () => {
-        const testExecPath = path.join(path.dirname(process.execPath), 'test.exe');
-        fs.copyFileSync(process.execPath, testExecPath);
+        const testExecPath = path.join(path.dirname(process.execPath), `electron-renamed-${randomUUID()}.exe`);
+        fs.copyFileSync(process.execPath, testExecPath, fs.constants.COPYFILE_EXCL);
         try {
           const fixture = path.join(fixtures, 'module', 'echo-renamed.js');
           expect(fs.existsSync(fixture)).toBe(true);

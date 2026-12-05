@@ -53,6 +53,29 @@ their property form can silently assert nothing. A few Electron specific
 behaviours (a macrotask between tests, `defer()` cleanup,
 `spec/disabled-tests.json`) live in `spec/vitest/runner.ts`.
 
+### Testing with a CI build
+
+To run specs without building Electron locally, extract the CI job's
+`dist.zip` for your platform and architecture and use the source checkout
+that matches the build. Install the spec dependencies from the root of the
+Electron checkout with `node script/yarn.js install --immutable`.
+
+Pass the path to the extracted executable with `--electronPath`. Relative
+paths are resolved from the directory where you run the spec runner.
+
+```sh
+npm run test -- --electronPath "./ci dist/electron.exe" --files spec/api-app.spec.ts
+```
+
+On macOS, pass the executable inside the bundle at
+`Electron.app/Contents/MacOS/Electron`. On Linux, pass the `electron` executable.
+Use `--electronVersion` by itself to test a published Electron release.
+
+The CI distribution lacks Electron's development headers, so the runner uses
+the dependencies from the root Yarn install and skips native addon specs that
+require those headers. The runner also skips startup cleanup of processes from
+previous runs when using `--electronPath`.
+
 ## Node.js Smoke Tests
 
 If you've made changes that might affect the way Node.js is embedded into Electron,
