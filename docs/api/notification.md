@@ -169,7 +169,7 @@ Notification.removeGroup('chat-thread-1')
   * `timeoutType` string (optional) _Linux_ _Windows_ - The timeout duration of the notification. Can be 'default' or 'never'.
   * `replyPlaceholder` string (optional) _macOS_ _Windows_ - The placeholder to write in the inline reply input field.
   * `sound` string (optional) _macOS_ - The name of the sound file to play when the notification is shown.
-  * `urgency` string (optional) _Linux_ _Windows_ - The urgency level of the notification. Can be 'normal', 'critical', or 'low'.
+  * `urgency` string (optional) - The urgency level of the notification. Can be 'normal', 'critical', or 'low'.
   * `actions` [NotificationAction[]](structures/notification-action.md) (optional) - Actions to add to the notification. Please read the available actions and limitations in the `NotificationAction` documentation.
   * `closeButtonText` string (optional) _macOS_ - A custom title for the close button of an alert. An empty string will cause the default localized text to be used.
   * `toastXml` string (optional) _Windows_ - A custom description of the Notification on Windows superseding all properties above. Provides full customization of design and behavior of the notification.
@@ -177,6 +177,13 @@ Notification.removeGroup('chat-thread-1')
 > [!NOTE]
 > On Windows, `urgency` type 'critical' sorts the notification higher in Action Center (above default priority notifications), but does not prevent auto-dismissal. To prevent auto-dismissal, you should also set
 > `timeoutType` to 'never'.
+
+> [!NOTE]
+> On macOS, `urgency` type 'critical' delivers the notification as a
+> [Time Sensitive](https://developer.apple.com/documentation/usernotifications/unnotificationinterruptionlevel/timesensitive)
+> notification, which can break through Focus and notification summaries. This requires the app to be signed with the
+> `com.apple.developer.usernotifications.time-sensitive` entitlement; without it, the notification is delivered as a
+> regular notification. The 'normal' and 'low' urgency levels have no effect on macOS.
 
 ### Instance Events
 
@@ -453,11 +460,12 @@ A `boolean` property representing whether the notification is silent.
 
 A `boolean` property representing whether the notification has a reply action.
 
-#### `notification.urgency` _Linux_
+#### `notification.urgency`
 
 A `string` property representing the urgency level of the notification. Can be 'normal', 'critical', or 'low'.
 
-Default is 'low' - see [NotifyUrgency](https://developer-old.gnome.org/notification-spec/#urgency-levels) for more information.
+Default is an empty string, which is treated as 'normal'. On Linux, see
+[NotifyUrgency](https://developer-old.gnome.org/notification-spec/#urgency-levels) for more information.
 
 #### `notification.timeoutType` _Linux_ _Windows_
 

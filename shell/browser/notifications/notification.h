@@ -45,7 +45,7 @@ struct NotificationOptions {
   std::u16string timeout_type;
   std::u16string reply_placeholder;
   std::u16string sound;
-  std::u16string urgency;  // Linux/Windows
+  std::u16string urgency;
   std::vector<NotificationAction> actions;
   std::u16string close_button_text;
   std::u16string toast_xml;

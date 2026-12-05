@@ -71,6 +71,13 @@ void CocoaNotification::Show(const NotificationOptions& options) {
     content.threadIdentifier = base::SysUTF8ToNSString(options.group_id);
   }
 
+  // Time Sensitive only takes effect when the app is signed with the
+  // com.apple.developer.usernotifications.time-sensitive entitlement. Other
+  // urgency values keep the system default interruption level.
+  if (options.urgency == u"critical") {
+    content.interruptionLevel = UNNotificationInterruptionLevelTimeSensitive;
+  }
+
   if (options.silent) {
     content.sound = nil;
   } else if (options.sound.empty()) {
