@@ -16,7 +16,7 @@ runs:
         git config --global core.preloadindex true
         git config --global core.longpaths true
       fi
-      export BUILD_TOOLS_SHA=1f3601e06cc9f1556bdfd2326276104d1e48375f
+      export BUILD_TOOLS_SHA=16e8915d034dde0f182efac37b360bdfaa6f8148
       # Both fetch over the network (the first `e` command clones depot_tools),
       # so retry them on transient failures.
       RETRY="$PWD/src/electron/script/actions/retry.sh"

@@ -202,6 +202,12 @@ runs:
         # 1 KiB. macOS first: its builds are bound by downloads from RBE,
         # and BatchRead compression needs no server change.
         REAPI_BATCH_FLAGS: ${{ inputs.target-platform == 'macos' && inputs.is-release != 'true' && '-reapi_batch_compress_blob=1024' || '' }}
+        # DO NOT MERGE: validation of electron/build-tools#934. siso's
+        # -action_salt goes into every remote Action's salt field, so each
+        # action digest is new and RBE has no cached result: every remote
+        # step, including the rules build-tools#934 forces remote on Linux
+        # hosts, really executes. Fresh per run attempt so reruns stay cold.
+        SISO_SALT_FLAGS: ${{ inputs.target-platform == 'linux' && format('-action_salt=build-tools-934-{0}-{1}', github.run_id, github.run_attempt) || '' }}
       run: |
         rm -rf "src/out/Default/Electron Framework.framework"
         rm -rf src/out/Default/Electron*.app
@@ -228,9 +234,9 @@ runs:
         fi
 
         if [ "$IS_RELEASE" = "true" ]; then
-          e build --target electron:release_build $EXTRA_TARGETS $QUIET_FLAG $REAPI_BATCH_FLAGS
+          e build --target electron:release_build $EXTRA_TARGETS $QUIET_FLAG $REAPI_BATCH_FLAGS $SISO_SALT_FLAGS
         else
-          e build --target electron:testing_build $EXTRA_TARGETS $QUIET_FLAG $REAPI_BATCH_FLAGS
+          e build --target electron:testing_build $EXTRA_TARGETS $QUIET_FLAG $REAPI_BATCH_FLAGS $SISO_SALT_FLAGS
         fi
         cp out/Default/.ninja_log out/electron_ninja_log
         node electron/script/check-symlinks.js
