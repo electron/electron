@@ -493,10 +493,10 @@ index 339ec5595c5a59ea72f357a1d459d47c9278930c..b6ce1495b172674fa378b5582b3b4644
          result = subprocess.call(
 diff --git a/build/toolchain/hide_relr.py b/build/toolchain/hide_relr.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..28b4ec48f8f96da7241fd9c931a25f3504879697
+index 0000000000000000000000000000000000000000..5930b53584dc8a3d0db4ac91d35996c2494ade59
 --- /dev/null
 +++ b/build/toolchain/hide_relr.py
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,319 @@
 +# Copyright 2026 The Chromium Authors
 +# Use of this source code is governed by a BSD-style license that can be
 +# found in the LICENSE file.
@@ -515,15 +515,22 @@ index 0000000000000000000000000000000000000000..28b4ec48f8f96da7241fd9c931a25f35
 +_DT_RELASZ = 8
 +_DT_INIT = 12
 +_DT_JMPREL = 23
++_DT_BIND_NOW = 24
++_DT_FLAGS = 30
 +_DT_PREINIT_ARRAY = 32
 +_DT_RELRSZ = 35
 +_DT_RELR = 36
 +_DT_RELRENT = 37
++_DT_FLAGS_1 = 0x6FFFFFFB
 +_DT_VERNEED = 0x6FFFFFFE
 +_DT_VERNEEDNUM = 0x6FFFFFFF
++_DF_BIND_NOW = 0x8
++_DF_1_NOW = 0x1
 +_PT_LOAD = 1
 +_PT_DYNAMIC = 2
++_PT_TLS = 7
 +_PT_GNU_RELRO = 0x6474E552
++_PF_W = 0x2
 +_SHT_PROGBITS = 1
 +_SHT_SYMTAB = 2
 +_SHT_RELR = 19
@@ -588,6 +595,32 @@ index 0000000000000000000000000000000000000000..28b4ec48f8f96da7241fd9c931a25f35
 +    )
 +
 +
++def _VerifyRelrTargets(elf, path, relr_off, relr_size, writable_ranges):
++    """Fails if any decoded RELR relocation targets an address outside
++    PT_GNU_RELRO and writable PT_LOAD segments."""
++    next_addr = 0
++    for (entry,) in struct.iter_unpack('<Q', elf[relr_off : relr_off + relr_size]):
++        if (entry & 1) == 0:
++            addrs = (entry,)
++            next_addr = entry + 8
++        else:
++            addrs = []
++            word = next_addr
++            bits = entry >> 1
++            while bits:
++                if bits & 1:
++                    addrs.append(word)
++                bits >>= 1
++                word += 8
++            next_addr += 63 * 8
++        for addr in addrs:
++            if not any(lo <= addr and addr + 8 <= hi for lo, hi in writable_ranges):
++                raise ValueError(
++                    f'{path}: RELR target {addr:#x} is outside PT_GNU_RELRO '
++                    'and writable PT_LOAD segments'
++                )
++
++
 +def HideRelrFromLoader(path):
 +    """Hides an executable's packed relative relocations from the loader.
 +
@@ -604,13 +637,19 @@ index 0000000000000000000000000000000000000000..28b4ec48f8f96da7241fd9c931a25f35
 +    partition_alloc/shim/hidden_relr_linux.h. Code that runs earlier than the
 +    allocator shim or the executable's DT_INIT could read unrelocated data,
 +    so this fails if the executable has IFUNCs (IRELATIVE relocations), has a
-+    DT_PREINIT_ARRAY, lacks PT_GNU_RELRO, or has a DT_INIT that does not call
-+    PartitionAllocApplyHiddenRelr.
++    DT_PREINIT_ARRAY, lacks PT_GNU_RELRO or eager binding (-z now), has a
++    RELR target outside PT_GNU_RELRO / writable PT_LOAD, has non-power-of-two
++    PT_TLS alignment, lacks a GLIBC_ABI_DT_RELR requirement, or has a DT_INIT
++    that does not call PartitionAllocApplyHiddenRelr.
 +
 +    Only x86-64 executables are supported. Unlike relrhack, this doesn't
 +    work around https://sourceware.org/bugzilla/show_bug.cgi?id=14341 by
 +    moving .relr.dyn after .rela.plt, so it requires an executable that
-+    already needs a glibc newer than the affected 2.16 to 2.23.
++    already needs a glibc newer than the affected 2.16 to 2.23. Note that
++    post-link ELF rewriters such as patchelf do not know about the hidden
++    tags and may leave their addresses stale if they move segments. This
++    entire workaround can be retired once glibc < 2.36 is no longer
++    supported and stock -Wl,-z,pack-relative-relocs can be used directly.
 +    """
 +    with open(path, 'r+b') as f, mmap.mmap(f.fileno(), 0) as elf:
 +        if elf[:4] != b'\x7fELF' or elf[4] != 2 or elf[5] != 1:
@@ -646,6 +685,17 @@ index 0000000000000000000000000000000000000000..28b4ec48f8f96da7241fd9c931a25f35
 +        if not any(p[0] == _PT_GNU_RELRO for p in phdrs):
 +            raise ValueError(f'{path}: missing PT_GNU_RELRO')
 +
++        writable_ranges = []
++        for p_type, p_flags, _, p_vaddr, _, _, p_memsz, p_align in phdrs:
++            if p_type == _PT_TLS and p_align and (p_align & (p_align - 1)) != 0:
++                raise ValueError(
++                    f'{path}: PT_TLS p_align ({p_align:#x}) is not a power of 2'
++                )
++            if p_type == _PT_GNU_RELRO or (
++                p_type == _PT_LOAD and (p_flags & _PF_W)
++            ):
++                writable_ranges.append((p_vaddr, p_vaddr + p_memsz))
++
 +        # Maps each tag to the file offset of its entry and to its value.
 +        dynamic = {}
 +        (offset,) = [p[2] for p in phdrs if p[0] == _PT_DYNAMIC]
@@ -656,29 +706,52 @@ index 0000000000000000000000000000000000000000..28b4ec48f8f96da7241fd9c931a25f35
 +            dynamic[tag] = (offset, value)
 +            offset += 16
 +
-+        if _DT_RELR not in dynamic:
++        if _DT_RELR not in dynamic or _DT_RELRSZ not in dynamic:
 +            raise ValueError(
 +                f'{path}: no DT_RELR, link with -Wl,-z,pack-relative-relocs'
++            )
++        has_bind_now = (
++            _DT_BIND_NOW in dynamic
++            or bool(dynamic.get(_DT_FLAGS, (0, 0))[1] & _DF_BIND_NOW)
++            or bool(dynamic.get(_DT_FLAGS_1, (0, 0))[1] & _DF_1_NOW)
++        )
++        if not has_bind_now:
++            raise ValueError(
++                f'{path}: missing eager binding (-Wl,-z,now); libc calls in '
++                'PartitionAllocApplyHiddenRelr require bound PLT entries'
 +            )
 +        if _DT_INIT not in dynamic:
 +            raise ValueError(f'{path}: no DT_INIT to apply the relocations')
 +        if _DT_PREINIT_ARRAY in dynamic:
 +            raise ValueError(
-+                f'{path}: DT_PREINIT_ARRAY would run before the '
-+                'relocations are applied'
++                f'{path}: DT_PREINIT_ARRAY would run before the relocations '
++                f'are applied (inspect with `readelf -dW {path} | grep '
++                'PREINIT`; set shim_supports_hidden_relr=false to bisect)'
 +            )
 +        for table, size in ((_DT_RELA, _DT_RELASZ), (_DT_JMPREL, _DT_PLTRELSZ)):
 +            if table in dynamic:
 +                start = FileOffset(dynamic[table][1])
 +                end = start + dynamic[size][1]
-+                for _, r_info, _ in struct.iter_unpack('<QQq', elf[start:end]):
++                for r_offset, r_info, r_addend in struct.iter_unpack(
++                    '<QQq', elf[start:end]
++                ):
 +                    if r_info & 0xFFFFFFFF == _R_X86_64_IRELATIVE:
 +                        raise ValueError(
-+                            f'{path}: IFUNC resolvers would run before the '
-+                            'relocations are applied'
++                            f'{path}: IFUNC resolver (r_offset={r_offset:#x}, '
++                            f'r_addend={r_addend:#x}) would run before the '
++                            'relocations are applied (inspect with '
++                            f'`readelf -rW {path} | grep IRELATIVE`; set '
++                            'shim_supports_hidden_relr=false to bisect)'
 +                        )
 +
 +        _VerifyInitCallsApply(elf, path, shdrs, dynamic[_DT_INIT][1])
++        _VerifyRelrTargets(
++            elf,
++            path,
++            FileOffset(dynamic[_DT_RELR][1]),
++            dynamic[_DT_RELRSZ][1],
++            writable_ranges,
++        )
 +
 +        for tag in (_DT_RELR, _DT_RELRSZ, _DT_RELRENT):
 +            if tag in dynamic:
@@ -693,6 +766,7 @@ index 0000000000000000000000000000000000000000..28b4ec48f8f96da7241fd9c931a25f35
 +            return elf[start : elf.find(b'\0', start)].decode()
 +
 +        glibc_minor = 0
++        replaced_relr_verneed = False
 +        if _DT_VERNEED in dynamic:
 +            verneed = FileOffset(dynamic[_DT_VERNEED][1])
 +            for _ in range(dynamic[_DT_VERNEEDNUM][1]):
@@ -725,7 +799,13 @@ index 0000000000000000000000000000000000000000..28b4ec48f8f96da7241fd9c931a25f35
 +                    struct.pack_into(
 +                        '<IHHI', elf, relr_vernaux, *other_vernaux[:4]
 +                    )
++                    replaced_relr_verneed = True
 +                verneed += vn_next
++        if not replaced_relr_verneed:
++            raise ValueError(
++                f'{path}: expected GLIBC_ABI_DT_RELR version requirement in '
++                'DT_VERNEED'
++            )
 +        if glibc_minor < 24:
 +            raise ValueError(f'{path}: would load on glibc < 2.24')
 +

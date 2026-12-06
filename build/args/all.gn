@@ -133,4 +133,7 @@ enable_resource_allowlist_generation = true
 # Enable PartitionAlloc support for hidden DT_RELR relocations on supported
 # configurations (Linux x64 non-component builds with the allocator shim);
 # see //electron/BUILD.gn and //electron/shell/app/relr_init_linux.S.
+# Downstream source builds (e.g. non-glibc/musl or packagers that rewrite ELF
+# segments with patchelf) can set shim_supports_hidden_relr = false to disable.
+# Remove once Electron's minimum supported Linux glibc reaches 2.36.
 shim_supports_hidden_relr_default = true
