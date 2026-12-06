@@ -1,0 +1,10 @@
+{
+  "name": "@electron-ci/preinit-interposers",
+  "version": "0.0.1",
+  "main": "index.js",
+  "private": true,
+  "licenses": "MIT",
+  "scripts": {
+    "install": "node-gyp configure && node-gyp build"
+  }
+}

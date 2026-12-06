@@ -14,6 +14,7 @@
     "@electron-ci/menu-helper": "*",
     "@electron-ci/mouse-input": "*",
     "@electron-ci/object-wrap": "*",
+    "@electron-ci/preinit-interposers": "*",
     "@electron-ci/uv-dlopen": "*",
     "@electron-ci/virtual-display": "*",
     "@electron/fuses": "^2.1.2",

@@ -357,6 +357,12 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@electron-ci/preinit-interposers@npm:*, @electron-ci/preinit-interposers@workspace:spec/fixtures/native-addon/preinit-interposers":
+  version: 0.0.0-use.local
+  resolution: "@electron-ci/preinit-interposers@workspace:spec/fixtures/native-addon/preinit-interposers"
+  languageName: unknown
+  linkType: soft
+
 "@electron-ci/uv-dlopen@npm:*, @electron-ci/uv-dlopen@workspace:spec/fixtures/native-addon/uv-dlopen":
   version: 0.0.0-use.local
   resolution: "@electron-ci/uv-dlopen@workspace:spec/fixtures/native-addon/uv-dlopen"
@@ -2382,6 +2388,7 @@ __metadata:
     "@electron-ci/menu-helper": "npm:*"
     "@electron-ci/mouse-input": "npm:*"
     "@electron-ci/object-wrap": "npm:*"
+    "@electron-ci/preinit-interposers": "npm:*"
     "@electron-ci/uv-dlopen": "npm:*"
     "@electron-ci/virtual-display": "npm:*"
     "@electron/fuses": "npm:^2.1.2"
