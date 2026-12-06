@@ -1,0 +1,723 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charles Kerr <charles@charleskerr.com>
+Date: Sat, 5 Dec 2026 18:46:34 -0600
+Subject: build: allow hiding RELR relocations from the dynamic loader on Linux
+
+Linking with -z pack-relative-relocs stores relative relocations as
+DT_RELR, a few bits each instead of RELA's 24 bytes. For Electron's x64
+executable that is 110 KiB instead of 14 MiB, and 14 MiB less resident
+memory in every process. But lld records a GLIBC_ABI_DT_RELR version
+requirement, so the result doesn't load on glibc < 2.36 (Ubuntu 22.04,
+Debian 11, RHEL 9), whose loaders would ignore DT_RELR.
+
+Firefox's relrhack solves this for shared libraries: it hides DT_RELR
+and the version requirement from the loader and applies the relocations
+from DT_INIT. That isn't enough for an executable that replaces
+malloc(), because the loader and shared library constructors call the
+allocator before DT_INIT runs, and the allocator reads relocated data.
+This adds the missing pieces:
+
+- PartitionAllocApplyHiddenRelr() (partition_alloc/shim/hidden_relr_linux.cc)
+  finds the hidden tags through _DYNAMIC, makes PT_GNU_RELRO writable,
+  applies the relocations (including to the main thread's copy of .tdata)
+  and restores the protection. It runs once, is a no-op in executables
+  without hidden tags, disables profile/coverage instrumentation on itself,
+  and cache-line-aligns its hot flag to avoid false sharing.
+- Behind the new shim_supports_hidden_relr arg (x86-64 Linux,
+  non-component builds, enabled by embedders via
+  shim_supports_hidden_relr_default in args.gn), the allocator shim calls
+  EnsureHiddenRelrApplied() from GetChainHead(), which every allocation
+  goes through, and from mallinfo(). When disabled, EnsureHiddenRelrApplied()
+  is an inline no-op so call sites stay minimal.
+- build/toolchain/hide_relr.py (invoked via gcc_link_wrapper.py's
+  --hide-relr-from-loader, registered for Siso in clang_all.star) hides
+  the tags and the version requirement after linking, as relrhack does.
+  It fails the link if the executable has IFUNCs or a DT_PREINIT_ARRAY,
+  lacks PT_GNU_RELRO, or has a DT_INIT that does not call
+  PartitionAllocApplyHiddenRelr().
+
+The executable must also call PartitionAllocApplyHiddenRelr() from its
+DT_INIT, and its other exported functions must either call
+EnsureHiddenRelrApplied() or not read relocated data before then.
+//electron does both.
+
+Intended for upstreaming: Chrome's Linux executable carries 26 MiB of
+RELA, has the same allocator shim, and already bounds its exported
+functions with //build/linux/chrome.map.
+
+diff --git a/base/allocator/partition_allocator/partition_alloc.gni b/base/allocator/partition_allocator/partition_alloc.gni
+index 18cbb5eb89157ff7c9770967875463c05e0ce36b..bfa4646daae8e7f0ecd17d2dc244c939b90f0b29 100644
+--- a/base/allocator/partition_allocator/partition_alloc.gni
++++ b/base/allocator/partition_allocator/partition_alloc.gni
+@@ -197,6 +197,32 @@ declare_args() {
+ assert(!is_component_build || !shim_supports_alloc_token,
+        "Alloc token is not supported in the component build.")
+ 
++declare_args() {
++  # Allows embedders (e.g. via args.gn) to enable support for hidden RELR
++  # relocations on supported configurations without patching build_overrides/.
++  shim_supports_hidden_relr_default = false
++}
++
++declare_args() {
++  # Whether the allocator shim applies the executable's packed relative
++  # relocations (DT_RELR) when they are hidden from the dynamic loader, so that
++  # an executable linked with -z pack-relative-relocs loads on glibc < 2.36.
++  # Such executables are linked with --hide-relr-from-loader (see
++  # //build/toolchain/gcc_link_wrapper.py) and must call
++  # PartitionAllocApplyHiddenRelr() from their DT_INIT; see
++  # partition_alloc/shim/hidden_relr_linux.h. This has no effect on other
++  # executables, apart from a well-predicted branch in every allocation.
++  shim_supports_hidden_relr =
++      shim_supports_hidden_relr_default && use_allocator_shim && is_linux &&
++      current_cpu == "x64" && !is_component_build
++}
++
++assert(!shim_supports_hidden_relr ||
++           (use_allocator_shim && is_linux && current_cpu == "x64" &&
++                !is_component_build),
++       "shim_supports_hidden_relr requires the allocator shim, x86-64 Linux " +
++           "and a non-component build.")
++
+ declare_args() {
+   # Whether the allocator shim supports automatic heap partitioning based on
+   # AllocToken or not. If true, shim creates multiple partitions and route
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
+index b73e46ee149e445da396b22b768e0bb52fe2acfd..ddd4e5af367ed8dec4c9f3c965dca71c7d38b7d7 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
++++ b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
+@@ -213,6 +213,7 @@ pa_buildflag_header("buildflags") {
+     "REMOVE_UNPROTECTED_IN_RELEASE_TRAIT=$remove_unprotected_in_release_trait",
+     "RECORD_ALLOC_INFO=$record_alloc_info",
+     "SHIM_SUPPORTS_ALLOC_TOKEN=$shim_supports_alloc_token",
++    "SHIM_SUPPORTS_HIDDEN_RELR=$shim_supports_hidden_relr",
+     "SHIM_SUPPORTS_SIZED_DEALLOC=$shim_supports_sized_dealloc",
+     "SMALLER_PARTITION_COOKIE=$smaller_partition_cookie",
+     "STACK_SCAN_SUPPORTED=$stack_scan_supported",
+@@ -994,6 +995,10 @@ if (is_clang_or_gcc) {
+         "shim/allocator_shim_alloc_token_symbols.h",
+       ]
+     }
++    shim_headers += [ "shim/hidden_relr_linux.h" ]
++    if (shim_supports_hidden_relr) {
++      shim_sources += [ "shim/hidden_relr_linux.cc" ]
++    }
+     if (is_win) {
+       shim_headers += [
+         "shim/allocator_shim_override_ucrt_symbols_win.h",
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim_default_dispatch_to_partition_alloc.cc b/base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim_default_dispatch_to_partition_alloc.cc
+index 930a8aef5b4cffeec842a5fcdc9e6667f62d915d..aa373d95b26f1f2b8589bbf2ce438b523e824027 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim_default_dispatch_to_partition_alloc.cc
++++ b/base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim_default_dispatch_to_partition_alloc.cc
+@@ -1296,6 +1296,8 @@ SHIM_ALWAYS_EXPORT int mallopt(int cmd, int value) __THROW {
+ 
+ #if PA_BUILDFLAG(IS_LINUX) || PA_BUILDFLAG(IS_CHROMEOS)
+ SHIM_ALWAYS_EXPORT struct mallinfo mallinfo(void) __THROW {
++  // Unlike the allocation functions, this doesn't go through GetChainHead().
++  allocator_shim::internal::EnsureHiddenRelrApplied();
+   partition_alloc::SimplePartitionStatsDumper allocator_dumper;
+   // TODO(crbug.com/477186304): Dump stats for all alloc tokens, by accumulating
+   // the stats or separating reporting stats.
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim_functions.h b/base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim_functions.h
+index acab7132934d58656181effdd084a0fa6f6f5b8b..32b3426a9faf234f9ffab6f97165ebc6123b4ae7 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim_functions.h
++++ b/base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim_functions.h
+@@ -56,6 +56,9 @@ bool CallNewHandler(size_t size) {
+ PA_ALWAYS_INLINE
+ #endif
+ const allocator_shim::AllocatorDispatch* GetChainHead() {
++  // Every allocation goes through here, and the dispatch chain is made of
++  // relocated pointers. No-op unless SHIM_SUPPORTS_HIDDEN_RELR is enabled.
++  EnsureHiddenRelrApplied();
+   return internal::g_chain_head.load(std::memory_order_relaxed);
+ }
+ 
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim_internals.h b/base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim_internals.h
+index 45dd8175788e0b21825bfa1656704ebf59afc779..6750a353c6060f9a07ef9d63271850b25754958b 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim_internals.h
++++ b/base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim_internals.h
+@@ -7,6 +7,7 @@
+ 
+ #include "partition_alloc/build_config.h"
+ #include "partition_alloc/buildflags.h"
++#include "partition_alloc/shim/hidden_relr_linux.h"
+ 
+ #if defined(__GNUC__)
+ 
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..61b0f9e41a62a7a560f87fbc79c8afbee8622c5b
+--- /dev/null
++++ b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc
+@@ -0,0 +1,187 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "partition_alloc/shim/hidden_relr_linux.h"
++
++#include <elf.h>
++#include <link.h>
++#include <sys/auxv.h>
++#include <sys/mman.h>
++
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++
++#include "partition_alloc/build_config.h"
++#include "partition_alloc/buildflags.h"
++#include "partition_alloc/partition_alloc_base/immediate_crash.h"
++#include "partition_alloc/yield_processor.h"
++
++#if !PA_BUILDFLAG(SHIM_SUPPORTS_HIDDEN_RELR)
++#error "This file requires shim_supports_hidden_relr."
++#endif
++
++// The thread-local storage layout below is TLS variant II.
++#if !PA_BUILDFLAG(IS_LINUX) || !PA_BUILDFLAG(PA_ARCH_CPU_X86_64)
++#error "Hidden RELR relocations are only supported on x86-64 Linux."
++#endif
++
++// Everything in this file may run before the executable's relative
++// relocations are applied, so it must not read relocated data: no virtual
++// calls, no tables of pointers, no globals that may be reached through the
++// GOT, and no calls to functions that do any of this, such as logging. Calls
++// to libc are fine: the loader has already bound them.
++
++extern "C" {
++// Defined by the linker. They are declared hidden so that they are addressed
++// relative to the program counter; going through the GOT would read a
++// relocated pointer. <link.h> declares _DYNAMIC without the attribute, hence
++// the different name.
++extern const ElfW(Ehdr) __ehdr_start __attribute__((visibility("hidden")));
++extern const ElfW(Dyn) pa_hidden_relr_dynamic[] __asm__("_DYNAMIC")
++    __attribute__((visibility("hidden")));
++}
++
++namespace allocator_shim::internal {
++alignas(64) constinit std::atomic<bool> g_hidden_relr_applied{false};
++}  // namespace allocator_shim::internal
++
++namespace {
++
++// hide_relr.py hides a dynamic tag by setting this bit in it, as
++// Firefox's relrhack does. Loaders ignore tags they don't know.
++constexpr ElfW(Sxword) kHiddenTagBit = 0x8000000;
++// DT_RELRSZ and DT_RELR, which glibc < 2.36's <elf.h> lacks.
++constexpr ElfW(Sxword) kDtRelrSz = 35;
++constexpr ElfW(Sxword) kDtRelr = 36;
++
++enum class State { kPending, kApplying, kApplied };
++constinit std::atomic<State> g_state{State::kPending};
++
++// The loader-provided tables walked below are bounded by their headers, not by
++// their types, so they are accessed by address.
++template <typename T>
++PA_HIDDEN_RELR_NO_PROFILE T& At(uintptr_t address) {
++  return *reinterpret_cast<T*>(address);
++}
++
++PA_ALWAYS_INLINE PA_HIDDEN_RELR_NO_PROFILE void RelocateWord(
++    uintptr_t address,
++    uintptr_t base,
++    uintptr_t tls_template,
++    size_t tls_template_size,
++    uintptr_t tls_block) {
++  const uintptr_t unrelocated = At<uintptr_t>(address);
++  At<uintptr_t>(address) = unrelocated + base;
++  if (address - tls_template < tls_template_size) {
++    // The loader copies the TLS template into the main thread's TLS block
++    // once it has finished relocating. If that happened before this ran,
++    // the copy holds the unrelocated value too.
++    uintptr_t& copy = At<uintptr_t>(tls_block + (address - tls_template));
++    if (copy == unrelocated) {
++      copy = unrelocated + base;
++    }
++  }
++}
++
++PA_HIDDEN_RELR_NO_PROFILE void ApplyHiddenRelr() {
++  const uintptr_t base = reinterpret_cast<uintptr_t>(&__ehdr_start);
++
++  uintptr_t relr = 0;
++  size_t relr_size = 0;
++  for (uintptr_t address = reinterpret_cast<uintptr_t>(pa_hidden_relr_dynamic);
++       At<const ElfW(Dyn)>(address).d_tag != DT_NULL;
++       address += sizeof(ElfW(Dyn))) {
++    const auto& dyn = At<const ElfW(Dyn)>(address);
++    if (dyn.d_tag == (kDtRelr | kHiddenTagBit)) {
++      relr = base + dyn.d_un.d_ptr;
++    } else if (dyn.d_tag == (kDtRelrSz | kHiddenTagBit)) {
++      relr_size = dyn.d_un.d_val;
++    }
++  }
++  if (!relr || !relr_size) {
++    // Nothing is hidden, so the loader applied every relocation.
++    return;
++  }
++
++  const size_t page_size = getauxval(AT_PAGESZ);
++  uintptr_t relro_start = 0;
++  uintptr_t relro_end = 0;
++  uintptr_t tls_template = 0;
++  size_t tls_template_size = 0;
++  uintptr_t tls_block = 0;
++  for (size_t i = 0; i < __ehdr_start.e_phnum; ++i) {
++    const auto& phdr = At<const ElfW(Phdr)>(base + __ehdr_start.e_phoff +
++                                            i * __ehdr_start.e_phentsize);
++    if (phdr.p_type == PT_GNU_RELRO) {
++      // The range that the loader made read-only after relocating, as in
++      // glibc's _dl_protect_relro(). A partial last page stays writable.
++      relro_start = (base + phdr.p_vaddr) & ~(page_size - 1);
++      relro_end = (base + phdr.p_vaddr + phdr.p_memsz) & ~(page_size - 1);
++    } else if (phdr.p_type == PT_TLS) {
++      // The executable's TLS block in the calling thread. In TLS variant II
++      // it ends at the thread pointer, padded so that it starts at p_vaddr's
++      // offset modulo p_align (see glibc's _dl_determine_tlsoffset()).
++      tls_template = base + phdr.p_vaddr;
++      tls_template_size = phdr.p_filesz;
++      const uintptr_t align = phdr.p_align ? phdr.p_align : 1;
++      tls_block = reinterpret_cast<uintptr_t>(__builtin_thread_pointer()) -
++                  phdr.p_memsz - ((-phdr.p_vaddr - phdr.p_memsz) & (align - 1));
++    }
++  }
++
++  if (relro_end > relro_start &&
++      mprotect(reinterpret_cast<void*>(relro_start), relro_end - relro_start,
++               PROT_READ | PROT_WRITE) != 0) {
++    PA_IMMEDIATE_CRASH();
++  }
++
++  // An even entry is the address of a word to relocate. An odd entry is a
++  // bitmap: bit i, for i >= 1, relocates word i - 1 of the next
++  // 8 * sizeof(uintptr_t) - 1 words after the last ones covered.
++  uintptr_t next = 0;
++  for (uintptr_t address = relr; address < relr + relr_size;
++       address += sizeof(uintptr_t)) {
++    uintptr_t entry = At<const uintptr_t>(address);
++    if ((entry & 1) == 0) {
++      RelocateWord(base + entry, base, tls_template, tls_template_size,
++                   tls_block);
++      next = base + entry + sizeof(uintptr_t);
++    } else {
++      for (uintptr_t word = next; (entry >>= 1) != 0;
++           word += sizeof(uintptr_t)) {
++        if (entry & 1) {
++          RelocateWord(word, base, tls_template, tls_template_size, tls_block);
++        }
++      }
++      next += (8 * sizeof(uintptr_t) - 1) * sizeof(uintptr_t);
++    }
++  }
++
++  if (relro_end > relro_start &&
++      mprotect(reinterpret_cast<void*>(relro_start), relro_end - relro_start,
++               PROT_READ) != 0) {
++    PA_IMMEDIATE_CRASH();
++  }
++}
++
++}  // namespace
++
++extern "C" PA_NOINLINE PA_HIDDEN_RELR_NO_PROFILE void
++PartitionAllocApplyHiddenRelr() {
++  State expected = State::kPending;
++  if (g_state.compare_exchange_strong(expected, State::kApplying,
++                                      std::memory_order_acquire)) {
++    ApplyHiddenRelr();
++    g_state.store(State::kApplied, std::memory_order_release);
++  } else {
++    // Already applied, or being applied by another thread. The latter is only
++    // possible if a shared library's constructor started a thread.
++    while (g_state.load(std::memory_order_acquire) != State::kApplied) {
++      PA_YIELD_PROCESSOR;
++    }
++  }
++  allocator_shim::internal::g_hidden_relr_applied.store(
++      true, std::memory_order_release);
++}
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.h b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..070764c35b1dcf29e5145e77b53ffe7125b34339
+--- /dev/null
++++ b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.h
+@@ -0,0 +1,80 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef PARTITION_ALLOC_SHIM_HIDDEN_RELR_LINUX_H_
++#define PARTITION_ALLOC_SHIM_HIDDEN_RELR_LINUX_H_
++
++#include "partition_alloc/buildflags.h"
++#include "partition_alloc/partition_alloc_base/compiler_specific.h"
++
++#if PA_BUILDFLAG(SHIM_SUPPORTS_HIDDEN_RELR)
++
++#include <atomic>
++
++// Support for executables whose packed relative relocations (DT_RELR) are
++// hidden from the dynamic loader.
++//
++// Packing relative relocations with -z pack-relative-relocs shrinks them from
++// 24 bytes each to a few bits, but glibc < 2.36 refuses to load the result.
++// //build/toolchain/hide_relr.py (invoked via gcc_link_wrapper.py's
++// --hide-relr-from-loader) keeps the packed relocations and hides them, and
++// the GLIBC_ABI_DT_RELR version requirement, from the loader, so that the
++// executable also loads with older glibc. The executable must then apply those
++// relocations itself, before anything reads relocated data: pointers in
++// .data.rel.ro and .data, vtables, the GOT.
++//
++// An executable's own initializers run last, after the loader and the
++// constructors of shared libraries may already have called the functions it
++// exports. The allocator is by far the most common of these: the loader
++// switches to the executable's malloc() once it has finished relocating, and
++// library constructors allocate. So the shim applies the relocations the first
++// time it is used, and the executable also calls
++// PartitionAllocApplyHiddenRelr() from its DT_INIT, which runs before its
++// static initializers.
++//
++// Every other function that the executable exports to shared libraries must
++// therefore not read relocated data, or must call
++// EnsureHiddenRelrApplied() first. A version script that exports only a known
++// set of functions keeps that set reviewable.
++//
++// PartitionAllocApplyHiddenRelr() is a no-op in executables without hidden
++// RELR relocations, and after its first call.
++
++#if defined(__clang__)
++#define PA_HIDDEN_RELR_NO_PROFILE \
++  __attribute__((no_profile_instrument_function))
++#else
++#define PA_HIDDEN_RELR_NO_PROFILE
++#endif
++
++extern "C" __attribute__((visibility("hidden"))) void
++PartitionAllocApplyHiddenRelr();
++
++namespace allocator_shim::internal {
++
++// Hidden, so that it is addressed directly rather than through the GOT, which
++// is not relocated yet when this is first read. Cache-line aligned so writes
++// to neighboring .bss globals cannot cause false sharing on every allocation.
++extern __attribute__((visibility("hidden"), aligned(64))) std::atomic<bool>
++    g_hidden_relr_applied;
++
++PA_ALWAYS_INLINE PA_HIDDEN_RELR_NO_PROFILE void EnsureHiddenRelrApplied() {
++  if (!g_hidden_relr_applied.load(std::memory_order_acquire)) [[unlikely]] {
++    PartitionAllocApplyHiddenRelr();
++  }
++}
++
++}  // namespace allocator_shim::internal
++
++#else  // PA_BUILDFLAG(SHIM_SUPPORTS_HIDDEN_RELR)
++
++namespace allocator_shim::internal {
++
++PA_ALWAYS_INLINE void EnsureHiddenRelrApplied() {}
++
++}  // namespace allocator_shim::internal
++
++#endif  // PA_BUILDFLAG(SHIM_SUPPORTS_HIDDEN_RELR)
++
++#endif  // PARTITION_ALLOC_SHIM_HIDDEN_RELR_LINUX_H_
+diff --git a/build/config/siso/clang_all.star b/build/config/siso/clang_all.star
+index 88dad6c5f277dc6314a04005864424f0b686bbe5..6a1db86192ad999a02db38ddc0f37b41feb1179b 100644
+--- a/build/config/siso/clang_all.star
++++ b/build/config/siso/clang_all.star
+@@ -158,11 +158,13 @@ def __input_deps(ctx):
+             "build/toolchain/wrapper_utils.py",
+         ],
+         "build/toolchain/gcc_link_wrapper.py": [
++            "build/toolchain/hide_relr.py",
+             "build/toolchain/whole_archive.py",
+             "build/toolchain/wrapper_utils.py",
+         ],
+         "build/toolchain/gcc_link_wrapper.py:link": [
+             "build/toolchain/gcc_link_wrapper.py",
++            "build/toolchain/hide_relr.py",
+             "build/toolchain/whole_archive.py",
+             "build/toolchain/wrapper_utils.py",
+         ],
+diff --git a/build/toolchain/gcc_link_wrapper.py b/build/toolchain/gcc_link_wrapper.py
+index 339ec5595c5a59ea72f357a1d459d47c9278930c..b6ce1495b172674fa378b5582b3b464495e6b28b 100755
+--- a/build/toolchain/gcc_link_wrapper.py
++++ b/build/toolchain/gcc_link_wrapper.py
+@@ -61,6 +61,12 @@ def main():
+     parser.add_argument('command', nargs='+', help='Linking command')
+     args = parser.parse_args()
+ 
++    # Extract flags passed through ldflags but meant for this script, as
++    # gcc_solink_wrapper.py does.
++    hide_relr_from_loader = '--hide-relr-from-loader' in args.command
++    if hide_relr_from_loader:
++        args.command.remove('--hide-relr-from-loader')
++
+     # Work-around for gold being slow-by-default. http://crbug.com/632230
+     fast_env = dict(os.environ)
+     fast_env['LC_ALL'] = 'C'
+@@ -70,6 +76,17 @@ def main():
+     if result != 0:
+         return result
+ 
++    if hide_relr_from_loader:
++        import hide_relr
++
++        linked = args.symbols_file if args.strip else args.output
++        try:
++            hide_relr.HideRelrFromLoader(linked)
++        except BaseException:
++            # Don't leave behind a binary that would look up to date.
++            os.unlink(linked)
++            raise
++
+     # Finally, strip the linked executable (if desired).
+     if args.strip:
+         result = subprocess.call(
+diff --git a/build/toolchain/hide_relr.py b/build/toolchain/hide_relr.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..28b4ec48f8f96da7241fd9c931a25f3504879697
+--- /dev/null
++++ b/build/toolchain/hide_relr.py
+@@ -0,0 +1,239 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++"""Hides packed relative relocations (DT_RELR) from the dynamic loader."""
++
++import mmap
++import re
++import struct
++
++# ELF constants used by HideRelrFromLoader().
++_DT_NULL = 0
++_DT_PLTRELSZ = 2
++_DT_STRTAB = 5
++_DT_RELA = 7
++_DT_RELASZ = 8
++_DT_INIT = 12
++_DT_JMPREL = 23
++_DT_PREINIT_ARRAY = 32
++_DT_RELRSZ = 35
++_DT_RELR = 36
++_DT_RELRENT = 37
++_DT_VERNEED = 0x6FFFFFFE
++_DT_VERNEEDNUM = 0x6FFFFFFF
++_PT_LOAD = 1
++_PT_DYNAMIC = 2
++_PT_GNU_RELRO = 0x6474E552
++_SHT_PROGBITS = 1
++_SHT_SYMTAB = 2
++_SHT_RELR = 19
++_EM_X86_64 = 62
++_R_X86_64_IRELATIVE = 37
++
++# Setting this bit in a dynamic tag hides it from the loader, which ignores
++# tags it doesn't know. Firefox's relrhack uses the same bit, and so does
++# PartitionAllocApplyHiddenRelr(), which looks for the hidden tags.
++_HIDDEN_TAG_BIT = 0x8000000
++
++_APPLY_SYMBOL = 'PartitionAllocApplyHiddenRelr'
++
++
++def _VerifyInitCallsApply(elf, path, shdrs, dt_init):
++    """Fails unless .symtab defines PartitionAllocApplyHiddenRelr and the
++    .init section at DT_INIT contains a direct call to it."""
++    apply_addr = None
++    for _, sh_type, _, _, sh_offset, sh_size, sh_link, _, _, _ in shdrs:
++        if sh_type != _SHT_SYMTAB:
++            continue
++        strtab_off = shdrs[sh_link][4]
++        for st_name, _, _, st_shndx, st_value, _ in struct.iter_unpack(
++            '<IBBHQQ', elf[sh_offset : sh_offset + sh_size]
++        ):
++            if st_shndx == 0:
++                continue
++            start = strtab_off + st_name
++            if elf[start : elf.find(b'\0', start)] == _APPLY_SYMBOL.encode():
++                apply_addr = st_value
++                break
++        if apply_addr is not None:
++            break
++    if apply_addr is None:
++        raise ValueError(
++            f'{path}: {_APPLY_SYMBOL} is not defined in .symtab; '
++            'build with shim_supports_hidden_relr=true'
++        )
++
++    init_shdr = None
++    for shdr in shdrs:
++        sh_addr, sh_offset, sh_size = shdr[3], shdr[4], shdr[5]
++        if sh_size and sh_addr <= dt_init < sh_addr + sh_size:
++            init_shdr = shdr
++            break
++    if init_shdr is None:
++        raise ValueError(
++            f'{path}: DT_INIT ({dt_init:#x}) is not in any section'
++        )
++
++    sh_addr, sh_offset, sh_size = init_shdr[3], init_shdr[4], init_shdr[5]
++    init_bytes = elf[sh_offset : sh_offset + sh_size]
++    # Look for an x86-64 direct near call (0xe8 rel32) targeting apply_addr.
++    for i in range(len(init_bytes) - 4):
++        if init_bytes[i] == 0xE8:
++            (rel32,) = struct.unpack_from('<i', init_bytes, i + 1)
++            if (sh_addr + i + 5 + rel32) & 0xFFFFFFFFFFFFFFFF == apply_addr:
++                return
++    raise ValueError(
++        f'{path}: DT_INIT ({dt_init:#x}) does not call {_APPLY_SYMBOL} '
++        f'({apply_addr:#x}); link an .init fragment that calls it'
++    )
++
++
++def HideRelrFromLoader(path):
++    """Hides an executable's packed relative relocations from the loader.
++
++    lld's -z pack-relative-relocs packs relative relocations into DT_RELR and
++    records a GLIBC_ABI_DT_RELR version requirement, so glibc < 2.36 refuses
++    to load the result. Like Firefox's relrhack, this hides DT_RELR,
++    DT_RELRSZ and DT_RELRENT from the loader by setting a bit in their tags,
++    and replaces the GLIBC_ABI_DT_RELR requirement with a copy of another
++    libc.so.6 requirement. (glibc >= 2.36 also refuses visible DT_RELR tags
++    without that requirement.)
++
++    The executable then has to apply the relocations itself, which the
++    allocator shim does; see //base/allocator/partition_allocator/src/
++    partition_alloc/shim/hidden_relr_linux.h. Code that runs earlier than the
++    allocator shim or the executable's DT_INIT could read unrelocated data,
++    so this fails if the executable has IFUNCs (IRELATIVE relocations), has a
++    DT_PREINIT_ARRAY, lacks PT_GNU_RELRO, or has a DT_INIT that does not call
++    PartitionAllocApplyHiddenRelr.
++
++    Only x86-64 executables are supported. Unlike relrhack, this doesn't
++    work around https://sourceware.org/bugzilla/show_bug.cgi?id=14341 by
++    moving .relr.dyn after .rela.plt, so it requires an executable that
++    already needs a glibc newer than the affected 2.16 to 2.23.
++    """
++    with open(path, 'r+b') as f, mmap.mmap(f.fileno(), 0) as elf:
++        if elf[:4] != b'\x7fELF' or elf[4] != 2 or elf[5] != 1:
++            raise ValueError(f'{path}: not a little-endian ELF64 file')
++        (e_machine,) = struct.unpack_from('<H', elf, 0x12)
++        if e_machine != _EM_X86_64:
++            raise ValueError(f'{path}: only x86-64 is supported')
++        e_phoff, e_shoff = struct.unpack_from('<QQ', elf, 0x20)
++        e_phentsize, e_phnum, e_shentsize, e_shnum = struct.unpack_from(
++            '<HHHH', elf, 0x36
++        )
++        phdrs = [
++            struct.unpack_from('<IIQQQQQQ', elf, e_phoff + i * e_phentsize)
++            for i in range(e_phnum)
++        ]
++        shdrs = (
++            [
++                struct.unpack_from(
++                    '<IIQQQQIIQQ', elf, e_shoff + i * e_shentsize
++                )
++                for i in range(e_shnum)
++            ]
++            if e_shoff
++            else []
++        )
++
++        def FileOffset(vaddr):
++            for p_type, _, p_offset, p_vaddr, _, p_filesz, _, _ in phdrs:
++                if p_type == _PT_LOAD and p_vaddr <= vaddr < p_vaddr + p_filesz:
++                    return vaddr - p_vaddr + p_offset
++            raise ValueError(f'{path}: address {vaddr:#x} is not in the file')
++
++        if not any(p[0] == _PT_GNU_RELRO for p in phdrs):
++            raise ValueError(f'{path}: missing PT_GNU_RELRO')
++
++        # Maps each tag to the file offset of its entry and to its value.
++        dynamic = {}
++        (offset,) = [p[2] for p in phdrs if p[0] == _PT_DYNAMIC]
++        while True:
++            tag, value = struct.unpack_from('<qQ', elf, offset)
++            if tag == _DT_NULL:
++                break
++            dynamic[tag] = (offset, value)
++            offset += 16
++
++        if _DT_RELR not in dynamic:
++            raise ValueError(
++                f'{path}: no DT_RELR, link with -Wl,-z,pack-relative-relocs'
++            )
++        if _DT_INIT not in dynamic:
++            raise ValueError(f'{path}: no DT_INIT to apply the relocations')
++        if _DT_PREINIT_ARRAY in dynamic:
++            raise ValueError(
++                f'{path}: DT_PREINIT_ARRAY would run before the '
++                'relocations are applied'
++            )
++        for table, size in ((_DT_RELA, _DT_RELASZ), (_DT_JMPREL, _DT_PLTRELSZ)):
++            if table in dynamic:
++                start = FileOffset(dynamic[table][1])
++                end = start + dynamic[size][1]
++                for _, r_info, _ in struct.iter_unpack('<QQq', elf[start:end]):
++                    if r_info & 0xFFFFFFFF == _R_X86_64_IRELATIVE:
++                        raise ValueError(
++                            f'{path}: IFUNC resolvers would run before the '
++                            'relocations are applied'
++                        )
++
++        _VerifyInitCallsApply(elf, path, shdrs, dynamic[_DT_INIT][1])
++
++        for tag in (_DT_RELR, _DT_RELRSZ, _DT_RELRENT):
++            if tag in dynamic:
++                struct.pack_into(
++                    '<q', elf, dynamic[tag][0], tag | _HIDDEN_TAG_BIT
++                )
++
++        strtab = FileOffset(dynamic[_DT_STRTAB][1])
++
++        def String(index):
++            start = strtab + index
++            return elf[start : elf.find(b'\0', start)].decode()
++
++        glibc_minor = 0
++        if _DT_VERNEED in dynamic:
++            verneed = FileOffset(dynamic[_DT_VERNEED][1])
++            for _ in range(dynamic[_DT_VERNEEDNUM][1]):
++                _, vn_cnt, vn_file, vn_aux, vn_next = struct.unpack_from(
++                    '<HHIII', elf, verneed
++                )
++                vernaux = verneed + vn_aux
++                relr_vernaux = None
++                other_vernaux = None
++                for _ in range(vn_cnt):
++                    # vna_hash, vna_flags, vna_other, vna_name, vna_next.
++                    entry = struct.unpack_from('<IHHII', elf, vernaux)
++                    name = String(entry[3])
++                    if name == 'GLIBC_ABI_DT_RELR':
++                        relr_vernaux = vernaux
++                    else:
++                        other_vernaux = entry
++                        match = re.match(r'GLIBC_2\.(\d+)', name)
++                        if match:
++                            glibc_minor = max(glibc_minor, int(match[1]))
++                    vernaux += entry[4]
++                if relr_vernaux is not None:
++                    if other_vernaux is None:
++                        raise ValueError(
++                            f'{path}: GLIBC_ABI_DT_RELR is the '
++                            f'only version needed from '
++                            f'{String(vn_file)}'
++                        )
++                    # Keep vna_next, so that the list stays intact.
++                    struct.pack_into(
++                        '<IHHI', elf, relr_vernaux, *other_vernaux[:4]
++                    )
++                verneed += vn_next
++        if glibc_minor < 24:
++            raise ValueError(f'{path}: would load on glibc < 2.24')
++
++        # Some tools don't know SHT_RELR.
++        for i in range(e_shnum if e_shoff else 0):
++            sh_type = e_shoff + i * e_shentsize + 4
++            if struct.unpack_from('<I', elf, sh_type)[0] == _SHT_RELR:
++                struct.pack_into('<I', elf, sh_type, _SHT_PROGBITS)
++
++        elf.flush()

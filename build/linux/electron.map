@@ -17,6 +17,14 @@
 # Patterns are used where the exact names differ between architectures (for
 # example operator new takes an unsigned long on 64-bit targets but an
 # unsigned int on armv7l).
+#
+# The functions exported here are also the only ones that the dynamic loader
+# and shared library constructors can call before the executable's own
+# initializers run. On x64 that is before the executable's relative
+# relocations are applied (see //electron/shell/app/relr_init_linux.S), so on
+# that path they must either call EnsureHiddenRelrApplied() (the allocator shim
+# and environ_linux.cc do) or not read relocated data (close(), localtime*()
+# and getaddrinfo()).
 {
 global:
   __bss_start;
