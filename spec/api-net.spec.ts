@@ -2187,6 +2187,48 @@ describe('net module', () => {
           );
         }
       }
+
+      test('should fail a chunked upload resent after a keep-alive connection closes without crashing the network service', async () => {
+        // Answers the first request on a connection, then hangs up on a POST
+        // that reuses it, so Chromium resends the POST.
+        const requestsOnSocket = new WeakMap<object, number>();
+        const server = http.createServer((request, response) => {
+          const count = (requestsOnSocket.get(request.socket) ?? 0) + 1;
+          requestsOnSocket.set(request.socket, count);
+          request.resume();
+          request.on('end', () => {
+            if (request.method === 'POST' && count > 1) {
+              request.socket.destroy();
+            } else {
+              response.end();
+            }
+          });
+        });
+        const { url } = await listen(server);
+        defer(() => server.close());
+
+        const crashes: Electron.Details[] = [];
+        const onChildProcessGone = (_event: Electron.Event, details: Electron.Details) => {
+          if (details.serviceName === 'network.mojom.NetworkService') crashes.push(details);
+        };
+        app.on('child-process-gone', onChildProcessGone);
+        defer(() => app.off('child-process-gone', onChildProcessGone));
+
+        await collectStreamBody(await getResponse(net.request(url)));
+
+        const urlRequest = net.request({ method: 'POST', url });
+        urlRequest.chunkedEncoding = true;
+        urlRequest.write(randomBuffer(kOneKiloByte));
+        urlRequest.end();
+        const [error] = await once(urlRequest, 'error');
+        expect(error.message).toBe('net::ERR_FAILED');
+
+        // If the upload took the network service down, this request fails or the
+        // crash is reported before it completes.
+        const followUp = await getResponse(net.request(url)).then(collectStreamBody, (error: Error) => error);
+        expect(followUp).toBe('');
+        expect(crashes).toEqual([]);
+      });
     });
   }
 

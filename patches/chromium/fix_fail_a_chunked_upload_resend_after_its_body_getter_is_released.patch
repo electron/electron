@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: awss <awss@awssalmubarak.com>
+Date: Sun, 6 Dec 2026 01:35:00 +0000
+Subject: fix: fail a chunked upload resend after its body getter is released
+
+ChunkedDataPipeUploadDataStream::OnSizeReceived() resets
+|chunked_data_pipe_getter_| once the whole body has been read. When
+HttpNetworkTransaction then resends the request, for example because a
+reused keep-alive connection closed before any response headers arrived,
+InitInternal() calls is_connected() on the unbound remote. That only
+DCHECKs is_bound(), so release builds go on to call StartReading()
+through it and crash the network service.
+
+Electron hits this through net.request with chunkedEncoding, which
+allows streaming uploads over HTTP/1.1. Check is_bound() first and fail
+the rewind with net::ERR_FAILED, which is what happens when the getter's
+pipe is closed.
+
+diff --git a/services/network/chunked_data_pipe_upload_data_stream.cc b/services/network/chunked_data_pipe_upload_data_stream.cc
+index 8da5039090cdd8902b87abd741943fc66e7bca1c..b9e734b0fae394ada277934fbec6cf42e3f80784 100644
+--- a/services/network/chunked_data_pipe_upload_data_stream.cc
++++ b/services/network/chunked_data_pipe_upload_data_stream.cc
+@@ -54,9 +54,13 @@ int ChunkedDataPipeUploadDataStream::InitInternal(
+   if (status_ != net::OK)
+     return status_;
+ 
+-  // If the data pipe was closed, just fail initialization.
+-  if (!chunked_data_pipe_getter_.is_connected())
++  // If the data pipe was closed, just fail initialization. OnSizeReceived()
++  // releases |chunked_data_pipe_getter_| once the whole body has been read, so
++  // a rewind to resend the request has nothing left to read from.
++  if (!chunked_data_pipe_getter_.is_bound() ||
++      !chunked_data_pipe_getter_.is_connected()) {
+     return net::ERR_FAILED;
++  }
+ 
+   switch (cache_state_) {
+     case CacheState::kActive:
