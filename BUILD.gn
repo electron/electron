@@ -1993,6 +1993,32 @@ if (is_mac) {
         inputs = [ version_script ]
         ldflags += [ "-Wl,--version-script=" +
                      rebase_path(version_script, root_build_dir) ]
+
+        # Pack the relative relocations as RELR: about 110 KiB instead of the
+        # 14 MiB of RELA that every process also reads at startup. The link
+        # step hides them from the dynamic loader so that the executable also
+        # loads on glibc < 2.36, and the executable applies them itself; see
+        # shell/app/relr_init_linux.S. That relies on the version script above,
+        # which bounds what can run before they are applied.
+        #
+        # Retirement: once Electron's minimum supported Linux glibc reaches
+        # 2.36 (Debian 12 / Ubuntu 24.04 / RHEL 10) -- or Chromium turns on
+        # -Wl,-z,pack-relative-relocs unconditionally -- delete the Chromium
+        # patch, shell/app/relr_init_linux.S, shim_supports_hidden_relr_default,
+        # --hide-relr-from-loader, and --expect-hidden-relr, and keep just
+        # -Wl,-z,pack-relative-relocs (which then works on arm64/arm too).
+        #
+        # TODO: support arm64 and arm, whose thread-local storage layout
+        # PartitionAllocApplyHiddenRelr() doesn't handle yet.
+        if (shim_supports_hidden_relr) {
+          sources += [ "shell/app/relr_init_linux.S" ]
+          ldflags += [
+            "-Wl,-z,pack-relative-relocs",
+
+            # Handled by //build/toolchain/gcc_link_wrapper.py (hide_relr.py).
+            "--hide-relr-from-loader",
+          ]
+        }
       }
 
       if (!is_component_build && is_component_ffmpeg) {
@@ -2000,7 +2026,10 @@ if (is_mac) {
       }
 
       if (is_linux) {
-        deps += [ "//sandbox/linux:chrome_sandbox" ]
+        deps += [
+          "//base/allocator/partition_allocator/src/partition_alloc:allocator_shim",
+          "//sandbox/linux:chrome_sandbox",
+        ]
       }
     }
   }
@@ -2057,6 +2086,9 @@ if (is_mac) {
         }
         if (!node_shared_libuv) {
           args += [ "--check-libuv" ]
+        }
+        if (shim_supports_hidden_relr) {
+          args += [ "--expect-hidden-relr" ]
         }
       }
     }

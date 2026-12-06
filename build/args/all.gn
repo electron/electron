@@ -129,3 +129,8 @@ produce_v8_compile_hints = false
 # TODO: extend the allowlist consumption to Windows (PDB-based extraction);
 # there this only makes grit emit the (free) marker symbols today.
 enable_resource_allowlist_generation = true
+
+# Enable PartitionAlloc support for hidden DT_RELR relocations on supported
+# configurations (Linux x64 non-component builds with the allocator shim);
+# see //electron/BUILD.gn and //electron/shell/app/relr_init_linux.S.
+shim_supports_hidden_relr_default = true
