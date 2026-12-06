@@ -67,10 +67,10 @@ index b22069b55f46d3c1eff1c26c1f6f4edb70fe4902..133c3802fbf65c33b18d224eb6215174
        const WebSecurityOrigin& origin) {
      return ProtocolHandlerSecurityLevel::kStrict;
 diff --git a/third_party/blink/renderer/core/workers/worker_thread.cc b/third_party/blink/renderer/core/workers/worker_thread.cc
-index b681f7d3b904866c584235061da7e4b152339520..963053715da7a381e1935791a98e25729e753405 100644
+index bb0ff73938f8821a40dc5bff35c31051596b80aa..80e601b149eac1cea3a3b9c4e2e832381c1e5ee8 100644
 --- a/third_party/blink/renderer/core/workers/worker_thread.cc
 +++ b/third_party/blink/renderer/core/workers/worker_thread.cc
-@@ -821,6 +821,12 @@ void WorkerThread::PrepareForShutdownOnWorkerThread() {
+@@ -825,6 +825,12 @@ void WorkerThread::PrepareForShutdownOnWorkerThread() {
    backing_thread_weak_factory_ = std::nullopt;
    pause_handle_.reset();
  

@@ -163,10 +163,10 @@ index ed7c793d2373289fa12f2bc3a527f60300cd396b..16046a2877e5e13c36c24def6b1e7447
  
    // The display of the opener window, cached during
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
-index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e1063dd2b 100644
+index 29ca2ebc6bd9c3b4358bda4dcf0b44d2685f8ee2..062600d56b3dc54906591651782800737a3f916c 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
-@@ -120,8 +120,10 @@ constexpr gfx::Size kMinWindowSize(284, 160);
+@@ -119,8 +119,10 @@ constexpr gfx::Size kMinWindowSize(284, 160);
  
  constexpr int kOverlayBorderThickness = 10;
  
@@ -177,7 +177,7 @@ index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e
  
  // Size for action buttons.
  constexpr gfx::Size kActionButtonSize(28, 28);
-@@ -444,11 +446,13 @@ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
+@@ -443,11 +445,13 @@ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
  
  #endif  // BUILDFLAG(IS_WIN)
  
@@ -191,7 +191,7 @@ index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e
  
    return overlay_window;
  }
-@@ -481,9 +485,11 @@ VideoOverlayWindowViews::VideoOverlayWindowViews(
+@@ -480,9 +484,11 @@ VideoOverlayWindowViews::VideoOverlayWindowViews(
  }
  
  VideoOverlayWindowViews::~VideoOverlayWindowViews() {
@@ -203,7 +203,7 @@ index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e
    display::Screen::Get()->RemoveObserver(this);
    PictureInPictureWindowManager::GetInstance()->OnPictureInPictureWindowHidden(
        this);
-@@ -581,6 +587,7 @@ void VideoOverlayWindowViews::OnNativeBlur() {
+@@ -580,6 +586,7 @@ void VideoOverlayWindowViews::OnNativeBlur() {
  }
  
  gfx::Size VideoOverlayWindowViews::GetMinimumSize() const {
@@ -211,7 +211,7 @@ index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e
    if (IsOverlayViewShown()) {
      // Make sure that our minimum is sufficiently large to enclose the bubble,
      // plus some margin to make it look nicer.
-@@ -589,6 +596,7 @@ gfx::Size VideoOverlayWindowViews::GetMinimumSize() const {
+@@ -588,6 +595,7 @@ gfx::Size VideoOverlayWindowViews::GetMinimumSize() const {
      overlay_size.SetToMax(min_size_);
      return overlay_size;
    }
@@ -219,7 +219,7 @@ index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e
    return min_size_;
  }
  
-@@ -947,6 +955,7 @@ void VideoOverlayWindowViews::OnDisplayMetricsChanged(
+@@ -946,6 +954,7 @@ void VideoOverlayWindowViews::OnDisplayMetricsChanged(
    }
  }
  
@@ -227,7 +227,7 @@ index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e
  void VideoOverlayWindowViews::OnViewVisibilityChanged(
      views::View* observed_view,
      views::View* starting_view,
-@@ -960,6 +969,7 @@ void VideoOverlayWindowViews::OnViewVisibilityChanged(
+@@ -959,6 +968,7 @@ void VideoOverlayWindowViews::OnViewVisibilityChanged(
    // The visibility of `overlay_view_` affects our minimum size.
    OnSizeConstraintsChanged();
  }
@@ -235,7 +235,7 @@ index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e
  
  void VideoOverlayWindowViews::SetForcedTucking(bool tuck) {
    if (!tucker_) {
-@@ -979,10 +989,12 @@ void VideoOverlayWindowViews::OnAnyBrowserEnteredFullscreen() {
+@@ -978,10 +988,12 @@ void VideoOverlayWindowViews::OnAnyBrowserEnteredFullscreen() {
  }
  #endif  // BUILDFLAG(IS_MAC)
  
@@ -248,7 +248,7 @@ index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e
  
  gfx::Rect VideoOverlayWindowViews::GetWorkAreaForWindow() const {
    return display::Screen::Get()
-@@ -1036,6 +1048,7 @@ void VideoOverlayWindowViews::UpdateMaxSize(const gfx::Rect& work_area) {
+@@ -1035,6 +1047,7 @@ void VideoOverlayWindowViews::UpdateMaxSize(const gfx::Rect& work_area) {
  
  bool VideoOverlayWindowViews::ControlsHitTestContainsPoint(
      const gfx::Point& point) {
@@ -256,7 +256,7 @@ index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e
    if (overlay_view_) {
      // Let the overlay view consume this event if it wants to.  If not, then
      // ignore any of our controls as well.  This will still permit dragging the
-@@ -1044,6 +1057,7 @@ bool VideoOverlayWindowViews::ControlsHitTestContainsPoint(
+@@ -1043,6 +1056,7 @@ bool VideoOverlayWindowViews::ControlsHitTestContainsPoint(
          views::View::ConvertPointToScreen(non_client_view(), point);
      return overlay_view_->WantsEvent(point_in_screen);
    }
@@ -264,7 +264,7 @@ index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e
  
    if (!AreControlsVisible()) {
      return false;
-@@ -1524,9 +1538,11 @@ void VideoOverlayWindowViews::UpdateLayerBoundsWithLetterboxing(
+@@ -1521,9 +1535,11 @@ void VideoOverlayWindowViews::UpdateLayerBoundsWithLetterboxing(
    video_view_->SetBoundsRect(video_bounds);
    video_view_->layer()->AsSurface()->SetSurfaceSize(video_bounds.size());
  
@@ -276,7 +276,7 @@ index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e
  
    // Notify the controller that the bounds have changed.
    controller_->UpdateLayerBounds();
-@@ -1829,6 +1845,7 @@ void VideoOverlayWindowViews::ShowInactive() {
+@@ -1826,6 +1842,7 @@ void VideoOverlayWindowViews::ShowInactive() {
    non_client_view()->frame_view()->UpdateWindowRoundedCorners();
  #endif
  
@@ -284,7 +284,7 @@ index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e
    // If there is an existing overlay view, remove it now.
    RemoveOverlayViewIfExists();
  
-@@ -1850,6 +1867,7 @@ void VideoOverlayWindowViews::ShowInactive() {
+@@ -1847,6 +1864,7 @@ void VideoOverlayWindowViews::ShowInactive() {
      overlay_view_->ShowBubble(GetNativeView());
      SetBounds(CalculateAndUpdateWindowBounds());
    }
@@ -292,7 +292,7 @@ index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e
  
    // When the window is first shown, make the title and top controls
    // visible for a few seconds.
-@@ -2447,10 +2465,15 @@ void VideoOverlayWindowViews::MaybeUnregisterFrameSinkHierarchy() {
+@@ -2444,10 +2462,15 @@ void VideoOverlayWindowViews::MaybeUnregisterFrameSinkHierarchy() {
  }
  
  bool VideoOverlayWindowViews::IsOverlayViewShown() const {
@@ -308,7 +308,7 @@ index 7f5025cb1706be46dd09bbfbf67d87051d19ebb2..5c0579754a90b80a7caf6a09592e506e
    if (overlay_view_) {
      // Remove and delete the outgoing view.  Note the trailing `T` on the method
      // name -- this removes `overlay_view_` and returns a unique_ptr to it which
-@@ -2459,6 +2482,7 @@ void VideoOverlayWindowViews::RemoveOverlayViewIfExists() {
+@@ -2456,6 +2479,7 @@ void VideoOverlayWindowViews::RemoveOverlayViewIfExists() {
      GetContentsView()->RemoveChildViewT(overlay_view_.ExtractAsDangling());
      OnSizeConstraintsChanged();
    }

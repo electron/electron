@@ -35,10 +35,10 @@ index 4fedf3b33d4e553777dae4720f2f26698af90f0f..6d977d5d1ff231666a3db0b12b2a8daf
          [excluded_window_ids addObject:@([window windowNumber])];
        }
 diff --git a/content/browser/media/capture/screen_capture_kit_device_mac.mm b/content/browser/media/capture/screen_capture_kit_device_mac.mm
-index 3671b2f9b894b3b24ab5afdbde7bd7da2e7b675b..52b7e10e2fd6917707e9d9d6b892bd2b1388941f 100644
+index b00d2f0aeb112cbde9085623c92d04e442870e40..8f1d9bdd271cde922f438ddbed0b16289ed430ec 100644
 --- a/content/browser/media/capture/screen_capture_kit_device_mac.mm
 +++ b/content/browser/media/capture/screen_capture_kit_device_mac.mm
-@@ -153,6 +153,32 @@ bool IsPresenterOverlayLargeActive(CFDictionaryRef attachment) {
+@@ -155,6 +155,32 @@ bool IsPresenterOverlayLargeActive(CFDictionaryRef attachment) {
    }
    return @[];
  }
@@ -71,7 +71,7 @@ index 3671b2f9b894b3b24ab5afdbde7bd7da2e7b675b..52b7e10e2fd6917707e9d9d6b892bd2b
  }  // namespace
  
  @interface ScreenCaptureKitDeviceHelper
-@@ -375,6 +401,9 @@ void OnShareableContentCreated(SCShareableContent* content) {
+@@ -401,6 +427,9 @@ void OnShareableContentCreated(SCShareableContent* content) {
                source_.id == webrtc::kFullDesktopScreenId) {
              NSArray<SCWindow*>* excluded_windows = GetWindowsToExclude(
                  content, pip_screen_capture_coordinator_proxy_.get(), source_);
@@ -81,7 +81,7 @@ index 3671b2f9b894b3b24ab5afdbde7bd7da2e7b675b..52b7e10e2fd6917707e9d9d6b892bd2b
              filter = [[SCContentFilter alloc] initWithDisplay:display
                                               excludingWindows:excluded_windows];
              stream_config_content_size_ =
-@@ -675,6 +704,8 @@ void OnShareableContentForFilterUpdate(SCShareableContent* content) {
+@@ -705,6 +734,8 @@ void OnShareableContentForFilterUpdate(SCShareableContent* content) {
  
      NSArray<SCWindow*>* excluded_windows = GetWindowsToExclude(
          content, pip_screen_capture_coordinator_proxy_.get(), source_);

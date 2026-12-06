@@ -40,10 +40,10 @@ index 62421d4d1a026b3ef2758e1f7536057607f06ecf..a6f5784e38e6931d9fc2c0249355c9c9
    // important to do this before we return from the |opener_suppressed| case
    // below.
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 4fbbbce6ca3f6894780d5a7fa3b1e2c6270f6536..588191b1dca67259044bf1edc1998837c48798b8 100644
+index 7370971b380b46bd82cb2c835ca885b69a7f7b2a..cefea9ee7246520d054d512d17149368f6b15105 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -5888,6 +5888,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -5908,6 +5908,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
    create_params.initially_hidden = renderer_started_hidden;
    create_params.initial_popup_url = params.target_url;
  
@@ -54,7 +54,7 @@ index 4fbbbce6ca3f6894780d5a7fa3b1e2c6270f6536..588191b1dca67259044bf1edc1998837
    // Even though all codepaths leading here are in response to a renderer
    // trying to open a new window, if the new window ends up in a different
    // browsing instance, then the RenderViewHost, RenderWidgetHost,
-@@ -5942,6 +5946,13 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -5962,6 +5966,13 @@ FrameTree* WebContentsImpl::CreateNewWindow(
    // Sets the newly created WebContents WindowOpenDisposition.
    new_contents_impl->original_window_open_disposition_ = params.disposition;
  
@@ -68,7 +68,7 @@ index 4fbbbce6ca3f6894780d5a7fa3b1e2c6270f6536..588191b1dca67259044bf1edc1998837
    // If the new frame has a name, make sure any SiteInstances that can find
    // this named frame have proxies for it.  Must be called after
    // SetSessionStorageNamespace, since this calls CreateRenderView, which uses
-@@ -5997,13 +6008,6 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -6017,13 +6028,6 @@ FrameTree* WebContentsImpl::CreateNewWindow(
      AddWebContentsDestructionObserver(new_contents_impl);
    }
  
@@ -192,10 +192,10 @@ index 37603d30d13b40ca6ea1fcc5b60f3346b3a29389..1c7b649e830544b1d303d4e759320aa1
    // typically happens when popups are created.
    virtual void WebContentsCreated(WebContents* source_contents,
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index de29eefa141f4bdc12de4f1886f11feaa271d47e..cd10d77e4600d3caeab59c2c1694db8dab048ce0 100644
+index a8e30685b556ba1b09a195319462e551a8386d6a..39db89300529cc71b951b936791bf279b18b3692 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -6704,6 +6704,10 @@ WebView* RenderFrameImpl::CreateNewWindow(
+@@ -6584,6 +6584,10 @@ WebView* RenderFrameImpl::CreateNewWindow(
    params->started_with_transient_activation = request.HasUserGesture();
    params->started_by_ad = is_ad_frame || is_ad_script_in_stack;
  

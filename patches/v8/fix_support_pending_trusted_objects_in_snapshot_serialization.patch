@@ -28,10 +28,10 @@ again.
 This should be upstreamed.
 
 diff --git a/src/snapshot/serializer.cc b/src/snapshot/serializer.cc
-index f927bc89c35a5cba953301e8653cf3305a18990e..11ff0db45d005176f5fc8530b64c8396cb8fe6d8 100644
+index f7e2c38b84b66ef6d5271ce8a58c3e8c3a328e02..c4a8140ad77198780de0d787090a80c6d6c9a691 100644
 --- a/src/snapshot/serializer.cc
 +++ b/src/snapshot/serializer.cc
-@@ -1434,14 +1434,18 @@ void Serializer::ObjectSerializer::VisitTrustedPointer(
+@@ -1439,14 +1439,18 @@ void Serializer::ObjectSerializer::VisitTrustedPointer(
    CHECK(IsHeapObject(*slot_value));
    bytes_processed_so_far_ += kTrustedPointerSize;
  

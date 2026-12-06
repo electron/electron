@@ -11,7 +11,7 @@ PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard
 covers the other views platforms.
 
 diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/menu_controller.cc
-index ea87ad9c5c47a4bd3e27f1cd6ad89a89d890e45f..3aaf1f1833f98ca44f937b98392721c947567871 100644
+index 7878c6dd89b60818e58699ecb0709737889b0dc2..5c9fdad5e6be2cac7e693ba19cf872d2d030a098 100644
 --- a/ui/views/controls/menu/menu_controller.cc
 +++ b/ui/views/controls/menu/menu_controller.cc
 @@ -1013,6 +1013,22 @@ void MenuController::Run(Widget* parent,
