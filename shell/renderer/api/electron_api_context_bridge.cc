@@ -179,6 +179,8 @@ void OnSourcePromiseSettled(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::MicrotasksScope microtasks_scope(destination_context,
                                        v8::MicrotasksScope::kRunMicrotasks);
   v8::MaybeLocal<v8::Value> val;
+  bool did_error = false;
+  v8::Local<v8::String> error_message;
   {
     v8::TryCatch try_catch(isolate);
     // info[0] is undefined when the reaction was called with no arguments.
@@ -186,26 +188,35 @@ void OnSourcePromiseSettled(const v8::FunctionCallbackInfo<v8::Value>& info) {
                                   info[0], source_context->Global(), false,
                                   BridgeErrorTarget::kDestination, nullptr);
     if (try_catch.HasCaught()) {
-      v8::Local<v8::Value> error;
-      if (try_catch.Message().IsEmpty()) {
-        error = v8::Exception::Error(gin::StringToV8(
-            isolate,
-            kFulfilled
-                ? "An error was thrown while sending a promise result over "
-                  "the context bridge but it was not actually an Error "
-                  "object. This normally means that a promise was resolved "
-                  "with a value that is not supported by the Context Bridge."
-                : "An error was thrown while sending a promise rejection "
-                  "over the context bridge but it was not actually an Error "
-                  "object. This normally means that a promise was rejected "
-                  "with a value that is not supported by the Context "
-                  "Bridge."));
-      } else {
-        error = v8::Exception::Error(try_catch.Message()->Get());
+      // Don't call v8::Exception::Error here. It captures a stack trace, and
+      // doing that while this TryCatch still holds the caught exception trips
+      // V8's AllowExceptions DCHECK. The error is created below instead.
+      did_error = true;
+      if (!try_catch.Message().IsEmpty()) {
+        error_message = try_catch.Message()->Get();
       }
-      std::ignore = resolver->Reject(destination_context, error);
-      return;
     }
+  }
+
+  if (did_error) {
+    if (error_message.IsEmpty()) {
+      error_message = gin::StringToV8(
+          isolate,
+          kFulfilled
+              ? "An error was thrown while sending a promise result over "
+                "the context bridge but it was not actually an Error "
+                "object. This normally means that a promise was resolved "
+                "with a value that is not supported by the Context Bridge."
+              : "An error was thrown while sending a promise rejection "
+                "over the context bridge but it was not actually an Error "
+                "object. This normally means that a promise was rejected "
+                "with a value that is not supported by the Context "
+                "Bridge.");
+    }
+
+    std::ignore = resolver->Reject(destination_context,
+                                   v8::Exception::Error(error_message));
+    return;
   }
 
   if constexpr (kFulfilled) {
@@ -350,8 +361,10 @@ v8::MaybeLocal<v8::Value> PassValueToOtherContextInner(
              .ToLocal(&on_rejected)) {
       return {};
     }
-    std::ignore =
-        source_promise->Then(source_context, on_fulfilled, on_rejected);
+    if (source_promise->Then(source_context, on_fulfilled, on_rejected)
+            .IsEmpty()) {
+      return {};
+    }
 
     v8::Local<v8::Promise> proxied_promise = resolver->GetPromise();
     object_cache->CacheProxiedObject(value, proxied_promise);

@@ -411,6 +411,40 @@ describe('contextBridge', () => {
         expect(result).toEqual({ observed: false, value: 'proxied-ok' });
       });
 
+      it('should proxy promises correctly when Array.prototype[0] has been overridden in the main world', async () => {
+        await makeBindingWindow(() => {
+          contextBridge.exposeInMainWorld('example', {
+            acceptPromise: (p: Promise<string>) => p.then((v) => `${v}-bridged`)
+          });
+        });
+
+        const result = await callWithBindings(async (root: any) => {
+          let observed = false;
+          // oxlint-disable-next-line no-extend-native
+          Object.defineProperty(Array.prototype, 0, {
+            configurable: true,
+            get() {
+              observed = true;
+              return undefined;
+            },
+            set() {
+              observed = true;
+            }
+          });
+
+          try {
+            const value = await root.example.acceptPromise(
+              new Promise((resolve) => setTimeout(() => resolve('ok'), 10))
+            );
+            return { observed, value };
+          } finally {
+            delete (Array.prototype as any)[0];
+          }
+        });
+
+        expect(result).toEqual({ observed: false, value: 'ok-bridged' });
+      });
+
       it('should keep a pending proxied promise alive across garbage collection', async () => {
         await makeBindingWindow(() => {
           let settle: (value: string) => void;
@@ -436,8 +470,43 @@ describe('contextBridge', () => {
         expect(result).toBe('settled-after-gc');
       });
 
-      it('should reject the proxied promise when its result cannot be sent over the bridge', async () => {
+      it('should release abandoned and settled proxied promises across garbage collection', async () => {
         await makeBindingWindow(() => {
+          const sourceRefs: WeakRef<Promise<unknown>>[] = [];
+          contextBridge.exposeInMainWorld('example', {
+            getAbandoned: () => {
+              const p = new Promise(() => {});
+              sourceRefs.push(new WeakRef(p));
+              return p;
+            },
+            getSettled: () => {
+              const p = Promise.resolve('done');
+              sourceRefs.push(new WeakRef(p));
+              return p;
+            },
+            aliveSourceCount: () => sourceRefs.filter((ref) => ref.deref() !== undefined).length
+          });
+        });
+
+        await callWithBindings(async (root: any) => {
+          const abandoned = root.example.getAbandoned();
+          const settled = root.example.getSettled();
+          await settled;
+          root.proxyRefs = [new WeakRef(abandoned), new WeakRef(settled)];
+        });
+        await forceGCOnWindow();
+        await forceGCOnWindow();
+
+        const result = await callWithBindings((root: any) => ({
+          aliveProxies: root.proxyRefs.filter((ref: WeakRef<object>) => ref.deref() !== undefined).length,
+          aliveSources: root.example.aliveSourceCount()
+        }));
+        expect(result).toEqual({ aliveProxies: 0, aliveSources: 0 });
+      });
+
+      it('should reject the proxied promise when its result or rejection cannot be sent over the bridge', async () => {
+        await makeBindingWindow(() => {
+          const preallocated = new Error('preallocated boom');
           contextBridge.exposeInMainWorld('example', {
             getPoisoned: () =>
               new Promise((resolve) =>
@@ -448,18 +517,92 @@ describe('contextBridge', () => {
                     }
                   })
                 )
+              ),
+            getPreallocatedPoisoned: () =>
+              new Promise((resolve) =>
+                setTimeout(() =>
+                  resolve({
+                    get boom() {
+                      throw preallocated;
+                    }
+                  })
+                )
+              ),
+            getNonErrorPoisoned: () =>
+              new Promise((resolve) =>
+                setTimeout(() =>
+                  resolve({
+                    get boom() {
+                      // oxlint-disable-next-line no-throw-literal
+                      throw null;
+                    }
+                  })
+                )
+              ),
+            getRejectedPoisoned: () =>
+              new Promise((_resolve, reject) =>
+                setTimeout(() =>
+                  // oxlint-disable-next-line prefer-promise-reject-errors
+                  reject({
+                    get boom() {
+                      // oxlint-disable-next-line no-throw-literal
+                      throw null;
+                    }
+                  })
+                )
               )
           });
         });
         const result = await callWithBindings(async (root: any) => {
-          try {
-            await root.example.getPoisoned();
-            return null;
-          } catch (e) {
-            return [e instanceof Error, (e as Error).message];
+          const outcomes = [];
+          for (const fn of [
+            root.example.getPoisoned,
+            root.example.getPreallocatedPoisoned,
+            root.example.getNonErrorPoisoned,
+            root.example.getRejectedPoisoned
+          ]) {
+            try {
+              await fn();
+              outcomes.push(null);
+            } catch (e) {
+              outcomes.push([e instanceof Error, (e as Error).message]);
+            }
           }
+          return outcomes;
         });
-        expect(result).toEqual([true, 'Uncaught Error: boom']);
+        expect(result).toEqual([
+          [true, 'Uncaught Error: boom'],
+          [true, 'Uncaught Error: preallocated boom'],
+          [true, 'Uncaught null'],
+          [true, 'Uncaught null']
+        ]);
+      });
+
+      it('should proxy promises rejected with non-Error values', async () => {
+        await makeBindingWindow(() => {
+          contextBridge.exposeInMainWorld('example', {
+            // oxlint-disable-next-line prefer-promise-reject-errors
+            rejectString: () => Promise.reject('plain-reason'),
+            // oxlint-disable-next-line prefer-promise-reject-errors
+            rejectObject: () => Promise.reject({ code: 42 }),
+            // oxlint-disable-next-line prefer-promise-reject-errors
+            rejectUndefined: () => Promise.reject(undefined)
+          });
+        });
+
+        const result = await callWithBindings(async (root: any) => {
+          const reasons = [];
+          for (const fn of [root.example.rejectString, root.example.rejectObject, root.example.rejectUndefined]) {
+            try {
+              await fn();
+              reasons.push('resolved');
+            } catch (e) {
+              reasons.push(e);
+            }
+          }
+          return reasons;
+        });
+        expect(result).toEqual(['plain-reason', { code: 42 }, undefined]);
       });
 
       it('should proxy methods', async () => {
