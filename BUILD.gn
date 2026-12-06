@@ -1,4 +1,6 @@
+import("//base/allocator/partition_allocator/partition_alloc.gni")
 import("//build/config/locales.gni")
+import("//build/config/sanitizers/sanitizers.gni")
 import("//build/config/ui.gni")
 import("//build/config/win/manifest.gni")
 import("//components/spellcheck/spellcheck_build_features.gni")
@@ -1984,6 +1986,15 @@ if (is_mac) {
         "-Wl,--no-whole-archive",
       ]
 
+      # Export only what other binaries may use, like Chrome does with
+      # //build/linux/chrome.map (and under the same conditions).
+      if (!is_component_build && !using_sanitizer) {
+        version_script = "build/linux/electron.map"
+        inputs = [ version_script ]
+        ldflags += [ "-Wl,--version-script=" +
+                     rebase_path(version_script, root_build_dir) ]
+      }
+
       if (!is_component_build && is_component_ffmpeg) {
         configs += [ "//build/config/gcc:rpath_for_built_shared_libraries" ]
       }
@@ -2005,6 +2016,53 @@ if (is_mac) {
       sources = [ "$root_out_dir/crashpad_wer.dll" ]
       outputs = [ "$root_out_dir/${electron_project_name}_wer.dll" ]
       deps = [ "//third_party/crashpad/crashpad/handler/win/wer:crashpad_wer" ]
+    }
+  }
+
+  if (is_linux && !is_component_build && !using_sanitizer) {
+    # Verifies build/linux/electron.map stays in sync with
+    # //build/linux/chrome.map and that the executable exports the expected
+    # interposers and native-addon ABI (and nothing unclassified).
+    template("linux_exports_check") {
+      action(target_name) {
+        script = "build/linux/check_exports.py"
+        deps = invoker.deps
+        inputs = [
+          invoker.binary,
+          "build/linux/electron.map",
+          "//build/linux/chrome.map",
+        ]
+        outputs = [ "$target_gen_dir/${target_name}.stamp" ]
+        args = [
+          "--binary",
+          rebase_path(invoker.binary, root_build_dir),
+          "--electron-map",
+          rebase_path("build/linux/electron.map", root_build_dir),
+          "--chrome-map",
+          rebase_path("//build/linux/chrome.map", root_build_dir),
+          "--stamp",
+          rebase_path(outputs[0], root_build_dir),
+        ]
+        if (use_allocator_shim) {
+          args += [ "--check-allocator-shim" ]
+        }
+      }
+    }
+
+    linux_exports_check("electron_linux_exports_check") {
+      deps = [ ":electron_app" ]
+      binary = "$root_out_dir/$electron_project_name"
+    }
+
+    if (is_official_build) {
+      # Also check the stripped binary that dist.zip actually ships, so an
+      # llvm-strip/llvm-objcopy change cannot silently drop dynamic symbols or
+      # ELF tags. Kept out of group("electron") to avoid adding strip time to
+      # local `e build` runs.
+      linux_exports_check("electron_linux_stripped_exports_check") {
+        deps = [ ":strip_electron_binary" ]
+        binary = "$root_out_dir/$electron_project_name.stripped"
+      }
     }
   }
 
@@ -2138,8 +2196,16 @@ dist_zip("electron_dist_zip") {
     data_deps += [ "//sandbox/linux:chrome_sandbox" ]
   }
   deps = data_deps
+  build_deps = []
   if (electron_use_resource_allowlist) {
-    build_deps = [ ":electron_resource_allowlist_check" ]
+    build_deps += [ ":electron_resource_allowlist_check" ]
+  }
+  if (is_linux && !is_component_build && !using_sanitizer) {
+    if (is_official_build) {
+      build_deps += [ ":electron_linux_stripped_exports_check" ]
+    } else {
+      build_deps += [ ":electron_linux_exports_check" ]
+    }
   }
   outputs = [ "$root_build_dir/dist.zip" ]
 }
@@ -2284,6 +2350,9 @@ if (is_debug || dcheck_always_on) {
 
 group("electron") {
   public_deps = [ ":electron_app" ]
+  if (is_linux && !is_component_build && !using_sanitizer) {
+    deps = [ ":electron_linux_exports_check" ]
+  }
   if (is_debug || dcheck_always_on) {
     data_deps = [ ":v8_code_cache_spec_assets" ]
   }
