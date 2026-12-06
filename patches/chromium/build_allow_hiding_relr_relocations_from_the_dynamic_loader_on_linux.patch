@@ -146,10 +146,10 @@ index 45dd8175788e0b21825bfa1656704ebf59afc779..6750a353c6060f9a07ef9d63271850b2
  
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..61b0f9e41a62a7a560f87fbc79c8afbee8622c5b
+index 0000000000000000000000000000000000000000..5c499d8854190d908dce90ac5981300b09e49805
 --- /dev/null
 +++ b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,202 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -161,13 +161,11 @@ index 0000000000000000000000000000000000000000..61b0f9e41a62a7a560f87fbc79c8afbe
 +#include <sys/auxv.h>
 +#include <sys/mman.h>
 +
-+#include <atomic>
 +#include <cstddef>
 +#include <cstdint>
 +
 +#include "partition_alloc/build_config.h"
 +#include "partition_alloc/buildflags.h"
-+#include "partition_alloc/partition_alloc_base/immediate_crash.h"
 +#include "partition_alloc/yield_processor.h"
 +
 +#if !PA_BUILDFLAG(SHIM_SUPPORTS_HIDDEN_RELR)
@@ -182,8 +180,18 @@ index 0000000000000000000000000000000000000000..61b0f9e41a62a7a560f87fbc79c8afbe
 +// Everything in this file may run before the executable's relative
 +// relocations are applied, so it must not read relocated data: no virtual
 +// calls, no tables of pointers, no globals that may be reached through the
-+// GOT, and no calls to functions that do any of this, such as logging. Calls
-+// to libc are fine: the loader has already bound them.
++// GOT, and no calls to functions that do any of this, such as logging or
++// out-of-line C++ library helpers. Compiler atomic builtins and direct traps
++// keep this routine self-contained; calls to libc (getauxval, mprotect) are
++// fine because the loader has already bound them (-z now).
++
++#if defined(__clang__)
++#define PA_HIDDEN_RELR_FUNC                                          \
++  __attribute__((no_profile_instrument_function, no_sanitize("all"), \
++                 no_stack_protector))
++#else
++#define PA_HIDDEN_RELR_FUNC
++#endif
 +
 +extern "C" {
 +// Defined by the linker. They are declared hidden so that they are addressed
@@ -196,7 +204,7 @@ index 0000000000000000000000000000000000000000..61b0f9e41a62a7a560f87fbc79c8afbe
 +}
 +
 +namespace allocator_shim::internal {
-+alignas(64) constinit std::atomic<bool> g_hidden_relr_applied{false};
++constinit HiddenRelrFlag g_hidden_relr_applied{0};
 +}  // namespace allocator_shim::internal
 +
 +namespace {
@@ -208,28 +216,31 @@ index 0000000000000000000000000000000000000000..61b0f9e41a62a7a560f87fbc79c8afbe
 +constexpr ElfW(Sxword) kDtRelrSz = 35;
 +constexpr ElfW(Sxword) kDtRelr = 36;
 +
-+enum class State { kPending, kApplying, kApplied };
-+constinit std::atomic<State> g_state{State::kPending};
++constexpr uint32_t kPending = 0;
++constexpr uint32_t kApplying = 1;
++constexpr uint32_t kApplied = 2;
++constinit uint32_t g_state = kPending;
 +
 +// The loader-provided tables walked below are bounded by their headers, not by
 +// their types, so they are accessed by address.
 +template <typename T>
-+PA_HIDDEN_RELR_NO_PROFILE T& At(uintptr_t address) {
++PA_ALWAYS_INLINE PA_HIDDEN_RELR_FUNC T& At(uintptr_t address) {
 +  return *reinterpret_cast<T*>(address);
 +}
 +
-+PA_ALWAYS_INLINE PA_HIDDEN_RELR_NO_PROFILE void RelocateWord(
-+    uintptr_t address,
-+    uintptr_t base,
-+    uintptr_t tls_template,
-+    size_t tls_template_size,
-+    uintptr_t tls_block) {
++PA_ALWAYS_INLINE PA_HIDDEN_RELR_FUNC void RelocateWord(uintptr_t address,
++                                                       uintptr_t base,
++                                                       uintptr_t tls_template,
++                                                       size_t tls_template_size,
++                                                       uintptr_t tls_block) {
 +  const uintptr_t unrelocated = At<uintptr_t>(address);
 +  At<uintptr_t>(address) = unrelocated + base;
 +  if (address - tls_template < tls_template_size) {
 +    // The loader copies the TLS template into the main thread's TLS block
 +    // once it has finished relocating. If that happened before this ran,
-+    // the copy holds the unrelocated value too.
++    // the copy holds the unrelocated value too. (Spawning a second thread via
++    // pthread_create allocates on the main thread first, so the main thread
++    // runs this before any worker thread exists.)
 +    uintptr_t& copy = At<uintptr_t>(tls_block + (address - tls_template));
 +    if (copy == unrelocated) {
 +      copy = unrelocated + base;
@@ -237,7 +248,7 @@ index 0000000000000000000000000000000000000000..61b0f9e41a62a7a560f87fbc79c8afbe
 +  }
 +}
 +
-+PA_HIDDEN_RELR_NO_PROFILE void ApplyHiddenRelr() {
++PA_HIDDEN_RELR_FUNC void ApplyHiddenRelr() {
 +  const uintptr_t base = reinterpret_cast<uintptr_t>(&__ehdr_start);
 +
 +  uintptr_t relr = 0;
@@ -258,6 +269,9 @@ index 0000000000000000000000000000000000000000..61b0f9e41a62a7a560f87fbc79c8afbe
 +  }
 +
 +  const size_t page_size = getauxval(AT_PAGESZ);
++  if (page_size == 0 || (page_size & (page_size - 1)) != 0) {
++    __builtin_trap();
++  }
 +  uintptr_t relro_start = 0;
 +  uintptr_t relro_end = 0;
 +  uintptr_t tls_template = 0;
@@ -286,7 +300,7 @@ index 0000000000000000000000000000000000000000..61b0f9e41a62a7a560f87fbc79c8afbe
 +  if (relro_end > relro_start &&
 +      mprotect(reinterpret_cast<void*>(relro_start), relro_end - relro_start,
 +               PROT_READ | PROT_WRITE) != 0) {
-+    PA_IMMEDIATE_CRASH();
++    __builtin_trap();
 +  }
 +
 +  // An even entry is the address of a word to relocate. An odd entry is a
@@ -314,32 +328,33 @@ index 0000000000000000000000000000000000000000..61b0f9e41a62a7a560f87fbc79c8afbe
 +  if (relro_end > relro_start &&
 +      mprotect(reinterpret_cast<void*>(relro_start), relro_end - relro_start,
 +               PROT_READ) != 0) {
-+    PA_IMMEDIATE_CRASH();
++    __builtin_trap();
 +  }
 +}
 +
 +}  // namespace
 +
-+extern "C" PA_NOINLINE PA_HIDDEN_RELR_NO_PROFILE void
++extern "C" PA_NOINLINE PA_HIDDEN_RELR_FUNC void
 +PartitionAllocApplyHiddenRelr() {
-+  State expected = State::kPending;
-+  if (g_state.compare_exchange_strong(expected, State::kApplying,
-+                                      std::memory_order_acquire)) {
++  uint32_t expected = kPending;
++  if (__atomic_compare_exchange_n(&g_state, &expected, kApplying,
++                                  /*weak=*/false, __ATOMIC_ACQUIRE,
++                                  __ATOMIC_RELAXED)) {
 +    ApplyHiddenRelr();
-+    g_state.store(State::kApplied, std::memory_order_release);
++    __atomic_store_n(&g_state, kApplied, __ATOMIC_RELEASE);
 +  } else {
 +    // Already applied, or being applied by another thread. The latter is only
 +    // possible if a shared library's constructor started a thread.
-+    while (g_state.load(std::memory_order_acquire) != State::kApplied) {
++    while (__atomic_load_n(&g_state, __ATOMIC_ACQUIRE) != kApplied) {
 +      PA_YIELD_PROCESSOR;
 +    }
 +  }
-+  allocator_shim::internal::g_hidden_relr_applied.store(
-+      true, std::memory_order_release);
++  __atomic_store_n(&allocator_shim::internal::g_hidden_relr_applied.applied, 1,
++                   __ATOMIC_RELEASE);
 +}
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.h b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..070764c35b1dcf29e5145e77b53ffe7125b34339
+index 0000000000000000000000000000000000000000..ed5bd8bd361af3949b5b40424870dabd214dd4ad
 --- /dev/null
 +++ b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.h
 @@ -0,0 +1,80 @@
@@ -355,7 +370,7 @@ index 0000000000000000000000000000000000000000..070764c35b1dcf29e5145e77b53ffe71
 +
 +#if PA_BUILDFLAG(SHIM_SUPPORTS_HIDDEN_RELR)
 +
-+#include <atomic>
++#include <cstdint>
 +
 +// Support for executables whose packed relative relocations (DT_RELR) are
 +// hidden from the dynamic loader.
@@ -386,26 +401,26 @@ index 0000000000000000000000000000000000000000..070764c35b1dcf29e5145e77b53ffe71
 +// PartitionAllocApplyHiddenRelr() is a no-op in executables without hidden
 +// RELR relocations, and after its first call.
 +
-+#if defined(__clang__)
-+#define PA_HIDDEN_RELR_NO_PROFILE \
-+  __attribute__((no_profile_instrument_function))
-+#else
-+#define PA_HIDDEN_RELR_NO_PROFILE
-+#endif
-+
 +extern "C" __attribute__((visibility("hidden"))) void
 +PartitionAllocApplyHiddenRelr();
 +
 +namespace allocator_shim::internal {
 +
-+// Hidden, so that it is addressed directly rather than through the GOT, which
-+// is not relocated yet when this is first read. Cache-line aligned so writes
-+// to neighboring .bss globals cannot cause false sharing on every allocation.
-+extern __attribute__((visibility("hidden"), aligned(64))) std::atomic<bool>
-+    g_hidden_relr_applied;
++// Padded to a full 64-byte cache line so writes to neighboring .bss globals
++// cannot cause false sharing on every allocation. Hidden so it is addressed
++// PC-relatively rather than through the GOT, which is not relocated yet when
++// this is first read.
++struct alignas(64) HiddenRelrFlag {
++  uint8_t applied;
++};
++static_assert(sizeof(HiddenRelrFlag) == 64);
 +
-+PA_ALWAYS_INLINE PA_HIDDEN_RELR_NO_PROFILE void EnsureHiddenRelrApplied() {
-+  if (!g_hidden_relr_applied.load(std::memory_order_acquire)) [[unlikely]] {
++extern
++    __attribute__((visibility("hidden"))) HiddenRelrFlag g_hidden_relr_applied;
++
++PA_ALWAYS_INLINE void EnsureHiddenRelrApplied() {
++  if (!__atomic_load_n(&g_hidden_relr_applied.applied, __ATOMIC_ACQUIRE))
++      [[unlikely]] {
 +    PartitionAllocApplyHiddenRelr();
 +  }
 +}
