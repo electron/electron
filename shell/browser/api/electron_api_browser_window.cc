@@ -144,7 +144,10 @@ void BrowserWindow::WebContentsDestroyed() {
 void BrowserWindow::OnSetContentBounds(const gfx::Rect& rect) {
   // window.resizeTo(...)
   // window.moveTo(...)
-  window()->SetBounds(rect, false);
+  gfx::Rect bounds = rect;
+  bounds.set_size(
+      NativeWindow::ClampToMaxWindowSize("window.resizeTo()", rect.size()));
+  window()->SetBounds(bounds, false);
 }
 
 void BrowserWindow::OnActivateContents() {

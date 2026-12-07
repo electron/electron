@@ -304,6 +304,8 @@ crdtp::DispatchResponse SetWindowBounds(
     bounds.set_y(top.value_or(bounds.y()));
     bounds.set_width(width.value_or(bounds.width()));
     bounds.set_height(height.value_or(bounds.height()));
+    bounds.set_size(NativeWindow::ClampToMaxWindowSize(
+        "Browser.setWindowBounds", bounds.size()));
     window->SetBounds(bounds, /*animate=*/false);
   }
 

@@ -4249,7 +4249,11 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         if (details.type === 'GPU') gpuGone = true;
       };
       app.on('child-process-gone', onGone);
-      const warned = once(process, 'warning') as Promise<[Error]>;
+      const warned = emittedUntil(
+        process,
+        'warning',
+        (warning: Error) => warning.name === 'WindowSizeClamped'
+      ) as Promise<[Error]>;
       try {
         await w.loadURL('about:blank');
         resize();
@@ -4297,7 +4301,11 @@ describe('BrowserWindow module', { retry: 0 }, () => {
 
     it('clamps the width and height constructor options to the maximum window size', async () => {
       const max = getMaxWindowDimension();
-      const warned = once(process, 'warning') as Promise<[Error]>;
+      const warned = emittedUntil(
+        process,
+        'warning',
+        (warning: Error) => warning.name === 'WindowSizeClamped'
+      ) as Promise<[Error]>;
       const w = new BrowserWindow({ show: true, enableLargerThanScreen: true, width: 46369, height: 46369 });
       const [warning] = await warned;
       expect(warning.name).toBe('WindowSizeClamped');
@@ -4310,7 +4318,11 @@ describe('BrowserWindow module', { retry: 0 }, () => {
 
     it('clamps the maxWidth and maxHeight constructor options to the maximum window size', async () => {
       const max = getMaxWindowDimension();
-      const warned = once(process, 'warning') as Promise<[Error]>;
+      const warned = emittedUntil(
+        process,
+        'warning',
+        (warning: Error) => warning.name === 'WindowSizeClamped'
+      ) as Promise<[Error]>;
       const w = new BrowserWindow({ show: false, maxWidth: 46369, maxHeight: 46369 });
       const [warning] = await warned;
       expect(warning.name).toBe('WindowSizeClamped');
