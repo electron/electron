@@ -276,6 +276,14 @@ void ElectronDesktopWindowTreeHostLinux::SetShape(
 
   views::DesktopWindowTreeHostLinux::SetShape(std::move(native_shape));
   UpdateFrameHints();
+
+  if (!x11_util::IsX11()) {
+    // Wayland applies a new input region with the next surface commit; an
+    // idle window may not produce one for a while, so force a frame.
+    if (auto* compositor = this->compositor()) {
+      compositor->ScheduleFullRedraw();
+    }
+  }
 }
 
 void ElectronDesktopWindowTreeHostLinux::DispatchEvent(ui::Event* event) {
