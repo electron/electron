@@ -33,13 +33,18 @@ The same packing happens on other x86-64 targets, but this patch is
 limited to Windows, where the size impact was measured. It should be
 upstreamed to Chromium.
 
+Only release (ThinLTO) builds pass the flag, so Electron's BUILD.gn also
+links a small program with it in every Windows build: if a toolchain
+roll renames or removes this hidden LLVM option, PR CI fails instead of
+only nightly and release builds.
+
 Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 
 diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
-index 1df435d60f8eae4053a7e69142685abe17087301..3dd2f9d2a443749ae988c6363cba389dd15e5078 100644
+index 1df435d60f8eae4053a7e69142685abe17087301..46836b8010e0267c0c42034a69ebdb1f28ceb28a 100644
 --- a/build/config/compiler/BUILD.gn
 +++ b/build/config/compiler/BUILD.gn
-@@ -893,6 +893,15 @@ config("compiler") {
+@@ -893,6 +893,16 @@ config("compiler") {
  
        if (!is_win) {
          ldflags += [ "-fwhole-program-vtables" ]
@@ -51,6 +56,7 @@ index 1df435d60f8eae4053a7e69142685abe17087301..3dd2f9d2a443749ae988c6363cba389d
 +        # its targets' vtables into one global that the linker must keep or
 +        # drop as a unit, so one live vtable keeps never-constructed classes
 +        # and everything their virtual functions reach. Don't create funnels.
++        # Revisit this if Chromium ever enables retpoline on Windows.
 +        ldflags += [ "-mllvm:-wholeprogramdevirt-branch-funnel-threshold=0" ]
        }
      }
