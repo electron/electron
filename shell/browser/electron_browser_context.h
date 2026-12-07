@@ -17,12 +17,12 @@
 #include "base/memory/weak_ptr.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/media_stream_request.h"
+#include "electron/shell/common/electron_permission_type.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "services/network/public/cpp/url_loader_factory_builder.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/ssl_config.mojom.h"
 #include "services/network/public/mojom/url_loader_factory.mojom.h"
-#include "third_party/blink/public/common/permissions/permission_utils.h"
 
 class PrefService;
 class ValueMapPrefStore;
@@ -172,24 +172,24 @@ class ElectronBrowserContext : public content::BrowserContext {
   // To be used in place of ObjectPermissionContextBase::GrantObjectPermission.
   void GrantDevicePermission(const url::Origin& origin,
                              const base::Value& device,
-                             blink::PermissionType permissionType);
+                             PermissionType permission_type);
 
   // Revokes |origin| access to |device|.
   // To be used in place of ObjectPermissionContextBase::RevokeObjectPermission.
   void RevokeDevicePermission(const url::Origin& origin,
                               const base::Value& device,
-                              blink::PermissionType permission_type);
+                              PermissionType permission_type);
 
   // Returns the list of devices that |origin| has been granted permission to
   // access. To be used in place of
   // ObjectPermissionContextBase::GetGrantedObjects.
   bool CheckDevicePermission(const url::Origin& origin,
                              const base::Value& device,
-                             blink::PermissionType permissionType);
+                             PermissionType permission_type);
 
  private:
   using DevicePermissionMap = std::map<
-      blink::PermissionType,
+      PermissionType,
       std::map<url::Origin, std::vector<std::unique_ptr<base::Value>>>>;
 
   using PartitionOrPath =
