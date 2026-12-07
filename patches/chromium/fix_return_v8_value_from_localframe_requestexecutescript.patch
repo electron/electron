@@ -319,7 +319,7 @@ index 4ed8807eadcbdef7c77cb06fa072f90e216b9d2d..d12223bb29774d75e78380887299e831
    const mojom::blink::UserActivationOption user_activation_option_;
    const mojom::blink::LoadEventBlockingOption blocking_option_;
 diff --git a/third_party/blink/renderer/core/frame/web_frame_test.cc b/third_party/blink/renderer/core/frame/web_frame_test.cc
-index e1d750bb86cdd9b472d01269485e707844d5a1ec..395c111c4ed661b7037fce4a26c63df6c34b41fd 100644
+index b9382b36cf9dcde10ac88996fd4251cf1301a46e..a09f551d5d7184f90cdc83f6f5b7632de0169ff1 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_test.cc
 +++ b/third_party/blink/renderer/core/frame/web_frame_test.cc
 @@ -324,6 +324,7 @@ void ExecuteScriptsInMainWorld(

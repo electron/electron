@@ -192,10 +192,10 @@ index 37603d30d13b40ca6ea1fcc5b60f3346b3a29389..1c7b649e830544b1d303d4e759320aa1
    // typically happens when popups are created.
    virtual void WebContentsCreated(WebContents* source_contents,
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index a8e30685b556ba1b09a195319462e551a8386d6a..39db89300529cc71b951b936791bf279b18b3692 100644
+index 7eb8fcd5a5183445f4d1a82d9e67179dd6fbcbe1..6a59a86c201b13eb748062c14a1397f51a00a705 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -6584,6 +6584,10 @@ WebView* RenderFrameImpl::CreateNewWindow(
+@@ -6560,6 +6560,10 @@ WebView* RenderFrameImpl::CreateNewWindow(
    params->started_with_transient_activation = request.HasUserGesture();
    params->started_by_ad = is_ad_frame || is_ad_script_in_stack;
  

@@ -306,10 +306,10 @@ index 32fd54fb77d35b7f1366cfeec96a1c5a507de878..3b7114546138e49d01562750c0fd5de6
            pending_remote<blink.mojom.PointerLockContext>? context);
  };
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-index 919a0ca73ea0c13351371feef8790cfca0806f14..2986e38ffe707b75b6ff342b1663def8eeec9792 100644
+index fef67601976eba482e792f962f4b2fc8b249db4c..0cf88aa5a115384de6389dd017dbb3c730ef7e09 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-@@ -3987,6 +3987,7 @@ void WebFrameWidgetImpl::CancelComposition() {
+@@ -3986,6 +3986,7 @@ void WebFrameWidgetImpl::CancelComposition() {
  }
  
  void WebFrameWidgetImpl::RequestMouseLock(
@@ -317,7 +317,7 @@ index 919a0ca73ea0c13351371feef8790cfca0806f14..2986e38ffe707b75b6ff342b1663def8
      bool has_transient_user_activation,
      bool request_unadjusted_movement,
      mojom::blink::WidgetInputHandlerHost::RequestMouseLockCallback callback) {
-@@ -4000,7 +4001,7 @@ void WebFrameWidgetImpl::RequestMouseLock(
+@@ -3999,7 +4000,7 @@ void WebFrameWidgetImpl::RequestMouseLock(
    // callback. It does share the same signature as the mojo definition
    // for simplicity.
    if (host) {
@@ -327,7 +327,7 @@ index 919a0ca73ea0c13351371feef8790cfca0806f14..2986e38ffe707b75b6ff342b1663def8
    }
  }
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.h b/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
-index 247320726c5d97295b4c5a89b4f8c0e1974806e1..726754058c9f4908c702801af9d138e5dba1952b 100644
+index 1865a8fbaafef2d3f480ba9aac07a6d3d8314bf4..268ad9535b6f4bd50a23fbb44a20676d65e4ed25 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.h
 @@ -341,6 +341,7 @@ class CORE_EXPORT WebFrameWidgetImpl
@@ -359,7 +359,7 @@ index d70f35835e6499a6194b0af53595012a4bb74748..93cb80e8349241717f58ac90c68de78d
          unadjusted_movement_requested,
          blink::BindOnce(&PointerLockController::LockRequestCallback,
 diff --git a/third_party/blink/renderer/platform/widget/frame_widget.h b/third_party/blink/renderer/platform/widget/frame_widget.h
-index 68e19016d02e59a777ba0f9de73496c82e7c475f..827b5995dfedd4e2f06684320c825ea56561f16b 100644
+index d3fc5eff99ade439826c8195866f0127a51248c3..e28ea7d4618f04b95c9efad5a7440723ce47549f 100644
 --- a/third_party/blink/renderer/platform/widget/frame_widget.h
 +++ b/third_party/blink/renderer/platform/widget/frame_widget.h
 @@ -16,6 +16,7 @@

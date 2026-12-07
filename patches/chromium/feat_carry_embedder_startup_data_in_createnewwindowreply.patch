@@ -148,10 +148,10 @@ index 7a0e8cbebdcd9614bf5f87035b4c4542348b2a87..86263f4e48f6e6637911e44f42126cb0
    // `outermost_origin` is only set if it is an extension scheme, otherwise
    // it will be null. It is null to avoid leaking unnecessary information into
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index 3cbcbccce806a247963cb4c1d49086bda8fb05bb..011ed6ee965ef7e0833d3b47a9b6236c57ec6efb 100644
+index 262f71a15cb68425c8add94ce438fbdf17bf408b..0591176023aa772038fd4774b1e182b9eebd88d3 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -6640,6 +6640,14 @@ WebView* RenderFrameImpl::CreateNewWindow(
+@@ -6616,6 +6616,14 @@ WebView* RenderFrameImpl::CreateNewWindow(
      return nullptr;
    }
  
