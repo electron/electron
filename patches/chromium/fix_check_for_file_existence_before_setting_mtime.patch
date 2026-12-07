@@ -8,7 +8,7 @@ Check for broken links by confirming the file exists before setting its utime.
 This patch should be upstreamed & removed.
 
 diff --git a/tools/clang/scripts/update.py b/tools/clang/scripts/update.py
-index 179d0a5b1e2e495f1000b4dc53b387358e7060b0..e16ff205fd2bbd2c03ea8202b620e760728932fe 100755
+index 672c5ab73f1dd47e8f5270739409654cfce0926d..02403b208b1150439134cf55ce4648783416ecf2 100755
 --- a/tools/clang/scripts/update.py
 +++ b/tools/clang/scripts/update.py
 @@ -217,10 +217,9 @@ def DownloadAndUnpack(url, output_dir, path_prefixes=None, is_known_zip=False):

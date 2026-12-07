@@ -7,7 +7,7 @@ This adds a callback from the network service that's used to implement
 session.setCertificateVerifyCallback.
 
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index 8c7a731da9a5457cdcc74f1668adb1eaf7d22f2a..a63cbb2c31c1379323493ba46fc9267652eb3723 100644
+index 3912eefea361c15ae401f42da1b2c3fec0930ce4..392cd903bc59921145cdf6f236c5de50168a194e 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
 @@ -205,6 +205,11 @@
@@ -180,7 +180,7 @@ index 8c7a731da9a5457cdcc74f1668adb1eaf7d22f2a..a63cbb2c31c1379323493ba46fc92676
  
    builder.SetCertVerifier(IgnoreErrorsCertVerifier::MaybeWrapCertVerifier(
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index 514ff3d2a67da117c3541b547a6382bd676b4f0e..9109c968d502668bdd8a8eda3649456810349c96 100644
+index ad423e0806311cbcb3eb3cca4512a632e9d3841d..aa68bafa4df0e05201e2e7cc655806cf40d486b0 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
 @@ -138,6 +138,7 @@ class SimpleUrlPatternMatcher;
@@ -200,7 +200,7 @@ index 514ff3d2a67da117c3541b547a6382bd676b4f0e..9109c968d502668bdd8a8eda36494568
    void ResetURLLoaderFactories() override;
    void GetViaObliviousHttp(
        mojom::ObliviousHttpRequestPtr request,
-@@ -1243,6 +1246,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+@@ -1259,6 +1262,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
    std::vector<base::OnceClosure> dismount_closures_;
  #endif  // BUILDFLAG(IS_DIRECTORY_TRANSFER_REQUIRED)
  

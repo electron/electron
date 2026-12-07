@@ -15,10 +15,10 @@ Note that we also need to manually update embedder's
 `api::WebContents::IsFullscreenForTabOrPending` value.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index eab3c5ea29ed9fd9a20b3c9356d0b285ad3e3693..e81773c4c6be7deb0c78f275432a75c7d9cfdcfd 100644
+index d8e29fbbdc6e9a016f28f822d859136979928a75..f400f7adb8f53770828e6875efe751571ee4a2ad 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -9922,6 +9922,17 @@ void RenderFrameHostImpl::EnterFullscreen(
+@@ -9920,6 +9920,17 @@ void RenderFrameHostImpl::EnterFullscreen(
      }
    }
  
@@ -37,10 +37,10 @@ index eab3c5ea29ed9fd9a20b3c9356d0b285ad3e3693..e81773c4c6be7deb0c78f275432a75c7
    if (had_fullscreen_token && !GetView()->HasFocus()) {
      GetView()->Focus();
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 31becff748449df02c6ac7bd90ccb0b69b102685..2d6d6978f878aa32d9f667dd292896ca0c010ef1 100644
+index 9be9036d9690f50e2f6238d249729cd48b17c8b4..84b728a85dca1dbc656c277aa3f51fe58e87e8f4 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -4874,21 +4874,28 @@ KeyboardEventProcessingResult WebContentsImpl::PreHandleKeyboardEvent(
+@@ -4876,21 +4876,28 @@ KeyboardEventProcessingResult WebContentsImpl::PreHandleKeyboardEvent(
      const input::NativeWebKeyboardEvent& event) {
    OPTIONAL_TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("content.verbose"),
                          "WebContentsImpl::PreHandleKeyboardEvent");

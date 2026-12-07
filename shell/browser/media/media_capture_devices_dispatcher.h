@@ -8,6 +8,7 @@
 #include "base/no_destructor.h"
 #include "components/webrtc/media_stream_device_enumerator_impl.h"
 #include "content/public/browser/media_observer.h"
+#include "content/public/common/child_process_id.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom-forward.h"
 
 namespace electron {
@@ -29,7 +30,7 @@ class MediaCaptureDevicesDispatcher
                                   const GURL& security_origin,
                                   blink::mojom::MediaStreamType stream_type,
                                   content::MediaRequestState state) override {}
-  void OnCreatingAudioStream(int render_process_id,
+  void OnCreatingAudioStream(content::ChildProcessId render_process_id,
                              int render_view_id) override {}
   void OnSetCapturingLinkSecured(int render_process_id,
                                  int render_frame_id,
