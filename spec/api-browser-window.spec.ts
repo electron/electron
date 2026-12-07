@@ -4366,13 +4366,15 @@ describe('BrowserWindow module', { retry: 0 }, () => {
 
     it("uses an offscreen window's own scale factor", async () => {
       const max = getMaxWindowDimension(2);
-      const warned = emittedUntil(process, 'warning', (warning: Error) => warning.name === 'WindowSizeClamped');
       const w = new BrowserWindow({
         show: false,
-        width: 10000,
-        height: 10000,
+        enableLargerThanScreen: true,
         webPreferences: { offscreen: { deviceScaleFactor: 2 } }
       });
+      // Resize after construction: on Linux the initial bounds are fitted to
+      // the screen's work area, which would leave nothing to clamp.
+      const warned = emittedUntil(process, 'warning', (warning: Error) => warning.name === 'WindowSizeClamped');
+      w.setSize(10000, 10000);
       await warned;
       const [width, height] = w.getSize();
       expect(width).toBeLessThanOrEqual(max);
