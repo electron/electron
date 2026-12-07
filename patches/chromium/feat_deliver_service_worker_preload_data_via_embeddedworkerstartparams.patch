@@ -16,10 +16,10 @@ WebServiceWorkerContextProxy::ElectronPreloadData() getter backed by
 WorkerGlobalScope.
 
 diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
-index 998b159a90370ef7975831595e38b3f73083fb69..77a5ad3770f7c72aa5c27c70b362a66ce02f639c 100644
+index 9d354b86c0d74e5c2903670604f77096365857f7..c6e0169687955eaa6164018974b65e3777656127 100644
 --- a/content/browser/service_worker/service_worker_version.cc
 +++ b/content/browser/service_worker/service_worker_version.cc
-@@ -2968,6 +2968,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
+@@ -2986,6 +2986,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
    params->ukm_source_id = ukm_source_id_;
    params->storage_key = key_;
  
@@ -143,7 +143,7 @@ index 4c43b0efbe41b274d9ab56f3f71e5abd091dc103..acfe6f15da7870b35c24a41cb555026f
    // Channel-associated interface named |name|.
    virtual void GetRemoteAssociatedInterface(
 diff --git a/third_party/blink/public/web/web_embedded_worker_start_data.h b/third_party/blink/public/web/web_embedded_worker_start_data.h
-index a3bfdd9c15d3cfc5053c2a36767ea7964f2740fd..d9d608ea5b01cff08654b11e455fd7af3fb71521 100644
+index 2210162199e6bb8d3450831f29509b3ac6a15aa4..960ea20c1c9bda384b6caf2f8cb494353c1c2cc5 100644
 --- a/third_party/blink/public/web/web_embedded_worker_start_data.h
 +++ b/third_party/blink/public/web/web_embedded_worker_start_data.h
 @@ -31,7 +31,10 @@
@@ -155,9 +155,9 @@ index a3bfdd9c15d3cfc5053c2a36767ea7964f2740fd..d9d608ea5b01cff08654b11e455fd7af
  #include "base/unguessable_token.h"
 +#include "mojo/public/cpp/base/big_buffer.h"
  #include "services/metrics/public/cpp/ukm_source_id.h"
- #include "third_party/blink/public/common/fingerprinting_protection/noise_token.h"
  #include "third_party/blink/public/common/loader/worker_main_script_load_parameters.h"
-@@ -75,6 +78,10 @@ struct WebEmbeddedWorkerStartData {
+ #include "third_party/blink/public/common/tokens/tokens.h"
+@@ -74,6 +77,10 @@ struct WebEmbeddedWorkerStartData {
  
    std::unique_ptr<WebPolicyContainer> policy_container;
  
@@ -169,7 +169,7 @@ index a3bfdd9c15d3cfc5053c2a36767ea7964f2740fd..d9d608ea5b01cff08654b11e455fd7af
        WebFetchClientSettingsObject outside_fetch_client_settings_object)
        : wait_for_debugger_mode(kDontWaitForDebugger),
 diff --git a/third_party/blink/renderer/core/workers/global_scope_creation_params.h b/third_party/blink/renderer/core/workers/global_scope_creation_params.h
-index ac91355c45f021af7d6ac57f6a48d0a5ffc14e1a..c7eab90f8bdde4d5271fe65b91c3408ea9ca6a68 100644
+index 5c7d95af4aab61e7b4c00b9c74a75f970d9c9fd8..0c0ecf44af1c483ad5beb553914931825ca75291 100644
 --- a/third_party/blink/renderer/core/workers/global_scope_creation_params.h
 +++ b/third_party/blink/renderer/core/workers/global_scope_creation_params.h
 @@ -13,6 +13,7 @@
@@ -180,7 +180,7 @@ index ac91355c45f021af7d6ac57f6a48d0a5ffc14e1a..c7eab90f8bdde4d5271fe65b91c3408e
  #include "mojo/public/cpp/bindings/pending_remote.h"
  #include "net/storage_access_api/status.h"
  #include "services/metrics/public/cpp/ukm_source_id.h"
-@@ -283,6 +284,11 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
+@@ -284,6 +285,11 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
    // Shared and service worker scripts have no ResourceTiming entry.
    KURL dedicated_worker_script_initiator_url;
  

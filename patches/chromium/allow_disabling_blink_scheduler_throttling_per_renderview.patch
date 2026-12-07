@@ -104,10 +104,10 @@ index ff782741a0b1939f770352e45c091cb79beaea5c..7993ed9ddc1468a38fe9ab326f012e6c
 +  SetSchedulerThrottling(bool allowed);
  };
 diff --git a/third_party/blink/public/web/web_view.h b/third_party/blink/public/web/web_view.h
-index 877c89baa8b3b54a304c7c12d34b6a3c6764e38e..2bc3686ecd8936d3376a76ece297d5ff0fdc0255 100644
+index a64f3ff6e46e7709527678638c7c2b488da03edb..4922113234419474626dac0a1347c9a884c13267 100644
 --- a/third_party/blink/public/web/web_view.h
 +++ b/third_party/blink/public/web/web_view.h
-@@ -361,6 +361,7 @@ class BLINK_EXPORT WebView {
+@@ -360,6 +360,7 @@ class BLINK_EXPORT WebView {
    // Scheduling -----------------------------------------------------------
  
    virtual PageScheduler* Scheduler() const = 0;
@@ -116,10 +116,10 @@ index 877c89baa8b3b54a304c7c12d34b6a3c6764e38e..2bc3686ecd8936d3376a76ece297d5ff
    // Visibility -----------------------------------------------------------
  
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
-index 582cfd87865e5207c48c7e28170a55d36ebbdb5f..5db0fc9208ea9fdfb20dd6cdd932e45b613adc36 100644
+index 87b420923c4bdc3b8801d23f87916c296b1c687e..2d06f6721231a06ffb68bb043830aafa00401298 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.cc
 +++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
-@@ -580,6 +580,7 @@ WebViewImpl::WebViewImpl(
+@@ -579,6 +579,7 @@ WebViewImpl::WebViewImpl(
    CoreInitializer::GetInstance().ProvideModulesToPage(
        *page_, session_storage_namespace_id_);
  
@@ -127,7 +127,7 @@ index 582cfd87865e5207c48c7e28170a55d36ebbdb5f..5db0fc9208ea9fdfb20dd6cdd932e45b
    SetVisibilityState(visibility, /*is_initial_state=*/true);
    if (prerender_param) {
      page_->SetIsPrerendering(true);
-@@ -2652,6 +2653,13 @@ void WebViewImpl::SetPageLifecycleStateInternal(
+@@ -2651,6 +2652,13 @@ void WebViewImpl::SetPageLifecycleStateInternal(
    TRACE_EVENT2("navigation", "WebViewImpl::SetPageLifecycleStateInternal",
                 "old_state", old_state, "new_state", new_state);
  
@@ -141,7 +141,7 @@ index 582cfd87865e5207c48c7e28170a55d36ebbdb5f..5db0fc9208ea9fdfb20dd6cdd932e45b
    bool storing_in_bfcache = new_state->is_in_back_forward_cache &&
                              !old_state->is_in_back_forward_cache;
    bool restoring_from_bfcache = !new_state->is_in_back_forward_cache &&
-@@ -4392,10 +4400,26 @@ PageScheduler* WebViewImpl::Scheduler() const {
+@@ -4391,10 +4399,26 @@ PageScheduler* WebViewImpl::Scheduler() const {
    return GetPage()->GetPageScheduler();
  }
  

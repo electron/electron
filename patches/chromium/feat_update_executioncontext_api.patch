@@ -50,10 +50,10 @@ index 6af83eef49d611571af71dcbd0a4f247f5eb1b5f..cdf4df9936fd914c45ed16812712d993
  
    auto* script_controller =
 diff --git a/third_party/blink/renderer/core/execution_context/execution_context.h b/third_party/blink/renderer/core/execution_context/execution_context.h
-index 1ba794acb6876de866d8a2cb97f0df8d6aff8a61..c3a9f070a8b11dad29eec61430c3abe9237e52a0 100644
+index 0d79455925cdccdfad319b273c59d740e31d2ac7..102d835acccbd9ededca94b3829e2a92df330121 100644
 --- a/third_party/blink/renderer/core/execution_context/execution_context.h
 +++ b/third_party/blink/renderer/core/execution_context/execution_context.h
-@@ -165,6 +165,8 @@ class CORE_EXPORT ExecutionContext : public Supplementable<ExecutionContext>,
+@@ -164,6 +164,8 @@ class CORE_EXPORT ExecutionContext : public Supplementable<ExecutionContext>,
    virtual bool IsShadowRealmGlobalScope() const { return false; }
    virtual bool IsJSExecutionForbidden() const { return false; }
  
