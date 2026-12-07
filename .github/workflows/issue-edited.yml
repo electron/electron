@@ -1,0 +1,29 @@
+name: Issue Edited
+
+on:
+  issues:
+    types: [edited]
+
+permissions: {}
+
+jobs:
+  blocked-need-info-issue-edited:
+    name: Remove blocked/need-info when the author edits the issue
+    # The end-of-life notice from issue-opened.yml asks the reporter to update
+    # the issue, so an edit by the issue author counts as a response, the same
+    # way issue-commented.yml treats a comment.
+    if: ${{ github.event.issue.state == 'open' && contains(github.event.issue.labels.*.name, 'blocked/need-info ❌') && github.event.sender.login == github.event.issue.user.login && github.event.sender.type != 'Bot' }}
+    runs-on: ubuntu-slim
+    permissions: {}
+    steps:
+      - name: Generate GitHub App token
+        uses: electron/github-app-auth-action@5f70a3726af01b612f29aac96d05aa524389c9e9 # v2.1.0
+        id: generate-token
+        with:
+          creds: ${{ secrets.ISSUE_TRIAGE_GH_APP_CREDS }}
+      - name: Remove label
+        env:
+          GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+        run: |
+          gh issue edit $ISSUE_URL --remove-label 'blocked/need-info ❌'

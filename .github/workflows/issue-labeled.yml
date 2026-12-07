@@ -110,7 +110,10 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
         run: |
           set -eo pipefail
-          COMMENT_COUNT=$(gh issue view "$ISSUE_NUMBER" --json comments | jq '[ .comments[] | select(.author.login == "electron-issue-triage" or .authorAssociation == "OWNER" or .authorAssociation == "MEMBER") | select((.body | startswith("<!-- blocked/need-info -->")) or (.body | startswith("<!-- end-of-life -->"))) ] | length')
+          # Only count notices posted since the label was last removed, so a
+          # re-applied label gets a fresh notice for the new 10-day window.
+          LAST_UNLABELED=$(gh api --paginate "repos/$GH_REPO/issues/$ISSUE_NUMBER/events" --jq '.[] | select(.event == "unlabeled" and .label.name == "blocked/need-info ❌") | .created_at' | sort | tail -n 1)
+          COMMENT_COUNT=$(gh issue view "$ISSUE_NUMBER" --json comments | jq --arg since "$LAST_UNLABELED" '[ .comments[] | select(.author.login == "electron-issue-triage" or .authorAssociation == "OWNER" or .authorAssociation == "MEMBER") | select((.body | startswith("<!-- blocked/need-info -->")) or (.body | startswith("<!-- end-of-life -->"))) | select(.createdAt > $since) ] | length')
           if [[ $COMMENT_COUNT -eq 0 ]]; then
             echo "SHOULD_COMMENT=1" >> "$GITHUB_OUTPUT"
           fi
