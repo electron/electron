@@ -114,15 +114,21 @@ ElectronDesktopWindowTreeHostLinux::GetMinimumSizeForWindow() const {
 
 std::optional<gfx::Size>
 ElectronDesktopWindowTreeHostLinux::GetMaximumSizeForWindow() const {
-  auto max_size = views::DesktopWindowTreeHostLinux::GetMaximumSizeForWindow();
-  if (max_size.has_value()) {
-    gfx::Insets insets = GetRestoredFrameBorderInsets();
-    // 0 means no constraint, so don't inflate.
-    if (max_size->width() > 0)
-      max_size->set_width(max_size->width() + insets.width());
-    if (max_size->height() > 0)
-      max_size->set_height(max_size->height() + insets.height());
-  }
+  gfx::Size max_size =
+      views::DesktopWindowTreeHostLinux::GetMaximumSizeForWindow().value_or(
+          gfx::Size());
+  // 0 means no constraint. Cap unconstrained axes at the maximum supported
+  // window size anyway so that window manager resizes can't grow the surface
+  // past what the GPU can render (https://crbug.com/332366102). This only
+  // affects the hint sent to the window manager; getMaximumSize() still
+  // reports 0 for those axes.
+  const int max_dimension = native_window_view_->GetMaxWindowDimension();
+  if (max_size.width() <= 0)
+    max_size.set_width(max_dimension);
+  if (max_size.height() <= 0)
+    max_size.set_height(max_dimension);
+  const gfx::Insets insets = GetRestoredFrameBorderInsets();
+  max_size.Enlarge(insets.width(), insets.height());
   return max_size;
 }
 

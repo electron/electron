@@ -92,9 +92,11 @@ Chromium's GPU compositor. This applies to every programmatic resize, including
 `win.setSize`, `win.setContentSize`, `win.setBounds`, `win.setContentBounds`,
 `window.resizeTo()` and the DevTools protocol's `Browser.setWindowBounds`, as
 well as `win.setMinimumSize`, `win.setMaximumSize` and the `width`, `height`,
-`minWidth`, `minHeight`, `maxWidth` and `maxHeight` constructor options. It
-also applies with `enableLargerThanScreen: true`, which now limits user
-resizes to the same size on macOS too.
+`minWidth`, `minHeight`, `maxWidth` and `maxHeight` constructor options.
+Resizing a window by dragging its edges is capped at the same size on every
+platform, including macOS with `enableLargerThanScreen: true`. On Linux and
+Windows `win.getMaximumSize()` still returns `0` for an axis with no maximum
+set.
 
 Oversized values are no longer passed through to the OS. They are clamped
 without throwing, and a `WindowSizeClamped` process warning is emitted. Apps that size windows past

@@ -68,8 +68,8 @@
   unless the `Alt` key is pressed. Default is `false`.
 * `enableLargerThanScreen` boolean (optional) _macOS_ - Enable the window to
   be resized larger than screen. Only relevant for macOS, as other OSes
-  allow larger-than-screen windows by default. Even with this option the window
-  cannot be sized past the maximum supported window size described in
+  allow larger-than-screen windows by default. On every OS, and even with this
+  option, the window cannot be sized or resized by the user past the maximum supported window size described in
   [`win.setSize`](../browser-window.md#winsetsizewidth-height-animate).
   Default is `false`.
 * `backgroundColor` string (optional) - The window's background color in Hex, RGB, RGBA, HSL, HSLA or named CSS color format. Alpha in #AARRGGBB format is supported if `transparent` is set to `true`. Default is `#FFF` (white). See [win.setBackgroundColor](../browser-window.md#winsetbackgroundcolorbackgroundcolor) for more information.

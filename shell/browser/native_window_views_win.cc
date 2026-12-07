@@ -2,6 +2,9 @@
 // Use of this source code is governed by the MIT license that can be
 // found in the LICENSE file.
 
+#include <algorithm>
+#include <cmath>
+
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <wrl/client.h>
@@ -28,6 +31,7 @@
 #include "ui/color/win/accent_color_observer.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
+#include "ui/display/win/screen_win.h"
 #include "ui/gfx/geometry/resize_utils.h"
 
 // Must be included after other Windows headers.
@@ -362,6 +366,22 @@ bool NativeWindowViews::PreHandleMSG(UINT message,
 
         last_normal_placement_bounds_ = gfx::Rect();
       }
+
+      // Windows lets the user drag a window up to roughly the size of the
+      // virtual desktop, which can exceed what the GPU can render across
+      // several high resolution monitors (https://crbug.com/332366102). Cap
+      // the default tracking size here. Chromium overwrites it afterwards
+      // only when the app set a maximum size, and that is already capped.
+      auto* const minmax_info = reinterpret_cast<MINMAXINFO*>(l_param);
+      const float scale_factor =
+          display::win::GetScreenWin()->GetScaleFactorForHWND(
+              GetAcceleratedWidget());
+      const LONG max_dimension =
+          static_cast<LONG>(std::floor(GetMaxWindowDimension() * scale_factor));
+      minmax_info->ptMaxTrackSize.x =
+          std::min(minmax_info->ptMaxTrackSize.x, max_dimension);
+      minmax_info->ptMaxTrackSize.y =
+          std::min(minmax_info->ptMaxTrackSize.y, max_dimension);
 
       return false;
     }
