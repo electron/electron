@@ -2,7 +2,7 @@ version: '3'
 
 services:
   buildtools:
-    image: ghcr.io/electron/devcontainer:8eb5dceb165e8a805a812b3219d73e5b3f9546b6
+    image: ghcr.io/electron/devcontainer:9541dfd0b426a1edded5fa28dcbf19a3bf35a865
 
     volumes:
       - ..:/workspaces/gclient/src/electron:cached
