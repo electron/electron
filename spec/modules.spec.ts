@@ -38,6 +38,19 @@ describe('modules support', () => {
         expect(msg).toBe('ok');
       });
 
+      it('can call Node-API v9 and v10 functions', () => {
+        const echo = require('@electron-ci/echo');
+        expect(echo.getModuleFileName()).toMatch(/echo\.node$/);
+
+        const ab = new ArrayBuffer(8);
+        new Uint8Array(ab).set([1, 2, 3, 4, 5, 6, 7, 8]);
+        const buf = echo.createBufferFromArrayBuffer(ab, 2, 4);
+        expect(Buffer.isBuffer(buf)).toBe(true);
+        expect([...buf]).toEqual([3, 4, 5, 6]);
+        buf[0] = 42;
+        expect(new Uint8Array(ab)[2]).toBe(42);
+      });
+
       ifit(process.platform === 'win32')('can be required if electron.exe is renamed', async () => {
         const testExecPath = path.join(path.dirname(process.execPath), 'test.exe');
         fs.copyFileSync(process.execPath, testExecPath);

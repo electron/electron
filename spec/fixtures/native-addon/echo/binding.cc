@@ -1,3 +1,4 @@
+#define NAPI_VERSION 10
 #include <js_native_api.h>
 #include <node_api.h>
 #include <v8-cppgc.h>
@@ -123,13 +124,52 @@ napi_value PrintThreadsafe(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
+napi_value GetModuleFileName(napi_env env, napi_callback_info info) {
+  const char* filename = NULL;
+  if (node_api_get_module_file_name(env, &filename) != napi_ok) {
+    napi_throw_error(env, NULL, "node_api_get_module_file_name failed");
+    return NULL;
+  }
+  napi_value result;
+  if (napi_create_string_utf8(env, filename, NAPI_AUTO_LENGTH, &result) !=
+      napi_ok) {
+    return NULL;
+  }
+  return result;
+}
+
+napi_value CreateBufferFromArrayBuffer(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value args[3];
+  uint32_t byte_offset = 0;
+  uint32_t byte_length = 0;
+  if (napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||
+      argc != 3 ||
+      napi_get_value_uint32(env, args[1], &byte_offset) != napi_ok ||
+      napi_get_value_uint32(env, args[2], &byte_length) != napi_ok) {
+    napi_throw_error(env, NULL,
+                     "Expected an ArrayBuffer, byteOffset, and byteLength");
+    return NULL;
+  }
+  napi_value result;
+  if (node_api_create_buffer_from_arraybuffer(
+          env, args[0], byte_offset, byte_length, &result) != napi_ok) {
+    return NULL;
+  }
+  return result;
+}
+
 napi_value Init(napi_env env, napi_value exports) {
   napi_status status;
   napi_property_descriptor descriptors[] = {
       {"Print", NULL, Print, NULL, NULL, NULL, napi_default, NULL},
       {"PrintAsync", NULL, PrintAsync, NULL, NULL, NULL, napi_default, NULL},
       {"PrintThreadsafe", NULL, PrintThreadsafe, NULL, NULL, NULL, napi_default,
-       NULL}};
+       NULL},
+      {"GetModuleFileName", NULL, GetModuleFileName, NULL, NULL, NULL,
+       napi_default, NULL},
+      {"CreateBufferFromArrayBuffer", NULL, CreateBufferFromArrayBuffer, NULL,
+       NULL, NULL, napi_default, NULL}};
 
   status = napi_define_properties(
       env, exports, sizeof(descriptors) / sizeof(*descriptors), descriptors);

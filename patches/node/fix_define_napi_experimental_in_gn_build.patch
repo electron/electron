@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charles Kerr <charles@charleskerr.com>
+Date: Mon, 7 Dec 2026 14:11:02 -0600
+Subject: fix: define NAPI_EXPERIMENTAL in GN build
+
+Upstream node.gyp defines NAPI_EXPERIMENTAL=1 and
+NODE_API_EXPERIMENTAL_NO_WARNING=1 for libnode so all Node-API
+declarations are visible when compiling libnode, whereas unofficial.gni
+omitted both defines.
+
+In src/node_api.cc, env-inl.h is included before the file's own
+`#define NAPI_EXPERIMENTAL`, which transitively includes
+js_native_api_types.h and freezes NAPI_VERSION at 8 for that translation
+unit. As a result, node_api.h skipped the `extern "C" NAPI_EXTERN`
+declarations for node_api_get_module_file_name (Node-API v9) and
+node_api_create_buffer_from_arraybuffer (Node-API v10), causing both
+functions to be compiled with C++ linkage and omitted from the exported
+Node-API ABI on all platforms.
+
+Define both macros in node_internal_config to match node.gyp. This
+patch can be removed once upstreamed to nodejs/node.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+
+diff --git a/unofficial.gni b/unofficial.gni
+index ca3d6e635d474e85e755e09d9fb0d852a593277c..c2c5dbef9e583c69c81cec0da6baa19ebe39cef0 100644
+--- a/unofficial.gni
++++ b/unofficial.gni
+@@ -171,6 +171,12 @@ template("node_gn_build") {
+         "NODE_OPENSSL_SYSTEM_CERT_PATH=\"$node_openssl_system_ca_path\"",
+       ]
+     }
++    # Define NAPI_EXPERIMENTAL to match node.gyp so all Node-API symbols are
++    # declared with extern "C" NAPI_EXTERN and exported from libnode.
++    defines += [
++      "NAPI_EXPERIMENTAL=1",
++      "NODE_API_EXPERIMENTAL_NO_WARNING=1",
++    ]
+   }
+ 
+   gypi_values = exec_script("./tools/gypi_to_gn.py",
