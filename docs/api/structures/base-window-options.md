@@ -10,8 +10,8 @@
   page's size, which means the actual window's size will include window
   frame's size and be slightly larger. Default is `false`.
 * `center` boolean (optional) - Show window in the center of the screen. Default is `false`.
-* `minWidth` Integer (optional) - Window's minimum width. Default is `0`.
-* `minHeight` Integer (optional) - Window's minimum height. Default is `0`.
+* `minWidth` Integer (optional) - Window's minimum width. Default is `0`. Clamped to the maximum supported window size described in [`win.setSize`](../browser-window.md#winsetsizewidth-height-animate).
+* `minHeight` Integer (optional) - Window's minimum height. Default is `0`. Clamped to the maximum supported window size described in [`win.setSize`](../browser-window.md#winsetsizewidth-height-animate).
 * `maxWidth` Integer (optional) - Window's maximum width. Default is no limit. Clamped to the maximum supported window size described in [`win.setSize`](../browser-window.md#winsetsizewidth-height-animate).
 * `maxHeight` Integer (optional) - Window's maximum height. Default is no limit. Clamped to the maximum supported window size described in [`win.setSize`](../browser-window.md#winsetsizewidth-height-animate).
 * `resizable` boolean (optional) - Whether window is resizable. Default is `true`.

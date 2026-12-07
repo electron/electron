@@ -105,6 +105,13 @@ bool ReadCoordinate(gin_helper::Dictionary& dict,
   return true;
 }
 
+// Caps a requested content size at the window's limit without warning.
+gfx::Size CapContentSize(const NativeWindow* window, gfx::Size size) {
+  const int max_dimension = window->GetMaxWindowDimension();
+  size.SetToMin(gfx::Size(max_dimension, max_dimension));
+  return size;
+}
+
 #if !BUILDFLAG(IS_MAC)
 // Converts binary data to Buffer.
 v8::Local<v8::Value> ToBuffer(v8::Isolate* isolate,
@@ -466,20 +473,19 @@ void BaseWindow::SetBounds(v8::Local<v8::Object> partial,
     bounds.set_height(*height);
   bool animate = false;
   args->GetNext(&animate);
-  gfx::Rect rounded = gfx::ToRoundedRect(bounds);
-  rounded.set_size(
-      NativeWindow::ClampToMaxWindowSize("setBounds()", rounded.size()));
-  window_->SetBounds(rounded, animate);
+  window_->SetBounds(gfx::ToRoundedRect(bounds), animate);
 }
 
 void BaseWindow::SetContentBounds(const gfx::Rect& bounds,
                                   gin::Arguments* const args) {
   bool animate = false;
   args->GetNext(&animate);
-  gfx::Rect clamped = bounds;
-  clamped.set_size(
-      NativeWindow::ClampToMaxWindowSize("setContentBounds()", bounds.size()));
-  window_->SetContentBounds(clamped, animate);
+  // NativeWindow::SetBounds() clamps the resulting window bounds and warns.
+  // Capping the content size first only keeps adding the frame from
+  // overflowing.
+  gfx::Rect capped = bounds;
+  capped.set_size(CapContentSize(window_.get(), bounds.size()));
+  window_->SetContentBounds(capped, animate);
 }
 
 void BaseWindow::SetSize(int width, int height, gin::Arguments* args) {
@@ -487,8 +493,7 @@ void BaseWindow::SetSize(int width, int height, gin::Arguments* args) {
   gfx::Size size = window_->GetMinimumSize();
   size.SetToMax(gfx::Size(width, height));
   args->GetNext(&animate);
-  window_->SetSize(NativeWindow::ClampToMaxWindowSize("setSize()", size),
-                   animate);
+  window_->SetSize(size, animate);
 }
 
 std::array<int, 2U> BaseWindow::GetSize() const {
@@ -500,9 +505,9 @@ void BaseWindow::SetContentSize(const int width,
                                 gin::Arguments* const args) {
   bool animate = false;
   args->GetNext(&animate);
-  window_->SetContentSize(NativeWindow::ClampToMaxWindowSize(
-                              "setContentSize()", gfx::Size{width, height}),
-                          animate);
+  // See SetContentBounds().
+  window_->SetContentSize(
+      CapContentSize(window_.get(), gfx::Size{width, height}), animate);
 }
 
 std::array<int, 2U> BaseWindow::GetContentSize() const {
@@ -510,7 +515,8 @@ std::array<int, 2U> BaseWindow::GetContentSize() const {
 }
 
 void BaseWindow::SetMinimumSize(int width, int height) {
-  window_->SetMinimumSize(gfx::Size(width, height));
+  window_->SetMinimumSize(window_->ClampToMaxWindowSize(
+      "setMinimumSize()", gfx::Size(width, height)));
 }
 
 std::array<int, 2U> BaseWindow::GetMinimumSize() const {
@@ -518,11 +524,16 @@ std::array<int, 2U> BaseWindow::GetMinimumSize() const {
 }
 
 void BaseWindow::SetMaximumSize(int width, int height) {
-  // A non-positive dimension means "no maximum" and is left alone.
-  const gfx::Size clamped = NativeWindow::ClampToMaxWindowSize(
+  const gfx::Size clamped = window_->ClampToMaxWindowSize(
       "setMaximumSize()", gfx::Size(width, height));
-  window_->SetMaximumSize(gfx::Size(width > 0 ? clamped.width() : width,
-                                    height > 0 ? clamped.height() : height));
+  // A non-positive dimension means "no maximum". It stays that way, leaving
+  // the OS default, except for windows that may grow past the screen, which
+  // keep their limit instead.
+  const int unbounded = window_->enable_larger_than_screen()
+                            ? window_->GetMaxWindowDimension()
+                            : 0;
+  window_->SetMaximumSize(gfx::Size(width > 0 ? clamped.width() : unbounded,
+                                    height > 0 ? clamped.height() : unbounded));
 }
 
 std::array<int, 2U> BaseWindow::GetMaximumSize() const {

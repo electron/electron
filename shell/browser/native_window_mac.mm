@@ -210,6 +210,13 @@ NativeWindowMac::NativeWindowMac(const int32_t base_window_id,
                                      this));
 
   [window_ setEnableLargerThanScreen:enable_larger_than_screen()];
+  if (enable_larger_than_screen()) {
+    // constrainFrameRect: no longer keeps the window on screen, so give user
+    // resizes the same ceiling as programmatic ones.
+    const int max_dimension = GetMaxWindowDimension();
+    SetContentSizeConstraints(extensions::SizeConstraints(
+        gfx::Size(), gfx::Size(max_dimension, max_dimension)));
+  }
 
   window_delegate_ = [[ElectronNSWindowDelegate alloc] initWithShell:this];
   [window_ setDelegate:window_delegate_];
@@ -296,10 +303,6 @@ NativeWindowMac::NativeWindowMac(const int32_t base_window_id,
       width = std::max(kMinSizeReqdBySpec, inner_width);
     if (inner_height)
       height = std::max(kMinSizeReqdBySpec, inner_height);
-    const gfx::Size clamped = ClampToMaxWindowSize(
-        "innerWidth/innerHeight options", gfx::Size(width, height));
-    width = clamped.width();
-    height = clamped.height();
   }
 
   if (!has_frame() || use_content_size)
@@ -687,10 +690,13 @@ bool NativeWindowMac::IsFullscreen() const {
   return HasStyleMask(NSWindowStyleMaskFullScreen);
 }
 
-void NativeWindowMac::SetBounds(const gfx::Rect& bounds, bool animate) {
+void NativeWindowMac::SetBounds(const gfx::Rect& requested_bounds,
+                                bool animate) {
   // Do nothing if in fullscreen mode.
   if (IsFullscreen())
     return;
+
+  const gfx::Rect bounds = ClampWindowBounds(requested_bounds);
 
   // Check size constraints since setFrame does not check it.
   gfx::Size size = bounds.size();

@@ -4233,10 +4233,11 @@ describe('BrowserWindow module', { retry: 0 }, () => {
   describe('maximum window size', () => {
     afterEach(closeAllWindows);
 
-    // Mirrors NativeWindow::GetMaxWindowDimension().
-    const getMaxWindowDimension = () => {
-      const maxScaleFactor = Math.max(1, ...screen.getAllDisplays().map((d) => d.scaleFactor));
-      return Math.floor((16384 - 256) / maxScaleFactor);
+    // Mirrors NativeWindow::GetMaxWindowDimension(), minus per-window scaling
+    // (e.g. Wayland's UI scale) that JS cannot see; that only lowers the cap.
+    const getMaxWindowDimension = (extraScaleFactor = 1) => {
+      const maxScaleFactor = Math.max(1, extraScaleFactor, ...screen.getAllDisplays().map((d) => d.scaleFactor));
+      return Math.floor(16384 / maxScaleFactor) - 128;
     };
 
     const nextFrame = (w: BrowserWindow) =>
@@ -4286,12 +4287,8 @@ describe('BrowserWindow module', { retry: 0 }, () => {
 
     it('clamps setContentSize() to the maximum window size', async () => {
       const w = new BrowserWindow({ show: true, enableLargerThanScreen: true });
-      // The content area is what gets clamped; the window frame adds to getSize().
-      await expectSizeClampedWithoutCrash(
-        w,
-        () => w.setContentSize(46369, 46369),
-        () => w.getContentSize()
-      );
+      // The outer window, frame included, is what gets clamped.
+      await expectSizeClampedWithoutCrash(w, () => w.setContentSize(46369, 46369));
     });
 
     it('clamps setBounds() to the maximum window size', async () => {
@@ -4336,6 +4333,48 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       const [warning] = await warned;
       expect(warning.name).toBe('WindowSizeClamped');
       const [width, height] = w.getMaximumSize();
+      expect(width).toBeLessThanOrEqual(max);
+      expect(height).toBeLessThanOrEqual(max);
+    });
+
+    it('clamps the minWidth and minHeight constructor options to the maximum window size', async () => {
+      const max = getMaxWindowDimension();
+      const warned = emittedUntil(process, 'warning', (warning: Error) => warning.name === 'WindowSizeClamped');
+      const w = new BrowserWindow({ show: false, enableLargerThanScreen: true, minWidth: 50000, minHeight: 50000 });
+      await warned;
+      for (const [width, height] of [w.getMinimumSize(), w.getMaximumSize(), w.getSize()]) {
+        expect(width).toBeLessThanOrEqual(max);
+        expect(height).toBeLessThanOrEqual(max);
+      }
+    });
+
+    it('clamps setMinimumSize() to the maximum window size', () => {
+      const w = new BrowserWindow({ show: false });
+      const max = getMaxWindowDimension();
+      w.setMinimumSize(50000, 50000);
+      const [width, height] = w.getMinimumSize();
+      expect(width).toBeLessThanOrEqual(max);
+      expect(height).toBeLessThanOrEqual(max);
+    });
+
+    it('caps the unset axis when only maxWidth is passed', () => {
+      const w = new BrowserWindow({ show: false, maxWidth: 900 });
+      const [width, height] = w.getMaximumSize();
+      expect(width).toBe(900);
+      expect(height).toBeLessThanOrEqual(getMaxWindowDimension());
+    });
+
+    it("uses an offscreen window's own scale factor", async () => {
+      const max = getMaxWindowDimension(2);
+      const warned = emittedUntil(process, 'warning', (warning: Error) => warning.name === 'WindowSizeClamped');
+      const w = new BrowserWindow({
+        show: false,
+        width: 10000,
+        height: 10000,
+        webPreferences: { offscreen: { deviceScaleFactor: 2 } }
+      });
+      await warned;
+      const [width, height] = w.getSize();
       expect(width).toBeLessThanOrEqual(max);
       expect(height).toBeLessThanOrEqual(max);
     });

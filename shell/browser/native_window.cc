@@ -195,7 +195,8 @@ void NativeWindow::InitFromOptions(const gin_helper::Dictionary& options) {
       options::kMinWidth, size_constraints.GetMinimumSize().width());
   const int min_height = options.ValueOrDefault(
       options::kMinHeight, size_constraints.GetMinimumSize().height());
-  size_constraints.set_minimum_size(gfx::Size(min_width, min_height));
+  size_constraints.set_minimum_size(ClampToMaxWindowSize(
+      "minWidth/minHeight options", gfx::Size(min_width, min_height)));
 
   gfx::Size max_size = size_constraints.GetMaximumSize();
   int max_width = max_size.width() > 0 ? max_size.width() : INT_MAX;
@@ -207,17 +208,19 @@ void NativeWindow::InitFromOptions(const gin_helper::Dictionary& options) {
   if (have_max_height && max_height <= 0)
     max_height = INT_MAX;
 
-  // Clamp only the dimensions the app passed; INT_MAX means "no maximum".
+  // Clamp, with a warning, the dimensions the app passed, and cap any axis
+  // left at INT_MAX ("no maximum") so it cannot override the window's limit.
   const bool clamp_max_width = have_max_width && max_width != INT_MAX;
   const bool clamp_max_height = have_max_height && max_height != INT_MAX;
   const gfx::Size clamped_max =
       ClampToMaxWindowSize("maxWidth/maxHeight options",
                            gfx::Size(clamp_max_width ? max_width : 0,
                                      clamp_max_height ? max_height : 0));
-  if (clamp_max_width)
-    max_width = clamped_max.width();
-  if (clamp_max_height)
-    max_height = clamped_max.height();
+  const int max_dimension = GetMaxWindowDimension();
+  max_width = clamp_max_width ? clamped_max.width()
+                              : std::min(max_width, max_dimension);
+  max_height = clamp_max_height ? clamped_max.height()
+                                : std::min(max_height, max_dimension);
 
   // By default the window has a default maximum size that prevents it
   // from being resized larger than the screen, so we should only set this
@@ -470,28 +473,32 @@ void NativeWindow::SetMaximumSize(const gfx::Size& size) {
   SetSizeConstraints(size_constraints);
 }
 
-// static
-int NativeWindow::GetMaxWindowDimension() {
-  // Most GPUs cap render targets at 16384 physical pixels per side. Leave some
-  // headroom for frame and shadow insets that are part of the root surface
-  // but not of the size the app asked for.
+int NativeWindow::GetMaxWindowDimension() const {
+  // Most GPUs cap render targets at 16384 physical pixels per side.
   constexpr int kMaxSurfaceDimensionInPixels = 16384;
-  constexpr int kSurfaceInsetHeadroomInPixels = 256;
+  // Linux client-side decorations draw shadows outside the window's bounds
+  // that are still part of its root surface. They are sized in DIPs.
+  constexpr int kSurfaceInsetHeadroomInDIPs = 128;
 
-  float max_scale_factor = 1.0f;
+  // The window can move between displays, so use the densest one. Some
+  // platforms also scale individual windows, e.g. Wayland's UI scale.
+  float scale_factor = std::max(1.0f, offscreen_scale_factor_);
   if (auto* screen = display::Screen::Get()) {
     for (const auto& display : screen->GetAllDisplays())
-      max_scale_factor =
-          std::max(max_scale_factor, display.device_scale_factor());
+      scale_factor = std::max(scale_factor, display.device_scale_factor());
+    if (gfx::NativeWindow native_window = GetNativeWindow()) {
+      if (std::optional<float> preferred =
+              screen->GetPreferredScaleFactorForWindow(native_window))
+        scale_factor = std::max(scale_factor, *preferred);
+    }
   }
-  return static_cast<int>(std::floor(
-      (kMaxSurfaceDimensionInPixels - kSurfaceInsetHeadroomInPixels) /
-      max_scale_factor));
+  return static_cast<int>(
+             std::floor(kMaxSurfaceDimensionInPixels / scale_factor)) -
+         kSurfaceInsetHeadroomInDIPs;
 }
 
-// static
 gfx::Size NativeWindow::ClampToMaxWindowSize(std::string_view source,
-                                             gfx::Size size) {
+                                             gfx::Size size) const {
   const int max_dimension = GetMaxWindowDimension();
   if (size.width() <= max_dimension && size.height() <= max_dimension)
     return size;
@@ -506,13 +513,26 @@ gfx::Size NativeWindow::ClampToMaxWindowSize(std::string_view source,
   return size;
 }
 
-// static
+gfx::Rect NativeWindow::ClampWindowBounds(const gfx::Rect& bounds) const {
+  gfx::Rect clamped = bounds;
+  clamped.set_size(ClampToMaxWindowSize("Window bounds", bounds.size()));
+  return clamped;
+}
+
 gfx::Size NativeWindow::GetInitialSizeFromOptions(
-    const gin_helper::Dictionary& options) {
+    const gin_helper::Dictionary& options) const {
   return ClampToMaxWindowSize(
       "width/height options",
       gfx::Size(options.ValueOrDefault(options::kWidth, 800),
                 options.ValueOrDefault(options::kHeight, 600)));
+}
+
+void NativeWindow::SetOffscreenScaleFactor(float scale_factor) {
+  offscreen_scale_factor_ = scale_factor;
+  const gfx::Size size = GetSize();
+  const int max_dimension = GetMaxWindowDimension();
+  if (size.width() > max_dimension || size.height() > max_dimension)
+    SetSize(size);  // SetBounds() clamps it.
 }
 
 gfx::Size NativeWindow::GetMaximumSize() const {

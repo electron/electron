@@ -133,25 +133,38 @@ class NativeWindow : public views::WidgetDelegate {
   void SetMaximumSize(const gfx::Size& size);
   [[nodiscard]] gfx::Size GetMaximumSize() const;
 
-  // The largest width or height, in DIPs, that Electron's APIs will size a
-  // window to. Chromium's compositor CHECKs when a window's root surface is
-  // larger than the GPU's maximum render target size, so we stay below the
-  // common limit on the most dense display attached to the system.
+  // The largest width or height, in DIPs, that this window's outer bounds may
+  // have. Chromium's compositor CHECKs when a window's root surface is larger
+  // than the GPU's maximum render target size, so we stay below the common
+  // limit at the highest scale factor this window may render at.
   // https://github.com/electron/electron/issues/47949
   // https://issues.chromium.org/issues/332366102
-  [[nodiscard]] static int GetMaxWindowDimension();
+  [[nodiscard]] int GetMaxWindowDimension() const;
+
+  // Whether the window may be sized larger than the screen.
+  [[nodiscard]] bool enable_larger_than_screen() const {
+    return enable_larger_than_screen_;
+  }
 
   // Clamps |size| to GetMaxWindowDimension(), emitting a process warning that
   // names |source| when it had to. Sizes past the limit crash Chromium's
   // compositor, while apps passing oversized values have mostly worked until
   // now because the OS clamped them, so callers should not throw.
-  [[nodiscard]] static gfx::Size ClampToMaxWindowSize(std::string_view source,
-                                                      gfx::Size size);
+  [[nodiscard]] gfx::Size ClampToMaxWindowSize(std::string_view source,
+                                               gfx::Size size) const;
+
+  // Clamps the size of outer window |bounds| for the platform SetBounds()
+  // implementations, which every programmatic resize goes through.
+  [[nodiscard]] gfx::Rect ClampWindowBounds(const gfx::Rect& bounds) const;
 
   // Reads the `width` and `height` constructor options, clamped with
   // ClampToMaxWindowSize().
-  [[nodiscard]] static gfx::Size GetInitialSizeFromOptions(
-      const gin_helper::Dictionary& options);
+  [[nodiscard]] gfx::Size GetInitialSizeFromOptions(
+      const gin_helper::Dictionary& options) const;
+
+  // Offscreen windows render at their own scale factor rather than the
+  // display's. Re-clamps the current size if it no longer fits.
+  void SetOffscreenScaleFactor(float scale_factor);
 
   [[nodiscard]] gfx::Size GetContentMinimumSize() const;
   [[nodiscard]] gfx::Size GetContentMaximumSize() const;
@@ -502,10 +515,6 @@ class NativeWindow : public views::WidgetDelegate {
 
   [[nodiscard]] bool transparent() const { return transparent_; }
 
-  [[nodiscard]] bool enable_larger_than_screen() const {
-    return enable_larger_than_screen_;
-  }
-
   virtual void OnTitleChanged() {}
 
   // Converts between content bounds and window bounds.
@@ -569,6 +578,9 @@ class NativeWindow : public views::WidgetDelegate {
 
   // Whether window can be resized larger than screen.
   const bool enable_larger_than_screen_;
+
+  // The scale factor an offscreen window renders at, 0 when not offscreen.
+  float offscreen_scale_factor_ = 0.0f;
 
   // Is this a modal window.
   const bool is_modal_;

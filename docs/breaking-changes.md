@@ -84,15 +84,17 @@ win.webContents.on('frame-created', (event, { frame }) => {
 
 ### Behavior Changed: window sizes are capped below the GPU limit
 
-Window sizes are now clamped to the maximum supported window size: 16128
-physical pixels per side, divided by the highest scale factor among the
-attached displays (16128 at 1x, 8064 at 2x). Larger windows crash Chromium's
-GPU compositor. This applies to `win.setSize`, `win.setContentSize`,
-`win.setBounds`, `win.setContentBounds`, `win.setMaximumSize`, the `width`,
-`height`, `maxWidth` and `maxHeight` constructor options, `window.open()`
-`innerWidth`/`innerHeight` features, `window.resizeTo()` and the DevTools
-protocol's `Browser.setWindowBounds`. It also applies with
-`enableLargerThanScreen: true` and to offscreen windows.
+A window's outer size, frame included, is now clamped to the maximum
+supported window size: 16384 physical pixels divided by the highest scale
+factor the window can render at, minus 128 for shadows (16256 at 1x, 8064 at
+2x). Offscreen windows use their `deviceScaleFactor`. Larger windows crash
+Chromium's GPU compositor. This applies to every programmatic resize, including
+`win.setSize`, `win.setContentSize`, `win.setBounds`, `win.setContentBounds`,
+`window.resizeTo()` and the DevTools protocol's `Browser.setWindowBounds`, as
+well as `win.setMinimumSize`, `win.setMaximumSize` and the `width`, `height`,
+`minWidth`, `minHeight`, `maxWidth` and `maxHeight` constructor options. It
+also applies with `enableLargerThanScreen: true`, which now limits user
+resizes to the same size on macOS too.
 
 Oversized values are no longer passed through to the OS. They are clamped
 without throwing, and a `WindowSizeClamped` process warning is emitted. Apps that size windows past

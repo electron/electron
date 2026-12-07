@@ -110,6 +110,10 @@ BrowserWindow::BrowserWindow(gin::Arguments* args,
   window()->GetContentsView()->AddChildViewAt(web_contents_view->view(), 0);
   window()->GetContentsView()->DeprecatedLayoutImmediately();
 
+  if (web_contents->IsOffScreen())
+    window()->SetOffscreenScaleFactor(
+        web_contents->offscreen_device_scale_factor());
+
   // Init window after everything has been setup.
   window()->InitFromOptions(options);
 }
@@ -144,10 +148,7 @@ void BrowserWindow::WebContentsDestroyed() {
 void BrowserWindow::OnSetContentBounds(const gfx::Rect& rect) {
   // window.resizeTo(...)
   // window.moveTo(...)
-  gfx::Rect bounds = rect;
-  bounds.set_size(
-      NativeWindow::ClampToMaxWindowSize("window.resizeTo()", rect.size()));
-  window()->SetBounds(bounds, false);
+  window()->SetBounds(rect, false);
 }
 
 void BrowserWindow::OnActivateContents() {

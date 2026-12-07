@@ -456,8 +456,6 @@ NativeWindowViews::NativeWindowViews(const int32_t base_window_id,
       bounds.set_width(std::max(kMinSizeReqdBySpec, inner_width));
     if (inner_height)
       bounds.set_height(std::max(kMinSizeReqdBySpec, inner_height));
-    bounds.set_size(
-        ClampToMaxWindowSize("innerWidth/innerHeight options", bounds.size()));
   }
 
   gfx::Size size = bounds.size();
@@ -910,7 +908,9 @@ bool NativeWindowViews::IsFullscreen() const {
   return widget()->IsFullscreen();
 }
 
-void NativeWindowViews::SetBounds(const gfx::Rect& bounds, bool animate) {
+void NativeWindowViews::SetBounds(const gfx::Rect& requested_bounds,
+                                  bool animate) {
+  const gfx::Rect bounds = ClampWindowBounds(requested_bounds);
 #if BUILDFLAG(IS_WIN)
   if (is_moving_ || is_resizing_) {
     pending_bounds_change_ = bounds;

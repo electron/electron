@@ -759,7 +759,7 @@ Closes the currently open [Quick Look][quick-look] panel.
 
 Resizes and moves the window to the supplied bounds. Any properties that are not supplied will default to their current values.
 
-Width and height larger than the maximum supported window size (about 16,000 physical pixels, divided by the highest display scale factor) are clamped to it and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor.
+The window's outer width and height, frame included, are clamped to the maximum supported window size and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor. The limit is 16384 physical pixels divided by the highest scale factor the window can render at, minus 128 for shadows (16256 at 1x, 8064 at 2x).
 
 ```js
 const { BaseWindow } = require('electron')
@@ -806,7 +806,7 @@ See [Setting `backgroundColor`](browser-window.md#setting-the-backgroundcolor-pr
 Resizes and moves the window's client area (e.g. the web page) to
 the supplied bounds.
 
-Width and height larger than the maximum supported window size (about 16,000 physical pixels, divided by the highest display scale factor) are clamped to it and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor.
+The window's outer width and height, frame included, are clamped to the maximum supported window size and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor. The limit is 16384 physical pixels divided by the highest scale factor the window can render at, minus 128 for shadows (16256 at 1x, 8064 at 2x).
 
 #### `win.getContentBounds()`
 
@@ -837,7 +837,7 @@ Returns `boolean` - whether the window is enabled.
 
 Resizes the window to `width` and `height`. If `width` or `height` are below any set minimum size constraints the window will snap to its minimum size.
 
-Width and height larger than the maximum supported window size (about 16,000 physical pixels, divided by the highest display scale factor) are clamped to it and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor.
+The window's outer width and height, frame included, are clamped to the maximum supported window size and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor. The limit is 16384 physical pixels divided by the highest scale factor the window can render at, minus 128 for shadows (16256 at 1x, 8064 at 2x).
 
 #### `win.getSize()`
 
@@ -851,7 +851,7 @@ Returns `Integer[]` - Contains the window's width and height.
 
 Resizes the window's client area (e.g. the web page) to `width` and `height`.
 
-Width and height larger than the maximum supported window size (about 16,000 physical pixels, divided by the highest display scale factor) are clamped to it and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor.
+The window's outer width and height, frame included, are clamped to the maximum supported window size and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor. The limit is 16384 physical pixels divided by the highest scale factor the window can render at, minus 128 for shadows (16256 at 1x, 8064 at 2x).
 
 #### `win.getContentSize()`
 
@@ -864,6 +864,8 @@ Returns `Integer[]` - Contains the window's client area's width and height.
 
 Sets the minimum size of window to `width` and `height`.
 
+Width and height larger than the maximum supported window size are clamped to it, as with [`win.setSize`](#winsetsizewidth-height-animate).
+
 #### `win.getMinimumSize()`
 
 Returns `Integer[]` - Contains the window's minimum width and height.
@@ -875,7 +877,7 @@ Returns `Integer[]` - Contains the window's minimum width and height.
 
 Sets the maximum size of window to `width` and `height`.
 
-Width and height larger than the maximum supported window size (about 16,000 physical pixels, divided by the highest display scale factor) are clamped to it and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor.
+The window's outer width and height, frame included, are clamped to the maximum supported window size and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor. The limit is 16384 physical pixels divided by the highest scale factor the window can render at, minus 128 for shadows (16256 at 1x, 8064 at 2x).
 
 #### `win.getMaximumSize()`
 
