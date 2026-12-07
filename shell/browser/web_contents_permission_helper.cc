@@ -11,7 +11,6 @@
 #include "components/webrtc/media_stream_devices_controller.h"
 #include "content/browser/web_contents/web_contents_impl.h"  // nogncheck
 #include "content/public/browser/browser_context.h"
-#include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents_user_data.h"
@@ -220,7 +219,7 @@ WebContentsPermissionHelper::~WebContentsPermissionHelper() = default;
 
 void WebContentsPermissionHelper::RequestPermission(
     content::RenderFrameHost* requesting_frame,
-    blink::PermissionType permission,
+    PermissionType permission,
     base::OnceCallback<void(bool)> callback,
     bool user_gesture,
     base::DictValue details) {
@@ -228,15 +227,13 @@ void WebContentsPermissionHelper::RequestPermission(
       web_contents_->GetBrowserContext()->GetPermissionControllerDelegate());
   auto origin = requesting_frame->GetLastCommittedOrigin().GetURL();
   permission_manager->RequestPermissionWithDetails(
-      content::PermissionDescriptorUtil::
-          CreatePermissionDescriptorForPermissionType(permission),
-      requesting_frame, origin, user_gesture, std::move(details),
+      permission, requesting_frame, origin, user_gesture, std::move(details),
       base::BindOnce(&OnPermissionResponse, std::move(callback)));
 }
 
 bool WebContentsPermissionHelper::CheckPermission(
     content::RenderFrameHost* requesting_frame,
-    blink::PermissionType permission,
+    PermissionType permission,
     base::DictValue details) const {
   auto* permission_manager = static_cast<ElectronPermissionManager*>(
       web_contents_->GetBrowserContext()->GetPermissionControllerDelegate());
@@ -248,8 +245,7 @@ bool WebContentsPermissionHelper::CheckPermission(
 void WebContentsPermissionHelper::RequestFullscreenPermission(
     content::RenderFrameHost* requesting_frame,
     base::OnceCallback<void(bool)> callback) {
-  RequestPermission(requesting_frame,
-                    blink::PermissionType::ELECTRON_FULLSCREEN,
+  RequestPermission(requesting_frame, ElectronPermissionType::kFullscreen,
                     std::move(callback));
 }
 
@@ -345,15 +341,12 @@ void WebContentsPermissionHelper::RequestOpenExternalPermission(
     auto* permission_manager = static_cast<ElectronPermissionManager*>(
         web_contents_->GetBrowserContext()->GetPermissionControllerDelegate());
     permission_manager->RequestPermissionWithDetails(
-        content::PermissionDescriptorUtil::
-            CreatePermissionDescriptorForPermissionType(
-                blink::PermissionType::OPEN_EXTERNAL),
-        requesting_frame, requester->origin.GetURL(), user_gesture,
-        std::move(details),
+        ElectronPermissionType::kOpenExternal, requesting_frame,
+        requester->origin.GetURL(), user_gesture, std::move(details),
         base::BindOnce(&OnPermissionResponse, std::move(callback)));
     return;
   }
-  RequestPermission(requesting_frame, blink::PermissionType::OPEN_EXTERNAL,
+  RequestPermission(requesting_frame, ElectronPermissionType::kOpenExternal,
                     std::move(callback), user_gesture, std::move(details));
 }
 
@@ -375,7 +368,7 @@ bool WebContentsPermissionHelper::CheckSerialAccessPermission(
   base::DictValue details;
   details.Set("securityOrigin",
               requesting_frame->GetLastCommittedOrigin().GetURL().spec());
-  return CheckPermission(requesting_frame, blink::PermissionType::SERIAL,
+  return CheckPermission(requesting_frame, ElectronPermissionType::kSerial,
                          std::move(details));
 }
 
