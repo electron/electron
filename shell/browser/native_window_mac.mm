@@ -212,9 +212,11 @@ NativeWindowMac::NativeWindowMac(const int32_t base_window_id,
   [window_ setEnableLargerThanScreen:enable_larger_than_screen()];
   if (enable_larger_than_screen()) {
     // constrainFrameRect: no longer keeps the window on screen, so give user
-    // resizes the same ceiling as programmatic ones.
+    // resizes the same ceiling as programmatic ones. Set it as a window size
+    // (NSWindow maxSize) so that a maximum the app sets later replaces it;
+    // a contentMaxSize would take precedence over that.
     const int max_dimension = GetMaxWindowDimension();
-    SetContentSizeConstraints(extensions::SizeConstraints(
+    SetSizeConstraints(extensions::SizeConstraints(
         gfx::Size(), gfx::Size(max_dimension, max_dimension)));
   }
 
