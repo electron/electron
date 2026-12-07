@@ -53,3 +53,25 @@ jobs:
           operations-per-run: 1750
           close-issue-message: >
             Unfortunately, without a way to reproduce this issue, we're unable to continue investigation. This issue has been closed and will not be monitored further. If you're able to provide a minimal test case that reproduces this issue on a [supported version of Electron](https://www.electronjs.org/docs/latest/tutorial/electron-timelines#timeline) please open a new issue and include instructions for reproducing the issue.
+  pending-need-info:
+    runs-on: ubuntu-latest
+    permissions: {}
+    if: ${{ always() && github.repository == 'electron/electron' }}
+    needs: pending-repro
+    steps:
+      - name: Generate GitHub App token
+        uses: electron/github-app-auth-action@5f70a3726af01b612f29aac96d05aa524389c9e9 # v2.1.0
+        id: generate-token
+        with:
+          creds: ${{ secrets.ISSUE_TRIAGE_GH_APP_CREDS }}
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # tag: v11.0.0
+        with:
+          repo-token: ${{ steps.generate-token.outputs.token }}
+          days-before-stale: -1
+          days-before-close: 10
+          remove-stale-when-updated: false
+          stale-issue-label: "blocked/need-info ❌"
+          stale-pr-label: not-a-real-label
+          operations-per-run: 1750
+          close-issue-message: >
+            Unfortunately, without the information we asked for, we're unable to continue investigation. This issue has been closed and will not be monitored further. If you're still experiencing this issue on a [supported version of Electron](https://www.electronjs.org/docs/latest/tutorial/electron-timelines#timeline), please open a new issue and include the requested information.
