@@ -47,7 +47,7 @@ module.exports = async (page, child, snapshotHelper, mode) => {
       const counts = {
         probes,
         ...countHeapSnapshotNodes(await readFile(snapshotPath), {
-          markers: { name: 'DetachedFrameCacheSentinel', type: 'object' },
+          markers: { name: 'DetachedFrameCacheSentinel', type: 'object', instancesOnly: true },
           objectTemplates: { name: 'system / ObjectTemplateInfo' },
           functionTemplates: { name: 'system / FunctionTemplateInfo' }
         })

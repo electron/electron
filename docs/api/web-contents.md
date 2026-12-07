@@ -839,7 +839,7 @@ Returns:
     `input-range`, `input-reset`, `input-search`, `input-submit`, `input-telephone`,
     `input-text`, `input-time`, `input-url`, `input-week`, `output`, `range-group`,
     `reset-button`, `select-list`, `select-multiple`, `select-one`,
-    `submit-button`, and `text-area`,
+    `submit-button`, and `text-area`.
   * `spellcheckEnabled` boolean - If the context is editable, whether or not spellchecking is enabled.
   * `menuSourceType` string - Input source that invoked the context menu.
     Can be `none`, `mouse`, `keyboard`, `touch`, `touchMenu`, `longPress`, `longTap`, `touchHandle`, `stylus`, `adjustSelection`, or `adjustSelectionReset`.
@@ -959,7 +959,7 @@ copying data between CPU and GPU memory, with Chromium's hardware acceleration s
 Only a limited number of textures can exist at the same time, so it's important that you call `texture.release()` as soon as you're done with the texture.
 By managing the texture lifecycle by yourself, you can safely pass the `texture.textureInfo` to other processes through IPC.
 
-More details can be found in the [offscreen rendering tutorial](../tutorial/offscreen-rendering.md). To learn about how to handle the texture in native code, refer to [offscreen rendering's code documentation.](../../shell/browser/osr/README.md).
+More details can be found in the [offscreen rendering tutorial](../tutorial/offscreen-rendering.md). To learn about how to handle the texture in native code, refer to [offscreen rendering's code documentation](../../shell/browser/osr/README.md).
 
 ```js
 const { BrowserWindow } = require('electron')
@@ -1020,7 +1020,7 @@ Returns:
 
 * `details` Event\<\>
   * `message` string - Message text
-  * `level` string - Message severity
+  * `level` string - Message severity.
     Possible values include `info`, `warning`, `error`, and `debug`.
   * `lineNumber` Integer - Line number in the log source
   * `sourceId` string - URL of the log source
@@ -1101,7 +1101,7 @@ Emitted when the [mainFrame](web-contents.md#contentsmainframe-readonly), an `<i
 Returns `Promise<void>` - the promise will resolve when the page has finished loading
 (see [`did-finish-load`](web-contents.md#event-did-finish-load)), and rejects
 if the page fails to load (see
-[`did-fail-load`](web-contents.md#event-did-fail-load)). A noop rejection handler is already attached, which avoids unhandled rejection errors. If the existing page has a beforeUnload handler, [`did-fail-load`](web-contents.md#event-did-fail-load) will be called unless [`will-prevent-unload`](web-contents.md#event-did-fail-load) is handled.
+[`did-fail-load`](web-contents.md#event-did-fail-load)). A noop rejection handler is already attached, which avoids unhandled rejection errors. If the existing page has a beforeUnload handler, [`did-fail-load`](web-contents.md#event-did-fail-load) will be called unless [`will-prevent-unload`](web-contents.md#event-will-prevent-unload) is handled.
 
 Loads the `url` in the window. The `url` must contain the protocol prefix,
 e.g. the `http://` or `file://`. If the load should bypass http cache then
@@ -2085,12 +2085,9 @@ just like [`postMessage`][], so prototype chains will not be
 included. Sending Functions, Promises, Symbols, WeakMaps, or WeakSets will
 throw an exception.
 
-:::warning
-
-Sending non-standard JavaScript types such as DOM objects or
-special Electron objects will throw an exception.
-
-:::
+> [!WARNING]
+> Sending non-standard JavaScript types such as DOM objects or
+> special Electron objects will throw an exception.
 
 For additional reading, refer to [Electron's IPC guide](../tutorial/ipc.md).
 
@@ -2419,6 +2416,39 @@ changes:
 
 Controls whether or not this WebContents will throttle animations and timers
 when the page becomes backgrounded. This also affects the Page Visibility API.
+
+#### `contents.getColorScheme()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/52438
+```
+-->
+
+Returns `string` - The preferred color scheme override. Can be `inherit`, `light`
+or `dark`. Defaults to `inherit` meaning that this `WebContents` will follow the
+value set by [`nativeTheme.themeSource`](native-theme.md#nativethemethemesource).
+
+#### `contents.setColorScheme([colorScheme])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/52438
+```
+-->
+
+* `colorScheme` string (optional) - Can be `inherit`, `light` or `dark`. Defaults
+  to `inherit` meaning that this `WebContents` will follow the value set by
+  [`nativeTheme.themeSource`](native-theme.md#nativethemethemesource).
+
+Overrides the preferred color scheme for this WebContents. Calling this method
+without `colorScheme`, or setting it to `inherit`, removes the override.
+
+The override affects CSS media queries such as `prefers-color-scheme` without
+changing the preferred color scheme of other WebContents instances. It persists
+across navigations.
 
 #### `contents.getType()`
 

@@ -536,6 +536,8 @@ Returns:
 
 This event will be emitted inside the primary instance of your application
 when a second instance has been executed and calls `app.requestSingleInstanceLock()`.
+An instance is considered a second instance if it shares the same user data directory
+(`app.getPath('userData')`) as the primary instance (and on Windows, the same executable name).
 
 `argv` is an Array of the second instance's command line arguments,
 and `workingDirectory` is its current working directory. Usually
@@ -961,7 +963,7 @@ const file = path.join(app.getPath('desktop'), 'foo.txt')
 app.addRecentDocument(file)
 
 const recents = app.getRecentDocuments()
-console.log(recents) // ['/path/to/desktop/foo.txt'}
+console.log(recents) // ['/path/to/desktop/foo.txt']
 ```
 
 ### `app.setAsDefaultProtocolClient(protocol[, path, args])`
@@ -1202,6 +1204,14 @@ I.e. This method returns `true` if your process is the primary instance of your
 application and your app should continue loading.  It returns `false` if your
 process should immediately quit as it has sent its parameters to another
 instance that has already acquired the lock.
+
+The single instance lock is scoped to the application's user data directory
+(`app.getPath('userData')`). Processes that share the same user data directory (and on
+Windows, the same executable name) will share the single instance lock. To run multiple
+independent instances of an application concurrently without triggering the single instance
+lock, set a different user data directory for each instance using
+[`app.setPath('userData', newPath)`](#appsetpathname-path) before calling
+`app.requestSingleInstanceLock()`.
 
 On macOS, the system enforces single instance automatically when users try to open
 a second instance of your app in Finder, and the `open-file` and `open-url`
@@ -1661,7 +1671,7 @@ Returns `boolean` - Whether the call succeeded.
 Sets the counter badge for current app. Setting the count to `0` will hide the
 badge.
 
-On macOS, it shows on the Dock icon. On Linux, it shows on docks and taskbars that support the LauncherEntry D-Bus API,
+On macOS, it shows on the Dock icon. On Linux, it shows on docks and taskbars that support the LauncherEntry D-Bus API.
 
 > [!NOTE]
 > On Linux, the badge is associated with the app's `.desktop` file, so

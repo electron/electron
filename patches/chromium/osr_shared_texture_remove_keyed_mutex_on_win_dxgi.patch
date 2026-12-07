@@ -11,10 +11,10 @@ For resolving complex conflict please pin @reitowo
 For more reason please see: https://crrev.com/c/5465148
 
 diff --git a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
-index 672860e5836521da6fdbd34832b7d3763443b32b..b851fd405ac77570d1e43b2099c96ab4a9fad3d7 100644
+index 0f055ee22a3acbc562ee6c58366a66fb23ab7302..d79a353f67a737522c9ce13ee28a4618ece3655a 100644
 --- a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
 +++ b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
-@@ -435,7 +435,8 @@ gfx::GpuMemoryBufferHandle D3DImageBackingFactory::CreateGpuMemoryBufferHandle(
+@@ -436,7 +436,8 @@ gfx::GpuMemoryBufferHandle D3DImageBackingFactory::CreateGpuMemoryBufferHandle(
    // so make sure that the usage is one that we support.
    DCHECK(usage == gfx::BufferUsage::GPU_READ ||
           usage == gfx::BufferUsage::SCANOUT ||
@@ -24,7 +24,7 @@ index 672860e5836521da6fdbd34832b7d3763443b32b..b851fd405ac77570d1e43b2099c96ab4
        << "Incorrect usage, usage=" << gfx::BufferUsageToString(usage);
  
    // Packed YUV formats cannot be bound as render targets.
-@@ -454,7 +455,10 @@ gfx::GpuMemoryBufferHandle D3DImageBackingFactory::CreateGpuMemoryBufferHandle(
+@@ -455,7 +456,10 @@ gfx::GpuMemoryBufferHandle D3DImageBackingFactory::CreateGpuMemoryBufferHandle(
                                 bind_flags,
                                 0,
                                 D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
@@ -37,10 +37,10 @@ index 672860e5836521da6fdbd34832b7d3763443b32b..b851fd405ac77570d1e43b2099c96ab4
    Microsoft::WRL::ComPtr<ID3D11Texture2D> d3d11_texture;
  
 diff --git a/media/gfx/renderable_mappable_shared_image_video_frame_pool.cc b/media/gfx/renderable_mappable_shared_image_video_frame_pool.cc
-index b5305162c8bb957e6195c4145ba158dbd382dc87..ff50a8cc80b2be4b248038f6a0e29d6627ab0bb0 100644
+index 9879f9c49ba5ed07c2a97060a89c6b1d6cae87c5..b464662dea81de5f10ac6599af39d35b040f04f1 100644
 --- a/media/gfx/renderable_mappable_shared_image_video_frame_pool.cc
 +++ b/media/gfx/renderable_mappable_shared_image_video_frame_pool.cc
-@@ -223,6 +223,24 @@ bool FrameResources::Initialize(VideoPixelFormat format,
+@@ -229,6 +229,24 @@ bool FrameResources::Initialize(VideoPixelFormat format,
    const gfx::Size coded_size =
        GetCodedSizeForVideoPixelFormat(format, visible_size_);
  
@@ -64,4 +64,4 @@ index b5305162c8bb957e6195c4145ba158dbd382dc87..ff50a8cc80b2be4b248038f6a0e29d66
 +
    gpu::SharedImageUsageSet usage =
  #if BUILDFLAG(IS_MAC)
-       gpu::SHARED_IMAGE_USAGE_MACOS_VIDEO_TOOLBOX |
+       gpu::SHARED_IMAGE_USAGE_VIDEO_ENCODE_ACCELERATOR |

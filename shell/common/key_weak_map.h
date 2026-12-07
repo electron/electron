@@ -21,7 +21,7 @@ class KeyWeakMap {
   KeyWeakMap() = default;
   ~KeyWeakMap() {
     for (auto& p : map_)
-      p.second.value.ClearWeak();
+      p.second.value.template ClearWeak<void>();
   }
 
   // disable copy
@@ -52,7 +52,7 @@ class KeyWeakMap {
   // Remove object with |key| in the WeakMap.
   void Remove(const K& key) {
     if (auto item = map_.extract(key))
-      item.mapped().value.ClearWeak();
+      item.mapped().value.template ClearWeak<void>();
   }
 
  private:

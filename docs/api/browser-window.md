@@ -286,7 +286,7 @@ Emitted when the window is minimized.
 
 > [!NOTE]
 > On Wayland, “minimized” is not currently a supported state. The minimize event will only fire when triggered by client-side decoration (e.g. clicking the minimize
-> button on a frameless window’s Window Control Overlay)
+> button on a frameless window’s Window Controls Overlay).
 
 #### Event: 'restore'
 
@@ -1283,7 +1283,7 @@ Captures a snapshot of the page within `rect`. Omitting `rect` will capture the 
 Returns `Promise<void>` - the promise will resolve when the page has finished loading
 (see [`did-finish-load`](web-contents.md#event-did-finish-load)), and rejects
 if the page fails to load (see
-[`did-fail-load`](web-contents.md#event-did-fail-load)). A noop rejection handler is already attached, which avoids unhandled rejection errors. If the existing page has a beforeUnload handler, [`did-fail-load`](web-contents.md#event-did-fail-load) will be called unless [`will-prevent-unload`](web-contents.md#event-did-fail-load) is handled.
+[`did-fail-load`](web-contents.md#event-did-fail-load)). A noop rejection handler is already attached, which avoids unhandled rejection errors. If the existing page has a beforeUnload handler, [`did-fail-load`](web-contents.md#event-did-fail-load) will be called unless [`will-prevent-unload`](web-contents.md#event-will-prevent-unload) is handled.
 
 Same as [`webContents.loadURL(url[, options])`](web-contents.md#contentsloadurlurl-options).
 
@@ -1507,7 +1507,7 @@ Sets the system accent color and highlighting of active window border.
 The `accentColor` parameter accepts the following values:
 
 * **Color string** - Like `true`, but sets a custom accent color using standard CSS color formats (Hex, RGB, RGBA, HSL, HSLA, or named colors). Alpha values in RGBA/HSLA formats are ignored and the color is treated as fully opaque.
-* **`true`** - Enable accent color highlighting for the window with the system accent color regardless of whether accent colors are enabled for windows in System `Settings.`
+* **`true`** - Enable accent color highlighting for the window with the system accent color regardless of whether accent colors are enabled for windows in System Settings.
 * **`false`** - Disable accent color highlighting for the window regardless of whether accent colors are currently enabled for windows in System Settings.
 * **`null`** - Reset window accent color behavior to follow behavior set in System Settings.
 
@@ -1632,7 +1632,7 @@ new input region is applied with the window's next frame.
 > On Windows, `forward: true` stops working temporarily when the active window is running at a
 > higher integrity level (e.g., elevated/Administrator) than your Electron app. Since Electron
 > typically runs at standard user privilege, this occurs when an elevated window—such as Task
-> Manager or an installer—takes focus. This is due to User Interface Privacy Isolation (UIPI).
+> Manager or an installer—takes focus. This is due to User Interface Privilege Isolation (UIPI).
 >
 > To work around it, your app must be run with Administrator privileges or configured with UIAccess
 > privileges (see the Background section under

@@ -6,10 +6,10 @@ Subject: feat: add support for embedder snapshot validation
 IsValid is not exposed despite being commented as for embedders, this exposes something that works for us.
 
 diff --git a/gin/v8_initializer.cc b/gin/v8_initializer.cc
-index cdbf8e04fb7d9bcc885419cf96c2948694681b28..3d7b968a0c997817bf33e00ad1c079ef302b49c5 100644
+index f1be5a82b9364bb9579c34437a44c0e8d7e79261..2b11a53bf13c3c42db104cdf336e4f7710cddac4 100644
 --- a/gin/v8_initializer.cc
 +++ b/gin/v8_initializer.cc
-@@ -103,11 +103,23 @@ bool GenerateEntropy(unsigned char* buffer, size_t amount) {
+@@ -107,11 +107,23 @@ bool GenerateEntropy(unsigned char* buffer, size_t amount) {
    return true;
  }
  
@@ -33,7 +33,7 @@ index cdbf8e04fb7d9bcc885419cf96c2948694681b28..3d7b968a0c997817bf33e00ad1c079ef
    } else {
      data->data = nullptr;
      data->raw_size = 0;
-@@ -273,6 +285,10 @@ constexpr std::string_view kV8FlagParam = "V8FlagParam";
+@@ -277,6 +289,10 @@ constexpr std::string_view kV8FlagParam = "V8FlagParam";
  
  }  // namespace
  

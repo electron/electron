@@ -6,23 +6,23 @@ Subject: feat: enable setting aspect ratio to 0
 Make SetAspectRatio accept 0 as valid input, which would reset to null.
 
 diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
-index 2affb76776f2ad67ef599d4642b3e244d621d2ec..d453e97872538869df96a86b36b75c2f5b668480 100644
+index 522bebe21044f86f23af006546757c0d4b285cdb..596e74cedcb1e96a932416140ca89a861dd62de0 100644
 --- a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
 +++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
-@@ -769,7 +769,7 @@ void DesktopWindowTreeHostWin::SetOpacity(float opacity) {
- void DesktopWindowTreeHostWin::SetAspectRatio(
-     const gfx::SizeF& aspect_ratio,
+@@ -776,7 +776,7 @@ void DesktopWindowTreeHostWin::SetAspectRatio(
      const gfx::Size& excluded_margin) {
--  CHECK(!aspect_ratio.IsEmpty(), base::NotFatalUntil::M163);
-+  CHECK_NE(aspect_ratio.height(), 0, base::NotFatalUntil::M163);
+   // TODO(crbug.com/586834802): CHECK-exclusion: Convert to a CHECK once we
+   // are confident it won't be triggered.
+-  DCHECK(!aspect_ratio.IsEmpty());
++  DCHECK_NE(aspect_ratio.height(), 0);
    message_handler_->SetAspectRatio(aspect_ratio.width() / aspect_ratio.height(),
                                     excluded_margin);
  }
 diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
-index 4a5681b9124e0f2a96d93ab0a6fcaf4460778541..b354d15b2ce3ff21aa8ea0f8b3f2455361b1e687 100644
+index 5c1a64a9a7e92ddee78bd024baa36733f5a9e18f..906b6296cdf727beaa99df8cfee66f2f5a74021e 100644
 --- a/ui/views/win/hwnd_message_handler.cc
 +++ b/ui/views/win/hwnd_message_handler.cc
-@@ -1195,8 +1195,11 @@ void HWNDMessageHandler::SetFullscreen(bool fullscreen,
+@@ -1204,8 +1204,11 @@ void HWNDMessageHandler::SetFullscreen(bool fullscreen,
  
  void HWNDMessageHandler::SetAspectRatio(float aspect_ratio,
                                          const gfx::Size& excluded_margin) {

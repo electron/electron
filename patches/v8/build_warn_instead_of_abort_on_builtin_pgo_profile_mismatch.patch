@@ -15,10 +15,10 @@ Rather than disabling builtins PGO entirely, warn and skip mismatched
 builtins so all other builtins still benefit from PGO.
 
 diff --git a/BUILD.gn b/BUILD.gn
-index f394a68a3401c203926c5bfff656ab220a4201c6..36d2948ce559b73226405a4aa237675c3100f636 100644
+index e5778b561ec5dc5f578fe09c1c72bef1443716ce..7ac450a66c70d4ea728f4ad446460e68402bea6f 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
-@@ -3364,9 +3364,11 @@ template("run_mksnapshot") {
+@@ -3401,9 +3401,11 @@ template("run_mksnapshot") {
          "--turbo-profiling-input",
          rebase_path(v8_builtins_profiling_log_file, root_build_dir),
  

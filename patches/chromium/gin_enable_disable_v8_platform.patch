@@ -41,7 +41,7 @@ index 3909e70dc1425c2cb02624f4b3017784a2ae6c9d..a57b92f02085d6392e6d9d0cc037df6b
    // Returns whether `Initialize` has already been invoked in the process.
    // Initialization is a one-way operation (i.e., this method cannot return
 diff --git a/gin/v8_initializer.cc b/gin/v8_initializer.cc
-index f63abadfc6f2fe614cd1656c02c760c7a6234518..cdbf8e04fb7d9bcc885419cf96c2948694681b28 100644
+index 87a0e906b78b8261d4e92ebbae5213093225c47c..f1be5a82b9364bb9579c34437a44c0e8d7e79261 100644
 --- a/gin/v8_initializer.cc
 +++ b/gin/v8_initializer.cc
 @@ -559,7 +559,8 @@ void SetFeatureFlags() {

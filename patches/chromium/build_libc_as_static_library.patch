@@ -7,10 +7,10 @@ Build libc++ as static library to compile and pass
 nan tests
 
 diff --git a/buildtools/third_party/libc++/BUILD.gn b/buildtools/third_party/libc++/BUILD.gn
-index a0a70ff6d5dea3199fe82c99e109b0ab580d936e..a4c3fd026943bea90a20d581ae9a4aa2b650f97c 100644
+index 6fdfb5c4faa3a4505df78a6643e44a76fa4b5e03..38e81faa3530ba53f85c8de9ab50e2da5a80480e 100644
 --- a/buildtools/third_party/libc++/BUILD.gn
 +++ b/buildtools/third_party/libc++/BUILD.gn
-@@ -421,6 +421,7 @@ target(libcxx_target_type, "libc++") {
+@@ -427,6 +427,7 @@ target(libcxx_target_type, "libc++") {
    # need to explicitly depend on libc++.
    visibility = [
      "//build/config:common_deps",

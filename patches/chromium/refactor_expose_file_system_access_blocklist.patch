@@ -62,8 +62,11 @@ It also carries the DCHECK(path.IsAbsolute()) that replaced the
 CHECK(path.IsAbsolute(), base::NotFatalUntil::M161) at the top of
 ShouldBlockAccessToPath() in that version.
 
+As of 160.0.8191.0, it no longer carries the .mvn kBlockWrite suffix rule,
+which was removed upstream again in that version.
+
 diff --git a/chrome/browser/file_system_access/BUILD.gn b/chrome/browser/file_system_access/BUILD.gn
-index a72d5994e39d8f299eb8b297b7907a1327c0a307..a7bd2ac0e07286c65fab2c22183439e747eef8a9 100644
+index 2e671459229a00418da53e17a9cbb45359976207..b106705d887420b8cd67df0d5adaef01d5a22f04 100644
 --- a/chrome/browser/file_system_access/BUILD.gn
 +++ b/chrome/browser/file_system_access/BUILD.gn
 @@ -40,6 +40,7 @@ source_set("file_system_access") {
@@ -76,10 +79,10 @@ index a72d5994e39d8f299eb8b297b7907a1327c0a307..a7bd2ac0e07286c65fab2c22183439e7
      "file_system_access_permission_context_factory.cc",
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_blocklist.cc b/chrome/browser/file_system_access/chrome_file_system_access_blocklist.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..e67f6ef0bb4d3a9cba58b1243391ea0f4d532fc2
+index 0000000000000000000000000000000000000000..01ae23a3dd9234bb55ed137808074180f963de0c
 --- /dev/null
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_blocklist.cc
-@@ -0,0 +1,844 @@
+@@ -0,0 +1,839 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -417,11 +420,6 @@ index 0000000000000000000000000000000000000000..e67f6ef0bb4d3a9cba58b1243391ea0f
 +      // work. See crbug.com/465668234, crbug.com/553115714,
 +      // crbug.com/571913154, crbug.com/572269631, and crbug.com/577352729.
 +      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".git"),
-+                              BlockType::kBlockWrite),
-+      // Block write access to */.mvn, which holds Maven project and JVM
-+      // configuration (such as jvm.config, maven.config, and extensions.xml),
-+      // see crbug.com/578500839.
-+      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".mvn"),
 +                              BlockType::kBlockWrite),
 +#if BUILDFLAG(IS_WIN)
 +      // Some Windows specific directories to block, basically all apps, the
@@ -925,10 +923,10 @@ index 0000000000000000000000000000000000000000..e67f6ef0bb4d3a9cba58b1243391ea0f
 +  return true;
 +}
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-index c3b740a30161c47bc839cfd778672f44168846e8..1ba107efd4c53bc07fe464c8b563c8fc40dba0e6 100644
+index 4ad151eaa40beb0a0d90747d93e39e138324e1e9..3092feecaf9f77d8e1175f38e1d62b88010e30f9 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-@@ -268,503 +268,8 @@ void ShowFileSystemAccessDangerousFileDialogOnUIThread(
+@@ -269,483 +269,8 @@ void ShowFileSystemAccessDangerousFileDialogOnUIThread(
  }
  #endif
  
@@ -1232,11 +1230,6 @@ index c3b740a30161c47bc839cfd778672f44168846e8..1ba107efd4c53bc07fe464c8b563c8fc
 -      // crbug.com/571913154, crbug.com/572269631, and crbug.com/577352729.
 -      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".git"),
 -                              BlockType::kBlockWrite),
--      // Block write access to */.mvn, which holds Maven project and JVM
--      // configuration (such as jvm.config, maven.config, and extensions.xml),
--      // see crbug.com/578500839.
--      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".mvn"),
--                              BlockType::kBlockWrite),
 -#if BUILDFLAG(IS_WIN)
 -      // Some Windows specific directories to block, basically all apps, the
 -      // operating system itself, as well as configuration data for apps.
@@ -1414,6 +1407,13 @@ index c3b740a30161c47bc839cfd778672f44168846e8..1ba107efd4c53bc07fe464c8b563c8fc
 -  return block_path_rules;
 -}
 -
+ // Match case aliases conservatively when revoking grants, as for removals.
+ // This may also revoke a distinct case-variant path on a case-sensitive volume.
+ bool IsSamePathIgnoreCase(const base::FilePath& first,
+@@ -754,21 +279,6 @@ bool IsSamePathIgnoreCase(const base::FilePath& first,
+                             base::FilePath::CompareEqualIgnoreCase);
+ }
+ 
 -// Returns true if `child_components` is the same as or a descendant of
 -// `parent_components`, ignoring case differences.
 -bool IsPathOrDescendantIgnoreCase(
@@ -1432,14 +1432,14 @@ index c3b740a30161c47bc839cfd778672f44168846e8..1ba107efd4c53bc07fe464c8b563c8fc
  // Returns true if `child_path` is the same as or a descendant of
  // `parent_path`, ignoring case differences. Unlike
  // `base::FilePath::IsParent()`, this handles case-variant paths returned by
-@@ -777,311 +282,17 @@ bool IsPathOrDescendantIgnoreCase(
+@@ -781,311 +291,17 @@ bool IsPathOrDescendantIgnoreCase(
    if (child_path == parent_path || parent_path.IsParent(child_path)) {
      return true;
    }
 -  return IsPathOrDescendantIgnoreCase(parent_components,
 -                                      child_path.GetComponents());
 -}
--
+ 
 -// Returns true if `parent_components` is a strict parent of
 -// `child_components`, ignoring case differences.
 -bool IsParentIgnoreCase(
@@ -1727,7 +1727,7 @@ index c3b740a30161c47bc839cfd778672f44168846e8..1ba107efd4c53bc07fe464c8b563c8fc
 -            << nearest_ancestor << " and it's kDontBlockChildren";
 -    return false;
 -  }
- 
+-
 -  // The path we're checking is a file, and the nearest ancestor only blocks
 -  // access to directories. Grant access.
 -  if (handle_type == HandleType::kFile &&
@@ -1752,7 +1752,7 @@ index c3b740a30161c47bc839cfd778672f44168846e8..1ba107efd4c53bc07fe464c8b563c8fc
  
  #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
-index 7d3717f7b19f24e119455f16aff715aedc09090f..8d4df6fe93be99b23ae82816e4a76d2cb6b0c658 100644
+index 8f311ec5b6c991876a86fada9dbf78e7e93b8485..0c8d9a42603bc9a2d0d8ca4549e38e1201087ae9 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
 @@ -246,6 +246,31 @@ class ChromeFileSystemAccessPermissionContext

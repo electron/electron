@@ -10,10 +10,10 @@ DidCreateScriptContext is called, not all JS APIs are available in the
 context, which can cause some preload scripts to trip.
 
 diff --git a/content/public/renderer/render_frame_observer.h b/content/public/renderer/render_frame_observer.h
-index d2beb13d3815420b32a8d4b96fdc0e4716cf2806..f6c11e23c70488d8c008c9fcefb2d8bcd8a85834 100644
+index 68ee7310c13c66e410d18e1263c7f2cbc3ba9968..ab30fc1f581de817d7251fdf9e22d75c2122ffda 100644
 --- a/content/public/renderer/render_frame_observer.h
 +++ b/content/public/renderer/render_frame_observer.h
-@@ -134,6 +134,8 @@ class CONTENT_EXPORT RenderFrameObserver {
+@@ -115,6 +115,8 @@ class CONTENT_EXPORT RenderFrameObserver {
    virtual void DidHandleOnloadEvents() {}
    virtual void DidCreateScriptContext(v8::Local<v8::Context> context,
                                        int32_t world_id) {}
@@ -23,10 +23,10 @@ index d2beb13d3815420b32a8d4b96fdc0e4716cf2806..f6c11e23c70488d8c008c9fcefb2d8bc
                                          int32_t world_id) {}
    virtual void DidClearWindowObject() {}
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index 517a3e83b6810d15e98e2c8582feacdb4b8a5f4e..7b791c4e0182ee0fcec98001d52fa26c8813d34e 100644
+index cd10d77e4600d3caeab59c2c1694db8dab048ce0..987595268f40a8601cf2b32913099d5065746244 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -5000,6 +5000,13 @@ void RenderFrameImpl::DidCreateScriptContext(v8::Local<v8::Context> context,
+@@ -4616,6 +4616,13 @@ void RenderFrameImpl::DidCreateScriptContext(v8::Local<v8::Context> context,
    }
  }
  
@@ -41,11 +41,11 @@ index 517a3e83b6810d15e98e2c8582feacdb4b8a5f4e..7b791c4e0182ee0fcec98001d52fa26c
                                                 int world_id) {
    for (auto& observer : observers_) {
 diff --git a/content/renderer/render_frame_impl.h b/content/renderer/render_frame_impl.h
-index bd7bc3a401a4048b9149f9d871711e3f5f97a4c2..7273425ab00447544e44a8dbe34a259fe85399f4 100644
+index 257b75c2ba787cd41d9d80a1e475c4201bd25e07..5b93a99bd56241d4422c1ce23e025f4930f7fb2e 100644
 --- a/content/renderer/render_frame_impl.h
 +++ b/content/renderer/render_frame_impl.h
-@@ -620,6 +620,8 @@ class CONTENT_EXPORT RenderFrameImpl
-       uint64_t performance_timeline_navigation_id) override;
+@@ -561,6 +561,8 @@ class CONTENT_EXPORT RenderFrameImpl
+   void OnLargeStickyAdDetected() override;
    void DidCreateScriptContext(v8::Local<v8::Context> context,
                                int world_id) override;
 +  void DidInstallConditionalFeatures(v8::Local<v8::Context> context,
@@ -54,10 +54,10 @@ index bd7bc3a401a4048b9149f9d871711e3f5f97a4c2..7273425ab00447544e44a8dbe34a259f
                                  int world_id) override;
    void DidChangeScrollOffset(blink::mojom::ScrollType) override;
 diff --git a/third_party/blink/public/web/web_local_frame_client.h b/third_party/blink/public/web/web_local_frame_client.h
-index e785108d3a666f0a0dd3ed80792d9f7263590475..604cc3b09972843ba999660f3189fafbde34758e 100644
+index 6971dd0d32daba84d4f3be66c212d825100da59c..6de9878eeda9b8c02df32ecfe0b0f8a1aeca19fa 100644
 --- a/third_party/blink/public/web/web_local_frame_client.h
 +++ b/third_party/blink/public/web/web_local_frame_client.h
-@@ -677,6 +677,9 @@ class BLINK_EXPORT WebLocalFrameClient {
+@@ -532,6 +532,9 @@ class BLINK_EXPORT WebLocalFrameClient {
    virtual void DidCreateScriptContext(v8::Local<v8::Context>,
                                        int32_t world_id) {}
  
@@ -68,10 +68,10 @@ index e785108d3a666f0a0dd3ed80792d9f7263590475..604cc3b09972843ba999660f3189fafb
    virtual void WillReleaseScriptContext(v8::Local<v8::Context>,
                                          int32_t world_id) {}
 diff --git a/third_party/blink/renderer/bindings/core/v8/local_window_proxy.cc b/third_party/blink/renderer/bindings/core/v8/local_window_proxy.cc
-index 57c48e2ca9a775ebb17b236dc7757efd2b0f460c..27586bd03af05294eb977a72052f2334c3d1aa61 100644
+index b5a48e7bf7fecb4cc1dc595b5d3a3048871caee2..a9bd6a6b94df4beea1227d727e30c91988fd986c 100644
 --- a/third_party/blink/renderer/bindings/core/v8/local_window_proxy.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/local_window_proxy.cc
-@@ -309,6 +309,7 @@ void LocalWindowProxy::Initialize() {
+@@ -321,6 +321,7 @@ void LocalWindowProxy::Initialize() {
    }
  
    InstallConditionalFeatures();
@@ -80,10 +80,10 @@ index 57c48e2ca9a775ebb17b236dc7757efd2b0f460c..27586bd03af05294eb977a72052f2334
    if (World().IsMainWorld()) {
      probe::DidCreateMainWorldContext(GetFrame());
 diff --git a/third_party/blink/renderer/core/frame/local_frame_client.h b/third_party/blink/renderer/core/frame/local_frame_client.h
-index db555faaa947b4d11c4b169782a3523bd7188f77..c55d152b5608c2e1b1377a3a77f0a3a0fe484d05 100644
+index fb0cfc9863bda9d1357753dabc5a7542838a4895..c4c2f3823cd6605fe23885db7f0cc9ace61577c3 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_client.h
 +++ b/third_party/blink/renderer/core/frame/local_frame_client.h
-@@ -316,6 +316,8 @@ class CORE_EXPORT LocalFrameClient : public FrameClient {
+@@ -315,6 +315,8 @@ class CORE_EXPORT LocalFrameClient : public FrameClient {
  
    virtual void DidCreateScriptContext(v8::Local<v8::Context>,
                                        int32_t world_id) = 0;
@@ -93,10 +93,10 @@ index db555faaa947b4d11c4b169782a3523bd7188f77..c55d152b5608c2e1b1377a3a77f0a3a0
                                          int32_t world_id) = 0;
  
 diff --git a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
-index 4c2032b2e7f83308e36ea7920c917fbb582860a4..a2c7cb2e37b793976163db66017a17c6cd2c37cf 100644
+index 4ca7a7f004a35be43f94afd242fe9605db4614ec..8dc246f4088197d95f045d3a5eb5dd6daff54cd9 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
-@@ -302,6 +302,13 @@ void LocalFrameClientImpl::DidCreateScriptContext(
+@@ -301,6 +301,13 @@ void LocalFrameClientImpl::DidCreateScriptContext(
    }
  }
  
@@ -111,7 +111,7 @@ index 4c2032b2e7f83308e36ea7920c917fbb582860a4..a2c7cb2e37b793976163db66017a17c6
      v8::Local<v8::Context> context,
      int32_t world_id) {
 diff --git a/third_party/blink/renderer/core/frame/local_frame_client_impl.h b/third_party/blink/renderer/core/frame/local_frame_client_impl.h
-index 5176cb6d748602985c7a367f69370d57f5c0ca9e..8a3868cdc379e0537c6df1bff850345851cdec7c 100644
+index c4959ccb2a9a26a652cadb4f8d84506f787ea688..98735fadec5d0c10cb6ff2dbfc887253c169c43c 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_client_impl.h
 +++ b/third_party/blink/renderer/core/frame/local_frame_client_impl.h
 @@ -78,6 +78,8 @@ class CORE_EXPORT LocalFrameClientImpl final : public LocalFrameClient {
@@ -124,10 +124,10 @@ index 5176cb6d748602985c7a367f69370d57f5c0ca9e..8a3868cdc379e0537c6df1bff8503458
                                  int32_t world_id) override;
  
 diff --git a/third_party/blink/renderer/core/loader/empty_clients.h b/third_party/blink/renderer/core/loader/empty_clients.h
-index 2cb3272bbb8d1bb6e80d489834fff7f1866602bc..f09e8d96f451dba5f75609522b039d4c4c2c6eab 100644
+index 0f694197164dda43f30a6af663fba9b8bd308308..407ca7bf7bbeeda86d84e61d354ac7bb0e05a3d1 100644
 --- a/third_party/blink/renderer/core/loader/empty_clients.h
 +++ b/third_party/blink/renderer/core/loader/empty_clients.h
-@@ -426,6 +426,8 @@ class CORE_EXPORT EmptyLocalFrameClient : public LocalFrameClient {
+@@ -423,6 +423,8 @@ class CORE_EXPORT EmptyLocalFrameClient : public LocalFrameClient {
  
    void DidCreateScriptContext(v8::Local<v8::Context>,
                                int32_t world_id) override {}

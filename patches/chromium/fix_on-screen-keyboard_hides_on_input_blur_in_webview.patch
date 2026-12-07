@@ -9,10 +9,10 @@ focus node change via TextInputManager.
 chromium-bug: https://crbug.com/1369605
 
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index e1990bb185888fc37ba6a82621959206a1e07eca..4eb9c18f205c812104f88fb1f624e61f7f747c46 100644
+index 3cc9b5c7fe0bb616008eaab7022247e460eb3d29..affa745624063acb43d2b0a0e7c2dd8b64bfe0c5 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
-@@ -3985,6 +3985,12 @@ void RenderWidgetHostViewAura::OnTextSelectionChanged(
+@@ -4141,6 +4141,12 @@ void RenderWidgetHostViewAura::FlushPendingSelectionClipboard() {
    }
  }
  
@@ -26,20 +26,20 @@ index e1990bb185888fc37ba6a82621959206a1e07eca..4eb9c18f205c812104f88fb1f624e61f
      RenderWidgetHostViewAura* popup_child_host_view) {
    popup_child_host_view_ = popup_child_host_view;
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.h b/content/browser/renderer_host/render_widget_host_view_aura.h
-index 53685063813f7dc8d464e3533dc4efa2e5f0080e..a720e921a5160d20540c26ff8fef4e11880c946b 100644
+index c000652e93c27614b5db4c69fc4902ca9088bba7..d75ed0fe6fd4b96ead44746a09a43666cc231da7 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.h
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.h
-@@ -702,6 +702,8 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
+@@ -703,6 +703,8 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
        RenderWidgetHostViewBase* updated_view) override;
    void OnTextSelectionChanged(TextInputManager* text_input_mangager,
                                RenderWidgetHostViewBase* updated_view) override;
 +  void OnFocusedInputElementChanged(TextInputManager* text_input_manager,
 +                                    RenderWidgetHostViewBase* view) override;
  
-   // Detaches |this| from the input method object.
-   // is_removed flag is true if this is called while the window is
+   // Writes the selection deferred during a mouse drag, if any, to the
+   // selection clipboard.
 diff --git a/content/browser/renderer_host/text_input_manager.cc b/content/browser/renderer_host/text_input_manager.cc
-index d9dce6e43b7ecb6915caa4df6c4fe37ba268f3a3..a7ee49cde166d8688ad4aca6a3d0e95f8b7bd118 100644
+index d58a47627fd805d3c7d8530b6fa67e50692baac2..16b776dcc232fb3c6bdb62e37013a358cf6f6114 100644
 --- a/content/browser/renderer_host/text_input_manager.cc
 +++ b/content/browser/renderer_host/text_input_manager.cc
 @@ -270,6 +270,7 @@ void TextInputManager::UpdateTextInputState(
@@ -50,7 +50,7 @@ index d9dce6e43b7ecb6915caa4df6c4fe37ba268f3a3..a7ee49cde166d8688ad4aca6a3d0e95f
      // We reached here because an IPC is received to reset the TextInputState
      // for |view|. But |view| != |active_view_|, which means that either another
      // view has become active or we have already cleared |active_view_| (e.g.,
-@@ -701,6 +702,12 @@ void TextInputManager::NotifyObserversAboutInputStateUpdate(
+@@ -713,6 +714,12 @@ void TextInputManager::NotifyObserversAboutInputStateUpdate(
      observer.OnUpdateTextInputStateCalled(this, updated_view, did_update_state);
  }
  
@@ -64,7 +64,7 @@ index d9dce6e43b7ecb6915caa4df6c4fe37ba268f3a3..a7ee49cde166d8688ad4aca6a3d0e95f
  
  TextInputManager::ViewState::~ViewState() = default;
 diff --git a/content/browser/renderer_host/text_input_manager.h b/content/browser/renderer_host/text_input_manager.h
-index d0927b7818dfd458504e406987b15c6dddce982a..5c2bbe356a3f18360f79c9e1bf5e547dc363d3c4 100644
+index 8fe220e7c3956d9dfaed030314023f6e956c4e85..89d0f7ae60ef62acea14d3475168fda4de0d03d6 100644
 --- a/content/browser/renderer_host/text_input_manager.h
 +++ b/content/browser/renderer_host/text_input_manager.h
 @@ -70,6 +70,10 @@ class CONTENT_EXPORT TextInputManager {
@@ -78,7 +78,7 @@ index d0927b7818dfd458504e406987b15c6dddce982a..5c2bbe356a3f18360f79c9e1bf5e547d
    };
  
    // Text selection bounds.
-@@ -346,6 +350,7 @@ class CONTENT_EXPORT TextInputManager {
+@@ -348,6 +352,7 @@ class CONTENT_EXPORT TextInputManager {
  
    void NotifyObserversAboutInputStateUpdate(RenderWidgetHostViewBase* view,
                                              bool did_update_state);
@@ -87,10 +87,10 @@ index d0927b7818dfd458504e406987b15c6dddce982a..5c2bbe356a3f18360f79c9e1bf5e547d
    // The view with active text input state, i.e., a focused <input> element.
    // It will be nullptr if no such view exists. Note that the active view
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 79e6841c86daa01fa57247f9a6c32ab603e93446..045cdb327cfb80b18680b0754945d9a823b3534c 100644
+index 07acec45fbbe4efb70082e5ee0c6cc09e5ed974d..616a73792127d2cabb1f1471ac49246a37567b5b 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -11456,7 +11456,7 @@ void WebContentsImpl::OnFocusedElementChangedInFrame(
+@@ -11465,7 +11465,7 @@ void WebContentsImpl::OnFocusedElementChangedInFrame(
      return;
    }
    RenderWidgetHostViewBase* root_view =
