@@ -1,17 +1,27 @@
 // Snapshots issue and pull request metrics for the public, non-archived,
-// non-fork repositories in the electron GitHub org and submits them to Datadog. Run hourly by .github/workflows/github-metrics.yml.
+// non-fork repositories in the electron GitHub org and submits them to
+// Datadog. Run hourly by .github/workflows/github-metrics.yml.
 //
 // Gauges (timestamped at run time, one series per repo and tag combination
-// that has at least one item):
+// that has at least one item, plus zero-valued series described below):
 //   electron.github.issues.open            tags: age, author_type
 //   electron.github.issues.open_by_label   tags: label (an item counts once per allowlisted label)
 //   electron.github.prs.open               tags: age, author_type, draft
 //   electron.github.prs.open_by_label      tags: label, draft
 //   electron.github.prs.awaiting_review    tags: age, author_type (open, non-draft, no reviews yet)
-// Counts for the previous full UTC hour (interval 3600):
+// So that gauges fall to 0 instead of going stale, every repo also gets a
+// zero-valued series tagged only with repo for each gauge, and one per label
+// for issues.open_by_label. A full cross product of every tag would be
+// thousands of series.
+//
+// Counts for the previous full UTC hour, timestamped at run time because
+// Datadog drops points more than an hour old (interval 3600):
 //   electron.github.issues.opened / electron.github.issues.closed   tags: author_type
 //   electron.github.prs.opened / electron.github.prs.merged         tags: author_type
 // Every series is also tagged with repo (owner/name).
+//
+// A repo listing or search that still fails after retries is skipped with a
+// warning; everything else is still submitted and the script exits non-zero.
 //
 // Without DD_API_KEY the series are printed instead of submitted.
 
@@ -46,6 +56,8 @@ const LABEL_TAGS = new Map([
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
+const MAX_RETRIES = 2;
+
 let githubRequestCount = 0;
 
 // Seconds to wait before retrying a rate-limited response, or undefined when
@@ -65,7 +77,9 @@ function rateLimitWait(response, body) {
   return seconds <= 120 ? Math.max(seconds, 1) : undefined;
 }
 
-async function githubGet(url, retried = false) {
+// Retries rate limits, 5xx responses and network errors up to MAX_RETRIES
+// times; anything else fails immediately.
+async function githubGet(url, attempt = 0) {
   githubRequestCount++;
   const headers = {
     Accept: 'application/vnd.github+json',
@@ -73,16 +87,28 @@ async function githubGet(url, retried = false) {
   };
   if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
 
-  const response = await fetch(url, { headers });
-  if (!response.ok) {
+  const backoff = 5 * 2 ** attempt;
+  let response;
+  let error;
+  let wait;
+  try {
+    response = await fetch(url, { headers });
+  } catch (err) {
+    error = err.message;
+    wait = backoff;
+  }
+  if (response && !response.ok) {
     const body = await response.text();
-    const wait = rateLimitWait(response, body);
-    if (wait !== undefined && !retried) {
-      console.warn(`GitHub rate limited ${url}; retrying once in ${Math.ceil(wait)}s`);
+    error = `${response.status} ${body}`;
+    wait = rateLimitWait(response, body) ?? (response.status >= 500 ? backoff : undefined);
+  }
+  if (error) {
+    if (wait !== undefined && attempt < MAX_RETRIES) {
+      console.warn(`GitHub request ${url} failed (${error.slice(0, 200)}); retrying in ${Math.ceil(wait)}s`);
       await setTimeout(wait * 1000);
-      return githubGet(url, true);
+      return githubGet(url, attempt + 1);
     }
-    throw new Error(`GitHub request ${url} failed: ${response.status} ${body}`);
+    throw new Error(`GitHub request ${url} failed: ${error}`);
   }
 
   const next = response.headers.get('link')?.match(/<([^>]+)>;\s*rel="next"/)?.[1];
@@ -108,15 +134,24 @@ async function listRepos() {
 }
 
 // Search is capped at 1000 results per query, which the hourly windows and
-// the awaiting-review queries stay well under.
-async function searchIssues(query) {
+// the awaiting-review queries stay well under. A search that times out still
+// returns 200 with `incomplete_results`, so retry it once and then fail rather
+// than publish an undercount.
+async function searchIssues(query, retried = false) {
   const q = encodeURIComponent(`org:${ORG} ${query} is:public archived:false`);
   const url = `${GITHUB_API}/search/issues?q=${q}&per_page=100`;
   let totalCount;
+  let incomplete = false;
   const items = await githubGetAll(url, (data) => {
     totalCount = data.total_count;
+    incomplete ||= data.incomplete_results;
     return data.items;
   });
+  if (incomplete) {
+    if (retried) throw new Error(`Search "${query}" returned incomplete results twice`);
+    console.warn(`Search "${query}" returned incomplete results; retrying`);
+    return searchIssues(query, true);
+  }
   if (totalCount > 1000) {
     console.warn(`Search "${query}" matched ${totalCount} items; only the first 1000 were counted`);
   }
@@ -141,14 +176,19 @@ function labelTags(item) {
   return new Set(item.labels.map(({ name }) => LABEL_TAGS.get(name)).filter(Boolean));
 }
 
-// Accumulates item counts keyed by metric name and tag set, so only tag
-// combinations with at least one item become series.
+// Accumulates item counts keyed by metric name and tag set. Only tag
+// combinations that were added (with at least one item, or as an explicit
+// zero) become series.
 class Counter {
   counts = new Map();
 
-  add(metric, tags) {
+  add(metric, tags, increment = 1) {
     const key = JSON.stringify([metric, tags]);
-    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+    this.counts.set(key, (this.counts.get(key) ?? 0) + increment);
+  }
+
+  addZero(metric, tags) {
+    this.add(metric, tags, 0);
   }
 
   toSeries(type, timestamp, interval) {
@@ -170,11 +210,19 @@ function repoFromItem(item) {
 }
 
 async function collectOpenItems(repo, gauges, now) {
-  if (repo.open_issues_count === 0) return;
-
-  // The issues endpoint returns both issues and pull requests.
-  const items = await githubGetAll(`${GITHUB_API}/repos/${repo.full_name}/issues?state=open&per_page=100`);
+  // The issues endpoint returns both issues and pull requests. Fetch every
+  // page before touching `gauges` so a failure leaves no partial counts.
+  const items =
+    repo.open_issues_count === 0
+      ? []
+      : await githubGetAll(`${GITHUB_API}/repos/${repo.full_name}/issues?state=open&per_page=100`);
   const repoTag = `repo:${repo.full_name}`;
+  for (const metric of ['issues.open', 'prs.open', 'prs.open_by_label']) {
+    gauges.addZero(metric, [repoTag]);
+  }
+  for (const label of new Set(LABEL_TAGS.values())) {
+    gauges.addZero('issues.open_by_label', [repoTag, `label:${label}`]);
+  }
   for (const item of items) {
     const isPR = !!item.pull_request;
     const kind = isPR ? 'prs' : 'issues';
@@ -199,9 +247,21 @@ async function main() {
   const repoNames = new Set(repos.map((repo) => repo.full_name));
   console.log(`Found ${repos.length} public repos in ${ORG}`);
 
+  // Runs one collection step, turning a failure into a warning so the rest of
+  // the run's metrics are still submitted.
+  const failures = [];
+  const tryCollect = async (name, collect) => {
+    try {
+      await collect();
+    } catch (err) {
+      failures.push(name);
+      console.warn(`::warning title=GitHub Metrics::Skipped ${name}: ${err.message}`);
+    }
+  };
+
   const gauges = new Counter();
   for (const repo of repos) {
-    await collectOpenItems(repo, gauges, now);
+    await tryCollect(`open items for ${repo.full_name}`, () => collectOpenItems(repo, gauges, now));
   }
 
   // Search results can include forks; keep only the repos listed above.
@@ -226,32 +286,40 @@ async function main() {
 
   // Search requests run one at a time to stay clear of GitHub's secondary
   // rate limits on the search API.
-  for (const item of await searchInRepos('is:pr is:open draft:false review:none')) {
-    gauges.add('prs.awaiting_review', [
-      `repo:${repoFromItem(item)}`,
-      `age:${ageBucket(item, now)}`,
-      `author_type:${authorType(item)}`
-    ]);
-  }
-  for (const [metric, query] of hourlyQueries) {
-    for (const item of await searchInRepos(query)) {
-      counts.add(metric, [`repo:${repoFromItem(item)}`, `author_type:${authorType(item)}`]);
+  await tryCollect('prs.awaiting_review', async () => {
+    const items = await searchInRepos('is:pr is:open draft:false review:none');
+    for (const repo of repos) {
+      gauges.addZero('prs.awaiting_review', [`repo:${repo.full_name}`]);
     }
+    for (const item of items) {
+      gauges.add('prs.awaiting_review', [
+        `repo:${repoFromItem(item)}`,
+        `age:${ageBucket(item, now)}`,
+        `author_type:${authorType(item)}`
+      ]);
+    }
+  });
+  for (const [metric, query] of hourlyQueries) {
+    await tryCollect(metric, async () => {
+      for (const item of await searchInRepos(query)) {
+        counts.add(metric, [`repo:${repoFromItem(item)}`, `author_type:${authorType(item)}`]);
+      }
+    });
   }
 
-  const series = [
-    ...gauges.toSeries(GAUGE, timestamp),
-    ...counts.toSeries(COUNT, Math.floor(windowStart / 1000), HOUR_MS / 1000)
-  ];
+  const series = [...gauges.toSeries(GAUGE, timestamp), ...counts.toSeries(COUNT, timestamp, HOUR_MS / 1000)];
   console.log(`Collected ${series.length} series using ${githubRequestCount} GitHub API requests`);
 
   if (!process.env.DD_API_KEY) {
     console.log('DD_API_KEY is not set, printing series instead of submitting them');
     console.log(JSON.stringify(series, null, 2));
-    return;
+  } else {
+    await uploadSeriesToDatadog(series);
   }
 
-  await uploadSeriesToDatadog(series);
+  if (failures.length > 0) {
+    throw new Error(`Skipped ${failures.length} collection step(s): ${failures.join(', ')}`);
+  }
 }
 
 async function uploadSeriesToDatadog(series) {
