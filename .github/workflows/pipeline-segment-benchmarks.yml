@@ -199,9 +199,10 @@ jobs:
             "${args[@]}"
     # Same as pipeline-segment-pgo-collect.yml. The benchmarks run headless,
     # but windows left over the desktop still take the foreground and CPU.
+    # Windows PowerShell, because the garm runners have no pwsh.
     - name: Minimize Runner Terminal Window (win)
       if: ${{ inputs.target-platform == 'win' && steps.fetch.outputs.skip != 'true' }}
-      shell: pwsh
+      shell: powershell
       run: |
         Add-Type -Namespace ElectronCI -Name User32 -MemberDefinition @'
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
@@ -219,8 +220,10 @@ jobs:
             }
           }
         }
+    # Only GitHub-hosted images stop at the first sign-in, and the action
+    # needs pwsh, which the garm runners don't have.
     - name: Dismiss first sign-in windows (win)
-      if: ${{ inputs.target-platform == 'win' && steps.fetch.outputs.skip != 'true' }}
+      if: ${{ inputs.target-platform == 'win' && !startsWith(inputs.runs-on, 'garm-') && steps.fetch.outputs.skip != 'true' }}
       timeout-minutes: 5
       # Best effort: let the benchmarks run even if the window stays up.
       continue-on-error: true
