@@ -115,11 +115,13 @@ function resultReader(failed: boolean, unreadable: string[]) {
 // crossbench invocation. A measure with fewer (or more) values than the
 // expected repetitions is dropped, so a run where some repetitions failed or
 // timed out can't bias the round's median.
+// Memory is only measured on Linux (crossbench's meminfo probe reads /proc).
 function collectInvocation(
   resultDir: string,
   suite: string,
   expectedCount: number | undefined,
-  failed = false
+  failed = false,
+  memory = process.platform === 'linux'
 ): { metrics: Record<string, number>; incomplete: string[] } {
   const metrics: Record<string, number> = {};
   const incomplete: string[] = [];
@@ -162,7 +164,7 @@ function collectInvocation(
         incomplete.push(`${suite}.${story} (crossbench reported errors)`);
         continue;
       }
-      for (const [measure, values] of Object.entries(storyMeasures(suite, story, storyDir, read))) {
+      for (const [measure, values] of Object.entries(storyMeasures(suite, story, storyDir, read, memory))) {
         const metric = `${suite}.${story}.${measure}`;
         if (values.length === 0) incomplete.push(`${metric} (no values)`);
         else if (complete(metric, values)) metrics[metric] = median(values);
@@ -253,10 +255,10 @@ const MEMORY_MEASURES = ['total_pss_mib', 'browser_pss_mib', 'renderer_pss_mib',
 // Measures each story of a page suite reports. A story that reports none of
 // them (for example after a Chromium roll renamed a trace event) is listed as
 // incomplete instead of disappearing from the results.
-function expectedMeasures(suite: string, story: string): string[] {
+function expectedMeasures(suite: string, story: string, memory: boolean): string[] {
   if (suite === 'trace') return story === 'resize' ? ['resize_median_ms', 'resize_p90_ms'] : ['fcp', 'lcp'];
   const measures = Object.keys(PERFORMANCE_ENTRIES[suite] ?? {});
-  return suite === 'loading' && story === 'first_load' ? [...measures, ...MEMORY_MEASURES] : measures;
+  return memory && suite === 'loading' && story === 'first_load' ? [...measures, ...MEMORY_MEASURES] : measures;
 }
 
 // Values per measure (one per repetition) for one story of a page suite.
@@ -264,10 +266,11 @@ function storyMeasures(
   suite: string,
   story: string,
   storyDir: string,
-  read: (file: string) => any
+  read: (file: string) => any,
+  memory: boolean
 ): Record<string, number[]> {
   const measures: Record<string, number[]> = Object.fromEntries(
-    expectedMeasures(suite, story).map((measure) => [measure, []])
+    expectedMeasures(suite, story, memory).map((measure) => [measure, []])
   );
   const add = (measure: string, value: unknown) => {
     if (isNumber(value) && measures[measure]) measures[measure].push(value);
@@ -339,7 +342,8 @@ export function collectSamples(resultsDir: string, metadata: RunMetadata): { sam
       path.join(resultsDir, invocation.dir),
       suite,
       expectedCountOf(invocation, metadata),
-      failed
+      failed,
+      metadata.platform === 'linux'
     );
     const reasons: string[] = [];
     if (failed) reasons.push(`crossbench exited with ${invocation.exitCode}, complete stories kept`);

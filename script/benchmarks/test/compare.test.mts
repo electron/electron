@@ -308,6 +308,15 @@ describe('loading measures', () => {
     assert.deepEqual(samples['loading.reload.lcp'].candidate, [320]);
   });
 
+  it('expects no memory measures outside Linux', () => {
+    const { dir, metadata } = writeLoadingResults('loading-win', { 'app-ready': [200, 220], 'app-lcp': [300, 340] });
+    const storyDir = path.join(dir, metadata.invocations[0].dir, 'chromium_candidate', 'stories', 'first_load');
+    for (const repetition of ['0', '1']) fs.rmSync(path.join(storyDir, repetition), { recursive: true });
+    const { samples, rejected } = collectSamples(dir, { ...metadata, platform: 'win32' });
+    assert.deepEqual(rejected, []);
+    assert.deepEqual(measures(samples, 'loading.first_load.'), ['app_ready', 'fcp', 'lcp', 'load_event_end']);
+  });
+
   it('reports a run that never marked app-ready', () => {
     const { dir, metadata } = writeLoadingResults('loading-no-ready', { 'app-lcp': [300, 340] });
     const { samples, rejected } = collectSamples(dir, metadata);
