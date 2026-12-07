@@ -142,10 +142,6 @@ node::Environment* CreateEnvironment(v8::Isolate* isolate,
                                      const std::vector<std::string>& exec_args,
                                      node::EnvironmentFlags::Flags env_flags,
                                      std::string_view process_type) {
-  // Electron exposes its own built-in modules through process._linkedBinding(),
-  // so exempt linked bindings from the permission model's --allow-addons gate.
-  env_flags = static_cast<node::EnvironmentFlags::Flags>(
-      env_flags | node::EnvironmentFlags::kNoAddonPermissionForLinkedBindings);
   v8::TryCatch try_catch{isolate};
   node::Environment* env = node::CreateEnvironment(isolate_data, context, args,
                                                    exec_args, env_flags);
