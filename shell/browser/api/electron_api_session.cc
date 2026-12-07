@@ -888,12 +888,12 @@ void Session::SetPermissionRequestHandler(v8::Local<v8::Value> val,
   }
   permission_manager->SetPermissionRequestHandler(base::BindRepeating(
       [](ElectronPermissionManager::RequestHandler* handler,
-         content::WebContents* web_contents,
-         blink::PermissionType permission_type,
+         content::WebContents* web_contents, PermissionType permission_type,
          ElectronPermissionManager::StatusCallback callback,
          const base::Value& details) {
 #if (BUILDFLAG(IS_MAC))
-        if (permission_type == blink::PermissionType::GEOLOCATION) {
+        if (permission_type ==
+            PermissionType{blink::PermissionType::GEOLOCATION}) {
           if (ElectronPermissionManager::
                   IsGeolocationDisabledViaCommandLine()) {
             auto original_callback = std::move(callback);
