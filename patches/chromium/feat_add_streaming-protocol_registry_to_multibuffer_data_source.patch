@@ -104,7 +104,7 @@ index 3de117a1b242c5881e7e94eb9b204ffa449c5623..e4450d8da26fda240f6e9b8dcce89475
    using InitializeCB = base::OnceCallback<void(bool)>;
    void Initialize(InitializeCB init_cb) override;
 diff --git a/third_party/blink/renderer/platform/media/resource_multi_buffer_data_provider.cc b/third_party/blink/renderer/platform/media/resource_multi_buffer_data_provider.cc
-index 19f1abf4958acf29ca9707a70f7fb32187eee09e..5a6eb602b2dc0d8cff2e20dfc114830b23386317 100644
+index 831acccf7390972b144fb04c692fde9091f5d631..0632f32b84ecd4e37709493bd37b5c673cc8c080 100644
 --- a/third_party/blink/renderer/platform/media/resource_multi_buffer_data_provider.cc
 +++ b/third_party/blink/renderer/platform/media/resource_multi_buffer_data_provider.cc
 @@ -8,6 +8,7 @@
@@ -123,7 +123,7 @@ index 19f1abf4958acf29ca9707a70f7fb32187eee09e..5a6eb602b2dc0d8cff2e20dfc114830b
  #include "third_party/blink/renderer/platform/media/resource_fetch_context.h"
  #include "third_party/blink/renderer/platform/media/url_index.h"
  #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
-@@ -543,6 +545,15 @@ void ResourceMultiBufferDataProvider::DidReceiveResponse(
+@@ -562,6 +564,15 @@ void ResourceMultiBufferDataProvider::DidReceiveResponse(
          return;  // "this" may be deleted now.
      }
    } else {

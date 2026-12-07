@@ -26,10 +26,10 @@ hook called before the new RenderFrame is created so it can be picked up
 by RenderFrameCreated() on the same call stack.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 06945c29cc54c673704d7b225db0c32ff3cc6233..efb47756ff35f58a924e408c60e535bd72b869d7 100644
+index f568dba5c0535a879d2990ed7484ccc2775ad994..92343b7be50d1b01e0ef20882830e292d08a0d13 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -11269,7 +11269,12 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11278,7 +11278,12 @@ void RenderFrameHostImpl::CreateNewWindow(
        new_main_rfh->GetSiteInstance()->browsing_instance_token(),
        delegate_->GetColorProviderColorMaps(),
        /*widget_screen_rect=*/std::nullopt,
@@ -148,10 +148,10 @@ index 7a0e8cbebdcd9614bf5f87035b4c4542348b2a87..86263f4e48f6e6637911e44f42126cb0
    // `outermost_origin` is only set if it is an extension scheme, otherwise
    // it will be null. It is null to avoid leaking unnecessary information into
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index 987595268f40a8601cf2b32913099d5065746244..fae8e6c5c648d4e73baec6b1f0b79d879375ac9d 100644
+index 262f71a15cb68425c8add94ce438fbdf17bf408b..0591176023aa772038fd4774b1e182b9eebd88d3 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -6760,6 +6760,14 @@ WebView* RenderFrameImpl::CreateNewWindow(
+@@ -6616,6 +6616,14 @@ WebView* RenderFrameImpl::CreateNewWindow(
      return nullptr;
    }
  

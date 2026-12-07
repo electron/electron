@@ -90,7 +90,7 @@ index 8af69cac78b7488d28f1f05ccb174793fe5148cd..9f74e511c263d147b5fbe81fe100d217
   private:
    const HWND hwnd_;
 diff --git a/components/viz/service/BUILD.gn b/components/viz/service/BUILD.gn
-index ab299965e4c24a0fd3ef120e996340c7266d0965..b162bc689c993528eec5bf1987d0aa019eb58e70 100644
+index 4eb8aad0994518dd1fcc045b533f5135e7c51b31..ebe6c87adc6747afb1e85ec6e3743ce6c6c489ad 100644
 --- a/components/viz/service/BUILD.gn
 +++ b/components/viz/service/BUILD.gn
 @@ -178,6 +178,8 @@ viz_component("service") {

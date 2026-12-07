@@ -2733,7 +2733,7 @@ describe('session module', { retry: 0 }, () => {
       session.registerLocalAIHandler(null);
       await expect(
         w.webContents.executeJavaScript('LanguageModel.create().catch(err => { throw err.message; })')
-      ).rejects.toThrow(/unable to create/);
+      ).rejects.toThrow(/model is not available/);
     });
 
     it('can re-register a new handler after clearing', async () => {
