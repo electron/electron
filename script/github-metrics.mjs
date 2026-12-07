@@ -8,20 +8,27 @@
 //   electron.github.issues.open_by_label   tags: label (an item counts once per allowlisted label)
 //   electron.github.prs.open               tags: age, author_type, draft
 //   electron.github.prs.open_by_label      tags: label, draft
-//   electron.github.prs.awaiting_review    tags: age, author_type (open, non-draft, no reviews yet)
+//   electron.github.prs.awaiting_review    tags: age, author_type
+//     Open, non-draft PRs with no submitted review from anyone other than the
+//     PR author or a bot. GitHub's `review:none` search narrows the
+//     candidates (a PR with an approval or change request already has a human
+//     review), then each candidate's reviews are checked, since `review:none`
+//     still matches PRs that only have comment reviews.
 // So that gauges fall to 0 instead of going stale, every repo also gets a
 // zero-valued series tagged only with repo for each gauge, and one per label
 // for issues.open_by_label. A full cross product of every tag would be
 // thousands of series.
 //
-// Counts for the previous full UTC hour, timestamped at run time because
-// Datadog drops points more than an hour old (interval 3600):
+// Counts for the previous full UTC hour, timestamped at the end of that hour
+// so a re-run overwrites its points instead of adding to them. Datadog drops
+// points more than an hour old, so a run must submit before the next hour
+// starts (interval 3600):
 //   electron.github.issues.opened / electron.github.issues.closed   tags: author_type
 //   electron.github.prs.opened / electron.github.prs.merged         tags: author_type
 // Every series is also tagged with repo (owner/name).
 //
-// A repo listing or search that still fails after retries is skipped with a
-// warning; everything else is still submitted and the script exits non-zero.
+// A repo listing, search or review lookup that still fails after retries is
+// skipped with a warning; everything else is still submitted and the script exits non-zero.
 //
 // Without DD_API_KEY the series are printed instead of submitted.
 
@@ -158,8 +165,12 @@ async function searchIssues(query, retried = false) {
   return items;
 }
 
+function isBot(user) {
+  return user?.type === 'Bot' || !!user?.login.endsWith('[bot]');
+}
+
 function authorType(item) {
-  if (item.user?.type === 'Bot') return 'bot';
+  if (isBot(item.user)) return 'bot';
   if (['OWNER', 'MEMBER', 'COLLABORATOR'].includes(item.author_association)) return 'member';
   return 'external';
 }
@@ -287,16 +298,22 @@ async function main() {
   // Search requests run one at a time to stay clear of GitHub's secondary
   // rate limits on the search API.
   await tryCollect('prs.awaiting_review', async () => {
-    const items = await searchInRepos('is:pr is:open draft:false review:none');
+    const candidates = await searchInRepos('is:pr is:open draft:false review:none');
     for (const repo of repos) {
       gauges.addZero('prs.awaiting_review', [`repo:${repo.full_name}`]);
     }
-    for (const item of items) {
-      gauges.add('prs.awaiting_review', [
-        `repo:${repoFromItem(item)}`,
-        `age:${ageBucket(item, now)}`,
-        `author_type:${authorType(item)}`
-      ]);
+    for (const item of candidates) {
+      const repo = repoFromItem(item);
+      await tryCollect(`reviews for ${repo}#${item.number}`, async () => {
+        const reviews = await githubGetAll(`${GITHUB_API}/repos/${repo}/pulls/${item.number}/reviews?per_page=100`);
+        const reviewed = reviews.some(({ user }) => user && user.login !== item.user?.login && !isBot(user));
+        if (reviewed) return;
+        gauges.add('prs.awaiting_review', [
+          `repo:${repo}`,
+          `age:${ageBucket(item, now)}`,
+          `author_type:${authorType(item)}`
+        ]);
+      });
     }
   });
   for (const [metric, query] of hourlyQueries) {
@@ -307,7 +324,12 @@ async function main() {
     });
   }
 
-  const series = [...gauges.toSeries(GAUGE, timestamp), ...counts.toSeries(COUNT, timestamp, HOUR_MS / 1000)];
+  // Stamped at the window's end so a re-run in the same hour overwrites the
+  // earlier points rather than adding to them.
+  const series = [
+    ...gauges.toSeries(GAUGE, timestamp),
+    ...counts.toSeries(COUNT, Math.floor(windowEnd / 1000), HOUR_MS / 1000)
+  ];
   console.log(`Collected ${series.length} series using ${githubRequestCount} GitHub API requests`);
 
   if (!process.env.DD_API_KEY) {
