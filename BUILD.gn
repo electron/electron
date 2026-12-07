@@ -1,3 +1,4 @@
+import("//build/config/clang/clang.gni")
 import("//build/config/locales.gni")
 import("//build/config/ui.gni")
 import("//build/config/win/manifest.gni")
@@ -2352,12 +2353,67 @@ group("node_headers") {
   public_deps = [ ":tar_node_headers" ]
 }
 
+_check_node_exports =
+    (is_linux || is_mac) && !is_component_build && !node_shared_libuv
+
+if (_check_node_exports) {
+  # Asserts that the binary native addons load against exports exactly the
+  # Node.js, Node-API and libuv ABI declared by the shipped node headers, so a
+  # build change cannot silently drop an addon symbol or leak Node.js
+  # internals into the addon ABI.
+  action("electron_node_exports_check") {
+    script = "build/check_node_exports.py"
+    if (is_mac) {
+      deps = [ ":electron_framework+link_nested" ]
+      _binary = get_label_info(":electron_framework_shared_library",
+                               "target_out_dir") +
+                "/electron_framework_shared_library/$electron_framework_name"
+      _platform = "mac"
+    } else {
+      deps = [ ":electron_app" ]
+      _binary = "$root_out_dir/$electron_project_name"
+      _platform = "linux"
+    }
+    deps += [ ":copy_node_headers" ]
+    _llvm_bin = "$clang_base_path/bin"
+    inputs = [
+      _binary,
+      "$_llvm_bin/llvm-nm",
+      "$_llvm_bin/llvm-cxxfilt",
+      "$node_dir/src/node_postmortem_metadata.cc",
+    ]
+    outputs = [ "$target_gen_dir/electron_node_exports_check.stamp" ]
+    depfile = "$target_gen_dir/$target_name.d"
+    args = [
+      "--binary",
+      rebase_path(_binary, root_build_dir),
+      "--platform",
+      _platform,
+      "--nm",
+      rebase_path("$_llvm_bin/llvm-nm", root_build_dir),
+      "--cxxfilt",
+      rebase_path("$_llvm_bin/llvm-cxxfilt", root_build_dir),
+      "--node-headers",
+      rebase_path("$node_headers_dir/include/node", root_build_dir),
+      "--node-src",
+      rebase_path("$node_dir/src", root_build_dir),
+      "--stamp",
+      rebase_path(outputs[0], root_build_dir),
+      "--depfile",
+      rebase_path(depfile, root_build_dir),
+    ]
+  }
+}
+
 group("testing_build") {
   public_deps = [
     ":electron_dist_zip",
     ":electron_mksnapshot_zip",
     ":node_headers",
   ]
+  if (_check_node_exports) {
+    public_deps += [ ":electron_node_exports_check" ]
+  }
   if (is_debug || dcheck_always_on) {
     data_deps = [ ":v8_code_cache_spec_assets" ]
   }
