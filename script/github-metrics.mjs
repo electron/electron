@@ -27,8 +27,9 @@
 //   electron.github.prs.opened / electron.github.prs.merged         tags: author_type
 // Every series is also tagged with repo (owner/name).
 //
-// A repo listing, search or review lookup that still fails after retries is
-// skipped with a warning; everything else is still submitted and the script exits non-zero.
+// If listing a repo, checking a repo's PR reviews or running a search still
+// fails after retries, that repo or metric is skipped with a warning;
+// everything else is still submitted and the script exits non-zero.
 //
 // Without DD_API_KEY the series are printed instead of submitted.
 
@@ -298,21 +299,30 @@ async function main() {
   // Search requests run one at a time to stay clear of GitHub's secondary
   // rate limits on the search API.
   await tryCollect('prs.awaiting_review', async () => {
-    const candidates = await searchInRepos('is:pr is:open draft:false review:none');
-    for (const repo of repos) {
-      gauges.addZero('prs.awaiting_review', [`repo:${repo.full_name}`]);
+    const candidatesByRepo = new Map(repos.map((repo) => [repo.full_name, []]));
+    for (const item of await searchInRepos('is:pr is:open draft:false review:none')) {
+      candidatesByRepo.get(repoFromItem(item)).push(item);
     }
-    for (const item of candidates) {
-      const repo = repoFromItem(item);
-      await tryCollect(`reviews for ${repo}#${item.number}`, async () => {
-        const reviews = await githubGetAll(`${GITHUB_API}/repos/${repo}/pulls/${item.number}/reviews?per_page=100`);
-        const reviewed = reviews.some(({ user }) => user && user.login !== item.user?.login && !isBot(user));
-        if (reviewed) return;
-        gauges.add('prs.awaiting_review', [
-          `repo:${repo}`,
-          `age:${ageBucket(item, now)}`,
-          `author_type:${authorType(item)}`
-        ]);
+    for (const [repoName, candidates] of candidatesByRepo) {
+      await tryCollect(`awaiting-review PRs for ${repoName}`, async () => {
+        const unreviewed = [];
+        for (const item of candidates) {
+          const reviews = await githubGetAll(
+            `${GITHUB_API}/repos/${repoName}/pulls/${item.number}/reviews?per_page=100`
+          );
+          const reviewed = reviews.some(
+            ({ user, state }) => state !== 'PENDING' && user && user.login !== item.user?.login && !isBot(user)
+          );
+          if (!reviewed) unreviewed.push(item);
+        }
+        gauges.addZero('prs.awaiting_review', [`repo:${repoName}`]);
+        for (const item of unreviewed) {
+          gauges.add('prs.awaiting_review', [
+            `repo:${repoName}`,
+            `age:${ageBucket(item, now)}`,
+            `author_type:${authorType(item)}`
+          ]);
+        }
       });
     }
   });
