@@ -79,18 +79,22 @@ struct FileFetchInfo {
 };
 
 // Runs on the thread pool. Returns nothing when the URL loader has to handle
-// the URL: it fails, it is a network path, an asar archive or inside one,
-// anything but a regular file, the loader would sniff its type from its
-// contents, or the file does not fit in the data pipe the loader fills before
-// anything reads the body. Otherwise reads the file when |read_body|, as the
-// loader does for a file this size before the fetch resolves.
+// the URL: it fails, it is a network or relative path, an asar archive or
+// inside one, anything but a regular file, the loader would sniff its type
+// from its contents, or the file does not fit in the data pipe the loader
+// fills before anything reads the body. Otherwise reads the file when
+// |read_body|, as the loader does for a file this size before the fetch
+// resolves.
 [[nodiscard]] std::optional<FileFetchInfo> GetFileFetchInfo(
     const GURL& url,
     const bool read_body) {
   base::FilePath path;
   // A network path, such as the one file:////host/share/ names on Windows,
-  // goes to the loader, which runs onBeforeRequest before it connects.
-  if (!net::FileURLToFilePath(url, &path) || path.IsNetwork())
+  // goes to the loader, which runs onBeforeRequest before it connects. So
+  // does a relative path, such as the one file:///dir/ names on Windows: it
+  // resolves against the working directory, which can be on a share.
+  if (!net::FileURLToFilePath(url, &path) || !path.IsAbsolute() ||
+      path.IsNetwork())
     return {};
 
   base::FilePath asar_path, relative_path;

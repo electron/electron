@@ -284,6 +284,17 @@ describe('net module custom protocols', () => {
       }
     });
 
+    // On Windows, file:///dir/ names a relative path, which resolves against
+    // the working directory, and that can be on a network share too.
+    ifit(process.platform === 'win32')('leaves a relative path to the URL loader', async (ctx) => {
+      const fixture = path.join(import.meta.dirname, 'fixtures', 'pages', 'blank.html');
+      const relative = path.relative(process.cwd(), fixture);
+      if (path.isAbsolute(relative) || relative.startsWith('..')) return ctx.skip();
+      const res = await newSession().fetch(`file:///${relative.replaceAll('\\', '/')}`);
+      expect(answeredByLoader(res)).toBe(true);
+      expect(await res.text()).toBe(fs.readFileSync(fixture, 'utf8'));
+    });
+
     it('returns the bytes of an asar archive like the URL loader', async () => {
       const archive = path.join(import.meta.dirname, 'fixtures', 'test.asar', 'a.asar');
       const res = await newSession().fetch(url.pathToFileURL(archive).toString());
