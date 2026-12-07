@@ -12,12 +12,13 @@ import type { PoolRunnerInitializer } from 'vitest/node';
 const root = import.meta.dirname;
 const electronPath = process.env.ELECTRON_SPEC_ELECTRON_PATH;
 const tmpDir = process.env.ELECTRON_SPEC_FIXTURE_TMP_DIR;
-if (!electronPath || !tmpDir) {
+// The outer run's testTimeout.
+const timeout = Number(process.env.ELECTRON_SPEC_FIXTURE_TIMEOUT);
+if (!electronPath || !tmpDir || !timeout) {
   throw new Error(
-    'Run by spec/vitest-pool.spec.ts, which sets ELECTRON_SPEC_ELECTRON_PATH and ELECTRON_SPEC_FIXTURE_TMP_DIR'
+    'Run by spec/vitest-pool.spec.ts, which sets ELECTRON_SPEC_ELECTRON_PATH, ELECTRON_SPEC_FIXTURE_TMP_DIR and ELECTRON_SPEC_FIXTURE_TIMEOUT'
   );
 }
-const timeout = Number(process.env.ELECTRON_SPEC_TIMEOUT) || 30_000;
 // As in spec/vitest.config.ts, unless the spec asks for a shorter one.
 const quitTimeout = Number(process.env.ELECTRON_SPEC_FIXTURE_QUIT_TIMEOUT) || Math.max(5_000, timeout / 6);
 // Forward worker flags (e.g. --no-sandbox in CI containers) without colliding

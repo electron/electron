@@ -5,10 +5,9 @@ import { expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { waitUntil } from '../../../lib/spec-helpers.ts';
+import { getSpecTimeout, waitUntil } from '../../../lib/spec-helpers.ts';
 
 const tmpDir = process.env.ELECTRON_SPEC_FIXTURE_TMP_DIR!;
-const timeout = Number(process.env.ELECTRON_SPEC_TIMEOUT) || 30_000;
 
 function exitWithError() {
   // app.exit() skips Node's 'exit' listener in index.js; unlink the pid file
@@ -31,7 +30,7 @@ it('passes', async () => {
   if (process.env.ELECTRON_SPEC_FIXTURE_WAIT) {
     // Finish only once wait.fixture.ts runs, so that it is still running when
     // this worker quits.
-    await waitUntil(() => fs.existsSync(path.join(tmpDir, 'waiting')), { timeout });
+    await waitUntil(() => fs.existsSync(path.join(tmpDir, 'waiting')), { timeout: getSpecTimeout() });
   }
   expect(true).toBe(true);
 });

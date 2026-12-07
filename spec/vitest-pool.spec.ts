@@ -4,17 +4,22 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { defer, ifit, spawnAndWait } from './lib/spec-helpers.ts';
+import { defer, getSpecTimeout, ifit, spawnAndWait } from './lib/spec-helpers.ts';
 
 const fixture = path.join(import.meta.dirname, 'fixtures', 'apps', 'vitest-pool');
 const vitestCli = path.join(import.meta.dirname, 'node_modules', 'vitest', 'vitest.mjs');
 
+// The configured testTimeout, which sanitizer builds raise. The fixture's run
+// uses it as well. Fall back to 30s if timeouts are disabled (0 / Infinity).
+const rawSpecTimeout = getSpecTimeout();
+const specTimeout = rawSpecTimeout > 0 && Number.isFinite(rawSpecTimeout) ? rawSpecTimeout : 30_000;
 // Startup of vitest and of up to two Electron workers, two short test files,
-// and quitting. Sanitizer builds raise the spec timeout (ELECTRON_SPEC_TIMEOUT).
-const runTimeout = 2 * (Number(process.env.ELECTRON_SPEC_TIMEOUT) || 30_000);
+// and quitting.
+const runTimeout = 2 * specTimeout;
 const killTimeout = 5_000;
-// A short quit timeout for the fixture's pool: SIGTERM after half of it.
-const shortQuitTimeout = (Number(process.env.ELECTRON_SPEC_TIMEOUT) || 30_000) / 30;
+// A short quit timeout for the fixture's pool: SIGTERM after half of it, with
+// at least 1s left for Electron to handle SIGTERM and exit before SIGKILL.
+const shortQuitTimeout = Math.max(2_000, Math.round(specTimeout / 15));
 
 // Runs the given files of spec/fixtures/apps/vitest-pool in a vitest run of
 // their own with the Electron pool, and returns how that run ended.
@@ -24,37 +29,55 @@ async function runFixture(files: string[], env: Record<string, string> = {}) {
   const nodePath = process.env.ELECTRON_SPEC_NODE_PATH;
   if (!nodePath) throw new Error('ELECTRON_SPEC_NODE_PATH is not set');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'electron-vitest-pool-spec-'));
-  defer(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
-  try {
-    return await spawnAndWait(
-      nodePath,
-      [vitestCli, 'run', '--config', path.join(fixture, 'vitest.config.ts'), ...files],
-      {
-        cwd: fixture,
-        env: { ...process.env, ...env, ELECTRON_SPEC_FIXTURE_TMP_DIR: tmpDir },
-        timeout: runTimeout,
-        killTimeout,
-        stripOutput: true
+  let finished = false;
+  defer(() => {
+    try {
+      if (finished) return;
+      for (const file of fs.readdirSync(tmpDir)) {
+        const pid = Number(/^worker-(\d+)\.pid$/.exec(file)?.[1]);
+        if (!pid) continue;
+        try {
+          process.kill(process.platform === 'win32' ? pid : -pid, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
       }
-    );
-  } catch (error) {
-    // The run timed out and its vitest was killed. Kill the workers that have
-    // not quit (see the fixture's index.js) as well. Outside Windows this
-    // signals the worker's process group, whose id is not reused while any of
-    // its processes lives. A worker that died without quitting leaves a record
-    // whose pid may have been reused, mostly on Windows; that takes a crash or
-    // a hung quit in a run that has already failed by timing out.
-    for (const file of fs.readdirSync(tmpDir)) {
-      const pid = Number(/^worker-(\d+)\.pid$/.exec(file)?.[1]);
-      if (!pid) continue;
-      try {
-        process.kill(process.platform === 'win32' ? pid : -pid, 'SIGKILL');
-      } catch {
-        // Already gone.
-      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5 });
     }
-    throw error;
+  });
+  // Strip outer vitest worker variables and stale fixture flags from env.
+  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(childEnv)) {
+    if (
+      key === 'VITEST' ||
+      key === 'VITEST_MODE' ||
+      key === 'VITEST_WORKER_ID' ||
+      key === 'VITEST_POOL_ID' ||
+      key === 'ELECTRON_SPEC_WORKER_ID' ||
+      key.startsWith('ELECTRON_SPEC_FIXTURE_')
+    ) {
+      delete childEnv[key];
+    }
   }
+  const result = await spawnAndWait(
+    nodePath,
+    [vitestCli, 'run', '--config', path.join(fixture, 'vitest.config.ts'), ...files],
+    {
+      cwd: fixture,
+      env: {
+        ...childEnv,
+        ...env,
+        ELECTRON_SPEC_FIXTURE_TMP_DIR: tmpDir,
+        ELECTRON_SPEC_FIXTURE_TIMEOUT: String(specTimeout)
+      },
+      timeout: runTimeout,
+      killTimeout,
+      stripOutput: true
+    }
+  );
+  finished = true;
+  return result;
 }
 
 function count(text: string, pattern: RegExp) {
