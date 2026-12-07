@@ -267,6 +267,23 @@ describe('net module custom protocols', () => {
       expect((await res.arrayBuffer()).byteLength).toBe(8 * 1024 * 1024);
     });
 
+    // On Windows, each of these names a file on a network share, such as
+    // \\127.0.0.1\C$\. The URL loader connects to it only after
+    // onBeforeRequest, which can cancel.
+    ifit(process.platform === 'win32')('leaves a network path to the URL loader', async (ctx) => {
+      const file = path.join(dir, 'a.js');
+      // The drive's administrative share, if this machine has one.
+      const unc = `\\\\127.0.0.1\\${file[0]}$${file.slice(2)}`;
+      if (file[1] !== ':' || !fs.existsSync(unc)) return ctx.skip();
+      const share = unc.slice(2).replaceAll('\\', '/');
+      const ses = newSession();
+      for (const target of [`file://${share}`, `file:////${share}`, `file:///${unc}`]) {
+        const res = await ses.fetch(target);
+        expect(answeredByLoader(res), target).toBe(true);
+        expect(await res.text(), target).toBe('export const a = 1;\n');
+      }
+    });
+
     it('returns the bytes of an asar archive like the URL loader', async () => {
       const archive = path.join(import.meta.dirname, 'fixtures', 'test.asar', 'a.asar');
       const res = await newSession().fetch(url.pathToFileURL(archive).toString());
