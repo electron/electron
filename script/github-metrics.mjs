@@ -54,8 +54,7 @@ let githubRequestCount = 0;
 function rateLimitWait(response, body) {
   const isRateLimited =
     response.status === 429 ||
-    (response.status === 403 &&
-      (response.headers.get('x-ratelimit-remaining') === '0' || /rate limit/i.test(body)));
+    (response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || /rate limit/i.test(body)));
   if (!isRateLimited) return undefined;
 
   let seconds = 60; // GitHub asks for at least a minute when it gives no hint
