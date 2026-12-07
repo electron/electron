@@ -1,7 +1,7 @@
 # BaseWindowConstructorOptions Object
 
-* `width` Integer (optional) - Window's width in pixels. Default is `800`.
-* `height` Integer (optional) - Window's height in pixels. Default is `600`.
+* `width` Integer (optional) - Window's width in pixels. Default is `800`. Clamped to the maximum supported window size described in [`win.setSize`](../browser-window.md#winsetsizewidth-height-animate).
+* `height` Integer (optional) - Window's height in pixels. Default is `600`. Clamped to the maximum supported window size described in [`win.setSize`](../browser-window.md#winsetsizewidth-height-animate).
 * `x` Integer (optional) - (**required** if y is used) Window's left offset from screen.
   Default is to center the window.
 * `y` Integer (optional) - (**required** if x is used) Window's top offset from screen.
@@ -12,8 +12,8 @@
 * `center` boolean (optional) - Show window in the center of the screen. Default is `false`.
 * `minWidth` Integer (optional) - Window's minimum width. Default is `0`.
 * `minHeight` Integer (optional) - Window's minimum height. Default is `0`.
-* `maxWidth` Integer (optional) - Window's maximum width. Default is no limit.
-* `maxHeight` Integer (optional) - Window's maximum height. Default is no limit.
+* `maxWidth` Integer (optional) - Window's maximum width. Default is no limit. Clamped to the maximum supported window size described in [`win.setSize`](../browser-window.md#winsetsizewidth-height-animate).
+* `maxHeight` Integer (optional) - Window's maximum height. Default is no limit. Clamped to the maximum supported window size described in [`win.setSize`](../browser-window.md#winsetsizewidth-height-animate).
 * `resizable` boolean (optional) - Whether window is resizable. Default is `true`.
 * `movable` boolean (optional) _macOS_ _Windows_ - Whether window is
   movable. This is not implemented on Linux. Default is `true`.
@@ -68,7 +68,10 @@
   unless the `Alt` key is pressed. Default is `false`.
 * `enableLargerThanScreen` boolean (optional) _macOS_ - Enable the window to
   be resized larger than screen. Only relevant for macOS, as other OSes
-  allow larger-than-screen windows by default. Default is `false`.
+  allow larger-than-screen windows by default. Even with this option the window
+  cannot be sized past the maximum supported window size described in
+  [`win.setSize`](../browser-window.md#winsetsizewidth-height-animate).
+  Default is `false`.
 * `backgroundColor` string (optional) - The window's background color in Hex, RGB, RGBA, HSL, HSLA or named CSS color format. Alpha in #AARRGGBB format is supported if `transparent` is set to `true`. Default is `#FFF` (white). See [win.setBackgroundColor](../browser-window.md#winsetbackgroundcolorbackgroundcolor) for more information.
 * `hasShadow` boolean (optional) - Whether window should have a shadow. Default is `true`.
 * `opacity` number (optional) _macOS_ _Windows_ - Set the initial opacity of

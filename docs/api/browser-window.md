@@ -846,6 +846,8 @@ Closes the currently open [Quick Look][quick-look] panel.
 
 Resizes and moves the window to the supplied bounds. Any properties that are not supplied will default to their current values.
 
+Width and height larger than the maximum supported window size (about 16,000 physical pixels, divided by the highest display scale factor) are clamped to it and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor.
+
 On Wayland (Linux), has the same limitations as `setSize` and `setPosition`.
 
 ```js
@@ -893,6 +895,8 @@ See [Setting `backgroundColor`](#setting-the-backgroundcolor-property).
 Resizes and moves the window's client area (e.g. the web page) to
 the supplied bounds.
 
+Width and height larger than the maximum supported window size (about 16,000 physical pixels, divided by the highest display scale factor) are clamped to it and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor.
+
 On Wayland (Linux), has the same limitations as `setContentSize` and `setPosition`.
 
 #### `win.getContentBounds()`
@@ -924,6 +928,8 @@ Returns `boolean` - whether the window is enabled.
 
 Resizes the window to `width` and `height`. If `width` or `height` are below any set minimum size constraints the window will snap to its minimum size.
 
+Width and height larger than the maximum supported window size (about 16,000 physical pixels, divided by the highest display scale factor) are clamped to it and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor.
+
 On Wayland (Linux), may not work as some window managers restrict programmatic window resizing.
 
 #### `win.getSize()`
@@ -937,6 +943,8 @@ Returns `Integer[]` - Contains the window's width and height.
 * `animate` boolean (optional) _macOS_
 
 Resizes the window's client area (e.g. the web page) to `width` and `height`.
+
+Width and height larger than the maximum supported window size (about 16,000 physical pixels, divided by the highest display scale factor) are clamped to it and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor.
 
 On Wayland (Linux), may not work as some window managers restrict programmatic window resizing.
 
@@ -961,6 +969,8 @@ Returns `Integer[]` - Contains the window's minimum width and height.
 * `height` Integer
 
 Sets the maximum size of window to `width` and `height`.
+
+Width and height larger than the maximum supported window size (about 16,000 physical pixels, divided by the highest display scale factor) are clamped to it and a `WindowSizeClamped` warning is emitted, because larger windows crash Chromium's GPU compositor.
 
 #### `win.getMaximumSize()`
 

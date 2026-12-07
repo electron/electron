@@ -12,6 +12,8 @@
 
 #include "base/containers/adapters.h"
 #include "base/memory/ptr_util.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
 #include "components/prefs/pref_service.h"
@@ -29,6 +31,7 @@
 #include "shell/common/electron_constants.h"
 #include "shell/common/gin_helper/dictionary.h"
 #include "shell/common/gin_helper/persistent_dictionary.h"
+#include "shell/common/node_util.h"
 #include "shell/common/options_switches.h"
 #include "ui/base/hit_test.h"
 #include "ui/compositor/compositor.h"
@@ -203,6 +206,18 @@ void NativeWindow::InitFromOptions(const gin_helper::Dictionary& options) {
   bool have_max_height = options.Get(options::kMaxHeight, &max_height);
   if (have_max_height && max_height <= 0)
     max_height = INT_MAX;
+
+  // Clamp only the dimensions the app passed; INT_MAX means "no maximum".
+  const bool clamp_max_width = have_max_width && max_width != INT_MAX;
+  const bool clamp_max_height = have_max_height && max_height != INT_MAX;
+  const gfx::Size clamped_max =
+      ClampToMaxWindowSize("maxWidth/maxHeight options",
+                           gfx::Size(clamp_max_width ? max_width : 0,
+                                     clamp_max_height ? max_height : 0));
+  if (clamp_max_width)
+    max_width = clamped_max.width();
+  if (clamp_max_height)
+    max_height = clamped_max.height();
 
   // By default the window has a default maximum size that prevents it
   // from being resized larger than the screen, so we should only set this
@@ -453,6 +468,51 @@ void NativeWindow::SetMaximumSize(const gfx::Size& size) {
   extensions::SizeConstraints size_constraints = GetSizeConstraints();
   size_constraints.set_maximum_size(size);
   SetSizeConstraints(size_constraints);
+}
+
+// static
+int NativeWindow::GetMaxWindowDimension() {
+  // Most GPUs cap render targets at 16384 physical pixels per side. Leave some
+  // headroom for frame and shadow insets that are part of the root surface
+  // but not of the size the app asked for.
+  constexpr int kMaxSurfaceDimensionInPixels = 16384;
+  constexpr int kSurfaceInsetHeadroomInPixels = 256;
+
+  float max_scale_factor = 1.0f;
+  if (auto* screen = display::Screen::Get()) {
+    for (const auto& display : screen->GetAllDisplays())
+      max_scale_factor =
+          std::max(max_scale_factor, display.device_scale_factor());
+  }
+  return static_cast<int>(std::floor(
+      (kMaxSurfaceDimensionInPixels - kSurfaceInsetHeadroomInPixels) /
+      max_scale_factor));
+}
+
+// static
+gfx::Size NativeWindow::ClampToMaxWindowSize(std::string_view source,
+                                             gfx::Size size) {
+  const int max_dimension = GetMaxWindowDimension();
+  if (size.width() <= max_dimension && size.height() <= max_dimension)
+    return size;
+  util::EmitWarning(
+      base::StrCat({source, ": size ", base::NumberToString(size.width()), "x",
+                    base::NumberToString(size.height()),
+                    " exceeds the maximum supported window size of ",
+                    base::NumberToString(max_dimension),
+                    " and has been clamped."}),
+      "WindowSizeClamped");
+  size.SetToMin(gfx::Size(max_dimension, max_dimension));
+  return size;
+}
+
+// static
+gfx::Size NativeWindow::GetInitialSizeFromOptions(
+    const gin_helper::Dictionary& options) {
+  return ClampToMaxWindowSize(
+      "width/height options",
+      gfx::Size(options.ValueOrDefault(options::kWidth, 800),
+                options.ValueOrDefault(options::kHeight, 600)));
 }
 
 gfx::Size NativeWindow::GetMaximumSize() const {

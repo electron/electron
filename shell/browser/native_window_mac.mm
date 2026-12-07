@@ -125,8 +125,9 @@ NativeWindowMac::NativeWindowMac(const int32_t base_window_id,
   ui::NativeTheme::GetInstanceForNativeUi()->AddObserver(this);
   display::Screen::Get()->AddObserver(this);
 
-  int width = options.ValueOrDefault(options::kWidth, 800);
-  int height = options.ValueOrDefault(options::kHeight, 600);
+  const gfx::Size initial_size = GetInitialSizeFromOptions(options);
+  int width = initial_size.width();
+  int height = initial_size.height();
 
   NSRect main_screen_rect = [[[NSScreen screens] firstObject] frame];
   gfx::Rect bounds(round((NSWidth(main_screen_rect) - width) / 2),
@@ -295,6 +296,10 @@ NativeWindowMac::NativeWindowMac(const int32_t base_window_id,
       width = std::max(kMinSizeReqdBySpec, inner_width);
     if (inner_height)
       height = std::max(kMinSizeReqdBySpec, inner_height);
+    const gfx::Size clamped = ClampToMaxWindowSize(
+        "innerWidth/innerHeight options", gfx::Size(width, height));
+    width = clamped.width();
+    height = clamped.height();
   }
 
   if (!has_frame() || use_content_size)

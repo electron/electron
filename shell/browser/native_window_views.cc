@@ -261,17 +261,16 @@ NativeWindowViews::NativeWindowViews(const int32_t base_window_id,
   taskbar_created_message_ = RegisterWindowMessage(TEXT("TaskbarCreated"));
 #endif
 
-  if (enable_larger_than_screen())
+  if (enable_larger_than_screen()) {
     // We need to set a default maximum window size here otherwise Windows
-    // will not allow us to resize the window larger than scree.
-    // Setting directly to INT_MAX somehow doesn't work, so we just divide
-    // by 10, which should still be large enough.
+    // will not allow us to resize the window larger than the screen. Keep it
+    // below the size at which Chromium's compositor crashes.
+    const int max_dimension = GetMaxWindowDimension();
     SetContentSizeConstraints(extensions::SizeConstraints(
-        gfx::Size(), gfx::Size(INT_MAX / 10, INT_MAX / 10)));
+        gfx::Size(), gfx::Size(max_dimension, max_dimension)));
+  }
 
-  const int width = options.ValueOrDefault(options::kWidth, 800);
-  const int height = options.ValueOrDefault(options::kHeight, 600);
-  gfx::Rect bounds{0, 0, width, height};
+  gfx::Rect bounds{GetInitialSizeFromOptions(options)};
   // If an explicit position is provided, place the HWND on the target monitor
   // at creation time. On Windows, DesktopWindowTreeHostWin::SetBoundsInDIP
   // resolves the display from the bounds' DIP position (with a null window),
@@ -457,6 +456,8 @@ NativeWindowViews::NativeWindowViews(const int32_t base_window_id,
       bounds.set_width(std::max(kMinSizeReqdBySpec, inner_width));
     if (inner_height)
       bounds.set_height(std::max(kMinSizeReqdBySpec, inner_height));
+    bounds.set_size(
+        ClampToMaxWindowSize("innerWidth/innerHeight options", bounds.size()));
   }
 
   gfx::Size size = bounds.size();

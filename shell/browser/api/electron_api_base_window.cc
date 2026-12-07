@@ -466,14 +466,20 @@ void BaseWindow::SetBounds(v8::Local<v8::Object> partial,
     bounds.set_height(*height);
   bool animate = false;
   args->GetNext(&animate);
-  window_->SetBounds(gfx::ToRoundedRect(bounds), animate);
+  gfx::Rect rounded = gfx::ToRoundedRect(bounds);
+  rounded.set_size(
+      NativeWindow::ClampToMaxWindowSize("setBounds()", rounded.size()));
+  window_->SetBounds(rounded, animate);
 }
 
 void BaseWindow::SetContentBounds(const gfx::Rect& bounds,
                                   gin::Arguments* const args) {
   bool animate = false;
   args->GetNext(&animate);
-  window_->SetContentBounds(bounds, animate);
+  gfx::Rect clamped = bounds;
+  clamped.set_size(
+      NativeWindow::ClampToMaxWindowSize("setContentBounds()", bounds.size()));
+  window_->SetContentBounds(clamped, animate);
 }
 
 void BaseWindow::SetSize(int width, int height, gin::Arguments* args) {
@@ -481,7 +487,8 @@ void BaseWindow::SetSize(int width, int height, gin::Arguments* args) {
   gfx::Size size = window_->GetMinimumSize();
   size.SetToMax(gfx::Size(width, height));
   args->GetNext(&animate);
-  window_->SetSize(size, animate);
+  window_->SetSize(NativeWindow::ClampToMaxWindowSize("setSize()", size),
+                   animate);
 }
 
 std::array<int, 2U> BaseWindow::GetSize() const {
@@ -493,7 +500,9 @@ void BaseWindow::SetContentSize(const int width,
                                 gin::Arguments* const args) {
   bool animate = false;
   args->GetNext(&animate);
-  window_->SetContentSize(gfx::Size{width, height}, animate);
+  window_->SetContentSize(NativeWindow::ClampToMaxWindowSize(
+                              "setContentSize()", gfx::Size{width, height}),
+                          animate);
 }
 
 std::array<int, 2U> BaseWindow::GetContentSize() const {
@@ -509,7 +518,11 @@ std::array<int, 2U> BaseWindow::GetMinimumSize() const {
 }
 
 void BaseWindow::SetMaximumSize(int width, int height) {
-  window_->SetMaximumSize(gfx::Size(width, height));
+  // A non-positive dimension means "no maximum" and is left alone.
+  const gfx::Size clamped = NativeWindow::ClampToMaxWindowSize(
+      "setMaximumSize()", gfx::Size(width, height));
+  window_->SetMaximumSize(gfx::Size(width > 0 ? clamped.width() : width,
+                                    height > 0 ? clamped.height() : height));
 }
 
 std::array<int, 2U> BaseWindow::GetMaximumSize() const {

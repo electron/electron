@@ -133,6 +133,26 @@ class NativeWindow : public views::WidgetDelegate {
   void SetMaximumSize(const gfx::Size& size);
   [[nodiscard]] gfx::Size GetMaximumSize() const;
 
+  // The largest width or height, in DIPs, that Electron's APIs will size a
+  // window to. Chromium's compositor CHECKs when a window's root surface is
+  // larger than the GPU's maximum render target size, so we stay below the
+  // common limit on the most dense display attached to the system.
+  // https://github.com/electron/electron/issues/47949
+  // https://issues.chromium.org/issues/332366102
+  [[nodiscard]] static int GetMaxWindowDimension();
+
+  // Clamps |size| to GetMaxWindowDimension(), emitting a process warning that
+  // names |source| when it had to. Sizes past the limit crash Chromium's
+  // compositor, while apps passing oversized values have mostly worked until
+  // now because the OS clamped them, so callers should not throw.
+  [[nodiscard]] static gfx::Size ClampToMaxWindowSize(std::string_view source,
+                                                      gfx::Size size);
+
+  // Reads the `width` and `height` constructor options, clamped with
+  // ClampToMaxWindowSize().
+  [[nodiscard]] static gfx::Size GetInitialSizeFromOptions(
+      const gin_helper::Dictionary& options);
+
   [[nodiscard]] gfx::Size GetContentMinimumSize() const;
   [[nodiscard]] gfx::Size GetContentMaximumSize() const;
 
