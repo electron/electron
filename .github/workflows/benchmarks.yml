@@ -38,6 +38,21 @@ on:
         description: 'Send the results to Datadog and keep their summaries in blob storage'
         default: false
         required: false
+      platforms:
+        type: string
+        description: 'Comma-separated platforms to benchmark on: linux, win'
+        default: 'linux'
+        required: false
+      candidate-run-id:
+        type: string
+        description: 'Instead of a released version: the ID of a workflow run whose generated_artifacts_<platform>_x64 build is the candidate (needs baseline-run-id)'
+        default: ''
+        required: false
+      baseline-run-id:
+        type: string
+        description: 'The ID of a workflow run whose generated_artifacts_<platform>_x64 build is the baseline (needs candidate-run-id)'
+        default: ''
+        required: false
   schedule:
     # 8:43pm UTC daily. Nightlies usually publish between 2:30pm and 6pm UTC;
     # days without a new nightly are skipped.
@@ -70,12 +85,15 @@ jobs:
       id: set-output
       uses: ./.github/actions/build-image-sha
 
-  # One job per platform. Phase 0 is Linux only; Windows (garm-windows-x64-32core)
-  # and macOS (macos-15-xlarge) can be added as more callers of the segment.
+  # One job per platform. macOS (macos-15-xlarge) can be added as another
+  # caller of the segment.
   benchmark-linux-x64:
     needs: setup
+    if: ${{ contains(inputs.platforms || 'linux', 'linux') }}
     permissions:
       contents: read
+      # To download candidate-run-id and baseline-run-id's builds.
+      actions: read
     uses: ./.github/workflows/pipeline-segment-benchmarks.yml
     with:
       target-platform: linux
@@ -86,8 +104,32 @@ jobs:
       baseline: ${{ inputs.baseline || '' }}
       rounds: ${{ inputs.rounds || '10' }}
       suites: ${{ inputs.suites || 'loading,trace,file_loading,speedometer,jetstream' }}
+      candidate-run-id: ${{ inputs.candidate-run-id || '' }}
+      baseline-run-id: ${{ inputs.baseline-run-id || '' }}
       upload-to-datadog: ${{ github.event_name == 'schedule' || inputs.upload-to-datadog == true }}
       skip-stale-nightly: ${{ github.event_name == 'schedule' }}
+    secrets:
+      DD_API_KEY: ${{ secrets.DD_API_KEY }}
+
+  benchmark-win-x64:
+    needs: setup
+    if: ${{ contains(inputs.platforms, 'win') }}
+    permissions:
+      contents: read
+      # To download candidate-run-id and baseline-run-id's builds.
+      actions: read
+    uses: ./.github/workflows/pipeline-segment-benchmarks.yml
+    with:
+      target-platform: win
+      target-arch: x64
+      runs-on: garm-windows-x64-32core
+      candidate: ${{ inputs.candidate || '' }}
+      baseline: ${{ inputs.baseline || '' }}
+      rounds: ${{ inputs.rounds || '10' }}
+      suites: ${{ inputs.suites || 'loading,trace,file_loading,speedometer,jetstream' }}
+      candidate-run-id: ${{ inputs.candidate-run-id || '' }}
+      baseline-run-id: ${{ inputs.baseline-run-id || '' }}
+      upload-to-datadog: ${{ inputs.upload-to-datadog == true }}
     secrets:
       DD_API_KEY: ${{ secrets.DD_API_KEY }}
 
@@ -97,7 +139,7 @@ jobs:
   # gets the Azure credentials, never the jobs that run Electron builds, and its
   # failure leaves their results alone.
   upload-results:
-    needs: [setup, benchmark-linux-x64]
+    needs: [setup, benchmark-linux-x64, benchmark-win-x64]
     if: ${{ always() && github.repository == 'electron/electron' && needs.setup.result == 'success' && (github.event_name == 'schedule' || inputs.upload-to-datadog == true) }}
     runs-on: ubuntu-latest
     # Holds the Azure OIDC credentials for the benchmarks container.

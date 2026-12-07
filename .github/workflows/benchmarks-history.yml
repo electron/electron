@@ -92,6 +92,8 @@ jobs:
     needs: setup
     permissions:
       contents: read
+      # The segment can download builds from workflow runs (unused here).
+      actions: read
     strategy:
       fail-fast: false
       # Each job holds a 32-core runner for about an hour (five rounds of

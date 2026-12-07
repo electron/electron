@@ -17,9 +17,15 @@
 //   node script/benchmarks/fetch-targets.mts --out <dir>
 //     [--candidate <version>] [--baseline <version>]
 //     [--max-candidate-age-hours <n>]
+//   node script/benchmarks/fetch-targets.mts --out <dir>
+//     --candidate-dir <dir> --baseline-dir <dir>
+//     [--candidate-label <text>] [--baseline-label <text>]
 //
 // Versions are Electron versions without the leading "v", e.g. 45.1.0,
-// 46.0.0-beta.2 or 47.0.0-nightly.20261028.
+// 46.0.0-beta.2 or 47.0.0-nightly.20261028. --candidate-dir and
+// --baseline-dir instead take unreleased builds from CI: each is a directory
+// holding the dist.zip and chromedriver.zip of one workflow run's
+// generated_artifacts_<platform>_<arch> artifact.
 import {
   BaseVersions,
   compareVersions,
@@ -45,7 +51,23 @@ const errorMessage = (error: unknown) => (error instanceof Error ? error.message
 function unzip(zip: string, dir: string) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
-  execFileSync('unzip', ['-q', '-o', zip, '-d', dir], { stdio: 'inherit' });
+  if (process.platform === 'win32') {
+    // Windows' own bsdtar reads zips; the GNU tar a Git Bash step finds first can't.
+    const tar = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
+    execFileSync(tar, ['-xf', zip, '-C', dir], { stdio: 'inherit' });
+  } else {
+    execFileSync('unzip', ['-q', '-o', zip, '-d', dir], { stdio: 'inherit' });
+  }
+}
+
+const exe = (name: string) => (process.platform === 'win32' ? `${name}.exe` : name);
+
+// Electron's chromedriver is built from the same Chromium, and reports its version.
+function chromiumVersionOf(driver: string, label: string): string {
+  const output = execFileSync(driver, ['--version'], { encoding: 'utf8' });
+  const version = output.match(/ChromeDriver (\d+\.\d+\.\d+\.\d+)/)?.[1];
+  if (!version) throw new Error(`Cannot determine the Chromium version of ${label}: ${output}`);
+  return version;
 }
 
 // Nightlies sorted oldest to newest. fiddle-core sorts in branch order, and
@@ -191,17 +213,32 @@ async function fetchElectron(id: string, version: string, versions: Versions, ou
   });
   console.log(`[fetch-targets] verified chromedriver ${version}`);
   unzip(driverZip, path.join(dir, 'chromedriver'));
-  const driver = path.join(dir, 'chromedriver', `chromedriver${process.platform === 'win32' ? '.exe' : ''}`);
+  const driver = path.join(dir, 'chromedriver', exe('chromedriver'));
 
-  let chromiumVersion = versions.getReleaseInfo(version)?.chrome;
-  if (!chromiumVersion) {
-    // A version that releases.json doesn't list yet. Electron's chromedriver
-    // is built from the same Chromium, and reports its version.
-    const output = execFileSync(driver, ['--version'], { encoding: 'utf8' });
-    chromiumVersion = output.match(/ChromeDriver (\d+\.\d+\.\d+\.\d+)/)?.[1];
-    if (!chromiumVersion) throw new Error(`Cannot determine the Chromium version of ${version}: ${output}`);
-  }
+  // A version that releases.json doesn't list yet falls back to chromedriver.
+  const chromiumVersion = versions.getReleaseInfo(version)?.chrome ?? chromiumVersionOf(driver, version);
   return { id, electronVersion: version, chromiumVersion, binary, driver };
+}
+
+// An unreleased build from CI: `buildDir` holds the dist.zip and
+// chromedriver.zip of a generated_artifacts_<platform>_<arch> artifact. Its
+// version is the dist's version file, plus `label` to tell two builds of the
+// same version apart.
+export function fetchCiBuild(id: string, buildDir: string, label: string | undefined, outDir: string): Target {
+  const dir = path.join(outDir, id);
+  fs.rmSync(dir, { recursive: true, force: true });
+  unzip(path.join(buildDir, 'dist.zip'), path.join(dir, 'electron'));
+  unzip(path.join(buildDir, 'chromedriver.zip'), path.join(dir, 'chromedriver'));
+  const binary = path.join(
+    dir,
+    'electron',
+    process.platform === 'darwin' ? 'Electron.app/Contents/MacOS/Electron' : exe('electron')
+  );
+  const driver = path.join(dir, 'chromedriver', exe('chromedriver'));
+  const version = fs.readFileSync(path.join(dir, 'electron', 'version'), 'utf8').trim();
+  const electronVersion = label ? `${version} (${label})` : version;
+  console.log(`[fetch-targets] unpacked ${electronVersion} from ${buildDir}`);
+  return { id, electronVersion, chromiumVersion: chromiumVersionOf(driver, electronVersion), binary, driver };
 }
 
 // crossbench cannot detect Electron from its path or parse `electron
@@ -222,6 +259,18 @@ export function browserConfig(target: Target, harnessApp: string) {
   };
 }
 
+function writeTargets(targets: Target[], harnessApp: string, outDir: string) {
+  for (const target of targets) {
+    target.browserConfig = path.join(outDir, `${target.id}.browser.json`);
+    fs.writeFileSync(target.browserConfig, JSON.stringify(browserConfig(target, harnessApp), null, 2));
+  }
+  const targetsFile: TargetsFile = { platform: process.platform, arch: process.arch, targets };
+  fs.writeFileSync(path.join(outDir, 'targets.json'), JSON.stringify(targetsFile, null, 2));
+  for (const target of targets) {
+    console.log(`[fetch-targets] ${target.id}: ${target.electronVersion} (Chromium ${target.chromiumVersion})`);
+  }
+}
+
 async function main() {
   const { values: args } = parseArgs({
     options: {
@@ -232,17 +281,32 @@ async function main() {
       // Scheduled runs skip a nightly published longer ago than this, so each
       // nightly is normally benchmarked once; a nightly published within an
       // hour before a run can be benchmarked twice.
-      'max-candidate-age-hours': { type: 'string' }
+      'max-candidate-age-hours': { type: 'string' },
+      'candidate-dir': { type: 'string' },
+      'baseline-dir': { type: 'string' },
+      'candidate-label': { type: 'string' },
+      'baseline-label': { type: 'string' }
     }
   });
   if (!args.out) throw new Error('--out is required');
+  const fromCi = args['candidate-dir'] !== undefined || args['baseline-dir'] !== undefined;
+  if (fromCi && !(args['candidate-dir'] && args['baseline-dir'])) {
+    throw new Error('--candidate-dir and --baseline-dir must be given together');
+  }
   for (const value of [args.candidate, args.baseline]) {
     if (value && !/^[\w.-]+$/.test(value)) throw new Error(`Invalid version: ${JSON.stringify(value)}`);
   }
 
   const outDir = path.resolve(args.out);
   fs.mkdirSync(outDir, { recursive: true });
-  const { platform, arch } = process;
+  if (fromCi) {
+    const targets = [
+      fetchCiBuild('candidate', path.resolve(args['candidate-dir']!), args['candidate-label'], outDir),
+      fetchCiBuild('baseline', path.resolve(args['baseline-dir']!), args['baseline-label'], outDir)
+    ];
+    writeTargets(targets, path.resolve(args['harness-app']), outDir);
+    return;
+  }
   const explicit = (value?: string) => !!value && value !== 'latest-nightly' && value !== 'previous';
   const versions = await loadVersions(outDir, !(explicit(args.candidate) && explicit(args.baseline)));
   const resolved = await resolveVersions(versions, {
@@ -267,17 +331,7 @@ async function main() {
     targets.push(await fetchElectron(id, version, versions, outDir));
   }
   fs.rmSync(path.join(outDir, 'downloads'), { recursive: true, force: true });
-
-  const harnessApp = path.resolve(args['harness-app']);
-  for (const target of targets) {
-    target.browserConfig = path.join(outDir, `${target.id}.browser.json`);
-    fs.writeFileSync(target.browserConfig, JSON.stringify(browserConfig(target, harnessApp), null, 2));
-  }
-  const targetsFile: TargetsFile = { platform, arch, targets };
-  fs.writeFileSync(path.join(outDir, 'targets.json'), JSON.stringify(targetsFile, null, 2));
-  for (const target of targets) {
-    console.log(`[fetch-targets] ${target.id}: ${target.electronVersion} (Chromium ${target.chromiumVersion})`);
-  }
+  writeTargets(targets, path.resolve(args['harness-app']), outDir);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

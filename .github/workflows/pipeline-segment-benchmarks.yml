@@ -5,7 +5,7 @@ on:
     inputs:
       target-platform:
         type: string
-        description: 'Platform to benchmark on, can be linux (macos and win are not wired up yet)'
+        description: 'Platform to benchmark on, can be linux or win (macos is not wired up yet)'
         required: true
       target-arch:
         type: string
@@ -28,6 +28,16 @@ on:
       baseline:
         type: string
         description: 'Electron version to compare against (empty for the previous nightly or release)'
+        required: false
+        default: ''
+      candidate-run-id:
+        type: string
+        description: 'Instead of candidate: the ID of a workflow run whose generated_artifacts_<platform>_<arch> build is the candidate'
+        required: false
+        default: ''
+      baseline-run-id:
+        type: string
+        description: 'Instead of baseline: the ID of a workflow run whose generated_artifacts_<platform>_<arch> build is the baseline'
         required: false
         default: ''
       rounds:
@@ -83,6 +93,8 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
+      # To download the builds of candidate-run-id and baseline-run-id.
+      actions: read
     # Callers' defaults do not propagate into reusable workflows.
     defaults:
       run:
@@ -92,6 +104,12 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         persist-credentials: false
+    # The Linux build image has Node.js; the Windows runner may not.
+    - name: Setup Node.js/npm (win)
+      if: ${{ inputs.target-platform == 'win' }}
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      with:
+        node-version: 22.23.4
     # crossbench requires Python 3.11 or 3.12; the build image ships 3.10.
     - name: Setup Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -108,14 +126,34 @@ jobs:
     # modules are needed, so skip the build step.
     - name: Install Dependencies
       run: node script/yarn.js install --immutable --mode=skip-build
+    # The tests use POSIX process groups and paths.
     - name: Test Benchmark Scripts
+      if: ${{ inputs.target-platform == 'linux' }}
       run: node --test script/benchmarks/test/*.test.mts
+    - name: Download Candidate Build
+      if: ${{ inputs.candidate-run-id != '' }}
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: generated_artifacts_${{ inputs.target-platform }}_${{ inputs.target-arch }}
+        run-id: ${{ inputs.candidate-run-id }}
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/ci-builds/candidate
+    - name: Download Baseline Build
+      if: ${{ inputs.baseline-run-id != '' }}
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: generated_artifacts_${{ inputs.target-platform }}_${{ inputs.target-arch }}
+        run-id: ${{ inputs.baseline-run-id }}
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/ci-builds/baseline
     - name: Fetch Builds
       id: fetch
       # Downloads builds for the runner's own platform and architecture.
       env:
         CANDIDATE: ${{ inputs.candidate }}
         BASELINE: ${{ inputs.baseline }}
+        CANDIDATE_RUN_ID: ${{ inputs.candidate-run-id }}
+        BASELINE_RUN_ID: ${{ inputs.baseline-run-id }}
         SKIP_STALE_NIGHTLY: ${{ inputs.skip-stale-nightly }}
         # Reads the nightly's publish time from electron/nightlies.
         GITHUB_TOKEN: ${{ github.token }}
@@ -125,6 +163,16 @@ jobs:
       # be benchmarked twice.
       run: |
         args=(--out "$RUNNER_TEMP/benchmark-targets")
+        if [ -n "$CANDIDATE_RUN_ID" ] || [ -n "$BASELINE_RUN_ID" ]; then
+          if [ -z "$CANDIDATE_RUN_ID" ] || [ -z "$BASELINE_RUN_ID" ]; then
+            echo "::error::candidate-run-id and baseline-run-id must be given together"
+            exit 1
+          fi
+          node script/benchmarks/fetch-targets.mts "${args[@]}" \
+            --candidate-dir "$RUNNER_TEMP/ci-builds/candidate" --candidate-label "run $CANDIDATE_RUN_ID" \
+            --baseline-dir "$RUNNER_TEMP/ci-builds/baseline" --baseline-label "run $BASELINE_RUN_ID"
+          exit 0
+        fi
         if [ -n "$CANDIDATE" ]; then args+=(--candidate "$CANDIDATE"); fi
         if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
         if [ "$SKIP_STALE_NIGHTLY" = "true" ]; then args+=(--max-candidate-age-hours 25); fi
@@ -149,6 +197,54 @@ jobs:
             --suites "$SUITES" \
             --python python \
             "${args[@]}"
+    # Same as pipeline-segment-pgo-collect.yml. The benchmarks run headless,
+    # but windows left over the desktop still take the foreground and CPU.
+    - name: Minimize Runner Terminal Window (win)
+      if: ${{ inputs.target-platform == 'win' && steps.fetch.outputs.skip != 'true' }}
+      shell: pwsh
+      run: |
+        Add-Type -Namespace ElectronCI -Name User32 -MemberDefinition @'
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+        '@
+        foreach ($cls in 'ConsoleWindowClass', 'CASCADIA_HOSTING_WINDOW_CLASS') {
+          $h = [IntPtr]::Zero
+          while (($h = [ElectronCI.User32]::FindWindowEx([IntPtr]::Zero, $h, $cls, [NullString]::Value)) -ne [IntPtr]::Zero) {
+            if ([ElectronCI.User32]::IsWindowVisible($h) -and -not [ElectronCI.User32]::IsIconic($h)) {
+              # 6 = SW_MINIMIZE
+              [void][ElectronCI.User32]::ShowWindow($h, 6)
+              Write-Host ("Minimized {0} window 0x{1:X}" -f $cls, $h.ToInt64())
+            }
+          }
+        }
+    - name: Dismiss first sign-in windows (win)
+      if: ${{ inputs.target-platform == 'win' && steps.fetch.outputs.skip != 'true' }}
+      timeout-minutes: 5
+      # Best effort: let the benchmarks run even if the window stays up.
+      continue-on-error: true
+      uses: ./.github/actions/dismiss-windows-first-sign-in
+      with:
+        # Outlast the job's default 300 minute timeout.
+        minimizer-seconds: 18000
+    - name: Run Benchmarks (win)
+      if: ${{ inputs.target-platform == 'win' && steps.fetch.outputs.skip != 'true' }}
+      timeout-minutes: ${{ inputs.run-timeout-minutes }}
+      env:
+        ROUNDS: ${{ inputs.rounds }}
+        SUITES: ${{ inputs.suites }}
+        HISTORY: ${{ inputs.history }}
+      run: |
+        args=()
+        if [ "$HISTORY" = "true" ]; then args+=(--best-effort --timeout-minutes 15); fi
+        node script/benchmarks/run.mts \
+          --targets "$RUNNER_TEMP/benchmark-targets/targets.json" \
+          --out "$RUNNER_TEMP/benchmark-results" \
+          --rounds "$ROUNDS" \
+          --suites "$SUITES" \
+          --python python \
+          "${args[@]}"
     # Compare and upload even when the run step failed: run.mts exits
     # non-zero on any failed crossbench invocation (so the job still ends red),
     # and the comparison and raw results are the diagnostics.

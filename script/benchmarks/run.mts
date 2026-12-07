@@ -55,7 +55,9 @@ const PRESS_BENCHMARKS: Record<string, { benchmark: string; path: string }> = {
 function ensureCrossbench(workDir: string, python: string): string {
   const checkout = path.join(workDir, 'crossbench');
   const venv = path.join(workDir, 'crossbench-venv');
-  const cb = path.join(venv, 'bin', 'cb');
+  const win = process.platform === 'win32';
+  const bin = path.join(venv, win ? 'Scripts' : 'bin');
+  const cb = path.join(bin, win ? 'cb.exe' : 'cb');
   const git = (...args: string[]) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8' }).trim();
   if (
     fs.existsSync(cb) &&
@@ -73,7 +75,8 @@ function ensureCrossbench(workDir: string, python: string): string {
   git('fetch', '--quiet', '--depth', '1', 'origin', CROSSBENCH_REVISION);
   git('checkout', '--quiet', 'FETCH_HEAD');
   execFileSync(python, ['-m', 'venv', venv], { stdio: 'inherit' });
-  execFileSync(path.join(venv, 'bin', 'pip'), ['install', '--quiet', '--editable', checkout], { stdio: 'inherit' });
+  const venvPython = path.join(bin, win ? 'python.exe' : 'python');
+  execFileSync(venvPython, ['-m', 'pip', 'install', '--quiet', '--editable', checkout], { stdio: 'inherit' });
   return cb;
 }
 
@@ -390,7 +393,9 @@ async function main() {
   const configDir = path.join(workDir, 'configs');
   fs.mkdirSync(configDir, { recursive: true });
   const probeConfigPaths: Record<string, string> = {};
-  for (const [suite, config] of Object.entries(probeConfigs())) {
+  // crossbench's meminfo probe reads /proc.
+  const memory = process.platform === 'linux';
+  for (const [suite, config] of Object.entries(probeConfigs({ memory }))) {
     probeConfigPaths[suite] = path.join(configDir, `${suite}.probes.json`);
     fs.writeFileSync(probeConfigPaths[suite], JSON.stringify(config, null, 2));
   }
@@ -400,7 +405,7 @@ async function main() {
   for (const target of targets) {
     const targetCapabilities = probeCapabilities(target, harnessApp, workDir);
     capabilities.set(target.id, targetCapabilities);
-    const configs: PageSuiteConfigs = pageConfigs({ capabilities: targetCapabilities, fileRoot, appRoot });
+    const configs: PageSuiteConfigs = pageConfigs({ capabilities: targetCapabilities, fileRoot, appRoot, memory });
     pageConfigsByTarget.set(target.id, configs);
     const paths: Record<string, string> = {};
     for (const [suite, config] of Object.entries(configs)) {

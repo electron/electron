@@ -2,6 +2,7 @@
 // the file-loading scenario. The configs are plain JSON (a subset of hjson).
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import type { Capabilities } from './types.mts';
 
@@ -128,9 +129,10 @@ ORDER BY r.ts`
 //                        before the renderer connects to traced. The trace
 //                        suite runs separately from the timed suites, so the
 //                        tracing overhead stays out of their numbers.
-export function probeConfigs(): Record<string, { probes: Record<string, unknown> }> {
+// The meminfo probe reads /proc, so `memory` is only true on Linux.
+export function probeConfigs({ memory = true } = {}): Record<string, { probes: Record<string, unknown> }> {
   return {
-    loading: { probes: { 'performance.entries': {}, meminfo: {} } },
+    loading: { probes: { 'performance.entries': {}, ...(memory ? { meminfo: {} } : {}) } },
     file_loading: { probes: { 'performance.entries': {} } },
     trace: {
       probes: {
@@ -187,6 +189,8 @@ interface PageConfigOptions {
   // Where writeAppShellSite (lib/app-shell.mts) wrote the app shell page.
   appRoot: string;
   resizeCount?: number;
+  // Whether to sample memory with the meminfo probe (Linux only).
+  memory?: boolean;
 }
 
 // The app shell marks app-ready once its full first view is in the DOM, and
@@ -241,15 +245,21 @@ function resizeScript(count: number) {
 
 // Page configs for one target. The loading and trace suites load the app
 // shell (lib/app-shell.mts) from file://, like a packaged app.
-export function pageConfigs({ capabilities = {}, fileRoot, appRoot, resizeCount = 20 }: PageConfigOptions) {
+export function pageConfigs({
+  capabilities = {},
+  fileRoot,
+  appRoot,
+  resizeCount = 20,
+  memory = true
+}: PageConfigOptions) {
   const firstLoad: Action[] = [
-    { action: 'get', url: `file://${appRoot}/index.html`, ready_state: 'any' },
+    { action: 'get', url: pathToFileURL(path.join(appRoot, 'index.html')).href, ready_state: 'any' },
     { action: 'wait_for_condition', timeout: '30s', condition: appShellDone.trim() },
     { action: 'wait', duration: '500ms' }
   ];
   const loading: Pages = {
     // Memory is sampled once the page has painted and settled.
-    first_load: [...firstLoad, { action: 'meminfo', title: 'loaded' }],
+    first_load: memory ? [...firstLoad, { action: 'meminfo', title: 'loaded' }] : firstLoad,
     reload: [
       ...firstLoad,
       { action: 'js', script: 'location.reload();' },
@@ -282,7 +292,7 @@ export function pageConfigs({ capabilities = {}, fileRoot, appRoot, resizeCount 
       // about:blank with JS instead.
       const navigate: Action[] =
         strategy.scheme === 'file'
-          ? [{ action: 'get', url: `file://${page}`, ready_state: 'any' }]
+          ? [{ action: 'get', url: pathToFileURL(page).href, ready_state: 'any' }]
           : [
               { action: 'get', url: 'about:blank', ready_state: 'complete' },
               { action: 'js', script: `location.href = ${JSON.stringify(`${strategy.scheme}://local${page}`)};` }
