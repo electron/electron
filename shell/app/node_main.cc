@@ -239,6 +239,13 @@ int NodeMain() {
       process_flags |= node::ProcessInitializationFlags::kNoStdioInitialization;
 #endif
 
+    // The wasmTrapHandlers fuse covers ELECTRON_RUN_AS_NODE processes too.
+    // Node.js owns the WebAssembly trap handler and its CLI flags here, so let
+    // it set the handler up instead of calling SetUpWebAssemblyTrapHandler(),
+    // which would enable V8's trap handler a second time.
+    if (!electron::fuses::IsWasmTrapHandlersEnabled())
+      node::per_process::cli_options->disable_wasm_trap_handler = true;
+
     std::shared_ptr<node::InitializationResult> result =
         node::InitializeOncePerProcess(
             args, static_cast<node::ProcessInitializationFlags::Flags>(
@@ -249,6 +256,18 @@ int NodeMain() {
 
     if (result->early_return() != 0) {
       return result->exit_code();
+    }
+
+    // Node.js parsed argv, NODE_OPTIONS and its config file into the same
+    // options, so --no-disable-wasm-trap-handler may have re-enabled the trap
+    // handler. Don't let a flag override the fuse.
+    if (!electron::fuses::IsWasmTrapHandlersEnabled() &&
+        !node::per_process::cli_options->disable_wasm_trap_handler) {
+      std::cerr << args[0]
+                << ": --no-disable-wasm-trap-handler is not allowed when the "
+                   "wasmTrapHandlers fuse is disabled\n";
+      node::TearDownOncePerProcess();
+      return static_cast<int>(node::ExitCode::kInvalidCommandLineArgument);
     }
 
 #if BUILDFLAG(IS_LINUX)
