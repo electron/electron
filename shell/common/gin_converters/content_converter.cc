@@ -234,8 +234,6 @@ v8::Local<v8::Value> Converter<electron::PermissionType>::ToV8(
     return Converter<blink::PermissionType>::ToV8(isolate, *blink_type);
   }
   switch (std::get<electron::ElectronPermissionType>(val)) {
-    case electron::ElectronPermissionType::kDeprecatedSyncClipboardRead:
-      return StringToV8(isolate, "deprecated-sync-clipboard-read");
     case electron::ElectronPermissionType::kFileSystem:
       return StringToV8(isolate, "fileSystem");
     case electron::ElectronPermissionType::kFullscreen:

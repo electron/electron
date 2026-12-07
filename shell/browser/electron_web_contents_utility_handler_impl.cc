@@ -7,15 +7,12 @@
 #include <optional>
 #include <utility>
 
-#include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "shell/browser/api/electron_api_web_contents.h"
-#include "shell/browser/electron_permission_manager.h"
 #include "shell/browser/native_window.h"
 #include "shell/browser/preload_code_cache.h"
-#include "third_party/blink/public/mojom/permissions/permission_status.mojom.h"
 
 namespace electron {
 
@@ -109,41 +106,6 @@ void ElectronWebContentsUtilityHandlerImpl::SetPreloadCodeCache(
   // hash plus this frame's site.
   preload_code_cache::SetFromRenderer(GetRenderFrameHost(), id, source_hash,
                                       base::span<const uint8_t>(cache));
-}
-
-void ElectronWebContentsUtilityHandlerImpl::CanAccessClipboardDeprecated(
-    mojom::PermissionName name,
-    const blink::LocalFrameToken& frame_token,
-    CanAccessClipboardDeprecatedCallback callback) {
-  if (render_frame_host_token_.frame_token == frame_token) {
-    content::RenderFrameHost* render_frame_host = GetRenderFrameHost();
-    // Paste requires either (1) transient user activation on the requesting
-    // frame (activation propagates from a frame to its ancestors, not to
-    // unrelated frames in the page), ...
-    if (render_frame_host->HasTransientUserActivation()) {
-      std::move(callback).Run(blink::mojom::PermissionStatus::GRANTED);
-      return;
-    }
-
-    // (2) granted permission, ...
-    if (name != mojom::PermissionName::DEPRECATED_SYNC_CLIPBOARD_READ) {
-      std::move(callback).Run(blink::mojom::PermissionStatus::DENIED);
-      return;
-    }
-    content::BrowserContext* browser_context =
-        render_frame_host->GetBrowserContext();
-    auto* permission_manager = static_cast<ElectronPermissionManager*>(
-        browser_context->GetPermissionControllerDelegate());
-    blink::mojom::PermissionStatus status =
-        permission_manager
-            ? permission_manager->GetPermissionStatusForCurrentDocument(
-                  ElectronPermissionType::kDeprecatedSyncClipboardRead,
-                  render_frame_host)
-            : blink::mojom::PermissionStatus::DENIED;
-    std::move(callback).Run(status);
-  } else {
-    std::move(callback).Run(blink::mojom::PermissionStatus::DENIED);
-  }
 }
 
 content::RenderFrameHost*

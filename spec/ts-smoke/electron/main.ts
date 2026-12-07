@@ -1339,6 +1339,16 @@ session.defaultSession.setPermissionRequestHandler(function (webContents, permis
   callback(true);
 });
 
+session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+  // @ts-expect-error Removed API
+  callback(permission === 'deprecated-sync-clipboard-read');
+});
+
+session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+  // @ts-expect-error Removed API
+  return permission === 'deprecated-sync-clipboard-read';
+});
+
 // consider any url ending with `example.com`, `foobar.com`, `baz`
 // for integrated authentication.
 session.defaultSession.allowNTLMCredentialsForDomains('*example.com, *foobar.com, *baz');
@@ -1378,6 +1388,9 @@ const win4 = new BrowserWindow({
     offscreen: true
   }
 });
+
+// @ts-expect-error Removed API
+new BrowserWindow({ webPreferences: { enableDeprecatedPaste: true } });
 
 win4.webContents.on('paint', (event, dirty, _image) => {
   console.log(dirty, _image.toBitmap());

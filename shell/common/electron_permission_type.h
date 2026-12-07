@@ -12,7 +12,6 @@
 namespace electron {
 
 enum class ElectronPermissionType {
-  kDeprecatedSyncClipboardRead,
   kFileSystem,
   kFullscreen,
   kHid,
