@@ -197,17 +197,17 @@ ifdescribe(features.isPromptAPIEnabled())('localAIHandler module', () => {
     it('rejects if invalid value returned', async () => {
       await forkAndRegisterHandler('buggy-language-model.js');
 
-      await expectRejectedWithError(/unable to create/);
+      await expectRejectedWithError(/model is not available/);
     });
 
     it('rejects if null returned', async () => {
       await forkAndRegisterHandler('return-null-handler.js');
 
-      await expectRejectedWithError(/unable to create/);
+      await expectRejectedWithError(/model is not available/);
     });
 
     it('rejects when no handler is registered', async () => {
-      await expectRejectedWithError(/unable to create/);
+      await expectRejectedWithError(/model is not available/);
     });
 
     it('rejects when handler promise rejects', async () => {
@@ -243,7 +243,7 @@ ifdescribe(features.isPromptAPIEnabled())('localAIHandler module', () => {
       aiHandler.kill();
       await once(aiHandler, 'exit');
 
-      await expect(w.webContents.executeJavaScript('pending')).rejects.toThrow(/unable? to create/);
+      await expect(w.webContents.executeJavaScript('pending')).rejects.toThrow(/model is not available/);
     });
 
     it('rejects if the handler gets unregistered during creation', async () => {
@@ -308,7 +308,7 @@ ifdescribe(features.isPromptAPIEnabled())('localAIHandler module', () => {
       }
 
       // The first window's create() should have been rejected (evicted from queue).
-      await expect(windows[0].webContents.executeJavaScript('success')).rejects.toThrow(/unable to create/);
+      await expect(windows[0].webContents.executeJavaScript('success')).rejects.toThrow(/model is not available/);
 
       // Set the handler so remaining pending bindings get flushed.
       await sendControllableMessage(aiHandler, { command: 'set-handler' });
