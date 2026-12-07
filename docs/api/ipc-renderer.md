@@ -39,13 +39,6 @@ The `ipcRenderer` module has the following method to listen for events and send 
 
 ### `ipcRenderer.on(channel, listener)`
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/3384
-```
--->
-
 * `channel` string
 * `listener` Function
   * `event` [IpcRendererEvent][ipc-renderer-event]
@@ -83,13 +76,6 @@ Removes the specified `listener` from the listener array for the specified
 
 ### `ipcRenderer.once(channel, listener)`
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/3384
-```
--->
-
 * `channel` string
 * `listener` Function
   * `event` [IpcRendererEvent][ipc-renderer-event]
@@ -116,13 +102,6 @@ Alias for [`ipcRenderer.on`](#ipcrendereronchannel-listener).
 
 ### `ipcRenderer.removeListener(channel, listener)`
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/3384
-```
--->
-
 * `channel` string
 * `listener` Function
   * `event` [IpcRendererEvent][ipc-renderer-event]
@@ -132,25 +111,11 @@ Alias for [`ipcRenderer.off`](#ipcrendereroffchannel-listener).
 
 ### `ipcRenderer.removeAllListeners([channel])`
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/3384
-```
--->
-
 * `channel` string (optional)
 
 Removes all listeners from the specified `channel`. Removes all listeners from all channels if no channel is specified.
 
 ### `ipcRenderer.send(channel, ...args)`
-
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/3384
-```
--->
 
 * `channel` string
 * `...args` any[]
@@ -234,13 +199,6 @@ If you do not need a response to the message, consider using [`ipcRenderer.send`
 > will not be the same as the one thrown in the main process.
 
 ### `ipcRenderer.sendSync(channel, ...args)`
-
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/3384
-```
--->
 
 * `channel` string
 * `...args` any[]

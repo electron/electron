@@ -52,6 +52,9 @@ changes:
     description: "Added `activate` option."
   - pr-url: https://github.com/electron/electron/pull/15065
     description: "Added `workingDirectory` option."
+  - pr-url: https://github.com/electron/electron/pull/16176
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
   - pr-url: https://github.com/electron/electron/pull/37139
     description: "Added `logUsage` option."
 ```

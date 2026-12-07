@@ -125,6 +125,10 @@ Detaches the debugger from the `webContents`.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/4182
+changes:
+  - pr-url: https://github.com/electron/electron/pull/16861
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 

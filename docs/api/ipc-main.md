@@ -36,13 +36,6 @@ The `ipcMain` module has the following methods to listen for events:
 
 ### `ipcMain.on(channel, listener)`
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/3384
-```
--->
-
 * `channel` string
 * `listener` Function
   * `event` [IpcMainEvent][ipc-main-event]
@@ -70,13 +63,6 @@ Removes the specified `listener` from the listener array for the specified
 
 ### `ipcMain.once(channel, listener)`
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/3384
-```
--->
-
 * `channel` string
 * `listener` Function
   * `event` [IpcMainEvent][ipc-main-event]
@@ -87,13 +73,6 @@ only the next time a message is sent to `channel`, after which it is removed.
 
 ### `ipcMain.addListener(channel, listener)`
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/3384
-```
--->
-
 * `channel` string
 * `listener` Function
   * `event` [IpcMainEvent][ipc-main-event]
@@ -103,13 +82,6 @@ Alias for [`ipcMain.on`](#ipcmainonchannel-listener).
 
 ### `ipcMain.removeListener(channel, listener)`
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/3384
-```
--->
-
 * `channel` string
 * `listener` Function
   * `...args` any[]
@@ -117,13 +89,6 @@ added:
 Alias for [`ipcMain.off`](#ipcmainoffchannel-listener).
 
 ### `ipcMain.removeAllListeners([channel])`
-
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/3384
-```
--->
 
 * `channel` string (optional)
 

@@ -68,6 +68,15 @@ Hides the dock icon.
 
 #### `dock.show()` _macOS_
 
+<!--
+```YAML history
+changes:
+  - pr-url: https://github.com/electron/electron/pull/16904
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
+
 Returns `Promise<void>` - Resolves when the dock icon is shown.
 
 #### `dock.isVisible()` _macOS_

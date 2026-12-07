@@ -344,13 +344,6 @@ the required version is unavailable. Current default is set to `3`.
 
 ## Node.js Flags
 
-<!--
-```YAML history
-added:
-  - pr-url: https://github.com/electron/electron/pull/21110
-```
--->
-
 Electron supports some of the [CLI flags][node-cli] supported by Node.js.
 
 > [!NOTE]

@@ -1535,6 +1535,10 @@ Emitted when the [mainFrame](web-contents.md#contentsmainframe-readonly), an `<i
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/3424
+changes:
+  - pr-url: https://github.com/electron/electron/pull/15855
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -1567,6 +1571,10 @@ win.webContents.loadURL('https://github.com', options)
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/11565
+changes:
+  - pr-url: https://github.com/electron/electron/pull/15855
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -2016,6 +2024,10 @@ win.webContents.on('did-finish-load', async () => {
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/234
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17312
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -2751,6 +2763,10 @@ win.webContents.print(options, (success, errorType) => {
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/1835
+changes:
+  - pr-url: https://github.com/electron/electron/pull/16795
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -3246,6 +3262,10 @@ the cursor when dragging.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/3080
+changes:
+  - pr-url: https://github.com/electron/electron/pull/16742
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 

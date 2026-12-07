@@ -214,6 +214,10 @@ Inserts `text` to the focused element.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/4080
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17312
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -242,6 +246,10 @@ this limitation.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/11131
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17312
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 

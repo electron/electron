@@ -1951,6 +1951,9 @@ Returns `boolean` - Whether the window's document has been edited.
 <!--
 ```YAML history
 changes:
+  - pr-url: https://github.com/electron/electron/pull/15743
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
   - pr-url: https://github.com/electron/electron/pull/53813
     description: "The image now has the page's device scale factor, so `image.getSize()` is in DIPs."
     breaking-changes-header: behavior-changed-captured-page-images-have-the-pages-scale-factor

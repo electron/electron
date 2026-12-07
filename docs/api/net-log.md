@@ -53,6 +53,10 @@ Starts recording network events to `path`.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/13068
+changes:
+  - pr-url: https://github.com/electron/electron/pull/16862
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 

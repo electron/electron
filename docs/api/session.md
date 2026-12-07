@@ -960,6 +960,10 @@ The following methods are available on instances of `Session`:
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/4098
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17185
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -971,6 +975,10 @@ Returns `Promise<Integer>` - the session's current cache size, in bytes.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/2102
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17185
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -984,6 +992,10 @@ Clears the session’s HTTP cache.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/2102
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17249
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -1014,6 +1026,10 @@ Writes any unwritten DOMStorage data to disk.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/2246
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17222
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -1074,6 +1090,10 @@ Returns [`Promise<ResolvedHost>`](structures/resolved-host.md) - Resolves with t
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/3514
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17222
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -1819,6 +1839,10 @@ app.whenReady().then(() => {
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/4312
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17229
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -1932,6 +1956,10 @@ reused for new connections.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/6941
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17303
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -1992,6 +2020,10 @@ the initial state will be `interrupted`. The download will start only when the
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/8107
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17259
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 

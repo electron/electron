@@ -98,6 +98,10 @@ The following methods are available on instances of `Cookies`:
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/1981
+changes:
+  - pr-url: https://github.com/electron/electron/pull/16464
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -123,6 +127,10 @@ the response.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/1981
+changes:
+  - pr-url: https://github.com/electron/electron/pull/16464
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -151,6 +159,10 @@ Sets a cookie with `details`.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/1981
+changes:
+  - pr-url: https://github.com/electron/electron/pull/16464
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
@@ -167,6 +179,10 @@ Removes the cookies matching `url` and `name`.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/9194
+changes:
+  - pr-url: https://github.com/electron/electron/pull/16464
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 

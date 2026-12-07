@@ -1011,6 +1011,10 @@ If `app.getPath('logs')` is called without calling `app.setAppLogsPath()` being 
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/7851
+changes:
+  - pr-url: https://github.com/electron/electron/pull/15742
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
 ```
 -->
 
