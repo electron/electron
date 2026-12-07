@@ -47,6 +47,7 @@ class Environment;
 namespace ui {
 class LinuxUiGetter;
 class PortalSettingsLinux;
+class SelectFileDialogFactory;
 }  // namespace ui
 
 namespace views {
@@ -192,6 +193,10 @@ class ElectronBrowserMainParts : public content::BrowserMainParts {
 #if BUILDFLAG(ENABLE_PRINTING)
   std::unique_ptr<printing::PrintingContextLinux::PrintDialogFactory>
       print_dialog_factory_;
+#endif
+
+#if BUILDFLAG(IS_WIN)
+  std::unique_ptr<ui::SelectFileDialogFactory> select_file_dialog_factory_;
 #endif
 
   static ElectronBrowserMainParts* self_;
