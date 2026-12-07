@@ -1,0 +1,47 @@
+name: GitHub Metrics
+
+# Description:
+# This workflow snapshots open issue and pull request metrics for the public
+# repos in the electron and electron-userland orgs every hour and submits them
+# to Datadog. See script/github-metrics.mjs for the metrics it emits.
+
+on:
+  schedule:
+    # Run a little after the hour so the search index has caught up with the
+    # previous hour, which the opened/closed/merged counts cover.
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: github-metrics
+  cancel-in-progress: false
+
+jobs:
+  github-metrics:
+    name: Submit GitHub Metrics
+    if: github.repository == 'electron/electron'
+    runs-on: ubuntu-slim
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+      - name: Sparse checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            script/github-metrics.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Submit metrics to Datadog
+        env:
+          DD_API_KEY: ${{ secrets.DD_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node script/github-metrics.mjs
