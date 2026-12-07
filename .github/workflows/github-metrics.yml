@@ -2,8 +2,7 @@ name: GitHub Metrics
 
 # Description:
 # This workflow snapshots open issue and pull request metrics for the public
-# repos in the electron and electron-userland orgs every hour and submits them
-# to Datadog. See script/github-metrics.mjs for the metrics it emits.
+# repos in the electron org every hour and submits them to Datadog. See script/github-metrics.mjs for the metrics it emits.
 
 on:
   schedule:

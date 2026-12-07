@@ -1,6 +1,5 @@
 // Snapshots issue and pull request metrics for the public, non-archived,
-// non-fork repositories in the electron and electron-userland GitHub orgs and
-// submits them to Datadog. Run hourly by .github/workflows/github-metrics.yml.
+// non-fork repositories in the electron GitHub org and submits them to Datadog. Run hourly by .github/workflows/github-metrics.yml.
 //
 // Gauges (timestamped at run time, one series per repo and tag combination
 // that has at least one item):
@@ -12,14 +11,14 @@
 // Counts for the previous full UTC hour (interval 3600):
 //   electron.github.issues.opened / electron.github.issues.closed   tags: author_type
 //   electron.github.prs.opened / electron.github.prs.merged         tags: author_type
-// Every series is also tagged with org and repo (owner/name).
+// Every series is also tagged with repo (owner/name).
 //
 // Without DD_API_KEY the series are printed instead of submitted.
 
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-const ORGS = ['electron', 'electron-userland'];
+const ORG = 'electron';
 const METRIC_PREFIX = 'electron.github';
 const GITHUB_API = 'https://api.github.com';
 const DATADOG_SERIES_URL = 'https://api.datadoghq.com/api/v2/series';
@@ -102,8 +101,8 @@ async function githubGetAll(url, getItems = (data) => data) {
   return items;
 }
 
-async function listRepos(org) {
-  const repos = await githubGetAll(`${GITHUB_API}/orgs/${org}/repos?type=public&per_page=100`);
+async function listRepos() {
+  const repos = await githubGetAll(`${GITHUB_API}/orgs/${ORG}/repos?type=public&per_page=100`);
   // Never report on private repos, even if the token can see them.
   return repos.filter((repo) => repo.visibility === 'public' && !repo.archived && !repo.fork);
 }
@@ -111,7 +110,7 @@ async function listRepos(org) {
 // Search is capped at 1000 results per query, which the hourly windows and
 // the awaiting-review queries stay well under.
 async function searchIssues(query) {
-  const q = encodeURIComponent(`${query} is:public archived:false`);
+  const q = encodeURIComponent(`org:${ORG} ${query} is:public archived:false`);
   const url = `${GITHUB_API}/search/issues?q=${q}&per_page=100`;
   let totalCount;
   const items = await githubGetAll(url, (data) => {
@@ -166,10 +165,6 @@ class Counter {
   }
 }
 
-function repoTags(repoFullName) {
-  return [`org:${repoFullName.split('/')[0]}`, `repo:${repoFullName}`];
-}
-
 function repoFromItem(item) {
   return item.repository_url.slice(`${GITHUB_API}/repos/`.length);
 }
@@ -179,19 +174,19 @@ async function collectOpenItems(repo, gauges, now) {
 
   // The issues endpoint returns both issues and pull requests.
   const items = await githubGetAll(`${GITHUB_API}/repos/${repo.full_name}/issues?state=open&per_page=100`);
-  const base = repoTags(repo.full_name);
+  const repoTag = `repo:${repo.full_name}`;
   for (const item of items) {
     const isPR = !!item.pull_request;
     const kind = isPR ? 'prs' : 'issues';
     const draftTags = isPR ? [`draft:${!!item.draft}`] : [];
     gauges.add(`${kind}.open`, [
-      ...base,
+      repoTag,
       `age:${ageBucket(item, now)}`,
       `author_type:${authorType(item)}`,
       ...draftTags
     ]);
     for (const label of labelTags(item)) {
-      gauges.add(`${kind}.open_by_label`, [...base, `label:${label}`, ...draftTags]);
+      gauges.add(`${kind}.open_by_label`, [repoTag, `label:${label}`, ...draftTags]);
     }
   }
 }
@@ -200,9 +195,9 @@ async function main() {
   const now = Date.now();
   const timestamp = Math.floor(now / 1000);
 
-  const repos = (await Promise.all(ORGS.map(listRepos))).flat();
+  const repos = await listRepos();
   const repoNames = new Set(repos.map((repo) => repo.full_name));
-  console.log(`Found ${repos.length} public repos in ${ORGS.join(', ')}`);
+  console.log(`Found ${repos.length} public repos in ${ORG}`);
 
   const gauges = new Counter();
   for (const repo of repos) {
@@ -231,18 +226,16 @@ async function main() {
 
   // Search requests run one at a time to stay clear of GitHub's secondary
   // rate limits on the search API.
-  for (const org of ORGS) {
-    for (const item of await searchInRepos(`org:${org} is:pr is:open draft:false review:none`)) {
-      gauges.add('prs.awaiting_review', [
-        ...repoTags(repoFromItem(item)),
-        `age:${ageBucket(item, now)}`,
-        `author_type:${authorType(item)}`
-      ]);
-    }
-    for (const [metric, query] of hourlyQueries) {
-      for (const item of await searchInRepos(`org:${org} ${query}`)) {
-        counts.add(metric, [...repoTags(repoFromItem(item)), `author_type:${authorType(item)}`]);
-      }
+  for (const item of await searchInRepos('is:pr is:open draft:false review:none')) {
+    gauges.add('prs.awaiting_review', [
+      `repo:${repoFromItem(item)}`,
+      `age:${ageBucket(item, now)}`,
+      `author_type:${authorType(item)}`
+    ]);
+  }
+  for (const [metric, query] of hourlyQueries) {
+    for (const item of await searchInRepos(query)) {
+      counts.add(metric, [`repo:${repoFromItem(item)}`, `author_type:${authorType(item)}`]);
     }
   }
 
