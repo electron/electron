@@ -4242,7 +4242,11 @@ describe('BrowserWindow module', { retry: 0 }, () => {
     const nextFrame = (w: BrowserWindow) =>
       w.webContents.executeJavaScript('new Promise((resolve) => requestAnimationFrame(() => resolve()))');
 
-    const expectSizeClampedWithoutCrash = async (w: BrowserWindow, resize: () => void) => {
+    const expectSizeClampedWithoutCrash = async (
+      w: BrowserWindow,
+      resize: () => void,
+      getSize: () => number[] = () => w.getSize()
+    ) => {
       const max = getMaxWindowDimension();
       let gpuGone = false;
       const onGone = (_event: unknown, details: { type: string }) => {
@@ -4261,7 +4265,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         expect(warning.name).toBe('WindowSizeClamped');
         await nextFrame(w);
         // The window manager may clamp further, so only check the upper bound.
-        const [width, height] = w.getSize();
+        const [width, height] = getSize();
         expect(width).toBeLessThanOrEqual(max);
         expect(height).toBeLessThanOrEqual(max);
         expect(gpuGone).toBe(false);
@@ -4282,7 +4286,12 @@ describe('BrowserWindow module', { retry: 0 }, () => {
 
     it('clamps setContentSize() to the maximum window size', async () => {
       const w = new BrowserWindow({ show: true, enableLargerThanScreen: true });
-      await expectSizeClampedWithoutCrash(w, () => w.setContentSize(46369, 46369));
+      // The content area is what gets clamped; the window frame adds to getSize().
+      await expectSizeClampedWithoutCrash(
+        w,
+        () => w.setContentSize(46369, 46369),
+        () => w.getContentSize()
+      );
     });
 
     it('clamps setBounds() to the maximum window size', async () => {
