@@ -533,10 +533,15 @@ gfx::Size NativeWindow::ClampToMaxWindowSize(std::string_view source,
 }
 
 gfx::Size NativeWindow::GetMaxContentSize() const {
+  // Measure the frame with ContentBoundsToWindowBounds(): on Linux,
+  // WindowBoundsToContentBounds() returns the current client area regardless
+  // of its argument.
   const int max_dimension = GetMaxWindowDimension();
-  gfx::Size size =
-      WindowBoundsToContentBounds(gfx::Rect(max_dimension, max_dimension))
-          .size();
+  const gfx::Size max_size(max_dimension, max_dimension);
+  const gfx::Size window_size =
+      ContentBoundsToWindowBounds(gfx::Rect(max_size)).size();
+  gfx::Size size(max_dimension - (window_size.width() - max_dimension),
+                 max_dimension - (window_size.height() - max_dimension));
   size.SetToMax(gfx::Size());
   return size;
 }
