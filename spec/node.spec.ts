@@ -747,8 +747,12 @@ describe('node feature', () => {
               frame.remove();
               // Let the frame's environment be freed, if that was deferred.
               setTimeout(() => {
-                fn();
-                resolve('called');
+                try {
+                  const value = fn();
+                  resolve(${method === 'getCPUUsage'} ? typeof value.percentCPUUsage : 'called');
+                } catch (error) {
+                  reject(error);
+                }
               }, 100);
             } catch (error) {
               reject(error);
@@ -757,9 +761,34 @@ describe('node feature', () => {
           document.body.appendChild(frame);
         })`);
         const result = await Promise.race([called, gone.then(([, details]) => `render process ${details.reason}`)]);
-        expect(result).toBe('called');
+        // getCPUUsage still returns a CPUUsage object.
+        expect(result).toBe(method === 'getCPUUsage' ? 'number' : 'called');
       });
     }
+
+    // The first main frame borrows the process-lifetime ElectronBindings, so
+    // its activateUvLoop stays bound after a reload while its node::Environment
+    // is gone.
+    it("does not crash when calling a reloaded opener's process.activateUvLoop", async () => {
+      const { w, errors } = await openWindow();
+      const child = await openChild(w, 'base-page.html');
+      const gone = once(w.webContents, 'render-process-gone') as Promise<
+        [Electron.Event, Electron.RenderProcessGoneDetails]
+      >;
+      await child.webContents.executeJavaScript(
+        'window.openerActivate = window.opener.process.activateUvLoop; undefined'
+      );
+      w.webContents.reload();
+      await once(w.webContents, 'did-finish-load');
+      const called = (async () => {
+        await child.webContents.executeJavaScript('window.openerActivate(); undefined');
+        await exerciseLoop(w.webContents);
+        return 'called';
+      })();
+      const result = await Promise.race([called, gone.then(([, details]) => `render process ${details.reason}`)]);
+      expect(result).toBe('called');
+      expect(errors).toEqual([]);
+    });
 
     it('runs preload promise reactions and nextTick callbacks before page scripts', async () => {
       const w = new BrowserWindow({
