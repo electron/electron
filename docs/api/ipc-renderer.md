@@ -266,6 +266,13 @@ For more information on using `MessagePort` and `MessageChannel`, see the
 
 ### `ipcRenderer.sendToHost(channel, ...args)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/924
+```
+-->
+
 * `channel` string
 * `...args` any[]
 

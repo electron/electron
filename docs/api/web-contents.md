@@ -61,15 +61,36 @@ console.log(webContents)
 
 ### `webContents.getAllWebContents()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6489
+```
+-->
+
 Returns `WebContents[]` - An array of all `WebContents` instances. This will contain web contents
 for all windows, webviews, opened DevTools, and DevTools extension background pages.
 
 ### `webContents.getFocusedWebContents()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6489
+```
+-->
+
 Returns `WebContents | null` - The web contents that is focused in this application, otherwise
 returns `null`.
 
 ### `webContents.fromId(id)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5711
+```
+-->
 
 * `id` Integer
 
@@ -78,12 +99,26 @@ Returns `WebContents | undefined` - A WebContents instance with the given ID, or
 
 ### `webContents.fromFrame(frame)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35140
+```
+-->
+
 * `frame` WebFrameMain
 
 Returns `WebContents | undefined` - A WebContents instance with the given WebFrameMain, or
 `undefined` if there is no WebContents associated with the given WebFrameMain.
 
 ### `webContents.fromDevToolsTargetId(targetId)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/29399
+```
+-->
 
 * `targetId` string - The Chrome DevTools Protocol [TargetID](https://chromedevtools.github.io/devtools-protocol/tot/Target/#type-TargetID) associated with the WebContents instance.
 
@@ -105,6 +140,13 @@ async function lookupTargetId(browserWindow) {
 
 ## Class: WebContents
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
+
 > Render and control the contents of a BrowserWindow instance.
 
 Process: [Main](../glossary.md#main-process)<br />
@@ -114,10 +156,24 @@ _This class is not exported from the `'electron'` module. It is only available a
 
 #### Event: 'did-finish-load'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
+
 Emitted when the navigation is done, i.e. the spinner of the tab has stopped
 spinning, and the `onload` event was dispatched.
 
 #### Event: 'did-fail-load'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/740
+```
+-->
 
 Returns:
 
@@ -133,6 +189,13 @@ This event is like `did-finish-load` but emitted when the load failed.
 The full list of error codes and their meaning is available [here](https://source.chromium.org/chromium/chromium/src/+/main:net/base/net_error_list.h).
 
 #### Event: 'did-fail-provisional-load'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3643
+```
+-->
 
 Returns:
 
@@ -160,17 +223,45 @@ Emitted when a frame has done navigation.
 
 #### Event: 'did-start-loading'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
+
 Corresponds to the points in time when the spinner of the tab started spinning.
 
 #### Event: 'did-stop-loading'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
 
 Corresponds to the points in time when the spinner of the tab stopped spinning.
 
 #### Event: 'dom-ready'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1525
+```
+-->
+
 Emitted when the document in the top-level frame is loaded.
 
 #### Event: 'page-title-updated'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3645
+```
+-->
 
 Returns:
 
@@ -183,6 +274,13 @@ title is synthesized from file url.
 
 #### Event: 'page-favicon-updated'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1438
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -191,6 +289,13 @@ Returns:
 Emitted when page receives favicon urls.
 
 #### Event: 'content-bounds-updated'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35533
+```
+-->
 
 Returns:
 
@@ -203,6 +308,13 @@ By default, this will move the window. To prevent that behavior, call
 `event.preventDefault()`.
 
 #### Event: 'did-create-window'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/24517
+```
+-->
 
 Returns:
 
@@ -245,6 +357,13 @@ See [`window.open()`](window-open.md) for more details and how to use this in co
 
 #### Event: 'will-navigate'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/931
+```
+-->
+
 Returns:
 
 * `details` Event\<\>
@@ -280,6 +399,13 @@ Calling `event.preventDefault()` will prevent the navigation.
 
 #### Event: 'will-frame-navigate'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34418
+```
+-->
+
 Returns:
 
 * `details` Event\<\>
@@ -312,6 +438,13 @@ Calling `event.preventDefault()` will prevent the navigation.
 
 #### Event: 'did-start-navigation'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12614
+```
+-->
+
 Returns:
 
 * `details` Event\<\>
@@ -337,6 +470,13 @@ Returns:
 Emitted when any frame (including main) starts navigating.
 
 #### Event: 'will-redirect'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13866
+```
+-->
 
 Returns:
 
@@ -371,6 +511,13 @@ redirect).
 
 #### Event: 'did-redirect-navigation'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13866
+```
+-->
+
 Returns:
 
 * `details` Event\<\>
@@ -401,6 +548,13 @@ check out the `will-redirect` event above.
 
 #### Event: 'did-navigate'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3981
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -415,6 +569,13 @@ or updating the `window.location.hash`. Use `did-navigate-in-page` event for
 this purpose.
 
 #### Event: 'did-frame-navigate'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12723
+```
+-->
 
 Returns:
 
@@ -434,6 +595,13 @@ this purpose.
 
 #### Event: 'did-navigate-in-page'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3975
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -449,6 +617,13 @@ navigation outside of the page. Examples of this occurring are when anchor links
 are clicked or when the DOM `hashchange` event is triggered.
 
 #### Event: 'will-prevent-unload'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9331
+```
+-->
 
 Returns:
 
@@ -484,6 +659,13 @@ win.webContents.on('will-prevent-unload', (event) => {
 
 #### Event: 'render-process-gone'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/23096
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -494,17 +676,45 @@ because it was crashed or killed.
 
 #### Event: 'unresponsive'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2051
+```
+-->
+
 Emitted when the web page becomes unresponsive.
 
 #### Event: 'responsive'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2051
+```
+-->
 
 Emitted when the unresponsive web page becomes responsive again.
 
 #### Event: 'destroyed'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
+
 Emitted when `webContents` is destroyed.
 
 #### Event: 'input-event'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35531
+```
+-->
 
 Returns:
 
@@ -515,6 +725,13 @@ Emitted when an input event is sent to the WebContents. See
 [InputEvent](structures/input-event.md) for details.
 
 #### Event: 'before-input-event'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8143
+```
+-->
 
 Returns:
 
@@ -553,6 +770,13 @@ app.whenReady().then(() => {
 ```
 
 #### Event: 'before-mouse-event'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/47280
+```
+-->
 
 Returns:
 
@@ -594,13 +818,34 @@ app.whenReady().then(() => {
 
 #### Event: 'enter-html-full-screen'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1616
+```
+-->
+
 Emitted when the window enters a full-screen state triggered by HTML API.
 
 #### Event: 'leave-html-full-screen'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1616
+```
+-->
+
 Emitted when the window leaves a full-screen state triggered by HTML API.
 
 #### Event: 'zoom-changed'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/17747
+```
+-->
 
 Returns:
 
@@ -611,6 +856,13 @@ Emitted when the user is requesting to change the zoom level using the mouse whe
 
 #### Event: 'blur'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25873
+```
+-->
+
 Emitted when the `WebContents` loses focus.
 
 The `blur` event is also emitted when switching between windows or apps for the
@@ -618,12 +870,26 @@ The `blur` event is also emitted when switching between windows or apps for the
 
 #### Event: 'focus'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25873
+```
+-->
+
 Emitted when the `WebContents` gains focus.
 
 The `focus` event is also emitted when switching between windows or apps for the
 `WebContents` that has focus within its window.
 
 #### Event: 'devtools-open-url'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/36774
+```
+-->
 
 Returns:
 
@@ -634,6 +900,13 @@ Emitted when a link is clicked in DevTools or 'Open in new tab' is selected for 
 
 #### Event: 'devtools-search-query'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41412
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -643,17 +916,45 @@ Emitted when 'Search' is selected for text in its context menu.
 
 #### Event: 'devtools-opened'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2948
+```
+-->
+
 Emitted when DevTools is opened.
 
 #### Event: 'devtools-closed'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2948
+```
+-->
 
 Emitted when DevTools is closed.
 
 #### Event: 'devtools-focused'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2948
+```
+-->
+
 Emitted when DevTools is focused / opened.
 
 #### Event: 'certificate-error'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3487
+```
+-->
 
 Returns:
 
@@ -671,6 +972,13 @@ The usage is the same with [the `certificate-error` event of `app`](app.md#event
 
 #### Event: 'select-client-certificate'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3487
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -684,6 +992,13 @@ Emitted when a client certificate is requested.
 The usage is the same with [the `select-client-certificate` event of `app`](app.md#event-select-client-certificate).
 
 #### Event: 'login'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3250
+```
+-->
 
 Returns:
 
@@ -710,6 +1025,13 @@ The usage is the same with [the `login` event of `app`](app.md#event-login).
 
 #### Event: 'found-in-page'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3855
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -725,13 +1047,34 @@ Emitted when a result is available for
 
 #### Event: 'media-started-playing'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3877
+```
+-->
+
 Emitted when media starts playing.
 
 #### Event: 'media-paused'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3877
+```
+-->
+
 Emitted when media is paused or done playing.
 
 #### Event: 'audio-state-changed'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/37366
+```
+-->
 
 Returns:
 
@@ -741,6 +1084,13 @@ Returns:
 Emitted when media becomes audible or inaudible.
 
 #### Event: 'did-change-theme-color'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3900
+```
+-->
 
 Returns:
 
@@ -756,6 +1106,13 @@ a meta tag:
 
 #### Event: 'update-target-url'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5903
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -764,6 +1121,13 @@ Returns:
 Emitted when mouse moves over a link or the keyboard moves the focus to a link.
 
 #### Event: 'cursor-changed'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4288
+```
+-->
 
 Returns:
 
@@ -790,6 +1154,13 @@ cursor image in a [`NativeImage`](native-image.md), and `scale`, `size` and `hot
 additional information about the custom cursor.
 
 #### Event: 'context-menu'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5379
+```
+-->
 
 Returns:
 
@@ -874,6 +1245,13 @@ Returns:
 Emitted when there is a new context menu that needs to be handled.
 
 #### Event: 'select-bluetooth-device'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5781
+```
+-->
 
 Returns:
 
@@ -984,9 +1362,23 @@ win.loadURL('https://github.com')
 
 #### Event: 'devtools-reload-page'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5119
+```
+-->
+
 Emitted when the DevTools window instructs the webContents to reload
 
 #### Event: 'will-attach-webview'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8584
+```
+-->
 
 Returns:
 
@@ -1006,6 +1398,13 @@ that can't be set via `<webview>` attributes.
 
 #### Event: 'did-attach-webview'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10711
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -1015,6 +1414,13 @@ Returns:
 Emitted when a `<webview>` has been attached to this web contents.
 
 #### Event: 'console-message'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/11056
+```
+-->
 
 Returns:
 
@@ -1030,6 +1436,13 @@ Emitted when the associated window logs a console message.
 
 #### Event: 'preload-error'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16411
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -1039,6 +1452,13 @@ Returns:
 Emitted when the preload script `preloadPath` throws an unhandled exception `error`.
 
 #### Event: 'ipc-message'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16468
+```
+-->
 
 Returns:
 
@@ -1052,6 +1472,13 @@ See also [`webContents.ipc`](#contentsipc-readonly), which provides an [`IpcMain
 
 #### Event: 'ipc-message-sync'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16468
+```
+-->
+
 Returns:
 
 * `event` [IpcMainEvent](structures/ipc-main-event.md)
@@ -1063,6 +1490,13 @@ Emitted when the renderer process sends a synchronous message via `ipcRenderer.s
 See also [`webContents.ipc`](#contentsipc-readonly), which provides an [`IpcMain`](ipc-main.md)-like interface for responding to IPC messages specifically from this WebContents.
 
 #### Event: 'preferred-size-changed'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25874
+```
+-->
 
 Returns:
 
@@ -1077,6 +1511,13 @@ in `webPreferences`.
 
 #### Event: 'frame-created'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/29290
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -1089,6 +1530,17 @@ Emitted when the [mainFrame](web-contents.md#contentsmainframe-readonly), an `<i
 ### Instance Methods
 
 #### `contents.loadURL(url[, options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3424
+changes:
+  - pr-url: https://github.com/electron/electron/pull/15855
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
 
 * `url` string
 * `options` Object (optional)
@@ -1114,6 +1566,17 @@ win.webContents.loadURL('https://github.com', options)
 ```
 
 #### `contents.loadFile(filePath[, options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/11565
+changes:
+  - pr-url: https://github.com/electron/electron/pull/15855
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
 
 * `filePath` string
 * `options` Object (optional)
@@ -1146,6 +1609,13 @@ win.loadFile('src/index.html')
 
 #### `contents.downloadURL(url[, options])`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3672
+```
+-->
+
 * `url` string
 * `options` Object (optional)
   * `headers` Record\<string, string\> (optional) - HTTP request headers.
@@ -1154,6 +1624,13 @@ Initiates a download of the resource at `url` without navigating. The
 `will-download` event of `session` will be triggered.
 
 #### `contents.getURL()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3424
+```
+-->
 
 Returns `string` - The URL of the current web page.
 
@@ -1169,13 +1646,34 @@ win.loadURL('https://github.com').then(() => {
 
 #### `contents.getTitle()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
+
 Returns `string` - The title of the current web page.
 
 #### `contents.isDestroyed()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3510
+```
+-->
+
 Returns `boolean` - Whether the web page is destroyed.
 
 #### `contents.close([opts])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35509
+```
+-->
 
 * `opts` Object (optional)
   * `waitForBeforeUnload` boolean - if true, fire the `beforeunload` event
@@ -1192,35 +1690,91 @@ will be emitted.
 
 #### `contents.focus()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2321
+```
+-->
+
 Focuses the web page.
 
 #### `contents.isFocused()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6480
+```
+-->
 
 Returns `boolean` - Whether the web page is focused.
 
 #### `contents.isLoading()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
+
 Returns `boolean` - Whether web page is still loading resources.
 
 #### `contents.isLoadingMainFrame()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5199
+```
+-->
 
 Returns `boolean` - Whether the main frame (and not just iframes or frames within it) is
 still loading.
 
 #### `contents.isWaitingForResponse()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
+
 Returns `boolean` - Whether the web page is waiting for a first-response from the main
 resource of the page.
 
 #### `contents.stop()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
+
 Stops any pending navigation.
 
 #### `contents.reload()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
+
 Reloads the current web page.
 
 #### `contents.reloadIgnoringCache()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
 
 Reloads current page and ignores cache.
 
@@ -1344,9 +1898,23 @@ Navigates to the specified offset from the "current entry".
 
 #### `contents.isCrashed()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
+
 Returns `boolean` - Whether the renderer process has crashed.
 
 #### `contents.forcefullyCrashRenderer()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25580
+```
+-->
 
 Forcefully terminates the renderer process that is currently hosting this
 `webContents`. This will cause the `render-process-gone` event to be emitted
@@ -1378,15 +1946,36 @@ win.webContents.on('unresponsive', async () => {
 
 #### `contents.setUserAgent(userAgent)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/740
+```
+-->
+
 * `userAgent` string
 
 Overrides the user agent for this web page.
 
 #### `contents.getUserAgent()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2297
+```
+-->
+
 Returns `string` - The user agent for this web page.
 
 #### `contents.insertCSS(css[, options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/740
+```
+-->
 
 * `css` string
 * `options` Object (optional)
@@ -1406,6 +1995,13 @@ win.webContents.on('did-finish-load', () => {
 
 #### `contents.removeInsertedCSS(key)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16579
+```
+-->
+
 * `key` string
 
 Returns `Promise<void>` - Resolves if the removal was successful.
@@ -1423,6 +2019,17 @@ win.webContents.on('did-finish-load', async () => {
 ```
 
 #### `contents.executeJavaScript(code[, userGesture])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17312
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
 
 * `code` string
 * `userGesture` boolean (optional) - Default is `false`.
@@ -1450,6 +2057,13 @@ win.webContents
 
 #### `contents.executeJavaScriptInIsolatedWorld(worldId, scripts[, userGesture])`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21190
+```
+-->
+
 * `worldId` Integer - The ID of the world to run the javascript in, `0` is the default world, `999` is the world used by Electron's `contextIsolation` feature.  You can provide any integer here.
 * `scripts` [WebSource[]](structures/web-source.md)
 * `userGesture` boolean (optional) - Default is `false`.
@@ -1461,11 +2075,25 @@ Works like `executeJavaScript` but evaluates `scripts` in an isolated context.
 
 #### `contents.setIgnoreMenuShortcuts(ignore)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9852
+```
+-->
+
 * `ignore` boolean
 
 Ignore application menu shortcuts while this web contents is focused.
 
 #### `contents.setWindowOpenHandler(handler)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/24517
+```
+-->
 
 * `handler` Function\<[WindowOpenHandlerResponse](structures/window-open-handler-response.md)\>
   * `details` Object
@@ -1525,15 +2153,36 @@ mainWindow.webContents.setWindowOpenHandler((details) => {
 
 #### `contents.setAudioMuted(muted)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1980
+```
+-->
+
 * `muted` boolean
 
 Mute the audio on the current web page.
 
 #### `contents.isAudioMuted()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1980
+```
+-->
+
 Returns `boolean` - Whether this page has been muted.
 
 #### `contents.isCurrentlyAudible()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13614
+```
+-->
 
 Returns `boolean` - Whether audio is currently playing.
 
@@ -1563,6 +2212,13 @@ Returns `boolean` - Whether [caret browsing](#contentscaretbrowsingenabled) is e
 
 #### `contents.setZoomFactor(factor)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4080
+```
+-->
+
 * `factor` Double - Zoom factor; default is 1.0.
 
 Changes the zoom factor to the specified factor. Zoom factor is
@@ -1573,9 +2229,23 @@ display (0.25 to 5.0) are clamped to it.
 
 #### `contents.getZoomFactor()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6685
+```
+-->
+
 Returns `number` - the current zoom factor.
 
 #### `contents.setZoomLevel(level)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4080
+```
+-->
 
 * `level` number - Zoom level.
 
@@ -1591,6 +2261,13 @@ Chromium can display (25% to 500%, about -7.6 to 8.8).
 > `'isolated'` via [`contents.setZoomMode('isolated')`](#contentssetzoommodemode).
 
 #### `contents.getZoomLevel()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6685
+```
+-->
 
 Returns `number` - the current zoom level.
 
@@ -1633,6 +2310,13 @@ Returns `string` - The current zoom mode. Can be `default`, `isolated`,
 
 #### `contents.setVisualZoomLevelLimits(minimumLevel, maximumLevel)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8041
+```
+-->
+
 * `minimumLevel` number
 * `maximumLevel` number
 
@@ -1651,25 +2335,67 @@ scale until the user pinches; a `minimumLevel` below 1 only allows zooming out.
 
 #### `contents.undo()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1029
+```
+-->
+
 Executes the editing command `undo` in web page.
 
 #### `contents.redo()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1029
+```
+-->
 
 Executes the editing command `redo` in web page.
 
 #### `contents.cut()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1029
+```
+-->
+
 Executes the editing command `cut` in web page.
 
 #### `contents.copy()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1029
+```
+-->
 
 Executes the editing command `copy` in web page.
 
 #### `contents.centerSelection()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/37978
+```
+-->
+
 Centers the current text selection in web page.
 
 #### `contents.copyImageAt(x, y)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6619
+```
+-->
 
 * `x` Integer
 * `y` Integer
@@ -1678,12 +2404,26 @@ Copy the image at the given position to the clipboard.
 
 #### `contents.copyVideoFrameAt(x, y)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/48149
+```
+-->
+
 * `x` Integer
 * `y` Integer
 
 When executed on a video media element, copies the frame at (x, y) to the clipboard.
 
 #### `contents.saveVideoFrameAs(x, y)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/48149
+```
+-->
 
 * `x` Integer
 * `y` Integer
@@ -1692,33 +2432,89 @@ When executed on a video media element, shows a save dialog and saves the frame 
 
 #### `contents.paste()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1029
+```
+-->
+
 Executes the editing command `paste` in web page.
 
 #### `contents.pasteAndMatchStyle()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1701
+```
+-->
 
 Executes the editing command `pasteAndMatchStyle` in web page.
 
 #### `contents.delete()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1029
+```
+-->
+
 Executes the editing command `delete` in web page.
 
 #### `contents.selectAll()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1029
+```
+-->
 
 Executes the editing command `selectAll` in web page.
 
 #### `contents.unselect()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1029
+```
+-->
+
 Executes the editing command `unselect` in web page.
 
 #### `contents.scrollToTop()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/37978
+```
+-->
 
 Scrolls to the top of the current `webContents`.
 
 #### `contents.scrollToBottom()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/37978
+```
+-->
+
 Scrolls to the bottom of the current `webContents`.
 
 #### `contents.adjustSelection(options)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/37978
+```
+-->
 
 * `options` Object
   * `start` Number (optional) - Amount to shift the start index of the current selection.
@@ -1752,17 +2548,38 @@ After:
 
 #### `contents.replace(text)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1029
+```
+-->
+
 * `text` string
 
 Executes the editing command `replace` in web page.
 
 #### `contents.replaceMisspelling(text)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1029
+```
+-->
+
 * `text` string
 
 Executes the editing command `replaceMisspelling` in web page.
 
 #### `contents.insertText(text)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4080
+```
+-->
 
 * `text` string
 
@@ -1771,6 +2588,13 @@ Returns `Promise<void>`
 Inserts `text` to the focused element.
 
 #### `contents.findInPage(text[, options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3855
+```
+-->
 
 * `text` string - Content to be searched, must not be empty.
 * `options` Object (optional)
@@ -1785,6 +2609,13 @@ Starts a request to find all matches for the `text` in the web page. The result 
 can be obtained by subscribing to [`found-in-page`](web-contents.md#event-found-in-page) event.
 
 #### `contents.stopFindInPage(action)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3855
+```
+-->
 
 * `action` string - Specifies the action to take place when ending
   [`webContents.findInPage`](#contentsfindinpagetext-options) request.
@@ -1829,16 +2660,37 @@ The image has the page's device scale factor (for offscreen rendering, `webPrefe
 
 #### `contents.isBeingCaptured()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21679
+```
+-->
+
 Returns `boolean` - Whether this page is being captured. It returns true when the capturer count
 is greater than 0.
 
 #### `contents.getPrintersAsync()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/31023
+```
+-->
 
 Get the system printer list.
 
 Returns `Promise<PrinterInfo[]>` - Resolves with a [`PrinterInfo[]`](structures/printer-info.md)
 
 #### `contents.print([options], [callback])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1835
+```
+-->
 
 * `options` Object (optional)
   * `silent` boolean (optional) - Don't ask user for print settings. Default is `false`.
@@ -1907,6 +2759,17 @@ win.webContents.print(options, (success, errorType) => {
 
 #### `contents.printToPDF(options)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1835
+changes:
+  - pr-url: https://github.com/electron/electron/pull/16795
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
+
 * `options` [PrintToPDFOptions](structures/print-to-pdf-options.md?inline)
 
 Returns `Promise<Buffer>` - Resolves with the generated PDF data.
@@ -1950,6 +2813,13 @@ See [Page.printToPdf](https://chromedevtools.github.io/devtools-protocol/tot/Pag
 
 #### `contents.addWorkSpace(path)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2327
+```
+-->
+
 * `path` string
 
 Adds the specified path to DevTools workspace. Must be used after DevTools
@@ -1966,11 +2836,25 @@ win.webContents.on('devtools-opened', () => {
 
 #### `contents.removeWorkSpace(path)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2327
+```
+-->
+
 * `path` string
 
 Removes the specified path from DevTools workspace.
 
 #### `contents.setDevToolsWebContents(devToolsWebContents)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/11300
+```
+-->
 
 * `devToolsWebContents` WebContents
 
@@ -2006,6 +2890,13 @@ app.whenReady().then(() => {
 
 #### `contents.openDevTools([options])`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2948
+```
+-->
+
 * `options` Object (optional)
   * `mode` string - Opens the DevTools with specified dock state, can be
     `left`, `right`, `bottom`, `undocked`, `detach`. Defaults to last used dock state.
@@ -2023,22 +2914,57 @@ On Windows and Linux, if Window Controls Overlay is enabled and the DevTools wou
 
 #### `contents.closeDevTools()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2948
+```
+-->
+
 Closes the DevTools view.
 
 #### `contents.isDevToolsOpened()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2948
+```
+-->
 
 Returns `boolean` - Whether the DevTools view is opened.
 
 #### `contents.isDevToolsFocused()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2948
+```
+-->
+
 Returns `boolean` - Whether the DevTools view is focused .
 
 #### `contents.getDevToolsTitle()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/39047
+```
+-->
 
 Returns `string` - the current title of the DevTools window. This will only be visible
 if DevTools is opened in `undocked` or `detach` mode.
 
 #### `contents.setDevToolsTitle(title)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/39047
+```
+-->
 
 * `title` string
 
@@ -2047,9 +2973,23 @@ opened in `undocked` or `detach` mode.
 
 #### `contents.toggleDevTools()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2948
+```
+-->
+
 Toggles the developer tools.
 
 #### `contents.inspectElement(x, y)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2948
+```
+-->
 
 * `x` Integer
 * `y` Integer
@@ -2058,9 +2998,23 @@ Starts inspecting element at position (`x`, `y`).
 
 #### `contents.inspectSharedWorker()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16615
+```
+-->
+
 Opens the developer tools for the shared worker context.
 
 #### `contents.inspectSharedWorkerById(workerId)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/20389
+```
+-->
 
 * `workerId` string
 
@@ -2068,13 +3022,34 @@ Inspects the shared worker based on its ID.
 
 #### `contents.getAllSharedWorkers()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/20389
+```
+-->
+
 Returns [`SharedWorkerInfo[]`](structures/shared-worker-info.md) - Information about all Shared Workers.
 
 #### `contents.inspectServiceWorker()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2948
+```
+-->
+
 Opens the developer tools for the service worker context.
 
 #### `contents.send(channel, ...args)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
 
 * `channel` string
 * `...args` any[]
@@ -2092,6 +3067,13 @@ throw an exception.
 For additional reading, refer to [Electron's IPC guide](../tutorial/ipc.md).
 
 #### `contents.sendToFrame(frameId, channel, ...args)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16425
+```
+-->
 
 * `frameId` Integer | \[number, number] - the ID of the frame to send to, or a
   pair of `[processId, frameId]` if the frame is in a different process to the
@@ -2130,6 +3112,13 @@ ipcMain.on('ping', (event) => {
 
 #### `contents.postMessage(channel, message, [transfer])`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22404
+```
+-->
+
 * `channel` string
 * `message` any
 * `transfer` MessagePortMain[] (optional)
@@ -2158,6 +3147,13 @@ ipcRenderer.on('port', (e, msg) => {
 
 #### `contents.enableDeviceEmulation(parameters)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2802
+```
+-->
+
 * `parameters` Object
   * `screenPosition` string - Specify the screen type to emulate
       (default: `desktop`):
@@ -2176,9 +3172,23 @@ Enable device emulation with the given parameters.
 
 #### `contents.disableDeviceEmulation()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2802
+```
+-->
+
 Disable device emulation enabled by `webContents.enableDeviceEmulation`.
 
 #### `contents.sendInputEvent(inputEvent)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2827
+```
+-->
 
 * `inputEvent` [MouseInputEvent](structures/mouse-input-event.md) | [MouseWheelInputEvent](structures/mouse-wheel-input-event.md) | [KeyboardInputEvent](structures/keyboard-input-event.md)
 
@@ -2215,9 +3225,23 @@ describes which part of the page was repainted. If `onlyDirty` is set to
 
 #### `contents.endFrameSubscription()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2827
+```
+-->
+
 End subscribing for frame presentation events.
 
 #### `contents.startDrag(item)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6333
+```
+-->
 
 * `item` Object
   * `file` string - The path to the file being dragged.
@@ -2230,6 +3254,17 @@ absolute path of the file to be dragged, and `icon` is the image showing under
 the cursor when dragging.
 
 #### `contents.savePage(fullPath, saveType)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3080
+changes:
+  - pr-url: https://github.com/electron/electron/pull/16742
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
 
 * `fullPath` string - The absolute file path.
 * `saveType` string - Specify the save type.
@@ -2260,25 +3295,67 @@ win.webContents.on('did-finish-load', async () => {
 
 #### `contents.showDefinitionForSelection()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5921
+```
+-->
+
 Shows pop-up dictionary that searches the selected word on the page.
 
 #### `contents.isOffscreen()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6703
+```
+-->
 
 Returns `boolean` - Indicates whether _offscreen rendering_ is enabled.
 
 #### `contents.startPainting()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6703
+```
+-->
+
 If _offscreen rendering_ is enabled and not painting, start painting.
 
 #### `contents.stopPainting()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6703
+```
+-->
 
 If _offscreen rendering_ is enabled and painting, stop painting.
 
 #### `contents.isPainting()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6703
+```
+-->
+
 Returns `boolean` - If _offscreen rendering_ is enabled returns whether it is currently painting.
 
 #### `contents.setFrameRate(fps)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6703
+```
+-->
 
 * `fps` Integer
 
@@ -2287,9 +3364,23 @@ When `webPreferences.offscreen.useSharedTexture` is `false` only values between 
 
 #### `contents.getFrameRate()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6703
+```
+-->
+
 Returns `Integer` - If _offscreen rendering_ is enabled returns the current frame rate.
 
 #### `contents.invalidate()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7062
+```
+-->
 
 Schedules a full repaint of the window this web contents is in.
 
@@ -2298,9 +3389,23 @@ one through the `'paint'` event.
 
 #### `contents.getWebRTCIPHandlingPolicy()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8866
+```
+-->
+
 Returns `string` - Returns the WebRTC IP Handling Policy.
 
 #### `contents.setWebRTCIPHandlingPolicy(policy)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8866
+```
+-->
 
 * `policy` string - Specify the WebRTC IP Handling Policy.
   * `default` - Exposes user's public and local IPs. This is the default
@@ -2323,6 +3428,13 @@ more details.
 
 #### `contents.getWebRTCUDPPortRange()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/39046
+```
+-->
+
 Returns `Object`:
 
 * `min` Integer - The minimum UDP port number that WebRTC should use.
@@ -2331,6 +3443,13 @@ Returns `Object`:
 By default this value is `{ min: 0, max: 0 }` , which would apply no restriction on the udp port range.
 
 #### `contents.setWebRTCUDPPortRange(udpPortRange)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/39046
+```
+-->
 
 * `udpPortRange` Object
   * `min` Integer - The minimum UDP port number that WebRTC should use.
@@ -2342,6 +3461,13 @@ Setting the WebRTC UDP Port Range allows you to restrict the udp port range used
 > To reset to an unrestricted port range this value should be set to `{ min: 0, max: 0 }`.
 
 #### `contents.getMediaSourceId(requestWebContents)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/31204
+```
+-->
 
 * `requestWebContents` WebContents - Web contents that the id will be registered to.
 
@@ -2355,6 +3481,13 @@ to capture a WebContents use this identifier with the `tab` source, or
 
 #### `contents.getOrCreateDevToolsTargetId()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/49733
+```
+-->
+
 Returns `string` - The Chrome DevTools Protocol
 [TargetID](https://chromedevtools.github.io/devtools-protocol/tot/Target/#type-TargetID)
 associated with this WebContents. This is the reverse of
@@ -2365,16 +3498,37 @@ associated with this WebContents. This is the reverse of
 
 #### `contents.getOSProcessId()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9222
+```
+-->
+
 Returns `Integer` - The operating system `pid` of the associated renderer
 process.
 
 #### `contents.getProcessId()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/234
+```
+-->
 
 Returns `Integer` - The Chromium internal `pid` of the associated renderer. Can
 be compared to the `frameProcessId` passed by frame specific navigation events
 (e.g. `did-frame-navigate`)
 
 #### `contents.clone()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/49959
+```
+-->
 
 Returns `WebContents` - A cloned WebContents instance. This method creates a copy
 of the WebContents with the following attributes:
@@ -2390,6 +3544,13 @@ This API is useful for use cases where you want to create a new WebContents that
 
 #### `contents.takeHeapSnapshot(filePath)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/14456
+```
+-->
+
 * `filePath` string - Path to the output file.
 
 Returns `Promise<void>` - Indicates whether the snapshot has been created successfully.
@@ -2397,6 +3558,13 @@ Returns `Promise<void>` - Indicates whether the snapshot has been created succes
 Takes a V8 heap snapshot and saves it to `filePath`.
 
 #### `contents.getBackgroundThrottling()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21036
+```
+-->
 
 Returns `boolean` - whether or not this WebContents will throttle animations and timers
 when the page becomes backgrounded. This also affects the Page Visibility API.
@@ -2452,9 +3620,23 @@ across navigations.
 
 #### `contents.getType()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5913
+```
+-->
+
 Returns `string` - the type of the webContent. Can be `backgroundPage`, `window`, `browserView`, `remote`, `webview` or `offscreen`.
 
 #### `contents.setImageAnimationPolicy(policy)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/29095
+```
+-->
 
 * `policy` string - Can be `animate`, `animateOnce` or `noAnimation`.
 
@@ -2471,6 +3653,13 @@ This corresponds to the [animationPolicy][] accessibility feature in Chromium.
 ### Instance Properties
 
 #### `contents.ipc` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34959
+```
+-->
 
 An [`IpcMain`](ipc-main.md) scoped to just IPC messages sent from this
 WebContents.
@@ -2501,6 +3690,13 @@ register handlers on the appropriate frame directly using the
 
 #### `contents.audioMuted`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18998
+```
+-->
+
 A `boolean` property that determines whether this page is muted.
 
 #### `contents.caretBrowsingEnabled`
@@ -2528,15 +3724,36 @@ disabled it or been destroyed.
 
 #### `contents.userAgent`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18998
+```
+-->
+
 A `string` property that determines the user agent for this web page.
 
 #### `contents.zoomLevel`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18998
+```
+-->
 
 A `number` property that determines the zoom level for this web contents.
 
 The original size is 0 and each increment above or below represents zooming 20% larger or smaller to default limits of 300% and 50% of original size, respectively. The formula for this is `scale := 1.2 ^ level`.
 
 #### `contents.zoomFactor`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18998
+```
+-->
 
 A `number` property that determines the zoom factor for this web contents.
 
@@ -2558,6 +3775,13 @@ available modes.
 
 #### `contents.frameRate`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18998
+```
+-->
+
 An `Integer` property that sets the frame rate of the web contents to the specified number.
 Only values between 1 and 240 are accepted.
 
@@ -2565,22 +3789,57 @@ Only applicable if _offscreen rendering_ is enabled.
 
 #### `contents.id` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5580
+```
+-->
+
 A `Integer` representing the unique ID of this WebContents. Each ID is unique among all `WebContents` instances of the entire Electron application.
 
 #### `contents.session` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1981
+```
+-->
 
 A [`Session`](session.md) used by this webContents.
 
 #### `contents.navigationHistory` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41577
+```
+-->
+
 A [`NavigationHistory`](navigation-history.md) used by this webContents.
 
 #### `contents.hostWebContents` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4518
+```
+-->
 
 A `WebContents | null` property that represents a [`WebContents`](web-contents.md)
 instance that might own this `WebContents`.
 
 #### `contents.devToolsWebContents` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2948
+```
+-->
 
 A `WebContents | null` property that represents the DevTools `WebContents` associated with a given `WebContents`.
 
@@ -2589,6 +3848,13 @@ A `WebContents | null` property that represents the DevTools `WebContents` assoc
 > when the DevTools has been closed.
 
 #### `contents.debugger` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4182
+```
+-->
 
 A [`Debugger`](debugger.md) instance for this webContents.
 
@@ -2608,14 +3874,35 @@ when the page becomes backgrounded. This also affects the Page Visibility API.
 
 #### `contents.mainFrame` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25464
+```
+-->
+
 A [`WebFrameMain`](web-frame-main.md) property that represents the top frame of the page's frame hierarchy.
 
 #### `contents.opener` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35140
+```
+-->
 
 A [`WebFrameMain | null`](web-frame-main.md) property that represents the frame that opened this WebContents, either
 with open(), or by navigating a link with a target attribute.
 
 #### `contents.focusedFrame` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45667
+```
+-->
 
 A [`WebFrameMain | null`](web-frame-main.md) property that represents the currently focused frame in this WebContents.
 Can be the top frame, an inner `<iframe>`, or `null` if nothing is focused.

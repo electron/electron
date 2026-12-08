@@ -72,6 +72,13 @@ The `screen` module emits the following events:
 
 ### Event: 'display-added'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1016
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -81,6 +88,13 @@ Emitted when `newDisplay` has been added.
 
 ### Event: 'display-removed'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1016
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -89,6 +103,13 @@ Returns:
 Emitted when `oldDisplay` has been removed.
 
 ### Event: 'display-metrics-changed'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1016
+```
+-->
 
 Returns:
 
@@ -106,6 +127,13 @@ The `screen` module has the following methods:
 
 ### `screen.getCursorScreenPoint()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/152
+```
+-->
+
 Returns [`Point`](structures/point.md)
 
 The current absolute position of the mouse pointer.
@@ -117,13 +145,34 @@ Not supported on Wayland (Linux).
 
 ### `screen.getPrimaryDisplay()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/152
+```
+-->
+
 Returns [`Display`](structures/display.md) - The primary display.
 
 ### `screen.getAllDisplays()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1016
+```
+-->
+
 Returns [`Display[]`](structures/display.md) - An array of displays that are currently available.
 
 ### `screen.getDisplayNearestPoint(point)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1016
+```
+-->
 
 * `point` [Point](structures/point.md)
 
@@ -131,12 +180,26 @@ Returns [`Display`](structures/display.md) - The display nearest the specified p
 
 ### `screen.getDisplayMatching(rect)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1016
+```
+-->
+
 * `rect` [Rectangle](structures/rectangle.md)
 
 Returns [`Display`](structures/display.md) - The display that most closely
 intersects the provided bounds.
 
 ### `screen.screenToDipPoint(point)` _Windows_ _Linux_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12879
+```
+-->
 
 * `point` [Point](structures/point.md)
 
@@ -150,6 +213,13 @@ in with no changes.
 
 ### `screen.dipToScreenPoint(point)` _Windows_ _Linux_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12879
+```
+-->
+
 * `point` [Point](structures/point.md)
 
 Returns [`Point`](structures/point.md)
@@ -161,6 +231,13 @@ Not currently supported on Wayland.
 
 ### `screen.screenToDipRect(window, rect)` _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12879
+```
+-->
+
 * `window` [BrowserWindow](browser-window.md) | null
 * `rect` [Rectangle](structures/rectangle.md)
 
@@ -171,6 +248,13 @@ The DPI scale is performed relative to the display nearest to `window`.
 If `window` is null, scaling will be performed to the display nearest to `rect`.
 
 ### `screen.dipToScreenRect(window, rect)` _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12879
+```
+-->
 
 * `window` [BrowserWindow](browser-window.md) | null
 * `rect` [Rectangle](structures/rectangle.md)

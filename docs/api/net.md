@@ -55,6 +55,13 @@ The `net` module has the following methods:
 
 ### `net.request(options)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7577
+```
+-->
+
 * `options` ([ClientRequestConstructorOptions](client-request.md#new-clientrequestoptions) | string) - The `ClientRequest` constructor options.
 
 Returns [`ClientRequest`](./client-request.md)
@@ -65,6 +72,13 @@ The `net.request` method would be used to issue both secure and insecure HTTP
 requests according to the specified protocol scheme in the `options` object.
 
 ### `net.fetch(input[, init])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/36733
+```
+-->
 
 * `input` string | [GlobalRequest](https://nodejs.org/api/globals.html#request)
 * `init` [RequestInit](https://developer.mozilla.org/en-US/docs/Web/API/fetch#options) & \{ bypassCustomProtocolHandlers?: boolean \} (optional)
@@ -124,6 +138,13 @@ protocol.handle('https', (req) => {
 
 ### `net.isOnline()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21004
+```
+-->
+
 Returns `boolean` - Whether there is currently internet connection.
 
 A return value of `false` is a pretty strong indicator that the user
@@ -133,6 +154,13 @@ whether a particular connection attempt to a particular remote site
 will be successful.
 
 ### `net.resolveHost(host, [options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/37853
+```
+-->
 
 * `host` string - Hostname to resolve.
 * `options` Object (optional)
@@ -174,6 +202,13 @@ To resolve a host from another session, use [ses.resolveHost()](session.md#sesre
 
 ### `net.online` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21004
+```
+-->
+
 A `boolean` property. Whether there is currently internet connection.
 
 A return value of `false` is a pretty strong indicator that the user
@@ -183,6 +218,13 @@ whether a particular connection attempt to a particular remote site
 will be successful.
 
 ### `net.WebSocket`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/51593
+```
+-->
 
 > [!NOTE]
 > This property is only available in the [main process](../glossary.md#main-process).
