@@ -14,10 +14,10 @@ and
 This patch can be removed once this is fixed upstream in simdjson.
 
 diff --git a/deps/simdjson/simdjson.h b/deps/simdjson/simdjson.h
-index 58041ff68a79c46052f69ae26340e145c5cd2ce4..e89d1bc41bd27b542d8131944fdd7f079fcf4e7c 100644
+index 04dbe98eb57480b307d9b271dec506c4bdc81abc..5c0eee9b7223e7683c51bf87d9eec1f0cb3d60bf 100644
 --- a/deps/simdjson/simdjson.h
 +++ b/deps/simdjson/simdjson.h
-@@ -4727,12 +4727,17 @@ private:
+@@ -4791,12 +4791,17 @@ private:
  
  } // namespace simdjson
  
@@ -35,7 +35,7 @@ index 58041ff68a79c46052f69ae26340e145c5cd2ce4..e89d1bc41bd27b542d8131944fdd7f07
  namespace simdjson {
  namespace internal {
  
-@@ -5762,6 +5767,9 @@ simdjson_inline bool padded_memory_map::is_valid() const noexcept {
+@@ -5849,6 +5854,9 @@ simdjson_inline bool padded_memory_map::is_valid() const noexcept {
  
  } // namespace simdjson
  
@@ -45,7 +45,7 @@ index 58041ff68a79c46052f69ae26340e145c5cd2ce4..e89d1bc41bd27b542d8131944fdd7f07
  inline simdjson::padded_string operator ""_padded(const char *str, size_t len) {
    return simdjson::padded_string(str, len);
  }
-@@ -5770,6 +5778,8 @@ inline simdjson::padded_string operator ""_padded(const char8_t *str, size_t len
+@@ -5857,6 +5865,8 @@ inline simdjson::padded_string operator ""_padded(const char8_t *str, size_t len
    return simdjson::padded_string(reinterpret_cast<const char *>(str), len);
  }
  #endif
@@ -54,7 +54,7 @@ index 58041ff68a79c46052f69ae26340e145c5cd2ce4..e89d1bc41bd27b542d8131944fdd7f07
  
  #endif // SIMDJSON_PADDED_STRING_INL_H
  /* end file simdjson/padded_string-inl.h */
-@@ -91022,12 +91032,16 @@ simdjson_inline simdjson_warn_unused std::unique_ptr<ondemand::parser>& parser::
+@@ -85368,12 +85378,16 @@ simdjson_inline simdjson_warn_unused std::unique_ptr<ondemand::parser>& parser::
    return parser_instance;
  }
  
@@ -71,7 +71,7 @@ index 58041ff68a79c46052f69ae26340e145c5cd2ce4..e89d1bc41bd27b542d8131944fdd7f07
  
  } // namespace ondemand
  } // namespace arm64
-@@ -108741,12 +108755,16 @@ simdjson_inline simdjson_warn_unused std::unique_ptr<ondemand::parser>& parser::
+@@ -102861,12 +102875,16 @@ simdjson_inline simdjson_warn_unused std::unique_ptr<ondemand::parser>& parser::
    return parser_instance;
  }
  

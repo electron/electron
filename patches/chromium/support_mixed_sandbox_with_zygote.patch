@@ -22,10 +22,10 @@ However, the patch would need to be reviewed by the security team, as it
 does touch a security-sensitive class.
 
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 8c4c719b7dad27c2557702ce1630c42b2e9ce4e0..877e4b98b3a7954860283ef09ae5befebcaab56e 100644
+index 57f02efd921bb792dd903ffcfe19b36b42b65210..2f443d2c0fad8df24e614325a6a92901e5b37ed9 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -2137,6 +2137,10 @@ bool RenderProcessHostImpl::Init() {
+@@ -2173,6 +2173,10 @@ bool RenderProcessHostImpl::Init() {
      std::unique_ptr<SandboxedProcessLauncherDelegate> sandbox_delegate =
          std::make_unique<RendererSandboxedProcessLauncherDelegateWin>(
              *cmd_line, IsPdf(), IsJitDisabled(), GetID());
@@ -37,7 +37,7 @@ index 8c4c719b7dad27c2557702ce1630c42b2e9ce4e0..877e4b98b3a7954860283ef09ae5befe
      std::unique_ptr<SandboxedProcessLauncherDelegate> sandbox_delegate =
          std::make_unique<RendererSandboxedProcessLauncherDelegate>();
 diff --git a/content/browser/renderer_host/renderer_sandboxed_process_launcher_delegate.cc b/content/browser/renderer_host/renderer_sandboxed_process_launcher_delegate.cc
-index abbae93de0a9fb7f7cf8f3dc9a0f61a30d1221b2..5a6ab9d547501c6c5b8ae0e67340155591eaf8e6 100644
+index b21b30d0df1bae7af269adc3d1dbf4ba9abd99af..30e1d9302913c2f2804e3c0ed07bb0fed2740801 100644
 --- a/content/browser/renderer_host/renderer_sandboxed_process_launcher_delegate.cc
 +++ b/content/browser/renderer_host/renderer_sandboxed_process_launcher_delegate.cc
 @@ -36,6 +36,9 @@ namespace content {

@@ -89,6 +89,48 @@ or [`ses.setPermissionCheckHandler(handler)`](api/session.md#sessetpermissionche
 Web content lost the ability to trigger this permission in Electron 46 when
 `document.requestStorageAccessFor` was removed.
 
+### Removed: `enableDeprecatedPaste` and `deprecated-sync-clipboard-read` permission
+
+The `enableDeprecatedPaste` option on `WebPreferences` and the associated
+`deprecated-sync-clipboard-read` permission type, deprecated in Electron 33,
+have been removed. `document.execCommand("paste")` from page script is now
+always disallowed, matching Chromium's default. Use the
+[async Clipboard API](https://developer.mozilla.org/en-US/docs/Web/API/Clipboard_API)
+(`navigator.clipboard.readText()`, gated by the `clipboard-read` permission)
+in the renderer, or the [`clipboard`](api/clipboard.md) module in the main
+process, instead.
+
+```js
+// Removed
+const win = new BrowserWindow({ webPreferences: { enableDeprecatedPaste: true } })
+document.execCommand('paste')
+
+// Replace with:
+const text = await navigator.clipboard.readText()
+```
+
+### Deprecated: `preconnect` event on `session`
+
+The `preconnect` event on `Session` is deprecated. Use the
+[`preconnect` event on `WebFrameMain`](api/web-frame-main.md#event-preconnect)
+instead, since preconnection hints belong to the frame that requested them.
+The session event continues to forward hints from live frames with a
+deprecation warning. Hints from frames that have already been destroyed are
+no longer emitted.
+
+```js
+// Deprecated
+win.webContents.session.on('preconnect', (event, url, allowCredentials, frame) => {})
+
+// Replace with:
+win.webContents.mainFrame.on('preconnect', (event, url, allowCredentials) => {})
+
+// To observe newly created frames, including subframes:
+win.webContents.on('frame-created', (event, { frame }) => {
+  frame?.on('preconnect', (event, url, allowCredentials) => {})
+})
+```
+
 ## Breaking API Changes (46.0)
 
 ### Removed: `--experimental-transform-types` command-line switch
@@ -122,6 +164,21 @@ child had not exited. It now matches Node's `child_process.kill()`: it sends
 child that handles `SIGTERM` decides when, or whether, to exit. A child that
 ignores `SIGTERM` is no longer terminated by `kill()`; have it exit from its
 `SIGTERM` handler instead.
+
+### Behavior Changed: inspector commands that run JavaScript wait for a busy thread
+
+When debugging the main process, a utility process or a worker thread with
+`--inspect`, Chrome DevTools Protocol commands that can run JavaScript, such as
+`Runtime.evaluate`, `Runtime.callFunctionOn` and `Runtime.enable`, are no longer
+handled while that thread is busy running JavaScript. They now run once the
+thread returns to the event loop or pauses. Previously they ran in the middle of
+the busy code. To inspect a thread that does not return, pause it first, with
+`Debugger.pause` or the Pause button in DevTools, and evaluate in the pause.
+
+Commands that do not run JavaScript, such as `Debugger.enable`, `Debugger.pause`
+and the `Profiler` commands, still run while the thread is busy and may be
+answered before earlier commands that are waiting. This matches how Chromium
+handles renderer processes.
 
 ### Removed: `safeStorage.isEncryptionAvailable()`, `safeStorage.encryptString()` and `safeStorage.decryptString()`
 
@@ -511,7 +568,7 @@ must also set `Sec-Fetch-Mode` to `navigate`.
 
 ### Removed: Unity desktop environment support on Linux
 
-Unity has not been the default desktop environment in Ubuntu LTS since version 16.04, which is not supported by current versions of Electron. The deprecation does not
+Unity has not been the default desktop environment in Ubuntu LTS since version 16.04, which is not supported by current versions of Electron. The removal does not
 prevent Electron from running on Unity if it is installed in a newer distribution, but it will no longer offer unique functionality. In general, Electron supports
 modern [Freedesktop](https://specifications.freedesktop.org/) standards on Linux rather than APIs which only work in specific environments.
 
@@ -908,7 +965,7 @@ npm install electron --save-dev --ignore-scripts
 # will download the binary on demand before starting electron process
 npx electron .
 
-# subsequent runs will used the binary downloaded from the first run
+# subsequent runs will use the binary downloaded from the first run
 npx electron .
 ```
 
@@ -1484,7 +1541,7 @@ See [crbug.com/332584706](https://issues.chromium.org/issues/332584706) for more
 
 ### Behavior Changed: `window.flashFrame(bool)` will flash dock icon continuously on macOS
 
-This brings the behavior to parity with Windows and Linux. Prior behavior: The first `flashFrame(true)` bounces the dock icon only once (using the [NSInformationalRequest](https://developer.apple.com/documentation/appkit/nsrequestuserattentiontype/nsinformationalrequest) level) and `flashFrame(false)` does nothing. New behavior: Flash continuously until `flashFrame(false)` is called. This uses the [NSCriticalRequest](https://developer.apple.com/documentation/appkit/nsrequestuserattentiontype/nscriticalrequest) level instead. To explicitly use `NSInformationalRequest` to cause a single dock icon bounce, it is still possible to use [`dock.bounce('informational')`](https://www.electronjs.org/docs/latest/api/dock#dockbouncetype-macos).
+This brings the behavior to parity with Windows and Linux. Prior behavior: The first `flashFrame(true)` bounces the dock icon only once (using the [NSInformationalRequest](https://developer.apple.com/documentation/appkit/nsapplication/requestuserattentiontype/informationalrequest?language=objc) level) and `flashFrame(false)` does nothing. New behavior: Flash continuously until `flashFrame(false)` is called. This uses the [NSCriticalRequest](https://developer.apple.com/documentation/appkit/nsapplication/requestuserattentiontype/criticalrequest?language=objc) level instead. To explicitly use `NSInformationalRequest` to cause a single dock icon bounce, it is still possible to use [`dock.bounce('informational')`](https://www.electronjs.org/docs/latest/api/dock#dockbouncetype-macos).
 
 ## Breaking API Changes (30.0)
 

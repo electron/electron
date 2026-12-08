@@ -28,17 +28,21 @@ again.
 This should be upstreamed.
 
 diff --git a/src/snapshot/serializer.cc b/src/snapshot/serializer.cc
-index 22d526156392f70e85a7fb4b9b2a38d517f17ff2..5b5695d42249831eed984f25dbec415e6df9d826 100644
+index f7e2c38b84b66ef6d5271ce8a58c3e8c3a328e02..c4a8140ad77198780de0d787090a80c6d6c9a691 100644
 --- a/src/snapshot/serializer.cc
 +++ b/src/snapshot/serializer.cc
-@@ -1354,10 +1354,14 @@ void Serializer::ObjectSerializer::VisitTrustedPointer(
+@@ -1439,14 +1439,18 @@ void Serializer::ObjectSerializer::VisitTrustedPointer(
    CHECK(IsHeapObject(*slot_value));
    bytes_processed_so_far_ += kTrustedPointerSize;
  
 -  // Currently we cannot see pending objects here, but we may need to support
 -  // them in the future. They should already be supported by the deserializer.
 -  CHECK(!serializer_->SerializePendingObject(*slot_value));
-   sink_->Put(kTrustedPointerPrefix, "TrustedPointer");
+   // Split snapshots serialize exposed trusted objects in the trusted section
+   // and reference them with kTrustedExportRef.
+   if (serializer_->trusted_serializer() == nullptr) {
+     sink_->Put(kTrustedPointerPrefix, "TrustedPointer");
+   }
 +  // The referenced object may already be pending if an earlier reference to
 +  // it was deferred by ObjectSerializer::Serialize(), e.g. a RegExpData shared
 +  // by several JSRegExp objects that was first reached at the maximum

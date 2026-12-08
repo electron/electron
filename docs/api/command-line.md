@@ -57,6 +57,13 @@ app.commandLine.appendArgument('--enable-experimental-web-platform-features')
 
 #### `commandLine.hasSwitch(switch)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16282
+```
+-->
+
 * `switch` string - A command-line switch.
 
 Returns `boolean` - Whether the command-line switch is present.
@@ -70,6 +77,13 @@ console.log(hasPort) // true
 ```
 
 #### `commandLine.getSwitchValue(switch)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16282
+```
+-->
 
 * `switch` string - A command-line switch.
 
@@ -91,6 +105,13 @@ console.log(portValue) // '8315'
 > When the switch is not present or has no value, it returns empty string.
 
 #### `commandLine.removeSwitch(switch)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/30933
+```
+-->
 
 * `switch` string - A command-line switch.
 

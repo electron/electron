@@ -10,6 +10,13 @@ The `nativeTheme` module emits the following events:
 
 ### Event: 'updated'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/19656
+```
+-->
+
 Emitted when something in the underlying NativeTheme has changed. This normally
 means that either the value of `shouldUseDarkColors`,
 `shouldUseHighContrastColors` or `shouldUseInvertedColorScheme` has changed.
@@ -21,11 +28,25 @@ The `nativeTheme` module has the following properties:
 
 ### `nativeTheme.shouldUseDarkColors` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/19656
+```
+-->
+
 A `boolean` for if the OS / Chromium currently has a dark mode enabled or is
 being instructed to show a dark-style UI.  If you want to modify this value you
 should use `themeSource` below.
 
 ### `nativeTheme.themeSource`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/19960
+```
+-->
 
 A `string` property that can be `system`, `light` or `dark`.  It is used to override and supersede
 the value that Chromium has chosen to use internally.
@@ -58,12 +79,33 @@ where the user has three options.
 
 Your application should then always use `shouldUseDarkColors` to determine what CSS to apply.
 
+> [!NOTE]
+> To override the color scheme for an individual view without affecting native UI
+> or other views, call [`webContents.setColorScheme`](web-contents.md#contentssetcolorschemecolorscheme)
+> on the view's `webContents`. Use
+> [`webContents.getColorScheme`](web-contents.md#contentsgetcolorscheme) to read its
+> current override.
+
 ### `nativeTheme.shouldUseHighContrastColors` _macOS_ _Windows_ _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/19656
+```
+-->
 
 A `boolean` for if the OS / Chromium currently has high-contrast mode enabled
 or is being instructed to show a high-contrast UI.
 
 ### `nativeTheme.shouldUseDarkColorsForSystemIntegratedUI` _macOS_ _Windows_ _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/46438
+```
+-->
 
 A `boolean` property indicating whether or not the system theme has been set to dark or light.
 
@@ -73,18 +115,46 @@ value will be the same as `nativeTheme.shouldUseDarkColors`.
 
 ### `nativeTheme.shouldUseInvertedColorScheme` _macOS_ _Windows_ _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/19656
+```
+-->
+
 A `boolean` for if the OS / Chromium currently has an inverted color scheme
 or is being instructed to use an inverted color scheme.
 
 ### `nativeTheme.inForcedColorsMode` _Windows_ _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/32956
+```
+-->
 
 A `boolean` indicating whether Chromium is in forced colors mode, controlled by system accessibility settings.
 Currently, Windows high contrast is the only system setting that triggers forced colors mode.
 
 ### `nativeTheme.prefersReducedTransparency` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/42862
+```
+-->
+
 A `boolean` that indicates whether the user has chosen via system accessibility settings to reduce transparency at the OS level.
 
 ### `nativeTheme.shouldDifferentiateWithoutColor` _macOS_ _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/49912
+```
+-->
 
 A `boolean` that indicates whether the user prefers UI that differentiates items using something other than color alone (e.g. shapes or labels). This maps to [NSWorkspace.accessibilityDisplayShouldDifferentiateWithoutColor](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshoulddifferentiatewithoutcolor).

@@ -285,11 +285,13 @@ v8::Local<v8::Value> ImportedSharedTexture::StartTransferSharedTexture(
   auto exported = client_shared_image->Export();
 
   // Use mojo to serialize the exported shared image.
-  mojo::Message message(0, 0, MOJO_CREATE_MESSAGE_FLAG_UNLIMITED_SIZE, 0);
+  mojo::Message message(
+      0, 0, MOJO_CREATE_MESSAGE_FLAG_UNLIMITED_SIZE, 0,
+      {sizeof(gpu::mojom::internal::ExportedSharedImage_Data), 0});
   mojo::internal::MessageFragment<
       gpu::mojom::internal::ExportedSharedImage_Data>
       data(message);
-  data.Allocate();
+  data.ClaimInitialPayload();
   mojo::internal::Serializer<gpu::mojom::ExportedSharedImageDataView,
                              gpu::ExportedSharedImage>::Serialize(exported,
                                                                   data);
@@ -399,7 +401,7 @@ void ImportedTextureGetVideoFrame(
     const v8::FunctionCallbackInfo<v8::Value>& info) {
   auto* isolate = info.GetIsolate();
   auto* wrapper = static_cast<ImportedSharedTextureWrapper*>(
-      info.DataV2().As<v8::External>()->Value(
+      info.Data().As<v8::External>()->Value(
           v8::kExternalPointerTypeTagDefault));
 
   if (wrapper->IsReferenceReleased()) {
@@ -422,7 +424,7 @@ void ImportedTextureStartTransferSharedTexture(
     const v8::FunctionCallbackInfo<v8::Value>& info) {
   auto* isolate = info.GetIsolate();
   auto* wrapper = static_cast<ImportedSharedTextureWrapper*>(
-      info.DataV2().As<v8::External>()->Value(
+      info.Data().As<v8::External>()->Value(
           v8::kExternalPointerTypeTagDefault));
 
   if (wrapper->IsReferenceReleased()) {
@@ -443,7 +445,7 @@ void ImportedTextureStartTransferSharedTexture(
 
 void ImportedTextureRelease(const v8::FunctionCallbackInfo<v8::Value>& info) {
   auto* wrapper = static_cast<ImportedSharedTextureWrapper*>(
-      info.DataV2().As<v8::External>()->Value(
+      info.Data().As<v8::External>()->Value(
           v8::kExternalPointerTypeTagDefault));
 
   if (wrapper->IsReferenceReleased()) {
@@ -468,7 +470,7 @@ void ImportedTextureGetFrameCreationSyncToken(
     const v8::FunctionCallbackInfo<v8::Value>& info) {
   auto* isolate = info.GetIsolate();
   auto* wrapper = static_cast<ImportedSharedTextureWrapper*>(
-      info.DataV2().As<v8::External>()->Value(
+      info.Data().As<v8::External>()->Value(
           v8::kExternalPointerTypeTagDefault));
 
   if (wrapper->IsReferenceReleased()) {
@@ -491,7 +493,7 @@ void ImportedTextureSetReleaseSyncToken(
     const v8::FunctionCallbackInfo<v8::Value>& info) {
   auto* isolate = info.GetIsolate();
   auto* wrapper = static_cast<ImportedSharedTextureWrapper*>(
-      info.DataV2().As<v8::External>()->Value(
+      info.Data().As<v8::External>()->Value(
           v8::kExternalPointerTypeTagDefault));
 
   if (wrapper->IsReferenceReleased()) {
@@ -863,14 +865,13 @@ v8::Local<v8::Value> FinishTransferSharedTexture(v8::Isolate* isolate,
 
   // Use mojo to deserialize the exported shared image.
   mojo::Message message(transfer_data.value(), {});
-  mojo::internal::MessageFragment<
-      gpu::mojom::internal::ExportedSharedImage_Data>
-      data(message);
-  data.Claim(message.mutable_payload());
+  auto* data =
+      reinterpret_cast<gpu::mojom::internal::ExportedSharedImage_Data*>(
+          message.mutable_payload());
 
   gpu::ExportedSharedImage exported;
   mojo::internal::Serializer<gpu::mojom::ExportedSharedImageDataView,
-                             gpu::ExportedSharedImage>::Deserialize(data.data(),
+                             gpu::ExportedSharedImage>::Deserialize(data,
                                                                     &exported,
                                                                     &message);
 

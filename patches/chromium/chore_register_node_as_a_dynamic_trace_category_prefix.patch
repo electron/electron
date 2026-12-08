@@ -14,10 +14,10 @@ target. Given neither the static nor the dynamic registration can be
 upstreamed, the minimal of the two changes is chosen here.
 
 diff --git a/base/trace_event/builtin_categories.h b/base/trace_event/builtin_categories.h
-index 39e6322ee520d7a5831d4a260c9fbd30c0f1e83f..b9a2e21e4ad8b5aa2e7bab18fd24a4c2b4c2d179 100644
+index 0688424c21e8e0a91c1cad4c82d9bb0b9993962c..9d921930f636613693a97cbde7cdd6446d632454 100644
 --- a/base/trace_event/builtin_categories.h
 +++ b/base/trace_event/builtin_categories.h
-@@ -16,6 +16,7 @@ PERFETTO_DEFINE_TEST_CATEGORY_PREFIXES("cat",
+@@ -15,6 +15,7 @@ PERFETTO_DEFINE_TEST_CATEGORY_PREFIXES("cat",
                                         "test",
                                         "test_gpu",
                                         "kTest",

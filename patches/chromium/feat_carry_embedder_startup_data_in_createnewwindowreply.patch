@@ -26,10 +26,10 @@ hook called before the new RenderFrame is created so it can be picked up
 by RenderFrameCreated() on the same call stack.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index f5212c27749291a0417f17224700ec415dc12aee..9ee3998333142f0d7d786e5518dd015400b4d074 100644
+index f568dba5c0535a879d2990ed7484ccc2775ad994..92343b7be50d1b01e0ef20882830e292d08a0d13 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -11246,7 +11246,12 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11278,7 +11278,12 @@ void RenderFrameHostImpl::CreateNewWindow(
        new_main_rfh->GetSiteInstance()->browsing_instance_token(),
        delegate_->GetColorProviderColorMaps(),
        /*widget_screen_rect=*/std::nullopt,
@@ -44,18 +44,18 @@ index f5212c27749291a0417f17224700ec415dc12aee..9ee3998333142f0d7d786e5518dd0154
    new_main_rfh->render_view_host()->RenderViewCreated(new_main_rfh);
  
 diff --git a/content/common/frame.mojom b/content/common/frame.mojom
-index 6334636936118cc801e977be7a69e77044b5ddbc..08c46c9d1321c1b5bf3124f6f1fb4a731ecbfc54 100644
+index f92cf76bb7eecac6b7aaa6db45da25878199a6a6..3938de2ab8bc51929f6c4e91170e3b864882ab10 100644
 --- a/content/common/frame.mojom
 +++ b/content/common/frame.mojom
-@@ -13,6 +13,7 @@ import "content/public/common/window_container_type.mojom";
+@@ -12,6 +12,7 @@ import "content/public/common/extra_mojo_js_features.mojom";
+ import "content/public/common/window_container_type.mojom";
  import "ipc/constants.mojom";
- import "mojo/public/mojom/base/file_path.mojom";
  import "mojo/public/mojom/base/time.mojom";
 +import "mojo/public/mojom/base/big_buffer.mojom";
  import "mojo/public/mojom/base/unguessable_token.mojom";
  import "skia/public/mojom/skcolor.mojom";
  import "services/network/public/mojom/content_security_policy.mojom";
-@@ -705,6 +706,14 @@ struct CreateNewWindowReply {
+@@ -651,6 +652,14 @@ struct CreateNewWindowReply {
    // Initial window geometry.
    gfx.mojom.Rect? widget_screen_rect;
    gfx.mojom.Rect? window_screen_rect;
@@ -71,10 +71,10 @@ index 6334636936118cc801e977be7a69e77044b5ddbc..08c46c9d1321c1b5bf3124f6f1fb4a73
  
  // A per-navigation interface passed along with the BeginNavigation call, used
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index ca8145d900d9f22c5d0b43464a1f92064a2190a4..3437d210a49e82a570e3c829ecab5706d056600d 100644
+index 707464f54de228158d8dd9e151b04c811a657423..d6be44e7e4953bf52f43c6579f4d54dca9ca7f0f 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -852,6 +852,13 @@ bool ContentBrowserClient::CanCreateWindow(
+@@ -844,6 +844,13 @@ bool ContentBrowserClient::CanCreateWindow(
    return true;
  }
  
@@ -89,10 +89,10 @@ index ca8145d900d9f22c5d0b43464a1f92064a2190a4..3437d210a49e82a570e3c829ecab5706
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index 701deb93ef87bfc5aa426b8136a0595e19e6ca78..75e4aca5ef5556a8577b74f89cf1ac83fcee341c 100644
+index 87cdc0adf72ce5c475815ae3478f809c36cce12a..6db2326ab9cfb1ba5f6787db20952a11ad41d2ef 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
-@@ -62,6 +62,7 @@
+@@ -61,6 +61,7 @@
  #include "media/mojo/mojom/speech_recognizer.mojom-forward.h"
  #include "mojo/public/cpp/bindings/generic_pending_receiver.h"
  #include "mojo/public/cpp/bindings/pending_receiver.h"
@@ -100,7 +100,7 @@ index 701deb93ef87bfc5aa426b8136a0595e19e6ca78..75e4aca5ef5556a8577b74f89cf1ac83
  #include "mojo/public/cpp/bindings/pending_remote.h"
  #include "mojo/public/cpp/bindings/remote.h"
  #include "mojo/public/cpp/system/message_pipe.h"
-@@ -1321,6 +1322,17 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -1318,6 +1319,17 @@ class CONTENT_EXPORT ContentBrowserClient {
        bool opener_suppressed,
        bool* no_javascript_access);
  
@@ -119,7 +119,7 @@ index 701deb93ef87bfc5aa426b8136a0595e19e6ca78..75e4aca5ef5556a8577b74f89cf1ac83
    // The delegate will be owned by the manager. It's valid to return nullptr.
    virtual SpeechRecognitionManagerDelegate*
 diff --git a/content/public/renderer/content_renderer_client.h b/content/public/renderer/content_renderer_client.h
-index db698a9a9adfd9bd2dfc8dd29932b3e4b7764f73..9088b206b2101b8e8b101d5a75809308f1b0c3d2 100644
+index 7a0e8cbebdcd9614bf5f87035b4c4542348b2a87..86263f4e48f6e6637911e44f42126cb06f37916f 100644
 --- a/content/public/renderer/content_renderer_client.h
 +++ b/content/public/renderer/content_renderer_client.h
 @@ -24,6 +24,7 @@
@@ -148,10 +148,10 @@ index db698a9a9adfd9bd2dfc8dd29932b3e4b7764f73..9088b206b2101b8e8b101d5a75809308
    // `outermost_origin` is only set if it is an extension scheme, otherwise
    // it will be null. It is null to avoid leaking unnecessary information into
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index 17fcd8e0457979f17de5213344c92de1846ee07d..30a6a998297bf475fe100ec4ba406ec6e5fde7aa 100644
+index 262f71a15cb68425c8add94ce438fbdf17bf408b..0591176023aa772038fd4774b1e182b9eebd88d3 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -7218,6 +7218,14 @@ WebView* RenderFrameImpl::CreateNewWindow(
+@@ -6616,6 +6616,14 @@ WebView* RenderFrameImpl::CreateNewWindow(
      return nullptr;
    }
  

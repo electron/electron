@@ -408,6 +408,15 @@ by its key, which is returned from `<webview>.insertCSS(css)`.
 
 ### `<webview>.executeJavaScript(code[, userGesture])`
 
+<!--
+```YAML history
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17312
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
+
 * `code` string
 * `userGesture` boolean (optional) - Default `false`.
 
@@ -595,7 +604,7 @@ Stops any `findInPage` request for the `webview` with the provided `action`.
   * `header` string (optional) - string to be printed as page header.
   * `footer` string (optional) - string to be printed as page footer.
   * `pageSize` string | Size (optional) - Specify page size of the printed document. Can be `A3`,
-  `A4`, `A5`, `Legal`, `Letter`, `Tabloid` or an Object containing `height` in microns.
+  `A4`, `A5`, `Legal`, `Letter`, `Tabloid` or an Object containing `height` and `width`.
   * `usePrinterDefaultPageSize` boolean (optional) - Whether to use the system's default page size. Default is `false`. Cannot be combined with `pageSize`. When `deviceName` is provided, uses the default page size of that specific printer. When `deviceName` is not provided, uses the default page size of the system's default printer. If the printer's default page size cannot be retrieved, falls back to A4 (210mm x 297mm).
 
 Returns `Promise<void>`
@@ -720,6 +729,13 @@ The following DOM events are available to the `webview` tag:
 
 ### Event: 'load-commit'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2424
+```
+-->
+
 Returns:
 
 * `url` string
@@ -731,6 +747,13 @@ asynchronous resource loads.
 
 ### Event: 'did-finish-load'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/740
+```
+-->
+
 Fired when the navigation is done, i.e. the spinner of the tab will stop
 spinning, and the `onload` event is dispatched.
 
@@ -738,6 +761,8 @@ spinning, and the `onload` event is dispatched.
 
 <!--
 ```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/740
 changes:
   - pr-url: https://github.com/electron/electron/pull/55388
     description: "Added `frameProcessId` and `frameToken`."
@@ -764,6 +789,8 @@ cancelled, e.g. `window.stop()` is invoked.
 
 <!--
 ```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/740
 changes:
   - pr-url: https://github.com/electron/electron/pull/55388
     description: "Added `frameProcessId` and `frameToken`."
@@ -782,21 +809,56 @@ Fired when a frame has done navigation.
 
 ### Event: 'did-start-loading'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/740
+```
+-->
+
 Corresponds to the points in time when the spinner of the tab starts spinning.
 
 ### Event: 'did-stop-loading'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/740
+```
+-->
 
 Corresponds to the points in time when the spinner of the tab stops spinning.
 
 ### Event: 'did-attach'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7157
+```
+-->
+
 Fired when attached to the embedder web contents.
 
 ### Event: 'dom-ready'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1525
+```
+-->
+
 Fired when document in the given frame is loaded.
 
 ### Event: 'page-title-updated'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3645
+```
+-->
 
 Returns:
 
@@ -808,6 +870,13 @@ title is synthesized from file url.
 
 ### Event: 'page-favicon-updated'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1438
+```
+-->
+
 Returns:
 
 * `favicons` string[] - Array of URLs.
@@ -816,13 +885,34 @@ Fired when page receives favicon urls.
 
 ### Event: 'enter-html-full-screen'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1616
+```
+-->
+
 Fired when page enters fullscreen triggered by HTML API.
 
 ### Event: 'leave-html-full-screen'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1616
+```
+-->
+
 Fired when page leaves fullscreen triggered by HTML API.
 
 ### Event: 'console-message'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/740
+```
+-->
 
 Returns:
 
@@ -844,6 +934,13 @@ webview.addEventListener('console-message', (e) => {
 ```
 
 ### Event: 'found-in-page'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3855
+```
+-->
 
 Returns:
 
@@ -869,6 +966,13 @@ console.log(requestId)
 
 ### Event: 'will-navigate'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3975
+```
+-->
+
 Returns:
 
 * `url` string
@@ -889,6 +993,8 @@ Calling `event.preventDefault()` does **NOT** have any effect.
 
 <!--
 ```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34418
 changes:
   - pr-url: https://github.com/electron/electron/pull/55388
     description: "Added `frameToken`."
@@ -922,6 +1028,8 @@ Calling `event.preventDefault()` does **NOT** have any effect.
 
 <!--
 ```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12614
 changes:
   - pr-url: https://github.com/electron/electron/pull/55388
     description: "Added `frameToken`."
@@ -946,6 +1054,8 @@ Emitted when any frame (including main) starts navigating. `isInPlace` will be
 
 <!--
 ```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/30457
 changes:
   - pr-url: https://github.com/electron/electron/pull/55388
     description: "Added `frameToken`."
@@ -968,6 +1078,13 @@ redirect.
 
 ### Event: 'did-navigate'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3981
+```
+-->
+
 Returns:
 
 * `url` string
@@ -982,6 +1099,8 @@ this purpose.
 
 <!--
 ```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12723
 changes:
   - pr-url: https://github.com/electron/electron/pull/55388
     description: "Added `frameToken`."
@@ -1010,6 +1129,8 @@ this purpose.
 
 <!--
 ```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3975
 changes:
   - pr-url: https://github.com/electron/electron/pull/55388
     description: "Added `frameProcessId` and `frameToken`."
@@ -1033,6 +1154,13 @@ are clicked or when the DOM `hashchange` event is triggered.
 
 ### Event: 'close'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/740
+```
+-->
+
 Fired when the guest page attempts to close itself.
 
 The following example code navigates the `webview` to `about:blank` when the
@@ -1046,6 +1174,13 @@ webview.addEventListener('close', () => {
 ```
 
 ### Event: 'ipc-message'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/924
+```
+-->
 
 Returns:
 
@@ -1083,6 +1218,13 @@ ipcRenderer.on('ping', () => {
 
 ### Event: 'render-process-gone'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/23096
+```
+-->
+
 Returns:
 
 * `details` [RenderProcessGoneDetails](structures/render-process-gone-details.md)
@@ -1092,17 +1234,45 @@ because it was crashed or killed.
 
 ### Event: 'destroyed'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/740
+```
+-->
+
 Fired when the WebContents is destroyed.
 
 ### Event: 'media-started-playing'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3877
+```
+-->
 
 Emitted when media starts playing.
 
 ### Event: 'media-paused'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3877
+```
+-->
+
 Emitted when media is paused or done playing.
 
 ### Event: 'did-change-theme-color'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3900
+```
+-->
 
 Returns:
 
@@ -1116,6 +1286,13 @@ Emitted when a page's theme color changes. This is usually due to encountering a
 
 ### Event: 'update-target-url'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5903
+```
+-->
+
 Returns:
 
 * `url` string
@@ -1124,6 +1301,13 @@ Emitted when mouse moves over a link or the keyboard moves the focus to a link.
 
 ### Event: 'devtools-open-url'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/36774
+```
+-->
+
 Returns:
 
 * `url` string - URL of the link that was clicked or selected.
@@ -1131,6 +1315,13 @@ Returns:
 Emitted when a link is clicked in DevTools or 'Open in new tab' is selected for a link in its context menu.
 
 ### Event: 'devtools-search-query'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/41412
+```
+-->
 
 Returns:
 
@@ -1141,13 +1332,34 @@ Emitted when 'Search' is selected for text in its context menu.
 
 ### Event: 'devtools-opened'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3974
+```
+-->
+
 Emitted when DevTools is opened.
 
 ### Event: 'devtools-closed'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3974
+```
+-->
+
 Emitted when DevTools is closed.
 
 ### Event: 'devtools-focused'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3974
+```
+-->
 
 Emitted when DevTools is focused / opened.
 
@@ -1155,6 +1367,13 @@ Emitted when DevTools is focused / opened.
 [chrome-webview]: https://developer.chrome.com/docs/extensions/reference/webviewTag/
 
 ### Event: 'context-menu'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8409
+```
+-->
 
 Returns:
 
@@ -1199,9 +1418,9 @@ Returns:
     `input-datetime-local`, `input-email`, `input-file`, `input-hidden`,
     `input-image`, `input-month`, `input-number`, `input-password`, `input-radio`,
     `input-range`, `input-reset`, `input-search`, `input-submit`, `input-telephone`,
-    `input-text`, `input-time`, `input-url`, `input-week`, `output`, `reset-button`,
-    `select-list`, `select-list`, `select-multiple`, `select-one`, `submit-button`,
-    and `text-area`,
+    `input-text`, `input-time`, `input-url`, `input-week`, `output`, `range-group`,
+    `reset-button`, `select-list`, `select-multiple`, `select-one`,
+    `submit-button`, and `text-area`.
   * `spellcheckEnabled` boolean - If the context is editable, whether or not spellchecking is enabled.
   * `menuSourceType` string - Input source that invoked the context menu.
     Can be `none`, `mouse`, `keyboard`, `touch`, `touchMenu`, `longPress`, `longTap`, `touchHandle`, `stylus`, `adjustSelection`, or `adjustSelectionReset`.

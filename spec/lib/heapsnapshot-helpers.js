@@ -44,22 +44,44 @@ const toParsedSnapshot = (snapshot) => (snapshot.firstEdge ? snapshot : parseHea
 // countHeapSnapshotNodes(snapshot, { wrappers: { name: 'Electron / WebContents' } }).
 // String nodes never match. `snapshot` is from takeHeapSnapshot() or
 // parseHeapSnapshot(), or the JSON text of a snapshot file.
+//
+// A query can set `instancesOnly: true` to count only instances of a JS class.
+// V8 names a class's prototype object after the class too, so without it
+// `{ name: 'Foo', type: 'object' }` also matches Foo.prototype. A prototype is
+// told apart by its own `constructor` property, which instances do not have.
 export function countHeapSnapshotNodes(snapshot, queries) {
-  const { meta, nodes, strings } = toParsedSnapshot(snapshot);
+  const { meta, nodes, edges, strings, firstEdge } = toParsedSnapshot(snapshot);
+  const nodeFieldCount = meta.node_fields.length;
   const nameOffset = meta.node_fields.indexOf('name');
   const typeOffset = meta.node_fields.indexOf('type');
   const types = meta.node_types[typeOffset];
+  const edgeFieldCount = meta.edge_fields.length;
+  const edgeTypeOffset = meta.edge_fields.indexOf('type');
+  const edgeNameOffset = meta.edge_fields.indexOf('name_or_index');
+  const edgeTypes = meta.edge_types[edgeTypeOffset];
   const entries = Object.entries(queries);
   const counts = Object.fromEntries(entries.map(([key]) => [key, 0]));
 
-  for (let i = 0; i < nodes.length; i += meta.node_fields.length) {
+  const hasOwnConstructor = (node) => {
+    for (let edge = firstEdge[node]; edge < firstEdge[node + 1]; edge += edgeFieldCount) {
+      if (
+        edgeTypes[edges[edge + edgeTypeOffset]] === 'property' &&
+        strings[edges[edge + edgeNameOffset]] === 'constructor'
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (let i = 0; i < nodes.length; i += nodeFieldCount) {
     const name = strings[nodes[i + nameOffset]];
     const type = types[nodes[i + typeOffset]];
     if (type === 'string') continue;
     for (const [key, query] of entries) {
-      if (name === query.name && (query.type === undefined || type === query.type)) {
-        counts[key]++;
-      }
+      if (name !== query.name || (query.type !== undefined && type !== query.type)) continue;
+      if (query.instancesOnly && hasOwnConstructor(i / nodeFieldCount)) continue;
+      counts[key]++;
     }
   }
   return counts;
@@ -141,4 +163,13 @@ export function snapshotContainsRetainingPath(snapshot, retainingPath) {
 // many paths lead to it.
 export function countRetainingPathNodes(snapshot, retainingPath) {
   return findRetainingPathNodes(snapshot, retainingPath).length;
+}
+
+export async function collectGarbage(until, attempts = until ? 30 : 10) {
+  const v8Util = process._linkedBinding('electron_common_v8_util');
+  for (let i = 0; i < attempts; i++) {
+    await v8Util.requestGarbageCollectionForTesting({ execution: 'async' });
+    if (until?.()) return true;
+  }
+  return !until;
 }

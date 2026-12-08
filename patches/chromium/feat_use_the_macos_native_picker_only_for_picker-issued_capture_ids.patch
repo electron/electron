@@ -7,14 +7,17 @@ Electron opens Chromium's NativeScreenCapturePickerMac for
 session.setDisplayMediaRequestHandler's useSystemPicker option through
 content::desktop_capture::OpenNativeScreenCapturePicker.
 
-Upstream only creates the picker when kUseSCContentSharingPicker is on,
-and that feature also assumes every macOS desktop capture belongs to the
-picker: getSources() thumbnails switch to DelegatedSourceListCapturer, any
-id the picker did not issue fails with "missing authorized filter", and
-stopping any capture device closes the picker session with the same id.
-Electron apps still capture getSources() ids through getDisplayMedia() and
-the legacy chromeMediaSource: 'desktop' constraint, so the feature can't
-be turned on.
+Upstream only creates the picker when kUseSCContentSharingPicker is on
+and the OS is macOS 26.4 or later (earlier versions are excluded from
+Chrome's rollout because of OS-level replayd issues), while Electron has
+shipped useSystemPicker on macOS 15+ and applies its own version checks
+in electron_browser_context.cc. That feature also assumes every macOS
+desktop capture belongs to the picker: getSources() thumbnails switch to
+DelegatedSourceListCapturer, any id the picker did not issue fails with
+"missing authorized filter", and stopping any capture device closes the
+picker session with the same id. Electron apps still capture getSources()
+ids through getDisplayMedia() and the legacy chromeMediaSource: 'desktop'
+constraint, so Electron keeps the feature disabled in feature_list_mac.mm.
 
 Instead, always create the picker on macOS, and only hand ids tagged
 IdType::kNativePickerSession (serialized with a ":s" suffix) to it, both
@@ -24,34 +27,24 @@ its ids, so its behavior is unchanged; ids it did not issue now capture
 normally instead of failing, which would be the argument for upstreaming.
 
 diff --git a/content/browser/media/capture/native_screen_capture_picker.cc b/content/browser/media/capture/native_screen_capture_picker.cc
-index 152f3aa78032ee3f8c48fbefe052a2f1d85bed6b..c9155f67d1c78bbc17b64fdeb4c7775dc7c4d254 100644
+index da3cc312da9d888cc237b217c420fb52c5163bc6..c940d11970a9f7e1d8c178c9ac6f31f72fc941c0 100644
 --- a/content/browser/media/capture/native_screen_capture_picker.cc
 +++ b/content/browser/media/capture/native_screen_capture_picker.cc
-@@ -6,7 +6,6 @@
- 
- #if BUILDFLAG(IS_MAC)
- #include "content/browser/media/capture/native_screen_capture_picker_mac.h"
--#include "media/base/media_switches.h"
- #endif
- 
- namespace content {
-@@ -14,11 +13,10 @@ namespace content {
+@@ -18,12 +18,6 @@ namespace content {
  std::unique_ptr<NativeScreenCapturePicker>
  MaybeCreateNativeScreenCapturePicker() {
  #if BUILDFLAG(IS_MAC)
--  if (base::FeatureList::IsEnabled(media::kUseSCContentSharingPicker)) {
--    return CreateNativeScreenCapturePickerMac();
+-  // Keep OS version check in sync with ShouldUseSCContentSharingPicker() in
+-  // chrome/browser/media/webrtc/desktop_media_picker_utils.cc.
+-  if (base::mac::MacOSVersion() < 26'04'00 ||
+-      !base::FeatureList::IsEnabled(media::kUseSCContentSharingPicker)) {
+-    return nullptr;
 -  }
--#endif
-+  return CreateNativeScreenCapturePickerMac();
-+#else
-   return nullptr;
-+#endif
- }
- 
- }  // namespace content
+   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+   if (command_line->HasSwitch(switches::kUseFakeNativeScreenCapturePicker)) {
+     // The optional switch value filters the browser window by title.
 diff --git a/content/browser/renderer_host/media/in_process_video_capture_device_launcher.cc b/content/browser/renderer_host/media/in_process_video_capture_device_launcher.cc
-index f5ae612041759a1623314bafac908bacb4136c86..703bf8fab5c31f77aa52b7c195e1770922f96fb1 100644
+index 60c181506ec8d468c452cb25ccf14c4f50d0be11..88c525ba856ead393110ff92c1b8381ee62c000f 100644
 --- a/content/browser/renderer_host/media/in_process_video_capture_device_launcher.cc
 +++ b/content/browser/renderer_host/media/in_process_video_capture_device_launcher.cc
 @@ -185,7 +185,8 @@ DesktopCaptureImplementation CreatePlatformDependentVideoCaptureDevice(

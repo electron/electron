@@ -120,6 +120,19 @@ runs:
       run: | # zizmor: ignore[github-env] composite action; only run by trusted push/pull_request pipelines, value is build config
         GN_APPENDED_ARGS="$GN_APPENDED_ARGS target_cpu=\"$TARGET_ARCH\""
         echo "GN_EXTRA_ARGS=$GN_APPENDED_ARGS" >> $GITHUB_ENV
+    # PR builds use testing.gn, where generate_chromium_licenses defaults to
+    # false and //electron:chromium_licenses copies a sample page. Roller PRs
+    # generate the real LICENSES.chromium.html so a roll that breaks
+    # script/generate-credits.py fails in the PR rather than in a release.
+    # Roller branches are only built on pull_request, where head_ref is set.
+    - name: Set GN_EXTRA_ARGS for Roller PRs
+      shell: bash
+      if: ${{ startsWith(github.head_ref, 'roller/') }}
+      run: | # zizmor: ignore[github-env] composite action; only run by trusted push/pull_request pipelines, value is build config
+        case " $GN_EXTRA_ARGS " in
+          *" generate_chromium_licenses=true "*) ;;
+          *) echo "GN_EXTRA_ARGS=$GN_EXTRA_ARGS generate_chromium_licenses=true" >> $GITHUB_ENV ;;
+        esac
     - name: Add Clang problem matcher
       shell: bash
       run: echo "::add-matcher::src/electron/.github/problem-matchers/clang.json"
@@ -184,6 +197,11 @@ runs:
         # Lets siso grow its output download concurrency past the static 200
         # when RBE keeps up. Cache-hit builds are bound by those downloads.
         SISO_EXPERIMENTS: ${{ inputs.target-platform == 'macos' && inputs.is-release != 'true' && 'adaptive-flush' || '' }}
+        # zstd-compress RBE batch reads (and batch uploads, once the server
+        # advertises supported_batch_update_compressors) for blobs over
+        # 1 KiB. macOS first: its builds are bound by downloads from RBE,
+        # and BatchRead compression needs no server change.
+        REAPI_BATCH_FLAGS: ${{ inputs.target-platform == 'macos' && inputs.is-release != 'true' && '-reapi_batch_compress_blob=1024' || '' }}
       run: |
         rm -rf "src/out/Default/Electron Framework.framework"
         rm -rf src/out/Default/Electron*.app
@@ -210,9 +228,9 @@ runs:
         fi
 
         if [ "$IS_RELEASE" = "true" ]; then
-          e build --target electron:release_build $EXTRA_TARGETS $QUIET_FLAG
+          e build --target electron:release_build $EXTRA_TARGETS $QUIET_FLAG $REAPI_BATCH_FLAGS
         else
-          e build --target electron:testing_build $EXTRA_TARGETS $QUIET_FLAG
+          e build --target electron:testing_build $EXTRA_TARGETS $QUIET_FLAG $REAPI_BATCH_FLAGS
         fi
         cp out/Default/.ninja_log out/electron_ninja_log
         node electron/script/check-symlinks.js
@@ -236,6 +254,12 @@ runs:
         echo "::group::vm_stat / swap"
         sysctl vm.swapusage
         vm_stat
+        echo "::endgroup::"
+        # For the siso spawn-helper ENOBUFS flake (.github/siso-patches/0004-*):
+        # shows whether kernel mbufs / socket buffers were exhausted.
+        echo "::group::mbuf / socket buffers"
+        netstat -m
+        sysctl kern.ipc.maxsockbuf kern.ipc.nmbclusters net.local.stream.sendspace net.local.stream.recvspace
         echo "::endgroup::"
         echo "::group::kernel memorystatus / jetsam (last 45m)"
         log show --last 45m --style compact --predicate 'process == "kernel" AND (eventMessage CONTAINS "memorystatus" OR eventMessage CONTAINS "jetsam")' | tail -n 100

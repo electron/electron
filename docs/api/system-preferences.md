@@ -16,6 +16,13 @@ The `systemPreferences` object emits the following events:
 
 ### Event: 'accent-color-changed' _Windows_ _Linux_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7173
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -23,6 +30,13 @@ Returns:
   accent color.
 
 ### Event: 'color-changed' _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7561
+```
+-->
 
 Returns:
 
@@ -32,9 +46,23 @@ Returns:
 
 ### `systemPreferences.isSwipeTrackingFromScrollEventsEnabled()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6686
+```
+-->
+
 Returns `boolean` - Whether the Swipe between pages setting is on.
 
 ### `systemPreferences.postNotification(event, userInfo[, deliverImmediately])` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6752
+```
+-->
 
 * `event` string
 * `userInfo` Record\<string, any\>
@@ -45,6 +73,13 @@ that contains the user information dictionary sent along with the notification.
 
 ### `systemPreferences.postLocalNotification(event, userInfo)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6752
+```
+-->
+
 * `event` string
 * `userInfo` Record\<string, any\>
 
@@ -53,6 +88,13 @@ that contains the user information dictionary sent along with the notification.
 
 ### `systemPreferences.postWorkspaceNotification(event, userInfo)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12093
+```
+-->
+
 * `event` string
 * `userInfo` Record\<string, any\>
 
@@ -60,6 +102,13 @@ Posts `event` as native notifications of macOS. The `userInfo` is an Object
 that contains the user information dictionary sent along with the notification.
 
 ### `systemPreferences.subscribeNotification(event, callback)` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5282
+```
+-->
 
 * `event` string | null
 * `callback` Function
@@ -90,6 +139,13 @@ If `event` is null, the `NSDistributedNotificationCenter` doesn’t use it as cr
 
 ### `systemPreferences.subscribeLocalNotification(event, callback)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6150
+```
+-->
+
 * `event` string | null
 * `callback` Function
   * `event` string
@@ -100,10 +156,19 @@ Returns `number` - The ID of this subscription
 
 Same as `subscribeNotification`, but uses `NSNotificationCenter` for local defaults.
 This is necessary for events such as `NSUserDefaultsDidChangeNotification`.
+`callback` is always called on the main thread. Notifications posted on other
+threads are delivered to it asynchronously.
 
 If `event` is null, the `NSNotificationCenter` doesn’t use it as criteria for delivery to the observer. See [docs](https://developer.apple.com/documentation/foundation/nsnotificationcenter/1411723-addobserverforname?language=objc) for more information.
 
 ### `systemPreferences.subscribeWorkspaceNotification(event, callback)` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12093
+```
+-->
 
 * `event` string | null
 * `callback` Function
@@ -120,11 +185,25 @@ If `event` is null, the `NSWorkspaceNotificationCenter` doesn’t use it as crit
 
 ### `systemPreferences.unsubscribeNotification(id)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5282
+```
+-->
+
 * `id` Integer
 
 Removes the subscriber with `id`.
 
 ### `systemPreferences.unsubscribeLocalNotification(id)` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6150
+```
+-->
 
 * `id` Integer
 
@@ -132,11 +211,25 @@ Same as `unsubscribeNotification`, but removes the subscriber from `NSNotificati
 
 ### `systemPreferences.unsubscribeWorkspaceNotification(id)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12093
+```
+-->
+
 * `id` Integer
 
 Same as `unsubscribeNotification`, but removes the subscriber from `NSWorkspace.sharedWorkspace.notificationCenter`.
 
 ### `systemPreferences.registerDefaults(defaults)` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/11395
+```
+-->
 
 * `defaults` Record\<string, string | boolean | number\> - a dictionary of (`key: value`) user defaults
 
@@ -177,12 +270,26 @@ Some popular `key` and `type`s are:
 
 ### `systemPreferences.removeUserDefault(key)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10746
+```
+-->
+
 * `key` string
 
 Removes the `key` in `NSUserDefaults`. This can be used to restore the default
 or global value of a `key` previously set with `setUserDefault`.
 
 ### `systemPreferences.getAccentColor()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7173
+```
+-->
 
 Returns `string` - The users current system wide accent color preference in RGBA
 hexadecimal form.
@@ -198,6 +305,13 @@ const alpha = color.substr(6, 2) // "dd"
 This API is only available on macOS 10.14 Mojave or newer.
 
 ### `systemPreferences.getColor(color)` _Windows_ _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7561
+```
+-->
 
 * `color` string - One of the following values:
   * On **Windows**:
@@ -285,6 +399,13 @@ The following colors are only available on macOS 10.14: `find-highlight`, `selec
 
 ### `systemPreferences.getSystemColor(color)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16248
+```
+-->
+
 * `color` string - One of the following values:
   * `blue`
   * `brown`
@@ -302,6 +423,13 @@ Returns one of several standard system colors that automatically adapt to vibran
 
 ### `systemPreferences.getEffectiveAppearance()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/14755
+```
+-->
+
 Returns `string` - Can be `dark`, `light` or `unknown`.
 
 Gets the macOS appearance setting that is currently applied to your application,
@@ -309,9 +437,23 @@ maps to [NSApplication.effectiveAppearance](https://developer.apple.com/document
 
 ### `systemPreferences.canPromptTouchID()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16707
+```
+-->
+
 Returns `boolean` - whether or not this device has the ability to use Touch ID.
 
 ### `systemPreferences.promptTouchID(reason)` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16707
+```
+-->
 
 * `reason` string - The reason you are asking for Touch ID authentication
 
@@ -334,11 +476,25 @@ This API itself will not protect your user data; rather, it is a mechanism to al
 
 ### `systemPreferences.isTrustedAccessibilityClient(prompt)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/16119
+```
+-->
+
 * `prompt` boolean - whether or not the user will be informed via prompt if the current process is untrusted.
 
 Returns `boolean` - `true` if the current process is a trusted accessibility client and `false` if it is not.
 
 ### `systemPreferences.getMediaAccessStatus(mediaType)` _Windows_ _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/15624
+```
+-->
 
 * `mediaType` string - Can be `microphone`, `camera` or `screen`.
 
@@ -353,6 +509,13 @@ It will always return `granted` for `screen` and for all media types on older ve
 
 ### `systemPreferences.askForMediaAccess(mediaType)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/15624
+```
+-->
+
 * `mediaType` string - the type of media being requested; can be `microphone`, `camera`.
 
 Returns `Promise<boolean>` - A promise that resolves with `true` if consent was granted and `false` if it was denied. If an invalid `mediaType` is passed, the promise will be rejected. If an access request was denied and later is changed through the System Preferences pane, a restart of the app will be required for the new permissions to take effect. If access has already been requested and denied, it _must_ be changed through the preference pane; an alert will not pop up and the promise will resolve with the existing access status.
@@ -363,23 +526,53 @@ This user consent was not required until macOS 10.14 Mojave, so this method will
 
 ### `systemPreferences.getAnimationSettings()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/17382
+changes:
+  - pr-url: https://github.com/electron/electron/pull/55805
+    description: "Added `prefersAnimatedImagesStartPaused` to the returned object."
+```
+-->
+
 Returns `Object`:
 
 * `shouldRenderRichAnimation` boolean - Returns true if rich animations should be rendered. Looks at session type (e.g. remote desktop) and accessibility settings to give guidance for heavy animations.
 * `scrollAnimationsEnabledBySystem` boolean - Determines on a per-platform basis whether scroll animations (e.g. produced by home/end key) should be enabled.
 * `prefersReducedMotion` boolean - Determines whether the user desires reduced motion based on platform APIs.
+* `prefersAnimatedImagesStartPaused` boolean - Determines whether the user prefers that animated images (e.g. GIFs) start paused, so they play only when the user chooses. On macOS 14 and later, this is `true` when the "Auto-play animated images" accessibility setting is off. Always `false` on Windows and Linux, which have no equivalent setting, and on earlier versions of macOS.
 
 Returns an object with system animation settings.
+
+To be notified when `prefersAnimatedImagesStartPaused` changes on macOS, pass `com.apple.accessibility.reduce.motion.autoplay.animated.images.status` (the value of [`AXAnimatedImagesEnabledDidChangeNotification`](https://developer.apple.com/documentation/accessibility/axanimatedimagesenableddidchangenotification)) to [`systemPreferences.subscribeLocalNotification()`](#systempreferencessubscribelocalnotificationevent-callback-macos).
 
 ## Properties
 
 ### `systemPreferences.accessibilityDisplayShouldReduceTransparency` _macOS_ _Deprecated_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/39631
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/42862
+    breaking-changes-header: deprecated-systempreferencesaccessibilitydisplayshouldreducetransparency
+```
+-->
 
 A `boolean` property which determines whether the app avoids using semitransparent backgrounds. This maps to [NSWorkspace.accessibilityDisplayShouldReduceTransparency](https://developer.apple.com/documentation/appkit/nsworkspace/1533006-accessibilitydisplayshouldreduce)
 
 **Deprecated:** Use the new [`nativeTheme.prefersReducedTransparency`](native-theme.md#nativethemeprefersreducedtransparency-readonly) API.
 
 ### `systemPreferences.effectiveAppearance` _macOS_ _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/19656
+```
+-->
 
 A `string` property that can be `dark`, `light` or `unknown`.
 

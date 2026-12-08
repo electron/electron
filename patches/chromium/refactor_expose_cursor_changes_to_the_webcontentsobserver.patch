@@ -8,18 +8,18 @@ Chrome moved the SetCursor IPC message to mojo, which we use to tell OSR about `
 Refs: https://chromium-review.googlesource.com/c/chromium/src/+/2172779
 
 diff --git a/content/browser/renderer_host/render_widget_host_delegate.h b/content/browser/renderer_host/render_widget_host_delegate.h
-index 9d7adba6ea9b29ceab3891fe712ac273d11b0b91..5b87ed5def8b6ff737cdc59aa577fd49f7ab257a 100644
+index 716289dafe72096afeaca51b47df3c95d5c6765b..29288fbf8a3c18a81b4264a78f4cde4a81785fd2 100644
 --- a/content/browser/renderer_host/render_widget_host_delegate.h
 +++ b/content/browser/renderer_host/render_widget_host_delegate.h
-@@ -27,6 +27,7 @@
- #include "third_party/blink/public/mojom/manifest/display_mode.mojom.h"
+@@ -28,6 +28,7 @@
+ #include "third_party/skia/include/core/SkColor.h"
  #include "ui/base/mojom/window_show_state.mojom-forward.h"
  #include "ui/base/ui_base_types.h"
 +#include "ui/base/cursor/cursor.h"
+ #include "ui/color/color_provider_key.h"
  #include "ui/gfx/geometry/point_f.h"
  #include "ui/gfx/mojom/delegated_ink_point_renderer.mojom.h"
- #include "ui/gfx/native_ui_types.h"
-@@ -329,6 +330,9 @@ class CONTENT_EXPORT RenderWidgetHostDelegate {
+@@ -342,6 +343,9 @@ class CONTENT_EXPORT RenderWidgetHostDelegate {
    // Returns the associated RenderViewHostDelegateView*, if possible.
    virtual RenderViewHostDelegateView* GetDelegateView();
  
@@ -30,10 +30,10 @@ index 9d7adba6ea9b29ceab3891fe712ac273d11b0b91..5b87ed5def8b6ff737cdc59aa577fd49
    // RenderWidgetHost on the primary main frame, and false otherwise.
    virtual bool IsWidgetForPrimaryMainFrame(RenderWidgetHostImpl*);
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index a13e61125094d16083f7d723d6bc390bc5779c75..3a21456819cbf494d38a5b321cc55a9382b01272 100644
+index fb2962e6494f654a64fde11c8ff8c79a2a074db2..d3720047e0c7754d8c696195fbf0a05fad9c7cd2 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -2255,6 +2255,9 @@ void RenderWidgetHostImpl::SetCursor(const ui::Cursor& cursor) {
+@@ -2337,6 +2337,9 @@ void RenderWidgetHostImpl::SetCursor(const ui::Cursor& cursor) {
    if (view_) {
      view_->UpdateCursor(cursor);
    }
@@ -44,10 +44,10 @@ index a13e61125094d16083f7d723d6bc390bc5779c75..3a21456819cbf494d38a5b321cc55a93
  
  void RenderWidgetHostImpl::ShowContextMenuAtPoint(
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 047ed2ce0159498b3ca6fdf048db0fe405d3f15b..a179195e13753eb8bb7c39880b31fe3952ae8b77 100644
+index cefea9ee7246520d054d512d17149368f6b15105..a874f1f82d7a90cf5eca802101783a6d6a5fd2b9 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -6804,6 +6804,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
+@@ -6957,6 +6957,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
    return text_input_manager_.get();
  }
  
@@ -60,10 +60,10 @@ index 047ed2ce0159498b3ca6fdf048db0fe405d3f15b..a179195e13753eb8bb7c39880b31fe39
      RenderWidgetHostImpl* render_widget_host) {
    return render_widget_host == GetPrimaryMainFrame()->GetRenderWidgetHost();
 diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
-index d804d146e8ab0def93a30fb8329e5ec859b2c88a..967396c4f8167a6b6500b7c03a47508d0aadbf5e 100644
+index 5f67091c5828ea6d3ebb3047e01bf44dea6541e7..a344889f667d39de864823617362856a0e5e1a47 100644
 --- a/content/browser/web_contents/web_contents_impl.h
 +++ b/content/browser/web_contents/web_contents_impl.h
-@@ -1264,6 +1264,7 @@ class CONTENT_EXPORT WebContentsImpl
+@@ -1272,6 +1272,7 @@ class CONTENT_EXPORT WebContentsImpl
    void SendScreenRects() override;
    void SendActiveState(bool active) override;
    TextInputManager* GetTextInputManager() override;
@@ -72,7 +72,7 @@ index d804d146e8ab0def93a30fb8329e5ec859b2c88a..967396c4f8167a6b6500b7c03a47508d
        RenderWidgetHostImpl* render_widget_host) override;
    bool IsShowingContextMenuOnPage() const override;
 diff --git a/content/public/browser/web_contents_observer.h b/content/public/browser/web_contents_observer.h
-index a0021e63c6280a5b207e9dc949af38d08d16cb6a..b9a9f32dec423f8fe53682280cf9d4deba44144b 100644
+index aaa339cb1d9d3d2cd5d75a75e8246c876194008a..051681897fdac441bb32e77ce8a0add7b0229b23 100644
 --- a/content/public/browser/web_contents_observer.h
 +++ b/content/public/browser/web_contents_observer.h
 @@ -33,6 +33,7 @@
@@ -83,7 +83,7 @@ index a0021e63c6280a5b207e9dc949af38d08d16cb6a..b9a9f32dec423f8fe53682280cf9d4de
  #include "ui/base/page_transition_types.h"
  #include "ui/base/window_open_disposition.h"
  
-@@ -674,6 +675,9 @@ class CONTENT_EXPORT WebContentsObserver : public base::CheckedObserver {
+@@ -686,6 +687,9 @@ class CONTENT_EXPORT WebContentsObserver : public base::CheckedObserver {
    // Invoked when the primary main frame changes size.
    virtual void PrimaryMainFrameWasResized(bool width_changed) {}
  

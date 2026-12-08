@@ -1,6 +1,9 @@
 is_electron_build = true
 root_extra_deps = [ "//electron" ]
 
+# The location of the Node.js source tree.
+node_path = "//third_party/electron_node"
+
 # Registry of NMVs --> https://github.com/nodejs/node/blob/main/doc/abi_version_registry.json
 node_module_version = 154
 
@@ -102,6 +105,11 @@ enable_linux_installer = false
 
 # Disable "Save to Drive" feature in PDF viewer
 enable_pdf_save_to_drive = false
+
+# Electron has no chrome://credits page and builds LICENSES.chromium.html
+# itself (//electron:chromium_licenses), so skip the duplicate license scan
+# in //components/resources:about_credits.
+generate_about_credits = false
 
 # Blink's crowdsourced V8 compile hints producer randomly selects 0.5% of
 # renderer processes (Windows only) to compile every http(s) script from

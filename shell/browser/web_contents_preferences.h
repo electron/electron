@@ -171,7 +171,6 @@ class WebContentsPreferences
   blink::mojom::ImageAnimationPolicy image_animation_policy_;
   std::optional<base::FilePath> preload_path_;
   blink::mojom::V8CacheOptions v8_cache_options_;
-  bool deprecated_paste_enabled_ = false;
   bool focus_on_navigation_;
   bool disable_wake_locks_;
   std::optional<float> default_minimum_page_scale_factor_;

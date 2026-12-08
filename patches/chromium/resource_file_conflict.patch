@@ -52,10 +52,10 @@ Some alternatives to this patch:
 None of these options seems like a substantial maintainability win over this patch to me (@nornagon).
 
 diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
-index 68a0afb4a5a31a07a0a50aacd1cecb973e93b095..fd3d39d33666e62addc6a40fefa7db8cbc5de1bb 100644
+index 3713aa116b778dc61b303e3704bdd84187e44a28..1eaa544835917a2b1aeb5b16b9486e3e7182fdd1 100644
 --- a/chrome/BUILD.gn
 +++ b/chrome/BUILD.gn
-@@ -1757,7 +1757,7 @@ group("extra_resources") {
+@@ -1712,7 +1712,7 @@ group("extra_resources") {
    ]
  }
  
@@ -64,7 +64,7 @@ index 68a0afb4a5a31a07a0a50aacd1cecb973e93b095..fd3d39d33666e62addc6a40fefa7db8c
    chrome_paks("packed_resources") {
      if (is_mac) {
        output_dir = "$root_gen_dir/repack"
-@@ -1781,6 +1781,12 @@ repack("browser_tests_pak") {
+@@ -1736,6 +1736,12 @@ repack("browser_tests_pak") {
    deps = [ "//chrome/test/data/webui:resources" ]
  }
  
