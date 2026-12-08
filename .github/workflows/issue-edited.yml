@@ -11,8 +11,11 @@ jobs:
     name: Remove blocked/need-info when the author edits the issue
     # The end-of-life notice from issue-opened.yml asks the reporter to update
     # the issue, so an edit by the issue author counts as a response, the same
-    # way issue-commented.yml treats a comment.
-    if: ${{ github.event.issue.state == 'open' && contains(github.event.issue.labels.*.name, 'blocked/need-info ❌') && github.event.sender.login == github.event.issue.user.login && github.event.sender.type != 'Bot' }}
+    # way issue-commented.yml treats a comment. This also runs on closed issues:
+    # issue-template-check.yml may reopen the issue in response to this same
+    # edit, and the payload still says closed. Removing the label from an issue
+    # that stays closed is harmless.
+    if: ${{ contains(github.event.issue.labels.*.name, 'blocked/need-info ❌') && github.event.sender.login == github.event.issue.user.login && github.event.sender.type != 'Bot' }}
     runs-on: ubuntu-slim
     permissions: {}
     steps:

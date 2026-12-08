@@ -97,9 +97,9 @@ jobs:
     name: blocked/need-info label added
     # Skip when electron-issue-triage added the label: issue-opened.yml only
     # does that for end-of-life versions and posts its own 10-day notice.
-    if: github.event.label.name == 'blocked/need-info ❌' && github.event.sender.login != 'electron-issue-triage[bot]'
+    if: github.event.issue.state == 'open' && github.event.label.name == 'blocked/need-info ❌' && github.event.sender.login != 'electron-issue-triage[bot]'
     permissions:
-      issues: write  # for gh issue comment to update issues
+      issues: read
     runs-on: ubuntu-latest
     steps:
       - name: Check if comment needed
