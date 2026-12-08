@@ -126,7 +126,7 @@ index 508a205d43192ddc05e777d4e91a66d3333d557d..67582c928dc4c1d71aa28373eb6f00ef
    is_feature_enabled |=
        base::FeatureList::IsEnabled(chrome_pdf::features::kPdfInk2);
 diff --git a/chrome/browser/spellchecker/spellcheck_service.cc b/chrome/browser/spellchecker/spellcheck_service.cc
-index 89e865b5e487fec01e45b171d6bbe95efd63f292..06a8aae836d86d095a8d457573766d198d7992a8 100644
+index 4169e2d5c2ef036f89a42ea680fe6d388719b7dc..d527daf991ea9bf480d75b9184cd2268b103be8c 100644
 --- a/chrome/browser/spellchecker/spellcheck_service.cc
 +++ b/chrome/browser/spellchecker/spellcheck_service.cc
 @@ -25,8 +25,10 @@

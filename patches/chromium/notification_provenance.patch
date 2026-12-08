@@ -160,10 +160,10 @@ index ff376678fd3f13d30c285022c1da2749cda729f0..7503445b52239bd9f66077175ac10b03
        const GURL& origin,
        const GURL& document_url,
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 802052dc271c84962ea4ddc6d37e792191536197..a076adfc7a10dab1c804d7068d5b5cfd2f605ea7 100644
+index 2f50e410177c18de70ea432629e23dcd31696c39..57f02efd921bb792dd903ffcfe19b36b42b65210 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -2569,7 +2569,7 @@ void RenderProcessHostImpl::CreateNotificationService(
+@@ -2611,7 +2611,7 @@ void RenderProcessHostImpl::CreateNotificationService(
      case RenderProcessHost::NotificationServiceCreatorType::kSharedWorker:
      case RenderProcessHost::NotificationServiceCreatorType::kDedicatedWorker: {
        storage_partition_impl_->GetPlatformNotificationContext()->CreateService(
@@ -172,7 +172,7 @@ index 802052dc271c84962ea4ddc6d37e792191536197..a076adfc7a10dab1c804d7068d5b5cfd
            creator_type, std::move(receiver));
        break;
      }
-@@ -2577,7 +2577,7 @@ void RenderProcessHostImpl::CreateNotificationService(
+@@ -2619,7 +2619,7 @@ void RenderProcessHostImpl::CreateNotificationService(
        CHECK(rfh);
  
        storage_partition_impl_->GetPlatformNotificationContext()->CreateService(
