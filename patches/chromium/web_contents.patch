@@ -9,7 +9,7 @@ is needed for OSR.
 Originally landed in https://github.com/electron/libchromiumcontent/pull/226.
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index a874f1f82d7a90cf5eca802101783a6d6a5fd2b9..835130bded6c0699c3aa3078201fb1d5057a7c95 100644
+index c856c6645c3a01ac30bb2e1c38e491b19a754c16..757e83d3f9e9a87139ac85ac8245afad28179ecf 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -4617,6 +4617,13 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,

@@ -40,7 +40,7 @@ index 62421d4d1a026b3ef2758e1f7536057607f06ecf..a6f5784e38e6931d9fc2c0249355c9c9
    // important to do this before we return from the |opener_suppressed| case
    // below.
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 7370971b380b46bd82cb2c835ca885b69a7f7b2a..cefea9ee7246520d054d512d17149368f6b15105 100644
+index c6974f4dbb550df45fecd5a9f5dbbb25e5b6587c..eb51155e9aac0356c879a8846fb0742be75c4c91 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -5908,6 +5908,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
@@ -98,10 +98,10 @@ index e3aa942b5a53d4ba02172d196b7b908a8a415843..f92cf76bb7eecac6b7aaa6db45da2587
  
  // Operation result when the renderer asks the browser to create a new window.
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index 819ebdf97860b45ee5e69074110a4eb18f8232f8..707464f54de228158d8dd9e151b04c811a657423 100644
+index 3650195232f158bf319c1b0f7c9ef7e759e99c09..5c0a58767e8fd957dab1a5f097b51ee2092134fd 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -835,6 +835,8 @@ bool ContentBrowserClient::CanCreateWindow(
+@@ -840,6 +840,8 @@ bool ContentBrowserClient::CanCreateWindow(
      const std::string& frame_name,
      WindowOpenDisposition disposition,
      const blink::mojom::WindowFeatures& features,
@@ -111,7 +111,7 @@ index 819ebdf97860b45ee5e69074110a4eb18f8232f8..707464f54de228158d8dd9e151b04c81
      bool opener_suppressed,
      bool* no_javascript_access) {
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index fe0de60eb082e338952209a097b780a0d3191798..83c169ab2f6efe1a6f9ff5b16f34063a364a4203 100644
+index 9fedeb5bb0cf09d228dbee1590f8649edd1fdc06..ce64c49a3e6d18eafbc12fa423c97a4bf59c5c98 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
 @@ -217,6 +217,7 @@ class TrustedURLLoaderHeaderClient;
@@ -122,7 +122,7 @@ index fe0de60eb082e338952209a097b780a0d3191798..83c169ab2f6efe1a6f9ff5b16f34063a
  }  // namespace network
  
  namespace sandbox {
-@@ -1306,6 +1307,8 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -1314,6 +1315,8 @@ class CONTENT_EXPORT ContentBrowserClient {
        const std::string& frame_name,
        WindowOpenDisposition disposition,
        const blink::mojom::WindowFeatures& features,
@@ -246,10 +246,10 @@ index fa85c237083f73e4fe5fb3359d1f51fbd25e70f5..68f37d13b45a4d3a4f695f6a5638739f
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
-index 0a9b6adf1e8b09c1d07bb1602f1cc4b3d52900c6..d2b10072be4262b7d4a71c58ce2c852b53d0b7e9 100644
+index 80fdb365bfd6d2ce46cdd66160f69651876ba389..6c15fc4dde0ca996882336c14d42a9076b0979f3 100644
 --- a/third_party/blink/renderer/core/frame/local_dom_window.cc
 +++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
-@@ -2468,6 +2468,8 @@ DOMWindow* LocalDOMWindow::open(v8::Isolate* isolate,
+@@ -2469,6 +2469,8 @@ DOMWindow* LocalDOMWindow::open(v8::Isolate* isolate,
    WebWindowFeatures window_features =
        GetWindowFeaturesFromString(features, entered_window);
  

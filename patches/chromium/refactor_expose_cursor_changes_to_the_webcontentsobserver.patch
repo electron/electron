@@ -30,7 +30,7 @@ index 716289dafe72096afeaca51b47df3c95d5c6765b..29288fbf8a3c18a81b4264a78f4cde4a
    // RenderWidgetHost on the primary main frame, and false otherwise.
    virtual bool IsWidgetForPrimaryMainFrame(RenderWidgetHostImpl*);
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index fb2962e6494f654a64fde11c8ff8c79a2a074db2..d3720047e0c7754d8c696195fbf0a05fad9c7cd2 100644
+index 98824b3762e1cf2a33f639c6dc8e8228158c6b74..146861df2d81c2a950550631bdf8ef06f672cf39 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
 @@ -2337,6 +2337,9 @@ void RenderWidgetHostImpl::SetCursor(const ui::Cursor& cursor) {
@@ -44,7 +44,7 @@ index fb2962e6494f654a64fde11c8ff8c79a2a074db2..d3720047e0c7754d8c696195fbf0a05f
  
  void RenderWidgetHostImpl::ShowContextMenuAtPoint(
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index cefea9ee7246520d054d512d17149368f6b15105..a874f1f82d7a90cf5eca802101783a6d6a5fd2b9 100644
+index eb51155e9aac0356c879a8846fb0742be75c4c91..c856c6645c3a01ac30bb2e1c38e491b19a754c16 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -6957,6 +6957,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {

@@ -71,10 +71,10 @@ index f92cf76bb7eecac6b7aaa6db45da25878199a6a6..3938de2ab8bc51929f6c4e91170e3b86
  
  // A per-navigation interface passed along with the BeginNavigation call, used
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index 707464f54de228158d8dd9e151b04c811a657423..d6be44e7e4953bf52f43c6579f4d54dca9ca7f0f 100644
+index 5c0a58767e8fd957dab1a5f097b51ee2092134fd..28ed118d6abdc1da0825c20ba655e87e2e11aada 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -844,6 +844,13 @@ bool ContentBrowserClient::CanCreateWindow(
+@@ -849,6 +849,13 @@ bool ContentBrowserClient::CanCreateWindow(
    return true;
  }
  
@@ -89,7 +89,7 @@ index 707464f54de228158d8dd9e151b04c811a657423..d6be44e7e4953bf52f43c6579f4d54dc
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index 87cdc0adf72ce5c475815ae3478f809c36cce12a..6db2326ab9cfb1ba5f6787db20952a11ad41d2ef 100644
+index bfa77c398202ab3ce2ae9694397f68d77528d5fc..7e2cf47eb8bd2b4ac2930b0c1a28f06b794145e3 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
 @@ -61,6 +61,7 @@
@@ -100,7 +100,7 @@ index 87cdc0adf72ce5c475815ae3478f809c36cce12a..6db2326ab9cfb1ba5f6787db20952a11
  #include "mojo/public/cpp/bindings/pending_remote.h"
  #include "mojo/public/cpp/bindings/remote.h"
  #include "mojo/public/cpp/system/message_pipe.h"
-@@ -1318,6 +1319,17 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -1326,6 +1327,17 @@ class CONTENT_EXPORT ContentBrowserClient {
        bool opener_suppressed,
        bool* no_javascript_access);
  

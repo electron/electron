@@ -58,10 +58,10 @@ system font by checking if it's kCTFontPriorityAttribute is set to
 system priority.
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index f3ce1477e05ffd30997d543a6021431390caed21..45225085ccf9be4d711f492ec50747ba4ec3f132 100644
+index a775d6871809b68bb0ea5a3cecac4172beab2ad4..787e0d202dd511d62cee381d47b134590d57c112 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
-@@ -1170,6 +1170,7 @@ component("base") {
+@@ -1169,6 +1169,7 @@ component("base") {
      "//build:ios_buildflags",
      "//build/config/compiler:compiler_buildflags",
      "//third_party/modp_b64",
@@ -908,10 +908,10 @@ index ea96c198cf4b135c37a36c249dc1ae7159dd0ff0..ec5ba5687da8459f0a4f70d477c0cc4e
    // Beware: This view was briefly removed (in favor of a bare CALayer) in
    // https://crrev.com/c/1236675. The ordering of unassociated layers relative
 diff --git a/components/viz/service/BUILD.gn b/components/viz/service/BUILD.gn
-index 8b347385c3a230dafeff82360f42f7540578afd3..4eb8aad0994518dd1fcc045b533f5135e7c51b31 100644
+index 415ce5a390f3ccffcbab17d28224b3d1d6183ffd..4dfa55c790b17502e3412a00f9652c42f65dff47 100644
 --- a/components/viz/service/BUILD.gn
 +++ b/components/viz/service/BUILD.gn
-@@ -392,6 +392,7 @@ viz_component("service") {
+@@ -383,6 +383,7 @@ viz_component("service") {
          "frame_sinks/external_begin_frame_source_mojo_mac.h",
        ]
      }
@@ -919,7 +919,7 @@ index 8b347385c3a230dafeff82360f42f7540578afd3..4eb8aad0994518dd1fcc045b533f5135
    }
  
    if (is_ios) {
-@@ -759,6 +760,7 @@ viz_source_set("unit_tests") {
+@@ -755,6 +756,7 @@ viz_source_set("unit_tests") {
        "frame_sinks/external_begin_frame_source_mac_unittest.cc",
      ]
      frameworks = [ "IOSurface.framework" ]
@@ -1825,10 +1825,10 @@ index eb81a70e4d5d5cd3e6ae9b45f8cd1c795ea76c51..9921ccb10d3455600eddd85f77f10228
  
  }  // namespace sandbox
 diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
-index 2f1cdb910c6413339838aae3b4d984440a87e0c2..8bbf0d1ff1d824033a6fe1105596c23cbe3644a3 100644
+index 2b891ab39f35af595a999a56c09ff7e3d805f768..5998134d61e37b86cd36a2ae3c8232428a367b2b 100644
 --- a/third_party/blink/renderer/core/BUILD.gn
 +++ b/third_party/blink/renderer/core/BUILD.gn
-@@ -446,6 +446,7 @@ component("core") {
+@@ -442,6 +442,7 @@ component("core") {
      "//ui/gfx/geometry",
      "//ui/gfx/geometry:geometry_skia",
      "//ui/strings",

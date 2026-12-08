@@ -22,10 +22,10 @@ However, the patch would need to be reviewed by the security team, as it
 does touch a security-sensitive class.
 
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 57f02efd921bb792dd903ffcfe19b36b42b65210..2f443d2c0fad8df24e614325a6a92901e5b37ed9 100644
+index 016a25cbfaae2340d834ddfc7b80f8514c19b29f..1797bb5bcd492cbcbf27648a8179d6a8ff3207bb 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -2173,6 +2173,10 @@ bool RenderProcessHostImpl::Init() {
+@@ -2187,6 +2187,10 @@ bool RenderProcessHostImpl::Init() {
      std::unique_ptr<SandboxedProcessLauncherDelegate> sandbox_delegate =
          std::make_unique<RendererSandboxedProcessLauncherDelegateWin>(
              *cmd_line, IsPdf(), IsJitDisabled(), GetID());
