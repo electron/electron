@@ -122,7 +122,7 @@ generate_about_credits = false
 produce_v8_compile_hints = false
 
 # Track which grit resource IDs the linked binary actually references and
-# repack the locale .pak files with only those strings. Enabled for both
+# repack the .pak files with only those resources. Enabled for both
 # testing and release builds so that a reference to an unshipped resource
 # fails PR CI (see //electron:electron_resource_allowlist_check) rather than
 # the next release build.
