@@ -706,6 +706,10 @@ void NativeWindowMac::SetBounds(const gfx::Rect& requested_bounds,
   gfx::Size max_size = GetMaximumSize();
   if (!max_size.IsEmpty())
     size.SetToMin(max_size);
+  // The minimum size may have been set before the cap shrank, e.g. when a
+  // denser display was attached, so cap the result again.
+  const int max_dimension = GetMaxWindowDimension();
+  size.SetToMin(gfx::Size(max_dimension, max_dimension));
 
   NSRect cocoa_bounds = NSMakeRect(bounds.x(), 0, size.width(), size.height());
   // Flip coordinates based on the primary screen.

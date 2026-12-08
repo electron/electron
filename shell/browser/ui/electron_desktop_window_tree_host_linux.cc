@@ -114,18 +114,18 @@ ElectronDesktopWindowTreeHostLinux::GetMinimumSizeForWindow() const {
 
 std::optional<gfx::Size>
 ElectronDesktopWindowTreeHostLinux::GetMaximumSizeForWindow() const {
-  gfx::Size max_size =
-      views::DesktopWindowTreeHostLinux::GetMaximumSizeForWindow().value_or(
-          gfx::Size());
+  // Query the window directly: NativeFrameView, used for X11 server-side
+  // decorations, reports INT_MAX on both axes unless both are set.
+  gfx::Size max_size = native_window_view_->GetMaximumSize();
   // 0 means no constraint. Cap unconstrained axes at the maximum supported
   // window size anyway so that window manager resizes can't grow the surface
   // past what the GPU can render (https://crbug.com/332366102). This only
   // affects the hint sent to the window manager; getMaximumSize() still
   // reports 0 for those axes.
   const int max_dimension = native_window_view_->GetMaxWindowDimension();
-  if (max_size.width() <= 0)
+  if (max_size.width() <= 0 || max_size.width() > max_dimension)
     max_size.set_width(max_dimension);
-  if (max_size.height() <= 0)
+  if (max_size.height() <= 0 || max_size.height() > max_dimension)
     max_size.set_height(max_dimension);
   const gfx::Insets insets = GetRestoredFrameBorderInsets();
   max_size.Enlarge(insets.width(), insets.height());

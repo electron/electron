@@ -155,6 +155,12 @@ class NativeWindow : public views::WidgetDelegate {
 
   // Clamps the size of outer window |bounds| for the platform SetBounds()
   // implementations, which every programmatic resize goes through.
+  // The largest content size whose window size, frame included, fits within
+  // GetMaxWindowDimension().
+  [[nodiscard]] gfx::Size GetMaxContentSize() const;
+  // Like ClampToMaxWindowSize(), for a content size.
+  [[nodiscard]] gfx::Size ClampToMaxContentSize(std::string_view source,
+                                                gfx::Size size) const;
   [[nodiscard]] gfx::Rect ClampWindowBounds(const gfx::Rect& bounds) const;
 
   // Reads the `width` and `height` constructor options, clamped with

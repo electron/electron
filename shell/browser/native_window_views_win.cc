@@ -367,22 +367,6 @@ bool NativeWindowViews::PreHandleMSG(UINT message,
         last_normal_placement_bounds_ = gfx::Rect();
       }
 
-      // Windows lets the user drag a window up to roughly the size of the
-      // virtual desktop, which can exceed what the GPU can render across
-      // several high resolution monitors (https://crbug.com/332366102). Cap
-      // the default tracking size here. Chromium overwrites it afterwards
-      // only when the app set a maximum size, and that is already capped.
-      auto* const minmax_info = reinterpret_cast<MINMAXINFO*>(l_param);
-      const float scale_factor =
-          display::win::GetScreenWin()->GetScaleFactorForHWND(
-              GetAcceleratedWidget());
-      const LONG max_dimension =
-          static_cast<LONG>(std::floor(GetMaxWindowDimension() * scale_factor));
-      minmax_info->ptMaxTrackSize.x =
-          std::min(minmax_info->ptMaxTrackSize.x, max_dimension);
-      minmax_info->ptMaxTrackSize.y =
-          std::min(minmax_info->ptMaxTrackSize.y, max_dimension);
-
       return false;
     }
     case WM_COMMAND:
@@ -517,6 +501,34 @@ bool NativeWindowViews::PreHandleMSG(UINT message,
       return false;
     }
   }
+}
+
+void NativeWindowViews::PostHandleMSG(UINT message,
+                                      WPARAM w_param,
+                                      LPARAM l_param) {
+  if (message != WM_GETMINMAXINFO)
+    return;
+
+  // Windows lets the user drag a window up to roughly the size of the virtual
+  // desktop, which can exceed what the GPU can render across several high
+  // resolution monitors (https://crbug.com/332366102). Cap the tracking size
+  // here, after HWNDMessageHandler::OnGetMinMaxInfo() has filled it in.
+  // External resize borders of frameless windows sit outside the logical
+  // bounds, so allow for them.
+  auto* const minmax_info = reinterpret_cast<MINMAXINFO*>(l_param);
+  const float scale_factor =
+      display::win::GetScreenWin()->GetScaleFactorForHWND(
+          GetAcceleratedWidget());
+  const gfx::Insets insets = GetRestoredFrameBorderInsets();
+  const int max_dimension = GetMaxWindowDimension();
+  const auto to_pixels = [scale_factor](int dips) {
+    return static_cast<LONG>(std::floor(dips * scale_factor));
+  };
+  minmax_info->ptMaxTrackSize.x = std::min(
+      minmax_info->ptMaxTrackSize.x, to_pixels(max_dimension + insets.width()));
+  minmax_info->ptMaxTrackSize.y =
+      std::min(minmax_info->ptMaxTrackSize.y,
+               to_pixels(max_dimension + insets.height()));
 }
 
 void NativeWindowViews::HandleSizeEvent(WPARAM w_param, LPARAM l_param) {

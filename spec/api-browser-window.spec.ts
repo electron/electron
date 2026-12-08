@@ -4348,6 +4348,26 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       }
     });
 
+    it('caps the outer size of useContentSize constraints at the maximum window size', async () => {
+      const max = getMaxWindowDimension();
+      const warned = emittedUntil(process, 'warning', (warning: Error) => warning.name === 'WindowSizeClamped');
+      const w = new BrowserWindow({
+        show: false,
+        useContentSize: true,
+        enableLargerThanScreen: true,
+        minWidth: 50000,
+        minHeight: 50000,
+        maxWidth: 50000,
+        maxHeight: 50000
+      });
+      await warned;
+      // The frame is added on top of content constraints, so check the outer size.
+      for (const [width, height] of [w.getMinimumSize(), w.getMaximumSize(), w.getSize()]) {
+        expect(width).toBeLessThanOrEqual(max);
+        expect(height).toBeLessThanOrEqual(max);
+      }
+    });
+
     it('clamps setMinimumSize() to the maximum window size', () => {
       const w = new BrowserWindow({ show: false });
       const max = getMaxWindowDimension();
