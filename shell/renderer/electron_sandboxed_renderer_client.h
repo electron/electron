@@ -10,10 +10,6 @@
 #include "shell/renderer/renderer_client_base.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 
-namespace base {
-class ProcessMetrics;
-}
-
 namespace electron {
 
 class ElectronSandboxedRendererClient : public RendererClientBase {
@@ -66,8 +62,6 @@ class ElectronSandboxedRendererClient : public RendererClientBase {
  private:
   void EmitProcessEvent(content::RenderFrame* render_frame,
                         const char* event_name);
-
-  std::unique_ptr<base::ProcessMetrics> metrics_;
 
   // Getting main script context from web frame would lazily initializes
   // its script context. Doing so in a web page without scripts would trigger
