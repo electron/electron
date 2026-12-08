@@ -196,9 +196,7 @@ declare namespace Electron {
   interface WebRequest {
     _hasFileListener(): boolean;
     _startFileFetch(options: Omit<NodeJS.CreateURLLoaderOptions, 'body'>): number | null;
-    _fileFetchBeforeRequest(
-      id: number
-    ): Promise<{ error?: string; redirectURL?: string; sameOrigin?: boolean }>;
+    _fileFetchBeforeRequest(id: number): Promise<{ error?: string; redirectURL?: string; sameOrigin?: boolean }>;
     _fileFetchResponded(id: number, mimeType: string, lastModified: string): void;
     _abortFileFetch(id: number): void;
   }
