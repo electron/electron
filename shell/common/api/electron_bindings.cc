@@ -55,9 +55,11 @@ void ElectronBindings::BindProcess(v8::Isolate* isolate,
   process->SetMethod("getSystemMemoryInfo", &GetSystemMemoryInfo);
   process->SetMethod("getSystemVersion",
                      &base::SysInfo::OperatingSystemVersion);
-  process->SetMethod("getCPUUsage",
-                     base::BindRepeating(&ElectronBindings::GetCPUUsage,
-                                         base::Unretained(metrics)));
+  if (metrics) {
+    process->SetMethod("getCPUUsage",
+                       base::BindRepeating(&ElectronBindings::GetCPUUsage,
+                                           base::Unretained(metrics)));
+  }
 
 #if IS_MAS_BUILD()
   process->SetReadOnly("mas", true);
@@ -72,7 +74,12 @@ void ElectronBindings::BindProcess(v8::Isolate* isolate,
 void ElectronBindings::BindTo(v8::Isolate* isolate,
                               v8::Local<v8::Object> process) {
   gin_helper::Dictionary dict(isolate, process);
-  BindProcess(isolate, &dict, metrics_.get());
+  // Pass no metrics: this object may be freed before the functions bound to
+  // it, so getCPUUsage is bound through a weak reference instead.
+  BindProcess(isolate, &dict, nullptr);
+  dict.SetMethod("getCPUUsage",
+                 base::BindRepeating(&ElectronBindings::GetCPUUsageIfAlive,
+                                     weak_factory_.GetWeakPtr()));
 
   dict.SetMethod<&TakeHeapSnapshot>("takeHeapSnapshot");
 #if BUILDFLAG(IS_POSIX)
@@ -80,7 +87,7 @@ void ElectronBindings::BindTo(v8::Isolate* isolate,
 #endif
   dict.SetMethod("activateUvLoop",
                  base::BindRepeating(&ElectronBindings::ActivateUVLoop,
-                                     base::Unretained(this)));
+                                     weak_factory_.GetWeakPtr()));
 }
 
 void ElectronBindings::EnvironmentDestroyed(node::Environment* env) {
@@ -296,6 +303,15 @@ v8::Local<v8::Value> ElectronBindings::GetCPUUsage(
 #endif
 
   return dict.GetHandle();
+}
+
+// static
+v8::Local<v8::Value> ElectronBindings::GetCPUUsageIfAlive(
+    base::WeakPtr<ElectronBindings> self,
+    v8::Isolate* isolate) {
+  if (!self)
+    return v8::Undefined(isolate);
+  return GetCPUUsage(self->metrics_.get(), isolate);
 }
 
 // static

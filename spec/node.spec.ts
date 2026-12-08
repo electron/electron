@@ -720,6 +720,47 @@ describe('node feature', () => {
       });
     }
 
+    // A subframe has its own ElectronBindings, freed with the frame, while the
+    // process methods bound to it can be kept alive by another frame.
+    for (const method of ['activateUvLoop', 'getCPUUsage']) {
+      it(`does not crash when calling a removed iframe's process.${method}`, async () => {
+        const w = new BrowserWindow({
+          show: false,
+          webPreferences: {
+            sandbox: false,
+            nodeIntegration: true,
+            contextIsolation: false,
+            nodeIntegrationInSubFrames: true
+          }
+        });
+        const gone = once(w.webContents, 'render-process-gone') as Promise<
+          [Electron.Event, Electron.RenderProcessGoneDetails]
+        >;
+        await w.loadFile(path.join(fixtures, 'pages', 'blank.html'));
+        const called = w.webContents.executeJavaScript(`new Promise((resolve, reject) => {
+          const frame = document.createElement('iframe');
+          frame.src = 'base-page.html';
+          frame.onload = () => {
+            try {
+              const fn = frame.contentWindow.process.${method};
+              fn();
+              frame.remove();
+              // Let the frame's environment be freed, if that was deferred.
+              setTimeout(() => {
+                fn();
+                resolve('called');
+              }, 100);
+            } catch (error) {
+              reject(error);
+            }
+          };
+          document.body.appendChild(frame);
+        })`);
+        const result = await Promise.race([called, gone.then(([, details]) => `render process ${details.reason}`)]);
+        expect(result).toBe('called');
+      });
+    }
+
     it('runs preload promise reactions and nextTick callbacks before page scripts', async () => {
       const w = new BrowserWindow({
         show: false,
