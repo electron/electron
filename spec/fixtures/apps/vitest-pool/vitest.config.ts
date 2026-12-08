@@ -26,7 +26,12 @@ const quitTimeout = Number(process.env.ELECTRON_SPEC_FIXTURE_QUIT_TIMEOUT) || Ma
 const electronArgs = process.env.ELECTRON_SPEC_WORKER_ARGS
   ? process.env.ELECTRON_SPEC_WORKER_ARGS.split(' ').filter((arg) => arg && !arg.startsWith('--log-file='))
   : [];
-if (process.env.CI && process.platform === 'darwin' && process.arch === 'x64' && !electronArgs.includes('--disable-gpu')) {
+if (
+  process.env.CI &&
+  process.platform === 'darwin' &&
+  process.arch === 'x64' &&
+  !electronArgs.includes('--disable-gpu')
+) {
   electronArgs.push('--disable-gpu');
 }
 
