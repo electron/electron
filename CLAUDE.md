@@ -130,6 +130,18 @@ patches/{target}/*.patch  →  [e sync --3]  →  target repo commits
 - Never change TODO assignees (`TODO(name)` must retain original name)
 - Each patch file includes commit message explaining its purpose
 
+**Minimizing patch shear** (see `docs/development/patches.md#minimizing-patch-shear`):
+
+Craft patches to lower the odds of upstream merge conflicts across Chromium and Node.js rolls:
+
+- Avoid patching upstream when an Electron-side mechanism (subclassing, delegates, GN overrides/deps) works cleanly; be cautious about copying upstream files into `chromium_src/`, since forked copies silently miss upstream fixes instead of failing loudly on roll — prefer a small patch over a forked copy
+- Prefer **new files** over editing upstream files: put new logic in Electron or a new file and leave a minimal call-site or include hook in the upstream file
+- Prefer **fewer hunks** over more hunks
+- Prefer **pure insertions** over modifying existing lines (e.g., append a separate `defines += [...]` block instead of adding a trailing comma to the last item of an upstream list)
+- Anchor hunks at **low-churn boundaries** (`git log` the target file first) rather than inside frequently edited lists or blocks
+- Avoid **intra-stack patch coupling**: do not anchor a new patch's context on lines added by another Electron patch (especially temporary or upstreamed ones) when a nearby upstream anchor exists
+- Keep **upstreamable fixes** in their own small patch rather than bundling them into a permanent Electron-only patch, so they drop cleanly once merged upstream
+
 **Creating/modifying patches:**
 
 1. Make changes in the target repo (e.g., `../` for Chromium)

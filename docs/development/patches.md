@@ -12,6 +12,18 @@ Every patch in Electron is a maintenance burden. When upstream code changes, pat
 
 In general, all the upstream projects we work with are friendly folks and are often happy to accept refactorings that allow the code in question to be compatible with both Electron and the upstream project. (See e.g. [this](https://chromium-review.googlesource.com/c/chromium/src/+/1637040) change in Chromium, which allowed us to remove a patch that did the same thing, or [this](https://github.com/nodejs/node/pull/22110) change in Node, which was a no-op for Node but fixed a bug in Electron.) **We should aim to upstream changes whenever we can, and avoid indefinite-lifetime patches**.
 
+## Minimizing patch shear
+
+When a patch is unavoidable, craft it to lower the odds of merge conflicts ("patch shear") during future Chromium, Node.js, and V8 rolls:
+
+- **Avoid upstream edits when an Electron-side hook works—but beware forked copies.** Prefer subclassing, embedder delegates, or GN overrides/dependencies in `electron/` over editing upstream files when they achieve the same result cleanly. Be cautious about copying upstream files into `chromium_src/`: unlike a patch (which inherits upstream bug and security fixes and fails loudly when upstream changes), a forked copy silently drifts out of sync. Reserve `chromium_src/` for Electron-owned implementations or thin shims rather than forked copies of upstream code.
+- **Prefer new files over editing upstream files.** If a change needs substantial new code, place the implementation in Electron or in a new file added by the patch and leave only a minimal call-site, hook, or `#include` in the upstream file. Upstream refactors then rarely collide with Electron's logic.
+- **Prefer fewer hunks over more hunks.** Every separate hunk adds another 3-line context window that can drift and conflict. Consolidate related edits into a single clean hunk where readability allows.
+- **Prefer pure insertions over modifying existing lines.** Modifying an upstream line—even just adding a trailing comma to the last entry of a list—causes a 3-way merge conflict whenever upstream appends to that list or edits that line. Prefer a separate additive statement (for example, a standalone `defines += [...]` block) at a stable boundary so 3-way merge succeeds automatically.
+- **Anchor hunks away from high-churn sections.** Run `git log` on the upstream file before choosing where to insert. Prefer stable boundaries (such as the end of a block or file) over frequently edited dependency lists, source lists, or switch statements.
+- **Avoid intra-stack patch coupling.** Do not anchor a new patch's diff context on lines added by _another_ Electron patch—especially a temporary or upstreamed one—when a nearby upstream anchor is available. When an earlier patch in `.patches` is dropped, every downstream patch whose context depends on it will shear.
+- **Isolate upstreamable fixes.** Keep fixes intended for upstream in their own small, focused patch rather than folding them into an existing permanent Electron-only mega-patch, so the patch can be deleted cleanly once the upstream change rolls in.
+
 ## Patch system
 
 If you find yourself in the unfortunate position of having to make a change which can only be made through patching an upstream project, you'll need to know how to manage patches in Electron.
