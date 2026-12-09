@@ -4,7 +4,7 @@ vars = {
   'chromium_version':
     '161.0.8207.0',
   'node_version':
-    'v26.14.0',
+    'v26.15.0',
   'nan_version':
     'a1b4ba8f4bf2f46d2f270dbbb7bc0af482dc3e32',
   'squirrel.mac_version':
