@@ -1,0 +1,253 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hiroshige Hayashizaki <hiroshige@chromium.org>
+Date: Mon, 7 Dec 2026 20:00:52 -0800
+Subject: [M156] Snapshot image resource sets before iterating in
+ ResourceFetcher
+
+Original change's description:
+> Snapshot image resource sets before iterating in ResourceFetcher
+>
+> In ResourceFetcher::UpdateImagePrioritiesAndSpeculativeDecodes() and
+> ResourceFetcher::ReloadImagesIfNotDeferred(), iterating directly over
+> `not_loaded_image_resources_` and `speculative_decode_candidate_images_`
+> can encounter container modifications. Updating resource info from
+> observers or initiating loads can synchronously request new image
+> resources, modifying these sets while iteration is in progress.
+>
+> This CL copies these collections into local HeapVector instances before
+> iterating, ensuring container modifications from re-entrant resource
+> fetches do not invalidate active iteration state.
+>
+> Fixed: 576850257
+> Change-Id: I6f6968c939ae5e16c35109425cb0cca918420891
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8776481
+> Reviewed-by: Shunya Shishido <sisidovski@chromium.org>
+> Commit-Queue: Hiroshige Hayashizaki <hiroshige@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1743865}
+
+(cherry picked from commit cdaf43b7de96e148efc31ab0c013c830ee8a2bd7)
+
+Bug: 585801847,576850257
+Change-Id: I6f6968c939ae5e16c35109425cb0cca918420891
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8828548
+Commit-Queue: Hiroshige Hayashizaki <hiroshige@chromium.org>
+Reviewed-by: Shunya Shishido <sisidovski@chromium.org>
+Reviewed-by: Hiroshige Hayashizaki <hiroshige@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2645}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8828548
+(a merge of the fix listed as https://chromium-review.googlesource.com/c/chromium/src/+/8776481)
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8776481
+  https://chromium-review.googlesource.com/c/chromium/src/+/8820327
+  https://chromium-review.googlesource.com/c/chromium/src/+/8825931
+  https://chromium-review.googlesource.com/c/chromium/src/+/8826894
+  https://chromium-review.googlesource.com/c/chromium/src/+/8828228
+
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
+index 54f987b9483e267c1d3e8149c028e36725243eae..0197b173a733f2844c87797ce6ef8173fe3240b8 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
+@@ -2305,12 +2305,16 @@ bool ResourceFetcher::ShouldDeferImageLoad(const KURL& url) const {
+ }
+ 
+ void ResourceFetcher::ReloadImagesIfNotDeferred() {
+-  for (Resource* resource : not_loaded_image_resources_) {
++  // Copy to a vector so that the iteration stays valid even if `StartLoad()`
++  // re-entrantly modifies `not_loaded_image_resources_`.
++  HeapVector<Member<Resource>> not_loaded_snapshot(not_loaded_image_resources_);
++  for (Resource* resource : not_loaded_snapshot) {
+     DCHECK_EQ(resource->GetType(), ResourceType::kImage);
+     if (resource->StillNeedsLoad() && !ShouldDeferImageLoad(resource->Url())) {
+       StartLoad(resource);
+     }
+   }
++  not_loaded_snapshot.clear();
+ }
+ 
+ void ResourceFetcher::PopulateResourceRequestPermissionsPolicy(
+@@ -2941,9 +2945,15 @@ void ResourceFetcher::UpdateImagePrioritiesAndSpeculativeDecodes() {
+                "UpdateImagePrioritiesAndSpeculativeDecodes");
+ 
+   // Update ResourcePriority for all resources.
+-  for (Resource* resource : speculative_decode_candidate_images_) {
++  // Copy to a vector since UpdateResourceInfoFromObservers() may trigger
++  // additional resource loads and modify
++  // `speculative_decode_candidate_images_`.
++  HeapVector<Member<Resource>> candidate_snapshot(
++      speculative_decode_candidate_images_);
++  for (Resource* resource : candidate_snapshot) {
+     resource->UpdateResourceInfoFromObservers();
+   }
++  candidate_snapshot.clear();
+   speculative_decode_candidate_images_.erase_if(
+       [](const WeakMember<Resource>& resource) -> bool {
+         return resource->PriorityFromObservers()
+@@ -2952,10 +2962,12 @@ void ResourceFetcher::UpdateImagePrioritiesAndSpeculativeDecodes() {
+       });
+   StartSpeculativeImageDecodes();
+ 
+-  HeapVector<Member<Resource>> to_be_removed;
+-  for (Resource* resource : not_loaded_image_resources_) {
++  // Copy to a vector since UpdateResourceInfoFromObservers() may trigger
++  // additional resource loads and modify `not_loaded_image_resources_`.
++  HeapVector<Member<Resource>> not_loaded_snapshot(not_loaded_image_resources_);
++  for (Resource* resource : not_loaded_snapshot) {
+     if (resource->IsLoaded()) {
+-      to_be_removed.push_back(resource);
++      not_loaded_image_resources_.erase(resource);
+       continue;
+     }
+ 
+@@ -3035,10 +3047,9 @@ void ResourceFetcher::UpdateImagePrioritiesAndSpeculativeDecodes() {
+         resource_priority.intra_priority_value);
+   }
+ 
+-  not_loaded_image_resources_.RemoveAll(to_be_removed);
+   // Explicitly free the backing store to not regress memory.
+   // TODO(bikineev): Revisit when young generation is done.
+-  to_be_removed.clear();
++  not_loaded_snapshot.clear();
+ }
+ 
+ String ResourceFetcher::GetCacheIdentifier(const KURL& url,
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher_test.cc b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher_test.cc
+index 35ff0eeba4903a7fc7431b4bc4c6c5338c1d1275..13a735cfb48faa8ece889bdd163f0e7819a18c94 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher_test.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher_test.cc
+@@ -2495,4 +2495,134 @@ TEST_P(ResourceFetcherTest, PreloadMatchServiceWorkerWorldMismatch) {
+   EXPECT_NE(preload_resource, load_resource);
+ }
+ 
++namespace {
++
++class TestImageResource final : public Resource {
++ public:
++  TestImageResource(const ResourceRequest& request,
++                    const ResourceLoaderOptions& options,
++                    base::OnceClosure on_update_resource_info)
++      : Resource(request, ResourceType::kImage, options),
++        on_update_resource_info_(std::move(on_update_resource_info)) {}
++
++  void SetAboveSpeculativeDecodeSizeThreshold(bool value) {
++    above_threshold_ = value;
++  }
++
++  bool IsAboveSpeculativeDecodeSizeThreshold() const override {
++    return above_threshold_;
++  }
++
++  void UpdateResourceInfoFromObservers() override {
++    if (on_update_resource_info_) {
++      std::move(on_update_resource_info_).Run();
++    }
++  }
++
++ private:
++  bool above_threshold_ = false;
++  base::OnceClosure on_update_resource_info_;
++};
++
++class TestImageResourceFactory final : public NonTextResourceFactory {
++ public:
++  explicit TestImageResourceFactory(
++      base::OnceClosure on_update_resource_info = base::NullCallback())
++      : NonTextResourceFactory(ResourceType::kImage),
++        on_update_resource_info_(std::move(on_update_resource_info)) {}
++
++  Resource* Create(const ResourceRequest& request,
++                   const ResourceLoaderOptions& options) const override {
++    return MakeGarbageCollected<TestImageResource>(
++        request, options, std::move(on_update_resource_info_));
++  }
++
++ private:
++  mutable base::OnceClosure on_update_resource_info_;
++};
++
++}  // namespace
++
++// Regression test for crbug.com/576850257.
++TEST_P(ResourceFetcherTest, UpdateImagePrioritiesWithAdditionalRequests) {
++  base::test::ScopedFeatureList scoped_feature_list;
++  scoped_feature_list.InitAndEnableFeature(features::kSpeculativeImageDecodes);
++
++  scoped_refptr<const SecurityOrigin> source_origin =
++      SecurityOrigin::CreateUniqueOpaque();
++  auto* fetcher = CreateFetcher(
++      *MakeGarbageCollected<TestResourceFetcherProperties>(source_origin));
++
++  auto fetch_pending_image = [&](const KURL& url,
++                                 base::OnceClosure on_update_info) {
++    RegisterMockedURLLoad(url);
++    ResourceRequest request(url);
++    request.SetRequestContext(mojom::blink::RequestContextType::IMAGE);
++    FetchParameters params = FetchParameters::CreateForTest(std::move(request));
++    return fetcher->RequestResource(
++        params, TestImageResourceFactory(std::move(on_update_info)), nullptr);
++  };
++
++  auto fetch_cached_image = [&](const KURL& url,
++                                base::OnceClosure on_update_info) {
++    ResourceRequest request(url);
++    request.SetRequestorOrigin(source_origin);
++    request.SetRequestContext(mojom::blink::RequestContextType::IMAGE);
++    auto* cached = MakeGarbageCollected<TestImageResource>(
++        request, ResourceLoaderOptions(/*world_for_csp=*/nullptr),
++        std::move(on_update_info));
++    ResourceResponse response(url);
++    response.SetHttpStatusCode(200);
++    response.SetHttpHeaderField(http_names::kCacheControl,
++                                AtomicString("max-age=3600"));
++    cached->ResponseReceived(response);
++    cached->FinishForTest();
++    cached->SetAboveSpeculativeDecodeSizeThreshold(true);
++    AddResourceToMemoryCache(cached);
++    FetchParameters params = FetchParameters::CreateForTest(std::move(request));
++    return fetcher->RequestResource(params, TestImageResourceFactory(),
++                                    nullptr);
++  };
++
++  // Both callbacks below insert 128 entries into the set that is being
++  // iterated. With DCHECKs on, any insertion during the iteration is caught by
++  // the `HashTable` iterator's modification check. Without DCHECKs, the count
++  // is chosen so that the set grows and rehashes during the iteration; the old
++  // backing store is then freed, which ASan reports as use-after-poison. Keep
++  // the count large enough if the number of entries set up before the
++  // iteration changes.
++
++  // Trigger additional cached image requests when updating candidate images.
++  int cached_update_count = 0;
++  KURL initial_cached_url("http://127.0.0.1:8000/cached_initial.png");
++  fetch_cached_image(
++      initial_cached_url, base::BindLambdaForTesting([&]() {
++        ++cached_update_count;
++        for (int i = 0; i < 128; ++i) {
++          KURL extra_url(StrCat({"http://127.0.0.1:8000/cached_extra_",
++                                 String::Number(i), ".png"}));
++          fetch_cached_image(extra_url, base::NullCallback());
++        }
++      }));
++
++  // Trigger additional pending image requests when updating not-loaded images.
++  int pending_update_count = 0;
++  KURL initial_pending_url("http://127.0.0.1:8000/pending_initial.png");
++  Resource* pending_resource = fetch_pending_image(
++      initial_pending_url, base::BindLambdaForTesting([&]() {
++        ++pending_update_count;
++        for (int i = 0; i < 128; ++i) {
++          KURL extra_url(StrCat({"http://127.0.0.1:8000/pending_extra_",
++                                 String::Number(i), ".png"}));
++          fetch_pending_image(extra_url, base::NullCallback());
++        }
++      }));
++  ASSERT_TRUE(pending_resource);
++  EXPECT_TRUE(pending_resource->IsLoading());
++
++  fetcher->UpdateImagePrioritiesAndSpeculativeDecodes();
++  EXPECT_EQ(cached_update_count, 1);
++  EXPECT_EQ(pending_update_count, 1);
++}
++
+ }  // namespace blink

@@ -1,0 +1,281 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brandon Jones <bajones@chromium.org>
+Date: Thu, 19 Nov 2026 12:36:15 -0800
+Subject: Reland "WebXR: Always force layer shared images to clear"
+
+This is a reland of commit 404f110c18a88e15aa5bc53c92519e146dbc6edc
+
+Original change's description:
+> WebXR: Always force layer shared images to clear
+>
+> When WebXR layers are created the developer can request that they
+> not be cleared every frame with the `clearOnAccess` init arg. This
+> doesn't work for layers backed by a shared image, though, since we
+> don't know currently if the shared images are recycled and have
+> been cleared at least once previously. As such, force layers that
+> use a shared image to always clear until we can track their cleared
+> state better.
+>
+> Fixed: 578048203
+> Change-Id: I470c27b43cffbd9a7ad0eb7d88a14cc75e7f4532
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8668181
+> Auto-Submit: Brandon Jones <bajones@chromium.org>
+> Reviewed-by: Brian Sheedy <bsheedy@chromium.org>
+> Commit-Queue: Brian Sheedy <bsheedy@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1728733}
+
+Change-Id: Ib3a94458a20ece601230541dbd445957fc6c43d0
+Include-Ci-Only-Tests: chromium.android:android-14-arm64-rel,chromium.android:android-14-tablet-landscape-arm64-rel|android_browsertests
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8838312
+Reviewed-by: Brian Sheedy <bsheedy@chromium.org>
+Commit-Queue: Brandon Jones <bajones@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1749642}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8838312
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8668181
+  https://chromium-review.googlesource.com/c/chromium/src/+/8679946
+  https://chromium-review.googlesource.com/c/chromium/src/+/8681004
+  https://chromium-review.googlesource.com/c/chromium/src/+/8682610
+  https://chromium-review.googlesource.com/c/chromium/src/+/8684827
+  https://chromium-review.googlesource.com/c/chromium/src/+/8740043
+  https://chromium-review.googlesource.com/c/chromium/src/+/8743494
+
+Electron adaptation notes (44-x-y): The branch's
+XRWebGLBinding::CreateColorSwapchain still wraps side-by-side swap
+chains in XRWebGLTextureArraySwapChain (no is_texture_array/layers on
+the descriptor, no early return per swapchain type), so the forced
+clear_on_access = true was inserted into the branch's
+DrawingIntoSharedBuffer() branch right before the
+XRWebGLSharedImageSwapChain is created; the drawing-buffer path and the
+texture-array wrapper (which still receives the page's clear_on_access
+hint) are unchanged, as upstream. Dropped: the
+chrome/browser/vr/webxr_vr_layers_browser_test.cc hunk (not compiled by
+Electron, conflicted) and
+chrome/test/data/xr/.../test_openxr_projection_layer.html (file does not
+exist on the branch); the test_openxr_layers.html update and new
+test_openxr_cube_layer.html applied cleanly and were kept.
+
+diff --git a/chrome/test/data/xr/e2e_test_files/html/test_openxr_cube_layer.html b/chrome/test/data/xr/e2e_test_files/html/test_openxr_cube_layer.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..074779771ea0e9aab00c5e998f30d4528809a24c
+--- /dev/null
++++ b/chrome/test/data/xr/e2e_test_files/html/test_openxr_cube_layer.html
+@@ -0,0 +1,129 @@
++<!doctype html>
++<!--
++Tests WebXR cube layer with 'layers' feature enabled.
++-->
++<html>
++  <head>
++    <link rel="stylesheet" type="text/css" href="../resources/webxr_e2e.css">
++  </head>
++  <body>
++    <canvas id="webgl-canvas"></canvas>
++    <script src="../../../../../../third_party/blink/web_tests/resources/testharness.js"></script>
++    <script src="../resources/webxr_e2e.js"></script>
++    <script>var shouldAutoCreateNonImmersiveSession = false;</script>
++    <script src="../resources/webxr_boilerplate.js"></script>
++    <script>
++      // There is a mysterious context loss on the pixel 7 used by the bot
++      // and 'webgl2' can work around it.
++      useWebGL2 = true;
++      immersiveSessionInit = {
++        requiredFeatures: ['layers']
++      };
++
++      let projectionLayer = null;
++      let cubeLayer = null;
++      let glBinding = null;
++      let frameCount = 0;
++
++      function fillColor(gl, subImage, color) {
++        gl.viewport(
++            subImage.viewport.x, subImage.viewport.y, subImage.viewport.width,
++            subImage.viewport.height);
++        assert_equals(gl.getError(), gl.NO_ERROR, "fillColor - viewport");
++        gl.enable(gl.SCISSOR_TEST);
++        gl.scissor(subImage.viewport.x, subImage.viewport.y, subImage.viewport.width,
++            subImage.viewport.height);
++        assert_equals(gl.getError(), gl.NO_ERROR, "fillColor - scissor");
++        gl.framebufferTexture2D(
++            gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D,
++            subImage.colorTexture, 0);
++        assert_equals(gl.getError(), gl.NO_ERROR, "fillColor - framebufferTexture2D");
++        gl.clearColor(color[0], color[1], color[2], color[3]);
++        assert_equals(gl.getError(), gl.NO_ERROR, "fillColor - clearColor");
++        gl.clear(gl.COLOR_BUFFER_BIT);
++        assert_equals(gl.getError(), gl.NO_ERROR, "fillColor - clear");
++        gl.finish();
++        assert_equals(gl.getError(), gl.NO_ERROR, "fillColor");
++      }
++
++      onSessionStartedCallback = function(session) {
++        // Provide a frame buffer for later rendering.
++        gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
++      };
++
++      updateRenderStateCallback = function(session, gl) {
++        glBinding = new XRWebGLBinding(session, gl);
++
++        projectionLayer = glBinding.createProjectionLayer(
++            {textureType: 'texture', depthFormat: 0 /*GL_NONE*/});
++
++        const refSpace = sessionInfos[getSessionType(session)].currentRefSpace;
++        const commonTransform = new XRRigidTransform({x: 0, y: 1.5, z: -3});
++        cubeLayer = glBinding.createCubeLayer({
++          layout: 'mono',
++          viewPixelWidth: 1024,
++          viewPixelHeight: 1024,
++          space: refSpace,
++          transform: commonTransform,
++        });
++
++        session.updateRenderState({
++          layers: [projectionLayer, cubeLayer]
++        });
++      };
++
++      onImmersiveXRFrameCallback = function(session, frame, gl) {
++        if (++frameCount > 10) {
++          // A few frames should be enough as there's no difference
++          // between frames.
++          done();
++        }
++
++        const pose = frame.getViewerPose(
++            sessionInfos[getSessionType(session)].currentRefSpace);
++        for (const view of pose.views) {
++          let subImage = glBinding.getViewSubImage(projectionLayer, view);
++          fillColor(gl, subImage, [1.0, 0.0, 0.0, 1.0]);  // Red
++        }
++
++        let subImage = glBinding.getSubImage(cubeLayer, frame);
++
++        const cubeFaceColors = [
++          // Layer 0: Positive X (Right) - Red
++          [1.0, 0.0, 0.0, 1.0],
++          // Layer 1: Negative X (Left) - Cyan
++          [0.0, 1.0, 1.0, 1.0],
++          // Layer 2: Positive Y (Top) - Green
++          [0.0, 1.0, 0.0, 1.0],
++          // Layer 3: Negative Y (Bottom) - Magenta
++          [1.0, 0.0, 1.0, 1.0],
++          // Layer 4: Positive Z (back) - Blue
++          [0.0, 0.0, 1.0, 1.0],
++          // Layer 5: Negative Z (front) - Yellow
++          [1.0, 1.0, 0.0, 1.0]
++        ];
++
++        gl.viewport(
++            subImage.viewport.x, subImage.viewport.y,
++            subImage.viewport.width,
++            subImage.viewport.height);
++        assert_equals(gl.getError(), gl.NO_ERROR, "viewport");
++        gl.enable(gl.SCISSOR_TEST);
++        gl.scissor(subImage.viewport.x, subImage.viewport.y, subImage.viewport.width, subImage.viewport.height);
++        for (let i = 0; i < 6; i++) {
++          gl.framebufferTexture2D(
++              gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0,
++              gl.TEXTURE_CUBE_MAP_POSITIVE_X + i, subImage.colorTexture, 0);
++          assert_equals(gl.getError(), gl.NO_ERROR, "framebufferTexture2D");
++          const color = cubeFaceColors[i];
++          gl.clearColor(color[0], color[1], color[2], color[3]);
++          assert_equals(gl.getError(), gl.NO_ERROR, "clearColor");
++          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
++          assert_equals(gl.getError(), gl.NO_ERROR, "clear");
++          gl.finish();
++          assert_equals(gl.getError(), gl.NO_ERROR, "finish");
++        }
++      };
++    </script>
++  </body>
++</html>
+diff --git a/chrome/test/data/xr/e2e_test_files/html/test_openxr_layers.html b/chrome/test/data/xr/e2e_test_files/html/test_openxr_layers.html
+index efae2e28212f1a0172cd89f7ec0965f72c1745a6..e55c818fb7a41a8b25065b74f5c8612efcbe04e7 100644
+--- a/chrome/test/data/xr/e2e_test_files/html/test_openxr_layers.html
++++ b/chrome/test/data/xr/e2e_test_files/html/test_openxr_layers.html
+@@ -25,7 +25,6 @@ Tests WebXR secondary views are correctly exposed when requested for a session.
+       let quadLayer = null;
+       let cylinderLayer = null;
+       let equirectLayer = null;
+-      let cubeLayer = null;
+       let glBinding = null;
+       let frameCount = 0;
+ 
+@@ -115,11 +114,9 @@ Tests WebXR secondary views are correctly exposed when requested for a session.
+         cylinderLayer = glBinding.createCylinderLayer(cylinderLayerOptions);
+         equirectLayer = glBinding.createEquirectLayer(commonOptions);
+         equirectLayer.opacity = 0.5;
+-        cubeLayer = glBinding.createCubeLayer(commonOptions);
+ 
+         session.updateRenderState({
+-          layers:
+-              [projectionLayer, quadLayer, cylinderLayer, equirectLayer, cubeLayer]
++          layers: [projectionLayer, quadLayer, cylinderLayer, equirectLayer]
+         });
+       };
+ 
+@@ -151,44 +148,6 @@ Tests WebXR secondary views are correctly exposed when requested for a session.
+ 
+         subImage = glBinding.getSubImage(equirectLayer, frame);
+         fillColor(gl, subImage, [1.0, 1.0, 0.0, 1.0]);  // Yellow
+-
+-        subImage = glBinding.getSubImage(cubeLayer, frame);
+-
+-        const cubeFaceColors = [
+-          // Layer 0: Positive X (Right) - Red
+-          [1.0, 0.0, 0.0, 1.0],
+-          // Layer 1: Negative X (Left) - Cyan
+-          [0.0, 1.0, 1.0, 1.0],
+-          // Layer 2: Positive Y (Top) - Green
+-          [0.0, 1.0, 0.0, 1.0],
+-          // Layer 3: Negative Y (Bottom) - Magenta
+-          [1.0, 0.0, 1.0, 1.0],
+-          // Layer 4: Positive Z (back) - Blue
+-          [0.0, 0.0, 1.0, 1.0],
+-          // Layer 5: Negative Z (front) - Yellow
+-          [1.0, 1.0, 0.0, 1.0]
+-        ];
+-
+-        gl.viewport(
+-            subImage.viewport.x, subImage.viewport.y,
+-            subImage.viewport.width,  // halfWidth,
+-            subImage.viewport.height);
+-        assert_equals(gl.getError(), gl.NO_ERROR, "viewport");
+-        gl.enable(gl.SCISSOR_TEST);
+-        gl.scissor(subImage.viewport.x, subImage.viewport.y, subImage.viewport.width, subImage.viewport.height);
+-        for (let i = 0; i < 6; i++) {
+-          gl.framebufferTexture2D(
+-              gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0,
+-              gl.TEXTURE_CUBE_MAP_POSITIVE_X + i, subImage.colorTexture, 0);
+-          assert_equals(gl.getError(), gl.NO_ERROR, "framebufferTexture2D");
+-          const color = cubeFaceColors[i];
+-          gl.clearColor(color[0], color[1], color[2], color[3]);
+-          assert_equals(gl.getError(), gl.NO_ERROR, "clearColor");
+-          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+-          assert_equals(gl.getError(), gl.NO_ERROR, "clear");
+-          gl.finish();
+-          assert_equals(gl.getError(), gl.NO_ERROR, "finish");
+-        }
+       };
+     </script>
+   </body>
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc b/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
+index 3c658894b14827e813fb1199aa44d9d5d8f7232a..e68fdf6d852ab42c503c5b696bc8a8dad4107a13 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
+@@ -144,6 +144,13 @@ XRWebGLSwapChain* XRWebGLBinding::CreateColorSwapchain(
+   XRWebGLSwapChain* color_swap_chain;
+   if (session()->xr()->frameProvider()->DrawingIntoSharedBuffer()) {
+     DLOG(ERROR) << __func__ << " Shared Image swapchain";
++    // clear_on_access is forced on even in cases where clear_on_access was
++    // requested to be false by the page. (This is a hint that can be safely
++    // ignored.) This is because we don't have any guarantee that the shared
++    // image backing the swapchain will have been cleared at least once.
++    // TODO (https://crbug.com/578048203): Keep track of recycled shared images
++    // and don't re-clear them unnecessarily.
++    color_desc.clear_on_access = true;
+     color_swap_chain = MakeGarbageCollected<XRWebGLSharedImageSwapChain>(
+         webgl_context_, color_desc, webgl2_);
+   } else {

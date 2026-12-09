@@ -1,0 +1,770 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ran Wang <wangra@google.com>
+Date: Mon, 9 Nov 2026 12:01:12 -0500
+Subject: D3D11: Invalidate swizzle cache on PBO fast unpack
+
+Invalidate the destination level swizzle cache in
+TextureD3D::fastUnpackPixels and restrict D3D11 swizzle generation to
+sampler-complete textures and active mipmap levels.
+
+Test:
+    angle_end2end_tests --gtest_filter="*RobustResourceInitTestES3.*RGBASwizzle*"
+Bug: b/578681060
+Change-Id: Id080e7cd4948038e782383878db4eb474c9d8826
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8772453
+Reviewed-by: Yuxin Hu <yuxinhu@google.com>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Ran Wang <wangra@google.com>
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/angle/angle/+/8772453
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/angle/angle/+/8857018
+
+diff --git a/src/libANGLE/renderer/d3d/TextureD3D.cpp b/src/libANGLE/renderer/d3d/TextureD3D.cpp
+index e55ef6134aed83b81f302b2eccf37de4c8be705b..bdf0ebde0efd5cc1a3923eb67057ca2c80016109 100644
+--- a/src/libANGLE/renderer/d3d/TextureD3D.cpp
++++ b/src/libANGLE/renderer/d3d/TextureD3D.cpp
+@@ -562,7 +562,8 @@ angle::Result TextureD3D::fastUnpackPixels(const gl::Context *context,
+                                            const gl::Box &destArea,
+                                            GLenum sizedInternalFormat,
+                                            GLenum type,
+-                                           RenderTargetD3D *destRenderTarget)
++                                           RenderTargetD3D *destRenderTarget,
++                                           GLint level)
+ {
+     bool check = (unpack.skipRows != 0 || unpack.skipPixels != 0 || unpack.imageHeight != 0 ||
+                   unpack.skipImages != 0);
+@@ -585,6 +586,12 @@ angle::Result TextureD3D::fastUnpackPixels(const gl::Context *context,
+         context, unpack, unpackBuffer, static_cast<unsigned int>(offset), destRenderTarget,
+         sizedInternalFormat, type, destArea));
+ 
++    // fastCopyBufferToTexture writes directly to the destination level's RTV on the GPU, bypassing
++    // CPU staging (updateSubresourceLevel) and gl::Framebuffer attachment dirty notifications, so
++    // we must explicitly invalidate the level's swizzle cache here.
++    ASSERT(mTexStorage);
++    mTexStorage->markLevelDirty(level);
++
+     return angle::Result::Continue;
+ }
+ 
+@@ -1300,7 +1307,8 @@ angle::Result TextureD3D_2D::setImage(const gl::Context *context,
+                          1);
+ 
+         ANGLE_TRY(fastUnpackPixels(context, unpack, unpackBuffer, pixels, destArea,
+-                                   internalFormatInfo.sizedInternalFormat, type, destRenderTarget));
++                                   internalFormatInfo.sizedInternalFormat, type, destRenderTarget,
++                                   index.getLevelIndex()));
+ 
+         // Ensure we don't overwrite our newly initialized data
+         mImageArray[index.getLevelIndex()]->markClean();
+@@ -1340,7 +1348,7 @@ angle::Result TextureD3D_2D::setSubImage(const gl::Context *context,
+         ASSERT(!mImageArray[index.getLevelIndex()]->isDirty());
+ 
+         return fastUnpackPixels(context, unpack, unpackBuffer, pixels, area, mipFormat, type,
+-                                renderTarget);
++                                renderTarget, index.getLevelIndex());
+     }
+     else
+     {
+@@ -2821,7 +2829,8 @@ angle::Result TextureD3D_3D::setImage(const gl::Context *context,
+                          getDepth(index.getLevelIndex()));
+ 
+         ANGLE_TRY(fastUnpackPixels(context, unpack, unpackBuffer, pixels, destArea,
+-                                   internalFormatInfo.sizedInternalFormat, type, destRenderTarget));
++                                   internalFormatInfo.sizedInternalFormat, type, destRenderTarget,
++                                   index.getLevelIndex()));
+ 
+         // Ensure we don't overwrite our newly initialized data
+         mImageArray[index.getLevelIndex()]->markClean();
+@@ -2859,7 +2868,7 @@ angle::Result TextureD3D_3D::setSubImage(const gl::Context *context,
+         ASSERT(!mImageArray[index.getLevelIndex()]->isDirty());
+ 
+         return fastUnpackPixels(context, unpack, unpackBuffer, pixels, area, mipFormat, type,
+-                                destRenderTarget);
++                                destRenderTarget, index.getLevelIndex());
+     }
+     else
+     {
+diff --git a/src/libANGLE/renderer/d3d/TextureD3D.h b/src/libANGLE/renderer/d3d/TextureD3D.h
+index 8d0789d53bad698e56cd2d8fb30ddcf37cbaf14a..b7c6f697800be116a72f642fc6667397c580f157 100644
+--- a/src/libANGLE/renderer/d3d/TextureD3D.h
++++ b/src/libANGLE/renderer/d3d/TextureD3D.h
+@@ -169,7 +169,8 @@ class TextureD3D : public TextureImpl, public angle::ObserverInterface
+                                    const gl::Box &destArea,
+                                    GLenum sizedInternalFormat,
+                                    GLenum type,
+-                                   RenderTargetD3D *destRenderTarget);
++                                   RenderTargetD3D *destRenderTarget,
++                                   GLint level);
+ 
+     GLint getLevelZeroWidth() const;
+     GLint getLevelZeroHeight() const;
+diff --git a/src/libANGLE/renderer/d3d/d3d11/StateManager11.cpp b/src/libANGLE/renderer/d3d/d3d11/StateManager11.cpp
+index 94989278925c433bb079a4dc22f39fcefa161d46..dd0b15fc55407f4a061fcf882108b91883285027 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/StateManager11.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/StateManager11.cpp
+@@ -2865,7 +2865,9 @@ bool StateManager11::syncIndexBuffer(ID3D11Buffer *buffer,
+     return false;
+ }
+ 
+-angle::Result StateManager11::generateSwizzle(const gl::Context *context, gl::Texture *texture)
++angle::Result StateManager11::generateSwizzle(const gl::Context *context,
++                                              gl::Texture *texture,
++                                              const gl::SamplerState &samplerState)
+ {
+     if (!texture)
+     {
+@@ -2882,7 +2884,7 @@ angle::Result StateManager11::generateSwizzle(const gl::Context *context, gl::Te
+     {
+         TextureStorage11 *storage11          = GetAs<TextureStorage11>(texStorage);
+         const gl::TextureState &textureState = texture->getTextureState();
+-        ANGLE_TRY(storage11->generateSwizzles(context, textureState));
++        ANGLE_TRY(storage11->generateSwizzles(context, textureState, samplerState));
+     }
+ 
+     return angle::Result::Continue;
+@@ -2891,20 +2893,28 @@ angle::Result StateManager11::generateSwizzle(const gl::Context *context, gl::Te
+ angle::Result StateManager11::generateSwizzlesForShader(const gl::Context *context,
+                                                         gl::ShaderType type)
+ {
+-    const gl::State &glState       = context->getState();
+-    const gl::RangeUI samplerRange = mExecutableD3D->getUsedSamplerRange(type);
++    const gl::State &glState = context->getState();
++    // Use the active textures cache (matching applyTexturesForSRVs) rather than
++    // glState.getSamplerTexture() directly. If a bound texture is sampler-incomplete (for example,
++    // a mipmapped minFilter is set before non-base mip levels are defined) or attached to the draw
++    // framebuffer, completeTextures[textureUnit] is nullptr and applyTexturesForSRVs binds the
++    // fallback incomplete texture instead. Skipping incomplete textures here ensures we never
++    // generate and cache swizzles for undefined/uninitialized mip levels.
++    const gl::ActiveTexturesCache &completeTextures = glState.getActiveTexturesCache();
++    const gl::RangeUI samplerRange                  = mExecutableD3D->getUsedSamplerRange(type);
+ 
+     for (unsigned int i = samplerRange.low(); i < samplerRange.high(); i++)
+     {
+-        gl::TextureType textureType = mExecutableD3D->getSamplerTextureType(type, i);
+         GLint textureUnit = mExecutableD3D->getSamplerMapping(type, i, context->getCaps());
+         if (textureUnit != -1)
+         {
+-            gl::Texture *texture = glState.getSamplerTexture(textureUnit, textureType);
+-            ASSERT(texture);
+-            if (SwizzleRequired(texture->getTextureState()))
++            gl::Texture *texture = completeTextures[textureUnit];
++            if (texture && SwizzleRequired(texture->getTextureState()))
+             {
+-                ANGLE_TRY(generateSwizzle(context, texture));
++                gl::Sampler *samplerObject = glState.getSampler(textureUnit);
++                const gl::SamplerState &samplerState =
++                    samplerObject ? samplerObject->getSamplerState() : texture->getSamplerState();
++                ANGLE_TRY(generateSwizzle(context, texture, samplerState));
+             }
+         }
+     }
+diff --git a/src/libANGLE/renderer/d3d/d3d11/StateManager11.h b/src/libANGLE/renderer/d3d/d3d11/StateManager11.h
+index faf500932fffa5a237c723f61e39242b9cdfe8b0..01a23aace4c52458991d5528ea9389ddcc6a7836 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/StateManager11.h
++++ b/src/libANGLE/renderer/d3d/d3d11/StateManager11.h
+@@ -336,7 +336,9 @@ class StateManager11 final : angle::NonCopyable
+                                    const gl::ImageUnit &imageUnit,
+                                    UAVList *uavList);
+ 
+-    angle::Result generateSwizzle(const gl::Context *context, gl::Texture *texture);
++    angle::Result generateSwizzle(const gl::Context *context,
++                                  gl::Texture *texture,
++                                  const gl::SamplerState &samplerState);
+     angle::Result generateSwizzlesForShader(const gl::Context *context, gl::ShaderType type);
+     angle::Result generateSwizzles(const gl::Context *context);
+ 
+diff --git a/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.cpp b/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.cpp
+index 82961b02b18bba7b3b69e759bb13ecb404e54eaf..1ed3fdfce42fd69b253c72f852b9d95c2e27e893 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.cpp
+@@ -349,8 +349,23 @@ angle::Result TextureStorage11::getSRVLevel(const gl::Context *context,
+             const TextureHelper11 *resource = nullptr;
+             ANGLE_TRY(getResource(context, &resource));
+ 
+-            ANGLE_TRY(createSRVForSampler(context, mipLevel, 1, mFormatInfo.stencilSRVFormat,
+-                                          *resource, &mLevelStencilSRVs[mipLevel]));
++            if (isCubeMap())
++            {
++                // Swizzle blits on cube maps use PS_Swizzle*2DArray, which declares its input as
++                // Texture2DArray. Unlike TextureStorage11_2DArray::createSRVForSampler (which
++                // already creates D3D11_SRV_DIMENSION_TEXTURE2DARRAY),
++                // TextureStorage11_Cube::createSRVForSampler creates
++                // D3D11_SRV_DIMENSION_TEXTURECUBE for GLES samplerCube sampling. Use
++                // TextureStorage11_Cube::createSRVForImage here so the single-level SRV is created
++                // with D3D11_SRV_DIMENSION_TEXTURE2DARRAY covering all 6 cube faces.
++                ANGLE_TRY(createSRVForImage(context, mipLevel, mFormatInfo.stencilSRVFormat,
++                                            *resource, &mLevelStencilSRVs[mipLevel]));
++            }
++            else
++            {
++                ANGLE_TRY(createSRVForSampler(context, mipLevel, 1, mFormatInfo.stencilSRVFormat,
++                                              *resource, &mLevelStencilSRVs[mipLevel]));
++            }
+         }
+         *outSRV = &mLevelStencilSRVs[mipLevel];
+         return angle::Result::Continue;
+@@ -373,8 +388,18 @@ angle::Result TextureStorage11::getSRVLevel(const gl::Context *context,
+ 
+             DXGI_FORMAT resourceFormat =
+                 srvType == SRVType::Blit ? mFormatInfo.blitSRVFormat : mFormatInfo.srvFormat;
+-            ANGLE_TRY(createSRVForSampler(context, mipLevel, 1, resourceFormat, *resource,
+-                                          &levelSRVs[mipLevel]));
++            if (isCubeMap())
++            {
++                // See comment above: cube map per-level SRVs are consumed as a 6-slice
++                // Texture2DArray by PS_Swizzle*2DArray, which createSRVForImage produces.
++                ANGLE_TRY(createSRVForImage(context, mipLevel, resourceFormat, *resource,
++                                            &levelSRVs[mipLevel]));
++            }
++            else
++            {
++                ANGLE_TRY(createSRVForSampler(context, mipLevel, 1, resourceFormat, *resource,
++                                              &levelSRVs[mipLevel]));
++            }
+         }
+     }
+ 
+@@ -473,12 +498,18 @@ const d3d11::Format &TextureStorage11::getFormatSet() const
+ }
+ 
+ angle::Result TextureStorage11::generateSwizzles(const gl::Context *context,
+-                                                 const gl::TextureState &textureState)
++                                                 const gl::TextureState &textureState,
++                                                 const gl::SamplerState &samplerState)
+ {
+     gl::SwizzleState swizzleTarget = GetEffectiveSwizzle(textureState);
+     const int baseLevel            = static_cast<int>(textureState.getEffectiveBaseLevel());
+-    const int maxLevel =
+-        std::min(static_cast<int>(textureState.getEffectiveMaxLevel()), getLevelCount() - 1);
++    // Match getSRVForSampler: when the sampler does not use a mipmap minFilter, only baseLevel is
++    // sampled and non-base mip levels of a mutable texture may not even be defined yet (even though
++    // getEffectiveMaxLevel() defaults to 1000).
++    const bool mipmapping = gl::IsMipmapFiltered(samplerState.getMinFilter());
++    const int maxMipLevel =
++        mipmapping ? static_cast<int>(textureState.getEffectiveMaxLevel()) : baseLevel;
++    const int maxLevel = std::min(maxMipLevel, getLevelCount() - 1);
+     for (int level = baseLevel; level <= maxLevel; level++)
+     {
+         // Check if the swizzle for this level is out of date
+@@ -493,7 +524,13 @@ angle::Result TextureStorage11::generateSwizzles(const gl::Context *context,
+             const d3d11::RenderTargetView *destRTV;
+             ANGLE_TRY(getSwizzleRenderTarget(context, level, &destRTV));
+ 
+-            gl::Extents size(getLevelWidth(level), getLevelHeight(level), getLevelDepth(level));
++            // Unlike TextureStorage11_2DArray (where getLevelDepth returns the layer count
++            // mTextureDepth), TextureStorage11_Cube sets mTextureDepth = 1 because each face is
++            // specified as a 2D image with depth = 1. Pass gl::kCubeFaceCount (6) so
++            // Blit11::swizzleTexture blits all 6 cube faces into the 6-slice swizzle RTV.
++            const int depth =
++                isCubeMap() ? static_cast<int>(gl::kCubeFaceCount) : getLevelDepth(level);
++            gl::Extents size(getLevelWidth(level), getLevelHeight(level), depth);
+ 
+             Blit11 *blitter = mRenderer->getBlitter();
+ 
+diff --git a/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.h b/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.h
+index e09e9f1b49d9a1aab64d486bb63d0dd5b9299366..3a50af1a680db45e69cb2ab00f692b030974b3e9 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.h
++++ b/src/libANGLE/renderer/d3d/d3d11/TextureStorage11.h
+@@ -61,7 +61,8 @@ class TextureStorage11 : public TextureStorage
+                                bool forceLinearSampler,
+                                const d3d11::SharedSRV **outSRV);
+     angle::Result generateSwizzles(const gl::Context *context,
+-                                   const gl::TextureState &textureState);
++                                   const gl::TextureState &textureState,
++                                   const gl::SamplerState &samplerState);
+     void markLevelDirty(int mipLevel) override;
+     void markDirty() override;
+ 
+@@ -138,6 +139,7 @@ class TextureStorage11 : public TextureStorage
+     virtual angle::Result getSwizzleRenderTarget(const gl::Context *context,
+                                                  int mipLevel,
+                                                  const d3d11::RenderTargetView **outRTV) = 0;
++    virtual bool isCubeMap() const { return false; }
+ 
+     enum class SRVType
+     {
+@@ -542,6 +544,7 @@ class TextureStorage11_Cube : public TextureStorage11
+     angle::Result getSwizzleRenderTarget(const gl::Context *context,
+                                          int mipLevel,
+                                          const d3d11::RenderTargetView **outRTV) override;
++    bool isCubeMap() const override { return true; }
+ 
+     angle::Result ensureDropStencilTexture(const gl::Context *context,
+                                            DropStencil *dropStencilOut) override;
+diff --git a/src/tests/gl_tests/RobustResourceInitTest.cpp b/src/tests/gl_tests/RobustResourceInitTest.cpp
+index 7f1ee5d8278a286a51f2c64971da071808154579..607c553a3d679363d7eea3e545567d4820e55612 100644
+--- a/src/tests/gl_tests/RobustResourceInitTest.cpp
++++ b/src/tests/gl_tests/RobustResourceInitTest.cpp
+@@ -2615,6 +2615,471 @@ TEST_P(RobustResourceInitTestES3, RGBASwizzleUndefinedMipCachedThenInitialized)
+     ASSERT_GL_NO_ERROR();
+ }
+ 
++// Test that defining or updating a swizzled 2D texture level from a PBO (fastUnpackPixels)
++// invalidates the swizzle cache, including when GL_TEXTURE_MAX_LEVEL is left at its default during
++// the initial non-mipmapped draw.
++TEST_P(RobustResourceInitTestES3, RGBASwizzleUndefinedMipCachedThenPBOUnpacked2D)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    ANGLE_GL_PROGRAM(prog2D, essl3_shaders::vs::Texture2DLod(), essl3_shaders::fs::Texture2DLod());
++    glUseProgram(prog2D);
++    GLint lodLoc = glGetUniformLocation(prog2D, essl3_shaders::LodUniform());
++    ASSERT_NE(-1, lodLoc);
++
++    std::vector<GLColor> redPixels(64 * 64, GLColor::red);
++    std::vector<GLColor> greenPixels(32 * 32, GLColor::green);
++    std::vector<GLColor> bluePixels(32 * 32, GLColor::blue);
++
++    GLBuffer pbo;
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
++
++    // Leave GL_TEXTURE_MAX_LEVEL at its default (1000) during the initial non-mipmapped draw.
++    GLTexture tex2D;
++    glBindTexture(GL_TEXTURE_2D, tex2D);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_GREEN);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_BLUE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
++
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, redPixels.size() * sizeof(GLColor), redPixels.data(),
++                 GL_STATIC_DRAW);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++    // Sample mip 0: red (255, 0, 0, 255) swizzled as (G, B, R, 1) -> blue (0, 0, 255, 255).
++    glUniform1f(lodLoc, 0.0f);
++    drawQuad(prog2D, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
++
++    // Define mip 1 from PBO with green (0, 255, 0, 255) and sample it:
++    // swizzled as (G, B, R, 1) -> red (255, 0, 0, 255).
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, greenPixels.size() * sizeof(GLColor), greenPixels.data(),
++                 GL_STATIC_DRAW);
++    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 32, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
++
++    glUniform1f(lodLoc, 1.0f);
++    drawQuad(prog2D, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
++
++    // Update already-cached mip 1 via PBO glTexSubImage2D with blue (0, 0, 255, 255):
++    // swizzled as (G, B, R, 1) -> green (0, 255, 0, 255).
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, bluePixels.size() * sizeof(GLColor), bluePixels.data(),
++                 GL_STATIC_DRAW);
++    glTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++    drawQuad(prog2D, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
++
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test that defining or updating a swizzled 3D texture level from a PBO (fastUnpackPixels)
++// invalidates the swizzle cache, including when GL_TEXTURE_MAX_LEVEL is left at its default during
++// the initial non-mipmapped draw.
++TEST_P(RobustResourceInitTestES3, RGBASwizzleUndefinedMipCachedThenPBOUnpacked3D)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr char k3DFS[] = R"(#version 300 es
++precision highp float;
++precision highp sampler3D;
++uniform sampler3D uTex;
++uniform float uLod;
++out vec4 outColor;
++void main() {
++    outColor = textureLod(uTex, vec3(0.5, 0.5, 0.5), uLod);
++})";
++    ANGLE_GL_PROGRAM(prog3D, essl3_shaders::vs::Simple(), k3DFS);
++    glUseProgram(prog3D);
++    GLint lod3DLoc = glGetUniformLocation(prog3D, "uLod");
++    ASSERT_NE(-1, lod3DLoc);
++
++    std::vector<GLColor> redPixels(8 * 8 * 8, GLColor::red);
++    std::vector<GLColor> greenPixels(4 * 4 * 4, GLColor::green);
++    std::vector<GLColor> bluePixels(4 * 4 * 4, GLColor::blue);
++
++    GLBuffer pbo;
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
++
++    GLTexture tex3D;
++    glBindTexture(GL_TEXTURE_3D, tex3D);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_SWIZZLE_R, GL_GREEN);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_SWIZZLE_G, GL_BLUE);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_SWIZZLE_B, GL_RED);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
++
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, redPixels.size() * sizeof(GLColor), redPixels.data(),
++                 GL_STATIC_DRAW);
++    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, 8, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++    glUniform1f(lod3DLoc, 0.0f);
++    drawQuad(prog3D, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
++
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, greenPixels.size() * sizeof(GLColor), greenPixels.data(),
++                 GL_STATIC_DRAW);
++    glTexImage3D(GL_TEXTURE_3D, 1, GL_RGBA8, 4, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAX_LEVEL, 1);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
++
++    glUniform1f(lod3DLoc, 1.0f);
++    drawQuad(prog3D, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
++
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, bluePixels.size() * sizeof(GLColor), bluePixels.data(),
++                 GL_STATIC_DRAW);
++    glTexSubImage3D(GL_TEXTURE_3D, 1, 0, 0, 0, 4, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++    drawQuad(prog3D, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
++
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test that defining or updating a swizzled cube map texture level from a PBO properly updates
++// the swizzle cache, including when GL_TEXTURE_MAX_LEVEL is left at its default during the initial
++// non-mipmapped draw.
++TEST_P(RobustResourceInitTestES3, RGBASwizzleUndefinedMipCachedThenPBOUnpackedCubeMap)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    // Sample all 6 cube faces to verify that swizzle generation blits every face (slices 0..5)
++    // rather than only slice 0.
++    constexpr char kCubeFS[] = R"(#version 300 es
++precision highp float;
++precision highp samplerCube;
++uniform samplerCube uTex;
++uniform vec3 uDir;
++uniform float uLod;
++out vec4 outColor;
++void main() {
++    outColor = textureLod(uTex, uDir, uLod);
++})";
++    ANGLE_GL_PROGRAM(progCube, essl3_shaders::vs::Simple(), kCubeFS);
++    glUseProgram(progCube);
++    GLint dirLoc = glGetUniformLocation(progCube, "uDir");
++    ASSERT_NE(-1, dirLoc);
++    GLint lodLoc = glGetUniformLocation(progCube, "uLod");
++    ASSERT_NE(-1, lodLoc);
++
++    const std::array<Vector3, 6> kFaceDirs = {{
++        Vector3(1.0f, 0.0f, 0.0f),
++        Vector3(-1.0f, 0.0f, 0.0f),
++        Vector3(0.0f, 1.0f, 0.0f),
++        Vector3(0.0f, -1.0f, 0.0f),
++        Vector3(0.0f, 0.0f, 1.0f),
++        Vector3(0.0f, 0.0f, -1.0f),
++    }};
++    auto verifyAllFaces                    = [&](float lod, const GLColor &expectedColor) {
++        glUniform1f(lodLoc, lod);
++        for (const Vector3 &dir : kFaceDirs)
++        {
++            glUniform3fv(dirLoc, 1, dir.data());
++            drawQuad(progCube, essl3_shaders::PositionAttrib(), 0.5f);
++            EXPECT_PIXEL_COLOR_EQ(0, 0, expectedColor);
++        }
++    };
++
++    std::vector<GLColor> redPixels(16 * 16, GLColor::red);
++    std::vector<GLColor> greenPixels(8 * 8, GLColor::green);
++    std::vector<GLColor> bluePixels(8 * 8, GLColor::blue);
++
++    GLBuffer pbo;
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
++
++    GLTexture texCube;
++    glBindTexture(GL_TEXTURE_CUBE_MAP, texCube);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_SWIZZLE_R, GL_GREEN);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_SWIZZLE_G, GL_BLUE);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_SWIZZLE_B, GL_RED);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_SWIZZLE_A, GL_ONE);
++
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, redPixels.size() * sizeof(GLColor), redPixels.data(),
++                 GL_STATIC_DRAW);
++    for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++         ++face)
++    {
++        glTexImage2D(face, 0, GL_RGBA8, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    }
++
++    verifyAllFaces(0.0f, GLColor::blue);
++
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, greenPixels.size() * sizeof(GLColor), greenPixels.data(),
++                 GL_STATIC_DRAW);
++    for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++         ++face)
++    {
++        glTexImage2D(face, 1, GL_RGBA8, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    }
++    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_LEVEL, 1);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
++
++    verifyAllFaces(1.0f, GLColor::red);
++
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, bluePixels.size() * sizeof(GLColor), bluePixels.data(),
++                 GL_STATIC_DRAW);
++    for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++         ++face)
++    {
++        glTexSubImage2D(face, 1, 0, 0, 8, 8, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    }
++
++    verifyAllFaces(1.0f, GLColor::green);
++
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test that defining or updating a swizzled 2D array texture level from a PBO properly updates
++// the swizzle cache, including when GL_TEXTURE_MAX_LEVEL is left at its default during the initial
++// non-mipmapped draw.
++TEST_P(RobustResourceInitTestES3, RGBASwizzleUndefinedMipCachedThenPBOUnpacked2DArray)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr char k2DArrayFS[] = R"(#version 300 es
++precision highp float;
++precision highp sampler2DArray;
++uniform sampler2DArray uTex;
++uniform float uLod;
++out vec4 outColor;
++void main() {
++    outColor = textureLod(uTex, vec3(0.5, 0.5, 1.0), uLod);
++})";
++    ANGLE_GL_PROGRAM(prog2DArray, essl3_shaders::vs::Simple(), k2DArrayFS);
++    glUseProgram(prog2DArray);
++    GLint lodLoc = glGetUniformLocation(prog2DArray, "uLod");
++    ASSERT_NE(-1, lodLoc);
++
++    std::vector<GLColor> redPixels(16 * 16 * 2, GLColor::red);
++    std::vector<GLColor> greenPixels(8 * 8 * 2, GLColor::green);
++    std::vector<GLColor> bluePixels(8 * 8 * 2, GLColor::blue);
++
++    GLBuffer pbo;
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
++
++    GLTexture tex2DArray;
++    glBindTexture(GL_TEXTURE_2D_ARRAY, tex2DArray);
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_SWIZZLE_R, GL_GREEN);
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_SWIZZLE_G, GL_BLUE);
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_SWIZZLE_B, GL_RED);
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_SWIZZLE_A, GL_ONE);
++
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, redPixels.size() * sizeof(GLColor), redPixels.data(),
++                 GL_STATIC_DRAW);
++    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 16, 16, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 nullptr);
++
++    glUniform1f(lodLoc, 0.0f);
++    drawQuad(prog2DArray, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
++
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, greenPixels.size() * sizeof(GLColor), greenPixels.data(),
++                 GL_STATIC_DRAW);
++    glTexImage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8, 8, 8, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 1);
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
++
++    glUniform1f(lodLoc, 1.0f);
++    drawQuad(prog2DArray, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
++
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, bluePixels.size() * sizeof(GLColor), bluePixels.data(),
++                 GL_STATIC_DRAW);
++    glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 1, 0, 0, 0, 8, 8, 2, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++    drawQuad(prog2DArray, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
++
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test toggling mipmap filtering off -> on -> off on a swizzled texture with PBO uploads at each
++// stage.
++TEST_P(RobustResourceInitTestES3, RGBASwizzleMipmapStateChangeWithPBOUnpack)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    ANGLE_GL_PROGRAM(prog, essl3_shaders::vs::Texture2DLod(), essl3_shaders::fs::Texture2DLod());
++    glUseProgram(prog);
++    GLint lodLoc = glGetUniformLocation(prog, essl3_shaders::LodUniform());
++    ASSERT_NE(-1, lodLoc);
++
++    std::vector<GLColor> red64(64 * 64, GLColor::red);
++    std::vector<GLColor> green64(64 * 64, GLColor::green);
++    std::vector<GLColor> blue64(64 * 64, GLColor::blue);
++    std::vector<GLColor> red32(32 * 32, GLColor::red);
++    std::vector<GLColor> green32(32 * 32, GLColor::green);
++    std::vector<GLColor> blue32(32 * 32, GLColor::blue);
++
++    GLBuffer pbo;
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
++
++    GLTexture tex;
++    glBindTexture(GL_TEXTURE_2D, tex);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_GREEN);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_BLUE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
++
++    // 1. With mipmap disabled (GL_NEAREST), upload mip 0 (red) and mip 1 (green) and draw.
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, red64.size() * sizeof(GLColor), red64.data(),
++                 GL_STATIC_DRAW);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, green32.size() * sizeof(GLColor), green32.data(),
++                 GL_STATIC_DRAW);
++    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 32, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++    glUniform1f(lodLoc, 0.0f);
++    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
++
++    // 2. Enable mipmap (GL_NEAREST_MIPMAP_NEAREST), sample mip 1, then upload again and draw.
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
++    glUniform1f(lodLoc, 1.0f);
++    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
++
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, green64.size() * sizeof(GLColor), green64.data(),
++                 GL_STATIC_DRAW);
++    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 64, 64, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, blue32.size() * sizeof(GLColor), blue32.data(),
++                 GL_STATIC_DRAW);
++    glTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++    glUniform1f(lodLoc, 0.0f);
++    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
++
++    glUniform1f(lodLoc, 1.0f);
++    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
++
++    // 3. Disable mipmap again (GL_NEAREST), upload again, draw mip 0, and re-enable mipmap to
++    // verify mip 1 was also updated.
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, blue64.size() * sizeof(GLColor), blue64.data(),
++                 GL_STATIC_DRAW);
++    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 64, 64, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, red32.size() * sizeof(GLColor), red32.data(),
++                 GL_STATIC_DRAW);
++    glTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++    glUniform1f(lodLoc, 0.0f);
++    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
++
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
++    glUniform1f(lodLoc, 1.0f);
++    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
++
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test changing GL_TEXTURE_BASE_LEVEL (1 -> 2 -> 0) on a swizzled texture with PBO uploads at
++// each stage.
++TEST_P(RobustResourceInitTestES3, RGBASwizzleBaseLevelStateChangeWithPBOUnpack)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    ANGLE_GL_PROGRAM(prog, essl3_shaders::vs::Texture2DLod(), essl3_shaders::fs::Texture2DLod());
++    glUseProgram(prog);
++    GLint lodLoc = glGetUniformLocation(prog, essl3_shaders::LodUniform());
++    ASSERT_NE(-1, lodLoc);
++    glUniform1f(lodLoc, 0.0f);
++
++    std::vector<GLColor> red64(64 * 64, GLColor::red);
++    std::vector<GLColor> green64(64 * 64, GLColor::green);
++    std::vector<GLColor> blue64(64 * 64, GLColor::blue);
++    std::vector<GLColor> red32(32 * 32, GLColor::red);
++    std::vector<GLColor> green32(32 * 32, GLColor::green);
++    std::vector<GLColor> red16(16 * 16, GLColor::red);
++    std::vector<GLColor> green16(16 * 16, GLColor::green);
++    std::vector<GLColor> blue16(16 * 16, GLColor::blue);
++
++    GLBuffer pbo;
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
++
++    GLTexture tex;
++    glBindTexture(GL_TEXTURE_2D, tex);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_GREEN);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_BLUE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
++
++    // Phase 1: Define levels as base level changes 1 -> 2 -> 0.
++    // Base level 1: upload red -> swizzled as blue.
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, red32.size() * sizeof(GLColor), red32.data(),
++                 GL_STATIC_DRAW);
++    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 32, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
++
++    // Base level 2: upload green -> swizzled as red.
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 2);
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, green16.size() * sizeof(GLColor), green16.data(),
++                 GL_STATIC_DRAW);
++    glTexImage2D(GL_TEXTURE_2D, 2, GL_RGBA8, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
++
++    // Base level 0: upload blue -> swizzled as green.
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, blue64.size() * sizeof(GLColor), blue64.data(),
++                 GL_STATIC_DRAW);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
++
++    // Phase 2: All levels 0..2 are now defined with matching dimensions, so mTexStorage stays
++    // alive across base level changes (1 -> 2 -> 0). Verify PBO uploads invalidate each level's
++    // swizzle cache.
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, green32.size() * sizeof(GLColor), green32.data(),
++                 GL_STATIC_DRAW);
++    glTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
++
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 2);
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, blue16.size() * sizeof(GLColor), blue16.data(),
++                 GL_STATIC_DRAW);
++    glTexSubImage2D(GL_TEXTURE_2D, 2, 0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
++
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, red64.size() * sizeof(GLColor), red64.data(),
++                 GL_STATIC_DRAW);
++    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 64, 64, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
++
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++    ASSERT_GL_NO_ERROR();
++}
++
+ // Reading a partially initialized texture (texImage2D) should succeed with all uninitialized bytes
+ // set to 0 and initialized bytes untouched.
+ TEST_P(RobustResourceInitTest, ReadingPartiallyInitializedTexture)

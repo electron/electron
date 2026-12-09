@@ -1,0 +1,338 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Bienvenu <davidbienvenu@chromium.org>
+Date: Wed, 4 Nov 2026 13:42:29 -0800
+Subject: Remove obsolete hung-renderer analysis hook on Windows
+
+`RenderProcessHost::SetHungRendererAnalysisFunction` and
+`crash_reporter::DumpHungProcessWithPtype` were added as a temporary
+Canary diagnostic for https://crbug.com/41367502, which has since been
+resolved. Remove the hook and its unused `chrome_elf` export thunk.
+
+Restore DCHECK(exc_info) that was removed to accommodate the
+hung-renderer analysis hook. All remaining callers should pass a
+non-null exc_info.
+
+Bug: 41367502, 581374467, 581367648
+Change-Id: Iff1356e688f248fa16106c4a5c6cce47f00f2a5d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8727212
+Reviewed-by: Lei Zhang <thestig@chromium.org>
+Reviewed-by: Alex Moshchuk <alexmos@chromium.org>
+Commit-Queue: David Bienvenu <davidbienvenu@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1735689}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8727212
+
+Electron adaptation notes (44-x-y):
+content/public/browser/render_process_host.h conflicted only because the
+adjacent context differs: upstream's
+GetCurrentRenderProcessCountForTesting() takes a RenderProcessCountMode
+parameter, the 44-x-y declaration takes none. Resolved by deleting the
+AnalyzeHungRendererFunction/SetHungRendererAnalysisFunction block
+exactly as upstream and keeping the branch's existing parameterless
+GetCurrentRenderProcessCountForTesting() declaration untouched. All
+other files (chrome_browser_main_win.cc, chrome_elf.def,
+components/crash/core/app/*, render_process_host_impl.cc) merged byte-
+identical to upstream.
+
+diff --git a/chrome/browser/chrome_browser_main_win.cc b/chrome/browser/chrome_browser_main_win.cc
+index d0083fd565d66e150bb3dd06fc9a2a6360eca9e3..2b90fa4df2e5ed47c5c63298fb2468766d83a8ba 100644
+--- a/chrome/browser/chrome_browser_main_win.cc
++++ b/chrome/browser/chrome_browser_main_win.cc
+@@ -105,7 +105,6 @@
+ #include "chrome/installer/util/shell_util.h"
+ #include "chrome/installer/util/util_constants.h"
+ #include "components/crash/core/app/crash_export_thunks.h"
+-#include "components/crash/core/app/dump_hung_process_with_ptype.h"
+ #include "components/crash/core/common/crash_key.h"
+ #include "components/os_crypt/async/browser/os_crypt_win.h"
+ #include "components/prefs/pref_service.h"
+@@ -115,7 +114,6 @@
+ #include "components/webapps/common/web_app_id.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+-#include "content/public/browser/render_process_host.h"
+ #include "content/public/common/content_switches.h"
+ #include "content/public/common/main_function_params.h"
+ #include "sandbox/policy/switches.h"
+@@ -150,12 +148,6 @@ void InitializeWindowProcExceptions() {
+   DCHECK(!exception_filter);
+ }
+ 
+-// TODO(siggi): Remove once https://crbug.com/41367502 is resolved.
+-void DumpHungRendererProcessImpl(const base::Process& renderer) {
+-  // Use a distinguishing process type for these reports.
+-  crash_reporter::DumpHungProcessWithPtype(renderer, "hung-renderer");
+-}
+-
+ int GetMinimumFontSize() {
+   int min_font_size;
+   base::StringToInt(l10n_util::GetStringUTF16(IDS_MINIMUM_UI_FONT_SIZE),
+@@ -587,11 +579,6 @@ int ChromeBrowserMainPartsWin::PreCreateThreads() {
+   static crash_reporter::CrashKeyString<32> update_cohort_name("cohort-name");
+   update_cohort_name.Set(base::WideToUTF8(details.update_cohort_name()));
+ 
+-  if (chrome::GetChannel() == version_info::Channel::CANARY) {
+-    content::RenderProcessHost::SetHungRendererAnalysisFunction(
+-        &DumpHungRendererProcessImpl);
+-  }
+-
+   return ChromeBrowserMainParts::PreCreateThreads();
+ }
+ 
+diff --git a/chrome/chrome_elf/chrome_elf.def b/chrome/chrome_elf/chrome_elf.def
+index 7303c69c58ae1df32c6a91320bfb5d8dbc874f71..0d07e7be2d68b0b979c909f591e16020d9507704 100644
+--- a/chrome/chrome_elf/chrome_elf.def
++++ b/chrome/chrome_elf/chrome_elf.def
+@@ -6,7 +6,6 @@ LIBRARY  "chrome_elf.dll"
+ EXPORTS
+   ; From components/crash/core/app/crash_export_stubs.cc
+   CrashForException_ExportThunk
+-  DumpHungProcessWithPtype_ExportThunk
+   GetCrashpadDatabasePath_ExportThunk
+   ClearReportsBetween_ExportThunk
+   GetCrashReports_ExportThunk
+diff --git a/components/crash/core/app/BUILD.gn b/components/crash/core/app/BUILD.gn
+index b25d2303fd3056a6e063bb59b9a6448c1a6e249f..93f03b826b57e02431663fcde2365842fa348063 100644
+--- a/components/crash/core/app/BUILD.gn
++++ b/components/crash/core/app/BUILD.gn
+@@ -120,20 +120,11 @@ static_library("app") {
+   }
+ 
+   if (is_win) {
+-    sources += [
+-      "crashpad_win.cc",
+-      "dump_hung_process_with_ptype.cc",
+-      "dump_hung_process_with_ptype.h",
+-      "minidump_with_crashpad_info.cc",
+-      "minidump_with_crashpad_info.h",
+-    ]
++    sources += [ "crashpad_win.cc" ]
+ 
+     deps += [
+       "//components/app_launch_prefetch",
+-      "//third_party/crashpad/crashpad/client",
+       "//third_party/crashpad/crashpad/handler",
+-      "//third_party/crashpad/crashpad/minidump",
+-      "//third_party/crashpad/crashpad/util",
+     ]
+   }
+ 
+diff --git a/components/crash/core/app/crash_export_stubs.cc b/components/crash/core/app/crash_export_stubs.cc
+index e79565e52f60968ab2936c0cb02389dfdf04c5eb..e68014206e02bae2aad780cfcdec49cd6da6ec4b 100644
+--- a/components/crash/core/app/crash_export_stubs.cc
++++ b/components/crash/core/app/crash_export_stubs.cc
+@@ -45,8 +45,3 @@ const wchar_t* GetCrashpadDatabasePath_ExportThunk() {
+ }
+ 
+ void ClearReportsBetween_ExportThunk(time_t begin, time_t end) {}
+-
+-bool DumpHungProcessWithPtype_ExportThunk(HANDLE process_handle,
+-                                          const char* ptype) {
+-  return false;
+-}
+diff --git a/components/crash/core/app/crash_export_thunks.cc b/components/crash/core/app/crash_export_thunks.cc
+index 8626b259f2309f4bc83c60ba1301b00249261ca5..02f1961c4f25a11787f4373a07376f8f65adaadc 100644
+--- a/components/crash/core/app/crash_export_thunks.cc
++++ b/components/crash/core/app/crash_export_thunks.cc
+@@ -8,12 +8,10 @@
+ #include <type_traits>
+ 
+ #include "base/compiler_specific.h"
+-#include "base/process/process.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "build/build_config.h"
+ #include "components/crash/core/app/crash_reporter_client.h"
+ #include "components/crash/core/app/crashpad.h"
+-#include "components/crash/core/app/dump_hung_process_with_ptype.h"
+ #include "third_party/crashpad/crashpad/client/crashpad_client.h"
+ 
+ void RequestSingleCrashUpload_ExportThunk(const char* local_id) {
+@@ -78,10 +76,3 @@ const wchar_t* GetCrashpadDatabasePath_ExportThunk() {
+ void ClearReportsBetween_ExportThunk(time_t begin, time_t end) {
+   crash_reporter::ClearReportsBetweenImpl(begin, end);
+ }
+-
+-bool DumpHungProcessWithPtype_ExportThunk(HANDLE process_handle,
+-                                          const char* ptype) {
+-  base::Process process(process_handle);
+-
+-  return crash_reporter::DumpHungProcessWithPtypeImpl(process, ptype);
+-}
+diff --git a/components/crash/core/app/crash_export_thunks.h b/components/crash/core/app/crash_export_thunks.h
+index c6b8535e911d15346907784f922b7b75a0327fcf..8ff96c3897565be525402b038fc5249e55ed96cf 100644
+--- a/components/crash/core/app/crash_export_thunks.h
++++ b/components/crash/core/app/crash_export_thunks.h
+@@ -74,11 +74,6 @@ const wchar_t* GetCrashpadDatabasePath_ExportThunk();
+ // within the time range. See crash_reporter::ClearReportsBetween.
+ void ClearReportsBetween_ExportThunk(time_t begin, time_t end);
+ 
+-// Immediately dump |process| to a crash dump adorned with |ptype|.
+-// Takes ownership of |process|, does not kill nor affect the exit code of
+-// |process|.
+-bool DumpHungProcessWithPtype_ExportThunk(HANDLE process, const char* ptype);
+-
+ }  // extern "C"
+ 
+ #endif  // COMPONENTS_CRASH_CORE_APP_CRASH_EXPORT_THUNKS_H_
+diff --git a/components/crash/core/app/dump_hung_process_with_ptype.cc b/components/crash/core/app/dump_hung_process_with_ptype.cc
+deleted file mode 100644
+index 8d7823de2183c97934881be2cda3ddc25a39d531..0000000000000000000000000000000000000000
+--- a/components/crash/core/app/dump_hung_process_with_ptype.cc
++++ /dev/null
+@@ -1,59 +0,0 @@
+-// Copyright 2018 The Chromium Authors
+-// Use of this source code is governed by a BSD-style license that can be
+-// found in the LICENSE file.
+-
+-#include "components/crash/core/app/crash_export_thunks.h"
+-#include "components/crash/core/app/crash_reporter_client.h"
+-#include "components/crash/core/app/crashpad.h"
+-#include "components/crash/core/app/minidump_with_crashpad_info.h"
+-#include "third_party/crashpad/crashpad/client/crash_report_database.h"
+-#include "third_party/crashpad/crashpad/client/crashpad_info.h"
+-#include "third_party/crashpad/crashpad/client/settings.h"
+-#include "third_party/crashpad/crashpad/minidump/minidump_extensions.h"
+-
+-namespace crash_reporter {
+-
+-bool DumpHungProcessWithPtype(const base::Process& process, const char* ptype) {
+-  // We need to pass a handle across the export thunk, which takes ownership
+-  // of it.
+-  HANDLE process_handle = nullptr;
+-  if (!::DuplicateHandle(::GetCurrentProcess(), process.Handle(),
+-                         ::GetCurrentProcess(), &process_handle, 0, FALSE,
+-                         DUPLICATE_SAME_ACCESS)) {
+-    return false;
+-  }
+-
+-  return DumpHungProcessWithPtype_ExportThunk(process_handle, ptype);
+-}
+-
+-bool DumpHungProcessWithPtypeImpl(const base::Process& process,
+-                                  const char* ptype) {
+-  // Get annotations on the crash report to set the product name, version,
+-  // channel and so forth to what's appropriate for this process.
+-  StringStringMap annotations;
+-  internal::GetPlatformCrashpadAnnotations(&annotations);
+-
+-  // Override the process type, as this is dumping |process| rather than this
+-  // process.
+-  annotations["ptype"] = ptype;
+-
+-  uint32_t minidump_type = MiniDumpWithUnloadedModules |
+-                           MiniDumpWithProcessThreadData |
+-                           MiniDumpWithFullMemoryInfo | MiniDumpWithThreadInfo;
+-
+-  // Capture more detail for canary and dev channels. The prefix search caters
+-  // for the legacy "-m" suffixed multi-install channels.
+-  std::string channel_name = annotations["channel"];
+-  if (channel_name.find("canary") == 0 || channel_name.find("dev") == 0)
+-    minidump_type |= MiniDumpWithIndirectlyReferencedMemory;
+-
+-  auto crashpad_path = crash_reporter::GetCrashpadDatabasePath();
+-  if (!crashpad_path) {
+-    return false;
+-  }
+-
+-  return DumpAndReportProcess(process, minidump_type, nullptr, annotations,
+-                              *crashpad_path);
+-}
+-
+-}  // namespace crash_reporter
+diff --git a/components/crash/core/app/dump_hung_process_with_ptype.h b/components/crash/core/app/dump_hung_process_with_ptype.h
+deleted file mode 100644
+index 92bfdc76185134899ef0945080d28e9a1548ee26..0000000000000000000000000000000000000000
+--- a/components/crash/core/app/dump_hung_process_with_ptype.h
++++ /dev/null
+@@ -1,23 +0,0 @@
+-// Copyright 2018 The Chromium Authors
+-// Use of this source code is governed by a BSD-style license that can be
+-// found in the LICENSE file.
+-
+-#ifndef COMPONENTS_CRASH_CORE_APP_DUMP_HUNG_PROCESS_WITH_PTYPE_H_
+-#define COMPONENTS_CRASH_CORE_APP_DUMP_HUNG_PROCESS_WITH_PTYPE_H_
+-
+-#include "base/process/process.h"
+-
+-namespace crash_reporter {
+-
+-// Captures a crash dump for |process|, which is assumed to be hung, to the
+-// crashpad database. Annotates the crash with suitable annotations, plus a
+-// "ptype" annotation set to |ptype|.
+-bool DumpHungProcessWithPtype(const base::Process& process, const char* ptype);
+-
+-// Implementation function for the above, hosted inside chrome_elf.dll.
+-bool DumpHungProcessWithPtypeImpl(const base::Process& process,
+-                                  const char* ptype);
+-
+-}  // namespace crash_reporter
+-
+-#endif  // COMPONENTS_CRASH_CORE_APP_DUMP_HUNG_PROCESS_WITH_PTYPE_H_
+diff --git a/components/crash/core/app/minidump_with_crashpad_info.cc b/components/crash/core/app/minidump_with_crashpad_info.cc
+index 188f5cd3165e4c11e5d69415f0891d6b1ac3304e..26f5a8195a132d2327b5022aa9cc3edef4bc14b0 100644
+--- a/components/crash/core/app/minidump_with_crashpad_info.cc
++++ b/components/crash/core/app/minidump_with_crashpad_info.cc
+@@ -228,6 +228,7 @@ bool MiniDumpWriteDumpWithCrashpadInfo(const base::Process& process,
+                                        const crashpad::UUID& report_id,
+                                        base::File* dump_file) {
+   DCHECK(process.IsValid());
++  DCHECK(exc_info);
+   DCHECK(dump_file && dump_file->IsValid());
+ 
+   // The CrashpadInfo structure and its associated directory entry are injected
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index d4f038983987bf71cb44b25edc03a6cd1d72196c..ac6ecf20d3bf3a5e680bf3c6a70e03e01056cc56 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -337,9 +337,6 @@ const void* const kProcessPerSiteUmaLoggedKey = &kProcessPerSiteUmaLoggedKey;
+ const void* const kSubframeProcessReuseOverLimitUmaLoggedKey =
+     &kSubframeProcessReuseOverLimitUmaLoggedKey;
+ 
+-RenderProcessHost::AnalyzeHungRendererFunction g_analyze_hung_renderer =
+-    nullptr;
+-
+ // Memory threshold for subframe process reuse, in bytes. A process may be
+ // reused for another subframe only if the process's memory footprint stays
+ // below this threshold. The default memory threshold is 512MB, for more details
+@@ -5626,12 +5623,6 @@ ChildProcessTerminationInfo RenderProcessHostImpl::GetChildTerminationInfo(
+     // RenderProcessExited with status TERMINATION_STATUS_STILL_RUNNING,
+     // since this will break WebContentsImpl logic.
+     info.status = base::TERMINATION_STATUS_PROCESS_CRASHED;
+-
+-    // TODO(siggi): Remove this once https://crbug.com/806661 is resolved.
+-#if BUILDFLAG(IS_WIN)
+-    if (info.exit_code == WAIT_TIMEOUT && g_analyze_hung_renderer)
+-      g_analyze_hung_renderer(child_process_launcher_->GetProcess());
+-#endif
+   }
+ 
+ #if BUILDFLAG(IS_ANDROID)
+@@ -5793,12 +5784,6 @@ void RenderProcessHost::PostTaskWhenProcessIsReady(base::OnceClosure task) {
+   new RenderProcessHostIsReadyObserver(this, std::move(task));
+ }
+ 
+-// static
+-void RenderProcessHost::SetHungRendererAnalysisFunction(
+-    AnalyzeHungRendererFunction analyze_hung_renderer) {
+-  g_analyze_hung_renderer = analyze_hung_renderer;
+-}
+-
+ void RenderProcessHostImpl::SuddenTerminationAllowedChanged(bool allowed) {
+   SetSuddenTerminationAllowed(allowed);
+ }
+diff --git a/content/public/browser/render_process_host.h b/content/public/browser/render_process_host.h
+index 1a15d563ff6475856f3405a4912efdb7e17175d4..25d8786019ef8046a411f510478d571b3331cfbb 100644
+--- a/content/public/browser/render_process_host.h
++++ b/content/public/browser/render_process_host.h
+@@ -875,11 +875,6 @@ class CONTENT_EXPORT RenderProcessHost : public IPC::Listener,
+   // content module.
+   static size_t GetMaxRendererProcessCount();
+ 
+-  // TODO(siggi): Remove once https://crbug.com/806661 is resolved.
+-  using AnalyzeHungRendererFunction = void (*)(const base::Process& renderer);
+-  static void SetHungRendererAnalysisFunction(
+-      AnalyzeHungRendererFunction analyze_hung_renderer);
+-
+   // Counts current RenderProcessHost(s), ignoring all spare processes.
+   static int GetCurrentRenderProcessCountForTesting();
+ 

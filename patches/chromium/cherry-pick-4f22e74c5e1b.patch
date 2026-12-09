@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mike West <mkwst@chromium.org>
+Date: Thu, 29 Oct 2026 03:32:01 -0700
+Subject: Verify transient user activation in UpdateUserGestureCarryoverInfo
+
+UpdateUserGestureCarryoverInfo is an Android-only Mojo message that
+starts a 15-second window in which navigations are treated as
+user-initiated.
+
+This CL adds a browser-side check to verify that a transient user
+activation exists before trusting the renderer's request.
+
+This reworks [1], which was reverted as we apparently can't crash
+in this scenario due to some WebView scenarios in which the method
+will be called without activation.
+
+[1]: https://chromium-review.googlesource.com/c/chromium/src/+/7830736
+
+Bug: 511729510
+Change-Id: Ib77f80669cd4024e741222d6d76b300d271e2008
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8669624
+Reviewed-by: Liam Brady <lbrady@google.com>
+Commit-Queue: Mike West <mkwst@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1730122}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8669624
+
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index ef990ed19b60aacd7e854e0175ad8d5fe537ed4e..968d9b016dceea83752fb0939107fd63bfdf8642 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -8831,8 +8831,10 @@ void RenderFrameHostImpl::SetVirtualKeyboardMode(
+ #if BUILDFLAG(IS_ANDROID)
+ void RenderFrameHostImpl::UpdateUserGestureCarryoverInfo() {
+   // This should not occur for prerenders but may occur for pages in
+-  // the BackForwardCache depending on timing.
+-  if (!IsActive()) {
++  // the BackForwardCache depending on timing. It should also only occur
++  // when transient user activation is known to be available (as compromised
++  // renderers could otherwise use this mechanism to spoof a gesture).
++  if (!IsActive() || !HasTransientUserActivation()) {
+     return;
+   }
+   delegate_->UpdateUserGestureCarryoverInfo();
+diff --git a/content/browser/renderer_host/render_frame_host_impl_unittest.cc b/content/browser/renderer_host/render_frame_host_impl_unittest.cc
+index 3c01b735092b8bb1d80c00169ac95373c13f9bbd..f5a6437daaf384c2e90eaa17ed4d67af2470b86b 100644
+--- a/content/browser/renderer_host/render_frame_host_impl_unittest.cc
++++ b/content/browser/renderer_host/render_frame_host_impl_unittest.cc
+@@ -1366,6 +1366,9 @@ class MockWebContentsDelegate : public WebContentsDelegate {
+   MOCK_METHOD(void,
+               OnTextCopiedToClipboard,
+               (RenderFrameHost*, std::u16string));
++#if BUILDFLAG(IS_ANDROID)
++  MOCK_METHOD(void, UpdateUserGestureCarryoverInfo, (WebContents*), (override));
++#endif
+ };
+ 
+ }  // namespace
+@@ -1950,4 +1953,38 @@ TEST_F(RenderFrameHostImplTest,
+   EXPECT_EQ(kDefaultPolicies, policies);
+ }
+ 
++#if BUILDFLAG(IS_ANDROID)
++TEST_F(RenderFrameHostImplTest,
++       UpdateUserGestureCarryoverInfoWithoutActivation) {
++  MockWebContentsDelegate delegate;
++  contents()->SetDelegate(&delegate);
++
++  TestRenderFrameHost* rfh = contents()->GetPrimaryMainFrame();
++  EXPECT_FALSE(rfh->HasTransientUserActivation());
++  EXPECT_CALL(delegate, UpdateUserGestureCarryoverInfo(contents())).Times(0);
++
++  static_cast<mojom::FrameHost*>(rfh)->UpdateUserGestureCarryoverInfo();
++
++  EXPECT_EQ(0, rfh->GetProcess()->bad_msg_count());
++  testing::Mock::VerifyAndClearExpectations(&delegate);
++  contents()->SetDelegate(nullptr);
++}
++
++TEST_F(RenderFrameHostImplTest, UpdateUserGestureCarryoverInfoWithActivation) {
++  MockWebContentsDelegate delegate;
++  contents()->SetDelegate(&delegate);
++
++  TestRenderFrameHost* rfh = contents()->GetPrimaryMainFrame();
++  rfh->SimulateUserActivation();
++  EXPECT_TRUE(rfh->HasTransientUserActivation());
++  EXPECT_CALL(delegate, UpdateUserGestureCarryoverInfo(contents())).Times(1);
++
++  static_cast<mojom::FrameHost*>(rfh)->UpdateUserGestureCarryoverInfo();
++
++  EXPECT_EQ(0, rfh->GetProcess()->bad_msg_count());
++  testing::Mock::VerifyAndClearExpectations(&delegate);
++  contents()->SetDelegate(nullptr);
++}
++#endif
++
+ }  // namespace content

@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andreas Haas <ahaas@google.com>
+Date: Mon, 23 Nov 2026 09:54:42 +0000
+Subject: [M158] [execution] Skip building error messages on termination
+
+Original change's description:
+> [execution] Skip building error messages on termination
+>
+> Termination exceptions cannot be caught by JavaScript, and every
+> consumer drops pending error messages during termination. However,
+> Isolate::Throw still walked the stack to compute a source location and
+> build a message object before throwing. When termination interrupted an
+> optimized BigInt operation with an escape-analyzed receiver or closure,
+> summarizing the frame failed because elided objects were not
+> materialized.
+>
+> Skip building error messages in Isolate::Throw when the exception is
+> not catchable by JavaScript, matching the debugger check above it.
+> Because Runtime::kTerminateExecution no longer walks the stack or
+> triggers a lazy deopt, drop its lazy-deopt flag and BigInt frame state.
+>
+> TAG=agy
+> CONV=cbc5adab-d237-413a-80f2-99ecb6b8c2ab
+>
+> Bug: 588253942
+> Change-Id: If06df78660890475ef26ae91a2bb9cbae74a1eb8
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8847791
+> Reviewed-by: Leszek Swirski <leszeks@chromium.org>
+> Reviewed-by: Darius Mercadier <dmercadier@chromium.org>
+> Commit-Queue: Andreas Haas <ahaas@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#112678}
+
+(cherry picked from commit fbefe4c731fcfc2bc77eedc363120c0eb8d8253d)
+
+Bug: 591216060,588253942
+Change-Id: If06df78660890475ef26ae91a2bb9cbae74a1eb8
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8878962
+Reviewed-by: Leszek Swirski <leszeks@chromium.org>
+Commit-Queue: Andreas Haas <ahaas@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.8@{#173}
+Cr-Branched-From: 50e276f4a8110c6458b7a8db41bd0ab91298741d-refs/heads/15.8.62@{#1}
+Cr-Branched-From: 325ad4b6259f4235ee5322c6d3bca9be85be564b-refs/heads/main@{#111169}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/v8/v8/+/8878962
+(a merge of the fix listed as https://chromium-review.googlesource.com/c/v8/v8/+/8847791)
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/v8/v8/+/8847791
+  https://chromium-review.googlesource.com/c/v8/v8/+/8867663
+  https://chromium-review.googlesource.com/c/v8/v8/+/8869731
+  https://chromium-review.googlesource.com/c/v8/v8/+/8878963
+
+diff --git a/src/compiler/turboshaft/machine-lowering-reducer-inl.h b/src/compiler/turboshaft/machine-lowering-reducer-inl.h
+index 5d3204ce74d6630002a4ded25e1336a671e92d49..a10479b4d72bad3b77a89e95c6cd2145a40d74a4 100644
+--- a/src/compiler/turboshaft/machine-lowering-reducer-inl.h
++++ b/src/compiler/turboshaft/machine-lowering-reducer-inl.h
+@@ -2552,13 +2552,8 @@ class MachineLoweringReducer : public Next {
+         // Check for exception sentinel: Smi 1 is returned to signal
+         // TerminationRequested.
+         IF (UNLIKELY(__ TaggedEqual(result, __ TagSmi(1)))) {
+-          // This FrameState will only be used for stack walking (to print the
+-          // stack trace or during interrupts) and we never resume execution
+-          // here, so only the Function and Receiver fields matter. It is
+-          // therefore safe to cast the EagerFrameState to a LazyFrameState.
+-          auto lazy_fs = V<LazyFrameState>::Cast(OpIndex(frame_state));
+           __ template CallRuntime<runtime::TerminateExecution>(
+-              lazy_fs, __ NoContextConstant(), {}, LazyDeoptOnThrow{false});
++              __ NoContextConstant(), {});
+           __ Unreachable();
+         }
+ 
+diff --git a/src/compiler/turboshaft/runtime-call-descriptors.h b/src/compiler/turboshaft/runtime-call-descriptors.h
+index 369d82638eebcd1d634f9cb1582938e931011b40..fa455a93bbfb223cdfa071902b395eb25d72c7eb 100644
+--- a/src/compiler/turboshaft/runtime-call-descriptors.h
++++ b/src/compiler/turboshaft/runtime-call-descriptors.h
+@@ -220,9 +220,9 @@ struct runtime : CallDescriptorBuilder {
+     using Arguments = NoArguments;
+     using returns_t = V<Object>;
+ 
+-    // Even though termination doesn't resume in JS, we need a frame state
+-    // here so the stack walker can summarize the frame.
+-    static constexpr bool kCanTriggerLazyDeopt = true;
++    // Termination never resumes in JS, and Isolate::Throw does not walk frames
++    // to construct a message for termination exceptions.
++    static constexpr bool kCanTriggerLazyDeopt = false;
+     static constexpr Operator::Properties kProperties = Operator::kNoDeopt;
+   };
+ 
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index 8ab8346eb261eace0820b129fd9a26d0a746ceb5..78be6b5de06375054332dc99598ceafcd0dd187f 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -2781,15 +2781,19 @@ Tagged<Object> Isolate::Throw(Tagged<Object> raw_exception,
+ 
+   // Determine whether a message needs to be created for the given exception
+   // depending on the following criteria:
+-  // 1) External v8::TryCatch missing: Always create a message because any
++  // 1) Uncatchable termination exceptions: No message is ever reported or
++  //    propagated to v8::TryCatch, so skip message creation (and stack
++  //    walking).
++  // 2) External v8::TryCatch missing: Always create a message because any
+   //    JavaScript handler for a finally-block might re-throw to top-level.
+-  // 2) External v8::TryCatch exists: Only create a message if the handler
++  // 3) External v8::TryCatch exists: Only create a message if the handler
+   //    captures messages or is verbose (which reports despite the catch).
+-  // 3) ReThrow from v8::TryCatch: The message from a previous throw still
++  // 4) ReThrow from v8::TryCatch: The message from a previous throw still
+   //    exists and we preserve it instead of creating a new message.
+-  bool requires_message = try_catch_handler() == nullptr ||
+-                          try_catch_handler()->IsVerbose() ||
+-                          try_catch_handler()->capture_message();
++  bool requires_message =
++      is_catchable_by_javascript(*exception) &&
++      (try_catch_handler() == nullptr || try_catch_handler()->IsVerbose() ||
++       try_catch_handler()->capture_message());
+   bool rethrowing_message = thread_local_top()->rethrowing_message_;
+ 
+   thread_local_top()->rethrowing_message_ = false;
+diff --git a/test/mjsunit/regress/regress-588253942.js b/test/mjsunit/regress/regress-588253942.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..609976b50992c4d35c587706348f6e83b203fcdc
+--- /dev/null
++++ b/test/mjsunit/regress/regress-588253942.js
+@@ -0,0 +1,42 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax --expose-fast-api
++
++const fast_c_api = new d8.test.FastCAPI();
++
++function Foo() {}
++Foo.prototype.foo = function(a, b) {
++  return a * b;
++};
++
++function outer(val, a, b) {
++  fast_c_api.call_to_number(val);
++  const obj = new Foo();
++  return obj.foo(a, b);
++}
++
++const small = 1n << 100n;
++const big = (1n << 2000000n) - 1n;
++
++%PrepareFunctionForOptimization(Foo);
++%PrepareFunctionForOptimization(Foo.prototype.foo);
++%PrepareFunctionForOptimization(outer);
++
++for (let i = 0; i < 20; i++) {
++  outer(1, small, small);
++}
++
++%OptimizeFunctionOnNextCall(outer);
++outer(1, small, small);
++
++outer(
++    {
++      valueOf() {
++        d8.terminate();
++        return 1;
++      }
++    },
++    big, big);
++assertUnreachable();

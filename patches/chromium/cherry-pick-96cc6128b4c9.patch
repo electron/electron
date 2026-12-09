@@ -1,0 +1,563 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Fran=C3=A7ois=20Doray?= <fdoray@chromium.org>
+Date: Tue, 27 Oct 2026 09:41:46 -0700
+Subject: Reland "Fix sandbox initialization for OnDeviceModelExecution on
+ Linux"
+
+This is a reland of commit 28871b4af455d4dc4446ccc5aa764a950e074c82
+
+The original CL (https://crrev.com/c/8387676) made Seccomp-BPF engage in
+the on-device model process (previously skipped due to driver threads
+[1]), and was reverted (https://crrev.com/c/8423698) after failing on
+optimization_guide-linux.
+
+Changes relative to the original CL:
+
+1. In on_device_model::PreSandboxHook(), call PreSandboxInit() before
+   content::LoadLibrariesForGpu(), and pin "libvulkan.so.1" with
+   dlopen("libvulkan.so.1", RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE)
+   while Dawn's warm-up `instance` is in scope. In the original CL,
+   LoadLibrariesForGpu()'s bare dlopen("libvulkan.so.1") [2] ran first
+   and loaded the system Vulkan loader (non-component builds), and Dawn
+   then dlopen()ed "<module_dir>/libvulkan.so.1" (search order: module
+   dir, executable dir, bare name [3]) as a second copy, leaving only
+   SwiftShader discoverable. Calling PreSandboxInit() first lets Dawn
+   load its preferred loader, and pinning it by SONAME prevents Dawn's
+   DynamicLib destructor from dlclose()ing it when `instance` is
+   destroyed [4], so LoadLibrariesForGpu() and ChromeML reuse it.
+
+2. In on_device_model::PreSandboxHook(), grant broker permissions for
+   /dev/dri/renderD* (read-write), /sys/dev/char/<major>:<minor>/
+   (recursive read-only), and /usr/share/libdrm/amdgpu.ids (read-only).
+   With Seccomp-BPF active, file opens go through the broker, and on
+   non-ChromeOS Linux content::FilePermissionsForGpu() only grants
+   /dev/dri/card0..9 and /dev/nvidia* (AddDrmGpuPermissions() and
+   AddAmdGpuPermissions() are ChromeOS-only) [5]. When ChromeML creates
+   a Vulkan device after sandbox engagement, Mesa drivers (Intel ANV
+   anv_CreateDevice(), AMD RADV) open /dev/dri/renderD* read-write,
+   libdrm reads /sys/dev/char/<major>:<minor>/, and libdrm_amdgpu reads
+   /usr/share/libdrm/amdgpu.ids.
+
+3. In GpuProcessPolicy::EvaluateSyscall() (used on non-ChromeOS Linux
+   [6]), allow sched_setscheduler() with non-realtime policies
+   (SCHED_OTHER, SCHED_BATCH, SCHED_IDLE) on any thread. Previously, it
+   fell through to RestrictSchedTarget(GetPolicyPid(), sysno) [7], which
+   only allows targeting the calling thread or GetPolicyPid() and
+   crashed with SIGSYS [8] when Mesa's util_queue called
+   pthread_setschedparam(thread, SCHED_BATCH, ...) on shader-compiler
+   worker threads during vkCreateComputePipelines(). Realtime policies
+   remain restricted by RestrictSchedTarget().
+
+4. In UtilityMain(), set the default
+   sandbox_options.use_amd_specific_policies from
+   ShouldUseAmdGpuPolicy() before the per-sandbox switch instead of
+   after [9], where it overwrote the value set by
+   on_device_model::AddSandboxLinuxOptions() on AMD GPUs [10] (used on
+   ChromeOS/Chromecast for seccomp policy, broker permissions, and
+   library preloads [5, 6]).
+
+[1] https://source.chromium.org/chromium/chromium/src/+/main:sandbox/policy/linux/sandbox_linux.cc;l=369-408;drc=dc4601072eecf55ca3f1ee0b211fc4486b20afed
+[2] https://source.chromium.org/chromium/chromium/src/+/main:content/common/gpu_pre_sandbox_hook_linux.cc;l=585-593;drc=dc4601072eecf55ca3f1ee0b211fc4486b20afed
+[3] https://source.chromium.org/chromium/chromium/src/+/main:third_party/dawn/src/dawn/native/Instance.cpp;l=333-341;drc=dc4601072eecf55ca3f1ee0b211fc4486b20afed
+[4] https://source.chromium.org/chromium/chromium/src/+/main:third_party/dawn/src/dawn/common/DynamicLib.cpp;l=154-177;drc=dc4601072eecf55ca3f1ee0b211fc4486b20afed
+[5] https://source.chromium.org/chromium/chromium/src/+/main:content/common/gpu_pre_sandbox_hook_linux.cc;l=622-696;drc=dc4601072eecf55ca3f1ee0b211fc4486b20afed
+[6] https://source.chromium.org/chromium/chromium/src/+/main:sandbox/policy/linux/sandbox_seccomp_bpf_linux.cc;l=124-147;drc=dc4601072eecf55ca3f1ee0b211fc4486b20afed
+[7] https://source.chromium.org/chromium/chromium/src/+/main:sandbox/linux/seccomp-bpf-helpers/baseline_policy.cc;l=234-237;drc=dc4601072eecf55ca3f1ee0b211fc4486b20afed
+[8] https://source.chromium.org/chromium/chromium/src/+/main:sandbox/linux/seccomp-bpf-helpers/syscall_parameters_restrictions.cc;l=398-421;drc=dc4601072eecf55ca3f1ee0b211fc4486b20afed
+[9] https://source.chromium.org/chromium/chromium/src/+/main:content/utility/utility_main.cc;l=405-411;drc=dc4601072eecf55ca3f1ee0b211fc4486b20afed
+[10] https://source.chromium.org/chromium/chromium/src/+/main:content/utility/on_device_model/on_device_model_sandbox_init.cc;l=50-53;drc=dc4601072eecf55ca3f1ee0b211fc4486b20afed
+
+Original change's description:
+> Fix sandbox initialization for OnDeviceModelExecution on Linux
+>
+> On Linux and ChromeOS, driver warming in on_device_model::PreSandboxInit
+> spawns background driver threads. Previously, PreSandboxInit was called
+> in UtilityMain before sandbox initialization. This created threads
+> before SandboxLinux::StartBrokerProcess called fork(), which is unsafe
+> in a multi-threaded process. Additionally, the spawned threads caused
+> InitializeSandbox to fail to engage Seccomp-BPF.
+>
+> This CL fixes the issues by:
+>
+> 1. Deferring PreSandboxInit on Linux/ChromeOS into PreSandboxHook,
+>    executing it immediately after StartBrokerProcess has safely forked
+>    the broker while the process is strictly single-threaded.
+> 2. Setting allow_threads_during_sandbox_init = true and
+>    check_for_open_directories = false in AddSandboxLinuxOptions,
+>    allowing StartSeccompBPF to apply the filter across all driver
+>    threads via TSYNC.
+> 3. Adding checks in RunOnDeviceModel to ensure PreSandboxInit was
+>    called and that Seccomp-BPF is active on supported kernels.
+> 4. Re-enabling the seccomp_bpf_started verification for
+>    Sandbox::kOnDeviceModelExecution in
+>    UtilityProcessSandboxBrowserTest.
+>
+> Bug: 499278708
+> Change-Id: I907b1f7568fae0c591da53a253bd4e5dd2df52a8
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8387676
+> Reviewed-by: Nasko Oskov <nasko@chromium.org>
+> Reviewed-by: Matthew Denton <mpdenton@chromium.org>
+> Commit-Queue: Francois Pierre Doray <fdoray@chromium.org>
+> Auto-Submit: Francois Pierre Doray <fdoray@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1700011}
+
+Cq-Include-Trybots: luci.chrome.try:optimization_guide-linux
+Bug: 499278708
+Change-Id: I361ef46f8ee3a1e542646815a9acd4477f21f81b
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8443256
+Reviewed-by: Avi Drissman <avi@chromium.org>
+Reviewed-by: Isaac Ahouma <iahouma@google.com>
+Reviewed-by: Matthew Denton <mpdenton@chromium.org>
+Commit-Queue: Francois Pierre Doray <fdoray@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1728204}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8443256
+
+Electron adaptation notes (44-x-y): Build fix: services.cc on this
+branch did not yet include
+content/utility/on_device_model/on_device_model_sandbox_init.h (upstream
+had it as context), so the include was added for the
+WasPreSandboxInitCalled() CHECKs.
+
+diff --git a/content/utility/on_device_model/on_device_model_sandbox_init.cc b/content/utility/on_device_model/on_device_model_sandbox_init.cc
+index 649e8ce42aab9b0e01dd42368db99bfa6b9cd0ba..91cad0c54c9cf710156abfd4378a20f28fe4db1b 100644
+--- a/content/utility/on_device_model/on_device_model_sandbox_init.cc
++++ b/content/utility/on_device_model/on_device_model_sandbox_init.cc
+@@ -19,10 +19,16 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#include <dlfcn.h>
+ #include <errno.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
+ 
++#include "base/files/file_enumerator.h"
++#include "base/strings/stringprintf.h"
+ #include "content/common/gpu_pre_sandbox_hook_linux.h"
+ #include "gpu/config/gpu_info_collector.h"  // nogncheck
++#include "sandbox/policy/features.h"
+ #include "sandbox/policy/linux/sandbox_linux.h"
+ #endif
+ 
+@@ -64,6 +70,33 @@ void UpdateSandboxOptionsForGpu(
+       break;
+   }
+ }
++
++// Permissions needed by Vulkan drivers after the sandbox is engaged, not
++// granted by content::FilePermissionsForGpu() on non-ChromeOS Linux:
++// - DRM render nodes, opened read-write by vkCreateDevice() (e.g. Mesa ANV
++//   anv_CreateDevice()).
++// - The render nodes' sysfs directories, read by libdrm to identify devices.
++// - amdgpu.ids, read by libdrm_amdgpu to name AMD GPUs.
++void AddVulkanDriverPermissions(
++    std::vector<sandbox::syscall_broker::BrokerFilePermission>& permissions) {
++  base::FileEnumerator enumerator(base::FilePath("/dev/dri/"),
++                                  /*recursive=*/false,
++                                  base::FileEnumerator::FILES, "renderD*");
++  for (base::FilePath path = enumerator.Next(); !path.empty();
++       path = enumerator.Next()) {
++    permissions.push_back(
++        sandbox::syscall_broker::BrokerFilePermission::ReadWrite(path.value()));
++    struct stat st;
++    if (stat(path.value().c_str(), &st) == 0) {
++      permissions.push_back(
++          sandbox::syscall_broker::BrokerFilePermission::ReadOnlyRecursive(
++              base::StringPrintf("/sys/dev/char/%u:%u/", major(st.st_rdev),
++                                 minor(st.st_rdev))));
++    }
++  }
++  permissions.push_back(sandbox::syscall_broker::BrokerFilePermission::ReadOnly(
++      "/usr/share/libdrm/amdgpu.ids"));
++}
+ #endif
+ 
+ #if !BUILDFLAG(IS_FUCHSIA) && \
+@@ -97,9 +130,13 @@ bool ShouldWarmDrivers() {
+ #endif
+ }
+ 
++bool g_pre_sandbox_init_called = false;
++
+ }  // namespace
+ 
+ bool PreSandboxInit() {
++  g_pre_sandbox_init_called = true;
++
+ #if BUILDFLAG(ENABLE_ML_INTERNAL)
+   // Ensure the library is loaded before the sandbox is initialized.
+   if (!ml::ChromeML::Get()) {
+@@ -149,11 +186,25 @@ bool PreSandboxInit() {
+         }
+       }
+     }
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++    // Pin the Vulkan loader selected by Dawn. Must run while `instance` is in
++    // scope: it holds the loader via VulkanInstance::mVulkanLib, dlopen()ed
++    // with RTLD_NOW and dlclose()d on destruction
++    // (third_party/dawn/src/dawn/common/DynamicLib.cpp). RTLD_NOLOAD finds it
++    // by SONAME without loading anything; RTLD_NODELETE keeps it loaded after
++    // `instance` is destroyed, so later dlopen("libvulkan.so.1") calls (e.g.
++    // content::LoadLibrariesForGpu()) reuse it instead of loading another copy.
++    dlopen("libvulkan.so.1", RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
++#endif
+ #endif
+   }
+   return true;
+ }
+ 
++bool WasPreSandboxInitCalled() {
++  return g_pre_sandbox_init_called;
++}
++
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ void AddSandboxLinuxOptions(sandbox::policy::SandboxLinux::Options& options) {
+   // Make sure any necessary vendor-specific options are set.
+@@ -163,6 +214,18 @@ void AddSandboxLinuxOptions(sandbox::policy::SandboxLinux::Options& options) {
+   for (const auto& gpu : info.secondary_gpus) {
+     UpdateSandboxOptionsForGpu(gpu, options);
+   }
++
++  // PreSandboxInit() loads GPU drivers which can open directories and leave
++  // background worker threads running. Skip checking for open directories which
++  // is only needed for the chroot layer.
++  options.check_for_open_directories = false;
++
++  if (base::FeatureList::IsEnabled(
++          sandbox::policy::features::
++              kOnDeviceModelExecutionMultiThreadedSandbox)) {
++    // Allow threads during sandbox init. Seccomp-BPF will be applied via TSYNC.
++    options.allow_threads_during_sandbox_init = true;
++  }
+ }
+ 
+ bool PreSandboxHook(sandbox::policy::SandboxLinux::Options options) {
+@@ -171,10 +234,24 @@ bool PreSandboxHook(sandbox::policy::SandboxLinux::Options options) {
+   file_permissions.push_back(
+       sandbox::syscall_broker::BrokerFilePermission::ReadOnly(
+           "/sys/devices/system/cpu/online"));
++  AddVulkanDriverPermissions(file_permissions);
+ 
+   sandbox::policy::SandboxLinux::GetInstance()->StartBrokerProcess(
+       content::CommandSetForGPU(options), file_permissions, options);
+ 
++  // Now that the broker process has been forked from a single-threaded process,
++  // warm drivers and load internal libraries. Any threads spawned here will be
++  // synchronized and covered when StartSeccompBPF() applies the Seccomp-BPF
++  // filter via TSYNC immediately following this hook.
++  //
++  // Must run before content::LoadLibrariesForGpu(), whose
++  // dlopen("libvulkan.so.1") would otherwise load a loader other than Dawn's
++  // (e.g. the system one in non-component builds). Dawn would then load
++  // "<module_dir>/libvulkan.so.1" as a second copy.
++  if (!PreSandboxInit()) {
++    return false;
++  }
++
+   if (!content::LoadLibrariesForGpu(options)) {
+     return false;
+   }
+diff --git a/content/utility/on_device_model/on_device_model_sandbox_init.h b/content/utility/on_device_model/on_device_model_sandbox_init.h
+index 3d2b1d382921431e583633cd25e049dc032a2927..83be46b73d0efe8bbfe7031333350805805dcad0 100644
+--- a/content/utility/on_device_model/on_device_model_sandbox_init.h
++++ b/content/utility/on_device_model/on_device_model_sandbox_init.h
+@@ -13,11 +13,25 @@
+ 
+ namespace on_device_model {
+ 
+-// Must be called in the service's process before sandbox initialization.
+-// These are defined separately in pre_sandbox_init.cc for explicit security
+-// review coverage.
++// This file and the corresponding .cc file require a review from Linux sandbox
++// owners.
++
++// Must be called in the service's process before the sandbox policy is engaged.
++//
++// On non-Linux platforms, this is called from UtilityMain() prior to sandbox
++// initialization.
++// On Linux/ChromeOS, this is called from PreSandboxHook() after starting the
++// syscall broker process while the process is still single-threaded, avoiding
++// fork() in a multi-threaded process.
+ [[nodiscard]] bool PreSandboxInit();
+ 
++// Returns true if PreSandboxInit() has been called. Since PreSandboxInit() is
++// called in different locations depending on the platform (e.g. from
++// UtilityMain() on non-Linux platforms, and from PreSandboxHook() on
++// Linux/ChromeOS), this is used to confirm that it has been called, no matter
++// the platform, when entering the service's main function.
++bool WasPreSandboxInitCalled();
++
+ // Must be called in the service's process after the run loop finished.
+ [[nodiscard]] bool Shutdown();
+ 
+diff --git a/content/utility/services.cc b/content/utility/services.cc
+index 65752f4b781cc06d291835b0843b6abb6373a80c..6aa11bf1dfaf781c151bfb0e18c37eae8817d4bf 100644
+--- a/content/utility/services.cc
++++ b/content/utility/services.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "content/utility/on_device_model/on_device_model_sandbox_init.h"
+ #include "content/utility/services.h"
+ 
+ #include <utility>
+@@ -46,6 +47,12 @@
+ #include "sandbox/policy/sandbox.h"
+ #endif
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#include "sandbox/policy/features.h"
++#include "sandbox/policy/linux/sandbox_linux.h"
++#include "sandbox/policy/switches.h"
++#endif
++
+ #if BUILDFLAG(ENABLE_LIBRARY_CDMS)
+ #include "media/cdm/cdm_adapter_factory.h"                   // nogncheck
+ #include "media/mojo/mojom/cdm_service.mojom.h"              // nogncheck
+@@ -345,6 +352,23 @@ auto RunVideoCapture(
+ auto RunOnDeviceModel(
+     mojo::PendingReceiver<on_device_model::mojom::OnDeviceModelService>
+         receiver) {
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          sandbox::policy::switches::kNoSandbox)) {
++    CHECK(on_device_model::WasPreSandboxInitCalled());
++
++    // Sandbox must have been properly initialized (see crbug.com/499278708).
++    auto* sandbox_linux = sandbox::policy::SandboxLinux::GetInstance();
++    if (sandbox_linux->seccomp_bpf_supported() &&
++        base::FeatureList::IsEnabled(
++            sandbox::policy::features::
++                kOnDeviceModelExecutionMultiThreadedSandbox)) {
++      CHECK(sandbox_linux->seccomp_bpf_started());
++    }
++  }
++#else
++  CHECK(on_device_model::WasPreSandboxInitCalled());
++#endif
+   return on_device_model::OnDeviceModelService::Create(std::move(receiver));
+ }
+ 
+diff --git a/content/utility/utility_main.cc b/content/utility/utility_main.cc
+index 3eb18f885a6d2051d517def6d06a09f02c00069f..518ba4cb3da58365f96de7966bc3f9ead63ec1ed 100644
+--- a/content/utility/utility_main.cc
++++ b/content/utility/utility_main.cc
+@@ -289,9 +289,15 @@ int UtilityMain(MainFunctionParams parameters) {
+     }
+   }
+ 
++  // On Linux and ChromeOS, `PreSandboxInit()` is deferred to `PreSandboxHook()`
++  // so the broker process can be safely forked before driver warming spawns
++  // threads. Any threads spawned by `PreSandboxInit()` are then covered by
++  // Seccomp-BPF via TSYNC.
++#if !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
+   if (utility_sub_type == on_device_model::mojom::OnDeviceModelService::Name_) {
+     CHECK(on_device_model::PreSandboxInit());
+   }
++#endif
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ 
+@@ -316,6 +322,10 @@ int UtilityMain(MainFunctionParams parameters) {
+   auto sandbox_type =
+       sandbox::policy::SandboxTypeFromCommandLine(*parameters.command_line);
+   sandbox::policy::SandboxLinux::Options sandbox_options;
++  // Set a default before the switch below, so that per-sandbox code (e.g.
++  // on_device_model::AddSandboxLinuxOptions) can refine it.
++  sandbox_options.use_amd_specific_policies =
++      ShouldUseAmdGpuPolicy(sandbox_type);
+   sandbox::policy::SandboxLinux::PreSandboxHook pre_sandbox_hook;
+   switch (sandbox_type) {
+     case sandbox::mojom::Sandbox::kNetwork:
+@@ -389,8 +399,6 @@ int UtilityMain(MainFunctionParams parameters) {
+   }
+   if (!sandbox::policy::IsUnsandboxedSandboxType(sandbox_type) &&
+       (parameters.zygote_child || !pre_sandbox_hook.is_null())) {
+-    sandbox_options.use_amd_specific_policies =
+-        ShouldUseAmdGpuPolicy(sandbox_type);
+     sandbox::policy::Sandbox::Initialize(
+         sandbox_type, std::move(pre_sandbox_hook), sandbox_options);
+   }
+diff --git a/sandbox/policy/features.cc b/sandbox/policy/features.cc
+index c617034ea7b249651bbdd05af5c559090591a542..6a60d6c2b6dc86f44f9e993c6fcc786c2a7d865d 100644
+--- a/sandbox/policy/features.cc
++++ b/sandbox/policy/features.cc
+@@ -32,6 +32,8 @@ BASE_FEATURE(kNetworkServiceSyscallFilter, base::FEATURE_ENABLED_BY_DEFAULT);
+ // is disabled, a file path allowlist will still be applied, but the policy will
+ // allow everything.
+ BASE_FEATURE(kNetworkServiceFileAllowlist, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kOnDeviceModelExecutionMultiThreadedSandbox,
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ #endif  // !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_FUCHSIA)
+ 
+diff --git a/sandbox/policy/features.h b/sandbox/policy/features.h
+index b0594c19773a00efd7123c2ed5a3872f5c7a6173..3f907118f0c66bd1ef904df9a34a1899456c6af2 100644
+--- a/sandbox/policy/features.h
++++ b/sandbox/policy/features.h
+@@ -20,6 +20,11 @@ SANDBOX_POLICY_EXPORT BASE_DECLARE_FEATURE(kNetworkServiceSandbox);
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ SANDBOX_POLICY_EXPORT BASE_DECLARE_FEATURE(kNetworkServiceSyscallFilter);
+ SANDBOX_POLICY_EXPORT BASE_DECLARE_FEATURE(kNetworkServiceFileAllowlist);
++// Gating multi-threaded sandbox initialization for OnDeviceModelExecution with
++// a feature allows experiments to detect issues in the field, and disabling if
++// such issues are found.
++SANDBOX_POLICY_EXPORT BASE_DECLARE_FEATURE(
++    kOnDeviceModelExecutionMultiThreadedSandbox);
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ 
+ #endif
+diff --git a/sandbox/policy/linux/bpf_gpu_policy_linux.cc b/sandbox/policy/linux/bpf_gpu_policy_linux.cc
+index 5725da248d2aa80cde98262b3690dadf3e837d6f..a68c4f9047bfc4190c95cb64359ee25279a3b297 100644
+--- a/sandbox/policy/linux/bpf_gpu_policy_linux.cc
++++ b/sandbox/policy/linux/bpf_gpu_policy_linux.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <errno.h>
+ #include <fcntl.h>
++#include <sched.h>
+ #include <sys/socket.h>
+ #include <sys/types.h>
+ #include <unistd.h>
+@@ -23,6 +24,7 @@
+ 
+ using sandbox::bpf_dsl::AllOf;
+ using sandbox::bpf_dsl::Allow;
++using sandbox::bpf_dsl::AnyOf;
+ using sandbox::bpf_dsl::Arg;
+ using sandbox::bpf_dsl::BoolExpr;
+ using sandbox::bpf_dsl::Error;
+@@ -104,6 +106,17 @@ ResultExpr GpuProcessPolicy::EvaluateSyscall(int sysno) const {
+       return Allow();
+     case __NR_sched_setaffinity:
+       return RestrictSchedTarget(GetPolicyPid(), sysno);
++    case __NR_sched_setscheduler: {
++      // Mesa drivers call pthread_setschedparam(SCHED_BATCH) on other threads
++      // (e.g. shader compiler threads created by util_queue during
++      // vkCreateComputePipelines()), which RestrictSchedTarget() rejects.
++      // Allow switching any thread to a non-realtime policy.
++      const Arg<int> policy(1);
++      return If(AnyOf(policy == SCHED_OTHER, policy == SCHED_BATCH,
++                      policy == SCHED_IDLE),
++                Allow())
++          .Else(RestrictSchedTarget(GetPolicyPid(), sysno));
++    }
+     case __NR_prlimit64:
+       return RestrictPrlimit64(GetPolicyPid());
+     case __NR_memfd_create:
+diff --git a/sandbox/policy/linux/sandbox_linux.cc b/sandbox/policy/linux/sandbox_linux.cc
+index 7e1dfcd1732a7fa15450f9a17de17ebcbc256e3e..12f64e925a30c09f1c88d3538a42780577c0f88b 100644
+--- a/sandbox/policy/linux/sandbox_linux.cc
++++ b/sandbox/policy/linux/sandbox_linux.cc
+@@ -86,22 +86,6 @@ bool IsRunningTSAN() {
+ #endif
+ }
+ 
+-// In processes which must bring up GPU drivers before sandbox initialization,
+-// we can't ensure that other threads won't be running already.
+-bool ShouldAllowThreadsDuringSandboxInit(const std::string& process_type,
+-                                         sandbox::mojom::Sandbox sandbox_type) {
+-  if (process_type == switches::kGpuProcess) {
+-    return true;
+-  }
+-
+-  if (process_type == switches::kUtilityProcess &&
+-      sandbox_type == sandbox::mojom::Sandbox::kOnDeviceModelExecution) {
+-    return true;
+-  }
+-
+-  return false;
+-}
+-
+ // Get a file descriptor to /proc. Either duplicate |proc_fd| or try to open
+ // it by using the filesystem directly.
+ // TODO(jln): get rid of this ugly interface.
+@@ -362,9 +346,9 @@ bool SandboxLinux::InitializeSandbox(sandbox::mojom::Sandbox sandbox_type,
+ 
+   const bool has_threads = !IsSingleThreaded();
+ 
+-  // For now, restrict the |options.allow_threads_during_sandbox_init| option to
+-  // the GPU process
+-  DCHECK(process_type == switches::kGpuProcess ||
++  // The `options.allow_threads_during_sandbox_init` option is only used for
++  // the on-device model execution process.
++  DCHECK(sandbox_type == sandbox::mojom::Sandbox::kOnDeviceModelExecution ||
+          !options.allow_threads_during_sandbox_init);
+   if (has_threads && !options.allow_threads_during_sandbox_init) {
+     std::string error_message =
+@@ -375,18 +359,35 @@ bool SandboxLinux::InitializeSandbox(sandbox::mojom::Sandbox sandbox_type,
+     if (IsRunningTSAN())
+       return false;
+ 
+-    // Only a few specific processes are allowed to call InitializeSandbox()
+-    // with multiple threads running.
+-    bool sandbox_failure_fatal =
+-        !ShouldAllowThreadsDuringSandboxInit(process_type, sandbox_type);
+-    // This can be disabled with the '--gpu-sandbox-failures-fatal' flag.
+-    // Setting the flag with no value or any value different than 'yes' or 'no'
+-    // is equal to setting '--gpu-sandbox-failures-fatal=yes'.
+-    if (process_type == switches::kGpuProcess &&
+-        command_line->HasSwitch(switches::kGpuSandboxFailuresFatal)) {
+-      const std::string switch_value =
+-          command_line->GetSwitchValueASCII(switches::kGpuSandboxFailuresFatal);
+-      sandbox_failure_fatal = switch_value != "no";
++    bool sandbox_failure_fatal = true;
++    if (process_type == switches::kGpuProcess) {
++      // In the GPU process, bringing up GPU drivers before sandbox
++      // initialization may leave background worker threads running. By default,
++      // this causes InitializeSandbox() to fail non-fatally and skip
++      // seccomp-BPF.
++      //
++      // However, failures can be made fatal using
++      // '--gpu-sandbox-failures-fatal'. Passing the switch without a value (or
++      // with any value other than 'no') makes failures fatal. Passing
++      // '--gpu-sandbox-failures-fatal=no' keeps them non-fatal.
++      const bool switch_is_set_and_not_no =
++          command_line->HasSwitch(switches::kGpuSandboxFailuresFatal) &&
++          command_line->GetSwitchValueASCII(
++              switches::kGpuSandboxFailuresFatal) != "no";
++      if (switch_is_set_and_not_no) {
++        sandbox_failure_fatal = true;
++      } else {
++        sandbox_failure_fatal = false;
++      }
++    } else if (process_type == switches::kUtilityProcess &&
++               sandbox_type ==
++                   sandbox::mojom::Sandbox::kOnDeviceModelExecution) {
++      // When multithreaded sandbox initialization is disabled for on-device
++      // model execution, multiple threads cause sandbox initialization to fail
++      // non-fatally and skip seccomp-BPF.
++      CHECK(!base::FeatureList::IsEnabled(
++          features::kOnDeviceModelExecutionMultiThreadedSandbox));
++      sandbox_failure_fatal = false;
+     }
+ 
+     if (sandbox_failure_fatal && !IsUnsandboxedSandboxType(sandbox_type)) {
+diff --git a/sandbox/policy/linux/sandbox_linux.h b/sandbox/policy/linux/sandbox_linux.h
+index 76e20d21b71d37ebb458300b17012bc842801b0e..33e40cd2f891d3e9edf38d2797a5e7c357fdb5dc 100644
+--- a/sandbox/policy/linux/sandbox_linux.h
++++ b/sandbox/policy/linux/sandbox_linux.h
+@@ -183,6 +183,10 @@ class SANDBOX_POLICY_EXPORT SandboxLinux {
+   // of threads cannot be determined.
+   bool IsSingleThreaded() const;
+ 
++  // We must have been pre-initialized before using these.
++  bool seccomp_bpf_supported() const;
++  bool seccomp_bpf_with_tsync_supported() const;
++
+   // Returns true if we started Seccomp BPF.
+   bool seccomp_bpf_started() const;
+ 
+@@ -248,10 +252,6 @@ class SANDBOX_POLICY_EXPORT SandboxLinux {
+   SandboxLinux();
+   ~SandboxLinux();
+ 
+-  // We must have been pre_initialized_ before using these.
+-  bool seccomp_bpf_supported() const;
+-  bool seccomp_bpf_with_tsync_supported() const;
+-
+   // Returns true if it can be determined that the current process has open
+   // directories that are not managed by the SandboxLinux class. This would
+   // be a vulnerability as it would allow to bypass the setuid sandbox.

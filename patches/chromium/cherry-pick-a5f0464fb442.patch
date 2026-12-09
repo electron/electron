@@ -1,0 +1,1551 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonathan Ross <jonross@chromium.org>
+Date: Mon, 9 Nov 2026 08:59:41 -0800
+Subject: gpu: Fix cleared state tracking in CompoundImageBacking
+
+A CompoundImageBacking created from shared memory starts out cleared,
+but its lazily allocated GPU backing does not. Copying the compound
+cleared state onto that new backing let the GLES2 passthrough decoder
+bind it as cleared before any upload.
+
+- Only copy the cleared state to a new GPU backing if the latest
+  content is already on the GPU.
+- Add IsBackingCleared() and use it in EnsureClear(), which now fails
+  closed: DoCreateAndTexStorage2DSharedImageINTERNAL stops instead of
+  binding an uninitialized texture.
+- Validate readback parameters before ProduceSkia(), so invalid
+  readbacks don't allocate a GPU backing.
+- D3D: mark backings cleared after UploadFromMemory(), and wait until a
+  multiplanar texture is initialized before beginning Dawn access.
+
+Bug: 573265737, 577359426
+Change-Id: Iaf2e5071377ee9e42b77094543bab75a12c736d1
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8641617
+Reviewed-by: vikas soni <vikassoni@chromium.org>
+Commit-Queue: Jonathan Ross <jonross@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1739232}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8641617
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8772506
+  https://chromium-review.googlesource.com/c/chromium/src/+/8773442
+  https://chromium-review.googlesource.com/c/chromium/src/+/8774402
+  https://chromium-review.googlesource.com/c/chromium/src/+/8859119
+
+Electron adaptation notes (44-x-y): Main variant (8641617) used; all
+four branch variants on Gerrit (8772506, 8774402, 8773442, 8859119) are
+unmerged drafts whose patches contain embedded conflict markers and were
+unusable. Adaptations: (1) gles2_cmd_decoder_passthrough.cc
+EnsureClear(): the IsBackingCleared() early-return,
+ensure_decoder_context_current lambda and the read-access path for a
+logically-cleared-but-GPU-uncleared CompoundImageBacking merged
+verbatim; the inner clear block keeps the branch's single-texture path
+(no GL_TEXTURE_2D_ARRAY/array_layers() loop on 44-x-y) re-indented into
+upstream's de-nested layout. (2) raster_decoder.cc
+DoReadbackYUVImagePixelsINTERNAL(): 44-x-y still performs the YUV
+readback inline (no CopySharedImageHelper::ReadPixelsYUV), so the late
+ProduceSkiaFromClientMailbox() call was inserted directly before the
+inline BeginScopedReadAccess(), after all argument/shared-memory checks,
+as upstream intends. (3) raster_decoder.cc DoBeginRasterCHROMIUM(): kept
+the branch's RawDraw-aware code (ProduceRaster()/ProduceSkia() on a
+local Mailbox) instead of upstream's ProduceSkiaFromClientMailbox()
+refactor, because shared_image_ is null on the RawDraw path and
+upstream's shared_image_->mailbox() would dereference it; this hunk was
+a pure refactor with no security semantics. doers.cc,
+compound_image_backing.{cc,h}, shared_image_representation.{cc,h} and
+d3d_image_backing.{cc,h} applied verbatim. Tests: took only this CL's
+added lines in raster_decoder_unittest.cc and
+compound_image_backing_unittest.cc (the 3-way merge pulled in unrelated
+upstream pre-image tests such as
+CreateTestContextState/DynamicAllocationAndContentSyncHistograms, which
+were not added).
+
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+index 62230cd9cdb23c16a13dbeba49679410c8ca5a72..aaf01ae7f6f939a6957ed2e7478b15d4c3ec1c3f 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+@@ -720,91 +720,124 @@ void PassthroughResources::SharedImageData::EnsureClear(
+   // To avoid unnessary overhead we don't enable robust initialization on shared
+   // gl context where all shared images are created, so we clear image here if
+   // necessary.
+-  if (!representation_->IsCleared()) {
+-    // Move any pending errors into the decoder's error state so that only
+-    // errors raised while clearing are checked below.
+-    impl->FlushErrors();
+-    if (impl->WasContextLost()) {
+-      return;
++  if (representation_->IsCleared() && representation_->IsBackingCleared()) {
++    return;
++  }
++
++  // Beginning access can make another context current, e.g. while creating or
++  // syncing a GPU backing, and restoring the decoder's context can fail. Lose
++  // the context instead of making GL calls on the wrong one.
++  auto ensure_decoder_context_current = [impl]() {
++    if (impl->IsDecoderContextCurrent()) {
++      return true;
+     }
++    impl->MarkContextLost(error::kMakeCurrentFailed);
++    return false;
++  };
++  if (!ensure_decoder_context_current()) {
++    return;
++  }
+ 
+-    bool all_layers_cleared = true;
+-    {
+-      // Allow uncleared access as we're going to clear the image.
+-      auto scoped_access = representation_->BeginScopedAccess(
+-          GL_SHARED_IMAGE_ACCESS_MODE_READWRITE_CHROMIUM,
+-          SharedImageRepresentation::AllowUnclearedAccess::kYes);
++  // Move any pending errors into the decoder's error state so that only
++  // errors raised while clearing are checked below.
++  impl->FlushErrors();
++  if (impl->WasContextLost()) {
++    return;
++  }
+ 
+-      if (!scoped_access) {
+-        impl->FlushErrors();
+-        return;
+-      }
++  if (representation_->IsCleared()) {
++    // The CompoundImageBacking is logically cleared (e.g., via a
++    // SharedMemoryImageBacking), but its underlying GPU backing has not yet had
++    // the initial pixels uploaded. Trigger a read access to perform the upload.
++    auto scoped_access = representation_->BeginScopedAccess(
++        GL_SHARED_IMAGE_ACCESS_MODE_READ_CHROMIUM,
++        SharedImageRepresentation::AllowUnclearedAccess::kYes);
++    if (!ensure_decoder_context_current()) {
++      return;
++    }
++    impl->FlushErrors();
++    return;
++  }
+ 
+-      auto texture = representation_->GetTexturePassthrough();
+-      const bool use_oes_draw_buffers_indexed =
+-          impl->features().oes_draw_buffers_indexed;
+-      bool has_rasterizer_discard =
+-          impl->GetFeatureInfo()->gl_version_info().IsAtLeastGLES(3, 0);
+-
+-      // Back up all state we are about to change.
+-      gl::GLApi* api = impl->api();
+-      GLES2DecoderPassthroughImpl::ScopedPixelLocalStorageInterrupt
+-          scoped_pls_interrupt(impl);
+-      ScopedFramebufferBindingReset fbo_reset(
+-          api, false /* supports_seperate_fbo_bindings */);
+-      ScopedTextureBindingReset texture_reset(api, texture->target());
+-      ScopedClearColorReset clear_color_reset(api);
+-      ScopedColorMaskZeroReset color_mask_reset(api,
+-                                                use_oes_draw_buffers_indexed);
+-      ScopedScissorTestReset scissor_test_reset(api);
+-      ScopedRasterizerDiscardReset rasterizer_discard_reset(
+-          api, has_rasterizer_discard);
+-
+-      // Generate a new framebuffer and bind the shared image's uncleared
+-      // texture to it.
+-      GLuint fbo = 0;
+-      api->glGenFramebuffersEXTFn(1, &fbo);
+-      api->glBindFramebufferEXTFn(GL_FRAMEBUFFER, fbo);
+-      api->glBindTextureFn(texture->target(), texture->service_id());
+-
+-      // Clear the bound framebuffer.
+-      api->glClearColorFn(0, 0, 0, 0);
+-      if (use_oes_draw_buffers_indexed) {
+-        api->glColorMaskiOESFn(0, true, true, true, true);
+-      } else {
+-        api->glColorMaskFn(true, true, true, true);
+-      }
+-      api->glDisableFn(GL_SCISSOR_TEST);
+-      if (has_rasterizer_discard) {
+-        api->glDisableFn(GL_RASTERIZER_DISCARD);
+-      }
++  bool all_layers_cleared = true;
++  {
++    // Allow uncleared access as we're going to clear the image.
++    auto scoped_access = representation_->BeginScopedAccess(
++        GL_SHARED_IMAGE_ACCESS_MODE_READWRITE_CHROMIUM,
++        SharedImageRepresentation::AllowUnclearedAccess::kYes);
++    if (!ensure_decoder_context_current()) {
++      return;
++    }
+ 
+-      api->glFramebufferTexture2DEXTFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+-                                       texture->target(), texture->service_id(),
+-                                       0);
+-      if (api->glCheckFramebufferStatusEXTFn(GL_FRAMEBUFFER) !=
+-          GL_FRAMEBUFFER_COMPLETE) {
+-        all_layers_cleared = false;
+-      } else {
+-        api->glClearFn(GL_COLOR_BUFFER_BIT);
+-      }
+-      api->glFramebufferTexture2DEXTFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+-                                       texture->target(), 0, 0);
++    if (!scoped_access) {
++      impl->FlushErrors();
++      return;
++    }
+ 
+-      // Delete the generated framebuffer before restoring bindings.
+-      api->glDeleteFramebuffersEXTFn(1, &fbo);
++    auto texture = representation_->GetTexturePassthrough();
++    const bool use_oes_draw_buffers_indexed =
++        impl->features().oes_draw_buffers_indexed;
++    bool has_rasterizer_discard =
++        impl->GetFeatureInfo()->gl_version_info().IsAtLeastGLES(3, 0);
++
++    // Back up all state we are about to change.
++    gl::GLApi* api = impl->api();
++    GLES2DecoderPassthroughImpl::ScopedPixelLocalStorageInterrupt
++        scoped_pls_interrupt(impl);
++    ScopedFramebufferBindingReset fbo_reset(
++        api, false /* supports_seperate_fbo_bindings */);
++    ScopedTextureBindingReset texture_reset(api, texture->target());
++    ScopedClearColorReset clear_color_reset(api);
++    ScopedColorMaskZeroReset color_mask_reset(api,
++                                              use_oes_draw_buffers_indexed);
++    ScopedScissorTestReset scissor_test_reset(api);
++    ScopedRasterizerDiscardReset rasterizer_discard_reset(
++        api, has_rasterizer_discard);
++
++    // Generate a new framebuffer and bind the shared image's uncleared
++    // texture to it.
++    GLuint fbo = 0;
++    api->glGenFramebuffersEXTFn(1, &fbo);
++    api->glBindFramebufferEXTFn(GL_FRAMEBUFFER, fbo);
++    api->glBindTextureFn(texture->target(), texture->service_id());
++
++    // Clear the bound framebuffer.
++    api->glClearColorFn(0, 0, 0, 0);
++    if (use_oes_draw_buffers_indexed) {
++      api->glColorMaskiOESFn(0, true, true, true, true);
++    } else {
++      api->glColorMaskFn(true, true, true, true);
++    }
++    api->glDisableFn(GL_SCISSOR_TEST);
++    if (has_rasterizer_discard) {
++      api->glDisableFn(GL_RASTERIZER_DISCARD);
+     }
+ 
+-    // Don't mark the image cleared if the driver reported an error. Errors
+-    // remain in the decoder's error state for the client.
+-    if (impl->FlushErrors() || impl->WasContextLost()) {
++    api->glFramebufferTexture2DEXTFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                                     texture->target(), texture->service_id(),
++                                     0);
++    if (api->glCheckFramebufferStatusEXTFn(GL_FRAMEBUFFER) !=
++        GL_FRAMEBUFFER_COMPLETE) {
+       all_layers_cleared = false;
++    } else {
++      api->glClearFn(GL_COLOR_BUFFER_BIT);
+     }
++    api->glFramebufferTexture2DEXTFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                                     texture->target(), 0, 0);
+ 
+-    if (all_layers_cleared) {
+-      // Mark the shared image as cleared.
+-      representation_->SetCleared();
+-    }
++    // Delete the generated framebuffer before restoring bindings.
++    api->glDeleteFramebuffersEXTFn(1, &fbo);
++  }
++
++  // Don't mark the image cleared if the driver reported an error. Errors
++  // remain in the decoder's error state for the client.
++  if (impl->FlushErrors() || impl->WasContextLost()) {
++    all_layers_cleared = false;
++  }
++
++  if (all_layers_cleared) {
++    // Mark the shared image as cleared.
++    representation_->SetCleared();
+   }
+ }
+ 
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+index 0561e3e738d4eb97d2dca8c894b66515dcf65f49..cd3d5498a34b2268241162f40e92901cb55f1a8c 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+@@ -4804,7 +4804,8 @@ GLES2DecoderPassthroughImpl::DoCreateAndTexStorage2DSharedImageINTERNAL(
+ 
+   PassthroughResources::SharedImageData shared_image_data(
+       this, std::move(shared_image));
+-  if (!shared_image_data.representation()->IsCleared() &&
++  if ((!shared_image_data.representation()->IsCleared() ||
++       !shared_image_data.representation()->IsBackingCleared()) &&
+       base::FeatureList::IsEnabled(kRejectUnclearedSharedImageOnClearFailure)) {
+     // Create a placeholder texture (see http://crbug.com/472465 and
+     // http://crbug.com/851878) and do not expose the uncleared shared image.
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
+index 0a1b142fab6792d3a0218c5ea39e5bbdf65bed82..af88bd38238c461fdfa8304b2d0fd136ae9e1895 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
+@@ -15,6 +15,10 @@
+ #include "gpu/command_buffer/common/shared_image_usage.h"
+ #include "gpu/command_buffer/service/gles2_cmd_decoder.h"
+ #include "gpu/command_buffer/service/gles2_cmd_decoder_unittest.h"
++#include "gpu/command_buffer/service/shared_image/compound_image_backing.h"
++#include "gpu/command_buffer/service/shared_image/cpu_readback_upload_copy_strategy.h"
++#include "gpu/command_buffer/service/shared_image/shared_image_backing_factory.h"
++#include "gpu/command_buffer/service/shared_image/shared_image_copy_manager.h"
+ #include "gpu/command_buffer/service/shared_image/shared_image_format_service_utils.h"
+ #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
+ #include "gpu/command_buffer/service/shared_image/test_image_backing.h"
+@@ -104,6 +108,106 @@ class GLErrorOnAccessTestImageBacking : public TestImageBacking {
+   }
+ };
+ 
++// Representation whose outer container reports cleared while its underlying
++// GL texture backing remains uncleared until first access syncs it.
++class DeferredSyncPassthroughRepresentation
++    : public GLTexturePassthroughImageRepresentation {
++ public:
++  DeferredSyncPassthroughRepresentation(
++      SharedImageManager* manager,
++      SharedImageBacking* backing,
++      MemoryTypeTracker* tracker,
++      std::unique_ptr<GLTexturePassthroughImageRepresentation> inner)
++      : GLTexturePassthroughImageRepresentation(manager, backing, tracker),
++        inner_(std::move(inner)) {}
++
++  const scoped_refptr<TexturePassthrough>& GetTexturePassthrough(
++      size_t plane_index) override {
++    return inner_->GetTexturePassthrough(plane_index);
++  }
++  gfx::Rect ClearedRect() const override { return gfx::Rect(size()); }
++  bool IsBackingCleared() const override { return inner_->IsBackingCleared(); }
++  bool BeginAccess(GLenum mode) override {
++    inner_access_ = inner_->BeginScopedAccess(
++        mode, SharedImageRepresentation::AllowUnclearedAccess::kYes);
++    if (!inner_access_) {
++      return false;
++    }
++    inner_->SetCleared();
++    return true;
++  }
++  void EndAccess() override { inner_access_.reset(); }
++
++ private:
++  std::unique_ptr<GLTexturePassthroughImageRepresentation> inner_;
++  std::unique_ptr<GLTexturePassthroughImageRepresentation::ScopedAccess>
++      inner_access_;
++};
++
++class DeferredSyncTestImageBacking : public TestImageBacking {
++ public:
++  using TestImageBacking::TestImageBacking;
++
++ protected:
++  std::unique_ptr<GLTexturePassthroughImageRepresentation>
++  ProduceGLTexturePassthrough(SharedImageManager* manager,
++                              MemoryTypeTracker* tracker) override {
++    return std::make_unique<DeferredSyncPassthroughRepresentation>(
++        manager, this, tracker,
++        TestImageBacking::ProduceGLTexturePassthrough(manager, tracker));
++  }
++};
++
++class TestPassthroughBackingFactory : public SharedImageBackingFactory {
++ public:
++  TestPassthroughBackingFactory() : SharedImageBackingFactory(kUsageAll) {}
++
++  std::unique_ptr<SharedImageBacking> CreateSharedImage(
++      const Mailbox& mailbox,
++      const SharedImageInfo& si_info,
++      SurfaceHandle surface_handle,
++      bool is_thread_safe) override {
++    auto backing = AllocateTextureAndCreateSharedImage(
++        mailbox, si_info.format, si_info.size, si_info.color_space,
++        si_info.surface_origin, si_info.alpha_type, si_info.usage);
++    last_created_backing_ = backing.get();
++    return backing;
++  }
++  std::unique_ptr<SharedImageBacking> CreateSharedImage(
++      const Mailbox& mailbox,
++      const SharedImageInfo& si_info,
++      bool is_thread_safe,
++      base::span<const uint8_t> pixel_data) override {
++    return nullptr;
++  }
++  std::unique_ptr<SharedImageBacking> CreateSharedImage(
++      const Mailbox& mailbox,
++      const SharedImageInfo& si_info,
++      bool is_thread_safe,
++      gfx::GpuMemoryBufferHandle handle) override {
++    return nullptr;
++  }
++  bool IsSupported(SharedImageUsageSet usage,
++                   viz::SharedImageFormat format,
++                   const gfx::Size& size,
++                   bool thread_safe,
++                   gfx::GpuMemoryBufferType gmb_type,
++                   GrContextType gr_context_type,
++                   base::span<const uint8_t> pixel_data) override {
++    return true;
++  }
++  SharedImageBackingType GetBackingType() override {
++    return SharedImageBackingType::kTest;
++  }
++
++  TestImageBacking* TakeLastCreatedBacking() {
++    return std::exchange(last_created_backing_, nullptr);
++  }
++
++ private:
++  raw_ptr<TestImageBacking> last_created_backing_ = nullptr;
++};
++
+ }  // namespace
+ 
+ TEST_F(GLES2DecoderPassthroughTest, CreateAndTexStorage2DSharedImageCHROMIUM) {
+@@ -174,6 +278,126 @@ TEST_F(GLES2DecoderPassthroughTest,
+   shared_image.reset();
+ }
+ 
++// When a representation's container is logically cleared (e.g. a compound
++// backing with shared memory) but its underlying GL texture backing is not yet
++// cleared, CreateAndTexStorage2DSharedImageCHROMIUM must synchronize and
++// initialize the underlying backing.
++TEST_F(GLES2DecoderPassthroughTest,
++       CreateAndTexStorage2DSharedImageCHROMIUMSyncsUnclearedBacking) {
++  MemoryTypeTracker memory_tracker(nullptr);
++  Mailbox mailbox = Mailbox::Generate();
++  auto backing =
++      AllocateTextureAndCreateSharedImage<DeferredSyncTestImageBacking>(
++          mailbox, viz::SinglePlaneFormat::kRGBA_8888, gfx::Size(10, 10),
++          gfx::ColorSpace(), kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
++          {SHARED_IMAGE_USAGE_GLES2_READ, SHARED_IMAGE_USAGE_GLES2_WRITE});
++  TestImageBacking* backing_ptr = backing.get();
++  EXPECT_FALSE(backing_ptr->IsCleared());
++  std::unique_ptr<SharedImageRepresentationFactoryRef> shared_image =
++      GetSharedImageManager()->Register(std::move(backing), &memory_tracker);
++
++  auto& cmd = *GetImmediateAs<
++      cmds::CreateAndTexStorage2DSharedImageINTERNALImmediate>();
++  cmd.Init(kNewClientId, mailbox.name);
++  EXPECT_EQ(error::kNoError, ExecuteImmediateCmd(cmd, sizeof(mailbox.name)));
++  EXPECT_EQ(GL_NO_ERROR, GetGLError());
++  EXPECT_TRUE(backing_ptr->IsCleared());
++
++  DoDeleteTexture(kNewClientId);
++  shared_image.reset();
++
++  // If read synchronization fails during EnsureClear, the underlying backing
++  // remains uncleared and the client ID must not map to its uninitialized
++  // service_id.
++  Mailbox failing_mailbox = Mailbox::Generate();
++  auto failing_backing =
++      AllocateTextureAndCreateSharedImage<DeferredSyncTestImageBacking>(
++          failing_mailbox, viz::SinglePlaneFormat::kRGBA_8888,
++          gfx::Size(10, 10), gfx::ColorSpace(), kTopLeft_GrSurfaceOrigin,
++          kPremul_SkAlphaType,
++          {SHARED_IMAGE_USAGE_GLES2_READ, SHARED_IMAGE_USAGE_GLES2_WRITE});
++  failing_backing->set_can_access(false);
++  GLuint failing_service_id = failing_backing->service_id();
++  TestImageBacking* failing_backing_ptr = failing_backing.get();
++  EXPECT_FALSE(failing_backing_ptr->IsCleared());
++  std::unique_ptr<SharedImageRepresentationFactoryRef> failing_shared_image =
++      GetSharedImageManager()->Register(std::move(failing_backing),
++                                        &memory_tracker);
++
++  cmd.Init(kNewClientId, failing_mailbox.name);
++  EXPECT_EQ(error::kNoError,
++            ExecuteImmediateCmd(cmd, sizeof(failing_mailbox.name)));
++  EXPECT_EQ(GL_INVALID_OPERATION, GetGLError());
++  EXPECT_EQ(GL_NO_ERROR, GetGLError());
++  EXPECT_FALSE(failing_backing_ptr->IsCleared());
++  uint32_t mapped_service_id = 0;
++  EXPECT_TRUE(GetPassthroughResources()->texture_id_map.GetServiceID(
++      kNewClientId, &mapped_service_id));
++  EXPECT_NE(mapped_service_id, failing_service_id);
++
++  DoDeleteTexture(kNewClientId);
++  failing_shared_image.reset();
++}
++
++// Friend of CompoundImageBacking, for access to its test-only factory.
++class GLES2DecoderPassthroughCompoundImageTest
++    : public GLES2DecoderPassthroughTest {
++ protected:
++  static std::unique_ptr<SharedImageBacking> CreateSharedMemoryCompoundBacking(
++      SharedImageBackingFactory* gpu_backing_factory,
++      scoped_refptr<SharedImageCopyManager> copy_manager,
++      const Mailbox& mailbox,
++      const SharedImageInfo& si_info,
++      gfx::BufferUsage buffer_usage) {
++    return CompoundImageBacking::CreateSharedMemoryForTesting(
++        gpu_backing_factory, std::move(copy_manager), mailbox, si_info,
++        buffer_usage);
++  }
++};
++
++// Importing a shared-memory-backed CompoundImageBacking into the passthrough
++// decoder must synchronize the lazily created GPU backing from shared memory
++// during CreateAndTexStorage2DSharedImageINTERNAL so the texture is initialized
++// even if the client does not call BeginSharedImageAccessDirectCHROMIUM.
++TEST_F(
++    GLES2DecoderPassthroughCompoundImageTest,
++    CreateAndTexStorage2DSharedImageCHROMIUMCompoundImageSynchronizesOnImport) {
++  MemoryTypeTracker memory_tracker(nullptr);
++  TestPassthroughBackingFactory test_factory;
++  auto copy_manager = base::MakeRefCounted<SharedImageCopyManager>();
++  copy_manager->AddStrategy(std::make_unique<CPUReadbackUploadCopyStrategy>());
++
++  Mailbox mailbox = Mailbox::Generate();
++  SharedImageInfo si_info(
++      viz::SinglePlaneFormat::kRGBA_8888, gfx::Size(10, 10), gfx::ColorSpace(),
++      kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
++      {SHARED_IMAGE_USAGE_GLES2_READ, SHARED_IMAGE_USAGE_GLES2_WRITE},
++      "TestLabel");
++  auto compound_backing = CreateSharedMemoryCompoundBacking(
++      &test_factory, std::move(copy_manager), mailbox, si_info,
++      gfx::BufferUsage::SCANOUT_CPU_READ_WRITE);
++  ASSERT_TRUE(compound_backing);
++  EXPECT_TRUE(compound_backing->IsCleared());
++
++  std::unique_ptr<SharedImageRepresentationFactoryRef> shared_image =
++      GetSharedImageManager()->Register(std::move(compound_backing),
++                                        &memory_tracker);
++
++  auto& cmd = *GetImmediateAs<
++      cmds::CreateAndTexStorage2DSharedImageINTERNALImmediate>();
++  cmd.Init(kNewClientId, mailbox.name);
++  EXPECT_EQ(error::kNoError, ExecuteImmediateCmd(cmd, sizeof(mailbox.name)));
++  EXPECT_EQ(GL_NO_ERROR, GetGLError());
++
++  TestImageBacking* gpu_backing = test_factory.TakeLastCreatedBacking();
++  ASSERT_TRUE(gpu_backing);
++  EXPECT_TRUE(gpu_backing->GetUploadFromMemoryCalledAndReset());
++  EXPECT_TRUE(gpu_backing->IsCleared());
++
++  DoDeleteTexture(kNewClientId);
++  shared_image.reset();
++}
++
+ // A GL error raised during the lazy clear of a shared image must leave the
+ // image uncleared, must not bind the uncleared texture to the client ID, and
+ // must report both the clear error and GL_INVALID_OPERATION to the client.
+diff --git a/gpu/command_buffer/service/raster_decoder.cc b/gpu/command_buffer/service/raster_decoder.cc
+index 50fd4f20eecdf478a235c25b6fece085b7b4a948..3f617ec16d8b4f2a5d47e7b13ecd506232a733be 100644
+--- a/gpu/command_buffer/service/raster_decoder.cc
++++ b/gpu/command_buffer/service/raster_decoder.cc
+@@ -758,6 +758,15 @@ class RasterDecoderImpl final : public RasterDecoder,
+                                         GLuint v_stride,
+                                         const volatile GLbyte* mailbox);
+ 
++  // Produces the Skia representation of the shared image named by the
++  // client-provided `mailbox`. If there is no such shared image, sets `error`
++  // with `error_message` for `function_name` and returns nullptr.
++  std::unique_ptr<SkiaImageRepresentation> ProduceSkiaFromClientMailbox(
++      const volatile GLbyte* mailbox,
++      const char* function_name,
++      GLenum error,
++      const char* error_message);
++
+   void DoLoseContextCHROMIUM(GLenum current, GLenum other);
+   void DoBeginRasterCHROMIUM(GLfloat r,
+                              GLfloat g,
+@@ -1886,6 +1895,23 @@ void RasterDecoderImpl::DoCopySharedImageINTERNAL(
+   }
+ }
+ 
++std::unique_ptr<SkiaImageRepresentation>
++RasterDecoderImpl::ProduceSkiaFromClientMailbox(const volatile GLbyte* mailbox,
++                                                const char* function_name,
++                                                GLenum error,
++                                                const char* error_message) {
++  Mailbox client_mailbox = Mailbox::FromVolatile(
++      *reinterpret_cast<const volatile Mailbox*>(mailbox));
++  DLOG_IF(ERROR, !client_mailbox.Verify())
++      << function_name << " was passed an invalid mailbox";
++  auto shared_image = shared_image_representation_factory_.ProduceSkia(
++      client_mailbox, shared_context_state_);
++  if (!shared_image) {
++    LOCAL_SET_GL_ERROR(error, function_name, error_message);
++  }
++  return shared_image;
++}
++
+ void RasterDecoderImpl::DoWritePixelsINTERNAL(GLint x_offset,
+                                               GLint y_offset,
+                                               GLuint src_width,
+@@ -1909,15 +1935,10 @@ void RasterDecoderImpl::DoWritePixelsINTERNAL(GLint x_offset,
+     return;
+   }
+ 
+-  Mailbox dest_mailbox = Mailbox::FromVolatile(
+-      *reinterpret_cast<const volatile Mailbox*>(mailbox));
+-  DLOG_IF(ERROR, !dest_mailbox.Verify())
+-      << "WritePixels was passed an invalid mailbox";
+-  auto dest_shared_image = shared_image_representation_factory_.ProduceSkia(
+-      dest_mailbox, shared_context_state_);
++  auto dest_shared_image = ProduceSkiaFromClientMailbox(
++      mailbox, "glWritePixels", GL_INVALID_OPERATION,
++      "Attempting to write to unknown mailbox.");
+   if (!dest_shared_image) {
+-    LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glWritePixels",
+-                       "Attempting to write to unknown mailbox.");
+     return;
+   }
+ 
+@@ -2117,15 +2138,10 @@ void RasterDecoderImpl::DoWritePixelsYUVINTERNAL(
+     return;
+   }
+ 
+-  Mailbox dest_mailbox = Mailbox::FromVolatile(
+-      *reinterpret_cast<const volatile Mailbox*>(mailbox));
+-  DLOG_IF(ERROR, !dest_mailbox.Verify())
+-      << "WritePixelsYUV was passed an invalid mailbox";
+-  auto dest_shared_image = shared_image_representation_factory_.ProduceSkia(
+-      dest_mailbox, shared_context_state_);
++  auto dest_shared_image = ProduceSkiaFromClientMailbox(
++      mailbox, "glWritePixelsYUV", GL_INVALID_OPERATION,
++      "Attempting to write to unknown mailbox.");
+   if (!dest_shared_image) {
+-    LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glWritePixelsYUV",
+-                       "Attempting to write to unknown mailbox.");
+     return;
+   }
+ 
+@@ -2356,20 +2372,6 @@ void RasterDecoderImpl::DoReadbackARGBImagePixelsINTERNAL(
+     return;
+   }
+ 
+-  Mailbox source_mailbox = Mailbox::FromVolatile(
+-      *reinterpret_cast<const volatile Mailbox*>(mailbox));
+-  DLOG_IF(ERROR, !source_mailbox.Verify())
+-      << "ReadbackImagePixels was passed an invalid mailbox";
+-  auto source_shared_image = shared_image_representation_factory_.ProduceSkia(
+-      source_mailbox, shared_context_state_);
+-  if (!source_shared_image) {
+-    LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glReadbackImagePixels",
+-                       "Unknown mailbox");
+-    return;
+-  }
+-
+-  viz::SharedImageFormat source_format = source_shared_image->format();
+-
+   // If present, the color space is serialized into shared memory after the
+   // result and before the pixel data.
+   if (color_space_offset > pixels_offset) {
+@@ -2381,13 +2383,6 @@ void RasterDecoderImpl::DoReadbackARGBImagePixelsINTERNAL(
+ 
+   sk_sp<SkColorSpace> dst_color_space;
+   if (color_space_size) {
+-    // For multiplanar formats readback is per plane, and destination color
+-    // space must be nullptr to avoid unexpected color conversions.
+-    if (source_format.is_multi_plane()) {
+-      LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glReadbackImagePixels",
+-                         "Unexpected color space for multiplanar shared image");
+-      return;
+-    }
+     void* color_space_bytes = GetSharedMemoryAs<void*>(
+         shm_id, shm_offset + color_space_offset, color_space_size);
+     if (!color_space_bytes) {
+@@ -2440,6 +2435,25 @@ void RasterDecoderImpl::DoReadbackARGBImagePixelsINTERNAL(
+     return;
+   }
+ 
++  // Produce the source only after every argument and shared memory check has
++  // passed. Producing a representation can allocate: a CompoundImageBacking
++  // whose contents only live in shared memory allocates a GPU backing. An
++  // invalid readback must fail without that side effect.
++  auto source_shared_image = ProduceSkiaFromClientMailbox(
++      mailbox, "glReadbackImagePixels", GL_INVALID_VALUE, "Unknown mailbox");
++  if (!source_shared_image) {
++    return;
++  }
++
++  viz::SharedImageFormat source_format = source_shared_image->format();
++  if (color_space_size && source_format.is_multi_plane()) {
++    // For multiplanar formats readback is per plane, and destination color
++    // space must be nullptr to avoid unexpected color conversions.
++    LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glReadbackImagePixels",
++                       "Unexpected color space for multiplanar shared image");
++    return;
++  }
++
+   if (!source_format.IsValidPlaneIndex(plane_index)) {
+     LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glReadbackImagePixels",
+                        "Invalid plane_index");
+@@ -2536,18 +2550,6 @@ void RasterDecoderImpl::DoReadbackYUVImagePixelsINTERNAL(
+     return;
+   }
+ 
+-  Mailbox source_mailbox = Mailbox::FromVolatile(
+-      *reinterpret_cast<const volatile Mailbox*>(mailbox));
+-  DLOG_IF(ERROR, !source_mailbox.Verify())
+-      << "ReadbackImagePixels was passed an invalid mailbox";
+-  auto source_shared_image = shared_image_representation_factory_.ProduceSkia(
+-      source_mailbox, shared_context_state_);
+-  if (!source_shared_image) {
+-    LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glReadbackImagePixels",
+-                       "Unknown mailbox");
+-    return;
+-  }
+-
+   auto* result = GetSharedMemoryAs<
+       cmds::ReadbackARGBImagePixelsINTERNALImmediate::Result*>(
+       shm_id, shm_offset,
+@@ -2624,6 +2626,16 @@ void RasterDecoderImpl::DoReadbackYUVImagePixelsINTERNAL(
+     return;
+   }
+ 
++  // Produce the source only after every argument and shared memory check has
++  // passed. Producing a representation can allocate: a CompoundImageBacking
++  // whose contents only live in shared memory allocates a GPU backing. An
++  // invalid readback must fail without that side effect.
++  auto source_shared_image = ProduceSkiaFromClientMailbox(
++      mailbox, "glReadbackImagePixels", GL_INVALID_VALUE, "Unknown mailbox");
++  if (!source_shared_image) {
++    return;
++  }
++
+   std::vector<GrBackendSemaphore> begin_semaphores;
+   std::vector<GrBackendSemaphore> end_semaphores;
+ 
+diff --git a/gpu/command_buffer/service/raster_decoder_unittest.cc b/gpu/command_buffer/service/raster_decoder_unittest.cc
+index db07f74f30ba22f8b2a00012b89ba76fd1951a91..18d3a1f8f895244e3707ccad2e034d60d3cfedfb 100644
+--- a/gpu/command_buffer/service/raster_decoder_unittest.cc
++++ b/gpu/command_buffer/service/raster_decoder_unittest.cc
+@@ -739,5 +739,129 @@ TEST_P(RasterDecoderOOPCopyGLErrorTest, ClearWhenSourceUnavailable) {
+   EXPECT_EQ(!raise_gl_error(), representation->IsCleared());
+ }
+ 
++namespace {
++
++// Source backing which counts attempts to produce a Skia representation, e.g.
++// to check that a command doesn't produce one (which can allocate, see
++// CompoundImageBacking) before validating its arguments.
++class CountingProduceSkiaTestImageBacking : public TestImageBacking {
++ public:
++  CountingProduceSkiaTestImageBacking(const Mailbox& mailbox,
++                                      const SharedImageInfo& si_info)
++      : TestImageBacking(mailbox, si_info, /*estimated_size=*/0) {
++    SetCleared();
++  }
++
++  int produce_skia_count() const { return produce_skia_count_; }
++
++ protected:
++  std::unique_ptr<SkiaGaneshImageRepresentation> ProduceSkiaGanesh(
++      SharedImageManager* manager,
++      MemoryTypeTracker* tracker,
++      scoped_refptr<SharedContextState> context_state) override {
++    ++produce_skia_count_;
++    return nullptr;
++  }
++
++  std::unique_ptr<SkiaGraphiteImageRepresentation> ProduceSkiaGraphite(
++      SharedImageManager* manager,
++      MemoryTypeTracker* tracker,
++      scoped_refptr<SharedContextState> context_state) override {
++    ++produce_skia_count_;
++    return nullptr;
++  }
++
++ private:
++  int produce_skia_count_ = 0;
++};
++
++}  // namespace
++
++// Readbacks must validate their arguments and shared memory before producing
++// the source image. Each param runs a readback whose last shared memory check
++// fails (true), or a valid readback as a control (false).
++class RasterDecoderOOPReadbackOrderTest
++    : public RasterDecoderOOPTest,
++      public testing::WithParamInterface<bool> {
++ public:
++  bool invalid_shm() const { return GetParam(); }
++
++  void SetUp() override {
++    RasterDecoderOOPTest::SetUp();
++    source_mailbox_ = Mailbox::Generate();
++    SharedImageInfo si_info(viz::SinglePlaneFormat::kRGBA_8888, gfx::Size(2, 2),
++                            gfx::ColorSpace::CreateSRGB(),
++                            kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
++                            SHARED_IMAGE_USAGE_RASTER_READ, "TestLabel");
++    auto backing = std::make_unique<CountingProduceSkiaTestImageBacking>(
++        source_mailbox_, si_info);
++    source_backing_ = backing.get();
++    source_ref_ =
++        shared_image_manager()->Register(std::move(backing), &memory_tracker_);
++  }
++
++  void TearDown() override {
++    source_backing_ = nullptr;
++    source_ref_.reset();
++    RasterDecoderOOPTest::TearDown();
++  }
++
++  // Checks that the source was only produced for the valid readback.
++  void ExpectProducedOnlyIfValid() {
++    if (invalid_shm()) {
++      EXPECT_EQ(GL_INVALID_OPERATION, GetGLError());
++      EXPECT_EQ(0, source_backing_->produce_skia_count());
++    } else {
++      // The backing can't produce a Skia representation, so the readback fails
++      // after producing it.
++      EXPECT_EQ(GL_INVALID_VALUE, GetGLError());
++      EXPECT_EQ(1, source_backing_->produce_skia_count());
++    }
++  }
++
++ protected:
++  // Past the end of the shared memory buffer.
++  static constexpr GLuint kOutOfRangeOffset = 4096;
++
++  Mailbox source_mailbox_;
++  raw_ptr<CountingProduceSkiaTestImageBacking> source_backing_ = nullptr;
++  std::unique_ptr<SharedImageRepresentationFactoryRef> source_ref_;
++};
++
++INSTANTIATE_TEST_SUITE_P(All,
++                         RasterDecoderOOPReadbackOrderTest,
++                         testing::Bool());
++
++TEST_P(RasterDecoderOOPReadbackOrderTest, ARGB) {
++  using Result = cmds::ReadbackARGBImagePixelsINTERNALImmediate::Result;
++  const GLuint pixels_offset =
++      invalid_shm() ? kOutOfRangeOffset : sizeof(Result);
++  auto& cmd = *GetImmediateAs<cmds::ReadbackARGBImagePixelsINTERNALImmediate>();
++  cmd.Init(/*src_x=*/0, /*src_y=*/0, /*plane_index=*/0, /*dst_width=*/2,
++           /*dst_height=*/2, /*row_bytes=*/8, kRGBA_8888_SkColorType,
++           kPremul_SkAlphaType, shared_memory_id_, shared_memory_offset_,
++           /*color_space_offset=*/pixels_offset, pixels_offset,
++           source_mailbox_.name);
++  EXPECT_EQ(error::kNoError,
++            ExecuteImmediateCmd(cmd, sizeof(source_mailbox_.name)));
++  ExpectProducedOnlyIfValid();
++}
++
++TEST_P(RasterDecoderOOPReadbackOrderTest, YUV) {
++  using Result = cmds::ReadbackARGBImagePixelsINTERNALImmediate::Result;
++  // 2x2 Y plane followed by 1x1 U and V planes.
++  const GLuint y_offset = sizeof(Result);
++  const GLuint u_offset = y_offset + 4;
++  const GLuint v_offset = invalid_shm() ? kOutOfRangeOffset : u_offset + 1;
++  auto& cmd = *GetImmediateAs<cmds::ReadbackYUVImagePixelsINTERNALImmediate>();
++  cmd.Init(/*src_x=*/0, /*src_y=*/0, /*src_width=*/2, /*src_height=*/2,
++           /*dst_width=*/2, /*dst_height=*/2, shared_memory_id_,
++           shared_memory_offset_, y_offset, /*y_stride=*/2, u_offset,
++           /*u_stride=*/1, v_offset, /*v_stride=*/1, source_mailbox_.name);
++  EXPECT_EQ(error::kNoError,
++            ExecuteImmediateCmd(cmd, sizeof(source_mailbox_.name)));
++  ExpectProducedOnlyIfValid();
++}
++
+ }  // namespace raster
+ }  // namespace gpu
+diff --git a/gpu/command_buffer/service/shared_image/compound_image_backing.cc b/gpu/command_buffer/service/shared_image/compound_image_backing.cc
+index 13163d18d19ebba2f4fdecf3bd6bada6810bb38c..726b3f2f70b80f70062a1230c2c4fb5aaaf31e88 100644
+--- a/gpu/command_buffer/service/shared_image/compound_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/compound_image_backing.cc
+@@ -191,6 +191,10 @@ class WrappedGLTextureCompoundImageRepresentation
+     return wrapped_->GetTexture(plane_index);
+   }
+ 
++  bool IsBackingCleared() const override {
++    return wrapped_->IsBackingCleared();
++  }
++
+   void SetClearedRect(const gfx::Rect& cleared_rect) override {
+     SharedImageRepresentation::SetClearedRect(cleared_rect);
+     if (owned_backing_) {
+@@ -257,6 +261,10 @@ class WrappedGLTexturePassthroughCompoundImageRepresentation
+     return wrapped_->GetTexturePassthrough(plane_index);
+   }
+ 
++  bool IsBackingCleared() const override {
++    return wrapped_->IsBackingCleared();
++  }
++
+   void SetClearedRect(const gfx::Rect& cleared_rect) override {
+     SharedImageRepresentation::SetClearedRect(cleared_rect);
+     if (owned_backing_) {
+@@ -2116,17 +2124,6 @@ void CompoundImageBacking::CreateBackingFromBackingFactory(
+ 
+   backing->SetNotRefCounted();
+ 
+-  // When a CompoundImageBacking is created with a shared memory backing, it's
+-  // considered logically cleared from the start, as the shared memory provides
+-  // the initial content. For consistency, any newly created GPU backings also
+-  // need to reflect this cleared state, even if their physical memory isn't
+-  // yet initialized. The system ensures a copy from the shared memory backing
+-  // to the GPU backing will occur on first access, synchronizing the physical
+-  // content.
+-  if (has_shm_backing_) {
+-    backing->SetCleared();
+-  }
+-
+   // Update peak GPU memory tracking with the new estimated size.
+   size_t estimated_size = 0;
+   for (auto& element : elements_) {
+diff --git a/gpu/command_buffer/service/shared_image/compound_image_backing.h b/gpu/command_buffer/service/shared_image/compound_image_backing.h
+index 92c5a7f38b4506c5d9a27f4b3ef4018d4950105d..4ca63e51d69357bad911f814580267547da31f94 100644
+--- a/gpu/command_buffer/service/shared_image/compound_image_backing.h
++++ b/gpu/command_buffer/service/shared_image/compound_image_backing.h
+@@ -33,6 +33,10 @@ class SharedImageCopyManager;
+ class SharedImageFactory;
+ class SharedImageFactoryRef;
+ 
++namespace gles2 {
++class GLES2DecoderPassthroughCompoundImageTest;
++}  // namespace gles2
++
+ // TODO(kylechar): Merge with OzoneImageBacking::AccessStream enum.
+ //
+ // LINT.IfChange(SharedImageAccessStream)
+@@ -239,8 +243,9 @@ class GPU_GLES2_EXPORT CompoundImageBacking
+   // be copied into it.
+   // 3. Anytime a copy is performend between backings, the src backing's cleared
+   // rect will be xfered to the dst backing.
+-  // 4. If there is a shm backing, entire CompoundImageBacking as well all the
+-  // created gpu backings will be marked as cleared always.
++  // 4. If there is a shm backing, CompoundImageBacking starts logically
++  // cleared, while newly created GPU backings remain uncleared until first
++  // access uploads from shared memory.
+   void SetClearedRect(const gfx::Rect& cleared_rect) override;
+ 
+   void OnAddSecondaryReference() override;
+@@ -314,6 +319,7 @@ class GPU_GLES2_EXPORT CompoundImageBacking
+  private:
+   friend class CompoundImageBackingTest;
+   friend class D3DImageBackingFactoryTest;
++  friend class gles2::GLES2DecoderPassthroughCompoundImageTest;
+ 
+   // Holds one element, aka SharedImageBacking and related information, that
+   // makes up the compound.
+diff --git a/gpu/command_buffer/service/shared_image/compound_image_backing_unittest.cc b/gpu/command_buffer/service/shared_image/compound_image_backing_unittest.cc
+index d8ed50392b3ae46995765ab5d881535c66921876..272d3bf468069156ded5c125c917539693264144 100644
+--- a/gpu/command_buffer/service/shared_image/compound_image_backing_unittest.cc
++++ b/gpu/command_buffer/service/shared_image/compound_image_backing_unittest.cc
+@@ -18,6 +18,7 @@
+ #include "gpu/command_buffer/service/shared_image/shared_image_backing.h"
+ #include "gpu/command_buffer/service/shared_image/shared_image_backing_factory.h"
+ #include "gpu/command_buffer/service/shared_image/shared_image_copy_manager.h"
++#include "gpu/command_buffer/service/shared_image/shared_image_copy_strategy.h"
+ #include "gpu/command_buffer/service/shared_image/shared_image_factory.h"
+ #include "gpu/command_buffer/service/shared_image/shared_image_manager.h"
+ #include "gpu/command_buffer/service/shared_image/shared_memory_copy_strategy.h"
+@@ -145,6 +146,30 @@ class TestSharedImageBackingFactory : public SharedImageBackingFactory {
+   std::optional<SharedImageAccessStream> unsupported_stream_for_next_backing_;
+ };
+ 
++// Copies between two test (GPU) backings. Pixel contents aren't modeled, so a
++// successful copy only records that it happened.
++class TestBackingCopyStrategy : public SharedImageCopyStrategy {
++ public:
++  bool CanCopy(SharedImageBacking* src_backing,
++               SharedImageBacking* dst_backing) override {
++    return src_backing->GetType() == SharedImageBackingType::kTest &&
++           dst_backing->GetType() == SharedImageBackingType::kTest;
++  }
++
++  bool Copy(SharedImageBacking* src_backing,
++            SharedImageBacking* dst_backing) override {
++    ++copy_count_;
++    return copies_succeed_;
++  }
++
++  void set_copies_succeed(bool succeed) { copies_succeed_ = succeed; }
++  int copy_count() const { return copy_count_; }
++
++ private:
++  bool copies_succeed_ = true;
++  int copy_count_ = 0;
++};
++
+ }  // namespace
+ 
+ class CompoundImageBackingTest : public testing::Test {
+@@ -203,6 +228,19 @@ class CompoundImageBackingTest : public testing::Test {
+     return gpu_backings;
+   }
+ 
++  // Returns every allocated element backing, in element order, including a
++  // wrapped external backing (whose access streams include kMemory).
++  std::vector<SharedImageBacking*> GetAllElementBackings(
++      CompoundImageBacking* backing) NO_THREAD_SAFETY_ANALYSIS {
++    std::vector<SharedImageBacking*> backings;
++    for (auto& element : backing->elements_) {
++      if (element.backing) {
++        backings.push_back(element.backing.get());
++      }
++    }
++    return backings;
++  }
++
+   SharedMemoryImageBacking* GetShmImageBacking(CompoundImageBacking* backing) {
+     auto* shm_backing = backing->GetShmElement().backing.get();
+     CHECK_EQ(shm_backing->GetType(), SharedImageBackingType::kSharedMemory);
+@@ -236,11 +274,12 @@ class CompoundImageBackingTest : public testing::Test {
+   // (private). This mirrors CompoundImageBacking::WrapExternalBacking exactly,
+   // minus the SharedImageFactory consultation.
+   std::unique_ptr<CompoundImageBacking> WrapExternal(
+-      std::unique_ptr<SharedImageBacking> backing) {
++      std::unique_ptr<SharedImageBacking> backing,
++      scoped_refptr<SharedImageFactoryRef> shared_image_factory = nullptr) {
+     backing->SetNotRefCounted();
+     return std::unique_ptr<CompoundImageBacking>(new CompoundImageBacking(
+         /*buffer_usage=*/std::nullopt, std::move(backing), copy_manager_,
+-        /*shared_image_factory=*/nullptr));
++        std::move(shared_image_factory)));
+   }
+ 
+   const std::vector<SkPixmap>& CallGetSharedMemoryPixmaps(
+@@ -319,20 +358,32 @@ class CompoundImageBackingCopyToGpuMemoryBufferTest
+     feature_list_.InitAndEnableFeature(features::kUseDynamicBackingAllocations);
+   }
+ 
++  SharedImageFactory* GetSharedImageFactory() {
++    CHECK_EQ(gl::GetGLImplementation(), gl::kGLImplementationDisabled);
++    if (!shared_image_factory_) {
++      shared_image_factory_ = std::make_unique<SharedImageFactory>(
++          GpuPreferences(), GpuDriverBugWorkarounds(), GpuFeatureInfo(),
++          /*context_state=*/nullptr, &manager_, memory_tracker_,
++          /*is_for_display_compositor=*/false);
++      shared_image_factory_->RegisterSharedImageBackingFactoryForTesting(
++          &test_factory_);
++    }
++    return shared_image_factory_.get();
++  }
++
++  // Returns a factory ref that lets a compound backing dynamically allocate
++  // additional elements from `test_factory_`.
++  scoped_refptr<SharedImageFactoryRef> GetDynamicAllocationFactoryRef() {
++    return GetSharedImageFactory()->GetFactoryRef();
++  }
++
+   // Creates a compound backing that can dynamically allocate additional
+   // elements. With `test_factory_` registered as the testing factory,
+   // GetFactoryByUsage() hands back TestImageBackings for those allocations.
+   std::unique_ptr<SharedImageBacking>
+   CreateCompoundBackingWithDynamicAllocation(SharedImageUsageSet usage) {
+-    CHECK_EQ(gl::GetGLImplementation(), gl::kGLImplementationDisabled);
+-    shared_image_factory_ = std::make_unique<SharedImageFactory>(
+-        GpuPreferences(), GpuDriverBugWorkarounds(), GpuFeatureInfo(),
+-        /*context_state=*/nullptr, &manager_, memory_tracker_,
+-        /*is_for_display_compositor=*/false);
+-    shared_image_factory_->RegisterSharedImageBackingFactoryForTesting(
+-        &test_factory_);
+-    return CreateCompoundBackingWithFactory(
+-        usage, shared_image_factory_->GetFactoryRef());
++    return CreateCompoundBackingWithFactory(usage,
++                                            GetDynamicAllocationFactoryRef());
+   }
+ 
+  protected:
+@@ -825,8 +876,8 @@ TEST_F(CompoundImageBackingCopyToGpuMemoryBufferTest,
+ 
+   // ProduceSkia() resolves the initial GPU element, rejects it via
+   // SupportsAccess(), and then dynamically allocates a second one. The first
+-  // element is left behind allocated and marked cleared (a shm backing is
+-  // present) but holding no content, i.e. uninitialized VRAM.
++  // element is left behind allocated and uncleared since no content has been
++  // copied to it yet.
+   std::vector<GrBackendSemaphore> begin_semaphores;
+   std::vector<GrBackendSemaphore> end_semaphores;
+   auto skia_rep =
+@@ -838,7 +889,8 @@ TEST_F(CompoundImageBackingCopyToGpuMemoryBufferTest,
+   ASSERT_EQ(gpu_backings.size(), 2u);
+   auto* stale_gpu_backing = gpu_backings[0];
+   auto* active_gpu_backing = gpu_backings[1];
+-  EXPECT_TRUE(stale_gpu_backing->IsCleared());
++  EXPECT_FALSE(stale_gpu_backing->IsCleared());
++  EXPECT_FALSE(active_gpu_backing->IsCleared());
+   EXPECT_FALSE(stale_gpu_backing->GetUploadFromMemoryCalledAndReset());
+   EXPECT_FALSE(GetGpuHasLatestContent(compound_backing));
+   EXPECT_TRUE(GetShmHasLatestContent(compound_backing));
+@@ -853,7 +905,9 @@ TEST_F(CompoundImageBackingCopyToGpuMemoryBufferTest,
+     EXPECT_TRUE(skia_write);
+   }
+   EXPECT_TRUE(active_gpu_backing->GetUploadFromMemoryCalledAndReset());
++  EXPECT_TRUE(active_gpu_backing->IsCleared());
+   EXPECT_FALSE(stale_gpu_backing->GetUploadFromMemoryCalledAndReset());
++  EXPECT_FALSE(stale_gpu_backing->IsCleared());
+   EXPECT_FALSE(GetShmHasLatestContent(compound_backing));
+ 
+   // CopyToGpuMemoryBuffer() must read back from active_gpu_backing (which has
+@@ -864,6 +918,138 @@ TEST_F(CompoundImageBackingCopyToGpuMemoryBufferTest,
+   EXPECT_TRUE(GetShmHasLatestContent(compound_backing));
+ }
+ 
++TEST_F(CompoundImageBackingTest, LazyGpuBackingNotClearedUntilAccess) {
++  auto backing = CreateCompoundBacking(
++      {SHARED_IMAGE_USAGE_GLES2_READ, SHARED_IMAGE_USAGE_DISPLAY_READ});
++  auto* compound_backing = static_cast<CompoundImageBacking*>(backing.get());
++
++  auto factory_rep =
++      manager_.Register(std::move(backing), &memory_type_tracker_);
++  EXPECT_TRUE(compound_backing->IsCleared());
++
++  auto gl_passthrough_rep = manager_.ProduceGLTexturePassthrough(
++      compound_backing->mailbox(), &memory_type_tracker_);
++  ASSERT_TRUE(gl_passthrough_rep);
++  ASSERT_TRUE(HasGpuBacking(compound_backing));
++
++  auto* gpu_backing = GetGpuBacking(compound_backing);
++  // Before first access, the container is logically cleared via shared memory,
++  // but the newly created GPU backing itself is not yet cleared.
++  EXPECT_TRUE(gl_passthrough_rep->IsCleared());
++  EXPECT_FALSE(gl_passthrough_rep->IsBackingCleared());
++  EXPECT_FALSE(gpu_backing->IsCleared());
++
++  // Setting a non-empty cleared rect on the compound backing must not mark an
++  // unsynchronized GPU backing as cleared.
++  compound_backing->SetClearedRect(gfx::Rect(compound_backing->size()));
++  EXPECT_FALSE(gpu_backing->IsCleared());
++  EXPECT_FALSE(gl_passthrough_rep->IsBackingCleared());
++
++  // First read access copies from shared memory and marks the GPU backing as
++  // cleared.
++  {
++    auto access = gl_passthrough_rep->BeginScopedAccess(
++        GLTextureImageRepresentationBase::kReadAccessMode,
++        SharedImageRepresentation::AllowUnclearedAccess::kNo);
++    ASSERT_TRUE(access);
++  }
++  EXPECT_TRUE(gpu_backing->GetUploadFromMemoryCalledAndReset());
++  EXPECT_TRUE(gpu_backing->IsCleared());
++  EXPECT_TRUE(gl_passthrough_rep->IsBackingCleared());
++}
++
++// b/577359426: when a write lands on a dynamically allocated Skia element,
++// marking the image cleared must not also mark the original, never-written GL
++// element cleared. A GL import of that stale element must see it as uncleared
++// and either sync it from the latest content or fail.
++TEST_F(CompoundImageBackingCopyToGpuMemoryBufferTest,
++       SetClearedOnDynamicElementDoesNotClearStaleElement) {
++  copy_manager_ = base::MakeRefCounted<SharedImageCopyManager>();
++  auto owned_copy_strategy = std::make_unique<TestBackingCopyStrategy>();
++  auto* copy_strategy = owned_copy_strategy.get();
++  copy_manager_->AddStrategy(std::move(owned_copy_strategy));
++
++  // The initial element is an uncleared GL texture that can't serve Skia, like
++  // a GLTextureImageBacking under a non-GL Skia backend.
++  auto owned_gl_backing =
++      std::make_unique<TestImageBackingWithUnsupportedStream>(
++          Mailbox::Generate(),
++          SharedImageInfo(
++              viz::SinglePlaneFormat::kRGBA_8888, gfx::Size(10, 10),
++              gfx::ColorSpace(), kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
++              {SHARED_IMAGE_USAGE_GLES2_READ, SHARED_IMAGE_USAGE_GLES2_WRITE},
++              "TestLabel"),
++          kTestBackingSize, SharedImageAccessStream::kSkia);
++  auto* stale_gl_backing = owned_gl_backing.get();
++  ASSERT_FALSE(stale_gl_backing->IsCleared());
++
++  auto compound = WrapExternal(std::move(owned_gl_backing),
++                               GetDynamicAllocationFactoryRef());
++  auto* compound_backing = compound.get();
++  auto factory_rep =
++      manager_.Register(std::move(compound), &memory_type_tracker_);
++
++  // The dynamically allocated Skia element can't serve GL, so a later GL
++  // import is served by the stale element.
++  test_factory_.SetUnsupportedAccessStreamForNextBacking(
++      SharedImageAccessStream::kGL);
++  auto skia_rep =
++      manager_.ProduceSkia(compound_backing->mailbox(), &memory_type_tracker_,
++                           nullptr, /*required_usages=*/{});
++  ASSERT_TRUE(skia_rep);
++  auto element_backings = GetAllElementBackings(compound_backing);
++  ASSERT_EQ(element_backings.size(), 2u);
++  ASSERT_EQ(element_backings[0], stale_gl_backing);
++  auto* skia_backing = element_backings[1];
++
++  // Write to the Skia element and mark the image cleared, as the raster decoder
++  // does.
++  {
++    std::vector<GrBackendSemaphore> begin_semaphores;
++    std::vector<GrBackendSemaphore> end_semaphores;
++    auto skia_write = skia_rep->BeginScopedWriteAccess(
++        &begin_semaphores, &end_semaphores,
++        SharedImageRepresentation::AllowUnclearedAccess::kYes);
++    ASSERT_TRUE(skia_write);
++    skia_rep->SetCleared();
++  }
++  EXPECT_TRUE(compound_backing->IsCleared());
++  EXPECT_TRUE(skia_backing->IsCleared());
++  EXPECT_FALSE(stale_gl_backing->IsCleared());
++
++  auto gl_rep = manager_.ProduceGLTexturePassthrough(
++      compound_backing->mailbox(), &memory_type_tracker_);
++  ASSERT_TRUE(gl_rep);
++  // The image is cleared, but the GL element serving this representation is
++  // not, so the GLES2 passthrough decoder's EnsureClear() won't skip it.
++  EXPECT_TRUE(gl_rep->IsCleared());
++  EXPECT_FALSE(gl_rep->IsBackingCleared());
++
++  // If syncing the latest content into the stale element fails, access fails
++  // and the element stays uncleared.
++  copy_strategy->set_copies_succeed(false);
++  const int copies_before_failure = copy_strategy->copy_count();
++  EXPECT_FALSE(gl_rep->BeginScopedAccess(
++      GLTextureImageRepresentationBase::kReadAccessMode,
++      SharedImageRepresentation::AllowUnclearedAccess::kNo));
++  EXPECT_EQ(copy_strategy->copy_count(), copies_before_failure + 1);
++  EXPECT_FALSE(stale_gl_backing->IsCleared());
++  EXPECT_FALSE(gl_rep->IsBackingCleared());
++
++  // Otherwise access syncs the stale element from the Skia element, which then
++  // becomes cleared.
++  copy_strategy->set_copies_succeed(true);
++  {
++    auto gl_access = gl_rep->BeginScopedAccess(
++        GLTextureImageRepresentationBase::kReadAccessMode,
++        SharedImageRepresentation::AllowUnclearedAccess::kNo);
++    EXPECT_TRUE(gl_access);
++  }
++  EXPECT_EQ(copy_strategy->copy_count(), copies_before_failure + 2);
++  EXPECT_TRUE(stale_gl_backing->IsCleared());
++  EXPECT_TRUE(gl_rep->IsBackingCleared());
++}
++
+ TEST_F(CompoundImageBackingCopyToGpuMemoryBufferTest,
+        FailsWhenNoGpuBackingHasLatestContent) {
+   // No SharedImageFactory here, so this backing never dynamically allocates.
+@@ -920,4 +1106,75 @@ TEST_F(CompoundImageBackingCopyToGpuMemoryBufferTest,
+   EXPECT_FALSE(stale_gpu_backing->GetReadbackToMemoryCalledAndReset());
+ }
+ 
++TEST_F(CompoundImageBackingCopyToGpuMemoryBufferTest,
++       TransientBackingWritePropagatesClearedRectOnEndAccess) {
++  shared_image_factory_ = std::make_unique<SharedImageFactory>(
++      GpuPreferences(), GpuDriverBugWorkarounds(), GpuFeatureInfo(),
++      /*context_state=*/nullptr, &manager_, memory_tracker_,
++      /*is_for_display_compositor=*/false);
++
++  // SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR makes IsSharedBetweenThreads()
++  // return true so that CompoundImageBacking::is_thread_safe() is true.
++  const SharedImageUsageSet usage = {SHARED_IMAGE_USAGE_GLES2_WRITE,
++                                     SHARED_IMAGE_USAGE_DISPLAY_READ,
++                                     SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR};
++  auto initial_gpu_backing = std::make_unique<TestImageBacking>(
++      Mailbox::Generate(),
++      SharedImageInfo(viz::SinglePlaneFormat::kRGBA_8888, gfx::Size(100, 100),
++                      gfx::ColorSpace(), kTopLeft_GrSurfaceOrigin,
++                      kOpaque_SkAlphaType, usage, "InitialGpu"),
++      kTestBackingSize);
++  auto* permanent_gpu_backing = initial_gpu_backing.get();
++
++  auto backing = WrapExternal(std::move(initial_gpu_backing),
++                              shared_image_factory_->GetFactoryRef());
++  auto* compound_backing = backing.get();
++  ASSERT_TRUE(compound_backing->is_thread_safe());
++  auto factory_rep =
++      manager_.Register(std::move(backing), &memory_type_tracker_);
++
++  EXPECT_FALSE(compound_backing->IsCleared());
++  EXPECT_FALSE(permanent_gpu_backing->IsCleared());
++
++  auto transient = std::make_unique<TestImageBacking>(
++      compound_backing->mailbox(),
++      SharedImageInfo(compound_backing->format(), compound_backing->size(),
++                      compound_backing->color_space(),
++                      compound_backing->surface_origin(),
++                      compound_backing->alpha_type(), compound_backing->usage(),
++                      "Transient"),
++      kTestBackingSize);
++
++  // Begin write access on the transient backing (e.g. during EnsureClear).
++  ASSERT_TRUE(compound_backing->NotifyBeginAccess(
++      transient.get(), RepresentationAccessMode::kWrite,
++      SharedImageAccessStream::kGL));
++
++  // Clear the transient backing and the compound backing while the write access
++  // is active. Because the transient backing is not a permanent element,
++  // permanent_gpu_backing does not hold the latest content during the write.
++  compound_backing->SetCleared();
++  transient->SetCleared();
++  EXPECT_FALSE(permanent_gpu_backing->IsCleared());
++
++  // Ending write access proactively copies from the transient backing to the
++  // permanent element and must also propagate the cleared rect.
++  compound_backing->NotifyEndAccess(transient.get(),
++                                    RepresentationAccessMode::kWrite);
++  EXPECT_TRUE(transient->GetReadbackToMemoryCalledAndReset());
++  EXPECT_TRUE(permanent_gpu_backing->GetUploadFromMemoryCalledAndReset());
++  EXPECT_TRUE(permanent_gpu_backing->IsCleared());
++  EXPECT_TRUE(compound_backing->IsCleared());
++
++  // A subsequent access on the transient backing syncs back from the permanent
++  // element and must preserve the cleared state.
++  ASSERT_TRUE(compound_backing->NotifyBeginAccess(
++      transient.get(), RepresentationAccessMode::kWrite,
++      SharedImageAccessStream::kGL));
++  EXPECT_TRUE(transient->IsCleared());
++  EXPECT_TRUE(compound_backing->IsCleared());
++  compound_backing->NotifyEndAccess(transient.get(),
++                                    RepresentationAccessMode::kWrite);
++}
++
+ }  // namespace gpu
+diff --git a/gpu/command_buffer/service/shared_image/d3d_image_backing.cc b/gpu/command_buffer/service/shared_image/d3d_image_backing.cc
+index e0a902644b65547c385d85ec800d0596d20ff400..0b72129bd9fea29e11a6e9f00b8ad352c1ad4be5 100644
+--- a/gpu/command_buffer/service/shared_image/d3d_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/d3d_image_backing.cc
+@@ -284,13 +284,16 @@ class D3DImageBacking::PersistentGraphiteDawnAccess
+   PersistentGraphiteDawnAccess(scoped_refptr<SharedContextState> context_state,
+                                wgpu::Device device,
+                                wgpu::Texture texture,
+-                               wgpu::SharedTextureMemory texture_memory);
++                               wgpu::SharedTextureMemory texture_memory,
++                               bool is_multi_plane);
+ 
+-  // Must be called once after construction. Since constructor cannot return
+-  // error, this provides a way to initialize the access and return a result.
++  // Must be called after construction. Since constructor cannot return error,
++  // this provides a way to initialize the access and return a result.
+   bool BeginAccess(bool is_cleared,
+                    scoped_refptr<gfx::D3DSharedFence> wait_fence = nullptr);
+ 
++  bool access_begun() const { return access_begun_; }
++
+   // Force EndAccess and invalidate the persistent access. It's invalid to use
+   // this persistent access afterwards.
+   // This function is necessary to disable the persistent access even if its
+@@ -327,6 +330,8 @@ class D3DImageBacking::PersistentGraphiteDawnAccess
+   wgpu::Device device_;
+   wgpu::Texture texture_;
+   wgpu::SharedTextureMemory texture_memory_;
++  const bool is_multi_plane_;
++  bool access_begun_ = false;
+   // Flag indicates whether should flush graphite's submits before accessing
+   // the backing in ANGLE/WebGPU.
+   bool need_flush_commands_ = false;
+@@ -336,11 +341,13 @@ D3DImageBacking::PersistentGraphiteDawnAccess::PersistentGraphiteDawnAccess(
+     scoped_refptr<SharedContextState> context_state,
+     wgpu::Device device,
+     wgpu::Texture texture,
+-    wgpu::SharedTextureMemory texture_memory)
++    wgpu::SharedTextureMemory texture_memory,
++    bool is_multi_plane)
+     : context_state_(std::move(context_state)),
+       device_(std::move(device)),
+       texture_(std::move(texture)),
+-      texture_memory_(std::move(texture_memory)) {}
++      texture_memory_(std::move(texture_memory)),
++      is_multi_plane_(is_multi_plane) {}
+ 
+ bool D3DImageBacking::PersistentGraphiteDawnAccess::BeginAccess(
+     bool is_cleared,
+@@ -365,10 +372,12 @@ bool D3DImageBacking::PersistentGraphiteDawnAccess::BeginAccess(
+   }
+ 
+   if (texture_memory_.BeginAccess(texture_, &desc) == wgpu::Status::Success) {
++    access_begun_ = true;
+     return true;
+   }
+ 
+   LOG(ERROR) << "SharedTextureMemory::BeginAccess() failed.";
++  access_begun_ = false;
+   texture_memory_ = nullptr;
+   texture_ = nullptr;
+   return false;
+@@ -380,11 +389,15 @@ D3DImageBacking::PersistentGraphiteDawnAccess::~PersistentGraphiteDawnAccess() {
+ 
+ void D3DImageBacking::PersistentGraphiteDawnAccess::Invalidate() {
+   if (!texture_memory_ || texture_memory_.IsDeviceLost()) {
++    access_begun_ = false;
+     return;
+   }
+ 
+-  wgpu::SharedTextureMemoryEndAccessState end_state = {};
+-  texture_memory_.EndAccess(texture_, &end_state);
++  if (access_begun_) {
++    wgpu::SharedTextureMemoryEndAccessState end_state = {};
++    texture_memory_.EndAccess(texture_, &end_state);
++    access_begun_ = false;
++  }
+ 
+   texture_memory_ = nullptr;
+   texture_ = nullptr;
+@@ -413,9 +426,18 @@ bool D3DImageBacking::PersistentGraphiteDawnAccess::WaitForDCompBeforeWrite(
+     return true;
+   }
+ 
+-  // Temporarily end Dawn's access.
+-  wgpu::SharedTextureMemoryEndAccessState end_state = {};
+-  texture_memory_.EndAccess(texture_, &end_state);
++  bool is_cleared = false;
++  if (access_begun_) {
++    // Temporarily end Dawn's access.
++    wgpu::SharedTextureMemoryEndAccessState end_state = {};
++    texture_memory_.EndAccess(texture_, &end_state);
++    access_begun_ = false;
++
++    // Sanity check that EndAccess() didn't forward prior fences because we
++    // didn't submit. There should be only one fence exported (owned by Dawn).
++    CHECK_LE(end_state.fenceCount, 1u);
++    is_cleared = end_state.initialized;
++  }
+ 
+   // Restart BeginAccess to pass the fence to Dawn.
+   // When Dawn's submit() is called after this point, it will wait for the fence
+@@ -425,20 +447,24 @@ bool D3DImageBacking::PersistentGraphiteDawnAccess::WaitForDCompBeforeWrite(
+   // only got here because of an exclusive write access, there shouldn't be any
+   // concurrent dcomp texture access in the middle between the prior write
+   // access and current write access.
+-
+-  // Sanity check that EndAccess() didn't forward prior fences because we didn't
+-  // submit. There should be only one fence exported (owned by Dawn).
+-  CHECK_LE(end_state.fenceCount, 1u);
+-  return BeginAccess(end_state.initialized,
+-                     std::move(dcomp_texture_available_fence));
++  return BeginAccess(is_cleared, std::move(dcomp_texture_available_fence));
+ }
+ 
+ bool D3DImageBacking::PersistentGraphiteDawnAccess::SetCleared(
+     bool is_cleared) {
+   // The only way to notify Dawn about init status is via STM.BeginAccess. So
+   // end Dawn's access temporarily and BeginAccess again.
+-  wgpu::SharedTextureMemoryEndAccessState end_state = {};
+-  texture_memory_.EndAccess(texture_, &end_state);
++  if (access_begun_) {
++    wgpu::SharedTextureMemoryEndAccessState end_state = {};
++    texture_memory_.EndAccess(texture_, &end_state);
++    access_begun_ = false;
++  }
++
++  // Multiplanar textures cannot have Dawn access begun until they are
++  // initialized.
++  if (is_multi_plane_ && !is_cleared) {
++    return true;
++  }
+ 
+   // Call Dawn's BeginAccess again.
+   return BeginAccess(is_cleared);
+@@ -742,6 +768,7 @@ bool D3DImageBacking::UploadFromMemory(const std::vector<SkPixmap>& pixmaps) {
+         pixmaps[0].addr(), pixmaps[0].rowBytes(), /*SrcDepthPitch=*/0,
+         D3D11_COPY_DISCARD);
+ 
++    MarkClearedAfterUpload();
+     return true;
+   }
+ 
+@@ -785,6 +812,7 @@ bool D3DImageBacking::UploadFromMemory(const std::vector<SkPixmap>& pixmaps) {
+   device_context->Unmap(staging_texture, 0);
+   device_context->CopyResource(d3d11_texture_.Get(), staging_texture);
+ 
++  MarkClearedAfterUpload();
+   return true;
+ }
+ 
+@@ -1064,10 +1092,15 @@ void D3DImageBacking::InitPersistentGraphiteDawnAccess(
+   persistent_graphite_dawn_access_ =
+       base::MakeRefCounted<PersistentGraphiteDawnAccess>(
+           std::move(context_state), std::move(device), std::move(texture),
+-          std::move(shared_texture_memory));
+-
+-  if (!persistent_graphite_dawn_access_->BeginAccess(
+-          /*is_cleared=*/ClearedRectInternal() == gfx::Rect(size()))) {
++          std::move(shared_texture_memory), format().is_multi_plane());
++
++  // Multiplanar textures cannot have Dawn access begun until they are
++  // initialized. If this backing is not yet cleared (e.g. lazily allocated in
++  // CompoundImageBacking before UploadFromMemory runs), defer BeginAccess until
++  // NotifyGraphiteAboutInitializedStatus() or BeginAccessDawn().
++  const bool is_cleared = ClearedRectInternal() == gfx::Rect(size());
++  if ((!format().is_multi_plane() || is_cleared) &&
++      !persistent_graphite_dawn_access_->BeginAccess(is_cleared)) {
+     persistent_graphite_dawn_access_.reset();
+   }
+ }
+@@ -1260,6 +1293,12 @@ wgpu::Texture D3DImageBacking::BeginAccessDawn(
+   // is already open.
+   if (persistent_graphite_dawn_access_) {
+     if (persistent_graphite_dawn_access_->IsGraphiteDevice(device)) {
++      if (!persistent_graphite_dawn_access_->access_begun() &&
++          !persistent_graphite_dawn_access_->BeginAccess(
++              /*is_cleared=*/ClearedRectInternal() == gfx::Rect(size()))) {
++        persistent_graphite_dawn_access_.reset();
++        return nullptr;
++      }
+       if (dcomp_texture_ && write_access) {
+         // For dcomp, we only need to wait for dcomp read fence before we write.
+         // We don't need to signal any fence after that so it's still safe to
+@@ -1526,6 +1565,21 @@ void D3DImageBacking::CheckForDawnDeviceLoss(
+   }
+ }
+ 
++void D3DImageBacking::MarkClearedAfterUpload() {
++  SetClearedRectInternal(gfx::Rect(size()));
++  // Notifying Graphite ends and restarts Dawn's persistent access. Skip that
++  // round trip if Dawn already considers the texture initialized. This queries
++  // Dawn directly rather than ClearedRectInternal(), which may have been
++  // updated via SetClearedRect() without notifying Dawn.
++  if (persistent_graphite_dawn_access_ &&
++      persistent_graphite_dawn_access_->access_begun() &&
++      dawn::native::IsTextureSubresourceInitialized(
++          persistent_graphite_dawn_access_->texture().Get(), 0, 1, 0, 1)) {
++    return;
++  }
++  NotifyGraphiteAboutInitializedStatus();
++}
++
+ void D3DImageBacking::NotifyGraphiteAboutInitializedStatus() {
+   // Since we keep Dawn's access open indefinitely for Graphite, we need to
+   // notify Dawn that the texture's content is already initialized externally or
+diff --git a/gpu/command_buffer/service/shared_image/d3d_image_backing.h b/gpu/command_buffer/service/shared_image/d3d_image_backing.h
+index dbb103de5954bd9054b2868a8add3a1bc15744b9..4b07d79042c6c56f21eb3350a00c0f822d586e9d 100644
+--- a/gpu/command_buffer/service/shared_image/d3d_image_backing.h
++++ b/gpu/command_buffer/service/shared_image/d3d_image_backing.h
+@@ -334,6 +334,11 @@ class GPU_GLES2_EXPORT D3DImageBacking final
+       EXCLUSIVE_LOCKS_REQUIRED(lock_);
+   void NotifyGraphiteAboutInitializedStatus() EXCLUSIVE_LOCKS_REQUIRED(lock_);
+ 
++  // Marks the whole backing cleared after a successful UploadFromMemory().
++  // Graphite/Dawn is only notified if Dawn doesn't already consider the texture
++  // initialized, since notifying ends and restarts Dawn's persistent access.
++  void MarkClearedAfterUpload() EXCLUSIVE_LOCKS_REQUIRED(lock_);
++
+   // Flush pending graphite submits. It will call Graphite's Context::submit.
+   void FlushGraphiteCommandsIfNeeded() EXCLUSIVE_LOCKS_REQUIRED(lock_);
+ 
+diff --git a/gpu/command_buffer/service/shared_image/shared_image_representation.cc b/gpu/command_buffer/service/shared_image/shared_image_representation.cc
+index 1d203eb036eb7b6aca2fbef59a2c6d972e9b13a5..d501690ba4e546a5b11ed9f5d62dfd09bc98b3c3 100644
+--- a/gpu/command_buffer/service/shared_image/shared_image_representation.cc
++++ b/gpu/command_buffer/service/shared_image/shared_image_representation.cc
+@@ -160,6 +160,14 @@ GLTextureImageRepresentationBase::BeginScopedAccess(
+     return nullptr;
+   }
+ 
++  if (allow_uncleared != AllowUnclearedAccess::kYes && !IsBackingCleared()) {
++    LOG(ERROR) << "Attempt to access an uninitialized SharedImage backing. "
++                  "debug_label: "
++               << debug_label();
++    EndAccess();
++    return nullptr;
++  }
++
+   UpdateClearedStateOnBeginAccess();
+ 
+   AccessMode access_mode;
+@@ -178,6 +186,10 @@ gpu::TextureBase* GLTextureImageRepresentationBase::GetTextureBase() {
+   return GetTextureBase(0);
+ }
+ 
++bool GLTextureImageRepresentationBase::IsBackingCleared() const {
++  return IsCleared();
++}
++
+ bool GLTextureImageRepresentationBase::SupportsMultipleConcurrentReadAccess() {
+   return false;
+ }
+diff --git a/gpu/command_buffer/service/shared_image/shared_image_representation.h b/gpu/command_buffer/service/shared_image/shared_image_representation.h
+index 5b607d6d0f0bbeee9def20f94797a34c2c74620c..255620c4dbe637c2b87f277ace93ae3ee15a753d 100644
+--- a/gpu/command_buffer/service/shared_image/shared_image_representation.h
++++ b/gpu/command_buffer/service/shared_image/shared_image_representation.h
+@@ -242,6 +242,8 @@ class GPU_GLES2_EXPORT GLTextureImageRepresentationBase
+   // RGB.
+   gpu::TextureBase* GetTextureBase();
+ 
++  virtual bool IsBackingCleared() const;
++
+  protected:
+   friend class SkiaGLImageRepresentation;
+   friend class DawnEGLImageRepresentation;

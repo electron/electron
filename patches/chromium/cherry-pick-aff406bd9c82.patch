@@ -1,0 +1,414 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 4 Dec 2026 08:26:42 +0000
+Subject: [M150-LTS] [EncodedTransform] Bind disconnect callbacks directly to
+ broker
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Previously, RTCRtpSender and RTCRtpReceiver bound the underlying
+source's disconnect callback weakly to the Blink RTCRtpSender or
+RTCRtpReceiver wrapper via WrapCrossThreadWeakPersistent(this), even
+though UnregisterEncoded{Audio,Video}StreamCallback() only calls
+ResetTransformerCallback() on the thread-safe ref-counted
+RTCEncoded{Audio,Video}StreamTransformer::Broker.
+
+When a transceiver is negotiated away and the Blink wrapper is garbage
+collected while RTCPeerConnectionHandler still keeps the underlying
+stream transformer alive, ContextDestroyed() on a terminating worker's
+underlying source runs a no-op disconnect callback, leaving the
+transformer callback referencing the terminating worker's underlying
+source.
+
+Fix this by:
+1. Binding disconnect callbacks in RTCRtpSender and RTCRtpReceiver
+   directly to Broker::ResetTransformerCallback() and removing the now
+   unused UnregisterEncoded{Audio,Video}StreamCallback() methods.
+2. Guarding RTCRtpScriptTransformer::SetUpAudio() and SetUpVideo()
+   against a null or already-destroyed ExecutionContext so a callback
+   is never installed on a context that will never invoke
+   ContextDestroyed().
+
+Fixed: 589815784
+Change-Id: Idf654a4b4a77b972146a65444b8fe06d5b972f4f
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8864485
+Reviewed-by: Henrik Boström <hbos@chromium.org>
+Commit-Queue: Guido Urdaneta <guidou@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1755594}
+(cherry picked from commit 6e68a0222797d985680674a9112cc87ad3760911)
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8902544
+(a merge of the fix listed as https://chromium-review.googlesource.com/c/chromium/src/+/8864485)
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8864485
+  https://chromium-review.googlesource.com/c/chromium/src/+/8867028
+  https://chromium-review.googlesource.com/c/chromium/src/+/8874047
+  https://chromium-review.googlesource.com/c/chromium/src/+/8874566
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
+index cce9c65eef9f683812263348c9904bf3e0f35a4b..e2fbc89ef1dd569c0cd8763711ea56e62bf8fa1e 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
+@@ -368,12 +368,6 @@ RTCRtpReceiveParameters* RTCRtpReceiver::getParameters() {
+   return parameters;
+ }
+ 
+-void RTCRtpReceiver::UnregisterEncodedAudioStreamCallback() {
+-  // Threadsafe as this might be called from the realm to which a stream has
+-  // been transferred.
+-  encoded_audio_transformer_->ResetTransformerCallback();
+-}
+-
+ void RTCRtpReceiver::SetAudioUnderlyingSource(
+     RTCEncodedAudioUnderlyingSource* new_underlying_source,
+     scoped_refptr<base::SingleThreadTaskRunner> new_source_task_runner) {
+@@ -420,19 +414,19 @@ RTCInsertableStreams* RTCRtpReceiver::CreateEncodedAudioStreams(
+     DCHECK(!audio_from_depacketizer_underlying_source_);
+ 
+     // Set up readable.
+-    audio_from_depacketizer_underlying_source_ =
+-        MakeGarbageCollected<RTCEncodedAudioUnderlyingSource>(
+-            script_state,
+-            CrossThreadBindOnce(
+-                &RTCRtpReceiver::UnregisterEncodedAudioStreamCallback,
+-                WrapCrossThreadWeakPersistent(this)));
++    audio_from_depacketizer_underlying_source_ = MakeGarbageCollected<
++        RTCEncodedAudioUnderlyingSource>(
++        script_state,
++        CrossThreadBindOnce(
++            &RTCEncodedAudioStreamTransformer::Broker::ResetTransformerCallback,
++            encoded_audio_transformer_));
+ 
+     auto set_underlying_source =
+         CrossThreadBindRepeating(&RTCRtpReceiver::SetAudioUnderlyingSource,
+                                  WrapCrossThreadWeakPersistent(this));
+     auto disconnect_callback = CrossThreadBindOnce(
+-        &RTCRtpReceiver::UnregisterEncodedAudioStreamCallback,
+-        WrapCrossThreadWeakPersistent(this));
++        &RTCEncodedAudioStreamTransformer::Broker::ResetTransformerCallback,
++        encoded_audio_transformer_);
+     // The high water mark for the readable stream is set to 0 so that frames
+     // are removed from the queue right away, without introducing a new buffer.
+     ReadableStream* readable_stream =
+@@ -502,24 +496,19 @@ void RTCRtpReceiver::setTransform(RTCRtpScriptTransform* transform,
+   if (kind() == MediaKind::kAudio) {
+     transform_->CreateAudioUnderlyingSourceAndSink(
+         CrossThreadBindOnce(
+-            &RTCRtpReceiver::UnregisterEncodedAudioStreamCallback,
+-            WrapCrossThreadWeakPersistent(this)),
++            &RTCEncodedAudioStreamTransformer::Broker::ResetTransformerCallback,
++            encoded_audio_transformer_),
+         encoded_audio_transformer_);
+     return;
+   }
+   CHECK(kind() == MediaKind::kVideo);
+   transform_->CreateVideoUnderlyingSourceAndSink(
+-      CrossThreadBindOnce(&RTCRtpReceiver::UnregisterEncodedVideoStreamCallback,
+-                          WrapCrossThreadWeakPersistent(this)),
++      CrossThreadBindOnce(
++          &RTCEncodedVideoStreamTransformer::Broker::ResetTransformerCallback,
++          encoded_video_transformer_),
+       encoded_video_transformer_);
+ }
+ 
+-void RTCRtpReceiver::UnregisterEncodedVideoStreamCallback() {
+-  // Threadsafe as this might be called from the realm to which a stream has
+-  // been transferred.
+-  encoded_video_transformer_->ResetTransformerCallback();
+-}
+-
+ void RTCRtpReceiver::SetVideoUnderlyingSource(
+     RTCEncodedVideoUnderlyingSource* new_underlying_source,
+     scoped_refptr<base::SingleThreadTaskRunner> new_source_task_runner) {
+@@ -580,19 +569,19 @@ RTCInsertableStreams* RTCRtpReceiver::CreateEncodedVideoStreams(
+     DCHECK(!video_from_depacketizer_underlying_source_);
+ 
+     // Set up readable.
+-    video_from_depacketizer_underlying_source_ =
+-        MakeGarbageCollected<RTCEncodedVideoUnderlyingSource>(
+-            script_state,
+-            CrossThreadBindOnce(
+-                &RTCRtpReceiver::UnregisterEncodedVideoStreamCallback,
+-                WrapCrossThreadWeakPersistent(this)));
++    video_from_depacketizer_underlying_source_ = MakeGarbageCollected<
++        RTCEncodedVideoUnderlyingSource>(
++        script_state,
++        CrossThreadBindOnce(
++            &RTCEncodedVideoStreamTransformer::Broker::ResetTransformerCallback,
++            encoded_video_transformer_));
+ 
+     auto set_underlying_source =
+         CrossThreadBindRepeating(&RTCRtpReceiver::SetVideoUnderlyingSource,
+                                  WrapCrossThreadWeakPersistent(this));
+     auto disconnect_callback = CrossThreadBindOnce(
+-        &RTCRtpReceiver::UnregisterEncodedVideoStreamCallback,
+-        WrapCrossThreadWeakPersistent(this));
++        &RTCEncodedVideoStreamTransformer::Broker::ResetTransformerCallback,
++        encoded_video_transformer_);
+     // The high water mark for the readable stream is set to 0 so that frames
+     // are removed from the queue right away, without introducing a new buffer.
+     ReadableStream* readable_stream =
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.h b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.h
+index 00c19eddc4b8457464a50150bc774dc9c20b5daa..30d8d89e3c244c8a79ffba6f16b9e5f61a5b1e04 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.h
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.h
+@@ -107,7 +107,6 @@ class RTCRtpReceiver final : public ScriptWrappable,
+  private:
+   // Insertable Streams audio support methods
+   RTCInsertableStreams* CreateEncodedAudioStreams(ScriptState*);
+-  void UnregisterEncodedAudioStreamCallback();
+   void SetAudioUnderlyingSource(
+       RTCEncodedAudioUnderlyingSource* new_underlying_source,
+       scoped_refptr<base::SingleThreadTaskRunner> task_runner);
+@@ -116,7 +115,6 @@ class RTCRtpReceiver final : public ScriptWrappable,
+ 
+   // Insertable Streams video support methods
+   RTCInsertableStreams* CreateEncodedVideoStreams(ScriptState*);
+-  void UnregisterEncodedVideoStreamCallback();
+   void SetVideoUnderlyingSource(
+       RTCEncodedVideoUnderlyingSource* new_underlying_source,
+       scoped_refptr<base::SingleThreadTaskRunner> task_runner);
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_script_transformer.cc b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_script_transformer.cc
+index 419caf5f9f2c31ccee2a119829fedba8b0a8f022..30f339058f391472fc997e2b750dbd93c2740e77 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_script_transformer.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_script_transformer.cc
+@@ -10,6 +10,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
++#include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/messaging/message_port.h"
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_script_transform.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
+@@ -165,6 +166,11 @@ void RTCRtpScriptTransformer::SetUpAudio(
+     scoped_refptr<blink::RTCEncodedAudioStreamTransformer::Broker>
+         encoded_audio_transformer) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  ExecutionContext* context =
++      rtc_encoded_underlying_source_->GetExecutionContext();
++  if (!context || context->IsContextDestroyed()) {
++    return;
++  }
+   base::UnguessableToken owner_id = base::UnguessableToken::Create();
+   rtc_encoded_underlying_source_->CreateAudioUnderlyingSource(
+       std::move(disconnect_callback_source), owner_id);
+@@ -180,6 +186,11 @@ void RTCRtpScriptTransformer::SetUpVideo(
+     scoped_refptr<blink::RTCEncodedVideoStreamTransformer::Broker>
+         encoded_video_transformer) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  ExecutionContext* context =
++      rtc_encoded_underlying_source_->GetExecutionContext();
++  if (!context || context->IsContextDestroyed()) {
++    return;
++  }
+   base::UnguessableToken owner_id = base::UnguessableToken::Create();
+   rtc_encoded_underlying_source_->CreateVideoUnderlyingSource(
+       std::move(disconnect_callback_source), owner_id);
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_script_transformer_test.cc b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_script_transformer_test.cc
+index c98947dbfd003bbf4e9241b00f7d1d1598cb83f4..e4587365450aba5f2914f2613af2ba70b5a30ccd 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_script_transformer_test.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_script_transformer_test.cc
+@@ -4,14 +4,21 @@
+ 
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_script_transformer.h"
+ 
++#include "base/test/mock_callback.h"
++#include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/blink/public/platform/scheduler/test/renderer_scheduler_test_support.h"
+ #include "third_party/blink/renderer/bindings/core/v8/serialization/serialized_script_value.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
++#include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/messaging/blink_transferable_message.h"
+ #include "third_party/blink/renderer/core/workers/custom_event_message.h"
+ #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_script_transform.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/peerconnection/rtc_encoded_audio_stream_transformer.h"
++#include "third_party/blink/renderer/platform/peerconnection/rtc_encoded_video_stream_transformer.h"
+ #include "third_party/blink/renderer/platform/testing/task_environment.h"
++#include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+ #include "v8-primitive.h"
+ 
+ namespace blink {
+@@ -74,4 +81,50 @@ TEST(RTCRtpScriptTransformerTest, OptionsAsNull) {
+   EXPECT_EQ(transformer->options(script_state).V8Value(), v8_null);
+ }
+ 
++
++TEST(RTCRtpScriptTransformerTest,
++     SetUpAudioAfterContextDestroyedDoesNotSetTransformerCallback) {
++  test::TaskEnvironment task_environment;
++  V8TestingScope v8_scope;
++  RTCRtpScriptTransformer* transformer =
++      MakeGarbageCollected<RTCRtpScriptTransformer>(
++          v8_scope.GetScriptState(), CustomEventMessage(),
++          /*transform_task_runner=*/nullptr,
++          CrossThreadWeakHandle<RTCRtpScriptTransform>(nullptr));
++
++  v8_scope.GetExecutionContext()->NotifyContextDestroyed();
++
++  RTCEncodedAudioStreamTransformer encoded_audio_transformer(
++      blink::scheduler::GetSingleThreadTaskRunnerForTesting());
++  base::MockOnceClosure disconnect_callback;
++  EXPECT_CALL(disconnect_callback, Run()).Times(0);
++
++  transformer->SetUpAudio(CrossThreadBindOnce(disconnect_callback.Get()),
++                          encoded_audio_transformer.GetBroker());
++  EXPECT_FALSE(encoded_audio_transformer.HasTransformerCallback());
++}
++
++TEST(RTCRtpScriptTransformerTest,
++     SetUpVideoAfterContextDestroyedDoesNotSetTransformerCallback) {
++  test::TaskEnvironment task_environment;
++  V8TestingScope v8_scope;
++  RTCRtpScriptTransformer* transformer =
++      MakeGarbageCollected<RTCRtpScriptTransformer>(
++          v8_scope.GetScriptState(), CustomEventMessage(),
++          /*transform_task_runner=*/nullptr,
++          CrossThreadWeakHandle<RTCRtpScriptTransform>(nullptr));
++
++  v8_scope.GetExecutionContext()->NotifyContextDestroyed();
++
++  RTCEncodedVideoStreamTransformer encoded_video_transformer(
++      blink::scheduler::GetSingleThreadTaskRunnerForTesting(),
++      /*metronome=*/nullptr);
++  base::MockOnceClosure disconnect_callback;
++  EXPECT_CALL(disconnect_callback, Run()).Times(0);
++
++  transformer->SetUpVideo(CrossThreadBindOnce(disconnect_callback.Get()),
++                          encoded_video_transformer.GetBroker());
++  EXPECT_FALSE(encoded_video_transformer.HasTransformerCallback());
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
+index 8d894995fbfbaccf1fd5393ec6c18a3e645c9344..db97ef1ae7e15a9864681045049013aab2d742f8 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
+@@ -1085,12 +1085,6 @@ void RTCRtpSender::MaybeShortCircuitEncodedStreams() {
+   }
+ }
+ 
+-void RTCRtpSender::UnregisterEncodedAudioStreamCallback() {
+-  // Threadsafe as this might be called from the realm to which a stream has
+-  // been transferred.
+-  encoded_audio_transformer_->ResetTransformerCallback();
+-}
+-
+ void RTCRtpSender::SetAudioUnderlyingSource(
+     RTCEncodedAudioUnderlyingSource* new_underlying_source,
+     scoped_refptr<base::SingleThreadTaskRunner> new_source_task_runner) {
+@@ -1137,19 +1131,19 @@ RTCInsertableStreams* RTCRtpSender::CreateEncodedAudioStreams(
+     DCHECK(!audio_from_encoder_underlying_source_);
+ 
+     // Set up readable.
+-    audio_from_encoder_underlying_source_ =
+-        MakeGarbageCollected<RTCEncodedAudioUnderlyingSource>(
+-            script_state,
+-            CrossThreadBindOnce(
+-                &RTCRtpSender::UnregisterEncodedAudioStreamCallback,
+-                WrapCrossThreadWeakPersistent(this)));
++    audio_from_encoder_underlying_source_ = MakeGarbageCollected<
++        RTCEncodedAudioUnderlyingSource>(
++        script_state,
++        CrossThreadBindOnce(
++            &RTCEncodedAudioStreamTransformer::Broker::ResetTransformerCallback,
++            encoded_audio_transformer_));
+ 
+     auto set_underlying_source =
+         CrossThreadBindRepeating(&RTCRtpSender::SetAudioUnderlyingSource,
+                                  WrapCrossThreadWeakPersistent(this));
+-    auto disconnect_callback =
+-        CrossThreadBindOnce(&RTCRtpSender::UnregisterEncodedAudioStreamCallback,
+-                            WrapCrossThreadWeakPersistent(this));
++    auto disconnect_callback = CrossThreadBindOnce(
++        &RTCEncodedAudioStreamTransformer::Broker::ResetTransformerCallback,
++        encoded_audio_transformer_);
+     // The high water mark for the readable stream is set to 0 so that frames
+     // are removed from the queue right away, without introducing a new buffer.
+     ReadableStream* readable_stream =
+@@ -1194,12 +1188,6 @@ RTCInsertableStreams* RTCRtpSender::CreateEncodedAudioStreams(
+   return encoded_streams_;
+ }
+ 
+-void RTCRtpSender::UnregisterEncodedVideoStreamCallback() {
+-  // Threadsafe as this might be called from the realm to which a stream has
+-  // been transferred.
+-  encoded_video_transformer_->ResetTransformerCallback();
+-}
+-
+ void RTCRtpSender::SetVideoUnderlyingSource(
+     RTCEncodedVideoUnderlyingSource* new_underlying_source,
+     scoped_refptr<base::SingleThreadTaskRunner> new_source_task_runner) {
+@@ -1246,19 +1234,19 @@ RTCInsertableStreams* RTCRtpSender::CreateEncodedVideoStreams(
+     DCHECK(!video_from_encoder_underlying_source_);
+ 
+     // Set up readable.
+-    video_from_encoder_underlying_source_ =
+-        MakeGarbageCollected<RTCEncodedVideoUnderlyingSource>(
+-            script_state,
+-            CrossThreadBindOnce(
+-                &RTCRtpSender::UnregisterEncodedVideoStreamCallback,
+-                WrapCrossThreadWeakPersistent(this)));
++    video_from_encoder_underlying_source_ = MakeGarbageCollected<
++        RTCEncodedVideoUnderlyingSource>(
++        script_state,
++        CrossThreadBindOnce(
++            &RTCEncodedVideoStreamTransformer::Broker::ResetTransformerCallback,
++            encoded_video_transformer_));
+ 
+     auto set_underlying_source =
+         CrossThreadBindRepeating(&RTCRtpSender::SetVideoUnderlyingSource,
+                                  WrapCrossThreadWeakPersistent(this));
+-    auto disconnect_callback =
+-        CrossThreadBindOnce(&RTCRtpSender::UnregisterEncodedVideoStreamCallback,
+-                            WrapCrossThreadWeakPersistent(this));
++    auto disconnect_callback = CrossThreadBindOnce(
++        &RTCEncodedVideoStreamTransformer::Broker::ResetTransformerCallback,
++        encoded_video_transformer_);
+     // The high water mark for the readable stream is set to 0 so that frames
+     // are removed from the queue right away, without introducing a new buffer.
+     ReadableStream* readable_stream =
+@@ -1326,15 +1314,17 @@ void RTCRtpSender::setTransform(RTCRtpScriptTransform* transform,
+   transform_->Attach();
+   if (kind_ == "audio") {
+     transform_->CreateAudioUnderlyingSourceAndSink(
+-        CrossThreadBindOnce(&RTCRtpSender::UnregisterEncodedAudioStreamCallback,
+-                            WrapCrossThreadWeakPersistent(this)),
++        CrossThreadBindOnce(
++            &RTCEncodedAudioStreamTransformer::Broker::ResetTransformerCallback,
++            encoded_audio_transformer_),
+         encoded_audio_transformer_);
+     return;
+   }
+   CHECK_EQ(kind_, "video");
+   transform_->CreateVideoUnderlyingSourceAndSink(
+-      CrossThreadBindOnce(&RTCRtpSender::UnregisterEncodedVideoStreamCallback,
+-                          WrapCrossThreadWeakPersistent(this)),
++      CrossThreadBindOnce(
++          &RTCEncodedVideoStreamTransformer::Broker::ResetTransformerCallback,
++          encoded_video_transformer_),
+       encoded_video_transformer_);
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.h b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.h
+index abe6ae73afd2286d706454e6b13bb38ea5721aa9..9c505516186218c8b48e968bf43d305ff693b5fe 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.h
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.h
+@@ -120,7 +120,6 @@ class MODULES_EXPORT RTCRtpSender final
+  private:
+   // Insertable Streams audio support methods
+   RTCInsertableStreams* CreateEncodedAudioStreams(ScriptState*);
+-  void UnregisterEncodedAudioStreamCallback();
+   void SetAudioUnderlyingSource(
+       RTCEncodedAudioUnderlyingSource* new_underlying_source,
+       scoped_refptr<base::SingleThreadTaskRunner> task_runner);
+@@ -129,7 +128,6 @@ class MODULES_EXPORT RTCRtpSender final
+ 
+   // Insertable Streams video support methods
+   RTCInsertableStreams* CreateEncodedVideoStreams(ScriptState*);
+-  void UnregisterEncodedVideoStreamCallback();
+   void SetVideoUnderlyingSource(
+       RTCEncodedVideoUnderlyingSource* new_underlying_source,
+       scoped_refptr<base::SingleThreadTaskRunner> task_runner);

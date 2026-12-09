@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Olivier=20Fl=C3=BCckiger?= <olivf@chromium.org>
+Date: Mon, 9 Nov 2026 09:49:14 +0000
+Subject: [ic,objects] Check dictionary property constness
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+When V8_DICT_PROPERTY_CONST_TRACKING_BOOL is enabled, compilers can
+depend on constant properties on dictionary-mode prototypes via
+prototype validity cells. Ensure that:
+- AccessorAssembler::HandleStoreICProtoHandler misses to the runtime
+  when storing to a kConst dictionary property, rather than overwriting
+  the dictionary value in-place without invalidating constness.
+- LookupIterator::ReconfigureDataProperty invalidates the prototype
+  validity cell when reconfiguring a kConst dictionary property on a
+  prototype object.
+
+Bug: 580984604
+Change-Id: I18ddbacc155972f97fafc778ff6d7f479101f8c4
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8726308
+Commit-Queue: Olivier Flückiger <olivf@chromium.org>
+Auto-Submit: Olivier Flückiger <olivf@chromium.org>
+Reviewed-by: Toon Verwaest <verwaest@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111798}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/v8/v8/+/8726308
+
+diff --git a/src/ic/accessor-assembler.cc b/src/ic/accessor-assembler.cc
+index 0cafdf21a4828ea871070a81bb33f73dd7de70d7..fb0c8d7604131f0749c8129efdacd5520d0ba202 100644
+--- a/src/ic/accessor-assembler.cc
++++ b/src/ic/accessor-assembler.cc
+@@ -2145,6 +2145,10 @@ void AccessorAssembler::HandleStoreICProtoHandler(
+         static_assert(static_cast<int>(PropertyKind::kData) == 0);
+         GotoIf(IsSetWord32(details, kTypeAndReadOnlyMask), miss);
+ 
++        if (V8_DICT_PROPERTY_CONST_TRACKING_BOOL) {
++          GotoIf(IsPropertyDetailsConst(details), miss);
++        }
++
+         StoreValueByKeyIndex<PropertyDictionary>(properties, name_index,
+                                                  p->value());
+         Return(p->value());
+diff --git a/src/objects/lookup.cc b/src/objects/lookup.cc
+index 7eaece4bfc1209b26d5b7e0d323118b4f60c2e62..0547b2723eba2c85aaeb477ee61338dd03472390 100644
+--- a/src/objects/lookup.cc
++++ b/src/objects/lookup.cc
+@@ -613,7 +613,9 @@ void LookupIterator::ReconfigureDataProperty(DirectHandle<Object> value,
+         (((property_details_.attributes() & READ_ONLY) == 0 &&
+           (attributes & READ_ONLY) != 0) ||
+          (property_details_.attributes() & DONT_ENUM) !=
+-             (attributes & DONT_ENUM))) {
++             (attributes & DONT_ENUM) ||
++         (V8_DICT_PROPERTY_CONST_TRACKING_BOOL &&
++          property_details_.constness() == PropertyConstness::kConst))) {
+       // Invalidate prototype validity cell when a property is reconfigured
+       // from writable to read-only as this may invalidate transitioning store
+       // IC handlers.
+@@ -1207,8 +1209,8 @@ void LookupIterator::WriteDataValue(DirectHandle<Object> value,
+           value = isolate_->factory()->nan_value();
+         }
+       }
+-      // Check that in case of VariableMode::kConst field the existing value is
+-      // equal to |value|.
++      // Check that in case of PropertyConstness::kConst field the existing
++      // value is equal to |value| or uninitialized.
+       DCHECK_IMPLIES(!initializing_store && property_details_.constness() ==
+                                                  PropertyConstness::kConst,
+                      CanStayConst(*value));

@@ -1,0 +1,670 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Zager <szager@chromium.org>
+Date: Wed, 11 Nov 2026 12:06:27 -0800
+Subject: [M156] Fix style invalidation for moveBefore into shadow root and/or
+ slot
+
+Original change's description:
+> Fix style invalidation for moveBefore into shadow root and/or slot
+>
+> This fixes four distinct under-invalidation bugs when an element is
+> inserted into a ShadowRoot or slot element via state-preserving move. In
+> all cases, this results in the Element's LayoutObject surviving the move
+> and continuing to paint in its previous location.
+>
+> 1. When an element is moved outside the flat tree, style invalidation is
+> skipped because it's assumed that a later call to
+> SlotAssignment::RecalcAssignment will do the necessary invalidations for
+> elements removed from the flat tree. However, this logic missed two
+> corner cases:
+>
+>   - If an element is inserted into a shadow host that doesn't have
+>     a slot assignment, RecalcAssignment() will be a no-op and the
+>     necessary invaldation of unslotted elements doesn't happen.
+>     Fixed in Node::ShouldSkipMarkingStyleDirty().
+>
+>   - If an unslotted element is moved into a <slot> that does manual
+>     slotting, during RecalcAssignment it will only invalidate unslotted
+>     nodes that were previously slotted, which misses the new node
+>     because it has never been slotted. Fixed in
+>     SlotAssignment::RecalcAssignment().
+>
+> 2. In ContainerNode::ChildrenChanged, FlatTreeParentChanged() is called
+> on an inserted element only if `this` is an Element. This misses the
+> case of adding a node to the ShadowRoot itself. Fixed by checking
+> ParentOrShadowHostElement() of the inserted node.
+>
+> 3. An element is movedBefore'd into a <slot> with no assigned nodes.
+> Because the slot has no assigned nodes, GetStyleRecalcParent(), which is
+> based on stale slot assignments, treats the element as active fallback
+> content, and style invalidation is skipped, since it is assumed that
+> FlatTreeParentChanged() will take care of that. If another element is
+> then inserted into the shadow host without an intervening slot recalc,
+> the new slot child becomes inactive fallback on the next slot recalc,
+> but RemovedFromFlatTree() is never called on the new slot child because
+> RemovedFromFlatTree() is only called on the slot's prior
+> flat_tree_children_. Fixed in HTMLSlotElement::RecalcFlatTreeChildren().
+>
+> Fixed: 576136338,577332970,575200203
+> Change-Id: I3fee8b56616fa80860913ab2cfbd286fd6c35b74
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8666022
+> Reviewed-by: Mason Freed <masonf@chromium.org>
+> Commit-Queue: Stefan Zager <szager@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1734218}
+
+(cherry picked from commit b358be4d8cd22a3f2e98831be9abddf27322702e)
+
+Bug: 584768584,576136338,577332970,575200203
+Change-Id: I3fee8b56616fa80860913ab2cfbd286fd6c35b74
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8796813
+(a merge of the fix listed as https://chromium-review.googlesource.com/c/chromium/src/+/8666022)
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8666022
+  https://chromium-review.googlesource.com/c/chromium/src/+/8791562
+
+Electron adaptation notes (44-x-y): Context-only conflicts in
+Node::ShouldSkipMarkingStyleDirty (the branch lacked the explanatory
+comment paragraph that upstream's pre-image had) and
+HTMLSlotElement::RecalcFlatTreeChildren (the branch never had the
+'Inactive fallback elements must not have IsInCanvasSubtree set' block
+that upstream removes in this change). Both were resolved to upstream's
+post-image verbatim; no logic was changed. The new HTMLCanvasElementTest
+uses the 'drawable'/content=drawable attributes which this branch
+ignores (all canvas descendants are canvas-subtree members here), so the
+test's expectations still hold.
+
+diff --git a/third_party/blink/renderer/core/css/style_recalc_root.cc b/third_party/blink/renderer/core/css/style_recalc_root.cc
+index b6c488abc001399b1d7a4d57a4268caae02430ae..aa85c0545b18c50761224f9c44235ae38150cfd3 100644
+--- a/third_party/blink/renderer/core/css/style_recalc_root.cc
++++ b/third_party/blink/renderer/core/css/style_recalc_root.cc
+@@ -137,8 +137,8 @@ void StyleRecalcRoot::FlatTreePositionChanged(const Node& node) {
+   if (GetRootNode()->IsDocumentNode()) {
+     return;
+   }
+-  DCHECK(node.parentElement());
+-  SubtreeModified(*node.parentElement());
++  DCHECK(node.parentNode());
++  SubtreeModified(*node.parentNode());
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index f4048b8f070247d2b9c7685cd36647533f78ce4c..d5c0805fc2ef1ae69341517ef901aaa6492df9a9 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -1488,7 +1488,7 @@ void ContainerNode::ChildrenChanged(const ChildrenChange& change) {
+   }
+   if (!InActiveDocument())
+     return;
+-  if (Element* element = DynamicTo<Element>(this)) {
++  if (Element* element = inserted_node->ParentOrShadowHostElement()) {
+     if (GetDocument().StatePreservingAtomicMoveInProgress()) {
+       // This is always safe, since `inserted_node` is either an element or text
+       // node, whose style can be dirtied.
+diff --git a/third_party/blink/renderer/core/dom/node.cc b/third_party/blink/renderer/core/dom/node.cc
+index 7ee4740c1fa6398c2be631d4b2654a52bfdf814c..f25b4eeda1d08a019c4d343bf5b4fbb007de9f3b 100644
+--- a/third_party/blink/renderer/core/dom/node.cc
++++ b/third_party/blink/renderer/core/dom/node.cc
+@@ -1527,8 +1527,18 @@ bool Node::ShouldSkipMarkingStyleDirty() const {
+       return false;
+     }
+     // This is an element outside the flat tree without a parent. Should only
+-    // mark dirty if it has an ensured style.
+-    return !element->GetComputedStyle();
++    // mark dirty if it has a computed style.
++    //
++    // We may end up with a ComputedStyle outside the flat tree for moveBefore
++    // if we move an element under a shadow host or a slot while slot assignment
++    // is pending recalc. If the element remains outside the flat tree after
++    // slot assignment recalc, it will be detached there.
++    const Element* parent = parentElement();
++    if (parent && parent->GetComputedStyle() &&
++        (GetSlotAssignmentRoot() ||
++         ToHTMLSlotElementIfSupportsAssignmentOrNull(*parent))) {
++      return !element->GetComputedStyle();
++    }
+   }
+   // Text nodes outside the flat tree do not need to be marked for style recalc.
+   return true;
+@@ -3811,20 +3821,18 @@ void Node::FlatTreeParentChanged() {
+       // will skip MarkAncestorsWithChildNeedsStyleRecalc() if the node was
+       // already dirty.
+       MarkAncestorsWithChildNeedsStyleRecalc();
+-    } else {
+-      // We retain the ComputedStyles for elements moved with moveBefore(), but
+-      // need to invalidate all styles in the subtree since any element in the
+-      // subtree may have styles changed via e.g. selector matching changes or
+-      // @container query changes. Also, DynamicRestyleFlags potentially need
+-      // updating, which happens during style recalc.
+-      StyleChangeType change_type =
+-          GetDocument().StatePreservingAtomicMoveInProgress()
+-              ? kSubtreeStyleChange
+-              : kLocalStyleChange;
+-      SetNeedsStyleRecalc(change_type,
+-                          StyleChangeReasonForTracing::Create(
+-                              style_change_reason::kFlatTreeChange));
+     }
++    // We retain the ComputedStyles for elements moved with moveBefore(), but
++    // need to invalidate all styles in the subtree since any element in the
++    // subtree may have styles changed via e.g. selector matching changes or
++    // @container query changes. Also, DynamicRestyleFlags potentially need
++    // updating, which happens during style recalc.
++    StyleChangeType change_type =
++        GetDocument().StatePreservingAtomicMoveInProgress()
++            ? kSubtreeStyleChange
++            : kLocalStyleChange;
++    SetNeedsStyleRecalc(change_type, StyleChangeReasonForTracing::Create(
++                                         style_change_reason::kFlatTreeChange));
+     // We also need to force a layout tree re-attach since the layout tree
+     // parent box may have changed.
+     SetForceReattachLayoutTree();
+diff --git a/third_party/blink/renderer/core/dom/node_test.cc b/third_party/blink/renderer/core/dom/node_test.cc
+index d68bcfeff76f8c653605e233d32facc94441122a..d50744284a6eaeda6d351017c58722fe9217b827 100644
+--- a/third_party/blink/renderer/core/dom/node_test.cc
++++ b/third_party/blink/renderer/core/dom/node_test.cc
+@@ -19,6 +19,8 @@
+ #include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
+ #include "third_party/blink/renderer/core/editing/testing/editing_test_base.h"
+ #include "third_party/blink/renderer/core/html/html_div_element.h"
++#include "third_party/blink/renderer/core/html/html_slot_element.h"
++#include "third_party/blink/renderer/core/layout/layout_object.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ 
+ namespace blink {
+@@ -610,6 +612,174 @@ TEST_F(NodeTest, moveBefore_DetachAfterSlotReassignment) {
+   EXPECT_FALSE(span->GetComputedStyle());
+ }
+ 
++TEST_F(NodeTest, moveBefore_ShadowDomInvalidationAndDetach) {
++  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
++    <!DOCTYPE html>
++    <div id="visible_host">
++      <template shadowrootmode="open">
++        <style>#child1 { color: rgb(0, 128, 0); }</style>
++      </template>
++    </div>
++    <div id="hidden_host" style="display: none">
++      <template shadowrootmode="open"></template>
++    </div>
++    <div id="slotless_host">
++      <template shadowrootmode="open"><div>Shadow content</div></template>
++    </div>
++    <div id="slotted_host"><template shadowrootmode="open"><slot id="active_slot"></slot></template><span id="slotted_span">Assigned</span></div>
++    <div id="newly_slotted_host">
++      <template shadowrootmode="open"><slot id="newly_active_slot"></slot></template>
++    </div>
++    <div id="manual_host">
++      <template shadowrootmode="open" shadowrootslotassignment="manual">
++        <slot id="manual_slot"></slot>
++      </template>
++    </div>
++    <div id="roundtrip_host"><template shadowrootmode="open"><slot id="roundtrip_slot"></slot></template><div id="roundtrip_item">Hello</div></div>
++    <div id="other"></div>
++    <div id="item1"><span id="child1">Item 1</span></div>
++    <div id="item2">Item 2</div>
++    <div id="item3">Item 3</div>
++    <div id="item4">Item 4</div>
++    <div id="item5">Item 5</div>
++    <div id="item6">Item 6</div>
++  )HTML");
++
++  UpdateAllLifecyclePhasesForTest();
++
++  Element* visible_host =
++      GetDocument().getElementById(AtomicString("visible_host"));
++  Element* hidden_host =
++      GetDocument().getElementById(AtomicString("hidden_host"));
++  Element* slotless_host =
++      GetDocument().getElementById(AtomicString("slotless_host"));
++  Element* active_slot = GetDocument()
++                             .getElementById(AtomicString("slotted_host"))
++                             ->GetShadowRoot()
++                             ->getElementById(AtomicString("active_slot"));
++  Element* slotted_span =
++      GetDocument().getElementById(AtomicString("slotted_span"));
++  Element* newly_slotted_host =
++      GetDocument().getElementById(AtomicString("newly_slotted_host"));
++  Element* newly_active_slot =
++      newly_slotted_host->GetShadowRoot()->getElementById(
++          AtomicString("newly_active_slot"));
++  Element* manual_host =
++      GetDocument().getElementById(AtomicString("manual_host"));
++  Element* roundtrip_host =
++      GetDocument().getElementById(AtomicString("roundtrip_host"));
++  Element* roundtrip_slot = roundtrip_host->GetShadowRoot()->getElementById(
++      AtomicString("roundtrip_slot"));
++  Element* roundtrip_item =
++      GetDocument().getElementById(AtomicString("roundtrip_item"));
++  Element* other = GetDocument().getElementById(AtomicString("other"));
++  Element* item1 = GetDocument().getElementById(AtomicString("item1"));
++  Element* child1 = GetDocument().getElementById(AtomicString("child1"));
++  Element* item2 = GetDocument().getElementById(AtomicString("item2"));
++  Element* item3 = GetDocument().getElementById(AtomicString("item3"));
++  Element* item4 = GetDocument().getElementById(AtomicString("item4"));
++  Element* item5 = GetDocument().getElementById(AtomicString("item5"));
++  Element* item6 = GetDocument().getElementById(AtomicString("item6"));
++
++  // 1. Moving into a visible ShadowRoot marks subtree style recalc (even if
++  // the moved element already had kLocalStyleChange) and force-reattach, and
++  // reattaches under the shadow host (crbug.com/575200203).
++  item1->SetInlineStyleProperty(CSSPropertyID::kColor, "blue");
++  EXPECT_EQ(item1->GetStyleChangeType(), kLocalStyleChange);
++  const ComputedStyle* old_style = item1->GetComputedStyle();
++  const ComputedStyle* old_child_style = child1->GetComputedStyle();
++  visible_host->GetShadowRoot()->moveBefore(item1, nullptr,
++                                            ASSERT_NO_EXCEPTION);
++  EXPECT_EQ(item1->GetComputedStyle(), old_style);
++  EXPECT_EQ(item1->GetStyleChangeType(), kSubtreeStyleChange);
++  EXPECT_TRUE(item1->GetForceReattachLayoutTree());
++
++  UpdateAllLifecyclePhasesForTest();
++  ASSERT_TRUE(item1->GetLayoutObject());
++  EXPECT_EQ(item1->GetLayoutObject()->Parent(),
++            visible_host->GetLayoutObject());
++  EXPECT_NE(child1->GetComputedStyle(), old_child_style);
++
++  // Moving into a display:none host's ShadowRoot while another element is the
++  // style recalc root detaches layout and style without crashing in
++  // StyleRecalcRoot::FlatTreePositionChanged.
++  item2->SetInlineStyleProperty(CSSPropertyID::kColor, "red");
++  hidden_host->GetShadowRoot()->moveBefore(item1, nullptr, ASSERT_NO_EXCEPTION);
++  EXPECT_FALSE(item1->GetComputedStyle());
++  EXPECT_FALSE(item1->GetLayoutObject());
++
++  // 2. Moving into a slotless shadow host detaches layout and style
++  // (crbug.com/576136338, crbug.com/575200203).
++  slotless_host->moveBefore(item2, nullptr, ASSERT_NO_EXCEPTION);
++  EXPECT_FALSE(item2->GetComputedStyle());
++  EXPECT_FALSE(item2->GetLayoutObject());
++
++  // 3. Moving into a <slot> that already has assigned nodes detaches layout
++  // and style upon slot assignment recalc (crbug.com/576136338).
++  active_slot->moveBefore(item3, nullptr, ASSERT_NO_EXCEPTION);
++  GetDocument().GetSlotAssignmentEngine().RecalcSlotAssignments();
++  EXPECT_FALSE(item3->GetComputedStyle());
++  EXPECT_FALSE(item3->GetLayoutObject());
++
++  // 4. Moving into an empty <slot> while a host child is pending assignment
++  // detaches layout and style upon slot assignment recalc
++  // (crbug.com/577332970).
++  newly_slotted_host->AppendChild(
++      GetDocument().CreateRawElement(html_names::kSpanTag));
++  newly_active_slot->moveBefore(item4, nullptr, ASSERT_NO_EXCEPTION);
++  GetDocument().GetSlotAssignmentEngine().RecalcSlotAssignments();
++  EXPECT_FALSE(item4->GetComputedStyle());
++  EXPECT_FALSE(item4->GetLayoutObject());
++
++  // 5. Moving an unslotted element into a manual-slotting shadow host with a
++  // <slot> detaches layout and style upon slot assignment recalc.
++  manual_host->moveBefore(item5, nullptr, ASSERT_NO_EXCEPTION);
++  GetDocument().GetSlotAssignmentEngine().RecalcSlotAssignments();
++  EXPECT_FALSE(item5->GetComputedStyle());
++  EXPECT_FALSE(item5->GetLayoutObject());
++
++  // 6. Moving into a <slot> whose assigned node was removed in the same task
++  // preserves ComputedStyle and LayoutObject instead of detaching.
++  const ComputedStyle* old_item6_style = item6->GetComputedStyle();
++  const LayoutObject* old_item6_layout = item6->GetLayoutObject();
++  slotted_span->remove();
++  active_slot->moveBefore(item6, nullptr, ASSERT_NO_EXCEPTION);
++  EXPECT_EQ(item6->GetComputedStyle(), old_item6_style);
++  EXPECT_EQ(item6->GetLayoutObject(), old_item6_layout);
++  GetDocument().GetSlotAssignmentEngine().RecalcSlotAssignments();
++  EXPECT_EQ(item6->GetComputedStyle(), old_item6_style);
++  EXPECT_EQ(item6->GetLayoutObject(), old_item6_layout);
++  EXPECT_TRUE(item6->NeedsStyleRecalc());
++  EXPECT_TRUE(active_slot->ChildNeedsStyleRecalc());
++
++  UpdateAllLifecyclePhasesForTest();
++
++  // 7. Moving a slotted child out of its shadow host, mutating style, and
++  // moving it back into the same shadow host (or moving between assigned and
++  // fallback positions of the same slot) in the same task invalidates style.
++  const ComputedStyle* old_roundtrip_style = roundtrip_item->GetComputedStyle();
++  other->moveBefore(roundtrip_item, nullptr, ASSERT_NO_EXCEPTION);
++  roundtrip_item->SetInlineStyleProperty(CSSPropertyID::kColor, "red");
++  roundtrip_host->moveBefore(roundtrip_item, nullptr, ASSERT_NO_EXCEPTION);
++  UpdateAllLifecyclePhasesForTest();
++  ASSERT_TRUE(roundtrip_item->GetComputedStyle());
++  EXPECT_NE(roundtrip_item->GetComputedStyle(), old_roundtrip_style);
++
++  const ComputedStyle* assigned_style = roundtrip_item->GetComputedStyle();
++  roundtrip_item->SetInlineStyleProperty(CSSPropertyID::kColor, "green");
++  roundtrip_slot->moveBefore(roundtrip_item, nullptr, ASSERT_NO_EXCEPTION);
++  UpdateAllLifecyclePhasesForTest();
++  ASSERT_TRUE(roundtrip_item->GetComputedStyle());
++  EXPECT_NE(roundtrip_item->GetComputedStyle(), assigned_style);
++
++  const ComputedStyle* fallback_style = roundtrip_item->GetComputedStyle();
++  roundtrip_item->SetInlineStyleProperty(CSSPropertyID::kColor, "purple");
++  roundtrip_host->moveBefore(roundtrip_item, nullptr, ASSERT_NO_EXCEPTION);
++  UpdateAllLifecyclePhasesForTest();
++  ASSERT_TRUE(roundtrip_item->GetComputedStyle());
++  EXPECT_NE(roundtrip_item->GetComputedStyle(), fallback_style);
++}
++
+ #if DCHECK_IS_ON()
+ TEST_F(NodeTest, ToStringDisallowedAssignmentRecalc) {
+   GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment.cc b/third_party/blink/renderer/core/dom/slot_assignment.cc
+index fc5415e6ab6d11a9d771517ae21f59f63be9bb99..461acee48872784ce14ae625d7420184447e2bdf 100644
+--- a/third_party/blink/renderer/core/dom/slot_assignment.cc
++++ b/third_party/blink/renderer/core/dom/slot_assignment.cc
+@@ -279,13 +279,15 @@ void SlotAssignment::RecalcAssignment() {
+     }
+ 
+     if (owner_->IsManualSlotting()) {
+-      // |children_to_clear| starts with the list of all light-dom children of
+-      // the host that are *currently slotted*. Any of those that aren't slotted
+-      // during this recalc will then have their flat tree data cleared.
++      // |children_to_clear| starts with the list of all slottable light-dom
++      // children of the host. Any of those that aren't slotted during this
++      // recalc will then have their flat tree data cleared and detach their
++      // layout trees.
+       HeapHashSet<Member<Node>> children_to_clear;
+       for (Node& child : NodeTraversal::ChildrenOf(owner_->host())) {
+-        if (!child.GetFlatTreeNodeData())
++        if (!child.IsSlotable()) {
+           continue;
++        }
+         children_to_clear.insert(&child);
+       }
+ 
+diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
+index 6650ba95b3ce8ae32017ec8ed35e84339bca01f2..0a50a3e1ed35145a3de822c2a3e21e396ff502b8 100644
+--- a/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
++++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
+@@ -988,4 +988,104 @@ TEST_P(HTMLCanvasElementTest, RemoveAndReinsertSlottedElementToSameHost) {
+   EXPECT_TRUE(child2->IsInCanvasSubtree());
+ }
+ 
++TEST_P(HTMLCanvasElementTest, MoveBeforeOutOfCanvasIntoShadowDom) {
++  ScopedCanvasDrawElementForTest forced_canvas_draw_element_feature(true);
++  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
++    <canvas id="canvas" content="drawable">
++      <div id="draw" drawable>
++        <div id="item1">Item 1</div>
++        <div id="item2">Item 2</div>
++        <div id="item3">Item 3</div>
++      </div>
++      <div id="canvas_host">
++        <template shadowrootmode="open"><slot id="canvas_slot"></slot></template>
++      </div>
++      <div id="canvas_roundtrip_host"><template shadowrootmode="open"><slot id="canvas_roundtrip_slot"></slot></template><div id="item5">Item 5</div></div>
++    </canvas>
++    <div id="shadow_host">
++      <template shadowrootmode="open"></template>
++    </div>
++    <div id="slotless_host">
++      <template shadowrootmode="open"><div>Shadow</div></template>
++    </div>
++    <div id="slotted_host">
++      <template shadowrootmode="open"><slot id="active_slot"></slot></template>
++      <span>Assigned</span>
++    </div>
++    <div id="item4">Item 4</div>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  auto* draw = GetDocument().getElementById(AtomicString("draw"));
++  auto* canvas_host = GetDocument().getElementById(AtomicString("canvas_host"));
++  auto* canvas_slot =
++      canvas_host->GetShadowRoot()->getElementById(AtomicString("canvas_slot"));
++  auto* canvas_roundtrip_host =
++      GetDocument().getElementById(AtomicString("canvas_roundtrip_host"));
++  auto* canvas_roundtrip_slot =
++      canvas_roundtrip_host->GetShadowRoot()->getElementById(
++          AtomicString("canvas_roundtrip_slot"));
++  auto* shadow_host = GetDocument().getElementById(AtomicString("shadow_host"));
++  auto* slotless_host =
++      GetDocument().getElementById(AtomicString("slotless_host"));
++  auto* active_slot = GetDocument()
++                          .getElementById(AtomicString("slotted_host"))
++                          ->GetShadowRoot()
++                          ->getElementById(AtomicString("active_slot"));
++  auto* item1 = GetDocument().getElementById(AtomicString("item1"));
++  auto* item2 = GetDocument().getElementById(AtomicString("item2"));
++  auto* item3 = GetDocument().getElementById(AtomicString("item3"));
++  auto* item4 = GetDocument().getElementById(AtomicString("item4"));
++  auto* item5 = GetDocument().getElementById(AtomicString("item5"));
++
++  EXPECT_TRUE(item1->IsInCanvasSubtree());
++  EXPECT_TRUE(item2->IsInCanvasSubtree());
++  EXPECT_TRUE(item3->IsInCanvasSubtree());
++  EXPECT_FALSE(item4->IsInCanvasSubtree());
++  EXPECT_TRUE(item5->IsInCanvasSubtree());
++
++  // 1. moveBefore out of canvas into a ShadowRoot (crbug.com/575200203).
++  shadow_host->GetShadowRoot()->moveBefore(item1, nullptr, ASSERT_NO_EXCEPTION);
++  // 2. moveBefore out of canvas into a slotless shadow host
++  // (crbug.com/576136338, crbug.com/575200203).
++  slotless_host->moveBefore(item2, nullptr, ASSERT_NO_EXCEPTION);
++  // 3. moveBefore out of canvas into a <slot> with assigned nodes
++  // (crbug.com/576136338).
++  active_slot->moveBefore(item3, nullptr, ASSERT_NO_EXCEPTION);
++  // 4. moveBefore into a canvas <slot> while a host child is pending assignment
++  // (crbug.com/577332970).
++  canvas_host->AppendChild(
++      GetDocument().CreateRawElement(html_names::kSpanTag));
++  canvas_slot->moveBefore(item4, nullptr, ASSERT_NO_EXCEPTION);
++  // 5. moveBefore a slotted canvas child out of the canvas and back into its
++  // canvas shadow host in the same task.
++  shadow_host->moveBefore(item5, nullptr, ASSERT_NO_EXCEPTION);
++  canvas_roundtrip_host->moveBefore(item5, nullptr, ASSERT_NO_EXCEPTION);
++
++  UpdateAllLifecyclePhasesForTest();
++
++  EXPECT_FALSE(item1->IsInCanvasSubtree());
++  ASSERT_TRUE(item1->GetLayoutObject());
++  EXPECT_EQ(item1->GetLayoutObject()->Parent(), shadow_host->GetLayoutObject());
++  EXPECT_NE(item1->GetLayoutObject()->Parent(), draw->GetLayoutObject());
++
++  EXPECT_FALSE(item2->IsInCanvasSubtree());
++  EXPECT_FALSE(item2->GetLayoutObject());
++
++  EXPECT_FALSE(item3->IsInCanvasSubtree());
++  EXPECT_FALSE(item3->GetLayoutObject());
++
++  EXPECT_FALSE(item4->IsInCanvasSubtree());
++  EXPECT_FALSE(item4->GetLayoutObject());
++
++  EXPECT_TRUE(item5->IsInCanvasSubtree());
++  EXPECT_TRUE(item5->GetLayoutObject());
++
++  // 6. moveBefore a slotted canvas child directly into its <slot> as fallback.
++  canvas_roundtrip_slot->moveBefore(item5, nullptr, ASSERT_NO_EXCEPTION);
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_TRUE(item5->IsInCanvasSubtree());
++  EXPECT_TRUE(item5->GetLayoutObject());
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.cc b/third_party/blink/renderer/core/html/html_slot_element.cc
+index 2e9c6dd0f1dc1452697f0ddede4f09b9803a183b..102c1df27b9ed015d840b8871a89c144d4351e0c 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.cc
++++ b/third_party/blink/renderer/core/html/html_slot_element.cc
+@@ -392,16 +392,18 @@ void HTMLSlotElement::RecalcFlatTreeChildren() {
+   if (assigned_nodes_.empty()) {
+     // Use children as fallback
+     for (auto& child : NodeTraversal::ChildrenOf(*this)) {
+-      if (child.IsSlotable())
++      if (child.IsSlotable()) {
+         flat_tree_children_.push_back(child);
++      }
+     }
+   } else {
+     flat_tree_children_ = assigned_nodes_;
+-    for (auto& node : old_flat_tree_children) {
++    for (auto& child : NodeTraversal::ChildrenOf(*this)) {
+       // Detach fallback nodes. Host children which are no longer slotted are
+       // detached in SlotAssignment::RecalcAssignment().
+-      if (node->parentNode() == this)
+-        node->RemovedFromFlatTree();
++      if (child.IsSlotable()) {
++        child.RemovedFromFlatTree();
++      }
+     }
+   }
+ 
+diff --git a/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-shadow-root.html b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-shadow-root.html
+index 0a198a90bbc21f8ad0087470b8118804a615cb28..afa2f5e7ac2b270d57146631c1a649c3227575dc 100644
+--- a/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-shadow-root.html
++++ b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-shadow-root.html
+@@ -19,4 +19,156 @@ test(() => {
+   assert_equals(shadowTarget.shadowRoot.firstChild, child2, "Original lastChild is now firstChild");
+   assert_equals(shadowTarget.shadowRoot.lastChild, child1, "Original firstChild is now lastChild");
+ }, "moveBefore() is allowed in ShadowRoots (i.e., connected DocumentFragments)");
++
++test(t => {
++  const container = document.createElement('div');
++  t.add_cleanup(() => container.remove());
++  container.setHTMLUnsafe(`
++    <div id="visible_host">
++      <template shadowrootmode="open">
++        <style>#child1 { color: rgb(0, 128, 0); }</style>
++      </template>
++    </div>
++    <div id="hidden_host" style="display: none">
++      <template shadowrootmode="open"></template>
++    </div>
++    <div id="slotless_host">
++      <template shadowrootmode="open"><div>Shadow content</div></template>
++    </div>
++    <div id="slotted_host">
++      <template shadowrootmode="open"><slot id="active_slot"></slot></template>
++      <span id="slotted_span">Assigned</span>
++    </div>
++    <div id="newly_slotted_host">
++      <template shadowrootmode="open"><slot id="newly_active_slot"></slot></template>
++    </div>
++    <div id="manual_host">
++      <template shadowrootmode="open" shadowrootslotassignment="manual">
++        <slot id="manual_slot"></slot>
++      </template>
++    </div>
++    <div id="item1"><span id="child1">Item 1</span></div>
++    <div id="item2">Item 2</div>
++    <div id="item3">Item 3</div>
++    <div id="item4">Item 4</div>
++    <div id="item5">Item 5</div>
++  `);
++  document.body.appendChild(container);
++  container.offsetTop;
++
++  const visibleHost = container.querySelector('#visible_host');
++  const hiddenHost = container.querySelector('#hidden_host');
++  const slotlessHost = container.querySelector('#slotless_host');
++  const activeSlot =
++      container.querySelector('#slotted_host').shadowRoot.querySelector('#active_slot');
++  const newlySlottedHost = container.querySelector('#newly_slotted_host');
++  const newlyActiveSlot =
++      newlySlottedHost.shadowRoot.querySelector('#newly_active_slot');
++  const manualHost = container.querySelector('#manual_host');
++  const item1 = container.querySelector('#item1');
++  const child1 = container.querySelector('#child1');
++  const item2 = container.querySelector('#item2');
++  const item3 = container.querySelector('#item3');
++  const item4 = container.querySelector('#item4');
++  const item5 = container.querySelector('#item5');
++
++  // 1. Moving into a visible ShadowRoot updates descendant styles (even when
++  // item1 already has a pending local style change).
++  item1.style.color = 'rgb(0, 0, 255)';
++  visibleHost.shadowRoot.moveBefore(item1, null);
++  assert_equals(getComputedStyle(item1).color, 'rgb(0, 0, 255)');
++  assert_equals(getComputedStyle(child1).color, 'rgb(0, 128, 0)');
++  assert_greater_than(item1.getBoundingClientRect().width, 0);
++
++  // Moving into a display:none host's ShadowRoot detaches layout.
++  item2.style.color = 'rgb(255, 0, 0)';
++  hiddenHost.shadowRoot.moveBefore(item1, null);
++  assert_equals(item1.getBoundingClientRect().width, 0);
++
++  // 2. Moving into a slotless shadow host detaches layout.
++  slotlessHost.moveBefore(item2, null);
++  assert_equals(item2.getBoundingClientRect().width, 0);
++
++  // 3. Moving into a <slot> with assigned nodes detaches layout.
++  activeSlot.moveBefore(item3, null);
++  assert_equals(item3.getBoundingClientRect().width, 0);
++
++  // 4. Moving into an empty <slot> while a host child is pending assignment
++  // detaches layout.
++  newlySlottedHost.appendChild(document.createElement('span'));
++  newlyActiveSlot.moveBefore(item4, null);
++  assert_equals(item4.getBoundingClientRect().width, 0);
++
++  // 5. Moving an unslotted element into a manual-slotting shadow host detaches
++  // layout.
++  manualHost.moveBefore(item5, null);
++  assert_equals(item5.getBoundingClientRect().width, 0);
++}, "moveBefore() into ShadowRoot, shadow host, and <slot> invalidates style and detaches unslotted elements");
++
++test(t => {
++  const container = document.createElement('div');
++  t.add_cleanup(() => container.remove());
++  container.setHTMLUnsafe(`
++    <style>
++      @keyframes anim {
++        from { opacity: 0.5; }
++        to { opacity: 0.5; }
++      }
++      #animated {
++        animation: anim 10s linear infinite;
++      }
++    </style>
++    <div id="host"><template shadowrootmode="open">
++      <style>
++        @keyframes anim {
++          from { opacity: 0.5; }
++          to { opacity: 0.5; }
++        }
++        #animated {
++          animation: anim 10s linear infinite;
++        }
++      </style>
++      <slot id="slot"></slot>
++    </template><span id="slotted">Slotted</span></div>
++    <div id="animated">Fallback</div>
++    <div id="roundtrip_host"><template shadowrootmode="open"><slot id="roundtrip_slot"></slot></template><div id="roundtrip_item">Hello</div></div>
++    <div id="other"></div>
++  `);
++  document.body.appendChild(container);
++
++  const slot = container.querySelector('#host').shadowRoot.querySelector('#slot');
++  const slotted = container.querySelector('#slotted');
++  const animated = container.querySelector('#animated');
++  const anim = animated.getAnimations()[0];
++  assert_equals(getComputedStyle(animated).opacity, '0.5');
++
++  // Removing the assigned node and moving an element into the <slot> in the
++  // same task should preserve active fallback state and running animations.
++  slotted.remove();
++  slot.moveBefore(animated, null);
++  assert_equals(animated.getAnimations()[0], anim);
++  assert_greater_than(animated.getBoundingClientRect().width, 0);
++
++  // Moving a slotted child out to another element, mutating style, and moving
++  // it back to its shadow host in the same task should recalculate style.
++  const roundtripHost = container.querySelector('#roundtrip_host');
++  const roundtripSlot = roundtripHost.shadowRoot.querySelector('#roundtrip_slot');
++  const roundtripItem = container.querySelector('#roundtrip_item');
++  const other = container.querySelector('#other');
++
++  other.moveBefore(roundtripItem, null);
++  roundtripItem.style.color = 'rgb(255, 0, 0)';
++  roundtripHost.moveBefore(roundtripItem, null);
++  assert_equals(getComputedStyle(roundtripItem).color, 'rgb(255, 0, 0)');
++
++  // Moving between assigned and fallback positions of the same slot in a
++  // single task should also recalculate style.
++  roundtripItem.style.color = 'rgb(0, 128, 0)';
++  roundtripSlot.moveBefore(roundtripItem, null);
++  assert_equals(getComputedStyle(roundtripItem).color, 'rgb(0, 128, 0)');
++
++  roundtripItem.style.color = 'rgb(128, 0, 128)';
++  roundtripHost.moveBefore(roundtripItem, null);
++  assert_equals(getComputedStyle(roundtripItem).color, 'rgb(128, 0, 128)');
++}, "moveBefore() preserves active fallback state and invalidates style across same-task slot roundtrips");
+ </script>

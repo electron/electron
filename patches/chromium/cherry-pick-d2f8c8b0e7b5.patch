@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mason Freed <masonf@chromium.org>
+Date: Mon, 16 Nov 2026 16:13:24 -0800
+Subject: Recheck cross-document new children in ReplaceChild(VectorOf<Node>)
+
+In ContainerNode::ReplaceChild(const VectorOf<Node>&, ...), removing
+the old child can run synchronous event handlers (e.g. a fieldset
+blurring its focused, disabled control). The DOMTreeMutationDetector
+used around that removal only watches the old child's and parent's
+document, so if a handler inserted one of the new children into a
+different document, the structural recheck was skipped and the node was
+linked into two child lists, corrupting the DOM tree.
+
+This CL forces the recheck when any of the new children is not in this
+node's document.
+
+Fixed: 583907042
+Change-Id: Ibcba249fbe4ad32f8f35324df8115279362ea287
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8812134
+Reviewed-by: Dominic Farolino <dom@chromium.org>
+Auto-Submit: Mason Freed <masonf@chromium.org>
+Commit-Queue: Mason Freed <masonf@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1746257}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8812134
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8840945
+  https://chromium-review.googlesource.com/c/chromium/src/+/8843957
+  https://chromium-review.googlesource.com/c/chromium/src/+/8846103
+  https://chromium-review.googlesource.com/c/chromium/src/+/8882560
+
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index d33adc4303a813d6d926931082e9c6d2cc117cc4..f4048b8f070247d2b9c7685cd36647533f78ce4c 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -23,6 +23,8 @@
+ 
+ #include "third_party/blink/renderer/core/dom/container_node.h"
+ 
++#include <algorithm>
++
+ #include "third_party/blink/renderer/bindings/core/v8/v8_get_html_options.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_union_sethtmlunsafeoptions_trustedparseroptions.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
+@@ -733,6 +735,16 @@ void ContainerNode::ReplaceChild(const VectorOf<Node>& new_children,
+       if (!detector.NeedsRecheck()) {
+         needs_recheck = true;
+       }
++      // The detector above only watches this node's document. Synchronous
++      // event handlers run during the removal (e.g. `blur`) could have
++      // inserted one of `new_children` into a different document, so a
++      // recheck is needed if any of them is not in this document.
++      if (!needs_recheck &&
++          std::ranges::any_of(new_children, [this](const Node* child) {
++            return child->GetDocument() != GetDocument();
++          })) {
++        needs_recheck = true;
++      }
+     }
+ 
+     if (needs_recheck && !RecheckNodeInsertionStructuralPrereq(
+diff --git a/third_party/blink/web_tests/external/wpt/dom/nodes/crashtests/replaceWith-blur-cross-document-crash.html b/third_party/blink/web_tests/external/wpt/dom/nodes/crashtests/replaceWith-blur-cross-document-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..85a3686e3c39d71859224a959a3391d05f973b1e
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/nodes/crashtests/replaceWith-blur-cross-document-crash.html
+@@ -0,0 +1,32 @@
++<!DOCTYPE html>
++<html class="test-wait">
++<meta charset="utf-8">
++<link rel="author" href="mailto:masonf@chromium.org">
++<link rel="help" href="https://crbug.com/583907042">
++
++<iframe id=iframe srcdoc="<fieldset><legend><input id=input></legend><span id=old></span></fieldset>"></iframe>
++
++<script>
++window.onload = () => {
++  const doc = iframe.contentDocument;
++  const input = doc.getElementById('input');
++  const old = doc.getElementById('old');
++  const n1 = document.createElement('div');
++  input.focus();
++  input.disabled = true;
++  input.addEventListener('blur', () => {
++    document.body.appendChild(n1);
++  });
++  // Removing `old` from the fieldset blurs the focused (disabled) input,
++  // and the blur handler inserts `n1` into the top-level document. `n1`
++  // must not then also be inserted into the fieldset.
++  old.replaceWith(n1);
++  n1.remove();
++  document.body.offsetTop;
++  requestAnimationFrame(() => {
++    requestAnimationFrame(() => {
++      document.documentElement.classList.remove('test-wait');
++    });
++  });
++};
++</script>

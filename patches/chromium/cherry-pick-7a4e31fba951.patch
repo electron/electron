@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Fran=C3=A7ois=20Doray?= <fdoray@chromium.org>
+Date: Tue, 1 Dec 2026 12:01:25 -0800
+Subject: [on_device_model] Only run PreSandboxInit() for OnDeviceModelService
+
+On Linux and ChromeOS, on_device_model::PreSandboxHook() runs for every
+Sandbox::kOnDeviceModelExecution process (both OnDeviceModelService and
+PassageEmbeddingsService) and unconditionally calls PreSandboxInit().
+On machines where Dawn proc-table init or Vulkan device creation fails,
+this terminates PassageEmbeddingsService at startup: on Linux Beta,
+History.Embeddings.ScheduledJobStatus Execution Failure (2) is ~11% in
+M159 (after crrev.com/c/8443256) vs. ~0.002% in M158.
+
+This CL passes `run_pre_sandbox_init` to PreSandboxHook() so
+PreSandboxInit() only runs when utility_sub_type is
+OnDeviceModelService::Name_ (matching non-Linux platforms [1]), while
+keeping PassageEmbeddingsService sandboxed (broker + Seccomp-BPF).
+
+This is safe because PassageEmbeddingsService runs TFLite on CPU by
+default (kAllowGpuExecution is false) and does not use ChromeML. The
+same Dawn/Vulkan init failures still occur in OnDeviceModelService on
+affected machines, which is unchanged from M158 (Linux Beta
+OptimizationGuide.ModelExecution.OnDeviceModelPerformanceClass
+Service Crash (7) is flat at ~17%) and expected when GPU initialization
+fails for a service that requires it.
+
+[1] https://source.chromium.org/chromium/chromium/src/+/main:content/utility/utility_main.cc;l=304-308;drc=b27e18d2dc038289db9774d9e519c04865465fdd
+
+Cq-Include-Trybots: luci.chrome.try:optimization_guide-linux
+Bug: 499278708
+Change-Id: Ifc32274b7fae858d2a7f61c05d2f207e9b92ef3d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8873910
+Auto-Submit: Francois Pierre Doray <fdoray@chromium.org>
+Reviewed-by: Matthew Denton <mpdenton@chromium.org>
+Reviewed-by: Avi Drissman <avi@chromium.org>
+Commit-Queue: Avi Drissman <avi@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1759174}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8873910
+
+diff --git a/content/utility/on_device_model/on_device_model_sandbox_init.cc b/content/utility/on_device_model/on_device_model_sandbox_init.cc
+index 91cad0c54c9cf710156abfd4378a20f28fe4db1b..a8cb412b13848909772925ddbbc9dad72a1541d1 100644
+--- a/content/utility/on_device_model/on_device_model_sandbox_init.cc
++++ b/content/utility/on_device_model/on_device_model_sandbox_init.cc
+@@ -228,7 +228,8 @@ void AddSandboxLinuxOptions(sandbox::policy::SandboxLinux::Options& options) {
+   }
+ }
+ 
+-bool PreSandboxHook(sandbox::policy::SandboxLinux::Options options) {
++bool PreSandboxHook(bool run_pre_sandbox_init,
++                    sandbox::policy::SandboxLinux::Options options) {
+   std::vector<sandbox::syscall_broker::BrokerFilePermission> file_permissions =
+       content::FilePermissionsForGpu(options);
+   file_permissions.push_back(
+@@ -239,17 +240,19 @@ bool PreSandboxHook(sandbox::policy::SandboxLinux::Options options) {
+   sandbox::policy::SandboxLinux::GetInstance()->StartBrokerProcess(
+       content::CommandSetForGPU(options), file_permissions, options);
+ 
+-  // Now that the broker process has been forked from a single-threaded process,
+-  // warm drivers and load internal libraries. Any threads spawned here will be
+-  // synchronized and covered when StartSeccompBPF() applies the Seccomp-BPF
+-  // filter via TSYNC immediately following this hook.
+-  //
+-  // Must run before content::LoadLibrariesForGpu(), whose
+-  // dlopen("libvulkan.so.1") would otherwise load a loader other than Dawn's
+-  // (e.g. the system one in non-component builds). Dawn would then load
+-  // "<module_dir>/libvulkan.so.1" as a second copy.
+-  if (!PreSandboxInit()) {
+-    return false;
++  if (run_pre_sandbox_init) {
++    // Now that the broker process has been forked from a single-threaded
++    // process, warm drivers and load internal libraries. Any threads spawned
++    // here will be synchronized and covered when StartSeccompBPF() applies the
++    // Seccomp-BPF filter via TSYNC immediately following this hook.
++    //
++    // Must run before content::LoadLibrariesForGpu(), whose
++    // dlopen("libvulkan.so.1") would otherwise load a loader other than Dawn's
++    // (e.g. the system one in non-component builds). Dawn would then load
++    // "<module_dir>/libvulkan.so.1" as a second copy.
++    if (!PreSandboxInit()) {
++      return false;
++    }
+   }
+ 
+   if (!content::LoadLibrariesForGpu(options)) {
+diff --git a/content/utility/on_device_model/on_device_model_sandbox_init.h b/content/utility/on_device_model/on_device_model_sandbox_init.h
+index 83be46b73d0efe8bbfe7031333350805805dcad0..f4ab406f4efd61ceda41d1e25d88e5c7da05d875 100644
+--- a/content/utility/on_device_model/on_device_model_sandbox_init.h
++++ b/content/utility/on_device_model/on_device_model_sandbox_init.h
+@@ -38,7 +38,11 @@ bool WasPreSandboxInitCalled();
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ void AddSandboxLinuxOptions(sandbox::policy::SandboxLinux::Options& options);
+ 
++// Starts the syscall broker and preloads GPU libraries. When
++// `run_pre_sandbox_init` is true, also calls `PreSandboxInit()` after forking
++// the broker so driver-warming threads are not present during fork.
+ [[nodiscard]] bool PreSandboxHook(
++    bool run_pre_sandbox_init,
+     sandbox::policy::SandboxLinux::Options options);
+ #endif
+ 
+diff --git a/content/utility/utility_main.cc b/content/utility/utility_main.cc
+index 518ba4cb3da58365f96de7966bc3f9ead63ec1ed..5f48ec33699019e8fe96a53b0af2c69566317c1b 100644
+--- a/content/utility/utility_main.cc
++++ b/content/utility/utility_main.cc
+@@ -344,7 +344,10 @@ int UtilityMain(MainFunctionParams parameters) {
+       break;
+     case sandbox::mojom::Sandbox::kOnDeviceModelExecution:
+       on_device_model::AddSandboxLinuxOptions(sandbox_options);
+-      pre_sandbox_hook = base::BindOnce(&on_device_model::PreSandboxHook);
++      pre_sandbox_hook = base::BindOnce(
++          &on_device_model::PreSandboxHook,
++          /*run_pre_sandbox_init=*/utility_sub_type ==
++              on_device_model::mojom::OnDeviceModelService::Name_);
+       break;
+     case sandbox::mojom::Sandbox::kSpeechRecognition:
+       pre_sandbox_hook =

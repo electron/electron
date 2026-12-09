@@ -1,0 +1,657 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Florin Malita <fmalita@chromium.org>
+Date: Tue, 24 Nov 2026 15:34:12 -0800
+Subject: [canvas] Preserve origin tainting across filter resolution
+
+Resolving a CSS url() filter runs a synchronous style/layout update,
+which can execute script that resets the canvas and clears its taint.
+drawImage(), drawMesh() and beginLayer() tainted the canvas before this
+step, so a reset during filter resolution left the canvas origin-clean
+while the cross-origin content was still drawn.
+
+Move the layout update into CanvasRenderingContext2D::
+UpdateStyleForFilterIfNeeded(), separate from script-free filter
+resolution, and re-apply tainting for the current draw (re-resolving the
+filter if needed) after the layout step.
+
+Bug: 580863819, 576610811
+Change-Id: Ia12e1b65d10c09f83b464881a6c34f52b36b85f7
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8822151
+Commit-Queue: Florin Malita <fmalita@chromium.org>
+Reviewed-by: Justin Novosad <junov@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1753826}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8822151
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8891396
+  https://chromium-review.googlesource.com/c/chromium/src/+/8891934
+  https://chromium-review.googlesource.com/c/chromium/src/+/8892194
+
+Electron adaptation notes (44-x-y): This branch lacks the (main-only)
+prerequisite that introduced
+Canvas2DRecorderContext::ResolveFilterIfNeeded(),
+CanvasRenderingContext2DState::HasCSSFilterWithUrl(), the Draw()
+resolve_filter parameter, and that moved the url() filter style/layout
+update out of CanvasRenderingContext2DState::GetFilter() into
+CanvasRenderingContext2D::StateGetFilter(). Ported onto the branch's
+code: HasCSSFilterWithUrl() was added to the state (as upstream); the
+Document::UpdateStyleAndLayout() call was moved out of
+CanvasRenderingContext2DState::GetFilter() into the new
+CanvasRenderingContext2D::UpdateStyleForFilterIfNeeded() override
+(upstream's end state); ResolveFilterIfNeeded() was added with the
+branch's resolution condition (IsTransformInvertible() &&
+GetState().IsFilterUnresolved(); the branch never re-ran layout for an
+already-resolved url() filter, so upstream's additional '||
+HasCSSFilterWithUrl()' re-resolution from the prerequisite was not
+pulled in) and it calls UpdateStyleForFilterIfNeeded() then
+EnsureStateFilterResolved() as upstream; Draw() has no resolve_filter
+parameter on this branch, so its existing unresolved-filter
+StateGetFilter() block now calls ResolveFilterIfNeeded() unconditionally
+(a no-op once drawImage/drawMesh resolved the filter via
+ResolveFilterAndEnsureOriginTaintedByContent) and the drawImage/drawMesh
+Draw() calls keep the branch's argument list; beginLayerImpl,
+EnsureStateFilterResolved, ResolveFilterAndEnsureOriginTaintedByContent
+and the Draw() DCHECK are as upstream.
+BaseRenderingContext2D::DrawElementInternal's early StateGetFilter()
+(which relied on GetFilter() running layout) was changed to
+ResolveFilterIfNeeded() to preserve its layout-before-Host()->Size()
+behaviour (matching upstream's call there). Tests: the new
+CanvasRenderingContext2DFilterReentrancyTest suite was added; its
+CreateContext() calls were adapted to the branch's signature (leading
+OpacityMode argument, kNonOpaque).
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index 849320fc3ec9761f9ffaf2e206eb12b6eed1aff9..1e272e5307838ed98c0814ed2c76d2b8c5ae68c4 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -1467,9 +1467,10 @@ DOMMatrix* BaseRenderingContext2D::DrawElementInternal(
+     return DOMMatrix::Create();
+   }
+ 
+-  // Resolving a filter can synchronously update style and layout, which may
+-  // resize the canvas. Resolve it before reading `Host()->Size()` below.
+-  StateGetFilter();
++  // Resolving or updating a filter can synchronously update style and layout,
++  // which may resize the canvas. Resolve it before reading `Host()->Size()`
++  // below.
++  ResolveFilterIfNeeded();
+ 
+   // The ideal size is the source content size, represented in canvas grid
+   // coordinates. This will cause the element to have the same proportions when
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
+index ee44cd863d9380d3f4cbc47eb66d02e6cb985ead..0d5f51a9b3e5cf0051e343eb2d3b6a7fb2275e74 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
+@@ -452,7 +452,7 @@ void Canvas2DRecorderContext::beginLayerImpl(ScriptState* script_state,
+     return;
+   }
+ 
+-  sk_sp<PaintFilter> filter;
++  std::optional<FilterOperations> filter_operations;
+   if (options != nullptr) {
+     CHECK(exception_state != nullptr);
+     if (const V8CanvasFilterInput* filter_input = options->filter();
+@@ -460,37 +460,39 @@ void Canvas2DRecorderContext::beginLayerImpl(ScriptState* script_state,
+       AddLayerFilterUserCount(filter_input);
+ 
+       HTMLCanvasElement* canvas_for_filter = HostAsHTMLCanvasElement();
+-      FilterOperations filter_operations = CanvasFilter::CreateFilterOperations(
++      filter_operations = CanvasFilter::CreateFilterOperations(
+           *filter_input, AccessFont(canvas_for_filter), canvas_for_filter,
+           CHECK_DEREF(ExecutionContext::From(script_state)), *exception_state);
+       if (exception_state->HadException()) {
+         return;
+       }
+-
+-      const gfx::SizeF canvas_viewport(Width(), Height());
+-      FilterEffectBuilder filter_effect_builder(
+-          gfx::RectF(canvas_viewport), canvas_viewport,
+-          1.0f,  // Deliberately ignore zoom on the canvas element.
+-          Color::kBlack, mojom::blink::ColorScheme::kLight,
+-          // 2D context filters rely on origin tainting, not subtree scoping.
+-          /*is_in_canvas_subtree=*/false);
+-
+-      FilterEffect* filter_effect = filter_effect_builder.BuildFilterEffect(
+-          std::move(filter_operations), !OriginClean());
+-      if (filter_effect && filter_effect->OriginTainted() &&
+-          !origin_tainted_by_content_) {
+-        SetOriginTaintedByContent();
+-      }
+-      filter =
+-          paint_filter_builder::Build(filter_effect, kInterpolationSpaceSRGB);
+     }
+   }
+ 
+-  if (GetState().IsFilterUnresolved()) [[unlikely]] {
+-    // Resolving a filter can synchronously execute script (via style and
+-    // layout updates), which may reset the canvas recorder or state stack.
+-    // Resolve the filter before acquiring `layer_canvas` and `state`.
+-    StateGetFilter();
++  // Resolving or updating a filter can synchronously execute script (via style
++  // and layout updates), which may reset the canvas recorder or state stack.
++  // Do this before acquiring `layer_canvas` and `state`.
++  ResolveFilterIfNeeded();
++
++  sk_sp<PaintFilter> filter;
++  if (filter_operations) {
++    const gfx::SizeF canvas_viewport(Width(), Height());
++    FilterEffectBuilder filter_effect_builder(
++        gfx::RectF(canvas_viewport), canvas_viewport,
++        1.0f,  // Deliberately ignore zoom on the canvas element.
++        Color::kBlack, mojom::blink::ColorScheme::kLight,
++        // 2D context filters rely on origin tainting, not subtree scoping.
++        /*is_in_canvas_subtree=*/false);
++
++    FilterEffect* filter_effect = filter_effect_builder.BuildFilterEffect(
++        *filter_operations, !OriginClean());
++    if (filter_effect && filter_effect->OriginTainted() &&
++        !origin_tainted_by_content_) {
++      SetOriginTaintedByContent();
++      EnsureStateFilterResolved();
++    }
++    filter =
++        paint_filter_builder::Build(filter_effect, kInterpolationSpaceSRGB);
+   }
+ 
+   // Create the `PaintCanvas` AFTER parsing the filter. It's possible for
+@@ -2229,6 +2231,31 @@ void Canvas2DRecorderContext::SetOriginTaintedByContent() {
+   }
+ }
+ 
++void Canvas2DRecorderContext::EnsureStateFilterResolved() {
++  if (IsTransformInvertible() && GetState().IsFilterUnresolved()) {
++    StateGetFilter();
++  }
++}
++
++void Canvas2DRecorderContext::ResolveFilterAndEnsureOriginTaintedByContent(
++    CanvasImageSource* image_source) {
++  const bool would_taint_origin = WouldTaintCanvasOrigin(image_source);
++  if (!origin_tainted_by_content_ && would_taint_origin) {
++    SetOriginTaintedByContent();
++  }
++
++  // Resolving or updating a filter can synchronously execute script (via style
++  // and layout updates), which may reset the canvas recorder, state stack, or
++  // origin-clean flag. The image was captured before filter resolution, so
++  // re-apply the taint decided above if a reset cleared it.
++  ResolveFilterIfNeeded();
++
++  if (would_taint_origin && !origin_tainted_by_content_) {
++    SetOriginTaintedByContent();
++    EnsureStateFilterResolved();
++  }
++}
++
+ void Canvas2DRecorderContext::drawImage(CanvasImageSource* image_source,
+                                         double sx,
+                                         double sy,
+@@ -2333,9 +2360,8 @@ void Canvas2DRecorderContext::drawImage(CanvasImageSource* image_source,
+ 
+   WillDrawImage(image_source, image && image->IsTextureBacked());
+ 
+-  if (!origin_tainted_by_content_ && WouldTaintCanvasOrigin(image_source)) {
+-    SetOriginTaintedByContent();
+-  }
++  const bool is_opaque = image_source->IsOpaque();
++  ResolveFilterAndEnsureOriginTaintedByContent(image_source);
+ 
+   Draw<OverdrawOp::kDrawImage>(
+       /*draw_func=*/
+@@ -2353,8 +2379,8 @@ void Canvas2DRecorderContext::drawImage(CanvasImageSource* image_source,
+         return RectContainsTransformedRect(dst_rect, clip_bounds);
+       },
+       /*bounds=*/dst_rect, CanvasRenderingContext2DState::kImagePaintType,
+-      image_source->IsOpaque() ? CanvasRenderingContext2DState::kOpaqueImage
+-                               : CanvasRenderingContext2DState::kNonOpaqueImage,
++      is_opaque ? CanvasRenderingContext2DState::kOpaqueImage
++                : CanvasRenderingContext2DState::kNonOpaqueImage,
+       CanvasPerformanceMonitor::DrawType::kImage);
+ }
+ 
+@@ -2630,9 +2656,8 @@ void Canvas2DRecorderContext::drawMesh(
+ 
+   WillDrawImage(image_source, image && image->IsTextureBacked());
+ 
+-  if (!origin_tainted_by_content_ && WouldTaintCanvasOrigin(image_source)) {
+-    SetOriginTaintedByContent();
+-  }
++  const bool is_opaque = image_source->IsOpaque();
++  ResolveFilterAndEnsureOriginTaintedByContent(image_source);
+ 
+   SkRect bounds = SkRect::BoundsOrEmpty(vertex_data->data());
+ 
+@@ -2652,8 +2677,8 @@ void Canvas2DRecorderContext::drawMesh(
+       NoOverdraw,
+       gfx::RectF(bounds.x(), bounds.y(), bounds.width(), bounds.height()),
+       CanvasRenderingContext2DState::PaintType::kFillPaintType,
+-      image_source->IsOpaque() ? CanvasRenderingContext2DState::kOpaqueImage
+-                               : CanvasRenderingContext2DState::kNonOpaqueImage,
++      is_opaque ? CanvasRenderingContext2DState::kOpaqueImage
++                : CanvasRenderingContext2DState::kNonOpaqueImage,
+       CanvasPerformanceMonitor::DrawType::kOther);
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.h b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.h
+index 7b3975d9c327277f329f83c00dcfd8425da787f8..c5f7860469fb5fdbf647d87f3ef0f02e3bf2b4e5 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.h
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.h
+@@ -505,7 +505,15 @@ class MODULES_EXPORT Canvas2DRecorderContext : public CanvasPath {
+   virtual void WillDraw(const gfx::Rect& dirty_rect,
+                         CanvasPerformanceMonitor::DrawType) = 0;
+ 
++  virtual void UpdateStyleForFilterIfNeeded() {}
+   virtual sk_sp<PaintFilter> StateGetFilter() = 0;
++  ALWAYS_INLINE void ResolveFilterIfNeeded() {
++    if (IsTransformInvertible() && GetState().IsFilterUnresolved())
++        [[unlikely]] {
++      UpdateStyleForFilterIfNeeded();
++      EnsureStateFilterResolved();
++    }
++  }
+ 
+   virtual CanvasRenderingContextHost* GetCanvasRenderingContextHost() const {
+     return nullptr;
+@@ -529,6 +537,10 @@ class MODULES_EXPORT Canvas2DRecorderContext : public CanvasPath {
+   void SetOriginTaintedByContent();
+ 
+  private:
++  void EnsureStateFilterResolved();
++  void ResolveFilterAndEnsureOriginTaintedByContent(
++      CanvasImageSource* image_source);
++
+   void FillImpl(SkPathFillType winding_rule);
+   void FillPathImpl(Path2D* dom_path, SkPathFillType winding_rule);
+ 
+@@ -802,14 +814,12 @@ void Canvas2DRecorderContext::Draw(
+     return;
+   }
+ 
+-  if (GetState().IsFilterUnresolved()) [[unlikely]] {
+-    // Resolving a filter can synchronously execute script (via style and
+-    // layout updates), which may reset the canvas recorder or state stack.
+-    // Resolve the filter before acquiring `paint_canvas` and `state`.
+-    StateGetFilter();
+-    if (!IsTransformInvertible()) [[unlikely]] {
+-      return;
+-    }
++  // Resolving or updating a filter can synchronously execute script (via
++  // style and layout updates), which may reset the canvas recorder or state
++  // stack. Do this before acquiring `paint_canvas` and `state`.
++  ResolveFilterIfNeeded();
++  if (!IsTransformInvertible()) [[unlikely]] {
++    return;
+   }
+ 
+   SkIRect clip_bounds;
+@@ -818,6 +828,9 @@ void Canvas2DRecorderContext::Draw(
+     return;
+   }
+ 
++  DCHECK(!origin_tainted_by_content_ || !GetCanvasRenderingContextHost() ||
++         !OriginClean());
++
+   const CanvasRenderingContext2DState& state = GetState();
+   SkBlendMode global_composite = state.GlobalComposite();
+   if (ShouldUseCompositedDraw(paint_type, image_type)) {
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
+index 78c93ffc9487ed4bc271f10b965b6287986a363d..da1edecbeeba05cec248b6a8168f05c69c7f57df 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
+@@ -473,6 +473,13 @@ void CanvasRenderingContext2D::ScrollPathIntoViewInternal(const Path& path) {
+           mojom::blink::ScrollBehavior::kAuto));
+ }
+ 
++void CanvasRenderingContext2D::UpdateStyleForFilterIfNeeded() {
++  HTMLCanvasElement* const element = canvas();
++  if (GetState().HasCSSFilterWithUrl() && element->GetDocument().GetFrame()) {
++    element->GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kCanvas);
++  }
++}
++
+ sk_sp<PaintFilter> CanvasRenderingContext2D::StateGetFilter() {
+   HTMLCanvasElement* const element = canvas();
+   return GetState().GetFilter(element, element->Size(), this);
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.h b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.h
+index d5e26de7586ff60924b83b1ddeba49b017e6c1db..275c93cd118d67f7c3519826a303b7f8b1a95fc2 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.h
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.h
+@@ -216,6 +216,7 @@ class MODULES_EXPORT CanvasRenderingContext2D final
+ 
+   scoped_refptr<StaticBitmapImage> GetImage() final;
+ 
++  void UpdateStyleForFilterIfNeeded() final;
+   sk_sp<PaintFilter> StateGetFilter() final;
+ 
+   void PreFinalizeFrame() override;
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
+index e465ed44fea964a3d08e84e2a172668f289582f6..ef80e1f2ec83581bfa12eef24642d5709dcfbf2d 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.cc
+@@ -577,9 +577,10 @@ sk_sp<PaintFilter> CanvasRenderingContext2DState::GetFilter(
+     // StyleResolver cannot be used in frame-less documents.
+     if (!document.GetFrame())
+       return nullptr;
+-    // Update the filter value to the proper base URL if needed.
++    // Update the filter value to the proper base URL if needed. Style and
++    // layout have already been updated by
++    // `CanvasRenderingContext2D::UpdateStyleForFilterIfNeeded`.
+     if (css_filter_value_->MayContainUrl()) {
+-      document.UpdateStyleAndLayout(DocumentUpdateReason::kCanvas);
+       css_filter_value_->ReResolveUrl(document);
+     }
+ 
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.h b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.h
+index 40784dbf0ac1c55cbee81b3ec0b8142f070431ff..a87518cb0b5d1f95c8bdd624cc0819c4f286b3e7 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.h
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_state.h
+@@ -169,6 +169,9 @@ class MODULES_EXPORT CanvasRenderingContext2DState final
+   ALWAYS_INLINE bool IsFilterResolved() const {
+     return filter_state_ == FilterState::kResolved;
+   }
++  ALWAYS_INLINE bool HasCSSFilterWithUrl() const {
++    return css_filter_value_ && css_filter_value_->MayContainUrl();
++  }
+ 
+   void ClearResolvedFilter();
+   void ValidateFilterState() const;
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
+index 6bb811cf6ccc4c5678876ca6436867eec49e6bd7..6d139ed1ecf5ac5babaefb02163574d7738e9f11 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
+@@ -60,6 +60,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/v8_image_data_settings.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_typedefs.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_union_float16array_float32array_uint8clampedarray.h"  // IWYU pragma: keep (https://github.com/clangd/clangd/issues/2043)
++#include "third_party/blink/renderer/bindings/core/v8/v8_union_object_objectarray_string.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_begin_layer_options.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_canvas_rendering_context_2d_settings.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_canvas_will_read_frequently.h"
+@@ -68,6 +69,7 @@
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_union_cssimagevalue_htmlcanvaselement_htmlimageelement_htmlvideoelement_imagebitmap_offscreencanvas_svgimageelement_videoframe.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_context.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache_base.h"
++#include "third_party/blink/renderer/core/annotation/annotation_agent_container_impl.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+ #include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
+@@ -99,6 +101,9 @@
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h"
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_gradient.h"
+ #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_style_test_utils.h"
++#include "third_party/blink/renderer/modules/canvas/canvas2d/mesh_2d_index_buffer.h"
++#include "third_party/blink/renderer/modules/canvas/canvas2d/mesh_2d_uv_buffer.h"
++#include "third_party/blink/renderer/modules/canvas/canvas2d/mesh_2d_vertex_buffer.h"
+ #include "third_party/blink/renderer/modules/webcodecs/video_frame.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+@@ -3879,4 +3884,269 @@ TEST_P(CanvasRenderingContext2DTestAccelerated, FlushForImage) {
+   EXPECT_FALSE(new_dst_canvas.IsCachingImage(src_content_id));
+ }
+ 
++namespace {
++
++class CallbackAnnotationAgentObserver final
++    : public GarbageCollected<CallbackAnnotationAgentObserver>,
++      public AnnotationAgentContainerImpl::Observer {
++ public:
++  explicit CallbackAnnotationAgentObserver(base::RepeatingClosure callback)
++      : callback_(std::move(callback)) {}
++
++  void WillPerformAttach() override { callback_.Run(); }
++
++ private:
++  base::RepeatingClosure callback_;
++};
++
++}  // namespace
++
++// Tests for script running during canvas filter resolution. Resolving a CSS
++// url() filter performs a synchronous style and layout update; the
++// AnnotationAgentContainerImpl observer hook is called from within that update
++// and stands in for page script (e.g. resetting a canvas or changing its
++// filter).
++class CanvasRenderingContext2DFilterReentrancyTest
++    : public CanvasRenderingContext2DTest {
++ protected:
++  void SetUp() override {
++    CanvasRenderingContext2DTest::SetUp();
++
++    CreateContext(kNonOpaque, kNormalLatency);
++    source_canvas_ =
++        To<HTMLCanvasElement>(GetDocument().getElementById(AtomicString("d")));
++    ASSERT_NE(source_canvas_, nullptr);
++    CreateContext(
++        kNonOpaque, kNormalLatency,
++        CanvasContextCreationAttributesCore::WillReadFrequently::kUndefined,
++        source_canvas_);
++    SourceContext()->fillRect(0, 0, 10, 10);
++
++    // Reference filters: `clean` does not taint, `taint` does (currentColor).
++    Element* svg = GetDocument().CreateRawElement(html_names::kDivTag);
++    svg->SetInnerHTMLWithoutTrustedTypes(
++        "<svg><filter id='clean'><feFlood flood-color='#00ff00'/></filter>"
++        "<filter id='taint'><feFlood flood-color='currentColor'/></filter>"
++        "</svg>");
++    GetDocument().body()->AppendChild(svg);
++    UpdateAllLifecyclePhasesForTest();
++
++    // A url() filter forces a style and layout update on every draw.
++    SetFilter("url(#none)");
++
++    container_ = AnnotationAgentContainerImpl::CreateIfNeeded(GetDocument());
++    ASSERT_NE(container_, nullptr);
++    observer_ = MakeGarbageCollected<CallbackAnnotationAgentObserver>(
++        base::BindLambdaForTesting([this] { OnLayout(); }));
++    container_->AddObserver(observer_);
++  }
++
++  void TearDown() override {
++    if (container_) {
++      container_->RemoveObserver(observer_);
++    }
++    observer_ = nullptr;
++    container_ = nullptr;
++    source_canvas_ = nullptr;
++    CanvasRenderingContext2DTest::TearDown();
++  }
++
++  CanvasRenderingContext2D* SourceContext() const {
++    return static_cast<CanvasRenderingContext2D*>(
++        source_canvas_->RenderingContext());
++  }
++
++  // Runs `action` from within the `layout_pass`-th style and layout update
++  // after this call.
++  void RunDuringFilterResolution(base::OnceClosure action,
++                                 int layout_pass = 1) {
++    action_ = std::move(action);
++    layouts_until_action_ = layout_pass;
++    action_ran_ = false;
++  }
++
++  bool ActionRan() const { return action_ran_; }
++
++  void SetFilter(const char* filter) {
++    Context2D()->setFilter(
++        GetScriptState(),
++        MakeGarbageCollected<V8UnionCanvasFilterOrString>(filter));
++  }
++
++  // Same-size width assignments, which reset the canvas and its origin taint.
++  void ResetDestination() {
++    CanvasElement().setWidth(CanvasElement().width(), ASSERT_NO_EXCEPTION);
++  }
++  void ResetSource() {
++    source_canvas_->setWidth(source_canvas_->width(), ASSERT_NO_EXCEPTION);
++  }
++
++  void DrawImageFromSource() {
++    Context2D()->drawImage(source_canvas_.Get(), 0, 0, 10, 10, 0, 0, 10, 10,
++                           ASSERT_NO_EXCEPTION);
++  }
++
++  void DrawMeshFromSource() {
++    auto* vertices = MakeGarbageCollected<Mesh2DVertexBuffer>(
++        base::MakeRefCounted<cc::RefCountedBuffer<SkPoint>>(
++            std::vector<SkPoint>{{0, 0}, {100, 0}, {100, 100}, {0, 100}}));
++    auto* uvs = MakeGarbageCollected<Mesh2DUVBuffer>(
++        base::MakeRefCounted<cc::RefCountedBuffer<SkPoint>>(
++            std::vector<SkPoint>{{0, 0}, {1, 0}, {1, 1}, {0, 1}}));
++    auto* indices = MakeGarbageCollected<Mesh2DIndexBuffer>(
++        base::MakeRefCounted<cc::RefCountedBuffer<uint16_t>>(
++            std::vector<uint16_t>{0, 1, 2, 0, 2, 3}));
++    Context2D()->drawMesh(
++        vertices, uvs, indices,
++        MakeGarbageCollected<V8CanvasImageSource>(source_canvas_.Get()),
++        ASSERT_NO_EXCEPTION);
++  }
++
++  Persistent<HTMLCanvasElement> source_canvas_;
++
++ private:
++  void OnLayout() {
++    if (!action_ || --layouts_until_action_ > 0) {
++      return;
++    }
++    action_ran_ = true;
++    std::move(action_).Run();
++  }
++
++  Persistent<AnnotationAgentContainerImpl> container_;
++  Persistent<CallbackAnnotationAgentObserver> observer_;
++  base::OnceClosure action_;
++  int layouts_until_action_ = 0;
++  bool action_ran_ = false;
++};
++
++INSTANTIATE_PAINT_TEST_SUITE_P(CanvasRenderingContext2DFilterReentrancyTest);
++
++// drawImage with a tainted source must leave the canvas tainted if the
++// destination is reset during filter resolution.
++TEST_P(CanvasRenderingContext2DFilterReentrancyTest,
++       DrawImageDestinationResetPreservesTaint) {
++  source_canvas_->SetOriginTainted();
++
++  RunDuringFilterResolution(
++      base::BindLambdaForTesting([this] { ResetDestination(); }));
++  DrawImageFromSource();
++  ASSERT_TRUE(ActionRan());
++
++  EXPECT_FALSE(CanvasElement().OriginClean());
++}
++
++// drawMesh with a tainted source must leave the canvas tainted if the
++// destination is reset during filter resolution.
++TEST_P(CanvasRenderingContext2DFilterReentrancyTest,
++       DrawMeshDestinationResetPreservesTaint) {
++  source_canvas_->SetOriginTainted();
++
++  RunDuringFilterResolution(
++      base::BindLambdaForTesting([this] { ResetDestination(); }));
++  DrawMeshFromSource();
++  ASSERT_TRUE(ActionRan());
++
++  EXPECT_FALSE(CanvasElement().OriginClean());
++}
++
++// beginLayer with a tainting layer filter must leave the canvas tainted if the
++// destination is reset while resolving the context filter. A CSS url() layer
++// filter triggers its own (1st) style and layout update; the context filter
++// resolution performs the 2nd.
++TEST_P(CanvasRenderingContext2DFilterReentrancyTest,
++       BeginLayerDestinationResetPreservesTaint) {
++  ScopedCanvas2dLayersForTest layer_feature(/*enabled=*/true);
++  BeginLayerOptions* options = BeginLayerOptions::Create();
++  options->setFilter(
++      MakeGarbageCollected<V8CanvasFilterInput>(String("url(#taint)")));
++
++  RunDuringFilterResolution(
++      base::BindLambdaForTesting([this] { ResetDestination(); }),
++      /*layout_pass=*/2);
++  Context2D()->beginLayer(GetScriptState(), options, ASSERT_NO_EXCEPTION);
++  ASSERT_TRUE(ActionRan());
++  Context2D()->endLayer(ASSERT_NO_EXCEPTION);
++
++  EXPECT_FALSE(CanvasElement().OriginClean());
++}
++
++// The image is captured before filter resolution, so its taint is decided
++// then: resetting a tainted source (making it origin-clean) during filter
++// resolution must still taint the destination.
++TEST_P(CanvasRenderingContext2DFilterReentrancyTest,
++       DrawImageSourceResetPreservesTaint) {
++  source_canvas_->SetOriginTainted();
++
++  RunDuringFilterResolution(
++      base::BindLambdaForTesting([this] { ResetSource(); }));
++  DrawImageFromSource();
++  ASSERT_TRUE(ActionRan());
++  ASSERT_TRUE(source_canvas_->OriginClean());
++
++  EXPECT_FALSE(CanvasElement().OriginClean());
++}
++
++// Conversely, tainting a clean source during filter resolution must not taint
++// the destination: the drawn image was captured while the source was clean.
++TEST_P(CanvasRenderingContext2DFilterReentrancyTest,
++       DrawImageSourceTaintedDuringResolutionDoesNotTaint) {
++  RunDuringFilterResolution(base::BindLambdaForTesting(
++      [this] { source_canvas_->SetOriginTainted(); }));
++  DrawImageFromSource();
++  ASSERT_TRUE(ActionRan());
++  ASSERT_FALSE(source_canvas_->OriginClean());
++
++  EXPECT_TRUE(CanvasElement().OriginClean());
++}
++
++// A draw with an origin-clean source must not re-taint a previously tainted
++// canvas that is reset during filter resolution: the reset discards the
++// tainted content.
++TEST_P(CanvasRenderingContext2DFilterReentrancyTest,
++       CleanDrawImageDestinationResetClearsTaint) {
++  // Taint the destination with an earlier draw, then make the source clean.
++  source_canvas_->SetOriginTainted();
++  DrawImageFromSource();
++  ASSERT_FALSE(CanvasElement().OriginClean());
++  ResetSource();
++  SourceContext()->fillRect(0, 0, 10, 10);
++  ASSERT_TRUE(source_canvas_->OriginClean());
++
++  RunDuringFilterResolution(
++      base::BindLambdaForTesting([this] { ResetDestination(); }));
++  DrawImageFromSource();
++  ASSERT_TRUE(ActionRan());
++
++  EXPECT_TRUE(CanvasElement().OriginClean());
++}
++
++// The filter is resolved after the style and layout update, so its own taint
++// (e.g. from secondary inputs) reflects changes made during that update:
++// switching to a tainting filter taints the destination...
++TEST_P(CanvasRenderingContext2DFilterReentrancyTest,
++       FilterBecomesTaintingDuringResolutionTaints) {
++  SetFilter("url(#clean)");
++
++  RunDuringFilterResolution(
++      base::BindLambdaForTesting([this] { SetFilter("url(#taint)"); }));
++  DrawImageFromSource();
++  ASSERT_TRUE(ActionRan());
++
++  EXPECT_FALSE(CanvasElement().OriginClean());
++}
++
++// ...and switching away from a tainting filter does not.
++TEST_P(CanvasRenderingContext2DFilterReentrancyTest,
++       FilterBecomesCleanDuringResolutionDoesNotTaint) {
++  SetFilter("url(#taint)");
++
++  RunDuringFilterResolution(
++      base::BindLambdaForTesting([this] { SetFilter("url(#clean)"); }));
++  DrawImageFromSource();
++  ASSERT_TRUE(ActionRan());
++
++  EXPECT_TRUE(CanvasElement().OriginClean());
++}
++
+ }  // namespace blink

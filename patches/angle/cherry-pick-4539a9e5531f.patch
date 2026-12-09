@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ran Wang <wangra@google.com>
+Date: Sun, 1 Nov 2026 09:43:27 -0500
+Subject: Validate: Disallow cross-mip self-copies in glCopyTextureCHROMIUM
+
+Reject glCopyTextureCHROMIUM when source and destination are the same
+texture regardless of mip level, as redefining the destination level
+invalidates the source texture storage.
+
+Test: angle_end2end_tests --gtest_filter="*CopyTextureTestES3.CopyBetweenMips*"
+Bug: b/576940289
+Change-Id: I552f168ff7ee20012be7ed846f021d739e066d87
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8694363
+Reviewed-by: Zhenyao Mo <zmo@chromium.org>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Ran Wang <wangra@google.com>
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/angle/angle/+/8694363
+
+diff --git a/extensions/CHROMIUM_copy_texture.txt b/extensions/CHROMIUM_copy_texture.txt
+index de1d90dee6c5b6a761023ed5ffa1f6450c94df14..3f3c62a48fc6fa1e7c2e401d2d4ff744692c9334 100644
+--- a/extensions/CHROMIUM_copy_texture.txt
++++ b/extensions/CHROMIUM_copy_texture.txt
+@@ -129,7 +129,7 @@ Additions to the OpenGL ES 2.0 Specification
+     not complete according to Framebuffer Attachment Completeness rules.
+ 
+     INVALID_OPERATION is generated if <sourceId> and <destId> refer to the same
+-    texture objects and <sourceLevel> is the same as <destLevel>.
++    texture objects.
+ 
+     INVALID_ENUM is generated if <destTarget> is not one of the valid targets
+     described above.
+@@ -184,6 +184,9 @@ Additions to the OpenGL ES 2.0 Specification
+     INVALID_OPERATION is generated if <sourceId> refers to a texture that is
+     not complete according to Framebuffer Attachment Completeness rules.
+ 
++    INVALID_OPERATION is generated if <sourceId> and <destId> refer to the same
++    texture objects and <sourceLevel> is the same as <destLevel>.
++
+     INVALID_VALUE is generated if <destId> texture is not bound as
+     TEXTURE_2D or TEXTURE_RECTANGLE_ARB.
+ 
+diff --git a/src/libANGLE/validationES2.cpp b/src/libANGLE/validationES2.cpp
+index fd51a7a98e3b397542abae389d174d75d1169b5c..7e6ef818ba07c1f4a211ea2ffc6ac627ee03d6b4 100644
+--- a/src/libANGLE/validationES2.cpp
++++ b/src/libANGLE/validationES2.cpp
+@@ -3759,7 +3759,7 @@ bool ValidateCopyTextureCHROMIUM(const Context *context,
+         return false;
+     }
+ 
+-    if (source == dest && sourceLevel == destLevel)
++    if (source == dest)
+     {
+         ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kInvalidSourceTextureSameAsDestTexture);
+         return false;
+diff --git a/src/tests/gl_tests/CopyTextureTest.cpp b/src/tests/gl_tests/CopyTextureTest.cpp
+index 10191a978babb9fc431d5f17ecb47c24d40d2a54..8ace7271946c72748df814b5cf9664405f9b730b 100644
+--- a/src/tests/gl_tests/CopyTextureTest.cpp
++++ b/src/tests/gl_tests/CopyTextureTest.cpp
+@@ -2791,6 +2791,15 @@ TEST_P(CopyTextureTestES3, CopyBetweenMips)
+ 
+     ASSERT_GL_NO_ERROR();
+ 
++    // CopyTextureCHROMIUM redefines the destination level and is not allowed between mips of the
++    // same texture.
++    glCopyTextureCHROMIUM(texture, 1, GL_TEXTURE_2D, texture, 0, GL_RGBA, GL_UNSIGNED_BYTE, false,
++                          false, false);
++    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
++    glCopyTextureCHROMIUM(texture, 0, GL_TEXTURE_2D, texture, 1, GL_RGBA, GL_UNSIGNED_BYTE, false,
++                          false, false);
++    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
++
+     // Copy from mip 0 to mip 1.  The level is not redefined, so a direct copy can potentially be
+     // done.
+     glCopySubTextureCHROMIUM(texture, 0, GL_TEXTURE_2D, texture, 1, 0, 0, 1, 1, 2, 2, false, false,

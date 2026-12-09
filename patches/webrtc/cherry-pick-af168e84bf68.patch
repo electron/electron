@@ -1,0 +1,1084 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Henrik=20Bostr=C3=B6m?= <hbos@google.com>
+Date: Mon, 30 Nov 2026 13:16:32 +0000
+Subject: Purge pre-added restricted remote candidates on ICE ufrag/pwd munging
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Previously, `WebRTC-NoSdpMangleUfragRestrictedAddresses` was only
+enforced in `SdpOfferAnswerHandler::ReadyToUseRemoteCandidate()`, which
+gated newly added candidates after `has_sdp_munged_ufrag_` became true.
+Restricted remote candidates added earlier (e.g., via `AddIceCandidate`
+in `have-remote-offer`, inline in a remote description before an
+unmunged pranswer, or during an unmunged initial exchange prior to a
+second `SetLocalDescription` that munges ICE credentials) remained in
+`P2PTransportChannel` and could be paired with newly gathered ports
+using the munged credentials.
+
+Share `IsRestrictedRemoteCandidateAddress()` in
+`p2p/base/ice_transport_internal.{h,cc}` and add
+`RestrictRemoteCandidateAddresses()` on `IceTransportInternal`,
+`P2PTransportChannel`, and `JsepTransportController`. When local ICE
+ufrag/pwd munging is detected in `DoSetLocalDescription()`, purge any
+existing restricted remote candidates and connections across all
+transports and drop any subsequent/resolved restricted candidates.
+
+Bug: chromium:504572958
+Change-Id: I5ec42557964cf03a0fa7f81c35c5cdbf5cdefca6
+Reviewed-on: https://webrtc-review.googlesource.com/c/src/+/518821
+Reviewed-by: Tomas Gunnarsson <tommi@webrtc.org>
+Commit-Queue: Henrik Boström <hbos@webrtc.org>
+Cr-Commit-Position: refs/heads/main@{#49462}
+
+Electron backport notes (44-x-y): cherry-picked from https://webrtc-review.googlesource.com/c/src/+/518821
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8868030
+  https://chromium-review.googlesource.com/c/chromium/src/+/8879494
+
+Electron adaptation notes (44-x-y): pc/jsep_transport_controller.h: the
+branch lacks the ice_role_initialized_ member and uses a different
+comment above RollbackTransports_n(); only
+restrict_remote_candidate_addresses_ and
+RestrictRemoteCandidateAddresses_n() were added (code hunks in
+jsep_transport_controller.cc, sdp_offer_answer.cc, p2p/base/* merged
+cleanly). p2p/BUILD.gn: added the ../rtc_base:socket_address dep to the
+ice_transport_internal target (present upstream, missing on this branch)
+since ice_transport_internal.h now includes rtc_base/socket_address.h.
+pc/BUILD.gn and pc/sdp_munging_detector_unittest.cc: branch has no
+../rtc_base:ssl_adapter dep / rtc_base/ssl_stream_adapter.h include
+(upstream context only); only the new socket_address dep/include was
+added.
+
+Electron adaptation notes (44-x-y): Build fix: this branch's
+JsepTransportController has no RunOnNetworkThread() helper or
+network_safety_ flag (both come from an earlier upstream refactor). They
+were ported verbatim from upstream main into this pick: a
+PendingTaskSafetyFlag attached to the network thread (created in the
+constructor, SetNotAlive() in the destructor and in the close task) and
+RunOnNetworkThread(), which runs the task immediately when the network
+thread is current and otherwise posts it with SafeTask().
+
+diff --git a/p2p/BUILD.gn b/p2p/BUILD.gn
+index 1d31cbb5bb34a9e56d4baecb419f55aff8b15f99..99b53ec37648ee900822e3ca7388ecae8f1e7fab 100644
+--- a/p2p/BUILD.gn
++++ b/p2p/BUILD.gn
+@@ -412,6 +412,7 @@ rtc_library("ice_transport_internal") {
+     ":stun_dictionary",
+     ":transport_description",
+     "../api:candidate",
++    "../api:field_trials_view",
+     "../api:peer_connection_interface",
+     "../api:rtc_error",
+     "../api/task_queue",
+@@ -419,10 +420,13 @@ rtc_library("ice_transport_internal") {
+     "../api/units:time_delta",
+     "../rtc_base:callback_list",
+     "../rtc_base:checks",
++    "../rtc_base:ip_address",
+     "../rtc_base:net_helper",
+     "../rtc_base:network_constants",
++    "../rtc_base:socket_address",
+     "../rtc_base/system:rtc_export",
+     "//third_party/abseil-cpp/absl/functional:any_invocable",
++    "//third_party/abseil-cpp/absl/strings",
+     "//third_party/abseil-cpp/absl/strings:string_view",
+   ]
+ }
+diff --git a/p2p/base/ice_transport_internal.cc b/p2p/base/ice_transport_internal.cc
+index 0b7ceca718d1b5e91a87bca35a709f1963dce3b0..3de1624e71ca577f0e714eb7d7820915d4df15cd 100644
+--- a/p2p/base/ice_transport_internal.cc
++++ b/p2p/base/ice_transport_internal.cc
+@@ -11,12 +11,16 @@
+ #include "p2p/base/ice_transport_internal.h"
+ 
+ #include <algorithm>
++#include <cstddef>
+ #include <optional>
++#include <string>
+ #include <utility>
+ 
+ #include "absl/functional/any_invocable.h"
++#include "absl/strings/str_split.h"
+ #include "absl/strings/string_view.h"
+ #include "api/candidate.h"
++#include "api/field_trials_view.h"
+ #include "api/peer_connection_interface.h"
+ #include "api/rtc_error.h"
+ #include "api/task_queue/task_queue_base.h"
+@@ -24,6 +28,7 @@
+ #include "p2p/base/p2p_constants.h"
+ #include "p2p/base/packet_transport_internal.h"
+ #include "rtc_base/checks.h"
++#include "rtc_base/ip_address.h"
+ #include "rtc_base/net_helper.h"
+ 
+ namespace webrtc {
+@@ -60,6 +65,21 @@ ContinualGatheringPolicy GetContinualGatheringPolicy(
+   return GATHER_ONCE;
+ }
+ 
++// Matches the given host with the wildcard host. A wildcard `*` matches the
++// current character and anything that comes after it. For instance, 127.0.*
++// matches any string that starts with `127.0.`. For IPv6 addresses, the
++// wildcard host should also start with `[` and end with `]` or a wildcard.
++bool WildcardHostPrefixMatch(absl::string_view host,
++                             absl::string_view wildcard_host) {
++  for (size_t i = 0; i < std::min(host.size(), wildcard_host.size()); ++i) {
++    if (host[i] == wildcard_host[i]) {
++      continue;
++    }
++    return wildcard_host[i] == '*';
++  }
++  return host.size() == wildcard_host.size();
++}
++
+ }  // namespace
+ 
+ RTCError VerifyCandidate(const Candidate& cand) {
+@@ -103,6 +123,45 @@ RTCError VerifyCandidates(const Candidates& candidates) {
+   return RTCError::OK();
+ }
+ 
++bool IsRestrictedRemoteCandidateAddress(const SocketAddress& address,
++                                        const FieldTrialsView& trials) {
++  // The format is
++  // <host-with-wildcard>:<port>|<other-host>:<other-port>
++  // The host can contain wildcards that match anything that comes after it.
++  // The port should either be a wildcard or a specific port.
++  constexpr absl::string_view kDefaultRestrictedAddresses =
++      "127.0.0.1:12580|127.0.0.1:12581|127.0.0.1:12582|127.0.0.1:12583|"
++      "127.0.0.1:12584|127.0.0.1:12585";
++  const std::string field_trial_restricted_addresses =
++      trials.Lookup("WebRTC-NoSdpMangleUfragRestrictedAddresses");
++  const absl::string_view restricted_addresses =
++      field_trial_restricted_addresses.empty()
++          ? kDefaultRestrictedAddresses
++          : absl::string_view(field_trial_restricted_addresses);
++  const std::string port = address.PortAsString();
++  const std::string host = address.HostAsURIString();
++  std::optional<std::string> resolved_ip;
++  if (!IPIsUnspec(address.ipaddr())) {
++    std::string normalized =
++        SocketAddress(address.ipaddr().Normalized(), address.port())
++            .HostAsURIString();
++    if (normalized != host) {
++      resolved_ip = std::move(normalized);
++    }
++  }
++  for (const absl::string_view restricted_address :
++       absl::StrSplit(restricted_addresses, '|')) {
++    const std::pair<absl::string_view, absl::string_view> addr =
++        absl::StrSplit(restricted_address, ':');
++    if ((addr.second == port || addr.second == "*") &&
++        (WildcardHostPrefixMatch(host, addr.first) ||
++         (resolved_ip && WildcardHostPrefixMatch(*resolved_ip, addr.first)))) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ IceConfig::IceConfig() = default;
+ 
+ IceConfig::IceConfig(TimeDelta receiving_timeout,
+diff --git a/p2p/base/ice_transport_internal.h b/p2p/base/ice_transport_internal.h
+index 38094ef211f1deee818f4dd34057c9ec73214caf..f1828be0e2b359bd79967e48fc864401245e08c3 100644
+--- a/p2p/base/ice_transport_internal.h
++++ b/p2p/base/ice_transport_internal.h
+@@ -21,6 +21,7 @@
+ 
+ #include "absl/functional/any_invocable.h"
+ #include "api/candidate.h"
++#include "api/field_trials_view.h"
+ #include "api/peer_connection_interface.h"
+ #include "api/rtc_error.h"
+ #include "api/task_queue/task_queue_base.h"
+@@ -36,6 +37,7 @@
+ #include "rtc_base/callback_list.h"
+ #include "rtc_base/checks.h"
+ #include "rtc_base/network_constants.h"
++#include "rtc_base/socket_address.h"
+ #include "rtc_base/system/rtc_export.h"
+ 
+ namespace webrtc {
+@@ -117,6 +119,13 @@ RTCError VerifyCandidate(const Candidate& cand);
+ // value if so. On success returns RTCError::OK().
+ RTCError VerifyCandidates(const Candidates& candidates);
+ 
++// Returns true if `address` matches one of the restricted remote candidate
++// addresses configured via the `WebRTC-NoSdpMangleUfragRestrictedAddresses`
++// field trial (or the default restricted address list when unset).
++RTC_EXPORT bool IsRestrictedRemoteCandidateAddress(
++    const SocketAddress& address,
++    const FieldTrialsView& trials);
++
+ // Information about ICE configuration.
+ // TODO(bugs.webrtc.org/15609): Define a public API for this.
+ struct RTC_EXPORT IceConfig {
+@@ -296,6 +305,11 @@ class RTC_EXPORT IceTransportInternal : public PacketTransportInternal {
+ 
+   virtual void RemoveAllRemoteCandidates() = 0;
+ 
++  // Enables restricted remote candidate address enforcement (used when local
++  // ICE credentials have been SDP-munged), purging any previously added
++  // restricted remote candidates and connections and rejecting future ones.
++  virtual void RestrictRemoteCandidateAddresses() {}
++
+   virtual IceGatheringState gathering_state() const = 0;
+ 
+   // Returns the current stats for this connection.
+diff --git a/p2p/base/p2p_transport_channel.cc b/p2p/base/p2p_transport_channel.cc
+index 57215091a556692e2a0b275af3cf5c5e88355e6a..3728274e36e37cb317d4e688e6abd2c4ae9a4b30 100644
+--- a/p2p/base/p2p_transport_channel.cc
++++ b/p2p/base/p2p_transport_channel.cc
+@@ -988,6 +988,13 @@ void P2PTransportChannel::OnUnknownAddress(PortInterface* port,
+   RTC_DCHECK_RUN_ON(&network_thread_);
+   RTC_DCHECK(stun_msg);
+ 
++  if (restrict_remote_candidate_addresses_ &&
++      IsRestrictedRemoteCandidateAddress(address, env_.field_trials())) {
++    RTC_LOG(LS_WARNING) << ToString()
++                        << ": Ignoring STUN request from restricted address.";
++    return;
++  }
++
+   // Port has received a valid stun packet from an address that no Connection
+   // is currently available for. See if we already have a candidate with the
+   // address. If it isn't we need to create new candidate for it.
+@@ -1310,6 +1317,13 @@ void P2PTransportChannel::AddRemoteCandidateWithResult(
+ void P2PTransportChannel::CheckLocalNetworkAccessPermission(
+     const Candidate& candidate) {
+   RTC_DCHECK_RUN_ON(&network_thread_);
++  if (restrict_remote_candidate_addresses_ &&
++      IsRestrictedRemoteCandidateAddress(candidate.address(),
++                                         env_.field_trials())) {
++    RTC_LOG(LS_WARNING)
++        << ToString() << ": Dropping remote candidate with restricted address.";
++    return;
++  }
+   if (!lna_permission_factory_) {
+     RTC_LOG(LS_VERBOSE) << "No LocalNetworkAccessPermissionFactory";
+     FinishAddingRemoteCandidate(candidate);
+@@ -1363,6 +1377,14 @@ void P2PTransportChannel::OnLocalNetworkAccessResult(
+     return;
+   }
+ 
++  if (restrict_remote_candidate_addresses_ &&
++      IsRestrictedRemoteCandidateAddress(candidate.address(),
++                                         env_.field_trials())) {
++    RTC_LOG(LS_WARNING)
++        << ToString() << ": Dropping remote candidate with restricted address.";
++    return;
++  }
++
+   FinishAddingRemoteCandidate(std::move(candidate));
+ }
+ 
+@@ -1407,6 +1429,50 @@ void P2PTransportChannel::RemoveAllRemoteCandidates() {
+   remote_candidates_.clear();
+ }
+ 
++void P2PTransportChannel::RestrictRemoteCandidateAddresses() {
++  RTC_DCHECK_RUN_ON(&network_thread_);
++  if (restrict_remote_candidate_addresses_) {
++    return;
++  }
++  restrict_remote_candidate_addresses_ = true;
++
++  size_t num_candidates_erased =
++      std::erase_if(remote_candidates_, [this](const Candidate& candidate) {
++        return IsRestrictedRemoteCandidateAddress(candidate.address(),
++                                                  env_.field_trials());
++      });
++  if (num_candidates_erased > 0) {
++    RTC_LOG(LS_WARNING) << ToString() << ": Removed " << num_candidates_erased
++                        << " restricted remote candidate(s).";
++  }
++
++  bool update_selected_connection = false;
++  bool removed_any_connection = false;
++  std::vector<Connection*> copy(connections_.begin(), connections_.end());
++  for (Connection* connection : copy) {
++    if (!IsRestrictedRemoteCandidateAddress(
++            connection->remote_candidate().address(), env_.field_trials())) {
++      continue;
++    }
++    RTC_LOG(LS_WARNING) << ToString()
++                        << ": Destroying connection to restricted address.";
++    removed_any_connection = true;
++    if (selected_connection_ == connection) {
++      selected_connection_ = nullptr;
++      update_selected_connection = true;
++    }
++    connection->UnsubscribeDestroyed(this);
++    RemoveConnection(connection);
++    connection->Destroy();
++  }
++
++  if (update_selected_connection) {
++    OnSelectedConnectionDestroyed();
++  } else if (removed_any_connection) {
++    UpdateTransportState();
++  }
++}
++
+ // Creates connections from all of the ports that we care about to the given
+ // remote candidate.  The return value is true if we created a connection from
+ // the origin port.
+diff --git a/p2p/base/p2p_transport_channel.h b/p2p/base/p2p_transport_channel.h
+index 92f8dfe2bd298fe23c619058cf3f7f76fab5b9c0..1ff093283ba16db6404374121452b615d1ae6e3b 100644
+--- a/p2p/base/p2p_transport_channel.h
++++ b/p2p/base/p2p_transport_channel.h
+@@ -134,6 +134,7 @@ class RTC_EXPORT P2PTransportChannel : public IceTransportInternal,
+   void AddRemoteCandidate(const Candidate& candidate) override;
+   void RemoveRemoteCandidate(const Candidate& candidate) override;
+   void RemoveAllRemoteCandidates() override;
++  void RestrictRemoteCandidateAddresses() override;
+   // Sets the parameters in IceConfig. We do not set them blindly. Instead, we
+   // only update the parameter if it is considered set in `config`. For example,
+   // a negative value of receiving_timeout will be considered "not set" and we
+@@ -518,6 +519,9 @@ class RTC_EXPORT P2PTransportChannel : public IceTransportInternal,
+ 
+   // DTLS-STUN piggybacking callbacks.
+   DtlsStunPiggybackCallbacks dtls_stun_piggyback_callbacks_;
++
++  bool restrict_remote_candidate_addresses_ RTC_GUARDED_BY(&network_thread_) =
++      false;
+ };
+ 
+ }  //  namespace webrtc
+diff --git a/p2p/base/p2p_transport_channel_unittest.cc b/p2p/base/p2p_transport_channel_unittest.cc
+index 0ffd96104fb85a0d8e240452502cb9beff4533c5..a64458b668576ecadcdd8a3259ee064483a259e9 100644
+--- a/p2p/base/p2p_transport_channel_unittest.cc
++++ b/p2p/base/p2p_transport_channel_unittest.cc
+@@ -6971,5 +6971,176 @@ TEST_F(P2PTransportChannelRegatheringTest,
+   }));
+ }
+ 
++TEST_F(P2PTransportChannelPingTest,
++       RestrictRemoteCandidateAddressesPurgesExistingAndBlocksNew) {
++  FakePortAllocator pa(env_, ss());
++  P2PTransportChannel ch(env_, "restrict_test", 1, &pa);
++  PrepareChannel(&ch);
++  ch.MaybeStartGathering();
++
++  Connection* conn_restricted = CreateConnectionWithCandidate(
++      &ch, "127.0.0.1", 12580, /*priority=*/200, /*writable=*/true);
++  ASSERT_THAT(conn_restricted, NotNull());
++  Connection* conn_allowed = CreateConnectionWithCandidate(
++      &ch, "127.0.0.2", 12580, /*priority=*/100, /*writable=*/false);
++  ASSERT_THAT(conn_allowed, NotNull());
++  ASSERT_THAT(DefaultWait().Until([&] { return ch.selected_connection(); },
++                                  Eq(conn_restricted)),
++              IsRtcOk());
++
++  ch.RestrictRemoteCandidateAddresses();
++
++  EXPECT_NE(ch.selected_connection(), conn_restricted);
++  EXPECT_THAT(ch.remote_candidates(), SizeIs(1));
++  EXPECT_EQ(ch.remote_candidates()[0].address().ToString(), "127.0.0.2:12580");
++  ASSERT_THAT(ch.connections(), SizeIs(1));
++  EXPECT_EQ(ch.connections()[0]->remote_candidate().address().ToString(),
++            "127.0.0.2:12580");
++
++  // Trigger an ICE restart so new local ports are gathered and paired with
++  // remembered remote candidates. Only the allowed address should be paired.
++  ch.SetIceParameters(kIceParams[2]);
++  ch.MaybeStartGathering();
++  ASSERT_TRUE(DefaultWait().Until([&] {
++    for (const Connection* conn : ch.connections()) {
++      if (conn->local_candidate().username() == kIceParams[2].ufrag &&
++          conn->remote_candidate().address().ToString() == "127.0.0.2:12580") {
++        return true;
++      }
++    }
++    return false;
++  }));
++  for (const Connection* conn : ch.connections()) {
++    EXPECT_NE(conn->remote_candidate().address().ToString(), "127.0.0.1:12580");
++  }
++
++  // Subsequent additions of restricted candidates should also be dropped.
++  ch.AddRemoteCandidate(
++      CreateUdpCandidate(IceCandidateType::kHost, "127.0.0.1", 12581, 100));
++  EXPECT_THAT(ch.remote_candidates(), SizeIs(1));
++  for (const Connection* conn : ch.connections()) {
++    EXPECT_NE(conn->remote_candidate().address().ToString(), "127.0.0.1:12581");
++  }
++}
++
++TEST_F(P2PTransportChannelPingTest,
++       RestrictRemoteCandidateAddressesUsesFieldTrial) {
++  env_ = CreateTestEnvironment(
++      {.field_trials =
++           "WebRTC-NoSdpMangleUfragRestrictedAddresses/10.0.0.*:9999/",
++       .time = &time_controller_});
++  FakePortAllocator pa(env_, ss());
++  P2PTransportChannel ch(env_, "restrict_trial", 1, &pa);
++  PrepareChannel(&ch);
++  ch.MaybeStartGathering();
++
++  ASSERT_THAT(CreateConnectionWithCandidate(&ch, "10.0.0.5", 9999, 100, false),
++              NotNull());
++  ASSERT_THAT(
++      CreateConnectionWithCandidate(&ch, "127.0.0.1", 12580, 100, false),
++      NotNull());
++
++  ch.RestrictRemoteCandidateAddresses();
++
++  ASSERT_THAT(ch.remote_candidates(), SizeIs(1));
++  EXPECT_EQ(ch.remote_candidates()[0].address().ToString(), "127.0.0.1:12580");
++  ASSERT_THAT(ch.connections(), SizeIs(1));
++  EXPECT_EQ(ch.connections()[0]->remote_candidate().address().ToString(),
++            "127.0.0.1:12580");
++}
++
++TEST_F(P2PTransportChannelPingTest,
++       RestrictRemoteCandidateAddressesPurgesResolvedHostnameCandidate) {
++  FakePortAllocator pa(env_, ss());
++  ResolverFactoryFixture resolver_fixture;
++  // Mirror AsyncDnsResolverResult::GetResolvedAddress(), which populates the
++  // resolved IP via SetResolvedIP() while retaining the original hostname.
++  SocketAddress resolved_addr("restricted.local", 12580);
++  IPAddress resolved_ip;
++  ASSERT_TRUE(IPFromString("127.0.0.1", &resolved_ip));
++  resolved_addr.SetResolvedIP(resolved_ip);
++  ASSERT_EQ(resolved_addr.HostAsURIString(), "restricted.local");
++  resolver_fixture.SetAddressToReturn(resolved_addr);
++
++  IceTransportInit init(env_);
++  init.set_port_allocator(&pa);
++  init.set_async_dns_resolver_factory(&resolver_fixture);
++  auto ch =
++      P2PTransportChannel::Create("restrict_dns_purge", 1, std::move(init));
++  PrepareChannel(ch.get());
++  ch->MaybeStartGathering();
++
++  ch->AddRemoteCandidate(CreateUdpCandidate(
++      IceCandidateType::kHost, "restricted.local", 12580, /*priority=*/200));
++  ASSERT_THAT(
++      DefaultWait().Until([&] { return ch->connections().size(); }, Eq(1u)),
++      IsRtcOk());
++  ASSERT_THAT(
++      CreateConnectionWithCandidate(ch.get(), "127.0.0.2", 12580, 100, false),
++      NotNull());
++  ASSERT_THAT(ch->remote_candidates(), SizeIs(2));
++  ASSERT_THAT(ch->connections(), SizeIs(2));
++
++  ch->RestrictRemoteCandidateAddresses();
++
++  ASSERT_THAT(ch->remote_candidates(), SizeIs(1));
++  EXPECT_EQ(ch->remote_candidates()[0].address().ToString(), "127.0.0.2:12580");
++  ASSERT_THAT(ch->connections(), SizeIs(1));
++  EXPECT_EQ(ch->connections()[0]->remote_candidate().address().ToString(),
++            "127.0.0.2:12580");
++}
++
++TEST_F(P2PTransportChannelPingTest,
++       RestrictRemoteCandidateAddressesDropsDelayedResolvedHostnameCandidate) {
++  FakePortAllocator pa(env_, ss());
++  ResolverFactoryFixture resolver_fixture;
++  SocketAddress resolved_addr("restricted.local", 12580);
++  IPAddress resolved_ip;
++  ASSERT_TRUE(IPFromString("127.0.0.1", &resolved_ip));
++  resolved_addr.SetResolvedIP(resolved_ip);
++  ASSERT_EQ(resolved_addr.HostAsURIString(), "restricted.local");
++  resolver_fixture.SetAddressToReturn(resolved_addr);
++  resolver_fixture.DelayResolution();
++
++  IceTransportInit init(env_);
++  init.set_port_allocator(&pa);
++  init.set_async_dns_resolver_factory(&resolver_fixture);
++  auto ch =
++      P2PTransportChannel::Create("restrict_dns_delayed", 1, std::move(init));
++  PrepareChannel(ch.get());
++  ch->MaybeStartGathering();
++
++  ch->AddRemoteCandidate(CreateUdpCandidate(
++      IceCandidateType::kHost, "restricted.local", 12580, /*priority=*/100));
++  ch->RestrictRemoteCandidateAddresses();
++  resolver_fixture.FireDelayedResolution();
++
++  EXPECT_THAT(ch->remote_candidates(), ::testing::IsEmpty());
++  EXPECT_THAT(ch->connections(), ::testing::IsEmpty());
++}
++
++TEST_F(P2PTransportChannelPingTest,
++       IsRestrictedRemoteCandidateAddressHandlesResolvedAndIpv4MappedIpv6) {
++  SocketAddress ipv4_mapped("::ffff:127.0.0.1", 12580);
++  EXPECT_TRUE(
++      IsRestrictedRemoteCandidateAddress(ipv4_mapped, env_.field_trials()));
++
++  SocketAddress resolved_ipv4_mapped("mapped.local", 12580);
++  IPAddress mapped_ip;
++  ASSERT_TRUE(IPFromString("::ffff:127.0.0.1", &mapped_ip));
++  resolved_ipv4_mapped.SetResolvedIP(mapped_ip);
++  ASSERT_EQ(resolved_ipv4_mapped.HostAsURIString(), "mapped.local");
++  EXPECT_TRUE(IsRestrictedRemoteCandidateAddress(resolved_ipv4_mapped,
++                                                 env_.field_trials()));
++
++  SocketAddress allowed_ipv4_mapped("::ffff:127.0.0.2", 12580);
++  EXPECT_FALSE(IsRestrictedRemoteCandidateAddress(allowed_ipv4_mapped,
++                                                  env_.field_trials()));
++
++  SocketAddress unresolved_hostname("restricted.local", 12580);
++  EXPECT_FALSE(IsRestrictedRemoteCandidateAddress(unresolved_hostname,
++                                                  env_.field_trials()));
++}
++
+ }  // namespace
+ }  // namespace webrtc
+diff --git a/pc/BUILD.gn b/pc/BUILD.gn
+index 4184a11da81ab9ceb4d57f0d4bf0e2000f3ef7fb..2907c21bbdc2f96eb01b12d53b1d8dfdd8b45771 100644
+--- a/pc/BUILD.gn
++++ b/pc/BUILD.gn
+@@ -3638,7 +3638,9 @@ if (rtc_include_tests && !build_with_chromium) {
+       ":session_description",
+       "../api:candidate",
+       "../api:create_peerconnection_factory",
++      "../api:dtls_transport_interface",
+       "../api:field_trials",
++      "../api:ice_transport_interface",
+       "../api:jsep",
+       "../api:peer_connection_interface",
+       "../api:rtc_error",
+@@ -3667,9 +3669,12 @@ if (rtc_include_tests && !build_with_chromium) {
+       "../media:codec",
+       "../media:media_constants",
+       "../media:stream_params",
++      "../p2p:connection",
+       "../p2p:p2p_constants",
++      "../p2p:p2p_transport_channel",
+       "../p2p:transport_description",
+       "../rtc_base:rtc_event",
++      "../rtc_base:socket_address",
+       "../rtc_base:stringutils",
+       "../rtc_base:threading",
+       "../system_wrappers:metrics",
+diff --git a/pc/jsep_transport_controller.cc b/pc/jsep_transport_controller.cc
+index 2ec30506b1bfc64d7e8d81e68c3e8a491fb53534..119d2222155bfd49e633f19c31c5f3f49855d081 100644
+--- a/pc/jsep_transport_controller.cc
++++ b/pc/jsep_transport_controller.cc
+@@ -99,7 +99,10 @@ JsepTransportController::JsepTransportController(
+       role_update_safety_flag_s_(
+           PendingTaskSafetyFlag::CreateAttachedToTaskQueue(true,
+                                                            signaling_thread_)),
+-      role_update_safety_flag_n_(role_update_safety_flag_s_) {
++      role_update_safety_flag_n_(role_update_safety_flag_s_),
++      network_safety_(
++          PendingTaskSafetyFlag::CreateAttachedToTaskQueue(true,
++                                                           network_thread_)) {
+   RTC_DCHECK(signaling_thread_);
+   RTC_DCHECK(network_thread_);
+   RTC_DCHECK(port_allocator_);
+@@ -122,6 +125,7 @@ JsepTransportController::~JsepTransportController() {
+   // Channel destructors may try to send packets, so this needs to happen on
+   // the network thread.
+   RTC_DCHECK_RUN_ON(network_thread_);
++  network_safety_->SetNotAlive();
+   DestroyAllJsepTransports_n();
+ }
+ 
+@@ -131,6 +135,7 @@ absl::AnyInvocable<void() &&> JsepTransportController::MakeCloseTask() {
+ 
+   return [this]() mutable {
+     RTC_DCHECK_RUN_ON(network_thread_);
++    network_safety_->SetNotAlive();
+     DestroyAllJsepTransports_n();
+   };
+ }
+@@ -433,6 +438,42 @@ bool JsepTransportController::RemoveRemoteCandidate_n(const IceCandidate* c) {
+   return true;
+ }
+ 
++void JsepTransportController::RunOnNetworkThread(
++    absl::AnyInvocable<void() &&> task) {
++  RTC_DCHECK_RUN_ON(signaling_thread_);
++  if (network_thread_->IsCurrent()) {
++    // Running right away keeps the order with blocking calls, which also run
++    // right away when the signaling and network threads are the same thread.
++    if (network_safety_->alive()) {
++      std::move(task)();
++    }
++    return;
++  }
++  // Tasks posted from the signaling thread run in order on the network thread,
++  // and before any blocking call that is made later.
++  network_thread_->PostTask(SafeTask(network_safety_, std::move(task)));
++}
++
++void JsepTransportController::RestrictRemoteCandidateAddresses() {
++  RTC_DCHECK_RUN_ON(signaling_thread_);
++  RTC_DCHECK_DISALLOW_THREAD_BLOCKING_CALLS();
++  RunOnNetworkThread([this] {
++    RTC_DCHECK_RUN_ON(network_thread_);
++    RestrictRemoteCandidateAddresses_n();
++  });
++}
++
++void JsepTransportController::RestrictRemoteCandidateAddresses_n() {
++  RTC_DCHECK_RUN_ON(network_thread_);
++  if (restrict_remote_candidate_addresses_) {
++    return;
++  }
++  restrict_remote_candidate_addresses_ = true;
++  for (DtlsTransportInternal* dtls : GetDtlsTransports()) {
++    dtls->ice_transport()->RestrictRemoteCandidateAddresses();
++  }
++}
++
+ bool JsepTransportController::GetStats(absl::string_view transport_name,
+                                        TransportStats* stats) const {
+   RTC_DCHECK_RUN_ON(network_thread_);
+@@ -474,6 +515,7 @@ RTCError JsepTransportController::RollbackTransports_n() {
+ scoped_refptr<IceTransportInterface>
+ JsepTransportController::CreateIceTransport(absl::string_view transport_name,
+                                             bool rtcp) {
++  RTC_DCHECK_RUN_ON(network_thread_);
+   int component =
+       rtcp ? ICE_CANDIDATE_COMPONENT_RTCP : ICE_CANDIDATE_COMPONENT_RTP;
+ 
+@@ -530,6 +572,9 @@ JsepTransportController::CreateIceTransport(absl::string_view transport_name,
+ 
+   internal->SetIceRole(ice_role_);
+   internal->SetIceConfig(ice_config_);
++  if (restrict_remote_candidate_addresses_) {
++    internal->RestrictRemoteCandidateAddresses();
++  }
+ 
+   return transport;
+ }
+diff --git a/pc/jsep_transport_controller.h b/pc/jsep_transport_controller.h
+index f20ce895842b32d6b2dd44a90120a9621f62c084..feac61988fffe4bcb5fa4046290a74d309dfb0a0 100644
+--- a/pc/jsep_transport_controller.h
++++ b/pc/jsep_transport_controller.h
+@@ -243,6 +243,14 @@ class JsepTransportController final {
+   // Must be called on the signaling thread.
+   bool RemoveRemoteCandidate(const IceCandidate* candidate);
+ 
++  // Enables restricted remote candidate address enforcement across all
++  // existing and future ICE transports, purging any previously added
++  // restricted remote candidates and connections. Doesn't block: applied on
++  // the network thread before any subsequent blocking calls.
++  //
++  // Must be called on the signaling thread.
++  void RestrictRemoteCandidateAddresses();
++
+   /**********************
+    * DTLS-related methods
+    *********************/
+@@ -293,6 +301,18 @@ class JsepTransportController final {
+   bool RemoveRemoteCandidate_n(const IceCandidate* candidate)
+       RTC_RUN_ON(network_thread_);
+ 
++  // Called from RestrictRemoteCandidateAddresses(), via RunOnNetworkThread().
++  void RestrictRemoteCandidateAddresses_n() RTC_RUN_ON(network_thread_);
++
++  // Runs `task` on the network thread without blocking. If the signaling and
++  // network threads are the same thread, `task` runs right away, as a blocking
++  // call would. Otherwise it's posted. Either way, it runs before any blocking
++  // call to the network thread that is made afterwards. `task` doesn't run
++  // once the transports have been destroyed.
++  //
++  // Must be called on the signaling thread.
++  void RunOnNetworkThread(absl::AnyInvocable<void() &&> task);
++
+   // Always called via a blocking call from the signaling thread.
+   RTCError RollbackTransports_n() RTC_RUN_ON(network_thread_);
+ 
+@@ -375,10 +395,10 @@ class JsepTransportController final {
+ 
+   std::unique_ptr<DtlsTransportInternal> CreateDtlsTransport(
+       const ContentInfo& content_info,
+-      bool rtcp);
++      bool rtcp) RTC_RUN_ON(network_thread_);
+   scoped_refptr<IceTransportInterface> CreateIceTransport(
+       absl::string_view transport_name,
+-      bool rtcp);
++      bool rtcp) RTC_RUN_ON(network_thread_);
+   std::unique_ptr<RtpTransport> CreateUnencryptedRtpTransport(
+       absl::string_view transport_name,
+       std::unique_ptr<PacketTransportInternal> rtp_packet_transport,
+@@ -462,6 +482,9 @@ class JsepTransportController final {
+ 
+   const Config config_;
+ 
++  bool restrict_remote_candidate_addresses_ RTC_GUARDED_BY(network_thread_) =
++      false;
++
+   IceConfig ice_config_;
+   IceRole ice_role_ = ICEROLE_CONTROLLING;
+   scoped_refptr<RTCCertificate> certificate_;
+@@ -475,6 +498,7 @@ class JsepTransportController final {
+       RTC_GUARDED_BY(signaling_thread_);
+   scoped_refptr<PendingTaskSafetyFlag> role_update_safety_flag_n_
+       RTC_GUARDED_BY(network_thread_);
++  const scoped_refptr<PendingTaskSafetyFlag> network_safety_;
+ };
+ 
+ }  // namespace webrtc
+diff --git a/pc/sdp_munging_detector_unittest.cc b/pc/sdp_munging_detector_unittest.cc
+index 9cae18e26b97fb0552e47a3c4afc39bc0d9859b6..40d041c3407a6274db55837f1550fcfa35542bc1 100644
+--- a/pc/sdp_munging_detector_unittest.cc
++++ b/pc/sdp_munging_detector_unittest.cc
+@@ -26,8 +26,10 @@
+ #include "api/candidate.h"
+ #include "api/create_peerconnection_factory.h"
+ #include "api/crypto/crypto_options.h"
++#include "api/dtls_transport_interface.h"
+ #include "api/environment/force_test_environment.h"
+ #include "api/field_trials.h"
++#include "api/ice_transport_interface.h"
+ #include "api/jsep.h"
+ #include "api/media_types.h"
+ #include "api/peer_connection_interface.h"
+@@ -52,7 +54,9 @@
+ #include "media/base/codec.h"
+ #include "media/base/media_constants.h"
+ #include "media/base/stream_params.h"
++#include "p2p/base/connection.h"
+ #include "p2p/base/p2p_constants.h"
++#include "p2p/base/p2p_transport_channel.h"
+ #include "p2p/base/transport_description.h"
+ #include "pc/peer_connection.h"
+ #include "pc/peer_connection_wrapper.h"
+@@ -63,6 +67,7 @@
+ #include "pc/test/integration_test_helpers.h"
+ #include "pc/test/mock_peer_connection_observers.h"
+ #include "rtc_base/event.h"
++#include "rtc_base/socket_address.h"
+ #include "rtc_base/strings/string_format.h"
+ #include "rtc_base/thread.h"
+ #include "system_wrappers/include/metrics.h"
+@@ -80,6 +85,7 @@
+ 
+ namespace webrtc {
+ 
++using ::testing::Contains;
+ using ::testing::ElementsAre;
+ using ::testing::Eq;
+ using ::testing::IsNull;
+@@ -224,6 +230,37 @@ class SdpMungingTest : public ::testing::Test {
+     ExpectIceCandidateAddresses(caller.get(), address_tests);
+   }
+ 
++  struct IceTransportRemoteAddresses {
++    std::vector<std::string> remote_candidates;
++    std::vector<std::string> connection_remote_addresses;
++  };
++
++  IceTransportRemoteAddresses GetIceTransportRemoteAddresses(
++      PeerConnectionWrapper* pc,
++      const std::string& mid) {
++    scoped_refptr<DtlsTransportInterface> dtls_transport =
++        pc->pc()->LookupDtlsTransportByMid(mid);
++    EXPECT_THAT(dtls_transport, NotNull());
++    if (!dtls_transport) {
++      return {};
++    }
++    return pc->GetInternalPeerConnection()->network_thread()->BlockingCall(
++        [&dtls_transport]() {
++          auto* channel = static_cast<P2PTransportChannel*>(
++              dtls_transport->ice_transport()->internal());
++          IceTransportRemoteAddresses result;
++          for (const RemoteCandidate& candidate :
++               channel->remote_candidates()) {
++            result.remote_candidates.push_back(candidate.address().ToString());
++          }
++          for (const Connection* connection : channel->connections()) {
++            result.connection_remote_addresses.push_back(
++                connection->remote_candidate().address().ToString());
++          }
++          return result;
++        });
++  }
++
+  protected:
+   std::unique_ptr<Thread> signaling_thread_;
+   scoped_refptr<PeerConnectionFactoryInterface> pc_factory_;
+@@ -846,6 +883,176 @@ TEST_F(SdpMungingTest,
+   ExpectIceCandidateAddresses(callee.get(), {{"127.0.0.1:12580", true}});
+ }
+ 
++TEST_F(SdpMungingTest, PreAddedRestrictedCandidateRemovedOnMungedAnswer) {
++  RTCConfiguration config;
++  config.certificates.push_back(
++      FakeRTCCertificateGenerator::GenerateCertificate());
++  std::unique_ptr<PeerConnectionWrapper> caller = CreatePeerConnection();
++  std::unique_ptr<PeerConnectionWrapper> callee =
++      CreatePeerConnection(config, /*field_trials=*/"");
++  caller->AddAudioTrack("audio_track", {});
++
++  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
++  ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++  ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
++
++  // Add remote candidates in have-remote-offer before SetLocalDescription.
++  ExpectIceCandidateAddresses(
++      callee.get(), {{"127.0.0.1:12580", true}, {"127.0.0.2:12580", true}});
++  IceTransportRemoteAddresses before_munging =
++      GetIceTransportRemoteAddresses(callee.get(), "0");
++  ASSERT_THAT(before_munging.remote_candidates, Contains("127.0.0.1:12580"));
++  ASSERT_THAT(before_munging.remote_candidates, Contains("127.0.0.2:12580"));
++
++  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
++  auto& transport_infos = answer->description()->transport_infos();
++  ASSERT_EQ(transport_infos.size(), 1u);
++  transport_infos[0].description.ice_ufrag = "amungediceufrag";
++  ASSERT_TRUE(callee->SetLocalDescription(std::move(answer)));
++
++  IceTransportRemoteAddresses after_munging =
++      GetIceTransportRemoteAddresses(callee.get(), "0");
++  EXPECT_THAT(after_munging.remote_candidates,
++              Not(Contains("127.0.0.1:12580")));
++  EXPECT_THAT(after_munging.remote_candidates, Contains("127.0.0.2:12580"));
++  EXPECT_THAT(after_munging.connection_remote_addresses,
++              Not(Contains("127.0.0.1:12580")));
++}
++
++TEST_F(SdpMungingTest,
++       PreAddedRestrictedCandidateRemovedOnMungedSecondSetLocalDescription) {
++  RTCConfiguration config;
++  config.certificates.push_back(
++      FakeRTCCertificateGenerator::GenerateCertificate());
++  std::unique_ptr<PeerConnectionWrapper> caller =
++      CreatePeerConnection(config, /*field_trials=*/"");
++  std::unique_ptr<PeerConnectionWrapper> callee = CreatePeerConnection();
++  caller->AddAudioTrack("audio_track", {});
++
++  // Complete an unmunged initial offer/answer exchange.
++  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
++  ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++  ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
++  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
++  ASSERT_TRUE(callee->SetLocalDescription(answer->Clone()));
++  ASSERT_TRUE(caller->SetRemoteDescription(std::move(answer)));
++
++  // Add remote candidates while ICE credentials are still unmunged.
++  ExpectIceCandidateAddresses(
++      caller.get(), {{"127.0.0.1:12580", true}, {"127.0.0.2:12580", true}});
++  IceTransportRemoteAddresses before_munging =
++      GetIceTransportRemoteAddresses(caller.get(), "0");
++  ASSERT_THAT(before_munging.remote_candidates, Contains("127.0.0.1:12580"));
++  ASSERT_THAT(before_munging.remote_candidates, Contains("127.0.0.2:12580"));
++
++  // Apply a subsequent local description with a munged ice-ufrag.
++  std::unique_ptr<SessionDescriptionInterface> reoffer = caller->CreateOffer();
++  auto& transport_infos = reoffer->description()->transport_infos();
++  ASSERT_EQ(transport_infos.size(), 1u);
++  transport_infos[0].description.ice_ufrag = "amungediceufrag";
++  ASSERT_TRUE(caller->SetLocalDescription(std::move(reoffer)));
++
++  IceTransportRemoteAddresses after_munging =
++      GetIceTransportRemoteAddresses(caller.get(), "0");
++  EXPECT_THAT(after_munging.remote_candidates,
++              Not(Contains("127.0.0.1:12580")));
++  EXPECT_THAT(after_munging.remote_candidates, Contains("127.0.0.2:12580"));
++  EXPECT_THAT(after_munging.connection_remote_addresses,
++              Not(Contains("127.0.0.1:12580")));
++}
++
++TEST_F(SdpMungingTest, PreAddedInlineRestrictedCandidateRemovedOnMungedAnswer) {
++  RTCConfiguration config;
++  config.certificates.push_back(
++      FakeRTCCertificateGenerator::GenerateCertificate());
++  std::unique_ptr<PeerConnectionWrapper> caller = CreatePeerConnection();
++  std::unique_ptr<PeerConnectionWrapper> callee =
++      CreatePeerConnection(config, /*field_trials=*/"");
++  caller->AddAudioTrack("audio_track", {});
++
++  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
++  ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++
++  // Embed restricted and allowed remote candidates inline in the offer SDP.
++  std::unique_ptr<IceCandidate> restricted_candidate(CreateIceCandidate(
++      "0", 0, "candidate:a0+B/1 1 udp 2130706432 127.0.0.1 12580 typ host",
++      nullptr));
++  std::unique_ptr<IceCandidate> allowed_candidate(CreateIceCandidate(
++      "0", 0, "candidate:a0+B/2 1 udp 2130706432 127.0.0.2 12580 typ host",
++      nullptr));
++  ASSERT_TRUE(offer->AddCandidate(restricted_candidate.get()));
++  ASSERT_TRUE(offer->AddCandidate(allowed_candidate.get()));
++
++  ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
++
++  // Apply an unmunged pranswer so inline remote candidates are pushed to the
++  // ICE transport.
++  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
++  std::string answer_sdp;
++  ASSERT_TRUE(answer->ToString(&answer_sdp));
++  std::unique_ptr<SessionDescriptionInterface> pranswer =
++      CreateSessionDescription(SdpType::kPrAnswer, answer_sdp);
++  ASSERT_TRUE(callee->SetLocalDescription(std::move(pranswer)));
++
++  IceTransportRemoteAddresses before_munging =
++      GetIceTransportRemoteAddresses(callee.get(), "0");
++  ASSERT_THAT(before_munging.remote_candidates, Contains("127.0.0.1:12580"));
++  ASSERT_THAT(before_munging.remote_candidates, Contains("127.0.0.2:12580"));
++
++  // Apply the final answer with a munged ice-ufrag.
++  auto& transport_infos = answer->description()->transport_infos();
++  ASSERT_EQ(transport_infos.size(), 1u);
++  transport_infos[0].description.ice_ufrag = "amungediceufrag";
++  ASSERT_TRUE(callee->SetLocalDescription(std::move(answer)));
++
++  IceTransportRemoteAddresses after_munging =
++      GetIceTransportRemoteAddresses(callee.get(), "0");
++  EXPECT_THAT(after_munging.remote_candidates,
++              Not(Contains("127.0.0.1:12580")));
++  EXPECT_THAT(after_munging.remote_candidates, Contains("127.0.0.2:12580"));
++  EXPECT_THAT(after_munging.connection_remote_addresses,
++              Not(Contains("127.0.0.1:12580")));
++}
++
++TEST_F(SdpMungingTest,
++       RejectedMungedReofferPreservesPreAddedRestrictedCandidate) {
++  RTCConfiguration config;
++  config.certificates.push_back(
++      FakeRTCCertificateGenerator::GenerateCertificate());
++  std::unique_ptr<PeerConnectionWrapper> caller =
++      CreatePeerConnection(config, "WebRTC-NoSdpMangleUfrag/Enabled/");
++  std::unique_ptr<PeerConnectionWrapper> callee = CreatePeerConnection();
++  caller->AddAudioTrack("audio_track", {});
++
++  // Complete an unmunged initial offer/answer exchange.
++  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
++  ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++  ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
++  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
++  ASSERT_TRUE(callee->SetLocalDescription(answer->Clone()));
++  ASSERT_TRUE(caller->SetRemoteDescription(std::move(answer)));
++
++  // Add a restricted remote candidate on the established unmunged session.
++  ExpectIceCandidateAddresses(caller.get(), {{"127.0.0.1:12580", true}});
++  IceTransportRemoteAddresses before_rejected_reoffer =
++      GetIceTransportRemoteAddresses(caller.get(), "0");
++  ASSERT_THAT(before_rejected_reoffer.remote_candidates,
++              Contains("127.0.0.1:12580"));
++
++  // A munged re-offer is rejected under WebRTC-NoSdpMangleUfrag and must not
++  // tear down existing candidates/connections on the unmunged session.
++  std::unique_ptr<SessionDescriptionInterface> reoffer = caller->CreateOffer();
++  auto& transport_infos = reoffer->description()->transport_infos();
++  ASSERT_EQ(transport_infos.size(), 1u);
++  transport_infos[0].description.ice_ufrag = "amungediceufrag";
++  EXPECT_FALSE(caller->SetLocalDescription(std::move(reoffer)));
++
++  IceTransportRemoteAddresses after_rejected_reoffer =
++      GetIceTransportRemoteAddresses(caller.get(), "0");
++  EXPECT_THAT(after_rejected_reoffer.remote_candidates,
++              Contains("127.0.0.1:12580"));
++}
++
+ TEST_F(SdpMungingTest, HasUfragSdpMungingNullOrMismatchedTransportInfos) {
+   std::unique_ptr<PeerConnectionWrapper> pc = CreatePeerConnection();
+   pc->AddAudioTrack("audio_track", {});
+diff --git a/pc/sdp_offer_answer.cc b/pc/sdp_offer_answer.cc
+index 36143a64bb621964f7347b3d3399011118f5457b..28ee3ac7cee3ed12f18dcbc9cb8557e444db4b67 100644
+--- a/pc/sdp_offer_answer.cc
++++ b/pc/sdp_offer_answer.cc
+@@ -30,7 +30,6 @@
+ #include "absl/memory/memory.h"
+ #include "absl/strings/match.h"
+ #include "absl/strings/str_cat.h"
+-#include "absl/strings/str_split.h"
+ #include "absl/strings/string_view.h"
+ #include "api/audio_options.h"
+ #include "api/candidate.h"
+@@ -1162,21 +1161,6 @@ bool ContentHasHeaderExtension(const ContentInfo& content_info,
+   return false;
+ }
+ 
+-// Matches the given host with the wildcard host. A wildcard `*` matches the
+-// current character and anything that comes after it. For instance, 127.0.*
+-// matches any string that starts with `127.0.`. For IPv6 addresses, the
+-// wildcard host should also start with `[` and end with `]` or a wildcard.
+-bool WildcardHostPrefixMatch(absl::string_view host,
+-                             absl::string_view wildcard_host) {
+-  for (size_t i = 0; i < std::min(host.size(), wildcard_host.size()); ++i) {
+-    if (host[i] == wildcard_host[i]) {
+-      continue;
+-    }
+-    return wildcard_host[i] == '*';
+-  }
+-  return host.size() == wildcard_host.size();
+-}
+-
+ #if RTC_DCHECK_IS_ON
+ bool SessionDescriptionStructureEquals(
+     const SessionDescriptionInterface& desc_a,
+@@ -2950,12 +2934,10 @@ void SdpOfferAnswerHandler::DoSetLocalDescription(
+     // safe if no local description has been applied yet).
+     const SessionDescriptionInterface* ufrag_reference_desc =
+         last_created_desc ? last_created_desc : local_description();
++    bool has_ufrag_munging = false;
+     if (!reject_with_error &&
+         HasUfragSdpMunging(desc.get(), ufrag_reference_desc)) {
+-      // ice-ufrag munging may still trigger rejection for other reasons
+-      // guarded by this variable.
+-      has_sdp_munged_ufrag_ = true;
+-
++      has_ufrag_munging = true;
+       if (pc_->trials().IsEnabled("WebRTC-NoSdpMangleUfrag")) {
+         RTC_LOG(LS_ERROR) << "Rejecting SDP because of ufrag modification";
+         reject_with_error = true;
+@@ -2978,6 +2960,12 @@ void SdpOfferAnswerHandler::DoSetLocalDescription(
+           sdp_munging_type, SdpMungingType::kMaxValue);
+       return;
+     }
++    if (has_ufrag_munging) {
++      // ice-ufrag munging may still trigger rejection for other reasons
++      // guarded by this variable.
++      has_sdp_munged_ufrag_ = true;
++      transport_controller_s()->RestrictRemoteCandidateAddresses();
++    }
+     if (sdp_munging_type != kNoModification) {
+       RTC_HISTOGRAM_ENUMERATION_SPARSE(
+           "WebRTC.PeerConnection.SdpMunging.SdpOutcome.Accepted",
+@@ -6021,38 +6009,13 @@ bool SdpOfferAnswerHandler::ReadyToUseRemoteCandidate(
+     return false;
+   }
+ 
+-  if (has_sdp_munged_ufrag_) {
+-    // The format is
+-    // restricted_addresses:<host-with-wildcard>:<port>|<other-host>:<other-port>
+-    // The host can contain wildcards that match anything that comes after it.
+-    // The port should either be a wildcard or a specific port.
+-    constexpr absl::string_view kDefaultRestrictedAddresses =
+-        "127.0.0.1:12580|127.0.0.1:12581|127.0.0.1:12582|127.0.0.1:12583|"
+-        "127.0.0.1:12584|127.0.0.1:12585";
+-    const std::string field_trial_restricted_addresses =
+-        pc_->trials().Lookup("WebRTC-NoSdpMangleUfragRestrictedAddresses");
+-    const absl::string_view restricted_addresses =
+-        field_trial_restricted_addresses.empty()
+-            ? kDefaultRestrictedAddresses
+-            : absl::string_view(field_trial_restricted_addresses);
+-    const std::string port = candidate->candidate().address().PortAsString();
+-    const std::string host = candidate->candidate().address().HostAsURIString();
+-    const std::vector<absl::string_view> restricted_address_list =
+-        absl::StrSplit(restricted_addresses, '|');
+-    bool allowed = true;
+-    for (const absl::string_view restricted_address : restricted_address_list) {
+-      const std::pair<absl::string_view, absl::string_view> address =
+-          absl::StrSplit(restricted_address, ':');
+-      if ((address.second == port || address.second == "*") &&
+-          WildcardHostPrefixMatch(host, address.first)) {
+-        RTC_LOG(LS_ERROR) << "ReadyToUseRemoteCandidate: Candidate not valid "
+-                             "because of SDP munging.";
+-        *valid = false;
+-        allowed = false;
+-        break;
+-      }
+-    }
+-    return allowed;
++  if (has_sdp_munged_ufrag_ &&
++      IsRestrictedRemoteCandidateAddress(candidate->candidate().address(),
++                                         pc_->trials())) {
++    RTC_LOG(LS_ERROR) << "ReadyToUseRemoteCandidate: Candidate not valid "
++                         "because of SDP munging.";
++    *valid = false;
++    return false;
+   }
+   return true;
+ }

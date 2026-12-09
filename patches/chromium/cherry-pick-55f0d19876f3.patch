@@ -1,0 +1,238 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rakina Zata Amni <rakina@chromium.org>
+Date: Wed, 25 Nov 2026 10:03:52 -0800
+Subject: Ignore BeginNavigation and other events on speculative RFHs
+
+IsInactiveAndDisallowActivation() kills the renderer process via
+ReceivedBadMessage() when called on a speculative or pending commit
+RenderFrameHost, but it then returned false. Callers treat false as
+"the RenderFrameHost is active" and only return early when
+IsInactiveAndDisallowActivation() returns true, so they kept processing
+the event on the current call stack (and terminating the renderer is
+also asynchronous). In particular, BeginNavigation sent on a
+speculative or pending commit RenderFrameHost's FrameHost by a
+compromised renderer went on to start a navigation in the frame,
+attributed to the frame's current document.
+
+The false return value dates back to https://crrev.com/c/2183194, which
+introduced IsInactiveAndDisallowReactivation() with NOTREACHED() and
+returned false when this case was considered unreachable.
+https://crrev.com/c/2213818 later replaced NOTREACHED() with
+ReceivedBadMessage() while leaving the false return value in place, and
+https://crrev.com/c/3363954 split out kPendingCommit with the same
+return value.
+
+Return true instead in those cases, guarded by an enabled-by-default
+kill switch (kDisallowActivationForSpeculativeAndPendingCommitRFH), so
+that callers ignore the event in addition to the renderer being
+terminated. Update the documentation and a comment that described the
+old behavior.
+
+Fixed: 584025998
+Change-Id: Ia2140e0a42a030256f1810ce751a26995fc6103c
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8812260
+Reviewed-by: Charlie Reis <creis@chromium.org>
+Commit-Queue: Rakina Zata Amni <rakina@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1754776}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8812260
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8871795
+  https://chromium-review.googlesource.com/c/chromium/src/+/8873549
+  https://chromium-review.googlesource.com/c/chromium/src/+/8873550
+  https://chromium-review.googlesource.com/c/chromium/src/+/8902847
+
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index 968d9b016dceea83752fb0939107fd63bfdf8642..190a38410490118a1bc01235dd882791319bf193 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -443,6 +443,12 @@ class RenderFrameHostOrProxy {
+ 
+ namespace {
+ 
++// Kill switch for returning true (inactive) from
++// RenderFrameHostImpl::IsInactiveAndDisallowActivation() when called on a
++// speculative or pending commit RenderFrameHost.
++BASE_FEATURE(kDisallowActivationForSpeculativeAndPendingCommitRFH,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // Maximum amount of time to wait for beforeunload/unload handlers to be
+ // processed by the renderer process.
+ constexpr base::TimeDelta kUnloadTimeout = base::Milliseconds(500);
+@@ -9231,18 +9237,23 @@ bool RenderFrameHostImpl::IsInactiveAndDisallowActivation(uint64_t reason) {
+       // We do not expect speculative or pending commit RenderFrameHosts to
+       // generate events that require an active/inactive check. Don't crash the
+       // browser process in case it comes from a compromised renderer, but kill
+-      // the renderer to avoid further confusion.
++      // the renderer to avoid further confusion. Return true so that callers
++      // ignore the event instead of continuing to process it (e.g. starting a
++      // navigation) on behalf of a process that is being terminated.
+       bad_message::ReceivedBadMessage(
+           GetProcess(), bad_message::RFH_INACTIVE_CHECK_FROM_SPECULATIVE_RFH);
+-      return false;
++      return base::FeatureList::IsEnabled(
++          kDisallowActivationForSpeculativeAndPendingCommitRFH);
+     case LifecycleStateImpl::kPendingCommit:
+       // TODO(crbug.com/40174540): Understand the expected behaviour to
+       // disallow activation for kPendingCommit RenderFrameHosts and update
+-      // accordingly.
++      // accordingly. Like the speculative case above, kill the renderer and
++      // return true so that callers ignore the event.
+       bad_message::ReceivedBadMessage(
+           GetProcess(),
+           bad_message::RFH_INACTIVE_CHECK_FROM_PENDING_COMMIT_RFH);
+-      return false;
++      return base::FeatureList::IsEnabled(
++          kDisallowActivationForSpeculativeAndPendingCommitRFH);
+     case LifecycleStateImpl::kActive:
+       return false;
+   }
+diff --git a/content/browser/renderer_host/render_frame_host_manager.cc b/content/browser/renderer_host/render_frame_host_manager.cc
+index 83e27f457f6fcafea3ddd70181fb561791cc7072..5f61ec165e2404a2beb48e6651d3e0716af276c0 100644
+--- a/content/browser/renderer_host/render_frame_host_manager.cc
++++ b/content/browser/renderer_host/render_frame_host_manager.cc
+@@ -1201,11 +1201,11 @@ void RenderFrameHostManager::DidChangeOpener(
+       // is in a different BrowsingInstance from the new opener, as it would be
+       // incorrect to establish an opener relationship in those cases.
+       //
+-      // Note that `IsInactiveAndDisallowActivation` may return false for
++      // Note that `IsInactiveAndDisallowActivation` also returns true for
+       // speculative and pending commit RFHs (while killing their renderer
+       // process), because this case is unexpected except for compromised
+-      // renderers. As a result, also confirm that opener_rfhi is the current
+-      // frame of its FTN, to catch speculative and pending commit cases.
++      // renderers. As defense in depth, also confirm that opener_rfhi is the
++      // current frame of its FTN.
+       if (opener_rfhi->IsInactiveAndDisallowActivation(
+               DisallowActivationReasonId::kDidChangeOpener) ||
+           opener_rfhi != opener_rfhi->frame_tree_node()->current_frame_host() ||
+diff --git a/content/browser/security_exploit_browsertest.cc b/content/browser/security_exploit_browsertest.cc
+index f78bfabdce1d0b9aee282c49dcd93a8fb919bb60..2ed566ae554db8cc539355de60f885ee7bc18408 100644
+--- a/content/browser/security_exploit_browsertest.cc
++++ b/content/browser/security_exploit_browsertest.cc
+@@ -119,6 +119,7 @@
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/fenced_frame/fenced_frame_utils.h"
+ #include "third_party/blink/public/common/frame/fenced_frame_sandbox_flags.h"
++#include "third_party/blink/public/common/navigation/navigation_params.h"
+ #include "third_party/blink/public/common/navigation/navigation_policy.h"
+ #include "third_party/blink/public/common/page_state/page_state_serialization.h"
+ #include "third_party/blink/public/mojom/blob/blob.mojom.h"
+@@ -2767,6 +2768,89 @@ IN_PROC_BROWSER_TEST_F(SecurityExploitBrowserTest,
+             kill_waiter.Wait());
+ }
+ 
++// Verifies that a BeginNavigation IPC sent on behalf of a speculative
++// RenderFrameHost is ignored (and not just reported as a bad message). A
++// compromised renderer must not be able to start a navigation in a frame using
++// a speculative RenderFrameHost that the browser created in its process, since
++// the resulting NavigationRequest could end up bound to the attacker's
++// NavigationClient. See https://crbug.com/584025998.
++IN_PROC_BROWSER_TEST_F(SecurityExploitBrowserTest,
++                       BeginNavigationFromSpeculativeFrameIgnored) {
++  // Explicitly isolate b.test so the navigation below needs a speculative
++  // RenderFrameHost in a new process, even without site-per-process.
++  IsolateOrigin("b.test");
++
++  GURL a_url(embedded_test_server()->GetURL("a.test", "/title1.html"));
++  EXPECT_TRUE(NavigateToURL(shell(), a_url));
++  WebContentsImpl* web_contents =
++      static_cast<WebContentsImpl*>(shell()->web_contents());
++  FrameTreeNode* root = web_contents->GetPrimaryFrameTree().root();
++  RenderFrameHostImpl* a_rfh = root->current_frame_host();
++
++  // Start a cross-process navigation to b.test, and pause it once the
++  // speculative RenderFrameHost has been created.
++  GURL b_url(embedded_test_server()->GetURL("b.test", "/title2.html"));
++  TestNavigationManager nav_manager(web_contents, b_url);
++  EXPECT_TRUE(ExecJs(shell(), JsReplace("location.href = $1;", b_url)));
++  nav_manager.WaitForSpeculativeRenderFrameHostCreation();
++  RenderFrameHostImpl* speculative_rfh =
++      root->render_manager()->speculative_frame_host();
++  ASSERT_TRUE(speculative_rfh);
++  ASSERT_NE(speculative_rfh->GetProcess(), a_rfh->GetProcess());
++  ASSERT_EQ(RenderFrameHostImpl::LifecycleStateImpl::kSpeculative,
++            speculative_rfh->lifecycle_state());
++
++  // Wait for the speculative RenderFrameHost's new process to finish launching,
++  // so that terminating it below is observable as a process exit.
++  {
++    RenderProcessHost* speculative_process = speculative_rfh->GetProcess();
++    RenderProcessHostWatcher ready_watcher(
++        speculative_process, RenderProcessHostWatcher::WATCH_FOR_PROCESS_READY);
++    if (!speculative_process->IsReady()) {
++      ready_watcher.Wait();
++    }
++  }
++
++  // Simulate the speculative RenderFrameHost's (compromised) renderer sending a
++  // BeginNavigation to another URL in its frame.
++  // Use an opaque initiator origin, since the speculative RenderFrameHost has
++  // no committed document (and thus no committed origin) yet.
++  GURL b_url2(embedded_test_server()->GetURL("b.test", "/title3.html"));
++  auto common_params = blink::CreateCommonNavigationParams();
++  common_params->url = b_url2;
++  common_params->initiator_origin = url::Origin();
++  common_params->transition = ui::PAGE_TRANSITION_LINK;
++  common_params->navigation_type =
++      blink::mojom::NavigationType::DIFFERENT_DOCUMENT;
++  common_params->request_destination =
++      network::mojom::RequestDestination::kDocument;
++  auto begin_params = blink::mojom::BeginNavigationParams::New();
++  begin_params->initiator_state_token =
++      speculative_rfh->current_initiator_state_token();
++  begin_params->initiator_document_token =
++      speculative_rfh->GetDocumentTokenIgnoringSafetyRestrictions();
++  begin_params->request_context_type =
++      blink::mojom::RequestContextType::LOCATION;
++
++  DidStartNavigationObserver start_observer(web_contents);
++  RenderProcessHostBadIpcMessageWaiter kill_waiter(
++      speculative_rfh->GetProcess());
++  mojo::PendingAssociatedRemote<mojom::NavigationClient> navigation_client;
++  auto navigation_client_receiver =
++      navigation_client.InitWithNewEndpointAndPassReceiver();
++  speculative_rfh->frame_host_receiver_for_testing().impl()->BeginNavigation(
++      std::move(common_params), std::move(begin_params), mojo::NullRemote(),
++      std::move(navigation_client), mojo::NullRemote(), mojo::NullReceiver(),
++      mojo::NullReceiver(), mojo::NullReceiver());
++
++  // The renderer should be killed, and no navigation should have started.
++  EXPECT_EQ(bad_message::RFH_INACTIVE_CHECK_FROM_SPECULATIVE_RFH,
++            kill_waiter.Wait());
++  EXPECT_FALSE(start_observer.observed());
++  EXPECT_TRUE(!root->navigation_request() ||
++              root->navigation_request()->GetURL() != b_url2);
++}
++
+ namespace {
+ 
+ // An interceptor class that allows replacing the URL of the commit IPC from
+diff --git a/content/public/browser/render_frame_host.h b/content/public/browser/render_frame_host.h
+index 5cdf53c7cb9f43c367f1e82e276c35c9928601c0..e8e0622dc2d7d731f94f15a142b6a27363a0ea5b 100644
+--- a/content/public/browser/render_frame_host.h
++++ b/content/public/browser/render_frame_host.h
+@@ -814,15 +814,15 @@ class CONTENT_EXPORT RenderFrameHost : public IPC::Listener {
+   // This should not be used just to check whether a RenderFrameHost is active
+   // or not. For that, use |IsActive()| instead.
+   //
+-  // This should not be used for speculative and pending commit
+-  // RenderFrameHosts as disallowing activation is not supported. In that case
+-  // |IsInactiveAndDisallowActivation()| returns false along with terminating
+-  // the renderer process.
++  // Speculative and pending commit RenderFrameHosts are not expected to
++  // receive events checked by this method (except from a compromised
++  // renderer), and disallowing activation is not meaningful before a
++  // document is active. If called in those states,
++  // |IsInactiveAndDisallowActivation()| terminates the renderer process and
++  // returns true so that callers ignore the event.
+   //
+-  // Return value: The opposite of |IsActive()|, except in some uncommon cases:
+-  //
+-  // - The "small window" referred to in the |IsActive()| documentation.
+-  // - For speculative and pending commit RenderFrameHosts, as mentioned above.
++  // Return value: The opposite of |IsActive()|, except during the "small
++  // window" referred to in the |IsActive()| documentation.
+   //
+   // |reason| will be logged via UMA and UKM. It is recommended to provide
+   // a unique value for each caller.

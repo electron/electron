@@ -1,0 +1,736 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: James Price <jrprice@google.com>
+Date: Tue, 1 Dec 2026 08:55:26 -0800
+Subject: [M156] [vulkan] Add workaround to wrap sample-rate shaders
+
+Original change's description:
+> [vulkan] Add workaround to wrap sample-rate shaders
+>
+> When the workaround is enabled, wrap the entire entry point in a
+> condition that uses the sample index. This forces the entire shader to
+> execute at sample-rate, which avoids a bug with an optimization in the
+> PowerVR driver that splits a shader into per-sample and per-pixel
+> variants.
+>
+> Fixed: 589728740
+> Change-Id: Iaf985a7bcb759f9484bddf7652521442ebf8af97
+> Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/364015
+> Reviewed-by: dan sinclair <dsinclair@chromium.org>
+> Commit-Queue: James Price <jrprice@google.com>
+
+(cherry picked from commit ed0799b7093eeea63008c477226a23bf8975eb39)
+
+Bug: 590971847,589728740
+Change-Id: Iaf985a7bcb759f9484bddf7652521442ebf8af97
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/366535
+Reviewed-by: dan sinclair <dsinclair@chromium.org>
+
+Electron backport notes (44-x-y): cherry-picked from https://dawn-review.googlesource.com/c/dawn/+/366535
+(a merge of the fix listed as https://dawn-review.googlesource.com/c/dawn/+/364015)
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://dawn-review.googlesource.com/c/dawn/+/364015
+  https://dawn-review.googlesource.com/c/dawn/+/366456
+  https://dawn-review.googlesource.com/c/dawn/+/366555
+
+Electron adaptation notes (44-x-y): Used the M156 (chromium/8078)
+variant 366535 as the closest to this branch. Context-only conflicts:
+the upstream hunks in spirv/writer/common/options.h and writer_fuzz.cc
+listed the newer workarounds
+replace_workgroup_atomic_store_with_exchange,
+replace_unsigned_compare_zero and polyfill_bool_vec_dynamic_store as
+context; those do not exist on this branch and were not added, only
+guard_sample_rate_fragment_shaders was inserted after
+collapse_subgroup_min_max. spirv/writer/raise/shader_io.h and raise.cc:
+the branch's ShaderIOConfig has depth_range_offsets where upstream
+context differs; guard_sample_rate_fragment_shaders was appended after
+it and the designated initializer in Raise() follows the same order. All
+other code hunks (Toggle definition and ImgTec default, ShaderModuleVk
+option plumbing, core ShaderIOBackendState::FinalizeWrapper hook, spirv
+ShaderIO guard emission) merged cleanly. ShaderTests.cpp: context-only
+conflict with the adjacent regression test from the 358215 backport;
+both tests kept.
+
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index ac8376a42c6859a51cdbd41202790304531f2689..3de3948d5e4b5ea98a8924e8aca5e558d092ea3f 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -943,6 +943,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "Use the full polyfill for extractBits() instead of clamping to work around an Apple Metal "
+       "compiler bug.",
+       "https://crbug.com/587021111", ToggleStage::Device}},
++    {Toggle::VulkanGuardSampleRateFragmentShaders,
++     {"vulkan_guard_sample_rate_fragment_shaders",
++      "Wrap sample-rate fragment shader entry points in a sample_index branch to work around a "
++      "sample-rate splitting bug in Imagination/PowerVR drivers.",
++      "https://crbug.com/589728740", ToggleStage::Device}},
+ 
+     // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
+ }};
+diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
+index 563145a3e496784d025fc0d9c4ecf1d01e272b56..cb0b0941b33eec46c3271cad236ca45fdd4293c7 100644
+--- a/src/dawn/native/Toggles.h
++++ b/src/dawn/native/Toggles.h
+@@ -228,6 +228,7 @@ enum class Toggle {
+     Limit3DTexturePotFootprintTo4GB,
+     GLLimitTextureImageUnitsTo13,
+     MetalPolyfillExtractBits,
++    VulkanGuardSampleRateFragmentShaders,
+ 
+     EnumCount,
+     InvalidEnum = EnumCount,
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index a37e41f81b86781b6b5cb0c537783b0d8ea7aebb..7e0e2cd74057fc9b5564c9f134df77daf11da42a 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1068,6 +1068,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         // crbug.com/497202432 - Driver bug in when POT-rounded 3D texture footprint is >= 4 GiB.
+         // TODO(https://crbug.com/497202432): Limit this to old drivers once there's a driver fix.
+         deviceToggles->Default(Toggle::Limit3DTexturePotFootprintTo4GB, true);
++
++        // crbug.com/589728740 - Driver bug in SplitSampleRateCalc / LivenessDF when splitting
++        // multisampled sample-rate fragment shaders.
++        // TODO(https://crbug.com/589728740): Limit this to old drivers once there's a driver fix.
++        deviceToggles->Default(Toggle::VulkanGuardSampleRateFragmentShaders, true);
+     }
+ 
+     // AMD Mesa front end optimizer bug for unary negation and abs.
+diff --git a/src/dawn/native/vulkan/ShaderModuleVk.cpp b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+index 249fa62f919ea42a5ecedf456b6e9b3e6522fb78..853342b0c8e0e86721d667f8a5f9869fb5a6e8e7 100644
+--- a/src/dawn/native/vulkan/ShaderModuleVk.cpp
++++ b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+@@ -343,6 +343,8 @@ ResultOrError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpirv(
+         GetDevice()->IsToggleEnabled(Toggle::VulkanPolyfillSwitchWithIf);
+     req.tintOptions.workarounds.scalarize_max_min_clamp =
+         GetDevice()->IsToggleEnabled(Toggle::ScalarizeMaxMinClamp);
++    req.tintOptions.workarounds.guard_sample_rate_fragment_shaders =
++        GetDevice()->IsToggleEnabled(Toggle::VulkanGuardSampleRateFragmentShaders);
+ 
+     req.tintOptions.workarounds.polyfill_saturate_as_min_max_f16 =
+         GetDevice()->IsToggleEnabled(Toggle::SaturateAsMinMaxF16);
+diff --git a/src/dawn/tests/end2end/ShaderTests.cpp b/src/dawn/tests/end2end/ShaderTests.cpp
+index 7a79c232a26ede156340be7c68402d793665bf38..46d43211ce748edd5a638e5eacfe672f694888b1 100644
+--- a/src/dawn/tests/end2end/ShaderTests.cpp
++++ b/src/dawn/tests/end2end/ShaderTests.cpp
+@@ -3822,6 +3822,82 @@ fn main(@builtin(global_invocation_id) gid : vec3u) {
+     ASSERT_DEVICE_ERROR(CreateComputePipeline(shader, "main"));
+ }
+ 
++// Regression test for crbug.com/589728740 where splitting a multisampled fragment shader with
++// @builtin(sample_index) into pixel-rate and sample-rate programs leaves a cross-program call that
++// causes a use-of-uninitialized-value in the PowerVR shader compiler's liveness analysis.
++TEST_P(ShaderTests, SampleRateSplitLiveness) {
++    // Compat mode does not support sample_index.
++    DAWN_TEST_UNSUPPORTED_IF(IsCompatibilityMode());
++
++    std::string big;
++    for (uint32_t j = 0; j < 4; ++j) {
++        big += "  for (var i = 0; i < ub.n; i++) { acc = sin(acc + k + " + std::to_string(j) +
++               ".0) + cos(acc * 2.0); if (acc > k) { acc *= 0.5; } }\n";
++    }
++
++    std::string ifs;
++    for (uint32_t i = 0; i < 50; ++i) {
++        ifs += "  if (acc > " + std::to_string(i) + ".0) { acc += 1.0; }\n";
++    }
++
++    std::string dots;
++    for (uint32_t i = 0; i < 7; ++i) {
++        dots += "  acc = dot(vec4f(acc, v, K, 1.0), vec4f(v, K, acc, 2.0));\n";
++    }
++
++    std::string shader = R"(
++struct U { n: i32 }
++@group(0) @binding(0) var<uniform> ub: U;
++
++fn G(k: f32, v: f32) -> f32 { var acc = v;
++)" + big + R"(  return acc; }
++
++fn H(k: f32, v: f32) -> f32 { var acc = v;
++)" + ifs + R"(  return acc; }
++
++fn F(k: f32, v: f32) -> f32 { var acc = v;
++)" + big + R"(  acc += G(k * 3.0, acc);
++  return acc; }
++
++fn C(K: f32, v: f32) -> vec2f {
++  var acc = v; var x: f32;
++  if (v > 0.5) { for (var i = 0; i < ub.n; i++) { acc += sin(acc); } x = 1.0; } else { acc += cos(v * 2.0); x = 2.0; }
++)" + dots + R"(  return vec2f(x, acc);
++}
++
++struct VO { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) fl: f32 }
++@vertex fn vs(@builtin(vertex_index) vi: u32) -> VO {
++  let p = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u));
++  return VO(vec4f(p * 2.0 - 1.0, 0.0, 1.0), f32(vi));
++}
++
++@fragment fn fs(@location(0) @interpolate(flat) fl: f32, @builtin(sample_index) sid: u32) -> @location(0) vec4f {
++  var a = 0.0; var b = 0.0;
++  let r1 = C(fl, fl + 0.25);
++  let r2 = C(fl * 2.0, fl + 0.75);
++  a += r1.y + r2.y + r2.x;
++  let p = fl + a; let h1 = H(fl, p); let h2 = H(p, fl); let f = F(fl, p); a += f + h1 + h2;
++  if (r1.x > 3.0) { a += F(a, fl + a); }
++  b += G(a, a + f32(sid));
++  b += G(b, a + 1.0 + f32(sid));
++  return vec4f(a, b, 0.0, 1.0);
++}
++)";
++
++    wgpu::ShaderModule module = utils::CreateShaderModule(device, shader.c_str());
++
++    utils::ComboRenderPipelineDescriptor descriptor;
++    descriptor.vertex.module = module;
++    descriptor.vertex.entryPoint = "vs";
++    descriptor.cFragment.module = module;
++    descriptor.cFragment.entryPoint = "fs";
++    descriptor.cTargets[0].format = wgpu::TextureFormat::RGBA8Unorm;
++    descriptor.multisample.count = 4;
++
++    device.CreateRenderPipeline(&descriptor);
++    WaitForAllOperations();
++}
++
+ DAWN_INSTANTIATE_TEST(ShaderTests,
+                       D3D11Backend(),
+                       D3D12Backend(),
+diff --git a/src/tint/lang/core/ir/transform/shader_io.cc b/src/tint/lang/core/ir/transform/shader_io.cc
+index 70650f0ec0a710197df57acb4d1ff53e6d9895a8..c77e76686915d0ffe484ef8d83d5cadd3d1530de 100644
+--- a/src/tint/lang/core/ir/transform/shader_io.cc
++++ b/src/tint/lang/core/ir/transform/shader_io.cc
+@@ -163,6 +163,8 @@ struct State {
+         // Return the new result.
+         wrapper.Return(wrapper_ep, backend->MakeReturnValue(wrapper));
+ 
++        backend->FinalizeWrapper(wrapper_ep);
++
+         return Success;
+     }
+ 
+diff --git a/src/tint/lang/core/ir/transform/shader_io.h b/src/tint/lang/core/ir/transform/shader_io.h
+index b568d261cfa3d4dbefb663201dec84cd152522e3..cf93d0a01ca9c96e562e2f70e068c1cd97c007ad 100644
+--- a/src/tint/lang/core/ir/transform/shader_io.h
++++ b/src/tint/lang/core/ir/transform/shader_io.h
+@@ -97,6 +97,10 @@ struct ShaderIOBackendState {
+     /// Sets the backend specific outputs
+     virtual void SetBackendOutputs(Builder&, Value*) {}
+ 
++    /// Finalize the entry point wrapper function after its body and return have been emitted.
++    /// @param wrapper_ep the newly created entry point wrapper function
++    virtual void FinalizeWrapper([[maybe_unused]] Function* wrapper_ep) {}
++
+     /// Create the return value for the entry point, based on the output values that have been set.
+     /// @param builder the IR builder for new instructions
+     /// @returns the return value for the new entry point
+diff --git a/src/tint/lang/spirv/writer/common/options.h b/src/tint/lang/spirv/writer/common/options.h
+index 57f37ae0f79f322ce53bb4e0cca348354429abe7..efc5b9ea48220aa0a7ed0f9552fb6cb0c5f504b8 100644
+--- a/src/tint/lang/spirv/writer/common/options.h
++++ b/src/tint/lang/spirv/writer/common/options.h
+@@ -143,6 +143,10 @@ struct Options {
+         /// Set to `true` to collapse redundant subgroup min and max operations
+         bool collapse_subgroup_min_max = false;
+ 
++        /// Set to `true` to wrap sample-rate fragment shader entry points in a sample_index
++        /// branch. Works around a sample-rate splitting bug in Imagination/PowerVR drivers.
++        bool guard_sample_rate_fragment_shaders = false;
++
+         TINT_REFLECT(Workarounds,
+                      polyfill_case_switch,
+                      scalarize_max_min_clamp,
+@@ -158,7 +162,8 @@ struct Options {
+                      polyfill_distance_scalar_float,
+                      polyfill_saturate_as_min_max_f16,
+                      cooperative_matrix_stride_is_matrix_elements,
+-                     collapse_subgroup_min_max);
++                     collapse_subgroup_min_max,
++                     guard_sample_rate_fragment_shaders);
+     };
+ 
+     /// Any options which are controlled by the presence/absence of a vulkan extension.
+diff --git a/src/tint/lang/spirv/writer/function_test.cc b/src/tint/lang/spirv/writer/function_test.cc
+index 664c807cc861903dd1ff6d7d1a3e63e7549c0854..6ac99296fbf73268cf18418d0305c515c4b66a60 100644
+--- a/src/tint/lang/spirv/writer/function_test.cc
++++ b/src/tint/lang/spirv/writer/function_test.cc
+@@ -712,5 +712,94 @@ TEST_F(SpirvWriterTest, WorkgroupStorageSizeStructAlignment) {
+     EXPECT_EQ(1024u, workgroup_info.storage_size);
+ }
+ 
++TEST_F(SpirvWriterTest, Function_ShaderIO_GuardSampleRateFragmentShaders_SampleIndex) {
++    auto* sid = b.FunctionParam("sid", ty.u32());
++    sid->SetBuiltin(core::BuiltinValue::kSampleIndex);
++    auto* func = b.Function("main", ty.vec4f(), core::ir::Function::PipelineStage::kFragment);
++    func->SetReturnLocation(0);
++    func->SetParams({sid});
++    b.Append(func->Block(), [&] {
++        auto* f = b.Convert(ty.f32(), sid);
++        b.Return(func, b.Construct(ty.vec4f(), f, 0_f, 0_f, 1_f));
++    });
++
++    Options options;
++    options.workarounds.guard_sample_rate_fragment_shaders = true;
++    auto result = Generate(options);
++    ASSERT_EQ(result, Success) << result.Failure() << output_;
++    EXPECT_INST("OpCapability SampleRateShading");
++    EXPECT_INST("OpDecorate %main_sample_index_Input BuiltIn SampleId");
++    EXPECT_INST("OpDecorate %main_sample_index_Input Flat");
++    EXPECT_INST(R"(
++       %main = OpFunction %void None %18
++         %19 = OpLabel
++         %20 = OpLoad %uint %main_sample_index_Input None
++         %21 = OpINotEqual %bool %20 %uint_4042322160
++               OpSelectionMerge %24 None
++               OpBranchConditional %21 %25 %24
++         %25 = OpLabel
++         %26 = OpLoad %uint %main_sample_index_Input None
++         %27 = OpFunctionCall %v4float %main_inner %26
++               OpStore %main_loc0_Output %27 None
++               OpReturn
++         %24 = OpLabel
++               OpReturn
++               OpFunctionEnd
++)");
++}
++
++TEST_F(SpirvWriterTest, Function_ShaderIO_GuardSampleRateFragmentShaders_SampleInterpolation) {
++    auto* color = b.FunctionParam("color", ty.vec4f());
++    color->SetLocation(0);
++    color->SetInterpolation(core::Interpolation{core::InterpolationType::kPerspective,
++                                                core::InterpolationSampling::kSample});
++    auto* func = b.Function("main", ty.vec4f(), core::ir::Function::PipelineStage::kFragment);
++    func->SetReturnLocation(0);
++    func->SetParams({color});
++    b.Append(func->Block(), [&] { b.Return(func, color); });
++
++    Options options;
++    options.workarounds.guard_sample_rate_fragment_shaders = true;
++    auto result = Generate(options);
++    ASSERT_EQ(result, Success) << result.Failure() << output_;
++    EXPECT_INST("OpCapability SampleRateShading");
++    EXPECT_INST("OpDecorate %main_loc0_Input Sample");
++    EXPECT_INST("OpDecorate %main_sample_index_Input BuiltIn SampleId");
++    EXPECT_INST("OpDecorate %main_sample_index_Input Flat");
++    EXPECT_INST(R"(
++       %main = OpFunction %void None %16
++         %17 = OpLabel
++         %18 = OpLoad %uint %main_sample_index_Input None
++         %19 = OpINotEqual %bool %18 %uint_4042322160
++               OpSelectionMerge %22 None
++               OpBranchConditional %19 %23 %22
++         %23 = OpLabel
++         %24 = OpLoad %v4float %main_loc0_Input None
++         %25 = OpFunctionCall %v4float %main_inner %24
++               OpStore %main_loc0_Output %25 None
++               OpReturn
++         %22 = OpLabel
++               OpReturn
++               OpFunctionEnd
++)");
++}
++
++TEST_F(SpirvWriterTest, Function_ShaderIO_GuardSampleRateFragmentShaders_PixelRateUnchanged) {
++    auto* color = b.FunctionParam("color", ty.vec4f());
++    color->SetLocation(0);
++    auto* func = b.Function("main", ty.vec4f(), core::ir::Function::PipelineStage::kFragment);
++    func->SetReturnLocation(0);
++    func->SetParams({color});
++    b.Append(func->Block(), [&] { b.Return(func, color); });
++
++    Options options;
++    options.workarounds.guard_sample_rate_fragment_shaders = true;
++    auto result = Generate(options);
++    ASSERT_EQ(result, Success) << result.Failure() << output_;
++    EXPECT_THAT(output_, testing::Not(testing::HasSubstr("SampleRateShading")));
++    EXPECT_THAT(output_, testing::Not(testing::HasSubstr("SampleId")));
++    EXPECT_THAT(output_, testing::Not(testing::HasSubstr("OpBranchConditional")));
++}
++
+ }  // namespace
+ }  // namespace tint::spirv::writer
+diff --git a/src/tint/lang/spirv/writer/raise/raise.cc b/src/tint/lang/spirv/writer/raise/raise.cc
+index 2e0759cb223c47ceb07a33a9137a00c366bd935a..594e5dc1fed911776e1f76dd5bfdfafc71350bb9 100644
+--- a/src/tint/lang/spirv/writer/raise/raise.cc
++++ b/src/tint/lang/spirv/writer/raise/raise.cc
+@@ -257,6 +257,8 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+                     .polyfill_pixel_center = options.polyfill_pixel_center,
+                     .multisampled_framebuffer_fetch = options.multisampled_framebuffer_fetch,
+                     .depth_range_offsets = options.depth_range_offsets,
++                    .guard_sample_rate_fragment_shaders =
++                        options.workarounds.guard_sample_rate_fragment_shaders,
+                 }));
+ 
+     // Immediate data is decomposed after ShaderIO because ShaderIO can introduce new accesses
+diff --git a/src/tint/lang/spirv/writer/raise/shader_io.cc b/src/tint/lang/spirv/writer/raise/shader_io.cc
+index 4a6534c12dd9708d32de6069e2f038aac4cb294e..2b0639cfa87ac976e1403efee1dd785a04ee8091 100644
+--- a/src/tint/lang/spirv/writer/raise/shader_io.cc
++++ b/src/tint/lang/spirv/writer/raise/shader_io.cc
+@@ -80,6 +80,9 @@ struct StateImpl : core::ir::transform::ShaderIOBackendState {
+     // IO index for sample_index
+     std::optional<uint32_t> sample_index_idx = std::nullopt;
+ 
++    // True if this entry point should be wrapped in a sample_index guard.
++    bool guard_sample_rate_shader = false;
++
+     std::optional<uint32_t> global_invocation_index_index;
+     std::optional<uint32_t> global_invocation_id_index;
+     std::optional<uint32_t> workgroup_index_index;
+@@ -236,7 +239,17 @@ struct StateImpl : core::ir::transform::ShaderIOBackendState {
+ 
+     /// @copydoc ShaderIO::BackendState::FinalizeInputs
+     Result<Vector<core::ir::FunctionParam*, 4>> FinalizeInputs() override {
+-        if (config.multisampled_framebuffer_fetch) {
++        const bool uses_sample_rate_shading =
++            func->IsFragment() &&
++            (config.multisampled_framebuffer_fetch ||
++             HasBuiltinInput(core::BuiltinValue::kSampleIndex) || inputs.Any([](const auto& io) {
++                 return io.attributes.interpolation && io.attributes.interpolation->sampling ==
++                                                           core::InterpolationSampling::kSample;
++             }));
++        guard_sample_rate_shader =
++            config.guard_sample_rate_fragment_shaders && uses_sample_rate_shading;
++
++        if (config.multisampled_framebuffer_fetch || guard_sample_rate_shader) {
+             sample_index_idx =
+                 RequireBuiltinInput(core::BuiltinValue::kSampleIndex, ty.u32(), "sample_idx");
+         }
+@@ -459,6 +472,30 @@ struct StateImpl : core::ir::transform::ShaderIOBackendState {
+         return builder.Clamp(frag_depth, min, max)->Result();
+     }
+ 
++    /// @copydoc ShaderIO::BackendState::FinalizeWrapper
++    void FinalizeWrapper(core::ir::Function* wrapper_ep) override {
++        if (!guard_sample_rate_shader) {
++            return;
++        }
++
++        TINT_IR_ASSERT(ir, sample_index_idx);
++        auto* sample_index_var = input_vars[input_indices[sample_index_idx.value()]];
++
++        auto* old_body = wrapper_ep->Block();
++        auto* new_body = b.Block();
++        wrapper_ep->SetBlock(new_body);
++
++        // Wrap the body of the wrapper function in an `if (sample_index != 0xF0F0F0F0u)` guard.
++        // At runtime this condition is always true.
++        // See crbug.com/589728740.
++        b.Append(new_body, [&] {
++            auto* cond = b.NotEqual(b.Load(sample_index_var), 0xF0F0F0F0_u);
++            auto* ifelse = b.If(cond);
++            ifelse->SetTrue(old_body);
++            b.Return(wrapper_ep);
++        });
++    }
++
+     /// @copydoc ShaderIO::BackendState::NeedsVertexPointSize
+     bool NeedsVertexPointSize() const override { return config.emit_vertex_point_size; }
+ };
+diff --git a/src/tint/lang/spirv/writer/raise/shader_io.h b/src/tint/lang/spirv/writer/raise/shader_io.h
+index 5388f2626600ad29798673e3ffe46824c5601d50..10ef2b81d644832e51581684c2815de8e15c89d7 100644
+--- a/src/tint/lang/spirv/writer/raise/shader_io.h
++++ b/src/tint/lang/spirv/writer/raise/shader_io.h
+@@ -59,6 +59,8 @@ struct ShaderIOConfig {
+     bool multisampled_framebuffer_fetch = false;
+     /// offsets for clamping frag depth
+     std::optional<Options::RangeOffsets> depth_range_offsets{};
++    /// true if sample-rate fragment shader entry points should be wrapped in a sample_index branch
++    bool guard_sample_rate_fragment_shaders = false;
+ };
+ 
+ /// ShaderIO is a transform that moves each entry point function's parameters and return value to
+diff --git a/src/tint/lang/spirv/writer/raise/shader_io_test.cc b/src/tint/lang/spirv/writer/raise/shader_io_test.cc
+index eed0cff5c5e9f5293577e5e853cb633ab3cb2f9c..282c0aea2fb55c53c0eb25b5422ad439e6254914 100644
+--- a/src/tint/lang/spirv/writer/raise/shader_io_test.cc
++++ b/src/tint/lang/spirv/writer/raise/shader_io_test.cc
+@@ -2063,5 +2063,262 @@ $B1: {  # root
+     EXPECT_EQ(expect, str());
+ }
+ 
++TEST_F(SpirvWriter_ShaderIOTest, GuardSampleRateFragmentShaders_WithSampleIndex) {
++    auto* color = b.FunctionParam("color", ty.f32());
++    color->SetLocation(0);
++    auto* sid = b.FunctionParam("sid", ty.u32());
++    sid->SetBuiltin(core::BuiltinValue::kSampleIndex);
++
++    auto* ep = b.Function("foo", ty.vec4f());
++    ep->SetParams({color, sid});
++    ep->SetStage(core::ir::Function::PipelineStage::kFragment);
++    ep->SetReturnLocation(0);
++
++    b.Append(ep->Block(), [&] {
++        auto* f = b.Convert(ty.f32(), sid);
++        b.Return(ep, b.Construct(ty.vec4f(), color, f, 0_f, 1_f));
++    });
++
++    auto* src = R"(
++%foo = @fragment func(%color:f32 [@location(0)], %sid:u32 [@sample_index]):vec4<f32> [@location(0)] {
++  $B1: {
++    %4:f32 = convert %sid
++    %5:vec4<f32> = construct %color, %4, 0.0f, 1.0f
++    ret %5
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++$B1: {  # root
++  %foo_loc0_Input:ptr<__in, f32, read> = var undef @location(0)
++  %foo_sample_index_Input:ptr<__in, u32, read> = var undef @interpolate(flat) @builtin(sample_index)
++  %foo_loc0_Output:ptr<__out, vec4<f32>, write> = var undef @location(0)
++}
++
++%foo_inner = func(%color:f32, %sid:u32):vec4<f32> {
++  $B2: {
++    %7:f32 = convert %sid
++    %8:vec4<f32> = construct %color, %7, 0.0f, 1.0f
++    ret %8
++  }
++}
++%foo = @fragment func():void {
++  $B3: {
++    %10:u32 = load %foo_sample_index_Input
++    %11:bool = neq %10, 4042322160u
++    if %11 [t: $B4] {  # if_1
++      $B4: {  # true
++        %12:f32 = load %foo_loc0_Input
++        %13:u32 = load %foo_sample_index_Input
++        %14:vec4<f32> = call %foo_inner, %12, %13
++        store %foo_loc0_Output, %14
++        ret
++      }
++    }
++    ret
++  }
++}
++)";
++
++    core::ir::transform::ImmediateDataLayout immediate_data;
++    ShaderIOConfig config{immediate_data};
++    config.guard_sample_rate_fragment_shaders = true;
++    Run(ShaderIO, config);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_ShaderIOTest, GuardSampleRateFragmentShaders_WithSampleInterpolation) {
++    auto* color = b.FunctionParam("color", ty.f32());
++    color->SetLocation(0);
++    color->SetInterpolation(core::Interpolation{core::InterpolationType::kLinear,
++                                                core::InterpolationSampling::kSample});
++
++    auto* ep = b.Function("foo", ty.vec4f());
++    ep->SetParams({color});
++    ep->SetStage(core::ir::Function::PipelineStage::kFragment);
++    ep->SetReturnLocation(0);
++
++    b.Append(ep->Block(), [&] { b.Return(ep, b.Construct(ty.vec4f(), color, 0_f, 0_f, 1_f)); });
++
++    auto* src = R"(
++%foo = @fragment func(%color:f32 [@location(0), @interpolate(linear, sample)]):vec4<f32> [@location(0)] {
++  $B1: {
++    %3:vec4<f32> = construct %color, 0.0f, 0.0f, 1.0f
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++$B1: {  # root
++  %foo_loc0_Input:ptr<__in, f32, read> = var undef @location(0) @interpolate(linear, sample)
++  %foo_sample_index_Input:ptr<__in, u32, read> = var undef @interpolate(flat) @builtin(sample_index)
++  %foo_loc0_Output:ptr<__out, vec4<f32>, write> = var undef @location(0)
++}
++
++%foo_inner = func(%color:f32):vec4<f32> {
++  $B2: {
++    %6:vec4<f32> = construct %color, 0.0f, 0.0f, 1.0f
++    ret %6
++  }
++}
++%foo = @fragment func():void {
++  $B3: {
++    %8:u32 = load %foo_sample_index_Input
++    %9:bool = neq %8, 4042322160u
++    if %9 [t: $B4] {  # if_1
++      $B4: {  # true
++        %10:f32 = load %foo_loc0_Input
++        %11:vec4<f32> = call %foo_inner, %10
++        store %foo_loc0_Output, %11
++        ret
++      }
++    }
++    ret
++  }
++}
++)";
++
++    core::ir::transform::ImmediateDataLayout immediate_data;
++    ShaderIOConfig config{immediate_data};
++    config.guard_sample_rate_fragment_shaders = true;
++    Run(ShaderIO, config);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_ShaderIOTest, GuardSampleRateFragmentShaders_WithMultisampledFramebufferFetch) {
++    mod.properties.Add(core::ir::Property::kAllowNonCoreTypes);
++
++    auto* color = b.FunctionParam("color", ty.vec4f());
++    color->SetColor(0);
++
++    auto* ep = b.Function("foo", ty.vec4f());
++    ep->SetParams({color});
++    ep->SetStage(core::ir::Function::PipelineStage::kFragment);
++    ep->SetReturnLocation(0);
++
++    b.Append(ep->Block(), [&] { b.Return(ep, color); });
++
++    auto* expect = R"(
++$B1: {  # root
++  %foo_Input:ptr<handle, spirv.image<f32, subpass_data, not_depth, non_arrayed, multi_sampled, rw_op_compatible, undefined, read>, read> = var undef @binding_point(0, 1) @input_attachment_index(0)
++  %foo_sample_index_Input:ptr<__in, u32, read> = var undef @interpolate(flat) @builtin(sample_index)
++  %foo_loc0_Output:ptr<__out, vec4<f32>, write> = var undef @location(0)
++}
++
++%foo_inner = func(%color:vec4<f32>):vec4<f32> {
++  $B2: {
++    ret %color
++  }
++}
++%foo = @fragment func():void {
++  $B3: {
++    %7:u32 = load %foo_sample_index_Input
++    %8:bool = neq %7, 4042322160u
++    if %8 [t: $B4] {  # if_1
++      $B4: {  # true
++        %9:spirv.image<f32, subpass_data, not_depth, non_arrayed, multi_sampled, rw_op_compatible, undefined, read> = load %foo_Input
++        %10:u32 = load %foo_sample_index_Input
++        %11:vec4<f32> = spirv.image_read %9, vec2<i32>(0i), 64u, %10
++        %12:vec4<f32> = call %foo_inner, %11
++        store %foo_loc0_Output, %12
++        ret
++      }
++    }
++    ret
++  }
++}
++)";
++
++    core::ir::transform::ImmediateDataLayout immediate_data;
++    ShaderIOConfig config{immediate_data};
++    config.colour_index_to_binding_point[0] = BindingPoint{0, 1};
++    config.multisampled_framebuffer_fetch = true;
++    config.guard_sample_rate_fragment_shaders = true;
++    Run(ShaderIO, config);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_ShaderIOTest, GuardSampleRateFragmentShaders_NoSampleRateInputs) {
++    auto* color = b.FunctionParam("color", ty.f32());
++    color->SetLocation(0);
++
++    auto* ep = b.Function("foo", ty.vec4f());
++    ep->SetParams({color});
++    ep->SetStage(core::ir::Function::PipelineStage::kFragment);
++    ep->SetReturnLocation(0);
++
++    b.Append(ep->Block(), [&] { b.Return(ep, b.Construct(ty.vec4f(), color, 0_f, 0_f, 1_f)); });
++
++    auto* expect = R"(
++$B1: {  # root
++  %foo_loc0_Input:ptr<__in, f32, read> = var undef @location(0)
++  %foo_loc0_Output:ptr<__out, vec4<f32>, write> = var undef @location(0)
++}
++
++%foo_inner = func(%color:f32):vec4<f32> {
++  $B2: {
++    %5:vec4<f32> = construct %color, 0.0f, 0.0f, 1.0f
++    ret %5
++  }
++}
++%foo = @fragment func():void {
++  $B3: {
++    %7:f32 = load %foo_loc0_Input
++    %8:vec4<f32> = call %foo_inner, %7
++    store %foo_loc0_Output, %8
++    ret
++  }
++}
++)";
++
++    core::ir::transform::ImmediateDataLayout immediate_data;
++    ShaderIOConfig config{immediate_data};
++    config.guard_sample_rate_fragment_shaders = true;
++    Run(ShaderIO, config);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_ShaderIOTest, GuardSampleRateFragmentShaders_NonFragmentIgnored) {
++    auto* ep = b.Function("foo", ty.vec4f());
++    ep->SetStage(core::ir::Function::PipelineStage::kVertex);
++    ep->SetReturnBuiltin(core::BuiltinValue::kPosition);
++
++    b.Append(ep->Block(), [&] { b.Return(ep, b.Splat(ty.vec4f(), 0_f)); });
++
++    auto* expect = R"(
++$B1: {  # root
++  %foo_position_Output:ptr<__out, vec4<f32>, write> = var undef @builtin(position)
++}
++
++%foo_inner = func():vec4<f32> {
++  $B2: {
++    ret vec4<f32>(0.0f)
++  }
++}
++%foo = @vertex func():void {
++  $B3: {
++    %4:vec4<f32> = call %foo_inner
++    store %foo_position_Output, %4
++    ret
++  }
++}
++)";
++
++    core::ir::transform::ImmediateDataLayout immediate_data;
++    ShaderIOConfig config{immediate_data};
++    config.guard_sample_rate_fragment_shaders = true;
++    Run(ShaderIO, config);
++
++    EXPECT_EQ(expect, str());
++}
++
+ }  // namespace
+ }  // namespace tint::spirv::writer::raise
+diff --git a/src/tint/lang/spirv/writer/writer_fuzz.cc b/src/tint/lang/spirv/writer/writer_fuzz.cc
+index b6c5142aacc239cfd2fe1a679f7ce9521e7f0e96..b3519abb234405807dc65508fb1266dd9fa5e8a3 100644
+--- a/src/tint/lang/spirv/writer/writer_fuzz.cc
++++ b/src/tint/lang/spirv/writer/writer_fuzz.cc
+@@ -87,6 +87,7 @@ struct FuzzedOptions {
+     bool polyfill_length_scalar_float;
+     bool polyfill_distance_scalar_float;
+     bool collapse_subgroup_min_max;
++    bool guard_sample_rate_fragment_shaders;
+ 
+     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+     TINT_REFLECT(FuzzedOptions,
+@@ -123,7 +124,8 @@ struct FuzzedOptions {
+                  cooperative_matrix_stride_is_matrix_elements,
+                  polyfill_length_scalar_float,
+                  polyfill_distance_scalar_float,
+-                 collapse_subgroup_min_max);
++                 collapse_subgroup_min_max,
++                 guard_sample_rate_fragment_shaders);
+     TINT_REFLECT_HASH_CODE(FuzzedOptions);
+ };
+ 
+@@ -351,6 +353,8 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+     options.workarounds.cooperative_matrix_stride_is_matrix_elements =
+         fuzzed_options.cooperative_matrix_stride_is_matrix_elements;
+     options.workarounds.collapse_subgroup_min_max = fuzzed_options.collapse_subgroup_min_max;
++    options.workarounds.guard_sample_rate_fragment_shaders =
++        fuzzed_options.guard_sample_rate_fragment_shaders;
+     options.multisampled_framebuffer_fetch = fuzzed_options.multisampled_framebuffer_fetch;
+ 
+     TINT_CHECK_RESULT_UNWRAP(output, Generate(module, options));

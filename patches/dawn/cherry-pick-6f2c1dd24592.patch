@@ -1,0 +1,3013 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Natalie Chouinard <chouinard@google.com>
+Date: Wed, 28 Oct 2026 09:06:06 -0700
+Subject: [tint][hlsl] Run SignedIntegerPolyfill after BuiltinPolyfill
+
+BuiltinPolyfill introduces signed integer arithmetic in certain cases
+such as atomicSub, so run it before SignedIntegerPolyfill. Because
+SignedIntegerPolyfill is a core transform and adds generic IR bitcasts,
+extract the bitcast lowering out of BuiltinPolyfill to its own
+transform. GLSL backend has a similar pattern with SignedIntegerPolyfill
+and its own BitcastPolyfill.
+
+Bug: 577334023, 577338208
+Skip-Clang-Tidy-Checks: cppcoreguidelines-avoid-const-or-ref-data-members
+Change-Id: I476a19f23f6b59c9d555c9192b3d6660c22e7742
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/353955
+Reviewed-by: dan sinclair <dsinclair@chromium.org>
+Commit-Queue: Natalie Chouinard <chouinard@google.com>
+
+Electron backport notes (44-x-y): cherry-picked from https://dawn-review.googlesource.com/c/dawn/+/353955
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8670522
+
+Electron adaptation notes (44-x-y): bitcast_polyfill.cc/.h are new
+upstream files; on this branch bitcast_polyfill.cc was assembled from
+the upstream file skeleton (State/Process/BitcastPolyfill entry point,
+same dispatch logic) plus the branch's own bitcast helper bodies moved
+out of builtin_polyfill.cc, because the branch IR builder API differs
+from main (b.Construct(...)->Result() instead of implicit Value
+conversion, core::ir::Instruction* instead of core::ir::Value* locals,
+b.Or()+ReplaceAllUsesWith instead of b.OrReplaceResult()); include path
+src/tint/lang/core/ir/validator.h instead of validator/validate.h.
+builtin_polyfill.cc: removed the bitcast members/worklist/helpers
+exactly as upstream; the upstream hunk context PolyfillF16CeilFloor does
+not exist on this branch and was not added. raise.cc merged cleanly
+(SignedIntegerPolyfill moved after BuiltinPolyfill, BitcastPolyfill
+added after it). bitcast_polyfill_test.cc built from the branch's
+bitcast tests moved out of builtin_polyfill_test.cc (fixture renamed,
+Run(BitcastPolyfill)); IR expectations differ from upstream only by
+branch constant-folding of construct. Generated
+subgroupMatrixScalar{Add,Multiply,Subtract} i32 .expected.dxc.hlsl files
+kept the branch's codegen shape with the upstream asint/asuint wrapping
+applied; the i8 variants kept the branch's 'not supported by the HLSL
+backend' expectation (i8 subgroup matrices are not supported in this
+branch's HLSL writer).
+
+Electron adaptation notes (44-x-y): Build fix: a stray closing brace
+left after moving the bitcast helpers out of builtin_polyfill.cc (which
+ended struct State early) was removed.
+
+diff --git a/src/tint/lang/hlsl/writer/builtin_test.cc b/src/tint/lang/hlsl/writer/builtin_test.cc
+index b96d954604c2bc9beb21cc31b21d067665ef9b0b..6ac4949efb78e9a859cb7aee601dee150021875f 100644
+--- a/src/tint/lang/hlsl/writer/builtin_test.cc
++++ b/src/tint/lang/hlsl/writer/builtin_test.cc
+@@ -672,6 +672,46 @@ void main(main_inputs inputs) {
+ )");
+ }
+ 
++// Check that the negation introduced by the atomicSub polyfill is performed with unsigned
++// arithmetic, to avoid the potential UB of signed integer overflow.
++TEST_F(HlslWriterTest, BuiltinWorkgroupAtomicSub_NonConstantI32) {
++    auto* v = b.ir.root_block->Append(b.Var<workgroup, atomic<i32>>("v"));
++    auto* p = b.ir.root_block->Append(b.Var<private_>("p", 123_i));
++
++    auto* func = b.ComputeFunction("main");
++    b.Append(func->Block(), [&] {
++        b.Let("x", b.Call<i32>(core::BuiltinFn::kAtomicSub, v, b.Load(p)));
++        b.Return(func);
++    });
++
++    auto result = Generate();
++    ASSERT_EQ(result, Success) << result.Failure().reason << output_.hlsl;
++    EXPECT_EQ(output_.hlsl, R"(struct main_inputs {
++  uint tint_local_index : SV_GroupIndex;
++};
++
++
++groupshared int v;
++static int p = int(123);
++void main_inner(uint tint_local_index) {
++  if ((tint_local_index < 1u)) {
++    int v_1 = int(0);
++    InterlockedExchange(v, int(0), v_1);
++  }
++  GroupMemoryBarrierWithGroupSync();
++  int v_2 = int(0);
++  InterlockedAdd(v, asint((0u - asuint(p))), v_2);
++  int x = v_2;
++}
++
++[numthreads(1, 1, 1)]
++void main(main_inputs inputs) {
++  main_inner(inputs.tint_local_index);
++}
++
++)");
++}
++
+ TEST_F(HlslWriterTest, BuiltinWorkgroupAtomicCompareExchangeWeak) {
+     auto* sb = ty.Struct(mod.symbols.New("SB"), {
+                                                     {mod.symbols.New("padding"), ty.vec4f()},
+@@ -2075,7 +2115,7 @@ TEST_F(HlslWriterTest, BuiltinPack2x16Snorm) {
+ void main() {
+   float2 u = (2.0f).xx;
+   int2 v = (int2(round((clamp(u, (-1.0f).xx, (1.0f).xx) * 32767.0f))) & (int(65535)).xx);
+-  uint a = asuint((v.x | (v.y << 16u)));
++  uint a = asuint((v.x | asint((asuint(v.y) << 16u))));
+ }
+ 
+ )");
+@@ -2095,7 +2135,7 @@ TEST_F(HlslWriterTest, BuiltinUnpack2x16Snorm) {
+ void main() {
+   uint u = 2u;
+   int v = int(u);
+-  float2 a = clamp((float2((int2((v << 16u), v) >> (16u).xx)) / 32767.0f), (-1.0f).xx, (1.0f).xx);
++  float2 a = clamp((float2((int2(asint((asuint(v) << 16u)), v) >> (16u).xx)) / 32767.0f), (-1.0f).xx, (1.0f).xx);
+ }
+ 
+ )");
+@@ -2155,7 +2195,7 @@ TEST_F(HlslWriterTest, BuiltinPack4x8Snorm) {
+ void main() {
+   float4 u = (2.0f).xxxx;
+   int4 v = (int4(round((clamp(u, (-1.0f).xxxx, (1.0f).xxxx) * 127.0f))) & (int(255)).xxxx);
+-  uint a = asuint((v.x | ((v.y << 8u) | ((v.z << 16u) | (v.w << 24u)))));
++  uint a = asuint((v.x | (asint((asuint(v.y) << 8u)) | (asint((asuint(v.z) << 16u)) | asint((asuint(v.w) << 24u))))));
+ }
+ 
+ )");
+@@ -2175,7 +2215,7 @@ TEST_F(HlslWriterTest, BuiltinUnpack4x8Snorm) {
+ void main() {
+   uint u = 2u;
+   int v = int(u);
+-  float4 a = clamp((float4((int4((v << 24u), (v << 16u), (v << 8u), v) >> (24u).xxxx)) / 127.0f), (-1.0f).xxxx, (1.0f).xxxx);
++  float4 a = clamp((float4((int4(asint((asuint(v) << 24u)), asint((asuint(v) << 16u)), asint((asuint(v) << 8u)), v) >> (24u).xxxx)) / 127.0f), (-1.0f).xxxx, (1.0f).xxxx);
+ }
+ 
+ )");
+diff --git a/src/tint/lang/hlsl/writer/raise/BUILD.bazel b/src/tint/lang/hlsl/writer/raise/BUILD.bazel
+index 67c18d7d53b6c67110e03356ff2905c52ff75715..fa393fbd4d027a2560fa4334aaff502cf77bba42 100644
+--- a/src/tint/lang/hlsl/writer/raise/BUILD.bazel
++++ b/src/tint/lang/hlsl/writer/raise/BUILD.bazel
+@@ -46,6 +46,7 @@ cc_library(
+     "array_offset_from_immediate.cc",
+     "array_offset_from_uniform.cc",
+     "binary_polyfill.cc",
++    "bitcast_polyfill.cc",
+     "builtin_polyfill.cc",
+     "decompose_snorm10_10_10_2.cc",
+     "decompose_storage_access.cc",
+@@ -64,6 +65,7 @@ cc_library(
+     "array_offset_from_immediate.h",
+     "array_offset_from_uniform.h",
+     "binary_polyfill.h",
++    "bitcast_polyfill.h",
+     "builtin_polyfill.h",
+     "decompose_snorm10_10_10_2.h",
+     "decompose_storage_access.h",
+@@ -114,6 +116,7 @@ cc_library(
+     "array_offset_from_immediate_test.cc",
+     "array_offset_from_uniform_test.cc",
+     "binary_polyfill_test.cc",
++    "bitcast_polyfill_test.cc",
+     "builtin_polyfill_test.cc",
+     "decompose_snorm10_10_10_2_test.cc",
+     "decompose_storage_access_test.cc",
+diff --git a/src/tint/lang/hlsl/writer/raise/BUILD.cmake b/src/tint/lang/hlsl/writer/raise/BUILD.cmake
+index 1fad0be7681e7fe28b544623dda4463c5d36bc81..8a4fb3e5d1d0d4f944aed743af6062ed93a1fefb 100644
+--- a/src/tint/lang/hlsl/writer/raise/BUILD.cmake
++++ b/src/tint/lang/hlsl/writer/raise/BUILD.cmake
+@@ -45,6 +45,8 @@ tint_add_target(tint_lang_hlsl_writer_raise lib
+   lang/hlsl/writer/raise/array_offset_from_uniform.h
+   lang/hlsl/writer/raise/binary_polyfill.cc
+   lang/hlsl/writer/raise/binary_polyfill.h
++  lang/hlsl/writer/raise/bitcast_polyfill.cc
++  lang/hlsl/writer/raise/bitcast_polyfill.h
+   lang/hlsl/writer/raise/builtin_polyfill.cc
+   lang/hlsl/writer/raise/builtin_polyfill.h
+   lang/hlsl/writer/raise/decompose_snorm10_10_10_2.cc
+@@ -111,6 +113,7 @@ tint_add_target(tint_lang_hlsl_writer_raise_test test
+   lang/hlsl/writer/raise/array_offset_from_immediate_test.cc
+   lang/hlsl/writer/raise/array_offset_from_uniform_test.cc
+   lang/hlsl/writer/raise/binary_polyfill_test.cc
++  lang/hlsl/writer/raise/bitcast_polyfill_test.cc
+   lang/hlsl/writer/raise/builtin_polyfill_test.cc
+   lang/hlsl/writer/raise/decompose_snorm10_10_10_2_test.cc
+   lang/hlsl/writer/raise/decompose_storage_access_test.cc
+diff --git a/src/tint/lang/hlsl/writer/raise/BUILD.gn b/src/tint/lang/hlsl/writer/raise/BUILD.gn
+index 6aa7006d659ff0612e12b62a8df43083d85842ad..e182fab5b072fd965a01b330c103eb26f74eb79e 100644
+--- a/src/tint/lang/hlsl/writer/raise/BUILD.gn
++++ b/src/tint/lang/hlsl/writer/raise/BUILD.gn
+@@ -51,6 +51,8 @@ libtint_source_set("raise") {
+     "array_offset_from_uniform.h",
+     "binary_polyfill.cc",
+     "binary_polyfill.h",
++    "bitcast_polyfill.cc",
++    "bitcast_polyfill.h",
+     "builtin_polyfill.cc",
+     "builtin_polyfill.h",
+     "decompose_snorm10_10_10_2.cc",
+@@ -111,6 +113,7 @@ if (tint_build_unittests) {
+       "array_offset_from_immediate_test.cc",
+       "array_offset_from_uniform_test.cc",
+       "binary_polyfill_test.cc",
++      "bitcast_polyfill_test.cc",
+       "builtin_polyfill_test.cc",
+       "decompose_snorm10_10_10_2_test.cc",
+       "decompose_storage_access_test.cc",
+diff --git a/src/tint/lang/hlsl/writer/raise/bitcast_polyfill.cc b/src/tint/lang/hlsl/writer/raise/bitcast_polyfill.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ac07a76fe38a65fad561e72c8c48281df57fb60
+--- /dev/null
++++ b/src/tint/lang/hlsl/writer/raise/bitcast_polyfill.cc
+@@ -0,0 +1,384 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#include "src/tint/lang/hlsl/writer/raise/bitcast_polyfill.h"
++
++#include <tuple>
++
++#include "src/tint/lang/core/fluent_types.h"  // IWYU pragma: export
++#include "src/tint/lang/core/ir/builder.h"
++#include "src/tint/lang/core/ir/module.h"
++#include "src/tint/lang/core/ir/validator.h"
++#include "src/tint/lang/core/type/f16.h"
++#include "src/tint/lang/core/type/manager.h"
++#include "src/tint/lang/core/type/u16.h"
++#include "src/tint/lang/core/type/u32.h"
++#include "src/tint/lang/core/type/u64.h"
++#include "src/tint/lang/core/type/vector.h"
++#include "src/tint/lang/hlsl/builtin_fn.h"
++#include "src/tint/lang/hlsl/ir/builtin_call.h"
++#include "src/tint/utils/containers/hashmap.h"
++#include "src/tint/utils/math/hash.h"
++
++namespace tint::hlsl::writer::raise {
++namespace {
++
++using namespace tint::core::fluent_types;     // NOLINT
++using namespace tint::core::number_suffixes;  // NOLINT
++
++/// PIMPL state for the transform.
++struct State {
++    /// The IR module.
++    core::ir::Module& ir;
++
++    /// The IR builder.
++    core::ir::Builder b{ir};
++
++    /// The type manager.
++    core::type::Manager& ty{ir.Types()};
++
++    // Polyfill functions for bitcast expression, BitcastType indicates the source type and the
++    // destination type.
++    using BitcastType =
++        tint::UnorderedKeyWrapper<std::tuple<const core::type::Type*, const core::type::Type*>>;
++    Hashmap<BitcastType, core::ir::Function*, 4> bitcast_funcs_{};
++
++    /// Process the module.
++    void Process() {
++        // Find the bitcasts that need replacing.
++        Vector<core::ir::CoreBuiltinCall*, 4> bitcast_worklist;
++        for (auto* inst : ir.Instructions()) {
++            if (auto* call = inst->As<core::ir::CoreBuiltinCall>();
++                call && call->Func() == core::BuiltinFn::kBitcast) {
++                bitcast_worklist.Push(call);
++            }
++        }
++
++        // Replace the bitcasts that we found.
++        for (auto* bitcast : bitcast_worklist) {
++            auto* src_type = bitcast->Args()[0]->Type();
++            auto* dst_type = bitcast->Result()->Type();
++            auto* dst_deepest = dst_type->DeepestElement();
++            auto* src_deepest = src_type->DeepestElement();
++
++            if (src_type == dst_type) {
++                ReplaceBitcastWithValue(bitcast);
++            } else if (src_deepest->Size() == 2 && dst_deepest->Size() == 2) {
++                // Same-width 16-bit bitcast (e.g. f16 <-> u16), scalar or vector.
++                // Must be checked before the f16 vector cases below.
++                Replace16BitBitcastWith16BitConstruct(bitcast);
++            } else if (src_deepest->Size() == 2 && src_type->Is<core::type::Vector>()) {
++                // 16-bit vector to 32-bit bitcast (e.g., vec2<f16> -> u32 or vec2<u16> -> u32)
++                ReplaceBitcastWithFrom16BitPolyfill(bitcast);
++            } else if (dst_deepest->Size() == 2 && dst_type->Is<core::type::Vector>()) {
++                // 32-bit to 16-bit vector bitcast (e.g., u32 -> vec2<f16> or u32 -> vec2<u16>)
++                ReplaceBitcastWithTo16BitPolyfill(bitcast);
++            } else if (src_deepest->Size() == 4 && dst_deepest->Size() == 8) {
++                // 32-bit vec2 to 64-bit bitcast (e.g. vec2<u32> -> u64)
++                ReplaceBitcastWithTo64BitPolyfill(bitcast);
++            } else {
++                ReplaceBitcastWithAs(bitcast);
++            }
++        }
++    }
++
++    /// Replaces an identity bitcast result with the value.
++    void ReplaceBitcastWithValue(core::ir::CoreBuiltinCall* bitcast) {
++        bitcast->Result()->ReplaceAllUsesWith(bitcast->Args()[0]);
++        bitcast->Destroy();
++    }
++
++    /// Replaces a bitcast with a 16-bit as function for f16 <-> u16 conversions (scalar and vec).
++    /// Uses asuint16 (f16 -> u16) or asfloat16 (u16 -> f16).
++    void Replace16BitBitcastWith16BitConstruct(core::ir::CoreBuiltinCall* bitcast) {
++        auto* dst_type = bitcast->Result()->Type();
++        auto* dst_deepest = dst_type->DeepestElement();
++
++        BuiltinFn fn = BuiltinFn::kNone;
++        if (dst_deepest->Is<core::type::U16>()) {
++            fn = BuiltinFn::kAsuint16;
++        } else if (dst_deepest->Is<core::type::F16>()) {
++            fn = BuiltinFn::kAsfloat16;
++        } else {
++            TINT_IR_ICE(ir) << "unexpected 16-bit bitcast destination type: "
++                            << dst_deepest->FriendlyName();
++        }
++
++        b.InsertBefore(bitcast, [&] {
++            b.CallWithResult<hlsl::ir::BuiltinCall>(bitcast->DetachResult(), fn,
++                                                    bitcast->Args()[0]);
++        });
++        bitcast->Destroy();
++    }
++
++    void ReplaceBitcastWithAs(core::ir::CoreBuiltinCall* bitcast) {
++        auto* dst_type = bitcast->Result()->Type();
++        auto* dst_deepest = dst_type->DeepestElement();
++
++        BuiltinFn fn = BuiltinFn::kNone;
++        tint::Switch(
++            dst_deepest,                                                //
++            [&](const core::type::I32*) { fn = BuiltinFn::kAsint; },    //
++            [&](const core::type::U32*) { fn = BuiltinFn::kAsuint; },   //
++            [&](const core::type::F32*) { fn = BuiltinFn::kAsfloat; },  //
++            TINT_ICE_ON_NO_MATCH);
++
++        // TODO(crbug.com/361794783): work around DXC failing on 'as' casts of constant integral
++        // splats by wrapping it with an explicit vector constructor.
++        // e.g. asuint(123.xx) -> asuint(int2(123.xx)))
++        bool castToSrcType = false;
++        auto* src_type = bitcast->Args()[0]->Type();
++        if (src_type->IsIntegerVector()) {
++            if (auto* c = bitcast->Args()[0]->As<core::ir::Constant>()) {
++                castToSrcType = c->Value()->Is<core::constant::Splat>();
++            }
++        }
++
++        b.InsertBefore(bitcast, [&] {
++            auto* source = bitcast->Args()[0];
++            if (castToSrcType) {
++                source = b.Construct(src_type, source)->Result();
++            }
++            b.CallWithResult<hlsl::ir::BuiltinCall>(bitcast->DetachResult(), fn, source);
++        });
++        bitcast->Destroy();
++    }
++
++    // Bitcast 16-bit vector types (f16 or u16) to 32-bit types by bitcasting via u16.
++    core::ir::Function* CreateBitcastFrom16Bit(const core::type::Type* src_type,
++                                               const core::type::Type* dst_type) {
++        return bitcast_funcs_.GetOrAdd(
++            BitcastType{{src_type, dst_type}}, [&]() -> core::ir::Function* {
++                TINT_IR_ASSERT(ir, src_type->Is<core::type::Vector>());
++
++                ir.properties.Add(core::ir::Property::kAllow16BitIntegers);
++                auto* src_vec = src_type->As<core::type::Vector>();
++                bool src_is_u16 = src_vec->Type()->Is<core::type::U16>();
++                auto* u16_vec_ty = src_is_u16 ? src_type : ty.MatchWidth(ty.u16(), src_vec);
++
++                // Generates a helper that packs a 16-bit vector into a 32-bit scalar.
++                // For a vec2<u16> source, the emitted HLSL looks like:
++                //
++                //   uint tint_bitcast_from_u16(vector<uint16_t, 2> src) {
++                //     uint2 r_uint = (uint2(src) & 65535u.xx) << uint2(0u, 16u);
++                //     return r_uint.x | r_uint.y;
++                //   }
++                //
++                // For a vec2<f16> source, asuint16 is applied first:
++                //
++                //   uint tint_bitcast_from_f16(vector<float16_t, 2> src) {
++                //     vector<uint16_t, 2> r = asuint16(src);
++                //     uint2 r_uint = (uint2(r) & 65535u.xx) << uint2(0u, 16u);
++                //     return r_uint.x | r_uint.y;
++                //   }
++
++                auto fn_name =
++                    b.ir.symbols.New(src_is_u16 ? "tint_bitcast_from_u16" : "tint_bitcast_from_f16")
++                        .Name();
++
++                auto* f = b.Function(fn_name, dst_type);
++                auto* src = b.FunctionParam("src", src_type);
++                f->SetParams({src});
++
++                b.Append(f->Block(), [&] {
++                    // If source is f16, first reinterpret as u16 via asuint16
++                    core::ir::Value* u16_src = src;
++                    if (!src_is_u16) {
++                        u16_src =
++                            b.Call<hlsl::ir::BuiltinCall>(u16_vec_ty, BuiltinFn::kAsuint16, src)
++                                ->Result();
++                    }
++
++                    auto* uint_src_ty = ty.MatchWidth(ty.u32(), src_type);
++                    core::ir::Instruction* v = b.Convert(uint_src_ty, u16_src);
++
++                    auto width = src_vec->Width();
++                    v = b.And(v, b.Splat(uint_src_ty, 0xffff_u));
++                    if (width == 2) {
++                        v = b.ShiftLeft(v, b.Construct(uint_src_ty, 0_u, 16_u));
++                        auto* a1 = b.Access(ty.u32(), v, 0_u);
++                        v = b.Or(a1, b.Access(ty.u32(), v, 1_u));
++                    } else {
++                        v = b.ShiftLeft(v, b.Construct(uint_src_ty, 0_u, 16_u, 0_u, 16_u));
++                        auto* a1 = b.Access(ty.u32(), v, 0_u);
++                        auto* v1 = b.Or(a1, b.Access(ty.u32(), v, 1_u));
++                        auto* a2 = b.Access(ty.u32(), v, 2_u);
++                        auto* v2 = b.Or(a2, b.Access(ty.u32(), v, 3_u));
++                        v = b.Construct(ty.vec2(ty.u32()), v1, v2);
++                    }
++                    if (dst_type->DeepestElement()->Is<core::type::F32>()) {
++                        v = b.Call<hlsl::ir::BuiltinCall>(dst_type, BuiltinFn::kAsfloat, v);
++                    } else if (dst_type->DeepestElement()->Is<core::type::I32>()) {
++                        v = b.Call<hlsl::ir::BuiltinCall>(dst_type, BuiltinFn::kAsint, v);
++                    }
++                    b.Return(f, v);
++                });
++                return f;
++            });
++    }
++
++    /// Replaces a bitcast with a call to the From16Bit polyfill for the given types
++    void ReplaceBitcastWithFrom16BitPolyfill(core::ir::CoreBuiltinCall* bitcast) {
++        auto* src_type = bitcast->Args()[0]->Type();
++        auto* dst_type = bitcast->Result()->Type();
++
++        auto* f = CreateBitcastFrom16Bit(src_type, dst_type);
++        b.InsertBefore(bitcast,
++                       [&] { b.CallWithResult(bitcast->DetachResult(), f, bitcast->Args()[0]); });
++        bitcast->Destroy();
++    }
++
++    // Bitcast 32-bit types to 16-bit vector types (f16 or u16) by reinterpreting
++    // their bits as u16.
++    core::ir::Function* CreateBitcastTo16Bit(const core::type::Type* src_type,
++                                             const core::type::Type* dst_type) {
++        return bitcast_funcs_.GetOrAdd(
++            BitcastType{{src_type, dst_type}}, [&]() -> core::ir::Function* {
++                TINT_IR_ASSERT(ir, dst_type->Is<core::type::Vector>());
++
++                ir.properties.Add(core::ir::Property::kAllow16BitIntegers);
++                auto* dst_vec = dst_type->As<core::type::Vector>();
++                bool dst_is_u16 = dst_vec->Type()->Is<core::type::U16>();
++                auto* u16_vec_ty = dst_is_u16 ? dst_type : ty.MatchWidth(ty.u16(), dst_vec);
++
++                // Generates a helper that converts via 16-bit integers.
++                // For a vec2<u16> destination, the emitted HLSL looks like:
++                //
++                //   vector<uint16_t, 2> tint_bitcast_to_u16(float src) {
++                //     uint v = asuint(src);
++                //     uint2 v2 = v.xx;
++                //     vector<uint16_t, 2> r =
++                //       vector<uint16_t, 2>((v2 >> uint2(0u, 16u)) & (65535u).xx);
++                //     return r;
++                //   }
++                //
++                // For a vec2<f16> destination, asfloat16 is applied to the final u16 result:
++                //
++                //   vector<float16_t, 2> tint_bitcast_to_f16(float src) {
++                //     uint v = asuint(src);
++                //     uint2 v2 = v.xx;
++                //     vector<uint16_t, 2> r =
++                //       vector<uint16_t, 2>((v2 >> uint2(0u, 16u)) & (65535u).xx);
++                //     return asfloat16(r);
++                //   }
++
++                auto fn_name =
++                    b.ir.symbols.New(dst_is_u16 ? "tint_bitcast_to_u16" : "tint_bitcast_to_f16")
++                        .Name();
++
++                auto* f = b.Function(fn_name, dst_type);
++                auto* src = b.FunctionParam("src", src_type);
++                f->SetParams({src});
++                b.Append(f->Block(), [&] {
++                    const core::type::Type* uint_ty = ty.MatchWidth(ty.u32(), src_type);
++
++                    core::ir::Instruction* v = nullptr;
++                    tint::Switch(
++                        src_type->DeepestElement(),                            //
++                        [&](const core::type::U32*) { v = b.Let("v", src); },  //
++                        [&](const core::type::I32*) {
++                            v = b.Let("v", b.Call<hlsl::ir::BuiltinCall>(uint_ty,
++                                                                         BuiltinFn::kAsuint, src));
++                        },
++                        [&](const core::type::F32*) {
++                            v = b.Let("v", b.Call<hlsl::ir::BuiltinCall>(uint_ty,
++                                                                         BuiltinFn::kAsuint, src));
++                        },
++                        TINT_ICE_ON_NO_MATCH);
++
++                    bool src_vec = src_type->Is<core::type::Vector>();
++                    const core::type::Type* uint_dst_ty = ty.MatchWidth(ty.u32(), dst_type);
++
++                    // v is now the uint bitcast of src
++                    core::ir::Instruction* shifted = nullptr;
++                    core::ir::Instruction* masked = nullptr;
++                    // Make a double wide src and then shift and mask the result to produce u16
++                    // values.
++                    if (src_vec) {
++                        // Since the src was vec2, we swizzle so the value is
++                        // equivalent to: src.xxyy
++                        auto* swizzle = b.Swizzle(uint_dst_ty, v, {0_u, 0_u, 1_u, 1_u});
++                        shifted = b.ShiftRight(
++                            swizzle, b.Construct(uint_dst_ty, 0_u, 16_u, 0_u, 16_u)->Result());
++                    } else {
++                        v = b.Construct(uint_dst_ty, v, v);
++                        shifted = b.ShiftRight(v, b.Construct(uint_dst_ty, 0_u, 16_u)->Result());
++                    }
++                    masked = b.And(shifted, b.Splat(uint_dst_ty, 0xffff_u));
++                    core::ir::Instruction* v16 = b.Let("v16", b.Convert(u16_vec_ty, masked));
++                    if (!dst_is_u16) {
++                        v16 = b.Call<hlsl::ir::BuiltinCall>(dst_type, BuiltinFn::kAsfloat16, v16);
++                    }
++                    b.Return(f, v16);
++                });
++                return f;
++            });
++    }
++
++    /// Replaces a bitcast with a call to the To16Bit polyfill for the given types
++    void ReplaceBitcastWithTo16BitPolyfill(core::ir::CoreBuiltinCall* bitcast) {
++        auto* src_type = bitcast->Args()[0]->Type();
++        auto* dst_type = bitcast->Result()->Type();
++
++        auto* f = CreateBitcastTo16Bit(src_type, dst_type);
++        b.InsertBefore(bitcast,
++                       [&] { b.CallWithResult(bitcast->DetachResult(), f, bitcast->Args()[0]); });
++        bitcast->Destroy();
++    }
++
++    void ReplaceBitcastWithTo64BitPolyfill(core::ir::CoreBuiltinCall* bitcast) {
++        auto* src = bitcast->Args()[0];
++        auto* dst_type = bitcast->Result()->Type();
++        TINT_IR_ASSERT(ir, dst_type->Is<core::type::U64>());
++        TINT_IR_ASSERT(ir, src->Type()->Is<core::type::Vector>());
++
++        b.InsertBefore(bitcast, [&] {
++            // Bitcast the source to vec2<u32> to ensure we can swizzle it correctly.
++            auto* low = b.Swizzle(ty.u32(), src, {0u});
++            auto* high = b.Swizzle(ty.u32(), src, {1u});
++            auto* low64 = b.Convert(ty.u64(), low);
++            auto* high64 = b.Convert(ty.u64(), high);
++            auto* shifted_high = b.ShiftLeft(high64, b.Convert(ty.u64(), b.Constant(u32(32))));
++            auto* result = b.Or(shifted_high, low64);
++
++            bitcast->Result()->ReplaceAllUsesWith(result->Result());
++        });
++        bitcast->Destroy();
++    }
++};
++
++}  // namespace
++
++Result<SuccessType> BitcastPolyfill(core::ir::Module& ir) {
++    AssertValid(ir, "before hlsl.BitcastPolyfill");
++
++    State{ir}.Process();
++
++    return Success;
++}
++
++}  // namespace tint::hlsl::writer::raise
+diff --git a/src/tint/lang/hlsl/writer/raise/bitcast_polyfill.h b/src/tint/lang/hlsl/writer/raise/bitcast_polyfill.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..882393d67b49cf97e960ec0e65aaff3478b844b6
+--- /dev/null
++++ b/src/tint/lang/hlsl/writer/raise/bitcast_polyfill.h
+@@ -0,0 +1,48 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#ifndef SRC_TINT_LANG_HLSL_WRITER_RAISE_BITCAST_POLYFILL_H_
++#define SRC_TINT_LANG_HLSL_WRITER_RAISE_BITCAST_POLYFILL_H_
++
++#include "src/tint/utils/result.h"
++
++// Forward declarations.
++namespace tint::core::ir {
++class Module;
++}  // namespace tint::core::ir
++
++namespace tint::hlsl::writer::raise {
++
++/// BitcastPolyfill is a transform that replaces calls to the `bitcast` builtin with calls to the
++/// HLSL `as*` intrinsics, or to polyfill functions for bitcasts involving 16-bit and 64-bit types.
++/// @param module the module to transform
++/// @returns success or failure
++Result<SuccessType> BitcastPolyfill(core::ir::Module& ir);
++
++}  // namespace tint::hlsl::writer::raise
++
++#endif  // SRC_TINT_LANG_HLSL_WRITER_RAISE_BITCAST_POLYFILL_H_
+diff --git a/src/tint/lang/hlsl/writer/raise/bitcast_polyfill_test.cc b/src/tint/lang/hlsl/writer/raise/bitcast_polyfill_test.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..c2ca3ae35d4b6e957dce361ea2650836ee4ee06e
+--- /dev/null
++++ b/src/tint/lang/hlsl/writer/raise/bitcast_polyfill_test.cc
+@@ -0,0 +1,559 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#include "src/tint/lang/hlsl/writer/raise/bitcast_polyfill.h"
++
++#include "gtest/gtest.h"
++#include "src/tint/lang/core/fluent_types.h"
++#include "src/tint/lang/core/ir/transform/helper_test.h"
++
++using namespace tint::core::fluent_types;     // NOLINT
++using namespace tint::core::number_suffixes;  // NOLINT
++
++namespace tint::hlsl::writer::raise {
++namespace {
++
++struct HlslWriter_BitcastPolyfillTest : public core::ir::transform::TransformTest {
++  protected:
++    void SetUp() override { mod.properties.Add(core::ir::Property::kAllow16BitFloats); }
++};
++
++TEST_F(HlslWriter_BitcastPolyfillTest, BitcastIdentity) {
++    auto* a = b.FunctionParam<i32>("a");
++    auto* func = b.Function("foo", ty.i32());
++    func->SetParams({a});
++    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast<i32>(a)); });
++
++    auto* src = R"(
++%foo = func(%a:i32):i32 {
++  $B1: {
++    %3:i32 = bitcast<i32> %a
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%a:i32):i32 {
++  $B1: {
++    ret %a
++  }
++}
++)";
++
++    Run(BitcastPolyfill);
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(HlslWriter_BitcastPolyfillTest, Asuint) {
++    auto* a = b.FunctionParam<i32>("a");
++    auto* func = b.Function("foo", ty.u32());
++    func->SetParams({a});
++    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast<u32>(a)); });
++
++    auto* src = R"(
++%foo = func(%a:i32):u32 {
++  $B1: {
++    %3:u32 = bitcast<u32> %a
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%a:i32):u32 {
++  $B1: {
++    %3:u32 = hlsl.asuint %a
++    ret %3
++  }
++}
++)";
++
++    Run(BitcastPolyfill);
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(HlslWriter_BitcastPolyfillTest, Asint) {
++    auto* a = b.FunctionParam<u32>("a");
++    auto* func = b.Function("foo", ty.i32());
++    func->SetParams({a});
++    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast<i32>(a)); });
++
++    auto* src = R"(
++%foo = func(%a:u32):i32 {
++  $B1: {
++    %3:i32 = bitcast<i32> %a
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%a:u32):i32 {
++  $B1: {
++    %3:i32 = hlsl.asint %a
++    ret %3
++  }
++}
++)";
++
++    Run(BitcastPolyfill);
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(HlslWriter_BitcastPolyfillTest, Asfloat) {
++    auto* a = b.FunctionParam<i32>("a");
++    auto* func = b.Function("foo", ty.f32());
++    func->SetParams({a});
++    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast<f32>(a)); });
++
++    auto* src = R"(
++%foo = func(%a:i32):f32 {
++  $B1: {
++    %3:f32 = bitcast<f32> %a
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%a:i32):f32 {
++  $B1: {
++    %3:f32 = hlsl.asfloat %a
++    ret %3
++  }
++}
++)";
++
++    Run(BitcastPolyfill);
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(HlslWriter_BitcastPolyfillTest, AsfloatVec) {
++    auto* a = b.FunctionParam<vec3<i32>>("a");
++    auto* func = b.Function("foo", ty.vec<f32, 3>());
++    func->SetParams({a});
++    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.vec(ty.f32(), 3), a)); });
++
++    auto* src = R"(
++%foo = func(%a:vec3<i32>):vec3<f32> {
++  $B1: {
++    %3:vec3<f32> = bitcast<vec3<f32>> %a
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%a:vec3<i32>):vec3<f32> {
++  $B1: {
++    %3:vec3<f32> = hlsl.asfloat %a
++    ret %3
++  }
++}
++)";
++
++    Run(BitcastPolyfill);
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(HlslWriter_BitcastPolyfillTest, BitcastFromF16) {
++    auto* a = b.FunctionParam<vec2<f16>>("a");
++    auto* func = b.Function("foo", ty.f32());
++    func->SetParams({a});
++    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.f32(), a)); });
++
++    auto* src = R"(
++%foo = func(%a:vec2<f16>):f32 {
++  $B1: {
++    %3:f32 = bitcast<f32> %a
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%a:vec2<f16>):f32 {
++  $B1: {
++    %3:f32 = call %tint_bitcast_from_f16, %a
++    ret %3
++  }
++}
++%tint_bitcast_from_f16 = func(%src:vec2<f16>):f32 {
++  $B2: {
++    %6:vec2<u16> = hlsl.asuint16 %src
++    %7:vec2<u32> = convert %6
++    %8:vec2<u32> = and %7, vec2<u32>(65535u)
++    %9:vec2<u32> = construct 0u, 16u
++    %10:vec2<u32> = shl %8, %9
++    %11:u32 = access %10, 0u
++    %12:u32 = access %10, 1u
++    %13:u32 = or %11, %12
++    %14:f32 = hlsl.asfloat %13
++    ret %14
++  }
++}
++)";
++
++    Run(BitcastPolyfill);
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(HlslWriter_BitcastPolyfillTest, BitcastToF16) {
++    auto* a = b.FunctionParam<f32>("a");
++    auto* func = b.Function("foo", ty.vec2h());
++    func->SetParams({a});
++    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.vec2h(), a)); });
++
++    auto* src = R"(
++%foo = func(%a:f32):vec2<f16> {
++  $B1: {
++    %3:vec2<f16> = bitcast<vec2<f16>> %a
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%a:f32):vec2<f16> {
++  $B1: {
++    %3:vec2<f16> = call %tint_bitcast_to_f16, %a
++    ret %3
++  }
++}
++%tint_bitcast_to_f16 = func(%src:f32):vec2<f16> {
++  $B2: {
++    %6:u32 = hlsl.asuint %src
++    %v:u32 = let %6
++    %8:vec2<u32> = construct %v, %v
++    %9:vec2<u32> = construct 0u, 16u
++    %10:vec2<u32> = shr %8, %9
++    %11:vec2<u32> = and %10, vec2<u32>(65535u)
++    %12:vec2<u16> = convert %11
++    %v16:vec2<u16> = let %12
++    %14:vec2<f16> = hlsl.asfloat16 %v16
++    ret %14
++  }
++}
++)";
++
++    Run(BitcastPolyfill);
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(HlslWriter_BitcastPolyfillTest, BitcastFromVec2F16) {
++    auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
++    b.Append(func->Block(), [&] {
++        auto* a = b.Var("a", b.Construct<vec2<f16>>(1_h, 2_h));
++        auto* z = b.Load(a);
++        b.Let("b", b.Bitcast<i32>(z));
++        b.Return(func);
++    });
++
++    auto* src = R"(
++%foo = @fragment func():void {
++  $B1: {
++    %2:vec2<f16> = construct 1.0h, 2.0h
++    %a:ptr<function, vec2<f16>, read_write> = var %2
++    %4:vec2<f16> = load %a
++    %5:i32 = bitcast<i32> %4
++    %b:i32 = let %5
++    ret
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = @fragment func():void {
++  $B1: {
++    %2:vec2<f16> = construct 1.0h, 2.0h
++    %a:ptr<function, vec2<f16>, read_write> = var %2
++    %4:vec2<f16> = load %a
++    %5:i32 = call %tint_bitcast_from_f16, %4
++    %b:i32 = let %5
++    ret
++  }
++}
++%tint_bitcast_from_f16 = func(%src:vec2<f16>):i32 {
++  $B2: {
++    %9:vec2<u16> = hlsl.asuint16 %src
++    %10:vec2<u32> = convert %9
++    %11:vec2<u32> = and %10, vec2<u32>(65535u)
++    %12:vec2<u32> = construct 0u, 16u
++    %13:vec2<u32> = shl %11, %12
++    %14:u32 = access %13, 0u
++    %15:u32 = access %13, 1u
++    %16:u32 = or %14, %15
++    %17:i32 = hlsl.asint %16
++    ret %17
++  }
++}
++)";
++
++    Run(BitcastPolyfill);
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(HlslWriter_BitcastPolyfillTest, BitcastToVec4F16) {
++    auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
++    b.Append(func->Block(), [&] {
++        auto* a = b.Var("a", b.Construct<vec2<i32>>(1_i, 2_i));
++        b.Let("b", b.Bitcast<vec4<f16>>(b.Load(a)));
++        b.Return(func);
++    });
++
++    auto* src = R"(
++%foo = @fragment func():void {
++  $B1: {
++    %2:vec2<i32> = construct 1i, 2i
++    %a:ptr<function, vec2<i32>, read_write> = var %2
++    %4:vec2<i32> = load %a
++    %5:vec4<f16> = bitcast<vec4<f16>> %4
++    %b:vec4<f16> = let %5
++    ret
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = @fragment func():void {
++  $B1: {
++    %2:vec2<i32> = construct 1i, 2i
++    %a:ptr<function, vec2<i32>, read_write> = var %2
++    %4:vec2<i32> = load %a
++    %5:vec4<f16> = call %tint_bitcast_to_f16, %4
++    %b:vec4<f16> = let %5
++    ret
++  }
++}
++%tint_bitcast_to_f16 = func(%src:vec2<i32>):vec4<f16> {
++  $B2: {
++    %9:vec2<u32> = hlsl.asuint %src
++    %v:vec2<u32> = let %9
++    %11:vec4<u32> = swizzle %v, xxyy
++    %12:vec4<u32> = construct 0u, 16u, 0u, 16u
++    %13:vec4<u32> = shr %11, %12
++    %14:vec4<u32> = and %13, vec4<u32>(65535u)
++    %15:vec4<u16> = convert %14
++    %v16:vec4<u16> = let %15
++    %17:vec4<f16> = hlsl.asfloat16 %v16
++    ret %17
++  }
++}
++)";
++
++    Run(BitcastPolyfill);
++    EXPECT_EQ(expect, str());
++}
++
++// Test bitcast from f16 to u16 scalar — should use asuint16.
++TEST_F(HlslWriter_BitcastPolyfillTest, BitcastF16ToU16) {
++    mod.properties.Add(core::ir::Property::kAllow16BitIntegers);
++    auto* a = b.FunctionParam("a", ty.f16());
++    auto* func = b.Function("foo", ty.u16());
++    func->SetParams({a});
++    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.u16(), a)); });
++
++    auto* src = R"(
++%foo = func(%a:f16):u16 {
++  $B1: {
++    %3:u16 = bitcast<u16> %a
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%a:f16):u16 {
++  $B1: {
++    %3:u16 = hlsl.asuint16 %a
++    ret %3
++  }
++}
++)";
++
++    Run(BitcastPolyfill);
++    EXPECT_EQ(expect, str());
++}
++
++// Test bitcast from u16 to f16 scalar — should use asfloat16.
++TEST_F(HlslWriter_BitcastPolyfillTest, BitcastU16ToF16) {
++    mod.properties.Add(core::ir::Property::kAllow16BitIntegers);
++    auto* a = b.FunctionParam("a", ty.u16());
++    auto* func = b.Function("foo", ty.f16());
++    func->SetParams({a});
++    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.f16(), a)); });
++
++    auto* src = R"(
++%foo = func(%a:u16):f16 {
++  $B1: {
++    %3:f16 = bitcast<f16> %a
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%a:u16):f16 {
++  $B1: {
++    %3:f16 = hlsl.asfloat16 %a
++    ret %3
++  }
++}
++)";
++
++    Run(BitcastPolyfill);
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(HlslWriter_BitcastPolyfillTest, BitcastVec2U16ToVec2F16) {
++    mod.properties.Add(core::ir::Property::kAllow16BitIntegers);
++    auto* a = b.FunctionParam<vec2<u16>>("a");
++    auto* func = b.Function("foo", ty.vec2h());
++    func->SetParams({a});
++    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.vec2h(), a)); });
++
++    auto* src = R"(
++%foo = func(%a:vec2<u16>):vec2<f16> {
++  $B1: {
++    %3:vec2<f16> = bitcast<vec2<f16>> %a
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%a:vec2<u16>):vec2<f16> {
++  $B1: {
++    %3:vec2<f16> = hlsl.asfloat16 %a
++    ret %3
++  }
++}
++)";
++
++    Run(BitcastPolyfill);
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(HlslWriter_BitcastPolyfillTest, BitcastVec2U16ToU32) {
++    mod.properties.Add(core::ir::Property::kAllow16BitIntegers);
++    auto* a = b.FunctionParam<vec2<u16>>("a");
++    auto* func = b.Function("foo", ty.u32());
++    func->SetParams({a});
++    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.u32(), a)); });
++
++    auto* src = R"(
++%foo = func(%a:vec2<u16>):u32 {
++  $B1: {
++    %3:u32 = bitcast<u32> %a
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%a:vec2<u16>):u32 {
++  $B1: {
++    %3:u32 = call %tint_bitcast_from_u16, %a
++    ret %3
++  }
++}
++%tint_bitcast_from_u16 = func(%src:vec2<u16>):u32 {
++  $B2: {
++    %6:vec2<u32> = convert %src
++    %7:vec2<u32> = and %6, vec2<u32>(65535u)
++    %8:vec2<u32> = construct 0u, 16u
++    %9:vec2<u32> = shl %7, %8
++    %10:u32 = access %9, 0u
++    %11:u32 = access %9, 1u
++    %12:u32 = or %10, %11
++    ret %12
++  }
++}
++)";
++
++    Run(BitcastPolyfill);
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(HlslWriter_BitcastPolyfillTest, BitcastU32ToVec2U16) {
++    mod.properties.Add(core::ir::Property::kAllow16BitIntegers);
++    auto* a = b.FunctionParam<u32>("a");
++    auto* func = b.Function("foo", ty.vec(ty.u16(), 2));
++    func->SetParams({a});
++    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.vec(ty.u16(), 2), a)); });
++
++    auto* src = R"(
++%foo = func(%a:u32):vec2<u16> {
++  $B1: {
++    %3:vec2<u16> = bitcast<vec2<u16>> %a
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++%foo = func(%a:u32):vec2<u16> {
++  $B1: {
++    %3:vec2<u16> = call %tint_bitcast_to_u16, %a
++    ret %3
++  }
++}
++%tint_bitcast_to_u16 = func(%src:u32):vec2<u16> {
++  $B2: {
++    %v:u32 = let %src
++    %7:vec2<u32> = construct %v, %v
++    %8:vec2<u32> = construct 0u, 16u
++    %9:vec2<u32> = shr %7, %8
++    %10:vec2<u32> = and %9, vec2<u32>(65535u)
++    %11:vec2<u16> = convert %10
++    %v16:vec2<u16> = let %11
++    ret %v16
++  }
++}
++)";
++
++    Run(BitcastPolyfill);
++    EXPECT_EQ(expect, str());
++}
++
++}  // namespace
++}  // namespace tint::hlsl::writer::raise
+diff --git a/src/tint/lang/hlsl/writer/raise/builtin_polyfill.cc b/src/tint/lang/hlsl/writer/raise/builtin_polyfill.cc
+index 14425386053b7afba14878659b95e9c643686e58..355c8608ded6ecce89b7a9af517697c6e248cec2 100644
+--- a/src/tint/lang/hlsl/writer/raise/builtin_polyfill.cc
++++ b/src/tint/lang/hlsl/writer/raise/builtin_polyfill.cc
+@@ -43,9 +43,7 @@
+ #include "src/tint/lang/core/type/storage_texture.h"
+ #include "src/tint/lang/core/type/subgroup_matrix.h"
+ #include "src/tint/lang/core/type/texture.h"
+-#include "src/tint/lang/core/type/u16.h"
+ #include "src/tint/lang/core/type/u32.h"
+-#include "src/tint/lang/core/type/u64.h"
+ #include "src/tint/lang/core/type/vector.h"
+ #include "src/tint/lang/hlsl/builtin_fn.h"
+ #include "src/tint/lang/hlsl/ir/builtin_call.h"
+@@ -77,12 +75,6 @@ struct State {
+     /// The type manager.
+     core::type::Manager& ty{ir.Types()};
+ 
+-    // Polyfill functions for bitcast expression, BitcastType indicates the source type and the
+-    // destination type.
+-    using BitcastType =
+-        tint::UnorderedKeyWrapper<std::tuple<const core::type::Type*, const core::type::Type*>>;
+-    Hashmap<BitcastType, core::ir::Function*, 4> bitcast_funcs_{};
+-
+     using MatrixScalarKey =
+         tint::UnorderedKeyWrapper<std::tuple<const core::type::SubgroupMatrix*, core::BinaryOp>>;
+     Hashmap<MatrixScalarKey, core::ir::Function*, 4> matrix_scalar_funcs_{};
+@@ -94,17 +86,12 @@ struct State {
+ 
+     /// Process the module.
+     void Process() {
+-        // Find the bitcasts that need replacing.
+-        Vector<core::ir::CoreBuiltinCall*, 4> bitcast_worklist;
++        // Find the builtin calls that need replacing.
+         std::vector<std::function<void()>> call_worklist;
+         call_worklist.reserve(128);
+ 
+         for (auto* inst : ir.Instructions()) {
+             if (auto* call = inst->As<core::ir::CoreBuiltinCall>()) {
+-                if (call->Func() == core::BuiltinFn::kBitcast) {
+-                    bitcast_worklist.Push(call);
+-                    continue;
+-                }
+                 switch (call->Func()) {
+                     case core::BuiltinFn::kAcosh:
+                         call_worklist.push_back([this, call] { Acosh(call); });
+@@ -320,33 +307,6 @@ struct State {
+             }
+         }
+ 
+-        // Replace the bitcasts that we found.
+-        for (auto* bitcast : bitcast_worklist) {
+-            auto* src_type = bitcast->Args()[0]->Type();
+-            auto* dst_type = bitcast->Result()->Type();
+-            auto* dst_deepest = dst_type->DeepestElement();
+-            auto* src_deepest = src_type->DeepestElement();
+-
+-            if (src_type == dst_type) {
+-                ReplaceBitcastWithValue(bitcast);
+-            } else if (src_deepest->Size() == 2 && dst_deepest->Size() == 2) {
+-                // Same-width 16-bit bitcast (e.g. f16 <-> u16), scalar or vector.
+-                // Must be checked before the f16 vector cases below.
+-                Replace16BitBitcastWith16BitConstruct(bitcast);
+-            } else if (src_deepest->Size() == 2 && src_type->Is<core::type::Vector>()) {
+-                // 16-bit vector to 32-bit bitcast (e.g., vec2<f16> -> u32 or vec2<u16> -> u32)
+-                ReplaceBitcastWithFrom16BitPolyfill(bitcast);
+-            } else if (dst_deepest->Size() == 2 && dst_type->Is<core::type::Vector>()) {
+-                // 32-bit to 16-bit vector bitcast (e.g., u32 -> vec2<f16> or u32 -> vec2<u16>)
+-                ReplaceBitcastWithTo16BitPolyfill(bitcast);
+-            } else if (src_deepest->Size() == 4 && dst_deepest->Size() == 8) {
+-                // 32-bit vec2 to 64-bit bitcast (e.g. vec2<u32> -> u64)
+-                ReplaceBitcastWithTo64BitPolyfill(bitcast);
+-            } else {
+-                ReplaceBitcastWithAs(bitcast);
+-            }
+-        }
+-
+         // Replace the builtin calls that we found
+         for (auto& cb : call_worklist) {
+             cb();
+@@ -553,239 +513,6 @@ struct State {
+         call->Destroy();
+     }
+ 
+-    /// Replaces an identity bitcast result with the value.
+-    void ReplaceBitcastWithValue(core::ir::CoreBuiltinCall* bitcast) {
+-        bitcast->Result()->ReplaceAllUsesWith(bitcast->Args()[0]);
+-        bitcast->Destroy();
+-    }
+-
+-    /// Replaces a bitcast with a 16-bit as function for f16 <-> u16 conversions (scalar and vec).
+-    /// Uses asuint16 (f16 -> u16) or asfloat16 (u16 -> f16).
+-    void Replace16BitBitcastWith16BitConstruct(core::ir::CoreBuiltinCall* bitcast) {
+-        auto* dst_type = bitcast->Result()->Type();
+-        auto* dst_deepest = dst_type->DeepestElement();
+-
+-        BuiltinFn fn = BuiltinFn::kNone;
+-        if (dst_deepest->Is<core::type::U16>()) {
+-            fn = BuiltinFn::kAsuint16;
+-        } else if (dst_deepest->Is<core::type::F16>()) {
+-            fn = BuiltinFn::kAsfloat16;
+-        } else {
+-            TINT_IR_ICE(ir) << "unexpected 16-bit bitcast destination type: "
+-                            << dst_deepest->FriendlyName();
+-        }
+-
+-        b.InsertBefore(bitcast, [&] {
+-            b.CallWithResult<hlsl::ir::BuiltinCall>(bitcast->DetachResult(), fn,
+-                                                    bitcast->Args()[0]);
+-        });
+-        bitcast->Destroy();
+-    }
+-
+-    void ReplaceBitcastWithAs(core::ir::CoreBuiltinCall* bitcast) {
+-        auto* dst_type = bitcast->Result()->Type();
+-        auto* dst_deepest = dst_type->DeepestElement();
+-
+-        BuiltinFn fn = BuiltinFn::kNone;
+-        tint::Switch(
+-            dst_deepest,                                                //
+-            [&](const core::type::I32*) { fn = BuiltinFn::kAsint; },    //
+-            [&](const core::type::U32*) { fn = BuiltinFn::kAsuint; },   //
+-            [&](const core::type::F32*) { fn = BuiltinFn::kAsfloat; },  //
+-            TINT_ICE_ON_NO_MATCH);
+-
+-        // TODO(crbug.com/361794783): work around DXC failing on 'as' casts of constant integral
+-        // splats by wrapping it with an explicit vector constructor.
+-        // e.g. asuint(123.xx) -> asuint(int2(123.xx)))
+-        bool castToSrcType = false;
+-        auto* src_type = bitcast->Args()[0]->Type();
+-        if (src_type->IsIntegerVector()) {
+-            if (auto* c = bitcast->Args()[0]->As<core::ir::Constant>()) {
+-                castToSrcType = c->Value()->Is<core::constant::Splat>();
+-            }
+-        }
+-
+-        b.InsertBefore(bitcast, [&] {
+-            auto* source = bitcast->Args()[0];
+-            if (castToSrcType) {
+-                source = b.Construct(src_type, source)->Result();
+-            }
+-            b.CallWithResult<hlsl::ir::BuiltinCall>(bitcast->DetachResult(), fn, source);
+-        });
+-        bitcast->Destroy();
+-    }
+-
+-    // Bitcast 16-bit vector types (f16 or u16) to 32-bit types by bitcasting via u16.
+-    core::ir::Function* CreateBitcastFrom16Bit(const core::type::Type* src_type,
+-                                               const core::type::Type* dst_type) {
+-        return bitcast_funcs_.GetOrAdd(
+-            BitcastType{{src_type, dst_type}}, [&]() -> core::ir::Function* {
+-                TINT_IR_ASSERT(ir, src_type->Is<core::type::Vector>());
+-
+-                ir.properties.Add(core::ir::Property::kAllow16BitIntegers);
+-                auto* src_vec = src_type->As<core::type::Vector>();
+-                bool src_is_u16 = src_vec->Type()->Is<core::type::U16>();
+-                auto* u16_vec_ty = src_is_u16 ? src_type : ty.MatchWidth(ty.u16(), src_vec);
+-
+-                // Generates a helper that packs a 16-bit vector into a 32-bit scalar.
+-                // For a vec2<u16> source, the emitted HLSL looks like:
+-                //
+-                //   uint tint_bitcast_from_u16(vector<uint16_t, 2> src) {
+-                //     uint2 r_uint = (uint2(src) & 65535u.xx) << uint2(0u, 16u);
+-                //     return r_uint.x | r_uint.y;
+-                //   }
+-                //
+-                // For a vec2<f16> source, asuint16 is applied first:
+-                //
+-                //   uint tint_bitcast_from_f16(vector<float16_t, 2> src) {
+-                //     vector<uint16_t, 2> r = asuint16(src);
+-                //     uint2 r_uint = (uint2(r) & 65535u.xx) << uint2(0u, 16u);
+-                //     return r_uint.x | r_uint.y;
+-                //   }
+-
+-                auto fn_name =
+-                    b.ir.symbols.New(src_is_u16 ? "tint_bitcast_from_u16" : "tint_bitcast_from_f16")
+-                        .Name();
+-
+-                auto* f = b.Function(fn_name, dst_type);
+-                auto* src = b.FunctionParam("src", src_type);
+-                f->SetParams({src});
+-
+-                b.Append(f->Block(), [&] {
+-                    // If source is f16, first reinterpret as u16 via asuint16
+-                    core::ir::Value* u16_src = src;
+-                    if (!src_is_u16) {
+-                        u16_src =
+-                            b.Call<hlsl::ir::BuiltinCall>(u16_vec_ty, BuiltinFn::kAsuint16, src)
+-                                ->Result();
+-                    }
+-
+-                    auto* uint_src_ty = ty.MatchWidth(ty.u32(), src_type);
+-                    core::ir::Instruction* v = b.Convert(uint_src_ty, u16_src);
+-
+-                    auto width = src_vec->Width();
+-                    v = b.And(v, b.Splat(uint_src_ty, 0xffff_u));
+-                    if (width == 2) {
+-                        v = b.ShiftLeft(v, b.Construct(uint_src_ty, 0_u, 16_u));
+-                        auto* a1 = b.Access(ty.u32(), v, 0_u);
+-                        v = b.Or(a1, b.Access(ty.u32(), v, 1_u));
+-                    } else {
+-                        v = b.ShiftLeft(v, b.Construct(uint_src_ty, 0_u, 16_u, 0_u, 16_u));
+-                        auto* a1 = b.Access(ty.u32(), v, 0_u);
+-                        auto* v1 = b.Or(a1, b.Access(ty.u32(), v, 1_u));
+-                        auto* a2 = b.Access(ty.u32(), v, 2_u);
+-                        auto* v2 = b.Or(a2, b.Access(ty.u32(), v, 3_u));
+-                        v = b.Construct(ty.vec2(ty.u32()), v1, v2);
+-                    }
+-                    if (dst_type->DeepestElement()->Is<core::type::F32>()) {
+-                        v = b.Call<hlsl::ir::BuiltinCall>(dst_type, BuiltinFn::kAsfloat, v);
+-                    } else if (dst_type->DeepestElement()->Is<core::type::I32>()) {
+-                        v = b.Call<hlsl::ir::BuiltinCall>(dst_type, BuiltinFn::kAsint, v);
+-                    }
+-                    b.Return(f, v);
+-                });
+-                return f;
+-            });
+-    }
+-
+-    /// Replaces a bitcast with a call to the From16Bit polyfill for the given types
+-    void ReplaceBitcastWithFrom16BitPolyfill(core::ir::CoreBuiltinCall* bitcast) {
+-        auto* src_type = bitcast->Args()[0]->Type();
+-        auto* dst_type = bitcast->Result()->Type();
+-
+-        auto* f = CreateBitcastFrom16Bit(src_type, dst_type);
+-        b.InsertBefore(bitcast,
+-                       [&] { b.CallWithResult(bitcast->DetachResult(), f, bitcast->Args()[0]); });
+-        bitcast->Destroy();
+-    }
+-
+-    // Bitcast 32-bit types to 16-bit vector types (f16 or u16) by reinterpreting
+-    // their bits as u16.
+-    core::ir::Function* CreateBitcastTo16Bit(const core::type::Type* src_type,
+-                                             const core::type::Type* dst_type) {
+-        return bitcast_funcs_.GetOrAdd(
+-            BitcastType{{src_type, dst_type}}, [&]() -> core::ir::Function* {
+-                TINT_IR_ASSERT(ir, dst_type->Is<core::type::Vector>());
+-
+-                ir.properties.Add(core::ir::Property::kAllow16BitIntegers);
+-                auto* dst_vec = dst_type->As<core::type::Vector>();
+-                bool dst_is_u16 = dst_vec->Type()->Is<core::type::U16>();
+-                auto* u16_vec_ty = dst_is_u16 ? dst_type : ty.MatchWidth(ty.u16(), dst_vec);
+-
+-                // Generates a helper that converts via 16-bit integers.
+-                // For a vec2<u16> destination, the emitted HLSL looks like:
+-                //
+-                //   vector<uint16_t, 2> tint_bitcast_to_u16(float src) {
+-                //     uint v = asuint(src);
+-                //     uint2 v2 = v.xx;
+-                //     vector<uint16_t, 2> r =
+-                //       vector<uint16_t, 2>((v2 >> uint2(0u, 16u)) & (65535u).xx);
+-                //     return r;
+-                //   }
+-                //
+-                // For a vec2<f16> destination, asfloat16 is applied to the final u16 result:
+-                //
+-                //   vector<float16_t, 2> tint_bitcast_to_f16(float src) {
+-                //     uint v = asuint(src);
+-                //     uint2 v2 = v.xx;
+-                //     vector<uint16_t, 2> r =
+-                //       vector<uint16_t, 2>((v2 >> uint2(0u, 16u)) & (65535u).xx);
+-                //     return asfloat16(r);
+-                //   }
+-
+-                auto fn_name =
+-                    b.ir.symbols.New(dst_is_u16 ? "tint_bitcast_to_u16" : "tint_bitcast_to_f16")
+-                        .Name();
+-
+-                auto* f = b.Function(fn_name, dst_type);
+-                auto* src = b.FunctionParam("src", src_type);
+-                f->SetParams({src});
+-                b.Append(f->Block(), [&] {
+-                    const core::type::Type* uint_ty = ty.MatchWidth(ty.u32(), src_type);
+-
+-                    core::ir::Instruction* v = nullptr;
+-                    tint::Switch(
+-                        src_type->DeepestElement(),                            //
+-                        [&](const core::type::U32*) { v = b.Let("v", src); },  //
+-                        [&](const core::type::I32*) {
+-                            v = b.Let("v", b.Call<hlsl::ir::BuiltinCall>(uint_ty,
+-                                                                         BuiltinFn::kAsuint, src));
+-                        },
+-                        [&](const core::type::F32*) {
+-                            v = b.Let("v", b.Call<hlsl::ir::BuiltinCall>(uint_ty,
+-                                                                         BuiltinFn::kAsuint, src));
+-                        },
+-                        TINT_ICE_ON_NO_MATCH);
+-
+-                    bool src_vec = src_type->Is<core::type::Vector>();
+-                    const core::type::Type* uint_dst_ty = ty.MatchWidth(ty.u32(), dst_type);
+-
+-                    // v is now the uint bitcast of src
+-                    core::ir::Instruction* shifted = nullptr;
+-                    core::ir::Instruction* masked = nullptr;
+-                    // Make a double wide src and then shift and mask the result to produce u16
+-                    // values.
+-                    if (src_vec) {
+-                        // Since the src was vec2, we swizzle so the value is
+-                        // equivalent to: src.xxyy
+-                        auto* swizzle = b.Swizzle(uint_dst_ty, v, {0_u, 0_u, 1_u, 1_u});
+-                        shifted = b.ShiftRight(
+-                            swizzle, b.Construct(uint_dst_ty, 0_u, 16_u, 0_u, 16_u)->Result());
+-                    } else {
+-                        v = b.Construct(uint_dst_ty, v, v);
+-                        shifted = b.ShiftRight(v, b.Construct(uint_dst_ty, 0_u, 16_u)->Result());
+-                    }
+-                    masked = b.And(shifted, b.Splat(uint_dst_ty, 0xffff_u));
+-                    core::ir::Instruction* v16 = b.Let("v16", b.Convert(u16_vec_ty, masked));
+-                    if (!dst_is_u16) {
+-                        v16 = b.Call<hlsl::ir::BuiltinCall>(dst_type, BuiltinFn::kAsfloat16, v16);
+-                    }
+-                    b.Return(f, v16);
+-                });
+-                return f;
+-            });
+-    }
+-
+     // The HLSL `sign` method always returns an `int` result (scalar or vector). In WGSL the result
+     // is expected to be the same type as the argument. This injects a cast to the expected WGSL
+     // result type after the call to `hlsl.sign`.
+@@ -807,37 +534,6 @@ struct State {
+         call->Destroy();
+     }
+ 
+-    /// Replaces a bitcast with a call to the To16Bit polyfill for the given types
+-    void ReplaceBitcastWithTo16BitPolyfill(core::ir::CoreBuiltinCall* bitcast) {
+-        auto* src_type = bitcast->Args()[0]->Type();
+-        auto* dst_type = bitcast->Result()->Type();
+-
+-        auto* f = CreateBitcastTo16Bit(src_type, dst_type);
+-        b.InsertBefore(bitcast,
+-                       [&] { b.CallWithResult(bitcast->DetachResult(), f, bitcast->Args()[0]); });
+-        bitcast->Destroy();
+-    }
+-
+-    void ReplaceBitcastWithTo64BitPolyfill(core::ir::CoreBuiltinCall* bitcast) {
+-        auto* src = bitcast->Args()[0];
+-        auto* dst_type = bitcast->Result()->Type();
+-        TINT_IR_ASSERT(ir, dst_type->Is<core::type::U64>());
+-        TINT_IR_ASSERT(ir, src->Type()->Is<core::type::Vector>());
+-
+-        b.InsertBefore(bitcast, [&] {
+-            // Bitcast the source to vec2<u32> to ensure we can swizzle it correctly.
+-            auto* low = b.Swizzle(ty.u32(), src, {0u});
+-            auto* high = b.Swizzle(ty.u32(), src, {1u});
+-            auto* low64 = b.Convert(ty.u64(), low);
+-            auto* high64 = b.Convert(ty.u64(), high);
+-            auto* shifted_high = b.ShiftLeft(high64, b.Convert(ty.u64(), b.Constant(u32(32))));
+-            auto* result = b.Or(shifted_high, low64);
+-
+-            bitcast->Result()->ReplaceAllUsesWith(result->Result());
+-        });
+-        bitcast->Destroy();
+-    }
+-
+     void TextureNumLayers(core::ir::CoreBuiltinCall* call) {
+         auto* tex = call->Args()[0];
+         auto* tex_type = tex->Type()->As<core::type::Texture>();
+diff --git a/src/tint/lang/hlsl/writer/raise/builtin_polyfill.h b/src/tint/lang/hlsl/writer/raise/builtin_polyfill.h
+index c8a0ce28039b2ab60b379fa9b99a51a30a99d4b0..edc07c76a61c16e7d19434e8a801066edd8bb410 100644
+--- a/src/tint/lang/hlsl/writer/raise/builtin_polyfill.h
++++ b/src/tint/lang/hlsl/writer/raise/builtin_polyfill.h
+@@ -49,6 +49,7 @@ struct BuiltinPolyfillConfig {
+ 
+ /// BuiltinPolyfill is a transform that replaces calls to builtins with polyfills and calls to
+ /// HLSL polyfilled or backend intrinsic functions.
++/// Note: calls to the `bitcast` builtin are handled by BitcastPolyfill instead.
+ /// @param module the module to transform
+ /// @param config the configuration for the transform
+ /// @returns success or failure
+diff --git a/src/tint/lang/hlsl/writer/raise/builtin_polyfill_test.cc b/src/tint/lang/hlsl/writer/raise/builtin_polyfill_test.cc
+index fef2e14ceb4d5c19bfc0086337e6f351b29efc82..e22873916b20217e3cc8d557f2c989b833ed040f 100644
+--- a/src/tint/lang/hlsl/writer/raise/builtin_polyfill_test.cc
++++ b/src/tint/lang/hlsl/writer/raise/builtin_polyfill_test.cc
+@@ -54,519 +54,6 @@ struct HlslWriter_BuiltinPolyfillTest : public core::ir::transform::TransformTes
+     }
+ };
+ 
+-TEST_F(HlslWriter_BuiltinPolyfillTest, BitcastIdentity) {
+-    auto* a = b.FunctionParam<i32>("a");
+-    auto* func = b.Function("foo", ty.i32());
+-    func->SetParams({a});
+-    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast<i32>(a)); });
+-
+-    auto* src = R"(
+-%foo = func(%a:i32):i32 {
+-  $B1: {
+-    %3:i32 = bitcast<i32> %a
+-    ret %3
+-  }
+-}
+-)";
+-    EXPECT_EQ(src, str());
+-
+-    auto* expect = R"(
+-%foo = func(%a:i32):i32 {
+-  $B1: {
+-    ret %a
+-  }
+-}
+-)";
+-
+-    Run(BuiltinPolyfill, BuiltinPolyfillConfig{});
+-    EXPECT_EQ(expect, str());
+-}
+-
+-TEST_F(HlslWriter_BuiltinPolyfillTest, Asuint) {
+-    auto* a = b.FunctionParam<i32>("a");
+-    auto* func = b.Function("foo", ty.u32());
+-    func->SetParams({a});
+-    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast<u32>(a)); });
+-
+-    auto* src = R"(
+-%foo = func(%a:i32):u32 {
+-  $B1: {
+-    %3:u32 = bitcast<u32> %a
+-    ret %3
+-  }
+-}
+-)";
+-    EXPECT_EQ(src, str());
+-
+-    auto* expect = R"(
+-%foo = func(%a:i32):u32 {
+-  $B1: {
+-    %3:u32 = hlsl.asuint %a
+-    ret %3
+-  }
+-}
+-)";
+-
+-    Run(BuiltinPolyfill, BuiltinPolyfillConfig{});
+-    EXPECT_EQ(expect, str());
+-}
+-
+-TEST_F(HlslWriter_BuiltinPolyfillTest, Asint) {
+-    auto* a = b.FunctionParam<u32>("a");
+-    auto* func = b.Function("foo", ty.i32());
+-    func->SetParams({a});
+-    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast<i32>(a)); });
+-
+-    auto* src = R"(
+-%foo = func(%a:u32):i32 {
+-  $B1: {
+-    %3:i32 = bitcast<i32> %a
+-    ret %3
+-  }
+-}
+-)";
+-    EXPECT_EQ(src, str());
+-
+-    auto* expect = R"(
+-%foo = func(%a:u32):i32 {
+-  $B1: {
+-    %3:i32 = hlsl.asint %a
+-    ret %3
+-  }
+-}
+-)";
+-
+-    Run(BuiltinPolyfill, BuiltinPolyfillConfig{});
+-    EXPECT_EQ(expect, str());
+-}
+-
+-TEST_F(HlslWriter_BuiltinPolyfillTest, Asfloat) {
+-    auto* a = b.FunctionParam<i32>("a");
+-    auto* func = b.Function("foo", ty.f32());
+-    func->SetParams({a});
+-    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast<f32>(a)); });
+-
+-    auto* src = R"(
+-%foo = func(%a:i32):f32 {
+-  $B1: {
+-    %3:f32 = bitcast<f32> %a
+-    ret %3
+-  }
+-}
+-)";
+-    EXPECT_EQ(src, str());
+-
+-    auto* expect = R"(
+-%foo = func(%a:i32):f32 {
+-  $B1: {
+-    %3:f32 = hlsl.asfloat %a
+-    ret %3
+-  }
+-}
+-)";
+-
+-    Run(BuiltinPolyfill, BuiltinPolyfillConfig{});
+-    EXPECT_EQ(expect, str());
+-}
+-
+-TEST_F(HlslWriter_BuiltinPolyfillTest, AsfloatVec) {
+-    auto* a = b.FunctionParam<vec3<i32>>("a");
+-    auto* func = b.Function("foo", ty.vec<f32, 3>());
+-    func->SetParams({a});
+-    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.vec(ty.f32(), 3), a)); });
+-
+-    auto* src = R"(
+-%foo = func(%a:vec3<i32>):vec3<f32> {
+-  $B1: {
+-    %3:vec3<f32> = bitcast<vec3<f32>> %a
+-    ret %3
+-  }
+-}
+-)";
+-    EXPECT_EQ(src, str());
+-
+-    auto* expect = R"(
+-%foo = func(%a:vec3<i32>):vec3<f32> {
+-  $B1: {
+-    %3:vec3<f32> = hlsl.asfloat %a
+-    ret %3
+-  }
+-}
+-)";
+-
+-    Run(BuiltinPolyfill, BuiltinPolyfillConfig{});
+-    EXPECT_EQ(expect, str());
+-}
+-
+-TEST_F(HlslWriter_BuiltinPolyfillTest, BitcastFromF16) {
+-    auto* a = b.FunctionParam<vec2<f16>>("a");
+-    auto* func = b.Function("foo", ty.f32());
+-    func->SetParams({a});
+-    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.f32(), a)); });
+-
+-    auto* src = R"(
+-%foo = func(%a:vec2<f16>):f32 {
+-  $B1: {
+-    %3:f32 = bitcast<f32> %a
+-    ret %3
+-  }
+-}
+-)";
+-    EXPECT_EQ(src, str());
+-
+-    auto* expect = R"(
+-%foo = func(%a:vec2<f16>):f32 {
+-  $B1: {
+-    %3:f32 = call %tint_bitcast_from_f16, %a
+-    ret %3
+-  }
+-}
+-%tint_bitcast_from_f16 = func(%src:vec2<f16>):f32 {
+-  $B2: {
+-    %6:vec2<u16> = hlsl.asuint16 %src
+-    %7:vec2<u32> = convert %6
+-    %8:vec2<u32> = and %7, vec2<u32>(65535u)
+-    %9:vec2<u32> = construct 0u, 16u
+-    %10:vec2<u32> = shl %8, %9
+-    %11:u32 = access %10, 0u
+-    %12:u32 = access %10, 1u
+-    %13:u32 = or %11, %12
+-    %14:f32 = hlsl.asfloat %13
+-    ret %14
+-  }
+-}
+-)";
+-
+-    Run(BuiltinPolyfill, BuiltinPolyfillConfig{});
+-    EXPECT_EQ(expect, str());
+-}
+-
+-TEST_F(HlslWriter_BuiltinPolyfillTest, BitcastToF16) {
+-    auto* a = b.FunctionParam<f32>("a");
+-    auto* func = b.Function("foo", ty.vec2h());
+-    func->SetParams({a});
+-    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.vec2h(), a)); });
+-
+-    auto* src = R"(
+-%foo = func(%a:f32):vec2<f16> {
+-  $B1: {
+-    %3:vec2<f16> = bitcast<vec2<f16>> %a
+-    ret %3
+-  }
+-}
+-)";
+-    EXPECT_EQ(src, str());
+-
+-    auto* expect = R"(
+-%foo = func(%a:f32):vec2<f16> {
+-  $B1: {
+-    %3:vec2<f16> = call %tint_bitcast_to_f16, %a
+-    ret %3
+-  }
+-}
+-%tint_bitcast_to_f16 = func(%src:f32):vec2<f16> {
+-  $B2: {
+-    %6:u32 = hlsl.asuint %src
+-    %v:u32 = let %6
+-    %8:vec2<u32> = construct %v, %v
+-    %9:vec2<u32> = construct 0u, 16u
+-    %10:vec2<u32> = shr %8, %9
+-    %11:vec2<u32> = and %10, vec2<u32>(65535u)
+-    %12:vec2<u16> = convert %11
+-    %v16:vec2<u16> = let %12
+-    %14:vec2<f16> = hlsl.asfloat16 %v16
+-    ret %14
+-  }
+-}
+-)";
+-
+-    Run(BuiltinPolyfill, BuiltinPolyfillConfig{});
+-    EXPECT_EQ(expect, str());
+-}
+-
+-TEST_F(HlslWriter_BuiltinPolyfillTest, BitcastFromVec2F16) {
+-    auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
+-    b.Append(func->Block(), [&] {
+-        auto* a = b.Var("a", b.Construct<vec2<f16>>(1_h, 2_h));
+-        auto* z = b.Load(a);
+-        b.Let("b", b.Bitcast<i32>(z));
+-        b.Return(func);
+-    });
+-
+-    auto* src = R"(
+-%foo = @fragment func():void {
+-  $B1: {
+-    %2:vec2<f16> = construct 1.0h, 2.0h
+-    %a:ptr<function, vec2<f16>, read_write> = var %2
+-    %4:vec2<f16> = load %a
+-    %5:i32 = bitcast<i32> %4
+-    %b:i32 = let %5
+-    ret
+-  }
+-}
+-)";
+-    EXPECT_EQ(src, str());
+-
+-    auto* expect = R"(
+-%foo = @fragment func():void {
+-  $B1: {
+-    %2:vec2<f16> = construct 1.0h, 2.0h
+-    %a:ptr<function, vec2<f16>, read_write> = var %2
+-    %4:vec2<f16> = load %a
+-    %5:i32 = call %tint_bitcast_from_f16, %4
+-    %b:i32 = let %5
+-    ret
+-  }
+-}
+-%tint_bitcast_from_f16 = func(%src:vec2<f16>):i32 {
+-  $B2: {
+-    %9:vec2<u16> = hlsl.asuint16 %src
+-    %10:vec2<u32> = convert %9
+-    %11:vec2<u32> = and %10, vec2<u32>(65535u)
+-    %12:vec2<u32> = construct 0u, 16u
+-    %13:vec2<u32> = shl %11, %12
+-    %14:u32 = access %13, 0u
+-    %15:u32 = access %13, 1u
+-    %16:u32 = or %14, %15
+-    %17:i32 = hlsl.asint %16
+-    ret %17
+-  }
+-}
+-)";
+-
+-    Run(BuiltinPolyfill, BuiltinPolyfillConfig{});
+-    EXPECT_EQ(expect, str());
+-}
+-
+-TEST_F(HlslWriter_BuiltinPolyfillTest, BitcastToVec4F16) {
+-    auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
+-    b.Append(func->Block(), [&] {
+-        auto* a = b.Var("a", b.Construct<vec2<i32>>(1_i, 2_i));
+-        b.Let("b", b.Bitcast<vec4<f16>>(b.Load(a)));
+-        b.Return(func);
+-    });
+-
+-    auto* src = R"(
+-%foo = @fragment func():void {
+-  $B1: {
+-    %2:vec2<i32> = construct 1i, 2i
+-    %a:ptr<function, vec2<i32>, read_write> = var %2
+-    %4:vec2<i32> = load %a
+-    %5:vec4<f16> = bitcast<vec4<f16>> %4
+-    %b:vec4<f16> = let %5
+-    ret
+-  }
+-}
+-)";
+-    EXPECT_EQ(src, str());
+-
+-    auto* expect = R"(
+-%foo = @fragment func():void {
+-  $B1: {
+-    %2:vec2<i32> = construct 1i, 2i
+-    %a:ptr<function, vec2<i32>, read_write> = var %2
+-    %4:vec2<i32> = load %a
+-    %5:vec4<f16> = call %tint_bitcast_to_f16, %4
+-    %b:vec4<f16> = let %5
+-    ret
+-  }
+-}
+-%tint_bitcast_to_f16 = func(%src:vec2<i32>):vec4<f16> {
+-  $B2: {
+-    %9:vec2<u32> = hlsl.asuint %src
+-    %v:vec2<u32> = let %9
+-    %11:vec4<u32> = swizzle %v, xxyy
+-    %12:vec4<u32> = construct 0u, 16u, 0u, 16u
+-    %13:vec4<u32> = shr %11, %12
+-    %14:vec4<u32> = and %13, vec4<u32>(65535u)
+-    %15:vec4<u16> = convert %14
+-    %v16:vec4<u16> = let %15
+-    %17:vec4<f16> = hlsl.asfloat16 %v16
+-    ret %17
+-  }
+-}
+-)";
+-
+-    Run(BuiltinPolyfill, BuiltinPolyfillConfig{});
+-    EXPECT_EQ(expect, str());
+-}
+-
+-// Test bitcast from f16 to u16 scalar — should use asuint16.
+-TEST_F(HlslWriter_BuiltinPolyfillTest, BitcastF16ToU16) {
+-    mod.properties.Add(core::ir::Property::kAllow16BitIntegers);
+-    auto* a = b.FunctionParam("a", ty.f16());
+-    auto* func = b.Function("foo", ty.u16());
+-    func->SetParams({a});
+-    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.u16(), a)); });
+-
+-    auto* src = R"(
+-%foo = func(%a:f16):u16 {
+-  $B1: {
+-    %3:u16 = bitcast<u16> %a
+-    ret %3
+-  }
+-}
+-)";
+-    EXPECT_EQ(src, str());
+-
+-    auto* expect = R"(
+-%foo = func(%a:f16):u16 {
+-  $B1: {
+-    %3:u16 = hlsl.asuint16 %a
+-    ret %3
+-  }
+-}
+-)";
+-
+-    Run(BuiltinPolyfill, BuiltinPolyfillConfig{});
+-    EXPECT_EQ(expect, str());
+-}
+-
+-// Test bitcast from u16 to f16 scalar — should use asfloat16.
+-TEST_F(HlslWriter_BuiltinPolyfillTest, BitcastU16ToF16) {
+-    mod.properties.Add(core::ir::Property::kAllow16BitIntegers);
+-    auto* a = b.FunctionParam("a", ty.u16());
+-    auto* func = b.Function("foo", ty.f16());
+-    func->SetParams({a});
+-    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.f16(), a)); });
+-
+-    auto* src = R"(
+-%foo = func(%a:u16):f16 {
+-  $B1: {
+-    %3:f16 = bitcast<f16> %a
+-    ret %3
+-  }
+-}
+-)";
+-    EXPECT_EQ(src, str());
+-
+-    auto* expect = R"(
+-%foo = func(%a:u16):f16 {
+-  $B1: {
+-    %3:f16 = hlsl.asfloat16 %a
+-    ret %3
+-  }
+-}
+-)";
+-
+-    Run(BuiltinPolyfill, BuiltinPolyfillConfig{});
+-    EXPECT_EQ(expect, str());
+-}
+-
+-TEST_F(HlslWriter_BuiltinPolyfillTest, BitcastVec2U16ToVec2F16) {
+-    mod.properties.Add(core::ir::Property::kAllow16BitIntegers);
+-    auto* a = b.FunctionParam<vec2<u16>>("a");
+-    auto* func = b.Function("foo", ty.vec2h());
+-    func->SetParams({a});
+-    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.vec2h(), a)); });
+-
+-    auto* src = R"(
+-%foo = func(%a:vec2<u16>):vec2<f16> {
+-  $B1: {
+-    %3:vec2<f16> = bitcast<vec2<f16>> %a
+-    ret %3
+-  }
+-}
+-)";
+-    EXPECT_EQ(src, str());
+-
+-    auto* expect = R"(
+-%foo = func(%a:vec2<u16>):vec2<f16> {
+-  $B1: {
+-    %3:vec2<f16> = hlsl.asfloat16 %a
+-    ret %3
+-  }
+-}
+-)";
+-
+-    Run(BuiltinPolyfill, BuiltinPolyfillConfig{});
+-    EXPECT_EQ(expect, str());
+-}
+-
+-TEST_F(HlslWriter_BuiltinPolyfillTest, BitcastVec2U16ToU32) {
+-    mod.properties.Add(core::ir::Property::kAllow16BitIntegers);
+-    auto* a = b.FunctionParam<vec2<u16>>("a");
+-    auto* func = b.Function("foo", ty.u32());
+-    func->SetParams({a});
+-    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.u32(), a)); });
+-
+-    auto* src = R"(
+-%foo = func(%a:vec2<u16>):u32 {
+-  $B1: {
+-    %3:u32 = bitcast<u32> %a
+-    ret %3
+-  }
+-}
+-)";
+-    EXPECT_EQ(src, str());
+-
+-    auto* expect = R"(
+-%foo = func(%a:vec2<u16>):u32 {
+-  $B1: {
+-    %3:u32 = call %tint_bitcast_from_u16, %a
+-    ret %3
+-  }
+-}
+-%tint_bitcast_from_u16 = func(%src:vec2<u16>):u32 {
+-  $B2: {
+-    %6:vec2<u32> = convert %src
+-    %7:vec2<u32> = and %6, vec2<u32>(65535u)
+-    %8:vec2<u32> = construct 0u, 16u
+-    %9:vec2<u32> = shl %7, %8
+-    %10:u32 = access %9, 0u
+-    %11:u32 = access %9, 1u
+-    %12:u32 = or %10, %11
+-    ret %12
+-  }
+-}
+-)";
+-
+-    Run(BuiltinPolyfill, BuiltinPolyfillConfig{});
+-    EXPECT_EQ(expect, str());
+-}
+-
+-TEST_F(HlslWriter_BuiltinPolyfillTest, BitcastU32ToVec2U16) {
+-    mod.properties.Add(core::ir::Property::kAllow16BitIntegers);
+-    auto* a = b.FunctionParam<u32>("a");
+-    auto* func = b.Function("foo", ty.vec(ty.u16(), 2));
+-    func->SetParams({a});
+-    b.Append(func->Block(), [&] { b.Return(func, b.Bitcast(ty.vec(ty.u16(), 2), a)); });
+-
+-    auto* src = R"(
+-%foo = func(%a:u32):vec2<u16> {
+-  $B1: {
+-    %3:vec2<u16> = bitcast<vec2<u16>> %a
+-    ret %3
+-  }
+-}
+-)";
+-    EXPECT_EQ(src, str());
+-
+-    auto* expect = R"(
+-%foo = func(%a:u32):vec2<u16> {
+-  $B1: {
+-    %3:vec2<u16> = call %tint_bitcast_to_u16, %a
+-    ret %3
+-  }
+-}
+-%tint_bitcast_to_u16 = func(%src:u32):vec2<u16> {
+-  $B2: {
+-    %v:u32 = let %src
+-    %7:vec2<u32> = construct %v, %v
+-    %8:vec2<u32> = construct 0u, 16u
+-    %9:vec2<u32> = shr %7, %8
+-    %10:vec2<u32> = and %9, vec2<u32>(65535u)
+-    %11:vec2<u16> = convert %10
+-    %v16:vec2<u16> = let %11
+-    ret %v16
+-  }
+-}
+-)";
+-
+-    Run(BuiltinPolyfill, BuiltinPolyfillConfig{});
+-    EXPECT_EQ(expect, str());
+-}
+-
+ TEST_F(HlslWriter_BuiltinPolyfillTest, Sign) {
+     auto* func = b.Function("foo", ty.void_(), core::ir::Function::PipelineStage::kFragment);
+     b.Append(func->Block(), [&] {
+diff --git a/src/tint/lang/hlsl/writer/raise/raise.cc b/src/tint/lang/hlsl/writer/raise/raise.cc
+index 6f4383b2d3c2a6890c4ebc4023bfe5a3f8078ebe..69552a6b08ecd78f9dc38dfc58ec9291b127fb5f 100644
+--- a/src/tint/lang/hlsl/writer/raise/raise.cc
++++ b/src/tint/lang/hlsl/writer/raise/raise.cc
+@@ -65,6 +65,7 @@
+ #include "src/tint/lang/hlsl/writer/raise/array_offset_from_immediate.h"
+ #include "src/tint/lang/hlsl/writer/raise/array_offset_from_uniform.h"
+ #include "src/tint/lang/hlsl/writer/raise/binary_polyfill.h"
++#include "src/tint/lang/hlsl/writer/raise/bitcast_polyfill.h"
+ #include "src/tint/lang/hlsl/writer/raise/builtin_polyfill.h"
+ #include "src/tint/lang/hlsl/writer/raise/decompose_snorm10_10_10_2.h"
+ #include "src/tint/lang/hlsl/writer/raise/decompose_storage_access.h"
+@@ -379,11 +380,6 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+ 
+     TINT_CHECK_RESULT(raise::BinaryPolyfill(module));
+ 
+-    // Avoid potential UB (aka signed overflow) by performing unsigned integer arithmetic.
+-    core::ir::transform::SignedIntegerPolyfillConfig signed_integer_cfg{
+-        .signed_negation = true, .signed_arithmetic = true, .signed_shiftleft = true};
+-    TINT_CHECK_RESULT(core::ir::transform::SignedIntegerPolyfill(module, signed_integer_cfg));
+-
+     // BuiltinPolyfill must come after BinaryPolyfill and DecomposeStorageAccess as they add
+     // builtins
+     {
+@@ -392,6 +388,18 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+         config.use_hlsl_2021_select = (options.compiler == Options::Compiler::kDXC_2021);
+         TINT_CHECK_RESULT(raise::BuiltinPolyfill(module, config));
+     }
++
++    // Avoid potential UB (aka signed overflow) by performing unsigned integer arithmetic.
++    // SignedIntegerPolyfill must come after BuiltinPolyfill as it can introduce additional signed
++    // integer arithmetic.
++    core::ir::transform::SignedIntegerPolyfillConfig signed_integer_cfg{
++        .signed_negation = true, .signed_arithmetic = true, .signed_shiftleft = true};
++    TINT_CHECK_RESULT(core::ir::transform::SignedIntegerPolyfill(module, signed_integer_cfg));
++
++    // BitcastPolyfill must come after any transform that introduces bitcasts (including
++    // SignedIntegerPolyfill).
++    TINT_CHECK_RESULT(raise::BitcastPolyfill(module));
++
+     TINT_CHECK_RESULT(core::ir::transform::VectorizeScalarMatrixConstructors(module));
+     TINT_CHECK_RESULT(core::ir::transform::RemoveContinueInSwitch(module));
+ 
+diff --git a/test/tint/builtins/gen/literal/subgroupInclusiveAdd/1b7680.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupInclusiveAdd/1b7680.wgsl.expected.dxc.hlsl
+index 35ae0d1618325eb658c3f3b10bd87c792d1622d7..8dbce7b1565e75d5c3a913cc3caabd6b03c7a2a6 100644
+--- a/test/tint/builtins/gen/literal/subgroupInclusiveAdd/1b7680.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupInclusiveAdd/1b7680.wgsl.expected.dxc.hlsl
+@@ -4,7 +4,7 @@
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int subgroupInclusiveAdd_1b7680() {
+-  int res = (WavePrefixSum(int(1)) + int(1));
++  int res = asint((asuint(WavePrefixSum(int(1))) + 1u));
+   return res;
+ }
+ 
+@@ -18,7 +18,7 @@ void fragment_main() {
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int subgroupInclusiveAdd_1b7680() {
+-  int res = (WavePrefixSum(int(1)) + int(1));
++  int res = asint((asuint(WavePrefixSum(int(1))) + 1u));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/literal/subgroupInclusiveAdd/c816b2.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupInclusiveAdd/c816b2.wgsl.expected.dxc.hlsl
+index f741841a3f5e2012e46ae6f6edffc89ded136c47..8522f18693a9d32b15e80c5ebb451d84c2379b95 100644
+--- a/test/tint/builtins/gen/literal/subgroupInclusiveAdd/c816b2.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupInclusiveAdd/c816b2.wgsl.expected.dxc.hlsl
+@@ -4,7 +4,7 @@
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int3 subgroupInclusiveAdd_c816b2() {
+-  int3 res = (WavePrefixSum((int(1)).xxx) + (int(1)).xxx);
++  int3 res = asint((asuint(WavePrefixSum((int(1)).xxx)) + (1u).xxx));
+   return res;
+ }
+ 
+@@ -18,7 +18,7 @@ void fragment_main() {
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int3 subgroupInclusiveAdd_c816b2() {
+-  int3 res = (WavePrefixSum((int(1)).xxx) + (int(1)).xxx);
++  int3 res = asint((asuint(WavePrefixSum((int(1)).xxx)) + (1u).xxx));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/literal/subgroupInclusiveAdd/e18ebb.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupInclusiveAdd/e18ebb.wgsl.expected.dxc.hlsl
+index 44ed379123e941893dd06b3cdceb2bb7d8deac07..cbb9abe8b28f5b305836868782e9734e60011282 100644
+--- a/test/tint/builtins/gen/literal/subgroupInclusiveAdd/e18ebb.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupInclusiveAdd/e18ebb.wgsl.expected.dxc.hlsl
+@@ -4,7 +4,7 @@
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int4 subgroupInclusiveAdd_e18ebb() {
+-  int4 res = (WavePrefixSum((int(1)).xxxx) + (int(1)).xxxx);
++  int4 res = asint((asuint(WavePrefixSum((int(1)).xxxx)) + (1u).xxxx));
+   return res;
+ }
+ 
+@@ -18,7 +18,7 @@ void fragment_main() {
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int4 subgroupInclusiveAdd_e18ebb() {
+-  int4 res = (WavePrefixSum((int(1)).xxxx) + (int(1)).xxxx);
++  int4 res = asint((asuint(WavePrefixSum((int(1)).xxxx)) + (1u).xxxx));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/literal/subgroupInclusiveAdd/fabbde.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupInclusiveAdd/fabbde.wgsl.expected.dxc.hlsl
+index d235b2a7edb30cdff2c88e90aa50cc0d467cf487..be39c3ba3954941b24e58b1538e656578fd11ca8 100644
+--- a/test/tint/builtins/gen/literal/subgroupInclusiveAdd/fabbde.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupInclusiveAdd/fabbde.wgsl.expected.dxc.hlsl
+@@ -4,7 +4,7 @@
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int2 subgroupInclusiveAdd_fabbde() {
+-  int2 res = (WavePrefixSum((int(1)).xx) + (int(1)).xx);
++  int2 res = asint((asuint(WavePrefixSum((int(1)).xx)) + (1u).xx));
+   return res;
+ }
+ 
+@@ -18,7 +18,7 @@ void fragment_main() {
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int2 subgroupInclusiveAdd_fabbde() {
+-  int2 res = (WavePrefixSum((int(1)).xx) + (int(1)).xx);
++  int2 res = asint((asuint(WavePrefixSum((int(1)).xx)) + (1u).xx));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/literal/subgroupInclusiveMul/517979.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupInclusiveMul/517979.wgsl.expected.dxc.hlsl
+index f82222255e85e209fe5639614c73eacdb00be5b8..da13953df9199c7300ba987d0b61c1c53bb71246 100644
+--- a/test/tint/builtins/gen/literal/subgroupInclusiveMul/517979.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupInclusiveMul/517979.wgsl.expected.dxc.hlsl
+@@ -4,7 +4,7 @@
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int4 subgroupInclusiveMul_517979() {
+-  int4 res = (WavePrefixProduct((int(1)).xxxx) * (int(1)).xxxx);
++  int4 res = asint((asuint(WavePrefixProduct((int(1)).xxxx)) * (1u).xxxx));
+   return res;
+ }
+ 
+@@ -18,7 +18,7 @@ void fragment_main() {
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int4 subgroupInclusiveMul_517979() {
+-  int4 res = (WavePrefixProduct((int(1)).xxxx) * (int(1)).xxxx);
++  int4 res = asint((asuint(WavePrefixProduct((int(1)).xxxx)) * (1u).xxxx));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/literal/subgroupInclusiveMul/769def.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupInclusiveMul/769def.wgsl.expected.dxc.hlsl
+index bec981118c6ec19e29fe77380466f208b266280b..d3025469d1a0f95c40ab69e67ef7d68f9dad5d41 100644
+--- a/test/tint/builtins/gen/literal/subgroupInclusiveMul/769def.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupInclusiveMul/769def.wgsl.expected.dxc.hlsl
+@@ -4,7 +4,7 @@
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int3 subgroupInclusiveMul_769def() {
+-  int3 res = (WavePrefixProduct((int(1)).xxx) * (int(1)).xxx);
++  int3 res = asint((asuint(WavePrefixProduct((int(1)).xxx)) * (1u).xxx));
+   return res;
+ }
+ 
+@@ -18,7 +18,7 @@ void fragment_main() {
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int3 subgroupInclusiveMul_769def() {
+-  int3 res = (WavePrefixProduct((int(1)).xxx) * (int(1)).xxx);
++  int3 res = asint((asuint(WavePrefixProduct((int(1)).xxx)) * (1u).xxx));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/literal/subgroupInclusiveMul/9a54ec.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupInclusiveMul/9a54ec.wgsl.expected.dxc.hlsl
+index e9497061ae86b899e14f0e1907b6447fa488cb5f..6929fd8af86171e4a835691c40f8d6ca8306a92c 100644
+--- a/test/tint/builtins/gen/literal/subgroupInclusiveMul/9a54ec.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupInclusiveMul/9a54ec.wgsl.expected.dxc.hlsl
+@@ -4,7 +4,7 @@
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int subgroupInclusiveMul_9a54ec() {
+-  int res = (WavePrefixProduct(int(1)) * int(1));
++  int res = asint((asuint(WavePrefixProduct(int(1))) * 1u));
+   return res;
+ }
+ 
+@@ -18,7 +18,7 @@ void fragment_main() {
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int subgroupInclusiveMul_9a54ec() {
+-  int res = (WavePrefixProduct(int(1)) * int(1));
++  int res = asint((asuint(WavePrefixProduct(int(1))) * 1u));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/literal/subgroupInclusiveMul/e713f5.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupInclusiveMul/e713f5.wgsl.expected.dxc.hlsl
+index 86d4152f90720f8ad4db11444ad759213e023994..986881100bf39b40f34c0f58d87335f65953a8bb 100644
+--- a/test/tint/builtins/gen/literal/subgroupInclusiveMul/e713f5.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupInclusiveMul/e713f5.wgsl.expected.dxc.hlsl
+@@ -4,7 +4,7 @@
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int2 subgroupInclusiveMul_e713f5() {
+-  int2 res = (WavePrefixProduct((int(1)).xx) * (int(1)).xx);
++  int2 res = asint((asuint(WavePrefixProduct((int(1)).xx)) * (1u).xx));
+   return res;
+ }
+ 
+@@ -18,7 +18,7 @@ void fragment_main() {
+ 
+ RWByteAddressBuffer prevent_dce : register(u0);
+ int2 subgroupInclusiveMul_e713f5() {
+-  int2 res = (WavePrefixProduct((int(1)).xx) * (int(1)).xx);
++  int2 res = asint((asuint(WavePrefixProduct((int(1)).xx)) * (1u).xx));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/literal/subgroupMatrixScalarAdd/3f4c49.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupMatrixScalarAdd/3f4c49.wgsl.expected.dxc.hlsl
+index 48bb78ee69b093761be2753c5bf2c5677f3a389a..6462e879e911c99c0453f61c95ce08105383e568 100644
+--- a/test/tint/builtins/gen/literal/subgroupMatrixScalarAdd/3f4c49.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupMatrixScalarAdd/3f4c49.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_result_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_result_i32_8x8 m, in
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) + s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) + asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/literal/subgroupMatrixScalarAdd/80f54c.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupMatrixScalarAdd/80f54c.wgsl.expected.dxc.hlsl
+index dcad37be05ece603f87935f2caf9a8e4e09f07d1..60dc0809e722d66e08b28cae218ecc831881ae49 100644
+--- a/test/tint/builtins/gen/literal/subgroupMatrixScalarAdd/80f54c.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupMatrixScalarAdd/80f54c.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_right_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_right_i32_8x8 m, int
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) + s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) + asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/literal/subgroupMatrixScalarAdd/c0d9f9.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupMatrixScalarAdd/c0d9f9.wgsl.expected.dxc.hlsl
+index 86b2ed66685b96c9aadf9f08392a68f5f868ed1f..c7571de9e9c7fa6bf44744274759ac562bbc762a 100644
+--- a/test/tint/builtins/gen/literal/subgroupMatrixScalarAdd/c0d9f9.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupMatrixScalarAdd/c0d9f9.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_left_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_left_i32_8x8 m, int s)
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) + s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) + asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/literal/subgroupMatrixScalarMultiply/22b4ca.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupMatrixScalarMultiply/22b4ca.wgsl.expected.dxc.hlsl
+index 8b7eaf3715b31fea141d4a0dc6bfbda672277cdf..adb543031b3fd31310d5f2bd7d736c6adfffca1f 100644
+--- a/test/tint/builtins/gen/literal/subgroupMatrixScalarMultiply/22b4ca.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupMatrixScalarMultiply/22b4ca.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_result_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_result_i32_8x8 m, in
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) * s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) * asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/literal/subgroupMatrixScalarMultiply/9f899f.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupMatrixScalarMultiply/9f899f.wgsl.expected.dxc.hlsl
+index 572d50b3320283095ec35a0a087edc2fbb864b5d..73262d92dda76b7fe779fe734ae631bc3a1977f4 100644
+--- a/test/tint/builtins/gen/literal/subgroupMatrixScalarMultiply/9f899f.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupMatrixScalarMultiply/9f899f.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_right_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_right_i32_8x8 m, int
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) * s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) * asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/literal/subgroupMatrixScalarMultiply/e9e546.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupMatrixScalarMultiply/e9e546.wgsl.expected.dxc.hlsl
+index bcbecc73fe24f3a4863103c841a57db3ed2854d4..64c064904650b3b6c157478b246ebda98c93ceb3 100644
+--- a/test/tint/builtins/gen/literal/subgroupMatrixScalarMultiply/e9e546.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupMatrixScalarMultiply/e9e546.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_left_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_left_i32_8x8 m, int s)
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) * s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) * asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/literal/subgroupMatrixScalarSubtract/0dc5c2.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupMatrixScalarSubtract/0dc5c2.wgsl.expected.dxc.hlsl
+index cf043f308cdc69a5b9e352b9a185041711775980..d600631ebaa2a94d6a322f0eb6e53c7066d57b73 100644
+--- a/test/tint/builtins/gen/literal/subgroupMatrixScalarSubtract/0dc5c2.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupMatrixScalarSubtract/0dc5c2.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_right_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_right_i32_8x8 m, int
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) - s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) - asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/literal/subgroupMatrixScalarSubtract/60e59a.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupMatrixScalarSubtract/60e59a.wgsl.expected.dxc.hlsl
+index e9eba1dac4e6623bb90c00e99fada805accfd8a1..2aa750376d6c4a7bab47661c94ae11364e5170ec 100644
+--- a/test/tint/builtins/gen/literal/subgroupMatrixScalarSubtract/60e59a.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupMatrixScalarSubtract/60e59a.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_left_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_left_i32_8x8 m, int s)
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) - s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) - asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/literal/subgroupMatrixScalarSubtract/a35741.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/literal/subgroupMatrixScalarSubtract/a35741.wgsl.expected.dxc.hlsl
+index 6ad816ef15f1c718e5c0e93c80ccdf908c1c205f..c5b3384f2228a293bf91d36622d40b53a391a414 100644
+--- a/test/tint/builtins/gen/literal/subgroupMatrixScalarSubtract/a35741.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/literal/subgroupMatrixScalarSubtract/a35741.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_result_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_result_i32_8x8 m, in
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) - s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) - asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/var/atomicSub/77883a.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/atomicSub/77883a.wgsl.expected.dxc.hlsl
+index 307ed07148d3ff273b7c0b85cb97490bc55b051d..1d5439eefcef2a2aa04b1c1494a1b538e73159d3 100644
+--- a/test/tint/builtins/gen/var/atomicSub/77883a.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/atomicSub/77883a.wgsl.expected.dxc.hlsl
+@@ -8,7 +8,7 @@ groupshared int arg_0;
+ int atomicSub_77883a() {
+   int arg_1 = int(1);
+   int v = int(0);
+-  InterlockedAdd(arg_0, (int(0) - arg_1), v);
++  InterlockedAdd(arg_0, asint((0u - asuint(arg_1))), v);
+   int res = v;
+   return res;
+ }
+diff --git a/test/tint/builtins/gen/var/atomicSub/77883a.wgsl.expected.fxc.hlsl b/test/tint/builtins/gen/var/atomicSub/77883a.wgsl.expected.fxc.hlsl
+index 307ed07148d3ff273b7c0b85cb97490bc55b051d..1d5439eefcef2a2aa04b1c1494a1b538e73159d3 100644
+--- a/test/tint/builtins/gen/var/atomicSub/77883a.wgsl.expected.fxc.hlsl
++++ b/test/tint/builtins/gen/var/atomicSub/77883a.wgsl.expected.fxc.hlsl
+@@ -8,7 +8,7 @@ groupshared int arg_0;
+ int atomicSub_77883a() {
+   int arg_1 = int(1);
+   int v = int(0);
+-  InterlockedAdd(arg_0, (int(0) - arg_1), v);
++  InterlockedAdd(arg_0, asint((0u - asuint(arg_1))), v);
+   int res = v;
+   return res;
+ }
+diff --git a/test/tint/builtins/gen/var/pack2x16snorm/6c169b.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/pack2x16snorm/6c169b.wgsl.expected.dxc.hlsl
+index a8ac3c4883be107f9adb60f2ed1bee002fe2b384..a76117dad788613eff90015c58ba259ad9fd400a 100644
+--- a/test/tint/builtins/gen/var/pack2x16snorm/6c169b.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/pack2x16snorm/6c169b.wgsl.expected.dxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ uint pack2x16snorm_6c169b() {
+   float2 arg_0 = (1.0f).xx;
+   int2 v = (int2(round((clamp(arg_0, (-1.0f).xx, (1.0f).xx) * 32767.0f))) & (int(65535)).xx);
+-  uint res = asuint((v.x | (v.y << 16u)));
++  uint res = asuint((v.x | asint((asuint(v.y) << 16u))));
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ uint pack2x16snorm_6c169b() {
+   float2 arg_0 = (1.0f).xx;
+   int2 v = (int2(round((clamp(arg_0, (-1.0f).xx, (1.0f).xx) * 32767.0f))) & (int(65535)).xx);
+-  uint res = asuint((v.x | (v.y << 16u)));
++  uint res = asuint((v.x | asint((asuint(v.y) << 16u))));
+   return res;
+ }
+ 
+@@ -48,7 +48,7 @@ struct vertex_main_outputs {
+ uint pack2x16snorm_6c169b() {
+   float2 arg_0 = (1.0f).xx;
+   int2 v = (int2(round((clamp(arg_0, (-1.0f).xx, (1.0f).xx) * 32767.0f))) & (int(65535)).xx);
+-  uint res = asuint((v.x | (v.y << 16u)));
++  uint res = asuint((v.x | asint((asuint(v.y) << 16u))));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/pack2x16snorm/6c169b.wgsl.expected.fxc.hlsl b/test/tint/builtins/gen/var/pack2x16snorm/6c169b.wgsl.expected.fxc.hlsl
+index a8ac3c4883be107f9adb60f2ed1bee002fe2b384..a76117dad788613eff90015c58ba259ad9fd400a 100644
+--- a/test/tint/builtins/gen/var/pack2x16snorm/6c169b.wgsl.expected.fxc.hlsl
++++ b/test/tint/builtins/gen/var/pack2x16snorm/6c169b.wgsl.expected.fxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ uint pack2x16snorm_6c169b() {
+   float2 arg_0 = (1.0f).xx;
+   int2 v = (int2(round((clamp(arg_0, (-1.0f).xx, (1.0f).xx) * 32767.0f))) & (int(65535)).xx);
+-  uint res = asuint((v.x | (v.y << 16u)));
++  uint res = asuint((v.x | asint((asuint(v.y) << 16u))));
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ uint pack2x16snorm_6c169b() {
+   float2 arg_0 = (1.0f).xx;
+   int2 v = (int2(round((clamp(arg_0, (-1.0f).xx, (1.0f).xx) * 32767.0f))) & (int(65535)).xx);
+-  uint res = asuint((v.x | (v.y << 16u)));
++  uint res = asuint((v.x | asint((asuint(v.y) << 16u))));
+   return res;
+ }
+ 
+@@ -48,7 +48,7 @@ struct vertex_main_outputs {
+ uint pack2x16snorm_6c169b() {
+   float2 arg_0 = (1.0f).xx;
+   int2 v = (int2(round((clamp(arg_0, (-1.0f).xx, (1.0f).xx) * 32767.0f))) & (int(65535)).xx);
+-  uint res = asuint((v.x | (v.y << 16u)));
++  uint res = asuint((v.x | asint((asuint(v.y) << 16u))));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/pack4x8snorm/4d22e7.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/pack4x8snorm/4d22e7.wgsl.expected.dxc.hlsl
+index 2ebc408bc1712d8b2d593a2294f7c5eab20fceee..da9c2cdfb24f0f894be49f7665072a3e0f20fc0b 100644
+--- a/test/tint/builtins/gen/var/pack4x8snorm/4d22e7.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/pack4x8snorm/4d22e7.wgsl.expected.dxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ uint pack4x8snorm_4d22e7() {
+   float4 arg_0 = (1.0f).xxxx;
+   int4 v = (int4(round((clamp(arg_0, (-1.0f).xxxx, (1.0f).xxxx) * 127.0f))) & (int(255)).xxxx);
+-  uint res = asuint((v.x | ((v.y << 8u) | ((v.z << 16u) | (v.w << 24u)))));
++  uint res = asuint((v.x | (asint((asuint(v.y) << 8u)) | (asint((asuint(v.z) << 16u)) | asint((asuint(v.w) << 24u))))));
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ uint pack4x8snorm_4d22e7() {
+   float4 arg_0 = (1.0f).xxxx;
+   int4 v = (int4(round((clamp(arg_0, (-1.0f).xxxx, (1.0f).xxxx) * 127.0f))) & (int(255)).xxxx);
+-  uint res = asuint((v.x | ((v.y << 8u) | ((v.z << 16u) | (v.w << 24u)))));
++  uint res = asuint((v.x | (asint((asuint(v.y) << 8u)) | (asint((asuint(v.z) << 16u)) | asint((asuint(v.w) << 24u))))));
+   return res;
+ }
+ 
+@@ -48,7 +48,7 @@ struct vertex_main_outputs {
+ uint pack4x8snorm_4d22e7() {
+   float4 arg_0 = (1.0f).xxxx;
+   int4 v = (int4(round((clamp(arg_0, (-1.0f).xxxx, (1.0f).xxxx) * 127.0f))) & (int(255)).xxxx);
+-  uint res = asuint((v.x | ((v.y << 8u) | ((v.z << 16u) | (v.w << 24u)))));
++  uint res = asuint((v.x | (asint((asuint(v.y) << 8u)) | (asint((asuint(v.z) << 16u)) | asint((asuint(v.w) << 24u))))));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/pack4x8snorm/4d22e7.wgsl.expected.fxc.hlsl b/test/tint/builtins/gen/var/pack4x8snorm/4d22e7.wgsl.expected.fxc.hlsl
+index 2ebc408bc1712d8b2d593a2294f7c5eab20fceee..da9c2cdfb24f0f894be49f7665072a3e0f20fc0b 100644
+--- a/test/tint/builtins/gen/var/pack4x8snorm/4d22e7.wgsl.expected.fxc.hlsl
++++ b/test/tint/builtins/gen/var/pack4x8snorm/4d22e7.wgsl.expected.fxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ uint pack4x8snorm_4d22e7() {
+   float4 arg_0 = (1.0f).xxxx;
+   int4 v = (int4(round((clamp(arg_0, (-1.0f).xxxx, (1.0f).xxxx) * 127.0f))) & (int(255)).xxxx);
+-  uint res = asuint((v.x | ((v.y << 8u) | ((v.z << 16u) | (v.w << 24u)))));
++  uint res = asuint((v.x | (asint((asuint(v.y) << 8u)) | (asint((asuint(v.z) << 16u)) | asint((asuint(v.w) << 24u))))));
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ uint pack4x8snorm_4d22e7() {
+   float4 arg_0 = (1.0f).xxxx;
+   int4 v = (int4(round((clamp(arg_0, (-1.0f).xxxx, (1.0f).xxxx) * 127.0f))) & (int(255)).xxxx);
+-  uint res = asuint((v.x | ((v.y << 8u) | ((v.z << 16u) | (v.w << 24u)))));
++  uint res = asuint((v.x | (asint((asuint(v.y) << 8u)) | (asint((asuint(v.z) << 16u)) | asint((asuint(v.w) << 24u))))));
+   return res;
+ }
+ 
+@@ -48,7 +48,7 @@ struct vertex_main_outputs {
+ uint pack4x8snorm_4d22e7() {
+   float4 arg_0 = (1.0f).xxxx;
+   int4 v = (int4(round((clamp(arg_0, (-1.0f).xxxx, (1.0f).xxxx) * 127.0f))) & (int(255)).xxxx);
+-  uint res = asuint((v.x | ((v.y << 8u) | ((v.z << 16u) | (v.w << 24u)))));
++  uint res = asuint((v.x | (asint((asuint(v.y) << 8u)) | (asint((asuint(v.z) << 16u)) | asint((asuint(v.w) << 24u))))));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/subgroupInclusiveAdd/1b7680.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupInclusiveAdd/1b7680.wgsl.expected.dxc.hlsl
+index ae3260d9d20af5af455ed436897ad6bb2a7c5b45..ac972c1c9ec13710d3dcc640719c763d28605af9 100644
+--- a/test/tint/builtins/gen/var/subgroupInclusiveAdd/1b7680.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupInclusiveAdd/1b7680.wgsl.expected.dxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int subgroupInclusiveAdd_1b7680() {
+   int arg_0 = int(1);
+   int v = arg_0;
+-  int res = (WavePrefixSum(v) + v);
++  int res = asint((asuint(WavePrefixSum(v)) + asuint(v)));
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int subgroupInclusiveAdd_1b7680() {
+   int arg_0 = int(1);
+   int v = arg_0;
+-  int res = (WavePrefixSum(v) + v);
++  int res = asint((asuint(WavePrefixSum(v)) + asuint(v)));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/subgroupInclusiveAdd/c816b2.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupInclusiveAdd/c816b2.wgsl.expected.dxc.hlsl
+index a67d35251532a30e8cf6e6a7d2cd91a478208a4e..179fb48882309be4066864d49cea963910e244ae 100644
+--- a/test/tint/builtins/gen/var/subgroupInclusiveAdd/c816b2.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupInclusiveAdd/c816b2.wgsl.expected.dxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int3 subgroupInclusiveAdd_c816b2() {
+   int3 arg_0 = (int(1)).xxx;
+   int3 v = arg_0;
+-  int3 res = (WavePrefixSum(v) + v);
++  int3 res = asint((asuint(WavePrefixSum(v)) + asuint(v)));
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int3 subgroupInclusiveAdd_c816b2() {
+   int3 arg_0 = (int(1)).xxx;
+   int3 v = arg_0;
+-  int3 res = (WavePrefixSum(v) + v);
++  int3 res = asint((asuint(WavePrefixSum(v)) + asuint(v)));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/subgroupInclusiveAdd/e18ebb.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupInclusiveAdd/e18ebb.wgsl.expected.dxc.hlsl
+index 5f6d7f7643a5ee069be7eeed06432ae831cbe12d..01bca24483668f8c256d539bfe565c43b2a95bb1 100644
+--- a/test/tint/builtins/gen/var/subgroupInclusiveAdd/e18ebb.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupInclusiveAdd/e18ebb.wgsl.expected.dxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int4 subgroupInclusiveAdd_e18ebb() {
+   int4 arg_0 = (int(1)).xxxx;
+   int4 v = arg_0;
+-  int4 res = (WavePrefixSum(v) + v);
++  int4 res = asint((asuint(WavePrefixSum(v)) + asuint(v)));
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int4 subgroupInclusiveAdd_e18ebb() {
+   int4 arg_0 = (int(1)).xxxx;
+   int4 v = arg_0;
+-  int4 res = (WavePrefixSum(v) + v);
++  int4 res = asint((asuint(WavePrefixSum(v)) + asuint(v)));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/subgroupInclusiveAdd/fabbde.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupInclusiveAdd/fabbde.wgsl.expected.dxc.hlsl
+index 10362a6d9caa4bd5499982637fb0015c7a6527fb..a1526d364d7f4f0fe538be6bde0918fbef0527ee 100644
+--- a/test/tint/builtins/gen/var/subgroupInclusiveAdd/fabbde.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupInclusiveAdd/fabbde.wgsl.expected.dxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int2 subgroupInclusiveAdd_fabbde() {
+   int2 arg_0 = (int(1)).xx;
+   int2 v = arg_0;
+-  int2 res = (WavePrefixSum(v) + v);
++  int2 res = asint((asuint(WavePrefixSum(v)) + asuint(v)));
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int2 subgroupInclusiveAdd_fabbde() {
+   int2 arg_0 = (int(1)).xx;
+   int2 v = arg_0;
+-  int2 res = (WavePrefixSum(v) + v);
++  int2 res = asint((asuint(WavePrefixSum(v)) + asuint(v)));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/subgroupInclusiveMul/517979.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupInclusiveMul/517979.wgsl.expected.dxc.hlsl
+index 253010fba27a4f4f4ca80bf965d3691dc3e7b713..d098faf72383df9331fc565460f259ece61a78be 100644
+--- a/test/tint/builtins/gen/var/subgroupInclusiveMul/517979.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupInclusiveMul/517979.wgsl.expected.dxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int4 subgroupInclusiveMul_517979() {
+   int4 arg_0 = (int(1)).xxxx;
+   int4 v = arg_0;
+-  int4 res = (WavePrefixProduct(v) * v);
++  int4 res = asint((asuint(WavePrefixProduct(v)) * asuint(v)));
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int4 subgroupInclusiveMul_517979() {
+   int4 arg_0 = (int(1)).xxxx;
+   int4 v = arg_0;
+-  int4 res = (WavePrefixProduct(v) * v);
++  int4 res = asint((asuint(WavePrefixProduct(v)) * asuint(v)));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/subgroupInclusiveMul/769def.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupInclusiveMul/769def.wgsl.expected.dxc.hlsl
+index bf9513155e378daf90b6c40a82377b257d89a144..c71f1cc3028ae1fe4cee8a54fd7197423959b433 100644
+--- a/test/tint/builtins/gen/var/subgroupInclusiveMul/769def.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupInclusiveMul/769def.wgsl.expected.dxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int3 subgroupInclusiveMul_769def() {
+   int3 arg_0 = (int(1)).xxx;
+   int3 v = arg_0;
+-  int3 res = (WavePrefixProduct(v) * v);
++  int3 res = asint((asuint(WavePrefixProduct(v)) * asuint(v)));
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int3 subgroupInclusiveMul_769def() {
+   int3 arg_0 = (int(1)).xxx;
+   int3 v = arg_0;
+-  int3 res = (WavePrefixProduct(v) * v);
++  int3 res = asint((asuint(WavePrefixProduct(v)) * asuint(v)));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/subgroupInclusiveMul/9a54ec.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupInclusiveMul/9a54ec.wgsl.expected.dxc.hlsl
+index 6840e1de55f1a44cfeba3f428030511d639f9d1b..84d381dc3f31996115a3d30d7c4bf1c986a31755 100644
+--- a/test/tint/builtins/gen/var/subgroupInclusiveMul/9a54ec.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupInclusiveMul/9a54ec.wgsl.expected.dxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int subgroupInclusiveMul_9a54ec() {
+   int arg_0 = int(1);
+   int v = arg_0;
+-  int res = (WavePrefixProduct(v) * v);
++  int res = asint((asuint(WavePrefixProduct(v)) * asuint(v)));
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int subgroupInclusiveMul_9a54ec() {
+   int arg_0 = int(1);
+   int v = arg_0;
+-  int res = (WavePrefixProduct(v) * v);
++  int res = asint((asuint(WavePrefixProduct(v)) * asuint(v)));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/subgroupInclusiveMul/e713f5.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupInclusiveMul/e713f5.wgsl.expected.dxc.hlsl
+index be78245cd242999beddeb6fb54fd9892a9411919..2c515dd4edd9c35aedcf848e837af60f887c4ea8 100644
+--- a/test/tint/builtins/gen/var/subgroupInclusiveMul/e713f5.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupInclusiveMul/e713f5.wgsl.expected.dxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int2 subgroupInclusiveMul_e713f5() {
+   int2 arg_0 = (int(1)).xx;
+   int2 v = arg_0;
+-  int2 res = (WavePrefixProduct(v) * v);
++  int2 res = asint((asuint(WavePrefixProduct(v)) * asuint(v)));
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ int2 subgroupInclusiveMul_e713f5() {
+   int2 arg_0 = (int(1)).xx;
+   int2 v = arg_0;
+-  int2 res = (WavePrefixProduct(v) * v);
++  int2 res = asint((asuint(WavePrefixProduct(v)) * asuint(v)));
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/subgroupMatrixScalarAdd/3f4c49.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupMatrixScalarAdd/3f4c49.wgsl.expected.dxc.hlsl
+index cc61ef1fe0eb519cd02bff29122862f73d4efaab..9e3940e54c71ec24481fcd65a131dc4417578963 100644
+--- a/test/tint/builtins/gen/var/subgroupMatrixScalarAdd/3f4c49.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupMatrixScalarAdd/3f4c49.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_result_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_result_i32_8x8 m, in
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) + s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) + asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/var/subgroupMatrixScalarAdd/80f54c.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupMatrixScalarAdd/80f54c.wgsl.expected.dxc.hlsl
+index 8a20e3816de1b015de32f1c146a24f70fe4e0793..10b6bcfb535eee7c0c3e99a8a3f0825828886468 100644
+--- a/test/tint/builtins/gen/var/subgroupMatrixScalarAdd/80f54c.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupMatrixScalarAdd/80f54c.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_right_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_right_i32_8x8 m, int
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) + s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) + asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/var/subgroupMatrixScalarAdd/c0d9f9.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupMatrixScalarAdd/c0d9f9.wgsl.expected.dxc.hlsl
+index e4a473f752bd93f66073b19070b0c4a715f71c31..1b64d810b5931ab4824e5d2e2472aa0671c5ceb9 100644
+--- a/test/tint/builtins/gen/var/subgroupMatrixScalarAdd/c0d9f9.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupMatrixScalarAdd/c0d9f9.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_left_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_left_i32_8x8 m, int s)
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) + s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) + asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/var/subgroupMatrixScalarMultiply/22b4ca.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupMatrixScalarMultiply/22b4ca.wgsl.expected.dxc.hlsl
+index 3aa034f269081baeb4cd1732772fd531fe81aff9..346ba2b031aeef53f3fb0f6f65629671fb448caa 100644
+--- a/test/tint/builtins/gen/var/subgroupMatrixScalarMultiply/22b4ca.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupMatrixScalarMultiply/22b4ca.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_result_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_result_i32_8x8 m, in
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) * s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) * asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/var/subgroupMatrixScalarMultiply/9f899f.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupMatrixScalarMultiply/9f899f.wgsl.expected.dxc.hlsl
+index c556b885bd8fe741edabae71254912395b3df27e..3b6d636642079ecce035d19cfe3a7e39c4b11e6a 100644
+--- a/test/tint/builtins/gen/var/subgroupMatrixScalarMultiply/9f899f.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupMatrixScalarMultiply/9f899f.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_right_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_right_i32_8x8 m, int
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) * s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) * asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/var/subgroupMatrixScalarMultiply/e9e546.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupMatrixScalarMultiply/e9e546.wgsl.expected.dxc.hlsl
+index f650f47d73209d212211050ab8f5c050bc4b3e5e..4c3dfbd9504dccbf4935b694a77dac9de1dbe25d 100644
+--- a/test/tint/builtins/gen/var/subgroupMatrixScalarMultiply/e9e546.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupMatrixScalarMultiply/e9e546.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_left_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_left_i32_8x8 m, int s)
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) * s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) * asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/var/subgroupMatrixScalarSubtract/0dc5c2.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupMatrixScalarSubtract/0dc5c2.wgsl.expected.dxc.hlsl
+index 91c66be7c42b826be3c43f056bcd317b17f55ca6..23603187d56aab46e0cade858ec0667f6c8d731f 100644
+--- a/test/tint/builtins/gen/var/subgroupMatrixScalarSubtract/0dc5c2.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupMatrixScalarSubtract/0dc5c2.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_right_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_right_i32_8x8 m, int
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) - s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) - asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/var/subgroupMatrixScalarSubtract/60e59a.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupMatrixScalarSubtract/60e59a.wgsl.expected.dxc.hlsl
+index fade00e13265d83aaca7ecae7c323fa82cbf7a34..e0b1bc62af2e00abaf6db5fd173e380e6b013068 100644
+--- a/test/tint/builtins/gen/var/subgroupMatrixScalarSubtract/60e59a.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupMatrixScalarSubtract/60e59a.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_left_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_left_i32_8x8 m, int s)
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) - s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) - asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/var/subgroupMatrixScalarSubtract/a35741.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/subgroupMatrixScalarSubtract/a35741.wgsl.expected.dxc.hlsl
+index 58c85a5a3ae258a38070fe816e3f13d7fdef86f2..bc6cb3ba54dab546fd0ad3fe18611c5262f25c58 100644
+--- a/test/tint/builtins/gen/var/subgroupMatrixScalarSubtract/a35741.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/subgroupMatrixScalarSubtract/a35741.wgsl.expected.dxc.hlsl
+@@ -13,7 +13,7 @@ Matrix_result_i32_8x8 tint_subgroup_matrix_scalar_op(Matrix_result_i32_8x8 m, in
+       if ((v_2 >= 64u)) {
+         break;
+       }
+-      v.Set(v_2, (m.Get(v_2) - s));
++      v.Set(v_2, asint((asuint(m.Get(v_2)) - asuint(s))));
+       {
+         v_1 = (v_2 + 1u);
+       }
+diff --git a/test/tint/builtins/gen/var/unpack2x16snorm/b4aea6.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/unpack2x16snorm/b4aea6.wgsl.expected.dxc.hlsl
+index 332747a419c3a0d5064c425b053b8aa219e08e6c..60d52c627da26ac9ca87e8700d9c686630e43da0 100644
+--- a/test/tint/builtins/gen/var/unpack2x16snorm/b4aea6.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/unpack2x16snorm/b4aea6.wgsl.expected.dxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ float2 unpack2x16snorm_b4aea6() {
+   uint arg_0 = 1u;
+   int v = int(arg_0);
+-  float2 res = clamp((float2((int2((v << 16u), v) >> (16u).xx)) / 32767.0f), (-1.0f).xx, (1.0f).xx);
++  float2 res = clamp((float2((int2(asint((asuint(v) << 16u)), v) >> (16u).xx)) / 32767.0f), (-1.0f).xx, (1.0f).xx);
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ float2 unpack2x16snorm_b4aea6() {
+   uint arg_0 = 1u;
+   int v = int(arg_0);
+-  float2 res = clamp((float2((int2((v << 16u), v) >> (16u).xx)) / 32767.0f), (-1.0f).xx, (1.0f).xx);
++  float2 res = clamp((float2((int2(asint((asuint(v) << 16u)), v) >> (16u).xx)) / 32767.0f), (-1.0f).xx, (1.0f).xx);
+   return res;
+ }
+ 
+@@ -48,7 +48,7 @@ struct vertex_main_outputs {
+ float2 unpack2x16snorm_b4aea6() {
+   uint arg_0 = 1u;
+   int v = int(arg_0);
+-  float2 res = clamp((float2((int2((v << 16u), v) >> (16u).xx)) / 32767.0f), (-1.0f).xx, (1.0f).xx);
++  float2 res = clamp((float2((int2(asint((asuint(v) << 16u)), v) >> (16u).xx)) / 32767.0f), (-1.0f).xx, (1.0f).xx);
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/unpack2x16snorm/b4aea6.wgsl.expected.fxc.hlsl b/test/tint/builtins/gen/var/unpack2x16snorm/b4aea6.wgsl.expected.fxc.hlsl
+index 332747a419c3a0d5064c425b053b8aa219e08e6c..60d52c627da26ac9ca87e8700d9c686630e43da0 100644
+--- a/test/tint/builtins/gen/var/unpack2x16snorm/b4aea6.wgsl.expected.fxc.hlsl
++++ b/test/tint/builtins/gen/var/unpack2x16snorm/b4aea6.wgsl.expected.fxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ float2 unpack2x16snorm_b4aea6() {
+   uint arg_0 = 1u;
+   int v = int(arg_0);
+-  float2 res = clamp((float2((int2((v << 16u), v) >> (16u).xx)) / 32767.0f), (-1.0f).xx, (1.0f).xx);
++  float2 res = clamp((float2((int2(asint((asuint(v) << 16u)), v) >> (16u).xx)) / 32767.0f), (-1.0f).xx, (1.0f).xx);
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ float2 unpack2x16snorm_b4aea6() {
+   uint arg_0 = 1u;
+   int v = int(arg_0);
+-  float2 res = clamp((float2((int2((v << 16u), v) >> (16u).xx)) / 32767.0f), (-1.0f).xx, (1.0f).xx);
++  float2 res = clamp((float2((int2(asint((asuint(v) << 16u)), v) >> (16u).xx)) / 32767.0f), (-1.0f).xx, (1.0f).xx);
+   return res;
+ }
+ 
+@@ -48,7 +48,7 @@ struct vertex_main_outputs {
+ float2 unpack2x16snorm_b4aea6() {
+   uint arg_0 = 1u;
+   int v = int(arg_0);
+-  float2 res = clamp((float2((int2((v << 16u), v) >> (16u).xx)) / 32767.0f), (-1.0f).xx, (1.0f).xx);
++  float2 res = clamp((float2((int2(asint((asuint(v) << 16u)), v) >> (16u).xx)) / 32767.0f), (-1.0f).xx, (1.0f).xx);
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/unpack4x8snorm/523fb3.wgsl.expected.dxc.hlsl b/test/tint/builtins/gen/var/unpack4x8snorm/523fb3.wgsl.expected.dxc.hlsl
+index 9d7b6f8e2fc96801d7bc0a5fd087dc3c415de50f..f45cb200187cf7470341bc5a372be7780b8d26b5 100644
+--- a/test/tint/builtins/gen/var/unpack4x8snorm/523fb3.wgsl.expected.dxc.hlsl
++++ b/test/tint/builtins/gen/var/unpack4x8snorm/523fb3.wgsl.expected.dxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ float4 unpack4x8snorm_523fb3() {
+   uint arg_0 = 1u;
+   int v = int(arg_0);
+-  float4 res = clamp((float4((int4((v << 24u), (v << 16u), (v << 8u), v) >> (24u).xxxx)) / 127.0f), (-1.0f).xxxx, (1.0f).xxxx);
++  float4 res = clamp((float4((int4(asint((asuint(v) << 24u)), asint((asuint(v) << 16u)), asint((asuint(v) << 8u)), v) >> (24u).xxxx)) / 127.0f), (-1.0f).xxxx, (1.0f).xxxx);
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ float4 unpack4x8snorm_523fb3() {
+   uint arg_0 = 1u;
+   int v = int(arg_0);
+-  float4 res = clamp((float4((int4((v << 24u), (v << 16u), (v << 8u), v) >> (24u).xxxx)) / 127.0f), (-1.0f).xxxx, (1.0f).xxxx);
++  float4 res = clamp((float4((int4(asint((asuint(v) << 24u)), asint((asuint(v) << 16u)), asint((asuint(v) << 8u)), v) >> (24u).xxxx)) / 127.0f), (-1.0f).xxxx, (1.0f).xxxx);
+   return res;
+ }
+ 
+@@ -48,7 +48,7 @@ struct vertex_main_outputs {
+ float4 unpack4x8snorm_523fb3() {
+   uint arg_0 = 1u;
+   int v = int(arg_0);
+-  float4 res = clamp((float4((int4((v << 24u), (v << 16u), (v << 8u), v) >> (24u).xxxx)) / 127.0f), (-1.0f).xxxx, (1.0f).xxxx);
++  float4 res = clamp((float4((int4(asint((asuint(v) << 24u)), asint((asuint(v) << 16u)), asint((asuint(v) << 8u)), v) >> (24u).xxxx)) / 127.0f), (-1.0f).xxxx, (1.0f).xxxx);
+   return res;
+ }
+ 
+diff --git a/test/tint/builtins/gen/var/unpack4x8snorm/523fb3.wgsl.expected.fxc.hlsl b/test/tint/builtins/gen/var/unpack4x8snorm/523fb3.wgsl.expected.fxc.hlsl
+index 9d7b6f8e2fc96801d7bc0a5fd087dc3c415de50f..f45cb200187cf7470341bc5a372be7780b8d26b5 100644
+--- a/test/tint/builtins/gen/var/unpack4x8snorm/523fb3.wgsl.expected.fxc.hlsl
++++ b/test/tint/builtins/gen/var/unpack4x8snorm/523fb3.wgsl.expected.fxc.hlsl
+@@ -6,7 +6,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ float4 unpack4x8snorm_523fb3() {
+   uint arg_0 = 1u;
+   int v = int(arg_0);
+-  float4 res = clamp((float4((int4((v << 24u), (v << 16u), (v << 8u), v) >> (24u).xxxx)) / 127.0f), (-1.0f).xxxx, (1.0f).xxxx);
++  float4 res = clamp((float4((int4(asint((asuint(v) << 24u)), asint((asuint(v) << 16u)), asint((asuint(v) << 8u)), v) >> (24u).xxxx)) / 127.0f), (-1.0f).xxxx, (1.0f).xxxx);
+   return res;
+ }
+ 
+@@ -22,7 +22,7 @@ RWByteAddressBuffer prevent_dce : register(u0);
+ float4 unpack4x8snorm_523fb3() {
+   uint arg_0 = 1u;
+   int v = int(arg_0);
+-  float4 res = clamp((float4((int4((v << 24u), (v << 16u), (v << 8u), v) >> (24u).xxxx)) / 127.0f), (-1.0f).xxxx, (1.0f).xxxx);
++  float4 res = clamp((float4((int4(asint((asuint(v) << 24u)), asint((asuint(v) << 16u)), asint((asuint(v) << 8u)), v) >> (24u).xxxx)) / 127.0f), (-1.0f).xxxx, (1.0f).xxxx);
+   return res;
+ }
+ 
+@@ -48,7 +48,7 @@ struct vertex_main_outputs {
+ float4 unpack4x8snorm_523fb3() {
+   uint arg_0 = 1u;
+   int v = int(arg_0);
+-  float4 res = clamp((float4((int4((v << 24u), (v << 16u), (v << 8u), v) >> (24u).xxxx)) / 127.0f), (-1.0f).xxxx, (1.0f).xxxx);
++  float4 res = clamp((float4((int4(asint((asuint(v) << 24u)), asint((asuint(v) << 16u)), asint((asuint(v) << 8u)), v) >> (24u).xxxx)) / 127.0f), (-1.0f).xxxx, (1.0f).xxxx);
+   return res;
+ }
+ 
