@@ -1,0 +1,1048 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shahbaz Youssefi <syoussefi@chromium.org>
+Date: Mon, 26 Oct 2026 14:06:08 -0400
+Subject: Vulkan: Fix defined-subresource tracking for 3D textures
+
+Since [1], content tracking for 3D images is done per slice.  A few
+paths were missing this change:
+
+* The transfer path in PBO uploads
+* Host image copy path in client memory uploads
+* Blit-based mipmap generation
+* EXT_copy_image copies
+
+[1]:https://chromium-review.git.corp.google.com/c/angle/angle/+/8446121
+
+This is one case where having strong types would have been immensely
+helpful, but unfortunately the layer vs slice information is very very
+messy.  A much deeper surgery is needed to make the types strong, e.g.
+to make sure depth is never communicated together with width/height (so
+it can be given a different type), ImageIndex tracks slice/depth, etc.
+
+Bug: chromium:568908087
+Bug: chromium:568936354
+Bug: chromium:568938617
+Bug: chromium:577324015
+Change-Id: Ib661bced469d357884bce55dfb276c534344f4ec
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8660998
+Reviewed-by: Charlie Lao <cclao@google.com>
+Auto-Submit: Shahbaz Youssefi <syoussefi@chromium.org>
+Reviewed-by: Amirali Abdolrashidi <abdolrashidi@google.com>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+
+Electron adaptation notes (43-x-y):
+- Depends on the prerequisite "Vulkan: Fix content-defined tracking for 3D images" (https://chromium-review.googlesource.com/c/angle/angle/+/8446121), cherry-picked just before this change.
+- All files: this branch has no gl::OwnerLevel/gl::OwnerLayer strong types; plain gl::LevelIndex/uint32_t are used (srcZ/dstZ passed directly instead of .get()).
+- src/libANGLE/renderer/vulkan/TextureVk.cpp: copyBufferDataToImage on this branch has no |layer| variable (layerIndex is 0 for 3D); added |is3D| from the index type and pass sourceArea.z / sourceArea.depth for 3D images, matching the upstream semantics.
+- src/libANGLE/renderer/vulkan/vk_helpers.cpp: generateMipmapsWithBlit keeps this branch's level count expression (maxLevel.get()); upstream's std::min(...) - baseLevel.get() form comes from an unrelated change not on this branch. Only the layer count was changed to layerCountOrDepth.
+- src/tests/angle_end2end_tests_expectations.txt: conflicting expectation additions dropped (kept ours); new tests in RobustResourceInitTest.cpp, MipmapTest.cpp and TextureTest.cpp kept.
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8671921 (Roll ANGLE from 15d160ac4f94 to 8e1f66fd6676 (4 revisions)); this patch carries the rolled fix commit directly.
+
+diff --git a/src/libANGLE/renderer/vulkan/TextureVk.cpp b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+index 2429801dd2b8cd945f7ae33dfd15a211faa1394d..c806699e39db76fbe4d9f350da9ca2353e3968ac 100644
+--- a/src/libANGLE/renderer/vulkan/TextureVk.cpp
++++ b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+@@ -2813,7 +2813,9 @@ angle::Result TextureVk::copyBufferDataToImage(ContextVk *contextVk,
+ 
+     vk::CommandResources resources;
+     resources.onBufferTransferRead(srcBuffer);
+-    resources.onImageTransferWrite(level, 1, layerIndex, layerCount, mImage->getAspectFlags(),
++    const bool is3D = index.getType() == gl::TextureType::_3D;
++    resources.onImageTransferWrite(level, 1, is3D ? sourceArea.z : layerIndex,
++                                   is3D ? sourceArea.depth : layerCount, mImage->getAspectFlags(),
+                                    mImage);
+ 
+     vk::OutsideRenderPassCommandBuffer *commandBuffer;
+diff --git a/src/libANGLE/renderer/vulkan/UtilsVk.cpp b/src/libANGLE/renderer/vulkan/UtilsVk.cpp
+index 801501fb22e1af1750ba0861baa2c4593c7b2a3f..deeda40d71825ed52e53980f2e93cdddf4242e20 100644
+--- a/src/libANGLE/renderer/vulkan/UtilsVk.cpp
++++ b/src/libANGLE/renderer/vulkan/UtilsVk.cpp
+@@ -3953,9 +3953,8 @@ angle::Result UtilsVk::copyImageBits(ContextVk *contextVk,
+     // Change layouts prior to computation.
+     vk::CommandResources resources;
+     resources.onImageTransferRead(src->getAspectFlags(), src);
+-    resources.onImageTransferWrite(params.dstLevel, 1, isDst3D ? 0 : params.dstOffset[2],
+-                                   isDst3D ? 1 : params.copyExtents[2], VK_IMAGE_ASPECT_COLOR_BIT,
+-                                   dst);
++    resources.onImageTransferWrite(params.dstLevel, 1, params.dstOffset[2], params.copyExtents[2],
++                                   VK_IMAGE_ASPECT_COLOR_BIT, dst);
+ 
+     // srcBuffer is the destination of copyImageToBuffer() below.
+     resources.onBufferTransferWrite(&srcBuffer.get());
+diff --git a/src/libANGLE/renderer/vulkan/vk_helpers.cpp b/src/libANGLE/renderer/vulkan/vk_helpers.cpp
+index 2f92dcf4182070427b688378e65352c3e970e033..4b9c68032c8bbcae9267ca9f1511c8de46ccf37c 100644
+--- a/src/libANGLE/renderer/vulkan/vk_helpers.cpp
++++ b/src/libANGLE/renderer/vulkan/vk_helpers.cpp
+@@ -8044,16 +8044,13 @@ angle::Result ImageHelper::CopyImageSubData(const gl::Context *context,
+         CommandResources resources;
+         if (srcImage == dstImage)
+         {
+-            resources.onImageSelfCopy(srcLevelGL, 1, region.srcSubresource.baseArrayLayer,
+-                                      region.srcSubresource.layerCount, dstLevelGL, 1,
+-                                      region.dstSubresource.baseArrayLayer,
+-                                      region.dstSubresource.layerCount, aspectFlags, srcImage);
++            resources.onImageSelfCopy(srcLevelGL, 1, srcZ, srcDepth, dstLevelGL, 1, dstZ, srcDepth,
++                                      aspectFlags, srcImage);
+         }
+         else
+         {
+             resources.onImageTransferRead(aspectFlags, srcImage);
+-            resources.onImageTransferWrite(dstLevelGL, 1, region.dstSubresource.baseArrayLayer,
+-                                           region.dstSubresource.layerCount, aspectFlags, dstImage);
++            resources.onImageTransferWrite(dstLevelGL, 1, dstZ, srcDepth, aspectFlags, dstImage);
+         }
+ 
+         OutsideRenderPassCommandBuffer *commandBuffer;
+@@ -8106,9 +8103,12 @@ angle::Result ImageHelper::generateMipmapsWithBlit(ContextVk *contextVk,
+ {
+     Renderer *renderer = contextVk->getRenderer();
+ 
++    const uint32_t layerCountOrDepth =
++        mImageType == VK_IMAGE_TYPE_3D ? getLevelExtents(baseLevel + 1).depth : mLayerCount;
++
+     CommandResources resources;
+     gl::LevelIndex baseLevelGL = toGLLevel(baseLevel);
+-    resources.onImageTransferWrite(baseLevelGL + 1, maxLevel.get(), 0, mLayerCount,
++    resources.onImageTransferWrite(baseLevelGL + 1, maxLevel.get(), 0, layerCountOrDepth,
+                                    VK_IMAGE_ASPECT_COLOR_BIT, this);
+ 
+     OutsideRenderPassCommandBuffer *commandBuffer;
+@@ -8767,10 +8767,10 @@ angle::Result ImageHelper::updateSubresourceOnHost(ContextVk *contextVk,
+     // other reasons, which would now be superseded by the data upload.
+     const gl::LevelIndex updateLevelGL(index.getLevelIndex());
+     const uint32_t layerIndex     = index.hasLayer() ? index.getLayerIndex() : 0;
+-    const uint32_t layerCount     = index.getLayerCount();
+     const bool isArray            = gl::IsArrayTextureType(index.getType());
+     const bool is3D               = mImageType == VK_IMAGE_TYPE_3D;
+     const uint32_t baseArrayLayer = isArray || is3D ? offset.z : layerIndex;
++    const uint32_t layerCount     = isArray || is3D ? glExtents.depth : index.getLayerCount();
+     const gl::Box updateBoundingBox =
+         MakeUpdateBoundingBox(offset, glExtents, baseArrayLayer, layerCount);
+     pruneSupersededUpdatesForLevelImpl(contextVk, updateLevelGL, updateBoundingBox,
+diff --git a/src/tests/angle_end2end_tests_expectations.txt b/src/tests/angle_end2end_tests_expectations.txt
+index 5718e714b8daf528379abbc3fa433fde4ce9dba7..0f522cbfde9287155ed753b674da8fab67a438ff 100644
+--- a/src/tests/angle_end2end_tests_expectations.txt
++++ b/src/tests/angle_end2end_tests_expectations.txt
+@@ -924,6 +924,7 @@
+ 40096838 PIXEL6 VULKAN : PixelLocalStorageTest.EarlyFragmentTests/ES3_1_Vulkan_EmulatePixelLocalStorage* = SKIP
+ 448658624 PIXEL6 VULKAN : GLSLTest_ES31.ConstantPrecisionPropagation/* = SKIP
+ 448658624 PIXEL6 VULKAN : GLSLTestLoops.ForContinueInSwitchComplex/* = SKIP
++578080487 PIXEL6 VULKAN : MipmapTestES3.MipmapsForTexture3DBlendAndReadback/* = SKIP
+ // New failures after TP1A.220624.021 upgrade
+ 42266050 PIXEL6 VULKAN : VulkanPerformanceCounterTest_DepthStencilLoadStoreOps.DepthStencilInvalidate/* = SKIP
+ 42266050 PIXEL6 VULKAN : VulkanPerformanceCounterTest_DepthStencilLoadStoreOps.DepthStencilInvalidateAndClear/* = SKIP
+diff --git a/src/tests/gl_tests/MipmapTest.cpp b/src/tests/gl_tests/MipmapTest.cpp
+index 5707d5b7b7698bde87f532215d657ea2579e9593..860f932717d50ae3322469217eb56e44d8dcc86c 100644
+--- a/src/tests/gl_tests/MipmapTest.cpp
++++ b/src/tests/gl_tests/MipmapTest.cpp
+@@ -1665,6 +1665,45 @@ TEST_P(MipmapTestES3, MipmapsForTexture3D)
+     EXPECT_PIXEL_COLOR_EQ(px, py, GLColor::red);
+ }
+ 
++// Creates a mipmapped 3D texture, and calls ANGLE's GenerateMipmap.
++// Verification is done using blend and readback.
++TEST_P(MipmapTestES3, MipmapsForTexture3DBlendAndReadback)
++{
++    constexpr uint32_t kWidth      = 27;
++    constexpr uint32_t kHeight     = 19;
++    constexpr uint32_t kDepth      = 5;
++    constexpr uint32_t kLevelCount = 3;
++
++    glBindTexture(GL_TEXTURE_3D, mTexture);
++    glTexStorage3D(GL_TEXTURE_3D, kLevelCount, GL_RGBA8, kWidth, kHeight, kDepth);
++
++    // Fill the first layer with green
++    const std::vector<GLColor> uploadData(kWidth * kHeight * kDepth, GLColor::green);
++    glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, kWidth, kHeight, kDepth, GL_RGBA, GL_UNSIGNED_BYTE,
++                    uploadData.data());
++
++    glGenerateMipmap(GL_TEXTURE_3D);
++
++    // Verify that every slice is green.
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++
++    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_ONE, GL_ONE);
++
++    for (uint32_t level = 0; level < kLevelCount; ++level)
++    {
++        for (uint32_t slice = 0; slice < (kDepth >> level); ++slice)
++        {
++            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, mTexture, level, slice);
++            drawQuad(drawRed, essl1_shaders::PositionAttrib(), 0.5);
++            EXPECT_PIXEL_RECT_EQ(0, 0, kWidth >> level, kHeight >> level, GLColor::yellow);
++        }
++    }
++    ASSERT_GL_NO_ERROR();
++}
++
+ // Create a 2D array, then immediately redefine it to have fewer layers.  Regression test for a bug
+ // in the Vulkan backend where the old higher-layer-count data upload was not removed.
+ TEST_P(MipmapTestES3, TextureArrayRedefineThenGenerateMipmap)
+diff --git a/src/tests/gl_tests/RobustResourceInitTest.cpp b/src/tests/gl_tests/RobustResourceInitTest.cpp
+index d76f6be7532f4669b709ca78efaf288410d2fb2e..e4104238211eb34ab18d0573edd7f87e4746c1f8 100644
+--- a/src/tests/gl_tests/RobustResourceInitTest.cpp
++++ b/src/tests/gl_tests/RobustResourceInitTest.cpp
+@@ -5352,6 +5352,718 @@ TEST_P(RobustResourceInitTestES3, ImmutableSourceLevelOutsideBaseMaxRange)
+     ASSERT_GL_NO_ERROR();
+ }
+ 
++// Test that invalidating a slice of 3D texture leads to correct robust-init.  Verification is done
++// by sampling.
++TEST_P(RobustResourceInitTestES3, InvalidateSliceOf3DSample)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr uint32_t kWidth  = 17;
++    constexpr uint32_t kHeight = 23;
++    constexpr uint32_t kDepth  = 5;
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_3D, texture);
++    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kWidth, kHeight, kDepth, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 nullptr);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    // Initialize slices 1 and 3
++    const std::vector<GLColor> kSlice1Data(kWidth * kHeight, GLColor::green);
++    const std::vector<GLColor> kSlice3Data(kWidth * kHeight, GLColor::blue);
++
++    glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 1, kWidth, kHeight, 1, GL_RGBA, GL_UNSIGNED_BYTE,
++                    kSlice1Data.data());
++    glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 3, kWidth, kHeight, 1, GL_RGBA, GL_UNSIGNED_BYTE,
++                    kSlice3Data.data());
++
++    // Attach the framebuffer to layer 1 and invalidate it.
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 1);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    ASSERT_GL_NO_ERROR();
++
++    const GLenum kDiscard = GL_COLOR_ATTACHMENT0;
++    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &kDiscard);
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++
++    // Verify all slices; they should all be black except slice 3 that is still blue.
++    constexpr char kVS[] = R"(#version 300 es
++out vec2 texcoord;
++in vec4 position;
++
++void main()
++{
++    gl_Position = vec4(position.xy, 0.0, 1.0);
++    texcoord = (position.xy * 0.5) + 0.5;
++})";
++    constexpr char kFS[] = R"(#version 300 es
++precision highp float;
++uniform highp sampler3D tex3D;
++uniform float slice;
++in vec2 texcoord;
++out vec4 fragColor;
++void main()
++{
++    fragColor = texture(tex3D, vec3(texcoord, slice));
++})";
++    ANGLE_GL_PROGRAM(program, kVS, kFS);
++    glUseProgram(program);
++    const GLint sliceLoc = glGetUniformLocation(program, "slice");
++
++    for (uint32_t slice = 0; slice < kDepth; ++slice)
++    {
++        glUniform1f(sliceLoc, slice * (1.0 / kDepth) + (0.5 / kDepth));
++        drawQuad(program, "position", 0.5f);
++        EXPECT_PIXEL_COLOR_EQ(0, 0, slice == 3 ? kSlice3Data[0] : GLColor::transparentBlack)
++            << slice;
++        ASSERT_GL_NO_ERROR();
++    }
++}
++
++// Test that invalidating a slice of 3D texture leads to correct robust-init.  Verification is done
++// using FBO readback.
++TEST_P(RobustResourceInitTestES3, InvalidateSliceOf3DReadback)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr uint32_t kWidth  = 17;
++    constexpr uint32_t kHeight = 23;
++    constexpr uint32_t kDepth  = 5;
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_3D, texture);
++    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kWidth, kHeight, kDepth, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 nullptr);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    // Initialize slices 1 and 3
++    const std::vector<GLColor> kSlice1Data(kWidth * kHeight, GLColor::green);
++    const std::vector<GLColor> kSlice3Data(kWidth * kHeight, GLColor::blue);
++
++    glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 1, kWidth, kHeight, 1, GL_RGBA, GL_UNSIGNED_BYTE,
++                    kSlice1Data.data());
++    glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 3, kWidth, kHeight, 1, GL_RGBA, GL_UNSIGNED_BYTE,
++                    kSlice3Data.data());
++
++    // Attach the framebuffer to layer 1 and invalidate it.
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 1);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    ASSERT_GL_NO_ERROR();
++
++    const GLenum kDiscard = GL_COLOR_ATTACHMENT0;
++    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &kDiscard);
++
++    for (uint32_t slice = 0; slice < kDepth; ++slice)
++    {
++        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, slice);
++        EXPECT_PIXEL_COLOR_EQ(0, 0, slice == 3 ? kSlice3Data[0] : GLColor::transparentBlack)
++            << slice;
++        ASSERT_GL_NO_ERROR();
++    }
++}
++
++// Test that invalidating a slice of 3D texture leads to correct robust-init.  Verification is done
++// using blend and readback.
++TEST_P(RobustResourceInitTestES3, InvalidateSliceOf3DBlendReadback)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr uint32_t kWidth  = 17;
++    constexpr uint32_t kHeight = 23;
++    constexpr uint32_t kDepth  = 5;
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_3D, texture);
++    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kWidth, kHeight, kDepth, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 nullptr);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    // Initialize slices 1 and 3
++    const std::vector<GLColor> kSlice1Data(kWidth * kHeight, GLColor::green);
++    const std::vector<GLColor> kSlice3Data(kWidth * kHeight, GLColor::blue);
++
++    glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 1, kWidth, kHeight, 1, GL_RGBA, GL_UNSIGNED_BYTE,
++                    kSlice1Data.data());
++    glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 3, kWidth, kHeight, 1, GL_RGBA, GL_UNSIGNED_BYTE,
++                    kSlice3Data.data());
++
++    // Attach the framebuffer to layer 1 and invalidate it.
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 1);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    ASSERT_GL_NO_ERROR();
++
++    const GLenum kDiscard = GL_COLOR_ATTACHMENT0;
++    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &kDiscard);
++
++    // Verify by blending into the slices.  This exercises the robust clear potentially being
++    // applied to a render pass load op.
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_ONE, GL_ONE);
++
++    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++
++    for (uint32_t slice = 0; slice < kDepth; ++slice)
++    {
++        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, slice);
++        drawQuad(drawRed, essl1_shaders::PositionAttrib(), 0.5);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, slice == 3 ? GLColor::magenta : GLColor::red);
++        ASSERT_GL_NO_ERROR();
++    }
++}
++
++// Test that invalidating a layer of 2D array texture leads to correct robust-init.  Verification is
++// done using blend and readback.
++TEST_P(RobustResourceInitTestES3, InvalidateLayerOf2DArrayBlendReadback)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr uint32_t kWidth      = 17;
++    constexpr uint32_t kHeight     = 23;
++    constexpr uint32_t kLayerCount = 5;
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
++    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, kWidth, kHeight, kLayerCount, 0, GL_RGBA,
++                 GL_UNSIGNED_BYTE, nullptr);
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    // Initialize layers 1 and 3
++    const std::vector<GLColor> kLayer1Data(kWidth * kHeight, GLColor::green);
++    const std::vector<GLColor> kLayer3Data(kWidth * kHeight, GLColor::blue);
++
++    glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 1, kWidth, kHeight, 1, GL_RGBA, GL_UNSIGNED_BYTE,
++                    kLayer1Data.data());
++    glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 3, kWidth, kHeight, 1, GL_RGBA, GL_UNSIGNED_BYTE,
++                    kLayer3Data.data());
++
++    // Attach the framebuffer to layer 1 and invalidate it.
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 1);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    ASSERT_GL_NO_ERROR();
++
++    const GLenum kDiscard = GL_COLOR_ATTACHMENT0;
++    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &kDiscard);
++
++    // Verify by blending into the layers.  This exercises the robust clear potentially being
++    // applied to a render pass load op.
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_ONE, GL_ONE);
++
++    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++
++    for (uint32_t layer = 0; layer < kLayerCount; ++layer)
++    {
++        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, layer);
++        drawQuad(drawRed, essl1_shaders::PositionAttrib(), 0.5);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, layer == 3 ? GLColor::magenta : GLColor::red);
++        ASSERT_GL_NO_ERROR();
++    }
++}
++
++// Test that rendering to a new 3D texture at a non-zero slice correctly clears the texture.
++// Verification is done by sampling.
++TEST_P(RobustResourceInitTestES3, DrawToSliceOf3DSample)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr uint32_t kWidth  = 17;
++    constexpr uint32_t kHeight = 23;
++    constexpr uint32_t kDepth  = 5;
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_3D, texture);
++    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kWidth, kHeight, kDepth, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 nullptr);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    // Partial draw to slice 1
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 1);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    ASSERT_GL_NO_ERROR();
++
++    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++    glEnable(GL_SCISSOR_TEST);
++    glScissor(0, 0, 1, 1);
++    drawQuad(drawRed, essl1_shaders::PositionAttrib(), 0.5);
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++
++    // Verify all slices; they should all be black except 1 pixel in slice 1 that is red.
++    constexpr char kVS[] = R"(#version 300 es
++out vec2 texcoord;
++in vec4 position;
++
++void main()
++{
++    gl_Position = vec4(position.xy, 0.0, 1.0);
++    texcoord = (position.xy * 0.5) + 0.5;
++})";
++    constexpr char kFS[] = R"(#version 300 es
++precision highp float;
++uniform highp sampler3D tex3D;
++uniform float slice;
++in vec2 texcoord;
++out vec4 fragColor;
++void main()
++{
++    fragColor = texture(tex3D, vec3(texcoord, slice));
++})";
++    ANGLE_GL_PROGRAM(program, kVS, kFS);
++    glUseProgram(program);
++    const GLint sliceLoc = glGetUniformLocation(program, "slice");
++
++    for (uint32_t slice = 0; slice < kDepth; ++slice)
++    {
++        glUniform1f(sliceLoc, slice * (1.0 / kDepth) + (0.5 / kDepth));
++        drawQuad(program, "position", 0.5f);
++        if (slice == 1)
++        {
++            EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
++            EXPECT_PIXEL_RECT_EQ(1, 0, kWidth - 1, kHeight, GLColor::transparentBlack);
++        }
++        else
++        {
++            EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::transparentBlack);
++        }
++        ASSERT_GL_NO_ERROR();
++    }
++}
++
++// Test that rendering to a new 3D texture at a non-zero slice correctly clears the texture.
++// Verification is done using readback.
++TEST_P(RobustResourceInitTestES3, DrawToSliceOf3DReadback)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr uint32_t kWidth  = 17;
++    constexpr uint32_t kHeight = 23;
++    constexpr uint32_t kDepth  = 5;
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_3D, texture);
++    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kWidth, kHeight, kDepth, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 nullptr);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    // Partial draw to slice 1
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 1);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    ASSERT_GL_NO_ERROR();
++
++    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++    glEnable(GL_SCISSOR_TEST);
++    glScissor(0, 0, 1, 1);
++    drawQuad(drawRed, essl1_shaders::PositionAttrib(), 0.5);
++
++    for (uint32_t slice = 0; slice < kDepth; ++slice)
++    {
++        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, slice);
++        if (slice == 1)
++        {
++            EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
++            EXPECT_PIXEL_RECT_EQ(1, 0, kWidth - 1, kHeight, GLColor::transparentBlack);
++        }
++        else
++        {
++            EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::transparentBlack);
++        }
++        ASSERT_GL_NO_ERROR();
++    }
++}
++
++// Test that rendering to a new 3D texture at a non-zero slice correctly clears the texture.
++// Verification is done using blend and readback.
++TEST_P(RobustResourceInitTestES3, DrawToSliceOf3DBlendReadback)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr uint32_t kWidth  = 17;
++    constexpr uint32_t kHeight = 23;
++    constexpr uint32_t kDepth  = 5;
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_3D, texture);
++    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kWidth, kHeight, kDepth, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 nullptr);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    // Partial draw to slice 1
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 1);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    ASSERT_GL_NO_ERROR();
++
++    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++    glEnable(GL_SCISSOR_TEST);
++    glScissor(0, 0, 1, 1);
++    drawQuad(drawRed, essl1_shaders::PositionAttrib(), 0.5);
++
++    // Verify by blending into the slices.  This exercises the robust clear potentially being
++    // applied to a render pass load op.
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_ONE, GL_ONE);
++    glDisable(GL_SCISSOR_TEST);
++
++    ANGLE_GL_PROGRAM(drawGreen, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
++
++    for (uint32_t slice = 0; slice < kDepth; ++slice)
++    {
++        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, slice);
++        drawQuad(drawGreen, essl1_shaders::PositionAttrib(), 0.5);
++        if (slice == 1)
++        {
++            EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
++            EXPECT_PIXEL_RECT_EQ(1, 0, kWidth - 1, kHeight, GLColor::green);
++        }
++        else
++        {
++            EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::green);
++        }
++        ASSERT_GL_NO_ERROR();
++    }
++}
++
++// Test that clearing a 3D slice and then invalidating _another_ attachment correctly clears the 3D
++// texture.  Verification is done using readback.
++TEST_P(RobustResourceInitTestES3, ClearSliceOf3DInvalidateAnotherAttachmentReadback)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr uint32_t kWidth  = 17;
++    constexpr uint32_t kHeight = 23;
++    constexpr uint32_t kDepth  = 5;
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_3D, texture);
++    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kWidth, kHeight, kDepth, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 nullptr);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    // Clear slice 1
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, 1);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    ASSERT_GL_NO_ERROR();
++
++    glClearColor(1, 0, 0, 1);
++    glClear(GL_COLOR_BUFFER_BIT);
++
++    // Attach a second attachment and invalidate it.
++    GLTexture toInvalidate;
++    glBindTexture(GL_TEXTURE_3D, toInvalidate);
++    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kWidth, kHeight, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 nullptr);
++    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, toInvalidate, 0, 0);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    ASSERT_GL_NO_ERROR();
++
++    const GLenum kDiscard = GL_COLOR_ATTACHMENT1;
++    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &kDiscard);
++
++    glReadBuffer(GL_COLOR_ATTACHMENT0);
++    for (uint32_t slice = 0; slice < kDepth; ++slice)
++    {
++        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0, slice);
++        if (slice == 1)
++        {
++            EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::red);
++        }
++        else
++        {
++            EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::transparentBlack);
++        }
++    }
++
++    glReadBuffer(GL_COLOR_ATTACHMENT1);
++    EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::transparentBlack);
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test that after PBO upload to a non-zero 3D texture slice, the other slices are cleared.
++// An immutable texture is used and the PBO format is compatible, such that a fast copy path can be
++// taken in the backends.
++// Verification is done using readback.
++TEST_P(RobustResourceInitTestES3, PBOUploadToNonZeroSliceReadback)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr uint32_t kWidth      = 17;
++    constexpr uint32_t kHeight     = 23;
++    constexpr uint32_t kDepth      = 7;
++    constexpr uint32_t kLevelCount = 3;
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_3D, texture);
++    glTexStorage3D(GL_TEXTURE_3D, kLevelCount, GL_RGBA8, kWidth, kHeight, kDepth);
++
++    const std::vector<GLColor> uploadData(kWidth * kHeight, GLColor::green);
++    GLBuffer buffer;
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buffer);
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, uploadData.size() * sizeof(uploadData[0]),
++                 uploadData.data(), GL_STATIC_DRAW);
++    EXPECT_GL_NO_ERROR();
++
++    // Upload to mip 1, slice 2.
++    constexpr uint32_t kUploadLevel = 1;
++    constexpr uint32_t kUploadSlice = 2;
++    glTexSubImage3D(GL_TEXTURE_3D, kUploadLevel, 0, 0, kUploadSlice, kWidth >> kUploadLevel,
++                    kHeight >> kUploadLevel, 1, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++    // Verify that every slice is cleared to black except the one that is uploaded to.
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    for (uint32_t level = 0; level < kLevelCount; ++level)
++    {
++        for (uint32_t slice = 0; slice < (kDepth >> level); ++slice)
++        {
++            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, level, slice);
++            EXPECT_PIXEL_RECT_EQ(0, 0, kWidth >> level, kHeight >> level,
++                                 level == kUploadLevel && slice == kUploadSlice
++                                     ? uploadData[0]
++                                     : GLColor::transparentBlack);
++        }
++    }
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test that after PBO upload to a non-zero 3D texture slice, the other slices are cleared.
++// An immutable texture is used and the PBO format is compatible, such that a fast copy path can be
++// taken in the backends.
++// Verification is done using blend and readback.
++TEST_P(RobustResourceInitTestES3, PBOUploadToNonZeroSliceBlendReadback)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr uint32_t kWidth      = 17;
++    constexpr uint32_t kHeight     = 23;
++    constexpr uint32_t kDepth      = 7;
++    constexpr uint32_t kLevelCount = 3;
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_3D, texture);
++    glTexStorage3D(GL_TEXTURE_3D, kLevelCount, GL_RGBA8, kWidth, kHeight, kDepth);
++
++    const std::vector<GLColor> uploadData(kWidth * kHeight, GLColor::green);
++    GLBuffer buffer;
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buffer);
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, uploadData.size() * sizeof(uploadData[0]),
++                 uploadData.data(), GL_STATIC_DRAW);
++    EXPECT_GL_NO_ERROR();
++
++    // Upload to mip 1, slice 2.
++    constexpr uint32_t kUploadLevel = 1;
++    constexpr uint32_t kUploadSlice = 2;
++    glTexSubImage3D(GL_TEXTURE_3D, kUploadLevel, 0, 0, kUploadSlice, kWidth >> kUploadLevel,
++                    kHeight >> kUploadLevel, 1, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++    // Verify that every slice is cleared to black except the one that is uploaded to.
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++
++    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_ONE, GL_ONE);
++
++    for (uint32_t level = 0; level < kLevelCount; ++level)
++    {
++        for (uint32_t slice = 0; slice < (kDepth >> level); ++slice)
++        {
++            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, level, slice);
++            drawQuad(drawRed, essl1_shaders::PositionAttrib(), 0.5);
++            if (level == kUploadLevel && slice == kUploadSlice)
++            {
++                EXPECT_PIXEL_RECT_EQ(0, 0, kWidth >> level, kHeight >> level, GLColor::yellow);
++            }
++            else
++            {
++                EXPECT_PIXEL_RECT_EQ(0, 0, kWidth >> level, kHeight >> level, GLColor::red);
++            }
++        }
++    }
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test that after PBO upload to a whole level of a 3D texture, the other levels are cleared and the
++// defined-subresource tracking is correctly.
++// An immutable texture is used and the PBO format is compatible, such that a fast copy path can be
++// taken in the backends.
++// Verification is done using blend and readback.
++TEST_P(RobustResourceInitTestES3, PBOUploadToWholeLevelBlendReadback)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr uint32_t kWidth      = 17;
++    constexpr uint32_t kHeight     = 23;
++    constexpr uint32_t kDepth      = 7;
++    constexpr uint32_t kLevelCount = 3;
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_3D, texture);
++    glTexStorage3D(GL_TEXTURE_3D, kLevelCount, GL_RGBA8, kWidth, kHeight, kDepth);
++
++    const std::vector<GLColor> uploadData(kWidth * kHeight * kDepth, GLColor::green);
++    GLBuffer buffer;
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buffer);
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, uploadData.size() * sizeof(uploadData[0]),
++                 uploadData.data(), GL_STATIC_DRAW);
++    EXPECT_GL_NO_ERROR();
++
++    // Upload to mip 1.
++    constexpr uint32_t kUploadLevel = 1;
++    glTexSubImage3D(GL_TEXTURE_3D, kUploadLevel, 0, 0, 0, kWidth >> kUploadLevel,
++                    kHeight >> kUploadLevel, kDepth >> kUploadLevel, GL_RGBA, GL_UNSIGNED_BYTE,
++                    nullptr);
++
++    // Verify that every slice is cleared to black except the ones that are uploaded to.
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++
++    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_ONE, GL_ONE);
++
++    for (uint32_t level = 0; level < kLevelCount; ++level)
++    {
++        for (uint32_t slice = 0; slice < (kDepth >> level); ++slice)
++        {
++            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, level, slice);
++            drawQuad(drawRed, essl1_shaders::PositionAttrib(), 0.5);
++            if (level == kUploadLevel)
++            {
++                EXPECT_PIXEL_RECT_EQ(0, 0, kWidth >> level, kHeight >> level, GLColor::yellow);
++            }
++            else
++            {
++                EXPECT_PIXEL_RECT_EQ(0, 0, kWidth >> level, kHeight >> level, GLColor::red);
++            }
++        }
++    }
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test that after upload to a non-zero 3D texture slice, the other slices are cleared.
++// An immutable texture is used, such that a fast copy path can be taken in the backends.
++// Verification is done using blend and readback.
++TEST_P(RobustResourceInitTestES3, UploadToNonZeroSliceBlendReadback)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr uint32_t kWidth      = 17;
++    constexpr uint32_t kHeight     = 23;
++    constexpr uint32_t kDepth      = 7;
++    constexpr uint32_t kLevelCount = 3;
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_3D, texture);
++    glTexStorage3D(GL_TEXTURE_3D, kLevelCount, GL_RGBA8, kWidth, kHeight, kDepth);
++
++    // Upload to mip 1, slice 2.
++    constexpr uint32_t kUploadLevel = 1;
++    constexpr uint32_t kUploadSlice = 2;
++    const std::vector<GLColor> uploadData(kWidth * kHeight, GLColor::green);
++    glTexSubImage3D(GL_TEXTURE_3D, kUploadLevel, 0, 0, kUploadSlice, kWidth >> kUploadLevel,
++                    kHeight >> kUploadLevel, 1, GL_RGBA, GL_UNSIGNED_BYTE, uploadData.data());
++
++    // Verify that every slice is cleared to black except the one that is uploaded to.
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++
++    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_ONE, GL_ONE);
++
++    for (uint32_t level = 0; level < kLevelCount; ++level)
++    {
++        for (uint32_t slice = 0; slice < (kDepth >> level); ++slice)
++        {
++            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, level, slice);
++            drawQuad(drawRed, essl1_shaders::PositionAttrib(), 0.5);
++            if (level == kUploadLevel && slice == kUploadSlice)
++            {
++                EXPECT_PIXEL_RECT_EQ(0, 0, kWidth >> level, kHeight >> level, GLColor::yellow);
++            }
++            else
++            {
++                EXPECT_PIXEL_RECT_EQ(0, 0, kWidth >> level, kHeight >> level, GLColor::red);
++            }
++        }
++    }
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test that after upload to a whole level of a 3D texture, the other levels are cleared and the
++// defined-subresource tracking is correctly.
++// An immutable texture is used, such that a fast copy path can be
++// taken in the backends.
++// Verification is done using blend and readback.
++TEST_P(RobustResourceInitTestES3, UploadToWholeLevelBlendReadback)
++{
++    ANGLE_SKIP_TEST_IF(!hasGLExtension());
++
++    constexpr uint32_t kWidth      = 17;
++    constexpr uint32_t kHeight     = 23;
++    constexpr uint32_t kDepth      = 7;
++    constexpr uint32_t kLevelCount = 3;
++
++    GLTexture texture;
++    glBindTexture(GL_TEXTURE_3D, texture);
++    glTexStorage3D(GL_TEXTURE_3D, kLevelCount, GL_RGBA8, kWidth, kHeight, kDepth);
++
++    // Upload to mip 1.
++    constexpr uint32_t kUploadLevel = 1;
++    const std::vector<GLColor> uploadData(kWidth * kHeight * kDepth, GLColor::green);
++    glTexSubImage3D(GL_TEXTURE_3D, kUploadLevel, 0, 0, 0, kWidth >> kUploadLevel,
++                    kHeight >> kUploadLevel, kDepth >> kUploadLevel, GL_RGBA, GL_UNSIGNED_BYTE,
++                    uploadData.data());
++
++    // Verify that every slice is cleared to black except the ones that are uploaded to.
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++
++    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_ONE, GL_ONE);
++
++    for (uint32_t level = 0; level < kLevelCount; ++level)
++    {
++        for (uint32_t slice = 0; slice < (kDepth >> level); ++slice)
++        {
++            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, level, slice);
++            drawQuad(drawRed, essl1_shaders::PositionAttrib(), 0.5);
++            if (level == kUploadLevel)
++            {
++                EXPECT_PIXEL_RECT_EQ(0, 0, kWidth >> level, kHeight >> level, GLColor::yellow);
++            }
++            else
++            {
++                EXPECT_PIXEL_RECT_EQ(0, 0, kWidth >> level, kHeight >> level, GLColor::red);
++            }
++        }
++    }
++    ASSERT_GL_NO_ERROR();
++}
++
+ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
+     RobustResourceInitTest,
+     ES3_METAL().enable(Feature::EmulateDontCareLoadWithRandomClear),
+diff --git a/src/tests/gl_tests/TextureTest.cpp b/src/tests/gl_tests/TextureTest.cpp
+index b2f24b194d25dc4a37d06ef2a3bdb010f0826a13..7679b200b912df798b5c62da3cb0de9fb68a373a 100644
+--- a/src/tests/gl_tests/TextureTest.cpp
++++ b/src/tests/gl_tests/TextureTest.cpp
+@@ -21235,6 +21235,137 @@ TEST_P(CopyImageTestES31, CubeMapCopyImageSubData)
+     ASSERT_GL_NO_ERROR();
+ }
+ 
++// Verify that copies to 3D textures work.
++// Verification is done using blend and readback.
++TEST_P(CopyImageTestES31, Texture3DBlendAndReadback)
++{
++    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_copy_image"));
++
++    // The src texture.  Copy is done from mip 1, slices 4 and 5.
++    constexpr uint32_t kSrcWidth  = 101;
++    constexpr uint32_t kSrcHeight = 99;
++    constexpr uint32_t kSrcDepth  = 17;
++    constexpr uint32_t kSrcLevels = 4;
++    std::vector<GLColor> pixelsBlue(kSrcWidth * kSrcHeight, GLColor::blue);
++    std::vector<GLColor> pixelsGreen(kSrcWidth * kSrcHeight, GLColor::green);
++
++    constexpr uint32_t kSrcCopyLevel   = 1;
++    constexpr uint32_t kSrcCopySlice   = 4;
++    constexpr uint32_t kCopySliceCount = 2;
++
++    GLTexture src;
++    glBindTexture(GL_TEXTURE_3D, src);
++    glTexStorage3D(GL_TEXTURE_3D, kSrcLevels, GL_RGBA8, kSrcWidth, kSrcHeight, kSrcDepth);
++    for (uint32_t slice = 0; slice < kCopySliceCount; ++slice)
++    {
++        glTexSubImage3D(GL_TEXTURE_3D, kSrcCopyLevel, 0, 0, kSrcCopySlice + slice,
++                        kSrcWidth >> kSrcCopyLevel, kSrcHeight >> kSrcCopyLevel, 1, GL_RGBA,
++                        GL_UNSIGNED_BYTE, slice == 0 ? pixelsBlue.data() : pixelsGreen.data());
++    }
++    ASSERT_GL_NO_ERROR();
++
++    // The dst texture.  Copy is done to mip 2, slices 3 and 4.
++    constexpr uint32_t kWidth      = 27;
++    constexpr uint32_t kHeight     = 19;
++    constexpr uint32_t kDepth      = 25;
++    constexpr uint32_t kLevelCount = 5;
++
++    GLTexture dst;
++    glBindTexture(GL_TEXTURE_3D, dst);
++    glTexStorage3D(GL_TEXTURE_3D, kLevelCount, GL_RGBA8, kWidth, kHeight, kDepth);
++
++    constexpr uint32_t kCopyLevel = 2;
++    constexpr uint32_t kCopySlice = 3;
++
++    glCopyImageSubDataEXT(src, GL_TEXTURE_3D, kSrcCopyLevel, 0, 0, kSrcCopySlice, dst,
++                          GL_TEXTURE_3D, kCopyLevel, 0, 0, kCopySlice, kWidth >> kCopyLevel,
++                          kHeight >> kCopyLevel, kCopySliceCount);
++
++    // Verify the copied slices
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++
++    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_ONE, GL_ONE);
++
++    for (uint32_t slice = 0; slice < kCopySliceCount; ++slice)
++    {
++        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, dst, kCopyLevel,
++                                  kCopySlice + slice);
++        drawQuad(drawRed, essl1_shaders::PositionAttrib(), 0.5);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kWidth >> kCopyLevel, kHeight >> kCopyLevel,
++                             slice == 0 ? GLColor::magenta : GLColor::yellow);
++    }
++    ASSERT_GL_NO_ERROR();
++}
++
++// Verify that copies to 3D textures work when the src and dst formats are different and one format
++// might be emulated.
++// Verification is done using blend and readback.
++TEST_P(CopyImageTestES31, Texture3DEmulatedAlphaBlendAndReadback)
++{
++    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_copy_image"));
++
++    // The src texture.  Copy is done from mip 1, slices 4 and 5.
++    constexpr uint32_t kSrcWidth  = 102;
++    constexpr uint32_t kSrcHeight = 99;
++    constexpr uint32_t kSrcDepth  = 17;
++    constexpr uint32_t kSrcLevels = 4;
++    std::vector<GLColorRGB> pixelsBlue(kSrcWidth * kSrcHeight, GLColorRGB::blue);
++    std::vector<GLColorRGB> pixelsGreen(kSrcWidth * kSrcHeight, GLColorRGB::green);
++
++    constexpr uint32_t kSrcCopyLevel   = 1;
++    constexpr uint32_t kSrcCopySlice   = 4;
++    constexpr uint32_t kCopySliceCount = 2;
++
++    GLTexture src;
++    glBindTexture(GL_TEXTURE_3D, src);
++    glTexStorage3D(GL_TEXTURE_3D, kSrcLevels, GL_RGB8UI, kSrcWidth, kSrcHeight, kSrcDepth);
++    for (uint32_t slice = 0; slice < kCopySliceCount; ++slice)
++    {
++        glTexSubImage3D(GL_TEXTURE_3D, kSrcCopyLevel, 0, 0, kSrcCopySlice + slice,
++                        kSrcWidth >> kSrcCopyLevel, kSrcHeight >> kSrcCopyLevel, 1, GL_RGB_INTEGER,
++                        GL_UNSIGNED_BYTE, slice == 0 ? pixelsBlue.data() : pixelsGreen.data());
++    }
++    ASSERT_GL_NO_ERROR();
++
++    // The dst texture.  Copy is done to mip 2, slices 3 and 4.
++    constexpr uint32_t kWidth      = 27;
++    constexpr uint32_t kHeight     = 19;
++    constexpr uint32_t kDepth      = 25;
++    constexpr uint32_t kLevelCount = 5;
++
++    GLTexture dst;
++    glBindTexture(GL_TEXTURE_3D, dst);
++    glTexStorage3D(GL_TEXTURE_3D, kLevelCount, GL_RGB8, kWidth, kHeight, kDepth);
++
++    constexpr uint32_t kCopyLevel = 2;
++    constexpr uint32_t kCopySlice = 3;
++
++    glCopyImageSubDataEXT(src, GL_TEXTURE_3D, kSrcCopyLevel, 0, 0, kSrcCopySlice, dst,
++                          GL_TEXTURE_3D, kCopyLevel, 0, 0, kCopySlice, kWidth >> kCopyLevel,
++                          kHeight >> kCopyLevel, kCopySliceCount);
++
++    // Verify the copied slices
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++
++    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_ONE, GL_ONE);
++
++    for (uint32_t slice = 0; slice < kCopySliceCount; ++slice)
++    {
++        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, dst, kCopyLevel,
++                                  kCopySlice + slice);
++        drawQuad(drawRed, essl1_shaders::PositionAttrib(), 0.5);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kWidth >> kCopyLevel, kHeight >> kCopyLevel,
++                             slice == 0 ? GLColor::magenta : GLColor::yellow);
++    }
++    ASSERT_GL_NO_ERROR();
++}
++
+ // Verify that copies between texture layers works, including when there is a read after write in a
+ // level/layer.
+ TEST_P(CopyImageTestES31, ArraySelfCopyImageSubDataWithReadAfterWrite)

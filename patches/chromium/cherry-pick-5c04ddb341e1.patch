@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Le Hoang Quyen <lehoangquyen@chromium.org>
+Date: Sat, 31 Oct 2026 01:29:14 -0700
+Subject: gpu: Disallow SHARED_IMAGE_USAGE_MIPMAP from client requests
+
+Move SHARED_IMAGE_USAGE_MIPMAP to service-side-only usages (after
+LAST_CLIENT_USAGE), as it is only used on the GPU side by Viz's
+SkiaRenderer for render pass backings. Also validate
+IsValidClientUsage() in SharedImageStub so invalid or service-only
+client usages are rejected over IPC.
+
+Bug: 574216398
+Change-Id: Ib4d89fb13a33a01ff04f0a46f60427f003be01c0
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8689167
+Commit-Queue: Quyen Le <lehoangquyen@google.com>
+Reviewed-by: Kyle Charbonneau <kylechar@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1732216}
+
+Electron adaptation notes (43-x-y):
+- gpu/ipc/service/shared_image_stub.cc: this branch has no IsSupportedFormat() helper (the format check is still inline in CreateSharedImage() and absent from OnCreateSharedImage()/OnCreateSharedImageWithData()). Added a minimal ValidateClientInfo() that performs only the gpu::IsValidClientUsage() check and invoked it at the same three call sites as upstream (OnCreateSharedImage, OnCreateSharedImageWithData, CreateSharedImage), leaving the existing inline format check untouched.
+
+diff --git a/gpu/command_buffer/common/shared_image_usage.h b/gpu/command_buffer/common/shared_image_usage.h
+index 44fa38a9dea873d1e7c80726f0bc9a5df96958f0..30754e86575b2cd1b93cf3fb7c137084aa8d8f6a 100644
+--- a/gpu/command_buffer/common/shared_image_usage.h
++++ b/gpu/command_buffer/common/shared_image_usage.h
+@@ -42,8 +42,7 @@ enum SharedImageUsage : uint32_t {
+   // CVPixelBuffer's IOSurface. Because of this backing, IOSurfaceIsInUse will
+   // always return true.
+   SHARED_IMAGE_USAGE_MACOS_VIDEO_TOOLBOX = 1 << 9,
+-  // Image will be used with mipmap enabled.
+-  SHARED_IMAGE_USAGE_MIPMAP = 1 << 10,
++  // 1 << 10 is unused and available.
+   // Image will be used for CPU Writes by client. Normally write usage also
+   // implies read. Hence adding ONLY tag to clarify that its write only in this
+   // case.
+@@ -122,7 +121,11 @@ enum SharedImageUsage : uint32_t {
+   // image.
+   SHARED_IMAGE_USAGE_CPU_UPLOAD = 1u << 29,
+ 
+-  LAST_SHARED_IMAGE_USAGE = SHARED_IMAGE_USAGE_CPU_UPLOAD
++  // Image will be used with mipmap enabled. Currently only used by Viz for
++  // render passes.
++  SHARED_IMAGE_USAGE_MIPMAP = 1u << 30,
++
++  LAST_SHARED_IMAGE_USAGE = SHARED_IMAGE_USAGE_MIPMAP
+ };
+ 
+ class GPU_COMMAND_BUFFER_COMMON_EXPORT SharedImageUsageSet {
+diff --git a/gpu/ipc/service/gpu_channel_unittest.cc b/gpu/ipc/service/gpu_channel_unittest.cc
+index f505418ef776fd4eb2796d909dd5a02f45ea2749..ae598f614bc31fa6622f620b8d76001fe682a8e1 100644
+--- a/gpu/ipc/service/gpu_channel_unittest.cc
++++ b/gpu/ipc/service/gpu_channel_unittest.cc
+@@ -9,10 +9,13 @@
+ #include "base/run_loop.h"
+ #include "base/test/test_simple_task_runner.h"
+ #include "build/build_config.h"
++#include "gpu/command_buffer/common/mailbox.h"
++#include "gpu/command_buffer/common/shared_image_usage.h"
+ #include "gpu/ipc/common/command_buffer_id.h"
+ #include "gpu/ipc/common/gpu_channel.mojom.h"
+ #include "gpu/ipc/service/gpu_channel_manager.h"
+ #include "gpu/ipc/service/gpu_channel_test_common.h"
++#include "gpu/ipc/service/shared_image_stub.h"
+ #include "ipc/constants.mojom.h"
+ 
+ namespace gpu {
+@@ -48,6 +51,33 @@ TEST_F(GpuChannelTest, CreateOffscreenCommandBuffer) {
+   EXPECT_TRUE(stub);
+ }
+ 
++TEST_F(GpuChannelTest, CreateSharedImageWithMipmapRejected) {
++  int32_t kClientId = 1;
++  GpuChannel* channel = CreateChannel(kClientId, false);
++  ASSERT_TRUE(channel);
++  ASSERT_TRUE(channel->shared_image_stub());
++
++  auto params = mojom::CreateSharedImageParams::New();
++  params->mailbox = Mailbox::Generate();
++  params->si_info = mojom::SharedImageInfo::New();
++  params->si_info->meta.format = viz::SinglePlaneFormat::kRGBA_8888;
++  params->si_info->meta.size = gfx::Size(64, 64);
++  params->si_info->meta.color_space = gfx::ColorSpace::CreateSRGB();
++  params->si_info->meta.surface_origin = kTopLeft_GrSurfaceOrigin;
++  params->si_info->meta.alpha_type = kPremul_SkAlphaType;
++  params->si_info->meta.usage = SHARED_IMAGE_USAGE_RASTER_READ |
++                                SHARED_IMAGE_USAGE_RASTER_WRITE |
++                                SHARED_IMAGE_USAGE_MIPMAP;
++
++  channel->shared_image_stub()->ExecuteDeferredRequest(
++      mojom::DeferredSharedImageRequest::NewCreateSharedImage(
++          std::move(params)));
++
++  // Rejecting SHARED_IMAGE_USAGE_MIPMAP from a client triggers OnError(),
++  // which stops and removes the channel.
++  EXPECT_FALSE(channel_manager()->LookupChannel(kClientId));
++}
++
+ class GpuChannelExitForContextLostTest : public GpuChannelTestCommon {
+  public:
+   GpuChannelExitForContextLostTest()
+diff --git a/gpu/ipc/service/shared_image_stub.cc b/gpu/ipc/service/shared_image_stub.cc
+index 6667639301072725e1d631dea68431b9fa28d822..effde1e0c1b6cf2cc056889dba5a3ea3eb6af0eb 100644
+--- a/gpu/ipc/service/shared_image_stub.cc
++++ b/gpu/ipc/service/shared_image_stub.cc
+@@ -40,6 +40,16 @@ namespace {
+ constexpr char kSICreationFailureError[] =
+     "SharedImageStub: Unable to create shared image";
+ 
++bool ValidateClientInfo(const gpu::SharedImageMetadata& info) {
++  if (!gpu::IsValidClientUsage(info.usage)) {
++    LOG(ERROR) << "SharedImageStub: Invalid client usage: "
++               << static_cast<uint32_t>(info.usage);
++    return false;
++  }
++
++  return true;
++}
++
+ }  // namespace
+ 
+ namespace gpu {
+@@ -211,6 +221,11 @@ void SharedImageStub::OnCreateSharedImage(
+   TRACE_EVENT2("gpu", "SharedImageStub::OnCreateSharedImage", "width",
+                params->si_info->meta.size.width(), "height",
+                params->si_info->meta.size.height());
++  if (!ValidateClientInfo(params->si_info->meta)) {
++    OnError();
++    return;
++  }
++
+   bool needs_gl = HasGLES2ReadOrWriteUsage(params->si_info->meta.usage);
+   if (!MakeContextCurrent(needs_gl)) {
+     OnError();
+@@ -235,6 +250,10 @@ void SharedImageStub::OnCreateSharedImageWithData(
+                params->si_info->meta.size.height());
+ 
+   auto& metadata = params->si_info->meta;
++  if (!ValidateClientInfo(metadata)) {
++    OnError();
++    return;
++  }
+ 
+   bool needs_gl = HasGLES2ReadOrWriteUsage(metadata.usage);
+   if (!MakeContextCurrent(needs_gl)) {
+@@ -343,6 +362,10 @@ bool SharedImageStub::CreateSharedImage(
+     return false;
+   }
+ #endif
++  if (!ValidateClientInfo(info)) {
++    OnError();
++    return false;
++  }
+ 
+   bool needs_gl = HasGLES2ReadOrWriteUsage(info.usage);
+   if (!MakeContextCurrent(needs_gl)) {

@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Harrison <rharrison@chromium.org>
+Date: Wed, 26 Aug 2026 10:04:20 -0700
+Subject: [val] Restrict size on instruction operands
+
+Electron adaptation notes (43-x-y):
+- src/tint/lang/core/ir/structural_validator.cc: file does not exist on this
+  branch (the validator was not yet split into structural/functional files);
+  the CheckOperand() size-check hunk was ported verbatim into
+  Validator::CheckOperand() in src/tint/lang/core/ir/validator.cc at the same
+  position (after the "operand is not alive" check).
+
+diff --git a/src/tint/lang/core/ir/validator.cc b/src/tint/lang/core/ir/validator.cc
+index 6fb0942f5125c1944e32db2f33eb3d37459c6c94..67cf8cb9b265a99a93c60ec9b0007b569e34699e 100644
+--- a/src/tint/lang/core/ir/validator.cc
++++ b/src/tint/lang/core/ir/validator.cc
+@@ -2077,6 +2077,15 @@ bool Validator::CheckOperand(const Instruction* inst, size_t idx) {
+         return false;
+     }
+ 
++    if (operand->Type() && !operand->Type()->Is<core::type::MemoryView>()) {
++        if (operand->Type()->Size() > tint::internal_limits::kMaxTemporaryStorageSize) {
++            AddError(inst, idx) << "operand size (" << operand->Type()->Size()
++                                << ") exceeds maximum allowed ("
++                                << tint::internal_limits::kMaxTemporaryStorageSize << ")";
++            return false;
++        }
++    }
++
+     if (DAWN_UNLIKELY(operand->Is<Constant>() &&
+                       operand->Type()->Is<core::type::SubgroupMatrix>())) {
+         AddError(inst, idx) << "subgroup_matrix values cannot be constant";
+diff --git a/src/tint/lang/core/ir/validator_value_test.cc b/src/tint/lang/core/ir/validator_value_test.cc
+index c4d9617018c3bbe7ee43ac9de37bbef18a1ea942..6080cbd35ebe5dd9905846263a5af5fa39b9b580 100644
+--- a/src/tint/lang/core/ir/validator_value_test.cc
++++ b/src/tint/lang/core/ir/validator_value_test.cc
+@@ -1359,6 +1359,62 @@ TEST_F(IR_ValidatorTest, Let_ExceedsSizeLimit) {
+     EXPECT_THAT(res.Failure().reason, testing::HasSubstr("exceeds maximum allowed"));
+ }
+ 
++TEST_F(IR_ValidatorTest, Operand_ExceedsSizeLimit) {
++    auto* arr_ty = ty.array(ty.i32(), 4000000u);
++    auto* f = b.Function("my_func", ty.void_());
++    b.Append(f->Block(), [&] { b.Return(f, b.Zero(arr_ty)); });
++
++    auto res = ir::Validate(mod);
++    ASSERT_NE(res, Success);
++    EXPECT_THAT(res.Failure().reason,
++                testing::HasSubstr("operand size (16000000) exceeds maximum allowed"));
++}
++
++TEST_F(IR_ValidatorTest, Function_ReturnType_ExceedsSizeLimit) {
++    auto* arr_ty = ty.array(ty.i32(), 4000000u);
++    auto* f = b.Function("my_func", arr_ty);
++    b.Append(f->Block(), [&] { b.Return(f, b.Zero(arr_ty)); });
++
++    auto res = ir::Validate(mod);
++    ASSERT_NE(res, Success);
++    EXPECT_THAT(res.Failure().reason,
++                testing::HasSubstr("operand size (16000000) exceeds maximum allowed"));
++}
++
++TEST_F(IR_ValidatorTest, Function_Parameter_ExceedsSizeLimit) {
++    auto* arr_ty = ty.array(ty.i32(), 4000000u);
++    auto* f = b.Function("my_func", ty.void_());
++    auto* p = b.FunctionParam("p", arr_ty);
++    f->SetParams({p});
++    b.Append(f->Block(), [&] {
++        b.Let("l", p);
++        b.Return(f);
++    });
++
++    auto res = ir::Validate(mod);
++    ASSERT_NE(res, Success);
++    EXPECT_THAT(res.Failure().reason,
++                testing::HasSubstr("operand size (16000000) exceeds maximum allowed"));
++}
++
++TEST_F(IR_ValidatorTest, Block_Parameter_ExceedsSizeLimit) {
++    auto* arr_ty = ty.array(ty.i32(), 4000000u);
++    auto* f = b.Function("my_func", ty.void_());
++    b.Append(f->Block(), [&] {
++        auto* loop = b.Loop();
++        auto* p = b.BlockParam("p", arr_ty);
++        loop->Body()->SetParams({p});
++        b.Append(loop->Initializer(), [&] { b.NextIteration(loop, b.Zero(arr_ty)); });
++        b.Append(loop->Body(), [&] { b.Return(f); });
++        b.Return(f);
++    });
++
++    auto res = ir::Validate(mod);
++    ASSERT_NE(res, Success);
++    EXPECT_THAT(res.Failure().reason,
++                testing::HasSubstr("operand size (16000000) exceeds maximum allowed"));
++}
++
+ TEST_F(IR_ValidatorTest, Phony_NullValue) {
+     auto* v = mod.CreateInstruction<ir::Phony>(nullptr);
+     auto* f = b.Function("my_func", ty.void_());

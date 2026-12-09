@@ -1,0 +1,353 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wangra <wangra@google.com>
+Date: Fri, 26 Jun 2026 12:41:48 -0400
+Subject: Validate sub-image update type against allocated texture format
+
+Enforces type matching in ES3 sub-image updates to prevent validation
+bypasses. Also replaces UNIMPLEMENTED() and UNREACHABLE() with FATAL()
+in generated backend texture load functions to prevent undefined
+behavior or potential memory leaks.
+
+Test: angle_end2end_tests --gtest_filter=
+"*Texture2DTestES3.InvalidFormatTypeCombosShouldFail*"
+Bug: b/522715859, b/516824665
+Change-Id: I20c9283687b22c231b1e59fb8e4482bdf38eb4b7
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8008914
+Reviewed-by: Amirali Abdolrashidi <abdolrashidi@google.com>
+Reviewed-by: Geoff Lang <geofflang@chromium.org>
+Commit-Queue: Ran Wang <wangra@google.com>
+
+(cherry picked from commit 4e0fcf14911c55b9f304c0cb36c7d6bf76a3a7b2)
+
+Electron adaptation notes (43-x-y):
+- Picked as prerequisite for https://chromium-review.googlesource.com/c/angle/angle/+/8656678 (it introduces ValidES3ExtensionFormatCombination and the isSubImage sized-format check that CL builds on).
+- scripts/code_generation_hashes/ANGLE_load_functions_table.json, GL_format_map.json: hash entries recomputed (md5) for this branch's generated files instead of taking upstream values; no code change.
+
+diff --git a/scripts/code_generation_hashes/ANGLE_load_functions_table.json b/scripts/code_generation_hashes/ANGLE_load_functions_table.json
+index ca9c95c02daa3e7df090cf5ada054699d5c57be7..e7e2450e37ac0320dd8e08efea1bb13760ea2920 100644
+--- a/scripts/code_generation_hashes/ANGLE_load_functions_table.json
++++ b/scripts/code_generation_hashes/ANGLE_load_functions_table.json
+@@ -2,9 +2,9 @@
+   "src/libANGLE/renderer/angle_format.py":
+     "49c55a74e763b1cfd0d96c4b49b4e402",
+   "src/libANGLE/renderer/gen_load_functions_table.py":
+-    "73e96775a0bd1a424f3f8585b1c5175f",
++    "10e66c76a350a1c70fadd2e10a28981e",
+   "src/libANGLE/renderer/load_functions_data.json":
+     "a30fc4f70d5d615b85baebca771f0c1b",
+   "src/libANGLE/renderer/load_functions_table_autogen.cpp":
+-    "fde4d41f9b6568d20b5a9b0c2b1ff5df"
++    "ab84c383ed831f301f9c2e73e06c69c7"
+ }
+diff --git a/scripts/code_generation_hashes/GL_format_map.json b/scripts/code_generation_hashes/GL_format_map.json
+index 39ac2dba62faa8e1ff48a2952b9366d0b29f1bcc..56c485462f55dcf1927a8423543371de1fef953a 100644
+--- a/scripts/code_generation_hashes/GL_format_map.json
++++ b/scripts/code_generation_hashes/GL_format_map.json
+@@ -1,8 +1,8 @@
+ {
+   "src/libANGLE/es3_format_type_combinations.json":
+-    "a1b6346f897ae0a78c900a1a7bf095bc",
++    "6db47ff74ca02136aae216441fb8ead3",
+   "src/libANGLE/format_map_autogen.cpp":
+-    "0af6c5aba2a2392d0cd96ef1b0ea3a00",
++    "832b3fbe708f00006fe35c9c6d5bba84",
+   "src/libANGLE/format_map_data.json":
+     "4234d7b249edacad5105d4b049339125",
+   "src/libANGLE/gen_format_map.py":
+diff --git a/src/libANGLE/es3_format_type_combinations.json b/src/libANGLE/es3_format_type_combinations.json
+index 6ed0b8e5d49bac2b95edfc745d2a0e9cd5b7ddaf..c61d893700fbf9fec9c7fcbd6b9536a0e7ce30f8 100644
+--- a/src/libANGLE/es3_format_type_combinations.json
++++ b/src/libANGLE/es3_format_type_combinations.json
+@@ -163,7 +163,7 @@
+     ],
+     "From GL_ANGLE_depth_texture and OES_depth_texture":
+     [
+-        [ "GL_DEPTH_COMPONENT32_OES",  "GL_DEPTH_COMPONENT", "GL_UNSIGNED_INT_24_8" ],
++        [ "GL_DEPTH_COMPONENT32_OES",  "GL_DEPTH_COMPONENT", "GL_UNSIGNED_INT" ],
+         [ "GL_DEPTH_COMPONENT",        "GL_DEPTH_COMPONENT", "GL_UNSIGNED_SHORT" ],
+         [ "GL_DEPTH_COMPONENT",        "GL_DEPTH_COMPONENT", "GL_UNSIGNED_INT" ]
+     ],
+@@ -192,5 +192,10 @@
+         [ "GL_RGBX8_ANGLE", "GL_RGB", "GL_UNSIGNED_BYTE" ],
+         [ "GL_RGBX8_SRGB_ANGLEX", "GL_RGB", "GL_UNSIGNED_BYTE" ],
+         [ "GL_RGBX8_ANGLE", "GL_RGBA", "GL_UNSIGNED_BYTE" ]
++    ],
++    "From GL_ANGLE_yuv_internal_format":
++    [
++        [ "GL_G8_B8R8_2PLANE_420_UNORM_ANGLE", "GL_G8_B8R8_2PLANE_420_UNORM_ANGLE", "GL_UNSIGNED_BYTE" ],
++        [ "GL_G8_B8_R8_3PLANE_420_UNORM_ANGLE", "GL_G8_B8_R8_3PLANE_420_UNORM_ANGLE", "GL_UNSIGNED_BYTE" ]
+     ]
+ }
+diff --git a/src/libANGLE/format_map_autogen.cpp b/src/libANGLE/format_map_autogen.cpp
+index 60bdec68d228985ff9d0e08a065ec1609cad3dc9..8ff3dd7a95bd65948e46c512ff1d01bb8da60e57 100644
+--- a/src/libANGLE/format_map_autogen.cpp
++++ b/src/libANGLE/format_map_autogen.cpp
+@@ -586,6 +586,8 @@ bool ValidES3Format(GLenum format)
+         case GL_BGRA_EXT:
+         case GL_DEPTH_COMPONENT:
+         case GL_DEPTH_STENCIL:
++        case GL_G8_B8R8_2PLANE_420_UNORM_ANGLE:
++        case GL_G8_B8_R8_3PLANE_420_UNORM_ANGLE:
+         case GL_LUMINANCE:
+         case GL_LUMINANCE_ALPHA:
+         case GL_RED:
+@@ -762,18 +764,8 @@ bool ValidES3FormatCombination(GLenum format, GLenum type, GLenum internalFormat
+                     {
+                         case GL_DEPTH_COMPONENT24:
+                         case GL_DEPTH_COMPONENT16:
+-                        case GL_DEPTH_COMPONENT:
+-                            return true;
+-                        default:
+-                            break;
+-                    }
+-                    break;
+-                }
+-                case GL_UNSIGNED_INT_24_8:
+-                {
+-                    switch (internalFormat)
+-                    {
+                         case GL_DEPTH_COMPONENT32_OES:
++                        case GL_DEPTH_COMPONENT:
+                             return true;
+                         default:
+                             break;
+@@ -828,6 +820,44 @@ bool ValidES3FormatCombination(GLenum format, GLenum type, GLenum internalFormat
+             }
+             break;
+ 
++        case GL_G8_B8R8_2PLANE_420_UNORM_ANGLE:
++            switch (type)
++            {
++                case GL_UNSIGNED_BYTE:
++                {
++                    switch (internalFormat)
++                    {
++                        case GL_G8_B8R8_2PLANE_420_UNORM_ANGLE:
++                            return true;
++                        default:
++                            break;
++                    }
++                    break;
++                }
++                default:
++                    break;
++            }
++            break;
++
++        case GL_G8_B8_R8_3PLANE_420_UNORM_ANGLE:
++            switch (type)
++            {
++                case GL_UNSIGNED_BYTE:
++                {
++                    switch (internalFormat)
++                    {
++                        case GL_G8_B8_R8_3PLANE_420_UNORM_ANGLE:
++                            return true;
++                        default:
++                            break;
++                    }
++                    break;
++                }
++                default:
++                    break;
++            }
++            break;
++
+         case GL_LUMINANCE:
+             switch (type)
+             {
+diff --git a/src/libANGLE/renderer/gen_load_functions_table.py b/src/libANGLE/renderer/gen_load_functions_table.py
+index f9a2bed0210683767f4a1458407749001e933ed6..1ec23cfe23bdc24f991ff533231cac31079237a6 100755
+--- a/src/libANGLE/renderer/gen_load_functions_table.py
++++ b/src/libANGLE/renderer/gen_load_functions_table.py
+@@ -26,6 +26,7 @@ template = """// GENERATED FILE - DO NOT EDIT.
+ //   Contains the GetLoadFunctionsMap for texture_format_util.h
+ //
+ 
++#include "common/debug.h"
+ #include "libANGLE/renderer/load_functions_table.h"
+ 
+ #include "image_util/copyimage.h"
+@@ -58,7 +59,7 @@ void UnimplementedLoadFunction(const ImageLoadContext &context,
+                                size_t outputRowPitch,
+                                size_t outputDepthPitch)
+ {{
+-    UNIMPLEMENTED();
++    FATAL() << "UNIMPLEMENTED load function.";
+ }}
+ 
+ void UnreachableLoadFunction(const ImageLoadContext &context,
+@@ -72,7 +73,7 @@ void UnreachableLoadFunction(const ImageLoadContext &context,
+                              size_t outputRowPitch,
+                              size_t outputDepthPitch)
+ {{
+-    UNREACHABLE();
++    FATAL() << "UNREACHABLE load function.";
+ }}
+ 
+ {load_functions_data}}}  // namespace
+diff --git a/src/libANGLE/renderer/load_functions_table_autogen.cpp b/src/libANGLE/renderer/load_functions_table_autogen.cpp
+index 04a413efac6bc76ae512a17a0839c695595ebbd5..391e51bd85ed239063cd589f82a145c06bbc6c61 100644
+--- a/src/libANGLE/renderer/load_functions_table_autogen.cpp
++++ b/src/libANGLE/renderer/load_functions_table_autogen.cpp
+@@ -9,6 +9,7 @@
+ //   Contains the GetLoadFunctionsMap for texture_format_util.h
+ //
+ 
++#include "common/debug.h"
+ #include "libANGLE/renderer/load_functions_table.h"
+ 
+ #include "image_util/copyimage.h"
+@@ -41,7 +42,7 @@ void UnimplementedLoadFunction(const ImageLoadContext &context,
+                                size_t outputRowPitch,
+                                size_t outputDepthPitch)
+ {
+-    UNIMPLEMENTED();
++    FATAL() << "UNIMPLEMENTED load function.";
+ }
+ 
+ void UnreachableLoadFunction(const ImageLoadContext &context,
+@@ -55,7 +56,7 @@ void UnreachableLoadFunction(const ImageLoadContext &context,
+                              size_t outputRowPitch,
+                              size_t outputDepthPitch)
+ {
+-    UNREACHABLE();
++    FATAL() << "UNREACHABLE load function.";
+ }
+ 
+ LoadImageFunctionInfo A1RGB5_ANGLEX_to_A1R5G5B5_UNORM(GLenum type)
+diff --git a/src/libANGLE/validationES3.cpp b/src/libANGLE/validationES3.cpp
+index a90fc3700800579ea33554dce19e66fb4c84cd86..23a204b2e3fdf534bd09cba8a5e0b0e1488c928e 100644
+--- a/src/libANGLE/validationES3.cpp
++++ b/src/libANGLE/validationES3.cpp
+@@ -233,6 +233,23 @@ bool ValidateColorMaskForSharedExponentColorBuffer(const Context *context,
+     return true;
+ }
+ 
++bool ValidES3ExtensionFormatCombination(GLenum format, GLenum type, GLenum internalFormat)
++{
++    switch (internalFormat)
++    {
++        case GL_LUMINANCE4_ALPHA4_OES:
++            return (type == GL_UNSIGNED_BYTE && format == GL_LUMINANCE_ALPHA);
++        case GL_DEPTH_COMPONENT32_OES:
++            return (type == GL_UNSIGNED_INT && format == GL_DEPTH_COMPONENT);
++        case GL_RGB10_EXT:
++        case GL_RGB8_OES:
++        case GL_RGB565_OES:
++            return (type == GL_UNSIGNED_INT_2_10_10_10_REV_EXT && format == GL_RGB);
++        default:
++            return false;
++    }
++}
++
+ }  // anonymous namespace
+ 
+ bool ValidateTexImageFormatCombination(const Context *context,
+@@ -303,44 +320,11 @@ bool ValidateTexImageFormatCombination(const Context *context,
+     }
+     else
+     {
+-        if (!ValidES3FormatCombination(format, type, internalFormat))
++        if (!ValidES3FormatCombination(format, type, internalFormat) &&
++            !ValidES3ExtensionFormatCombination(format, type, internalFormat))
+         {
+-            bool extensionFormatsAllowed = false;
+-            switch (internalFormat)
+-            {
+-                case GL_LUMINANCE4_ALPHA4_OES:
+-                    if (context->getExtensions().requiredInternalformatOES &&
+-                        type == GL_UNSIGNED_BYTE && format == GL_LUMINANCE_ALPHA)
+-                    {
+-                        extensionFormatsAllowed = true;
+-                    }
+-                    break;
+-                case GL_DEPTH_COMPONENT32_OES:
+-                    if ((context->getExtensions().requiredInternalformatOES &&
+-                         context->getExtensions().depth32OES) &&
+-                        type == GL_UNSIGNED_INT && format == GL_DEPTH_COMPONENT)
+-                    {
+-                        extensionFormatsAllowed = true;
+-                    }
+-                    break;
+-                case GL_RGB10_EXT:
+-                case GL_RGB8_OES:
+-                case GL_RGB565_OES:
+-                    if (context->getExtensions().requiredInternalformatOES &&
+-                        context->getExtensions().textureType2101010REVEXT &&
+-                        type == GL_UNSIGNED_INT_2_10_10_10_REV_EXT && format == GL_RGB)
+-                    {
+-                        extensionFormatsAllowed = true;
+-                    }
+-                    break;
+-                default:
+-                    break;
+-            }
+-            if (!extensionFormatsAllowed)
+-            {
+-                ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kInvalidFormatCombination);
+-                return false;
+-            }
++            ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kInvalidFormatCombination);
++            return false;
+         }
+     }
+ 
+@@ -676,15 +660,38 @@ bool ValidateES3TexImageParametersBase(const Context *context,
+     }
+     else
+     {
+-        // Compressed formats are not valid internal formats for glTexImage*D
+         if (!isSubImage)
+         {
++            // Compressed formats are not valid internal formats for glTexImage*D
+             const InternalFormat &internalFormatInfo = GetSizedInternalFormatInfo(internalformat);
+             if (internalFormatInfo.compressed)
+             {
+                 ANGLE_VALIDATION_ERRORF(GL_INVALID_VALUE, kInvalidInternalFormat, internalformat);
+                 return false;
+             }
++
++            // GL_DEPTH_COMPONENT32_OES texture support is enabled if GL_OES_depth_texture is
++            // supported (to support GL_EXT_texture_storage in ES2). But for ES3 glTexImage2D, it is
++            // only valid if GL_OES_depth32 is also supported.
++            if (internalformat == GL_DEPTH_COMPONENT32_OES &&
++                (!context->getExtensions().requiredInternalformatOES ||
++                 !context->getExtensions().depth32OES))
++            {
++                ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kInvalidFormatCombination);
++                return false;
++            }
++
++            // GL_RGB8_OES and GL_RGB565_OES paired with GL_UNSIGNED_INT_2_10_10_10_REV_EXT require
++            // GL_EXT_texture_type_2_10_10_10_REV and GL_OES_required_internalformat for image
++            // creation.
++            if ((internalformat == GL_RGB8_OES || internalformat == GL_RGB565_OES) &&
++                type == GL_UNSIGNED_INT_2_10_10_10_REV_EXT &&
++                (!context->getExtensions().requiredInternalformatOES ||
++                 !context->getExtensions().textureType2101010REVEXT))
++            {
++                ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kInvalidFormatCombination);
++                return false;
++            }
+         }
+ 
+         if (!ValidateTexImageFormatCombination(context, entryPoint, texType, actualInternalFormat,
+@@ -692,6 +699,17 @@ bool ValidateES3TexImageParametersBase(const Context *context,
+         {
+             return false;
+         }
++
++        if (isSubImage)
++        {
++            const GLenum textureSizedInternalFormat = actualFormatInfo.sizedInternalFormat;
++            if (!ValidES3FormatCombination(format, type, textureSizedInternalFormat) &&
++                !ValidES3ExtensionFormatCombination(format, type, textureSizedInternalFormat))
++            {
++                ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kTextureTypeMismatch);
++                return false;
++            }
++        }
+     }
+ 
+     // Validate sub image parameters

@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leszek Swirski <leszeks@chromium.org>
+Date: Tue, 3 Nov 2026 12:59:40 +0100
+Subject: [compiler] Use ConstantNoHole for constant data fields
+
+Constant data properties cannot hold holes, though a HeapNumber can
+carry the hole or undefined NaN bit pattern (e.g. via a Float64Array).
+Treat all NaN values as NaNConstant() in
+JSGraph::ConstantNoHole(Float64), remove
+JSGraph::ConstantMaybeHole(double/Float64), and use ConstantNoHole for
+both double and non-double fields in
+PropertyAccessBuilder::TryFoldLoadConstantDataField.
+
+TAG=agy
+CONV=57c1aa00-cb2b-4637-be86-2573ecc4d803
+
+Fixed: 576441685
+Change-Id: I2da4e90e43412bce95f91f04cb4f6f87cf2ae8e1
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8682363
+Commit-Queue: Igor Sheludko <ishell@chromium.org>
+Reviewed-by: Igor Sheludko <ishell@chromium.org>
+Auto-Submit: Leszek Swirski <leszeks@chromium.org>
+Commit-Queue: Leszek Swirski <leszeks@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111541}
+
+diff --git a/src/compiler/js-create-lowering.cc b/src/compiler/js-create-lowering.cc
+index 2a28acade0ff9d01d89ea33fe086880ed711457a..605ab410ac4410c9402db235414c15831d136cc8 100644
+--- a/src/compiler/js-create-lowering.cc
++++ b/src/compiler/js-create-lowering.cc
+@@ -1859,7 +1859,7 @@ std::optional<Node*> JSCreateLowering::TryAllocateFastLiteral(
+       builder.Allocate(sizeof(HeapNumber), allocation);
+       builder.Store(AccessBuilder::ForMap(), broker()->heap_number_map());
+       builder.Store(AccessBuilder::ForHeapNumberValue(),
+-                    jsgraph()->ConstantMaybeHole(number));
++                    jsgraph()->ConstantNoHole(number));
+       value = effect = builder.Finish();
+     } else {
+       // It's fine to store the 'uninitialized' marker into a Smi field since
+diff --git a/src/compiler/js-graph.cc b/src/compiler/js-graph.cc
+index f12eac6061edeb85241c61798147060df42613f3..a8b8694a556440ab6a1f576d2f93ddb1d894e6ad 100644
+--- a/src/compiler/js-graph.cc
++++ b/src/compiler/js-graph.cc
+@@ -63,9 +63,9 @@ Node* JSGraph::ConstantMaybeHole(ObjectRef ref, JSHeapBroker* broker) {
+ }
+ 
+ Node* JSGraph::Constant(ObjectRef ref, JSHeapBroker* broker) {
+-  if (ref.IsSmi()) return ConstantMaybeHole(ref.AsSmi());
++  if (ref.IsSmi()) return ConstantNoHole(ref.AsSmi());
+   if (ref.IsHeapNumber()) {
+-    return ConstantMaybeHole(ref.AsHeapNumber().value());
++    return ConstantNoHole(ref.AsHeapNumber().value());
+   }
+ 
+   switch (ref.HoleType()) {
+@@ -124,17 +124,11 @@ Node* JSGraph::ConstantNoHole(double value) {
+ }
+ 
+ Node* JSGraph::ConstantNoHole(Float64 value) {
+-  CHECK(!value.is_hole_nan());
+-  return ConstantMaybeHole(value);
+-}
+-
+-Node* JSGraph::ConstantMaybeHole(double value) {
+-  return ConstantMaybeHole(Float64::FromBits(base::bit_cast<uint64_t>(value)));
+-}
+-
+-Node* JSGraph::ConstantMaybeHole(Float64 value) {
+   if (value == Float64(0.0)) return ZeroConstant();
+   if (value == Float64(1.0)) return OneConstant();
++  // Constant double values are always real double values, never sentinel
++  // values.
++  if (value.is_nan()) return NaNConstant();
+   // TODO(leszeks): Make NumberConstant store Float64 too.
+   return NumberConstant(value.get_scalar());
+ }
+diff --git a/src/compiler/js-graph.h b/src/compiler/js-graph.h
+index 65e7cfd2980b787bf53461c0cb2a8b1a72e68a7f..d31a49e7f69fab50d1d51d732bcf24fdd5aa7732 100644
+--- a/src/compiler/js-graph.h
++++ b/src/compiler/js-graph.h
+@@ -80,10 +80,6 @@ class V8_EXPORT_PRIVATE JSGraph : public MachineGraph {
+   Node* ConstantMaybeHole(ObjectRef ref, JSHeapBroker* broker);
+ 
+   // Creates a NumberConstant node, usually canonicalized.
+-  Node* ConstantMaybeHole(double value);
+-  Node* ConstantMaybeHole(Float64 value);
+-  // Same, but checks that we are not emitting a kHoleNanInt64, please use
+-  // whenever you can.
+   Node* ConstantNoHole(double value);
+   Node* ConstantNoHole(Float64 value);
+ 
+@@ -100,7 +96,7 @@ class V8_EXPORT_PRIVATE JSGraph : public MachineGraph {
+ 
+   Node* SmiConstant(int32_t immediate) {
+     DCHECK(Smi::IsValid(immediate));
+-    return ConstantMaybeHole(immediate);
++    return ConstantNoHole(immediate);
+   }
+ 
+   JSOperatorBuilder* javascript() const { return javascript_; }
+diff --git a/src/compiler/property-access-builder.cc b/src/compiler/property-access-builder.cc
+index 4dac6790d69d4ae83a0289e80322893bc60fbefb..7f45596abbb91641040db286bd083ebe491a3f34 100644
+--- a/src/compiler/property-access-builder.cc
++++ b/src/compiler/property-access-builder.cc
+@@ -273,12 +273,12 @@ Node* PropertyAccessBuilder::TryFoldLoadConstantDataField(
+   if (access_info.field_representation().IsDouble()) {
+     std::optional<Float64> value = holder->GetOwnFastConstantDoubleProperty(
+         broker(), access_info.field_index(), dependencies());
+-    return value.has_value() ? jsgraph()->ConstantMaybeHole(*value) : nullptr;
++    return value.has_value() ? jsgraph()->ConstantNoHole(*value) : nullptr;
+   }
+   OptionalObjectRef value = holder->GetOwnFastConstantDataProperty(
+       broker(), access_info.field_representation(), access_info.field_index(),
+       dependencies());
+-  return value.has_value() ? jsgraph()->ConstantMaybeHole(*value, broker())
++  return value.has_value() ? jsgraph()->ConstantNoHole(*value, broker())
+                            : nullptr;
+ }
+ 
+diff --git a/src/compiler/simplified-operator-reducer.cc b/src/compiler/simplified-operator-reducer.cc
+index a09dbfa76e095febf0cad2c6f90a10966f205ad4..f362b5b3a69d709a2fff57e7f0d650f45ab85aef 100644
+--- a/src/compiler/simplified-operator-reducer.cc
++++ b/src/compiler/simplified-operator-reducer.cc
+@@ -391,11 +391,11 @@ Reduction SimplifiedOperatorReducer::ReplaceInt32(int32_t value) {
+ }
+ 
+ Reduction SimplifiedOperatorReducer::ReplaceNumber(double value) {
+-  return Replace(jsgraph()->ConstantMaybeHole(value));
++  return Replace(jsgraph()->ConstantNoHole(value));
+ }
+ 
+ Reduction SimplifiedOperatorReducer::ReplaceNumber(Float64 value) {
+-  return Replace(jsgraph()->ConstantMaybeHole(value));
++  return Replace(jsgraph()->ConstantNoHole(value));
+ }
+ 
+ Reduction SimplifiedOperatorReducer::ReplaceNumber(int32_t value) {
+diff --git a/test/mjsunit/compiler/constant-field-hole-crash.js b/test/mjsunit/compiler/constant-field-hole-crash.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..5908c485b866e9a0f08e4fc843cfd9293db55db7
+--- /dev/null
++++ b/test/mjsunit/compiler/constant-field-hole-crash.js
+@@ -0,0 +1,19 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax --hole-fuzzing --turbofan
++// NO HARNESS
++
++// Storing %LeakHole() into a constant data field and constant-folding the load
++// in TurboFan must abort in JSGraph::ConstantNoHole.
++const obj = {x: %LeakHole()};
++function foo() {
++  return obj.x;
++}
++
++%PrepareFunctionForOptimization(foo);
++foo();
++foo();
++%OptimizeFunctionOnNextCall(foo);
++foo();
+diff --git a/test/mjsunit/compiler/constant-field-hole-nan.js b/test/mjsunit/compiler/constant-field-hole-nan.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd33a40c03d291affd9ff20e4b80f12164537af4
+--- /dev/null
++++ b/test/mjsunit/compiler/constant-field-hole-nan.js
+@@ -0,0 +1,45 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax
++
++// Constant-folding a constant Double property whose HeapNumber holds the hole
++// NaN bit pattern must canonicalize the value to a quiet NaN rather than
++// treating it as a hole sentinel.
++const double_obj = {x: %GetHoleNaN()};
++function loadConstantDoubleField() {
++  return double_obj.x;
++}
++
++%PrepareFunctionForOptimization(loadConstantDoubleField);
++assertTrue(Number.isNaN(loadConstantDoubleField()));
++assertTrue(Number.isNaN(loadConstantDoubleField()));
++%OptimizeFunctionOnNextCall(loadConstantDoubleField);
++assertTrue(Number.isNaN(loadConstantDoubleField()));
++
++// Overwriting the constant Double property must still trigger deoptimization
++// via the compilation dependency recorded on the raw unboxed bits.
++double_obj.x = 42;
++assertEquals(42, loadConstantDoubleField());
++
++// Also test a constant HeapObject property holding a HeapNumber with the hole
++// NaN bit pattern (generalized from HeapObject + HeapNumber).
++function makeHeapObjectField(v) {
++  return {x: v};
++}
++makeHeapObjectField({});
++const heap_obj = makeHeapObjectField(%GetHoleNaN());
++
++function loadConstantHeapObjectField() {
++  return heap_obj.x;
++}
++
++%PrepareFunctionForOptimization(loadConstantHeapObjectField);
++assertTrue(Number.isNaN(loadConstantHeapObjectField()));
++assertTrue(Number.isNaN(loadConstantHeapObjectField()));
++%OptimizeFunctionOnNextCall(loadConstantHeapObjectField);
++assertTrue(Number.isNaN(loadConstantHeapObjectField()));
++
++heap_obj.x = 42;
++assertEquals(42, loadConstantHeapObjectField());
+diff --git a/test/mjsunit/mjsunit.status b/test/mjsunit/mjsunit.status
+index d10bb717f086422df107300a822d946714776cc8..80bd7c397ef12ee5c11c26e381b0be009f9407c2 100644
+--- a/test/mjsunit/mjsunit.status
++++ b/test/mjsunit/mjsunit.status
+@@ -124,6 +124,7 @@
+   # CRASH. See cctest.status for details (v8:13945).
+   'verify-check-false': [FAIL, NO_VARIANTS, ['official_build', CRASH]],
+   'verify-assert-false': [NO_VARIANTS, ['mode == release and dcheck_always_on == False', PASS], ['mode == debug', FAIL]],
++  'compiler/constant-field-hole-crash': [FAIL, NO_VARIANTS, ['official_build', CRASH]],
+ 
+   ##############################################################################
+   # Tests with different versions for release and debug.

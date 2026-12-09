@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: James Price <jrprice@google.com>
+Date: Thu, 22 Oct 2026 11:15:10 -0700
+Subject: [ir] Validate immediately after ProgramToIR
+
+The IR could be invalid immediately after converting WGSL to IR, so
+run the IR validator then instead of after lowering has
+completed. This prevents IR validation assertions from crashing Tint
+before we get to the gracious validation failure.
+
+Add IROptions to WgslToIr to allow us to unit test that flow with IR
+assertions enabled, to make sure we fail gracefully instead of
+crashing.
+
+Add a fallback WGSL source location for errors on a constant operand,
+to improve the error message in the unit test added here.
+
+Fixed: 574566640
+Change-Id: I8dc2a68326dc581ba9a532235bade74be95d7044
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/352856
+Reviewed-by: dan sinclair <dsinclair@chromium.org>
+Commit-Queue: James Price <jrprice@google.com>
+
+Electron adaptation notes (43-x-y):
+- src/tint/lang/wgsl/reader/reader.cc: the IR validator on this branch has no
+  ErrorSource parameter (upstream 4b91cc4928 is not on this branch), so the
+  call moved into ProgramToLoweredIR() is core::ir::Validate(ir). This is the
+  entry point used by src/dawn/native (ProgramToLoweredIR), so the IR
+  validator now runs on the shader module pipeline-creation path as upstream.
+- src/tint/lang/core/ir/validator/validator.cc: file does not exist on this
+  branch; the hunk only adjusted the WGSL-source fallback inside
+  Validator::SourceOf() for IsWGSLValidation(), which has no counterpart here
+  (no ErrorSource support), so it was dropped.
+- src/tint/lang/wgsl/reader/program_to_ir/program_to_ir_test.cc: the
+  OperandTooLarge expectation compared against a WGSL-source-mapped message;
+  without ErrorSource::kWgsl the location prefix is an IR-disassembly location,
+  so the test now matches the diagnostic text with HasSubstr instead.
+
+diff --git a/src/tint/lang/wgsl/reader/program_to_ir/ir_program_test.h b/src/tint/lang/wgsl/reader/program_to_ir/ir_program_test.h
+index 48c05702c100b8667c64cf65bd26122e8cc99acf..4194828f13f4da05e47d0b21ec9ac7d4d7b0b47e 100644
+--- a/src/tint/lang/wgsl/reader/program_to_ir/ir_program_test.h
++++ b/src/tint/lang/wgsl/reader/program_to_ir/ir_program_test.h
+@@ -74,7 +74,10 @@ class IRProgramTestBase : public BASE, public ProgramBuilder {
+         wgsl::reader::Options options{
+             .allowed_features = wgsl::AllowedFeatures::Everything(),
+         };
+-        TINT_CHECK_RESULT_UNWRAP(result, wgsl::reader::WgslToIR(&file, options));
++        wgsl::reader::IROptions ir_options{
++            .enable_validation_asserts = true,
++        };
++        TINT_CHECK_RESULT_UNWRAP(result, wgsl::reader::WgslToIR(&file, options, ir_options));
+         TINT_CHECK_RESULT(core::ir::Validate(result));
+ 
+         return result;
+diff --git a/src/tint/lang/wgsl/reader/program_to_ir/program_to_ir_test.cc b/src/tint/lang/wgsl/reader/program_to_ir/program_to_ir_test.cc
+index b26a50fe26f2c0896a21574d9b0068ebd4aa0c98..7ee862a2b1839a89f5a01745dfbb11c07dbb230a 100644
+--- a/src/tint/lang/wgsl/reader/program_to_ir/program_to_ir_test.cc
++++ b/src/tint/lang/wgsl/reader/program_to_ir/program_to_ir_test.cc
+@@ -1657,5 +1657,25 @@ TEST_F(IR_FromProgramTest, Array_ExcessiveNumberOfElementsExplicitConstructor) {
+                     ":3:42 error: let: result type size (160000) exceeds maximum allowed (65536)"));
+ }
+ 
++TEST_F(IR_FromProgramTest, OperandTooLarge) {
++    auto* wgsl = R"(
++struct S {
++  a : array<vec4f, 4097>,
++}
++
++fn f(s : S) {}
++
++@compute @workgroup_size(1)
++fn main() {
++  f(S());
++}
++)";
++
++    auto m = Build(wgsl);
++    ASSERT_NE(m, Success);
++    EXPECT_THAT(m.Failure().reason,
++                testing::HasSubstr("error: call: operand size (65552) exceeds maximum allowed (65536)"));
++}
++
+ }  // namespace
+ }  // namespace tint::wgsl::reader
+diff --git a/src/tint/lang/wgsl/reader/reader.cc b/src/tint/lang/wgsl/reader/reader.cc
+index a639e090aca2b3ccf065bc265128c1055d323c0a..6eb5fe4499d9fc56dc2f91e52c0463535ba760a0 100644
+--- a/src/tint/lang/wgsl/reader/reader.cc
++++ b/src/tint/lang/wgsl/reader/reader.cc
+@@ -52,17 +52,16 @@ Program Parse(const Source::File* file, const Options& options) {
+     return resolver::Resolve(parser.builder(), options.allowed_features);
+ }
+ 
+-Result<core::ir::Module> WgslToIR(const Source::File* file, const Options& options) {
++Result<core::ir::Module> WgslToIR(const Source::File* file,
++                                  const Options& options,
++                                  const IROptions& ir_options) {
+     Program program = Parse(file, options);
+-    auto ir = ProgramToLoweredIR(program);
+-    if (ir == Success) {
+-        TINT_CHECK_RESULT(core::ir::Validate(ir.Get()));
+-    }
+-    return ir;
++    return ProgramToLoweredIR(program, ir_options);
+ }
+ 
+ Result<core::ir::Module> ProgramToLoweredIR(const Program& program, const IROptions& options) {
+     TINT_CHECK_RESULT_UNWRAP(ir, ProgramToIR(program));
++    TINT_CHECK_RESULT(core::ir::Validate(ir));
+     ir.ice_callback = options.ice_callback;
+     ir.dump_ir_when_validating = options.dump_ir_when_validating;
+     ir.enable_validation_asserts = options.enable_validation_asserts;
+diff --git a/src/tint/lang/wgsl/reader/reader.h b/src/tint/lang/wgsl/reader/reader.h
+index 0b1cd170d445811a860961b8797bfabb7cb7683d..1b9c07c005203c6e78aa4107f64040acfefe4156 100644
+--- a/src/tint/lang/wgsl/reader/reader.h
++++ b/src/tint/lang/wgsl/reader/reader.h
+@@ -63,8 +63,11 @@ Program Parse(const Source::File* file, const Options& options = {});
+ /// Parse a WGSL program from source, and return an IR module.
+ /// @param file the input WGSL file
+ /// @param options the configuration options to use when parsing WGSL
++/// @param ir_options the configuration options to use when generating the IR module
+ /// @returns the resulting IR module, or failure
+-Result<core::ir::Module> WgslToIR(const Source::File* file, const Options& options = {});
++Result<core::ir::Module> WgslToIR(const Source::File* file,
++                                  const Options& options = {},
++                                  const IROptions& ir_options = {});
+ 
+ /// Builds a core-dialect core::ir::Module from the given Program
+ /// @param program the Program to use.

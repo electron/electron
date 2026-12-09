@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ken Russell <kbr@chromium.org>
+Date: Fri, 6 Nov 2026 17:50:04 -0800
+Subject: gpu: change name of limit-varying shader translator workaround.
+
+It now applies to both vertex and fragment shaders. Also remove the
+specific number from the name of the workaround, as later bugs
+indicate it will be necessary to change the limit again.
+
+Bug: 569367111
+Change-Id: Ib047bc03730bb96c4832ed9f3d7b739bad6310c1
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8762174
+Reviewed-by: Zhenyao Mo <zmo@chromium.org>
+Commit-Queue: Kenneth Russell <kbr@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1738276}
+
+Electron adaptation notes (43-x-y):
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8793487 (Roll ANGLE from 29d18232e803 to 615aa21abb10 (67 revisions)); this patch carries the rolled fix commit directly.
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8821059 (Roll ANGLE from 5a19a1d4910c to cce5cf7476ef (1 revision)); this patch carries the rolled fix commit directly.
+- gpu/command_buffer/service/gles2_cmd_decoder.cc: this branch's ANGLE pick of 8761354 bumps ANGLE_SH_VERSION
+  to 422 (upstream: 429), so the guard selecting limitVaryingsAtCompileTime is `#if ANGLE_SH_VERSION < 422`.
+
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder.cc b/gpu/command_buffer/service/gles2_cmd_decoder.cc
+index 1cafdc11c3d28aae34598339f756608078f6698d..deaf1116ff1bfc01d9c3eeb5e8e19c91e0db73bc 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder.cc
+@@ -3889,7 +3889,11 @@ bool GLES2DecoderImpl::InitializeShaderTranslator() {
+     driver_bug_workarounds.validatePerStageMaxUniformBlocks = true;
+   }
+   if (workarounds().limit_output_varyings_at_compile_time) {
++#if ANGLE_SH_VERSION < 422
+     driver_bug_workarounds.limitOutputVaryingsTo256 = true;
++#else
++    driver_bug_workarounds.limitVaryingsAtCompileTime = true;
++#endif
+   }
+ 
+   // Initialize uninitialized locals and shared variables by default

@@ -1,0 +1,862 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhenyao Mo <zmo@chromium.org>
+Date: Thu, 5 Nov 2026 11:56:38 -0800
+Subject: Fix BlitRGBAToYUVA() edge coverage on odd-sized subsampled targets
+
+Subsampled planes of odd-sized images are allocated with ceiling-rounded
+dimensions (via SkYUVAInfo::PlaneDimensions()), while dividing dst_rect
+by nominal subsampling factors in float produces fractional bounds (e.g.
+2047.5 on a 2048-texel plane). Non-AA draws with fractional right/bottom
+edges do not rasterize the last column/row under standard half-open
+rasterization rules, leaving edge texels unwritten even though callers
+mark the destination SharedImage as fully cleared.
+
+Round plane_dst_rect out to whole texels with roundOut() and clamp to
+the plane surface bounds with intersect(). Also guard src_image before
+querying isOpaque() to avoid a null pointer dereference when clearing to
+black with nullptr source on multiplanar formats with alpha.
+
+Add unit tests in RGBAToYUVATest.OddDimensionsSubsampled and
+RasterDecoderOOPTest.CopySharedImageOddSizeMultiplanar.
+
+Bug: 574790796
+Change-Id: Ib64cec52c4f32de2b803b3cf252b365af886ccdc
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8725593
+Commit-Queue: Zhenyao Mo <zmo@chromium.org>
+Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+Cr-Commit-Position: refs/heads/main@{#1736739}
+
+Electron adaptation notes (43-x-y):
+- gpu/command_buffer/service/raster_decoder_unittest.cc: resolved end-of-file context conflict. Kept the new CopySharedImageOddSizeMultiplanar test; dropped the unrelated MakeCurrentAndDestroyWithGrContextTypeNone test that was carried in as upstream context and does not exist on this branch.
+- skia/ext/rgba_to_yuva_unittest.cc: resolved trivial include-list conflict (SkRect.h/SkSurface.h); all test hunks kept.
+
+diff --git a/gpu/command_buffer/service/raster_decoder_unittest.cc b/gpu/command_buffer/service/raster_decoder_unittest.cc
+index 51e9ef0fe1e7680afa4688b0b973fe6516073840..f14e0b126e92894ed4692f033f991e0ff4e8763d 100644
+--- a/gpu/command_buffer/service/raster_decoder_unittest.cc
++++ b/gpu/command_buffer/service/raster_decoder_unittest.cc
+@@ -4,10 +4,14 @@
+ 
+ #include "gpu/command_buffer/service/raster_decoder.h"
+ 
++#include <array>
++#include <cstddef>
++#include <cstdint>
+ #include <limits>
+ #include <memory>
+ #include <string>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/command_line.h"
+ #include "base/compiler_specific.h"
+@@ -31,6 +35,14 @@
+ #include "gpu/config/gpu_preferences.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkCanvas.h"
++#include "third_party/skia/include/core/SkImage.h"
++#include "third_party/skia/include/core/SkSurface.h"
++#include "third_party/skia/include/gpu/ganesh/GrBackendSemaphore.h"
++#include "third_party/skia/include/gpu/ganesh/GrBackendSurface.h"
++#include "third_party/skia/include/gpu/ganesh/gl/GrGLBackendSurface.h"
++#include "third_party/skia/include/gpu/ganesh/gl/GrGLTypes.h"
++#include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
+ #include "ui/gl/gl_mock.h"
+ #include "ui/gl/gl_surface_stub.h"
+ #include "ui/gl/init/gl_factory.h"
+@@ -277,7 +289,9 @@ class RasterDecoderOOPTest : public testing::Test, DecoderClient {
+                              bool cleared) {
+     gpu::Mailbox mailbox = gpu::Mailbox::Generate();
+     gfx::Size size(width, height);
+-    auto color_space = gfx::ColorSpace::CreateSRGB();
++    auto color_space = format.is_single_plane()
++                           ? gfx::ColorSpace::CreateSRGB()
++                           : gfx::ColorSpace::CreateREC709();
+ 
+     // Via this function, this test creates mailboxes that are used as both the
+     // sources of reads and destinations of writes via the raster interface.
+@@ -285,7 +299,8 @@ class RasterDecoderOOPTest : public testing::Test, DecoderClient {
+         mailbox,
+         SharedImageInfo(
+             format, size, color_space, kTopLeft_GrSurfaceOrigin,
+-            kPremul_SkAlphaType,
++            format.is_single_plane() ? kPremul_SkAlphaType
++                                     : kOpaque_SkAlphaType,
+             SHARED_IMAGE_USAGE_RASTER_READ | SHARED_IMAGE_USAGE_RASTER_WRITE,
+             "TestLabel"),
+         gpu::kNullSurfaceHandle);
+@@ -668,6 +683,206 @@ GLErrorOnAccessTestImageBacking::ProduceMemory(SharedImageManager* manager,
+       manager, this, tracker);
+ }
+ 
++class CpuSurfaceTestImageBacking;
++
++class CpuScopedWriteAccess : public SkiaImageRepresentation::ScopedWriteAccess {
++ public:
++  CpuScopedWriteAccess(SkiaImageRepresentation* representation,
++                       std::vector<sk_sp<SkSurface>> surfaces)
++      : SkiaImageRepresentation::ScopedWriteAccess(representation,
++                                                   std::move(surfaces)) {}
++  bool HasBackendSurfaceEndState() override { return true; }
++  void ApplyBackendSurfaceEndState() override {}
++};
++
++class CpuScopedReadAccess : public SkiaImageRepresentation::ScopedReadAccess {
++ public:
++  CpuScopedReadAccess(
++      SkiaImageRepresentation* representation,
++      std::vector<sk_sp<GrPromiseImageTexture>> promise_image_textures,
++      sk_sp<SkImage> image)
++      : SkiaImageRepresentation::ScopedReadAccess(
++            representation,
++            std::move(promise_image_textures)),
++        image_(std::move(image)) {}
++
++  sk_sp<SkImage> CreateSkImage(
++      SharedContextState* context_state,
++      SkImages::TextureReleaseProc texture_release_proc = nullptr,
++      SkImages::ReleaseContext release_context = nullptr) override {
++    return image_;
++  }
++
++  sk_sp<SkImage> CreateSkImageForPlane(
++      size_t plane_index,
++      SharedContextState* context_state,
++      SkImages::TextureReleaseProc texture_release_proc = nullptr,
++      SkImages::ReleaseContext release_context = nullptr) override {
++    return nullptr;
++  }
++
++  bool HasBackendSurfaceEndState() override { return false; }
++  void ApplyBackendSurfaceEndState() override {}
++
++ private:
++  sk_sp<SkImage> image_;
++};
++
++class CpuSurfaceTestImageBacking : public TestImageBacking {
++ public:
++  CpuSurfaceTestImageBacking(const Mailbox& mailbox,
++                             const SharedImageInfo& si_info)
++      : TestImageBacking(mailbox, si_info, /*estimated_size=*/0) {
++    const int num_planes = format().NumberOfPlanes();
++    plane_bitmaps_.resize(num_planes);
++    for (int plane = 0; plane < num_planes; ++plane) {
++      gfx::Size plane_size = format().GetPlaneSize(plane, size());
++      SkColorType color_type = viz::ToClosestSkColorType(format(), plane);
++      SkAlphaType alpha =
++          format().is_multi_plane() ? kOpaque_SkAlphaType : alpha_type();
++      SkImageInfo info = SkImageInfo::Make(
++          plane_size.width(), plane_size.height(), color_type, alpha);
++      plane_bitmaps_[plane].allocPixels(info);
++    }
++  }
++
++  SkBitmap& plane_bitmap(int plane) { return plane_bitmaps_[plane]; }
++  const SkBitmap& plane_bitmap(int plane) const {
++    return plane_bitmaps_[plane];
++  }
++
++  void set_fail_produce_skia(bool fail) { fail_produce_skia_ = fail; }
++  bool fail_produce_skia() const { return fail_produce_skia_; }
++
++ protected:
++  std::unique_ptr<SkiaGaneshImageRepresentation> ProduceSkiaGanesh(
++      SharedImageManager* manager,
++      MemoryTypeTracker* tracker,
++      scoped_refptr<SharedContextState> context_state) override;
++
++ private:
++  std::vector<SkBitmap> plane_bitmaps_;
++  bool fail_produce_skia_ = false;
++};
++
++class CpuSurfaceSkiaGaneshImageRepresentation
++    : public SkiaGaneshImageRepresentation {
++ public:
++  CpuSurfaceSkiaGaneshImageRepresentation(
++      SharedImageManager* manager,
++      CpuSurfaceTestImageBacking* backing,
++      MemoryTypeTracker* tracker,
++      scoped_refptr<SharedContextState> context_state)
++      : SkiaGaneshImageRepresentation(context_state->gr_context(),
++                                      manager,
++                                      backing,
++                                      tracker) {}
++
++  CpuSurfaceTestImageBacking* cpu_backing() {
++    return static_cast<CpuSurfaceTestImageBacking*>(backing());
++  }
++
++  std::unique_ptr<ScopedWriteAccess> BeginScopedWriteAccess(
++      int final_msaa_count,
++      const SkSurfaceProps& surface_props,
++      const gfx::Rect& update_rect,
++      std::vector<GrBackendSemaphore>* begin_semaphores,
++      std::vector<GrBackendSemaphore>* end_semaphores,
++      AllowUnclearedAccess allow_uncleared,
++      bool use_sk_surface = true) override {
++    if (!cpu_backing()->can_access()) {
++      return nullptr;
++    }
++    const int num_planes = format().NumberOfPlanes();
++    std::vector<sk_sp<SkSurface>> surfaces(num_planes);
++    for (int plane = 0; plane < num_planes; ++plane) {
++      surfaces[plane] = SkSurfaces::WrapPixels(
++          cpu_backing()->plane_bitmap(plane).pixmap(), &surface_props);
++      if (!surfaces[plane]) {
++        return nullptr;
++      }
++    }
++    return std::make_unique<CpuScopedWriteAccess>(this, std::move(surfaces));
++  }
++
++  std::unique_ptr<ScopedWriteAccess> BeginScopedWriteAccess(
++      int final_msaa_count,
++      const SkSurfaceProps& surface_props,
++      std::vector<GrBackendSemaphore>* begin_semaphores,
++      std::vector<GrBackendSemaphore>* end_semaphores,
++      AllowUnclearedAccess allow_uncleared,
++      bool use_sk_surface = true) override {
++    return BeginScopedWriteAccess(
++        final_msaa_count, surface_props, gfx::Rect(size()), begin_semaphores,
++        end_semaphores, allow_uncleared, use_sk_surface);
++  }
++
++  std::unique_ptr<ScopedWriteAccess> BeginScopedWriteAccess(
++      std::vector<GrBackendSemaphore>* begin_semaphores,
++      std::vector<GrBackendSemaphore>* end_semaphores,
++      AllowUnclearedAccess allow_uncleared,
++      bool use_sk_surface = true) override {
++    return BeginScopedWriteAccess(1, SkSurfaceProps(), begin_semaphores,
++                                  end_semaphores, allow_uncleared,
++                                  use_sk_surface);
++  }
++
++  std::unique_ptr<ScopedReadAccess> BeginScopedReadAccess(
++      std::vector<GrBackendSemaphore>* begin_semaphores,
++      std::vector<GrBackendSemaphore>* end_semaphores) override {
++    if (!cpu_backing()->can_access()) {
++      return nullptr;
++    }
++    auto backend_texture =
++        GrBackendTextures::MakeGL(1, 1, skgpu::Mipmapped::kNo,
++                                  GrGLTextureInfo{GL_TEXTURE_2D, 1, GL_RGBA8});
++    auto promise_texture = GrPromiseImageTexture::Make(backend_texture);
++    std::vector<sk_sp<GrPromiseImageTexture>> promise_textures;
++    promise_textures.push_back(std::move(promise_texture));
++    sk_sp<SkImage> image =
++        SkImages::RasterFromBitmap(cpu_backing()->plane_bitmap(0));
++    return std::make_unique<CpuScopedReadAccess>(
++        this, std::move(promise_textures), std::move(image));
++  }
++
++ protected:
++  std::vector<sk_sp<SkSurface>> BeginWriteAccess(
++      int final_msaa_count,
++      const SkSurfaceProps& surface_props,
++      const gfx::Rect& update_rect,
++      std::vector<GrBackendSemaphore>* begin_semaphores,
++      std::vector<GrBackendSemaphore>* end_semaphores,
++      std::unique_ptr<skgpu::MutableTextureState>* end_state) override {
++    return {};
++  }
++  std::vector<sk_sp<GrPromiseImageTexture>> BeginWriteAccess(
++      std::vector<GrBackendSemaphore>* begin_semaphores,
++      std::vector<GrBackendSemaphore>* end_semaphores,
++      std::unique_ptr<skgpu::MutableTextureState>* end_state) override {
++    return {};
++  }
++  void EndWriteAccess() override {}
++  std::vector<sk_sp<GrPromiseImageTexture>> BeginReadAccess(
++      std::vector<GrBackendSemaphore>* begin_semaphores,
++      std::vector<GrBackendSemaphore>* end_semaphores,
++      std::unique_ptr<skgpu::MutableTextureState>* end_state) override {
++    return {};
++  }
++  void EndReadAccess() override {}
++};
++
++std::unique_ptr<SkiaGaneshImageRepresentation>
++CpuSurfaceTestImageBacking::ProduceSkiaGanesh(
++    SharedImageManager* manager,
++    MemoryTypeTracker* tracker,
++    scoped_refptr<SharedContextState> context_state) {
++  if (fail_produce_skia_) {
++    return nullptr;
++  }
++  return std::make_unique<CpuSurfaceSkiaGaneshImageRepresentation>(
++      manager, this, tracker, std::move(context_state));
++}
++
+ }  // namespace
+ 
+ class RasterDecoderOOPCopyGLErrorTest
+@@ -740,5 +955,132 @@ TEST_P(RasterDecoderOOPCopyGLErrorTest, ClearWhenSourceUnavailable) {
+   EXPECT_EQ(!raise_gl_error(), representation->IsCleared());
+ }
+ 
++TEST_F(RasterDecoderOOPTest, CopySharedImageOddSizeMultiplanar) {
++  gpu::Mailbox source_mailbox = gpu::Mailbox::Generate();
++  SharedImageInfo source_si_info(
++      viz::SinglePlaneFormat::kRGBA_8888, gfx::Size(3, 3),
++      gfx::ColorSpace::CreateSRGB(), kTopLeft_GrSurfaceOrigin,
++      kPremul_SkAlphaType,
++      SHARED_IMAGE_USAGE_RASTER_READ | SHARED_IMAGE_USAGE_RASTER_WRITE,
++      "TestLabel");
++  auto source_backing_unique = std::make_unique<CpuSurfaceTestImageBacking>(
++      source_mailbox, source_si_info);
++  source_backing_unique->plane_bitmap(0).eraseColor(
++      SkColorSetARGB(0xFF, 0xFF, 0x00, 0x00));
++  source_backing_unique->SetCleared();
++  auto source_ref = shared_image_manager()->Register(
++      std::move(source_backing_unique), &memory_tracker_);
++
++  gpu::Mailbox dest_mailbox = gpu::Mailbox::Generate();
++  SharedImageInfo dest_si_info(
++      viz::MultiPlaneFormat::kNV12, gfx::Size(3, 3),
++      gfx::ColorSpace::CreateREC709(), kTopLeft_GrSurfaceOrigin,
++      kOpaque_SkAlphaType,
++      SHARED_IMAGE_USAGE_RASTER_READ | SHARED_IMAGE_USAGE_RASTER_WRITE,
++      "TestLabel");
++  auto dest_backing_unique =
++      std::make_unique<CpuSurfaceTestImageBacking>(dest_mailbox, dest_si_info);
++  dest_backing_unique->plane_bitmap(0).eraseColor(
++      SkColorSetARGB(0xFF, 0xAB, 0x00, 0x00));
++  dest_backing_unique->plane_bitmap(1).eraseColor(
++      SkColorSetARGB(0xFF, 0xAB, 0xCD, 0x00));
++  CpuSurfaceTestImageBacking* dest_backing = dest_backing_unique.get();
++  auto dest_ref = shared_image_manager()->Register(
++      std::move(dest_backing_unique), &memory_tracker_);
++
++  SharedImageRepresentationFactory repr_factory(shared_image_manager(),
++                                                nullptr);
++  auto dest_repr = repr_factory.ProduceSkia(dest_mailbox, context_state_.get());
++  ASSERT_TRUE(dest_repr);
++  EXPECT_FALSE(dest_repr->IsCleared());
++
++  GLbyte mailboxes[sizeof(gpu::Mailbox) * 2];
++  CopyMailboxes(mailboxes, source_mailbox, dest_mailbox);
++  {
++    auto& cmd = *GetImmediateAs<cmds::CopySharedImageINTERNALImmediate>();
++    cmd.Init(0, 0, 0, 0, 3, 3, 3, 3, mailboxes);
++    EXPECT_EQ(error::kNoError, ExecuteImmediateCmd(cmd, sizeof(mailboxes)));
++    EXPECT_EQ(GL_NO_ERROR, GetGLError());
++  }
++  EXPECT_TRUE(dest_repr->IsCleared());
++  EXPECT_EQ(dest_repr->ClearedRect(), gfx::Rect(3, 3));
++
++  const SkBitmap& uv_bitmap = dest_backing->plane_bitmap(1);
++  const SkPixmap uv_pixmap = uv_bitmap.pixmap();
++  const uint16_t expected_uv = *uv_pixmap.addr16(0, 0);
++  EXPECT_NE(expected_uv, 0xCDABu);
++  const uint8_t u = expected_uv & 0xFF;
++  const uint8_t v = (expected_uv >> 8) & 0xFF;
++  EXPECT_TRUE(u == 90 || u == 102) << "u=" << static_cast<int>(u);
++  EXPECT_EQ(v, 240);
++  for (int y = 0; y < 2; ++y) {
++    for (int x = 0; x < 2; ++x) {
++      EXPECT_EQ(*uv_pixmap.addr16(x, y), expected_uv)
++          << "at (" << x << ", " << y << ")";
++    }
++  }
++}
++
++TEST_F(RasterDecoderOOPTest,
++       CopySharedImageOddSizeMultiplanarClearWhenSourceUnavailable) {
++  gpu::Mailbox source_mailbox = gpu::Mailbox::Generate();
++  SharedImageInfo source_si_info(
++      viz::SinglePlaneFormat::kRGBA_8888, gfx::Size(3, 3),
++      gfx::ColorSpace::CreateSRGB(), kTopLeft_GrSurfaceOrigin,
++      kPremul_SkAlphaType,
++      SHARED_IMAGE_USAGE_RASTER_READ | SHARED_IMAGE_USAGE_RASTER_WRITE,
++      "TestLabel");
++  auto source_backing_unique = std::make_unique<CpuSurfaceTestImageBacking>(
++      source_mailbox, source_si_info);
++  source_backing_unique->set_fail_produce_skia(true);
++  auto source_ref = shared_image_manager()->Register(
++      std::move(source_backing_unique), &memory_tracker_);
++
++  gpu::Mailbox dest_mailbox = gpu::Mailbox::Generate();
++  SharedImageInfo dest_si_info(
++      viz::MultiPlaneFormat::kNV12, gfx::Size(3, 3),
++      gfx::ColorSpace::CreateREC709(), kTopLeft_GrSurfaceOrigin,
++      kOpaque_SkAlphaType,
++      SHARED_IMAGE_USAGE_RASTER_READ | SHARED_IMAGE_USAGE_RASTER_WRITE,
++      "TestLabel");
++  auto dest_backing_unique =
++      std::make_unique<CpuSurfaceTestImageBacking>(dest_mailbox, dest_si_info);
++  dest_backing_unique->plane_bitmap(0).eraseColor(
++      SkColorSetARGB(0xFF, 0xCD, 0x00, 0x00));
++  dest_backing_unique->plane_bitmap(1).eraseColor(
++      SkColorSetARGB(0xFF, 0xCD, 0xCD, 0x00));
++  CpuSurfaceTestImageBacking* dest_backing = dest_backing_unique.get();
++  auto dest_ref = shared_image_manager()->Register(
++      std::move(dest_backing_unique), &memory_tracker_);
++
++  SharedImageRepresentationFactory repr_factory(shared_image_manager(),
++                                                nullptr);
++  auto dest_repr = repr_factory.ProduceSkia(dest_mailbox, context_state_.get());
++  ASSERT_TRUE(dest_repr);
++  EXPECT_FALSE(dest_repr->IsCleared());
++
++  GLbyte mailboxes[sizeof(gpu::Mailbox) * 2];
++  CopyMailboxes(mailboxes, source_mailbox, dest_mailbox);
++  {
++    auto& cmd = *GetImmediateAs<cmds::CopySharedImageINTERNALImmediate>();
++    cmd.Init(0, 0, 0, 0, 3, 3, 3, 3, mailboxes);
++    EXPECT_EQ(error::kNoError, ExecuteImmediateCmd(cmd, sizeof(mailboxes)));
++    EXPECT_EQ(GL_INVALID_VALUE, GetGLError());
++  }
++  EXPECT_TRUE(dest_repr->IsCleared());
++  EXPECT_EQ(dest_repr->ClearedRect(), gfx::Rect(3, 3));
++
++  const SkBitmap& uv_bitmap = dest_backing->plane_bitmap(1);
++  const SkPixmap uv_pixmap = uv_bitmap.pixmap();
++  constexpr uint16_t kNeutralChromaUV = 0x8080;
++  for (int y = 0; y < 2; ++y) {
++    for (int x = 0; x < 2; ++x) {
++      EXPECT_EQ(*uv_pixmap.addr16(x, y), kNeutralChromaUV)
++          << "at (" << x << ", " << y << ")";
++      EXPECT_NE(*uv_pixmap.addr16(x, y), 0xCDCDu);
++    }
++  }
++}
++
+ }  // namespace raster
+ }  // namespace gpu
+diff --git a/skia/ext/rgba_to_yuva.cc b/skia/ext/rgba_to_yuva.cc
+index 528362e0ed0fa0455d547ce18074764eeb2ca527..8f2c89b4797334815b438dbdae743f6588f96590 100644
+--- a/skia/ext/rgba_to_yuva.cc
++++ b/skia/ext/rgba_to_yuva.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "skia/ext/rgba_to_yuva.h"
+ 
++#include <algorithm>
+ #include <array>
+ 
+ #include "base/check_op.h"
+@@ -18,8 +19,10 @@
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "third_party/skia/include/core/SkColorFilter.h"
+ #include "third_party/skia/include/core/SkColorSpace.h"
++#include "third_party/skia/include/core/SkMatrix.h"
+ #include "third_party/skia/include/core/SkPaint.h"
+ #include "third_party/skia/include/core/SkRect.h"
++#include "third_party/skia/include/core/SkShader.h"
+ #include "third_party/skia/include/effects/SkColorMatrix.h"
+ 
+ namespace skia {
+@@ -267,7 +270,7 @@ void BlitRGBAToYUVA(SkImage* src_image,
+     // individual planes (which have R and RG pixel formats), ensure that
+     // those pixel values are unpremultiplied.
+     if (dst_yuva_info.hasAlpha() && dst_yuva_info.numPlanes() > 1 &&
+-        !src_image->isOpaque()) {
++        src_image && !src_image->isOpaque()) {
+       CHECK_EQ(dst_surfaces[plane]->imageInfo().alphaType(),
+                kUnpremul_SkAlphaType);
+     }
+@@ -292,33 +295,44 @@ void BlitRGBAToYUVA(SkImage* src_image,
+     paint.setColorFilter(filter);
+ 
+     auto [ssHoriz, ssVert] = dst_yuva_info.planeSubsamplingFactors(plane);
+-    const SkRect plane_dst_rect = SkRect::MakeXYWH(
+-        dst_rect.x() / ssHoriz, dst_rect.y() / ssVert,
+-        dst_rect.width() / ssHoriz, dst_rect.height() / ssVert);
+ 
+-    if (!src_image) {
+-      paint.setColor(SK_ColorBLACK);
+-      plane_canvas->drawRect(plane_dst_rect, paint);
+-    } else {
+-      if (clear_destination && dst_image_rect != dst_rect) {
++    SkAutoCanvasRestore acr(plane_canvas, /*doSave=*/true);
++    if (dst_image_rect != dst_rect) {
++      if (clear_destination) {
+         // If we were told to clear the destination prior to blitting and we
+         // know the blit won't populate the entire destination image, issue the
+         // draw call that fills the destination with black and takes into
+         // account the color conversion needed.
+         SkPaint clear_paint(paint);
+         clear_paint.setColor(SK_ColorBLACK);
+-
+         plane_canvas->drawPaint(clear_paint);
+       }
+ 
+-      SkCanvas::SrcRectConstraint constraint =
+-          SkCanvas::kFast_SrcRectConstraint;
++      const SkIRect plane_clip =
++          SkRect::MakeLTRB(dst_rect.left() / ssHoriz, dst_rect.top() / ssVert,
++                           dst_rect.right() / ssHoriz,
++                           dst_rect.bottom() / ssVert)
++              .roundOut();
++      plane_canvas->clipIRect(plane_clip);
++    }
++
++    plane_canvas->scale(1.f / ssHoriz, 1.f / ssVert);
++
++    if (!src_image) {
++      paint.setColor(SK_ColorBLACK);
++    } else {
++      plane_canvas->concat(SkMatrix::RectToRectOrIdentity(src_rect, dst_rect));
++      sk_sp<SkShader> shader = src_image->makeShader(sampling_options);
+       if (src_rect != SkRect::Make(src_image->bounds())) {
+-        constraint = SkCanvas::kStrict_SrcRectConstraint;
++        const SkRect clamp_rect =
++            src_rect.makeInset(std::min(0.5f, src_rect.width() * 0.5f),
++                               std::min(0.5f, src_rect.height() * 0.5f));
++        shader = SkShaders::CoordClamp(std::move(shader), clamp_rect);
+       }
+-      plane_canvas->drawImageRect(src_image, src_rect, plane_dst_rect,
+-                                  sampling_options, &paint, constraint);
++      paint.setShader(std::move(shader));
+     }
++
++    plane_canvas->drawPaint(paint);
+   }
+ }
+ 
+diff --git a/skia/ext/rgba_to_yuva_unittest.cc b/skia/ext/rgba_to_yuva_unittest.cc
+index f3882bcf4eacdbf96c4c32e1885c9e1409b95174..d8d9a1f4d5d29d5de2f67ebea837cdb6d8be6785 100644
+--- a/skia/ext/rgba_to_yuva_unittest.cc
++++ b/skia/ext/rgba_to_yuva_unittest.cc
+@@ -4,11 +4,17 @@
+ 
+ #include "skia/ext/rgba_to_yuva.h"
+ 
++#include <array>
++#include <cstdint>
++
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "third_party/skia/include/core/SkColorSpace.h"
++#include "third_party/skia/include/core/SkImage.h"
+ #include "third_party/skia/include/core/SkPixmap.h"
++#include "third_party/skia/include/core/SkRect.h"
++#include "third_party/skia/include/core/SkSurface.h"
+ 
+ namespace skia {
+ namespace {
+@@ -458,5 +464,321 @@ TEST(RGBAToYUVATest, Basic) {
+   }
+ }
+ 
++TEST(RGBAToYUVATest, OddDimensionsSubsampled) {
++  const auto color_space = SkColorSpace::MakeSRGB();
++  for (const SkISize size :
++       {SkISize::Make(1, 1), SkISize::Make(3, 3), SkISize::Make(5, 3)}) {
++    for (const auto subsampling :
++         {SkYUVAInfo::Subsampling::k420, SkYUVAInfo::Subsampling::k422,
++          SkYUVAInfo::Subsampling::k440, SkYUVAInfo::Subsampling::k410,
++          SkYUVAInfo::Subsampling::k411}) {
++      for (const bool use_src_image : {true, false}) {
++        sk_sp<SkImage> src_image;
++        if (use_src_image) {
++          SkBitmap src_bitmap;
++          src_bitmap.allocPixels(SkImageInfo::Make(
++              size, kRGBA_8888_SkColorType, kOpaque_SkAlphaType, color_space));
++          src_bitmap.erase(SkColors::kRed, src_bitmap.bounds());
++          src_image = SkImages::RasterFromBitmap(src_bitmap);
++        }
++
++        const SkYUVAInfo yuva_info(size, SkYUVAInfo::PlaneConfig::kY_UV,
++                                   subsampling,
++                                   kRec709_Limited_SkYUVColorSpace);
++        std::array<SkISize, SkYUVAInfo::kMaxPlanes> plane_dims;
++        ASSERT_EQ(yuva_info.planeDimensions(plane_dims.data()), 2);
++
++        SkBitmap y_bitmap;
++        y_bitmap.allocPixels(
++            SkImageInfo::Make(plane_dims[0], kR8_unorm_SkColorType,
++                              kOpaque_SkAlphaType, color_space));
++        y_bitmap.erase(SkColorSetARGB(0xFF, 0xAB, 0, 0), y_bitmap.bounds());
++
++        SkBitmap uv_bitmap;
++        uv_bitmap.allocPixels(
++            SkImageInfo::Make(plane_dims[1], kR8G8_unorm_SkColorType,
++                              kOpaque_SkAlphaType, color_space));
++        uv_bitmap.erase(SkColorSetARGB(0xFF, 0xAB, 0xCD, 0),
++                        uv_bitmap.bounds());
++
++        std::array<sk_sp<SkSurface>, 2> surfaces = {
++            SkSurfaces::WrapPixels(y_bitmap.pixmap()),
++            SkSurfaces::WrapPixels(uv_bitmap.pixmap()),
++        };
++        std::array<SkSurface*, 2> surface_ptrs = {
++            surfaces[0].get(),
++            surfaces[1].get(),
++        };
++
++        BlitRGBAToYUVA(src_image.get(), surface_ptrs, yuva_info);
++
++        const SkPixmap y_pixmap = y_bitmap.pixmap();
++        const uint8_t expected_y =
++            *static_cast<const uint8_t*>(y_pixmap.addr(0, 0));
++        EXPECT_NE(expected_y, 0xABu);
++        for (int y = 0; y < plane_dims[0].height(); ++y) {
++          for (int x = 0; x < plane_dims[0].width(); ++x) {
++            EXPECT_EQ(*static_cast<const uint8_t*>(y_pixmap.addr(x, y)),
++                      expected_y);
++          }
++        }
++
++        const SkPixmap uv_pixmap = uv_bitmap.pixmap();
++        const uint16_t expected_uv =
++            *static_cast<const uint16_t*>(uv_pixmap.addr(0, 0));
++        EXPECT_NE(expected_uv, 0xCDABu);
++        for (int y = 0; y < plane_dims[1].height(); ++y) {
++          for (int x = 0; x < plane_dims[1].width(); ++x) {
++            EXPECT_EQ(*static_cast<const uint16_t*>(uv_pixmap.addr(x, y)),
++                      expected_uv)
++                << "x=" << x << " y=" << y
++                << " subsampling=" << static_cast<int>(subsampling)
++                << " size=" << size.width() << "x" << size.height()
++                << " use_src=" << use_src_image;
++          }
++        }
++      }
++    }
++  }
++
++  // Also verify strip-wise sub-rect blits and null-source clears on an
++  // odd-sized alpha-planar subsampled target.
++  constexpr int kWidth = 3;
++  constexpr int kHeight = 3;
++  const SkISize odd_size = SkISize::Make(kWidth, kHeight);
++  const SkYUVAInfo yuva_alpha_info(odd_size, SkYUVAInfo::PlaneConfig::kY_UV_A,
++                                   SkYUVAInfo::Subsampling::k420,
++                                   kRec709_SkYUVColorSpace);
++  std::array<SkISize, SkYUVAInfo::kMaxPlanes> alpha_plane_dims;
++  ASSERT_EQ(yuva_alpha_info.planeDimensions(alpha_plane_dims.data()), 3);
++  ASSERT_EQ(alpha_plane_dims[1], SkISize::Make(2, 2));
++
++  SkBitmap y_bm;
++  y_bm.allocPixels(SkImageInfo::Make(alpha_plane_dims[0], kR8_unorm_SkColorType,
++                                     kUnpremul_SkAlphaType, color_space));
++  SkBitmap uv_bm;
++  uv_bm.allocPixels(SkImageInfo::Make(alpha_plane_dims[1],
++                                      kR8G8_unorm_SkColorType,
++                                      kUnpremul_SkAlphaType, color_space));
++  SkBitmap a_bm;
++  a_bm.allocPixels(SkImageInfo::Make(alpha_plane_dims[2], kR8_unorm_SkColorType,
++                                     kUnpremul_SkAlphaType, color_space));
++
++  std::array<sk_sp<SkSurface>, 3> alpha_surfaces = {
++      SkSurfaces::WrapPixels(y_bm.pixmap()),
++      SkSurfaces::WrapPixels(uv_bm.pixmap()),
++      SkSurfaces::WrapPixels(a_bm.pixmap()),
++  };
++  std::array<SkSurface*, 3> alpha_surface_ptrs = {
++      alpha_surfaces[0].get(),
++      alpha_surfaces[1].get(),
++      alpha_surfaces[2].get(),
++  };
++
++  y_bm.eraseColor(SK_ColorTRANSPARENT);
++  uv_bm.eraseColor(SK_ColorTRANSPARENT);
++  a_bm.eraseColor(SK_ColorTRANSPARENT);
++  BlitRGBAToYUVA(/*src_image=*/nullptr, alpha_surface_ptrs, yuva_alpha_info,
++                 SkRect::MakeXYWH(0, 1, kWidth, 1));
++  const SkPixmap uv_alpha_pixmap = uv_bm.pixmap();
++  const uint16_t cleared_uv =
++      *static_cast<const uint16_t*>(uv_alpha_pixmap.addr(0, 0));
++  EXPECT_NE(cleared_uv, 0u);
++  EXPECT_EQ(*static_cast<const uint16_t*>(uv_alpha_pixmap.addr(1, 0)),
++            cleared_uv);
++
++  BlitRGBAToYUVA(/*src_image=*/nullptr, alpha_surface_ptrs, yuva_alpha_info,
++                 SkRect::MakeXYWH(0, 0, kWidth, 1));
++  BlitRGBAToYUVA(/*src_image=*/nullptr, alpha_surface_ptrs, yuva_alpha_info,
++                 SkRect::MakeXYWH(0, 2, kWidth, 1));
++  for (int y = 0; y < alpha_plane_dims[1].height(); ++y) {
++    for (int x = 0; x < alpha_plane_dims[1].width(); ++x) {
++      EXPECT_EQ(*static_cast<const uint16_t*>(uv_alpha_pixmap.addr(x, y)),
++                cleared_uv)
++          << "x=" << x << " y=" << y;
++    }
++  }
++}
++
++TEST(RGBAToYUVATest, SrcRegionSubsetClamping) {
++  const auto color_space = SkColorSpace::MakeSRGB();
++  // Create an 8x8 source bitmap: green background with a 4x4 red center at (2,
++  // 2).
++  SkBitmap src_bitmap;
++  src_bitmap.allocPixels(SkImageInfo::Make(8, 8, kRGBA_8888_SkColorType,
++                                           kOpaque_SkAlphaType, color_space));
++  src_bitmap.erase(SkColors::kGreen, src_bitmap.bounds());
++  const SkIRect src_sub_irect = SkIRect::MakeXYWH(2, 2, 4, 4);
++  src_bitmap.erase(SkColors::kRed, src_sub_irect);
++  const auto src_image = SkImages::RasterFromBitmap(src_bitmap);
++  const SkRect src_region = SkRect::Make(src_sub_irect);
++
++  // Destination is an odd-sized 3x3 NV12 image (plane 0: 3x3, plane 1: 2x2).
++  const SkISize dst_size = SkISize::Make(3, 3);
++  const SkYUVAInfo yuva_info(dst_size, SkYUVAInfo::PlaneConfig::kY_UV,
++                             SkYUVAInfo::Subsampling::k420,
++                             kRec709_Limited_SkYUVColorSpace);
++  std::array<SkISize, SkYUVAInfo::kMaxPlanes> plane_dims;
++  ASSERT_EQ(yuva_info.planeDimensions(plane_dims.data()), 2);
++
++  // Also create a pure red reference image to obtain expected red Y and UV.
++  SkBitmap ref_bitmap;
++  ref_bitmap.allocPixels(SkImageInfo::Make(4, 4, kRGBA_8888_SkColorType,
++                                           kOpaque_SkAlphaType, color_space));
++  ref_bitmap.erase(SkColors::kRed, ref_bitmap.bounds());
++  const auto ref_image = SkImages::RasterFromBitmap(ref_bitmap);
++
++  SkBitmap ref_y_bm;
++  SkBitmap ref_uv_bm;
++  ref_y_bm.allocPixels(SkImageInfo::Make(plane_dims[0], kR8_unorm_SkColorType,
++                                         kOpaque_SkAlphaType, color_space));
++  ref_uv_bm.allocPixels(SkImageInfo::Make(plane_dims[1],
++                                          kR8G8_unorm_SkColorType,
++                                          kOpaque_SkAlphaType, color_space));
++  std::array<sk_sp<SkSurface>, 2> ref_surfaces = {
++      SkSurfaces::WrapPixels(ref_y_bm.pixmap()),
++      SkSurfaces::WrapPixels(ref_uv_bm.pixmap()),
++  };
++  std::array<SkSurface*, 2> ref_surface_ptrs = {ref_surfaces[0].get(),
++                                                ref_surfaces[1].get()};
++  BlitRGBAToYUVA(ref_image.get(), ref_surface_ptrs, yuva_info);
++  const uint8_t expected_red_y =
++      *static_cast<const uint8_t*>(ref_y_bm.pixmap().addr(0, 0));
++  const uint16_t expected_red_uv =
++      *static_cast<const uint16_t*>(ref_uv_bm.pixmap().addr(0, 0));
++
++  // Test blitting with src_region subset into an odd-sized target.
++  SkBitmap dst_y_bm;
++  SkBitmap dst_uv_bm;
++  dst_y_bm.allocPixels(SkImageInfo::Make(plane_dims[0], kR8_unorm_SkColorType,
++                                         kOpaque_SkAlphaType, color_space));
++  dst_uv_bm.allocPixels(SkImageInfo::Make(plane_dims[1],
++                                          kR8G8_unorm_SkColorType,
++                                          kOpaque_SkAlphaType, color_space));
++  dst_y_bm.erase(SkColorSetARGB(0xFF, 0xAB, 0, 0), dst_y_bm.bounds());
++  dst_uv_bm.erase(SkColorSetARGB(0xFF, 0xAB, 0xCD, 0), dst_uv_bm.bounds());
++
++  std::array<sk_sp<SkSurface>, 2> dst_surfaces = {
++      SkSurfaces::WrapPixels(dst_y_bm.pixmap()),
++      SkSurfaces::WrapPixels(dst_uv_bm.pixmap()),
++  };
++  std::array<SkSurface*, 2> dst_surface_ptrs = {dst_surfaces[0].get(),
++                                                dst_surfaces[1].get()};
++
++  BlitRGBAToYUVA(src_image.get(), dst_surface_ptrs, yuva_info,
++                 /*dst_region=*/SkRect::MakeEmpty(),
++                 /*clear_destination=*/false, src_region);
++
++  // Every single texel in the destination planes must match expected red,
++  // with no green bleed from outside src_region and full odd-dimension
++  // coverage.
++  const SkPixmap dst_y_pm = dst_y_bm.pixmap();
++  for (int y = 0; y < plane_dims[0].height(); ++y) {
++    for (int x = 0; x < plane_dims[0].width(); ++x) {
++      EXPECT_EQ(*static_cast<const uint8_t*>(dst_y_pm.addr(x, y)),
++                expected_red_y)
++          << "Y plane mismatch at (" << x << ", " << y << ")";
++    }
++  }
++
++  const SkPixmap dst_uv_pm = dst_uv_bm.pixmap();
++  for (int y = 0; y < plane_dims[1].height(); ++y) {
++    for (int x = 0; x < plane_dims[1].width(); ++x) {
++      EXPECT_EQ(*static_cast<const uint16_t*>(dst_uv_pm.addr(x, y)),
++                expected_red_uv)
++          << "UV plane mismatch at (" << x << ", " << y << ")";
++    }
++  }
++}
++
++TEST(RGBAToYUVATest, DstRegionSubsetAndLetterbox) {
++  const auto color_space = SkColorSpace::MakeSRGB();
++  const SkISize dst_size = SkISize::Make(8, 8);
++  const SkYUVAInfo yuva_info(dst_size, SkYUVAInfo::PlaneConfig::kY_UV,
++                             SkYUVAInfo::Subsampling::k420,
++                             kRec709_Limited_SkYUVColorSpace);
++  std::array<SkISize, SkYUVAInfo::kMaxPlanes> plane_dims;
++  ASSERT_EQ(yuva_info.planeDimensions(plane_dims.data()), 2);
++
++  SkBitmap src_bitmap;
++  src_bitmap.allocPixels(SkImageInfo::Make(4, 4, kRGBA_8888_SkColorType,
++                                           kOpaque_SkAlphaType, color_space));
++  src_bitmap.erase(SkColors::kRed, src_bitmap.bounds());
++  const auto src_image = SkImages::RasterFromBitmap(src_bitmap);
++
++  const SkRect dst_region = SkRect::MakeXYWH(2, 2, 4, 4);
++
++  // Case 1: clear_destination = true
++  {
++    SkBitmap y_bm;
++    SkBitmap uv_bm;
++    y_bm.allocPixels(SkImageInfo::Make(plane_dims[0], kR8_unorm_SkColorType,
++                                       kOpaque_SkAlphaType, color_space));
++    uv_bm.allocPixels(SkImageInfo::Make(plane_dims[1], kR8G8_unorm_SkColorType,
++                                        kOpaque_SkAlphaType, color_space));
++    y_bm.erase(SkColorSetARGB(0xFF, 0xAB, 0, 0), y_bm.bounds());
++    uv_bm.erase(SkColorSetARGB(0xFF, 0xAB, 0xCD, 0), uv_bm.bounds());
++
++    std::array<sk_sp<SkSurface>, 2> surfaces = {
++        SkSurfaces::WrapPixels(y_bm.pixmap()),
++        SkSurfaces::WrapPixels(uv_bm.pixmap()),
++    };
++    std::array<SkSurface*, 2> surface_ptrs = {surfaces[0].get(),
++                                              surfaces[1].get()};
++
++    BlitRGBAToYUVA(src_image.get(), surface_ptrs, yuva_info, dst_region,
++                   /*clear_destination=*/true);
++
++    const SkPixmap y_pm = y_bm.pixmap();
++    const SkPixmap uv_pm = uv_bm.pixmap();
++
++    // Outside dst_region (e.g. at (0, 0)), pixels should be cleared to black,
++    // not marker 0xAB / 0xCDAB.
++    EXPECT_NE(*static_cast<const uint8_t*>(y_pm.addr(0, 0)), 0xABu);
++    EXPECT_NE(*static_cast<const uint16_t*>(uv_pm.addr(0, 0)), 0xCDABu);
++
++    // Inside dst_region: at (2, 2) in Y plane, (1, 1) in UV plane.
++    const uint8_t red_y = *static_cast<const uint8_t*>(y_pm.addr(2, 2));
++    const uint16_t red_uv = *static_cast<const uint16_t*>(uv_pm.addr(1, 1));
++    EXPECT_NE(red_y, *static_cast<const uint8_t*>(y_pm.addr(0, 0)));
++    EXPECT_NE(red_uv, *static_cast<const uint16_t*>(uv_pm.addr(0, 0)));
++  }
++
++  // Case 2: clear_destination = false
++  {
++    SkBitmap y_bm;
++    SkBitmap uv_bm;
++    y_bm.allocPixels(SkImageInfo::Make(plane_dims[0], kR8_unorm_SkColorType,
++                                       kOpaque_SkAlphaType, color_space));
++    uv_bm.allocPixels(SkImageInfo::Make(plane_dims[1], kR8G8_unorm_SkColorType,
++                                        kOpaque_SkAlphaType, color_space));
++    y_bm.erase(SkColorSetARGB(0xFF, 0xAB, 0, 0), y_bm.bounds());
++    uv_bm.erase(SkColorSetARGB(0xFF, 0xAB, 0xCD, 0), uv_bm.bounds());
++
++    std::array<sk_sp<SkSurface>, 2> surfaces = {
++        SkSurfaces::WrapPixels(y_bm.pixmap()),
++        SkSurfaces::WrapPixels(uv_bm.pixmap()),
++    };
++    std::array<SkSurface*, 2> surface_ptrs = {surfaces[0].get(),
++                                              surfaces[1].get()};
++
++    BlitRGBAToYUVA(src_image.get(), surface_ptrs, yuva_info, dst_region,
++                   /*clear_destination=*/false);
++
++    const SkPixmap y_pm = y_bm.pixmap();
++    const SkPixmap uv_pm = uv_bm.pixmap();
++
++    // Outside dst_region (e.g. at (0, 0)), pixels should remain untouched
++    // marker bytes.
++    EXPECT_EQ(*static_cast<const uint8_t*>(y_pm.addr(0, 0)), 0xABu);
++    EXPECT_EQ(*static_cast<const uint16_t*>(uv_pm.addr(0, 0)), 0xCDABu);
++
++    // Inside dst_region: at (2, 2) in Y plane, (1, 1) in UV plane, pixels are
++    // blitted.
++    EXPECT_NE(*static_cast<const uint8_t*>(y_pm.addr(2, 2)), 0xABu);
++    EXPECT_NE(*static_cast<const uint16_t*>(uv_pm.addr(1, 1)), 0xCDABu);
++  }
++}
++
+ }  // namespace
+ }  // namespace skia

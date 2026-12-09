@@ -1,0 +1,378 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Henrik=20Bostr=C3=B6m?= <hbos@google.com>
+Date: Thu, 26 Nov 2026 10:46:03 +0000
+Subject: Detect ICE ufrag/pwd munging on consecutive SetLocalDescription calls
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Previously, SdpOfferAnswerHandler::DoSetLocalDescription() cleared
+`last_created_offer_` and `last_created_answer_` after each successful
+SetLocalDescription(), and HasUfragSdpMunging() returned false when its
+reference description was null. Calling SetLocalDescription() a second
+time without an intervening CreateOffer()/CreateAnswer() (or calling it
+without any prior CreateOffer()/CreateAnswer(), or after a rollback)
+therefore bypassed ICE ufrag/pwd munging detection and allowed
+restricted local addresses to be added.
+
+Fix this by:
+- Falling back to `local_description()` as the reference description
+  for HasUfragSdpMunging() when `last_created_desc` is null, so
+  consecutive SetLocalDescription() calls still detect modified ICE
+  credentials without false positives for unmodified credentials.
+- Making HasUfragSdpMunging() fail safe (return true) when the
+  reference description is null or has a different number of transport
+  infos.
+
+Bug: chromium:504572958
+Change-Id: I8819088bb8d4a21a3dd0c93c8f826cf37660ae84
+Reviewed-on: https://webrtc-review.googlesource.com/c/src/+/519040
+Reviewed-by: Tomas Gunnarsson <tommi@webrtc.org>
+Commit-Queue: Henrik Boström <hbos@webrtc.org>
+Cr-Commit-Position: refs/heads/main@{#49413}
+
+Electron adaptation notes (43-x-y):
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8868030 (Roll WebRTC from 06b493f89127 to e000e27e0b78 (3 revisions)); this patch carries the rolled fix commit directly.
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8879494 (Roll WebRTC from c5d8604d0c61 to af168e84bf68 (2 revisions)); this patch carries the rolled fix commit directly.
+
+diff --git a/pc/sdp_munging_detector.cc b/pc/sdp_munging_detector.cc
+index 83d8edbbcba2bd0a2f0749bf0e7079e347fc45b8..acd4f05d910862bf1b5129e15da47346d319ec6a 100644
+--- a/pc/sdp_munging_detector.cc
++++ b/pc/sdp_munging_detector.cc
+@@ -10,7 +10,6 @@
+ 
+ #include "pc/sdp_munging_detector.h"
+ 
+-#include <algorithm>
+ #include <cstddef>
+ #include <string>
+ #include <vector>
+@@ -728,31 +727,36 @@ SdpMungingType DetermineSdpMungingType(
+ }
+ 
+ // Similar to DetermineSdpMungingType, but only checks whether the ICE ufrag or
+-// pwd of the SDP has been modified between createOffer and setLocalDescription.
++// pwd of `sdesc` has been modified relative to `reference_desc`. Fails safe by
++// returning true if `reference_desc` is missing or has a different number of
++// transport infos.
+ bool HasUfragSdpMunging(const SessionDescriptionInterface* sdesc,
+-                        const SessionDescriptionInterface* last_created_desc) {
++                        const SessionDescriptionInterface* reference_desc) {
+   if (!sdesc || !sdesc->description()) {
+     RTC_LOG(LS_WARNING) << "SDP munging: Failed to parse session description.";
+     return false;
+   }
+ 
+-  if (!last_created_desc || !last_created_desc->description()) {
+-    RTC_LOG(LS_WARNING) << "SDP munging: SetLocalDescription called without "
+-                           "CreateOffer or CreateAnswer.";
+-    return false;
++  if (!reference_desc || !reference_desc->description()) {
++    RTC_LOG(LS_WARNING)
++        << "SDP munging: SetLocalDescription called without a reference "
++           "description (no prior CreateOffer/CreateAnswer or local "
++           "description).";
++    return true;
+   }
+-  TransportInfos last_created_transport_infos =
+-      last_created_desc->description()->transport_infos();
+-  TransportInfos transport_infos_to_set =
++  const TransportInfos& reference_transport_infos =
++      reference_desc->description()->transport_infos();
++  const TransportInfos& transport_infos_to_set =
+       sdesc->description()->transport_infos();
+-  for (size_t i = 0; i < std::min(last_created_transport_infos.size(),
+-                                  transport_infos_to_set.size());
+-       i++) {
+-    if (last_created_transport_infos[i].description.ice_ufrag !=
++  if (reference_transport_infos.size() != transport_infos_to_set.size()) {
++    return true;
++  }
++  for (size_t i = 0; i < reference_transport_infos.size(); i++) {
++    if (reference_transport_infos[i].description.ice_ufrag !=
+         transport_infos_to_set[i].description.ice_ufrag) {
+       return true;
+     }
+-    if (last_created_transport_infos[i].description.ice_pwd !=
++    if (reference_transport_infos[i].description.ice_pwd !=
+         transport_infos_to_set[i].description.ice_pwd) {
+       return true;
+     }
+diff --git a/pc/sdp_munging_detector.h b/pc/sdp_munging_detector.h
+index 3e2308ee6e22469c76bbd4d89b7bcd8de6cfbb75..c91e3547fb75f09b3ae3b7f55ee3c72c34a26dbe 100644
+--- a/pc/sdp_munging_detector.h
++++ b/pc/sdp_munging_detector.h
+@@ -21,9 +21,12 @@ SdpMungingType DetermineSdpMungingType(
+     const SessionDescriptionInterface* sdesc,
+     const SessionDescriptionInterface* last_created_desc);
+ 
+-// Determines if the ICE ufrag or pwd of the SDP were modified.
++// Determines if the ICE ufrag or pwd of `sdesc` were modified relative to
++// `reference_desc` (the last created offer/answer, or the currently applied
++// local description on consecutive SetLocalDescription calls). Returns true if
++// `reference_desc` is missing or has a different number of transport infos.
+ bool HasUfragSdpMunging(const SessionDescriptionInterface* sdesc,
+-                        const SessionDescriptionInterface* last_created_desc);
++                        const SessionDescriptionInterface* reference_desc);
+ 
+ // Determines if SDP munging is allowed. This is determined based on the field
+ // trials WebRTC-NoSdpMangle and WebRTC-NoSdpMangleForTesting.
+diff --git a/pc/sdp_munging_detector_unittest.cc b/pc/sdp_munging_detector_unittest.cc
+index 2420c7ec25c081a639ba15ecede236152ad42ccd..a8ff4361e5405813b9bcf0bad105c1fa07afa991 100644
+--- a/pc/sdp_munging_detector_unittest.cc
++++ b/pc/sdp_munging_detector_unittest.cc
+@@ -670,6 +670,233 @@ TEST_F(SdpMungingTest, UnmungedIceUfragAllowsDefaultRestrictedAddresses) {
+                                   {{"127.0.0.1:12580", true}});
+ }
+ 
++TEST_F(SdpMungingTest,
++       IceUfragMungedOnSecondSetLocalDescriptionRestrictsAddresses) {
++  RTCConfiguration config;
++  config.certificates.push_back(
++      FakeRTCCertificateGenerator::GenerateCertificate());
++  std::unique_ptr<PeerConnectionWrapper> caller =
++      CreatePeerConnection(config, /*field_trials=*/"");
++  std::unique_ptr<PeerConnectionWrapper> callee = CreatePeerConnection();
++  caller->AddAudioTrack("audio_track", {});
++
++  // Apply the unmodified offer first, which clears last_created_offer_.
++  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
++  ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++
++  // Apply a second offer with a munged ice-ufrag without calling CreateOffer.
++  auto& transport_infos = offer->description()->transport_infos();
++  ASSERT_EQ(transport_infos.size(), 1u);
++  transport_infos[0].description.ice_ufrag = "amungediceufrag";
++  ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++
++  ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
++  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
++  ASSERT_TRUE(callee->SetLocalDescription(answer->Clone()));
++  ASSERT_TRUE(caller->SetRemoteDescription(std::move(answer)));
++
++  ExpectIceCandidateAddresses(
++      caller.get(), {{"127.0.0.1:12580", false}, {"127.0.0.2:12580", true}});
++}
++
++TEST_F(SdpMungingTest,
++       IcePwdMungedOnSecondSetLocalDescriptionRestrictsAddresses) {
++  RTCConfiguration config;
++  config.certificates.push_back(
++      FakeRTCCertificateGenerator::GenerateCertificate());
++  std::unique_ptr<PeerConnectionWrapper> caller =
++      CreatePeerConnection(config, /*field_trials=*/"");
++  std::unique_ptr<PeerConnectionWrapper> callee = CreatePeerConnection();
++  caller->AddAudioTrack("audio_track", {});
++
++  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
++  ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++
++  auto& transport_infos = offer->description()->transport_infos();
++  ASSERT_EQ(transport_infos.size(), 1u);
++  transport_infos[0].description.ice_pwd =
++      "amungedicepwdthisshouldberestricted";
++  ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++
++  ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
++  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
++  ASSERT_TRUE(callee->SetLocalDescription(answer->Clone()));
++  ASSERT_TRUE(caller->SetRemoteDescription(std::move(answer)));
++
++  ExpectIceCandidateAddresses(caller.get(), {{"127.0.0.1:12580", false}});
++}
++
++TEST_F(SdpMungingTest,
++       IceUfragUnmungedOnSecondSetLocalDescriptionAllowsRestrictedAddresses) {
++  RTCConfiguration config;
++  config.certificates.push_back(
++      FakeRTCCertificateGenerator::GenerateCertificate());
++  std::unique_ptr<PeerConnectionWrapper> caller =
++      CreatePeerConnection(config, /*field_trials=*/"");
++  std::unique_ptr<PeerConnectionWrapper> callee = CreatePeerConnection();
++  caller->AddAudioTrack("audio_track", {});
++
++  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
++  ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++  // Re-apply the same unmodified offer.
++  ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++
++  ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
++  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
++  ASSERT_TRUE(callee->SetLocalDescription(answer->Clone()));
++  ASSERT_TRUE(caller->SetRemoteDescription(std::move(answer)));
++
++  ExpectIceCandidateAddresses(caller.get(), {{"127.0.0.1:12580", true}});
++}
++
++TEST_F(SdpMungingTest,
++       SetLocalDescriptionWithoutCreateAnswerRestrictsAddresses) {
++  RTCConfiguration config;
++  config.certificates.push_back(
++      FakeRTCCertificateGenerator::GenerateCertificate());
++  std::unique_ptr<PeerConnectionWrapper> callee =
++      CreatePeerConnection(config, /*field_trials=*/"");
++
++  std::string sdp =
++      "v=0\r\n"
++      "o=- 0 3 IN IP4 127.0.0.1\r\n"
++      "s=-\r\n"
++      "t=0 0\r\n"
++      "a=fingerprint:sha-1 "
++      "D9:AB:00:AA:12:7B:62:54:CF:AD:3B:55:F7:60:BC:F3:40:A7:0B:5B\r\n"
++      "a=setup:actpass\r\n"
++      "a=ice-ufrag:ETEn\r\n"
++      "a=ice-pwd:OtSK0WpNtpUjkY4+86js7Z/l\r\n"
++      "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
++      "c=IN IP4 0.0.0.0\r\n"
++      "a=rtcp-mux\r\n"
++      "a=sendrecv\r\n"
++      "a=mid:0\r\n"
++      "a=rtpmap:111 opus/48000/2\r\n";
++  std::unique_ptr<SessionDescriptionInterface> offer =
++      CreateSessionDescription(SdpType::kOffer, sdp);
++  ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
++
++  // Apply a crafted answer directly without calling CreateAnswer().
++  std::unique_ptr<SessionDescriptionInterface> answer =
++      CreateSessionDescription(SdpType::kAnswer, sdp);
++  answer->description()->transport_infos()[0].description.connection_role =
++      CONNECTIONROLE_ACTIVE;
++  ASSERT_TRUE(callee->SetLocalDescription(std::move(answer)));
++
++  ExpectIceCandidateAddresses(callee.get(), {{"127.0.0.1:12580", false}});
++}
++
++TEST_F(SdpMungingTest, IceUfragMungedAfterRollbackRestrictsAddresses) {
++  RTCConfiguration config;
++  config.certificates.push_back(
++      FakeRTCCertificateGenerator::GenerateCertificate());
++  std::unique_ptr<PeerConnectionWrapper> caller =
++      CreatePeerConnection(config, /*field_trials=*/"");
++  std::unique_ptr<PeerConnectionWrapper> callee = CreatePeerConnection();
++  caller->AddAudioTrack("audio_track", {});
++
++  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
++  ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++  ASSERT_TRUE(caller->SetLocalDescription(
++      CreateSessionDescription(SdpType::kRollback, "")));
++
++  auto& transport_infos = offer->description()->transport_infos();
++  ASSERT_EQ(transport_infos.size(), 1u);
++  transport_infos[0].description.ice_ufrag = "amungediceufrag";
++  ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++
++  ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
++  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
++  ASSERT_TRUE(callee->SetLocalDescription(answer->Clone()));
++  ASSERT_TRUE(caller->SetRemoteDescription(std::move(answer)));
++
++  ExpectIceCandidateAddresses(caller.get(), {{"127.0.0.1:12580", false}});
++}
++
++TEST_F(SdpMungingTest,
++       IceUfragMungedBetweenPrAnswerAndAnswerRestrictsAddresses) {
++  RTCConfiguration config;
++  config.certificates.push_back(
++      FakeRTCCertificateGenerator::GenerateCertificate());
++  std::unique_ptr<PeerConnectionWrapper> caller = CreatePeerConnection();
++  std::unique_ptr<PeerConnectionWrapper> callee =
++      CreatePeerConnection(config, /*field_trials=*/"");
++  caller->AddAudioTrack("audio_track", {});
++
++  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
++  ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++  ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
++
++  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
++  std::string answer_sdp;
++  ASSERT_TRUE(answer->ToString(&answer_sdp));
++  std::unique_ptr<SessionDescriptionInterface> pranswer =
++      CreateSessionDescription(SdpType::kPrAnswer, answer_sdp);
++  ASSERT_TRUE(callee->SetLocalDescription(std::move(pranswer)));
++
++  auto& transport_infos = answer->description()->transport_infos();
++  ASSERT_EQ(transport_infos.size(), 1u);
++  transport_infos[0].description.ice_ufrag = "amungediceufrag";
++  ASSERT_TRUE(callee->SetLocalDescription(std::move(answer)));
++
++  ExpectIceCandidateAddresses(callee.get(), {{"127.0.0.1:12580", false}});
++}
++
++TEST_F(SdpMungingTest,
++       IceUfragUnmungedBetweenPrAnswerAndAnswerAllowsRestrictedAddresses) {
++  RTCConfiguration config;
++  config.certificates.push_back(
++      FakeRTCCertificateGenerator::GenerateCertificate());
++  std::unique_ptr<PeerConnectionWrapper> caller = CreatePeerConnection();
++  std::unique_ptr<PeerConnectionWrapper> callee =
++      CreatePeerConnection(config, /*field_trials=*/"");
++  caller->AddAudioTrack("audio_track", {});
++
++  std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
++  ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++  ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
++
++  std::unique_ptr<SessionDescriptionInterface> answer = callee->CreateAnswer();
++  std::string answer_sdp;
++  ASSERT_TRUE(answer->ToString(&answer_sdp));
++  std::unique_ptr<SessionDescriptionInterface> pranswer =
++      CreateSessionDescription(SdpType::kPrAnswer, answer_sdp);
++  ASSERT_TRUE(callee->SetLocalDescription(std::move(pranswer)));
++  ASSERT_TRUE(callee->SetLocalDescription(std::move(answer)));
++
++  ExpectIceCandidateAddresses(callee.get(), {{"127.0.0.1:12580", true}});
++}
++
++TEST_F(SdpMungingTest, HasUfragSdpMungingNullOrMismatchedTransportInfos) {
++  std::unique_ptr<PeerConnectionWrapper> pc = CreatePeerConnection();
++  pc->AddAudioTrack("audio_track", {});
++  std::unique_ptr<SessionDescriptionInterface> one_mline_offer =
++      pc->CreateOffer();
++  ASSERT_THAT(one_mline_offer, NotNull());
++
++  // Missing reference description fails safe.
++  EXPECT_TRUE(HasUfragSdpMunging(one_mline_offer.get(), nullptr));
++  // Identical description has no ufrag munging.
++  EXPECT_FALSE(
++      HasUfragSdpMunging(one_mline_offer.get(), one_mline_offer.get()));
++
++  // Adding a second transport info must be treated as munging even if the first
++  // matches.
++  pc->AddVideoTrack("video_track", {});
++  std::unique_ptr<SessionDescriptionInterface> two_mline_offer =
++      pc->CreateOffer();
++  ASSERT_THAT(two_mline_offer, NotNull());
++  ASSERT_EQ(two_mline_offer->description()->transport_infos().size(), 2u);
++  two_mline_offer->description()->transport_infos()[0].description.ice_ufrag =
++      one_mline_offer->description()
++          ->transport_infos()[0]
++          .description.ice_ufrag;
++  two_mline_offer->description()->transport_infos()[0].description.ice_pwd =
++      one_mline_offer->description()->transport_infos()[0].description.ice_pwd;
++  EXPECT_TRUE(HasUfragSdpMunging(two_mline_offer.get(), one_mline_offer.get()));
++}
++
+ TEST_F(SdpMungingTest, IceUfragSdpRejectedAndRestrictedAddresses) {
+   RTCConfiguration config;
+   config.certificates.push_back(
+diff --git a/pc/sdp_offer_answer.cc b/pc/sdp_offer_answer.cc
+index 538e6b9c75e4e567efdd03703acdf8ab9c4bf268..425b80e4dacebad8ad145f3de9a62c06b7a431bf 100644
+--- a/pc/sdp_offer_answer.cc
++++ b/pc/sdp_offer_answer.cc
+@@ -2816,8 +2816,15 @@ void SdpOfferAnswerHandler::DoSetLocalDescription(
+   if (!disable_sdp_munging_checks_) {
+     bool reject_with_error =
+         !IsSdpMungingAllowed(sdp_munging_type, pc_->trials());
++    // `last_created_offer_` and `last_created_answer_` are cleared after a
++    // successful SetLocalDescription. Fall back to `local_description()` so
++    // consecutive SetLocalDescription calls without an intervening
++    // CreateOffer/CreateAnswer still detect ICE ufrag/pwd munging (and fail
++    // safe if no local description has been applied yet).
++    const SessionDescriptionInterface* ufrag_reference_desc =
++        last_created_desc ? last_created_desc : local_description();
+     if (!reject_with_error &&
+-        HasUfragSdpMunging(desc.get(), last_created_desc)) {
++        HasUfragSdpMunging(desc.get(), ufrag_reference_desc)) {
+       // ice-ufrag munging may still trigger rejection for other reasons
+       // guarded by this variable.
+       has_sdp_munged_ufrag_ = true;

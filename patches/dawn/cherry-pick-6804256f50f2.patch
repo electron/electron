@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: James Price <jrprice@google.com>
+Date: Wed, 11 Nov 2026 13:19:39 -0800
+Subject: [tint] Lower temporary storage limit
+
+Some downstream shader compilers struggle with large arrays, so lower
+the limit to 32KB. This should still be enough for real-world shaders.
+
+Fixed: 581340668
+Change-Id: I014e6a01e543a9f64e5c199631d4bf007a6dd709
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/358215
+Commit-Queue: James Price <jrprice@google.com>
+Reviewed-by: David Neto <dneto@google.com>
+
+Electron adaptation notes (43-x-y):
+- src/tint/lang/spirv/reader/parser/var_test.cc: the Var_*ExceedsTemporaryStorageLimit /
+  ExceedsCombinedPrivateVariableLimit / Load / Store operand tests touched by
+  this hunk were added by upstream 9ef74e2852 (spirv-reader validate at end of
+  Parse), which is not on this branch; the test hunks were dropped (took ours).
+- src/tint/lang/wgsl/reader/program_to_ir/program_to_ir_test.cc: the tests on
+  this branch are still in their IR-disassembly form (upstream 8037b2a8d5
+  rewrote them around WGSL-source diagnostics, which this branch does not
+  have), so the 65536 -> 32768 / 65552 -> 32784 / 4097 -> 2049 changes were
+  applied to the branch form of the same tests.
+
+diff --git a/src/dawn/tests/end2end/ShaderTests.cpp b/src/dawn/tests/end2end/ShaderTests.cpp
+index c7f2cab39b7cedc2a5d5a0fccb3a65d9590368ee..e945ab75dbfcd54e58f9c0fe95a4fbc68c34bae5 100644
+--- a/src/dawn/tests/end2end/ShaderTests.cpp
++++ b/src/dawn/tests/end2end/ShaderTests.cpp
+@@ -50,6 +50,14 @@ class ShaderTests : public DawnTest {
+         supported.UnlinkedCopyTo(&required);
+     }
+ 
++    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
++        std::vector<wgpu::FeatureName> features;
++        if (SupportsFeatures({wgpu::FeatureName::ShaderF16})) {
++            features.push_back(wgpu::FeatureName::ShaderF16);
++        }
++        return features;
++    }
++
+   public:
+     wgpu::Buffer CreateBuffer(const std::vector<uint32_t>& data,
+                               wgpu::BufferUsage usage = wgpu::BufferUsage::Storage |
+@@ -3724,6 +3732,44 @@ struct VO { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) fl: f
+     WaitForAllOperations();
+ }
+ 
++// Regression test for crbug.com/581340668 where a function-local array with 32768 elements
++// combined with 32768 scalar stores caused a 16-bit store counter in the Arm Mali shader compiler
++// to overflow.
++TEST_P(ShaderTests, ExcessiveArraySizeWithScalarStores) {
++    DAWN_TEST_UNSUPPORTED_IF(HasToggleEnabled("skip_validation"));
++    DAWN_TEST_UNSUPPORTED_IF(!device.HasFeature(wgpu::FeatureName::ShaderF16));
++
++    std::string shader;
++    shader.reserve(1024 * 1024);
++    shader += R"(
++enable f16;
++
++@group(0) @binding(0) var<storage, read_write> s : array<u32>;
++
++@compute @workgroup_size(1)
++fn main(@builtin(global_invocation_id) gid : vec3u) {
++    var local_data : array<f16, 32768>;
++)";
++
++    // 16,384 descending odd indices (32767 down to 1):
++    for (int i = 32767; i >= 1; i -= 2) {
++        shader += "    local_data[" + std::to_string(i) + "] = 1.0h;\n";
++    }
++
++    // 16,384 descending even indices (32766 down to 0):
++    for (int i = 32766; i >= 0; i -= 2) {
++        shader += "    local_data[" + std::to_string(i) + "] = 1.0h;\n";
++    }
++
++    shader += R"(
++    let idx = gid.x % 32768u;
++    s[0] = u32(local_data[idx]);
++}
++)";
++
++    ASSERT_DEVICE_ERROR(CreateComputePipeline(shader, "main"));
++}
++
+ DAWN_INSTANTIATE_TEST(ShaderTests,
+                       D3D11Backend(),
+                       D3D12Backend(),
+diff --git a/src/tint/lang/core/ir/validator_value_test.cc b/src/tint/lang/core/ir/validator_value_test.cc
+index 6080cbd35ebe5dd9905846263a5af5fa39b9b580..fd4db5935c91ea207fd911004d6bdefe6f18035d 100644
+--- a/src/tint/lang/core/ir/validator_value_test.cc
++++ b/src/tint/lang/core/ir/validator_value_test.cc
+@@ -432,7 +432,7 @@ TEST_F(IR_ValidatorTest, Var_ExcessiveElements) {
+     auto res = ir::Validate(mod);
+     ASSERT_NE(res, Success);
+     EXPECT_THAT(res.Failure().reason,
+-                testing::HasSubstr("result type size (80000) exceeds maximum allowed (65536)"))
++                testing::HasSubstr("result type size (80000) exceeds maximum allowed (32768)"))
+         << res.Failure();
+ }
+ 
+@@ -447,7 +447,7 @@ TEST_F(IR_ValidatorTest, Construct_ExcessiveElements) {
+     auto res = ir::Validate(mod);
+     ASSERT_NE(res, Success);
+     EXPECT_THAT(res.Failure().reason,
+-                testing::HasSubstr("result type size (160000) exceeds maximum allowed (65536)"))
++                testing::HasSubstr("result type size (160000) exceeds maximum allowed (32768)"))
+         << res.Failure();
+ }
+ 
+@@ -468,7 +468,7 @@ TEST_F(IR_ValidatorTest, Construct_Struct_ExcessiveElements) {
+     auto res = ir::Validate(mod);
+     ASSERT_NE(res, Success);
+     EXPECT_THAT(res.Failure().reason,
+-                testing::HasSubstr("result type size (160000) exceeds maximum allowed (65536)"))
++                testing::HasSubstr("result type size (160000) exceeds maximum allowed (32768)"))
+         << res.Failure();
+ }
+ 
+@@ -1342,7 +1342,7 @@ TEST_F(IR_ValidatorTest, Let_ExcessiveElements) {
+     auto res = ir::Validate(mod);
+     ASSERT_NE(res, Success);
+     EXPECT_THAT(res.Failure().reason,
+-                testing::HasSubstr("result type size (160000) exceeds maximum allowed (65536)"))
++                testing::HasSubstr("result type size (160000) exceeds maximum allowed (32768)"))
+         << res.Failure();
+ }
+ 
+diff --git a/src/tint/lang/wgsl/reader/program_to_ir/program_to_ir_test.cc b/src/tint/lang/wgsl/reader/program_to_ir/program_to_ir_test.cc
+index 7ee862a2b1839a89f5a01745dfbb11c07dbb230a..4fb1b0440043b76ee21979fea536dac71bc762d6 100644
+--- a/src/tint/lang/wgsl/reader/program_to_ir/program_to_ir_test.cc
++++ b/src/tint/lang/wgsl/reader/program_to_ir/program_to_ir_test.cc
+@@ -1612,7 +1612,7 @@ TEST_F(IR_FromProgramTest, Array_ExcessiveNumberOfElementsZeroConstructor) {
+     auto m = Build();
+     ASSERT_NE(m, Success);
+     EXPECT_EQ(m.Failure().reason,
+-              R"(:3:42 error: let: result type size (160000) exceeds maximum allowed (65536)
++              R"(:3:42 error: let: result type size (160000) exceeds maximum allowed (32768)
+     %tint_symbol:array<i32, 40000> = let array<i32, 40000>(0i)
+                                          ^^^^^^^^^^^^^^^^^^^^^
+ 
+@@ -1620,7 +1620,7 @@ TEST_F(IR_FromProgramTest, Array_ExcessiveNumberOfElementsZeroConstructor) {
+   $B1: {
+   ^^^
+ 
+-:3:42 error: let: operand size (160000) exceeds maximum allowed (65536)
++:3:42 error: let: operand size (160000) exceeds maximum allowed (32768)
+     %tint_symbol:array<i32, 40000> = let array<i32, 40000>(0i)
+                                          ^^^^^^^^^^^^^^^^^^^^^
+ 
+@@ -1654,13 +1654,13 @@ TEST_F(IR_FromProgramTest, Array_ExcessiveNumberOfElementsExplicitConstructor) {
+     // element constructor
+     EXPECT_THAT(m.Failure().reason,
+                 testing::HasSubstr(
+-                    ":3:42 error: let: result type size (160000) exceeds maximum allowed (65536)"));
++                    ":3:42 error: let: result type size (160000) exceeds maximum allowed (32768)"));
+ }
+ 
+ TEST_F(IR_FromProgramTest, OperandTooLarge) {
+     auto* wgsl = R"(
+ struct S {
+-  a : array<vec4f, 4097>,
++  a : array<vec4f, 2049>,
+ }
+ 
+ fn f(s : S) {}
+@@ -1674,7 +1674,7 @@ fn main() {
+     auto m = Build(wgsl);
+     ASSERT_NE(m, Success);
+     EXPECT_THAT(m.Failure().reason,
+-                testing::HasSubstr("error: call: operand size (65552) exceeds maximum allowed (65536)"));
++                testing::HasSubstr("error: call: operand size (32784) exceeds maximum allowed (32768)"));
+ }
+ 
+ }  // namespace
+diff --git a/src/tint/utils/internal_limits.h b/src/tint/utils/internal_limits.h
+index 948d188b8b563e9780af48c47ec9245fc6832624..61c3bfe9c27b05df479a9c90772ff2be16d20766 100644
+--- a/src/tint/utils/internal_limits.h
++++ b/src/tint/utils/internal_limits.h
+@@ -55,10 +55,10 @@ constexpr int64_t kMaxStructMemberPadding = 10 * 1024 * 1024;
+ constexpr int64_t kMaxCombinedPrivateVariableSize = 8LL * 1024 * 1024;
+ 
+ // Limits the size of result types instructions that will be transiently created, i.e. not buffers.
+-// Specifically prevents unreasonably large initializers when printing in the backend. The related
+-// minimum maximums from the spec are 8kB, so this 64kB limit should be significantly beyond what a
+-// user can expect to work.
+-constexpr int64_t kMaxTemporaryStorageSize = 64LL * 1024;
++// Specifically prevents unreasonably large initializers when printing in the backend, as well as
++// mitigating some issues in downstream shader compilers. The related minimum maximums from the spec
++// are 8kB, so this 32kB limit should be significantly beyond what a user can expect to work.
++constexpr int64_t kMaxTemporaryStorageSize = 32LL * 1024;
+ 
+ // The maximum number of locations allowed for shader IO.
+ // This hard limit is derived from spirv-val (kMaxLocations in

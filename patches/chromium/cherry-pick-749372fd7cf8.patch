@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 4 Dec 2026 07:07:44 +0000
+Subject: [M150-LTS] Propagate correct initial-letter style to ::first-letter
+ text node
+
+PropagateStyleToAnonymousChildren() expects StyleForInitialLetterText()
+to set the style type to kPseudoIdFirstLetter which would cause the path
+via SetPseudoElementStyle() to be taken in the former function.
+
+Otherwise, the propagated style would not take initial-letter into
+account for the computed font for the inline-letter text node.
+
+We did not set the StyleType which lead to always invalidating layout
+on style recalc, even if nothing changed, or just color changed.
+
+Copy the StyleType() from the initial-letter box in
+StyleForInitialLetter().
+
+Bug: 591073766, 590287812
+Change-Id: I99307b2ebc413449d2bc370a7bd4ddfebd561a67
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8871473
+Reviewed-by: Koji Ishii <kojii@chromium.org>
+Commit-Queue: Rune Lillesveen <futhark@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1757412}
+(cherry picked from commit b814a4ecdb4a170aa87ffaa520141c7c11d2c873)
+
+diff --git a/third_party/blink/renderer/core/css/resolver/style_resolver.cc b/third_party/blink/renderer/core/css/resolver/style_resolver.cc
+index 626d8821fcd402bd228feee3d91250c7c3b55a60..79e9f80ac87bd1fdd5717e0b2543c5af06dc1f97 100644
+--- a/third_party/blink/renderer/core/css/resolver/style_resolver.cc
++++ b/third_party/blink/renderer/core/css/resolver/style_resolver.cc
+@@ -3726,6 +3726,7 @@ const ComputedStyle* StyleResolver::StyleForInitialLetterText(
+   builder.SetVerticalAlign(EVerticalAlign::kBaseline);
+   builder.SetBaseTextDecorationData(
+       initial_letter_box_style.AppliedTextDecorationData());
++  builder.SetStyleType(initial_letter_box_style.StyleType());
+   return builder.TakeStyle();
+ }
+ 
+diff --git a/third_party/blink/renderer/core/dom/first_letter_pseudo_element_test.cc b/third_party/blink/renderer/core/dom/first_letter_pseudo_element_test.cc
+index 5c79b132b99654023b62e29912b7359f09568ea5..e04cbcd99ebcab5ebea5ff91110cd6df006288b0 100644
+--- a/third_party/blink/renderer/core/dom/first_letter_pseudo_element_test.cc
++++ b/third_party/blink/renderer/core/dom/first_letter_pseudo_element_test.cc
+@@ -191,4 +191,15 @@ TEST_P(FirstLetterTextTest, All) {
+   }
+ }
+ 
++TEST_F(FirstLetterPseudoElementTest, InitialLetterColorChangeNoLayout) {
++  InsertStyleElement("#t::first-letter { initial-letter: 3; }");
++  SetBodyContent("<div id=t>Initial</div>");
++
++  Element* t = GetElementById("t");
++  t->SetInlineStyleProperty(CSSPropertyID::kColor, "green");
++  GetDocument().UpdateStyleAndLayoutTree();
++
++  EXPECT_FALSE(GetDocument().View()->NeedsLayout());
++}
++
+ }  // namespace blink

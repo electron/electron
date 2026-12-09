@@ -1,0 +1,477 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ken Russell <kbr@chromium.org>
+Date: Mon, 26 Oct 2026 18:25:41 -0700
+Subject: Disable SwiftShader by default in headless.
+
+When SwiftShader was disabled in Chrome by default, the intent was to
+do the same for all flavors of Chrome, including headless. A couple of
+code paths were missed.
+
+Verified with both --headless and --headless=new that SwiftShader is
+now disabled by default, and requires --enable-unsafe-swiftshader to
+enable it.
+
+Added headless tests ensuring that WebGL and WebGPU are now disabled
+by default, and enabled by --enable-unsafe-swiftshader (and, for
+WebGPU, --enable-unsafe-webgpu).
+
+Fixed: 551339340
+Change-Id: Id62630e26faf60acefce773a56a11833686ee978
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8639171
+Reviewed-by: Avi Drissman <avi@chromium.org>
+Reviewed-by: Jonathan Lee <jonathanjlee@google.com>
+Commit-Queue: Kenneth Russell <kbr@chromium.org>
+Auto-Submit: Kenneth Russell <kbr@chromium.org>
+Reviewed-by: Andrey Kosyakov <caseq@chromium.org>
+Reviewed-by: Brandon Jones <bajones@chromium.org>
+Reviewed-by: Chris Harrelson <chrishtr@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1727577}
+
+Electron adaptation notes (43-x-y):
+- chrome/browser/headless/test/headless_mode_protocol_browsertest.cc: upstream context around the new WebGLAndWebGPU* tests (GetCanvasContextWebGL, PopupWindowHasOpener, download/DevTools-policy fixtures) does not exist on this branch; appended only the three new HEADLESS_MODE_PROTOCOL_TEST entries after RangeMouseEventAfterNodeRemoval. Test-only.
+- headless/test/headless_protocol_browsertest.cc: same; appended only the three new HEADLESS_PROTOCOL_TEST entries (with the !IS_FUCHSIA guard) after RangeMouseEventAfterNodeRemoval. Test-only.
+
+diff --git a/chrome/browser/headless/BUILD.gn b/chrome/browser/headless/BUILD.gn
+index 7b13eb39a668cff4854ecd6bf8157d93d1786aa1..687684cd6055fda0e40069b5bd88a70ef96bca77 100644
+--- a/chrome/browser/headless/BUILD.gn
++++ b/chrome/browser/headless/BUILD.gn
+@@ -44,6 +44,7 @@ source_set("initializer") {
+ 
+   if (is_linux) {
+     deps += [
++      "//components/headless/gpu_util",
+       "//ui/gl",
+       "//ui/ozone",
+     ]
+diff --git a/chrome/browser/headless/headless_mode_init.cc b/chrome/browser/headless/headless_mode_init.cc
+index 77609dbd2185fff6c6a1ee18303d8546f2d12123..5e2840d9bba31e9036bb713974d0f242a21dcbb3 100644
+--- a/chrome/browser/headless/headless_mode_init.cc
++++ b/chrome/browser/headless/headless_mode_init.cc
+@@ -24,8 +24,9 @@
+ #include "content/public/common/content_switches.h"
+ 
+ #if BUILDFLAG(IS_LINUX)
+-#include "ui/gl/gl_switches.h"               // nogncheck
+-#include "ui/ozone/public/ozone_switches.h"  // nogncheck
++#include "components/headless/gpu_util/headless_gpu_util.h"  // nogncheck
++#include "ui/gl/gl_switches.h"                               // nogncheck
++#include "ui/ozone/public/ozone_switches.h"                  // nogncheck
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -107,8 +108,7 @@ class HeadlessModeHandleImpl : public HeadlessModeHandle {
+     if (!command_line.HasSwitch(switches::kUseGL) &&
+         !command_line.HasSwitch(switches::kUseANGLE) &&
+         !command_line.HasSwitch(switches::kEnableGPU)) {
+-      command_line.AppendSwitchASCII(
+-          switches::kUseANGLE, gl::kANGLEImplementationSwiftShaderForWebGLName);
++      ConfigureHeadlessSwiftShaderCommandLine(command_line);
+     }
+ #endif  // BUILDFLAG(IS_LINUX)
+ 
+diff --git a/chrome/browser/headless/test/headless_mode_protocol_browsertest.cc b/chrome/browser/headless/test/headless_mode_protocol_browsertest.cc
+index ec7d5d9b92052f9f0b46669b4c15f4591776e145..a1fe9b2780dc1f9b6c06f036ef319e8ad0368f34 100644
+--- a/chrome/browser/headless/test/headless_mode_protocol_browsertest.cc
++++ b/chrome/browser/headless/test/headless_mode_protocol_browsertest.cc
+@@ -75,9 +75,9 @@ void HeadlessModeProtocolBrowserTest::SetUpCommandLine(
+     base::CommandLine* command_line) {
+   command_line->AppendSwitchASCII(::network::switches::kHostResolverRules,
+                                   "MAP *.test 127.0.0.1");
+-  HeadlessModeDevTooledBrowserTest::SetUpCommandLine(command_line);
+-
+   feature_list_ = test_meta_info_.ProcessCommandLineSwitches(*command_line);
++
++  HeadlessModeDevTooledBrowserTest::SetUpCommandLine(command_line);
+ }
+ 
+ base::DictValue HeadlessModeProtocolBrowserTest::GetPageUrlExtraParams() {
+@@ -523,4 +523,19 @@ HEADLESS_MODE_PROTOCOL_TEST(SetPrimaryScreenScaled,
+ HEADLESS_MODE_PROTOCOL_TEST(RangeMouseEventAfterNodeRemoval,
+                             "shared/range-mouse-event-after-node-removal.js")
+ 
++HEADLESS_MODE_PROTOCOL_TEST(
++    WebGLAndWebGPUEnabledWithSwiftShader,
++    "shared/webgl-and-webgpu-enabled-with-swiftshader.js")
++
++// Headless Mode only disables GPU by default on Linux (where Ozone/Headless is
++// used).
++#if BUILDFLAG(IS_LINUX)
++HEADLESS_MODE_PROTOCOL_TEST(WebGLAndWebGPUDisabledByDefault,
++                            "shared/webgl-and-webgpu-disabled-by-default.js")
++
++HEADLESS_MODE_PROTOCOL_TEST(
++    WebGLAndWebGPUDisabledWithoutSwiftShader,
++    "shared/webgl-and-webgpu-disabled-without-swiftshader.js")
++#endif  // BUILDFLAG(IS_LINUX)
++
+ }  // namespace headless
+diff --git a/components/headless/gpu_util/BUILD.gn b/components/headless/gpu_util/BUILD.gn
+new file mode 100644
+index 0000000000000000000000000000000000000000..74c8dcd5153088066a074d82b9c6228488fc321a
+--- /dev/null
++++ b/components/headless/gpu_util/BUILD.gn
+@@ -0,0 +1,16 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++source_set("gpu_util") {
++  sources = [
++    "headless_gpu_util.cc",
++    "headless_gpu_util.h",
++  ]
++
++  deps = [
++    "//base",
++    "//content/public/common",
++    "//ui/gl",
++  ]
++}
+diff --git a/components/headless/gpu_util/DEPS b/components/headless/gpu_util/DEPS
+new file mode 100644
+index 0000000000000000000000000000000000000000..97548faf60c2c40b9a03e2c7fecc5316036a710e
+--- /dev/null
++++ b/components/headless/gpu_util/DEPS
+@@ -0,0 +1,4 @@
++include_rules = [
++  "+content/public/common",
++  "+ui/gl",
++]
+diff --git a/components/headless/gpu_util/headless_gpu_util.cc b/components/headless/gpu_util/headless_gpu_util.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..99caa81c0bb8e84691814363612a284c317f4dc8
+--- /dev/null
++++ b/components/headless/gpu_util/headless_gpu_util.cc
+@@ -0,0 +1,23 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/headless/gpu_util/headless_gpu_util.h"
++
++#include "content/public/common/content_switches.h"
++#include "ui/gl/gl_switches.h"
++
++namespace headless {
++
++void ConfigureHeadlessSwiftShaderCommandLine(base::CommandLine& command_line) {
++  if (command_line.HasSwitch(::switches::kEnableUnsafeSwiftShader)) {
++    command_line.AppendSwitchASCII(::switches::kUseGL,
++                                   gl::kGLImplementationANGLEName);
++    command_line.AppendSwitchASCII(
++        ::switches::kUseANGLE, gl::kANGLEImplementationSwiftShaderForWebGLName);
++  } else if (!command_line.HasSwitch(::switches::kDisableGpu)) {
++    command_line.AppendSwitch(::switches::kDisableGpu);
++  }
++}
++
++}  // namespace headless
+diff --git a/components/headless/gpu_util/headless_gpu_util.h b/components/headless/gpu_util/headless_gpu_util.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..7c113306a14399f384aecc236b66a98f25b02483
+--- /dev/null
++++ b/components/headless/gpu_util/headless_gpu_util.h
+@@ -0,0 +1,18 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_HEADLESS_GPU_UTIL_HEADLESS_GPU_UTIL_H_
++#define COMPONENTS_HEADLESS_GPU_UTIL_HEADLESS_GPU_UTIL_H_
++
++#include "base/command_line.h"
++
++namespace headless {
++
++// Enables SwiftShader for WebGL if --enable-unsafe-swiftshader is passed, or
++// disables GPU otherwise.
++void ConfigureHeadlessSwiftShaderCommandLine(base::CommandLine& command_line);
++
++}  // namespace headless
++
++#endif  // COMPONENTS_HEADLESS_GPU_UTIL_HEADLESS_GPU_UTIL_H_
+diff --git a/components/headless/test/data/protocol/shared/webgl-and-webgpu-disabled-by-default-expected.txt b/components/headless/test/data/protocol/shared/webgl-and-webgpu-disabled-by-default-expected.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..40f639b9781d096790dbb115b9cfda4ee57946cc
+--- /dev/null
++++ b/components/headless/test/data/protocol/shared/webgl-and-webgpu-disabled-by-default-expected.txt
+@@ -0,0 +1,3 @@
++Tests that WebGL and WebGPU are disabled by default.
++WebGL context: null
++WebGPU adapter: null
+\ No newline at end of file
+diff --git a/components/headless/test/data/protocol/shared/webgl-and-webgpu-disabled-by-default.js b/components/headless/test/data/protocol/shared/webgl-and-webgpu-disabled-by-default.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..e67c9008093e4434c9ab37dc7a8bf73e935ef3b4
+--- /dev/null
++++ b/components/headless/test/data/protocol/shared/webgl-and-webgpu-disabled-by-default.js
+@@ -0,0 +1,10 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++(async function(/** @type {import('test_runner').TestRunner} */ testRunner) {
++  const {testWebGLAndWebGPU} =
++      await import('/protocol/shared/webgl-and-webgpu-helper.js');
++  await testWebGLAndWebGPU(
++      testRunner, 'Tests that WebGL and WebGPU are disabled by default.');
++});
+diff --git a/components/headless/test/data/protocol/shared/webgl-and-webgpu-disabled-without-swiftshader-expected.txt b/components/headless/test/data/protocol/shared/webgl-and-webgpu-disabled-without-swiftshader-expected.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..6998780312324a1d8918686ac708f83868f2f439
+--- /dev/null
++++ b/components/headless/test/data/protocol/shared/webgl-and-webgpu-disabled-without-swiftshader-expected.txt
+@@ -0,0 +1,3 @@
++Tests that WebGL and WebGPU are disabled with --enable-unsafe-webgpu alone.
++WebGL context: null
++WebGPU adapter: null
+\ No newline at end of file
+diff --git a/components/headless/test/data/protocol/shared/webgl-and-webgpu-disabled-without-swiftshader.js b/components/headless/test/data/protocol/shared/webgl-and-webgpu-disabled-without-swiftshader.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..cd359d85d47155858cacb81038a890663d15634d
+--- /dev/null
++++ b/components/headless/test/data/protocol/shared/webgl-and-webgpu-disabled-without-swiftshader.js
+@@ -0,0 +1,17 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// WebGPU SwiftShader fallback requires both --enable-unsafe-swiftshader and
++// --enable-unsafe-webgpu; passing --enable-unsafe-webgpu alone leaves both
++// WebGL and WebGPU disabled.
++// META: --enable-unsafe-webgpu
++
++(async function(/** @type {import('test_runner').TestRunner} */ testRunner) {
++  const {testWebGLAndWebGPU} =
++      await import('/protocol/shared/webgl-and-webgpu-helper.js');
++  await testWebGLAndWebGPU(
++      testRunner,
++      'Tests that WebGL and WebGPU are disabled with --enable-unsafe-webgpu ' +
++          'alone.');
++});
+diff --git a/components/headless/test/data/protocol/shared/webgl-and-webgpu-enabled-with-swiftshader-expected.txt b/components/headless/test/data/protocol/shared/webgl-and-webgpu-enabled-with-swiftshader-expected.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..175257cf4405275e4b9bca004090fa2c6eff42fe
+--- /dev/null
++++ b/components/headless/test/data/protocol/shared/webgl-and-webgpu-enabled-with-swiftshader-expected.txt
+@@ -0,0 +1,3 @@
++Tests that WebGL and WebGPU are enabled with --enable-unsafe-swiftshader and --enable-unsafe-webgpu.
++WebGL context: WebGLRenderingContext
++WebGPU adapter: GPUAdapter
+\ No newline at end of file
+diff --git a/components/headless/test/data/protocol/shared/webgl-and-webgpu-enabled-with-swiftshader.js b/components/headless/test/data/protocol/shared/webgl-and-webgpu-enabled-with-swiftshader.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..71ae4a7e463e27769bca82739339c946545cd3ce
+--- /dev/null
++++ b/components/headless/test/data/protocol/shared/webgl-and-webgpu-enabled-with-swiftshader.js
+@@ -0,0 +1,17 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// WebGL and WebGPU in headless mode require --enable-unsafe-swiftshader (and
++// --enable-unsafe-webgpu for WebGPU's SwiftShader CPU fallback adapter).
++// META: --enable-unsafe-swiftshader
++// META: --enable-unsafe-webgpu
++
++(async function(/** @type {import('test_runner').TestRunner} */ testRunner) {
++  const {testWebGLAndWebGPU} =
++      await import('/protocol/shared/webgl-and-webgpu-helper.js');
++  await testWebGLAndWebGPU(
++      testRunner,
++      'Tests that WebGL and WebGPU are enabled with ' +
++          '--enable-unsafe-swiftshader and --enable-unsafe-webgpu.');
++});
+diff --git a/components/headless/test/data/protocol/shared/webgl-and-webgpu-helper.js b/components/headless/test/data/protocol/shared/webgl-and-webgpu-helper.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..5fedd5c01d0aa2e523763bb66d4e1371ba399c92
+--- /dev/null
++++ b/components/headless/test/data/protocol/shared/webgl-and-webgpu-helper.js
+@@ -0,0 +1,27 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++export async function testWebGLAndWebGPU(testRunner, description) {
++  const {session} = await testRunner.startBlank(description);
++
++  const result = await session.evaluateAsync(async () => {
++    const canvas = document.createElement('canvas');
++    const context = canvas.getContext('webgl');
++    const webglStatus = !context ?
++        'null' :
++        (context instanceof WebGLRenderingContext ? 'WebGLRenderingContext' :
++                                                    'unexpected');
++
++    const adapter = await navigator.gpu.requestAdapter();
++    const webgpuStatus = !adapter ?
++        'null' :
++        (adapter instanceof GPUAdapter ? 'GPUAdapter' : 'unexpected');
++
++    return `WebGL context: ${webglStatus}\nWebGPU adapter: ${webgpuStatus}`;
++  });
++
++  testRunner.log(result);
++
++  testRunner.completeTest();
++}
+diff --git a/gpu/command_buffer/service/webgpu_decoder_impl.cc b/gpu/command_buffer/service/webgpu_decoder_impl.cc
+index f1e61b5d952990016c88b6fcba93a064ae7f3a0c..3a34994b260cd24580d3ca2c364f9be44d332198 100644
+--- a/gpu/command_buffer/service/webgpu_decoder_impl.cc
++++ b/gpu/command_buffer/service/webgpu_decoder_impl.cc
+@@ -71,7 +71,8 @@
+ #if BUILDFLAG(IS_WIN)
+ #include <dawn/native/D3D11Backend.h>
+ #include <dawn/native/D3D12Backend.h>
+-#include "ui/gl/gl_angle_util_win.h"
++
++#include "gpu/config/gpu_info_collector.h"
+ #endif
+ 
+ namespace gpu {
+@@ -1750,31 +1751,17 @@ wgpu::Adapter WebGPUDecoderImpl::CreatePreferredAdapter(
+   ChainStruct(adapter_options, &dawn_adapter_toggles);
+ 
+ #if BUILDFLAG(IS_WIN)
+-  // On Windows, query the LUID of ANGLE's adapter.
+-  Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device =
+-      gl::QueryD3D11DeviceObjectFromANGLE();
+-  if (!d3d11_device) {
+-    LOG(ERROR) << "Failed to query ID3D11Device from ANGLE.";
+-    return nullptr;
+-  }
+-
+-  Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
+-  HRESULT hr = d3d11_device.As(&dxgi_device);
+-  CHECK_EQ(hr, S_OK);
+-  Microsoft::WRL::ComPtr<IDXGIAdapter> dxgi_adapter;
+-  hr = dxgi_device->GetAdapter(&dxgi_adapter);
+-  CHECK_EQ(hr, S_OK);
++  dawn::native::d3d::RequestAdapterOptionsLUID adapter_options_luid = {};
++  if (!force_fallback) {
++    // On Windows, query the LUID of ANGLE's adapter.
++    if (!GetActiveAdapterLuid(&adapter_options_luid.adapterLUID)) {
++      LOG(ERROR) << "Failed to query ID3D11Device from ANGLE.";
++      return nullptr;
++    }
+ 
+-  DXGI_ADAPTER_DESC adapter_desc;
+-  if (!SUCCEEDED(dxgi_adapter->GetDesc(&adapter_desc))) {
+-    LOG(ERROR) << "Failed to get DXGI_ADAPTER_DESC from ANGLE.";
+-    return nullptr;
++    // Chain the LUID from ANGLE.
++    ChainStruct(adapter_options, &adapter_options_luid);
+   }
+-
+-  // Chain the LUID from ANGLE.
+-  dawn::native::d3d::RequestAdapterOptionsLUID adapter_options_luid = {};
+-  adapter_options_luid.adapterLUID = adapter_desc.AdapterLuid;
+-  ChainStruct(adapter_options, &adapter_options_luid);
+ #endif
+ 
+ #if BUILDFLAG(USE_DAWN) && BUILDFLAG(DAWN_ENABLE_BACKEND_OPENGLES)
+diff --git a/gpu/config/gpu_info_collector.h b/gpu/config/gpu_info_collector.h
+index 1c8fd1029636f5dfbccbf6d0641734bcfe1298a0..545c218a1dd22229417fe12a03f8649ca6efdb1e 100644
+--- a/gpu/config/gpu_info_collector.h
++++ b/gpu/config/gpu_info_collector.h
+@@ -71,6 +71,9 @@ GPU_CONFIG_EXPORT bool CollectD3D11FeatureInfo(
+ // Collect the hardware overlay support flags.
+ GPU_CONFIG_EXPORT void CollectHardwareOverlayInfo(OverlayInfo* overlay_info);
+ 
++// Query the LUID of ANGLE's active D3D11 adapter.
++GPU_CONFIG_EXPORT bool GetActiveAdapterLuid(LUID* luid);
++
+ // Identify the active GPU based on LUIDs.
+ bool IdentifyActiveGPUWithLuid(GPUInfo* gpu_info);
+ #endif  // BUILDFLAG(IS_WIN)
+diff --git a/gpu/config/gpu_info_collector_win.cc b/gpu/config/gpu_info_collector_win.cc
+index e0f68da335dd19c574ef78d82640ac1e0a24c458..8dc7f4994d22c18cf7a59a6640052692a80b03e4 100644
+--- a/gpu/config/gpu_info_collector_win.cc
++++ b/gpu/config/gpu_info_collector_win.cc
+@@ -135,6 +135,8 @@ OverlaySupport FlagsToOverlaySupport(bool overlays_supported, UINT flags) {
+   return OverlaySupport::kNone;
+ }
+ 
++}  // namespace
++
+ bool GetActiveAdapterLuid(LUID* luid) {
+   Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device =
+       gl::QueryD3D11DeviceObjectFromANGLE();
+@@ -160,8 +162,6 @@ bool GetActiveAdapterLuid(LUID* luid) {
+   return true;
+ }
+ 
+-}  // namespace
+-
+ // This has to be called after a context is created, active GPU is identified,
+ // and GPU driver bug workarounds are computed again. Otherwise the workaround
+ // `disable_direct_composition_video_overlays` may not be correctly applied.
+diff --git a/headless/BUILD.gn b/headless/BUILD.gn
+index fab2bfb45cecde48fb0a3465b3da194fb4637563..6f046d4edfdca8b5af3c11eeac36ead46f4a14cc 100644
+--- a/headless/BUILD.gn
++++ b/headless/BUILD.gn
+@@ -795,6 +795,7 @@ component("headless_shell_lib") {
+     "//components/embedder_support",
+     "//components/embedder_support/origin_trials",
+     "//components/headless/command_handler",
++    "//components/headless/gpu_util",
+     "//components/policy/content",
+     "//components/security_state/content",
+     "//content",
+diff --git a/headless/lib/headless_content_main_delegate.cc b/headless/lib/headless_content_main_delegate.cc
+index 36afd3470141581ea6b6063cc924f44854dccd9f..63d0efca97b5b14b17610d82e59fa5e0c72f2aee 100644
+--- a/headless/lib/headless_content_main_delegate.cc
++++ b/headless/lib/headless_content_main_delegate.cc
+@@ -29,6 +29,7 @@
+ #include "components/crash/core/common/crash_key.h"
+ #include "components/crash/core/common/crash_keys.h"
+ #include "components/devtools/devtools_pipe/devtools_pipe.h"
++#include "components/headless/gpu_util/headless_gpu_util.h"
+ #include "components/viz/common/switches.h"
+ #include "content/public/browser/browser_main_runner.h"
+ #include "content/public/common/content_switches.h"
+@@ -261,10 +262,7 @@ std::optional<int> HeadlessContentMainDelegate::BasicStartupComplete() {
+   if (!command_line->HasSwitch(::switches::kUseGL) &&
+       !command_line->HasSwitch(::switches::kUseANGLE) &&
+       !command_line->HasSwitch(switches::kEnableGPU)) {
+-    command_line->AppendSwitchASCII(::switches::kUseGL,
+-                                    gl::kGLImplementationANGLEName);
+-    command_line->AppendSwitchASCII(
+-        ::switches::kUseANGLE, gl::kANGLEImplementationSwiftShaderForWebGLName);
++    ConfigureHeadlessSwiftShaderCommandLine(*command_line);
+   }
+ #if BUILDFLAG(IS_OZONE)
+   // The headless backend is automatically chosen for a headless build, but also
+diff --git a/headless/test/headless_protocol_browsertest.cc b/headless/test/headless_protocol_browsertest.cc
+index 4a95f642fd35dab96cbea869b48bfcdb13a26194..94c2a4383094b4bc683c8331af994d079e9bdc08 100644
+--- a/headless/test/headless_protocol_browsertest.cc
++++ b/headless/test/headless_protocol_browsertest.cc
+@@ -791,4 +791,16 @@ HEADLESS_PROTOCOL_TEST(WindowWithNewContext,
+ HEADLESS_PROTOCOL_TEST(RangeMouseEventAfterNodeRemoval,
+                        "shared/range-mouse-event-after-node-removal.js")
+ 
++#if !BUILDFLAG(IS_FUCHSIA)
++HEADLESS_PROTOCOL_TEST(WebGLAndWebGPUEnabledWithSwiftShader,
++                       "shared/webgl-and-webgpu-enabled-with-swiftshader.js")
++
++HEADLESS_PROTOCOL_TEST(WebGLAndWebGPUDisabledByDefault,
++                       "shared/webgl-and-webgpu-disabled-by-default.js")
++
++HEADLESS_PROTOCOL_TEST(
++    WebGLAndWebGPUDisabledWithoutSwiftShader,
++    "shared/webgl-and-webgpu-disabled-without-swiftshader.js")
++#endif  // !BUILDFLAG(IS_FUCHSIA)
++
+ }  // namespace headless
+diff --git a/third_party/blink/tools/blinkpy/wpt_tests/product.py b/third_party/blink/tools/blinkpy/wpt_tests/product.py
+index 2350e3ac35f677ff223a331ca7c19aac61e59e36..57ed32180d61dec135a047132bcebcf1307464ea 100644
+--- a/third_party/blink/tools/blinkpy/wpt_tests/product.py
++++ b/third_party/blink/tools/blinkpy/wpt_tests/product.py
+@@ -170,6 +170,7 @@ class HeadlessShell(DesktopProduct):
+             "--canvas-2d-layers",
+             '--enable-bfcache',
+             '--enable-field-trial-config',
++            '--enable-unsafe-swiftshader',
+             '--force-reporting-destination-attested',
+             # `headless_shell` doesn't send the `Accept-Language` header by
+             # default, so set an arbitrary one that some tests expect.

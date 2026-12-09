@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tommi <tommi@webrtc.org>
+Date: Fri, 30 Oct 2026 10:20:45 +0100
+Subject: Reset existing receive frame transformer delegate
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+SetDepacketizerToDecoderFrameTransformer replaced
+frame_transformer_delegate_ without calling Reset() on the previous
+delegate, and unconditionally dereferenced the new transformer. A
+replaced delegate remained registered for remote_ssrc and kept its
+receiver pointer across RtpVideoStreamReceiver2 destruction.
+
+Reset and clear any existing delegate before registering a new one, and
+allow clearing the transformer by passing nullptr.
+
+Fixed: chromium:574066210
+Change-Id: I41670744cfab5511647896db06948a90b7ed4e01
+Reviewed-on: https://webrtc-review.googlesource.com/c/src/+/512100
+Commit-Queue: Tomas Gunnarsson <tommi@webrtc.org>
+Reviewed-by: Henrik Boström <hbos@webrtc.org>
+Cr-Commit-Position: refs/heads/main@{#49096}
+
+Electron adaptation notes (43-x-y):
+- video/rtp_video_stream_receiver2.cc: SetDepacketizerToDecoderFrameTransformer on this branch still runs under RTC_DCHECK_RUN_ON(&worker_task_checker_) (upstream had already replaced the SequenceChecker with RTC_DCHECK_RUN_ON(worker_queue_)); kept the branch's checker and ported the reset-existing-delegate / allow-nullptr logic plus the switch from TaskQueueBase::Current() to worker_queue_ unchanged.
+- video/rtp_video_stream_receiver2.h: dropped the new RTC_GUARDED_BY(worker_queue_) annotation on frame_transformer_delegate_. On this branch the member is also accessed from OnAssembledFrame() under packet_sequence_checker_, so the annotation would fail clang thread-safety analysis; the member stays unannotated as before.
+- video/rtp_video_stream_receiver2_unittest.cc: dropped the two new tests. They use a newer RtpVideoStreamReceiver2 constructor signature (kMaxWaitForKeyframe parameter), RtpVideoStreamReceiver2::OnReceivedPayloadDataForTesting() and an AppendExpectedBitstream(CopyOnWriteBuffer) test helper that do not exist on this branch.
+
+diff --git a/video/rtp_video_stream_receiver2.cc b/video/rtp_video_stream_receiver2.cc
+index 4dab480db47a5562966ea01421523493ecc2da41..37cbbb4c9bd5e752b0d84d8ab1d69e2ca4b70b47 100644
+--- a/video/rtp_video_stream_receiver2.cc
++++ b/video/rtp_video_stream_receiver2.cc
+@@ -379,8 +379,8 @@ RtpVideoStreamReceiver2::RtpVideoStreamReceiver2(
+   if (frame_transformer) {
+     frame_transformer_delegate_ =
+         make_ref_counted<RtpVideoStreamReceiverFrameTransformerDelegate>(
+-            this, &env_.clock(), std::move(frame_transformer),
+-            TaskQueueBase::Current(), config_.rtp.remote_ssrc);
++            this, &env_.clock(), std::move(frame_transformer), worker_queue_,
++            config_.rtp.remote_ssrc);
+     frame_transformer_delegate_->Init();
+   }
+ }
+@@ -1033,11 +1033,19 @@ void RtpVideoStreamReceiver2::SetFrameDecryptor(
+ void RtpVideoStreamReceiver2::SetDepacketizerToDecoderFrameTransformer(
+     scoped_refptr<FrameTransformerInterface> frame_transformer) {
+   RTC_DCHECK_RUN_ON(&worker_task_checker_);
+-  frame_transformer_delegate_ =
+-      make_ref_counted<RtpVideoStreamReceiverFrameTransformerDelegate>(
+-          this, &env_.clock(), std::move(frame_transformer),
+-          TaskQueueBase::Current(), config_.rtp.remote_ssrc);
+-  frame_transformer_delegate_->Init();
++  if (frame_transformer_delegate_) {
++    // Reset the previous delegate before registering the new one so it clears
++    // its raw receiver pointer and unregisters `remote_ssrc` first.
++    frame_transformer_delegate_->Reset();
++    frame_transformer_delegate_ = nullptr;
++  }
++  if (frame_transformer) {
++    frame_transformer_delegate_ =
++        make_ref_counted<RtpVideoStreamReceiverFrameTransformerDelegate>(
++            this, &env_.clock(), std::move(frame_transformer), worker_queue_,
++            config_.rtp.remote_ssrc);
++    frame_transformer_delegate_->Init();
++  }
+ }
+ 
+ void RtpVideoStreamReceiver2::UpdateRtt(int64_t max_rtt_ms) {
+diff --git a/video/rtp_video_stream_receiver2.h b/video/rtp_video_stream_receiver2.h
+index c7cefc0053a6b70aebd7979ace0898e9a66c87a1..9078da37ae7bffa474a5b6e7214908d8475d9742 100644
+--- a/video/rtp_video_stream_receiver2.h
++++ b/video/rtp_video_stream_receiver2.h
+@@ -188,8 +188,8 @@ class RtpVideoStreamReceiver2 : public LossNotificationSender,
+   void SetFrameDecryptor(
+       scoped_refptr<FrameDecryptorInterface> frame_decryptor);
+ 
+-  // Sets a frame transformer after a stream has started, if no transformer
+-  // has previously been set. Does not reset the decoder state.
++  // Sets or clears the frame transformer after a stream has started. Does not
++  // reset the decoder state.
+   void SetDepacketizerToDecoderFrameTransformer(
+       scoped_refptr<FrameTransformerInterface> frame_transformer);
+ 
