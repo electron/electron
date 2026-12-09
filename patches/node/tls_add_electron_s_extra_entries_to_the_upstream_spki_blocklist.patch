@@ -13,10 +13,10 @@ What remains here are entries that are not yet in the upstream list,
 mirroring the ones Electron adds to Chromium's net blocklist.
 
 diff --git a/src/crypto/crypto_context.cc b/src/crypto/crypto_context.cc
-index 9c8fb8b71286c1918a3c0db3f7cef4418e091c6f..2c7e629dc0cb905547ffca47c4f24d311b7d3dc0 100644
+index b4a8a049751e5b30b302cea1d0cf1798a63def95..d959538d2bcec022e6d303583d8aaf56b506db04 100644
 --- a/src/crypto/crypto_context.cc
 +++ b/src/crypto/crypto_context.cc
-@@ -1445,6 +1445,49 @@ constexpr SpkiHash kBlockedSPKIs[] = {
+@@ -1461,6 +1461,49 @@ constexpr SpkiHash kBlockedSPKIs[] = {
      {0x41, 0xc2, 0xd1, 0xc4, 0x24, 0x68, 0x46, 0x6a, 0x54, 0x24, 0x83,
       0x69, 0xf6, 0x65, 0x9a, 0x95, 0x52, 0xc5, 0xa4, 0x16, 0xf8, 0xd5,
       0xfc, 0xd8, 0xdd, 0x55, 0xa8, 0x75, 0xd7, 0x20, 0xaa, 0xc2},
