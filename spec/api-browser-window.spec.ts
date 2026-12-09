@@ -3593,6 +3593,17 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       }
     });
 
+    it('returns the correct window for a WebContentsView webcontents', async () => {
+      const w = new BrowserWindow({ show: false });
+      const view = new WebContentsView();
+      w.contentView.addChildView(view);
+      defer(() => {
+        view.webContents.destroy();
+      });
+      await view.webContents.loadURL('about:blank');
+      expect(BrowserWindow.fromWebContents(view.webContents)!.id).toBe(w.id);
+    });
+
     it('returns the correct window for a WebView webcontents', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { webviewTag: true } });
       w.loadURL('data:text/html,<webview src="data:text/html,hi"></webview>');

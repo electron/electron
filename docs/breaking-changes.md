@@ -46,10 +46,23 @@ browserView.setBounds({ x: 0, y: 0, width: 400, height: 300 })
 const view = new WebContentsView()
 win.contentView.addChildView(view)
 view.setBounds({ x: 0, y: 0, width: 400, height: 300 })
+win.on('closed', () => {
+  view.webContents.close()
+})
 ```
 
-Note that `WebContentsView` has no equivalent to `BrowserView.setAutoResize()`.
-Listen for the window's `resize` event and call `view.setBounds()` instead.
+Note these behavioral differences when migrating:
+
+* **Resource management:** Unlike `BrowserView`, closing the owning window does
+  not automatically close child `WebContentsView`s, and does not run their
+  `beforeunload` handlers. Close `view.webContents` yourself when the window
+  closes. See [`BaseWindow` resource management](./api/base-window.md#resource-management).
+* **Default background color:** `BrowserView` defaulted to a transparent
+  background, whereas `WebContentsView` defaults to opaque white. Call
+  `view.setBackgroundColor('#00000000')` if you need transparency.
+* **Auto-resizing:** `WebContentsView` has no equivalent to
+  `BrowserView.setAutoResize()`. Listen for the window's `resize` event and call
+  `view.setBounds()` instead.
 
 ### Removed: `level`, `message`, `line`, and `sourceId` arguments in `console-message` event on `WebContents`
 

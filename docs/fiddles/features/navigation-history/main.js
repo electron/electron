@@ -22,6 +22,9 @@ function createWindow () {
   }
   updateViewBounds()
   mainWindow.on('resize', updateViewBounds)
+  mainWindow.on('closed', () => {
+    view.webContents.close()
+  })
 
   const navigationHistory = view.webContents.navigationHistory
   ipcMain.handle('nav:back', () =>

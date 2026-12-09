@@ -3791,11 +3791,6 @@ void WebContents::SetOwnerWindow(NativeWindow* owner_window) {
   SetOwnerWindow(GetWebContents(), owner_window);
 }
 
-void WebContents::SetOwnerBaseWindow(std::optional<BaseWindow*> owner_window) {
-  SetOwnerWindow(GetWebContents(),
-                 owner_window ? (*owner_window)->window() : nullptr);
-}
-
 void WebContents::SetOwnerWindow(content::WebContents* web_contents,
                                  NativeWindow* owner_window) {
   native_lifecycle_->background_throttling_registration_.RunAndReset();
@@ -6834,7 +6829,6 @@ void WebContents::FillObjectTemplate(v8::Isolate* isolate,
       .SetMethod<&WebContents::Send>("send")
       .SetMethod<&WebContents::SendInternal>("_sendInternal")
       .SetMethod<&WebContents::PostMessage>("postMessage")
-      .SetMethod<&WebContents::SetOwnerBaseWindow>("_setOwnerWindow")
       .Build();
 }
 

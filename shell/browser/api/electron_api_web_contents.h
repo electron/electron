@@ -119,7 +119,6 @@ class OffScreenWebContentsView;
 
 namespace api {
 
-class BaseWindow;
 class Debugger;
 class FrameSubscriber;
 class Session;
@@ -478,7 +477,6 @@ class WebContents final : public gin::Wrappable<WebContents>,
   }
   void SetOwnerWindow(content::WebContents* web_contents,
                       NativeWindow* owner_window);
-  void SetOwnerBaseWindow(std::optional<BaseWindow*> owner_window);
 
   // Returns the WebContents managed by this delegate.
   content::WebContents* GetWebContents() const;
