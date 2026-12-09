@@ -1,0 +1,498 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Clifton Hensley <1056824+CliftonH@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:56:31 -0600
+Subject: fix: wait for the requesting process before installing when Launch
+ Services cannot see it
+
+ShipIt waits for the application to quit by asking NSRunningApplication
+for instances of the request's bundle identifier. A privileged ShipIt,
+submitted to the system launchd domain because the target bundle is not
+writable by the user, gets an empty list for the user's session, so the
+wait completes at once and the update is installed into the bundle while
+the old version keeps running. Every helper process spawned afterwards
+comes from the new binaries and is rejected by the running browser
+process.
+
+The request now carries the requesting application's pid. The listener
+watches that pid with a DISPATCH_PROC_EXIT source alongside the Launch
+Services lookup, after confirming through proc_pidpath that the pid is
+still running an executable inside the target bundle, and re-checks
+liveness once the source is armed so an exit during registration cannot
+leave ShipIt waiting. State files written without the key read as pid 0
+and behave as before.
+
+Co-Authored-By: Claude <svc-devxp-claude@slack-corp.com>
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Upstream: https://github.com/Squirrel/Squirrel.Mac/pull/343
+
+diff --git a/Squirrel/SQRLInstaller.m b/Squirrel/SQRLInstaller.m
+index 2ff5610d13ff82be14719fa0fb62646b5a300284..362e32ea9cdc935f7460641512d14856ae0ffcbc 100644
+--- a/Squirrel/SQRLInstaller.m
++++ b/Squirrel/SQRLInstaller.m
+@@ -300,7 +300,7 @@ NSString * const SQRLInstallerOwnedBundleKey = @"SQRLInstallerOwnedBundle";
+ 		flattenMap:^(NSURL *newTargetURL) {
+ 			if ([newTargetURL isEqual:request.targetBundleURL]) return [RACSignal return:request];
+ 
+-			SQRLShipItRequest *updatedRequest = [[SQRLShipItRequest alloc] initWithUpdateBundleURL:request.updateBundleURL targetBundleURL:newTargetURL bundleIdentifier:request.bundleIdentifier launchAfterInstallation:request.launchAfterInstallation useUpdateBundleName:request.useUpdateBundleName];
++			SQRLShipItRequest *updatedRequest = [[SQRLShipItRequest alloc] initWithUpdateBundleURL:request.updateBundleURL targetBundleURL:newTargetURL bundleIdentifier:request.bundleIdentifier processIdentifier:request.processIdentifier launchAfterInstallation:request.launchAfterInstallation useUpdateBundleName:request.useUpdateBundleName];
+ 			return [[self
+ 				installItemToURL:newTargetURL fromURL:request.targetBundleURL]
+ 				concat:[RACSignal return:updatedRequest]];
+@@ -322,7 +322,7 @@ NSString * const SQRLInstallerOwnedBundleKey = @"SQRLInstallerOwnedBundle";
+ 		};
+ 		return [RACSignal error:[NSError errorWithDomain:SQRLInstallerErrorDomain code:SQRLInstallerErrorInvalidState userInfo:errorInfo]];
+ 	}
+-	request = [[SQRLShipItRequest alloc] initWithUpdateBundleURL:request.updateBundleURL targetBundleURL:resolvedTargetURL bundleIdentifier:request.bundleIdentifier launchAfterInstallation:request.launchAfterInstallation useUpdateBundleName:request.useUpdateBundleName];
++	request = [[SQRLShipItRequest alloc] initWithUpdateBundleURL:request.updateBundleURL targetBundleURL:resolvedTargetURL bundleIdentifier:request.bundleIdentifier processIdentifier:request.processIdentifier launchAfterInstallation:request.launchAfterInstallation useUpdateBundleName:request.useUpdateBundleName];
+ 
+ 	// When running privileged, the target must be the app bundle that contains
+ 	// this installer. This pins the install to a location whose ancestors the
+diff --git a/Squirrel/SQRLShipItRequest.h b/Squirrel/SQRLShipItRequest.h
+index 8edc3634853fc9a4336d8c14915bd11bdde06212..7365480e3a1a5a1524244a705ce02924809a933d 100644
+--- a/Squirrel/SQRLShipItRequest.h
++++ b/Squirrel/SQRLShipItRequest.h
+@@ -71,12 +71,18 @@ extern NSString * const SQRLShipItRequestPropertyErrorKey;
+ // bundleIdentifier        - The bundle identifier that the installer should
+ //                           wait for instances of to terminate before
+ //                           installing. Can be nil.
++// processIdentifier       - The process that requested the update, which the
++//                           installer waits for before installing even when
++//                           Launch Services cannot see it. Pass 0 for none.
+ // launchAfterInstallation - Whether the updated application should be launched
+ //                           after installation.
+ // useUpdateBundleName     - Should the target use the update bundle's name?
+ //
+ // Returns a request which can be written to disk for ShipIt to read and
+ // perform.
++- (instancetype)initWithUpdateBundleURL:(NSURL *)updateBundleURL targetBundleURL:(NSURL *)targetBundleURL bundleIdentifier:(NSString *)bundleIdentifier processIdentifier:(pid_t)processIdentifier launchAfterInstallation:(BOOL)launchAfterInstallation useUpdateBundleName:(BOOL)useUpdateBundleName;
++
++// Convenience initialiser with no requesting process identifier.
+ - (instancetype)initWithUpdateBundleURL:(NSURL *)updateBundleURL targetBundleURL:(NSURL *)targetBundleURL bundleIdentifier:(NSString *)bundleIdentifier launchAfterInstallation:(BOOL)launchAfterInstallation useUpdateBundleName:(BOOL)useUpdateBundleName;
+ 
+ // The URL to the downloaded update's app bundle.
+@@ -91,6 +97,15 @@ extern NSString * const SQRLShipItRequestPropertyErrorKey;
+ // (and `targetBundleURL`) to terminate before continuing.
+ @property (nonatomic, copy, readonly) NSString *bundleIdentifier;
+ 
++// The process identifier of the application that requested the update, or 0.
++//
++// If non-zero, the installer waits for this process to exit before continuing,
++// provided it is still running from `targetBundleURL`. This covers a
++// privileged ShipIt, running in the system launchd domain, where
++// `NSRunningApplication` does not list the user's applications and the
++// `bundleIdentifier` wait finds nothing.
++@property (nonatomic, assign, readonly) pid_t processIdentifier;
++
+ // Whether to launch the application after an update is successfully installed.
+ @property (nonatomic, assign, readonly) BOOL launchAfterInstallation;
+ 
+diff --git a/Squirrel/SQRLShipItRequest.m b/Squirrel/SQRLShipItRequest.m
+index ec367690ebac4050da90937da7b537f95022d866..2c8675269cbeb29c4a94cb3766c3190e1b13031e 100644
+--- a/Squirrel/SQRLShipItRequest.m
++++ b/Squirrel/SQRLShipItRequest.m
+@@ -47,16 +47,21 @@ NSString * const SQRLShipItRequestPropertyErrorKey = @"SQRLShipItRequestProperty
+ 	return self;
+ }
+ 
+-- (instancetype)initWithUpdateBundleURL:(NSURL *)updateBundleURL targetBundleURL:(NSURL *)targetBundleURL bundleIdentifier:(NSString *)bundleIdentifier launchAfterInstallation:(BOOL)launchAfterInstallation useUpdateBundleName:(BOOL)useUpdateBundleName {
++- (instancetype)initWithUpdateBundleURL:(NSURL *)updateBundleURL targetBundleURL:(NSURL *)targetBundleURL bundleIdentifier:(NSString *)bundleIdentifier processIdentifier:(pid_t)processIdentifier launchAfterInstallation:(BOOL)launchAfterInstallation useUpdateBundleName:(BOOL)useUpdateBundleName {
+ 	return [self initWithDictionary:@{
+ 		@keypath(self.updateBundleURL): updateBundleURL,
+ 		@keypath(self.targetBundleURL): targetBundleURL,
+ 		@keypath(self.bundleIdentifier): bundleIdentifier ?: NSNull.null,
++		@keypath(self.processIdentifier): @(processIdentifier),
+ 		@keypath(self.launchAfterInstallation): @(launchAfterInstallation),
+ 		@keypath(self.useUpdateBundleName): @(useUpdateBundleName),
+ 	} error:NULL];
+ }
+ 
++- (instancetype)initWithUpdateBundleURL:(NSURL *)updateBundleURL targetBundleURL:(NSURL *)targetBundleURL bundleIdentifier:(NSString *)bundleIdentifier launchAfterInstallation:(BOOL)launchAfterInstallation useUpdateBundleName:(BOOL)useUpdateBundleName {
++	return [self initWithUpdateBundleURL:updateBundleURL targetBundleURL:targetBundleURL bundleIdentifier:bundleIdentifier processIdentifier:0 launchAfterInstallation:launchAfterInstallation useUpdateBundleName:useUpdateBundleName];
++}
++
+ #pragma mark Serialization
+ 
+ + (NSDictionary *)JSONKeyPathsByPropertyKey {
+@@ -64,6 +69,7 @@ NSString * const SQRLShipItRequestPropertyErrorKey = @"SQRLShipItRequestProperty
+ 		@keypath(SQRLShipItRequest.new, updateBundleURL): @keypath(SQRLShipItRequest.new, updateBundleURL),
+ 		@keypath(SQRLShipItRequest.new, targetBundleURL): @keypath(SQRLShipItRequest.new, targetBundleURL),
+ 		@keypath(SQRLShipItRequest.new, bundleIdentifier): @keypath(SQRLShipItRequest.new, bundleIdentifier),
++		@keypath(SQRLShipItRequest.new, processIdentifier): @keypath(SQRLShipItRequest.new, processIdentifier),
+ 		@keypath(SQRLShipItRequest.new, launchAfterInstallation): @keypath(SQRLShipItRequest.new, launchAfterInstallation),
+ 		@keypath(SQRLShipItRequest.new, useUpdateBundleName): @keypath(SQRLShipItRequest.new, useUpdateBundleName),
+ 	};
+diff --git a/Squirrel/SQRLTerminationListener.h b/Squirrel/SQRLTerminationListener.h
+index 74b3977f838bc240593c3f0cadbefa1b75d98da7..5478ea7fee7d76698a023ba156f33b65c6b3530d 100644
+--- a/Squirrel/SQRLTerminationListener.h
++++ b/Squirrel/SQRLTerminationListener.h
+@@ -21,12 +21,26 @@
+ //             be nil.
+ - (id)initWithURL:(NSURL *)bundleURL bundleIdentifier:(NSString *)bundleID;
+ 
++// Initializes the receiver to wait for termination of the app at the given
++// location, including a specific process that Launch Services may not list.
++//
++// bundleURL         - The URL to the application bundle to watch. This must not
++//                     be nil.
++// bundleID          - The identifier of the application bundle to watch. May be
++//                     nil, in which case only `processIdentifier` is watched.
++// processIdentifier - A process known to be running the application, watched
++//                     directly as long as its executable is inside `bundleURL`.
++//                     Pass 0 for none.
++- (id)initWithURL:(NSURL *)bundleURL bundleIdentifier:(NSString *)bundleID processIdentifier:(pid_t)processIdentifier;
++
+ // Lazily waits for termination of all instances of the application identified
+ // at initialization.
+ //
+-// Returns a signal which send an `NSRunningApplication` for each instance of the
+-// application that is being watched (before the instance terminates), then
+-// completes on a background scheduler.
++// Returns a signal which sends an `NSRunningApplication` for each instance of
++// the application found through Launch Services, and an `NSNumber` holding the
++// pid for a process identifier that Launch Services did not list, each before
++// the instance terminates. Completes on a background scheduler once every
++// instance has exited.
+ - (RACSignal *)waitForTermination;
+ 
+ @end
+diff --git a/Squirrel/SQRLTerminationListener.m b/Squirrel/SQRLTerminationListener.m
+index fca1c71df7668e6267ba6ad8b64061519c7ae313..81200ae391f3723da208d899073d0e7540d3d11c 100644
+--- a/Squirrel/SQRLTerminationListener.m
++++ b/Squirrel/SQRLTerminationListener.m
+@@ -8,7 +8,6 @@
+ 
+ #import "SQRLTerminationListener.h"
+ 
+-#import <ReactiveObjC/EXTKeyPathCoding.h>
+ #import <ReactiveObjC/NSArray+RACSequenceAdditions.h>
+ #import <ReactiveObjC/RACDisposable.h>
+ #import <ReactiveObjC/RACScheduler.h>
+@@ -16,17 +15,27 @@
+ #import <ReactiveObjC/RACSignal+Operations.h>
+ #import <ReactiveObjC/RACSubscriber.h>
+ 
++#import <libproc.h>
++#import <sys/errno.h>
++#import <sys/signal.h>
++
+ @interface SQRLTerminationListener ()
+ 
+ @property (nonatomic, copy, readonly) NSURL *bundleURL;
+ @property (nonatomic, copy, readonly) NSString *bundleIdentifier;
++@property (nonatomic, assign, readonly) pid_t processIdentifier;
+ 
+ // Waits for the process identified by the given PID to terminate.
+ //
+ // Returns a signal which sends `processIdentifier` as soon as the process is
+-// being monitored, then completes once it exits, all on a background thread. 
++// being monitored, then completes once it exits, all on a background thread.
+ - (RACSignal *)waitForTerminationOfProcessIdentifier:(pid_t)processIdentifier;
+ 
++// Whether the process identified by the given PID is alive and running an
++// executable inside `bundleURL`. Guards against a reused pid after the
++// requesting application has already quit.
++- (BOOL)processIdentifier:(pid_t)processIdentifier isRunningFromBundleURL:(NSURL *)bundleURL;
++
+ @end
+ 
+ @implementation SQRLTerminationListener
+@@ -34,14 +43,20 @@
+ #pragma mark Lifecycle
+ 
+ - (id)initWithURL:(NSURL *)bundleURL bundleIdentifier:(NSString *)bundleID {
+-	NSParameterAssert(bundleURL != nil);
+ 	NSParameterAssert(bundleID != nil);
+ 
++	return [self initWithURL:bundleURL bundleIdentifier:bundleID processIdentifier:0];
++}
++
++- (id)initWithURL:(NSURL *)bundleURL bundleIdentifier:(NSString *)bundleID processIdentifier:(pid_t)processIdentifier {
++	NSParameterAssert(bundleURL != nil);
++
+ 	self = [super init];
+ 	if (self == nil) return nil;
+ 
+ 	_bundleURL = bundleURL.URLByStandardizingPath;
+ 	_bundleIdentifier = [bundleID copy];
++	_processIdentifier = processIdentifier;
+ 
+ 	return self;
+ }
+@@ -49,8 +64,10 @@
+ #pragma mark Termination Listening
+ 
+ - (RACSignal *)waitForTermination {
+-	return [[[[RACSignal
++	RACSignal *launchServicesInstances = [[[RACSignal
+ 		defer:^{
++			if (self.bundleIdentifier == nil) return [RACSignal empty];
++
+ 			NSArray *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:self.bundleIdentifier];
+ 			return [apps.rac_sequence signalWithScheduler:RACScheduler.immediateScheduler];
+ 		}]
+@@ -61,10 +78,43 @@
+ 			return [[self
+ 				waitForTerminationOfProcessIdentifier:application.processIdentifier]
+ 				mapReplace:application];
+-		}]
++		}];
++
++	// When Launch Services already lists the requesting process, the two waits
++	// share one pid and complete together; this only adds anything when it
++	// cannot see it.
++	RACSignal *requestingInstance = [RACSignal
++		defer:^{
++			pid_t pid = self.processIdentifier;
++			if (pid <= 0) return [RACSignal empty];
++
++			NSArray *apps = (self.bundleIdentifier != nil ? [NSRunningApplication runningApplicationsWithBundleIdentifier:self.bundleIdentifier] : @[]);
++			for (NSRunningApplication *application in apps) {
++				if (application.processIdentifier == pid) return [RACSignal empty];
++			}
++
++			if (![self processIdentifier:pid isRunningFromBundleURL:self.bundleURL]) return [RACSignal empty];
++
++			return [[self
++				waitForTerminationOfProcessIdentifier:pid]
++				mapReplace:@(pid)];
++		}];
++
++	return [[RACSignal
++		merge:@[ launchServicesInstances, requestingInstance ]]
+ 		setNameWithFormat:@"%@ -waitForTermination", self];
+ }
+ 
++- (BOOL)processIdentifier:(pid_t)processIdentifier isRunningFromBundleURL:(NSURL *)bundleURL {
++	char pathBuffer[PROC_PIDPATHINFO_MAXSIZE];
++	int length = proc_pidpath(processIdentifier, pathBuffer, sizeof(pathBuffer));
++	if (length <= 0) return NO;
++
++	NSString *executablePath = [[NSString stringWithUTF8String:pathBuffer] stringByResolvingSymlinksInPath];
++	NSString *bundlePath = [bundleURL.URLByResolvingSymlinksInPath.path stringByAppendingString:@"/"];
++	return [executablePath hasPrefix:bundlePath];
++}
++
+ - (RACSignal *)waitForTerminationOfProcessIdentifier:(pid_t)processIdentifier {
+ 	return [[RACSignal
+ 		createSignal:^(id<RACSubscriber> subscriber) {
+@@ -72,6 +122,13 @@
+ 
+ 			dispatch_source_set_registration_handler(source, ^{
+ 				[subscriber sendNext:@(processIdentifier)];
++
++				// A process that exited between the liveness check and the
++				// registration never fires the exit event; check once more
++				// now that the source is armed.
++				if (kill(processIdentifier, 0) != 0 && errno == ESRCH) {
++					[subscriber sendCompleted];
++				}
+ 			});
+ 
+ 			dispatch_source_set_event_handler(source, ^{
+@@ -89,7 +146,7 @@
+ #pragma mark NSObject
+ 
+ - (NSString *)description {
+-	return [NSString stringWithFormat:@"<%@: %p>{ bundleURL: %@, bundleIdentifier: %@ }", self.class, self, self.bundleURL, self.bundleIdentifier];
++	return [NSString stringWithFormat:@"<%@: %p>{ bundleURL: %@, bundleIdentifier: %@, processIdentifier: %i }", self.class, self, self.bundleURL, self.bundleIdentifier, (int)self.processIdentifier];
+ }
+ 
+ @end
+diff --git a/Squirrel/SQRLUpdater.m b/Squirrel/SQRLUpdater.m
+index 9e819b348400446d2cdc0b286267f03369e0a52e..0b0b2218a9e222b4fc773c450e7e1470128ac84f 100644
+--- a/Squirrel/SQRLUpdater.m
++++ b/Squirrel/SQRLUpdater.m
+@@ -1079,7 +1079,7 @@ BOOL isVersionStandard(NSString* version) {
+ 			// app themselves.
+ 			BOOL useUpdateBundleName = [appBundle.sqrl_executableName isEqual:targetBundleURL.lastPathComponent.stringByDeletingPathExtension];
+ 
+-			SQRLShipItRequest *request = [[SQRLShipItRequest alloc] initWithUpdateBundleURL:update.bundle.bundleURL targetBundleURL:targetBundleURL bundleIdentifier:currentApplication.bundleIdentifier launchAfterInstallation:NO useUpdateBundleName:useUpdateBundleName];
++			SQRLShipItRequest *request = [[SQRLShipItRequest alloc] initWithUpdateBundleURL:update.bundle.bundleURL targetBundleURL:targetBundleURL bundleIdentifier:currentApplication.bundleIdentifier processIdentifier:currentApplication.processIdentifier launchAfterInstallation:NO useUpdateBundleName:useUpdateBundleName];
+ 			return [request writeUsingURL:self.shipItStateURL];
+ 		}]
+ 		then:^{
+@@ -1093,7 +1093,7 @@ BOOL isVersionStandard(NSString* version) {
+ 	return [[[[[[[[SQRLShipItRequest
+ 		readUsingURL:self.shipItStateURL]
+ 		map:^(SQRLShipItRequest *request) {
+-			return [[SQRLShipItRequest alloc] initWithUpdateBundleURL:request.updateBundleURL targetBundleURL:request.targetBundleURL bundleIdentifier:request.bundleIdentifier launchAfterInstallation:YES useUpdateBundleName:request.useUpdateBundleName];
++			return [[SQRLShipItRequest alloc] initWithUpdateBundleURL:request.updateBundleURL targetBundleURL:request.targetBundleURL bundleIdentifier:request.bundleIdentifier processIdentifier:request.processIdentifier launchAfterInstallation:YES useUpdateBundleName:request.useUpdateBundleName];
+ 		}]
+ 		flattenMap:^(SQRLShipItRequest *request) {
+ 			return [[request
+diff --git a/Squirrel/ShipIt-main.m b/Squirrel/ShipIt-main.m
+index 0825cd8c832ed82df004a9d26da31d285a6a673e..381a588ac6e1e55862502d950c15dc32ab2fc7ff 100644
+--- a/Squirrel/ShipIt-main.m
++++ b/Squirrel/ShipIt-main.m
+@@ -92,10 +92,19 @@ static void drainMachServicePort(const char *serviceName) {
+ static RACSignal *waitForTerminationIfNecessary(SQRLShipItRequest *request) {
+ 	return [[RACSignal
+ 		defer:^{
+-			if (request.bundleIdentifier == nil) return [RACSignal empty];
+-
+-			SQRLTerminationListener *listener = [[SQRLTerminationListener alloc] initWithURL:request.targetBundleURL bundleIdentifier:request.bundleIdentifier];
+-			return [listener waitForTermination];
++			if (request.bundleIdentifier == nil && request.processIdentifier <= 0) return [RACSignal empty];
++
++			// A privileged ShipIt runs in the system launchd domain, where
++			// Launch Services does not list the user's applications, so the
++			// bundle identifier lookup alone finds nothing and the install
++			// would proceed under the running application. The requesting
++			// process identifier is watched directly as well.
++			SQRLTerminationListener *listener = [[SQRLTerminationListener alloc] initWithURL:request.targetBundleURL bundleIdentifier:request.bundleIdentifier processIdentifier:request.processIdentifier];
++			return [[listener
++				waitForTermination]
++				doNext:^(id instance) {
++					NSLog(@"Waiting for %@ to terminate before installing", instance);
++				}];
+ 		}]
+ 		setNameWithFormat:@"waitForTerminationIfNecessary"];
+ }
+diff --git a/SquirrelTests/SQRLShipItRequestSpec.m b/SquirrelTests/SQRLShipItRequestSpec.m
+index 340ac3bd2a1e006c4206cbdb6250977e9111ce46..48e95cbc88638568d5b12073fc0eae1694402df2 100644
+--- a/SquirrelTests/SQRLShipItRequestSpec.m
++++ b/SquirrelTests/SQRLShipItRequestSpec.m
+@@ -67,6 +67,49 @@ it(@"should write and read state to disk", ^{
+ 	expect(readRequest).to(equal(request));
+ });
+ 
++it(@"should default to no process identifier", ^{
++	expect(@(request.processIdentifier)).to(equal(@0));
++});
++
++it(@"should round-trip a process identifier through disk", ^{
++	SQRLShipItRequest *pidRequest = [[SQRLShipItRequest alloc] initWithUpdateBundleURL:request.updateBundleURL targetBundleURL:request.targetBundleURL bundleIdentifier:@"com.github.Squirrel.TestApplication" processIdentifier:12345 launchAfterInstallation:NO useUpdateBundleName:NO];
++	expect(@(pidRequest.processIdentifier)).to(equal(@12345));
++
++	NSError *error;
++	BOOL success = [[pidRequest writeUsingURL:directoryManager.shipItStateURL] waitUntilCompleted:&error];
++	expect(@(success)).to(beTruthy());
++	expect(error).to(beNil());
++
++	SQRLShipItRequest *readRequest = [[SQRLShipItRequest readUsingURL:directoryManager.shipItStateURL] firstOrDefault:nil success:&success error:&error];
++	expect(@(success)).to(beTruthy());
++	expect(error).to(beNil());
++
++	expect(readRequest).to(equal(pidRequest));
++	expect(@(readRequest.processIdentifier)).to(equal(@12345));
++});
++
++it(@"should read a request written without a process identifier", ^{
++	// A state file left by an older Squirrel has no processIdentifier key.
++	NSDictionary *legacyJSON = @{
++		@"updateBundleURL": request.updateBundleURL.absoluteString,
++		@"targetBundleURL": request.targetBundleURL.absoluteString,
++		@"launchAfterInstallation": @NO,
++		@"useUpdateBundleName": @NO,
++	};
++	NSURL *stateURL = [self.temporaryDirectoryURL URLByAppendingPathComponent:@"legacy-state"];
++	NSData *data = [NSJSONSerialization dataWithJSONObject:legacyJSON options:0 error:NULL];
++	expect(@([data writeToURL:stateURL atomically:YES])).to(beTruthy());
++
++	NSError *error;
++	BOOL success = NO;
++	SQRLShipItRequest *readRequest = [[SQRLShipItRequest readUsingURL:[RACSignal return:stateURL]] firstOrDefault:nil success:&success error:&error];
++	expect(@(success)).to(beTruthy());
++	expect(error).to(beNil());
++	expect(readRequest).notTo(beNil());
++	expect(@(readRequest.processIdentifier)).to(equal(@0));
++	expect(readRequest.bundleIdentifier).to(beNil());
++});
++
+ it(@"should fail gracefully with archives encoding a different class", ^{
+ 	NSURL *archiveLocation = [self.temporaryDirectoryURL URLByAppendingPathComponent:@"archive"];
+ 
+diff --git a/SquirrelTests/SQRLTerminationListenerSpec.m b/SquirrelTests/SQRLTerminationListenerSpec.m
+index d6b29da952c2aaa060e0047b044c8f3ee0954813..2bcd6914280ae3ddeaa3048a90c74b17f8585ffe 100644
+--- a/SquirrelTests/SQRLTerminationListenerSpec.m
++++ b/SquirrelTests/SQRLTerminationListenerSpec.m
+@@ -76,4 +76,89 @@ it(@"should wait until multiple instances terminate", ^{
+ 	expect(@(completed)).toEventually(beTruthy());
+ });
+ 
++describe(@"with a process identifier", ^{
++	it(@"should wait for the process when Launch Services is not consulted", ^{
++		SKIP_IF_RUNNING_ON_TRAVIS
++
++		NSRunningApplication *app = [self launchTestApplicationWithEnvironment:nil];
++
++		// No bundle identifier: this is what a privileged ShipIt sees, where
++		// NSRunningApplication returns nothing for the user's session.
++		SQRLTerminationListener *pidListener = [[SQRLTerminationListener alloc] initWithURL:self.testApplicationURL bundleIdentifier:nil processIdentifier:app.processIdentifier];
++
++		__block id observed = nil;
++		__block BOOL completed = NO;
++		[[pidListener waitForTermination] subscribeNext:^(id x) {
++			observed = x;
++		} completed:^{
++			completed = YES;
++		}];
++
++		expect(observed).toEventually(equal(@(app.processIdentifier)));
++		expect(@(completed)).to(beFalsy());
++
++		[app forceTerminate];
++		expect(@(app.terminated)).toEventually(beTruthy());
++		expect(@(completed)).toEventually(beTruthy());
++	});
++
++	it(@"should complete immediately for a process outside the bundle", ^{
++		// The test runner itself is alive but is not the test application.
++		SQRLTerminationListener *pidListener = [[SQRLTerminationListener alloc] initWithURL:self.testApplicationURL bundleIdentifier:nil processIdentifier:getpid()];
++
++		__block BOOL completed = NO;
++		__block BOOL sentNext = NO;
++		[[pidListener waitForTermination] subscribeNext:^(id x) {
++			sentNext = YES;
++		} completed:^{
++			completed = YES;
++		}];
++
++		expect(@(completed)).to(beTruthy());
++		expect(@(sentNext)).to(beFalsy());
++	});
++
++	it(@"should complete immediately for a process that has already exited", ^{
++		SKIP_IF_RUNNING_ON_TRAVIS
++
++		NSRunningApplication *app = [self launchTestApplicationWithEnvironment:nil];
++		pid_t pid = app.processIdentifier;
++		[app forceTerminate];
++		expect(@(app.terminated)).toEventually(beTruthy());
++
++		SQRLTerminationListener *pidListener = [[SQRLTerminationListener alloc] initWithURL:self.testApplicationURL bundleIdentifier:nil processIdentifier:pid];
++
++		__block BOOL completed = NO;
++		[[pidListener waitForTermination] subscribeCompleted:^{
++			completed = YES;
++		}];
++
++		expect(@(completed)).toEventually(beTruthy());
++	});
++
++	it(@"should report an instance once when Launch Services and the pid name the same process", ^{
++		SKIP_IF_RUNNING_ON_TRAVIS
++
++		NSRunningApplication *app = [self launchTestApplicationWithEnvironment:nil];
++
++		SQRLTerminationListener *bothListener = [[SQRLTerminationListener alloc] initWithURL:self.testApplicationURL bundleIdentifier:self.testApplicationBundle.bundleIdentifier processIdentifier:app.processIdentifier];
++
++		__block NSUInteger nexts = 0;
++		__block BOOL completed = NO;
++		[[bothListener waitForTermination] subscribeNext:^(id x) {
++			nexts++;
++		} completed:^{
++			completed = YES;
++		}];
++
++		expect(@(nexts)).toEventually(equal(@1));
++		expect(@(completed)).to(beFalsy());
++
++		[app forceTerminate];
++		expect(@(app.terminated)).toEventually(beTruthy());
++		expect(@(completed)).toEventually(beTruthy());
++		expect(@(nexts)).to(equal(@1));
++	});
++});
++
+ QuickSpecEnd
