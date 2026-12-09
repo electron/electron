@@ -8,7 +8,7 @@ respond to the first mouse click in their window, which is desirable for some
 kinds of utility windows. Similarly for `disableAutoHideCursor`.
 
 diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-index 6a7061967cb5d91148b8e142d1dd1817b0c487eb..04446a19b50400a020717845da0a1d71b314c857 100644
+index d1f57554c50b0668d398e26783cac094f8ea1169..db81aaeb1a54ce134f3d95ca2aded8f1eaec67fb 100644
 --- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
 +++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
 @@ -248,6 +248,11 @@ - (void)showCharacterPicker:(id)sender {

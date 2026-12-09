@@ -43,7 +43,7 @@ index 33d336f4d3ee2ffc92590e4417fbfa5d95f55ba3..884d8cb39bb5dacec42fd44f2373b818
    // |routing_id| must not be IPC::mojom::kRoutingIdNone.
    // If this object outlives |delegate|, DetachDelegate() must be called when
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index 5b47706e34e4da96603ecf31b3c2a8040c0aa059..5cc2f8126040970444966d1f211e4fda0a06ae29 100644
+index d9c20aef1e7ac0ec578ab6a8b6493e77a0b36700..6486a015ce1a0c0c0023bcccf1fd4786768949d2 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
 @@ -873,7 +873,7 @@ void RenderWidgetHostViewAura::HideImpl() {
@@ -55,7 +55,7 @@ index 5b47706e34e4da96603ecf31b3c2a8040c0aa059..5cc2f8126040970444966d1f211e4fda
      host()->WasHidden();
      aura::WindowTreeHost* host = window_->GetHost();
        aura::Window* parent = window_->parent();
-@@ -4348,7 +4348,12 @@ RenderWidgetHostViewAura::DidUpdateVisualProperties(
+@@ -4359,7 +4359,12 @@ RenderWidgetHostViewAura::DidUpdateVisualProperties(
  void RenderWidgetHostViewAura::DidNavigate() {
    CHECK(delegated_frame_host_) << "Cannot be invoked during destruction.";
  

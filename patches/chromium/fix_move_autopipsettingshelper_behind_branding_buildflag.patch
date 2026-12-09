@@ -163,7 +163,7 @@ index ed7c793d2373289fa12f2bc3a527f60300cd396b..16046a2877e5e13c36c24def6b1e7447
  
    // The display of the opener window, cached during
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
-index f0a1f1c8131e97f2fdf7772ec887a188b5c83e42..f8e2a0d124877f56b339d24860591dbd6aead96c 100644
+index b68a10aeb37c9fb66ffc1377b1b66f3430aeb8cd..0d1686d89c6c52a7b688084128c839f1365fd5b3 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
 @@ -119,8 +119,10 @@ constexpr gfx::Size kMinWindowSize(284, 160);
