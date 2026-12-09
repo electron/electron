@@ -32,6 +32,11 @@ Shader.cpp keeps the branch's usesPassthroughShaders() block and adds
 the retainShaderDebugInfo block after it; the GLSLTest.cpp
 instantiation-list conflict was resolved as ours (the
 RetainShaderDebugInfo test configurations were not added).
+OutputHLSL.cpp on this branch still has samplerNamePrefixFromStruct()
+(removed upstream before this CL), which calls DecorateVariableIfNeeded();
+it now passes the same outputDebugInfo ? Retain : Drop choice as
+writeParameter() so sampler-in-struct argument prefixes keep matching the
+parameter names they were derived from.
 
 diff --git a/include/platform/autogen/FrontendFeatures_autogen.h b/include/platform/autogen/FrontendFeatures_autogen.h
 index 6dd4667b350d372e9c11316413e4bf8494fa94a0..97f4c0577619e8ba887e84aac07ca9762e80c808 100644
@@ -231,7 +236,7 @@ index e9e99139e10d8371134c6c1366421a950342bdf1..2d8e89219a5a270b9ecf38390b0e17ee
  
    protected:
 diff --git a/src/compiler/translator/hlsl/OutputHLSL.cpp b/src/compiler/translator/hlsl/OutputHLSL.cpp
-index 272f3428a65370b056710094b028df2cfb66e411..0e9dc136e0467b208234a5a5e2a7e49150577001 100644
+index 272f3428a65370b056710094b028df2cfb66e411..c6dcf82b9ef5c3dd58e6279791d940f129bcbf77 100644
 --- a/src/compiler/translator/hlsl/OutputHLSL.cpp
 +++ b/src/compiler/translator/hlsl/OutputHLSL.cpp
 @@ -580,8 +580,8 @@ void OutputHLSL::writeReferencedVaryings(TInfoSinkBase &out) const
@@ -273,7 +278,18 @@ index 272f3428a65370b056710094b028df2cfb66e411..0e9dc136e0467b208234a5a5e2a7e491
          }
      }
  }
-@@ -2764,7 +2765,8 @@ void OutputHLSL::writeParameter(const TVariable *param, TInfoSinkBase &out)
+@@ -1934,7 +1935,9 @@ TString OutputHLSL::samplerNamePrefixFromStruct(TIntermTyped *node)
+     if (node->getAsSymbolNode())
+     {
+         ASSERT(node->getAsSymbolNode()->variable().symbolType() != SymbolType::Empty);
+-        return DecorateVariableIfNeeded(node->getAsSymbolNode()->variable());
++        return DecorateVariableIfNeeded(
++            node->getAsSymbolNode()->variable(),
++            mCompileOptions.outputDebugInfo ? DebugNames::Retain : DebugNames::Drop);
+     }
+     TIntermBinary *nodeBinary = node->getAsBinaryNode();
+     switch (nodeBinary->getOp())
+@@ -2764,7 +2767,8 @@ void OutputHLSL::writeParameter(const TVariable *param, TInfoSinkBase &out)
      const TType &type    = param->getType();
      TQualifier qualifier = type.getQualifier();
  
