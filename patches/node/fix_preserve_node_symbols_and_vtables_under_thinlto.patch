@@ -39,10 +39,10 @@ Three classes of fixes, all of which give the affected symbols strong
 Observed on macOS arm64 official builds; latent on Linux/Windows.
 
 diff --git a/src/env.cc b/src/env.cc
-index 429d6831f307475432ecd0394b9ed208ac946adc..6f56bf83c07f3297903f880bcdc8aa73b5f1bb06 100644
+index 770add3ee70167a4a4e9bb3f69ce6b173abfd6db..0a34d1c5f1a11f969c7d29e9cc2344209340baaa 100644
 --- a/src/env.cc
 +++ b/src/env.cc
-@@ -2645,4 +2645,8 @@ v8::CpuProfile* Environment::StopCpuProfile(v8::ProfilerId profile_id) {
+@@ -2661,4 +2661,8 @@ v8::CpuProfile* Environment::StopCpuProfile(v8::ProfilerId profile_id) {
    return profile;
  }
  
@@ -125,10 +125,10 @@ index 52741b8bcf2527337ea465aaa1ab3b65ed5e7316..0479029913b068a32a810a5360ac91bd
  
  NODE_BINDING_PER_ISOLATE_INIT(
 diff --git a/src/node_http2.cc b/src/node_http2.cc
-index b9028fa34cb8d6e022be40b3c5f5c22076aa0371..0a67a03e126c46846b4aad7941c2ef27733f6fdf 100644
+index b2dab94ac7eb3d58fef6e8e2af80fb946c4be2ae..06441bdc209604a4ea50742a63d8fdc6d7c48b76 100644
 --- a/src/node_http2.cc
 +++ b/src/node_http2.cc
-@@ -3830,6 +3830,13 @@ void Http2Session::MaybeNotifyGracefulCloseComplete() {
+@@ -3921,6 +3921,13 @@ void Http2Session::MaybeNotifyGracefulCloseComplete() {
    return;
  }
  }  // namespace http2
@@ -143,7 +143,7 @@ index b9028fa34cb8d6e022be40b3c5f5c22076aa0371..0a67a03e126c46846b4aad7941c2ef27
  
  NODE_BINDING_CONTEXT_AWARE_INTERNAL(http2, node::http2::Initialize)
 diff --git a/src/node_http2.h b/src/node_http2.h
-index adfc4d7423ecdd450861bc046309aeb04eadfb1b..cbe809a21ed76e1416948b6e788e11fc92b2cb16 100644
+index cdb2c559905faebf138d5a2bd3d14e3886f79c35..8766003922f2100ae0bdda962e1e30c1f64c4ff3 100644
 --- a/src/node_http2.h
 +++ b/src/node_http2.h
 @@ -156,6 +156,96 @@ struct Http2RcBufferPointerTraits {
