@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 06:30:00 +0000
+Subject: feat: notify WebContentsObserver when a RenderWidgetHost is created
+
+Electron emits `before-mouse-event` from a RenderWidgetHost mouse event
+callback. Frame widgets get the callback in RenderFrameCreated, but popup
+widgets (e.g. <select> dropdowns and date/color pickers rendered in
+content) are not frames, and content has no public hook for their
+creation. This lets Electron register the callback on every widget whose
+delegate is the WebContents.
+
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index 90d55e6bd36836bd389f129dd35ec83177b35ef6..22bdf16f8a490d3300084f5da6d2fdff622adbba 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -4794,6 +4794,8 @@ void WebContentsImpl::RenderWidgetCreated(
+   OPTIONAL_TRACE_EVENT1("content", "WebContentsImpl::RenderWidgetCreated",
+                         "render_widget_host", render_widget_host);
+   created_widgets_[render_widget_host->GetFrameSinkId()] = render_widget_host;
++  observers_.NotifyObservers(&WebContentsObserver::RenderWidgetHostCreated,
++                             render_widget_host);
+ }
+ 
+ void WebContentsImpl::RenderWidgetDeleted(
+diff --git a/content/public/browser/web_contents_observer.h b/content/public/browser/web_contents_observer.h
+index 471a227570b52f3be783f411370ec6b7e0c14416..ee89aab7092d9589b60ff276b6d4ef16ab2074bc 100644
+--- a/content/public/browser/web_contents_observer.h
++++ b/content/public/browser/web_contents_observer.h
+@@ -268,6 +268,11 @@ class CONTENT_EXPORT WebContentsObserver : public base::CheckedObserver {
+   // just swapped out.
+   virtual void RenderViewDeleted(RenderViewHost* render_view_host) {}
+ 
++  // This method is invoked when a RenderWidgetHost whose delegate is this
++  // WebContents is created. This includes frame widgets as well as popup
++  // widgets (e.g. <select> dropdowns). The widget does not have a view yet.
++  virtual void RenderWidgetHostCreated(RenderWidgetHost* render_widget_host) {}
++
+   // This method is invoked when the process for the current RenderFrameHost
+   // of the primary main frame exits (usually by crashing, though possibly by
+   // other means). The WebContents continues to use the RenderFrameHost, e.g.

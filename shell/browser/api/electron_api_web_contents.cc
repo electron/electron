@@ -1884,12 +1884,6 @@ bool WebContents::PlatformHandleKeyboardEvent(
 }
 #endif
 
-bool WebContents::PreHandleMouseEvent(content::WebContents* source,
-                                      const blink::WebMouseEvent& event) {
-  // |true| means that the event should be prevented.
-  return Emit("before-mouse-event", event);
-}
-
 content::KeyboardEventProcessingResult WebContents::PreHandleKeyboardEvent(
     content::WebContents* source,
     const input::NativeWebKeyboardEvent& event) {
@@ -2322,8 +2316,11 @@ void WebContents::HandleNewRenderFrame(
 
   auto* rwh_impl =
       static_cast<content::RenderWidgetHostImpl*>(rwhv->GetRenderWidgetHost());
-  if (rwh_impl)
+  if (rwh_impl) {
     rwh_impl->disable_hidden_ = !background_throttling_;
+    // Covers widgets created before this WebContents started observing.
+    RegisterMouseEventCallback(rwh_impl);
+  }
 
   auto* web_frame = WebFrameMain::FromRenderFrameHost(render_frame_host);
   if (web_frame)
@@ -2342,6 +2339,28 @@ void WebContents::HandleNewRenderFrame(
       SendRendererStartupData(render_frame_host, GURL(url::kAboutBlankURL),
                               render_frame_host->GetLastCommittedOrigin());
   }
+}
+
+void WebContents::RegisterMouseEventCallback(
+    content::RenderWidgetHost* widget) {
+  if (!mouse_event_callback_) {
+    mouse_event_callback_ = base::BindRepeating(
+        [](base::WeakPtr<WebContents> self, const blink::WebMouseEvent& e) {
+          return self && self->OnMouseEvent(e);
+        },
+        weak_factory_.GetWeakPtr());
+  }
+  // A widget is seen both when it is created and when each of its frames is,
+  // and adding a callback twice CHECKs, so remove it first.
+  widget->RemoveMouseEventCallback(mouse_event_callback_);
+  widget->AddMouseEventCallback(mouse_event_callback_);
+}
+
+void WebContents::RenderWidgetHostCreated(
+    content::RenderWidgetHost* render_widget_host) {
+  // Popup widgets, e.g. for <select>, have no frame and so never reach
+  // HandleNewRenderFrame, but 'before-mouse-event' must still fire for them.
+  RegisterMouseEventCallback(render_widget_host);
 }
 
 void WebContents::OnBackgroundColorChanged() {
@@ -5010,6 +5029,11 @@ void WebContents::SetBackgroundColor(std::optional<SkColor> maybe_color) {
 
 void WebContents::PDFReadyToPrint() {
   Emit("-pdf-ready-to-print");
+}
+
+bool WebContents::OnMouseEvent(const blink::WebMouseEvent& event) {
+  // |true| means that the event should be prevented.
+  return Emit("before-mouse-event", event);
 }
 
 void WebContents::OnInputEvent(const content::RenderWidgetHost& rfh,

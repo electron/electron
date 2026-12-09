@@ -277,6 +277,7 @@ class WebContents final : public ExclusiveAccessContext,
   void SetDevToolsWebContents(const WebContents* devtools);
   bool IsBeingCaptured();
   void HandleNewRenderFrame(content::RenderFrameHost* render_frame_host);
+  void RegisterMouseEventCallback(content::RenderWidgetHost* widget);
   // Runs the wrapper's JS _init and announces it as app
   // 'web-contents-created'.
   void InitializeJS(v8::Isolate* isolate);
@@ -505,6 +506,7 @@ class WebContents final : public ExclusiveAccessContext,
   void SetImageAnimationPolicy(const std::string& new_policy);
 
   // content::RenderWidgetHost::InputEventObserver:
+  bool OnMouseEvent(const blink::WebMouseEvent& event);
   void OnInputEvent(const content::RenderWidgetHost& rfh,
                     const blink::WebInputEvent& event,
                     input::InputEventSource source) override;
@@ -627,8 +629,6 @@ class WebContents final : public ExclusiveAccessContext,
                            const input::NativeWebKeyboardEvent& event) override;
   bool PlatformHandleKeyboardEvent(content::WebContents* source,
                                    const input::NativeWebKeyboardEvent& event);
-  bool PreHandleMouseEvent(content::WebContents* source,
-                           const blink::WebMouseEvent& event) override;
   content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
       content::WebContents* source,
       const input::NativeWebKeyboardEvent& event) override;
@@ -701,6 +701,8 @@ class WebContents final : public ExclusiveAccessContext,
                               content::RenderFrameHost* new_host) override;
   void FrameDeleted(content::FrameTreeNodeId frame_tree_node_id) override;
   void RenderViewDeleted(content::RenderViewHost*) override;
+  void RenderWidgetHostCreated(
+      content::RenderWidgetHost* render_widget_host) override;
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override;
   void DOMContentLoaded(content::RenderFrameHost* render_frame_host) override;
@@ -1021,6 +1023,10 @@ class WebContents final : public ExclusiveAccessContext,
 
   // Declared after |inspectable_web_contents_| because it observes its views.
   std::unique_ptr<DraggableRegionDebugger> draggable_region_debugger_;
+
+  // Registered on every widget of this WebContents, including popup widgets;
+  // see RegisterMouseEventCallback.
+  content::RenderWidgetHost::MouseEventCallback mouse_event_callback_;
 
   base::WeakPtrFactory<WebContents> weak_factory_{this};
 };
