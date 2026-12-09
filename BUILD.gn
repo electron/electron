@@ -2021,18 +2021,21 @@ if (is_mac) {
 
   if (is_linux && !is_component_build && !using_sanitizer) {
     # Verifies build/linux/electron.map stays in sync with
-    # //build/linux/chrome.map and that the executable exports the expected
-    # interposers and native-addon ABI (and nothing unclassified).
+    # //build/linux/chrome.map and the shipped node headers, and that the
+    # executable exports the expected interposers and native-addon ABI (and
+    # nothing unclassified).
     template("linux_exports_check") {
       action(target_name) {
         script = "build/linux/check_exports.py"
-        deps = invoker.deps
+        deps = invoker.deps + [ ":generate_node_headers" ]
         inputs = [
           invoker.binary,
           "build/linux/electron.map",
           "//build/linux/chrome.map",
+          "$root_gen_dir/node_headers.json",
         ]
         outputs = [ "$target_gen_dir/${target_name}.stamp" ]
+        depfile = "$target_gen_dir/${target_name}.d"
         args = [
           "--binary",
           rebase_path(invoker.binary, root_build_dir),
@@ -2040,11 +2043,20 @@ if (is_mac) {
           rebase_path("build/linux/electron.map", root_build_dir),
           "--chrome-map",
           rebase_path("//build/linux/chrome.map", root_build_dir),
+          "--node-headers-json",
+          rebase_path("$root_gen_dir/node_headers.json", root_build_dir),
+          "--node-headers-dir",
+          rebase_path("$root_gen_dir/node_headers", root_build_dir),
+          "--depfile",
+          rebase_path(depfile, root_build_dir),
           "--stamp",
           rebase_path(outputs[0], root_build_dir),
         ]
         if (use_allocator_shim) {
           args += [ "--check-allocator-shim" ]
+        }
+        if (!node_shared_libuv) {
+          args += [ "--check-libuv" ]
         }
       }
     }
