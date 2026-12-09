@@ -1,0 +1,481 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matt Menke <mmenke@chromium.org>
+Date: Thu, 29 Oct 2026 10:28:32 -0700
+Subject: Fix issue with PAC execution code and microtasks.
+
+The ProxyResolverV8 tracing uses a single v8::Isolate across multiple
+threads, each with a different Context. This is protected by a lock, so
+we never try to run the Isolate on multiple threads at the same time.
+
+However, when in blocking mode, when we need to resolve a hostname, we
+release the lock (during a call from v8), and wait until we hear back
+from the HostResolver before grabbing the lock again and returning the
+result to v8.
+
+During that time, we can use that Isolate on another thread, with a new
+context. That is fine...unless the original v8 Context we were using
+before queued any microtasks, which will be executed on the new thread
+of the second v8 Context, and try to use the first thread's Context on
+that code, potentially trying to use the first thread's Mojo pipes on
+the second thread. Mojo pipes are not threadsafe, so this is a problem.
+
+Microtasks don't really make any sense in the context of PAC scripts,
+which only do stuff synchronously, and make even less sense with our
+V8Tracing implementation, where we do weird things (like where, in
+non-blocking mode, we repeatedly run the script, providing cached DNS
+results, until we see a novel DNS lookup, and then terminate the script,
+so we can run the DNS lookup, without a paused v8 context hogging a
+thread...preserving any side effects to global state that may have been
+made up to the point of termination).
+
+So what this CL does is make Contexts keep track of the thread they
+need to be used on, and if we try to use one with bindings on the wrong
+thread, we just fail execution. Since Contexts' bindings are only
+modified when we have the v8 lock, this is safe. It does mean microtasks
+may or may not be able to run injected JS bindings, depending on what
+thread they execute on, but as they don't make any sense in PAC scripts,
+anyways, and we haven't gotten any complaints about behavior here, I
+think this is good enough for now. v8 doesn't provide a mechanism to
+prevent microtasks from being queued completely, though we may be able
+to find a better option in future CLs.
+
+Fixed: 577324848
+Fixed: 560147193
+Change-Id: I0f5ce598b43bc596640ca6a1ec04dbd9a7b0c611
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8663844
+Commit-Queue: mmenke <mmenke@chromium.org>
+Reviewed-by: Kenichi Ishibashi <bashi@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1730484}
+
+diff --git a/services/proxy_resolver/proxy_resolver_v8.cc b/services/proxy_resolver/proxy_resolver_v8.cc
+index f21588ef91ec065a07022a3e21550ef4463ec5ab..588fc831cce3c32e1bc5ac6b1011d5e82db3748a 100644
+--- a/services/proxy_resolver/proxy_resolver_v8.cc
++++ b/services/proxy_resolver/proxy_resolver_v8.cc
+@@ -10,7 +10,6 @@
+ #include <memory>
+ #include <utility>
+ 
+-#include "base/auto_reset.h"
+ #include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/debug/leak_annotations.h"
+@@ -23,6 +22,7 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/synchronization/lock.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "base/threading/platform_thread.h"
+ #include "gin/array_buffer.h"
+ #include "gin/converter.h"
+ #include "gin/public/gin_embedders.h"
+@@ -475,6 +475,12 @@ class ProxyResolverV8::Context {
+ 
+   ~Context() {
+     v8::Locker locked(isolate_);
++
++    // `js_bindings_` being non-null means there's an InitV8() / ResolveProxy()
++    // call in progress (possibly on another thread), which could use the
++    // Context after it's freed.
++    CHECK(!js_bindings_);
++
+     v8::Isolate::Scope isolate_scope(isolate_);
+     if (!v8_context_.IsEmpty()) {
+       v8::HandleScope scope(isolate_);
+@@ -506,15 +512,34 @@ class ProxyResolverV8::Context {
+     v8_context_.Reset();
+   }
+ 
+-  JSBindings* js_bindings() { return js_bindings_; }
++  // Returns the bindings of the InitV8() / ResolveProxy() call in progress, if
++  // there is one, and it's on the current thread.
++  //
++  // Must be called with the v8::Locker held.
++  //
++  // v8 may run one Context's microtasks (or other tasks) on another Context's
++  // thread, since this class uses a single v8 Isolate across threads (albeit
++  // with v8::Locker preventing JavaScript from running on multiple threads at
++  // once). Microtasks don't make any sense in the context of PAC scripts, but
++  // v8 does not expose any way to completely disable them.
++  //
++  // So if this is called on the wrong thread, presumably due to the owning
++  // thread temporarily unlocking the isolate while blocked in a binding (e.g.
++  // waiting on a DNS lookup), return nullptr, so the caller can safely return
++  // an error, instead of using the bindings on the wrong thread.
++  JSBindings* js_bindings() {
++    CHECK(v8::Locker::IsLocked(isolate_));
++    if (js_bindings_thread_ != base::PlatformThread::CurrentRef()) {
++      return nullptr;
++    }
++    return js_bindings_;
++  }
+ 
+   int ResolveProxy(const GURL& query_url,
+                    net::ProxyInfo* results,
+                    JSBindings* bindings) {
+-    DCHECK(bindings);
+-    base::AutoReset<raw_ptr<JSBindings>> bindings_reset(&js_bindings_,
+-                                                        bindings);
+     v8::Locker locked(isolate_);
++    ScopedJSBindings scoped_bindings(this, bindings);
+     v8::Isolate::Scope isolate_scope(isolate_);
+     v8::HandleScope scope(isolate_);
+ 
+@@ -566,9 +591,9 @@ class ProxyResolverV8::Context {
+ 
+   int InitV8(const scoped_refptr<net::PacFileData>& pac_script,
+              JSBindings* bindings) {
+-    base::AutoReset<raw_ptr<JSBindings>> bindings_reset(&js_bindings_,
+-                                                        bindings);
++    DCHECK(bindings);
+     v8::Locker locked(isolate_);
++    ScopedJSBindings scoped_bindings(this, bindings);
+     v8::Isolate::Scope isolate_scope(isolate_);
+     v8::HandleScope scope(isolate_);
+ 
+@@ -663,6 +688,33 @@ class ProxyResolverV8::Context {
+   }
+ 
+  private:
++  // Sets `js_bindings_` and `js_bindings_thread_` for the duration of an
++  // InitV8() / ResolveProxy() call. Must be scoped within the lifetime of a
++  // v8::Locker, as other threads holding a lock may read them (e.g. when
++  // running this Context's microtasks), though the lock may be temporarily
++  // released during the call (see DnsResolveCallbackHelper()).
++  class ScopedJSBindings {
++   public:
++    ScopedJSBindings(Context* context, JSBindings* bindings)
++        : context_(context) {
++      // Calls into a context may not overlap.
++      CHECK(!context_->js_bindings_);
++      context_->js_bindings_ = bindings;
++      context_->js_bindings_thread_ = base::PlatformThread::CurrentRef();
++    }
++
++    ScopedJSBindings(const ScopedJSBindings&) = delete;
++    ScopedJSBindings& operator=(const ScopedJSBindings&) = delete;
++
++    ~ScopedJSBindings() {
++      context_->js_bindings_ = nullptr;
++      context_->js_bindings_thread_ = base::PlatformThreadRef();
++    }
++
++   private:
++    const raw_ptr<Context> context_;
++  };
++
+   int GetFindProxyForURL(v8::Local<v8::Value>* function) {
+     v8::Local<v8::Context> context =
+         v8::Local<v8::Context>::New(isolate_, v8_context_);
+@@ -745,7 +797,8 @@ class ProxyResolverV8::Context {
+   // V8 callback for when "alert()" is invoked by the PAC script.
+   static void AlertCallback(const v8::FunctionCallbackInfo<v8::Value>& args) {
+     Context* context = ContextFromArgs(args);
+-    if (!context || !context->js_bindings()) {
++    JSBindings* bindings = context ? context->js_bindings() : nullptr;
++    if (!bindings) {
+       return;
+     }
+ 
+@@ -759,7 +812,7 @@ class ProxyResolverV8::Context {
+         return;  // toString() threw an exception.
+     }
+ 
+-    context->js_bindings()->Alert(message);
++    bindings->Alert(message);
+   }
+ 
+   // V8 callback for when "myIpAddress()" is invoked by the PAC script.
+@@ -795,7 +848,8 @@ class ProxyResolverV8::Context {
+       const v8::FunctionCallbackInfo<v8::Value>& args,
+       net::ProxyResolveDnsOperation op) {
+     Context* context = ContextFromArgs(args);
+-    if (!context || !context->js_bindings()) {
++    JSBindings* bindings = context ? context->js_bindings() : nullptr;
++    if (!bindings) {
+       // Each function handles resolution errors differently.
+       switch (op) {
+         case net::ProxyResolveDnsOperation::DNS_RESOLVE:
+@@ -834,8 +888,9 @@ class ProxyResolverV8::Context {
+     {
+       args.GetIsolate()->Exit();
+       v8::Unlocker unlocker(args.GetIsolate());
+-      success =
+-          context->js_bindings()->ResolveDns(hostname, op, &result, &terminate);
++      // `bindings` remains valid, as the ScopedJSBindings object that set it
++      // should be further up this thread's stack.
++      success = bindings->ResolveDns(hostname, op, &result, &terminate);
+     }
+     args.GetIsolate()->Enter();
+ 
+@@ -959,8 +1014,11 @@ class ProxyResolverV8::Context {
+     }
+   }
+ 
+-  mutable base::Lock lock_;
++  // Set by ScopedJSBindings. May only be accessed or modified when the
++  // v8::Locker is held.
+   raw_ptr<ProxyResolverV8::JSBindings> js_bindings_ = nullptr;
++  base::PlatformThreadRef js_bindings_thread_;
++
+   raw_ptr<v8::Isolate> isolate_;
+   std::unique_ptr<ContextHolder> holder_;
+   v8::Persistent<v8::Context> v8_context_;
+diff --git a/services/proxy_resolver/proxy_resolver_v8.h b/services/proxy_resolver/proxy_resolver_v8.h
+index 83949562aa2c56af91edd7e7d2785e10635b24c3..b6a5612d3161f1637b535a1f4979a7eca285e61e 100644
+--- a/services/proxy_resolver/proxy_resolver_v8.h
++++ b/services/proxy_resolver/proxy_resolver_v8.h
+@@ -26,7 +26,8 @@ namespace proxy_resolver {
+ // A synchronous ProxyResolver-like that uses V8 to evaluate PAC scripts.
+ class ProxyResolverV8 {
+  public:
+-  // Interface for the javascript bindings.
++  // Interface for the javascript bindings. Methods are only invoked on the
++  // thread calling Create() / GetProxyForURL(), during that call.
+   class JSBindings {
+    public:
+     JSBindings() {}
+diff --git a/services/proxy_resolver/proxy_resolver_v8_tracing.cc b/services/proxy_resolver/proxy_resolver_v8_tracing.cc
+index 755313a910a55c21071599168ba221079554cc52..75083370fef06fcabad84b5d928b577c5af28153 100644
+--- a/services/proxy_resolver/proxy_resolver_v8_tracing.cc
++++ b/services/proxy_resolver/proxy_resolver_v8_tracing.cc
+@@ -459,7 +459,9 @@ Job::~Job() {
+ }
+ 
+ void Job::CheckIsOnWorkerThread() const {
+-  DCHECK(params_->worker_task_runner->BelongsToCurrentThread());
++  // A CHECK since worker-side state isn't synchronized, and other threads don't
++  // hold a reference to the Job, so could use it after it's freed.
++  CHECK(params_->worker_task_runner->BelongsToCurrentThread());
+ }
+ 
+ void Job::CheckIsOnOriginThread() const {
+@@ -617,6 +619,8 @@ bool Job::ResolveDns(const std::string& host,
+                      net::ProxyResolveDnsOperation op,
+                      std::string* output,
+                      bool* terminate) {
++  CheckIsOnWorkerThread();
++
+   if (cancelled_.IsSet()) {
+     *terminate = true;
+     return false;
+diff --git a/services/proxy_resolver/proxy_resolver_v8_unittest.cc b/services/proxy_resolver/proxy_resolver_v8_unittest.cc
+index 3adcff85ac4e5407893186d0e9f5d8fce22bef10..c1378645a8be928b4123d0e06eecfe73b792a0b4 100644
+--- a/services/proxy_resolver/proxy_resolver_v8_unittest.cc
++++ b/services/proxy_resolver/proxy_resolver_v8_unittest.cc
+@@ -5,6 +5,9 @@
+ #include "services/proxy_resolver/proxy_resolver_v8.h"
+ 
+ #include <array>
++#include <memory>
++#include <string>
++#include <vector>
+ 
+ #include "base/compiler_specific.h"
+ #include "base/files/file_util.h"
+@@ -13,7 +16,12 @@
+ #include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/synchronization/lock.h"
++#include "base/synchronization/waitable_event.h"
++#include "base/test/bind.h"
+ #include "base/test/task_environment.h"
++#include "base/test/test_future.h"
++#include "base/threading/thread.h"
+ #include "net/base/net_errors.h"
+ #include "net/base/proxy_string_util.h"
+ #include "net/proxy_resolution/pac_file_data.h"
+@@ -40,11 +48,6 @@ class MockJSBindings : public ProxyResolverV8::JSBindings {
+         my_ip_address_ex_count(0),
+         should_terminate(false) {}
+ 
+-  void Alert(const std::u16string& message) override {
+-    VLOG(1) << "PAC-alert: " << message;  // Helpful when debugging.
+-    alerts.push_back(base::UTF16ToUTF8(message));
+-  }
+-
+   bool ResolveDns(const std::string& host,
+                   net::ProxyResolveDnsOperation op,
+                   std::string* output,
+@@ -78,6 +81,11 @@ class MockJSBindings : public ProxyResolverV8::JSBindings {
+     NOTREACHED();
+   }
+ 
++  void Alert(const std::u16string& message) override {
++    VLOG(1) << "PAC-alert: " << message;  // Helpful when debugging.
++    alerts.push_back(base::UTF16ToUTF8(message));
++  }
++
+   void OnError(int line_number, const std::u16string& message) override {
+     // Helpful when debugging.
+     VLOG(1) << "PAC-error: [" << line_number << "] " << message;
+@@ -573,5 +581,170 @@ TEST_F(ProxyResolverV8Test, NoWebAssembly) {
+   EXPECT_EQ(0U, bindings()->errors.size());
+ }
+ 
++// Thread-safe JSBindings where dnsResolve("block") blocks until `unblock` is
++// signalled. Records all calls, so a test can detect calls made on the wrong
++// thread.
++class BlockingJSBindings : public ProxyResolverV8::JSBindings {
++ public:
++  bool ResolveDns(const std::string& host,
++                  net::ProxyResolveDnsOperation op,
++                  std::string* output,
++                  bool* terminate) override {
++    {
++      base::AutoLock lock(lock_);
++      dns_resolves_.push_back(host);
++    }
++    if (host == "block") {
++      blocked_.Signal();
++      unblock_.Wait();
++      return false;
++    }
++    *output = "1.2.3.4";
++    return true;
++  }
++
++  void Alert(const std::u16string& message) override {
++    base::AutoLock lock(lock_);
++    alerts_.push_back(base::UTF16ToUTF8(message));
++  }
++
++  void OnError(int line_number, const std::u16string& message) override {
++    base::AutoLock lock(lock_);
++    errors_.push_back(base::UTF16ToUTF8(message));
++  }
++
++  std::vector<std::string> alerts() {
++    base::AutoLock lock(lock_);
++    return alerts_;
++  }
++  std::vector<std::string> dns_resolves() {
++    base::AutoLock lock(lock_);
++    return dns_resolves_;
++  }
++  std::vector<std::string> errors() {
++    base::AutoLock lock(lock_);
++    return errors_;
++  }
++
++  // Waits until blocked in ResolveDns().
++  void WaitUntilBlocked() { return blocked_.Wait(); }
++
++  // Signals to complete ResolveDns(). WaitUntilBlocked() should be called
++  // first.
++  void Unblock() { return unblock_.Signal(); }
++
++ private:
++  // Signalled when dnsResolve("block") is entered.
++  base::WaitableEvent blocked_;
++  // Signal to make dnsResolve("block") return.
++  base::WaitableEvent unblock_;
++
++  base::Lock lock_;
++  std::vector<std::string> alerts_;
++  std::vector<std::string> dns_resolves_;
++  std::vector<std::string> errors_;
++};
++
++// All ProxyResolverV8s share an isolate and its default MicrotaskQueue, so a
++// promise reaction queued by one resolver's script can be run by another thread
++// that finishes a V8 API call while the first resolver's thread is blocked in a
++// binding. Such a reaction must not be able to reach the first resolver's
++// bindings, which are only safe to use on that resolver's thread.
++TEST(ProxyResolverV8CrossThreadTest, PromiseReactionOnOtherThread) {
++  base::test::TaskEnvironment task_environment;
++
++  // FindProxyForURL("http://queue/") queues a promise reaction, and then blocks
++  // in dnsResolve(), with the isolate unlocked. The reaction saves the result
++  // of a dnsResolve() call, which FindProxyForURL("http://check/") returns.
++  static constexpr char kScriptA[] = R"(
++    var reactionResult = 'not-run';
++    function FindProxyForURL(url, host) {
++      if (host == 'queue') {
++        Promise.resolve().then(function() {
++          alert('reaction');
++          reactionResult = dnsResolve('from-reaction');
++        });
++        dnsResolve('block');
++        return 'DIRECT';
++      }
++      return 'PROXY ' + reactionResult + ':80';
++    }
++  )";
++  static constexpr char kScriptB[] =
++      "function FindProxyForURL(url, host) { return 'DIRECT'; }";
++
++  BlockingJSBindings bindings_a;
++  std::unique_ptr<ProxyResolverV8> resolver_a;
++  // Declared after the objects it uses, so it's stopped before they're
++  // destroyed.
++  base::Thread thread_a("ResolverA");
++  ASSERT_TRUE(thread_a.Start());
++  // Runs `task` on `thread_a`, and returns its result.
++  auto run_on_thread_a = [&](base::OnceCallback<int()> task) {
++    base::test::TestFuture<int> future;
++    thread_a.task_runner()->PostTaskAndReplyWithResult(
++        FROM_HERE, std::move(task), future.GetCallback());
++    return future.Get();
++  };
++
++  ASSERT_THAT(run_on_thread_a(base::BindLambdaForTesting([&] {
++                return ProxyResolverV8::Create(
++                    net::PacFileData::FromUTF8(kScriptA), &bindings_a,
++                    &resolver_a);
++              })),
++              IsOk());
++
++  // Start FindProxyForURL("http://queue/") on `thread_a`, and wait for it to
++  // block in dnsResolve().
++  base::test::TestFuture<int> queue_result;
++  net::ProxyInfo queue_proxy_info;
++  thread_a.task_runner()->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindLambdaForTesting([&] {
++        return resolver_a->GetProxyForURL(GURL("http://queue/"),
++                                          &queue_proxy_info, &bindings_a);
++      }),
++      queue_result.GetCallback());
++  bindings_a.WaitUntilBlocked();
++
++  // Use another resolver on this thread. Its V8 API calls drain the shared
++  // MicrotaskQueue, running A's reaction on this thread.
++  MockJSBindings bindings_b;
++  std::unique_ptr<ProxyResolverV8> resolver_b;
++  EXPECT_THAT(ProxyResolverV8::Create(net::PacFileData::FromUTF8(kScriptB),
++                                      &bindings_b, &resolver_b),
++              IsOk());
++  if (resolver_b) {
++    net::ProxyInfo proxy_info_b;
++    // This succeeds synchronously because the lock is free, and ProxyResolverV8
++    // calls the simple `kScriptB`, which completes immediately.
++    EXPECT_THAT(resolver_b->GetProxyForURL(GURL("http://b/"), &proxy_info_b,
++                                           &bindings_b),
++                IsOk());
++    EXPECT_TRUE(proxy_info_b.is_direct());
++  }
++
++  bindings_a.Unblock();
++  EXPECT_THAT(queue_result.Get(), IsOk());
++  EXPECT_TRUE(queue_proxy_info.is_direct());
++
++  // The reaction ran, but its dnsResolve() call failed, rather than reaching
++  // `bindings_a`.
++  net::ProxyInfo check_proxy_info;
++  EXPECT_THAT(run_on_thread_a(base::BindLambdaForTesting([&] {
++                return resolver_a->GetProxyForURL(
++                    GURL("http://check/"), &check_proxy_info, &bindings_a);
++              })),
++              IsOk());
++  EXPECT_EQ("[null:80]", check_proxy_info.proxy_chain().ToDebugString());
++
++  // Neither resolver's bindings saw any calls from the reaction.
++  EXPECT_THAT(bindings_a.dns_resolves(), testing::ElementsAre("block"));
++  EXPECT_THAT(bindings_a.alerts(), IsEmpty());
++  EXPECT_THAT(bindings_a.errors(), IsEmpty());
++  EXPECT_THAT(bindings_b.dns_resolves, IsEmpty());
++  EXPECT_THAT(bindings_b.alerts, IsEmpty());
++  EXPECT_THAT(bindings_b.errors, IsEmpty());
++}
++
+ }  // namespace
+ }  // namespace proxy_resolver

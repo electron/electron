@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: fikus <fikus@google.com>
+Date: Tue, 3 Nov 2026 11:07:04 -0800
+Subject: [Views] Crash if MenuModelAdapter is destroyed during BuildMenu()
+
+Rebuilding a showing menu fires accessibility events synchronously. If a
+caller owns MenuModelAdapter directly (like ToolkitDelegateViews) and is
+destroyed during that callback, BuildMenu() resumes on freed memory.
+
+CHECK(!is_building_) in ~MenuModelAdapter() to crash before that
+happens.
+
+Bug: 580863747
+Fixed: 580863747
+Change-Id: I1392449f702c77bd0683d8e1aeff586e6a6a6964
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8709392
+Commit-Queue: Eric Fikus <fikus@google.com>
+Reviewed-by: Dana Fried <dfried@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1734255}
+
+diff --git a/ui/views/controls/menu/menu_model_adapter.cc b/ui/views/controls/menu/menu_model_adapter.cc
+index ae0ffab0310c83871ad5ebacf49cc99269bbaa56..7a4048bee519ff4ceaca88460fdef2d5062bd3cd 100644
+--- a/ui/views/controls/menu/menu_model_adapter.cc
++++ b/ui/views/controls/menu/menu_model_adapter.cc
+@@ -9,6 +9,7 @@
+ #include <optional>
+ #include <utility>
+ 
++#include "base/auto_reset.h"
+ #include "base/check.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/notreached.h"
+@@ -37,6 +38,7 @@ MenuModelAdapter::MenuModelAdapter(
+ }
+ 
+ MenuModelAdapter::~MenuModelAdapter() {
++  CHECK(!is_building_);
+   DetachFromMenuModel();
+ }
+ 
+@@ -62,6 +64,7 @@ void MenuModelAdapter::BuildMenu(MenuItemView* menu) {
+   if (MenuController* const controller = menu->GetMenuController()) {
+     controller_guard.emplace(controller->AsWeakPtr());
+   }
++  base::AutoReset<bool> building(&is_building_, true);
+ 
+   // Clear the menu.
+   if (menu->HasSubmenu()) {
+diff --git a/ui/views/controls/menu/menu_model_adapter.h b/ui/views/controls/menu/menu_model_adapter.h
+index 9c73d8254858727ae0bc14f0fc725d04e5751a34..4f588bd35650cf25eca3ebaa5a48bb03b15717e3 100644
+--- a/ui/views/controls/menu/menu_model_adapter.h
++++ b/ui/views/controls/menu/menu_model_adapter.h
+@@ -125,6 +125,9 @@ class VIEWS_EXPORT MenuModelAdapter : public MenuDelegate,
+ 
+   // Optional callback triggered during OnMenuClosed().
+   base::RepeatingClosure on_menu_closed_callback_;
++
++  // True while BuildMenu() is on the stack.
++  bool is_building_ = false;
+ };
+ 
+ }  // namespace views
+diff --git a/ui/views/controls/menu/menu_runner_unittest.cc b/ui/views/controls/menu/menu_runner_unittest.cc
+index e1d8e724a7084b4d1817f863e6ef0701e20fdabe..c5748a6e1f978ee148f0b73f93788bf6c82ad726 100644
+--- a/ui/views/controls/menu/menu_runner_unittest.cc
++++ b/ui/views/controls/menu/menu_runner_unittest.cc
+@@ -38,6 +38,7 @@
+ #include "ui/views/controls/menu/menu_controller.h"
+ #include "ui/views/controls/menu/menu_delegate.h"
+ #include "ui/views/controls/menu/menu_item_view.h"
++#include "ui/views/controls/menu/menu_model_adapter.h"
+ #include "ui/views/controls/menu/menu_runner_impl.h"
+ #include "ui/views/controls/menu/menu_types.h"
+ #include "ui/views/controls/menu/submenu_view.h"
+@@ -1825,4 +1826,26 @@ TEST_F(MenuRunnerTest, CancelDuringRebuildOfShowingMenuDefersDestruction) {
+   EXPECT_EQ(nullptr, model.menu_model_delegate());
+ }
+ 
++// Regression test for crbug.com/580863747.
++TEST_F(MenuRunnerTest, DestroyAdapterDuringRebuildOfShowingMenuCrashes) {
++  OnItemAddedMenuModel model;
++  auto adapter = std::make_unique<MenuModelAdapter>(&model);
++  std::unique_ptr<MenuItemView> menu_view = adapter->CreateMenu();
++  MenuItemView* const raw_menu_view = menu_view.get();
++  auto runner =
++      std::make_unique<MenuRunner>(std::move(menu_view), /*run_types=*/0);
++  runner->RunMenuAt(owner(), /*button_controller=*/nullptr, gfx::Rect(),
++                    MenuAnchorPosition::kTopLeft,
++                    ui::mojom::MenuSourceType::kNone);
++  ASSERT_TRUE(runner->IsRunning());
++
++  model.set_on_item_added(base::BindLambdaForTesting([&] {
++    runner.reset();
++    adapter.reset();
++  }));
++
++  EXPECT_CHECK_DEATH_WITH(adapter->BuildMenu(raw_menu_view),
++                          "Check failed: !is_building_");
++}
++
+ }  // namespace views::test

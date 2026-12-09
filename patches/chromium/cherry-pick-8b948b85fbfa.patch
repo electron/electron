@@ -1,0 +1,238 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nidhi Jaju <nidhijaju@chromium.org>
+Date: Tue, 1 Dec 2026 03:57:31 -0800
+Subject: [M156] HttpCache::Transaction: reset state on restart and 416
+
+Original change's description:
+> HttpCache::Transaction: reset state on restart and 416
+>
+> When HttpCache::Transaction::OnCacheReadError() restarts a transaction
+> from STATE_GET_BACKEND, it previously restored the Range header onto
+> mutable_request_ and reset partial_ without re-running SetRequest().
+> This left the restarted transaction with a Range header while partial_
+> was null and caching remained enabled. Call SetRequest() and clear
+> per-attempt state before transitioning to STATE_GET_BACKEND, matching
+> DoHeadersPhaseCannotProceed().
+>
+> Additionally, when DoSuccessfulSendRequest() receives a 416 response
+> for a GET or POST request, detach from any active cache entry via
+> DoneWithEntry(mode_ != WRITE) before transitioning to
+> STATE_FINISH_HEADERS so Read() reads the 416 body from the network
+> rather than from cached data (and newly created empty entries are
+> doomed while existing valid entries are preserved).
+>
+> Finally, avoid creating empty cache entries for PUT, DELETE, and PATCH
+> requests with LOAD_BYPASS_CACHE by keeping them in READ_WRITE mode so
+> they only open existing entries for invalidation.
+>
+> TAG=agy
+> CONV=d37e7f75-1a84-4e6a-81f9-cea798dd512c
+>
+> Bug: 590513445
+> Change-Id: I73afe98505f8d1dd10f6deeb8f11486d8b09b9b6
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8870608
+> Commit-Queue: Nidhi Jaju <nidhijaju@chromium.org>
+> Reviewed-by: Adam Rice <ricea@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1757324}
+
+(cherry picked from commit 1d26bdf94bec5afcd9ebde8941b3672ca654937d)
+
+Bug: 592051304,590513445
+Change-Id: I73afe98505f8d1dd10f6deeb8f11486d8b09b9b6
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8888443
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: Nidhi Jaju <nidhijaju@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2509}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (45-x-y): Applied as upstream. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8888244, https://chromium-review.googlesource.com/c/chromium/src/+/8888463, https://chromium-review.googlesource.com/c/chromium/src/+/8934831.
+
+diff --git a/net/http/http_cache_transaction.cc b/net/http/http_cache_transaction.cc
+index ffbae11797acd235bd0fa60d0a134e0c592310f7..f251f99febfdad75db73af184b0e8929f021be39 100644
+--- a/net/http/http_cache_transaction.cc
++++ b/net/http/http_cache_transaction.cc
+@@ -1058,9 +1058,8 @@ int HttpCache::Transaction::DoGetBackendComplete(int result) {
+   }
+ 
+   // Use PUT, DELETE, and PATCH only to invalidate existing stored entries.
+-  if ((method_ == "PUT" || method_ == "DELETE" || method_ == "PATCH") &&
+-      mode_ != READ_WRITE && mode_ != WRITE) {
+-    mode_ = NONE;
++  if (method_ == "PUT" || method_ == "DELETE" || method_ == "PATCH") {
++    mode_ = (mode_ == READ_WRITE || mode_ == WRITE) ? READ_WRITE : NONE;
+   }
+ 
+   // Note that if mode_ == UPDATE (which is tied to external_validation_), the
+@@ -2181,8 +2180,13 @@ int HttpCache::Transaction::DoSuccessfulSendRequest() {
+   if (new_response_->headers->response_code() ==
+           HTTP_REQUESTED_RANGE_NOT_SATISFIABLE &&
+       (method_ == "GET" || method_ == "POST")) {
+-    // If there is an active entry it may be destroyed with this transaction.
++    // Detach from any active entry so the 416 response body is read from the
++    // network rather than from cached data. Doom a newly created empty entry
++    // (`mode_ == WRITE`), while preserving an existing valid entry.
++    DoneWithEntry(mode_ != WRITE);
++    mode_ = NONE;
+     SetResponse(*new_response_);
++    new_response_ = nullptr;
+     TransitionToState(STATE_FINISH_HEADERS);
+     return OK;
+   }
+@@ -3885,7 +3889,6 @@ int HttpCache::Transaction::OnCacheReadError(int result, bool restart) {
+   if (restart) {
+     DCHECK(!reading_);
+     DCHECK(!network_trans_.get());
+-    done_headers_create_new_entry_ = false;
+ 
+     // Since we are going to add this to a new entry, not recording histograms
+     // or setting mode to NONE at this point by invoking the wrapper
+@@ -3899,23 +3902,15 @@ int HttpCache::Transaction::OnCacheReadError(int result, bool restart) {
+                           partial_ != nullptr);
+     entry_.reset();
+     is_sparse_ = false;
+-    // It's OK to use PartialData::RestoreHeaders here as |restart| is only set
+-    // when the HttpResponseInfo couldn't even be read, at which point it's
+-    // too early for range info in |partial_| to have changed.
+-    if (partial_) {
+-      partial_->RestoreHeaders(&mutable_request_->extra_headers);
+-    }
+-    partial_.reset();
+-    // OnCacheReadError(restart=true) is reached from the headers phase (e.g.,
+-    // FPS filter mismatch in DoCacheReadResponseComplete), which can run
+-    // *after* decompressor_ has been created at line 1701. Drop that state
+-    // so the retry doesn't inherit a decompressor tied to the now-doomed
+-    // entry. compressed_disk_offset_ is provably zero here (it's only
+-    // advanced in DoCacheReadDataComplete, which can't run before the
+-    // headers phase completes); TeardownDecompressor resets it for clarity
+-    // and emits the HTTP_CACHE_DECOMPRESS EndEvent so the open phase
+-    // doesn't dangle into the retry.
+-    TeardownDecompressor("restart");
++    truncated_ = false;
++    vary_mismatch_ = false;
++    invalid_range_ = false;
++    couldnt_conditionalize_request_ = false;
++    response_ = HttpResponseInfo();
++    // Re-initialize request state (including `partial_` for Range requests,
++    // `done_headers_create_new_entry_`, `decompressor_`, and any
++    // No-Vary-Search state) before restarting from STATE_GET_BACKEND.
++    SetRequest(net_log_);
+     TransitionToState(STATE_GET_BACKEND);
+     return OK;
+   }
+diff --git a/net/http/http_cache_unittest.cc b/net/http/http_cache_unittest.cc
+index ae01f11ae747fbeb78adbfbc8efb002a2b1ce740..7c9d0af3e9d6077d2b446952d486dc62f7740a23 100644
+--- a/net/http/http_cache_unittest.cc
++++ b/net/http/http_cache_unittest.cc
+@@ -8120,6 +8120,27 @@ TEST_F(HttpCacheSimpleDeleteTest, DontInvalidate416) {
+   EXPECT_EQ(1, cache.disk_cache()->create_count());
+ }
+ 
++// Tests that a DELETE with LOAD_BYPASS_CACHE does not create an empty entry.
++TEST_F(HttpCacheSimpleDeleteTest, BypassCacheErrorDoesNotCreateEntry) {
++  MockHttpCache cache;
++
++  ScopedMockTransaction transaction(kSimpleGET_Transaction);
++  transaction.method = "DELETE";
++  transaction.load_flags = LOAD_BYPASS_CACHE;
++  transaction.status = "HTTP/1.1 405 Method Not Allowed";
++
++  RunTransactionTest(cache.http_cache(), transaction);
++
++  EXPECT_EQ(1, cache.network_layer()->transaction_count());
++  EXPECT_EQ(0, cache.disk_cache()->open_count());
++  EXPECT_EQ(0, cache.disk_cache()->create_count());
++
++  transaction.method = "GET";
++  transaction.load_flags = LOAD_ONLY_FROM_CACHE;
++  transaction.start_return_code = ERR_CACHE_MISS;
++  RunTransactionTest(cache.http_cache(), transaction);
++}
++
+ using HttpCacheSimplePatchTest = HttpCacheTest;
+ 
+ // Tests that we invalidate entries as a result of a PATCH.
+@@ -8387,6 +8408,44 @@ TEST_F(HttpCacheGetTest, Crazy416) {
+   EXPECT_EQ(1, cache.network_layer()->transaction_count());
+   EXPECT_EQ(0, cache.disk_cache()->open_count());
+   EXPECT_EQ(1, cache.disk_cache()->create_count());
++
++  // The newly created entry should be doomed rather than left empty.
++  transaction.load_flags = LOAD_ONLY_FROM_CACHE;
++  transaction.start_return_code = ERR_CACHE_MISS;
++  RunTransactionTest(cache.http_cache(), transaction);
++}
++
++// Tests that receiving 416 for a regular request when a cached entry already
++// exists returns the 416 response body from the network rather than the cached
++// entry's body, while preserving the cached entry.
++TEST_F(HttpCacheGetTest, Crazy416DoesNotServeCachedBody) {
++  MockHttpCache cache;
++
++  ScopedMockTransaction transaction(kSimpleGET_Transaction);
++  transaction.response_headers =
++      "Cache-Control: no-cache\n"
++      "ETag: \"v1\"\n";
++  transaction.data = "cached body";
++  RunTransactionTest(cache.http_cache(), transaction);
++
++  EXPECT_EQ(1, cache.network_layer()->transaction_count());
++  EXPECT_EQ(0, cache.disk_cache()->open_count());
++  EXPECT_EQ(1, cache.disk_cache()->create_count());
++
++  // Revalidate and return 416 with a distinct body.
++  transaction.status = "HTTP/1.1 416 Requested Range Not Satisfiable";
++  transaction.data = "range error";
++  RunTransactionTest(cache.http_cache(), transaction);
++
++  EXPECT_EQ(2, cache.network_layer()->transaction_count());
++  EXPECT_EQ(1, cache.disk_cache()->open_count());
++  EXPECT_EQ(1, cache.disk_cache()->create_count());
++
++  // The original cached entry should still be intact.
++  transaction.status = "HTTP/1.1 200 OK";
++  transaction.data = "cached body";
++  transaction.load_flags = LOAD_SKIP_CACHE_VALIDATION | LOAD_ONLY_FROM_CACHE;
++  RunTransactionTest(cache.http_cache(), transaction);
+ }
+ 
+ // Tests that we don't store partial responses that can't be validated.
+@@ -8675,6 +8734,38 @@ TEST_F(HttpCacheRangeGetTest, CacheReadError) {
+   EXPECT_EQ(2, cache.network_layer()->transaction_count());
+   EXPECT_EQ(1, cache.disk_cache()->open_count());
+   EXPECT_EQ(2, cache.disk_cache()->create_count());
++
++  // The restarted range request should have re-initialized partial state and
++  // cached the 206 response so a subsequent request for the same range hits
++  // the cache.
++  RunTransactionTestWithResponse(cache.http_cache(), kRangeGET_TransactionOK,
++                                 &headers);
++
++  Verify206Response(headers, 40, 49);
++  EXPECT_EQ(2, cache.network_layer()->transaction_count());
++  EXPECT_EQ(2, cache.disk_cache()->open_count());
++  EXPECT_EQ(2, cache.disk_cache()->create_count());
++}
++
++// Tests that a range request encountering a cache read error restart followed
++// by a 416 response returns the 416 body from the network.
++TEST_F(HttpCacheRangeGetTest, CacheReadErrorThen416) {
++  MockHttpCache cache;
++
++  ScopedMockTransaction transaction(kSimpleGET_Transaction);
++  transaction.response_headers = "Cache-Control: no-cache\n";
++  transaction.data = "cached body";
++  RunTransactionTest(cache.http_cache(), transaction);
++
++  cache.disk_cache()->set_soft_failures_one_instance(MockDiskEntry::FAIL_ALL);
++
++  transaction.request_headers = "Range: bytes=100-199\r\n";
++  transaction.status = "HTTP/1.1 416 Requested Range Not Satisfiable";
++  transaction.response_headers = "Content-Range: bytes */11\n";
++  transaction.data = "range error";
++  RunTransactionTest(cache.http_cache(), transaction);
++
++  EXPECT_EQ(2, cache.network_layer()->transaction_count());
+ }
+ 
+ // Tests that range requests with no-store get correct content-length

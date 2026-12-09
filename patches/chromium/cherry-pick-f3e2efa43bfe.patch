@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kylechar <kylechar@chromium.org>
+Date: Fri, 6 Nov 2026 07:51:59 -0800
+Subject: Post missed BeginFrames in StartObservingBeginFrames()
+
+Previously, DisplayScheduler only posted missed BeginFrames when
+inside_surface_damaged_ was true. OnRootFrameMissing() also calls
+StartObservingBeginFrames() with a call stack from OnSurfaceDamaged()
+but didn't set inside_surface_damaged_ true. This could trigger
+unexpected reentrancy so post OnBeginFrame() for this path too.
+
+SetVisible() also calls StartObservingBeginFrames(), which isn't coming
+from OnSurfaceDamaged(), but a synchronous OnBeginFrame() still seems
+problematic. A synchronous DrawAndSwap() here happens before
+Display::SetVisible() has finished ensuring the display is ready to
+draw.
+
+Post the task directly from StartObservingBeginFrames() to accomplish
+both. The only place the synchronous call to OnBeginFrame() for a missed
+begin frame remains is from SetNeedsOneBeginFrame() which wants the
+immediate begin frame.
+
+Bug: 40900977, 580864107
+Change-Id: I15ed43fb00d14a7cc0b8494ccbb03d62b8ed8d47
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8740202
+Reviewed-by: Jonathan Ross <jonross@chromium.org>
+Reviewed-by: Kartar Singh <kartarsingh@google.com>
+Commit-Queue: Kyle Charbonneau <kylechar@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1737629}
+
+Electron adaptation notes (45-x-y): This branch still has the features::kDisplaySchedulerAsClient flag (removed upstream before this change). (1) In StartObservingBeginFrames() the new post-or-run-missed-BeginFrame logic was placed inside the branch's existing 'if (base::FeatureList::IsEnabled(features::kDisplaySchedulerAsClient))' block, otherwise identical to upstream (including moving observing_begin_frame_source_ = true to the top of the block). (2) The upstream hunks that delete inside_surface_damaged_ (header member, constructor init, base/auto_reset.h include, the base::AutoReset in OnDisplayDamaged() and the repost block at the top of OnBeginFrame()) were NOT applied: with kDisplaySchedulerAsClient disabled, BeginFrameObserver::OnBeginFrameDerivedImpl() on this branch forwards the MISSED BeginFrame from AddObserver() synchronously into OnBeginFrame(), and that repost block is what keeps OnDisplayDamaged() from running it on the same call stack; on the default (flag-enabled) path the observer returns true without calling OnBeginFrame(), so the retained block is inert and the new posting in StartObservingBeginFrames() is the only path, as upstream. (3) display_scheduler_unittest.cc: the new test RootFrameMissingDoesNotDrawSynchronously was added as TEST_P (the branch's fixture is parameterized on kDisplaySchedulerAsClient; upstream uses TEST_F) and GTEST_SKIPs for the flag-disabled parameter, where the legacy synchronous observer path makes its expectations inapplicable. All other test hunks applied as upstream.
+
+diff --git a/components/viz/service/display/display_scheduler.cc b/components/viz/service/display/display_scheduler.cc
+index 62c612bd3934f14e2031c6189ccf97246c16afaf..26fbba6baa421336b161f40ab833b97491e09de4 100644
+--- a/components/viz/service/display/display_scheduler.cc
++++ b/components/viz/service/display/display_scheduler.cc
+@@ -561,7 +561,7 @@ void DisplayScheduler::SetNeedsOneBeginFrame(const BeginFrameArgs& args,
+                                              bool needs_draw) {
+   // If we are not currently observing BeginFrames because needs_draw_ is false,
+   // we will stop observing again after one BeginFrame in AttemptDrawAndSwap().
+-  StartObservingBeginFrames();
++  StartObservingBeginFrames(/*post_missed_begin_frame=*/false);
+   if (needs_draw)
+     needs_draw_ = true;
+   if (base::FeatureList::IsEnabled(features::kNoLateBeginFrames) &&
+@@ -576,11 +576,12 @@ void DisplayScheduler::SetNeedsOneBeginFrame(const BeginFrameArgs& args,
+ 
+ void DisplayScheduler::MaybeStartObservingBeginFrames() {
+   if (ShouldDraw())
+-    StartObservingBeginFrames();
++    StartObservingBeginFrames(/*post_missed_begin_frame=*/true);
+ }
+ 
+-void DisplayScheduler::StartObservingBeginFrames() {
++void DisplayScheduler::StartObservingBeginFrames(bool post_missed_begin_frame) {
+   if (!observing_begin_frame_source_) {
++    observing_begin_frame_source_ = true;
+     begin_frame_source_->AddObserver(&begin_frame_observer_);
+     // TODO(crbug.com/40900977): Some tests still have reliance on Missed
+     // begin frames. We should update the test helpers.
+@@ -588,10 +589,22 @@ void DisplayScheduler::StartObservingBeginFrames() {
+       auto args = begin_frame_observer_.LastUsedBeginFrameArgs();
+       if (args.IsValid() && args.type == BeginFrameArgs::MISSED &&
+           args.frame_time > current_begin_frame_args_.frame_time) {
+-        OnBeginFrame(begin_frame_observer_.LastUsedBeginFrameArgs());
++        if (post_missed_begin_frame) {
++          // Post the missed begin frame to avoid running unexpected scheduler
++          // actions immediately while inside some other action.
++          DCHECK(missed_begin_frame_task_.IsCancelled());
++          missed_begin_frame_task_.Reset(base::BindOnce(
++              base::IgnoreResult(&DisplayScheduler::OnBeginFrame),
++              // The CancelableOnceCallback will not run after it is
++              // destroyed, which happens when |this| is destroyed.
++              base::Unretained(this), args));
++          task_runner_->PostTask(FROM_HERE,
++                                 missed_begin_frame_task_.callback());
++        } else {
++          OnBeginFrame(args);
++        }
+       }
+     }
+-    observing_begin_frame_source_ = true;
+   }
+ }
+ 
+diff --git a/components/viz/service/display/display_scheduler.h b/components/viz/service/display/display_scheduler.h
+index 84254f754580e090b9e358cca4139c5f55c763c9..451bbe00ea9b86d663861bdbe08f492f3888e906 100644
+--- a/components/viz/service/display/display_scheduler.h
++++ b/components/viz/service/display/display_scheduler.h
+@@ -152,7 +152,7 @@ class VIZ_SERVICE_EXPORT DisplayScheduler
+   void OnBeginFrameDeadline();
+   bool DrawAndSwap(const BeginFrameArgs& begin_frame_args);
+   void MaybeStartObservingBeginFrames();
+-  void StartObservingBeginFrames();
++  void StartObservingBeginFrames(bool post_missed_begin_frame);
+   void StopObservingBeginFrames();
+   bool ShouldDraw() const;
+   bool CanDrawForPreviousFrame(const BeginFrameId& begin_frame_id) const;
+diff --git a/components/viz/service/display/display_scheduler_unittest.cc b/components/viz/service/display/display_scheduler_unittest.cc
+index 6bb60a98c96081e8937ed0a41fbdda0c2520cd35..2b98ace76886e83c501df98217856a4ea29d49cf 100644
+--- a/components/viz/service/display/display_scheduler_unittest.cc
++++ b/components/viz/service/display/display_scheduler_unittest.cc
+@@ -56,6 +56,9 @@ class TestDisplayDamageTracker : public DisplayDamageTracker {
+     if (display_damaged) {
+       undrawn_surfaces_.insert(surface_id);
+     }
++    if (surface_id == root_surface_id_) {
++      UpdateRootFrameMissing();
++    }
+     HandleInteraction interaction = is_handling_interaction
+                                         ? HandleInteraction::kYes
+                                         : HandleInteraction::kNo;
+@@ -174,12 +177,16 @@ class TestDisplayScheduler : public DisplayScheduler {
+   }
+ 
+   void BeginFrameDeadlineForTest() {
++    RunMissedBeginFrameIfScheduled();
++    OnBeginFrameDeadline();
++  }
++
++  void RunMissedBeginFrameIfScheduled() {
+     // Ensure that any missed BeginFrames were handled by the scheduler. We need
+     // to run the scheduled task ourselves since the NullTaskRunner won't.
+     if (!missed_begin_frame_task_.IsCancelled()) {
+       missed_begin_frame_task_.callback().Run();
+     }
+-    OnBeginFrameDeadline();
+   }
+ 
+   void ForceSwapForPreviousFrameIfScheduled() {
+@@ -838,7 +845,11 @@ TEST_P(DisplaySchedulerTest, RootFrameMissing) {
+   // a BeginFrame while the root frame is missing.
+   EXPECT_EQ(late_deadline, scheduler_->DesiredBeginFrameDeadlineTimeForTest());
+   damage_tracker_->SetRootFrameMissingForTest(false);
++  EXPECT_FALSE(scheduler_->inside_begin_frame_deadline_interval());
++  scheduler_->RunMissedBeginFrameIfScheduled();
+   EXPECT_TRUE(scheduler_->inside_begin_frame_deadline_interval());
++  EXPECT_LT(base::TimeTicks(),
++            scheduler_->DesiredBeginFrameDeadlineTimeForTest());
+   SurfaceDamaged(root_surface_id);
+   EXPECT_EQ(base::TimeTicks(),
+             scheduler_->DesiredBeginFrameDeadlineTimeForTest());
+@@ -848,6 +859,60 @@ TEST_P(DisplaySchedulerTest, RootFrameMissing) {
+   EXPECT_EQ(2, client_.draw_and_swap_count());
+ }
+ 
++TEST_P(DisplaySchedulerTest, RootFrameMissingDoesNotDrawSynchronously) {
++  if (!GetParam()) {
++    // Without kDisplaySchedulerAsClient the BeginFrameObserver forwards the
++    // MISSED BeginFrame from AddObserver() synchronously, so this test only
++    // applies to the DisplayScheduler-as-client mode.
++    GTEST_SKIP();
++  }
++
++  SurfaceId root_surface_id(
++      kArbitraryFrameSinkId,
++      LocalSurfaceId(1, base::UnguessableToken::Create()));
++  SurfaceId sid1(kArbitraryFrameSinkId,
++                 LocalSurfaceId(2, base::UnguessableToken::Create()));
++
++  scheduler_->SetVisible(true);
++  SetNewRootSurface(root_surface_id);
++  damage_tracker_->SetRootFrameMissingForTest(true);
++
++  // Start a BeginFrame while the root frame is missing and damage a child
++  // surface so `needs_draw_` is true, with a late deadline scheduled.
++  AdvanceTimeAndBeginFrameForTest({sid1});
++  SurfaceDamaged(sid1);
++  EXPECT_TRUE(scheduler_->inside_begin_frame_deadline_interval());
++  EXPECT_EQ(1u, fake_begin_frame_source_.num_observers());
++
++  // A second BeginFrame arrives before the previous late deadline fires.
++  // OnBeginFrameContinuation runs the previous deadline (which stops observing
++  // BeginFrames because the root frame is still missing) and starts a new
++  // deadline interval.
++  AdvanceTimeAndBeginFrameForTest({sid1, root_surface_id});
++  EXPECT_EQ(0u, fake_begin_frame_source_.num_observers());
++  EXPECT_TRUE(scheduler_->inside_begin_frame_deadline_interval());
++  EXPECT_EQ(0, client_.draw_and_swap_count());
++
++  // A third BeginFrame ticks on the source while the scheduler is not
++  // observing.
++  AdvanceTimeAndBeginFrameForTest({sid1, root_surface_id});
++  EXPECT_EQ(0u, fake_begin_frame_source_.num_observers());
++  EXPECT_TRUE(scheduler_->inside_begin_frame_deadline_interval());
++
++  // When the root frame becomes available during surface activation,
++  // OnRootFrameMissing(false) re-adds the BeginFrameObserver and receives a
++  // MISSED BeginFrame. It must not synchronously run DrawAndSwap().
++  SurfaceDamaged(root_surface_id);
++  EXPECT_EQ(1u, fake_begin_frame_source_.num_observers());
++  EXPECT_EQ(0, client_.draw_and_swap_count());
++
++  // Running the posted missed BeginFrame task triggers the pending deadline
++  // from the second BeginFrame and draws asynchronously.
++  scheduler_->RunMissedBeginFrameIfScheduled();
++  EXPECT_EQ(1, client_.draw_and_swap_count());
++  EXPECT_TRUE(scheduler_->inside_begin_frame_deadline_interval());
++}
++
+ TEST_P(DisplaySchedulerTest, DidSwapBuffers) {
+   SurfaceId root_surface_id(
+       kArbitraryFrameSinkId,

@@ -1,0 +1,260 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shahbaz Youssefi <syoussefi@chromium.org>
+Date: Wed, 28 Oct 2026 13:57:34 -0400
+Subject: Vulkan: Forbid renderable-fallback during copy to cubemap
+
+... if the cubemap has incompatibly defined levels.  In that case,
+respecifyImageStorage calls getBaseLevelDesc and fails an assertion
+about the cubemap being incomplete.
+
+Bug: chromium:573984635
+Change-Id: Ic35cd1f5395dcf7978723bd1017e09c035a5ac27
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8671955
+Reviewed-by: Charlie Lao <cclao@google.com>
+Reviewed-by: Amirali Abdolrashidi <abdolrashidi@google.com>
+
+Electron adaptation notes (45-x-y): Applied as upstream. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8694530.
+
+diff --git a/src/libANGLE/renderer/vulkan/TextureVk.cpp b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+index 330bcd3127c0a114793b9de347299da11a8d78fc..91da9f00413f3ad39c5c328005eae10043eb60f6 100644
+--- a/src/libANGLE/renderer/vulkan/TextureVk.cpp
++++ b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+@@ -5046,6 +5046,13 @@ angle::Result TextureVk::ensureRenderableWithFormat(ContextVk *contextVk,
+         return angle::Result::Continue;
+     }
+ 
++    // respecifyImageStorage requires that the base level is cube complete (through
++    // getBaseLevelDesc).
++    if (mState.getType() == gl::TextureType::CubeMap && !mState.isCubeComplete())
++    {
++        return angle::Result::Continue;
++    }
++
+     mRequiredFormatSupport = vk::ImageFormatSupport::Renderable;
+     if (!mImage)
+     {
+diff --git a/src/tests/angle_end2end_tests_expectations.txt b/src/tests/angle_end2end_tests_expectations.txt
+index 8da45fb633d6e52d29524d46419797d95a960708..0e78cbb57dd0dd03b1541896a73045532a916282 100644
+--- a/src/tests/angle_end2end_tests_expectations.txt
++++ b/src/tests/angle_end2end_tests_expectations.txt
+@@ -236,6 +236,7 @@
+ 42263296 WIN INTEL OPENGL : TransformFeedbackTest.OverrunWithMultiplePauseAndResume/* = SKIP
+ 42263296 WIN INTEL OPENGL : TransformFeedbackTest.LinkOtherProgramWhileActiveThenPauseAndDraw/* = SKIP
+ 42263296 WIN INTEL OPENGL : TransformFeedbackTest.LinkSharedProgramAcrossContextsWhileActive/* = SKIP
++579047121 WIN INTEL OPENGL : CopyTexImageTest.RGBAToRGBA4CubemapWithIncompatibleFaces/* = SKIP
+ 
+ 42266241 PIXEL6 VULKAN : VertexAttributeTestES31.MismatchingSignsChangingAttributeType/* = SKIP
+ 42266241 PIXEL6 VULKAN : VertexAttributeTestES31.MismatchingSignsChangingProgramType/* = SKIP
+@@ -1850,7 +1851,7 @@
+ 40096700 LINUX OPENGL INTEL : MultithreadingTestES3.MultithreadFenceTexImage/* = SKIP
+ 40096700 LINUX OPENGL INTEL : MultithreadingTestES3.RenderThenSampleInNewContextWithDifferentPriority/* = SKIP
+ 
+-42266091 WIN INTEL : *EmulateCopyTexImage2DFromRenderbuffers* = SKIP
++42266091 WIN INTEL OPENGL : *EmulateCopyTexImage2DFromRenderbuffers* = SKIP
+ 580842459 WIN INTEL OPENGL : Texture2DBaseMaxTestES3.BaseLevelRoundTripWithDifferentFormat/* = SKIP
+ 
+ 42266092 WIN SWIFTSHADER : VulkanPerformanceCounterTest.EndXfbAfterRenderPassClosed/* = SKIP
+@@ -2810,6 +2811,7 @@
+ 438268609 WGPU : CopyTexImageTest.RGBAToA*/* = SKIP
+ 438268609 WGPU : CopyTexImageTest.SubImageRGB*ToL*/* = SKIP
+ 438268609 WGPU : CopyTexImageTest.DeleteAfterCopyingToTextures/* = SKIP
++438268609 WGPU : CopyTexImageTest.RGBAToRGBA4CubemapWithIncompatibleFaces/* = SKIP
+ 438268609 WGPU : CopyTextureTest.InternalFormat/* = SKIP
+ // WGPU does not currently resize textures
+ 438268609 WGPU : CopyTextureTest.CopyOutsideMipmap/* = SKIP
+diff --git a/src/tests/gl_tests/CopyTexImageTest.cpp b/src/tests/gl_tests/CopyTexImageTest.cpp
+index 635eb529e4f13936cf4f428c33a2786098d7772f..add03160e2b994c739f115b4079d92418813816e 100644
+--- a/src/tests/gl_tests/CopyTexImageTest.cpp
++++ b/src/tests/gl_tests/CopyTexImageTest.cpp
+@@ -2543,6 +2543,91 @@ void main() {
+     }
+ }
+ 
++// CopyTexImage from GL_RGBA to GL_RGBA4 cubemap, while the cubemap has incompatibly defined faces
++TEST_P(CopyTexImageTest, RGBAToRGBA4CubemapWithIncompatibleFaces)
++{
++    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_required_internalformat"));
++
++    constexpr uint32_t kSize = 17;
++
++    // Set up the cubemap, which will be the copy destination.
++    GLTexture cube;
++    glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    const std::vector<GLColor> kFaceData(kSize * kSize, GLColor::blue);
++    for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++         face++)
++    {
++        glTexImage2D(face, 0, GL_RGBA4, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     kFaceData.data());
++    }
++
++    // Sample once from the cubemap so it gets allocated.
++    constexpr char kCubeSampleFS[] = R"(precision mediump float;
++uniform mediump samplerCube texCube;
++void main() {
++    gl_FragColor = textureCube(texCube, vec3(-1.0, 0.0, 0.0));
++})";
++    ANGLE_GL_PROGRAM(cubeProgram, essl1_shaders::vs::Simple(), kCubeSampleFS);
++    drawQuad(cubeProgram, essl1_shaders::PositionAttrib(), 0.0f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, kFaceData[0]);
++    ASSERT_GL_NO_ERROR();
++
++    // Set up the src texture.
++    const std::vector<GLColor> kSrcData(kSize * kSize, GLColor::green);
++    GLTexture src;
++    glBindTexture(GL_TEXTURE_2D, src);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 kSrcData.data());
++
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, src, 0);
++
++    // Redefine the X- face with incompatible format/size
++    const std::vector<GLColor> kIncompatibleFaceData(kSize * kSize * 100, GLColor::red);
++    glTexImage2D(GL_TEXTURE_CUBE_MAP_NEGATIVE_X, 0, GL_RGBA, kSize * 10, kSize * 10, 0, GL_RGBA,
++                 GL_UNSIGNED_BYTE, kIncompatibleFaceData.data());
++
++    // Copy from the framebuffer to the Y+ face (not the one that is incompatible)
++    // With ES2, glCopyTexSubImage2D can be used, but that is not allowed in ES3.
++    if (isAtLeastClientVersion(3, 0))
++    {
++        glCopyTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_Y, 0, GL_RGBA, 0, 0, kSize, kSize, 0);
++
++        // Make the other faces compatible and verify the contents of the cube map.
++        for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++             face++)
++        {
++            if (face != GL_TEXTURE_CUBE_MAP_POSITIVE_Y)
++            {
++                glTexImage2D(face, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                             kFaceData.data());
++            }
++        }
++    }
++    else
++    {
++        glCopyTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_Y, 0, 0, 0, 0, 0, kSize, kSize);
++
++        // Make the incompatible face compatible and verify the contents of the cube map.
++        glTexImage2D(GL_TEXTURE_CUBE_MAP_NEGATIVE_X, 0, GL_RGBA4, kSize, kSize, 0, GL_RGBA,
++                     GL_UNSIGNED_BYTE, kFaceData.data());
++    }
++    ASSERT_GL_NO_ERROR();
++
++    for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++         face++)
++    {
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, face, cube, 0);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize,
++                             face == GL_TEXTURE_CUBE_MAP_POSITIVE_Y ? kSrcData[0] : kFaceData[0]);
++    }
++    ASSERT_GL_NO_ERROR();
++}
++
+ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
+     CopyTexImageTest,
+     ES2_D3D11_PRESENT_PATH_FAST(),
+@@ -2553,7 +2638,9 @@ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
+     ES3_OPENGL().enable(Feature::EmulateCopyTexImage2D),
+     ES3_OPENGLES().enable(Feature::EmulateCopyTexImage2D),
+     ES3_OPENGL().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers),
+-    ES3_OPENGLES().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers));
++    ES3_OPENGLES().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers),
++    ES2_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat),
++    ES3_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CopyTexImageTestES3);
+ ANGLE_INSTANTIATE_TEST_ES3_AND(
+@@ -2561,13 +2648,15 @@ ANGLE_INSTANTIATE_TEST_ES3_AND(
+     ES3_OPENGL().enable(Feature::EmulateCopyTexImage2D),
+     ES3_OPENGLES().enable(Feature::EmulateCopyTexImage2D),
+     ES3_OPENGL().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers),
+-    ES3_OPENGLES().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers));
++    ES3_OPENGLES().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers),
++    ES3_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CopyTexImageLumaWorkaroundTestES3);
+ ANGLE_INSTANTIATE_TEST_ES3_AND(
+     CopyTexImageLumaWorkaroundTestES3,
+     ES3_OPENGL().enable(Feature::ForceLumaWorkaroundForSameTextureCopyTexImage2D),
+-    ES3_OPENGLES().enable(Feature::ForceLumaWorkaroundForSameTextureCopyTexImage2D));
++    ES3_OPENGLES().enable(Feature::ForceLumaWorkaroundForSameTextureCopyTexImage2D),
++    ES3_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ 
+ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
+     CopyTexImageTestRobustResourceInit,
+@@ -2575,7 +2664,8 @@ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
+     ES2_OPENGL().enable(Feature::EmulateCopyTexImage2D),
+     ES2_OPENGLES().enable(Feature::EmulateCopyTexImage2D),
+     ES2_OPENGL().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers),
+-    ES2_OPENGLES().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers));
++    ES2_OPENGLES().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers),
++    ES2_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CopyTexImagePreRotationTest);
+ ANGLE_INSTANTIATE_TEST_ES3_AND(CopyTexImagePreRotationTest,
+diff --git a/src/tests/gl_tests/CopyTextureTest.cpp b/src/tests/gl_tests/CopyTextureTest.cpp
+index 550af51921a44abd8ee5fac3fd5163b59cab6b6b..2c116208252f66db54d89c6071cf4a3352964e6f 100644
+--- a/src/tests/gl_tests/CopyTextureTest.cpp
++++ b/src/tests/gl_tests/CopyTextureTest.cpp
+@@ -4096,29 +4096,38 @@ TEST_P(CopyTextureTestES3, Float16ToRGBA4)
+     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(64, 128, 191, 255), 17.0);
+ }
+ 
+-ANGLE_INSTANTIATE_TEST_ES2(CopyTextureTest);
+-ANGLE_INSTANTIATE_TEST_COMBINE_6(CopyTextureVariationsTest,
+-                                 CopyTextureVariationsTestPrint,
+-                                 testing::ValuesIn(kCopyTextureVariationsSrcFormats),
+-                                 testing::ValuesIn(kCopyTextureVariationsDstFormats),
+-                                 testing::Bool(),  // flipY
+-                                 testing::Bool(),  // premultiplyAlpha
+-                                 testing::Bool(),  // unmultiplyAlpha
+-                                 testing::ValuesIn(kMesaYFlips),
+-                                 ES2_D3D11(),
+-                                 ES2_OPENGL(),
+-                                 ES2_OPENGLES(),
+-                                 ES2_VULKAN(),
+-                                 ES2_METAL(),
+-                                 ES2_WEBGPU());
+-ANGLE_INSTANTIATE_TEST_ES2(CopyTextureTestWebGL);
++ANGLE_INSTANTIATE_TEST_ES2_AND(
++    CopyTextureTest,
++    ES2_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
++ANGLE_INSTANTIATE_TEST_COMBINE_6(
++    CopyTextureVariationsTest,
++    CopyTextureVariationsTestPrint,
++    testing::ValuesIn(kCopyTextureVariationsSrcFormats),
++    testing::ValuesIn(kCopyTextureVariationsDstFormats),
++    testing::Bool(),  // flipY
++    testing::Bool(),  // premultiplyAlpha
++    testing::Bool(),  // unmultiplyAlpha
++    testing::ValuesIn(kMesaYFlips),
++    ES2_D3D11(),
++    ES2_OPENGL(),
++    ES2_OPENGLES(),
++    ES2_VULKAN(),
++    ES2_METAL(),
++    ES2_WEBGPU(),
++    ES2_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
++ANGLE_INSTANTIATE_TEST_ES2_AND(
++    CopyTextureTestWebGL,
++    ES2_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ ANGLE_INSTANTIATE_TEST(CopyTextureTestDest,
+                        ES2_D3D11(),
+                        ES2_OPENGL(),
+                        ES2_OPENGLES(),
+                        ES2_VULKAN(),
+-                       ES2_METAL());
++                       ES2_METAL(),
++                       ES2_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CopyTextureTestES3);
+-ANGLE_INSTANTIATE_TEST_ES3(CopyTextureTestES3);
++ANGLE_INSTANTIATE_TEST_ES3_AND(
++    CopyTextureTestES3,
++    ES3_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ }  // namespace angle

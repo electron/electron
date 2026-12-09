@@ -1,0 +1,290 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kylechar <kylechar@chromium.org>
+Date: Thu, 12 Nov 2026 12:04:01 -0800
+Subject: Take the root render pass ID to avoid duplicates
+
+When a viz clients submits a CompositorFrame to a new SurfaceId it
+creates a new viz::Surface and ResolvedFrameData. The root render pass
+ID from the previous ResolvedFrameData S1 is used in the new
+ResolvedFrameData S2 to ensure root render pass IDs don't change. This
+is to avoid reallocating buffers as they are linked to
+AggregatedRenderPassId.
+
+It's rare but possible that both S1 and S2 are drawn. The root render
+pass for both S1 and S2 will have the same ID in this case resulting in
+two AggregatedRenderPasses with same ID which is bad. Ensure this never
+happens by resetting root render pass AggregatedPassId on S1 when S2
+takes it.
+
+Bug: 584656606, 582442902
+Change-Id: I9023d2e820cc33123e8b638b49c5ef091a8d0f30
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8805034
+Reviewed-by: Vasiliy Telezhnikov <vasilyt@chromium.org>
+Commit-Queue: Kyle Charbonneau <kylechar@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1743283}
+
+Electron adaptation notes (45-x-y): Applied as upstream. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8832458, https://chromium-review.googlesource.com/c/chromium/src/+/8846242.
+
+diff --git a/components/viz/service/display/resolved_frame_data.cc b/components/viz/service/display/resolved_frame_data.cc
+index 52647ac06567aff8cb59242d55c89d19e0906e57..95ca54dc7f8f9af5f3fe3f526736aa2a2434991e 100644
+--- a/components/viz/service/display/resolved_frame_data.cc
++++ b/components/viz/service/display/resolved_frame_data.cc
+@@ -120,7 +120,7 @@ ResolvedFrameData::ResolvedFrameData(DisplayResourceProvider* resource_provider,
+       surface_id_(surface->surface_id()),
+       surface_(surface),
+       previous_frame_index_(previous_frame_index),
+-      prev_root_pass_id_(prev_root_pass_id) {
++      root_pass_id_(prev_root_pass_id) {
+   DCHECK(resource_provider_);
+   DCHECK(surface_);
+ 
+@@ -166,7 +166,7 @@ void ResolvedFrameData::UpdateForAggregation(
+     UpdateActiveFrame(render_pass_id_generator);
+   } else if (is_valid()) {
+     // The same active CompositorFrame as last aggregation.
+-    ReuseActiveFrame();
++    ReuseActiveFrame(render_pass_id_generator);
+   }
+ }
+ 
+@@ -221,16 +221,16 @@ void ResolvedFrameData::UpdateActiveFrame(
+ 
+     AggregatedRenderPassId& remapped_id = aggregated_id_map_[render_pass->id];
+     if (remapped_id.is_null()) {
+-      if (is_root && !prev_root_pass_id_.is_null()) {
+-        remapped_id = prev_root_pass_id_;
++      if (is_root && !root_pass_id_.is_null()) {
++        remapped_id = root_pass_id_;
+       } else {
+         remapped_id = render_pass_id_generator.GenerateNextId();
+       }
+-    } else if (!is_root && remapped_id == prev_root_pass_id_) {
++    } else if (!is_root && remapped_id == root_pass_id_) {
+       // The CompositorRenderPassId from last frames root render pass was reused
+-      // for a non-root render pass this frame. Keep using `prev_root_pass_id_`
+-      // for the root, to avoid unnecessary backing reallocations, and assign a
+-      // new id to this render pass.
++      // for a non-root render pass this frame. Keep using `root_pass_id_` for
++      // the root, to avoid unnecessary backing reallocations, and assign a new
++      // id to this render pass.
+       remapped_id = render_pass_id_generator.GenerateNextId();
+     }
+     fixed.remapped_id = remapped_id;
+@@ -297,7 +297,7 @@ void ResolvedFrameData::UpdateActiveFrame(
+ 
+   // Clear id mappings that weren't used in this frame.
+   base::EraseIf(aggregated_id_map_, [this](auto& entry) {
+-    return render_pass_id_map_.find(entry.first) == render_pass_id_map_.end();
++    return !render_pass_id_map_.contains(entry.first);
+   });
+ 
+   valid_ = true;
+@@ -594,6 +594,18 @@ const ResolvedPassData& ResolvedFrameData::GetRootRenderPassData() const {
+   return resolved_passes_.back();
+ }
+ 
++AggregatedRenderPassId ResolvedFrameData::TakeRootRenderPassId() {
++  DCHECK(valid_);
++  if (used_in_aggregation_) {
++    return AggregatedRenderPassId();
++  }
++
++  root_pass_id_ = AggregatedRenderPassId();
++  auto& root_pass = GetRootRenderPassData();
++  aggregated_id_map_.erase(root_pass.render_pass_id());
++  return std::exchange(root_pass.fixed_.remapped_id, AggregatedRenderPassId());
++}
++
+ FrameDamageType ResolvedFrameData::GetFrameDamageType() const {
+   DCHECK(valid_);
+   DCHECK(used_in_aggregation_);
+@@ -627,7 +639,8 @@ const gfx::Rect& ResolvedFrameData::GetOutputRect() const {
+   return resolved_passes_.back().render_pass().output_rect;
+ }
+ 
+-void ResolvedFrameData::ReuseActiveFrame() {
++void ResolvedFrameData::ReuseActiveFrame(
++    AggregatedRenderPassId::Generator& render_pass_id_generator) {
+   const CompositorRenderPassList& render_pass_list =
+       surface_->GetActiveFrame().render_pass_list;
+ 
+@@ -639,6 +652,16 @@ void ResolvedFrameData::ReuseActiveFrame() {
+     const auto& render_pass = render_pass_list[i];
+     CHECK_EQ(resolved_pass.render_pass_id(), render_pass->id);
+     resolved_pass.SetCompositorRenderPass(render_pass.get());
++
++    if (resolved_pass.fixed_.remapped_id.is_null()) {
++      // The root render pass ID might have been assigned to a newer resolved
++      // frame from the same frame sink. Normally the old resolved frame won't
++      // be used again, but it was so a new ID must be assigned.
++      resolved_pass.fixed_.remapped_id =
++          render_pass_id_generator.GenerateNextId();
++      aggregated_id_map_[resolved_pass.render_pass_id()] =
++          resolved_pass.fixed_.remapped_id;
++    }
+   }
+ 
+   // OffsetTag containing rects are the same as last frame.
+diff --git a/components/viz/service/display/resolved_frame_data.h b/components/viz/service/display/resolved_frame_data.h
+index eb97be1a755bfaf6e386c4b4ac0994789ddcf1d7..e5bea3bbc29cf9ba4c14f9aa5c2624fb43b1caf8 100644
+--- a/components/viz/service/display/resolved_frame_data.h
++++ b/components/viz/service/display/resolved_frame_data.h
+@@ -314,6 +314,11 @@ class VIZ_SERVICE_EXPORT ResolvedFrameData {
+   ResolvedPassData& GetRootRenderPassData();
+   const ResolvedPassData& GetRootRenderPassData() const;
+ 
++  // Takes the root render pass ID to be reused by a new surface from the same
++  // frame sink so the ID is not used by both surfaces. Returns a null ID if
++  // this frame was already used in the current aggregation.
++  AggregatedRenderPassId TakeRootRenderPassId();
++
+   std::vector<ResolvedPassData>& GetResolvedPasses() {
+     return resolved_passes_;
+   }
+@@ -365,7 +370,8 @@ class VIZ_SERVICE_EXPORT ResolvedFrameData {
+ 
+   // Set `CompositorRenderPass` for all `resolved_passes_`. Each
+   // `ResolvedPassData` must have been aggregated before.
+-  void ReuseActiveFrame();
++  void ReuseActiveFrame(
++      AggregatedRenderPassId::Generator& render_pass_id_generator);
+ 
+   void RegisterWithResourceProvider();
+   void MovePersistentPassDataFromPreviousFrame(
+@@ -403,7 +409,8 @@ class VIZ_SERVICE_EXPORT ResolvedFrameData {
+   base::flat_map<CompositorRenderPassId, AggregatedRenderPassId>
+       aggregated_id_map_;
+ 
+-  const AggregatedRenderPassId prev_root_pass_id_;
++  // A fixed ID used for the root render pass.
++  AggregatedRenderPassId root_pass_id_;
+ 
+   // Track if the this resolved frame was used this aggregation.
+   bool used_in_aggregation_ = false;
+diff --git a/components/viz/service/display/resolved_frame_data_unittest.cc b/components/viz/service/display/resolved_frame_data_unittest.cc
+index 43b68e16d3c6d837ef27eb64aa908417c643d157..d96271f5982d2b3f778a1228d669cd5cf2b2318f 100644
+--- a/components/viz/service/display/resolved_frame_data_unittest.cc
++++ b/components/viz/service/display/resolved_frame_data_unittest.cc
+@@ -375,6 +375,25 @@ TEST_F(ResolvedFrameDataTest, ReusePreviousRootPassId) {
+   EXPECT_EQ(resolved_frame.GetRootRenderPassData().remapped_id(),
+             prev_root_pass_id);
+   resolved_frame.ResetAfterAggregation();
++
++  // Taking the root render pass ID returns `prev_root_pass_id` and clears the
++  // root pass ID on `resolved_frame` so a new ID is generated on the next
++  // aggregation.
++  EXPECT_EQ(resolved_frame.TakeRootRenderPassId(), prev_root_pass_id);
++  EXPECT_TRUE(resolved_frame.GetRootRenderPassData().remapped_id().is_null());
++
++  resolved_frame.UpdateForAggregation(render_pass_id_generator_);
++  AggregatedRenderPassId new_root_pass_id =
++      resolved_frame.GetRootRenderPassData().remapped_id();
++  EXPECT_FALSE(new_root_pass_id.is_null());
++  EXPECT_NE(new_root_pass_id, prev_root_pass_id);
++  resolved_frame.ResetAfterAggregation();
++
++  SubmitCompositorFrame(MakeSimpleFrame());
++  resolved_frame.UpdateForAggregation(render_pass_id_generator_);
++  EXPECT_NE(resolved_frame.GetRootRenderPassData().remapped_id(),
++            prev_root_pass_id);
++  resolved_frame.ResetAfterAggregation();
+ }
+ 
+ // Verify OffsetTag creating a modified copy of original CompositorRenderPasses.
+diff --git a/components/viz/service/display/surface_aggregator.cc b/components/viz/service/display/surface_aggregator.cc
+index 983b2d0baebe52b8417f6436768068240142cf7a..93265bde0c859a9843fc887ddc576d5bfea3441a 100644
+--- a/components/viz/service/display/surface_aggregator.cc
++++ b/components/viz/service/display/surface_aggregator.cc
+@@ -712,8 +712,7 @@ ResolvedFrameData* SurfaceAggregator::GetResolvedFrame(
+         auto& prev_resolved_frame = prev_resolved_frame_iter->second;
+         if (prev_resolved_frame.is_valid()) {
+           prev_frame_index = prev_resolved_frame.previous_frame_index();
+-          prev_root_pass_id =
+-              prev_resolved_frame.GetRootRenderPassData().remapped_id();
++          prev_root_pass_id = prev_resolved_frame.TakeRootRenderPassId();
+         }
+       }
+     }
+diff --git a/components/viz/service/display/surface_aggregator_unittest.cc b/components/viz/service/display/surface_aggregator_unittest.cc
+index eb13e45126a5025f6efb0395ef37bb093dfdb0a6..2bbfe1ad1ec163b09b7bdc45b98676699081484c 100644
+--- a/components/viz/service/display/surface_aggregator_unittest.cc
++++ b/components/viz/service/display/surface_aggregator_unittest.cc
+@@ -8891,6 +8891,78 @@ TEST_P(SurfaceAggregatorValidSurfaceWithMergingPassesTest,
+   testing::Mock::VerifyAndClearExpectations(&aggregated_damage_callback);
+ }
+ 
++// Verifies that when an old surface and a new surface from the same FrameSinkId
++// are both aggregated in the same frame, the new surface takes the root render
++// pass ID from the old surface and the old surface gets a distinct ID so
++// neither pass is treated as a duplicate.
++TEST_F(SurfaceAggregatorValidSurfaceTest,
++       OldAndNewSurfaceSameFrameSinkAggregatedTogether) {
++  TestSurfaceIdAllocator child_surface_id_allocator(
++      child_sink_->frame_sink_id());
++
++  SurfaceId child_surface_id1 = child_surface_id_allocator.Get();
++  child_sink_->SubmitCompositorFrame(
++      child_surface_id1.local_surface_id(),
++      CompositorFrameBuilder()
++          .AddRenderPass(
++              RenderPassBuilder(CompositorRenderPassId{1}, kSurfaceSize)
++                  .AddSolidColorQuad(gfx::Rect(5, 5), SkColors::kGreen))
++          .Build());
++
++  // First aggregation resolves `child_surface_id1`.
++  root_sink_->SubmitCompositorFrame(
++      root_surface_id_.local_surface_id(),
++      CompositorFrameBuilder()
++          .AddRenderPass(
++              RenderPassBuilder(CompositorRenderPassId{1}, kSurfaceSize)
++                  .AddSurfaceQuad(gfx::Rect(kSurfaceSize),
++                                  SurfaceRange(std::nullopt, child_surface_id1),
++                                  {.allow_merge = false}))
++          .Build());
++  auto frame1 = AggregateFrame(root_surface_id_);
++  ASSERT_EQ(2u, frame1.render_pass_list.size());
++  const AggregatedRenderPassId original_child_pass_id =
++      frame1.render_pass_list[0]->id;
++
++  // Submit a frame to a new surface `child_surface_id2` on the same frame sink
++  // with a CopyOutputRequest.
++  child_surface_id_allocator.Increment();
++  SurfaceId child_surface_id2 = child_surface_id_allocator.Get();
++  child_sink_->SubmitCompositorFrame(
++      child_surface_id2.local_surface_id(),
++      CompositorFrameBuilder()
++          .AddRenderPass(
++              RenderPassBuilder(CompositorRenderPassId{1}, kSurfaceSize)
++                  .AddStubCopyOutputRequest()
++                  .AddSolidColorQuad(gfx::Rect(5, 5), SkColors::kBlue))
++          .Build());
++
++  // Aggregate a root frame that embeds both `child_surface_id1` (unmerged) and
++  // `child_surface_id2` (which has a CopyOutputRequest).
++  root_sink_->SubmitCompositorFrame(
++      root_surface_id_.local_surface_id(),
++      CompositorFrameBuilder()
++          .AddRenderPass(
++              RenderPassBuilder(CompositorRenderPassId{1}, kSurfaceSize)
++                  .AddSurfaceQuad(gfx::Rect(kSurfaceSize),
++                                  SurfaceRange(std::nullopt, child_surface_id1),
++                                  {.allow_merge = false})
++                  .AddSurfaceQuad(gfx::Rect(kSurfaceSize),
++                                  SurfaceRange(std::nullopt, child_surface_id2),
++                                  {.allow_merge = true}))
++          .Build());
++  auto frame2 = AggregateFrame(root_surface_id_);
++
++  // Both child surfaces and the root surface should have distinct passes, with
++  // `child_surface_id2` reusing `original_child_pass_id` and retaining its
++  // CopyOutputRequest.
++  ASSERT_EQ(3u, frame2.render_pass_list.size());
++  EXPECT_NE(frame2.render_pass_list[0]->id, original_child_pass_id);
++  EXPECT_TRUE(frame2.render_pass_list[0]->copy_requests.empty());
++  EXPECT_EQ(frame2.render_pass_list[1]->id, original_child_pass_id);
++  EXPECT_EQ(1u, frame2.render_pass_list[1]->copy_requests.size());
++}
++
+ // Verifies that if a CompositorFrame contains a render pass id cycle then the
+ // frame is rejected as invalid.
+ TEST_F(SurfaceAggregatorValidSurfaceTest,
