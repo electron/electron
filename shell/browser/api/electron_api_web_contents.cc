@@ -2318,16 +2318,8 @@ void WebContents::HandleNewRenderFrame(
       static_cast<content::RenderWidgetHostImpl*>(rwhv->GetRenderWidgetHost());
   if (rwh_impl) {
     rwh_impl->disable_hidden_ = !background_throttling_;
-    if (!mouse_event_callback_) {
-      mouse_event_callback_ = base::BindRepeating(
-          [](base::WeakPtr<WebContents> self, const blink::WebMouseEvent& e) {
-            return self && self->OnMouseEvent(e);
-          },
-          weak_factory_.GetWeakPtr());
-    }
-    // Frames in one local root share a widget, so re-registering is expected.
-    rwh_impl->RemoveMouseEventCallback(mouse_event_callback_);
-    rwh_impl->AddMouseEventCallback(mouse_event_callback_);
+    // Covers widgets created before this WebContents started observing.
+    RegisterMouseEventCallback(rwh_impl);
   }
 
   auto* web_frame = WebFrameMain::FromRenderFrameHost(render_frame_host);
@@ -2347,6 +2339,28 @@ void WebContents::HandleNewRenderFrame(
       SendRendererStartupData(render_frame_host, GURL(url::kAboutBlankURL),
                               render_frame_host->GetLastCommittedOrigin());
   }
+}
+
+void WebContents::RegisterMouseEventCallback(
+    content::RenderWidgetHost* widget) {
+  if (!mouse_event_callback_) {
+    mouse_event_callback_ = base::BindRepeating(
+        [](base::WeakPtr<WebContents> self, const blink::WebMouseEvent& e) {
+          return self && self->OnMouseEvent(e);
+        },
+        weak_factory_.GetWeakPtr());
+  }
+  // A widget is seen both when it is created and when each of its frames is,
+  // and adding a callback twice CHECKs, so remove it first.
+  widget->RemoveMouseEventCallback(mouse_event_callback_);
+  widget->AddMouseEventCallback(mouse_event_callback_);
+}
+
+void WebContents::RenderWidgetHostCreated(
+    content::RenderWidgetHost* render_widget_host) {
+  // Popup widgets, e.g. for <select>, have no frame and so never reach
+  // HandleNewRenderFrame, but 'before-mouse-event' must still fire for them.
+  RegisterMouseEventCallback(render_widget_host);
 }
 
 void WebContents::OnBackgroundColorChanged() {
