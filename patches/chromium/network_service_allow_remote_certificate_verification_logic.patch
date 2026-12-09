@@ -7,7 +7,7 @@ This adds a callback from the network service that's used to implement
 session.setCertificateVerifyCallback.
 
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index 96421d24c009849b93f276ae0198b324fd693970..9dff374860139383a367404f30264d576b6cbf09 100644
+index 3261093b774256a80accb5632f41af048d7526d5..d27eb6ac79bd17ccfda62d7c5c29b3e211aabb67 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
 @@ -205,6 +205,11 @@
@@ -168,7 +168,7 @@ index 96421d24c009849b93f276ae0198b324fd693970..9dff374860139383a367404f30264d57
  void NetworkContext::CreateURLLoaderFactory(
      mojo::PendingReceiver<mojom::URLLoaderFactory> receiver,
      mojom::URLLoaderFactoryParamsPtr params) {
-@@ -3472,6 +3609,10 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
+@@ -3473,6 +3610,10 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
      cert_verifier = std::make_unique<net::CachingCertVerifier>(
          std::make_unique<net::CoalescingCertVerifier>(
              std::move(cert_verifier)));
@@ -180,7 +180,7 @@ index 96421d24c009849b93f276ae0198b324fd693970..9dff374860139383a367404f30264d57
  
    builder.SetCertVerifier(IgnoreErrorsCertVerifier::MaybeWrapCertVerifier(
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index dcf7ee10527fc1b3d9f32c16c90768e0f31b88c4..7ad1fb87a3a2738777011146035263417e9516a6 100644
+index 98cc3085c7428a9f25578532a78d9847b482a116..edf0e3f6d85138cc0ea5724e9a9570a54dbc1e6b 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
 @@ -138,6 +138,7 @@ class SimpleUrlPatternMatcher;
@@ -200,7 +200,7 @@ index dcf7ee10527fc1b3d9f32c16c90768e0f31b88c4..7ad1fb87a3a273877701114603526341
    void ResetURLLoaderFactories() override;
    void GetViaObliviousHttp(
        mojom::ObliviousHttpRequestPtr request,
-@@ -1260,6 +1263,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+@@ -1261,6 +1264,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
    std::vector<base::OnceClosure> dismount_closures_;
  #endif  // BUILDFLAG(IS_DIRECTORY_TRANSFER_REQUIRED)
  
@@ -210,7 +210,7 @@ index dcf7ee10527fc1b3d9f32c16c90768e0f31b88c4..7ad1fb87a3a273877701114603526341
    std::unique_ptr<HostResolver> internal_host_resolver_;
    std::set<std::unique_ptr<HostResolver>, base::UniquePtrComparator>
 diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
-index de8681ed4151708b9e288b392dae6999e72bde77..2b7c557be4acd0a591ddedf3b5659dad243e26ab 100644
+index 4cf420feb6b289a18dae314080a2a629f4d13d32..b0853f75b1e72ec58284602f507b5e0ca797b682 100644
 --- a/services/network/public/mojom/network_context.mojom
 +++ b/services/network/public/mojom/network_context.mojom
 @@ -356,6 +356,17 @@ struct SocketBrokerRemotes {
@@ -241,7 +241,7 @@ index de8681ed4151708b9e288b392dae6999e72bde77..2b7c557be4acd0a591ddedf3b5659dad
    CreateURLLoaderFactory(
        pending_receiver<URLLoaderFactory> url_loader_factory,
 diff --git a/services/network/test/test_network_context.h b/services/network/test/test_network_context.h
-index 5b16d9994a0f279fe9eb15090ce7d2714eb6e303..4710d2408b22462f5736b29e415be7e0ae05d9d5 100644
+index 92bf4cab512a7f64a31884717a5299d7d63e7a96..bc4dccda75ce43cc260bbe96b2b483a0ffc573b6 100644
 --- a/services/network/test/test_network_context.h
 +++ b/services/network/test/test_network_context.h
 @@ -68,6 +68,8 @@ class TestNetworkContext : public mojom::NetworkContext {

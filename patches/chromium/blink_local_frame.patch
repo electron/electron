@@ -15,10 +15,10 @@ Refs changes in:
 This patch reverts the changes to fix associated crashes in Electron.
 
 diff --git a/third_party/blink/renderer/core/frame/frame.cc b/third_party/blink/renderer/core/frame/frame.cc
-index 54f8b30f9295f47c45ac3d8b43142c819c5b340d..27c594e6211bfcd7031856a5fd38b84d72a07a23 100644
+index e8b884ff8c5ea6f06e5acca939bc9e8de9ac0185..ee1dc645195fd80f0a9ddc95ad945facc84d0247 100644
 --- a/third_party/blink/renderer/core/frame/frame.cc
 +++ b/third_party/blink/renderer/core/frame/frame.cc
-@@ -136,14 +136,6 @@ bool Frame::Detach(FrameDetachType type) {
+@@ -138,14 +138,6 @@ bool Frame::Detach(FrameDetachType type) {
  
    DCHECK(!IsDetached());
  
@@ -33,7 +33,7 @@ index 54f8b30f9295f47c45ac3d8b43142c819c5b340d..27c594e6211bfcd7031856a5fd38b84d
    if (type == FrameDetachType::kRemove) {
      if (provisional_frame_) {
        provisional_frame_->Detach(FrameDetachType::kRemove);
-@@ -168,6 +160,14 @@ bool Frame::Detach(FrameDetachType type) {
+@@ -170,6 +162,14 @@ bool Frame::Detach(FrameDetachType type) {
      GetWindowProxyManager()->ClearForSwap();
    }
  
@@ -49,10 +49,10 @@ index 54f8b30f9295f47c45ac3d8b43142c819c5b340d..27c594e6211bfcd7031856a5fd38b84d
    // its owning reference back to our owning LocalFrame.
    client_->Detached(type);
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index 9b5fe5bc87f9f4dbfc9cff08dceec0cd72bb0b6e..930c412c007c89c353803eb2a9e10046df97fe93 100644
+index 31dfdc5db79f4342a86c329f0889c57309c58569..eb42ee6394c548af9d79d7a2c495413364cd3981 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
-@@ -921,10 +921,6 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
+@@ -927,10 +927,6 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
    }
    DCHECK(!view_ || !view_->IsAttached());
  
@@ -63,7 +63,7 @@ index 9b5fe5bc87f9f4dbfc9cff08dceec0cd72bb0b6e..930c412c007c89c353803eb2a9e10046
    if (!Client()) {
      return false;
    }
-@@ -999,6 +995,11 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
+@@ -1005,6 +1001,11 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
    DCHECK(!view_->IsAttached());
    Client()->WillBeDetached();
  
