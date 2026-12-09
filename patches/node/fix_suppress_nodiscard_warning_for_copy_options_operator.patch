@@ -7,10 +7,10 @@ libc++ added [[nodiscard]] to std::filesystem::copy_options operator|=
 which causes build failures with -Werror.
 
 diff --git a/src/node_file.cc b/src/node_file.cc
-index aa88f792e7333ec3daa9351d8a22c7a1bf3b0dd8..d511550afee1265bb339a5ddbb01753e8ddf7a53 100644
+index b9dc907ebb7ed6f8361c81ee235b0a0d63aa3569..0ae3b8a57f99991a00553cf85ffb31de807901c8 100644
 --- a/src/node_file.cc
 +++ b/src/node_file.cc
-@@ -3861,11 +3861,11 @@ static void CpSyncCopyDir(const FunctionCallbackInfo<Value>& args) {
+@@ -3866,11 +3866,11 @@ static void CpSyncCopyDir(const FunctionCallbackInfo<Value>& args) {
  
    auto file_copy_opts = std::filesystem::copy_options::recursive;
    if (force) {

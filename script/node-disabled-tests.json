@@ -29,6 +29,7 @@
   "parallel/test-tls-cnnic-whitelist",
   "parallel/test-tls-no-sslv23",
   "parallel/test-tls-off-thread-cert-loading",
+  "parallel/test-tls-renegotiate-authorized",
   "parallel/test-trace-events",
   "parallel/test-warn-multipleResolves",
   "parallel/test-webcrypto-keygen",

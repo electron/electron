@@ -50,10 +50,10 @@ index 758fa8e154fd157f5a98fb3c2ef954d0d780ee83..42043b59c6072ba0443977b575339848
    const maybeMain = resolvedOption <= legacyMainResolveExtensionsIndexes.kResolvedByMainIndexNode ?
      packageConfig.main || './' : '';
 diff --git a/src/node_file.cc b/src/node_file.cc
-index 13e106068178d9887a35ba4fe77163ea5c3e402d..7475604a00610e8edb522f3a737639528a4b9e1e 100644
+index f6e13c7aabdd8968a91cfcbd6267eeeb973eea26..9e8af5fbf06830ca9564c5ac582505ae1b3d935d 100644
 --- a/src/node_file.cc
 +++ b/src/node_file.cc
-@@ -4029,13 +4029,25 @@ static void CpSyncCopyDir(const FunctionCallbackInfo<Value>& args) {
+@@ -4034,13 +4034,25 @@ static void CpSyncCopyDir(const FunctionCallbackInfo<Value>& args) {
  }
  
  BindingData::FilePathIsFileReturnType BindingData::FilePathIsFile(
@@ -80,7 +80,7 @@ index 13e106068178d9887a35ba4fe77163ea5c3e402d..7475604a00610e8edb522f3a73763952
    uv_fs_t req;
  
    int rc = uv_fs_stat(env->event_loop(), &req, file_path.c_str(), nullptr);
-@@ -4093,6 +4105,11 @@ void BindingData::LegacyMainResolve(const FunctionCallbackInfo<Value>& args) {
+@@ -4098,6 +4110,11 @@ void BindingData::LegacyMainResolve(const FunctionCallbackInfo<Value>& args) {
    std::optional<std::string> initial_file_path;
    std::string file_path;
  
@@ -92,7 +92,7 @@ index 13e106068178d9887a35ba4fe77163ea5c3e402d..7475604a00610e8edb522f3a73763952
    if (args.Length() >= 2 && args[1]->IsString()) {
      auto package_config_main = Utf8Value(isolate, args[1]).ToString();
  
-@@ -4113,7 +4130,7 @@ void BindingData::LegacyMainResolve(const FunctionCallbackInfo<Value>& args) {
+@@ -4118,7 +4135,7 @@ void BindingData::LegacyMainResolve(const FunctionCallbackInfo<Value>& args) {
        BufferValue buff_file_path(isolate, local_file_path);
        ToNamespacedPath(env, &buff_file_path);
  
@@ -101,7 +101,7 @@ index 13e106068178d9887a35ba4fe77163ea5c3e402d..7475604a00610e8edb522f3a73763952
          case BindingData::FilePathIsFileReturnType::kIsFile:
            return args.GetReturnValue().Set(i);
          case BindingData::FilePathIsFileReturnType::kIsNotFile:
-@@ -4150,7 +4167,7 @@ void BindingData::LegacyMainResolve(const FunctionCallbackInfo<Value>& args) {
+@@ -4155,7 +4172,7 @@ void BindingData::LegacyMainResolve(const FunctionCallbackInfo<Value>& args) {
      BufferValue buff_file_path(isolate, local_file_path);
      ToNamespacedPath(env, &buff_file_path);
  
@@ -111,7 +111,7 @@ index 13e106068178d9887a35ba4fe77163ea5c3e402d..7475604a00610e8edb522f3a73763952
          return args.GetReturnValue().Set(i);
        case BindingData::FilePathIsFileReturnType::kIsNotFile:
 diff --git a/src/node_file.h b/src/node_file.h
-index 1e88f79d6fa8bd74cc5d5d4874d6b4f09069953e..e23c91d2a9d5d848beb5d858411f98bac693890e 100644
+index 2db9912eff73eec010947ae5f06696c45ac243bc..942a284469b46b9576519780971db2a84980c187 100644
 --- a/src/node_file.h
 +++ b/src/node_file.h
 @@ -101,7 +101,8 @@ class BindingData : public SnapshotableObject {

@@ -85,10 +85,10 @@ index cc60ddddb037e0279615bbe24821eb20fd8da677..37d83e41b618a07aca98118260abe961
  
    return handle;
 diff --git a/src/crypto/crypto_context.cc b/src/crypto/crypto_context.cc
-index 66009ad82bf0c74a2e2411e8e39802cc0a851c9a..ba6f0be326fe342f4169c93d0a821b3aa0a31761 100644
+index f10b57b01f06e55b9dda884656cc5245ff968d13..f486f1829cf7096fa958782be5c1c80bcb1cf84d 100644
 --- a/src/crypto/crypto_context.cc
 +++ b/src/crypto/crypto_context.cc
-@@ -1179,7 +1179,7 @@ bool ArrayOfStringsToX509s(Local<Context> context,
+@@ -1194,7 +1194,7 @@ bool ArrayOfStringsToX509s(Local<Context> context,
                             Local<Array> cert_array,
                             std::vector<X509*>* certs) {
    ClearErrorOnReturn clear_error_on_return;
@@ -133,7 +133,7 @@ index 31277621e92b4d3583a67140f4ab8a74a9c6df3b..caa109871b71926f3355491767b8064b
    // Recreate the buffer in the constructor.
    InternalFieldInfo* casted_info = static_cast<InternalFieldInfo*>(info);
 diff --git a/src/env.cc b/src/env.cc
-index 0fe7c9628afa29515ae16c5ba129776b6f164e48..1e60e62acff0bf310ff6b9b721c2f5df803af751 100644
+index c4ea4477d99f4065bbdb7b1c8bab80e461d95316..90bab56a47cb2067ae0614dbf6e6f85317bb24b4 100644
 --- a/src/env.cc
 +++ b/src/env.cc
 @@ -1940,10 +1940,10 @@ void AsyncHooks::Deserialize(Local<Context> context) {
@@ -463,10 +463,10 @@ index 9f3d237eef7d47fd6e395dc3a8f886964e7e85d1..58ac298a883a74f37e3b6b904d31bd15
    READONLY_PROPERTY(target, "exitCodes", exit_codes);
  
 diff --git a/src/node_file.cc b/src/node_file.cc
-index 7475604a00610e8edb522f3a737639528a4b9e1e..aa88f792e7333ec3daa9351d8a22c7a1bf3b0dd8 100644
+index 9e8af5fbf06830ca9564c5ac582505ae1b3d935d..b9dc907ebb7ed6f8361c81ee235b0a0d63aa3569 100644
 --- a/src/node_file.cc
 +++ b/src/node_file.cc
-@@ -4280,7 +4280,7 @@ void BindingData::Deserialize(Local<Context> context,
+@@ -4285,7 +4285,7 @@ void BindingData::Deserialize(Local<Context> context,
                                int index,
                                InternalFieldInfoBase* info) {
    DCHECK_IS_SNAPSHOT_SLOT(index);
