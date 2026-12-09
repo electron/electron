@@ -876,18 +876,18 @@ void Session::EnableNetworkEmulation(const gin_helper::Dictionary& options) {
 
   auto* network_context =
       browser_context_->GetDefaultStoragePartition()->GetNetworkContext();
-  network_context->SetNetworkConditions(network_emulation_token_,
-                                        network_emulation_client_id_,
-                                        std::move(matched_conditions));
+  network_context->SetNetworkConditions(
+      network_emulation_token_, network_emulation_client_id_,
+      std::move(matched_conditions), /*block_p2p=*/false);
 }
 
 void Session::DisableNetworkEmulation() {
   auto* network_context =
       browser_context_->GetDefaultStoragePartition()->GetNetworkContext();
   std::vector<network::mojom::MatchedNetworkConditionsPtr> network_conditions;
-  network_context->SetNetworkConditions(network_emulation_token_,
-                                        network_emulation_client_id_,
-                                        std::move(network_conditions));
+  network_context->SetNetworkConditions(
+      network_emulation_token_, network_emulation_client_id_,
+      std::move(network_conditions), /*block_p2p=*/false);
 }
 
 void Session::SetCertVerifyProc(v8::Local<v8::Value> val,
