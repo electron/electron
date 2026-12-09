@@ -19,8 +19,16 @@ kBlockWrite suffix rule added upstream in that version.
 As of 159.0.8153.0, it also carries the legacy ~/.fontconfig and ~/.fonts
 rules on Linux added upstream in that version.
 
+As of 160.0.8195.11, the inlined GenerateBlockPaths() also records the
+normalized base::DIR_HOME path in BlockPathRules::home_path_, mirroring
+https://chromium-review.googlesource.com/c/chromium/src/+/8673083
+([FSA] Block hidden dot-files and dot-directories under DIR_HOME), so
+that Electron's own ShouldBlockAccessToPath() copy in
+shell/browser/file_system_access/ can block hidden dot-entries directly
+under the home directory the same way Chrome does.
+
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
-index 5fd89b934075c704dd5ed0782b365b50ccc8830f..fc2e159283654b75db57621f89d54996bd852aba 100644
+index 5fd89b934075c704dd5ed0782b365b50ccc8830f..f330f6f5d4238d4effbeb0afd757c65fadcffc03 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
 @@ -10,10 +10,13 @@
@@ -45,7 +53,7 @@ index 5fd89b934075c704dd5ed0782b365b50ccc8830f..fc2e159283654b75db57621f89d54996
  #include "components/enterprise/buildflags/buildflags.h"
  #include "components/permissions/features.h"
  #include "components/permissions/object_permission_context_base.h"
-@@ -475,6 +479,356 @@ class ChromeFileSystemAccessPermissionContext
+@@ -475,6 +479,360 @@ class ChromeFileSystemAccessPermissionContext
    bool IsPathInDowngradedReadPathsForTesting(const url::Origin& origin,
                                               const base::FilePath& path) const;
  
@@ -391,9 +399,13 @@ index 5fd89b934075c704dd5ed0782b365b50ccc8830f..fc2e159283654b75db57621f89d54996
 +        }
 +      }
 +
++      base::FilePath normalized_path =
++          NormalizeFilePathForBlocklist(path, should_normalize_file_path);
++      if (blocked_path.base_path_key == base::DIR_HOME && !blocked_path.path) {
++        block_path_rules->home_path_ = normalized_path;
++      }
 +      block_path_rules->block_path_rules_.emplace_back(
-+          NormalizeFilePathForBlocklist(path, should_normalize_file_path),
-+          blocked_path.block_type);
++          std::move(normalized_path), blocked_path.block_type);
 +    }
 +
 +    return block_path_rules;
