@@ -16,6 +16,10 @@ allows streaming uploads over HTTP/1.1. Check is_bound() first and fail
 the rewind with net::ERR_FAILED, which is what happens when the getter's
 pipe is closed.
 
+This is an upstream Chromium bug and should be upstreamed. This patch
+can be removed once Chromium checks is_bound() in
+ChunkedDataPipeUploadDataStream::InitInternal().
+
 diff --git a/services/network/chunked_data_pipe_upload_data_stream.cc b/services/network/chunked_data_pipe_upload_data_stream.cc
 index 8da5039090cdd8902b87abd741943fc66e7bca1c..b9e734b0fae394ada277934fbec6cf42e3f80784 100644
 --- a/services/network/chunked_data_pipe_upload_data_stream.cc
