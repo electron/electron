@@ -18,6 +18,8 @@ node.gni - The node_* declare_args() are configured from Electron's build
 args (//electron/build/args/all.gn) rather than by changing their defaults
 here.
 
+unofficial.gni - node_js2c_amaro brotli-compresses amaro's embedded base64 Wasm in js2c_inputs/deps/amaro/dist/internal.js (guarded by node_use_amaro) to shrink the shipped binary without changing behavior.
+
 diff --git a/configure.py b/configure.py
 index ecd325186ac7932d95ca7407366483be20146f29..90e4ea58a7a1bd2c19a5805e87a469e7aaf7ae09 100755
 --- a/configure.py
@@ -277,7 +279,7 @@ index 856878c33681a73d41016729dabe48b0a6a80589..91a11852d206b65485fe90fd037a0bd1
      if sys.platform == 'win32':
        files = [ x.replace('\\', '/') for x in files ]
 diff --git a/unofficial.gni b/unofficial.gni
-index 5878f079d94e8becff276619d0ca204c329a6675..c5943e4f8fad4fbc238bb084ac6596a39fca7822 100644
+index 5878f079d94e8becff276619d0ca204c329a6675..8ee11b71072978da7cd91e104877b8e28d2b7973 100644
 --- a/unofficial.gni
 +++ b/unofficial.gni
 @@ -158,32 +158,41 @@ template("node_gn_build") {
@@ -357,7 +359,7 @@ index 5878f079d94e8becff276619d0ca204c329a6675..c5943e4f8fad4fbc238bb084ac6596a3
      deps = [
        "deps/uv",
        "$node_simdutf_path",
-@@ -340,27 +356,77 @@ template("node_gn_build") {
+@@ -340,27 +356,120 @@ template("node_gn_build") {
      ]
      include_dirs = [
        "src",
@@ -399,8 +401,18 @@ index 5878f079d94e8becff276619d0ca204c329a6675..c5943e4f8fad4fbc238bb084ac6596a3
 +    original_fs_files += [string_replace(string_replace(string_replace(file, "internal/fs/", "internal/original-fs/"), "lib/fs.js", "lib/original-fs.js"), "lib/fs/", "lib/original-fs/")]
 +  }
 +
++  compress_amaro_wasm = false
++  if (node_use_amaro) {
++    amaro_builtin_file = "deps/amaro/dist/internal.js"
++    compress_amaro_wasm =
++        filter_include(node_deps_files, [ amaro_builtin_file ]) != []
++  }
++
 +  copy("node_js2c_inputs") {
 +    sources = node_deps_files + node_library_files
++    if (compress_amaro_wasm) {
++      sources -= [ amaro_builtin_file ]
++    }
 +    outputs = [
 +      "$target_gen_dir/js2c_inputs/{{source_target_relative}}",
 +    ]
@@ -417,6 +429,35 @@ index 5878f079d94e8becff276619d0ca204c329a6675..c5943e4f8fad4fbc238bb084ac6596a3
 +    }
 +
 +    args = [rebase_path("$target_gen_dir/js2c_inputs")] + fs_files
++  }
++
++  if (compress_amaro_wasm) {
++    action("node_js2c_amaro") {
++      script = "//electron/script/node/compress_amaro_wasm.py"
++      brotli_target = "//third_party/brotli:brotli($host_toolchain)"
++      if (host_os == "win") {
++        brotli_suffix = ".exe"
++      } else {
++        brotli_suffix = ""
++      }
++      brotli_path = get_label_info(brotli_target, "root_out_dir") + "/" +
++                    get_label_info(brotli_target, "name") + brotli_suffix
++
++      deps = [ brotli_target ]
++      inputs = [
++        amaro_builtin_file,
++        brotli_path,
++      ]
++      outputs = [ "$target_gen_dir/js2c_inputs/$amaro_builtin_file" ]
++      args = [
++        "--brotli",
++        rebase_path(brotli_path, root_build_dir),
++        "--input",
++        rebase_path(amaro_builtin_file, root_build_dir),
++        "--output",
++        rebase_path(outputs[0], root_build_dir),
++      ]
++    }
    }
  
    action("run_node_js2c") {
@@ -441,10 +482,14 @@ index 5878f079d94e8becff276619d0ca204c329a6675..c5943e4f8fad4fbc238bb084ac6596a3
 -             [ "$target_gen_dir/config.gypi" ]
 +             get_target_outputs(":node_js2c_original_fs") +
 +             config_gypi
++    if (compress_amaro_wasm) {
++      deps += [ ":node_js2c_amaro" ]
++      inputs += get_target_outputs(":node_js2c_amaro")
++    }
      outputs = [ "$target_gen_dir/node_javascript.cc" ]
  
      # Get the path to node_js2c executable of the host toolchain.
-@@ -374,11 +440,11 @@ template("node_gn_build") {
+@@ -374,11 +483,11 @@ template("node_gn_build") {
          get_label_info(":node_js2c($host_toolchain)", "name") +
          host_executable_suffix
  

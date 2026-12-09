@@ -509,7 +509,7 @@ index 60add492d36ae0e99959209aff6a307b505d44c5..17b990455e7d6a791998ab304418c256
  
  #endif  // SRC_TRACING_TRACE_EVENT_PERFETTO_H_
 diff --git a/unofficial.gni b/unofficial.gni
-index 76015267a82b2a99a1b1a3a2250fc25f3df60373..8ccbddbb1d1b2f4107e1b45753854454ed3791f7 100644
+index 939ff105b75693a03798c0fdca4ae7f6ad5fb6a3..5c4a3d4100dc4dd187917b3c3b715e75c414a5b8 100644
 --- a/unofficial.gni
 +++ b/unofficial.gni
 @@ -62,6 +62,11 @@ template("node_gn_build") {
