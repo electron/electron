@@ -8,19 +8,22 @@ build failures:
    (except ChromeMain) must be matched by build/linux/electron.map. If a
    Chromium roll adds a new allocator or sandbox interposer to chrome.map,
    this fails the build instead of silently localizing the symbol.
-2. Required exports: every process-wide libc interposer (close, setenv family,
-   localtime*, getaddrinfo), the PartitionAlloc shim (when enabled), and core
-   native-addon ABI anchors must actually appear as defined dynamic symbols in
-   the linked binary.
-3. Exported-symbol classification: every defined dynamic symbol must belong to
-   an explicitly classified category, so an unexpected interposer cannot
-   silently enter the export surface.
+2. Shipped node_headers parity: every C++ namespace and extern "C" symbol
+   exported by the headers in gen/node_headers (from node_headers.json) must be
+   covered by build/linux/electron.map and present in the linked binary's
+   .dynsym, so a newly shipped namespace or C API cannot be silently localized.
+3. Required interposers & symbol classification: every process-wide libc
+   interposer (close, setenv family, localtime*, getaddrinfo) and the
+   PartitionAlloc shim (when enabled) must be exported, and every defined
+   dynamic symbol must belong to an explicitly classified category.
 """
 
 import argparse
 import fnmatch
+import json
 import mmap
 import os
+import re
 import struct
 import sys
 
@@ -58,13 +61,55 @@ _REQUIRED_ALLOCATOR_SYMBOLS = frozenset({
     '__libc_realloc',
 })
 
-# Anchor symbols proving the native-addon ABI wasn't stripped or localized.
-_REQUIRED_ADDON_ANCHORS = frozenset({
-    'node_module_register',
-    'napi_module_register',
-    'uv_default_loop',
+# Pre-existing Node-API v9/v10 omissions in Node's GN build (missing
+# NAPI_EXPERIMENTAL=1 in unofficial.gni, tracked separately in #56246).
+# Still verified against build/linux/electron.map so the version script
+# exports them as soon as libnode emits them with C linkage.
+_KNOWN_MISSING_C_EXPORTS = frozenset({
+    'node_api_create_buffer_from_arraybuffer',
+    'node_api_get_module_file_name',
 })
-_REQUIRED_ADDON_PREFIXES = ('_ZN2v8', '_ZN5cppgc', '_ZN4node')
+
+_LINUX_MACROS = {
+    '_WIN32': False,
+    'V8_OS_WIN': False,
+    '__APPLE__': False,
+    'V8_OS_DARWIN': False,
+    'V8_OS_MACOS': False,
+    '__linux__': True,
+    'V8_OS_LINUX': True,
+    '__cplusplus': True,
+    'BUILDING_NODE_EXTENSION': False,
+    'NODE_SHARED_MODE': False,
+}
+_UV_OTHER_OS_HEADERS = frozenset({
+    'aix.h',
+    'bsd.h',
+    'darwin.h',
+    'os390.h',
+    'sunos.h',
+    'win.h',
+})
+_EXPORT_MACROS = (
+    'V8_EXPORT',
+    'V8_PLATFORM_EXPORT',
+    'NODE_EXTERN',
+    'NAPI_EXTERN',
+    'UV_EXTERN',
+)
+_EXPORT_RE = re.compile(r'\b(?:' + '|'.join(_EXPORT_MACROS) + r')\b')
+_EXTERN_C = '__EXTERN_C__'
+_CONDITION_RE = re.compile(
+    r'#\s*(?:ifdef\s+(\w+)|ifndef\s+(\w+)|(?:if|elif)\s+(!)?\s*defined\s*\(?'
+    r'\s*(\w+)\s*\)?\s*$)'
+)
+_STRIP_TOKEN_RE = re.compile(
+    r'/\*.*?\*/|//[^\n]*|\bextern\s+"C"|"(?:\\.|[^"\\\n])*"|'
+    r"'(?:\\.|[^'\\\n])*'",
+    re.S,
+)
+_NAMESPACE_HEAD_RE = re.compile(r'^(?:inline\s+)?namespace\s*([\w:]*)$')
+_FUNC_NAME_RE = re.compile(r'(operator\s*(?:\(\s*\)|[^\s(\w]+)|~?\w+)\s*\(')
 
 # Explicit allowlist of non-ABI exported symbol categories. Keeping this
 # separate from electron.map forces a deliberate review whenever a new
@@ -244,6 +289,235 @@ def matches_any(name, patterns):
   return any(fnmatch.fnmatchcase(name, pat) for pat in patterns)
 
 
+def itanium_namespace_patterns(namespace):
+  """Returns the Itanium C++ ABI patterns for top-level `namespace`."""
+  tok = f'{len(namespace)}{namespace}'
+  return (
+      f'_ZN{tok}*',
+      f'_ZNK{tok}*',
+      f'_ZTVN{tok}*',
+      f'_ZTIN{tok}*',
+      f'_ZTSN{tok}*',
+      f'_ZThn*N{tok}*',
+  )
+
+
+def _eval_condition(directive, macros):
+  m = _CONDITION_RE.match(directive)
+  if not m:
+    return None
+  ifdef, ifndef, negate, defined = m.groups()
+  name = ifdef or ifndef or defined
+  if name not in macros:
+    return None
+  return macros[name] != bool(ifndef or negate)
+
+
+def _drop_platform_branches(text, macros):
+  """Drops #if branches known false for Linux; keeps all other branches."""
+  out = []
+  # Each entry is (active, taken): True (yes), False (no) or None (unknown).
+  stack = []
+  for line in text.split('\n'):
+    directive = line.strip()
+    if directive.startswith('#'):
+      directive = re.sub(r'\s+', ' ', directive)
+      if re.match(r'# ?if', directive):
+        val = _eval_condition(directive, macros)
+        stack.append((val, val))
+      elif re.match(r'# ?elif', directive) and stack:
+        _, prev_taken = stack[-1]
+        if prev_taken is True:
+          stack[-1] = (False, True)
+        else:
+          val = _eval_condition(directive, macros)
+          if val is False:
+            stack[-1] = (False, prev_taken)
+          elif val is True:
+            stack[-1] = (True if prev_taken is False else None, True)
+          else:
+            stack[-1] = (None, None)
+      elif re.match(r'# ?else', directive) and stack:
+        _, prev_taken = stack[-1]
+        if prev_taken is True:
+          stack[-1] = (False, True)
+        elif prev_taken is False:
+          stack[-1] = (True, True)
+        else:
+          stack[-1] = (None, True)
+      elif re.match(r'# ?endif', directive) and stack:
+        stack.pop()
+      out.append('')
+      continue
+    out.append('' if any(active is False for active, _ in stack) else line)
+  return '\n'.join(out)
+
+
+def _unwrap_node_deprecated(text):
+  """Replaces NODE_DEPRECATED("...", declarator) with declarator."""
+  out = []
+  pos = 0
+  for m in re.finditer(r'\bNODE_DEPRECATED\s*\((?:\s*"")+\s*,', text):
+    if m.start() < pos:
+      continue
+    out.append(text[pos:m.start()])
+    depth = 1
+    i = m.end()
+    while i < len(text) and depth > 0:
+      if text[i] == '(':
+        depth += 1
+      elif text[i] == ')':
+        depth -= 1
+      i += 1
+    if depth != 0:
+      raise ValueError('unbalanced NODE_DEPRECATED(')
+    out.append(text[m.end():i - 1])
+    pos = i
+  out.append(text[pos:])
+  return ''.join(out)
+
+
+def _strip_source(text, macros):
+  """Removes comments, preprocessor directives and literals from C/C++."""
+  text = re.sub(r'\\\r?\n', ' ', text)
+
+  def _replace_token(m):
+    tok = m.group(0)
+    if tok.startswith('/*'):
+      return '\n' * tok.count('\n') if '\n' in tok else ' '
+    if tok.startswith('//'):
+      return ''
+    if tok.startswith('"'):
+      return '""'
+    if tok.startswith("'"):
+      return "''"
+    return _EXTERN_C
+
+  text = _STRIP_TOKEN_RE.sub(_replace_token, text)
+  text = _drop_platform_branches(text, macros)
+  text = _unwrap_node_deprecated(text)
+  text = text.replace('EXTERN_C_START', f'{_EXTERN_C} {{')
+  text = text.replace('EXTERN_C_END', '}')
+  return text
+
+
+def _parse_header_exports(path, namespaces, c_symbols, unscoped_cxx):
+  """Extracts exported top-level C++ namespaces and C symbols from a header."""
+  with open(path, encoding='utf-8', errors='replace') as f:
+    raw = f.read()
+  if not _EXPORT_RE.search(raw):
+    return
+
+  text = _strip_source(raw, _LINUX_MACROS)
+  scopes = []
+  head = []
+  paren_depth = 0
+  for ch in text:
+    if ch == '(':
+      paren_depth += 1
+      head.append(ch)
+      continue
+    if ch == ')':
+      paren_depth = max(0, paren_depth - 1)
+      head.append(ch)
+      continue
+    if paren_depth > 0 or ch not in '{};':
+      head.append(ch)
+      continue
+    stmt = ' '.join(''.join(head).split())
+    head = []
+    if ch == '}':
+      if not scopes:
+        raise ValueError(f'{path}: unbalanced braces')
+      scopes.pop()
+      continue
+
+    stmt = re.sub(r'^(?:(?:public|private|protected)\s*:\s*)+', '', stmt)
+    in_c = any(kind == 'extern_c' for kind, _ in scopes)
+    top_ns = next((name for kind, name in scopes if kind == 'ns'), None)
+    is_ext = bool(_EXPORT_RE.search(stmt)) and 'NODE_EXTERN_PRIVATE' not in stmt
+
+    if ch == '{':
+      ns_match = _NAMESPACE_HEAD_RE.match(stmt)
+      if stmt == _EXTERN_C:
+        scopes.append(('extern_c', None))
+      elif ns_match:
+        ns_name = (
+            ns_match.group(1).split('::')[0] if ns_match.group(1) else None
+        )
+        scopes.append(('ns', ns_name))
+      else:
+        if is_ext and not (in_c or _EXTERN_C in stmt):
+          if top_ns:
+            namespaces.add(top_ns)
+          else:
+            unscoped_cxx.append(f'{path}: {stmt[:80]}')
+        scopes.append(('other', None))
+      continue
+
+    if not is_ext:
+      continue
+    bare = _EXPORT_RE.sub(' ', stmt).replace(_EXTERN_C, ' ').strip()
+    if re.match(r'^friend\b', bare):
+      continue
+    if in_c or _EXTERN_C in stmt:
+      after = _EXPORT_RE.split(stmt, 1)[1]
+      func_match = _FUNC_NAME_RE.search(after)
+      if func_match:
+        name = re.sub(r'\s+', '', func_match.group(1))
+      else:
+        name = re.findall(r'\w+', after.split('=')[0])[-1]
+      c_symbols.add(name)
+    elif top_ns:
+      namespaces.add(top_ns)
+    else:
+      unscoped_cxx.append(f'{path}: {stmt[:80]}')
+
+  if scopes:
+    raise ValueError(f'{path}: unbalanced braces')
+
+
+def collect_node_header_exports(node_headers_json, node_headers_dir):
+  """Scans shipped Linux headers listed in node_headers.json."""
+  with open(node_headers_json, encoding='utf-8') as f:
+    manifest = json.load(f)
+
+  namespaces = set()
+  c_symbols = set()
+  unscoped_cxx = []
+  scanned_files = []
+
+  for group in manifest.get('headers', []):
+    dest_dir = os.path.normpath(group['dest_dir'])
+    is_uv_dir = os.path.basename(dest_dir) == 'uv'
+    for src_path in group['files']:
+      base = os.path.basename(src_path)
+      if is_uv_dir and base in _UV_OTHER_OS_HEADERS:
+        continue
+      header_path = os.path.normpath(
+          os.path.join(node_headers_dir, dest_dir, base)
+      )
+      scanned_files.append(header_path)
+      _parse_header_exports(header_path, namespaces, c_symbols, unscoped_cxx)
+
+  return namespaces, c_symbols, unscoped_cxx, scanned_files
+
+
+def write_depfile(depfile, output, inputs):
+  def escape(path):
+    return path.replace(' ', '\\ ')
+
+  dep_dir = os.path.dirname(depfile)
+  if dep_dir:
+    os.makedirs(dep_dir, exist_ok=True)
+  with open(depfile, 'w', encoding='utf-8') as f:
+    f.write(
+        f'{escape(output)}: '
+        + ' '.join(escape(p) for p in sorted(set(inputs)))
+        + '\n'
+    )
+
+
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--binary', required=True, help='Path to electron binary')
@@ -251,8 +525,15 @@ def main():
                       help='Path to //electron/build/linux/electron.map')
   parser.add_argument('--chrome-map', required=True,
                       help='Path to //build/linux/chrome.map')
+  parser.add_argument('--node-headers-json', required=True,
+                      help='Path to generated node_headers.json manifest')
+  parser.add_argument('--node-headers-dir', required=True,
+                      help='Path to generated node_headers root directory')
   parser.add_argument('--check-allocator-shim', action='store_true',
                       help='Require PartitionAlloc symbols to be exported')
+  parser.add_argument('--check-libuv', action='store_true',
+                      help='Require libuv C exports in binary .dynsym')
+  parser.add_argument('--depfile', help='Optional Ninja depfile to write')
   parser.add_argument('--stamp', required=True, help='Stamp file to touch')
   args = parser.parse_args()
 
@@ -261,6 +542,7 @@ def main():
   # 1. Verify //build/linux/chrome.map parity.
   chrome_entries = parse_version_script_globals(args.chrome_map)
   electron_entries = parse_version_script_globals(args.electron_map)
+  electron_entry_set = set(electron_entries)
   missing_from_map = [
       sym for sym in chrome_entries
       if sym not in _CHROME_MAP_IGNORED and
@@ -274,27 +556,83 @@ def main():
         'build/linux/check_exports.py).'
     )
 
-  # 2. Verify the linked binary's actual .dynsym exports.
+  # 2. Derive required addon ABI exports from the shipped node headers and
+  #    verify build/linux/electron.map covers all of them.
+  header_namespaces, header_c_symbols, unscoped_cxx, scanned_headers = (
+      collect_node_header_exports(args.node_headers_json, args.node_headers_dir)
+  )
+  if not header_namespaces or not header_c_symbols:
+    errors.append(
+        f'Failed to derive addon ABI exports from {args.node_headers_json} '
+        f'(found {len(header_namespaces)} namespace(s), '
+        f'{len(header_c_symbols)} C symbol(s)).'
+    )
+  if unscoped_cxx:
+    errors.append(
+        'Exported C++ declaration(s) outside any namespace in shipped node '
+        'headers (not covered by namespace patterns in '
+        'build/linux/electron.map):\n  ' + '\n  '.join(unscoped_cxx)
+    )
+
+  missing_ns_patterns = []
+  for ns in sorted(header_namespaces):
+    missing_pats = [
+        pat for pat in itanium_namespace_patterns(ns)
+        if pat not in electron_entry_set
+    ]
+    if missing_pats:
+      missing_ns_patterns.append(f'{ns} (missing: {", ".join(missing_pats)})')
+  if missing_ns_patterns:
+    errors.append(
+        'C++ namespace(s) exported by shipped node headers missing from '
+        'build/linux/electron.map:\n  ' + '\n  '.join(missing_ns_patterns) +
+        '\nAdd them to build/linux/electron.map (and classify them in '
+        'build/linux/check_exports.py).'
+    )
+
+  missing_c_from_map = sorted(
+      sym for sym in header_c_symbols
+      if not matches_any(sym, electron_entries)
+  )
+  if missing_c_from_map:
+    errors.append(
+        'C symbol(s) exported by shipped node headers missing from '
+        'build/linux/electron.map:\n  ' + '\n  '.join(missing_c_from_map) +
+        '\nAdd them to build/linux/electron.map (and classify them in '
+        'build/linux/check_exports.py).'
+    )
+
+  # 3. Verify the linked binary's actual .dynsym exports.
   with open(args.binary, 'rb') as f, mmap.mmap(
       f.fileno(), 0, access=mmap.ACCESS_READ
   ) as elf:
     dynsyms = read_defined_dynsyms(elf, args.binary)
 
-  required = set(_REQUIRED_LIBC_INTERPOSERS) | set(_REQUIRED_ADDON_ANCHORS)
+  required_c = set(header_c_symbols) - _KNOWN_MISSING_C_EXPORTS
+  if not args.check_libuv:
+    required_c = {sym for sym in required_c if not sym.startswith('uv_')}
+
+  required = set(_REQUIRED_LIBC_INTERPOSERS) | required_c
   if args.check_allocator_shim:
     required |= _REQUIRED_ALLOCATOR_SYMBOLS
   missing_exports = sorted(required - dynsyms.keys())
   if missing_exports:
+    sample = missing_exports[:25]
+    extra = (
+        f'\n  ... and {len(missing_exports) - len(sample)} more'
+        if len(missing_exports) > len(sample) else ''
+    )
     errors.append(
         f'{args.binary} is missing expected dynamic exports:\n  ' +
-        '\n  '.join(missing_exports)
+        '\n  '.join(sample) + extra
     )
 
-  for prefix in _REQUIRED_ADDON_PREFIXES:
+  for ns in sorted(header_namespaces):
+    prefix = f'_ZN{len(ns)}{ns}'
     if not any(name.startswith(prefix) for name in dynsyms):
       errors.append(
           f'{args.binary} exports no symbols matching {prefix}* '
-          '(native addon C++ ABI missing)'
+          f'(native addon C++ ABI for namespace `{ns}` missing)'
       )
 
   all_allowed = _ALLOWED_NON_ABI_PATTERNS + _ALLOWED_ABI_PATTERNS
@@ -317,9 +655,13 @@ def main():
     sys.stderr.write('\n\n'.join(errors) + '\n')
     return 1
 
-  os.makedirs(os.path.dirname(args.stamp), exist_ok=True)
+  stamp_dir = os.path.dirname(args.stamp)
+  if stamp_dir:
+    os.makedirs(stamp_dir, exist_ok=True)
   with open(args.stamp, 'w', encoding='utf-8') as f:
     f.write('')
+  if args.depfile:
+    write_depfile(args.depfile, args.stamp, scanned_headers)
   return 0
 
 
