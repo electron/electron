@@ -110,7 +110,7 @@ index c9173d404c79a69743fc75ddb6bba0ac9579c1ef..952161d9e2cf1c92c3600fc2da0af594
      return env->ThrowUVException(err, "opendir");
    }
 diff --git a/src/node_file.cc b/src/node_file.cc
-index d511550afee1265bb339a5ddbb01753e8ddf7a53..4c3df35c4fef44f79d0798fb1b6b7f27ee9244c5 100644
+index 0ae3b8a57f99991a00553cf85ffb31de807901c8..e1f392a1756e1671ca321b3fa80df6e3375476ec 100644
 --- a/src/node_file.cc
 +++ b/src/node_file.cc
 @@ -153,10 +153,16 @@ static const char* get_fs_func_name_by_type(uv_fs_type req_type) {
