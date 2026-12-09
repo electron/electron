@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mingyu Lei <leimy@chromium.org>
+Date: Sun, 6 Dec 2026 19:31:14 -0800
+Subject: [M156] CacheStorage: validate index cache_dir is a lowercase UUID
+
+Original change's description:
+> CacheStorage: validate index cache_dir is a lowercase UUID
+>
+> Since Chrome M48 (crrev.com/1414033002), `SimpleCacheLoader` always
+> generates `proto::CacheStorageIndex::Cache::cache_dir` using
+> `base::Uuid::GenerateRandomV4().AsLowercaseString()`, while arbitrary
+> UTF-16 cache names are stored separately in `name` / `u16string_name`.
+> However, `ReadAndMigrateIndexInPool()` and `LoadIndexDidReadIndex()`
+> only checked that `cache_dir` was present before appending it to
+> `directory_path_` via `base::FilePath::AppendASCII()`.
+>
+> Validate `base::Uuid::ParseLowercase(cache.cache_dir()).is_valid()` when
+> reading the index in `ReadAndMigrateIndexInPool()` (returning an empty
+> `proto::CacheStorageIndex` so `CacheStorage` starts fresh if any entry
+> is invalid) and `CHECK` validity in `LoadIndexDidReadIndex()`.
+>
+> Bug: 577334550
+> Change-Id: I332c5a84b9be4aa88444b9a737495fc257733455
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8681745
+> Reviewed-by: Anna Sato <annasato@chromium.org>
+> Commit-Queue: Mingyu Lei <leimy@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1734897}
+
+(cherry picked from commit c747910939cd39ffc8d510bc94e5eb33f02c0e49)
+
+Bug: 590971670,577334550
+Change-Id: I332c5a84b9be4aa88444b9a737495fc257733455
+
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8898445
+Reviewed-by: Eriko Kurimoto <elkurin@chromium.org>
+Commit-Queue: Mingyu Lei <leimy@chromium.org>
+Reviewed-by: Anna Sato <annasato@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2609}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (45-x-y): Applied as upstream. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8897027, https://chromium-review.googlesource.com/c/chromium/src/+/8926863.
+
+diff --git a/content/browser/cache_storage/cache_storage.cc b/content/browser/cache_storage/cache_storage.cc
+index b200c3b38b82bed24b7be97b8ce66d90c7301c7d..19423470a8d3b85e5940bcebbca7655f18b95a0a 100644
+--- a/content/browser/cache_storage/cache_storage.cc
++++ b/content/browser/cache_storage/cache_storage.cc
+@@ -472,6 +472,7 @@ class CacheStorage::SimpleCacheLoader : public CacheStorage::CacheLoader {
+     for (int i = 0, max = protobuf_index.cache_size(); i < max; ++i) {
+       const proto::CacheStorageIndex::Cache& cache = protobuf_index.cache(i);
+       CHECK(cache.has_cache_dir(), base::NotFatalUntil::M158);
++      CHECK(base::Uuid::ParseLowercase(cache.cache_dir()).is_valid());
+       int64_t cache_size =
+           cache.has_size() ? cache.size() : CacheStorage::kSizeUnknown;
+       int64_t cache_padding;
+@@ -580,10 +581,12 @@ class CacheStorage::SimpleCacheLoader : public CacheStorage::CacheLoader {
+ 
+     for (int i = 0, max = index.cache_size(); i < max; ++i) {
+       const proto::CacheStorageIndex::Cache& cache = index.cache(i);
+-      if (!cache.has_cache_dir()) {
+-        // If `cache_dir` is missing, the index is in a bad state. Return an
+-        // empty index so that the `CacheStorage` can start fresh. The
+-        // unreferenced caches will be discarded later in initialization.
++      if (!cache.has_cache_dir() ||
++          !base::Uuid::ParseLowercase(cache.cache_dir()).is_valid()) {
++        // If `cache_dir` is missing or not a valid lowercase UUID, the index is
++        // in a bad state. Return an empty index so that the `CacheStorage` can
++        // start fresh. The unreferenced caches will be discarded later in
++        // initialization.
+         return proto::CacheStorageIndex();
+       }
+       if (cache.has_size()) {
+diff --git a/content/browser/cache_storage/cache_storage_manager_unittest.cc b/content/browser/cache_storage/cache_storage_manager_unittest.cc
+index cdee990b024e05892034c0d2f425443c2056f906..5cf3418a60b4240a27f9c62e10c6252dc2dcae67 100644
+--- a/content/browser/cache_storage/cache_storage_manager_unittest.cc
++++ b/content/browser/cache_storage/cache_storage_manager_unittest.cc
+@@ -1746,6 +1746,49 @@ TEST_F(CacheStorageManagerTest, IndexMissingCacheDirStartsFresh) {
+       [&]() { return !base::PathExists(legacy_cache_path); }));
+ }
+ 
++// Check that an index entry whose `cache_dir` is not a lowercase UUID (e.g. a
++// path traversal string) is rejected so `CacheStorage` starts fresh without
++// deleting directories outside the origin storage directory.
++TEST_F(CacheStorageManagerTest, IndexInvalidCacheDirStartsFresh) {
++  const std::u16string kCacheName = u"foo";
++  const GURL kFooURL = storage_key1_.origin().GetURL().Resolve("foo");
++
++  ASSERT_TRUE(Open(bucket_locator1_, kCacheName));
++  ASSERT_TRUE(CachePut(callback_cache_handle_.value(), kFooURL));
++  const base::FilePath cache_path =
++      CacheStorageCache::From(callback_cache_handle_)->path();
++  const base::FilePath storage_dir = cache_path.DirName();
++  const base::FilePath index_path =
++      storage_dir.AppendASCII(CacheStorage::kIndexFileName);
++  ASSERT_TRUE(FlushCacheStorageIndex(bucket_locator1_));
++  DestroyStorageManager();
++  disk_cache::FlushCacheThreadForTesting();
++
++  const base::FilePath victim_dir =
++      storage_dir.DirName().AppendASCII("victim_dir");
++  ASSERT_TRUE(base::CreateDirectory(victim_dir));
++  const base::FilePath victim_file = victim_dir.AppendASCII("file.txt");
++  ASSERT_TRUE(base::WriteFile(victim_file, "secret"));
++
++  std::string serialized_index;
++  proto::CacheStorageIndex index;
++  ASSERT_TRUE(base::ReadFileToString(index_path, &serialized_index));
++  ASSERT_TRUE(index.ParseFromString(serialized_index));
++  ASSERT_EQ(1, index.cache_size());
++  index.mutable_cache(0)->set_cache_dir("../victim_dir");
++  ASSERT_TRUE(index.SerializeToString(&serialized_index));
++  ASSERT_TRUE(base::WriteFile(index_path, serialized_index));
++
++  CreateStorageManager();
++  EXPECT_EQ(0u, Keys(bucket_locator1_));
++  EXPECT_FALSE(Has(bucket_locator1_, kCacheName));
++  EXPECT_FALSE(Delete(bucket_locator1_, kCacheName));
++  disk_cache::FlushCacheThreadForTesting();
++  EXPECT_TRUE(
++      base::test::RunUntil([&]() { return !base::PathExists(cache_path); }));
++  EXPECT_TRUE(base::PathExists(victim_file));
++}
++
+ TEST_F(CacheStorageManagerTest, QuotaCorrectAfterReopen) {
+   const std::u16string kCacheName = u"foo";
+ 

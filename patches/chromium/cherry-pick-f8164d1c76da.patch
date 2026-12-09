@@ -1,0 +1,479 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Koji Ishii <kojii@chromium.org>
+Date: Mon, 30 Nov 2026 19:11:35 -0800
+Subject: [M156] [fonts] Retrieve text intercepts in a single pass
+
+Original change's description:
+> [fonts] Retrieve text intercepts in a single pass
+>
+> `GetTextInterceptsInternal()` previously called
+> `SkTextBlob::getIntercepts()` twice: once with a null output buffer to
+> count intervals, and a second time with a `Vector<SkScalar>` sized to
+> that count. Each call resolves strikes from `SkStrikeCache`
+> independently. If a later font run (or concurrent raster) evicts a
+> strike between the two calls and the rebuilt strike produces more
+> intercepts (for example, when a synthetic-bold glyph outline was first
+> cached with subnormals flushed to zero during raster and then rebuilt in
+> IEEE float mode during paint), the second pass writes past the end of
+> `scalar_buffer`.
+>
+> Because `SkTextBlob::getIntercepts()` emits at most two scalars (one
+> `[begin, end]` interval) per glyph, count the non-upright glyphs in the
+> blobs via `SkTextBlob::Iter`, pre-allocate `scalar_buffer` for that
+> worst-case upper bound, and retrieve intercepts in a single pass with
+> post-call `CHECK` validation of the returned count.
+>
+> Also guard against a null iterator in
+> `FontPlatformData::FontFamilyName()`, as
+> `SkTypeface::createFamilyNameIterator()` may return null (for example,
+> with `SkCustomTypeface` in unit tests on macOS).
+>
+> Guarded by a new runtime flag `FontSinglePassTextIntercepts` (enabled by
+> default as a kill switch).
+>
+> Fixed: 590484039
+> Change-Id: I0eaf9bc8d805959f82914847047b1995572beaf4
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8872226
+> Reviewed-by: Kent Tamura <tkent@chromium.org>
+> Commit-Queue: Kent Tamura <tkent@chromium.org>
+> Auto-Submit: Koji Ishii <kojii@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1756054}
+
+(cherry picked from commit 22bd28f3068dfb29032d49fd6eef0d4b2d7564b1)
+
+Bug: 590971319,590484039
+Change-Id: I0eaf9bc8d805959f82914847047b1995572beaf4
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8868928
+Reviewed-by: Kent Tamura <tkent@chromium.org>
+Commit-Queue: Koji Ishii <kojii@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2504}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (45-x-y): Applied as upstream. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8873335, https://chromium-review.googlesource.com/c/chromium/src/+/8874447, https://chromium-review.googlesource.com/c/chromium/src/+/8888297.
+
+diff --git a/third_party/blink/renderer/platform/fonts/font.cc b/third_party/blink/renderer/platform/fonts/font.cc
+index fe5ddfb01ddb014c3e918636b1849f2255531bcf..7047368cceece27b9c7e961a35e4054aefc57e27 100644
+--- a/third_party/blink/renderer/platform/fonts/font.cc
++++ b/third_party/blink/renderer/platform/fonts/font.cc
+@@ -26,7 +26,9 @@
+ 
+ #include <array>
+ 
++#include "base/check_op.h"
+ #include "base/containers/span.h"
++#include "base/numerics/checked_math.h"
+ #include "cc/paint/paint_flags.h"
+ #include "third_party/blink/renderer/platform/fonts/character_range.h"
+ #include "third_party/blink/renderer/platform/fonts/font_cache.h"
+@@ -44,6 +46,7 @@
+ #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
+ #include "third_party/blink/renderer/platform/wtf/text/character_names.h"
+ #include "third_party/blink/renderer/platform/wtf/text/unicode.h"
++#include "third_party/skia/include/core/SkTextBlob.h"
+ #include "ui/gfx/geometry/rect_f.h"
+ 
+ namespace blink {
+@@ -148,10 +151,29 @@ gfx::RectF Font::TextInkBounds(const TextFragmentPaintInfo& text_info) const {
+ 
+ namespace {  // anonymous namespace
+ 
+-unsigned InterceptsFromBlobs(const ShapeResultBloberizer::BlobBuffer& blobs,
+-                             const SkPaint& paint,
+-                             const std::tuple<float, float>& bounds,
+-                             base::span<SkScalar> intercepts_buffer) {
++wtf_size_t CountGlyphsForIntercepts(
++    const ShapeResultBloberizer::BlobBuffer& blobs) {
++  base::CheckedNumeric<wtf_size_t> num_glyphs = 0;
++  for (const ShapeResultBloberizer::BlobInfo& blob_info : blobs) {
++    DCHECK(blob_info.blob);
++    if (IsCanvasRotationInVerticalUpright(blob_info.rotation)) {
++      continue;
++    }
++    SkTextBlob::Iter iter(*blob_info.blob);
++    SkTextBlob::Iter::Run run;
++    while (iter.next(&run)) {
++      CHECK_GE(run.fGlyphCount, 0);
++      num_glyphs += static_cast<wtf_size_t>(run.fGlyphCount);
++    }
++  }
++  return num_glyphs.ValueOrDie();
++}
++
++wtf_size_t InterceptsFromBlobs(const ShapeResultBloberizer::BlobBuffer& blobs,
++                               const SkPaint& paint,
++                               const std::tuple<float, float>& bounds,
++                               base::span<SkScalar> intercepts_buffer,
++                               bool check_bounds) {
+   std::array<SkScalar, 2> bounds_array = {std::get<0>(bounds),
+                                           std::get<1>(bounds)};
+ 
+@@ -167,13 +189,20 @@ unsigned InterceptsFromBlobs(const ShapeResultBloberizer::BlobBuffer& blobs,
+       continue;
+ 
+     SkScalar* offset_intercepts_buffer = nullptr;
++    size_t remaining_size = 0;
+     if (!intercepts_buffer.empty()) {
+       DCHECK_LE(num_intervals, intercepts_buffer.size());
+-      offset_intercepts_buffer =
+-          intercepts_buffer.subspan(num_intervals).data();
++      base::span<SkScalar> remaining = intercepts_buffer.subspan(num_intervals);
++      offset_intercepts_buffer = remaining.data();
++      remaining_size = remaining.size();
+     }
+-    num_intervals += blob_info.blob->getIntercepts(
++    const int blob_intervals = blob_info.blob->getIntercepts(
+         bounds_array.data(), offset_intercepts_buffer, &paint);
++    if (check_bounds) {
++      CHECK_GE(blob_intervals, 0);
++      CHECK_LE(static_cast<size_t>(blob_intervals), remaining_size);
++    }
++    num_intervals += static_cast<wtf_size_t>(blob_intervals);
+   }
+   return num_intervals;
+ }
+@@ -182,17 +211,48 @@ void GetTextInterceptsInternal(const ShapeResultBloberizer::BlobBuffer& blobs,
+                                const cc::PaintFlags& flags,
+                                const std::tuple<float, float>& bounds,
+                                Vector<Font::TextIntercept>& intercepts) {
++  SkPaint paint = flags.ToSkPaint();
++  if (RuntimeEnabledFeatures::FontSinglePassTextInterceptsEnabled()) {
++    // SkTextBlob::getIntercepts() writes at most two scalars (one [begin, end]
++    // interval) per glyph. Pre-allocate for that upper bound and retrieve
++    // intercepts in a single pass instead of a count-then-fill pair of calls,
++    // since strike cache eviction between two calls can rebuild a glyph outline
++    // with a different number of intervals (e.g. under a different subnormal
++    // float mode).
++    const wtf_size_t max_intervals =
++        base::CheckMul(CountGlyphsForIntercepts(blobs), 2u).ValueOrDie();
++    if (!max_intervals) {
++      return;
++    }
++
++    Vector<SkScalar, 128> scalar_buffer(max_intervals);
++    const wtf_size_t num_intervals = InterceptsFromBlobs(
++        blobs, paint, bounds, scalar_buffer, /*check_bounds=*/true);
++    if (!num_intervals) {
++      return;
++    }
++    CHECK_EQ(num_intervals % 2, 0u);
++
++    intercepts.resize(num_intervals / 2u);
++    for (wtf_size_t i = 0; i < num_intervals / 2u; ++i) {
++      intercepts[i] = {scalar_buffer[i * 2], scalar_buffer[i * 2 + 1]};
++    }
++    return;
++  }
++
+   // Get the number of intervals, without copying the actual values by
+   // specifying nullptr for the buffer, following the Skia allocation model for
+   // retrieving text intercepts.
+-  SkPaint paint = flags.ToSkPaint();
+-  unsigned num_intervals = InterceptsFromBlobs(blobs, paint, bounds, {});
+-  if (!num_intervals)
++  wtf_size_t num_intervals =
++      InterceptsFromBlobs(blobs, paint, bounds, {}, /*check_bounds=*/false);
++  if (!num_intervals) {
+     return;
++  }
+   DCHECK_EQ(num_intervals % 2, 0u);
+ 
+   Vector<SkScalar> scalar_buffer(num_intervals);
+-  InterceptsFromBlobs(blobs, paint, bounds, scalar_buffer);
++  InterceptsFromBlobs(blobs, paint, bounds, scalar_buffer,
++                      /*check_bounds=*/false);
+ 
+   intercepts.resize(num_intervals / 2u);
+   for (unsigned i = 0; i < num_intervals / 2; ++i) {
+diff --git a/third_party/blink/renderer/platform/fonts/font_platform_data.cc b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
+index a1db0415e01f3e8939707417ad47198a03b9d9f6..0e169232a1515b0453a3fba774055b75ee4cd6a6 100644
+--- a/third_party/blink/renderer/platform/fonts/font_platform_data.cc
++++ b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
+@@ -170,6 +170,9 @@ String FontPlatformData::FontFamilyName() const {
+   DCHECK(Typeface());
+   SkTypeface::LocalizedStrings* font_family_iterator =
+       Typeface()->createFamilyNameIterator();
++  if (!font_family_iterator) {
++    return String();
++  }
+   SkTypeface::LocalizedString localized_string;
+   while (font_family_iterator->next(&localized_string) &&
+          !localized_string.fString.size()) {
+diff --git a/third_party/blink/renderer/platform/fonts/font_test.cc b/third_party/blink/renderer/platform/fonts/font_test.cc
+index 4164f470d44e6d87d060279d39abe462be68b126..807d662646dfbd8644398596f37ba687f79547ad 100644
+--- a/third_party/blink/renderer/platform/fonts/font_test.cc
++++ b/third_party/blink/renderer/platform/fonts/font_test.cc
+@@ -4,8 +4,11 @@
+ 
+ #include "third_party/blink/renderer/platform/fonts/font.h"
+ 
++#include "build/build_config.h"
++#include "cc/base/math_util.h"
+ #include "cc/paint/paint_flags.h"
+ #include "third_party/blink/renderer/platform/fonts/font_platform_data.h"
++#include "third_party/blink/renderer/platform/fonts/font_selector.h"
+ #include "third_party/blink/renderer/platform/fonts/font_variant_emoji.h"
+ #include "third_party/blink/renderer/platform/fonts/shaping/harfbuzz_shaper.h"
+ #include "third_party/blink/renderer/platform/fonts/shaping/shape_result_view.h"
+@@ -18,6 +21,9 @@
+ #include "third_party/blink/renderer/platform/text/tab_size.h"
+ #include "third_party/blink/renderer/platform/text/text_direction.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_view.h"
++#include "third_party/skia/include/core/SkGraphics.h"
++#include "third_party/skia/include/core/SkPathBuilder.h"
++#include "third_party/skia/include/utils/SkCustomTypeface.h"
+ 
+ using blink::test::CreateTestFont;
+ 
+@@ -189,25 +195,219 @@ TEST_F(FontTest, TextIntercepts) {
+                                         ShapeResultView::Create(shape_result)};
+   cc::PaintFlags default_paint;
+ 
+-  std::tuple<float, float> below_baseline_bounds = std::make_tuple(2, 4);
+-  Vector<Font::TextIntercept> text_intercepts;
+-  // 4 intercept ranges for below baseline p glyphs in the test string
+-  font->GetTextIntercepts(text_paint_info,
+-                          Font::InkSkipCJKHandling::kExcludeCJK, default_paint,
+-                          below_baseline_bounds, text_intercepts);
+-  EXPECT_EQ(text_intercepts.size(), 4u);
+-  for (auto text_intercept : text_intercepts) {
+-    EXPECT_GT(text_intercept.end_, text_intercept.begin_);
++  for (bool single_pass : {false, true}) {
++    ScopedFontSinglePassTextInterceptsForTest scoped_single_pass(single_pass);
++    std::tuple<float, float> below_baseline_bounds = std::make_tuple(2, 4);
++    Vector<Font::TextIntercept> text_intercepts;
++    // 4 intercept ranges for below baseline p glyphs in the test string
++    font->GetTextIntercepts(
++        text_paint_info, Font::InkSkipCJKHandling::kExcludeCJK, default_paint,
++        below_baseline_bounds, text_intercepts);
++    EXPECT_EQ(text_intercepts.size(), 4u);
++    for (auto text_intercept : text_intercepts) {
++      EXPECT_GT(text_intercept.end_, text_intercept.begin_);
++    }
++
++    std::tuple<float, float> above_baseline_bounds = std::make_tuple(-4, -2);
++    // 5 intercept ranges for the above baseline E ACUTE glyphs
++    font->GetTextIntercepts(
++        text_paint_info, Font::InkSkipCJKHandling::kExcludeCJK, default_paint,
++        above_baseline_bounds, text_intercepts);
++    EXPECT_EQ(text_intercepts.size(), 5u);
++    for (auto text_intercept : text_intercepts) {
++      EXPECT_GT(text_intercept.end_, text_intercept.begin_);
++    }
+   }
++}
++
++// Regression test for crbug.com/590484039: synthetic bold stroking of a cubic
++// with a subnormal-length initial handle produces a bevel join when subnormals
++// are flushed to zero on x86, and a miter spike in IEEE float mode. Ensure
++// that strike cache eviction during GetTextIntercepts() cannot cause a buffer
++// overflow.
++TEST_F(FontTest, TextInterceptsStrikeEvictionDuringLookup) {
++  class SingleFontSelector final : public FontSelector {
++   public:
++    explicit SingleFontSelector(SimpleFontData* font_data)
++        : font_data_(font_data) {}
++    void Trace(Visitor* visitor) const override {
++      visitor->Trace(font_data_);
++      FontSelector::Trace(visitor);
++    }
++    FontData* GetFontData(const FontDescription&, const FontFamily&) override {
++      return font_data_.Get();
++    }
++    void WillUseFontData(const FontDescription&,
++                         const FontFamily&,
++                         const String&) override {}
++    void WillUseRange(const FontDescription&,
++                      const AtomicString&,
++                      const FontDataForRangeSet&) override {}
++    void FontCacheInvalidated() override {}
++    void ReportNotDefGlyph() const override {}
++    ExecutionContext* GetExecutionContext() const override { return nullptr; }
++    FontFaceCache* GetFontFaceCache() override { return nullptr; }
++    void RegisterForInvalidationCallbacks(FontSelectorClient*) override {}
++    void UnregisterForInvalidationCallbacks(FontSelectorClient*) override {}
++    bool IsPlatformFamilyMatchAvailable(const FontDescription&,
++                                        const FontFamily&) override {
++      return false;
++    }
++
++   private:
++    Member<SimpleFontData> font_data_;
++  };
++
++  auto make_font_for_typeface = [](sk_sp<SkTypeface> typeface,
++                                   bool synthetic_bold) {
++    auto* font_data = MakeGarbageCollected<SimpleFontData>(
++        MakeGarbageCollected<FontPlatformData>(
++            std::move(typeface), std::string(), /*text_size=*/64.0f,
++            synthetic_bold, /*synthetic_italic=*/false,
++            TextRenderingMode::kAutoTextRendering, ResolvedFontFeatures{}));
++    FontDescription desc;
++    desc.SetFamily(
++        FontFamily(AtomicString("custom"), FontFamily::Type::kFamilyName));
++    desc.SetSpecifiedSize(64.0f);
++    desc.SetComputedSize(64.0f);
++    desc.SetSyntheticBold(synthetic_bold);
++    return MakeGarbageCollected<Font>(
++        desc, MakeGarbageCollected<SingleFontSelector>(font_data));
++  };
++
++  // SkCustomTypefaceBuilder paths are in 1-EM unit space and scaled by
++  // text_size (64) in SkUserScalerContext.
++  constexpr float kFontScale = 1.0f / 64.0f;
++  SkCustomTypefaceBuilder builder1;
++  // At (0, 0), the first cubic control point handle (1e-40, -1e-40) stays
++  // subnormal even after Scale(64, 64) (6.4e-39 < FLT_MIN): under FTZ/DAZ it
++  // flushes to (0, 0) (degenerate) and falls back to (1, -30) (exceeding miter
++  // limit -> bevel join above y=1.5), whereas in IEEE mode it normalizes to a
++  // 135-degree turn (miter spike past y=2.0).
++  SkPath cubic_corner =
++      SkPathBuilder()
++          .moveTo(0.0f, -30.0f * kFontScale)
++          .lineTo(0.0f, 0.0f)
++          .cubicTo(1e-40f, -1e-40f, 1.0f * kFontScale, -30.0f * kFontScale,
++                   10.0f * kFontScale, -30.0f * kFontScale)
++          .close()
++          .detach();
++  builder1.setGlyph(1, 1.0f, cubic_corner);
++  sk_sp<SkTypeface> typeface1 = builder1.detach();
++  ASSERT_TRUE(typeface1);
++
++  SkCustomTypefaceBuilder builder2;
++  SkPath rect_glyph =
++      SkPathBuilder()
++          .addRect(SkRect::MakeLTRB(0.0f, -10.0f * kFontScale,
++                                    20.0f * kFontScale, 10.0f * kFontScale))
++          .detach();
++  builder2.setGlyph(1, 1.0f, rect_glyph);
++  sk_sp<SkTypeface> typeface2 = builder2.detach();
++  ASSERT_TRUE(typeface2);
++
++  Font* font1 = make_font_for_typeface(typeface1, /*synthetic_bold=*/true);
++  Font* font2 = make_font_for_typeface(typeface2, /*synthetic_bold=*/false);
++  Font* upright_ahem = CreateVerticalUprightTestFont(
++      AtomicString("Ahem"), test::PlatformTestDataPath("Ahem.woff"), 64.0f);
++
++  const ShapeResult* run1 = ShapeResult::CreateForStretchyMathOperator(
++      font1, TextDirection::kLtr, /*glyph_variant=*/1, 64.0f);
++  const ShapeResult* run2 =
++      ShapeResult::CreateForStretchyMathOperator(font2, TextDirection::kLtr,
++                                                 /*glyph_variant=*/1, 64.0f)
++          ->CopyAdjustedOffset(1);
++  // An upright vertical run between two horizontal runs splits the horizontal
++  // runs into two separate kRegular blobs in ShapeResultBloberizer.
++  const ShapeResult* upright_run = HarfBuzzShaper(String("a"))
++                                       .Shape(upright_ahem, TextDirection::kLtr)
++                                       ->CopyAdjustedOffset(2);
++  // Reusing font1 in a second kRegular blob after run2 evicted typeface1's FTZ
++  // strike also exercises rebuilding typeface1 in IEEE mode within a single
++  // GetTextIntercepts() call.
++  const ShapeResult* run4 =
++      ShapeResult::CreateForStretchyMathOperator(font1, TextDirection::kLtr,
++                                                 /*glyph_variant=*/1, 64.0f)
++          ->CopyAdjustedOffset(3);
++
++  cc::PaintFlags paint_flags;
++  const std::tuple<float, float> bounds = std::make_tuple(1.5f, 2.0f);
++
++  const int prev_count_limit = SkGraphics::SetFontCacheCountLimit(1);
++  struct RestoreCacheLimit {
++    int limit;
++    ~RestoreCacheLimit() { SkGraphics::SetFontCacheCountLimit(limit); }
++  } restore_limit{prev_count_limit};
++
++  String single_char("a");
++  TextFragmentPaintInfo warm_info{single_char, 0, 1,
++                                  ShapeResultView::Create(run1)};
+ 
+-  std::tuple<float, float> above_baseline_bounds = std::make_tuple(-4, -2);
+-  // 5 intercept ranges for the above baseline E ACUTE glyphs
+-  font->GetTextIntercepts(text_paint_info,
+-                          Font::InkSkipCJKHandling::kExcludeCJK, default_paint,
+-                          above_baseline_bounds, text_intercepts);
+-  EXPECT_EQ(text_intercepts.size(), 5u);
+-  for (auto text_intercept : text_intercepts) {
+-    EXPECT_GT(text_intercept.end_, text_intercept.begin_);
++  // Verify IEEE mode produces 1 intercept on all architectures.
++  {
++    SkGraphics::PurgeFontCache();
++    Vector<Font::TextIntercept> ieee_intercepts;
++    font1->GetTextIntercepts(warm_info, Font::InkSkipCJKHandling::kIncludeCJK,
++                             paint_flags, bounds, ieee_intercepts);
++    EXPECT_EQ(ieee_intercepts.size(), 1u);
++  }
++  // Case 1: Single blob with two font runs. Pre-populate typeface1's strike
++  // with subnormals flushed (0 intercepts on x86), then query in IEEE mode
++  // while typeface2 evicts typeface1's strike mid-blob.
++  {
++    SkGraphics::PurgeFontCache();
++    Vector<Font::TextIntercept> warm_intercepts;
++    {
++      cc::ScopedSubnormalFloatDisabler disable_subnormals;
++      font1->GetTextIntercepts(warm_info, Font::InkSkipCJKHandling::kIncludeCJK,
++                               paint_flags, bounds, warm_intercepts);
++    }
++#if defined(ARCH_CPU_X86_FAMILY)
++    EXPECT_EQ(warm_intercepts.size(), 0u);
++#endif
++
++    String two_chars("ab");
++    ShapeResultView::Segment segments[] = {{run1, 0, 1}, {run2, 1, 2}};
++    TextFragmentPaintInfo paint_info{two_chars, 0, 2,
++                                     ShapeResultView::Create(segments)};
++
++    Vector<Font::TextIntercept> intercepts;
++    font1->GetTextIntercepts(paint_info, Font::InkSkipCJKHandling::kIncludeCJK,
++                             paint_flags, bounds, intercepts);
++#if defined(ARCH_CPU_X86_FAMILY)
++    EXPECT_EQ(intercepts.size(), 1u);
++#else
++    EXPECT_EQ(intercepts.size(), 2u);
++#endif
++  }
++
++  // Case 2: Multiple non-upright blobs with strike eviction mid-blob.
++  {
++    SkGraphics::PurgeFontCache();
++    Vector<Font::TextIntercept> warm_intercepts;
++    {
++      cc::ScopedSubnormalFloatDisabler disable_subnormals;
++      font1->GetTextIntercepts(warm_info, Font::InkSkipCJKHandling::kIncludeCJK,
++                               paint_flags, bounds, warm_intercepts);
++    }
++#if defined(ARCH_CPU_X86_FAMILY)
++    EXPECT_EQ(warm_intercepts.size(), 0u);
++#endif
++
++    String four_chars("abcd");
++    ShapeResultView::Segment segments[] = {
++        {run1, 0, 1}, {run2, 1, 2}, {upright_run, 2, 3}, {run4, 3, 4}};
++    TextFragmentPaintInfo paint_info{four_chars, 0, 4,
++                                     ShapeResultView::Create(segments)};
++
++    Vector<Font::TextIntercept> intercepts;
++    font1->GetTextIntercepts(paint_info, Font::InkSkipCJKHandling::kIncludeCJK,
++                             paint_flags, bounds, intercepts);
++#if defined(ARCH_CPU_X86_FAMILY)
++    EXPECT_EQ(intercepts.size(), 2u);
++#else
++    EXPECT_EQ(intercepts.size(), 3u);
++#endif
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 905d701c1f33ba4ca335899ccdca7b9c8d6d7d5c..3215be9f94cdd81d1630f3b20484cd9c6ad92487 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -3317,6 +3317,11 @@
+       name: "FontPrewarmerShutdownFallback",
+       status: "stable",
+     },
++    {
++      // Kill switch for https://crbug.com/590484039.
++      name: "FontSinglePassTextIntercepts",
++      status: "stable",
++    },
+     {
+       // crbug.com/393391746
+       name: "FontStyleObliqueZeroDegreeAsNormal",

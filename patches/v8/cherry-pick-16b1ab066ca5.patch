@@ -1,0 +1,358 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leszek Swirski <leszeks@chromium.org>
+Date: Thu, 5 Nov 2026 16:34:04 +0100
+Subject: [utils] Use BoringSSL for SHA-256
+
+Backport of the upstream V8 changes that make V8's SHA-256 (used by
+--code-cache-source-hash-sha256, which M156 ships enabled by default)
+call BoringSSL's hardware-accelerated SHA256_* instead of V8's portable
+C implementation:
+
+  * 16b1ab066ca5 [utils] Reland "Use BoringSSL for SHA-256"
+    https://chromium-review.googlesource.com/c/v8/v8/+/8743422
+  * dab25410f450 [utils][loong64] Gate away BoringSSL SHA-256 support
+    on Loong64
+  * 774835b21858 [utils] Allow embedders to opt out of OpenSSL dependency
+
+Upstream measured this recovering the Speedometer3 Editor-CodeMirror
+regression from enabling --code-cache-source-hash-sha256.
+
+Electron adaptation notes (45-x-y): only the BUILD.gn, code-serializer
+and sha-256 hunks are kept. The standalone-checkout pieces (V8's DEPS,
+third_party/boringssl/*, .gitignore, Bazel files) are dropped because
+Chromium's //third_party/boringssl is used. code-serializer.cc keeps
+M156's one-byte/two-byte string header in HashString, now written with
+SHA256_Update.
+
+Bug: 576984709, 579490198
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 39ac105f222ea626ad902975ab3472c4124b9800..aa09eb7c5f293e33a4a6430a57e57c99b0e5c9e1 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -7201,6 +7201,15 @@ v8_cluster_source_set("v8_base_without_compiler") {
+     "//third_party/highway:libhwy",
+   ]
+ 
++  if (current_cpu != "ppc64" && current_cpu != "s390x" &&
++      current_cpu != "loong64") {
++    if (defined(build_with_node) && build_with_node) {
++      deps += [ "$node_openssl_path" ]
++    } else {
++      deps += [ "//third_party/boringssl" ]
++    }
++  }
++
+   if (v8_enable_generated_code_validator) {
+     sources += [ "src/sandbox/generated-code-validator.cc" ]
+     if (v8_current_cpu == "x64") {
+diff --git a/src/snapshot/code-serializer.cc b/src/snapshot/code-serializer.cc
+index c9bd4f9a4ac069da97f0b474517ff6d1a8f90732..9e94d88c10a147428ae0cdd597e3ea0980de3bfc 100644
+--- a/src/snapshot/code-serializer.cc
++++ b/src/snapshot/code-serializer.cc
+@@ -4,6 +4,14 @@
+ 
+ #include "src/snapshot/code-serializer.h"
+ 
++#if V8_USE_OPENSSL
++// OpenSSL 3.0+ deprecates the low-level SHA256_Init/Update/Final API, which
++// remains the standard streaming SHA-256 interface in BoringSSL. Suppress the
++// deprecation warning when building against OpenSSL (e.g. in Node.js).
++#define OPENSSL_SUPPRESS_DEPRECATED
++#include <openssl/sha.h>
++#endif
++
+ #include <algorithm>
+ #include <memory>
+ 
+@@ -847,7 +855,7 @@ SerializedCodeData::SourceHash SerializedCodeData::GetHeaderSourceHash() const {
+ 
+ namespace {
+ 
+-void HashString(LITE_SHA256_CTX* ctx, Isolate* isolate,
++void HashString(SHA256_CTX* ctx, Isolate* isolate,
+                 DirectHandle<String> string) {
+   string = String::Flatten(isolate, string);
+   DisallowGarbageCollection no_gc;
+@@ -858,14 +866,14 @@ void HashString(LITE_SHA256_CTX* ctx, Isolate* isolate,
+   using IsOneByteField = LengthField::Next<bool, 1>;
+   uint32_t header = LengthField::encode(string->length()) |
+                     IsOneByteField::encode(flat.IsOneByte());
+-  SHA256_update(ctx, &header, sizeof(header));
++  SHA256_Update(ctx, &header, sizeof(header));
+   if (flat.IsOneByte()) {
+     base::Vector<const uint8_t> chars = flat.ToOneByteVector();
+-    SHA256_update(ctx, chars.begin(), chars.length());
++    SHA256_Update(ctx, chars.begin(), chars.length());
+   } else {
+     DCHECK(flat.IsTwoByte());
+     base::Vector<const base::uc16> chars = flat.ToUC16Vector();
+-    SHA256_update(ctx, chars.begin(), chars.length() * sizeof(base::uc16));
++    SHA256_Update(ctx, chars.begin(), chars.length() * sizeof(base::uc16));
+   }
+ }
+ 
+@@ -875,8 +883,8 @@ SerializedCodeData::SourceHash::SourceHash(
+     DirectHandle<String> source, DirectHandle<FixedArray> wrapped_arguments,
+     ScriptOriginOptions origin_options, Isolate* isolate) {
+   if (v8_flags.code_cache_source_hash_sha256) {
+-    LITE_SHA256_CTX ctx;
+-    SHA256_init(&ctx);
++    SHA256_CTX ctx;
++    SHA256_Init(&ctx);
+ 
+     // Hash compilation-affecting metadata bits into the SHA-256 context.
+     // Only IsModule() in ScriptOriginOptions affects how JS source text is
+@@ -884,7 +892,7 @@ SerializedCodeData::SourceHash::SourceHash(
+     uint8_t flags = 0;
+     if (!wrapped_arguments.is_null()) flags |= 1;
+     if (origin_options.IsModule()) flags |= 2;
+-    SHA256_update(&ctx, &flags, sizeof(flags));
++    SHA256_Update(&ctx, &flags, sizeof(flags));
+ 
+     // For CompileFunction, wrapped_arguments holds the parameter names (while
+     // source only holds the function body). Hash the argument count and each
+@@ -892,7 +900,7 @@ SerializedCodeData::SourceHash::SourceHash(
+     // cache.
+     if (!wrapped_arguments.is_null()) {
+       uint32_t argc = wrapped_arguments->ulength().value();
+-      SHA256_update(&ctx, &argc, sizeof(argc));
++      SHA256_Update(&ctx, &argc, sizeof(argc));
+       for (uint32_t i = 0; i < argc; ++i) {
+         DirectHandle<String> arg(Cast<String>(wrapped_arguments->get(i)),
+                                  isolate);
+@@ -902,8 +910,7 @@ SerializedCodeData::SourceHash::SourceHash(
+ 
+     HashString(&ctx, isolate, source);
+ 
+-    const uint8_t* digest = SHA256_final(&ctx);
+-    std::copy_n(digest, kSizeOfSha256Digest, data_.data());
++    SHA256_Final(data_.data(), &ctx);
+   } else {
+     data_.fill(0);
+     using LengthField = base::BitField<uint32_t, 0, 29>;
+diff --git a/src/utils/sha-256.cc b/src/utils/sha-256.cc
+index 4b1d2bd42b8488448035795386e433f1264ef1fd..7b71848bb28ef7a89ada50c545fba4e1715a8395 100644
+--- a/src/utils/sha-256.cc
++++ b/src/utils/sha-256.cc
+@@ -2,6 +2,27 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "src/utils/sha-256.h"
++
++#if V8_USE_OPENSSL
++
++#define OPENSSL_SUPPRESS_DEPRECATED
++#include <openssl/sha.h>
++
++static_assert(kSizeOfSha256Digest == SHA256_DIGEST_LENGTH);
++
++namespace v8 {
++namespace internal {
++
++const uint8_t* SHA256_hash(const void* data, size_t len, uint8_t* digest) {
++  return ::SHA256(static_cast<const uint8_t*>(data), len, digest);
++}
++
++}  // namespace internal
++}  // namespace v8
++
++#else  // !V8_USE_OPENSSL
++
+ // Copyright 2013 Google Inc.
+ //
+ // Licensed under the Apache License, Version 2.0 (the "License");
+@@ -22,8 +43,6 @@
+ // This code originates from the Omaha installer for Windows but is
+ // reduced in complexity. Changes made are outlined in the header file.
+ 
+-#include "src/utils/sha-256.h"
+-
+ #include <stdint.h>
+ #include <string.h>
+ 
+@@ -46,7 +65,7 @@ static const uint32_t K[64] = {
+     0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+     0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+ 
+-static void SHA256_Transform(LITE_SHA256_CTX* ctx) {
++static void SHA256_Transform(SHA256_CTX* ctx) {
+   uint32_t W[64];
+   uint32_t A, B, C, D, E, F, G, H;
+   uint8_t* p = ctx->buf;
+@@ -104,10 +123,10 @@ static void SHA256_Transform(LITE_SHA256_CTX* ctx) {
+ }
+ 
+ static const HASH_VTAB SHA256_VTAB = {
+-    SHA256_init, SHA256_update, SHA256_final, SHA256_hash, kSizeOfSha256Digest,
++    SHA256_Init, SHA256_Update, SHA256_Final, SHA256_hash, kSizeOfSha256Digest,
+ };
+ 
+-void SHA256_init(LITE_SHA256_CTX* ctx) {
++void SHA256_Init(SHA256_CTX* ctx) {
+   ctx->f = &SHA256_VTAB;
+   ctx->state[0] = 0x6a09e667;
+   ctx->state[1] = 0xbb67ae85;
+@@ -120,7 +139,7 @@ void SHA256_init(LITE_SHA256_CTX* ctx) {
+   ctx->count = 0;
+ }
+ 
+-void SHA256_update(LITE_SHA256_CTX* ctx, const void* data, size_t len) {
++void SHA256_Update(SHA256_CTX* ctx, const void* data, size_t len) {
+   int i = static_cast<int>(ctx->count & 63);
+   const uint8_t* p = (const uint8_t*)data;
+ 
+@@ -135,21 +154,21 @@ void SHA256_update(LITE_SHA256_CTX* ctx, const void* data, size_t len) {
+   }
+ }
+ 
+-const uint8_t* SHA256_final(LITE_SHA256_CTX* ctx) {
+-  uint8_t* p = ctx->buf;
++void SHA256_Final(uint8_t* digest, SHA256_CTX* ctx) {
++  uint8_t* p = digest;
+   uint64_t cnt = LITE_LShiftU64(ctx->count, 3);
+   int i;
+ 
+-  const uint8_t completion[] { 0x80, 0 };
++  const uint8_t completion[]{0x80, 0};
+ 
+-  SHA256_update(ctx, &completion[0], 1);
++  SHA256_Update(ctx, &completion[0], 1);
+   while ((ctx->count & 63) != 56) {
+-    SHA256_update(ctx, &completion[1], 1);
++    SHA256_Update(ctx, &completion[1], 1);
+   }
+   for (i = 0; i < 8; ++i) {
+     uint8_t tmp = (uint8_t)LITE_RShiftU64(cnt, 56);
+     cnt = LITE_LShiftU64(cnt, 8);
+-    SHA256_update(ctx, &tmp, 1);
++    SHA256_Update(ctx, &tmp, 1);
+   }
+ 
+   for (i = 0; i < 8; i++) {
+@@ -159,18 +178,18 @@ const uint8_t* SHA256_final(LITE_SHA256_CTX* ctx) {
+     *p++ = (uint8_t)(tmp >> 8);
+     *p++ = (uint8_t)(tmp >> 0);
+   }
+-
+-  return ctx->buf;
+ }
+ 
+ /* Convenience function */
+ const uint8_t* SHA256_hash(const void* data, size_t len, uint8_t* digest) {
+-  LITE_SHA256_CTX ctx;
+-  SHA256_init(&ctx);
+-  SHA256_update(&ctx, data, len);
+-  memcpy(digest, SHA256_final(&ctx), kSizeOfSha256Digest);
++  SHA256_CTX ctx;
++  SHA256_Init(&ctx);
++  SHA256_Update(&ctx, data, len);
++  SHA256_Final(digest, &ctx);
+   return digest;
+ }
+ 
+ }  // namespace internal
+ }  // namespace v8
++
++#endif  // V8_USE_OPENSSL
+diff --git a/src/utils/sha-256.h b/src/utils/sha-256.h
+index 8df59ce1c873027810969dd8ee01ef2af42a733f..4fcc43c10ae39841ccef89e9027de373bd12c01f 100644
+--- a/src/utils/sha-256.h
++++ b/src/utils/sha-256.h
+@@ -2,6 +2,36 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#ifndef V8_UTILS_SHA_256_H_
++#define V8_UTILS_SHA_256_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include "include/v8config.h"
++
++// Embedders can define V8_USE_OPENSSL to 0 to use the Omaha SHA-256
++// implementation.
++#if !defined(V8_USE_OPENSSL)
++#if !defined(V8_HOST_ARCH_PPC64) && !defined(V8_HOST_ARCH_S390X) && \
++    !defined(V8_HOST_ARCH_LOONG64)
++#define V8_USE_OPENSSL 1
++#else
++#define V8_USE_OPENSSL 0
++#endif
++#endif
++
++const size_t kSizeOfSha256Digest = 32;
++const size_t kSizeOfFormattedSha256Digest = (kSizeOfSha256Digest * 2) + 1;
++
++namespace v8 {
++namespace internal {
++
++// Convenience method. Returns digest address.
++const uint8_t* SHA256_hash(const void* data, size_t len, uint8_t* digest);
++
++#if !V8_USE_OPENSSL
++
+ // Copyright 2013 Google Inc.
+ //
+ // Licensed under the Apache License, Version 2.0 (the "License");
+@@ -31,25 +61,13 @@
+ // This is intended simply to provide a minimal-impact SHA256 hash utility
+ // to support the stack trace source hash functionality.
+ 
+-#ifndef V8_UTILS_SHA_256_H_
+-#define V8_UTILS_SHA_256_H_
+-
+-#include <stddef.h>
+-#include <stdint.h>
+-
+ #define LITE_LShiftU64(a, b) ((a) << (b))
+ #define LITE_RShiftU64(a, b) ((a) >> (b))
+ 
+-const size_t kSizeOfSha256Digest = 32;
+-const size_t kSizeOfFormattedSha256Digest = (kSizeOfSha256Digest * 2) + 1;
+-
+-namespace v8 {
+-namespace internal {
+-
+ typedef struct HASH_VTAB {
+   void (*const init)(struct HASH_CTX*);
+   void (*const update)(struct HASH_CTX*, const void*, size_t);
+-  const uint8_t* (*const final)(struct HASH_CTX*);
++  void (*const final)(uint8_t*, struct HASH_CTX*);
+   const uint8_t* (*const hash)(const void*, size_t, uint8_t*);
+   unsigned int size;
+ } HASH_VTAB;
+@@ -61,14 +79,13 @@ typedef struct HASH_CTX {
+   uint32_t state[8];  // upto SHA2-256
+ } HASH_CTX;
+ 
+-typedef HASH_CTX LITE_SHA256_CTX;
++typedef HASH_CTX SHA256_CTX;
+ 
+-void SHA256_init(LITE_SHA256_CTX* ctx);
+-void SHA256_update(LITE_SHA256_CTX* ctx, const void* data, size_t len);
+-const uint8_t* SHA256_final(LITE_SHA256_CTX* ctx);
++void SHA256_Init(SHA256_CTX* ctx);
++void SHA256_Update(SHA256_CTX* ctx, const void* data, size_t len);
++void SHA256_Final(uint8_t* digest, SHA256_CTX* ctx);
+ 
+-// Convenience method. Returns digest address.
+-const uint8_t* SHA256_hash(const void* data, size_t len, uint8_t* digest);
++#endif  // !V8_USE_OPENSSL
+ 
+ }  // namespace internal
+ }  // namespace v8
+diff --git a/tools/gcmole/BUILD.gn b/tools/gcmole/BUILD.gn
+index 4b6471f001cb54b74ad17bed0100b4026edae8a9..3204bad6a2a93ab1680408e43283c878b97d9613 100644
+--- a/tools/gcmole/BUILD.gn
++++ b/tools/gcmole/BUILD.gn
+@@ -32,6 +32,7 @@ if (v8_gcmole) {
+       "../../test/common/",
+       "../../testing/gtest/include/gtest/gtest_prod.h",
+       "../../third_party/abseil-cpp/",
++      "../../third_party/boringssl/src/include/",
+       "../../third_party/dragonbox/",
+       "../../third_party/fast_float/",
+       "../../third_party/fp16/",

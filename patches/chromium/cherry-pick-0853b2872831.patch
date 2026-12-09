@@ -1,0 +1,613 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Qiu Jianlin <jianlin.qiu@intel.com>
+Date: Wed, 18 Nov 2026 14:04:26 -0800
+Subject: [M159] media/gpu: D3D12 video persistently map upload buffers on
+ Intel
+
+Original change's description:
+> media/gpu: D3D12 video persistently map upload buffers on Intel
+>
+> Work around an Intel D3D12 driver issue on buffer unmap by keeping the
+> video encoder's input upload buffer and the video decoder's compressed
+> bitstream buffer mapped for their lifetimes and clearing their first
+> bytes before unmapping. Gated behind the d3d12_persistent_upload_buffer_map
+> workaround.
+>
+> Bug: 583539379, 585798267
+> Change-Id: Iec04308ca9f50a2097be818f16d68a48c43f7dfb
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8814837
+> Commit-Queue: Qiu, Jianlin <jianlin.qiu@intel.com>
+> Reviewed-by: Eugene Zemtsov <eugene@chromium.org>
+> Reviewed-by: Zhenyao Mo <zmo@chromium.org>
+> Auto-Submit: Qiu, Jianlin <jianlin.qiu@intel.com>
+> Cr-Commit-Position: refs/heads/main@{#1746512}
+
+(cherry picked from commit 0853b2872831cebeed7d0e7486370b4e473c824e)
+
+Bug: 586797590,583539379,585798267
+Change-Id: Iec04308ca9f50a2097be818f16d68a48c43f7dfb
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8831463
+Reviewed-by: Eugene Zemtsov <eugene@chromium.org>
+Reviewed-by: Zhenyao Mo <zmo@chromium.org>
+Commit-Queue: Qiu, Jianlin <jianlin.qiu@intel.com>
+Cr-Commit-Position: refs/branch-heads/8154@{#1019}
+Cr-Branched-From: 5abc82b75a12aba2070f008c93349d463e81dc10-refs/heads/main@{#1739869}
+
+Electron adaptation notes (45-x-y): Applied from the upstream M159 rebase of the same Change-Id (https://chromium-review.googlesource.com/c/chromium/src/+/8831463, refs/branch-heads/8154), which matches this branch's media/gpu/windows D3D12 code (no command_allocator_provider_ refactor) and merged cleanly there; the original main diff conflicted in d3d12_video_decoder_wrapper.cc and d3d12_video_encode_accelerator.{cc,h} on that refactor only. gpu_driver_bug_list.json: the new entry keeps upstream id 510 and is appended after this branch's last entry (id 503; upstream entries 504-509 do not exist on 45-x-y). gpu_workaround_list.txt: d3d12_persistent_upload_buffer_map inserted in sorted position.
+
+diff --git a/gpu/config/gpu_driver_bug_list.json b/gpu/config/gpu_driver_bug_list.json
+index 4cac0c6c2086373e3c93923a451d38f8a61fef18..71aa6e8bded78e1b2e9431195e282d903cb730c4 100644
+--- a/gpu/config/gpu_driver_bug_list.json
++++ b/gpu/config/gpu_driver_bug_list.json
+@@ -4020,6 +4020,19 @@
+       "features": [
+         "check_graphics_reset_status_after_readback"
+       ]
++    },
++    {
++      "id": 510,
++      "cr_bugs": [583539379, 585798267],
++      "description": "Work around an Intel D3D12 driver issue by keeping the video upload buffers mapped and clearing them before release.",
++      "os": {
++        "type": "win"
++      },
++      "vendor_id": "0x8086",
++      "multi_gpu_category": "active",
++      "features": [
++        "d3d12_persistent_upload_buffer_map"
++      ]
+     }
+   ]
+ }
+diff --git a/gpu/config/gpu_workaround_list.txt b/gpu/config/gpu_workaround_list.txt
+index ae2138bd75cb2a38a658965bcb55d82d4c57d334..d330eef9665fb6f24cc0c56ba8e61523d3202aef 100644
+--- a/gpu/config/gpu_workaround_list.txt
++++ b/gpu/config/gpu_workaround_list.txt
+@@ -5,6 +5,7 @@ check_egl_fence_before_wait
+ check_graphics_reset_status_after_readback
+ check_ycbcr_studio_g22_left_p709_for_nv12_support
+ d3d12_encode_packed_format_dpb_sizing
++d3d12_persistent_upload_buffer_map
+ disable_2d_canvas_auto_flush
+ disable_accelerated_av1_decode
+ disable_accelerated_av1_encode
+diff --git a/media/gpu/windows/d3d11_video_decoder_backend.cc b/media/gpu/windows/d3d11_video_decoder_backend.cc
+index 662725d782189697184963729b23b59735b13234..52ce48f704d05acd061049bccb58c3ded5b7bdcb 100644
+--- a/media/gpu/windows/d3d11_video_decoder_backend.cc
++++ b/media/gpu/windows/d3d11_video_decoder_backend.cc
+@@ -229,6 +229,7 @@ D3D11VideoDecoderBackend::CreateVideoDecoderWrapper(
+     uint8_t bit_depth,
+     VideoChromaSampling chroma_sampling,
+     int max_decode_requests,
++    const gpu::GpuDriverBugWorkarounds& gpu_workarounds,
+     MediaLog* media_log) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   CHECK(decoder_configurator);
+@@ -267,7 +268,7 @@ D3D11VideoDecoderBackend::CreateVideoDecoderWrapper(
+     std::unique_ptr<D3DVideoDecoderWrapper> video_decoder_wrapper =
+         D3D12VideoDecoderWrapper::Create(media_log, d3d12_video_device, config,
+                                          bit_depth, chroma_sampling,
+-                                         max_decode_requests);
++                                         max_decode_requests, gpu_workarounds);
+     return video_decoder_wrapper;
+   }
+ 
+diff --git a/media/gpu/windows/d3d11_video_decoder_backend.h b/media/gpu/windows/d3d11_video_decoder_backend.h
+index b307f6ebc2a21997ffbcd47bab6a1d9cecf2a720..e845592d22053d3901abe150080103c10f362190 100644
+--- a/media/gpu/windows/d3d11_video_decoder_backend.h
++++ b/media/gpu/windows/d3d11_video_decoder_backend.h
+@@ -55,6 +55,7 @@ class MEDIA_GPU_EXPORT D3D11VideoDecoderBackend
+                             uint8_t bit_depth,
+                             VideoChromaSampling chroma_sampling,
+                             int max_decode_requests,
++                            const gpu::GpuDriverBugWorkarounds& gpu_workarounds,
+                             MediaLog* media_log) override;
+   std::unique_ptr<Texture2DWrapper> CreateOutputTextureWrapper(
+       TextureSelector* texture_selector,
+diff --git a/media/gpu/windows/d3d12_helpers.cc b/media/gpu/windows/d3d12_helpers.cc
+index 7b44bd0a3ed7bdc3e483866f734b68f87666901c..5967eaf2da4f711cc736e92d5a828144d95f44df 100644
+--- a/media/gpu/windows/d3d12_helpers.cc
++++ b/media/gpu/windows/d3d12_helpers.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "media/gpu/windows/d3d12_helpers.h"
+ 
++#include <algorithm>
++
+ #include "base/check_is_test.h"
+ #include "base/containers/span.h"
+ #include "base/logging.h"
+@@ -136,6 +138,17 @@ void ScopedD3D12ResourceMap::Commit(const D3D12_RANGE* written_range) {
+   }
+ }
+ 
++ScopedD3D12PersistentResourceMap::ScopedD3D12PersistentResourceMap() = default;
++
++ScopedD3D12PersistentResourceMap::~ScopedD3D12PersistentResourceMap() {
++  constexpr size_t kD3D12PersistentMapClearBytes = 16;
++  base::span<uint8_t> data = map_.data();
++  std::ranges::fill(
++      data.first(std::min(kD3D12PersistentMapClearBytes, data.size())),
++      uint8_t{0});
++  // |map_| is destroyed next, which unmaps the buffer.
++}
++
+ ComD3D12Device CreateD3D12Device(IDXGIAdapter* adapter) {
+   if (!adapter) {
+     // We've had at least a couple of scenarios where two calls to EnumAdapters
+diff --git a/media/gpu/windows/d3d12_helpers.h b/media/gpu/windows/d3d12_helpers.h
+index 3fd8d3860debdb36a983bcac733759e589bad80e..bab9078b55289404ed84a201ab34d05d9a29c70d 100644
+--- a/media/gpu/windows/d3d12_helpers.h
++++ b/media/gpu/windows/d3d12_helpers.h
+@@ -143,6 +143,27 @@ class MEDIA_GPU_EXPORT ScopedD3D12ResourceMap {
+   base::raw_span<uint8_t> data_;
+ };
+ 
++// Keeps a buffer mapped until destruction, then zeroes its first 16 bytes
++// before unmapping it, to work around an Intel driver issue
++// (crbug.com/583539379). The GPU must no longer access the buffer when this is
++// destroyed.
++class MEDIA_GPU_EXPORT ScopedD3D12PersistentResourceMap {
++ public:
++  ScopedD3D12PersistentResourceMap();
++  ~ScopedD3D12PersistentResourceMap();
++
++  ScopedD3D12PersistentResourceMap(
++      const ScopedD3D12PersistentResourceMap& other) = delete;
++  ScopedD3D12PersistentResourceMap& operator=(
++      const ScopedD3D12PersistentResourceMap& other) = delete;
++
++  bool Map(ID3D12Resource* resource) { return map_.Map(resource); }
++  base::span<uint8_t> data() const { return map_.data(); }
++
++ private:
++  ScopedD3D12ResourceMap map_;
++};
++
+ MEDIA_GPU_EXPORT ComD3D12Device CreateD3D12Device(IDXGIAdapter* adapter);
+ 
+ // In D3D12 resource barriers, subresource id is not only being composed of mip
+diff --git a/media/gpu/windows/d3d12_video_decode_task.cc b/media/gpu/windows/d3d12_video_decode_task.cc
+index 6636ac642f1127ecc2c12d439402d692cbf59e73..2d6308e4231596e972751f0669061d2d3fa8caa9 100644
+--- a/media/gpu/windows/d3d12_video_decode_task.cc
++++ b/media/gpu/windows/d3d12_video_decode_task.cc
+@@ -4,8 +4,13 @@
+ 
+ #include "media/gpu/windows/d3d12_video_decode_task.h"
+ 
++#include <algorithm>
++#include <cstdint>
++#include <memory>
++
+ #include "base/task/thread_pool.h"
+ #include "media/base/win/mf_helpers.h"
++#include "media/gpu/windows/d3d12_helpers.h"
+ #include "media/gpu/windows/d3d_picture_buffer.h"
+ #include "third_party/microsoft_dxheaders/src/include/directx/d3dx12_core.h"
+ 
+@@ -91,6 +96,7 @@ D3D12VideoDecoderTask::GetBitstreamBuffer(ID3D12Device* device, size_t size) {
+   CHECK(!fence_and_value_.first);
+   // The compressed_bitstream_ is reused if it's large enough.
+   if (!compressed_bitstream_ || compressed_bitstream_->GetDesc().Width < size) {
++    bitstream_buffer_map_.reset();
+     // Double the size of the buffer if it's too small, to avoid frequent
+     // reallocations.
+     size_t new_size = std::max(
+@@ -111,4 +117,17 @@ D3D12VideoDecoderTask::GetBitstreamBuffer(ID3D12Device* device, size_t size) {
+   return compressed_bitstream_;
+ }
+ 
++base::span<uint8_t> D3D12VideoDecoderTask::GetBitstreamBufferMappedData() {
++  CHECK(!fence_and_value_.first);
++  if (!bitstream_buffer_map_) {
++    CHECK(compressed_bitstream_);
++    auto map = std::make_unique<ScopedD3D12PersistentResourceMap>();
++    if (!map->Map(compressed_bitstream_.Get())) {
++      return {};
++    }
++    bitstream_buffer_map_ = std::move(map);
++  }
++  return bitstream_buffer_map_->data();
++}
++
+ }  // namespace media
+diff --git a/media/gpu/windows/d3d12_video_decode_task.h b/media/gpu/windows/d3d12_video_decode_task.h
+index aa50c8b77aa13d62ef743957841f751a0ea29853..d7b6dc1294c30f11d25be3bd9a62813e8d5ded30 100644
+--- a/media/gpu/windows/d3d12_video_decode_task.h
++++ b/media/gpu/windows/d3d12_video_decode_task.h
+@@ -10,6 +10,7 @@
+ 
+ #include <wrl.h>
+ 
++#include <memory>
+ #include <utility>
+ #include <vector>
+ 
+@@ -18,6 +19,8 @@
+ 
+ namespace media {
+ 
++class ScopedD3D12PersistentResourceMap;
++
+ // Stores the referenced memory and fence event of a submitted D3D12 video
+ // decode task.
+ class D3D12VideoDecoderTask {
+@@ -25,6 +28,9 @@ class D3D12VideoDecoderTask {
+   D3D12VideoDecoderTask();
+   ~D3D12VideoDecoderTask();
+ 
++  D3D12VideoDecoderTask(const D3D12VideoDecoderTask&) = delete;
++  D3D12VideoDecoderTask& operator=(const D3D12VideoDecoderTask&) = delete;
++
+   void SetFenceAndValue(scoped_refptr<D3D12Fence> fence, uint64_t value);
+ 
+   // Wait for previous task to complete. After |SetFenceAndValue()| is called,
+@@ -48,12 +54,19 @@ class D3D12VideoDecoderTask {
+       ID3D12Device* device,
+       size_t size);
+ 
++  // Returns the mapped span of the bitstream buffer, mapping it on first use.
++  // The mapping is kept until |GetBitstreamBuffer()| reallocates the buffer or
++  // the task is destroyed. Only valid after a successful
++  // |GetBitstreamBuffer()| call.
++  base::span<uint8_t> GetBitstreamBufferMappedData();
++
+  private:
+   Microsoft::WRL::ComPtr<ID3D12CommandAllocator> command_allocator_;
+   std::vector<uint8_t> picture_parameters_buffer_;
+   std::vector<uint8_t> inverse_quantization_matrix_buffer_;
+   std::vector<uint8_t> slice_control_buffer_;
+   Microsoft::WRL::ComPtr<ID3D12Resource> compressed_bitstream_;
++  std::unique_ptr<ScopedD3D12PersistentResourceMap> bitstream_buffer_map_;
+   std::pair<scoped_refptr<D3D12Fence>, uint64_t> fence_and_value_;
+ };
+ 
+diff --git a/media/gpu/windows/d3d12_video_decoder_wrapper.cc b/media/gpu/windows/d3d12_video_decoder_wrapper.cc
+index ceeac686b3405492732573989c9f3cafa018de36..f43f8f134f3660f733a7e300614e8c2952c7d27b 100644
+--- a/media/gpu/windows/d3d12_video_decoder_wrapper.cc
++++ b/media/gpu/windows/d3d12_video_decoder_wrapper.cc
+@@ -18,6 +18,7 @@
+ #include "base/notreached.h"
+ #include "base/trace_event/trace_event.h"
+ #include "base/win/scoped_handle.h"
++#include "gpu/config/gpu_driver_bug_workarounds.h"
+ #include "media/gpu/windows/d3d12_fence.h"
+ #include "media/gpu/windows/d3d12_helpers.h"
+ #include "media/gpu/windows/d3d12_video_decode_task.h"
+@@ -57,7 +58,8 @@ class D3D12VideoDecoderWrapperImpl : public D3D12VideoDecoderWrapper {
+                                ComD3D12VideoDecoder video_decoder,
+                                ComD3D12VideoDecoderHeap video_decoder_heap,
+                                scoped_refptr<D3D12Fence> fence,
+-                               int max_decode_requests)
++                               int max_decode_requests,
++                               bool use_persistent_bitstream_map)
+       : D3D12VideoDecoderWrapper(media_log),
+         device_(std::move(device)),
+         video_device_(std::move(video_device)),
+@@ -66,11 +68,16 @@ class D3D12VideoDecoderWrapperImpl : public D3D12VideoDecoderWrapper {
+         video_decoder_heap_(std::move(video_decoder_heap)),
+         reference_frame_list_(std::move(video_decoder_heap)),
+         fence_(std::move(fence)),
+-        tasks_(max_decode_requests) {
++        tasks_(max_decode_requests),
++        use_persistent_bitstream_map_(use_persistent_bitstream_map) {
+     input_stream_arguments_.pHeap = video_decoder_heap_.Get();
+   }
+ 
+-  ~D3D12VideoDecoderWrapperImpl() override = default;
++  ~D3D12VideoDecoderWrapperImpl() override {
++    // |bitstream_buffer_| may point into a mapping owned by |tasks_|, which is
++    // destroyed before the base class members.
++    bitstream_buffer_.reset();
++  }
+ 
+   std::optional<bool> UseSingleTexture() const override { return true; }
+ 
+@@ -265,6 +272,10 @@ class D3D12VideoDecoderWrapperImpl : public D3D12VideoDecoderWrapper {
+   // The task pool for multiple ongoing decode requests.
+   std::vector<D3D12VideoDecoderTask> tasks_;
+   uint32_t current_task_index_ = 0;
++
++  // Whether each task keeps its bitstream buffer mapped instead of mapping it
++  // per submission.
++  const bool use_persistent_bitstream_map_;
+ };
+ 
+ class ScopedD3D12MemoryBuffer : public ScopedD3DBuffer {
+@@ -304,6 +315,8 @@ class ScopedD3D12MemoryBuffer : public ScopedD3DBuffer {
+ 
+ class ScopedD3D12ResourceBuffer : public ScopedD3DBuffer {
+  public:
++  // Maps the resource for the lifetime of this buffer and unmaps it in
++  // Commit().
+   ScopedD3D12ResourceBuffer(D3D12VideoDecoderWrapperImpl* decoder,
+                             ComD3D12Resource resource,
+                             MediaLog* media_log)
+@@ -319,20 +332,26 @@ class ScopedD3D12ResourceBuffer : public ScopedD3DBuffer {
+         base::span(reinterpret_cast<uint8_t*>(mapped_data),
+                    static_cast<size_t>(resource_->GetDesc().Width)));
+   }
++  // Wraps an already-mapped span whose mapping is owned elsewhere. |resource_|
++  // stays empty and Commit() does not unmap.
++  explicit ScopedD3D12ResourceBuffer(base::span<uint8_t> mapped_data)
++      : ScopedD3DBuffer(mapped_data) {}
+   ~ScopedD3D12ResourceBuffer() override { ScopedD3D12ResourceBuffer::Commit(); }
+ 
+   ScopedD3D12ResourceBuffer(ScopedD3D12ResourceBuffer&) = delete;
+   ScopedD3D12ResourceBuffer& operator=(ScopedD3D12ResourceBuffer&) = delete;
+ 
+-  bool Commit() override { return Commit(resource_->GetDesc().Width); }
++  bool Commit() override { return Commit(data_.size()); }
+ 
+   bool Commit(uint32_t written_size) override {
+     if (data_.empty()) {
+       return false;
+     }
+     CHECK_LE(written_size, data_.size());
+-    D3D12_RANGE range{0, written_size};
+-    resource_->Unmap(0, &range);
++    if (resource_) {
++      D3D12_RANGE range{0, written_size};
++      resource_->Unmap(0, &range);
++    }
+     data_ = base::span<uint8_t>();
+     return true;
+   }
+@@ -381,6 +400,16 @@ std::unique_ptr<ScopedD3DBuffer> D3D12VideoDecoderWrapperImpl::GetBuffer(
+           .Offset = 0,
+           .Size = 0,  // Will be correctly populated in SubmitSlice().
+       };
++      if (use_persistent_bitstream_map_) {
++        base::span<uint8_t> mapped_data = task.GetBitstreamBufferMappedData();
++        if (mapped_data.empty()) {
++          MEDIA_LOG(ERROR, media_log_)
++              << "Failed to map the compressed bitstream buffer";
++          return std::make_unique<ScopedD3D12MemoryBuffer>(
++              this, D3D12_VIDEO_DECODE_ARGUMENT_TYPE{}, base::span<uint8_t>{});
++        }
++        return std::make_unique<ScopedD3D12ResourceBuffer>(mapped_data);
++      }
+       return std::make_unique<ScopedD3D12ResourceBuffer>(this, bitstream_buffer,
+                                                          media_log_.get());
+   }
+@@ -396,7 +425,8 @@ std::unique_ptr<D3D12VideoDecoderWrapper> D3D12VideoDecoderWrapper::Create(
+     VideoDecoderConfig config,
+     uint8_t bit_depth,
+     VideoChromaSampling chroma_sampling,
+-    int max_decode_requests) {
++    int max_decode_requests,
++    const gpu::GpuDriverBugWorkarounds& gpu_workarounds) {
+   GUID guid =
+       GetD3D12VideoDecodeGUID(config.profile(), bit_depth, chroma_sampling);
+   DXGI_FORMAT decode_format = GetOutputDXGIFormat(bit_depth, chroma_sampling);
+@@ -479,7 +509,8 @@ std::unique_ptr<D3D12VideoDecoderWrapper> D3D12VideoDecoderWrapper::Create(
+   return std::make_unique<D3D12VideoDecoderWrapperImpl>(
+       media_log, std::move(device), std::move(command_queue),
+       std::move(video_device), std::move(video_decoder),
+-      std::move(video_decoder_heap), std::move(fence), max_decode_requests);
++      std::move(video_decoder_heap), std::move(fence), max_decode_requests,
++      gpu_workarounds.d3d12_persistent_upload_buffer_map);
+ }
+ 
+ D3D12VideoDecoderWrapper::D3D12VideoDecoderWrapper(MediaLog* media_log)
+diff --git a/media/gpu/windows/d3d12_video_decoder_wrapper.h b/media/gpu/windows/d3d12_video_decoder_wrapper.h
+index a300d1b093b76f0fa9a2213610ed67ded05ab80d..46a23c1ec155b95b7952c0ff740d9669d9f67f7a 100644
+--- a/media/gpu/windows/d3d12_video_decoder_wrapper.h
++++ b/media/gpu/windows/d3d12_video_decoder_wrapper.h
+@@ -12,6 +12,10 @@
+ #include "media/gpu/windows/d3d_com_defs.h"
+ #include "media/gpu/windows/d3d_video_decoder_wrapper.h"
+ 
++namespace gpu {
++class GpuDriverBugWorkarounds;
++}  // namespace gpu
++
+ namespace media {
+ 
+ // A wrapper class for API calls around ID3D12VideoDecoder.
+@@ -23,7 +27,8 @@ class D3D12VideoDecoderWrapper : public D3DVideoDecoderWrapper {
+       VideoDecoderConfig config,
+       uint8_t bit_depth,
+       VideoChromaSampling chroma_sampling,
+-      int max_decode_requests);
++      int max_decode_requests,
++      const gpu::GpuDriverBugWorkarounds& gpu_workarounds);
+ 
+  protected:
+   explicit D3D12VideoDecoderWrapper(MediaLog* media_log);
+diff --git a/media/gpu/windows/d3d12_video_encode_accelerator.cc b/media/gpu/windows/d3d12_video_encode_accelerator.cc
+index 738b0c021eaaf58115f5747e4192229e73ce0ea3..357ddd4a05aa1674525a3b37dcc88ad3d3ffff71 100644
+--- a/media/gpu/windows/d3d12_video_encode_accelerator.cc
++++ b/media/gpu/windows/d3d12_video_encode_accelerator.cc
+@@ -12,6 +12,7 @@
+ 
+ #include "base/bits.h"
+ #include "base/check_is_test.h"
++#include "base/containers/span.h"
+ #include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/no_destructor.h"
+@@ -38,6 +39,7 @@
+ #include "media/gpu/command_buffer_helper.h"
+ #include "media/gpu/gpu_video_encode_accelerator_helpers.h"
+ #include "media/gpu/macros.h"
++#include "media/gpu/windows/d3d12_helpers.h"
+ #include "media/gpu/windows/d3d12_video_encode_av1_delegate.h"
+ #include "media/gpu/windows/d3d12_video_encode_delegate.h"
+ #include "media/gpu/windows/d3d12_video_encode_h264_delegate.h"
+@@ -462,6 +464,8 @@ D3D12VideoEncodeAccelerator::D3D12VideoEncodeAccelerator(
+           {base::MayBlock(), base::TaskPriority::USER_VISIBLE})),
+       encoder_factory_(
+           std::make_unique<VideoEncodeDelegateFactory>(gpu_workarounds)),
++      use_persistent_upload_buffer_map_(
++          gpu_workarounds.d3d12_persistent_upload_buffer_map),
+       // VCM on Windows allocates 10 slots for MappableSI frames. Typically 3 of
+       // them are being actively used. Set cache size to 5 to leave some room
+       // for frames in the rendering and encoding pipelines.
+@@ -879,6 +883,12 @@ bool D3D12VideoEncodeAccelerator::EnsureUploadBuffer(uint64_t size) {
+       upload_buffer_->GetDesc().Width >= upload_buffer_desc.Width) {
+     return true;
+   }
++  // Wait for the GPU to finish copying from the buffer being replaced before
++  // unmapping it.
++  if (upload_buffer_map_) {
++    copy_command_queue_->WaitSync();
++    upload_buffer_map_.reset();
++  }
+   HRESULT hr = device_->CreateCommittedResource(
+       &D3D12HeapProperties::kUpload, D3D12_HEAP_FLAG_NONE, &upload_buffer_desc,
+       D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+@@ -891,6 +901,17 @@ bool D3D12VideoEncodeAccelerator::EnsureUploadBuffer(uint64_t size) {
+       "D3D12VEA upload_buffer_ %dx%d", config_.input_visible_size.width(),
+       config_.input_visible_size.height()));
+   CHECK_EQ(upload_buffer_->SetName(debug_name.c_str()), S_OK);
++  // Map once and keep the buffer mapped for its lifetime if the persistent
++  // mapping is required.
++  if (use_persistent_upload_buffer_map_) {
++    auto map = std::make_unique<ScopedD3D12PersistentResourceMap>();
++    if (!map->Map(upload_buffer_.Get())) {
++      LOG(ERROR) << "Failed to map upload_buffer";
++      upload_buffer_.Reset();
++      return false;
++    }
++    upload_buffer_map_ = std::move(map);
++  }
+   return true;
+ }
+ 
+@@ -910,25 +931,29 @@ bool D3D12VideoEncodeAccelerator::UploadBiPlanarVideoFrame(
+     return false;
+   }
+ 
+-  {
+-    ScopedD3D12ResourceMap map;
+-    if (!map.Map(upload_buffer_.Get())) {
++  base::span<uint8_t> upload_data;
++  ScopedD3D12ResourceMap per_frame_map;
++  if (use_persistent_upload_buffer_map_) {
++    CHECK(upload_buffer_map_);
++    upload_data = upload_buffer_map_->data();
++  } else {
++    if (!per_frame_map.Map(upload_buffer_.Get())) {
+       LOG(ERROR) << "Failed to map upload_buffer";
+       return false;
+     }
+-    scoped_refptr<VideoFrame> upload_frame = VideoFrame::WrapExternalYuvData(
+-        pixel_format, config_.input_visible_size,
+-        gfx::Rect(config_.input_visible_size), config_.input_visible_size,
+-        base::checked_cast<int>(layout.y_pitch),
+-        base::checked_cast<int>(layout.uv_pitch),
+-        map.data().first(layout.uv_offset),
+-        map.data().subspan(layout.uv_offset), frame.timestamp());
+-    EncoderStatus result =
+-        frame_converter_.ConvertAndScale(frame, *upload_frame);
+-    if (!result.is_ok()) {
+-      LOG(ERROR) << "Failed to ConvertAndScale frame: " << result.message();
+-      return false;
+-    }
++    upload_data = per_frame_map.data();
++  }
++  scoped_refptr<VideoFrame> upload_frame = VideoFrame::WrapExternalYuvData(
++      pixel_format, config_.input_visible_size,
++      gfx::Rect(config_.input_visible_size), config_.input_visible_size,
++      base::checked_cast<int>(layout.y_pitch),
++      base::checked_cast<int>(layout.uv_pitch),
++      upload_data.first(layout.uv_offset),
++      upload_data.subspan(layout.uv_offset), frame.timestamp());
++  EncoderStatus result = frame_converter_.ConvertAndScale(frame, *upload_frame);
++  if (!result.is_ok()) {
++    LOG(ERROR) << "Failed to ConvertAndScale frame: " << result.message();
++    return false;
+   }
+ 
+   if (!copy_command_queue_->CopyBufferToBiPlanarTexture(
+@@ -1007,17 +1032,22 @@ bool D3D12VideoEncodeAccelerator::UploadPackedVideoFrame(
+     pack_source_frame = packing_source_frame_.get();
+   }
+ 
+-  {
+-    ScopedD3D12ResourceMap map;
+-    if (!map.Map(upload_buffer_.Get())) {
++  base::span<uint8_t> upload_data;
++  ScopedD3D12ResourceMap per_frame_map;
++  if (use_persistent_upload_buffer_map_) {
++    CHECK(upload_buffer_map_);
++    upload_data = upload_buffer_map_->data();
++  } else {
++    if (!per_frame_map.Map(upload_buffer_.Get())) {
+       LOG(ERROR) << "Failed to map upload_buffer";
+       return false;
+     }
+-    if (!packed_dxgi_packer_.Pack(*pack_source_frame, dxgi_format, map.data(),
+-                                  row_pitch)) {
+-      LOG(ERROR) << "Failed to pack frame into the encoder input format";
+-      return false;
+-    }
++    upload_data = per_frame_map.data();
++  }
++  if (!packed_dxgi_packer_.Pack(*pack_source_frame, dxgi_format, upload_data,
++                                row_pitch)) {
++    LOG(ERROR) << "Failed to pack frame into the encoder input format";
++    return false;
+   }
+ 
+   if (!copy_command_queue_->CopyTextureRegion(
+diff --git a/media/gpu/windows/d3d12_video_encode_accelerator.h b/media/gpu/windows/d3d12_video_encode_accelerator.h
+index 2dba5d10360d68473c40fac45cdac22523c6b0a4..71eaf3a60513573aeb0fc72af470c124c2b82e09 100644
+--- a/media/gpu/windows/d3d12_video_encode_accelerator.h
++++ b/media/gpu/windows/d3d12_video_encode_accelerator.h
+@@ -12,6 +12,7 @@
+ #include <wrl.h>
+ 
+ #include <atomic>
++#include <memory>
+ #include <vector>
+ 
+ #include "base/containers/circular_deque.h"
+@@ -36,6 +37,7 @@
+ namespace media {
+ 
+ class CommandBufferHelper;
++class ScopedD3D12PersistentResourceMap;
+ class VEAEncodingLatencyMetricsHelper;
+ 
+ // The upload buffer layout for the bi-planar path, computed in bytes: the
+@@ -273,6 +275,12 @@ class MEDIA_GPU_EXPORT D3D12VideoEncodeAccelerator
+   // shared memory.
+   Microsoft::WRL::ComPtr<ID3D12Resource> upload_buffer_
+       GUARDED_BY_CONTEXT(encoder_sequence_checker_);
++  // Keeps |upload_buffer_| mapped until it is replaced or destroyed, when the
++  // d3d12_persistent_upload_buffer_map workaround is enabled. Otherwise the
++  // upload functions map it per frame.
++  std::unique_ptr<ScopedD3D12PersistentResourceMap> upload_buffer_map_
++      GUARDED_BY_CONTEXT(encoder_sequence_checker_);
++  const bool use_persistent_upload_buffer_map_;
+   Microsoft::WRL::ComPtr<ID3D12Resource> input_texture_
+       GUARDED_BY_CONTEXT(encoder_sequence_checker_);
+ 
+diff --git a/media/gpu/windows/d3d_video_decoder.cc b/media/gpu/windows/d3d_video_decoder.cc
+index d587cf1d619425fc6ca19ed54ee9f31eeb6a398e..03e5fe8a0d0f3d1225bb1a657408e137bf3b9191 100644
+--- a/media/gpu/windows/d3d_video_decoder.cc
++++ b/media/gpu/windows/d3d_video_decoder.cc
+@@ -245,7 +245,8 @@ bool D3DVideoDecoder::RecreateDecoderWrapper() {
+ 
+   auto video_decoder_wrapper_result = backend_->CreateVideoDecoderWrapper(
+       get_d3d_device_cb_, decoder_configurator.get(), config_, bit_depth,
+-      chroma_sampling_, GetMaxDecodeRequests(), media_log_.get());
++      chroma_sampling_, GetMaxDecodeRequests(), gpu_workarounds_,
++      media_log_.get());
+   if (!video_decoder_wrapper_result.has_value()) {
+     NotifyError(std::move(video_decoder_wrapper_result).error().AddHere());
+     return false;
+diff --git a/media/gpu/windows/d3d_video_decoder_backend.h b/media/gpu/windows/d3d_video_decoder_backend.h
+index a6d102e85fb60b0c889eaff8b1214e6ed111fa63..c28665e3839f99d2b5e271a06d9944d66822b29a 100644
+--- a/media/gpu/windows/d3d_video_decoder_backend.h
++++ b/media/gpu/windows/d3d_video_decoder_backend.h
+@@ -87,6 +87,7 @@ class D3DVideoDecoderBackend {
+                             uint8_t bit_depth,
+                             VideoChromaSampling chroma_sampling,
+                             int max_decode_requests,
++                            const gpu::GpuDriverBugWorkarounds& gpu_workarounds,
+                             MediaLog* media_log) = 0;
+ 
+   virtual std::unique_ptr<Texture2DWrapper> CreateOutputTextureWrapper(

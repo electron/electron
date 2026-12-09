@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Kron <kron@chromium.org>
+Date: Fri, 4 Dec 2026 05:12:15 -0800
+Subject: [M156] Check WebMediaPlayerMS validity during frame copy operations
+
+Original change's description:
+> Check WebMediaPlayerMS validity during frame copy operations
+>
+> In WebMediaPlayerMSCompositor, copying a video frame backed by a
+> shared image queries the shared main-thread context provider.
+> Establishing or accessing this context provider can synchronously
+> process pending tasks on the main thread that trigger the teardown of
+> the associated WebMediaPlayerMS instance.
+>
+> To ensure safe object lifecycle handling, CopyFrame() now receives a
+> base::WeakPtr<WebMediaPlayerMS> instead of a raw renderer pointer.
+> The function verifies that the player remains valid after retrieving
+> the context provider, returning early and skipping frame replacement
+> if the player has been reset.
+>
+> Bug: 580847195
+> Change-Id: I5494ce22ec986f0f78da827ffcfd972eeacf38bd
+> Fixed: 580847195
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8801755
+> Reviewed-by: Guido Urdaneta <guidou@chromium.org>
+> Commit-Queue: Johannes Kron <kron@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1743112}
+
+(cherry picked from commit 98bfc32342722aa47adf797becc828664da95e33)
+
+Bug: 585801120,580847195,580847195
+Change-Id: I5494ce22ec986f0f78da827ffcfd972eeacf38bd
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896763
+Reviewed-by: Guido Urdaneta <guidou@chromium.org>
+Commit-Queue: Johannes Kron <kron@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2582}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (45-x-y): Applied as upstream. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8828835, https://chromium-review.googlesource.com/c/chromium/src/+/8830788, https://chromium-review.googlesource.com/c/chromium/src/+/8846341, https://chromium-review.googlesource.com/c/chromium/src/+/8895048.
+
+diff --git a/third_party/blink/renderer/modules/mediastream/web_media_player_ms_compositor.cc b/third_party/blink/renderer/modules/mediastream/web_media_player_ms_compositor.cc
+index 86674e5e626a620319d3de0f7e91a192a4c4fdb0..ccb5bcdf48ac2d50aec59a96784c460ea0e0c67c 100644
+--- a/third_party/blink/renderer/modules/mediastream/web_media_player_ms_compositor.cc
++++ b/third_party/blink/renderer/modules/mediastream/web_media_player_ms_compositor.cc
+@@ -62,7 +62,7 @@ enum class ReasonToClearRenderBuffer {
+ // This function copies |frame| to a new I420 or YV12A media::VideoFrame.
+ scoped_refptr<media::VideoFrame> CopyFrame(
+     scoped_refptr<media::VideoFrame> frame,
+-    media::PaintCanvasVideoRenderer* video_renderer) {
++    base::WeakPtr<WebMediaPlayerMS> player) {
+   scoped_refptr<media::VideoFrame> new_frame;
+   if (frame->HasSharedImage()) {
+     DCHECK(frame->format() == media::PIXEL_FORMAT_ARGB ||
+@@ -72,6 +72,12 @@ scoped_refptr<media::VideoFrame> CopyFrame(
+            frame->format() == media::PIXEL_FORMAT_I420 ||
+            frame->format() == media::PIXEL_FORMAT_NV12);
+     auto provider = Platform::Current()->SharedMainThreadContextProvider();
++    // Creating or accessing the shared main thread context provider can
++    // synchronously flush pending GPU channel callbacks, which may trigger
++    // garbage collection and shut down `player`.
++    if (!player) {
++      return nullptr;
++    }
+     if (!provider) {
+       // Return a black frame (yuv = {0, 0x80, 0x80}).
+       return media::VideoFrame::CreateColorFrame(
+@@ -84,7 +90,8 @@ scoped_refptr<media::VideoFrame> CopyFrame(
+     cc::SkiaPaintCanvas paint_canvas(bitmap);
+ 
+     DCHECK(provider->RasterInterface());
+-    video_renderer->Copy(frame.get(), &paint_canvas, provider.get());
++    player->GetPaintCanvasVideoRenderer()->Copy(frame.get(), &paint_canvas,
++                                                provider.get());
+ 
+     bitmap.setImmutable();
+     new_frame =
+@@ -1064,7 +1071,15 @@ void WebMediaPlayerMSCompositor::ReplaceCurrentFrameWithACopy() {
+   // there might be a finite number of available buffers. E.g, video that
+   // originates from a video camera, HW decoded frames.
+   scoped_refptr<media::VideoFrame> copied_frame =
+-      CopyFrame(current_frame_ref, player_->GetPaintCanvasVideoRenderer());
++      CopyFrame(current_frame_ref, player_);
++  if (!copied_frame) {
++    // Pending GPU channel callbacks flushed while `CopyFrame()` accesses the
++    // context provider may trigger garbage collection and run
++    // `WebMediaPlayerMS::Shutdown()`, which posts `this` for deletion on
++    // another thread. Do not access any members of `this` when `copied_frame`
++    // is null.
++    return;
++  }
+   // Copying frame can take time, so only set the copied frame if
+   // |current_frame_| hasn't been changed.
+   {
+diff --git a/third_party/blink/renderer/modules/mediastream/web_media_player_ms_test.cc b/third_party/blink/renderer/modules/mediastream/web_media_player_ms_test.cc
+index 4cb9f36a0457a2d62cbd036c3ef7b77ea09153a2..3f34b39d23ee9a4a67d505ce3a86da0cbd48bebe 100644
+--- a/third_party/blink/renderer/modules/mediastream/web_media_player_ms_test.cc
++++ b/third_party/blink/renderer/modules/mediastream/web_media_player_ms_test.cc
+@@ -18,6 +18,7 @@
+ #include "base/run_loop.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "base/test/bind.h"
+ #include "base/test/gmock_callback_support.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+@@ -41,6 +42,7 @@
+ #include "third_party/blink/renderer/platform/media/media_player_client.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
+ #include "third_party/blink/renderer/platform/testing/task_environment.h"
++#include "third_party/blink/renderer/platform/testing/testing_platform_support.h"
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+@@ -543,8 +545,10 @@ class WebMediaPlayerMSTest
+     submitter_ptr_ = submitter_.get();
+   }
+   ~WebMediaPlayerMSTest() override {
+-    player_->Shutdown();
+-    player_.reset();
++    if (player_) {
++      player_->Shutdown();
++      player_.reset();
++    }
+     base::RunLoop().RunUntilIdle();
+   }
+ 
+@@ -1707,6 +1711,61 @@ TEST_P(WebMediaPlayerMSTest, OnContextLost) {
+   EXPECT_NE(gpu_frame, compositor_->GetCurrentFrame());
+ }
+ 
++TEST_P(WebMediaPlayerMSTest,
++       ReplaceCurrentFrameWithACopyHandlesPlayerShutdownDuringCopy) {
++  class ContextProviderTestingPlatform : public TestingPlatformSupport {
++   public:
++    explicit ContextProviderTestingPlatform(base::OnceClosure on_query)
++        : on_query_(std::move(on_query)) {}
++
++    scoped_refptr<viz::RasterContextProvider> SharedMainThreadContextProvider()
++        override {
++      std::move(on_query_).Run();
++      return nullptr;
++    }
++
++   private:
++    base::OnceClosure on_query_;
++  };
++
++  InitializeWebMediaPlayerMS();
++  LoadAndGetFrameProvider(false);
++
++  const gfx::Size frame_size(320, 240);
++  auto shared_image = test_sii_->CreateSharedImage(
++      {viz::MultiPlaneFormat::kNV12, frame_size, gfx::ColorSpace(),
++       gpu::SharedImageUsageSet(gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY |
++                                gpu::SHARED_IMAGE_USAGE_DISPLAY_READ),
++       "WebMediaPlayerMSTest"},
++      gpu::kNullSurfaceHandle, gfx::BufferUsage::GPU_READ);
++  auto gpu_frame = media::VideoFrame::WrapMappableSharedImage(
++      std::move(shared_image), test_sii_->GenVerifiedSyncToken(),
++      base::NullCallback(), gfx::Rect(frame_size), frame_size,
++      base::TimeDelta());
++
++  compositor_->SetVideoFrameProviderClient(submitter_ptr_);
++  compositor_->EnqueueFrame(std::move(gpu_frame), /*is_copy=*/false);
++  RunCompositorTaskRunner();
++
++  bool compositor_destroyed = false;
++  ScopedTestingPlatformSupport<ContextProviderTestingPlatform,
++                               base::OnceClosure>
++      platform(base::BindLambdaForTesting([&]() {
++        base::RunLoop destroy_loop;
++        EXPECT_CALL(*submitter_ptr_, StopUsingProvider()).WillOnce([&]() {
++          compositor_destroyed = true;
++          destroy_loop.Quit();
++        });
++        compositor_ = nullptr;
++        player_->Shutdown();
++        player_.reset();
++        destroy_loop.Run();
++      }));
++
++  compositor_->ReplaceCurrentFrameWithACopy();
++  EXPECT_TRUE(compositor_destroyed);
++}
++
+ TEST_P(WebMediaPlayerMSTest, VolumeMultiplierAdjustsOutputVolume) {
+   InitializeWebMediaPlayerMS();
+   is_audio_element_ = true;

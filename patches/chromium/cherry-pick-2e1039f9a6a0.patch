@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brandon Jones <bajones@chromium.org>
+Date: Tue, 27 Oct 2026 18:16:38 -0700
+Subject: WebXR: Always force layer shared images to clear
+
+When WebXR layers are created the developer can request that they
+not be cleared every frame with the `clearOnAccess` init arg. This
+doesn't work for layers backed by a shared image, though, since we
+don't know currently if the shared images are recycled and have
+been cleared at least once previously. As such, force layers that
+use a shared image to always clear until we can track their cleared
+state better.
+
+Fixed: 578048203
+Change-Id: I470c27b43cffbd9a7ad0eb7d88a14cc75e7f4532
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8668181
+Auto-Submit: Brandon Jones <bajones@chromium.org>
+Reviewed-by: Brian Sheedy <bsheedy@chromium.org>
+Commit-Queue: Brian Sheedy <bsheedy@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1728733}
+
+Electron adaptation notes (45-x-y): Applied from the main CL rather than the pending M156 rebase (8743494), whose auto-generated content contains unresolved diff3 conflict markers. The chrome/browser/vr/webxr_vr_layers_browser_test.cc hunk (a new ENABLE_CARDBOARD browser test) was dropped because 45-x-y has neither the cardboard test block nor the WebGPU projection-layer tests it is inserted next to; the xr_webgl_binding.cc fix and the test HTML change apply as upstream. Note: upstream reverted this change on main in 8667150 because of an Android-only WebXR layers test failure; the M156 merge requests for both the fix (8743494) and its revert (8740043) are still pending. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8682610, https://chromium-review.googlesource.com/c/chromium/src/+/8684827, https://chromium-review.googlesource.com/c/chromium/src/+/8743494.
+
+diff --git a/chrome/test/data/xr/e2e_test_files/html/test_openxr_projection_layer.html b/chrome/test/data/xr/e2e_test_files/html/test_openxr_projection_layer.html
+index cfed9d55ac1e4a112b92607153ee921d7efc0851..f65766fdc7078cff560654b7668917c8dd8f894e 100644
+--- a/chrome/test/data/xr/e2e_test_files/html/test_openxr_projection_layer.html
++++ b/chrome/test/data/xr/e2e_test_files/html/test_openxr_projection_layer.html
+@@ -42,28 +42,67 @@ Tests WebXR projection layer without 'layers' feature enabled.
+         assert_equals(gl.getError(), gl.NO_ERROR, "fillColor - finish");
+       }
+ 
++      function verifyCleared(gl, subImage) {
++        gl.framebufferTexture2D(
++            gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D,
++            subImage.colorTexture, 0);
++        assert_equals(
++            gl.getError(), gl.NO_ERROR,
++            "verifyCleared - framebufferTexture2D");
++        assert_equals(
++            gl.checkFramebufferStatus(gl.FRAMEBUFFER),
++            gl.FRAMEBUFFER_COMPLETE,
++            "verifyCleared - checkFramebufferStatus");
++        const pixel = new Uint8Array([255, 255, 255, 255]);
++        gl.readPixels(
++            subImage.viewport.x, subImage.viewport.y, 1, 1, gl.RGBA,
++            gl.UNSIGNED_BYTE, pixel);
++        assert_equals(gl.getError(), gl.NO_ERROR, "verifyCleared - readPixels");
++        assert_array_equals(
++            pixel, [0, 0, 0, 0],
++            `Texture should be cleared on frame ${frameCount}`);
++      }
++
+       onSessionStartedCallback = function(session) {
+         gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+       };
+ 
+       updateRenderStateCallback = function(session, gl) {
+         glBinding = new XRWebGLBinding(session, gl);
+-        projectionLayer = glBinding.createProjectionLayer(
+-            {textureType: 'texture', depthFormat: 0 /*GL_NONE*/});
++        projectionLayer = glBinding.createProjectionLayer({
++          textureType: 'texture',
++          depthFormat: 0 /*GL_NONE*/,
++          clearOnAccess: false,
++        });
+         session.updateRenderState({ layers: [projectionLayer] });
+       };
+ 
+       onImmersiveXRFrameCallback = function(session, frame, gl) {
+-        if (++frameCount === 3) {
+-          done();
+-        }
++        ++frameCount;
+ 
+         const pose = frame.getViewerPose(
+             sessionInfos[getSessionType(session)].currentRefSpace);
+         for (const view of pose.views) {
+           let subImage = glBinding.getViewSubImage(projectionLayer, view);
++          verifyCleared(gl, subImage);
+           fillColor(gl, subImage, [1.0, 0.0, 0.0, 1.0]);  // Red
+         }
++
++        if (frameCount === 4) {
++          // After cycling through the 3 swapchain buffers and verifying a
++          // recycled buffer on frame 4, switch to a newly created projection
++          // layer with clearOnAccess: false to verify that its buffers are
++          // also cleared on first access (even when backed by shared buffers
++          // previously drawn to by the first layer).
++          projectionLayer = glBinding.createProjectionLayer({
++            textureType: 'texture',
++            depthFormat: 0 /*GL_NONE*/,
++            clearOnAccess: false,
++          });
++          session.updateRenderState({ layers: [projectionLayer] });
++        } else if (frameCount === 7) {
++          done();
++        }
+       };
+     </script>
+   </body>
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc b/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
+index 3bff61bec3a85af387bed6d46a1ae50faceed7f4..c18d359c8ff13e97cbd91ddf1dbb0497d8ec4783 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
+@@ -143,7 +143,14 @@ XRWebGLSwapChain* XRWebGLBinding::CreateColorSwapchain(
+ 
+   if (drawing_into_shared_buffer) {
+     // The shared image swapchain supports texture array directly.
+-    color_desc.clear_on_access = clear_on_access;
++
++    // clear_on_access is forced on even in cases where clear_on_access was
++    // requested to be false by the page. (This is a hint that can be safely
++    // ignored.) This is because we don't have any guarantee that the shared
++    // image backing the swapchain will have been cleared at least once.
++    // TODO (https://crbug.com/578048203): Keep track of recycled shared images
++    // and don't re-clear them unnecessarily.
++    color_desc.clear_on_access = true;
+     color_desc.is_texture_array = is_texture_array;
+     color_desc.layers = layers;
+     return MakeGarbageCollected<XRWebGLSharedImageSwapChain>(

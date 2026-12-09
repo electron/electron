@@ -1,0 +1,1070 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matt Reynolds <mattreynolds@google.com>
+Date: Tue, 1 Dec 2026 10:51:56 -0800
+Subject: Resize large images before passing to barcode detector
+
+Adds a base::Feature kBarcodeDetectorDownscaleOversizedImages
+to enable resizing of images in the renderer before passing
+them to the barcode detection service.
+
+Bug: 589462384
+Change-Id: Id2c925484bb5a110eca9defc7e6f68abed074344
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8860631
+Reviewed-by: Alvin Ji <alvinji@chromium.org>
+Commit-Queue: Matt Reynolds <mattreynolds@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1759084}
+
+Electron adaptation notes (45-x-y): Applied as upstream. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8891207, https://chromium-review.googlesource.com/c/chromium/src/+/8893925, https://chromium-review.googlesource.com/c/chromium/src/+/8894925.
+
+diff --git a/services/shape_detection/android/java/src/org/chromium/shape_detection/BarcodeDetectionImpl.java b/services/shape_detection/android/java/src/org/chromium/shape_detection/BarcodeDetectionImpl.java
+index e4e6825c5fccdd05134c7f2bf3649e588a60adbf..a8f575f5d968b2dbab243a874cae3980432b2413 100644
+--- a/services/shape_detection/android/java/src/org/chromium/shape_detection/BarcodeDetectionImpl.java
++++ b/services/shape_detection/android/java/src/org/chromium/shape_detection/BarcodeDetectionImpl.java
+@@ -32,8 +32,13 @@ public class BarcodeDetectionImpl implements BarcodeDetection {
+     private static final String TAG = "BarcodeDetectionImpl";
+ 
+     // Minimum and maximum image dimensions supported for barcode detection.
++    // LINT.IfChange(BarcodeImageDimensions)
+     @VisibleForTesting static final int MIN_IMAGE_DIMENSION = 4;
+     @VisibleForTesting static final int MAX_IMAGE_DIMENSION = 2048;
++    // LINT.ThenChange(
++    // //third_party/blink/renderer/modules/shapedetection/barcode_detector.cc:BarcodeImageDimensions,
++    // //services/shape_detection/barcode_detection_impl_chrome.cc:BarcodeImageDimensions
++    // )
+ 
+     private final Detector<Barcode> mBarcodeDetector;
+ 
+diff --git a/services/shape_detection/barcode_detection_impl_chrome.cc b/services/shape_detection/barcode_detection_impl_chrome.cc
+index 9492ac8dcc639244aa55b05472f7bab7a9f50fea..49d2733f5033e93d83b76edb8d8030a0b535304f 100644
+--- a/services/shape_detection/barcode_detection_impl_chrome.cc
++++ b/services/shape_detection/barcode_detection_impl_chrome.cc
+@@ -25,8 +25,13 @@ namespace shape_detection {
+ namespace {
+ 
+ // Minimum and maximum image dimensions supported for barcode detection.
++// LINT.IfChange(BarcodeImageDimensions)
+ constexpr int kMinImageDimension = 4;
+ constexpr int kMaxImageDimension = 2048;
++// LINT.ThenChange(
++//     //third_party/blink/renderer/modules/shapedetection/barcode_detector.cc:BarcodeImageDimensions,
++//     //services/shape_detection/android/java/src/org/chromium/shape_detection/BarcodeDetectionImpl.java:BarcodeImageDimensions
++// )
+ 
+ gfx::RectF CornerPointsToBoundingBox(
+     base::span<const ChromePointF>& corner_points) {
+diff --git a/third_party/blink/renderer/modules/BUILD.gn b/third_party/blink/renderer/modules/BUILD.gn
+index 1a17cf8c0d2bba8c4ddc21d6adc31a6ff4ce75bf..c499503d77a18b1477fcd3ff7ad67ec138c8bc90 100644
+--- a/third_party/blink/renderer/modules/BUILD.gn
++++ b/third_party/blink/renderer/modules/BUILD.gn
+@@ -776,6 +776,7 @@ source_set("unit_tests") {
+     "//third_party/blink/renderer/modules/ml:unit_tests",
+     "//third_party/blink/renderer/modules/peerconnection:test_support",
+     "//third_party/blink/renderer/modules/permissions:unit_tests",
++    "//third_party/blink/renderer/modules/shapedetection:unit_tests",
+     "//third_party/blink/renderer/modules/spell_check_custom_dictionary:unit_tests",
+     "//third_party/blink/renderer/modules/storage:unit_tests",
+     "//third_party/blink/renderer/modules/storage_access:unit_tests",
+diff --git a/third_party/blink/renderer/modules/shapedetection/BUILD.gn b/third_party/blink/renderer/modules/shapedetection/BUILD.gn
+index ee343ad7eae237f560330d722cdf340968bad83c..bcda9571982390e612e3fd351bb84634c0e602d7 100644
+--- a/third_party/blink/renderer/modules/shapedetection/BUILD.gn
++++ b/third_party/blink/renderer/modules/shapedetection/BUILD.gn
+@@ -20,5 +20,33 @@ blink_modules_sources("shapedetection") {
+     "//services/shape_detection/public/mojom:mojom_blink",
+     "//skia/public/mojom",
+   ]
+-  deps = [ "//third_party/blink/renderer/modules/canvas" ]
++  deps = [
++    "//skia",
++    "//third_party/blink/renderer/modules/canvas",
++  ]
++}
++
++source_set("unit_tests") {
++  testonly = true
++  sources = [ "barcode_detector_unittest.cc" ]
++
++  configs += [
++    "//third_party/blink/renderer:config",
++    "//third_party/blink/renderer:inside_blink",
++    "//third_party/blink/renderer/core:blink_core_pch",
++  ]
++
++  deps = [
++    "//base/test:test_support",
++    "//services/shape_detection/public/mojom:mojom_blink",
++    "//skia",
++    "//testing/gmock",
++    "//testing/gtest",
++    "//third_party/blink/renderer/controller:blink_bindings_test_sources",
++    "//third_party/blink/renderer/core:unit_test_support",
++    "//third_party/blink/renderer/modules",
++    "//third_party/blink/renderer/platform",
++    "//third_party/blink/renderer/platform:test_support",
++    "//third_party/blink/renderer/platform/wtf",
++  ]
+ }
+diff --git a/third_party/blink/renderer/modules/shapedetection/barcode_detector.cc b/third_party/blink/renderer/modules/shapedetection/barcode_detector.cc
+index e68abe65794ccad28ab09f9bc78af054f48a7e7f..c78131928b14571c01eddc68a9ce04f2dda88820 100644
+--- a/third_party/blink/renderer/modules/shapedetection/barcode_detector.cc
++++ b/third_party/blink/renderer/modules/shapedetection/barcode_detector.cc
+@@ -4,8 +4,17 @@
+ 
+ #include "third_party/blink/renderer/modules/shapedetection/barcode_detector.h"
+ 
++#include <algorithm>
++#include <cmath>
+ #include <utility>
+ 
++#include "base/location.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/task/single_thread_task_runner.h"
++#include "build/build_config.h"
++#include "skia/ext/image_operations.h"
++#include "third_party/blink/public/platform/task_type.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_throw_dom_exception.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_barcode_detector_options.h"
+@@ -14,16 +23,60 @@
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/geometry/dom_rect.h"
++#include "third_party/blink/renderer/core/inspector/console_message.h"
+ #include "third_party/blink/renderer/core/workers/worker_thread.h"
+ #include "third_party/blink/renderer/modules/canvas/imagebitmap/image_bitmap_source_util.h"
+ #include "third_party/blink/renderer/modules/shapedetection/barcode_detector_statics.h"
+ #include "third_party/blink/renderer/platform/bindings/enumeration_base.h"
++#include "third_party/blink/renderer/platform/heap/cross_thread_handle.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
++#include "third_party/blink/renderer/platform/scheduler/public/worker_pool.h"
++#include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
++#include "ui/gfx/geometry/rect_f.h"
+ 
+ namespace blink {
+ 
++// When enabled, images larger than kMaxImageDimension are downscaled before
++// passing to the barcode detection service.
++BASE_FEATURE(kBarcodeDetectorDownscaleOversizedImages,
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_WIN)
++             base::FEATURE_ENABLED_BY_DEFAULT
++#else
++             base::FEATURE_DISABLED_BY_DEFAULT
++#endif
++);
++
+ namespace {
+ 
++// Minimum and maximum image dimensions supported by the barcode detection
++// service. Images exceeding `kMaxImageDimension` are downscaled off-thread in
++// the renderer when `kBarcodeDetectorDownscaleOversizedImages` is enabled.
++// LINT.IfChange(BarcodeImageDimensions)
++constexpr int kMinImageDimension = 4;
++constexpr int kMaxImageDimension = 2048;
++// LINT.ThenChange(
++//     //services/shape_detection/barcode_detection_impl_chrome.cc:BarcodeImageDimensions,
++//     //services/shape_detection/android/java/src/org/chromium/shape_detection/BarcodeDetectionImpl.java:BarcodeImageDimensions
++// )
++
++void ResizeBitmapOnBackgroundThread(
++    SkBitmap bitmap,
++    int scaled_width,
++    int scaled_height,
++    scoped_refptr<base::SingleThreadTaskRunner> task_runner,
++    CrossThreadOnceFunction<void(SkBitmap)> done_callback) {
++  // Use Hamming-1 for non-ringing anti-aliased downscaling of barcode edges.
++  SkBitmap resized = skia::ImageOperations::Resize(
++      bitmap, skia::ImageOperations::RESIZE_HAMMING1, scaled_width,
++      scaled_height);
++  resized.setImmutable();
++  PostCrossThreadTask(
++      *task_runner, FROM_HERE,
++      CrossThreadBindOnce(std::move(done_callback), std::move(resized)));
++}
++
+ shape_detection::mojom::blink::BarcodeFormat IdlEnumToBarcodeFormat(
+     V8BarcodeFormat format) {
+   using IdlFormat = V8BarcodeFormat::Enum;
+@@ -168,15 +221,103 @@ ScriptPromise<IDLSequence<DetectedBarcode>> BarcodeDetector::detect(
+                                      "Barcode detection service unavailable.");
+     return promise;
+   }
++
++  const int width = bitmap->width();
++  const int height = bitmap->height();
++  const int max_dimension = std::max(width, height);
++  if (max_dimension > kMaxImageDimension &&
++      base::FeatureList::IsEnabled(kBarcodeDetectorDownscaleOversizedImages)) {
++    const double scale =
++        static_cast<double>(kMaxImageDimension) / max_dimension;
++    const int scaled_width = std::min(
++        kMaxImageDimension, static_cast<int>(std::lround(width * scale)));
++    const int scaled_height = std::min(
++        kMaxImageDimension, static_cast<int>(std::lround(height * scale)));
++    if (scaled_width < kMinImageDimension ||
++        scaled_height < kMinImageDimension) {
++      ExecutionContext::From(script_state)
++          ->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
++              mojom::blink::ConsoleMessageSource::kOther,
++              mojom::blink::ConsoleMessageLevel::kWarning,
++              "BarcodeDetector: skipping image because its downscaled "
++              "dimensions are below the minimum supported size."));
++      resolver->Resolve(HeapVector<Member<DetectedBarcode>>());
++      return promise;
++    }
++
++    const float scale_x = static_cast<float>(width) / scaled_width;
++    const float scale_y = static_cast<float>(height) / scaled_height;
++    if (!bitmap->isImmutable()) {
++      bitmap->setImmutable();
++    }
++    if (!resize_task_runner_) {
++      resize_task_runner_ = worker_pool::CreateSequencedTaskRunner(
++          {base::TaskPriority::USER_VISIBLE,
++           base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN});
++    }
++    scoped_refptr<base::SingleThreadTaskRunner> task_runner =
++        ExecutionContext::From(script_state)
++            ->GetTaskRunner(TaskType::kMiscPlatformAPI);
++    detect_requests_.insert(resolver);
++    PostCrossThreadTask(
++        *resize_task_runner_, FROM_HERE,
++        CrossThreadBindOnce(
++            &ResizeBitmapOnBackgroundThread, std::move(*bitmap), scaled_width,
++            scaled_height, std::move(task_runner),
++            CrossThreadBindOnce(&BarcodeDetector::OnBitmapResized,
++                                MakeUnwrappingCrossThreadHandle(this),
++                                MakeUnwrappingCrossThreadHandle(resolver),
++                                scale_x, scale_y)));
++    return promise;
++  }
++
+   detect_requests_.insert(resolver);
+-  service_->Detect(std::move(*bitmap),
+-                   BindOnce(&BarcodeDetector::OnDetectBarcodes,
+-                            WrapPersistent(this), WrapPersistent(resolver)));
++  service_->Detect(
++      std::move(*bitmap),
++      BindOnce(&BarcodeDetector::OnDetectBarcodes, WrapPersistent(this),
++               WrapPersistent(resolver), /*scale_x=*/1.0f, /*scale_y=*/1.0f));
+   return promise;
+ }
+ 
++void BarcodeDetector::OnBitmapResized(
++    ScriptPromiseResolver<IDLSequence<DetectedBarcode>>* resolver,
++    float scale_x,
++    float scale_y,
++    SkBitmap resized_bitmap) {
++  if (!detect_requests_.Contains(resolver)) {
++    return;
++  }
++  if (!IsInParallelAlgorithmRunnable(resolver->GetExecutionContext(),
++                                     resolver->GetScriptState())) {
++    detect_requests_.erase(resolver);
++    return;
++  }
++  if (resized_bitmap.isNull()) {
++    detect_requests_.erase(resolver);
++    resolver->GetExecutionContext()->AddConsoleMessage(
++        MakeGarbageCollected<ConsoleMessage>(
++            mojom::blink::ConsoleMessageSource::kOther,
++            mojom::blink::ConsoleMessageLevel::kWarning,
++            "BarcodeDetector: failed to resize image; returning no results."));
++    resolver->Resolve(HeapVector<Member<DetectedBarcode>>());
++    return;
++  }
++  if (!service_.is_bound()) {
++    detect_requests_.erase(resolver);
++    resolver->RejectWithDOMException(DOMExceptionCode::kNotSupportedError,
++                                     "Barcode detection service unavailable.");
++    return;
++  }
++  service_->Detect(
++      std::move(resized_bitmap),
++      BindOnce(&BarcodeDetector::OnDetectBarcodes, WrapPersistent(this),
++               WrapPersistent(resolver), scale_x, scale_y));
++}
++
+ void BarcodeDetector::OnDetectBarcodes(
+     ScriptPromiseResolver<IDLSequence<DetectedBarcode>>* resolver,
++    float scale_x,
++    float scale_y,
+     Vector<shape_detection::mojom::blink::BarcodeDetectionResultPtr>
+         barcode_detection_results) {
+   DCHECK(detect_requests_.Contains(resolver));
+@@ -187,15 +328,17 @@ void BarcodeDetector::OnDetectBarcodes(
+     HeapVector<Member<Point2D>> corner_points;
+     for (const auto& corner_point : barcode->corner_points) {
+       Point2D* point = Point2D::Create();
+-      point->setX(corner_point.x());
+-      point->setY(corner_point.y());
++      point->setX(corner_point.x() * scale_x);
++      point->setY(corner_point.y() * scale_y);
+       corner_points.push_back(point);
+     }
+ 
++    gfx::RectF bounding_box = barcode->bounding_box;
++    bounding_box.Scale(scale_x, scale_y);
++
+     DetectedBarcode* detected_barcode = DetectedBarcode::Create();
+     detected_barcode->setRawValue(barcode->raw_value);
+-    detected_barcode->setBoundingBox(
+-        DOMRectReadOnly::FromRectF(barcode->bounding_box));
++    detected_barcode->setBoundingBox(DOMRectReadOnly::FromRectF(bounding_box));
+     detected_barcode->setFormat(BarcodeFormatToEnum(barcode->format));
+     detected_barcode->setCornerPoints(corner_points);
+     detected_barcodes.push_back(detected_barcode);
+diff --git a/third_party/blink/renderer/modules/shapedetection/barcode_detector.h b/third_party/blink/renderer/modules/shapedetection/barcode_detector.h
+index f0e962d260383b5c179d74a953a662bff18252f5..6ce53745b710a1a8949eb5e6d17098a3da885fe3 100644
+--- a/third_party/blink/renderer/modules/shapedetection/barcode_detector.h
++++ b/third_party/blink/renderer/modules/shapedetection/barcode_detector.h
+@@ -5,6 +5,9 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_SHAPEDETECTION_BARCODE_DETECTOR_H_
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_SHAPEDETECTION_BARCODE_DETECTOR_H_
+ 
++#include "base/feature_list.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "services/shape_detection/public/mojom/barcodedetection.mojom-blink.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+@@ -16,8 +19,12 @@
+ #include "third_party/blink/renderer/platform/mojo/heap_mojo_remote.h"
+ #include "third_party/blink/renderer/platform/mojo/heap_mojo_wrapper_mode.h"
+ 
++class SkBitmap;
++
+ namespace blink {
+ 
++MODULES_EXPORT BASE_DECLARE_FEATURE(kBarcodeDetectorDownscaleOversizedImages);
++
+ class DetectedBarcode;
+ class ExecutionContext;
+ class BarcodeDetectorOptions;
+@@ -48,9 +55,20 @@ class MODULES_EXPORT BarcodeDetector final : public ScriptWrappable {
+ 
+   void Trace(Visitor*) const override;
+ 
++  base::SequencedTaskRunner* resize_task_runner_for_testing() const {
++    return resize_task_runner_.get();
++  }
++
+  private:
++  void OnBitmapResized(ScriptPromiseResolver<IDLSequence<DetectedBarcode>>*,
++                       float scale_x,
++                       float scale_y,
++                       SkBitmap resized_bitmap);
++
+   void OnDetectBarcodes(
+       ScriptPromiseResolver<IDLSequence<DetectedBarcode>>*,
++      float scale_x,
++      float scale_y,
+       Vector<shape_detection::mojom::blink::BarcodeDetectionResultPtr>);
+ 
+   void OnConnectionError();
+@@ -58,6 +76,8 @@ class MODULES_EXPORT BarcodeDetector final : public ScriptWrappable {
+   HeapMojoRemote<shape_detection::mojom::blink::BarcodeDetection> service_;
+ 
+   HeapHashSet<Member<ScriptPromiseResolverBase>> detect_requests_;
++
++  scoped_refptr<base::SequencedTaskRunner> resize_task_runner_;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/shapedetection/barcode_detector_unittest.cc b/third_party/blink/renderer/modules/shapedetection/barcode_detector_unittest.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..4a2e6518810940c55a8df44aee355e1cace60a26
+--- /dev/null
++++ b/third_party/blink/renderer/modules/shapedetection/barcode_detector_unittest.cc
+@@ -0,0 +1,690 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "third_party/blink/renderer/modules/shapedetection/barcode_detector.h"
++
++#include <optional>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/location.h"
++#include "base/memory/raw_ref.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/run_loop.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/test/scoped_feature_list.h"
++#include "base/test/test_future.h"
++#include "mojo/public/cpp/bindings/receiver.h"
++#include "services/shape_detection/public/mojom/barcodedetection.mojom-blink.h"
++#include "services/shape_detection/public/mojom/barcodedetection_provider.mojom-blink.h"
++#include "testing/gmock/include/gmock/gmock.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
++#include "third_party/blink/public/platform/task_type.h"
++#include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
++#include "third_party/blink/renderer/bindings/core/v8/native_value_traits_impl.h"
++#include "third_party/blink/renderer/bindings/core/v8/script_promise_tester.h"
++#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
++#include "third_party/blink/renderer/bindings/modules/v8/v8_barcode_detector_options.h"
++#include "third_party/blink/renderer/bindings/modules/v8/v8_detected_barcode.h"
++#include "third_party/blink/renderer/bindings/modules/v8/v8_point_2d.h"
++#include "third_party/blink/renderer/bindings/modules/v8/v8_union_blob_htmlcanvaselement_htmlimageelement_htmlvideoelement_imagebitmap_imagedata_offscreencanvas_svgimageelement_videoframe.h"
++#include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/core/geometry/dom_rect_read_only.h"
++#include "third_party/blink/renderer/core/html/canvas/image_data.h"
++#include "third_party/blink/renderer/core/inspector/console_message.h"
++#include "third_party/blink/renderer/core/inspector/console_message_storage.h"
++#include "third_party/blink/renderer/core/page/page.h"
++#include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/heap/thread_state.h"
++#include "third_party/blink/renderer/platform/testing/task_environment.h"
++#include "third_party/blink/renderer/platform/wtf/functional.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "ui/gfx/geometry/point_f.h"
++#include "ui/gfx/geometry/rect_f.h"
++
++namespace blink {
++
++namespace {
++
++using ::base::test::InvokeFuture;
++using ::base::test::TestFuture;
++
++class MockBarcodeDetection
++    : public shape_detection::mojom::blink::BarcodeDetection {
++ public:
++  void Bind(
++      mojo::PendingReceiver<shape_detection::mojom::blink::BarcodeDetection>
++          receiver) {
++    receiver_.reset();
++    receiver_.Bind(std::move(receiver));
++  }
++
++  void Disconnect() { receiver_.reset(); }
++
++  MOCK_METHOD(void,
++              Detect,
++              (const SkBitmap& bitmap_data, DetectCallback callback),
++              (override));
++
++ private:
++  mojo::Receiver<shape_detection::mojom::blink::BarcodeDetection> receiver_{
++      this};
++};
++
++class FakeBarcodeDetectionProvider
++    : public shape_detection::mojom::blink::BarcodeDetectionProvider {
++ public:
++  explicit FakeBarcodeDetectionProvider(
++      const BrowserInterfaceBrokerProxy& broker)
++      : broker_(broker) {
++    broker_->SetBinderForTesting(
++        shape_detection::mojom::blink::BarcodeDetectionProvider::Name_,
++        BindRepeating(&FakeBarcodeDetectionProvider::Bind, Unretained(this)));
++  }
++
++  ~FakeBarcodeDetectionProvider() override {
++    broker_->SetBinderForTesting(
++        shape_detection::mojom::blink::BarcodeDetectionProvider::Name_, {});
++  }
++
++  void Bind(mojo::ScopedMessagePipeHandle handle) {
++    receiver_.reset();
++    receiver_.Bind(mojo::PendingReceiver<
++                   shape_detection::mojom::blink::BarcodeDetectionProvider>(
++        std::move(handle)));
++  }
++
++  void CreateBarcodeDetection(
++      mojo::PendingReceiver<shape_detection::mojom::blink::BarcodeDetection>
++          receiver,
++      shape_detection::mojom::blink::BarcodeDetectorOptionsPtr options)
++      override {
++    detection_.Bind(std::move(receiver));
++    if (on_create_callback_) {
++      std::move(on_create_callback_).Run();
++    }
++  }
++
++  void EnumerateSupportedFormats(
++      EnumerateSupportedFormatsCallback callback) override {
++    std::move(callback).Run({});
++  }
++
++  MockBarcodeDetection& detection() { return detection_; }
++  void SetCreateCallback(base::OnceClosure callback) {
++    on_create_callback_ = std::move(callback);
++  }
++
++ private:
++  const raw_ref<const BrowserInterfaceBrokerProxy> broker_;
++  testing::StrictMock<MockBarcodeDetection> detection_;
++  mojo::Receiver<shape_detection::mojom::blink::BarcodeDetectionProvider>
++      receiver_{this};
++  base::OnceClosure on_create_callback_;
++};
++
++Vector<shape_detection::mojom::blink::BarcodeDetectionResultPtr>
++MakeMockBarcodeResults() {
++  Vector<shape_detection::mojom::blink::BarcodeDetectionResultPtr> mock_results;
++  auto mock_result =
++      shape_detection::mojom::blink::BarcodeDetectionResult::New();
++  mock_result->raw_value = "https://chromium.org";
++  mock_result->bounding_box =
++      gfx::RectF(/*x=*/10.0f, /*y=*/20.0f, /*width=*/100.0f, /*height=*/50.0f);
++  mock_result->corner_points = {
++      gfx::PointF(/*x=*/10.0f, /*y=*/20.0f),
++      gfx::PointF(/*x=*/110.0f, /*y=*/20.0f),
++      gfx::PointF(/*x=*/110.0f, /*y=*/70.0f),
++      gfx::PointF(/*x=*/10.0f, /*y=*/70.0f),
++  };
++  mock_result->format = shape_detection::mojom::blink::BarcodeFormat::QR_CODE;
++  mock_results.push_back(std::move(mock_result));
++  return mock_results;
++}
++
++void ExpectScaledBarcodeResult(const DetectedBarcode* barcode,
++                               float scale_x,
++                               float scale_y) {
++  EXPECT_FLOAT_EQ(10.0f * scale_x, barcode->boundingBox()->x());
++  EXPECT_FLOAT_EQ(20.0f * scale_y, barcode->boundingBox()->y());
++  EXPECT_FLOAT_EQ(100.0f * scale_x, barcode->boundingBox()->width());
++  EXPECT_FLOAT_EQ(50.0f * scale_y, barcode->boundingBox()->height());
++  ASSERT_EQ(4u, barcode->cornerPoints().size());
++  EXPECT_FLOAT_EQ(10.0f * scale_x, barcode->cornerPoints()[0]->x());
++  EXPECT_FLOAT_EQ(20.0f * scale_y, barcode->cornerPoints()[0]->y());
++  EXPECT_FLOAT_EQ(110.0f * scale_x, barcode->cornerPoints()[1]->x());
++  EXPECT_FLOAT_EQ(20.0f * scale_y, barcode->cornerPoints()[1]->y());
++  EXPECT_FLOAT_EQ(110.0f * scale_x, barcode->cornerPoints()[2]->x());
++  EXPECT_FLOAT_EQ(70.0f * scale_y, barcode->cornerPoints()[2]->y());
++  EXPECT_FLOAT_EQ(10.0f * scale_x, barcode->cornerPoints()[3]->x());
++  EXPECT_FLOAT_EQ(70.0f * scale_y, barcode->cornerPoints()[3]->y());
++}
++
++class BarcodeDetectorTest : public testing::Test {
++ protected:
++  explicit BarcodeDetectorTest(bool enable_downscale = true) {
++    if (enable_downscale) {
++      feature_list_.InitAndEnableFeature(
++          kBarcodeDetectorDownscaleOversizedImages);
++    } else {
++      feature_list_.InitAndDisableFeature(
++          kBarcodeDetectorDownscaleOversizedImages);
++    }
++    task_environment_.emplace();
++  }
++
++  test::TaskEnvironment& task_environment() { return *task_environment_; }
++
++ private:
++  // `feature_list_` must be initialized before `task_environment_` and
++  // destroyed after it so background worker threads never race on the global
++  // FeatureList.
++  base::test::ScopedFeatureList feature_list_;
++  std::optional<test::TaskEnvironment> task_environment_;
++};
++
++class BarcodeDetectorDownscaleDisabledTest : public BarcodeDetectorTest {
++ protected:
++  BarcodeDetectorDownscaleDisabledTest()
++      : BarcodeDetectorTest(/*enable_downscale=*/false) {}
++};
++
++TEST_F(BarcodeDetectorTest, PassesNormalImageWithoutScaling) {
++  V8TestingScope scope;
++  FakeBarcodeDetectionProvider provider(
++      scope.GetExecutionContext()->GetBrowserInterfaceBroker());
++  auto* detector = BarcodeDetector::Create(scope.GetExecutionContext(),
++                                           BarcodeDetectorOptions::Create(),
++                                           scope.GetExceptionState());
++  auto* source = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/100, /*height=*/50, ASSERT_NO_EXCEPTION));
++
++  TestFuture<SkBitmap,
++             shape_detection::mojom::blink::BarcodeDetection::DetectCallback>
++      detect_future;
++  EXPECT_CALL(provider.detection(), Detect)
++      .WillOnce(InvokeFuture(detect_future));
++
++  auto promise = detector->detect(scope.GetScriptState(), source,
++                                  scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++
++  auto [bitmap, callback] = detect_future.Take();
++  EXPECT_EQ(bitmap.width(), 100);
++  EXPECT_EQ(bitmap.height(), 50);
++
++  std::move(callback).Run(MakeMockBarcodeResults());
++
++  ScriptPromiseTester tester(scope.GetScriptState(), promise);
++  tester.WaitUntilSettled();
++  ASSERT_TRUE(tester.IsFulfilled());
++
++  auto results = NativeValueTraits<IDLSequence<DetectedBarcode>>::NativeValue(
++      scope.GetIsolate(), tester.Value().V8Value(), ASSERT_NO_EXCEPTION);
++  ASSERT_EQ(1u, results.size());
++  ExpectScaledBarcodeResult(results[0], /*scale_x=*/1.0f, /*scale_y=*/1.0f);
++}
++
++TEST_F(BarcodeDetectorTest, PassesMaxBoundaryImageWithoutScaling) {
++  V8TestingScope scope;
++  FakeBarcodeDetectionProvider provider(
++      scope.GetExecutionContext()->GetBrowserInterfaceBroker());
++  auto* detector = BarcodeDetector::Create(scope.GetExecutionContext(),
++                                           BarcodeDetectorOptions::Create(),
++                                           scope.GetExceptionState());
++  auto* source = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/2048, /*height=*/2048, ASSERT_NO_EXCEPTION));
++
++  TestFuture<SkBitmap,
++             shape_detection::mojom::blink::BarcodeDetection::DetectCallback>
++      detect_future;
++  EXPECT_CALL(provider.detection(), Detect)
++      .WillOnce(InvokeFuture(detect_future));
++
++  auto promise = detector->detect(scope.GetScriptState(), source,
++                                  scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++
++  auto [bitmap, callback] = detect_future.Take();
++  EXPECT_EQ(bitmap.width(), 2048);
++  EXPECT_EQ(bitmap.height(), 2048);
++  std::move(callback).Run({});
++
++  ScriptPromiseTester tester(scope.GetScriptState(), promise);
++  tester.WaitUntilSettled();
++  EXPECT_TRUE(tester.IsFulfilled());
++}
++
++TEST_F(BarcodeDetectorTest, DownscalesJustAboveMaxBoundary) {
++  V8TestingScope scope;
++  FakeBarcodeDetectionProvider provider(
++      scope.GetExecutionContext()->GetBrowserInterfaceBroker());
++  auto* detector = BarcodeDetector::Create(scope.GetExecutionContext(),
++                                           BarcodeDetectorOptions::Create(),
++                                           scope.GetExceptionState());
++  auto* source = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/2049, /*height=*/2049, ASSERT_NO_EXCEPTION));
++
++  TestFuture<SkBitmap,
++             shape_detection::mojom::blink::BarcodeDetection::DetectCallback>
++      detect_future;
++  EXPECT_CALL(provider.detection(), Detect)
++      .WillOnce(InvokeFuture(detect_future));
++
++  auto promise = detector->detect(scope.GetScriptState(), source,
++                                  scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++
++  auto [bitmap, callback] = detect_future.Take();
++  EXPECT_EQ(bitmap.width(), 2048);
++  EXPECT_EQ(bitmap.height(), 2048);
++  std::move(callback).Run(MakeMockBarcodeResults());
++
++  ScriptPromiseTester tester(scope.GetScriptState(), promise);
++  tester.WaitUntilSettled();
++  ASSERT_TRUE(tester.IsFulfilled());
++
++  auto results = NativeValueTraits<IDLSequence<DetectedBarcode>>::NativeValue(
++      scope.GetIsolate(), tester.Value().V8Value(), ASSERT_NO_EXCEPTION);
++  ASSERT_EQ(1u, results.size());
++  const float expected_scale = 2049.0f / 2048.0f;
++  ExpectScaledBarcodeResult(results[0], expected_scale, expected_scale);
++}
++
++TEST_F(BarcodeDetectorTest, DownscalesOversizedImageAndRescalesCoordinates) {
++  V8TestingScope scope;
++  FakeBarcodeDetectionProvider provider(
++      scope.GetExecutionContext()->GetBrowserInterfaceBroker());
++  auto* detector = BarcodeDetector::Create(scope.GetExecutionContext(),
++                                           BarcodeDetectorOptions::Create(),
++                                           scope.GetExceptionState());
++  auto* source = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/4096, /*height=*/2048, ASSERT_NO_EXCEPTION));
++
++  TestFuture<SkBitmap,
++             shape_detection::mojom::blink::BarcodeDetection::DetectCallback>
++      detect_future;
++  EXPECT_CALL(provider.detection(), Detect)
++      .WillOnce(InvokeFuture(detect_future));
++
++  auto promise = detector->detect(scope.GetScriptState(), source,
++                                  scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++
++  auto [bitmap, callback] = detect_future.Take();
++  EXPECT_EQ(bitmap.width(), 2048);
++  EXPECT_EQ(bitmap.height(), 1024);
++
++  std::move(callback).Run(MakeMockBarcodeResults());
++
++  ScriptPromiseTester tester(scope.GetScriptState(), promise);
++  tester.WaitUntilSettled();
++  ASSERT_TRUE(tester.IsFulfilled());
++
++  auto results = NativeValueTraits<IDLSequence<DetectedBarcode>>::NativeValue(
++      scope.GetIsolate(), tester.Value().V8Value(), ASSERT_NO_EXCEPTION);
++  ASSERT_EQ(1u, results.size());
++  ExpectScaledBarcodeResult(results[0], /*scale_x=*/2.0f, /*scale_y=*/2.0f);
++}
++
++TEST_F(BarcodeDetectorTest, DownscalesPortraitImageAndRescalesCoordinates) {
++  V8TestingScope scope;
++  FakeBarcodeDetectionProvider provider(
++      scope.GetExecutionContext()->GetBrowserInterfaceBroker());
++  auto* detector = BarcodeDetector::Create(scope.GetExecutionContext(),
++                                           BarcodeDetectorOptions::Create(),
++                                           scope.GetExceptionState());
++  auto* source = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/1536, /*height=*/3072, ASSERT_NO_EXCEPTION));
++
++  TestFuture<SkBitmap,
++             shape_detection::mojom::blink::BarcodeDetection::DetectCallback>
++      detect_future;
++  EXPECT_CALL(provider.detection(), Detect)
++      .WillOnce(InvokeFuture(detect_future));
++
++  auto promise = detector->detect(scope.GetScriptState(), source,
++                                  scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++
++  auto [bitmap, callback] = detect_future.Take();
++  EXPECT_EQ(bitmap.width(), 1024);
++  EXPECT_EQ(bitmap.height(), 2048);
++
++  std::move(callback).Run(MakeMockBarcodeResults());
++
++  ScriptPromiseTester tester(scope.GetScriptState(), promise);
++  tester.WaitUntilSettled();
++  ASSERT_TRUE(tester.IsFulfilled());
++
++  auto results = NativeValueTraits<IDLSequence<DetectedBarcode>>::NativeValue(
++      scope.GetIsolate(), tester.Value().V8Value(), ASSERT_NO_EXCEPTION);
++  ASSERT_EQ(1u, results.size());
++  ExpectScaledBarcodeResult(results[0], /*scale_x=*/1.5f, /*scale_y=*/1.5f);
++}
++
++TEST_F(BarcodeDetectorTest, DownscalesOddDimensionsWithIndependentAxisScales) {
++  V8TestingScope scope;
++  FakeBarcodeDetectionProvider provider(
++      scope.GetExecutionContext()->GetBrowserInterfaceBroker());
++  auto* detector = BarcodeDetector::Create(scope.GetExecutionContext(),
++                                           BarcodeDetectorOptions::Create(),
++                                           scope.GetExceptionState());
++  auto* source = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/4000, /*height=*/1999, ASSERT_NO_EXCEPTION));
++
++  TestFuture<SkBitmap,
++             shape_detection::mojom::blink::BarcodeDetection::DetectCallback>
++      detect_future;
++  EXPECT_CALL(provider.detection(), Detect)
++      .WillOnce(InvokeFuture(detect_future));
++
++  auto promise = detector->detect(scope.GetScriptState(), source,
++                                  scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++
++  auto [bitmap, callback] = detect_future.Take();
++  EXPECT_EQ(bitmap.width(), 2048);
++  EXPECT_EQ(bitmap.height(), 1023);
++
++  std::move(callback).Run(MakeMockBarcodeResults());
++
++  ScriptPromiseTester tester(scope.GetScriptState(), promise);
++  tester.WaitUntilSettled();
++  ASSERT_TRUE(tester.IsFulfilled());
++
++  auto results = NativeValueTraits<IDLSequence<DetectedBarcode>>::NativeValue(
++      scope.GetIsolate(), tester.Value().V8Value(), ASSERT_NO_EXCEPTION);
++  ASSERT_EQ(1u, results.size());
++  ExpectScaledBarcodeResult(results[0], /*scale_x=*/4000.0f / 2048.0f,
++                            /*scale_y=*/1999.0f / 1023.0f);
++}
++
++TEST_F(BarcodeDetectorTest, DownscalesAtMinDimensionBoundary) {
++  V8TestingScope scope;
++  FakeBarcodeDetectionProvider provider(
++      scope.GetExecutionContext()->GetBrowserInterfaceBroker());
++  auto* detector = BarcodeDetector::Create(scope.GetExecutionContext(),
++                                           BarcodeDetectorOptions::Create(),
++                                           scope.GetExceptionState());
++  auto* source = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/4096, /*height=*/8, ASSERT_NO_EXCEPTION));
++
++  TestFuture<SkBitmap,
++             shape_detection::mojom::blink::BarcodeDetection::DetectCallback>
++      detect_future;
++  EXPECT_CALL(provider.detection(), Detect)
++      .WillOnce(InvokeFuture(detect_future));
++
++  auto promise = detector->detect(scope.GetScriptState(), source,
++                                  scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++
++  auto [bitmap, callback] = detect_future.Take();
++  EXPECT_EQ(bitmap.width(), 2048);
++  EXPECT_EQ(bitmap.height(), 4);
++  std::move(callback).Run({});
++
++  ScriptPromiseTester tester(scope.GetScriptState(), promise);
++  tester.WaitUntilSettled();
++  EXPECT_TRUE(tester.IsFulfilled());
++  EXPECT_EQ(0u, scope.GetPage().GetConsoleMessageStorage().size());
++}
++
++TEST_F(BarcodeDetectorTest, ResolvesEmptyForExtremeAspectRatioAfterDownscale) {
++  V8TestingScope scope;
++  FakeBarcodeDetectionProvider provider(
++      scope.GetExecutionContext()->GetBrowserInterfaceBroker());
++  auto* detector = BarcodeDetector::Create(scope.GetExecutionContext(),
++                                           BarcodeDetectorOptions::Create(),
++                                           scope.GetExceptionState());
++  auto* source = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/4096, /*height=*/4, ASSERT_NO_EXCEPTION));
++
++  EXPECT_CALL(provider.detection(), Detect).Times(0);
++
++  auto promise = detector->detect(scope.GetScriptState(), source,
++                                  scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++  ScriptPromiseTester tester(scope.GetScriptState(), promise);
++  tester.WaitUntilSettled();
++  ASSERT_TRUE(tester.IsFulfilled());
++
++  auto results = NativeValueTraits<IDLSequence<DetectedBarcode>>::NativeValue(
++      scope.GetIsolate(), tester.Value().V8Value(), ASSERT_NO_EXCEPTION);
++  EXPECT_TRUE(results.empty());
++
++  auto& console = scope.GetPage().GetConsoleMessageStorage();
++  ASSERT_EQ(1u, console.size());
++  EXPECT_EQ(mojom::blink::ConsoleMessageLevel::kWarning,
++            console.at(0)->GetLevel());
++}
++
++TEST_F(BarcodeDetectorTest,
++       ResolvesEmptyForExtremeAspectRatioJustBelowMinDimension) {
++  V8TestingScope scope;
++  FakeBarcodeDetectionProvider provider(
++      scope.GetExecutionContext()->GetBrowserInterfaceBroker());
++  auto* detector = BarcodeDetector::Create(scope.GetExecutionContext(),
++                                           BarcodeDetectorOptions::Create(),
++                                           scope.GetExceptionState());
++  // 4096x6 downscales to 2048x3, just below kMinImageDimension (4).
++  auto* source = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/4096, /*height=*/6, ASSERT_NO_EXCEPTION));
++
++  EXPECT_CALL(provider.detection(), Detect).Times(0);
++
++  auto promise = detector->detect(scope.GetScriptState(), source,
++                                  scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++  ScriptPromiseTester tester(scope.GetScriptState(), promise);
++  tester.WaitUntilSettled();
++  ASSERT_TRUE(tester.IsFulfilled());
++
++  auto results = NativeValueTraits<IDLSequence<DetectedBarcode>>::NativeValue(
++      scope.GetIsolate(), tester.Value().V8Value(), ASSERT_NO_EXCEPTION);
++  EXPECT_TRUE(results.empty());
++
++  auto& console = scope.GetPage().GetConsoleMessageStorage();
++  ASSERT_EQ(1u, console.size());
++  EXPECT_EQ(mojom::blink::ConsoleMessageLevel::kWarning,
++            console.at(0)->GetLevel());
++}
++
++TEST_F(BarcodeDetectorTest,
++       ResolvesEmptyForPortraitExtremeAspectRatioAfterDownscale) {
++  V8TestingScope scope;
++  FakeBarcodeDetectionProvider provider(
++      scope.GetExecutionContext()->GetBrowserInterfaceBroker());
++  auto* detector = BarcodeDetector::Create(scope.GetExecutionContext(),
++                                           BarcodeDetectorOptions::Create(),
++                                           scope.GetExceptionState());
++  auto* source = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/4, /*height=*/4096, ASSERT_NO_EXCEPTION));
++
++  EXPECT_CALL(provider.detection(), Detect).Times(0);
++
++  auto promise = detector->detect(scope.GetScriptState(), source,
++                                  scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++  ScriptPromiseTester tester(scope.GetScriptState(), promise);
++  tester.WaitUntilSettled();
++  ASSERT_TRUE(tester.IsFulfilled());
++
++  auto results = NativeValueTraits<IDLSequence<DetectedBarcode>>::NativeValue(
++      scope.GetIsolate(), tester.Value().V8Value(), ASSERT_NO_EXCEPTION);
++  EXPECT_TRUE(results.empty());
++
++  auto& console = scope.GetPage().GetConsoleMessageStorage();
++  ASSERT_EQ(1u, console.size());
++  EXPECT_EQ(mojom::blink::ConsoleMessageLevel::kWarning,
++            console.at(0)->GetLevel());
++}
++
++TEST_F(BarcodeDetectorTest, MultipleConcurrentDetectsWithDifferentDimensions) {
++  V8TestingScope scope;
++  FakeBarcodeDetectionProvider provider(
++      scope.GetExecutionContext()->GetBrowserInterfaceBroker());
++  auto* detector = BarcodeDetector::Create(scope.GetExecutionContext(),
++                                           BarcodeDetectorOptions::Create(),
++                                           scope.GetExceptionState());
++  auto* source1 = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/4096, /*height=*/2048, ASSERT_NO_EXCEPTION));
++  auto* source2 = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/1536, /*height=*/3072, ASSERT_NO_EXCEPTION));
++
++  TestFuture<SkBitmap,
++             shape_detection::mojom::blink::BarcodeDetection::DetectCallback>
++      detect_future1;
++  TestFuture<SkBitmap,
++             shape_detection::mojom::blink::BarcodeDetection::DetectCallback>
++      detect_future2;
++  {
++    testing::InSequence seq;
++    EXPECT_CALL(provider.detection(), Detect)
++        .WillOnce(InvokeFuture(detect_future1));
++    EXPECT_CALL(provider.detection(), Detect)
++        .WillOnce(InvokeFuture(detect_future2));
++  }
++
++  auto promise1 = detector->detect(scope.GetScriptState(), source1,
++                                   scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++  auto promise2 = detector->detect(scope.GetScriptState(), source2,
++                                   scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++
++  auto [bitmap1, callback1] = detect_future1.Take();
++  EXPECT_EQ(bitmap1.width(), 2048);
++  EXPECT_EQ(bitmap1.height(), 1024);
++
++  auto [bitmap2, callback2] = detect_future2.Take();
++  EXPECT_EQ(bitmap2.width(), 1024);
++  EXPECT_EQ(bitmap2.height(), 2048);
++
++  std::move(callback1).Run(MakeMockBarcodeResults());
++  std::move(callback2).Run(MakeMockBarcodeResults());
++
++  ScriptPromiseTester tester1(scope.GetScriptState(), promise1);
++  ScriptPromiseTester tester2(scope.GetScriptState(), promise2);
++  tester1.WaitUntilSettled();
++  tester2.WaitUntilSettled();
++  ASSERT_TRUE(tester1.IsFulfilled());
++  ASSERT_TRUE(tester2.IsFulfilled());
++
++  auto results1 = NativeValueTraits<IDLSequence<DetectedBarcode>>::NativeValue(
++      scope.GetIsolate(), tester1.Value().V8Value(), ASSERT_NO_EXCEPTION);
++  ASSERT_EQ(1u, results1.size());
++  ExpectScaledBarcodeResult(results1[0], /*scale_x=*/2.0f, /*scale_y=*/2.0f);
++
++  auto results2 = NativeValueTraits<IDLSequence<DetectedBarcode>>::NativeValue(
++      scope.GetIsolate(), tester2.Value().V8Value(), ASSERT_NO_EXCEPTION);
++  ASSERT_EQ(1u, results2.size());
++  ExpectScaledBarcodeResult(results2[0], /*scale_x=*/1.5f, /*scale_y=*/1.5f);
++}
++
++void FlushBackgroundResize(
++    BarcodeDetector* detector,
++    scoped_refptr<base::SingleThreadTaskRunner> main_task_runner) {
++  ASSERT_TRUE(detector->resize_task_runner_for_testing());
++  base::RunLoop loop;
++  detector->resize_task_runner_for_testing()->PostTask(
++      FROM_HERE, base::BindOnce(
++                     [](scoped_refptr<base::SingleThreadTaskRunner> runner,
++                        base::OnceClosure quit) {
++                       runner->PostTask(FROM_HERE, std::move(quit));
++                     },
++                     std::move(main_task_runner), loop.QuitClosure()));
++  loop.Run();
++}
++
++TEST_F(BarcodeDetectorTest, ExecutionContextDestroyedDuringBackgroundResize) {
++  V8TestingScope scope;
++  FakeBarcodeDetectionProvider provider(
++      scope.GetExecutionContext()->GetBrowserInterfaceBroker());
++  auto* detector = BarcodeDetector::Create(scope.GetExecutionContext(),
++                                           BarcodeDetectorOptions::Create(),
++                                           scope.GetExceptionState());
++  auto* source = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/4096, /*height=*/2048, ASSERT_NO_EXCEPTION));
++  scoped_refptr<base::SingleThreadTaskRunner> main_task_runner =
++      scope.GetExecutionContext()->GetTaskRunner(TaskType::kMiscPlatformAPI);
++
++  EXPECT_CALL(provider.detection(), Detect).Times(0);
++
++  detector->detect(scope.GetScriptState(), source, scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++
++  scope.GetExecutionContext()->NotifyContextDestroyed();
++  FlushBackgroundResize(detector, std::move(main_task_runner));
++  ThreadState::Current()->CollectAllGarbageForTesting();
++}
++
++TEST_F(BarcodeDetectorTest, DisconnectDuringBackgroundResizeRejectsCleanly) {
++  V8TestingScope scope;
++  FakeBarcodeDetectionProvider provider(
++      scope.GetExecutionContext()->GetBrowserInterfaceBroker());
++  base::RunLoop loop;
++  provider.SetCreateCallback(loop.QuitClosure());
++  auto* detector = BarcodeDetector::Create(scope.GetExecutionContext(),
++                                           BarcodeDetectorOptions::Create(),
++                                           scope.GetExceptionState());
++  loop.Run();
++  auto* source = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/4096, /*height=*/2048, ASSERT_NO_EXCEPTION));
++  scoped_refptr<base::SingleThreadTaskRunner> main_task_runner =
++      scope.GetExecutionContext()->GetTaskRunner(TaskType::kMiscPlatformAPI);
++
++  EXPECT_CALL(provider.detection(), Detect).Times(0);
++
++  auto promise = detector->detect(scope.GetScriptState(), source,
++                                  scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++
++  provider.detection().Disconnect();
++
++  ScriptPromiseTester tester(scope.GetScriptState(), promise);
++  tester.WaitUntilSettled();
++  EXPECT_TRUE(tester.IsRejected());
++
++  // Flush the background resize task and its main-thread callback to verify
++  // Detect() is not invoked after disconnect.
++  FlushBackgroundResize(detector, std::move(main_task_runner));
++}
++
++TEST_F(BarcodeDetectorDownscaleDisabledTest, KillswitchDisablesDownscaling) {
++  V8TestingScope scope;
++  FakeBarcodeDetectionProvider provider(
++      scope.GetExecutionContext()->GetBrowserInterfaceBroker());
++  auto* detector = BarcodeDetector::Create(scope.GetExecutionContext(),
++                                           BarcodeDetectorOptions::Create(),
++                                           scope.GetExceptionState());
++  auto* source = MakeGarbageCollected<V8ImageBitmapSource>(
++      ImageData::Create(/*width=*/4096, /*height=*/2048, ASSERT_NO_EXCEPTION));
++
++  TestFuture<SkBitmap,
++             shape_detection::mojom::blink::BarcodeDetection::DetectCallback>
++      detect_future;
++  EXPECT_CALL(provider.detection(), Detect)
++      .WillOnce(InvokeFuture(detect_future));
++
++  auto promise = detector->detect(scope.GetScriptState(), source,
++                                  scope.GetExceptionState());
++  ASSERT_FALSE(scope.GetExceptionState().HadException());
++
++  auto [bitmap, callback] = detect_future.Take();
++  EXPECT_EQ(bitmap.width(), 4096);
++  EXPECT_EQ(bitmap.height(), 2048);
++  std::move(callback).Run({});
++
++  ScriptPromiseTester tester(scope.GetScriptState(), promise);
++  tester.WaitUntilSettled();
++  EXPECT_TRUE(tester.IsFulfilled());
++}
++
++}  // namespace
++
++}  // namespace blink

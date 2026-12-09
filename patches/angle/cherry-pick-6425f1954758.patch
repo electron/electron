@@ -1,0 +1,711 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shahbaz Youssefi <syoussefi@chromium.org>
+Date: Tue, 27 Oct 2026 17:02:12 -0400
+Subject: Vulkan: Fix pruning of staged updates to 3D textures
+
+... when the image hasn't been initialized yet.  In that case, the image
+dimensions are unknown, including whether it's a 2D or 3D image.  This
+only affects PruneReason::MemoryOptimization:
+
+* For clear updates, the image dimensions are unknown, so they cannot be
+  used to prune data updates.  However, in [1] the clear updates are
+  already skipped for PruneReason::MemoryOptimization.
+* For other updates, almost all the information is there in the updates
+  themselves except for whether the image is 2D or 3D (where either
+  depth or layer count needs to be consulted).
+
+In ANGLE, we always know what the image type is going to be (it's always
+2D, except for textures that may be 3D if bound to GL_TEXTURE_3D).  By
+providing that information to the constructor, 3D image update pruning
+can also be done correctly.
+
+[1]:https://chromium-review.googlesource.com/c/angle/angle/+/7963962
+
+Bug: chromium:574209971
+Change-Id: I53caf697fc250b4b6ccb2e2cc26fc02dcfeb7846
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8669369
+Reviewed-by: Amirali Abdolrashidi <abdolrashidi@google.com>
+Reviewed-by: Charlie Lao <cclao@google.com>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+
+Electron adaptation notes (45-x-y): Applied as upstream. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8680846.
+
+diff --git a/src/libANGLE/renderer/vulkan/CLMemoryVk.cpp b/src/libANGLE/renderer/vulkan/CLMemoryVk.cpp
+index 0e4d7d5923ebe31648dd8397dd204ff10140c545..e3a4e7260739fbdd41df0ebd83ac33b73c3568f3 100644
+--- a/src/libANGLE/renderer/vulkan/CLMemoryVk.cpp
++++ b/src/libANGLE/renderer/vulkan/CLMemoryVk.cpp
+@@ -564,7 +564,7 @@ CLImageVk::~CLImageVk()
+         mBufferViews.release(mContext->getRenderer());
+     }
+ 
+-    mImage.destroy(mRenderer);
++    mImage->destroy(mRenderer);
+     mImageView.destroy(mContext->getDevice());
+ }
+ 
+@@ -608,11 +608,12 @@ angle::Result CLImageVk::create(void *hostPtr)
+         }
+     }
+ 
+-    ANGLE_CL_IMPL_TRY_ERROR(mImage.initStaging(mContext, false, cl_vk::GetImageType(getType()),
+-                                               cl_vk::GetExtent(mExtent), mAngleFormat,
+-                                               mAngleFormat, VK_SAMPLE_COUNT_1_BIT,
+-                                               getVkImageUsageFlags(), 1, (uint32_t)getArraySize()),
+-                            CL_OUT_OF_RESOURCES);
++    mImage = std::make_unique<vk::ImageHelper>(cl_vk::GetImageType(getType()));
++    ANGLE_CL_IMPL_TRY_ERROR(
++        mImage->initStaging(mContext, false, cl_vk::GetExtent(mExtent), mAngleFormat, mAngleFormat,
++                            VK_SAMPLE_COUNT_1_BIT, getVkImageUsageFlags(), 1,
++                            (uint32_t)getArraySize()),
++        CL_OUT_OF_RESOURCES);
+ 
+     ASSERT(mStagingBuffer == nullptr);
+     CLBufferVk *stagingBuffer = nullptr;
+@@ -647,7 +648,7 @@ angle::Result CLImageVk::create(void *hostPtr)
+             stagingBuffer->getOffset(), static_cast<uint32_t>(getRowPitch()),
+             static_cast<uint32_t>(getSlicePitch()), cl::kOffsetZero, getImageExtent(), this);
+         ANGLE_CL_IMPL_TRY_ERROR(
+-            mImage.copyToBufferOneOff(mContext, &stagingBuffer->getBuffer(), copyRegion),
++            mImage->copyToBufferOneOff(mContext, &stagingBuffer->getBuffer(), copyRegion),
+             CL_OUT_OF_RESOURCES);
+     }
+ 
+@@ -788,7 +789,7 @@ angle::Result CLImageVk::copyStagingToFromWithPitch(void *hostPtr,
+ 
+ bool CLImageVk::isCurrentlyInUse() const
+ {
+-    return !mRenderer->hasResourceUseFinished(mImage.getResourceUse());
++    return !mRenderer->hasResourceUseFinished(mImage->getResourceUse());
+ }
+ 
+ bool CLImageVk::containsHostMemExtension()
+diff --git a/src/libANGLE/renderer/vulkan/CLMemoryVk.h b/src/libANGLE/renderer/vulkan/CLMemoryVk.h
+index 44d668afd4057c1840e1f77d28ac649af446c43b..29853e57b109973bb6dd319ff28863f27f742d0b 100644
+--- a/src/libANGLE/renderer/vulkan/CLMemoryVk.h
++++ b/src/libANGLE/renderer/vulkan/CLMemoryVk.h
+@@ -197,8 +197,8 @@ class CLImageVk : public CLMemoryVk
+     // State query routines
+     vk::ImageHelper &getImage()
+     {
+-        ASSERT(mImage.valid());
+-        return mImage;
++        ASSERT(mImage && mImage->valid());
++        return *mImage;
+     }
+     const cl::Image &getFrontendObject() const
+     {
+@@ -243,7 +243,7 @@ class CLImageVk : public CLMemoryVk
+     angle::Result mapParentBufferHelper(uint8_t *&ptrOut) override;
+     void unmapBufferHelper() override;
+ 
+-    vk::ImageHelper mImage;
++    std::unique_ptr<vk::ImageHelper> mImage;
+     cl::Extents mExtent;
+     angle::FormatID mAngleFormat;
+ 
+diff --git a/src/libANGLE/renderer/vulkan/ContextVk.h b/src/libANGLE/renderer/vulkan/ContextVk.h
+index 0692d7b43f66c8e442049731e3f9f5e0fa35a99a..721b4cb007081534b088f40c8e8e354098dfb722 100644
+--- a/src/libANGLE/renderer/vulkan/ContextVk.h
++++ b/src/libANGLE/renderer/vulkan/ContextVk.h
+@@ -1718,6 +1718,7 @@ class ContextVk : public ContextImpl, public vk::Context, public MultisampleText
+         vk::ImageHelper image;
+         vk::ImageView view;
+         vk::ImageOrBufferViewSerial serial;
++        NullStorageImageEntry() : image(VK_IMAGE_TYPE_2D) {}
+     };
+     angle::HashMap<GLenum, std::unique_ptr<NullStorageImageEntry>> mNullStorageImages;
+ 
+diff --git a/src/libANGLE/renderer/vulkan/FramebufferVk.cpp b/src/libANGLE/renderer/vulkan/FramebufferVk.cpp
+index 712ed1b74d0177104101b3300dea60e5ba4c69e8..0b9ae78aca1d45eea0b4efb0038e19cba2358d35 100644
+--- a/src/libANGLE/renderer/vulkan/FramebufferVk.cpp
++++ b/src/libANGLE/renderer/vulkan/FramebufferVk.cpp
+@@ -424,7 +424,10 @@ angle::Result UnresolveYuvImage(ContextVk *contextVk,
+ }  // anonymous namespace
+ 
+ FramebufferVk::FramebufferVk(vk::Renderer *renderer, const gl::FramebufferState &state)
+-    : FramebufferImpl(state), mBackbuffer(nullptr), mActiveColorComponentMasksForClear(0)
++    : FramebufferImpl(state),
++      mBackbuffer(nullptr),
++      mActiveColorComponentMasksForClear(0),
++      mFragmentShadingRateImage(VK_IMAGE_TYPE_2D)
+ {
+     if (mState.isDefault())
+     {
+diff --git a/src/libANGLE/renderer/vulkan/RenderbufferVk.cpp b/src/libANGLE/renderer/vulkan/RenderbufferVk.cpp
+index 6d59d082213999e5a9842d16cc8adce547f4458c..a2940ac2670ef79b045e18f18c8598f10164aaa8 100644
+--- a/src/libANGLE/renderer/vulkan/RenderbufferVk.cpp
++++ b/src/libANGLE/renderer/vulkan/RenderbufferVk.cpp
+@@ -27,6 +27,7 @@ RenderbufferVk::RenderbufferVk(const gl::RenderbufferState &state)
+     : RenderbufferImpl(state),
+       mOwnsImage(false),
+       mImage(nullptr),
++      mMultisampledImage(VK_IMAGE_TYPE_2D),
+       mImageObserverBinding(this, kRenderbufferImageSubjectIndex),
+       mRenderer(nullptr)
+ {}
+@@ -74,7 +75,7 @@ angle::Result RenderbufferVk::setStorageImpl(const gl::Context *context,
+ 
+     if (mImage == nullptr)
+     {
+-        mImage              = new vk::ImageHelper();
++        mImage              = new vk::ImageHelper(VK_IMAGE_TYPE_2D);
+         mOwnsImage          = true;
+         mImageObserverBinding.bind(mImage);
+         mImageViews.init(mRenderer);
+diff --git a/src/libANGLE/renderer/vulkan/SurfaceVk.cpp b/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
+index 44ef0ad3806cf9aaf2dcc2f2b3ade82a2edf4ac1..300ae5662ac899a8b14740fe4261dc2718d03f68 100644
+--- a/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
++++ b/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
+@@ -642,7 +642,7 @@ gl::Extents SurfaceVk::getSize() const
+ }
+ 
+ OffscreenSurfaceVk::AttachmentImage::AttachmentImage(SurfaceVk *surfaceVk)
+-    : imageObserverBinding(surfaceVk, kAnySurfaceImageSubjectIndex)
++    : image(VK_IMAGE_TYPE_2D), imageObserverBinding(surfaceVk, kAnySurfaceImageSubjectIndex)
+ {
+     imageObserverBinding.bind(&image);
+ }
+@@ -1047,7 +1047,9 @@ WindowSurfaceVk::WindowSurfaceVk(const egl::SurfaceState &surfaceState, EGLNativ
+       mCompositeAlpha(VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR),
+       mSurfaceColorSpace(VK_COLOR_SPACE_SRGB_NONLINEAR_KHR),
+       mCurrentSwapchainImageIndex(0),
++      mDepthStencilImage(VK_IMAGE_TYPE_2D),
+       mDepthStencilImageBinding(this, kAnySurfaceImageSubjectIndex),
++      mAncillaryColorImage(VK_IMAGE_TYPE_2D),
+       mAncillaryColorImageBinding(this, kAnySurfaceImageSubjectIndex),
+       mFrameCount(1),
+       mPreserveStartFrame(kNeverPreserved),
+@@ -1654,7 +1656,7 @@ void WindowSurfaceVk::createSwapchainImages(uint32_t imageCount)
+ 
+     for (uint32_t index = 0; index < imageCount; ++index)
+     {
+-        mSwapchainImages[index].image  = std::make_unique<vk::ImageHelper>();
++        mSwapchainImages[index].image  = std::make_unique<vk::ImageHelper>(VK_IMAGE_TYPE_2D);
+         mSwapchainImageBindings[index] = angle::ObserverBinding(this, kAnySurfaceImageSubjectIndex);
+         mSwapchainImageBindings[index].bind(mSwapchainImages[index].image.get());
+     }
+diff --git a/src/libANGLE/renderer/vulkan/TextureVk.cpp b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+index 719defaaf0294a124bd3e1cdcfa4a94f4b20bd94..330bcd3127c0a114793b9de347299da11a8d78fc 100644
+--- a/src/libANGLE/renderer/vulkan/TextureVk.cpp
++++ b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+@@ -1406,7 +1406,7 @@ angle::Result TextureVk::copyImage(const gl::Context *context,
+ 
+     // The texture level being redefined might be the same as the one bound to the framebuffer.
+     // In that case, snapshot the source image first, then redefine, then copy from the snapshot.
+-    vk::RendererScoped<vk::ImageHelper> sourceImageCopy(renderer);
++    vk::RendererScoped<vk::ImageHelper> sourceImageCopy(renderer, VK_IMAGE_TYPE_2D);
+     gl::Rectangle clippedSourceArea;
+     gl::Offset modifiedDestOffset(0, 0, 0);
+     bool hasCopyArea = false;
+@@ -2013,7 +2013,7 @@ angle::Result TextureVk::copySubImageImplWithTransfer(ContextVk *contextVk,
+     {
+         // Create a temporary image to stage the copy
+         std::unique_ptr<vk::RefCounted<vk::ImageHelper>> stagingImage;
+-        stagingImage = std::make_unique<vk::RefCounted<vk::ImageHelper>>();
++        stagingImage = std::make_unique<vk::RefCounted<vk::ImageHelper>>(VK_IMAGE_TYPE_2D);
+ 
+         ANGLE_TRY(stagingImage->get().init2DStaging(
+             contextVk, mState.hasProtectedContent(),
+@@ -2178,7 +2178,7 @@ angle::Result TextureVk::copySubImageImplWithDraw(ContextVk *contextVk,
+ 
+         // Create a temporary image to stage the copy
+         std::unique_ptr<vk::RefCounted<vk::ImageHelper>> stagingImage;
+-        stagingImage = std::make_unique<vk::RefCounted<vk::ImageHelper>>();
++        stagingImage = std::make_unique<vk::RefCounted<vk::ImageHelper>>(VK_IMAGE_TYPE_2D);
+ 
+         ANGLE_TRY(stagingImage->get().init2DStaging(
+             contextVk, mState.hasProtectedContent(),
+@@ -2325,7 +2325,7 @@ angle::Result TextureVk::setStorageExternalMemory(const gl::Context *context,
+ 
+     releaseAndDeleteImageAndViews(contextVk);
+ 
+-    setImageHelper(contextVk, new vk::ImageHelper(), true);
++    setImageHelper(contextVk, new vk::ImageHelper(gl_vk::GetImageType(type)), true);
+ 
+     mImage->setTilingMode(gl_vk::GetTilingMode(mState.getTilingMode()));
+ 
+@@ -2589,7 +2589,7 @@ angle::Result TextureVk::ensureImageAllocated(ContextVk *contextVk, const vk::Fo
+ {
+     if (mImage == nullptr)
+     {
+-        setImageHelper(contextVk, new vk::ImageHelper(), true);
++        setImageHelper(contextVk, new vk::ImageHelper(gl_vk::GetImageType(mState.getType())), true);
+     }
+ 
+     mImageUsageFlags = vk::kImageUsageTransferBits | VK_IMAGE_USAGE_SAMPLED_BIT;
+@@ -3110,13 +3110,13 @@ angle::Result TextureVk::copyAndStageImageData(ContextVk *contextVk,
+ 
+     // Create a temp copy of srcImage for staging.
+     std::unique_ptr<vk::RefCounted<vk::ImageHelper>> stagingImage;
+-    stagingImage = std::make_unique<vk::RefCounted<vk::ImageHelper>>();
++    stagingImage = std::make_unique<vk::RefCounted<vk::ImageHelper>>(srcImage->getType());
+ 
+     const uint32_t levelCount = srcImage->getLevelCount();
+     const uint32_t layerCount = srcImage->getLayerCount();
+ 
+     ANGLE_TRY(stagingImage->get().initStaging(
+-        contextVk, mState.hasProtectedContent(), srcImage->getType(), srcImage->getExtents(),
++        contextVk, mState.hasProtectedContent(), srcImage->getExtents(),
+         srcImage->getIntendedFormatID(), srcImage->getActualFormatID(), srcImage->getSamples(),
+         vk::kImageUsageTransferBits, levelCount, layerCount));
+ 
+@@ -3503,6 +3503,8 @@ angle::Result TextureVk::getAttachmentRenderTarget(const gl::Context *context,
+         // Initialize mMultisampledImages and mMultisampledImageViews if necessary
+         if (mMultisampledImages == nullptr)
+         {
++            // Note: this uses ImageHelper's default constructor, which sets the image type
++            // correctly to VK_IMAGE_TYPE_2D.
+             mMultisampledImages     = std::make_unique<MultiSampleImages>();
+             mMultisampledImageViews = std::make_unique<MultiSampleImageViews>();
+         }
+@@ -3545,7 +3547,7 @@ angle::Result TextureVk::getAttachmentRenderTarget(const gl::Context *context,
+         vk::Renderer *renderer = contextVk->getRenderer();
+ 
+         // Allocate implicit RGB image and image view
+-        mRgbDrawImageForYuvResolve      = std::make_unique<vk::ImageHelper>();
++        mRgbDrawImageForYuvResolve      = std::make_unique<vk::ImageHelper>(VK_IMAGE_TYPE_2D);
+         mRgbDrawImageViewsForYuvResolve = std::make_unique<vk::ImageViewHelper>();
+ 
+         // Initialize implicit RGB image and image view
+diff --git a/src/libANGLE/renderer/vulkan/VkImageImageSiblingVk.cpp b/src/libANGLE/renderer/vulkan/VkImageImageSiblingVk.cpp
+index 7eb8bf4d414c75e2d56928a29ccbb0bd9243500f..ef2065c481f5093416652afb621109a75a9c79fc 100644
+--- a/src/libANGLE/renderer/vulkan/VkImageImageSiblingVk.cpp
++++ b/src/libANGLE/renderer/vulkan/VkImageImageSiblingVk.cpp
+@@ -69,7 +69,7 @@ angle::Result VkImageImageSiblingVk::initImpl(DisplayVk *displayVk)
+     // Create the image
+     constexpr bool kIsRobustInitEnabled = false;
+     vk::ImageHelper::ImageFormats imageFormats = {vk::GetVkFormatFromFormatID(renderer, formatID)};
+-    mImage                              = new vk::ImageHelper();
++    mImage                                     = new vk::ImageHelper(VK_IMAGE_TYPE_2D);
+     mImage->init2DWeakReference(displayVk, mVkImage.release(), getSize(), false, intendedFormatID,
+                                 formatID, mVkImageInfo.flags, mVkImageInfo.usage, 1,
+                                 kIsRobustInitEnabled, imageFormats);
+diff --git a/src/libANGLE/renderer/vulkan/android/HardwareBufferImageSiblingVkAndroid.cpp b/src/libANGLE/renderer/vulkan/android/HardwareBufferImageSiblingVkAndroid.cpp
+index f5e1f1c6fc063cfc7b15b2dd89750275f83b009e..b29dd25925c9d09a2b061eaaf496841c360fa929 100644
+--- a/src/libANGLE/renderer/vulkan/android/HardwareBufferImageSiblingVkAndroid.cpp
++++ b/src/libANGLE/renderer/vulkan/android/HardwareBufferImageSiblingVkAndroid.cpp
+@@ -553,7 +553,7 @@ angle::Result HardwareBufferImageSiblingVkAndroid::initImpl(DisplayVk *displayVk
+     const uint32_t layerCount = mSize.depth;
+     vkExtents.depth           = 1;
+ 
+-    mImage = new vk::ImageHelper();
++    mImage = new vk::ImageHelper(VK_IMAGE_TYPE_2D);
+ 
+     // disable robust init for this external image.
+     bool robustInitEnabled = false;
+diff --git a/src/libANGLE/renderer/vulkan/linux/DmaBufImageSiblingVkLinux.cpp b/src/libANGLE/renderer/vulkan/linux/DmaBufImageSiblingVkLinux.cpp
+index a8e95f1bd56c6e5b581251590c40b6eb80623d13..2de2c30f4e1cc1e19541e9b0a77c117f3302db5f 100644
+--- a/src/libANGLE/renderer/vulkan/linux/DmaBufImageSiblingVkLinux.cpp
++++ b/src/libANGLE/renderer/vulkan/linux/DmaBufImageSiblingVkLinux.cpp
+@@ -515,7 +515,7 @@ angle::Result DmaBufImageSiblingVkLinux::initWithFormat(DisplayVk *displayVk,
+                    VK_ERROR_INCOMPATIBLE_DRIVER);
+ 
+     // Create the image
+-    mImage = new vk::ImageHelper();
++    mImage = new vk::ImageHelper(VK_IMAGE_TYPE_2D);
+ 
+     VkExtent3D vkExtents;
+     gl_vk::GetExtent(mSize, &vkExtents);
+diff --git a/src/libANGLE/renderer/vulkan/vk_helpers.cpp b/src/libANGLE/renderer/vulkan/vk_helpers.cpp
+index da6e7a9983c8037ceb8790b0a5118d7828a14e94..3bbe29faf8347d1be1f7d6f15ba1791faedaff1b 100644
+--- a/src/libANGLE/renderer/vulkan/vk_helpers.cpp
++++ b/src/libANGLE/renderer/vulkan/vk_helpers.cpp
+@@ -5653,8 +5653,9 @@ angle::Result InitMappableDeviceMemory(ErrorContext *context,
+ }
+ 
+ // ImageHelper implementation.
+-ImageHelper::ImageHelper()
++ImageHelper::ImageHelper(VkImageType imageType)
+ {
++    mImageType = imageType;
+     resetCachedProperties();
+     // Reserve reasonable amount of space to avoid storage reallocation.
+     mSubresourceUpdates.reserve(12);
+@@ -5668,7 +5669,6 @@ ImageHelper::~ImageHelper()
+ 
+ void ImageHelper::resetCachedProperties()
+ {
+-    mImageType                   = VK_IMAGE_TYPE_2D;
+     mTilingMode                  = VK_IMAGE_TILING_OPTIMAL;
+     mCreateFlags                 = kVkImageCreateFlagsNone;
+     mRequestedUsage              = 0;
+@@ -5955,7 +5955,7 @@ angle::Result ImageHelper::initExternal(ErrorContext *context,
+ 
+     Renderer *renderer = context->getRenderer();
+ 
+-    mImageType           = gl_vk::GetImageType(textureType);
++    ASSERT(mImageType == gl_vk::GetImageType(textureType));
+     mExtents             = extents;
+     mRotatedAspectRatio  = false;
+     mIntendedFormatID    = intendedFormatID;
+@@ -6675,7 +6675,7 @@ angle::Result ImageHelper::fallbackFromTileMemory(ContextVk *contextVk)
+     contextVk->getShareGroup()->imageWillFallbackFromTileMemory(this);
+ 
+     // Move the necessary information from this ImageHelper to prevImage
+-    std::unique_ptr<ImageHelper> prevImage = std::make_unique<ImageHelper>();
++    std::unique_ptr<ImageHelper> prevImage = std::make_unique<ImageHelper>(mImageType);
+     // Move storage from this object to prevImage
+     prevImage->copyStateAndMoveStorageFrom(this);
+ 
+@@ -6940,7 +6940,6 @@ void ImageHelper::destroy(Renderer *renderer)
+     mDeviceMemory.destroy(device);
+     mVmaAllocation.destroy(renderer->getAllocator());
+     mCurrentAccess        = ImageAccess::Undefined;
+-    mImageType            = VK_IMAGE_TYPE_2D;
+     mLayerCount           = 0;
+     mLevelCount           = 0;
+     mMemoryAllocationType = MemoryAllocationType::InvalidEnum;
+@@ -7001,13 +7000,12 @@ angle::Result ImageHelper::init2DStaging(ErrorContext *context,
+ {
+     gl_vk::GetExtent(glExtents, &mExtents);
+ 
+-    return initStaging(context, hasProtectedContent, VK_IMAGE_TYPE_2D, mExtents, intendedFormatID,
+-                       actualFormatID, 1, usage, 1, layerCount);
++    return initStaging(context, hasProtectedContent, mExtents, intendedFormatID, actualFormatID, 1,
++                       usage, 1, layerCount);
+ }
+ 
+ angle::Result ImageHelper::initStaging(ErrorContext *context,
+                                        bool hasProtectedContent,
+-                                       VkImageType imageType,
+                                        const VkExtent3D &extents,
+                                        angle::FormatID intendedFormatID,
+                                        angle::FormatID actualFormatID,
+@@ -7021,7 +7019,6 @@ angle::Result ImageHelper::initStaging(ErrorContext *context,
+     ASSERT(!IsAnySubresourceContentDefined(mVkImageStencilContentDefined));
+     vk::Renderer *renderer = context->getRenderer();
+ 
+-    mImageType          = imageType;
+     mExtents            = extents;
+     mRotatedAspectRatio = false;
+     mIntendedFormatID   = intendedFormatID;
+@@ -7033,8 +7030,8 @@ angle::Result ImageHelper::initStaging(ErrorContext *context,
+     mRequestedUsage     = usage;
+ 
+     // Validate that mLayerCount is compatible with the image type
+-    ASSERT(imageType != VK_IMAGE_TYPE_3D || mLayerCount == 1);
+-    ASSERT(imageType != VK_IMAGE_TYPE_2D || mExtents.depth == 1);
++    ASSERT(mImageType != VK_IMAGE_TYPE_3D || mLayerCount == 1);
++    ASSERT(mImageType != VK_IMAGE_TYPE_2D || mExtents.depth == 1);
+ 
+     mCurrentAccess = ImageAccess::Undefined;
+ 
+@@ -10300,8 +10297,8 @@ void ImageHelper::copyStateAndMoveStorageFrom(ImageHelper *other)
+     // Copy over state
+     mUse = other->mUse;
+ 
++    ASSERT(mImageType == other->mImageType);
+     mVkImageCreateInfo  = other->mVkImageCreateInfo;
+-    mImageType          = other->mImageType;
+     mTilingMode         = other->mTilingMode;
+     mCreateFlags        = other->mCreateFlags;
+     mRequestedUsage     = other->mRequestedUsage;
+@@ -10375,7 +10372,7 @@ void ImageHelper::stageSelfAsSubresourceUpdates(
+     contextVk->getShareGroup()->finalizeImageLayoutInAllSharedContexts(this);
+ 
+     std::unique_ptr<RefCounted<ImageHelper>> prevImage =
+-        std::make_unique<RefCounted<ImageHelper>>();
++        std::make_unique<RefCounted<ImageHelper>>(mImageType);
+ 
+     // Move storage from this object to prevImage
+     prevImage->get().copyStateAndMoveStorageFrom(this);
+@@ -11217,6 +11214,11 @@ void ImageHelper::pruneSupersededUpdatesForLevelImpl(ContextVk *contextVk,
+                           &boundingBox](SubresourceUpdate &update) {
+         if (IsClear(update.updateSource) && reason == PruneReason::MemoryOptimization)
+         {
++            // Staged clears don't consume much memory, so no point in pruning them to reduce
++            // memory.  More importantly, MemoryOptimization pruning may happen while the image has
++            // not been initialized yet (only allocated by TextureVk and updates staged against it),
++            // in which case Clear updates that specify kEntireLevel cannot be resolved because the
++            // image dimensions are unknown.
+             return false;
+         }
+         VkDeviceSize updateSize       = 0;
+@@ -11863,7 +11865,7 @@ angle::Result ImageHelper::readPixelsImpl(ContextVk *contextVk,
+     // If the source image is multisampled, we need to resolve it into a temporary image before
+     // performing a readback.
+     bool isMultisampled = mSamples > 1;
+-    RendererScoped<ImageHelper> resolvedImage(contextVk->getRenderer());
++    RendererScoped<ImageHelper> resolvedImage(contextVk->getRenderer(), VK_IMAGE_TYPE_2D);
+ 
+     ImageHelper *src = this;
+ 
+@@ -12400,6 +12402,7 @@ void ImageHelper::getDestSubresource(const SubresourceUpdate &update,
+                                      uint32_t *layerCountOut) const
+ {
+     const bool is3D = mImageType == VK_IMAGE_TYPE_3D;
++
+     if (IsClear(update.updateSource))
+     {
+         *baseLayerOut  = gl::OwnerLayer(update.data.clear.layerIndex);
+diff --git a/src/libANGLE/renderer/vulkan/vk_helpers.h b/src/libANGLE/renderer/vulkan/vk_helpers.h
+index 05f5016c123724c6550c91c460718f05b9d6e47e..7f2ae8113ea944ddbe3b304c45f249a81d62d77f 100644
+--- a/src/libANGLE/renderer/vulkan/vk_helpers.h
++++ b/src/libANGLE/renderer/vulkan/vk_helpers.h
+@@ -2287,7 +2287,11 @@ class ImageViewHelper;
+ class ImageHelper final : public Resource, public angle::Subject
+ {
+   public:
+-    ImageHelper();
++    ImageHelper(VkImageType imageType);
++    // In some cases, a deeply embedded ImageHelper cannot be given the image type.  In all such
++    // cases in the codebase, the image type is 2D.  When initializing the image, the correctness of
++    // mImageType is asserted.
++    ImageHelper() : ImageHelper(VK_IMAGE_TYPE_2D) {}
+     ~ImageHelper() override;
+ 
+     angle::Result init(ErrorContext *context,
+@@ -2420,7 +2424,6 @@ class ImageHelper final : public Resource, public angle::Subject
+     //
+     angle::Result initStaging(ErrorContext *context,
+                               bool hasProtectedContent,
+-                              VkImageType imageType,
+                               const VkExtent3D &extents,
+                               angle::FormatID intendedFormatID,
+                               angle::FormatID actualFormatID,
+diff --git a/src/libANGLE/renderer/vulkan/vk_utils.h b/src/libANGLE/renderer/vulkan/vk_utils.h
+index 7d9129b6ea8d00e3485b4aec9b34f6c473b5f038..a2913ccc460be1aa018706498fdcfb3386f1af0f 100644
+--- a/src/libANGLE/renderer/vulkan/vk_utils.h
++++ b/src/libANGLE/renderer/vulkan/vk_utils.h
+@@ -738,7 +738,10 @@ template <typename T>
+ class [[nodiscard]] RendererScoped final : angle::NonCopyable
+ {
+   public:
+-    RendererScoped(Renderer *renderer) : mRenderer(renderer) {}
++    template <typename... Args>
++    RendererScoped(Renderer *renderer, Args... args)
++        : mRenderer(renderer), mVar(std::forward<Args>(args)...)
++    {}
+     ~RendererScoped() { mVar.release(mRenderer); }
+ 
+     const T &get() const { return mVar; }
+diff --git a/src/tests/gl_tests/MipmapTest.cpp b/src/tests/gl_tests/MipmapTest.cpp
+index c9fb04cd03ff16573e0b9f94f0706972cd44d8ac..cafd737eb4810bd386d06650b5e6442843edc4e0 100644
+--- a/src/tests/gl_tests/MipmapTest.cpp
++++ b/src/tests/gl_tests/MipmapTest.cpp
+@@ -1667,7 +1667,7 @@ TEST_P(MipmapTestES3, MipmapsForTexture3DBlendAndReadback)
+     glBindTexture(GL_TEXTURE_3D, mTexture);
+     glTexStorage3D(GL_TEXTURE_3D, kLevelCount, GL_RGBA8, kWidth, kHeight, kDepth);
+ 
+-    // Fill the first layer with green
++    // Fill the first level with green
+     const std::vector<GLColor> uploadData(kWidth * kHeight * kDepth, GLColor::green);
+     glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, kWidth, kHeight, kDepth, GL_RGBA, GL_UNSIGNED_BYTE,
+                     uploadData.data());
+diff --git a/src/tests/gl_tests/TextureTest.cpp b/src/tests/gl_tests/TextureTest.cpp
+index 4ccc16dce63140c78514bc0f0b2ed0cef2334857..5519c8b674634cd311264beb73fd99ac8e8ae35e 100644
+--- a/src/tests/gl_tests/TextureTest.cpp
++++ b/src/tests/gl_tests/TextureTest.cpp
+@@ -2555,7 +2555,6 @@ TEST_P(Texture2DTest, InterleavedSupersedingTextureUpdates)
+ {
+     constexpr uint32_t kTexWidth  = 3840;
+     constexpr uint32_t kTexHeight = 2160;
+-    constexpr uint32_t kBpp       = 4;
+ 
+     // Create the texture
+     glActiveTexture(GL_TEXTURE0);
+@@ -2568,13 +2567,13 @@ TEST_P(Texture2DTest, InterleavedSupersedingTextureUpdates)
+ 
+     // 1. One big upload followed by many small identical uploads
+     // Update the entire texture
+-    std::vector<GLubyte> fullTextureData(kTexWidth * kTexHeight * kBpp, 128);
++    const std::vector<GLColor> fullTextureData(kTexWidth * kTexHeight, GLColor(128, 128, 128, 128));
+     constexpr GLColor kFullTextureColor = GLColor(128u, 128u, 128u, 128u);
+     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kTexWidth, kTexHeight, GL_RGBA, GL_UNSIGNED_BYTE,
+                     fullTextureData.data());
+ 
+     // Make a number of identical updates to the right half of the texture
+-    std::vector<GLubyte> rightHalfData(kTexWidth * kTexHeight * kBpp, 201);
++    const std::vector<GLColor> rightHalfData(kTexWidth * kTexHeight, GLColor(201, 201, 201, 201));
+     constexpr GLColor kRightHalfColor = GLColor(201u, 201u, 201u, 201u);
+     for (uint32_t iteration = 0; iteration < 10; iteration++)
+     {
+@@ -2592,30 +2591,34 @@ TEST_P(Texture2DTest, InterleavedSupersedingTextureUpdates)
+ 
+     // 2. Some small uploads followed by one big upload followed by many identical uploads
+     // Clear the entire texture
+-    std::vector<GLubyte> zeroTextureData(kTexWidth * kTexHeight * kBpp, 255);
++    const std::vector<GLColor> zeroTextureData(kTexWidth * kTexHeight, GLColor(255, 255, 255, 255));
+     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kTexWidth, kTexHeight, GL_RGBA, GL_UNSIGNED_BYTE,
+                     zeroTextureData.data());
+ 
+     // Update the top left quadrant of the texture
+-    std::vector<GLubyte> topLeftQuadrantData(kTexWidth * kTexHeight * kBpp, 128);
++    const std::vector<GLColor> topLeftQuadrantData(kTexWidth * kTexHeight,
++                                                   GLColor(128, 128, 128, 128));
+     constexpr GLColor kTopLeftQuandrantTextureColor = GLColor(128u, 128u, 128u, 128u);
+     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, kTexHeight / 2, kTexWidth / 2, kTexHeight / 2, GL_RGBA,
+                     GL_UNSIGNED_BYTE, topLeftQuadrantData.data());
+ 
+     // Update the top right quadrant of the texture
+-    std::vector<GLubyte> topRightQuadrantData(kTexWidth * kTexHeight * kBpp, 156);
++    const std::vector<GLColor> topRightQuadrantData(kTexWidth * kTexHeight,
++                                                    GLColor(156, 156, 156, 156));
+     constexpr GLColor kTopRightQuadrantTextureColor = GLColor(156u, 156u, 156u, 156u);
+     glTexSubImage2D(GL_TEXTURE_2D, 0, kTexWidth / 2, kTexHeight / 2, kTexWidth / 2, kTexHeight / 2,
+                     GL_RGBA, GL_UNSIGNED_BYTE, topRightQuadrantData.data());
+ 
+     // Update the bottom half of the texture
+-    std::vector<GLubyte> bottomHalfTextureData(kTexWidth * kTexHeight * kBpp, 187);
++    const std::vector<GLColor> bottomHalfTextureData(kTexWidth * kTexHeight,
++                                                     GLColor(187, 187, 187, 187));
+     constexpr GLColor kBottomHalfTextureColor = GLColor(187u, 187u, 187u, 187u);
+     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kTexWidth, kTexHeight / 2, GL_RGBA, GL_UNSIGNED_BYTE,
+                     bottomHalfTextureData.data());
+ 
+     // Make a number of identical updates to the bottom right quadrant of the texture
+-    std::vector<GLubyte> bottomRightQuadrantData(kTexWidth * kTexHeight * kBpp, 201);
++    const std::vector<GLColor> bottomRightQuadrantData(kTexWidth * kTexHeight,
++                                                       GLColor(201, 201, 201, 201));
+     constexpr GLColor kBottomRightQuadrantColor = GLColor(201u, 201u, 201u, 201u);
+     for (uint32_t iteration = 0; iteration < 10; iteration++)
+     {
+@@ -2667,8 +2670,7 @@ TEST_P(Texture2DTest, ManySupersedingTextureUpdates)
+ {
+     constexpr uint32_t kTexWidth  = 3840;
+     constexpr uint32_t kTexHeight = 2160;
+-    constexpr uint32_t kBpp       = 4;
+-    std::vector<GLubyte> data(kTexWidth * kTexHeight * kBpp, 0);
++    const std::vector<GLColor> data(kTexWidth * kTexHeight, GLColor::transparentBlack);
+ 
+     // Create the texture
+     glActiveTexture(GL_TEXTURE0);
+@@ -2688,8 +2690,7 @@ TEST_P(Texture2DTest, ManySupersedingTextureUpdates)
+     }
+ 
+     // Upload different color to the whole texture thus superseding all prior updates.
+-    std::vector<GLubyte> supersedingData(kTexWidth * kTexHeight * kBpp, 128);
+-    constexpr GLColor kGray = GLColor(128u, 128u, 128u, 128u);
++    const std::vector<GLColor> supersedingData(kTexWidth * kTexHeight, GLColor(128, 128, 128, 128));
+     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kTexWidth, kTexHeight, GL_RGBA, GL_UNSIGNED_BYTE,
+                     supersedingData.data());
+ 
+@@ -2698,7 +2699,127 @@ TEST_P(Texture2DTest, ManySupersedingTextureUpdates)
+     glUniform1i(mTexture2DUniformLocation, 0);
+     drawQuad(mProgram, "position", 0.5f);
+     EXPECT_GL_NO_ERROR();
+-    EXPECT_PIXEL_COLOR_EQ(0, 0, kGray);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, supersedingData[0]);
++}
++
++// Test that repeated calls to glTexSubImage3D with superseding updates works
++TEST_P(Texture3DTestES3, ManySupersedingTextureUpdates)
++{
++    constexpr uint32_t kTexWidth  = 400;
++    constexpr uint32_t kTexHeight = 400;
++    constexpr uint32_t kTexDepth  = 2;
++    const std::vector<GLColor> kSlice0(kTexWidth * kTexHeight, GLColor::blue);
++
++    // Create the texture
++    glBindTexture(GL_TEXTURE_3D, mTexture3D);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA, kTexWidth, kTexHeight, kTexDepth, 0, GL_RGBA,
++                 GL_UNSIGNED_BYTE, nullptr);
++    EXPECT_GL_ERROR(GL_NO_ERROR);
++
++    // Issue an upload to slice 1
++    const std::vector<GLColor> kSlice1(kTexWidth * kTexHeight, GLColor::red);
++    glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 1, kTexWidth, kTexHeight, 1, GL_RGBA, GL_UNSIGNED_BYTE,
++                    kSlice1.data());
++
++    // Make a large number of superseding updates to slice 0
++    for (uint32_t width = kTexWidth / 2, height = kTexHeight / 2;
++         width < kTexWidth && height < kTexHeight; width++, height++)
++    {
++        glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, kTexWidth, kTexHeight, 1, GL_RGBA,
++                        GL_UNSIGNED_BYTE, kSlice0.data());
++    }
++
++    // Upload different color to the whole of slice 0 thus superseding all prior updates (except the
++    // one to slice 1).
++    const std::vector<GLColor> kSlice0Override(kTexWidth * kTexHeight, GLColor::green);
++    glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, kTexWidth, kTexHeight, 1, GL_RGBA, GL_UNSIGNED_BYTE,
++                    kSlice0Override.data());
++
++    constexpr char kVS[] = R"(#version 300 es
++out vec2 texcoord;
++in vec4 position;
++void main()
++{
++    gl_Position = vec4(position.xy, 0.0, 1.0);
++    texcoord = (position.xy * 0.5) + 0.5;
++})";
++
++    constexpr char kFS[] = R"(#version 300 es
++precision highp float;
++uniform highp sampler3D tex3D;
++uniform float slice;
++in vec2 texcoord;
++out vec4 fragColor;
++void main()
++{
++    fragColor = texture(tex3D, vec3(texcoord, slice));
++})";
++
++    ANGLE_GL_PROGRAM(program, kVS, kFS);
++    glUseProgram(program);
++    const GLint sliceLoc = glGetUniformLocation(program, "slice");
++
++    // Draw slice 0
++    glUniform1f(sliceLoc, 1.0 / 4.0);
++    drawQuad(program, "position", 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, kSlice0Override[0]);
++
++    // Draw slice 1
++    glUniform1f(sliceLoc, 3.0 / 4.0);
++    drawQuad(program, "position", 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, kSlice1[1]);
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test that repeated calls to glTexSubImage3D with superseding updates works
++TEST_P(Texture2DArrayTestES3, ManySupersedingTextureUpdates)
++{
++    constexpr uint32_t kTexWidth  = 400;
++    constexpr uint32_t kTexHeight = 400;
++    constexpr uint32_t kTexDepth  = 2;
++    const std::vector<GLColor> kLayer0(kTexWidth * kTexHeight, GLColor::blue);
++
++    // Create the texture
++    glBindTexture(GL_TEXTURE_2D_ARRAY, m2DArrayTexture);
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA, kTexWidth, kTexHeight, kTexDepth, 0, GL_RGBA,
++                 GL_UNSIGNED_BYTE, nullptr);
++    EXPECT_GL_ERROR(GL_NO_ERROR);
++
++    // Issue an upload to layer 1
++    const std::vector<GLColor> kLayer1(kTexWidth * kTexHeight, GLColor::red);
++    glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 1, kTexWidth, kTexHeight, 1, GL_RGBA,
++                    GL_UNSIGNED_BYTE, kLayer1.data());
++
++    // Make a large number of superseding updates to layer 0
++    for (uint32_t width = kTexWidth / 2, height = kTexHeight / 2;
++         width < kTexWidth && height < kTexHeight; width++, height++)
++    {
++        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, kTexWidth, kTexHeight, 1, GL_RGBA,
++                        GL_UNSIGNED_BYTE, kLayer0.data());
++    }
++
++    // Upload different color to the whole of layer 0 thus superseding all prior updates (except the
++    // one to layer 1).
++    const std::vector<GLColor> kLayer0Override(kTexWidth * kTexHeight, GLColor::green);
++    glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, kTexWidth, kTexHeight, 1, GL_RGBA,
++                    GL_UNSIGNED_BYTE, kLayer0Override.data());
++
++    glUseProgram(mProgram);
++
++    // Draw layer 0
++    glUniform1i(mTextureArraySliceUniformLocation, 0);
++    drawQuad(mProgram, "position", 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, kLayer0Override[0]);
++
++    // Draw layer 1
++    glUniform1i(mTextureArraySliceUniformLocation, 1);
++    drawQuad(mProgram, "position", 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, kLayer1[1]);
++    ASSERT_GL_NO_ERROR();
+ }
+ 
+ TEST_P(Texture2DTest, DefineMultipleLevelsWithoutMipmapping)

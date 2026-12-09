@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kylechar <kylechar@chromium.org>
+Date: Wed, 28 Oct 2026 15:43:15 -0700
+Subject: Avoid synchronous DrawAndSwap() from OnDisplayDamaged()
+
+DisplayScheduler::OnDisplayDamaged() is called during surface
+activation. Running ForceImmediateSwapForPreviousFrame() synchronously
+from inside OnDisplayDamaged() triggers DrawAndSwap() +
+SurfaceManager::GarbageCollectSurfaces() while surface activation is
+still on the call stack, which can destroy Surface and
+SurfaceAllocationGroup objects that callers are actively using.
+
+Post a task to run AttemptSwapForPreviousFrame() asynchronously instead
+of synchronously.
+
+Bug: 574377140
+Change-Id: I8626fa2d97fc57b77005e554a6da0019a87d6361
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8672038
+Reviewed-by: Jonathan Ross <jonross@chromium.org>
+Reviewed-by: Kartar Singh <kartarsingh@google.com>
+Commit-Queue: Kyle Charbonneau <kylechar@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1729637}
+
+diff --git a/components/viz/service/display/display_scheduler.cc b/components/viz/service/display/display_scheduler.cc
+index d3a2bf969c14f001bf0a902c788bed5cb5fbbe72..62c612bd3934f14e2031c6189ccf97246c16afaf 100644
+--- a/components/viz/service/display/display_scheduler.cc
++++ b/components/viz/service/display/display_scheduler.cc
+@@ -163,6 +163,7 @@ void DisplayScheduler::SetVisible(bool visible) {
+   visible_ = visible;
+   if (!visible_) {
+     last_undrawn_begin_frame_args_ = std::nullopt;
++    swap_for_previous_frame_task_.Cancel();
+     decider_.OnDisplayInvisible();
+   }
+   // If going invisible, we'll stop observing begin frames once we try
+@@ -184,17 +185,22 @@ void DisplayScheduler::OnDisplayDamaged(SurfaceId surface_id,
+   base::AutoReset<bool> auto_reset(&inside_surface_damaged_, true);
+ 
+   needs_draw_ = true;
+-  MaybeStartObservingBeginFrames();
+-  UpdateHasPendingSurfaces();
+ 
+   if (allow_multiple_swaps_per_vsync_ && CanDrawForPreviousFrame(frame_id)) {
+-    // Note: In case of multiple surfaces submitting late damage only the first
+-    // one will cause the immediate swap, as a `last_undrawn_begin_frame_args_`
+-    // gets reset when a successful DrawAndSwap takes place.
+-    ForceImmediateSwapForPreviousFrame();
+-    return;
++    // Post the swap task before`MaybeStartObservingBeginFrames() so that if
++    // re-adding the BeginFrameObserver triggers a `MISSED` BeginFrame, the
++    // previous frame swap task is queued ahead of `missed_begin_frame_task_`.
++    if (swap_for_previous_frame_task_.IsCancelled()) {
++      swap_for_previous_frame_task_.Reset(
++          base::BindOnce(&DisplayScheduler::AttemptSwapForPreviousFrame,
++                         base::Unretained(this)));
++      task_runner_->PostTask(FROM_HERE,
++                             swap_for_previous_frame_task_.callback());
++    }
+   }
+ 
++  MaybeStartObservingBeginFrames();
++  UpdateHasPendingSurfaces();
+   ScheduleBeginFrameDeadline();
+ }
+ 
+@@ -439,6 +445,7 @@ bool DisplayScheduler::OnBeginFrame(const BeginFrameArgs& args) {
+   // missed frame. Also if this was the missed frame, drop the Callback inside
+   // it.
+   missed_begin_frame_task_.Cancel();
++  swap_for_previous_frame_task_.Cancel();
+ 
+   // Although this always runs "in sequence" with the VizCompositorThread, it
+   // may run on another thread (see use of `RunOrPostTask` in
+@@ -665,12 +672,15 @@ bool DisplayScheduler::CanDrawForPreviousFrame(
+   return true;
+ }
+ 
+-void DisplayScheduler::ForceImmediateSwapForPreviousFrame() {
++void DisplayScheduler::AttemptSwapForPreviousFrame() {
+   TRACE_EVENT0("viz", "DisplayScheduler::ForceImmediateSwapForPreviousFrame");
+-  CHECK(last_undrawn_begin_frame_args_.has_value());
+-  // Synchronous draw and swap as part of display damage notification makes sure
+-  // begin frame task is ran separately using `missed_begin_frame_task_`.
+-  CHECK(!inside_begin_frame_deadline_interval_);
++  swap_for_previous_frame_task_.Cancel();
++
++  if (!last_undrawn_begin_frame_args_.has_value() ||
++      !CanDrawForPreviousFrame(last_undrawn_begin_frame_args_->frame_id)) {
++    return;
++  }
++
+   // `last_undrawn_begin_frame_args_` could be reset in case of successful draw
+   // and swap, so make a copy.
+   auto begin_frame_args = *last_undrawn_begin_frame_args_;
+@@ -809,6 +819,8 @@ void DisplayScheduler::ScheduleBeginFrameDeadline() {
+ 
+ bool DisplayScheduler::AttemptDrawAndSwap(
+     const BeginFrameArgs& begin_frame_args) {
++  swap_for_previous_frame_task_.Cancel();
++
+   if (!last_undrawn_begin_frame_args_ ||
+       begin_frame_args.frame_id != last_undrawn_begin_frame_args_->frame_id) {
+     inside_begin_frame_deadline_interval_ = false;
+diff --git a/components/viz/service/display/display_scheduler.h b/components/viz/service/display/display_scheduler.h
+index 15c3c786ff4ac5d6f279633c6c43f8ab514630a5..84254f754580e090b9e358cca4139c5f55c763c9 100644
+--- a/components/viz/service/display/display_scheduler.h
++++ b/components/viz/service/display/display_scheduler.h
+@@ -156,7 +156,7 @@ class VIZ_SERVICE_EXPORT DisplayScheduler
+   void StopObservingBeginFrames();
+   bool ShouldDraw() const;
+   bool CanDrawForPreviousFrame(const BeginFrameId& begin_frame_id) const;
+-  void ForceImmediateSwapForPreviousFrame();
++  void AttemptSwapForPreviousFrame();
+   int GetMaxAllowedBuffers(base::TimeDelta interval) const;
+   void DidFinishFrame(BeginFrameId frame_id, DisplaySchedulerDrawResult result);
+   // Updates |has_pending_surfaces_| and returns whether its value changed.
+@@ -176,6 +176,7 @@ class VIZ_SERVICE_EXPORT DisplayScheduler
+   base::TimeTicks begin_frame_deadline_task_time_;
+ 
+   base::CancelableOnceClosure missed_begin_frame_task_;
++  base::CancelableOnceClosure swap_for_previous_frame_task_;
+   bool inside_surface_damaged_;
+ 
+   bool visible_;
+diff --git a/components/viz/service/display/display_scheduler_unittest.cc b/components/viz/service/display/display_scheduler_unittest.cc
+index e64789fdc8562eb88f9d6d88376eec915e3b0e6e..6bb60a98c96081e8937ed0a41fbdda0c2520cd35 100644
+--- a/components/viz/service/display/display_scheduler_unittest.cc
++++ b/components/viz/service/display/display_scheduler_unittest.cc
+@@ -182,6 +182,12 @@ class TestDisplayScheduler : public DisplayScheduler {
+     OnBeginFrameDeadline();
+   }
+ 
++  void ForceSwapForPreviousFrameIfScheduled() {
++    if (!swap_for_previous_frame_task_.IsCancelled()) {
++      swap_for_previous_frame_task_.callback().Run();
++    }
++  }
++
+   void ScheduleBeginFrameDeadline() override {
+     scheduler_begin_frame_deadline_count_++;
+     DisplayScheduler::ScheduleBeginFrameDeadline();
+@@ -1300,8 +1306,10 @@ TEST_P(DisplaySchedulerMultipleSwapsperVsyncTest, AllowMultipleSwapsPerVsync) {
+   // Late damage for BF2 arrives (after deadline, while idle).
+   BeginFrameAck bf2_ack(bf2_args, true);
+   damage_tracker_->SurfaceDamagedForTest(root_surface_id, bf2_ack, true);
+-  // Should draw synchronously because we are idle and damage is for current
+-  // frame (BF2). Swap 2.
++  // Should not draw synchronously inside OnDisplayDamaged, but via posted task.
++  EXPECT_EQ(1, client_.draw_and_swap_count());
++  scheduler_->ForceSwapForPreviousFrameIfScheduled();
++  // Swap 2.
+   EXPECT_EQ(2, client_.draw_and_swap_count());
+   EXPECT_FALSE(scheduler_->inside_begin_frame_deadline_interval());
+   EXPECT_EQ(bf2_args.frame_id, client_.last_params().begin_frame_args.frame_id);
+@@ -1371,7 +1379,9 @@ TEST_P(DisplaySchedulerMultipleSwapsperVsyncTest,
+   BeginFrameAck bf2_ack(bf2_args, true);
+   damage_tracker_->SurfaceDamagedForTest(root_surface_id, bf2_ack, true);
+ 
+-  // Causes Frame2 to be synchronously drawn.
++  // Causes Frame2 to be drawn when the posted immediate swap task runs.
++  EXPECT_EQ(1, client_.draw_and_swap_count());
++  scheduler_->ForceSwapForPreviousFrameIfScheduled();
+   EXPECT_EQ(2, client_.draw_and_swap_count());
+   EXPECT_FALSE(scheduler_->inside_begin_frame_deadline_interval());
+ 
+@@ -1379,7 +1389,8 @@ TEST_P(DisplaySchedulerMultipleSwapsperVsyncTest,
+   BeginFrameAck bf3_ack(bf3_args, true);
+   damage_tracker_->SurfaceDamagedForTest(root_surface_id, bf3_ack, true);
+ 
+-  // Should NOT draw synchronously (current frame).
++  // Should NOT schedule an immediate swap for the current frame.
++  scheduler_->ForceSwapForPreviousFrameIfScheduled();
+   EXPECT_EQ(2, client_.draw_and_swap_count());
+ 
+   // Trigger deadline for BF3 manually.
+@@ -1436,15 +1447,17 @@ TEST_P(DisplaySchedulerMultipleSwapsperVsyncTest,
+   // Late damage for Child 1 (BF2) arrives.
+   BeginFrameAck bf2_ack_child1(bf2_args, true);
+   damage_tracker_->SurfaceDamagedForTest(child1_sid, bf2_ack_child1, true);
+-  // Should draw synchronously because we are idle and damage is for current
+-  // frame (BF2). Swap 2.
++  EXPECT_EQ(1, client_.draw_and_swap_count());
++  scheduler_->ForceSwapForPreviousFrameIfScheduled();
++  // Swap 2.
+   EXPECT_EQ(2, client_.draw_and_swap_count());
+   EXPECT_EQ(bf2_args.frame_id, client_.last_params().begin_frame_args.frame_id);
+ 
+   // Late damage for Child 2 (BF2) arrives.
+   BeginFrameAck bf2_ack_child2(bf2_args, true);
+   damage_tracker_->SurfaceDamagedForTest(child2_sid, bf2_ack_child2, true);
+-  // Should NOT draw synchronously again because we already drew BF2.
++  scheduler_->ForceSwapForPreviousFrameIfScheduled();
++  // Should NOT draw again because we already drew BF2.
+   EXPECT_EQ(2, client_.draw_and_swap_count());
+ }
+ 
+@@ -1478,7 +1491,8 @@ TEST_P(DisplaySchedulerMultipleSwapsperVsyncTest,
+   // Late damage for BF2 arrives (after deadline, while idle).
+   BeginFrameAck bf2_ack(last_begin_frame_args_, true);
+   damage_tracker_->SurfaceDamagedForTest(root_surface_id, bf2_ack, true);
+-  // Should NOT draw synchronously because we don't have possible deadlines.
++  scheduler_->ForceSwapForPreviousFrameIfScheduled();
++  // Should NOT draw because we don't have possible deadlines.
+   EXPECT_EQ(1, client_.draw_and_swap_count());
+ }
+ 
+@@ -1518,6 +1532,7 @@ TEST_P(DisplaySchedulerMultipleSwapsperVsyncTest,
+   // Late damage for BF2 arrives (while idle).
+   BeginFrameAck bf2_ack(last_begin_frame_args_, true);
+   damage_tracker_->SurfaceDamagedForTest(root_surface_id, bf2_ack, true);
++  scheduler_->ForceSwapForPreviousFrameIfScheduled();
+ 
+   // Verify it was resolved as kDrawnLate.
+   EXPECT_THAT(client_.GetAndClearDidFinishFrameCalls(),
+@@ -1565,6 +1580,7 @@ TEST_P(DisplaySchedulerMultipleSwapsperVsyncTest,
+   // Late damage for BF2 arrives.
+   BeginFrameAck bf2_ack(last_begin_frame_args_, true);
+   damage_tracker_->SurfaceDamagedForTest(root_surface_id, bf2_ack, true);
++  scheduler_->ForceSwapForPreviousFrameIfScheduled();
+ 
+   // Should NOT draw because deadline was missed.
+   EXPECT_EQ(1, client().draw_and_swap_count());

@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Ludwig <michaelludwig@google.com>
+Date: Mon, 26 Oct 2026 12:03:29 -0400
+Subject: [ganesh] Use highp for offset and gradient LCD calculations
+
+In fp16 environments, half and half2 are not sufficient for the
+coordinate calculations for sampling the LCD atlas. This updates
+Ganesh' precision to match that of Graphite.
+
+Bug: b/577324417
+Change-Id: I22983e96c5d7fc18ab202f4f26d7b1fa13229643
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1404677
+Reviewed-by: Robert Phillips <robertphillips@google.com>
+Commit-Queue: Michael Ludwig <michaelludwig@google.com>
+
+diff --git a/src/gpu/ganesh/effects/GrAtlasedShaderHelpers.h b/src/gpu/ganesh/effects/GrAtlasedShaderHelpers.h
+index 2a5d0deb3a52a051df665fba8f31559686d0c9cc..532072fe09d7721edaf7937fafe1c1fbf1ad8f09 100644
+--- a/src/gpu/ganesh/effects/GrAtlasedShaderHelpers.h
++++ b/src/gpu/ganesh/effects/GrAtlasedShaderHelpers.h
+@@ -130,14 +130,14 @@ static inline void append_multitexture_lookup_lcd(GrGeometryProcessor::ProgramIm
+         args.fFragBuilder->codeAppend(".r;");
+ 
+         // red is distance to left offset
+-        args.fFragBuilder->codeAppendf("half2 uv_adjusted = half2(%s) - %s;",
++        args.fFragBuilder->codeAppendf("float2 uv_adjusted = %s - %s;",
+                                        coordName, offsetName);
+         args.fFragBuilder->codeAppendf("%s.x = ", distanceName);
+         args.fFragBuilder->appendTextureLookup(args.fTexSamplers[i], "uv_adjusted");
+         args.fFragBuilder->codeAppend(".r;");
+ 
+         // blue is distance to right offset
+-        args.fFragBuilder->codeAppendf("uv_adjusted = half2(%s) + %s;", coordName, offsetName);
++        args.fFragBuilder->codeAppendf("uv_adjusted = %s + %s;", coordName, offsetName);
+         args.fFragBuilder->codeAppendf("%s.z = ", distanceName);
+         args.fFragBuilder->appendTextureLookup(args.fTexSamplers[i], "uv_adjusted");
+         args.fFragBuilder->codeAppend(".r;");
+diff --git a/src/gpu/ganesh/effects/GrDistanceFieldGeoProc.cpp b/src/gpu/ganesh/effects/GrDistanceFieldGeoProc.cpp
+index 6b87f47bbc012f7f57ed88a10bfae898c5862723..9a54ad1e49e515e7cbb74d90b7f890a48416d1ec 100644
+--- a/src/gpu/ganesh/effects/GrDistanceFieldGeoProc.cpp
++++ b/src/gpu/ganesh/effects/GrDistanceFieldGeoProc.cpp
+@@ -676,15 +676,15 @@ private:
+ 
+         if (isUniformScale) {
+             if (args.fShaderCaps->fAvoidDfDxForGradientsWhenPossible) {
+-                fragBuilder->codeAppendf("half st_grad_len = half(abs(dFdy(%s.y)));", st.fsIn());
++                fragBuilder->codeAppendf("float st_grad_len = abs(dFdy(%s.y));", st.fsIn());
+             } else {
+-                fragBuilder->codeAppendf("half st_grad_len = half(abs(dFdx(%s.x)));", st.fsIn());
++                fragBuilder->codeAppendf("float st_grad_len = abs(dFdx(%s.x));", st.fsIn());
+             }
+             if (dfTexEffect.fFlags & kPortrait_DistanceFieldEffectFlag) {
+-                fragBuilder->codeAppendf("half2 offset = half2(0.0, half(st_grad_len*%s));",
++                fragBuilder->codeAppendf("float2 offset = float2(0.0, st_grad_len*%s);",
+                                          delta.fsIn());
+             } else {
+-                fragBuilder->codeAppendf("half2 offset = half2(half(st_grad_len*%s), 0.0);",
++                fragBuilder->codeAppendf("float2 offset = float2(st_grad_len*%s, 0.0);",
+                                          delta.fsIn());
+             }
+         } else if (isSimilarity) {
+@@ -693,32 +693,32 @@ private:
+             if (args.fShaderCaps->fAvoidDfDxForGradientsWhenPossible) {
+                 // We use dFdy instead and rotate -90 degrees to get the gradient in the x
+                 // direction.
+-                fragBuilder->codeAppendf("half2 st_grad = half2(dFdy(%s));", st.fsIn());
++                fragBuilder->codeAppendf("float2 st_grad = dFdy(%s);", st.fsIn());
+                 if (dfTexEffect.fFlags & kPortrait_DistanceFieldEffectFlag) {
+-                    fragBuilder->codeAppendf("half2 offset = half2(%s)*st_grad;", delta.fsIn());
++                    fragBuilder->codeAppendf("float2 offset = %s*st_grad;", delta.fsIn());
+                 } else {
+-                    fragBuilder->codeAppendf(
+-                            "half2 offset = half2(%s*float2(st_grad.y,-st_grad.x));", delta.fsIn());
++                    fragBuilder->codeAppendf("float2 offset = %s*float2(st_grad.y,-st_grad.x);",
++                                             delta.fsIn());
+                 }
+             } else {
+-                fragBuilder->codeAppendf("half2 st_grad = half2(dFdx(%s));", st.fsIn());
++                fragBuilder->codeAppendf("float2 st_grad = dFdx(%s);", st.fsIn());
+                 if (dfTexEffect.fFlags & kPortrait_DistanceFieldEffectFlag) {
+-                    fragBuilder->codeAppendf(
+-                            "half2 offset = half2(%s*float2(-st_grad.y,st_grad.x));", delta.fsIn());
++                    fragBuilder->codeAppendf("float2 offset = %s*float2(-st_grad.y,st_grad.x);",
++                                             delta.fsIn());
+                 } else {
+-                    fragBuilder->codeAppendf("half2 offset = half(%s)*st_grad;", delta.fsIn());
++                    fragBuilder->codeAppendf("float2 offset = %s*st_grad;", delta.fsIn());
+                 }
+             }
+-            fragBuilder->codeAppend("half st_grad_len = length(st_grad);");
++            fragBuilder->codeAppend("float st_grad_len = length(st_grad);");
+         } else {
+-            fragBuilder->codeAppendf("half2 st = half2(%s);\n", st.fsIn());
++            fragBuilder->codeAppendf("float2 st = %s;\n", st.fsIn());
+ 
+             fragBuilder->codeAppend("float2x2 jacobian = float2x2(dFdx(st), dFdy(st));");
+             if (dfTexEffect.fFlags & kPortrait_DistanceFieldEffectFlag) {
+-                fragBuilder->codeAppendf("half2 offset = half2(jacobian * half2(0, %s));",
++                fragBuilder->codeAppendf("float2 offset = jacobian * float2(0, %s);",
+                                          delta.fsIn());
+             } else {
+-                fragBuilder->codeAppendf("half2 offset = half2(jacobian * half2(%s, 0));",
++                fragBuilder->codeAppendf("float2 offset = jacobian * float2(%s, 0);",
+                                          delta.fsIn());
+             }
+         }
+@@ -749,7 +749,7 @@ private:
+             // space to pixel space.
+ 
+             // this gives us a smooth step across approximately one fragment
+-            fragBuilder->codeAppend("afwidth = " SK_DistanceFieldAAFactor "*st_grad_len;");
++            fragBuilder->codeAppend("afwidth = half(" SK_DistanceFieldAAFactor "*st_grad_len);");
+         } else {
+             // For general transforms, to determine the amount of correction we multiply a unit
+             // vector pointing along the SDF gradient direction by the Jacobian of the st coords

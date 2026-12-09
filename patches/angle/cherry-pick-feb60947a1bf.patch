@@ -1,0 +1,514 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ken Russell <kbr@chromium.org>
+Date: Tue, 10 Nov 2026 17:00:59 -0800
+Subject: Properly count transform feedback struct varyings.
+
+Previously, VaryingPacking::collectTFVarying() only packed all members
+of a structure when input->isShaderIOBlock was true, while packing only
+the individually captured fields for ordinary struct varyings. In
+addition, VaryingPacking::packVaryingIntoRegisterMap() left
+varyingColumns < 4 for 1-, 2-, and 3-component struct or I/O block
+fields, allowing scalar struct fields to wrap into columns 1..3 of the
+register map once column 0 filled maxVaryingVectors rows.
+
+Under the OpenGL ES Shading Language (GLSL ES) 3.00 specification,
+Section 11 ("Counting of Inputs and Outputs"), structures are flattened
+for counting statically used inputs and outputs, and implementations are
+permitted, but not required, to optimize out unused variables when
+checking against gl_MaxVaryingVectors. Furthermore, because ANGLE keeps
+struct varyings and shader I/O blocks unflattened in translated shaders
+and assigns their members consecutive locations (register rows) per GLSL
+ES 3.20 Sections 4.4.1 and 4.4.2, each member consumes an entire
+4-component register row. Update collectTFVarying() to collect all
+fields of a struct varying (tracking regular structs by variable name
+and shader I/O blocks by block type name in uniqueFullNames) whenever
+any of its fields is captured by transform feedback, and force
+varyingColumns = 4 for struct and block fields in
+packVaryingIntoRegisterMap().
+
+Add unit tests in VaryingPacking_unittest.cpp verifying register row
+accounting for matched and transform-feedback-captured struct varyings
+(including multiple struct varyings sharing a struct type), and an
+end-to-end test in TransformFeedbackTest.cpp verifying that capturing
+fields from a struct with 4 * maxVaryingVectors + 2 float fields fails
+at link time. Because all tested shaders exceed maxVaryingVectors rows
+in ANGLE's cross-platform link-time varying packer (and exceed even the
+4 * maxVaryingVectors scalar component limit in the end-to-end test),
+they are deterministically rejected before backend compilation on all
+platforms.
+
+Co-authored with Gemini.
+
+Fixed: chromium:535344406
+Test: angle_unittests --gtest_filter=*VaryingPackingTest.*
+Test: angle_end2end_tests --gtest_filter=*StructVaryingExceedsMaxVaryingVectors*
+Change-Id: I7ec54cc59b00ad9815d2b1ee2fe8f074fc223386
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8790354
+Reviewed-by: Ran Wang <wangra@google.com>
+Commit-Queue: Kenneth Russell <kbr@chromium.org>
+Auto-Submit: Kenneth Russell <kbr@chromium.org>
+
+Electron adaptation notes (45-x-y): Applied as upstream. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/angle/angle/+/8822472.
+
+diff --git a/src/libANGLE/VaryingPacking.cpp b/src/libANGLE/VaryingPacking.cpp
+index e3b1971840a64bb227c9d7be00dae5238408df06..07f384d3151400f3c140dc78f75a7249fbc3ea4e 100644
+--- a/src/libANGLE/VaryingPacking.cpp
++++ b/src/libANGLE/VaryingPacking.cpp
+@@ -367,7 +367,14 @@ bool VaryingPacking::packVaryingIntoRegisterMap(PackMode packMode,
+ 
+     // "Variables of type mat2 occupies 2 complete rows."
+     // For non-WebGL contexts, we allow mat2 to occupy only two columns per row.
+-    if (packMode == PackMode::WEBGL_STRICT && varying.type == GL_FLOAT_MAT2)
++    // While GLSL ES 3.00 section 11 ("Counting of Inputs and Outputs") assumes structures are
++    // flattened into independent global variables for counting purposes, ANGLE keeps structures
++    // and I/O blocks unflattened and assigns their fields consecutive locations (register rows)
++    // per GLSL ES 3.20 sections 4.4.1 and 4.4.2. Reserve a full 4-component row for each struct
++    // or I/O block field so fields cannot wrap into other columns or share a row with other
++    // varyings.
++    if ((packMode == PackMode::WEBGL_STRICT && varying.type == GL_FLOAT_MAT2) ||
++        packedVarying.isStructField())
+     {
+         varyingColumns = 4;
+     }
+@@ -772,6 +779,7 @@ void VaryingPacking::collectVarying(const sh::ShaderVariable &varying,
+ 
+ void VaryingPacking::collectTFVarying(const std::string &tfVarying,
+                                       const ProgramVaryingRef &ref,
++                                      PackMode packMode,
+                                       VaryingUniqueFullNames *uniqueFullNames)
+ {
+     const sh::ShaderVariable *input = ref.frontShader;
+@@ -782,6 +790,8 @@ void VaryingPacking::collectTFVarying(const std::string &tfVarying,
+     // Already packed as active varying.
+     if ((*uniqueFullNames)[ref.frontShaderStage].count(tfVarying) > 0 ||
+         (*uniqueFullNames)[ref.frontShaderStage].count(baseName) > 0 ||
++        (input->isStruct() && !input->isShaderIOBlock &&
++         (*uniqueFullNames)[ref.frontShaderStage].count(input->name) > 0) ||
+         (input->isShaderIOBlock &&
+          (*uniqueFullNames)[ref.frontShaderStage].count(input->structOrBlockName) > 0))
+     {
+@@ -791,39 +801,55 @@ void VaryingPacking::collectTFVarying(const std::string &tfVarying,
+     if (input->isStruct())
+     {
+         GLuint fieldIndex               = 0;
+-        const sh::ShaderVariable *field = input->findField(tfVarying, &fieldIndex);
++        const sh::ShaderVariable *field = input->findField(baseName, &fieldIndex);
+         if (field != nullptr)
+         {
+             ASSERT(input->isShaderIOBlock || (!field->isStruct() && !field->isArray()));
+ 
+-            // If it's an I/O block whose member is being captured, pack every member of the
+-            // block.  Currently, we pack either all or none of an I/O block.
+-            if (input->isShaderIOBlock)
++            // If it's a struct or I/O block whose member is being captured, pack every member of
++            // the struct or block. Currently, we pack either all or none of a struct or I/O block.
++            for (fieldIndex = 0; fieldIndex < input->fields.size(); ++fieldIndex)
+             {
+-                for (fieldIndex = 0; fieldIndex < input->fields.size(); ++fieldIndex)
++                const sh::ShaderVariable &fieldVarying = input->fields[fieldIndex];
++                if (ShouldSkipPackedVarying(fieldVarying, packMode))
+                 {
+-                    if (input->fields[fieldIndex].isStruct())
+-                    {
++                    continue;
++                }
+ 
+-                        for (GLuint nestedIndex = 0;
+-                             nestedIndex < input->fields[fieldIndex].fields.size(); nestedIndex++)
++                if (fieldVarying.isStruct())
++                {
++                    if (fieldVarying.isArray())
++                    {
++                        unsigned int structFieldArraySize = fieldVarying.arraySizes[0];
++                        for (unsigned int fieldArrayIndex = 0;
++                             fieldArrayIndex < structFieldArraySize; ++fieldArrayIndex)
+                         {
+-                            collectUserVaryingFieldTF(ref, input->fields[fieldIndex], fieldIndex,
+-                                                      nestedIndex);
++                            for (GLuint nestedIndex = 0; nestedIndex < fieldVarying.fields.size();
++                                 nestedIndex++)
++                            {
++                                collectUserVaryingFieldTF(ref, fieldVarying, fieldIndex,
++                                                          nestedIndex);
++                            }
+                         }
+                     }
+                     else
+                     {
+-                        collectUserVaryingFieldTF(ref, input->fields[fieldIndex], fieldIndex,
+-                                                  GL_INVALID_INDEX);
++                        for (GLuint nestedIndex = 0; nestedIndex < fieldVarying.fields.size();
++                             nestedIndex++)
++                        {
++                            collectUserVaryingFieldTF(ref, fieldVarying, fieldIndex, nestedIndex);
++                        }
+                     }
+                 }
+-
+-                (*uniqueFullNames)[ref.frontShaderStage].insert(input->structOrBlockName);
++                else
++                {
++                    collectUserVaryingFieldTF(ref, fieldVarying, fieldIndex, GL_INVALID_INDEX);
++                }
+             }
+-            else
++
++            if (input->isShaderIOBlock)
+             {
+-                collectUserVaryingFieldTF(ref, *field, fieldIndex, GL_INVALID_INDEX);
++                (*uniqueFullNames)[ref.frontShaderStage].insert(input->structOrBlockName);
+             }
+             (*uniqueFullNames)[ref.frontShaderStage].insert(tfVarying);
+             (*uniqueFullNames)[ref.frontShaderStage].insert(input->name);
+@@ -929,7 +955,7 @@ bool VaryingPacking::collectAndPackUserVaryings(gl::InfoLog &infoLog,
+         // Keep Transform FB varyings in the merged list always.
+         for (const std::string &tfVarying : tfVaryings)
+         {
+-            collectTFVarying(tfVarying, ref, &uniqueFullNames);
++            collectTFVarying(tfVarying, ref, packMode, &uniqueFullNames);
+         }
+ 
+         if (input && !input->isBuiltIn())
+diff --git a/src/libANGLE/VaryingPacking.h b/src/libANGLE/VaryingPacking.h
+index 29b4bff2f0de60c56ad7855204e41edc3847f82b..745e4a4e2e754e90d43bfc48b831454bc8148d28 100644
+--- a/src/libANGLE/VaryingPacking.h
++++ b/src/libANGLE/VaryingPacking.h
+@@ -307,6 +307,7 @@ class VaryingPacking final : angle::NonCopyable
+                         VaryingUniqueFullNames *uniqueFullNames);
+     void collectTFVarying(const std::string &tfVarying,
+                           const ProgramVaryingRef &ref,
++                          PackMode packMode,
+                           VaryingUniqueFullNames *uniqueFullNames);
+ 
+     std::vector<Register> mRegisterMap;
+diff --git a/src/libANGLE/VaryingPacking_unittest.cpp b/src/libANGLE/VaryingPacking_unittest.cpp
+index 2692f3aeed8337b3927fa29500a5787b54c419a0..ebbab879b0d160e5cc80a335a9a51896e1fc6157 100644
+--- a/src/libANGLE/VaryingPacking_unittest.cpp
++++ b/src/libANGLE/VaryingPacking_unittest.cpp
+@@ -50,6 +50,30 @@ class VaryingPackingTest : public ::testing::TestWithParam<GLuint>
+             mergedVaryings, transformFeedbackVaryings, false);
+     }
+ 
++    bool testVaryingPackingWithTransformFeedback(
++        GLint maxVaryings,
++        PackMode packMode,
++        const std::vector<sh::ShaderVariable> &vertexVaryings,
++        const std::vector<std::string> &transformFeedbackVaryings)
++    {
++        ProgramMergedVaryings mergedVaryings;
++        for (const sh::ShaderVariable &shVarying : vertexVaryings)
++        {
++            ProgramVaryingRef ref;
++            ref.frontShader      = &shVarying;
++            ref.backShader       = nullptr;
++            ref.frontShaderStage = ShaderType::Vertex;
++            ref.backShaderStage  = ShaderType::Fragment;
++            mergedVaryings.push_back(ref);
++        }
++
++        InfoLog infoLog;
++        VaryingPacking varyingPacking;
++        return varyingPacking.collectAndPackUserVaryings(
++            infoLog, maxVaryings, packMode, ShaderType::Vertex, ShaderType::Fragment,
++            mergedVaryings, transformFeedbackVaryings, false);
++    }
++
+     // Uses the "relaxed" ANGLE packing mode.
+     bool packVaryings(GLint maxVaryings, const std::vector<sh::ShaderVariable> &shVaryings)
+     {
+@@ -93,6 +117,40 @@ std::vector<sh::ShaderVariable> MakeVaryings(GLenum type, size_t count, size_t a
+     return varyings;
+ }
+ 
++sh::ShaderVariable MakeStructVarying(const std::string &name, GLenum fieldType, size_t fieldCount)
++{
++    sh::ShaderVariable varying;
++    varying.type              = GL_NONE;
++    varying.precision         = GL_NONE;
++    varying.name              = name;
++    varying.mappedName        = name;
++    varying.structOrBlockName = "S";
++    varying.staticUse         = true;
++    varying.active            = true;
++    varying.interpolation     = sh::INTERPOLATION_FLAT;
++    varying.isInvariant       = false;
++
++    for (size_t index = 0; index < fieldCount; ++index)
++    {
++        std::stringstream fieldName;
++        fieldName << "m" << index;
++
++        sh::ShaderVariable field;
++        field.type          = fieldType;
++        field.precision     = GL_MEDIUM_FLOAT;
++        field.name          = fieldName.str();
++        field.mappedName    = fieldName.str();
++        field.staticUse     = true;
++        field.active        = true;
++        field.interpolation = sh::INTERPOLATION_FLAT;
++        field.isInvariant   = false;
++
++        varying.fields.push_back(field);
++    }
++
++    return varying;
++}
++
+ void AddVaryings(std::vector<sh::ShaderVariable> *varyings,
+                  GLenum type,
+                  size_t count,
+@@ -170,6 +228,206 @@ TEST_P(VaryingPackingTest, MaxPlusOneMat2VaryingsFailsWebGL)
+     ASSERT_FALSE(packVaryingsStrict(kMaxVaryings, varyings));
+ }
+ 
++// Each struct field consumes an entire register row, so kMaxVaryings float fields fit while
++// kMaxVaryings + 1 float fields overflow available rows.
++TEST_P(VaryingPackingTest, StructWithFloatFields)
++{
++    // GLSL equivalent (N = kMaxVaryings):
++    //   struct S {
++    //       mediump float m0;
++    //       ...
++    //       mediump float m{N-1};
++    //   };
++    //   flat out S v;  // matched with "flat in S v;" in the fragment shader
++    std::vector<sh::ShaderVariable> fitVaryings = {MakeStructVarying("v", GL_FLOAT, kMaxVaryings)};
++    ASSERT_TRUE(packVaryings(kMaxVaryings, fitVaryings));
++    ASSERT_TRUE(packVaryingsStrict(kMaxVaryings, fitVaryings));
++
++    // GLSL equivalent (N = kMaxVaryings):
++    //   struct S {
++    //       mediump float m0;
++    //       ...
++    //       mediump float m{N};
++    //   };
++    //   flat out S v;  // matched with "flat in S v;" in the fragment shader
++    std::vector<sh::ShaderVariable> overflowVaryings = {
++        MakeStructVarying("v", GL_FLOAT, kMaxVaryings + 1)};
++    ASSERT_FALSE(packVaryings(kMaxVaryings, overflowVaryings));
++    ASSERT_FALSE(packVaryingsStrict(kMaxVaryings, overflowVaryings));
++}
++
++// Capturing any field of a struct varying via transform feedback requires packing all fields of
++// the struct, each occupying a full register row.
++TEST_P(VaryingPackingTest, StructTransformFeedbackVaryings)
++{
++    // GLSL equivalent (N = kMaxVaryings):
++    //   struct S {
++    //       mediump float m0;
++    //       ...
++    //       mediump float m{N-1};
++    //   };
++    //   flat out S v;
++    // Transform feedback varyings: {"v.m0"} (or {"v.m0", "v.m1"} when N > 1)
++    std::vector<sh::ShaderVariable> fitVaryings = {MakeStructVarying("v", GL_FLOAT, kMaxVaryings)};
++    std::vector<std::string> tfVaryings         = {"v.m0"};
++    if (kMaxVaryings > 1)
++    {
++        tfVaryings.push_back("v.m1");
++    }
++    ASSERT_TRUE(testVaryingPackingWithTransformFeedback(kMaxVaryings, PackMode::WEBGL_STRICT,
++                                                        fitVaryings, tfVaryings));
++
++    // GLSL equivalent (N = kMaxVaryings):
++    //   struct S {
++    //       mediump float m0;
++    //       ...
++    //       mediump float m{N};
++    //   };
++    //   flat out S v;
++    // Transform feedback varyings: {"v.m0", "v.m1"}
++    std::vector<sh::ShaderVariable> overflowVaryings = {
++        MakeStructVarying("v", GL_FLOAT, kMaxVaryings + 1)};
++    ASSERT_FALSE(testVaryingPackingWithTransformFeedback(kMaxVaryings, PackMode::WEBGL_STRICT,
++                                                         overflowVaryings, {"v.m0", "v.m1"}));
++    ASSERT_FALSE(testVaryingPackingWithTransformFeedback(kMaxVaryings, PackMode::ANGLE_RELAXED,
++                                                         overflowVaryings, {"v.m0", "v.m1"}));
++
++    // An uncaptured, unmatched struct varying remains inactive and does not fail packing.
++    // GLSL equivalent (N = kMaxVaryings):
++    //   struct S {
++    //       mediump float m0;
++    //       ...
++    //       mediump float m{N};
++    //   };
++    //   flat out mediump float float0;
++    //   flat out S v;
++    // Transform feedback varyings: {"float0"}
++    std::vector<sh::ShaderVariable> inactiveAndActiveVaryings = MakeVaryings(GL_FLOAT, 1, 0);
++    std::string activeVaryingName                             = inactiveAndActiveVaryings[0].name;
++    inactiveAndActiveVaryings.push_back(MakeStructVarying("v", GL_FLOAT, kMaxVaryings + 1));
++    ASSERT_TRUE(testVaryingPackingWithTransformFeedback(
++        kMaxVaryings, PackMode::WEBGL_STRICT, inactiveAndActiveVaryings, {activeVaryingName}));
++
++    // Capturing fields from two struct varyings that share the same struct type name ("S") must
++    // pack all fields of both structs.
++    if (kMaxVaryings > 1)
++    {
++        // GLSL equivalent (M = kMaxVaryings / 2):
++        //   struct S {
++        //       mediump float m0;
++        //       ...
++        //       mediump float m{M-1};
++        //   };
++        //   flat out S v1;
++        //   flat out S v2;
++        // Transform feedback varyings: {"v1.m0", "v2.m0"}
++        std::vector<sh::ShaderVariable> twoSameTypeStructs = {
++            MakeStructVarying("v1", GL_FLOAT, kMaxVaryings / 2),
++            MakeStructVarying("v2", GL_FLOAT, kMaxVaryings / 2)};
++        ASSERT_TRUE(testVaryingPackingWithTransformFeedback(
++            kMaxVaryings, PackMode::WEBGL_STRICT, twoSameTypeStructs, {"v1.m0", "v2.m0"}));
++
++        // GLSL equivalent (M = kMaxVaryings / 2):
++        //   struct S1 {
++        //       mediump float m0;
++        //       ...
++        //       mediump float m{M};
++        //   };
++        //   struct S2 {
++        //       mediump float m0;
++        //       ...
++        //       mediump float m{M-1};
++        //   };
++        //   flat out S1 v1;
++        //   flat out S2 v2;
++        // Transform feedback varyings: {"v1.m0", "v2.m0"}
++        std::vector<sh::ShaderVariable> twoSameTypeStructsOverflow = {
++            MakeStructVarying("v1", GL_FLOAT, kMaxVaryings / 2 + 1),
++            MakeStructVarying("v2", GL_FLOAT, kMaxVaryings / 2)};
++        ASSERT_FALSE(testVaryingPackingWithTransformFeedback(
++            kMaxVaryings, PackMode::WEBGL_STRICT, twoSameTypeStructsOverflow, {"v1.m0", "v2.m0"}));
++    }
++
++    // Capturing an array element inside a shader I/O block ("Block.arr[0]") or a block containing
++    // an array of nested structs must pack all fields and elements of the block.
++    if (kMaxVaryings >= 4)
++    {
++        // GLSL equivalent (N = kMaxVaryings):
++        //   out Block {
++        //       flat mediump float arr[2];
++        //       flat mediump float m1;
++        //       ...
++        //       flat mediump float m{N-2};
++        //   } blockInst;
++        // Transform feedback varyings: {"Block.arr[0]"}
++        // Total register rows = 2 (for arr[2]) + (N - 2) = N rows (fits in kMaxVaryings).
++        sh::ShaderVariable ioBlock = MakeStructVarying("blockInst", GL_FLOAT, kMaxVaryings - 1);
++        ioBlock.isShaderIOBlock    = true;
++        ioBlock.structOrBlockName  = "Block";
++        for (sh::ShaderVariable &field : ioBlock.fields)
++        {
++            field.isShaderIOBlock = true;
++        }
++        ioBlock.fields[0].name       = "arr";
++        ioBlock.fields[0].mappedName = "arr";
++        ioBlock.fields[0].arraySizes.push_back(2u);
++        ASSERT_TRUE(testVaryingPackingWithTransformFeedback(kMaxVaryings, PackMode::WEBGL_STRICT,
++                                                            {ioBlock}, {"Block.arr[0]"}));
++
++        // Increasing arr to arr[3] requires 3 + (N - 2) = N + 1 rows (overflows kMaxVaryings):
++        //   out Block {
++        //       flat mediump float arr[3];
++        //       flat mediump float m1;
++        //       ...
++        //       flat mediump float m{N-2};
++        //   } blockInst;
++        // Transform feedback varyings: {"Block.arr[0]"}
++        ioBlock.fields[0].arraySizes[0] = 3u;
++        ASSERT_FALSE(testVaryingPackingWithTransformFeedback(kMaxVaryings, PackMode::WEBGL_STRICT,
++                                                             {ioBlock}, {"Block.arr[0]"}));
++
++        // GLSL equivalent (M = kMaxVaryings / 2):
++        //   struct S {
++        //       mediump float m0;
++        //       mediump float m1;
++        //   };
++        //   out Block {
++        //       flat S s[M];
++        //       flat mediump float f;
++        //   } blockInst;
++        // Transform feedback varyings: {"Block.f"}
++        // Total register rows = M * 2 (for s[M]) + 1 (for f) = kMaxVaryings + 1 rows (overflows).
++        sh::ShaderVariable ioBlockWithStructArray;
++        ioBlockWithStructArray.type              = GL_NONE;
++        ioBlockWithStructArray.precision         = GL_NONE;
++        ioBlockWithStructArray.name              = "blockInst";
++        ioBlockWithStructArray.mappedName        = "blockInst";
++        ioBlockWithStructArray.structOrBlockName = "Block";
++        ioBlockWithStructArray.isShaderIOBlock   = true;
++        ioBlockWithStructArray.staticUse         = true;
++        ioBlockWithStructArray.active            = true;
++        ioBlockWithStructArray.interpolation     = sh::INTERPOLATION_FLAT;
++
++        sh::ShaderVariable nestedStructArray = MakeStructVarying("s", GL_FLOAT, 2);
++        nestedStructArray.isShaderIOBlock    = true;
++        nestedStructArray.arraySizes.push_back(static_cast<unsigned int>(kMaxVaryings / 2));
++        for (sh::ShaderVariable &nestedField : nestedStructArray.fields)
++        {
++            nestedField.isShaderIOBlock = true;
++        }
++        ioBlockWithStructArray.fields.push_back(nestedStructArray);
++
++        sh::ShaderVariable capturedField = MakeStructVarying("tmp", GL_FLOAT, 1).fields[0];
++        capturedField.name               = "f";
++        capturedField.mappedName         = "f";
++        capturedField.isShaderIOBlock    = true;
++        ioBlockWithStructArray.fields.push_back(capturedField);
++
++        ASSERT_FALSE(testVaryingPackingWithTransformFeedback(
++            kMaxVaryings, PackMode::WEBGL_STRICT, {ioBlockWithStructArray}, {"Block.f"}));
++    }
++}
++
+ // Makes separate tests for different values of kMaxVaryings.
+ INSTANTIATE_TEST_SUITE_P(, VaryingPackingTest, ::testing::Values(1, 4, 8));
+ 
+diff --git a/src/tests/gl_tests/TransformFeedbackTest.cpp b/src/tests/gl_tests/TransformFeedbackTest.cpp
+index 01796d8c12401933652924410eebc4e2b9c33718..7f513edf27f782d5b8cdd27cf1d4ca44e21c4013 100644
+--- a/src/tests/gl_tests/TransformFeedbackTest.cpp
++++ b/src/tests/gl_tests/TransformFeedbackTest.cpp
+@@ -5821,6 +5821,43 @@ void main()
+     }
+ }
+ 
++// Test that capturing fields of a struct varying with more float fields than 4 * the maximum
++// supported varying vectors fails to link.
++TEST_P(TransformFeedbackTest, StructVaryingExceedsMaxVaryingVectors)
++{
++    GLint maxVaryingVectors = 0;
++    glGetIntegerv(GL_MAX_VARYING_VECTORS, &maxVaryingVectors);
++    ASSERT_GL_NO_ERROR();
++    ASSERT_GT(maxVaryingVectors, 0);
++
++    const GLint fieldCount = 4 * maxVaryingVectors + 2;
++
++    std::ostringstream vs;
++    vs << "#version 300 es\nstruct S {\n";
++    for (GLint i = 0; i < fieldCount; ++i)
++    {
++        vs << "    float m" << i << ";\n";
++    }
++    vs << "};\nout S v;\nvoid main() {\n";
++    for (GLint i = 0; i < fieldCount; ++i)
++    {
++        vs << "    v.m" << i << " = " << i << ".0;\n";
++    }
++    vs << "    gl_Position = vec4(0.0);\n}";
++
++    constexpr char kFS[] = R"(#version 300 es
++precision highp float;
++out vec4 c;
++void main() {
++    c = vec4(1.0);
++})";
++
++    std::vector<std::string> tfVaryings = {"v.m0", "v.m1"};
++    mProgram = CompileProgramWithTransformFeedback(vs.str().c_str(), kFS, tfVaryings,
++                                                   GL_INTERLEAVED_ATTRIBS);
++    EXPECT_EQ(0u, mProgram);
++}
++
+ class HardenedTransformFeedbackTest : public TransformFeedbackTest
+ {
+   public:

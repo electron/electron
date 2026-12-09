@@ -1,0 +1,349 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Victor Gomes <victorgomes@chromium.org>
+Date: Fri, 20 Nov 2026 09:37:58 +0100
+Subject: [turbolev] Remap replaced header phis in peeled loop backedge KNA
+
+Loop peeling rewrites old header phis into identities to
+peel-exit-merge phis, so saved backedge KNA entries must be remapped
+to the new loop phis before that rewrite.
+
+Fixed: 587040689
+Change-Id: I7ac2bbee90031fbd9c85496ddac159235b131a37
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8836100
+Commit-Queue: Victor Gomes <victorgomes@chromium.org>
+Reviewed-by: Darius Mercadier <dmercadier@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112363}
+
+Electron adaptation notes (45-x-y): Hand-ported onto V8 15.6, whose KnownNodeAspects still stores the property/context caches in plain ZoneMaps (no KnaMap RemapKeys/MutateValues helpers, and UnwrapIdentitiesAndPhisInKeys takes a Zone*). The M159 rebase of this change (https://chromium-review.googlesource.com/c/v8/v8/+/8843778) is byte-identical to the main diff and also relies on the KnaMap helpers, so it could not be applied as-is. Adaptations: (1) RemapPropertyAndContextNodes<kRemapValues>(Zone* zone, RemapFn&& remap) is factored out of the branch's existing ZoneMap-rebuilding loops in UnwrapIdentitiesAndPhisInKeys and rebuilds loaded_properties_/loaded_constant_properties_ (object keys), loaded_tagged_keyed_properties_ (both key nodes) and loaded_context_constants_/loaded_context_slots_ (context key) via remap(), additionally passing cached values through remap() when kRemapValues is true; collisions keep the last entry in ascending key order, matching upstream KnaMap::RemapKeys' default combine. (2) The Zone* parameter is threaded through RemapLoopHeaderPhis(Zone*, replacements) and RemapPropertyAndContextNodes (header declarations updated accordingly), and MaglevLoopPeeler::RewireDownstreamPhiRefs passes zone(). (3) UnwrapIdentitiesAndPhisInKeys keeps the branch's manual node_infos_ rebuild loop (upstream uses node_infos_.RemapKeys) plus the upstream TODO comment, then delegates to RemapPropertyAndContextNodes<false>. The remap lambda in RemapLoopHeaderPhis, the loop-peeler call site, header comments and the new test are unchanged from upstream.
+
+diff --git a/src/maglev/maglev-known-node-aspects.cc b/src/maglev/maglev-known-node-aspects.cc
+index a6ae02e5a0c12f6db6bc807fd9c8441e608b1ea4..7aaf0481397f3dd504821afc57f6b28480435ec2 100644
+--- a/src/maglev/maglev-known-node-aspects.cc
++++ b/src/maglev/maglev-known-node-aspects.cc
+@@ -524,35 +524,21 @@ void KnownNodeAspects::MergeForLoop(const KnownNodeAspects& backedge,
+       });
+ }
+ 
+-void KnownNodeAspects::UnwrapIdentitiesAndPhisInKeys(Zone* zone) {
+-  auto unwrap = [](ValueNode* node) -> ValueNode* {
+-    return node == nullptr ? nullptr : node->UnwrapIdentitiesAndPhis();
++template <bool kRemapValues, typename RemapFn>
++void KnownNodeAspects::RemapPropertyAndContextNodes(Zone* zone,
++                                                    RemapFn&& remap) {
++  auto remap_value = [&](ValueNode* value) -> ValueNode* {
++    return kRemapValues ? remap(value) : value;
+   };
+ 
+-  // node_infos_ is keyed by value node.
+-  NodeInfos remapped_infos(zone);
+-  for (auto& entry : node_infos_) {
+-    ValueNode* key = unwrap(entry.first);
+-    auto it = remapped_infos.find(key);
+-    if (it == remapped_infos.end()) {
+-      remapped_infos.emplace(key, entry.second);
+-    } else {
+-      // A phi and its single input normalize to the same node; both entries
+-      // then describe the same value, so combine their facts.
+-      it->second.CombineSameValueFrom(entry.second);
+-    }
+-  }
+-  node_infos_ = std::move(remapped_infos);
+-
+-  // Cached property loads: key -> object -> value. Only the object is a node
+-  // key; values are left as-is (the merge already unwraps identities on value
+-  // comparison, and available_expressions_ is not remapped at all).
++  // Cached property loads: key -> object -> value. The object is a node key;
++  // values are only remapped when kRemapValues is set.
+   auto remap_loaded_properties = [&](LoadedPropertyMap& map) {
+     LoadedPropertyMap remapped(zone);
+     for (auto& [property_key, objects] : map) {
+       ZoneMap<ValueNode*, ValueNode*> remapped_objects(zone);
+       for (auto& [object, value] : objects) {
+-        remapped_objects[unwrap(object)] = value;
++        remapped_objects[remap(object)] = remap_value(value);
+       }
+       remapped.emplace(property_key, std::move(remapped_objects));
+     }
+@@ -564,19 +550,20 @@ void KnownNodeAspects::UnwrapIdentitiesAndPhisInKeys(Zone* zone) {
+   {
+     ZoneMap<std::pair<ValueNode*, ValueNode*>, ValueNode*> remapped(zone);
+     for (auto& [key, value] : loaded_tagged_keyed_properties_) {
+-      remapped[{unwrap(key.first), unwrap(key.second)}] = value;
++      remapped[{remap(key.first), remap(key.second)}] = remap_value(value);
+     }
+     loaded_tagged_keyed_properties_ = std::move(remapped);
+   }
+ 
+-  // Context slot loads: (context node, offset) -> value. Only the context node
+-  // in the key is remapped.
++  // Context slot loads: (context node, offset) -> value. The context node in
++  // the key is remapped; values only when kRemapValues is set.
+   auto remap_context_slots =
+       [&](ZoneMap<LoadedContextSlotsKey, ValueNode*>& m) {
+         ZoneMap<LoadedContextSlotsKey, ValueNode*> remapped(zone);
+         for (auto& [key, value] : m) {
+-          remapped[LoadedContextSlotsKey{unwrap(std::get<0>(key)),
+-                                         std::get<1>(key)}] = value;
++          remapped[LoadedContextSlotsKey{remap(std::get<0>(key)),
++                                         std::get<1>(key)}] =
++              remap_value(value);
+         }
+         m = std::move(remapped);
+       };
+@@ -584,6 +571,52 @@ void KnownNodeAspects::UnwrapIdentitiesAndPhisInKeys(Zone* zone) {
+   remap_context_slots(loaded_context_slots_);
+ }
+ 
++void KnownNodeAspects::UnwrapIdentitiesAndPhisInKeys(Zone* zone) {
++  auto unwrap = [](ValueNode* node) -> ValueNode* {
++    return node == nullptr ? nullptr : node->UnwrapIdentitiesAndPhis();
++  };
++
++  // node_infos_ is keyed by value node.
++  // TODO(victorgomes): MergeForLoop no longer reads backedge node_infos_.
++  // Remove this in a follow-up along with an invariant check (e.g. drop
++  // node_infos_ and available_expressions_ from the saved backedge KNA and
++  // DCHECK it in MergeForLoop).
++  NodeInfos remapped_infos(zone);
++  for (auto& entry : node_infos_) {
++    ValueNode* key = unwrap(entry.first);
++    auto it = remapped_infos.find(key);
++    if (it == remapped_infos.end()) {
++      remapped_infos.emplace(key, entry.second);
++    } else {
++      // A phi and its single input normalize to the same node; both entries
++      // then describe the same value, so combine their facts.
++      it->second.CombineSameValueFrom(entry.second);
++    }
++  }
++  node_infos_ = std::move(remapped_infos);
++
++  // Values are left as-is (the merge already unwraps identities on value
++  // comparison, and available_expressions_ is not remapped at all).
++  RemapPropertyAndContextNodes</*kRemapValues=*/false>(zone, unwrap);
++}
++
++void KnownNodeAspects::RemapLoopHeaderPhis(
++    Zone* zone, const ZoneAbslFlatHashMap<Phi*, Phi*>& replacements) {
++  if (replacements.empty()) return;
++  auto remap = [&](ValueNode* node) -> ValueNode* {
++    if (node == nullptr) return nullptr;
++    ValueNode* unwrapped = node->UnwrapIdentitiesAndPhis();
++    if (Phi* phi = unwrapped->TryCast<Phi>()) {
++      auto it = replacements.find(phi);
++      if (it != replacements.end()) return it->second;
++    }
++    return node;
++  };
++  // MergeForLoop only reads the property and context maps from the saved
++  // backedge KNA (not node_infos_ or available_expressions_).
++  RemapPropertyAndContextNodes</*kRemapValues=*/true>(zone, remap);
++}
++
+ void KnownNodeAspects::UpdateMayHaveAliasingContexts(
+     compiler::JSHeapBroker* broker, LocalIsolate* local_isolate,
+     ValueNode* context) {
+diff --git a/src/maglev/maglev-known-node-aspects.h b/src/maglev/maglev-known-node-aspects.h
+index 7b64d3b57c09ef860641ef7d8ca0aaa5167885cb..247a7b6d69c843a7113afbe3639d70cee264ccf7 100644
+--- a/src/maglev/maglev-known-node-aspects.h
++++ b/src/maglev/maglev-known-node-aspects.h
+@@ -13,6 +13,7 @@
+ #include "src/maglev/maglev-ir.h"
+ #include "src/maglev/maglev-node-type.h"
+ #include "src/objects/contexts.h"
++#include "src/zone/zone-containers.h"
+ 
+ namespace v8 {
+ namespace internal {
+@@ -397,6 +398,12 @@ class KnownNodeAspects {
+   // KNA before merging it into the forward KNA.
+   void UnwrapIdentitiesAndPhisInKeys(Zone* zone);
+ 
++  // Rewrites references to replaced loop-header phis (keys and cached values)
++  // in a peeled loop's saved backedge KNA before the old phis are overwritten
++  // with identities to the peel-exit-merge phis.
++  void RemapLoopHeaderPhis(Zone* zone,
++                           const ZoneAbslFlatHashMap<Phi*, Phi*>& replacements);
++
+   // Loop headers can safely clone the node types, since those won't be
+   // invalidated in the loop body, and similarly stable maps will have
+   // dependencies installed. Unstable maps however might be invalidated by
+@@ -910,6 +917,9 @@ class KnownNodeAspects {
+ 
+   bool MarkSingleMapAsStale(ValueNode* node, bool is_tracing_enabled);
+ 
++  template <bool kRemapValues, typename RemapFn>
++  void RemapPropertyAndContextNodes(Zone* zone, RemapFn&& remap);
++
+   static constexpr uint32_t kEffectEpochForPureInstructions =
+       std::numeric_limits<uint32_t>::max();
+   static constexpr uint32_t kEffectEpochOverflow =
+diff --git a/src/maglev/maglev-loop-peeler.cc b/src/maglev/maglev-loop-peeler.cc
+index 12edbec02c0a5dd0eb904bd72e851c0370e3324b..114f1420548bcc3644a324257be3aacd196268d7 100644
+--- a/src/maglev/maglev-loop-peeler.cc
++++ b/src/maglev/maglev-loop-peeler.cc
+@@ -1233,6 +1233,10 @@ void MaglevLoopPeeler::RewireLoopConnections(PeelContext& ctx) {
+ //     │  pem_phi = Phi(pre_val, loop_phi) ◄┼─ Merges peeled and loop values
+ //     │  old_phi = Identity(pem_phi)      ◄┼─── Satisfies all downstream
+ //     └────────────────────────────────────┘    uses of old_phi.
++//
++// TODO(victorgomes): Investigate whether we might want to change Maglev (or
++// loop peeling) to use LCSSA, which would avoid downstream uses of loop phis
++// and body values and eliminate this in-place Identity/KNA rewiring.
+ void MaglevLoopPeeler::RewireDownstreamPhiRefs(PeelContext& ctx) {
+   if (ctx.header_phi_to_pem_phi.empty()) return;
+ 
+@@ -1273,6 +1277,14 @@ void MaglevLoopPeeler::RewireDownstreamPhiRefs(PeelContext& ctx) {
+     RewireNodeInputs(r.loop_phi, replacements);
+   }
+ 
++  // Rewrite references to the old header phis in the loop's saved backedge KNA
++  // before the old phis are overwritten with identities to the PEM phis.
++  ctx.loop.header()
++      ->state()
++      ->AsLoopHeader()
++      ->backedge_known_node_aspects()
++      ->RemapLoopHeaderPhis(zone(), replacements);
++
+   // Rewrite all references inside the loop body blocks from the old header
+   // phis to their loop phis in a single walk. Body blocks are never dead:
+   // CloneBodySubgraph and CloneLoopBodyControl already clone every body block
+diff --git a/test/mjsunit/turbolev/regress-587040689.js b/test/mjsunit/turbolev/regress-587040689.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..556d63c34bfc8823712ede600244feee0c71d97d
+--- /dev/null
++++ b/test/mjsunit/turbolev/regress-587040689.js
+@@ -0,0 +1,133 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax --turbolev
++
++// Test 1: Loop-header phi used directly as a cached property receiver key.
++(function testPropertyKeyRemap() {
++  function f(array, replacement, flag, count, shrinkTo) {
++    const initialLength = array.length;
++    let current = array;
++    let firstIteration = 'first';
++    let currentLength;
++    let observedLength;
++    while (typeof flag === 'number') {
++      currentLength = array.length;
++      if (typeof firstIteration === 'number') {
++        array.length = shrinkTo;
++        current.length = initialLength;
++      }
++      observedLength = current.length;
++      current = replacement;
++      firstIteration = 1;
++      flag = 1;
++      if (!--count) return currentLength + observedLength * 0;
++    }
++    return current;
++  }
++
++  const makeArray = () => new Array(100).fill(42);
++  const replacement = {length: 20};
++  replacement.length = 21;
++  %PrepareFunctionForOptimization(f);
++  assertEquals(100, f(makeArray(), replacement, 'skip', 4, 10).length);
++  for (let i = 0; i < 10; ++i) {
++    assertEquals(10, f(makeArray(), replacement, 0, 4, 10));
++  }
++  const array = makeArray();
++  %OptimizeFunctionOnNextCall(f);
++  assertEquals(10, f(array, replacement, 0, 4, 10));
++  assertEquals(10, array.length);
++  assertEquals(100, replacement.length);
++})();
++
++// Test 2: Loop-header phi wrapped in an Identity node and normalized by the
++// inliner's optimizer pass (triggered via constant-function return) before
++// loop peeling.
++(function testInlinedIdentityKeyRemap() {
++  function id(x) {
++    return x;
++  }
++  function makeId() {
++    return id;
++  }
++  %PrepareFunctionForOptimization(id);
++  %PrepareFunctionForOptimization(makeId);
++  %DisableEagerInlining(id);
++  %DisableEagerInlining(makeId);
++
++  function f(array, replacement, flag, count, shrinkTo) {
++    const initialLength = array.length;
++    let current = array;
++    let firstIteration = 'first';
++    let currentLength;
++    let observedLength;
++    while (typeof flag === 'number') {
++      const fn = makeId();
++      const receiver = fn(current);
++      currentLength = array.length;
++      if (typeof firstIteration === 'number') {
++        array.length = shrinkTo;
++        receiver.length = initialLength;
++      }
++      observedLength = receiver.length;
++      current = replacement;
++      firstIteration = 1;
++      flag = 1;
++      if (!--count) return currentLength + observedLength * 0;
++    }
++    return current;
++  }
++
++  const makeArray = () => new Array(100).fill(42);
++  const replacement = {length: 20};
++  replacement.length = 21;
++  %PrepareFunctionForOptimization(f);
++  assertEquals(100, f(makeArray(), replacement, 'skip', 4, 10).length);
++  for (let i = 0; i < 10; ++i) {
++    assertEquals(10, f(makeArray(), replacement, 0, 4, 10));
++  }
++  const array = makeArray();
++  %OptimizeFunctionOnNextCall(f);
++  assertEquals(10, f(array, replacement, 0, 4, 10));
++  assertEquals(10, array.length);
++  assertEquals(100, replacement.length);
++})();
++
++// Test 3: Two swapped loop-header phis and a plain in-object property.
++(function testSwappedHeaderPhisPropertyRemap() {
++  function f(a, b, flag, count, newVal) {
++    const initial = a.x;
++    let p = a;
++    let q = b;
++    let first = 'first';
++    let seen = 0;
++    let observed = 0;
++    while (typeof flag === 'number') {
++      seen = a.x;
++      if (typeof first === 'number') {
++        a.x = newVal;
++        p.x = initial;
++      }
++      observed = p.x;
++      const t = p;
++      p = q;
++      q = t;
++      first = 1;
++      flag = 1;
++      if (!--count) return seen * 1000 + a.x + observed * 0;
++    }
++    return 0;
++  }
++
++  const makeObj = v => ({x: v, y: 1});
++  %PrepareFunctionForOptimization(f);
++  assertEquals(0, f(makeObj(100), makeObj(20), 'skip', 5, 10));
++  for (let i = 0; i < 10; ++i) {
++    assertEquals(10100, f(makeObj(100), makeObj(20), 0, 5, 10));
++  }
++  %OptimizeFunctionOnNextCall(f);
++  assertEquals(10100, f(makeObj(100), makeObj(20), 0, 5, 10));
++  assertEquals(100010, f(makeObj(100), makeObj(20), 0, 4, 10));
++})();
