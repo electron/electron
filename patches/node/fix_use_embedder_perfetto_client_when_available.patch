@@ -132,7 +132,7 @@ index 7b7930187bd5307d5de9ed5f9069aaab5c269e34..387c3fdde43c0c603d9f196d74e0440e
                                  get_trigger_async_id());
      TRACE_EVENT_NESTABLE_ASYNC_BEGIN1(TRACING_CATEGORY_NODE1(async_hooks),
 diff --git a/src/env.cc b/src/env.cc
-index eaffb8bcc7fc3e7be2614d3dd4a2be1a1b7c3247..8d645e3dcd0d08d9aa7839ee23036fcf0024c855 100644
+index 67b6b9cc45d526113814162b1daa99a8fdd05e18..83134bd057957e5c19ec73c75ac8218774b2e946 100644
 --- a/src/env.cc
 +++ b/src/env.cc
 @@ -709,8 +709,8 @@ void TrackingTraceStateObserver::UpdateTraceCategoryState() {
@@ -215,7 +215,7 @@ index ca7fc340bcdb4b2f9245aeb8d1b82dcf824a5b98..34bae4bfbbb841c90a9f92e30dbe73ec
    if (GET_TRACE_ENABLED) {                                                     \
      TRACE_EVENT0(TRACING_CATEGORY_NODE2(fs_dir, sync), TRACE_NAME(syscall));   \
 diff --git a/src/node_file.cc b/src/node_file.cc
-index b96771217b834656b19ab27eec3ed6d6fb838a3c..4c12342185c49fd1acdf0926b9590e4817257799 100644
+index 9016f07356dcb74089b494b8aaa54c91bff3fc1e..54ce91ce742eb7715aa5d27dae968602fcea11c0 100644
 --- a/src/node_file.cc
 +++ b/src/node_file.cc
 @@ -153,8 +153,7 @@ static const char* get_fs_func_name_by_type(uv_fs_type req_type) {
