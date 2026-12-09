@@ -155,7 +155,6 @@ cherry-pick-8aa7b26db5b4.patch
 fix_deliver_clicks_that_another_process_posts_to_a_background_app.patch
 cherry-pick-63c916f7b401.patch
 restore_mouse_cursor_for_native_dialogs_on_windows.patch
-revert_gtk_module_pinning_on_linux.patch
 cherry-pick-08f529c57faa.patch
 fix_avoid_misaligned_char16_t_reads_in_crdtp_string_deserialization.patch
 feat_let_the_host_of_a_remote_nswindow_set_more_of_its_behavior.patch
@@ -381,3 +380,6 @@ cherry-pick-53eef8bb250c.patch
 cherry-pick-e8371ce99585.patch
 cherry-pick-2ccad2ee934a.patch
 feat_notify_webcontentsobserver_when_a_renderwidgethost_is_created.patch
+revert_cursor_theme_sanitization_on_linux.patch
+revert_gtk_and_qt_theme_name_sanitization_on_linux.patch
+revert_gtk_module_pinning_on_linux.patch

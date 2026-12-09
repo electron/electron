@@ -1,0 +1,395 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tom Anderson <thomasanderson@chromium.org>
+Date: Wed, 30 Sep 2026 23:16:11 -0700
+Subject: Revert GTK and Qt theme name sanitization on Linux
+
+Per docs/security/x11-threat-model.md, a process with an X11 connection
+is already treated as unsandboxed, so attacks that go through X server
+state such as XSETTINGS are not security bugs. The theme name
+sanitization below was added for such reports. It cannot be complete:
+the GtkSettings::set_property interceptor never saw values from
+settings.ini or XSETTINGS, since GTK applies those without calling
+set_property.
+
+This reverts the following, along with their tests:
+
+* 89fe26fe4c588 gtk: Sanitize theme and icon-theme names at write time
+* ea10e1dabf42f gtk: Sanitize key theme name at write-time to prevent
+  bypass
+* dfb13562cd9e1 [gtk] Sanitize gtk-key-theme-name to prevent path
+  traversal
+* 48359cc8a62c9 Validate and sanitize icon theme names in GTK and Qt
+  backends.
+
+The GtkSettings interceptor itself is left in place, handling only
+gtk-modules. It is removed in a follow-up.
+
+Bug: 519731111
+Change-Id: I81c0c3b1fe5c267c2b6ba72c6b5ed4a2360457c4
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8490052
+Commit-Queue: Thomas Anderson <thomasanderson@chromium.org>
+Reviewed-by: Lei Zhang <thestig@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1708665}
+
+diff --git a/ui/gtk/gtk_ui.cc b/ui/gtk/gtk_ui.cc
+index c8eb9ab99d3a2811d3ac9440256df564fd93c8af..90b1788bfad6776efbecc8bfa9c2791c88424dfb 100644
+--- a/ui/gtk/gtk_ui.cc
++++ b/ui/gtk/gtk_ui.cc
+@@ -22,7 +22,6 @@
+ #include "base/containers/flat_map.h"
+ #include "base/debug/leak_annotations.h"
+ #include "base/environment.h"
+-#include "base/files/file_path.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
+@@ -280,25 +279,6 @@ bool IsValidSchema(ui::LinuxUiBackend backend) {
+   return true;
+ }
+ 
+-std::string GetSettingsStringProperty(const char* property_name) {
+-  gchar* prop_value = nullptr;
+-  g_object_get(gtk_settings_get_default(), property_name, &prop_value, nullptr);
+-  std::string prop_string;
+-  if (prop_value) {
+-    prop_string = prop_value;
+-    g_free(prop_value);
+-  }
+-  return prop_string;
+-}
+-
+-std::string GetIconThemeName() {
+-  return GetSettingsStringProperty("gtk-icon-theme-name");
+-}
+-
+-std::string GetThemeName() {
+-  return GetSettingsStringProperty("gtk-theme-name");
+-}
+-
+ }  // namespace
+ 
+ GtkUi::GtkUi() : window_frame_actions_() {}
+@@ -397,14 +377,6 @@ bool GtkUi::Initialize() {
+     // have this property.
+     g_object_set(settings, "gtk-modules", "", nullptr);
+   }
+-  SanitizeIconThemeName();
+-  SanitizeThemeName();
+-
+-  if (!GtkCheckVersion(4)) {
+-    SanitizeKeyThemeName();
+-    connect(settings, "notify::gtk-key-theme-name",
+-            &GtkUi::OnKeyThemeNameChanged);
+-  }
+   connect(settings, "notify::gtk-theme-name", &GtkUi::OnThemeChanged);
+   connect(settings, "notify::gtk-icon-theme-name", &GtkUi::OnThemeChanged);
+   connect(settings, "notify::gtk-application-prefer-dark-theme",
+@@ -557,11 +529,6 @@ void GtkUi::GetInactiveSelectionFgColor(SkColor* color) const {
+ gfx::Image GtkUi::GetIconForContentType(const std::string& content_type,
+                                         int dip_size,
+                                         float scale) const {
+-  if (!IsValidThemeName(ThemeProperty::kIconThemeName,
+-                        GetIconThemeName().c_str())) {
+-    return gfx::Image();
+-  }
+-
+   // This call doesn't take a reference.
+   GtkIconTheme* theme = GetDefaultIconTheme();
+ 
+@@ -854,47 +821,6 @@ std::string GtkUi::GetCursorThemeName() {
+   return theme_string;
+ }
+ 
+-bool GtkUi::SanitizeIconThemeName() {
+-  std::string theme = GetIconThemeName();
+-  if (!IsValidThemeName(ThemeProperty::kIconThemeName, theme.c_str())) {
+-    g_object_set(gtk_settings_get_default(), "gtk-icon-theme-name", "hicolor",
+-                 nullptr);
+-    return true;
+-  }
+-  return false;
+-}
+-
+-bool GtkUi::SanitizeThemeName() {
+-  std::string theme = GetThemeName();
+-  if (!IsValidThemeName(ThemeProperty::kThemeName, theme.c_str())) {
+-    g_object_set(gtk_settings_get_default(), "gtk-theme-name", "Adwaita",
+-                 nullptr);
+-    return true;
+-  }
+-  return false;
+-}
+-
+-bool GtkUi::SanitizeKeyThemeName() {
+-  gchar* name = nullptr;
+-  g_object_get(gtk_settings_get_default(), "gtk-key-theme-name", &name,
+-               nullptr);
+-  std::string name_str;
+-  if (name) {
+-    name_str = name;
+-    g_free(name);
+-  }
+-  if (!IsValidThemeName(ThemeProperty::kKeyThemeName, name_str.c_str())) {
+-    g_object_set(gtk_settings_get_default(), "gtk-key-theme-name", nullptr,
+-                 nullptr);
+-    return true;
+-  }
+-  return false;
+-}
+-
+-void GtkUi::OnKeyThemeNameChanged(GtkSettings* settings, GtkParamSpec* param) {
+-  SanitizeKeyThemeName();
+-}
+-
+ int GtkUi::GetCursorThemeSize() {
+   gint size = 0;
+   g_object_get(gtk_settings_get_default(), "gtk-cursor-theme-size", &size,
+@@ -946,9 +872,6 @@ gfx::Size GtkUi::GetPdfPaperSize(printing::PrintingContextLinux* context) {
+ 
+ void GtkUi::OnThemeChanged(GtkSettings* settings, GtkParamSpec* param) {
+   ClearStyleColorCache();
+-  if (SanitizeIconThemeName() || SanitizeThemeName()) {
+-    return;  // Exit early; modifying the setting re-triggered this function
+-  }
+   colors_.clear();
+   custom_frame_colors_.clear();
+   native_frame_colors_.clear();
+diff --git a/ui/gtk/gtk_ui.h b/ui/gtk/gtk_ui.h
+index d62bb69e5eadf80f4ae208013ca356d7b85f638b..52b6ae2f07a2510b38ea4c7a7c70f8700b295c84 100644
+--- a/ui/gtk/gtk_ui.h
++++ b/ui/gtk/gtk_ui.h
+@@ -121,20 +121,6 @@ class GtkUi : public ui::LinuxUiAndTheme {
+ 
+   void OnThemeChanged(GtkSettings* settings, GtkParamSpec* param);
+ 
+-  // Sanitizes the "gtk-icon-theme-name" setting in GtkSettings if it is unsafe.
+-  // Returns true if the setting was modified.
+-  bool SanitizeIconThemeName();
+-
+-  // Sanitizes the "gtk-theme-name" setting in GtkSettings if it is unsafe.
+-  // Returns true if the setting was modified.
+-  bool SanitizeThemeName();
+-
+-  // Sanitizes the "gtk-key-theme-name" setting in GtkSettings if it is unsafe.
+-  // Returns true if the setting was modified.
+-  bool SanitizeKeyThemeName();
+-
+-  void OnKeyThemeNameChanged(GtkSettings* settings, GtkParamSpec* param);
+-
+   void OnCursorThemeNameChanged(GtkSettings* settings, GtkParamSpec* param);
+ 
+   void OnCursorThemeSizeChanged(GtkSettings* settings, GtkParamSpec* param);
+diff --git a/ui/gtk/gtk_util.cc b/ui/gtk/gtk_util.cc
+index cc1917e55b8e8b7d3c867be62011e36f077b0075..1d4bdca22f77a949a912925700c9a69a377405a1 100644
+--- a/ui/gtk/gtk_util.cc
++++ b/ui/gtk/gtk_util.cc
+@@ -10,13 +10,11 @@
+ 
+ #include <cmath>
+ #include <memory>
+-#include <optional>
+ #include <string_view>
+ 
+ #include "base/compiler_specific.h"
+ #include "base/containers/flat_map.h"
+ #include "base/environment.h"
+-#include "base/files/file_path.h"
+ #include "base/functional/callback.h"
+ #include "base/logging.h"
+ #include "base/no_destructor.h"
+@@ -866,35 +864,6 @@ double GetOpacityFromContext(GtkStyleContext* context) {
+   return opacity;
+ }
+ 
+-bool IsValidThemeName(ThemeProperty property, const char* theme) {
+-  const bool is_optional = property == ThemeProperty::kKeyThemeName;
+-  if (!theme) {
+-    return is_optional;
+-  }
+-  std::string_view theme_str(theme);
+-  if (theme_str.empty()) {
+-    return is_optional;
+-  }
+-  if (theme_str == ".") {
+-    return false;
+-  }
+-  base::FilePath theme_path(theme_str);
+-  return !theme_path.IsAbsolute() && !theme_path.ReferencesParent() &&
+-         theme_path.BaseName() == theme_path;
+-}
+-
+-const char* GetThemeFallback(ThemeProperty property) {
+-  switch (property) {
+-    case ThemeProperty::kIconThemeName:
+-      return "hicolor";
+-    case ThemeProperty::kThemeName:
+-      return "Adwaita";
+-    case ThemeProperty::kKeyThemeName:
+-      return nullptr;
+-  }
+-  NOTREACHED();
+-}
+-
+ namespace {
+ 
+ void (*g_orig_set_property)(GObject* object,
+@@ -917,25 +886,6 @@ void GtkSettingsSetProperty(GObject* object,
+       g_value_unset(&sanitized_value);
+       return;
+     }
+-    std::optional<ThemeProperty> property;
+-    if (prop_name == "gtk-theme-name") {
+-      property = ThemeProperty::kThemeName;
+-    } else if (prop_name == "gtk-icon-theme-name") {
+-      property = ThemeProperty::kIconThemeName;
+-    } else if (prop_name == "gtk-key-theme-name") {
+-      property = ThemeProperty::kKeyThemeName;
+-    }
+-    if (property) {
+-      const gchar* name = g_value_get_string(value);
+-      if (!IsValidThemeName(*property, name)) {
+-        GValue sanitized_value = G_VALUE_INIT;
+-        g_value_init(&sanitized_value, G_TYPE_STRING);
+-        g_value_set_string(&sanitized_value, GetThemeFallback(*property));
+-        g_orig_set_property(object, property_id, &sanitized_value, pspec);
+-        g_value_unset(&sanitized_value);
+-        return;
+-      }
+-    }
+   }
+   g_orig_set_property(object, property_id, value, pspec);
+ }
+diff --git a/ui/gtk/gtk_util.h b/ui/gtk/gtk_util.h
+index 6bba399b6aba2017b802d0a0da581968034e5f32..b77c8eb7da27377de0a8712e211ebfac6c7b8da4 100644
+--- a/ui/gtk/gtk_util.h
++++ b/ui/gtk/gtk_util.h
+@@ -216,21 +216,6 @@ GdkTexture* GetTextureFromRenderNode(GskRenderNode* node);
+ 
+ double GetOpacityFromContext(GtkStyleContext* context);
+ 
+-enum class ThemeProperty {
+-  kThemeName,
+-  kIconThemeName,
+-  kKeyThemeName,
+-};
+-
+-// Returns true if `theme` is a safe, valid theme name for `property`.
+-// If `theme` is null, returns true only for kKeyThemeName.
+-COMPONENT_EXPORT(GTK)
+-bool IsValidThemeName(ThemeProperty property, const char* theme);
+-
+-// Returns the safe fallback value for the given theme-related property.
+-COMPONENT_EXPORT(GTK)
+-const char* GetThemeFallback(ThemeProperty property);
+-
+ // Hook the `GtkSettings` `set_property` method to sanitize settings.
+ COMPONENT_EXPORT(GTK) void InstallGtkSettingsInterceptor();
+ 
+diff --git a/ui/gtk/gtk_util_unittest.cc b/ui/gtk/gtk_util_unittest.cc
+index e95c884c30c2734817fd2fe9170858ae1628b62b..4aeaeec354b7888d325de15ee738b19ad4578d4b 100644
+--- a/ui/gtk/gtk_util_unittest.cc
++++ b/ui/gtk/gtk_util_unittest.cc
+@@ -19,27 +19,6 @@
+ 
+ namespace gtk {
+ 
+-TEST(GtkUtilTest, IsValidThemeName) {
+-  EXPECT_TRUE(IsValidThemeName(ThemeProperty::kThemeName, "Adwaita"));
+-  EXPECT_TRUE(IsValidThemeName(ThemeProperty::kIconThemeName, "hicolor"));
+-  EXPECT_TRUE(IsValidThemeName(ThemeProperty::kKeyThemeName, ""));
+-  EXPECT_TRUE(IsValidThemeName(ThemeProperty::kKeyThemeName, nullptr));
+-  EXPECT_FALSE(IsValidThemeName(ThemeProperty::kThemeName, ""));
+-  EXPECT_FALSE(IsValidThemeName(ThemeProperty::kThemeName, nullptr));
+-  EXPECT_FALSE(IsValidThemeName(ThemeProperty::kIconThemeName, ""));
+-  EXPECT_FALSE(IsValidThemeName(ThemeProperty::kIconThemeName, nullptr));
+-  EXPECT_FALSE(IsValidThemeName(ThemeProperty::kThemeName, "../invalid"));
+-  EXPECT_FALSE(
+-      IsValidThemeName(ThemeProperty::kThemeName, "/absolute/invalid"));
+-  EXPECT_FALSE(IsValidThemeName(ThemeProperty::kThemeName, "."));
+-}
+-
+-TEST(GtkUtilTest, GetThemeFallback) {
+-  EXPECT_STREQ(GetThemeFallback(ThemeProperty::kIconThemeName), "hicolor");
+-  EXPECT_STREQ(GetThemeFallback(ThemeProperty::kThemeName), "Adwaita");
+-  EXPECT_EQ(GetThemeFallback(ThemeProperty::kKeyThemeName), nullptr);
+-}
+-
+ class GtkUtilXftDpiTest : public testing::Test {
+  protected:
+   void SetUp() override {
+@@ -154,43 +133,6 @@ class GtkUtilInterceptorTest : public testing::Test {
+   };
+ };
+ 
+-TEST_F(GtkUtilInterceptorTest, ThemeNamesSanitizedAtWriteTime) {
+-  GtkSettings* settings = GetDefaultGtkSettings();
+-  ASSERT_TRUE(settings);
+-
+-  PropertyObserver observer;
+-  ScopedGSignal signal(settings, "notify::gtk-theme-name",
+-                       base::BindRepeating(&PropertyObserver::OnNotify,
+-                                           observer.weak_factory.GetWeakPtr(),
+-                                           "gtk-theme-name"));
+-
+-  // Set to an invalid value (path traversal)
+-  g_object_set(settings, "gtk-theme-name", "../../../invalid-theme", nullptr);
+-
+-  // The interceptor should have triggered and sanitized the theme name to
+-  // "Adwaita" before the notify callback ran!
+-  EXPECT_EQ(observer.value, "Adwaita");
+-}
+-
+-TEST_F(GtkUtilInterceptorTest, IconThemeNamesSanitizedAtWriteTime) {
+-  GtkSettings* settings = GetDefaultGtkSettings();
+-  ASSERT_TRUE(settings);
+-
+-  PropertyObserver observer;
+-  ScopedGSignal signal(settings, "notify::gtk-icon-theme-name",
+-                       base::BindRepeating(&PropertyObserver::OnNotify,
+-                                           observer.weak_factory.GetWeakPtr(),
+-                                           "gtk-icon-theme-name"));
+-
+-  // Set to an invalid value (path traversal)
+-  g_object_set(settings, "gtk-icon-theme-name", "../../../invalid-theme",
+-               nullptr);
+-
+-  // The interceptor should have triggered and sanitized the theme name to
+-  // "hicolor" before the notify callback ran!
+-  EXPECT_EQ(observer.value, "hicolor");
+-}
+-
+ TEST_F(GtkUtilInterceptorTest, GtkModulesSanitizedAtWriteTime) {
+   if (GtkCheckVersion(4)) {
+     GTEST_SKIP();
+diff --git a/ui/qt/qt_shim.cc b/ui/qt/qt_shim.cc
+index a8ab22e16e98c80296e1677c6f6bac63ba12425a..bc44d5138db8c77a36738383da9c2f1b0b6a5a8d 100644
+--- a/ui/qt/qt_shim.cc
++++ b/ui/qt/qt_shim.cc
+@@ -212,16 +212,6 @@ float GetScreenScale(const QScreen* screen) {
+   return scale > 0 ? scale : 1.0;
+ }
+ 
+-bool IsValidIconThemeName(const QString& theme) {
+-  if (theme.isEmpty() || theme == "." || theme == "..") {
+-    return false;
+-  }
+-  if (theme.contains('/') || theme.contains('\\') || theme.contains("..")) {
+-    return false;
+-  }
+-  return true;
+-}
+-
+ }  // namespace
+ 
+ QtShim::QtShim(QtInterface::Delegate* delegate, int* argc, char** argv)
+@@ -281,10 +271,6 @@ FontDescription QtShim::GetFontDescription() const {
+ 
+ Image QtShim::GetIconForContentType(const String& content_type,
+                                     int size) const {
+-  if (!IsValidIconThemeName(QIcon::themeName())) {
+-    QIcon::setThemeName("hicolor");
+-  }
+-
+   QMimeDatabase db;
+   for (const char* mime : {content_type.c_str(), "application/octet-stream"}) {
+     auto mt = db.mimeTypeForName(mime);
