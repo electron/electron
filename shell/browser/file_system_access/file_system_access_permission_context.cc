@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "base/base_paths.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/json/values_util.h"
@@ -316,6 +317,28 @@ bool ShouldBlockAccessToGitPath(const base::FilePath& git_dir,
   return true;
 }
 
+// If `path` is a hidden dot-file or dot-directory (`.*`) directly under
+// `home_dir` (or a descendant of one), returns that direct child path under
+// `home_dir`. Otherwise returns an empty `base::FilePath`.
+// Copied from Chrome's chrome_file_system_access_permission_context.cc
+base::FilePath GetBlockedHomeDotPath(const base::FilePath& path,
+                                     const base::FilePath& home_dir) {
+  base::FilePath relative_path;
+  if (!home_dir.empty() && home_dir.AppendRelativePath(path, &relative_path)) {
+    std::vector<base::FilePath::StringType> relative_components =
+        relative_path.GetComponents();
+    if (!relative_components.empty()) {
+      const auto& direct_child_name = relative_components[0];
+      if (direct_child_name.starts_with(FILE_PATH_LITERAL('.')) &&
+          direct_child_name != base::FilePath::kCurrentDirectory &&
+          direct_child_name != base::FilePath::kParentDirectory) {
+        return home_dir.Append(direct_child_name);
+      }
+    }
+  }
+  return base::FilePath();
+}
+
 bool ShouldBlockAccessToPath(
     base::FilePath path,
     HandleType handle_type,
@@ -391,6 +414,23 @@ bool ShouldBlockAccessToPath(
       if (should_block_with_rule(block.path, block.type)) {
         return true;
       }
+    }
+  }
+
+  // Block hidden dot-files and dot-directories (`.*`) directly under the home
+  // directory (and all of their descendants), while allowing dotfiles inside
+  // normal subdirectories of the home directory, see crbug.com/578803790.
+  // Matches Chrome's ShouldBlockAccessToPath(). Electron does not support
+  // ChromeOS multi-user profiles, so the normalized `base::DIR_HOME` captured
+  // in `block_path_rules.home_path_` is always the home directory.
+  if (base::FeatureList::IsEnabled(
+          features::kFileSystemAccessBlockHomeDotFiles)) {
+    base::FilePath blocked_dot_path =
+        GetBlockedHomeDotPath(path, block_path_rules.home_path_);
+    if (!blocked_dot_path.empty() &&
+        should_block_with_rule(blocked_dot_path,
+                               BlockType::kBlockAllChildren)) {
+      return true;
     }
   }
 

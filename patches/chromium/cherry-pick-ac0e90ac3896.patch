@@ -1,0 +1,668 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mason Freed <masonf@chromium.org>
+Date: Wed, 18 Nov 2026 17:54:29 -0800
+Subject: Don't initialize the window proxy when adding a named item
+
+HTMLDocument::AddNamedItem() and RemoveNamedItem() are called from
+Element::InsertedInto() and RemovedFrom(), i.e. during DOM mutations,
+while ScriptForbiddenScope is active. They used
+ScriptController::WindowProxy(), which initializes the main world
+context if it is not yet initialized (e.g. in a sandboxed frame without
+allow-scripts). LocalWindowProxy::Initialize() lifts the
+ScriptForbiddenScope and notifies the embedder, which can then run
+author script (e.g. via a setter reached while installing
+chrome.loadTimes). That script could mutate the tree in the middle of
+ContainerNode::InsertNodeVector() or NotifyNodeInsertedInternal(),
+corrupting the tree and leading to use-after-free.
+
+With this CL, the named item accessors are installed directly on the
+existing main world document wrapper, if there is one, without touching
+the window proxy. If there is no wrapper yet, nothing needs to be done:
+all current named items are installed when the wrapper is created
+(HTMLDocument::AssociateWithWrapper()) or when the context is
+initialized (LocalWindowProxy::UpdateDocumentProperty(), which also
+covers wrappers deserialized from the context snapshot).
+
+As a side effect, a named item no longer forces context creation for
+documents that never run script; WindowProxyTest.NamedItem is updated
+accordingly.
+
+Fixed: 584687193, 584675198
+Change-Id: I22da5a9f355323a58d25f19e95ecc79eb1e62d42
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8812555
+Reviewed-by: Daniel Cheng <dcheng@chromium.org>
+Commit-Queue: Daniel Cheng <dcheng@chromium.org>
+Commit-Queue: Mason Freed <masonf@chromium.org>
+Auto-Submit: Mason Freed <masonf@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1748820}
+
+Electron adaptation notes (45-x-y): Applied from the main CL rather than the pending M156 rebase (8841623), whose auto-generated content contains unresolved diff3 conflict markers. The only conflict was include-list context drift in web_frame_test.cc (the branch lacks the neighbouring base/strings/strcat.h include); the added base/no_destructor.h include and all other hunks apply as upstream. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8839465, https://chromium-review.googlesource.com/c/chromium/src/+/8841623, https://chromium-review.googlesource.com/c/chromium/src/+/8841977, https://chromium-review.googlesource.com/c/chromium/src/+/8862907.
+
+diff --git a/third_party/blink/renderer/bindings/core/v8/local_window_proxy.cc b/third_party/blink/renderer/bindings/core/v8/local_window_proxy.cc
+index 27586bd03af05294eb977a72052f2334c3d1aa61..a9bd6a6b94df4beea1227d727e30c91988fd986c 100644
+--- a/third_party/blink/renderer/bindings/core/v8/local_window_proxy.cc
++++ b/third_party/blink/renderer/bindings/core/v8/local_window_proxy.cc
+@@ -291,6 +291,18 @@ void LocalWindowProxy::Initialize() {
+   if (world_->IsMainWorld()) {
+     // This also updates the ActivityLogger for the main world.
+     UpdateDocumentForMainWorld();
++    if (context_was_created_from_snapshot_) {
++      // When the context is created from the snapshot, the document wrapper is
++      // deserialized directly into the DOMDataStore without calling
++      // HTMLDocument::AssociateWithWrapper(), so the named items need to be
++      // installed here. (If the wrapper already existed, they were already
++      // installed, and this is a no-op.)
++      auto* html_document = To<HTMLDocument>(GetFrame()->GetDocument());
++      InstallNamedItems(GetIsolate(), html_document,
++                        world_->DomDataStore()
++                            .Get(GetIsolate(), html_document)
++                            .ToLocalChecked());
++    }
+     origin = GetFrame()->DomWindow()->GetSecurityOrigin();
+   } else {
+     UpdateActivityLogger();
+@@ -647,55 +659,94 @@ void EmptySetter(v8::Local<v8::Name> name,
+   // state even in case the value is updated by user code.
+ }
+ 
+-}  // namespace
+-
+-void LocalWindowProxy::NamedItemAdded(HTMLDocument* document,
+-                                      const AtomicString& name) {
+-  DCHECK(world_->IsMainWorld());
+-
+-  // Currently only contexts in attached frames can change the named items.
+-  // TODO(yukishiino): Support detached frame's case, too, since the spec is not
+-  // saying that the document needs to be attached to the DOM.
+-  // https://html.spec.whatwg.org/C/dom.html#dom-document-nameditem
+-  DCHECK(lifecycle_ == Lifecycle::kContextIsInitialized);
+-  // TODO(yukishiino): Remove the following if-clause due to the above DCHECK.
+-  if (lifecycle_ != Lifecycle::kContextIsInitialized)
+-    return;
+-
+-  ScriptState::Scope scope(script_state_);
+-  v8::Local<v8::Object> document_wrapper =
+-      world_->DomDataStore().Get(GetIsolate(), document).ToLocalChecked();
++void InstallNamedItem(v8::Isolate* isolate,
++                      v8::Local<v8::Context> context,
++                      v8::Local<v8::Object> document_wrapper,
++                      const AtomicString& name) {
+   // When a non-configurable own property (e.g. unforgeable attribute) already
+   // exists, `SetNativeDataProperty` fails and throws. Ignore the exception
+   // because own properties have priority over named properties.
+   // https://webidl.spec.whatwg.org/#dfn-named-property-visibility
+-  v8::TryCatch try_block(GetIsolate());
++  v8::TryCatch try_block(isolate);
+   std::ignore = document_wrapper->SetNativeDataProperty(
+-      GetIsolate()->GetCurrentContext(), V8String(GetIsolate(), name), Getter,
+-      EmptySetter);
++      context, V8String(isolate, name), Getter, EmptySetter);
+ }
+ 
+-void LocalWindowProxy::NamedItemRemoved(HTMLDocument* document,
+-                                        const AtomicString& name) {
+-  DCHECK(world_->IsMainWorld());
++// Returns the main world wrapper of `document`, if one exists. This never
++// creates a wrapper, never initializes a context, and does not require a
++// context to be entered.
++v8::MaybeLocal<v8::Object> GetMainWorldDocumentWrapper(v8::Isolate* isolate,
++                                                       HTMLDocument* document) {
++  return DOMWrapperWorld::MainWorld(isolate)
++      .DomDataStore()
++      .Get</*entered_context=*/false>(isolate, document);
++}
+ 
+-  // Currently only contexts in attached frames can change the named items.
+-  // TODO(yukishiino): Support detached frame's case, too, since the spec is not
+-  // saying that the document needs to be attached to the DOM.
+-  // https://html.spec.whatwg.org/C/dom.html#dom-document-nameditem
+-  DCHECK(lifecycle_ == Lifecycle::kContextIsInitialized);
+-  // TODO(yukishiino): Remove the following if-clause due to the above DCHECK.
+-  if (lifecycle_ != Lifecycle::kContextIsInitialized)
++}  // namespace
++
++// static
++void LocalWindowProxy::NamedItemAdded(v8::Isolate* isolate,
++                                      HTMLDocument* document,
++                                      const AtomicString& name) {
++  // This is called while the DOM tree is being mutated, so it must not run
++  // script. In particular, it must not initialize a context, because that runs
++  // embedder (user agent) script which can in turn reach author script. If the
++  // document has no main world wrapper yet, there is nothing to do: the named
++  // items are installed when the wrapper is created (see
++  // InstallNamedItems()).
++  v8::HandleScope handle_scope(isolate);
++  v8::Local<v8::Object> document_wrapper;
++  if (!GetMainWorldDocumentWrapper(isolate, document)
++           .ToLocal(&document_wrapper)) {
+     return;
++  }
++  v8::Local<v8::Context> context =
++      document_wrapper->GetCreationContextChecked(isolate);
++  v8::Context::Scope context_scope(context);
++  // TODO(crbug.com/587541566): This appends the property, so the supported
++  // property names end up in insertion order rather than in tree order.
++  InstallNamedItem(isolate, context, document_wrapper, name);
++}
+ 
+-  if (document->HasNamedItem(name))
++// static
++void LocalWindowProxy::NamedItemRemoved(v8::Isolate* isolate,
++                                        HTMLDocument* document,
++                                        const AtomicString& name) {
++  if (document->HasNamedItem(name)) {
+     return;
+-  ScriptState::Scope scope(script_state_);
+-  v8::Local<v8::Object> document_wrapper =
+-      world_->DomDataStore().Get(GetIsolate(), document).ToLocalChecked();
+-  document_wrapper
+-      ->Delete(GetIsolate()->GetCurrentContext(), V8String(GetIsolate(), name))
+-      .ToChecked();
++  }
++  // See the comment in NamedItemAdded().
++  v8::HandleScope handle_scope(isolate);
++  v8::Local<v8::Object> document_wrapper;
++  if (!GetMainWorldDocumentWrapper(isolate, document)
++           .ToLocal(&document_wrapper)) {
++    return;
++  }
++  v8::Local<v8::Context> context =
++      document_wrapper->GetCreationContextChecked(isolate);
++  v8::Context::Scope context_scope(context);
++  v8::TryCatch try_block(isolate);
++  std::ignore = document_wrapper->Delete(context, V8String(isolate, name));
++}
++
++// static
++void LocalWindowProxy::InstallNamedItems(
++    v8::Isolate* isolate,
++    HTMLDocument* document,
++    v8::Local<v8::Object> document_wrapper) {
++  if (!document->HasAnyNamedItems()) {
++    return;
++  }
++  v8::HandleScope handle_scope(isolate);
++  v8::Local<v8::Context> context =
++      document_wrapper->GetCreationContextChecked(isolate);
++  v8::Context::Scope context_scope(context);
++  // Install in the order in which the names were added, to match the order
++  // that NamedItemAdded() would have produced.
++  // TODO(crbug.com/587541566): This should be tree order.
++  for (const AtomicString& name : document->NamedItems()) {
++    InstallNamedItem(isolate, context, document_wrapper, name);
++  }
+ }
+ 
+ void LocalWindowProxy::UpdateSecurityOrigin(const SecurityOrigin* origin) {
+diff --git a/third_party/blink/renderer/bindings/core/v8/local_window_proxy.h b/third_party/blink/renderer/bindings/core/v8/local_window_proxy.h
+index b89df09076993a2868ef1bd81f54422db1cd380b..8e5dea555c2cd8a844e841462c196dadfab789ae 100644
+--- a/third_party/blink/renderer/bindings/core/v8/local_window_proxy.h
++++ b/third_party/blink/renderer/bindings/core/v8/local_window_proxy.h
+@@ -59,8 +59,21 @@ class LocalWindowProxy final : public WindowProxy {
+   // Update document object of the frame.
+   void UpdateDocument();
+ 
+-  void NamedItemAdded(HTMLDocument*, const AtomicString&);
+-  void NamedItemRemoved(HTMLDocument*, const AtomicString&);
++  // Install or remove the named property accessor for `name` on the main world
++  // wrapper of `document`, if that wrapper exists. These never create a wrapper
++  // or initialize a context, and never run script, so they are safe to call
++  // during DOM mutations.
++  static void NamedItemAdded(v8::Isolate*,
++                             HTMLDocument* document,
++                             const AtomicString& name);
++  static void NamedItemRemoved(v8::Isolate*,
++                               HTMLDocument* document,
++                               const AtomicString& name);
++  // Installs the named property accessors for all of the current named items
++  // of `document` on `document_wrapper`, its main world wrapper.
++  static void InstallNamedItems(v8::Isolate*,
++                                HTMLDocument* document,
++                                v8::Local<v8::Object> document_wrapper);
+ 
+   // Update the security origin of a document
+   // (e.g., after setting docoument.domain).
+diff --git a/third_party/blink/renderer/bindings/core/v8/window_proxy_test.cc b/third_party/blink/renderer/bindings/core/v8/window_proxy_test.cc
+index a197f45c7af46a2d804ba066e2fd55f8a50fb254..70bd72425bac009c0e735e5157a752ae6d6ea49f 100644
+--- a/third_party/blink/renderer/bindings/core/v8/window_proxy_test.cc
++++ b/third_party/blink/renderer/bindings/core/v8/window_proxy_test.cc
+@@ -63,23 +63,28 @@ TEST_F(WindowProxyTest, NotInitializedIfNoScript) {
+   EXPECT_TRUE(context.IsEmpty());
+ }
+ 
+-// A named item currently triggers WindowProxy initialization.
+-// TODO(dcheng): It's not clear if this is necessary or if it can be done lazily
+-// instead.
++// A named item does not trigger WindowProxy initialization, since that can run
++// script in the middle of a DOM mutation. The named item is exposed once the
++// WindowProxy is initialized.
+ TEST_F(WindowProxyTest, NamedItem) {
+   SimRequest main_resource("https://example.com/index.html", "text/html");
+   LoadURL("https://example.com/index.html");
+   main_resource.Complete(
+       R"HTML(<!DOCTYPE html><html><body><iframe name="x"></iframe></body></html>)HTML");
+ 
+-  EXPECT_EQ(2, DidClearWindowObjectCount());
++  EXPECT_EQ(1, DidClearWindowObjectCount());
+ 
+   LocalFrame* const frame = GetDocument().GetFrame();
+   v8::Isolate* const isolate = ToIsolate(frame);
+   v8::HandleScope scope(Window().GetIsolate());
+   v8::Local<v8::Context> context =
+       ToV8ContextMaybeEmpty(frame, DOMWrapperWorld::MainWorld(isolate));
+-  EXPECT_FALSE(context.IsEmpty());
++  EXPECT_TRUE(context.IsEmpty());
++
++  v8::Local<v8::Value> result = MainFrame().ExecuteScriptAndReturnValue(
++      WebScriptSource("document.x === window[0]"));
++  ASSERT_FALSE(result.IsEmpty());
++  EXPECT_TRUE(result->IsTrue());
+ }
+ 
+ // Tests that a WindowProxy is reinitialized after a navigation, even if the new
+diff --git a/third_party/blink/renderer/core/frame/web_frame_test.cc b/third_party/blink/renderer/core/frame/web_frame_test.cc
+index 434c1f13bbc689ff62272e01dc31527178ecc89e..462f90583274e4bee3f155d60e3ac7dc55c5609d 100644
+--- a/third_party/blink/renderer/core/frame/web_frame_test.cc
++++ b/third_party/blink/renderer/core/frame/web_frame_test.cc
+@@ -45,6 +45,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ref.h"
+ #include "base/memory/unsafe_shared_memory_region.h"
++#include "base/no_destructor.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/test/bind.h"
+ #include "base/test/scoped_feature_list.h"
+@@ -123,6 +124,7 @@
+ #include "third_party/blink/public/web/web_text_checking_completion.h"
+ #include "third_party/blink/public/web/web_text_checking_result.h"
+ #include "third_party/blink/public/web/web_view_client.h"
++#include "third_party/blink/renderer/bindings/core/v8/local_window_proxy.h"
+ #include "third_party/blink/renderer/bindings/core/v8/serialization/serialized_script_value.h"
+ #include "third_party/blink/renderer/bindings/core/v8/serialization/serialized_script_value_factory.h"
+ #include "third_party/blink/renderer/bindings/core/v8/serialization/v8_script_value_serializer.h"
+@@ -139,6 +141,7 @@
+ #include "third_party/blink/renderer/core/css/style_engine.h"
+ #include "third_party/blink/renderer/core/css/style_sheet_contents.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/core/dom/document_fragment.h"
+ #include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
+ #include "third_party/blink/renderer/core/dom/range.h"
+ #include "third_party/blink/renderer/core/editing/editor.h"
+@@ -180,6 +183,7 @@
+ #include "third_party/blink/renderer/core/html/html_iframe_element.h"
+ #include "third_party/blink/renderer/core/html/image_document.h"
+ #include "third_party/blink/renderer/core/html/media/html_video_element.h"
++#include "third_party/blink/renderer/core/html_names.h"
+ #include "third_party/blink/renderer/core/input/event_handler.h"
+ #include "third_party/blink/renderer/core/inspector/dev_tools_emulator.h"
+ #include "third_party/blink/renderer/core/layout/hit_test_result.h"
+@@ -5581,6 +5585,212 @@ TEST_F(WebFrameTest, ExecuteScriptDuringDidCreateScriptContext) {
+       web_view_helper.GetWebView()->MainFrameImpl());
+ }
+ 
++// Mimics an embedder which, when a main world script context is created, reads
++// `window.chrome` and sets a property on it (as Chrome does for
++// `chrome.loadTimes`). If `window.chrome` resolves to a page-controlled object,
++// this can run page script.
++class SetChromePropertyOnContextCreationWebFrameClient
++    : public frame_test_helpers::TestWebFrameClient {
++ public:
++  SetChromePropertyOnContextCreationWebFrameClient() = default;
++  ~SetChromePropertyOnContextCreationWebFrameClient() override = default;
++
++  // frame_test_helpers::TestWebFrameClient:
++  WebLocalFrame* CreateChildFrame(
++      mojom::blink::TreeScopeType scope,
++      const WebString& name,
++      const WebString& fallback_name,
++      const FramePolicy& frame_policy,
++      const WebFrameOwnerProperties&,
++      FrameOwnerElementType,
++      WebPolicyContainerBindParams policy_container_bind_params,
++      ukm::SourceId document_ukm_source_id,
++      FinishChildFrameCreationFn finish_creation) override {
++    auto client =
++        std::make_unique<SetChromePropertyOnContextCreationWebFrameClient>();
++    // Propagate the sandbox flags, so that they are applied when the child
++    // frame commits a navigation.
++    client->set_sandbox_flags(frame_policy.sandbox_flags);
++    return CreateLocalChild(*Frame(), scope, std::move(client),
++                            std::move(policy_container_bind_params),
++                            finish_creation);
++  }
++
++  void DidCreateScriptContext(v8::Local<v8::Context> context,
++                              int32_t world_id) override {
++    if (world_id != DOMWrapperWorld::kMainWorldId) {
++      return;
++    }
++    v8::Isolate* isolate = Frame()->GetAgentGroupScheduler()->Isolate();
++    v8::MicrotasksScope microtasks_scope(
++        context, v8::MicrotasksScope::kDoNotRunMicrotasks);
++    v8::TryCatch try_catch(isolate);
++    v8::Local<v8::Value> chrome;
++    if (!context->Global()
++             ->Get(context, V8AtomicString(isolate, "chrome"))
++             .ToLocal(&chrome) ||
++        !chrome->IsObject()) {
++      return;
++    }
++    std::ignore = chrome.As<v8::Object>()->Set(
++        context, V8AtomicString(isolate, "loadTimes"), v8::Null(isolate));
++  }
++};
++
++base::RepeatingClosure& LoadTimesSetterCallback() {
++  static base::NoDestructor<base::RepeatingClosure> callback;
++  return *callback;
++}
++
++// Sets up a sandboxed iframe without allow-scripts, whose script context is
++// therefore not initialized eagerly, containing a child frame named "chrome"
++// with a `loadTimes` setter that runs LoadTimesSetterCallback(). If the
++// sandboxed frame's script context gets initialized, the embedder (see
++// SetChromePropertyOnContextCreationWebFrameClient) invokes that setter.
++class NamedItemInsertionTest : public WebFrameTest {
++ protected:
++  void SetUp() override {
++    WebFrameTest::SetUp();
++    LoadTimesSetterCallback() = base::DoNothing();
++    helper_.Initialize(&client_);
++    frame_test_helpers::LoadHTMLString(MainFrame(),
++                                       "<!DOCTYPE html><body></body>",
++                                       ToKURL("http://example.test/"));
++    MainFrame()->ExecuteScript(
++        WebScriptSource("const sandbox = document.createElement('iframe');"
++                        "sandbox.sandbox = 'allow-same-origin';"
++                        "document.body.appendChild(sandbox);"));
++    sandbox_frame_ =
++        To<LocalFrame>(MainFrame()->GetFrame()->Tree().FirstChild());
++
++    Document& document = SandboxDocument();
++    document.body()->AppendChild(
++        document.CreateRawElement(html_names::kIFrameTag));
++    auto* chrome_frame = To<LocalFrame>(sandbox_frame_->Tree().FirstChild());
++    chrome_frame->Tree().SetName(AtomicString("chrome"));
++
++    v8::Isolate* isolate = Isolate();
++    v8::HandleScope handle_scope(isolate);
++    ScriptState* script_state = ToScriptStateForMainWorld(chrome_frame);
++    ScriptState::Scope scope(script_state);
++    v8::Local<v8::Context> context = script_state->GetContext();
++    v8::Local<v8::Function> getter =
++        v8::Function::New(context,
++                          [](const v8::FunctionCallbackInfo<v8::Value>&) {})
++            .ToLocalChecked();
++    v8::Local<v8::Function> setter =
++        v8::Function::New(context,
++                          [](const v8::FunctionCallbackInfo<v8::Value>&) {
++                            LoadTimesSetterCallback().Run();
++                          })
++            .ToLocalChecked();
++    context->Global()->SetAccessorProperty(V8AtomicString(isolate, "loadTimes"),
++                                           getter, setter);
++  }
++
++  void TearDown() override {
++    LoadTimesSetterCallback().Reset();
++    sandbox_frame_ = nullptr;
++    helper_.Reset();
++    WebFrameTest::TearDown();
++  }
++
++  WebLocalFrameImpl* MainFrame() { return helper_.LocalMainFrame(); }
++  v8::Isolate* Isolate() { return helper_.GetAgentGroupScheduler().Isolate(); }
++  Document& SandboxDocument() { return *sandbox_frame_->GetDocument(); }
++
++  bool SandboxContextIsInitialized() {
++    v8::HandleScope handle_scope(Isolate());
++    return !sandbox_frame_
++                ->WindowProxyMaybeUninitialized(
++                    DOMWrapperWorld::MainWorld(Isolate()))
++                ->ContextIfInitialized()
++                .IsEmpty();
++  }
++
++  // Checks that the named item is exposed on the sandboxed document, once its
++  // script context is initialized.
++  void ExpectNamedItemIsExposed() {
++    LoadTimesSetterCallback() = base::DoNothing();
++    v8::HandleScope handle_scope(Isolate());
++    v8::Local<v8::Value> result =
++        MainFrame()->ExecuteScriptAndReturnValue(WebScriptSource(R"JS(
++          (() => {
++            const doc = document.querySelector('iframe').contentDocument;
++            return doc.target_item === doc.getElementsByName('target_item')[0];
++          })()
++        )JS"));
++    ASSERT_FALSE(result.IsEmpty());
++    EXPECT_TRUE(result->IsTrue());
++  }
++
++  SetChromePropertyOnContextCreationWebFrameClient client_;
++  frame_test_helpers::WebViewHelper helper_;
++  Persistent<LocalFrame> sandbox_frame_;
++};
++
++// Regression test for crbug.com/584687193: inserting a named item from a
++// DocumentFragment must not run script, which could move the remaining
++// fragment children before they are inserted.
++TEST_F(NamedItemInsertionTest, FragmentInsertionDoesNotRunScript) {
++  ASSERT_FALSE(SandboxContextIsInitialized());
++  Document& document = SandboxDocument();
++  Persistent<Element> img = document.CreateRawElement(html_names::kImgTag);
++  img->setAttribute(html_names::kNameAttr, AtomicString("target_item"));
++  Persistent<Element> victim = document.CreateRawElement(html_names::kSpanTag);
++  Persistent<Element> other = document.CreateRawElement(html_names::kDivTag);
++  auto* fragment = DocumentFragment::Create(document);
++  fragment->AppendChild(img);
++  fragment->AppendChild(victim);
++  bool setter_called = false;
++  LoadTimesSetterCallback() = base::BindLambdaForTesting([&]() {
++    setter_called = true;
++    other->AppendChild(victim);
++  });
++
++  document.body()->AppendChild(fragment);
++
++  EXPECT_FALSE(setter_called);
++  EXPECT_FALSE(SandboxContextIsInitialized());
++  EXPECT_EQ(document.body(), img->parentNode());
++  EXPECT_EQ(document.body(), victim->parentNode());
++  EXPECT_TRUE(victim->isConnected());
++  EXPECT_FALSE(other->hasChildren());
++  ExpectNamedItemIsExposed();
++}
++
++// Regression test for crbug.com/584675198: notifying the nodes of an inserted
++// subtree that contains a named item must not run script, which could move
++// the node being notified out of the inserted subtree.
++TEST_F(NamedItemInsertionTest, SubtreeInsertionDoesNotRunScript) {
++  ASSERT_FALSE(SandboxContextIsInitialized());
++  Document& document = SandboxDocument();
++  Persistent<Element> root = document.CreateRawElement(html_names::kDivTag);
++  Persistent<Element> img = document.CreateRawElement(html_names::kImgTag);
++  img->setAttribute(html_names::kNameAttr, AtomicString("target_item"));
++  Persistent<Element> sibling = document.CreateRawElement(html_names::kSpanTag);
++  root->AppendChild(img);
++  root->AppendChild(sibling);
++  Persistent<Element> other = document.CreateRawElement(html_names::kDivTag);
++  Persistent<Element> outside = document.CreateRawElement(html_names::kSpanTag);
++  other->AppendChild(outside);
++  bool setter_called = false;
++  LoadTimesSetterCallback() = base::BindLambdaForTesting([&]() {
++    setter_called = true;
++    other->InsertBefore(img, outside);
++  });
++
++  document.body()->AppendChild(root);
++
++  EXPECT_FALSE(setter_called);
++  EXPECT_FALSE(SandboxContextIsInitialized());
++  EXPECT_EQ(root, img->parentNode());
++  EXPECT_TRUE(img->isConnected());
++  EXPECT_TRUE(sibling->isConnected());
++  EXPECT_FALSE(outside->isConnected());
++  ExpectNamedItemIsExposed();
++}
++
+ class TestFindInPageClient : public mojom::blink::FindInPageClient {
+  public:
+   TestFindInPageClient() = default;
+diff --git a/third_party/blink/renderer/core/html/html_document.cc b/third_party/blink/renderer/core/html/html_document.cc
+index 2e20739c881c637924c7804b3898057a4cdbcbde..3a3d90adb93f63400c1a3c774e92336068d09eba 100644
+--- a/third_party/blink/renderer/core/html/html_document.cc
++++ b/third_party/blink/renderer/core/html/html_document.cc
+@@ -54,11 +54,10 @@
+ #include "third_party/blink/renderer/core/html/html_document.h"
+ 
+ #include "third_party/blink/renderer/bindings/core/v8/local_window_proxy.h"
+-#include "third_party/blink/renderer/bindings/core/v8/script_controller.h"
+-#include "third_party/blink/renderer/bindings/core/v8/window_proxy.h"
+ #include "third_party/blink/renderer/core/dom/document_init.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/html_names.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ 
+ namespace blink {
+ 
+@@ -96,23 +95,40 @@ Document* HTMLDocument::CloneDocumentWithoutChildren() const {
+ void HTMLDocument::AddNamedItem(const AtomicString& name) {
+   if (name.empty())
+     return;
+-  named_item_counts_.insert(name);
++  if (named_item_counts_.insert(name).is_new_entry) {
++    named_items_in_order_.insert(name);
++  }
++  // Note that this is called during DOM mutations, and so must not run script
++  // (e.g. by initializing the window proxy).
+   if (LocalDOMWindow* window = domWindow()) {
+-    window->GetScriptController()
+-        .WindowProxy(DOMWrapperWorld::MainWorld(window->GetIsolate()))
+-        ->NamedItemAdded(this, name);
++    LocalWindowProxy::NamedItemAdded(window->GetIsolate(), this, name);
+   }
+ }
+ 
+ void HTMLDocument::RemoveNamedItem(const AtomicString& name) {
+   if (name.empty())
+     return;
+-  named_item_counts_.erase(name);
++  if (named_item_counts_.erase(name)) {
++    named_items_in_order_.erase(name);
++  }
+   if (LocalDOMWindow* window = domWindow()) {
+-    window->GetScriptController()
+-        .WindowProxy(DOMWrapperWorld::MainWorld(window->GetIsolate()))
+-        ->NamedItemRemoved(this, name);
++    LocalWindowProxy::NamedItemRemoved(window->GetIsolate(), this, name);
++  }
++}
++
++v8::Local<v8::Object> HTMLDocument::AssociateWithWrapper(
++    v8::Isolate* isolate,
++    const WrapperTypeInfo* wrapper_type_info,
++    v8::Local<v8::Object> wrapper) {
++  wrapper = Document::AssociateWithWrapper(isolate, wrapper_type_info, wrapper);
++  // Named items are only exposed on the main world wrapper of documents that
++  // have a window. Named items that were added before the wrapper existed
++  // need to be installed now.
++  if (domWindow() && HasAnyNamedItems() &&
++      DOMWrapperWorld::Current(isolate).IsMainWorld()) {
++    LocalWindowProxy::InstallNamedItems(isolate, this, wrapper);
+   }
++  return wrapper;
+ }
+ 
+ bool HTMLDocument::IsCaseSensitiveAttribute(
+diff --git a/third_party/blink/renderer/core/html/html_document.h b/third_party/blink/renderer/core/html/html_document.h
+index 5b3b77e5b4c0bb24674230de39fbbfed0ce874fe..040d1d4fd984eddc156436e923efb4cc7e62abbc 100644
+--- a/third_party/blink/renderer/core/html/html_document.h
++++ b/third_party/blink/renderer/core/html/html_document.h
+@@ -28,6 +28,7 @@
+ #include "third_party/blink/renderer/core/dom/document_init.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/resource_client.h"
+ #include "third_party/blink/renderer/platform/wtf/hash_counted_set.h"
++#include "third_party/blink/renderer/platform/wtf/linked_hash_set.h"
+ 
+ namespace blink {
+ 
+@@ -45,13 +46,31 @@ class CORE_EXPORT HTMLDocument : public Document {
+   void AddNamedItem(const AtomicString& name);
+   void RemoveNamedItem(const AtomicString& name);
+   bool HasNamedItem(const AtomicString& name);
++  bool HasAnyNamedItems() const { return !named_items_in_order_.empty(); }
++  // The current named items, in the order in which they were (first) added.
++  const LinkedHashSet<AtomicString>& NamedItems() const {
++    return named_items_in_order_;
++  }
+ 
+   static bool IsCaseSensitiveAttribute(const QualifiedName&);
+ 
+   Document* CloneDocumentWithoutChildren() const final;
+ 
++  [[nodiscard]] v8::Local<v8::Object> AssociateWithWrapper(
++      v8::Isolate*,
++      const WrapperTypeInfo*,
++      v8::Local<v8::Object> wrapper) override;
++
+  private:
+   HashCountedSet<AtomicString> named_item_counts_;
++  // The keys of `named_item_counts_`, in the order in which they were added.
++  // The named property accessors are installed on the document wrapper in this
++  // order, which is observable (e.g. via Object.getOwnPropertyNames()). It
++  // matches the order in which they'd have been installed if the wrapper had
++  // existed when they were added.
++  // TODO(crbug.com/587541566): The spec requires tree order, which this is not
++  // (e.g. for named elements inserted before existing ones).
++  LinkedHashSet<AtomicString> named_items_in_order_;
+ };
+ 
+ inline bool HTMLDocument::HasNamedItem(const AtomicString& name) {
+diff --git a/third_party/blink/web_tests/external/wpt/html/dom/documents/dom-tree-accessors/nameditem-sandboxed-iframe.html b/third_party/blink/web_tests/external/wpt/html/dom/documents/dom-tree-accessors/nameditem-sandboxed-iframe.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..52ab88049409b82f4d81a3541701a935af343ba5
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/html/dom/documents/dom-tree-accessors/nameditem-sandboxed-iframe.html
+@@ -0,0 +1,41 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<link rel="author" href="mailto:masonf@chromium.org">
++<link rel="help" href="https://html.spec.whatwg.org/multipage/dom.html#dom-document-nameditem">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<iframe id="frame" sandbox="allow-same-origin"
++  srcdoc="<img name=parsed_item><form name=parsed_form></form>"></iframe>
++<iframe id="order_frame" sandbox="allow-same-origin"
++  srcdoc="<img name=zeta><form name=alpha></form><img name=mu><form name=beta></form><iframe name=psi></iframe><img name=gamma><form name=omega></form><img name=delta>"></iframe>
++<script>
++const loaded = new Promise(resolve => window.addEventListener('load', resolve));
++
++// The sandboxed documents never run script themselves, and their named items
++// are added before anything accesses them from script.
++promise_test(async () => {
++  await loaded;
++  const doc = document.getElementById('frame').contentDocument;
++  assert_equals(doc.parsed_item, doc.querySelector('img'));
++  assert_equals(doc.parsed_form, doc.querySelector('form'));
++
++  const img = doc.createElement('img');
++  img.name = 'added_item';
++  doc.body.appendChild(img);
++  assert_equals(doc.added_item, img);
++  img.remove();
++  assert_equals(doc.added_item, undefined);
++}, 'Named items are exposed on a document that does not run script');
++
++promise_test(async () => {
++  await loaded;
++  const doc = document.getElementById('order_frame').contentDocument;
++  const expected =
++      ['zeta', 'alpha', 'mu', 'beta', 'psi', 'gamma', 'omega', 'delta'];
++  const actual = Object.getOwnPropertyNames(doc).filter(
++      name => expected.includes(name));
++  assert_array_equals(actual, expected);
++}, 'Supported property names of a document that does not run script are in ' +
++   'tree order');
++</script>

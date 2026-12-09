@@ -18,5 +18,6 @@
   { "patch_dir": "src/electron/patches/minigbm", "repo": "src/third_party/minigbm/src" },
   { "patch_dir": "src/electron/patches/zstd", "repo": "src/third_party/zstd/src" },
   { "patch_dir": "src/electron/patches/leveldb", "repo": "src/third_party/leveldatabase/src" },
-  { "patch_dir": "src/electron/patches/dxc", "repo": "src/third_party/dawn/third_party/directx-shader-compiler/src" }
+  { "patch_dir": "src/electron/patches/dxc", "repo": "src/third_party/dawn/third_party/directx-shader-compiler/src" },
+  { "patch_dir": "src/electron/patches/icu", "repo": "src/third_party/icu" }
 ]

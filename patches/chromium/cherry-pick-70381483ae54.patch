@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Philip Rogers <pdr@chromium.org>
+Date: Mon, 26 Oct 2026 18:03:26 -0700
+Subject: [html-in-canvas] Strip tainted filters when painting box contents
+
+This patch adds `PropertyTreeStateOrAlias::StripTaintedFilters` and
+shares it between `ScopedSVGPaintState::ApplyPaintPropertyState` and
+`ScopedBoxContentsPaintState::AdjustForBoxContents`, preventing box
+descendants such as transformed SVG `<text>` (`LayoutSVGText`) in
+non-drawable SVG resources from re-entering an ancestor's tainted
+filter effect via `ContentsProperties()` when
+`PaintFlag::kReadBackAllowedRendering` is set.
+
+Fixed: 575832235
+Change-Id: Id6058d7e1554dcf49635d13fcc2039b77c2870a5
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8639478
+Reviewed-by: Stefan Zager <szager@chromium.org>
+Commit-Queue: Philip Rogers <pdr@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1727547}
+
+Electron adaptation notes (45-x-y): This branch predates the upstream rename of PaintFlag::kPrivacyPreserving to kReadBackAllowedRendering, so the two new call sites paint_info_.IsReadBackAllowedRendering() (scoped_svg_paint_state.cc) and input_paint_info_.IsReadBackAllowedRendering() (scoped_paint_state.cc) were changed to the branch's equivalent IsPrivacyPreserving(). The conflict in ScopedSVGPaintState::ApplyPaintPropertyState was resolved by taking the upstream replacement of the inline tainted-filter walk (which on this branch, after the already-landed follow-up I86a21f9c6fc1928dab4b96f078121818d3409fa0, tested PaintFlag::kPrivacyPreserving) with the shared StripTaintedFilters() call. No other changes. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8890431.
+
+diff --git a/third_party/blink/renderer/core/paint/scoped_paint_state.cc b/third_party/blink/renderer/core/paint/scoped_paint_state.cc
+index 03b08c9cb4582436f45b243a8bd75d5c4a081eee..0978f14a311cb56e229017958c66df7627e426c8 100644
+--- a/third_party/blink/renderer/core/paint/scoped_paint_state.cc
++++ b/third_party/blink/renderer/core/paint/scoped_paint_state.cc
+@@ -142,8 +142,14 @@ void ScopedBoxContentsPaintState::AdjustForBoxContents(const LayoutBox& box) {
+ 
+   DCHECK_EQ(paint_offset_, fragment_to_paint_->PaintOffset());
+ 
++  PropertyTreeStateOrAlias contents_properties =
++      fragment_to_paint_->ContentsProperties();
++  if (input_paint_info_.IsPrivacyPreserving()) {
++    contents_properties.StripTaintedFilters();
++  }
++
+   chunk_properties_.emplace(input_paint_info_.context.GetPaintController(),
+-                            fragment_to_paint_->ContentsProperties(), box,
++                            contents_properties, box,
+                             input_paint_info_.DisplayItemTypeForClipping());
+ 
+   if (const auto* properties = fragment_to_paint_->PaintProperties()) {
+diff --git a/third_party/blink/renderer/core/paint/scoped_svg_paint_state.cc b/third_party/blink/renderer/core/paint/scoped_svg_paint_state.cc
+index c505001c42a6419c4436688ada6fe5d8618c9c2e..dc979651d0f4b78ed276a759b5dcc2ff8c38e9f0 100644
+--- a/third_party/blink/renderer/core/paint/scoped_svg_paint_state.cc
++++ b/third_party/blink/renderer/core/paint/scoped_svg_paint_state.cc
+@@ -143,25 +143,13 @@ void ScopedSVGPaintState::ApplyPaintPropertyState(
+   auto& paint_controller = paint_info_.context.GetPaintController();
+   auto state = paint_controller.CurrentPaintChunkProperties();
+ 
+-  const EffectPaintPropertyNodeOrAlias* effect = properties.Filter();
+-  const auto* filter_clip = properties.PixelMovingFilterClipExpander();
+-  if (!effect) {
+-    effect = properties.Effect();
+-    filter_clip = nullptr;
+-  }
+-
+-  if (paint_info_.GetPaintFlags() & PaintFlag::kPrivacyPreserving) {
+-    while (effect && (effect->Unalias().IsInTaintedSubtree())) {
+-      filter_clip = nullptr;
+-      effect = effect->Parent();
+-    }
+-  }
+-
+-  if (effect) {
++  if (const auto* filter = properties.Filter()) {
++    state.SetEffect(*filter);
++  } else if (const auto* effect = properties.Effect()) {
+     state.SetEffect(*effect);
+   }
+ 
+-  if (filter_clip) {
++  if (const auto* filter_clip = properties.PixelMovingFilterClipExpander()) {
+     state.SetClip(*filter_clip);
+   } else if (const auto* mask_clip = properties.MaskClip()) {
+     state.SetClip(*mask_clip);
+@@ -169,6 +157,10 @@ void ScopedSVGPaintState::ApplyPaintPropertyState(
+     state.SetClip(*clip_path_clip);
+   }
+ 
++  if (paint_info_.IsPrivacyPreserving()) {
++    state.StripTaintedFilters();
++  }
++
+   scoped_paint_chunk_properties_.emplace(
+       paint_controller, state, display_item_client_,
+       DisplayItem::PaintPhaseToSVGEffectType(paint_info_.phase));
+diff --git a/third_party/blink/renderer/platform/graphics/paint/property_tree_state.cc b/third_party/blink/renderer/platform/graphics/paint/property_tree_state.cc
+index 06b8f19561bec3b73a89af263cbf029fc19096bf..acd3e2ee07325539d39be12c60281de0b307ea8e 100644
+--- a/third_party/blink/renderer/platform/graphics/paint/property_tree_state.cc
++++ b/third_party/blink/renderer/platform/graphics/paint/property_tree_state.cc
+@@ -195,6 +195,29 @@ std::optional<PropertyTreeState::UpcastResult> PropertyTreeState::CanUpcastWith(
+       scroll_range_dependent);
+ }
+ 
++void PropertyTreeStateOrAlias::StripTaintedFilters() {
++  if (Effect().Unalias().IsInDrawableCanvasSubtree()) {
++    return;
++  }
++
++  const EffectPaintPropertyNodeOrAlias* effect = &Effect();
++  while (!effect->Unalias().IsInDrawableCanvasSubtree() &&
++         effect->Unalias().IsInTaintedSubtree()) {
++    effect = effect->Parent();
++    DCHECK(effect);
++  }
++  SetEffect(*effect);
++
++  const ClipPaintPropertyNodeOrAlias* clip = &Clip();
++  while (clip->Unalias().PixelMovingFilter() &&
++         !clip->Unalias().PixelMovingFilter()->IsInDrawableCanvasSubtree() &&
++         clip->Unalias().PixelMovingFilter()->IsInTaintedSubtree()) {
++    clip = clip->Parent();
++    DCHECK(clip);
++  }
++  SetClip(*clip);
++}
++
+ String PropertyTreeStateOrAlias::ToString() const {
+   return Format("t:{} c:{} e:{}", transform_, clip_, effect_);
+ }
+diff --git a/third_party/blink/renderer/platform/graphics/paint/property_tree_state.h b/third_party/blink/renderer/platform/graphics/paint/property_tree_state.h
+index 4b23787e9acf1373031740d2e6ae2d69feadf2c8..69e79db1fea801ba77634b39aaf9cd8ae7d28ffc 100644
+--- a/third_party/blink/renderer/platform/graphics/paint/property_tree_state.h
++++ b/third_party/blink/renderer/platform/graphics/paint/property_tree_state.h
+@@ -175,6 +175,12 @@ class PLATFORM_EXPORT PropertyTreeStateOrAlias
+   using PropertyTreeStateOrAliasBase::PropertyTreeStateOrAliasBase;
+   using PropertyTreeStateOrAliasBase::operator=;
+ 
++  // Walks `Effect()` up to the nearest untainted ancestor and strips trailing
++  // tainted pixel-moving filter clip expanders from `Clip()` so origin-tainted
++  // filter subtrees are excluded during read-back allowed rendering. No-op in
++  // drawable canvas subtrees, where tainted filters are already disallowed.
++  void StripTaintedFilters();
++
+   String ToString() const;
+ #if DCHECK_IS_ON()
+   // Dumps the tree from this state up to the root as a string.
+@@ -215,6 +221,7 @@ class PLATFORM_EXPORT PropertyTreeStateBase : public Super {
+   }
+ 
+   PropertyTreeState Unalias() const = delete;
++  void StripTaintedFilters() = delete;
+ 
+   const TransformPaintPropertyNode& Transform() const {
+     const auto& node = Super::Transform();
+diff --git a/third_party/blink/web_tests/external/wpt/html/canvas/element/manual/draw-element-image/privacy/svg/svg-pattern-filter-transformed-text.tentative.https.sub.html b/third_party/blink/web_tests/external/wpt/html/canvas/element/manual/draw-element-image/privacy/svg/svg-pattern-filter-transformed-text.tentative.https.sub.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..11a62763ffe44e47bf4c8afdd25c653e6c1de7e9
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/html/canvas/element/manual/draw-element-image/privacy/svg/svg-pattern-filter-transformed-text.tentative.https.sub.html
+@@ -0,0 +1,59 @@
++<!DOCTYPE html>
++<html>
++<head>
++  <title>drawElementImage ignores cross-origin filters on transformed text in SVG patterns</title>
++  <link rel="help" href="https://github.com/WICG/html-in-canvas">
++  <script src="/resources/testharness.js"></script>
++  <script src="/resources/testharnessreport.js"></script>
++  <script src="/html/canvas/resources/canvas-tests.js"></script>
++  <script src="/html/canvas/resources/wait-for-canvas-paint.js"></script>
++</head>
++<body>
++  <canvas id="canvas" width="100" height="100" content="drawable">
++    <svg width="0" height="0">
++      <defs>
++        <filter id="filter-same" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="50">
++          <feImage href="https://{{location[host]}}/images/green-100x100.png"/>
++        </filter>
++        <filter id="filter-cross" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="50">
++          <feImage href="https://{{hosts[alt][www]}}:{{ports[https][0]}}/images/red-100x100.png"/>
++        </filter>
++        <pattern id="pattern-same" patternUnits="userSpaceOnUse" width="100" height="50">
++          <g filter="url(#filter-same)">
++            <text y="20" transform="translate(1 0)">x</text>
++          </g>
++        </pattern>
++        <pattern id="pattern-cross" patternUnits="userSpaceOnUse" width="100" height="50">
++          <g filter="url(#filter-cross)">
++            <text y="20" transform="translate(1 0)">x</text>
++          </g>
++        </pattern>
++      </defs>
++    </svg>
++    <svg id="child" drawable width="100" height="100">
++      <rect x="0" y="0" width="100" height="50" fill="url(#pattern-same)"/>
++      <rect x="0" y="50" width="100" height="50" fill="url(#pattern-cross)"/>
++    </svg>
++  </canvas>
++
++  <script>
++    window.onload = () => {
++      promise_test(async function(t) {
++        await waitForCanvasPaint(canvas);
++        const ctx = canvas.getContext("2d");
++        ctx.fillStyle = "blue";
++        ctx.fillRect(0, 0, 100, 100);
++        ctx.drawElementImage(child, 0, 0);
++
++        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
++
++        let pixel = _getPixelFromImageData(imgData, 50, 25);
++        assert_array_equals(pixel, [0, 255, 0, 255], "Same origin pattern should draw");
++
++        pixel = _getPixelFromImageData(imgData, 50, 75);
++        assert_array_equals(pixel, [0, 0, 255, 255], "Cross origin pattern should not draw");
++      });
++    };
++  </script>
++</body>
++</html>

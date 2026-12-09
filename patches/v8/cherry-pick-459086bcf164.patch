@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Olivier=20Fl=C3=BCckiger?= <olivf@chromium.org>
+Date: Wed, 4 Nov 2026 15:55:50 +0000
+Subject: [compiler,maglev] Retain constant JSTypedArray alongside its buffer
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+When a constant-folded JSTypedArray element access embeds the raw
+backing store pointer and only retains the JSArrayBuffer, the
+JSTypedArray view itself could be collected while the buffer remains
+alive. With --track-array-buffer-views, JSArrayBuffer::TryDetachViews
+could then see no live views on buffer.transfer() and detach the
+backing store without invalidating the ArrayBufferDetaching protector
+or deoptimizing the compiled code.
+
+Also retain the JSTypedArray itself alongside its JSArrayBuffer in
+RetainConstantTypedArrayBuffer and ReduceElementAccessOnTypedArray so
+that collecting the JSTypedArray deoptimizes the compiled code.
+
+Bug: 580984604
+Change-Id: Ifb5828f52076a4e359cfb8f72e61d9026d108672
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8714368
+Reviewed-by: Toon Verwaest <verwaest@chromium.org>
+Commit-Queue: Toon Verwaest <verwaest@chromium.org>
+Auto-Submit: Olivier Flückiger <olivf@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111788}
+
+diff --git a/src/compiler/js-native-context-specialization.cc b/src/compiler/js-native-context-specialization.cc
+index e31658e7617e1777d465b097820d79a77d2805a7..bd61f8c527aafdc37e33567037ff8ab919e6e691 100644
+--- a/src/compiler/js-native-context-specialization.cc
++++ b/src/compiler/js-native-context-specialization.cc
+@@ -4259,8 +4259,11 @@ JSNativeContextSpecialization::
+         simplified()->CheckIf(DeoptimizeReason::kArrayBufferWasDetached), check,
+         effect, control);
+ 
+-    // Retain the {buffer} instead of {receiver} to reduce live ranges.
+-    buffer_or_receiver = buffer;
++    // Retain the {buffer} instead of {receiver} to reduce live ranges, unless
++    // {receiver} is a constant JSTypedArray (which must stay retained too).
++    if (!typed_array.has_value()) {
++      buffer_or_receiver = buffer;
++    }
+   }
+ 
+   enum Situation { kBoundsCheckDone, kHandleOOB_SmiAndRangeCheckComputed };
+diff --git a/src/maglev/maglev-ir.cc b/src/maglev/maglev-ir.cc
+index 0345f94ea1f13aefc75dfe1671cb9745e9d133c4..3e188a98df216758fbf3447d488bd6ec5130a3aa 100644
+--- a/src/maglev/maglev-ir.cc
++++ b/src/maglev/maglev-ir.cc
+@@ -8293,10 +8293,11 @@ void RetainConstantTypedArrayBuffer(MaglevAssembler* masm,
+                                     compiler::JSTypedArrayRef typed_array) {
+   // The constant typed array comes from a constant-folded source (property
+   // cell, const field, ...) which holds it strongly, and the code depends on
+-  // that source not changing. So the buffer behind the embedded data pointer
+-  // cannot die while this code is valid. Embed the buffer anyway as defense in
+-  // depth: with this weak reference, the code is deoptimized when the buffer
+-  // dies.
++  // that source not changing. So the typed array and the buffer behind the
++  // embedded data pointer cannot die while this code is valid. Embed both
++  // anyway as defense in depth: with these weak references, the code is
++  // deoptimized when the typed array or its buffer dies.
++  masm->code_gen_state()->Retain(typed_array.object());
+   masm->code_gen_state()->Retain(
+       typed_array.buffer(masm->compilation_info()->broker()).object());
+ }
+diff --git a/test/mjsunit/regress/regress-580984604.js b/test/mjsunit/regress/regress-580984604.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..55c306b1fc3b2823540696164150e604056c8c47
+--- /dev/null
++++ b/test/mjsunit/regress/regress-580984604.js
+@@ -0,0 +1,95 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax --expose-gc
++
++(function TestMegamorphicDefineNamedOwnConstField() {
++  const prototypes = Array.from({length: 50}, (_, i) => ({['p' + i]: i}));
++  function make(prototype, value) {
++    return {__proto__: prototype, value};
++  }
++  class Base {
++    constructor(object) {
++      return object;
++    }
++  }
++  let nextValue = 1;
++  class Define extends Base {
++    value = nextValue;
++  }
++
++  for (let i = 0; i < 50; ++i) {
++    make(prototypes[i], 1);
++    new Define({['q' + i]: i});
++  }
++
++  const victim = make(prototypes[0], 1);
++  function read() {
++    return victim.value;
++  }
++  %PrepareFunctionForOptimization(read);
++  assertEquals(1, read());
++  %OptimizeFunctionOnNextCall(read);
++  assertEquals(1, read());
++
++  nextValue = 2;
++  make(prototypes[0], 1);
++  new Define(victim);
++
++  assertFalse(%HasOwnConstDataProperty(victim, 'value'));
++  assertEquals(2, victim.value);
++  assertEquals(2, read());
++})();
++
++(function TestConstantTypedArrayRetentionOnTransfer() {
++  const prototypes = Array.from({length: 50}, (_, i) => ({['p' + i]: i}));
++  const empty = new Uint32Array(0);
++  const replacement = new Uint32Array([77]);
++
++  function make(prototype, value) {
++    return {__proto__: prototype, value};
++  }
++  class Base {
++    constructor(object) {
++      return object;
++    }
++  }
++  let nextValue = empty;
++  class Define extends Base {
++    value = nextValue;
++  }
++
++  for (let i = 0; i < 50; ++i) {
++    make(prototypes[i], empty);
++    new Define({['q' + i]: i});
++  }
++
++  const victim = make(prototypes[0], empty);
++  function overwrite(value) {
++    nextValue = value;
++    make(prototypes[0], empty);
++    new Define(victim);
++  }
++
++  const buffer = new ArrayBuffer(176);
++  (() => {
++    const view = new Uint32Array(buffer);
++    view[0] = 133;
++    overwrite(view);
++  })();
++
++  function readElem(index) {
++    return victim.value[index];
++  }
++  %PrepareFunctionForOptimization(readElem);
++  assertEquals(133, readElem(0));
++  %OptimizeFunctionOnNextCall(readElem);
++  assertEquals(133, readElem(0));
++
++  overwrite(replacement);
++  gc();
++  buffer.transfer(0);
++
++  assertEquals(77, readElem(0));
++})();

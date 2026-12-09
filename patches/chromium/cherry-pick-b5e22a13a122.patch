@@ -1,0 +1,543 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dpapad <dpapad@chromium.org>
+Date: Mon, 30 Nov 2026 17:42:45 -0800
+Subject: [M156] WebUI: Fix backslash escaping in
+ ReplaceTemplateExpressionsInJS().
+
+Original change's description:
+> WebUI: Fix backslash escaping in ReplaceTemplateExpressionsInJS().
+>
+> EscapeForJS() previously escaped backticks and rejected "${", but
+> left backslashes (\) unescaped. As a result, a replacement containing
+> "\`" was emitted as "\\`" (leaving the backtick unescaped), and a
+> trailing "\" could escape a template literal's closing backtick.
+>
+> Also:
+>  - Run context escaping (HTML/Polymer) before EscapeForJS(), removing
+>    the is_javascript parameter from PolymerParameterEscape() and
+>    fixing bare-backtick escaping in $i18nPolymer{}.
+>  - Reject JS template substitutions preceded by an odd number of
+>    backslashes, or ending in "$" immediately before "{" in the
+>    template.
+>  - Add unit tests in template_expressions_unittest.cc and an end-to-end
+>    browser test in web_ui_security_browsertest.cc.
+>
+> Fixed: 587018020
+> Change-Id: I731e66403d4ec72c955bc261e89d0d80cb05ea00
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8861151
+> Reviewed-by: Rebekah Potter <rbpotter@chromium.org>
+> Commit-Queue: Demetrios Papadopoulos <dpapad@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1754068}
+
+(cherry picked from commit dc2a346680351096b27b2e4f53df2c9238cf2d0c)
+
+Bug: 590699879,587018020
+Change-Id: I731e66403d4ec72c955bc261e89d0d80cb05ea00
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8878386
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2502}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (45-x-y): Applied as upstream. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8881266, https://chromium-review.googlesource.com/c/chromium/src/+/8882244, https://chromium-review.googlesource.com/c/chromium/src/+/8937545.
+
+diff --git a/content/browser/webui/web_ui_security_browsertest.cc b/content/browser/webui/web_ui_security_browsertest.cc
+index 078993b2b64eb2d2c6daa8666cf75ae32f6501dc..d10ddf7a56471eb97b46ebaaff8584f586308953 100644
+--- a/content/browser/webui/web_ui_security_browsertest.cc
++++ b/content/browser/webui/web_ui_security_browsertest.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "base/files/file_path.h"
++#include "base/functional/bind.h"
+ #include "base/hash/hash.h"
+ #include "base/memory/ref_counted_memory.h"
+ #include "base/path_service.h"
+@@ -24,6 +25,7 @@
+ #include "content/public/browser/web_ui.h"
+ #include "content/public/browser/web_ui_controller.h"
+ #include "content/public/browser/web_ui_data_source.h"
++#include "content/public/browser/webui_config.h"
+ #include "content/public/browser/webui_config_map.h"
+ #include "content/public/common/bindings_policy.h"
+ #include "content/public/common/content_paths.h"
+@@ -1348,4 +1350,100 @@ IN_PROC_BROWSER_TEST_F(WebUISecurityTestSiteIsolationDisabled,
+             rph->GetProcessLock().agent_cluster_key().GetSite());
+ }
+ 
++namespace {
++
++constexpr char kJSTemplateHost[] = "test-js-template";
++
++class JSTemplateTestWebUIController : public WebUIController {
++ public:
++  explicit JSTemplateTestWebUIController(WebUI* web_ui)
++      : WebUIController(web_ui) {
++    WebUIDataSource* source = WebUIDataSource::CreateAndAdd(
++        web_ui->GetWebContents()->GetBrowserContext(), kJSTemplateHost);
++    source->EnableReplaceI18nInJS();
++    source->DisableTrustedTypesCSP();
++    source->AddString("backslashAndBacktick",
++                      R"(\`; window.ranOutsideTemplate = true; //)");
++    source->AddString("trailingBackslash", R"(trailing\)");
++    source->AddString("filePath", R"(C:\Users\sample\Downloads\)");
++    source->AddString("rawMarkup", R"(<b id="raw">\`ok\`\</b>)");
++    source->AddString("polymerValue", R"(don't `run` \`this\`)");
++    source->SetRequestFilter(
++        base::BindRepeating([](const std::string& path) {
++          return path.empty() || path == "index.html" || path == "app.js";
++        }),
++        base::BindRepeating([](const std::string& path,
++                               WebUIDataSource::GotDataCallback callback) {
++          std::string body;
++          if (path == "app.js") {
++            body = R"js(
++function renderTag(strings, ...values) {
++  let out = strings[0];
++  for (let i = 0; i < values.length; ++i) {
++    out += String(values[i]) + strings[i + 1];
++  }
++  return out;
++}
++const rendered = renderTag`<!--_html_template_start_-->
++<a id="link" href="$i18n{backslashAndBacktick}">Link</a>
++${true ? renderTag`<span id="trail">$i18n{trailingBackslash}` : ''}</span>
++<div id="path">$i18n{filePath}</div>
++<div id="raw-wrap">$i18nRaw{rawMarkup}</div>
++<div id="polymer">$i18nPolymer{polymerValue}</div>
++<!--_html_template_end_-->`;
++const container = document.createElement('div');
++container.innerHTML = rendered;
++document.body.appendChild(container);
++window.moduleLoaded = true;
++)js";
++          } else {
++            body =
++                "<!doctype html><body>"
++                "<script type=\"module\" src=\"app.js\"></script>"
++                "</body>";
++          }
++          std::move(callback).Run(
++              base::MakeRefCounted<base::RefCountedString>(std::move(body)));
++        }));
++  }
++};
++
++class JSTemplateTestWebUIConfig
++    : public DefaultWebUIConfig<JSTemplateTestWebUIController> {
++ public:
++  JSTemplateTestWebUIConfig()
++      : DefaultWebUIConfig(kChromeUIScheme, kJSTemplateHost) {}
++};
++
++}  // namespace
++
++class WebUIJSTemplateExpressionsTest : public ContentBrowserTest {};
++
++// Verifies that backslashes and backticks in $i18n{}, $i18nRaw{}, and
++// $i18nPolymer{} replacements inside WebUI JS module templates do not terminate
++// the enclosing template literal and preserve literal characters when parsed by
++// V8.
++IN_PROC_BROWSER_TEST_F(WebUIJSTemplateExpressionsTest,
++                       BackslashAndBacktickEscapingInJSModule) {
++  ScopedWebUIConfigRegistration config_registration(
++      std::make_unique<JSTemplateTestWebUIConfig>());
++
++  const GURL url(GetWebUIURL(base::StrCat({kJSTemplateHost, "/index.html"})));
++  ASSERT_TRUE(NavigateToURL(shell(), url));
++
++  EXPECT_EQ(true, EvalJs(shell(), "Boolean(window.moduleLoaded)"));
++  EXPECT_EQ(false, EvalJs(shell(), "Boolean(window.ranOutsideTemplate)"));
++  EXPECT_EQ(
++      R"(\`; window.ranOutsideTemplate = true; //)",
++      EvalJs(shell(), "document.getElementById('link').getAttribute('href')"));
++  EXPECT_EQ(R"(trailing\)",
++            EvalJs(shell(), "document.getElementById('trail').textContent"));
++  EXPECT_EQ(R"(C:\Users\sample\Downloads\)",
++            EvalJs(shell(), "document.getElementById('path').textContent"));
++  EXPECT_EQ(R"(\`ok\`\)",
++            EvalJs(shell(), "document.getElementById('raw').textContent"));
++  EXPECT_EQ(R"(don\'t `run` \\`this\\`)",
++            EvalJs(shell(), "document.getElementById('polymer').textContent"));
++}
++
+ }  // namespace content
+diff --git a/ui/base/template_expressions.cc b/ui/base/template_expressions.cc
+index 30fd3a6cfb79fe1c3dab23e9c62bc58961b041dd..1bfcd2083d67884519e47cff0914cef5f7c40a26 100644
+--- a/ui/base/template_expressions.cc
++++ b/ui/base/template_expressions.cc
+@@ -9,6 +9,7 @@
+ #include <optional>
+ #include <ostream>
+ #include <string_view>
++#include <utility>
+ 
+ #include "base/check_op.h"
+ #include "base/compiler_specific.h"
+@@ -69,24 +70,23 @@ HtmlTemplate FindHtmlTemplate(std::string_view source) {
+   return out;
+ }
+ 
+-// Escape quotes and backslashes ('"\).
+-std::string PolymerParameterEscape(const std::string& in_string,
+-                                   bool is_javascript) {
++// Escape quotes, commas, and backslashes ('",\).
++std::string PolymerParameterEscape(std::string_view in_string) {
+   std::string out;
+   out.reserve(in_string.size() * 2);
+   for (const char c : in_string) {
+     switch (c) {
+       case '\\':
+-        out.append(is_javascript ? R"(\\\\)" : R"(\\)");
++        out.append(R"(\\)");
+         break;
+       case '\'':
+-        out.append(is_javascript ? R"(\\')" : R"(\')");
++        out.append(R"(\')");
+         break;
+       case '"':
+         out.append("&quot;");
+         break;
+       case ',':
+-        out.append(is_javascript ? R"(\\,)" : R"(\,)");
++        out.append(R"(\,)");
+         break;
+       default:
+         out += c;
+@@ -95,20 +95,36 @@ std::string PolymerParameterEscape(const std::string& in_string,
+   return out;
+ }
+ 
+-bool EscapeForJS(const std::string& in_string,
++bool HasTrailingUnescapedBackslash(std::string_view str) {
++  size_t backslash_count = 0;
++  while (backslash_count < str.size() &&
++         str[str.size() - 1 - backslash_count] == '\\') {
++    ++backslash_count;
++  }
++  return (backslash_count % 2) == 1;
++}
++
++bool EscapeForJS(std::string_view in_string,
+                  std::optional<char> in_previous,
+                  std::string* out_string) {
+   out_string->reserve(in_string.size() * 2);
+-  bool last_was_dollar = in_previous && in_previous.value() == '$';
++  bool last_was_dollar = in_previous == '$';
+   for (const char c : in_string) {
+     switch (c) {
++      case '\\':
++        // Backslashes must be escaped so that "\`" cannot become "\\`" (a
++        // literal backslash followed by a live backtick) and a trailing "\"
++        // cannot escape the template literal's closing backtick.
++        out_string->append("\\\\");
++        break;
+       case '`':
+         out_string->append("\\`");
+         break;
+       case '{':
+         // Do not allow "${".
+-        if (last_was_dollar)
++        if (last_was_dollar) {
+           return false;
++        }
+         *out_string += c;
+         break;
+       default:
+@@ -157,7 +173,8 @@ bool ReplaceTemplateExpressionsInternal(
+ 
+     size_t context_end = source.find(kKeyOpen, current_pos);
+     CHECK_NE(context_end, std::string::npos);
+-    std::string context(source.substr(current_pos, context_end - current_pos));
++    std::string_view context =
++        source.substr(current_pos, context_end - current_pos);
+     current_pos = context_end + sizeof(kKeyOpen);
+ 
+     size_t key_end = source.find(kKeyClose, current_pos);
+@@ -171,29 +188,43 @@ bool ReplaceTemplateExpressionsInternal(
+                                        << "\" not found";
+ 
+     std::string replacement = value->second;
+-    if (is_javascript) {
+-      // Run JS escaping first.
+-      std::optional<char> last = formatted->empty()
+-                                     ? std::nullopt
+-                                     : std::make_optional(formatted->back());
+-      std::string escaped_replacement;
+-      if (!EscapeForJS(replacement, last, &escaped_replacement))
+-        return false;
+-      replacement = escaped_replacement;
+-    }
+-
+     if (context.empty()) {
+       // Make the replacement HTML safe.
+       replacement = base::EscapeForHTML(replacement);
+     } else if (context == "Raw") {
+       // Pass the replacement through unchanged.
+     } else if (context == "Polymer") {
+-      // Escape quotes and backslash for '$i18nPolymer{}' use (i.e. quoted).
+-      replacement = PolymerParameterEscape(replacement, is_javascript);
++      // Escape quotes, commas, and backslashes for '$i18nPolymer{}' use
++      // (i.e. quoted).
++      replacement = PolymerParameterEscape(replacement);
+     } else {
+       NOTREACHED() << "Unknown context " << context;
+     }
+ 
++    const size_t after_key_pos = key_end + sizeof(kKeyClose);
++    if (is_javascript) {
++      const std::string_view remaining_after_key = source.substr(after_key_pos);
++      const bool ends_with_dollar = replacement.empty()
++                                        ? formatted->ends_with('$')
++                                        : replacement.ends_with('$');
++      if (HasTrailingUnescapedBackslash(*formatted) ||
++          (ends_with_dollar && remaining_after_key.starts_with('{'))) {
++        return false;
++      }
++
++      // Run JS escaping last so that every backslash and backtick in the final
++      // text (including those added by context escaping above) is escaped
++      // exactly once for the enclosing JS template literal.
++      std::optional<char> last = formatted->empty()
++                                     ? std::nullopt
++                                     : std::make_optional(formatted->back());
++      std::string escaped_replacement;
++      if (!EscapeForJS(replacement, last, &escaped_replacement)) {
++        return false;
++      }
++      replacement = std::move(escaped_replacement);
++    }
++
+ #if DCHECK_IS_ON()
+     // Replacements in Polymer WebUI may invoke JavaScript to replace string
+     // placeholders. In other contexts, placeholders should already be replaced.
+@@ -205,7 +236,7 @@ bool ReplaceTemplateExpressionsInternal(
+ 
+     formatted->append(replacement);
+ 
+-    current_pos = key_end + sizeof(kKeyClose);
++    current_pos = after_key_pos;
+   }
+   return true;
+ }
+diff --git a/ui/base/template_expressions.h b/ui/base/template_expressions.h
+index 0dc56cd49aa2d1a04174b853e108a27bc44c5380..c77d821d7e919d780308cd915c787d62affe0c7d 100644
+--- a/ui/base/template_expressions.h
++++ b/ui/base/template_expressions.h
+@@ -46,8 +46,10 @@ std::string ReplaceTemplateExpressions(
+ // true on success, false on failure. On failure, |output| will not populated.
+ // Replacement will fail if a single HTML template string cannot be identified
+ // (e.g. not terminated, multiple _template: html`... in a single file), or if
+-// executing the replacements would be unsafe (e.g. result in unescaped
+-// backticks or "${" within the HTML string).
++// executing the replacements would produce an invalid or ambiguous template
++// literal (e.g. resulting in "${" or preceded by an unescaped backslash within
++// the HTML string). Backslashes and backticks within replacement values are
++// escaped for JavaScript template literals.
+ // Note: Currently, this only supports the legacy Polymer syntax, i.e.:
+ //     _template: html` ... `,
+ COMPONENT_EXPORT(UI_BASE)
+diff --git a/ui/base/template_expressions_unittest.cc b/ui/base/template_expressions_unittest.cc
+index e4a790ccddedd48498dd24cef4bdbba73aeeadb7..c97d59c80263b941a0f6e6c6c2f76a70e4ccbf69 100644
+--- a/ui/base/template_expressions_unittest.cc
++++ b/ui/base/template_expressions_unittest.cc
+@@ -221,6 +221,16 @@ TEST(TemplateExpressionsTest, JSReplacementsEscape) {
+   substitutions["dollarSignSample"] = "5$";
+   substitutions["punctuationSample"] = "a\"b'c<d>e&f";
+   substitutions["htmlSample"] = "<div>hello</div>";
++  substitutions["backslashBacktickSample"] =
++      "\\`, extra: function() { sample(); }, _template: html\\`";
++  substitutions["doubleBackslashBacktickSample"] = "\\\\`sample";
++  substitutions["trailingBackslashSample"] = "C:\\Users\\sample\\Downloads\\";
++  substitutions["leadingBacktickSample"] = "`suffix";
++  substitutions["escapedBraceSample"] = "$\\{sample}";
++  substitutions["normalUrlSample"] = "https://example.com/help?a=1&b=2";
++  substitutions["emptySample"] = "";
++  substitutions["rawLinkSample"] =
++      "<a href=\"https://example.com/?p=a\\b`c\">\\`link\\`</a>\\";
+ 
+   const TestCase kTestCases[] = {
+       // Substitution with a backtick in the replacement.
+@@ -298,7 +308,57 @@ TEST(TemplateExpressionsTest, JSReplacementsEscape) {
+        "<!--_html_template_end_-->\n"
+        "  `,\n"
+        "  is: 'foo-element',\n"
+-       "});"}};
++       "});"},
++      // Backslash and double-backslash preceding backtick in standard and raw
++      // replacements.
++      {"export function getHtml() {\n"
++       "  return html`<!--_html_template_start_-->\n"
++       "    <a href=\"$i18n{backslashBacktickSample}\">Link</a>\n"
++       "    <span>$i18n{doubleBackslashBacktickSample}</span>\n"
++       "    <div>$i18nRaw{rawLinkSample}</div>\n"
++       "<!--_html_template_end_-->`;\n"
++       "}",
++       "export function getHtml() {\n"
++       "  return html`<!--_html_template_start_-->\n"
++       "    <a href=\"\\\\\\`, extra: function() { sample(); }, _template: "
++       "html\\\\\\`\">Link</a>\n"
++       "    <span>\\\\\\\\\\`sample</span>\n"
++       "    <div><a href=\"https://example.com/?p=a\\\\b\\`c\">"
++       "\\\\\\`link\\\\\\`</a>\\\\</div>\n"
++       "<!--_html_template_end_-->`;\n"
++       "}"},
++      // Windows paths, trailing backslashes before nested closing backticks,
++      // quoted JS helpers, and adjacent replacements, even preceding
++      // backslashes, "$\\{", and valid adjacent Lit "${...}" expressions.
++      {"export function getHtml() {\n"
++       "  return html`<!--_html_template_start_-->\n"
++       "    ${cond ? html`$i18n{trailingBackslashSample}` : ''}\n"
++       "    <div title=\"${i18n('$i18n{trailingBackslashSample}')}\">"
++       "$i18n{normalUrlSample}</div>\n"
++       "    <div>$i18n{trailingBackslashSample}$i18n{leadingBacktickSample}"
++       "</div>\n"
++       "    <div>$i18n{trailingBackslashSample}$i18n{dollarSignSample}</div>\n"
++       "    <div>\\\\$i18n{dollarSignSample}</div>\n"
++       "    <div>$i18n{escapedBraceSample}</div>\n"
++       "    <div>$$i18n{emptySample}</div>\n"
++       "    <div>$i18n{dollarSignSample}${this.unit}</div>\n"
++       "    <div>$i18n{trailingBackslashSample}${this.unit}</div>\n"
++       "<!--_html_template_end_-->`;\n"
++       "}",
++       "export function getHtml() {\n"
++       "  return html`<!--_html_template_start_-->\n"
++       "    ${cond ? html`C:\\\\Users\\\\sample\\\\Downloads\\\\` : ''}\n"
++       "    <div title=\"${i18n('C:\\\\Users\\\\sample\\\\Downloads\\\\')}\">"
++       "https://example.com/help?a=1&amp;b=2</div>\n"
++       "    <div>C:\\\\Users\\\\sample\\\\Downloads\\\\\\`suffix</div>\n"
++       "    <div>C:\\\\Users\\\\sample\\\\Downloads\\\\5$</div>\n"
++       "    <div>\\\\5$</div>\n"
++       "    <div>$\\\\{sample}</div>\n"
++       "    <div>$</div>\n"
++       "    <div>5$${this.unit}</div>\n"
++       "    <div>C:\\\\Users\\\\sample\\\\Downloads\\\\${this.unit}</div>\n"
++       "<!--_html_template_end_-->`;\n"
++       "}"}};
+   std::string formatted;
+   for (const TestCase test_case : kTestCases) {
+     ASSERT_TRUE(ReplaceTemplateExpressionsInJS(test_case.js_in, substitutions,
+@@ -311,8 +371,11 @@ TEST(TemplateExpressionsTest, JSReplacementsEscape) {
+ TEST(TemplateExpressionsTest, JSReplacementsError) {
+   TemplateReplacements substitutions;
+   substitutions["test"] = "${foo + bar}";
++  substitutions["testEscapedDollar"] = R"(\${foo + bar})";
+   substitutions["testa"] = "5$";
++  substitutions["testaEscaped"] = R"(5\$)";
+   substitutions["testb"] = "{a + b}";
++  substitutions["empty"] = "";
+ 
+   // All these cases should fail.
+   const TestCase kTestCases[] = {
+@@ -383,6 +446,88 @@ TEST(TemplateExpressionsTest, JSReplacementsError) {
+        "  is: 'foo-element',\n"
+        "});",
+        ""},
++      // Replacement contains "\${" (which would leave "${" unescaped after
++      // backslash escaping).
++      {"export function getHtml() {\n"
++       "  return html`<!--_html_template_start_-->\n"
++       "    <div>$i18n{testEscapedDollar}</div>\n"
++       "<!--_html_template_end_-->`;\n"
++       "}",
++       ""},
++      // 2 replacements with trailing "\$" and leading "{" create "\\${".
++      {"export function getHtml() {\n"
++       "  return html`<!--_html_template_start_-->\n"
++       "    <div>$i18n{testaEscaped}$i18n{testb}</div>\n"
++       "<!--_html_template_end_-->`;\n"
++       "}",
++       ""},
++      // Replacement ending with '$' or '\$', when combined with following '{'
++      // in template content, creates "${" or "\\${".
++      {"export function getHtml() {\n"
++       "  return html`<!--_html_template_start_-->\n"
++       "    <div>Price is: $i18n{testa}{a + b}</div>\n"
++       "<!--_html_template_end_-->`;\n"
++       "}",
++       ""},
++      {"export function getHtml() {\n"
++       "  return html`<!--_html_template_start_-->\n"
++       "    <div>Price is: $i18n{testaEscaped}{a + b}</div>\n"
++       "<!--_html_template_end_-->`;\n"
++       "}",
++       ""},
++      // Empty replacement(s) between preceding '$' (literal or from an adjacent
++      // replacement) and following '{' in template content create "${".
++      {"export function getHtml() {\n"
++       "  return html`<!--_html_template_start_-->\n"
++       "    <div>Price is: $$i18n{empty}{a + b}</div>\n"
++       "<!--_html_template_end_-->`;\n"
++       "}",
++       ""},
++      {"export function getHtml() {\n"
++       "  return html`<!--_html_template_start_-->\n"
++       "    <div>Price is: $$i18n{empty}$i18n{empty}{a + b}</div>\n"
++       "<!--_html_template_end_-->`;\n"
++       "}",
++       ""},
++      {"export function getHtml() {\n"
++       "  return html`<!--_html_template_start_-->\n"
++       "    <div>Price is: $i18n{testa}$i18n{empty}{a + b}</div>\n"
++       "<!--_html_template_end_-->`;\n"
++       "}",
++       ""},
++      // Template has an odd number of trailing backslashes immediately
++      // preceding $i18n.
++      {"export function getHtml() {\n"
++       "  return html`<!--_html_template_start_-->\n"
++       "    <div>\\$i18n{testa}</div>\n"
++       "<!--_html_template_end_-->`;\n"
++       "}",
++       ""},
++      {"export function getHtml() {\n"
++       "  return html`<!--_html_template_start_-->\n"
++       "    <div>\\\\\\$i18n{testa}</div>\n"
++       "<!--_html_template_end_-->`;\n"
++       "}",
++       ""},
++      {"export function getHtml() {\n"
++       "  return html`<!--_html_template_start_-->\n"
++       "    <div>\\$i18n{empty}</div>\n"
++       "<!--_html_template_end_-->`;\n"
++       "}",
++       ""},
++      // Polymer replacement containing "${" or "\${".
++      {"Polymer({\n"
++       "  _template: html`<!--_html_template_start_-->\n"
++       "    <div>[[Call('$i18nPolymer{test}')]]</div>\n"
++       "<!--_html_template_end_-->`,\n"
++       "});",
++       ""},
++      {"Polymer({\n"
++       "  _template: html`<!--_html_template_start_-->\n"
++       "    <div>[[Call('$i18nPolymer{testEscapedDollar}')]]</div>\n"
++       "<!--_html_template_end_-->`,\n"
++       "});",
++       ""},
+   };
+ 
+   std::string formatted;
+@@ -579,6 +724,7 @@ TEST(TemplateExpressionsTest, ReplaceTemplateExpressionsPolymerQuotingJS) {
+   static TemplateReplacements substitutions;
+   substitutions["quotesAndCommas"] = R"(don't "moo", they said)";
+   substitutions["backslashes"] = R"(\ \\ \n \r \t \b \f \0)";
++  substitutions["backticks"] = R"(say `hello` and \`world\`)";
+   const TestCase kTestCases[] = {
+       // Case: quotesAndCommas
+       {R"(<!--_html_template_start_-->
+@@ -594,6 +740,13 @@ TEST(TemplateExpressionsTest, ReplaceTemplateExpressionsPolymerQuotingJS) {
+        R"(<!--_html_template_start_-->
+        <div>[[Call('\\\\ \\\\\\\\ \\\\n \\\\r \\\\t \\\\b \\\\f \\\\0')]]</div>
+        <!--_html_template_end_-->)"},
++      // Case: backticks and backslash-backticks
++      {R"(<!--_html_template_start_-->
++       <div>[[Call('$i18nPolymer{backticks}')]]</div>
++       <!--_html_template_end_-->)",
++       R"(<!--_html_template_start_-->
++       <div>[[Call('say \`hello\` and \\\\\`world\\\\\`')]]</div>
++       <!--_html_template_end_-->)"},
+   };
+   std::string formatted;
+   for (const TestCase test_case : kTestCases) {

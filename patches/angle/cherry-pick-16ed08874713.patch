@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ran Wang <wangra@google.com>
+Date: Tue, 27 Oct 2026 16:52:32 -0400
+Subject: Vulkan: Retain image across passes in generateMipmapWithDraw
+
+Retain the mipmapped image across per-layer render passes and
+outside-render-pass barriers in UtilsVk::generateMipmapWithDraw so
+mid-call submissions do not leave the image with a stale queue serial.
+
+Test: angle_end2end_tests --gtest_filter="SRGBTextureTestES3.GenerateMipmapWithDraw*"
+Bug: b/576941433
+Change-Id: Ia7ac6e8fe78d28ae14b2afa47c0acbebef999cb8
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8663782
+Commit-Queue: Ran Wang <wangra@google.com>
+Reviewed-by: Charlie Lao <cclao@google.com>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+
+diff --git a/src/libANGLE/renderer/vulkan/UtilsVk.cpp b/src/libANGLE/renderer/vulkan/UtilsVk.cpp
+index 6c6de7d16d985c4282f4bf796f1da9bc2a680e30..ebdbfb814952f2461b83a94e10353cfc7caa055f 100644
+--- a/src/libANGLE/renderer/vulkan/UtilsVk.cpp
++++ b/src/libANGLE/renderer/vulkan/UtilsVk.cpp
+@@ -4666,7 +4666,10 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
+     vk::LevelIndex baseLevelVK = image->toVkLevel(baseLevelGL);
+     vk::LevelIndex maxLevelVK  = baseLevelVK + (levelCount - 1);
+ 
+-    // Transition entire image to color attachment layout
++    // Transition the entire image to color attachment layout. Passing |resources| to
++    // getOutsideRenderPassCommandBuffer invokes ContextVk::onResourceAccess, which
++    // closes any open render pass using |image|, records the layout transition barrier,
++    // marks all subresources as written, and retains |image| on the command buffer.
+     vk::CommandResources resources;
+     resources.onImageDrawMipmapGenerationWrite(baseLevelGL, levelCount, gl::OwnerLayer(0),
+                                                layerCount, VK_IMAGE_ASPECT_COLOR_BIT, image);
+@@ -4760,7 +4763,9 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
+     // Sample from mipLevel N and draw to mipLevel N+1
+     for (vk::LevelIndex srcLevelVk = baseLevelVK; srcLevelVk < maxLevelVK;)
+     {
+-        // Transition "srcLevel" of all layers to shader read only optimal layout
++        // Transition "srcLevel" of all layers to shader read only optimal layout.
++        // Re-acquire the outside-render-pass command buffer on each iteration because
++        // startRenderPass / flushCommandsAndEndRenderPass may flush and replace it.
+         outsideCommandBuffer = nullptr;
+         ANGLE_TRY(contextVk->getOutsideRenderPassCommandBuffer({}, &outsideCommandBuffer));
+ 
+@@ -4839,9 +4844,15 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
+         srcLevelVk = dstLevelVk;
+     }
+ 
+-    // Transition the last mipLevel to shader read only optimal layout
++    // Transition the last mipLevel to shader read only optimal layout.
++    // Note: vk::Resource only stores the latest QueueSerial per context. Re-acquiring the
++    // outside-render-pass command buffer with |finalResources| after the loop's final render pass
++    // stamps |image| with the final command buffer's serial, ensuring |image| is not garbage
++    // collected until this command buffer (and all preceding loop submissions) finishes.
++    vk::CommandResources finalResources;
++    finalResources.onResourceManualBarrier(image);
+     outsideCommandBuffer = nullptr;
+-    ANGLE_TRY(contextVk->getOutsideRenderPassCommandBuffer({}, &outsideCommandBuffer));
++    ANGLE_TRY(contextVk->getOutsideRenderPassCommandBuffer(finalResources, &outsideCommandBuffer));
+ 
+     barrier.subresourceRange.baseMipLevel = maxLevelVK.get();
+     outsideCommandBuffer->imageBarrier(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+diff --git a/src/libANGLE/renderer/vulkan/vk_helpers.h b/src/libANGLE/renderer/vulkan/vk_helpers.h
+index b742e810291aa53301902d414588cfc03be01c7e..05f5016c123724c6550c91c460718f05b9d6e47e 100644
+--- a/src/libANGLE/renderer/vulkan/vk_helpers.h
++++ b/src/libANGLE/renderer/vulkan/vk_helpers.h
+@@ -4279,6 +4279,7 @@ class CommandResources : angle::NonCopyable
+     }
+     void onExternalAcquireRelease(ImageHelper *image) { onResourceAccess(image); }
+     void onQueryAccess(QueryHelper *query) { onResourceAccess(query); }
++    void onResourceManualBarrier(Resource *resource) { onResourceAccess(resource); }
+     void onBufferExternalAcquireRelease(BufferHelper *buffer);
+ 
+     // The limits reflect the current maximum concurrent usage of each resource type.  ASSERTs will
+diff --git a/src/tests/gl_tests/SRGBTextureTest.cpp b/src/tests/gl_tests/SRGBTextureTest.cpp
+index c6e31abee8fdbfa841485bc09c86bcb605fa8525..1f645f8a38eef6717daf1022ad43689f0af20143 100644
+--- a/src/tests/gl_tests/SRGBTextureTest.cpp
++++ b/src/tests/gl_tests/SRGBTextureTest.cpp
+@@ -1652,6 +1652,124 @@ TEST_P(SRGBTextureTestES3, GenerateMipmapsSolid)
+     EXPECT_PIXEL_COLOR_NEAR(0, 0, color, 1);
+ }
+ 
++// Test that deleting an sRGB texture with GL_SKIP_DECODE_EXT immediately after
++// glGenerateMipmap, which itself follows an open render pass, does not crash.
++TEST_P(SRGBTextureTestES3, GenerateMipmapWithDrawDeferredFlushThenDelete)
++{
++    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_texture_sRGB_decode"));
++
++    constexpr GLsizei kTexSize   = 64;
++    constexpr GLsizei kMipLevels = 7;
++    std::vector<GLColor> level0Data(kTexSize * kTexSize, GLColor::red);
++
++    GLTexture mipTex;
++    glBindTexture(GL_TEXTURE_2D, mipTex);
++    glTexStorage2D(GL_TEXTURE_2D, kMipLevels, GL_SRGB8_ALPHA8, kTexSize, kTexSize);
++    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kTexSize, kTexSize, GL_RGBA, GL_UNSIGNED_BYTE,
++                    level0Data.data());
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SRGB_DECODE_EXT, GL_SKIP_DECODE_EXT);
++    // Automatically define the rest of the mips.
++    glGenerateMipmap(GL_TEXTURE_2D);
++    ASSERT_GL_NO_ERROR();
++
++    GLTexture fboTex;
++    glBindTexture(GL_TEXTURE_2D, fboTex);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 16, 16);
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fboTex, 0);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++    // Open a render pass before mipmap generation.  Add a sync object after the draw call
++    // to be waited on later.
++    ANGLE_GL_PROGRAM(greenProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
++    glViewport(0, 0, 16, 16);
++
++    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++
++    drawQuad(greenProgram, essl1_shaders::PositionAttrib(), 0.5f);
++    GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++    glFlush();
++
++    // Trigger mipmap generation, which on some backends uses draw calls due to GL_SKIP_DECODE_EXT.
++    glBindTexture(GL_TEXTURE_2D, mipTex);
++    glGenerateMipmap(GL_TEXTURE_2D);
++
++    // Wait for the render pass before the mipmap generation to finish.
++    glClientWaitSync(sync, 0, 1'000'000'000);
++
++    // Delete mipTex while mipmap generation is in progress.
++    mipTex.reset();
++
++    // Verify the first render pass worked correctly
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
++    glDeleteSync(sync);
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test that deleting a 2D array sRGB texture with GL_SKIP_DECODE_EXT immediately after
++// glGenerateMipmap with many layers does not crash.
++TEST_P(SRGBTextureTestES3, GenerateMipmapWithDrawManyArrayLayersThenDelete)
++{
++    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_texture_sRGB_decode"));
++
++    constexpr GLsizei kTexSize     = 8;
++    constexpr GLsizei kMipLevels   = 4;
++    constexpr GLsizei kArrayLayers = 192;
++    GLint maxArrayLayers           = 0;
++    glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &maxArrayLayers);
++    ANGLE_SKIP_TEST_IF(maxArrayLayers < kArrayLayers);
++
++    std::vector<GLColor> level0Data(kTexSize * kTexSize * kArrayLayers, GLColor::blue);
++
++    GLTexture mipTex;
++    glBindTexture(GL_TEXTURE_2D_ARRAY, mipTex);
++    glTexStorage3D(GL_TEXTURE_2D_ARRAY, kMipLevels, GL_SRGB8_ALPHA8, kTexSize, kTexSize,
++                   kArrayLayers);
++    glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, kTexSize, kTexSize, kArrayLayers, GL_RGBA,
++                    GL_UNSIGNED_BYTE, level0Data.data());
++    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_SRGB_DECODE_EXT, GL_SKIP_DECODE_EXT);
++    // Automatically define the rest of the mips.
++    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
++    ASSERT_GL_NO_ERROR();
++
++    GLTexture fboTex;
++    glBindTexture(GL_TEXTURE_2D, fboTex);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 16, 16);
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fboTex, 0);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++    // Open a render pass before mipmap generation.  Add a sync object after the draw call
++    // to be waited on later.
++    ANGLE_GL_PROGRAM(greenProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
++    glViewport(0, 0, 16, 16);
++
++    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++
++    drawQuad(greenProgram, essl1_shaders::PositionAttrib(), 0.5f);
++    GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++
++    // Generating 3 mip levels across 192 layers opens 576 render passes, exceeding
++    // kMaxRenderPassCountPerCommandBuffer (128) and submitting mid-call.
++    glBindTexture(GL_TEXTURE_2D_ARRAY, mipTex);
++    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
++
++    // Wait for the render pass before the mipmap generation to finish.
++    glClientWaitSync(sync, 0, 1'000'000'000);
++
++    // Delete mipTex while mipmap generation is in progress.
++    mipTex.reset();
++
++    // Verify the first render pass worked correctly
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
++    glDeleteSync(sync);
++    ASSERT_GL_NO_ERROR();
++}
++
+ // SRGB override sample an immutable texture then dispatch
+ TEST_P(SRGBTextureTestES31, ImmutableTextureSRGBOverrideSampleThenDispatch)
+ {

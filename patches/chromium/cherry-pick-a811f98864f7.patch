@@ -1,0 +1,861 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhenyao Mo <zmo@chromium.org>
+Date: Sun, 8 Nov 2026 07:39:43 -0800
+Subject: [M156] gpu: Reject uncleared SharedImage import when EnsureClear
+ fails
+
+Original change's description:
+> gpu: Reject uncleared SharedImage import when EnsureClear fails
+>
+> In GLES2DecoderPassthroughImpl::DoCreateAndTexStorage2DSharedImageINTERNAL,
+> PassthroughResources::SharedImageData::EnsureClear attempts to lazily
+> clear an uncleared SharedImage by attaching its texture to a temporary
+> FBO and clearing it.
+>
+> Previously, if EnsureClear failed (for example, when importing an
+> uncleared GL_RGBA16F SharedImage into a WebGL2 context where
+> GL_EXT_color_buffer_float has not been enabled, or when BeginScopedAccess
+> fails or raises a GL error), DoCreateAndTexStorage2DSharedImageINTERNAL
+> still bound the uncleared service texture ID to the client texture ID.
+> Additionally, EnsureClear called glClear before checking
+> glCheckFramebufferStatusEXT, emitting a spurious
+> GL_INVALID_FRAMEBUFFER_OPERATION error, and called FlushErrors before
+> restoring temporary GL state and ending access.
+>
+> This CL:
+> 1. Checks glCheckFramebufferStatusEXT(GL_FRAMEBUFFER) ==
+>    GL_FRAMEBUFFER_COMPLETE before calling glClear in EnsureClear, and
+>    scopes the temporary FBO/state resets, ScopedAccess, and
+>    ScopedPixelLocalStorageInterrupt so they complete before FlushErrors.
+> 2. In DoCreateAndTexStorage2DSharedImageINTERNAL, checks that
+>    shared_image_data.representation()->IsCleared() is true after
+>    SharedImageData construction; if not, creates a placeholder texture
+>    with DoGenTextures, inserts GL_INVALID_OPERATION, and does not map
+>    the uncleared SharedImage texture.
+>
+> Bug: 577339422
+> Change-Id: Iee522c5adc1e55aed61b47fd7ca5f5963b7c0ade
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8758491
+> Commit-Queue: Zhenyao Mo <zmo@chromium.org>
+> Reviewed-by: Kenneth Russell <kbr@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1738301}
+
+(cherry picked from commit 58a22a83bc625d168a4daea64f20a489aced294b)
+
+Bug: 583304355,577339422
+Change-Id: Iee522c5adc1e55aed61b47fd7ca5f5963b7c0ade
+
+Electron adaptation notes (45-x-y): The prepared M156 rebase (Gerrit 8769377), as well as the M157 (8769417) and M158 (8769437) rebases, are auto-generated uploads that contain unresolved diff3 conflict markers inside their gles2_cmd_decoder_passthrough.{cc,h} and unittest hunks, so none of them could be applied. The diff of the original main CL (https://chromium-review.googlesource.com/c/chromium/src/+/8758491, commit 58a22a83bc625d168a4daea64f20a489aced294b) was applied instead under this commit message. Its only conflicts were in the feature declaration blocks of gles2_cmd_decoder_passthrough.cc/.h, where upstream's context also contains kRestrictSharedImageAttachmentsToColorAttachments from an unrelated CL (crbug.com/582302547) that is not on this branch; only the new kRejectUnclearedSharedImageOnClearFailure BASE_FEATURE/BASE_DECLARE_FEATURE was added, after the existing kEnforceSharedImageAccessForGLReads. All other hunks (EnsureClear() restructuring, DoCreateAndTexStorage2DSharedImageINTERNAL rejection, unit tests, gl_manager/gl_test_service_helper test plumbing) merged as upstream. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8769377, https://chromium-review.googlesource.com/c/chromium/src/+/8769417, https://chromium-review.googlesource.com/c/chromium/src/+/8769437.
+
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+index 9f43aedeb45e2ede3906c7ac684cec483da3a9bb..1955db68b9cc1e33f92b8233ddfd4e7614cce981 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+@@ -58,6 +58,8 @@ namespace gles2 {
+ 
+ BASE_FEATURE(kEnforceSharedImageAccessForGLReads,
+              base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kRejectUnclearedSharedImageOnClearFailure,
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ namespace {
+ 
+@@ -757,79 +759,87 @@ void PassthroughResources::SharedImageData::EnsureClear(
+       return;
+     }
+ 
+-    // Allow uncleared access as we're going to clear the image.
+-    auto scoped_access = representation_->BeginScopedAccess(
+-        GL_SHARED_IMAGE_ACCESS_MODE_READWRITE_CHROMIUM,
+-        SharedImageRepresentation::AllowUnclearedAccess::kYes);
+-
+-    if (!scoped_access) {
+-      impl->FlushErrors();
+-      return;
+-    }
++    bool all_layers_cleared = true;
++    {
++      // Allow uncleared access as we're going to clear the image.
++      auto scoped_access = representation_->BeginScopedAccess(
++          GL_SHARED_IMAGE_ACCESS_MODE_READWRITE_CHROMIUM,
++          SharedImageRepresentation::AllowUnclearedAccess::kYes);
++
++      if (!scoped_access) {
++        impl->FlushErrors();
++        return;
++      }
+ 
+-    auto texture = representation_->GetTexturePassthrough();
+-    const bool use_oes_draw_buffers_indexed =
+-        impl->features().oes_draw_buffers_indexed;
+-    bool has_rasterizer_discard =
+-        impl->GetFeatureInfo()->gl_version_info().IsAtLeastGLES(3, 0);
+-
+-    // Back up all state we are about to change.
+-    gl::GLApi* api = impl->api();
+-    GLES2DecoderPassthroughImpl::ScopedPixelLocalStorageInterrupt
+-        scoped_pls_interrupt(impl);
+-    ScopedFramebufferBindingReset fbo_reset(
+-        api, false /* supports_seperate_fbo_bindings */);
+-    ScopedTextureBindingReset texture_reset(api, texture->target());
+-    ScopedClearColorReset clear_color_reset(api);
+-    ScopedColorMaskZeroReset color_mask_reset(api,
+-                                              use_oes_draw_buffers_indexed);
+-    ScopedScissorTestReset scissor_test_reset(api);
+-    ScopedRasterizerDiscardReset rasterizer_discard_reset(
+-        api, has_rasterizer_discard);
+-
+-    // Generate a new framebuffer and bind the shared image's uncleared texture
+-    // to it.
+-    GLuint fbo = 0;
+-    api->glGenFramebuffersEXTFn(1, &fbo);
+-    api->glBindFramebufferEXTFn(GL_FRAMEBUFFER, fbo);
+-    api->glBindTextureFn(texture->target(), texture->service_id());
+-
+-    // Clear the bound framebuffer.
+-    api->glClearColorFn(0, 0, 0, 0);
+-    if (use_oes_draw_buffers_indexed)
+-      api->glColorMaskiOESFn(0, true, true, true, true);
+-    else
+-      api->glColorMaskFn(true, true, true, true);
+-    api->glDisableFn(GL_SCISSOR_TEST);
+-    if (has_rasterizer_discard) {
+-      api->glDisableFn(GL_RASTERIZER_DISCARD);
+-    }
++      auto texture = representation_->GetTexturePassthrough();
++      const bool use_oes_draw_buffers_indexed =
++          impl->features().oes_draw_buffers_indexed;
++      bool has_rasterizer_discard =
++          impl->GetFeatureInfo()->gl_version_info().IsAtLeastGLES(3, 0);
++
++      // Back up all state we are about to change.
++      gl::GLApi* api = impl->api();
++      GLES2DecoderPassthroughImpl::ScopedPixelLocalStorageInterrupt
++          scoped_pls_interrupt(impl);
++      ScopedFramebufferBindingReset fbo_reset(
++          api, false /* supports_seperate_fbo_bindings */);
++      ScopedTextureBindingReset texture_reset(api, texture->target());
++      ScopedClearColorReset clear_color_reset(api);
++      ScopedColorMaskZeroReset color_mask_reset(api,
++                                                use_oes_draw_buffers_indexed);
++      ScopedScissorTestReset scissor_test_reset(api);
++      ScopedRasterizerDiscardReset rasterizer_discard_reset(
++          api, has_rasterizer_discard);
++
++      // Generate a new framebuffer and bind the shared image's uncleared
++      // texture to it.
++      GLuint fbo = 0;
++      api->glGenFramebuffersEXTFn(1, &fbo);
++      api->glBindFramebufferEXTFn(GL_FRAMEBUFFER, fbo);
++      api->glBindTextureFn(texture->target(), texture->service_id());
++
++      // Clear the bound framebuffer.
++      api->glClearColorFn(0, 0, 0, 0);
++      if (use_oes_draw_buffers_indexed) {
++        api->glColorMaskiOESFn(0, true, true, true, true);
++      } else {
++        api->glColorMaskFn(true, true, true, true);
++      }
++      api->glDisableFn(GL_SCISSOR_TEST);
++      if (has_rasterizer_discard) {
++        api->glDisableFn(GL_RASTERIZER_DISCARD);
++      }
+ 
+-    bool all_layers_cleared = true;
+-    if (texture->target() == GL_TEXTURE_2D_ARRAY) {
+-      const uint32_t layers = representation_->array_layers();
+-      for (uint32_t layer = 0; layer < layers; ++layer) {
++      if (texture->target() == GL_TEXTURE_2D_ARRAY) {
++        const uint32_t layers = representation_->array_layers();
++        for (uint32_t layer = 0; layer < layers; ++layer) {
++          api->glFramebufferTextureLayerFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                                           texture->service_id(), 0, layer);
++          if (api->glCheckFramebufferStatusEXTFn(GL_FRAMEBUFFER) !=
++              GL_FRAMEBUFFER_COMPLETE) {
++            all_layers_cleared = false;
++            break;
++          }
++          api->glClearFn(GL_COLOR_BUFFER_BIT);
++        }
+         api->glFramebufferTextureLayerFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+-                                         texture->service_id(), 0, layer);
+-        api->glClearFn(GL_COLOR_BUFFER_BIT);
++                                         0, 0, 0);
++      } else {
++        api->glFramebufferTexture2DEXTFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                                         texture->target(),
++                                         texture->service_id(), 0);
+         if (api->glCheckFramebufferStatusEXTFn(GL_FRAMEBUFFER) !=
+             GL_FRAMEBUFFER_COMPLETE) {
+           all_layers_cleared = false;
++        } else {
++          api->glClearFn(GL_COLOR_BUFFER_BIT);
+         }
++        api->glFramebufferTexture2DEXTFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                                         texture->target(), 0, 0);
+       }
+-      api->glFramebufferTextureLayerFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, 0,
+-                                       0, 0);
+-    } else {
+-      api->glFramebufferTexture2DEXTFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+-                                       texture->target(), texture->service_id(),
+-                                       0);
+-      api->glClearFn(GL_COLOR_BUFFER_BIT);
+-      if (api->glCheckFramebufferStatusEXTFn(GL_FRAMEBUFFER) !=
+-          GL_FRAMEBUFFER_COMPLETE) {
+-        all_layers_cleared = false;
+-      }
+-      api->glFramebufferTexture2DEXTFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+-                                       texture->target(), 0, 0);
++
++      // Delete the generated framebuffer before restoring bindings.
++      api->glDeleteFramebuffersEXTFn(1, &fbo);
+     }
+ 
+     // Don't mark the image cleared if the driver reported an error. Errors
+@@ -842,9 +852,6 @@ void PassthroughResources::SharedImageData::EnsureClear(
+       // Mark the shared image as cleared.
+       representation_->SetCleared();
+     }
+-
+-    // Delete the generated framebuffer.
+-    api->glDeleteFramebuffersEXTFn(1, &fbo);
+   }
+ }
+ 
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
+index d6e8bbe7b671b5bdb18405fcf855b94a8c56cebe..506ff5923d052654c657b3b825c0c2f6c7787a49 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
+@@ -54,6 +54,12 @@ namespace gles2 {
+ // TODO(crbug.com/577345414): Remove after a safe rollout.
+ GPU_GLES2_EXPORT BASE_DECLARE_FEATURE(kEnforceSharedImageAccessForGLReads);
+ 
++// Kill switch for rejecting shared image imports when lazy clearing fails in
++// CreateAndTexStorage2DSharedImageINTERNAL.
++// TODO(crbug.com/577339422): Remove after a safe rollout.
++GPU_GLES2_EXPORT BASE_DECLARE_FEATURE(
++    kRejectUnclearedSharedImageOnClearFailure);
++
+ class ContextGroup;
+ class GPUTracer;
+ class MultiDrawManager;
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+index 843394990bd9c4ce949542d7b60f8ca4ccd7765b..0561e3e738d4eb97d2dca8c894b66515dcf65f49 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+@@ -4802,17 +4802,28 @@ GLES2DecoderPassthroughImpl::DoCreateAndTexStorage2DSharedImageINTERNAL(
+     return error::kNoError;
+   }
+ 
+-  auto texture = shared_image->GetTexturePassthrough();
++  PassthroughResources::SharedImageData shared_image_data(
++      this, std::move(shared_image));
++  if (!shared_image_data.representation()->IsCleared() &&
++      base::FeatureList::IsEnabled(kRejectUnclearedSharedImageOnClearFailure)) {
++    // Create a placeholder texture (see http://crbug.com/472465 and
++    // http://crbug.com/851878) and do not expose the uncleared shared image.
++    DoGenTextures(1, &texture_client_id);
++    InsertError(GL_INVALID_OPERATION,
++                "shared image could not be initialized before use");
++    return error::kNoError;
++  }
++
++  auto texture = shared_image_data.representation()->GetTexturePassthrough();
+ 
+   // Update id mappings
+   resources_->texture_id_map.RemoveClientID(texture_client_id);
+   resources_->texture_id_map.SetIDMapping(texture_client_id,
+                                           texture->service_id());
+   resources_->texture_object_map.RemoveClientID(texture_client_id);
+-  resources_->texture_object_map.SetIDMapping(texture_client_id, texture);
+-  resources_->AddSharedImage(
+-      texture_client_id,
+-      PassthroughResources::SharedImageData(this, std::move(shared_image)));
++  resources_->texture_object_map.SetIDMapping(texture_client_id,
++                                              std::move(texture));
++  resources_->AddSharedImage(texture_client_id, std::move(shared_image_data));
+ 
+   return error::kNoError;
+ }
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
+index ca54063d8b494295fd15597ccfd7977c4c70c736..5d7aa8ef60146af2be687080eeb07883cb6092f4 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
+@@ -37,15 +37,21 @@ std::unique_ptr<BackingType> AllocateTextureAndCreateSharedImage(
+     const gfx::ColorSpace& color_space,
+     GrSurfaceOrigin surface_origin,
+     SkAlphaType alpha_type,
+-    SharedImageUsageSet usage) {
++    SharedImageUsageSet usage,
++    bool use_immutable_storage = false) {
+   GLuint service_id;
+   glGenTextures(1, &service_id);
+   glBindTexture(GL_TEXTURE_2D, service_id);
+   GLFormatDesc format_desc =
+       GLFormatCaps().ToGLFormatDesc(format, /*plane_index=*/0);
+-  glTexImage2D(GL_TEXTURE_2D, 0, format_desc.image_internal_format,
+-               size.width(), size.height(), 0, format_desc.data_format,
+-               format_desc.data_type, nullptr /* data */);
++  if (use_immutable_storage) {
++    glTexStorage2DEXT(GL_TEXTURE_2D, 1, format_desc.storage_internal_format,
++                      size.width(), size.height());
++  } else {
++    glTexImage2D(GL_TEXTURE_2D, 0, format_desc.image_internal_format,
++                 size.width(), size.height(), 0, format_desc.data_format,
++                 format_desc.data_type, nullptr /* data */);
++  }
+   return std::make_unique<BackingType>(
+       mailbox,
+       SharedImageInfo(format, size, color_space, surface_origin, alpha_type,
+@@ -171,7 +177,8 @@ TEST_F(GLES2DecoderPassthroughTest,
+ }
+ 
+ // A GL error raised during the lazy clear of a shared image must leave the
+-// image uncleared, and the error must still be reported to the client.
++// image uncleared, must not bind the uncleared texture to the client ID, and
++// must report both the clear error and GL_INVALID_OPERATION to the client.
+ TEST_F(GLES2DecoderPassthroughTest,
+        CreateAndTexStorage2DSharedImageCHROMIUMClearError) {
+   MemoryTypeTracker memory_tracker(nullptr);
+@@ -181,6 +188,7 @@ TEST_F(GLES2DecoderPassthroughTest,
+           mailbox, viz::SinglePlaneFormat::kRGBA_8888, gfx::Size(10, 10),
+           gfx::ColorSpace(), kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
+           {SHARED_IMAGE_USAGE_GLES2_READ, SHARED_IMAGE_USAGE_GLES2_WRITE});
++  GLuint service_id = backing->service_id();
+   TestImageBacking* backing_ptr = backing.get();
+   EXPECT_FALSE(backing_ptr->IsCleared());
+   std::unique_ptr<SharedImageRepresentationFactoryRef> shared_image =
+@@ -191,12 +199,134 @@ TEST_F(GLES2DecoderPassthroughTest,
+   cmd.Init(kNewClientId, mailbox.name);
+   EXPECT_EQ(error::kNoError, ExecuteImmediateCmd(cmd, sizeof(mailbox.name)));
+   EXPECT_EQ(GL_INVALID_ENUM, GetGLError());
++  EXPECT_EQ(GL_INVALID_OPERATION, GetGLError());
++  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+   EXPECT_FALSE(backing_ptr->IsCleared());
+ 
++  // The client ID should be mapped to a placeholder texture, not the uncleared
++  // shared image.
++  uint32_t found_service_id = 0;
++  EXPECT_TRUE(GetPassthroughResources()->texture_id_map.GetServiceID(
++      kNewClientId, &found_service_id));
++  EXPECT_NE(0u, found_service_id);
++  EXPECT_NE(service_id, found_service_id);
++  scoped_refptr<TexturePassthrough> found_texture_passthrough;
++  EXPECT_FALSE(GetPassthroughResources()->texture_object_map.GetServiceID(
++      kNewClientId, &found_texture_passthrough));
++  EXPECT_EQ(0u, GetPassthroughResources()->texture_shared_image_map.count(
++                    kNewClientId));
++  EXPECT_FALSE(
++      GetPassthroughResources()->shared_image_client_ids_by_service_id.contains(
++          service_id));
++
+   DoDeleteTexture(kNewClientId);
+   shared_image.reset();
+ }
+ 
++class GLES3WebGLDecoderPassthroughTest
++    : public GLES2DecoderPassthroughTestBase {
++ public:
++  GLES3WebGLDecoderPassthroughTest()
++      : GLES2DecoderPassthroughTestBase(CONTEXT_TYPE_WEBGL2) {}
++};
++
++// In a WebGL2 context where GL_RGBA16F is not color-renderable until
++// GL_EXT_color_buffer_float is enabled, the lazy clear of an uncleared
++// half-float shared image fails with an incomplete framebuffer. The import
++// must fail with GL_INVALID_OPERATION and leave a placeholder texture instead
++// of exposing the uncleared shared image; once the extension is enabled (or if
++// the shared image is already cleared), the import succeeds.
++TEST_F(GLES3WebGLDecoderPassthroughTest,
++       CreateAndTexStorage2DSharedImageCHROMIUMHalfFloatRequiresRenderableExt) {
++  MemoryTypeTracker memory_tracker(nullptr);
++  Mailbox mailbox = Mailbox::Generate();
++  auto backing = AllocateTextureAndCreateSharedImage(
++      mailbox, viz::SinglePlaneFormat::kRGBA_F16, gfx::Size(10, 10),
++      gfx::ColorSpace(), kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
++      {SHARED_IMAGE_USAGE_GLES2_READ, SHARED_IMAGE_USAGE_GLES2_WRITE},
++      /*use_immutable_storage=*/true);
++  GLuint service_id = backing->service_id();
++  TestImageBacking* backing_ptr = backing.get();
++  EXPECT_FALSE(backing_ptr->IsCleared());
++  std::unique_ptr<SharedImageRepresentationFactoryRef> shared_image =
++      GetSharedImageManager()->Register(std::move(backing), &memory_tracker);
++
++  // Without GL_EXT_color_buffer_float, the FBO attachment is incomplete and the
++  // lazy clear cannot run.
++  {
++    auto& cmd = *GetImmediateAs<
++        cmds::CreateAndTexStorage2DSharedImageINTERNALImmediate>();
++    cmd.Init(kNewClientId, mailbox.name);
++    EXPECT_EQ(error::kNoError, ExecuteImmediateCmd(cmd, sizeof(mailbox.name)));
++    EXPECT_EQ(GL_INVALID_OPERATION, GetGLError());
++    EXPECT_EQ(GL_NO_ERROR, GetGLError());
++    EXPECT_FALSE(backing_ptr->IsCleared());
++
++    uint32_t found_service_id = 0;
++    EXPECT_TRUE(GetPassthroughResources()->texture_id_map.GetServiceID(
++        kNewClientId, &found_service_id));
++    EXPECT_NE(0u, found_service_id);
++    EXPECT_NE(service_id, found_service_id);
++    scoped_refptr<TexturePassthrough> found_texture_passthrough;
++    EXPECT_FALSE(GetPassthroughResources()->texture_object_map.GetServiceID(
++        kNewClientId, &found_texture_passthrough));
++    EXPECT_EQ(0u, GetPassthroughResources()->texture_shared_image_map.count(
++                      kNewClientId));
++    EXPECT_FALSE(
++        GetPassthroughResources()
++            ->shared_image_client_ids_by_service_id.contains(service_id));
++    DoDeleteTexture(kNewClientId);
++  }
++
++  // A pre-cleared half-float shared image does not need to be rendered to on
++  // import and succeeds without the extension.
++  {
++    Mailbox cleared_mailbox = Mailbox::Generate();
++    auto cleared_backing = AllocateTextureAndCreateSharedImage(
++        cleared_mailbox, viz::SinglePlaneFormat::kRGBA_F16, gfx::Size(10, 10),
++        gfx::ColorSpace(), kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
++        {SHARED_IMAGE_USAGE_GLES2_READ}, /*use_immutable_storage=*/true);
++    cleared_backing->SetCleared();
++    GLuint cleared_service_id = cleared_backing->service_id();
++    std::unique_ptr<SharedImageRepresentationFactoryRef> cleared_shared_image =
++        GetSharedImageManager()->Register(std::move(cleared_backing),
++                                          &memory_tracker);
++
++    auto& cmd = *GetImmediateAs<
++        cmds::CreateAndTexStorage2DSharedImageINTERNALImmediate>();
++    cmd.Init(kNewClientId, cleared_mailbox.name);
++    EXPECT_EQ(error::kNoError,
++              ExecuteImmediateCmd(cmd, sizeof(cleared_mailbox.name)));
++    EXPECT_EQ(GL_NO_ERROR, GetGLError());
++    uint32_t found_service_id = 0;
++    EXPECT_TRUE(GetPassthroughResources()->texture_id_map.GetServiceID(
++        kNewClientId, &found_service_id));
++    EXPECT_EQ(cleared_service_id, found_service_id);
++    DoDeleteTexture(kNewClientId);
++  }
++
++  // After enabling GL_EXT_color_buffer_float, importing the uncleared
++  // half-float shared image clears it and succeeds.
++  DoRequestExtension("GL_EXT_color_buffer_float");
++  EXPECT_EQ(GL_NO_ERROR, GetGLError());
++  {
++    auto& cmd = *GetImmediateAs<
++        cmds::CreateAndTexStorage2DSharedImageINTERNALImmediate>();
++    cmd.Init(kNewClientId, mailbox.name);
++    EXPECT_EQ(error::kNoError, ExecuteImmediateCmd(cmd, sizeof(mailbox.name)));
++    EXPECT_EQ(GL_NO_ERROR, GetGLError());
++    EXPECT_TRUE(backing_ptr->IsCleared());
++
++    uint32_t found_service_id = 0;
++    EXPECT_TRUE(GetPassthroughResources()->texture_id_map.GetServiceID(
++        kNewClientId, &found_service_id));
++    EXPECT_EQ(service_id, found_service_id);
++    DoDeleteTexture(kNewClientId);
++  }
++
++  shared_image.reset();
++}
++
+ TEST_F(GLES2DecoderPassthroughTest,
+        CreateAndTexStorage2DSharedImageCHROMIUMInvalidMailbox) {
+   // Attempt to use an invalid mailbox.
+@@ -326,7 +456,8 @@ TEST_F(GLES2DecoderPassthroughTest,
+ 
+ TEST_F(GLES2DecoderPassthroughTest,
+        BeginSharedImageAccessDirectCHROMIUMCantBeginAccess) {
+-  // Create a shared image.
++  // Create a pre-cleared shared image so CreateAndTexStorage2DSharedImage
++  // does not need to begin access to clear it.
+   MemoryTypeTracker memory_tracker(nullptr);
+   Mailbox mailbox = Mailbox::Generate();
+   auto format = viz::SinglePlaneFormat::kRGBA_8888;
+@@ -334,6 +465,7 @@ TEST_F(GLES2DecoderPassthroughTest,
+       mailbox, format, gfx::Size(10, 10), gfx::ColorSpace(),
+       kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
+       {SHARED_IMAGE_USAGE_GLES2_READ});
++  shared_image_backing->SetCleared();
+   // Set the shared image to fail BeginAccess.
+   shared_image_backing->set_can_access(false);
+   std::unique_ptr<SharedImageRepresentationFactoryRef> shared_image =
+@@ -358,6 +490,90 @@ TEST_F(GLES2DecoderPassthroughTest,
+   shared_image.reset();
+ }
+ 
++TEST_F(GLES2DecoderPassthroughTest,
++       CreateAndTexStorage2DSharedImageCHROMIUMCantClearUncleared) {
++  // Create an uncleared shared image that fails BeginAccess during the lazy
++  // clear in CreateAndTexStorage2DSharedImage.
++  MemoryTypeTracker memory_tracker(nullptr);
++  Mailbox mailbox = Mailbox::Generate();
++  auto format = viz::SinglePlaneFormat::kRGBA_8888;
++  auto shared_image_backing = AllocateTextureAndCreateSharedImage(
++      mailbox, format, gfx::Size(10, 10), gfx::ColorSpace(),
++      kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
++      {SHARED_IMAGE_USAGE_GLES2_READ});
++  GLuint service_id = shared_image_backing->service_id();
++  TestImageBacking* backing_ptr = shared_image_backing.get();
++  shared_image_backing->set_can_access(false);
++  std::unique_ptr<SharedImageRepresentationFactoryRef> shared_image =
++      GetSharedImageManager()->Register(std::move(shared_image_backing),
++                                        &memory_tracker);
++
++  auto& cmd = *GetImmediateAs<
++      cmds::CreateAndTexStorage2DSharedImageINTERNALImmediate>();
++  cmd.Init(kNewClientId, mailbox.name);
++  EXPECT_EQ(error::kNoError, ExecuteImmediateCmd(cmd, sizeof(mailbox.name)));
++  EXPECT_EQ(GL_INVALID_OPERATION, GetGLError());
++  EXPECT_FALSE(backing_ptr->IsCleared());
++
++  // The client ID should be mapped to a placeholder texture, not the uncleared
++  // shared image.
++  uint32_t found_service_id = 0;
++  EXPECT_TRUE(GetPassthroughResources()->texture_id_map.GetServiceID(
++      kNewClientId, &found_service_id));
++  EXPECT_NE(0u, found_service_id);
++  EXPECT_NE(service_id, found_service_id);
++  scoped_refptr<TexturePassthrough> found_texture_passthrough;
++  EXPECT_FALSE(GetPassthroughResources()->texture_object_map.GetServiceID(
++      kNewClientId, &found_texture_passthrough));
++  EXPECT_EQ(0u, GetPassthroughResources()->texture_shared_image_map.count(
++                    kNewClientId));
++  EXPECT_FALSE(
++      GetPassthroughResources()->shared_image_client_ids_by_service_id.contains(
++          service_id));
++
++  // Cleanup
++  DoDeleteTexture(kNewClientId);
++  shared_image.reset();
++}
++
++TEST_F(GLES2DecoderPassthroughTest,
++       CreateAndTexStorage2DSharedImageCHROMIUMCantClearUnclearedKillSwitch) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitAndDisableFeature(kRejectUnclearedSharedImageOnClearFailure);
++
++  MemoryTypeTracker memory_tracker(nullptr);
++  Mailbox mailbox = Mailbox::Generate();
++  auto format = viz::SinglePlaneFormat::kRGBA_8888;
++  auto shared_image_backing = AllocateTextureAndCreateSharedImage(
++      mailbox, format, gfx::Size(10, 10), gfx::ColorSpace(),
++      kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
++      {SHARED_IMAGE_USAGE_GLES2_READ});
++  GLuint service_id = shared_image_backing->service_id();
++  TestImageBacking* backing_ptr = shared_image_backing.get();
++  shared_image_backing->set_can_access(false);
++  std::unique_ptr<SharedImageRepresentationFactoryRef> shared_image =
++      GetSharedImageManager()->Register(std::move(shared_image_backing),
++                                        &memory_tracker);
++
++  auto& cmd = *GetImmediateAs<
++      cmds::CreateAndTexStorage2DSharedImageINTERNALImmediate>();
++  cmd.Init(kNewClientId, mailbox.name);
++  EXPECT_EQ(error::kNoError, ExecuteImmediateCmd(cmd, sizeof(mailbox.name)));
++  EXPECT_EQ(GL_NO_ERROR, GetGLError());
++  EXPECT_FALSE(backing_ptr->IsCleared());
++
++  uint32_t found_service_id = 0;
++  EXPECT_TRUE(GetPassthroughResources()->texture_id_map.GetServiceID(
++      kNewClientId, &found_service_id));
++  EXPECT_EQ(service_id, found_service_id);
++  EXPECT_EQ(1u, GetPassthroughResources()->texture_shared_image_map.count(
++                    kNewClientId));
++
++  // Cleanup
++  DoDeleteTexture(kNewClientId);
++  shared_image.reset();
++}
++
+ TEST_F(GLES2DecoderPassthroughTest,
+        EndSharedImageAccessDirectCHROMIUMNotSharedImage) {
+   // Try to end access with a texture that is not a shared image.
+diff --git a/gpu/command_buffer/tests/gl_manager.h b/gpu/command_buffer/tests/gl_manager.h
+index 5c37079d5d011e966960cbe39ed81448a36e44e9..7cf433ea50a64c25bd2bfee07d012ae22de051a1 100644
+--- a/gpu/command_buffer/tests/gl_manager.h
++++ b/gpu/command_buffer/tests/gl_manager.h
+@@ -108,6 +108,8 @@ class GLManager : private GpuControl {
+ 
+   gl::GLContext* context() { return context_.get(); }
+ 
++  SharedImageManager* shared_image_manager() { return &shared_image_manager_; }
++
+   const GpuDriverBugWorkarounds& workarounds() const;
+   const gpu::GpuPreferences& gpu_preferences() const {
+     return gpu_preferences_;
+diff --git a/gpu/command_buffer/tests/gl_test_service_helper.cc b/gpu/command_buffer/tests/gl_test_service_helper.cc
+index 1fd03580284ba61d68b011a9163acf43a02a4ecf..1a6e6e4e0cc03a2c96ea75b6a818245e23a3c8a4 100644
+--- a/gpu/command_buffer/tests/gl_test_service_helper.cc
++++ b/gpu/command_buffer/tests/gl_test_service_helper.cc
+@@ -4,10 +4,21 @@
+ 
+ #include "gpu/command_buffer/tests/gl_test_service_helper.h"
+ 
++#include <stdint.h>
++
++#include <vector>
++
++#include "gpu/command_buffer/common/mailbox.h"
++#include "gpu/command_buffer/common/shared_image_usage.h"
+ #include "gpu/command_buffer/service/context_group.h"
+ #include "gpu/command_buffer/service/gles2_cmd_decoder.h"
++#include "gpu/command_buffer/service/memory_tracking.h"
++#include "gpu/command_buffer/service/shared_image/shared_image_manager.h"
++#include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
++#include "gpu/command_buffer/service/shared_image/test_image_backing.h"
+ #include "gpu/command_buffer/service/texture_manager.h"
+ #include "gpu/command_buffer/tests/gl_manager.h"
++#include "ui/gl/gl_bindings.h"
+ 
+ namespace gpu {
+ 
+@@ -37,4 +48,46 @@ bool InspectTextureLevelSize(GLManager* gl_manager,
+   return texture->GetLevelSize(target, level, width, height, nullptr);
+ }
+ 
++std::unique_ptr<SharedImageRepresentationFactoryRef>
++RegisterDirtyUnclearedHalfFloatSharedImage(GLManager* gl_manager,
++                                           MemoryTypeTracker* memory_tracker,
++                                           const Mailbox& mailbox,
++                                           int width,
++                                           int height) {
++  gl::GLApi* api = gl::g_current_gl_context;
++  GLint prev_texture = 0;
++  api->glGetIntegervFn(GL_TEXTURE_BINDING_2D, &prev_texture);
++
++  GLuint service_id = 0;
++  api->glGenTexturesFn(1, &service_id);
++  api->glBindTextureFn(GL_TEXTURE_2D, service_id);
++  api->glTexParameteriFn(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++  api->glTexParameteriFn(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++  api->glTexParameteriFn(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++  api->glTexParameteriFn(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++  api->glTexStorage2DEXTFn(GL_TEXTURE_2D, 1, GL_RGBA16F, width, height);
++
++  // IEEE 754 half-precision 1.0f is 0x3C00.
++  constexpr uint16_t kOne = 0x3C00;
++  std::vector<uint16_t> red_pixels(static_cast<size_t>(width * height * 4), 0);
++  for (size_t i = 0; i < red_pixels.size(); i += 4) {
++    red_pixels[i] = kOne;
++    red_pixels[i + 3] = kOne;
++  }
++  api->glTexSubImage2DFn(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA,
++                         GL_HALF_FLOAT, red_pixels.data());
++  api->glBindTextureFn(GL_TEXTURE_2D, prev_texture);
++
++  SharedImageInfo si_info(viz::SinglePlaneFormat::kRGBA_F16,
++                          gfx::Size(width, height), gfx::ColorSpace(),
++                          kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
++                          SharedImageUsageSet({SHARED_IMAGE_USAGE_GLES2_READ,
++                                               SHARED_IMAGE_USAGE_GLES2_WRITE}),
++                          "TestUnclearedHalfFloat");
++  auto backing = std::make_unique<TestImageBacking>(
++      mailbox, si_info, /*estimated_size=*/red_pixels.size() * 2, service_id);
++  return gl_manager->shared_image_manager()->Register(std::move(backing),
++                                                      memory_tracker);
++}
++
+ }  // namespace gpu
+diff --git a/gpu/command_buffer/tests/gl_test_service_helper.h b/gpu/command_buffer/tests/gl_test_service_helper.h
+index 135f15955120285e02085e993db04a076d55d29f..76a332a20507ce2daf3ff7ded3bc1c05e4e86fa7 100644
+--- a/gpu/command_buffer/tests/gl_test_service_helper.h
++++ b/gpu/command_buffer/tests/gl_test_service_helper.h
+@@ -5,8 +5,13 @@
+ #ifndef GPU_COMMAND_BUFFER_TESTS_GL_TEST_SERVICE_HELPER_H_
+ #define GPU_COMMAND_BUFFER_TESTS_GL_TEST_SERVICE_HELPER_H_
+ 
++#include <memory>
++
+ namespace gpu {
+ class GLManager;
++struct Mailbox;
++class MemoryTypeTracker;
++class SharedImageRepresentationFactoryRef;
+ 
+ bool InspectTextureLevelSize(GLManager* gl_manager,
+                              unsigned int client_id,
+@@ -15,6 +20,17 @@ bool InspectTextureLevelSize(GLManager* gl_manager,
+                              int* width,
+                              int* height);
+ 
++// Creates and registers an uncleared RGBA_F16 TestImageBacking backed by a real
++// GL texture whose underlying memory is pre-populated with bright red
++// (1.0, 0.0, 0.0, 1.0) in half-float format, simulating dirty uninitialized
++// GPU memory.
++std::unique_ptr<SharedImageRepresentationFactoryRef>
++RegisterDirtyUnclearedHalfFloatSharedImage(GLManager* gl_manager,
++                                           MemoryTypeTracker* memory_tracker,
++                                           const Mailbox& mailbox,
++                                           int width,
++                                           int height);
++
+ }  // namespace gpu
+ 
+ #endif  // GPU_COMMAND_BUFFER_TESTS_GL_TEST_SERVICE_HELPER_H_
+diff --git a/gpu/command_buffer/tests/gl_unallocated_texture_unittest.cc b/gpu/command_buffer/tests/gl_unallocated_texture_unittest.cc
+index 03deb94f2930dd862b96ffb4b96a566c56edd949..6859e5ca063c1c2eac4f36852b845edea05f4be9 100644
+--- a/gpu/command_buffer/tests/gl_unallocated_texture_unittest.cc
++++ b/gpu/command_buffer/tests/gl_unallocated_texture_unittest.cc
+@@ -4,14 +4,21 @@
+ 
+ #include <GLES2/gl2.h>
+ #include <GLES2/gl2ext.h>
++#include <GLES2/gl2extchromium.h>
+ #include <stddef.h>
+ #include <stdint.h>
+ 
+-#include "gpu/GLES2/gl2extchromium.h"
++#include <memory>
++#include <string_view>
++
+ #include "gpu/command_buffer/client/gles2_implementation.h"
+ #include "gpu/command_buffer/client/gles2_lib.h"
++#include "gpu/command_buffer/common/mailbox.h"
+ #include "gpu/command_buffer/service/gles2_cmd_decoder.h"
++#include "gpu/command_buffer/service/memory_tracking.h"
++#include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
+ #include "gpu/command_buffer/tests/gl_manager.h"
++#include "gpu/command_buffer/tests/gl_test_service_helper.h"
+ #include "gpu/command_buffer/tests/gl_test_utils.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+@@ -93,4 +100,139 @@ TEST_F(GLUnallocatedTextureTest, RenderUnallocatedTextureExternal) {
+   glDeleteProgram(program);
+ }
+ 
++class GLUnclearedSharedImageTest : public testing::Test {
++ protected:
++  static constexpr GLsizei kSize = 4;
++
++  void SetUp() override {
++    GLManager::Options options;
++    options.context_type = CONTEXT_TYPE_WEBGL2;
++    options.size = gfx::Size(kSize, kSize);
++    gl_.Initialize(options);
++  }
++
++  void TearDown() override { gl_.Destroy(); }
++
++  bool IsApplicable() const {
++    return gl_.IsInitialized() &&
++           gl_.gpu_preferences().use_passthrough_cmd_decoder;
++  }
++
++  void DrawQuadSamplingTexture(GLuint texture) {
++    constexpr const char kVertexShader[] =
++        "attribute vec4 a_position;\n"
++        "void main() { gl_Position = a_position; }\n";
++    constexpr const char kFragmentShader[] =
++        "precision mediump float;\n"
++        "uniform sampler2D u_sampler;\n"
++        "void main() { gl_FragColor = texture2D(u_sampler, vec2(0.5, 0.5)); "
++        "}\n";
++    GLuint program = GLTestHelper::LoadProgram(kVertexShader, kFragmentShader);
++    ASSERT_NE(0u, program);
++    glUseProgram(program);
++
++    GLint position_loc = glGetAttribLocation(program, "a_position");
++    GLuint vbo = GLTestHelper::SetupUnitQuad(position_loc);
++    GLint sampler_loc = glGetUniformLocation(program, "u_sampler");
++    glUniform1i(sampler_loc, 0);
++
++    // Clear the destination framebuffer to green first so that we verify the
++    // draw call overwrites it with the sampled texture color.
++    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++
++    glActiveTexture(GL_TEXTURE0);
++    glBindTexture(GL_TEXTURE_2D, texture);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    glDrawArrays(GL_TRIANGLES, 0, 6);
++    EXPECT_EQ(static_cast<GLenum>(GL_NO_ERROR), glGetError());
++
++    glDeleteBuffers(1, &vbo);
++    glDeleteProgram(program);
++  }
++
++  GLManager gl_;
++};
++
++// Verify that importing an uncleared RGBA_F16 SharedImage into a WebGL2 context
++// without GL_EXT_color_buffer_float fails with GL_INVALID_OPERATION and maps
++// the client texture ID to an unallocated placeholder texture that samples as
++// opaque black (0, 0, 0, 255) rather than exposing the uninitialized backing.
++TEST_F(GLUnclearedSharedImageTest,
++       RenderUnclearedHalfFloatSharedImageWithoutColorBufferFloat) {
++  if (!IsApplicable()) {
++    GTEST_SKIP() << "Passthrough WebGL2 context not available.";
++  }
++
++  MemoryTypeTracker memory_tracker(nullptr);
++  Mailbox mailbox = Mailbox::Generate();
++  std::unique_ptr<SharedImageRepresentationFactoryRef> shared_image =
++      RegisterDirtyUnclearedHalfFloatSharedImage(&gl_, &memory_tracker, mailbox,
++                                                 kSize, kSize);
++  EXPECT_FALSE(shared_image->IsCleared());
++
++  GLuint texture =
++      gl_.gles2_implementation()->CreateAndTexStorage2DSharedImageCHROMIUM(
++          mailbox.name);
++  EXPECT_EQ(static_cast<GLenum>(GL_INVALID_OPERATION), glGetError());
++  EXPECT_EQ(static_cast<GLenum>(GL_NO_ERROR), glGetError());
++  EXPECT_FALSE(shared_image->IsCleared());
++
++  DrawQuadSamplingTexture(texture);
++  constexpr uint8_t kOpaqueBlack[] = {0, 0, 0, 255};
++  EXPECT_TRUE(
++      GLTestHelper::CheckPixels(0, 0, kSize, kSize, 0, kOpaqueBlack, nullptr));
++
++  glDeleteTextures(1, &texture);
++  shared_image.reset();
++}
++
++// Verify that once GL_EXT_color_buffer_float is enabled on the WebGL2 context,
++// importing the uncleared RGBA_F16 SharedImage lazily clears its dirty backing
++// memory and samples as transparent black (0, 0, 0, 0).
++TEST_F(GLUnclearedSharedImageTest,
++       RenderUnclearedHalfFloatSharedImageWithColorBufferFloat) {
++  if (!IsApplicable()) {
++    GTEST_SKIP() << "Passthrough WebGL2 context not available.";
++  }
++  std::string_view requestable_extensions(
++      reinterpret_cast<const char*>(glGetRequestableExtensionsCHROMIUM()));
++  if (!requestable_extensions.contains("GL_EXT_color_buffer_float")) {
++    GTEST_SKIP() << "GL_EXT_color_buffer_float not supported.";
++  }
++
++  glRequestExtensionCHROMIUM("GL_EXT_color_buffer_float");
++  EXPECT_EQ(static_cast<GLenum>(GL_NO_ERROR), glGetError());
++
++  MemoryTypeTracker memory_tracker(nullptr);
++  Mailbox mailbox = Mailbox::Generate();
++  std::unique_ptr<SharedImageRepresentationFactoryRef> shared_image =
++      RegisterDirtyUnclearedHalfFloatSharedImage(&gl_, &memory_tracker, mailbox,
++                                                 kSize, kSize);
++  EXPECT_FALSE(shared_image->IsCleared());
++
++  GLuint texture =
++      gl_.gles2_implementation()->CreateAndTexStorage2DSharedImageCHROMIUM(
++          mailbox.name);
++  EXPECT_EQ(static_cast<GLenum>(GL_NO_ERROR), glGetError());
++  EXPECT_TRUE(shared_image->IsCleared());
++
++  gl_.gles2_implementation()->BeginSharedImageAccessDirectCHROMIUM(
++      texture, GL_SHARED_IMAGE_ACCESS_MODE_READ_CHROMIUM);
++  EXPECT_EQ(static_cast<GLenum>(GL_NO_ERROR), glGetError());
++
++  DrawQuadSamplingTexture(texture);
++  constexpr uint8_t kTransparentBlack[] = {0, 0, 0, 0};
++  EXPECT_TRUE(GLTestHelper::CheckPixels(0, 0, kSize, kSize, 0,
++                                        kTransparentBlack, nullptr));
++
++  gl_.gles2_implementation()->EndSharedImageAccessDirectCHROMIUM(texture);
++  EXPECT_EQ(static_cast<GLenum>(GL_NO_ERROR), glGetError());
++
++  glDeleteTextures(1, &texture);
++  shared_image.reset();
++}
++
+ }  // namespace gpu

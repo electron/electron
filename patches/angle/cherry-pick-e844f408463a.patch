@@ -1,0 +1,262 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shahbaz Youssefi <syoussefi@chromium.org>
+Date: Tue, 27 Oct 2026 14:27:58 -0400
+Subject: Translator: Disallow gl_Clip/CullDistance whole-array use w/o...
+
+... an explicit declaration.  This is a follow up to [1] that banned
+this pattern, but missed the check in a few spots fixed in this change:
+
+* Whole-array return from function
+* Use in constructor
+
+[1]:https://chromium-review.googlesource.com/c/angle/angle/+/8122943
+
+Bug: chromium:569533072
+Change-Id: I5a55163c7d6058c85eaae5c765cb24179e1986a0
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8666220
+Reviewed-by: Yuxin Hu <yuxinhu@google.com>
+Auto-Submit: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+
+Electron adaptation notes (45-x-y): Applied as upstream. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8680624.
+
+diff --git a/src/compiler/translator/ParseContext.cpp b/src/compiler/translator/ParseContext.cpp
+index 7f57acce866c29cdeb117316f5c3e712de575676..26e2628f054db670d6876885c230764528d8746d 100644
+--- a/src/compiler/translator/ParseContext.cpp
++++ b/src/compiler/translator/ParseContext.cpp
+@@ -1708,6 +1708,10 @@ bool TParseContext::checkConstructorArguments(const TSourceLoc &line,
+         return false;
+     }
+ 
++    // Similar to a function call, cannot use Clip/CullDistance in a constructor as a whole-array
++    // unless explicitly sized.
++    functionCallClipCullDistanceCheck(arguments);
++
+     for (TIntermNode *arg : arguments)
+     {
+         markStaticUseIfSymbol(arg);
+@@ -3659,17 +3663,16 @@ void TParseContext::checkClipCullDistanceWholeArrayUse(const TSourceLoc &locatio
+     }
+ }
+ 
+-void TParseContext::functionCallClipCullDistanceCheck(const TFunction *fnCandidate,
+-                                                      TIntermAggregate *fnCall)
++void TParseContext::functionCallClipCullDistanceCheck(const TIntermSequence &arguments)
+ {
+     // If clip/cull distance is not redeclared, they can't be passed to a function because their
+     // size is unknown.  Per EXT_clip_cull_distance, only indexing with constants can implicitly
+     // size the built-ins, passing to a function shouldn't try to size them.
+-    for (size_t i = 0; i < fnCandidate->getParamCount(); ++i)
++    for (TIntermNode *argument : arguments)
+     {
+-        TIntermTyped *argument = (*fnCall->getSequence())[i]->getAsTyped();
+-        checkClipCullDistanceWholeArrayUse(argument->getLine(), argument,
+-                                           "Cannot pass to function unless it is explicitly sized");
++        checkClipCullDistanceWholeArrayUse(
++            argument->getLine(), argument->getAsTyped(),
++            "Cannot pass to function or constructor unless it is explicitly sized");
+     }
+ }
+ 
+@@ -9945,6 +9948,10 @@ TIntermBranch *TParseContext::addBranch(TOperator op,
+         {
+             error(loc, "function return is not matching type:", "return");
+         }
++        checkClipCullDistanceWholeArrayUse(
++            expression->getLine(), expression,
++            "Cannot return from function unless it is explicitly sized");
++
+         if (!mControlFlow.empty())
+         {
+             mControlFlow.back().hasReturn = true;
+@@ -10594,7 +10601,7 @@ TIntermTyped *TParseContext::addNonConstructorFunctionCallImpl(TFunctionLookup *
+             callNode->setLine(loc);
+             checkImageMemoryAccessForUserDefinedFunctions(fnCandidate, callNode);
+             functionCallRValueLValueErrorCheck(fnCandidate, callNode);
+-            functionCallClipCullDistanceCheck(fnCandidate, callNode);
++            functionCallClipCullDistanceCheck(*callNode->getSequence());
+             functionCallFragDataCheck(fnCandidate, callNode);
+             trackSamplersPassedToFunction(fnCandidate, callNode);
+ 
+diff --git a/src/compiler/translator/ParseContext.h b/src/compiler/translator/ParseContext.h
+index 29dcc1ab596aae57f05ea76c84e386b9a3baba48..7bcc6cbcad2a5ad5d3cbe878da880d4f5d14f263 100644
+--- a/src/compiler/translator/ParseContext.h
++++ b/src/compiler/translator/ParseContext.h
+@@ -279,7 +279,7 @@ class TParseContext : angle::NonCopyable
+     void checkClipCullDistanceWholeArrayUse(const TSourceLoc &location,
+                                             TIntermTyped *node,
+                                             const char *message);
+-    void functionCallClipCullDistanceCheck(const TFunction *fnCandidate, TIntermAggregate *fnCall);
++    void functionCallClipCullDistanceCheck(const TIntermSequence &arguments);
+     void functionCallFragDataCheck(const TFunction *fnCandidate, TIntermAggregate *fnCall);
+     void checkInvariantVariableQualifier(bool invariant,
+                                          const TQualifier qualifier,
+diff --git a/src/tests/gl_tests/GLSLValidationTest.cpp b/src/tests/gl_tests/GLSLValidationTest.cpp
+index 73bbb649f5391ac3de4f76cf4f0a37ab19a6db89..79183f2a7d62cd0bafc1767005f35a698850cc06 100644
+--- a/src/tests/gl_tests/GLSLValidationTest.cpp
++++ b/src/tests/gl_tests/GLSLValidationTest.cpp
+@@ -7770,6 +7770,146 @@ out highp float gl_CullDistance[3];
+     }
+ }
+ 
++// Shader redeclares gl_ClipDistance, but after it's been returned from a function.
++TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareClipDistanceAfterReturn)
++{
++    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
++    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
++    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
++
++    constexpr char kVS[] =
++        R"(in vec4 aPosition;
++float[gl_MaxClipDistances] f() { return gl_ClipDistance; }
++out highp float gl_ClipDistance[3];
++void main()
++{
++    gl_Position = aPosition;
++    gl_Position.z = f()[0];
++}
++)";
++    constexpr char kExpect[] =
++        "'gl_ClipDistance' : Cannot return from function unless it is explicitly sized";
++
++    if (hasAngle)
++    {
++        validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
++    }
++
++    if (hasExt)
++    {
++        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
++    }
++}
++
++// Shader redeclares gl_CullDistance, but after it's been returned from a function
++TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareCullDistanceAfterReturn)
++{
++    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
++    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
++    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
++
++    constexpr char kVS[] =
++        R"(in vec4 aPosition;
++float[gl_MaxCullDistances] f() { return gl_CullDistance; }
++out highp float gl_CullDistance[3];
++void main()
++{
++    gl_Position = aPosition;
++    gl_Position.z = f()[0];
++}
++)";
++    constexpr char kExpect[] =
++        "'gl_CullDistance' : Cannot return from function unless it is explicitly sized";
++
++    if (hasAngle)
++    {
++        GLint maxCullDistances = 0;
++        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
++        if (maxCullDistances > 0)
++        {
++            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
++        }
++    }
++
++    if (hasExt)
++    {
++        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
++    }
++}
++
++// Shader redeclares gl_ClipDistance, but after it's been used in a constructor.
++TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareClipDistanceAfterConstructorArg)
++{
++    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
++    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
++    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
++
++    constexpr char kVS[] =
++        R"(in vec4 aPosition;
++struct S
++{
++    float d[gl_MaxClipDistances];
++};
++void main()
++{
++    gl_Position = aPosition;
++    gl_Position.z = S(gl_ClipDistance).d[0];
++}
++out highp float gl_ClipDistance[3];
++)";
++    constexpr char kExpect[] =
++        "'gl_ClipDistance' : Cannot pass to function or constructor unless it is explicitly sized";
++
++    if (hasAngle)
++    {
++        validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
++    }
++
++    if (hasExt)
++    {
++        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
++    }
++}
++
++// Shader redeclares gl_CullDistance, but after it's been used in a constructor.
++TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareCullDistanceAfterConstructorArg)
++{
++    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
++    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
++    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
++
++    constexpr char kVS[] =
++        R"(in vec4 aPosition;
++struct S
++{
++    float d[gl_MaxCullDistances];
++};
++void main()
++{
++    gl_Position = aPosition;
++    gl_Position.z = S(gl_CullDistance).d[0];
++}
++out highp float gl_CullDistance[3];
++)";
++    constexpr char kExpect[] =
++        "'gl_CullDistance' : Cannot pass to function or constructor unless it is explicitly sized";
++
++    if (hasAngle)
++    {
++        GLint maxCullDistances = 0;
++        glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
++        if (maxCullDistances > 0)
++        {
++            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
++        }
++    }
++
++    if (hasExt)
++    {
++        validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
++    }
++}
++
+ // Shader redeclares gl_ClipDistance twice.
+ TEST_P(GLSLValidationClipDistanceTest_ES3, RedeclareClipDistanceTwice)
+ {
+@@ -7853,7 +7993,7 @@ void main()
+ }
+ )";
+     constexpr char kExpect[] =
+-        "'gl_ClipDistance' : Cannot pass to function unless it is explicitly sized";
++        "'gl_ClipDistance' : Cannot pass to function or constructor unless it is explicitly sized";
+ 
+     if (hasAngle)
+     {
+@@ -7886,7 +8026,7 @@ void main()
+ }
+ )";
+     constexpr char kExpect[] =
+-        "'gl_CullDistance' : Cannot pass to function unless it is explicitly sized";
++        "'gl_CullDistance' : Cannot pass to function or constructor unless it is explicitly sized";
+ 
+     if (hasAngle)
+     {
