@@ -9,10 +9,10 @@ is needed for OSR.
 Originally landed in https://github.com/electron/libchromiumcontent/pull/226.
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index a874f1f82d7a90cf5eca802101783a6d6a5fd2b9..835130bded6c0699c3aa3078201fb1d5057a7c95 100644
+index bb4519dfc372ecbeec447b591cda6be30671161e..0b53330ec273906203acde3f049f57ed737ff001 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -4617,6 +4617,13 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
+@@ -4628,6 +4628,13 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
        params.main_frame_name, GetOpener(), primary_main_frame_policy,
        base::UnguessableToken::Create());
  
@@ -26,7 +26,7 @@ index a874f1f82d7a90cf5eca802101783a6d6a5fd2b9..835130bded6c0699c3aa3078201fb1d5
    std::unique_ptr<WebContentsViewDelegate> delegate =
        GetContentClient()->browser()->GetWebContentsViewDelegate(this);
  
-@@ -4627,6 +4634,7 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
+@@ -4638,6 +4645,7 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
      view_ = CreateWebContentsView(this, std::move(delegate),
                                    &render_view_host_delegate_view_);
    }
@@ -35,7 +35,7 @@ index a874f1f82d7a90cf5eca802101783a6d6a5fd2b9..835130bded6c0699c3aa3078201fb1d5
    CHECK(view_.get());
  
 diff --git a/content/public/browser/web_contents.h b/content/public/browser/web_contents.h
-index b9cdc36c1f2557e2f0150bd23f32c74130eb90d0..7e4ca28d272bfa0b869da56427f7a2f71af1f5ac 100644
+index 606690eaa7df594c9f720e3689e222d7029ff599..1afcc4ce12d5834b636446b45d46afcd76a2c18b 100644
 --- a/content/public/browser/web_contents.h
 +++ b/content/public/browser/web_contents.h
 @@ -138,12 +138,14 @@ class PrerenderHandle;

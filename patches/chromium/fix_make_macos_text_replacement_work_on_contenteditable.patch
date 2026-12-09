@@ -11,10 +11,10 @@ is currently bugged on these elements. This patch fixes that.
 2. Space now adds a space after accepting the replacement.
 
 diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-index 165bd743a50caa0bf70b6201e0e8d980b1ba192e..47bc24a9991f77cb0d470cf133e8245fc28caa5a 100644
+index ee3d66c4e0c3c2ac4dd623fe765e863adad5aa1b..0a15f9e537552946c873e89ac8560b693130490a 100644
 --- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
 +++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-@@ -656,6 +656,13 @@ - (void)didAcceptReplacementString:(NSString*)acceptedString
+@@ -691,6 +691,13 @@ - (void)didAcceptReplacementString:(NSString*)acceptedString
    if (acceptedString == nil)
      return;
  
