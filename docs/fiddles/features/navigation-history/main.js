@@ -23,7 +23,7 @@ function createWindow () {
   updateViewBounds()
   mainWindow.on('resize', updateViewBounds)
   mainWindow.on('closed', () => {
-    view.webContents.close()
+    view.webContents?.close()
   })
 
   const navigationHistory = view.webContents.navigationHistory
