@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ted Meyer <tmathmeyer@chromium.org>
+Date: Wed, 18 Nov 2026 11:48:37 -0800
+Subject: [HLS] Disallow all local schemes, not just file
+
+Android registers content:// as a local file scheme. There are also a
+few more, like testing things, and devtools. I think workers and pages
+can themselves register them too. We should disallow them all.
+
+Fixed: 578689969
+Change-Id: Ibfc58544de76edd8b3ba545fe2e431ac7c8d54bf
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8830917
+Auto-Submit: Ted (Chromium) Meyer <tmathmeyer@chromium.org>
+Commit-Queue: Ted (Chromium) Meyer <tmathmeyer@chromium.org>
+Reviewed-by: Frank Liberato <liberato@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1748367}
+
+Electron adaptation notes (43-x-y):
+- media/filters/hls_data_source_provider_impl.cc: this branch's HlsDataSourceProviderImpl has no TrackOrigin()/SetPostRedirectUri() plumbing and its ReadCb carries ReadStatus (not HlsDemuxerStatus). Added the upstream HasDisallowedLocalScheme() helper and url/origin.h + url/url_util.h includes verbatim. The branch's counterpart of the removed file:// block lives in ReadFromExistingStream() (placed there by the earlier M150 adaptation of 8587477), so that block was replaced in place by the HasDisallowedLocalScheme(new_uri, Origin::Create(new_uri)) check. The same check was also added at upstream's location in DataSourceInitialized() on the post-redirect response_uri (GetUrlDataOrigin() is available here). Both report {ReadStatus::Codes::kError, "The content scheme is disallowed in HLS."} instead of HlsDemuxerStatus::Codes::kInvalidContentScheme, matching the branch's existing error style; stream->TrackOrigin(std::move(response_origin)) has no counterpart and was not ported.
+- media/filters/hls_data_source_provider_impl_unittest.cc: MockDataSourceFactory::DataSourceBehavior / Expect() do not exist here; the new LocalSchemesAreDisallowed test drives ReadFromUrl() directly, asserts MockCreate is never called and expects ReadStatus::Codes::kError (modelled on the branch's RedirectToDataUrlIsDisallowed test). Test-only.
+
+diff --git a/media/filters/hls_data_source_provider_impl.cc b/media/filters/hls_data_source_provider_impl.cc
+index c8e3aac73be1ec47ed1bbe29a6f98be752f46f49..522fd3f1ebf7079938b50ab40976f474fc594963 100644
+--- a/media/filters/hls_data_source_provider_impl.cc
++++ b/media/filters/hls_data_source_provider_impl.cc
+@@ -14,12 +14,21 @@
+ #include "media/formats/hls/types.h"
+ #include "net/base/data_url.h"
+ #include "third_party/perfetto/include/perfetto/tracing/track.h"
++#include "url/origin.h"
+ #include "url/url_constants.h"
++#include "url/url_util.h"
+ 
+ namespace media {
+ 
+ namespace {
+ 
++bool HasDisallowedLocalScheme(const GURL& uri, const url::Origin& origin) {
++  const auto& local_schemes = url::GetLocalSchemes();
++  return std::ranges::contains(local_schemes, uri.scheme()) ||
++         (!origin.opaque() &&
++          std::ranges::contains(local_schemes, origin.scheme()));
++}
++
+ // A small-ish size that it should probably be able to get most manifests in
+ // a single chunk. Chosen somewhat arbitrarily otherwise.
+ constexpr size_t kDefaultReadSize = 1024 * 16;
+@@ -113,20 +122,17 @@ void HlsDataSourceProviderImpl::ReadFromExistingStream(
+   if (stream->RequiresNextDataSource()) {
+     auto [new_uri, cache_mode, range_mode, encoding_mode] =
+         stream->GetNextSegmentURIAndCacheStatus();
+-    if (new_uri.SchemeIs("file")) {
+-      // For a base page loaded via the file:// protocol, the chrome network
+-      // stack allows media content loaded directly via src=, but for security
+-      // reasons, does not allow arbitrary reads from other file:// urls (ie,
+-      // via JS using `fetch()`).
+-      // Since HLS provides the ability to play local manifests with variable
+-      // substitution, a file:// hosted playlist could theoretically make
+-      // range requests to any arbitrary other file:// uri and test for
+-      // playback.
+-
+-      // As a result, the only thing we can do is block HLS from using the
+-      // file:// protocol entirely.
++    if (HasDisallowedLocalScheme(new_uri, url::Origin::Create(new_uri))) {
++      // For a base page loaded via a local scheme (such as file:// or
++      // content://), the chrome network stack allows media content loaded
++      // directly via src=, but for security reasons does not allow arbitrary
++      // reads from other local URLs (e.g. via JS using `fetch()`). Because
++      // `url::Origin` collapses local URLs of the same scheme/authority into a
++      // single tuple origin, a locally hosted HLS playlist could otherwise
++      // reference arbitrary sibling local files as segments and leak their
++      // contents via buffered ranges. Block all local schemes in HLS.
+       std::move(callback).Run({ReadStatus::Codes::kError,
+-                               "HLS content cannot use the file:// scheme"});
++                               "The content scheme is disallowed in HLS."});
+       return;
+     }
+     if (new_uri.SchemeIs(url::kDataScheme)) {
+@@ -278,6 +284,22 @@ void HlsDataSourceProviderImpl::DataSourceInitialized(
+       TRACE_EVENT_END("media", perfetto::Track::FromPointer(this));
+       return;
+     }
++
++    if (HasDisallowedLocalScheme(response_uri,
++                                 url::Origin::Create(response_uri))) {
++      // For a base page loaded via a local scheme (such as file:// or
++      // content://), the chrome network stack allows media content loaded
++      // directly via src=, but for security reasons does not allow arbitrary
++      // reads from other local URLs (e.g. via JS using `fetch()`). Because
++      // `url::Origin` collapses local URLs of the same scheme/authority into a
++      // single tuple origin, a locally hosted HLS playlist could otherwise
++      // reference arbitrary sibling local files as segments and leak their
++      // contents via buffered ranges. Block all local schemes in HLS.
++      std::move(callback).Run({ReadStatus::Codes::kError,
++                               "The content scheme is disallowed in HLS."});
++      TRACE_EVENT_END("media", perfetto::Track::FromPointer(this));
++      return;
++    }
+   }
+ 
+   if (stream->HasIncompatibleRangeAndOrigin()) {
+diff --git a/media/filters/hls_data_source_provider_impl_unittest.cc b/media/filters/hls_data_source_provider_impl_unittest.cc
+index 7d40334c32b7263b7e2411d3035da006c17e8a21..405d82419bcbf09af3f001ef3bee599cec74cff9 100644
+--- a/media/filters/hls_data_source_provider_impl_unittest.cc
++++ b/media/filters/hls_data_source_provider_impl_unittest.cc
+@@ -17,6 +17,7 @@
+ #include "media/filters/hls_test_helpers.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "url/url_util.h"
+ 
+ namespace media {
+ 
+@@ -596,4 +597,39 @@ TEST_F(HlsDataSourceProviderImplUnittest, RedirectToDataUrlIsDisallowed) {
+   EXPECT_TRUE(has_error);
+ }
+ 
++TEST_F(HlsDataSourceProviderImplUnittest, LocalSchemesAreDisallowed) {
++  url::ScopedSchemeRegistryForTests scoped_registry;
++  url::AddLocalScheme("content");
++  url::AddLocalScheme("externalfile");
++
++  const std::vector<GURL> disallowed_urls = {
++      GURL("file:///tmp/manifest.m3u8"),
++      GURL("content://org.chromium.chrome.FileProvider/downloads/secret.txt"),
++      GURL("externalfile://drive/root/manifest.m3u8"),
++      GURL("blob:file:///1234-5678"),
++      GURL("filesystem:file:///temporary/manifest.m3u8"),
++      GURL("blob:content://org.chromium.chrome.FileProvider/1234-5678"),
++  };
++
++  for (const auto& url : disallowed_urls) {
++    // The local-scheme check fires before any data source is created.
++    EXPECT_CALL(*factory_, MockCreate).Times(0);
++
++    bool has_error = false;
++    impl_->ReadFromUrl(
++        {url, std::nullopt},
++        base::BindOnce(
++            [](bool* error_canary, HlsDataSourceProvider::ReadResult result) {
++              ASSERT_FALSE(result.has_value());
++              EXPECT_EQ(std::move(result).error(),
++                        HlsDataSourceProvider::ReadStatus::Codes::kError);
++              *error_canary = true;
++            },
++            &has_error));
++    task_environment_.RunUntilIdle();
++    EXPECT_TRUE(has_error) << "Failed for URL: " << url;
++    RecreateImpl();
++  }
++}
++
+ }  // namespace media

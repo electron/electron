@@ -1,0 +1,209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Le Hoang Quyen <lehoangquyen@chromium.org>
+Date: Mon, 26 Oct 2026 15:18:56 +0800
+Subject: Validate extensions in ValidES3ExtensionFormatCombination
+
+In ValidateTexImageFormatCombination, GetInternalFormatInfo ignores the
+type parameter for sized internal formats like GL_RGB8 and GL_RGB565,
+whose textureSupport is always true in ES 3.0+. For textures created
+with unsized GL_RGB, ValidateTexImageFormatCombination only sees the
+unsized internalFormat (checking only EXT_texture_type_2_10_10_10_REV),
+while the sized internalFormat is checked afterward in the isSubImage
+branch via ValidES3ExtensionFormatCombination.
+
+Because ValidES3ExtensionFormatCombination did not check extension
+state and the explicit extension gate for GL_RGB8/GL_RGB565 with
+GL_UNSIGNED_INT_2_10_10_10_REV_EXT was placed only in the !isSubImage
+branch, glTexSubImage*D allowed this combination without requiring both
+GL_OES_required_internalformat and GL_EXT_texture_type_2_10_10_10_REV.
+
+Move the extension checks into ValidES3ExtensionFormatCombination so
+both image creation and sub-image updates are properly gated.
+
+Bug: chromium:574209990
+Change-Id: I63cd07fbfc362ff1ba802777ab068c6f999291e0
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8656678
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Quyen Le <lehoangquyen@google.com>
+Reviewed-by: Ran Wang <wangra@google.com>
+
+Electron adaptation notes (43-x-y):
+- Prerequisite https://chromium-review.googlesource.com/c/angle/angle/+/8008914 (4e0fcf1491) picked first as its own commit; with it, src/libANGLE/validationES3.cpp merged without changes.
+- src/tests/gl_tests/TextureTest.cpp: hunks touching Texture2DTestES3.InvalidFormatTypeCombosShouldFail dropped (that test does not exist on this branch); the new Texture2DTestES3NoExtensions fixture, SizedRGBSubImageWithUnsignedInt2101010RevRequiresExtensions test and its instantiation were kept.
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8674063 (Roll ANGLE from b0d01b255409 to 61188387793e (2 revisions)); this patch carries the rolled fix commit directly.
+
+diff --git a/src/libANGLE/validationES3.cpp b/src/libANGLE/validationES3.cpp
+index 23a204b2e3fdf534bd09cba8a5e0b0e1488c928e..613dae44c3e859327399513e2f18f61fccd2de19 100644
+--- a/src/libANGLE/validationES3.cpp
++++ b/src/libANGLE/validationES3.cpp
+@@ -233,18 +233,34 @@ bool ValidateColorMaskForSharedExponentColorBuffer(const Context *context,
+     return true;
+ }
+ 
+-bool ValidES3ExtensionFormatCombination(GLenum format, GLenum type, GLenum internalFormat)
++bool ValidES3ExtensionFormatCombination(const Context *context,
++                                        GLenum format,
++                                        GLenum type,
++                                        GLenum internalFormat)
+ {
+     switch (internalFormat)
+     {
+         case GL_LUMINANCE4_ALPHA4_OES:
+-            return (type == GL_UNSIGNED_BYTE && format == GL_LUMINANCE_ALPHA);
++            return (context->getExtensions().requiredInternalformatOES &&
++                    type == GL_UNSIGNED_BYTE && format == GL_LUMINANCE_ALPHA);
+         case GL_DEPTH_COMPONENT32_OES:
+-            return (type == GL_UNSIGNED_INT && format == GL_DEPTH_COMPONENT);
++            return (context->getExtensions().requiredInternalformatOES &&
++                    context->getExtensions().depthTextureOES &&
++                    context->getExtensions().depth32OES && type == GL_UNSIGNED_INT &&
++                    format == GL_DEPTH_COMPONENT);
+         case GL_RGB10_EXT:
++            return (context->getExtensions().textureType2101010REVEXT &&
++                    type == GL_UNSIGNED_INT_2_10_10_10_REV_EXT && format == GL_RGB);
+         case GL_RGB8_OES:
+         case GL_RGB565_OES:
+-            return (type == GL_UNSIGNED_INT_2_10_10_10_REV_EXT && format == GL_RGB);
++            // Core ES3 types for GL_RGB8 and GL_RGB565 (GL_UNSIGNED_BYTE,
++            // GL_UNSIGNED_SHORT_5_6_5) are already handled by ValidES3FormatCombination.
++            // GL_OES_required_internalformat together with GL_EXT_texture_type_2_10_10_10_REV
++            // additionally allows uploading to GL_RGB8_OES and GL_RGB565_OES with
++            // GL_UNSIGNED_INT_2_10_10_10_REV_EXT.
++            return (context->getExtensions().requiredInternalformatOES &&
++                    context->getExtensions().textureType2101010REVEXT &&
++                    type == GL_UNSIGNED_INT_2_10_10_10_REV_EXT && format == GL_RGB);
+         default:
+             return false;
+     }
+@@ -321,7 +337,7 @@ bool ValidateTexImageFormatCombination(const Context *context,
+     else
+     {
+         if (!ValidES3FormatCombination(format, type, internalFormat) &&
+-            !ValidES3ExtensionFormatCombination(format, type, internalFormat))
++            !ValidES3ExtensionFormatCombination(context, format, type, internalFormat))
+         {
+             ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kInvalidFormatCombination);
+             return false;
+@@ -680,18 +696,6 @@ bool ValidateES3TexImageParametersBase(const Context *context,
+                 ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kInvalidFormatCombination);
+                 return false;
+             }
+-
+-            // GL_RGB8_OES and GL_RGB565_OES paired with GL_UNSIGNED_INT_2_10_10_10_REV_EXT require
+-            // GL_EXT_texture_type_2_10_10_10_REV and GL_OES_required_internalformat for image
+-            // creation.
+-            if ((internalformat == GL_RGB8_OES || internalformat == GL_RGB565_OES) &&
+-                type == GL_UNSIGNED_INT_2_10_10_10_REV_EXT &&
+-                (!context->getExtensions().requiredInternalformatOES ||
+-                 !context->getExtensions().textureType2101010REVEXT))
+-            {
+-                ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kInvalidFormatCombination);
+-                return false;
+-            }
+         }
+ 
+         if (!ValidateTexImageFormatCombination(context, entryPoint, texType, actualInternalFormat,
+@@ -704,7 +708,8 @@ bool ValidateES3TexImageParametersBase(const Context *context,
+         {
+             const GLenum textureSizedInternalFormat = actualFormatInfo.sizedInternalFormat;
+             if (!ValidES3FormatCombination(format, type, textureSizedInternalFormat) &&
+-                !ValidES3ExtensionFormatCombination(format, type, textureSizedInternalFormat))
++                !ValidES3ExtensionFormatCombination(context, format, type,
++                                                    textureSizedInternalFormat))
+             {
+                 ANGLE_VALIDATION_ERROR(GL_INVALID_OPERATION, kTextureTypeMismatch);
+                 return false;
+diff --git a/src/tests/gl_tests/TextureTest.cpp b/src/tests/gl_tests/TextureTest.cpp
+index b2f8f07eb8d51ce575fd307fab1efde89f0ee4b1..4eda092a6aa938e35614d26dbeba9c0cf7221f5d 100644
+--- a/src/tests/gl_tests/TextureTest.cpp
++++ b/src/tests/gl_tests/TextureTest.cpp
+@@ -534,6 +534,12 @@ class Texture2DTestES3RobustInit : public Texture2DTestES3
+     Texture2DTestES3RobustInit() : Texture2DTestES3() { setRobustResourceInit(true); }
+ };
+ 
++class Texture2DTestES3NoExtensions : public Texture2DTestES3
++{
++  protected:
++    Texture2DTestES3NoExtensions() : Texture2DTestES3() { setExtensionsEnabled(false); }
++};
++
+ class Texture2DTestES3PBO : public Texture2DTestES3
+ {};
+ 
+@@ -3235,6 +3241,66 @@ TEST_P(Texture2DTest, PBOWithMultipleDraws)
+     EXPECT_EQ(expected, actual);
+ }
+ 
++// Tests that glTexSubImage2D with GL_RGB and GL_UNSIGNED_INT_2_10_10_10_REV on sized GL_RGB8 or
++// GL_RGB565 textures requires both GL_OES_required_internalformat and
++// GL_EXT_texture_type_2_10_10_10_REV.
++TEST_P(Texture2DTestES3NoExtensions, SizedRGBSubImageWithUnsignedInt2101010RevRequiresExtensions)
++{
++    constexpr GLsizei kWidth  = 4;
++    constexpr GLsizei kHeight = 4;
++    std::vector<uint32_t> data(kWidth * kHeight, 0);
++
++    auto testSubImage = [&](GLenum expectedError) {
++        for (GLenum internalFormat : {GL_RGB8, GL_RGB565})
++        {
++            const GLenum initType =
++                (internalFormat == GL_RGB8) ? GL_UNSIGNED_BYTE : GL_UNSIGNED_SHORT_5_6_5;
++
++            GLTexture texImage;
++            glBindTexture(GL_TEXTURE_2D, texImage);
++            glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, kWidth, kHeight, 0, GL_RGB, initType,
++                         nullptr);
++            ASSERT_GL_NO_ERROR();
++
++            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kWidth, kHeight, GL_RGB,
++                            GL_UNSIGNED_INT_2_10_10_10_REV, data.data());
++            EXPECT_GL_ERROR(expectedError);
++
++            GLTexture texStorage;
++            glBindTexture(GL_TEXTURE_2D, texStorage);
++            glTexStorage2D(GL_TEXTURE_2D, 1, internalFormat, kWidth, kHeight);
++            ASSERT_GL_NO_ERROR();
++
++            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kWidth, kHeight, GL_RGB,
++                            GL_UNSIGNED_INT_2_10_10_10_REV, data.data());
++            EXPECT_GL_ERROR(expectedError);
++        }
++    };
++
++    ASSERT_FALSE(IsGLExtensionEnabled("GL_OES_required_internalformat"));
++    ASSERT_FALSE(IsGLExtensionEnabled("GL_EXT_texture_type_2_10_10_10_REV"));
++    testSubImage(GL_INVALID_OPERATION);
++
++    if (EnsureGLExtensionEnabled("GL_EXT_texture_type_2_10_10_10_REV"))
++    {
++        testSubImage(GL_INVALID_OPERATION);
++
++        GLTexture texUnsized;
++        glBindTexture(GL_TEXTURE_2D, texUnsized);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, kWidth, kHeight, 0, GL_RGB, GL_UNSIGNED_BYTE,
++                     nullptr);
++        ASSERT_GL_NO_ERROR();
++        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kWidth, kHeight, GL_RGB,
++                        GL_UNSIGNED_INT_2_10_10_10_REV, data.data());
++        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
++
++        if (EnsureGLExtensionEnabled("GL_OES_required_internalformat"))
++        {
++            testSubImage(GL_NO_ERROR);
++        }
++    }
++}
++
+ // Regression test for TextureMtl::mFormat becoming mismatched with the native storage format when
+ // updating mips outside of the storage.
+ TEST_P(Texture2DTestES3, StaleFormatCacheOutOrRangeMip)
+@@ -25165,6 +25231,9 @@ ANGLE_INSTANTIATE_TEST_ES3_AND(
+     ES3_VULKAN().enable(Feature::PreferSkippingInvalidateForEmulatedFormats),
+     ES3_VULKAN().disable(Feature::PreferSkippingInvalidateForEmulatedFormats));
+ 
++GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(Texture2DTestES3NoExtensions);
++ANGLE_INSTANTIATE_TEST_ES3(Texture2DTestES3NoExtensions);
++
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(Texture2DTestES3PBO);
+ ANGLE_INSTANTIATE_TEST_ES3_AND(Texture2DTestES3PBO,
+                                ES3_OPENGL().enable(Feature::SplitLevel0PboFullSubImage2D),

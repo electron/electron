@@ -1,0 +1,498 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ken Russell <kbr@chromium.org>
+Date: Fri, 6 Nov 2026 15:28:01 -0800
+Subject: GL: apply limit-varying workaround to fragment shaders.
+
+The earlier PowerVR workaround limiting the number of output varyings
+must be applied to the number of input varyings of a fragment shader.
+Change the name and semantics of the shader compiler workaround as
+well as ANGLE's GL backend workaround.
+
+Skip one of the more stressful tests on Mac AMD and Intel where it is
+failing.
+
+Bug: chromium:569367111
+Change-Id: If67edb7df89d2e151f1f1c07ed50941a4e004d97
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8761354
+Reviewed-by: Zhenyao Mo <zmo@chromium.org>
+Commit-Queue: Kenneth Russell <kbr@chromium.org>
+Reviewed-by: Ran Wang <wangra@google.com>
+
+Electron adaptation notes (43-x-y):
+- This branch already carries the upstream follow-up "Misc clean up" (CL 8803402, cce5cf7476ef) adapted onto the pre-8761354 code. This change is therefore applied on top of it so that the result matches upstream after 8803402: addAndCheckVaryings() keeps the already-present `IsVaryingOut || IsVaryingIn` check and `IsVaryingOut(qualifier)`-based error message from 8803402 instead of this change's intermediate per-stage `isTargetVarying` / `mShaderType == GL_VERTEX_SHADER` forms. The resulting addAndCheckVaryings() and GetTypeComponentCount() are byte-identical to upstream at cce5cf7476ef.
+- include/GLSLANG/ShaderLang.h: ANGLE_SH_VERSION on this branch is 421 (upstream 428); bumped to 422. Kept the branch-only validateLoopIndexing option in the conflict context.
+- src/compiler/translator/ParseContext.cpp: context conflict with upstream's StructureOriginalScope/RenameAndDeclareStruct (not on this branch); only GetTypeComponentCount() was changed.
+- src/libANGLE/renderer/gl/ShaderGL.cpp, renderergl_utils.cpp: kept the branch-only expandFragmentOutputsToVec4 / limitShaderVariableFieldsAtCompileTime blocks; the branch uses IsPowerVR(vendor) instead of the isPowerVR local, so the renamed feature condition uses that.
+- util/autogen/angle_features_autogen.{cpp,h}: LimitMaxVisibilityQueryOffset (upstream context) is not on this branch; LimitOutputVaryingsTo256AtCompileTime replaced by LimitVaryingsAtCompileTime in alphabetical position next to the branch-only entries.
+- src/tests/angle_end2end_tests_expectations.txt: only the two new 569367111 MaxVaryings skips (and their comment) were added; the surrounding upstream context lines are not on this branch.
+- src/tests/gl_tests/GLSLValidationTest.cpp: context-only conflict; inserted just the new TooManyDeclaredFragmentInputComponents test, the rename/instantiation hunks merged automatically.
+- src/tests/gl_tests/VertexAttributeTest.cpp: include-list conflict, took upstream's includes.
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8793487 (Roll ANGLE from 29d18232e803 to 615aa21abb10 (67 revisions)); this patch carries the rolled fix commit directly.
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8821059 (Roll ANGLE from 5a19a1d4910c to cce5cf7476ef (1 revision)); this patch carries the rolled fix commit directly.
+
+diff --git a/include/GLSLANG/ShaderLang.h b/include/GLSLANG/ShaderLang.h
+index f87adba283ae158711d9544c6a59f2acbf6b2a4e..7678bfa690635aefa2c164951b61836fb8630617 100644
+--- a/include/GLSLANG/ShaderLang.h
++++ b/include/GLSLANG/ShaderLang.h
+@@ -26,7 +26,7 @@
+ 
+ // Version number for shader translation API.
+ // It is incremented every time the API changes.
+-#define ANGLE_SH_VERSION 421
++#define ANGLE_SH_VERSION 422
+ 
+ enum ShShaderSpec
+ {
+@@ -185,8 +185,9 @@ struct ShCompileOptions
+     // specify this parameter when compiling for WebGL - it is implied.
+     uint64_t validateLoopIndexing : 1;
+ 
+-    // Limit the number of output varyings allowed in vertex shaders to work around driver bugs.
+-    uint64_t limitOutputVaryingsTo256 : 1;
++    // Limit the number of varying components allowed in vertex shader outputs and fragment shader
++    // inputs to work around driver bugs.
++    uint64_t limitVaryingsAtCompileTime : 1;
+ 
+     // Emits #line directives in HLSL.
+     uint64_t lineDirectives : 1;
+diff --git a/include/platform/autogen/FeaturesGL_autogen.h b/include/platform/autogen/FeaturesGL_autogen.h
+index 59cc3cf5736bbf26c0317154a61ac61484576215..fea36ba2e7074ce4381ab4cdce45be390a531b9c 100644
+--- a/include/platform/autogen/FeaturesGL_autogen.h
++++ b/include/platform/autogen/FeaturesGL_autogen.h
+@@ -782,8 +782,8 @@ struct FeaturesGL : FeatureSetBase
+         &members,
+     };
+ 
+-    FeatureInfo limitOutputVaryingsTo256AtCompileTime = {
+-        "limitOutputVaryingsTo256AtCompileTime",
++    FeatureInfo limitVaryingsAtCompileTime = {
++        "limitVaryingsAtCompileTime",
+         FeatureCategory::OpenGLWorkarounds,
+         &members,
+     };
+diff --git a/include/platform/gl_features.json b/include/platform/gl_features.json
+index bbbfea8b63488d548da79ed2eba1d5217be83c44..54f17a516d6a56cf704608756434d0e6ed86a5fd 100644
+--- a/include/platform/gl_features.json
++++ b/include/platform/gl_features.json
+@@ -1033,7 +1033,7 @@
+             "issue": "http://crbug.com/496807874"
+         },
+         {
+-            "name": "limit_output_varyings_to_256_at_compile_time",
++            "name": "limit_varyings_at_compile_time",
+             "category": "Workarounds",
+             "description": [
+                 "Limit the number of declared varying components at compile time to work around a PowerVR driver bug."
+diff --git a/src/compiler/translator/ParseContext.cpp b/src/compiler/translator/ParseContext.cpp
+index 6cb82d34061074531a43b536edaa6375378a40a1..a1b67deb2183530cc7d7e871beca3f4fb9064395 100644
+--- a/src/compiler/translator/ParseContext.cpp
++++ b/src/compiler/translator/ParseContext.cpp
+@@ -539,9 +539,9 @@ unsigned int GetMaxUniformBlocksForShaderType(sh::GLenum shaderType,
+             return 0;
+     }
+ }
+-unsigned int GetTypeComponentCount(const TType &type)
++angle::CheckedNumeric<unsigned int> GetTypeComponentCount(const TType &type)
+ {
+-    unsigned int components = 0;
++    angle::CheckedNumeric<unsigned int> components = 0;
+     if (type.getBasicType() == EbtInterfaceBlock)
+     {
+         for (const TField *field : type.getInterfaceBlock()->fields())
+@@ -560,7 +560,10 @@ unsigned int GetTypeComponentCount(const TType &type)
+     {
+         components = static_cast<unsigned int>(type.getNominalSize()) * type.getSecondarySize();
+     }
+-    components *= type.getArraySizeProduct();
++    for (unsigned int arraySize : type.getArraySizes())
++    {
++        components *= arraySize;
++    }
+     return components;
+ }
+ 
+@@ -663,7 +666,7 @@ TParseContext::TParseContext(TSymbolTable &symt,
+       mNumViews(-1),
+       mMaxUniformBlocks(GetMaxUniformBlocksForShaderType(mShaderType, options, resources)),
+       mNumUniformBlocks(0),
+-      mNumOutputVaryingComponents(0),
++      mNumVaryingComponents(0),
+       mDeclaringFunction(false),
+       mDeclaringMain(false),
+       mMainFunction(nullptr),
+@@ -2442,7 +2445,7 @@ bool TParseContext::declareVariable(const TSourceLoc &line,
+         error(line, "redefinition", identifier);
+         return false;
+     }
+-    addAndCheckOutputVaryings(**variable, line);
++    addAndCheckVaryings(**variable, line);
+ 
+     if (!checkIsNonVoid(line, identifier, type->getBasicType()))
+     {
+@@ -7210,7 +7213,7 @@ TIntermDeclaration *TParseContext::addInterfaceBlock(
+                 error(field->line(), "redefinition of an interface block member name",
+                       field->name());
+             }
+-            addAndCheckOutputVaryings(*fieldVariable, field->line());
++            addAndCheckVaryings(*fieldVariable, field->line());
+ 
+             // Don't declare variables for fields of nameless interface blocks in the IR, just
+             // remember to implicitly index the instance variable when referenced.
+@@ -7240,7 +7243,7 @@ TIntermDeclaration *TParseContext::addInterfaceBlock(
+         {
+             error(instanceLine, "redefinition of an interface block instance name", instanceName);
+         }
+-        addAndCheckOutputVaryings(*instanceVariable, instanceLine);
++        addAndCheckVaryings(*instanceVariable, instanceLine);
+     }
+ 
+     TIntermSymbol *blockSymbol = new TIntermSymbol(instanceVariable);
+@@ -10865,14 +10868,14 @@ bool TParseContext::postParseChecks()
+     return numErrors() == 0;
+ }
+ 
+-void TParseContext::addAndCheckOutputVaryings(const TVariable &variable, const TSourceLoc &line)
++void TParseContext::addAndCheckVaryings(const TVariable &variable, const TSourceLoc &line)
+ {
+-    if (mShaderType != GL_VERTEX_SHADER)
++    if (mShaderType != GL_VERTEX_SHADER && mShaderType != GL_FRAGMENT_SHADER)
+     {
+         return;
+     }
+ 
+-    if (!mCompileOptions.limitOutputVaryingsTo256)
++    if (!mCompileOptions.limitVaryingsAtCompileTime)
+     {
+         return;
+     }
+@@ -10889,15 +10892,15 @@ void TParseContext::addAndCheckOutputVaryings(const TVariable &variable, const T
+         return;
+     }
+ 
+-    angle::CheckedNumeric<unsigned int> checkedNum = mNumOutputVaryingComponents;
++    angle::CheckedNumeric<unsigned int> checkedNum = mNumVaryingComponents;
+     checkedNum += GetTypeComponentCount(variable.getType());
+-    mNumOutputVaryingComponents =
+-        checkedNum.ValueOrDefault(std::numeric_limits<unsigned int>::max());
++    mNumVaryingComponents = checkedNum.ValueOrDefault(std::numeric_limits<unsigned int>::max());
+ 
+     // The cap to 256 components seems somewhat arbitrary, but this is intended as a workaround for
+     // a specific driver bug, and this limit being much higher than the device limits
+-    // (mResources.MaxVertexOutputVectors * 4), it avoids regressing both tests and applications.
+-    if (mNumOutputVaryingComponents > 256)
++    // (mResources.MaxVertexOutputVectors * 4 and mResources.MaxFragmentInputVectors * 4), it
++    // avoids regressing both tests and applications.
++    if (mNumVaryingComponents > 256)
+     {
+         const char *errorMessage =
+             IsVaryingOut(qualifier)
+diff --git a/src/compiler/translator/ParseContext.h b/src/compiler/translator/ParseContext.h
+index aa3aff5037006c01b9e41395004a77d04f7b7713..db2f41b059c7f5963f310aa101863cc7421ff18f 100644
+--- a/src/compiler/translator/ParseContext.h
++++ b/src/compiler/translator/ParseContext.h
+@@ -618,7 +618,7 @@ class TParseContext : angle::NonCopyable
+                          const TType *type,
+                          GeomTessArray sized,
+                          TVariable **variable);
+-    void addAndCheckOutputVaryings(const TVariable &variable, const TSourceLoc &line);
++    void addAndCheckVaryings(const TVariable &variable, const TSourceLoc &line);
+ 
+     void checkNestingLevel(const TSourceLoc &line);
+     bool checkCase(const TSourceLoc &line, int64_t caseValue, const char *caseOrDefault);
+@@ -902,8 +902,8 @@ class TParseContext : angle::NonCopyable
+     // Current count of declared uniform blocks.
+     unsigned int mNumUniformBlocks;
+ 
+-    // Current count of declared output varying components.
+-    unsigned int mNumOutputVaryingComponents;
++    // Current count of declared varying components (vertex outputs or fragment inputs).
++    unsigned int mNumVaryingComponents;
+ 
+     // Keeps track of whether any of the built-ins that can be redeclared (see
+     // IsRedeclarableBuiltIn()) has been marked as invariant/precise before the possible
+diff --git a/src/libANGLE/renderer/gl/ShaderGL.cpp b/src/libANGLE/renderer/gl/ShaderGL.cpp
+index 08f6f21439e812535b2eeb87c5fbb7333004dd62..081fefdc154d2e9b360d1965d9b1094ef3d77594 100644
+--- a/src/libANGLE/renderer/gl/ShaderGL.cpp
++++ b/src/libANGLE/renderer/gl/ShaderGL.cpp
+@@ -281,9 +281,9 @@ std::shared_ptr<ShaderTranslateTask> ShaderGL::compile(const gl::Context *contex
+         options->expandFragmentOutputsToVec4 = true;
+     }
+ 
+-    if (features.limitOutputVaryingsTo256AtCompileTime.enabled)
++    if (features.limitVaryingsAtCompileTime.enabled)
+     {
+-        options->limitOutputVaryingsTo256 = true;
++        options->limitVaryingsAtCompileTime = true;
+     }
+ 
+     if (features.limitShaderVariableFieldsAtCompileTime.enabled)
+diff --git a/src/libANGLE/renderer/gl/renderergl_utils.cpp b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+index c289e9f814d8a28c4ecaa91fac5fc91cd8b9fcf1..b4aac94f7b5ea2165a095639335e137de29a6924 100644
+--- a/src/libANGLE/renderer/gl/renderergl_utils.cpp
++++ b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+@@ -2908,9 +2908,9 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+     ANGLE_FEATURE_CONDITION(features, reattachTextureToFboAfterLayerIncrease,
+                             IsPowerVR(vendor) && IsAndroid());
+ 
+-    // Some drivers have compilation issues when shaders declare too many output varyings.
+-    // crbug.com/529991907
+-    ANGLE_FEATURE_CONDITION(features, limitOutputVaryingsTo256AtCompileTime, IsPowerVR(vendor));
++    // Some drivers have compilation issues when shaders declare too many varyings.
++    // crbug.com/529991907, crbug.com/569367111
++    ANGLE_FEATURE_CONDITION(features, limitVaryingsAtCompileTime, IsPowerVR(vendor));
+ 
+     // PowerVR GL drivers use 16-bit integers to index and serialize global variable and struct
+     // member info maps, wrapping at 65536 entries. crbug.com/583945831
+diff --git a/src/tests/angle_end2end_tests_expectations.txt b/src/tests/angle_end2end_tests_expectations.txt
+index d06953e3a4472d01fa4b197ad78b4ce64064c6a6..34dd0e8a0137ad8b13fdff3adb190a6a70fb3594 100644
+--- a/src/tests/angle_end2end_tests_expectations.txt
++++ b/src/tests/angle_end2end_tests_expectations.txt
+@@ -3022,6 +3022,11 @@
+ 568338695 ARM GLES : ClearTestES3.DrawClearInvalidateClear/* = SKIP
+ 568338695 PIXEL4ORXL GLES : ClearTestES3.DrawClearInvalidateClear/* = SKIP
+ 
++// Platform-specific failures of tests added for
++// limitVaryingsAtCompileTime workaround. Won't fix.
++569367111 MAC AMD METAL : VertexAttributeTestES3.MaxVaryings/* = SKIP
++569367111 MAC INTEL METAL : VertexAttributeTestES3.MaxVaryings/* = SKIP
++
+ // !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+ // Slow tests, should appear last in this file
+ // !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+diff --git a/src/tests/gl_tests/GLSLValidationTest.cpp b/src/tests/gl_tests/GLSLValidationTest.cpp
+index 89a39495ca939004a45429e86a5ad2a9d2a575c8..3a32187bdd0bbf153f693de0407e91cab42e145f 100644
+--- a/src/tests/gl_tests/GLSLValidationTest.cpp
++++ b/src/tests/gl_tests/GLSLValidationTest.cpp
+@@ -10164,16 +10164,15 @@ void main() { big[0][0] = 1.0; col = vec4(big[0][0]); })";
+     validateError(GL_FRAGMENT_SHADER, kFS, "version");
+ }
+ 
+-class GLSLValidationTest_ES3_LimitOutputVaryings : public GLSLValidationTest_ES3
++class GLSLValidationTest_ES3_LimitVaryings : public GLSLValidationTest_ES3
+ {};
+ 
+ // Regression test for crbug.com/529991907.
+ // Verify that compiling a shader with up to 256 output varying components
+ // succeeds, and exceeding 256 components is rejected at compile time.
+-TEST_P(GLSLValidationTest_ES3_LimitOutputVaryings, TooManyDeclaredVertexOutputComponents)
++TEST_P(GLSLValidationTest_ES3_LimitVaryings, TooManyDeclaredVertexOutputComponents)
+ {
+-    ANGLE_SKIP_TEST_IF(
+-        !getEGLWindow()->isFeatureEnabled(Feature::LimitOutputVaryingsTo256AtCompileTime));
++    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::LimitVaryingsAtCompileTime));
+ 
+     constexpr int kMaxVectors = 256 / 4;
+ 
+@@ -10197,6 +10196,59 @@ TEST_P(GLSLValidationTest_ES3_LimitOutputVaryings, TooManyDeclaredVertexOutputCo
+                   "Too many declared shader output varying components for this device");
+ }
+ 
++// Regression test for crbug.com/569367111.
++// Verify that compiling a fragment shader with up to 256 input varying
++// components succeeds, and exceeding 256 components is rejected at compile
++// time.
++TEST_P(GLSLValidationTest_ES3_LimitVaryings, TooManyDeclaredFragmentInputComponents)
++{
++    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::LimitVaryingsAtCompileTime));
++
++    constexpr int kMaxVectors = 256 / 4;
++
++    std::stringstream fsValid;
++    fsValid << "#version 300 es\n";
++    fsValid << "precision highp float;\n";
++    for (int i = 0; i < kMaxVectors; ++i)
++    {
++        fsValid << "in highp vec4 v" << i << ";\n";
++    }
++    fsValid << "out highp vec4 fragColor;\n";
++    fsValid << "void main() { fragColor = vec4(0.0); }\n";
++    validateSuccess(GL_FRAGMENT_SHADER, fsValid.str().c_str());
++
++    std::stringstream fsInvalid;
++    fsInvalid << "#version 300 es\n";
++    fsInvalid << "precision highp float;\n";
++    for (int i = 0; i < kMaxVectors + 1; ++i)
++    {
++        fsInvalid << "in highp vec4 v" << i << ";\n";
++    }
++    fsInvalid << "out highp vec4 fragColor;\n";
++    fsInvalid << "void main() { fragColor = vec4(0.0); }\n";
++    validateError(GL_FRAGMENT_SHADER, fsInvalid.str().c_str(),
++                  "Too many declared shader input varying components for this device");
++
++    // Also verify that large active input arrays (as in crbug.com/569367111)
++    // exceeding 256 components are rejected at compile time.
++    constexpr char kLargeArraysFS[] = R"(#version 300 es
++precision mediump float;
++in mediump vec4 a0[4095];
++in mediump vec4 a1[4095];
++in mediump vec4 a2[4095];
++in mediump vec4 a3[4095];
++in mediump vec4 a4[909];
++flat in mediump vec4 a5;
++in mediump vec4 a6;
++layout(location = 0) out mediump vec4 color;
++void main() {
++    int i = int(gl_FragCoord.x) % 4095;
++    color = a0[i] + a1[i] + a2[i] + a3[i] + a4[i % 909] + a5 + a6;
++})";
++    validateError(GL_FRAGMENT_SHADER, kLargeArraysFS,
++                  "Too many declared shader input varying components for this device");
++}
++
+ }  // namespace
+ 
+ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(GLSLValidationTest);
+@@ -10219,10 +10271,10 @@ ANGLE_INSTANTIATE_TEST_ES2(WebGLGLSLValidationTest);
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WebGL2GLSLValidationTest);
+ ANGLE_INSTANTIATE_TEST_ES3(WebGL2GLSLValidationTest);
+ 
+-GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_ES3_LimitOutputVaryings);
+-ANGLE_INSTANTIATE_TEST(GLSLValidationTest_ES3_LimitOutputVaryings,
+-                       ES3_OPENGL().enable(Feature::LimitOutputVaryingsTo256AtCompileTime),
+-                       ES3_OPENGLES().enable(Feature::LimitOutputVaryingsTo256AtCompileTime));
++GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_ES3_LimitVaryings);
++ANGLE_INSTANTIATE_TEST(GLSLValidationTest_ES3_LimitVaryings,
++                       ES3_OPENGL().enable(Feature::LimitVaryingsAtCompileTime),
++                       ES3_OPENGLES().enable(Feature::LimitVaryingsAtCompileTime));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WebGL2GLSLValidationTest_LimitShaderVariableFields);
+ ANGLE_INSTANTIATE_TEST(WebGL2GLSLValidationTest_LimitShaderVariableFields,
+diff --git a/src/tests/gl_tests/VertexAttributeTest.cpp b/src/tests/gl_tests/VertexAttributeTest.cpp
+index a22bc167067c73cf0ec57241ea063a05418f88c9..7ef977ecdf3d6082e3c2557dc927d1993c7fe608 100644
+--- a/src/tests/gl_tests/VertexAttributeTest.cpp
++++ b/src/tests/gl_tests/VertexAttributeTest.cpp
+@@ -8,7 +8,11 @@
+ #    pragma allow_unsafe_buffers
+ #endif
+ 
++#include <algorithm>
++#include <array>
+ #include <cmath>
++#include <cstddef>
++#include <sstream>
+ #include "anglebase/numerics/safe_conversions.h"
+ #include "common/mathutil.h"
+ #include "test_utils/ANGLETest.h"
+@@ -7565,6 +7569,91 @@ void main()
+     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+ }
+ 
++// Verify that declaring the maximum supported number of vertex output and fragment input varyings
++// passes all values accurately from the vertex shader to the fragment shader when rendering.
++TEST_P(VertexAttributeTestES3, MaxVaryings)
++{
++    GLint maxVaryingVectors = 0;
++    glGetIntegerv(GL_MAX_VARYING_VECTORS, &maxVaryingVectors);
++    GLint maxVertexOutputComponents = 0;
++    glGetIntegerv(GL_MAX_VERTEX_OUTPUT_COMPONENTS, &maxVertexOutputComponents);
++    GLint maxFragmentInputComponents = 0;
++    glGetIntegerv(GL_MAX_FRAGMENT_INPUT_COMPONENTS, &maxFragmentInputComponents);
++    ASSERT_GL_NO_ERROR();
++
++    const GLint maxVaryings = std::min(
++        {maxVaryingVectors, maxVertexOutputComponents / 4, maxFragmentInputComponents / 4});
++    ASSERT_GT(maxVaryings, 0);
++
++    std::stringstream vsStream;
++    vsStream << "#version 300 es\n";
++    vsStream << "layout(location = 0) in highp vec4 a_position;\n";
++    vsStream << "layout(location = 1) in highp vec4 a_base;\n";
++    for (GLint i = 0; i < maxVaryings; ++i)
++    {
++        vsStream << "out highp vec4 v" << i << ";\n";
++    }
++    vsStream << "void main()\n{\n";
++    vsStream << "    gl_Position = a_position;\n";
++    for (GLint i = 0; i < maxVaryings; ++i)
++    {
++        const GLint c = i * 4;
++        vsStream << "    v" << i << " = a_base + vec4(" << c << ".0, " << (c + 1) << ".0, "
++                 << (c + 2) << ".0, " << (c + 3) << ".0);\n";
++    }
++    vsStream << "}\n";
++
++    std::stringstream fsStream;
++    fsStream << "#version 300 es\n";
++    fsStream << "precision highp float;\n";
++    for (GLint i = 0; i < maxVaryings; ++i)
++    {
++        fsStream << "in highp vec4 v" << i << ";\n";
++    }
++    fsStream << "out highp vec4 fragColor;\n";
++    fsStream << "void main()\n{\n";
++    fsStream << "    bool ok = true;\n";
++    for (GLint i = 0; i < maxVaryings; ++i)
++    {
++        const GLint c = i * 4;
++        fsStream << "    if (any(greaterThan(abs(v" << i << " - vec4(" << c << ".25, " << (c + 1)
++                 << ".5, " << (c + 2) << ".75, " << (c + 4) << ".0)), vec4(0.01))))\n"
++                 << "    {\n"
++                 << "        ok = false;\n"
++                 << "    }\n";
++    }
++    fsStream << "    fragColor = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);\n";
++    fsStream << "}\n";
++
++    ANGLE_GL_PROGRAM(program, vsStream.str().c_str(), fsStream.str().c_str());
++    glUseProgram(program);
++
++    GLVertexArray vao;
++    glBindVertexArray(vao);
++
++    const auto &quadVertices = GetQuadVertices();
++    GLBuffer posBuffer;
++    glBindBuffer(GL_ARRAY_BUFFER, posBuffer);
++    glBufferData(GL_ARRAY_BUFFER, quadVertices.size() * sizeof(quadVertices[0]),
++                 quadVertices.data(), GL_STATIC_DRAW);
++    glEnableVertexAttribArray(0);
++    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
++
++    std::vector<Vector4> baseData(quadVertices.size(), Vector4(0.25f, 0.5f, 0.75f, 1.0f));
++    GLBuffer baseBuffer;
++    glBindBuffer(GL_ARRAY_BUFFER, baseBuffer);
++    glBufferData(GL_ARRAY_BUFFER, baseData.size() * sizeof(baseData[0]), baseData.data(),
++                 GL_STATIC_DRAW);
++    glEnableVertexAttribArray(1);
++    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 0, nullptr);
++
++    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(quadVertices.size()));
++    ASSERT_GL_NO_ERROR();
++    EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
++}
++
+ ANGLE_INSTANTIATE_TEST_ES3(VertexAttributeResizeTest);
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(VertexAttributeUint8Test);
+diff --git a/util/autogen/angle_features_autogen.cpp b/util/autogen/angle_features_autogen.cpp
+index 41b486bb6dadb79f139f1093b92a8fb4892ccbe0..e59e313f3245b989d09989535eb133f6e454699d 100644
+--- a/util/autogen/angle_features_autogen.cpp
++++ b/util/autogen/angle_features_autogen.cpp
+@@ -254,9 +254,9 @@ constexpr PackedEnumMap<Feature, const char *> kFeatureNames = {{
+     {Feature::LimitMaxStorageBufferSize, "limitMaxStorageBufferSize"},
+     {Feature::LimitMaxTextureBytesTo1MB, "limitMaxTextureBytesTo1MB"},
+     {Feature::LimitMaxTextureImageUnitsTo13, "limitMaxTextureImageUnitsTo13"},
+-    {Feature::LimitOutputVaryingsTo256AtCompileTime, "limitOutputVaryingsTo256AtCompileTime"},
+     {Feature::LimitSampleCountTo2, "limitSampleCountTo2"},
+     {Feature::LimitShaderVariableFieldsAtCompileTime, "limitShaderVariableFieldsAtCompileTime"},
++    {Feature::LimitVaryingsAtCompileTime, "limitVaryingsAtCompileTime"},
+     {Feature::LimitWebglMaxTextureSizeTo4096, "limitWebglMaxTextureSizeTo4096"},
+     {Feature::LimitWebglMaxTextureSizeTo8192, "limitWebglMaxTextureSizeTo8192"},
+     {Feature::LinkJobIsThreadSafe, "linkJobIsThreadSafe"},
+diff --git a/util/autogen/angle_features_autogen.h b/util/autogen/angle_features_autogen.h
+index 8b90a5ce7de3e47f4935bc059b57f92382577391..dbba1107f13c3b65ee1e35648cc59004667200fb 100644
+--- a/util/autogen/angle_features_autogen.h
++++ b/util/autogen/angle_features_autogen.h
+@@ -254,9 +254,9 @@ enum class Feature
+     LimitMaxStorageBufferSize,
+     LimitMaxTextureBytesTo1MB,
+     LimitMaxTextureImageUnitsTo13,
+-    LimitOutputVaryingsTo256AtCompileTime,
+     LimitSampleCountTo2,
+     LimitShaderVariableFieldsAtCompileTime,
++    LimitVaryingsAtCompileTime,
+     LimitWebglMaxTextureSizeTo4096,
+     LimitWebglMaxTextureSizeTo8192,
+     LinkJobIsThreadSafe,

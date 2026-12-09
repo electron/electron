@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vasiliy Telezhnikov <vasilyt@chromium.org>
+Date: Thu, 29 Oct 2026 10:50:01 -0700
+Subject: Disallow SharedImage texture redefinition
+
+Electron adaptation notes (43-x-y):
+- gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc: resolved context conflict; the upstream hunk was anchored after the ScheduleIdleMemoryTrim/PostIdleMemoryTrimTask/PerformIdleMemoryTrim functions which do not exist on this branch. Only the new CanRedefineBoundTexture() definition was taken; the idle-trim code was not introduced.
+
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+index 64eae316ea934065c5569ea499c57489d6332b8a..9f934697cd1e377289c363b04bafca1e7920d0c7 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+@@ -51,6 +51,11 @@ namespace gpu {
+ namespace gles2 {
+ 
+ namespace {
++
++// TODO(https://crbug.com/574216445): Remove post safe roll out of M160.
++BASE_FEATURE(kDisallowSharedImageRedifinition,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ GLenum GetterForTextureTarget(GLenum target) {
+   switch (target) {
+     case GL_TEXTURE_2D:
+@@ -2935,6 +2940,25 @@ bool GLES2DecoderPassthroughImpl::CheckErrorCallbackState() {
+   return had_error_;
+ }
+ 
++bool GLES2DecoderPassthroughImpl::CanRedefineBoundTexture(GLenum target) {
++  if (!base::FeatureList::IsEnabled(kDisallowSharedImageRedifinition)) {
++    return true;
++  }
++
++  TextureTarget internal_texture_target =
++      GLenumToTextureTarget(TextureTargetToTextureType(target));
++
++  // Invalid texture targets will be discarded by angle.
++  if (internal_texture_target == TextureTarget::kUnkown) {
++    return true;
++  }
++
++  auto client_id = bound_textures_[static_cast<size_t>(internal_texture_target)]
++                                  [active_texture_unit_]
++                                      .client_id;
++  return !resources_->texture_shared_image_map.contains(client_id);
++}
++
+ #define GLES2_CMD_OP(name)                                 \
+   {                                                        \
+       &GLES2DecoderPassthroughImpl::Handle##name,          \
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
+index d9c62a7017ef9922dab794355c442ff04de62dde..8caa1d5f984df065a56242bb0cba26ef17a47017 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
+@@ -485,6 +485,8 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl
+ 
+   void BuildRequestableExtensionString();
+ 
++  bool CanRedefineBoundTexture(GLenum target);
++
+   PassthroughProgramCache* get_passthrough_program_cache() const;
+ 
+   int commands_to_process_;
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+index 2e4339be8af182406cb4dc7ce7599f76460d7a89..176cee1bf2cab3c273f11adf5324ab0987224c9c 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+@@ -741,6 +741,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage2D(
+     GLint border,
+     GLsizei image_size,
+     const void* data) {
++  if (!CanRedefineBoundTexture(target)) {
++    return error::kNoError;
++  }
++
+   CheckErrorCallbackState();
+   api()->glCompressedTexImage2DFn(target, level, internalformat, width, height,
+                                   border, image_size, data);
+@@ -787,6 +791,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage3D(
+     GLint border,
+     GLsizei image_size,
+     const void* data) {
++  if (!CanRedefineBoundTexture(target)) {
++    return error::kNoError;
++  }
++
+   CheckErrorCallbackState();
+   api()->glCompressedTexImage3DFn(target, level, internalformat, width, height,
+                                   depth, border, image_size, data);
+@@ -853,6 +861,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTexImage2D(
+     GLsizei width,
+     GLsizei height,
+     GLint border) {
++  if (!CanRedefineBoundTexture(target)) {
++    return error::kNoError;
++  }
++
+   CheckErrorCallbackState();
+   api()->glCopyTexImage2DFn(target, level, internalformat, x, y, width, height,
+                             border);
+@@ -2910,6 +2922,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage2D(GLenum target,
+                                                        GLenum type,
+                                                        GLsizei image_size,
+                                                        const void* pixels) {
++  if (!CanRedefineBoundTexture(target)) {
++    return error::kNoError;
++  }
++
+   ScopedUnpackStateButAlignmentReset reset_unpack(
+       api(), image_size != 0 && feature_info_->gl_version_info().is_es3, false);
+ 
+@@ -2940,6 +2956,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage3D(GLenum target,
+                                                        GLenum type,
+                                                        GLsizei image_size,
+                                                        const void* pixels) {
++  if (!CanRedefineBoundTexture(target)) {
++    return error::kNoError;
++  }
++
+   ScopedUnpackStateButAlignmentReset reset_unpack(
+       api(), image_size != 0 && feature_info_->gl_version_info().is_es3, true);
+ 
+@@ -3026,6 +3046,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage3D(GLenum target,
+                                                          GLsizei width,
+                                                          GLsizei height,
+                                                          GLsizei depth) {
++  if (!CanRedefineBoundTexture(target)) {
++    return error::kNoError;
++  }
++
+   CheckErrorCallbackState();
+   api()->glTexStorage3DFn(target, levels, internalFormat, width, height, depth);
+   if (CheckErrorCallbackState()) {
+@@ -3594,6 +3618,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage2DEXT(
+     GLenum internalFormat,
+     GLsizei width,
+     GLsizei height) {
++  if (!CanRedefineBoundTexture(target)) {
++    return error::kNoError;
++  }
++
+   CheckErrorCallbackState();
+   api()->glTexStorage2DEXTFn(target, levels, internalFormat, width, height);
+   if (CheckErrorCallbackState()) {

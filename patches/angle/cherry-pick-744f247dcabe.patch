@@ -1,0 +1,467 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shahbaz Youssefi <syoussefi@chromium.org>
+Date: Wed, 28 Oct 2026 13:57:34 -0400
+Subject: Vulkan: Forbid renderable-fallback during copy to cubemap
+
+... if the cubemap has incompatibly defined levels.  In that case,
+respecifyImageStorage calls getBaseLevelDesc and fails an assertion
+about the cubemap being incomplete.
+
+Bug: chromium:573984635
+Change-Id: Ic35cd1f5395dcf7978723bd1017e09c035a5ac27
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8671955
+Reviewed-by: Charlie Lao <cclao@google.com>
+Reviewed-by: Amirali Abdolrashidi <abdolrashidi@google.com>
+
+Electron adaptation notes (43-x-y):
+- src/libANGLE/renderer/vulkan/TextureVk.cpp: merged without changes.
+- src/tests/gl_tests/CopyTexImageTest.cpp: new tests kept; isAtLeastClientVersion(3, 0) does not exist in this branch's test harness, replaced with the equivalent getClientMajorVersion() >= 3.
+- src/tests/gl_tests/CopyTextureTest.cpp: the test instantiation block lives mid-file on this branch (a later test follows it) and includes ES2_D3D9(); applied the same instantiation change in place, keeping ES2_D3D9().
+- src/tests/angle_end2end_tests_expectations.txt: conflicting expectation lines dropped (kept ours).
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8694530 (Roll ANGLE from 57953a0148a5 to a4cb2a6203a8 (3 revisions)); this patch carries the rolled fix commit directly.
+
+diff --git a/src/libANGLE/renderer/vulkan/TextureVk.cpp b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+index 81c3c07e3d8e9169205ae96e1efc174154a39ea1..6d0029486c17498d6102e5e57a16895820218027 100644
+--- a/src/libANGLE/renderer/vulkan/TextureVk.cpp
++++ b/src/libANGLE/renderer/vulkan/TextureVk.cpp
+@@ -4932,6 +4932,13 @@ angle::Result TextureVk::ensureRenderableWithFormat(ContextVk *contextVk,
+         return angle::Result::Continue;
+     }
+ 
++    // respecifyImageStorage requires that the base level is cube complete (through
++    // getBaseLevelDesc).
++    if (mState.getType() == gl::TextureType::CubeMap && !mState.isCubeComplete())
++    {
++        return angle::Result::Continue;
++    }
++
+     mRequiredFormatSupport = vk::ImageFormatSupport::Renderable;
+     if (!mImage)
+     {
+diff --git a/src/tests/gl_tests/CopyTexImageTest.cpp b/src/tests/gl_tests/CopyTexImageTest.cpp
+index ef3166ceb7389c9440efbda3e99d05b26d9dd61b..65e5c3ebee9f5eeb9099f5224d20c54ebe417782 100644
+--- a/src/tests/gl_tests/CopyTexImageTest.cpp
++++ b/src/tests/gl_tests/CopyTexImageTest.cpp
+@@ -2348,6 +2348,318 @@ TEST_P(CopyTexImageTestES3, CopySubTexturePreservesStorageDataSRGB)
+     EXPECT_PIXEL_RECT_EQ(0, 1, kSize, kSize - 1, GLColor::green);
+ }
+ 
++// Verify that when GL_TEXTURE_BASE_LEVEL is set before glTexStorage2D, the backend uses the
++// clamped effective base level.
++TEST_P(CopyTexImageTestES3, CopyTexSubImageClampedBaseLevelAfterTexStorage)
++{
++    constexpr GLsizei kSize = 16;
++
++    GLTexture dstTex;
++    glBindTexture(GL_TEXTURE_2D, dstTex);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kSize, kSize);
++
++    GLFramebuffer dstFbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, dstFbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dstTex, 0);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++
++    GLRenderbuffer srcRbo;
++    glBindRenderbuffer(GL_RENDERBUFFER, srcRbo);
++    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, 4, 4);
++    GLFramebuffer srcFbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, srcFbo);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, srcRbo);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1);
++    ASSERT_GL_NO_ERROR();
++
++    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 1, 0, 0, 0, 1, 1);
++    ASSERT_GL_NO_ERROR();
++
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, dstFbo);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
++    EXPECT_PIXEL_COLOR_EQ(1, 0, GLColor::blue);
++    EXPECT_PIXEL_RECT_EQ(2, 0, kSize - 2, 1, GLColor::green);
++    EXPECT_PIXEL_RECT_EQ(0, 1, kSize, kSize - 1, GLColor::green);
++}
++
++// Verify that copying from level 0 of a texture to level 1 of the same texture while level 0 has
++// pending rendering copies the entire level without corruption on IMG GPUs.
++// Regression test for http://crbug.com/552672183.
++TEST_P(CopyTexImageTestES3, SameTextureCrossLevelFeedbackCopy)
++{
++    constexpr GLsizei kL0Size = 4096;
++    constexpr GLsizei kL1Size = 2048;
++
++    std::vector<GLColor> greenData(kL1Size * kL1Size, GLColor::green);
++    ANGLE_GL_PROGRAM(redProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++
++    for (int iter = 0; iter < 5; ++iter)
++    {
++        GLTexture tex;
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kL0Size, kL0Size, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     nullptr);
++        glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA, kL1Size, kL1Size, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     greenData.data());
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++        ASSERT_GL_NO_ERROR();
++
++        // Make the mip chain resident with one mipmap-filtered draw to the default framebuffer.
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        glViewport(0, 0, getWindowWidth(), getWindowHeight());
++        draw2DTexturedQuad(0.5f, 1.0f, true);
++        ASSERT_GL_NO_ERROR();
++
++        // Attach L0 to a framebuffer and draw full-screen red.
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++        glViewport(0, 0, kL0Size, kL0Size);
++        drawQuad(redProgram, essl1_shaders::PositionAttrib(), 0.5f);
++        ASSERT_GL_NO_ERROR();
++
++        // Perform a same-texture cross-level feedback copy from L0 (attached to fbo) into L1.
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glCopyTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA, 0, 0, kL1Size, kL1Size, 0);
++        ASSERT_GL_NO_ERROR();
++
++        // Read back L1 and verify all pixels are red (no residual green from aborted transfer).
++        GLFramebuffer readFbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, readFbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 1);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kL1Size, kL1Size, GLColor::red);
++        ASSERT_GL_NO_ERROR();
++    }
++}
++
++// Verify that glCopyTexSubImage2D from level 0 of a texture to level 1 of the same texture while
++// level 0 has pending rendering copies the entire level without corruption on IMG GPUs.
++// Regression test for http://crbug.com/552672183.
++TEST_P(CopyTexImageTestES3, SameTextureCrossLevelFeedbackCopySubImage)
++{
++    constexpr GLsizei kL0Size = 4096;
++    constexpr GLsizei kL1Size = 2048;
++
++    std::vector<GLColor> greenData(kL1Size * kL1Size, GLColor::green);
++    ANGLE_GL_PROGRAM(redProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++
++    for (int iter = 0; iter < 5; ++iter)
++    {
++        GLTexture tex;
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kL0Size, kL0Size, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     nullptr);
++        glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA, kL1Size, kL1Size, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     greenData.data());
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++        ASSERT_GL_NO_ERROR();
++
++        // Make the mip chain resident with one mipmap-filtered draw to the default framebuffer.
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        glViewport(0, 0, getWindowWidth(), getWindowHeight());
++        draw2DTexturedQuad(0.5f, 1.0f, true);
++        ASSERT_GL_NO_ERROR();
++
++        // Attach L0 to a framebuffer and draw full-screen red.
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++        glViewport(0, 0, kL0Size, kL0Size);
++        drawQuad(redProgram, essl1_shaders::PositionAttrib(), 0.5f);
++        ASSERT_GL_NO_ERROR();
++
++        // Perform a same-texture cross-level feedback copy via glCopyTexSubImage2D from L0 into L1.
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glCopyTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, 0, 0, kL1Size, kL1Size);
++        ASSERT_GL_NO_ERROR();
++
++        // Read back L1 and verify all pixels are red.
++        GLFramebuffer readFbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, readFbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 1);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kL1Size, kL1Size, GLColor::red);
++        ASSERT_GL_NO_ERROR();
++    }
++}
++
++// Verify that copying from one cube map face to another face of the same texture while the source
++// face has pending rendering copies the entire face without corruption on IMG GPUs.
++// Regression test for http://crbug.com/552672183.
++TEST_P(CopyTexImageTestES3, SameTextureCrossCubeFaceFeedbackCopy)
++{
++    constexpr GLsizei kSize = 2048;
++
++    std::vector<GLColor> greenData(kSize * kSize, GLColor::green);
++
++    constexpr char kCubeSampleFS[] = R"(#version 300 es
++precision mediump float;
++uniform mediump samplerCube texCube;
++out vec4 fragColor;
++void main() {
++    fragColor = texture(texCube, vec3(-1.0, 0.0, 0.0));
++})";
++    ANGLE_GL_PROGRAM(cubeProgram, essl3_shaders::vs::Simple(), kCubeSampleFS);
++    ANGLE_GL_PROGRAM(redProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++
++    for (int iter = 0; iter < 5; ++iter)
++    {
++        GLTexture cubemap;
++        glBindTexture(GL_TEXTURE_CUBE_MAP, cubemap);
++        for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++             ++face)
++        {
++            const void *initData =
++                (face == GL_TEXTURE_CUBE_MAP_NEGATIVE_X) ? greenData.data() : nullptr;
++            glTexImage2D(face, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, initData);
++        }
++        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_BASE_LEVEL, 0);
++        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_LEVEL, 0);
++        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++        ASSERT_GL_NO_ERROR();
++
++        // Make the cubemap resident with one draw to the default framebuffer.
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        glViewport(0, 0, getWindowWidth(), getWindowHeight());
++        glUseProgram(cubeProgram);
++        glUniform1i(glGetUniformLocation(cubeProgram, "texCube"), 0);
++        drawQuad(cubeProgram, essl3_shaders::PositionAttrib(), 0.0f);
++        ASSERT_GL_NO_ERROR();
++
++        // Attach +X face to a framebuffer and draw full-screen red.
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X,
++                               cubemap, 0);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++        glViewport(0, 0, kSize, kSize);
++        drawQuad(redProgram, essl1_shaders::PositionAttrib(), 0.5f);
++        ASSERT_GL_NO_ERROR();
++
++        // Perform a same-texture cross-face feedback copy from +X (attached to fbo) into -X.
++        glBindTexture(GL_TEXTURE_CUBE_MAP, cubemap);
++        glCopyTexImage2D(GL_TEXTURE_CUBE_MAP_NEGATIVE_X, 0, GL_RGBA, 0, 0, kSize, kSize, 0);
++        ASSERT_GL_NO_ERROR();
++
++        // Read back -X face and verify all pixels are red (no residual green from aborted
++        // transfer).
++        GLFramebuffer readFbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, readFbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_NEGATIVE_X,
++                               cubemap, 0);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize, GLColor::red);
++        ASSERT_GL_NO_ERROR();
++    }
++}
++
++// CopyTexImage from GL_RGBA to GL_RGBA4 cubemap, while the cubemap has incompatibly defined faces
++TEST_P(CopyTexImageTest, RGBAToRGBA4CubemapWithIncompatibleFaces)
++{
++    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_required_internalformat"));
++
++    constexpr uint32_t kSize = 17;
++
++    // Set up the cubemap, which will be the copy destination.
++    GLTexture cube;
++    glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++
++    const std::vector<GLColor> kFaceData(kSize * kSize, GLColor::blue);
++    for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++         face++)
++    {
++        glTexImage2D(face, 0, GL_RGBA4, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     kFaceData.data());
++    }
++
++    // Sample once from the cubemap so it gets allocated.
++    constexpr char kCubeSampleFS[] = R"(precision mediump float;
++uniform mediump samplerCube texCube;
++void main() {
++    gl_FragColor = textureCube(texCube, vec3(-1.0, 0.0, 0.0));
++})";
++    ANGLE_GL_PROGRAM(cubeProgram, essl1_shaders::vs::Simple(), kCubeSampleFS);
++    drawQuad(cubeProgram, essl1_shaders::PositionAttrib(), 0.0f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, kFaceData[0]);
++    ASSERT_GL_NO_ERROR();
++
++    // Set up the src texture.
++    const std::vector<GLColor> kSrcData(kSize * kSize, GLColor::green);
++    GLTexture src;
++    glBindTexture(GL_TEXTURE_2D, src);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 kSrcData.data());
++
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, src, 0);
++
++    // Redefine the X- face with incompatible format/size
++    const std::vector<GLColor> kIncompatibleFaceData(kSize * kSize * 100, GLColor::red);
++    glTexImage2D(GL_TEXTURE_CUBE_MAP_NEGATIVE_X, 0, GL_RGBA, kSize * 10, kSize * 10, 0, GL_RGBA,
++                 GL_UNSIGNED_BYTE, kIncompatibleFaceData.data());
++
++    // Copy from the framebuffer to the Y+ face (not the one that is incompatible)
++    // With ES2, glCopyTexSubImage2D can be used, but that is not allowed in ES3.
++    if (getClientMajorVersion() >= 3)
++    {
++        glCopyTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_Y, 0, GL_RGBA, 0, 0, kSize, kSize, 0);
++
++        // Make the other faces compatible and verify the contents of the cube map.
++        for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++             face++)
++        {
++            if (face != GL_TEXTURE_CUBE_MAP_POSITIVE_Y)
++            {
++                glTexImage2D(face, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                             kFaceData.data());
++            }
++        }
++    }
++    else
++    {
++        glCopyTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_Y, 0, 0, 0, 0, 0, kSize, kSize);
++
++        // Make the incompatible face compatible and verify the contents of the cube map.
++        glTexImage2D(GL_TEXTURE_CUBE_MAP_NEGATIVE_X, 0, GL_RGBA4, kSize, kSize, 0, GL_RGBA,
++                     GL_UNSIGNED_BYTE, kFaceData.data());
++    }
++    ASSERT_GL_NO_ERROR();
++
++    for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++         face++)
++    {
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, face, cube, 0);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kSize, kSize,
++                             face == GL_TEXTURE_CUBE_MAP_POSITIVE_Y ? kSrcData[0] : kFaceData[0]);
++    }
++    ASSERT_GL_NO_ERROR();
++}
++
+ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
+     CopyTexImageTest,
+     ES2_D3D11_PRESENT_PATH_FAST(),
+@@ -2358,7 +2670,9 @@ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
+     ES3_OPENGL().enable(Feature::EmulateCopyTexImage2D),
+     ES3_OPENGLES().enable(Feature::EmulateCopyTexImage2D),
+     ES3_OPENGL().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers),
+-    ES3_OPENGLES().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers));
++    ES3_OPENGLES().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers),
++    ES2_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat),
++    ES3_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CopyTexImageTestES3);
+ ANGLE_INSTANTIATE_TEST_ES3_AND(
+@@ -2366,13 +2680,15 @@ ANGLE_INSTANTIATE_TEST_ES3_AND(
+     ES3_OPENGL().enable(Feature::EmulateCopyTexImage2D),
+     ES3_OPENGLES().enable(Feature::EmulateCopyTexImage2D),
+     ES3_OPENGL().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers),
+-    ES3_OPENGLES().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers));
++    ES3_OPENGLES().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers),
++    ES3_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CopyTexImageLumaWorkaroundTestES3);
+ ANGLE_INSTANTIATE_TEST_ES3_AND(
+     CopyTexImageLumaWorkaroundTestES3,
+     ES3_OPENGL().enable(Feature::ForceLumaWorkaroundForSameTextureCopyTexImage2D),
+-    ES3_OPENGLES().enable(Feature::ForceLumaWorkaroundForSameTextureCopyTexImage2D));
++    ES3_OPENGLES().enable(Feature::ForceLumaWorkaroundForSameTextureCopyTexImage2D),
++    ES3_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ 
+ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
+     CopyTexImageTestRobustResourceInit,
+@@ -2380,7 +2696,8 @@ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
+     ES2_OPENGL().enable(Feature::EmulateCopyTexImage2D),
+     ES2_OPENGLES().enable(Feature::EmulateCopyTexImage2D),
+     ES2_OPENGL().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers),
+-    ES2_OPENGLES().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers));
++    ES2_OPENGLES().enable(Feature::EmulateCopyTexImage2DFromRenderbuffers),
++    ES2_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CopyTexImagePreRotationTest);
+ ANGLE_INSTANTIATE_TEST_ES3_AND(CopyTexImagePreRotationTest,
+diff --git a/src/tests/gl_tests/CopyTextureTest.cpp b/src/tests/gl_tests/CopyTextureTest.cpp
+index f52d5f85b809d46f8a65f86bd8f5b96f1dc21628..a242a12f77770e467896ab3d4183c5a6c1c4211e 100644
+--- a/src/tests/gl_tests/CopyTextureTest.cpp
++++ b/src/tests/gl_tests/CopyTextureTest.cpp
+@@ -3991,32 +3991,41 @@ void main()
+     ASSERT_GL_NO_ERROR();
+ }
+ 
+-ANGLE_INSTANTIATE_TEST_ES2(CopyTextureTest);
+-ANGLE_INSTANTIATE_TEST_COMBINE_6(CopyTextureVariationsTest,
+-                                 CopyTextureVariationsTestPrint,
+-                                 testing::ValuesIn(kCopyTextureVariationsSrcFormats),
+-                                 testing::ValuesIn(kCopyTextureVariationsDstFormats),
+-                                 testing::Bool(),  // flipY
+-                                 testing::Bool(),  // premultiplyAlpha
+-                                 testing::Bool(),  // unmultiplyAlpha
+-                                 testing::ValuesIn(kMesaYFlips),
+-                                 ES2_D3D9(),
+-                                 ES2_D3D11(),
+-                                 ES2_OPENGL(),
+-                                 ES2_OPENGLES(),
+-                                 ES2_VULKAN(),
+-                                 ES2_METAL(),
+-                                 ES2_WEBGPU());
+-ANGLE_INSTANTIATE_TEST_ES2(CopyTextureTestWebGL);
++ANGLE_INSTANTIATE_TEST_ES2_AND(
++    CopyTextureTest,
++    ES2_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
++ANGLE_INSTANTIATE_TEST_COMBINE_6(
++    CopyTextureVariationsTest,
++    CopyTextureVariationsTestPrint,
++    testing::ValuesIn(kCopyTextureVariationsSrcFormats),
++    testing::ValuesIn(kCopyTextureVariationsDstFormats),
++    testing::Bool(),  // flipY
++    testing::Bool(),  // premultiplyAlpha
++    testing::Bool(),  // unmultiplyAlpha
++    testing::ValuesIn(kMesaYFlips),
++    ES2_D3D9(),
++    ES2_D3D11(),
++    ES2_OPENGL(),
++    ES2_OPENGLES(),
++    ES2_VULKAN(),
++    ES2_METAL(),
++    ES2_WEBGPU(),
++    ES2_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
++ANGLE_INSTANTIATE_TEST_ES2_AND(
++    CopyTextureTestWebGL,
++    ES2_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ ANGLE_INSTANTIATE_TEST(CopyTextureTestDest,
+                        ES2_D3D11(),
+                        ES2_OPENGL(),
+                        ES2_OPENGLES(),
+                        ES2_VULKAN(),
+-                       ES2_METAL());
++                       ES2_METAL(),
++                       ES2_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CopyTextureTestES3);
+-ANGLE_INSTANTIATE_TEST_ES3(CopyTextureTestES3);
++ANGLE_INSTANTIATE_TEST_ES3_AND(
++    CopyTextureTestES3,
++    ES3_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ // Test copying from a float16 texture (GL_RGBA16F) to a packed 16-bit texture (GL_RGBA4),
+ // verifying that incompatible non-8-bit formats do not take the direct transfer path.
+ TEST_P(CopyTextureTestES3, Float16ToRGBA4)

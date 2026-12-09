@@ -1,0 +1,297 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shahbaz Youssefi <syoussefi@chromium.org>
+Date: Fri, 30 Oct 2026 00:37:33 -0400
+Subject: Translator: Extract switch variables if initializing vars
+
+In a shader like this:
+
+```
+switch (one)
+{
+case 0:
+    float initializer_wont_execute = ...;
+    break;
+case 1:
+    output = initializer_wont_execute;
+    break;
+}
+```
+
+The initializer of `initializer_wont_execute` will never execute, so the
+variable was left uninitialized.  This change transforms the above to:
+
+```
+float temp = 0.0;
+switch (one)
+{
+case 0:
+    temp = ...;
+    break;
+case 1:
+    output = temp;
+    break;
+}
+```
+
+This is similar to what the IR does already, which was not affected by
+this bug.
+
+Bug: chromium:574300655
+Bug: chromium:575621532
+Change-Id: I8c5222932f4ee3e02f2b31caabf1a96823d011fb
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8687357
+Reviewed-by: Yuxin Hu <yuxinhu@google.com>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+Auto-Submit: Shahbaz Youssefi <syoussefi@chromium.org>
+
+Electron adaptation notes (43-x-y):
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8699620 (Roll ANGLE from dd11a4a4f03f to 35c36ada5387 (1 revision)); this patch carries the rolled fix commit directly.
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8868536 (Manual roll ANGLE from a35430f259e8 to ebb946c7fb06 (110 revisions)); this patch carries the rolled fix commit directly.
+
+diff --git a/src/compiler/translator/tree_ops/InitializeVariables.cpp b/src/compiler/translator/tree_ops/InitializeVariables.cpp
+index 861e5f2a130c8a3f0cc810dac66b8745a1adc98a..78452411a396c98490c4d987bce45403ba359731 100644
+--- a/src/compiler/translator/tree_ops/InitializeVariables.cpp
++++ b/src/compiler/translator/tree_ops/InitializeVariables.cpp
+@@ -16,6 +16,7 @@
+ #include "compiler/translator/tree_util/FindSymbolNode.h"
+ #include "compiler/translator/tree_util/IntermNode_util.h"
+ #include "compiler/translator/tree_util/IntermTraverse.h"
++#include "compiler/translator/tree_util/ReplaceVariable.h"
+ #include "compiler/translator/util.h"
+ 
+ namespace sh
+@@ -299,6 +300,8 @@ class InitializeLocalsTraverser final : public TIntermTraverser
+   protected:
+     bool visitDeclaration(Visit visit, TIntermDeclaration *node) override
+     {
++        // SeparateDeclarations must have already been run
++        ASSERT(node->getSequence()->size() <= 1);
+         for (TIntermNode *declarator : *node->getSequence())
+         {
+             if (!mInGlobalScope && !declarator->getAsBinaryNode())
+@@ -423,6 +426,98 @@ class InitializeLocalsTraverser final : public TIntermTraverser
+     angle::HashMap<const TFunction *, TFunction *> mFunctionsToReplace;
+ };
+ 
++class ExtractSwitchVariablesTraverser final : public TIntermTraverser
++{
++  public:
++    ExtractSwitchVariablesTraverser(TSymbolTable *symbolTable)
++        : TIntermTraverser(true, false, false, symbolTable)
++    {}
++
++    bool finalize(TCompiler *compiler, TIntermBlock *root)
++    {
++        if (!updateTree(compiler, root))
++        {
++            return false;
++        }
++        return mExtractedVariables.empty() || ReplaceVariables(compiler, root, mExtractedVariables);
++    }
++
++  protected:
++    bool visitSwitch(Visit visit, TIntermSwitch *node) override
++    {
++        TIntermSequence &statements = *node->getStatementList()->getSequence();
++        TIntermSequence replacement;
++        TIntermSequence declarations;
++
++        // Take all the declarations directly inside the switch.  If there is an existing
++        // initializer, leave it in as an assignment instead.  The variable declaration will be
++        // uninitialized, but InitializeUninitializedLocals will follow up and initialize it.
++        for (TIntermNode *statement : statements)
++        {
++            TIntermDeclaration *decl = statement->getAsDeclarationNode();
++            if (decl != nullptr && !decl->getSequence()->empty())
++            {
++                extractVariable(decl, &replacement, &declarations);
++            }
++            else
++            {
++                replacement.push_back(statement);
++            }
++        }
++
++        if (!declarations.empty())
++        {
++            node->getStatementList()->replaceAllChildren(std::move(replacement));
++
++            // Replace the switch with itself preceded by the extracted declarations.
++            declarations.push_back(node);
++            mMultiReplacements.emplace_back(getParentNode()->getAsBlock(), node,
++                                            std::move(declarations));
++        }
++
++        return true;
++    }
++
++  private:
++    void extractVariable(TIntermDeclaration *decl,
++                         TIntermSequence *switchStatements,
++                         TIntermSequence *extractedDeclarations)
++    {
++        // SeparateDeclarations must have already been run
++        ASSERT(decl->getSequence()->size() == 1);
++        TIntermNode *declarator = (*decl->getSequence())[0];
++
++        TIntermSymbol *symbolNode = declarator->getAsSymbolNode();
++        TIntermTyped *initializer = nullptr;
++        if (symbolNode == nullptr)
++        {
++            TIntermBinary *initNode = declarator->getAsBinaryNode();
++            ASSERT(initNode != nullptr && initNode->getOp() == EOpInitialize);
++            symbolNode  = initNode->getLeft()->getAsSymbolNode();
++            initializer = initNode->getRight();
++        }
++
++        ASSERT(symbolNode != nullptr);
++
++        // Declare a replacement temp variable; can't use the original because multiple variables
++        // with the same name might end up in the same scope.
++        TVariable *newVar = CreateTempVariable(mSymbolTable, &symbolNode->getType(), EvqTemporary);
++
++        extractedDeclarations->push_back(decl->deepCopy());
++
++        // If there was an initializer, turn the existing declaration into an assignment.
++        if (initializer != nullptr)
++        {
++            switchStatements->push_back(
++                new TIntermBinary(EOpAssign, symbolNode->deepCopy(), initializer));
++        }
++
++        // Finally, schedule the variable to be replaced by the new temp variable.
++        mExtractedVariables[symbolNode->uniqueId()] = new TIntermSymbol(newVar);
++    }
++
++    VariableReplacementMap mExtractedVariables;
++};
+ }  // namespace
+ 
+ void CreateInitCode(const TIntermTyped *initializedSymbol,
+@@ -439,6 +534,28 @@ bool InitializeUninitializedLocals(TCompiler *compiler,
+                                    bool canUseLoopsToInitialize,
+                                    TSymbolTable *symbolTable)
+ {
++    // In a prepass, extract all switch variables and declare them before the switch.  In a
++    // shader like this:
++    //
++    //     switch (one)
++    //     {
++    //     case 0:
++    //         float initializer_wont_execute = ...;
++    //         break;
++    //     case 1:
++    //         output = initializer_wont_execute;
++    //         break;
++    //     }
++    //
++    // The initializer of |initializer_wont_execute| will never execute.  The variable needs to be
++    // pulled out of the switch so that it's always initialized by this function.
++    ExtractSwitchVariablesTraverser extractSwitchVariables(symbolTable);
++    root->traverse(&extractSwitchVariables);
++    if (!extractSwitchVariables.finalize(compiler, root))
++    {
++        return false;
++    }
++
+     InitializeLocalsTraverser traverser(shaderVersion, symbolTable, canUseLoopsToInitialize);
+     traverser.collectUnnamedOutFunctions(*root);
+     root->traverse(&traverser);
+diff --git a/src/tests/gl_tests/GLSLTest.cpp b/src/tests/gl_tests/GLSLTest.cpp
+index f680bc943935e7f43fe985dc6cd5ebcbe6422193..fc25255d4f0d4e420e1af8ea4fb97ef35f0841b1 100644
+--- a/src/tests/gl_tests/GLSLTest.cpp
++++ b/src/tests/gl_tests/GLSLTest.cpp
+@@ -22226,6 +22226,93 @@ void main()
+     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(191, 0, 63, 127), 1);
+ }
+ 
++// Variable declared in switch case that is never executed should be initialized
++TEST_P(GLSLTest_ES3_InitShaderVariables, UninitializedVariableInCase)
++{
++    constexpr char kFS[] = R"(#version 300 es
++precision highp float;
++out vec4 color;
++uniform int zero;
++float var = 0.1;
++void main()
++{
++    float var = 0.3;
++    float result;
++    switch (zero)
++    {
++    case 1:
++        float var;
++        break;
++    case 0:
++        var += 0.6;
++        switch (zero + 1)
++        {
++        case 2:
++            float var;
++            break;
++        default:
++            var += 0.1;
++            result = var;
++        }
++        result += var;
++        break;
++    default:
++        color = vec4(1, 0, 0, 1);
++        return;
++    }
++
++    color = vec4(var, result, 0, 1);
++}
++)";
++
++    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
++    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(77, 178, 0, 255), 1);
++}
++
++// Variable declared in switch case that has an initializer (that is executed) should be initialized
++TEST_P(GLSLTest_ES3_InitShaderVariables, VariableWithInitializerInCase)
++{
++    constexpr char kFS[] = R"(#version 300 es
++precision highp float;
++out vec4 color;
++uniform int zero;
++float var = 0.1;
++void main()
++{
++    float var = 0.3;
++    float result;
++    switch (zero)
++    {
++    case 1:
++        break;
++    case 0:
++        float var = 0.2;
++        result = var;
++        switch (zero + 1)
++        {
++        case 2:
++            break;
++        default:
++            float var = 0.1;
++            result += var;
++        }
++        result += var;
++        break;
++    default:
++        color = vec4(1, 0, 0, 1);
++        return;
++    }
++
++    color = vec4(var, result, 0, 1);
++}
++)";
++
++    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
++    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(77, 127, 0, 255), 1);
++}
++
+ // Tests for constant switch statement folding (https://crbug.com/548066294).
+ // Test that a constant switch with matching case executes and draws correctly.
+ TEST_P(GLSLTest_ES3, BasicConstantSwitch)

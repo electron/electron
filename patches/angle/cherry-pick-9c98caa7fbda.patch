@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shahbaz Youssefi <syoussefi@chromium.org>
+Date: Thu, 26 Nov 2026 15:34:32 -0500
+Subject: AST: Fix extracting switch variables
+
+This change fixes a bug introduced in [1]:
+
+https://chromium-review.git.corp.google.com/c/angle/angle/+/8687357/3..5
+
+Bug: chromium:574300655
+Bug: chromium:575621532
+Change-Id: I5e69f4258a772e59d60d33fc7d67e4a7b2bc82ce
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8872291
+Reviewed-by: Cody Northrop <cnorthrop@google.com>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+
+Electron adaptation notes (43-x-y):
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8699620 (Roll ANGLE from dd11a4a4f03f to 35c36ada5387 (1 revision)); this patch carries the rolled fix commit directly.
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8868536 (Manual roll ANGLE from a35430f259e8 to ebb946c7fb06 (110 revisions)); this patch carries the rolled fix commit directly.
+
+diff --git a/src/compiler/translator/tree_ops/InitializeVariables.cpp b/src/compiler/translator/tree_ops/InitializeVariables.cpp
+index 78452411a396c98490c4d987bce45403ba359731..9eeb37027100413d3193346cdf9c0e4abc57e8c8 100644
+--- a/src/compiler/translator/tree_ops/InitializeVariables.cpp
++++ b/src/compiler/translator/tree_ops/InitializeVariables.cpp
+@@ -500,10 +500,15 @@ class ExtractSwitchVariablesTraverser final : public TIntermTraverser
+         ASSERT(symbolNode != nullptr);
+ 
+         // Declare a replacement temp variable; can't use the original because multiple variables
+-        // with the same name might end up in the same scope.
+-        TVariable *newVar = CreateTempVariable(mSymbolTable, &symbolNode->getType(), EvqTemporary);
+-
+-        extractedDeclarations->push_back(decl->deepCopy());
++        // with the same name might end up in the same scope.  This declaration should not have an
++        // initializer, otherwise side effects in the initializer may get duplicated.
++        TIntermDeclaration *newDecl = nullptr;
++        TVariable *newVar =
++            DeclareTempVariable(mSymbolTable, &symbolNode->getType(), EvqTemporary, &newDecl);
++
++        TIntermDeclaration *initializerLessDeclaration = new TIntermDeclaration();
++        initializerLessDeclaration->appendDeclarator(symbolNode);
++        extractedDeclarations->push_back(initializerLessDeclaration);
+ 
+         // If there was an initializer, turn the existing declaration into an assignment.
+         if (initializer != nullptr)
+diff --git a/src/tests/gl_tests/GLSLTest.cpp b/src/tests/gl_tests/GLSLTest.cpp
+index fc25255d4f0d4e420e1af8ea4fb97ef35f0841b1..2b445188ef89d9187f9da26d3607589088bebf91 100644
+--- a/src/tests/gl_tests/GLSLTest.cpp
++++ b/src/tests/gl_tests/GLSLTest.cpp
+@@ -22278,6 +22278,7 @@ precision highp float;
+ out vec4 color;
+ uniform int zero;
+ float var = 0.1;
++int global = 0;
+ void main()
+ {
+     float var = 0.3;
+@@ -22287,7 +22288,8 @@ void main()
+     case 1:
+         break;
+     case 0:
+-        float var = 0.2;
++        // Test side effect in initializer as well.
++        float var = (++global, 0.2);
+         result = var;
+         switch (zero + 1)
+         {
+@@ -22304,13 +22306,13 @@ void main()
+         return;
+     }
+ 
+-    color = vec4(var, result, 0, 1);
++    color = vec4(var, result, global == 1, 1);
+ }
+ )";
+ 
+     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+-    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(77, 127, 0, 255), 1);
++    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(77, 127, 255, 255), 1);
+ }
+ 
+ // Tests for constant switch statement folding (https://crbug.com/548066294).

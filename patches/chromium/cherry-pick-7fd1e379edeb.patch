@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 4 Dec 2026 06:59:11 +0000
+Subject: [M150-LTS] Force layout tree reattach when leaving the top layer
+
+element enters the top layer. When an element leaves the top layer, the
+reattach relies on the computed value of overlay changing from auto to
+none. Since OverlayGlobalRuleRemoval, an author overlay:auto rule on an
+element which is no longer a popover or dialog keeps the computed value
+at auto, so the element is not reattached. Its LayoutObject is instead
+re-inserted under the LayoutObject of its DOM parent without checking
+whether that parent allows it as a child, e.g. an HTML float below an
+SVG <tspan>, which can lead to re-entrant layout and a use-after-free.
+
+Force the reattach in SetIsInTopLayer() when leaving the top layer as
+well.
+
+Fixed: 589433700
+Change-Id: Ief5b81ad7ab07ec53f715c7e02ffa25d70c3e82d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8852324
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Reviewed-by: Rune Lillesveen <futhark@chromium.org>
+Commit-Queue: Joey Arhar <jarhar@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1758157}
+(cherry picked from commit eddc432f7877cf3abd50ebcda5b515246448ca7c)
+
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 2d6c7805011339bd5a8a6f4a0f03e7106c5ac106..cfab24f69969885cc4f004f225285674d3a1ee73 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -11565,12 +11565,9 @@ void Element::SetIsInTopLayer(bool in_top_layer) {
+   }
+ 
+   if (!GetDocument().InStyleRecalc()) {
+-    if (in_top_layer) {
+-      // Need to force re-attachment in case the element was removed and re-
+-      // added between two lifecycle updates since the overlay computed value
+-      // would not change, but the layout object order may have.
+-      SetForceReattachLayoutTree();
+-    }
++    // Mark the element for re-attachment because its box tree position most
++    // likely changed.
++    SetForceReattachLayoutTree();
+   }
+ }
+ 
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-position/overlay/author-overlay-top-layer-removal-in-svg-crash.html b/third_party/blink/web_tests/external/wpt/css/css-position/overlay/author-overlay-top-layer-removal-in-svg-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..51fc6791c8eab776c93ea345494cf71434bd13ad
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-position/overlay/author-overlay-top-layer-removal-in-svg-crash.html
+@@ -0,0 +1,53 @@
++<!DOCTYPE html>
++<link rel=author href="mailto:jarhar@chromium.org">
++<link rel=help href="https://drafts.csswg.org/css-position-4/#overlay">
++<link rel=help href="https://issues.chromium.org/issues/589433700">
++<meta name=assert content="An element with an author overlay:auto rule which leaves the top layer should not keep its box in a parent which does not allow it.">
++
++<style>
++#popover {
++  overlay: auto;
++}
++#container {
++  contain: strict;
++  height: 100px;
++}
++</style>
++
++<svg>
++  <marker id=marker>
++    <text><tspan id=tspan></tspan></text>
++  </marker>
++</svg>
++
++<div id=popover popover=manual>
++  <div id=container>
++    <svg id=svg>
++      <mask>
++        <line x2=10 marker-start="url(#marker)" />
++      </mask>
++    </svg>
++  </div>
++  <div id=sibling></div>
++</div>
++
++<script>
++// Render the popover in the top layer while it is a DOM child of the <tspan>,
++// which does not allow HTML children.
++tspan.appendChild(popover);
++popover.showPopover();
++document.body.offsetTop;
++
++// Remove the popover from the top layer while the author rule keeps its
++// computed overlay at auto.
++popover.onbeforetoggle = () => popover.hidePopover();
++popover.hidePopover();
++popover.removeAttribute('popover');
++document.body.offsetTop;
++
++// If the popover still has a box inside the <tspan>, then layout of #container
++// lays out the marker, which lays out #container again.
++svg.style.width = '50px';
++sibling.style.height = '6px';
++document.body.offsetTop;
++</script>

@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brandon Jones <bajones@chromium.org>
+Date: Tue, 27 Oct 2026 18:16:38 -0700
+Subject: WebXR: Always force layer shared images to clear
+
+When WebXR layers are created the developer can request that they
+not be cleared every frame with the `clearOnAccess` init arg. This
+doesn't work for layers backed by a shared image, though, since we
+don't know currently if the shared images are recycled and have
+been cleared at least once previously. As such, force layers that
+use a shared image to always clear until we can track their cleared
+state better.
+
+Fixed: 578048203
+Change-Id: I470c27b43cffbd9a7ad0eb7d88a14cc75e7f4532
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8668181
+Auto-Submit: Brandon Jones <bajones@chromium.org>
+Reviewed-by: Brian Sheedy <bsheedy@chromium.org>
+Commit-Queue: Brian Sheedy <bsheedy@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1728733}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/modules/xr/xr_webgl_binding.cc: on this branch CreateColorSwapchain still uses the XRWebGLTextureArraySwapChain wrapper (shared image swapchain does not take is_texture_array/layers yet), so the fix was hand-ported by forcing color_desc.clear_on_access = true inside the existing DrawingIntoSharedBuffer() branch before constructing XRWebGLSharedImageSwapChain; no other logic changed.
+- chrome/browser/vr/webxr_vr_layers_browser_test.cc: test-only hunk (new TestProjectionLayerWithoutLayersFeature browser test) dropped; took ours.
+- chrome/test/data/xr/e2e_test_files/html/test_openxr_projection_layer.html: test data file does not exist on this branch; hunk dropped.
+- Upstream main reverted this change as https://chromium-review.googlesource.com/c/chromium/src/+/8667150
+  (an Android browser-test failure) and relanded it unchanged for xr_webgl_binding.cc as
+  https://chromium-review.googlesource.com/c/chromium/src/+/8838312 (4d4633702d0398d566a0be0c71a29e6b36cc21e0);
+  the branch-only reverts https://chromium-review.googlesource.com/c/chromium/src/+/8679946 (M158),
+  https://chromium-review.googlesource.com/c/chromium/src/+/8681004 (M157) and
+  https://chromium-review.googlesource.com/c/chromium/src/+/8740043 (M156) are unmerged and are not
+  applied here.
+
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc b/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
+index 586ac6b581ab05c287c5f33e3e09221e1da90206..1d8c36fa5b561d33fa85817000cc97c8036a4120 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
+@@ -143,6 +143,13 @@ XRWebGLSwapChain* XRWebGLBinding::CreateColorSwapchain(
+   XRWebGLSwapChain* color_swap_chain;
+   if (session()->xr()->frameProvider()->DrawingIntoSharedBuffer()) {
+     DLOG(ERROR) << __func__ << " Shared Image swapchain";
++    // clear_on_access is forced on even in cases where clear_on_access was
++    // requested to be false by the page. (This is a hint that can be safely
++    // ignored.) This is because we don't have any guarantee that the shared
++    // image backing the swapchain will have been cleared at least once.
++    // TODO (https://crbug.com/578048203): Keep track of recycled shared images
++    // and don't re-clear them unnecessarily.
++    color_desc.clear_on_access = true;
+     color_swap_chain = MakeGarbageCollected<XRWebGLSharedImageSwapChain>(
+         webgl_context_, color_desc, webgl2_);
+   } else {

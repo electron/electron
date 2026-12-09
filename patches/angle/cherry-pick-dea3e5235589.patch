@@ -1,0 +1,248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Le Hoang Quyen <lehoangquyen@chromium.org>
+Date: Mon, 26 Oct 2026 15:51:37 +0800
+Subject: D3D11: Fix stale static index buffer reuse across index types
+
+When a buffer transitions from a static usage to a dynamic usage without
+an intervening draw, BufferD3D::invalidateStaticData left the empty
+mStaticIndexBuffer alive because getBufferSize() was 0. With mUsage set
+to DYNAMIC, supportsDirectBinding() returned false while
+getStaticIndexBuffer() remained non-null.
+
+In addition, StaticIndexBufferInterface only tracked the destination
+index type, ignoring the source index type and whether primitive
+restart was enabled when the static copy was populated. This allowed a
+GL_UNSIGNED_BYTE draw to reuse an unconverted GL_UNSIGNED_SHORT static
+copy, or a draw with different GL_PRIMITIVE_RESTART_FIXED_INDEX state
+to reuse a stale 0xFF/0xFFFF translation.
+
+Delete mStaticIndexBuffer when invalidating non-static buffers and
+track both source index type and primitive restart state in
+StaticIndexBufferInterface.
+
+Bug: chromium:573985028
+Change-Id: I6a27a71dc7f365dd6236d22049ecd1c997ab4fd1
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8656501
+Reviewed-by: Ran Wang <wangra@google.com>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+
+Electron adaptation notes (43-x-y):
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8680846 (Roll ANGLE from 616dc54104c4 to 34394cfed4d0 (8 revisions)); this patch carries the rolled fix commit directly.
+
+diff --git a/src/libANGLE/renderer/d3d/BufferD3D.cpp b/src/libANGLE/renderer/d3d/BufferD3D.cpp
+index 51c8022a5744ed28e430dfa11ab1cc293d23a83d..674213879bb0949f4d5ae422f89d9205c7ac6259 100644
+--- a/src/libANGLE/renderer/d3d/BufferD3D.cpp
++++ b/src/libANGLE/renderer/d3d/BufferD3D.cpp
+@@ -71,6 +71,7 @@ void BufferD3D::updateD3DBufferUsage(const gl::Context *context,
+         case gl::BufferUsage::DynamicDraw:
+         case gl::BufferUsage::StreamDraw:
+             mUsage = D3DBufferUsage::DYNAMIC;
++            invalidateStaticData(context, feedback);
+             break;
+         default:
+             UNREACHABLE();
+@@ -150,7 +151,8 @@ void BufferD3D::invalidateStaticData(const gl::Context *context, BufferFeedback
+ {
+     emptyStaticBufferCache();
+ 
+-    if (mStaticIndexBuffer && mStaticIndexBuffer->getBufferSize() != 0)
++    if (mStaticIndexBuffer &&
++        (mStaticIndexBuffer->getBufferSize() != 0 || mUsage != D3DBufferUsage::STATIC))
+     {
+         SafeDelete(mStaticIndexBuffer);
+     }
+diff --git a/src/libANGLE/renderer/d3d/IndexBuffer.cpp b/src/libANGLE/renderer/d3d/IndexBuffer.cpp
+index 423067e67e9fe6e71b035529898601d762d954ac..68b705c276cec90d133dc0b5bc0641a64fe97967 100644
+--- a/src/libANGLE/renderer/d3d/IndexBuffer.cpp
++++ b/src/libANGLE/renderer/d3d/IndexBuffer.cpp
+@@ -161,7 +161,9 @@ angle::Result StreamingIndexBufferInterface::reserveBufferSpace(const gl::Contex
+ }
+ 
+ StaticIndexBufferInterface::StaticIndexBufferInterface(BufferFactoryD3D *factory)
+-    : IndexBufferInterface(factory, false)
++    : IndexBufferInterface(factory, false),
++      mSrcIndexType(getIndexType()),
++      mPrimitiveRestartFixedIndexEnabled(false)
+ {}
+ 
+ StaticIndexBufferInterface::~StaticIndexBufferInterface() {}
+diff --git a/src/libANGLE/renderer/d3d/IndexBuffer.h b/src/libANGLE/renderer/d3d/IndexBuffer.h
+index 7bab52a9f027636f3aab3c3120b2733b0e2b6f92..fde115219692ea58eb984451670fb9ccb63d5c9d 100644
+--- a/src/libANGLE/renderer/d3d/IndexBuffer.h
++++ b/src/libANGLE/renderer/d3d/IndexBuffer.h
+@@ -118,6 +118,27 @@ class StaticIndexBufferInterface : public IndexBufferInterface
+     angle::Result reserveBufferSpace(const gl::Context *context,
+                                      unsigned int size,
+                                      gl::DrawElementsType indexType) override;
++
++    gl::DrawElementsType getSrcIndexType() const { return mSrcIndexType; }
++    void setSrcIndexType(gl::DrawElementsType srcIndexType) { mSrcIndexType = srcIndexType; }
++
++    bool isPrimitiveRestartFixedIndexEnabled() const { return mPrimitiveRestartFixedIndexEnabled; }
++    void setPrimitiveRestartFixedIndexEnabled(bool enabled)
++    {
++        mPrimitiveRestartFixedIndexEnabled = enabled;
++    }
++
++    bool matchesIndexData(gl::DrawElementsType srcType,
++                          gl::DrawElementsType dstType,
++                          bool primitiveRestartFixedIndexEnabled) const
++    {
++        return getIndexType() == dstType && mSrcIndexType == srcType &&
++               mPrimitiveRestartFixedIndexEnabled == primitiveRestartFixedIndexEnabled;
++    }
++
++  private:
++    gl::DrawElementsType mSrcIndexType;
++    bool mPrimitiveRestartFixedIndexEnabled;
+ };
+ 
+ }  // namespace rx
+diff --git a/src/libANGLE/renderer/d3d/IndexDataManager.cpp b/src/libANGLE/renderer/d3d/IndexDataManager.cpp
+index e4fe6c61a5f96de6e980f18e5735f5d7407f2d38..2a87beb1b4e7ff825129a10dc95178eb694d50be 100644
+--- a/src/libANGLE/renderer/d3d/IndexDataManager.cpp
++++ b/src/libANGLE/renderer/d3d/IndexDataManager.cpp
+@@ -192,7 +192,8 @@ angle::Result IndexDataManager::prepareIndexData(const gl::Context *context,
+ 
+     bool staticBufferInitialized = staticBuffer && staticBuffer->getBufferSize() != 0;
+     bool staticBufferUsable =
+-        staticBuffer && offsetAligned && staticBuffer->getIndexType() == dstType;
++        staticBuffer && offsetAligned &&
++        staticBuffer->matchesIndexData(srcType, dstType, primitiveRestartFixedIndexEnabled);
+ 
+     if (staticBufferInitialized && !staticBufferUsable)
+     {
+@@ -226,8 +227,11 @@ angle::Result IndexDataManager::prepareIndexData(const gl::Context *context,
+                 static_cast<unsigned int>(buffer->getSize()) >> srcTypeShift;
+             ANGLE_TRY(StreamInIndexBuffer(context, staticBuffer, bufferData, convertCount, srcType,
+                                           dstType, primitiveRestartFixedIndexEnabled, nullptr));
++            staticBuffer->setSrcIndexType(srcType);
++            staticBuffer->setPrimitiveRestartFixedIndexEnabled(primitiveRestartFixedIndexEnabled);
+         }
+-        ASSERT(offsetAligned && staticBuffer->getIndexType() == dstType);
++        ASSERT(offsetAligned &&
++               staticBuffer->matchesIndexData(srcType, dstType, primitiveRestartFixedIndexEnabled));
+ 
+         translated->indexBuffer = staticBuffer->getIndexBuffer();
+         translated->serial      = staticBuffer->getSerial();
+diff --git a/src/libANGLE/renderer/d3d/d3d11/Context11.cpp b/src/libANGLE/renderer/d3d/d3d11/Context11.cpp
+index 7bb463dd6eb5a0e25368eed51f4f311897b2622c..3cafe71533fc844856656b7290911fd2afaac389 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/Context11.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/Context11.cpp
+@@ -89,7 +89,9 @@ bool DrawCallHasStreamingElementArray(const gl::Context *context, gl::DrawElemen
+         {
+             BufferD3D *bufferD3D                     = GetImplAs<BufferD3D>(elementArrayBuffer);
+             StaticIndexBufferInterface *staticBuffer = bufferD3D->getStaticIndexBuffer();
+-            return (staticBuffer->getBufferSize() == 0 || staticBuffer->getIndexType() != dstType);
++            return (staticBuffer->getBufferSize() == 0 ||
++                    !staticBuffer->matchesIndexData(srcType, dstType,
++                                                    glState.isPrimitiveRestartEnabled()));
+         }
+         default:
+             UNREACHABLE();
+diff --git a/src/tests/angle_end2end_tests_expectations.txt b/src/tests/angle_end2end_tests_expectations.txt
+index 261d60709f0285cb1266c48414746e236c74982f..5718e714b8daf528379abbc3fa433fde4ce9dba7 100644
+--- a/src/tests/angle_end2end_tests_expectations.txt
++++ b/src/tests/angle_end2end_tests_expectations.txt
+@@ -2606,6 +2606,7 @@
+ 42266907 WGPU : IndexBufferOffsetTest.DrawWithDifferentCountsSameOffset/* = SKIP
+ 42266907 WGPU : IndexBufferOffsetTest.DrawWithSameBufferButDifferentModes/* = SKIP
+ 42266907 WGPU : IndexBufferOffsetTest.DrawWithSameBufferButDifferentTypes/* = SKIP
++577894829 WGPU : IndexBufferOffsetTest.StaticToDynamicDifferentIndexTypes/* = SKIP
+ 42266907 WGPU : IndexBufferOffsetTest.UInt8Index/* = SKIP
+ 42266907 WGPU : IndexBufferOffsetTest.UInt8IndexSmallUpdates/* = SKIP
+ 42266907 WGPU : IndexedPointsTest* = SKIP
+diff --git a/src/tests/gl_tests/IndexBufferOffsetTest.cpp b/src/tests/gl_tests/IndexBufferOffsetTest.cpp
+index 9d98d81f977668b90614914e6eff3c03702626a0..4b4d985eb384546d6995b0476f003789e8b97346 100644
+--- a/src/tests/gl_tests/IndexBufferOffsetTest.cpp
++++ b/src/tests/gl_tests/IndexBufferOffsetTest.cpp
+@@ -613,6 +613,88 @@ TEST_P(IndexBufferOffsetTest, DrawWithDifferentCountsSameOffset)
+     EXPECT_GL_NO_ERROR();
+ }
+ 
++// Test that transitioning an element array buffer from GL_STATIC_DRAW to GL_DYNAMIC_DRAW
++// without an intervening draw does not leave a stale static index buffer that gets reused across
++// different index types (GL_UNSIGNED_SHORT followed by GL_UNSIGNED_BYTE).
++TEST_P(IndexBufferOffsetTest, StaticToDynamicDifferentIndexTypes)
++{
++    // 18-byte index buffer:
++    // - Offset 0 (3 GLushort): {0, 1, 2} (upper-left triangle)
++    // - Offset 6 (3 GLubyte):  {1, 2, 3} (lower-right triangle)
++    // - Offset 12 (3 GLushort, at 2 * 6): {0, 0, 0} (degenerate triangle)
++    const GLubyte indexData[18] = {
++        0, 0, 1, 0, 2, 0,  // bytes 0..5
++        1, 2, 3, 0, 0, 0,  // bytes 6..11
++        0, 0, 0, 0, 0, 0,  // bytes 12..17
++    };
++
++    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++
++    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indexData), nullptr, GL_STATIC_DRAW);
++    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indexData), indexData, GL_DYNAMIC_DRAW);
++
++    glUseProgram(mProgram);
++
++    glBindBuffer(GL_ARRAY_BUFFER, mVertexBuffer);
++    glVertexAttribPointer(mPositionAttributeLocation, 2, GL_FLOAT, GL_FALSE, 0, 0);
++    glEnableVertexAttribArray(mPositionAttributeLocation);
++
++    glUniform4f(mColorUniformLocation, 1.0f, 0.0f, 0.0f, 1.0f);
++    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, reinterpret_cast<const void *>(0));
++
++    glUniform4f(mColorUniformLocation, 0.0f, 1.0f, 0.0f, 1.0f);
++    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_BYTE, reinterpret_cast<const void *>(6));
++
++    // Check the upper-left triangle (red) and lower-right triangle (green).
++    EXPECT_PIXEL_COLOR_EQ(0, getWindowHeight() / 4, GLColor::red);
++    EXPECT_PIXEL_COLOR_EQ(getWindowWidth() - 1, getWindowHeight() - 1, GLColor::green);
++
++    EXPECT_GL_NO_ERROR();
++}
++
++// Test that toggling GL_PRIMITIVE_RESTART_FIXED_INDEX invalidates the cached static index buffer
++// for GL_UNSIGNED_BYTE indices so 0xFF is properly re-translated between 0xFFFF and 255.
++TEST_P(IndexBufferOffsetTestES3, StaticUInt8PrimitiveRestartToggle)
++{
++    std::vector<Vector2> vertices(256, Vector2(0.0f, 0.0f));
++    vertices[0]   = Vector2(-1.0f, -1.0f);
++    vertices[1]   = Vector2(-1.0f, 1.0f);
++    vertices[2]   = Vector2(1.0f, -1.0f);
++    vertices[255] = Vector2(1.0f, 1.0f);
++
++    GLBuffer vertexBuffer;
++    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
++    glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(Vector2), vertices.data(),
++                 GL_STATIC_DRAW);
++
++    const GLubyte indexData[] = {0, 1, 2, 1, 2, 255};
++    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indexData), indexData, GL_STATIC_DRAW);
++
++    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++
++    glUseProgram(mProgram);
++    glVertexAttribPointer(mPositionAttributeLocation, 2, GL_FLOAT, GL_FALSE, 0, 0);
++    glEnableVertexAttribArray(mPositionAttributeLocation);
++
++    // First draw with primitive restart enabled populates the static index buffer, translating
++    // 255 (0xFF) to 0xFFFF.
++    glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
++    glUniform4f(mColorUniformLocation, 1.0f, 0.0f, 0.0f, 1.0f);
++    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_BYTE, reinterpret_cast<const void *>(0));
++
++    // Second draw with primitive restart disabled must treat 255 as vertex index 255, not 0xFFFF.
++    glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
++    glUniform4f(mColorUniformLocation, 0.0f, 1.0f, 0.0f, 1.0f);
++    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_BYTE, reinterpret_cast<const void *>(3));
++
++    EXPECT_PIXEL_COLOR_EQ(0, getWindowHeight() / 4, GLColor::red);
++    EXPECT_PIXEL_COLOR_EQ(getWindowWidth() - 1, getWindowHeight() - 1, GLColor::green);
++
++    EXPECT_GL_NO_ERROR();
++}
++
+ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(IndexBufferOffsetTest,
+                                        ES3_VULKAN().disable(Feature::SupportsIndexTypeUint8));
+ 

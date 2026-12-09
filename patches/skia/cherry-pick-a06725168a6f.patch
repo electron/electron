@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Ludwig <michaelludwig@google.com>
+Date: Tue, 3 Nov 2026 14:58:31 -0500
+Subject: [ganesh] Disable HW blending for clear-as-draws on float textures
+
+Electron adaptation notes (43-x-y):
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8719211 (Roll Skia from 8c2937c32aa1 to 49ec2655bf51 (7 revisions)); this patch carries the rolled fix commit directly.
+
+diff --git a/src/gpu/ganesh/SurfaceFillContext.cpp b/src/gpu/ganesh/SurfaceFillContext.cpp
+index 32fc545f673ed0e57875a6231a1d77613b7fb75c..5de1b97159b0dd43ace3f9b7b5e0a12370e81296 100644
+--- a/src/gpu/ganesh/SurfaceFillContext.cpp
++++ b/src/gpu/ganesh/SurfaceFillContext.cpp
+@@ -145,15 +145,19 @@ OpsTask* SurfaceFillContext::replaceOpsTask() {
+     return fOpsTask.get();
+ }
+ 
+-void SurfaceFillContext::ClearToGrPaint(std::array<float, 4> color, GrPaint* paint) {
++void SurfaceFillContext::clearToGrPaint(std::array<float, 4> color, GrPaint* paint) {
+     paint->setColor4f({color[0], color[1], color[2], color[3]});
+-    if (color[3] == 1.f) {
+-        // Can just rely on the src-over blend mode to do the right thing.
+-        // This may improve batching.
++    GrColorFormatDesc formatDesc = GrGetColorTypeDesc(this->colorInfo().colorType());
++    if (color[3] == 1.f && formatDesc.encoding() != GrColorTypeEncoding::kFloat) {
++        // Can just rely on the src-over blend mode to do the right thing. This may improve batching
++        // but is only valid when the destination texture format has unorm data. Floating point
++        // data could be undefined and include non-finite values, at which point any HW blending
++        // will be corrupted.
+         paint->setPorterDuffXPFactory(SkBlendMode::kSrcOver);
+     } else {
+         // A clear overwrites the prior color, so even if it's transparent, it behaves as if it
+-        // were src blended
++        // were src blended. Since src blends disable HW blending, it will always safely overwrite
++        // non-finite values that were produced by a discard load op.
+         paint->setPorterDuffXPFactory(SkBlendMode::kSrc);
+     }
+ }
+@@ -252,7 +256,7 @@ void SurfaceFillContext::internalClear(const SkIRect* scissor,
+                        (scissorState.enabled() && this->caps()->performPartialClearsAsDraws());
+     if (clearAsDraw) {
+         GrPaint paint;
+-        ClearToGrPaint(color, &paint);
++        this->clearToGrPaint(color, &paint);
+         auto op = FillRectOp::MakeNonAARect(fContext, std::move(paint), SkMatrix::I(),
+                                             SkRect::Make(scissorState.rect()));
+         this->addDrawOp(std::move(op));
+diff --git a/src/gpu/ganesh/SurfaceFillContext.h b/src/gpu/ganesh/SurfaceFillContext.h
+index 5762add5c5a4475b083e9e41e7fd4b679daf33f7..af5239a2f82929084d43ccccd65c6e29f9094fef 100644
+--- a/src/gpu/ganesh/SurfaceFillContext.h
++++ b/src/gpu/ganesh/SurfaceFillContext.h
+@@ -144,7 +144,7 @@ protected:
+     /**
+      * Creates a constant color paint for a clear, using src-over if possible to improve batching.
+      */
+-    static void ClearToGrPaint(std::array<float, 4> color, GrPaint* paint);
++    void clearToGrPaint(std::array<float, 4> color, GrPaint* paint);
+ 
+     void addOp(GrOp::Owner);
+ 

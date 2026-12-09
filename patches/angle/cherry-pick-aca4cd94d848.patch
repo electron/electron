@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shahbaz Youssefi <syoussefi@chromium.org>
+Date: Mon, 26 Oct 2026 17:00:49 -0400
+Subject: Vulkan: Fix deferred clear vs D/S-clear-then-D-clear
+
+Electron adaptation notes (43-x-y):
+- src/libANGLE/renderer/vulkan/vk_helpers.cpp: in ImageHelper::flushSingleSubresourceStagedUpdates the branch uses the member update.matchesLayerRange(layer, layerCount, mLayerCount) instead of the upstream free function matchesLayerRange(update, levelGL, layer, layerCount); kept the branch's call and added the same foundClearAspects condition.
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8671921 (Roll ANGLE from 15d160ac4f94 to 8e1f66fd6676 (4 revisions)); this patch carries the rolled fix commit directly.
+
+diff --git a/src/libANGLE/renderer/vulkan/vk_helpers.cpp b/src/libANGLE/renderer/vulkan/vk_helpers.cpp
+index a01eb996b671d1e1a9b68b6f61568e439cac83bb..8590884afa3e679197c409c60f59371154dd0ce1 100644
+--- a/src/libANGLE/renderer/vulkan/vk_helpers.cpp
++++ b/src/libANGLE/renderer/vulkan/vk_helpers.cpp
+@@ -9984,6 +9984,7 @@ angle::Result ImageHelper::flushSingleSubresourceStagedUpdates(ContextVk *contex
+     if (deferredClears)
+     {
+         Optional<size_t> foundClear;
++        VkImageAspectFlags foundClearAspects = 0;
+ 
+         for (size_t updateIndex = 0; updateIndex < levelUpdates->size(); ++updateIndex)
+         {
+@@ -9993,10 +9994,17 @@ angle::Result ImageHelper::flushSingleSubresourceStagedUpdates(ContextVk *contex
+             {
+                 // On any data update or the clear does not match exact layer range, we'll need to
+                 // do a full upload.
++                //
++                // If there are multiple clears with mismatching aspect flags (for depth/stencil),
++                // also do a full upload.  If needed, this can be optimized in the future such that
++                // the |foundClear| for depth and stencil are tracked separately.  Currently, only
++                // obscure tests hit this scenario.
+                 const bool isClear = IsClearOfAllChannels(update.updateSource);
+-                if (isClear && update.matchesLayerRange(layer, layerCount, mLayerCount))
++                if (isClear && update.matchesLayerRange(layer, layerCount, mLayerCount) &&
++                    (!foundClear.valid() || update.data.clear.aspectFlags == foundClearAspects))
+                 {
+                     foundClear = updateIndex;
++                    foundClearAspects = update.data.clear.aspectFlags;
+                 }
+                 else
+                 {
+diff --git a/src/tests/gl_tests/RobustResourceInitTest.cpp b/src/tests/gl_tests/RobustResourceInitTest.cpp
+index a81fcf27e7fc3bd0fa71de9c1f294b0813a8a02b..d76f6be7532f4669b709ca78efaf288410d2fb2e 100644
+--- a/src/tests/gl_tests/RobustResourceInitTest.cpp
++++ b/src/tests/gl_tests/RobustResourceInitTest.cpp
+@@ -18,15 +18,14 @@
+ 
+ namespace angle
+ {
+-constexpr char kSimpleTextureVertexShader[] =
+-    "#version 300 es\n"
+-    "in vec4 position;\n"
+-    "out vec2 texcoord;\n"
+-    "void main()\n"
+-    "{\n"
+-    "    gl_Position = position;\n"
+-    "    texcoord = vec2(position.xy * 0.5 - 0.5);\n"
+-    "}";
++constexpr char kSimpleTextureVertexShader[] = R"(#version 300 es
++in vec4 position;
++out vec2 texcoord;
++void main()
++{
++    gl_Position = position;
++    texcoord = vec2(position.xy * 0.5 - 0.5);
++})";
+ 
+ void UncompressDXTBlock(int destX,
+                         int destY,
+@@ -4829,6 +4828,102 @@ TEST_P(RobustResourceInitTestES3, BlitDepthStencilAfterClearBuffer)
+     EXPECT_PIXEL_COLOR_EQ(kSize - 1, kSize - 1, GLColor::green);
+ }
+ 
++// Test that after clearing both depth and stencil, then invalidating depth (which may stage a
++// depth-only robust init clear), that the stencil clear value is retained.
++TEST_P(RobustResourceInitTestES3, ClearDepthStencilInvalidateDepth)
++{
++    ANGLE_SKIP_TEST_IF(!hasRobustSurfaceInit());
++
++    constexpr uint32_t kWidth  = 123;
++    constexpr uint32_t kHeight = 45;
++
++    GLRenderbuffer color;
++    glBindRenderbuffer(GL_RENDERBUFFER, color);
++    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, kWidth, kHeight);
++
++    GLRenderbuffer depthStencil;
++    glBindRenderbuffer(GL_RENDERBUFFER, depthStencil);
++    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, kWidth, kHeight);
++
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
++                              depthStencil);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    ASSERT_GL_NO_ERROR();
++
++    // Clear depth/stencil together, then invalidate only depth
++    glClearDepthf(0.99);
++    glClearStencil(0x6C);
++    glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
++
++    constexpr GLenum kInvalidateAttachment = GL_DEPTH_ATTACHMENT;
++    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &kInvalidateAttachment);
++
++    // Draw, making sure that depth is either robust-cleared (to 1.0) or invalidate is ignored, and
++    // stencil remains as 0x6C.
++    glEnable(GL_DEPTH_TEST);
++    glDepthFunc(GL_LESS);
++    glEnable(GL_STENCIL_TEST);
++    glStencilFunc(GL_EQUAL, 0x6C, 0xFF);
++    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
++
++    ANGLE_GL_PROGRAM(green, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
++    drawQuad(green, essl1_shaders::PositionAttrib(), 0.95f);
++    EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::green);
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test that after clearing both depth and stencil, then invalidating stencil (which may stage a
++// stencil-only robust init clear), that the depth clear value is retained.
++TEST_P(RobustResourceInitTestES3, ClearDepthStencilInvalidateStencil)
++{
++    ANGLE_SKIP_TEST_IF(!hasRobustSurfaceInit());
++
++    constexpr uint32_t kWidth  = 123;
++    constexpr uint32_t kHeight = 45;
++
++    GLRenderbuffer color;
++    glBindRenderbuffer(GL_RENDERBUFFER, color);
++    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, kWidth, kHeight);
++
++    GLRenderbuffer depthStencil;
++    glBindRenderbuffer(GL_RENDERBUFFER, depthStencil);
++    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, kWidth, kHeight);
++
++    GLFramebuffer fbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
++                              depthStencil);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    ASSERT_GL_NO_ERROR();
++
++    // Clear depth/stencil together, then invalidate only depth
++    glClearDepthf(0.35f);
++    glClearStencil(0x6C);
++    glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
++
++    constexpr GLenum kInvalidateAttachment = GL_STENCIL_ATTACHMENT;
++    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &kInvalidateAttachment);
++
++    // Draw, making sure that depth is 0.35, and stencil is either robust-cleared (to 0x00) or
++    // invalidate is ignored.
++    glEnable(GL_DEPTH_TEST);
++    glDepthFunc(GL_LESS);
++    glEnable(GL_STENCIL_TEST);
++    glStencilFunc(GL_EQUAL, 0x00, ~0x6C & 0xFF);
++    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
++
++    ANGLE_GL_PROGRAM(red, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
++    ANGLE_GL_PROGRAM(green, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
++    drawQuad(green, essl1_shaders::PositionAttrib(), 0.35f * 2 - 1 - 0.01);
++    drawQuad(red, essl1_shaders::PositionAttrib(), 0.35f * 2 - 1 + 0.01);
++    EXPECT_PIXEL_RECT_EQ(0, 0, kWidth, kHeight, GLColor::green);
++    ASSERT_GL_NO_ERROR();
++}
++
+ // Tests that binding an FBO to GL_READ_FRAMEBUFFER correctly triggers robust resource
+ // initialization on read-back (glReadPixels), even if it wasn't previously bound as
+ // GL_DRAW_FRAMEBUFFER.

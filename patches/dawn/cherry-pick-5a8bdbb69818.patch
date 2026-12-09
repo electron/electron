@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Harrison <rharrison@chromium.org>
+Date: Thu, 17 Sep 2026 15:58:01 -0700
+Subject: [tint] Add calling IR Validate at end of WgslToIR
+
+This insures that when converting WGSL to IR, if invalid IR is
+generated then the conversion is considered to have failed. This lays
+the foundation for removing duplicate checking logic from the resolver
+and generally moving checks to the validator.
+
+This CL specifically removes the array initialize elements count
+check that is superseded by the temporary storage size check.
+
+Fixes: 562321106
+
+Change-Id: Ib4db15a4be9fc0c89a4d66f3296c29cb4125afaa
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/342416
+Commit-Queue: Ryan Harrison <rharrison@chromium.org>
+Commit-Queue: dan sinclair <dsinclair@chromium.org>
+Auto-Submit: Ryan Harrison <rharrison@chromium.org>
+Reviewed-by: dan sinclair <dsinclair@chromium.org>
+
+Electron adaptation notes (43-x-y):
+- src/tint/lang/wgsl/reader/reader.cc: the IR validator on this branch lives
+  in src/tint/lang/core/ir/validator.h (no validator/ subdirectory) and has no
+  ErrorSource parameter (upstream 4b91cc4928 is not on this branch), so the
+  call is core::ir::Validate(ir.Get()); the validation performed is the same,
+  only the diagnostic source mapping differs (IR disassembly locations instead
+  of WGSL source locations).
+- src/tint/lang/wgsl/reader/BUILD.gn, BUILD.bazel, BUILD.cmake: dropped the
+  new deps on lang/core/ir/validator and lang/core/intrinsic; on this branch
+  the validator is part of the already-listed lang/core/ir target and its
+  header does not pull in lang/core/intrinsic.
+- src/tint/utils/internal_limits.h: this branch has no
+  kMaxNestDepthOfCompositeType (merge context only); kMaxArrayConstructorElements
+  removed as upstream.
+
+diff --git a/src/tint/lang/wgsl/reader/program_to_ir/program_to_ir_test.cc b/src/tint/lang/wgsl/reader/program_to_ir/program_to_ir_test.cc
+index c3739afedbfb3e62e54b6edc10fc033dd8d23329..b26a50fe26f2c0896a21574d9b0068ebd4aa0c98 100644
+--- a/src/tint/lang/wgsl/reader/program_to_ir/program_to_ir_test.cc
++++ b/src/tint/lang/wgsl/reader/program_to_ir/program_to_ir_test.cc
+@@ -25,6 +25,7 @@
+ // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++#include "gmock/gmock.h"
+ #include "src/tint/lang/core/constant/scalar.h"
+ #include "src/tint/lang/core/enums.h"
+ #include "src/tint/lang/core/fluent_types.h"
+@@ -1603,5 +1604,58 @@ fn bar() {
+ )");
+ }
+ 
++TEST_F(IR_FromProgramTest, Array_ExcessiveNumberOfElementsZeroConstructor) {
++    // array<i32, 40000u>();
++    auto* tc = Call<array<i32, 40000>>();
++    WrapInFunction(tc);
++
++    auto m = Build();
++    ASSERT_NE(m, Success);
++    EXPECT_EQ(m.Failure().reason,
++              R"(:3:42 error: let: result type size (160000) exceeds maximum allowed (65536)
++    %tint_symbol:array<i32, 40000> = let array<i32, 40000>(0i)
++                                         ^^^^^^^^^^^^^^^^^^^^^
++
++:2:3 note: in block
++  $B1: {
++  ^^^
++
++:3:42 error: let: operand size (160000) exceeds maximum allowed (65536)
++    %tint_symbol:array<i32, 40000> = let array<i32, 40000>(0i)
++                                         ^^^^^^^^^^^^^^^^^^^^^
++
++:2:3 note: in block
++  $B1: {
++  ^^^
++
++note: # Disassembly
++%test_function = @compute @workgroup_size(1u, 1u, 1u) func():void {
++  $B1: {
++    %tint_symbol:array<i32, 40000> = let array<i32, 40000>(0i)
++    ret
++  }
++}
++)");
++}
++
++TEST_F(IR_FromProgramTest, Array_ExcessiveNumberOfElementsExplicitConstructor) {
++    // array<i32, 40000u>(0i, 2i, 3i, ..., 39999i);
++    SetSource(Source::Location({12, 34}));
++    Vector<const ast::IntLiteralExpression*, 40000> elements;
++    for (uint32_t i = 0; i < 40000; i++) {
++        elements.Push(Expr(i32(i)));
++    }
++    auto* tc = Call<array<i32, 40000>>(std::move(elements));
++    WrapInFunction(tc);
++
++    auto m = Build();
++    ASSERT_NE(m, Success);
++    // Not performing full string matching, since the failure reason includes the full 40,000
++    // element constructor
++    EXPECT_THAT(m.Failure().reason,
++                testing::HasSubstr(
++                    ":3:42 error: let: result type size (160000) exceeds maximum allowed (65536)"));
++}
++
+ }  // namespace
+ }  // namespace tint::wgsl::reader
+diff --git a/src/tint/lang/wgsl/reader/reader.cc b/src/tint/lang/wgsl/reader/reader.cc
+index cbcbaaffd8e3e08d62be4339966376defb0bc21a..a639e090aca2b3ccf065bc265128c1055d323c0a 100644
+--- a/src/tint/lang/wgsl/reader/reader.cc
++++ b/src/tint/lang/wgsl/reader/reader.cc
+@@ -30,6 +30,7 @@
+ #include <limits>
+ #include <utility>
+ 
++#include "src/tint/lang/core/ir/validator.h"
+ #include "src/tint/lang/wgsl/ast/module.h"
+ #include "src/tint/lang/wgsl/ir/atomic_vec2u_to_from_u64.h"
+ #include "src/tint/lang/wgsl/reader/lower/lower.h"
+@@ -53,7 +54,11 @@ Program Parse(const Source::File* file, const Options& options) {
+ 
+ Result<core::ir::Module> WgslToIR(const Source::File* file, const Options& options) {
+     Program program = Parse(file, options);
+-    return ProgramToLoweredIR(program);
++    auto ir = ProgramToLoweredIR(program);
++    if (ir == Success) {
++        TINT_CHECK_RESULT(core::ir::Validate(ir.Get()));
++    }
++    return ir;
+ }
+ 
+ Result<core::ir::Module> ProgramToLoweredIR(const Program& program, const IROptions& options) {
+diff --git a/src/tint/lang/wgsl/resolver/validator.cc b/src/tint/lang/wgsl/resolver/validator.cc
+index d9c0b687ea1c863d16a8fe230a7210d39b989da9..74882a296bc74069b7e79c8fc0d57ddc940154b0 100644
+--- a/src/tint/lang/wgsl/resolver/validator.cc
++++ b/src/tint/lang/wgsl/resolver/validator.cc
+@@ -2646,14 +2646,6 @@ bool Validator::StructureInitializer(const ast::CallExpression* ctor,
+ bool Validator::ArrayConstructor(const ast::CallExpression* ctor,
+                                  const sem::Array* array_type) const {
+     auto& values = ctor->args;
+-    // TODO(562321106): Remove this check once IR validator is called as part of converting WGSL to
+-    // IR
+-    if (values.Length() > internal_limits::kMaxArrayConstructorElements) {
+-        AddError(ctor->target->source) << "array constructor has excessive number of elements (>"
+-                                       << internal_limits::kMaxArrayConstructorElements << ")";
+-        return false;
+-    }
+-
+     auto* elem_ty = array_type->ElemType();
+     for (auto* value : values) {
+         auto* value_ty = sem_.TypeOf(value)->UnwrapRef();
+diff --git a/src/tint/lang/wgsl/resolver/value_constructor_validation_test.cc b/src/tint/lang/wgsl/resolver/value_constructor_validation_test.cc
+index cc6f82f1d96504bdca9ebb445b731fdc17a5a3f9..ee16183c0b7b7dc56c26602c5ec9427b104a7f86 100644
+--- a/src/tint/lang/wgsl/resolver/value_constructor_validation_test.cc
++++ b/src/tint/lang/wgsl/resolver/value_constructor_validation_test.cc
+@@ -924,23 +924,6 @@ TEST_F(ResolverValueConstructorValidationTest, Array_TooManyElements) {
+               "found 5");
+ }
+ 
+-// TODO(562321106): Move this test to WgslToIR test once IR validator is called as part of
+-// converting WGSL to IR
+-TEST_F(ResolverValueConstructorValidationTest, Array_ExcessiveNumberOfElements) {
+-    // array<i32, 40000u>(0i, 2i, 3i, ..., 39999i);
+-    SetSource(Source::Location({12, 34}));
+-    Vector<const ast::IntLiteralExpression*, 40000> elements;
+-    for (uint32_t i = 0; i < 40000; i++) {
+-        elements.Push(Expr(i32(i)));
+-    }
+-    auto* tc = Call<array<i32, 40000>>(std::move(elements));
+-    WrapInFunction(tc);
+-
+-    EXPECT_FALSE(r()->Resolve());
+-    EXPECT_EQ(r()->error(),
+-              "12:34 error: array constructor has excessive number of elements (>32768)");
+-}
+-
+ TEST_F(ResolverValueConstructorValidationTest, Array_Runtime) {
+     // array<i32>(1i);
+     auto* tc = Call<array<i32>>(Source{{12, 34}}, Expr(1_i));
+diff --git a/src/tint/utils/internal_limits.h b/src/tint/utils/internal_limits.h
+index 4f02ef973ff964ac4922ad966b509422edea41b1..948d188b8b563e9780af48c47ec9245fc6832624 100644
+--- a/src/tint/utils/internal_limits.h
++++ b/src/tint/utils/internal_limits.h
+@@ -38,10 +38,6 @@
+ 
+ namespace tint::internal_limits {
+ 
+-// Limits the number of elements appearing in the constructor for an array
+-// TODO(562321106): Remove this limit once IR validator is called as part of converting WGSL to IR
+-constexpr size_t kMaxArrayConstructorElements = 32LL * 1024;
+-
+ // Limits the number of elements in an array type
+ constexpr int64_t kMaxArrayElementCount = 64LL * 1024;
+ 

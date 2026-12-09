@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julia Lavrova <jlavrova@google.com>
+Date: Mon, 23 Nov 2026 21:59:30 +0000
+Subject: [graphite] Skip readPixels on Protected in test
+
+DrawCoverageMaskClippedOutDropsScratchRead called canvas->readPixels()
+without checking context->supportsProtectedContent(), which fails on
+Protected Vulkan surfaces because asyncRescaleAndReadPixels rejects
+protected images.
+
+Snap the Recorder and assert a non-null Recording on Protected
+contexts instead, keeping flushTrackedDevices() and ~DrawContext()'s
+pending-scratch-read check active while skipping only CPU readback.
+
+Without the fix, DrawCoverageMaskClippedOutDropsScratchRead fails on
+Android_Graphite_Native_Vulkan_Protected Debug builders at readPixels.
+
+Tested:
+- Linux x86_64, Debug, Clang 22.1.0, Graphite Vulkan (Mesa Lavapipe):
+  dm --config grvk --src tests --match DrawAtlasGlyphTokenLifetime
+  DrawAtlasGlyphRetryKeepsDrawnClips
+  DrawCoverageMaskClippedOutDropsScratchRead (3/3 tests passed)
+Not tested: Android GalaxyS24 Protected Vulkan (trybot queued after upload)
+
+Bug: chromium:586074490
+Assisted-by: Gemini 4 Carbon (High)
+Change-Id: Iabd1d16205b857dbf884c18c6cbcf82c623138a1
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1438138
+Commit-Queue: Julia Lavrova <jlavrova@google.com>
+Reviewed-by: Nathan Sanchez <nathanasanchez@google.com>
+
+Electron adaptation notes (43-x-y):
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8854539 (Roll Skia from 18e5364b172e to a6e3b13dcb97 (6 revisions)); this patch carries the rolled fix commit directly.
+
+diff --git a/tests/graphite/GlyphAtlasTokenTest.cpp b/tests/graphite/GlyphAtlasTokenTest.cpp
+index b124be90e5a1a7693f96122befefd17af8224f08..7182d31a72127b1413417aee9ea9ca8f8deb5109 100644
+--- a/tests/graphite/GlyphAtlasTokenTest.cpp
++++ b/tests/graphite/GlyphAtlasTokenTest.cpp
+@@ -30,6 +30,7 @@
+ #include "include/gpu/graphite/Context.h"
+ #include "include/gpu/graphite/ContextOptions.h"
+ #include "include/gpu/graphite/Recorder.h"
++#include "include/gpu/graphite/Recording.h"
+ #include "include/gpu/graphite/Surface.h"
+ #include "include/private/SkTo.h"
+ #include "include/utils/SkCustomTypeface.h"
+@@ -324,6 +325,13 @@ DEF_GRAPHITE_TEST_FOR_CONTEXTS(DrawCoverageMaskClippedOutDropsScratchRead,
+             SkPathBuilder().moveTo(30, 30).lineTo(90, 30).lineTo(30, 90).close().detach();
+     canvas->drawPath(triangle, blurPaint);
+ 
++    if (context->supportsProtectedContent()) {
++        // Protected surfaces disallow CPU readback; snap to flush tracked devices instead
++        std::unique_ptr<Recording> recording = recorder->snap();
++        REPORTER_ASSERT(reporter, recording != nullptr);
++        return;
++    }
++
+     SkBitmap bitmap;
+     bitmap.allocPixels(info);
+     REPORTER_ASSERT(reporter, canvas->readPixels(bitmap, 0, 0));

@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Noam Rosenthal <nrosenthal@chromium.org>
+Date: Sun, 6 Dec 2026 22:30:39 -0800
+Subject: [M150-LTS][css] Snapshot cross-fade clients before notifying
+ ImageChanged
+
+When a cross-fade's underlying image fails (e.g. via window.stop()),
+CSSCrossfadeValue::ObserverProxy forwards ImageChanged to every client.
+A client <img> using the cross-fade as generated content then switches
+to fallback content, which creates its UA shadow root and synchronously
+detaches its children's layout objects. Those children are themselves
+clients of the same cross-fade, so CSSImageGeneratorValue::clients_ is
+modified while being iterated.
+
+Iterate over a snapshot of the clients instead, and skip clients that
+were removed during dispatch.
+
+Bug: 588924709
+Change-Id: I31806f1e7590f541dbbeeba9b1ac9d6307e59006
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8851328
+Commit-Queue: Noam Rosenthal <nrosenthal@google.com>
+Reviewed-by: Munira Tursunova <moonira@google.com>
+Cr-Commit-Position: refs/heads/main@{#1756841}
+(cherry picked from commit ef49c6daa9380a114a2eba98c1b09c365912b5a6)
+
+diff --git a/third_party/blink/renderer/core/css/css_crossfade_value.cc b/third_party/blink/renderer/core/css/css_crossfade_value.cc
+index 6e44157261ae606bd0d82221b3236e472213b169..b8489ab901b26d522f189a90215065684417bfe7 100644
+--- a/third_party/blink/renderer/core/css/css_crossfade_value.cc
++++ b/third_party/blink/renderer/core/css/css_crossfade_value.cc
+@@ -27,6 +27,7 @@
+ 
+ #include "third_party/blink/renderer/core/css/resolver/style_resolver_state.h"
+ #include "third_party/blink/renderer/core/loader/resource/image_resource_observer.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+ 
+ namespace blink {
+@@ -106,9 +107,13 @@ class CSSCrossfadeValue::ObserverProxy final
+ 
+   void ImageChanged(ImageResourceContent*,
+                     CanDeferInvalidation defer) override {
+-    for (const ImageResourceObserver* const_observer : Clients().Keys()) {
+-      auto* observer = const_cast<ImageResourceObserver*>(const_observer);
+-      observer->ImageChanged(static_cast<WrappedImagePtr>(owner_), defer);
++    HeapVector<Member<const ImageResourceObserver>> observers(Clients().Keys());
++    for (const ImageResourceObserver* observer : observers) {
++      if (!Clients().Contains(observer)) {
++        continue;
++      }
++      const_cast<ImageResourceObserver*>(observer)->ImageChanged(
++          static_cast<WrappedImagePtr>(owner_), defer);
+     }
+   }
+ 
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-images/cross-fade-target-detach-movebefore-crash.html b/third_party/blink/web_tests/external/wpt/css/css-images/cross-fade-target-detach-movebefore-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f7b1c4c5832c0930148526f6673934d690ef4d0
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-images/cross-fade-target-detach-movebefore-crash.html
+@@ -0,0 +1,51 @@
++<!DOCTYPE html>
++<html class="test-wait">
++<head>
++  <title>CSS Images Test: Aborting cross-fade image with moveBefore children inside fallback img does not crash</title>
++  <link rel="help" href="https://drafts.csswg.org/css-images-4/#cross-fade-function">
++  <style>
++    .cf {
++      content: -webkit-cross-fade(url("/images/green.png?pipe=trickle(d5)"), none, 50%);
++    }
++  </style>
++</head>
++<body>
++  <div id="root"></div>
++  <script>
++    // Start the slow image fetch after the load event so that it does not
++    // block load (window.stop() would otherwise suppress the load event).
++    window.addEventListener('load', () => {
++      const root = document.getElementById('root');
++      const validGif =
++          'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
++      for (let i = 0; i < 4; ++i) {
++        const img = document.createElement('img');
++        img.className = 'cf';
++        img.src = validGif;
++        img.alt = 'fallback';
++        root.appendChild(img);
++        for (let j = 0; j < 28; ++j) {
++          const span = document.createElement('span');
++          span.className = 'cf';
++          root.appendChild(span);
++        }
++      }
++
++      requestAnimationFrame(() => {
++        requestAnimationFrame(() => {
++          const imgs = Array.from(document.querySelectorAll('img.cf'));
++          const spans = Array.from(document.querySelectorAll('span.cf'));
++          for (let i = 0; i < imgs.length; ++i) {
++            for (let j = 0; j < 28; ++j) {
++              imgs[i].moveBefore(spans[i * 28 + j], null);
++            }
++          }
++          window.stop();
++          document.body.offsetTop;
++          document.documentElement.classList.remove('test-wait');
++        });
++      });
++    });
++  </script>
++</body>
++</html>
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-images/cross-fade-target-detach-slot-crash.html b/third_party/blink/web_tests/external/wpt/css/css-images/cross-fade-target-detach-slot-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..2b98eee3b504c4fc11653439aee19e53f82bbd49
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-images/cross-fade-target-detach-slot-crash.html
+@@ -0,0 +1,62 @@
++<!DOCTYPE html>
++<html class="test-wait">
++<head>
++  <title>CSS Images Test: Aborting cross-fade image with slot-assigned children inside fallback img does not crash</title>
++  <link rel="help" href="https://drafts.csswg.org/css-images-4/#cross-fade-function">
++  <style>
++    .cf, .host::part(cf) {
++      content: -webkit-cross-fade(url("/images/green.png?pipe=trickle(d5)"), none, 50%);
++    }
++  </style>
++</head>
++<body>
++  <div id="root"></div>
++  <script>
++    // Start the slow image fetch after the load event so that it does not
++    // block load (window.stop() would otherwise suppress the load event).
++    window.addEventListener('load', () => {
++      const root = document.getElementById('root');
++      const validGif =
++          'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
++      for (let i = 0; i < 4; ++i) {
++        const host = document.createElement('div');
++        host.className = 'host';
++        const sr = host.attachShadow({mode: 'open'});
++        const s1 = document.createElement('slot');
++        s1.id = 's1';
++        sr.appendChild(s1);
++        const img = document.createElement('img');
++        img.setAttribute('part', 'cf');
++        img.src = validGif;
++        img.alt = 'fallback';
++        const s2 = document.createElement('slot');
++        s2.id = 's2';
++        img.appendChild(s2);
++        sr.appendChild(img);
++        for (let j = 0; j < 28; ++j) {
++          const span = document.createElement('span');
++          span.className = 'cf';
++          host.appendChild(span);
++        }
++        root.appendChild(host);
++      }
++
++      requestAnimationFrame(() => {
++        requestAnimationFrame(() => {
++          for (const host of document.querySelectorAll('.host')) {
++            const sr = host.shadowRoot;
++            const s1 = sr.getElementById('s1');
++            const s2 = sr.getElementById('s2');
++            s1.name = 'unused';
++            s2.assignedNodes();
++            s1.remove();
++          }
++          window.stop();
++          document.body.offsetTop;
++          document.documentElement.classList.remove('test-wait');
++        });
++      });
++    });
++  </script>
++</body>
++</html>

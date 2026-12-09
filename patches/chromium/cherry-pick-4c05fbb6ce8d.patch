@@ -1,0 +1,480 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ken Russell <kbr@chromium.org>
+Date: Tue, 10 Nov 2026 20:52:56 -0800
+Subject: [WebGL] Dispose DrawingBuffer in pre-finalizer
+
+DrawingBuffer is off-heap and ref-counted by cc::TextureLayer while
+holding an untraced client_ pointer to the Oilpan-managed
+WebGLRenderingContextBase. When a WebGL canvas leaves the DOM in a frame
+that ends before paint, cc::LayerTreeHost retains the cc::TextureLayer
+after the context becomes unreachable. Previously,
+WebGLRenderingContextBase::Dispose() deferred DrawingBuffer teardown
+until ~WebGLRenderingContextBase() during incremental sweeping, allowing
+cc::TextureLayer::Update() to call
+DrawingBuffer::PrepareTransferableResource() and dereference client_
+after Oilpan poisoned the dead context.
+
+Perform context teardown, DrawingBuffer::BeginDestruction(), and evicted
+context restoration in WebGLRenderingContextBase::Dispose() during
+Oilpan pre-finalization so DrawingBuffer clears client_ and detaches its
+cc::TextureLayer via ClearClient() before sweeping begins. Because pre-
+finalizers run under DisallowGarbageCollectionScope (including during
+worker thread termination after thread-local Persistents are cleared),
+look up the active and evicted context sets via TryActiveContexts() and
+TryForciblyEvictedContexts() to avoid allocating new Oilpan collection
+holders during teardown.
+
+Co-authored with Gemini.
+
+Fixed: 583036777
+Test: blink_unittests, blink_platform_unittests
+Change-Id: Ie66ef0e880265679d78ba8694c9a41123043d043
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8786850
+Commit-Queue: Kenneth Russell <kbr@chromium.org>
+Auto-Submit: Kenneth Russell <kbr@chromium.org>
+Commit-Queue: Zhenyao Mo <zmo@chromium.org>
+Reviewed-by: Zhenyao Mo <zmo@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1741428}
+
+Electron adaptation notes (43-x-y):
+- Depends on 'Protect against illegal layer modification during WillCommit' (crrev.com/c/8641078), picked immediately before this change, for LayerTreeHost::ScheduleLayerForPostCommitDisposal() and the WillCommit-aware TextureLayer::ClearClient() used by DrawingBuffer::ClearCcLayer().
+- modules/webgl/BUILD.gn, modules/webgl/DEPS, modules/webgl/webgl_rendering_context_base_test.cc: the test file (and its unit_tests target / test-only include rules) does not exist on this branch; those hunks were dropped. All code hunks in webgl_object.h, webgl_rendering_context_base.{cc,h} and drawing_buffer.{cc,h} applied as upstream.
+- platform/graphics/gpu/drawing_buffer_test.cc: conflict was context drift from unrelated tests absent here; upstream's two includes and the new BeginDestructionDetachesCcLayerClient test were kept.
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_object.h b/third_party/blink/renderer/modules/webgl/webgl_object.h
+index 97caa90e34288911b1a827e60c2569544d2b8f69..399ea914fbc2b28e0baf7288d50e490bc63f474b 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_object.h
++++ b/third_party/blink/renderer/modules/webgl/webgl_object.h
+@@ -54,10 +54,12 @@ GLuint ObjectNonZero(const T* object) {
+ class WebGLObject : public ScriptWrappable {
+   DEFINE_WRAPPERTYPEINFO();
+ 
+-  // WebGLObjects are pre-finalized, and the WebGLRenderingContextBase
+-  // is specifically not. This is done in order to allow WebGLObjects to
+-  // refer back to their owning context in their destructor to delete their
+-  // resources if they are GC'd before the context is.
++  // WebGLObjects are pre-finalized so they can refer back to their owning
++  // context to delete their GL resources if they are GC'd before the context
++  // is. When both die in the same GC cycle, WebGLObjects created after the
++  // context have their pre-finalizers invoked first (LIFO), and DeleteObject()
++  // also checks GetContextGeneration() in case the context was already lost or
++  // disposed.
+   USING_PRE_FINALIZER(WebGLObject, Dispose);
+ 
+  public:
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index ceb4c3f606e9f0d6a184396cdf5eed4aed7f7b6e..b452a8c22925c1062c526138c844c74f4729d060 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -332,7 +332,7 @@ base::Lock& WebGLContextLimitLock() {
+ 
+ using WebGLRenderingContextBaseSet =
+     HeapHashSet<WeakMember<WebGLRenderingContextBase>>;
+-WebGLRenderingContextBaseSet& ActiveContexts() {
++WebGLRenderingContextBaseSet* TryActiveContexts(bool create_if_absent = false) {
+   using WebGLRenderingContextBaseSetHolder =
+       DisallowNewWrapper<WebGLRenderingContextBaseSet>;
+   DEFINE_THREAD_SAFE_STATIC_LOCAL(
+@@ -341,16 +341,24 @@ WebGLRenderingContextBaseSet& ActiveContexts() {
+   Persistent<WebGLRenderingContextBaseSetHolder>& active_contexts_persistent =
+       *active_contexts;
+   if (!active_contexts_persistent) {
++    if (!create_if_absent) {
++      return nullptr;
++    }
+     active_contexts_persistent =
+         MakeGarbageCollected<WebGLRenderingContextBaseSetHolder>();
+     LEAK_SANITIZER_IGNORE_OBJECT(&active_contexts_persistent);
+   }
+-  return active_contexts_persistent->Value();
++  return &active_contexts_persistent->Value();
++}
++
++WebGLRenderingContextBaseSet& ActiveContexts() {
++  return *TryActiveContexts(/*create_if_absent=*/true);
+ }
+ 
+ using WebGLRenderingContextBaseMap =
+     HeapHashMap<WeakMember<WebGLRenderingContextBase>, int>;
+-WebGLRenderingContextBaseMap& ForciblyEvictedContexts() {
++WebGLRenderingContextBaseMap* TryForciblyEvictedContexts(
++    bool create_if_absent = false) {
+   using WebGLRenderingContextBaseMapHolder =
+       DisallowNewWrapper<WebGLRenderingContextBaseMap>;
+   DEFINE_THREAD_SAFE_STATIC_LOCAL(
+@@ -358,11 +366,18 @@ WebGLRenderingContextBaseMap& ForciblyEvictedContexts() {
+       ());
+   Persistent<WebGLRenderingContextBaseMapHolder>& holder_persistent = *holder;
+   if (!holder_persistent) {
++    if (!create_if_absent) {
++      return nullptr;
++    }
+     holder_persistent =
+         MakeGarbageCollected<WebGLRenderingContextBaseMapHolder>();
+     LEAK_SANITIZER_IGNORE_OBJECT(&holder_persistent);
+   }
+-  return holder_persistent->Value();
++  return &holder_persistent->Value();
++}
++
++WebGLRenderingContextBaseMap& ForciblyEvictedContexts() {
++  return *TryForciblyEvictedContexts(/*create_if_absent=*/true);
+ }
+ 
+ }  // namespace
+@@ -460,12 +475,14 @@ void WebGLRenderingContextBase::ForciblyLoseOldestContext(
+ }
+ 
+ WebGLRenderingContextBase* WebGLRenderingContextBase::OldestContext() {
+-  if (ActiveContexts().empty())
++  auto* active_contexts = TryActiveContexts();
++  if (!active_contexts || active_contexts->empty()) {
+     return nullptr;
++  }
+ 
+-  WebGLRenderingContextBase* candidate = *(ActiveContexts().begin());
++  WebGLRenderingContextBase* candidate = *(active_contexts->begin());
+   DCHECK(!candidate->isContextLost());
+-  for (WebGLRenderingContextBase* context : ActiveContexts()) {
++  for (WebGLRenderingContextBase* context : *active_contexts) {
+     DCHECK(!context->isContextLost());
+     if (context->ContextGL()->GetLastFlushIdCHROMIUM() <
+         candidate->ContextGL()->GetLastFlushIdCHROMIUM()) {
+@@ -477,15 +494,17 @@ WebGLRenderingContextBase* WebGLRenderingContextBase::OldestContext() {
+ }
+ 
+ WebGLRenderingContextBase* WebGLRenderingContextBase::OldestEvictedContext() {
+-  if (ForciblyEvictedContexts().empty())
++  auto* evicted_contexts = TryForciblyEvictedContexts();
++  if (!evicted_contexts || evicted_contexts->empty()) {
+     return nullptr;
++  }
+ 
+   WebGLRenderingContextBase* candidate = nullptr;
+   int generation = -1;
+-  for (WebGLRenderingContextBase* context : ForciblyEvictedContexts().Keys()) {
+-    if (!candidate || ForciblyEvictedContexts().at(context) < generation) {
+-      candidate = context;
+-      generation = ForciblyEvictedContexts().at(context);
++  for (const auto& entry : *evicted_contexts) {
++    if (!candidate || entry.value < generation) {
++      candidate = entry.key.Get();
++      generation = entry.value;
+     }
+   }
+ 
+@@ -505,12 +524,15 @@ void WebGLRenderingContextBase::ActivateContext(
+   }
+ 
+   DCHECK(!context->isContextLost());
++  context->was_activated_ = true;
+   ActiveContexts().insert(context);
+ }
+ 
+ void WebGLRenderingContextBase::DeactivateContext(
+     WebGLRenderingContextBase* context) {
+-  ActiveContexts().erase(context);
++  if (auto* active_contexts = TryActiveContexts()) {
++    active_contexts->erase(context);
++  }
+ }
+ 
+ void WebGLRenderingContextBase::AddToEvictedList(
+@@ -521,23 +543,31 @@ void WebGLRenderingContextBase::AddToEvictedList(
+ 
+ void WebGLRenderingContextBase::RemoveFromEvictedList(
+     WebGLRenderingContextBase* context) {
+-  ForciblyEvictedContexts().erase(context);
++  if (auto* evicted_contexts = TryForciblyEvictedContexts()) {
++    evicted_contexts->erase(context);
++  }
+ }
+ 
+ void WebGLRenderingContextBase::RestoreEvictedContext(
+     WebGLRenderingContextBase* context) {
++  auto* evicted_contexts = TryForciblyEvictedContexts();
++  auto* active_contexts = TryActiveContexts();
+   // These two sets keep weak references to their contexts;
+-  // verify that the GC already removed the |context| entries.
+-  DCHECK(!ForciblyEvictedContexts().Contains(context));
+-  DCHECK(!ActiveContexts().Contains(context));
++  // verify that GC or Dispose() already removed the |context| entries.
++  DCHECK(!evicted_contexts || !evicted_contexts->Contains(context));
++  DCHECK(!active_contexts || !active_contexts->Contains(context));
++  if (!evicted_contexts || evicted_contexts->empty()) {
++    return;
++  }
+ 
+   unsigned max_gl_contexts = CurrentMaxGLContexts();
+   // Try to re-enable the oldest inactive contexts.
+-  while (ActiveContexts().size() < max_gl_contexts &&
+-         ForciblyEvictedContexts().size()) {
++  while (((active_contexts ? active_contexts->size() : 0u) < max_gl_contexts) &&
++         !evicted_contexts->empty()) {
+     WebGLRenderingContextBase* evicted_context = OldestEvictedContext();
+-    if (!evicted_context->restore_allowed_) {
+-      ForciblyEvictedContexts().erase(evicted_context);
++    if (!evicted_context->isContextLost() ||
++        !evicted_context->restore_allowed_ || !evicted_context->Host()) {
++      evicted_contexts->erase(evicted_context);
+       continue;
+     }
+ 
+@@ -547,7 +577,7 @@ void WebGLRenderingContextBase::RestoreEvictedContext(
+ 
+     // If there's room in the pixel budget for this context, restore it.
+     if (!desired_size.IsEmpty()) {
+-      ForciblyEvictedContexts().erase(evicted_context);
++      evicted_contexts->erase(evicted_context);
+       evicted_context->ForceRestoreContext();
+     }
+     break;
+@@ -1613,31 +1643,13 @@ unsigned WebGLRenderingContextBase::GetWebGLVersion(
+ }
+ 
+ WebGLRenderingContextBase::~WebGLRenderingContextBase() {
+-  // It's forbidden to refer to other GC'd objects in a GC'd object's
+-  // destructor. It's useful for DrawingBuffer to guarantee that it
+-  // calls its DrawingBufferClient during its own destruction, but if
+-  // the WebGL context is also being destroyed, then it's essential
+-  // that the DrawingBufferClient methods not try to touch other
+-  // objects like WebGLTextures that were previously hooked into the
+-  // context state.
++  // Dispose() normally tears down the underlying context and triggers evicted
++  // context restoration during Oilpan pre-finalization before sweeping begins
++  // (touching other GC'd objects in a destructor is forbidden). Keep an
++  // idempotent off-heap fallback here in case an object is destroyed without
++  // Dispose().
+   destruction_in_progress_ = true;
+-
+-  // Now that the context and context group no longer hold on to the
+-  // objects they create, and now that the objects are eagerly finalized
+-  // rather than the context, there is very little useful work that this
+-  // destructor can do, since it's not allowed to touch other on-heap
+-  // objects. All it can do is destroy its underlying context, which, if
+-  // there are no other contexts in the same share group, will cause all of
+-  // the underlying graphics resources to be deleted. (Currently, it's
+-  // always the case that there are no other contexts in the same share
+-  // group -- resource sharing between WebGL contexts is not yet
+-  // implemented, and due to its complex semantics, it's doubtful that it
+-  // ever will be.)
+   DestroyContext();
+-
+-  // Now that this context is destroyed, see if there's a
+-  // previously-evicted one that should be restored.
+-  RestoreEvictedContext(this);
+ }
+ 
+ HTMLCanvasElement* WebGLRenderingContextBase::canvas() const {
+@@ -1759,6 +1771,32 @@ bool WebGLRenderingContextBase::PushFrame() {
+ 
+ void WebGLRenderingContextBase::Dispose() {
+   TRACE_EVENT("gpu", __PRETTY_FUNCTION__);
++  if (!destruction_in_progress_) {
++    // Tear down the DrawingBuffer and detach its cc::TextureLayer during Oilpan
++    // pre-finalization before sweeping begins, while avoiding access to dead
++    // on-heap WebGL child objects.
++    destruction_in_progress_ = true;
++    if (!isContextLost()) {
++      context_lost_mode_ = kCanvasDisposed;
++    }
++    restore_allowed_ = false;
++    auto_recovery_method_ = kManual;
++    dispatch_context_lost_event_timer_.Stop();
++    restore_timer_.Stop();
++    DeactivateContext(this);
++    RemoveFromEvictedList(this);
++    DestroyContext();
++    // Only restore an evicted context if this context was previously activated
++    // by ActivateContext(). If CreateDrawingBuffer() fails in the constructor,
++    // WebGLContextFactory::CreateInternal() immediately calls Dispose() before
++    // InitializeNewContext() and ActivateContext() are reached; such a context
++    // never occupied a slot in ActiveContexts() and should not trigger
++    // restoration of a previously evicted context.
++    if (was_activated_) {
++      RestoreEvictedContext(this);
++    }
++  }
++
+   base::trace_event::MemoryDumpManager::GetInstance()->UnregisterDumpProvider(
+       this);
+   resource_provider_.reset();
+@@ -7685,7 +7723,9 @@ void WebGLRenderingContextBase::ForceRestoreContext() {
+ }
+ 
+ cc::Layer* WebGLRenderingContextBase::CcLayer() const {
+-  return isContextLost() ? nullptr : GetDrawingBuffer()->CcLayer();
++  return (isContextLost() || !GetDrawingBuffer())
++             ? nullptr
++             : GetDrawingBuffer()->CcLayer();
+ }
+ 
+ void WebGLRenderingContextBase::SetHdrMetadata(
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
+index c31775d6cf76cc6521c343fbf84fab3f171c9bd5..819d5bbd45b8b0fe425d15c6fbedaee16aeb462c 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
+@@ -846,6 +846,10 @@ class MODULES_EXPORT WebGLRenderingContextBase
+   HeapTaskRunnerTimer<WebGLRenderingContextBase> restore_timer_;
+ 
+   bool destruction_in_progress_ = false;
++  // Tracks whether ActivateContext() was ever called for this context, so
++  // Dispose() does not restore an evicted context when disposing an
++  // uninitialized context whose initial CreateDrawingBuffer() failed.
++  bool was_activated_ = false;
+   bool marked_canvas_dirty_;
+   // For performance reasons we must separately track whether we've
+   // copied WebGL's drawing buffer to the canvas's backing store, for
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
+index ce88bf25fb5a714cf7225803a0ecaa2b4bde908f..80a20470dd9379b036365d996b1068b23a569986 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
+@@ -47,6 +47,7 @@
+ #include "base/trace_event/process_memory_dump.h"
+ #include "build/build_config.h"
+ #include "cc/layers/texture_layer.h"
++#include "cc/trees/layer_tree_host.h"
+ #include "components/viz/common/resources/shared_image_format.h"
+ #include "components/viz/common/resources/shared_image_format_utils.h"
+ #include "components/viz/common/resources/transferable_resource.h"
+@@ -391,8 +392,9 @@ void DrawingBuffer::SetHdrMetadata(const gfx::HDRMetadata& hdr_metadata) {
+ }
+ 
+ bool DrawingBuffer::RequiresAlphaChannelToBePreserved() {
+-  return client_->DrawingBufferClientIsBoundForDraw() &&
+-         DefaultBufferRequiresAlphaChannelToBePreserved();
++  return client_ && !destruction_in_progress_ &&
++         DefaultBufferRequiresAlphaChannelToBePreserved() &&
++         client_->DrawingBufferClientIsBoundForDraw();
+ }
+ 
+ bool DrawingBuffer::DefaultBufferRequiresAlphaChannelToBePreserved() {
+@@ -1333,6 +1335,9 @@ void DrawingBuffer::OnMemoryDump(
+ }
+ 
+ cc::Layer* DrawingBuffer::CcLayer() {
++  if (destruction_in_progress_) {
++    return nullptr;
++  }
+   if (!layer_) {
+     layer_ = cc::TextureLayer::Create(this);
+     if (client_) {
+@@ -1350,8 +1355,14 @@ cc::Layer* DrawingBuffer::CcLayer() {
+ }
+ 
+ void DrawingBuffer::ClearCcLayer() {
+-  if (layer_)
+-    layer_->ClearTexture();
++  if (layer_) {
++    if (auto* host = layer_->layer_tree_host();
++        host && host->in_will_commit()) {
++      host->ScheduleLayerForPostCommitDisposal(layer_);
++    }
++    layer_->ClearClient();
++    layer_ = nullptr;
++  }
+ 
+   gl_->Flush();
+ }
+@@ -1359,6 +1370,7 @@ void DrawingBuffer::ClearCcLayer() {
+ void DrawingBuffer::BeginDestruction() {
+   DCHECK(!destruction_in_progress_);
+   destruction_in_progress_ = true;
++  client_ = nullptr;
+ 
+   ClearCcLayer();
+   recycled_color_buffer_queue_.clear();
+@@ -1390,8 +1402,6 @@ void DrawingBuffer::BeginDestruction() {
+   depth_stencil_buffer_ = 0;
+   multisample_fbo_ = 0;
+   fbo_ = 0;
+-
+-  client_ = nullptr;
+ }
+ 
+ bool DrawingBuffer::ReallocateDefaultFramebuffer(const gfx::Size& size,
+@@ -1849,13 +1859,16 @@ bool DrawingBuffer::ReallocateMultisampleRenderbuffer(const gfx::Size& size) {
+ void DrawingBuffer::RestoreFramebufferBindings() {
+   // Can be called with ScopedDrawingBufferBinder on the stack after
+   // context loss. Null checking client_ is insufficient.
+-  if (destruction_in_progress_) {
++  if (!client_ || destruction_in_progress_) {
+     return;
+   }
+   client_->DrawingBufferClientRestoreFramebufferBinding();
+ }
+ 
+ void DrawingBuffer::RestoreAllState() {
++  if (!client_ || destruction_in_progress_) {
++    return;
++  }
+   client_->DrawingBufferClientRestoreScissorTest();
+   client_->DrawingBufferClientRestoreMaskAndClearValues();
+   client_->DrawingBufferClientRestorePixelPackParameters();
+@@ -2264,7 +2277,7 @@ DrawingBuffer::ScopedStateRestorer::ScopedStateRestorer(
+   drawing_buffer_->state_restorer_ = this;
+ 
+   Client* client = drawing_buffer_->client_;
+-  if (!client) {
++  if (!client || drawing_buffer_->destruction_in_progress_) {
+     return;
+   }
+   client->DrawingBufferClientInterruptPixelLocalStorage();
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.h b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.h
+index 4aafc1bf64a068492b42b0b50e460288fc69d8f6..cb9e17fb361a30abe5ddf762d14f7982a0b55df8 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.h
++++ b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.h
+@@ -236,6 +236,8 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
+   // operations.
+   void SetDrawBuffer(GLenum draw_buffer);
+ 
++  // Returns the compositing layer for this buffer, or nullptr once
++  // BeginDestruction() has started.
+   cc::Layer* CcLayer();
+ 
+   gpu::gles2::GLES2Interface* ContextGL();
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer_test.cc b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer_test.cc
+index 4553eb9d2f12dae65f10cce9855b24bf409324e2..976626667845bbe0b217ab9a7c61c68d53f1b920 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer_test.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer_test.cc
+@@ -36,6 +36,7 @@
+ #include "base/compiler_specific.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/test/task_environment.h"
++#include "cc/layers/layer.h"
+ #include "components/viz/common/resources/release_callback.h"
+ #include "components/viz/common/resources/transferable_resource.h"
+ #include "components/viz/test/test_context_provider.h"
+@@ -49,6 +50,7 @@
+ #include "third_party/blink/renderer/platform/graphics/test/gpu_compositing_test_platform.h"
+ #include "third_party/blink/renderer/platform/graphics/test/gpu_test_utils.h"
+ #include "third_party/blink/renderer/platform/graphics/test/test_webgraphics_shared_image_interface_provider.h"
++#include "third_party/blink/renderer/platform/testing/layer_tree_host_embedder.h"
+ #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+ #include "ui/gl/gpu_preference.h"
+ #include "v8/include/v8.h"
+@@ -762,4 +764,24 @@ TEST_F(
+   testing::Mock::VerifyAndClearExpectations(gl_);
+ }
+ 
++TEST_F(DrawingBufferTest, BeginDestructionDetachesCcLayerClient) {
++  LayerTreeHostEmbedder layer_tree;
++  scoped_refptr<cc::Layer> layer = drawing_buffer_->CcLayer();
++  ASSERT_NE(layer, nullptr);
++  layer_tree.layer_tree_host()->SetRootLayer(layer);
++
++  EXPECT_TRUE(layer->draws_content());
++  EXPECT_TRUE(layer->Update());
++
++  // Mark dirty again, then begin destruction while holding `drawing_buffer_`
++  // alive via `scoped_refptr`. The layer must immediately detach its client.
++  EXPECT_TRUE(drawing_buffer_->MarkContentsChanged());
++  drawing_buffer_->BeginDestruction();
++
++  EXPECT_EQ(nullptr, drawing_buffer_->client());
++  EXPECT_EQ(nullptr, drawing_buffer_->CcLayer());
++  EXPECT_FALSE(layer->draws_content());
++  EXPECT_FALSE(layer->Update());
++}
++
+ }  // namespace blink

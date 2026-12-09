@@ -1,0 +1,373 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kent Tamura <tkent@chromium.org>
+Date: Thu, 29 Oct 2026 19:03:41 -0700
+Subject: layout: Make ExclusionSpace copy-on-write
+
+Share `ExclusionSpaceInternal` across copied `ExclusionSpace` instances
+instead of allocating a new `ExclusionSpaceInternal` on every copy, and
+clone `ExclusionSpaceInternal` lazily via `EnsureWritable()` only when
+mutating a shared instance. Guard the new behavior behind the
+`ExclusionSpaceCopyOnWrite` Blink runtime flag (enabled by default).
+
+Copying `HeapVector<InlineItemResult>` runs element copy construction
+inside `VectorTypeOperations::UninitializedTransform()` after emitting
+the backing write barrier upfront and before running the deferred
+element write barrier `NotifyNewElements()`. Because `ExclusionSpace`'s
+copy constructor allocated on the Oilpan heap, cppgc allocation
+safepoints inside that loop could trace the destination backing and
+subsequently finalize incremental marking, sweeping newly allocated
+`ExclusionSpaceInternal` objects before the deferred barrier ran. Making
+`ExclusionSpace` copies non-allocating eliminates the Oilpan allocation
+safepoint during `InlineItemResult` copies and also avoids redundant
+allocations across layout.
+
+Bug: 578672563
+Change-Id: Ic0f4e49fc98d15cf0c97b05c10c423a8ed633ea6
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8667442
+Commit-Queue: Kent Tamura <tkent@chromium.org>
+Reviewed-by: Koji Ishii <kojii@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1731038}
+
+Electron adaptation notes (43-x-y):
+- core/layout/exclusions/exclusion_space_test.cc: include block conflicted (test-only, context drift); upstream's three includes were kept and the new tests retained unchanged. All source hunks merged cleanly.
+
+diff --git a/third_party/blink/renderer/core/layout/exclusions/exclusion_space.cc b/third_party/blink/renderer/core/layout/exclusions/exclusion_space.cc
+index 51c71efb2c6c71ed81a7892f87fd1f7190338f07..9221ade513d6cfc841235237f02c63a6c17e819b 100644
+--- a/third_party/blink/renderer/core/layout/exclusions/exclusion_space.cc
++++ b/third_party/blink/renderer/core/layout/exclusions/exclusion_space.cc
+@@ -9,6 +9,7 @@
+ 
+ #include "third_party/blink/renderer/core/layout/exclusions/exclusion_area.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ 
+ namespace blink {
+ 
+@@ -186,6 +187,9 @@ ExclusionSpaceInternal::ExclusionSpaceInternal(
+ 
+ ExclusionSpaceInternal& ExclusionSpaceInternal::operator=(
+     const ExclusionSpaceInternal& other) {
++  if (this == &other) {
++    return *this;
++  }
+   CopyFrom(other);
+   derived_geometry_ = std::move(other.derived_geometry_);
+   other.derived_geometry_ = nullptr;
+@@ -210,10 +214,18 @@ void ExclusionSpaceInternal::CopyFrom(const ExclusionSpaceInternal& other) {
+ }
+ 
+ void ExclusionSpace::CopyFrom(const ExclusionSpace& other) {
++  if (this == &other) {
++    return;
++  }
+   if (!other.exclusion_space_) {
+     exclusion_space_ = nullptr;
+     return;
+   }
++  if (RuntimeEnabledFeatures::ExclusionSpaceCopyOnWriteEnabled()) {
++    other.exclusion_space_->MarkShared();
++    exclusion_space_ = other.exclusion_space_;
++    return;
++  }
+   exclusion_space_ = MakeGarbageCollected<ExclusionSpaceInternal>();
+   exclusion_space_->CopyFrom(*other.exclusion_space_);
+ }
+@@ -806,4 +818,26 @@ bool ExclusionSpaceInternal::operator==(
+          has_break_inside_right_float_ == other.has_break_inside_right_float_;
+ }
+ 
++ExclusionSpaceInternal* ExclusionSpace::CopyInternal(
++    ExclusionSpaceInternal* other_internal) {
++  if (!other_internal) {
++    return nullptr;
++  }
++  if (RuntimeEnabledFeatures::ExclusionSpaceCopyOnWriteEnabled()) {
++    other_internal->MarkShared();
++    return other_internal;
++  }
++  return MakeGarbageCollected<ExclusionSpaceInternal>(*other_internal);
++}
++
++ExclusionSpaceInternal& ExclusionSpace::EnsureWritable() {
++  if (!exclusion_space_) {
++    exclusion_space_ = MakeGarbageCollected<ExclusionSpaceInternal>();
++  } else if (exclusion_space_->IsShared()) {
++    exclusion_space_ =
++        MakeGarbageCollected<ExclusionSpaceInternal>(*exclusion_space_);
++  }
++  return *exclusion_space_;
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/layout/exclusions/exclusion_space.h b/third_party/blink/renderer/core/layout/exclusions/exclusion_space.h
+index fcb53dd93abff272b99aaa21fe59270aab33b0ff..ebc7296e5b3ef63172f7380f79f48adb2500f42b 100644
+--- a/third_party/blink/renderer/core/layout/exclusions/exclusion_space.h
++++ b/third_party/blink/renderer/core/layout/exclusions/exclusion_space.h
+@@ -44,6 +44,9 @@ class CORE_EXPORT ExclusionSpaceInternal final
+     visitor->Trace(derived_geometry_);
+   }
+ 
++  bool IsShared() const { return is_shared_; }
++  void MarkShared() const { is_shared_ = true; }
++
+   void Add(const ExclusionArea* exclusion);
+ 
+   LayoutOpportunity FindLayoutOpportunity(
+@@ -207,8 +210,9 @@ class CORE_EXPORT ExclusionSpaceInternal final
+ 
+   // See |ExclusionSpace::MoveAndUpdateDerivedGeometry|.
+   void MoveAndUpdateDerivedGeometry(const ExclusionSpaceInternal& other) {
+-    if (!other.derived_geometry_)
++    if (!other.derived_geometry_ || this == &other) {
+       return;
++    }
+ 
+     MoveDerivedGeometry(other);
+ 
+@@ -231,8 +235,9 @@ class CORE_EXPORT ExclusionSpaceInternal final
+ 
+   // See |ExclusionSpace::MoveDerivedGeometry|.
+   void MoveDerivedGeometry(const ExclusionSpaceInternal& other) {
+-    if (!other.derived_geometry_)
++    if (!other.derived_geometry_ || this == &other) {
+       return;
++    }
+ 
+     track_shape_exclusions_ = other.track_shape_exclusions_;
+     derived_geometry_ = std::move(other.derived_geometry_);
+@@ -466,6 +471,10 @@ class CORE_EXPORT ExclusionSpaceInternal final
+   unsigned has_break_inside_left_float_ : 1;
+   unsigned has_break_inside_right_float_ : 1;
+ 
++  // True if multiple `ExclusionSpace` instances share this object. Mutating
++  // operations on `ExclusionSpace` must clone this object before modifying it.
++  mutable unsigned is_shared_ : 1 = false;
++
+   // The derived geometry struct, is the data-structure which handles all of the
+   // queries on the exclusion space. It can always be rebuilt from exclusions_
+   // and num_exclusions_. This is mutable as it is passed down a chain of
+@@ -565,42 +574,38 @@ class CORE_EXPORT ExclusionSpace {
+  public:
+   ExclusionSpace() = default;
+   ExclusionSpace(const ExclusionSpace& other)
+-      : exclusion_space_(other.exclusion_space_
+-                             ? MakeGarbageCollected<ExclusionSpaceInternal>(
+-                                   *other.exclusion_space_)
+-                             : nullptr) {}
++      : exclusion_space_(CopyInternal(other.exclusion_space_.Get())) {}
+   ExclusionSpace(ExclusionSpace&& other) noexcept = default;
+ 
+-  // This moves the cached `derived_geometry_`, see also `CopyFrom()`.
++  // This moves the cached `derived_geometry_` when `ExclusionSpaceCopyOnWrite`
++  // is disabled (or on copy-on-write clone), see also `CopyFrom()`.
+   ExclusionSpace& operator=(const ExclusionSpace& other) {
+-    exclusion_space_ = other.exclusion_space_
+-                           ? MakeGarbageCollected<ExclusionSpaceInternal>(
+-                                 *other.exclusion_space_)
+-                           : nullptr;
++    if (this == &other) {
++      return *this;
++    }
++    exclusion_space_ = CopyInternal(other.exclusion_space_.Get());
+     return *this;
+   }
+   ExclusionSpace& operator=(ExclusionSpace&& other) = default;
+-  // Same as `operator=`, except that `operator=` moves the cached
+-  // `derived_geometry_` for when the copied instance is more likely to be used,
+-  // while `CopyFrom` doesn't.
++  // Same as `operator=`, except that when `ExclusionSpaceCopyOnWrite` is
++  // disabled, `operator=` moves the cached `derived_geometry_` for when the
++  // copied instance is more likely to be used, while `CopyFrom` doesn't.
+   void CopyFrom(const ExclusionSpace&);
+ 
+   void Trace(Visitor* visitor) const { visitor->Trace(exclusion_space_); }
+ 
+   void Add(const ExclusionArea* exclusion) {
+-    if (!exclusion_space_)
+-      exclusion_space_ = MakeGarbageCollected<ExclusionSpaceInternal>();
+-    exclusion_space_->Add(std::move(exclusion));
++    EnsureWritable().Add(std::move(exclusion));
+   }
+ 
+   void SetHasBreakBeforeFloat(EFloat type) {
+     DCHECK(exclusion_space_);
+-    exclusion_space_->SetHasBreakBeforeFloat(type);
++    EnsureWritable().SetHasBreakBeforeFloat(type);
+   }
+ 
+   void SetHasBreakInsideFloat(EFloat type) {
+     DCHECK(exclusion_space_);
+-    exclusion_space_->SetHasBreakInsideFloat(type);
++    EnsureWritable().SetHasBreakInsideFloat(type);
+   }
+ 
+   // Return true if an in-flow node (i.e. not another float, for instance) with
+@@ -764,12 +769,7 @@ class CORE_EXPORT ExclusionSpace {
+     if (old_input == old_output)
+       return new_output;
+ 
+-    if (!new_output.exclusion_space_) {
+-      new_output.exclusion_space_ =
+-          MakeGarbageCollected<ExclusionSpaceInternal>();
+-    }
+-
+-    new_output.exclusion_space_->MergeExclusionSpaces(
++    new_output.EnsureWritable().MergeExclusionSpaces(
+         offset_delta, *old_output.exclusion_space_,
+         old_input.exclusion_space_.Get());
+ 
+@@ -793,6 +793,10 @@ class CORE_EXPORT ExclusionSpace {
+ #endif
+ 
+  private:
++  static ExclusionSpaceInternal* CopyInternal(
++      ExclusionSpaceInternal* other_internal);
++  ExclusionSpaceInternal& EnsureWritable();
++
+   mutable Member<ExclusionSpaceInternal> exclusion_space_;
+ };
+ 
+diff --git a/third_party/blink/renderer/core/layout/exclusions/exclusion_space_test.cc b/third_party/blink/renderer/core/layout/exclusions/exclusion_space_test.cc
+index 38ad42e4df3ee912393ef6dec69aa94ef8c7700f..226637134f631f8518b7223d9017f06c181aeb82 100644
+--- a/third_party/blink/renderer/core/layout/exclusions/exclusion_space_test.cc
++++ b/third_party/blink/renderer/core/layout/exclusions/exclusion_space_test.cc
+@@ -6,6 +6,9 @@
+ 
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/blink/renderer/core/layout/constraint_space_builder.h"
++#include "third_party/blink/renderer/platform/heap/thread_state_scopes.h"
++#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+ #include "third_party/blink/renderer/platform/testing/task_environment.h"
+ 
+ namespace blink {
+@@ -1009,5 +1012,113 @@ TEST(ExclusionSpaceTest, MergeExclusionSpacesNoOutputExclusions) {
+   EXPECT_EQ(expected, new_output);
+ }
+ 
++TEST(ExclusionSpaceTest, CopyOnWriteNoAllocationOnCopy) {
++  test::TaskEnvironment task_environment;
++  ScopedExclusionSpaceCopyOnWriteForTest cow_enabled(true);
++  ExclusionSpace original;
++  original.Add(
++      ExclusionArea::Create(BfcRect(BfcOffset(LayoutUnit(10), LayoutUnit(20)),
++                                    BfcOffset(LayoutUnit(60), LayoutUnit(90))),
++                            EFloat::kLeft));
++
++  // Populate `derived_geometry_` before sharing.
++  LayoutOpportunityVector original_opps = original.AllLayoutOpportunities(
++      {LayoutUnit(), LayoutUnit()}, LayoutUnit(100), TextDirection::kLtr);
++  ASSERT_EQ(3u, original_opps.size());
++
++  ExclusionSpace copy_constructed(static_cast<const ExclusionSpace&>(original));
++  ExclusionSpace copy_assigned;
++  ExclusionSpace copied_from;
++  {
++    // Copying a non-empty ExclusionSpace must not allocate on the Oilpan heap
++    // so that copying elements inside a HeapVector loop cannot trigger a GC
++    // safepoint before the deferred write barrier runs.
++    ThreadState::NoAllocationScope no_alloc(ThreadState::Current());
++    ExclusionSpace local_copy(original);
++    copy_assigned = local_copy;
++    copied_from.CopyFrom(original);
++    EXPECT_EQ(original, local_copy);
++  }
++
++  EXPECT_EQ(original, copy_constructed);
++  EXPECT_EQ(original, copy_assigned);
++  EXPECT_EQ(original, copied_from);
++
++  // Self-moving derived geometry when sharing an internal instance must not
++  // clear the cached geometry.
++  original.MoveDerivedGeometry(copy_constructed);
++  original.MoveAndUpdateDerivedGeometry(copy_constructed);
++
++  // Mutating `copy_constructed` via `Add()` must not mutate `original` or
++  // other copies.
++  copy_constructed.Add(
++      ExclusionArea::Create(BfcRect(BfcOffset(LayoutUnit(60), LayoutUnit(20)),
++                                    BfcOffset(LayoutUnit(90), LayoutUnit(90))),
++                            EFloat::kRight));
++  EXPECT_NE(original, copy_constructed);
++  EXPECT_EQ(original, copy_assigned);
++  EXPECT_EQ(original, copied_from);
++
++  // Mutating `copy_assigned` via `SetHasBreakBeforeFloat()` must not mutate
++  // `original` or `copied_from`.
++  copy_assigned.SetHasBreakBeforeFloat(EFloat::kLeft);
++  EXPECT_TRUE(copy_assigned.NeedsBreakBeforeFloat(EClear::kNone));
++  EXPECT_FALSE(original.NeedsBreakBeforeFloat(EClear::kNone));
++  EXPECT_FALSE(copied_from.NeedsBreakBeforeFloat(EClear::kNone));
++  EXPECT_NE(original, copy_assigned);
++
++  // Mutating `copied_from` via `SetHasBreakInsideFloat()` must not mutate
++  // `original`.
++  copied_from.SetHasBreakInsideFloat(EFloat::kLeft);
++  EXPECT_TRUE(copied_from.HasFragmentainerBreak());
++  EXPECT_FALSE(original.HasFragmentainerBreak());
++  EXPECT_NE(original, copied_from);
++
++  // `MergeExclusionSpaces()` starting from `original` as `new_input` must not
++  // mutate `original`.
++  ExclusionSpace old_input;
++  ExclusionSpace old_output;
++  old_output.Add(
++      ExclusionArea::Create(BfcRect(BfcOffset(LayoutUnit(0), LayoutUnit(100)),
++                                    BfcOffset(LayoutUnit(30), LayoutUnit(120))),
++                            EFloat::kLeft));
++  ExclusionSpace merged = ExclusionSpace::MergeExclusionSpaces(
++      old_output, old_input, original, {LayoutUnit(), LayoutUnit()});
++  EXPECT_NE(original, merged);
++
++  LayoutOpportunityVector opps_after = original.AllLayoutOpportunities(
++      {LayoutUnit(), LayoutUnit()}, LayoutUnit(100), TextDirection::kLtr);
++  EXPECT_EQ(original_opps, opps_after);
++}
++
++TEST(ExclusionSpaceTest, CopyOnWriteDisabledFallback) {
++  test::TaskEnvironment task_environment;
++  ScopedExclusionSpaceCopyOnWriteForTest cow_disabled(false);
++
++  ExclusionSpace original;
++  original.Add(
++      ExclusionArea::Create(BfcRect(BfcOffset(LayoutUnit(10), LayoutUnit(20)),
++                                    BfcOffset(LayoutUnit(60), LayoutUnit(90))),
++                            EFloat::kLeft));
++
++  ExclusionSpace copy_constructed(static_cast<const ExclusionSpace&>(original));
++  ExclusionSpace copy_assigned;
++  copy_assigned = original;
++  ExclusionSpace copied_from;
++  copied_from.CopyFrom(original);
++
++  EXPECT_EQ(original, copy_constructed);
++  EXPECT_EQ(original, copy_assigned);
++  EXPECT_EQ(original, copied_from);
++
++  copy_constructed.Add(
++      ExclusionArea::Create(BfcRect(BfcOffset(LayoutUnit(60), LayoutUnit(20)),
++                                    BfcOffset(LayoutUnit(90), LayoutUnit(90))),
++                            EFloat::kRight));
++  EXPECT_NE(original, copy_constructed);
++  EXPECT_EQ(original, copy_assigned);
++  EXPECT_EQ(original, copied_from);
++}
++
+ }  // namespace
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index d80ece45c9d1ac5ebb4a2520d7ddbcd2236f04b1..24c0ac20b2cea3208508a7eb0f893905e1d4a691 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -2609,6 +2609,11 @@
+       name: "EventTrigger",
+       status: "experimental",
+     },
++    {
++      // https://crbug.com/578672563
++      name: "ExclusionSpaceCopyOnWrite",
++      status: "stable",
++    },
+     {
+       name: "ExperimentalContentSecurityPolicyFeatures",
+       status: "experimental",

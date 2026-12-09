@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mike West <mkwst@chromium.org>
+Date: Thu, 29 Oct 2026 03:32:01 -0700
+Subject: Verify transient user activation in UpdateUserGestureCarryoverInfo
+
+UpdateUserGestureCarryoverInfo is an Android-only Mojo message that
+starts a 15-second window in which navigations are treated as
+user-initiated.
+
+This CL adds a browser-side check to verify that a transient user
+activation exists before trusting the renderer's request.
+
+This reworks [1], which was reverted as we apparently can't crash
+in this scenario due to some WebView scenarios in which the method
+will be called without activation.
+
+[1]: https://chromium-review.googlesource.com/c/chromium/src/+/7830736
+
+Bug: 511729510
+Change-Id: Ib77f80669cd4024e741222d6d76b300d271e2008
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8669624
+Reviewed-by: Liam Brady <lbrady@google.com>
+Commit-Queue: Mike West <mkwst@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1730122}
+
+Electron adaptation notes (43-x-y):
+- content/browser/renderer_host/render_frame_host_impl_unittest.cc: upstream context preceding the two new UpdateUserGestureCarryoverInfo* tests (secure-context-root, DBSC JS API, PDF notification, storage-partition tests) does not exist on this branch; appended only the two new IS_ANDROID tests at end of file. The MOCK_METHOD addition to MockWebContentsDelegate merged as-is. Test-only.
+
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index 99376f550edc3ef73c64c8998e2f2c4803f06a20..c6c44d0b598726dfee0e3ea121ba8acef97a1c6d 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -8724,8 +8724,10 @@ void RenderFrameHostImpl::SetVirtualKeyboardMode(
+ #if BUILDFLAG(IS_ANDROID)
+ void RenderFrameHostImpl::UpdateUserGestureCarryoverInfo() {
+   // This should not occur for prerenders but may occur for pages in
+-  // the BackForwardCache depending on timing.
+-  if (!IsActive()) {
++  // the BackForwardCache depending on timing. It should also only occur
++  // when transient user activation is known to be available (as compromised
++  // renderers could otherwise use this mechanism to spoof a gesture).
++  if (!IsActive() || !HasTransientUserActivation()) {
+     return;
+   }
+   delegate_->UpdateUserGestureCarryoverInfo();
+diff --git a/content/browser/renderer_host/render_frame_host_impl_unittest.cc b/content/browser/renderer_host/render_frame_host_impl_unittest.cc
+index dc1075cef5a3250398c370c00b379010e25042b8..38efc0efe2aeb62447b734c3ede8d070ebbd9546 100644
+--- a/content/browser/renderer_host/render_frame_host_impl_unittest.cc
++++ b/content/browser/renderer_host/render_frame_host_impl_unittest.cc
+@@ -1324,6 +1324,9 @@ class MockWebContentsDelegate : public WebContentsDelegate {
+   MOCK_METHOD(void,
+               OnTextCopiedToClipboard,
+               (RenderFrameHost*, std::u16string));
++#if BUILDFLAG(IS_ANDROID)
++  MOCK_METHOD(void, UpdateUserGestureCarryoverInfo, (WebContents*), (override));
++#endif
+ };
+ 
+ }  // namespace
+@@ -1764,4 +1767,38 @@ TEST_F(RenderFrameHostImplMimeHandlerStoragePartitioningTest,
+   EXPECT_EQ(extension_origin, info.top_frame_origin());
+ }
+ 
++#if BUILDFLAG(IS_ANDROID)
++TEST_F(RenderFrameHostImplTest,
++       UpdateUserGestureCarryoverInfoWithoutActivation) {
++  MockWebContentsDelegate delegate;
++  contents()->SetDelegate(&delegate);
++
++  TestRenderFrameHost* rfh = contents()->GetPrimaryMainFrame();
++  EXPECT_FALSE(rfh->HasTransientUserActivation());
++  EXPECT_CALL(delegate, UpdateUserGestureCarryoverInfo(contents())).Times(0);
++
++  static_cast<mojom::FrameHost*>(rfh)->UpdateUserGestureCarryoverInfo();
++
++  EXPECT_EQ(0, rfh->GetProcess()->bad_msg_count());
++  testing::Mock::VerifyAndClearExpectations(&delegate);
++  contents()->SetDelegate(nullptr);
++}
++
++TEST_F(RenderFrameHostImplTest, UpdateUserGestureCarryoverInfoWithActivation) {
++  MockWebContentsDelegate delegate;
++  contents()->SetDelegate(&delegate);
++
++  TestRenderFrameHost* rfh = contents()->GetPrimaryMainFrame();
++  rfh->SimulateUserActivation();
++  EXPECT_TRUE(rfh->HasTransientUserActivation());
++  EXPECT_CALL(delegate, UpdateUserGestureCarryoverInfo(contents())).Times(1);
++
++  static_cast<mojom::FrameHost*>(rfh)->UpdateUserGestureCarryoverInfo();
++
++  EXPECT_EQ(0, rfh->GetProcess()->bad_msg_count());
++  testing::Mock::VerifyAndClearExpectations(&delegate);
++  contents()->SetDelegate(nullptr);
++}
++#endif
++
+ }  // namespace content

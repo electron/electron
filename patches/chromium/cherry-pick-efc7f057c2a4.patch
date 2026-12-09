@@ -1,0 +1,363 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Keren Zhu <kerenzhu@chromium.org>
+Date: Wed, 28 Oct 2026 22:15:21 -0700
+Subject: [Views] Fix UAF when a menu is closed while MenuModelAdapter rebuilds
+ it
+
+menu is closed and its MenuRunner released while BuildMenu() is on the
+stack, the MenuItemView tree (owned by MenuRunnerImpl) and the
+MenuModelAdapter (owned by MenuRunnerImplAdapter) are destroyed
+synchronously. BuildMenu() then keeps using the freed items, submenu
+and adapter, and deletes the removed items a second time.
+
+This can be triggered through EditableCombobox, which rebuilds its
+dropdown on every keystroke. Each inserted item fires an accessibility
+event, and an assistive technology moving focus in response closes the
+menu:
+
+  EditableCombobox::ContentsChanged
+  -> MenuModelAdapter::BuildMenu
+  -> MenuItemView::AddMenuItemAt
+  -> MenuItemView::UpdateAccessibleName  // sync a11y event
+  -> EditableCombobox::OnViewBlurred     // AT moved focus
+  -> EditableCombobox::CloseMenu
+  -> MenuRunnerImplAdapter::Release      // deletes MenuModelAdapter
+  -> MenuRunnerImpl::Release
+  -> MenuController::Cancel              // deletes MenuItemView tree
+
+Fix by holding a MenuController::ScopedDeletionGuard in BuildMenu()
+while the menu is showing, so that destruction of the controller, the
+MenuRunnerImpl and the menu is deferred until the rebuild is done. To
+also keep the MenuModelAdapter alive, MenuRunnerImplAdapter::Release()
+now hands it to the MenuRunnerImpl instead of deleting it.
+
+This CL does not address crbug.com/562001435, which is a different
+use-after-free.
+
+Bug: 577364358
+Change-Id: Ied5f0993692cea418c577e671f455787bdd1b138
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8666159
+Commit-Queue: Keren Zhu <kerenzhu@chromium.org>
+Reviewed-by: Thomas Lukaszewicz <tluk@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1729968}
+
+Electron adaptation notes (43-x-y):
+- ui/views/controls/menu/menu_runner_unittest.cc: include-block conflict only; added the new `ui/views/view_utils.h` include (upstream context line `ui/views/widget/any_widget_observer.h` is not included by this branch's file and is not needed by the new tests). Test bodies merged unchanged.
+
+diff --git a/ui/views/controls/menu/menu_controller.h b/ui/views/controls/menu/menu_controller.h
+index b0d385dae97da74d3a60c61dacf00acf96c90e4e..cfa8e9fa33db4212790564d73c5c50c3643d6c61 100644
+--- a/ui/views/controls/menu/menu_controller.h
++++ b/ui/views/controls/menu/menu_controller.h
+@@ -346,6 +346,7 @@ class VIEWS_EXPORT MenuController final : public gfx::AnimationDelegate,
+   friend class MenuControllerTest;
+   friend class MenuHostRootView;
+   friend class MenuItemView;
++  friend class MenuModelAdapter;
+   friend class SubmenuView;
+   friend class test::MenuControllerTestApi;
+   friend class test::MenuControllerUITest;
+diff --git a/ui/views/controls/menu/menu_model_adapter.cc b/ui/views/controls/menu/menu_model_adapter.cc
+index b0ae3cb3c93409ec1ff0848c4ba440d285399277..488237ec97cb458d7de3884f2ce7a9c0d0964ba4 100644
+--- a/ui/views/controls/menu/menu_model_adapter.cc
++++ b/ui/views/controls/menu/menu_model_adapter.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <list>
+ #include <memory>
++#include <optional>
+ #include <utility>
+ 
+ #include "base/check.h"
+@@ -15,6 +16,7 @@
+ #include "ui/base/models/menu_model.h"
+ #include "ui/gfx/image/image.h"
+ #include "ui/gfx/paint_vector_icon.h"
++#include "ui/views/controls/menu/menu_controller.h"
+ #include "ui/views/controls/menu/menu_item_view.h"
+ #include "ui/views/controls/menu/submenu_view.h"
+ #include "ui/views/view_class_properties.h"
+@@ -35,7 +37,12 @@ MenuModelAdapter::MenuModelAdapter(
+ }
+ 
+ MenuModelAdapter::~MenuModelAdapter() {
++  DetachFromMenuModel();
++}
++
++void MenuModelAdapter::DetachFromMenuModel() {
+   if (menu_model_) {
++    // This clears `menu_model_` via OnMenuClearingDelegate().
+     menu_model_->SetMenuModelDelegate(nullptr);
+   }
+ }
+@@ -43,6 +50,19 @@ MenuModelAdapter::~MenuModelAdapter() {
+ void MenuModelAdapter::BuildMenu(MenuItemView* menu) {
+   DCHECK(menu);
+ 
++  // Rebuilding a showing menu inserts items into a live view hierarchy, which
++  // can synchronously notify observers such as assistive technology. Those
++  // observers may in turn close the menu and release its MenuRunner. Keep the
++  // MenuController's call stack marked active for the duration of the rebuild
++  // so that destruction of the controller, the MenuRunnerImpl and therefore of
++  // `menu` is deferred until the rebuild has finished. The guard is declared
++  // first so that it is destroyed last, after all other uses of `this` and
++  // `menu`.
++  std::optional<MenuController::ScopedDeletionGuard> controller_guard;
++  if (MenuController* const controller = menu->GetMenuController()) {
++    controller_guard.emplace(controller->AsWeakPtr());
++  }
++
+   // Clear the menu.
+   if (menu->HasSubmenu()) {
+     menu->RemoveAllMenuItems();
+diff --git a/ui/views/controls/menu/menu_model_adapter.h b/ui/views/controls/menu/menu_model_adapter.h
+index 7f561eab31316bd36d626ab19c7b0f3a7822ffbf..9c73d8254858727ae0bc14f0fc725d04e5751a34 100644
+--- a/ui/views/controls/menu/menu_model_adapter.h
++++ b/ui/views/controls/menu/menu_model_adapter.h
+@@ -50,6 +50,11 @@ class VIEWS_EXPORT MenuModelAdapter : public MenuDelegate,
+   // returned MenuItemView.
+   std::unique_ptr<MenuItemView> CreateMenu();
+ 
++  // Stops observing the ui::MenuModel passed to the constructor, i.e. clears
++  // `this` as its MenuModelDelegate, so that further changes to the model are
++  // no longer reflected in the menu. Called on destruction.
++  void DetachFromMenuModel();
++
+   void set_triggerable_event_flags(int triggerable_event_flags) {
+     triggerable_event_flags_ = triggerable_event_flags;
+   }
+diff --git a/ui/views/controls/menu/menu_runner_impl.cc b/ui/views/controls/menu/menu_runner_impl.cc
+index 9d4f1847d79de277fdecdc8f474880d963c6f1c4..9783bf6996f419b9117e05200deda206ab0705e3 100644
+--- a/ui/views/controls/menu/menu_runner_impl.cc
++++ b/ui/views/controls/menu/menu_runner_impl.cc
+@@ -227,6 +227,12 @@ base::TimeTicks MenuRunnerImpl::GetClosingEventTime() const {
+   return closing_event_time_;
+ }
+ 
++void MenuRunnerImpl::TakeOwnershipOfDelegate(
++    std::unique_ptr<MenuDelegate> delegate) {
++  CHECK(!owned_delegate_);
++  owned_delegate_ = std::move(delegate);
++}
++
+ void MenuRunnerImpl::OnMenuClosed(NotifyType type,
+                                   MenuItemView* menu,
+                                   int mouse_event_flags) {
+diff --git a/ui/views/controls/menu/menu_runner_impl.h b/ui/views/controls/menu/menu_runner_impl.h
+index d6022d082640f4f605b2d54a74e5caba3829795f..339809f603eb00858843beb9962703bf0fae224c 100644
+--- a/ui/views/controls/menu/menu_runner_impl.h
++++ b/ui/views/controls/menu/menu_runner_impl.h
+@@ -62,6 +62,13 @@ class VIEWS_EXPORT MenuRunnerImpl : public MenuRunnerImplInterface,
+   void Cancel() override;
+   base::TimeTicks GetClosingEventTime() const override;
+ 
++  // Transfers ownership of `delegate` to `this`, so that it is destroyed
++  // together with `this`. Used by MenuRunnerImplAdapter to keep the
++  // MenuModelAdapter that built `menu_` alive for as long as `menu_`, since
++  // Release() may defer the destruction of `this` (and thus of `menu_`) while
++  // the delegate is still in use further up the call stack.
++  void TakeOwnershipOfDelegate(std::unique_ptr<MenuDelegate> delegate);
++
+   // MenuControllerDelegate:
+   void OnMenuClosed(NotifyType type,
+                     MenuItemView* menu,
+@@ -77,6 +84,10 @@ class VIEWS_EXPORT MenuRunnerImpl : public MenuRunnerImplInterface,
+   // Returns true if mnemonics should be shown in the menu.
+   bool ShouldShowMnemonics(int32_t run_types);
+ 
++  // Delegate owned by `this`, see TakeOwnershipOfDelegate(). Declared before
++  // `menu_` so that it outlives `menu_`.
++  std::unique_ptr<MenuDelegate> owned_delegate_;
++
+   // Created and set as the delegate of the MenuItemView if Release() is
+   // invoked.  This is done to make sure the delegate isn't notified after
+   // Release() is invoked. We do this as we assume the delegate is no longer
+diff --git a/ui/views/controls/menu/menu_runner_impl_adapter.cc b/ui/views/controls/menu/menu_runner_impl_adapter.cc
+index d23190775a306c3db4bed95398bc8c525e4b20e5..7eb67cc4c6fc3df5cdaa1216fd9ffe0f9b2dad04 100644
+--- a/ui/views/controls/menu/menu_runner_impl_adapter.cc
++++ b/ui/views/controls/menu/menu_runner_impl_adapter.cc
+@@ -24,6 +24,15 @@ bool MenuRunnerImplAdapter::IsRunning() const {
+ }
+ 
+ void MenuRunnerImplAdapter::Release() {
++  // Stop observing the model right away, as if `menu_model_adapter_` was
++  // destroyed, so that further model changes don't rebuild the released menu.
++  menu_model_adapter_->DetachFromMenuModel();
++  // `impl_` may defer its own destruction, e.g. while the MenuController's call
++  // stack is active. `menu_model_adapter_` may still be in use during that
++  // time, e.g. by MenuModelAdapter::BuildMenu() rebuilding the menu further up
++  // the call stack. Hand ownership of it to `impl_` so that it lives as long as
++  // the menu it built.
++  impl_->TakeOwnershipOfDelegate(std::move(menu_model_adapter_));
+   // Release will cause `impl_` to delete itself.
+   impl_.ExtractAsDangling()->Release();
+   delete this;
+diff --git a/ui/views/controls/menu/menu_runner_unittest.cc b/ui/views/controls/menu/menu_runner_unittest.cc
+index 31026d9ecf2fda60f6bee8b607c46a9f6ebd0472..2c5fcc2009bfbdc42dbcfa2c18b9a9244ea86bfa 100644
+--- a/ui/views/controls/menu/menu_runner_unittest.cc
++++ b/ui/views/controls/menu/menu_runner_unittest.cc
+@@ -11,6 +11,7 @@
+ 
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/scoped_observation.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/test/bind.h"
+ #include "base/test/gtest_util.h"
+@@ -29,6 +30,9 @@
+ #include "ui/events/keycodes/dom/dom_code.h"
+ #include "ui/events/test/event_generator.h"
+ #include "ui/gfx/native_ui_types.h"
++#include "ui/menus/simple_menu_model.h"
++#include "ui/views/accessibility/ax_update_notifier.h"
++#include "ui/views/accessibility/ax_update_observer.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/controls/button/label_button.h"
+ #include "ui/views/controls/menu/menu_controller.h"
+@@ -44,6 +48,7 @@
+ #include "ui/views/test/views_test_base.h"
+ #include "ui/views/test/widget_test.h"
+ #include "ui/views/view_tracker.h"
++#include "ui/views/view_utils.h"
+ #include "ui/views/widget/native_widget_private.h"
+ #include "ui/views/widget/widget.h"
+ #include "ui/views/widget/widget_delegate.h"
+@@ -1396,4 +1401,139 @@ TEST_F(MenuRunnerTest,
+   EXPECT_TRUE(delegate.is_drop_performed());
+ }
+ 
++namespace {
++
++// Records the last MenuItemView that fired a kTextChanged accessibility event.
++// MenuItemViews fire this event synchronously when inserted into a showing
++// menu, which is where assistive technology may react (crbug.com/577364358).
++class MenuItemTextChangedRecorder : public AXUpdateObserver {
++ public:
++  MenuItemTextChangedRecorder() {
++    observation_.Observe(AXUpdateNotifier::Get());
++  }
++
++  View* last_item() { return last_item_.view(); }
++
++  // AXUpdateObserver:
++  void OnViewEvent(View* view, ax::mojom::Event event_type) override {
++    if (event_type == ax::mojom::Event::kTextChanged &&
++        IsViewClass<MenuItemView>(view)) {
++      last_item_.SetView(view);
++    }
++  }
++
++ private:
++  ViewTracker last_item_;
++  base::ScopedObservation<AXUpdateNotifier, AXUpdateObserver> observation_{
++      this};
++};
++
++// A SimpleMenuModel that runs a callback the first time MayHaveMnemonicsAt()
++// is called after the callback is set. MenuModelAdapter calls it right after
++// inserting each item into the menu, so this models code reacting
++// synchronously to an item insertion while MenuModelAdapter::BuildMenu() is on
++// the stack. (AXUpdateNotifier disallows re-entrant notifications, so the
++// reaction cannot be triggered from MenuItemTextChangedRecorder directly.)
++class OnItemAddedMenuModel : public ui::SimpleMenuModel {
++ public:
++  OnItemAddedMenuModel() : ui::SimpleMenuModel(/*delegate=*/nullptr) {
++    AddItem(TestCommandIds::kItem1, u"One");
++    AddItem(TestCommandIds::kItem2, u"Two");
++  }
++
++  void set_on_item_added(base::OnceClosure callback) {
++    on_item_added_ = std::move(callback);
++  }
++
++  bool fired() const { return fired_; }
++
++  // ui::SimpleMenuModel:
++  bool MayHaveMnemonicsAt(size_t index) const override {
++    if (on_item_added_) {
++      fired_ = true;
++      std::move(on_item_added_).Run();
++    }
++    return ui::SimpleMenuModel::MayHaveMnemonicsAt(index);
++  }
++
++ private:
++  mutable base::OnceClosure on_item_added_;
++  mutable bool fired_ = false;
++};
++
++}  // namespace
++
++// Regression test for crbug.com/577364358. Releasing the MenuRunner while
++// MenuModelAdapter::BuildMenu() rebuilds the showing menu must not destroy the
++// menu (or the MenuModelAdapter) until the rebuild has finished.
++TEST_F(MenuRunnerTest, ReleaseDuringRebuildOfShowingMenuDefersDestruction) {
++  OnItemAddedMenuModel model;
++  auto runner = std::make_unique<MenuRunner>(&model, /*run_types=*/0);
++  runner->RunMenuAt(owner(), /*button_controller=*/nullptr, gfx::Rect(),
++                    MenuAnchorPosition::kTopLeft,
++                    ui::mojom::MenuSourceType::kNone);
++  ASSERT_TRUE(runner->IsRunning());
++
++  MenuItemTextChangedRecorder recorder;
++  ViewTracker item_tracker;
++  model.set_on_item_added(base::BindLambdaForTesting([&] {
++    // The item that was just inserted into the showing menu.
++    item_tracker.SetView(recorder.last_item());
++    ASSERT_NE(nullptr, item_tracker.view());
++    runner.reset();
++    // MenuModelAdapter::BuildMenu() is still on the call stack, so the item
++    // must remain alive.
++    EXPECT_NE(nullptr, item_tracker.view());
++    // The released menu no longer observes the model.
++    EXPECT_EQ(nullptr, model.menu_model_delegate());
++  }));
++
++  ASSERT_TRUE(model.menu_model_delegate());
++  model.menu_model_delegate()->OnMenuStructureChanged();
++
++  EXPECT_TRUE(model.fired());
++  EXPECT_EQ(nullptr, runner);
++  // The deferred destruction happens once the rebuild has unwound.
++  EXPECT_EQ(nullptr, item_tracker.view());
++  EXPECT_EQ(nullptr, MenuController::GetActiveInstance());
++  EXPECT_EQ(nullptr, model.menu_model_delegate());
++}
++
++// Like the above, but the menu is canceled (e.g. because its owner window was
++// deactivated) rather than released, and the MenuRunner is then released from
++// the menu closed callback, like EditableCombobox does.
++TEST_F(MenuRunnerTest, CancelDuringRebuildOfShowingMenuDefersDestruction) {
++  OnItemAddedMenuModel model;
++  std::unique_ptr<MenuRunner> runner;
++  runner = std::make_unique<MenuRunner>(
++      &model, /*run_types=*/0,
++      base::BindLambdaForTesting([&runner] { runner.reset(); }));
++  runner->RunMenuAt(owner(), /*button_controller=*/nullptr, gfx::Rect(),
++                    MenuAnchorPosition::kTopLeft,
++                    ui::mojom::MenuSourceType::kNone);
++  ASSERT_TRUE(runner->IsRunning());
++
++  MenuItemTextChangedRecorder recorder;
++  ViewTracker item_tracker;
++  model.set_on_item_added(base::BindLambdaForTesting([&] {
++    // The item that was just inserted into the showing menu.
++    item_tracker.SetView(recorder.last_item());
++    ASSERT_NE(nullptr, item_tracker.view());
++    MenuController::GetActiveInstance()->Cancel(MenuController::ExitType::kAll);
++    // The menu closed callback released the MenuRunner, but
++    // MenuModelAdapter::BuildMenu() is still on the call stack, so the item
++    // must remain alive.
++    EXPECT_EQ(nullptr, runner);
++    EXPECT_NE(nullptr, item_tracker.view());
++  }));
++
++  ASSERT_TRUE(model.menu_model_delegate());
++  model.menu_model_delegate()->OnMenuStructureChanged();
++
++  EXPECT_TRUE(model.fired());
++  EXPECT_EQ(nullptr, item_tracker.view());
++  EXPECT_EQ(nullptr, MenuController::GetActiveInstance());
++  EXPECT_EQ(nullptr, model.menu_model_delegate());
++}
++
+ }  // namespace views::test

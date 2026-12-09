@@ -1,0 +1,321 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mingyu Lei <leimy@chromium.org>
+Date: Tue, 3 Nov 2026 23:55:10 -0800
+Subject: CacheStorage: format cache_storage.cc and unittest
+
+Run `clang-format` on `content/browser/cache_storage/cache_storage.cc`
+and `content/browser/cache_storage/cache_storage_manager_unittest.cc`
+ahead of a follow-up change. No functional change.
+
+Bug: 577334550
+Change-Id: I332c5a84b9be4aa88444b9a737495fc257733450
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8700835
+Commit-Queue: Mingyu Lei <leimy@chromium.org>
+Reviewed-by: Anna Sato <annasato@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1734845}
+
+diff --git a/content/browser/cache_storage/cache_storage.cc b/content/browser/cache_storage/cache_storage.cc
+index dde706797c876c522bec94abc3a8d5c693296c1c..ad3480ea9143a998e61ea3b62195129cfb2b3bb0 100644
+--- a/content/browser/cache_storage/cache_storage.cc
++++ b/content/browser/cache_storage/cache_storage.cc
+@@ -326,11 +326,11 @@ class CacheStorage::SimpleCacheLoader : public CacheStorage::CacheLoader {
+       return cache_dir;
+     }
+ 
+-      CacheStorageError status =
+-          error == base::File::FILE_ERROR_NO_SPACE
+-              ? CacheStorageError::kErrorQuotaExceeded
+-              : MakeErrorStorage(ErrorStorageType::kDidCreateNullCache);
+-      return base::unexpected(status);
++    CacheStorageError status =
++        error == base::File::FILE_ERROR_NO_SPACE
++            ? CacheStorageError::kErrorQuotaExceeded
++            : MakeErrorStorage(ErrorStorageType::kDidCreateNullCache);
++    return base::unexpected(status);
+   }
+ 
+   void PrepareNewCacheCreateCache(
+@@ -538,13 +538,15 @@ class CacheStorage::SimpleCacheLoader : public CacheStorage::CacheLoader {
+     {
+       base::FilePath cache_path;
+       while (!(cache_path = file_enum.Next()).empty()) {
+-        if (!cache_dirs->contains(cache_path.BaseName().AsUTF8Unsafe()))
++        if (!cache_dirs->contains(cache_path.BaseName().AsUTF8Unsafe())) {
+           dirs_to_delete.push_back(cache_path);
++        }
+       }
+     }
+ 
+-    for (const base::FilePath& cache_path : dirs_to_delete)
++    for (const base::FilePath& cache_path : dirs_to_delete) {
+       base::DeletePathRecursively(cache_path);
++    }
+   }
+ 
+   // Runs on cache_task_runner_
+@@ -558,14 +560,16 @@ class CacheStorage::SimpleCacheLoader : public CacheStorage::CacheLoader {
+     proto::CacheStorageIndex index;
+     std::string body;
+     if (!base::ReadFileToString(index_path, &body) ||
+-        !index.ParseFromString(body))
++        !index.ParseFromString(body)) {
+       return proto::CacheStorageIndex();
++    }
+     body.clear();
+ 
+     base::File::Info file_info;
+     base::Time index_last_modified;
+-    if (GetFileInfo(index_path, &file_info))
++    if (GetFileInfo(index_path, &file_info)) {
+       index_last_modified = file_info.last_modified;
++    }
+     bool index_modified = false;
+ 
+     // Invalidate the size of any index entries where the cache was modified
+@@ -693,8 +697,9 @@ void CacheStorage::DropHandleRef() {
+ }
+ 
+ void CacheStorage::Init() {
+-  if (!initialized_)
++  if (!initialized_) {
+     LazyInit();
++  }
+ }
+ 
+ void CacheStorage::OpenCache(const std::u16string& cache_name,
+@@ -702,8 +707,9 @@ void CacheStorage::OpenCache(const std::u16string& cache_name,
+                              CacheAndErrorCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+-  if (!initialized_)
++  if (!initialized_) {
+     LazyInit();
++  }
+ 
+   quota_manager_proxy_->NotifyBucketAccessed(bucket_locator_,
+                                              base::Time::Now());
+@@ -727,8 +733,9 @@ void CacheStorage::HasCache(const std::u16string& cache_name,
+                             BoolAndErrorCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+-  if (!initialized_)
++  if (!initialized_) {
+     LazyInit();
++  }
+ 
+   quota_manager_proxy_->NotifyBucketAccessed(bucket_locator_,
+                                              base::Time::Now());
+@@ -748,8 +755,9 @@ void CacheStorage::DoomCache(const std::u16string& cache_name,
+                              ErrorCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+-  if (!initialized_)
++  if (!initialized_) {
+     LazyInit();
++  }
+ 
+   quota_manager_proxy_->NotifyBucketAccessed(bucket_locator_,
+                                              base::Time::Now());
+@@ -768,8 +776,9 @@ void CacheStorage::EnumerateCaches(int64_t trace_id,
+                                    EnumerateCachesCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+-  if (!initialized_)
++  if (!initialized_) {
+     LazyInit();
++  }
+ 
+   quota_manager_proxy_->NotifyBucketAccessed(bucket_locator_,
+                                              base::Time::Now());
+@@ -792,8 +801,9 @@ void CacheStorage::MatchCache(const std::u16string& cache_name,
+                               CacheStorageCache::ResponseCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+-  if (!initialized_)
++  if (!initialized_) {
+     LazyInit();
++  }
+ 
+   quota_manager_proxy_->NotifyBucketAccessed(bucket_locator_,
+                                              base::Time::Now());
+@@ -816,8 +826,9 @@ void CacheStorage::MatchAllCaches(
+     CacheStorageCache::ResponseCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+-  if (!initialized_)
++  if (!initialized_) {
+     LazyInit();
++  }
+ 
+   quota_manager_proxy_->NotifyBucketAccessed(bucket_locator_,
+                                              base::Time::Now());
+@@ -840,8 +851,9 @@ void CacheStorage::WriteToCache(const std::u16string& cache_name,
+                                 CacheStorage::ErrorCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+-  if (!initialized_)
++  if (!initialized_) {
+     LazyInit();
++  }
+ 
+   quota_manager_proxy_->NotifyBucketAccessed(bucket_locator_,
+                                              base::Time::Now());
+@@ -899,9 +911,10 @@ void CacheStorage::ResetManager() {
+ }
+ 
+ void CacheStorage::NotifyCacheContentChanged(const std::u16string& cache_name) {
+-  if (cache_storage_manager_)
++  if (cache_storage_manager_) {
+     cache_storage_manager_->NotifyCacheContentChanged(bucket_locator_,
+                                                       cache_name);
++  }
+ }
+ 
+ void CacheStorage::ScheduleWriteIndex() {
+@@ -957,8 +970,9 @@ void CacheStorage::CacheSizeUpdated(const CacheStorageCache* cache) {
+       cache_index_->SetCacheSize(cache->cache_name(), cache->cache_size());
+   bool padding_changed = cache_index_->SetCachePadding(cache->cache_name(),
+                                                        cache->cache_padding());
+-  if (size_changed || padding_changed)
++  if (size_changed || padding_changed) {
+     ScheduleWriteIndex();
++  }
+ }
+ 
+ void CacheStorage::ReleaseUnreferencedCaches() {
+@@ -984,8 +998,9 @@ void CacheStorage::CacheUnreferenced(CacheStorageCache* cache) {
+   // disk_cache backends can be quite slow.  This is easy to trigger when
+   // a site uses caches.match() frequently because the a Cache object is
+   // never exposed to script to explicitly hold the backend open.
+-  if (handle_ref_count_)
++  if (handle_ref_count_) {
+     return;
++  }
+ 
+   // The CacheStorage is not actively being referenced.  Close the cache
+   // immediately.
+@@ -1013,8 +1028,9 @@ void CacheStorage::LazyInit() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   DCHECK(!initialized_);
+ 
+-  if (initializing_)
++  if (initializing_) {
+     return;
++  }
+ 
+   DCHECK(!scheduler_->ScheduledOperations());
+ 
+@@ -1109,8 +1125,9 @@ void CacheStorage::CreateCacheDidCreateCache(
+                      cache_ptr->CreateHandle(), trace_id));
+ 
+   cache_loader_->NotifyCacheCreated(cache_name, std::move(handle));
+-  if (cache_storage_manager_)
++  if (cache_storage_manager_) {
+     cache_storage_manager_->NotifyCacheListChanged(bucket_locator_);
++  }
+ }
+ 
+ void CacheStorage::CreateCacheDidWriteIndex(
+@@ -1193,8 +1210,9 @@ void CacheStorage::DeleteCacheDidWriteIndex(
+   cache_map_.erase(map_iter);
+ 
+   cache_loader_->NotifyCacheDoomed(std::move(cache_handle));
+-  if (cache_storage_manager_)
++  if (cache_storage_manager_) {
+     cache_storage_manager_->NotifyCacheListChanged(bucket_locator_);
++  }
+ 
+   std::move(callback).Run(CacheStorageError::kSuccess);
+ }
+@@ -1329,8 +1347,9 @@ void CacheStorage::MatchAllCachesDidMatchAll(
+   TRACE_EVENT("CacheStorage", "CacheStorage::MatchAllCachesDidMatchAll",
+               perfetto::Flow::Global(trace_id));
+   for (CacheMatchResponse& match_response : *match_responses) {
+-    if (match_response.error == CacheStorageError::kErrorNotFound)
++    if (match_response.error == CacheStorageError::kErrorNotFound) {
+       continue;
++    }
+     std::move(callback).Run(match_response.error,
+                             std::move(match_response.response));
+     return;
+@@ -1367,8 +1386,9 @@ CacheStorageCacheHandle CacheStorage::GetLoadedCache(
+   DCHECK(initialized_);
+ 
+   auto map_iter = cache_map_.find(cache_name);
+-  if (map_iter == cache_map_.end())
++  if (map_iter == cache_map_.end()) {
+     return CacheStorageCacheHandle();
++  }
+ 
+   CacheStorageCache* cache = map_iter->second.get();
+ 
+@@ -1463,8 +1483,9 @@ void CacheStorage::SizeImpl(SizeCallback callback) {
+ }
+ 
+ void CacheStorage::FlushIndexIfDirty() {
+-  if (!index_write_pending())
++  if (!index_write_pending()) {
+     return;
++  }
+   index_write_task_.Cancel();
+   cache_loader_->WriteIndex(*cache_index_, base::DoNothing());
+ }
+diff --git a/content/browser/cache_storage/cache_storage_manager_unittest.cc b/content/browser/cache_storage/cache_storage_manager_unittest.cc
+index e080c9b8eee10167dfa6cc709aed659b6567cb69..626ac3fbb2a54dd7b5e79ad845a65f4fc457d544 100644
+--- a/content/browser/cache_storage/cache_storage_manager_unittest.cc
++++ b/content/browser/cache_storage/cache_storage_manager_unittest.cc
+@@ -3181,30 +3181,30 @@ TEST_F(CacheStorageIndexMigrationTest, BucketMigration) {
+ }
+ 
+ TEST_F(CacheStorageIndexMigrationTest, InvalidBucketId) {
+-  DoTest(
+-      "content/test/data/cache_storage/invalid_bucket_id/",
+-      base::BindLambdaForTesting(
+-          [this](const proto::CacheStorageIndex& original_index,
+-                 const proto::CacheStorageIndex& upgraded_index,
+-                 int64_t bucket_usage) {
+-            EXPECT_EQ(original_index.storage_key(),
+-                      upgraded_index.storage_key());
+-            EXPECT_EQ(original_index.bucket_is_default(),
+-                      upgraded_index.bucket_is_default());
+-
+-            EXPECT_EQ(original_index.bucket_id(), 999);
+-            EXPECT_GT(original_index.bucket_id(), upgraded_index.bucket_id());
+-
+-            std::optional<blink::StorageKey> result =
+-                blink::StorageKey::Deserialize(upgraded_index.storage_key());
+-            ASSERT_TRUE(result.has_value());
+-            EXPECT_EQ(this->storage_key1_, result.value());
+-
+-            storage::BucketLocator bucket_locator = storage::BucketLocator(
+-                storage::BucketId(upgraded_index.bucket_id()), result.value(),
+-                upgraded_index.bucket_is_default());
+-            EXPECT_EQ(this->bucket_locator1_, bucket_locator);
+-          }));
++  DoTest("content/test/data/cache_storage/invalid_bucket_id/",
++         base::BindLambdaForTesting(
++             [this](const proto::CacheStorageIndex& original_index,
++                    const proto::CacheStorageIndex& upgraded_index,
++                    int64_t bucket_usage) {
++               EXPECT_EQ(original_index.storage_key(),
++                         upgraded_index.storage_key());
++               EXPECT_EQ(original_index.bucket_is_default(),
++                         upgraded_index.bucket_is_default());
++
++               EXPECT_EQ(original_index.bucket_id(), 999);
++               EXPECT_GT(original_index.bucket_id(),
++                         upgraded_index.bucket_id());
++
++               std::optional<blink::StorageKey> result =
++                   blink::StorageKey::Deserialize(upgraded_index.storage_key());
++               ASSERT_TRUE(result.has_value());
++               EXPECT_EQ(this->storage_key1_, result.value());
++
++               storage::BucketLocator bucket_locator = storage::BucketLocator(
++                   storage::BucketId(upgraded_index.bucket_id()),
++                   result.value(), upgraded_index.bucket_is_default());
++               EXPECT_EQ(this->bucket_locator1_, bucket_locator);
++             }));
+ }
+ 
+ INSTANTIATE_TEST_SUITE_P(CacheStorageManagerTests,

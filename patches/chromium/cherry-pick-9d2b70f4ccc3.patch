@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 4 Dec 2026 14:23:10 +0000
+Subject: [M150-LTS] [dns] Keep the dispatcher handle set by a re-entrant
+ Job::Start()
+
+priority lets the dispatcher start the Job right away, ChangePriority()
+calls Job::Start() and then returns a null handle. However, Job::Start()
+may queue the Job again for an additional DnsTask transaction (e.g. AAAA
+after A) through Schedule(), which stores a handle to the new queue
+entry in `handle_`. The null return value then overwrote that handle.
+
+The faulty assumption was that ChangePriority() returning a null handle
+means the Job is no longer queued. With `handle_` cleared, is_queued()
+returned false, so the Job never cancelled the queue entry, and the
+dispatcher kept a raw pointer to the Job after the Job was destroyed. A
+later OnJobFinished() then started the destroyed Job, causing a
+use-after-free. This is reachable when the dispatcher has per-priority
+reserved slots, which the HostResolverDispatch field trial configures.
+
+Schedule() already handles this re-entrancy by ignoring a null handle.
+Do the same in UpdatePriority(): move `handle_` into a local, pass it to
+ChangePriority(), and only adopt a non-null result. CHECK that a
+non-null result never collides with a handle set by re-entrancy.
+
+Test: net_unittests --gtest_filter=HostResolverManagerDnsTest.ChangePriorityStartingJobKeepsTrackOfRequeuedTransaction
+Fixed: 583274916
+Change-Id: Ife55f943d2fa4d6d11d92b3e9fc4c6980b04300c
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8771468
+Reviewed-by: Adam Rice <ricea@chromium.org>
+Commit-Queue: Kenichi Ishibashi <bashi@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1745965}
+(cherry picked from commit 1c600d835755112419cb61fab0ab7a53f586e195)
+
+diff --git a/net/dns/host_resolver_manager.h b/net/dns/host_resolver_manager.h
+index 8b2b522de8f0f76e80d0cb37436c015a6be38eda..bd6e81b9a1c5f851ee12ae872268cca308dbdb1e 100644
+--- a/net/dns/host_resolver_manager.h
++++ b/net/dns/host_resolver_manager.h
+@@ -273,6 +273,10 @@ class NET_EXPORT HostResolverManager
+     return dispatcher_->num_running_jobs();
+   }
+ 
++  size_t num_queued_dispatcher_jobs_for_tests() const {
++    return dispatcher_->num_queued_jobs();
++  }
++
+   size_t num_jobs_for_testing() const { return jobs_.size(); }
+ 
+   bool check_ipv6_on_wifi_for_testing() const { return check_ipv6_on_wifi_; }
+diff --git a/net/dns/host_resolver_manager_job.cc b/net/dns/host_resolver_manager_job.cc
+index db2976992e9e23540d06fe71803edea32ffa4333..c6864d85f83c7de839be529f83d256b72aab30db 100644
+--- a/net/dns/host_resolver_manager_job.cc
++++ b/net/dns/host_resolver_manager_job.cc
+@@ -9,6 +9,7 @@
+ #include <memory>
+ #include <optional>
+ #include <set>
++#include <utility>
+ #include <variant>
+ #include <vector>
+ 
+@@ -682,8 +683,20 @@ void HostResolverManager::Job::CancelRequestCommon(
+ }
+ 
+ void HostResolverManager::Job::UpdatePriority() {
+-  if (is_queued()) {
+-    handle_ = resolver_->dispatcher_->ChangePriority(handle_, priority());
++  if (!is_queued()) {
++    return;
++  }
++  // ChangePriority() may start `this`, and Start() may re-queue it via
++  // Schedule(), setting `handle_`. ChangePriority() then returns a null handle,
++  // which must not overwrite it (same as Schedule()). Otherwise the untracked
++  // queue entry could be started after `this` is destroyed.
++  PrioritizedDispatcher::Handle old_handle = std::exchange(handle_, {});
++  PrioritizedDispatcher::Handle new_handle =
++      resolver_->dispatcher_->ChangePriority(old_handle, priority());
++  if (!new_handle.is_null()) {
++    // The job was not started, so nothing could have re-queued it.
++    CHECK(handle_.is_null());
++    handle_ = new_handle;
+   }
+ }
+ 
+diff --git a/net/dns/host_resolver_manager_unittest.cc b/net/dns/host_resolver_manager_unittest.cc
+index 7d38cb901812b0d4134eea439e362e8f1ff83e75..8e125b4d4497ff035fb65dac18358fb6e4ca209a 100644
+--- a/net/dns/host_resolver_manager_unittest.cc
++++ b/net/dns/host_resolver_manager_unittest.cc
+@@ -23,6 +23,7 @@
+ #include "base/location.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/ref_counted.h"
++#include "base/metrics/field_trial.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/rand_util.h"
+ #include "base/run_loop.h"
+@@ -37,6 +38,7 @@
+ #include "base/test/bind.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/test/mock_callback.h"
++#include "base/test/run_until.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "base/test/simple_test_clock.h"
+ #include "base/test/test_mock_time_task_runner.h"
+@@ -510,6 +512,11 @@ size_t HostResolverManagerTest::num_running_dispatcher_jobs() const {
+   return resolver_->num_running_dispatcher_jobs_for_tests();
+ }
+ 
++size_t HostResolverManagerTest::num_queued_dispatcher_jobs() const {
++  DCHECK(resolver_.get());
++  return resolver_->num_queued_dispatcher_jobs_for_tests();
++}
++
+ void HostResolverManagerTest::set_allow_fallback_to_systemtask(
+     bool allow_fallback_to_systemtask) {
+   DCHECK(resolver_.get());
+@@ -7097,6 +7104,99 @@ TEST_F(HostResolverManagerDnsTest, UnspecEmptyFallback) {
+                   testing::ElementsAre(CreateExpected("192.168.0.1", 80)))));
+ }
+ 
++// Regression test for crbug.com/583274916. Raising the priority of a queued Job
++// can make PrioritizedDispatcher::ChangePriority() start the Job synchronously.
++// If the started DnsTask needs another transaction slot, Job::Start() re-queues
++// the Job for that slot. The Job must keep tracking that queue entry, so that
++// it is cancelled when the Job no longer needs it, instead of being left in the
++// dispatcher pointing at a destroyed Job.
++TEST_F(HostResolverManagerDnsTest,
++       ChangePriorityStartingJobKeepsTrackOfRequeuedTransaction) {
++  // Per-priority limits only come from the "HostResolverDispatch" field trial.
++  // Reserve 1 slot for MEDIUM out of 2 total, so that LOW (and lower) can run
++  // 1 job slot while MEDIUM and HIGHEST can run 2. Use a fresh FieldTrialList
++  // so that the trial does not leak into other tests.
++  base::test::ScopedFeatureList scoped_feature_list;
++  scoped_feature_list.InitWithEmptyFeatureAndFieldTrialLists();
++  ASSERT_TRUE(base::FieldTrialList::CreateFieldTrial("HostResolverDispatch",
++                                                     "0:0:0:0:1:0:2"));
++  HostResolver::ManagerOptions options = DefaultOptions();
++  options.max_concurrent_resolves =
++      HostResolver::ManagerOptions::kDefaultParallelism;
++  CreateResolverWithOptionsAndParams(std::move(options), DefaultParams(proc_),
++                                     /*ipv6_reachable=*/true);
++  set_allow_fallback_to_systemtask(false);
++
++  // Each host needs an A and an AAAA transaction, i.e. two job slots.
++  // "promoted" resolves without delay; the others wait until
++  // CompleteDelayedTransactions().
++  MockDnsClientRuleList rules;
++  for (const char* host : {"promoted", "low", "highest"}) {
++    const bool delay = std::string_view(host) != "promoted";
++    AddDnsRule(&rules, host, dns_protocol::kTypeA, IPAddress::IPv4Localhost(),
++               delay);
++    AddDnsRule(&rules, host, dns_protocol::kTypeAAAA,
++               IPAddress::IPv6Localhost(), delay);
++  }
++  UseMockDnsClient(CreateValidDnsConfig(), std::move(rules));
++
++  auto create_request = [&](std::string_view host, RequestPriority priority) {
++    HostResolver::ResolveHostParameters params;
++    params.initial_priority = priority;
++    return std::make_unique<ResolveHostResponseHelper>(resolver_->CreateRequest(
++        HostPortPair(host, 80), NetworkAnonymizationKey(), NetLogWithSource(),
++        params, resolve_context_.get()));
++  };
++
++  // "low" takes the only LOW slot. Its second transaction is queued at LOW.
++  auto low_response = create_request("low", LOW);
++  EXPECT_EQ(1u, num_running_dispatcher_jobs());
++  EXPECT_EQ(1u, num_queued_dispatcher_jobs());
++
++  // "promoted" is queued at LOW.
++  auto promoted_low_response = create_request("promoted", LOW);
++  EXPECT_EQ(1u, num_running_dispatcher_jobs());
++  EXPECT_EQ(2u, num_queued_dispatcher_jobs());
++
++  // A MEDIUM request raises the priority of the "promoted" Job, so
++  // ChangePriority() starts it in the spare MEDIUM slot. Starting it re-queues
++  // the Job at MEDIUM for its second transaction.
++  auto promoted_medium_response = create_request("promoted", MEDIUM);
++  EXPECT_EQ(2u, num_running_dispatcher_jobs());
++  EXPECT_EQ(2u, num_queued_dispatcher_jobs());
++
++  // "highest" is queued at HIGHEST, so it gets the next free slot.
++  auto highest_response = create_request("highest", HIGHEST);
++  EXPECT_EQ(2u, num_running_dispatcher_jobs());
++  EXPECT_EQ(3u, num_queued_dispatcher_jobs());
++  EXPECT_EQ(3u, resolver_->num_jobs_for_testing());
++
++  // "promoted" runs its second transaction in the slot freed by the first one,
++  // so its queue entry must be cancelled. When the Job completes, "highest"
++  // starts in the freed slot and queues its second transaction.
++  EXPECT_THAT(promoted_low_response->result_error(), IsOk());
++  EXPECT_THAT(promoted_medium_response->result_error(), IsOk());
++  // Without the fix, the queue still holds an entry for the destroyed
++  // "promoted" Job, which the dispatcher would start once a slot is freed.
++  ASSERT_EQ(2u, resolver_->num_jobs_for_testing());
++  ASSERT_EQ(2u, num_running_dispatcher_jobs());
++  ASSERT_EQ(2u, num_queued_dispatcher_jobs());
++
++  // Complete the delayed A transactions. Each remaining Job then runs its AAAA
++  // transaction in the slot freed by its A transaction and cancels its queue
++  // entry. Once that happens, complete the AAAA transactions.
++  mock_dns_client_->CompleteDelayedTransactions();
++  ASSERT_TRUE(
++      base::test::RunUntil([&] { return num_queued_dispatcher_jobs() == 0u; }));
++  EXPECT_EQ(2u, num_running_dispatcher_jobs());
++  mock_dns_client_->CompleteDelayedTransactions();
++  EXPECT_THAT(low_response->result_error(), IsOk());
++  EXPECT_THAT(highest_response->result_error(), IsOk());
++  EXPECT_EQ(0u, resolver_->num_jobs_for_testing());
++  EXPECT_EQ(0u, num_running_dispatcher_jobs());
++  EXPECT_EQ(0u, num_queued_dispatcher_jobs());
++}
++
+ // Tests getting a new invalid DnsConfig while there are active DnsTasks.
+ TEST_F(HostResolverManagerDnsTest, InvalidDnsConfigWithPendingRequests) {
+   // At most 3 jobs active at once.  This number is important, since we want
+diff --git a/net/dns/host_resolver_manager_unittest.h b/net/dns/host_resolver_manager_unittest.h
+index 9f9385e74a483a36e4502d9eb424961d735a0902..a9df9bff3095ae3521d532e9581e787e7306ff9a 100644
+--- a/net/dns/host_resolver_manager_unittest.h
++++ b/net/dns/host_resolver_manager_unittest.h
+@@ -88,6 +88,7 @@ class HostResolverManagerTest : public TestWithTaskEnvironment {
+ 
+   // Friendship is not inherited, so use proxies to access those.
+   size_t num_running_dispatcher_jobs() const;
++  size_t num_queued_dispatcher_jobs() const;
+ 
+   void set_allow_fallback_to_systemtask(bool allow_fallback_to_systemtask);
+ 

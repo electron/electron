@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Henrik=20Bostr=C3=B6m?= <hbos@google.com>
+Date: Thu, 26 Nov 2026 10:43:05 +0000
+Subject: Default restricted addresses for munged ICE ufrag
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Update SdpOfferAnswerHandler::ReadyToUseRemoteCandidate() so that
+`restricted_addresses` defaults to 127.0.0.1 ports 12580-12585
+("127.0.0.1:12580|...|127.0.0.1:12585"), and only overwrites the
+default when the "WebRTC-NoSdpMangleUfragRestrictedAddresses" field
+trial is non-empty.
+
+Bug: chromium:504572958
+Change-Id: Iffcdb3a4f52703ce87fc7eb18540a9c4848206f7
+Reviewed-on: https://webrtc-review.googlesource.com/c/src/+/519020
+Reviewed-by: Tomas Gunnarsson <tommi@webrtc.org>
+Commit-Queue: Henrik Boström <hbos@webrtc.org>
+Cr-Commit-Position: refs/heads/main@{#49412}
+
+Electron adaptation notes (43-x-y):
+- pc/sdp_munging_detector_unittest.cc: the existing IceUfragRestrictedAddresses test on this branch additionally asserts the WebRTC.PeerConnection.RestrictedCandidates.* metrics, so it was kept as-is (plus the new {"127.0.0.1:12580", true} entry) instead of being rewritten onto the new TestIceUfragRestrictedAddresses() helper. The ExpectIceCandidateAddresses()/TestIceUfragRestrictedAddresses() helpers and the new IceUfragDefaultRestrictedAddresses / UnmungedIceUfragAllowsDefaultRestrictedAddresses tests were taken verbatim.
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8868030 (Roll WebRTC from 06b493f89127 to e000e27e0b78 (3 revisions)); this patch carries the rolled fix commit directly.
+- Rolled into chromium/src by https://chromium-review.googlesource.com/c/chromium/src/+/8879494 (Roll WebRTC from c5d8604d0c61 to af168e84bf68 (2 revisions)); this patch carries the rolled fix commit directly.
+
+diff --git a/pc/sdp_munging_detector_unittest.cc b/pc/sdp_munging_detector_unittest.cc
+index 58fc3ff8e95c7397c2f4dde2ef98ed9eb308eaad..2420c7ec25c081a639ba15ecede236152ad42ccd 100644
+--- a/pc/sdp_munging_detector_unittest.cc
++++ b/pc/sdp_munging_detector_unittest.cc
+@@ -148,6 +148,68 @@ class SdpMungingTest : public ::testing::Test {
+         pc_factory_, result.MoveValue(), std::move(observer));
+   }
+ 
++  void ExpectIceCandidateAddresses(
++      PeerConnectionWrapper* pc,
++      const std::vector<std::pair<const char*, bool>>& address_tests) {
++    static constexpr const char kCandidateTemplate[] =
++        "candidate:a0+B/1 1 udp 2130706432 %s typ host";
++    for (const auto& address_test : address_tests) {
++      SCOPED_TRACE(address_test.first);
++      std::optional<RTCError> result;
++      const std::string candidate = StringFormat(
++          kCandidateTemplate,
++          absl::StrReplaceAll(address_test.first, {{":", " "}}).c_str());
++
++      Event event;
++      pc->pc()->AddIceCandidate(
++          std::unique_ptr<IceCandidate>(
++              CreateIceCandidate("", 0, candidate, nullptr)),
++          [&](RTCError error) {
++            result = error;
++            event.Set();
++          });
++
++      ASSERT_TRUE(event.Wait(kDefaultTimeout));
++      ASSERT_TRUE(result.has_value());
++
++      if (address_test.second) {
++        EXPECT_TRUE(result.value().ok());
++      } else {
++        EXPECT_FALSE(result.value().ok());
++        EXPECT_EQ(result.value().type(), RTCErrorType::UNSUPPORTED_OPERATION);
++      }
++    }
++  }
++
++  void TestIceUfragRestrictedAddresses(
++      absl::string_view field_trials,
++      bool munge_ufrag,
++      const std::vector<std::pair<const char*, bool>>& address_tests) {
++    RTCConfiguration config;
++    config.certificates.push_back(
++        FakeRTCCertificateGenerator::GenerateCertificate());
++    std::unique_ptr<PeerConnectionWrapper> caller =
++        CreatePeerConnection(config, field_trials);
++    std::unique_ptr<PeerConnectionWrapper> callee = CreatePeerConnection();
++    caller->AddAudioTrack("audio_track", {});
++    std::unique_ptr<SessionDescriptionInterface> offer = caller->CreateOffer();
++    if (munge_ufrag) {
++      auto& transport_infos = offer->description()->transport_infos();
++      ASSERT_EQ(transport_infos.size(), 1u);
++      transport_infos[0].description.ice_ufrag = "amungediceufrag";
++    }
++
++    ASSERT_TRUE(caller->SetLocalDescription(offer->Clone()));
++    ASSERT_TRUE(callee->SetRemoteDescription(std::move(offer)));
++
++    std::unique_ptr<SessionDescriptionInterface> answer =
++        callee->CreateAnswer();
++    ASSERT_TRUE(callee->SetLocalDescription(answer->Clone()));
++    ASSERT_TRUE(caller->SetRemoteDescription(std::move(answer)));
++
++    ExpectIceCandidateAddresses(caller.get(), address_tests);
++  }
++
+  protected:
+   std::unique_ptr<Thread> signaling_thread_;
+   scoped_refptr<PeerConnectionFactoryInterface> pc_factory_;
+@@ -543,6 +605,7 @@ TEST_F(SdpMungingTest, IceUfragRestrictedAddresses) {
+       {"127.0.0.1:12345", false}, {"127.0.0.2:23456", false},
+       {"8.8.8.8:34567", false},   {"127.0.0.2:12345", true},
+       {"127.0.1.1:23456", true},  {"8.8.8.8:3456", true},
++      {"127.0.0.1:12580", true},
+   };
+ 
+   int num_blocked = 0;
+@@ -584,6 +647,29 @@ TEST_F(SdpMungingTest, IceUfragRestrictedAddresses) {
+   }
+ }
+ 
++TEST_F(SdpMungingTest, IceUfragDefaultRestrictedAddresses) {
++  TestIceUfragRestrictedAddresses(
++      /*field_trials=*/"",
++      /*munge_ufrag=*/true,
++      {
++          {"127.0.0.1:12580", false},
++          {"127.0.0.1:12581", false},
++          {"127.0.0.1:12582", false},
++          {"127.0.0.1:12583", false},
++          {"127.0.0.1:12584", false},
++          {"127.0.0.1:12585", false},
++          {"127.0.0.1:12579", true},
++          {"127.0.0.1:12586", true},
++          {"127.0.0.2:12580", true},
++      });
++}
++
++TEST_F(SdpMungingTest, UnmungedIceUfragAllowsDefaultRestrictedAddresses) {
++  TestIceUfragRestrictedAddresses(/*field_trials=*/"",
++                                  /*munge_ufrag=*/false,
++                                  {{"127.0.0.1:12580", true}});
++}
++
+ TEST_F(SdpMungingTest, IceUfragSdpRejectedAndRestrictedAddresses) {
+   RTCConfiguration config;
+   config.certificates.push_back(
+diff --git a/pc/sdp_offer_answer.cc b/pc/sdp_offer_answer.cc
+index b485a82b04dec1299f8de738a52335ccfd5cc972..538e6b9c75e4e567efdd03703acdf8ab9c4bf268 100644
+--- a/pc/sdp_offer_answer.cc
++++ b/pc/sdp_offer_answer.cc
+@@ -5849,8 +5849,15 @@ bool SdpOfferAnswerHandler::ReadyToUseRemoteCandidate(
+     // restricted_addresses:<host-with-wildcard>:<port>|<other-host>:<other-port>
+     // The host can contain wildcards that match anything that comes after it.
+     // The port should either be a wildcard or a specific port.
+-    const std::string restricted_addresses =
++    constexpr absl::string_view kDefaultRestrictedAddresses =
++        "127.0.0.1:12580|127.0.0.1:12581|127.0.0.1:12582|127.0.0.1:12583|"
++        "127.0.0.1:12584|127.0.0.1:12585";
++    const std::string field_trial_restricted_addresses =
+         pc_->trials().Lookup("WebRTC-NoSdpMangleUfragRestrictedAddresses");
++    const absl::string_view restricted_addresses =
++        field_trial_restricted_addresses.empty()
++            ? kDefaultRestrictedAddresses
++            : absl::string_view(field_trial_restricted_addresses);
+     const std::string port = candidate->candidate().address().PortAsString();
+     const std::string host = candidate->candidate().address().HostAsURIString();
+     const std::vector<absl::string_view> restricted_address_list =
