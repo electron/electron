@@ -2142,7 +2142,6 @@ mainWindow.webContents.setWindowOpenHandler((details) => {
       const view = new WebContentsView(options)
       mainWindow.contentView.addChildView(view)
       view.setBounds({ x: 0, y: 0, width: 640, height: 480 })
-      mainWindow.on('closed', () => view.webContents.close())
       return view.webContents
     }
   }
