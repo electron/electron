@@ -67,7 +67,7 @@ index f49cd90534e6a13325218fd1353868d8ff7131c7..c9c37d8e5cbf136ec206d64787ee6307
    return _headless_info.get();
  }
 diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-index ec5ba5687da8459f0a4f70d477c0cc4e3004b266..1d31c92b816f4455d84e6430b6199fea8a81b80a 100644
+index f5cae746a13c5375da386a01f060da06b7c33898..5f28db2ab06c38f307442ae95e1195946715dcdc 100644
 --- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 @@ -631,7 +631,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {

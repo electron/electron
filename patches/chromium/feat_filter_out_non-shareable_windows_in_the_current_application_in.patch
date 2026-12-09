@@ -21,10 +21,10 @@ protecting a window during an active capture will not take effect until the
 next filter update or stream restart.
 
 diff --git a/content/browser/media/capture/native_screen_capture_picker_mac.mm b/content/browser/media/capture/native_screen_capture_picker_mac.mm
-index 4fedf3b33d4e553777dae4720f2f26698af90f0f..6d977d5d1ff231666a3db0b12b2a8daff0a3d77f 100644
+index a26ebe2d0a9e8e16c5beea89e2aa8b7737af8451..65a33ac77e5ee33f43a7c7cae36690de830c3cdf 100644
 --- a/content/browser/media/capture/native_screen_capture_picker_mac.mm
 +++ b/content/browser/media/capture/native_screen_capture_picker_mac.mm
-@@ -567,7 +567,8 @@ void API_AVAILABLE(macos(14.0))
+@@ -648,7 +648,8 @@ void API_AVAILABLE(macos(14.0))
      }
      NSMutableArray<NSNumber*>* excluded_window_ids = [NSMutableArray array];
      for (NSWindow* window in [NSApp windows]) {
