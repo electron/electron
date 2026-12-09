@@ -46,7 +46,7 @@ index ffaf5f5f5f68ab6811c115ef66c8eb8f7f370027..6a43f6b515aacac600e3928a33bda6ed
                  ui::ImageModel::FromVectorIcon(*icon, kColorPipWindowForeground,
                                                 kCloseButtonIconSize));
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
-index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55e5ba50cc 100644
+index 568e10bd4b80c1356893f9ce25eef12cfa30ece3..b68a10aeb37c9fb66ffc1377b1b66f3430aeb8cd 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
 @@ -18,14 +18,18 @@
@@ -79,8 +79,8 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
  #include "chrome/browser/ui/views/overlay/playback_image_button.h"
  #include "chrome/browser/ui/views/overlay/resize_handle_button.h"
  #include "chrome/browser/ui/views/overlay/simple_overlay_window_image_button.h"
-@@ -88,7 +94,7 @@
- #include "ui/aura/window.h"
+@@ -91,7 +97,7 @@
+ #include "ui/wm/core/shadow_types.h"  // nogncheck
  #endif
  
 -#if BUILDFLAG(IS_WIN)
@@ -88,7 +88,7 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
  #include "chrome/browser/shell_integration_win.h"
  #include "content/public/browser/render_widget_host_view.h"
  #include "ui/aura/window.h"
-@@ -370,7 +376,7 @@ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
+@@ -396,7 +402,7 @@ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
    overlay_window->Init(std::move(params));
    overlay_window->OnRootViewReady();
  
@@ -97,7 +97,7 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
    std::wstring app_user_model_id;
    BrowserWindowInterface* browser =
        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
-@@ -676,6 +682,7 @@ void VideoOverlayWindowViews::OnMouseEvent(ui::MouseEvent* event) {
+@@ -702,6 +708,7 @@ void VideoOverlayWindowViews::OnMouseEvent(ui::MouseEvent* event) {
      }
  
      case ui::EventType::kMousePressed:
@@ -105,7 +105,7 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
        // Hide the live caption dialog if it's visible and the user clicks
        // outside of it.
        if (live_caption_dialog_ && live_caption_dialog_->GetVisible() &&
-@@ -684,6 +691,7 @@ void VideoOverlayWindowViews::OnMouseEvent(ui::MouseEvent* event) {
+@@ -710,6 +717,7 @@ void VideoOverlayWindowViews::OnMouseEvent(ui::MouseEvent* event) {
          SetLiveCaptionDialogVisibility(false);
          return;
        }
@@ -113,7 +113,7 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
        break;
  
      default:
-@@ -719,11 +727,11 @@ bool VideoOverlayWindowViews::HideLiveCaptionDialogForGestureIfNecessary(
+@@ -745,11 +753,11 @@ bool VideoOverlayWindowViews::HideLiveCaptionDialogForGestureIfNecessary(
    if (event->type() != ui::EventType::kGestureTap) {
      return false;
    }
@@ -127,7 +127,7 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
    if (!GetLiveCaptionDialogBounds().Contains(event->location())) {
      SetLiveCaptionDialogVisibility(false);
      event->SetHandled();
-@@ -1224,6 +1232,7 @@ void VideoOverlayWindowViews::SetUpViews() {
+@@ -1253,6 +1261,7 @@ void VideoOverlayWindowViews::SetUpViews() {
    timestamp->SetBackgroundColor(SK_ColorTRANSPARENT);
    timestamp->SetHorizontalAlignment(gfx::ALIGN_LEFT);
  
@@ -135,7 +135,7 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
    auto live_status = std::make_unique<views::Label>(
        l10n_util::GetStringUTF16(IDS_PICTURE_IN_PICTURE_LIVE_STATUS_TEXT),
        views::style::CONTEXT_LABEL, views::style::STYLE_CAPTION_BOLD);
-@@ -1244,6 +1253,7 @@ void VideoOverlayWindowViews::SetUpViews() {
+@@ -1273,6 +1282,7 @@ void VideoOverlayWindowViews::SetUpViews() {
            controller_->GetWebContents()->GetBrowserContext())
            ->GetOriginalProfile());
    live_caption_dialog->SetVisible(false);
@@ -143,7 +143,7 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
  
    auto toggle_microphone_button =
        std::make_unique<ToggleMicrophoneButton>(base::BindRepeating(
-@@ -1378,13 +1388,15 @@ void VideoOverlayWindowViews::SetUpViews() {
+@@ -1413,13 +1423,15 @@ void VideoOverlayWindowViews::SetUpViews() {
  
    timestamp_ =
        playback_controls_container_view_->AddChildView(std::move(timestamp));
@@ -160,7 +160,7 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
  
    toggle_camera_button_ = vc_controls_container_view_->AddChildView(
        std::move(toggle_camera_button));
-@@ -1666,6 +1678,7 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+@@ -1720,6 +1732,7 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
    timestamp_->SetSize({max_timestamp_width, kTimestampHeight});
    timestamp_->SetVisible(!is_live_);
  
@@ -168,15 +168,26 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
    live_status_->SetPosition(timestamp_position);
    live_status_->SetMaximumWidthSingleLine(max_timestamp_width);
    live_status_->SetSize(
-@@ -1673,7 +1686,6 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+@@ -1727,7 +1740,17 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
             .width(),
         kTimestampHeight});
    live_status_->SetVisible(is_live_);
 -
++#endif
++  // Electron does not create the live caption button, so place the mute
++  // button in its spot at the trailing edge of the bottom controls.
++  if (toggle_mute_button_) {
++    toggle_mute_button_->SetPosition(
++        {bottom_controls_bounds.right() - kBottomControlsHorizontalMargin -
++             kActionButtonSize.width(),
++         bottom_controls_bounds.bottom() - kBottomControlsVerticalMargin -
++             kActionButtonSize.height()});
++  }
++#if 0
    gfx::Rect live_caption_button_bounds(
        bottom_controls_bounds.right() - kBottomControlsHorizontalMargin -
            kActionButtonSize.width(),
-@@ -1692,7 +1704,7 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+@@ -1746,7 +1769,7 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
    live_caption_dialog_->SetPosition(
        {live_caption_button_bounds.right() - live_caption_dialog_->width(),
         live_caption_button_bounds.y() - live_caption_dialog_->height()});
@@ -185,7 +196,7 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
    // The play/pause button and replay/forward 10 seconds buttons should not be
    // visible while dragging the progress bar or for live media.
    const bool is_dragging_progress_bar =
-@@ -2116,14 +2128,20 @@ gfx::Rect VideoOverlayWindowViews::GetProgressViewBounds() {
+@@ -2176,14 +2199,20 @@ gfx::Rect VideoOverlayWindowViews::GetProgressViewBounds() {
  }
  
  gfx::Rect VideoOverlayWindowViews::GetLiveCaptionButtonBounds() {
@@ -206,7 +217,7 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
  }
  
  gfx::Rect VideoOverlayWindowViews::GetToggleMuteButtonBounds() {
-@@ -2135,6 +2153,7 @@ gfx::Rect VideoOverlayWindowViews::GetToggleMuteButtonBounds() {
+@@ -2195,6 +2224,7 @@ gfx::Rect VideoOverlayWindowViews::GetToggleMuteButtonBounds() {
  
  bool VideoOverlayWindowViews::HasHighMediaEngagement(
      const url::Origin& origin) const {
@@ -214,7 +225,7 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
    MediaEngagementService* service =
        MediaEngagementService::Get(Profile::FromBrowserContext(
            GetController()->GetWebContents()->GetBrowserContext()));
-@@ -2143,6 +2162,8 @@ bool VideoOverlayWindowViews::HasHighMediaEngagement(
+@@ -2203,6 +2233,8 @@ bool VideoOverlayWindowViews::HasHighMediaEngagement(
    }
  
    return service->HasHighEngagement(origin);
@@ -223,7 +234,7 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
  }
  
  bool VideoOverlayWindowViews::IsTrustedForMediaPlayback() const {
-@@ -2409,11 +2430,14 @@ void VideoOverlayWindowViews::UpdateTimestampLabel(base::TimeDelta current_time,
+@@ -2469,11 +2501,14 @@ void VideoOverlayWindowViews::UpdateTimestampLabel(base::TimeDelta current_time,
  }
  
  void VideoOverlayWindowViews::OnLiveCaptionButtonPressed() {
@@ -238,7 +249,7 @@ index 0afdeb691c3eebf4f9acf92214e4d9ed25ae6314..e1154047af16efd14465539696de7b55
    if (wanted_visibility == live_caption_dialog_->GetVisible()) {
      return;
    }
-@@ -2441,6 +2465,7 @@ void VideoOverlayWindowViews::SetLiveCaptionDialogVisibility(
+@@ -2506,6 +2541,7 @@ void VideoOverlayWindowViews::SetLiveCaptionDialogVisibility(
    if (toggle_mute_button_) {
      toggle_mute_button_->SetEnabled(!wanted_visibility);
    }

@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
@@ -10,6 +11,7 @@
 #include <tuple>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "base/command_line.h"
 #include "base/functional/bind.h"
@@ -20,22 +22,38 @@
 #include "base/no_destructor.h"
 #include "base/power_monitor/power_monitor_source.h"
 #include "base/run_loop.h"
+#include "base/synchronization/lock.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+#include "chrome/browser/ui/views/overlay/toggle_mute_button.h"
+#include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
 #include "components/prefs/pref_service.h"
+#include "content/browser/media/capture/screenshot_capture_request_impl.h"  // nogncheck
 #include "content/browser/network_service_instance_impl.h"  // nogncheck
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/desktop_capture.h"
 #include "content/public/browser/network_service_instance.h"
+#include "content/public/browser/picture_in_picture_window_controller.h"
+#include "content/public/browser/storage_partition.h"
+#include "content/public/browser/video_picture_in_picture_window_controller.h"
 #include "content/public/common/content_switches.h"
 #include "gin/array_buffer.h"
+#include "shell/browser/api/electron_api_session.h"
+#include "shell/browser/electron_browser_context.h"
+#include "shell/browser/native_peer.h"
 #include "shell/browser/native_window.h"
+#include "shell/browser/net/network_context_service.h"
+#include "shell/browser/net/network_context_service_factory.h"
 #include "shell/browser/webauthn/electron_authenticator_request_client_delegate.h"
 #include "shell/browser/window_list.h"
 #include "shell/common/callback_util.h"
 #include "shell/common/gin_converters/callback_converter.h"
+#include "shell/common/gin_converters/content_converter.h"
+#include "shell/common/gin_converters/gfx_converter.h"
 #include "shell/common/gin_helper/dictionary.h"
 #include "shell/common/gin_helper/error_thrower.h"
 #include "shell/common/gin_helper/event_emitter_caller.h"
@@ -46,8 +64,11 @@
 #include "shell/common/uv_includes.h"
 #include "shell/common/v8_code_cache_test_helpers.h"  // nogncheck
 #include "ui/accessibility/platform/ax_platform.h"
+#include "ui/views/controls/label.h"
 #include "v8/include/cppgc/allocation.h"
+#include "v8/include/cppgc/persistent.h"
 #include "v8/include/v8-cppgc.h"
+#include "v8/include/v8-object.h"
 #include "v8/include/v8-wasm.h"
 #include "v8/include/v8.h"
 
@@ -62,6 +83,48 @@
 namespace {
 
 std::atomic<int> live_callback_holder_probes{0};
+
+// Stands in for the native screen capture picker: reports a session id and
+// then holds the request open, like a picker nobody has answered yet.
+std::atomic<int> system_picker_stub_opens{0};
+base::Lock& SystemPickerStubLock() {
+  static base::NoDestructor<base::Lock> lock;
+  return *lock;
+}
+std::vector<base::OnceCallback<void(webrtc::DesktopCapturer::Source)>>&
+HeldSystemPickerCallbacks() {
+  static base::NoDestructor<
+      std::vector<base::OnceCallback<void(webrtc::DesktopCapturer::Source)>>>
+      held;
+  return *held;
+}
+
+void StubSystemPickerOpen(
+    content::DesktopMediaID::Type type,
+    base::OnceCallback<void(content::DesktopMediaID::Id)> created_callback,
+    base::OnceCallback<void(webrtc::DesktopCapturer::Source)> picker_callback,
+    base::OnceCallback<void()> cancel_callback,
+    base::OnceCallback<void()> error_callback) {
+  const int id = ++system_picker_stub_opens;
+  std::move(created_callback).Run(id);
+  base::AutoLock lock(SystemPickerStubLock());
+  HeldSystemPickerCallbacks().push_back(std::move(picker_callback));
+}
+
+void SetSystemPickerStubForTesting(bool enabled) {
+  content::desktop_capture::SetOpenNativeScreenCapturePickerCallbackForTesting(
+      enabled ? base::BindRepeating(&StubSystemPickerOpen)
+              : content::desktop_capture::OpenNativePickerCallbackForTesting());
+  if (!enabled) {
+    system_picker_stub_opens = 0;
+    base::AutoLock lock(SystemPickerStubLock());
+    HeldSystemPickerCallbacks().clear();
+  }
+}
+
+int GetSystemPickerStubOpenCount() {
+  return system_picker_stub_opens.load();
+}
 
 class CallbackHolderProbe {
  public:
@@ -115,9 +178,9 @@ v8::Local<v8::Value> SerializeWasmModuleForTesting(
   }
   auto serialized =
       module.As<v8::WasmModuleObject>()->GetCompiledModule().Serialize();
+  const auto bytes = serialized.as_span();
   return node::Buffer::Copy(
-             isolate, reinterpret_cast<const char*>(serialized.buffer.get()),
-             serialized.size)
+             isolate, reinterpret_cast<const char*>(bytes.data()), bytes.size())
       .ToLocalChecked();
 }
 
@@ -155,7 +218,7 @@ v8::Local<v8::Value> CompileWasmModuleWithCacheForTesting(
             std::span(cached_bytes.span().data(), cached_bytes.span().size()));
       },
       [resolve = std::move(resolve)](ModuleResult result) {
-        resolve.Run(std::move(result));
+        resolve.Run(result);
       });
   auto result = gin_helper::Dictionary::CreateEmpty(isolate);
   result.Set("accepted", accepted);
@@ -292,6 +355,17 @@ v8::Local<v8::Promise> SimulateNetworkServiceCrash(v8::Isolate* isolate) {
                          std::move(promise))));
   content::RestartNetworkService();
   return handle;
+}
+
+// Blocks until |session|'s NetworkContext has received every proxy config sent
+// to it so far. Flushing the NetworkContext first makes sure it has been
+// recreated if the network service restarted.
+void FlushSessionProxyConfigForTesting(electron::api::Session* session) {
+  auto* browser_context = session->browser_context();
+  browser_context->GetDefaultStoragePartition()
+      ->FlushNetworkInterfaceForTesting();
+  electron::NetworkContextServiceFactory::GetForContext(browser_context)
+      ->FlushProxyConfigMonitorForTesting();
 }
 
 void HoldRepeatingCallbackForTesting(const base::RepeatingClosure& callback) {
@@ -438,42 +512,84 @@ v8::Local<v8::Promise> SettlePromiseOutsideTask(
   return handle;
 }
 
-// Calls |before_collection|, runs a full garbage collection,
-// then calls |before_finalization| while the cppgc objects
-// that the collection found unreachable are still waiting to be swept,
-// as a natural collection leaves them until a later task sweeps.
-// Everything runs in one fresh non-nestable task.
-// That task starts from the message loop,
-// so no native frame below it holds a cppgc pointer,
-// which makes kNoHeapPointers accurate and lets the collection skip the stack.
-// It also means no sweeping task runs in between.
-// Sweeping finishes before the promise resolves.
-// Requires --js-flags=--expose-gc.
+// Runs |before_collection|, a full garbage collection, and then
+// |before_finalization| while the collection's dead cppgc objects are still
+// waiting to be swept, as a natural collection leaves them until a later task
+// sweeps. Everything runs in one fresh non-nestable task. That task starts from
+// the message loop, so no native frame below it holds a cppgc pointer, which
+// makes kNoHeapPointers accurate and lets the collection skip the stack. It
+// also means no sweeping task runs in between. Sweeping finishes before the
+// promise resolves.
+//
+// It watches |target|, a wrapper object that |before_collection| is expected to
+// make unreachable:
+//  - |before_finalization| is told whether the collection found it dead.
+//  - The promise rejects if the target's wrapper was finalized before or during
+//    |before_finalization|, which would leave the callback running too late.
+//    Its native peer is queued for release exactly when it is finalized.
+//  - The promise resolves with whether the target was dead and finalized by the
+//    sweep that followed.
+// The target is read when this is called and only watched weakly afterwards, so
+// it stays collectable. Requires --js-flags=--expose-gc.
+void CollectBeforeFinalization(
+    v8::Isolate* isolate,
+    cppgc::WeakPersistent<v8::Object::Wrappable> watched,
+    uintptr_t identity,
+    base::OnceClosure before_collection,
+    base::OnceCallback<void(bool)> before_finalization,
+    gin_helper::Promise<bool> promise) {
+  std::move(before_collection).Run();
+
+  v8::CppHeap* cpp_heap = isolate->GetCppHeap();
+  cpp_heap->SetForceIncrementalSweepingForTesting(true);
+  isolate->RequestGarbageCollectionForTesting(
+      v8::Isolate::GarbageCollectionType::kFullGarbageCollection,
+      v8::StackState::kNoHeapPointers);
+
+  const bool dead = !watched;
+  // Peers are only added to the queue within this task. They are released by a
+  // posted non-nestable task. So a check after the callback also covers the
+  // time before it.
+  if (!electron::NativePeerBase::IsQueuedForTesting(identity))
+    std::move(before_finalization).Run(dead);
+  const bool finalized_early =
+      electron::NativePeerBase::IsQueuedForTesting(identity);
+
+  cpp_heap->FinishSweepingForTesting();
+  cpp_heap->SetForceIncrementalSweepingForTesting(false);
+
+  if (finalized_early) {
+    promise.RejectWithErrorMessage(
+        "The target was finalized before or during the callback");
+    return;
+  }
+  promise.Resolve(dead &&
+                  electron::NativePeerBase::IsQueuedForTesting(identity));
+}
+
 v8::Local<v8::Promise> CollectGarbageBeforeFinalizationForTesting(
     v8::Isolate* isolate,
+    v8::Local<v8::Object> target,
     base::OnceClosure before_collection,
-    base::OnceClosure before_finalization) {
-  gin_helper::Promise<void> promise(isolate);
+    base::OnceCallback<void(bool)> before_finalization) {
+  gin_helper::Promise<bool> promise(isolate);
   v8::Local<v8::Promise> handle = promise.GetHandle();
+  v8::Object::Wrappable* wrappable = nullptr;
+  if (target->IsApiWrapper()) {
+    wrappable = v8::Object::Unwrap<v8::Object::Wrappable>(
+        isolate, target, v8::kObjectWrappableTagRange);
+  }
+  if (!wrappable) {
+    promise.RejectWithErrorMessage("The target is not a wrapper object");
+    return handle;
+  }
   base::SequencedTaskRunner::GetCurrentDefault()->PostNonNestableTask(
       FROM_HERE,
-      base::BindOnce(
-          [](v8::Isolate* isolate, base::OnceClosure before_collection,
-             base::OnceClosure before_finalization,
-             gin_helper::Promise<void> promise) {
-            std::move(before_collection).Run();
-            v8::CppHeap* cpp_heap = isolate->GetCppHeap();
-            cpp_heap->SetForceIncrementalSweepingForTesting(true);
-            isolate->RequestGarbageCollectionForTesting(
-                v8::Isolate::GarbageCollectionType::kFullGarbageCollection,
-                v8::StackState::kNoHeapPointers);
-            std::move(before_finalization).Run();
-            cpp_heap->FinishSweepingForTesting();
-            cpp_heap->SetForceIncrementalSweepingForTesting(false);
-            promise.Resolve();
-          },
-          base::Unretained(isolate), std::move(before_collection),
-          std::move(before_finalization), std::move(promise)));
+      base::BindOnce(&CollectBeforeFinalization, base::Unretained(isolate),
+                     cppgc::WeakPersistent<v8::Object::Wrappable>(wrappable),
+                     reinterpret_cast<uintptr_t>(wrappable),
+                     std::move(before_collection),
+                     std::move(before_finalization), std::move(promise)));
   return handle;
 }
 
@@ -657,6 +773,49 @@ void SimulateWebAuthnUvLockedPinSecurityKey(bool enabled) {
       SetSimulateUvLockedPinSecurityKeyForTesting(enabled);
 }
 
+// Fails a V8 API check: setting an internal field on a plain object, which
+// has none. V8 reports that through the isolate's fatal error handler with
+// location "v8::Object::SetInternalField()", so specs can exercise how each
+// process type handles V8 fatal errors.
+void TriggerV8FatalError(v8::Isolate* isolate) {
+  v8::Object::New(isolate)->SetInternalField(0, v8::Undefined(isolate));
+}
+
+// Lays out the video Picture-in-Picture window opened by |web_contents| and
+// returns the logical (unmirrored, so the same in RTL locales) bounds of its
+// controls. The title and playback control containers both cover the window
+// from its origin, so their children's bounds are window-relative. Returns
+// null if |web_contents| has no video Picture-in-Picture window open.
+v8::Local<v8::Value> GetVideoPictureInPictureLayoutForTesting(
+    v8::Isolate* isolate,
+    content::WebContents* web_contents) {
+  // Check that |web_contents| owns the active session, and that it is a video
+  // session (a document session has a child WebContents), so that this getter
+  // never attaches a new Picture-in-Picture controller to |web_contents|.
+  auto* manager = PictureInPictureWindowManager::GetInstance();
+  if (!web_contents || manager->GetWebContents() != web_contents ||
+      manager->GetChildWebContents())
+    return v8::Null(isolate);
+  auto* controller = content::PictureInPictureWindowController::
+      GetOrCreateVideoPictureInPictureController(web_contents);
+  // Electron always creates video Picture-in-Picture windows with
+  // CreateVideoOverlayWindow(), which returns a VideoOverlayWindowViews.
+  auto* window =
+      static_cast<VideoOverlayWindowViews*>(controller->GetWindowForTesting());
+  if (!window || !window->IsVisible())
+    return v8::Null(isolate);
+
+  window->OnUpdateControlsBounds();
+
+  auto result = gin_helper::Dictionary::CreateEmpty(isolate);
+  result.Set("windowSize", window->GetBounds().size());
+  result.Set("originBounds", window->origin_for_testing()->bounds());
+  if (window->toggle_mute_button_for_testing())
+    result.Set("muteButtonBounds",
+               window->toggle_mute_button_for_testing()->bounds());
+  return result.GetHandle();
+}
+
 void Initialize(v8::Local<v8::Object> exports,
                 v8::Local<v8::Value> unused,
                 v8::Local<v8::Context> context,
@@ -680,6 +839,8 @@ void Initialize(v8::Local<v8::Object> exports,
   dict.SetMethod<&IsPlatformCaretBrowsingEnabled>(
       "isPlatformCaretBrowsingEnabled");
   dict.SetMethod<&SimulateNetworkServiceCrash>("simulateNetworkServiceCrash");
+  dict.SetMethod<&FlushSessionProxyConfigForTesting>(
+      "flushSessionProxyConfigForTesting");
   dict.SetMethod<&SimulatePowerEvent>("simulatePowerEvent");
   dict.SetMethod<&SimulateWebAuthnUvLockedPinSecurityKey>(
       "simulateWebAuthnUvLockedPinSecurityKey");
@@ -712,6 +873,12 @@ void Initialize(v8::Local<v8::Object> exports,
   dict.SetMethod<&RunNestedLoopForTesting>("runNestedLoopForTesting");
   dict.SetMethod<&InvokeFromNativeSourceForTesting>(
       "invokeFromNativeSourceForTesting");
+  dict.SetMethod<&TriggerV8FatalError>("triggerV8FatalError");
+  dict.SetMethod<&GetVideoPictureInPictureLayoutForTesting>(
+      "getVideoPictureInPictureLayoutForTesting");
+  dict.SetMethod<&SetSystemPickerStubForTesting>(
+      "setSystemPickerStubForTesting");
+  dict.SetMethod<&GetSystemPickerStubOpenCount>("getSystemPickerStubOpenCount");
 }
 
 }  // namespace

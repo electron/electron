@@ -8,18 +8,15 @@ hide_title: false
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-:::info Follow along the tutorial
-
-This is **part 5** of the Electron tutorial.
-
-1. [Prerequisites][prerequisites]
-1. [Building your First App][building your first app]
-1. [Using Preload Scripts][preload]
-1. [Adding Features][features]
-1. **[Packaging Your Application][packaging]**
-1. [Publishing and Updating][updates]
-
-:::
+> [!NOTE]
+> This is **part 5** of the Electron tutorial.
+>
+> 1. [Prerequisites][prerequisites]
+> 1. [Building your First App][building your first app]
+> 1. [Using Preload Scripts][preload]
+> 1. [Adding Features][features]
+> 1. **[Packaging Your Application][packaging]**
+> 1. [Publishing and Updating][updates]
 
 ## Learning goals
 
@@ -41,23 +38,21 @@ have to worry about wiring them all together.
 
 ### Importing your project into Forge
 
-You can install Electron Forge's CLI in your project's `devDependencies` and import your
-existing project with a handy conversion script.
+Electron Forge's `create-electron-app` package can import your existing project with a handy
+conversion script, which also installs Forge's CLI in your project's `devDependencies` for you.
 
 <Tabs>
   <TabItem value="npm" label="npm">
 
 ```sh
-npm install --save-dev @electron-forge/cli
-npx electron-forge import
+npx create-electron-app@latest import
 ```
 
   </TabItem>
   <TabItem value="yarn" label="Yarn">
 
 ```sh
-yarn add --dev @electron-forge/cli
-yarn electron-forge import
+yarn create electron-app import
 ```
 
   </TabItem>
@@ -76,12 +71,9 @@ to your `package.json` file.
   //...
 ```
 
-:::info CLI documentation
-
-For more information on `make` and other Forge APIs, check out
-the [Electron Forge CLI documentation][].
-
-:::
+> [!NOTE]
+> For more information on `make` and other Forge APIs, check out
+> the [Electron Forge CLI documentation][].
 
 You should also notice that your package.json now has a few more packages installed
 under `devDependencies`, and a new `forge.config.js` file that exports a configuration
@@ -117,27 +109,18 @@ out/
 The distributable in the `out/make` folder should be ready to launch! You have now
 created your first bundled Electron application.
 
-:::tip Distributable formats
+> [!TIP]
+> Electron Forge can be configured to create distributables in different OS-specific formats
+> (e.g. DMG, deb, MSI, etc.). See Forge's [Makers][] documentation for all configuration options.
 
-Electron Forge can be configured to create distributables in different OS-specific formats
-(e.g. DMG, deb, MSI, etc.). See Forge's [Makers][] documentation for all configuration options.
+> [!TIP]
+> Setting custom application icons requires a few additions to your config.
+> Check out [Forge's icon tutorial][] for more information.
 
-:::
-
-:::tip Creating and adding application icons
-
-Setting custom application icons requires a few additions to your config.
-Check out [Forge's icon tutorial][] for more information.
-
-:::
-
-:::info Packaging without Electron Forge
-
-If you want to manually package your code, or if you're just interested understanding the
-mechanics behind packaging an Electron app, check out the full [Application Packaging][]
-documentation.
-
-:::
+> [!NOTE]
+> If you want to manually package your code, or if you're just interested understanding the
+> mechanics behind packaging an Electron app, check out the full [Application Packaging][]
+> documentation.
 
 ## Important: signing your code
 
@@ -153,12 +136,9 @@ On macOS, code signing is done at the app packaging level. On Windows, distribut
 are signed instead. If you already have code signing certificates for Windows and macOS, you can set
 your credentials in your Forge configuration.
 
-:::info
-
-For more information on code signing, check out the
-[Signing macOS Apps](https://www.electronforge.io/guides/code-signing) guide in the Forge docs.
-
-:::
+> [!NOTE]
+> For more information on code signing, check out the
+> [Signing macOS Apps](https://www.electronforge.io/guides/code-signing) guide in the Forge docs.
 
 <Tabs>
   <TabItem value="macos" label="macOS" default>

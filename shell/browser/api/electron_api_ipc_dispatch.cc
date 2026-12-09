@@ -6,6 +6,7 @@
 
 #include <initializer_list>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -182,9 +183,10 @@ void AddReturnValue(v8::Local<v8::Context> context,
 void ReplyImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
   v8::Local<v8::Context> context = isolate->GetCurrentContext();
-  if (!info.Data()->IsObject())
+  v8::Local<v8::Value> data = info.Data().As<v8::Value>();
+  if (!data->IsObject())
     return;
-  v8::Local<v8::Object> event = info.Data().As<v8::Object>();
+  v8::Local<v8::Object> event = data.As<v8::Object>();
   v8::Local<v8::Value> sender = GetProperty(context, event, "sender");
   if (!sender->IsObject())
     return;
@@ -221,6 +223,34 @@ void AddReply(v8::Local<v8::Context> context, v8::Local<v8::Object> event) {
 
 // ---- invoke ------------------------------------------------------------
 
+// Try `error.toString()` for objects so custom `toString()` methods are
+// honored, then fall back to `ToDetailString()` (which never executes JS or
+// throws).
+std::string FormatErrorMessage(v8::Isolate* isolate,
+                               v8::Local<v8::Context> context,
+                               v8::Local<v8::Value> error) {
+  if (error->IsObject()) {
+    v8::TryCatch try_catch(isolate);
+    v8::Local<v8::Value> string;
+    if (CallMethod(context, error.As<v8::Object>(), "toString", 0, nullptr)
+            .ToLocal(&string) &&
+        string->IsString()) {
+      return gin::V8ToString(isolate, string);
+    }
+    if (try_catch.HasTerminated()) {
+      return "Failed to convert error to string";
+    }
+    if (try_catch.HasCaught()) {
+      try_catch.Reset();
+    }
+  }
+  v8::Local<v8::String> detail;
+  if (error->ToDetailString(context).ToLocal(&detail)) {
+    return gin::V8ToString(isolate, detail);
+  }
+  return "Failed to convert error to string";
+}
+
 void ReplyWithError(v8::Local<v8::Context> context,
                     v8::Local<v8::Object> event,
                     v8::Local<v8::Value> channel,
@@ -233,42 +263,21 @@ void ReplyWithError(v8::Local<v8::Context> context,
       {gin::StringToV8(isolate, base::StrCat({"Error occurred in handler for '",
                                               channel_name, "':"})),
        error});
-  // error.toString(), which unlike abstract ToString also works for a Symbol;
-  // anything that still throws is reported as a plain "Error".
-  v8::Local<v8::Value> message;
-  {
-    v8::TryCatch try_catch(isolate);
-    v8::Local<v8::Value> string;
-    if (error->IsObject() &&
-        CallMethod(context, error.As<v8::Object>(), "toString", 0, nullptr)
-            .ToLocal(&string) &&
-        string->IsString()) {
-      message = string;
-    } else if (!try_catch.HasCaught() && !error->IsObject() &&
-               error->ToDetailString(context).ToLocal(&string)) {
-      message = string;
-    } else {
-      message = Str(isolate, "Error");
-    }
-    if (try_catch.HasCaught() && !try_catch.HasTerminated())
-      try_catch.Reset();
+  if (gin_helper::internal::ReplyChannel* reply_channel =
+          api::ReplyChannelOf(isolate, event)) {
+    reply_channel->SendError(FormatErrorMessage(isolate, context, error));
   }
-  v8::Local<v8::Object> reply = v8::Object::New(isolate);
-  std::ignore = reply->Set(context, Str(isolate, "error"), message);
-  SendReply(context, event, reply);
 }
 
-// Replies {result}, or {error} if the result cannot be serialised (the
-// "An object could not be cloned" case), as the JS try/catch did.
+// Replies with `result`, or with an error if `result` cannot be serialized (the
+// "An object could not be cloned" case).
 void ReplyWithResult(v8::Local<v8::Context> context,
                      v8::Local<v8::Object> event,
                      v8::Local<v8::Value> channel,
                      v8::Local<v8::Value> result) {
   v8::Isolate* isolate = JavascriptEnvironment::GetIsolate();
-  v8::Local<v8::Object> reply = v8::Object::New(isolate);
-  std::ignore = reply->Set(context, Str(isolate, "result"), result);
   v8::TryCatch try_catch(isolate);
-  SendReply(context, event, reply);
+  SendReply(context, event, result);
   if (try_catch.HasCaught() && !try_catch.HasTerminated()) {
     v8::Local<v8::Value> error = try_catch.Exception();
     try_catch.Reset();
@@ -325,7 +334,7 @@ void QueueInvokeReply(v8::Local<v8::Context> context,
 // [event, channel].
 void OnInvokeFulfilled(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Local<v8::Context> context = info.GetIsolate()->GetCurrentContext();
-  v8::Local<v8::Array> data = info.Data().As<v8::Array>();
+  v8::Local<v8::Array> data = info.Data().As<v8::Value>().As<v8::Array>();
   v8::Local<v8::Value> event, channel;
   if (data->Get(context, 0).ToLocal(&event) && event->IsObject() &&
       data->Get(context, 1).ToLocal(&channel)) {
@@ -335,7 +344,7 @@ void OnInvokeFulfilled(const v8::FunctionCallbackInfo<v8::Value>& info) {
 
 void OnInvokeRejected(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Local<v8::Context> context = info.GetIsolate()->GetCurrentContext();
-  v8::Local<v8::Array> data = info.Data().As<v8::Array>();
+  v8::Local<v8::Array> data = info.Data().As<v8::Value>().As<v8::Array>();
   v8::Local<v8::Value> event, channel;
   if (data->Get(context, 0).ToLocal(&event) && event->IsObject() &&
       data->Get(context, 1).ToLocal(&channel)) {

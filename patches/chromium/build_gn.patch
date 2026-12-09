@@ -7,7 +7,7 @@ These are variables we add to the root BUILDCONFIG so that they're available
 everywhere, without having to import("//electron/.../flags.gni").
 
 diff --git a/build/config/BUILDCONFIG.gn b/build/config/BUILDCONFIG.gn
-index a8dcb4d4675505227c2259a8851d9b2ee904faef..9655ff223d6193f621cefeec2cf84f78cc6fe5de 100644
+index 4e1a4d6bb7fa8238729a159823d48a4db0269c75..e718020c7269f8f06e5f6d46c911bd7a27662d86 100644
 --- a/build/config/BUILDCONFIG.gn
 +++ b/build/config/BUILDCONFIG.gn
 @@ -123,6 +123,9 @@ if (current_os == "") {

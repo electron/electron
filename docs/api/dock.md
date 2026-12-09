@@ -35,6 +35,13 @@ Cancel the bounce of `id`.
 
 #### `dock.downloadFinished(filePath)` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5477
+```
+-->
+
 * `filePath` string
 
 Bounces the Downloads stack if the filePath is inside the Downloads folder.
@@ -61,13 +68,36 @@ Hides the dock icon.
 
 #### `dock.show()` _macOS_
 
+<!--
+```YAML history
+changes:
+  - pr-url: https://github.com/electron/electron/pull/16904
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
+
 Returns `Promise<void>` - Resolves when the dock icon is shown.
 
 #### `dock.isVisible()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6683
+```
+-->
+
 Returns `boolean` - Whether the dock icon is visible.
 
 #### `dock.setMenu(menu)` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/831
+```
+-->
 
 * `menu` [Menu](menu.md)
 
@@ -75,9 +105,23 @@ Sets the application's [dock menu][dock-menu].
 
 #### `dock.getMenu()` _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/12062
+```
+-->
+
 Returns `Menu | null` - The application's [dock menu][dock-menu].
 
 #### `dock.setIcon(image)` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4211
+```
+-->
 
 * `image` ([NativeImage](native-image.md) | string)
 

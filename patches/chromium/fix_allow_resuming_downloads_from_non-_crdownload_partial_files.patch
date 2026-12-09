@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: John Kleinschmidt <jkleinsc@electronjs.org>
+Date: Fri, 4 Dec 2026 14:15:23 -0500
+Subject: fix: allow resuming downloads from non-.crdownload partial files
+
+Chromium now requires a resumable interrupted download created through
+DownloadManager::CreateDownloadItem() to have a .crdownload partial
+file, and otherwise clears its target path and partial state. The check
+guards against forged rows in Chrome's download history database.
+
+Electron does not persist download history; its only caller is
+session.createInterruptedDownload(), where the app supplies the path.
+Electron's downloads write partial data straight to their save path,
+which never has the .crdownload extension, so the check made every
+Electron download restart from the beginning when resumed. Keep the
+other path checks (absolute, no parent references, no NUL) and drop
+only the extension requirement.
+
+This patch can be removed if CreateDownloadItem() gains a way for an
+embedder to opt out of the .crdownload requirement.
+
+diff --git a/content/browser/download/download_manager_impl.cc b/content/browser/download/download_manager_impl.cc
+index b9409d4fa7be77cec6e407e5fc75351856d1835b..a06491c1741a27ba7546f56d64d16f5e7e11c4b1 100644
+--- a/content/browser/download/download_manager_impl.cc
++++ b/content/browser/download/download_manager_impl.cc
+@@ -1436,7 +1436,9 @@ download::DownloadItem* DownloadManagerImpl::CreateDownloadItem(
+       clear_target_path = target_path.ReferencesParent();
+     } else if (!download::IsValidPersistedDownloadPath(
+                    current_path, /*allowed_dir=*/std::nullopt,
+-                   /*require_crdownload_extension=*/true) ||
++                   // Electron's downloads write partial data straight to
++                   // their save path, which is never a .crdownload file.
++                   /*require_crdownload_extension=*/false) ||
+                !download::IsValidPersistedDownloadPath(
+                    target_path, /*allowed_dir=*/std::nullopt,
+                    /*require_crdownload_extension=*/false)) {

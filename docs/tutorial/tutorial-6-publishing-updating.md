@@ -5,18 +5,15 @@ slug: tutorial-publishing-updating
 hide_title: false
 ---
 
-:::info Follow along the tutorial
-
-This is **part 6** of the Electron tutorial.
-
-1. [Prerequisites][prerequisites]
-1. [Building your First App][building your first app]
-1. [Using Preload Scripts][preload]
-1. [Adding Features][features]
-1. [Packaging Your Application][packaging]
-1. **[Publishing and Updating][updates]**
-
-:::
+> [!NOTE]
+> This is **part 6** of the Electron tutorial.
+>
+> 1. [Prerequisites][prerequisites]
+> 1. [Building your First App][building your first app]
+> 1. [Using Preload Scripts][preload]
+> 1. [Adding Features][features]
+> 1. [Packaging Your Application][packaging]
+> 1. **[Publishing and Updating][updates]**
 
 ## Learning goals
 
@@ -37,13 +34,10 @@ at [https://update.electronjs.org](https://update.electronjs.org). Its requireme
 At this point, we'll assume that you have already pushed all your
 code to a public GitHub repository.
 
-:::info Alternative update services
-
-If you're using an alternate repository host (e.g. GitLab or Bitbucket) or if
-you need to keep your code repository private, please refer to our
-[step-by-step guide][update-server] on hosting your own Electron update server.
-
-:::
+> [!NOTE]
+> If you're using an alternate repository host (e.g. GitLab or Bitbucket) or if
+> you need to keep your code repository private, please refer to our
+> [step-by-step guide][update-server] on hosting your own Electron update server.
 
 ## Publishing a GitHub release
 
@@ -96,15 +90,12 @@ module.exports = {
 }
 ```
 
-:::tip Drafting releases before publishing
-
-Notice that you have configured Forge to publish your release as a draft.
-This will allow you to see the release with its generated artifacts
-without actually publishing it to your end users. You can manually
-publish your releases via GitHub after writing release notes and
-double-checking that your distributables work.
-
-:::
+> [!TIP]
+> Notice that you have configured Forge to publish your release as a draft.
+> This will allow you to see the release with its generated artifacts
+> without actually publishing it to your end users. You can manually
+> publish your releases via GitHub after writing release notes and
+> double-checking that your distributables work.
 
 #### Setting up your authentication token
 
@@ -112,9 +103,9 @@ You also need to make the Publisher aware of your authentication token.
 By default, it will use the value stored in the `GITHUB_TOKEN` environment
 variable.
 
-### Running the publish command
+### Running the release command
 
-Add Forge's [publish command][] to your npm scripts.
+Add Forge's [release command][] to your npm scripts.
 
 ```json {6} title='package.json'
   //...
@@ -122,7 +113,7 @@ Add Forge's [publish command][] to your npm scripts.
     "start": "electron-forge start",
     "package": "electron-forge package",
     "make": "electron-forge make",
-    "publish": "electron-forge publish"
+    "release": "electron-forge release"
   },
   //...
 ```
@@ -131,7 +122,7 @@ This command will run your configured makers and publish the output distributabl
 GitHub release.
 
 ```sh npm2yarn
-npm run publish
+npm run release
 ```
 
 By default, this will only publish a single distributable for your host operating system and
@@ -140,14 +131,11 @@ Forge commands.
 
 The name of this release will correspond to the `version` field in your project's package.json file.
 
-:::tip Tagging releases
-
-Optionally, you can also [tag your releases in Git][git-tag] so that your
-release is associated with a labeled point in your code history. npm comes
-with a handy [`npm version`](https://docs.npmjs.com/cli/v8/commands/npm-version)
-command that can handle the version bumping and tagging for you.
-
-:::
+> [!TIP]
+> Optionally, you can also [tag your releases in Git][git-tag] so that your
+> release is associated with a labeled point in your code history. npm comes
+> with a handy [`npm version`](https://docs.npmjs.com/cli/v8/commands/npm-version)
+> command that can handle the version bumping and tagging for you.
 
 #### Bonus: Publishing in GitHub Actions
 
@@ -210,12 +198,9 @@ installing and importing the `update-electron-app` module.
 If your application is not eligible for update.electronjs.org, you should instead deploy your
 own update server and configure the autoUpdater module yourself.
 
-:::info 🌟 You're done!
-
-From here, you have officially completed our tutorial to Electron. Feel free to explore the
-rest of our docs and happy developing!
-
-:::
+> [!NOTE]
+> From here, you have officially completed our tutorial to Electron. Feel free to explore the
+> rest of our docs and happy developing!
 
 [autoupdater]: ../api/auto-updater.md
 [code-signed]: ./code-signing.md
@@ -227,8 +212,8 @@ rest of our docs and happy developing!
 [github releases]: https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository
 [git-tag]: https://git-scm.com/book/en/v2/Git-Basics-Tagging
 [new-pat]: https://github.com/settings/tokens/new
-[publish command]: https://www.electronforge.io/cli#publish
 [publisher]: https://www.electronforge.io/config/publishers
+[release command]: https://www.electronforge.io/cli#release
 [`publishergithubconfig`]: https://js.electronforge.io/interfaces/_electron_forge_publisher_github.PublisherGitHubConfig.html
 [`update-electron-app`]: https://github.com/electron/update-electron-app
 [update-server]: ./updates.md

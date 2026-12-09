@@ -25,6 +25,13 @@ The `session` module has the following methods:
 
 ### `session.fromPartition(partition[, options])`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3514
+```
+-->
+
 * `partition` string
 * `options` Object (optional)
   * `cache` boolean - Whether to enable cache. Default is `true` unless the
@@ -44,6 +51,13 @@ To create a `Session` with `options`, you have to ensure the `Session` with the
 of an existing `Session` object.
 
 ### `session.fromPath(path[, options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/37604
+```
+-->
 
 * `path` string
 * `options` Object (optional)
@@ -66,9 +80,23 @@ The `session` module has the following properties:
 
 ### `session.defaultSession`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3514
+```
+-->
+
 A `Session` object, the default session object of the app, available after `app.whenReady` is called.
 
 ## Class: Session
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3514
+```
+-->
 
 > Get and set properties of a session.
 
@@ -124,6 +152,13 @@ session.defaultSession.on('will-download', (event, item, webContents) => {
 
 #### Event: 'extension-loaded'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25385
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -139,6 +174,13 @@ added to the "enabled" set of extensions. This includes:
 
 #### Event: 'extension-unloaded'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25385
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -148,6 +190,13 @@ Emitted after an extension is unloaded. This occurs when
 `Session.removeExtension` is called.
 
 #### Event: 'extension-ready'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25385
+```
+-->
 
 Returns:
 
@@ -234,10 +283,13 @@ app.on('window-all-closed', function () {
 })
 ```
 
-#### Event: 'preconnect'
+#### Event: 'preconnect' _Deprecated_
 
 <!--
 ```YAML history
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/55573
+    breaking-changes-header: deprecated-preconnect-event-on-session
 changes:
   - pr-url: https://github.com/electron/electron/pull/53685
     description: "Added the trailing `frame` argument."
@@ -257,7 +309,18 @@ Returns:
 Emitted when a render process requests preconnection to a URL, generally due to
 a [resource hint](https://w3c.github.io/resource-hints/).
 
+**Deprecated:** Use the [`preconnect` event on `WebFrameMain`](web-frame-main.md#event-preconnect)
+instead. Preconnection hints belong to the requesting frame, and are no longer
+emitted after that frame has been destroyed.
+
 #### Event: 'spellcheck-dictionary-initialized'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22449
+```
+-->
 
 Returns:
 
@@ -269,6 +332,13 @@ occurs after the file has been downloaded.
 
 #### Event: 'spellcheck-dictionary-download-begin'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22449
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -278,6 +348,13 @@ Emitted when a hunspell dictionary file starts downloading
 
 #### Event: 'spellcheck-dictionary-download-success'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22449
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -286,6 +363,13 @@ Returns:
 Emitted when a hunspell dictionary file has been successfully downloaded
 
 #### Event: 'spellcheck-dictionary-download-failure'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22449
+```
+-->
 
 Returns:
 
@@ -297,6 +381,13 @@ on the failure you should collect a netlog and inspect the download
 request.
 
 #### Event: 'select-hid-device'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/30213
+```
+-->
 
 Returns:
 
@@ -366,6 +457,13 @@ app.whenReady().then(() => {
 
 #### Event: 'hid-device-added'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/30213
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -381,6 +479,13 @@ use when using a UI to ask users to pick a device so that the UI can be updated
 with the newly added device.
 
 #### Event: 'hid-device-removed'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/30213
+```
+-->
 
 Returns:
 
@@ -398,6 +503,13 @@ specified device.
 
 #### Event: 'hid-device-revoked'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34210
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -410,6 +522,13 @@ to help maintain persistent storage of permissions when
 `setDevicePermissionHandler` is used.
 
 #### Event: 'select-serial-port'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25237
+```
+-->
 
 Returns:
 
@@ -484,6 +603,13 @@ app.whenReady().then(() => {
 
 #### Event: 'serial-port-added'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25237
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -498,6 +624,13 @@ with the newly added port.
 
 #### Event: 'serial-port-removed'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25237
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -511,6 +644,13 @@ when using a UI to ask users to pick a port so that the UI can be updated
 to remove the specified port.
 
 #### Event: 'serial-port-revoked'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35310
+```
+-->
 
 Returns:
 
@@ -556,6 +696,13 @@ const portConnect = async () => {
 ```
 
 #### Event: 'select-usb-device'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/36289
+```
+-->
 
 Returns:
 
@@ -630,6 +777,13 @@ app.whenReady().then(() => {
 
 #### Event: 'usb-device-added'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/36289
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -644,6 +798,13 @@ with the newly added device.
 
 #### Event: 'usb-device-removed'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/36289
+```
+-->
+
 Returns:
 
 * `event` Event
@@ -657,6 +818,13 @@ a UI to ask users to pick a device so that the UI can be updated to remove the
 specified device.
 
 #### Event: 'usb-device-revoked'
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/36289
+```
+-->
 
 Returns:
 
@@ -788,15 +956,48 @@ The following methods are available on instances of `Session`:
 
 #### `ses.getCacheSize()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4098
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17185
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
+
 Returns `Promise<Integer>` - the session's current cache size, in bytes.
 
 #### `ses.clearCache()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2102
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17185
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
 
 Returns `Promise<void>` - resolves when the cache clear operation is complete.
 
 Clears the session’s HTTP cache.
 
 #### `ses.clearStorageData([options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2102
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17249
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
 
 * `options` Object (optional)
   * `origin` string (optional) - Should follow `window.location.origin`’s representation
@@ -810,9 +1011,27 @@ Returns `Promise<void>` - resolves when the storage data has been cleared.
 
 #### `ses.flushStorageData()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4071
+```
+-->
+
 Writes any unwritten DOMStorage data to disk.
 
 #### `ses.setProxy(config)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2246
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17222
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
 
 * `config` [ProxyConfig](structures/proxy-config.md)
 
@@ -824,6 +1043,13 @@ You may need `ses.closeAllConnections` to close currently in flight connections 
 pooled sockets using previous proxy from being reused by future requests.
 
 #### `ses.resolveHost(host, [options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/37690
+```
+-->
 
 * `host` string - Hostname to resolve.
 * `options` Object (optional)
@@ -860,15 +1086,40 @@ Returns [`Promise<ResolvedHost>`](structures/resolved-host.md) - Resolves with t
 
 #### `ses.resolveProxy(url)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3514
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17222
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
+
 * `url` URL
 
 Returns `Promise<string>` - Resolves with the proxy information for `url`.
 
 #### `ses.forceReloadProxyConfig()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/24937
+```
+-->
+
 Returns `Promise<void>` - Resolves when the all internal states of proxy service is reset and the latest proxy configuration is reapplied if it's already available. The pac script will be fetched from `pacScript` again if the proxy mode is `pac_script`.
 
 #### `ses.setDownloadPath(path)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2340
+```
+-->
 
 * `path` string - The download location.
 
@@ -876,6 +1127,13 @@ Sets download saving directory. By default, the download directory will be the
 `Downloads` under the respective app folder.
 
 #### `ses.enableNetworkEmulation(options)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2914
+```
+-->
 
 * `options` Object
   * `offline` boolean (optional) - Whether to emulate network outage. Defaults
@@ -905,6 +1163,13 @@ win.webContents.session.enableNetworkEmulation({ offline: true })
 
 #### `ses.preconnect(options)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/18671
+```
+-->
+
 * `options` Object
   * `url` string - URL for preconnect. Only the origin is relevant for opening the socket.
   * `numSockets` number (optional) - number of sockets to preconnect. Must be between 1 and 6. Defaults to 1.
@@ -913,12 +1178,26 @@ Preconnects the given number of sockets to an origin.
 
 #### `ses.closeAllConnections()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/24945
+```
+-->
+
 Returns `Promise<void>` - Resolves when all connections are closed.
 
 > [!NOTE]
 > It will terminate / fail all requests currently in flight.
 
 #### `ses.fetch(input[, init])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/36733
+```
+-->
 
 * `input` string | [GlobalRequest](https://nodejs.org/api/globals.html#request)
 * `init` [RequestInit](https://developer.mozilla.org/en-US/docs/Web/API/fetch#options) & \{ bypassCustomProtocolHandlers?: boolean \} (optional)
@@ -974,10 +1253,24 @@ protocol.handle('https', (req) => {
 
 #### `ses.disableNetworkEmulation()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2914
+```
+-->
+
 Disables any network emulation already active for the `session`. Resets to
 the original network configuration.
 
 #### `ses.setCertificateVerifyProc(proc)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3487
+```
+-->
 
 * `proc` Function | null
   * `request` Object
@@ -1022,6 +1315,13 @@ win.webContents.session.setCertificateVerifyProc((request, callback) => {
 
 #### `ses.setPermissionRequestHandler(handler)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4223
+```
+-->
+
 * `handler` Function | null
   * `webContents` [WebContents](web-contents.md) - WebContents requesting the permission.  Please note that if the request comes from a subframe you should use `requestingUrl` to check the request origin.
   * `permission` string - The type of requested permission. Electron forwards every permission type that Chromium requests, so this list mirrors Chromium's permission types and includes some that have no effect on desktop or are only used by specific platforms or features.
@@ -1032,7 +1332,6 @@ win.webContents.session.setCertificateVerifyProc((request, callback) => {
     * `captured-surface-control` - Request to forward wheel events to, and control the zoom level of, a captured tab via the [Captured Surface Control API](https://developer.mozilla.org/en-US/docs/Web/API/Captured_Surface_Control_API).
     * `clipboard-read` - Request access to read from the clipboard.
     * `clipboard-sanitized-write` - Request access to write to the clipboard.
-    * `deprecated-sync-clipboard-read` _Deprecated_ - Request access to run `document.execCommand("paste")`.
     * `display-capture` - Request access to capture the screen, a window or a tab via the [Screen Capture API](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Capture_API) (`navigator.mediaDevices.getDisplayMedia`) or via `getUserMedia` with the `chromeMediaSource` constraints described in [desktopCapturer](desktop-capturer.md). Requests for camera or microphone devices are reported as `media` instead.
     * `fileSystem` - Request access to read, write, and file management capabilities using the [File System API](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API). As in Chrome, a cross-origin iframe cannot ask for more access than it already has, and grants for an origin are reset shortly after its last top-level document is closed or navigated away.
     * `fullscreen` - Request control of the app's fullscreen state via the [Fullscreen API](https://developer.mozilla.org/en-US/docs/Web/API/Fullscreen_API).
@@ -1057,6 +1356,7 @@ win.webContents.session.setCertificateVerifyProc((request, callback) => {
     * `periodic-background-sync` - Request to run periodic tasks in the background via the [Web Periodic Background Synchronization API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Periodic_Background_Synchronization_API).
     * `persistent-storage` - Request that the origin's storage is not cleared under storage pressure via [`StorageManager.persist()`](https://developer.mozilla.org/en-US/docs/Web/API/StorageManager/persist).
     * `pointerLock` - Request to directly interpret mouse movements as an input method via the [Pointer Lock API](https://developer.mozilla.org/en-US/docs/Web/API/Pointer_Lock_API).
+    * `publickey-credentials-remote-client-data-json` - Request permission for the origin to supply its own `clientDataJSON` in WebAuthn requests via the `WebAuthenticationRemoteClientDataJson` runtime feature.
     * `screen-wake-lock` - Request to keep the screen awake via the [Screen Wake Lock API](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Wake_Lock_API).
     * `sensors` - Request access to device sensors such as the accelerometer and gyroscope via the [Sensor APIs](https://developer.mozilla.org/en-US/docs/Web/API/Sensor_APIs).
     * `serial` - Request access to serial devices via the [Web Serial API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Serial_API).
@@ -1064,7 +1364,6 @@ win.webContents.session.setCertificateVerifyProc((request, callback) => {
     * `speaker-selection` - Request to enumerate and select audio output devices via the [speaker-selection permissions policy](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Permissions-Policy/speaker-selection).
     * `storage-access` - Allows content loaded in a third-party context to request access to third-party cookies using the [Storage Access API](https://developer.mozilla.org/en-US/docs/Web/API/Storage_Access_API).
     * `system-wake-lock` - Request to keep the system awake without keeping the screen on (a system wake lock).
-    * `top-level-storage-access` - Allow top-level sites to request third-party cookie access on behalf of embedded content originating from another site in the same related website set using the [Storage Access API](https://developer.mozilla.org/en-US/docs/Web/API/Storage_Access_API).
     * `usb` - Request access to USB devices via the [WebUSB API](https://developer.mozilla.org/en-US/docs/Web/API/WebUSB_API).
     * `vr` - Request access to virtual reality sessions via the [WebXR Device API](https://developer.mozilla.org/en-US/docs/Web/API/WebXR_Device_API).
     * `web-app-installation` - Request to install a web app via the [Web Install API](https://github.com/WICG/web-install).
@@ -1120,6 +1419,13 @@ session.defaultSession.setPermissionRequestHandler((webContents, permission, cal
 
 #### `ses.setPermissionCheckHandler(handler)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/13925
+```
+-->
+
 * `handler` Function\<boolean> | null
   * `webContents` ([WebContents](web-contents.md) | null) - WebContents that contains the frame checking the permission. This is `null` when the check is not made on behalf of a document, for example for a service worker or for a `notifications` check. If the check comes from a subframe, `webContents` is the top-level WebContents; use `requestingOrigin`, `requestingUrl` and `isMainFrame` to identify the frame that is asking.
   * `permission` string - Type of permission check. Electron forwards every permission type that Chromium checks, so this list mirrors Chromium's permission types and includes some that have no effect on desktop or are only used by specific platforms or features.
@@ -1130,7 +1436,6 @@ session.defaultSession.setPermissionRequestHandler((webContents, permission, cal
     * `captured-surface-control` - Forward wheel events to, and control the zoom level of, a captured tab via the [Captured Surface Control API](https://developer.mozilla.org/en-US/docs/Web/API/Captured_Surface_Control_API).
     * `clipboard-read` - Request access to read from the clipboard.
     * `clipboard-sanitized-write` - Request access to write to the clipboard.
-    * `deprecated-sync-clipboard-read` _Deprecated_ - Request access to run `document.execCommand("paste")`
     * `display-capture` - Capture the screen via the [Screen Capture API](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Capture_API).
     * `fileSystem` - Access to read, write, and file management capabilities using the [File System API](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API).
     * `fullscreen` - Control of the app's fullscreen state via the [Fullscreen API](https://developer.mozilla.org/en-US/docs/Web/API/Fullscreen_API).
@@ -1155,6 +1460,7 @@ session.defaultSession.setPermissionRequestHandler((webContents, permission, cal
     * `periodic-background-sync` - Run periodic tasks in the background via the [Web Periodic Background Synchronization API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Periodic_Background_Synchronization_API).
     * `persistent-storage` - Keep the origin's storage from being cleared under storage pressure via [`StorageManager.persist()`](https://developer.mozilla.org/en-US/docs/Web/API/StorageManager/persist).
     * `pointerLock` - Directly interpret mouse movements as an input method via the [Pointer Lock API](https://developer.mozilla.org/en-US/docs/Web/API/Pointer_Lock_API).
+    * `publickey-credentials-remote-client-data-json` - Supply a custom `clientDataJSON` in WebAuthn requests via the `WebAuthenticationRemoteClientDataJson` runtime feature.
     * `screen-wake-lock` - Keep the screen awake via the [Screen Wake Lock API](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Wake_Lock_API).
     * `sensors` - Access device sensors such as the accelerometer and gyroscope via the [Sensor APIs](https://developer.mozilla.org/en-US/docs/Web/API/Sensor_APIs).
     * `serial` - Read from and write to serial devices with the [Web Serial API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Serial_API).
@@ -1162,7 +1468,6 @@ session.defaultSession.setPermissionRequestHandler((webContents, permission, cal
     * `speaker-selection` - Enumerate and select audio output devices via the [speaker-selection permissions policy](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Permissions-Policy/speaker-selection).
     * `storage-access` - Allows content loaded in a third-party context to request access to third-party cookies using the [Storage Access API](https://developer.mozilla.org/en-US/docs/Web/API/Storage_Access_API).
     * `system-wake-lock` - Keep the system awake without keeping the screen on (a system wake lock).
-    * `top-level-storage-access` - Allow top-level sites to request third-party cookie access on behalf of embedded content originating from another site in the same related website set using the [Storage Access API](https://developer.mozilla.org/en-US/docs/Web/API/Storage_Access_API).
     * `usb` - Expose non-standard Universal Serial Bus (USB) compatible devices services to the web with the [WebUSB API](https://developer.mozilla.org/en-US/docs/Web/API/WebUSB_API).
     * `vr` - Access virtual reality sessions via the [WebXR Device API](https://developer.mozilla.org/en-US/docs/Web/API/WebXR_Device_API).
     * `web-app-installation` - Install a web app via the [Web Install API](https://github.com/WICG/web-install).
@@ -1206,6 +1511,17 @@ session.fromPartition('some-partition').setPermissionCheckHandler((webContents, 
 
 #### `ses.setDisplayMediaRequestHandler(handler[, opts])`
 
+<!--
+```YAML history
+changes:
+  - pr-url: https://github.com/electron/electron/pull/51243
+    description: "`useSystemPicker` follows `displaySurface`, and can include system audio"
+    breaking-changes-header: behavior-changed-usesystempicker-follows-displaysurface
+  - pr-url: https://github.com/electron/electron/pull/51235
+    description: "Added `preferredDisplaySurface` to the handler's `request`."
+```
+-->
+
 * `handler` Function | null
   * `request` Object
     * `frame` [WebFrameMain](web-frame-main.md) | null - Frame that is requesting access to media.
@@ -1214,6 +1530,7 @@ session.fromPartition('some-partition').setPermissionCheckHandler((webContents, 
     * `videoRequested` Boolean - true if the web content requested a video stream.
     * `audioRequested` Boolean - true if the web content requested an audio stream.
     * `userGesture` Boolean - Whether a user gesture was active when this request was triggered.
+    * `preferredDisplaySurface` string - The [`displaySurface`](https://developer.mozilla.org/en-US/docs/Web/API/MediaTrackConstraints/displaySurface) the page asked for in `getDisplayMedia()`. Can be `monitor`, `window`, `browser` or `none`. `none` means the page did not ask for one. If the page asks for several display surfaces, this contains only the first one.
   * `callback` Function
     * `streams` Object | null - Pass `null` to deny the request, which rejects
       the `getDisplayMedia()` promise with an `AbortError`.
@@ -1227,7 +1544,9 @@ session.fromPartition('some-partition').setPermissionCheckHandler((webContents, 
       * `audio` String | [WebFrameMain](web-frame-main.md) (optional) - If
         a string is specified, can be `loopback` or `loopbackWithMute`.
         Specifying a loopback device will capture system audio, and is
-        currently only supported on Windows. If a WebFrameMain is specified,
+        supported on Windows and on macOS 14.2 and later (see
+        [`desktopCapturer`](desktop-capturer.md#macos-versions-142-or-higher)).
+        If a WebFrameMain is specified,
         will capture audio from the `webContents` that contains that frame.
       * `enableLocalEcho` Boolean (optional) - If `audio` is a [WebFrameMain](web-frame-main.md)
          and this is set to `true`, then local playback of audio will not be muted (e.g. using `MediaRecorder`
@@ -1243,7 +1562,16 @@ access to.
 
 `useSystemPicker` allows an application to use the system picker instead of providing a specific video source from `getSources`.
 This option is experimental, and currently available for MacOS 15+ only. If the system picker is available and `useSystemPicker`
-is set to `true`, the handler will not be invoked.
+is set to `true`, the handler will not be invoked. The system picker offers windows when the page calls
+`getDisplayMedia({ video: { displaySurface: 'window' } })`, screens for `'monitor'`, and windows, applications
+and screens otherwise (screens only on macOS 15.0 and 15.1). `'browser'` asks for a tab, which Electron doesn't have, so
+it gets the same picker as no preference. Sharing a whole application
+reports `displaySurface: 'window'`. If the page also asks
+for audio, the stream includes system audio unless the page opts out with `systemAudio: 'exclude'` (screens) or
+`windowAudio: 'exclude'` (windows). `windowAudio: 'window'` gets no audio, since per-window audio isn't supported. This needs the `NSAudioCaptureUsageDescription` Info.plist key, as
+described in [`desktopCapturer`](desktop-capturer.md#macos-versions-142-or-higher).
+`getDisplayMedia()` rejects with `NotAllowedError` if the user cancels the picker. Any call made while the picker
+is already open rejects with `AbortError`, and the open picker keeps its original request.
 
 ```js
 const { session, desktopCapturer } = require('electron')
@@ -1293,6 +1621,13 @@ session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
 Passing `null` instead of a function resets the handler to its default state.
 
 #### `ses.setDevicePermissionHandler(handler)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/30213
+```
+-->
 
 * `handler` Function\<boolean> | null
   * `details` Object
@@ -1370,6 +1705,13 @@ app.whenReady().then(() => {
 
 #### `ses.setUSBProtectedClassesHandler(handler)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/38263
+```
+-->
+
 * `handler` Function\<string[]> | null
   * `details` Object
     * `protectedClasses` string[] - The current list of protected USB classes. Possible class values include:
@@ -1418,6 +1760,13 @@ app.whenReady().then(() => {
 ```
 
 #### `ses.setBluetoothPairingHandler(handler)` _Windows_ _Linux_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35416
+```
+-->
 
 * `handler` Function | null
   * `details` Object
@@ -1486,11 +1835,29 @@ app.whenReady().then(() => {
 
 #### `ses.clearHostResolverCache()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4312
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17229
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
+
 Returns `Promise<void>` - Resolves when the operation is complete.
 
 Clears the host resolver cache.
 
 #### `ses.allowNTLMCredentialsForDomains(domains)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/5638
+```
+-->
 
 * `domains` string - A comma-separated list of servers for which
   integrated authentication is enabled.
@@ -1510,6 +1877,13 @@ session.defaultSession.allowNTLMCredentialsForDomains('*')
 
 #### `ses.setUserAgent(userAgent[, acceptLanguages])`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6172
+```
+-->
+
 * `userAgent` string
 * `acceptLanguages` string (optional)
 
@@ -1523,6 +1897,13 @@ This doesn't affect existing `WebContents`, and each `WebContents` can use
 
 #### `ses.isPersistent()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22622
+```
+-->
+
 Returns `boolean` - Whether or not this session is a persistent one. The default
 `webContents` session of a `BrowserWindow` is persistent. When creating a session
 from a partition, session prefixed with `persist:` will be persistent, while others
@@ -1530,9 +1911,23 @@ will be temporary.
 
 #### `ses.getUserAgent()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6172
+```
+-->
+
 Returns `string` - The user agent for this session.
 
 #### `ses.setSSLConfig(config)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25461
+```
+-->
 
 * `config` Object
   * `minVersion` string (optional) - Can be `tls1.2` or `tls1.3`. The
@@ -1557,11 +1952,29 @@ reused for new connections.
 
 #### `ses.getBlobData(identifier)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6941
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17303
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
+
 * `identifier` string - Valid UUID.
 
 Returns `Promise<Buffer>` - resolves with blob data.
 
 #### `ses.downloadURL(url[, options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/19889
+```
+-->
 
 * `url` string
 * `options` Object (optional)
@@ -1576,6 +1989,13 @@ with the [will-download](#event-will-download) event.
 > unlike [`webContents.downloadURL`](web-contents.md#contentsdownloadurlurl-options).
 
 #### `ses.createInterruptedDownload(options)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8061
+```
+-->
 
 * `options` Object
   * `path` string - Absolute path of the download.
@@ -1596,9 +2016,30 @@ the initial state will be `interrupted`. The download will start only when the
 
 #### `ses.clearAuthCache()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8107
+changes:
+  - pr-url: https://github.com/electron/electron/pull/17259
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
+```
+-->
+
 Returns `Promise<void>` - resolves when the session’s HTTP authentication cache has been cleared.
 
 #### `ses.setPreloads(preloads)` _Deprecated_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10430
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/45230
+    breaking-changes-header: deprecated-setpreloads-getpreloads-on-session
+```
+-->
 
 * `preloads` string[] - An array of absolute path to preload scripts
 
@@ -1609,6 +2050,16 @@ this session just before normal `preload` scripts run.
 
 #### `ses.getPreloads()` _Deprecated_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/10430
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/45230
+    breaking-changes-header: deprecated-setpreloads-getpreloads-on-session
+```
+-->
+
 Returns `string[]` an array of paths to preload scripts that have been
 registered.
 
@@ -1617,15 +2068,62 @@ for `frame` context types.
 
 #### `ses.registerPreloadScript(script)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45230
+```
+-->
+
 * `script` [PreloadScriptRegistration](structures/preload-script-registration.md) - Preload script
 
 Registers preload script that will be executed in its associated context type in this session. For
 `frame` contexts, this will run prior to any preload defined in the web preferences of a
-WebContents.
+WebContents. In-page navigations do not rerun the preload script.
+
+URL filters can limit which documents or service workers a script runs in. They behave like
+[content script URL matching](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/content_scripts#matching_url_patterns).
+A script runs for a URL that meets all of these conditions:
+
+* It matches at least one pattern in `matches`, if set.
+* It matches at least one glob in `includeGlobs`, if set.
+* It does not match any pattern in `excludeMatches`.
+* It does not match any glob in `excludeGlobs`.
+
+The URL that the filters are matched against depends on the context type:
+
+* For `service-worker` contexts, it is the service worker's scope.
+* For `frame` contexts, it is the URL of the document being loaded, with these special cases:
+  * The initial empty document of a frame or popup is matched as `about:blank`. Set
+    `matchOriginAsFallback` to match such documents by the origin of the frame that created them
+    instead, for example to keep a script out of the `about:blank` popups of an excluded site.
+  * A `data:` URL loaded with `baseURLForDataURL` is matched by its base URL.
+  * The error page of a failed navigation is matched by the URL that failed to load.
+
+Throws an error if any of the URL patterns are invalid, or if `matches` or `includeGlobs` is an
+empty array.
+
+```js
+const { session } = require('electron')
+
+session.defaultSession.registerPreloadScript({
+  type: 'frame',
+  filePath: '/path/to/preload.js',
+  matches: ['https://*.example.com/*'],
+  excludeGlobs: ['*/logout*']
+})
+```
 
 Returns `string` - The ID of the registered preload script.
 
 #### `ses.unregisterPreloadScript(id)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45230
+```
+-->
 
 * `id` string - Preload script ID
 
@@ -1633,9 +2131,23 @@ Unregisters script.
 
 #### `ses.getPreloadScripts()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45230
+```
+-->
+
 Returns [`PreloadScript[]`](structures/preload-script.md): An array of paths to preload scripts that have been registered.
 
 #### `ses.setCodeCachePath(path)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/31154
+```
+-->
 
 * `path` String - Absolute path to store the v8 generated JS code cache from the renderer.
 
@@ -1648,12 +2160,26 @@ specified when registering the protocol.
 
 #### `ses.clearCodeCaches(options)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/31154
+```
+-->
+
 * `options` Object
   * `urls` String[] (optional) - An array of url corresponding to the resource whose generated code cache needs to be removed. If the list is empty then all entries in the cache directory will be removed.
 
 Returns `Promise<void>` - resolves when the code cache clear operation is complete.
 
 #### `ses.getSharedDictionaryUsageInfo()`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/44750
+```
+-->
 
 Returns `Promise<SharedDictionaryUsageInfo[]>` - an array of shared dictionary information entries in Chromium's networking service's storage.
 
@@ -1662,6 +2188,13 @@ Shared dictionaries are used to power advanced compression of data sent over the
 To get detailed information about a specific shared dictionary entry, call `getSharedDictionaryInfo(options)`.
 
 #### `ses.getSharedDictionaryInfo(options)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/44750
+```
+-->
 
 * `options` Object
   * `frameOrigin` string - The origin of the frame where the request originates. It’s specific to the individual frame making the request and is defined by its scheme, host, and port. In practice, will look like a URL.
@@ -1673,9 +2206,23 @@ To get information about all present shared dictionaries, call `getSharedDiction
 
 #### `ses.clearSharedDictionaryCache()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/44750
+```
+-->
+
 Returns `Promise<void>` - resolves when the dictionary cache has been cleared, both in memory and on disk.
 
 #### `ses.clearSharedDictionaryCacheForIsolationKey(options)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/44750
+```
+-->
 
 * `options` Object
   * `frameOrigin` string - The origin of the frame where the request originates. It’s specific to the individual frame making the request and is defined by its scheme, host, and port. In practice, will look like a URL.
@@ -1685,15 +2232,36 @@ Returns `Promise<void>` - resolves when the dictionary cache has been cleared fo
 
 #### `ses.setSpellCheckerEnabled(enable)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/26276
+```
+-->
+
 * `enable` boolean
 
 Sets whether to enable the builtin spell checker.
 
 #### `ses.isSpellCheckerEnabled()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/26276
+```
+-->
+
 Returns `boolean` - Whether the builtin spell checker is enabled.
 
 #### `ses.setSpellCheckerLanguages(languages)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/20692
+```
+-->
 
 * `languages` string[] - An array of language codes to enable the spellchecker for.
 
@@ -1706,6 +2274,13 @@ get the list of supported language codes with the `ses.availableSpellCheckerLang
 
 #### `ses.getSpellCheckerLanguages()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/20692
+```
+-->
+
 Returns `string[]` - An array of language codes the spellchecker is enabled for.  If this list is empty the spellchecker
 will fallback to using `en-US`.  By default on launch if this setting is an empty list Electron will try to populate this
 setting with the current OS locale.  This setting is persisted across restarts.
@@ -1714,6 +2289,13 @@ setting with the current OS locale.  This setting is persisted across restarts.
 > On macOS, the OS spellchecker is used and has its own list of languages. On macOS, this API will return whichever languages have been configured by the OS.
 
 #### `ses.setSpellCheckerDictionaryDownloadURL(url)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/20692
+```
+-->
 
 * `url` string - A base URL for Electron to download hunspell dictionaries from.
 
@@ -1734,10 +2316,24 @@ note the trailing slash.  The URL to the dictionaries is formed as `${url}${file
 
 #### `ses.listWordsInSpellCheckerDictionary()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22101
+```
+-->
+
 Returns `Promise<string[]>` - An array of all words in app's custom dictionary.
 Resolves when the full dictionary is loaded from disk.
 
 #### `ses.addWordToSpellCheckerDictionary(word)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21266
+```
+-->
 
 * `word` string - The word you want to add to the dictionary
 
@@ -1749,6 +2345,13 @@ will not work on non-persistent (in-memory) sessions.
 
 #### `ses.removeWordFromSpellCheckerDictionary(word)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22039
+```
+-->
+
 * `word` string - The word you want to remove from the dictionary
 
 Returns `boolean` - Whether the word was successfully removed from the custom dictionary. This API
@@ -1758,6 +2361,16 @@ will not work on non-persistent (in-memory) sessions.
 > On macOS and Windows, this word will be removed from the OS custom dictionary as well.
 
 #### `ses.loadExtension(path[, options])` _Deprecated_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21814
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/45597
+    breaking-changes-header: deprecated-extension-methods-and-events-on-session
+```
+-->
 
 * `path` string - Path to a directory containing an unpacked Chrome extension
 * `options` Object (optional)
@@ -1811,6 +2424,16 @@ This API does not support loading packed (.crx) extensions.
 
 #### `ses.removeExtension(extensionId)` _Deprecated_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21814
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/45597
+    breaking-changes-header: deprecated-extension-methods-and-events-on-session
+```
+-->
+
 * `extensionId` string - ID of extension to remove
 
 Unloads an extension.
@@ -1822,6 +2445,16 @@ Unloads an extension.
 **Deprecated:** Use the new `ses.extensions.removeExtension` API.
 
 #### `ses.getExtension(extensionId)` _Deprecated_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21814
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/45597
+    breaking-changes-header: deprecated-extension-methods-and-events-on-session
+```
+-->
 
 * `extensionId` string - ID of extension to query
 
@@ -1835,6 +2468,16 @@ Returns `Extension | null` - The loaded extension with the given ID.
 
 #### `ses.getAllExtensions()` _Deprecated_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21814
+deprecated:
+  - pr-url: https://github.com/electron/electron/pull/45597
+    breaking-changes-header: deprecated-extension-methods-and-events-on-session
+```
+-->
+
 Returns `Extension[]` - A list of all loaded extensions.
 
 > [!NOTE]
@@ -1845,10 +2488,24 @@ Returns `Extension[]` - A list of all loaded extensions.
 
 #### `ses.getStoragePath()`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/28665
+```
+-->
+
 Returns `string | null` - The absolute file system path where data for this
 session is persisted on disk.  For in memory sessions this returns `null`.
 
 #### `ses.clearData([options])`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/40983
+```
+-->
 
 * `options` Object (optional)
   * `dataTypes` String[] (optional) - The types of data to clear. By default, this will clear all types of data. This
@@ -1886,6 +2543,13 @@ For more information, refer to Chromium's [`BrowsingDataRemover` interface][brow
 
 #### `ses.registerLocalAIHandler(handler)` _Experimental_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/50659
+```
+-->
+
 * `handler` [UtilityProcess](utility-process.md#class-utilityprocess) | null
 
 Registers a local AI handler `UtilityProcess`. To clear the handler, call `registerLocalAIHandler(null)`, which will disconnect any existing Prompt API sessions and destroy any `LanguageModelUtility` instances.
@@ -1896,35 +2560,91 @@ The following properties are available on instances of `Session`:
 
 #### `ses.availableSpellCheckerLanguages` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/20692
+```
+-->
+
 A `string[]` array which consists of all the known available spell checker languages.  Providing a language
 code to the `setSpellCheckerLanguages` API that isn't in this array will result in an error.
 
 #### `ses.spellCheckerEnabled`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/26276
+```
+-->
+
 A `boolean` indicating whether builtin spell checker is enabled.
 
 #### `ses.storagePath` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/28665
+```
+-->
 
 A `string | null` indicating the absolute file system path where data for this
 session is persisted on disk.  For in memory sessions this returns `null`.
 
 #### `ses.cookies` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1981
+```
+-->
+
 A [`Cookies`](cookies.md) object for this session.
 
 #### `ses.extensions` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/45597
+```
+-->
 
 A [`Extensions`](extensions-api.md) object for this session.
 
 #### `ses.serviceWorkers` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/20624
+```
+-->
+
 A [`ServiceWorkers`](service-workers.md) object for this session.
 
 #### `ses.webRequest` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/3640
+```
+-->
+
 A [`WebRequest`](web-request.md) object for this session.
 
 #### `ses.protocol` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/4551
+```
+-->
 
 A [`Protocol`](protocol.md) object for this session.
 
@@ -1948,6 +2668,13 @@ app.whenReady().then(() => {
 
 #### `ses.netLog` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/14656
+```
+-->
+
 A [`NetLog`](net-log.md) object for this session.
 
 ```js
@@ -1955,9 +2682,10 @@ const { app, session } = require('electron')
 
 app.whenReady().then(async () => {
   const netLog = session.fromPartition('some-partition').netLog
-  netLog.startLogging('/path/to/net-log')
+  const path = '/path/to/net-log'
+  await netLog.startLogging(path)
   // After some network events
-  const path = await netLog.stopLogging()
+  await netLog.stopLogging()
   console.log('Net-logs written to', path)
 })
 ```

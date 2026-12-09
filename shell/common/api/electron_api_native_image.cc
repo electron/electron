@@ -207,7 +207,7 @@ bool NativeImage::TryConvertNativeImage(v8::Isolate* isolate,
 #if BUILDFLAG(IS_WIN)
       const auto img_path = base::WideToUTF8(icon_path.value());
 #else
-      const auto img_path = icon_path.value();
+      const auto& img_path = icon_path.value();
 #endif
       error_message = "Failed to load image from path '" + img_path + "'";
     }
@@ -334,20 +334,13 @@ v8::Local<v8::Value> NativeImage::GetBitmap(gin::Arguments* args) {
   return ToBitmap(args);
 }
 
+#if !BUILDFLAG(IS_MAC)
 v8::Local<v8::Value> NativeImage::GetNativeHandle(
     gin_helper::ErrorThrower thrower) {
-  v8::Isolate* const isolate = thrower.isolate();
-#if BUILDFLAG(IS_MAC)
-  if (IsEmpty())
-    return ToBuffer(isolate, {});
-
-  NSImage* ptr = image_.AsNSImage();
-  return ToBuffer(isolate, base::byte_span_from_ref(ptr));
-#else
   thrower.ThrowError("Not implemented");
-  return v8::Undefined(isolate);
-#endif
+  return v8::Undefined(thrower.isolate());
 }
+#endif
 
 bool NativeImage::IsEmpty() {
   return image_.IsEmpty();

@@ -398,6 +398,13 @@ The `window` argument allows the dialog to attach itself to a parent window, mak
 
 ### `dialog.showErrorBox(title, content)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/790
+```
+-->
+
 * `title` string - The title to display in the error box.
 * `content` string - The text content to display in the error box.
 

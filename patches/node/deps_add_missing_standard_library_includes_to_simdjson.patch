@@ -19,7 +19,7 @@ We're still exploring ways to upstream this. This patch can be removed
 once Node.js vendors a simdjson release that includes these headers.
 
 diff --git a/deps/simdjson/simdjson.cpp b/deps/simdjson/simdjson.cpp
-index 7b8b0c44f05767da92f631d7d117936c556f0db8..975b59f6f3a0d30bdbb62ac292fd95635fab7a04 100644
+index e19b8c9e5f7a87e966aa763005f798e0bfbd4a79..980079e1dccd204c76b85819e4ade232b116d416 100644
 --- a/deps/simdjson/simdjson.cpp
 +++ b/deps/simdjson/simdjson.cpp
 @@ -3,6 +3,12 @@
@@ -36,7 +36,7 @@ index 7b8b0c44f05767da92f631d7d117936c556f0db8..975b59f6f3a0d30bdbb62ac292fd9563
  /* begin file base.h */
  #ifndef SIMDJSON_SRC_BASE_H
 diff --git a/deps/simdjson/simdjson.h b/deps/simdjson/simdjson.h
-index a836ca8cfdb2fa7348ef7c2cf9c21f18ade5707b..91047857bb250b5d2c2903f153ff59297b526988 100644
+index 399acf3be71a71ee25f6ad9c3c60fda39dbb6a8a..dbed789af79c5794f71cd72018cd404995047d18 100644
 --- a/deps/simdjson/simdjson.h
 +++ b/deps/simdjson/simdjson.h
 @@ -4,6 +4,14 @@

@@ -17,7 +17,8 @@ runs:
   - name: Set GIT_CACHE_PATH to make gclient to use the cache
     shell: bash
     run: | # zizmor: ignore[github-env] composite action; only run by trusted push/pull_request pipelines, value is build config
-      echo "GIT_CACHE_PATH=$(pwd)/git-cache" >> $GITHUB_ENV
+      # gclient rejects a git cache inside the gclient root (the workspace).
+      echo "GIT_CACHE_PATH=$RUNNER_TEMP/git-cache" >> $GITHUB_ENV
   - name: Install Dependencies
     uses: ./src/electron/.github/actions/install-dependencies
   - name: Set Chromium Git Cookie
@@ -161,7 +162,7 @@ runs:
     if: ${{ inputs.target-platform == 'linux' && github.ref == 'refs/heads/main' }}
     shell: bash
     run: |
-      node src/electron/script/patches-stats.mjs --upload-stats || true
+      node src/electron/script/patches-stats.mjs --upload-stats || echo "::warning::Patches stats upload to Datadog failed"
   - name: Record V8 patch fingerprint for the source cache
     if: ${{ steps.check-cache.outputs.cache_exists == 'false' && inputs.use-cache == 'true' }}
     shell: bash

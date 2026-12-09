@@ -1,5 +1,12 @@
 ## Class: TouchBarButton
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
+
 > Create a button in the touch bar for native macOS applications
 
 Process: [Main](../glossary.md#main-process)<br />
@@ -25,27 +32,69 @@ The following properties are available on instances of `TouchBarButton`:
 
 #### `touchBarButton.accessibilityLabel`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/20454
+```
+-->
+
 A `string` representing the description of the button to be read by a screen reader. Will only be read by screen readers if no label is set.
 
 #### `touchBarButton.label`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
 
 A `string` representing the button's current text. Changing this value immediately updates the button
 in the touch bar.
 
 #### `touchBarButton.backgroundColor`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
+
 A `string` hex code representing the button's current background color. Changing this value immediately updates
 the button in the touch bar.
 
 #### `touchBarButton.icon`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
 
 A `NativeImage` representing the button's current icon. Changing this value immediately updates the button
 in the touch bar.
 
 #### `touchBarButton.iconPosition`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9208
+```
+-->
+
 A `string` - Can be `left`, `right` or `overlay`.  Defaults to `overlay`.
 
 #### `touchBarButton.enabled`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/20945
+```
+-->
 
 A `boolean` representing whether the button is in an enabled state.

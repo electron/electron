@@ -105,6 +105,7 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/platform/platform_handle.h"
 #include "mojo/public/cpp/system/platform_handle.h"
+#include "net/base/net_errors.h"
 #include "printing/buildflags/buildflags.h"
 #include "services/network/public/cpp/web_sandbox_flags.h"
 #include "services/network/public/mojom/web_sandbox_flags.mojom-shared.h"
@@ -199,6 +200,8 @@
 #include "ui/events/base_event_utils.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/views/widget/widget.h"
+#include "url/gurl.h"
+#include "url/url_constants.h"
 #include "v8/include/cppgc/allocation.h"
 #include "v8/include/v8-cppgc.h"
 
@@ -291,20 +294,20 @@ struct Converter<WindowOpenDisposition> {
                                    WindowOpenDisposition val) {
     std::string_view disposition = "other";
     switch (val) {
-      case WindowOpenDisposition::CURRENT_TAB:
+      case WindowOpenDisposition::kCurrentTab:
         disposition = "default";
         break;
-      case WindowOpenDisposition::NEW_FOREGROUND_TAB:
+      case WindowOpenDisposition::kNewForegroundTab:
         disposition = "foreground-tab";
         break;
-      case WindowOpenDisposition::NEW_BACKGROUND_TAB:
+      case WindowOpenDisposition::kNewBackgroundTab:
         disposition = "background-tab";
         break;
-      case WindowOpenDisposition::NEW_POPUP:
-      case WindowOpenDisposition::NEW_WINDOW:
+      case WindowOpenDisposition::kNewPopup:
+      case WindowOpenDisposition::kNewWindow:
         disposition = "new-window";
         break;
-      case WindowOpenDisposition::SAVE_TO_DISK:
+      case WindowOpenDisposition::kSaveToDisk:
         disposition = "save-to-disk";
         break;
       default:
@@ -435,7 +438,7 @@ struct Converter<content::NavigationEntry*> {
         if (!page_state.IsValid())
           return false;
 
-        entry->SetPageState(std::move(page_state), restore_context.get());
+        entry->SetPageState(page_state, restore_context.get());
       }
     }
 
@@ -1742,6 +1745,14 @@ WebContents::WebContents(v8::Isolate* isolate,
   // Get type
   options.Get("type", &type_);
 
+  // Set by BrowserWindow on the contents it creates; see
+  // electron_api_browser_window.cc. Consume it here, before
+  // 'web-contents-created' hands these contents to any listener: the
+  // preferences object belongs to the caller and may be reused for other
+  // contents, which must not inherit the mark.
+  if (options.GetHidden(options::kOwnedByWindow, &owned_by_window_))
+    gin_helper::Dictionary(options).DeleteHidden(options::kOwnedByWindow);
+
   // Get transparent for guest view
   options.Get("transparent", &guest_transparent_);
 
@@ -1778,14 +1789,6 @@ WebContents::WebContents(v8::Isolate* isolate,
 
   // Whether to enable DevTools.
   options.Get("devTools", &enable_devtools_);
-
-  // Sandbox flags this WebContents must start with, e.g. inherited from a
-  // sandboxed frame that requested the window. Sandbox flags can only be
-  // added this way, never cleared.
-  uint32_t opener_sandbox_flags = 0;
-  options.Get("openerSandboxFlags", &opener_sandbox_flags);
-  const auto starting_sandbox_flags =
-      static_cast<network::mojom::WebSandboxFlags>(opener_sandbox_flags);
 
   const bool initially_shown = options.ValueOrDefault(options::kShow, true);
 
@@ -1838,7 +1841,6 @@ WebContents::WebContents(v8::Isolate* isolate,
     bool transparent = bc == SK_ColorTRANSPARENT;
 
     content::WebContents::CreateParams params{browser_context};
-    params.starting_sandbox_flags = starting_sandbox_flags;
     auto* view = new OffScreenWebContentsView(
         transparent, offscreen_use_shared_texture_,
         offscreen_shared_texture_pixel_format_, offscreen_device_scale_factor_,
@@ -1851,7 +1853,6 @@ WebContents::WebContents(v8::Isolate* isolate,
     view->SetWebContents(web_contents.get());
   } else {
     content::WebContents::CreateParams params{browser_context};
-    params.starting_sandbox_flags = starting_sandbox_flags;
     params.initially_hidden = !initially_shown;
     params.enable_wake_locks = !disable_wake_locks;
     base::AutoReset<bool> reset(
@@ -2193,20 +2194,7 @@ void WebContents::OnDidAddMessageToConsole(
   dict.Set("lineNumber", line_no);
   dict.Set("sourceId", source_id);
 
-  // TODO(samuelmaddock): remove the deprecated positional arguments.
-  EmitWithoutEvent("console-message", event_object, static_cast<int32_t>(level),
-                   message, line_no, source_id);
-}
-
-void WebContents::OnCreateWindow(
-    const GURL& target_url,
-    const content::Referrer& referrer,
-    const std::string& frame_name,
-    WindowOpenDisposition disposition,
-    const std::string& features,
-    const scoped_refptr<network::ResourceRequestBody>& body) {
-  Emit("-new-window", target_url, frame_name, disposition, features, referrer,
-       body);
+  EmitWithoutEvent("console-message", event_object);
 }
 
 void WebContents::WebContentsCreatedWithFullParams(
@@ -2215,13 +2203,25 @@ void WebContents::WebContentsCreatedWithFullParams(
     int opener_render_frame_id,
     const content::mojom::CreateNewWindowParams& params,
     content::WebContents* new_contents) {
+  AdoptChildWebContents(new_contents, params.target_url, params.frame_name,
+                        params.referrer.To<content::Referrer>(),
+                        params.raw_features, params.body);
+}
+
+void WebContents::AdoptChildWebContents(
+    content::WebContents* new_contents,
+    const GURL& url,
+    const std::string& frame_name,
+    const content::Referrer& referrer,
+    const std::string& raw_features,
+    const scoped_refptr<network::ResourceRequestBody>& body) {
   ChildWebContentsTracker::CreateForWebContents(new_contents);
   auto* tracker = ChildWebContentsTracker::FromWebContents(new_contents);
-  tracker->url = params.target_url;
-  tracker->frame_name = params.frame_name;
-  tracker->referrer = params.referrer.To<content::Referrer>();
-  tracker->raw_features = params.raw_features;
-  tracker->body = params.body;
+  tracker->url = url;
+  tracker->frame_name = frame_name;
+  tracker->referrer = referrer;
+  tracker->raw_features = raw_features;
+  tracker->body = body;
 
   v8::Isolate* isolate = JavascriptEnvironment::GetIsolate();
   v8::HandleScope handle_scope(isolate);
@@ -2358,8 +2358,10 @@ content::WebContents* WebContents::AddNewContents(
     type = Type::kOffScreen;
 
   v8::HandleScope handle_scope(isolate);
-  auto* api_web_contents =
-      CreateAndTake(isolate, std::move(new_contents), type);
+  // The '-add-new-contents' handlers below give the child its BrowserWindow,
+  // but 'web-contents-created' fires first, so tell it an owner is coming.
+  auto* api_web_contents = CreateAndTake(isolate, std::move(new_contents), type,
+                                         /*expects_owner_window=*/true);
 
   // Rebind the paint callback to the child WebContents. The
   // OffScreenWebContentsView was initially created with the parent's OnPaint
@@ -2386,12 +2388,23 @@ content::WebContents* WebContents::AddNewContents(
     api_web_contents->Destroy();
     return nullptr;
   }
+  auto weak_child = api_web_contents->WeakRef();
   if (Emit("-add-new-contents", wrapper, disposition, user_gesture,
            window_features.bounds.x(), window_features.bounds.y(),
            window_features.bounds.width(), window_features.bounds.height(),
            tracker->url, tracker->frame_name, tracker->referrer,
            tracker->raw_features, tracker->body)) {
+    if (was_blocked)
+      *was_blocked = true;
     api_web_contents->Destroy();
+  } else if (auto* child = weak_child->Get(); child && !child->IsDestroyed()) {
+    // The span in which an owner was promised ends here. If the handlers gave
+    // the child a window, a deferred openDevTools() has already run. If not —
+    // say a createWindow handler kept the contents out of any widget — don't
+    // leave that request, or later ones, waiting for an owner that may never
+    // come: the child now decides like any other unowned contents.
+    child->owned_by_window_ = false;
+    child->FlushPendingDevToolsOpen();
   }
 
   return nullptr;
@@ -2403,13 +2416,13 @@ content::WebContents* WebContents::OpenURLFromTab(
     base::OnceCallback<void(content::NavigationHandle&)>
         navigation_handle_callback) {
   auto weak_this = WeakRef();
-  if (params.disposition != WindowOpenDisposition::CURRENT_TAB) {
+  if (params.disposition != WindowOpenDisposition::kCurrentTab) {
     // A link opened into a new window (modifier-click, middle-click,
     // target=_blank form post routed here, ...) is a popup like window.open()
     // and is subject to the same embedder policy; see
     // ElectronBrowserClient::CanCreateWindow.
     auto* source_preferences = WebContentsPreferences::From(source);
-    if (source_preferences && source_preferences->ShouldDisablePopups())
+    if (!source_preferences || source_preferences->ShouldDisablePopups())
       return nullptr;
 
     using SandboxFlags = network::mojom::WebSandboxFlags;
@@ -2444,31 +2457,7 @@ content::WebContents* WebContents::OpenURLFromTab(
         inherited_sandbox_flags = flags;
       }
     }
-    // The new window's first navigation keeps the initiator's identity
-    // (origin, frame, site instance, user gesture) instead of being re-issued
-    // as a browser-initiated load, so Sec-Fetch-Site / SameSite, external
-    // protocol attribution and navigation events describe who asked for it.
-    auto navigate = base::BindRepeating(
-        [](const content::OpenURLParams& params, content::WebContents* target) {
-          if (!target)
-            return;
-          content::NavigationController::LoadURLParams load_params(params);
-          // The initiator may live in a different session than the window the
-          // app created; a SiteInstance cannot cross browser contexts.
-          if (load_params.source_site_instance &&
-              load_params.source_site_instance->GetBrowserContext() !=
-                  target->GetBrowserContext()) {
-            load_params.source_site_instance = nullptr;
-          }
-          load_params.frame_tree_node_id = {};
-          load_params.override_user_agent =
-              content::NavigationController::UA_OVERRIDE_INHERIT;
-          target->GetController().LoadURLWithParams(load_params);
-        },
-        params);
-    Emit("-new-window", params.url, "", params.disposition, "", params.referrer,
-         params.post_data, static_cast<uint32_t>(inherited_sandbox_flags),
-         navigate);
+    OpenURLInNewWebContents(source, params, inherited_sandbox_flags);
     return nullptr;
   }
 
@@ -2500,6 +2489,55 @@ content::WebContents* WebContents::OpenURLFromTab(
 
   source->GetController().LoadURLWithParams(load_url_params);
   return source;
+}
+
+void WebContents::OpenURLInNewWebContents(
+    content::WebContents* source,
+    const content::OpenURLParams& params,
+    network::mojom::WebSandboxFlags sandbox_flags) {
+  v8::Isolate* isolate = JavascriptEnvironment::GetIsolate();
+  v8::HandleScope handle_scope(isolate);
+  auto weak_this = WeakRef();
+
+  // Build the window the way a renderer-created popup is built
+  // (OnWillCreateWindow -> WebContentsCreatedWithFullParams ->
+  // AddNewContents): the app's window-open handler decides first and leaves
+  // the child's webPreferences behind, the child is created in the opener's
+  // browser context with those preferences, and only then is it handed to JS.
+  pending_child_web_preferences_.Reset();
+  if (Emit("-will-add-new-contents", params.url, "", "", params.disposition,
+           params.referrer, params.post_data) ||
+      !weak_this->Get()) {
+    if (weak_this->Get())
+      pending_child_web_preferences_.Reset();
+    return;
+  }
+
+  content::WebContents::CreateParams create_params(source->GetBrowserContext());
+  create_params.starting_sandbox_flags = sandbox_flags;
+  MaybeOverrideCreateParamsForNewWindow(&create_params);
+  std::unique_ptr<content::WebContents> new_contents =
+      content::WebContents::Create(create_params);
+  AdoptChildWebContents(new_contents.get(), params.url, "", params.referrer, "",
+                        params.post_data);
+
+  bool was_blocked = false;
+  base::WeakPtr<content::WebContents> target = new_contents->GetWeakPtr();
+  AddNewContents(source, std::move(new_contents), params.url,
+                 params.disposition, *blink::mojom::WindowFeatures::New(),
+                 params.user_gesture, &was_blocked);
+  if (was_blocked || !target)
+    return;
+
+  // The first navigation keeps the initiator's identity (origin, frame, site
+  // instance, user gesture) instead of being re-issued as a browser-initiated
+  // load, so Sec-Fetch-Site / SameSite, external protocol attribution and
+  // navigation events describe who asked for it.
+  content::NavigationController::LoadURLParams load_params(params);
+  load_params.frame_tree_node_id = {};
+  load_params.override_user_agent =
+      content::NavigationController::UA_OVERRIDE_INHERIT;
+  target->GetController().LoadURLWithParams(load_params);
 }
 
 void WebContents::BeforeUnloadFired(content::WebContents* tab,
@@ -2816,7 +2854,18 @@ void WebContents::OnReadAvailableTypes(
       render_frame_host,
       !types.empty(),
   };
+  auto weak_this = WeakRef();
   Emit("context-menu", event_data);
+
+  if (!weak_this->Get() || !web_contents())
+    return;
+
+  // Apps show their own menu, or none, in response to the event above, so
+  // nothing reports the renderer's context menu closed the way Chrome's
+  // RenderViewContextMenu does. Until it is, Blink's ContextMenuController
+  // keeps the right-clicked node and its ancestors alive, even after the page
+  // removes them.
+  web_contents()->NotifyContextMenuClosed(GURL());
 }
 
 void WebContents::DidReceiveFindReply(int request_id,
@@ -3026,7 +3075,8 @@ void WebContents::HandleNewRenderFrame(
     const bool allow_subframes =
         web_preferences && web_preferences->AllowsNodeIntegrationInSubFrames();
     if (!render_frame_host->GetParent() || allow_subframes)
-      SendRendererStartupData(render_frame_host);
+      SendRendererStartupData(render_frame_host, GURL(url::kAboutBlankURL),
+                              render_frame_host->GetLastCommittedOrigin());
   }
 }
 
@@ -3480,10 +3530,24 @@ void WebContents::MaybeSendRendererStartupData(
   if (!main_frame && !allow_subframes && !is_devtools_like)
     return;
 
-  SendRendererStartupData(rfh);
+  // loadURL(dataUrl, {baseURLForDataURL}) commits the data: URL as a document
+  // at the base URL, so match URL filters against that. Same condition as
+  // content::NavigationRequest::IsLoadDataWithBaseURL().
+  const GURL& base_url = navigation_handle->GetBaseURLForDataURL();
+  const bool is_load_data_with_base_url =
+      navigation_handle->IsInPrimaryMainFrame() &&
+      navigation_handle->GetNetErrorCode() == net::OK &&
+      url.SchemeIs(url::kDataScheme) && base_url.is_valid();
+
+  // Has a value whenever the navigation has a RenderFrameHost to commit in.
+  SendRendererStartupData(
+      rfh, is_load_data_with_base_url ? base_url : url,
+      navigation_handle->GetOriginToCommit().value_or(url::Origin()));
 }
 
-void WebContents::SendRendererStartupData(content::RenderFrameHost* rfh) {
+void WebContents::SendRendererStartupData(content::RenderFrameHost* rfh,
+                                          const GURL& url,
+                                          const url::Origin& origin) {
   if (!rfh || !rfh->IsRenderFrameLive())
     return;
 
@@ -3494,7 +3558,7 @@ void WebContents::SendRendererStartupData(content::RenderFrameHost* rfh) {
     // parked waiting on us here — we haven't sent CommitNavigation yet — so
     // unlike the old sync IPC handler this can't amplify under contention.
     ScopedAllowBlockingForElectron allow_blocking;
-    data = renderer_startup_data::BuildForFrame(rfh);
+    data = renderer_startup_data::BuildForFrame(rfh, url, origin);
   }
 
   // GetRemoteAssociatedInterfaces() routes over the same channel as
@@ -3618,13 +3682,13 @@ void WebContents::DidFinishNavigation(
 }
 
 void WebContents::NotifyPageTitleUpdated(
-    content::NavigationEntry* entry,
+    const content::NavigationEntry* entry,
     bool from_same_document_history_navigation) {
   std::u16string final_title;
   bool explicit_set = true;
   if (entry) {
-    auto title = entry->GetTitle();
-    auto url = entry->GetURL();
+    const auto& title = entry->GetTitle();
+    const auto& url = entry->GetURL();
     if (url.SchemeIsFile() && title.empty()) {
       final_title = base::UTF8ToUTF16(url.ExtractFileName());
       explicit_set = false;
@@ -3743,8 +3807,14 @@ void WebContents::SetOwnerWindow(content::WebContents* web_contents,
 
   if (owner_window) {
     native_lifecycle_->owner_window_ = owner_window->GetWeakPtr();
-    NativeWindowRelay::CreateForWebContents(web_contents,
-                                            owner_window->GetWeakPtr());
+    // A WebContentsView can move to another window, so point an existing relay
+    // at the new window rather than keeping the first one.
+    if (auto* relay = NativeWindowRelay::FromWebContents(web_contents)) {
+      relay->SetNativeWindow(owner_window->GetWeakPtr());
+    } else {
+      NativeWindowRelay::CreateForWebContents(web_contents,
+                                              owner_window->GetWeakPtr());
+    }
     native_lifecycle_->background_throttling_registration_ =
         owner_window->RegisterBackgroundThrottlingSource(
             native_lifecycle_.get());
@@ -3755,6 +3825,59 @@ void WebContents::SetOwnerWindow(content::WebContents* web_contents,
   auto* osr_wcv = GetOffScreenWebContentsView();
   if (osr_wcv)
     osr_wcv->SetNativeWindow(owner_window);
+
+  // Attached <webview> guests and the built-in DevTools frontend took their
+  // window from this WebContents, so they follow it to its new one. An
+  // undocked frontend stays open after this view is detached, so it keeps its
+  // owner when there is no new window. An app frontend from
+  // setDevToolsWebContents() may live in its own window, so it is left alone.
+  // Collect the guests first so a re-entrant attach or detach can't
+  // invalidate the WebViewManager iteration.
+  std::vector<base::WeakPtr<content::WebContents>> guests;
+  if (auto* manager = WebViewManager::GetWebViewManager(web_contents)) {
+    manager->ForEachGuest(web_contents, [&](content::WebContents* guest) {
+      guests.push_back(guest->GetWeakPtr());
+      return false;
+    });
+  }
+  for (const auto& guest : guests) {
+    if (auto* api_guest = WebContents::From(guest.get()))
+      api_guest->SetOwnerWindow(owner_window);
+  }
+  if (auto* iwc = inspectable_web_contents(); iwc && owner_window) {
+    if (auto* devtools = iwc->managed_devtools_web_contents()) {
+      if (auto* api_devtools = WebContents::From(devtools))
+        api_devtools->SetOwnerWindow(devtools, owner_window);
+    }
+  }
+
+  // Replay an openDevTools() that was waiting for this owner.
+  if (owner_window)
+    FlushPendingDevToolsOpen();
+}
+
+void WebContents::FlushPendingDevToolsOpen() {
+  if (!pending_devtools_open_)
+    return;
+  // Clear the request before showing, in case anything re-enters.
+  PendingDevToolsOpen pending =
+      std::exchange(pending_devtools_open_, std::nullopt).value();
+  ShowDevToolsNow(pending.mode, pending.activate, pending.title);
+
+  // ShowDevTools() has attached the page's agent synchronously, so an inspect
+  // target recorded while the open was pending can be applied right away.
+  auto* inspectable = native_lifecycle_->inspectable_web_contents_.get();
+  if (!inspectable)
+    return;
+  if (pending.attach_agent_id) {
+    // The worker may have gone away meanwhile; the page stays attached then.
+    if (auto host =
+            content::DevToolsAgentHost::GetForId(*pending.attach_agent_id))
+      inspectable->AttachTo(std::move(host));
+  } else if (pending.inspect_point) {
+    inspectable->InspectElement(pending.inspect_point->x(),
+                                pending.inspect_point->y());
+  }
 }
 
 content::WebContents* WebContents::GetWebContents() const {
@@ -3891,6 +4014,40 @@ void WebContents::SetBackgroundThrottling(bool allowed) {
   }
 }
 
+std::string WebContents::GetColorScheme() const {
+  if (!preferred_color_scheme_)
+    return "inherit";
+
+  return *preferred_color_scheme_ == blink::mojom::PreferredColorScheme::kDark
+             ? "dark"
+             : "light";
+}
+
+void WebContents::SetColorScheme(gin::Arguments* args) {
+  std::string color_scheme = "inherit";
+  if (args->Length() > 0 && !args->PeekNext()->IsUndefined()) {
+    if (!args->GetNext(&color_scheme))
+      color_scheme.clear();
+  }
+
+  std::optional<blink::mojom::PreferredColorScheme> preferred_color_scheme;
+  if (color_scheme == "light") {
+    preferred_color_scheme = blink::mojom::PreferredColorScheme::kLight;
+  } else if (color_scheme == "dark") {
+    preferred_color_scheme = blink::mojom::PreferredColorScheme::kDark;
+  } else if (color_scheme != "inherit") {
+    args->ThrowTypeError(
+        "colorScheme must be one of 'inherit', 'light', or 'dark'");
+    return;
+  }
+
+  if (preferred_color_scheme_ == preferred_color_scheme)
+    return;
+
+  preferred_color_scheme_ = preferred_color_scheme;
+  web_contents()->NotifyPreferencesChanged();
+}
+
 int32_t WebContents::GetProcessID() const {
   return web_contents()
       ->GetPrimaryMainFrame()
@@ -3981,7 +4138,7 @@ v8::Local<v8::Promise> WebContents::LoadURL(gin::Arguments* args,
 
   GURL base_url_for_data_url;
   if (options.Get("baseURLForDataURL", &base_url_for_data_url)) {
-    params.base_url_for_data_url = base_url_for_data_url;
+    params.base_url_for_data_url = std::move(base_url_for_data_url);
     params.load_type = content::NavigationController::LOAD_TYPE_DATA;
   }
 
@@ -4462,22 +4619,60 @@ void WebContents::OpenDevTools(gin::Arguments* args) {
   if (!enable_devtools_)
     return;
 
-  std::string state;
-  if (type_ == Type::kWebView || type_ == Type::kBackgroundPage ||
-      !owner_window()) {
-    state = "detach";
-  }
-
+  std::optional<std::string> mode;
   bool activate = true;
   std::string title;
   if (args && args->Length() == 1) {
     gin_helper::Dictionary options;
     if (args->GetNext(&options)) {
-      options.Get("mode", &state);
+      options.GetOptional("mode", &mode);
       options.Get("activate", &activate);
       options.Get("title", &title);
     }
   }
+
+  // A BrowserWindow only wires up owner_window() part-way through its
+  // constructor, and a window.open() child only once AddNewContents() has
+  // handed it to one — in both cases after the contents (and any
+  // 'web-contents-created' listener) already exist. Deciding now would depend
+  // on how early openDevTools() was called, and policies that need the window
+  // — the Window Controls Overlay check in ShowDevTools(), for one — would be
+  // skipped. So wait for the owner: SetOwnerWindow() replays this, and
+  // AddNewContents() runs it without one if the child never got a window.
+  //
+  // A further call while one is pending merges into it the way a further call
+  // behaves once DevTools are open: the first dock mode stays, since an open
+  // DevTools is not re-docked, but the later title applies and the later call
+  // can still activate them.
+  if (owned_by_window_ && !owner_window()) {
+    if (!pending_devtools_open_) {
+      pending_devtools_open_.emplace();
+      pending_devtools_open_->mode = std::move(mode);
+      pending_devtools_open_->activate = activate;
+    } else {
+      pending_devtools_open_->activate =
+          pending_devtools_open_->activate || activate;
+    }
+    pending_devtools_open_->title = std::move(title);
+    return;
+  }
+
+  ShowDevToolsNow(mode, activate, title);
+}
+
+void WebContents::ShowDevToolsNow(const std::optional<std::string>& mode,
+                                  bool activate,
+                                  const std::string& title) {
+  if (type_ == Type::kRemote || !enable_devtools_)
+    return;
+
+  std::string state;
+  if (type_ == Type::kWebView || type_ == Type::kBackgroundPage ||
+      !owner_window()) {
+    state = "detach";
+  }
+  if (mode)
+    state = *mode;
 
   DCHECK(native_lifecycle_->inspectable_web_contents_);
   native_lifecycle_->inspectable_web_contents_->SetDockState(state);
@@ -4489,6 +4684,10 @@ void WebContents::OpenDevTools(gin::Arguments* args) {
 void WebContents::CloseDevTools() {
   if (type_ == Type::kRemote)
     return;
+
+  // Closing before the owner arrived cancels the deferred open; there are no
+  // DevTools yet for InspectableWebContents to close.
+  pending_devtools_open_.reset();
 
   if (native_lifecycle_->inspectable_web_contents_)
     native_lifecycle_->inspectable_web_contents_->CloseDevTools();
@@ -4515,6 +4714,10 @@ std::u16string WebContents::GetDevToolsTitle() {
 }
 
 void WebContents::SetDevToolsTitle(const std::u16string& title) {
+  // A pending open applies its title when it runs; keep that in step, or it
+  // would overwrite a title set after openDevTools() was called.
+  if (pending_devtools_open_)
+    pending_devtools_open_->title = base::UTF16ToUTF8(title);
   if (native_lifecycle_->inspectable_web_contents_)
     native_lifecycle_->inspectable_web_contents_->SetDevToolsTitle(title);
 }
@@ -4565,7 +4768,7 @@ void WebContents::DisableDeviceEmulation() {
 }
 
 void WebContents::ToggleDevTools() {
-  if (IsDevToolsOpened())
+  if (IsDevToolsOpened() || pending_devtools_open_)
     CloseDevTools();
   else
     OpenDevTools(nullptr);
@@ -4578,9 +4781,28 @@ void WebContents::InspectElement(int x, int y) {
   if (!enable_devtools_ || !native_lifecycle_->inspectable_web_contents_)
     return;
 
+  // With an open pending, inspect once it runs, with the caller's options and
+  // owner window, rather than opening differently now.
+  if (pending_devtools_open_) {
+    pending_devtools_open_->inspect_point = gfx::Point(x, y);
+    return;
+  }
+
+  // Not OpenDevTools(): that may defer, and InspectElement() below needs the
+  // DevTools agent to exist now or it silently does nothing.
   if (!GetDevToolsWebContents())
-    OpenDevTools(nullptr);
+    ShowDevToolsNow(std::nullopt, true, std::string());
   native_lifecycle_->inspectable_web_contents_->InspectElement(x, y);
+}
+
+void WebContents::AttachDevToolsTo(
+    const scoped_refptr<content::DevToolsAgentHost>& host) {
+  if (pending_devtools_open_) {
+    pending_devtools_open_->attach_agent_id = host->GetId();
+    return;
+  }
+  ShowDevToolsNow(std::nullopt, true, std::string());
+  native_lifecycle_->inspectable_web_contents_->AttachTo(host);
 }
 
 void WebContents::InspectSharedWorkerById(const std::string& workerId) {
@@ -4594,8 +4816,7 @@ void WebContents::InspectSharedWorkerById(const std::string& workerId) {
     if (agent_host->GetType() ==
         content::DevToolsAgentHost::kTypeSharedWorker) {
       if (agent_host->GetId() == workerId) {
-        OpenDevTools(nullptr);
-        native_lifecycle_->inspectable_web_contents_->AttachTo(agent_host);
+        AttachDevToolsTo(agent_host);
         break;
       }
     }
@@ -4631,8 +4852,7 @@ void WebContents::InspectSharedWorker() {
   for (const auto& agent_host : content::DevToolsAgentHost::GetOrCreateAll()) {
     if (agent_host->GetType() ==
         content::DevToolsAgentHost::kTypeSharedWorker) {
-      OpenDevTools(nullptr);
-      native_lifecycle_->inspectable_web_contents_->AttachTo(agent_host);
+      AttachDevToolsTo(agent_host);
       break;
     }
   }
@@ -4648,8 +4868,7 @@ void WebContents::InspectServiceWorker() {
   for (const auto& agent_host : content::DevToolsAgentHost::GetOrCreateAll()) {
     if (agent_host->GetType() ==
         content::DevToolsAgentHost::kTypeServiceWorker) {
-      OpenDevTools(nullptr);
-      native_lifecycle_->inspectable_web_contents_->AttachTo(agent_host);
+      AttachDevToolsTo(agent_host);
       break;
     }
   }
@@ -5081,7 +5300,7 @@ void WebContents::AdjustSelectionByCharacterOffset(gin::Arguments* args) {
   gin_helper::Dictionary dict;
   if (args->GetNext(&dict)) {
     dict.Get("start", &start_adjust);
-    dict.Get("matchCase", &end_adjust);
+    dict.Get("end", &end_adjust);
   }
 
   // The selection menu is a Chrome-specific piece of UI.
@@ -5848,7 +6067,7 @@ void WebContents::PostMessage(v8::Isolate* isolate,
         "webContents has no main frame to post to");
     return;
   }
-  frame->PostMessage(isolate, channel, message, std::move(transfer));
+  frame->PostMessage(isolate, channel, message, transfer);
 }
 
 void WebContents::SendInternal(gin::Arguments* args) {
@@ -6116,7 +6335,7 @@ void WebContents::DevToolsSaveToFile(const std::string& url,
   const base::FilePath* path = nullptr;
 
   if (!save_as)
-    base::FindOrNull(saved_files_, url);
+    path = base::FindOrNull(saved_files_, url);
 
   if (path == nullptr) {
     file_dialog::DialogSettings settings;
@@ -6124,8 +6343,11 @@ void WebContents::DevToolsSaveToFile(const std::string& url,
     settings.force_detached = offscreen_;
     settings.title = url;
     settings.default_path = base::FilePath::FromUTF8Unsafe(url);
-    if (auto new_path = file_dialog::ShowSaveDialogSync(settings)) {
-      auto [iter, _] = saved_files_.try_emplace(url, std::move(*new_path));
+    // On Linux a cancelled dialog yields an empty path rather than nullopt.
+    if (auto new_path = file_dialog::ShowSaveDialogSync(settings);
+        new_path && !new_path->empty()) {
+      // A fresh pick (e.g. "Save as") replaces any path stored for |url|.
+      auto [iter, _] = saved_files_.insert_or_assign(url, std::move(*new_path));
       path = &iter->second;
     }
   }
@@ -6456,6 +6678,8 @@ void WebContents::FillObjectTemplate(v8::Isolate* isolate,
       .SetProperty<&WebContents::GetBackgroundThrottling,
                    &WebContents::SetBackgroundThrottling>(
           "backgroundThrottling")
+      .SetMethod<&WebContents::GetColorScheme>("getColorScheme")
+      .SetMethod<&WebContents::SetColorScheme>("setColorScheme")
       .SetMethod<&WebContents::GetProcessID>("getProcessId")
       .SetMethod<&WebContents::GetOSProcessID>("getOSProcessId")
       .SetMethod<&WebContents::Clone>("clone")
@@ -6698,10 +6922,13 @@ void WebContents::InitializeJS(v8::Isolate* const isolate) {
 WebContents* WebContents::CreateAndTake(
     v8::Isolate* isolate,
     std::unique_ptr<content::WebContents> web_contents,
-    Type type) {
+    Type type,
+    bool expects_owner_window) {
   auto* contents = cppgc::MakeGarbageCollected<WebContents>(
       isolate->GetCppHeap()->GetAllocationHandle(), isolate,
       std::move(web_contents), type);
+  // Before InitializeJS(), which emits 'web-contents-created'.
+  contents->owned_by_window_ = expects_owner_window;
   contents->InitializeJS(isolate);
   return contents;
 }

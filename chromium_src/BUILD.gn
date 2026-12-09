@@ -39,6 +39,7 @@ static_library("chrome") {
     "//chrome/browser/devtools/features.h",
     "//chrome/browser/devtools/visual_logging.cc",
     "//chrome/browser/devtools/visual_logging.h",
+    "//chrome/browser/file_system_access/chrome_file_system_access_blocklist.cc",
     "//chrome/browser/file_system_access/file_system_access_features.cc",
     "//chrome/browser/file_system_access/file_system_access_features.h",
     "//chrome/browser/hid/hid_system_tray_icon.h",
@@ -46,6 +47,7 @@ static_library("chrome") {
     "//chrome/browser/icon_loader.h",
     "//chrome/browser/icon_manager.cc",
     "//chrome/browser/icon_manager.h",
+    "//chrome/browser/media/webrtc/desktop_capture_devices_util.h",
     "//chrome/browser/media/webrtc/desktop_capturer_wrapper.cc",
     "//chrome/browser/media/webrtc/desktop_capturer_wrapper.h",
     "//chrome/browser/media/webrtc/desktop_media_list.cc",
@@ -260,6 +262,8 @@ static_library("chrome") {
       "//chrome/browser/icon_loader_mac.mm",
       "//chrome/browser/media/webrtc/delegated_source_list_capturer.cc",
       "//chrome/browser/media/webrtc/delegated_source_list_capturer.h",
+      "//chrome/browser/media/webrtc/desktop_media_picker_utils.cc",
+      "//chrome/browser/media/webrtc/desktop_media_picker_utils.h",
       "//chrome/browser/media/webrtc/system_media_capture_permissions_mac.h",
       "//chrome/browser/media/webrtc/system_media_capture_permissions_mac.mm",
       "//chrome/browser/media/webrtc/system_media_capture_permissions_stats_mac.h",
@@ -277,12 +281,11 @@ static_library("chrome") {
     deps += [ ":system_media_capture_permissions_mac_conflict" ]
   }
 
-  if (enable_widevine) {
+  # See //chrome/renderer/BUILD.gn L:278
+  if (enable_library_cdms || is_win || is_android) {
     sources += [
       "//chrome/renderer/media/chrome_key_systems.cc",
       "//chrome/renderer/media/chrome_key_systems.h",
-      "//chrome/renderer/media/chrome_key_systems_provider.cc",
-      "//chrome/renderer/media/chrome_key_systems_provider.h",
     ]
     deps += [ "//components/cdm/renderer" ]
   }
@@ -376,7 +379,9 @@ static_library("chrome") {
         "//chrome/browser/plugins/pdf_iframe_navigation_throttle.h",
       ]
       deps += [
+        "//chrome/browser/glic:glic_provider_feature_mojom_shared",
         "//chrome/browser/resources/pdf:resources",
+        "//components/guest_view/common:mojom",
         "//components/pdf/browser",
         "//components/pdf/renderer",
         "//components/zoom",
@@ -467,6 +472,7 @@ source_set("chrome_spellchecker") {
 
     deps += [
       "//base:base_static",
+      "//chrome/app/resources:locale_settings",
       "//components/language/core/browser",
       "//components/spellcheck:buildflags",
       "//components/sync",

@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 #include "base/apple/bundle_locations.h"
 #include "base/command_line.h"
@@ -376,10 +377,12 @@ void ElectronMainDelegate::PreSandboxStartup() {
   }
 }
 
-void ElectronMainDelegate::SandboxInitialized(const std::string& process_type) {
+void ElectronMainDelegate::SandboxInitialized(InvokedIn invoked_in) {
 #if BUILDFLAG(IS_WIN)
-  logging::InitElectronLogging(*base::CommandLine::ForCurrentProcess(),
-                               /* is_preinit = */ process_type.empty());
+  logging::InitElectronLogging(
+      *base::CommandLine::ForCurrentProcess(),
+      /* is_preinit = */
+      std::holds_alternative<InvokedInBrowserProcess>(invoked_in));
 #endif
 }
 

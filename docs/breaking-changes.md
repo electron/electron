@@ -14,7 +14,93 @@ This document uses the following convention to categorize breaking changes:
 * **Deprecated:** An API was marked as deprecated. The API will continue to function, but will emit a deprecation warning, and will be removed in a future release.
 * **Removed:** An API or feature was removed, and is no longer supported by Electron.
 
-## Breaking API Changes (46.0)
+## Breaking API Changes (47.0)
+
+### Removed: `level`, `message`, `line`, and `sourceId` arguments in `console-message` event on `WebContents`
+
+The positional arguments of the `console-message` event on `WebContents`,
+deprecated in Electron 35, have been removed. Use the properties of the `Event`
+argument instead.
+
+```js
+// Removed
+webContents.on('console-message', (event, level, message, line, sourceId) => {})
+
+// Replace with:
+webContents.on('console-message', ({ level, message, lineNumber, sourceId, frame }) => {})
+```
+
+Note that `level` on the `Event` is a string with possible values of `info`,
+`warning`, `error`, and `debug`.
+
+The `console-message` event on `<webview>` is unchanged.
+
+### Behavior Changed: `useSystemPicker` follows `displaySurface`
+
+On macOS 15+, `session.setDisplayMediaRequestHandler(handler, { useSystemPicker: true })`
+now opens the same system picker Chrome uses:
+
+* The picker offers what the page asks for: windows for
+  `getDisplayMedia({ video: { displaySurface: 'window' } })`, screens for
+  `'monitor'`, and windows, applications and screens otherwise (screens only
+  on macOS 15.0 and 15.1). Previously it always offered everything.
+* When the page also asks for audio, the stream now includes system audio,
+  unless the page opts out. Previously the stream was video only. See
+  [`ses.setDisplayMediaRequestHandler`](api/session.md#sessetdisplaymediarequesthandlerhandler-opts).
+* The video track reports the picked kind: a screen now reports
+  `displaySurface: 'monitor'` instead of `'window'`. Its `deviceId` also
+  changes format.
+
+### Removed: `top-level-storage-access` permission
+
+Chromium has removed the `top-level-storage-access` permission type, so it is
+no longer a possible `permission` value in
+[`ses.setPermissionRequestHandler(handler)`](api/session.md#sessetpermissionrequesthandlerhandler)
+or [`ses.setPermissionCheckHandler(handler)`](api/session.md#sessetpermissioncheckhandlerhandler).
+Web content lost the ability to trigger this permission in Electron 46 when
+`document.requestStorageAccessFor` was removed.
+
+### Removed: `enableDeprecatedPaste` and `deprecated-sync-clipboard-read` permission
+
+The `enableDeprecatedPaste` option on `WebPreferences` and the associated
+`deprecated-sync-clipboard-read` permission type, deprecated in Electron 33,
+have been removed. `document.execCommand("paste")` from page script is now
+always disallowed, matching Chromium's default. Use the
+[async Clipboard API](https://developer.mozilla.org/en-US/docs/Web/API/Clipboard_API)
+(`navigator.clipboard.readText()`, gated by the `clipboard-read` permission)
+in the renderer, or the [`clipboard`](api/clipboard.md) module in the main
+process, instead.
+
+```js
+// Removed
+const win = new BrowserWindow({ webPreferences: { enableDeprecatedPaste: true } })
+document.execCommand('paste')
+
+// Replace with:
+const text = await navigator.clipboard.readText()
+```
+
+### Deprecated: `preconnect` event on `session`
+
+The `preconnect` event on `Session` is deprecated. Use the
+[`preconnect` event on `WebFrameMain`](api/web-frame-main.md#event-preconnect)
+instead, since preconnection hints belong to the frame that requested them.
+The session event continues to forward hints from live frames with a
+deprecation warning. Hints from frames that have already been destroyed are
+no longer emitted.
+
+```js
+// Deprecated
+win.webContents.session.on('preconnect', (event, url, allowCredentials, frame) => {})
+
+// Replace with:
+win.webContents.mainFrame.on('preconnect', (event, url, allowCredentials) => {})
+
+// To observe newly created frames, including subframes:
+win.webContents.on('frame-created', (event, { frame }) => {
+  frame?.on('preconnect', (event, url, allowCredentials) => {})
+})
+```
 
 ### Behavior Changed: native modules that start libuv handles outside Node.js callbacks
 
@@ -50,6 +136,31 @@ starts and then follows with a synchronous dialog on macOS or Windows, or that
 a menu, tray or global shortcut handler starts while a synchronous dialog or a
 drag is in progress on any platform, is serviced once that dialog or drag ends.
 
+## Breaking API Changes (46.0)
+
+### Removed: `--experimental-transform-types` command-line switch
+
+Node.js 26 removed the `--experimental-transform-types` flag, so Electron no
+longer accepts it. Electron ignores it on its command line, and
+`ELECTRON_RUN_AS_NODE` exits with a "bad option" error, as Node.js does.
+Type stripping of TypeScript files is still enabled by default; compile
+TypeScript-only syntax such as `enum` and `namespace` with a TypeScript
+compiler or bundler instead.
+
+### Behavior Changed: `--no-stdio-init` command-line switch is ignored
+
+The `--no-stdio-init` command-line switch no longer affects stdio initialization.
+It is still accepted and silently ignored, including in `ELECTRON_RUN_AS_NODE`
+mode, so existing launch arguments do not prevent startup.
+
+On Windows, Electron now automatically skips Node.js stdio initialization when
+the `NUL` device cannot be opened, instead of aborting startup. This applies to
+both regular Electron processes and `ELECTRON_RUN_AS_NODE` mode. Stdio
+initialization remains enabled when `NUL` is available.
+
+Remove this switch from application launch arguments. No replacement is needed
+for the Windows `NUL` device workaround.
+
 ### Behavior Changed: `utilityProcess` `child.kill()` no longer force-kills the child
 
 `child.kill()` used to send `SIGTERM` and then `SIGKILL` two seconds later if the
@@ -58,6 +169,21 @@ child had not exited. It now matches Node's `child_process.kill()`: it sends
 child that handles `SIGTERM` decides when, or whether, to exit. A child that
 ignores `SIGTERM` is no longer terminated by `kill()`; have it exit from its
 `SIGTERM` handler instead.
+
+### Behavior Changed: inspector commands that run JavaScript wait for a busy thread
+
+When debugging the main process, a utility process or a worker thread with
+`--inspect`, Chrome DevTools Protocol commands that can run JavaScript, such as
+`Runtime.evaluate`, `Runtime.callFunctionOn` and `Runtime.enable`, are no longer
+handled while that thread is busy running JavaScript. They now run once the
+thread returns to the event loop or pauses. Previously they ran in the middle of
+the busy code. To inspect a thread that does not return, pause it first, with
+`Debugger.pause` or the Pause button in DevTools, and evaluate in the pause.
+
+Commands that do not run JavaScript, such as `Debugger.enable`, `Debugger.pause`
+and the `Profiler` commands, still run while the thread is busy and may be
+answered before earlier commands that are waiting. This matches how Chromium
+handles renderer processes.
 
 ### Removed: `safeStorage.isEncryptionAvailable()`, `safeStorage.encryptString()` and `safeStorage.decryptString()`
 
@@ -87,21 +213,65 @@ const { width, height } = image.getSize() // DIPs
 console.log(width * scaleFactor, height * scaleFactor) // pixels, as before
 ```
 
-### Behavior Changed: workers created by subframes need `nodeIntegrationInSubFrames` for Node.js integration
+### Removed: `document.requestStorageAccessFor`
 
-With `nodeIntegrationInWorker: true`, a `Worker` created from an `<iframe>` in
-the same process as the main frame used to get Node.js integration even though
-the iframe itself had none. Workers now only get Node.js integration when the
-frame that creates them has it: the main frame, or any frame when
-`nodeIntegrationInSubFrames` is enabled.
+Chromium has removed `document.requestStorageAccessFor` and the
+`top-level-storage-access` permission descriptor. Calling
+`navigator.permissions.query({ name: 'top-level-storage-access' })` now rejects
+with a `TypeError`, and web content can no longer trigger a
+`top-level-storage-access` permission request or check. Setting the
+[`enableBlinkFeatures`](api/structures/web-preferences.md) web preference to
+`RequestStorageAccessFor`, which restored the API in Electron 45, no longer has
+any effect. See
+[Chromium's intent to remove discussion](https://groups.google.com/a/chromium.org/g/blink-dev/c/bqHGZYHWxnQ)
+for more information.
 
-### Behavior Changed: preload scripts only run in DevTools extension frames hosted by DevTools
+### Behavior Changed: `unload` event handlers no longer run on http(s) pages by default
 
-A `chrome-extension://` document used to receive the window's preload script
-(and session preload scripts) wherever it was embedded. It now only does so
-when it is a top-level frame or is hosted inside the DevTools front-end (a
-`devtools_page` or panel); an extension frame embedded in an ordinary page is
-treated like any other subframe and follows `nodeIntegrationInSubFrames`.
+Chromium now [deprecates the `unload` event](https://developer.chrome.com/docs/web-platform/deprecating-unload)
+by disabling the `unload` Permissions Policy feature by default for `http:` and
+`https:` documents. In those documents `window.addEventListener('unload', ...)`
+and `window.onunload` handlers are not registered, so they never run. The check
+uses each frame's own origin, so it also applies to an `http:` or `https:`
+iframe embedded in a `file:` page. Documents loaded from `file:` or from a
+custom protocol (for example one registered with
+[`protocol.handle`](api/protocol.md#protocolhandlescheme-handler)) are not
+affected. `beforeunload`, `pagehide` and `visibilitychange` handlers are not
+affected either.
+
+Move `unload` logic to `pagehide`, which fires at the same point when a page is
+navigated away from or closed, or to `visibilitychange` if you also want to
+save state whenever the page is hidden:
+
+```js
+// Before
+window.addEventListener('unload', () => {
+  saveState()
+})
+
+// After
+window.addEventListener('pagehide', () => {
+  saveState()
+})
+
+// or
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    saveState()
+  }
+})
+```
+
+A top-level page served over `http:` or `https:` can opt back in by sending the
+`Permissions-Policy: unload=*` response header. An iframe can only opt in when
+its parent document also enables `unload` through its own Permissions-Policy
+header. To temporarily restore the old behavior for your whole app, disable the
+`DeprecateUnload` feature:
+
+```js
+// main.js (right beneath your require/import statements)
+app.commandLine.appendSwitch('disable-features', 'DeprecateUnload')
+```
 
 ## Breaking API Changes (45.0)
 
@@ -142,6 +312,52 @@ npm package. It provides the same instance API as before (`on`, `once`, `off`,
 the max-listener warning) with the same behavior. The static helpers that were only
 reachable through `require('events')` (`once`, `listenerCount`, `init`) are not
 provided.
+
+### Behavior Changed: workers created by subframes need `nodeIntegrationInSubFrames` for Node.js integration
+
+With `nodeIntegrationInWorker: true`, a `Worker` created from an `<iframe>` in
+the same process as the main frame used to get Node.js integration even though
+the iframe itself had none. Workers now only get Node.js integration when the
+frame that creates them has it: the main frame, or any frame when
+`nodeIntegrationInSubFrames` is enabled.
+
+This change was also backported to Electron 44.3.0, 43.7.0 and 42.11.3.
+
+### Behavior Changed: preload scripts only run in DevTools extension frames hosted by DevTools
+
+A `chrome-extension://` document used to receive the window's preload script
+(and session preload scripts) wherever it was embedded. It now only does so
+when it is a top-level frame or is hosted inside the DevTools front-end (a
+`devtools_page` or panel); an extension frame embedded in an ordinary page is
+treated like any other subframe and follows `nodeIntegrationInSubFrames`.
+
+This change was also backported to Electron 44.3.0, 43.7.0 and 42.11.3.
+
+### Behavior Changed: `getUserMedia` with `chromeMediaSource: 'desktop'` rejects WebContents source ids
+
+The legacy `chromeMediaSource: 'desktop'` constraint now only accepts screen and
+window source ids from [`desktopCapturer.getSources`](api/desktop-capturer.md#desktopcapturergetsourcesoptions).
+Passing a WebContents source id there now fails with an "Invalid state" error.
+To capture a WebContents, use `chromeMediaSource: 'tab'` with an id from
+[`webContents.getMediaSourceId()`](api/web-contents.md#contentsgetmediasourceidrequestwebcontents),
+or use [`ses.setDisplayMediaRequestHandler`](api/session.md#sessetdisplaymediarequesthandlerhandler-opts).
+
+```js
+// Main process
+const sourceId = targetContents.getMediaSourceId(requestingContents)
+
+// Renderer process of requestingContents
+const stream = await navigator.mediaDevices.getUserMedia({
+  video: {
+    mandatory: {
+      chromeMediaSource: 'tab',
+      chromeMediaSourceId: sourceId
+    }
+  }
+})
+```
+
+This change was also backported to Electron 44.3.0, 43.7.0 and 42.11.3.
 
 ### Removed: `contentTracing.enableHeapProfiling()`
 
@@ -357,7 +573,7 @@ must also set `Sec-Fetch-Mode` to `navigate`.
 
 ### Removed: Unity desktop environment support on Linux
 
-Unity has not been the default desktop environment in Ubuntu LTS since version 16.04, which is not supported by current versions of Electron. The deprecation does not
+Unity has not been the default desktop environment in Ubuntu LTS since version 16.04, which is not supported by current versions of Electron. The removal does not
 prevent Electron from running on Unity if it is installed in a newer distribution, but it will no longer offer unique functionality. In general, Electron supports
 modern [Freedesktop](https://specifications.freedesktop.org/) standards on Linux rather than APIs which only work in specific environments.
 
@@ -754,7 +970,7 @@ npm install electron --save-dev --ignore-scripts
 # will download the binary on demand before starting electron process
 npx electron .
 
-# subsequent runs will used the binary downloaded from the first run
+# subsequent runs will use the binary downloaded from the first run
 npx electron .
 ```
 
@@ -1330,7 +1546,7 @@ See [crbug.com/332584706](https://issues.chromium.org/issues/332584706) for more
 
 ### Behavior Changed: `window.flashFrame(bool)` will flash dock icon continuously on macOS
 
-This brings the behavior to parity with Windows and Linux. Prior behavior: The first `flashFrame(true)` bounces the dock icon only once (using the [NSInformationalRequest](https://developer.apple.com/documentation/appkit/nsrequestuserattentiontype/nsinformationalrequest) level) and `flashFrame(false)` does nothing. New behavior: Flash continuously until `flashFrame(false)` is called. This uses the [NSCriticalRequest](https://developer.apple.com/documentation/appkit/nsrequestuserattentiontype/nscriticalrequest) level instead. To explicitly use `NSInformationalRequest` to cause a single dock icon bounce, it is still possible to use [`dock.bounce('informational')`](https://www.electronjs.org/docs/latest/api/dock#dockbouncetype-macos).
+This brings the behavior to parity with Windows and Linux. Prior behavior: The first `flashFrame(true)` bounces the dock icon only once (using the [NSInformationalRequest](https://developer.apple.com/documentation/appkit/nsapplication/requestuserattentiontype/informationalrequest?language=objc) level) and `flashFrame(false)` does nothing. New behavior: Flash continuously until `flashFrame(false)` is called. This uses the [NSCriticalRequest](https://developer.apple.com/documentation/appkit/nsapplication/requestuserattentiontype/criticalrequest?language=objc) level instead. To explicitly use `NSInformationalRequest` to cause a single dock icon bounce, it is still possible to use [`dock.bounce('informational')`](https://www.electronjs.org/docs/latest/api/dock#dockbouncetype-macos).
 
 ## Breaking API Changes (30.0)
 

@@ -10,6 +10,7 @@ import {
   type WebFrameMain
 } from 'electron/main';
 
+import * as dbus from 'dbus-native';
 import send from 'send';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -18,14 +19,26 @@ import { once } from 'node:events';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as https from 'node:https';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
 import { parseBasicAuth } from './lib/net-helpers.ts';
-import { defer, deferKillUtilityProcess, ifit, listen, waitUntil } from './lib/spec-helpers.ts';
+import {
+  defer,
+  deferKillUtilityProcess,
+  ifdescribe,
+  ifit,
+  isTestingBindingAvailable,
+  listen,
+  spawnAndWait,
+  waitUntil
+} from './lib/spec-helpers.ts';
 import { closeAllWindows } from './lib/window-helpers.ts';
 
-describe('session module', () => {
+describe('session module', { retry: 0 }, () => {
   const fixtures = path.resolve(import.meta.dirname, 'fixtures');
   const url = 'http://127.0.0.1';
 
@@ -338,23 +351,20 @@ describe('session module', () => {
     it('should survive an app restart for persistent partition', { timeout: 60000 }, async () => {
       const appPath = path.join(fixtures, 'api', 'cookie-app');
 
-      const runAppWithPhase = (phase: string) => {
-        return new Promise((resolve) => {
-          let output = '';
-
-          const appProcess = ChildProcess.spawn(process.execPath, [appPath], { env: { PHASE: phase, ...process.env } });
-
-          appProcess.stdout.on('data', (data) => {
-            output += data;
-          });
-          appProcess.on('close', () => {
-            resolve(output.replaceAll(/(\r\n|\n|\r)/gm, ''));
-          });
+      const runAppWithPhase = async (phase: string, expected: string) => {
+        const { code, signal, stdout, stderr } = await spawnAndWait(process.execPath, [appPath], {
+          env: { PHASE: phase, ...process.env },
+          timeout: 25_000
         });
+        // Include what the app printed, so a failure shows why it exited or
+        // what it saw (e.g. a sanitizer report), not only the cookie counts.
+        const details = `phase ${phase}\nstdout:\n${stdout}\nstderr:\n${stderr}`;
+        expect({ code, signal }, details).toEqual({ code: 0, signal: null });
+        expect(stdout.replaceAll(/(\r\n|\n|\r)/gm, ''), details).toBe(expected);
       };
 
-      expect(await runAppWithPhase('one')).toBe('011');
-      expect(await runAppWithPhase('two')).toBe('110');
+      await runAppWithPhase('one', '011');
+      await runAppWithPhase('two', '110');
     });
   });
 
@@ -716,30 +726,30 @@ describe('session module', () => {
         document.body.appendChild(f);
       })`);
       const iframe = w.webContents.mainFrame.frames[0];
-      const willDownload = new Promise<{ item: Electron.DownloadItem; wc: Electron.WebContents; frame: any }>(
-        (resolve) => {
-          w.webContents.session.once('will-download', (e, item, wc, frame) => {
-            e.preventDefault();
-            resolve({ item, wc, frame });
-          });
-        }
-      );
+      // preventDefault() cancels the download, which destroys the item, possibly
+      // before the code awaiting the event runs. Read the item in the listener.
+      const willDownload = new Promise<{ initiatorOrigin: string; wc: Electron.WebContents; frame: any }>((resolve) => {
+        w.webContents.session.once('will-download', (e, item, wc, frame) => {
+          e.preventDefault();
+          resolve({ initiatorOrigin: item.getInitiatorOrigin(), wc, frame });
+        });
+      });
       await iframe.executeJavaScript("document.getElementById('dl').click()", true);
-      const { item, wc, frame } = await willDownload;
+      const { initiatorOrigin, wc, frame } = await willDownload;
       expect(wc).toBe(w.webContents);
       expect(frame).toBe(iframe);
-      expect(item.getInitiatorOrigin()).toBe(downloadOrigin);
+      expect(initiatorOrigin).toBe(downloadOrigin);
 
       // A download the app starts itself has no initiating origin or frame.
-      const own = new Promise<{ item: Electron.DownloadItem; frame: any }>((resolve) => {
+      const own = new Promise<{ initiatorOrigin: string; frame: any }>((resolve) => {
         w.webContents.session.once('will-download', (e, item, _wc, frame) => {
           e.preventDefault();
-          resolve({ item, frame });
+          resolve({ initiatorOrigin: item.getInitiatorOrigin(), frame });
         });
       });
       w.webContents.session.downloadURL(`${downloadOrigin}/file`);
       const ownResult = await own;
-      expect(ownResult.item.getInitiatorOrigin()).toBe('');
+      expect(ownResult.initiatorOrigin).toBe('');
       expect(ownResult.frame).toBe(null);
     });
 
@@ -959,6 +969,22 @@ describe('session module', () => {
         expect(proxy).toBe(`PROXY myproxy:${proxyPort}`);
       }
     });
+
+    ifit(isTestingBindingAvailable())(
+      'survives a network service restart when a proxy switch is set',
+      { timeout: 60000 },
+      async () => {
+        const appPath = path.join(fixtures, 'api', 'set-proxy-network-service-restart');
+        const { code, signal, stdout, stderr } = await spawnAndWait(process.execPath, [appPath], { timeout: 30_000 });
+        const details = `stdout:\n${stdout}\nstderr:\n${stderr}`;
+        expect({ code, signal }, details).toEqual({ code: 0, signal: null });
+        const proxies = {
+          own: 'PROXY session-proxy.invalid:2222',
+          inherited: 'PROXY switch-proxy.invalid:1111'
+        };
+        expect(JSON.parse(stdout), details).toEqual({ before: proxies, after: proxies });
+      }
+    );
   });
 
   describe('ses.resolveHost(host)', () => {
@@ -1304,6 +1330,31 @@ describe('session module', () => {
       await once(w.webContents, 'did-stop-loading');
       await expect(w.loadURL(serverUrl + '/test'), 'second load').rejects.toThrow(/ERR_FAILED/);
       expect(numVerificationRequests).toBe(1);
+    });
+
+    it('is consulted for a connection that starts while an earlier verification of the same certificate is waiting on the callback', async () => {
+      const ses = session.fromPartition(`${Math.random()}`);
+      let numVerificationRequests = 0;
+      let second: Promise<string> | undefined;
+      ses.setCertificateVerifyProc((e, callback) => {
+        if (e.hostname !== '127.0.0.1') return callback(-3);
+        numVerificationRequests++;
+        if (numVerificationRequests === 1) {
+          // Chromium has finished verifying this certificate by the time the callback runs, so a
+          // new connection opened now gets a synchronous answer inside the network service while
+          // this one is still waiting on us.
+          second = ses.fetch(`${serverUrl}/second`).then((r) => r.text());
+          setTimeout(500).then(() => callback(0));
+        } else {
+          callback(0);
+        }
+      });
+
+      await expect(ses.fetch(`${serverUrl}/first`).then((r) => r.text())).resolves.toBe('<title>hello</title>');
+      await expect(second!).resolves.toBe('<title>hello</title>');
+      expect(numVerificationRequests).toBe(2);
+      // Idle keep-alive sockets would otherwise hold the server open in afterEach.
+      await ses.closeAllConnections();
     });
 
     it('does not cancel requests in other sessions', async () => {
@@ -1839,6 +1890,92 @@ describe('session module', () => {
         assertDownload(state, item);
       });
     });
+
+    // With no save path set in 'will-download', the download asks for one
+    // through the mock xdg-desktop-portal FileChooser that script/dbus_mock.py
+    // hosts on the fake session bus. The mock answers with the path queued
+    // through QueueResponse, or cancels when nothing is queued.
+    ifdescribe(
+      process.platform === 'linux' &&
+        process.arch !== 'ia32' &&
+        !process.arch.startsWith('arm') &&
+        !!process.env.DBUS_SESSION_BUS_ADDRESS
+    )('save dialog (Linux portal)', { tags: ['serial'] }, () => {
+      let bus: any;
+      let getCalls: () => Promise<any[]>;
+      let clearCalls: () => Promise<void>;
+      let queueResponse: (uris: string[]) => Promise<void>;
+      let clearQueuedResponses: () => Promise<void>;
+
+      beforeAll(async () => {
+        bus = dbus.sessionBus();
+        const service = bus.getService('org.freedesktop.portal.Desktop');
+        const getInterface = promisify(service.getInterface.bind(service));
+        const mock: any = await getInterface('/org/freedesktop/portal/desktop', 'org.freedesktop.DBus.Mock');
+        getCalls = promisify(mock.GetCalls.bind(mock));
+        clearCalls = promisify(mock.ClearCalls.bind(mock));
+        queueResponse = promisify(mock.QueueResponse.bind(mock));
+        clearQueuedResponses = promisify(mock.ClearQueuedResponses.bind(mock));
+      });
+
+      afterAll(() => {
+        bus?.connection.end();
+      });
+
+      beforeEach(async () => {
+        await clearCalls();
+      });
+
+      // A call is [timestamp, methodName, [parent_window, title, options]];
+      // args and dict values are [signature, [value]] variant pairs.
+      const getSaveFileCall = async () => {
+        const calls = (await getCalls()).filter((call) => call[1] === 'SaveFile');
+        expect(calls).toHaveLength(1);
+        const options: Record<string, any> = {};
+        for (const entry of calls[0][2][2][1][0]) {
+          options[entry[0]] = entry[1][1][0];
+        }
+        return { title: calls[0][2][1][1][0], options };
+      };
+
+      const download = async () => {
+        const w = new BrowserWindow({
+          show: false,
+          webPreferences: { session: session.fromPartition(`download-portal-${Math.random()}`) }
+        });
+        const willDownload = once(w.webContents.session, 'will-download');
+        w.webContents.downloadURL(`${url}:${port}/`);
+        const [, item] = await willDownload;
+        const [, state] = await once(item, 'done');
+        return { item, state };
+      };
+
+      it('saves to the path picked in the save dialog', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'download-portal-'));
+        defer(() => fs.rmSync(dir, { recursive: true, force: true }));
+        const target = path.join(dir, 'picked.pdf');
+        defer(() => clearQueuedResponses());
+        await queueResponse([pathToFileURL(target).href]);
+
+        const { item, state } = await download();
+        expect(state).toBe('completed');
+        expect(item.savePath).toBe(target);
+        expect(fs.statSync(target).size).toBe(mockPDF.length);
+
+        const { title, options } = await getSaveFileCall();
+        expect(title).toBe(`${url}:${port}/`);
+        expect(options.current_name).toBe('mock.pdf');
+      });
+
+      it('is cancelled when the save dialog is cancelled', async () => {
+        const { item, state } = await download();
+        expect(state).toBe('cancelled');
+        expect(item.savePath).toBe('');
+
+        const { options } = await getSaveFileCall();
+        expect(options.current_name).toBe('mock.pdf');
+      });
+    });
   });
 
   describe('ses.createInterruptedDownload(options)', () => {
@@ -1927,6 +2064,47 @@ describe('session module', () => {
       } finally {
         rangeServer.close();
       }
+    });
+
+    it('resumes from the offset of a partial file at the save path', async () => {
+      const sourcePath = path.join(fixtures, 'assets', 'logo.png');
+      const source = fs.readFileSync(sourcePath);
+      const offset = 4096;
+      const downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'electron-resume-'));
+      defer(() => fs.rmSync(downloadDir, { recursive: true, force: true }));
+      // Electron writes partial data straight to the save path, so the
+      // partial file has no .crdownload extension.
+      const downloadFilePath = path.join(downloadDir, 'logo.png');
+      fs.writeFileSync(downloadFilePath, source.subarray(0, offset));
+
+      const rangeHeaders: (string | undefined)[] = [];
+      const rangeServer = http.createServer((req, res) => {
+        rangeHeaders.push(req.headers.range);
+        send(req, req.url!, { root: fixtures, etag: false }).pipe(res);
+      });
+      defer(() => rangeServer.close());
+      const { url } = await listen(rangeServer);
+
+      const w = new BrowserWindow({ show: false });
+      const resumed = new Promise<Electron.DownloadItem>((resolve) => {
+        w.webContents.session.once('will-download', (e, item) => {
+          item.on('done', () => resolve(item));
+          item.resume();
+        });
+      });
+      w.webContents.session.createInterruptedDownload({
+        path: downloadFilePath,
+        urlChain: [`${url}/assets/logo.png`],
+        mimeType: 'image/png',
+        offset,
+        length: source.length,
+        lastModified: fs.statSync(sourcePath).mtime.toUTCString()
+      });
+      const item = await resumed;
+      expect(item.getState()).toBe('completed');
+      expect(item.savePath).toBe(downloadFilePath);
+      expect(rangeHeaders).toEqual([`bytes=${offset}-`]);
+      expect(fs.readFileSync(downloadFilePath).equals(source)).toBe(true);
     });
   });
 
@@ -2370,6 +2548,13 @@ describe('session module', () => {
 
     // NOTE: This API clears more than localStorage, but localStorage is a
     // convenient test target for this API
+    //
+    // The page keeps its own copy of localStorage. clearData() resolves once the
+    // storage backend has deleted the data, and the backend tells the page
+    // separately, so the page can still answer from its old copy for a moment.
+    const waitForEmptyLocalStorage = (w: BrowserWindow) =>
+      waitUntil(async () => (await w.webContents.executeJavaScript('localStorage.length')) === 0);
+
     it('clears all data when no options supplied', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true } });
       await w.loadFile(path.join(fixtures, 'api', 'localstorage.html'));
@@ -2378,7 +2563,7 @@ describe('session module', () => {
 
       await w.webContents.session.clearData();
 
-      expect(await w.webContents.executeJavaScript('localStorage.length')).toBe(0);
+      await waitForEmptyLocalStorage(w);
     });
 
     it('clears all data when no options supplied, called twice in parallel', async () => {
@@ -2391,7 +2576,7 @@ describe('session module', () => {
       const clearDataPromise = w.webContents.session.clearData();
       await w.webContents.session.clearData();
 
-      expect(await w.webContents.executeJavaScript('localStorage.length')).toBe(0);
+      await waitForEmptyLocalStorage(w);
 
       // Await the first promise so it doesn't creep into another test
       await clearDataPromise;
@@ -2402,7 +2587,8 @@ describe('session module', () => {
         show: false,
         webPreferences: { nodeIntegration: true, contextIsolation: false }
       });
-      await w.loadFile(path.join(fixtures, 'api', 'localstorage-and-indexeddb.html'));
+      const fixture = path.join(fixtures, 'api', 'localstorage-and-indexeddb.html');
+      await w.loadFile(fixture);
 
       const { webContents } = w;
       const { session } = webContents;
@@ -2422,6 +2608,12 @@ describe('session module', () => {
 
       // Clear only indexedDB, not localStorage
       await session.clearData({ dataTypes: ['indexedDB'] });
+
+      // Read the data back from a new document. Clearing IndexedDB disconnects
+      // this page's IndexedDB pipe, but the page learns that separately from
+      // the IPC below. If it handles the IPC first, its indexedDB.open() goes
+      // down the dead pipe and fails.
+      await w.loadFile(fixture, { query: { readOnly: '' } });
 
       // The localStorage data should still be there
       await expect(queryData('localstorage')).resolves.toBe('hello localstorage');
@@ -2541,7 +2733,7 @@ describe('session module', () => {
       session.registerLocalAIHandler(null);
       await expect(
         w.webContents.executeJavaScript('LanguageModel.create().catch(err => { throw err.message; })')
-      ).rejects.toThrow(/unable to create/);
+      ).rejects.toThrow(/model is not available/);
     });
 
     it('can re-register a new handler after clearing', async () => {

@@ -49,6 +49,7 @@ import {
   ifdescribe,
   defer,
   focusWebContents,
+  getSpecTimeout,
   listen,
   waitUntil,
   isWayland,
@@ -99,14 +100,14 @@ const expectCenteredBounds = (win: BrowserWindow, width: number, height: number)
   });
 };
 
-const isBeforeUnload = (event: Event, level: number, message: string) => {
+const isBeforeUnload = ({ message }: { message: string }) => {
   return message === 'beforeunload';
 };
 
 const getViewportSize = (w: BrowserWindow) =>
   w.webContents.executeJavaScript('[window.innerWidth, window.innerHeight]');
 
-describe('BrowserWindow module', () => {
+describe('BrowserWindow module', { retry: 0 }, () => {
   it('sets the correct class name on the prototype', () => {
     expect(BrowserWindow.prototype.constructor.name).toBe('BrowserWindow');
   });
@@ -1236,6 +1237,11 @@ describe('BrowserWindow module', () => {
         afterAll(() => {
           server.close();
         });
+        // Follow the page's link from the renderer rather than by clicking it.
+        // Input sent to a window that was never shown can be dropped before it
+        // reaches the page (on Wayland the hidden window presents no frames),
+        // and then the navigation never starts.
+        const followLink = () => w.webContents.executeJavaScript("document.querySelector('a').click()");
         it('exposes a cross-origin iframe during navigation', async () => {
           const port = (server.address() as AddressInfo).port;
           const fixture = path.join(os.tmpdir(), `web-frame-main-navigation-${crypto.randomUUID()}.html`);
@@ -1344,40 +1350,10 @@ describe('BrowserWindow module', () => {
             'did-frame-navigate',
             'did-navigate'
           ];
-          w.loadURL(url + '/navigate');
-          await once(w.webContents, 'did-navigate');
-          await setTimeout(2000);
+          await w.loadURL(url + '/navigate');
           Promise.all(navigationEvents.map((event) => once(w.webContents, event).then(() => firedEvents.push(event))));
           const navigationFinished = once(w.webContents, 'did-navigate');
-          w.webContents.debugger.attach('1.1');
-          const targets = await w.webContents.debugger.sendCommand('Target.getTargets');
-          const pageTarget = targets.targetInfos.find((t: any) => t.type === 'page');
-          const { sessionId } = await w.webContents.debugger.sendCommand('Target.attachToTarget', {
-            targetId: pageTarget.targetId,
-            flatten: true
-          });
-          await w.webContents.debugger.sendCommand(
-            'Input.dispatchMouseEvent',
-            {
-              type: 'mousePressed',
-              x: 10,
-              y: 10,
-              clickCount: 1,
-              button: 'left'
-            },
-            sessionId
-          );
-          await w.webContents.debugger.sendCommand(
-            'Input.dispatchMouseEvent',
-            {
-              type: 'mouseReleased',
-              x: 10,
-              y: 10,
-              clickCount: 1,
-              button: 'left'
-            },
-            sessionId
-          );
+          await followLink();
           await navigationFinished;
           expect(firedEvents).toEqual(expectedEventOrder);
         });
@@ -1393,40 +1369,10 @@ describe('BrowserWindow module', () => {
             'did-frame-navigate',
             'did-navigate'
           ];
-          w.loadURL(url + '/redirect');
-          await once(w.webContents, 'did-navigate');
-          await setTimeout(2000);
+          await w.loadURL(url + '/redirect');
           Promise.all(navigationEvents.map((event) => once(w.webContents, event).then(() => firedEvents.push(event))));
           const navigationFinished = once(w.webContents, 'did-navigate');
-          w.webContents.debugger.attach('1.1');
-          const targets = await w.webContents.debugger.sendCommand('Target.getTargets');
-          const pageTarget = targets.targetInfos.find((t: any) => t.type === 'page');
-          const { sessionId } = await w.webContents.debugger.sendCommand('Target.attachToTarget', {
-            targetId: pageTarget.targetId,
-            flatten: true
-          });
-          await w.webContents.debugger.sendCommand(
-            'Input.dispatchMouseEvent',
-            {
-              type: 'mousePressed',
-              x: 10,
-              y: 10,
-              clickCount: 1,
-              button: 'left'
-            },
-            sessionId
-          );
-          await w.webContents.debugger.sendCommand(
-            'Input.dispatchMouseEvent',
-            {
-              type: 'mouseReleased',
-              x: 10,
-              y: 10,
-              clickCount: 1,
-              button: 'left'
-            },
-            sessionId
-          );
+          await followLink();
           await navigationFinished;
           expect(firedEvents).toEqual(expectedEventOrder);
         });
@@ -1434,40 +1380,10 @@ describe('BrowserWindow module', () => {
         it('when navigating in-page, event order is consistent', async () => {
           const firedEvents: string[] = [];
           const expectedEventOrder = ['did-start-navigation', 'did-navigate-in-page'];
-          w.loadURL(url + '/in-page');
-          await once(w.webContents, 'did-navigate');
-          await setTimeout(2000);
+          await w.loadURL(url + '/in-page');
           Promise.all(navigationEvents.map((event) => once(w.webContents, event).then(() => firedEvents.push(event))));
           const navigationFinished = once(w.webContents, 'did-navigate-in-page');
-          w.webContents.debugger.attach('1.1');
-          const targets = await w.webContents.debugger.sendCommand('Target.getTargets');
-          const pageTarget = targets.targetInfos.find((t: any) => t.type === 'page');
-          const { sessionId } = await w.webContents.debugger.sendCommand('Target.attachToTarget', {
-            targetId: pageTarget.targetId,
-            flatten: true
-          });
-          await w.webContents.debugger.sendCommand(
-            'Input.dispatchMouseEvent',
-            {
-              type: 'mousePressed',
-              x: 10,
-              y: 10,
-              clickCount: 1,
-              button: 'left'
-            },
-            sessionId
-          );
-          await w.webContents.debugger.sendCommand(
-            'Input.dispatchMouseEvent',
-            {
-              type: 'mouseReleased',
-              x: 10,
-              y: 10,
-              clickCount: 1,
-              button: 'left'
-            },
-            sessionId
-          );
+          await followLink();
           await navigationFinished;
           expect(firedEvents).toEqual(expectedEventOrder);
         });
@@ -1655,8 +1571,17 @@ describe('BrowserWindow module', () => {
           const refocused = once(w, 'focus');
           w.focus();
           await refocused;
-          expect(child.webContents.isFocused()).toBe(true);
-          expect(w.webContents.isFocused()).toBe(false);
+          // The window can report 'focus' before focus inside it has settled:
+          // on X11 the activation Electron reports and the views focus
+          // restore can land in separate tasks. Wait for the child to get
+          // focus back, then check where focus ended up, so a real failure
+          // still shows which webContents holds it.
+          const focusState = () => ({
+            child: child.webContents.isFocused(),
+            primary: w.webContents.isFocused()
+          });
+          await waitUntil(() => child.webContents.isFocused(), { timeout: 5000 }).catch(() => {});
+          expect(focusState()).toEqual({ child: true, primary: false });
           other.destroy();
         }
       );
@@ -3297,12 +3222,111 @@ describe('BrowserWindow module', () => {
 
     it('parses <link rel=preconnect>', async () => {
       w = new BrowserWindow({ show: true });
-      const p = once(w.webContents.session, 'preconnect');
+      const p = once(w.webContents.mainFrame, 'preconnect');
       w.loadURL(url + '/link');
-      const [, preconnectUrl, allowCredentials, frame] = await p;
+      const [, preconnectUrl, allowCredentials] = await p;
+      expect(preconnectUrl).toBe('http://example.com/');
+      expect(allowCredentials, 'allowCredentials').toBe(true);
+    });
+
+    it('forwards preconnect hints to the deprecated session event', async () => {
+      w = new BrowserWindow({ show: true });
+      const p = once(w.webContents.session, 'preconnect');
+      const framePreconnect = once(w.webContents.mainFrame, 'preconnect');
+      w.loadURL(url + '/link');
+      const [[, preconnectUrl, allowCredentials, frame], frameArgs] = await Promise.all([p, framePreconnect]);
       expect(preconnectUrl).toBe('http://example.com/');
       expect(allowCredentials, 'allowCredentials').toBe(true);
       expect(frame).toBe(w.webContents.mainFrame);
+      expect(frameArgs.slice(1)).toEqual([preconnectUrl, allowCredentials]);
+    });
+
+    it('keeps the deprecated session event independent of frame listeners', async () => {
+      w = new BrowserWindow({ show: false });
+      w.webContents.mainFrame.removeAllListeners('preconnect');
+      const preconnect = once(w.webContents.session, 'preconnect');
+      await w.loadURL(url + '/link');
+      const [, preconnectUrl, allowCredentials, frame] = await preconnect;
+      expect(preconnectUrl).toBe('http://example.com/');
+      expect(allowCredentials).toBe(true);
+      expect(frame).toBe(w.webContents.mainFrame);
+    });
+
+    for (const crossOrigin of [false, true]) {
+      it(`emits preconnect on the requesting ${crossOrigin ? 'cross-origin' : 'same-origin'} subframe only`, async () => {
+        w = new BrowserWindow({ show: false });
+        await w.loadURL(url);
+        let mainFramePreconnects = 0;
+        w.webContents.mainFrame.on('preconnect', () => mainFramePreconnects++);
+        const preconnect = new Promise<[string, boolean, WebFrameMain]>((resolve) => {
+          w.webContents.on('frame-created', (_event, { frame }) => {
+            if (!frame?.parent) return;
+            frame.once('preconnect', (_event, preconnectUrl, allowCredentials) => {
+              resolve([preconnectUrl, allowCredentials, frame]);
+            });
+          });
+        });
+        const frameUrl = `${crossOrigin ? url.replace('127.0.0.1', 'localhost') : url}/link`;
+        await w.webContents.executeJavaScript(`
+          const frame = document.createElement('iframe');
+          frame.src = ${JSON.stringify(frameUrl)};
+          document.body.appendChild(frame);
+          null; // don't return the iframe
+        `);
+        const [preconnectUrl, allowCredentials, frame] = await preconnect;
+        expect(preconnectUrl).toBe('http://example.com/');
+        expect(allowCredentials).toBe(true);
+        expect(frame.parent).toBe(w.webContents.mainFrame);
+        expect(mainFramePreconnects).toBe(0);
+      });
+    }
+
+    it('forwards preconnect when a frame listener requests window destruction', async () => {
+      w = new BrowserWindow({ show: false });
+      const frame = w.webContents.mainFrame;
+      const ses = w.webContents.session;
+      let sessionPreconnects = 0;
+      let frameDestroyedWhenForwarded: boolean | undefined;
+      const onSessionPreconnect = (
+        _event: Electron.Event,
+        _preconnectUrl: string,
+        _allowCredentials: boolean,
+        requestingFrame: WebFrameMain | null
+      ) => {
+        if (requestingFrame !== frame) return;
+        sessionPreconnects++;
+        frameDestroyedWhenForwarded = requestingFrame.isDestroyed();
+      };
+      ses.on('preconnect', onSessionPreconnect);
+      defer(() => ses.removeListener('preconnect', onSessionPreconnect));
+      const preconnect = new Promise<void>((resolve) => {
+        frame.prependOnceListener('preconnect', () => {
+          w.destroy();
+          resolve();
+        });
+      });
+      const load = w.loadURL(url + '/link').catch((error: Error) => {
+        expect(error.message).toMatch(/ERR_(ABORTED|FAILED)/);
+      });
+      await preconnect;
+      await load;
+      await waitUntil(() => frame.isDestroyed());
+      expect(sessionPreconnects).toBe(1);
+      expect(frameDestroyedWhenForwarded).toBe(false);
+    });
+
+    it('does not forward preconnect if the frame is destroyed by its listener', async () => {
+      const fixture = path.join(fixtures, 'api', 'quit-after-preconnect');
+      const { code, signal, stdout, stderr } = await spawnAndWait(
+        process.execPath,
+        [fixture, '--destroy-frame-on-preconnect'],
+        { timeout: 20_000 }
+      );
+      const message = `code=${code} signal=${signal}\nstdout:\n${stdout}\nstderr:\n${stderr}`;
+      expect(stdout, message).toContain('frame destroyed inside listener: true');
+      expect(stdout, message).toContain('session preconnects: 0, listeners: 1');
+      expect(signal, message).toBeNull();
+      expect(code, message).toBe(0);
     });
   });
 
@@ -4388,7 +4412,316 @@ describe('BrowserWindow module', () => {
             await waitUntil(() => locations.length > 0);
             expect(locations).toEqual(['about:blank']);
           });
+
+          it(`only runs session preloads whose URL filters match the document (sandbox: ${sandbox})`, async () => {
+            const server = http.createServer((_request, response) => {
+              response.writeHead(200, { 'Content-Type': 'text/html' });
+              response.end('<html></html>');
+            });
+            defer(() => server.close());
+            const { url } = await listen(server);
+            const ses = session.fromPartition(`preload-url-filters-${sandbox}`);
+            const preload = path.join(fixtures, 'module', 'preload-location.js');
+            const ids = [
+              ses.registerPreloadScript({ type: 'frame', filePath: preload, matches: [`${url}/allowed/*`] }),
+              ses.registerPreloadScript({
+                type: 'frame',
+                filePath: preload,
+                matches: [`${url}/*`],
+                excludeMatches: [`${url}/allowed/*`],
+                includeGlobs: ['*included=1']
+              }),
+              ses.registerPreloadScript({
+                type: 'frame',
+                filePath: preload,
+                excludeGlobs: ['*/allowed/*', '*included=1']
+              })
+            ];
+            defer(() => ids.forEach((id) => ses.unregisterPreloadScript(id)));
+            const locations: string[] = [];
+            ipcMain.on('preload-location', (_e, href: string) => locations.push(href));
+            defer(() => ipcMain.removeAllListeners('preload-location'));
+            const w = new BrowserWindow({ show: false, webPreferences: { sandbox, session: ses } });
+            await w.loadURL(`${url}/allowed/page`);
+            await w.loadURL(`${url}/other?included=1`);
+            await w.loadURL(`${url}/other`);
+            expect(locations).toEqual([`${url}/allowed/page`, `${url}/other?included=1`, `${url}/other`]);
+          });
+
+          it(`treats ? in a glob as zero or one character (sandbox: ${sandbox})`, async () => {
+            const server = http.createServer((_request, response) => {
+              response.writeHead(200, { 'Content-Type': 'text/html' });
+              response.end('<html></html>');
+            });
+            defer(() => server.close());
+            const { url } = await listen(server);
+            const ses = session.fromPartition(`preload-glob-optional-char-${sandbox}`);
+            const preload = path.join(fixtures, 'module', 'preload-location.js');
+            // Each page below matches at most one of these scripts.
+            const ids = [
+              ses.registerPreloadScript({ type: 'frame', filePath: preload, includeGlobs: [`${url}/item?`] }),
+              ses.registerPreloadScript({
+                type: 'frame',
+                filePath: preload,
+                matches: [`${url}/skip*`],
+                excludeGlobs: [`${url}/skip?`]
+              }),
+              // A backslash makes the `?` literal.
+              ses.registerPreloadScript({ type: 'frame', filePath: preload, includeGlobs: [`${url}/query\\?id=*`] })
+            ];
+            defer(() => ids.forEach((id) => ses.unregisterPreloadScript(id)));
+            const locations: string[] = [];
+            ipcMain.on('preload-location', (_e, href: string) => locations.push(href));
+            defer(() => ipcMain.removeAllListeners('preload-location'));
+            const w = new BrowserWindow({ show: false, webPreferences: { sandbox, session: ses } });
+            for (const page of ['item', 'item1', 'item12', 'skip', 'skip1', 'skip12', 'query?id=1', 'queryXid=1']) {
+              await w.loadURL(`${url}/${page}`);
+            }
+            expect(locations).toEqual([`${url}/item`, `${url}/item1`, `${url}/skip12`, `${url}/query?id=1`]);
+          });
+
+          it(`runs a session preload matching <all_urls> on any document (sandbox: ${sandbox})`, async () => {
+            const server = http.createServer((_request, response) => {
+              response.writeHead(200, { 'Content-Type': 'text/html' });
+              response.end('<html></html>');
+            });
+            defer(() => server.close());
+            const { url } = await listen(server);
+            const ses = session.fromPartition(`preload-all-urls-${sandbox}`);
+            const id = ses.registerPreloadScript({
+              type: 'frame',
+              filePath: path.join(fixtures, 'module', 'preload-location.js'),
+              matches: ['<all_urls>']
+            });
+            defer(() => ses.unregisterPreloadScript(id));
+            const locations: string[] = [];
+            ipcMain.on('preload-location', (_e, href: string) => locations.push(href));
+            defer(() => ipcMain.removeAllListeners('preload-location'));
+            const w = new BrowserWindow({ show: false, webPreferences: { sandbox, session: ses } });
+            await w.loadURL(`${url}/page`);
+            await w.loadURL('about:blank');
+            expect(locations).toEqual([`${url}/page`, 'about:blank']);
+          });
+
+          it(`filters session preloads by chrome-extension:// URL (sandbox: ${sandbox})`, async () => {
+            const server = http.createServer((_request, response) => {
+              response.writeHead(200, { 'Content-Type': 'text/html' });
+              response.end('<html></html>');
+            });
+            defer(() => server.close());
+            const { url } = await listen(server);
+            // Extensions can only be loaded into a persistent session.
+            const ses = session.fromPartition(`persist:preload-extension-filters-${crypto.randomUUID()}`);
+            const extension = await ses.extensions.loadExtension(path.join(fixtures, 'extensions', 'ui-page'));
+            defer(() => ses.extensions.removeExtension(extension.id));
+            const preload = path.join(fixtures, 'module', 'preload-location.js');
+            const ids = [
+              ses.registerPreloadScript({ type: 'frame', filePath: preload, matches: ['chrome-extension://*/*'] }),
+              ses.registerPreloadScript({
+                type: 'frame',
+                filePath: preload,
+                excludeMatches: ['chrome-extension://*/*']
+              })
+            ];
+            defer(() => ids.forEach((id) => ses.unregisterPreloadScript(id)));
+            const locations: string[] = [];
+            ipcMain.on('preload-location', (_e, href: string) => locations.push(href));
+            defer(() => ipcMain.removeAllListeners('preload-location'));
+            const w = new BrowserWindow({ show: false, webPreferences: { sandbox, session: ses } });
+            const extensionPage = `${extension.url}bare-page.html`;
+            await w.loadURL(extensionPage);
+            await w.loadURL(`${url}/page`);
+            // Each page runs exactly one of the two preloads.
+            expect(locations).toEqual([extensionPage, `${url}/page`]);
+          });
+
+          it(`matches a popup's initial empty document by its opener's origin with matchOriginAsFallback (sandbox: ${sandbox})`, async () => {
+            const server = http.createServer((_request, response) => {
+              response.writeHead(200, { 'Content-Type': 'text/html' });
+              response.end('<html></html>');
+            });
+            defer(() => server.close());
+            const { url } = await listen(server);
+            // Preload A carries the filters under test. Preload B is unfiltered
+            // and registered after it, so once B reports from a document, A has
+            // already reported from that document if it ran there.
+            const preloadA = path.join(fixtures, 'module', 'preload-window-open-a.js');
+            const preloadB = path.join(fixtures, 'module', 'preload-window-open-b.js');
+            // Partitions are in-memory sessions that outlive the test, so each
+            // attempt (including a retry) gets fresh ones.
+            const attempt = crypto.randomUUID();
+            let partitions = 0;
+            const collectFilteredPreloads = async (filters: Partial<Electron.PreloadScriptRegistration>) => {
+              const ses = session.fromPartition(`preload-origin-fallback-${sandbox}-${attempt}-${partitions++}`);
+              const ids = [
+                ses.registerPreloadScript({ type: 'frame', filePath: preloadA, ...filters }),
+                ses.registerPreloadScript({ type: 'frame', filePath: preloadB })
+              ];
+              const reports: Array<{ which: string; href: string }> = [];
+              const handler = (_e: any, which: string, href: string) => reports.push({ which, href });
+              ipcMain.on('preload-ran', handler);
+              try {
+                const w = new BrowserWindow({ show: false, webPreferences: { sandbox, session: ses } });
+                await w.loadURL(`${url}/page`);
+                await w.webContents.executeJavaScript('void window.open()');
+                await waitUntil(() => reports.some((r) => r.which === 'b' && r.href === 'about:blank'));
+              } finally {
+                ipcMain.removeListener('preload-ran', handler);
+                ids.forEach((id) => ses.unregisterPreloadScript(id));
+              }
+              return reports.filter((r) => r.which === 'a').map((r) => r.href);
+            };
+            // By default the popup is matched as about:blank, whatever opened it...
+            expect(await collectFilteredPreloads({ excludeMatches: [`${url}/*`] })).toEqual(['about:blank']);
+            expect(await collectFilteredPreloads({ matches: [`${url}/*`] })).toEqual([`${url}/page`]);
+            // ...and with matchOriginAsFallback as the origin it inherited.
+            expect(
+              await collectFilteredPreloads({ excludeMatches: [`${url}/*`], matchOriginAsFallback: true })
+            ).toEqual([]);
+            expect(await collectFilteredPreloads({ matches: [`${url}/*`], matchOriginAsFallback: true })).toEqual([
+              `${url}/page`,
+              'about:blank'
+            ]);
+          });
+
+          it(`matches a data: URL loaded with baseURLForDataURL by its base URL (sandbox: ${sandbox})`, async () => {
+            const server = http.createServer((_request, response) => {
+              response.writeHead(200, { 'Content-Type': 'text/html' });
+              response.end('<html></html>');
+            });
+            defer(() => server.close());
+            const { url } = await listen(server);
+            const ses = session.fromPartition(`preload-base-url-filters-${sandbox}`);
+            const ids = [
+              ses.registerPreloadScript({
+                type: 'frame',
+                filePath: path.join(fixtures, 'module', 'preload-window-open-a.js'),
+                matches: [`${url}/*`]
+              }),
+              ses.registerPreloadScript({
+                type: 'frame',
+                filePath: path.join(fixtures, 'module', 'preload-window-open-b.js'),
+                matches: ['data:*']
+              })
+            ];
+            defer(() => ids.forEach((id) => ses.unregisterPreloadScript(id)));
+            const reports: Array<{ which: string; href: string }> = [];
+            ipcMain.on('preload-ran', (_e, which: string, href: string) => reports.push({ which, href }));
+            defer(() => ipcMain.removeAllListeners('preload-ran'));
+            const w = new BrowserWindow({ show: false, webPreferences: { sandbox, session: ses } });
+            // The document commits at the base URL, so only preload A matches.
+            await w.loadURL('data:text/html,<html></html>', { baseURLForDataURL: `${url}/app/` });
+            expect(reports).toEqual([{ which: 'a', href: `${url}/app/` }]);
+          });
+
+          it(`matches each frame by its own URL (sandbox: ${sandbox})`, async () => {
+            const server = http.createServer((request, response) => {
+              const child = new URL(request.url!, `http://${request.headers.host}`).searchParams.get('child');
+              response.writeHead(200, { 'Content-Type': 'text/html' });
+              response.end(child ? `<iframe src="${child}"></iframe>` : '<html></html>');
+            });
+            defer(() => server.close());
+            const { url } = await listen(server);
+            const ses = session.fromPartition(`preload-subframe-filters-${sandbox}`);
+            const id = ses.registerPreloadScript({
+              type: 'frame',
+              filePath: path.join(fixtures, 'module', 'preload-location.js'),
+              matches: [`${url}/allowed/*`]
+            });
+            defer(() => ses.unregisterPreloadScript(id));
+            const locations: string[] = [];
+            ipcMain.on('preload-location', (_e, href: string) => locations.push(href));
+            defer(() => ipcMain.removeAllListeners('preload-location'));
+            const w = new BrowserWindow({
+              show: false,
+              webPreferences: { sandbox, session: ses, nodeIntegrationInSubFrames: true }
+            });
+            // A matching frame in a non-matching page, then the reverse.
+            await w.loadURL(`${url}/other/page?child=/allowed/frame`);
+            await w.loadURL(`${url}/allowed/page?child=/other/frame`);
+            expect(locations).toEqual([`${url}/allowed/frame`, `${url}/allowed/page?child=/other/frame`]);
+          });
+
+          it(`matches the final URL of a redirected navigation (sandbox: ${sandbox})`, async () => {
+            const server = http.createServer((request, response) => {
+              const to = new URL(request.url!, `http://${request.headers.host}`).searchParams.get('to');
+              if (to) {
+                response.writeHead(302, { Location: to });
+                response.end();
+                return;
+              }
+              response.writeHead(200, { 'Content-Type': 'text/html' });
+              response.end('<html></html>');
+            });
+            defer(() => server.close());
+            const { url } = await listen(server);
+            const ses = session.fromPartition(`preload-redirect-filters-${sandbox}`);
+            const id = ses.registerPreloadScript({
+              type: 'frame',
+              filePath: path.join(fixtures, 'module', 'preload-location.js'),
+              matches: [`${url}/allowed/*`]
+            });
+            defer(() => ses.unregisterPreloadScript(id));
+            const locations: string[] = [];
+            ipcMain.on('preload-location', (_e, href: string) => locations.push(href));
+            defer(() => ipcMain.removeAllListeners('preload-location'));
+            const w = new BrowserWindow({ show: false, webPreferences: { sandbox, session: ses } });
+            await w.loadURL(`${url}/allowed/redirect?to=/other/landing`);
+            await w.loadURL(`${url}/other/redirect?to=/allowed/landing`);
+            expect(locations).toEqual([`${url}/allowed/landing`]);
+          });
         }
+
+        it('rejects invalid preload URL filters', () => {
+          const ses = session.fromPartition('preload-url-filters-invalid');
+          const filePath = path.join(fixtures, 'module', 'empty.js');
+          expect(() => ses.registerPreloadScript({ type: 'frame', filePath, matches: ['not a pattern'] })).toThrow(
+            /Invalid URL pattern 'not a pattern'/
+          );
+          expect(() => ses.registerPreloadScript({ type: 'frame', filePath, excludeMatches: ['https://'] })).toThrow(
+            /Invalid URL pattern/
+          );
+          // 'cors' is registered as a non-standard scheme in spec/index.js.
+          expect(() => ses.registerPreloadScript({ type: 'frame', filePath, matches: ['cors://host/*'] })).toThrow(
+            /must be registered as standard/
+          );
+          expect(() => ses.registerPreloadScript({ type: 'frame', filePath, matches: ['https:*'] })).toThrow(
+            /a standard scheme must use 'scheme:\/\/host\/path'/
+          );
+          expect(() => ses.registerPreloadScript({ type: 'frame', filePath, matches: [] })).toThrow(
+            /'matches' must not be empty/
+          );
+          expect(() => ses.registerPreloadScript({ type: 'frame', filePath, includeGlobs: [] })).toThrow(
+            /'includeGlobs' must not be empty/
+          );
+          expect(() =>
+            ses.registerPreloadScript({
+              type: 'frame',
+              filePath,
+              matches: ['https://example.com/path/*'],
+              matchOriginAsFallback: true
+            })
+          ).toThrow(/the path must be '\/\*' when matchOriginAsFallback is set/);
+          expect(ses.getPreloadScripts()).toHaveLength(0);
+        });
+
+        it('returns URL filters from getPreloadScripts', () => {
+          const ses = session.fromPartition('preload-url-filters-get');
+          const filters = {
+            matches: ['https://example.com/*'],
+            excludeMatches: ['https://example.com/private/*'],
+            includeGlobs: ['*foo*'],
+            excludeGlobs: ['*bar*'],
+            matchOriginAsFallback: true
+          };
+          const id = ses.registerPreloadScript({
+            type: 'frame',
+            filePath: path.join(fixtures, 'module', 'empty.js'),
+            ...filters
+          });
+          defer(() => ses.unregisterPreloadScript(id));
+          expect(ses.getPreloadScripts().find((script) => script.id === id)).toMatchObject(filters);
+        });
       });
 
       it('does not leak any node globals on the window object with nodeIntegration is disabled', async () => {
@@ -7244,6 +7577,13 @@ describe('BrowserWindow module', () => {
       it('correctly remembers state prior to HTML fullscreen transition', async () => {
         const w = new BrowserWindow();
         await w.loadFile(path.join(fixtures, 'pages', 'a.html'));
+        // On the Windows CI hosts a foreign window can cover this one, and
+        // Chromium's native occlusion tracker then hides the page. A hidden
+        // page doesn't draw, and requestFullscreen() and exitFullscreen() only
+        // settle once the page has drawn at the window's new size. Keep it
+        // drawing while covered; unlike the constructor option, this also
+        // un-hides a hidden page.
+        w.webContents.setBackgroundThrottling(false);
 
         // This should do nothing.
         w.setFullScreen(false);
@@ -7257,6 +7597,9 @@ describe('BrowserWindow module', () => {
             menuBarVisible
           );
 
+          // Shortly after leaving fullscreen, Chromium refuses requestFullscreen()
+          // from an unfocused page, and a foreign window can take focus.
+          await focusWebContents(w.webContents);
           const enterFullScreen = once(w, 'enter-full-screen');
           await w.webContents.executeJavaScript('document.getElementById("div").requestFullscreen()', true);
           await enterFullScreen;
@@ -7522,16 +7865,47 @@ describe('BrowserWindow module', () => {
         const leaveFullScreen = once(child, 'leave-full-screen');
         child.setFullScreen(false);
         await leaveFullScreen;
+
+        // Leave the parent's fullscreen Space too. Otherwise closing it after
+        // the test runs the exit animation while the next test asks a new
+        // window to enter fullscreen, and AppKit can refuse that request.
+        await setTimeout();
+        const parentLeaveFS = once(parent, 'leave-full-screen');
+        parent.setFullScreen(false);
+        await parentLeaveFS;
       });
 
       it('should be able to load a URL while transitioning to fullscreen', async () => {
+        // The window asks AppKit for fullscreen from its constructor. If
+        // AppKit drops that request (no will-enter or did-fail callback),
+        // 'enter-full-screen' never comes, so fail with what did arrive
+        // instead of a bare timeout. Budget the wait from this test's
+        // timeout, which sanitizer builds raise, keeping some of it for
+        // leaving fullscreen at the end.
+        const deadline = Date.now() + getSpecTimeout() - 5000;
+
+        // On CI the borderless child test above finishes in about 900ms,
+        // while one window entering and leaving fullscreen takes about
+        // 1300ms, so its fullscreen Space can still be going away after its
+        // windows have left fullscreen and closed. Our best guess is that
+        // AppKit then drops this window's fullscreen request, so let the
+        // Space settle first. 1500ms is a guess: Space teardown isn't
+        // observable from the API.
+        await setTimeout(1500);
+
         const w = new BrowserWindow({ fullscreen: true });
+        const fired: string[] = [];
+        const load = once(w.webContents, 'did-finish-load').then(() => fired.push('did-finish-load'));
+        const enterFS = once(w, 'enter-full-screen').then(() => fired.push('enter-full-screen'));
         w.loadFile(path.join(fixtures, 'pages', 'c.html'));
 
-        const load = once(w.webContents, 'did-finish-load');
-        const enterFS = once(w, 'enter-full-screen');
-
-        await Promise.all([enterFS, load]);
+        const settled = await Promise.race([
+          Promise.all([enterFS, load]).then(() => true),
+          setTimeout(Math.max(0, deadline - Date.now()), false)
+        ]);
+        expect({ settled, fired, isFullScreen: w.isFullScreen(), appActive: app.isActive() }).toMatchObject({
+          settled: true
+        });
         expect(w.fullScreen).toBe(true);
 
         await setTimeout();
@@ -7722,9 +8096,20 @@ describe('BrowserWindow module', () => {
           // the page is focused after entering simple fullscreen.
           // webContents.focus() only activates the app when no other app is
           // active, and the earlier fullscreen specs can leave another app
-          // frontmost, so take activation explicitly first.
-          app.focus({ steal: true });
-          await focusWebContents(w.webContents);
+          // frontmost, so take activation explicitly. One request is not
+          // always enough: on macOS arm64 CI the first attempt sometimes
+          // spent the whole wait without the page getting focus, while the
+          // retry, which requested activation again, passed at once. So ask
+          // again on every poll until the page has focus.
+          await waitUntil(
+            async () => {
+              if (await w.webContents.executeJavaScript('document.hasFocus()')) return true;
+              app.focus({ steal: true });
+              w.webContents.focus();
+              return false;
+            },
+            { rate: 100 }
+          );
 
           const enterHtmlFS = once(w.webContents, 'enter-html-full-screen');
           await w.webContents.executeJavaScript('document.getElementById("div").requestFullscreen()', true);

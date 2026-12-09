@@ -1,7 +1,8 @@
-From e4205f448c9502886a7b6da04c54e4555f759b9f Mon Sep 17 00:00:00 2001
+From 9a7ae452a4005399a21b4ca6af03d834bf2ef863 Mon Sep 17 00:00:00 2001
 From: Samuel Attard <sam@electronjs.org>
 Date: Thu, 25 Jun 2026 15:27:05 -0700
-Subject: [PATCH] siso: do not let background subtree upload poison the cached subtree
+Subject: [PATCH] siso: do not let background subtree upload poison the cached
+ subtree
 
 subtree.init spawns a background fullUpload when the subtree root digest
 is already present in CAS. That goroutine wrote st.err on failure, so a
@@ -22,10 +23,10 @@ Also adds reapitest.Fake.UnaryInterceptor so tests can inject CAS RPC
 failures, plus a regression test that fails on the previous code.
 
 diff --git a/siso/build/tree_input.go b/siso/build/tree_input.go
-index 3caaf8d..e53bfa8 100644
+index a0d0bcc..e56b5ac 100644
 --- a/siso/build/tree_input.go
 +++ b/siso/build/tree_input.go
-@@ -188,35 +188,37 @@ func (st *subtree) init(ctx context.Context, b *Builder, dir string, files []str
+@@ -228,35 +228,37 @@ func (st *subtree) init(ctx context.Context, b *Builder, dir string, files []str
  		rootDS.Set(data)
  		ds.Delete(st.d)
  		missings, err := b.reapiclient.Missing(ctx, []digest.Digest{st.d})
@@ -75,7 +76,7 @@ index 3caaf8d..e53bfa8 100644
  	defer st.mu.Unlock()
 diff --git a/siso/build/tree_input_test.go b/siso/build/tree_input_test.go
 new file mode 100644
-index 0000000..bb610d7
+index 0000000..d43a4a4
 --- /dev/null
 +++ b/siso/build/tree_input_test.go
 @@ -0,0 +1,146 @@
@@ -177,7 +178,7 @@ index 0000000..bb610d7
 +
 +	// 1) First call: interceptor lies "root in CAS" -> init returns nil and
 +	//    spawns the background fullUpload goroutine.
-+	te1, err := b.treeInput(ctx, treeDir, ":headers", nil)
++	te1, err := b.treeInput(ctx, treeDir, ":headers", nil, nil)
 +	if err != nil {
 +		t.Fatalf("first treeInput (background-upload path): %v", err)
 +	}
@@ -197,7 +198,7 @@ index 0000000..bb610d7
 +	//    still get the (valid) tree entry. With the bug, st.init returns the
 +	//    poisoned background error and treeInputs() silently drops the entry,
 +	//    so the action ships with an empty libc++ input root.
-+	te2, err := b.treeInput(ctx, treeDir, ":headers", nil)
++	te2, err := b.treeInput(ctx, treeDir, ":headers", nil, nil)
 +	if err != nil {
 +		t.Fatalf("treeInput after background upload failure: got error %v; background best-effort upload must not poison the cached subtree (root digest %v was reported present in CAS)", err, te1.Digest)
 +	}
@@ -226,7 +227,7 @@ index 0000000..bb610d7
 +	}
 +}
 diff --git a/siso/reapi/reapitest/reapitest.go b/siso/reapi/reapitest/reapitest.go
-index d5068d5..da6f0f5 100644
+index f03e1b6..ef2fb18 100644
 --- a/siso/reapi/reapitest/reapitest.go
 +++ b/siso/reapi/reapitest/reapitest.go
 @@ -46,6 +46,12 @@ type Fake struct {
@@ -242,12 +243,12 @@ index d5068d5..da6f0f5 100644
  }
  
  // fn returns the fake server's digest function (SHA-256 by default).
-@@ -92,7 +98,11 @@ func newServer(ctx context.Context, t *testing.T, fake *Fake) *testServer {
- 	t.Logf("fake reapi at %s", s.addr)
- 
- 	dir := t.TempDir()
--	serv := grpc.NewServer()
-+	var sopts []grpc.ServerOption
+@@ -98,7 +104,11 @@ func newServer(ctx context.Context, t testing.TB, fake *Fake) *testServer {
+ 	// Wait for in-flight RPC handlers (e.g. detached CAS uploads via
+ 	// BatchUpdateBlobs) to return before Stop returns, so they don't race
+ 	// with dir's t.TempDir RemoveAll cleanup. b/575196094
+-	serv := grpc.NewServer(grpc.WaitForHandlers(true))
++	sopts := []grpc.ServerOption{grpc.WaitForHandlers(true)}
 +	if fake.UnaryInterceptor != nil {
 +		sopts = append(sopts, grpc.UnaryInterceptor(fake.UnaryInterceptor))
 +	}

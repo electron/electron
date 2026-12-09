@@ -7,7 +7,8 @@
 #include <iterator>
 
 #include "base/command_line.h"
-#include "base/process/process_metrics.h"
+#include "base/process/process_handle.h"
+#include "components/cdm/renderer/key_system_support_update.h"
 #include "content/public/renderer/render_frame.h"
 #include "shell/common/api/electron_bindings.h"
 #include "shell/common/gin_helper/dictionary.h"
@@ -38,7 +39,6 @@ constinit thread_local ServiceWorkerData* service_worker_data = nullptr;
 ElectronSandboxedRendererClient::ElectronSandboxedRendererClient() {
   // Explicitly register electron's builtin bindings.
   NodeBindings::RegisterBuiltinBindings();
-  metrics_ = base::ProcessMetrics::CreateCurrentProcessMetrics();
 }
 
 ElectronSandboxedRendererClient::~ElectronSandboxedRendererClient() = default;
@@ -49,7 +49,7 @@ void ElectronSandboxedRendererClient::SetUpPreloadEnvironment(
     content::RenderFrame* render_frame,
     const mojom::RendererStartupDataPtr& startup_data) {
   auto process = gin_helper::Dictionary::CreateEmpty(isolate);
-  ElectronBindings::BindProcess(isolate, &process, metrics_.get());
+  ElectronBindings::BindProcess(isolate, &process);
   BindProcess(isolate, &process, render_frame);
   process.SetMethod<&preload_utils::Uptime>("uptime");
   process.Set("argv", base::CommandLine::ForCurrentProcess()->argv());
@@ -180,19 +180,19 @@ void ElectronSandboxedRendererClient::EmitProcessEvent(
 
 void ElectronSandboxedRendererClient::WillEvaluateServiceWorkerOnWorkerThread(
     blink::WebServiceWorkerContextProxy* context_proxy,
-    v8::Isolate* const v8_isolate,
     v8::Local<v8::Context> v8_context,
     int64_t service_worker_version_id,
     const GURL& service_worker_scope,
     const GURL& script_url,
     const blink::ServiceWorkerToken& service_worker_token) {
   RendererClientBase::WillEvaluateServiceWorkerOnWorkerThread(
-      context_proxy, v8_isolate, v8_context, service_worker_version_id,
+      context_proxy, v8_context, service_worker_version_id,
       service_worker_scope, script_url, service_worker_token);
 
   // The browser attaches preload data only when the session has service
   // worker preload scripts registered (GetServiceWorkerStartupData).
   if (context_proxy->ElectronPreloadData().has_value()) {
+    v8::Isolate* const v8_isolate = v8::Isolate::GetCurrent();
     if (!service_worker_data) {
       service_worker_data = new ServiceWorkerData{
           context_proxy, service_worker_version_id, v8_isolate, v8_context};
@@ -220,6 +220,15 @@ void ElectronSandboxedRendererClient::
   RendererClientBase::WillDestroyServiceWorkerContextOnWorkerThread(
       context, service_worker_version_id, service_worker_scope, script_url,
       service_worker_token);
+}
+
+std::unique_ptr<media::KeySystemSupportRegistration>
+ElectronSandboxedRendererClient::GetSupportedKeySystems(
+    content::RenderFrame* render_frame,
+    media::GetSupportedKeySystemsCB cb) {
+  return cdm::GetSupportedKeySystemsUpdates(render_frame,
+                                            /*can_persist_data=*/true,
+                                            std::move(cb));
 }
 
 }  // namespace electron

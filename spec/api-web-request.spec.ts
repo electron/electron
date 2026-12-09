@@ -8,6 +8,7 @@ import { once } from 'node:events';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as http2 from 'node:http2';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as qs from 'node:querystring';
 import { ReadableStream } from 'node:stream/web';
@@ -523,6 +524,38 @@ describe('webRequest module', () => {
       // This is a limitation of the WebRequest API.
       expect(result).toBe('');
     });
+
+    it('limits redirects across target loader restarts', async () => {
+      const requestURL = `${defaultURL}redirect-limit`;
+      const filter = { urls: [requestURL] };
+      const terminalEvents: string[] = [];
+      let calls = 0;
+      let redirects = 0;
+      defer(() => {
+        ses.webRequest.onBeforeRedirect(null);
+        ses.webRequest.onErrorOccurred(null);
+        ses.webRequest.onCompleted(null);
+      });
+      ses.webRequest.onBeforeRedirect(filter, () => redirects++);
+      ses.webRequest.onCompleted(filter, () => terminalEvents.push('completed'));
+      const error = new Promise<string>((resolve) => {
+        ses.webRequest.onErrorOccurred(filter, (details) => {
+          terminalEvents.push(details.error);
+          resolve(details.error);
+        });
+      });
+      ses.webRequest.onBeforeRequest(filter, (details, callback) => {
+        // Bound resource use even if the redirect limit regresses.
+        if (++calls > 25) return callback({ cancel: true });
+        setImmediate(() => callback({ redirectURL: details.url }));
+      });
+
+      await expect(ajax(requestURL)).rejects.toThrow();
+      expect(await error).toBe('net::ERR_TOO_MANY_REDIRECTS');
+      expect(calls).toBe(21);
+      expect(redirects).toBe(20);
+      expect(terminalEvents).toEqual(['net::ERR_TOO_MANY_REDIRECTS']);
+    });
   });
 
   describe('webRequest.onBeforeSendHeaders', () => {
@@ -549,42 +582,6 @@ describe('webRequest module', () => {
       });
       const { data } = await ajax(defaultURL);
       expect(data).toBe('/header/received');
-    });
-
-    it('can change the request headers on a custom protocol redirect', async () => {
-      protocol.registerStringProtocol('cors-blob', (req, callback) => {
-        if (req.url === 'cors-blob://fake-host/redirect') {
-          callback({
-            statusCode: 302,
-            headers: {
-              Location: 'cors-blob://fake-host'
-            }
-          });
-        } else {
-          let content = '';
-          if (req.headers.Accept === '*/*;test/header') {
-            content = 'header-received';
-          }
-          callback(content);
-        }
-      });
-
-      // Note that we need to do navigation every time after a protocol is
-      // registered or unregistered, otherwise the new protocol won't be
-      // recognized by current page when NetworkService is used.
-      await contents.loadFile(path.join(import.meta.dirname, 'fixtures', 'pages', 'fetch.html'));
-
-      try {
-        ses.webRequest.onBeforeSendHeaders((details, callback) => {
-          const requestHeaders = details.requestHeaders;
-          requestHeaders.Accept = '*/*;test/header';
-          callback({ requestHeaders });
-        });
-        const { data } = await ajax('cors-blob://fake-host/redirect');
-        expect(data).toBe('header-received');
-      } finally {
-        protocol.unregisterProtocol('cors-blob');
-      }
     });
 
     it('can change request origin', async () => {
@@ -651,6 +648,111 @@ describe('webRequest module', () => {
         expect(details.requestHeaders).toEqual(originalRequestHeaders);
       });
       await ajax(defaultURL);
+    });
+
+    describe('custom protocol redirects', () => {
+      beforeAll(async () => {
+        protocol.registerStringProtocol('cors-blob', (req, callback) => {
+          if (req.url === 'cors-blob://fake-host/redirect') {
+            callback({ statusCode: 302, headers: { Location: 'cors-blob://fake-host/target' } });
+          } else {
+            callback(JSON.stringify(req.headers));
+          }
+        });
+
+        // Navigate after registering the protocol so NetworkService recognizes it.
+        await contents.loadFile(path.join(fixturesPath, 'pages', 'fetch.html'));
+      });
+
+      afterAll(() => {
+        protocol.unregisterProtocol('cors-blob');
+      });
+
+      async function headersOnRedirect(
+        initialHeaders: Record<string, string>,
+        onRedirect: (details: Electron.OnBeforeSendHeadersListenerDetails) => Electron.BeforeSendResponse,
+        onInitial?: (details: Electron.OnBeforeSendHeadersListenerDetails) => Electron.BeforeSendResponse
+      ): Promise<Record<string, string>> {
+        ses.webRequest.onBeforeSendHeaders((details, callback) => {
+          if (details.url === 'cors-blob://fake-host/target') {
+            callback(onRedirect(details));
+          } else {
+            callback(onInitial?.(details) ?? { requestHeaders: details.requestHeaders });
+          }
+        });
+        const { data } = await ajax('cors-blob://fake-host/redirect', { headers: initialHeaders });
+        return JSON.parse(data);
+      }
+
+      it('can change the request headers on a custom protocol redirect', async () => {
+        const headers = await headersOnRedirect({ Accept: 'text/plain' }, (details) => {
+          const { requestHeaders } = details;
+          requestHeaders.Accept = '*/*;test/header';
+          return { requestHeaders };
+        });
+        expect(headers).toHaveProperty('Accept', '*/*;test/header');
+      });
+
+      it('removes a request header on redirect', async () => {
+        let sawOriginal = false;
+        const headers = await headersOnRedirect({ Accept: 'text/plain' }, (details) => {
+          const { requestHeaders } = details;
+          sawOriginal = requestHeaders.Accept === 'text/plain';
+          delete requestHeaders.Accept;
+          return { requestHeaders };
+        });
+        expect(sawOriginal).toBe(true);
+        expect(headers).not.toHaveProperty('Accept');
+      });
+
+      it('preserves request headers on redirect when requestHeaders is omitted', async () => {
+        let sawRedirect = false;
+        const headers = await headersOnRedirect({ Accept: 'text/plain' }, () => {
+          sawRedirect = true;
+          return {};
+        });
+        expect(sawRedirect).toBe(true);
+        expect(headers).toHaveProperty('Accept', 'text/plain');
+      });
+
+      it('preserves headers changed before redirect when requestHeaders is omitted', async () => {
+        const modifiedAccept = '*/*;test/header';
+        let redirectHeaders: Record<string, string> | undefined;
+        const headers = await headersOnRedirect(
+          { Accept: 'text/plain' },
+          (details) => {
+            redirectHeaders = details.requestHeaders;
+            return {};
+          },
+          (details) => {
+            const { requestHeaders } = details;
+            requestHeaders.Accept = modifiedAccept;
+            return { requestHeaders };
+          }
+        );
+        expect(redirectHeaders).toHaveProperty('Accept', modifiedAccept);
+        expect(headers).toHaveProperty('Accept', modifiedAccept);
+      });
+
+      it('removes request headers on redirect when requestHeaders is empty', async () => {
+        let sawOriginal = false;
+        const headers = await headersOnRedirect({ Accept: 'text/plain' }, (details) => {
+          sawOriginal = details.requestHeaders.Accept === 'text/plain';
+          return { requestHeaders: {} };
+        });
+        expect(sawOriginal).toBe(true);
+        expect(headers).not.toHaveProperty('Accept');
+      });
+
+      it('adds and modifies request headers on redirect', async () => {
+        const headers = await headersOnRedirect({ Accept: 'text/plain' }, (details) => {
+          const { requestHeaders } = details;
+          requestHeaders.Accept = 'application/json';
+          requestHeaders['X-Add'] = 'added';
+          return { requestHeaders };
+        });
+        expect(headers).toMatchObject({ Accept: 'application/json', 'X-Add': 'added' });
+      });
     });
 
     it('works with file:// protocol', async () => {
@@ -888,13 +990,24 @@ describe('webRequest module', () => {
     // Served from another process: these tests block the main process on purpose.
     let server: childProcess.ChildProcess;
     let serverURL: string;
+    // The server appends every path it answers to this file, so a test can
+    // see what reached the network while the main process is kept busy and
+    // cannot run its event loop.
+    let servedLogDir: string;
+    let servedLog: string;
     beforeAll(async () => {
-      server = childProcess.fork(path.join(fixturesPath, 'api', 'web-request', 'server.js'));
+      servedLogDir = fs.mkdtempSync(path.join(os.tmpdir(), 'electron-web-request-'));
+      servedLog = path.join(servedLogDir, 'served.log');
+      server = childProcess.fork(path.join(fixturesPath, 'api', 'web-request', 'server.js'), [servedLog]);
       [{ url: serverURL }] = await once(server, 'message');
     });
-    afterAll(() => server.kill());
+    afterAll(() => {
+      server.kill();
+      fs.rmSync(servedLogDir, { recursive: true, force: true });
+    });
     afterEach(() => {
       ses.webRequest.onBeforeRequest(null);
+      ses.webRequest.onBeforeSendHeaders(null);
       ses.webRequest.onHeadersReceived(null);
       ses.webRequest.onSendHeaders(null);
       ses.webRequest.onBeforeRedirect(null);
@@ -903,28 +1016,72 @@ describe('webRequest module', () => {
       ses.webRequest.onErrorOccurred(null);
     });
 
-    // Starts a fetch from the page, then keeps the main process busy; a request
-    // that had to visit the main process could not finish before the busy loop.
-    async function fetchWhileMainIsBusy(url: string, busyMs = 600) {
+    const served = (requestPath: string) => {
+      try {
+        return fs.readFileSync(servedLog, 'utf8').split('\n').includes(requestPath);
+      } catch {
+        return false;
+      }
+    };
+
+    // The served log lives for the whole describe block, and a vitest retry
+    // re-runs only the test body, so an attempt could otherwise find entries
+    // that requests from an earlier attempt left there. Give every request
+    // its own path, so that an entry can only come from this attempt.
+    const uniquePath = (name: string) => `/${name}-${crypto.randomUUID()}`;
+
+    // Resolves with the URL of the first onCompleted event for `url`.
+    const completedFor = (url: string) =>
+      new Promise<string>((resolve) => {
+        ses.webRequest.onCompleted((details) => {
+          if (details.url === url) resolve(details.url);
+        });
+      });
+
+    // Has the page fetch `requestPath` and, once that response is in,
+    // `requestPath?done`; then keeps the main process busy until the server
+    // has answered the second request. Both requests have to finish while the
+    // main process is busy, which a request that had to visit the main
+    // process could not do. Returns false if the round trip has not finished
+    // after `maxBusyMs`.
+    async function roundTripWhileMainIsBusy(requestPath: string, maxBusyMs = 10_000) {
+      const url = `${serverURL}${requestPath}`;
+      // The page waits a moment before it fetches so that the main process is
+      // already busy by then.
       await contents.executeJavaScript(
-        `window.fetchTiming = new Promise(r => setTimeout(() => { const t = performance.now(); fetch(${JSON.stringify(url)}).then(x => x.text()).then(() => r(performance.now() - t)); }, 50)); true`
+        `window.fetchDone = new Promise(r => setTimeout(() => fetch(${JSON.stringify(url)}).then(x => x.text()).then(() => fetch(${JSON.stringify(`${url}?done`)})).then(x => x.text()).then(r), 50)); true`
+      );
+      const end = Date.now() + maxBusyMs;
+      let finished = false;
+      while (!finished && Date.now() < end) {
+        finished = served(`${requestPath}?done`);
+      }
+      await contents.executeJavaScript('window.fetchDone');
+      return finished;
+    }
+
+    // Has the page fetch `requestPath` and keeps the main process busy for
+    // `busyMs`. Returns whether the request reached the server in that time.
+    async function reachedServerWhileMainIsBusy(requestPath: string, busyMs = 600) {
+      const url = `${serverURL}${requestPath}`;
+      await contents.executeJavaScript(
+        `window.fetchDone = new Promise(r => setTimeout(() => fetch(${JSON.stringify(url)}).then(x => x.text()).then(r), 50)); true`
       );
       const end = Date.now() + busyMs;
-      while (Date.now() < end) {
-        /* busy */
+      let reached = false;
+      while (!reached && Date.now() < end) {
+        reached = served(requestPath);
       }
-      return contents.executeJavaScript('window.fetchTiming');
+      await contents.executeJavaScript('window.fetchDone');
+      return reached;
     }
 
     it('reach the network without the main process when only observers listen', async () => {
-      const completed: string[] = [];
-      ses.webRequest.onCompleted((details) => {
-        completed.push(details.url);
-      });
+      const requestPath = uniquePath('observed');
+      const completed = completedFor(`${serverURL}${requestPath}`);
       ses.webRequest.onErrorOccurred(() => {});
-      const elapsed = await fetchWhileMainIsBusy(`${serverURL}/observed`);
-      expect(elapsed).toBeLessThan(300);
-      expect(completed).toContain(`${serverURL}/observed`);
+      expect(await roundTripWhileMainIsBusy(requestPath)).toBe(true);
+      await completed;
     });
 
     it('reach the network without the main process when blocking listeners filter them out by type', async () => {
@@ -940,26 +1097,26 @@ describe('webRequest module', () => {
         calls++;
         callback({});
       });
-      const elapsed = await fetchWhileMainIsBusy(`${serverURL}/typed`);
-      expect(elapsed).toBeLessThan(300);
+      expect(await roundTripWhileMainIsBusy(uniquePath('typed'))).toBe(true);
       expect(calls).toBe(0);
     });
 
     it('let a matching blocking listener take precedence over observers', async () => {
-      const completed: string[] = [];
-      ses.webRequest.onCompleted((details) => {
-        completed.push(new URL(details.url).pathname);
-      });
+      const blockedPath = uniquePath('blocked');
+      const blockedCompleted = completedFor(`${serverURL}${blockedPath}`);
       ses.webRequest.onBeforeRequest({ urls: ['<all_urls>'], types: ['xhr'] }, (details, callback) => {
         callback({});
       });
-      const elapsed = await fetchWhileMainIsBusy(`${serverURL}/blocked`);
-      expect(elapsed).toBeGreaterThan(400);
+      // The blocking listener runs in the main process, so the request cannot
+      // reach the server while the main process is busy.
+      expect(await reachedServerWhileMainIsBusy(blockedPath)).toBe(false);
+      await blockedCompleted;
 
       ses.webRequest.onBeforeRequest(null);
-      const directElapsed = await fetchWhileMainIsBusy(`${serverURL}/observed-after-blocking`);
-      expect(directElapsed).toBeLessThan(300);
-      expect(completed).toEqual(expect.arrayContaining(['/blocked', '/observed-after-blocking']));
+      const directPath = uniquePath('observed-after-blocking');
+      const directCompleted = completedFor(`${serverURL}${directPath}`);
+      expect(await roundTripWhileMainIsBusy(directPath)).toBe(true);
+      await directCompleted;
     });
 
     it('report redirect, response and completion details to observers', async () => {
@@ -1109,6 +1266,78 @@ describe('webRequest module', () => {
       await expect(ajax(`${url}/`)).rejects.toThrow();
       expect(await error).toMatch(/^net::ERR_/);
       closed.close();
+    });
+
+    it('upload a Blob without passing uploadData to observers', async () => {
+      const uploadURL = `${serverURL}/upload`;
+      const filter = { urls: [uploadURL] };
+      const uploadData: Record<string, unknown> = {};
+      ses.webRequest.onSendHeaders(filter, (details) => {
+        uploadData.onSendHeaders = (details as any).uploadData;
+      });
+      ses.webRequest.onResponseStarted(filter, (details) => {
+        uploadData.onResponseStarted = (details as any).uploadData;
+      });
+      const completed = new Promise<void>((resolve) => {
+        ses.webRequest.onCompleted(filter, (details) => {
+          uploadData.onCompleted = (details as any).uploadData;
+          resolve();
+        });
+      });
+      const response = await contents.executeJavaScript(
+        `fetch(${JSON.stringify(uploadURL)}, { method: 'POST', body: new Blob(['blob body']) }).then((r) => r.text())`
+      );
+      await completed;
+      expect(response).toBe('POST /upload 9');
+      expect(uploadData).toStrictEqual({
+        onSendHeaders: undefined,
+        onResponseStarted: undefined,
+        onCompleted: undefined
+      });
+    });
+
+    it('pass uploadData to onBeforeRequest and onBeforeSendHeaders only', async () => {
+      const uploadURL = `${serverURL}/upload`;
+      const filter = { urls: [uploadURL] };
+      const uploadData: Record<string, unknown> = {};
+      ses.webRequest.onBeforeRequest(filter, (details, callback) => {
+        uploadData.onBeforeRequest = details.uploadData;
+        callback({});
+      });
+      ses.webRequest.onBeforeSendHeaders(filter, (details, callback) => {
+        uploadData.onBeforeSendHeaders = details.uploadData;
+        callback({});
+      });
+      ses.webRequest.onSendHeaders(filter, (details) => {
+        uploadData.onSendHeaders = (details as any).uploadData;
+      });
+      ses.webRequest.onHeadersReceived(filter, (details, callback) => {
+        uploadData.onHeadersReceived = (details as any).uploadData;
+        callback({});
+      });
+      ses.webRequest.onResponseStarted(filter, (details) => {
+        uploadData.onResponseStarted = (details as any).uploadData;
+      });
+      const completed = new Promise<void>((resolve) => {
+        ses.webRequest.onCompleted(filter, (details) => {
+          uploadData.onCompleted = (details as any).uploadData;
+          resolve();
+        });
+      });
+      const response = await contents.executeJavaScript(
+        `fetch(${JSON.stringify(uploadURL)}, { method: 'POST', body: new Blob(['blob body']) }).then((r) => r.text())`
+      );
+      await completed;
+      expect(response).toBe('POST /upload 9');
+      const blob = [expect.objectContaining({ type: 'blob', blobUUID: expect.any(String) })];
+      expect(uploadData).toStrictEqual({
+        onBeforeRequest: blob,
+        onBeforeSendHeaders: blob,
+        onSendHeaders: undefined,
+        onHeadersReceived: undefined,
+        onResponseStarted: undefined,
+        onCompleted: undefined
+      });
     });
   });
 

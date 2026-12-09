@@ -138,12 +138,10 @@ declare namespace Electron {
   interface WebPreferences {
     disablePopups?: boolean;
     embedder?: Electron.WebContents;
-    openerSandboxFlags?: number;
     type?: 'backgroundPage' | 'window' | 'browserView' | 'remote' | 'webview' | 'offscreen';
   }
 
   interface Session {
-    _setDisplayMediaRequestHandler: Electron.Session['setDisplayMediaRequestHandler'];
     _registerLocalAIHandler(handler: ElectronInternal.UtilityProcessWrapper | null): void;
   }
 
@@ -196,20 +194,6 @@ declare namespace Electron {
   }
 
   interface WebContents {
-    on(
-      event: '-new-window',
-      listener: (
-        event: Electron.Event,
-        url: string,
-        frameName: string,
-        disposition: Electron.HandlerDetails['disposition'],
-        rawFeatures: string,
-        referrer: Electron.Referrer,
-        postData: LoadURLOptions['postData'],
-        inheritedSandboxFlags: number,
-        navigate: (webContents: Electron.WebContents) => void
-      ) => void
-    ): this;
     on(
       event: '-add-new-contents',
       listener: (
@@ -271,7 +255,9 @@ declare namespace ElectronInternal {
       captureWindow: boolean,
       captureScreen: boolean,
       thumbnailSize: Electron.Size,
-      fetchWindowIcons: boolean
+      fetchWindowIcons: boolean,
+      persistent: boolean,
+      restoreToken: string
     ): void;
     _onerror?: (error: string) => void;
     _onfinished?: (sources: Electron.DesktopCapturerSource[], fetchWindowIcons: boolean) => void;
@@ -282,6 +268,8 @@ declare namespace ElectronInternal {
     captureScreen: boolean;
     thumbnailSize: Electron.Size;
     fetchWindowIcons: boolean;
+    persistent: boolean;
+    restoreToken: string;
   }
 
   interface GetSourcesResult {
@@ -289,6 +277,7 @@ declare namespace ElectronInternal {
     name: string;
     thumbnail: Electron.NativeImage;
     display_id: string;
+    restoreToken: string;
     appIcon: Electron.NativeImage | null;
   }
 

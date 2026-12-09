@@ -52,12 +52,19 @@ provisional and may be removed.
 - `short_name`
 - `host_permissions` (Manifest V3)
 - `manifest_version`
-- `background` (Manifest V2)
+- `background`
 - `minimum_chrome_version`
 
 See [Manifest file format](https://developer.chrome.com/docs/extensions/mv3/manifest/) for more information about the purpose of each possible key.
 
 ### `chrome.devtools.inspectedWindow`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21814
+```
+-->
 
 All features of this API are supported.
 
@@ -65,17 +72,38 @@ See [official documentation](https://developer.chrome.com/docs/extensions/refere
 
 ### `chrome.devtools.network`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21814
+```
+-->
+
 All features of this API are supported.
 
 See [official documentation](https://developer.chrome.com/docs/extensions/reference/devtools_network) for more information.
 
 ### `chrome.devtools.panels`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21814
+```
+-->
+
 All features of this API are supported.
 
 See [official documentation](https://developer.chrome.com/docs/extensions/reference/devtools_panels) for more information.
 
 ### `chrome.extension`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21814
+```
+-->
 
 The following properties of `chrome.extension` are supported:
 
@@ -90,6 +118,13 @@ See [official documentation](https://developer.chrome.com/docs/extensions/refere
 
 ### `chrome.management`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25098
+```
+-->
+
 The following methods of `chrome.management` are supported:
 
 - `chrome.management.getAll`
@@ -103,9 +138,20 @@ The following events of `chrome.management` are supported:
 - `chrome.management.onEnabled`
 - `chrome.management.onDisabled`
 
+Apart from `chrome.management.getSelf` and
+`chrome.management.getPermissionWarningsByManifest`, these require the
+`management` permission.
+
 See [official documentation](https://developer.chrome.com/docs/extensions/reference/management) for more information.
 
 ### `chrome.runtime`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21814
+```
+-->
 
 The following properties of `chrome.runtime` are supported:
 
@@ -135,21 +181,60 @@ See [official documentation](https://developer.chrome.com/docs/extensions/refere
 
 ### `chrome.scripting`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/39395
+```
+-->
+
 All features of this API are supported.
 
 See [official documentation](https://developer.chrome.com/docs/extensions/reference/scripting) for more information.
 
 ### `chrome.storage`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21814
+```
+-->
+
 The following methods of `chrome.storage` are supported:
 
 - `chrome.storage.local`
-
-`chrome.storage.sync` and `chrome.storage.managed` are **not** supported.
+- `chrome.storage.sync` (partial support)
+  - stored on disk next to `chrome.storage.local` in a separate storage area
+    and subject to Chrome's `sync` quotas; data is **not** synced across
+    devices, matching Chrome with sync disabled.
+- `chrome.storage.managed` (partial support)
+  - read-only and always empty, matching Chrome when no enterprise policy is
+    set for the extension.
 
 See [official documentation](https://developer.chrome.com/docs/extensions/reference/storage) for more information.
 
+### `chrome.system.storage`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/55612
+```
+-->
+
+All features of this API are supported.
+
+See [official documentation](https://developer.chrome.com/docs/extensions/reference/system/storage) for more information.
+
 ### `chrome.tabs`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/21814
+```
+-->
 
 The following methods of `chrome.tabs` are supported:
 
@@ -169,6 +254,13 @@ The following methods of `chrome.tabs` are supported:
 See [official documentation](https://developer.chrome.com/docs/extensions/reference/tabs) for more information.
 
 ### `chrome.webRequest`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/22655
+```
+-->
 
 All features of this API are supported.
 

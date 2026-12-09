@@ -11,10 +11,10 @@ not need this dependency.
 refs https://chromium-review.googlesource.com/c/chromium/src/+/5573603
 
 diff --git a/chrome/browser/ui/color/BUILD.gn b/chrome/browser/ui/color/BUILD.gn
-index fbbb5b6a13ea2fad25c3be784e5d0a2b963cf0a2..c414911b93955867b5c827af3cef2c768ed2c64b 100644
+index 5a4b2a013faca37f664214f79f8d4255f3244745..8cd5d89652a923df2be05939eb1fe8f7fb12d8eb 100644
 --- a/chrome/browser/ui/color/BUILD.gn
 +++ b/chrome/browser/ui/color/BUILD.gn
-@@ -52,7 +52,6 @@ source_set("mixers") {
+@@ -51,7 +51,6 @@ source_set("mixers") {
      "//build:branding_buildflags",
      "//chrome/app/theme:theme_resources",
      "//chrome/browser/task_manager/common",

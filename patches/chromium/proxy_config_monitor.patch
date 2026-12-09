@@ -6,7 +6,7 @@ Subject: proxy_config_monitor.patch
 Allow monitoring proxy config changes for a pref service.
 
 diff --git a/chrome/browser/net/proxy_config_monitor.cc b/chrome/browser/net/proxy_config_monitor.cc
-index da8654bbe5893f60bdc2748aee93b8be431731c7..6ddcd72265561f05d8e067137951f112a5543647 100644
+index 7adb478929cd8af2123385ba71ed9e2540eb2f3f..b3947affd4f7a322a4c0e4d73886cf87bdd77210 100644
 --- a/chrome/browser/net/proxy_config_monitor.cc
 +++ b/chrome/browser/net/proxy_config_monitor.cc
 @@ -12,8 +12,10 @@
@@ -18,9 +18,9 @@ index da8654bbe5893f60bdc2748aee93b8be431731c7..6ddcd72265561f05d8e067137951f112
  #include "chrome/browser/profiles/profile.h"
 +#endif
  #include "components/enterprise/buildflags/buildflags.h"
+ #include "components/proxy_config/dynamic_routing_overlay_provider.h"
  #include "components/proxy_config/pref_proxy_config_tracker_impl.h"
- #include "content/public/browser/browser_thread.h"
-@@ -29,12 +31,13 @@
+@@ -31,12 +33,13 @@
  #include "chrome/browser/ash/profiles/profile_helper.h"
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
@@ -32,10 +32,10 @@ index da8654bbe5893f60bdc2748aee93b8be431731c7..6ddcd72265561f05d8e067137951f112
  using content::BrowserThread;
  
 +#if 0
- ProxyConfigMonitor::ProxyConfigMonitor(Profile* profile) {
+ ProxyConfigMonitor::ProxyConfigMonitor(Profile* profile,
+                                        bool record_affiliation_metrics) {
    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
-   CHECK(profile, base::NotFatalUntil::M161);
-@@ -72,6 +75,7 @@ ProxyConfigMonitor::ProxyConfigMonitor(Profile* profile) {
+@@ -76,6 +79,7 @@ ProxyConfigMonitor::ProxyConfigMonitor(Profile* profile,
  
    proxy_config_service_->AddObserver(this);
  }
@@ -43,7 +43,7 @@ index da8654bbe5893f60bdc2748aee93b8be431731c7..6ddcd72265561f05d8e067137951f112
  
  ProxyConfigMonitor::ProxyConfigMonitor(PrefService* local_state) {
    CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI) ||
-@@ -173,8 +177,10 @@ void ProxyConfigMonitor::OnLazyProxyConfigPoll() {
+@@ -183,8 +187,10 @@ void ProxyConfigMonitor::OnLazyProxyConfigPoll() {
  void ProxyConfigMonitor::OnPACScriptError(int32_t line_number,
                                            const std::string& details) {
    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
@@ -54,7 +54,7 @@ index da8654bbe5893f60bdc2748aee93b8be431731c7..6ddcd72265561f05d8e067137951f112
  }
  
  void ProxyConfigMonitor::OnRequestMaybeFailedDueToProxySettings(
-@@ -190,7 +196,9 @@ void ProxyConfigMonitor::OnRequestMaybeFailedDueToProxySettings(
+@@ -200,7 +206,9 @@ void ProxyConfigMonitor::OnRequestMaybeFailedDueToProxySettings(
      return;
    }
  
@@ -65,10 +65,10 @@ index da8654bbe5893f60bdc2748aee93b8be431731c7..6ddcd72265561f05d8e067137951f112
  }
  #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 diff --git a/chrome/browser/net/proxy_config_monitor.h b/chrome/browser/net/proxy_config_monitor.h
-index 6ab897e484ccf3a30a65622f854b08967f33a98f..38366a6fb515e707f03eb67c52b6a9be580e6c50 100644
+index 225b47a43ff112b6e77e09c9a71e8a94d965a4bb..2371f3d24cfddbedd7f94a0a7e3a978cc6f9200f 100644
 --- a/chrome/browser/net/proxy_config_monitor.h
 +++ b/chrome/browser/net/proxy_config_monitor.h
-@@ -41,11 +41,12 @@ class ProxyConfigMonitor : public net::ProxyConfigService::Observer,
+@@ -41,12 +41,13 @@ class ProxyConfigMonitor : public net::ProxyConfigService::Observer,
  
  {
   public:
@@ -76,13 +76,14 @@ index 6ab897e484ccf3a30a65622f854b08967f33a98f..38366a6fb515e707f03eb67c52b6a9be
    // Creates a ProxyConfigMonitor that gets proxy settings from |profile| and
    // watches for changes. The created ProxyConfigMonitor must be destroyed
    // before |profile|.
-   explicit ProxyConfigMonitor(Profile* profile);
+   explicit ProxyConfigMonitor(Profile* profile,
+                               bool record_affiliation_metrics = false);
 -
 +#endif
    // Creates a ProxyConfigMonitor that gets proxy settings from the
    // |local_state|, for use with NetworkContexts not
    // associated with a profile. Must be destroyed before |local_state|.
-@@ -99,7 +100,7 @@ class ProxyConfigMonitor : public net::ProxyConfigService::Observer,
+@@ -102,7 +103,7 @@ class ProxyConfigMonitor : public net::ProxyConfigService::Observer,
  
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    mojo::ReceiverSet<network::mojom::ProxyErrorClient> error_receiver_set_;

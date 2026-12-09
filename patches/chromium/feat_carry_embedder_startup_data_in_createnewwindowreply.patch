@@ -26,10 +26,10 @@ hook called before the new RenderFrame is created so it can be picked up
 by RenderFrameCreated() on the same call stack.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 4d9988cd980099aa1d030ca22f8118571ead6716..c266e2a0f6225d7d116a9a40e0d2617f688decb8 100644
+index 4c4d2e2be1b8384b0f6f297edc1d150070056aa3..37d2a1bfb4d1ffba5cae726d0be2b208ca2efd1e 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -10874,7 +10874,12 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11410,7 +11410,12 @@ void RenderFrameHostImpl::CreateNewWindow(
        new_main_rfh->GetSiteInstance()->browsing_instance_token(),
        delegate_->GetColorProviderColorMaps(),
        /*widget_screen_rect=*/std::nullopt,
@@ -44,18 +44,18 @@ index 4d9988cd980099aa1d030ca22f8118571ead6716..c266e2a0f6225d7d116a9a40e0d2617f
    new_main_rfh->render_view_host()->RenderViewCreated(new_main_rfh);
  
 diff --git a/content/common/frame.mojom b/content/common/frame.mojom
-index 66c36cedacc93897e1bf51bee5181eeed3e310ee..02e1b5b8b417016a53ec6554d046c3332199424f 100644
+index 16e7eab296807d4e0b5de25321a16304f28d9958..476bca0ad60769c3df04bdee4a0ca368085b6b2a 100644
 --- a/content/common/frame.mojom
 +++ b/content/common/frame.mojom
-@@ -13,6 +13,7 @@ import "content/public/common/window_container_type.mojom";
+@@ -12,6 +12,7 @@ import "content/public/common/extra_mojo_js_features.mojom";
+ import "content/public/common/window_container_type.mojom";
  import "ipc/constants.mojom";
- import "mojo/public/mojom/base/file_path.mojom";
  import "mojo/public/mojom/base/time.mojom";
 +import "mojo/public/mojom/base/big_buffer.mojom";
  import "mojo/public/mojom/base/unguessable_token.mojom";
  import "skia/public/mojom/skcolor.mojom";
  import "services/network/public/mojom/content_security_policy.mojom";
-@@ -704,6 +705,14 @@ struct CreateNewWindowReply {
+@@ -665,6 +666,14 @@ struct CreateNewWindowReply {
    // Initial window geometry.
    gfx.mojom.Rect? widget_screen_rect;
    gfx.mojom.Rect? window_screen_rect;
@@ -71,10 +71,10 @@ index 66c36cedacc93897e1bf51bee5181eeed3e310ee..02e1b5b8b417016a53ec6554d046c333
  
  // A per-navigation interface passed along with the BeginNavigation call, used
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index 7457ec8403c7e85ddb89a4e801309d0d0687938c..a915a8de43d1d2735c399fe16109fab6c37fca52 100644
+index 2ed9f9ee6d5e01dd637a7601ecc6a1d77e4771b6..2f49e6edfba8b1114c4246c9905f0a8a78800bcf 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -839,6 +839,13 @@ bool ContentBrowserClient::CanCreateWindow(
+@@ -846,6 +846,13 @@ bool ContentBrowserClient::CanCreateWindow(
    return true;
  }
  
@@ -89,10 +89,10 @@ index 7457ec8403c7e85ddb89a4e801309d0d0687938c..a915a8de43d1d2735c399fe16109fab6
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index f4cbfc2db1586b0fab446076ccf4a39612afb7e9..5bacac41429d2c9d99982d11e9a0c1753f9c75d9 100644
+index c99aeff4f488887df8a7c122c19c7cda3a23c76e..f4f3b1fb0621215688e9fd314bf20806434bb1dd 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
-@@ -64,6 +64,7 @@
+@@ -61,6 +61,7 @@
  #include "media/mojo/mojom/speech_recognizer.mojom-forward.h"
  #include "mojo/public/cpp/bindings/generic_pending_receiver.h"
  #include "mojo/public/cpp/bindings/pending_receiver.h"
@@ -100,7 +100,7 @@ index f4cbfc2db1586b0fab446076ccf4a39612afb7e9..5bacac41429d2c9d99982d11e9a0c175
  #include "mojo/public/cpp/bindings/pending_remote.h"
  #include "mojo/public/cpp/bindings/remote.h"
  #include "mojo/public/cpp/system/message_pipe.h"
-@@ -1297,6 +1298,17 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -1328,6 +1329,17 @@ class CONTENT_EXPORT ContentBrowserClient {
        bool opener_suppressed,
        bool* no_javascript_access);
  
@@ -119,7 +119,7 @@ index f4cbfc2db1586b0fab446076ccf4a39612afb7e9..5bacac41429d2c9d99982d11e9a0c175
    // The delegate will be owned by the manager. It's valid to return nullptr.
    virtual SpeechRecognitionManagerDelegate*
 diff --git a/content/public/renderer/content_renderer_client.h b/content/public/renderer/content_renderer_client.h
-index d36c62edaf0478df7775e132fef87bb3b3e507ca..384c4a6fa9758c292f3d4da47f79b9d5cadea765 100644
+index 7a0e8cbebdcd9614bf5f87035b4c4542348b2a87..86263f4e48f6e6637911e44f42126cb06f37916f 100644
 --- a/content/public/renderer/content_renderer_client.h
 +++ b/content/public/renderer/content_renderer_client.h
 @@ -24,6 +24,7 @@
@@ -130,7 +130,7 @@ index d36c62edaf0478df7775e132fef87bb3b3e507ca..384c4a6fa9758c292f3d4da47f79b9d5
  #include "media/base/key_system_info.h"
  #include "media/base/key_systems_support_registration.h"
  #include "media/base/supported_types.h"
-@@ -113,6 +114,16 @@ class CONTENT_EXPORT ContentRendererClient {
+@@ -114,6 +115,16 @@ class CONTENT_EXPORT ContentRendererClient {
    // Notifies that a new RenderFrame has been created.
    virtual void RenderFrameCreated(RenderFrame* render_frame) {}
  
@@ -148,10 +148,10 @@ index d36c62edaf0478df7775e132fef87bb3b3e507ca..384c4a6fa9758c292f3d4da47f79b9d5
    // `outermost_origin` is only set if it is an extension scheme, otherwise
    // it will be null. It is null to avoid leaking unnecessary information into
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index 2112158f1778a8b43b10fbd9f587d542cb90dd0a..8a1c7f477c4f65263a7f1be2552ee26186eab875 100644
+index 53db60919132058e7de412acf7c20451a8bc6329..1305b7096652075db5d3ebd3ad0129cfdd5cd49c 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -7190,6 +7190,14 @@ WebView* RenderFrameImpl::CreateNewWindow(
+@@ -6519,6 +6519,14 @@ WebView* RenderFrameImpl::CreateNewWindow(
      return nullptr;
    }
  

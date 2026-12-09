@@ -128,6 +128,12 @@ class Dictionary : public gin::Dictionary {
     return result.FromMaybe(false);
   }
 
+  bool DeleteHidden(std::string_view key) {
+    v8::Local<v8::Context> context = isolate()->GetCurrentContext();
+    v8::Local<v8::Private> privateKey = MakeHiddenKey(key);
+    return GetHandle()->DeletePrivate(context, privateKey).FromMaybe(false);
+  }
+
   template <typename T>
   bool SetMethod(std::string_view key, const T& callback) {
     auto context = isolate()->GetCurrentContext();
@@ -170,8 +176,8 @@ class Dictionary : public gin::Dictionary {
             [](v8::Local<v8::Name> property_name,
                const v8::PropertyCallbackInfo<v8::Value>& info) {
               AccessorValue<V> acc_value;
-              if (!gin::ConvertFromV8(info.GetIsolate(), info.Data(),
-                                      &acc_value))
+              if (!gin::ConvertFromV8(info.GetIsolate(),
+                                      info.Data().As<v8::Value>(), &acc_value))
                 return;
 
               v8::Local<v8::Value> v8_value;

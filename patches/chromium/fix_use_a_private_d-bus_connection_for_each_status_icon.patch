@@ -17,10 +17,10 @@ as this patch already did in sandboxes.
 Upstream bug: https://issues.chromium.org/issues/554905106
 
 diff --git a/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc b/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
-index 110fdb5e1654433ff31a6893ee7a8c830a702d60..e6b0edeadb45114ef2c662e6187dcf16aa32353c 100644
+index fd4b21cbdc196fc59a31e125e3a105f39132b52e..c53b7f11df72cbbea14fcae52c3f1aca002d1bd4 100644
 --- a/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
 +++ b/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
-@@ -29,7 +29,6 @@
+@@ -30,7 +30,6 @@
  #include "base/task/thread_pool.h"
  #include "components/dbus/menu/menu.h"
  #include "components/dbus/properties/dbus_properties.h"
@@ -28,7 +28,7 @@ index 110fdb5e1654433ff31a6893ee7a8c830a702d60..e6b0edeadb45114ef2c662e6187dcf16
  #include "components/dbus/utils/bind_weak_ptr_for_export_method.h"
  #include "components/dbus/utils/call_method.h"
  #include "components/dbus/utils/export_method.h"
-@@ -228,8 +227,6 @@ base::FilePath WriteIconFile(size_t icon_file_id,
+@@ -231,8 +230,6 @@ base::FilePath WriteIconFile(size_t icon_file_id,
    return file_path;
  }
  
@@ -37,10 +37,10 @@ index 110fdb5e1654433ff31a6893ee7a8c830a702d60..e6b0edeadb45114ef2c662e6187dcf16
  scoped_refptr<dbus::Bus> CreateSessionBus() {
    dbus::Bus::Options options;
    options.bus_type = dbus::Bus::SESSION;
-@@ -242,10 +239,11 @@ scoped_refptr<dbus::Bus> CreateSessionBus() {
+@@ -245,10 +242,11 @@ scoped_refptr<dbus::Bus> CreateSessionBus() {
  
  scoped_refptr<dbus::Bus> GetBusForNewStatusIcon() {
-   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 -  if (!g_shared_bus_in_use) {
 -    g_shared_bus_in_use = true;
 -    return dbus_thread_linux::GetSharedSessionBus();
@@ -53,7 +53,7 @@ index 110fdb5e1654433ff31a6893ee7a8c830a702d60..e6b0edeadb45114ef2c662e6187dcf16
    return CreateSessionBus();
  }
  
-@@ -350,17 +348,11 @@ StatusIconLinuxDbus::~StatusIconLinuxDbus() {
+@@ -357,17 +355,11 @@ StatusIconLinuxDbus::~StatusIconLinuxDbus() {
    watcher_ = nullptr;
  
    if (bus_) {
