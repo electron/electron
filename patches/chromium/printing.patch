@@ -71,6 +71,41 @@ PrintViewManagerElectron (shell/browser/printing), so this patch does not need
 to modify the upstream chrome/browser/printing/print_view_manager.{cc,h}, which
 Electron does not compile.
 
+diff --git a/chrome/browser/printing/print_backend_service_manager.cc b/chrome/browser/printing/print_backend_service_manager.cc
+index 2c9a8ee1dd74903552eff4197d6b61481e09948b..3c2eeec636c577a730375ad5d6cdfc9f764aa6fb 100644
+--- a/chrome/browser/printing/print_backend_service_manager.cc
++++ b/chrome/browser/printing/print_backend_service_manager.cc
+@@ -15,6 +15,7 @@
+ #include "base/containers/flat_map.h"
+ #include "base/containers/flat_set.h"
+ #include "base/functional/bind.h"
++#include "base/i18n/tag_converters.h"
+ #include "base/logging.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/notreached.h"
+@@ -24,10 +25,8 @@
+ #include "base/unguessable_token.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
+-#include "chrome/browser/global_features.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "chrome/services/printing/public/mojom/print_backend_service.mojom.h"
+-#include "components/application_locale_storage/application_locale_storage.h"
+ #include "components/crash/core/common/crash_keys.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/service_process_host.h"
+@@ -165,8 +164,9 @@ void PrintBackendServiceManager::SetCrashKeys(const std::string& printer_name) {
+   // any residual accesses left into the printer drivers from the browser
+   // process.
+   base::ScopedAllowBlocking allow_blocking;
+-  scoped_refptr<PrintBackend> print_backend = PrintBackend::CreateInstance(
+-      g_browser_process->GetFeatures()->application_locale_storage()->GetTag());
++  scoped_refptr<PrintBackend> print_backend =
++      PrintBackend::CreateInstance(base::i18n::GetLanguageTagFromString(
++          g_browser_process->GetApplicationLocale()));
+   crash_keys_ = std::make_unique<crash_keys::ScopedPrinterInfo>(
+       printer_name, print_backend->GetPrinterDriverInfo(printer_name));
+ }
 diff --git a/chrome/browser/printing/print_job.cc b/chrome/browser/printing/print_job.cc
 index af343b972f38a9d08be0a6c36de096c486d33512..37a139966c79ad0301ef4ca71b12fd946d64ccbb 100644
 --- a/chrome/browser/printing/print_job.cc
@@ -555,10 +590,51 @@ index 76dcc3f301f1d4423311591bceec7eaf492994e7..9c30499f7120902a5c45b94c3fef1e02
    // Indication that the job is getting canceled.
    bool canceling_job_ = false;
 diff --git a/chrome/browser/printing/printer_query.cc b/chrome/browser/printing/printer_query.cc
-index 363d21234b378ea0e7d1384f0bf10f697850b689..5c3b9d308810760db932acb5456752d0cf7ee175 100644
+index 363d21234b378ea0e7d1384f0bf10f697850b689..51d3efca26074d33541008346ce3d9bf8b0eadb0 100644
 --- a/chrome/browser/printing/printer_query.cc
 +++ b/chrome/browser/printing/printer_query.cc
-@@ -356,17 +356,19 @@ void PrinterQuery::UpdatePrintSettings(base::DictValue new_settings,
+@@ -10,15 +10,14 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/i18n/tag_converters.h"
+ #include "base/location.h"
+ #include "base/notreached.h"
+ #include "base/threading/thread_restrictions.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
+-#include "chrome/browser/global_features.h"
+ #include "chrome/browser/printing/print_job_worker.h"
+-#include "components/application_locale_storage/application_locale_storage.h"
+ #include "components/crash/core/common/crash_keys.h"
+ #include "components/device_event_log/device_event_log.h"
+ #include "content/public/browser/browser_task_traits.h"
+@@ -259,8 +258,9 @@ void PrinterQuery::UpdatePrintableArea(
+     PrintSettings* print_settings,
+     OnDidUpdatePrintableAreaCallback callback) {
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
+-  scoped_refptr<PrintBackend> print_backend = PrintBackend::CreateInstance(
+-      g_browser_process->GetFeatures()->application_locale_storage()->GetTag());
++  scoped_refptr<PrintBackend> print_backend =
++      PrintBackend::CreateInstance(base::i18n::GetLanguageTagFromString(
++          g_browser_process->GetApplicationLocale()));
+ 
+   // Blocking is needed here because Windows printer drivers are oftentimes
+   // not thread-safe and have to be accessed on the UI thread.
+@@ -334,9 +334,8 @@ void PrinterQuery::UpdatePrintSettings(base::DictValue new_settings,
+     base::ScopedAllowBlocking allow_blocking;
+ #endif
+     scoped_refptr<PrintBackend> print_backend =
+-        PrintBackend::CreateInstance(g_browser_process->GetFeatures()
+-                                         ->application_locale_storage()
+-                                         ->GetTag());
++        PrintBackend::CreateInstance(base::i18n::GetLanguageTagFromString(
++            g_browser_process->GetApplicationLocale()));
+     std::string printer_name = *new_settings.FindString(kSettingDeviceName);
+     crash_key.emplace(printer_name,
+                       print_backend->GetPrinterDriverInfo(printer_name));
+@@ -356,17 +355,19 @@ void PrinterQuery::UpdatePrintSettings(base::DictValue new_settings,
  #endif  // BUILDFLAG(IS_LINUX) && BUILDFLAG(USE_CUPS)
    }
  

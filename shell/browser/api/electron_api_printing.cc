@@ -4,6 +4,7 @@
 
 #include "shell/browser/api/electron_api_printing.h"
 
+#include "base/i18n/tag_converters.h"
 #include "base/logging.h"
 #include "chrome/browser/browser_process.h"
 #include "gin/converter.h"
@@ -50,7 +51,8 @@ v8::Local<v8::Promise> GetPrinterListAsync(v8::Isolate* isolate) {
       base::BindOnce([]() {
         printing::PrinterList printers;
         auto print_backend = printing::PrintBackend::CreateInstance(
-            g_browser_process->GetApplicationLocale());
+            base::i18n::GetLanguageTagFromString(
+                g_browser_process->GetApplicationLocale()));
         printing::mojom::ResultCode code =
             print_backend->EnumeratePrinters(printers);
         if (code != printing::mojom::ResultCode::kSuccess)
