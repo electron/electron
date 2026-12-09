@@ -28,6 +28,13 @@ ncrypto.cc call sites are guarded on BORINGSSL_API_VERSION:
 Both guards compile out automatically once Chromium's BoringSSL is new
 enough, at which point they can be deleted.
 
+Chromium's BoringSSL also lacks X509_CRL_dup_ref(), which upstream
+BoringSSL added and which SecureContext::AddVerifyCRLs() (introduced by
+nodejs/node 839634a5cf0, "tls: apply crl of a certificate-less context")
+passes to sk_X509_CRL_deep_copy(). A file-local DupCRLRef() helper in
+crypto_context.cc stands in for it and can be removed once Chromium's
+BoringSSL provides X509_CRL_dup_ref().
+
 diff --git a/deps/ncrypto/ncrypto.cc b/deps/ncrypto/ncrypto.cc
 index 57a7a29d01e572231eed4f78cc511e8952537b48..017ab9d406678ba4c51b29c8df1b8b5e434e3062 100644
 --- a/deps/ncrypto/ncrypto.cc
@@ -82,7 +89,7 @@ index 57718363d05d15a2725498048a74b94308a9616a..759353f08f035f3a805f01cecfad3e2a
        X509View ca(sk_X509_value(peer_certs.get(), i));
        if (!cert->view().isIssuedBy(ca)) continue;
 diff --git a/src/crypto/crypto_context.cc b/src/crypto/crypto_context.cc
-index 9243af82e2fde8afbf2de64fcc2a73ca3b64a426..463b8f49e83e5f888a44a4bd8739593c21af5eea 100644
+index 9243af82e2fde8afbf2de64fcc2a73ca3b64a426..f10b57b01f06e55b9dda884656cc5245ff968d13 100644
 --- a/src/crypto/crypto_context.cc
 +++ b/src/crypto/crypto_context.cc
 @@ -190,7 +190,7 @@ int SSL_CTX_use_certificate_chain(SSL_CTX* ctx,
@@ -94,7 +101,28 @@ index 9243af82e2fde8afbf2de64fcc2a73ca3b64a426..463b8f49e83e5f888a44a4bd8739593c
        X509* ca = sk_X509_value(extra_certs, i);
  
        // NOTE: Increments reference count on `ca`
-@@ -2863,7 +2863,7 @@ void SecureContext::LoadPKCS12(const FunctionCallbackInfo<Value>& args) {
+@@ -2239,11 +2239,19 @@ X509_STORE* SecureContext::GetCertStoreOwnedByThisSecureContext() {
+ }
+ 
+ #ifdef OPENSSL_IS_BORINGSSL
++namespace {
++// Chromium's BoringSSL does not yet provide X509_CRL_dup_ref. Remove this
++// helper once it does.
++X509_CRL* DupCRLRef(const X509_CRL* crl) {
++  return bssl::UpRef(const_cast<X509_CRL*>(crl)).release();
++}
++}  // namespace
++
+ bool SecureContext::AddVerifyCRLs(SSL* ssl) const {
+   auto* previous = GetVerifyCRLs(ssl);
+   CRLStack crls(
+       previous != nullptr
+-          ? sk_X509_CRL_deep_copy(previous, X509_CRL_dup_ref, X509_CRL_free)
++          ? sk_X509_CRL_deep_copy(previous, DupCRLRef, X509_CRL_free)
+           : sk_X509_CRL_new_null());
+   if (!crls) return false;
+   for (X509_CRL* crl : own_crls_.get()) {
+@@ -2863,7 +2871,7 @@ void SecureContext::LoadPKCS12(const FunctionCallbackInfo<Value>& args) {
    }
  
    // Add CA certs too
