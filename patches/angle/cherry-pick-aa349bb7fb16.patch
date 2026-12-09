@@ -1,0 +1,864 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shahbaz Youssefi <syoussefi@chromium.org>
+Date: Thu, 29 Oct 2026 10:52:12 -0400
+Subject: Translator: Remove private variable names in release mode
+
+... in AST compiles.  Fixes frequent issues with name collisions in the
+output as the AST shuffles code around.
+
+Name collisions are not an issue with the IR which gives variables
+unique names.
+
+Bug: chromium:574208695
+Bug: angleproject:579047131
+Change-Id: I61125049153695419c8d6e766a9249654cb64690
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8685288
+Reviewed-by: Yuxin Hu <yuxinhu@google.com>
+Reviewed-by: Matthew Denton <mpdenton@chromium.org>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/angle/angle/+/8685288
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8715094
+
+Electron adaptation notes (44-x-y): Conflicts resolved by hand: Symbol.h
+keeps the branch's isNameless() alongside the new getTempName();
+UtilsHLSL.h/.cpp on this branch have no
+DecorateStruct/DecorateInterfaceVariable (only the
+DecorateVariableIfNeeded signature was changed); EmitMetal.cpp on this
+branch uses mCompiler.getUserVariableNamePrefix() instead of
+kUserVariableNamePrefix, so the new emitNameOf overloads use that;
+Shader.cpp keeps the branch's usesPassthroughShaders() block and adds
+the retainShaderDebugInfo block after it; the GLSLTest.cpp
+instantiation-list conflict was resolved as ours (the
+RetainShaderDebugInfo test configurations were not added).
+
+diff --git a/include/platform/autogen/FrontendFeatures_autogen.h b/include/platform/autogen/FrontendFeatures_autogen.h
+index 6dd4667b350d372e9c11316413e4bf8494fa94a0..97f4c0577619e8ba887e84aac07ca9762e80c808 100644
+--- a/include/platform/autogen/FrontendFeatures_autogen.h
++++ b/include/platform/autogen/FrontendFeatures_autogen.h
+@@ -213,6 +213,12 @@ struct FrontendFeatures : FeatureSetBase
+         &members,
+     };
+ 
++    FeatureInfo retainShaderDebugInfo = {
++        "retainShaderDebugInfo",
++        FeatureCategory::FrontendFeatures,
++        &members,
++    };
++
+     FeatureInfo limitMaxBufferBytesTo1MB = {
+         "limitMaxBufferBytesTo1MB",
+         FeatureCategory::FrontendFeatures,
+diff --git a/include/platform/frontend_features.json b/include/platform/frontend_features.json
+index 84dd218993fbeb41ff4f5e6791e0ebecb99ec302..3ba5d6476e76bf286e924738a0937326ff668675 100644
+--- a/include/platform/frontend_features.json
++++ b/include/platform/frontend_features.json
+@@ -258,6 +258,14 @@
+             ],
+             "issue": "https://anglebug.com/423956139"
+         },
++        {
++            "name": "retain_shader_debug_info",
++            "category": "Features",
++            "description": [
++                "Retain debug info in text-based compiler output."
++            ],
++            "issue": "http://anglebug.com/579047131"
++        },
+         {
+             "name": "limit_max_buffer_bytes_to_1MB",
+             "category": "Features",
+diff --git a/src/compiler/translator/BaseTypes.h b/src/compiler/translator/BaseTypes.h
+index a2356386bc9cc38a8c97211e8d451b5931042463..1a681ac6a49c053e8adf899b80408c9d12291a2a 100644
+--- a/src/compiler/translator/BaseTypes.h
++++ b/src/compiler/translator/BaseTypes.h
+@@ -1017,6 +1017,24 @@ inline bool IsQualifierUnspecified(TQualifier qualifier)
+     return (qualifier == EvqTemporary || qualifier == EvqGlobal);
+ }
+ 
++inline bool IsPrivate(TQualifier qualifier)
++{
++    switch (qualifier)
++    {
++        case EvqTemporary:
++        case EvqGlobal:
++        case EvqConst:
++        case EvqParamIn:
++        case EvqParamOut:
++        case EvqParamInOut:
++        case EvqParamConst:
++            // Every other qualifier denotes a shader interface variable
++            return true;
++        default:
++            return false;
++    }
++}
++
+ inline bool IsStorageBuffer(TQualifier qualifier)
+ {
+     return qualifier == EvqBuffer;
+diff --git a/src/compiler/translator/ParseContext.cpp b/src/compiler/translator/ParseContext.cpp
+index 634727650d941c085f60cbc5ecc5eedb400f5fca..bbbe36269b02fd2b7d999b13599a80c0e79fbaac 100644
+--- a/src/compiler/translator/ParseContext.cpp
++++ b/src/compiler/translator/ParseContext.cpp
+@@ -2576,25 +2576,16 @@ void TParseContext::declareIRVariable(const TVariable *variable, GeomTessArray s
+     ASSERT(type.isTypeIdSet());
+ 
+     ir::VariableId variableId;
+-    switch (type.getQualifier())
++    if (IsPrivate(type.getQualifier()))
+     {
+-        case EvqTemporary:
+-        case EvqGlobal:
+-        case EvqConst:
+-        case EvqParamIn:
+-        case EvqParamOut:
+-        case EvqParamInOut:
+-        case EvqParamConst:
+-            // Temporary variables
+-            variableId = mIRBuilder.declareTempVariable(variable->name(), type.typeId(), type);
+-            break;
+-        default:
+-            // Interface and built-in variables
+-            variableId = mIRBuilder.declareInterfaceVariable(
+-                variable->symbolType() == SymbolType::Empty ? kEmptyImmutableString
+-                                                            : variable->name(),
+-                type.typeId(), type, ir::DeclarationSource::Shader);
+-            break;
++        variableId = mIRBuilder.declareTempVariable(variable->name(), type.typeId(), type);
++    }
++    else
++    {
++        // Interface and built-in variables
++        variableId = mIRBuilder.declareInterfaceVariable(
++            variable->symbolType() == SymbolType::Empty ? kEmptyImmutableString : variable->name(),
++            type.typeId(), type, ir::DeclarationSource::Shader);
+     }
+     mVariableToId[variable] = VariableToIdInfo{variableId, VariableToIdInfo::kNoImplicitField};
+ }
+diff --git a/src/compiler/translator/Symbol.cpp b/src/compiler/translator/Symbol.cpp
+index e86e1743f58f66a53ca2eee844b1732eedf68ca9..31228d06601c5068d4deaeaef6412299b3ad11be 100644
+--- a/src/compiler/translator/Symbol.cpp
++++ b/src/compiler/translator/Symbol.cpp
+@@ -73,6 +73,11 @@ ImmutableString TSymbol::name() const
+     // This can be called for nameless function parameters in HLSL.
+     ASSERT(mSymbolType == SymbolType::AngleInternal ||
+            (mSymbolType == SymbolType::Empty && isVariable()));
++    return getTempName();
++}
++
++ImmutableString TSymbol::getTempName() const
++{
+     int uniqueId = mUniqueId.get();
+     ImmutableStringBuilder symbolNameOut(sizeof(uniqueId) * 2u + 1u);
+     symbolNameOut << 's';
+diff --git a/src/compiler/translator/Symbol.h b/src/compiler/translator/Symbol.h
+index 5e41be465f195f8a2fd3249c2f654e754d839128..654faeba74f2cc679615e3f5f2a022cdfee7d1fb 100644
+--- a/src/compiler/translator/Symbol.h
++++ b/src/compiler/translator/Symbol.h
+@@ -52,6 +52,9 @@ class TSymbol : angle::NonCopyable
+     // SymbolType::Empty, which shouldn't call `name()`.
+     bool isNameless() const { return mSymbolType == SymbolType::AngleInternal && mName.empty(); }
+ 
++    // Make a generated name for the symbol, ignoring its real name.
++    ImmutableString getTempName() const;
++
+     bool isFunction() const { return mSymbolClass == SymbolClass::Function; }
+     bool isVariable() const { return mSymbolClass == SymbolClass::Variable; }
+     bool isStruct() const { return mSymbolClass == SymbolClass::Struct; }
+diff --git a/src/compiler/translator/glsl/OutputGLSLBase.cpp b/src/compiler/translator/glsl/OutputGLSLBase.cpp
+index 51c53c068fc788a2a3aa70157cb8c27d582fd854..9dd7bca4454c1f17bb2b5ce2649ede50431e80a7 100644
+--- a/src/compiler/translator/glsl/OutputGLSLBase.cpp
++++ b/src/compiler/translator/glsl/OutputGLSLBase.cpp
+@@ -519,7 +519,7 @@ void TOutputGLSLBase::writeFunctionParameters(const TFunction *func)
+ 
+         if (param->symbolType() != SymbolType::Empty)
+         {
+-            out << " " << hashName(param);
++            out << " " << hashVariableName(param);
+         }
+         if (type.isArray())
+         {
+@@ -615,7 +615,7 @@ void TOutputGLSLBase::writeConstructorTriplet(Visit visit, const TType &type)
+ void TOutputGLSLBase::visitSymbol(TIntermSymbol *node)
+ {
+     TInfoSinkBase &out = objSink();
+-    out << hashName(&node->variable());
++    out << hashVariableName(&node->variable());
+ 
+     if (mDeclaringVariable && node->getType().isArray())
+         out << ArrayString(node->getType());
+@@ -965,7 +965,7 @@ bool TOutputGLSLBase::visitGlobalQualifierDeclaration(Visit visit,
+     TInfoSinkBase &out = objSink();
+     ASSERT(visit == PreVisit);
+     const TIntermSymbol *symbol = node->getSymbol();
+-    out << (node->isPrecise() ? "precise " : "invariant ") << hashName(&symbol->variable());
++    out << (node->isPrecise() ? "precise " : "invariant ") << hashVariableName(&symbol->variable());
+     return false;
+ }
+ 
+@@ -1193,6 +1193,19 @@ ImmutableString TOutputGLSLBase::hashName(const TSymbol *symbol)
+     return HashName(symbol, mUserVariablePrefix, mHashFunction, &mNameMap);
+ }
+ 
++ImmutableString TOutputGLSLBase::hashVariableName(const TVariable *variable)
++{
++    // If this is a private variable and we're not interested in retaining debug info, use a temp
++    // name.
++    if (!mCompileOptions.outputDebugInfo && variable->symbolType() == SymbolType::UserDefined &&
++        IsPrivate(variable->getType().getQualifier()))
++    {
++        return variable->getTempName();
++    }
++
++    return hashName(variable);
++}
++
+ ImmutableString TOutputGLSLBase::hashBlockName(const TSymbol *symbol)
+ {
+     return HashName(symbol, mUserBlockPrefix, mHashFunction, &mNameMap);
+diff --git a/src/compiler/translator/glsl/OutputGLSLBase.h b/src/compiler/translator/glsl/OutputGLSLBase.h
+index e9e99139e10d8371134c6c1366421a950342bdf1..2d8e89219a5a270b9ecf38390b0e17eec29cf8d0 100644
+--- a/src/compiler/translator/glsl/OutputGLSLBase.h
++++ b/src/compiler/translator/glsl/OutputGLSLBase.h
+@@ -33,6 +33,7 @@ class TOutputGLSLBase : public TIntermTraverser
+     // otherwise return the hashed name. Has special handling for internal names and built-ins,
+     // which are not hashed.
+     ImmutableString hashName(const TSymbol *symbol);
++    ImmutableString hashVariableName(const TVariable *variable);
+     ImmutableString hashBlockName(const TSymbol *symbol);
+ 
+   protected:
+diff --git a/src/compiler/translator/hlsl/OutputHLSL.cpp b/src/compiler/translator/hlsl/OutputHLSL.cpp
+index 272f3428a65370b056710094b028df2cfb66e411..0e9dc136e0467b208234a5a5e2a7e49150577001 100644
+--- a/src/compiler/translator/hlsl/OutputHLSL.cpp
++++ b/src/compiler/translator/hlsl/OutputHLSL.cpp
+@@ -580,8 +580,8 @@ void OutputHLSL::writeReferencedVaryings(TInfoSinkBase &out) const
+ 
+         // Program linking depends on this exact format
+         out << "static " << InterpolationString(type.getQualifier()) << " " << TypeString(type)
+-            << " " << DecorateVariableIfNeeded(*varying.second) << ArrayString(type) << " = "
+-            << zeroInitializer(type) << ";\n";
++            << " " << DecorateVariableIfNeeded(*varying.second, DebugNames::Retain)
++            << ArrayString(type) << " = " << zeroInitializer(type) << ";\n";
+     }
+ }
+ 
+@@ -1151,7 +1151,7 @@ void OutputHLSL::visitSymbol(TIntermSymbol *node)
+                 mReferencedUniforms[uniqueId.get()] = &variable;
+             }
+ 
+-            out << DecorateVariableIfNeeded(variable);
++            out << DecorateVariableIfNeeded(variable, DebugNames::Retain);
+         }
+         else if (qualifier == EvqBuffer)
+         {
+@@ -1165,7 +1165,7 @@ void OutputHLSL::visitSymbol(TIntermSymbol *node)
+         else if (IsVarying(qualifier))
+         {
+             mReferencedVaryings[uniqueId.get()] = &variable;
+-            out << DecorateVariableIfNeeded(variable);
++            out << DecorateVariableIfNeeded(variable, DebugNames::Retain);
+         }
+         else if (qualifier == EvqFragmentOut)
+         {
+@@ -1263,7 +1263,8 @@ void OutputHLSL::visitSymbol(TIntermSymbol *node)
+         }
+         else
+         {
+-            out << DecorateVariableIfNeeded(variable);
++            out << DecorateVariableIfNeeded(
++                variable, mCompileOptions.outputDebugInfo ? DebugNames::Retain : DebugNames::Drop);
+         }
+     }
+ }
+@@ -2764,7 +2765,8 @@ void OutputHLSL::writeParameter(const TVariable *param, TInfoSinkBase &out)
+     const TType &type    = param->getType();
+     TQualifier qualifier = type.getQualifier();
+ 
+-    TString nameStr = DecorateVariableIfNeeded(*param);
++    TString nameStr = DecorateVariableIfNeeded(
++        *param, mCompileOptions.outputDebugInfo ? DebugNames::Retain : DebugNames::Drop);
+     ASSERT(nameStr != "");  // HLSL demands named arguments, also for prototypes
+ 
+     if (IsSampler(type.getBasicType()))
+diff --git a/src/compiler/translator/hlsl/ResourcesHLSL.cpp b/src/compiler/translator/hlsl/ResourcesHLSL.cpp
+index 10c069c0bd1ab3b14f2d8035bf363f94a601d862..21b72b128b0e4567250a16296a413376b608fc87 100644
+--- a/src/compiler/translator/hlsl/ResourcesHLSL.cpp
++++ b/src/compiler/translator/hlsl/ResourcesHLSL.cpp
+@@ -328,15 +328,15 @@ void ResourcesHLSL::outputHLSLSamplerUniformGroup(
+ 
+         if (type.isArray())
+         {
+-            out << "static const uint " << DecorateVariableIfNeeded(*uniform) << ArrayString(type)
+-                << " = ";
++            out << "static const uint " << DecorateVariableIfNeeded(*uniform, DebugNames::Retain)
++                << ArrayString(type) << " = ";
+             OutputUniformIndexArrayInitializer(out, type, samplerArrayIndex);
+             out << ";\n";
+         }
+         else
+         {
+-            out << "static const uint " << DecorateVariableIfNeeded(*uniform) << " = "
+-                << samplerArrayIndex << ";\n";
++            out << "static const uint " << DecorateVariableIfNeeded(*uniform, DebugNames::Retain)
++                << " = " << samplerArrayIndex << ";\n";
+         }
+     }
+     TString suffix = TextureGroupSuffix(textureGroup);
+@@ -371,15 +371,15 @@ void ResourcesHLSL::outputHLSLImageUniformIndices(TInfoSinkBase &out,
+ 
+         if (type.isArray())
+         {
+-            out << "static const uint " << DecorateVariableIfNeeded(*uniform) << ArrayString(type)
+-                << " = ";
++            out << "static const uint " << DecorateVariableIfNeeded(*uniform, DebugNames::Retain)
++                << ArrayString(type) << " = ";
+             OutputUniformIndexArrayInitializer(out, type, imageArrayIndex);
+             out << ";\n";
+         }
+         else
+         {
+-            out << "static const uint " << DecorateVariableIfNeeded(*uniform) << " = "
+-                << imageArrayIndex << ";\n";
++            out << "static const uint " << DecorateVariableIfNeeded(*uniform, DebugNames::Retain)
++                << " = " << imageArrayIndex << ";\n";
+         }
+ 
+         imageArrayIndex += registerCount;
+@@ -451,7 +451,7 @@ void ResourcesHLSL::outputUniform(TInfoSinkBase &out,
+ 
+     out << "uniform " << typeName << " ";
+ 
+-    out << DecorateVariableIfNeeded(variable);
++    out << DecorateVariableIfNeeded(variable, DebugNames::Retain);
+ 
+     out << ArrayString(type) << " : " << registerString << ";\n";
+ }
+diff --git a/src/compiler/translator/hlsl/UtilsHLSL.cpp b/src/compiler/translator/hlsl/UtilsHLSL.cpp
+index 110e52f8b7b689e864c47d79e80e3d638b3afd40..ba7571c48af637f74c7b8ec91a07e3ffb2d3daf1 100644
+--- a/src/compiler/translator/hlsl/UtilsHLSL.cpp
++++ b/src/compiler/translator/hlsl/UtilsHLSL.cpp
+@@ -838,9 +838,18 @@ TString Decorate(const ImmutableString &string)
+     return TString(string.data());
+ }
+ 
+-TString DecorateVariableIfNeeded(const TVariable &variable)
++TString DecorateVariableIfNeeded(const TVariable &variable, DebugNames debugNames)
+ {
+     const TQualifier qualifier = variable.getType().getQualifier();
++
++    // If this is a private variable and we're not interested in retaining debug info, use a temp
++    // name.
++    if (debugNames == DebugNames::Drop && variable.symbolType() == SymbolType::UserDefined &&
++        IsPrivate(qualifier))
++    {
++        return TString(variable.getTempName().data());
++    }
++
+     if (variable.symbolType() == SymbolType::AngleInternal ||
+         variable.symbolType() == SymbolType::BuiltIn || variable.symbolType() == SymbolType::Empty)
+     {
+diff --git a/src/compiler/translator/hlsl/UtilsHLSL.h b/src/compiler/translator/hlsl/UtilsHLSL.h
+index cb1bd7e4d4dccfec8d669ba47f0830ef04e59c4c..1f4bc1994374f9d821c64be003de4515fdd07f4e 100644
+--- a/src/compiler/translator/hlsl/UtilsHLSL.h
++++ b/src/compiler/translator/hlsl/UtilsHLSL.h
+@@ -125,9 +125,15 @@ const char *RWTextureTypeSuffix(const TBasicType type,
+ const char *SamplerString(const TBasicType type);
+ const char *SamplerString(HLSLTextureGroup type);
+ 
++enum class DebugNames
++{
++    Drop,
++    Retain,
++};
++
+ // Adds a prefix to user-defined names to avoid naming clashes.
+ TString Decorate(const ImmutableString &string);
+-TString DecorateVariableIfNeeded(const TVariable &variable);
++TString DecorateVariableIfNeeded(const TVariable &variable, DebugNames debugNames);
+ TString DecorateFunctionIfNeeded(const TFunction *func);
+ TString DecorateField(const ImmutableString &string, const TStructure &structure);
+ TString DecoratePrivate(const ImmutableString &privateText);
+diff --git a/src/compiler/translator/msl/EmitMetal.cpp b/src/compiler/translator/msl/EmitMetal.cpp
+index 014df1fe73dba7de12dea76ef140a9b440d86d56..29cd5915362e3c6e72d0904504b87f0a9848d07f 100644
+--- a/src/compiler/translator/msl/EmitMetal.cpp
++++ b/src/compiler/translator/msl/EmitMetal.cpp
+@@ -138,6 +138,7 @@ class GenMetalTraverser : public TIntermTraverser
+ 
+     void emitNameOf(const TField &object);
+     void emitNameOf(const TSymbol &object);
++    void emitNameOf(const TVariable &object);
+     void emitBlockNameOf(const TSymbol &object);
+     void emitNameOf(const VarDecl &object);
+ 
+@@ -189,6 +190,7 @@ class GenMetalTraverser : public TIntermTraverser
+     const PipelineStructs &mPipelineStructs;
+     SymbolEnv &mSymbolEnv;
+     IdGen &mIdGen;
++    const ShCompileOptions &mCompileOptions;
+     int mIndentLevel                  = -1;
+     int mLastIndentationPos           = -1;
+     int mOpenPointerParenCount        = 0;
+@@ -226,6 +228,7 @@ GenMetalTraverser::GenMetalTraverser(const TCompiler &compiler,
+       mPipelineStructs(pipelineStructs),
+       mSymbolEnv(symbolEnv),
+       mIdGen(idGen),
++      mCompileOptions(compileOptions),
+       mMainUniformBufferIndex(compileOptions.metal.defaultUniformsBindingIndex),
+       mDriverUniformsBindingIndex(compileOptions.metal.driverUniformsBindingIndex),
+       mUBOArgumentBufferBindingIndex(compileOptions.metal.UBOArgumentBufferBindingIndex),
+@@ -918,11 +921,28 @@ void GenMetalTraverser::emitNameOf(const TField &object)
+ }
+ 
+ void GenMetalTraverser::emitNameOf(const TSymbol &object)
++{
++    ASSERT(mRenamedSymbols.find(&object) == mRenamedSymbols.end());
++    EmitName(mOut, Name(object), mCompiler.getUserVariableNamePrefix());
++}
++
++void GenMetalTraverser::emitNameOf(const TVariable &object)
+ {
+     auto it = mRenamedSymbols.find(&object);
+     if (it == mRenamedSymbols.end())
+     {
+-        EmitName(mOut, Name(object), mCompiler.getUserVariableNamePrefix());
++        // If this is a private variable and we're not interested in retaining debug info, use a
++        // temp name.
++        if (!mCompileOptions.outputDebugInfo && object.symbolType() == SymbolType::UserDefined &&
++            IsPrivate(object.getType().getQualifier()))
++        {
++            EmitName(mOut, Name(object.getTempName(), SymbolType::AngleInternal),
++                     mCompiler.getUserVariableNamePrefix());
++        }
++        else
++        {
++            EmitName(mOut, Name(object), mCompiler.getUserVariableNamePrefix());
++        }
+     }
+     else
+     {
+diff --git a/src/libANGLE/Shader.cpp b/src/libANGLE/Shader.cpp
+index 76c5b764154e77cac47ea160fdfb50800b2a4d88..ba1c9ec109e5fe091a06f908e394e8fed8576afd 100644
+--- a/src/libANGLE/Shader.cpp
++++ b/src/libANGLE/Shader.cpp
+@@ -672,6 +672,14 @@ void Shader::compile(const Context *context, angle::JobResultExpectancy resultEx
+         options.skipAllValidationAndTransforms = true;
+     }
+ 
++    // For text-based outputs, it's easy for transformations to mix up shadowed variables during AST
++    // transformations.  Retaining debug info (in AST generators, not IR) is off by default, but can
++    // be enabled with this debug feature.
++    if (context->getFrontendFeatures().retainShaderDebugInfo.enabled)
++    {
++        options.outputDebugInfo = true;
++    }
++
+     // Find a shader in Blob Cache
+     Compiler *compiler = context->getCompiler();
+     setShaderKey(context, options, compiler->getShaderOutputType(),
+diff --git a/src/tests/compiler_tests/CollectVariables_test.cpp b/src/tests/compiler_tests/CollectVariables_test.cpp
+index 5641d0a267bf96bb1b1acd81bc35c7684491d083..a37d51bc7f1bbda77316627d561ffb8af334e487 100644
+--- a/src/tests/compiler_tests/CollectVariables_test.cpp
++++ b/src/tests/compiler_tests/CollectVariables_test.cpp
+@@ -63,6 +63,7 @@ class CollectVariablesTest : public testing::Test
+     {
+         const char *shaderStrings[]     = {shaderString.c_str()};
+         ShCompileOptions compileOptions = {};
++        compileOptions.outputDebugInfo  = true;
+         ASSERT_TRUE(mTranslator->compile(shaderStrings, compileOptions));
+ 
+         const std::vector<ShaderVariable> &uniforms = mTranslator->getUniforms();
+diff --git a/src/tests/compiler_tests/GeometryShader_test.cpp b/src/tests/compiler_tests/GeometryShader_test.cpp
+index 62a519544b6a06399f4c71325e761e5213eae2e9..d3129945ed096c8e3ab7705125a2dab26ee2235f 100644
+--- a/src/tests/compiler_tests/GeometryShader_test.cpp
++++ b/src/tests/compiler_tests/GeometryShader_test.cpp
+@@ -118,6 +118,7 @@ class GeometryShaderOutputCodeTest : public MatchOutputCodeTest
+     {
+         ShCompileOptions defaultCompileOptions = {};
+         defaultCompileOptions.objectCode       = true;
++        defaultCompileOptions.outputDebugInfo  = true;
+         setDefaultCompileOptions(defaultCompileOptions);
+ 
+         getResources()->EXT_geometry_shader = 1;
+diff --git a/src/tests/compiler_tests/MSLOutput_test.cpp b/src/tests/compiler_tests/MSLOutput_test.cpp
+index 63caf4d128f4f7387b7a35c1de33039fecc149cc..111a0078bb3cf4c31dbaa8e2fad0701b53798542 100644
+--- a/src/tests/compiler_tests/MSLOutput_test.cpp
++++ b/src/tests/compiler_tests/MSLOutput_test.cpp
+@@ -32,6 +32,7 @@ class MSLOutputTestBase : public MatchOutputCodeTest
+         options.separateCompoundStructDeclarations = true;
+         options.removeInactiveVariables            = true;
+         options.retainInactiveFragmentOutputs      = true;
++        options.outputDebugInfo                    = true;
+         // The tests also test that validation succeeds. This should be also the
+         // default forced option, but currently MSL backend does not generate
+         // valid trees. Once validateAST is forced, move to above hunk.
+diff --git a/src/tests/compiler_tests/Parse_test.cpp b/src/tests/compiler_tests/Parse_test.cpp
+index f2b242ff9e5b095ad3870c2cd31fe31cfd0b3f42..06c21a15efe0d0b4eb45cd1dff4d83402245d5a8 100644
+--- a/src/tests/compiler_tests/Parse_test.cpp
++++ b/src/tests/compiler_tests/Parse_test.cpp
+@@ -22,6 +22,7 @@ class ParseTest : public testing::Test
+     {
+         InitBuiltInResources(&mResources);
+         mCompileOptions.intermediateTree = true;
++        mCompileOptions.outputDebugInfo  = true;
+     }
+ 
+   protected:
+diff --git a/src/tests/compiler_tests/Precise_test.cpp b/src/tests/compiler_tests/Precise_test.cpp
+index 4f594d715645e4f65d52a135f0bb187261b54a7b..f103452a3554589c1f29cfae3dbfd2a10a209a18 100644
+--- a/src/tests/compiler_tests/Precise_test.cpp
++++ b/src/tests/compiler_tests/Precise_test.cpp
+@@ -82,6 +82,7 @@ class PreciseTest : public testing::TestWithParam<bool>
+ 
+         ShCompileOptions options = {};
+         options.objectCode       = true;
++        options.outputDebugInfo  = true;
+         if (shaderOutputType == SH_SPIRV_VULKAN_OUTPUT || shaderOutputType == SH_MSL_METAL_OUTPUT)
+         {
+             options.removeInactiveVariables = true;
+diff --git a/src/tests/compiler_tests/PruneUnusedFunctions_test.cpp b/src/tests/compiler_tests/PruneUnusedFunctions_test.cpp
+index a9ddc1c9016f9c4a89e2b270bf5ec9674e6b6fe3..c39cb3012222beb07d2e0a77f7244114c959ea48 100644
+--- a/src/tests/compiler_tests/PruneUnusedFunctions_test.cpp
++++ b/src/tests/compiler_tests/PruneUnusedFunctions_test.cpp
+@@ -26,6 +26,7 @@ class PruneUnusedFunctionsTest : public MatchOutputCodeTest
+     void compile(const std::string &shaderString)
+     {
+         ShCompileOptions compileOptions = {};
++        compileOptions.outputDebugInfo  = true;
+ 
+         MatchOutputCodeTest::compile(shaderString, compileOptions);
+     }
+diff --git a/src/tests/compiler_tests/ShCompile_test.cpp b/src/tests/compiler_tests/ShCompile_test.cpp
+index 657ec202744468a84af67ae1ebdcdb688fdc5d57..2ad33afba9e33d053d920f200b2839e3ac54d08a 100644
+--- a/src/tests/compiler_tests/ShCompile_test.cpp
++++ b/src/tests/compiler_tests/ShCompile_test.cpp
+@@ -42,6 +42,7 @@ class ShCompileTest : public testing::Test
+         ShCompileOptions options    = {};
+         options.objectCode          = true;
+         options.initOutputVariables = true;
++        options.outputDebugInfo     = true;
+ 
+         bool success                  = sh::Compile(mCompiler, shaderStrings, stringCount, options);
+         const std::string &compileLog = sh::GetInfoLog(mCompiler);
+@@ -206,6 +207,7 @@ TEST_F(ShCompileTest, DecimalSepLocale)
+ 
+             ShCompileOptions compileOptions = {};
+             compileOptions.objectCode       = true;
++            compileOptions.outputDebugInfo  = true;
+ 
+             // std::locale::global() must be used instead of setlocale() to affect new streams'
+             // default locale
+diff --git a/src/tests/compiler_tests/SimplifyLoopConditions_test.cpp b/src/tests/compiler_tests/SimplifyLoopConditions_test.cpp
+index b3718cd67c1e9f13daadc638188492df22a4e308..2e782fd44f90efdd2326242071933447f9ae9901 100644
+--- a/src/tests/compiler_tests/SimplifyLoopConditions_test.cpp
++++ b/src/tests/compiler_tests/SimplifyLoopConditions_test.cpp
+@@ -25,6 +25,7 @@ class SimplifyLoopConditionsTest : public MatchOutputCodeTest
+         ShCompileOptions defaultCompileOptions       = {};
+         defaultCompileOptions.simplifyLoopConditions = true;
+         defaultCompileOptions.validateAST            = true;
++        defaultCompileOptions.outputDebugInfo        = true;
+         setDefaultCompileOptions(defaultCompileOptions);
+     }
+ };
+@@ -256,4 +257,4 @@ void main(){
+     EXPECT_EQ(kExpected, outputCode(SH_ESSL_OUTPUT));
+ }
+ 
+-}  // namespace
+\ No newline at end of file
++}  // namespace
+diff --git a/src/tests/compiler_tests/TypeTracking_test.cpp b/src/tests/compiler_tests/TypeTracking_test.cpp
+index 32859d74192d9af90a806fd8e9b02df24b7536ff..c53fe216e1bd2ab3366da934b9895c0ed6653c97 100644
+--- a/src/tests/compiler_tests/TypeTracking_test.cpp
++++ b/src/tests/compiler_tests/TypeTracking_test.cpp
+@@ -36,6 +36,7 @@ class TypeTrackingTest : public testing::Test
+     {
+         ShCompileOptions compileOptions = {};
+         compileOptions.intermediateTree = true;
++        compileOptions.outputDebugInfo  = true;
+ 
+         const char *shaderStrings[] = {shaderString.c_str()};
+         bool compilationSuccess     = mTranslator->compile(shaderStrings, compileOptions);
+diff --git a/src/tests/compiler_tests/UnfoldShortCircuitAST_test.cpp b/src/tests/compiler_tests/UnfoldShortCircuitAST_test.cpp
+index ddaf564c4ed71dd3e0540b9e898e9b47e62c6712..c01e13eb2df248d597ed4a43af41d451c46be013 100644
+--- a/src/tests/compiler_tests/UnfoldShortCircuitAST_test.cpp
++++ b/src/tests/compiler_tests/UnfoldShortCircuitAST_test.cpp
+@@ -20,6 +20,7 @@ class UnfoldShortCircuitASTTest : public MatchOutputCodeTest
+     {
+         ShCompileOptions defaultCompileOptions   = {};
+         defaultCompileOptions.unfoldShortCircuit = true;
++        defaultCompileOptions.outputDebugInfo    = true;
+         setDefaultCompileOptions(defaultCompileOptions);
+     }
+ };
+diff --git a/src/tests/compiler_tests/UnrollFlatten_test.cpp b/src/tests/compiler_tests/UnrollFlatten_test.cpp
+index 9f631bdffbb98834f158c111589c78d908b34638..c8024ac6ab6e0b56bcca883b35f6ae538074ac36 100644
+--- a/src/tests/compiler_tests/UnrollFlatten_test.cpp
++++ b/src/tests/compiler_tests/UnrollFlatten_test.cpp
+@@ -30,6 +30,7 @@ class UnrollFlattenTest : public testing::Test
+     void compile(const std::string &shaderString)
+     {
+         ShCompileOptions compileOptions = {};
++        compileOptions.outputDebugInfo  = true;
+ 
+         std::string infoLog;
+         bool compilationSuccess =
+diff --git a/src/tests/compiler_tests/WGSLOutput_test.cpp b/src/tests/compiler_tests/WGSLOutput_test.cpp
+index d48e077ba31a10afbad8538ba5991f5a89c758a6..cea9aa1800ea9c79f82baae13bf619210440a8e1 100644
+--- a/src/tests/compiler_tests/WGSLOutput_test.cpp
++++ b/src/tests/compiler_tests/WGSLOutput_test.cpp
+@@ -22,6 +22,7 @@ class WGSLVertexOutputTest : public MatchOutputCodeTest
+     {
+         ShCompileOptions defaultCompileOptions = {};
+         defaultCompileOptions.validateAST      = true;
++        defaultCompileOptions.outputDebugInfo  = true;
+         setDefaultCompileOptions(defaultCompileOptions);
+     }
+ };
+@@ -33,6 +34,7 @@ class WGSLOutputTest : public MatchOutputCodeTest
+     {
+         ShCompileOptions defaultCompileOptions = {};
+         defaultCompileOptions.validateAST      = true;
++        defaultCompileOptions.outputDebugInfo  = true;
+         setDefaultCompileOptions(defaultCompileOptions);
+ 
+         getResources()->MaxDrawBuffers = 2;
+diff --git a/src/tests/compiler_tests/WorkGroupSize_test.cpp b/src/tests/compiler_tests/WorkGroupSize_test.cpp
+index a67f06222950ff8f23631cac33cb564a85aebf40..2c350a2e9704843b24ca401920fbc056c7b4434e 100644
+--- a/src/tests/compiler_tests/WorkGroupSize_test.cpp
++++ b/src/tests/compiler_tests/WorkGroupSize_test.cpp
+@@ -37,6 +37,7 @@ class WorkGroupSizeTest : public testing::Test
+     {
+         ShCompileOptions compileOptions = {};
+         compileOptions.intermediateTree = true;
++        compileOptions.outputDebugInfo  = true;
+ 
+         const char *shaderStrings[] = {shaderString.c_str()};
+         bool status                 = mTranslator->compile(shaderStrings, compileOptions);
+diff --git a/src/tests/gl_tests/GLSLTest.cpp b/src/tests/gl_tests/GLSLTest.cpp
+index a7e4859d5737fae8282f49317b7cc9302c358d0b..0071df7c2581ccb96f43a9b9480d2f6027e5a35d 100644
+--- a/src/tests/gl_tests/GLSLTest.cpp
++++ b/src/tests/gl_tests/GLSLTest.cpp
+@@ -10007,6 +10007,77 @@ void main()
+     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+ }
+ 
++// Test indexing a large array in a loop continue statement, where the array is shadowed by a small
++// one in the loop body.  The loop declares two variables, which triggers an AST transformation to
++// simplify it.
++TEST_P(GLSLTest_ES3, ArrayVariableShadowVsMultiDeclarationsInLoop)
++{
++    // Fails with AST transforms when debug info (variable names) are retained.
++    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::UseIr) &&
++                       getEGLWindow()->isFeatureEnabled(Feature::RetainShaderDebugInfo));
++
++    constexpr char kFS[] = R"(#version 300 es
++precision highp float;
++out vec4 color;
++float array[1000];
++void main() {
++    float red = 0.;
++    for (int i = 0, j = 0; i < 2; (array[999] = 0.5)) {
++        float array[1] = float[1](0.2);
++        red += array[0];
++        ++j;
++        ++i;
++        // Add a continue in the same scope as |array|, so that replicating |array[999] = 0.5| before
++        // the continue would cause an error.
++        continue;
++    }
++    color = vec4(red, array[999], 0.0, 1.0);
++})";
++
++    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
++    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(102, 127, 0, 255), 1);
++    ASSERT_GL_NO_ERROR();
++}
++
++// Test indexing a large array in a loop continue statement, where the array is shadowed by a small
++// one in the loop body.  The loop declares two variables, which triggers an AST transformation to
++// simplify it.
++TEST_P(GLSLTest_ES3, ArrayVariableShadowVsMultiDeclarationsInLoop2)
++{
++    // Fails with AST transforms when debug info (variable names) are retained.
++    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::UseIr) &&
++                       getEGLWindow()->isFeatureEnabled(Feature::RetainShaderDebugInfo));
++
++    constexpr char kFS[] = R"(#version 300 es
++precision highp float;
++out vec4 color;
++float f(out float array[1000])
++{
++    float red = 0.;
++    for (int i = 0, j = 0; i < 2; (array[999] = 0.5)) {
++        float array[1] = float[1](0.2);
++        red += array[0];
++        ++j;
++        ++i;
++        // Add a continue in the same scope as |array|, so that replicating |array[999] = 0.5| before
++        // the continue would cause an error.
++        continue;
++    }
++    return red;
++}
++void main() {
++    float array[1000];
++    float red = f(array);
++    color = vec4(red, array[999], 0.0, 1.0);
++})";
++
++    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
++    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(102, 127, 0, 255), 1);
++    ASSERT_GL_NO_ERROR();
++}
++
+ // Test that an empty switch/case statement is translated in a way that compiles and executes the
+ // init-statement.
+ TEST_P(GLSLTest_ES3, EmptySwitch)
+@@ -26884,6 +26955,10 @@ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND_ES31_AND_ES32(
+     ES3_OPENGLES()
+         .enable(Feature::AvoidComplexExpressionsInStructConstructor)
+         .enable(Feature::ForceInitShaderVariables),
++    ES3_OPENGL().enable(Feature::RetainShaderDebugInfo),
++    ES3_OPENGLES().enable(Feature::RetainShaderDebugInfo),
++    ES3_D3D11().enable(Feature::RetainShaderDebugInfo),
++    ES3_METAL().enable(Feature::RetainShaderDebugInfo),
+     ES3_VULKAN().enable(Feature::AvoidOpSelectWithMismatchingRelaxedPrecision),
+     ES3_VULKAN().enable(Feature::ForceInitShaderVariables),
+     ES3_VULKAN().disable(Feature::SupportsSPIRV14),
+@@ -26908,6 +26983,10 @@ ANGLE_INSTANTIATE_TEST_ES3_AND(
+     ES3_OPENGLES()
+         .enable(Feature::AvoidComplexExpressionsInStructConstructor)
+         .enable(Feature::ForceInitShaderVariables),
++    ES3_OPENGL().enable(Feature::RetainShaderDebugInfo),
++    ES3_OPENGLES().enable(Feature::RetainShaderDebugInfo),
++    ES3_D3D11().enable(Feature::RetainShaderDebugInfo),
++    ES3_METAL().enable(Feature::RetainShaderDebugInfo),
+     ES3_VULKAN().enable(Feature::AvoidOpSelectWithMismatchingRelaxedPrecision),
+     ES3_VULKAN().enable(Feature::ForceInitShaderVariables),
+     ES3_VULKAN().disable(Feature::SupportsSPIRV14),
+@@ -26921,29 +27000,53 @@ ANGLE_INSTANTIATE_TEST_ES3_AND(
+     ES3_OPENGL().enable(Feature::ForceInitShaderVariables),
+     ES3_OPENGL().enable(Feature::ScalarizeVecAndMatConstructorArgs),
+     ES3_OPENGLES().enable(Feature::ScalarizeVecAndMatConstructorArgs),
++    ES3_OPENGL().enable(Feature::RetainShaderDebugInfo),
++    ES3_OPENGLES().enable(Feature::RetainShaderDebugInfo),
++    ES3_D3D11().enable(Feature::RetainShaderDebugInfo),
++    ES3_METAL().enable(Feature::RetainShaderDebugInfo),
+     ES3_VULKAN().enable(Feature::AvoidOpSelectWithMismatchingRelaxedPrecision),
+     ES3_VULKAN().enable(Feature::ForceInitShaderVariables),
+     ES3_VULKAN().disable(Feature::SupportsSPIRV14));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTestLoops);
+-ANGLE_INSTANTIATE_TEST_ES3(GLSLTestLoops);
++ANGLE_INSTANTIATE_TEST_ES3_AND(GLSLTestLoops,
++                               ES3_OPENGL().enable(Feature::RetainShaderDebugInfo),
++                               ES3_OPENGLES().enable(Feature::RetainShaderDebugInfo),
++                               ES3_D3D11().enable(Feature::RetainShaderDebugInfo),
++                               ES3_METAL().enable(Feature::RetainShaderDebugInfo));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTestLoops_ES31);
+-ANGLE_INSTANTIATE_TEST_ES31(GLSLTestLoops_ES31);
++ANGLE_INSTANTIATE_TEST_ES31_AND(GLSLTestLoops_ES31,
++                                ES31_OPENGL().enable(Feature::RetainShaderDebugInfo),
++                                ES31_OPENGLES().enable(Feature::RetainShaderDebugInfo));
+ 
+-ANGLE_INSTANTIATE_TEST_ES2(WebGLGLSLTest);
++ANGLE_INSTANTIATE_TEST_ES2_AND(WebGLGLSLTest,
++                               ES2_OPENGL().enable(Feature::RetainShaderDebugInfo),
++                               ES2_OPENGLES().enable(Feature::RetainShaderDebugInfo),
++                               ES2_D3D11().enable(Feature::RetainShaderDebugInfo),
++                               ES2_METAL().enable(Feature::RetainShaderDebugInfo));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTest_ClampPointSize);
+ ANGLE_INSTANTIATE_TEST_ES2_AND(GLSLTest_ClampPointSize,
+                                ES2_OPENGL().enable(Feature::ClampPointSize),
+-                               ES2_VULKAN().enable(Feature::ClampPointSize));
++                               ES2_VULKAN().enable(Feature::ClampPointSize),
++                               ES2_OPENGL().enable(Feature::RetainShaderDebugInfo),
++                               ES2_OPENGLES().enable(Feature::RetainShaderDebugInfo),
++                               ES2_D3D11().enable(Feature::RetainShaderDebugInfo),
++                               ES2_METAL().enable(Feature::RetainShaderDebugInfo));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WebGL2GLSLTest);
+-ANGLE_INSTANTIATE_TEST_ES3(WebGL2GLSLTest);
++ANGLE_INSTANTIATE_TEST_ES3_AND(WebGL2GLSLTest,
++                               ES3_OPENGL().enable(Feature::RetainShaderDebugInfo),
++                               ES3_OPENGLES().enable(Feature::RetainShaderDebugInfo),
++                               ES3_D3D11().enable(Feature::RetainShaderDebugInfo),
++                               ES3_METAL().enable(Feature::RetainShaderDebugInfo));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTest_ES31);
+ ANGLE_INSTANTIATE_TEST_ES31_AND(
+     GLSLTest_ES31,
++    ES31_OPENGL().enable(Feature::RetainShaderDebugInfo),
++    ES31_OPENGLES().enable(Feature::RetainShaderDebugInfo),
+     ES31_VULKAN().enable(Feature::ForceInitShaderVariables),
+     ES31_VULKAN().enable(Feature::VaryingsRequireMatchingPrecisionInSpirv),
+     ES31_VULKAN().disable(Feature::SupportsSPIRV14));
+@@ -26956,7 +27059,11 @@ ANGLE_INSTANTIATE_TEST(
+     ES3_OPENGLES().enable(Feature::ForceInitShaderVariables),
+     ES3_METAL().enable(Feature::ForceInitShaderVariables),
+     ES3_VULKAN().enable(Feature::ForceInitShaderVariables),
+-    ES3_VULKAN().disable(Feature::SupportsSPIRV14).enable(Feature::ForceInitShaderVariables));
++    ES3_VULKAN().disable(Feature::SupportsSPIRV14).enable(Feature::ForceInitShaderVariables),
++    ES3_OPENGL().enable(Feature::ForceInitShaderVariables).enable(Feature::RetainShaderDebugInfo),
++    ES3_OPENGLES().enable(Feature::ForceInitShaderVariables).enable(Feature::RetainShaderDebugInfo),
++    ES3_D3D11().enable(Feature::ForceInitShaderVariables).enable(Feature::RetainShaderDebugInfo),
++    ES3_METAL().enable(Feature::ForceInitShaderVariables).enable(Feature::RetainShaderDebugInfo));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTest_ES31_InitShaderVariables);
+ ANGLE_INSTANTIATE_TEST(
+@@ -26971,7 +27078,11 @@ ANGLE_INSTANTIATE_TEST(GLSLTest_ES3_PackUnpackEmulation,
+                        ES3_OPENGL().enable(Feature::EmitMaxGlsl400ForTesting),
+                        ES3_OPENGLES(),
+                        ES3_METAL(),
+-                       ES3_VULKAN());
++                       ES3_VULKAN(),
++                       ES3_OPENGL().enable(Feature::RetainShaderDebugInfo),
++                       ES3_OPENGLES().enable(Feature::RetainShaderDebugInfo),
++                       ES3_D3D11().enable(Feature::RetainShaderDebugInfo),
++                       ES3_METAL().enable(Feature::RetainShaderDebugInfo));
+ 
+ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTest_ES3_Blend);
+ ANGLE_INSTANTIATE_TEST_ES3_AND(GLSLTest_ES3_Blend,
+diff --git a/src/tests/test_utils/compiler_test.cpp b/src/tests/test_utils/compiler_test.cpp
+index 7f6edfbf82869b7d3a605a5dc8d7d35d81191544..e959b150ee8497f0958c5f6bf9cd3a17c7684b89 100644
+--- a/src/tests/test_utils/compiler_test.cpp
++++ b/src/tests/test_utils/compiler_test.cpp
+@@ -80,6 +80,7 @@ bool compileTestShader(GLenum type,
+ 
+     ShCompileOptions options = compileOptions;
+     options.objectCode       = true;
++    options.outputDebugInfo  = true;
+     bool compilationSuccess  = translator->compile(shaderStrings, options);
+     TInfoSink &infoSink      = translator->getInfoSink();
+     if (translatedCode)
+diff --git a/util/autogen/angle_features_autogen.cpp b/util/autogen/angle_features_autogen.cpp
+index 4eed49da8a1dfbb32897be611bccd30c60f7d272..77f4cd779116b8a51bfdaaaa16f0eed61d6512a7 100644
+--- a/util/autogen/angle_features_autogen.cpp
++++ b/util/autogen/angle_features_autogen.cpp
+@@ -324,6 +324,7 @@ constexpr PackedEnumMap<Feature, const char *> kFeatureNames = {{
+     {Feature::ResetTexImage2DBaseLevel, "resetTexImage2DBaseLevel"},
+     {Feature::ResetTexStorage2DBaseLevel, "resetTexStorage2DBaseLevel"},
+     {Feature::ResyncDepthRangeOnClipControl, "resyncDepthRangeOnClipControl"},
++    {Feature::RetainShaderDebugInfo, "retainShaderDebugInfo"},
+     {Feature::RetainSPIRVDebugInfo, "retainSPIRVDebugInfo"},
+     {Feature::RewriteRepeatedAssignToSwizzled, "rewriteRepeatedAssignToSwizzled"},
+     {Feature::RewriteRowMajorMatrices, "rewriteRowMajorMatrices"},
+diff --git a/util/autogen/angle_features_autogen.h b/util/autogen/angle_features_autogen.h
+index 4719efa011f7f110f00fc7dfacf37a95a60da01d..1582cde1dc0b179ca3b2be818bc5581543165e1f 100644
+--- a/util/autogen/angle_features_autogen.h
++++ b/util/autogen/angle_features_autogen.h
+@@ -324,6 +324,7 @@ enum class Feature
+     ResetTexImage2DBaseLevel,
+     ResetTexStorage2DBaseLevel,
+     ResyncDepthRangeOnClipControl,
++    RetainShaderDebugInfo,
+     RetainSPIRVDebugInfo,
+     RewriteRepeatedAssignToSwizzled,
+     RewriteRowMajorMatrices,

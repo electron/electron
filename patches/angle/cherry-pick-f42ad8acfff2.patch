@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shahbaz Youssefi <syoussefi@chromium.org>
+Date: Fri, 30 Oct 2026 23:48:07 -0400
+Subject: Translator: More fixes to EnsureLoopForwardProgress
+
+This change rewrites parts of the finite-loop detection logic in this
+transformation to be more stringent.
+
+Bug: chromium:576941003
+Bug: chromium:577346013
+Change-Id: I16de99967ce647549b7d4fc2d55288ad5aeea998
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8692770
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+Reviewed-by: Yuxin Hu <yuxinhu@google.com>
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/angle/angle/+/8692770
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8723270
+
+diff --git a/src/compiler/translator/ir/src/transform/msl/ensure_loop_forward_progress.rs b/src/compiler/translator/ir/src/transform/msl/ensure_loop_forward_progress.rs
+index 85772dd79832b541cc54529a7d1202c74812c9d0..f572ad7d882307c42939a4a900436b81b9f75daa 100644
+--- a/src/compiler/translator/ir/src/transform/msl/ensure_loop_forward_progress.rs
++++ b/src/compiler/translator/ir/src/transform/msl/ensure_loop_forward_progress.rs
+@@ -93,7 +93,7 @@ fn mark_variable_writes(state: &mut State, instruction: &BlockInstruction) {
+ //
+ // * `variable` can only be a scalar integer
+ // * `op` can only be one of > >= < <= == or !=
+-// * `constant` can be a non-zero constant, or a read-only value such as shader inputs and uniforms.
++// * `constant` can be a constant, or a read-only value such as shader inputs and uniforms.
+ // * `expression` can only be one of:
+ //   * variable++
+ //   * variable--
+diff --git a/src/compiler/translator/tree_ops/msl/EnsureLoopForwardProgress.cpp b/src/compiler/translator/tree_ops/msl/EnsureLoopForwardProgress.cpp
+index f9d40fa37893475a75f8e566d3d3d3ad07073bda..568884fe9ce94840a047343028ea8cdc9877dbcb 100644
+--- a/src/compiler/translator/tree_ops/msl/EnsureLoopForwardProgress.cpp
++++ b/src/compiler/translator/tree_ops/msl/EnsureLoopForwardProgress.cpp
+@@ -21,19 +21,9 @@ namespace sh
+ namespace
+ {
+ 
+-const TVariable *ViewSymbolVariable(TIntermTyped &node)
++bool IsReadOnlyVariable(TIntermSymbol *variable)
+ {
+-    TIntermSymbol *symbol = node.getAsSymbolNode();
+-    if (symbol == nullptr)
+-    {
+-        return nullptr;
+-    }
+-    return &symbol->variable();
+-}
+-
+-bool IsReadOnlyExpr(TIntermTyped &node)
+-{
+-    switch (node.getQualifier())
++    switch (variable->getQualifier())
+     {
+         case EvqConst:
+         case EvqAttribute:
+@@ -55,43 +45,56 @@ bool IsReadOnlyExpr(TIntermTyped &node)
+ 
+ const TVariable *computeFiniteLoopVariable(TIntermLoop *loop)
+ {
+-    // Currently matches only to loop of form:
+-    // for (**; cond ; expr)
+-    // where
+-    //   cond is `variable` `relation` `readonly symbol` and `variable`is of type int or uint
+-    //   expr increments or decrements the variable by one.
+-    // Assumes ints wrap around in a defined way.
++    // Currently, only match loops in the following form:
++    //
++    //     for (...; variable op constant; expression)
++    //
++    // Where:
++    //
++    // * `variable` can only be a scalar integer
++    // * `op` can only be one of > >= < <= == or !=
++    // * `constant` can be a constant, or a read-only value such as shader inputs and
++    // uniforms.
++    // * `expression` can only be one of:
++    //   * variable++
++    //   * variable--
++    //   * variable += constant
++    //   * variable -= constant
+     TIntermTyped *cond = loop->getCondition();
+-    if (cond == nullptr)
+-    {
+-        return nullptr;
+-    }
+     TIntermTyped *expr = loop->getExpression();
+-    if (expr == nullptr)
++    if (cond == nullptr || expr == nullptr)
+     {
+         return nullptr;
+     }
+-    TIntermBinary *binCond = cond->getAsBinaryNode();
+-    if (binCond == nullptr)
++
++    TIntermBinary *condBinary = cond->getAsBinaryNode();
++    if (condBinary == nullptr)
+     {
+         return nullptr;
+     }
+-    const TVariable *variable = ViewSymbolVariable(*binCond->getLeft());
+-    if (variable == nullptr)
++
++    TIntermSymbol *loopVariable              = condBinary->getLeft()->getAsSymbolNode();
++    TIntermSymbol *comparatorSymbol          = condBinary->getRight()->getAsSymbolNode();
++    TIntermConstantUnion *comparatorConstant = condBinary->getRight()->getAsConstantUnion();
++    if (loopVariable == nullptr || (comparatorSymbol == nullptr && comparatorConstant == nullptr))
+     {
+         return nullptr;
+     }
+-    if (!IsInteger(variable->getType().getBasicType()) || !variable->getType().isScalar() ||
+-        variable->getType().getQualifier() != EvqTemporary)
++
++    // Limit to local scalar integer types
++    if (!IsInteger(loopVariable->getType().getBasicType()) || !loopVariable->getType().isScalar() ||
++        loopVariable->getType().getQualifier() != EvqTemporary)
+     {
+         return nullptr;
+     }
+-    // Loop index must be compared with a constant or uniform or similar read-only variable.
+-    if (!IsReadOnlyExpr(*binCond->getRight()))
++
++    // If the loop comparator is a symbol, it must be read-only.
++    if (comparatorSymbol != nullptr && !IsReadOnlyVariable(comparatorSymbol))
+     {
+         return nullptr;
+     }
+-    switch (binCond->getOp())
++
++    switch (condBinary->getOp())
+     {
+         case EOpEqual:
+         case EOpNotEqual:
+@@ -105,7 +108,7 @@ const TVariable *computeFiniteLoopVariable(TIntermLoop *loop)
+             // as infinite loop unnecessarily.  For simplicity, if a variable is used or any
+             // unrealistically large constant, consider it a potential infinite loop.
+             constexpr int32_t kLoopLimit     = 1'000'000;
+-            const TConstantUnion *comparator = binCond->getRight()->getConstantValue();
++            const TConstantUnion *comparator = condBinary->getRight()->getConstantValue();
+             if (comparator == nullptr)
+             {
+                 return nullptr;
+@@ -143,26 +146,35 @@ const TVariable *computeFiniteLoopVariable(TIntermLoop *loop)
+         default:
+             return nullptr;
+     }
+-    if (TIntermUnary *unary = expr->getAsUnaryNode())
++
++    TIntermUnary *unary   = expr->getAsUnaryNode();
++    TIntermBinary *binary = expr->getAsBinaryNode();
++    if (unary == nullptr && binary == nullptr)
++    {
++        return nullptr;
++    }
++
++    if (unary != nullptr)
+     {
+         switch (unary->getOp())
+         {
+             case EOpPostIncrement:
++            case EOpPostDecrement:
+             case EOpPreIncrement:
+             case EOpPreDecrement:
+-            case EOpPostDecrement:
+                 break;
+             default:
+                 return nullptr;
+         }
+-        if (variable != ViewSymbolVariable(*unary->getOperand()))
++        TIntermSymbol *exprVariable = unary->getOperand()->getAsSymbolNode();
++        if (exprVariable == nullptr || loopVariable->uniqueId() != exprVariable->uniqueId())
+         {
+             return nullptr;
+         }
+     }
+-    else if (TIntermBinary *binExpr = expr->getAsBinaryNode())
++    else
+     {
+-        switch (binExpr->getOp())
++        switch (binary->getOp())
+         {
+             case EOpAddAssign:
+             case EOpSubAssign:
+@@ -170,12 +182,10 @@ const TVariable *computeFiniteLoopVariable(TIntermLoop *loop)
+             default:
+                 return nullptr;
+         }
+-        if (variable != ViewSymbolVariable(*binExpr->getLeft()))
+-        {
+-            return nullptr;
+-        }
+-        const TConstantUnion *value = binExpr->getRight()->getConstantValue();
+-        if (value == nullptr)
++        TIntermSymbol *exprVariable = binary->getLeft()->getAsSymbolNode();
++        const TConstantUnion *value = binary->getRight()->getConstantValue();
++        if (exprVariable == nullptr || value == nullptr ||
++            loopVariable->uniqueId() != exprVariable->uniqueId())
+         {
+             return nullptr;
+         }
+@@ -198,11 +208,7 @@ const TVariable *computeFiniteLoopVariable(TIntermLoop *loop)
+                 return nullptr;
+         }
+     }
+-    else
+-    {
+-        return nullptr;
+-    }
+-    return variable;
++    return &loopVariable->variable();
+ }
+ 
+ class LoopInfoStack
+diff --git a/src/tests/gl_tests/GLSLOutputTest.cpp b/src/tests/gl_tests/GLSLOutputTest.cpp
+index c08addf8922796769dcf5dce8df85fc0200aa872..6521d61ea45c1e8bd36a49fb6e57d9bcd8d83756 100644
+--- a/src/tests/gl_tests/GLSLOutputTest.cpp
++++ b/src/tests/gl_tests/GLSLOutputTest.cpp
+@@ -606,6 +606,7 @@ precision highp int;
+ uniform int a;
+ uniform uint b;
+ int f() { return 0; }
++int[2] f(out int x) { x = 0; return int[2](0, 0); }
+ void main() {
+ 
+ )";
+@@ -614,6 +615,8 @@ void main() {
+         "for (;;) { }",
+         "for (bool b = true; b; b = false) { }",
+         "for (int i = 0; i < 10;) { }",
++        "int j = 0; for (int i = 0; i < 10; j++) { }",
++        "int j = 0; for (int i = 0; i < 10; j += 1) { }",
+         "int i = 101; for (; i < 10; i+=2) { }",
+         "int i = 101; for (; i < 10; i-=2) { }",
+         "int z = 7; for (int i = 0; i < z; i++) { }",
+@@ -629,6 +632,8 @@ void main() {
+         "for (int i = 0; i < 10; i++) { for (int j = 0; j < 10; i--, j++) { } }",
+         "for (int i = 0; i < 10; f()) { }",
+         "for (int i = 0; i < 10; a == 0 ? i++ : i = 0) { }",
++        "for (int i = 0; i < (i = 0, 1, 100); i++) { }",
++        "for (int i = 0; i < f(i).length(); i++) { }",
+         "for (ivec2 i = ivec2(0); i != ivec2(10, 20); i++) { }",
+         "for (ivec2 i = ivec2(0); i != ivec2(10, 10); i += ivec2(1, 2)) { }",
+         // Infinite loop because the condition is always true

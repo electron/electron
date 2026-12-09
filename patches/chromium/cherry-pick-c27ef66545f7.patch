@@ -1,0 +1,850 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kelvin Jiang <kelvinjiang@chromium.org>
+Date: Tue, 1 Dec 2026 18:17:31 -0800
+Subject: [M156] [Extensions] Validate context and target event in
+ events.*Rules
+
+Original change's description:
+> [Extensions] Validate context and target event in events.*Rules
+>
+> Restrict the internal `events` feature entry in `_api_features.json` to
+> `privileged_extension` contexts so `events.addRules`, `events.getRules`,
+> and `events.removeRules` cannot be invoked from content scripts or other
+> non-privileged contexts.
+>
+> Harden `RulesFunction::Run()` and
+> `RulesRegistryService::GetRulesRegistry()`:
+> 1. Require a non-null `Extension*`, `kPrivilegedExtension` context, and
+>    non-negative `web_view_instance_id` before mutating or parsing
+>    `args()`.
+> 2. Replace prefix matching in `GetDeclarativeAPIType()` with an exact
+>    allowlist of the three rule-supporting events
+>    (`declarativeContent.onPageChanged`,
+>    `declarativeWebRequest.onRequest`, and
+>    `webViewInternal.declarativeWebRequest.onRequest`), enforce
+>    `(web_view_instance_id > 0) == (api_type == kWebRequestWebview)`,
+>    and reject frameless, Service Worker, or non-`webview`-permissioned
+>    `<webview>` calls.
+> 3. Check `ExtensionAPI::IsAvailable()` on `event_name` (returning a
+>    normal error when an optional permission has been revoked or the
+>    rules registry is unavailable) and defer `RecordUMA()` until after
+>    validation and registry lookup.
+> 4. Replace the debug-only `DCHECK_EQ` in
+>    `RulesRegistryService::GetRulesRegistry()` with a runtime check.
+>
+> Fixed: 574789262
+> Change-Id: Iaf9f7aa8ff57e6ba6c9b0dfe532fd99ca523a01d
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8787729
+> Reviewed-by: Tim <tjudkins@chromium.org>
+> Commit-Queue: Kelvin Jiang <kelvinjiang@chromium.org>
+> Reviewed-by: Andrea Orru <andreaorru@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1746194}
+
+(cherry picked from commit 50bbedecb3cecfcb86ab7d9406e88b4d4cd36e50)
+
+Bug: 587226663,574789262
+Change-Id: Iaf9f7aa8ff57e6ba6c9b0dfe532fd99ca523a01d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8839469
+Reviewed-by: Kelvin Jiang <kelvinjiang@chromium.org>
+Commit-Queue: Kelvin Jiang <kelvinjiang@chromium.org>
+Reviewed-by: Tim <tjudkins@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2523}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8839469
+(a merge of the fix listed as https://chromium-review.googlesource.com/c/chromium/src/+/8787729)
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8787729
+  https://chromium-review.googlesource.com/c/chromium/src/+/8838814
+  https://chromium-review.googlesource.com/c/chromium/src/+/8839427
+  https://chromium-review.googlesource.com/c/chromium/src/+/8868085
+
+diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
+index d3f740db99e1df7bd660fe666922a27b668dfa03..9501cac8f81dee2f12bd590cf163d8e2d6f5a8d0 100644
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -1940,6 +1940,7 @@ source_set("unit_tests") {
+     "api/chrome_extensions_api_client_unittest.cc",
+     "api/cookies/cookies_helpers_unittest.cc",
+     "api/cookies/cookies_unittest.cc",
++    "api/declarative/declarative_api_unittest.cc",
+     "api/declarative/rules_registry_service_unittest.cc",
+     "api/declarative/rules_registry_with_cache_unittest.cc",
+     "api/declarative_content/chrome_content_rules_registry_unittest.cc",
+diff --git a/chrome/browser/extensions/api/declarative/declarative_api_unittest.cc b/chrome/browser/extensions/api/declarative/declarative_api_unittest.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..acea017c006a45efd2fb62618bcb0231c7a9123f
+--- /dev/null
++++ b/chrome/browser/extensions/api/declarative/declarative_api_unittest.cc
+@@ -0,0 +1,272 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "extensions/browser/api/declarative/declarative_api.h"
++
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "base/functional/bind.h"
++#include "base/test/metrics/histogram_tester.h"
++#include "base/test/test_future.h"
++#include "base/test/values_test_util.h"
++#include "base/values.h"
++#include "chrome/test/base/testing_profile.h"
++#include "components/guest_view/buildflags/buildflags.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_task_environment.h"
++#include "content/public/test/mock_render_process_host.h"
++#include "content/public/test/test_renderer_host.h"
++#include "content/public/test/web_contents_tester.h"
++#include "extensions/browser/api/declarative/rules_registry_service.h"
++#include "extensions/browser/api/declarative_webrequest/webrequest_constants.h"
++#include "extensions/browser/extension_function.h"
++#include "extensions/browser/extension_function_dispatcher.h"
++#include "extensions/browser/extension_function_registry.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/service_worker/worker_id.h"
++#include "extensions/buildflags/buildflags.h"
++#include "extensions/common/api/extension_action/action_info.h"
++#include "extensions/common/extension.h"
++#include "extensions/common/extension_builder.h"
++#include "extensions/common/mojom/context_type.mojom.h"
++#include "extensions/common/mojom/frame.mojom.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++#if BUILDFLAG(ENABLE_GUEST_VIEW)
++#include "chrome/browser/extensions/menu_manager_factory.h"
++#include "extensions/browser/guest_view/web_view/web_view_guest.h"
++#endif
++
++static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
++
++namespace extensions {
++
++namespace {
++
++constexpr char kAddContentArgs[] = R"([
++  "declarativeContent.onPageChanged", 0, [{
++    "id": "r1",
++    "conditions": [{"instanceType": "declarativeContent.PageStateMatcher",
++                    "pageUrl": {"hostSuffix": "example.com"}}],
++    "actions": [{"instanceType": "declarativeContent.ShowAction"}]
++  }]
++])";
++constexpr char kGetContentArgs[] =
++    R"(["declarativeContent.onPageChanged", 0, null])";
++constexpr char kRemoveContentArgs[] =
++    R"(["declarativeContent.onPageChanged", 0, ["r1"]])";
++
++}  // namespace
++
++// Lives in //chrome/browser/extensions so `ChromeExtensionsClient` registers
++// the `declarativeContent` API/permissions across Desktop and Desktop Android.
++class DeclarativeApiUnitTest : public testing::Test {
++ public:
++  DeclarativeApiUnitTest() = default;
++  ~DeclarativeApiUnitTest() override = default;
++
++  void SetUp() override {
++    profile_ = std::make_unique<TestingProfile>();
++    RulesRegistryService::GetFactoryInstance()->SetTestingFactoryAndUse(
++        profile_.get(),
++        base::BindRepeating([](content::BrowserContext* context)
++                                -> std::unique_ptr<KeyedService> {
++          return std::make_unique<RulesRegistryService>(context);
++        }));
++
++    authorized_ext_ = ExtensionBuilder("Authorized Extension")
++                          .SetManifestVersion(2)
++                          .SetAction(ActionInfo::Type::kPage)
++                          .AddAPIPermission("declarativeContent")
++                          .AddHostPermission("<all_urls>")
++                          .Build();
++    ExtensionRegistry::Get(profile_.get())->AddEnabled(authorized_ext_);
++    web_contents_ = content::WebContentsTester::CreateTestWebContents(
++        profile_.get(), nullptr);
++  }
++
++  void TearDown() override {
++    web_contents_.reset();
++    profile_.reset();
++  }
++
++ protected:
++  ExtensionFunction::ResponseType RunRulesFunction(
++      const char* function_name,
++      const Extension* extension,
++      mojom::ContextType context_type,
++      const char* args_json,
++      content::RenderFrameHost* rfh,
++      std::optional<WorkerId> worker_id = std::nullopt) {
++    ExtensionFunctionDispatcher dispatcher(profile_.get());
++    scoped_refptr<ExtensionFunction> fn =
++        ExtensionFunctionRegistry::GetInstance().NewFunction(function_name);
++    CHECK(fn);
++    fn->set_extension(extension);
++    fn->set_source_context_type(context_type);
++    fn->SetArgs(base::test::ParseJsonList(args_json));
++    if (worker_id) {
++      fn->set_worker_id(*worker_id);
++      fn->set_source_process_id(worker_id->render_process_id.GetUnsafeValue());
++    } else if (rfh) {
++      fn->SetRenderFrameHost(rfh);
++      fn->set_source_process_id(rfh->GetProcess()->GetDeprecatedID());
++    }
++    fn->SetDispatcher(dispatcher.AsWeakPtr());
++    fn->set_has_callback(true);
++    base::test::TestFuture<ExtensionFunction::ResponseType, base::ListValue,
++                           const std::string&, mojom::ExtraResponseDataPtr>
++        future;
++    fn->set_response_callback(future.GetCallback());
++    fn->RunWithValidation().Execute();
++    return std::get<0>(future.Take());
++  }
++
++  TestingProfile* profile() { return profile_.get(); }
++  const Extension* authorized_ext() const { return authorized_ext_.get(); }
++  content::RenderFrameHost* frame() {
++    return web_contents_->GetPrimaryMainFrame();
++  }
++  content::MockRenderProcessHost* rph() {
++    return static_cast<content::MockRenderProcessHost*>(frame()->GetProcess());
++  }
++
++ private:
++  content::BrowserTaskEnvironment task_environment_;
++  content::RenderViewHostTestEnabler rvh_enabler_;
++  std::unique_ptr<TestingProfile> profile_;
++  scoped_refptr<const Extension> authorized_ext_;
++  std::unique_ptr<content::WebContents> web_contents_;
++};
++
++// Verifies that `RulesFunction::Run()` rejects calls with a null `extension_`
++// or from non-privileged contexts with `kBadMessage`.
++TEST_F(DeclarativeApiUnitTest, RulesFunctionRejectsNonPrivilegedContexts) {
++  EXPECT_EQ(ExtensionFunction::ResponseType::kBadMessage,
++            RunRulesFunction("events.addRules", nullptr,
++                             mojom::ContextType::kPrivilegedExtension,
++                             kAddContentArgs, frame()));
++  for (mojom::ContextType ctx :
++       {mojom::ContextType::kContentScript, mojom::ContextType::kUserScript,
++        mojom::ContextType::kUnprivilegedExtension,
++        mojom::ContextType::kOffscreenExtension}) {
++    EXPECT_EQ(ExtensionFunction::ResponseType::kBadMessage,
++              RunRulesFunction("events.addRules", authorized_ext(), ctx,
++                               kAddContentArgs, frame()));
++  }
++}
++
++// Verifies that `RulesFunction::Run()` rejects malformed schema arguments,
++// unknown or listener-only event names, negative or mismatched
++// `web_view_instance_id` values, missing `webview` permission, and frameless or
++// Service Worker `<webview>` calls with `kBadMessage` without creating a
++// `<webview>` rules registry.
++TEST_F(DeclarativeApiUnitTest,
++       RulesFunctionRejectsMalformedEventAndWebViewParams) {
++  scoped_refptr<const Extension> webview_app =
++      ExtensionBuilder("WebView App", ExtensionBuilder::Type::PLATFORM_APP)
++          .AddAPIPermission("webview")
++          .Build();
++  ExtensionRegistry::Get(profile())->AddEnabled(webview_app);
++
++  constexpr const char* kBadFrameGetArgs[] = {
++      R"([])",
++      R"([123, "not_int"])",
++      R"(["tabs.onUpdated", 0, null])",
++      R"(["declarativeContent.unknownEvent", 0, null])",
++      R"(["declarativeWebRequest.onMessage", 0, null])",
++      R"(["webViewInternal.declarativeWebRequest.onMessage", 1, null])",
++      R"(["webViewInternal.declarativeWebRequest.onRequest", 0, null])",
++      R"(["declarativeWebRequest.onRequest", 1, null])",
++      R"(["declarativeContent.onPageChanged", 1, null])",
++      R"(["declarativeContent.onPageChanged", -1, null])",
++      // Live frame (`rfh != nullptr`), but `authorized_ext()` lacks `kWebView`:
++      R"(["webViewInternal.declarativeWebRequest.onRequest", 1, null])",
++  };
++  for (const char* bad_args : kBadFrameGetArgs) {
++    SCOPED_TRACE(bad_args);
++    const int bad_before = rph()->bad_msg_count();
++    EXPECT_EQ(ExtensionFunction::ResponseType::kBadMessage,
++              RunRulesFunction("events.getRules", authorized_ext(),
++                               mojom::ContextType::kPrivilegedExtension,
++                               bad_args, frame()));
++    EXPECT_EQ(bad_before + 1, rph()->bad_msg_count());
++  }
++
++  // Frameless and Service-Worker `<webview>` calls fail with `kBadMessage` even
++  // when the caller (`webview_app`) holds `APIPermissionID::kWebView`.
++  constexpr char kWebViewGetArgs[] =
++      R"(["webViewInternal.declarativeWebRequest.onRequest", 1, null])";
++  EXPECT_EQ(ExtensionFunction::ResponseType::kBadMessage,
++            RunRulesFunction("events.getRules", webview_app.get(),
++                             mojom::ContextType::kPrivilegedExtension,
++                             kWebViewGetArgs, /*rfh=*/nullptr));
++  EXPECT_EQ(ExtensionFunction::ResponseType::kBadMessage,
++            RunRulesFunction("events.getRules", webview_app.get(),
++                             mojom::ContextType::kPrivilegedExtension,
++                             kWebViewGetArgs, /*rfh=*/nullptr,
++                             WorkerId{webview_app->id(), rph()->GetID(),
++                                      /*version_id=*/1, /*thread_id=*/1}));
++#if BUILDFLAG(ENABLE_GUEST_VIEW)
++  EXPECT_FALSE(RulesRegistryService::Get(profile())->HasRulesRegistryForTesting(
++      WebViewGuest::GetOrGenerateRulesRegistryID(rph()->GetDeprecatedID(), 1),
++      declarative_webrequest_constants::kOnRequest));
++  MenuManagerFactory::GetInstance()->SetTestingFactory(
++      profile(),
++      base::BindRepeating(&MenuManagerFactory::BuildServiceInstanceForTesting));
++  WebViewGuest::CleanUp(profile(), rph()->GetID(), 1);
++#endif
++}
++
++// Verifies that `RulesFunction::Run()` checks target event availability via
++// `ExtensionAPI::IsAvailable()` — returning a normal `kFailed` error (without
++// killing the renderer or recording UMA) when the extension lacks the target
++// API permission or the rules registry is unavailable, and succeeding
++// (recording UMA) when authorized.
++TEST_F(DeclarativeApiUnitTest, RulesFunctionEnforcesEventAvailability) {
++  scoped_refptr<const Extension> unauthorized_ext =
++      ExtensionBuilder("Unauthorized Extension").SetManifestVersion(3).Build();
++  ExtensionRegistry::Get(profile())->AddEnabled(unauthorized_ext);
++  base::HistogramTester histograms;
++
++  // Missing target event permission returns `kFailed` without killing the
++  // renderer or recording UMA.
++  const int bad_before = rph()->bad_msg_count();
++  EXPECT_EQ(ExtensionFunction::ResponseType::kFailed,
++            RunRulesFunction("events.addRules", unauthorized_ext.get(),
++                             mojom::ContextType::kPrivilegedExtension,
++                             kAddContentArgs, frame()));
++  EXPECT_EQ(bad_before, rph()->bad_msg_count());
++  histograms.ExpectTotalCount("Extensions.DeclarativeAPIFunctionCalls", 0);
++
++  // Authorized privileged caller succeeds and records UMA.
++  EXPECT_EQ(ExtensionFunction::ResponseType::kSucceeded,
++            RunRulesFunction("events.addRules", authorized_ext(),
++                             mojom::ContextType::kPrivilegedExtension,
++                             kAddContentArgs, frame()));
++  EXPECT_EQ(ExtensionFunction::ResponseType::kSucceeded,
++            RunRulesFunction("events.getRules", authorized_ext(),
++                             mojom::ContextType::kPrivilegedExtension,
++                             kGetContentArgs, frame()));
++  EXPECT_EQ(ExtensionFunction::ResponseType::kSucceeded,
++            RunRulesFunction("events.removeRules", authorized_ext(),
++                             mojom::ContextType::kPrivilegedExtension,
++                             kRemoveContentArgs, frame()));
++  histograms.ExpectTotalCount("Extensions.DeclarativeAPIFunctionCalls", 3);
++
++  // Unavailable `rules_registry_` (e.g. after `RulesRegistryService` shutdown)
++  // returns `kFailed` rather than killing a well-behaved renderer.
++  RulesRegistryService::Get(profile())->Shutdown();
++  EXPECT_EQ(ExtensionFunction::ResponseType::kFailed,
++            RunRulesFunction("events.getRules", authorized_ext(),
++                             mojom::ContextType::kPrivilegedExtension,
++                             kGetContentArgs, frame()));
++  EXPECT_EQ(bad_before, rph()->bad_msg_count());
++  histograms.ExpectTotalCount("Extensions.DeclarativeAPIFunctionCalls", 3);
++}
++
++}  // namespace extensions
+diff --git a/chrome/browser/extensions/api/declarative/declarative_apitest.cc b/chrome/browser/extensions/api/declarative/declarative_apitest.cc
+index c39388e8217ac387c363e1471ca985679644d77c..d8d999039303f349719ea9c89da5c4b1f41009e9 100644
+--- a/chrome/browser/extensions/api/declarative/declarative_apitest.cc
++++ b/chrome/browser/extensions/api/declarative/declarative_apitest.cc
+@@ -11,23 +11,32 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/test/test_future.h"
++#include "base/test/values_test_util.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/extensions/extension_apitest.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ssl/https_upgrades_util.h"
+ #include "chrome/browser/ui/browser.h"
+ #include "chrome/test/base/ui_test_utils.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/common/content_features.h"
+ #include "content/public/test/browser_test.h"
+ #include "extensions/browser/api/declarative/rules_registry_service.h"
+ #include "extensions/browser/api/declarative_webrequest/webrequest_constants.h"
+ #include "extensions/browser/api/declarative_webrequest/webrequest_rules_registry.h"
++#include "extensions/browser/extension_frame_host.h"
+ #include "extensions/browser/extension_prefs.h"
++#include "extensions/browser/extension_web_contents_observer.h"
+ #include "extensions/browser/rules_registry_ids.h"
++#include "extensions/common/constants.h"
+ #include "extensions/common/extension.h"
++#include "extensions/common/mojom/context_type.mojom.h"
++#include "extensions/common/mojom/frame.mojom.h"
+ #include "extensions/test/extension_test_message_listener.h"
+ #include "extensions/test/test_extension_dir.h"
++#include "third_party/blink/public/mojom/service_worker/service_worker_database.mojom.h"
+ 
+ // This file tests declarativeWebRequest, which is not supported on Android.
+ static_assert(!BUILDFLAG(IS_ANDROID));
+@@ -101,6 +110,49 @@ const char kRedirectToDataNoRules[] =
+     "  chrome.test.sendMessage(\"ready\", function(reply) {})\n"
+     "});\n";
+ 
++struct ApiRequestResult {
++  bool succeeded = false;
++  std::string error;
++};
++
++// Simulates `frame`'s renderer sending a raw `mojom::LocalFrameHost::Request`
++// IPC directly to the browser's `ExtensionFrameHost` (bypassing renderer JS
++// bindings so tests can forge arbitrary `function_name` / `context_type`
++// payloads as a compromised renderer would).
++ApiRequestResult SendApiRequestFromFrame(content::RenderFrameHost* frame,
++                                         const std::string& function_name,
++                                         const std::string& extension_id,
++                                         mojom::ContextType context_type,
++                                         base::ListValue arguments) {
++  auto params = mojom::RequestParams::New();
++  params->name = function_name;
++  params->arguments = std::move(arguments);
++  params->extension_id = extension_id;
++  params->source_url = frame->GetLastCommittedURL();
++  params->context_type = context_type;
++  params->request_id = 1;
++  params->has_callback = true;
++  params->worker_thread_id = kMainThreadId;
++  params->service_worker_version_id =
++      blink::mojom::kInvalidServiceWorkerVersionId;
++
++  auto* web_contents = content::WebContents::FromRenderFrameHost(frame);
++  auto* extension_frame_host =
++      ExtensionWebContentsObserver::GetForWebContents(web_contents)
++          ->extension_frame_host_for_testing();
++  extension_frame_host->receivers_for_testing().SetCurrentTargetFrameForTesting(
++      frame);
++  base::test::TestFuture<bool, base::ListValue, const std::string&,
++                         mojom::ExtraResponseDataPtr>
++      response_future;
++  extension_frame_host->Request(std::move(params),
++                                response_future.GetCallback());
++  extension_frame_host->receivers_for_testing().SetCurrentTargetFrameForTesting(
++      nullptr);
++  auto [success, response_wrapper, error, extra_data] = response_future.Take();
++  return {success, error};
++}
++
+ }  // namespace
+ 
+ class DeclarativeApiTest : public ExtensionApiTest {
+@@ -271,4 +323,92 @@ IN_PROC_BROWSER_TEST_F(DeclarativeApiTest, NoTracesAfterUninstalling) {
+   EXPECT_FALSE(extension_prefs->HasPrefForExtension(extension_id));
+ }
+ 
++// Regression test for crbug.com/574789262: a compromised web renderer that ran
++// an extension's content script must not be able to register
++// `declarativeWebRequest` rules via `events.addRules` (claiming either
++// `kContentScript` or `kPrivilegedExtension`), even when WebRequest proxying is
++// active or the extension holds `declarativeWebRequest`.
++IN_PROC_BROWSER_TEST_F(DeclarativeApiTest,
++                       ContentScriptCannotAccessDeclarativeRules) {
++  ASSERT_TRUE(StartEmbeddedTestServer());
++
++  TestExtensionDir mv3_dir;
++  mv3_dir.WriteManifest(R"({
++    "name": "MV3 Content Script + DNR",
++    "version": "1.0",
++    "manifest_version": 3,
++    "permissions": ["declarativeNetRequest"],
++    "content_scripts": [{
++      "matches": ["<all_urls>"], "js": ["cs.js"], "run_at": "document_start"
++    }]
++  })");
++  mv3_dir.WriteFile(FILE_PATH_LITERAL("cs.js"),
++                    "chrome.test.sendMessage('mv3_cs_ready');");
++
++  TestExtensionDir mv2_dir;
++  mv2_dir.WriteManifest(R"({
++    "name": "MV2 With DeclarativeWebRequest",
++    "version": "1.0",
++    "manifest_version": 2,
++    "permissions": ["declarativeWebRequest", "<all_urls>"],
++    "content_scripts": [{
++      "matches": ["<all_urls>"], "js": ["cs.js"], "run_at": "document_start"
++    }]
++  })");
++  mv2_dir.WriteFile(FILE_PATH_LITERAL("cs.js"),
++                    "chrome.test.sendMessage('mv2_cs_ready');");
++
++  ExtensionTestMessageListener mv3_ready("mv3_cs_ready");
++  ExtensionTestMessageListener mv2_ready("mv2_cs_ready");
++  const Extension* mv3_ext = LoadExtension(mv3_dir.UnpackedPath());
++  const Extension* mv2_ext = LoadExtension(mv2_dir.UnpackedPath());
++  ASSERT_TRUE(mv3_ext);
++  ASSERT_TRUE(mv2_ext);
++
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/title1.html")));
++  ASSERT_TRUE(mv3_ready.WaitUntilSatisfied());
++  ASSERT_TRUE(mv2_ready.WaitUntilSatisfied());
++
++  content::RenderFrameHost* web_frame =
++      GetActiveWebContents()->GetPrimaryMainFrame();
++  constexpr char kHijackRuleArgs[] = R"([
++    "declarativeWebRequest.onRequest", 0, [{
++      "id": "r1",
++      "conditions": [{
++        "instanceType": "declarativeWebRequest.RequestMatcher",
++        "url": {"schemes": ["http"]}
++      }],
++      "actions": [{
++        "instanceType": "declarativeWebRequest.RedirectRequest",
++        "redirectUrl": "data:text/html;charset=utf-8,<title>HIJACKED</title>"
++      }]
++    }]
++  ])";
++
++  for (const Extension* ext : {mv3_ext, mv2_ext}) {
++    SCOPED_TRACE(ext->name());
++    ApiRequestResult cs_res =
++        SendApiRequestFromFrame(web_frame, "events.addRules", ext->id(),
++                                mojom::ContextType::kContentScript,
++                                base::test::ParseJsonList(kHijackRuleArgs));
++    EXPECT_FALSE(cs_res.succeeded);
++    EXPECT_EQ("Access to extension API denied.", cs_res.error);
++
++    ApiRequestResult spoof_res =
++        SendApiRequestFromFrame(web_frame, "events.addRules", ext->id(),
++                                mojom::ContextType::kPrivilegedExtension,
++                                base::test::ParseJsonList(kHijackRuleArgs));
++    EXPECT_FALSE(spoof_res.succeeded);
++    EXPECT_EQ("Invalid context type provided.", spoof_res.error);
++
++    EXPECT_EQ(0u, NumberOfRegisteredRules(ext->id()));
++  }
++
++  profile()->GetDefaultStoragePartition()->FlushNetworkInterfaceForTesting();
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/title2.html")));
++  EXPECT_EQ("Title Of Awesomeness", GetTitle());
++}
++
+ }  // namespace extensions
+diff --git a/chrome/browser/extensions/api/declarative/rules_registry_service_unittest.cc b/chrome/browser/extensions/api/declarative/rules_registry_service_unittest.cc
+index f0f79f4c64debd8c03a4d3296e30db9457315c74..22c975c80536abc9d003e91aef80d74e7ff5a644 100644
+--- a/chrome/browser/extensions/api/declarative/rules_registry_service_unittest.cc
++++ b/chrome/browser/extensions/api/declarative/rules_registry_service_unittest.cc
+@@ -159,10 +159,13 @@ TEST_F(RulesRegistryServiceTest, DefaultRulesRegistryRegistered) {
+         declarative_content_constants::kOnPageChanged));
+     EXPECT_TRUE(registry_service.content_rules_registry());
+ 
+-    // Rules registries for web views should always be created.
++    // Rules registries for web views should always be created for `kOnRequest`,
++    // and rejected for listener-only event names such as `kOnMessage`.
+     const int kWebViewRulesRegistryID = 1;
+     EXPECT_TRUE(registry_service.GetRulesRegistry(
+         kWebViewRulesRegistryID, declarative_webrequest_constants::kOnRequest));
++    EXPECT_FALSE(registry_service.GetRulesRegistry(
++        kWebViewRulesRegistryID, declarative_webrequest_constants::kOnMessage));
+   }
+ }
+ #endif  // !BUILDFLAG(IS_ANDROID)
+diff --git a/chrome/common/extensions/api/common_extension_api_unittest.cc b/chrome/common/extensions/api/common_extension_api_unittest.cc
+index 5b93164ba6f0b5edaafba73f43eca5e0019ea8ca..795a51b3c8940537d2dde4b0dc5033209c068b78 100644
+--- a/chrome/common/extensions/api/common_extension_api_unittest.cc
++++ b/chrome/common/extensions/api/common_extension_api_unittest.cc
+@@ -1016,6 +1016,65 @@ TEST(ExtensionAPITest, NoPermissions) {
+   }
+ }
+ 
++// Tests that the internal `events` namespace and its declarative rule functions
++// are only available to privileged contexts of extensions and platform apps.
++TEST(ExtensionAPITest, EventsRulesAvailabilityByContext) {
++  std::unique_ptr<ExtensionAPI> extension_api(
++      ExtensionAPI::CreateWithDefaultConfiguration());
++
++  scoped_refptr<const Extension> extension =
++      ExtensionBuilder("Extension").SetManifestVersion(3).Build();
++  scoped_refptr<const Extension> platform_app =
++      ExtensionBuilder("Platform App", ExtensionBuilder::Type::PLATFORM_APP)
++          .Build();
++  scoped_refptr<const Extension> hosted_app =
++      ExtensionBuilder()
++          .SetManifest(
++              base::DictValue()
++                  .Set("name", "Hosted App")
++                  .Set("version", "1.0")
++                  .Set("manifest_version", 2)
++                  .Set("app",
++                       base::DictValue().Set(
++                           "launch", base::DictValue().Set(
++                                         "web_url", "https://example.com/"))))
++          .Build();
++  ASSERT_TRUE(hosted_app->is_hosted_app());
++
++  struct {
++    raw_ptr<const Extension> ext;
++    mojom::ContextType context;
++    const char* url;
++    bool expected_available;
++  } const kCases[] = {
++      {extension.get(), mojom::ContextType::kPrivilegedExtension, "", true},
++      {platform_app.get(), mojom::ContextType::kPrivilegedExtension, "", true},
++      {extension.get(), mojom::ContextType::kContentScript, "", false},
++      {extension.get(), mojom::ContextType::kUserScript, "", false},
++      {extension.get(), mojom::ContextType::kUnprivilegedExtension, "", false},
++      {extension.get(), mojom::ContextType::kOffscreenExtension, "", false},
++      {hosted_app.get(), mojom::ContextType::kPrivilegedExtension, "", false},
++      {hosted_app.get(), mojom::ContextType::kPrivilegedWebPage,
++       "https://example.com/", false},
++      {nullptr, mojom::ContextType::kWebPage, "https://example.com/", false},
++      {nullptr, mojom::ContextType::kWebUi, "chrome://extensions/", false},
++      {nullptr, mojom::ContextType::kUntrustedWebUi, "chrome-untrusted://test/",
++       false},
++  };
++
++  for (const char* api : {"events", "events.addRules"}) {
++    for (const auto& tc : kCases) {
++      EXPECT_EQ(tc.expected_available,
++                extension_api
++                    ->IsAvailable(api, tc.ext, tc.context, GURL(tc.url),
++                                  CheckAliasStatus::NOT_ALLOWED,
++                                  kUnspecifiedContextId, TestContextData())
++                    .is_available())
++          << api << " context=" << static_cast<int>(tc.context);
++    }
++  }
++}
++
+ // Tests that permissions that require manifest keys are available when those
+ // keys are present.
+ TEST(ExtensionAPITest, ManifestKeys) {
+diff --git a/extensions/browser/api/declarative/declarative_api.cc b/extensions/browser/api/declarative/declarative_api.cc
+index e98b3955674f5924ae18a567141d80ede7f4696a..6e19aed779d19b4377db96cb960efab95b459402 100644
+--- a/extensions/browser/api/declarative/declarative_api.cc
++++ b/extensions/browser/api/declarative/declarative_api.cc
+@@ -14,22 +14,24 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/metrics/histogram_functions.h"
+-#include "base/strings/string_util.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/values.h"
++#include "components/guest_view/buildflags/buildflags.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/web_contents.h"
+ #include "extensions/browser/api/declarative/rules_registry_service.h"
++#include "extensions/browser/api/declarative_webrequest/webrequest_constants.h"
+ #include "extensions/browser/api/extensions_api_client.h"
+ #include "extensions/browser/extension_system.h"
+ #include "extensions/browser/rules_registry_ids.h"
++#include "extensions/common/api/declarative/declarative_constants.h"
+ #include "extensions/common/api/events.h"
+ #include "extensions/common/extension_api.h"
++#include "extensions/common/mojom/context_type.mojom.h"
+ #include "extensions/common/permissions/permissions_data.h"
+ 
+ #if BUILDFLAG(ENABLE_GUEST_VIEW)
+-#include "extensions/browser/guest_view/web_view/web_view_constants.h"
+ #include "extensions/browser/guest_view/web_view/web_view_guest.h"
+ #endif
+ 
+@@ -43,14 +45,10 @@ namespace extensions {
+ 
+ namespace {
+ 
+-#if BUILDFLAG(ENABLE_GUEST_VIEW)
+-constexpr char kDeclarativeEventPrefix[] = "declarative";
+-#endif
+-
+-constexpr char kDeclarativeContentEventPrefix[] = "declarativeContent.";
+-constexpr char kDeclarativeWebRequestEventPrefix[] = "declarativeWebRequest.";
+-constexpr char kDeclarativeWebRequestWebViewEventPrefix[] =
+-    "webViewInternal.declarativeWebRequest.";
++constexpr char kDeclarativeWebRequestWebViewOnRequestEvent[] =
++    "webViewInternal.declarativeWebRequest.onRequest";
++constexpr char kRulesRegistryNotAvailableError[] =
++    "Internal error: rules registry is not available.";
+ 
+ // The type of Declarative API. To collect more granular metrics, a distinction
+ // is made when the declarative web request API is used from a webview.
+@@ -79,15 +77,15 @@ enum class DeclarativeAPIFunctionType {
+ };
+ 
+ DeclarativeAPIType GetDeclarativeAPIType(const std::string& event_name) {
+-  if (base::StartsWith(event_name, kDeclarativeContentEventPrefix,
+-                       base::CompareCase::SENSITIVE))
++  if (event_name == declarative_content_constants::kOnPageChanged) {
+     return DeclarativeAPIType::kContent;
+-  if (base::StartsWith(event_name, kDeclarativeWebRequestEventPrefix,
+-                       base::CompareCase::SENSITIVE))
++  }
++  if (event_name == declarative_webrequest_constants::kOnRequest) {
+     return DeclarativeAPIType::kWebRequest;
+-  if (base::StartsWith(event_name, kDeclarativeWebRequestWebViewEventPrefix,
+-                       base::CompareCase::SENSITIVE))
++  }
++  if (event_name == kDeclarativeWebRequestWebViewOnRequestEvent) {
+     return DeclarativeAPIType::kWebRequestWebview;
++  }
+   return DeclarativeAPIType::kUnknown;
+ }
+ 
+@@ -142,53 +140,97 @@ RulesFunction::RulesFunction() = default;
+ RulesFunction::~RulesFunction() = default;
+ 
+ ExtensionFunction::ResponseAction RulesFunction::Run() {
+-  EXTENSION_FUNCTION_VALIDATE(CreateParams());
+-  EXTENSION_FUNCTION_VALIDATE(args().size() >= 2);
+-  const auto& event_name_value = args()[0];
+-  const auto& web_view_instance_id_value = args()[1];
+-  EXTENSION_FUNCTION_VALIDATE(event_name_value.is_string());
+-  EXTENSION_FUNCTION_VALIDATE(web_view_instance_id_value.is_int());
+-  std::string event_name = event_name_value.GetString();
+-  int web_view_instance_id = web_view_instance_id_value.GetInt();
++  // Declarative rule functions are restricted to privileged extension contexts.
++  if (!extension_ ||
++      source_context_type() != mojom::ContextType::kPrivilegedExtension) {
++    return RespondNow(BadMessage());
++  }
++
++  // Validate IPC arguments against the generated schema (which also guarantees
++  // `args()[0]` is a string `eventName` and `args()[1]` is an int
++  // `webViewInstanceId`).
++  if (!CreateParams()) {
++    return RespondNow(BadMessage());
++  }
++  const std::string event_name = args()[0].GetString();
++  const int web_view_instance_id = args()[1].GetInt();
++  // `0` indicates a regular extension event; `> 0` is a `<webview>` instance
++  // ID.
++  if (web_view_instance_id < 0) {
++    return RespondNow(BadMessage());
++  }
+ 
+-  EXTENSION_FUNCTION_VALIDATE(extension_);
++  // Only allow the three declarative events that actually support rules.
++  const DeclarativeAPIType api_type = GetDeclarativeAPIType(event_name);
++  if (api_type == DeclarativeAPIType::kUnknown) {
++    return RespondNow(BadMessage());
++  }
++
++  // `<webview>` instance IDs must be paired exclusively with the `<webview>`
++  // declarativeWebRequest event.
++  const bool from_web_view = web_view_instance_id > 0;
++  if (from_web_view != (api_type == DeclarativeAPIType::kWebRequestWebview)) {
++    return RespondNow(BadMessage());
++  }
+ 
+   // <webview> embedders use the declarativeWebRequest API via
+-  // <webview>.onRequest.
+-  if (web_view_instance_id && !extension_->permissions_data()->HasAPIPermission(
+-                                  mojom::APIPermissionID::kWebView)) {
+-    return RespondNow(Error("Missing webview permission"));
++  // <webview>.request.onRequest from an embedder frame (never a service
++  // worker). Unlike `declarativeContent` and `declarativeWebRequest`,
++  // `kWebView` sets `kFlagCannotBeOptional` and `<webview>` bindings are never
++  // instantiated without it, so an uncompromised renderer cannot send
++  // `web_view_instance_id > 0` without `kWebView`.
++  if (from_web_view) {
++#if BUILDFLAG(ENABLE_GUEST_VIEW)
++    if (is_from_service_worker() || render_frame_host() == nullptr ||
++        !extension_->permissions_data()->HasAPIPermission(
++            mojom::APIPermissionID::kWebView)) {
++      return RespondNow(BadMessage());
++    }
++#else
++    return RespondNow(BadMessage());
++#endif
+   }
+ 
+-  RecordUMA(event_name);
++  // Verify the target declarative API (`declarativeContent`,
++  // `declarativeWebRequest`, or `webViewInternal`) is available to this
++  // extension and context. Return `Error` rather than `BadMessage` because
++  // `declarativeContent` and `declarativeWebRequest` can be optional
++  // permissions and `DeclarativeEvent` wrappers do not re-check access on call.
++  Feature::Availability availability =
++      ExtensionAPI::GetSharedInstance()->IsAvailable(
++          event_name, extension_.get(), source_context_type(), source_url(),
++          CheckAliasStatus::ALLOWED, context_id(), *GetContextData());
++  if (!availability.is_available()) {
++    return RespondNow(Error(availability.message()));
++  }
+ 
+   // If we are not operating on a particular <webview>, then the key is 0.
+   int rules_registry_id = rules_registry_ids::kDefaultRulesRegistryID;
++  std::string registry_event_name = event_name;
+ 
+ #if BUILDFLAG(ENABLE_GUEST_VIEW)
+-  bool from_web_view = web_view_instance_id != 0;
+   if (from_web_view) {
+-    // Sample event names:
+-    // webViewInternal.declarativeWebRequest.onRequest.
+-    // webViewInternal.declarativeWebRequest.onMessage.
+-    // The "webViewInternal." prefix is removed from the event name.
+-    std::size_t found = event_name.find(kDeclarativeEventPrefix);
+-    EXTENSION_FUNCTION_VALIDATE(found != std::string::npos);
+-    event_name = event_name.substr(found);
+-
++    registry_event_name = declarative_webrequest_constants::kOnRequest;
+     rules_registry_id = WebViewGuest::GetOrGenerateRulesRegistryID(
+         source_process_id(), web_view_instance_id);
+   }
+ #endif
+ 
+-  // The following call will return a NULL pointer for apps_shell, but should
+-  // never be called there anyways.
+-  rules_registry_ = RulesRegistryService::Get(browser_context())->
+-      GetRulesRegistry(rules_registry_id, event_name);
+-  DCHECK(rules_registry_.get());
+-  // Raw access to this function is not available to extensions, therefore
+-  // there should never be a request for a nonexisting rules registry.
+-  EXTENSION_FUNCTION_VALIDATE(rules_registry_.get());
++  RulesRegistryService* rules_registry_service =
++      RulesRegistryService::Get(browser_context());
++  rules_registry_ = rules_registry_service
++                        ? rules_registry_service->GetRulesRegistry(
++                              rules_registry_id, registry_event_name)
++                        : nullptr;
++  // `rules_registry_` is only null on an invalid `source_process_id()`, during
++  // `RulesRegistryService` shutdown, or in embedders without a
++  // `ContentRulesRegistry`. None of these indicate a misbehaving renderer, so
++  // return a normal error rather than `BadMessage()`.
++  if (!rules_registry_) {
++    return RespondNow(Error(kRulesRegistryNotAvailableError));
++  }
++
++  RecordUMA(event_name);
+ 
+   return RespondNow(RunInternal());
+ }
+diff --git a/extensions/browser/api/declarative/rules_registry_service.cc b/extensions/browser/api/declarative/rules_registry_service.cc
+index 66b4511ace76dbc32d41959cf16a2325b8737f6c..058dbd2a87786c3f087af4d49323943911426623 100644
+--- a/extensions/browser/api/declarative/rules_registry_service.cc
++++ b/extensions/browser/api/declarative/rules_registry_service.cc
+@@ -99,7 +99,9 @@ scoped_refptr<RulesRegistry> RulesRegistryService::GetRulesRegistry(
+   }
+ 
+   // Only web request rules registries are created for webviews.
+-  DCHECK_EQ(declarative_webrequest_constants::kOnRequest, event_name);
++  if (event_name != declarative_webrequest_constants::kOnRequest) {
++    return nullptr;
++  }
+ 
+   scoped_refptr<RulesRegistry> registry = RegisterWebRequestRulesRegistry(
+       rules_registry_id, RulesCacheDelegate::Type::kEphemeral);
+diff --git a/extensions/common/api/_api_features.json b/extensions/common/api/_api_features.json
+index 5f574bfafafb6dffd1849337073fc4d8676d955d..3d029b1bf7065c12c4bf3dbda9009504d206f26b 100644
+--- a/extensions/common/api/_api_features.json
++++ b/extensions/common/api/_api_features.json
+@@ -201,8 +201,7 @@
+     "internal": true,
+     "channel": "stable",
+     "extension_types": ["platform_app", "extension"],
+-    "contexts": "all",
+-    "matches": ["<all_urls>"]
++    "contexts": ["privileged_extension"]
+   },
+   "feedbackPrivate": [
+     {

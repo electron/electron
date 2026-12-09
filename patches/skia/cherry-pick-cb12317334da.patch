@@ -1,0 +1,819 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julia Lavrova <jlavrova@google.com>
+Date: Fri, 27 Nov 2026 03:03:11 +0000
+Subject: [M156] [graphite] Stamp glyph atlas tokens after toKey
+
+Squashed cherry-pick of two changes.
+
+Original change's description:
+> [graphite] Stamp glyph atlas tokens after toKey
+>
+> Device::drawAtlasSubRun populated glyph atlas plots and stamped their
+> use tokens before Device::drawGeometry extracted paint keys. When
+> shading.toKey replayed a nested SkPictureShader into a scratch device
+> and flushed the shared Recorder, outer glyph plots already carried an
+> expired token and were evicted before the outer draw recorded.
+>
+> Defer GlyphData::regenerateAtlas until after shading.toKey inside
+> Device::drawGeometry, include SubRun draws in the pre-draw tracked
+> device flush, and retry once after flushTrackedDevices (guarded by
+> DrawList::kMaxRenderSteps) when shading.toKey fills every plot under
+> the current token. Also stage scratch-device read dependencies on
+> DrawContext until the consuming draw records so mid-draw flushes or
+> early returns do not orphan pending read counts.
+>
+> Without the fix, DrawAtlasGlyphTokenLifetime fails with 14 pixel
+> assertions across all 4 sub-cases when picture-shader glyphs evict
+> outer glyph plots.
+>
+> Tested:
+> - Linux x86_64, Debug, Clang 22.1.0, Graphite Vulkan (Mesa Lavapipe):
+>   dm --config grvk (80 tests, including DrawAtlasGlyphTokenLifetime)
+> - Trybot (Ubuntu 24.04 x86_64, Intel Iris Xe, Debug ASAN Vulkan,
+>   1147 vkddl tasks):
+>   Test-Ubuntu24.04-Clang-NUC11TZi5-GPU-IntelIrisXe-x86_64-Debug-All-DDL3_ASAN_Vulkan
+> - Trybot (macOS 14 arm64, Apple M1, Release Graphite Dawn Metal,
+>   1073 GMs/SKPs + 535 tests):
+>   Test-Mac14-Clang-MacMini9.1-GPU-AppleM1-arm64-Release-All-Graphite_Dawn_Metal
+> - Trybot (macOS 14 arm64, Apple M1, Debug Graphite Native Metal,
+>   1073 GMs/SKPs + 534 tests):
+>   Test-Mac14-Clang-MacMini9.1-GPU-AppleM1-arm64-Debug-All-Graphite_Native_Metal
+> - Trybot (macOS 14 arm64, Apple M1, Debug ASAN Graphite Dawn Metal,
+>   1073 GMs/SKPs + 535 tests):
+>   Test-Mac14-Clang-MacMini9.1-GPU-AppleM1-arm64-Debug-All-ASAN_Graphite_Dawn_Metal
+> - Canary-Chromium (https://crrev.com/c/8849304/2): 42/50 CQ builders
+>   green, including Mac/Linux/Win/Android Graphite GPU suites (8
+>   unrelated infra/Ganesh failures)
+> Not tested: Windows Dawn D3D11/D3D12, Android Dawn Vulkan
+>
+> Bug: chromium:586074490
+> Assisted-by: Gemini 4 Carbon (High)
+> Change-Id: I7aaec148e55022da8728de5c3eaea82bf4b7f365
+> Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1433436
+> Reviewed-by: Nathan Sanchez <nathanasanchez@google.com>
+> Commit-Queue: Julia Lavrova <jlavrova@google.com>
+
+Original change's description:
+> [graphite] Skip readPixels on Protected in test
+>
+> DrawCoverageMaskClippedOutDropsScratchRead called canvas->readPixels()
+> without checking context->supportsProtectedContent(), which fails on
+> Protected Vulkan surfaces because asyncRescaleAndReadPixels rejects
+> protected images.
+>
+> Snap the Recorder and assert a non-null Recording on Protected
+> contexts instead, keeping flushTrackedDevices() and ~DrawContext()'s
+> pending-scratch-read check active while skipping only CPU readback.
+>
+> Without the fix, DrawCoverageMaskClippedOutDropsScratchRead fails on
+> Android_Graphite_Native_Vulkan_Protected Debug builders at readPixels.
+>
+> Tested:
+> - Linux x86_64, Debug, Clang 22.1.0, Graphite Vulkan (Mesa Lavapipe):
+>   dm --config grvk --src tests --match DrawAtlasGlyphTokenLifetime
+>   DrawAtlasGlyphRetryKeepsDrawnClips
+>   DrawCoverageMaskClippedOutDropsScratchRead (3/3 tests passed)
+> Not tested: Android GalaxyS24 Protected Vulkan (trybot queued after upload)
+>
+> Bug: chromium:586074490
+> Assisted-by: Gemini 4 Carbon (High)
+> Change-Id: Iabd1d16205b857dbf884c18c6cbcf82c623138a1
+> Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1438138
+> Commit-Queue: Julia Lavrova <jlavrova@google.com>
+> Reviewed-by: Nathan Sanchez <nathanasanchez@google.com>
+
+(cherry picked from commit f82f3efc046166dad911d4cfaf8dd16adddbe155)
+(cherry picked from commit 1870879b69e0032803778de77e33f6e98b32298e)
+
+Bug: chromium:586074490
+Fixed: 590348047
+Change-Id: I4b27915168ae21247b5fba1125bade88e42863d5
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1440541
+Reviewed-by: Nathan Sanchez <nathanasanchez@google.com>
+Commit-Queue: Julia Lavrova <jlavrova@google.com>
+
+Electron backport notes (44-x-y): cherry-picked from https://skia-review.googlesource.com/c/skia/+/1440541
+(a merge of the fix listed as https://skia-review.googlesource.com/c/skia/+/1433436)
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8854539
+  https://skia-review.googlesource.com/c/skia/+/1433436
+  https://skia-review.googlesource.com/c/skia/+/1442096
+  https://skia-review.googlesource.com/c/skia/+/1442116
+
+Electron adaptation notes (44-x-y): Picked the M156 merge (1440541; a
+squash of 1433436 + the 1438138 test follow-up 'Skip readPixels on
+Protected in test'). src/gpu/graphite/Device.cpp: on this branch
+GlyphData::regenerateAtlas() takes two extra arguments (MaskFormat
+maskFormat, int srcPadding), so the two regenerateAtlas() calls in the
+new SubRun branch of drawGeometry() pass subRun->maskFormat() and
+subRun->glyphSrcPadding() (as the pre-existing drawAtlasSubRun() loop
+did); a local 'const AtlasSubRun* subRun' was introduced for that. The
+SubRunData constructor on this branch takes a trailing
+sktext::gpu::RendererData argument, so the rewritten drawAtlasSubRun()
+loop passes 'rendererData' through as before. Everything else
+(notifyInUse staging, ScopedScratchReadCleanup,
+commitScratchReadDependencies, DrawContext/Geometry/SubRunData changes,
+new test) applied verbatim.
+
+diff --git a/gn/tests.gni b/gn/tests.gni
+index 647c3142ff1d55694c338ed85dbf7e2ffe22fb08..1d11237e82b6b82e45fe52546028bd89ca7d33ae 100644
+--- a/gn/tests.gni
++++ b/gn/tests.gni
+@@ -305,6 +305,7 @@ graphite_tests_sources = [
+   "$_tests/graphite/ComputeTest.cpp",
+   "$_tests/graphite/DeviceTest.cpp",
+   "$_tests/graphite/DrawAtlasTest.cpp",
++  "$_tests/graphite/GlyphAtlasTokenTest.cpp",
+   "$_tests/graphite/GraphiteContextRecorderTest.cpp",
+   "$_tests/graphite/GraphitePromiseImageTest.cpp",
+   "$_tests/graphite/GraphiteResourceCacheTest.cpp",
+diff --git a/src/gpu/graphite/Device.cpp b/src/gpu/graphite/Device.cpp
+index 5f7753770c89eecea06bcb7dbd088509c8ebcadb..67a24ca231b3dc65c3cf7a00600020749a93b857 100644
+--- a/src/gpu/graphite/Device.cpp
++++ b/src/gpu/graphite/Device.cpp
+@@ -565,15 +565,15 @@ void Device::setImmutable() {
+ bool Device::notifyInUse(Recorder* recorder, DrawContext* drawContext) {
+     if (this->isScratchDevice()) {
+         if (fLastTask) {
+-            // Increment the pending read count for the device's target
+-            recorder->priv().addPendingRead(fDC->target().proxy());
+             if (drawContext) {
+-                // Add a reference to the device's drawTask to `drawContext` if that's provided.
+-                drawContext->recordDependency(fLastTask);
++                // Defer the pending read count and DrawTask dependency until drawContext records
++                // the draw so mid-draw flushes or aborted draws cannot orphan the read count
++                drawContext->stageScratchReadDependency(fDC->target().refProxy(), fLastTask);
+             } else {
+                 // If there's no `drawContext` this notify represents a copy, so for now append the
+                 // task to the root task list since that is where the subsequent copy task will go
+                 // as well.
++                recorder->priv().addPendingRead(fDC->target().proxy());
+                 recorder->priv().add(fLastTask);
+             }
+         } else {
+@@ -1469,8 +1469,6 @@ void Device::drawAtlasSubRun(const sktext::gpu::AtlasSubRun* subRun,
+                                                          subRun->maskFormat());
+     }
+ 
+-    auto& glyphData = subRun->glyphVector().accessBackendData<GlyphData>();
+-
+     auto [bounds, maskToDevice] =
+             subRun->vertexFiller().boundsAndDeviceMatrix(
+                     localToDevice, drawOrigin,
+@@ -1480,36 +1478,42 @@ void Device::drawAtlasSubRun(const sktext::gpu::AtlasSubRun* subRun,
+         return;
+     }
+ 
++    // This loop must not call glyphData.regenerateAtlas() itself. regenerateAtlas() uploads glyphs
++    // into atlas plots and stamps each plot with the current flush token ("in use until this
++    // flush"). drawGeometry() runs shading.toKey(), which may replay a nested SkPictureShader or a
++    // dynamic image into a scratch device and flush the shared Recorder. That flush advances the
++    // token, so plots stamped before toKey() look free and can be evicted and overwritten before
++    // our draw records: the glyphs then sample other glyphs' pixels (crbug/586074490).
++    //
++    // So drawGeometry() calls regenerateAtlas() after toKey() and reports how many glyphs it
++    // placed through `glyphsDrawn`. Here we only walk the run: each pass starts at
++    // `subRunCursor`, and SubRunData gets glyphCount=0 as a placeholder that drawGeometry()
++    // replaces via setGlyphCount()
+     for (int subRunCursor = 0; subRunCursor < subRunEnd;) {
+-        // For the remainder of the run, add any atlas uploads to the Recorder's TextAtlasManager
+-        auto [ok, glyphsRegenerated] = glyphData.regenerateAtlas(subRunCursor,
+-                                                                 subRunEnd,
+-                                                                 subRun->glyphVector(),
+-                                                                 subRun->maskFormat(),
+-                                                                 subRun->glyphSrcPadding(),
+-                                                                 this->recorder());
+-
+-        // There was a problem allocating the glyph in the atlas. Bail.
+-        if (!ok) {
++        int glyphsDrawn = 0;
++        this->drawGeometry(localToDevice,
++                           Geometry(SubRunData(subRun,
++                                               subRunStorage,
++                                               bounds,
++                                               SkM44{maskToDevice},
++                                               subRunCursor,
++                                               /*glyphCount=*/0,
++                                               SkPaintPriv::ComputeLuminanceColor(paint),
++                                               useGammaCorrectDistanceTable,
++                                               this->surfaceProps().pixelGeometry(),
++                                               fRecorder,
++                                               rendererData)),
++                           paintParams,
++                           DefaultFillStyle(),
++                           &glyphsDrawn);
++        if (glyphsDrawn == 0) {
++            // Clipped out, dropped by drawGeometry, or glyph too large for an empty atlas.
++            // drawGeometry() already flushed and retried once, so 0 means no progress is
++            // possible; the old loop kept retrying on 0 here
+             return;
+         }
+-        if (glyphsRegenerated) {
+-            this->drawGeometry(localToDevice,
+-                               Geometry(SubRunData(subRun,
+-                                                   subRunStorage,
+-                                                   bounds,
+-                                                   SkM44{maskToDevice},
+-                                                   subRunCursor,
+-                                                   glyphsRegenerated,
+-                                                   SkPaintPriv::ComputeLuminanceColor(paint),
+-                                                   useGammaCorrectDistanceTable,
+-                                                   this->surfaceProps().pixelGeometry(),
+-                                                   fRecorder,
+-                                                   rendererData)),
+-                               paintParams,
+-                               DefaultFillStyle());
+-        }
+-        subRunCursor += glyphsRegenerated;
++        // Each pass draws >= 1 glyph, so the loop terminates
++        subRunCursor += glyphsDrawn;
+ 
+         if (subRunCursor < subRunEnd) {
+             // Flush if not all the glyphs are handled because the atlas is out of space.
+@@ -1568,8 +1572,20 @@ void Device::drawGeometryWithPathEffect(const Transform& localToDevice,
+ void Device::drawGeometry(const Transform& localToDevice,
+                           Geometry&& geometry,
+                           const PaintParams& paint,
+-                          SkStrokeRec style) {
++                          SkStrokeRec style,
++                          int* subRunGlyphsDrawn) {
+     ASSERT_SINGLE_OWNER
++    if (subRunGlyphsDrawn) {
++        *subRunGlyphsDrawn = 0;
++    }
++
++    // shading.toKey() and drawCoverageMask() (before calling here) stage scratch-device reads on
++    // fDC. Drop them on any early return so a later draw does not commit them and render scratch
++    // content for this dropped draw. Keep this at function entry to cover every return below
++    struct ScopedScratchReadCleanup {
++        DrawContext* fDC;
++        ~ScopedScratchReadCleanup() { fDC->discardScratchReadDependencies(); }
++    } cleanupScratchReads{fDC.get()};
+ 
+     if (!localToDevice.valid()) {
+         // If the transform is not invertible or not finite then drawing isn't well defined.
+@@ -1806,6 +1822,51 @@ void Device::drawGeometry(const Transform& localToDevice,
+         geometry.setCoverageMaskShape(*atlasMask);
+         styleType = SkStrokeRec::kFill_Style;
+         fAtlasedPathCount++;
++    } else if (geometry.isSubRun()) {
++        // Glyph SubRuns get their own branch, like the path atlas branch above: their atlas
++        // entries are created here, not by the caller. Uploading glyphs stamps each atlas plot
++        // with the current flush token. Every flush this draw can trigger (needsFlush above,
++        // shading.toKey() replaying a picture shader) is already behind us, and nothing between
++        // here and recordDraw() below flushes, so the stamped plots stay valid until the draw
++        // is recorded (crbug/586074490)
++        const SubRunData& subRunData = geometry.subRunData();
++        const sktext::gpu::AtlasSubRun* subRun = subRunData.subRun();
++        sktext::gpu::GlyphVector& glyphVector = subRun->glyphVector();
++        auto& glyphData = glyphVector.accessBackendData<GlyphData>();
++        const int begin = subRunData.startGlyphIndex();
++        const int end = subRun->glyphCount();
++        // First attempt: place as many glyphs from `begin` as fit in the atlas right now.
++        // Returns ok=false on allocation failure, otherwise how many glyphs it placed
++        auto [ok, glyphsRegenerated] = glyphData.regenerateAtlas(begin,
++                                                                 end,
++                                                                 glyphVector,
++                                                                 subRun->maskFormat(),
++                                                                 subRun->glyphSrcPadding(),
++                                                                 fRecorder);
++        if (ok && glyphsRegenerated == 0) {
++            // 0 placed: toKey() (e.g. SkPictureShader replay) or sibling Devices hold every plot.
++            // Flush all Devices (plots are Recorder-wide) and retry once; 0 again means the glyph
++            // cannot fit even an empty atlas. No clip-count check: needsFlushBeforeDraw() reserved
++            // room for this draw and its clips at their real step counts; a flush only frees room
++            fRecorder->priv().flushTrackedDevices(
++                    SK_DUMP_TASKS_CODE("Device::drawGeometry Glyph Atlas Flush"));
++            std::tie(ok, glyphsRegenerated) = glyphData.regenerateAtlas(begin,
++                                                                        end,
++                                                                        glyphVector,
++                                                                        subRun->maskFormat(),
++                                                                        subRun->glyphSrcPadding(),
++                                                                        fRecorder);
++        }
++        // Bail if atlas allocation failed or the next glyph exceeds even an empty plot
++        if (!ok || glyphsRegenerated == 0) {
++            return;
++        }
++        // Record only the glyphs that got atlas entries; drawAtlasSubRun() draws the rest of the
++        // run in its next pass, starting right after them
++        geometry.setGlyphCount(glyphsRegenerated);
++        // drawAtlasSubRun(), the only SubRun caller, always passes the out-param
++        SkASSERT(subRunGlyphsDrawn);
++        *subRunGlyphsDrawn = glyphsRegenerated;
+     }
+ 
+ #if defined(SK_DEBUG)
+@@ -1901,6 +1962,12 @@ void Device::drawGeometry(const Transform& localToDevice,
+         fDC->recordDraw(renderer, localToDevice, geometry, clip, order, paintID, dstUsage,
+                         scopedDrawBuilder.gatherer(), /*stroke=*/nullptr, clipLayer);
+     }
++    // shading.toKey() and drawCoverageMask() only staged their scratch-device reads (see
++    // DrawContext::stageScratchReadDependency()). Commit them now, after recordDraw(): any glyph
++    // or path atlas flush during this draw has already closed the previous DrawTask, so the reads
++    // and producer tasks attach to the DrawTask that actually contains this draw. Committing
++    // earlier would hand them to a task that a mid-draw flush finalizes without this draw
++    fDC->commitScratchReadDependencies(fRecorder);
+ 
+     if (!useDrawListLayer) {
+         fColorDepthBoundsManager->recordDraw(clip.drawBounds(), order.paintOrder());
+diff --git a/src/gpu/graphite/Device.h b/src/gpu/graphite/Device.h
+index f149d18168fc0113452c959437cc2e26455d3cba..85b4c2664e0feaa04ce7332d4eeee49ff01a18b5 100644
+--- a/src/gpu/graphite/Device.h
++++ b/src/gpu/graphite/Device.h
+@@ -290,10 +290,14 @@ private:
+     // depth-based clipping automatically based on the current clip stack state.
+     //
+     // All overridden SkDevice::draw() functions should bottom-out with calls to drawGeometry().
++
++    // For SubRun geometry, populates glyph atlas entries after paint key extraction and writes the
++    // number of recorded glyphs to subRunGlyphsDrawn (0 if clipped out, dropped, or unable to fit)
+     void drawGeometry(const Transform&,
+                       Geometry&&,
+                       const PaintParams&,
+-                      SkStrokeRec);
++                      SkStrokeRec,
++                      int* subRunGlyphsDrawn = nullptr);
+ 
+     // Like drawGeometry() but is Shape-only, depth-only, fill-only, and lets the ClipStack define
+     // the transform, clip, and DrawOrder (although Device still tracks stencil buffer usage).
+diff --git a/src/gpu/graphite/DrawContext.cpp b/src/gpu/graphite/DrawContext.cpp
+index c4653a6ad08b39c818f15bf183b5e89bedc4e924..d418b8cf956dd063ea40e151be42e940e6db0b17 100644
+--- a/src/gpu/graphite/DrawContext.cpp
++++ b/src/gpu/graphite/DrawContext.cpp
+@@ -108,7 +108,7 @@ DrawContext::DrawContext(const Caps* caps,
+     // that the DC manages.
+ }
+ 
+-DrawContext::~DrawContext() = default;
++DrawContext::~DrawContext() { SkASSERT(fPendingScratchReads.empty()); }
+ 
+ void DrawContext::clear(const SkColor4f& clearColor) {
+     this->resetForClearOrDiscard();
+@@ -203,6 +203,27 @@ void DrawContext::recordDependency(sk_sp<Task> task) {
+     fCurrentDrawTask->addTask(std::move(task));
+ }
+ 
++void DrawContext::stageScratchReadDependency(sk_sp<TextureProxy> proxy, sk_sp<Task> task) {
++    SkASSERT(proxy);
++    SkASSERT(task);
++    fPendingScratchReads.push_back({std::move(proxy), std::move(task)});
++}
++
++void DrawContext::commitScratchReadDependencies(Recorder* recorder) {
++    if (fPendingScratchReads.empty()) {
++        return;
++    }
++    SkASSERT(recorder);
++    // Callers commit only after recording a draw, guaranteeing the next flush() snaps a
++    // DrawPass that balances each addPendingRead()
++    SkASSERT(this->modifiesTarget());
++    for (ScratchReadDependency& dep : fPendingScratchReads) {
++        recorder->priv().addPendingRead(dep.proxy.get());
++        this->recordDependency(std::move(dep.task));
++    }
++    fPendingScratchReads.clear();
++}
++
+ PathAtlas* DrawContext::getComputePathAtlas(Recorder* recorder) {
+     if (!fComputePathAtlas) {
+         fComputePathAtlas = recorder->priv().atlasProvider()->createComputePathAtlas(recorder);
+diff --git a/src/gpu/graphite/DrawContext.h b/src/gpu/graphite/DrawContext.h
+index f7f78454ce27edd4e2aba90189b8e2750fa4fb9a..f4f6177e573c6c9e2a4738b3c626e8bbf1363a71 100644
+--- a/src/gpu/graphite/DrawContext.h
++++ b/src/gpu/graphite/DrawContext.h
+@@ -12,6 +12,7 @@
+ #include "include/core/SkImageInfo.h"
+ #include "include/core/SkRefCnt.h"
+ #include "include/core/SkSurfaceProps.h"
++#include "include/private/SkTArray.h"
+ #include "src/gpu/graphite/DrawListBase.h"
+ #include "src/gpu/graphite/PaintParams.h"
+ #include "src/gpu/graphite/ResourceTypes.h"
+@@ -94,6 +95,26 @@ public:
+     // executed as part of the next flush().
+     void recordDependency(sk_sp<Task>);
+ 
++    // Scratch-read staging. While building a draw's paint key, Device::drawGeometry() may render
++    // a nested picture or image into a scratch device and then sample it. That needs two things:
++    // a pending read on the scratch proxy (Recorder::addPendingRead(), balanced when the
++    // DrawPass that samples it executes) and the producer task as a dependency of the consuming
++    // DrawTask. Doing both immediately breaks when a flush happens between key extraction and
++    // recordDraw() (glyph or path atlas full): the read and task land in a DrawTask that is
++    // finalized without the draw, or stay unbalanced if the draw is dropped. So callers stage
++    // them here, commit after recordDraw(), and discard on early return
++
++    // Remember proxy's pending read and its producer task; registers nothing yet
++    void stageScratchReadDependency(sk_sp<TextureProxy> proxy, sk_sp<Task> task);
++
++    // Call right after the consuming draw is recorded into fPendingDraws: registers every staged
++    // read on recorder and adds its task to fCurrentDrawTask, then clears the staging list
++    void commitScratchReadDependencies(Recorder* recorder);
++
++    // Drop staged reads of a draw that returned before recordDraw(), so the next draw does not
++    // commit them and render scratch content nobody samples
++    void discardScratchReadDependencies() { fPendingScratchReads.clear(); }
++
+     // Returns the transient path atlas that uses compute to accumulate coverage masks for atlas
+     // draws recorded to this SDC. The atlas gets created lazily upon request. Returns nullptr
+     // if compute path generation is not supported.
+@@ -142,6 +163,13 @@ private:
+     std::unique_ptr<DrawListBase> fPendingDraws;
+     std::unique_ptr<UploadList> fPendingUploads;
+ 
++    // Staged by stageScratchReadDependency(); empty between draws (asserted in ~DrawContext)
++    struct ScratchReadDependency {
++        sk_sp<TextureProxy> proxy;
++        sk_sp<Task> task;
++    };
++    skia_private::STArray<2, ScratchReadDependency> fPendingScratchReads;
++
+     // Accumulates atlas coverage masks generated by compute dispatches that are required by one or
+     // more entries in `fPendingDraws`. When pending draws are snapped into a new DrawPass, a
+     // compute dispatch group gets recorded which schedules the accumulated masks to get drawn into
+diff --git a/src/gpu/graphite/geom/Geometry.h b/src/gpu/graphite/geom/Geometry.h
+index fb987e3288cb3449440f2b18c5b28c08717e087a..69159e8b2d81bd4fac221343e3090eedf66d2b56 100644
+--- a/src/gpu/graphite/geom/Geometry.h
++++ b/src/gpu/graphite/geom/Geometry.h
+@@ -115,6 +115,12 @@ public:
+     Shape& shape() { SkASSERT(this->isShape()); return fShape; }
+ 
+     const SubRunData& subRunData() const { SkASSERT(this->isSubRun()); return fSubRunData; }
++    // Device::drawGeometry() places glyphs in the atlas after shading.toKey(), so it learns how
++    // many glyphs this draw covers only then
++    void setGlyphCount(int glyphCount) {
++        SkASSERT(this->isSubRun());
++        fSubRunData.setGlyphCount(glyphCount);
++    }
+     const EdgeAAQuad& edgeAAQuad() const { SkASSERT(this->isEdgeAAQuad()); return fEdgeAAQuad; }
+     const CoverageMaskShape& coverageMaskShape() const {
+         SkASSERT(this->isCoverageMaskShape()); return fCoverageMaskShape;
+diff --git a/src/gpu/graphite/geom/SubRunData.h b/src/gpu/graphite/geom/SubRunData.h
+index dc50ccf01d452cd88140a581bef7b5483bdcdf30..043a13d3327c2d73f3962d7c0392ef82981f63b8 100644
+--- a/src/gpu/graphite/geom/SubRunData.h
++++ b/src/gpu/graphite/geom/SubRunData.h
+@@ -74,6 +74,8 @@ public:
+     const sktext::gpu::AtlasSubRun* subRun() const { return fSubRun; }
+     int startGlyphIndex() const { return fStartGlyphIndex; }
+     int glyphCount() const { return fGlyphCount; }
++    // Set the number of glyphs placed in the atlas after paint key extraction
++    void setGlyphCount(int glyphCount) { fGlyphCount = glyphCount; }
+     SkColor luminanceColor() const { return fLuminanceColor; }
+     bool useGammaCorrectDistanceTable() const { return fUseGammaCorrectDistanceTable; }
+     SkPixelGeometry pixelGeometry() const { return fPixelGeometry; }
+diff --git a/tests/BUILD.bazel b/tests/BUILD.bazel
+index de193077ef51f14e649bd86ecceb16408daf0ff3..41f5beb0f84eeb11f83a46b2c5c6158ddc4c03d7 100644
+--- a/tests/BUILD.bazel
++++ b/tests/BUILD.bazel
+@@ -571,6 +571,7 @@ filegroup(
+         "graphite/crbug_513836996.cpp",
+         "graphite/DeviceTest.cpp",
+         "graphite/DrawAtlasTest.cpp",
++        "graphite/GlyphAtlasTokenTest.cpp",
+         "graphite/GraphiteContextRecorderTest.cpp",
+         "graphite/GraphitePromiseImageTest.cpp",
+         "graphite/GraphiteResourceCacheTest.cpp",
+diff --git a/tests/graphite/GlyphAtlasTokenTest.cpp b/tests/graphite/GlyphAtlasTokenTest.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..023896cae20e7adf0cf72515dfbf00eb88816b6d
+--- /dev/null
++++ b/tests/graphite/GlyphAtlasTokenTest.cpp
+@@ -0,0 +1,338 @@
++/*
++ * Copyright 2026 Google LLC
++ *
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file.
++ */
++
++#include "include/core/SkBitmap.h"
++#include "include/core/SkBlender.h"
++#include "include/core/SkBlurTypes.h"
++#include "include/core/SkCanvas.h"
++#include "include/core/SkClipOp.h"
++#include "include/core/SkColor.h"
++#include "include/core/SkFont.h"
++#include "include/core/SkImageInfo.h"
++#include "include/core/SkMaskFilter.h"
++#include "include/core/SkPaint.h"
++#include "include/core/SkPath.h"
++#include "include/core/SkPathBuilder.h"
++#include "include/core/SkPicture.h"
++#include "include/core/SkPictureRecorder.h"
++#include "include/core/SkPoint.h"
++#include "include/core/SkRect.h"
++#include "include/core/SkShader.h"
++#include "include/core/SkSurface.h"
++#include "include/core/SkTextBlob.h"
++#include "include/core/SkTileMode.h"
++#include "include/core/SkTypeface.h"
++#include "include/effects/SkBlenders.h"
++#include "include/gpu/graphite/Context.h"
++#include "include/gpu/graphite/ContextOptions.h"
++#include "include/gpu/graphite/Recorder.h"
++#include "include/gpu/graphite/Recording.h"
++#include "include/gpu/graphite/Surface.h"
++#include "include/private/SkTo.h"
++#include "include/utils/SkCustomTypeface.h"
++#include "tests/CtsEnforcement.h"
++#include "tests/Test.h"
++
++using namespace skgpu::graphite;
++
++namespace {
++
++constexpr int kOuterGlyphCount = 70;
++constexpr SkGlyphID kFirstOuterGlyph = 1;
++constexpr SkGlyphID kFirstInnerGlyph = kFirstOuterGlyph + kOuterGlyphCount;
++constexpr int kInnerGlyphCount = 140;
++
++// Cap the A8 glyph atlas at its 16-plot minimum (4 pages of 4 256x256 plots) and keep 100px
++// glyphs on the direct mask path so 64 100x100 glyphs deterministically fill all 16 plots
++void set_small_direct_glyph_atlas(ContextOptions* options) {
++    options->fGlyphCacheTextureMaximumBytes = 0;
++    options->fMinDistanceFieldFontSize = 384.f;
++    options->fGlyphsAsPathsFontSize = 384.f;
++}
++
++// Outer glyphs cover the left half of a 1x1 em box; inner glyphs cover the right half with
++// identical [0, -1, 1, 0] bounds so plot eviction swaps which half of the quad is opaque
++sk_sp<SkTypeface> make_split_half_typeface() {
++    SkCustomTypefaceBuilder builder;
++    const SkPath leftHalf = SkPathBuilder()
++                                    .addRect(SkRect::MakeLTRB(0.f, -1.f, 0.4f, 0.f))
++                                    .addRect(SkRect::MakeLTRB(0.96f, -0.04f, 1.f, 0.f))
++                                    .detach();
++    for (int i = 0; i < kOuterGlyphCount; ++i) {
++        builder.setGlyph(SkTo<SkGlyphID>(kFirstOuterGlyph + i), 1.f, leftHalf);
++    }
++
++    const SkPath rightHalf = SkPathBuilder()
++                                     .addRect(SkRect::MakeLTRB(0.6f, -1.f, 1.f, 0.f))
++                                     .addRect(SkRect::MakeLTRB(0.f, -1.f, 0.04f, -0.96f))
++                                     .detach();
++    for (int i = 0; i < kInnerGlyphCount; ++i) {
++        builder.setGlyph(SkTo<SkGlyphID>(kFirstInnerGlyph + i), 1.f, rightHalf);
++    }
++    return builder.detach();
++}
++
++// Record a uniform green picture whose replay draws innerGlyphCount distinct 100x100 A8
++// glyphs into the shared Recorder glyph atlas during paint key extraction
++sk_sp<SkShader> make_glyph_filling_shader(const SkFont& font, int innerGlyphCount) {
++    SkASSERT(innerGlyphCount <= kInnerGlyphCount);
++    SkPictureRecorder picRecorder;
++    SkCanvas* picCanvas = picRecorder.beginRecording(SkRect::MakeWH(128, 128));
++    picCanvas->clear(SK_ColorGREEN);
++
++    SkTextBlobBuilder blobBuilder;
++    const auto& run = blobBuilder.allocRunPosH(font, innerGlyphCount, 110.f);
++    for (int i = 0; i < innerGlyphCount; ++i) {
++        run.glyphs[i] = SkTo<SkGlyphID>(kFirstInnerGlyph + i);
++        run.pos[i] = 0.f;
++    }
++    SkPaint innerPaint;
++    innerPaint.setColor(SK_ColorGREEN);
++    picCanvas->drawTextBlob(blobBuilder.make(), 0.f, 0.f, innerPaint);
++
++    sk_sp<SkPicture> pic = picRecorder.finishRecordingAsPicture();
++    return pic->makeShader(SkTileMode::kRepeat, SkTileMode::kRepeat, SkFilterMode::kNearest);
++}
++
++void assert_outer_glyph_pixels(skiatest::Reporter* reporter,
++                               const SkBitmap& bitmap,
++                               int originX,
++                               int baselineY) {
++    const SkColor left = bitmap.getColor(originX + 20, baselineY - 50);
++    const SkColor right = bitmap.getColor(originX + 80, baselineY - 50);
++    REPORTER_ASSERT(reporter, left == SK_ColorGREEN, "left=0x%08X", left);
++    REPORTER_ASSERT(reporter, right == SK_ColorBLACK, "right=0x%08X", right);
++}
++
++void check_single_outer_glyph(skiatest::Reporter* reporter,
++                              Context* context,
++                              const SkFont& font,
++                              int innerGlyphCount,
++                              sk_sp<SkBlender> blender = nullptr) {
++    auto recorder = context->makeRecorder();
++    REPORTER_ASSERT(reporter, recorder);
++    const SkImageInfo info = SkImageInfo::MakeN32Premul(256, 256);
++    sk_sp<SkSurface> surface = SkSurfaces::RenderTarget(recorder.get(), info);
++    REPORTER_ASSERT(reporter, surface);
++
++    SkCanvas* canvas = surface->getCanvas();
++    canvas->clear(SK_ColorBLACK);
++    if (blender) {
++        SkPaint bgPaint;
++        bgPaint.setColor(SK_ColorBLACK);
++        canvas->drawRect(SkRect::MakeWH(256, 256), bgPaint);
++    }
++
++    SkTextBlobBuilder blobBuilder;
++    const auto& run = blobBuilder.allocRunPosH(font, 1, 0.f);
++    run.glyphs[0] = kFirstOuterGlyph;
++    run.pos[0] = 0.f;
++
++    SkPaint paint;
++    paint.setBlender(std::move(blender));
++    paint.setShader(make_glyph_filling_shader(font, innerGlyphCount));
++    canvas->drawTextBlob(blobBuilder.make(), 10.f, 110.f, paint);
++
++    SkBitmap bitmap;
++    bitmap.allocPixels(info);
++    REPORTER_ASSERT(reporter, surface->readPixels(bitmap, 0, 0));
++    assert_outer_glyph_pixels(reporter, bitmap, 10, 110);
++}
++
++void check_multi_slice_outer_blob(skiatest::Reporter* reporter,
++                                  Context* context,
++                                  const SkFont& font) {
++    auto recorder = context->makeRecorder();
++    REPORTER_ASSERT(reporter, recorder);
++    const SkImageInfo info = SkImageInfo::MakeN32Premul(256, 256);
++    sk_sp<SkSurface> surface = SkSurfaces::RenderTarget(recorder.get(), info);
++    REPORTER_ASSERT(reporter, surface);
++
++    SkTextBlobBuilder blobBuilder;
++    const auto& run = blobBuilder.allocRunPos(font, kOuterGlyphCount);
++    for (int i = 0; i < kOuterGlyphCount; ++i) {
++        run.glyphs[i] = SkTo<SkGlyphID>(kFirstOuterGlyph + i);
++        if (i == 0) {
++            run.points()[i] = {10.f, 110.f};
++        } else if (i == kOuterGlyphCount - 1) {
++            run.points()[i] = {130.f, 110.f};
++        } else {
++            run.points()[i] = {10.f, 240.f};
++        }
++    }
++    sk_sp<SkTextBlob> outerBlob = blobBuilder.make();
++
++    // Draw twice to cover both initial GlyphVector population and cached SubRun reuse
++    for (int pass = 0; pass < 2; ++pass) {
++        skiatest::ReporterContext passCtx(reporter, pass == 0 ? "initial" : "cached");
++        surface->getCanvas()->clear(SK_ColorBLACK);
++
++        SkPaint paint;
++        paint.setShader(make_glyph_filling_shader(font, /*innerGlyphCount=*/80));
++        surface->getCanvas()->drawTextBlob(outerBlob, 0.f, 0.f, paint);
++
++        SkBitmap bitmap;
++        bitmap.allocPixels(info);
++        REPORTER_ASSERT(reporter, surface->readPixels(bitmap, 0, 0));
++        assert_outer_glyph_pixels(reporter, bitmap, 10, 110);
++        assert_outer_glyph_pixels(reporter, bitmap, 130, 110);
++    }
++}
++
++// DrawListLayer charges already-drawn clips their actual render steps, so a glyph draw with more
++// clips than the conservative 4-steps-per-clip budget allows can still reach the atlas retry
++void set_small_glyph_atlas_draw_list_layer(ContextOptions* options) {
++    set_small_direct_glyph_atlas(options);
++    options->fUseDrawListLayer = true;
++}
++
++}  // anonymous namespace
++
++// Verify that atlas-backed text draws preserve their own glyph masks when paint key extraction
++// (such as SkPictureShader replay) flushes or fills the shared Recorder glyph atlas
++DEF_CONDITIONAL_GRAPHITE_TEST_FOR_CONTEXTS(DrawAtlasGlyphTokenLifetime,
++                                           skgpu::IsRenderingContext,
++                                           reporter,
++                                           context,
++                                           testContext,
++                                           /*anonymous options*/,
++                                           set_small_direct_glyph_atlas,
++                                           /*condition=*/true,
++                                           CtsEnforcement::kNextRelease) {
++    if (context->supportsProtectedContent()) {
++        return;
++    }
++
++    SkFont font(make_split_half_typeface(), 100.f);
++    font.setEdging(SkFont::Edging::kAlias);
++
++    {
++        skiatest::ReporterContext subcase(reporter, "evict_mid_toKey");
++        check_single_outer_glyph(reporter, context, font, /*innerGlyphCount=*/80);
++    }
++    {
++        skiatest::ReporterContext subcase(reporter, "atlas_full_current_token");
++        check_single_outer_glyph(reporter, context, font, /*innerGlyphCount=*/64);
++    }
++    {
++        skiatest::ReporterContext subcase(reporter, "atlas_full_after_dst_read_flush");
++        // Use a runtime blender rather than an advanced SkBlendMode so DstUsage::kDstReadRequired
++        // is forced even on backends that advertise hardware advanced blending
++        check_single_outer_glyph(
++                reporter,
++                context,
++                font,
++                /*innerGlyphCount=*/128,
++                SkBlenders::Arithmetic(0.f, 1.f, 1.f, 0.f, /*enforcePremul=*/false));
++    }
++    {
++        skiatest::ReporterContext subcase(reporter, "multi_slice_blob");
++        check_multi_slice_outer_blob(reporter, context, font);
++    }
++}
++
++// Verify that the atlas-full flush-and-retry keeps a glyph draw whose many clips are already
++// drawn: they fit the current DrawList at their actual render steps, so the retry must not
++// apply the conservative 4-steps-per-clip limit that would drop the text
++DEF_CONDITIONAL_GRAPHITE_TEST_FOR_CONTEXTS(DrawAtlasGlyphRetryKeepsDrawnClips,
++                                           skgpu::IsRenderingContext,
++                                           reporter,
++                                           context,
++                                           testContext,
++                                           /*anonymous options*/,
++                                           set_small_glyph_atlas_draw_list_layer,
++                                           /*condition=*/true,
++                                           CtsEnforcement::kNextRelease) {
++    if (context->supportsProtectedContent()) {
++        return;
++    }
++
++    SkFont font(make_split_half_typeface(), 100.f);
++    font.setEdging(SkFont::Edging::kAlias);
++
++    auto recorder = context->makeRecorder();
++    REPORTER_ASSERT(reporter, recorder);
++    const SkImageInfo info = SkImageInfo::MakeN32Premul(256, 256);
++    sk_sp<SkSurface> surface = SkSurfaces::RenderTarget(recorder.get(), info);
++    REPORTER_ASSERT(reporter, surface);
++    SkCanvas* canvas = surface->getCanvas();
++    canvas->clear(SK_ColorBLACK);
++
++    // 1100 clips at 4 steps each exceed DrawList::kMaxRenderSteps (4096). Each hypotenuse
++    // crosses the glyph quad so ClipStack keeps it, and the clips are drawn in batches since a
++    // single draw with all of them fails the conservative check before any is drawn
++    constexpr int kClipCount = 1100;
++    SkPaint black;
++    black.setColor(SK_ColorBLACK);
++    const SkRect clipBatchRect = SkRect::MakeLTRB(5, 5, 250, 250);
++    for (int i = 0; i < kClipCount; ++i) {
++        const SkPath triangle = SkPathBuilder()
++                                        .moveTo(-200.f, -200.f)
++                                        .lineTo(400.f + 0.01f * i, -200.f)
++                                        .lineTo(-200.f, 400.f - 0.01f * i)
++                                        .close()
++                                        .detach();
++        canvas->clipPath(triangle, /*doAntiAlias=*/false);
++        if (i % 500 == 499) {
++            canvas->drawRect(clipBatchRect, black);
++        }
++    }
++    canvas->drawRect(clipBatchRect, black);
++
++    SkTextBlobBuilder blobBuilder;
++    const auto& run = blobBuilder.allocRunPosH(font, 1, 0.f);
++    run.glyphs[0] = kFirstOuterGlyph;
++    run.pos[0] = 0.f;
++    SkPaint paint;
++    paint.setShader(make_glyph_filling_shader(font, /*innerGlyphCount=*/64));
++    canvas->drawTextBlob(blobBuilder.make(), 10.f, 110.f, paint);
++
++    SkBitmap bitmap;
++    bitmap.allocPixels(info);
++    REPORTER_ASSERT(reporter, surface->readPixels(bitmap, 0, 0));
++    assert_outer_glyph_pixels(reporter, bitmap, 10, 110);
++}
++
++// Verify that a mask-filter draw clipped out after drawCoverageMask() staged its scratch-mask read
++// drops that read: a staged read left on the DrawContext would be committed by an unrelated later
++// draw (asserted empty in ~DrawContext; crbug/586074490)
++DEF_GRAPHITE_TEST_FOR_CONTEXTS(DrawCoverageMaskClippedOutDropsScratchRead,
++                               /*filter=*/nullptr,
++                               reporter,
++                               context,
++                               testContext,
++                               CtsEnforcement::kNextRelease) {
++    auto recorder = context->makeRecorder();
++    SkImageInfo info = SkImageInfo::Make(256, 256, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
++    sk_sp<SkSurface> surface = SkSurfaces::RenderTarget(recorder.get(), info);
++    SkCanvas* canvas = surface->getCanvas();
++    canvas->clear(SK_ColorGREEN);
++
++    // A difference clip keeps SkCanvas's conservative bounds at the full device, so the blurred
++    // path reaches the mask filter (a path, not a rect, to avoid the analytic blur), and only
++    // Graphite's ClipStack rejects the coverage mask draw
++    canvas->clipRect(SkRect::MakeLTRB(0, 0, 128, 128), SkClipOp::kDifference);
++    SkPaint blurPaint;
++    blurPaint.setColor(SK_ColorRED);
++    blurPaint.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 4.f));
++    const SkPath triangle =
++            SkPathBuilder().moveTo(30, 30).lineTo(90, 30).lineTo(30, 90).close().detach();
++    canvas->drawPath(triangle, blurPaint);
++
++    if (context->supportsProtectedContent()) {
++        // Protected surfaces disallow CPU readback; snap to flush tracked devices instead
++        std::unique_ptr<Recording> recording = recorder->snap();
++        REPORTER_ASSERT(reporter, recording != nullptr);
++        return;
++    }
++
++    SkBitmap bitmap;
++    bitmap.allocPixels(info);
++    REPORTER_ASSERT(reporter, canvas->readPixels(bitmap, 0, 0));
++    const SkColor inside = bitmap.getColor(45, 45);
++    REPORTER_ASSERT(reporter, inside == SK_ColorGREEN, "got 0x%08X", inside);
++}

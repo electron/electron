@@ -1,0 +1,425 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kevin Ellis <kevers@google.com>
+Date: Thu, 5 Nov 2026 10:17:52 -0800
+Subject: Validate ComputedStyle state during animation keyframe resolution
+
+StyleResolver::ComputeValue() constructs a StyleResolverState, which
+traverses the flat tree and can synchronously trigger slot assignment
+recalculation. If an element becomes unslotted during this traversal, it
+is detached from the flat tree and its ComputedStyle is cleared.
+Previously, StyleResolver::ComputeValue() cached
+element->GetComputedStyle() before constructing StyleResolverState, and
+animation curve helpers assumed GetComputedStyle() and computed values
+remained non-null across the call.
+
+Re-fetch and validate element->GetComputedStyle() after
+StyleResolverState construction in StyleResolver::ComputeValue(), and
+add null and style state checks in CompositorAnimationCurve,
+CompositorAnimationColorCurve, ClipPathPaintDefinition, and
+NativePaintWorkletData to avoid updating or recreating animation curves
+on detached elements or mid-recalc states.
+
+TAG=agy
+
+Bug: 580999992
+Change-Id: I09333d8b8c17f7612bbae76456b39adcf5ad1a9f
+Fixed: 580999992
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8722689
+Reviewed-by: David A <awogbemila@chromium.org>
+Commit-Queue: Kevin Ellis <kevers@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1736632}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8722689
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8753700
+  https://chromium-review.googlesource.com/c/chromium/src/+/8759811
+  https://chromium-review.googlesource.com/c/chromium/src/+/8759831
+
+Electron adaptation notes (44-x-y): This branch predates the keyframe-
+snapshot refactor (crbug.com/41491098: no CompositorAnimationCurve::Upda
+teKeyframeSnapshot/UpdateStyleDependencies/style_dependent_keyframe_indi
+ces_, no NativePaintWorkletData animation_curve_/MaybeSetNeedsKeyframeSn
+apshot/GetAnimationCurve/SetAnimationCurve, no
+compositor_animation_curve_test.cc) and the
+SyncCrossDocumentAnimationTiming work (no
+KeyframeEffect::InvalidateEffectTargetStyle, no cross-document deferral
+guard, no has_random/has_attr ComputeValue overloads). Ported onto the
+branch's code: StyleResolver::ComputeValue (4-arg overload) gets the
+null-element check and re-fetches/validates GetComputedStyle() after
+constructing StyleResolverState;
+CompositorAnimationCurve::PopulateKeyframes gets CHECK(animation) and
+the post-ComputeValue (!computed_value || !GetComputedStyle() ||
+EffectTarget() != element) bail-out;
+CompositorAnimationColorCurve::ValidateColorValue gets the pre/post
+ComputeValue checks;
+ElementAnimations::RecalcCompositedStatusForKeyframeChange gets the
+NativePaintWorkletReasons property checks around the (branch's)
+SetNeedsKeyframeSnapshot calls; NativePaintWorkletData::SetStatus is
+restructured as upstream (always clear animation_ for
+kNotComposited/kNoAnimation, minus the absent SetAnimationCurve);
+Animation::SetOutdated is restructured as upstream, keeping the branch's
+no-timeline synchronous Update (the cross_document_target condition
+depends on the absent SyncCrossDocumentAnimationTiming feature);
+ClipPathPaintDefinition hunks (GetAnimatedShapeFromCSSValue null check,
+ValidateClipPathValue checks, GetAnimationIfCompositable re-check) apply
+as upstream. Upstream's
+BackgroundColorPaintDefinition::GetAnimationIfCompositable re-check
+(candidate still the npw-data animation after keyframe validation) has
+no direct counterpart because the branch's version delegates to
+NativeCssPaintDefinition::GetAnimationForProperty; the equivalent re-
+check (element still has a ComputedStyle, ElementAnimations and still
+contains the animation after AnimationIsValidForPaintWorklets) was added
+there instead. Dropped as code-absent: the UpdateKeyframeSnapshot hunk
+and compositor_animation_curve.h comment, the UpdateStyleDependencies
+hunk, the NativePaintWorkletData
+GetAnimationCurve/MaybeSetNeedsKeyframeSnapshot/SetAnimationCurve hunks,
+and the KeyframeEffect::InvalidateEffectTargetStyle hunk. Tests:
+compositor_animation_curve_test.cc does not exist on the branch and the
+new BackgroundColorPaintDefinitionTest relies on the absent snapshot
+APIs, both dropped; the web test iframe-shadow-dom-keyframe-snapshot-
+crash.html did not exist on the branch and was added as upstream's full
+post-change file.
+
+diff --git a/third_party/blink/renderer/core/animation/animation.cc b/third_party/blink/renderer/core/animation/animation.cc
+index 367dffad248a8415149d9a7c666b91691e70df5f..7f682c37c91af1e596b5a01ccc1fd32ddc65ee80 100644
+--- a/third_party/blink/renderer/core/animation/animation.cc
++++ b/third_party/blink/renderer/core/animation/animation.cc
+@@ -2443,12 +2443,13 @@ void Animation::ClearOutdated() {
+ }
+ 
+ void Animation::SetOutdated() {
+-  if (outdated_)
+-    return;
+-  outdated_ = true;
+-  if (timeline_) {
+-    timeline_->SetOutdatedAnimation(this);
+-  } else {
++  if (!outdated_) {
++    outdated_ = true;
++    if (timeline_) {
++      timeline_->SetOutdatedAnimation(this);
++    }
++  }
++  if (!timeline_) {
+     // Animations without a timeline will not be ticked on a subsequent frame.
+     // Synchronously update so that the animation is not left in an outdated
+     // state, which could trigger a style invalidation post-style and layout,
+diff --git a/third_party/blink/renderer/core/animation/compositor_animation_color_curve.cc b/third_party/blink/renderer/core/animation/compositor_animation_color_curve.cc
+index e36853b4077cb4537bdd48c20a06c1e5a4a32df9..a287a4cdf2758fd7fd5c0cf2f73a847eab811b04 100644
+--- a/third_party/blink/renderer/core/animation/compositor_animation_color_curve.cc
++++ b/third_party/blink/renderer/core/animation/compositor_animation_color_curve.cc
+@@ -42,11 +42,15 @@ bool CompositorAnimationColorCurve::ValidateColorValue(
+       }
+     }
+ 
++    if (!element || !element->GetComputedStyle()) {
++      return false;
++    }
+     const CSSPropertyName property_name =
+         CSSPropertyName(CSSPropertyID::kBackgroundColor);
+     const CSSValue* computed_value =
+         StyleResolver::ComputeValue(element, property_name, *css_value);
+-    return computed_value->IsColorValue();
++    return computed_value && computed_value->IsColorValue() &&
++           element->GetComputedStyle();
+   } else if (interpolation_value) {
+     const InterpolableValue* interpolable_value =
+         interpolation_value->Value().interpolable_value.Get();
+diff --git a/third_party/blink/renderer/core/animation/compositor_animation_curve.cc b/third_party/blink/renderer/core/animation/compositor_animation_curve.cc
+index e2a186d9926ada7de107010f1dc54849aca59ffa..afb3d03ab8e7216eba74078bd1f82bff80d3f5d0 100644
+--- a/third_party/blink/renderer/core/animation/compositor_animation_curve.cc
++++ b/third_party/blink/renderer/core/animation/compositor_animation_curve.cc
+@@ -13,6 +13,7 @@ namespace blink {
+ 
+ bool CompositorAnimationCurve::PopulateKeyframes(Animation* animation,
+                                                  ValueFilter value_filter) {
++  CHECK(animation);
+   const KeyframeEffect* effect = To<KeyframeEffect>(animation->effect());
+   const KeyframeEffectModelBase* model = effect->Model();
+   Element* element = effect->EffectTarget();
+@@ -24,8 +25,14 @@ bool CompositorAnimationCurve::PopulateKeyframes(Animation* animation,
+     if (frame->IsCSSPropertySpecificKeyframe()) {
+       const CSSValue* css_value =
+           To<CSSPropertySpecificKeyframe>(frame.Get())->Value();
+-      const CSSValue* computed_value = StyleResolver::ComputeValue(
+-          effect->EffectTarget(), property_name_, *css_value);
++      // Resolving a keyframe value may trigger a synchronous slot assignment
++      // recalculation that detaches the element from the layout tree.
++      const CSSValue* computed_value =
++          StyleResolver::ComputeValue(element, property_name_, *css_value);
++      if (!computed_value || !element->GetComputedStyle() ||
++          effect->EffectTarget() != element) {
++        return false;
++      }
+       // TODO(crbug.com/41491098): Conditionally store the css_value as well as
+       // the resolved value if style dependent (e.g. contains var substitution).
+       // This allows the snapshot update for the curve to be handled outside of
+diff --git a/third_party/blink/renderer/core/animation/element_animations.cc b/third_party/blink/renderer/core/animation/element_animations.cc
+index 2f6f543bac21e1a64130dd7b58daa39c593e9150..e0e01c2fc5b14fbd1c330d2fcfe03ee50bffd616 100644
+--- a/third_party/blink/renderer/core/animation/element_animations.cc
++++ b/third_party/blink/renderer/core/animation/element_animations.cc
+@@ -109,10 +109,11 @@ void ElementAnimations::RecalcCompositedStatusForKeyframeChange(
+     return;
+   }
+ 
+-  if (background_color_npw_data_) {
++  if (background_color_npw_data_ &&
++      (properties & Animation::kBackgroundColorPaintWorklet)) {
+     background_color_npw_data_->SetNeedsKeyframeSnapshot();
+   }
+-  if (clip_path_npw_data_) {
++  if (clip_path_npw_data_ && (properties & Animation::kClipPathPaintWorklet)) {
+     clip_path_npw_data_->SetNeedsKeyframeSnapshot();
+   }
+ }
+diff --git a/third_party/blink/renderer/core/animation/native_paint_worklet_data.cc b/third_party/blink/renderer/core/animation/native_paint_worklet_data.cc
+index d09efe211fadfed8275c57cf27b68eebf198eca8..395d9a31fc8d4b5acd2e6f6cb444d25eedfa97b9 100644
+--- a/third_party/blink/renderer/core/animation/native_paint_worklet_data.cc
++++ b/third_party/blink/renderer/core/animation/native_paint_worklet_data.cc
+@@ -28,20 +28,17 @@ CalculateStatusFromNativePaintReasons(
+ }  // namespace
+ 
+ bool NativePaintWorkletData::SetStatus(CompositedPaintStatus status) {
+-  if (composited_paint_status_ != status) {
+-    composited_paint_status_ = status;
+-    if (status == CompositedPaintStatus::kNotComposited ||
+-        status == CompositedPaintStatus::kNoAnimation) {
+-      if (animation_ && animation_->HasActiveAnimationsOnCompositor()) {
+-        animation_->SetCompositorPending(
+-            Animation::CompositorPendingReason::kPendingDowngrade);
+-      }
+-      animation_ = nullptr;
++  bool changed = composited_paint_status_ != status;
++  composited_paint_status_ = status;
++  if (status == CompositedPaintStatus::kNotComposited ||
++      status == CompositedPaintStatus::kNoAnimation) {
++    if (animation_ && animation_->HasActiveAnimationsOnCompositor()) {
++      animation_->SetCompositorPending(
++          Animation::CompositorPendingReason::kPendingDowngrade);
+     }
+-    return true;
++    animation_ = nullptr;
+   }
+-
+-  return false;
++  return changed;
+ }
+ 
+ void NativePaintWorkletData::TriggerPaintInvalidation() {
+diff --git a/third_party/blink/renderer/core/css/resolver/style_resolver.cc b/third_party/blink/renderer/core/css/resolver/style_resolver.cc
+index ca2705d06729b09efb821339ce5877042078d240..7308fd130d4d05cdeb7b40d8ea171ab2162fc6ca 100644
+--- a/third_party/blink/renderer/core/css/resolver/style_resolver.cc
++++ b/third_party/blink/renderer/core/css/resolver/style_resolver.cc
+@@ -3007,10 +3007,18 @@ const CSSValue* StyleResolver::ComputeValue(
+     const CSSPropertyName& property_name,
+     const CSSValue& value,
+     CSSToLengthConversionData::Flags& flags) {
++  if (!element || !element->GetComputedStyle()) {
++    return nullptr;
++  }
+   Document& document = element->GetDocument();
+   document.GetStyleEngine().UpdateViewportSize();
+-  const ComputedStyle* base_style = element->GetComputedStyle();
+   StyleResolverState state(document, *element);
++  // Constructing StyleResolverState resolves flat tree ancestors and may
++  // recalculate slot assignments, detaching unslotted elements.
++  const ComputedStyle* base_style = element->GetComputedStyle();
++  if (!base_style) {
++    return nullptr;
++  }
+   state.EnsureParentStyle();
+   STACK_UNINITIALIZED StyleCascade cascade(state);
+   state.CreateNewClonedStyle(*base_style);
+diff --git a/third_party/blink/renderer/core/css/resolver/style_resolver.h b/third_party/blink/renderer/core/css/resolver/style_resolver.h
+index 72a00a36d14079d1ecc581bb47ccfddf3ca0662b..6a91c6e3c433bf2021638a28dc907a3b39286c70 100644
+--- a/third_party/blink/renderer/core/css/resolver/style_resolver.h
++++ b/third_party/blink/renderer/core/css/resolver/style_resolver.h
+@@ -227,7 +227,8 @@ class CORE_EXPORT StyleResolver final : public GarbageCollected<StyleResolver> {
+ 
+   // Return a computed value for the passed-in property:value pair in the
+   // context of the current ComputedStyle of the 'element'.
+-  // Returns nullptr for custom property values that are IACVT.
++  // Returns nullptr if 'element' has no ComputedStyle or for custom property
++  // values that are IACVT.
+   static const CSSValue* ComputeValue(Element*,
+                                       const CSSPropertyName&,
+                                       const CSSValue&,
+diff --git a/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc b/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc
+index 681fc7816e8c6c98f43a82d72ef1033862fa4136..9ccae6c0a3d1d308e1561587117d47f1c0ca7fcc 100644
+--- a/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc
++++ b/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc
+@@ -242,6 +242,9 @@ bool IsClipPathNone(const CSSValue* computed_value) {
+ 
+ BasicShape* GetAnimatedShapeFromCSSValue(const CSSValue* computed_value,
+                                          const Element* element) {
++  if (!computed_value) {
++    return nullptr;
++  }
+   StyleResolverState state(element->GetDocument(),
+                            *const_cast<Element*>(element));
+ 
+@@ -352,13 +355,19 @@ bool ValidateClipPathValue(const Element* element,
+                            const CSSValue* value,
+                            const TypedInterpolationValue* interpolation_value) {
+   if (value) {
++    if (!element || !element->GetComputedStyle()) {
++      return false;
++    }
+     const CSSPropertyName property_name =
+         CSSPropertyName(CSSPropertyID::kClipPath);
+     const CSSValue* computed_value = StyleResolver::ComputeValue(
+         const_cast<Element*>(element), property_name, *value);
++    if (!computed_value || !element->GetComputedStyle()) {
++      return false;
++    }
+ 
+     // Don't try to composite animations where we can't extract a shape or path
+-    if (computed_value && CanExtractShapeOrPath(computed_value)) {
++    if (CanExtractShapeOrPath(computed_value)) {
+       const auto* list = DynamicTo<CSSValueList>(computed_value);
+ 
+       // TODO(crbug.com/379052285): We do not currently support anything other
+@@ -459,11 +468,17 @@ Animation* ClipPathPaintDefinition::GetAnimationIfCompositable(
+     return compositable_animation;
+   }
+ 
+-  return AnimationIsValidForPaintWorklets(compositable_animation, element,
+-                                          GetCSSPropertyClipPath(),
+-                                          ValidateClipPathValue)
+-             ? compositable_animation
+-             : nullptr;
++  if (!AnimationIsValidForPaintWorklets(compositable_animation, element,
++                                        GetCSSPropertyClipPath(),
++                                        ValidateClipPathValue)) {
++    return nullptr;
++  }
++  if (!element->GetComputedStyle() || !element->GetElementAnimations() ||
++      element->GetElementAnimations()->PaintWorkletClipPathAnimation() !=
++          compositable_animation) {
++    return nullptr;
++  }
++  return compositable_animation;
+ }
+ 
+ // static
+diff --git a/third_party/blink/renderer/modules/csspaint/nativepaint/native_css_paint_definition.cc b/third_party/blink/renderer/modules/csspaint/nativepaint/native_css_paint_definition.cc
+index db307dd9471cc580cc85f5a46b9e64b06486abfe..b171195cf5df5ede699edac49030953a71ddb71f 100644
+--- a/third_party/blink/renderer/modules/csspaint/nativepaint/native_css_paint_definition.cc
++++ b/third_party/blink/renderer/modules/csspaint/nativepaint/native_css_paint_definition.cc
+@@ -64,6 +64,14 @@ Animation* NativeCssPaintDefinition::GetAnimationForProperty(
+                                         property, filter)) {
+     return nullptr;
+   }
++  // Validating the keyframes resolves computed values, which can trigger a
++  // synchronous slot assignment recalculation that detaches the element or
++  // cancels its animations.
++  if (!element->GetComputedStyle() || !element->GetElementAnimations() ||
++      !element->GetElementAnimations()->Animations().Contains(
++          compositable_animation)) {
++    return nullptr;
++  }
+ 
+   return compositable_animation;
+ }
+diff --git a/third_party/blink/web_tests/animations/web-animations/iframe-shadow-dom-keyframe-snapshot-crash.html b/third_party/blink/web_tests/animations/web-animations/iframe-shadow-dom-keyframe-snapshot-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..689a17d60a892aebd26423d24dbf1655c131fc78
+--- /dev/null
++++ b/third_party/blink/web_tests/animations/web-animations/iframe-shadow-dom-keyframe-snapshot-crash.html
+@@ -0,0 +1,96 @@
++<!DOCTYPE html>
++<html class="testwait">
++<head>
++  <meta charset="utf-8">
++  <meta name="viewport" content="width=device-width, initial-scale=1">
++  <title></title>
++</head>
++<script src="../../resources/testharness.js"></script>
++<script src="../../resources/testharnessreport.js"></script>
++<style>
++#spacer { height: 60000px }
++#target { width: 50px; height: 50px; color: rgb(10, 20, 30) }
++</style>
++<body>
++<iframe id=iframe width=300 height=100 srcdoc=
++"<!doctype html>
++  <style>
++    @keyframes clippy {
++      from { clip-path: inset(0px) }
++      to { clip-path: inset(10px) }
++    }
++    #item2, #item3 {
++      animation: clippy 1000s
++    }
++    div {
++      width: 20px; height: 10px;
++    }
++  </style>
++  <div id=wrapper>
++    <div id=item1 slot=a></div>
++    <div id=item2 slot=a></div>
++    <div id=item3 slot=a></div>
++  </div>"></iframe>
++<div id=spacer></div>
++<div id=target></div>
++<script>
++const frame = () => new Promise(r => requestAnimationFrame(r));
++const task = ms => new Promise(r => setTimeout(r, ms));
++
++window.onload = async () => {
++  promise_test(async t => {
++    const child_doc = iframe.contentDocument;
++    const  [wrapper, item1, item2, item3] =
++        ['wrapper', 'item1', 'item2', 'item3'].map(
++            id => child_doc.getElementById(id));
++    wrapper.attachShadow({ mode: 'open' }).innerHTML =
++       '<slot name=a></slot>';
++    await frame(); await frame();
++    const anim1 = item2.getAnimations()[0];
++    anim1.effect.target = target;
++    const anim2 = target.animate(
++        [
++          { backgroundColor: 'currentcolor' },
++          { backgroundColor: 'rgb(200, 0, 0)' }
++        ],
++        { duration: 1e7, easing: 'steps(1, end)' });
++    anim2.currentTime = -1e7;
++    await anim2.ready;
++    await frame(); await frame(); await frame();
++    await task(50);
++    target.style.color = 'rgb(1, 2, 3)';
++    getComputedStyle(target).color;
++    anim2.effect.target = item1;
++    item2.slot = 'b';
++    target.style.color = 'rgb(4, 5, 6)';
++    getComputedStyle(target).color;
++
++    // Also verify the reverse ordering (slot reassignment before retargeting)
++    // and cross-document timeline attachment across frames.
++    const anim3 = item3.getAnimations()[0];
++    anim3.effect.target = target;
++    const anim4 = target.animate(
++        [
++          { backgroundColor: 'currentcolor' },
++          { backgroundColor: 'currentcolor' }
++        ],
++        { duration: 1e7, easing: 'steps(1, end)' });
++    anim4.currentTime = -1e7;
++    await anim4.ready;
++    await frame(); await frame();
++    target.style.color = 'rgb(7, 8, 9)';
++    getComputedStyle(target).color;
++    item3.slot = 'b';
++    anim4.effect.target = item1;
++    anim4.timeline = child_doc.timeline;
++    target.style.color = 'rgb(11, 12, 13)';
++    getComputedStyle(target).color;
++    await frame();
++    document.documentElement.classList.remove('testwait');
++  }, 'Cross-document animation target changes with shadow DOM slot ' +
++     'reassignment do not crash');
++
++};
++</script>
++</body>
++</html>

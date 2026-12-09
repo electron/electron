@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "mark a. foltz" <mfoltz@chromium.org>
+Date: Tue, 17 Nov 2026 17:09:09 -0800
+Subject: [WebMCP] Validate script tool tokens in the browser process.
+
+Validate that renderers who send the WTF deleted value sentinel or
+duplicate tool invocation IDs are killed, instead of forwarding these
+invalid IDs to victim renderers.
+
+Specifics:
+- Add blink::DeletedUnguessableTokenSentinel() in tokens.h and
+  blink::IsValidScriptToolToken() in script_tool_utils.h.
+- Validate renderer-supplied script tool tokens in
+  ModelContextUserData::ExecuteRemoteScriptTool(),
+  ModelContextUserData::CancelRemoteScriptTool(), and
+  ModelContextUserData::RegisterScriptTool() using
+  IsValidScriptToolToken().
+- Reject duplicate in-flight invocation IDs in ExecuteRemoteScriptTool()
+  via ModelContextPageUserData::HasPendingScriptToolExecution()
+- Verify in model_context_test.cc that DeletedUnguessableTokenSentinel()
+  matches HashTraits<ScriptToolToken> and
+  HashTraits<ToolInvocationToken> deleted values in WTF.
+
+Fixed: 572921901
+Change-Id: I2e835b9d68c6b162ee2630a7d4a421c2b46c3d78
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8606566
+Commit-Queue: Mark Foltz <mfoltz@chromium.org>
+Reviewed-by: Alex Moshchuk <alexmos@chromium.org>
+Reviewed-by: Dominic Farolino <dom@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1747455}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8606566
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8840824
+
+Electron adaptation notes (44-x-y): 44-x-y (M152) WebMCP predates
+blink::ScriptToolToken/ToolInvocationToken, ScriptTool.tool_id,
+ModelContextHost.CancelRemoteScriptTool and
+ExecuteRemoteScriptToolError: invocation IDs are raw
+base::UnguessableTokens and ModelContextPageUserData keys pending
+executions in a std::map<base::UnguessableToken, ...>. Ported
+accordingly: (1) blink::DeletedUnguessableTokenSentinel() added to
+tokens.h as upstream; (2)
+third_party/blink/public/common/script_tools/script_tool_utils.h is new
+on this branch and only provides IsValidScriptToolToken(const
+base::UnguessableToken&) (the ScriptToolToken/ToolInvocationToken
+overloads and the IsValidScriptToolName declaration have no counterpart
+here); it is listed in third_party/blink/public/common/BUILD.gn
+'headers'; (3) ExecuteRemoteScriptTool() rejects sentinel or already-
+pending invocation IDs right after the IsWebMCPEnabled check with the
+new RFHI_WEBMCP_INVALID_INVOCATION_ID bad message, replying
+(std::nullopt, false) as the branch's callback signature requires;
+HasPendingScriptToolExecution() takes const base::UnguessableToken&. (4)
+The RegisterScriptTool tool_id validation and the CancelRemoteScriptTool
+validation were not ported: neither tool_id nor CancelRemoteScriptTool
+exist on this branch. (5) bad_message.h keeps the upstream numeric value
+414 (the branch's enum ends at 367) with a comment, mirroring how the
+M159 branch backport (8840824) kept it; enums.xml updated the same way.
+Tests: model_context_test.cc hunk dropped
+(HashTraits<ScriptToolToken>/<ToolInvocationToken> do not exist here);
+security_exploit_browsertest.cc got
+ExecuteRemoteScriptToolSentinelInvocationId and
+ExecuteRemoteScriptToolDuplicateInvocationId rewritten against the
+branch's mojo::Remote-based ModelContextHost/ModelContext (single-frame,
+self-hosted tool); the upstream Register/Cancel sentinel tests and
+fixture helpers have no counterpart.
+
+Electron adaptation notes (44-x-y, tests): Upstream security_exploit_browsertest.cc test additions (FakeModelContext fixture and the four WebMCP exploit tests) were omitted: they rely on ScriptToolToken/ToolInvocationToken, ScriptTool.tool_id and CancelRemoteScriptTool, none of which exist on this branch; no replacement tests were written.
+
+diff --git a/content/browser/bad_message.h b/content/browser/bad_message.h
+index 7f31b5dfeacde877f67b8ba7517f1decf9e8915e..279f96d8cdbf2ee55ed786c41c28cbaa747ad284 100644
+--- a/content/browser/bad_message.h
++++ b/content/browser/bad_message.h
+@@ -393,6 +393,8 @@ enum BadMessageReason {
+   INSTALLED_APP_PROVIDER_FACTORY_INVALID_FRAME = 365,
+   RFH_BLOB_URL_STORE_ASSOCIATED_PDF_PROCESS_BLOCKED = 366,
+   RFH_BLOB_URL_STORE_RECEIVER_PDF_PROCESS_BLOCKED = 367,
++  // 368-413 are used by other values on main.
++  RFHI_WEBMCP_INVALID_INVOCATION_ID = 414,
+ 
+   // Please add new elements here. The naming convention is abbreviated class
+   // name (e.g. RenderFrameHost becomes RFH) plus a unique description of the
+diff --git a/content/browser/renderer_host/model_context_user_data.cc b/content/browser/renderer_host/model_context_user_data.cc
+index dcbce4edfca4fd0e225fff28cbb0bd1b02d2d0d0..50005b34460f29d68bfbf8f23936a50fecc4615b 100644
+--- a/content/browser/renderer_host/model_context_user_data.cc
++++ b/content/browser/renderer_host/model_context_user_data.cc
+@@ -14,6 +14,7 @@
+ #include "content/browser/site_instance_impl.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/script_tools/script_tool_utils.h"
+ #include "url/origin.h"
+ 
+ namespace content {
+@@ -267,6 +268,18 @@ void ModelContextUserData::ExecuteRemoteScriptTool(
+     return;
+   }
+ 
++  auto* existing_page_data =
++      ModelContextPageUserData::GetForPage(render_frame_host().GetPage());
++  if (!blink::IsValidScriptToolToken(invocation_id) ||
++      (existing_page_data &&
++       existing_page_data->HasPendingScriptToolExecution(invocation_id))) {
++    bad_message::ReceivedBadMessage(
++        render_frame_host().GetProcess(),
++        bad_message::RFHI_WEBMCP_INVALID_INVOCATION_ID);
++    std::move(callback).Run(std::nullopt, false);
++    return;
++  }
++
+   RenderFrameHostImpl* target_rfh = nullptr;
+ 
+   if (tool_owner_frame_token.Is<blink::LocalFrameToken>()) {
+@@ -426,6 +439,11 @@ ModelContextPageUserData::ModelContextPageUserData(Page& page)
+ 
+ ModelContextPageUserData::~ModelContextPageUserData() = default;
+ 
++bool ModelContextPageUserData::HasPendingScriptToolExecution(
++    const base::UnguessableToken& invocation_id) const {
++  return pending_script_tool_executions_.contains(invocation_id);
++}
++
+ void ModelContextPageUserData::AddPendingScriptToolExecution(
+     const base::UnguessableToken& invocation_id,
+     PendingScriptToolExecution execution) {
+diff --git a/content/browser/renderer_host/model_context_user_data.h b/content/browser/renderer_host/model_context_user_data.h
+index 5657b2a3591e74afc58727fafcb33f87ddd7d246..1f8c50bf652d2ba499dfb2bc6705e1a0abd7cfa1 100644
+--- a/content/browser/renderer_host/model_context_user_data.h
++++ b/content/browser/renderer_host/model_context_user_data.h
+@@ -54,6 +54,10 @@ class CONTENT_EXPORT ModelContextPageUserData
+   explicit ModelContextPageUserData(Page& page);
+   ~ModelContextPageUserData() override;
+ 
++  // Returns true if there is an outstanding tool execution for `invocation_id`.
++  bool HasPendingScriptToolExecution(
++      const base::UnguessableToken& invocation_id) const;
++
+   // When the `ExecuteRemoteScriptTool()` IPC is called on
+   // `blink.mojom.ModelContextHost` (i.e., `ModelContextUserData`), this method
+   // is called, and the callback to resolve/reject the Promise in the renderer
+diff --git a/third_party/blink/public/common/BUILD.gn b/third_party/blink/public/common/BUILD.gn
+index 71de61276d9ea92c8507f6e171a2edf0e82b4f92..e84ab292b5e626432b8fc4b6e254da181ed1d4ce 100644
+--- a/third_party/blink/public/common/BUILD.gn
++++ b/third_party/blink/public/common/BUILD.gn
+@@ -271,6 +271,7 @@ source_set("headers") {
+     "scheduler/task_attribution_id.h",
+     "scheduler/web_scheduler_tracked_feature.h",
+     "scheme_registry.h",
++    "script_tools/script_tool_utils.h",
+     "security/address_space_feature.h",
+     "security/protocol_handler_security_level.h",
+     "security/security_style.h",
+diff --git a/third_party/blink/public/common/script_tools/script_tool_utils.h b/third_party/blink/public/common/script_tools/script_tool_utils.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca7d30f32f8cfa5ef3650eacbc35bc205f638db9
+--- /dev/null
++++ b/third_party/blink/public/common/script_tools/script_tool_utils.h
+@@ -0,0 +1,23 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_PUBLIC_COMMON_SCRIPT_TOOLS_SCRIPT_TOOL_UTILS_H_
++#define THIRD_PARTY_BLINK_PUBLIC_COMMON_SCRIPT_TOOLS_SCRIPT_TOOL_UTILS_H_
++
++#include "base/unguessable_token.h"
++#include "third_party/blink/public/common/tokens/tokens.h"
++
++namespace blink {
++
++// Returns true if `token` is a valid identifier for a script tool invocation.
++// Mojo rejects empty `base::UnguessableToken`s at deserialization time, so
++// validating a renderer-supplied token only requires checking that it does not
++// match the sentinel value reserved for deleted hash table buckets.
++inline bool IsValidScriptToolToken(const base::UnguessableToken& token) {
++  return token != DeletedUnguessableTokenSentinel();
++}
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_PUBLIC_COMMON_SCRIPT_TOOLS_SCRIPT_TOOL_UTILS_H_
+diff --git a/third_party/blink/public/common/tokens/tokens.h b/third_party/blink/public/common/tokens/tokens.h
+index b7fbe2dc4011945b5da3183ab628360a756e11a2..129cb76f588c63ba37aa618dd931d7573e13072e 100644
+--- a/third_party/blink/public/common/tokens/tokens.h
++++ b/third_party/blink/public/common/tokens/tokens.h
+@@ -5,7 +5,11 @@
+ #ifndef THIRD_PARTY_BLINK_PUBLIC_COMMON_TOKENS_TOKENS_H_
+ #define THIRD_PARTY_BLINK_PUBLIC_COMMON_TOKENS_TOKENS_H_
+ 
++#include <cstdint>
++#include <limits>
++
+ #include "base/types/token_type.h"
++#include "base/unguessable_token.h"
+ #include "third_party/blink/public/common/tokens/multi_token.h"
+ #include "ui/base/clipboard/clipboard_sequence_number_token.h"
+ 
+@@ -146,6 +150,16 @@ using WebNNPendingConstantToken =
+ using WebNNTensorToken = base::TokenType<class WebNNTensorTokenTypeMarker>;
+ using WebNNGraphToken = base::TokenType<class WebNNGraphTokenTypeMarker>;
+ 
++// Returns the all-ones `base::UnguessableToken` value reserved by
++// `blink::HashTraits<base::UnguessableToken>::DeletedValue()` for deleted hash
++// table buckets.
++inline base::UnguessableToken DeletedUnguessableTokenSentinel() {
++  return base::UnguessableToken::Deserialize(
++             std::numeric_limits<uint64_t>::max(),
++             std::numeric_limits<uint64_t>::max())
++      .value();
++}
++
+ }  // namespace blink
+ 
+ #endif  // THIRD_PARTY_BLINK_PUBLIC_COMMON_TOKENS_TOKENS_H_
+diff --git a/tools/metrics/histograms/metadata/stability/enums.xml b/tools/metrics/histograms/metadata/stability/enums.xml
+index b915b720d37d485846379461467cd0de792ad95a..0a81de1c2056f8fa208d57b56ee1b5da78fc7a8b 100644
+--- a/tools/metrics/histograms/metadata/stability/enums.xml
++++ b/tools/metrics/histograms/metadata/stability/enums.xml
+@@ -543,6 +543,7 @@ Called by update_bad_message_reasons.py.-->
+   <int value="365" label="INSTALLED_APP_PROVIDER_FACTORY_INVALID_FRAME"/>
+   <int value="366" label="RFH_BLOB_URL_STORE_ASSOCIATED_PDF_PROCESS_BLOCKED"/>
+   <int value="367" label="RFH_BLOB_URL_STORE_RECEIVER_PDF_PROCESS_BLOCKED"/>
++  <int value="414" label="RFHI_WEBMCP_INVALID_INVOCATION_ID"/>
+ </enum>
+ 
+ <enum name="BadMessageReasonExtensions">

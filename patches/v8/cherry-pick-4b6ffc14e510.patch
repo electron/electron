@@ -1,0 +1,192 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Olivier=20Fl=C3=BCckiger?= <olivf@chromium.org>
+Date: Mon, 9 Nov 2026 09:48:18 +0000
+Subject: [ic,compiler,maglev] Add kConstField literal store DCHECKs
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Add DCHECKs and comments in BytecodeGenerator, Maglev, and TurboFan
+  documenting why DefineNamedOwnPropertyInLiteral and
+  AccessMode::kStoreInLiteral may initialize or overwrite a
+  PropertyConstness::kConst field on an unescaped object literal
+  without deoptimizing on kStoreToConstant.
+- Use an exhaustive switch (mode) in
+  AccessorAssembler::CheckHeapObjectTypeMatchesDescriptor and
+  AccessorAssembler::HandleStoreFieldAndReturn to make the per-mode
+  kConstField invariants explicit.
+
+Bug: 580984604
+Change-Id: Ie055c697d3f6cd43967b323b44be988a961b3fa2
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8726927
+Reviewed-by: Olivier Flückiger <olivf@chromium.org>
+Commit-Queue: Olivier Flückiger <olivf@chromium.org>
+Auto-Submit: Olivier Flückiger <olivf@chromium.org>
+Reviewed-by: Toon Verwaest <verwaest@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#111797}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/v8/v8/+/8726927
+
+Electron adaptation notes (44-x-y): Hand-ported onto V8 15.2. (1)
+src/ic/accessor-assembler.cc HandleStoreFieldAndReturn: took the
+upstream exhaustive switch(mode); the pre-existing upstream context line
+CSA_DCHECK(IsHeapNumber(property_storage)) (from a CL not on this
+branch) was not added since the branch already CSA_DCHECKs
+IsHeapNumber(field) above. (2) src/interpreter/bytecode-generator.cc:
+kept the branch's clone_object_spread ? DefineNamedOwnProperty :
+DefineNamedOwnPropertyInLiteral emission and inserted the upstream
+comment + three DCHECKs before it. (3) src/maglev/maglev-graph-builder.cc TryBuildStoreField: the branch lacks UninitializedHeapNumber (uninitialized_heap_number_map / IsUninitializedHeapNumber / the IsDefiningStore store-map handling) that the upstream DCHECK blocks inspect, so the two upstream Maglev DCHECK blocks were NOT ported (no equivalent assertion exists on this branch and none was invented); the branch keeps its LoadTaggedField(NodeType::kHeapNumber, ...) + StoreFloat64 path unchanged. js-native-context-specialization.cc comment and the mjsunit test applied cleanly.
+
+diff --git a/src/compiler/js-native-context-specialization.cc b/src/compiler/js-native-context-specialization.cc
+index 2a8c98d713d3468642999424d2b3ee3bc7e8579e..e21cb6d35ba1b79812b6f169e0e6b46885dcedbf 100644
+--- a/src/compiler/js-native-context-specialization.cc
++++ b/src/compiler/js-native-context-specialization.cc
+@@ -3438,6 +3438,14 @@ JSNativeContextSpecialization::BuildPropertyStore(
+               AccessBuilder::ForJSObjectPropertiesOrHashKnownPointer()),
+           storage, effect, control);
+     }
++    // AccessMode::kStoreInLiteral (from DefineNamedOwnPropertyInLiteral and
++    // DefineKeyedOwnPropertyInLiteral) may store to an existing
++    // IsFastDataConstant() field without deoptimizing because the receiver is a
++    // freshly created, unescaped literal object: representation and FieldType
++    // checks are still emitted below, Double fields have a fresh HeapNumber box
++    // per literal instance, and LoadElimination::ReduceStoreField kills any
++    // previously recorded kConst value on the literal when is_store_in_literal
++    // is true.
+     if (access_info.IsFastDataConstant() &&
+         access_mode != AccessMode::kStoreInLiteral &&
+         !access_info.HasTransitionMap()) {
+diff --git a/src/ic/accessor-assembler.cc b/src/ic/accessor-assembler.cc
+index feab60b86c60a19c2f60aa4be146e4ae3168d130..0cafdf21a4828ea871070a81bb33f73dd7de70d7 100644
+--- a/src/ic/accessor-assembler.cc
++++ b/src/ic/accessor-assembler.cc
+@@ -2402,14 +2402,18 @@ void AccessorAssembler::CheckHeapObjectTypeMatchesDescriptor(
+   GotoIf(TaggedIsSmi(value), bailout);
+ 
+   Label done(this);
+-  // Skip field type check in favor of constant value check when storing
+-  // to constant field.
+-  if (mode != StoreICMode::kDefineNamedOwnInLiteral) {
+-    // DefineNamedOwnInLiteral skips the constant value check
+-    // when storing, so we need to do this field type check here.
+-    GotoIf(Word32Equal(DecodeWord32<StoreHandler::KindBits>(handler_word),
+-                       STORE_KIND(kConstField)),
+-           &done);
++  switch (mode) {
++    case StoreICMode::kDefault:
++      // Skip field type check in favor of constant value check when storing
++      // to constant field.
++      GotoIf(Word32Equal(DecodeWord32<StoreHandler::KindBits>(handler_word),
++                         STORE_KIND(kConstField)),
++             &done);
++      break;
++    case StoreICMode::kDefineNamedOwn:
++    case StoreICMode::kDefineNamedOwnInLiteral:
++    case StoreICMode::kDefineKeyedOwn:
++      break;
+   }
+   TNode<IntPtrT> descriptor =
+       Signed(DecodeWordFromWord32<StoreHandler::DescriptorBits>(handler_word));
+@@ -2528,23 +2532,30 @@ void AccessorAssembler::HandleStoreFieldAndReturn(
+ 
+   // Do constant value check if necessary. In
+   // StoreICMode::kDefineNamedOwnInLiteral, we can store to const fields without
+-  // invalidating the constness.
++  // invalidating the constness because the freshly created literal object is
++  // not yet observable.
+   Label do_store(this);
+-  if (mode == StoreICMode::kDefineNamedOwnInLiteral) {
+-    Goto(&do_store);
+-  } else {
+-    GotoIfNot(Word32Equal(DecodeWord32<StoreHandler::KindBits>(handler_word),
+-                          STORE_KIND(kConstField)),
+-              &do_store);
+-    if (store_value_as_double) {
+-      TNode<Float64T> current_value =
+-          LoadObjectField<Float64T>(property_storage, offset);
+-      GotoIfNotSameNumberBitPattern(current_value, *double_value, miss);
+-      Return(value);
+-    } else {
+-      TNode<Object> current_value = LoadObjectField(property_storage, offset);
+-      GotoIfNot(TaggedEqual(current_value, value), miss);
+-      Return(value);
++  switch (mode) {
++    case StoreICMode::kDefineNamedOwnInLiteral:
++      Goto(&do_store);
++      break;
++    case StoreICMode::kDefault:
++    case StoreICMode::kDefineNamedOwn:
++    case StoreICMode::kDefineKeyedOwn: {
++      GotoIfNot(Word32Equal(DecodeWord32<StoreHandler::KindBits>(handler_word),
++                            STORE_KIND(kConstField)),
++                &do_store);
++      if (store_value_as_double) {
++        TNode<Float64T> current_value =
++            LoadObjectField<Float64T>(property_storage, offset);
++        GotoIfNotSameNumberBitPattern(current_value, *double_value, miss);
++        Return(value);
++      } else {
++        TNode<Object> current_value = LoadObjectField(property_storage, offset);
++        GotoIfNot(TaggedEqual(current_value, value), miss);
++        Return(value);
++      }
++      break;
+     }
+   }
+ 
+diff --git a/src/interpreter/bytecode-generator.cc b/src/interpreter/bytecode-generator.cc
+index 4c7ad8b190a16b2e8f73b320a923cf65f7fd6ae0..7d470fc9015d7c6b7b1071d3f03312758951d0a0 100644
+--- a/src/interpreter/bytecode-generator.cc
++++ b/src/interpreter/bytecode-generator.cc
+@@ -4288,6 +4288,24 @@ void BytecodeGenerator::VisitObjectLiteral(ObjectLiteral* expr) {
+           VisitForAccumulatorValue(property->value());
+           if (key->IsStringLiteral()) {
+             FeedbackSlot slot = feedback_spec()->AddDefineNamedOwnICSlot();
++            // DefineNamedOwnPropertyInLiteral (AccessMode::kStoreInLiteral /
++            // StoreICMode::kDefineNamedOwnInLiteral) may initialize or
++            // overwrite a PropertyConstness::kConst field on the freshly
++            // created, unescaped literal object without invalidating constness:
++            // - For boilerplate literals (!clone_object_spread), compile-time
++            //   values were skipped above and duplicate keys were deduplicated
++            //   by CalculateEmitStore, so the boilerplate slot is guaranteed to
++            //   hold uninitialized_value / an uninitialized (hole NaN)
++            //   HeapNumber box.
++            // - For object spread literals (clone_object_spread), the literal
++            //   was created by CloneObject (not an inlined boilerplate), and
++            //   since we are before any computed property names and only emit a
++            //   store for the last duplicate key, no prior value of this
++            //   property on the fresh literal can have been observed or cached.
++            DCHECK(!property->is_computed_name());
++            DCHECK(clone_object_spread || !property->IsCompileTimeValue());
++            DCHECK_IMPLIES(property->is_first_instance_of_key(),
++                           property->last_instance_index() == property_index);
+             if (clone_object_spread) {
+               builder()->DefineNamedOwnProperty(
+                   literal, key->AsRawPropertyName(), feedback_index(slot));
+diff --git a/test/mjsunit/regress/regress-580984604.js b/test/mjsunit/regress/regress-580984604.js
+index 55c306b1fc3b2823540696164150e604056c8c47..f8104d4557d76a632b747d27667edd1cff71fa41 100644
+--- a/test/mjsunit/regress/regress-580984604.js
++++ b/test/mjsunit/regress/regress-580984604.js
+@@ -93,3 +93,22 @@
+ 
+   assertEquals(77, readElem(0));
+ })();
++
++// In-place Double -> Tagged generalization on a boilerplate map where the
++// boilerplate still holds an UninitializedHeapNumber.
++(function TestBoilerplateDoubleToTaggedInPlaceGeneralization() {
++  function make_lit() {
++    return {value: NaN};
++  }
++  %PrepareFunctionForOptimization(make_lit);
++  assertTrue(Number.isNaN(make_lit().value));
++  assertTrue(Number.isNaN(make_lit().value));
++
++  // Generalize {value} in-place from Double to Tagged while keeping kConst.
++  let other = {value: 'Y'};
++  assertEquals('Y', other.value);
++
++  %OptimizeFunctionOnNextCall(make_lit);
++  let res = make_lit();
++  assertTrue(Number.isNaN(res.value));
++})();

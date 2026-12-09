@@ -1,0 +1,1019 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhenyao Mo <zmo@chromium.org>
+Date: Fri, 6 Nov 2026 17:58:37 -0800
+Subject: Validate allocated size in ScopedSharedMemoryPtr and transfer cache
+
+When allocating memory via ScopedTransferBufferPtr,
+TransferBuffer::AllocUpTo() can return fewer bytes than requested if
+ShrinkOrExpandRingBufferIfNecessary() shrinks the ring buffer or if
+available space is limited. ScopedSharedMemoryPtr and
+ClientTransferCache::MapTransferBufferEntry() previously checked
+valid(), which only checks for a non-null buffer pointer, without
+verifying that size() meets the requested byte length.
+
+Update ScopedSharedMemoryPtr to reject zero-size or overflowing
+requests, verify that the allocated transfer buffer meets the requested
+size, call Discard() and fall back to MappedMemoryManager when the
+allocation is smaller than requested, and verify mapped memory
+allocation sizes.
+
+Update ClientTransferCache::MapTransferBufferEntry() and MapEntry() to
+reject zero-size requests and short allocations, and update
+RasterImplementation::MapTransferCacheEntry() to fall back to MapEntry()
+when MapTransferBufferEntry() returns an empty span.
+
+Validate byte size and row stride arithmetic against 32-bit overflow in
+WritePixels(), WritePixelsYUV(), and MappedMemoryManager::Alloc(), and
+widen bytes_since_last_shrink_ and the shrink threshold calculation in
+TransferBuffer to 64 bits.
+
+Bug: 575525279
+Change-Id: Ibaea98ac0827a7abf71be63e52242c47b5c82ad3
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8759371
+Reviewed-by: vikas soni <vikassoni@chromium.org>
+Commit-Queue: Zhenyao Mo <zmo@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1738284}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8759371
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8769337
+  https://chromium-review.googlesource.com/c/chromium/src/+/8769357
+  https://chromium-review.googlesource.com/c/chromium/src/+/8769397
+
+Electron adaptation notes (44-x-y): Main variant. 44-x-y has no
+MappedMemoryManager::AllocDedicatedChunk()/ScopedDedicatedChunk
+(introduced after M152), so the upstream hunk hardening
+AllocDedicatedChunk()'s limit checks and the related
+mapped_memory_unittest.cc additions to
+AllocDedicatedChunkRespectsMax{Allocated,Dedicated}Bytes have no
+counterpart and were not applied. base/bits.h on 44-x-y has no
+AlignUp(base::CheckedNumeric) overload (AlignUp requires
+UnsignedInteger<T>), so MappedMemoryManager::Alloc() performs the same
+checked align-up inline (CheckedNumeric += multiple-1; &= ~(multiple-1);
+AssignIfValid) instead of base::bits::AlignUp, and the base/bits.h
+include was not added. The max_allocated_bytes_ underflow-safe check in
+Alloc() and the ChunkSizeAlignmentOverflow unittest were applied as
+upstream; all other files (client_transfer_cache.cc,
+raster_implementation.{cc,_unittest.cc},
+transfer_buffer.{cc,h,_unittest.cc}) applied verbatim.
+
+diff --git a/gpu/command_buffer/client/client_transfer_cache.cc b/gpu/command_buffer/client/client_transfer_cache.cc
+index a9413bbe6641a1ebe5563d11630fc3deafba6ab6..5fc34525aa1680c2cbe725e165a80b1e806a59e3 100644
+--- a/gpu/command_buffer/client/client_transfer_cache.cc
++++ b/gpu/command_buffer/client/client_transfer_cache.cc
+@@ -15,8 +15,11 @@ base::span<uint8_t> ClientTransferCache::MapEntry(
+     uint32_t size) {
+   DCHECK(!mapped_ptr_);
+   DCHECK(!transfer_buffer_ptr_);
++  if (size == 0) {
++    return {};
++  }
+   mapped_ptr_.emplace(size, client_->cmd_buffer_helper(), mapped_memory);
+-  if (!mapped_ptr_->valid()) {
++  if (!mapped_ptr_->valid() || mapped_ptr_->size() < size) {
+     mapped_ptr_ = std::nullopt;
+     return {};
+   }
+@@ -28,9 +31,13 @@ base::span<uint8_t> ClientTransferCache::MapTransferBufferEntry(
+     uint32_t size) {
+   DCHECK(!mapped_ptr_);
+   DCHECK(!transfer_buffer_ptr_);
++  if (size == 0) {
++    return {};
++  }
+   transfer_buffer_ptr_.emplace(size, client_->cmd_buffer_helper(),
+                                transfer_buffer);
+-  if (!transfer_buffer_ptr_->valid()) {
++  if (!transfer_buffer_ptr_->valid() || transfer_buffer_ptr_->size() < size) {
++    transfer_buffer_ptr_->Discard();
+     transfer_buffer_ptr_ = std::nullopt;
+     return {};
+   }
+diff --git a/gpu/command_buffer/client/mapped_memory.cc b/gpu/command_buffer/client/mapped_memory.cc
+index c23b910b42221df5900f96337fd87323719fd3e4..ec7d6a424f6a0893d957d1b75afb7cac691435d7 100644
+--- a/gpu/command_buffer/client/mapped_memory.cc
++++ b/gpu/command_buffer/client/mapped_memory.cc
+@@ -100,14 +100,18 @@ base::span<uint8_t> MappedMemoryManager::Alloc(
+   }
+ 
+   if (max_allocated_bytes_ != SharedMemoryLimits::kNoLimit &&
+-      (allocated_memory_ + size) > max_allocated_bytes_) {
++      (allocated_memory_ > max_allocated_bytes_ ||
++       size > max_allocated_bytes_ - allocated_memory_)) {
+     return {};
+   }
+ 
+   // Make a new chunk to satisfy the request.
+   CommandBuffer* cmd_buf = helper_->command_buffer();
++  // Align `size` up to `chunk_size_multiple_` using checked arithmetic so that
++  // the intermediate addition cannot wrap around uint32_t.
+   base::CheckedNumeric<uint32_t> chunk_size = size;
+-  chunk_size = (size + chunk_size_multiple_ - 1) & ~(chunk_size_multiple_ - 1);
++  chunk_size += chunk_size_multiple_ - 1;
++  chunk_size &= ~(chunk_size_multiple_ - 1);
+   uint32_t safe_chunk_size = 0;
+   if (!chunk_size.AssignIfValid(&safe_chunk_size)) {
+     return {};
+diff --git a/gpu/command_buffer/client/mapped_memory_unittest.cc b/gpu/command_buffer/client/mapped_memory_unittest.cc
+index 67762887d5f3bbdb124d71d0934b8f84b737c63e..e4fc4040fb8c595ca8128d497e8f4e62b1b19dea 100644
+--- a/gpu/command_buffer/client/mapped_memory_unittest.cc
++++ b/gpu/command_buffer/client/mapped_memory_unittest.cc
+@@ -453,4 +453,19 @@ TEST_F(MappedMemoryManagerTest, MaxAllocationTest) {
+   manager_->Free(span4.data());
+ }
+ 
++TEST_F(MappedMemoryManagerTest, ChunkSizeAlignmentOverflow) {
++  constexpr uint32_t kChunkMultiple = 2 * 1024 * 1024;
++  manager_->set_chunk_size_multiple(kChunkMultiple);
++
++  int32_t id = -1;
++  unsigned int offset = 0xFFFFFFFFU;
++  // Request a size near UINT32_MAX that overflows uint32_t when aligned up to
++  // kChunkMultiple.
++  base::span<uint8_t> span = manager_->Alloc(0xFFF00000u, &id, &offset);
++  EXPECT_TRUE(span.empty());
++  EXPECT_EQ(-1, id);
++  EXPECT_EQ(0xFFFFFFFFU, offset);
++  EXPECT_EQ(0u, manager_->num_chunks());
++}
++
+ }  // namespace gpu
+diff --git a/gpu/command_buffer/client/raster_implementation.cc b/gpu/command_buffer/client/raster_implementation.cc
+index 6effd73de0d48376440504d6f477191568319997..4eea98257d7ca53c6422c787592eeeb860ac7078 100644
+--- a/gpu/command_buffer/client/raster_implementation.cc
++++ b/gpu/command_buffer/client/raster_implementation.cc
+@@ -103,22 +103,22 @@ const uint32_t kMaxTransferCacheEntrySizeForTransferBuffer = 1024;
+ const size_t kMaxImmediateDeletedPaintCachePaths = 1024;
+ constexpr size_t kMaxImmediateDeletedPaintCacheEffects = 10u;
+ 
+-#define DEFINE_PAINT_CACHE_DELETION(                                     \
+-    IMMEDIATE_SIZE_CONSTANT, IMMEDIATE_FUNCTION, NON_IMMEDIATE_FUNCTION) \
+-  if (ids.size() <= IMMEDIATE_SIZE_CONSTANT) {                           \
+-    helper_->IMMEDIATE_FUNCTION(ids.size(), ids.data());                 \
+-  } else {                                                               \
+-    size_t data_size = ids.size() * sizeof(cc::PaintCacheId);            \
+-    ScopedSharedMemoryPtr dest(data_size, transfer_buffer_,              \
+-                               mapped_memory_.get(), helper());          \
+-    if (dest.valid()) {                                                  \
+-      memcpy(dest.address(), ids.data(), data_size);                     \
+-      helper_->NON_IMMEDIATE_FUNCTION(ids.size(), dest.shm_id(),         \
+-                                      dest.offset());                    \
+-    } else {                                                             \
+-      SetGLError(GL_INVALID_OPERATION, "glDeletePaintCacheINTERNAL",     \
+-                 "couldn't allocate shared memory");                     \
+-    }                                                                    \
++#define DEFINE_PAINT_CACHE_DELETION(                                           \
++    IMMEDIATE_SIZE_CONSTANT, IMMEDIATE_FUNCTION, NON_IMMEDIATE_FUNCTION)       \
++  if (ids.size() <= IMMEDIATE_SIZE_CONSTANT) {                                 \
++    helper_->IMMEDIATE_FUNCTION(ids.size(), ids.data());                       \
++  } else {                                                                     \
++    size_t data_size = ids.size() * sizeof(cc::PaintCacheId);                  \
++    ScopedSharedMemoryPtr dest(data_size, transfer_buffer_,                    \
++                               mapped_memory_.get(), helper());                \
++    if (dest.valid()) {                                                        \
++      dest.as_byte_span().first(data_size).copy_from(base::as_byte_span(ids)); \
++      helper_->NON_IMMEDIATE_FUNCTION(ids.size(), dest.shm_id(),               \
++                                      dest.offset());                          \
++    } else {                                                                   \
++      SetGLError(GL_INVALID_OPERATION, "glDeletePaintCacheINTERNAL",           \
++                 "couldn't allocate shared memory");                           \
++    }                                                                          \
+   }
+ 
+ class ScopedSharedMemoryPtr {
+@@ -127,39 +127,57 @@ class ScopedSharedMemoryPtr {
+                         TransferBufferInterface* transfer_buffer,
+                         MappedMemoryManager* mapped_memory,
+                         RasterCmdHelper* helper) {
++    uint32_t checked_size = 0;
++    if (size == 0 ||
++        !base::CheckedNumeric<uint32_t>(size).AssignIfValid(&checked_size)) {
++      return;
++    }
+     // Prefer transfer buffer but fall back to MappedMemory if there's not
+-    // enough free space.
+-    if (transfer_buffer->GetFreeSize() < size) {
+-      scoped_mapped_ptr_.emplace(size, helper, mapped_memory);
+-    } else {
+-      scoped_transfer_ptr_.emplace(size, helper, transfer_buffer);
++    // enough free space or if the transfer buffer allocation is smaller than
++    // requested.
++    if (transfer_buffer->GetFreeSize() >= checked_size) {
++      scoped_transfer_ptr_.emplace(checked_size, helper, transfer_buffer);
++      if (!scoped_transfer_ptr_->valid() ||
++          scoped_transfer_ptr_->size() < checked_size) {
++        scoped_transfer_ptr_->Discard();
++        scoped_transfer_ptr_.reset();
++      }
++    }
++    if (!scoped_transfer_ptr_) {
++      scoped_mapped_ptr_.emplace(checked_size, helper, mapped_memory);
++      if (!scoped_mapped_ptr_->valid() ||
++          scoped_mapped_ptr_->size() < checked_size) {
++        scoped_mapped_ptr_.reset();
++      }
+     }
+   }
+   ~ScopedSharedMemoryPtr() = default;
+ 
+-  GLuint size() {
+-    return scoped_transfer_ptr_ ? scoped_transfer_ptr_->size()
+-                                : scoped_mapped_ptr_->size();
+-  }
+-
+-  GLint shm_id() {
+-    return scoped_transfer_ptr_ ? scoped_transfer_ptr_->shm_id()
+-                                : scoped_mapped_ptr_->shm_id();
++  GLint shm_id() const {
++    if (scoped_transfer_ptr_) {
++      return scoped_transfer_ptr_->shm_id();
++    }
++    return scoped_mapped_ptr_ ? scoped_mapped_ptr_->shm_id() : 0;
+   }
+ 
+-  GLuint offset() {
+-    return scoped_transfer_ptr_ ? scoped_transfer_ptr_->offset()
+-                                : scoped_mapped_ptr_->offset();
++  GLuint offset() const {
++    if (scoped_transfer_ptr_) {
++      return scoped_transfer_ptr_->offset();
++    }
++    return scoped_mapped_ptr_ ? scoped_mapped_ptr_->offset() : 0;
+   }
+ 
+-  bool valid() {
+-    return scoped_transfer_ptr_ ? scoped_transfer_ptr_->valid()
+-                                : scoped_mapped_ptr_->valid();
++  bool valid() const {
++    return (scoped_transfer_ptr_ && scoped_transfer_ptr_->valid()) ||
++           (scoped_mapped_ptr_ && scoped_mapped_ptr_->valid());
+   }
+ 
+-  void* address() {
+-    return scoped_transfer_ptr_ ? scoped_transfer_ptr_->address()
+-                                : scoped_mapped_ptr_->address();
++  base::span<uint8_t> as_byte_span() {
++    if (scoped_transfer_ptr_) {
++      return scoped_transfer_ptr_->as_byte_span();
++    }
++    return scoped_mapped_ptr_ ? scoped_mapped_ptr_->as_byte_span()
++                              : base::span<uint8_t>();
+   }
+ 
+  private:
+@@ -668,15 +686,21 @@ void RasterImplementation::SetErrorMessageCallback(
+ 
+ base::span<uint8_t> RasterImplementation::MapTransferCacheEntry(
+     uint32_t serialized_size) {
++  if (serialized_size == 0) {
++    return {};
++  }
+   // Prefer to use transfer buffer when possible, since transfer buffer
+   // allocations are much cheaper.
+-  if (raster_mapped_buffer_ ||
+-      transfer_buffer_->GetFreeSize() < serialized_size) {
+-    return transfer_cache_.MapEntry(mapped_memory_.get(), serialized_size);
++  if (!raster_mapped_buffer_ &&
++      transfer_buffer_->GetFreeSize() >= serialized_size) {
++    base::span<uint8_t> entry = transfer_cache_.MapTransferBufferEntry(
++        transfer_buffer_, serialized_size);
++    if (!entry.empty()) {
++      return entry;
++    }
+   }
+ 
+-  return transfer_cache_.MapTransferBufferEntry(transfer_buffer_,
+-                                                serialized_size);
++  return transfer_cache_.MapEntry(mapped_memory_.get(), serialized_size);
+ }
+ 
+ void RasterImplementation::UnmapAndCreateTransferCacheEntry(uint32_t type,
+@@ -1225,18 +1249,42 @@ void RasterImplementation::WritePixels(const gpu::Mailbox& dest_mailbox,
+   // Get the size of the SkColorSpace while maintaining 8-byte alignment.
+   GLuint pixels_offset = 0;
+   if (src_info.colorSpace()) {
+-    pixels_offset = base::bits::AlignUp(
++    size_t color_space_size = base::bits::AlignUp(
+         src_info.colorSpace()->writeToMemory(nullptr), sizeof(uint64_t));
++    if (!base::CheckedNumeric<GLuint>(color_space_size)
++             .AssignIfValid(&pixels_offset)) {
++      SetGLError(GL_INVALID_OPERATION, "WritePixels", "size too big");
++      return;
++    }
+   }
+ 
+-  GLuint src_size = src_sk_pixmap.computeByteSize();
+-  GLuint total_size =
+-      pixels_offset +
+-      base::bits::AlignUp(src_size, static_cast<GLuint>(sizeof(uint64_t)));
++  size_t src_byte_size = src_sk_pixmap.computeByteSize();
++  if (SkImageInfo::ByteSizeOverflowed(src_byte_size)) {
++    SetGLError(GL_INVALID_OPERATION, "WritePixels", "size too big");
++    return;
++  }
++
++  GLuint src_size = 0;
++  GLuint checked_row_bytes = 0;
++  if (!base::CheckedNumeric<GLuint>(src_byte_size).AssignIfValid(&src_size) ||
++      !base::CheckedNumeric<GLuint>(src_row_bytes)
++           .AssignIfValid(&checked_row_bytes)) {
++    SetGLError(GL_INVALID_OPERATION, "WritePixels", "size too big");
++    return;
++  }
++
++  base::CheckedNumeric<GLuint> total_size = pixels_offset;
++  total_size +=
++      base::bits::AlignUp(uint64_t{src_size}, uint64_t{sizeof(uint64_t)});
++  GLuint checked_total_size = 0;
++  if (!total_size.AssignIfValid(&checked_total_size)) {
++    SetGLError(GL_INVALID_OPERATION, "WritePixels", "size too big");
++    return;
++  }
+ 
+   std::unique_ptr<ScopedSharedMemoryPtr> scoped_shared_memory =
+-      std::make_unique<ScopedSharedMemoryPtr>(total_size, transfer_buffer_,
+-                                              mapped_memory_.get(), helper());
++      std::make_unique<ScopedSharedMemoryPtr>(
++          checked_total_size, transfer_buffer_, mapped_memory_.get(), helper());
+ 
+   if (!scoped_shared_memory->valid()) {
+     SetGLError(GL_INVALID_OPERATION, "WritePixels", "size too big");
+@@ -1245,18 +1293,20 @@ void RasterImplementation::WritePixels(const gpu::Mailbox& dest_mailbox,
+ 
+   GLint shm_id = scoped_shared_memory->shm_id();
+   GLuint shm_offset = scoped_shared_memory->offset();
+-  void* address = scoped_shared_memory->address();
++  base::span<uint8_t> shm_span = scoped_shared_memory->as_byte_span();
+ 
+   if (src_info.colorSpace()) {
+-    size_t bytes_written = src_info.colorSpace()->writeToMemory(address);
++    size_t bytes_written = src_info.colorSpace()->writeToMemory(
++        shm_span.first(pixels_offset).data());
+     DCHECK_LE(bytes_written, pixels_offset);
+   }
+-  UNSAFE_TODO(memcpy(static_cast<uint8_t*>(address) + pixels_offset,
+-                     src_sk_pixmap.addr(), src_size));
++  shm_span.subspan(pixels_offset, src_size)
++      .copy_from(UNSAFE_TODO(base::span(
++          static_cast<const uint8_t*>(src_sk_pixmap.addr()), src_size)));
+ 
+   helper_->WritePixelsINTERNALImmediate(
+       dst_x_offset, dst_y_offset, src_info.width(), src_info.height(),
+-      src_row_bytes, src_info.colorType(), src_info.alphaType(), shm_id,
++      checked_row_bytes, src_info.colorType(), src_info.alphaType(), shm_id,
+       shm_offset, pixels_offset, dest_mailbox.name);
+ }
+ 
+@@ -1273,15 +1323,37 @@ void RasterImplementation::WritePixelsYUV(const gpu::Mailbox& dest_mailbox,
+   const std::array<SkPixmap, SkYUVAInfo::kMaxPlanes>& src_sk_pixmaps =
+       src_yuv_pixmap.planes();
+ 
+-  GLuint total_size = 0;
++  std::array<GLuint, SkYUVAInfo::kMaxPlanes> plane_row_bytes = {};
++  std::array<GLuint, SkYUVAInfo::kMaxPlanes> plane_sizes = {};
++  std::array<GLuint, SkYUVAInfo::kMaxPlanes> plane_offsets = {};
++  base::CheckedNumeric<GLuint> total_size = 0;
+   for (int plane = 0; plane < src_yuv_info.numPlanes(); plane++) {
+     CHECK(src_sk_pixmaps[plane].addr());
+-    total_size += base::bits::AlignUp(src_sk_pixmaps[plane].computeByteSize(),
+-                                      sizeof(uint64_t));
++    size_t plane_byte_size = src_sk_pixmaps[plane].computeByteSize();
++    if (SkImageInfo::ByteSizeOverflowed(plane_byte_size)) {
++      SetGLError(GL_INVALID_OPERATION, "WritePixelsYUV", "size too big");
++      return;
++    }
++    if (!base::CheckedNumeric<GLuint>(plane_byte_size)
++             .AssignIfValid(&plane_sizes[plane]) ||
++        !base::CheckedNumeric<GLuint>(src_sk_pixmaps[plane].rowBytes())
++             .AssignIfValid(&plane_row_bytes[plane]) ||
++        !total_size.AssignIfValid(&plane_offsets[plane])) {
++      SetGLError(GL_INVALID_OPERATION, "WritePixelsYUV", "size too big");
++      return;
++    }
++    total_size += base::bits::AlignUp(uint64_t{plane_sizes[plane]},
++                                      uint64_t{sizeof(uint64_t)});
++  }
++
++  GLuint checked_total_size = 0;
++  if (!total_size.AssignIfValid(&checked_total_size)) {
++    SetGLError(GL_INVALID_OPERATION, "WritePixelsYUV", "size too big");
++    return;
+   }
+ 
+-  ScopedSharedMemoryPtr scoped_shared_memory(total_size, transfer_buffer_,
+-                                             mapped_memory_.get(), helper());
++  ScopedSharedMemoryPtr scoped_shared_memory(
++      checked_total_size, transfer_buffer_, mapped_memory_.get(), helper());
+   if (!scoped_shared_memory.valid()) {
+     SetGLError(GL_INVALID_OPERATION, "WritePixelsYUV", "size too big");
+     return;
+@@ -1289,33 +1361,18 @@ void RasterImplementation::WritePixelsYUV(const gpu::Mailbox& dest_mailbox,
+ 
+   GLint shm_id = scoped_shared_memory.shm_id();
+   GLuint shm_offset = scoped_shared_memory.offset();
+-  void* address = scoped_shared_memory.address();
+-
+-  // Copy the pixels for first plane at `address`.
+-  CHECK(src_sk_pixmaps[0].addr());
+-  UNSAFE_TODO(memcpy(static_cast<uint8_t*>(address), src_sk_pixmaps[0].addr(),
+-                     src_sk_pixmaps[0].computeByteSize()));
++  base::span<uint8_t> shm_span = scoped_shared_memory.as_byte_span();
+ 
+-  std::array<GLuint, SkYUVAInfo::kMaxPlanes> plane_offsets = {};
+-  for (int plane = 1; plane < src_yuv_info.numPlanes(); plane++) {
+-    CHECK(src_sk_pixmaps[plane].addr());
+-    // Calculate the offset based on previous plane offset and previous plane
+-    // size, and copy pixels for current plane starting at current plane
+-    // offset.
+-    GLuint prev_plane_size = src_sk_pixmaps[plane - 1].computeByteSize();
+-    plane_offsets[plane] =
+-        plane_offsets[plane - 1] +
+-        base::bits::AlignUp(prev_plane_size,
+-                            static_cast<GLuint>(sizeof(uint64_t)));
+-    UNSAFE_TODO(memcpy(static_cast<uint8_t*>(address) + plane_offsets[plane],
+-                       src_sk_pixmaps[plane].addr(),
+-                       src_sk_pixmaps[plane].computeByteSize()));
++  for (int plane = 0; plane < src_yuv_info.numPlanes(); plane++) {
++    shm_span.subspan(plane_offsets[plane], plane_sizes[plane])
++        .copy_from(UNSAFE_TODO(base::span(
++            static_cast<const uint8_t*>(src_sk_pixmaps[plane].addr()),
++            plane_sizes[plane])));
+   }
+ 
+   helper_->WritePixelsYUVINTERNALImmediate(
+-      src_yuv_info.width(), src_yuv_info.height(), src_sk_pixmaps[0].rowBytes(),
+-      src_sk_pixmaps[1].rowBytes(), src_sk_pixmaps[2].rowBytes(),
+-      src_sk_pixmaps[3].rowBytes(),
++      src_yuv_info.width(), src_yuv_info.height(), plane_row_bytes[0],
++      plane_row_bytes[1], plane_row_bytes[2], plane_row_bytes[3],
+       static_cast<int>(src_yuv_info.planeConfig()),
+       static_cast<int>(src_yuv_info.subsampling()),
+       static_cast<int>(src_yuv_pixmap_info.dataType()), shm_id, shm_offset,
+diff --git a/gpu/command_buffer/client/raster_implementation_unittest.cc b/gpu/command_buffer/client/raster_implementation_unittest.cc
+index d9fd57a63b84c430a1877b2cb569667bb2fb3cda..7ba233cbbda46e92c5b795a26e0496978b7b537a 100644
+--- a/gpu/command_buffer/client/raster_implementation_unittest.cc
++++ b/gpu/command_buffer/client/raster_implementation_unittest.cc
+@@ -14,6 +14,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <limits>
+ #include <memory>
+ 
+ #include "base/bits.h"
+@@ -89,6 +90,16 @@ class RasterImplementationTest : public testing::Test {
+ 
+   typedef MockTransferBuffer::ExpectedMemoryInfo ExpectedMemoryInfo;
+ 
++  class TestTransferBuffer : public MockTransferBuffer {
++   public:
++    using MockTransferBuffer::MockTransferBuffer;
++    unsigned int GetFreeSize() const override { return free_size_; }
++    void SetFreeSize(unsigned int free_size) { free_size_ = free_size; }
++
++   private:
++    unsigned int free_size_ = 0;
++  };
++
+   class TestContext {
+    public:
+     TestContext() : commands_(nullptr), token_(0) {}
+@@ -99,7 +110,7 @@ class RasterImplementationTest : public testing::Test {
+       SharedMemoryLimits limits = SharedMemoryLimitsForTesting();
+       command_buffer_ = std::make_unique<StrictMock<MockClientCommandBuffer>>();
+ 
+-      transfer_buffer_ = base::WrapUnique(new MockTransferBuffer(
++      transfer_buffer_ = base::WrapUnique(new TestTransferBuffer(
+           command_buffer_.get(), kTransferBufferSize,
+           RasterImplementation::kStartingOffset,
+           RasterImplementation::kAlignment, transfer_buffer_initialize_fail));
+@@ -110,6 +121,7 @@ class RasterImplementationTest : public testing::Test {
+       gpu_control_ = std::make_unique<StrictMock<MockClientGpuControl>>();
+       capabilities_.max_texture_size = kMaxTextureSize;
+       capabilities_.sync_query = sync_query;
++      capabilities_.texture_rg = true;
+       EXPECT_CALL(*gpu_control_, GetCapabilities())
+           .WillOnce(ReturnRef(capabilities_));
+ 
+@@ -168,7 +180,7 @@ class RasterImplementationTest : public testing::Test {
+     std::unique_ptr<MockClientCommandBuffer> command_buffer_;
+     std::unique_ptr<MockClientGpuControl> gpu_control_;
+     std::unique_ptr<RasterCmdHelper> helper_;
+-    std::unique_ptr<MockTransferBuffer> transfer_buffer_;
++    std::unique_ptr<TestTransferBuffer> transfer_buffer_;
+     std::unique_ptr<RasterImplementation> gl_;
+     raw_ptr<CommandBufferEntry> commands_;
+     int token_;
+@@ -304,7 +316,7 @@ class RasterImplementationTest : public testing::Test {
+ 
+   raw_ptr<MockClientGpuControl> gpu_control_;
+   raw_ptr<RasterCmdHelper> helper_;
+-  raw_ptr<MockTransferBuffer> transfer_buffer_;
++  raw_ptr<TestTransferBuffer> transfer_buffer_;
+   raw_ptr<RasterImplementation> gl_;
+   raw_ptr<CommandBufferEntry> commands_;
+ };
+@@ -1163,6 +1175,260 @@ TEST_F(RasterImplementationTest, ReadbackYUVPixelsAsyncPadding) {
+   EXPECT_EQ(v_plane_data, expected_v);
+ }
+ 
++namespace {
++
++class CappedTransferBufferCommandBuffer : public MockClientCommandBuffer {
++ public:
++  void set_max_create_transfer_buffer_size(uint32_t max_size) {
++    max_create_transfer_buffer_size_ = max_size;
++  }
++
++  scoped_refptr<gpu::Buffer> CreateTransferBuffer(
++      uint32_t size,
++      int32_t* id,
++      uint32_t alignment,
++      TransferBufferAllocationOption option) override {
++    if (size > max_create_transfer_buffer_size_) {
++      *id = -1;
++      return nullptr;
++    }
++    return MockClientCommandBuffer::CreateTransferBuffer(size, id, alignment,
++                                                         option);
++  }
++
++ private:
++  uint32_t max_create_transfer_buffer_size_ = UINT32_MAX;
++};
++
++}  // namespace
++
++// https://crbug.com/575525279
++TEST_F(RasterImplementationTest, WritePixelsShortTransferBufferAlloc) {
++  gpu::Mailbox mailbox = gpu::Mailbox::Generate();
++  // 64x32 RGBA8888 is 8192 bytes, which is larger than MaxTransferBufferSize()
++  // (448 bytes).
++  SkImageInfo src_info = SkImageInfo::MakeN32Premul(64, 32);
++  size_t src_size = src_info.computeMinByteSize();
++  ASSERT_GT(src_size, MaxTransferBufferSize());
++
++  std::vector<uint8_t> src_pixels(src_size);
++  std::ranges::iota(src_pixels, 1);
++  SkPixmap src_pixmap(src_info, src_pixels.data(), src_info.minRowBytes());
++
++  GLuint total_size = base::bits::AlignUp(
++      static_cast<GLuint>(src_size), static_cast<GLuint>(sizeof(uint64_t)));
++
++  // Simulate TransferBuffer::GetFreeSize() reporting enough space before
++  // AllocUpTo() shrinks the ring buffer and returns a shorter allocation
++  // (MaxTransferBufferSize()).
++  transfer_buffer_->SetFreeSize(total_size);
++
++  // When MappedMemory also fails to allocate, WritePixels must fail with
++  // GL_INVALID_OPERATION rather than writing past the short transfer buffer.
++  SetMappedMemoryLimit(1);
++  GetExpectedMemory(MaxTransferBufferSize());
++  gl_->WritePixels(mailbox, /*dst_x_offset=*/0, /*dst_y_offset=*/0,
++                   GL_TEXTURE_2D, src_pixmap);
++  EXPECT_TRUE(transfer_buffer_->InSync());
++  EXPECT_TRUE(NoCommandsWritten());
++  EXPECT_EQ(GL_INVALID_OPERATION, CheckError());
++
++  // When MappedMemory is available, ScopedSharedMemoryPtr should discard the
++  // short transfer buffer allocation and fall back to MappedMemory.
++  SetMappedMemoryLimit(SharedMemoryLimits::kNoLimit);
++  ClearCommands();
++  GetExpectedMemory(MaxTransferBufferSize());
++  ExpectedMemoryInfo mem = GetExpectedMappedMemory(total_size);
++  gl_->WritePixels(mailbox, /*dst_x_offset=*/0, /*dst_y_offset=*/0,
++                   GL_TEXTURE_2D, src_pixmap);
++  EXPECT_TRUE(transfer_buffer_->InSync());
++  EXPECT_FALSE(NoCommandsWritten());
++  EXPECT_EQ(GL_NO_ERROR, CheckError());
++  EXPECT_EQ(mem.span.first(src_size), base::span(src_pixels));
++}
++
++TEST_F(RasterImplementationTest,
++       WritePixelsYUVFallbackWhenTransferBufferAllocUpToIsShort) {
++  gpu::Mailbox mailbox = gpu::Mailbox::Generate();
++  SkYUVAInfo yuva_info({32, 32}, SkYUVAInfo::PlaneConfig::kY_U_V,
++                       SkYUVAInfo::Subsampling::k420,
++                       kJPEG_Full_SkYUVColorSpace);
++  SkYUVAPixmapInfo pixmap_info(yuva_info, SkYUVAPixmapInfo::DataType::kUnorm8,
++                               /*rowBytes=*/nullptr);
++  SkYUVAPixmaps yuva_pixmaps = SkYUVAPixmaps::Allocate(pixmap_info);
++  ASSERT_TRUE(yuva_pixmaps.isValid());
++
++  GLuint total_size = 0;
++  for (int plane = 0; plane < yuva_info.numPlanes(); ++plane) {
++    size_t plane_size = yuva_pixmaps.plane(plane).computeByteSize();
++    auto plane_span = UNSAFE_TODO(base::span(
++        static_cast<uint8_t*>(yuva_pixmaps.plane(plane).writable_addr()),
++        plane_size));
++    std::ranges::iota(plane_span, static_cast<uint8_t>(plane * 10 + 1));
++    total_size += base::bits::AlignUp(static_cast<GLuint>(plane_size),
++                                      static_cast<GLuint>(sizeof(uint64_t)));
++  }
++  ASSERT_GT(total_size, MaxTransferBufferSize());
++
++  transfer_buffer_->SetFreeSize(total_size);
++  GetExpectedMemory(MaxTransferBufferSize());
++  ExpectedMemoryInfo mem = GetExpectedMappedMemory(total_size);
++
++  gl_->WritePixelsYUV(mailbox, yuva_pixmaps);
++  EXPECT_TRUE(transfer_buffer_->InSync());
++  EXPECT_FALSE(NoCommandsWritten());
++
++  GLuint offset = 0;
++  for (int plane = 0; plane < yuva_info.numPlanes(); ++plane) {
++    size_t plane_size = yuva_pixmaps.plane(plane).computeByteSize();
++    auto expected_plane = UNSAFE_TODO(base::span(
++        static_cast<const uint8_t*>(yuva_pixmaps.plane(plane).addr()),
++        plane_size));
++    EXPECT_EQ(mem.span.subspan(offset, plane_size), expected_plane);
++    offset += base::bits::AlignUp(static_cast<GLuint>(plane_size),
++                                  static_cast<GLuint>(sizeof(uint64_t)));
++  }
++  EXPECT_EQ(GL_NO_ERROR, CheckError());
++}
++
++TEST_F(RasterImplementationTest,
++       MapTransferCacheEntryFallbackWhenTransferBufferAllocUpToIsShort) {
++  const uint32_t kEntrySize = MaxTransferBufferSize() + 64;
++  transfer_buffer_->SetFreeSize(kEntrySize);
++  GetExpectedMemory(MaxTransferBufferSize());
++  ExpectedMemoryInfo mem = GetExpectedMappedMemory(kEntrySize);
++
++  base::span<uint8_t> mapped = gl_->MapTransferCacheEntry(kEntrySize);
++  EXPECT_TRUE(transfer_buffer_->InSync());
++  ASSERT_EQ(mapped.size(), kEntrySize);
++  EXPECT_EQ(mapped.data(), mem.ptr);
++
++  std::ranges::iota(mapped, 1);
++  gl_->UnmapAndCreateTransferCacheEntry(1u, 1u);
++}
++
++TEST_F(RasterImplementationTest, MapTransferCacheEntryZeroSize) {
++  transfer_buffer_->SetFreeSize(MaxTransferBufferSize());
++  base::span<uint8_t> mapped = gl_->MapTransferCacheEntry(0);
++  EXPECT_TRUE(mapped.empty());
++  EXPECT_EQ(mapped.data(), nullptr);
++  EXPECT_TRUE(transfer_buffer_->InSync());
++
++  // Subsequent non-zero MapTransferCacheEntry must still succeed without
++  // tripping DCHECK(!transfer_buffer_ptr_).
++  constexpr uint32_t kEntrySize = 64;
++  ExpectedMemoryInfo mem = GetExpectedMemory(kEntrySize);
++  mapped = gl_->MapTransferCacheEntry(kEntrySize);
++  ASSERT_EQ(mapped.size(), kEntrySize);
++  EXPECT_EQ(mapped.data(), mem.ptr);
++  gl_->UnmapAndCreateTransferCacheEntry(1u, 1u);
++}
++
++TEST_F(RasterImplementationTest, WritePixelsRowBytesOverflowWhenHeightIsOne) {
++  if constexpr (sizeof(size_t) > sizeof(GLuint)) {
++    gpu::Mailbox mailbox = gpu::Mailbox::Generate();
++    SkImageInfo src_info = SkImageInfo::MakeN32Premul(4, 1);
++    std::vector<uint8_t> src_pixels(src_info.computeMinByteSize(), 0x5A);
++    // When height == 1, SkImageInfo::computeByteSize(rowBytes) ignores rowBytes
++    // because (height - 1) == 0. Ensure WritePixels still rejects a rowBytes
++    // value that overflows GLuint.
++    size_t oversized_row_bytes =
++        static_cast<size_t>(std::numeric_limits<GLuint>::max()) + 4;
++    SkPixmap src_pixmap(src_info, src_pixels.data(), oversized_row_bytes);
++
++    gl_->WritePixels(mailbox, /*dst_x_offset=*/0, /*dst_y_offset=*/0,
++                     GL_TEXTURE_2D, src_pixmap);
++    EXPECT_TRUE(NoCommandsWritten());
++    EXPECT_EQ(GL_INVALID_OPERATION, CheckError());
++  }
++}
++
++TEST_F(RasterImplementationTest, WritePixelsTransferBufferContractDuringAlloc) {
++  constexpr uint32_t kStartSize = 1024;
++  constexpr uint32_t kMinSize = 128;
++  constexpr uint32_t kMaxSize = 4096;
++
++  SharedMemoryLimits limits = SharedMemoryLimitsForTesting();
++  limits.start_transfer_buffer_size = kStartSize;
++  limits.min_transfer_buffer_size = kMinSize;
++  limits.max_transfer_buffer_size = kMaxSize;
++
++  StrictMock<CappedTransferBufferCommandBuffer> cmd_buffer;
++  EXPECT_CALL(cmd_buffer, OnFlush()).Times(AnyNumber());
++  EXPECT_CALL(cmd_buffer, DestroyTransferBuffer(_)).Times(AnyNumber());
++
++  RasterCmdHelper cmd_helper(&cmd_buffer);
++  ASSERT_EQ(cmd_helper.Initialize(limits.command_buffer_size),
++            gpu::ContextResult::kSuccess);
++
++  TransferBuffer real_transfer_buffer(&cmd_helper);
++
++  StrictMock<MockClientGpuControl> gpu_control;
++  Capabilities capabilities;
++  capabilities.max_texture_size = kMaxTextureSize;
++  capabilities.sync_query = true;
++  EXPECT_CALL(gpu_control, GetCapabilities()).WillOnce(ReturnRef(capabilities));
++
++  auto ri = std::make_unique<RasterImplementation>(
++      &cmd_helper, &real_transfer_buffer,
++      /*lose_context_when_out_of_memory=*/false, &gpu_control);
++  EXPECT_CALL(gpu_control, SetGpuControlClient(ri.get())).Times(1);
++  ASSERT_EQ(ri->Initialize(limits), gpu::ContextResult::kSuccess);
++
++  // First expand the ring buffer to kMaxSize (4096 bytes).
++  base::span<uint8_t> expand_block = real_transfer_buffer.Alloc(
++      kMaxSize - RasterImplementation::kStartingOffset);
++  ASSERT_FALSE(expand_block.empty());
++  real_transfer_buffer.FreePendingToken(expand_block.data(),
++                                        cmd_helper.InsertToken());
++
++  // Now advance bytes_since_last_shrink_ past the shrink threshold using
++  // 512-byte allocations so high_water_mark_ is 512 + kStartingOffset (576),
++  // whose target POT buffer size is 1024 (< current_size 4096).
++  constexpr uint32_t kStepAllocSize = 512;
++  for (uint32_t allocated = kMaxSize - RasterImplementation::kStartingOffset;
++       allocated <= (kStepAllocSize + RasterImplementation::kStartingOffset) *
++                        TransferBuffer::kShrinkThreshold;
++       allocated += kStepAllocSize) {
++    base::span<uint8_t> block = real_transfer_buffer.Alloc(kStepAllocSize);
++    ASSERT_FALSE(block.empty());
++    real_transfer_buffer.FreePendingToken(block.data(),
++                                          cmd_helper.InsertToken());
++  }
++
++  // Free size is still 4032 bytes prior to the next allocation.
++  ASSERT_EQ(real_transfer_buffer.GetFreeSize(),
++            kMaxSize - RasterImplementation::kStartingOffset);
++
++  // Restrict subsequent transfer buffer creations to kMinSize (128 bytes),
++  // which only has 64 usable bytes after kStartingOffset.
++  cmd_buffer.set_max_create_transfer_buffer_size(kMinSize);
++
++  // Request WritePixels with 512 bytes (16x8 RGBA8). GetFreeSize() is 4032 >=
++  // 512, so ScopedSharedMemoryPtr attempts TransferBuffer allocation first.
++  // TransferBuffer::AllocUpTo shrinks/reallocates the ring buffer, halving down
++  // to kMinSize (64 usable bytes < 512). WritePixels must not write 512 bytes
++  // into the 64-byte block.
++  SkImageInfo src_info =
++      SkImageInfo::Make(16, 8, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
++  std::vector<uint8_t> pixels(src_info.computeMinByteSize(), 0x5A);
++  SkPixmap pixmap(src_info, pixels.data(), src_info.minRowBytes());
++
++  ri->WritePixels(gpu::Mailbox::Generate(), 0, 0, GL_TEXTURE_2D, pixmap);
++  EXPECT_EQ(static_cast<GLenum>(GL_INVALID_OPERATION), ri->GetError());
++
++  // Now allow MappedMemoryManager to allocate a fallback chunk while the
++  // transfer buffer remains contracted, and verify WritePixels succeeds via
++  // the mapped memory fallback.
++  cmd_buffer.set_max_create_transfer_buffer_size(UINT32_MAX);
++  ri->WritePixels(gpu::Mailbox::Generate(), 0, 0, GL_TEXTURE_2D, pixmap);
++  EXPECT_EQ(static_cast<GLenum>(GL_NO_ERROR), ri->GetError());
++
++  EXPECT_CALL(gpu_control, SetGpuControlClient(nullptr)).Times(1);
++  EXPECT_CALL(gpu_control, CancelAllQueries()).Times(1);
++  ri.reset();
++}
++
+ #include "gpu/command_buffer/client/raster_implementation_unittest_autogen.h"
+ 
+ }  // namespace raster
+diff --git a/gpu/command_buffer/client/transfer_buffer.cc b/gpu/command_buffer/client/transfer_buffer.cc
+index f520943fcf3e66ee27aa0542f478464cadcd2d80..8857819363009f25e991f2f41f7e7936aa128bba 100644
+--- a/gpu/command_buffer/client/transfer_buffer.cc
++++ b/gpu/command_buffer/client/transfer_buffer.cc
+@@ -9,11 +9,13 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include <algorithm>
+ #include <climits>
+ 
+ #include "base/bits.h"
+ #include "base/check_op.h"
+ #include "base/compiler_specific.h"
++#include "base/numerics/clamped_math.h"
+ #include "base/trace_event/trace_event.h"
+ #include "gpu/command_buffer/client/cmd_buffer_helper.h"
+ 
+@@ -145,8 +147,9 @@ static unsigned int ComputePOTSize(unsigned int dimension) {
+   // undefined behavior.
+   return (dimension == 0)
+              ? 0
+-             : 1 << std::min(static_cast<int>(sizeof(dimension) * CHAR_BIT - 1),
+-                             base::bits::Log2Ceiling(dimension));
++             : 1u << std::min(
++                   static_cast<int>(sizeof(dimension) * CHAR_BIT - 1),
++                   base::bits::Log2Ceiling(dimension));
+ }
+ 
+ void TransferBuffer::ReallocateRingBuffer(unsigned int size, bool shrink) {
+@@ -154,7 +157,8 @@ void TransferBuffer::ReallocateRingBuffer(unsigned int size, bool shrink) {
+   // pointer that hasn't been released.
+   DCHECK(!shrink || !outstanding_result_pointer_);
+   // What size buffer would we ask for if we needed a new one?
+-  unsigned int needed_buffer_size = ComputePOTSize(size + result_size_);
++  unsigned int needed_buffer_size =
++      ComputePOTSize(base::ClampAdd(size, result_size_));
+   DCHECK_EQ(needed_buffer_size % alignment_, 0u)
+       << "Buffer size is not a multiple of alignment_";
+   needed_buffer_size = std::max(needed_buffer_size, min_buffer_size_);
+@@ -200,14 +204,16 @@ void TransferBuffer::ShrinkOrExpandRingBufferIfNecessary(
+     return;
+ 
+   unsigned int available_size = GetFreeSize();
+-  high_water_mark_ =
+-      std::max(high_water_mark_, last_allocated_size_ - available_size +
+-                                     size_to_allocate +
+-                                     GetPreviousRingBufferUsedBytes());
++  unsigned int new_high_water_mark = base::ClampAdd(
++      last_allocated_size_ - available_size,
++      base::ClampAdd(size_to_allocate, GetPreviousRingBufferUsedBytes()));
++  high_water_mark_ = std::min(max_buffer_size_,
++                              std::max(high_water_mark_, new_high_water_mark));
+   if (size_to_allocate > available_size) {
+     // Try to expand the ring buffer.
+     ReallocateRingBuffer(high_water_mark_);
+-  } else if (bytes_since_last_shrink_ > high_water_mark_ * kShrinkThreshold) {
++  } else if (bytes_since_last_shrink_ >
++             uint64_t{high_water_mark_} * kShrinkThreshold) {
+     // The intent of the above check is to limit the frequency of buffer shrink
+     // attempts. Unfortunately if an application uploads a large amount of data
+     // once and from then on uploads only a small amount per frame, it will be a
+@@ -217,9 +223,11 @@ void TransferBuffer::ShrinkOrExpandRingBufferIfNecessary(
+     // instead, and consider shrinking at the end of each frame (for clients
+     // that have a notion of frames).
+     bytes_since_last_shrink_ = 0;
+-    ReallocateRingBuffer(high_water_mark_ + high_water_mark_ / 4,
++    ReallocateRingBuffer(base::ClampAdd(high_water_mark_, high_water_mark_ / 4),
+                          true /* shrink */);
+-    high_water_mark_ = size_to_allocate + GetPreviousRingBufferUsedBytes();
++    high_water_mark_ = std::min<unsigned int>(
++        max_buffer_size_,
++        base::ClampAdd(size_to_allocate, GetPreviousRingBufferUsedBytes()));
+   }
+ }
+ 
+diff --git a/gpu/command_buffer/client/transfer_buffer.h b/gpu/command_buffer/client/transfer_buffer.h
+index 0d278eecfb3c0d55ea739e7857bc6a9f02b087bf..785a2c18c4e5e69256de86730a8d7be8347cbbcb 100644
+--- a/gpu/command_buffer/client/transfer_buffer.h
++++ b/gpu/command_buffer/client/transfer_buffer.h
+@@ -159,7 +159,7 @@ class GPU_COMMAND_BUFFER_CLIENT_EXPORT TransferBuffer
+   unsigned int alignment_;
+ 
+   // Number of bytes since we last attempted to shrink the ring buffer.
+-  unsigned int bytes_since_last_shrink_ = 0;
++  uint64_t bytes_since_last_shrink_ = 0;
+ 
+   // the current buffer.
+   scoped_refptr<gpu::Buffer> buffer_;
+diff --git a/gpu/command_buffer/client/transfer_buffer_unittest.cc b/gpu/command_buffer/client/transfer_buffer_unittest.cc
+index 178b29e1c8b7b67e6c15c2d4d1207595604d5c85..c6ef86ed3b28019ec9474cef9e97bc5665c2367a 100644
+--- a/gpu/command_buffer/client/transfer_buffer_unittest.cc
++++ b/gpu/command_buffer/client/transfer_buffer_unittest.cc
+@@ -517,6 +517,149 @@ TEST_F(TransferBufferExpandContractTest, ShrinkRingBuffer) {
+   transfer_buffer_->FreePendingToken(data.data(), token);
+ }
+ 
++TEST_F(TransferBufferExpandContractTest, ShrinkRingBufferLargeHighWaterMark) {
++  int32_t token = helper_->InsertToken();
++  command_buffer_->SetToken(token);
++  EXPECT_TRUE(helper_->HasTokenPassed(token));
++
++  constexpr uint32_t kLargeMaxBufferSize = 64 * 1024 * 1024;
++  constexpr uint32_t kLargeAllocSize = 36 * 1024 * 1024;
++
++  EXPECT_CALL(*command_buffer(), DestroyTransferBuffer(_))
++      .Times(1)
++      .RetiresOnSaturation();
++  EXPECT_CALL(*command_buffer(), OrderingBarrier(_))
++      .Times(1)
++      .RetiresOnSaturation();
++  EXPECT_CALL(*command_buffer(),
++              CreateTransferBuffer(kStartTransferBufferSize, _, _, _))
++      .WillOnce(
++          Invoke(command_buffer(),
++                 &MockClientCommandBufferCanFail::RealCreateTransferBuffer))
++      .RetiresOnSaturation();
++  transfer_buffer_->Free();
++  ASSERT_TRUE(transfer_buffer_->Initialize(
++      kStartTransferBufferSize, kStartingOffset, kMinTransferBufferSize,
++      kLargeMaxBufferSize, kAlignment));
++
++  // Expand to 64 MiB with a 36 MiB allocation so that high_water_mark_ * 120
++  // exceeds UINT32_MAX (36 MiB * 120 > 4 GiB).
++  EXPECT_CALL(*command_buffer(), DestroyTransferBuffer(_))
++      .Times(1)
++      .RetiresOnSaturation();
++  EXPECT_CALL(*command_buffer(), OrderingBarrier(_))
++      .Times(1)
++      .RetiresOnSaturation();
++  EXPECT_CALL(*command_buffer(),
++              CreateTransferBuffer(kLargeMaxBufferSize, _, _, _))
++      .WillOnce(
++          Invoke(command_buffer(),
++                 &MockClientCommandBufferCanFail::RealCreateTransferBuffer))
++      .RetiresOnSaturation();
++  base::span<uint8_t> data = transfer_buffer_->AllocUpTo(kLargeAllocSize);
++  ASSERT_EQ(data.size(), kLargeAllocSize);
++  transfer_buffer_->FreePendingToken(data.data(), token);
++
++  // Subsequent allocations before reaching 120 * high_water_mark_ must not
++  // prematurely trigger a shrink due to 32-bit multiplication overflow of
++  // high_water_mark_ * kShrinkThreshold (which wraps modulo 2^32 to ~221 MiB,
++  // or between 6 and 7 allocations of 36 MiB).
++  for (uint32_t i = 0; i < TransferBuffer::kShrinkThreshold; ++i) {
++    data = transfer_buffer_->AllocUpTo(kLargeAllocSize);
++    EXPECT_EQ(data.size(), kLargeAllocSize);
++    transfer_buffer_->FreePendingToken(data.data(), token);
++  }
++
++  // Once bytes_since_last_shrink_ exceeds uint64_t{high_water_mark_} *
++  // kShrinkThreshold (> 4 GiB), a small allocation resets high_water_mark_ to
++  // the small allocation size, and the next shrink cycle shrinks the ring
++  // buffer down to kStartTransferBufferSize * 2.
++  for (uint32_t allocated = 0;
++       allocated <= (kStartTransferBufferSize + kStartingOffset) *
++                        TransferBuffer::kShrinkThreshold;
++       allocated += kStartTransferBufferSize) {
++    data = transfer_buffer_->Alloc(kStartTransferBufferSize);
++    EXPECT_FALSE(data.empty());
++    transfer_buffer_->FreePendingToken(data.data(), token);
++  }
++
++  EXPECT_CALL(*command_buffer(), DestroyTransferBuffer(_))
++      .Times(1)
++      .RetiresOnSaturation();
++  EXPECT_CALL(*command_buffer(), OrderingBarrier(_))
++      .Times(1)
++      .RetiresOnSaturation();
++  EXPECT_CALL(*command_buffer(),
++              CreateTransferBuffer(kStartTransferBufferSize * 2, _, _, _))
++      .WillOnce(
++          Invoke(command_buffer(),
++                 &MockClientCommandBufferCanFail::RealCreateTransferBuffer))
++      .RetiresOnSaturation();
++  data = transfer_buffer_->Alloc(1);
++  EXPECT_FALSE(data.empty());
++  transfer_buffer_->FreePendingToken(data.data(), token);
++}
++
++TEST_F(TransferBufferExpandContractTest, OversizedAllocClampsHighWaterMark) {
++  int32_t token = helper_->InsertToken();
++  command_buffer_->SetToken(token);
++  EXPECT_TRUE(helper_->HasTokenPassed(token));
++
++  auto ExpectCreateTransferBuffer = [&](int size) {
++    EXPECT_CALL(*command_buffer(), DestroyTransferBuffer(_))
++        .Times(1)
++        .RetiresOnSaturation();
++    EXPECT_CALL(*command_buffer(), OrderingBarrier(_))
++        .Times(1)
++        .RetiresOnSaturation();
++    EXPECT_CALL(*command_buffer(), CreateTransferBuffer(size, _, _, _))
++        .WillOnce(
++            Invoke(command_buffer(),
++                   &MockClientCommandBufferCanFail::RealCreateTransferBuffer))
++        .RetiresOnSaturation();
++  };
++
++  // Requesting a near-UINT32_MAX size (where size + kStartingOffset would
++  // wrap modulo 2^32 to 2 < kAlignment without saturating addition) must clamp
++  // high_water_mark_ to kMaxTransferBufferSize and expand cleanly without
++  // tripping alignment DCHECKs.
++  ExpectCreateTransferBuffer(kMaxTransferBufferSize);
++  base::span<uint8_t> data = transfer_buffer_->AllocUpTo(0xFFFFFFC2u);
++  EXPECT_EQ(kMaxTransferBufferSize - kStartingOffset, data.size());
++  transfer_buffer_->FreePendingToken(data.data(), token);
++
++  // Requesting an oversized exact allocation via Alloc() fails and must keep
++  // high_water_mark_ clamped to kMaxTransferBufferSize so the ring buffer can
++  // still shrink after the normal threshold.
++  data = transfer_buffer_->Alloc(0xD0000000u);
++  EXPECT_TRUE(data.empty());
++
++  for (uint32_t allocated = kMaxTransferBufferSize - kStartingOffset;
++       allocated <= kMaxTransferBufferSize * TransferBuffer::kShrinkThreshold;
++       allocated += kStartTransferBufferSize) {
++    data = transfer_buffer_->Alloc(kStartTransferBufferSize);
++    EXPECT_FALSE(data.empty());
++    transfer_buffer_->FreePendingToken(data.data(), token);
++  }
++
++  // That loop crosses kMaxTransferBufferSize * kShrinkThreshold and resets
++  // high_water_mark_ to kStartTransferBufferSize; the next shrink cycle
++  // shrinks the ring buffer down to kStartTransferBufferSize * 2.
++  for (uint32_t allocated = 0;
++       allocated <= (kStartTransferBufferSize + kStartingOffset) *
++                        TransferBuffer::kShrinkThreshold;
++       allocated += kStartTransferBufferSize) {
++    data = transfer_buffer_->Alloc(kStartTransferBufferSize);
++    EXPECT_FALSE(data.empty());
++    transfer_buffer_->FreePendingToken(data.data(), token);
++  }
++
++  ExpectCreateTransferBuffer(kStartTransferBufferSize * 2);
++  data = transfer_buffer_->Alloc(1);
++  EXPECT_FALSE(data.empty());
++  transfer_buffer_->FreePendingToken(data.data(), token);
++}
++
+ TEST_F(TransferBufferExpandContractTest, Contract) {
+   // Check it starts at starting size.
+   EXPECT_EQ(

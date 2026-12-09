@@ -1,0 +1,444 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matt Reynolds <mattreynolds@google.com>
+Date: Wed, 25 Nov 2026 11:12:54 -0800
+Subject: Enforce min and max image dimensions for barcode detection
+
+When called with an image that is too large or too small,
+log an "Unsupported bitmap dimensions" error and return an
+empty detection result.
+
+Bug: 589462384
+Change-Id: I7aa5cd8f652d4f395191e4987a73435d43e70f21
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8853745
+Commit-Queue: Matt Reynolds <mattreynolds@chromium.org>
+Reviewed-by: Colin Blundell <blundell@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1754844}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8853745
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8882302
+  https://chromium-review.googlesource.com/c/chromium/src/+/8882780
+
+diff --git a/services/BUILD.gn b/services/BUILD.gn
+index bdf13b421adef934155f14bb2512ad005cdffa2b..0b6751222b41d8bff4d320d460e6bf1ea8f21c10 100644
+--- a/services/BUILD.gn
++++ b/services/BUILD.gn
+@@ -201,6 +201,7 @@ if (is_android) {
+       "device/nfc/android/junit/src/org/chromium/device/nfc/NFCTest.java",
+       "device/nfc/android/junit/src/org/chromium/device/nfc/NfcBlocklistTest.java",
+       "device/serial/android/javatests/src/org/chromium/device/serial/ChromeSerialManagerTest.java",
++      "shape_detection/android/junit/src/org/chromium/shape_detection/BarcodeDetectionImplTest.java",
+       "shape_detection/android/junit/src/org/chromium/shape_detection/BitmapUtilsTest.java",
+     ]
+     deps = [
+@@ -229,9 +230,11 @@ if (is_android) {
+       "//services/device/public/mojom:mojom_java",
+       "//services/device/serial:java",
+       "//services/shape_detection:shape_detection_java",
++      "//services/shape_detection/public/mojom:mojom_java",
+       "//skia/public/mojom:mojom_java",
+       "//third_party/androidx:androidx_annotation_annotation_java",
+       "//third_party/google-truth:google_truth_java",
++      "//ui/gfx/geometry/mojom:mojom_java",
+     ]
+ 
+     # Enable tests for MLKit-based implementations for AICore.
+diff --git a/services/shape_detection/BUILD.gn b/services/shape_detection/BUILD.gn
+index e55432dba076a7bc226d32613b0dedb3b5e5945a..5a9f9dce68c0c2e098b6a66c5b1b1ad9f4923444 100644
+--- a/services/shape_detection/BUILD.gn
++++ b/services/shape_detection/BUILD.gn
+@@ -148,6 +148,7 @@ if (is_android) {
+       "//services/shape_detection/public/mojom:mojom_java",
+       "//skia/public/mojom:mojom_java",
+       "//third_party/android_deps:chromium_play_services_availability_java",
++      "//third_party/androidx:androidx_annotation_annotation_java",
+       "//third_party/jni_zero:jni_zero_java",
+       "//ui/gfx/geometry/mojom:mojom_java",
+     ]
+diff --git a/services/shape_detection/android/java/src/org/chromium/shape_detection/BarcodeDetectionImpl.java b/services/shape_detection/android/java/src/org/chromium/shape_detection/BarcodeDetectionImpl.java
+index 7d4fd149e03ce508850eda856dc53bd9b43ab5a2..e4e6825c5fccdd05134c7f2bf3649e588a60adbf 100644
+--- a/services/shape_detection/android/java/src/org/chromium/shape_detection/BarcodeDetectionImpl.java
++++ b/services/shape_detection/android/java/src/org/chromium/shape_detection/BarcodeDetectionImpl.java
+@@ -8,6 +8,9 @@ import android.graphics.Point;
+ import android.graphics.Rect;
+ import android.util.SparseArray;
+ 
++import androidx.annotation.VisibleForTesting;
++
++import com.google.android.gms.vision.Detector;
+ import com.google.android.gms.vision.Frame;
+ import com.google.android.gms.vision.barcode.Barcode;
+ import com.google.android.gms.vision.barcode.BarcodeDetector;
+@@ -28,7 +31,16 @@ import org.chromium.shape_detection.mojom.BarcodeFormat;
+ public class BarcodeDetectionImpl implements BarcodeDetection {
+     private static final String TAG = "BarcodeDetectionImpl";
+ 
+-    private final BarcodeDetector mBarcodeDetector;
++    // Minimum and maximum image dimensions supported for barcode detection.
++    @VisibleForTesting static final int MIN_IMAGE_DIMENSION = 4;
++    @VisibleForTesting static final int MAX_IMAGE_DIMENSION = 2048;
++
++    private final Detector<Barcode> mBarcodeDetector;
++
++    @VisibleForTesting
++    BarcodeDetectionImpl(Detector<Barcode> barcodeDetector) {
++        mBarcodeDetector = barcodeDetector;
++    }
+ 
+     public BarcodeDetectionImpl(BarcodeDetectorOptions options) {
+         int formats = Barcode.ALL_FORMATS;
+@@ -87,6 +99,17 @@ public class BarcodeDetectionImpl implements BarcodeDetection {
+             return;
+         }
+ 
++        int width = bitmapData.imageInfo.width;
++        int height = bitmapData.imageInfo.height;
++        if (width < MIN_IMAGE_DIMENSION
++                || height < MIN_IMAGE_DIMENSION
++                || width > MAX_IMAGE_DIMENSION
++                || height > MAX_IMAGE_DIMENSION) {
++            Log.e(TAG, "Unsupported bitmap dimensions: %dx%d", width, height);
++            callback.call(new BarcodeDetectionResult[0]);
++            return;
++        }
++
+         Frame frame = BitmapUtils.convertToFrame(bitmapData);
+         if (frame == null) {
+             Log.e(TAG, "Error converting Mojom Bitmap to Frame");
+diff --git a/services/shape_detection/android/junit/src/org/chromium/shape_detection/BarcodeDetectionImplTest.java b/services/shape_detection/android/junit/src/org/chromium/shape_detection/BarcodeDetectionImplTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..51d2528101ec82f48c806ba74bf6dd3c94209b87
+--- /dev/null
++++ b/services/shape_detection/android/junit/src/org/chromium/shape_detection/BarcodeDetectionImplTest.java
+@@ -0,0 +1,161 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.shape_detection;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNotNull;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.times;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++
++import android.graphics.Bitmap;
++import android.graphics.Point;
++import android.util.SparseArray;
++
++import com.google.android.gms.vision.Detector;
++import com.google.android.gms.vision.Frame;
++import com.google.android.gms.vision.barcode.Barcode;
++
++import org.junit.Before;
++import org.junit.Rule;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.mockito.ArgumentCaptor;
++import org.mockito.Mock;
++import org.mockito.junit.MockitoJUnit;
++import org.mockito.junit.MockitoRule;
++
++import org.chromium.base.test.BaseRobolectricTestRunner;
++import org.chromium.base.test.util.Feature;
++import org.chromium.mojo_base.mojom.BigBuffer;
++import org.chromium.shape_detection.mojom.BarcodeDetectionResult;
++import org.chromium.shape_detection.mojom.BarcodeFormat;
++import org.chromium.skia.mojom.BitmapN32;
++import org.chromium.skia.mojom.BitmapN32ImageInfo;
++
++/** Unit tests for BarcodeDetectionImpl dimension guards. */
++@RunWith(BaseRobolectricTestRunner.class)
++public class BarcodeDetectionImplTest {
++    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
++
++    @Mock private Detector<Barcode> mBarcodeDetector;
++
++    private BarcodeDetectionImpl mDetector;
++
++    @Before
++    public void setUp() {
++        when(mBarcodeDetector.isOperational()).thenReturn(true);
++        mDetector = new BarcodeDetectionImpl(mBarcodeDetector);
++    }
++
++    private static BitmapN32 createMojoBitmap(int width, int height) {
++        BitmapN32 bitmap = new BitmapN32();
++        bitmap.imageInfo = new BitmapN32ImageInfo();
++        bitmap.imageInfo.width = width;
++        bitmap.imageInfo.height = height;
++        bitmap.pixelData = new BigBuffer();
++        bitmap.pixelData.setBytes(new byte[width * height * 4]);
++        return bitmap;
++    }
++
++    private static BitmapN32 createMojoBitmapMetadataOnly(int width, int height) {
++        BitmapN32 bitmap = new BitmapN32();
++        bitmap.imageInfo = new BitmapN32ImageInfo();
++        bitmap.imageInfo.width = width;
++        bitmap.imageInfo.height = height;
++        bitmap.pixelData = new BigBuffer();
++        bitmap.pixelData.setBytes(new byte[0]);
++        return bitmap;
++    }
++
++    private static Barcode createFakeBarcode(
++            String value, int left, int top, int right, int bottom) {
++        Barcode barcode = new Barcode();
++        barcode.rawValue = value;
++        barcode.format = Barcode.QR_CODE;
++        barcode.cornerPoints =
++                new Point[] {
++                    new Point(left, top),
++                    new Point(right, top),
++                    new Point(right, bottom),
++                    new Point(left, bottom),
++                };
++        return barcode;
++    }
++
++    private BarcodeDetectionResult[] detect(BitmapN32 bitmap) {
++        final BarcodeDetectionResult[][] captured = new BarcodeDetectionResult[1][];
++        mDetector.detect(bitmap, results -> captured[0] = results);
++        assertNotNull(captured[0]);
++        return captured[0];
++    }
++
++    @Test
++    @Feature({"ShapeDetection"})
++    public void testRejectsTooSmallDimensions() {
++        assertEquals(0, detect(createMojoBitmapMetadataOnly(-1, 100)).length);
++        assertEquals(0, detect(createMojoBitmapMetadataOnly(100, -1)).length);
++        assertEquals(0, detect(createMojoBitmapMetadataOnly(0, 100)).length);
++        assertEquals(0, detect(createMojoBitmapMetadataOnly(100, 0)).length);
++        int underMin = BarcodeDetectionImpl.MIN_IMAGE_DIMENSION - 1;
++        assertEquals(0, detect(createMojoBitmap(1, 100)).length);
++        assertEquals(0, detect(createMojoBitmap(100, 1)).length);
++        assertEquals(0, detect(createMojoBitmap(underMin, 100)).length);
++        assertEquals(0, detect(createMojoBitmap(100, underMin)).length);
++        assertEquals(0, detect(createMojoBitmap(underMin, underMin)).length);
++        verify(mBarcodeDetector, never()).detect(any());
++    }
++
++    @Test
++    @Feature({"ShapeDetection"})
++    public void testRejectsOversizedDimensions() {
++        int overMax = BarcodeDetectionImpl.MAX_IMAGE_DIMENSION + 1;
++        assertEquals(0, detect(createMojoBitmap(overMax, 100)).length);
++        assertEquals(0, detect(createMojoBitmap(100, overMax)).length);
++        assertEquals(0, detect(createMojoBitmap(overMax, overMax)).length);
++        verify(mBarcodeDetector, never()).detect(any());
++    }
++
++    @Test
++    @Feature({"ShapeDetection"})
++    public void testAcceptsValidDimensions() {
++        SparseArray<Barcode> fakeResults = new SparseArray<>();
++        fakeResults.put(0, createFakeBarcode("https://chromium.org", 10, 20, 60, 40));
++        when(mBarcodeDetector.detect(any())).thenReturn(fakeResults);
++
++        BarcodeDetectionResult[] results = detect(createMojoBitmap(100, 50));
++
++        ArgumentCaptor<Frame> frameCaptor = ArgumentCaptor.forClass(Frame.class);
++        verify(mBarcodeDetector).detect(frameCaptor.capture());
++        Bitmap passedBitmap = frameCaptor.getValue().getBitmap();
++        assertNotNull(passedBitmap);
++        assertEquals(100, passedBitmap.getWidth());
++        assertEquals(50, passedBitmap.getHeight());
++
++        assertEquals(1, results.length);
++        assertEquals("https://chromium.org", results[0].rawValue);
++        assertEquals(BarcodeFormat.QR_CODE, results[0].format);
++        assertEquals(10.0f, results[0].boundingBox.x, 0.01f);
++        assertEquals(20.0f, results[0].boundingBox.y, 0.01f);
++        assertEquals(50.0f, results[0].boundingBox.width, 0.01f);
++        assertEquals(20.0f, results[0].boundingBox.height, 0.01f);
++    }
++
++    @Test
++    @Feature({"ShapeDetection"})
++    public void testAcceptsBoundaryDimensions() {
++        when(mBarcodeDetector.detect(any())).thenReturn(new SparseArray<>());
++
++        int min = BarcodeDetectionImpl.MIN_IMAGE_DIMENSION;
++        int max = BarcodeDetectionImpl.MAX_IMAGE_DIMENSION;
++        assertEquals(0, detect(createMojoBitmap(min, min)).length);
++        assertEquals(0, detect(createMojoBitmap(max, min)).length);
++        assertEquals(0, detect(createMojoBitmap(min, max)).length);
++        assertEquals(0, detect(createMojoBitmap(max, max)).length);
++        verify(mBarcodeDetector, times(4)).detect(any());
++    }
++}
+diff --git a/services/shape_detection/barcode_detection_impl_chrome.cc b/services/shape_detection/barcode_detection_impl_chrome.cc
+index 2b7ac6c964e6dfab8ef3739fb1a000322c01fa20..9492ac8dcc639244aa55b05472f7bab7a9f50fea 100644
+--- a/services/shape_detection/barcode_detection_impl_chrome.cc
++++ b/services/shape_detection/barcode_detection_impl_chrome.cc
+@@ -24,6 +24,10 @@ namespace shape_detection {
+ 
+ namespace {
+ 
++// Minimum and maximum image dimensions supported for barcode detection.
++constexpr int kMinImageDimension = 4;
++constexpr int kMaxImageDimension = 2048;
++
+ gfx::RectF CornerPointsToBoundingBox(
+     base::span<const ChromePointF>& corner_points) {
+   float xmin = std::numeric_limits<float>::infinity();
+@@ -151,8 +155,15 @@ DISABLE_CFI_DLSYM
+ void BarcodeDetectionImplChrome::Detect(
+     const SkBitmap& bitmap,
+     shape_detection::mojom::BarcodeDetection::DetectCallback callback) {
+-  int width = bitmap.width();
+-  int height = bitmap.height();
++  const int width = bitmap.width();
++  const int height = bitmap.height();
++  if (width < kMinImageDimension || height < kMinImageDimension ||
++      width > kMaxImageDimension || height > kMaxImageDimension) {
++    LOG(ERROR) << "Unsupported bitmap dimensions: " << width << "x" << height;
++    std::move(callback).Run({});
++    return;
++  }
++
+   std::vector<uint8_t> luminances(
+       (base::CheckedNumeric<size_t>(width) * height).ValueOrDie());
+   for (int y = 0; y < height; y++) {
+@@ -161,7 +172,7 @@ void BarcodeDetectionImplChrome::Detect(
+       // Fast and approximate luminance calculation: (2*R + 5*G + B) / 8
+       uint32_t luminance =
+           2 * SkColorGetR(color) + 5 * SkColorGetG(color) + SkColorGetB(color);
+-      luminances[y * width + x] = luminance / 8;
++      luminances[static_cast<size_t>(y) * width + x] = luminance / 8;
+     }
+   }
+ 
+diff --git a/services/shape_detection/barcode_detection_impl_chrome_unittest.cc b/services/shape_detection/barcode_detection_impl_chrome_unittest.cc
+index 701b449aca9bf003b7bf32f8060ae8fccf37e50c..ba5a091fc28b5a742cf9053a0ae9970ef615b813 100644
+--- a/services/shape_detection/barcode_detection_impl_chrome_unittest.cc
++++ b/services/shape_detection/barcode_detection_impl_chrome_unittest.cc
+@@ -6,13 +6,16 @@
+ 
+ #include "base/files/file_util.h"
+ #include "base/path_service.h"
+-#include "base/test/bind.h"
+ #include "base/test/task_environment.h"
++#include "base/test/test_future.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "services/shape_detection/barcode_detection_provider_chrome.h"
+ #include "services/shape_detection/public/mojom/barcodedetection.mojom.h"
+ #include "services/shape_detection/public/mojom/barcodedetection_provider.mojom.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/skia/include/core/SkCanvas.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "third_party/skia/include/core/SkImage.h"
+ #include "ui/gfx/codec/png_codec.h"
+ 
+ namespace shape_detection {
+@@ -115,16 +118,9 @@ TEST_P(BarcodeDetectionImplChromeTest, Scan) {
+       ConnectToBarcodeDetector();
+ 
+   SkBitmap image = LoadTestImage(GetParam().filename);
+-
+-  std::vector<mojom::BarcodeDetectionResultPtr> results;
+-  base::RunLoop run_loop;
+-  barcode_detector->Detect(
+-      image, base::BindLambdaForTesting(
+-                 [&](std::vector<mojom::BarcodeDetectionResultPtr> barcodes) {
+-                   results = std::move(barcodes);
+-                   run_loop.Quit();
+-                 }));
+-  run_loop.Run();
++  base::test::TestFuture<std::vector<mojom::BarcodeDetectionResultPtr>> future;
++  barcode_detector->Detect(image, future.GetCallback());
++  std::vector<mojom::BarcodeDetectionResultPtr> results = future.Take();
+   EXPECT_EQ(GetParam().num_expected_values, results.size());
+   ASSERT_LE(results.size(), kMaxNumExpectedValues);
+   for (size_t i = 0; i < results.size(); ++i) {
+@@ -142,4 +138,85 @@ INSTANTIATE_TEST_SUITE_P(,
+                          BarcodeDetectionImplChromeTest,
+                          testing::ValuesIn(kTestParams));
+ 
++TEST_F(BarcodeDetectionImplChromeTest, RejectsTooSmallDimensions) {
++  mojo::Remote<mojom::BarcodeDetection> barcode_detector =
++      ConnectToBarcodeDetector();
++
++  for (const gfx::Size& size :
++       {gfx::Size(1, 100), gfx::Size(100, 1), gfx::Size(3, 100),
++        gfx::Size(100, 3), gfx::Size(3, 3)}) {
++    SkBitmap image;
++    image.allocN32Pixels(size.width(), size.height());
++    image.eraseColor(SK_ColorWHITE);
++
++    base::test::TestFuture<std::vector<mojom::BarcodeDetectionResultPtr>>
++        future;
++    barcode_detector->Detect(image, future.GetCallback());
++    EXPECT_TRUE(future.Get().empty()) << size.ToString();
++  }
++}
++
++TEST_F(BarcodeDetectionImplChromeTest, RejectsOversizedDimensions) {
++  mojo::Remote<mojom::BarcodeDetection> barcode_detector =
++      ConnectToBarcodeDetector();
++
++  SkBitmap qr_image = LoadTestImage(FILE_PATH_LITERAL("qr_code.png"));
++  ASSERT_GT(qr_image.width(), 0);
++  ASSERT_GT(qr_image.height(), 0);
++
++  // Embed a valid QR code into oversized canvases to confirm that detection is
++  // rejected by the dimension guard rather than returning empty on blank data.
++  for (const gfx::Size& size :
++       {gfx::Size(2049, qr_image.height()), gfx::Size(qr_image.width(), 2049),
++        gfx::Size(2049, 2049)}) {
++    SkBitmap canvas_bitmap;
++    canvas_bitmap.allocN32Pixels(size.width(), size.height());
++    canvas_bitmap.eraseColor(SK_ColorWHITE);
++    SkCanvas canvas(canvas_bitmap);
++    canvas.drawImage(qr_image.asImage(), 0, 0);
++
++    base::test::TestFuture<std::vector<mojom::BarcodeDetectionResultPtr>>
++        future;
++    barcode_detector->Detect(canvas_bitmap, future.GetCallback());
++    EXPECT_TRUE(future.Get().empty()) << size.ToString();
++  }
++}
++
++TEST_F(BarcodeDetectionImplChromeTest, AcceptsBoundaryDimensions) {
++  mojo::Remote<mojom::BarcodeDetection> barcode_detector =
++      ConnectToBarcodeDetector();
++
++  // Lower boundary and extreme aspect ratios are accepted without crashing.
++  for (const gfx::Size& size :
++       {gfx::Size(4, 4), gfx::Size(2048, 4), gfx::Size(4, 2048)}) {
++    SkBitmap min_image;
++    min_image.allocN32Pixels(size.width(), size.height());
++    min_image.eraseColor(SK_ColorWHITE);
++
++    base::test::TestFuture<std::vector<mojom::BarcodeDetectionResultPtr>>
++        future;
++    barcode_detector->Detect(min_image, future.GetCallback());
++    EXPECT_TRUE(future.Get().empty()) << size.ToString();
++  }
++
++  // Upper boundary (2048px) still decodes an embedded QR code.
++  SkBitmap qr_image = LoadTestImage(FILE_PATH_LITERAL("qr_code.png"));
++  for (const gfx::Size& size :
++       {gfx::Size(2048, qr_image.height()), gfx::Size(qr_image.width(), 2048),
++        gfx::Size(2048, 2048)}) {
++    SkBitmap canvas_bitmap;
++    canvas_bitmap.allocN32Pixels(size.width(), size.height());
++    canvas_bitmap.eraseColor(SK_ColorWHITE);
++    SkCanvas canvas(canvas_bitmap);
++    canvas.drawImage(qr_image.asImage(), 0, 0);
++
++    base::test::TestFuture<std::vector<mojom::BarcodeDetectionResultPtr>>
++        future;
++    barcode_detector->Detect(canvas_bitmap, future.GetCallback());
++    std::vector<mojom::BarcodeDetectionResultPtr> results = future.Take();
++    ASSERT_EQ(1u, results.size()) << size.ToString();
++    EXPECT_EQ("https://chromium.org", results[0]->raw_value);
++  }
++}
++
+ }  // namespace shape_detection

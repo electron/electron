@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tommi <tommi@webrtc.org>
+Date: Fri, 30 Oct 2026 10:20:45 +0100
+Subject: Reset existing receive frame transformer delegate
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+SetDepacketizerToDecoderFrameTransformer replaced
+frame_transformer_delegate_ without calling Reset() on the previous
+delegate, and unconditionally dereferenced the new transformer. A
+replaced delegate remained registered for remote_ssrc and kept its
+receiver pointer across RtpVideoStreamReceiver2 destruction.
+
+Reset and clear any existing delegate before registering a new one, and
+allow clearing the transformer by passing nullptr.
+
+Fixed: chromium:574066210
+Change-Id: I41670744cfab5511647896db06948a90b7ed4e01
+Reviewed-on: https://webrtc-review.googlesource.com/c/src/+/512100
+Commit-Queue: Tomas Gunnarsson <tommi@webrtc.org>
+Reviewed-by: Henrik Boström <hbos@webrtc.org>
+Cr-Commit-Position: refs/heads/main@{#49096}
+
+Electron backport notes (44-x-y): cherry-picked from https://webrtc-review.googlesource.com/c/src/+/512100
+
+Electron adaptation notes (44-x-y):
+SetDepacketizerToDecoderFrameTransformer keeps the branch's
+RTC_DCHECK_RUN_ON(&worker_task_checker_) instead of upstream's
+RTC_DCHECK_RUN_ON(worker_queue_) (44-x-y has not migrated
+RtpVideoStreamReceiver2 to worker_queue_ checks). The
+RTC_GUARDED_BY(worker_queue_) annotation on frame_transformer_delegate_
+was not taken because on this branch the member is also accessed under
+packet_sequence_checker_ (OnAssembledFrame) and would not pass thread-
+safety analysis; reset/clear logic and passing worker_queue_ to the
+delegate are ported verbatim. New unittests call
+OnReceivedPayloadData(..., /*times_nacked=*/0) since
+OnReceivedPayloadDataForTesting does not exist on this branch.
+
+diff --git a/video/rtp_video_stream_receiver2.cc b/video/rtp_video_stream_receiver2.cc
+index e26c98ec713808af85ff44cb08755b9708df06c0..d5bd08d79217843b48eb134037ca180090a74968 100644
+--- a/video/rtp_video_stream_receiver2.cc
++++ b/video/rtp_video_stream_receiver2.cc
+@@ -379,8 +379,8 @@ RtpVideoStreamReceiver2::RtpVideoStreamReceiver2(
+   if (frame_transformer) {
+     frame_transformer_delegate_ =
+         make_ref_counted<RtpVideoStreamReceiverFrameTransformerDelegate>(
+-            this, &env_.clock(), std::move(frame_transformer),
+-            TaskQueueBase::Current(), config_.rtp.remote_ssrc);
++            this, &env_.clock(), std::move(frame_transformer), worker_queue_,
++            config_.rtp.remote_ssrc);
+     frame_transformer_delegate_->Init();
+   }
+ }
+@@ -1034,11 +1034,19 @@ void RtpVideoStreamReceiver2::SetFrameDecryptor(
+ void RtpVideoStreamReceiver2::SetDepacketizerToDecoderFrameTransformer(
+     scoped_refptr<FrameTransformerInterface> frame_transformer) {
+   RTC_DCHECK_RUN_ON(&worker_task_checker_);
+-  frame_transformer_delegate_ =
+-      make_ref_counted<RtpVideoStreamReceiverFrameTransformerDelegate>(
+-          this, &env_.clock(), std::move(frame_transformer),
+-          TaskQueueBase::Current(), config_.rtp.remote_ssrc);
+-  frame_transformer_delegate_->Init();
++  if (frame_transformer_delegate_) {
++    // Reset the previous delegate before registering the new one so it clears
++    // its raw receiver pointer and unregisters `remote_ssrc` first.
++    frame_transformer_delegate_->Reset();
++    frame_transformer_delegate_ = nullptr;
++  }
++  if (frame_transformer) {
++    frame_transformer_delegate_ =
++        make_ref_counted<RtpVideoStreamReceiverFrameTransformerDelegate>(
++            this, &env_.clock(), std::move(frame_transformer), worker_queue_,
++            config_.rtp.remote_ssrc);
++    frame_transformer_delegate_->Init();
++  }
+ }
+ 
+ void RtpVideoStreamReceiver2::UpdateRtt(int64_t max_rtt_ms) {
+diff --git a/video/rtp_video_stream_receiver2.h b/video/rtp_video_stream_receiver2.h
+index 71fb67af4fa8d6a63570b913b91e54357c88d106..582acc9b25acad622be0ac606daeb8e3de122e44 100644
+--- a/video/rtp_video_stream_receiver2.h
++++ b/video/rtp_video_stream_receiver2.h
+@@ -188,8 +188,8 @@ class RtpVideoStreamReceiver2 : public LossNotificationSender,
+   void SetFrameDecryptor(
+       scoped_refptr<FrameDecryptorInterface> frame_decryptor);
+ 
+-  // Sets a frame transformer after a stream has started, if no transformer
+-  // has previously been set. Does not reset the decoder state.
++  // Sets or clears the frame transformer after a stream has started. Does not
++  // reset the decoder state.
+   void SetDepacketizerToDecoderFrameTransformer(
+       scoped_refptr<FrameTransformerInterface> frame_transformer);
+ 
+diff --git a/video/rtp_video_stream_receiver2_unittest.cc b/video/rtp_video_stream_receiver2_unittest.cc
+index f72371902f36cd36881a5def81335a087041264d..6a06aa9fa69d7b59dbbd6f68efcbf7755133ea3e 100644
+--- a/video/rtp_video_stream_receiver2_unittest.cc
++++ b/video/rtp_video_stream_receiver2_unittest.cc
+@@ -17,6 +17,7 @@
+ #include <optional>
+ #include <span>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
+ #include "api/environment/environment.h"
+@@ -1820,6 +1821,121 @@ TEST_F(RtpVideoStreamReceiver2Test, TransformFrameWithAbsoluteCaptureTime) {
+   receiver = nullptr;
+ }
+ 
++TEST_F(RtpVideoStreamReceiver2Test,
++       ReplaceFrameTransformerResetsPreviousDelegateBeforeDestruction) {
++  auto transformer1 =
++      make_ref_counted<testing::NiceMock<MockFrameTransformer>>();
++  auto transformer2 =
++      make_ref_counted<testing::NiceMock<MockFrameTransformer>>();
++
++  scoped_refptr<TransformedFrameCallback> callback1;
++  EXPECT_CALL(*transformer1,
++              RegisterTransformedFrameSinkCallback(_, config_.rtp.remote_ssrc))
++      .WillOnce(testing::SaveArg<0>(&callback1));
++
++  auto receiver = std::make_unique<RtpVideoStreamReceiver2>(
++      env_, TaskQueueBase::Current(), &mock_transport_, nullptr, nullptr,
++      &config_, kMaxWaitForKeyframe, rtp_receive_statistics_.get(), nullptr,
++      nullptr, &nack_periodic_processor_, &mock_on_complete_frame_callback_,
++      nullptr, transformer1, nullptr);
++  receiver->AddReceiveCodec(kPayloadType, kVideoCodecGeneric, {},
++                            /*raw_payload=*/false);
++  ASSERT_NE(callback1, nullptr);
++
++  RtpPacketReceived rtp_packet;
++  rtp_packet.SetPayloadType(kPayloadType);
++  rtp_packet.SetSequenceNumber(1);
++  CopyOnWriteBuffer data("1234");
++  RTPVideoHeader video_header =
++      GetGenericVideoHeader(VideoFrameType::kVideoFrameKey);
++
++  std::unique_ptr<TransformableFrameInterface> transformed_frame;
++  EXPECT_CALL(*transformer1, Transform(_))
++      .WillOnce(testing::SaveArgByMove<0>(&transformed_frame));
++  receiver->OnReceivedPayloadData(data, rtp_packet, video_header, 0);
++  ASSERT_NE(transformed_frame, nullptr);
++
++  // Queue a ManageFrame task on the retired delegate before replacing the
++  // transformer and destroying the receiver.
++  callback1->OnTransformedFrame(std::move(transformed_frame));
++
++  {
++    testing::InSequence seq;
++    EXPECT_CALL(*transformer1, UnregisterTransformedFrameSinkCallback(
++                                   config_.rtp.remote_ssrc));
++    EXPECT_CALL(*transformer2, RegisterTransformedFrameSinkCallback(
++                                   _, config_.rtp.remote_ssrc));
++    EXPECT_CALL(*transformer2, UnregisterTransformedFrameSinkCallback(
++                                   config_.rtp.remote_ssrc));
++  }
++  EXPECT_CALL(mock_on_complete_frame_callback_, DoOnCompleteFrame).Times(0);
++
++  receiver->SetDepacketizerToDecoderFrameTransformer(transformer2);
++  receiver = nullptr;
++
++  // Flush the queued ManageFrame task from `callback1`; the retired delegate
++  // must have cleared its raw `receiver_` pointer during replacement.
++  time_controller_.AdvanceTime(TimeDelta::Zero());
++}
++
++TEST_F(RtpVideoStreamReceiver2Test,
++       SetNullFrameTransformerResetsExistingDelegate) {
++  auto transformer =
++      make_ref_counted<testing::NiceMock<MockFrameTransformer>>();
++
++  scoped_refptr<TransformedFrameCallback> callback;
++  EXPECT_CALL(*transformer,
++              RegisterTransformedFrameSinkCallback(_, config_.rtp.remote_ssrc))
++      .WillOnce(testing::SaveArg<0>(&callback));
++
++  auto receiver = std::make_unique<RtpVideoStreamReceiver2>(
++      env_, TaskQueueBase::Current(), &mock_transport_, nullptr, nullptr,
++      &config_, kMaxWaitForKeyframe, rtp_receive_statistics_.get(), nullptr,
++      nullptr, &nack_periodic_processor_, &mock_on_complete_frame_callback_,
++      nullptr, transformer, nullptr);
++  receiver->AddReceiveCodec(kPayloadType, kVideoCodecGeneric, {},
++                            /*raw_payload=*/false);
++  ASSERT_NE(callback, nullptr);
++
++  RtpPacketReceived packet1;
++  packet1.SetPayloadType(kPayloadType);
++  packet1.SetSequenceNumber(1);
++  CopyOnWriteBuffer data1("1234");
++  RTPVideoHeader keyframe_header =
++      GetGenericVideoHeader(VideoFrameType::kVideoFrameKey);
++
++  std::unique_ptr<TransformableFrameInterface> transformed_frame;
++  EXPECT_CALL(*transformer, Transform(_))
++      .WillOnce(testing::SaveArgByMove<0>(&transformed_frame));
++  receiver->OnReceivedPayloadData(data1, packet1, keyframe_header, 0);
++  ASSERT_NE(transformed_frame, nullptr);
++
++  EXPECT_CALL(*transformer,
++              UnregisterTransformedFrameSinkCallback(config_.rtp.remote_ssrc));
++  receiver->SetDepacketizerToDecoderFrameTransformer(nullptr);
++
++  // Late frame from the cleared transformer's callback must be ignored.
++  EXPECT_CALL(mock_on_complete_frame_callback_, DoOnCompleteFrame).Times(0);
++  callback->OnTransformedFrame(std::move(transformed_frame));
++  time_controller_.AdvanceTime(TimeDelta::Zero());
++  testing::Mock::VerifyAndClearExpectations(&mock_on_complete_frame_callback_);
++
++  // Subsequent frames bypass transformation and reach OnCompleteFrame directly.
++  EXPECT_CALL(*transformer, Transform(_)).Times(0);
++  EXPECT_CALL(*transformer, UnregisterTransformedFrameSinkCallback(_)).Times(0);
++  CopyOnWriteBuffer data2("5678");
++  mock_on_complete_frame_callback_.AppendExpectedBitstream(data2);
++  EXPECT_CALL(mock_on_complete_frame_callback_, DoOnCompleteFrame);
++
++  RtpPacketReceived packet2;
++  packet2.SetPayloadType(kPayloadType);
++  packet2.SetSequenceNumber(2);
++  packet2.SetTimestamp(3000);
++  receiver->OnReceivedPayloadData(data2, packet2, keyframe_header, 0);
++
++  receiver = nullptr;
++}
++
+ // Test default behavior and when playout delay is overridden by field trial.
+ VideoPlayoutDelay TransmittedPlayoutDelay() {
+   return {TimeDelta::Millis(100), TimeDelta::Millis(200)};

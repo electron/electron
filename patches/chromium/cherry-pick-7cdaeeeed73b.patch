@@ -1,0 +1,369 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eriko Kurimoto <elkurin@google.com>
+Date: Wed, 4 Nov 2026 00:59:56 -0800
+Subject: [FSA] Block hidden dot-files and dot-directories under DIR_HOME
+
+This CL blocks all hidden dot-files and dot-directories directly under
+base::DIR_HOME (and their descendants) with
+BlockType::kBlockAllChildren, gated behind a default-enabled
+kFileSystemAccessBlockHomeDotFiles feature killswitch, while continuing
+to allow dotfiles inside non-dot subdirectories of base::DIR_HOME.
+
+Currently, GenerateBlockPaths() blocks base::DIR_HOME itself with
+BlockType::kDontBlockChildren and enumerates individual dotfiles and
+dot-directories under base::DIR_HOME (such as .ssh, .gnupg, .config,
+.cache, .bashrc, .zshrc, and .vim) one by one. However, many other
+sensitive user configuration directories, coding-agent settings,
+startup scripts, and credential stores reside in hidden dot-entries
+directly under base::DIR_HOME.
+
+Fixed: 578803790, 576706201, 576760119, 577353741, 578235591
+Fixed: 578245639, 578497832, 578512145, 579104858, 579106174
+Fixed: 579263288, 579265619, 579267804, 579268650, 579270168
+Fixed: 579273280
+Change-Id: I4b4d6053cf84fed56495967279653dd71c9f98ab
+
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8673083
+Reviewed-by: Ming-Ying Chung <mych@chromium.org>
+Commit-Queue: Eriko Kurimoto <elkurin@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1734882}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8673083
+
+Electron adaptation notes (44-x-y): On 44-x-y Electron's
+refactor_expose_file_system_access_blocklist.patch moves
+GenerateBlockPaths() into chrome_file_system_access_permission_context.h
+as a static class member, so the home_path_ capture hunk
+(normalized_path + 'base_path_key == base::DIR_HOME &&
+!blocked_path.path' check) was ported into the header's
+GenerateBlockPaths() instead of the .cc. The header keeps its function-
+local kUseProfilePathForDirHome; the .cc gains the same constexpr at
+anonymous-namespace scope (as upstream) because
+ShouldBlockAccessToPath() now needs it. The branch already defines
+path_components at the top of ShouldBlockAccessToPath() (earlier case-
+insensitive blocklist cherry-pick), so upstream's relocation of that
+definition was not applied; the dot-file block is inserted right after
+the profile-based rules loop, before the suffix-rule loop, as upstream.
+Unit test: dropped the .vim assertion in
+ConfirmSensitiveEntryAccess_HomeDotFilesFeatureDisabled (Vim startup
+paths CL is not on this branch) and did not take the unrelated
+VimStartupPathsBlocked test that the 3-way merge pulled in from base
+context; new tests use AccessTrigger:: verbatim as earlier cherry-picks
+in this file do.
+
+diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
+index 9e42dbdbdc46dd4180d57bf72c6a438c6ee35805..d27f6508ee986c24649c98e460014cf5d50557d8 100644
+--- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
++++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
+@@ -15,6 +15,7 @@
+ #include "base/auto_reset.h"
+ #include "base/base_paths.h"
+ #include "base/containers/to_vector.h"
++#include "base/feature_list.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/json/values_util.h"
+@@ -405,6 +406,35 @@ bool IsParentIgnoreCase(
+          IsPathOrDescendantIgnoreCase(parent_components, child_components);
+ }
+ 
++// ChromeOS supports multi-user sign-in. `base::DIR_HOME` only returns the
++// profile path for the primary user, the first user to sign in. We want to use
++// the `profile_path` instead since that is associated with the user that
++// initiated this blocklist check.
++//
++// TODO(crbug.com/375490221): Improve the ChromeOS blocklist logic.
++constexpr bool kUseProfilePathForDirHome = BUILDFLAG(IS_CHROMEOS);
++
++// If `path` is a hidden dot-file or dot-directory (`.*`) directly under
++// `home_dir` (or a descendant of one), returns that direct child path under
++// `home_dir`. Otherwise returns an empty `base::FilePath`.
++base::FilePath GetBlockedHomeDotPath(const base::FilePath& path,
++                                     const base::FilePath& home_dir) {
++  base::FilePath relative_path;
++  if (!home_dir.empty() && home_dir.AppendRelativePath(path, &relative_path)) {
++    std::vector<base::FilePath::StringType> relative_components =
++        relative_path.GetComponents();
++    if (!relative_components.empty()) {
++      const auto& direct_child_name = relative_components[0];
++      if (direct_child_name.starts_with(FILE_PATH_LITERAL('.')) &&
++          direct_child_name != base::FilePath::kCurrentDirectory &&
++          direct_child_name != base::FilePath::kParentDirectory) {
++        return home_dir.Append(direct_child_name);
++      }
++    }
++  }
++  return base::FilePath();
++}
++
+ // Checks if `path` should be blocked by the `rules`.
+ // The BlockType of the nearest ancestor of a path to check is what
+ // ultimately determines if a path is blocked or not. If a blocked path is a
+@@ -488,6 +518,21 @@ bool ShouldBlockAccessToPath(
+     }
+   }
+ 
++  // Block hidden dot-files and dot-directories (`.*`) directly under the home
++  // directory (and all of their descendants), while allowing dotfiles inside
++  // normal subdirectories of the home directory, see crbug.com/578803790.
++  if (base::FeatureList::IsEnabled(
++          features::kFileSystemAccessBlockHomeDotFiles)) {
++    const base::FilePath& home_dir =
++        kUseProfilePathForDirHome ? profile_path : block_path_rules.home_path_;
++    base::FilePath blocked_dot_path = GetBlockedHomeDotPath(path, home_dir);
++    if (!blocked_dot_path.empty() &&
++        should_block_with_rule(blocked_dot_path,
++                               BlockType::kBlockAllChildren)) {
++      return true;
++    }
++  }
++
+   // Checks if the path components contain the components of the suffix rule.
+   // For example, if the rule is `.git/hooks`, it will block paths like
+   // `/foo/bar/.git/hooks`. The `std::search` identifies the matching subrange
+diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
+index fafd956302128d0590a09ab82bff3bc07cea322a..9d118eb7fc4b7416a2305fd71958cadcd4f065cc 100644
+--- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
++++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.h
+@@ -204,6 +204,10 @@ class ChromeFileSystemAccessPermissionContext
+     std::vector<BlockPathRule> block_path_rules_;
+     std::vector<RawBlockPathRule> profile_based_block_path_rules_;
+     std::vector<RawBlockPathRule> suffix_block_path_rules_;
++    // Normalized `base::DIR_HOME` path on non-ChromeOS platforms, used to block
++    // hidden dot-entries (`.*`) directly under the home directory. On ChromeOS,
++    // `profile_path` is used as the home directory instead.
++    base::FilePath home_path_;
+   };
+ 
+   struct BlockPath {
+@@ -787,9 +791,13 @@ class ChromeFileSystemAccessPermissionContext
+         }
+       }
+ 
++      base::FilePath normalized_path =
++          NormalizeFilePathForBlocklist(path, should_normalize_file_path);
++      if (blocked_path.base_path_key == base::DIR_HOME && !blocked_path.path) {
++        block_path_rules->home_path_ = normalized_path;
++      }
+       block_path_rules->block_path_rules_.emplace_back(
+-          NormalizeFilePathForBlocklist(path, should_normalize_file_path),
+-          blocked_path.block_type);
++          std::move(normalized_path), blocked_path.block_type);
+     }
+ 
+     return block_path_rules;
+diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context_unittest.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context_unittest.cc
+index 405f1510e9bfe315294019b153bfeafecf56d278..e2f14dca4c40afc4e67c4c2e565064f306298039 100644
+--- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context_unittest.cc
++++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context_unittest.cc
+@@ -17,6 +17,7 @@
+ #include "base/task/current_thread.h"
+ #include "base/test/bind.h"
+ #include "base/test/metrics/histogram_tester.h"
++#include "base/test/scoped_feature_list.h"
+ #include "base/test/scoped_path_override.h"
+ #include "base/test/simple_test_clock.h"
+ #include "base/test/test_file_util.h"
+@@ -873,6 +874,172 @@ TEST_F(ChromeFileSystemAccessPermissionContextTest,
+       SensitiveDirectoryResult::kAbort);
+ }
+ 
++// Tests that hidden dot-files and dot-directories directly under
++// `base::DIR_HOME` (and their descendants) are blocked across access triggers,
++// while dotfiles inside non-dot subdirectories of `base::DIR_HOME` remain
++// allowed.
++TEST_F(ChromeFileSystemAccessPermissionContextTest,
++       ConfirmSensitiveEntryAccess_HomeDotFilesBlocked) {
++  base::FilePath home_dir = temp_dir_.GetPath().AppendASCII("home");
++  ScopedHomeDirOverride home_override = OverrideHomeDir(home_dir);
++
++  // Hidden dot-directories under `base::DIR_HOME` (including AI coding agent
++  // config directories and unlisted dot-directories) and their descendants must
++  // be blocked across all triggers.
++  for (const char* dir_name :
++       {".aws", ".cargo", ".claude", ".codeium", ".codex", ".continue",
++        ".copilot", ".cursor", ".emacs.d", ".gemini", ".kube", ".local"}) {
++    base::FilePath dot_dir = home_dir.AppendASCII(dir_name);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(dot_dir),
++                  HandleType::kDirectory, AccessTrigger::kOpen),
++              SensitiveDirectoryResult::kAbort);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(dot_dir),
++                  HandleType::kDirectory, AccessTrigger::kSave),
++              SensitiveDirectoryResult::kAbort);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(dot_dir),
++                  HandleType::kDirectory, AccessTrigger::kDragAndDrop),
++              SensitiveDirectoryResult::kAbort);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(dot_dir),
++                  HandleType::kDirectory, AccessTrigger::kProgrammaticRead),
++              SensitiveDirectoryResult::kAbort);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(dot_dir),
++                  HandleType::kDirectory, AccessTrigger::kProgrammaticWrite),
++              SensitiveDirectoryResult::kAbort);
++
++    base::FilePath nested_file =
++        dot_dir.AppendASCII("subdir").AppendASCII("settings.json");
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(nested_file),
++                  HandleType::kFile, AccessTrigger::kOpen),
++              SensitiveDirectoryResult::kAbort);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(nested_file),
++                  HandleType::kFile, AccessTrigger::kSave),
++              SensitiveDirectoryResult::kAbort);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(nested_file),
++                  HandleType::kFile, AccessTrigger::kProgrammaticRead),
++              SensitiveDirectoryResult::kAbort);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(nested_file),
++                  HandleType::kFile, AccessTrigger::kProgrammaticWrite),
++              SensitiveDirectoryResult::kAbort);
++  }
++
++  // Hidden dot-files directly under `base::DIR_HOME` must be blocked.
++  for (const char* file_name :
++       {".aider.conf.yml", ".claude.json", ".emacs", ".gdbinit", ".lldbinit",
++        ".netrc", ".tmux.conf"}) {
++    base::FilePath dot_file = home_dir.AppendASCII(file_name);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(dot_file), HandleType::kFile,
++                  AccessTrigger::kOpen),
++              SensitiveDirectoryResult::kAbort);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(dot_file), HandleType::kFile,
++                  AccessTrigger::kSave),
++              SensitiveDirectoryResult::kAbort);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(dot_file), HandleType::kFile,
++                  AccessTrigger::kProgrammaticRead),
++              SensitiveDirectoryResult::kAbort);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(dot_file), HandleType::kFile,
++                  AccessTrigger::kProgrammaticWrite),
++              SensitiveDirectoryResult::kAbort);
++  }
++
++  // Non-dot subdirectories under `base::DIR_HOME` and project-level dotfiles
++  // inside them remain allowed.
++  EXPECT_EQ(
++      ConfirmSensitiveEntryAccessSync(
++          permission_context(), PathInfo(home_dir.AppendASCII("notes.txt")),
++          HandleType::kFile, AccessTrigger::kOpen),
++      SensitiveDirectoryResult::kAllowed);
++  base::FilePath project_dir = home_dir.AppendASCII("project");
++  EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                permission_context(), PathInfo(project_dir),
++                HandleType::kDirectory, AccessTrigger::kOpen),
++            SensitiveDirectoryResult::kAllowed);
++  for (const char* project_dotfile :
++       {".clang-format", ".eslintrc.json", ".gitignore"}) {
++    base::FilePath file_path = project_dir.AppendASCII(project_dotfile);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(file_path), HandleType::kFile,
++                  AccessTrigger::kOpen),
++              SensitiveDirectoryResult::kAllowed);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(file_path), HandleType::kFile,
++                  AccessTrigger::kSave),
++              SensitiveDirectoryResult::kAllowed);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(file_path), HandleType::kFile,
++                  AccessTrigger::kProgrammaticRead),
++              SensitiveDirectoryResult::kAllowed);
++    EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                  permission_context(), PathInfo(file_path), HandleType::kFile,
++                  AccessTrigger::kProgrammaticWrite),
++              SensitiveDirectoryResult::kAllowed);
++  }
++  base::FilePath project_dot_dir = project_dir.AppendASCII(".claude");
++  EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                permission_context(), PathInfo(project_dot_dir),
++                HandleType::kDirectory, AccessTrigger::kOpen),
++            SensitiveDirectoryResult::kAllowed);
++  EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                permission_context(),
++                PathInfo(project_dot_dir.AppendASCII("settings.json")),
++                HandleType::kFile, AccessTrigger::kSave),
++            SensitiveDirectoryResult::kAllowed);
++}
++
++// Tests that disabling `features::kFileSystemAccessBlockHomeDotFiles` falls
++// back to the explicit `kBlockPaths` rules under `base::DIR_HOME`.
++TEST_F(ChromeFileSystemAccessPermissionContextTest,
++       ConfirmSensitiveEntryAccess_HomeDotFilesFeatureDisabled) {
++  base::test::ScopedFeatureList scoped_feature_list;
++  scoped_feature_list.InitAndDisableFeature(
++      features::kFileSystemAccessBlockHomeDotFiles);
++
++  base::FilePath home_dir = temp_dir_.GetPath().AppendASCII("home");
++  ScopedHomeDirOverride home_override = OverrideHomeDir(home_dir);
++
++  // Explicitly blocklisted paths under `base::DIR_HOME` remain blocked.
++  EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                permission_context(), PathInfo(home_dir.AppendASCII(".ssh")),
++                HandleType::kDirectory, AccessTrigger::kOpen),
++            SensitiveDirectoryResult::kAbort);
++  EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                permission_context(), PathInfo(home_dir.AppendASCII(".bashrc")),
++                HandleType::kFile, AccessTrigger::kSave),
++            SensitiveDirectoryResult::kAbort);
++
++  // Unlisted dot-entries under `base::DIR_HOME` are allowed when the feature is
++  // disabled.
++  EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                permission_context(),
++                PathInfo(home_dir.AppendASCII(".unlisted_dotfile")),
++                HandleType::kFile, AccessTrigger::kOpen),
++            SensitiveDirectoryResult::kAllowed);
++  EXPECT_EQ(ConfirmSensitiveEntryAccessSync(
++                permission_context(),
++                PathInfo(home_dir.AppendASCII(".unlisted_dotdir")),
++                HandleType::kDirectory, AccessTrigger::kOpen),
++            SensitiveDirectoryResult::kAllowed);
++  EXPECT_EQ(
++      ConfirmSensitiveEntryAccessSync(
++          permission_context(),
++          PathInfo(
++              home_dir.AppendASCII(".unlisted_dotdir").AppendASCII("file.txt")),
++          HandleType::kFile, AccessTrigger::kOpen),
++      SensitiveDirectoryResult::kAllowed);
++}
++
+ TEST_F(ChromeFileSystemAccessPermissionContextTest,
+        ConfirmSensitiveEntryAccess_ExplicitPathBlock) {
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
+diff --git a/chrome/browser/file_system_access/file_system_access_features.cc b/chrome/browser/file_system_access/file_system_access_features.cc
+index 2cc7e5e48045e723607bbf6c5c34cf44bfeed8a2..40453e900b7b14a0f83055c3f46bb816a526b299 100644
+--- a/chrome/browser/file_system_access/file_system_access_features.cc
++++ b/chrome/browser/file_system_access/file_system_access_features.cc
+@@ -8,6 +8,12 @@
+ 
+ namespace features {
+ 
++// Enables blocking access to all hidden dot-files and dot-directories directly
++// under `base::DIR_HOME` (and their descendants) in the File System Access API
++// sensitive path blocklist.
++BASE_FEATURE(kFileSystemAccessBlockHomeDotFiles,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // Enables revoking pre-existing permissions when moving a file to a path that
+ // already has permissions, which can happen the destination path was once
+ // granted permission for a different file that has since been removed.
+diff --git a/chrome/browser/file_system_access/file_system_access_features.h b/chrome/browser/file_system_access/file_system_access_features.h
+index 38789e5f1a78be3b005dbb21aaf8e6bac3680897..c4a0342ed5018ae1d44fbbe9c20a0e42a0c8d706 100644
+--- a/chrome/browser/file_system_access/file_system_access_features.h
++++ b/chrome/browser/file_system_access/file_system_access_features.h
+@@ -11,6 +11,8 @@ namespace features {
+ 
+ // Alphabetical:
+ 
++BASE_DECLARE_FEATURE(kFileSystemAccessBlockHomeDotFiles);
++
+ BASE_DECLARE_FEATURE(kFileSystemAccessMoveWithOverwrite);
+ 
+ BASE_DECLARE_FEATURE(kFileSystemAccessPersistentPermissions);

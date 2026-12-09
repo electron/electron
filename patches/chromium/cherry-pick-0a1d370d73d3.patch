@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Philip Rogers <pdr@chromium.org>
+Date: Mon, 26 Oct 2026 18:06:48 -0700
+Subject: [html-in-canvas] Keep drawable subtree flag in SVG hidden containers
+
+This patch preserves `is_in_drawable_canvas_subtree` when resetting
+`PaintPropertyTreeBuilderFragmentContext` for SVG hidden containers, so
+origin-tainted filters inside drawable SVG resources are not used.
+Data other than `is_in_drawable_canvas_subtree` in fragment_context is
+safe to reset.
+
+Bug: 575832235
+Change-Id: I18879b88a0b261a8c62cb3f991732fbda69757b2
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8638199
+Commit-Queue: Philip Rogers <pdr@chromium.org>
+Reviewed-by: Stefan Zager <szager@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1727550}
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/chromium/src/+/8638199
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8895663
+
+Electron adaptation notes (44-x-y): This branch predates the upstream
+rename of PaintPropertyTreeBuilderFragmentContext::is_in_canvas_subtree
+to is_in_drawable_canvas_subtree (https://chromium-
+review.googlesource.com/c/chromium/src/+/8048405), so the preserved flag
+is the branch's is_in_canvas_subtree field; the local variable keeps
+upstream's name.
+
+diff --git a/third_party/blink/renderer/core/paint/paint_property_tree_builder.cc b/third_party/blink/renderer/core/paint/paint_property_tree_builder.cc
+index 0f55ac026cfdc86b1a941cdaa3a3353834b5ae6a..20f03711643246170497ee1710e0b55d49681ef7 100644
+--- a/third_party/blink/renderer/core/paint/paint_property_tree_builder.cc
++++ b/third_party/blink/renderer/core/paint/paint_property_tree_builder.cc
+@@ -4386,7 +4386,11 @@ void PaintPropertyTreeBuilder::InitPaintProperties() {
+     // SVG resources are painted within one or more other locations in the
+     // SVG during paint, and hence have their own independent paint property
+     // trees, paint offset, etc.
++    bool is_in_drawable_canvas_subtree =
++        context_.fragment_context.is_in_canvas_subtree;
+     context_.fragment_context = PaintPropertyTreeBuilderFragmentContext();
++    context_.fragment_context.is_in_canvas_subtree =
++        is_in_drawable_canvas_subtree;
+     context_.has_svg_hidden_container_ancestor = true;
+ 
+     PaintPropertyTreeBuilderFragmentContext& fragment_context =
+diff --git a/third_party/blink/web_tests/external/wpt/html/canvas/element/manual/draw-element-image/privacy/svg/svg-pattern-with-feImage-transformed-text.tentative.https.sub.html b/third_party/blink/web_tests/external/wpt/html/canvas/element/manual/draw-element-image/privacy/svg/svg-pattern-with-feImage-transformed-text.tentative.https.sub.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..86be638e39bc1c2b0202470534c0f7e6127598c8
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/html/canvas/element/manual/draw-element-image/privacy/svg/svg-pattern-with-feImage-transformed-text.tentative.https.sub.html
+@@ -0,0 +1,57 @@
++<!DOCTYPE html>
++<html>
++<head>
++  <title>drawElementImage does not use cross-origin feImages on transformed SVG text in patterns</title>
++  <link rel="help" href="https://github.com/WICG/html-in-canvas">
++  <script src="/resources/testharness.js"></script>
++  <script src="/resources/testharnessreport.js"></script>
++  <script src="/html/canvas/resources/canvas-tests.js"></script>
++  <script src="/html/canvas/resources/wait-for-canvas-paint.js"></script>
++</head>
++<body>
++  <canvas id="canvas" width="100" height="100" content="drawable">
++    <svg id="child" drawable width="100" height="100">
++      <defs>
++        <filter id="filter-same" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="50">
++          <feImage href="https://{{location[host]}}/images/green-100x100.png"/>
++        </filter>
++        <filter id="filter-cross" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="50">
++          <feImage href="https://{{hosts[alt][www]}}:{{ports[https][0]}}/images/red-100x100.png"/>
++        </filter>
++        <pattern id="pattern-same" patternUnits="userSpaceOnUse" width="100" height="50">
++          <g filter="url(#filter-same)">
++            <text y="20" transform="translate(1 0)">x</text>
++          </g>
++        </pattern>
++        <pattern id="pattern-cross" patternUnits="userSpaceOnUse" width="100" height="50">
++          <g filter="url(#filter-cross)">
++            <text y="20" transform="translate(1 0)">x</text>
++          </g>
++        </pattern>
++      </defs>
++      <rect x="0" y="0" width="100" height="50" fill="url(#pattern-same)"/>
++      <rect x="0" y="50" width="100" height="50" fill="url(#pattern-cross)"/>
++    </svg>
++  </canvas>
++
++  <script>
++    window.onload = () => {
++      promise_test(async function(t) {
++        await waitForCanvasPaint(canvas);
++        const ctx = canvas.getContext("2d");
++        ctx.fillStyle = "blue";
++        ctx.fillRect(0, 0, 100, 100);
++        ctx.drawElementImage(child, 0, 0);
++
++        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
++
++        let pixel = _getPixelFromImageData(imgData, 50, 25);
++        assert_array_equals(pixel, [0, 255, 0, 255], "Same origin pattern should draw");
++
++        pixel = _getPixelFromImageData(imgData, 50, 75);
++        assert_array_equals(pixel, [0, 0, 255, 255], "Cross origin pattern should not draw");
++      });
++    };
++  </script>
++</body>
++</html>

@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shahbaz Youssefi <syoussefi@chromium.org>
+Date: Thu, 29 Oct 2026 16:46:57 -0400
+Subject: Translator: Fix struct name collision with hashed named
+
+Bug: chromium:574209744
+Change-Id: I61389201244a7826fe6ffff07522e2d3e4850583
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8680206
+Auto-Submit: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+Reviewed-by: Yuxin Hu <yuxinhu@google.com>
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/angle/angle/+/8680206
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8697142
+
+diff --git a/src/compiler/translator/ParseContext.cpp b/src/compiler/translator/ParseContext.cpp
+index 448d7dc4c27050c9f7677d057e897d4f7c8c31ae..634727650d941c085f60cbc5ecc5eedb400f5fca 100644
+--- a/src/compiler/translator/ParseContext.cpp
++++ b/src/compiler/translator/ParseContext.cpp
+@@ -549,12 +549,17 @@ TIntermDeclaration *RenameAndDeclareStruct(TSymbolTable *symbolTable,
+     // always for simplicity.  +1 for the NUL terminator.
+     //
+     // If appending ID and the name is too long, cut off the end of the name.  The ID makes it
+-    // unique.  Where _0 is used, long names are hashed to avoid collision.
++    // unique.  Where _0 is used, long names are hashed to avoid collision; any name longer than the
++    // hash length itself risks collision, if unhashed, with a hashed name.
+     constexpr uint32_t kAppendExtraChars = 1 + 11;  // underscore + 32-bit number
+ 
+-    ImmutableStringBuilder builder(structure->name().length() + kAppendExtraChars);
+-    if (scope == StructureOriginalScope::Global &&
+-        structure->name().length() > kESSLMaxIdentifierLength - kAppendExtraChars)
++    // Hash length is kSHA1Length, and every byte is written as two hex characters
++    constexpr uint32_t kHashChars = 2 * angle::base::kSHA1Length;
++    static_assert(kHashChars < kESSLMaxIdentifierLength - kAppendExtraChars);
++
++    ImmutableStringBuilder builder(std::max<size_t>(structure->name().length(), kHashChars) +
++                                   kAppendExtraChars);
++    if (scope == StructureOriginalScope::Global && structure->name().length() > kHashChars)
+     {
+         angle::base::SecureHashAlgorithm hasher;
+         hasher.Init();
+diff --git a/src/compiler/translator/ir/src/output/ir_to_legacy.cpp b/src/compiler/translator/ir/src/output/ir_to_legacy.cpp
+index a22f974a8ae0fcd7953fbe756ec3274567a4f2be..31dacdb8efb4f00ed20b7dac8ced0e9476f71fd8 100644
+--- a/src/compiler/translator/ir/src/output/ir_to_legacy.cpp
++++ b/src/compiler/translator/ir/src/output/ir_to_legacy.cpp
+@@ -40,18 +40,23 @@ ImmutableString Str(rust::Str str)
+ ImmutableString Str(const SymbolName &name)
+ {
+     constexpr uint32_t kNoId = 0xFFFF'FFFF;
++    constexpr uint32_t kAppendExtraChars = 1 + 11;  // underscore + 32-bit number
+     const bool appendId      = name.id != kNoId;
+-    const uint32_t appendExtraChars = appendId ? 1 + 11 : 0;  // underscore + 32-bit number
+-    ImmutableStringBuilder builder(name.name.length() + appendExtraChars);
++    const uint32_t appendExtraChars      = appendId ? kAppendExtraChars : 0;
++    // Hash length is kSHA1Length, and every byte is written as two hex characters
++    constexpr uint32_t kHashChars = 2 * angle::base::kSHA1Length;
++    ImmutableStringBuilder builder(std::max<size_t>(name.name.length(), kHashChars) +
++                                   appendExtraChars);
+     // If appending ID and the name is too long, cut off the end of the name.  The ID makes it
+     // unique anyway.
+     //
+     // Note: this is technically not true for global structs, which get appended _0 instead of _id
+     // because they might need to match between shaders.  If two structs have a very long name and
+     // they differ only in the last characters, this could cause a name collision, so long names are
+-    // hashed instead.
+-    if (appendId && name.id == 0 &&
+-        name.name.length() > kESSLMaxIdentifierLength - appendExtraChars)
++    // hashed instead; any name longer than the hash length itself risks collision, if unhashed,
++    // with a hashed name.
++    static_assert(kHashChars < kESSLMaxIdentifierLength - kAppendExtraChars);
++    if (appendId && name.id == 0 && name.name.length() > kHashChars)
+     {
+         angle::base::SecureHashAlgorithm hasher;
+         hasher.Init();
+diff --git a/src/tests/gl_tests/GLSLTest.cpp b/src/tests/gl_tests/GLSLTest.cpp
+index 5ca16a9366ddded5dfd83e80204d62ccf19157a1..76e0c6fa64b3bf14fa90a055b103b135b2320ea0 100644
+--- a/src/tests/gl_tests/GLSLTest.cpp
++++ b/src/tests/gl_tests/GLSLTest.cpp
+@@ -1528,6 +1528,35 @@ void main()
+     }
+ }
+ 
++// Test that defining a struct with long name and another with the hashed version of the name works.
++// This test is based on the internals of how the hashed names are generated.
++TEST_P(GLSLTest_ES3, LongStructNameCollisionWithHashedName)
++{
++    const std::string struct1 = std::string(1013, 'S');
++    const std::string struct2 = "struct05300D813A0A9261C532679370E94435C004C330";
++    const std::string fs = R"(#version 300 es
++precision highp float;
++struct )" + struct1 + R"( { vec4 s; };
++struct )" + struct2 + R"( { vec4 s; };
++uniform )" + struct1 + R"( u1;
++uniform )" + struct2 + R"( u2;
++out vec4 color;
++void main()
++{
++    color = u1.s + u2.s;
++})";
++
++    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), fs.c_str());
++    glUseProgram(program);
++
++    glUniform4f(glGetUniformLocation(program, "u1.s"), 1, 0, 0, 0.6);
++    glUniform4f(glGetUniformLocation(program, "u2.s"), 0, 1, 0, 0.5);
++
++    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
++    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
++    ASSERT_GL_NO_ERROR();
++}
++
+ // Test that inactive uniforms of struct type don't cause any errors.
+ TEST_P(GLSLTest, InactiveStructUniform)
+ {

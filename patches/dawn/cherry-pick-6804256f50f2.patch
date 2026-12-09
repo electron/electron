@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: James Price <jrprice@google.com>
+Date: Wed, 11 Nov 2026 13:19:39 -0800
+Subject: [tint] Lower temporary storage limit
+
+Some downstream shader compilers struggle with large arrays, so lower
+the limit to 32KB. This should still be enough for real-world shaders.
+
+Fixed: 581340668
+Change-Id: I014e6a01e543a9f64e5c199631d4bf007a6dd709
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/358215
+Commit-Queue: James Price <jrprice@google.com>
+Reviewed-by: David Neto <dneto@google.com>
+
+Electron backport notes (44-x-y): cherry-picked from https://dawn-review.googlesource.com/c/dawn/+/358215
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://dawn-review.googlesource.com/c/dawn/+/359535
+
+Electron adaptation notes (44-x-y): Applied on top of the prerequisite
+cherry-pick of https://dawn-review.googlesource.com/c/dawn/+/331995
+(cherry-pick-b8398022f045.patch), which introduces
+internal_limits::kMaxTemporaryStorageSize and the result-type size check
+in Structural::CheckResult; this branch never had the intermediate 64kB
+value (342415), so the constant goes 10MB -> 32kB here, matching the
+upstream end state. The upstream changes to
+validator/validator_value_test.cc, spirv/reader/parser/var_test.cc and
+program_to_ir_test.cc only renumber expectations of tests that do not
+exist on this branch (added by 342415/342416/later) and were dropped.
+Test-only adjustments mirrored from upstream 342415 so existing tests
+stay within the new 32kB limit under validation asserts:
+IR_ValidatorTest.Var_CombinedPrivateSizeExceedsLimit now uses 1024 x
+array<vec4u, 2048>, HlslWriterTest.ConstantTypeArrayModuleScopeZero uses
+array<f32, 8192>, SpirvWriterTest.Constant_Array_LargeAllZero uses
+array<i32, 8192>. The end2end regression test
+ShaderTests.ExcessiveArraySizeWithScalarStores merged cleanly.
+test/tint/bug/chromium/1367602_* data files (Tint test-runner only) were
+not regenerated.
+
+diff --git a/src/dawn/tests/end2end/ShaderTests.cpp b/src/dawn/tests/end2end/ShaderTests.cpp
+index 3a97b9358e2aca19cfb131e9b2b09f91f7e599cc..7a79c232a26ede156340be7c68402d793665bf38 100644
+--- a/src/dawn/tests/end2end/ShaderTests.cpp
++++ b/src/dawn/tests/end2end/ShaderTests.cpp
+@@ -50,6 +50,14 @@ class ShaderTests : public DawnTest {
+         supported.UnlinkedCopyTo(&required);
+     }
+ 
++    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
++        std::vector<wgpu::FeatureName> features;
++        if (SupportsFeatures({wgpu::FeatureName::ShaderF16})) {
++            features.push_back(wgpu::FeatureName::ShaderF16);
++        }
++        return features;
++    }
++
+   public:
+     wgpu::Buffer CreateBuffer(const std::vector<uint32_t>& data,
+                               wgpu::BufferUsage usage = wgpu::BufferUsage::Storage |
+@@ -3776,6 +3784,44 @@ TEST_P(ShaderTests, ExtractBitsInDeadBranchRobustness) {
+     EXPECT_BUFFER_U32_RANGE_EQ(expectedUnbound.data(), output, 16 * sizeof(uint32_t), 16);
+ }
+ 
++// Regression test for crbug.com/581340668 where a function-local array with 32768 elements
++// combined with 32768 scalar stores caused a 16-bit store counter in the Arm Mali shader compiler
++// to overflow.
++TEST_P(ShaderTests, ExcessiveArraySizeWithScalarStores) {
++    DAWN_TEST_UNSUPPORTED_IF(HasToggleEnabled("skip_validation"));
++    DAWN_TEST_UNSUPPORTED_IF(!device.HasFeature(wgpu::FeatureName::ShaderF16));
++
++    std::string shader;
++    shader.reserve(1024 * 1024);
++    shader += R"(
++enable f16;
++
++@group(0) @binding(0) var<storage, read_write> s : array<u32>;
++
++@compute @workgroup_size(1)
++fn main(@builtin(global_invocation_id) gid : vec3u) {
++    var local_data : array<f16, 32768>;
++)";
++
++    // 16,384 descending odd indices (32767 down to 1):
++    for (int i = 32767; i >= 1; i -= 2) {
++        shader += "    local_data[" + std::to_string(i) + "] = 1.0h;\n";
++    }
++
++    // 16,384 descending even indices (32766 down to 0):
++    for (int i = 32766; i >= 0; i -= 2) {
++        shader += "    local_data[" + std::to_string(i) + "] = 1.0h;\n";
++    }
++
++    shader += R"(
++    let idx = gid.x % 32768u;
++    s[0] = u32(local_data[idx]);
++}
++)";
++
++    ASSERT_DEVICE_ERROR(CreateComputePipeline(shader, "main"));
++}
++
+ DAWN_INSTANTIATE_TEST(ShaderTests,
+                       D3D11Backend(),
+                       D3D12Backend(),
+diff --git a/src/tint/lang/core/ir/validator_value_test.cc b/src/tint/lang/core/ir/validator_value_test.cc
+index 2269ba1dc212cee45d7e87ec43eebac348d19c90..38263665d03ff6b5fddf737cc192c1567e92fcb2 100644
+--- a/src/tint/lang/core/ir/validator_value_test.cc
++++ b/src/tint/lang/core/ir/validator_value_test.cc
+@@ -425,8 +425,8 @@ TEST_F(IR_ValidatorTest, Var_Init_InvalidAddressSpace) {
+ 
+ TEST_F(IR_ValidatorTest, Var_CombinedPrivateSizeExceedsLimit) {
+     b.Append(mod.root_block, [&] {
+-        for (uint32_t i = 0; i < 128; i++) {
+-            b.Var(ty.ptr<private_>(ty.array<vec4u, 8000u>()));
++        for (uint32_t i = 0; i < 1024; i++) {
++            b.Var(ty.ptr<private_>(ty.array<vec4u, 2048u>()));
+         }
+     });
+ 
+diff --git a/src/tint/lang/hlsl/writer/constant_test.cc b/src/tint/lang/hlsl/writer/constant_test.cc
+index 3153ead38bc9fdaa3b4d420969e720e02493639d..3eb17e920730d42224000b3e8c678c104b4db158 100644
+--- a/src/tint/lang/hlsl/writer/constant_test.cc
++++ b/src/tint/lang/hlsl/writer/constant_test.cc
+@@ -719,7 +719,7 @@ void main() {
+ }
+ 
+ TEST_F(HlslWriterTest, ConstantTypeArrayModuleScopeZero) {
+-    core::ir::Var* v = b.Var<private_>("v", b.Zero<array<f32, 65536>>());
++    core::ir::Var* v = b.Var<private_>("v", b.Zero<array<f32, 8192>>());
+     b.ir.root_block->Append(v);
+ 
+     auto* eb = b.ComputeFunction("main");
+@@ -731,7 +731,7 @@ TEST_F(HlslWriterTest, ConstantTypeArrayModuleScopeZero) {
+     auto result = Generate();
+     ASSERT_EQ(result, Success) << result.Failure().reason << output_.hlsl;
+     EXPECT_EQ(output_.hlsl, R"(
+-static float v[65536] = (float[65536])0;
++static float v[8192] = (float[8192])0;
+ [numthreads(1, 1, 1)]
+ void main() {
+ }
+diff --git a/src/tint/lang/spirv/writer/constant_test.cc b/src/tint/lang/spirv/writer/constant_test.cc
+index df34f89886e82f4c286f7f2cebec5fe084bc47c2..6f1624619583eff1ef11b564ffc6beafb0a9cbda 100644
+--- a/src/tint/lang/spirv/writer/constant_test.cc
++++ b/src/tint/lang/spirv/writer/constant_test.cc
+@@ -328,7 +328,7 @@ TEST_F(SpirvWriterTest, Constant_Array_Array_I32) {
+ TEST_F(SpirvWriterTest, Constant_Array_LargeAllZero) {
+     core::ir::Var* v1 = nullptr;
+     b.Append(b.ir.root_block,
+-             [&] { v1 = b.Var<private_, read_write>("v", b.Zero<array<i32, 65535>>()); });
++             [&] { v1 = b.Var<private_, read_write>("v", b.Zero<array<i32, 8u * 1024>>()); });
+ 
+     auto* eb = b.ComputeFunction("main");
+     b.Append(eb->Block(), [&] {
+@@ -338,7 +338,7 @@ TEST_F(SpirvWriterTest, Constant_Array_LargeAllZero) {
+ 
+     auto result = Generate();
+     ASSERT_EQ(result, Success) << result.Failure() << output_;
+-    EXPECT_INST(" = OpConstantNull %_arr_int_uint_65535");
++    EXPECT_INST(" = OpConstantNull %_arr_int_uint_8192");
+ }
+ 
+ TEST_F(SpirvWriterTest, Constant_Struct) {
+diff --git a/src/tint/utils/internal_limits.h b/src/tint/utils/internal_limits.h
+index ab230cbba1dcb4430f0d0d989fa0ce71901de978..5c29d7f1eddc57d6611745ddac1f8812fb00f7b7 100644
+--- a/src/tint/utils/internal_limits.h
++++ b/src/tint/utils/internal_limits.h
+@@ -54,10 +54,10 @@ constexpr int64_t kQuadSize = 4;
+ constexpr int64_t kMaxStructMemberPadding = 10LL * 1024 * 1024;
+ 
+ // Limits the size of result types instructions that will be transiently created, i.e. not buffers.
+-// Specifically  prevents unreasonably large initializers when printing in the backend. The related
+-// minimum maximums from the spec are 8kB, so this should be significantly beyond what a user
+-// expects to work.
+-constexpr int64_t kMaxTemporaryStorageSize = 10LL * 1024 * 1024;
++// Specifically prevents unreasonably large initializers when printing in the backend, as well as
++// mitigating some issues in downstream shader compilers. The related minimum maximums from the spec
++// are 8kB, so this 32kB limit should be significantly beyond what a user can expect to work.
++constexpr int64_t kMaxTemporaryStorageSize = 32LL * 1024;
+ 
+ // Limits the combined size of all private variables in the shader.
+ // The WGSL spec has a min-max for a single variable of 8KB, so this 8MB limit is well above that.

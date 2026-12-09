@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Harrison <rharrison@chromium.org>
+Date: Thu, 13 Aug 2026 14:18:23 -0700
+Subject: [val] Reject overly large result types for non-buffer values
+
+This prevents backends from creating very large zero initializers
+after running things like DecomposeAccesses and then timing out when
+printing the shader.
+
+Fixes: 541854677
+Change-Id: I025ca3a1e1f07eb8eb7dc2f8d2c4b0e08a97d436
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/331995
+Commit-Queue: Ryan Harrison <rharrison@chromium.org>
+Auto-Submit: Ryan Harrison <rharrison@chromium.org>
+Reviewed-by: James Price <jrprice@google.com>
+
+Electron backport notes (44-x-y): cherry-picked from https://dawn-review.googlesource.com/c/dawn/+/331995 as a prerequisite for https://dawn-review.googlesource.com/c/dawn/+/358215 ([tint] Lower temporary storage limit), which lowers the internal_limits::kMaxTemporaryStorageSize limit introduced here.
+
+Electron adaptation notes (44-x-y): Picked as a prerequisite for 358215
+(the temporary storage limit it lowers did not exist on this branch).
+structural_validator.cc additionally gains #include
+"src/tint/utils/internal_limits.h" (upstream already had it from an
+earlier change). internal_limits.h: context-only conflict with the
+branch's earlier backport of kMaxCombinedPrivateVariableSize; both
+constants kept in upstream order. validator_value_test.cc: the upstream
+hunk context test Let_ExcessiveElements does not exist on this branch
+and was not added; only this change's new *_ExceedsSizeLimit tests are
+added.
+
+diff --git a/src/tint/lang/core/ir/structural_validator.cc b/src/tint/lang/core/ir/structural_validator.cc
+index e30031986cc1fe9436b3228971260d001933a66f..9f7f8e6d6ef07cd42d9a6a71ef7a3be5c0c4790e 100644
+--- a/src/tint/lang/core/ir/structural_validator.cc
++++ b/src/tint/lang/core/ir/structural_validator.cc
+@@ -66,6 +66,7 @@
+ #include "src/tint/utils/containers/reverse.h"
+ #include "src/tint/utils/containers/transform.h"
+ #include "src/tint/utils/ice/ice.h"
++#include "src/tint/utils/internal_limits.h"
+ #include "src/tint/utils/macros/defer.h"
+ #include "src/tint/utils/math/math.h"
+ #include "src/tint/utils/result.h"
+@@ -483,6 +484,28 @@ bool Structural::CheckResult(const Instruction* inst, size_t idx) {
+         return false;
+     }
+ 
++    const core::type::Type* ty = result->Type();
++    bool check_size = false;
++
++    if (auto* mv = ty->As<core::type::MemoryView>()) {
++        if (mv->AddressSpace() == core::AddressSpace::kFunction ||
++            mv->AddressSpace() == core::AddressSpace::kPrivate) {
++            check_size = true;
++            ty = mv->StoreType();
++        }
++    } else {
++        check_size = true;
++    }
++
++    if (check_size) {
++        if (ty->Size() > tint::internal_limits::kMaxTemporaryStorageSize) {
++            AddResultError(inst, idx)
++                << "result type size (" << ty->Size() << ") exceeds maximum allowed ("
++                << tint::internal_limits::kMaxTemporaryStorageSize << ")";
++            return false;
++        }
++    }
++
+     return true;
+ }
+ 
+diff --git a/src/tint/lang/core/ir/validator_value_test.cc b/src/tint/lang/core/ir/validator_value_test.cc
+index 10aa4b8e0caeb04e149582b7686e0c0b9afac39f..2269ba1dc212cee45d7e87ec43eebac348d19c90 100644
+--- a/src/tint/lang/core/ir/validator_value_test.cc
++++ b/src/tint/lang/core/ir/validator_value_test.cc
+@@ -1265,6 +1265,19 @@ TEST_F(IR_ValidatorTest, Let_PropertyBypass) {
+     ASSERT_EQ(res, Success) << res.Failure();
+ }
+ 
++TEST_F(IR_ValidatorTest, Let_ExceedsSizeLimit) {
++    auto* arr_ty = ty.array(ty.i32(), 4000000u);
++    auto* f = b.Function("my_func", ty.void_());
++    b.Append(f->Block(), [&] {
++        b.Let("l", b.Construct(arr_ty));
++        b.Return(f);
++    });
++
++    auto res = ir::Validate(mod);
++    ASSERT_NE(res, Success);
++    EXPECT_THAT(res.Failure().reason, testing::HasSubstr("exceeds maximum allowed"));
++}
++
+ TEST_F(IR_ValidatorTest, Phony_NullValue) {
+     auto* v = mod.CreateInstruction<ir::Phony>(nullptr);
+     auto* f = b.Function("my_func", ty.void_());
+@@ -1465,6 +1478,53 @@ TEST_F(IR_ValidatorTest, Var_Atomic_NestedArray_Private) {
+ )"));
+ }
+ 
++TEST_F(IR_ValidatorTest, Var_Function_ExceedsSizeLimit) {
++    auto* arr_ty = ty.array(ty.i32(), 4000000u);
++    auto* f = b.Function("my_func", ty.void_());
++    b.Append(f->Block(), [&] {
++        b.Var(ty.ptr<function>(arr_ty));
++        b.Return(f);
++    });
++
++    auto res = ir::Validate(mod);
++    ASSERT_NE(res, Success);
++    EXPECT_THAT(res.Failure().reason, testing::HasSubstr("exceeds maximum allowed"));
++}
++
++TEST_F(IR_ValidatorTest, Var_Private_ExceedsSizeLimit) {
++    auto* arr_ty = ty.array(ty.i32(), 4000000u);
++    auto* f = b.Function("my_func", ty.void_());
++    b.Append(f->Block(), [&] {
++        b.Var(ty.ptr<private_>(arr_ty));
++        b.Return(f);
++    });
++
++    auto res = ir::Validate(mod);
++    ASSERT_NE(res, Success);
++    EXPECT_THAT(res.Failure().reason, testing::HasSubstr("exceeds maximum allowed"));
++}
++
++TEST_F(IR_ValidatorTest, Var_Composite_ExceedsSizeLimit) {
++    core::IOAttributes attrs;
++    Vector members{
++        ty.Get<core::type::StructMember>(mod.symbols.New("a"), ty.i32(), 0u, 0u, 4u, 4u, attrs),
++        ty.Get<core::type::StructMember>(mod.symbols.New("b"), ty.i32(), 1u, 2000000u, 4u, 4u,
++                                         attrs),
++    };
++    auto* s = ty.Struct(mod.symbols.New("S"), std::move(members));
++
++    auto* arr_ty = ty.array(s, 10u);
++    auto* f = b.Function("my_func", ty.void_());
++    b.Append(f->Block(), [&] {
++        b.Var(ty.ptr<function>(arr_ty));
++        b.Return(f);
++    });
++
++    auto res = ir::Validate(mod);
++    ASSERT_NE(res, Success);
++    EXPECT_THAT(res.Failure().reason, testing::HasSubstr("exceeds maximum allowed"));
++}
++
+ TEST_F(IR_ValidatorTest, WorkgroupVar_RuntimeSizedArray_WithMslProperty) {
+     auto* v = b.Var("v", ty.ptr<workgroup, array<i32>>());
+     mod.root_block->Append(v);
+diff --git a/src/tint/utils/internal_limits.h b/src/tint/utils/internal_limits.h
+index de56bc55a41c9bc42b4897a9532da15fa471a882..ab230cbba1dcb4430f0d0d989fa0ce71901de978 100644
+--- a/src/tint/utils/internal_limits.h
++++ b/src/tint/utils/internal_limits.h
+@@ -53,6 +53,12 @@ constexpr int64_t kQuadSize = 4;
+ // A @size attribute maximum size
+ constexpr int64_t kMaxStructMemberPadding = 10LL * 1024 * 1024;
+ 
++// Limits the size of result types instructions that will be transiently created, i.e. not buffers.
++// Specifically  prevents unreasonably large initializers when printing in the backend. The related
++// minimum maximums from the spec are 8kB, so this should be significantly beyond what a user
++// expects to work.
++constexpr int64_t kMaxTemporaryStorageSize = 10LL * 1024 * 1024;
++
+ // Limits the combined size of all private variables in the shader.
+ // The WGSL spec has a min-max for a single variable of 8KB, so this 8MB limit is well above that.
+ constexpr int64_t kMaxCombinedPrivateVariableSize = 8LL * 1024 * 1024;

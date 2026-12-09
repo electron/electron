@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Ludwig <michaelludwig@google.com>
+Date: Sat, 31 Oct 2026 13:15:41 -0400
+Subject: [graphite] Guard against interpolation imprecision impacting atlas
+ indices
+
+This is somewhat moot if we switch to using flat interpolation for the
+varyings in the text render steps, but that change has had performance
+regressions on some hardware.
+
+Bug: 577368171
+Fixed: 577368171
+Change-Id: Idf8c4f01bc3846b15c12c3d8e337eda3443e1ad2
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1412416
+Reviewed-by: Thomas Smith <thomsmit@google.com>
+Commit-Queue: Michael Ludwig <michaelludwig@google.com>
+
+Electron backport notes (44-x-y): cherry-picked from https://skia-review.googlesource.com/c/skia/+/1412416
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/chromium/src/+/8713744
+
+Electron adaptation notes (44-x-y):
+src/gpu/graphite/render/BitmapTextRenderStep.cpp: this branch predates
+the SK_DISABLE_GRAPHITE_NONINTEGRAL_VARYINGS_FLAT_INTERPOLATION #ifdef
+and the Interpolation::kFlat varyings for texIndex/maskFormat (varyings
+are always default/non-flat interpolated here), so the varyings-block
+comment hunk was dropped (kept branch code) and the 'int(texIndex +
+0.5)' guard in fragmentColorSkSL() was applied unconditionally instead
+of under the #ifdef, matching upstream's non-flat-interpolation path.
+SDFText*RenderStep.cpp and the SkSL changes applied cleanly.
+
+diff --git a/src/gpu/graphite/render/BitmapTextRenderStep.cpp b/src/gpu/graphite/render/BitmapTextRenderStep.cpp
+index 6331d9679a07e4a6eeea68865d63dc485e350dd9..48fbd77cfa82ff3cf58815db75eab1d05599be4f 100644
+--- a/src/gpu/graphite/render/BitmapTextRenderStep.cpp
++++ b/src/gpu/graphite/render/BitmapTextRenderStep.cpp
+@@ -132,8 +132,11 @@ const char* BitmapTextRenderStep::fragmentColorSkSL() const {
+     // The returned SkSL must write its color into a 'half4 primitiveColor' variable
+     // (defined in the calling code).
+     static_assert(kNumTextAtlasTextures == 4);
++    // When not using flat interpolation, add 1/2 to the expected integral float value in case
++    // interpolation changes the value from N to N-epsilon, and then the int cast causes us to
++    // sample from atlas page N-1 instead.
+     return "primitiveColor = sample_indexed_atlas(textureCoords, "
+-                                                 "int(texIndex), "
++                                                 "int(texIndex + 0.5), "
+                                                  "text_atlas_0, "
+                                                  "text_atlas_1, "
+                                                  "text_atlas_2, "
+diff --git a/src/gpu/graphite/render/SDFTextLCDRenderStep.cpp b/src/gpu/graphite/render/SDFTextLCDRenderStep.cpp
+index 0b3268d418e67367ac68ca9e69ca3ebf4cab1511..637ac8358eaba6f03fb398b8f5eadeca83fa7ea2 100644
+--- a/src/gpu/graphite/render/SDFTextLCDRenderStep.cpp
++++ b/src/gpu/graphite/render/SDFTextLCDRenderStep.cpp
+@@ -117,11 +117,14 @@ const char* SDFTextLCDRenderStep::fragmentCoverageSkSL() const {
+     // TODO: Need to add 565 support.
+     // TODO: Need aliased and possibly sRGB support.
+     static_assert(kNumSDFAtlasTextures == 4);
++    // When not using flat interpolation, add 1/2 to the expected integral float value in case
++    // interpolation changes the value from N to N-epsilon, and then the int cast causes us to
++    // sample from atlas page N-1 instead.
+     return "outputCoverage = sdf_text_lcd_coverage_fn(textureCoords, "
+                                                      "pixelGeometryDelta, "
+                                                      "gammaParams, "
+                                                      "unormTexCoords, "
+-                                                     "texIndex, "
++                                                     "int(texIndex + 0.5), "
+                                                      "sdf_atlas_0, "
+                                                      "sdf_atlas_1, "
+                                                      "sdf_atlas_2, "
+diff --git a/src/gpu/graphite/render/SDFTextRenderStep.cpp b/src/gpu/graphite/render/SDFTextRenderStep.cpp
+index 4858d6a4f49ecaafd6fe90fd9f1e0d2253e22f18..b448fa262e67c1726543a16c4e7c4ba7e27b8051 100644
+--- a/src/gpu/graphite/render/SDFTextRenderStep.cpp
++++ b/src/gpu/graphite/render/SDFTextRenderStep.cpp
+@@ -118,8 +118,11 @@ const char* SDFTextRenderStep::fragmentCoverageSkSL() const {
+     // TODO: Need to add 565 support.
+     // TODO: Need aliased and possibly sRGB support.
+     static_assert(kNumSDFAtlasTextures == 4);
++    // When not using flat interpolation, add 1/2 to the expected integral float value in case
++    // interpolation changes the value from N to N-epsilon, and then the int cast causes us to
++    // sample from atlas page N-1 instead.
+     return "outputCoverage = sdf_text_coverage_fn(sample_indexed_atlas(textureCoords, "
+-                                                                      "int(texIndex), "
++                                                                      "int(texIndex + 0.5), "
+                                                                       "sdf_atlas_0, "
+                                                                       "sdf_atlas_1, "
+                                                                       "sdf_atlas_2, "
+diff --git a/src/sksl/generated/sksl_graphite_frag.minified.sksl b/src/sksl/generated/sksl_graphite_frag.minified.sksl
+index 93178dd6a33cab73cb0ccf4408b68297c118495e..2816dd1ae75b84f38033aad611c82bfcf5a201f7 100644
+--- a/src/sksl/generated/sksl_graphite_frag.minified.sksl
++++ b/src/sksl/generated/sksl_graphite_frag.minified.sksl
+@@ -216,11 +216,11 @@ static constexpr char SKSL_MINIFIED_sksl_graphite_frag[] =
+ "d));half f=dot(e,e);e=f>=.0001?e*inversesqrt(f):half2(.7071);float2x2 g=float2x2"
+ "(dFdx(c),dFdy(c));half2 h=half2(g*float2(e));half i=.65*length(h);if(b.y>0."
+ ")return saturate((d+i)/(2.*i)).xxxx;else return smoothstep(-i,i,d).xxxx;}$pure"
+-" half4 sdf_text_lcd_coverage_fn(float2 a,half2 b,half4 c,float2 d,float e,sampler2D"
++" half4 sdf_text_lcd_coverage_fn(float2 a,half2 b,half4 c,float2 d,int e,sampler2D"
+ " f,sampler2D g,sampler2D h,sampler2D i){float2x2 j=float2x2(dFdx(d),dFdy(d)"
+-");float2 k=j*float2(b);half3 l=$H(a,int(e),k,f,g,h,i);half3 m=half3(7.96875"
+-")*(l-half3(.5019608));m-=c.xyz;half2 n=half2(dFdx(m.y),dFdy(m.y));half o=dot"
+-"(n,n);n=o>=.0001?n*inversesqrt(o):half2(.7071);half2 p=half2(j*float2(n));half3"
++");float2 k=j*float2(b);half3 l=$H(a,e,k,f,g,h,i);half3 m=half3(7.96875)*(l-"
++"half3(.5019608));m-=c.xyz;half2 n=half2(dFdx(m.y),dFdy(m.y));half o=dot(n,n"
++");n=o>=.0001?n*inversesqrt(o):half2(.7071);half2 p=half2(j*float2(n));half3"
+ " q=(.65*length(p)).xxx;if(c.w>0.)return half4(saturate(m+q/(2.*q)),1.);else"
+ " return half4(smoothstep(-q,q,m),1.);}$pure float $I(float2 a,float2x2 b){float2"
+ " c=a*b;return inversesqrt(dot(c,c));}$pure float2 $J(float2 a,float2 b,float"
+diff --git a/src/sksl/generated/sksl_graphite_frag.unoptimized.sksl b/src/sksl/generated/sksl_graphite_frag.unoptimized.sksl
+index 8c31ed88e2fb50564db96dd6b0acbc028aa8e379..ade0430c0c7ca926772b7f76d96e8ee41cbec7ce 100644
+--- a/src/sksl/generated/sksl_graphite_frag.unoptimized.sksl
++++ b/src/sksl/generated/sksl_graphite_frag.unoptimized.sksl
+@@ -395,12 +395,12 @@ static constexpr char SKSL_MINIFIED_sksl_graphite_frag[] =
+ "0.)return saturate((dist+approxFragWidth)/(2.*approxFragWidth)).xxxx;else return"
+ " smoothstep(-approxFragWidth,approxFragWidth,dist).xxxx;}$pure half4 sdf_text_lcd_coverage_fn"
+ "(float2 textureCoords,half2 pixelGeometryDelta,half4 gammaParams,float2 unormTexCoords"
+-",float texIndex,sampler2D atlas0,sampler2D atlas1,sampler2D atlas2,sampler2D"
+-" atlas3){float2x2 jacobian=float2x2(dFdx(unormTexCoords),dFdy(unormTexCoords"
+-"));float2 offset=jacobian*float2(pixelGeometryDelta);half3 distance=$sample_indexed_atlas_lcd"
+-"(textureCoords,int(texIndex),offset,atlas0,atlas1,atlas2,atlas3);half3 dist"
+-"=half3(7.96875)*(distance-half3(.5019608));dist-=gammaParams.xyz;half2 dist_grad"
+-"=half2(dFdx(dist.y),dFdy(dist.y));half dg_len2=dot(dist_grad,dist_grad);dist_grad"
++",int texIndex,sampler2D atlas0,sampler2D atlas1,sampler2D atlas2,sampler2D atlas3"
++"){float2x2 jacobian=float2x2(dFdx(unormTexCoords),dFdy(unormTexCoords));float2"
++" offset=jacobian*float2(pixelGeometryDelta);half3 distance=$sample_indexed_atlas_lcd"
++"(textureCoords,texIndex,offset,atlas0,atlas1,atlas2,atlas3);half3 dist=half3"
++"(7.96875)*(distance-half3(.5019608));dist-=gammaParams.xyz;half2 dist_grad="
++"half2(dFdx(dist.y),dFdy(dist.y));half dg_len2=dot(dist_grad,dist_grad);dist_grad"
+ "=dg_len2>=.0001?dist_grad*inversesqrt(dg_len2):half2(.7071);half2 grad=half2"
+ "(jacobian*float2(dist_grad));half3 approxFragWidth=(.65*length(grad)).xxx;if"
+ "(gammaParams.w>0.)return half4(saturate(dist+approxFragWidth/(2.*approxFragWidth"
+diff --git a/src/sksl/sksl_graphite_frag.sksl b/src/sksl/sksl_graphite_frag.sksl
+index 4a33a3102d99438ca032dab0136c85a31a9b6b95..a0bfeaa6bf0fdebf357e033565f8b77b323dc6f8 100644
+--- a/src/sksl/sksl_graphite_frag.sksl
++++ b/src/sksl/sksl_graphite_frag.sksl
+@@ -1480,7 +1480,7 @@ $pure half4 sdf_text_lcd_coverage_fn(float2 textureCoords,
+                                      half2 pixelGeometryDelta,
+                                      half4 gammaParams,
+                                      float2 unormTexCoords,
+-                                     float texIndex,
++                                     int texIndex,
+                                      sampler2D atlas0,
+                                      sampler2D atlas1,
+                                      sampler2D atlas2,
+@@ -1493,7 +1493,7 @@ $pure half4 sdf_text_lcd_coverage_fn(float2 textureCoords,
+     float2 offset = jacobian * float2(pixelGeometryDelta);
+ 
+     half3 distance = $sample_indexed_atlas_lcd(textureCoords,
+-                                               int(texIndex),
++                                               texIndex,
+                                                offset,
+                                                atlas0,
+                                                atlas1,

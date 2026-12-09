@@ -1,0 +1,324 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ran Wang <wangra@google.com>
+Date: Tue, 3 Nov 2026 17:48:45 -0500
+Subject: D3D11: Snapshot source for cross-level CopyTexImage2D self-copies
+
+Snapshot the read attachment before redefining any mip or cube face of
+the same texture during glCopyTexImage2D, and avoid splitting
+same-texture copies into setImage and copySubImage.
+
+Test: angle_end2end_tests --gtest_filter="*CopyMip1ToMip0*:*CopyTexImage*Redefine*"
+Bug: b/576940427
+Change-Id: Icc1575e92468ae973e212c85bc3c9597985ba906
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8719908
+Reviewed-by: Yuxin Hu <yuxinhu@google.com>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Ran Wang <wangra@google.com>
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/angle/angle/+/8719908
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/angle/angle/+/8817511
+
+diff --git a/src/libANGLE/Texture.cpp b/src/libANGLE/Texture.cpp
+index 304310a3deccbec43e049454237313d2296381d8..81d6bf67e955b86e36ad285da31b5f6234c16617 100644
+--- a/src/libANGLE/Texture.cpp
++++ b/src/libANGLE/Texture.cpp
+@@ -1601,11 +1601,16 @@ angle::Result Texture::copyImage(Context *context,
+ 
+     InitState initState = DetermineInitState(context, nullptr, nullptr);
+ 
+-    // If we need to initialize the destination texture we split the call into a create call,
+-    // an initializeContents call, and then a copySubImage call. This ensures the destination
+-    // texture exists before we try to clear it.
++    // If we need to initialize the destination texture we split the call into a create call
++    // (setImage), an initializeContents call (ensureSubImageInitialized), and then a copySubImage
++    // call. This ensures the destination texture exists before we try to clear it.
++    // Only take this `if` branch when `forceCopySubImage` is true (which already checks whether the
++    // copy is out-of-bounds and safe to split). Checking `doesSubImageNeedInit` in the `if`
++    // condition would inspect the destination level's old ImageDesc before it is redefined to
++    // `size`, causing same-texture copies to enter the `if` branch and call `setImage` before
++    // `copySubImage`, which destroys the source texture before it is read.
+     Extents size(sourceArea.width, sourceArea.height, 1);
+-    if (forceCopySubImage || doesSubImageNeedInit(context, index, destBox))
++    if (forceCopySubImage)
+     {
+         ANGLE_TRY(mTexture->setImage(context, OwnImageIndex(index), internalFormat, size,
+                                      internalFormatInfo.format, internalFormatInfo.type,
+diff --git a/src/libANGLE/renderer/d3d/TextureD3D.cpp b/src/libANGLE/renderer/d3d/TextureD3D.cpp
+index bdf0ebde0efd5cc1a3923eb67057ca2c80016109..b877c01536526931894349da6d94072909000c48 100644
+--- a/src/libANGLE/renderer/d3d/TextureD3D.cpp
++++ b/src/libANGLE/renderer/d3d/TextureD3D.cpp
+@@ -1414,9 +1414,12 @@ angle::Result TextureD3D_2D::copyImage(const gl::Context *context,
+                    sourceArea.y + sourceArea.height > fbSize.height;
+ 
+     const gl::FramebufferAttachment *readAttachment = source->getReadColorAttachment();
++    // All mip levels share mTexStorage and base-level completeness. Do not restrict this check to
++    // matching mip levels: redefining any level (such as mip 0) when reading from another level of
++    // the same texture can release mTexStorage and leave the source level mip-incomplete in the
++    // recreated storage before the copy reads it.
+     const bool isSelfCopy = readAttachment && readAttachment->type() == GL_TEXTURE &&
+-                            GetImplAs<TextureD3D>(readAttachment->getTexture()) == this &&
+-                            readAttachment->mipLevel() == index.getLevelIndex();
++                            GetImplAs<TextureD3D>(readAttachment->getTexture()) == this;
+ 
+     // If redefining the destination would invalidate the source attachment, snapshot the source
+     // first.
+@@ -2157,10 +2160,12 @@ angle::Result TextureD3D_Cube::copyImage(const gl::Context *context,
+                    sourceArea.y + sourceArea.height > fbSize.height;
+ 
+     const gl::FramebufferAttachment *readAttachment = source->getReadColorAttachment();
++    // All faces and mip levels share mTexStorage and cube/mip completeness. Do not restrict this
++    // check to matching faces or mip levels: redefining any face or level when reading from another
++    // subresource of the same cube map can release mTexStorage and invalidate the source attachment
++    // before the copy reads it.
+     const bool isSelfCopy = readAttachment && readAttachment->type() == GL_TEXTURE &&
+-                            GetImplAs<TextureD3D>(readAttachment->getTexture()) == this &&
+-                            readAttachment->mipLevel() == index.getLevelIndex() &&
+-                            readAttachment->cubeMapFace() == index.getTarget();
++                            GetImplAs<TextureD3D>(readAttachment->getTexture()) == this;
+ 
+     if (isSelfCopy)
+     {
+@@ -2643,6 +2648,7 @@ angle::Result TextureD3D_Cube::updateStorageFaceLevel(const gl::Context *context
+     ASSERT(level >= 0 && static_cast<size_t>(faceIndex) < gl::kCubeFaceCount &&
+            level < static_cast<int>(mImageArray[faceIndex].size()) &&
+            mImageArray[faceIndex][level] != nullptr);
++    ASSERT(isFaceLevelComplete(faceIndex, level));
+     ImageD3D *image = mImageArray[faceIndex][level].get();
+ 
+     if (image->isDirty())
+diff --git a/src/tests/angle_end2end_tests_expectations.txt b/src/tests/angle_end2end_tests_expectations.txt
+index 15fe92b769a2f0647f95b90e9f2b4a223cccc82d..bf0fddfad3372312ce5fd439c0cf0a481b2c24bb 100644
+--- a/src/tests/angle_end2end_tests_expectations.txt
++++ b/src/tests/angle_end2end_tests_expectations.txt
+@@ -2925,6 +2925,12 @@
+ 549916890 WIN INTEL OPENGL : Texture3DIncreaseDepthTestES3.TexImage3DDepthIncreaseWithDefaultBaseMaxLevel/* = SKIP
+ 549916890 WIN INTEL OPENGL : Texture3DIncreaseDepthTestES3.TexImage3DDepthIncreaseWithDefaultSamplerState/* = SKIP
+ 
++42263392 WIN INTEL OPENGL : Texture2DTestES3RobustInit.CopyTexImageMip1ToMip0Redefine/* = SKIP
++42263392 WIN INTEL OPENGL : Texture2DTestES3RobustInit.CopyTexImageCubeMapRedefineSelf/* = SKIP
++42263389 NVIDIA OPENGL : Texture2DTestES3RobustInit.CopyTexImageMip1ToMip0Redefine/* = SKIP
++42263389 NVIDIA GLES : Texture2DTestES3RobustInit.CopyTexImageMip1ToMip0Redefine/* = SKIP
++42263389 NVIDIA OPENGL : Texture2DTestES3RobustInit.CopyTexImageCubeMapRedefineSelf/* = SKIP
++42263389 NVIDIA GLES : Texture2DTestES3RobustInit.CopyTexImageCubeMapRedefineSelf/* = SKIP
+ // D3D11 does not support mixing 3D and non-3D attachments on the same framebuffer.
+ 574035865 D3D11 : FramebufferTest_ES3.AttachmentWith3DLayers/* = SKIP
+ 
+diff --git a/src/tests/gl_tests/TextureTest.cpp b/src/tests/gl_tests/TextureTest.cpp
+index ead8058bc64181f3f0dc0f56f0f25f452b8bc405..8a6595093d9ee968332af13423e8dd9cb9b16ee4 100644
+--- a/src/tests/gl_tests/TextureTest.cpp
++++ b/src/tests/gl_tests/TextureTest.cpp
+@@ -24398,6 +24398,191 @@ TEST_P(Texture2DTestES3RobustInit, MismatchedStaleLevelTexSubImageFull)
+     EXPECT_PIXEL_RECT_EQ(0, 0, 128, 1, GLColor::blue);
+ }
+ 
++// Test that glCopyTexImage2D from mip 1 into mip 0 of the same 2D texture (redefining mip 0 to a
++// smaller size) snapshots mip 1 before releasing storage, including when mip 0 was initially
++// uninitialized (MayNeedInit) or when the copy is partially out of bounds.
++TEST_P(Texture2DTestES3RobustInit, CopyTexImageMip1ToMip0Redefine)
++{
++    constexpr GLsizei kMip0Size = 8;
++    constexpr GLsizei kMip1Size = 4;
++    const std::vector<GLColor> kRedMip0(kMip0Size * kMip0Size, GLColor::red);
++    const std::vector<GLColor> kGreenMip1(kMip1Size * kMip1Size, GLColor::green);
++
++    // Case 1: Mip chain is fully initialized, in-bounds copy from mip 1 to mip 0.
++    {
++        GLTexture tex;
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kMip0Size, kMip0Size, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     kRedMip0.data());
++        glGenerateMipmap(GL_TEXTURE_2D);
++        glTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, kMip1Size, kMip1Size, GL_RGBA, GL_UNSIGNED_BYTE,
++                        kGreenMip1.data());
++
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 1);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++        glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 0, 0, kMip1Size, kMip1Size, 0);
++        ASSERT_GL_NO_ERROR();
++
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kMip1Size, kMip1Size, GLColor::green);
++    }
++
++    // Case 2: Mip 0 is initially uninitialized (nullptr / MayNeedInit), in-bounds copy from mip 1.
++    {
++        GLTexture tex;
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kMip0Size, kMip0Size, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     nullptr);
++        glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kMip1Size, kMip1Size, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     kGreenMip1.data());
++        glTexImage2D(GL_TEXTURE_2D, 2, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        glTexImage2D(GL_TEXTURE_2D, 3, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 1);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++        glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 0, 0, kMip1Size, kMip1Size, 0);
++        ASSERT_GL_NO_ERROR();
++
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kMip1Size, kMip1Size, GLColor::green);
++    }
++
++    // Case 3: Mip 0 is initially uninitialized, partially out-of-bounds copy from mip 1.
++    {
++        GLTexture tex;
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kMip0Size, kMip0Size, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     nullptr);
++        glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kMip1Size, kMip1Size, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                     kGreenMip1.data());
++        glTexImage2D(GL_TEXTURE_2D, 2, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        glTexImage2D(GL_TEXTURE_2D, 3, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 1);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++        glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kMip1Size / 2, kMip1Size / 2, kMip1Size,
++                         kMip1Size, 0);
++        ASSERT_GL_NO_ERROR();
++
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kMip1Size / 2, kMip1Size / 2, GLColor::green);
++        EXPECT_PIXEL_RECT_EQ(kMip1Size / 2, 0, kMip1Size / 2, kMip1Size, GLColor::transparentBlack);
++        EXPECT_PIXEL_RECT_EQ(0, kMip1Size / 2, kMip1Size / 2, kMip1Size / 2,
++                             GLColor::transparentBlack);
++    }
++}
++
++// Test that glCopyTexImage2D across cube faces or mip levels of the same cube map texture
++// snapshots the source attachment before redefining the destination face/level.
++TEST_P(Texture2DTestES3RobustInit, CopyTexImageCubeMapRedefineSelf)
++{
++    constexpr GLsizei kMip0Size = 8;
++    constexpr GLsizei kMip1Size = 4;
++    const std::vector<GLColor> kGreenMip0(kMip0Size * kMip0Size, GLColor::green);
++    const std::vector<GLColor> kBlueMip1(kMip1Size * kMip1Size, GLColor::blue);
++
++    // Case 1: Cross-face redefine (+X mip 0 -> -X mip 0 with a smaller size).
++    {
++        GLTexture cube;
++        glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
++        for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++             ++face)
++        {
++            const void *data =
++                (face == GL_TEXTURE_CUBE_MAP_POSITIVE_X) ? kGreenMip0.data() : nullptr;
++            glTexImage2D(face, 0, GL_RGBA8, kMip0Size, kMip0Size, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                         data);
++        }
++
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X,
++                               cube, 0);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++        glCopyTexImage2D(GL_TEXTURE_CUBE_MAP_NEGATIVE_X, 0, GL_RGBA8, 0, 0, kMip1Size, kMip1Size,
++                         0);
++        ASSERT_GL_NO_ERROR();
++
++        // Restore cube completeness on the remaining faces of level 0 so the cube face can be
++        // attached to a framebuffer for readback.
++        for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++             ++face)
++        {
++            if (face != GL_TEXTURE_CUBE_MAP_NEGATIVE_X)
++            {
++                glTexImage2D(face, 0, GL_RGBA8, kMip1Size, kMip1Size, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                             nullptr);
++            }
++        }
++
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_NEGATIVE_X,
++                               cube, 0);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kMip1Size, kMip1Size, GLColor::green);
++    }
++
++    // Case 2: Cross-level redefine (+X mip 1 -> +X mip 0 with a smaller size).
++    {
++        GLTexture cube;
++        glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
++        for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++             ++face)
++        {
++            glTexImage2D(face, 0, GL_RGBA8, kMip0Size, kMip0Size, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                         nullptr);
++            const void *mip1Data =
++                (face == GL_TEXTURE_CUBE_MAP_POSITIVE_X) ? kBlueMip1.data() : nullptr;
++            glTexImage2D(face, 1, GL_RGBA8, kMip1Size, kMip1Size, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                         mip1Data);
++            glTexImage2D(face, 2, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++            glTexImage2D(face, 3, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        }
++
++        GLFramebuffer fbo;
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X,
++                               cube, 1);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++
++        glCopyTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, GL_RGBA8, 0, 0, kMip1Size, kMip1Size,
++                         0);
++        ASSERT_GL_NO_ERROR();
++
++        for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
++             ++face)
++        {
++            if (face != GL_TEXTURE_CUBE_MAP_POSITIVE_X)
++            {
++                glTexImage2D(face, 0, GL_RGBA8, kMip1Size, kMip1Size, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                             nullptr);
++            }
++        }
++
++        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_LEVEL, 0);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X,
++                               cube, 0);
++        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++        EXPECT_PIXEL_RECT_EQ(0, 0, kMip1Size, kMip1Size, GLColor::blue);
++    }
++}
++
++
+ // Use this to select which configurations (e.g. which renderer, which GLES major version) these
+ // tests should be run against.
+ #define ES2_EMULATE_COPY_TEX_IMAGE_VIA_SUB()             \
+@@ -24615,6 +24800,7 @@ class TextureSizeLimitTest : public ANGLETest<>
+         GLuint validDepth3D  = validWidth3D;
+         ASSERT_LE(validWidth3D * validHeight3D * validDepth3D * bytesPerPixel, kOneMB);
+ 
++
+         GLuint invalidWidth3D  = static_cast<GLuint>(std::ceil(std::cbrt(pixels + 1)));
+         GLuint invalidHeight3D = invalidWidth3D;
+         GLuint invalidDepth3D  = invalidWidth3D;
+diff --git a/src/tests/gl_tests/WebGLCompatibilityTest.cpp b/src/tests/gl_tests/WebGLCompatibilityTest.cpp
+index edbf7cfa239a9e270c16b0eac4e1caabfc393542..68daa85b83f24c76ce49d661762dd7bc26411514 100644
+--- a/src/tests/gl_tests/WebGLCompatibilityTest.cpp
++++ b/src/tests/gl_tests/WebGLCompatibilityTest.cpp
+@@ -3172,9 +3172,6 @@ TEST_P(WebGLCompatibilityTest, CubeTextureCopyingFeedbackLoops)
+ // framebuffer to mip 0, it is being redefined.
+ TEST_P(WebGL2CompatibilityTest, CopyMip1ToMip0)
+ {
+-    // http://anglebug.com/42263391
+-    ANGLE_SKIP_TEST_IF(IsD3D11());
+-
+     // http://anglebug.com/42263392
+     ANGLE_SKIP_TEST_IF(IsOpenGL() && IsIntel() && IsWindows());
+ 

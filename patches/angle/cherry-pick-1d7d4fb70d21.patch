@@ -1,0 +1,265 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ran Wang <wangra@google.com>
+Date: Tue, 3 Nov 2026 17:50:18 -0500
+Subject: D3D11: Propagate scratch buffer allocation error in Image11
+
+Report GL_OUT_OF_MEMORY via ANGLE_CHECK_GL_ALLOC when scratch buffer
+allocation fails in Image11::copyFromFramebuffer so hardened contexts
+are lost, and assert sub-image bounds in Image11.
+
+Test: angle_end2end_tests --gtest_filter="*CopyTexImageTestD3D11.RedefineSmallerFailureDoesNotWriteOutOfBounds/*"
+Bug: b/577371959
+Change-Id: Ia3805a4fe4e8eb844c35f85e41aceac726f4d48c
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8719909
+Commit-Queue: Ran Wang <wangra@google.com>
+Reviewed-by: Yuxin Hu <yuxinhu@google.com>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+
+Electron backport notes (44-x-y): cherry-picked from https://chromium-review.googlesource.com/c/angle/angle/+/8719909
+Related upstream changes for the same fix (merges / rolls / tests):
+  https://chromium-review.googlesource.com/c/angle/angle/+/8811047
+
+Electron adaptation notes (44-x-y): Conflict resolved by hand in
+Image11::copyFromFramebuffer: this branch does not carry
+https://chromium-review.googlesource.com/c/angle/angle/+/8279611 (read-
+write map for sub-area staging writes), so the branch's D3D11_MAP_WRITE
+map call is kept and only the ScopedUnmapper line of this fix is added
+at that site.
+
+diff --git a/src/libANGLE/renderer/d3d/d3d11/Image11.cpp b/src/libANGLE/renderer/d3d/d3d11/Image11.cpp
+index 84055461e12302901c61426ebf452cc14a6191a2..5128b36fb4ffe94d05f0af3dae60b9eb19348b70 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/Image11.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/Image11.cpp
+@@ -26,6 +26,20 @@
+ 
+ namespace rx
+ {
++namespace
++{
++[[maybe_unused]] bool BoxFits(const gl::Box &box, const Image11 *image)
++{
++    if (!image)
++    {
++        return false;
++    }
++    return (box.x >= 0) && (box.y >= 0) && (box.z >= 0) && (box.width >= 0) && (box.height >= 0) &&
++           (box.depth >= 0) && (box.x <= image->getWidth()) && (box.y <= image->getHeight()) &&
++           (box.z <= image->getDepth()) && (box.width <= image->getWidth() - box.x) &&
++           (box.height <= image->getHeight() - box.y) && (box.depth <= image->getDepth() - box.z);
++}
++}  // anonymous namespace
+ 
+ Image11::Image11(Renderer11 *renderer)
+     : mRenderer(renderer),
+@@ -87,6 +101,10 @@ angle::Result Image11::CopyImage(const gl::Context *context,
+                                  bool unpackUnmultiplyAlpha,
+                                  const Renderer11DeviceCaps &rendererCaps)
+ {
++    const gl::Box destBox(destOffset.x, destOffset.y, destOffset.z, sourceBox.width,
++                          sourceBox.height, sourceBox.depth);
++    ASSERT(BoxFits(sourceBox, source) && BoxFits(destBox, dest));
++
+     D3D11_MAPPED_SUBRESOURCE destMapped;
+     ANGLE_TRY(dest->map(context, D3D11_MAP_WRITE, &destMapped));
+     d3d11::ScopedUnmapper<Image11> destRAII(dest);
+@@ -280,6 +298,7 @@ angle::Result Image11::loadData(const gl::Context *context,
+                                 const void *input,
+                                 bool applySkipImages)
+ {
++    ASSERT(BoxFits(area, this));
+     Context11 *context11 = GetImplAs<Context11>(context);
+ 
+     const gl::InternalFormat &formatInfo = gl::GetSizedInternalFormatInfo(mInternalFormat);
+@@ -321,6 +340,7 @@ angle::Result Image11::loadCompressedData(const gl::Context *context,
+                                           const gl::Box &area,
+                                           const void *input)
+ {
++    ASSERT(BoxFits(area, this));
+     Context11 *context11 = GetImplAs<Context11>(context);
+ 
+     const gl::InternalFormat &formatInfo = gl::GetSizedInternalFormatInfo(mInternalFormat);
+@@ -433,6 +453,10 @@ angle::Result Image11::copyFromFramebuffer(const gl::Context *context,
+                                            const gl::Rectangle &sourceArea,
+                                            const gl::Framebuffer *sourceFBO)
+ {
++    const gl::Box destBox(destOffset.x, destOffset.y, destOffset.z, sourceArea.width,
++                          sourceArea.height, 1);
++    ASSERT(BoxFits(destBox, this));
++
+     Context11 *context11 = GetImplAs<Context11>(context);
+ 
+     const gl::FramebufferAttachment *srcAttachment = sourceFBO->getReadColorAttachment();
+@@ -462,6 +486,7 @@ angle::Result Image11::copyFromFramebuffer(const gl::Context *context,
+     // via readPixels
+     D3D11_MAPPED_SUBRESOURCE mappedImage;
+     ANGLE_TRY(map(context, D3D11_MAP_WRITE, &mappedImage));
++    d3d11::ScopedUnmapper<Image11> unmapper(this);
+ 
+     // determine the offset coordinate into the destination buffer
+     const auto &dxgiFormatInfo = d3d11::GetDXGIFormatSizeInfo(mDXGIFormat);
+@@ -475,45 +500,38 @@ angle::Result Image11::copyFromFramebuffer(const gl::Context *context,
+     const auto &destD3D11Format =
+         d3d11::Format::Get(mInternalFormat, mRenderer->getRenderer11DeviceCaps());
+ 
+-    auto loadFunction    = destD3D11Format.getLoadFunctions()(destFormatInfo.type);
+-    angle::Result result = angle::Result::Continue;
++    auto loadFunction = destD3D11Format.getLoadFunctions()(destFormatInfo.type);
+     if (loadFunction.requiresConversion)
+     {
+-        size_t bufferSize = destFormatInfo.pixelBytes * sourceArea.width * sourceArea.height;
++        size_t bufferSize =
++            static_cast<size_t>(destFormatInfo.pixelBytes) * sourceArea.width * sourceArea.height;
+         angle::MemoryBuffer *memoryBuffer = nullptr;
+-        if (context->getScratchBuffer(bufferSize, &memoryBuffer))
+-        {
+-            // Initialize the buffer to 0. readFromAttachment will not write to any out-of-bounds
+-            // pixels from the source framebuffer.
+-            memoryBuffer->fill(0);
++        ANGLE_CHECK_GL_ALLOC(context11, context->getScratchBuffer(bufferSize, &memoryBuffer));
+ 
+-            GLuint memoryBufferRowPitch = destFormatInfo.pixelBytes * sourceArea.width;
++        // Initialize the buffer to 0. readFromAttachment will not write to any out-of-bounds
++        // pixels from the source framebuffer.
++        memoryBuffer->fill(0);
+ 
+-            result = mRenderer->readFromAttachment(
+-                context, *srcAttachment, sourceArea, destFormatInfo.format, destFormatInfo.type,
+-                memoryBufferRowPitch, gl::PixelPackState(), memoryBuffer->data());
++        GLuint memoryBufferRowPitch = destFormatInfo.pixelBytes * sourceArea.width;
+ 
+-            loadFunction.loadFunction(context11->getImageLoadContext(), sourceArea.width,
+-                                      sourceArea.height, 1, memoryBuffer->data(),
+-                                      memoryBufferRowPitch, 0, dataOffset, mappedImage.RowPitch,
+-                                      mappedImage.DepthPitch);
+-        }
+-        else
+-        {
+-            result = angle::Result::Stop;
+-        }
++        ANGLE_TRY(mRenderer->readFromAttachment(
++            context, *srcAttachment, sourceArea, destFormatInfo.format, destFormatInfo.type,
++            memoryBufferRowPitch, gl::PixelPackState(), memoryBuffer->data()));
++
++        loadFunction.loadFunction(context11->getImageLoadContext(), sourceArea.width,
++                                  sourceArea.height, 1, memoryBuffer->data(), memoryBufferRowPitch,
++                                  0, dataOffset, mappedImage.RowPitch, mappedImage.DepthPitch);
+     }
+     else
+     {
+-        result = mRenderer->readFromAttachment(
++        ANGLE_TRY(mRenderer->readFromAttachment(
+             context, *srcAttachment, sourceArea, destFormatInfo.format, destFormatInfo.type,
+-            mappedImage.RowPitch, gl::PixelPackState(), dataOffset);
++            mappedImage.RowPitch, gl::PixelPackState(), dataOffset));
+     }
+ 
+-    unmap();
+     mDirty = true;
+ 
+-    return result;
++    return angle::Result::Continue;
+ }
+ 
+ angle::Result Image11::copyWithoutConversion(const gl::Context *context,
+diff --git a/src/tests/gl_tests/CopyTexImageTest.cpp b/src/tests/gl_tests/CopyTexImageTest.cpp
+index 79ae49111a8a0be941f61199fbcbfae2d1b8a89e..690525feb5ab763f62d2903ee729aeb244040bec 100644
+--- a/src/tests/gl_tests/CopyTexImageTest.cpp
++++ b/src/tests/gl_tests/CopyTexImageTest.cpp
+@@ -1201,6 +1201,12 @@ class CopyTexImageTestES3 : public CopyTexImageTest
+ class CopyTexImageLumaWorkaroundTestES3 : public CopyTexImageTestES3
+ {};
+ 
++class CopyTexImageTestD3D11 : public CopyTexImageTestES3
++{
++  protected:
++    CopyTexImageTestD3D11() { setHardenedContextEnabled(true); }
++};
++
+ //  The test verifies that glCopyTexSubImage2D generates a GL_INVALID_OPERATION error
+ //  when the read buffer is GL_NONE.
+ //  Reference: GLES 3.0.4, Section 3.8.5 Alternate Texture Image Specification Commands
+@@ -2619,6 +2625,74 @@ void main() {
+     ASSERT_GL_NO_ERROR();
+ }
+ 
++// Test that when redefining a texture level to a smaller size fails in the backend after the
++// backend image was already shrunk, the backend error loses the hardened context so subsequent
++// glCopyTexSubImage2D and glTexSubImage2D calls fail with GL_CONTEXT_LOST instead of reaching the
++// shrunk backend image.
++TEST_P(CopyTexImageTestD3D11, RedefineSmallerFailureDoesNotWriteOutOfBounds)
++{
++    if (sizeof(GLsizeiptr) < 8)
++    {
++        GTEST_SKIP() << "Test requires 64-bit GLsizeiptr to specify a >2 GiB PBO size.";
++    }
++
++    constexpr GLsizei kOldSize = 64;
++    constexpr GLsizei kNewSize = 4;
++
++    GLTexture srcTex;
++    glBindTexture(GL_TEXTURE_2D, srcTex);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kOldSize, kOldSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                 nullptr);
++
++    GLFramebuffer readFbo;
++    glBindFramebuffer(GL_FRAMEBUFFER, readFbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, srcTex, 0);
++    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
++    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++    ASSERT_GL_NO_ERROR();
++
++    GLTexture tex;
++    glBindTexture(GL_TEXTURE_2D, tex);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    // With no PBO bound, pixels == nullptr defines level 0 (both frontend ImageDesc and backend
++    // Image11) as kOldSize x kOldSize without uploading pixel data.
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, kOldSize, kOldSize, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
++    ASSERT_GL_NO_ERROR();
++
++    // A PBO larger than D3D11's 2048 MiB buffer limit
++    // (D3D11_REQ_RESOURCE_SIZE_IN_MEGABYTES_EXPRESSION_C_TERM) succeeds in glBufferData(...,
++    // nullptr, ...) without allocating any memory because Buffer11::setSubData only records mSize
++    // when data == nullptr.
++    const GLsizeiptr oversizedPboBytes =
++        static_cast<GLsizeiptr>((static_cast<uint64_t>(1) << 31) + 16);
++
++    GLBuffer pbo;
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
++    glBufferData(GL_PIXEL_UNPACK_BUFFER, oversizedPboBytes, nullptr, GL_STATIC_DRAW);
++    ASSERT_GL_NO_ERROR();
++
++    // With pbo bound to GL_PIXEL_UNPACK_BUFFER, pixels == nullptr is byte offset 0 into pbo.
++    // TextureD3D_2D::setImage shrinks the backend Image11 to kNewSize x kNewSize in redefineImage,
++    // and then fails in fastUnpackPixels when Buffer11::getSRV lazily calls
++    // ID3D11Device::CreateBuffer for the >2048 MiB PBO. On a hardened context, this backend error
++    // immediately loses the context.
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, kNewSize, kNewSize, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
++    EXPECT_GL_ERROR(GL_OUT_OF_MEMORY);
++
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++    EXPECT_GL_ERROR(GL_CONTEXT_LOST);
++
++    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, kOldSize, kOldSize);
++    EXPECT_GL_ERROR(GL_CONTEXT_LOST);
++
++    std::vector<uint8_t> subData(kOldSize * kOldSize, 0xAB);
++    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kOldSize, kOldSize, GL_RED, GL_UNSIGNED_BYTE,
++                    subData.data());
++    EXPECT_GL_ERROR(GL_CONTEXT_LOST);
++}
++
+ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
+     CopyTexImageTest,
+     ES2_D3D11_PRESENT_PATH_FAST(),
+@@ -2649,6 +2723,9 @@ ANGLE_INSTANTIATE_TEST_ES3_AND(
+     ES3_OPENGLES().enable(Feature::ForceLumaWorkaroundForSameTextureCopyTexImage2D),
+     ES3_VULKAN_SWIFTSHADER().enable(Feature::ForceRenderableFallbackFormat));
+ 
++GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CopyTexImageTestD3D11);
++ANGLE_INSTANTIATE_TEST(CopyTexImageTestD3D11, ES3_D3D11());
++
+ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(
+     CopyTexImageTestRobustResourceInit,
+     ES2_D3D11_PRESENT_PATH_FAST(),
