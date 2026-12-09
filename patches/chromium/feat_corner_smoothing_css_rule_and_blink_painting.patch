@@ -204,7 +204,7 @@ index 3a378e7ad63d2b5c9bdaae6606ade1e10d16e5b1..9bc870fcaa5eedaf70399822bf0976f4
      // Keep the border box as the origin rect so that inset/outset contours
      // derived from it (e.g. the inner border) remain aligned to it.
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index 391b7e580ceca4a74436a7f49aa143382eb2f75d..924b89cefe2a806e1930f1deaefad9fb4b3d24a0 100644
+index e83f840e00817adf90ce7e7e37a88794e2eb81cf..40ed6e340039a5dd4694f260be017905a7ab42d3 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
 @@ -1761,6 +1761,8 @@ component("platform") {
@@ -315,7 +315,7 @@ index aac33fed6b728961596ed73ef40caa1c711c5206..49cc2c8260ada3a5370e6cf47016b699
  
    auto draw_as_single_path = [&]() {
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 41bc07ba2ac6e6519ff48f61f6ce6344e4febbbe..7d8de6c9739e1197c8d40f2090a5e89df140f20f 100644
+index b31f9690bde9bee01123d459a949645a56c01f89..5547285df5b306dc2858019dbbbeb7227f4bfb5f 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -254,6 +254,10 @@

@@ -6,7 +6,7 @@ Subject: allow disabling blink scheduler throttling per RenderView
 This allows us to disable throttling for hidden windows.
 
 diff --git a/content/browser/renderer_host/navigation_controller_impl_unittest.cc b/content/browser/renderer_host/navigation_controller_impl_unittest.cc
-index 47319897fe682ab35c67dac505b4fe4c34d37356..edd53e53888f5b632a5a79d0e1c1c1aea6ad908d 100644
+index 399212e02825fa286e564fe8e958ef20b6d53d42..c5851869cc8d18e0141d6fa49fc5879f2d178634 100644
 --- a/content/browser/renderer_host/navigation_controller_impl_unittest.cc
 +++ b/content/browser/renderer_host/navigation_controller_impl_unittest.cc
 @@ -164,6 +164,12 @@ class MockPageBroadcast : public blink::mojom::PageBroadcast {
@@ -23,10 +23,10 @@ index 47319897fe682ab35c67dac505b4fe4c34d37356..edd53e53888f5b632a5a79d0e1c1c1ae
      return receiver_.BindNewEndpointAndPassDedicatedRemote();
    }
 diff --git a/content/browser/renderer_host/render_view_host_impl.cc b/content/browser/renderer_host/render_view_host_impl.cc
-index 69630219380395b57037a80a84f477b3d5ed03c9..0d9037c282f03e628f96416111a6872b841543d3 100644
+index a8b40d8149c48f5bc564f35cbcc2f9e4e89645f4..f9cb54932fc567d41210d126452aa0412b45a448 100644
 --- a/content/browser/renderer_host/render_view_host_impl.cc
 +++ b/content/browser/renderer_host/render_view_host_impl.cc
-@@ -782,6 +782,11 @@ void RenderViewHostImpl::SetBackgroundOpaque(bool opaque) {
+@@ -784,6 +784,11 @@ void RenderViewHostImpl::SetBackgroundOpaque(bool opaque) {
    GetWidget()->GetAssociatedFrameWidget()->SetBackgroundOpaque(opaque);
  }
  
@@ -51,7 +51,7 @@ index a4880729dc407cbf1dfe770f7ae17ee8bd61e979..26453ebab0170d45d1c5529f9532b15c
    void SendRendererPreferencesToRenderer(
        const blink::RendererPreferences& preferences);
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index 5cc2f8126040970444966d1f211e4fda0a06ae29..f8b45ab57cca7ca3eca37e167aa33eb6c6126705 100644
+index 6486a015ce1a0c0c0023bcccf1fd4786768949d2..8658cdb5d0522fad5cf95a8aa638a0255bc026e9 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
 @@ -814,8 +814,8 @@ void RenderWidgetHostViewAura::ShowImpl(PageVisibilityState page_visibility) {

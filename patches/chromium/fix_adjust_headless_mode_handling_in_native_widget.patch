@@ -23,7 +23,7 @@ additional headless changes from breaking macOS window behavior.
 https://chromium-review.googlesource.com/c/chromium/src/+/7487666
 
 diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
-index f49cd90534e6a13325218fd1353868d8ff7131c7..c9c37d8e5cbf136ec206d64787ee6307074bf8b6 100644
+index 80dd6f1fe081760b132428c65de0814021509621..fff8a6ed684f53848e717ca9d3c1015100c81ac9 100644
 --- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 @@ -250,6 +250,7 @@ @implementation NativeWidgetMacNSWindow {
@@ -67,10 +67,10 @@ index f49cd90534e6a13325218fd1353868d8ff7131c7..c9c37d8e5cbf136ec206d64787ee6307
    return _headless_info.get();
  }
 diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-index f5cae746a13c5375da386a01f060da06b7c33898..5f28db2ab06c38f307442ae95e1195946715dcdc 100644
+index 555b907b32139b74f05356163d9a2fa49741344c..6095e2fa53494ca9f036fe1bfefc473fd913f0b2 100644
 --- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-@@ -631,7 +631,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+@@ -632,7 +632,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
    is_translucent_window_ = params->is_translucent;
    pending_restoration_data_ = params->state_restoration_data.Clone();
  
@@ -141,7 +141,7 @@ index f8414123b69a61aaad3a414b246ec3dec7f58995..b7fc55871006d02bec9a389dcbf843a3
  
    // Register the CGWindowID (used to identify this window for video capture)
 diff --git a/ui/views/widget/widget.cc b/ui/views/widget/widget.cc
-index b53316c996a2c17089bd8450f96490cad25a1d05..928db7be8af7691aad240d2930574417f0c01a47 100644
+index 1aab8ae186e655a5739bd1496edf7fc1e28b0ed6..5facecf959b4b31600dd3b5ee6099a5cdc9ec781 100644
 --- a/ui/views/widget/widget.cc
 +++ b/ui/views/widget/widget.cc
 @@ -298,6 +298,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
@@ -172,7 +172,7 @@ index b53316c996a2c17089bd8450f96490cad25a1d05..928db7be8af7691aad240d2930574417
  
    if (params.opacity == views::Widget::InitParams::WindowOpacity::kInferred &&
 diff --git a/ui/views/widget/widget.h b/ui/views/widget/widget.h
-index c89a58e2bdef645c2f9ce0acea635deb265aa751..864ae5fd103f404aea2bea7fbcd1297491b45fea 100644
+index 46aace896f6fd28f8951c4e18576157fb562ba3b..6b706dcd0b3b6be6fef82e099d65274a1226d684 100644
 --- a/ui/views/widget/widget.h
 +++ b/ui/views/widget/widget.h
 @@ -328,6 +328,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
@@ -209,7 +209,7 @@ index c89a58e2bdef645c2f9ce0acea635deb265aa751..864ae5fd103f404aea2bea7fbcd12974
    // True if the window size will follow the content preferred size.
    bool is_autosized() const { return is_autosized_; }
  
-@@ -1855,6 +1868,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
+@@ -1861,6 +1874,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
    // If true, the mouse is currently down.
    bool is_mouse_button_pressed_ = false;
  

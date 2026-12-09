@@ -44,10 +44,10 @@ index 4e9ffef60fae4c8e56f66d238743bfa0e73ddbf9..f472cd6f90cfaf5eaa2680567052e91b
      return;
    }
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index b096596a470fb33a351f32771cf2f5e22f399fd0..bb4519dfc372ecbeec447b591cda6be30671161e 100644
+index 59168ae4b1eecefe59e8e4b86db3b686ed1d78ee..738363e7c45295d5df7e098b4cc2fd9b4b5a065c 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -6970,6 +6970,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
+@@ -7038,6 +7038,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
    return text_input_manager_.get();
  }
  
@@ -60,10 +60,10 @@ index b096596a470fb33a351f32771cf2f5e22f399fd0..bb4519dfc372ecbeec447b591cda6be3
      RenderWidgetHostImpl* render_widget_host) {
    return render_widget_host == GetPrimaryMainFrame()->GetRenderWidgetHost();
 diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
-index 3004e2cf505b698a9ba960a78caaa230587c7b49..25fef3ecce9c61358039318fb6356606c0e44d8a 100644
+index 08ed614be22866ce6c8fd0f82afac5c4625555c9..07a40a24a739c3b1ec876be20d617b254c524a7f 100644
 --- a/content/browser/web_contents/web_contents_impl.h
 +++ b/content/browser/web_contents/web_contents_impl.h
-@@ -1272,6 +1272,7 @@ class CONTENT_EXPORT WebContentsImpl
+@@ -1273,6 +1273,7 @@ class CONTENT_EXPORT WebContentsImpl
    void SendScreenRects() override;
    void SendActiveState(bool active) override;
    TextInputManager* GetTextInputManager() override;

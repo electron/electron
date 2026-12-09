@@ -318,11 +318,11 @@ class JSChunkedDataPipeGetter final
     }
   }
 
-  // TODO(nornagon): accept a net error here to allow the data provider to
-  // cancel the request with an error.
+  // TODO(nornagon): allow the data provider to cancel the request with an
+  // error by passing std::nullopt here.
   void Done() {
     if (size_callback_) {
-      std::move(size_callback_).Run(net::OK, bytes_written_);
+      std::move(size_callback_).Run(bytes_written_);
       Finished();
     }
   }

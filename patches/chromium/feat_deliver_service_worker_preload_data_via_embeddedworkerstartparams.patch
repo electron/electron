@@ -16,10 +16,10 @@ WebServiceWorkerContextProxy::ElectronPreloadData() getter backed by
 WorkerGlobalScope.
 
 diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
-index 56293b8d361e20fc3f719b95e0d6584eb8bedd92..2734d4339f1e14eed0d8db1f3f509bce0e81eff0 100644
+index 4ae6dbd0354ad7beb647f23b5dc7ac456d92da53..c7f4c88cb4db0d210538318222382bebd4eab459 100644
 --- a/content/browser/service_worker/service_worker_version.cc
 +++ b/content/browser/service_worker/service_worker_version.cc
-@@ -2989,6 +2989,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
+@@ -2997,6 +2997,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
    params->ukm_source_id = ukm_source_id_;
    params->storage_key = key_;
  
@@ -33,10 +33,10 @@ index 56293b8d361e20fc3f719b95e0d6584eb8bedd92..2734d4339f1e14eed0d8db1f3f509bce
    if (policy_container_host_) {
      params->policy_container =
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index 9578fb91cd0c487cc6fe2758a0cbbd083aa445ea..5ac787b63d072c4cfa2767b867536ffcbcf7cb92 100644
+index 2f49e6edfba8b1114c4246c9905f0a8a78800bcf..bb1f478b96b123d1343933d0c5019bd708f6397f 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -852,6 +852,13 @@ ContentBrowserClient::GetExtraCreateNewWindowReplyData(
+@@ -853,6 +853,13 @@ ContentBrowserClient::GetExtraCreateNewWindowReplyData(
    return std::nullopt;
  }
  
@@ -51,10 +51,10 @@ index 9578fb91cd0c487cc6fe2758a0cbbd083aa445ea..5ac787b63d072c4cfa2767b867536ffc
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index 13a913084f716011f91bb4af5d0c70bba9cd6320..8cea792fe3f59e17f3c5a5d828fbeff3e1807e38 100644
+index f4f3b1fb0621215688e9fd314bf20806434bb1dd..edcdc9fb6f28f2956787e45628984b30b6058d02 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
-@@ -1334,6 +1334,17 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -1340,6 +1340,17 @@ class CONTENT_EXPORT ContentBrowserClient {
        RenderFrameHost* new_window_main_frame,
        const GURL& target_url);
  
@@ -207,7 +207,7 @@ index 604734634f07fa7e9bf6a69bda03edcd05b5e7b8..d7b6ddc1357220b5841097a5b2ef5550
    TRACE_EVENT_BEGIN(
        "blink.worker", "WorkerGlobalScope setup",
 diff --git a/third_party/blink/renderer/core/workers/worker_global_scope.h b/third_party/blink/renderer/core/workers/worker_global_scope.h
-index 7744b27562a63c64619b4e2a8d44447f5e615b61..7172ffc5a5fcc651be04418bab9516dd8a11c3cb 100644
+index d4d0bf0701b45aeaff5c6426700e47f154e293d9..6a28b1e18708013792ebbffb081f21a410fd71a0 100644
 --- a/third_party/blink/renderer/core/workers/worker_global_scope.h
 +++ b/third_party/blink/renderer/core/workers/worker_global_scope.h
 @@ -32,6 +32,7 @@

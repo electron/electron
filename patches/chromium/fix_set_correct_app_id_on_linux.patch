@@ -7,7 +7,7 @@ Sets the Electron app's actual XDG app ID and DBus path instead of org.chromium.
 This avoids conflicts with portals, e.g. the global shortcut portal.
 
 diff --git a/base/version_info/nix/version_extra_utils.cc b/base/version_info/nix/version_extra_utils.cc
-index bbdbe3a74ca688aa2273cf2094adae5f68721d87..4391c02f68e52f5dd73f3cd2d5b0ccf32619f2a4 100644
+index 0b59eef43aae15822b9e053cf90dbe94054379d1..916ef89d47d7e2fa9c674453d594c772c024c02b 100644
 --- a/base/version_info/nix/version_extra_utils.cc
 +++ b/base/version_info/nix/version_extra_utils.cc
 @@ -11,8 +11,29 @@
@@ -40,9 +40,9 @@ index bbdbe3a74ca688aa2273cf2094adae5f68721d87..4391c02f68e52f5dd73f3cd2d5b0ccf3
  namespace version_info::nix {
  
  version_info::Channel GetChannel(base::Environment& env) {
-@@ -37,6 +58,10 @@ bool IsExtendedStable(base::Environment& env) {
- }
- 
+@@ -42,6 +63,10 @@ bool IsExtendedStable(base::Environment& env) {
+ // app ID. Do not change these values without a migration plan, or existing v12
+ // encrypted data will become undecryptable.
  std::string GetAppName(base::Environment& env) {
 +  if (auto name = GetChromeDesktopBaseName(env)) {
 +    return *name;
@@ -51,7 +51,7 @@ index bbdbe3a74ca688aa2273cf2094adae5f68721d87..4391c02f68e52f5dd73f3cd2d5b0ccf3
  #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
    static constexpr std::string_view kAppName = "com.google.Chrome";
  #else
-@@ -62,6 +87,16 @@ std::string GetAppName(base::Environment& env) {
+@@ -67,6 +92,16 @@ std::string GetAppName(base::Environment& env) {
  }
  
  std::string GetSessionNamePrefix(base::Environment& env) {
