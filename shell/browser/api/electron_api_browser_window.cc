@@ -95,6 +95,12 @@ BrowserWindow::BrowserWindow(gin::Arguments* args,
   api_web_contents_->AddObserver(this);
   Observe(api_web_contents_->web_contents());
 
+  // Clamp the window to an offscreen window's own scale factor before the
+  // offscreen view attaches and sizes its compositor from the window.
+  if (web_contents->IsOffScreen())
+    window()->SetOffscreenScaleFactor(
+        web_contents->offscreen_device_scale_factor());
+
   // Associate with BrowserWindow.
   web_contents->SetOwnerWindow(window());
 
@@ -109,10 +115,6 @@ BrowserWindow::BrowserWindow(gin::Arguments* args,
   // as |BaseWindow::GetContentView|.
   window()->GetContentsView()->AddChildViewAt(web_contents_view->view(), 0);
   window()->GetContentsView()->DeprecatedLayoutImmediately();
-
-  if (web_contents->IsOffScreen())
-    window()->SetOffscreenScaleFactor(
-        web_contents->offscreen_device_scale_factor());
 
   // Init window after everything has been setup.
   window()->InitFromOptions(options);

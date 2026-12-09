@@ -4291,6 +4291,12 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       await expectSizeClampedWithoutCrash(w, () => w.setContentSize(46369, 46369));
     });
 
+    it('clamps setContentSize() on a frameless window', async () => {
+      // A frameless window adds no frame, so the content size itself is clamped.
+      const w = new BrowserWindow({ show: true, frame: false, enableLargerThanScreen: true });
+      await expectSizeClampedWithoutCrash(w, () => w.setContentSize(46369, 600));
+    });
+
     it('clamps setBounds() to the maximum window size', async () => {
       const w = new BrowserWindow({ show: true, enableLargerThanScreen: true });
       await expectSizeClampedWithoutCrash(w, () => w.setBounds({ width: 46369, height: 46369 }));

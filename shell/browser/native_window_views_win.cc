@@ -529,6 +529,12 @@ void NativeWindowViews::PostHandleMSG(UINT message,
   minmax_info->ptMaxTrackSize.y =
       std::min(minmax_info->ptMaxTrackSize.y,
                to_pixels(max_dimension + insets.height()));
+  // A minimum set before the cap shrank, or enlarged for a menu bar, would
+  // otherwise override the maximum.
+  minmax_info->ptMinTrackSize.x =
+      std::min(minmax_info->ptMinTrackSize.x, minmax_info->ptMaxTrackSize.x);
+  minmax_info->ptMinTrackSize.y =
+      std::min(minmax_info->ptMinTrackSize.y, minmax_info->ptMaxTrackSize.y);
 }
 
 void NativeWindowViews::HandleSizeEvent(WPARAM w_param, LPARAM l_param) {

@@ -105,13 +105,6 @@ bool ReadCoordinate(gin_helper::Dictionary& dict,
   return true;
 }
 
-// Caps a requested content size at the window's limit without warning.
-gfx::Size CapContentSize(const NativeWindow* window, gfx::Size size) {
-  const int max_dimension = window->GetMaxWindowDimension();
-  size.SetToMin(gfx::Size(max_dimension, max_dimension));
-  return size;
-}
-
 #if !BUILDFLAG(IS_MAC)
 // Converts binary data to Buffer.
 v8::Local<v8::Value> ToBuffer(v8::Isolate* isolate,
@@ -480,12 +473,12 @@ void BaseWindow::SetContentBounds(const gfx::Rect& bounds,
                                   gin::Arguments* const args) {
   bool animate = false;
   args->GetNext(&animate);
-  // NativeWindow::SetBounds() clamps the resulting window bounds and warns.
-  // Capping the content size first only keeps adding the frame from
-  // overflowing.
-  gfx::Rect capped = bounds;
-  capped.set_size(CapContentSize(window_.get(), bounds.size()));
-  window_->SetContentBounds(capped, animate);
+  // Clamp the content size so that the window, frame included, fits. This
+  // also keeps adding the frame from overflowing.
+  gfx::Rect clamped = bounds;
+  clamped.set_size(
+      window_->ClampToMaxContentSize("setContentBounds()", bounds.size()));
+  window_->SetContentBounds(clamped, animate);
 }
 
 void BaseWindow::SetSize(int width, int height, gin::Arguments* args) {
@@ -506,8 +499,9 @@ void BaseWindow::SetContentSize(const int width,
   bool animate = false;
   args->GetNext(&animate);
   // See SetContentBounds().
-  window_->SetContentSize(
-      CapContentSize(window_.get(), gfx::Size{width, height}), animate);
+  window_->SetContentSize(window_->ClampToMaxContentSize(
+                              "setContentSize()", gfx::Size{width, height}),
+                          animate);
 }
 
 std::array<int, 2U> BaseWindow::GetContentSize() const {

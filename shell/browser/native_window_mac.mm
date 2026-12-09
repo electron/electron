@@ -748,11 +748,16 @@ gfx::Rect NativeWindowMac::GetNormalBounds() const {
 
 void NativeWindowMac::SetSizeConstraints(
     const extensions::SizeConstraints& window_constraints) {
-  // Apply the size constraints to NSWindow.
-  if (window_constraints.HasMinimumSize())
+  // Apply the size constraints to NSWindow. Clear any content size
+  // constraints, which AppKit would otherwise give precedence.
+  if (window_constraints.HasMinimumSize()) {
+    [window_ setContentMinSize:NSZeroSize];
     [window_ setMinSize:window_constraints.GetMinimumSize().ToCGSize()];
-  if (window_constraints.HasMaximumSize())
+  }
+  if (window_constraints.HasMaximumSize()) {
+    [window_ setContentMaxSize:NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX)];
     [window_ setMaxSize:window_constraints.GetMaximumSize().ToCGSize()];
+  }
   NativeWindow::SetSizeConstraints(window_constraints);
 }
 

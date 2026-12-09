@@ -106,6 +106,10 @@ std::optional<gfx::Size>
 ElectronDesktopWindowTreeHostLinux::GetMinimumSizeForWindow() const {
   auto min_size = views::DesktopWindowTreeHostLinux::GetMinimumSizeForWindow();
   if (min_size.has_value()) {
+    // Keep the minimum within the maximum supported window size (see
+    // GetMaximumSizeForWindow()), even if it was set before the cap shrank.
+    const int max_dimension = native_window_view_->GetMaxWindowDimension();
+    min_size->SetToMin(gfx::Size(max_dimension, max_dimension));
     gfx::Insets insets = GetRestoredFrameBorderInsets();
     min_size->Enlarge(insets.width(), insets.height());
   }
