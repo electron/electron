@@ -1,4 +1,4 @@
-const { app, BrowserWindow, BrowserView, ipcMain } = require('electron')
+const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron')
 const path = require('node:path')
 
 function createWindow () {
@@ -14,10 +14,14 @@ function createWindow () {
 
   mainWindow.loadFile('index.html')
 
-  const view = new BrowserView()
-  mainWindow.setBrowserView(view)
-  view.setBounds({ x: 0, y: 100, width: 1000, height: 800 })
-  view.setAutoResize({ width: true, height: true })
+  const view = new WebContentsView()
+  mainWindow.contentView.addChildView(view)
+  const updateViewBounds = () => {
+    const { width, height } = mainWindow.getContentBounds()
+    view.setBounds({ x: 0, y: 100, width, height: height - 100 })
+  }
+  updateViewBounds()
+  mainWindow.on('resize', updateViewBounds)
 
   const navigationHistory = view.webContents.navigationHistory
   ipcMain.handle('nav:back', () =>

@@ -6,7 +6,6 @@ import {
   webContents,
   session,
   app,
-  BrowserView,
   type WebContents,
   BaseWindow,
   WebContentsView,
@@ -176,38 +175,11 @@ describe('webContents module', { retry: 0 }, () => {
       await wait;
     });
 
-    it('does not emit if beforeunload returns undefined in a BrowserView', async () => {
-      const w = new BrowserWindow({ show: false });
-      const view = new BrowserView();
-      w.setBrowserView(view);
-      view.setBounds(w.getBounds());
-
-      view.webContents.once('will-prevent-unload', () => {
-        expect.fail('should not have fired');
-      });
-
-      await view.webContents.loadFile(path.join(import.meta.dirname, 'fixtures', 'api', 'beforeunload-undefined.html'));
-      const wait = once(w, 'closed');
-      w.close();
-      await wait;
-    });
-
     it('emits if beforeunload returns false in a BrowserWindow', async () => {
       const w = new BrowserWindow({ show: false });
       await w.loadFile(path.join(import.meta.dirname, 'fixtures', 'api', 'beforeunload-false.html'));
       w.close();
       await once(w.webContents, 'will-prevent-unload');
-    });
-
-    it('emits if beforeunload returns false in a BrowserView', async () => {
-      const w = new BrowserWindow({ show: false });
-      const view = new BrowserView();
-      w.setBrowserView(view);
-      view.setBounds(w.getBounds());
-
-      await view.webContents.loadFile(path.join(import.meta.dirname, 'fixtures', 'api', 'beforeunload-false.html'));
-      w.close();
-      await once(view.webContents, 'will-prevent-unload');
     });
 
     // The beforeunload prompt blocks the renderer; a window that is

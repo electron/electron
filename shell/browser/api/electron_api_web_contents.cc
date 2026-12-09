@@ -361,9 +361,6 @@ struct Converter<electron::api::WebContents::Type> {
       case Type::kBrowserWindow:
         type = "window";
         break;
-      case Type::kBrowserView:
-        type = "browserView";
-        break;
       case Type::kRemote:
         type = "remote";
         break;
@@ -386,7 +383,6 @@ struct Converter<electron::api::WebContents::Type> {
     static constexpr auto Lookup =
         base::MakeFixedFlatMap<std::string_view, Val>({
             {"backgroundPage", Val::kBackgroundPage},
-            {"browserView", Val::kBrowserView},
             {"offscreen", Val::kOffScreen},
             {"webview", Val::kWebView},
         });
@@ -2548,9 +2544,8 @@ void WebContents::BeforeUnloadFired(content::WebContents* tab,
   // Only the types a user may be looking at get to veto the unload; every
   // other type unloads regardless of |proceed|. The event is internal (specs
   // watch it); preventing it vetoes too.
-  const bool interactive = type_ == Type::kBrowserWindow ||
-                           type_ == Type::kOffScreen ||
-                           type_ == Type::kBrowserView;
+  const bool interactive =
+      type_ == Type::kBrowserWindow || type_ == Type::kOffScreen;
   const bool prevented = Emit("-before-unload-fired", proceed);
   *proceed_to_fire_unload = !prevented && (proceed || !interactive);
 }
@@ -5845,10 +5840,8 @@ void WebContents::SetImageAnimationPolicy(const std::string& new_policy) {
 }
 
 void WebContents::SetBackgroundColor(std::optional<SkColor> maybe_color) {
-  SkColor color = maybe_color.value_or((is_guest() && guest_transparent_) ||
-                                               type_ == Type::kBrowserView
-                                           ? SK_ColorTRANSPARENT
-                                           : SK_ColorWHITE);
+  SkColor color = maybe_color.value_or(
+      (is_guest() && guest_transparent_) ? SK_ColorTRANSPARENT : SK_ColorWHITE);
   bool is_opaque = SkColorGetA(color) == SK_AlphaOPAQUE;
   web_contents()->SetPageBaseBackgroundColor(color);
 

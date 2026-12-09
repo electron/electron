@@ -36,17 +36,11 @@ declare namespace Electron {
     _getAlwaysOnTopLevel: () => string;
     devToolsWebContents: WebContents;
     frameName: string;
-    _browserViews: BrowserView[];
     on(event: '-touch-bar-interaction', listener: (event: Event, itemID: string, details: any) => void): this;
     removeListener(
       event: '-touch-bar-interaction',
       listener: (event: Event, itemID: string, details: any) => void
     ): this;
-  }
-
-  interface BrowserView {
-    ownerWindow: BrowserWindow | null;
-    webContentsView: WebContentsView;
   }
 
   interface BrowserWindowConstructorOptions {
@@ -138,7 +132,7 @@ declare namespace Electron {
   interface WebPreferences {
     disablePopups?: boolean;
     embedder?: Electron.WebContents;
-    type?: 'backgroundPage' | 'window' | 'browserView' | 'remote' | 'webview' | 'offscreen';
+    type?: 'backgroundPage' | 'window' | 'remote' | 'webview' | 'offscreen';
   }
 
   interface Session {
