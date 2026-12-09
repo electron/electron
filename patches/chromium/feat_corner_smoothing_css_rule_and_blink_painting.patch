@@ -20,10 +20,10 @@ making three primary changes to Blink:
     * Controls whether the CSS rule is available.
 
 diff --git a/third_party/blink/public/mojom/use_counter/metrics/css_property_id.mojom b/third_party/blink/public/mojom/use_counter/metrics/css_property_id.mojom
-index ca73caaeb768b1a23a6bb01ff749a98ab69af525..7ed94fdf917d36cb58d900c4f8861af9aac9691d 100644
+index ef5a037548fa43e5b478dfc5600c5a713950078e..61d43323178f1edbabb8cfd9b278af5775e811fe 100644
 --- a/third_party/blink/public/mojom/use_counter/metrics/css_property_id.mojom
 +++ b/third_party/blink/public/mojom/use_counter/metrics/css_property_id.mojom
-@@ -53,7 +53,7 @@ enum CSSSampleId {
+@@ -54,7 +54,7 @@ enum CSSSampleId {
      kInternalOverflowInline = 0,
      kInternalOverscrollContainer = 0,
      kInternalUnbounded = 0,
@@ -46,7 +46,7 @@ index 35bff9294ebb215157c7344b6659286113440fa9..a2edac81e9780da204058c409ab609f4
                  'internal-forced-visited-'
              ):
 diff --git a/third_party/blink/renderer/core/css/css_properties.json5 b/third_party/blink/renderer/core/css/css_properties.json5
-index 29f2e81b02fae4bf7058dd74694c9888a04eb2c3..80c70d6f1eaa940cd8a75a5cb5eb17ac1d7be682 100644
+index 42f47399a9a99b771dabf136749ee25798c8d5d1..515dc21854aa49dc3c97d5ef5c4f01d895ef859d 100644
 --- a/third_party/blink/renderer/core/css/css_properties.json5
 +++ b/third_party/blink/renderer/core/css/css_properties.json5
 @@ -10497,6 +10497,27 @@
@@ -78,7 +78,7 @@ index 29f2e81b02fae4bf7058dd74694c9888a04eb2c3..80c70d6f1eaa940cd8a75a5cb5eb17ac
      {
        name: "-internal-visited-color",
 diff --git a/third_party/blink/renderer/core/css/css_property_equality.cc b/third_party/blink/renderer/core/css/css_property_equality.cc
-index 5ccd2402ccd59679c65272154d67025adccfbb54..744cbe4692ff0cd35563db6dca59fcfa68d0ddcf 100644
+index 1bcbb14bda6f1d71d08debabd7a408286cbc053f..9b3cf95fd6d753079a9090144d8dfdb2ecd66ef0 100644
 --- a/third_party/blink/renderer/core/css/css_property_equality.cc
 +++ b/third_party/blink/renderer/core/css/css_property_equality.cc
 @@ -452,6 +452,9 @@ bool CSSPropertyEquality::PropertiesEqual(const PropertyHandle& property,
@@ -92,10 +92,10 @@ index 5ccd2402ccd59679c65272154d67025adccfbb54..744cbe4692ff0cd35563db6dca59fcfa
        return ValueEquals(a.EmptyCells(), b.EmptyCells());
      case CSSPropertyID::kFill:
 diff --git a/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc b/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
-index 224deff70df6d9296e7ce5730ac7c8defa622526..e0f80db47b2e243d6de762fde5d3e5f79e4a2f7a 100644
+index 108a6fc124f6768d0ef988296591177db3537fd0..f33de1d6544a093becc4929dc31d10e0bf95bb91 100644
 --- a/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
 +++ b/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
-@@ -12993,5 +12993,36 @@ const CSSValue* InternalEmptyLineHeight::ParseSingleValue(
+@@ -13005,5 +13005,36 @@ const CSSValue* InternalEmptyLineHeight::ParseSingleValue(
                                           CSSValueID::kNone>(stream);
  }
  
@@ -204,10 +204,10 @@ index 3a378e7ad63d2b5c9bdaae6606ade1e10d16e5b1..9bc870fcaa5eedaf70399822bf0976f4
      // Keep the border box as the origin rect so that inset/outset contours
      // derived from it (e.g. the inner border) remain aligned to it.
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index dce458c610ddb615660bcd30c7efc12725890031..8111081db4c2313d1adaf1a78878f9ad16bfc49b 100644
+index 391b7e580ceca4a74436a7f49aa143382eb2f75d..924b89cefe2a806e1930f1deaefad9fb4b3d24a0 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1759,6 +1759,8 @@ component("platform") {
+@@ -1761,6 +1761,8 @@ component("platform") {
      "widget/widget_base.h",
      "widget/widget_base_client.h",
      "windows_keyboard_codes.h",
@@ -315,7 +315,7 @@ index aac33fed6b728961596ed73ef40caa1c711c5206..49cc2c8260ada3a5370e6cf47016b699
  
    auto draw_as_single_path = [&]() {
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 48fb1befe4f871c25944bb6dada221fdb6b4f734..c9eb9f20f7344e7942cb118126589a0ca64e4c28 100644
+index 41bc07ba2ac6e6519ff48f61f6ce6344e4febbbe..7d8de6c9739e1197c8d40f2090a5e89df140f20f 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -254,6 +254,10 @@

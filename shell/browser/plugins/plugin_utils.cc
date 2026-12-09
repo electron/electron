@@ -21,8 +21,11 @@
 // static
 std::string PluginUtils::GetExtensionIdForMimeType(
     content::BrowserContext* browser_context,
+    const GURL& response_url,
     const std::string& mime_type,
     bool embedded) {
+  // Only handlers on the MIME type allowlist are considered here, and those
+  // may receive any response, so `response_url` is not consulted.
   auto map = GetMimeTypeToExtensionIdMap(browser_context);
   auto it = map.find(mime_type);
   if (it != map.end())

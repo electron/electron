@@ -1,7 +1,8 @@
-From e4205f448c9502886a7b6da04c54e4555f759b9f Mon Sep 17 00:00:00 2001
+From 9a7ae452a4005399a21b4ca6af03d834bf2ef863 Mon Sep 17 00:00:00 2001
 From: Samuel Attard <sam@electronjs.org>
 Date: Thu, 25 Jun 2026 15:27:05 -0700
-Subject: [PATCH] siso: do not let background subtree upload poison the cached subtree
+Subject: [PATCH] siso: do not let background subtree upload poison the cached
+ subtree
 
 subtree.init spawns a background fullUpload when the subtree root digest
 is already present in CAS. That goroutine wrote st.err on failure, so a
@@ -22,7 +23,7 @@ Also adds reapitest.Fake.UnaryInterceptor so tests can inject CAS RPC
 failures, plus a regression test that fails on the previous code.
 
 diff --git a/siso/build/tree_input.go b/siso/build/tree_input.go
-index ca9b472..2f53245 100644
+index a0d0bcc..e56b5ac 100644
 --- a/siso/build/tree_input.go
 +++ b/siso/build/tree_input.go
 @@ -228,35 +228,37 @@ func (st *subtree) init(ctx context.Context, b *Builder, dir string, files []str
@@ -74,41 +75,34 @@ index ca9b472..2f53245 100644
  	st.mu.Lock()
  	defer st.mu.Unlock()
 diff --git a/siso/build/tree_input_test.go b/siso/build/tree_input_test.go
-index 30d197f..dcfd872 100644
---- a/siso/build/tree_input_test.go
+new file mode 100644
+index 0000000..d43a4a4
+--- /dev/null
 +++ b/siso/build/tree_input_test.go
-@@ -5,18 +5,27 @@
- package build
- 
- import (
+@@ -0,0 +1,146 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package build
++
++import (
 +	"context"
- 	"errors"
- 	"io/fs"
- 	"os"
- 	"path/filepath"
++	"os"
++	"path/filepath"
 +	"strings"
 +	"sync/atomic"
- 	"testing"
++	"testing"
 +	"time"
- 
- 	"github.com/google/go-cmp/cmp"
++
 +	rpb "go.chromium.org/build/remote-apis/build/bazel/remote/execution/v2"
 +	"google.golang.org/grpc"
 +	"google.golang.org/grpc/codes"
 +	"google.golang.org/grpc/status"
- 
- 	"go.chromium.org/build/siso/blob"
- 	"go.chromium.org/build/siso/hashfs"
- 	"go.chromium.org/build/siso/path"
- 	"go.chromium.org/build/siso/reapi/merkletree"
++
++	"go.chromium.org/build/siso/hashfs"
 +	"go.chromium.org/build/siso/reapi/reapitest"
- )
- 
- // setupToolchainSubtree writes a local and a remote toolchain to a new
-@@ -111,3 +120,126 @@ func TestSubstituteRemoteInputs_Errors(t *testing.T) {
- 		})
- 	}
- }
++)
 +
 +// Regression test for the "poisoned subtree" bug: when subtree.init finds the
 +// root digest already present in CAS it returns nil and spawns a *background*

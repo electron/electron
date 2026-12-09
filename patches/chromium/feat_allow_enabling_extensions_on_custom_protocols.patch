@@ -58,10 +58,10 @@ index 28a3cac3756c7dab50819987ab0a924678042a43..12852d59969c81b75c26f678ae13f5fc
  //
  // Extension
 diff --git a/extensions/common/url_pattern.cc b/extensions/common/url_pattern.cc
-index 2a51fc6fbe003150cf2ba6b4e427f1113e87b086..d5479698be705014c3dbd0b391fa0e1b99b30fee 100644
+index c0beae31235c0bc335877f13049673d118f5e7be..e465b239cb18faf51a5f68aa71a6819896815a6a 100644
 --- a/extensions/common/url_pattern.cc
 +++ b/extensions/common/url_pattern.cc
-@@ -140,6 +140,11 @@ bool URLPattern::IsValidSchemeForExtensions(std::string_view scheme) {
+@@ -142,6 +142,11 @@ bool URLPattern::IsValidSchemeForExtensions(std::string_view scheme) {
        return true;
      }
    }
@@ -73,7 +73,7 @@ index 2a51fc6fbe003150cf2ba6b4e427f1113e87b086..d5479698be705014c3dbd0b391fa0e1b
    return false;
  }
  
-@@ -410,6 +415,14 @@ bool URLPattern::IsValidScheme(std::string_view scheme) const {
+@@ -412,6 +417,14 @@ bool URLPattern::IsValidScheme(std::string_view scheme) const {
      }
    }
  
@@ -89,7 +89,7 @@ index 2a51fc6fbe003150cf2ba6b4e427f1113e87b086..d5479698be705014c3dbd0b391fa0e1b
  }
  
 diff --git a/extensions/common/url_pattern.h b/extensions/common/url_pattern.h
-index facd698b1ba30b3b4320f71f183defcbfdea556d..7700b774f5c3476e0cf8b77e24fd93cb6c78483f 100644
+index 809fde08dc73c468fa763a322bdfdf0d12937ab2..5c66f9d5887df5a6a43a93ba1c3c444760791347 100644
 --- a/extensions/common/url_pattern.h
 +++ b/extensions/common/url_pattern.h
 @@ -64,6 +64,9 @@ class URLPattern {
