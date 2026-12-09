@@ -315,7 +315,7 @@ index aac33fed6b728961596ed73ef40caa1c711c5206..49cc2c8260ada3a5370e6cf47016b699
  
    auto draw_as_single_path = [&]() {
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 64ded0929384bac2ac3211c8f26a0560d9206c33..298e3a942a95209e23f9f8beecf0ef5ed96b3250 100644
+index 78e3643215c4add1244eaca0f0b5014dec1ae5e4..d9bc203948eaa257a99871b079f85a74a8ebf58a 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -254,6 +254,10 @@

@@ -22,10 +22,10 @@ WebContentsImpl::CenterSelection() is no longer guarded by
 BUILDFLAG(IS_MAC).
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index ce0d51ad22972775b15d1c736468335d33c52217..f41180643e2f3eb85511be545ec75377b5bad93a 100644
+index befc83faaa35522daeb88d33872897a3cefc06c6..3cddba047925ff283f4f467f95257394540016ef 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -7293,7 +7293,6 @@ void WebContentsImpl::CopyToFindPboard() {
+@@ -7359,7 +7359,6 @@ void WebContentsImpl::CopyToFindPboard() {
  
  void WebContentsImpl::CenterSelection() {
    OPTIONAL_TRACE_EVENT0("content", "WebContentsImpl::CenterSelection");
@@ -33,7 +33,7 @@ index ce0d51ad22972775b15d1c736468335d33c52217..f41180643e2f3eb85511be545ec75377
    auto* input_handler = GetFocusedFrameWidgetInputHandler();
    if (!input_handler) {
      return;
-@@ -7301,7 +7300,6 @@ void WebContentsImpl::CenterSelection() {
+@@ -7367,7 +7366,6 @@ void WebContentsImpl::CenterSelection() {
  
    last_interaction_time_ = ui::EventTimeForNow();
    input_handler->CenterSelection();

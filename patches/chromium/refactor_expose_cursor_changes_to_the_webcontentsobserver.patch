@@ -30,7 +30,7 @@ index 118ad9d075a6d169cc83aa13e7b2acc8cbd6cbf7..0f7bd9afaad54ae646d47b68d1bda4ae
    // RenderWidgetHost on the primary main frame, and false otherwise.
    virtual bool IsWidgetForPrimaryMainFrame(RenderWidgetHostImpl*);
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index 5306e99b6e7d28f3d9c21500b06602f64fc2067e..77db35ae200940a86780333881e6413f4ac96cf3 100644
+index 8ceb4e4c138f43fcd3ab8e608c72e760a77f5019..2890eb11be6755c662db744fc2e99d51d27f5ede 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
 @@ -2299,6 +2299,9 @@ void RenderWidgetHostImpl::SetCursor(const ui::Cursor& cursor) {
@@ -44,10 +44,10 @@ index 5306e99b6e7d28f3d9c21500b06602f64fc2067e..77db35ae200940a86780333881e6413f
  
  void RenderWidgetHostImpl::ShowContextMenuAtPoint(
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 3c15c70a92f18837b0dc27583d423382e2ebfbdd..36eb64b7b6d019f8269d1681b476042c3a1e8249 100644
+index ce7b4b74c5c6242885373ace26dff378b45066d6..1b4142880d55061bc36ad430c7b33b917fde7c0a 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -6848,6 +6848,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
+@@ -6914,6 +6914,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
    return text_input_manager_.get();
  }
  
@@ -60,7 +60,7 @@ index 3c15c70a92f18837b0dc27583d423382e2ebfbdd..36eb64b7b6d019f8269d1681b476042c
      RenderWidgetHostImpl* render_widget_host) {
    return render_widget_host == GetPrimaryMainFrame()->GetRenderWidgetHost();
 diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
-index 2c89577b71075d12152020fe1389d0086710035d..a65e9a5bfe62874d231c2043e448fef3db0c50f6 100644
+index d23490394a18449a6aeccc1065aa13ce177c43a1..462d3e44b610fd4b8b494edc1ec70fbb254ded39 100644
 --- a/content/browser/web_contents/web_contents_impl.h
 +++ b/content/browser/web_contents/web_contents_impl.h
 @@ -1271,6 +1271,7 @@ class CONTENT_EXPORT WebContentsImpl

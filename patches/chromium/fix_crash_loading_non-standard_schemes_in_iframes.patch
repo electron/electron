@@ -30,10 +30,10 @@ The patch should be removed in favor of either:
 Upstream bug https://bugs.chromium.org/p/chromium/issues/detail?id=1081397.
 
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index 3725b4c50a042a4fa83e5279a2cdf95fd55a5c31..70fe8e6cb4a1ac893a3bda9c1a31f2e6a8ffb61b 100644
+index ce3662c797cbe30fccba77d8fadf697ed07a02d8..3e4cd9afbdc6e7f7b76ec80938f01b43933d66fc 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -13524,6 +13524,12 @@ url::Origin NavigationRequest::GetOriginForURLLoaderFactoryUnchecked() {
+@@ -13537,6 +13537,12 @@ url::Origin NavigationRequest::GetOriginForURLLoaderFactoryUnchecked() {
      return url::Origin();
    }
  
@@ -47,7 +47,7 @@ index 3725b4c50a042a4fa83e5279a2cdf95fd55a5c31..70fe8e6cb4a1ac893a3bda9c1a31f2e6
    // origin of |common_params.url| and/or |common_params.initiator_origin|.
    url::Origin resolved_origin = url::Origin::Resolve(
 diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
-index 35667e2c9aa9caabffa91395f5400c70c0f07b53..85109a1dd937a488cf364039c36f619c0c2ea2ec 100644
+index 706cd17bbed2a76a39664af88c42d29d087c5a40..9e470f6b58278934e2b63ffc39569c6ff5aed8b2 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.cc
 +++ b/third_party/blink/renderer/core/loader/document_loader.cc
 @@ -2548,6 +2548,7 @@ Frame* DocumentLoader::CalculateOwnerFrame() {
