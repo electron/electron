@@ -8,10 +8,10 @@ an ExternalPointerTypeTag parameter. Use kExternalPointerTypeTagDefault
 for all existing call sites.
 
 diff --git a/src/crypto/crypto_context.cc b/src/crypto/crypto_context.cc
-index ba6f0be326fe342f4169c93d0a821b3aa0a31761..420991e1d14e0c26797db4e324cf7b78fa11dd8d 100644
+index f486f1829cf7096fa958782be5c1c80bcb1cf84d..97cee5192661fb401be5d955316242e4c44b08a7 100644
 --- a/src/crypto/crypto_context.cc
 +++ b/src/crypto/crypto_context.cc
-@@ -2885,7 +2885,7 @@ int SecureContext::TicketCompatibilityCallback(SSL* ssl,
+@@ -3133,7 +3133,7 @@ int SecureContext::TicketCompatibilityCallback(SSL* ssl,
  void SecureContext::CtxGetter(const FunctionCallbackInfo<Value>& info) {
    SecureContext* sc;
    ASSIGN_OR_RETURN_UNWRAP(&sc, info.This());
