@@ -85,7 +85,7 @@ index cc60ddddb037e0279615bbe24821eb20fd8da677..37d83e41b618a07aca98118260abe961
  
    return handle;
 diff --git a/src/crypto/crypto_context.cc b/src/crypto/crypto_context.cc
-index 463b8f49e83e5f888a44a4bd8739593c21af5eea..3773e495b016bee340629316b60f37088aab7f0c 100644
+index f10b57b01f06e55b9dda884656cc5245ff968d13..f486f1829cf7096fa958782be5c1c80bcb1cf84d 100644
 --- a/src/crypto/crypto_context.cc
 +++ b/src/crypto/crypto_context.cc
 @@ -1194,7 +1194,7 @@ bool ArrayOfStringsToX509s(Local<Context> context,
