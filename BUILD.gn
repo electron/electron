@@ -72,6 +72,7 @@ if (is_linux) {
   import("//build/config/linux/gtk/gtk.gni")
   import("//build/config/linux/pkg_config.gni")
   import("//electron/build/linux/strip_binary.gni")
+  import("//third_party/angle/gni/angle.gni")
   import("//tools/generate_stubs/rules.gni")
 
   pkg_config("electron_gtk_config") {
@@ -2133,6 +2134,9 @@ dist_zip("electron_dist_zip") {
         ":strip_libffmpeg_shlib",
         ":strip_libvk_swiftshader_shlib",
       ]
+      if (angle_shared_libvulkan) {
+        data_deps += [ ":strip_libvulkan_shlib" ]
+      }
     }
 
     data_deps += [ "//sandbox/linux:chrome_sandbox" ]
@@ -2198,6 +2202,13 @@ dist_zip("electron_mksnapshot_zip") {
       ":strip_mksnapshot_binary",
       ":strip_v8_context_snapshot_generator_binary",
     ]
+    if (angle_shared_libvulkan && use_v8_context_snapshot) {
+      if (v8_snapshot_toolchain == default_toolchain) {
+        data_deps += [ ":strip_libvulkan_shlib" ]
+      } else {
+        data_deps += [ ":strip_mksnapshot_libvulkan_shlib" ]
+      }
+    }
   }
   deps = data_deps
   outputs = [ "$root_build_dir/mksnapshot.zip" ]
@@ -2427,6 +2438,31 @@ if (is_linux && is_official_build && current_toolchain == default_toolchain) {
     symbol_output = "$root_out_dir/debug/libvk_swiftshader.so.debug"
     compress_debug_sections = true
     deps = [ "//third_party/swiftshader/src/Vulkan:swiftshader_libvulkan" ]
+  }
+
+  if (angle_shared_libvulkan) {
+    strip_binary("strip_libvulkan_shlib") {
+      binary_input = "$root_out_dir/libvulkan.so.1"
+      symbol_output = "$root_out_dir/debug/libvulkan.so.1.debug"
+      compress_debug_sections = true
+      deps = [ "//third_party/vulkan-loader/src:libvulkan" ]
+    }
+
+    if (use_v8_context_snapshot && v8_snapshot_toolchain != default_toolchain) {
+      strip_binary("strip_mksnapshot_libvulkan_shlib") {
+        _binary_path = rebase_path(
+                get_label_info(
+                        "//third_party/vulkan-loader/src:libvulkan($v8_snapshot_toolchain)",
+                        "root_out_dir") + "/libvulkan.so.1",
+                root_build_dir)
+        binary_input = "$root_build_dir/$_binary_path"
+        symbol_output = "$root_build_dir/debug/${_binary_path}.debug"
+        compress_debug_sections = true
+        deps = [
+          "//third_party/vulkan-loader/src:libvulkan($v8_snapshot_toolchain)",
+        ]
+      }
+    }
   }
 
   strip_binary("strip_mksnapshot_binary") {
