@@ -24,7 +24,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { emittedNTimes, emittedUntil } from './lib/events-helpers.ts';
-import { defer, ifit, listen, startRemoteControlApp, waitUntil } from './lib/spec-helpers.ts';
+import { createTempDir, defer, ifit, listen, startRemoteControlApp, waitUntil } from './lib/spec-helpers.ts';
 import { expectWarningMessages } from './lib/warning-helpers.ts';
 import { closeAllWindows, closeWindow, cleanupWebContents } from './lib/window-helpers.ts';
 
@@ -1047,10 +1047,11 @@ describe('chrome extensions', { retry: 0 }, () => {
     // Regression test for https://github.com/electron/electron/issues/41613
     it('launches background service worker after restarting the app', async () => {
       const partition = `persist:${uuid.v4()}`;
+      const userDataDir = await createTempDir('electron-rc-');
       const extensionPath = path.join(fixtures, 'extensions', 'mv3-service-worker');
 
       const runRemoteControlApp = async () => {
-        const rc = await startRemoteControlApp();
+        const rc = await startRemoteControlApp([`--user-data-dir=${userDataDir}`]);
 
         const exitPromise = once(rc.process, 'exit');
 

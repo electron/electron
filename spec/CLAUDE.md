@@ -35,4 +35,7 @@
   ['serial'] }, fn)`); those run afterwards, one file at a time, with nothing
   else on screen.
 - Each process has its own `userData` directory; do not assume the default
-  path, ask `app.getPath('userData')`.
+  path, ask `app.getPath('userData')`. `startRemoteControlApp()` likewise gives
+  each child its own temporary `--user-data-dir`; tests that restart it to
+  check persistence across launches must pass an explicit `--user-data-dir`
+  (via `createTempDir()`) so the restarts share one profile.
