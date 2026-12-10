@@ -4,7 +4,9 @@ import { afterAll, assert, beforeAll, describe, it, TestRunner } from 'vitest';
 
 import * as childProcess from 'node:child_process';
 import { once } from 'node:events';
+import * as fs from 'node:fs/promises';
 import * as http from 'node:http';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import * as url from 'node:url';
@@ -130,6 +132,49 @@ class RemoteControlApp {
   };
 }
 
+const isRetryableRmError = (error: unknown) => {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return code === 'EBUSY' || code === 'EPERM' || code === 'EACCES' || code === 'ENOTEMPTY';
+};
+
+export async function removeTempDir(dir: string) {
+  // On Windows, child helpers (crashpad_handler, Network Service, WER) can
+  // briefly keep files in userData open after the browser process exits, and
+  // fs.rm's built-in maxRetries does not retry EACCES.
+  for (let attempt = 0; attempt < 12; attempt++) {
+    if (attempt > 0) await setTimeout(Math.min(500, 100 * attempt));
+    try {
+      await fs.rm(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (!isRetryableRmError(error)) throw error;
+    }
+  }
+}
+
+export async function createTempDir(prefix = 'electron-spec-'): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  defer(() => removeTempDir(dir));
+  return dir;
+}
+
+const USER_DATA_DIR_SWITCHES =
+  process.platform === 'win32'
+    ? ['--user-data-dir', '-user-data-dir', '/user-data-dir']
+    : ['--user-data-dir', '-user-data-dir'];
+
+function hasUserDataDirSwitch(args: string[]): boolean {
+  for (const arg of args) {
+    const trimmed = arg.trim();
+    if (trimmed === '--') return false;
+    const eq = trimmed.indexOf('=');
+    const rawName = eq === -1 ? trimmed : trimmed.slice(0, eq);
+    const name = process.platform === 'win32' ? rawName.toLowerCase() : rawName;
+    if (USER_DATA_DIR_SWITCHES.includes(name)) return true;
+  }
+  return false;
+}
+
 export async function startRemoteControlApp(extraArgs: string[] = [], options?: childProcess.SpawnOptionsWithoutStdio) {
   const appPath = path.join(import.meta.dirname, '..', 'fixtures', 'apps', 'remote-control');
   // The app quits by itself after --remote-app-timeout (30s unless given) in
@@ -141,16 +186,41 @@ export async function startRemoteControlApp(extraArgs: string[] = [], options?: 
   const timeoutArgs = extraArgs.some((arg) => arg.startsWith('--remote-app-timeout='))
     ? []
     : [`--remote-app-timeout=${getSpecTimeout()}`];
+  // Give each child its own profile directory so concurrent workers and
+  // back-to-back tests do not contend on Cookies, Local State, Crashpad, or
+  // electron_debug.log. Honor an explicit --user-data-dir=<path> for tests
+  // that restart the app against the same profile. createTempDir registers its
+  // defer() before the process kill defer() below, so LIFO cleanup stops the
+  // process before removing the directory.
+  const userDataArgs = hasUserDataDirSwitch(extraArgs)
+    ? []
+    : [`--user-data-dir=${await createTempDir('electron-rc-')}`];
   const appProcess = childProcess.spawn(
     process.execPath,
-    [appPath, ...ciGpuArgs, ...timeoutArgs, ...extraArgs],
+    [appPath, ...ciGpuArgs, ...userDataArgs, ...timeoutArgs, ...extraArgs],
     options
   );
   // Register cleanup before awaiting the port so a stalled startup that trips
   // the test's timeout doesn't leak the child into the in-job retry.
-  defer(() => {
-    if (appProcess.exitCode === null && appProcess.signalCode === null) {
-      appProcess.kill('SIGINT');
+  defer(async () => {
+    if (appProcess.pid === undefined || appProcess.exitCode !== null || appProcess.signalCode !== null) return;
+    // Ignore kill-time errors (such as Windows UV_EACCES when the child exits
+    // concurrently with TerminateProcess) so teardown cannot emit an unhandled
+    // 'error' event on appProcess.
+    const ignoreError = () => {};
+    appProcess.on('error', ignoreError);
+    const exited = new Promise<void>((resolve) => appProcess.once('exit', () => resolve()));
+    appProcess.kill('SIGINT');
+    const sigkill = globalThis.setTimeout(() => {
+      if (appProcess.exitCode === null && appProcess.signalCode === null) {
+        appProcess.kill('SIGKILL');
+      }
+    }, 5000);
+    try {
+      await exited;
+    } finally {
+      globalThis.clearTimeout(sigkill);
+      appProcess.off('error', ignoreError);
     }
   });
   appProcess.stderr.on('data', (d) => {

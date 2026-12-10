@@ -24,7 +24,15 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { emittedNTimes, emittedUntil } from './lib/events-helpers.ts';
-import { defer, ifdescribe, ifit, listen, startRemoteControlApp, waitUntil } from './lib/spec-helpers.ts';
+import {
+  createTempDir,
+  defer,
+  ifdescribe,
+  ifit,
+  listen,
+  startRemoteControlApp,
+  waitUntil
+} from './lib/spec-helpers.ts';
 import { expectWarningMessages } from './lib/warning-helpers.ts';
 import { closeAllWindows, closeWindow, cleanupWebContents } from './lib/window-helpers.ts';
 
@@ -1363,10 +1371,11 @@ describe('chrome extensions', { retry: 0 }, () => {
     // Regression test for https://github.com/electron/electron/issues/41613
     it('launches background service worker after restarting the app', async () => {
       const partition = `persist:${randomUUID()}`;
+      const userDataDir = await createTempDir('electron-rc-');
       const extensionPath = path.join(fixtures, 'extensions', 'mv3-service-worker');
 
       const runRemoteControlApp = async () => {
-        const rc = await startRemoteControlApp();
+        const rc = await startRemoteControlApp([`--user-data-dir=${userDataDir}`]);
 
         const exitPromise = once(rc.process, 'exit');
 
@@ -1417,8 +1426,8 @@ describe('chrome extensions', { retry: 0 }, () => {
     // and quits. `write` replaces the extension's files between launches.
     const setUpRestartingExtension = async () => {
       const partition = `persist:${crypto.randomUUID()}`;
-      const extensionPath = await fs.mkdtemp(path.join(os.tmpdir(), 'electron-extension-'));
-      defer(() => fs.rm(extensionPath, { recursive: true, force: true }));
+      const userDataDir = await createTempDir('electron-rc-');
+      const extensionPath = await createTempDir('electron-extension-');
 
       const writeExtension = async (version: string, marker: string) => {
         await fs.writeFile(
@@ -1440,7 +1449,7 @@ describe('chrome extensions', { retry: 0 }, () => {
       };
 
       const runRemoteControlApp = async () => {
-        const rc = await startRemoteControlApp();
+        const rc = await startRemoteControlApp([`--user-data-dir=${userDataDir}`]);
         const exitPromise = once(rc.process, 'exit');
 
         const state = await rc.remotely(
@@ -1486,10 +1495,11 @@ describe('chrome extensions', { retry: 0 }, () => {
 
     it('persists alarms and dynamic content scripts across restarts', async () => {
       const partition = `persist:${crypto.randomUUID()}`;
+      const userDataDir = await createTempDir('electron-rc-');
       const extensionPath = path.join(fixtures, 'extensions', 'persistent-state');
 
       const runRemoteControlApp = async (script: string) => {
-        const rc = await startRemoteControlApp();
+        const rc = await startRemoteControlApp([`--user-data-dir=${userDataDir}`]);
         const exitPromise = once(rc.process, 'exit');
 
         const result = await rc.remotely(
