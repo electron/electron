@@ -7292,7 +7292,7 @@ describe('webContents module', { retry: 0 }, () => {
     });
 
     it('emits when right clicked in a WebContentsView', async () => {
-      const w = new BaseWindow({ show: false });
+      const w = new BaseWindow({ show: true });
 
       const mainView = new WebContentsView({
         webPreferences: {
