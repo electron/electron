@@ -377,8 +377,41 @@ asar("default_app_asar") {
   outputs = [ "$root_out_dir/resources/default_app.asar" ]
 }
 
+action("electron_resource_ids") {
+  script = "build/generate_resource_ids.py"
+  inputs = [
+    "build/resource_ids.spec",
+    "//build/action_helpers.py",
+    "//build/gn_helpers.py",
+    "//tools/gritsettings/resource_ids.spec",
+  ]
+
+  # The script imports GRIT's modules from //tools/grit. Like
+  # :electron_generate_preload_realm_bindings, read GRIT's own .pydeps so that
+  # upstream changes to those modules are picked up on rolls.
+  _grit_pydeps = "//tools/grit/grit.pydeps"
+  _grit_pydeps_entries =
+      filter_exclude(read_file(_grit_pydeps, "list lines"), [ "#*" ])
+  inputs +=
+      rebase_path(_grit_pydeps_entries, ".", "//tools/grit") + [ _grit_pydeps ]
+
+  outputs = [ "$target_gen_dir/resource_ids" ]
+  depfile = "$target_gen_dir/$target_name.d"
+  args = [
+    "--chromium-spec",
+    rebase_path("//tools/gritsettings/resource_ids.spec", root_build_dir),
+    "--electron-spec",
+    rebase_path("build/resource_ids.spec", root_build_dir),
+    "--output",
+    rebase_path(outputs[0], root_build_dir),
+    "--depfile",
+    rebase_path(depfile, root_build_dir),
+  ]
+}
+
 grit("resources") {
   source = "build/electron_resources.grd"
+  resource_ids = "$target_gen_dir/resource_ids"
 
   outputs = [
     "grit/electron_resources.h",
@@ -412,7 +445,10 @@ grit("resources") {
     grit_flags += [ "--translate-genders" ]
   }
 
-  deps = [ ":copy_shell_devtools_discovery_page" ]
+  deps = [
+    ":copy_shell_devtools_discovery_page",
+    ":electron_resource_ids",
+  ]
 
   output_dir = "$target_gen_dir"
 }
@@ -982,6 +1018,7 @@ source_set("electron_lib") {
       "//extensions/common",
       "//extensions/common:core_api_provider",
       "//extensions/renderer",
+      "//services/preferences/public/cpp",
     ]
   }
 
@@ -2232,11 +2269,25 @@ dist_zip("libcxxabi_headers_zip") {
   outputs = [ "$root_build_dir/libcxxabi_headers.zip" ]
 }
 
-action("libcxx_objects_zip") {
-  deps = [ "//buildtools/third_party/libc++" ]
-  script = "build/zip_libcxx.py"
-  outputs = [ "$root_build_dir/libcxx_objects.zip" ]
-  args = rebase_path(outputs)
+if (is_linux) {
+  # Empty loadable_module so BUILDCONFIG.gn pulls in libc++ and libc++abi via
+  # its public template contract instead of patching libc++'s visibility or
+  # referencing private //build/config:*_deps groups. Uses loadable_module
+  # (solink_module) rather than shared_library (solink) because solink uses a
+  # restat .TOC file whose unchanged contents would skip rebuilding
+  # libcxx_objects.zip when libc++.a changes.
+  loadable_module("libcxx_objects_dep") {
+    visibility = [ ":libcxx_objects_zip" ]
+    output_dir = target_out_dir
+    sources = []
+  }
+
+  action("libcxx_objects_zip") {
+    deps = [ ":libcxx_objects_dep" ]
+    script = "build/zip_libcxx.py"
+    outputs = [ "$root_build_dir/libcxx_objects.zip" ]
+    args = rebase_path(outputs)
+  }
 }
 
 if (is_debug || dcheck_always_on) {
@@ -2349,7 +2400,12 @@ group("release_build") {
   }
 }
 
-if (is_linux && is_official_build) {
+# Release binary stripping is only packaged in the default toolchain (where
+# $root_out_dir == $root_build_dir); evaluating these targets in a secondary
+# toolchain like $v8_snapshot_toolchain is unnecessary and doubles the
+# toolchain subdir if $root_out_dir is prepended to a root_build_dir-relative
+# path.
+if (is_linux && is_official_build && current_toolchain == default_toolchain) {
   strip_binary("strip_electron_binary") {
     binary_input = "$root_out_dir/$electron_project_name"
     symbol_output = "$root_out_dir/debug/$electron_project_name.debug"
@@ -2398,8 +2454,8 @@ if (is_linux && is_official_build) {
                     ":v8_context_snapshot_generator($v8_snapshot_toolchain)",
                     "root_out_dir") + "/mksnapshot",
             root_build_dir)
-    binary_input = "$root_out_dir/$_binary_path"
-    symbol_output = "$root_out_dir/debug/${_binary_path}.debug"
+    binary_input = "$root_build_dir/$_binary_path"
+    symbol_output = "$root_build_dir/debug/${_binary_path}.debug"
     compress_debug_sections = true
     deps = mksnapshot_deps
   }
@@ -2410,8 +2466,8 @@ if (is_linux && is_official_build) {
                     ":v8_context_snapshot_generator($v8_snapshot_toolchain)",
                     "root_out_dir") + "/v8_context_snapshot_generator",
             root_build_dir)
-    binary_input = "$root_out_dir/$_binary_path"
-    symbol_output = "$root_out_dir/debug/${_binary_path}.debug"
+    binary_input = "$root_build_dir/$_binary_path"
+    symbol_output = "$root_build_dir/debug/${_binary_path}.debug"
     compress_debug_sections = true
     deps = mksnapshot_deps
   }

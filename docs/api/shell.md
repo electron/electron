@@ -52,6 +52,9 @@ changes:
     description: "Added `activate` option."
   - pr-url: https://github.com/electron/electron/pull/15065
     description: "Added `workingDirectory` option."
+  - pr-url: https://github.com/electron/electron/pull/16176
+    description: "This method now returns a Promise instead of using a callback function."
+    breaking-changes-header: api-changed-callback-based-versions-of-promisified-apis
   - pr-url: https://github.com/electron/electron/pull/37139
     description: "Added `logUsage` option."
 ```
@@ -96,6 +99,13 @@ Play the beep sound.
 
 ### `shell.writeShortcutLink(shortcutPath[, operation], options)` _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6623
+```
+-->
+
 * `shortcutPath` string
 * `operation` string (optional) - Default is `create`, can be one of following:
   * `create` - Creates a new shortcut, overwriting if necessary.
@@ -109,6 +119,13 @@ Returns `boolean` - Whether the shortcut was created successfully.
 Creates or updates a shortcut link at `shortcutPath`.
 
 ### `shell.readShortcutLink(shortcutPath)` _Windows_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/6623
+```
+-->
 
 * `shortcutPath` string
 

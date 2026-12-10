@@ -18,7 +18,7 @@ This patch adds a few changes to the Chromium code:
    admin permissions.
 
 diff --git a/chrome/browser/process_singleton.h b/chrome/browser/process_singleton.h
-index 6f081c26ca4cffe76104eae5a4130a81a93a539d..7da4c199de1d2721a2e6ba9cb10ba0bc146917b7 100644
+index 32eb066954d490f99f158ec9d45c6753764168e4..f11356af503ffe8b42a7a4241dd4ca21061210af 100644
 --- a/chrome/browser/process_singleton.h
 +++ b/chrome/browser/process_singleton.h
 @@ -104,12 +104,19 @@ class ProcessSingleton {
@@ -41,7 +41,7 @@ index 6f081c26ca4cffe76104eae5a4130a81a93a539d..7da4c199de1d2721a2e6ba9cb10ba0bc
    ~ProcessSingleton();
  
    // Notify another process, if available. Otherwise sets ourselves as the
-@@ -189,6 +196,8 @@ class ProcessSingleton {
+@@ -190,6 +197,8 @@ class ProcessSingleton {
  #if BUILDFLAG(IS_WIN)
    bool EscapeVirtualization(const base::FilePath& user_data_dir);
  
@@ -51,18 +51,18 @@ index 6f081c26ca4cffe76104eae5a4130a81a93a539d..7da4c199de1d2721a2e6ba9cb10ba0bc
    bool is_virtualized_;  // Stuck inside Microsoft Softricity VM environment.
  
 diff --git a/chrome/browser/process_singleton_posix.cc b/chrome/browser/process_singleton_posix.cc
-index 827a8a94b0a185638678d63e3e8f9f5e380cca28..7e60fda45f824974b3403a376d8aa9b35b0a1f84 100644
+index ed9c49d7630ee8b74591fd84673abda45c92a1c3..628c4327f60e8595d711d28a99c5f21af68fb3fe 100644
 --- a/chrome/browser/process_singleton_posix.cc
 +++ b/chrome/browser/process_singleton_posix.cc
-@@ -55,6 +55,7 @@
- #include <memory>
+@@ -56,6 +56,7 @@
  #include <set>
  #include <string>
+ #include <string_view>
 +#include <tuple>
  #include <type_traits>
  
  #include "base/base_paths.h"
-@@ -86,6 +87,7 @@
+@@ -87,6 +88,7 @@
  #include "base/strings/utf_string_conversions.h"
  #include "base/task/sequenced_task_runner_helpers.h"
  #include "base/task/single_thread_task_runner.h"
@@ -70,7 +70,7 @@ index 827a8a94b0a185638678d63e3e8f9f5e380cca28..7e60fda45f824974b3403a376d8aa9b3
  #include "base/threading/platform_thread.h"
  #include "base/time/time.h"
  #include "base/timer/timer.h"
-@@ -102,7 +104,7 @@
+@@ -103,7 +105,7 @@
  #include "ui/base/l10n/l10n_util.h"
  #include "ui/base/resource/scoped_startup_resource_bundle.h"
  
@@ -79,7 +79,7 @@ index 827a8a94b0a185638678d63e3e8f9f5e380cca28..7e60fda45f824974b3403a376d8aa9b3
  #include "chrome/browser/ui/dialogs/process_singleton_dialog_linux.h"
  #endif
  
-@@ -357,6 +359,8 @@ bool SymlinkPath(const base::FilePath& target, const base::FilePath& path) {
+@@ -358,6 +360,8 @@ bool SymlinkPath(const base::FilePath& target, const base::FilePath& path) {
  bool DisplayProfileInUseError(const base::FilePath& lock_path,
                                const std::string& hostname,
                                int pid) {
@@ -88,16 +88,16 @@ index 827a8a94b0a185638678d63e3e8f9f5e380cca28..7e60fda45f824974b3403a376d8aa9b3
    // Ensure there is an instance of ResourceBundle that is initialized for
    // localized string resource accesses.
    ui::ScopedStartupResourceBundle ensure_startup_resource_bundle;
-@@ -379,6 +383,7 @@ bool DisplayProfileInUseError(const base::FilePath& lock_path,
+@@ -380,6 +384,7 @@ bool DisplayProfileInUseError(const base::FilePath& lock_path,
  #else
    NOTREACHED();
  #endif
 +#endif
  }
  
- bool IsChromeProcess(pid_t pid) {
-@@ -391,6 +396,21 @@ bool IsChromeProcess(pid_t pid) {
-               base::FilePath(chrome::kBrowserProcessExecutableName));
+ bool IsChromeExecutablePath(const base::FilePath& exe_path) {
+@@ -404,6 +409,21 @@ bool IsChromeProcess(pid_t pid) {
+   return IsChromeExecutablePath(base::GetProcessExecutablePath(pid));
  }
  
 +bool IsAppSandboxed() {
@@ -118,7 +118,7 @@ index 827a8a94b0a185638678d63e3e8f9f5e380cca28..7e60fda45f824974b3403a376d8aa9b3
  // A helper class to hold onto a socket.
  class ScopedSocket {
   public:
-@@ -778,6 +798,10 @@ ProcessSingleton::~ProcessSingleton() {
+@@ -791,6 +811,10 @@ ProcessSingleton::~ProcessSingleton() {
    if (watcher_) {
      watcher_->OnEminentProcessSingletonDestruction();
    }
@@ -129,7 +129,7 @@ index 827a8a94b0a185638678d63e3e8f9f5e380cca28..7e60fda45f824974b3403a376d8aa9b3
  }
  
  ProcessSingleton::NotifyResult ProcessSingleton::NotifyOtherProcess() {
-@@ -1042,11 +1066,32 @@ bool ProcessSingleton::Create() {
+@@ -1061,11 +1085,32 @@ bool ProcessSingleton::Create() {
    // Create the socket file somewhere in /tmp which is usually mounted as a
    // normal filesystem. Some network filesystems (notably AFS) are screwy and
    // do not support Unix domain sockets.

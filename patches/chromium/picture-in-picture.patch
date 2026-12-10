@@ -46,7 +46,7 @@ index ffaf5f5f5f68ab6811c115ef66c8eb8f7f370027..6a43f6b515aacac600e3928a33bda6ed
                  ui::ImageModel::FromVectorIcon(*icon, kColorPipWindowForeground,
                                                 kCloseButtonIconSize));
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
-index b402f16f5c694bf54ce554f832ef556878603376..f65754495ecce2694a4b47eb45e4c06311c06899 100644
+index 568e10bd4b80c1356893f9ce25eef12cfa30ece3..b68a10aeb37c9fb66ffc1377b1b66f3430aeb8cd 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
 @@ -18,14 +18,18 @@
@@ -79,8 +79,8 @@ index b402f16f5c694bf54ce554f832ef556878603376..f65754495ecce2694a4b47eb45e4c063
  #include "chrome/browser/ui/views/overlay/playback_image_button.h"
  #include "chrome/browser/ui/views/overlay/resize_handle_button.h"
  #include "chrome/browser/ui/views/overlay/simple_overlay_window_image_button.h"
-@@ -90,7 +96,7 @@
- #include "ui/aura/window.h"
+@@ -91,7 +97,7 @@
+ #include "ui/wm/core/shadow_types.h"  // nogncheck
  #endif
  
 -#if BUILDFLAG(IS_WIN)
@@ -88,7 +88,7 @@ index b402f16f5c694bf54ce554f832ef556878603376..f65754495ecce2694a4b47eb45e4c063
  #include "chrome/browser/shell_integration_win.h"
  #include "content/public/browser/render_widget_host_view.h"
  #include "ui/aura/window.h"
-@@ -395,7 +401,7 @@ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
+@@ -396,7 +402,7 @@ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
    overlay_window->Init(std::move(params));
    overlay_window->OnRootViewReady();
  
@@ -97,7 +97,7 @@ index b402f16f5c694bf54ce554f832ef556878603376..f65754495ecce2694a4b47eb45e4c063
    std::wstring app_user_model_id;
    BrowserWindowInterface* browser =
        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
-@@ -701,6 +707,7 @@ void VideoOverlayWindowViews::OnMouseEvent(ui::MouseEvent* event) {
+@@ -702,6 +708,7 @@ void VideoOverlayWindowViews::OnMouseEvent(ui::MouseEvent* event) {
      }
  
      case ui::EventType::kMousePressed:
@@ -105,7 +105,7 @@ index b402f16f5c694bf54ce554f832ef556878603376..f65754495ecce2694a4b47eb45e4c063
        // Hide the live caption dialog if it's visible and the user clicks
        // outside of it.
        if (live_caption_dialog_ && live_caption_dialog_->GetVisible() &&
-@@ -709,6 +716,7 @@ void VideoOverlayWindowViews::OnMouseEvent(ui::MouseEvent* event) {
+@@ -710,6 +717,7 @@ void VideoOverlayWindowViews::OnMouseEvent(ui::MouseEvent* event) {
          SetLiveCaptionDialogVisibility(false);
          return;
        }
@@ -113,7 +113,7 @@ index b402f16f5c694bf54ce554f832ef556878603376..f65754495ecce2694a4b47eb45e4c063
        break;
  
      default:
-@@ -744,11 +752,11 @@ bool VideoOverlayWindowViews::HideLiveCaptionDialogForGestureIfNecessary(
+@@ -745,11 +753,11 @@ bool VideoOverlayWindowViews::HideLiveCaptionDialogForGestureIfNecessary(
    if (event->type() != ui::EventType::kGestureTap) {
      return false;
    }
@@ -127,7 +127,7 @@ index b402f16f5c694bf54ce554f832ef556878603376..f65754495ecce2694a4b47eb45e4c063
    if (!GetLiveCaptionDialogBounds().Contains(event->location())) {
      SetLiveCaptionDialogVisibility(false);
      event->SetHandled();
-@@ -1252,6 +1260,7 @@ void VideoOverlayWindowViews::SetUpViews() {
+@@ -1253,6 +1261,7 @@ void VideoOverlayWindowViews::SetUpViews() {
    timestamp->SetBackgroundColor(SK_ColorTRANSPARENT);
    timestamp->SetHorizontalAlignment(gfx::ALIGN_LEFT);
  
@@ -135,7 +135,7 @@ index b402f16f5c694bf54ce554f832ef556878603376..f65754495ecce2694a4b47eb45e4c063
    auto live_status = std::make_unique<views::Label>(
        l10n_util::GetStringUTF16(IDS_PICTURE_IN_PICTURE_LIVE_STATUS_TEXT),
        views::style::CONTEXT_LABEL, views::style::STYLE_CAPTION_BOLD);
-@@ -1272,6 +1281,7 @@ void VideoOverlayWindowViews::SetUpViews() {
+@@ -1273,6 +1282,7 @@ void VideoOverlayWindowViews::SetUpViews() {
            controller_->GetWebContents()->GetBrowserContext())
            ->GetOriginalProfile());
    live_caption_dialog->SetVisible(false);

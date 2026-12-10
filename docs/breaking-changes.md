@@ -107,6 +107,26 @@ or [`ses.setPermissionCheckHandler(handler)`](api/session.md#sessetpermissionche
 Web content lost the ability to trigger this permission in Electron 46 when
 `document.requestStorageAccessFor` was removed.
 
+### Removed: `enableDeprecatedPaste` and `deprecated-sync-clipboard-read` permission
+
+The `enableDeprecatedPaste` option on `WebPreferences` and the associated
+`deprecated-sync-clipboard-read` permission type, deprecated in Electron 33,
+have been removed. `document.execCommand("paste")` from page script is now
+always disallowed, matching Chromium's default. Use the
+[async Clipboard API](https://developer.mozilla.org/en-US/docs/Web/API/Clipboard_API)
+(`navigator.clipboard.readText()`, gated by the `clipboard-read` permission)
+in the renderer, or the [`clipboard`](api/clipboard.md) module in the main
+process, instead.
+
+```js
+// Removed
+const win = new BrowserWindow({ webPreferences: { enableDeprecatedPaste: true } })
+document.execCommand('paste')
+
+// Replace with:
+const text = await navigator.clipboard.readText()
+```
+
 ### Deprecated: `preconnect` event on `session`
 
 The `preconnect` event on `Session` is deprecated. Use the

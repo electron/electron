@@ -1,5 +1,12 @@
 ## Class: IpcMainServiceWorker
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/44411
+```
+-->
+
 > Communicate asynchronously from the main process to service workers.
 
 Process: [Main](../glossary.md#main-process)
@@ -19,6 +26,13 @@ Process: [Main](../glossary.md#main-process)
 
 #### `ipcMainServiceWorker.on(channel, listener)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/44411
+```
+-->
+
 * `channel` string
 * `listener` Function
   * `event` [IpcMainServiceWorkerEvent][ipc-main-service-worker-event]
@@ -28,6 +42,13 @@ Listens to `channel`, when a new message arrives `listener` would be called with
 `listener(event, args...)`.
 
 #### `ipcMainServiceWorker.once(channel, listener)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/44411
+```
+-->
 
 * `channel` string
 * `listener` Function
@@ -39,6 +60,13 @@ only the next time a message is sent to `channel`, after which it is removed.
 
 #### `ipcMainServiceWorker.removeListener(channel, listener)`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/44411
+```
+-->
+
 * `channel` string
 * `listener` Function
   * `...args` any[]
@@ -48,11 +76,25 @@ Removes the specified `listener` from the listener array for the specified
 
 #### `ipcMainServiceWorker.removeAllListeners([channel])`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/44411
+```
+-->
+
 * `channel` string (optional)
 
 Removes listeners of the specified `channel`.
 
 #### `ipcMainServiceWorker.handle(channel, listener)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/44411
+```
+-->
 
 * `channel` string
 * `listener` Function\<Promise\<any\> | any\>
@@ -60,6 +102,13 @@ Removes listeners of the specified `channel`.
   * `...args` any[]
 
 #### `ipcMainServiceWorker.handleOnce(channel, listener)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/44411
+```
+-->
 
 * `channel` string
 * `listener` Function\<Promise\<any\> | any\>
@@ -70,6 +119,13 @@ Handles a single `invoke`able IPC message, then removes the listener. See
 `ipcMainServiceWorker.handle(channel, listener)`.
 
 #### `ipcMainServiceWorker.removeHandler(channel)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/44411
+```
+-->
 
 * `channel` string
 

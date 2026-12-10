@@ -6,7 +6,7 @@
 
 #include "base/command_line.h"
 #include "base/containers/span.h"
-#include "base/process/process_metrics.h"
+#include "base/process/process_handle.h"
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "shell/common/api/electron_bindings.h"
 #include "shell/common/gin_helper/dictionary.h"
@@ -63,7 +63,6 @@ class PreloadRealmLifetimeController
     blink::Supplement<blink::ExecutionContext>::ProvideTo(
         *preload_realm_global_scope, this);
 
-    metrics_ = base::ProcessMetrics::CreateCurrentProcessMetrics();
     RunInitScript();
   }
 
@@ -175,7 +174,7 @@ class PreloadRealmLifetimeController
     }
 
     gin_helper::Dictionary process = gin::Dictionary::CreateEmpty(isolate);
-    ElectronBindings::BindProcess(isolate, &process, metrics_.get());
+    ElectronBindings::BindProcess(isolate, &process);
     process.SetMethod<&preload_utils::Uptime>("uptime");
     process.Set("argv", base::CommandLine::ForCurrentProcess()->argv());
     process.Set("pid", base::GetCurrentProcId());
@@ -207,7 +206,6 @@ class PreloadRealmLifetimeController
   blink::Member<blink::PreloadRealmGlobalScope> preload_realm_global_scope_;
   blink::Member<blink::ScriptState> preload_realm_script_state_;
 
-  std::unique_ptr<base::ProcessMetrics> metrics_;
   raw_ptr<ServiceWorkerData, DanglingUntriaged> service_worker_data_;
 };
 

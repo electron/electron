@@ -22,10 +22,10 @@ https://chromium-review.googlesource.com/c/chromium/src/+/8286976; this
 patch can be dropped once that or an equivalent lands.
 
 diff --git a/gpu/ipc/service/gpu_init.cc b/gpu/ipc/service/gpu_init.cc
-index 4273f3c16dc6ff2f41b0f17674b53e99e687acea..6bb5965d41ccf8781315682237af2e762a8aaa07 100644
+index 74f446c05707e328f6b558c1283a0606422fcb1f..a453716ffe52ab5705c9e5a553d09ee6116bdfe2 100644
 --- a/gpu/ipc/service/gpu_init.cc
 +++ b/gpu/ipc/service/gpu_init.cc
-@@ -734,17 +734,7 @@ bool GpuInitLegacy::InitializeAndStartSandbox(
+@@ -746,17 +746,7 @@ bool GpuInitLegacy::InitializeAndStartSandbox(
  
      base::FilePath module_path;
      if (base::PathService::Get(base::DIR_MODULE, &module_path)) {

@@ -6,6 +6,13 @@
 
 ## Class: TouchBar
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/8095
+```
+-->
+
 > Create TouchBar layouts for native macOS applications
 
 Process: [Main](../glossary.md#main-process)
@@ -70,6 +77,13 @@ A [`typeof TouchBarOtherItemsProxy`](./touch-bar-other-items-proxy.md) reference
 The following properties are available on instances of `TouchBar`:
 
 #### `touchBar.escapeItem`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/9023
+```
+-->
 
 A `TouchBarItem` that will replace the "esc" button on the touch bar when set.
 Setting to `null` restores the default "esc" button. Changing this value

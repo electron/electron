@@ -29,7 +29,7 @@ before first show.
 This patch can be removed if the changes are upstreamed to Chromium.
 
 diff --git a/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm b/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
-index fecd998d96a7b017f183b5ab3a75251c1060a48b..8fca1b5ef3b4a7e57332d2d6abc2e4af3893d4c9 100644
+index 90e03bfdf0f2713fce011974dace60ff3b9d0178..bc5102e991024eafe82fa5af32e9eda24bec3100 100644
 --- a/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
 +++ b/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
 @@ -562,7 +562,8 @@ - (void)updateWebContentsVisibility {

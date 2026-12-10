@@ -19,7 +19,7 @@ This is specific to Electron's permission model and is not intended for
 upstream.
 
 diff --git a/content/browser/hid/hid_service.cc b/content/browser/hid/hid_service.cc
-index 5059dbb1463ac6801fc27d989f604942f9238d26..f5f103ecdd0390fcf0e84ef79bbfc2be490053e4 100644
+index 4487a4e8fae0e97df560897e93274bb6e5fca431..9bfaed9404d04016b4902bf9260fc1486f613b04 100644
 --- a/content/browser/hid/hid_service.cc
 +++ b/content/browser/hid/hid_service.cc
 @@ -137,7 +137,7 @@ HidService::HidService(

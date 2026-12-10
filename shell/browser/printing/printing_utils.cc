@@ -5,6 +5,7 @@
 #include "shell/browser/printing/printing_utils.h"
 
 #include "base/apple/scoped_typeref.h"
+#include "base/i18n/tag_converters.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/task_traits.h"
@@ -76,7 +77,8 @@ bool IsDeviceNameValid(const std::u16string& device_name) {
 #else
   scoped_refptr<printing::PrintBackend> print_backend =
       printing::PrintBackend::CreateInstance(
-          g_browser_process->GetApplicationLocale());
+          base::i18n::GetLanguageTagFromString(
+              g_browser_process->GetApplicationLocale()));
   return print_backend->IsValidPrinter(base::UTF16ToUTF8(device_name));
 #endif
 }
@@ -146,7 +148,8 @@ std::pair<std::string, std::u16string> GetDeviceNameToUse(
 
   scoped_refptr<printing::PrintBackend> print_backend =
       printing::PrintBackend::CreateInstance(
-          g_browser_process->GetApplicationLocale());
+          base::i18n::GetLanguageTagFromString(
+              g_browser_process->GetApplicationLocale()));
   std::string printer_name;
   printing::mojom::ResultCode code =
       print_backend->GetDefaultPrinterName(printer_name);
@@ -206,7 +209,8 @@ std::optional<gfx::Size> GetPrinterDefaultPaperSize(
 
   scoped_refptr<printing::PrintBackend> print_backend =
       printing::PrintBackend::CreateInstance(
-          g_browser_process->GetApplicationLocale());
+          base::i18n::GetLanguageTagFromString(
+              g_browser_process->GetApplicationLocale()));
 
   if (!print_backend)
     return std::nullopt;

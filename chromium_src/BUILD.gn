@@ -379,6 +379,7 @@ static_library("chrome") {
         "//chrome/browser/plugins/pdf_iframe_navigation_throttle.h",
       ]
       deps += [
+        "//chrome/browser/glic:glic_provider_feature_mojom_shared",
         "//chrome/browser/resources/pdf:resources",
         "//components/guest_view/common:mojom",
         "//components/pdf/browser",

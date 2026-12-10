@@ -100,6 +100,7 @@
 #include "shell/browser/win/install_dir_access.h"
 #include "ui/base/l10n/l10n_util_win.h"
 #include "ui/gfx/system_fonts_win.h"
+#include "ui/shell_dialogs/select_file_dialog_factory.h"
 #include "ui/strings/grit/app_locale_settings.h"
 #endif
 
@@ -657,8 +658,8 @@ int ElectronBrowserMainParts::PreMainMessageLoopRun() {
   Browser::Get()->PreMainMessageLoopRun();
 
 #if BUILDFLAG(IS_WIN)
-  ui::SelectFileDialog::SetFactory(
-      std::make_unique<ChromeSelectFileDialogFactory>());
+  select_file_dialog_factory_ =
+      std::make_unique<ChromeSelectFileDialogFactory>();
 #endif
 
   return GetExitCode();

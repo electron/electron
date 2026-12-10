@@ -36,6 +36,7 @@ import { setTimeout } from 'node:timers/promises';
 import * as nodeUrl from 'node:url';
 
 import { emittedUntil, emittedNTimes } from './lib/events-helpers.ts';
+import { collectGarbage } from './lib/heapsnapshot-helpers.js';
 import { randomString } from './lib/net-helpers.ts';
 import {
   type DisplayPixels,
@@ -184,19 +185,14 @@ describe('BrowserWindow module', { retry: 0 }, () => {
   });
 
   describe('garbage collection', () => {
-    const v8Util = process._linkedBinding('electron_common_v8_util');
     afterEach(closeAllWindows);
 
     it('window does not get garbage collected when opened', async () => {
-      const w = new BrowserWindow({ show: false });
-      // Keep a weak reference to the window.
-      const wr = new WeakRef(w);
-      await setTimeout();
-      // Do garbage collection, since |w| is not referenced in this closure
-      // it would be gone after next call if there is no other reference.
-      v8Util.requestGarbageCollectionForTesting();
+      // Hold the window only weakly. A local in this async function would stay
+      // alive in its suspended frame across the await below.
+      const wr = (() => new WeakRef(new BrowserWindow({ show: false })))();
+      await collectGarbage();
 
-      await setTimeout();
       expect(wr.deref()).not.toBeUndefined();
     });
   });
@@ -7876,26 +7872,22 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       });
 
       it('should be able to load a URL while transitioning to fullscreen', async () => {
-        // The window asks AppKit for fullscreen from its constructor, before
-        // it is shown. If the app isn't active at that point, for example
-        // because the previous test's fullscreen Space exit handed activation
-        // to another app, AppKit can drop the request without a will-enter or
-        // did-fail callback, and 'enter-full-screen' never comes. Windows that
-        // go fullscreen after being shown activate the app first, so only
-        // this test needs to take activation itself.
-        //
-        // Budget the waits from this test's timeout, which sanitizer builds
-        // raise, keeping some of it for leaving fullscreen at the end.
-        const budget = getSpecTimeout();
-        const deadline = Date.now() + budget - 5000;
-        await waitUntil(
-          () => {
-            if (app.isActive()) return true;
-            app.focus({ steal: true });
-            return false;
-          },
-          { rate: 100, timeout: Math.min(10000, budget / 3) }
-        );
+        // The window asks AppKit for fullscreen from its constructor. If
+        // AppKit drops that request (no will-enter or did-fail callback),
+        // 'enter-full-screen' never comes, so fail with what did arrive
+        // instead of a bare timeout. Budget the wait from this test's
+        // timeout, which sanitizer builds raise, keeping some of it for
+        // leaving fullscreen at the end.
+        const deadline = Date.now() + getSpecTimeout() - 5000;
+
+        // On CI the borderless child test above finishes in about 900ms,
+        // while one window entering and leaving fullscreen takes about
+        // 1300ms, so its fullscreen Space can still be going away after its
+        // windows have left fullscreen and closed. Our best guess is that
+        // AppKit then drops this window's fullscreen request, so let the
+        // Space settle first. 1500ms is a guess: Space teardown isn't
+        // observable from the API.
+        await setTimeout(1500);
 
         const w = new BrowserWindow({ fullscreen: true });
         const fired: string[] = [];
@@ -7903,7 +7895,6 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         const enterFS = once(w, 'enter-full-screen').then(() => fired.push('enter-full-screen'));
         w.loadFile(path.join(fixtures, 'pages', 'c.html'));
 
-        // Fail with what did and didn't arrive instead of a bare test timeout.
         const settled = await Promise.race([
           Promise.all([enterFS, load]).then(() => true),
           setTimeout(Math.max(0, deadline - Date.now()), false)
@@ -8571,8 +8562,6 @@ describe('BrowserWindow module', { retry: 0 }, () => {
     });
 
     describe('shared texture', () => {
-      const v8Util = process._linkedBinding('electron_common_v8_util');
-
       it('does not crash when release() is called after the texture is garbage collected', async () => {
         const sw = new BrowserWindow({
           width: 100,
@@ -8602,14 +8591,10 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         const weakTexture = new WeakRef(event.texture);
         event.texture = undefined;
 
-        // Force GC until the texture object is collected.
-        let collected = false;
-        for (let i = 0; i < 30 && !collected; ++i) {
-          await setTimeout();
-          v8Util.requestGarbageCollectionForTesting();
-          collected = weakTexture.deref() === undefined;
-        }
-        expect(collected, 'texture should be garbage collected').toBe(true);
+        expect(
+          await collectGarbage(() => weakTexture.deref() === undefined),
+          'texture should be garbage collected'
+        ).toBe(true);
 
         // This should return safely and not crash the main process.
         expect(() => staleRelease()).not.toThrow();

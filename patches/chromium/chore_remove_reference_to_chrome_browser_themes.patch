@@ -11,7 +11,7 @@ not need this dependency.
 refs https://chromium-review.googlesource.com/c/chromium/src/+/5573603
 
 diff --git a/chrome/browser/ui/color/BUILD.gn b/chrome/browser/ui/color/BUILD.gn
-index 9899d84c434bc199df1f75a90a69b6338c94ba61..57593baaea5338cf6fb855e31682f5938ab0bd33 100644
+index 5a4b2a013faca37f664214f79f8d4255f3244745..8cd5d89652a923df2be05939eb1fe8f7fb12d8eb 100644
 --- a/chrome/browser/ui/color/BUILD.gn
 +++ b/chrome/browser/ui/color/BUILD.gn
 @@ -51,7 +51,6 @@ source_set("mixers") {

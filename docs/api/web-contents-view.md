@@ -25,6 +25,13 @@ view2.setBounds({ x: 400, y: 0, width: 400, height: 400 })
 
 ## Class: WebContentsView extends `View`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35658
+```
+-->
+
 > A View that displays a WebContents.
 
 Process: [Main](../glossary.md#main-process)
@@ -51,6 +58,13 @@ Objects created with `new WebContentsView` have the following properties, in
 addition to those inherited from [View](view.md):
 
 #### `view.webContents` _Readonly_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/35658
+```
+-->
 
 A `WebContents` property containing a reference to the displayed `WebContents`.
 Use this to interact with the `WebContents`, for instance to load a URL.

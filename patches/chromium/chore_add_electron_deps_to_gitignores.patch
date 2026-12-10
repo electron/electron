@@ -18,7 +18,7 @@ index a5eb55f3f9bea3a1284771c8fe6de39f6b251a1a..5af9873e085021c5e57589b31d8a693e
  /google_apis/gcm/gcm.xml
  /googleurl
 diff --git a/third_party/.gitignore b/third_party/.gitignore
-index 252716f86051315fdee33c029d232b32f0d6105e..34911761b689f31116ab46d42b3d6aa80515ec2b 100644
+index d6561e91c9762a1682f288272e934851440987d0..1a8911216d95c7672d467264c9769e9fd59c7c9f 100644
 --- a/third_party/.gitignore
 +++ b/third_party/.gitignore
 @@ -48,6 +48,7 @@
@@ -37,7 +37,7 @@ index 252716f86051315fdee33c029d232b32f0d6105e..34911761b689f31116ab46d42b3d6aa8
  /ninja
  /node/*.tar.gz
  /node/linux/
-@@ -145,7 +147,7 @@
+@@ -144,7 +146,7 @@
  /spirv-cross/src
  /spirv-headers/src
  /spirv-tools/src

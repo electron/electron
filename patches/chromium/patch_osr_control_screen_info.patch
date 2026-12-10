@@ -8,10 +8,10 @@ is updated correctly, instead of overriding GetScreenInfo which seems not
 working.
 
 diff --git a/content/browser/renderer_host/render_widget_host_view_base.h b/content/browser/renderer_host/render_widget_host_view_base.h
-index b7be6bfe359a3ee2ab142fecd397e66e21d0e1a5..b232f8c6ab98090368f04b2e1ceaa08653fe119a 100644
+index f326d40a5cf42c003d8e7bfb1ca3720d55319457..a2d4c59d46c166385f79c704b87d4268b3acf539 100644
 --- a/content/browser/renderer_host/render_widget_host_view_base.h
 +++ b/content/browser/renderer_host/render_widget_host_view_base.h
-@@ -795,7 +795,7 @@ class CONTENT_EXPORT RenderWidgetHostViewBase
+@@ -800,7 +800,7 @@ class CONTENT_EXPORT RenderWidgetHostViewBase
  
    // Generates the most current set of ScreenInfos from the current set of
    // displays in the system for use in UpdateScreenInfo.

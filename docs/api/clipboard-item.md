@@ -13,6 +13,13 @@ selection.
 
 ## Class: ClipboardItem
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/51707
+```
+-->
+
 > Construct a clipboard entry for [`clipboard.write()`](clipboard.md#clipboardwritedata)
 > or inspect an entry returned from [`clipboard.read()`](clipboard.md#clipboardread).
 
@@ -123,6 +130,13 @@ async function readFiles() {
 
 #### `clipboardItem.types` _Readonly_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/51707
+```
+-->
+
 A `string[]` property — the MIME types of the data carried by this entry.
 For a constructed `ClipboardItem` these are the keys passed to the
 constructor; for an item returned by
@@ -159,6 +173,13 @@ async function dumpClipboard() {
 ```
 
 #### `clipboardItem.getType(bookmark)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/51707
+```
+-->
 
 * `bookmark` 'electron application/bookmark'
 

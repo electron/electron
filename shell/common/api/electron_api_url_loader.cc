@@ -318,11 +318,11 @@ class JSChunkedDataPipeGetter final
     }
   }
 
-  // TODO(nornagon): accept a net error here to allow the data provider to
-  // cancel the request with an error.
+  // TODO(nornagon): allow the data provider to cancel the request with an
+  // error by passing std::nullopt here.
   void Done() {
     if (size_callback_) {
-      std::move(size_callback_).Run(net::OK, bytes_written_);
+      std::move(size_callback_).Run(bytes_written_);
       Finished();
     }
   }
@@ -1098,7 +1098,8 @@ void SimpleURLLoaderWrapper::OnRedirect(
   // See if navigation network isolation key needs to be updated.
   request_->trusted_params->isolation_info =
       request_->trusted_params->isolation_info.CreateForRedirect(
-          url::Origin::Create(request_->url));
+          url::Origin::Create(request_->url),
+          request_->update_first_party_url_on_redirect);
 
   request_->referrer = GURL(redirect_info.new_referrer);
   request_->referrer_policy = redirect_info.new_referrer_policy;
