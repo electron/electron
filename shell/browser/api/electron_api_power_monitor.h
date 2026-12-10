@@ -5,6 +5,8 @@
 #ifndef ELECTRON_SHELL_BROWSER_API_ELECTRON_API_POWER_MONITOR_H_
 #define ELECTRON_SHELL_BROWSER_API_ELECTRON_API_POWER_MONITOR_H_
 
+#include <memory>
+
 #include "base/functional/callback_forward.h"
 #include "base/power_monitor/power_observer.h"
 #include "gin/wrappable.h"
@@ -15,8 +17,6 @@
 #endif
 
 #if BUILDFLAG(IS_WIN)
-#include <memory>
-
 #include "base/win/windows_types.h"
 #endif
 
@@ -57,10 +57,6 @@ class PowerMonitor final : public gin::Wrappable<PowerMonitor>,
   PowerMonitor& operator=(const PowerMonitor&) = delete;
 
  private:
-#if BUILDFLAG(IS_LINUX)
-  void SetListeningForShutdown(bool);
-#endif
-
   // Called by native callers.
   bool ShouldShutdown();
 
