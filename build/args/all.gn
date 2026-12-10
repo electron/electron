@@ -112,6 +112,11 @@ enable_pdf_save_to_drive = false
 # (session.localAIHandler) doesn't use the service.
 use_on_device_model_service = false
 
+# WebRTC's neural residual echo estimator and voice isolation rely on TFLite
+# models delivered by Chrome's audio_process_ml_model_forwarder, which Electron
+# does not build.
+enable_ml_audio_processing = false
+
 # Electron has no chrome://credits page and builds LICENSES.chromium.html
 # itself (//electron:chromium_licenses), so skip the duplicate license scan
 # in //components/resources:about_credits.
