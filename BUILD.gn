@@ -2150,6 +2150,9 @@ dist_zip("electron_dist_zip") {
 
 dist_zip("electron_ffmpeg_zip") {
   data_deps = [ "//third_party/ffmpeg" ]
+  if (is_linux && is_official_build) {
+    data_deps += [ ":strip_libffmpeg_shlib" ]
+  }
   deps = data_deps
   outputs = [ "$root_build_dir/ffmpeg.zip" ]
 }
