@@ -12,6 +12,7 @@
 #include "content/public/common/referrer.h"
 #include "content/public/common/stop_find_action.h"
 #include "gin/converter.h"
+#include "shell/common/electron_permission_type.h"
 #include "third_party/blink/public/common/permissions/permission_utils.h"
 #include "third_party/blink/public/mojom/choosers/popup_menu.mojom.h"
 #include "third_party/blink/public/mojom/permissions/permission_status.mojom-forward.h"
@@ -69,6 +70,12 @@ template <>
 struct Converter<blink::PermissionType> {
   static v8::Local<v8::Value> ToV8(v8::Isolate* isolate,
                                    const blink::PermissionType& val);
+};
+
+template <>
+struct Converter<electron::PermissionType> {
+  static v8::Local<v8::Value> ToV8(v8::Isolate* isolate,
+                                   const electron::PermissionType& val);
 };
 
 template <>

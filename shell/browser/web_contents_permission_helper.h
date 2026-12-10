@@ -12,8 +12,8 @@
 #include "base/values.h"
 #include "content/public/browser/media_stream_request.h"
 #include "content/public/browser/web_contents_user_data.h"
+#include "shell/common/electron_permission_type.h"
 #include "third_party/blink/public/common/mediastream/media_stream_request.h"
-#include "third_party/blink/public/common/permissions/permission_utils.h"
 #include "url/origin.h"
 
 namespace electron {
@@ -80,13 +80,13 @@ class WebContentsPermissionHelper
   friend class content::WebContentsUserData<WebContentsPermissionHelper>;
 
   void RequestPermission(content::RenderFrameHost* requesting_frame,
-                         blink::PermissionType permission,
+                         PermissionType permission,
                          base::OnceCallback<void(bool)> callback,
                          bool user_gesture = false,
                          base::DictValue details = {});
 
   bool CheckPermission(content::RenderFrameHost* requesting_frame,
-                       blink::PermissionType permission,
+                       PermissionType permission,
                        base::DictValue details) const;
 
   // TODO(clavin): refactor to use the WebContents provided by the
