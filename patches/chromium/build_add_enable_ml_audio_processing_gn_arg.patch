@@ -1,0 +1,559 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charles Kerr <charles@charleskerr.com>
+Date: Thu, 10 Dec 2026 00:54:50 -0600
+Subject: build: add enable_ml_audio_processing GN arg
+
+WebRTC's neural residual echo estimator (media/webrtc/helpers.cc) and
+voice isolation (media/webrtc/voice_isolation) rely on TFLite models
+delivered by Chrome's optimization guide (audio_process_ml_model_forwarder)
+and pull in //components/optimization_guide/core/inference:op_resolver
+and the TFLite interpreter/kernels. Embedders without Chrome's model
+delivery mechanism (such as Electron) can never run either feature.
+
+Add an enable_ml_audio_processing GN arg (defaulting to
+chrome_wide_echo_cancellation_supported && !is_fuchsia, with an assert
+enforcing chrome_wide_echo_cancellation_supported) and expose
+ENABLE_ML_AUDIO_PROCESSING in //media:media_buildflags. Gate ML audio
+processing at the //services/audio, //media/webrtc, and
+//third_party/webrtc_overrides feature boundaries so disabling it omits
+MlModelManagerImpl, VoiceIsolationHandler (replaced by a no-op stub),
+//media/webrtc/voice_isolation, WebRTC's neural residual echo estimator,
+op_resolver, and //third_party/tflite deps without modifying
+//media/webrtc/voice_isolation or Chromium-only test targets.
+
+Note: Unlike Cast CL https://chromium-review.googlesource.com/c/chromium/src/+/8855148
+(which gates the neural residual echo estimator on rtc_enable_protobuf),
+a dedicated media arg avoids dropping WebRTC's AEC dumps and RTC event
+logs. When upstreaming this CL to Chromium, also update the Chromium-only
+test/tool targets under //media/webrtc/voice_isolation, //services/audio:tests,
+//services/audio/test:test_support, content_browsertests, and browser_tests
+for chrome_wide_echo_cancellation_supported && !enable_ml_audio_processing.
+
+This patch is temporary and ckerr will upstream it. To verify whether it
+can be dropped on a future Chromium roll: check if media/media_options.gni
+defines enable_ml_audio_processing (or an equivalent GN arg) upstream and
+confirm that with it disabled (and this patch removed), `gn path` from
+//electron to neural_residual_echo_estimator_impl and from
+//services/audio:audio, //media/webrtc:webrtc, and
+//third_party/webrtc_overrides:webrtc_component to //third_party/tflite:tflite
+all report no non-data paths.
+
+diff --git a/media/BUILD.gn b/media/BUILD.gn
+index 094e99a7cfceeaa54810ef99437394124ea0b2b5..9a527715ee11dae49d4347f19e7523130fa12c75 100644
+--- a/media/BUILD.gn
++++ b/media/BUILD.gn
+@@ -53,6 +53,7 @@ buildflag_header("media_buildflags") {
+     "ENABLE_MEDIA_REMOTING=$enable_media_remoting",
+     "ENABLE_MEDIA_REMOTING_RPC=$enable_media_remoting_rpc",
+     "ENABLE_MEDIA_REMOTING_REDIRECTION=$enable_media_remoting_redirection",
++    "ENABLE_ML_AUDIO_PROCESSING=$enable_ml_audio_processing",
+     "ENABLE_OPENH264=$media_use_openh264",
+     "ENABLE_RUST_OPENH264=$media_use_rust_openh264",
+     "ENABLE_PASSTHROUGH_AUDIO_CODECS=$enable_passthrough_audio_codecs",
+diff --git a/media/base/media_switches.cc b/media/base/media_switches.cc
+index 8e1847b875bd37bf455a238ca5a88c2fe25eb490..eaa48c2cbb20c6be7bf70e80e28d5321f584d43e 100644
+--- a/media/base/media_switches.cc
++++ b/media/base/media_switches.cc
+@@ -1870,18 +1870,20 @@ bool IsApplicationLoopbackCaptureSupported() {
+ }
+ 
+ bool IsAudioProcessMlModelUsageEnabled() {
++#if BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+   if (!media::IsChromeWideEchoCancellationEnabled()) {
+     // The feature relies on Chrome-wide echo cancellation being enabled,
+     // because that is when the audio service has processing that may use a
+     // model.
+     return false;
+   }
+-#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+   if (base::FeatureList::IsEnabled(kWebRtcVoiceIsolationDenoiser)) {
+     return true;
+   }
+-#endif
+   return base::FeatureList::IsEnabled(kWebRtcAudioNeuralResidualEchoEstimation);
++#else
++  return false;
++#endif  // BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+ }
+ 
+ bool IsChromeWideEchoCancellationEnabled() {
+diff --git a/media/media_options.gni b/media/media_options.gni
+index dd705caebe67bd003c2478c86327c858ab9e8c80..6fbb59e8d7a9a79af7af9ae2317d2d7561529551 100644
+--- a/media/media_options.gni
++++ b/media/media_options.gni
+@@ -414,6 +414,19 @@ declare_args() {
+       (is_win || is_mac) && chrome_wide_echo_cancellation_supported
+ }
+ 
++declare_args() {
++  # Enables ML-based audio processing (WebRTC neural residual echo estimation
++  # and voice isolation), which rely on TFLite models delivered by the embedder
++  # (Chrome's optimization guide). Requires chrome_wide_echo_cancellation_supported;
++  # embedders without a model-delivery mechanism can set this to false.
++  enable_ml_audio_processing =
++      chrome_wide_echo_cancellation_supported && !is_fuchsia
++}
++
++assert(
++    !enable_ml_audio_processing || chrome_wide_echo_cancellation_supported,
++    "enable_ml_audio_processing requires chrome_wide_echo_cancellation_supported")
++
+ # Do not expand this list without double-checking with OWNERS, this is a list of
+ # all targets which roll up into the //media component. It controls visibility
+ # of subcomponent targets and public_deps for //media.
+diff --git a/media/webrtc/BUILD.gn b/media/webrtc/BUILD.gn
+index f835dc8391faa0056f0b02951207dc7988235bf4..9708653dc2e68b24326d463ff29473138cc522a1 100644
+--- a/media/webrtc/BUILD.gn
++++ b/media/webrtc/BUILD.gn
+@@ -6,9 +6,6 @@ import("//media/media_options.gni")
+ import("//third_party/webrtc/webrtc.gni")
+ 
+ component("webrtc") {
+-  _configs = configs
+-  configs = []
+-  configs = [ "//third_party/tflite:tflite_shim_config" ] + _configs
+   output_name = "media_webrtc"
+ 
+   sources = [
+@@ -34,14 +31,17 @@ component("webrtc") {
+     "//third_party/webrtc_overrides:webrtc_component",
+   ]
+ 
+-  if (!is_fuchsia) {
+-    deps += [ "//components/optimization_guide/core/inference:op_resolver" ]
+-  }
++  public_deps = [ "//media:media_buildflags" ]
+ 
+-  public_deps = [ "//third_party/tflite" ]
+-
+-  if (chrome_wide_echo_cancellation_supported) {
+-    public_deps += [ "//media/webrtc/voice_isolation" ]
++  if (enable_ml_audio_processing) {
++    _configs = configs
++    configs = []
++    configs = [ "//third_party/tflite:tflite_shim_config" ] + _configs
++    deps += [ "//components/optimization_guide/core/inference:op_resolver" ]
++    public_deps += [
++      "//media/webrtc/voice_isolation",
++      "//third_party/tflite",
++    ]
+   }
+ }
+ 
+@@ -57,7 +57,7 @@ source_set("unit_tests") {
+     "//testing/gtest",
+     "//third_party/webrtc_overrides:webrtc_component",
+   ]
+-  if (chrome_wide_echo_cancellation_supported) {
++  if (enable_ml_audio_processing) {
+     deps += [ "//media/webrtc/voice_isolation:unit_tests" ]
+   }
+   sources = [
+@@ -69,7 +69,7 @@ source_set("unit_tests") {
+ source_set("perftests") {
+   testonly = true
+   deps = []
+-  if (chrome_wide_echo_cancellation_supported) {
++  if (enable_ml_audio_processing) {
+     deps += [ "//media/webrtc/voice_isolation:perftests" ]
+   }
+ }
+diff --git a/media/webrtc/audio_processor.cc b/media/webrtc/audio_processor.cc
+index bb04d93f6570c467a3d1a749104a4b61df5c89dd..f7f2452936efd2ed438b1fc35aa3464cdcf0421b 100644
+--- a/media/webrtc/audio_processor.cc
++++ b/media/webrtc/audio_processor.cc
+@@ -37,7 +37,6 @@
+ #include "media/webrtc/helpers.h"
+ #include "media/webrtc/ml_model_handle.h"
+ #include "media/webrtc/webrtc_features.h"
+-#include "third_party/tflite/src/tensorflow/lite/model_builder.h"
+ #include "third_party/webrtc/modules/audio_processing/include/audio_processing.h"
+ #include "third_party/webrtc_overrides/task_queue_factory.h"
+ 
+diff --git a/media/webrtc/audio_processor.h b/media/webrtc/audio_processor.h
+index 3b84532af8a311fa8db882e5fe819c8d67c81c79..0926506e0632f8a5911d7efeab55017b556e1eff 100644
+--- a/media/webrtc/audio_processor.h
++++ b/media/webrtc/audio_processor.h
+@@ -29,13 +29,6 @@
+ #include "third_party/webrtc/modules/audio_processing/include/audio_processing.h"
+ #include "third_party/webrtc/modules/audio_processing/include/audio_processing_statistics.h"
+ 
+-// third_party/flatbuffers/ used by third_party/tflite has 64-bit truncation
+-// issues on 32-bit platforms.
+-#pragma clang diagnostic push
+-#pragma clang diagnostic ignored "-Wshorten-64-to-32"
+-#include "third_party/tflite/src/tensorflow/lite/model_builder.h"
+-#pragma clang diagnostic pop
+-
+ namespace media {
+ class AudioBus;
+ class AudioProcessorCaptureBus;
+diff --git a/media/webrtc/helpers.cc b/media/webrtc/helpers.cc
+index 2be0defec93b90474e274d3246a6194a1b696424..03fea434db817ada20fe59de78121a5c5caaba42 100644
+--- a/media/webrtc/helpers.cc
++++ b/media/webrtc/helpers.cc
+@@ -14,23 +14,25 @@
+ #include "build/build_config.h"
+ #include "build/chromecast_buildflags.h"
+ #include "media/base/media_switches.h"
++#include "media/media_buildflags.h"
+ #include "media/webrtc/webrtc_features.h"
+ #include "third_party/webrtc/api/audio/audio_processing.h"
+ #include "third_party/webrtc/api/audio/builtin_audio_processing_builder.h"
+ #include "third_party/webrtc/api/audio/echo_canceller3_config.h"
+-#include "third_party/webrtc/api/audio/neural_residual_echo_estimator_creator.h"
+-#include "third_party/webrtc/api/audio/tflite_model_handle.h"
+-#include "third_party/webrtc/api/make_ref_counted.h"
+ #include "third_party/webrtc/modules/audio_processing/aec_dump/aec_dump_factory.h"
+ #include "third_party/webrtc_overrides/environment.h"
+ 
+-#if !BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+ #include "components/optimization_guide/core/tflite_op_resolver.h"  // nogncheck
++#include "third_party/webrtc/api/audio/neural_residual_echo_estimator_creator.h"  // nogncheck
++#include "third_party/webrtc/api/audio/tflite_model_handle.h"  // nogncheck
++#include "third_party/webrtc/api/make_ref_counted.h"
+ #endif
+ 
+ namespace media {
+ namespace {
+ 
++#if BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+ class ChromeTfliteModelHandle : public webrtc::TfliteModelHandle {
+  public:
+   explicit ChromeTfliteModelHandle(scoped_refptr<media::MlModelHandle> handle)
+@@ -43,6 +45,7 @@ class ChromeTfliteModelHandle : public webrtc::TfliteModelHandle {
+  private:
+   const scoped_refptr<media::MlModelHandle> handle_;
+ };
++#endif  // BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+ 
+ using Agc1Mode = webrtc::AudioProcessing::Config::GainController1::Mode;
+ 
+@@ -162,12 +165,13 @@ CreateWebRtcAudioProcessingModule(
+ 
+   webrtc::BuiltinAudioProcessingBuilder apm_builder(apm_config);
+   base::TimeDelta added_delay;
+-  std::unique_ptr<webrtc::NeuralResidualEchoEstimator> echo_estimator;
+ 
+-  // Fuchsia does not use the optimization guide.
+-  // Avoid linking the op resolver to keep Fuchsia binary size down.
++  // Avoid linking the optimization guide op resolver when ML audio processing
++  // is disabled (e.g. on Fuchsia or in embedders without a model-delivery
++  // mechanism) to keep binary size down.
+   // TODO(crbug.com/450466837): Investigate if this build guard can be avoided.
+-#if !BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
++  std::unique_ptr<webrtc::NeuralResidualEchoEstimator> echo_estimator;
+   if (residual_echo_estimator_model) {
+     if (base::FeatureList::IsEnabled(
+             features::kWebRtcNeuralResidualEchoEstimationAsyncInit)) {
+@@ -185,7 +189,8 @@ CreateWebRtcAudioProcessingModule(
+       LOG(ERROR) << "Failed to initialize neural residual echo estimator.";
+     }
+   }
+-#endif  // !BUILDFLAG(IS_FUCHSIA)
++  apm_builder.SetNeuralResidualEchoEstimator(std::move(echo_estimator));
++#endif  // BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+ 
+ #if BUILDFLAG(SYSTEM_LOOPBACK_AS_AEC_REFERENCE)
+   if (settings.use_loopback_aec_reference) {
+@@ -207,7 +212,6 @@ CreateWebRtcAudioProcessingModule(
+   }
+ #endif  // BUILDFLAG(SYSTEM_LOOPBACK_AS_AEC_REFERENCE)
+ 
+-  apm_builder.SetNeuralResidualEchoEstimator(std::move(echo_estimator));
+   return {apm_builder.Build(env), added_delay};
+ }
+ }  // namespace media
+diff --git a/media/webrtc/ml_model_handle.h b/media/webrtc/ml_model_handle.h
+index 4582412b303d6a61e318481af0459be6a91cb582..de3ba9176498e639e3782c101e6ca1be56113655 100644
+--- a/media/webrtc/ml_model_handle.h
++++ b/media/webrtc/ml_model_handle.h
+@@ -7,13 +7,16 @@
+ 
+ #include "base/component_export.h"
+ #include "base/memory/ref_counted.h"
++#include "media/media_buildflags.h"
+ 
++#if BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+ // third_party/flatbuffers/ used by third_party/tflite has 64-bit truncation
+ // issues on 32-bit platforms.
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wshorten-64-to-32"
+-#include "third_party/tflite/src/tensorflow/lite/model_builder.h"
++#include "third_party/tflite/src/tensorflow/lite/model_builder.h"  // nogncheck
+ #pragma clang diagnostic pop
++#endif
+ 
+ namespace media {
+ 
+@@ -22,12 +25,15 @@ namespace media {
+ class COMPONENT_EXPORT(MEDIA_WEBRTC) MlModelHandle
+     : public base::RefCountedThreadSafe<MlModelHandle> {
+  public:
++#if BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+   // Returns a reference to a TFLite model, valid for the lifetime of the
+   // ModelHandle.
+   virtual const tflite::FlatBufferModel& Get() = 0;
++#endif
+ 
+  protected:
+   friend class base::RefCountedThreadSafe<MlModelHandle>;
++  MlModelHandle() = default;
+   virtual ~MlModelHandle() = default;
+ };
+ 
+diff --git a/services/audio/BUILD.gn b/services/audio/BUILD.gn
+index 9db153039900ba1243b22c3c78fb664632c5ee9e..143ac0277057119caf26214575b146fb0b560085 100644
+--- a/services/audio/BUILD.gn
++++ b/services/audio/BUILD.gn
+@@ -8,9 +8,6 @@ import("//media/media_options.gni")
+ import("//testing/test.gni")
+ 
+ source_set("audio") {
+-  _configs = configs
+-  configs = []
+-  configs = [ "//third_party/tflite:tflite_shim_config" ] + _configs
+   sources = [
+     "audio_manager_power_user.h",
+     "crossfader.cc",
+@@ -111,7 +108,6 @@ source_set("audio") {
+       "mixing_graph_impl.cc",
+       "mixing_graph_impl.h",
+       "ml_model_manager.h",
+-      "ml_model_manager_impl.cc",
+       "output_device_mixer.cc",
+       "output_device_mixer.h",
+       "output_device_mixer_impl.cc",
+@@ -124,16 +120,24 @@ source_set("audio") {
+       "processing_audio_fifo.h",
+       "sync_mixing_graph_input.cc",
+       "sync_mixing_graph_input.h",
+-      "voice_isolation_handler.cc",
+       "voice_isolation_handler.h",
+     ]
+ 
+     deps += [ "//third_party/abseil-cpp:absl" ]
+ 
+-    public_deps += [
+-      "//media/webrtc",
+-      "//third_party/tflite",
++    public_deps += [ "//media/webrtc" ]
++  }
++
++  if (enable_ml_audio_processing) {
++    _configs = configs
++    configs = []
++    configs = [ "//third_party/tflite:tflite_shim_config" ] + _configs
++    sources += [
++      "ml_model_manager_impl.cc",
++      "voice_isolation_handler.cc",
+     ]
++
++    public_deps += [ "//third_party/tflite" ]
+   }
+ 
+   configs += [
+diff --git a/services/audio/audio_processor_handler.cc b/services/audio/audio_processor_handler.cc
+index f1ccc0b4a8ad3a865fe0cea73be9e660b5dde537..0a1da9753ad6b0e013ff499d76e39e4c2308856d 100644
+--- a/services/audio/audio_processor_handler.cc
++++ b/services/audio/audio_processor_handler.cc
+@@ -13,7 +13,6 @@
+ #include "media/base/audio_parameters.h"
+ #include "media/base/media_switches.h"
+ #include "media/webrtc/ml_model_handle.h"
+-#include "media/webrtc/voice_isolation/voice_isolation.h"
+ #include "services/audio/ml_model_manager.h"
+ #include "services/audio/processing_audio_fifo.h"
+ #include "services/audio/voice_isolation_handler.h"
+diff --git a/services/audio/input_controller.cc b/services/audio/input_controller.cc
+index edd99d71b00ec048d6c0ade165e0485eb7d74607..eb8f263acc4bee85282fd5eed6ccbc4ea28d3ae5 100644
+--- a/services/audio/input_controller.cc
++++ b/services/audio/input_controller.cc
+@@ -40,12 +40,11 @@
+ #include "services/audio/output_tapper.h"
+ #include "services/audio/reference_output.h"
+ #include "services/audio/reference_signal_provider.h"
+-#include "services/audio/voice_isolation_handler.h"
+ 
+ #if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+-#include "media/webrtc/voice_isolation/voice_isolation.h"
+ #include "services/audio/audio_processor_handler.h"
+ #include "services/audio/ml_model_manager.h"
++#include "services/audio/voice_isolation_handler.h"
+ #endif
+ 
+ namespace audio {
+diff --git a/services/audio/service.cc b/services/audio/service.cc
+index f72e25ed6189f179cc8d827b4dafc7969db56080..bc59d8364cd83fedf03d8263b0083ae758106253 100644
+--- a/services/audio/service.cc
++++ b/services/audio/service.cc
+@@ -118,9 +118,13 @@ void Service::BindSystemInfo(
+   }
+ 
+   if (!system_info_) {
+-#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
++#if BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+     system_info_ = std::make_unique<SystemInfo>(
+         audio_manager_accessor_->GetAudioManager(), &ml_model_manager_);
++#elif BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
++    system_info_ = std::make_unique<SystemInfo>(
++        audio_manager_accessor_->GetAudioManager(),
++        /*ml_model_manager=*/nullptr);
+ #else
+     system_info_ = std::make_unique<SystemInfo>(
+         audio_manager_accessor_->GetAudioManager());
+@@ -147,7 +151,7 @@ void Service::BindStreamFactory(
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+ 
+   if (!stream_factory_) {
+-#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
++#if BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+     stream_factory_.emplace(audio_manager_accessor_->GetAudioManager(),
+                             aecdump_recording_manager_.get(),
+                             &ml_model_manager_);
+@@ -189,7 +193,7 @@ void Service::BindTestingApi(
+ void Service::BindMlModelManager(
+     mojo::PendingReceiver<mojom::MlModelManager> receiver) {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+-#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
++#if BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+   ml_model_manager_.BindReceiver(std::move(receiver));
+ #endif
+ }
+diff --git a/services/audio/service.h b/services/audio/service.h
+index 984a1b2a9bd1a5e6a29e003035c9e06e8cc76c9a..5d6adafd4f8eb104ecf158b707dfbd4b08ec5aec 100644
+--- a/services/audio/service.h
++++ b/services/audio/service.h
+@@ -10,6 +10,7 @@
+ 
+ #include "base/threading/thread_checker.h"
+ #include "build/build_config.h"
++#include "media/media_buildflags.h"
+ #include "media/mojo/mojom/audio_stream_factory.mojom.h"
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "mojo/public/cpp/bindings/receiver.h"
+@@ -23,7 +24,7 @@
+ #include "services/audio/stream_factory.h"
+ #include "services/audio/testing_api_binder.h"
+ 
+-#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
++#if BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+ #include "services/audio/ml_model_manager.h"
+ #endif
+ 
+@@ -123,7 +124,7 @@ class Service final : public mojom::AudioService {
+ 
+   mojo::Receiver<mojom::AudioService> receiver_;
+ 
+-#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
++#if BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+   // Manages Machine Learning models used within the audio
+   // service. It must outlive `stream_factory_` and `system_info_`.
+   MlModelManagerImpl ml_model_manager_;
+diff --git a/services/audio/voice_isolation_handler.h b/services/audio/voice_isolation_handler.h
+index 5410e05674caeeba84018ed65e2d9faaa857dffb..59f5822c8c2a3decb9d0c8160be011a3d42ded3d 100644
+--- a/services/audio/voice_isolation_handler.h
++++ b/services/audio/voice_isolation_handler.h
+@@ -21,8 +21,13 @@
+ #include "media/audio/audio_debug_recording_helper.h"
+ #include "media/base/audio_glitch_info.h"
+ #include "media/base/audio_parameters.h"
++#include "media/media_buildflags.h"
+ #include "services/audio/crossfader.h"
+ 
++#if !BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
++#include "base/notreached.h"
++#endif
++
+ namespace media {
+ class AudioBus;
+ class AudioDebugRecordingManager;
+@@ -36,6 +41,7 @@ namespace audio {
+ class MlModelManager;
+ class ProcessingAudioFifo;
+ 
++#if BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+ // Encapsulates voice isolation in the audio service.
+ //
+ // Manages routing captured audio through a voice isolation pipeline. When
+@@ -231,6 +237,44 @@ class VoiceIsolationHandler {
+ 
+   base::WeakPtrFactory<VoiceIsolationHandler> weak_factory_{this};
+ };
++#else
++class VoiceIsolationHandler {
++ public:
++  using DeliverProcessedAudioCallback = base::RepeatingCallback<void(
++      const media::AudioBus& audio_bus,
++      base::TimeTicks audio_capture_time,
++      const media::AudioGlitchInfo& audio_glitch_info)>;
++  using ErrorCallback = base::OnceClosure;
++  using LogCallback = base::RepeatingCallback<void(std::string_view)>;
++
++  VoiceIsolationHandler(const VoiceIsolationHandler&) = delete;
++  VoiceIsolationHandler& operator=(const VoiceIsolationHandler&) = delete;
++  ~VoiceIsolationHandler() = default;
++
++  static std::unique_ptr<VoiceIsolationHandler> MaybeCreate(
++      MlModelManager& ml_model_manager,
++      const media::AudioParameters& output_params,
++      DeliverProcessedAudioCallback deliver_processed_audio_callback,
++      ErrorCallback error_callback,
++      LogCallback log_callback = base::DoNothing(),
++      media::AudioDebugRecordingManager* debug_recording_manager = nullptr) {
++    return nullptr;
++  }
++
++  void ProcessCapturedAudio(const media::AudioBus& audio_source,
++                            base::TimeTicks audio_capture_time,
++                            const media::AudioGlitchInfo& audio_glitch_info) {
++    NOTREACHED();
++  }
++  void SetVoiceIsolation(bool enabled) { NOTREACHED(); }
++  void StartProcessing() { NOTREACHED(); }
++  void StopProcessing() { NOTREACHED(); }
++  bool HasProcessingThread() const { NOTREACHED(); }
++
++ private:
++  VoiceIsolationHandler() = default;
++};
++#endif  // BUILDFLAG(ENABLE_ML_AUDIO_PROCESSING)
+ 
+ }  // namespace audio
+ 
+diff --git a/third_party/webrtc_overrides/BUILD.gn b/third_party/webrtc_overrides/BUILD.gn
+index 368b54cfb77055b9cf833a1a580f9bd9c4b6d135..dba7c4a287a3588e6e6a48f6f5447913589f96fe 100644
+--- a/third_party/webrtc_overrides/BUILD.gn
++++ b/third_party/webrtc_overrides/BUILD.gn
+@@ -3,6 +3,7 @@
+ # found in the LICENSE file.
+ 
+ import("//build/config/cast.gni")
++import("//media/media_options.gni")
+ import("//third_party/webrtc/webrtc.gni")
+ 
+ if (is_android) {
+@@ -72,8 +73,6 @@ webrtc_public_deps = [
+   "//third_party/webrtc/api/audio:audio_device",
+   "//third_party/webrtc/api/audio:audio_processing",
+   "//third_party/webrtc/api/audio:builtin_audio_processing_builder",
+-  "//third_party/webrtc/api/audio:neural_residual_echo_estimator_creator",
+-  "//third_party/webrtc/api/audio:tflite_model_handle",
+   "//third_party/webrtc/api/audio_codecs:audio_codecs_api",
+   "//third_party/webrtc/api/audio_codecs/L16:audio_decoder_L16",
+   "//third_party/webrtc/api/audio_codecs/L16:audio_encoder_L16",
+@@ -213,6 +212,12 @@ if (is_castos || is_cast_android) {
+     "//third_party/webrtc/modules/audio_mixer:audio_mixer_impl",
+   ]
+ }
++if (enable_ml_audio_processing) {
++  webrtc_public_deps += [
++    "//third_party/webrtc/api/audio:neural_residual_echo_estimator_creator",
++    "//third_party/webrtc/api/audio:tflite_model_handle",
++  ]
++}
+ if ((is_linux || is_chromeos) && rtc_use_pipewire) {
+   webrtc_public_deps += [
+     "//third_party/webrtc/modules/portal",
