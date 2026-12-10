@@ -48,6 +48,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "components/crash/core/app/crash_switches.h"  // nogncheck
 #include "content/public/common/content_descriptors.h"
+#include "v8/include/v8-wasm-trap-handler-posix.h"
 #endif
 
 #if BUILDFLAG(IS_MAC)
@@ -164,17 +165,21 @@ int NodeMain() {
   auto* command_line = base::CommandLine::ForCurrentProcess();
 
 #if BUILDFLAG(IS_LINUX)
-  int pid = -1;
+  bool has_crashpad_handler = false;
   std::optional<std::string> fd_string = os_env->GetVar("CRASHDUMP_SIGNAL_FD");
   std::optional<std::string> pid_string =
       os_env->GetVar("CRASHPAD_HANDLER_PID");
   if (fd_string && pid_string) {
+    // Parse outside DCHECK(), which skips its argument when DCHECKs are off.
     int fd = -1;
-    DCHECK(base::StringToInt(fd_string.value(), &fd));
-    DCHECK(base::StringToInt(pid_string.value(), &pid));
-    base::GlobalDescriptors::GetInstance()->Set(kCrashDumpSignal, fd);
-    command_line->AppendSwitchASCII(
-        crash_reporter::switches::kCrashpadHandlerPid, pid_string.value());
+    int handler_pid = -1;
+    if (base::StringToInt(*fd_string, &fd) && fd >= 0 &&
+        base::StringToInt(*pid_string, &handler_pid) && handler_pid >= 0) {
+      has_crashpad_handler = true;
+      base::GlobalDescriptors::GetInstance()->Set(kCrashDumpSignal, fd);
+      command_line->AppendSwitchASCII(
+          crash_reporter::switches::kCrashpadHandlerPid, *pid_string);
+    }
     // Following API is unsafe in multi-threaded scenario, but at this point
     // we are still single threaded.
     os_env->UnSetVar("CRASHDUMP_SIGNAL_FD");
@@ -220,6 +225,13 @@ int NodeMain() {
 #endif
     }
 
+    // The wasmTrapHandlers fuse covers ELECTRON_RUN_AS_NODE processes too.
+    // Node.js owns the WebAssembly trap handler and its CLI flags here, so let
+    // it set the handler up instead of calling SetUpWebAssemblyTrapHandler(),
+    // which would enable V8's trap handler a second time.
+    if (!electron::fuses::IsWasmTrapHandlersEnabled())
+      node::per_process::cli_options->disable_wasm_trap_handler = true;
+
     std::shared_ptr<node::InitializationResult> result =
         node::InitializeOncePerProcess(
             args, static_cast<node::ProcessInitializationFlags::Flags>(
@@ -232,12 +244,28 @@ int NodeMain() {
       return result->exit_code();
     }
 
+    // Node.js parsed argv, NODE_OPTIONS and its config file into the same
+    // options, so --no-disable-wasm-trap-handler may have re-enabled the trap
+    // handler. Don't let a flag override the fuse.
+    if (!electron::fuses::IsWasmTrapHandlersEnabled() &&
+        !node::per_process::cli_options->disable_wasm_trap_handler) {
+      std::cerr << args[0]
+                << ": --no-disable-wasm-trap-handler is not allowed when the "
+                   "wasmTrapHandlers fuse is disabled\n";
+      node::TearDownOncePerProcess();
+      return static_cast<int>(node::ExitCode::kInvalidCommandLineArgument);
+    }
+
 #if BUILDFLAG(IS_LINUX)
     // On Linux, initialize crashpad after Nodejs init phase so that
     // crash and termination signal handlers can be set by the crashpad client.
-    if (pid != -1) {
+    if (has_crashpad_handler) {
       ElectronCrashReporterClient::Create();
       crash_reporter::InitializeCrashpad(false, "node");
+      // Crashpad's handler now runs before Node's,
+      // so let V8 claim WebAssembly out-of-bounds traps first.
+      crash_reporter::SetFirstChanceExceptionHandler(
+          v8::TryHandleWebAssemblyTrapPosix);
       crash_keys::SetCrashKeysFromCommandLine(
           *base::CommandLine::ForCurrentProcess());
       crash_keys::SetPlatformCrashKey();
