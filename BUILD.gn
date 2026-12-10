@@ -1798,19 +1798,26 @@ copy("electron_license") {
   outputs = [ "$root_build_dir/{{source_file_part}}" ]
 }
 
+_license_check_inputs = [
+  "//build/action_helpers.py",
+  "//build/find_depot_tools.py",
+  "//build/gn_helpers.py",
+  "//electron/build/licenses/README.chromium",
+  "//tools/licenses/licenses.py",
+  "//tools/licenses/spdx_writer.py",
+]
+
 if (generate_chromium_licenses) {
   action("chromium_licenses") {
     script = "//electron/script/generate-credits.py"
     depfile = "$target_gen_dir/$target_name.d"
 
-    inputs = [
-      "//components/webui/about/resources/about_credits.tmpl",
-      "//components/webui/about/resources/about_credits_entry.tmpl",
-      "//components/webui/about/resources/about_credits_reciprocal.tmpl",
-      "//electron/build/licenses/README.chromium",
-      "//tools/licenses/licenses.py",
-      "//tools/licenses/spdx_writer.py",
-    ]
+    inputs =
+        _license_check_inputs + [
+          "//components/webui/about/resources/about_credits.tmpl",
+          "//components/webui/about/resources/about_credits_entry.tmpl",
+          "//components/webui/about/resources/about_credits_reciprocal.tmpl",
+        ]
 
     outputs = [ "$root_build_dir/LICENSES.chromium.html" ]
 
@@ -1823,7 +1830,26 @@ if (generate_chromium_licenses) {
     ]
   }
 } else {
+  # These builds skip the full-tree scan, but still check Electron's own
+  # license metadata so that CI catches errors in it before an official build.
+  action("chromium_licenses_metadata_check") {
+    script = "//electron/script/generate-credits.py"
+    depfile = "$target_gen_dir/$target_name.d"
+
+    inputs = _license_check_inputs
+
+    outputs = [ "$target_gen_dir/$target_name.stamp" ]
+
+    args = [
+      "check-metadata",
+      "--depfile",
+      rebase_path(depfile, root_build_dir),
+      rebase_path(outputs[0], root_build_dir),
+    ]
+  }
+
   copy("chromium_licenses") {
+    deps = [ ":chromium_licenses_metadata_check" ]
     sources = [ "//components/resources/sample_credits.html" ]
     outputs = [ "$root_build_dir/LICENSES.chromium.html" ]
   }
