@@ -177,17 +177,21 @@ int NodeMain() {
 
 #if BUILDFLAG(IS_LINUX)
   auto* command_line = base::CommandLine::ForCurrentProcess();
-  int pid = -1;
+  bool has_crashpad_handler = false;
   std::optional<std::string> fd_string = os_env->GetVar("CRASHDUMP_SIGNAL_FD");
   std::optional<std::string> pid_string =
       os_env->GetVar("CRASHPAD_HANDLER_PID");
   if (fd_string && pid_string) {
+    // Parse outside DCHECK(), which skips its argument when DCHECKs are off.
     int fd = -1;
-    DCHECK(base::StringToInt(fd_string.value(), &fd));
-    DCHECK(base::StringToInt(pid_string.value(), &pid));
-    base::GlobalDescriptors::GetInstance()->Set(kCrashDumpSignal, fd);
-    command_line->AppendSwitchASCII(
-        crash_reporter::switches::kCrashpadHandlerPid, pid_string.value());
+    int handler_pid = -1;
+    if (base::StringToInt(*fd_string, &fd) && fd >= 0 &&
+        base::StringToInt(*pid_string, &handler_pid) && handler_pid >= 0) {
+      has_crashpad_handler = true;
+      base::GlobalDescriptors::GetInstance()->Set(kCrashDumpSignal, fd);
+      command_line->AppendSwitchASCII(
+          crash_reporter::switches::kCrashpadHandlerPid, *pid_string);
+    }
     // Following API is unsafe in multi-threaded scenario, but at this point
     // we are still single threaded.
     os_env->UnSetVar("CRASHDUMP_SIGNAL_FD");
@@ -249,7 +253,7 @@ int NodeMain() {
 #if BUILDFLAG(IS_LINUX)
     // On Linux, initialize crashpad after Nodejs init phase so that
     // crash and termination signal handlers can be set by the crashpad client.
-    if (pid != -1) {
+    if (has_crashpad_handler) {
       ElectronCrashReporterClient::Create();
       crash_reporter::InitializeCrashpad(false, "node");
       crash_keys::SetCrashKeysFromCommandLine(
