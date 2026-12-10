@@ -1,6 +1,18 @@
+import { app } from 'electron/main';
+
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { defer } from './lib/spec-helpers.ts';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+import {
+  defer,
+  getSpecTimeout,
+  removeTempDir,
+  runCleanupFunctions,
+  startRemoteControlApp
+} from './lib/spec-helpers.ts';
 
 // Behaviour that spec/vitest/runner.ts adds to vitest.
 describe('spec runner', () => {
@@ -88,6 +100,47 @@ describe('spec runner', () => {
     it('still runs every later cleanup and hook', () => {
       expect(ran).toEqual(['second deferred', 'first deferred', 'afterEach']);
       expect(reported).toEqual(['defer()-ed cleanup timed out in 100ms']);
+    });
+  });
+
+  describe('startRemoteControlApp', { retry: 0 }, () => {
+    it('isolates userData per child and cleans up on teardown', async () => {
+      const [rc1, rc2] = await Promise.all([startRemoteControlApp(), startRemoteControlApp()]);
+      const getUserData = () => require('electron').app.getPath('userData');
+      const [dir1, dir2] = await Promise.all([rc1.remotely(getUserData), rc2.remotely(getUserData)]);
+
+      expect(dir1).not.toBe(dir2);
+      expect(dir1).not.toBe(app.getPath('userData'));
+      expect(dir2).not.toBe(app.getPath('userData'));
+      expect(fs.existsSync(dir1)).toBe(true);
+      expect(fs.existsSync(dir2)).toBe(true);
+
+      await runCleanupFunctions(getSpecTimeout());
+
+      expect(rc1.process.exitCode !== null || rc1.process.signalCode !== null).toBe(true);
+      expect(rc2.process.exitCode !== null || rc2.process.signalCode !== null).toBe(true);
+      expect(fs.existsSync(dir1)).toBe(false);
+      expect(fs.existsSync(dir2)).toBe(false);
+    });
+
+    it('honors an explicit --user-data-dir without removing it on teardown', async () => {
+      const customDir = fs.realpathSync(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'electron-rc-custom-')));
+      try {
+        const rc = await startRemoteControlApp([`--user-data-dir=${customDir}`]);
+        const remoteDir = await rc.remotely(() => require('electron').app.getPath('userData'));
+        expect(remoteDir).toBe(customDir);
+
+        await runCleanupFunctions(getSpecTimeout());
+
+        expect(rc.process.exitCode !== null || rc.process.signalCode !== null).toBe(true);
+        expect(fs.existsSync(customDir)).toBe(true);
+      } finally {
+        try {
+          await runCleanupFunctions(getSpecTimeout());
+        } finally {
+          await removeTempDir(customDir);
+        }
+      }
     });
   });
 });
