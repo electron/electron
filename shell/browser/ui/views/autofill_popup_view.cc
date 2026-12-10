@@ -52,8 +52,10 @@ AutofillPopupView::AutofillPopupView(AutofillPopup* popup,
 
 AutofillPopupView::~AutofillPopupView() {
   if (popup_) {
-    auto* host = popup_->frame_host_->GetRenderViewHost()->GetWidget();
-    host->RemoveKeyPressEventCallback(keypress_callback_);
+    if (keypress_callback_) {
+      auto* host = popup_->frame_host_->GetRenderViewHost()->GetWidget();
+      host->RemoveKeyPressEventCallback(keypress_callback_);
+    }
     popup_->view_ = nullptr;
     popup_ = nullptr;
   }
@@ -126,8 +128,10 @@ void AutofillPopupView::Show() {
 
 void AutofillPopupView::Hide() {
   if (popup_) {
-    auto* host = popup_->frame_host_->GetRenderViewHost()->GetWidget();
-    host->RemoveKeyPressEventCallback(keypress_callback_);
+    if (keypress_callback_) {
+      auto* host = popup_->frame_host_->GetRenderViewHost()->GetWidget();
+      host->RemoveKeyPressEventCallback(keypress_callback_);
+    }
     popup_ = nullptr;
   }
 
@@ -136,6 +140,8 @@ void AutofillPopupView::Hide() {
 
   if (GetWidget()) {
     GetWidget()->Close();
+  } else {
+    delete this;
   }
 }
 
