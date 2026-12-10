@@ -193,10 +193,10 @@ index ac91355c45f021af7d6ac57f6a48d0a5ffc14e1a..c7eab90f8bdde4d5271fe65b91c3408e
    const net::StorageAccessApiStatus parent_storage_access_api_status;
  
 diff --git a/third_party/blink/renderer/core/workers/worker_global_scope.cc b/third_party/blink/renderer/core/workers/worker_global_scope.cc
-index 22c02e5d2672db7928e490946187e01d4234a29f..3139f0ae82590012618264c9a2aeef20811e1d79 100644
+index 604734634f07fa7e9bf6a69bda03edcd05b5e7b8..d7b6ddc1357220b5841097a5b2ef5550b031cd15 100644
 --- a/third_party/blink/renderer/core/workers/worker_global_scope.cc
 +++ b/third_party/blink/renderer/core/workers/worker_global_scope.cc
-@@ -945,6 +945,9 @@ WorkerGlobalScope::WorkerGlobalScope(
+@@ -937,6 +937,9 @@ WorkerGlobalScope::WorkerGlobalScope(
            std::move(creation_params->top_level_frame_security_origin)) {
    // Workers should always maintain the default world of an isolate.
    CHECK(creation_params->is_default_world_of_isolate);
@@ -207,7 +207,7 @@ index 22c02e5d2672db7928e490946187e01d4234a29f..3139f0ae82590012618264c9a2aeef20
    TRACE_EVENT_BEGIN(
        "blink.worker", "WorkerGlobalScope setup",
 diff --git a/third_party/blink/renderer/core/workers/worker_global_scope.h b/third_party/blink/renderer/core/workers/worker_global_scope.h
-index ec5b41f1a3ac7680edda1b9bf28135d6b8e6cb89..4b4fc824059e0b2ed58f9311ca473a3b5dce4259 100644
+index 7744b27562a63c64619b4e2a8d44447f5e615b61..7172ffc5a5fcc651be04418bab9516dd8a11c3cb 100644
 --- a/third_party/blink/renderer/core/workers/worker_global_scope.h
 +++ b/third_party/blink/renderer/core/workers/worker_global_scope.h
 @@ -32,6 +32,7 @@
@@ -218,7 +218,7 @@ index ec5b41f1a3ac7680edda1b9bf28135d6b8e6cb89..4b4fc824059e0b2ed58f9311ca473a3b
  #include "services/network/public/mojom/fetch_api.mojom-blink-forward.h"
  #include "third_party/blink/public/common/permissions_policy/document_policy.h"
  #include "third_party/blink/public/common/tokens/tokens.h"
-@@ -295,6 +296,12 @@ class CORE_EXPORT WorkerGlobalScope
+@@ -292,6 +293,12 @@ class CORE_EXPORT WorkerGlobalScope
      return top_level_frame_security_origin_.get();
    }
  
@@ -231,7 +231,7 @@ index ec5b41f1a3ac7680edda1b9bf28135d6b8e6cb89..4b4fc824059e0b2ed58f9311ca473a3b
   protected:
    WorkerGlobalScope(std::unique_ptr<GlobalScopeCreationParams>,
                      WorkerThread*,
-@@ -441,6 +448,9 @@ class CORE_EXPORT WorkerGlobalScope
+@@ -438,6 +445,9 @@ class CORE_EXPORT WorkerGlobalScope
  
    const ukm::SourceId ukm_source_id_;
  
@@ -256,10 +256,10 @@ index dadaf91eb85ea14107346e1833abe4a8603c572f..59341748ee16e0aa37017b63247f0d80
        std::make_unique<ServiceWorkerGlobalScopeProxy>(
            *this, *worker_context_client_, initiator_thread_task_runner),
 diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc
-index 88cb9628bf651cda00910016fa349d4a728f713c..f7378cc6ba2ea5e89afff52ea6e6cc9b62028ce8 100644
+index 21bfe1b2893cf6462dd0c86ac7166834d785023b..04519346a6c669833eea3827ecb66f97da6924c0 100644
 --- a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc
 +++ b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc
-@@ -327,6 +327,11 @@ bool ServiceWorkerGlobalScopeProxy::HasUsbEventHandlers() {
+@@ -326,6 +326,11 @@ bool ServiceWorkerGlobalScopeProxy::HasUsbEventHandlers() {
    return WorkerGlobalScope()->HasUsbEventHandlers();
  }
  
@@ -272,7 +272,7 @@ index 88cb9628bf651cda00910016fa349d4a728f713c..f7378cc6ba2ea5e89afff52ea6e6cc9b
      const WebString& name,
      mojo::ScopedInterfaceEndpointHandle handle) {
 diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.h b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.h
-index 4d2c7e69efc00c9bade2cbd3a9a7c59478b26131..75fd42b32621ca70f94ea224fe2404b9d792ca44 100644
+index b792eae31091594913eb1df587fb66891821891c..0a32f4787d56e33cdfaeaf4e7fb1af4acc20723a 100644
 --- a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.h
 +++ b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.h
 @@ -114,6 +114,7 @@ class ServiceWorkerGlobalScopeProxy final : public WebServiceWorkerContextProxy,

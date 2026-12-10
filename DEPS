@@ -2,7 +2,7 @@ gclient_gn_args_from = 'src'
 
 vars = {
   'chromium_version':
-    '160.0.8195.11',
+    '160.0.8195.20',
   'node_version':
     'v26.15.0',
   'nan_version':

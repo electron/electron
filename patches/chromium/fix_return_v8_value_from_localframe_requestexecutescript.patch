@@ -73,7 +73,7 @@ index cba373664bec3a32abad6fe0396bd67b53b7e67f..13284f693f406cea171e450af7784a44
  
  #endif  // THIRD_PARTY_BLINK_PUBLIC_WEB_WEB_SCRIPT_EXECUTION_CALLBACK_H_
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index bd23cdbc1b5b8c466d1913c2514f93b46f924766..398bf8be64a7447e5b817ae68b299efba6f06731 100644
+index 9a8fc93ba537b4ec31508559d64340e14b3c12d4..106e3aa618f5000dfaa8ec3a8d9d398a57f8b2a4 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
 @@ -3399,6 +3399,7 @@ void LocalFrame::RequestExecuteScript(
@@ -95,10 +95,10 @@ index bd23cdbc1b5b8c466d1913c2514f93b46f924766..398bf8be64a7447e5b817ae68b299efb
  
  void LocalFrame::SetEvictCachedSessionStorageOnFreezeOrUnload() {
 diff --git a/third_party/blink/renderer/core/frame/local_frame.h b/third_party/blink/renderer/core/frame/local_frame.h
-index 6841bce2ef6f2f405fde6581358ce65cb6b57a27..3a5b516fb2fb577da7801d9ae8494f0ce3177d92 100644
+index 821ff705546594a943e5aa986b9b42d3b0aa8d43..6fa189547b0adf761501f5871352d4c148f24dd1 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.h
 +++ b/third_party/blink/renderer/core/frame/local_frame.h
-@@ -868,6 +868,7 @@ class CORE_EXPORT LocalFrame final
+@@ -866,6 +866,7 @@ class CORE_EXPORT LocalFrame final
                              mojom::blink::EvaluationTiming,
                              mojom::blink::LoadEventBlockingOption,
                              WebScriptExecutionCallback,
