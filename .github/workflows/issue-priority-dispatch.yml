@@ -1,0 +1,86 @@
+name: Issue Priority Dispatch
+
+# Tells electron/agent-workflows' issue-priority.yml that an issue changed,
+# so it can suggest (or, in its apply mode, set) a priority label. That
+# workflow judges the issue from live data and keeps no state, so every
+# relevant change has to reach it as an event. It runs in shadow mode
+# (writing nothing) until its own ISSUE_PRIORITY_MODE variable says
+# otherwise.
+#
+# Event contract (repository_dispatch to electron/agent-workflows,
+# event_type: issue-priority):
+#   client_payload: { issue: <issue number>, event: "<event>.<action>" }
+#
+# Loop and noise filters (all in the job's `if`, so a filtered event never
+# starts a runner):
+#   - open issues only; comments on pull requests are skipped.
+#   - labeled/unlabeled events for priority/* (which includes
+#     priority/needs-confirmation) and status/needs-retest are never sent,
+#     whoever made them: those are the labeller's own outputs, written with
+#     an App token whose events DO start workflows here.
+#   - events made by bots are skipped, except electron-issue-triage[bot]
+#     adding or removing a label the priority rubric reads (repro, status,
+#     blocked/* and version labels, which issue-opened.yml and
+#     issue-commented.yml set right after the person's own event).
+#   - Reopens made by issue-template-check.yml use the default
+#     GITHUB_TOKEN and start no workflow, so that workflow sends the same
+#     dispatch itself.
+#
+# Off unless the ISSUE_PRIORITY_DISPATCH repository variable is `true`.
+
+on:
+  issues:
+    types: [opened, edited, reopened, labeled, unlabeled]
+  issue_comment:
+    types: [created, edited]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Dispatch issue priority
+    if: >-
+      vars.ISSUE_PRIORITY_DISPATCH == 'true'
+      && github.repository == 'electron/electron'
+      && github.event.issue.state == 'open'
+      && !github.event.issue.pull_request
+      && !(contains(fromJSON('["labeled", "unlabeled"]'), github.event.action)
+           && (startsWith(github.event.label.name, 'priority/')
+               || github.event.label.name == 'status/needs-retest'))
+      && (github.event.sender.type != 'Bot'
+          || (github.event.sender.login == 'electron-issue-triage[bot]'
+              && contains(fromJSON('["labeled", "unlabeled"]'), github.event.action)
+              && (contains(fromJSON('["has-repro-gist", "has-repro-repo", "has-repro-comment", "status/confirmed", "blocked/need-info ❌", "blocked/need-repro", "blocked/upstream ❌"]'), github.event.label.name)
+                  || endsWith(github.event.label.name, '-x-y'))))
+    runs-on: ubuntu-slim
+    permissions: {}
+    steps:
+      - name: Generate GitHub App token
+        uses: electron/github-app-auth-action@5f70a3726af01b612f29aac96d05aa524389c9e9 # v2.1.0
+        id: generate-token
+        with:
+          creds: ${{ secrets.ISSUE_TRIAGE_GH_APP_CREDS }}
+          owner: electron
+          repo: agent-workflows
+          # repository_dispatch needs contents: write on the target repo;
+          # the token is scoped to agent-workflows and carries nothing else.
+          permissions: |
+            contents: write
+      - name: Dispatch to electron/agent-workflows
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          EVENT: ${{ github.event_name }}.${{ github.event.action }}
+        run: |
+          for attempt in 1 2 3; do
+            if gh api --method POST repos/electron/agent-workflows/dispatches \
+                 -f event_type=issue-priority \
+                 -F "client_payload[issue]=$ISSUE_NUMBER" \
+                 -f "client_payload[event]=$EVENT"; then
+              echo "Dispatched issue-priority for #$ISSUE_NUMBER ($EVENT)"
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          echo "::error::could not dispatch issue-priority for #$ISSUE_NUMBER"
+          exit 1

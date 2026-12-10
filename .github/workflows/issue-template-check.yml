@@ -30,6 +30,7 @@ jobs:
           persist-credentials: false
       - run: yarn workspaces focus @electron/gha-workflows
       - name: Check for required sections
+        id: check
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -144,6 +145,7 @@ jobs:
                   issue_number,
                   name: LABEL,
                 });
+                core.setOutput('reopened', 'true');
               } else if (issue.state === 'open' && hasLabel) {
                 // The issue now follows a template but still carries the
                 // label (e.g. a maintainer reopened it manually) - clear it.
@@ -183,3 +185,29 @@ jobs:
                 state_reason: 'not_planned',
               });
             }
+      # The reopen above uses the default GITHUB_TOKEN, so it starts no
+      # workflow and issue-priority-dispatch.yml never sees it. Send the
+      # same dispatch here. The check above keeps its own token: switching
+      # it would start the other reopened/unlabeled listeners.
+      - name: Generate GitHub App token
+        if: ${{ steps.check.outputs.reopened == 'true' && vars.ISSUE_PRIORITY_DISPATCH == 'true' }}
+        continue-on-error: true
+        uses: electron/github-app-auth-action@5f70a3726af01b612f29aac96d05aa524389c9e9 # v2.1.0
+        id: generate-token
+        with:
+          creds: ${{ secrets.ISSUE_TRIAGE_GH_APP_CREDS }}
+          owner: electron
+          repo: agent-workflows
+          permissions: |
+            contents: write
+      - name: Dispatch issue priority
+        if: ${{ steps.generate-token.outputs.token != '' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh api --method POST repos/electron/agent-workflows/dispatches \
+            -f event_type=issue-priority \
+            -F "client_payload[issue]=$ISSUE_NUMBER" \
+            -f "client_payload[event]=issues.reopened"
