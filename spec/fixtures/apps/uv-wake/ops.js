@@ -25,7 +25,7 @@ fs.writeFileSync(watched, '0');
 // A live, referenced JavaScript timer far in the future, as any application
 // has, so that each timer op below re-arms Node's already-active uv timer
 // earlier rather than starting it, and only the deadline comparison sees it.
-setInterval(() => {}, 60_000);
+timers.setInterval(() => {}, 60_000);
 
 // The other process touches the watched file or connects to a port on
 // request, so that starting an op never wakes this process's loop itself.
