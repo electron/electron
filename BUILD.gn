@@ -2366,7 +2366,12 @@ group("release_build") {
   }
 }
 
-if (is_linux && is_official_build) {
+# Release binary stripping is only packaged in the default toolchain (where
+# $root_out_dir == $root_build_dir); evaluating these targets in a secondary
+# toolchain like $v8_snapshot_toolchain is unnecessary and doubles the
+# toolchain subdir if $root_out_dir is prepended to a root_build_dir-relative
+# path.
+if (is_linux && is_official_build && current_toolchain == default_toolchain) {
   strip_binary("strip_electron_binary") {
     binary_input = "$root_out_dir/$electron_project_name"
     symbol_output = "$root_out_dir/debug/$electron_project_name.debug"
@@ -2415,8 +2420,8 @@ if (is_linux && is_official_build) {
                     ":v8_context_snapshot_generator($v8_snapshot_toolchain)",
                     "root_out_dir") + "/mksnapshot",
             root_build_dir)
-    binary_input = "$root_out_dir/$_binary_path"
-    symbol_output = "$root_out_dir/debug/${_binary_path}.debug"
+    binary_input = "$root_build_dir/$_binary_path"
+    symbol_output = "$root_build_dir/debug/${_binary_path}.debug"
     compress_debug_sections = true
     deps = mksnapshot_deps
   }
@@ -2427,8 +2432,8 @@ if (is_linux && is_official_build) {
                     ":v8_context_snapshot_generator($v8_snapshot_toolchain)",
                     "root_out_dir") + "/v8_context_snapshot_generator",
             root_build_dir)
-    binary_input = "$root_out_dir/$_binary_path"
-    symbol_output = "$root_out_dir/debug/${_binary_path}.debug"
+    binary_input = "$root_build_dir/$_binary_path"
+    symbol_output = "$root_build_dir/debug/${_binary_path}.debug"
     compress_debug_sections = true
     deps = mksnapshot_deps
   }
