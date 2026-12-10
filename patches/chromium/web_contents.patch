@@ -9,7 +9,7 @@ is needed for OSR.
 Originally landed in https://github.com/electron/libchromiumcontent/pull/226.
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 738363e7c45295d5df7e098b4cc2fd9b4b5a065c..af0e21f857fcb47b2b84f9ae95360353994712ed 100644
+index c4030dfb7a5624e8933d5c26abb55439ef35e39e..7c487efaadffb6f02a80027695d902f3b23a4494 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -4690,6 +4690,13 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
@@ -35,7 +35,7 @@ index 738363e7c45295d5df7e098b4cc2fd9b4b5a065c..af0e21f857fcb47b2b84f9ae95360353
    CHECK(view_.get());
  
 diff --git a/content/public/browser/web_contents.h b/content/public/browser/web_contents.h
-index 7f659b403cdfd9e20dd27b792a89900c251a84a9..890478c8193e3133602f766bb45a58282d60f929 100644
+index ef5ce8eeb37fac1f2cab8b18d17f47c387bff062..43bfc35c9ad5ff661f16b5670a3b1e6fbc6e8d45 100644
 --- a/content/public/browser/web_contents.h
 +++ b/content/public/browser/web_contents.h
 @@ -138,12 +138,14 @@ class PrerenderHandle;

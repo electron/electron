@@ -52,10 +52,10 @@ index 2642ffc2deb24fb433530360f54d6d9362c43794..f05ea8999f7effd6622e31d297fe8fe5
    virtual void PruneStaleCommands() {}
  
 diff --git a/ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_linux.cc b/ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_linux.cc
-index 79f04beb84aedc2e5707cef23ac28c4ea1d42460..d829cf0c060e03558bc790a7cd744e7b5576ec85 100644
+index cdd4ccbbf72e4238fcbdfd57b71802131e95a568..6a66191d4f8f4bda7a12d78422ab49734dc64663 100644
 --- a/ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_linux.cc
 +++ b/ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_linux.cc
-@@ -109,6 +109,7 @@ void GlobalAcceleratorListenerLinux::OnServiceStarted(uint32_t version) {
+@@ -104,6 +104,7 @@ void GlobalAcceleratorListenerLinux::OnServiceStarted(uint32_t version) {
    portal_version_ = version;
  
    if (!*service_started_) {
@@ -63,7 +63,7 @@ index 79f04beb84aedc2e5707cef23ac28c4ea1d42460..d829cf0c060e03558bc790a7cd744e7b
      bound_commands_.clear();
      return;
    }
-@@ -163,8 +164,12 @@ void GlobalAcceleratorListenerLinux::OnCommandsChanged(
+@@ -158,8 +159,12 @@ void GlobalAcceleratorListenerLinux::OnCommandsChanged(
      gfx::AcceleratedWidget widget,
      base::RepeatingCallback<void(const std::string&, const std::string&)>
          execute_command) {
@@ -77,7 +77,7 @@ index 79f04beb84aedc2e5707cef23ac28c4ea1d42460..d829cf0c060e03558bc790a7cd744e7b
      return;
    }
  
-@@ -228,6 +233,13 @@ void GlobalAcceleratorListenerLinux::OnCommandsChanged(
+@@ -223,6 +228,13 @@ void GlobalAcceleratorListenerLinux::OnCommandsChanged(
  
    SaveState();
    MaybeBind();
@@ -91,7 +91,7 @@ index 79f04beb84aedc2e5707cef23ac28c4ea1d42460..d829cf0c060e03558bc790a7cd744e7b
  }
  
  void GlobalAcceleratorListenerLinux::SetStateStore(
-@@ -340,6 +352,8 @@ void GlobalAcceleratorListenerLinux::OnCreateSessionResponse(
+@@ -335,6 +347,8 @@ void GlobalAcceleratorListenerLinux::OnCreateSessionResponse(
    if (!session) {
      VLOG(1) << "Failed to create portal session.";
      session_.reset();
@@ -100,7 +100,7 @@ index 79f04beb84aedc2e5707cef23ac28c4ea1d42460..d829cf0c060e03558bc790a7cd744e7b
      return;
    }
  
-@@ -414,6 +428,7 @@ void GlobalAcceleratorListenerLinux::OnListShortcuts(
+@@ -409,6 +423,7 @@ void GlobalAcceleratorListenerLinux::OnListShortcuts(
            [&](const std::string& id) { return listed_ids.contains(id); })) {
      session_ids_ = ids_to_bind;
      bind_state_ = BindState::kBound;
@@ -108,7 +108,7 @@ index 79f04beb84aedc2e5707cef23ac28c4ea1d42460..d829cf0c060e03558bc790a7cd744e7b
      return;
    }
  
-@@ -443,12 +458,18 @@ void GlobalAcceleratorListenerLinux::BindShortcuts(std::string parent_handle) {
+@@ -438,12 +453,18 @@ void GlobalAcceleratorListenerLinux::BindShortcuts(std::string parent_handle) {
    }
  
    const base::flat_set<std::string> ids_to_bind = GetIdsToBind();
@@ -128,7 +128,7 @@ index 79f04beb84aedc2e5707cef23ac28c4ea1d42460..d829cf0c060e03558bc790a7cd744e7b
        props["description"] =
            dbus_utils::Variant::Wrap<"s">(GetDescription(command));
        std::string trigger = AcceleratorToXdgShortcut(command.accelerator());
-@@ -496,6 +517,10 @@ void GlobalAcceleratorListenerLinux::OnBindShortcuts(
+@@ -491,6 +512,10 @@ void GlobalAcceleratorListenerLinux::OnBindShortcuts(
    const bool needs_rebind = bind_state_ == BindState::kNeedsRebind;
    base::flat_set<std::string> bound_ids = std::move(pending_bind_ids_);
    pending_bind_ids_.clear();
@@ -139,7 +139,7 @@ index 79f04beb84aedc2e5707cef23ac28c4ea1d42460..d829cf0c060e03558bc790a7cd744e7b
  
    if (results.has_value()) {
      for (const std::string& id : bound_ids) {
-@@ -514,6 +539,8 @@ void GlobalAcceleratorListenerLinux::OnBindShortcuts(
+@@ -509,6 +534,8 @@ void GlobalAcceleratorListenerLinux::OnBindShortcuts(
               !bound_ids.contains(pair.first);
      });
      SaveState();
@@ -148,7 +148,7 @@ index 79f04beb84aedc2e5707cef23ac28c4ea1d42460..d829cf0c060e03558bc790a7cd744e7b
      session_ids_ = std::move(bound_ids);
      bind_state_ = BindState::kBound;
      if (needs_rebind) {
-@@ -525,6 +552,7 @@ void GlobalAcceleratorListenerLinux::OnBindShortcuts(
+@@ -520,6 +547,7 @@ void GlobalAcceleratorListenerLinux::OnBindShortcuts(
  
    LOG(ERROR) << "Failed to call BindShortcuts (error code "
               << static_cast<int>(results.error()) << ").";
@@ -156,7 +156,7 @@ index 79f04beb84aedc2e5707cef23ac28c4ea1d42460..d829cf0c060e03558bc790a7cd744e7b
  
    // If the user cancelled the dialog, or the backend failed to apply the
    // shortcuts after showing it (e.g. xdg-desktop-portal-gnome without GNOME
-@@ -562,17 +590,12 @@ void GlobalAcceleratorListenerLinux::OnBindShortcuts(
+@@ -557,17 +585,12 @@ void GlobalAcceleratorListenerLinux::OnBindShortcuts(
      SaveState();
    }
  
@@ -178,7 +178,7 @@ index 79f04beb84aedc2e5707cef23ac28c4ea1d42460..d829cf0c060e03558bc790a7cd744e7b
      return;
    }
  
-@@ -580,7 +603,6 @@ void GlobalAcceleratorListenerLinux::OnBindShortcuts(
+@@ -575,7 +598,6 @@ void GlobalAcceleratorListenerLinux::OnBindShortcuts(
    // stay active. This can't loop indefinitely, since a retry only happens if a
    // shortcut was declined or shortcuts were added during the bind.
    if (newly_declined || needs_rebind) {
@@ -186,7 +186,7 @@ index 79f04beb84aedc2e5707cef23ac28c4ea1d42460..d829cf0c060e03558bc790a7cd744e7b
      CreateSession();
    }
  }
-@@ -619,6 +641,39 @@ void GlobalAcceleratorListenerLinux::OnSignalConnected(
+@@ -614,6 +636,39 @@ void GlobalAcceleratorListenerLinux::OnSignalConnected(
    }
  }
  

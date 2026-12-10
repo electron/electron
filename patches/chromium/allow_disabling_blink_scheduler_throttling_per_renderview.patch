@@ -51,10 +51,10 @@ index a4880729dc407cbf1dfe770f7ae17ee8bd61e979..26453ebab0170d45d1c5529f9532b15c
    void SendRendererPreferencesToRenderer(
        const blink::RendererPreferences& preferences);
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index 6486a015ce1a0c0c0023bcccf1fd4786768949d2..8658cdb5d0522fad5cf95a8aa638a0255bc026e9 100644
+index 5fe1687c048ce2c36a74149ac14259a363180a03..e900540abefda35c6c39db4659548a912b81c11b 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
-@@ -814,8 +814,8 @@ void RenderWidgetHostViewAura::ShowImpl(PageVisibilityState page_visibility) {
+@@ -818,8 +818,8 @@ void RenderWidgetHostViewAura::ShowImpl(PageVisibilityState page_visibility) {
    // OnShowWithPageVisibility will not call NotifyHostAndDelegateOnWasShown,
    // which updates `visibility_`, unless the host is hidden. Make sure no update
    // is needed.
@@ -116,7 +116,7 @@ index a64f3ff6e46e7709527678638c7c2b488da03edb..4922113234419474626dac0a1347c9a8
    // Visibility -----------------------------------------------------------
  
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
-index 87b420923c4bdc3b8801d23f87916c296b1c687e..2d06f6721231a06ffb68bb043830aafa00401298 100644
+index 43f0f1ce223adf35323d1df7cfe9d7b674d47858..d5ce9699bbb815b01ba93d449ff4a485c28041cd 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.cc
 +++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
 @@ -579,6 +579,7 @@ WebViewImpl::WebViewImpl(
@@ -141,7 +141,7 @@ index 87b420923c4bdc3b8801d23f87916c296b1c687e..2d06f6721231a06ffb68bb043830aafa
    bool storing_in_bfcache = new_state->is_in_back_forward_cache &&
                              !old_state->is_in_back_forward_cache;
    bool restoring_from_bfcache = !new_state->is_in_back_forward_cache &&
-@@ -4391,10 +4399,26 @@ PageScheduler* WebViewImpl::Scheduler() const {
+@@ -4402,10 +4410,26 @@ PageScheduler* WebViewImpl::Scheduler() const {
    return GetPage()->GetPageScheduler();
  }
  

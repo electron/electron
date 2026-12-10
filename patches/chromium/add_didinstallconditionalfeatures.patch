@@ -93,10 +93,10 @@ index f8c9d1ee80a0ab50a8fbfc8969cccf31eb4cf81e..de8bdafcd3ba2c8923a05b2f53151adc
                                          int32_t world_id) = 0;
  
 diff --git a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
-index 26a362fe3c7aa7772b9169bcb662d9a27cc0ac4b..f3e21247e561bfaea7fc359d9f51b879ebae59f7 100644
+index 46b980a4db09058a91f60294b87cec6f94e3c699..fcd147fc032eeb2d81c18be854e8adb5558b5430 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
-@@ -301,6 +301,13 @@ void LocalFrameClientImpl::DidCreateScriptContext(
+@@ -302,6 +302,13 @@ void LocalFrameClientImpl::DidCreateScriptContext(
    }
  }
  

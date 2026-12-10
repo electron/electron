@@ -22,7 +22,7 @@ WebContentsImpl::CenterSelection() is no longer guarded by
 BUILDFLAG(IS_MAC).
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 2cba0e5675285ef8c38c9634d3edf0d12f30aecb..e53dcfba9330be635d6b114dd4f89300bd104eef 100644
+index b4940b235eb39d7bc8b7f37acbc27c7126a42f71..451aa36ab8119f948bc037d65ab008ee42af49ec 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -7483,7 +7483,6 @@ void WebContentsImpl::CopyToFindPboard() {

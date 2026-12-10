@@ -660,7 +660,7 @@ index 174ebd93d094a30789520c36f219577295ed0825..5d19f1e3090bd43df51010ef512033eb
  // The NSWindow used by BridgedNativeWidget. Provides hooks into AppKit that
  // can only be accomplished by overriding methods.
 diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
-index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de0814021509621 100644
+index 26844fc0f81bd47032d82cb5c8f1e5b6458883e2..3b4a5543d40b822a0d4291549a2a20b94f3281aa 100644
 --- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 @@ -24,6 +24,7 @@
@@ -671,7 +671,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  #include "ui/accessibility/platform/ax_platform_node.h"
  #import "ui/base/cocoa/default_command_dispatcher_delegate.h"
  #import "ui/base/cocoa/user_interface_item_command_handler.h"
-@@ -113,15 +114,17 @@ void OrderChildWindow(NSWindow* child_window,
+@@ -129,15 +130,17 @@ void OrderChildWindow(NSWindow* child_window,
  
  }  // namespace
  
@@ -690,7 +690,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  - (long long)_resizeDirectionForMouseLocation:(CGPoint)location;
  - (BOOL)_isConsideredOpenForPersistentState;
  - (void)_zoomToScreenEdge:(NSUInteger)edge;
-@@ -132,6 +135,8 @@ - (void)_setFrame:(NSRect)frameRect
+@@ -148,6 +151,8 @@ - (void)_setFrame:(NSRect)frameRect
                     animate:(BOOL)animate;
  - (void)_setFrameAfterMove:(NSRect)frameRect;
  - (BOOL)_isNonactivatingPanel;
@@ -699,7 +699,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  @end
  
  struct NSEdgeAndCornerThicknesses {
-@@ -176,13 +181,30 @@ - (void)cr_mouseDownOnFrameView:(NSEvent*)event;
+@@ -192,13 +197,30 @@ - (void)cr_mouseDownOnFrameView:(NSEvent*)event;
  @implementation NSView (CRFrameViewAdditions)
  // If a mouseDown: falls through to the frame view, turn it into a window drag.
  - (void)cr_mouseDownOnFrameView:(NSEvent*)event {
@@ -730,7 +730,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  @implementation NativeWidgetMacNSWindowTitledFrame
  - (void)mouseDown:(NSEvent*)event {
    if (self.window.movable) {
-@@ -211,6 +233,8 @@ - (BOOL)usesCustomDrawing {
+@@ -227,6 +249,8 @@ - (BOOL)usesCustomDrawing {
  }
  @end
  
@@ -739,7 +739,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  @implementation NativeWidgetMacNSWindow {
   @private
    CommandDispatcher* __strong _commandDispatcher;
-@@ -301,6 +325,7 @@ - (BOOL)ancestorsUpdateCursorWhileKey {
+@@ -317,6 +341,7 @@ - (BOOL)ancestorsUpdateCursorWhileKey {
  // bubbles and the find bar, but these should not be movable.
  // Instead, let's push this up to the parent window which should be
  // the browser.
@@ -747,7 +747,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  - (void)_zoomToScreenEdge:(NSUInteger)edge {
    if (self.parentWindow) {
      [self.parentWindow _zoomToScreenEdge:edge];
-@@ -308,6 +333,7 @@ - (void)_zoomToScreenEdge:(NSUInteger)edge {
+@@ -324,6 +349,7 @@ - (void)_zoomToScreenEdge:(NSUInteger)edge {
      [super _zoomToScreenEdge:edge];
    }
  }
@@ -755,7 +755,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  
  // This override helps diagnose lifetime issues in crash stacktraces by
  // inserting a symbol on NativeWidgetMacNSWindow and should be kept even if it
-@@ -482,6 +508,8 @@ - (NSAccessibilityRole)accessibilityRole {
+@@ -498,6 +524,8 @@ - (NSAccessibilityRole)accessibilityRole {
  
  // NSWindow overrides.
  
@@ -764,7 +764,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  + (Class)frameViewClassForStyleMask:(NSWindowStyleMask)windowStyle {
    if (windowStyle & NSWindowStyleMaskTitled) {
      if (Class customFrame = [NativeWidgetMacNSWindowTitledFrame class])
-@@ -493,6 +521,8 @@ + (Class)frameViewClassForStyleMask:(NSWindowStyleMask)windowStyle {
+@@ -509,6 +537,8 @@ + (Class)frameViewClassForStyleMask:(NSWindowStyleMask)windowStyle {
    return [super frameViewClassForStyleMask:windowStyle];
  }
  
@@ -773,7 +773,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  // Constrains the frame rect during an active window move loop so that the top
  // of the window does not exceed the menu bar / visible top of the display,
  // while allowing smooth unrestricted dragging across display boundaries without
-@@ -621,6 +651,8 @@ - (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen*)screen {
+@@ -637,6 +667,8 @@ - (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen*)screen {
    return [super constrainFrameRect:frameRect toScreen:screen];
  }
  
@@ -782,7 +782,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  // AppKit's internal screen layout manager invokes
  // _setFrame:fromAdjustmentToScreen: and _setFrameAfterMove: asynchronously
  // during screen layout changes or display boundary transitions to adjust the
-@@ -665,6 +697,8 @@ - (void)_setFrameAfterMove:(NSRect)frameRect {
+@@ -681,6 +713,8 @@ - (void)_setFrameAfterMove:(NSRect)frameRect {
    }
  }
  
@@ -791,7 +791,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  - (NSWindow*)topmostVisibleChildModalWindow {
    if (!_bridge) {
      return nil;
-@@ -708,12 +742,14 @@ - (BOOL)_usesCustomDrawing {
+@@ -724,12 +758,14 @@ - (BOOL)_usesCustomDrawing {
  // if it were valid to set that style for windows, setting the window style
  // recalculates and re-caches a bunch of stuff, so a surgical override is the
  // cleanest approach.
@@ -806,7 +806,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  
  + (void)_getExteriorResizeEdgeThicknesses:
              (NSEdgeAndCornerThicknesses*)outThicknesses
-@@ -1045,9 +1081,11 @@ - (id)archiver:(NSKeyedArchiver*)archiver willEncodeObject:(id)object {
+@@ -1061,9 +1097,11 @@ - (id)archiver:(NSKeyedArchiver*)archiver willEncodeObject:(id)object {
  }
  
  - (void)saveRestorableState {
@@ -818,7 +818,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  
    // Certain conditions, such as in the Speedometer 3 benchmark, can trigger a
    // rapid succession of calls to saveRestorableState. If there's no pending
-@@ -1114,6 +1152,7 @@ - (void)reallySaveRestorableState {
+@@ -1130,6 +1168,7 @@ - (void)reallySaveRestorableState {
  // affects its restorable state changes.
  - (void)invalidateRestorableState {
    [super invalidateRestorableState];
@@ -826,7 +826,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
    if ([self _isConsideredOpenForPersistentState]) {
      if (_willUpdateRestorableState)
        return;
-@@ -1126,6 +1165,7 @@ - (void)invalidateRestorableState {
+@@ -1142,6 +1181,7 @@ - (void)invalidateRestorableState {
      _willUpdateRestorableState = NO;
      [NSObject cancelPreviousPerformRequestsWithTarget:self];
    }
@@ -834,7 +834,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  }
  
  // On newer SDKs, _canMiniaturize respects NSWindowStyleMaskMiniaturizable in
-@@ -1304,6 +1344,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
+@@ -1320,6 +1360,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
    // Since _removeFromGroups: is not documented it could go away in newer
    // versions of macOS. If the selector does not exist, DumpWithoutCrashing() so
    // we hear about the change.
@@ -842,7 +842,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
    if (![NSWindow instancesRespondToSelector:@selector(_removeFromGroups:)]) {
      base::debug::DumpWithoutCrashing();
      return;
-@@ -1321,6 +1362,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
+@@ -1337,6 +1378,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
        [currentWindow _removeFromGroups:child];
      }
    }
@@ -1059,7 +1059,7 @@ index 119556d1bfc0fa79e75b2eb0bf1c67d10701c52b..94399663cbfb8b54e259da3908d2825c
    ui::AXTreeID parent_ax_tree_id_ = ui::AXTreeIDUnknown();
  
 diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
-index d5f57d57d2f676aed72ba5717c553ca3e1ce339e..da00102591a04d68577afa17b40c7d8740ef0b10 100644
+index ce4be287d86cbfa3986c4f927dc68650541878d0..1a8d504a861baccd9aed0a6585a725a652557a88 100644
 --- a/content/browser/renderer_host/render_widget_host_view_mac.mm
 +++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
 @@ -57,6 +57,7 @@
@@ -1081,7 +1081,7 @@ index d5f57d57d2f676aed72ba5717c553ca3e1ce339e..da00102591a04d68577afa17b40c7d87
  
    // Reset `ns_view_` before resetting `remote_ns_view_` to avoid dangling
    // pointers. `ns_view_` gets reinitialized later in this method.
-@@ -1922,10 +1925,12 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+@@ -1934,10 +1937,12 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
  
  gfx::NativeViewAccessible
  RenderWidgetHostViewMac::AccessibilityGetNativeViewAccessibleForWindow() {
@@ -1094,7 +1094,7 @@ index d5f57d57d2f676aed72ba5717c553ca3e1ce339e..da00102591a04d68577afa17b40c7d87
    return gfx::NativeViewAccessible([GetInProcessNSView() window]);
  }
  
-@@ -2000,9 +2005,11 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+@@ -2012,9 +2017,11 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
  }
  
  void RenderWidgetHostViewMac::SetAccessibilityWindow(NSWindow* window) {
@@ -1106,7 +1106,7 @@ index d5f57d57d2f676aed72ba5717c553ca3e1ce339e..da00102591a04d68577afa17b40c7d87
  }
  
  bool RenderWidgetHostViewMac::SyncIsWidgetForMainFrame(
-@@ -2640,20 +2647,26 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+@@ -2652,20 +2659,26 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
  void RenderWidgetHostViewMac::GetRenderWidgetAccessibilityToken(
      GetRenderWidgetAccessibilityTokenCallback callback) {
    base::ProcessId pid = getpid();
@@ -1134,7 +1134,7 @@ index d5f57d57d2f676aed72ba5717c553ca3e1ce339e..da00102591a04d68577afa17b40c7d87
  
  ///////////////////////////////////////////////////////////////////////////////
 diff --git a/content/common/BUILD.gn b/content/common/BUILD.gn
-index dfd244e3727d0b0fe7fd8993a49fd226e72ecfff..d9342f365106c01b0ecefe00dc7a20698809c574 100644
+index 7aaf95eca05e6dcc98e290fb63015384978e854c..34a77c8c7d1f3daa1be9253367f187b1e21a10b4 100644
 --- a/content/common/BUILD.gn
 +++ b/content/common/BUILD.gn
 @@ -278,6 +278,7 @@ source_set("common") {
@@ -1228,7 +1228,7 @@ index a1068589ad844518038ee7bc15a3de9bc5cba525..1ff781c49f086ec8015c7d3c44567dbe
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index b693a2c82760eba83c0b4f3cd55fc4c7206df329..4d97f65e4947b5c161ddd7071af466e86e895752 100644
+index 64f21a3a00d9c55b7ff0ba1d316c0eaf4c6fc3f8..f60025ee8a9c36e49a98cd836acdb80f517580b9 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -648,6 +648,7 @@ static_library("test_support") {
@@ -1256,7 +1256,7 @@ index b693a2c82760eba83c0b4f3cd55fc4c7206df329..4d97f65e4947b5c161ddd7071af466e8
    ]
  
    if (!(is_chromeos && target_cpu == "arm64" && current_cpu == "arm")) {
-@@ -3488,6 +3492,7 @@ test("content_unittests") {
+@@ -3491,6 +3495,7 @@ test("content_unittests") {
      "//ui/shell_dialogs",
      "//ui/webui:test_support",
      "//url",
@@ -1417,10 +1417,10 @@ index d9014423b00c31677765e5eede59b79576451fdc..239fbc68ac6ada16dce7c7b1bac74df4
  }  // namespace
  #endif
 diff --git a/net/dns/BUILD.gn b/net/dns/BUILD.gn
-index 016e36e5048d71a0c65065d5e13eed04d3582609..7014790af00f126fa7b5148e24c7a1eaa0a597cf 100644
+index 1180abdec7f4f2fa8a63bf328de7f37fb89b29c3..9c3a0a1f23e1da5771e062c6a89a6adf99e91e30 100644
 --- a/net/dns/BUILD.gn
 +++ b/net/dns/BUILD.gn
-@@ -224,6 +224,8 @@ source_set("dns") {
+@@ -231,6 +231,8 @@ source_set("dns") {
      ":host_resolver_manager",
      ":mdns_client",
    ]
@@ -2171,10 +2171,10 @@ index 9423a2891552e8df3ea5b05c720ab11795c4b92d..610c479ef03759d3082b42d7a402cbea
    // Accessible object
    if (AXElementWrapper::IsValidElement(value)) {
 diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
-index 4bdd61742c99b1f69b947a1a7f97bd4cc734d717..76357e99cf7e45880e8dba67f5e983f8f00f5f67 100644
+index d325eaa85d881b477a13d5ce8f1e74ed924115ff..8c545e87cae37dc4fcccb0f35e0440455853fe7c 100644
 --- a/ui/base/BUILD.gn
 +++ b/ui/base/BUILD.gn
-@@ -363,6 +363,13 @@ component("base") {
+@@ -362,6 +362,13 @@ component("base") {
      ]
    }
  
@@ -2188,7 +2188,7 @@ index 4bdd61742c99b1f69b947a1a7f97bd4cc734d717..76357e99cf7e45880e8dba67f5e983f8
    if (is_ios) {
      sources += [
        "device_form_factor_ios.mm",
-@@ -519,6 +526,12 @@ component("base") {
+@@ -518,6 +525,12 @@ component("base") {
      "//url",
    ]
  

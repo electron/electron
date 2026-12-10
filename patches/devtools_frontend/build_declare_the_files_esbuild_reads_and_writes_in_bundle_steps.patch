@@ -140,7 +140,7 @@ index 51461ceb32a47a272f7ff109728afbe0274e6ca5..734bbe57082fd9e9051f88955dfd441f
  
  devtools_entrypoint("bundle") {
 diff --git a/front_end/third_party/marked/BUILD.gn b/front_end/third_party/marked/BUILD.gn
-index d70027fae5059122b92954ff45a8aa16dd90ecee..337c336d31b3fa0fa998b35b8094d90bdb1867c4 100644
+index b139325396ef7cdb2423faf88a289b472bcc13cc..c3aa9a18070247b6850716bae6859a37814b42df 100644
 --- a/front_end/third_party/marked/BUILD.gn
 +++ b/front_end/third_party/marked/BUILD.gn
 @@ -14,6 +14,10 @@ devtools_pre_built("marked") {
