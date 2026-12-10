@@ -2130,7 +2130,7 @@ if (is_linux && is_official_build && current_toolchain == default_toolchain) {
                     "root_out_dir") + "/mksnapshot",
             root_build_dir)
     binary_input = "$root_build_dir/$_binary_path"
-    symbol_output = "$root_out_dir/debug/${_binary_path}.debug"
+    symbol_output = "$root_build_dir/debug/${_binary_path}.debug"
     compress_debug_sections = true
     deps = mksnapshot_deps
   }
@@ -2142,7 +2142,7 @@ if (is_linux && is_official_build && current_toolchain == default_toolchain) {
                     "root_out_dir") + "/v8_context_snapshot_generator",
             root_build_dir)
     binary_input = "$root_build_dir/$_binary_path"
-    symbol_output = "$root_out_dir/debug/${_binary_path}.debug"
+    symbol_output = "$root_build_dir/debug/${_binary_path}.debug"
     compress_debug_sections = true
     deps = mksnapshot_deps
   }
