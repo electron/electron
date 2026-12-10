@@ -21,10 +21,10 @@ can be removed once Chromium checks is_bound() in
 ChunkedDataPipeUploadDataStream::InitInternal().
 
 diff --git a/services/network/chunked_data_pipe_upload_data_stream.cc b/services/network/chunked_data_pipe_upload_data_stream.cc
-index 8da5039090cdd8902b87abd741943fc66e7bca1c..b9e734b0fae394ada277934fbec6cf42e3f80784 100644
+index 8b0833af324fb13e15a2cb9cbe02c55221ba88a8..5b5349c661f3f24c57183568b91cce4996c2a2f0 100644
 --- a/services/network/chunked_data_pipe_upload_data_stream.cc
 +++ b/services/network/chunked_data_pipe_upload_data_stream.cc
-@@ -54,9 +54,13 @@ int ChunkedDataPipeUploadDataStream::InitInternal(
+@@ -57,9 +57,13 @@ int ChunkedDataPipeUploadDataStream::InitInternal(
    if (status_ != net::OK)
      return status_;
  
