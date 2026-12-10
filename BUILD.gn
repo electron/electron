@@ -2263,11 +2263,25 @@ dist_zip("libcxxabi_headers_zip") {
   outputs = [ "$root_build_dir/libcxxabi_headers.zip" ]
 }
 
-action("libcxx_objects_zip") {
-  deps = [ "//buildtools/third_party/libc++" ]
-  script = "build/zip_libcxx.py"
-  outputs = [ "$root_build_dir/libcxx_objects.zip" ]
-  args = rebase_path(outputs)
+if (is_linux) {
+  # Empty loadable_module so BUILDCONFIG.gn pulls in libc++ and libc++abi via
+  # its public template contract instead of patching libc++'s visibility or
+  # referencing private //build/config:*_deps groups. Uses loadable_module
+  # (solink_module) rather than shared_library (solink) because solink uses a
+  # restat .TOC file whose unchanged contents would skip rebuilding
+  # libcxx_objects.zip when libc++.a changes.
+  loadable_module("libcxx_objects_dep") {
+    visibility = [ ":libcxx_objects_zip" ]
+    output_dir = target_out_dir
+    sources = []
+  }
+
+  action("libcxx_objects_zip") {
+    deps = [ ":libcxx_objects_dep" ]
+    script = "build/zip_libcxx.py"
+    outputs = [ "$root_build_dir/libcxx_objects.zip" ]
+    args = rebase_path(outputs)
+  }
 }
 
 if (is_debug || dcheck_always_on) {
