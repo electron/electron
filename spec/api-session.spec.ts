@@ -25,6 +25,7 @@ import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
+import { collectGarbage } from './lib/heapsnapshot-helpers.js';
 import { parseBasicAuth } from './lib/net-helpers.ts';
 import {
   defer,
@@ -1087,7 +1088,6 @@ describe('session module', { retry: 0 }, () => {
   describe('ses.getBlobData() (gc)', () => {
     const scheme = 'cors-blob';
     const protocol = session.defaultSession.protocol;
-    const v8Util = process._linkedBinding('electron_common_v8_util');
 
     const waitForBlobDataRejection = (uuid: string) =>
       waitUntil(async () => {
@@ -1098,13 +1098,6 @@ describe('session module', { retry: 0 }, () => {
         const deadline = setTimeout(1000).then(() => false);
         const rejected = await Promise.race([attempt, deadline]);
         return rejected;
-      });
-
-    const waitForGarbageCollection = (weak: WeakRef<object>) =>
-      waitUntil(() => {
-        v8Util.requestGarbageCollectionForTesting();
-        v8Util.runUntilIdle();
-        return weak.deref() === undefined;
       });
 
     const makeContent = (url: string, postData: string) => `<html>
@@ -1152,7 +1145,7 @@ describe('session module', { retry: 0 }, () => {
         await w.loadURL(url);
 
         const { uuid } = await postInfo;
-        v8Util.requestGarbageCollectionForTesting();
+        await collectGarbage();
 
         const result = await session.defaultSession.getBlobData(uuid);
         expect(result.toString()).toBe(postData);
@@ -1180,7 +1173,8 @@ describe('session module', { retry: 0 }, () => {
         const weak = new WeakRef(heldDataPipe as object);
         heldDataPipe = null;
 
-        await waitForGarbageCollection(weak);
+        const collected = await collectGarbage(() => weak.deref() === undefined);
+        expect(collected, 'data pipe should be garbage collected').toBe(true);
         await waitForBlobDataRejection(uuid);
       } finally {
         await protocol.unregisterProtocol(scheme);

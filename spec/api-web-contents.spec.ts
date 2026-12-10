@@ -27,6 +27,7 @@ import * as url from 'node:url';
 import { promisify } from 'node:util';
 import * as vm from 'node:vm';
 
+import { collectGarbage } from './lib/heapsnapshot-helpers.js';
 import { captureWithTabSourceId } from './lib/media-helpers.ts';
 import { containsText, readPDF } from './lib/pdf-helpers.ts';
 import {
@@ -7239,18 +7240,9 @@ describe('webContents module', { retry: 0 }, () => {
     });
 
     it('can be GCed before loading a page', async () => {
-      const v8Util = process._linkedBinding('electron_common_v8_util');
-      let registry: FinalizationRegistry<unknown> | null = null;
-      const cleanedUp = new Promise<number>((resolve) => {
-        registry = new FinalizationRegistry(resolve as any);
-      });
-      (() => {
-        const w = (webContents as typeof ElectronInternal.WebContents).create();
-        registry!.register(w, 42);
-      })();
-      const i = setInterval(() => v8Util.requestGarbageCollectionForTesting(), 100);
-      defer(() => clearInterval(i));
-      expect(await cleanedUp).toBe(42);
+      const wr = (() => new WeakRef((webContents as typeof ElectronInternal.WebContents).create()))();
+      const collected = await collectGarbage(() => wr.deref() === undefined);
+      expect(collected, 'webContents should be garbage collected').toBe(true);
     });
 
     it('causes its parent browserwindow to be closed', async () => {
