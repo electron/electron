@@ -117,6 +117,16 @@ use_on_device_model_service = false
 # does not build.
 enable_ml_audio_processing = false
 
+# Build WebNN with platform-native backends only (Core ML on macOS, ONNX
+# Runtime on Windows) rather than bundling the cross-platform TFLite/LiteRT
+# fallback and its XNNPACK CPU delegate. WebNN is disabled by default; with
+# these off, the only remaining TFLite consumer in Electron is Blink's
+# LanguageDetector (which runs on TFLite core without XNNPACK).
+webnn_use_tflite = false
+webnn_use_litert = false
+build_tflite_with_xnnpack = false
+build_litert_with_xnnpack = false
+
 # Electron has no chrome://credits page and builds LICENSES.chromium.html
 # itself (//electron:chromium_licenses), so skip the duplicate license scan
 # in //components/resources:about_credits.

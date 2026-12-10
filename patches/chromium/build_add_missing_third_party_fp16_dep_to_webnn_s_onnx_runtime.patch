@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charles Kerr <charles@charleskerr.com>
+Date: Thu, 10 Dec 2026 01:13:21 -0600
+Subject: build: add missing //third_party/fp16 dep to WebNN's ONNX Runtime
+ backend
+
+services/webnn/ort/graph_builder_ort.cc includes
+third_party/fp16/src/include/fp16.h, whose own #include <fp16/fp16.h>
+needs the include path from //third_party/fp16's public config. The
+is_win block that compiles ort/* never depends on it: it only builds
+because the TFLite/LiteRT block adds the dep to the same target. With
+webnn_use_tflite = false and webnn_use_litert = false, the Windows
+build fails with "'fp16/fp16.h' file not found". The include was added
+in https://crrev.com/c/6624896 without the dep.
+
+This patch is temporary and ckerr will upstream it. To verify whether it
+can be dropped on a future Chromium roll: check if services/webnn/BUILD.gn
+already lists "//third_party/fp16" in the is_win block of
+component("webnn_service") (or in its unconditional deps) upstream.
+
+diff --git a/services/webnn/BUILD.gn b/services/webnn/BUILD.gn
+index 84132cfc3d3cae04b82cb5cd1d1bc8b8c9adac2b..995f055b5940467fdd933e39f876c1ce66e82270 100644
+--- a/services/webnn/BUILD.gn
++++ b/services/webnn/BUILD.gn
+@@ -233,6 +233,7 @@ component("webnn_service") {
+     ]
+     deps += [
+       "//services/webnn/public/cpp:win",
++      "//third_party/fp16",
+       "//third_party/windows_app_sdk_headers",
+     ]
+ 
