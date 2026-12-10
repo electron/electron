@@ -65,7 +65,7 @@ index 9f412cee3f76f1f63a266c9391f0b371851c0cc7..51ff4a01897e6b6634726028d24a72dd
    const PermissionRequestID id(
        web_contents()->GetPrimaryMainFrame()->GetGlobalId(),
 diff --git a/components/permissions/permission_util.cc b/components/permissions/permission_util.cc
-index 5a1a292f06e29a1a87ead9e77fe666ca659da1ba..a49d820cd14b92b85ac732f5509e15cf62c67518 100644
+index 1c31e16a4db45f2d36d91abdbd3056959633c1da..6532ceee84ecbd6eaec4abf64c58cda2faee1dad 100644
 --- a/components/permissions/permission_util.cc
 +++ b/components/permissions/permission_util.cc
 @@ -453,9 +453,9 @@ GURL PermissionUtil::GetLastCommittedOriginAsURL(
