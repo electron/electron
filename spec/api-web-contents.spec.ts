@@ -1534,11 +1534,12 @@ describe('webContents module', { retry: 0 }, () => {
       w.show();
       await focused;
       expect(w.isFocused()).toBe(true);
-      const blurred = once(w, 'blur');
       w.webContents.openDevTools({ mode: 'detach', activate: true });
       await Promise.all([once(w.webContents, 'devtools-opened'), once(w.webContents, 'devtools-focused')]);
-      await blurred;
-      expect(w.isFocused()).toBe(false);
+      // A window manager moves the focus asynchronously, so the window can
+      // still be focused here. Its 'blur' event is no use: under a window
+      // manager showing the window emits a blur and focus pair of its own.
+      await waitUntil(() => !w.isFocused());
     });
 
     it('can show window without activation', async () => {
@@ -2119,7 +2120,9 @@ describe('webContents module', { retry: 0 }, () => {
         const devtoolsFocused = once(w.webContents, 'devtools-focused');
         w.webContents.openDevTools({ mode, activate: true });
         await Promise.all([devtoolsOpened, devtoolsFocused]);
-        expect(w.webContents.isDevToolsFocused()).toBe(true);
+        // A window manager moves the focus asynchronously, so the DevTools
+        // window may not be the active one yet.
+        await waitUntil(() => w.webContents.isDevToolsFocused());
         const devtoolsClosed = once(w.webContents, 'devtools-closed');
         w.webContents.closeDevTools();
         await devtoolsClosed;
