@@ -2,6 +2,8 @@ import { BrowserWindow } from 'electron';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import * as childProcess from 'node:child_process';
+import { once } from 'node:events';
 import * as path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
@@ -46,6 +48,14 @@ describe('autofill', { tags: ['serial'], retry: 0 }, () => {
 
     const value = await w.webContents.executeJavaScript("document.querySelector('input').value");
     expect(value).toBe('13:01');
+  });
+
+  it('does not crash or leak when triggering a <datalist> popup in a hidden window', async () => {
+    const appPath = path.join(fixturesPath, 'apps', 'autofill-hidden-window');
+    const appProcess = childProcess.spawn(process.execPath, [appPath]);
+    const [code, signal] = await once(appProcess, 'exit');
+    expect(code).toBe(0);
+    expect(signal).toBeNull();
   });
 
   // An OOPIF datalist case is not asserted here because
