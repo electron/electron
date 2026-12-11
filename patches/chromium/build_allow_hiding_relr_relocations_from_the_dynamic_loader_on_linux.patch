@@ -148,10 +148,10 @@ index 45dd8175788e0b21825bfa1656704ebf59afc779..6750a353c6060f9a07ef9d63271850b2
  
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..648e11fe981631ae05e12d16fe368fc07d3a4abb
+index 0000000000000000000000000000000000000000..fbd727a36e027f00ede1fa2ce4cd75009ed0017a
 --- /dev/null
 +++ b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc
-@@ -0,0 +1,371 @@
+@@ -0,0 +1,375 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -469,6 +469,10 @@ index 0000000000000000000000000000000000000000..648e11fe981631ae05e12d16fe368fc0
 +  const uintptr_t relr = base + relr_vaddr;
 +  ValidateHiddenRelr(phdr_addr, phent, phnum, relr, relr_size);
 +
++  // Note: this mprotect() fails with EPERM (trapping on startup) if ld.so
++  // sealed PT_GNU_RELRO with mseal(). glibc kept RELRO sealing opt-in (Mozilla
++  // bug 1903958), so this only trips if a distro enables sealing by default
++  // while glibc < 2.36 compatibility still requires hidden RELR.
 +  if (relro_end > relro_start &&
 +      mprotect(reinterpret_cast<void*>(relro_start), relro_end - relro_start,
 +               PROT_READ | PROT_WRITE) != 0) {
