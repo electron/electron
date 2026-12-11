@@ -86,11 +86,10 @@ global:
   v8dbg_*;
   nodedbg_*;
 
-  # libc functions that Electron replaces for the whole process, including
-  # shared libraries and native addons: //base's FD-ownership-checking close()
-  # and the thread-safe environment functions in
-  # //electron/shell/app/environ_linux.cc.
-  close;
+  # Thread-safe environment functions that Electron replaces for the whole
+  # process, including shared libraries such as GTK
+  # (//electron/shell/app/environ_linux.cc). //base's FD-ownership-checking
+  # close() stays local to the executable, matching //build/linux/chrome.map.
   setenv;
   unsetenv;
   putenv;

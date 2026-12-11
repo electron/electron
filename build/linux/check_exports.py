@@ -13,7 +13,7 @@ build failures:
    covered by build/linux/electron.map and present in the linked binary's
    .dynsym, so a newly shipped namespace or C API cannot be silently localized.
 3. Required interposers & symbol classification: every process-wide libc
-   interposer (close, setenv family, localtime*, getaddrinfo) and the
+   interposer (setenv family, localtime*, getaddrinfo) and the
    PartitionAlloc shim (when enabled) must be exported, and every defined
    dynamic symbol must belong to an explicitly classified category.
 """
@@ -35,7 +35,6 @@ _CHROME_MAP_IGNORED = frozenset({
 
 # Process-wide libc interposers that must always be exported on Linux.
 _REQUIRED_LIBC_INTERPOSERS = frozenset({
-    'close',
     'setenv',
     'unsetenv',
     'putenv',
@@ -168,8 +167,6 @@ _ALLOWED_NON_ABI_PATTERNS = (
     'localtime64_r',
     'localtime_r',
     'getaddrinfo',
-    # //base FD-ownership-checking close().
-    'close',
     # Thread-safe environment functions (//electron/shell/app/environ_linux.cc).
     'setenv',
     'unsetenv',
