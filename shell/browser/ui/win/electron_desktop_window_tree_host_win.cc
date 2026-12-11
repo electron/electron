@@ -5,6 +5,7 @@
 #include "shell/browser/ui/win/electron_desktop_window_tree_host_win.h"
 
 #include "base/check.h"
+#include "base/win/win_util.h"
 #include "base/win/windows_version.h"
 #include "shell/browser/api/electron_api_web_contents.h"
 #include "shell/browser/native_window_views.h"
@@ -41,11 +42,25 @@ bool ElectronDesktopWindowTreeHostWin::PreHandleMSG(UINT message,
                                                     WPARAM w_param,
                                                     LPARAM l_param,
                                                     LRESULT* result) {
-  const bool dark_mode_supported = win::IsDarkModeSupported();
-  if (dark_mode_supported && message == WM_NCCREATE) {
-    win::SetDarkModeForWindow(GetAcceleratedWidget());
-    ui::NativeTheme::GetInstanceForNativeUi()->AddObserver(this);
-  } else if (dark_mode_supported && message == WM_DESTROY) {
+  if (message == WM_NCCREATE) {
+    HWND hwnd = GetAcceleratedWidget();
+    if (!native_window_view_->has_frame() &&
+        native_window_view_->has_thick_frame()) {
+      // Enable non-client DPI scaling for frameless thick-frame windows so DWM
+      // scales their non-client frame border to match the per-monitor
+      // frame_thickness insets used in GetClientAreaInsets().
+      static const auto enable_non_client_dpi_scaling_func =
+          reinterpret_cast<decltype(&::EnableNonClientDpiScaling)>(
+              base::win::GetUser32FunctionPointer("EnableNonClientDpiScaling"));
+      if (enable_non_client_dpi_scaling_func) {
+        enable_non_client_dpi_scaling_func(hwnd);
+      }
+    }
+    if (win::IsDarkModeSupported()) {
+      win::SetDarkModeForWindow(hwnd);
+      ui::NativeTheme::GetInstanceForNativeUi()->AddObserver(this);
+    }
+  } else if (message == WM_DESTROY && win::IsDarkModeSupported()) {
     ui::NativeTheme::GetInstanceForNativeUi()->RemoveObserver(this);
   }
 
@@ -114,13 +129,17 @@ bool ElectronDesktopWindowTreeHostWin::GetClientAreaInsets(
       //
       // Indenting the client area can fix this behavior.
       //
-      // The insets would be eventually passed to WM_NCCALCSIZE, which takes
-      // the metrics under the DPI of _main_ monitor instead of current monitor.
+      // Frameless thick-frame windows enable non-client DPI scaling in
+      // WM_NCCREATE, so their maximized frame scales with the current
+      // monitor's frame_thickness. Windows without a thick frame use system DPI
+      // metrics.
       //
       // Please make sure you tested maximized frameless window under multiple
       // monitors with different DPIs before changing this code.
-      const int thickness = ::GetSystemMetrics(SM_CXSIZEFRAME) +
-                            ::GetSystemMetrics(SM_CXPADDEDBORDER);
+      const int thickness = native_window_view_->has_thick_frame()
+                                ? frame_thickness
+                                : ::GetSystemMetrics(SM_CXSIZEFRAME) +
+                                      ::GetSystemMetrics(SM_CXPADDEDBORDER);
       *insets = gfx::Insets::TLBR(thickness, thickness, thickness, thickness);
       return true;
     } else if (native_window_view_->has_thick_frame()) {
