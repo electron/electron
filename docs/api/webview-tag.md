@@ -763,6 +763,9 @@ spinning, and the `onload` event is dispatched.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/740
+changes:
+  - pr-url: https://github.com/electron/electron/pull/55388
+    description: "Added `frameProcessId` and `frameToken`."
 ```
 -->
 
@@ -772,6 +775,12 @@ Returns:
 * `errorDescription` string
 * `validatedURL` string
 * `isMainFrame` boolean
+* `frameProcessId` Integer (optional) - Not set if the load failed without
+  reaching a frame.
+* `frameToken` string (optional) - The [frame token](web-frame-main.md#frameframetoken-readonly)
+  of the frame. Use it with `frameProcessId` in
+  [`webFrameMain.fromFrameToken()`](web-frame-main.md#webframemainfromframetokenprocessid-frametoken).
+  Not set if the load failed without reaching a frame.
 
 This event is like `did-finish-load`, but fired when the load failed or was
 cancelled, e.g. `window.stop()` is invoked.
@@ -782,12 +791,19 @@ cancelled, e.g. `window.stop()` is invoked.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/740
+changes:
+  - pr-url: https://github.com/electron/electron/pull/55388
+    description: "Added `frameProcessId` and `frameToken`."
 ```
 -->
 
 Returns:
 
 * `isMainFrame` boolean
+* `frameProcessId` Integer
+* `frameToken` string - The [frame token](web-frame-main.md#frameframetoken-readonly)
+  of the frame. Use it with `frameProcessId` in
+  [`webFrameMain.fromFrameToken()`](web-frame-main.md#webframemainfromframetokenprocessid-frametoken).
 
 Fired when a frame has done navigation.
 
@@ -979,6 +995,9 @@ Calling `event.preventDefault()` does **NOT** have any effect.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/34418
+changes:
+  - pr-url: https://github.com/electron/electron/pull/55388
+    description: "Added `frameToken`."
 ```
 -->
 
@@ -988,6 +1007,9 @@ Returns:
 * `isMainFrame` boolean
 * `frameProcessId` Integer
 * `frameRoutingId` Integer
+* `frameToken` string - The [frame token](web-frame-main.md#frameframetoken-readonly)
+  of the frame. Use it with `frameProcessId` in
+  [`webFrameMain.fromFrameToken()`](web-frame-main.md#webframemainfromframetokenprocessid-frametoken).
 
 Emitted when a user or the page wants to start navigation anywhere in the `<webview>`
 or any frames embedded within. It can happen when the `window.location` object is
@@ -1008,6 +1030,9 @@ Calling `event.preventDefault()` does **NOT** have any effect.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/12614
+changes:
+  - pr-url: https://github.com/electron/electron/pull/55388
+    description: "Added `frameToken`."
 ```
 -->
 
@@ -1018,6 +1043,9 @@ Returns:
 * `isMainFrame` boolean
 * `frameProcessId` Integer
 * `frameRoutingId` Integer
+* `frameToken` string - The [frame token](web-frame-main.md#frameframetoken-readonly)
+  of the frame. Use it with `frameProcessId` in
+  [`webFrameMain.fromFrameToken()`](web-frame-main.md#webframemainfromframetokenprocessid-frametoken).
 
 Emitted when any frame (including main) starts navigating. `isInPlace` will be
 `true` for in-page navigations.
@@ -1028,6 +1056,9 @@ Emitted when any frame (including main) starts navigating. `isInPlace` will be
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/30457
+changes:
+  - pr-url: https://github.com/electron/electron/pull/55388
+    description: "Added `frameToken`."
 ```
 -->
 
@@ -1038,6 +1069,9 @@ Returns:
 * `isMainFrame` boolean
 * `frameProcessId` Integer
 * `frameRoutingId` Integer
+* `frameToken` string - The [frame token](web-frame-main.md#frameframetoken-readonly)
+  of the frame. Use it with `frameProcessId` in
+  [`webFrameMain.fromFrameToken()`](web-frame-main.md#webframemainfromframetokenprocessid-frametoken).
 
 Emitted after a server side redirect occurs during navigation. For example a 302
 redirect.
@@ -1067,6 +1101,9 @@ this purpose.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/12723
+changes:
+  - pr-url: https://github.com/electron/electron/pull/55388
+    description: "Added `frameToken`."
 ```
 -->
 
@@ -1078,6 +1115,9 @@ Returns:
 * `isMainFrame` boolean
 * `frameProcessId` Integer
 * `frameRoutingId` Integer
+* `frameToken` string - The [frame token](web-frame-main.md#frameframetoken-readonly)
+  of the frame. Use it with `frameProcessId` in
+  [`webFrameMain.fromFrameToken()`](web-frame-main.md#webframemainfromframetokenprocessid-frametoken).
 
 Emitted when any frame navigation is done.
 
@@ -1091,6 +1131,9 @@ this purpose.
 ```YAML history
 added:
   - pr-url: https://github.com/electron/electron/pull/3975
+changes:
+  - pr-url: https://github.com/electron/electron/pull/55388
+    description: "Added `frameProcessId` and `frameToken`."
 ```
 -->
 
@@ -1098,6 +1141,10 @@ Returns:
 
 * `isMainFrame` boolean
 * `url` string
+* `frameProcessId` Integer
+* `frameToken` string - The [frame token](web-frame-main.md#frameframetoken-readonly)
+  of the frame. Use it with `frameProcessId` in
+  [`webFrameMain.fromFrameToken()`](web-frame-main.md#webframemainfromframetokenprocessid-frametoken).
 
 Emitted when an in-page navigation happened.
 
