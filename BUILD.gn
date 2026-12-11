@@ -43,6 +43,11 @@ declare_args() {
   # untested and stays off.
   electron_generate_js2c_code_cache = host_os == target_os
 
+  # Overrides for the default fuse states in build/fuses/fuses.json5, as a
+  # list of "<fuse>=<state>" strings. build/args/testing.gn uses this to keep
+  # fuses on that the test suite relies on; release builds ship the defaults.
+  electron_fuse_overrides = []
+
   # Generating the credits file requires walking the full source tree for
   # third-party licenses, which is slow in developer builds.
   generate_chromium_licenses = is_official_build
@@ -515,7 +520,7 @@ action("electron_fuses") {
     "$target_gen_dir/fuses.cc",
   ]
 
-  args = rebase_path(outputs)
+  args = rebase_path(outputs) + electron_fuse_overrides
 }
 
 action("electron_generate_node_defines") {
