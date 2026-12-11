@@ -2,6 +2,7 @@ import { nativeImage } from 'electron/common';
 import {
   app,
   BrowserWindow,
+  Menu,
   BaseWindow,
   type BrowserWindowConstructorOptions,
   BrowserView,
@@ -2834,6 +2835,57 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         expect(w.isMenuBarAutoHide(), 'autoHideMenuBar').toBe(true);
         w.setAutoHideMenuBar(false);
         expect(w.isMenuBarAutoHide(), 'autoHideMenuBar').toBe(false);
+      });
+    });
+
+    describe('for menu bar toggle', () => {
+      ifit(!isWayland)('does not toggle menu bar visibility when Alt is pressed and released with another modifier', { tags: ['serial'] }, async () => {
+        const w = new BrowserWindow({
+          show: true,
+          autoHideMenuBar: true
+        });
+        w.setMenu(Menu.buildFromTemplate([{ label: 'File' }]));
+
+        // Navigate and wait for visibility so the page renderer is active and able to route keys
+        await w.loadURL('about:blank');
+        await waitUntil(async () => (await w.webContents.executeJavaScript('document.visibilityState')) === 'visible');
+
+        // Wait for OS window activation so NativeWindowViews::OnWidgetActivationChanged
+        // doesn't reset Alt state mid-test or hide the menu bar on focus loss.
+        if (!w.isFocused()) w.focus();
+        await waitUntil(() => w.isFocused());
+
+        expect(w.isMenuBarVisible()).toBe(false);
+
+        // Dispatch keys over CDP so awaiting keyUp guarantees the renderer's input ack
+        // has arrived over WidgetInputHandler and reached RootView::HandleKeyEvent.
+        w.webContents.debugger.attach();
+
+        const key = (type: 'rawKeyDown' | 'keyUp', name: 'Shift' | 'Alt', modifiers: number) => {
+          const vk = name === 'Alt' ? 18 : 16;
+          return w.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
+            type,
+            key: name,
+            code: `${name}Left`,
+            windowsVirtualKeyCode: vk,
+            nativeVirtualKeyCode: vk,
+            modifiers
+          });
+        };
+
+        // Pressing and releasing Alt while Shift is held must NOT toggle the menu bar
+        await key('rawKeyDown', 'Shift', 8); // Shift = 8
+        await key('rawKeyDown', 'Alt', 9);   // Alt = 1 | Shift = 8
+        await key('keyUp', 'Alt', 8);
+        await key('keyUp', 'Shift', 0);      // Acked => preceding Alt↑ has already reached RootView
+        expect(w.isMenuBarVisible()).toBe(false);
+
+        // Standalone Alt press and release MUST toggle the auto-hidden menu bar
+        await key('rawKeyDown', 'Alt', 1);
+        await key('keyUp', 'Alt', 0);
+        await expect.poll(() => w.isMenuBarVisible(), {
+          message: 'menu bar should become visible after single Alt'
+        }).toBe(true);
       });
     });
   });
