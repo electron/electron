@@ -172,6 +172,9 @@ than they ideally should be.
 * This extra code, particularly the compare and branch before every memory reference,
 incurs a significant runtime cost.
 
+The fuse also applies to processes run with `ELECTRON_RUN_AS_NODE`. When it is disabled, those processes
+reject Node.js's `--no-disable-wasm-trap-handler` flag and exit with code 9.
+
 ## How do I flip fuses?
 
 ### The easy way
