@@ -174,6 +174,29 @@ the cap on purpose, for example a hidden window sized for a full-page
 `capturePage()`, now get a smaller window and should capture in tiles instead.
 See [`win.setSize`](api/browser-window.md#winsetsizewidth-height-animate).
 
+### Behavior Changed: Linux executable only exports the native addon ABI
+
+Previously, the Linux `electron` executable exported every default-visibility
+symbol (via `-rdynamic`), including internal symbols from Chromium, BoringSSL,
+ICU, and libc++ (`std::__Cr`).
+
+The Linux executable now links with a version script (`build/linux/electron.map`)
+that limits dynamic exports to the native addon ABI:
+
+* Node-API (`napi_*`, `node_api_*`) and `node_module_register`
+* libuv (`uv_*`)
+* The `node::`, `v8::`, and `cppgc::` C++ APIs (including vtables, typeinfo,
+  and thunks)
+* Standard process-wide interposers (allocator shim, sandbox `localtime*()` and
+  `getaddrinfo()` interceptors, and thread-safe environment functions) and
+  postmortem debugging metadata (`v8dbg_*`, `nodedbg_*`)
+
+Native addons on Linux that resolved incidental non-ABI symbols from the host
+executable at load time without linking their own copy will now fail in
+`process.dlopen` with an `undefined symbol` error, matching Electron's existing
+behavior on Windows. Addons must link their own copies of any non-ABI libraries
+they depend on.
+
 ## Breaking API Changes (46.0)
 
 ### Removed: `--experimental-transform-types` command-line switch
