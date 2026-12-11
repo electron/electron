@@ -109,21 +109,6 @@ index 88a2ae37d6e1c72c881cf9c4cdd59215b9de0549..dc1764e2d837b24b436d718d791eaa0f
  }
  
  devtools_entrypoint("bundle") {
-diff --git a/front_end/third_party/legacy-javascript/BUILD.gn b/front_end/third_party/legacy-javascript/BUILD.gn
-index acb7ca889d1f121cccd62f82c374959deb659d02..a8bb46f76db9812b18fc75c721ea231235768f07 100644
---- a/front_end/third_party/legacy-javascript/BUILD.gn
-+++ b/front_end/third_party/legacy-javascript/BUILD.gn
-@@ -13,6 +13,10 @@ devtools_pre_built("legacy-javascript") {
-     "lib/legacy-javascript.d.ts",
-     "lib/legacy-javascript.js",
-   ]
-+
-+  # esbuild reads the package.json (and tsconfig.json) above each file it
-+  # bundles; declare them so the bundle step has them under remote execution.
-+  inputs = [ "package.json" ]
- }
- 
- devtools_entrypoint("bundle") {
 diff --git a/front_end/third_party/lit/BUILD.gn b/front_end/third_party/lit/BUILD.gn
 index 51461ceb32a47a272f7ff109728afbe0274e6ca5..734bbe57082fd9e9051f88955dfd441f61e3cb86 100644
 --- a/front_end/third_party/lit/BUILD.gn
