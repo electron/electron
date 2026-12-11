@@ -13,6 +13,7 @@ import {
 import * as dbus from 'dbus-native';
 import send from 'send';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { WebSocketServer } from 'ws';
 
 import * as ChildProcess from 'node:child_process';
 import { once } from 'node:events';
@@ -1326,17 +1327,18 @@ describe('session module', { retry: 0 }, () => {
       expect(numVerificationRequests).toBe(1);
     });
 
-    it('is consulted for a connection that starts while an earlier verification of the same certificate is waiting on the callback', async () => {
+    it('applies the callback result to a connection that starts while an earlier verification of the same certificate is waiting on the callback', async () => {
       const ses = session.fromPartition(`${Math.random()}`);
+      defer(() => ses.closeAllConnections());
       let numVerificationRequests = 0;
       let second: Promise<string> | undefined;
       ses.setCertificateVerifyProc((e, callback) => {
         if (e.hostname !== '127.0.0.1') return callback(-3);
         numVerificationRequests++;
         if (numVerificationRequests === 1) {
-          // Chromium has finished verifying this certificate by the time the callback runs, so a
-          // new connection opened now gets a synchronous answer inside the network service while
-          // this one is still waiting on us.
+          // A new connection opened while this callback is still pending
+          // coalesces onto the in-flight verification in CoalescingCertVerifier
+          // and receives this callback's decision rather than bypassing it.
           second = ses.fetch(`${serverUrl}/second`).then((r) => r.text());
           setTimeout(500).then(() => callback(0));
         } else {
@@ -1346,9 +1348,200 @@ describe('session module', { retry: 0 }, () => {
 
       await expect(ses.fetch(`${serverUrl}/first`).then((r) => r.text())).resolves.toBe('<title>hello</title>');
       await expect(second!).resolves.toBe('<title>hello</title>');
-      expect(numVerificationRequests).toBe(2);
-      // Idle keep-alive sockets would otherwise hold the server open in afterEach.
-      await ses.closeAllConnections();
+      expect(numVerificationRequests).toBe(1);
+    });
+
+    it('uses Chromium verification result when the callback is called with -3', async () => {
+      const ses = session.fromPartition(`${Math.random()}`);
+      let sawError = false;
+      ses.setCertificateVerifyProc(({ hostname, errorCode }, callback) => {
+        if (hostname === '127.0.0.1') {
+          sawError = errorCode < 0;
+        }
+        callback(-3);
+      });
+
+      await expect(ses.fetch(serverUrl)).rejects.toThrow(/ERR_CERT_/);
+      expect(sawError).toBe(true);
+    });
+
+    it('maps invalid callback error codes to ERR_FAILED without crashing or hanging', async () => {
+      for (const invalidCode of [-1, 1, -110, -183, -209, -809, -999, -5000]) {
+        const ses = session.fromPartition(`${Math.random()}`);
+        defer(() => ses.closeAllConnections());
+        ses.setCertificateVerifyProc((e, callback) => {
+          if (e.hostname !== '127.0.0.1') return callback(-3);
+          callback(invalidCode);
+        });
+
+        await expect(ses.fetch(serverUrl)).rejects.toThrow(/ERR_FAILED/);
+      }
+    });
+
+    it('propagates specific certificate error codes returned by the callback', async () => {
+      const ses = session.fromPartition(`${Math.random()}`);
+      defer(() => ses.closeAllConnections());
+      ses.setCertificateVerifyProc((e, callback) => {
+        if (e.hostname !== '127.0.0.1') return callback(-3);
+        // -206 is net::ERR_CERT_REVOKED.
+        callback(-206);
+      });
+
+      await expect(ses.fetch(serverUrl)).rejects.toThrow(/ERR_CERT_REVOKED/);
+    });
+
+    it('invalidates cached results when the verify proc is replaced', async () => {
+      const ses = session.fromPartition(`${Math.random()}`);
+      defer(() => ses.closeAllConnections());
+      let firstCalls = 0;
+      ses.setCertificateVerifyProc((e, callback) => {
+        if (e.hostname !== '127.0.0.1') return callback(-3);
+        firstCalls++;
+        callback(0);
+      });
+
+      await expect(ses.fetch(`${serverUrl}/first`).then((r) => r.text())).resolves.toBe('<title>hello</title>');
+      expect(firstCalls).toBe(1);
+
+      let secondCalls = 0;
+      ses.setCertificateVerifyProc((e, callback) => {
+        if (e.hostname !== '127.0.0.1') return callback(-3);
+        secondCalls++;
+        callback(-2);
+      });
+
+      await expect(ses.fetch(`${serverUrl}/second`)).rejects.toThrow(/ERR_FAILED/);
+      expect(secondCalls).toBe(1);
+      expect(firstCalls).toBe(1);
+    });
+
+    it('reverts to default verification and invalidates cache when cleared with null', async () => {
+      const ses = session.fromPartition(`${Math.random()}`);
+      defer(() => ses.closeAllConnections());
+      ses.setCertificateVerifyProc((e, callback) => {
+        if (e.hostname !== '127.0.0.1') return callback(-3);
+        callback(0);
+      });
+
+      await expect(ses.fetch(`${serverUrl}/first`).then((r) => r.text())).resolves.toBe('<title>hello</title>');
+
+      ses.setCertificateVerifyProc(null);
+
+      await expect(ses.fetch(`${serverUrl}/second`)).rejects.toThrow(/ERR_CERT_/);
+    });
+
+    it('invalidates cached default verification failure when a verify proc is installed', async () => {
+      const ses = session.fromPartition(`${Math.random()}`);
+      defer(() => ses.closeAllConnections());
+
+      await expect(ses.fetch(`${serverUrl}/first`)).rejects.toThrow(/ERR_CERT_/);
+
+      let procCalls = 0;
+      ses.setCertificateVerifyProc((e, callback) => {
+        if (e.hostname !== '127.0.0.1') return callback(-3);
+        procCalls++;
+        callback(0);
+      });
+
+      await expect(ses.fetch(`${serverUrl}/second`).then((r) => r.text())).resolves.toBe('<title>hello</title>');
+      expect(procCalls).toBe(1);
+    });
+
+    it('re-verifies an in-flight handshake when the verify proc is replaced', async () => {
+      const ses = session.fromPartition(`${Math.random()}`);
+      defer(() => ses.closeAllConnections());
+      let releaseFirst!: () => void;
+      let firstCalled!: () => void;
+      const firstStarted = new Promise<void>((resolve) => {
+        firstCalled = resolve;
+      });
+
+      ses.setCertificateVerifyProc((e, callback) => {
+        if (e.hostname !== '127.0.0.1') return callback(-3);
+        firstCalled();
+        releaseFirst = () => callback(0);
+      });
+
+      const firstFetch = ses.fetch(`${serverUrl}/first`);
+      await firstStarted;
+
+      let secondCalls = 0;
+      ses.setCertificateVerifyProc((e, callback) => {
+        if (e.hostname !== '127.0.0.1') return callback(-3);
+        secondCalls++;
+        callback(-2);
+      });
+
+      // OnCertVerifierChanged aborts the unbound connecting socket job and
+      // re-verifies the handshake with the new verify proc.
+      await expect(firstFetch).rejects.toThrow(/ERR_FAILED/);
+      expect(secondCalls).toBe(1);
+
+      // Invoking the stale callback from the cancelled first verification must
+      // be a no-op and must not poison the cache for subsequent requests.
+      releaseFirst();
+      await expect(ses.fetch(`${serverUrl}/second`)).rejects.toThrow(/ERR_FAILED/);
+      expect(secondCalls).toBe(1);
+    });
+
+    it('ignores a superseded callback invoked synchronously after replacing the verify proc', async () => {
+      const ses = session.fromPartition(`${Math.random()}`);
+      defer(() => ses.closeAllConnections());
+
+      let secondCalls = 0;
+      ses.setCertificateVerifyProc((e, callback) => {
+        if (e.hostname !== '127.0.0.1') return callback(-3);
+        ses.setCertificateVerifyProc((e2, cb2) => {
+          if (e2.hostname !== '127.0.0.1') return cb2(-3);
+          secondCalls++;
+          cb2(-2);
+        });
+        // Calling the superseded proc's callback synchronously must not approve
+        // the connection under the replaced proc or abort before retry.
+        callback(0);
+      });
+
+      await expect(ses.fetch(serverUrl)).rejects.toThrow(/ERR_FAILED/);
+      await expect(ses.fetch(`${serverUrl}/after`)).rejects.toThrow(/ERR_FAILED/);
+      expect(secondCalls).toBe(1);
+    });
+
+    it('re-evaluates an in-flight WebSocket handshake when the verify proc is replaced', async () => {
+      const wss = new WebSocketServer({ server, perMessageDeflate: false });
+      defer(() => new Promise<void>((resolve) => wss.close(() => resolve())));
+
+      const ses = session.fromPartition(`${Math.random()}`);
+      defer(() => ses.closeAllConnections());
+
+      let firstCalled!: () => void;
+      const firstStarted = new Promise<void>((resolve) => {
+        firstCalled = resolve;
+      });
+      ses.setCertificateVerifyProc((e, callback) => {
+        if (e.hostname !== '127.0.0.1') return callback(-3);
+        // Deliberately leave this callback uncalled; replacing the proc must
+        // supersede it and re-evaluate the surviving wss:// handshake.
+        firstCalled();
+      });
+
+      const ws = new net.WebSocket(serverUrl.replace(/^https:/, 'wss:'), { session: ses });
+      defer(() => ws.close());
+      const opened = new Promise<void>((resolve, reject) => {
+        ws.addEventListener('open', () => resolve(), { once: true });
+        ws.addEventListener('error', () => reject(new Error('WebSocket handshake failed')), { once: true });
+      });
+
+      await firstStarted;
+
+      let secondCalls = 0;
+      ses.setCertificateVerifyProc((e, callback) => {
+        if (e.hostname !== '127.0.0.1') return callback(-3);
+        secondCalls++;
+        callback(0);
+      });
+
+      await opened;
+      expect(secondCalls).toBe(1);
     });
 
     it('does not cancel requests in other sessions', async () => {
