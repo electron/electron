@@ -148,10 +148,10 @@ index 45dd8175788e0b21825bfa1656704ebf59afc779..6750a353c6060f9a07ef9d63271850b2
  
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137cbda79652
+index 0000000000000000000000000000000000000000..c70fa85da8052330bf210a65f8bb67509c1702f9
 --- /dev/null
 +++ b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc
-@@ -0,0 +1,402 @@
+@@ -0,0 +1,509 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -162,6 +162,7 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +#include <link.h>
 +#include <sys/auxv.h>
 +#include <sys/mman.h>
++#include <sys/syscall.h>
 +
 +#include <cstddef>
 +#include <cstdint>
@@ -184,17 +185,40 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +// calls, no tables of pointers, no globals that may be reached through the
 +// GOT, and no calls to functions that do any of this, such as logging or
 +// out-of-line C++ library helpers. Compiler atomic builtins and direct traps
-+// keep this routine self-contained; calls to libc (getauxval, mprotect) are
-+// fine because the loader has already bound them (-z now).
++// keep this routine self-contained; getauxval() is fine because the loader has
++// already bound it (-z now), and mprotect is invoked via direct syscall so
++// LD_PRELOAD interposers cannot re-enter this routine.
++
++// clang::disable_sanitizer_instrumentation suppresses LLVM backend passes
++// (ASan/MSan/TSan/SanCov), while no_sanitize("all") suppresses Clang frontend
++// UBSan checks; both are needed together.
++#if __has_cpp_attribute(clang::disable_sanitizer_instrumentation)
++#define PA_HIDDEN_RELR_DISABLE_SAN_INSTR \
++  [[clang::disable_sanitizer_instrumentation]]
++#else
++#define PA_HIDDEN_RELR_DISABLE_SAN_INSTR
++#endif
++
++#if __has_cpp_attribute(clang::no_sanitize)
++#define PA_HIDDEN_RELR_NO_SANITIZE [[clang::no_sanitize("all")]]
++#elif __has_cpp_attribute(gnu::no_sanitize)
++#define PA_HIDDEN_RELR_NO_SANITIZE [[gnu::no_sanitize("all")]]
++#else
++#define PA_HIDDEN_RELR_NO_SANITIZE
++#endif
 +
 +#if __has_cpp_attribute(gnu::no_stack_protector)
 +#define PA_HIDDEN_RELR_NO_STACK_PROTECTOR [[gnu::no_stack_protector]]
++#elif __has_cpp_attribute(gnu::optimize)
++#define PA_HIDDEN_RELR_NO_STACK_PROTECTOR \
++  [[gnu::optimize("-fno-stack-protector")]]
 +#else
 +#define PA_HIDDEN_RELR_NO_STACK_PROTECTOR
 +#endif
 +
-+#define PA_HIDDEN_RELR_FUNC \
-+  PA_NOPROFILE PA_NO_SANITIZE("all") PA_HIDDEN_RELR_NO_STACK_PROTECTOR
++#define PA_HIDDEN_RELR_FUNC                                                \
++  PA_NOPROFILE PA_HIDDEN_RELR_DISABLE_SAN_INSTR PA_HIDDEN_RELR_NO_SANITIZE \
++      PA_HIDDEN_RELR_NO_STACK_PROTECTOR
 +
 +extern "C" {
 +// Defined by the linker. Declared hidden so that it is addressed relative to
@@ -221,17 +245,64 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +constexpr size_t kBitmapSpan = (8 * sizeof(uintptr_t) - 1) * sizeof(uintptr_t);
 +
 +// Non-zero sentinel in .tdata used to verify that our variant-II tls_block
-+// formula matches the linker's local-exec offset and the loader's static TLS
-+// copy for the main thread.
++// formula matches the linker's TLS layout and the loader's static TLS copy for
++// the main thread. Uses initial-exec (rather than local-exec) so that
++// liballocator_shim.a can still link into shared_library/loadable_module
++// targets: in PIE executables the linker relaxes initial-exec to local-exec
++// with zero relocations, and even unrelaxed R_X86_64_TPOFF64 stays in
++// .rela.dyn (applied by ld.so before this runs) without calling __tls_get_addr.
 +constexpr uintptr_t kTlsCanary = 0x504152454c52544cu;
-+__attribute__((tls_model(
-+    "local-exec"))) constinit thread_local uintptr_t g_tls_canary = kTlsCanary;
++__attribute__((
++    tls_model("initial-exec"))) constinit thread_local uintptr_t g_tls_canary =
++    kTlsCanary;
 +
 +// The loader-provided tables walked below are bounded by their headers, not by
 +// their types, so they are accessed by address.
 +template <typename T>
 +PA_HIDDEN_RELR_FUNC PA_ALWAYS_INLINE T& At(uintptr_t address) {
 +  return *reinterpret_cast<T*>(address);
++}
++
++// Reads/writes a relocation target word via __builtin_memcpy to avoid
++// unaligned-access UB (ELF RELR allows 2-byte-aligned even targets) and
++// strict-aliasing UB under -fstrict-aliasing. Compiles to a single mov on x64.
++PA_HIDDEN_RELR_FUNC PA_ALWAYS_INLINE uintptr_t ReadWord(uintptr_t address) {
++  uintptr_t value;
++  // SAFETY: Callers validate that [address, address + sizeof(value)) lies
++  // inside a mapped PT_LOAD, PT_GNU_RELRO, or PT_TLS range before calling.
++  PA_UNSAFE_BUFFERS(__builtin_memcpy(
++      &value, reinterpret_cast<const void*>(address), sizeof(value)));
++  return value;
++}
++
++PA_HIDDEN_RELR_FUNC PA_ALWAYS_INLINE void WriteWord(uintptr_t address,
++                                                    uintptr_t value) {
++  // SAFETY: Callers validate that [address, address + sizeof(value)) lies
++  // inside a writable PT_LOAD, unprotected PT_GNU_RELRO, or main-thread TLS
++  // range before calling.
++  PA_UNSAFE_BUFFERS(__builtin_memcpy(reinterpret_cast<void*>(address), &value,
++                                     sizeof(value)));
++}
++
++// Direct x86-64 mprotect syscall so LD_PRELOAD mprotect interposers cannot
++// re-enter PartitionAllocApplyHiddenRelr() while kHiddenRelrApplying is held.
++PA_HIDDEN_RELR_FUNC PA_ALWAYS_INLINE long SysMprotect(uintptr_t address,
++                                                      size_t length,
++                                                      unsigned long prot) {
++  long ret;
++  asm volatile("syscall"
++               : "=a"(ret)
++               : "a"(static_cast<long>(SYS_mprotect)), "D"(address),
++                 "S"(length), "d"(prot)
++               : "rcx", "r11", "memory");
++  return ret;
++}
++
++// Returns true if base + vaddr + size does not wrap around uintptr_t.
++PA_HIDDEN_RELR_FUNC PA_ALWAYS_INLINE bool CanAddBase(uintptr_t base,
++                                                     uintptr_t vaddr,
++                                                     size_t size) {
++  return vaddr <= UINTPTR_MAX - base && size <= UINTPTR_MAX - (base + vaddr);
 +}
 +
 +// Returns true if [addr, addr + len) fits inside [lo, lo + size) without
@@ -245,9 +316,11 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +}
 +
 +// Traps unless [vaddr, vaddr + sizeof(uintptr_t)) sits inside PT_GNU_RELRO or
-+// a writable PT_LOAD segment. RELR targets are sorted, so a single-entry cache
-+// avoids rescanning the program headers for almost every target.
++// a writable PT_LOAD segment (and base + that segment does not wrap). RELR
++// targets are sorted, so a single-entry cache avoids rescanning the program
++// headers for almost every target.
 +PA_HIDDEN_RELR_FUNC PA_ALWAYS_INLINE void EnsureValidRelrTarget(
++    uintptr_t base,
 +    uintptr_t phdr_addr,
 +    size_t phent,
 +    size_t phnum,
@@ -262,6 +335,7 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +    if ((phdr.p_type == PT_GNU_RELRO ||
 +         (phdr.p_type == PT_LOAD &&
 +          (phdr.p_flags & (PF_R | PF_W)) == (PF_R | PF_W))) &&
++        CanAddBase(base, phdr.p_vaddr, phdr.p_memsz) &&
 +        RangeContains(phdr.p_vaddr, phdr.p_memsz, vaddr, sizeof(uintptr_t))) {
 +      cached_lo = phdr.p_vaddr;
 +      cached_size = phdr.p_memsz;
@@ -276,7 +350,8 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +// writable PT_LOAD segments. This catches post-link ELF rewriters (such as
 +// patchelf) that move or clobber the relocation section without updating the
 +// hidden DT_RELR tag, turning silent corruption into an immediate crash.
-+PA_HIDDEN_RELR_FUNC void ValidateHiddenRelr(uintptr_t phdr_addr,
++PA_HIDDEN_RELR_FUNC void ValidateHiddenRelr(uintptr_t base,
++                                            uintptr_t phdr_addr,
 +                                            size_t phent,
 +                                            size_t phnum,
 +                                            uintptr_t relr,
@@ -287,9 +362,9 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +  bool has_next = false;
 +
 +  for (size_t offset = 0; offset < relr_size; offset += sizeof(uintptr_t)) {
-+    const uintptr_t entry = At<const uintptr_t>(relr + offset);
++    const uintptr_t entry = ReadWord(relr + offset);
 +    if ((entry & 1) == 0) {
-+      EnsureValidRelrTarget(phdr_addr, phent, phnum, entry, cached_lo,
++      EnsureValidRelrTarget(base, phdr_addr, phent, phnum, entry, cached_lo,
 +                            cached_size);
 +      next_vaddr = entry + sizeof(uintptr_t);
 +      has_next = true;
@@ -315,8 +390,8 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +            if (bit_off > UINTPTR_MAX - next_vaddr) {
 +              __builtin_trap();
 +            }
-+            EnsureValidRelrTarget(phdr_addr, phent, phnum, next_vaddr + bit_off,
-+                                  cached_lo, cached_size);
++            EnsureValidRelrTarget(base, phdr_addr, phent, phnum,
++                                  next_vaddr + bit_off, cached_lo, cached_size);
 +          }
 +        }
 +      }
@@ -334,8 +409,8 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +                                                       uintptr_t tls_template,
 +                                                       size_t tls_template_size,
 +                                                       uintptr_t tls_block) {
-+  const uintptr_t unrelocated = At<uintptr_t>(address);
-+  At<uintptr_t>(address) = unrelocated + base;
++  const uintptr_t unrelocated = ReadWord(address);
++  WriteWord(address, unrelocated + base);
 +  if (RangeContains(tls_template, tls_template_size, address,
 +                    sizeof(uintptr_t))) {
 +    // The loader copies the TLS template into the main thread's TLS block
@@ -343,15 +418,14 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +    // the copy holds the unrelocated value too. (Spawning a second thread via
 +    // pthread_create allocates on the main thread first, so the main thread
 +    // runs this before any worker thread exists.)
-+    uintptr_t& copy = At<uintptr_t>(tls_block + (address - tls_template));
-+    if (copy == unrelocated) {
-+      copy = unrelocated + base;
++    const uintptr_t copy_addr = tls_block + (address - tls_template);
++    if (ReadWord(copy_addr) == unrelocated) {
++      WriteWord(copy_addr, unrelocated + base);
 +    }
 +  }
 +}
 +
 +PA_HIDDEN_RELR_FUNC void ApplyHiddenRelr() {
-+  const uintptr_t base = reinterpret_cast<uintptr_t>(&__ehdr_start);
 +  const uintptr_t phdr_addr = getauxval(AT_PHDR);
 +  const size_t phent = getauxval(AT_PHENT);
 +  const size_t phnum = getauxval(AT_PHNUM);
@@ -359,33 +433,66 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +    __builtin_trap();
 +  }
 +
-+  // Locate the dynamic section through PT_DYNAMIC rather than _DYNAMIC so that
-+  // post-link rewriters (e.g. patchelf --add-needed) that move .dynamic and
-+  // clobber the old copy still work.
-+  uintptr_t dynamic_addr = 0;
++  // Locate the main executable's load bias and PT_DYNAMIC via AT_PHDR rather
++  // than assuming base == &__ehdr_start or _DYNAMIC, so this handles PIE
++  // (ET_DYN), non-PIE (ET_EXEC), shared libraries linking liballocator_shim.a,
++  // and post-link rewriters (e.g. patchelf --add-needed) that move .dynamic
++  // or PT_PHDR.
++  bool has_pt_phdr = false;
++  uintptr_t pt_phdr_vaddr = 0;
++  bool has_ehdr_load = false;
++  uintptr_t ehdr_vaddr = 0;
++  uintptr_t dynamic_vaddr = 0;
 +  size_t dynamic_size = 0;
 +  for (size_t i = 0; i < phnum; ++i) {
 +    const auto& phdr = At<const ElfW(Phdr)>(phdr_addr + i * phent);
-+    if (phdr.p_type == PT_DYNAMIC) {
-+      if (phdr.p_filesz > UINTPTR_MAX - phdr.p_vaddr ||
-+          phdr.p_memsz > UINTPTR_MAX - phdr.p_vaddr) {
-+        __builtin_trap();
-+      }
-+      dynamic_addr = base + phdr.p_vaddr;
++    if (phdr.p_type == PT_PHDR) {
++      has_pt_phdr = true;
++      pt_phdr_vaddr = phdr.p_vaddr;
++    } else if (phdr.p_type == PT_LOAD && phdr.p_offset == 0 && !has_ehdr_load) {
++      has_ehdr_load = true;
++      ehdr_vaddr = phdr.p_vaddr;
++    } else if (phdr.p_type == PT_DYNAMIC) {
++      dynamic_vaddr = phdr.p_vaddr;
 +      dynamic_size =
 +          phdr.p_filesz < phdr.p_memsz ? phdr.p_filesz : phdr.p_memsz;
-+      break;
 +    }
 +  }
++
++  const uintptr_t ehdr_addr = reinterpret_cast<uintptr_t>(&__ehdr_start);
++  uintptr_t base = 0;
++  if (has_pt_phdr) {
++    if (phdr_addr < pt_phdr_vaddr) {
++      __builtin_trap();
++    }
++    base = phdr_addr - pt_phdr_vaddr;
++    if (!has_ehdr_load || ehdr_vaddr > UINTPTR_MAX - base ||
++        ehdr_addr != base + ehdr_vaddr) {
++      // Linked into a shared library rather than the main executable.
++      return;
++    }
++  } else {
++    if (!has_ehdr_load || ehdr_addr < ehdr_vaddr ||
++        __ehdr_start.e_phoff > UINTPTR_MAX - ehdr_addr ||
++        ehdr_addr + __ehdr_start.e_phoff != phdr_addr) {
++      return;
++    }
++    base = ehdr_addr - ehdr_vaddr;
++  }
++
 +  if (!dynamic_size) {
 +    return;
 +  }
++  if (!CanAddBase(base, dynamic_vaddr, dynamic_size)) {
++    __builtin_trap();
++  }
++  const uintptr_t dynamic_addr = base + dynamic_vaddr;
 +
 +  bool has_relr = false;
 +  bool has_relr_size = false;
 +  uintptr_t relr_vaddr = 0;
 +  size_t relr_size = 0;
-+  for (size_t offset = 0; offset + sizeof(ElfW(Dyn)) <= dynamic_size;
++  for (size_t offset = 0; dynamic_size - offset >= sizeof(ElfW(Dyn));
 +       offset += sizeof(ElfW(Dyn))) {
 +    const auto& dyn = At<const ElfW(Dyn)>(dynamic_addr + offset);
 +    if (dyn.d_tag == DT_NULL) {
@@ -426,12 +533,13 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +  for (size_t i = 0; i < phnum; ++i) {
 +    const auto& phdr = At<const ElfW(Phdr)>(phdr_addr + i * phent);
 +    if (phdr.p_type == PT_LOAD && (phdr.p_flags & (PF_R | PF_W)) == PF_R &&
++        CanAddBase(base, phdr.p_vaddr, phdr.p_filesz) &&
 +        RangeContains(phdr.p_vaddr, phdr.p_filesz, relr_vaddr, relr_size)) {
 +      relr_in_ro_load = true;
 +    } else if (phdr.p_type == PT_GNU_RELRO) {
 +      // The range that the loader made read-only after relocating, as in
 +      // glibc's _dl_protect_relro(). A partial last page stays writable.
-+      if (phdr.p_memsz > UINTPTR_MAX - phdr.p_vaddr) {
++      if (!CanAddBase(base, phdr.p_vaddr, phdr.p_memsz)) {
 +        __builtin_trap();
 +      }
 +      relro_start = (base + phdr.p_vaddr) & ~(page_size - 1);
@@ -442,7 +550,7 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +      // offset modulo p_align (see glibc's _dl_determine_tlsoffset()).
 +      const uintptr_t align = phdr.p_align ? phdr.p_align : 1;
 +      if ((align & (align - 1)) != 0 || phdr.p_filesz > phdr.p_memsz ||
-+          phdr.p_filesz > UINTPTR_MAX - phdr.p_vaddr) {
++          !CanAddBase(base, phdr.p_vaddr, phdr.p_filesz)) {
 +        __builtin_trap();
 +      }
 +      const uintptr_t tp =
@@ -461,28 +569,27 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +  }
 +
 +  // Verify that our variant-II tls_block formula agrees with the linker's
-+  // local-exec address for g_tls_canary and with the loader's main-thread TLS
-+  // copy, trapping if a future glibc changes its static TLS layout.
++  // TLS address for g_tls_canary and with the loader's main-thread TLS copy,
++  // trapping if a future glibc changes its static TLS layout.
 +  const uintptr_t canary_addr = reinterpret_cast<uintptr_t>(&g_tls_canary);
 +  if (tls_template == 0 ||
 +      !RangeContains(tls_block, tls_template_size, canary_addr,
 +                     sizeof(kTlsCanary)) ||
-+      At<const uintptr_t>(tls_template + (canary_addr - tls_block)) !=
-+          kTlsCanary ||
++      ReadWord(tls_template + (canary_addr - tls_block)) != kTlsCanary ||
 +      At<const volatile uintptr_t>(canary_addr) != kTlsCanary) {
 +    __builtin_trap();
 +  }
 +
 +  const uintptr_t relr = base + relr_vaddr;
-+  ValidateHiddenRelr(phdr_addr, phent, phnum, relr, relr_size);
++  ValidateHiddenRelr(base, phdr_addr, phent, phnum, relr, relr_size);
 +
-+  // Note: this mprotect() fails with EPERM (trapping on startup) if ld.so
-+  // sealed PT_GNU_RELRO with mseal(). glibc kept RELRO sealing opt-in (Mozilla
-+  // bug 1903958), so this only trips if a distro enables sealing by default
-+  // while glibc < 2.36 compatibility still requires hidden RELR.
++  // Note: this mprotect syscall fails with -EPERM (trapping on startup) if
++  // ld.so sealed PT_GNU_RELRO with mseal(). glibc kept RELRO sealing opt-in
++  // (Mozilla bug 1903958), so this only trips if a distro enables sealing by
++  // default while glibc < 2.36 compatibility still requires hidden RELR.
 +  if (relro_end > relro_start &&
-+      mprotect(reinterpret_cast<void*>(relro_start), relro_end - relro_start,
-+               PROT_READ | PROT_WRITE) != 0) {
++      SysMprotect(relro_start, relro_end - relro_start,
++                  PROT_READ | PROT_WRITE) != 0) {
 +    __builtin_trap();
 +  }
 +
@@ -491,7 +598,7 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +  // 8 * sizeof(uintptr_t) - 1 words after the last ones covered.
 +  uintptr_t next = 0;
 +  for (size_t offset = 0; offset < relr_size; offset += sizeof(uintptr_t)) {
-+    const uintptr_t entry = At<const uintptr_t>(relr + offset);
++    const uintptr_t entry = ReadWord(relr + offset);
 +    if ((entry & 1) == 0) {
 +      RelocateWord(base + entry, base, tls_template, tls_template_size,
 +                   tls_block);
@@ -499,7 +606,7 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +    } else {
 +      uintptr_t bits = entry >> 1;
 +      const bool overlaps_tls =
-+          tls_template_size != 0 && next < tls_template + tls_template_size &&
++          next < tls_template + tls_template_size &&
 +          (next >= tls_template || tls_template - next < kBitmapSpan);
 +      if (overlaps_tls) [[unlikely]] {
 +        while (bits != 0) {
@@ -515,7 +622,7 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +              next +
 +              static_cast<size_t>(__builtin_ctzll(bits)) * sizeof(uintptr_t);
 +          bits &= bits - 1;
-+          At<uintptr_t>(word) += base;
++          WriteWord(word, ReadWord(word) + base);
 +        }
 +      }
 +      next += kBitmapSpan;
@@ -523,16 +630,16 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +  }
 +
 +  if (relro_end > relro_start &&
-+      mprotect(reinterpret_cast<void*>(relro_start), relro_end - relro_start,
-+               PROT_READ) != 0) {
++      SysMprotect(relro_start, relro_end - relro_start, PROT_READ) != 0) {
 +    __builtin_trap();
 +  }
 +}
 +
 +}  // namespace
 +
-+extern "C" PA_HIDDEN_RELR_FUNC PA_NOINLINE void
-+PartitionAllocApplyHiddenRelr() {
++extern "C" PA_HIDDEN_RELR_PRESERVE_MOST PA_HIDDEN_RELR_COLD PA_HIDDEN_RELR_FUNC
++    PA_NOINLINE void
++    PartitionAllocApplyHiddenRelr() {
 +  using allocator_shim::internal::g_hidden_relr_state;
 +  using allocator_shim::internal::kHiddenRelrApplied;
 +  using allocator_shim::internal::kHiddenRelrApplying;
@@ -556,10 +663,10 @@ index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137c
 +}
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.h b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..d68e01f1e3d949baadfcca89cb1ad8c1a7fb1ba6
+index 0000000000000000000000000000000000000000..ca586fd75c52f963a22fed1b1e33050578375b4d
 --- /dev/null
 +++ b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.h
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,101 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -569,6 +676,7 @@ index 0000000000000000000000000000000000000000..d68e01f1e3d949baadfcca89cb1ad8c1
 +
 +#include "partition_alloc/buildflags.h"
 +#include "partition_alloc/partition_alloc_base/compiler_specific.h"
++#include "partition_alloc/partition_alloc_public_constants.h"
 +
 +#if PA_BUILDFLAG(SHIM_SUPPORTS_HIDDEN_RELR)
 +
@@ -603,19 +711,34 @@ index 0000000000000000000000000000000000000000..d68e01f1e3d949baadfcca89cb1ad8c1
 +// PartitionAllocApplyHiddenRelr() is a no-op in executables without hidden
 +// RELR relocations, and after its first call.
 +
-+extern "C" __attribute__((visibility("hidden"))) void
-+PartitionAllocApplyHiddenRelr();
++#if __has_cpp_attribute(clang::preserve_most)
++#define PA_HIDDEN_RELR_PRESERVE_MOST [[clang::preserve_most]]
++#else
++#define PA_HIDDEN_RELR_PRESERVE_MOST
++#endif
++
++#if __has_cpp_attribute(gnu::cold)
++#define PA_HIDDEN_RELR_COLD [[gnu::cold]]
++#else
++#define PA_HIDDEN_RELR_COLD
++#endif
++
++extern "C" PA_HIDDEN_RELR_PRESERVE_MOST PA_HIDDEN_RELR_COLD
++    __attribute__((visibility("hidden"))) void
++    PartitionAllocApplyHiddenRelr();
 +
 +namespace allocator_shim::internal {
 +
-+// Padded to a full 64-byte cache line so writes to neighboring .bss globals
-+// cannot cause false sharing on every allocation. Hidden so it is addressed
++// Padded to a full cache line so writes to neighboring .bss globals cannot
++// cause false sharing on every allocation. Hidden so it is addressed
 +// PC-relatively rather than through the GOT, which is not relocated yet when
 +// this is first read.
-+struct alignas(64) HiddenRelrState {
++struct alignas(partition_alloc::internal::kPartitionCachelineSize)
++    HiddenRelrState {
 +  uint8_t state;
 +};
-+static_assert(sizeof(HiddenRelrState) == 64);
++static_assert(sizeof(HiddenRelrState) ==
++              partition_alloc::internal::kPartitionCachelineSize);
 +
 +constexpr uint8_t kHiddenRelrPending = 0;
 +constexpr uint8_t kHiddenRelrApplying = 1;
@@ -624,7 +747,8 @@ index 0000000000000000000000000000000000000000..d68e01f1e3d949baadfcca89cb1ad8c1
 +extern
 +    __attribute__((visibility("hidden"))) HiddenRelrState g_hidden_relr_state;
 +
-+PA_ALWAYS_INLINE void EnsureHiddenRelrApplied() {
++PA_NOPROFILE PA_ALWAYS_INLINE __attribute__((visibility("hidden"))) void
++EnsureHiddenRelrApplied() {
 +  if (__atomic_load_n(&g_hidden_relr_state.state, __ATOMIC_ACQUIRE) !=
 +      kHiddenRelrApplied) [[unlikely]] {
 +    PartitionAllocApplyHiddenRelr();
@@ -663,10 +787,10 @@ index 88dad6c5f277dc6314a04005864424f0b686bbe5..6a1db86192ad999a02db38ddc0f37b41
              "build/toolchain/wrapper_utils.py",
          ],
 diff --git a/build/toolchain/gcc_link_wrapper.py b/build/toolchain/gcc_link_wrapper.py
-index 339ec5595c5a59ea72f357a1d459d47c9278930c..b6ce1495b172674fa378b5582b3b464495e6b28b 100755
+index 339ec5595c5a59ea72f357a1d459d47c9278930c..cedd5f3ac50d6e4f8c0ed07780678fad426a44e5 100755
 --- a/build/toolchain/gcc_link_wrapper.py
 +++ b/build/toolchain/gcc_link_wrapper.py
-@@ -61,6 +61,12 @@ def main():
+@@ -61,6 +61,14 @@ def main():
      parser.add_argument('command', nargs='+', help='Linking command')
      args = parser.parse_args()
  
@@ -674,12 +798,14 @@ index 339ec5595c5a59ea72f357a1d459d47c9278930c..b6ce1495b172674fa378b5582b3b4644
 +    # gcc_solink_wrapper.py does.
 +    hide_relr_from_loader = '--hide-relr-from-loader' in args.command
 +    if hide_relr_from_loader:
-+        args.command.remove('--hide-relr-from-loader')
++        args.command = [
++            arg for arg in args.command if arg != '--hide-relr-from-loader'
++        ]
 +
      # Work-around for gold being slow-by-default. http://crbug.com/632230
      fast_env = dict(os.environ)
      fast_env['LC_ALL'] = 'C'
-@@ -70,6 +76,17 @@ def main():
+@@ -70,6 +78,21 @@ def main():
      if result != 0:
          return result
  
@@ -691,7 +817,11 @@ index 339ec5595c5a59ea72f357a1d459d47c9278930c..b6ce1495b172674fa378b5582b3b4644
 +            hide_relr.HideRelrFromLoader(linked)
 +        except BaseException:
 +            # Don't leave behind a binary that would look up to date.
-+            os.unlink(linked)
++            if linked:
++                try:
++                    os.unlink(linked)
++                except OSError:
++                    pass
 +            raise
 +
      # Finally, strip the linked executable (if desired).
@@ -699,10 +829,10 @@ index 339ec5595c5a59ea72f357a1d459d47c9278930c..b6ce1495b172674fa378b5582b3b4644
          result = subprocess.call(
 diff --git a/build/toolchain/hide_relr.py b/build/toolchain/hide_relr.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a707afe5baf56f91895e43916ffe2652be0e428b
+index 0000000000000000000000000000000000000000..f8139c091cbc0cad4beb2dc762dd86174f5ceec5
 --- /dev/null
 +++ b/build/toolchain/hide_relr.py
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,453 @@
 +# Copyright 2026 The Chromium Authors
 +# Use of this source code is governed by a BSD-style license that can be
 +# found in the LICENSE file.
@@ -732,14 +862,19 @@ index 0000000000000000000000000000000000000000..a707afe5baf56f91895e43916ffe2652
 +_DT_VERNEEDNUM = 0x6FFFFFFF
 +_DF_BIND_NOW = 0x8
 +_DF_1_NOW = 0x1
++_VER_FLG_WEAK = 0x2
 +_PT_LOAD = 1
 +_PT_DYNAMIC = 2
++_PT_INTERP = 3
 +_PT_TLS = 7
 +_PT_GNU_RELRO = 0x6474E552
++_PF_R = 0x4
 +_PF_W = 0x2
 +_SHT_PROGBITS = 1
 +_SHT_SYMTAB = 2
++_SHT_NOBITS = 8
 +_SHT_RELR = 19
++_SHF_ALLOC = 0x2
 +_EM_X86_64 = 62
 +_R_X86_64_IRELATIVE = 37
 +
@@ -751,11 +886,9 @@ index 0000000000000000000000000000000000000000..a707afe5baf56f91895e43916ffe2652
 +_APPLY_SYMBOL = 'PartitionAllocApplyHiddenRelr'
 +
 +
-+def _VerifyInitCallsApply(elf, path, shdrs, dt_init):
-+    """Fails unless .symtab defines PartitionAllocApplyHiddenRelr and the
-+    .init section at DT_INIT contains a direct call to it."""
-+    needle = _APPLY_SYMBOL.encode() + b'\0'
-+    apply_addr = None
++def _FindDefinedSymbol(elf, shdrs, symbol_name):
++    """Returns st_value for a defined symbol in .symtab, or None."""
++    needle = symbol_name.encode() + b'\0'
 +    for _, sh_type, _, _, sh_offset, sh_size, sh_link, _, _, _ in shdrs:
 +        if sh_type != _SHT_SYMTAB:
 +            continue
@@ -780,14 +913,16 @@ index 0000000000000000000000000000000000000000..a707afe5baf56f91895e43916ffe2652
 +                            '<IBBHQQ', elf, spos
 +                        )
 +                        if st_shndx != 0:
-+                            apply_addr = st_value
-+                            break
++                            return st_value
 +                    spos += 24 - rem
-+                if apply_addr is not None:
-+                    break
 +            pos += 1
-+        if apply_addr is not None:
-+            break
++    return None
++
++
++def _VerifyInitCallsApply(elf, path, shdrs, dt_init):
++    """Fails unless .symtab defines PartitionAllocApplyHiddenRelr and the
++    .init section at DT_INIT contains a direct call to it."""
++    apply_addr = _FindDefinedSymbol(elf, shdrs, _APPLY_SYMBOL)
 +    if apply_addr is None:
 +        raise ValueError(
 +            f'{path}: {_APPLY_SYMBOL} is not defined in .symtab; '
@@ -796,22 +931,34 @@ index 0000000000000000000000000000000000000000..a707afe5baf56f91895e43916ffe2652
 +
 +    init_shdr = None
 +    for shdr in shdrs:
-+        sh_addr, sh_offset, sh_size = shdr[3], shdr[4], shdr[5]
-+        if sh_size and sh_addr <= dt_init < sh_addr + sh_size:
++        sh_type, sh_flags, sh_addr, sh_offset, sh_size = (
++            shdr[1],
++            shdr[2],
++            shdr[3],
++            shdr[4],
++            shdr[5],
++        )
++        if (
++            (sh_flags & _SHF_ALLOC)
++            and sh_type != _SHT_NOBITS
++            and sh_size
++            and sh_addr <= dt_init < sh_addr + sh_size
++        ):
 +            init_shdr = shdr
 +            break
 +    if init_shdr is None:
 +        raise ValueError(
-+            f'{path}: DT_INIT ({dt_init:#x}) is not in any section'
++            f'{path}: DT_INIT ({dt_init:#x}) is not in any allocated section'
 +        )
 +
 +    sh_addr, sh_offset, sh_size = init_shdr[3], init_shdr[4], init_shdr[5]
-+    init_bytes = elf[sh_offset : sh_offset + sh_size]
++    start_in_sec = dt_init - sh_addr
++    init_bytes = elf[sh_offset + start_in_sec : sh_offset + sh_size]
 +    # Look for an x86-64 direct near call (0xe8 rel32) targeting apply_addr.
 +    for i in range(len(init_bytes) - 4):
 +        if init_bytes[i] == 0xE8:
 +            (rel32,) = struct.unpack_from('<i', init_bytes, i + 1)
-+            if (sh_addr + i + 5 + rel32) & 0xFFFFFFFFFFFFFFFF == apply_addr:
++            if (dt_init + i + 5 + rel32) & 0xFFFFFFFFFFFFFFFF == apply_addr:
 +                return
 +    raise ValueError(
 +        f'{path}: DT_INIT ({dt_init:#x}) does not call {_APPLY_SYMBOL} '
@@ -822,6 +969,18 @@ index 0000000000000000000000000000000000000000..a707afe5baf56f91895e43916ffe2652
 +def _VerifyRelrTargets(elf, path, relr_off, relr_size, writable_ranges):
 +    """Fails if any decoded RELR relocation targets an address outside
 +    PT_GNU_RELRO and writable PT_LOAD segments."""
++    def InWritable(lo_addr, hi_addr):
++        return any(
++            lo <= lo_addr and hi_addr <= hi for lo, hi in writable_ranges
++        )
++
++    def CheckTarget(addr):
++        if not InWritable(addr, addr + 8):
++            raise ValueError(
++                f'{path}: RELR target {addr:#x} is outside PT_GNU_RELRO and '
++                'writable PT_LOAD segments'
++            )
++
 +    next_addr = 0
 +    has_next = False
 +    with memoryview(elf) as mv:
@@ -829,14 +988,7 @@ index 0000000000000000000000000000000000000000..a707afe5baf56f91895e43916ffe2652
 +            '<Q', mv[relr_off : relr_off + relr_size]
 +        ):
 +            if (entry & 1) == 0:
-+                if not any(
-+                    lo <= entry and entry + 8 <= hi
-+                    for lo, hi in writable_ranges
-+                ):
-+                    raise ValueError(
-+                        f'{path}: RELR target {entry:#x} is outside '
-+                        'PT_GNU_RELRO and writable PT_LOAD segments'
-+                    )
++                CheckTarget(entry)
 +                next_addr = entry + 8
 +                has_next = True
 +            else:
@@ -849,24 +1001,72 @@ index 0000000000000000000000000000000000000000..a707afe5baf56f91895e43916ffe2652
 +                if bits:
 +                    lo_addr = next_addr + ((bits & -bits).bit_length() - 1) * 8
 +                    hi_addr = next_addr + bits.bit_length() * 8
-+                    if not any(
-+                        lo <= lo_addr and hi_addr <= hi
-+                        for lo, hi in writable_ranges
-+                    ):
++                    if not InWritable(lo_addr, hi_addr):
 +                        while bits:
 +                            lsb = bits & -bits
-+                            addr = next_addr + (lsb.bit_length() - 1) * 8
-+                            if not any(
-+                                lo <= addr and addr + 8 <= hi
-+                                for lo, hi in writable_ranges
-+                            ):
-+                                raise ValueError(
-+                                    f'{path}: RELR target {addr:#x} is '
-+                                    'outside PT_GNU_RELRO and writable '
-+                                    'PT_LOAD segments'
-+                                )
++                            CheckTarget(next_addr + (lsb.bit_length() - 1) * 8)
 +                            bits ^= lsb
 +                next_addr += 63 * 8
++
++
++def _PlanVerneedUnlinks(elf, path, verneed_off, verneed_num, read_string):
++    """Validates DT_VERNEED and returns (unlinks, glibc_minor).
++
++    Each unlink entry is (cnt_off, new_cnt, link_off, new_link) to remove
++    GLIBC_ABI_DT_RELR without duplicating another entry's vna_other index.
++    """
++    glibc_minor = 0
++    unlinks = []
++    verneed = verneed_off
++    for _ in range(verneed_num):
++        _, vn_cnt, vn_file, vn_aux, vn_next = struct.unpack_from(
++            '<HHIII', elf, verneed
++        )
++        vernaux = verneed + vn_aux
++        prev_vernaux = None
++        prev_vna_next = 0
++        relr_patch = None
++        other_count = 0
++        for _ in range(vn_cnt):
++            # vna_hash, vna_flags, vna_other, vna_name, vna_next.
++            _, vna_flags, _, vna_name, vna_next = struct.unpack_from(
++                '<IHHII', elf, vernaux
++            )
++            name = read_string(vna_name)
++            if name == 'GLIBC_ABI_DT_RELR':
++                if prev_vernaux is None:
++                    relr_patch = (
++                        verneed + 2,
++                        vn_cnt - 1,
++                        verneed + 8,
++                        vn_aux + vna_next,
++                    )
++                else:
++                    new_next = (prev_vna_next + vna_next) if vna_next else 0
++                    relr_patch = (
++                        verneed + 2,
++                        vn_cnt - 1,
++                        prev_vernaux + 12,
++                        new_next,
++                    )
++            else:
++                other_count += 1
++                if (vna_flags & _VER_FLG_WEAK) == 0:
++                    match = re.match(r'GLIBC_2\.(\d+)', name)
++                    if match:
++                        glibc_minor = max(glibc_minor, int(match[1]))
++            prev_vernaux = vernaux
++            prev_vna_next = vna_next
++            vernaux += vna_next
++        if relr_patch is not None:
++            if other_count == 0:
++                raise ValueError(
++                    f'{path}: GLIBC_ABI_DT_RELR is the only version needed '
++                    f'from {read_string(vn_file)}'
++                )
++            unlinks.append(relr_patch)
++        verneed += vn_next
++    return unlinks, glibc_minor
 +
 +
 +def HideRelrFromLoader(path):
@@ -876,9 +1076,8 @@ index 0000000000000000000000000000000000000000..a707afe5baf56f91895e43916ffe2652
 +    records a GLIBC_ABI_DT_RELR version requirement, so glibc < 2.36 refuses
 +    to load the result. Like Firefox's relrhack, this hides DT_RELR,
 +    DT_RELRSZ and DT_RELRENT from the loader by setting a bit in their tags,
-+    and replaces the GLIBC_ABI_DT_RELR requirement with a copy of another
-+    libc.so.6 requirement. (glibc >= 2.36 also refuses visible DT_RELR tags
-+    without that requirement.)
++    and unlinks the GLIBC_ABI_DT_RELR requirement from DT_VERNEED. (glibc >=
++    2.36 also refuses visible DT_RELR tags without that requirement.)
 +
 +    The executable then has to apply the relocations itself, which the
 +    allocator shim does; see //base/allocator/partition_allocator/src/
@@ -924,23 +1123,44 @@ index 0000000000000000000000000000000000000000..a707afe5baf56f91895e43916ffe2652
 +            else []
 +        )
 +
-+        def FileOffset(vaddr):
++        def FileOffset(vaddr, size=1):
 +            for p_type, _, p_offset, p_vaddr, _, p_filesz, _, _ in phdrs:
-+                if p_type == _PT_LOAD and p_vaddr <= vaddr < p_vaddr + p_filesz:
-+                    return vaddr - p_vaddr + p_offset
-+            raise ValueError(f'{path}: address {vaddr:#x} is not in the file')
++                if (
++                    p_type == _PT_LOAD
++                    and p_vaddr <= vaddr
++                    and vaddr + size <= p_vaddr + p_filesz
++                ):
++                    off = vaddr - p_vaddr + p_offset
++                    if off + size > len(elf):
++                        raise ValueError(
++                            f'{path}: range [{vaddr:#x}, {vaddr + size:#x}) '
++                            'extends past EOF'
++                        )
++                    return off
++            raise ValueError(
++                f'{path}: range [{vaddr:#x}, {vaddr + size:#x}) is not in the '
++                'file'
++            )
 +
++        if not any(p[0] == _PT_INTERP for p in phdrs):
++            raise ValueError(
++                f'{path}: missing PT_INTERP (shared libraries are not '
++                'supported by --hide-relr-from-loader)'
++            )
 +        if not any(p[0] == _PT_GNU_RELRO for p in phdrs):
 +            raise ValueError(f'{path}: missing PT_GNU_RELRO')
 +
++        ro_load_ranges = []
 +        writable_ranges = []
-+        for p_type, p_flags, _, p_vaddr, _, _, p_memsz, p_align in phdrs:
++        for p_type, p_flags, _, p_vaddr, _, p_filesz, p_memsz, p_align in phdrs:
 +            if p_type == _PT_TLS and p_align and (p_align & (p_align - 1)) != 0:
 +                raise ValueError(
 +                    f'{path}: PT_TLS p_align ({p_align:#x}) is not a power of 2'
 +                )
++            if p_type == _PT_LOAD and (p_flags & (_PF_R | _PF_W)) == _PF_R:
++                ro_load_ranges.append((p_vaddr, p_vaddr + p_filesz))
 +            if p_type == _PT_GNU_RELRO or (
-+                p_type == _PT_LOAD and (p_flags & _PF_W)
++                p_type == _PT_LOAD and (p_flags & (_PF_R | _PF_W)) == (_PF_R | _PF_W)
 +            ):
 +                writable_ranges.append((p_vaddr, p_vaddr + p_memsz))
 +
@@ -978,8 +1198,9 @@ index 0000000000000000000000000000000000000000..a707afe5baf56f91895e43916ffe2652
 +            )
 +        for table, size in ((_DT_RELA, _DT_RELASZ), (_DT_JMPREL, _DT_PLTRELSZ)):
 +            if table in dynamic:
-+                start = FileOffset(dynamic[table][1])
-+                end = start + dynamic[size][1]
++                table_size = dynamic[size][1]
++                start = FileOffset(dynamic[table][1], table_size)
++                end = start + table_size
 +                for r_offset, r_info, r_addend in struct.iter_unpack(
 +                    '<QQq', elf[start:end]
 +                ):
@@ -992,70 +1213,73 @@ index 0000000000000000000000000000000000000000..a707afe5baf56f91895e43916ffe2652
 +                            'shim_supports_hidden_relr=false to bisect)'
 +                        )
 +
++        relr_vaddr = dynamic[_DT_RELR][1]
++        relr_size = dynamic[_DT_RELRSZ][1]
++        if relr_size == 0 or (relr_vaddr % 8) != 0 or (relr_size % 8) != 0:
++            raise ValueError(
++                f'{path}: invalid DT_RELR range [{relr_vaddr:#x}, '
++                f'+{relr_size:#x})'
++            )
++        if _DT_RELRENT in dynamic and dynamic[_DT_RELRENT][1] != 8:
++            raise ValueError(
++                f'{path}: unexpected DT_RELRENT {dynamic[_DT_RELRENT][1]} '
++                '(expected 8)'
++            )
++        if not any(
++            lo <= relr_vaddr and relr_vaddr + relr_size <= hi
++            for lo, hi in ro_load_ranges
++        ):
++            raise ValueError(
++                f'{path}: DT_RELR [{relr_vaddr:#x}, +{relr_size:#x}) is not '
++                'inside a readable non-writable PT_LOAD segment'
++            )
++        relr_off = FileOffset(relr_vaddr, relr_size)
 +        _VerifyInitCallsApply(elf, path, shdrs, dynamic[_DT_INIT][1])
-+        _VerifyRelrTargets(
-+            elf,
-+            path,
-+            FileOffset(dynamic[_DT_RELR][1]),
-+            dynamic[_DT_RELRSZ][1],
-+            writable_ranges,
-+        )
-+
-+        for tag in (_DT_RELR, _DT_RELRSZ, _DT_RELRENT):
-+            if tag in dynamic:
-+                struct.pack_into(
-+                    '<q', elf, dynamic[tag][0], tag | _HIDDEN_TAG_BIT
-+                )
++        _VerifyRelrTargets(elf, path, relr_off, relr_size, writable_ranges)
 +
 +        strtab = FileOffset(dynamic[_DT_STRTAB][1])
 +
 +        def String(index):
 +            start = strtab + index
-+            return elf[start : elf.find(b'\0', start)].decode()
-+
-+        glibc_minor = 0
-+        replaced_relr_verneed = False
-+        if _DT_VERNEED in dynamic:
-+            verneed = FileOffset(dynamic[_DT_VERNEED][1])
-+            for _ in range(dynamic[_DT_VERNEEDNUM][1]):
-+                _, vn_cnt, vn_file, vn_aux, vn_next = struct.unpack_from(
-+                    '<HHIII', elf, verneed
++            end = elf.find(b'\0', start)
++            if end == -1:
++                raise ValueError(
++                    f'{path}: unterminated string at .dynstr offset {index:#x}'
 +                )
-+                vernaux = verneed + vn_aux
-+                relr_vernaux = None
-+                other_vernaux = None
-+                for _ in range(vn_cnt):
-+                    # vna_hash, vna_flags, vna_other, vna_name, vna_next.
-+                    entry = struct.unpack_from('<IHHII', elf, vernaux)
-+                    name = String(entry[3])
-+                    if name == 'GLIBC_ABI_DT_RELR':
-+                        relr_vernaux = vernaux
-+                    else:
-+                        other_vernaux = entry
-+                        match = re.match(r'GLIBC_2\.(\d+)', name)
-+                        if match:
-+                            glibc_minor = max(glibc_minor, int(match[1]))
-+                    vernaux += entry[4]
-+                if relr_vernaux is not None:
-+                    if other_vernaux is None:
-+                        raise ValueError(
-+                            f'{path}: GLIBC_ABI_DT_RELR is the '
-+                            f'only version needed from '
-+                            f'{String(vn_file)}'
-+                        )
-+                    # Keep vna_next, so that the list stays intact.
-+                    struct.pack_into(
-+                        '<IHHI', elf, relr_vernaux, *other_vernaux[:4]
-+                    )
-+                    replaced_relr_verneed = True
-+                verneed += vn_next
-+        if not replaced_relr_verneed:
++            return elf[start:end].decode()
++
++        if _DT_VERNEED not in dynamic or _DT_VERNEEDNUM not in dynamic:
++            raise ValueError(
++                f'{path}: expected GLIBC_ABI_DT_RELR version requirement in '
++                'DT_VERNEED'
++            )
++        verneed_unlinks, glibc_minor = _PlanVerneedUnlinks(
++            elf,
++            path,
++            FileOffset(dynamic[_DT_VERNEED][1]),
++            dynamic[_DT_VERNEEDNUM][1],
++            String,
++        )
++        if not verneed_unlinks:
 +            raise ValueError(
 +                f'{path}: expected GLIBC_ABI_DT_RELR version requirement in '
 +                'DT_VERNEED'
 +            )
 +        if glibc_minor < 24:
 +            raise ValueError(f'{path}: would load on glibc < 2.24')
++
++        # All validation passed; mutate the ELF in place.
++        for tag in (_DT_RELR, _DT_RELRSZ, _DT_RELRENT):
++            if tag in dynamic:
++                struct.pack_into(
++                    '<q', elf, dynamic[tag][0], tag | _HIDDEN_TAG_BIT
++                )
++
++        # Unlink GLIBC_ABI_DT_RELR from DT_VERNEED without duplicating another
++        # entry's vna_other version index.
++        for cnt_off, new_cnt, link_off, new_link in verneed_unlinks:
++            struct.pack_into('<H', elf, cnt_off, new_cnt)
++            struct.pack_into('<I', elf, link_off, new_link)
 +
 +        # Some tools don't know SHT_RELR.
 +        for i in range(e_shnum if e_shoff else 0):

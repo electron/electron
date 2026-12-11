@@ -180,38 +180,42 @@ _ALLOWED_NON_ABI_PATTERNS = (
     'nodedbg_*',
 )
 
+def itanium_namespace_patterns(namespace):
+  """Returns the Itanium C++ ABI patterns for top-level `namespace`."""
+  tok = f'{len(namespace)}{namespace}'
+  return (
+      f'_ZN{tok}*',
+      f'_ZNK{tok}*',
+      f'_ZTVN{tok}*',
+      f'_ZTIN{tok}*',
+      f'_ZTSN{tok}*',
+      f'_ZThn*N{tok}*',
+  )
+
+
+_ALLOWED_CXX_ABI_NAMESPACES = ('v8', 'cppgc', 'node')
+
 _ALLOWED_ABI_PATTERNS = (
     'napi_*',
     'node_api_*',
     'node_module_register',
     'uv_*',
-    '_ZN2v8*',
-    '_ZNK2v8*',
-    '_ZTVN2v8*',
-    '_ZTIN2v8*',
-    '_ZTSN2v8*',
-    '_ZThn*N2v8*',
-    '_ZN5cppgc*',
-    '_ZNK5cppgc*',
-    '_ZTVN5cppgc*',
-    '_ZTIN5cppgc*',
-    '_ZTSN5cppgc*',
-    '_ZThn*N5cppgc*',
-    '_ZN4node*',
-    '_ZNK4node*',
-    '_ZTVN4node*',
-    '_ZTIN4node*',
-    '_ZTSN4node*',
-    '_ZThn*N4node*',
+) + tuple(
+    pat
+    for ns in _ALLOWED_CXX_ABI_NAMESPACES
+    for pat in itanium_namespace_patterns(ns)
 )
 
 _SHT_DYNSYM = 11
 _SHT_RELR = 19
 _STB_GLOBAL = 1
 _STB_WEAK = 2
+_STT_NOTYPE = 0
 _STT_OBJECT = 1
+_STT_TLS = 6
 _PT_LOAD = 1
 _PT_DYNAMIC = 2
+_PT_TLS = 7
 _DT_NULL = 0
 _DT_STRTAB = 5
 _DT_RELRSZ = 35
@@ -221,7 +225,7 @@ _DT_VERNEED = 0x6FFFFFFE
 _DT_VERNEEDNUM = 0x6FFFFFFF
 _HIDDEN_TAG_BIT = 0x8000000
 
-# Exported STT_OBJECT symbols that legitimately contain RELR-relocated pointers:
+# Exported data symbols that legitimately contain RELR-relocated pointers:
 # - glibc < 2.34 malloc hooks (only consulted by glibc's malloc, which the
 #   allocator shim replaces);
 # - C++ addon ABI vtables/typeinfo/objects in v8/cppgc/node (only referenced by
@@ -234,15 +238,10 @@ _ALLOWED_RELR_OBJECT_PATTERNS = (
     '__free_hook',
     '__realloc_hook',
     '__memalign_hook',
-    '_ZTVN2v8*',
-    '_ZTIN2v8*',
-    '_ZN2v8*',
-    '_ZTVN5cppgc*',
-    '_ZTIN5cppgc*',
-    '_ZN5cppgc*',
-    '_ZTVN4node*',
-    '_ZTIN4node*',
-    '_ZN4node*',
+) + tuple(
+    f'{prefix}{len(ns)}{ns}*'
+    for ns in _ALLOWED_CXX_ABI_NAMESPACES
+    for prefix in ('_ZTVN', '_ZTIN', '_ZN')
 )
 
 
@@ -325,19 +324,6 @@ def read_defined_dynsyms(elf, path):
 
 def matches_any(name, patterns):
   return any(fnmatch.fnmatchcase(name, pat) for pat in patterns)
-
-
-def itanium_namespace_patterns(namespace):
-  """Returns the Itanium C++ ABI patterns for top-level `namespace`."""
-  tok = f'{len(namespace)}{namespace}'
-  return (
-      f'_ZN{tok}*',
-      f'_ZNK{tok}*',
-      f'_ZTVN{tok}*',
-      f'_ZTIN{tok}*',
-      f'_ZTSN{tok}*',
-      f'_ZThn*N{tok}*',
-  )
 
 
 def _eval_condition(directive, macros):
@@ -606,80 +592,122 @@ def verify_hidden_relr(elf, path, dynsyms, shdrs):
     )
 
   if _DT_VERNEED in dynamic and _DT_STRTAB in dynamic:
-    strtab = file_offset(dynamic[_DT_STRTAB])
-    verneed = file_offset(dynamic[_DT_VERNEED])
-    for _ in range(dynamic[_DT_VERNEEDNUM]):
-      _, vn_cnt, _, vn_aux, vn_next = struct.unpack_from(
-          '<HHIII', elf, verneed
-      )
-      vernaux = verneed + vn_aux
-      for _ in range(vn_cnt):
-        _, _, _, vna_name, vna_next = struct.unpack_from(
-            '<IHHII', elf, vernaux
+    if _DT_VERNEEDNUM not in dynamic:
+      errors.append(f'{path}: DT_VERNEED is present without DT_VERNEEDNUM')
+    else:
+      strtab = file_offset(dynamic[_DT_STRTAB])
+      verneed = file_offset(dynamic[_DT_VERNEED])
+      for _ in range(dynamic[_DT_VERNEEDNUM]):
+        _, vn_cnt, _, vn_aux, vn_next = struct.unpack_from(
+            '<HHIII', elf, verneed
         )
-        start = strtab + vna_name
-        name = elf[start:elf.find(b'\0', start)].decode('utf-8', 'replace')
-        if name == 'GLIBC_ABI_DT_RELR':
-          errors.append(
-              f'{path}: GLIBC_ABI_DT_RELR version requirement still present'
+        vernaux = verneed + vn_aux
+        for _ in range(vn_cnt):
+          _, _, _, vna_name, vna_next = struct.unpack_from(
+              '<IHHII', elf, vernaux
           )
-        vernaux += vna_next
-      verneed += vn_next
+          start = strtab + vna_name
+          end = elf.find(b'\0', start)
+          if end == -1:
+            errors.append(
+                f'{path}: unterminated .dynstr entry at offset {vna_name:#x}'
+            )
+            break
+          name = elf[start:end].decode('utf-8', 'replace')
+          if name == 'GLIBC_ABI_DT_RELR':
+            errors.append(
+                f'{path}: GLIBC_ABI_DT_RELR version requirement still present'
+            )
+          vernaux += vna_next
+        verneed += vn_next
 
-  if hidden_relr and hidden_relrsz:
-    candidates = sorted(
-        (st_value & ~7, st_value + max(st_size, 8), name, st_value)
-        for name, (st_type, st_value, st_size) in dynsyms.items()
-        if st_type == _STT_OBJECT
-        and not matches_any(name, _ALLOWED_RELR_OBJECT_PATTERNS)
+  if not (hidden_relr and hidden_relrsz):
+    return errors
+
+  tls_phdrs = [p for p in phdrs if p[0] == _PT_TLS]
+  tls_vaddr = tls_phdrs[0][3] if tls_phdrs else 0
+  tls_filesz = tls_phdrs[0][5] if tls_phdrs else 0
+
+  candidates = []
+  for name, (st_type, st_value, st_size) in dynsyms.items():
+    if matches_any(name, _ALLOWED_RELR_OBJECT_PATTERNS):
+      continue
+    if st_type in (_STT_OBJECT, _STT_NOTYPE):
+      lo = st_value
+      hi = lo + (st_size or 8)
+    elif st_type == _STT_TLS and tls_filesz and st_value < tls_filesz:
+      lo = tls_vaddr + st_value
+      hi = min(lo + (st_size or 8), tls_vaddr + tls_filesz)
+    else:
+      continue
+    candidates.append((lo, hi, name))
+  candidates.sort()
+
+  relr_off = file_offset(hidden_relr)
+  if relr_off + hidden_relrsz > len(elf) or hidden_relrsz % 8 != 0:
+    errors.append(
+        f'{path}: hidden DT_RELR range [{hidden_relr:#x}, '
+        f'+{hidden_relrsz:#x}) is malformed or extends past EOF'
     )
-    unexpected_relr_objs = set()
-    if candidates:
-      starts = [c[0] for c in candidates]
-      prefix_max_end = []
-      max_end = 0
-      for _, c_hi, _, _ in candidates:
-        if c_hi > max_end:
-          max_end = c_hi
-        prefix_max_end.append(max_end)
+    return errors
 
-      def record_overlaps(word):
-        idx = bisect.bisect_left(starts, word + 8)
-        j = idx - 1
-        while j >= 0 and prefix_max_end[j] > word:
-          _, c_hi, name, st_value = candidates[j]
-          if c_hi > word:
-            unexpected_relr_objs.add(f'{name} ({st_value:#x})')
-          j -= 1
+  first_entry = struct.unpack_from('<Q', elf, relr_off)[0]
+  if (first_entry & 1) != 0:
+    errors.append(
+        f'{path}: hidden DT_RELR begins with bitmap entry {first_entry:#x}'
+    )
+    return errors
 
-      relr_off = file_offset(hidden_relr)
-      nxt = 0
-      with memoryview(elf) as mv:
-        for (entry,) in struct.iter_unpack(
-            '<Q', mv[relr_off:relr_off + hidden_relrsz]
-        ):
-          if (entry & 1) == 0:
-            record_overlaps(entry)
-            nxt = entry + 8
-          else:
-            span_end = nxt + 63 * 8
-            idx = bisect.bisect_left(starts, span_end)
-            if idx > 0 and prefix_max_end[idx - 1] > nxt:
-              bits = entry >> 1
-              while bits:
-                lsb = bits & -bits
-                record_overlaps(nxt + (lsb.bit_length() - 1) * 8)
-                bits ^= lsb
-            nxt = span_end
-    if unexpected_relr_objs:
-      errors.append(
-          f'{path}: exported STT_OBJECT symbol(s) contain hidden RELR '
-          'relocations and could be read before DT_INIT:\n  ' +
-          '\n  '.join(sorted(unexpected_relr_objs)) +
-          '\nEither remove the symbol from build/linux/electron.map, or add '
-          'it to _ALLOWED_RELR_OBJECT_PATTERNS in build/linux/check_exports.py '
-          'only after verifying nothing reads it before DT_INIT.'
-      )
+  if not candidates:
+    return errors
+
+  starts = [c[0] for c in candidates]
+  prefix_max_end = []
+  max_end = 0
+  for _, c_hi, _ in candidates:
+    if c_hi > max_end:
+      max_end = c_hi
+    prefix_max_end.append(max_end)
+
+  unexpected_relr_objs = set()
+
+  def record_overlaps(word):
+    idx = bisect.bisect_left(starts, word + 8)
+    j = idx - 1
+    while j >= 0 and prefix_max_end[j] > word:
+      c_lo, c_hi, name = candidates[j]
+      if c_hi > word:
+        unexpected_relr_objs.add(f'{name} ({c_lo:#x})')
+      j -= 1
+
+  nxt = 0
+  with memoryview(elf) as mv:
+    for (entry,) in struct.iter_unpack(
+        '<Q', mv[relr_off:relr_off + hidden_relrsz]
+    ):
+      if (entry & 1) == 0:
+        record_overlaps(entry)
+        nxt = entry + 8
+      else:
+        span_end = nxt + 63 * 8
+        idx = bisect.bisect_left(starts, span_end)
+        if idx > 0 and prefix_max_end[idx - 1] > nxt:
+          bits = entry >> 1
+          while bits:
+            lsb = bits & -bits
+            record_overlaps(nxt + (lsb.bit_length() - 1) * 8)
+            bits ^= lsb
+        nxt = span_end
+
+  if unexpected_relr_objs:
+    errors.append(
+        f'{path}: exported data symbol(s) contain hidden RELR '
+        'relocations and could be read before DT_INIT:\n  ' +
+        '\n  '.join(sorted(unexpected_relr_objs)) +
+        '\nEither remove the symbol from build/linux/electron.map, or add '
+        'it to _ALLOWED_RELR_OBJECT_PATTERNS in build/linux/check_exports.py '
+        'only after verifying nothing reads it before DT_INIT.'
+    )
 
   return errors
 

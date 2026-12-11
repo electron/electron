@@ -2,7 +2,9 @@
 #include <elf.h>
 #include <errno.h>
 #include <link.h>
+#if defined(__GLIBC__)
 #include <malloc.h>
+#endif
 #include <netdb.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -11,21 +13,61 @@
 #include <time.h>
 #include <unistd.h>
 
+#if defined(__GLIBC__)
+
 // Exported by Electron's allocator shim and relocated via DT_RELR on hidden
 // RELR builds. Reading it before and after calling an interposer proves
 // whether hidden RELR was still unapplied on entry and applied on exit.
 // Bound via __asm__ to a separate C identifier so this does not conflict with
 // glibc <= 2.33's <malloc.h> declaration of __malloc_hook as a function
-// pointer. If a future sysroot upgrade past glibc 2.34 removes __malloc_hook,
-// this prints "?>?" and explains why so the test can switch to another
-// exported RELR-relocated STT_OBJECT canary.
-extern void* preinit_malloc_hook_canary __asm__("__malloc_hook")
+// pointer, and qualified volatile so compilers cannot CSE the before/after
+// loads across malloc()/realloc()/free(). If a future sysroot upgrade past
+// glibc 2.34 removes __malloc_hook from Electron, the PT_LOAD ownership check
+// below detects fallback to glibc's hidden compat symbol, prints "?>?", and
+// explains why so the test can switch to another exported RELR-relocated
+// STT_OBJECT canary.
+extern void* volatile preinit_malloc_hook_canary __asm__("__malloc_hook")
     __attribute__((weak));
 
 static void fail(int code, const char* msg) {
   if (write(STDERR_FILENO, msg, strlen(msg)) < 0) {
   }
   _exit(code);
+}
+
+static uintptr_t main_exe_base(uintptr_t phdr_addr,
+                               size_t phent,
+                               size_t phnum) {
+  if (!phdr_addr || phent < sizeof(ElfW(Phdr))) {
+    return 0;
+  }
+  for (size_t i = 0; i < phnum; ++i) {
+    const ElfW(Phdr)* phdr = (const ElfW(Phdr)*)(phdr_addr + i * phent);
+    if (phdr->p_type == PT_PHDR && phdr_addr >= phdr->p_vaddr) {
+      return phdr_addr - phdr->p_vaddr;
+    }
+  }
+  return phdr_addr >= sizeof(ElfW(Ehdr)) ? phdr_addr - sizeof(ElfW(Ehdr)) : 0;
+}
+
+static int addr_in_main_exe(uintptr_t addr,
+                            uintptr_t base,
+                            uintptr_t phdr_addr,
+                            size_t phent,
+                            size_t phnum) {
+  if (!addr || !phdr_addr || phent < sizeof(ElfW(Phdr))) {
+    return 0;
+  }
+  for (size_t i = 0; i < phnum; ++i) {
+    const ElfW(Phdr)* phdr = (const ElfW(Phdr)*)(phdr_addr + i * phent);
+    if (phdr->p_type == PT_LOAD) {
+      const uintptr_t lo = base + phdr->p_vaddr;
+      if (addr >= lo && addr - lo < phdr->p_memsz) {
+        return 1;
+      }
+    }
+  }
+  return 0;
 }
 
 static const char* find_env(char** envp, const char* prefix) {
@@ -65,10 +107,12 @@ __attribute__((constructor)) static void preinit_interposers_ctor(int argc,
     return;
   }
 
-  const int has_canary = (&preinit_malloc_hook_canary != NULL);
-  const uintptr_t phdr = getauxval(AT_PHDR);
-  const uintptr_t base =
-      phdr >= sizeof(ElfW(Ehdr)) ? phdr - sizeof(ElfW(Ehdr)) : 0;
+  const uintptr_t phdr_addr = getauxval(AT_PHDR);
+  const size_t phent = getauxval(AT_PHENT);
+  const size_t phnum = getauxval(AT_PHNUM);
+  const uintptr_t base = main_exe_base(phdr_addr, phent, phnum);
+  const int has_canary = addr_in_main_exe(
+      (uintptr_t)&preinit_malloc_hook_canary, base, phdr_addr, phent, phnum);
   const uintptr_t before =
       has_canary ? (uintptr_t)preinit_malloc_hook_canary : 0;
 
@@ -111,11 +155,14 @@ __attribute__((constructor)) static void preinit_interposers_ctor(int argc,
 #pragma GCC diagnostic pop
   } else if (strcmp(mode, "malloc") == 0) {
     char* p = (char*)malloc(64);
+    __asm__ volatile("" : "+r"(p) : : "memory");
     if (!p) {
       fail(16, "preinit-interposers: malloc(64) failed\n");
     }
     memset(p, 0x42, 64);
+    __asm__ volatile("" : "+r"(p) : : "memory");
     p = (char*)realloc(p, 128);
+    __asm__ volatile("" : "+r"(p) : : "memory");
     if (!p) {
       fail(17, "preinit-interposers: realloc(128) failed\n");
     }
@@ -147,3 +194,5 @@ __attribute__((constructor)) static void preinit_interposers_ctor(int argc,
     fail(19, "preinit-interposers: write(stdout) failed\n");
   }
 }
+
+#endif  // defined(__GLIBC__)
