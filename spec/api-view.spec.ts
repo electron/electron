@@ -72,8 +72,8 @@ describe('View', () => {
     expect(w.contentView.children).toHaveLength(1);
   });
 
-  it('can be added as a child of another View', async () => {
-    const w = new BaseWindow();
+  it('can be added as a child of another View', () => {
+    w = new BaseWindow({ show: false });
     const v1 = new View();
     const v2 = new View();
 

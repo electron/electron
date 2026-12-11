@@ -26,14 +26,6 @@ processOn('error', (error: NodeJS.ErrnoException) => {
 });
 processOn('disconnect', () => processExit(1));
 
-// The main process runs with unhandled rejections in 'warn' mode and the mocha
-// runner left them as warnings, so several specs fire and forget promises that
-// reject once their window is gone. vitest would report every one of them as
-// an error (it only does so when nobody else listens), so keep warning.
-processOn('unhandledRejection', (reason) => {
-  console.warn('UnhandledPromiseRejectionWarning:', reason);
-});
-
 init({
   post: (message) => processSend(message),
   on: (callback) => processOn('message', callback),

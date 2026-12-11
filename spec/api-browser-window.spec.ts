@@ -377,8 +377,9 @@ describe('BrowserWindow module', { retry: 0 }, () => {
 
     it('should emit beforeunload event', async () => {
       await w.loadFile(path.join(import.meta.dirname, 'fixtures', 'api', 'beforeunload-false.html'));
-      w.webContents.executeJavaScript('window.close()', true);
-      await once(w.webContents, '-before-unload-fired');
+      const beforeUnload = once(w.webContents, '-before-unload-fired');
+      w.webContents.executeJavaScript('window.close()', true).catch(() => {});
+      await beforeUnload;
     });
 
     it('is ignored when called from an iframe', async () => {
@@ -2002,6 +2003,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           minWidth: 300,
           minHeight: 300
         });
+        defer(() => closeWindow(w1, { assertNotWindows: false }));
         const size = w1.getSize();
         expect(size[0]).toBe(300);
         expect(size[1]).toBe(300);
@@ -2015,6 +2017,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           maxWidth: 200,
           maxHeight: 200
         });
+        defer(() => closeWindow(w1, { assertNotWindows: false }));
         const size = w1.getSize();
         expect(size[0]).toBe(200);
         expect(size[1]).toBe(200);
@@ -3616,13 +3619,14 @@ describe('BrowserWindow module', { retry: 0 }, () => {
 
     it('is usable immediately on browser-window-created', async () => {
       const w = new BrowserWindow({ show: false });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript('window.open(""); null');
-      const [win, winFromWebContents] = await new Promise<any>((resolve) => {
+      await w.loadURL('about:blank');
+      const created = new Promise<any>((resolve) => {
         app.once('browser-window-created', (e, win) => {
           resolve([win, BrowserWindow.fromWebContents(win.webContents)]);
         });
       });
+      await w.webContents.executeJavaScript('window.open(""); null');
+      const [win, winFromWebContents] = await created;
       expect(winFromWebContents).toBe(win);
     });
   });
@@ -5871,7 +5875,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         await w.loadURL('about:blank');
         const size = w.getSize();
         const enterHtmlFullScreen = once(w.webContents, 'enter-html-full-screen');
-        w.webContents.executeJavaScript('document.body.webkitRequestFullscreen()', true);
+        await w.webContents.executeJavaScript('document.body.webkitRequestFullscreen()', true);
         await enterHtmlFullScreen;
         expect(w.getSize()).toEqual(size);
       });
@@ -6232,66 +6236,57 @@ describe('BrowserWindow module', { retry: 0 }, () => {
   });
 
   describe('beginFrameSubscription method', () => {
-    it('does not crash when callback returns nothing', () =>
-      new Promise<void>((resolve) => {
-        const w = new BrowserWindow({ show: false });
+    it('does not crash when callback returns nothing', async () => {
+      const w = new BrowserWindow({ show: false });
+      await w.loadFile(path.join(fixtures, 'api', 'frame-subscriber.html'));
+      await showWindowForWayland(w);
+
+      await new Promise<void>((resolve) => {
         let called = false;
-        w.loadFile(path.join(fixtures, 'api', 'frame-subscriber.html'));
-        w.webContents.on('dom-ready', async () => {
-          await showWindowForWayland(w);
+        w.webContents.beginFrameSubscription(function () {
+          // This callback might be called twice.
+          if (called) return;
+          called = true;
 
-          w.webContents.beginFrameSubscription(function () {
-            // This callback might be called twice.
-            if (called) return;
-            called = true;
-
-            // Pending endFrameSubscription to next tick can reliably reproduce
-            // a crash which happens when nothing is returned in the callback.
-            setTimeout().then(() => {
-              w.webContents.endFrameSubscription();
-              resolve();
-            });
+          // Pending endFrameSubscription to next tick can reliably reproduce
+          // a crash which happens when nothing is returned in the callback.
+          setTimeout().then(() => {
+            w.webContents.endFrameSubscription();
+            resolve();
           });
         });
-      }));
+      });
+    });
 
-    it('subscribes to frame updates', () =>
-      new Promise<void>((resolve, reject) => {
-        const done = (error?: unknown) => (error ? reject(error) : resolve());
-        const w = new BrowserWindow({ show: false });
+    it('subscribes to frame updates', async () => {
+      const w = new BrowserWindow({ show: false });
+      await w.loadFile(path.join(fixtures, 'api', 'frame-subscriber.html'));
+      await showWindowForWayland(w);
+
+      const data = await new Promise<Electron.NativeImage>((resolve) => {
         let called = false;
-        w.loadFile(path.join(fixtures, 'api', 'frame-subscriber.html'));
-        w.webContents.on('dom-ready', async () => {
-          await showWindowForWayland(w);
-
-          w.webContents.beginFrameSubscription(function (data) {
-            // This callback might be called twice.
-            if (called) return;
-            called = true;
-
-            try {
-              expect(data.constructor.name).toBe('NativeImage');
-              expect(data.isEmpty(), 'data is empty').toBe(false);
-              done();
-            } catch (e) {
-              done(e);
-            } finally {
-              w.webContents.endFrameSubscription();
-            }
-          });
+        w.webContents.beginFrameSubscription(function (frame) {
+          // This callback might be called twice.
+          if (called) return;
+          called = true;
+          w.webContents.endFrameSubscription();
+          resolve(frame);
         });
-      }));
+      });
+      expect(data.constructor.name).toBe('NativeImage');
+      expect(data.isEmpty(), 'data is empty').toBe(false);
+    });
 
-    it('subscribes to frame updates (only dirty rectangle)', () =>
-      new Promise<void>((resolve, reject) => {
-        const done = (error?: unknown) => (error ? reject(error) : resolve());
-        const w = new BrowserWindow({ show: false });
-        let called = false;
-        let gotInitialFullSizeFrame = false;
-        const [contentWidth, contentHeight] = w.getContentSize();
-        w.webContents.on('did-finish-load', async () => {
-          await showWindowForWayland(w);
+    it('subscribes to frame updates (only dirty rectangle)', async () => {
+      const w = new BrowserWindow({ show: false });
+      const [contentWidth, contentHeight] = w.getContentSize();
+      await w.loadFile(path.join(fixtures, 'api', 'frame-subscriber.html'));
+      await showWindowForWayland(w);
 
+      const { image, rect } = await new Promise<{ image: Electron.NativeImage; rect: Electron.Rectangle }>(
+        (resolve) => {
+          let called = false;
+          let gotInitialFullSizeFrame = false;
           w.webContents.beginFrameSubscription(true, (image, rect) => {
             if (image.isEmpty()) {
               // Chromium sometimes sends a 0x0 frame at the beginning of the
@@ -6312,21 +6307,16 @@ describe('BrowserWindow module', { retry: 0 }, () => {
             // TODO(jeremy): this is failing on windows currently; investigate.
             // assert(rect.width < contentWidth || rect.height < contentHeight)
             called = true;
-
-            try {
-              const expectedSize = rect.width * rect.height * 4;
-              expect(image.toBitmap()).toBeInstanceOf(Buffer);
-              expect(image.toBitmap()).toHaveLength(expectedSize);
-              done();
-            } catch (e) {
-              done(e);
-            } finally {
-              w.webContents.endFrameSubscription();
-            }
+            w.webContents.endFrameSubscription();
+            resolve({ image, rect });
           });
-        });
-        w.loadFile(path.join(fixtures, 'api', 'frame-subscriber.html'));
-      }));
+        }
+      );
+
+      const expectedSize = rect.width * rect.height * 4;
+      expect(image.toBitmap()).toBeInstanceOf(Buffer);
+      expect(image.toBitmap()).toHaveLength(expectedSize);
+    });
 
     it('throws error when subscriber is not well defined', () => {
       const w = new BrowserWindow({ show: false });
@@ -6767,10 +6757,11 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       it('closes a grandchild window when a middle child window is destroyed', async () => {
         const w = new BrowserWindow();
 
-        w.loadFile(path.join(fixtures, 'pages', 'base-page.html'));
-        w.webContents.executeJavaScript('window.open("")');
+        await w.loadFile(path.join(fixtures, 'pages', 'base-page.html'));
+        const created = once(w.webContents, 'did-create-window') as Promise<[BrowserWindow]>;
+        await w.webContents.executeJavaScript('window.open(""); null');
 
-        const [window] = (await once(w.webContents, 'did-create-window')) as [BrowserWindow];
+        const [window] = await created;
         const childWindow = new BrowserWindow({ parent: window });
 
         await setTimeout();
@@ -8036,14 +8027,16 @@ describe('BrowserWindow module', { retry: 0 }, () => {
             if (enterCount === 2 && exitCount === 2) resolve();
           };
 
-          w.webContents.on('enter-html-full-screen', async () => {
+          w.webContents.on('enter-html-full-screen', () => {
             enterCount++;
-            if (w.isFullScreen()) reject(new Error('w.isFullScreen should be false'));
-            await waitUntil(async () => {
+            if (w.isFullScreen()) {
+              reject(new Error('w.isFullScreen should be false'));
+              return;
+            }
+            waitUntil(async () => {
               const isFS = await w.webContents.executeJavaScript('!!document.fullscreenElement');
               return isFS === true;
-            });
-            checkDone();
+            }).then(checkDone, reject);
           });
 
           w.webContents.on('leave-html-full-screen', () => {
@@ -8371,8 +8364,8 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           }
         });
         const p = once(ipcMain, 'isolated-world');
-        iw.loadURL('about:blank');
-        iw.webContents.executeJavaScript(`
+        await iw.loadURL('about:blank');
+        await iw.webContents.executeJavaScript(`
         const opened = window.open()
         openedLocation = opened.location.href
         opened.close()
