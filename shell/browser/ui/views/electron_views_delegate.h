@@ -33,11 +33,6 @@ class ViewsDelegate : public views::ViewsDelegate {
       const std::string& window_name,
       gfx::Rect* bounds,
       ui::mojom::WindowShowState* show_state) const override;
-  void NotifyMenuItemFocused(const std::u16string& menu_name,
-                             const std::u16string& menu_item_name,
-                             int item_index,
-                             int item_count,
-                             bool has_submenu) override;
 
 #if BUILDFLAG(IS_WIN)
   HICON GetDefaultWindowIcon() const override;

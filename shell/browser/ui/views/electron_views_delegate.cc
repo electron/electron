@@ -30,12 +30,6 @@ bool ViewsDelegate::GetSavedWindowPlacement(
   return false;
 }
 
-void ViewsDelegate::NotifyMenuItemFocused(const std::u16string& menu_name,
-                                          const std::u16string& menu_item_name,
-                                          int item_index,
-                                          int item_count,
-                                          bool has_submenu) {}
-
 #if BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
 gfx::ImageSkia* ViewsDelegate::GetDefaultWindowIcon() const {
   return nullptr;
