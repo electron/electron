@@ -13,7 +13,7 @@ build failures:
    covered by build/linux/electron.map and present in the linked binary's
    .dynsym, so a newly shipped namespace or C API cannot be silently localized.
 3. Required interposers & symbol classification: every process-wide libc
-   interposer (close, setenv family, localtime*, getaddrinfo) and the
+   interposer (setenv family, localtime*, getaddrinfo) and the
    PartitionAlloc shim (when enabled) must be exported, and every defined
    dynamic symbol must belong to an explicitly classified category.
 """
@@ -21,12 +21,21 @@ build failures:
 import argparse
 import bisect
 import fnmatch
+import glob
 import json
 import mmap
 import os
 import re
 import struct
 import sys
+
+SRC_DIR = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), '..', '..', '..')
+)
+sys.path.append(os.path.join(SRC_DIR, 'build'))
+
+# pylint: disable=wrong-import-position
+import action_helpers
 
 # Symbols in //build/linux/chrome.map that Electron intentionally omits.
 _CHROME_MAP_IGNORED = frozenset({
@@ -35,7 +44,6 @@ _CHROME_MAP_IGNORED = frozenset({
 
 # Process-wide libc interposers that must always be exported on Linux.
 _REQUIRED_LIBC_INTERPOSERS = frozenset({
-    'close',
     'setenv',
     'unsetenv',
     'putenv',
@@ -168,8 +176,6 @@ _ALLOWED_NON_ABI_PATTERNS = (
     'localtime64_r',
     'localtime_r',
     'getaddrinfo',
-    # //base FD-ownership-checking close().
-    'close',
     # Thread-safe environment functions (//electron/shell/app/environ_linux.cc).
     'setenv',
     'unsetenv',
@@ -180,30 +186,16 @@ _ALLOWED_NON_ABI_PATTERNS = (
     'nodedbg_*',
 )
 
-def itanium_namespace_patterns(namespace):
-  """Returns the Itanium C++ ABI patterns for top-level `namespace`."""
-  tok = f'{len(namespace)}{namespace}'
-  return (
-      f'_ZN{tok}*',
-      f'_ZNK{tok}*',
-      f'_ZTVN{tok}*',
-      f'_ZTIN{tok}*',
-      f'_ZTSN{tok}*',
-      f'_ZThn*N{tok}*',
-  )
-
-
-_ALLOWED_CXX_ABI_NAMESPACES = ('v8', 'cppgc', 'node')
-
-_ALLOWED_ABI_PATTERNS = (
+_ALLOWED_ABI_C_PATTERNS = (
     'napi_*',
     'node_api_*',
     'node_module_register',
     'uv_*',
-) + tuple(
-    pat
-    for ns in _ALLOWED_CXX_ABI_NAMESPACES
-    for pat in itanium_namespace_patterns(ns)
+)
+_ALLOWED_ABI_NAMESPACES = (
+    'v8',
+    'cppgc',
+    'node',
 )
 
 _SHT_DYNSYM = 11
@@ -228,11 +220,12 @@ _HIDDEN_TAG_BIT = 0x8000000
 # Exported data symbols that legitimately contain RELR-relocated pointers:
 # - glibc < 2.34 malloc hooks (only consulted by glibc's malloc, which the
 #   allocator shim replaces);
-# - C++ addon ABI vtables/typeinfo/objects in v8/cppgc/node (only referenced by
-#   native addons loaded after Node initializes, well past DT_INIT). These
-#   namespace prefixes intentionally exempt all exported data objects in those
-#   ABI namespaces, so this check catches non-ABI (e.g. libc/Chromium) data
-#   exports that could be read before DT_INIT.
+# - C++ addon ABI vtables/typeinfo/VTTs/construction vtables/objects in
+#   v8/cppgc/node (only referenced by native addons loaded after Node
+#   initializes, well past DT_INIT). These namespace prefixes intentionally
+#   exempt all exported data objects in those ABI namespaces, so this check
+#   catches non-ABI (e.g. libc/Chromium) data exports that could be read before
+#   DT_INIT.
 _ALLOWED_RELR_OBJECT_PATTERNS = (
     '__malloc_hook',
     '__free_hook',
@@ -240,8 +233,8 @@ _ALLOWED_RELR_OBJECT_PATTERNS = (
     '__memalign_hook',
 ) + tuple(
     f'{prefix}{len(ns)}{ns}*'
-    for ns in _ALLOWED_CXX_ABI_NAMESPACES
-    for prefix in ('_ZTVN', '_ZTIN', '_ZN')
+    for ns in _ALLOWED_ABI_NAMESPACES
+    for prefix in ('_ZTVN', '_ZTIN', '_ZTTN', '_ZTCN', '_ZN')
 )
 
 
@@ -293,6 +286,10 @@ def read_defined_dynsyms(elf, path):
   else:
     raise ValueError(f'{path}: unsupported ELF class {elf_class}')
 
+  if e_shnum == 0 and e_shoff != 0:
+    # ELF extended section numbering stores the real count in shdr[0].sh_size.
+    e_shnum = struct.unpack_from(shdr_fmt, elf, e_shoff)[5]
+
   shdrs = [
       struct.unpack_from(shdr_fmt, elf, e_shoff + i * e_shentsize)
       for i in range(e_shnum)
@@ -326,6 +323,41 @@ def matches_any(name, patterns):
   return any(fnmatch.fnmatchcase(name, pat) for pat in patterns)
 
 
+def covers_version_script_entry(entry, patterns, pattern_set):
+  """Returns whether `patterns` covers a global entry from chrome.map.
+
+  Glob entries require an identical pattern so a narrower glob (e.g.
+  `v8dbg_?` or `v8dbg_[*]`) cannot match the literal characters of a
+  broader upstream glob (e.g. `v8dbg_*`).
+  """
+  if glob.has_magic(entry):
+    return entry in pattern_set
+  return matches_any(entry, patterns)
+
+
+def itanium_namespace_patterns(namespace):
+  """Returns the Itanium C++ ABI patterns for top-level `namespace`."""
+  tok = f'{len(namespace)}{namespace}'
+  return (
+      f'_ZN{tok}*',
+      f'_ZN[KRO]{tok}*',
+      f'_ZNK[RO]{tok}*',
+      f'_ZTVN{tok}*',
+      f'_ZTIN{tok}*',
+      f'_ZTSN{tok}*',
+      f'_ZTTN{tok}*',
+      f'_ZTCN{tok}*',
+      f'_ZT[hvc]*_N{tok}*',
+      f'_ZT[hvc]*_N[KRO]{tok}*',
+      f'_ZT[hvc]*_NK[RO]{tok}*',
+  )
+
+
+_ALLOWED_ABI_PATTERNS = _ALLOWED_ABI_C_PATTERNS + tuple(
+    pat
+    for ns in _ALLOWED_ABI_NAMESPACES
+    for pat in itanium_namespace_patterns(ns)
+)
 def _eval_condition(directive, macros):
   m = _CONDITION_RE.match(directive)
   if not m:
@@ -525,21 +557,6 @@ def collect_node_header_exports(node_headers_json, node_headers_dir):
       _parse_header_exports(header_path, namespaces, c_symbols, unscoped_cxx)
 
   return namespaces, c_symbols, unscoped_cxx, scanned_files
-
-
-def write_depfile(depfile, output, inputs):
-  def escape(path):
-    return path.replace(' ', '\\ ')
-
-  dep_dir = os.path.dirname(depfile)
-  if dep_dir:
-    os.makedirs(dep_dir, exist_ok=True)
-  with open(depfile, 'w', encoding='utf-8') as f:
-    f.write(
-        f'{escape(output)}: '
-        + ' '.join(escape(p) for p in sorted(set(inputs)))
-        + '\n'
-    )
 
 
 def verify_hidden_relr(elf, path, dynsyms, shdrs):
@@ -742,7 +759,7 @@ def main():
   missing_from_map = [
       sym for sym in chrome_entries
       if sym not in _CHROME_MAP_IGNORED and
-      not matches_any(sym, electron_entries)
+      not covers_version_script_entry(sym, electron_entries, electron_entry_set)
   ]
   if missing_from_map:
     relr_hint = (
@@ -867,7 +884,7 @@ def main():
   with open(args.stamp, 'w', encoding='utf-8') as f:
     f.write('')
   if args.depfile:
-    write_depfile(args.depfile, args.stamp, scanned_headers)
+    action_helpers.write_depfile(args.depfile, args.stamp, scanned_headers)
   return 0
 
 

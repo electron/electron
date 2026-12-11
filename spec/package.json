@@ -8,6 +8,7 @@
     "node-gyp-install": "node-gyp install"
   },
   "devDependencies": {
+    "@electron-ci/abi-exports": "*",
     "@electron-ci/dialog-helper": "*",
     "@electron-ci/echo": "*",
     "@electron-ci/is-valid-window": "*",
