@@ -97,29 +97,55 @@ global:
   clearenv;
 
   # The native addon ABI: Node-API, libuv, and the node::, v8:: and cppgc::
-  # C++ APIs, including their vtables and typeinfo.
+  # C++ APIs. For each C++ namespace we export:
+  #  - functions, static data, and const / ref-qualified member functions
+  #    (_ZN, _ZN[KRO], _ZNK[RO]);
+  #  - vtables, typeinfo, typeinfo names, VTTs, and construction vtables
+  #    (_ZTVN, _ZTIN, _ZTSN, _ZTTN, _ZTCN);
+  #  - non-virtual (_ZTh), virtual (_ZTv), and covariant-return (_ZTc) thunks,
+  #    including const and ref-qualified targets.
+  # Function-local statics and guards (_ZZN / _ZGVZN) are intentionally left
+  # local: out-of-line function statics are never referenced by callers,
+  # inline-function statics are COMDAT-emitted in each addon, and exporting
+  # them would re-expose ~1,770 internal weak template statics from libnode
+  # and v8::internal.
   napi_*;
   node_api_*;
   node_module_register;
   uv_*;
   _ZN2v8*;
-  _ZNK2v8*;
+  _ZN[KRO]2v8*;
+  _ZNK[RO]2v8*;
   _ZTVN2v8*;
   _ZTIN2v8*;
   _ZTSN2v8*;
-  _ZThn*N2v8*;
+  _ZTTN2v8*;
+  _ZTCN2v8*;
+  _ZT[hvc]*_N2v8*;
+  _ZT[hvc]*_N[KRO]2v8*;
+  _ZT[hvc]*_NK[RO]2v8*;
   _ZN5cppgc*;
-  _ZNK5cppgc*;
+  _ZN[KRO]5cppgc*;
+  _ZNK[RO]5cppgc*;
   _ZTVN5cppgc*;
   _ZTIN5cppgc*;
   _ZTSN5cppgc*;
-  _ZThn*N5cppgc*;
+  _ZTTN5cppgc*;
+  _ZTCN5cppgc*;
+  _ZT[hvc]*_N5cppgc*;
+  _ZT[hvc]*_N[KRO]5cppgc*;
+  _ZT[hvc]*_NK[RO]5cppgc*;
   _ZN4node*;
-  _ZNK4node*;
+  _ZN[KRO]4node*;
+  _ZNK[RO]4node*;
   _ZTVN4node*;
   _ZTIN4node*;
   _ZTSN4node*;
-  _ZThn*N4node*;
+  _ZTTN4node*;
+  _ZTCN4node*;
+  _ZT[hvc]*_N4node*;
+  _ZT[hvc]*_N[KRO]4node*;
+  _ZT[hvc]*_NK[RO]4node*;
 
 local:
   *;
