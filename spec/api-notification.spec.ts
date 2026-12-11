@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { once } from 'node:events';
 
-import { ifit, waitUntil } from './lib/spec-helpers.ts';
+import { ifdescribe, ifit, isTestingBindingAvailable, waitUntil } from './lib/spec-helpers.ts';
 
 describe('Notification module', () => {
   it('sets the correct class name on the prototype', () => {
@@ -13,6 +13,36 @@ describe('Notification module', () => {
 
   it('is supported', () => {
     expect(Notification.isSupported()).toBeTypeOf('boolean');
+  });
+
+  ifdescribe(process.platform === 'win32' && isTestingBindingAvailable())('Windows toast activation', () => {
+    const dispatchActivation = (
+      hasSystemDismiss: boolean,
+      args: string,
+      dismissalOrder: 'before' | 'after' | 'none' = 'none'
+    ): Promise<string[]> =>
+      process
+        ._linkedBinding('electron_common_testing')
+        .dispatchToastActivationForTesting(hasSystemDismiss, args, dismissalOrder);
+
+    it('emits close when the generated Close button is activated', async () => {
+      expect(await dispatchActivation(true, 'dismiss')).toEqual(['close:userCanceled']);
+    });
+
+    it.each(['before', 'after'] as const)(
+      'emits close once if Windows reports a dismissal %s the activation',
+      async (dismissalOrder) => {
+        expect(await dispatchActivation(true, 'dismiss', dismissalOrder)).toEqual(['close:userCanceled']);
+      }
+    );
+
+    it('emits click when the body of a generated toast is activated', async () => {
+      expect(await dispatchActivation(true, '')).toEqual(['click']);
+    });
+
+    it('emits click for the same argument in custom toast XML', async () => {
+      expect(await dispatchActivation(false, 'dismiss')).toEqual(['click']);
+    });
   });
 
   ifit(process.platform === 'darwin' || process.platform === 'win32')('inits and gets id property', () => {
