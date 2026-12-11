@@ -1,5 +1,7 @@
 #include <cppgc/platform.h>
+#if !defined(_WIN32)
 #include <cppgc/process-heap-statistics.h>
+#endif
 #include <node.h>
 #include <uv.h>
 #include <v8.h>
@@ -41,9 +43,12 @@ void CheckExports(const v8::FunctionCallbackInfo<v8::Value>& args) {
   v8::Isolate* isolate = args.GetIsolate();
   v8::Local<v8::Context> context = isolate->GetCurrentContext();
 
-  // Round-trip a value through a ValueSerializer::Delegate subclass and a
-  // concrete ValueDeserializer::Delegate (whose inline constructor directly
-  // references _ZTVN2v817ValueDeserializer8DelegateE on Itanium ABI targets).
+  // Round-trip a value through a ValueSerializer::Delegate subclass. On
+  // non-Windows platforms, also instantiate a concrete
+  // ValueDeserializer::Delegate (whose inline constructor directly references
+  // _ZTVN2v817ValueDeserializer8DelegateE on Itanium ABI targets); Windows
+  // links addons with /DELAYLOAD:node.exe, which rejects data-symbol imports
+  // such as dllimport vftables and static data members (LNK1194).
   TestSerializerDelegate ser_delegate(isolate);
   v8::ValueSerializer serializer(isolate, &ser_delegate);
   serializer.WriteHeader();
@@ -51,9 +56,13 @@ void CheckExports(const v8::FunctionCallbackInfo<v8::Value>& args) {
                    .FromMaybe(false);
   std::pair<uint8_t*, size_t> data = serializer.Release();
 
+#if !defined(_WIN32)
   v8::ValueDeserializer::Delegate deser_delegate;
   v8::ValueDeserializer deserializer(isolate, data.first, data.second,
                                      &deser_delegate);
+#else
+  v8::ValueDeserializer deserializer(isolate, data.first, data.second);
+#endif
   bool read_hdr = deserializer.ReadHeader(context).FromMaybe(false);
   v8::Local<v8::Value> roundtrip;
   bool read_val =
@@ -73,7 +82,9 @@ void CheckExports(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
   TestCppgcPlatform cppgc_platform;
   cppgc::TracingController* tracing = cppgc_platform.GetTracingController();
+#if !defined(_WIN32)
   size_t cppgc_bytes = cppgc::ProcessHeapStatistics::TotalAllocatedObjectSize();
+#endif
 
   unsigned int uv_ver = uv_version();
   const char* uv_ver_str = uv_version_string();
@@ -92,9 +103,11 @@ void CheckExports(const v8::FunctionCallbackInfo<v8::Value>& args) {
   out->Set(context, v8::String::NewFromUtf8Literal(isolate, "cppgcTracing"),
            v8::Boolean::New(isolate, tracing != nullptr))
       .Check();
+#if !defined(_WIN32)
   out->Set(context, v8::String::NewFromUtf8Literal(isolate, "cppgcBytes"),
            v8::Number::New(isolate, static_cast<double>(cppgc_bytes)))
       .Check();
+#endif
   out->Set(context, v8::String::NewFromUtf8Literal(isolate, "uvVersion"),
            v8::Integer::NewFromUnsigned(isolate, uv_ver))
       .Check();
