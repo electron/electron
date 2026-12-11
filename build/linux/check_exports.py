@@ -223,17 +223,24 @@ _HIDDEN_TAG_BIT = 0x8000000
 # Exported STT_OBJECT symbols that legitimately contain RELR-relocated pointers:
 # - glibc < 2.34 malloc hooks (only consulted by glibc's malloc, which the
 #   allocator shim replaces);
-# - C++ addon ABI vtables/typeinfo/objects (only referenced by native addons
-#   loaded after Node initializes, well past DT_INIT).
+# - C++ addon ABI vtables/typeinfo/objects in v8/cppgc/node (only referenced by
+#   native addons loaded after Node initializes, well past DT_INIT). These
+#   namespace prefixes intentionally exempt all exported data objects in those
+#   ABI namespaces, so this check catches non-ABI (e.g. libc/Chromium) data
+#   exports that could be read before DT_INIT.
 _ALLOWED_RELR_OBJECT_PATTERNS = (
     '__malloc_hook',
     '__free_hook',
     '__realloc_hook',
     '__memalign_hook',
-    '_ZTV*',
-    '_ZTI*',
+    '_ZTVN2v8*',
+    '_ZTIN2v8*',
     '_ZN2v8*',
+    '_ZTVN5cppgc*',
+    '_ZTIN5cppgc*',
     '_ZN5cppgc*',
+    '_ZTVN4node*',
+    '_ZTIN4node*',
     '_ZN4node*',
 )
 
