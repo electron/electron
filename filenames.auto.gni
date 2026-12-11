@@ -201,6 +201,20 @@ auto_filenames = {
   ]
 
   node_header_sources = [
+    "../third_party/electron_node/deps/uv/include/uv.h",
+    "../third_party/electron_node/deps/uv/include/uv/aix.h",
+    "../third_party/electron_node/deps/uv/include/uv/bsd.h",
+    "../third_party/electron_node/deps/uv/include/uv/darwin.h",
+    "../third_party/electron_node/deps/uv/include/uv/errno.h",
+    "../third_party/electron_node/deps/uv/include/uv/linux.h",
+    "../third_party/electron_node/deps/uv/include/uv/os390.h",
+    "../third_party/electron_node/deps/uv/include/uv/posix.h",
+    "../third_party/electron_node/deps/uv/include/uv/sunos.h",
+    "../third_party/electron_node/deps/uv/include/uv/threadpool.h",
+    "../third_party/electron_node/deps/uv/include/uv/tree.h",
+    "../third_party/electron_node/deps/uv/include/uv/unix.h",
+    "../third_party/electron_node/deps/uv/include/uv/version.h",
+    "../third_party/electron_node/deps/uv/include/uv/win.h",
     "../third_party/electron_node/src/acorn_version.h",
     "../third_party/electron_node/src/aliased_buffer-inl.h",
     "../third_party/electron_node/src/aliased_buffer.h",
