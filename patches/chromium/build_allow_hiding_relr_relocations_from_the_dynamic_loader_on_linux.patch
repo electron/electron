@@ -148,10 +148,10 @@ index 45dd8175788e0b21825bfa1656704ebf59afc779..6750a353c6060f9a07ef9d63271850b2
  
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..fbd727a36e027f00ede1fa2ce4cd75009ed0017a
+index 0000000000000000000000000000000000000000..cc2b331b27c02b4346201cfd6f85137cbda79652
 --- /dev/null
 +++ b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc
-@@ -0,0 +1,375 @@
+@@ -0,0 +1,402 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -187,13 +187,14 @@ index 0000000000000000000000000000000000000000..fbd727a36e027f00ede1fa2ce4cd7500
 +// keep this routine self-contained; calls to libc (getauxval, mprotect) are
 +// fine because the loader has already bound them (-z now).
 +
-+#if defined(__clang__)
-+#define PA_HIDDEN_RELR_FUNC                                          \
-+  __attribute__((no_profile_instrument_function, no_sanitize("all"), \
-+                 no_stack_protector))
++#if __has_cpp_attribute(gnu::no_stack_protector)
++#define PA_HIDDEN_RELR_NO_STACK_PROTECTOR [[gnu::no_stack_protector]]
 +#else
-+#define PA_HIDDEN_RELR_FUNC
++#define PA_HIDDEN_RELR_NO_STACK_PROTECTOR
 +#endif
++
++#define PA_HIDDEN_RELR_FUNC \
++  PA_NOPROFILE PA_NO_SANITIZE("all") PA_HIDDEN_RELR_NO_STACK_PROTECTOR
 +
 +extern "C" {
 +// Defined by the linker. Declared hidden so that it is addressed relative to
@@ -202,10 +203,12 @@ index 0000000000000000000000000000000000000000..fbd727a36e027f00ede1fa2ce4cd7500
 +}
 +
 +namespace allocator_shim::internal {
-+constinit HiddenRelrFlag g_hidden_relr_applied{0};
++constinit HiddenRelrState g_hidden_relr_state{kHiddenRelrPending};
 +}  // namespace allocator_shim::internal
 +
 +namespace {
++
++static_assert(sizeof(uintptr_t) == sizeof(unsigned long long));
 +
 +// hide_relr.py hides a dynamic tag by setting this bit in it, as
 +// Firefox's relrhack does. Loaders ignore tags they don't know.
@@ -215,10 +218,7 @@ index 0000000000000000000000000000000000000000..fbd727a36e027f00ede1fa2ce4cd7500
 +constexpr ElfW(Sxword) kDtRelr = 36;
 +constexpr ElfW(Sxword) kDtRelrEnt = 37;
 +
-+constexpr uint32_t kPending = 0;
-+constexpr uint32_t kApplying = 1;
-+constexpr uint32_t kApplied = 2;
-+constinit uint32_t g_state = kPending;
++constexpr size_t kBitmapSpan = (8 * sizeof(uintptr_t) - 1) * sizeof(uintptr_t);
 +
 +// Non-zero sentinel in .tdata used to verify that our variant-II tls_block
 +// formula matches the linker's local-exec offset and the loader's static TLS
@@ -230,13 +230,13 @@ index 0000000000000000000000000000000000000000..fbd727a36e027f00ede1fa2ce4cd7500
 +// The loader-provided tables walked below are bounded by their headers, not by
 +// their types, so they are accessed by address.
 +template <typename T>
-+PA_ALWAYS_INLINE PA_HIDDEN_RELR_FUNC T& At(uintptr_t address) {
++PA_HIDDEN_RELR_FUNC PA_ALWAYS_INLINE T& At(uintptr_t address) {
 +  return *reinterpret_cast<T*>(address);
 +}
 +
 +// Returns true if [addr, addr + len) fits inside [lo, lo + size) without
 +// wrapping.
-+PA_ALWAYS_INLINE PA_HIDDEN_RELR_FUNC bool RangeContains(uintptr_t lo,
++PA_HIDDEN_RELR_FUNC PA_ALWAYS_INLINE bool RangeContains(uintptr_t lo,
 +                                                        size_t size,
 +                                                        uintptr_t addr,
 +                                                        size_t len) {
@@ -247,7 +247,7 @@ index 0000000000000000000000000000000000000000..fbd727a36e027f00ede1fa2ce4cd7500
 +// Traps unless [vaddr, vaddr + sizeof(uintptr_t)) sits inside PT_GNU_RELRO or
 +// a writable PT_LOAD segment. RELR targets are sorted, so a single-entry cache
 +// avoids rescanning the program headers for almost every target.
-+PA_ALWAYS_INLINE PA_HIDDEN_RELR_FUNC void EnsureValidRelrTarget(
++PA_HIDDEN_RELR_FUNC PA_ALWAYS_INLINE void EnsureValidRelrTarget(
 +    uintptr_t phdr_addr,
 +    size_t phent,
 +    size_t phnum,
@@ -281,8 +281,6 @@ index 0000000000000000000000000000000000000000..fbd727a36e027f00ede1fa2ce4cd7500
 +                                            size_t phnum,
 +                                            uintptr_t relr,
 +                                            size_t relr_size) {
-+  constexpr size_t kBitmapSpan =
-+      (8 * sizeof(uintptr_t) - 1) * sizeof(uintptr_t);
 +  uintptr_t cached_lo = 0;
 +  size_t cached_size = 0;
 +  uintptr_t next_vaddr = 0;
@@ -299,19 +297,28 @@ index 0000000000000000000000000000000000000000..fbd727a36e027f00ede1fa2ce4cd7500
 +      if (!has_next) {
 +        __builtin_trap();
 +      }
-+      uintptr_t word = next_vaddr;
-+      for (uintptr_t bits = entry >> 1; bits != 0; bits >>= 1) {
-+        if (bits & 1) {
-+          EnsureValidRelrTarget(phdr_addr, phent, phnum, word, cached_lo,
-+                                cached_size);
++      uintptr_t bits = entry >> 1;
++      if (bits != 0) {
++        const size_t lo_off =
++            static_cast<size_t>(__builtin_ctzll(bits)) * sizeof(uintptr_t);
++        const size_t hi_bit = 63u - static_cast<size_t>(__builtin_clzll(bits));
++        const size_t span_len = (hi_bit + 1) * sizeof(uintptr_t) - lo_off;
++        if (lo_off > UINTPTR_MAX - next_vaddr) {
++          __builtin_trap();
 +        }
-+        if (word > UINTPTR_MAX - sizeof(uintptr_t)) {
-+          if ((bits >> 1) != 0) {
-+            __builtin_trap();
++        if (!RangeContains(cached_lo, cached_size, next_vaddr + lo_off,
++                           span_len)) {
++          while (bits != 0) {
++            const size_t bit_off =
++                static_cast<size_t>(__builtin_ctzll(bits)) * sizeof(uintptr_t);
++            bits &= bits - 1;
++            if (bit_off > UINTPTR_MAX - next_vaddr) {
++              __builtin_trap();
++            }
++            EnsureValidRelrTarget(phdr_addr, phent, phnum, next_vaddr + bit_off,
++                                  cached_lo, cached_size);
 +          }
-+          break;
 +        }
-+        word += sizeof(uintptr_t);
 +      }
 +      if (next_vaddr > UINTPTR_MAX - kBitmapSpan) {
 +        has_next = false;
@@ -322,7 +329,7 @@ index 0000000000000000000000000000000000000000..fbd727a36e027f00ede1fa2ce4cd7500
 +  }
 +}
 +
-+PA_ALWAYS_INLINE PA_HIDDEN_RELR_FUNC void RelocateWord(uintptr_t address,
++PA_HIDDEN_RELR_FUNC PA_ALWAYS_INLINE void RelocateWord(uintptr_t address,
 +                                                       uintptr_t base,
 +                                                       uintptr_t tls_template,
 +                                                       size_t tls_template_size,
@@ -484,19 +491,34 @@ index 0000000000000000000000000000000000000000..fbd727a36e027f00ede1fa2ce4cd7500
 +  // 8 * sizeof(uintptr_t) - 1 words after the last ones covered.
 +  uintptr_t next = 0;
 +  for (size_t offset = 0; offset < relr_size; offset += sizeof(uintptr_t)) {
-+    uintptr_t entry = At<const uintptr_t>(relr + offset);
++    const uintptr_t entry = At<const uintptr_t>(relr + offset);
 +    if ((entry & 1) == 0) {
 +      RelocateWord(base + entry, base, tls_template, tls_template_size,
 +                   tls_block);
 +      next = base + entry + sizeof(uintptr_t);
 +    } else {
-+      for (uintptr_t word = next; (entry >>= 1) != 0;
-+           word += sizeof(uintptr_t)) {
-+        if (entry & 1) {
++      uintptr_t bits = entry >> 1;
++      const bool overlaps_tls =
++          tls_template_size != 0 && next < tls_template + tls_template_size &&
++          (next >= tls_template || tls_template - next < kBitmapSpan);
++      if (overlaps_tls) [[unlikely]] {
++        while (bits != 0) {
++          const uintptr_t word =
++              next +
++              static_cast<size_t>(__builtin_ctzll(bits)) * sizeof(uintptr_t);
++          bits &= bits - 1;
 +          RelocateWord(word, base, tls_template, tls_template_size, tls_block);
 +        }
++      } else {
++        while (bits != 0) {
++          const uintptr_t word =
++              next +
++              static_cast<size_t>(__builtin_ctzll(bits)) * sizeof(uintptr_t);
++          bits &= bits - 1;
++          At<uintptr_t>(word) += base;
++        }
 +      }
-+      next += (8 * sizeof(uintptr_t) - 1) * sizeof(uintptr_t);
++      next += kBitmapSpan;
 +    }
 +  }
 +
@@ -509,30 +531,35 @@ index 0000000000000000000000000000000000000000..fbd727a36e027f00ede1fa2ce4cd7500
 +
 +}  // namespace
 +
-+extern "C" PA_NOINLINE PA_HIDDEN_RELR_FUNC void
++extern "C" PA_HIDDEN_RELR_FUNC PA_NOINLINE void
 +PartitionAllocApplyHiddenRelr() {
-+  uint32_t expected = kPending;
-+  if (__atomic_compare_exchange_n(&g_state, &expected, kApplying,
-+                                  /*weak=*/false, __ATOMIC_ACQUIRE,
-+                                  __ATOMIC_RELAXED)) {
++  using allocator_shim::internal::g_hidden_relr_state;
++  using allocator_shim::internal::kHiddenRelrApplied;
++  using allocator_shim::internal::kHiddenRelrApplying;
++  using allocator_shim::internal::kHiddenRelrPending;
++
++  uint8_t expected = kHiddenRelrPending;
++  if (__atomic_compare_exchange_n(
++          &g_hidden_relr_state.state, &expected, kHiddenRelrApplying,
++          /*weak=*/false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
 +    ApplyHiddenRelr();
-+    __atomic_store_n(&g_state, kApplied, __ATOMIC_RELEASE);
++    __atomic_store_n(&g_hidden_relr_state.state, kHiddenRelrApplied,
++                     __ATOMIC_RELEASE);
 +  } else {
 +    // Already applied, or being applied by another thread. The latter is only
 +    // possible if a shared library's constructor started a thread.
-+    while (__atomic_load_n(&g_state, __ATOMIC_ACQUIRE) != kApplied) {
++    while (__atomic_load_n(&g_hidden_relr_state.state, __ATOMIC_ACQUIRE) !=
++           kHiddenRelrApplied) {
 +      PA_YIELD_PROCESSOR;
 +    }
 +  }
-+  __atomic_store_n(&allocator_shim::internal::g_hidden_relr_applied.applied, 1,
-+                   __ATOMIC_RELEASE);
 +}
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.h b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..ed5bd8bd361af3949b5b40424870dabd214dd4ad
+index 0000000000000000000000000000000000000000..d68e01f1e3d949baadfcca89cb1ad8c1a7fb1ba6
 --- /dev/null
 +++ b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.h
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,84 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -585,17 +612,21 @@ index 0000000000000000000000000000000000000000..ed5bd8bd361af3949b5b40424870dabd
 +// cannot cause false sharing on every allocation. Hidden so it is addressed
 +// PC-relatively rather than through the GOT, which is not relocated yet when
 +// this is first read.
-+struct alignas(64) HiddenRelrFlag {
-+  uint8_t applied;
++struct alignas(64) HiddenRelrState {
++  uint8_t state;
 +};
-+static_assert(sizeof(HiddenRelrFlag) == 64);
++static_assert(sizeof(HiddenRelrState) == 64);
++
++constexpr uint8_t kHiddenRelrPending = 0;
++constexpr uint8_t kHiddenRelrApplying = 1;
++constexpr uint8_t kHiddenRelrApplied = 2;
 +
 +extern
-+    __attribute__((visibility("hidden"))) HiddenRelrFlag g_hidden_relr_applied;
++    __attribute__((visibility("hidden"))) HiddenRelrState g_hidden_relr_state;
 +
 +PA_ALWAYS_INLINE void EnsureHiddenRelrApplied() {
-+  if (!__atomic_load_n(&g_hidden_relr_applied.applied, __ATOMIC_ACQUIRE))
-+      [[unlikely]] {
++  if (__atomic_load_n(&g_hidden_relr_state.state, __ATOMIC_ACQUIRE) !=
++      kHiddenRelrApplied) [[unlikely]] {
 +    PartitionAllocApplyHiddenRelr();
 +  }
 +}
@@ -668,10 +699,10 @@ index 339ec5595c5a59ea72f357a1d459d47c9278930c..b6ce1495b172674fa378b5582b3b4644
          result = subprocess.call(
 diff --git a/build/toolchain/hide_relr.py b/build/toolchain/hide_relr.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..5930b53584dc8a3d0db4ac91d35996c2494ade59
+index 0000000000000000000000000000000000000000..a707afe5baf56f91895e43916ffe2652be0e428b
 --- /dev/null
 +++ b/build/toolchain/hide_relr.py
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,359 @@
 +# Copyright 2026 The Chromium Authors
 +# Use of this source code is governed by a BSD-style license that can be
 +# found in the LICENSE file.
@@ -723,20 +754,38 @@ index 0000000000000000000000000000000000000000..5930b53584dc8a3d0db4ac91d35996c2
 +def _VerifyInitCallsApply(elf, path, shdrs, dt_init):
 +    """Fails unless .symtab defines PartitionAllocApplyHiddenRelr and the
 +    .init section at DT_INIT contains a direct call to it."""
++    needle = _APPLY_SYMBOL.encode() + b'\0'
 +    apply_addr = None
 +    for _, sh_type, _, _, sh_offset, sh_size, sh_link, _, _, _ in shdrs:
 +        if sh_type != _SHT_SYMTAB:
 +            continue
-+        strtab_off = shdrs[sh_link][4]
-+        for st_name, _, _, st_shndx, st_value, _ in struct.iter_unpack(
-+            '<IBBHQQ', elf[sh_offset : sh_offset + sh_size]
-+        ):
-+            if st_shndx == 0:
-+                continue
-+            start = strtab_off + st_name
-+            if elf[start : elf.find(b'\0', start)] == _APPLY_SYMBOL.encode():
-+                apply_addr = st_value
++        strtab_off, strtab_size = shdrs[sh_link][4], shdrs[sh_link][5]
++        strtab_end = strtab_off + strtab_size
++        symtab_end = sh_offset + sh_size
++        pos = strtab_off
++        while True:
++            pos = elf.find(needle, pos, strtab_end)
++            if pos == -1:
 +                break
++            if pos == strtab_off or elf[pos - 1] == 0:
++                st_name_bytes = struct.pack('<I', pos - strtab_off)
++                spos = sh_offset
++                while True:
++                    spos = elf.find(st_name_bytes, spos, symtab_end)
++                    if spos == -1:
++                        break
++                    rem = (spos - sh_offset) % 24
++                    if rem == 0:
++                        _, _, _, st_shndx, st_value, _ = struct.unpack_from(
++                            '<IBBHQQ', elf, spos
++                        )
++                        if st_shndx != 0:
++                            apply_addr = st_value
++                            break
++                    spos += 24 - rem
++                if apply_addr is not None:
++                    break
++            pos += 1
 +        if apply_addr is not None:
 +            break
 +    if apply_addr is None:
@@ -774,26 +823,50 @@ index 0000000000000000000000000000000000000000..5930b53584dc8a3d0db4ac91d35996c2
 +    """Fails if any decoded RELR relocation targets an address outside
 +    PT_GNU_RELRO and writable PT_LOAD segments."""
 +    next_addr = 0
-+    for (entry,) in struct.iter_unpack('<Q', elf[relr_off : relr_off + relr_size]):
-+        if (entry & 1) == 0:
-+            addrs = (entry,)
-+            next_addr = entry + 8
-+        else:
-+            addrs = []
-+            word = next_addr
-+            bits = entry >> 1
-+            while bits:
-+                if bits & 1:
-+                    addrs.append(word)
-+                bits >>= 1
-+                word += 8
-+            next_addr += 63 * 8
-+        for addr in addrs:
-+            if not any(lo <= addr and addr + 8 <= hi for lo, hi in writable_ranges):
-+                raise ValueError(
-+                    f'{path}: RELR target {addr:#x} is outside PT_GNU_RELRO '
-+                    'and writable PT_LOAD segments'
-+                )
++    has_next = False
++    with memoryview(elf) as mv:
++        for (entry,) in struct.iter_unpack(
++            '<Q', mv[relr_off : relr_off + relr_size]
++        ):
++            if (entry & 1) == 0:
++                if not any(
++                    lo <= entry and entry + 8 <= hi
++                    for lo, hi in writable_ranges
++                ):
++                    raise ValueError(
++                        f'{path}: RELR target {entry:#x} is outside '
++                        'PT_GNU_RELRO and writable PT_LOAD segments'
++                    )
++                next_addr = entry + 8
++                has_next = True
++            else:
++                if not has_next:
++                    raise ValueError(
++                        f'{path}: RELR bitmap entry {entry:#x} has no '
++                        'preceding address entry'
++                    )
++                bits = entry >> 1
++                if bits:
++                    lo_addr = next_addr + ((bits & -bits).bit_length() - 1) * 8
++                    hi_addr = next_addr + bits.bit_length() * 8
++                    if not any(
++                        lo <= lo_addr and hi_addr <= hi
++                        for lo, hi in writable_ranges
++                    ):
++                        while bits:
++                            lsb = bits & -bits
++                            addr = next_addr + (lsb.bit_length() - 1) * 8
++                            if not any(
++                                lo <= addr and addr + 8 <= hi
++                                for lo, hi in writable_ranges
++                            ):
++                                raise ValueError(
++                                    f'{path}: RELR target {addr:#x} is '
++                                    'outside PT_GNU_RELRO and writable '
++                                    'PT_LOAD segments'
++                                )
++                            bits ^= lsb
++                next_addr += 63 * 8
 +
 +
 +def HideRelrFromLoader(path):
@@ -989,5 +1062,3 @@ index 0000000000000000000000000000000000000000..5930b53584dc8a3d0db4ac91d35996c2
 +            sh_type = e_shoff + i * e_shentsize + 4
 +            if struct.unpack_from('<I', elf, sh_type)[0] == _SHT_RELR:
 +                struct.pack_into('<I', elf, sh_type, _SHT_PROGBITS)
-+
-+        elf.flush()

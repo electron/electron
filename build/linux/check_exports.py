@@ -19,6 +19,7 @@ build failures:
 """
 
 import argparse
+import bisect
 import fnmatch
 import json
 import mmap
@@ -272,7 +273,8 @@ def parse_version_script_globals(path):
 def read_defined_dynsyms(elf, path):
   """Reads defined global/weak dynamic symbols from a little-endian ELF32/64 file.
 
-  Returns a dict mapping symbol name -> (st_type, st_value, st_size).
+  Returns (symbols, shdrs) where symbols maps name -> (st_type, st_value,
+  st_size) and shdrs is the unpacked section header list.
   """
   if elf[:4] != b'\x7fELF' or elf[5] != 1:
     raise ValueError(f'{path}: not a little-endian ELF file')
@@ -318,7 +320,7 @@ def read_defined_dynsyms(elf, path):
     name = elf[start:elf.find(b'\0', start)].decode('utf-8', errors='replace')
     if name:
       symbols[name] = (st_info & 0xF, st_value, st_size)
-  return symbols
+  return symbols, shdrs
 
 
 def matches_any(name, patterns):
@@ -554,28 +556,18 @@ def write_depfile(depfile, output, inputs):
     )
 
 
-def verify_hidden_relr(elf, path, dynsyms):
+def verify_hidden_relr(elf, path, dynsyms, shdrs):
   """Verifies hidden DT_RELR invariants on an x86-64 ELF64 executable."""
   errors = []
   if elf[4] != 2:
     return [f'{path}: --expect-hidden-relr requires an ELF64 binary']
 
-  e_phoff, e_shoff = struct.unpack_from('<QQ', elf, 0x20)
-  e_phentsize, e_phnum, e_shentsize, e_shnum = struct.unpack_from(
-      '<HHHH', elf, 0x36
-  )
+  (e_phoff,) = struct.unpack_from('<Q', elf, 0x20)
+  e_phentsize, e_phnum = struct.unpack_from('<HH', elf, 0x36)
   phdrs = [
       struct.unpack_from('<IIQQQQQQ', elf, e_phoff + i * e_phentsize)
       for i in range(e_phnum)
   ]
-  shdrs = (
-      [
-          struct.unpack_from('<IIQQQQIIQQ', elf, e_shoff + i * e_shentsize)
-          for i in range(e_shnum)
-      ]
-      if e_shoff
-      else []
-  )
 
   def file_offset(vaddr):
     for p_type, _, p_offset, p_vaddr, _, p_filesz, _, _ in phdrs:
@@ -635,36 +627,50 @@ def verify_hidden_relr(elf, path, dynsyms):
       verneed += vn_next
 
   if hidden_relr and hidden_relrsz:
-    relr_off = file_offset(hidden_relr)
-    relr_addrs = set()
-    nxt = 0
-    for (entry,) in struct.iter_unpack(
-        '<Q', elf[relr_off:relr_off + hidden_relrsz]
-    ):
-      if (entry & 1) == 0:
-        relr_addrs.add(entry)
-        nxt = entry + 8
-      else:
-        word = nxt
-        bits = entry >> 1
-        while bits:
-          if bits & 1:
-            relr_addrs.add(word)
-          bits >>= 1
-          word += 8
-        nxt += 63 * 8
+    candidates = sorted(
+        (st_value & ~7, st_value + max(st_size, 8), name, st_value)
+        for name, (st_type, st_value, st_size) in dynsyms.items()
+        if st_type == _STT_OBJECT
+        and not matches_any(name, _ALLOWED_RELR_OBJECT_PATTERNS)
+    )
+    unexpected_relr_objs = set()
+    if candidates:
+      starts = [c[0] for c in candidates]
+      prefix_max_end = []
+      max_end = 0
+      for _, c_hi, _, _ in candidates:
+        if c_hi > max_end:
+          max_end = c_hi
+        prefix_max_end.append(max_end)
 
-    unexpected_relr_objs = []
-    for name, (st_type, st_value, st_size) in dynsyms.items():
-      if st_type != _STT_OBJECT:
-        continue
-      if matches_any(name, _ALLOWED_RELR_OBJECT_PATTERNS):
-        continue
-      span = max(st_size, 8)
-      for addr in range(st_value & ~7, st_value + span, 8):
-        if addr in relr_addrs:
-          unexpected_relr_objs.append(f'{name} ({st_value:#x})')
-          break
+      def record_overlaps(word):
+        idx = bisect.bisect_left(starts, word + 8)
+        j = idx - 1
+        while j >= 0 and prefix_max_end[j] > word:
+          _, c_hi, name, st_value = candidates[j]
+          if c_hi > word:
+            unexpected_relr_objs.add(f'{name} ({st_value:#x})')
+          j -= 1
+
+      relr_off = file_offset(hidden_relr)
+      nxt = 0
+      with memoryview(elf) as mv:
+        for (entry,) in struct.iter_unpack(
+            '<Q', mv[relr_off:relr_off + hidden_relrsz]
+        ):
+          if (entry & 1) == 0:
+            record_overlaps(entry)
+            nxt = entry + 8
+          else:
+            span_end = nxt + 63 * 8
+            idx = bisect.bisect_left(starts, span_end)
+            if idx > 0 and prefix_max_end[idx - 1] > nxt:
+              bits = entry >> 1
+              while bits:
+                lsb = bits & -bits
+                record_overlaps(nxt + (lsb.bit_length() - 1) * 8)
+                bits ^= lsb
+            nxt = span_end
     if unexpected_relr_objs:
       errors.append(
           f'{path}: exported STT_OBJECT symbol(s) contain hidden RELR '
@@ -776,9 +782,9 @@ def main():
   with open(args.binary, 'rb') as f, mmap.mmap(
       f.fileno(), 0, access=mmap.ACCESS_READ
   ) as elf:
-    dynsyms = read_defined_dynsyms(elf, args.binary)
+    dynsyms, shdrs = read_defined_dynsyms(elf, args.binary)
     if args.expect_hidden_relr:
-      errors.extend(verify_hidden_relr(elf, args.binary, dynsyms))
+      errors.extend(verify_hidden_relr(elf, args.binary, dynsyms, shdrs))
 
   required_c = set(header_c_symbols) - _KNOWN_MISSING_C_EXPORTS
   if not args.check_libuv:
