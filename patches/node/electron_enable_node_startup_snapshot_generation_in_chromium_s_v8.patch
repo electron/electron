@@ -291,7 +291,7 @@ index 0842cba257d0ca36e07c97736e5b24cc77f2a053..0ee1bd02a03b6d303861cd0f8353db6c
        node::InitializeOncePerProcess(
            std::vector<std::string>(argv, argv + argc),
 diff --git a/unofficial.gni b/unofficial.gni
-index 0ca4b8a0d7392676a0a20443cdc77654aeccd774..239a01f6b985b89a3828fa771c775a2527bcaa5c 100644
+index 7dc73645890099308f788013d372caca63c9a971..ae5eb6e657d72ffd4d7bf02d4a9466e36239f46d 100644
 --- a/unofficial.gni
 +++ b/unofficial.gni
 @@ -42,7 +42,22 @@ template("node_gn_build") {

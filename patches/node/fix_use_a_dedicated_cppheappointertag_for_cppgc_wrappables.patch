@@ -77,7 +77,7 @@ index 0a34d1c5f1a11f969c7d29e9cc2344209340baaa..67b6b9cc45d526113814162b1daa99a8
  
  void IsolateData::MemoryInfo(MemoryTracker* tracker) const {
 diff --git a/unofficial.gni b/unofficial.gni
-index 239a01f6b985b89a3828fa771c775a2527bcaa5c..76015267a82b2a99a1b1a3a2250fc25f3df60373 100644
+index ae5eb6e657d72ffd4d7bf02d4a9466e36239f46d..939ff105b75693a03798c0fdca4ae7f6ad5fb6a3 100644
 --- a/unofficial.gni
 +++ b/unofficial.gni
 @@ -83,6 +83,12 @@ template("node_gn_build") {
