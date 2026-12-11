@@ -797,6 +797,22 @@ describe('node feature', () => {
         expect(stdout.trim()).toBe('ok');
       }
     );
+
+    ifit(!process.env.ELECTRON_SKIP_NATIVE_MODULE_TESTS && !process.env.ELECTRON_SKIP_ELECTRON_HEADER_ADDON_SPECS)(
+      'exports v8::, node::, cppgc::, and libuv symbols for C++ addons',
+      () => {
+        const { checkExports } = require('@electron-ci/abi-exports');
+        const result = checkExports(() => 'from-async-resource');
+        expect(result.roundtrip).toBe(42);
+        expect(result.asyncId).toBeGreaterThan(0);
+        expect(result.callbackResult).toBe('from-async-resource');
+        expect(result.cppgcTracing).toBe(true);
+        expect(result.cppgcBytes).toBeTypeOf('number');
+        expect(result.cppgcBytes).toBeGreaterThanOrEqual(0);
+        expect(result.uvVersion).toBeGreaterThan(0);
+        expect(result.uvVersionString).toBe(process.versions.uv);
+      }
+    );
   });
 
   describe('message loop in renderer', () => {
