@@ -202,8 +202,9 @@ NativeWindowMacRemote::NativeWindowMacRemote(
     remote_cocoa::ApplicationHost* application_host)
     : NativeWindow{base_window_id, options, parent},
       root_view_(std::make_unique<RemoteRootView>(this)) {
-  int width = options.ValueOrDefault(options::kWidth, 800);
-  int height = options.ValueOrDefault(options::kHeight, 600);
+  const gfx::Size initial_size = GetInitialSizeFromOptions(options);
+  int width = initial_size.width();
+  int height = initial_size.height();
   const NSRect main_screen_rect = NSScreen.screens.firstObject.frame;
   const gfx::Rect bounds(round((NSWidth(main_screen_rect) - width) / 2),
                          round((NSHeight(main_screen_rect) - height) / 2),
@@ -566,7 +567,7 @@ bool NativeWindowMacRemote::IsFullscreen() const {
 }
 
 void NativeWindowMacRemote::SetBounds(const gfx::Rect& bounds, bool animate) {
-  widget()->SetBounds(bounds);
+  widget()->SetBounds(ClampWindowBounds(bounds));
 }
 
 gfx::Rect NativeWindowMacRemote::GetBounds() const {

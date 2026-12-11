@@ -52,6 +52,13 @@ bool ElectronDesktopWindowTreeHostWin::PreHandleMSG(UINT message,
   return native_window_view_->PreHandleMSG(message, w_param, l_param, result);
 }
 
+void ElectronDesktopWindowTreeHostWin::PostHandleMSG(UINT message,
+                                                     WPARAM w_param,
+                                                     LPARAM l_param) {
+  views::DesktopWindowTreeHostWin::PostHandleMSG(message, w_param, l_param);
+  native_window_view_->PostHandleMSG(message, w_param, l_param);
+}
+
 bool ElectronDesktopWindowTreeHostWin::ShouldPaintAsActive() const {
   if (force_should_paint_as_active_.has_value()) {
     return force_should_paint_as_active_.value();

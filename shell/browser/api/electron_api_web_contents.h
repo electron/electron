@@ -365,6 +365,9 @@ class WebContents final : public gin::Wrappable<WebContents>,
 
   // Methods for offscreen rendering
   bool IsOffScreen() const;
+  [[nodiscard]] float offscreen_device_scale_factor() const {
+    return offscreen_device_scale_factor_;
+  }
   void OnPaint(const gfx::Rect& dirty_rect,
                const SkBitmap& bitmap,
                const OffscreenSharedTexture& info);
