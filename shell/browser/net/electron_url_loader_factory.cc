@@ -734,9 +734,11 @@ void ElectronURLLoaderFactory::StartLoading(
       else
         data = response;
 
-      // |data| can be either a string, a buffer or a stream; |loader| relays
-      // an untouched net.fetch response's body without going through JS.
+      // |data| can be either a string, a buffer or a stream; |loader| and
+      // |fileBody| relay an untouched net.fetch response's body without going
+      // through JS.
       api::SimpleURLLoaderWrapper* fetch_loader = nullptr;
+      api::FileFetchBody* file_body = nullptr;
       if (!dict.IsEmpty() && dict.Get("loader", &fetch_loader) &&
           fetch_loader) {
         std::string prefix;
@@ -745,6 +747,10 @@ void ElectronURLLoaderFactory::StartLoading(
         }
         StartLoadingRelay(std::move(client), std::move(loader), std::move(head),
                           fetch_loader, std::move(prefix));
+      } else if (!dict.IsEmpty() && dict.Get("fileBody", &file_body) &&
+                 file_body) {
+        StartLoadingFetchedFile(std::move(client), std::move(head), *file_body,
+                                dict.ValueOrDefault("allowAnyOrigin", false));
       } else if (data->IsArrayBufferView()) {
         StartLoadingBuffer(std::move(client), std::move(head),
                            data.As<v8::ArrayBufferView>());
@@ -867,6 +873,24 @@ void ElectronURLLoaderFactory::StartLoadingHttp(
 }
 
 // static
+void ElectronURLLoaderFactory::StartLoadingFetchedFile(
+    mojo::PendingRemote<network::mojom::URLLoaderClient> client,
+    network::mojom::URLResponseHeadPtr head,
+    api::FileFetchBody& body,
+    const bool allow_any_origin) {
+  std::optional<std::string> bytes = body.Take();
+  if (!bytes) {
+    mojo::Remote<network::mojom::URLLoaderClient>(std::move(client))
+        ->OnComplete(network::URLLoaderCompletionStatus(net::ERR_FAILED));
+    return;
+  }
+  if (allow_any_origin)
+    SendContents(std::move(client), std::move(head), std::move(*bytes));
+  else
+    SendBody(std::move(client), std::move(head), std::move(*bytes));
+}
+
+// static
 void ElectronURLLoaderFactory::StartLoadingRelay(
     mojo::PendingRemote<network::mojom::URLLoaderClient> client,
     mojo::PendingReceiver<network::mojom::URLLoader> loader,
@@ -956,21 +980,44 @@ void ElectronURLLoaderFactory::SendContents(
     mojo::PendingRemote<network::mojom::URLLoaderClient> client,
     network::mojom::URLResponseHeadPtr head,
     std::string data) {
+  // Add header to ignore CORS.
+  head->headers->AddHeader("Access-Control-Allow-Origin", "*");
+  SendBody(std::move(client), std::move(head), std::move(data));
+}
+
+// static
+void ElectronURLLoaderFactory::SendBody(
+    mojo::PendingRemote<network::mojom::URLLoaderClient> client,
+    network::mojom::URLResponseHeadPtr head,
+    std::string data) {
   mojo::Remote<network::mojom::URLLoaderClient> client_remote(
       std::move(client));
 
-  // Add header to ignore CORS.
-  head->headers->AddHeader("Access-Control-Allow-Origin", "*");
-
   // Code below follows the pattern of data_url_loader_factory.cc, with the
-  // pipe sized to the body (up to the network service's default).
+  // pipe sized to the body (up to the network service's larger allocation).
   mojo::ScopedDataPipeProducerHandle producer;
   mojo::ScopedDataPipeConsumerHandle consumer;
-  const uint32_t pipe_size = base::saturated_cast<uint32_t>(std::clamp<size_t>(
-      data.size(), 1u, network::GetDataPipeDefaultAllocationSize()));
+  const uint32_t max_pipe_size = network::GetDataPipeDefaultAllocationSize(
+      network::DataPipeAllocationSize::kLargerSizeIfPossible);
+  const uint32_t pipe_size = base::saturated_cast<uint32_t>(
+      std::clamp<size_t>(data.size(), 1u, max_pipe_size));
   if (mojo::CreateDataPipe(pipe_size, producer, consumer) != MOJO_RESULT_OK) {
     client_remote->OnComplete(
         network::URLLoaderCompletionStatus(net::ERR_INSUFFICIENT_RESOURCES));
+    return;
+  }
+
+  if (data.empty() ||
+      (data.size() <= pipe_size &&
+       producer->WriteAllData(base::as_byte_span(data)) == MOJO_RESULT_OK)) {
+    client_remote->OnReceiveResponse(std::move(head), std::move(consumer),
+                                     std::nullopt);
+    producer.reset();
+    network::URLLoaderCompletionStatus status(net::OK);
+    status.encoded_data_length = base::ByteSize(data.size());
+    status.encoded_body_length = base::ByteSize(data.size());
+    status.decoded_body_length = base::ByteSize(data.size());
+    client_remote->OnComplete(status);
     return;
   }
 
