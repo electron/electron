@@ -23,7 +23,7 @@ additional headless changes from breaking macOS window behavior.
 https://chromium-review.googlesource.com/c/chromium/src/+/7487666
 
 diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
-index e5dd9575237d59656358e2a632cc690697991e05..5a09f6b9ac2c9ca97f47f5436bd8ce41205cd5e5 100644
+index 80dd6f1fe081760b132428c65de0814021509621..fff8a6ed684f53848e717ca9d3c1015100c81ac9 100644
 --- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 @@ -250,6 +250,7 @@ @implementation NativeWidgetMacNSWindow {
@@ -34,7 +34,7 @@ index e5dd9575237d59656358e2a632cc690697991e05..5a09f6b9ac2c9ca97f47f5436bd8ce41
    BOOL _isShufflingForOrdering;
    BOOL _miniaturizationInProgress;
    BOOL _inSetFrameFromAdjustment;
-@@ -258,6 +259,7 @@ @implementation NativeWidgetMacNSWindow {
+@@ -259,6 +260,7 @@ @implementation NativeWidgetMacNSWindow {
  @synthesize bridgedNativeWidgetId = _bridgedNativeWidgetId;
  @synthesize bridge = _bridge;
  @synthesize isTooltip = _isTooltip;
@@ -42,7 +42,7 @@ index e5dd9575237d59656358e2a632cc690697991e05..5a09f6b9ac2c9ca97f47f5436bd8ce41
  @synthesize isShufflingForOrdering = _isShufflingForOrdering;
  @synthesize preventKeyWindow = _preventKeyWindow;
  @synthesize childWindowAddedHandler = _childWindowAddedHandler;
-@@ -283,23 +285,6 @@ - (instancetype)initWithContentRect:(NSRect)contentRect
+@@ -284,23 +286,6 @@ - (instancetype)initWithContentRect:(NSRect)contentRect
    return self;
  }
  
@@ -67,10 +67,10 @@ index e5dd9575237d59656358e2a632cc690697991e05..5a09f6b9ac2c9ca97f47f5436bd8ce41
    return _headless_info.get();
  }
 diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-index ec5ba5687da8459f0a4f70d477c0cc4e3004b266..1d31c92b816f4455d84e6430b6199fea8a81b80a 100644
+index 555b907b32139b74f05356163d9a2fa49741344c..6095e2fa53494ca9f036fe1bfefc473fd913f0b2 100644
 --- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-@@ -631,7 +631,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+@@ -632,7 +632,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
    is_translucent_window_ = params->is_translucent;
    pending_restoration_data_ = params->state_restoration_data.Clone();
  
@@ -141,10 +141,10 @@ index f8414123b69a61aaad3a414b246ec3dec7f58995..b7fc55871006d02bec9a389dcbf843a3
  
    // Register the CGWindowID (used to identify this window for video capture)
 diff --git a/ui/views/widget/widget.cc b/ui/views/widget/widget.cc
-index 14f7ae406783de95f8c42ca36e4eb82a5a669ea4..839db134746b1eb4e7e309e5233825333aa4560e 100644
+index 1aab8ae186e655a5739bd1496edf7fc1e28b0ed6..5facecf959b4b31600dd3b5ee6099a5cdc9ec781 100644
 --- a/ui/views/widget/widget.cc
 +++ b/ui/views/widget/widget.cc
-@@ -266,6 +266,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
+@@ -298,6 +298,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
    }
  }
  
@@ -163,7 +163,7 @@ index 14f7ae406783de95f8c42ca36e4eb82a5a669ea4..839db134746b1eb4e7e309e523382533
  void Widget::InitParams::SetParent(Widget* parent_widget) {
    SetParent(parent_widget->GetNativeView());
  }
-@@ -537,6 +549,7 @@ void Widget::Init(InitParams params) {
+@@ -572,6 +584,7 @@ void Widget::Init(InitParams params) {
  
    params.child |= (params.type == InitParams::TYPE_CONTROL);
    is_top_level_ = !params.child;
@@ -172,10 +172,10 @@ index 14f7ae406783de95f8c42ca36e4eb82a5a669ea4..839db134746b1eb4e7e309e523382533
  
    if (params.opacity == views::Widget::InitParams::WindowOpacity::kInferred &&
 diff --git a/ui/views/widget/widget.h b/ui/views/widget/widget.h
-index 4bb2cab987aa8a8445f3e773d6d1d7a844eb9517..dd1289ffeee53ce08235f4d0eee6b369a893ac6e 100644
+index 46aace896f6fd28f8951c4e18576157fb562ba3b..6b706dcd0b3b6be6fef82e099d65274a1226d684 100644
 --- a/ui/views/widget/widget.h
 +++ b/ui/views/widget/widget.h
-@@ -331,6 +331,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
+@@ -328,6 +328,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
      // case where |activatable| is |kDefault|.
      bool CanActivate() const;
  
@@ -187,7 +187,7 @@ index 4bb2cab987aa8a8445f3e773d6d1d7a844eb9517..dd1289ffeee53ce08235f4d0eee6b369
      // Returns the z-order level, based on the overriding |z_order| but also
      // taking into account special levels due to |type|.
      ui::ZOrderLevel EffectiveZOrderLevel() const;
-@@ -513,6 +518,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
+@@ -510,6 +515,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
      std::string startup_id;
  #endif  // BUILDFLAG(IS_LINUX)
  
@@ -197,7 +197,7 @@ index 4bb2cab987aa8a8445f3e773d6d1d7a844eb9517..dd1289ffeee53ce08235f4d0eee6b369
      // If set, the window size will follow the content preferred size.
      bool autosize = false;
  
-@@ -1314,6 +1322,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
+@@ -1320,6 +1328,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
    // with it. TYPE_CONTROL and TYPE_TOOLTIP is not considered top level.
    bool is_top_level() const { return is_top_level_; }
  
@@ -209,7 +209,7 @@ index 4bb2cab987aa8a8445f3e773d6d1d7a844eb9517..dd1289ffeee53ce08235f4d0eee6b369
    // True if the window size will follow the content preferred size.
    bool is_autosized() const { return is_autosized_; }
  
-@@ -1823,6 +1836,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
+@@ -1861,6 +1874,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
    // If true, the mouse is currently down.
    bool is_mouse_button_pressed_ = false;
  

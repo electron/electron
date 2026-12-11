@@ -27,6 +27,13 @@ The `parentPort` object emits the following events:
 
 ### Event: 'message'
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34980
+```
+-->
+
 Returns:
 
 * `messageEvent` Object
@@ -40,6 +47,13 @@ event.
 ## Methods
 
 ### `parentPort.postMessage(message)`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/34980
+```
+-->
 
 * `message` any
 

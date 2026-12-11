@@ -93,3 +93,50 @@ jobs:
 
           Now adding the https://github.com/electron/electron/labels/blocked%2Fneed-repro label for this reason. After you make a test case, please link to it in a followup comment. This issue will be closed in 10 days if the above is not addressed.
           EOF
+  issue-labeled-blocked-need-info:
+    name: blocked/need-info label added
+    # Skip when electron-issue-triage added the label: issue-opened.yml only
+    # does that for end-of-life versions and posts its own 10-day notice.
+    if: github.event.issue.state == 'open' && github.event.label.name == 'blocked/need-info ❌' && github.event.sender.login != 'electron-issue-triage[bot]'
+    permissions:
+      issues: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check if comment needed
+        id: check-for-comment
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: electron/electron
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -eo pipefail
+          # Only count notices posted since the label was last removed, so a
+          # re-applied label gets a fresh notice for the new 10-day window.
+          LAST_UNLABELED=$(gh api --paginate "repos/$GH_REPO/issues/$ISSUE_NUMBER/events" --jq '.[] | select(.event == "unlabeled" and .label.name == "blocked/need-info ❌") | .created_at' | sort | tail -n 1)
+          COMMENT_COUNT=$(gh issue view "$ISSUE_NUMBER" --json comments | jq --arg since "$LAST_UNLABELED" '[ .comments[] | select(.author.login == "electron-issue-triage" or .authorAssociation == "OWNER" or .authorAssociation == "MEMBER") | select((.body | startswith("<!-- blocked/need-info -->")) or (.body | startswith("<!-- end-of-life -->"))) | select(.createdAt > $since) ] | length')
+          if [[ $COMMENT_COUNT -eq 0 ]]; then
+            echo "SHOULD_COMMENT=1" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Generate GitHub App token
+        if: ${{ steps.check-for-comment.outputs.SHOULD_COMMENT }}
+        uses: electron/github-app-auth-action@5f70a3726af01b612f29aac96d05aa524389c9e9 # v2.1.0
+        id: generate-token
+        with:
+          creds: ${{ secrets.ISSUE_TRIAGE_GH_APP_CREDS }}
+      - name: Create comment
+        if: ${{ steps.check-for-comment.outputs.SHOULD_COMMENT }}
+        env:
+          GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
+          GH_REPO: electron/electron
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --body-file - <<EOF
+          <!-- blocked/need-info -->
+
+          Hello @${ISSUE_AUTHOR}. Thanks for reporting this and helping to make Electron better!
+
+          We need some more information before we can continue investigating this issue. Please see the comments above for what's missing, and reply here with the requested details.
+
+          Now adding the https://github.com/electron/electron/labels/blocked%2Fneed-info%20%E2%9D%8C label for this reason. Once you reply with the requested information, the label will be removed. This issue will be closed in 10 days if the above is not addressed.
+          EOF

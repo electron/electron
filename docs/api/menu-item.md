@@ -77,6 +77,13 @@ The following properties are available on instances of `MenuItem`:
 
 #### `menuItem.id`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/7498
+```
+-->
+
 A `string` indicating the item's unique id.
 
 This property can be dynamically changed.
@@ -88,6 +95,13 @@ A `string` indicating the item's visible label.
 This property can be dynamically changed.
 
 #### `menuItem.accessibilityLabel` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/50240
+```
+-->
 
 A `string` indicating the item's accessibility label (used by assistive technology), if set.
 
@@ -116,6 +130,13 @@ A `string` indicating the type of the item. Can be `normal`, `separator`, `subme
 
 #### `menuItem.role`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/2682
+```
+-->
+
 A `string` (optional) indicating the item's role, if set. Can be `undo`, `redo`, `cut`, `copy`, `paste`, `pasteAndMatchStyle`, `delete`, `selectAll`, `reload`, `forceReload`, `toggleDevTools`, `resetZoom`, `zoomIn`, `zoomOut`, `toggleSpellChecker`, `togglefullscreen`, `window`, `minimize`, `close`, `help`, `about`, `services`, `hide`, `hideOthers`, `unhide`, `quit`, `startSpeaking`, `stopSpeaking`, `zoom`, `front`, `appMenu`, `fileMenu`, `editMenu`, `viewMenu`, `shareMenu`, `recentDocuments`, `toggleTabBar`, `selectNextTab`, `selectPreviousTab`, `showAllTabs`, `mergeAllWindows`, `clearRecentDocuments`, `moveTabToNewWindow` or `windowMenu`
 
 #### `menuItem.accelerator`
@@ -124,12 +145,26 @@ An [`Accelerator | null`](../tutorial/keyboard-shortcuts.md#accelerators) indica
 
 #### `menuItem.userAccelerator` _Readonly_ _macOS_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/26682
+```
+-->
+
 An [`Accelerator | null`](../tutorial/keyboard-shortcuts.md#accelerators) indicating the item's [user-assigned accelerator](https://developer.apple.com/documentation/appkit/nsmenuitem/1514850-userkeyequivalent?language=objc) for the menu item.
 
 > [!NOTE]
 > This property is only initialized after the `MenuItem` has been added to a `Menu`. Either via `Menu.buildFromTemplate` or via `Menu.append()/insert()`.  Accessing before initialization will just return `null`.
 
 #### `menuItem.icon`
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/1134
+```
+-->
 
 A `NativeImage | string` (optional) indicating the item's icon, if set.
 
@@ -142,6 +177,13 @@ A `string` indicating the item's sublabel.
 This property can be dynamically changed.
 
 #### `menuItem.toolTip` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/19099
+```
+-->
 
 A `string` indicating the item's hover text.
 
@@ -173,12 +215,26 @@ You can add a `click` function for additional behavior.
 
 #### `menuItem.registerAccelerator` _Linux_ _Windows_
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/15723
+```
+-->
+
 A `boolean` indicating if the accelerator should be registered with the
 system or just displayed.
 
 This property can be dynamically changed.
 
 #### `menuItem.sharingItem` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/25629
+```
+-->
 
 A [`SharingItem`](structures/sharing-item.md) indicating the item to share when the `role` is `shareMenu`.
 
@@ -190,9 +246,23 @@ A `number` indicating an item's sequential unique id.
 
 #### `menuItem.menu`
 
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/354
+```
+-->
+
 A [`Menu`](menu.md) that the item is a part of.
 
 #### `menuItem.badge` _macOS_
+
+<!--
+```YAML history
+added:
+  - pr-url: https://github.com/electron/electron/pull/50805
+```
+-->
 
 A [`MenuItemBadge`](structures/menu-item-badge.md) (optional) indicating the badge for the menu item.
 

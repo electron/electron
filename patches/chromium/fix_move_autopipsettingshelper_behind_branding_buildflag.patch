@@ -163,10 +163,10 @@ index ed7c793d2373289fa12f2bc3a527f60300cd396b..16046a2877e5e13c36c24def6b1e7447
  
    // The display of the opener window, cached during
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
-index f65754495ecce2694a4b47eb45e4c06311c06899..39be540a20c43b01cb7eee2ee998d2844a8ed179 100644
+index b68a10aeb37c9fb66ffc1377b1b66f3430aeb8cd..0d1686d89c6c52a7b688084128c839f1365fd5b3 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
-@@ -118,8 +118,10 @@ constexpr gfx::Size kMinWindowSize(284, 160);
+@@ -119,8 +119,10 @@ constexpr gfx::Size kMinWindowSize(284, 160);
  
  constexpr int kOverlayBorderThickness = 10;
  
@@ -177,7 +177,7 @@ index f65754495ecce2694a4b47eb45e4c06311c06899..39be540a20c43b01cb7eee2ee998d284
  
  // Size for action buttons.
  constexpr gfx::Size kActionButtonSize(28, 28);
-@@ -442,11 +444,13 @@ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
+@@ -443,11 +445,13 @@ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
  
  #endif  // BUILDFLAG(IS_WIN)
  
@@ -191,7 +191,7 @@ index f65754495ecce2694a4b47eb45e4c06311c06899..39be540a20c43b01cb7eee2ee998d284
  
    return overlay_window;
  }
-@@ -479,9 +483,11 @@ VideoOverlayWindowViews::VideoOverlayWindowViews(
+@@ -480,9 +484,11 @@ VideoOverlayWindowViews::VideoOverlayWindowViews(
  }
  
  VideoOverlayWindowViews::~VideoOverlayWindowViews() {
@@ -203,7 +203,7 @@ index f65754495ecce2694a4b47eb45e4c06311c06899..39be540a20c43b01cb7eee2ee998d284
    display::Screen::Get()->RemoveObserver(this);
    PictureInPictureWindowManager::GetInstance()->OnPictureInPictureWindowHidden(
        this);
-@@ -579,6 +585,7 @@ void VideoOverlayWindowViews::OnNativeBlur() {
+@@ -580,6 +586,7 @@ void VideoOverlayWindowViews::OnNativeBlur() {
  }
  
  gfx::Size VideoOverlayWindowViews::GetMinimumSize() const {
@@ -211,7 +211,7 @@ index f65754495ecce2694a4b47eb45e4c06311c06899..39be540a20c43b01cb7eee2ee998d284
    if (IsOverlayViewShown()) {
      // Make sure that our minimum is sufficiently large to enclose the bubble,
      // plus some margin to make it look nicer.
-@@ -587,6 +594,7 @@ gfx::Size VideoOverlayWindowViews::GetMinimumSize() const {
+@@ -588,6 +595,7 @@ gfx::Size VideoOverlayWindowViews::GetMinimumSize() const {
      overlay_size.SetToMax(min_size_);
      return overlay_size;
    }
@@ -219,7 +219,7 @@ index f65754495ecce2694a4b47eb45e4c06311c06899..39be540a20c43b01cb7eee2ee998d284
    return min_size_;
  }
  
-@@ -945,6 +953,7 @@ void VideoOverlayWindowViews::OnDisplayMetricsChanged(
+@@ -946,6 +954,7 @@ void VideoOverlayWindowViews::OnDisplayMetricsChanged(
    }
  }
  
@@ -227,7 +227,7 @@ index f65754495ecce2694a4b47eb45e4c06311c06899..39be540a20c43b01cb7eee2ee998d284
  void VideoOverlayWindowViews::OnViewVisibilityChanged(
      views::View* observed_view,
      views::View* starting_view,
-@@ -958,6 +967,7 @@ void VideoOverlayWindowViews::OnViewVisibilityChanged(
+@@ -959,6 +968,7 @@ void VideoOverlayWindowViews::OnViewVisibilityChanged(
    // The visibility of `overlay_view_` affects our minimum size.
    OnSizeConstraintsChanged();
  }
@@ -235,7 +235,7 @@ index f65754495ecce2694a4b47eb45e4c06311c06899..39be540a20c43b01cb7eee2ee998d284
  
  void VideoOverlayWindowViews::SetForcedTucking(bool tuck) {
    if (!tucker_) {
-@@ -977,10 +987,12 @@ void VideoOverlayWindowViews::OnAnyBrowserEnteredFullscreen() {
+@@ -978,10 +988,12 @@ void VideoOverlayWindowViews::OnAnyBrowserEnteredFullscreen() {
  }
  #endif  // BUILDFLAG(IS_MAC)
  
@@ -248,7 +248,7 @@ index f65754495ecce2694a4b47eb45e4c06311c06899..39be540a20c43b01cb7eee2ee998d284
  
  gfx::Rect VideoOverlayWindowViews::GetWorkAreaForWindow() const {
    return display::Screen::Get()
-@@ -1034,6 +1046,7 @@ void VideoOverlayWindowViews::UpdateMaxSize(const gfx::Rect& work_area) {
+@@ -1035,6 +1047,7 @@ void VideoOverlayWindowViews::UpdateMaxSize(const gfx::Rect& work_area) {
  
  bool VideoOverlayWindowViews::ControlsHitTestContainsPoint(
      const gfx::Point& point) {
@@ -256,7 +256,7 @@ index f65754495ecce2694a4b47eb45e4c06311c06899..39be540a20c43b01cb7eee2ee998d284
    if (overlay_view_) {
      // Let the overlay view consume this event if it wants to.  If not, then
      // ignore any of our controls as well.  This will still permit dragging the
-@@ -1042,6 +1055,7 @@ bool VideoOverlayWindowViews::ControlsHitTestContainsPoint(
+@@ -1043,6 +1056,7 @@ bool VideoOverlayWindowViews::ControlsHitTestContainsPoint(
          views::View::ConvertPointToScreen(non_client_view(), point);
      return overlay_view_->WantsEvent(point_in_screen);
    }
@@ -317,7 +317,7 @@ index f65754495ecce2694a4b47eb45e4c06311c06899..39be540a20c43b01cb7eee2ee998d284
  
  void VideoOverlayWindowViews::OnProgressDragStateChanged(
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_views.h b/chrome/browser/ui/views/overlay/video_overlay_window_views.h
-index b3c0a61f6016f7f06de1755a311abd8b7a6fd11e..1706276612fb52da2f026899ffb5739660b68233 100644
+index a06528b285969626979a305bc7912e6abefef481..15c941bf9dfa5e7539c992ace2ffed8a9e897f05 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_views.h
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.h
 @@ -10,7 +10,10 @@
@@ -340,8 +340,8 @@ index b3c0a61f6016f7f06de1755a311abd8b7a6fd11e..1706276612fb52da2f026899ffb57396
 +#endif
  #include "ui/views/widget/widget.h"
  
- #if BUILDFLAG(IS_CHROMEOS)
-@@ -61,12 +66,16 @@ class ToggleMuteButton;
+ namespace views {
+@@ -57,12 +62,16 @@ class ToggleMuteButton;
  class VideoOverlayWindowViews : public content::VideoOverlayWindow,
                                  public views::Widget,
                                  public display::DisplayObserver,
@@ -360,7 +360,7 @@ index b3c0a61f6016f7f06de1755a311abd8b7a6fd11e..1706276612fb52da2f026899ffb57396
  
    static std::unique_ptr<VideoOverlayWindowViews> Create(
        content::VideoPictureInPictureWindowController* controller);
-@@ -135,10 +144,12 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
+@@ -131,10 +140,12 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
    void OnDisplayMetricsChanged(const display::Display& display,
                                 uint32_t changed_metrics) override;
  
@@ -373,7 +373,7 @@ index b3c0a61f6016f7f06de1755a311abd8b7a6fd11e..1706276612fb52da2f026899ffb57396
  
    // PictureInPictureWindow:
    void SetForcedTucking(bool tuck) override;
-@@ -146,8 +157,10 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
+@@ -142,8 +153,10 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
    void OnAnyBrowserEnteredFullscreen() override;
  #endif  // BUILDFLAG(IS_MAC)
  
@@ -384,7 +384,7 @@ index b3c0a61f6016f7f06de1755a311abd8b7a6fd11e..1706276612fb52da2f026899ffb57396
  
    bool ControlsHitTestContainsPoint(const gfx::Point& point);
  #if BUILDFLAG(IS_CHROMEOS)
-@@ -261,6 +274,7 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
+@@ -257,6 +270,7 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
  
    void FireEnableControlsAfterMoveTimerForTesting();
  
@@ -392,7 +392,7 @@ index b3c0a61f6016f7f06de1755a311abd8b7a6fd11e..1706276612fb52da2f026899ffb57396
    void set_overlay_view_cb_for_testing(GetOverlayViewCb get_overlay_view_cb) {
      get_overlay_view_cb_ = std::move(get_overlay_view_cb);
    }
-@@ -268,6 +282,7 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
+@@ -264,6 +278,7 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
    AutoPipSettingOverlayView* get_overlay_view_for_testing() {
      return overlay_view_;
    }
@@ -400,7 +400,7 @@ index b3c0a61f6016f7f06de1755a311abd8b7a6fd11e..1706276612fb52da2f026899ffb57396
  
    PictureInPictureWidgetFadeAnimator* get_fade_animator_for_testing() {
      return fade_animator_.get();
-@@ -512,7 +527,9 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
+@@ -508,7 +523,9 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
    raw_ptr<views::Label> live_status_ = nullptr;
    raw_ptr<OverlayWindowLiveCaptionButton> live_caption_button_ = nullptr;
    raw_ptr<OverlayWindowLiveCaptionDialog> live_caption_dialog_ = nullptr;
@@ -410,7 +410,7 @@ index b3c0a61f6016f7f06de1755a311abd8b7a6fd11e..1706276612fb52da2f026899ffb57396
    raw_ptr<views::View> title_view_ = nullptr;
  
  #if BUILDFLAG(IS_CHROMEOS)
-@@ -581,9 +598,11 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
+@@ -573,9 +590,11 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
    std::unique_ptr<OverlayControlsFadeAnimation>
        title_and_top_scrim_fade_animation_;
  

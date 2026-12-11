@@ -8,7 +8,7 @@ require a largeish patch to get working, so just redirect it to our
 implementation instead.
 
 diff --git a/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc b/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc
-index 8c302d06440af68ddcf5d915ad746da218391e33..724a29dbc4b17eed51d0db54bad705deb3ed9f9f 100644
+index 25184b67884dcb8807b334cedfc7a786dc8bc92d..f95fd0ca1b499d433e7a6e7b1da3168402224bf7 100644
 --- a/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc
 +++ b/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc
 @@ -13,8 +13,8 @@
@@ -22,7 +22,7 @@ index 8c302d06440af68ddcf5d915ad746da218391e33..724a29dbc4b17eed51d0db54bad705de
  #include "content/public/browser/browser_task_traits.h"
  #include "content/public/browser/browser_thread.h"
  #include "content/public/browser/download_utils.h"
-@@ -356,7 +356,7 @@ void PluginResponseInterceptorURLLoaderThrottle::WillProcessResponse(
+@@ -360,7 +360,7 @@ void PluginResponseInterceptorURLLoaderThrottle::WillProcessResponse(
    content::GetUIThreadTaskRunner({})->PostTask(
        FROM_HERE,
        base::BindOnce(

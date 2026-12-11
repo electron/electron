@@ -164,10 +164,10 @@ index 59d556a1d4eac0f1fec048bdd6c5bf69dc212c2f..aff187433e7c667e5e86ce34e85285cd
    void OnFileChooserDestroy(GtkWidget* dialog);
  
 diff --git a/ui/shell_dialogs/select_file_dialog.h b/ui/shell_dialogs/select_file_dialog.h
-index 20968e38845712590a59ecbd57cd50be67e199bb..b64065a8bf419fb4f4d7512509532b6fe6f6efc1 100644
+index 7e4e5fc3cde858f4a0ebfd2feec1e1bc59b51a1e..5a1f6a67fdf0048377a648ea01d0d8dfd5ca45b0 100644
 --- a/ui/shell_dialogs/select_file_dialog.h
 +++ b/ui/shell_dialogs/select_file_dialog.h
-@@ -201,6 +201,20 @@ class SHELL_DIALOGS_EXPORT SelectFileDialog
+@@ -194,6 +194,20 @@ class SHELL_DIALOGS_EXPORT SelectFileDialog
                    const GURL* caller = nullptr);
    bool HasMultipleFileTypeChoices();
  
@@ -246,7 +246,7 @@ index b8e18bc604847b54ecc07648921eb2f7199bad23..5999328b1bef502df87204842005f0e5
  
  }  // namespace ui
 diff --git a/ui/shell_dialogs/select_file_dialog_linux_portal.cc b/ui/shell_dialogs/select_file_dialog_linux_portal.cc
-index 07c2e66394c4d1c9bca62e28ee34279d0ab7de3b..0a79881ce7800035ad3ffb626d1ad2ae9bad309c 100644
+index 2e0a947301ebc6633984364d15d390a0d99b150d..57a46bd95d9a389c15fc7c5aeb7d34d42ad51696 100644
 --- a/ui/shell_dialogs/select_file_dialog_linux_portal.cc
 +++ b/ui/shell_dialogs/select_file_dialog_linux_portal.cc
 @@ -4,6 +4,7 @@

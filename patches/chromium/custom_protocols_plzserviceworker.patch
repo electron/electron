@@ -8,7 +8,7 @@ Allow registering custom protocols to handle service worker main script fetching
 Refs https://bugs.chromium.org/p/chromium/issues/detail?id=996511
 
 diff --git a/content/browser/service_worker/service_worker_context_wrapper.cc b/content/browser/service_worker/service_worker_context_wrapper.cc
-index 6f44260b0ed2548f542cc12370aefcb4bc583ba5..e639396b62233a551faf4acb38efb74c8d5b9dc5 100644
+index 168893e1b72a8da13378f71afeabc47c591b6495..556fbd827944115bf267adc7d0775eb9bbac559a 100644
 --- a/content/browser/service_worker/service_worker_context_wrapper.cc
 +++ b/content/browser/service_worker/service_worker_context_wrapper.cc
 @@ -2054,6 +2054,25 @@ ServiceWorkerContextWrapper::GetLoaderFactoryForBrowserInitiatedRequest(

@@ -241,11 +241,6 @@ inline constexpr std::string_view kHiddenPage = "hiddenPage";
 
 inline constexpr std::string_view kSpellcheck = "spellcheck";
 
-// Enables the permission managed support for
-// document.execCommand("paste").
-inline constexpr std::string_view kEnableDeprecatedPaste =
-    "enableDeprecatedPaste";
-
 // Whether to focus the webContents on navigation.
 inline constexpr std::string_view kFocusOnNavigation = "focusOnNavigation";
 

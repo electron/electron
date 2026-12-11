@@ -5,11 +5,16 @@
 #include "shell/common/api/electron_bindings.h"
 
 #include <algorithm>
+#include <memory>
+#include <optional>
 #include <utility>
 
 #include "base/files/file.h"
+#include "base/no_destructor.h"
 #include "base/process/process.h"
 #include "base/process/process_handle.h"
+#include "base/process/process_metrics.h"
+#include "base/synchronization/lock.h"
 #include "base/system/sys_info.h"
 #include "electron/mas.h"
 #include "services/resource_coordinator/public/cpp/memory_instrumentation/global_memory_dump.h"
@@ -34,15 +39,13 @@ namespace electron {
 ElectronBindings::ElectronBindings(uv_loop_t* loop) {
   uv_async_init(loop, call_next_tick_async_.get(), OnCallNextTick);
   call_next_tick_async_.get()->data = this;
-  metrics_ = base::ProcessMetrics::CreateCurrentProcessMetrics();
 }
 
 ElectronBindings::~ElectronBindings() = default;
 
 // static
 void ElectronBindings::BindProcess(v8::Isolate* isolate,
-                                   gin_helper::Dictionary* process,
-                                   base::ProcessMetrics* metrics) {
+                                   gin_helper::Dictionary* process) {
   // These bindings are shared between sandboxed & unsandboxed renderers
   process->SetMethod("crash", &Crash);
   process->SetMethod("hang", &Hang);
@@ -55,9 +58,7 @@ void ElectronBindings::BindProcess(v8::Isolate* isolate,
   process->SetMethod("getSystemMemoryInfo", &GetSystemMemoryInfo);
   process->SetMethod("getSystemVersion",
                      &base::SysInfo::OperatingSystemVersion);
-  process->SetMethod("getCPUUsage",
-                     base::BindRepeating(&ElectronBindings::GetCPUUsage,
-                                         base::Unretained(metrics)));
+  process->SetMethod("getCPUUsage", &GetCPUUsage);
 
 #if IS_MAS_BUILD()
   process->SetReadOnly("mas", true);
@@ -72,7 +73,7 @@ void ElectronBindings::BindProcess(v8::Isolate* isolate,
 void ElectronBindings::BindTo(v8::Isolate* isolate,
                               v8::Local<v8::Object> process) {
   gin_helper::Dictionary dict(isolate, process);
-  BindProcess(isolate, &dict, metrics_.get());
+  BindProcess(isolate, &dict);
 
   dict.SetMethod<&TakeHeapSnapshot>("takeHeapSnapshot");
 #if BUILDFLAG(IS_POSIX)
@@ -80,7 +81,7 @@ void ElectronBindings::BindTo(v8::Isolate* isolate,
 #endif
   dict.SetMethod("activateUvLoop",
                  base::BindRepeating(&ElectronBindings::ActivateUVLoop,
-                                     base::Unretained(this)));
+                                     weak_factory_.GetWeakPtr()));
 }
 
 void ElectronBindings::EnvironmentDestroyed(node::Environment* env) {
@@ -89,6 +90,10 @@ void ElectronBindings::EnvironmentDestroyed(node::Environment* env) {
 
 void ElectronBindings::ActivateUVLoop(v8::Isolate* isolate) {
   node::Environment* env = node::Environment::GetCurrent(isolate);
+  // A function held past its frame's teardown runs in a context whose
+  // environment is already freed, or about to be.
+  if (!env || !env->can_call_into_js())
+    return;
   if (std::ranges::contains(pending_next_ticks_, env))
     return;
 
@@ -272,29 +277,40 @@ void ElectronBindings::DidReceiveMemoryDump(
 }
 
 // static
-v8::Local<v8::Value> ElectronBindings::GetCPUUsage(
-    base::ProcessMetrics* metrics,
-    v8::Isolate* isolate) {
-  auto dict = gin_helper::Dictionary::CreateEmpty(isolate);
-  int processor_count = base::SysInfo::NumberOfProcessors();
+v8::Local<v8::Value> ElectronBindings::GetCPUUsage(v8::Isolate* isolate) {
+  // One measurement interval for the whole process, shared by every caller on
+  // every thread, and never freed underneath a function that outlives a frame.
+  struct LockedMetrics {
+    base::Lock lock;
+    std::unique_ptr<base::ProcessMetrics> metrics =
+        base::ProcessMetrics::CreateCurrentProcessMetrics();
+  };
+  static base::NoDestructor<LockedMetrics> state;
 
+  std::optional<double> cumulative_cpu_usage;
   // Default usage percentage to 0 for compatibility
-  double usagePercent = 0;
-  if (auto usage = metrics->GetCumulativeCPUUsage(); usage.has_value()) {
-    dict.Set("cumulativeCPUUsage", usage->InSecondsF());
-    usagePercent = metrics->GetPlatformIndependentCPUUsage(*usage);
+  double usage_percent = 0;
+  int idle_wakeups = 0;
+  {
+    base::AutoLock auto_lock(state->lock);
+    if (auto usage = state->metrics->GetCumulativeCPUUsage();
+        usage.has_value()) {
+      cumulative_cpu_usage = usage->InSecondsF();
+      usage_percent = state->metrics->GetPlatformIndependentCPUUsage(*usage);
+    }
+    // NB: This will throw NOTIMPLEMENTED() on Windows
+    // For backwards compatibility, we'll return 0
+#if !BUILDFLAG(IS_WIN)
+    idle_wakeups = state->metrics->GetIdleWakeupsPerSecond();
+#endif
   }
 
-  dict.Set("percentCPUUsage", usagePercent / processor_count);
-
-  // NB: This will throw NOTIMPLEMENTED() on Windows
-  // For backwards compatibility, we'll return 0
-#if !BUILDFLAG(IS_WIN)
-  dict.Set("idleWakeupsPerSecond", metrics->GetIdleWakeupsPerSecond());
-#else
-  dict.Set("idleWakeupsPerSecond", 0);
-#endif
-
+  auto dict = gin_helper::Dictionary::CreateEmpty(isolate);
+  if (cumulative_cpu_usage.has_value())
+    dict.Set("cumulativeCPUUsage", *cumulative_cpu_usage);
+  dict.Set("percentCPUUsage",
+           usage_percent / base::SysInfo::NumberOfProcessors());
+  dict.Set("idleWakeupsPerSecond", idle_wakeups);
   return dict.GetHandle();
 }
 

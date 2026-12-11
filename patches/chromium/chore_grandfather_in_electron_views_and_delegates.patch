@@ -45,7 +45,7 @@ index b801213e3ea2b02c89469ee317e0ff14acd2b5a2..4b12968f72e0b56bd39347be1c93419d
      // These existing cases are "grandfathered in", but there shouldn't be more.
      // See comments atop class.
 diff --git a/ui/views/widget/widget_delegate.h b/ui/views/widget/widget_delegate.h
-index f9ca3dd8bb87728381c389bbf42837e0c39cdfa8..c1e1e0ea115d141c4c7ade1c9eceb9a1a22ef27f 100644
+index 01cc3c15be7f4b83f7741af4eefefed585b84f69..cebb369ac208f7cf03472ce7920d98ad68a33455 100644
 --- a/ui/views/widget/widget_delegate.h
 +++ b/ui/views/widget/widget_delegate.h
 @@ -161,6 +161,12 @@ namespace crostini {
@@ -69,7 +69,7 @@ index f9ca3dd8bb87728381c389bbf42837e0c39cdfa8..c1e1e0ea115d141c4c7ade1c9eceb9a1
      // DO NOT ADD TO THIS LIST!
      // These existing cases are "grandfathered in", but there shouldn't be more.
      // See comments atop `SetOwnedByWidget()`.
-@@ -335,6 +342,7 @@ class VIEWS_EXPORT WidgetDelegate {
+@@ -336,6 +343,7 @@ class VIEWS_EXPORT WidgetDelegate {
    };
    class RegisterDeleteCallbackPassKey {
     private:
@@ -77,7 +77,7 @@ index f9ca3dd8bb87728381c389bbf42837e0c39cdfa8..c1e1e0ea115d141c4c7ade1c9eceb9a1
      // DO NOT ADD TO THIS LIST!
      // These existing cases are "grandfathered in", but there shouldn't be more.
      // See comments atop `RegisterDeleteDelegateCallback()`.
-@@ -897,6 +905,7 @@ class VIEWS_EXPORT WidgetDelegateView : public WidgetDelegate, public View {
+@@ -899,6 +907,7 @@ class VIEWS_EXPORT WidgetDelegateView : public WidgetDelegate, public View {
    const View* AsView(AsViewPassKey) const override;
  
   private:
