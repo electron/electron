@@ -2525,6 +2525,7 @@ describe('chromium features', () => {
     let clearCalls: () => Promise<void>;
     let queueResponse: (uris: string[]) => Promise<void>;
     let clearQueuedResponses: () => Promise<void>;
+    let portalVersion: number;
 
     beforeAll(async () => {
       bus = dbus.sessionBus();
@@ -2535,6 +2536,12 @@ describe('chromium features', () => {
       clearCalls = promisify(mock.ClearCalls.bind(mock));
       queueResponse = promisify(mock.QueueResponse.bind(mock));
       clearQueuedResponses = promisify(mock.ClearQueuedResponses.bind(mock));
+
+      const properties: any = await getInterface('/org/freedesktop/portal/desktop', 'org.freedesktop.DBus.Properties');
+      const getProperty = promisify(properties.Get.bind(properties));
+      // A property is a [signature, [value]] variant pair.
+      const version: any = await getProperty('org.freedesktop.portal.FileChooser', 'version');
+      portalVersion = version[1][0];
     });
 
     afterAll(() => {
@@ -2688,6 +2695,50 @@ describe('chromium features', () => {
         ];
         expect(options.filters).toEqual([customFilter, ['All Files', [[0, '*.*']]]]);
         expect(options.current_filter).toEqual(customFilter);
+      });
+    });
+
+    // The switch applies to a whole app, so each test starts one. The pick is
+    // the first dialog that app shows: a native dialog shown before it would
+    // apply the switch too.
+    describe('--xdg-portal-required-version', () => {
+      // Runs the app and resolves with how its pick ended.
+      const pickInApp = async (...args: string[]) => {
+        const result = await spawnAndWait(
+          process.execPath,
+          [path.join(fixturesPath, 'api', 'portal-required-version'), ...args],
+          { timeout: getSpecTimeout() - 5_000 }
+        );
+        expect(result.code, result.stderr).toBe(0);
+        return result.stdout.match(/^pick: (.+)$/m)?.[1];
+      };
+
+      // The app's own dialog cannot be seen or answered from here, so a pick
+      // that went to it shows as one the mock portal neither received nor
+      // cancelled (which it does after a second) within this time.
+      const pendingAfter = '--pending-after=3000';
+
+      it('uses the portal for a file input when the portal has the required version', async () => {
+        expect(await pickInApp(`--xdg-portal-required-version=${portalVersion}`)).toBe('cancelled');
+        expect(await getPortalCalls('OpenFile')).toHaveLength(1);
+      });
+
+      // https://github.com/electron/electron/issues/56162
+      it('does not use the portal for a file input when the portal is older than required', async () => {
+        expect(await pickInApp(`--xdg-portal-required-version=${portalVersion + 1}`, pendingAfter)).toBe('pending');
+        expect(await getPortalCalls('OpenFile')).toHaveLength(0);
+      });
+
+      it('does not use the portal for a file input when the switch is appended once the app is ready', async () => {
+        expect(await pickInApp(`--late-required-version=${portalVersion + 1}`, pendingAfter)).toBe('pending');
+        expect(await getPortalCalls('OpenFile')).toHaveLength(0);
+      });
+
+      it('does not use the portal for showOpenFilePicker() when the portal is older than required', async () => {
+        expect(
+          await pickInApp(`--xdg-portal-required-version=${portalVersion + 1}`, '--pick-with=picker', pendingAfter)
+        ).toBe('pending');
+        expect(await getPortalCalls('OpenFile')).toHaveLength(0);
       });
     });
 
