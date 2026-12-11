@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charles Kerr <charles@charleskerr.com>
+Date: Thu, 10 Dec 2026 00:54:27 -0600
+Subject: build: honor use_on_device_model_service in content/utility
+
+use_on_device_model_service exists to exclude the on-device model
+service on platforms that do not use it "due to binary size", but
+//content/utility depends on
+//services/on_device_model:on_device_model_service unconditionally and
+always registers RunOnDeviceModel and its pre-sandbox/shutdown hooks,
+and //content/utility/on_device_model:on_device_model_sandbox_init also
+carries an unused dep on //services/on_device_model:on_device_model_service.
+
+Gate the service deps, RunOnDeviceModel registration, and
+PreSandboxInit/Shutdown hooks in //content/utility on
+use_on_device_model_service / BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE),
+and replace the unused on_device_model_service dep in
+on_device_model_sandbox_init with its direct //build:chromecast_buildflags
+dep so setting use_on_device_model_service = false stops linking the
+on-device model service, sentencepiece, and its LiteRT decision model
+code while keeping the Linux/ChromeOS kOnDeviceModelExecution sandbox
+hook (with run_pre_sandbox_init=false) active for PassageEmbeddingsService
+and UtilityProcessSandboxBrowserTest without patching
+on_device_model_sandbox_init.{h,cc}.
+
+Overlaps with upstream Cast CL
+https://chromium-review.googlesource.com/c/chromium/src/+/8857261
+("[services] Gate WebNN, OnDeviceModel, and ShapeDetection on Cast"),
+which makes a similar content/utility gate. When upstreaming this CL to
+Chromium, also gate chrome/browser/ui/webui/on_device_internals on
+USE_ON_DEVICE_MODEL_SERVICE so non-CBX ChromeOS does not launch an
+unregistered service (and optionally gate Dawn driver-warming in
+on_device_model_sandbox_init).
+
+This patch is temporary and ckerr will upstream it. To verify whether it
+can be dropped on a future Chromium roll: check if content/utility/BUILD.gn
+already gates //services/on_device_model:on_device_model_service on
+use_on_device_model_service upstream and confirm that with this patch
+removed, `gn path out/Testing //electron //services/on_device_model:on_device_model_service`
+reports no non-data paths.
+
+diff --git a/content/utility/BUILD.gn b/content/utility/BUILD.gn
+index 9e873a35ee25173634416712a48bfea390b52463..4763d82ab34c537cbac6c41832fbdf1b8213a66c 100644
+--- a/content/utility/BUILD.gn
++++ b/content/utility/BUILD.gn
+@@ -8,6 +8,7 @@ import("//media/gpu/args.gni")
+ import("//media/media_options.gni")
+ import("//mojo/public/tools/bindings/mojom.gni")
+ import("//printing/buildflags/buildflags.gni")
++import("//services/on_device_model/on_device_model.gni")
+ import("//services/screen_ai/buildflags/features.gni")
+ 
+ source_set("utility") {
+@@ -59,9 +60,7 @@ source_set("utility") {
+     "//services/data_decoder:lib",
+     "//services/data_decoder/public/cpp",
+     "//services/network:network_service",
+-    "//services/on_device_model:on_device_model_service",
+-    "//services/on_device_model/public/cpp",
+-    "//services/on_device_model/public/mojom",
++    "//services/on_device_model/public/cpp:buildflags",
+     "//services/screen_ai/buildflags",
+     "//services/service_manager/public/cpp",
+     "//services/service_manager/public/mojom",
+@@ -156,6 +155,14 @@ source_set("utility") {
+     ]
+   }
+ 
++  if (use_on_device_model_service) {
++    deps += [
++      "//services/on_device_model:on_device_model_service",
++      "//services/on_device_model/public/cpp",
++      "//services/on_device_model/public/mojom",
++    ]
++  }
++
+   if (is_win) {
+     deps += [ ":delegate_data" ]
+   }
+diff --git a/content/utility/on_device_model/BUILD.gn b/content/utility/on_device_model/BUILD.gn
+index 717631385e4d35f04fcd5c2b6528b2508be73242..3bc3d785487f54c6d3f7ef5a118b98171445d88a 100644
+--- a/content/utility/on_device_model/BUILD.gn
++++ b/content/utility/on_device_model/BUILD.gn
+@@ -11,8 +11,8 @@ source_set("on_device_model_sandbox_init") {
+   ]
+   deps = [
+     "//base",
++    "//build:chromecast_buildflags",
+     "//services/on_device_model:ml_internal_buildflags",
+-    "//services/on_device_model:on_device_model_service",
+   ]
+   defines = []
+   if (enable_ml_internal) {
+diff --git a/content/utility/services.cc b/content/utility/services.cc
+index 399e1199a79560245333d36b938817296d4a6d68..36dbf6d34b1b9b3cd1cc047a045b6ea018337eda 100644
+--- a/content/utility/services.cc
++++ b/content/utility/services.cc
+@@ -24,7 +24,6 @@
+ #include "content/services/devtools_media_encoding_service/public/mojom/devtools_media_encoding_service.mojom.h"
+ #include "content/services/resource_broker/public/mojom/resource_broker.mojom.h"
+ #include "content/services/resource_broker/resource_broker_service_impl.h"
+-#include "content/utility/on_device_model/on_device_model_sandbox_init.h"
+ #include "device/vr/buildflags/buildflags.h"
+ #include "media/base/media_switches.h"
+ #include "media/gpu/buildflags.h"
+@@ -35,13 +34,18 @@
+ #include "services/audio/service_factory.h"
+ #include "services/data_decoder/data_decoder_service.h"
+ #include "services/network/network_service.h"
+-#include "services/on_device_model/on_device_model_service.h"
+-#include "services/on_device_model/public/mojom/on_device_model_service.mojom.h"
++#include "services/on_device_model/public/cpp/buildflags.h"
+ #include "services/tracing/public/mojom/tracing_service.mojom.h"
+ #include "services/tracing/tracing_service.h"
+ #include "services/video_capture/public/mojom/video_capture_service.mojom.h"
+ #include "services/video_capture/video_capture_service_impl.h"
+ 
++#if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
++#include "content/utility/on_device_model/on_device_model_sandbox_init.h"
++#include "services/on_device_model/on_device_model_service.h"  // nogncheck
++#include "services/on_device_model/public/mojom/on_device_model_service.mojom.h"  // nogncheck
++#endif  // BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
++
+ #if BUILDFLAG(IS_MAC)
+ #include "base/apple/mach_logging.h"
+ #include "sandbox/mac/system_services.h"
+@@ -352,6 +356,7 @@ auto RunVideoCapture(
+   return service;
+ }
+ 
++#if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
+ auto RunOnDeviceModel(
+     mojo::PendingReceiver<on_device_model::mojom::OnDeviceModelService>
+         receiver) {
+@@ -374,6 +379,7 @@ auto RunOnDeviceModel(
+ #endif
+   return on_device_model::OnDeviceModelService::Create(std::move(receiver));
+ }
++#endif  // BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
+ 
+ #if BUILDFLAG(ENABLE_VR) && !BUILDFLAG(IS_ANDROID)
+ auto RunXrDeviceService(
+@@ -443,7 +449,9 @@ void RegisterMainThreadServices(mojo::ServiceFactory& services) {
+   services.Add(RunOOPVideoDecoderFactoryProcessService);
+ #endif
+ 
++#if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
+   services.Add(RunOnDeviceModel);
++#endif  // BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE)
+   services.Add(RunWebNNCompilerService);
+diff --git a/content/utility/utility_main.cc b/content/utility/utility_main.cc
+index 7439e6276cc3f2343e17702026ac98611b9c9efd..365e482a018ee1be6eed58c98cddd73bd2989dbb 100644
+--- a/content/utility/utility_main.cc
++++ b/content/utility/utility_main.cc
+@@ -41,10 +41,14 @@
+ #include "sandbox/policy/mojom/sandbox.mojom.h"
+ #include "sandbox/policy/sandbox.h"
+ #include "sandbox/policy/sandbox_type.h"
+-#include "services/on_device_model/public/mojom/on_device_model_service.mojom.h"
++#include "services/on_device_model/public/cpp/buildflags.h"
+ #include "services/tracing/public/cpp/trace_startup.h"
+ #include "services/video_capture/public/mojom/video_capture_service.mojom.h"
+ 
++#if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
++#include "services/on_device_model/public/mojom/on_device_model_service.mojom.h"  // nogncheck
++#endif  // BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
++
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ #include "base/file_descriptor_store.h"
+ #include "base/files/file_util.h"
+@@ -301,7 +305,8 @@ int UtilityMain(MainFunctionParams parameters) {
+   // so the broker process can be safely forked before driver warming spawns
+   // threads. Any threads spawned by `PreSandboxInit()` are then covered by
+   // Seccomp-BPF via TSYNC.
+-#if !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
++#if !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS) && \
++    BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
+   if (utility_sub_type == on_device_model::mojom::OnDeviceModelService::Name_) {
+     CHECK(on_device_model::PreSandboxInit());
+   }
+@@ -350,13 +355,19 @@ int UtilityMain(MainFunctionParams parameters) {
+     case sandbox::mojom::Sandbox::kAudio:
+       pre_sandbox_hook = base::BindOnce(&audio::AudioPreSandboxHook);
+       break;
+-    case sandbox::mojom::Sandbox::kOnDeviceModelExecution:
++    case sandbox::mojom::Sandbox::kOnDeviceModelExecution: {
+       on_device_model::AddSandboxLinuxOptions(sandbox_options);
+-      pre_sandbox_hook = base::BindOnce(
+-          &on_device_model::PreSandboxHook,
+-          /*run_pre_sandbox_init=*/utility_sub_type ==
+-              on_device_model::mojom::OnDeviceModelService::Name_);
++#if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
++      const bool run_pre_sandbox_init =
++          utility_sub_type ==
++          on_device_model::mojom::OnDeviceModelService::Name_;
++#else
++      const bool run_pre_sandbox_init = false;
++#endif  // BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
++      pre_sandbox_hook = base::BindOnce(&on_device_model::PreSandboxHook,
++                                        run_pre_sandbox_init);
+       break;
++    }
+     case sandbox::mojom::Sandbox::kSpeechRecognition:
+       pre_sandbox_hook =
+           base::BindOnce(&speech::SpeechRecognitionPreSandboxHook,
+@@ -549,9 +560,11 @@ int UtilityMain(MainFunctionParams parameters) {
+ 
+   run_loop.Run();
+ 
++#if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
+   if (utility_sub_type == on_device_model::mojom::OnDeviceModelService::Name_) {
+     CHECK(on_device_model::Shutdown());
+   }
++#endif  // BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
+ 
+ #if defined(LEAK_SANITIZER)
+   // Invoke LeakSanitizer before shutting down the utility thread, to avoid
