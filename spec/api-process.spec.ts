@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as cp from 'node:child_process';
 import { once } from 'node:events';
 import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
 import * as path from 'node:path';
 
 import { defer, ifdescribe } from './lib/spec-helpers.ts';
@@ -196,15 +197,7 @@ describe('process module', () => {
         }
       }
 
-      const preloadPath = path.join(
-        import.meta.dirname,
-        'fixtures',
-        'native-addon',
-        'preinit-interposers',
-        'build',
-        'Release',
-        'preinit_interposers.so'
-      );
+      const { preloadPath } = createRequire(import.meta.url)('@electron-ci/preinit-interposers');
       const hiddenRelr = hasHiddenRelr(process.execPath);
 
       // On hidden-RELR builds, preinit_interposers.so prints "<before>><after>"
