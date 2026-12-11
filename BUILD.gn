@@ -1269,7 +1269,7 @@ if (current_toolchain == default_toolchain) {
   }
 }
 
-# Resource allowlisting (slimmed locale paks + the completeness check) is
+# Resource allowlisting (slimmed paks + the completeness check) is
 # wired up for Linux and macOS: Windows still needs PDB-based extraction.
 electron_use_resource_allowlist =
     enable_resource_allowlist_generation && (is_linux || is_mac)
@@ -1278,8 +1278,8 @@ if (electron_use_resource_allowlist) {
   # The list of grit resource IDs actually referenced by the link inputs of
   # the electron executable (the Electron Framework on macOS), extracted from
   # the ui::AllowlistedResource<id> markers that --allowlist-support plants at
-  # every resource-macro use. Used to repack only reachable strings into the
-  # locale .pak files.
+  # every resource-macro use. Used to repack only reachable resources into the
+  # .pak files.
   electron_resource_allowlist_file =
       "$target_gen_dir/electron_resource_allowlist.txt"
 
@@ -1306,11 +1306,13 @@ electron_paks("packed_resources") {
     output_dir = root_out_dir
   }
   if (electron_use_resource_allowlist) {
-    # locale_deps rather than deps: only the locale repacks consume the
-    # allowlist, so the other .pak repacks need not wait for it (it is
-    # derived from the binary's link inputs, i.e. all native compilation).
-    locale_allowlist = electron_resource_allowlist_file
-    locale_deps = [ ":electron_resource_allowlist" ]
+    # Filter all .pak outputs (resources.pak, chrome_*_percent.pak, and
+    # locales/*.pak) against the binary's resource allowlist. Both the Linux
+    # executable and the macOS framework bundle already wait on the locale
+    # repacks (and therefore on :electron_resource_allowlist), so filtering the
+    # remaining three paks runs in parallel with them.
+    repack_allowlist = electron_resource_allowlist_file
+    deps = [ ":electron_resource_allowlist" ]
   }
 }
 
@@ -1455,7 +1457,7 @@ if (is_mac) {
 
   if (electron_use_resource_allowlist) {
     # Read the markers back from the linked framework's symbol table (the
-    # dSYM's copy when the framework itself is stripped). The locale paks that
+    # dSYM's copy when the framework itself is stripped). The paks that
     # consume this reach the framework through bundle_deps, not the link, so
     # there is no cycle.
     if (enable_dsyms) {
@@ -1476,6 +1478,8 @@ if (is_mac) {
       inputs = [
         _allowlist_binary,
         _nm,
+        "//build/action_helpers.py",
+        "//build/gn_helpers.py",
       ]
       outputs = [ electron_resource_allowlist_file ]
       args = [

@@ -14,11 +14,21 @@ Point it at the dSYM's DWARF companion when the binary itself is stripped.
 """
 
 import argparse
+import os
 import re
 import subprocess
 import sys
 
+SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+sys.path.append(os.path.join(SRC_DIR, 'build'))
+
+# pylint: disable=wrong-import-position
+import action_helpers
+
 _MARKER = re.compile(rb'__ZN2ui19AllowlistedResourceILi(\d+)EEEvv')
+# Match //tools/resources/generate_resource_allowlist.py's sanity floor so a
+# stripped binary or broken regex cannot silently empty the .pak files.
+_MIN_RESOURCE_IDS = 100
 
 
 def main():
@@ -32,11 +42,13 @@ def main():
       [args.nm, '--defined-only', '--format=just-symbols', args.input],
       check=True, stdout=subprocess.PIPE).stdout
   ids = sorted({int(m.group(1)) for m in _MARKER.finditer(symbols)})
-  if not ids:
-    print(f'No ui::AllowlistedResource<> symbols in {args.input}; is it '
+  if len(ids) < _MIN_RESOURCE_IDS:
+    print(f'Only {len(ids)} ui::AllowlistedResource<> symbol(s) in '
+          f'{args.input} (expected at least {_MIN_RESOURCE_IDS}); is it '
           'stripped?', file=sys.stderr)
     return 1
-  with open(args.output, 'w') as out:
+  with action_helpers.atomic_output(args.output, mode='w',
+                                    encoding='utf-8') as out:
     out.writelines(f'{i}\n' for i in ids)
   return 0
 
