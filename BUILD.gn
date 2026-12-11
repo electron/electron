@@ -2019,7 +2019,8 @@ if (is_mac) {
     }
   }
 
-  if (is_linux && !is_component_build && !using_sanitizer) {
+  if (is_linux && !is_component_build && !using_sanitizer &&
+      current_toolchain == default_toolchain) {
     # Verifies build/linux/electron.map stays in sync with
     # //build/linux/chrome.map and the shipped node headers, and that the
     # executable exports the expected interposers and native-addon ABI (and
@@ -2241,7 +2242,8 @@ dist_zip("electron_dist_zip") {
   if (electron_use_resource_allowlist) {
     build_deps += [ ":electron_resource_allowlist_check" ]
   }
-  if (is_linux && !is_component_build && !using_sanitizer) {
+  if (is_linux && !is_component_build && !using_sanitizer &&
+      current_toolchain == default_toolchain) {
     if (is_official_build) {
       build_deps += [ ":electron_linux_stripped_exports_check" ]
     } else {
