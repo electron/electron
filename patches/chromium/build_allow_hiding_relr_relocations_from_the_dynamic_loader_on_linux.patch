@@ -148,10 +148,10 @@ index 45dd8175788e0b21825bfa1656704ebf59afc779..6750a353c6060f9a07ef9d63271850b2
  
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..306e7e8a9ed66f64cf6aa988ec5407afc7680b5d
+index 0000000000000000000000000000000000000000..648e11fe981631ae05e12d16fe368fc07d3a4abb
 --- /dev/null
 +++ b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,371 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -219,6 +219,13 @@ index 0000000000000000000000000000000000000000..306e7e8a9ed66f64cf6aa988ec5407af
 +constexpr uint32_t kApplying = 1;
 +constexpr uint32_t kApplied = 2;
 +constinit uint32_t g_state = kPending;
++
++// Non-zero sentinel in .tdata used to verify that our variant-II tls_block
++// formula matches the linker's local-exec offset and the loader's static TLS
++// copy for the main thread.
++constexpr uintptr_t kTlsCanary = 0x504152454c52544cu;
++__attribute__((tls_model(
++    "local-exec"))) constinit thread_local uintptr_t g_tls_canary = kTlsCanary;
 +
 +// The loader-provided tables walked below are bounded by their headers, not by
 +// their types, so they are accessed by address.
@@ -322,7 +329,8 @@ index 0000000000000000000000000000000000000000..306e7e8a9ed66f64cf6aa988ec5407af
 +                                                       uintptr_t tls_block) {
 +  const uintptr_t unrelocated = At<uintptr_t>(address);
 +  At<uintptr_t>(address) = unrelocated + base;
-+  if (address - tls_template < tls_template_size) {
++  if (RangeContains(tls_template, tls_template_size, address,
++                    sizeof(uintptr_t))) {
 +    // The loader copies the TLS template into the main thread's TLS block
 +    // once it has finished relocating. If that happened before this ran,
 +    // the copy holds the unrelocated value too. (Spawning a second thread via
@@ -425,14 +433,36 @@ index 0000000000000000000000000000000000000000..306e7e8a9ed66f64cf6aa988ec5407af
 +      // The executable's TLS block in the calling thread. In TLS variant II
 +      // it ends at the thread pointer, padded so that it starts at p_vaddr's
 +      // offset modulo p_align (see glibc's _dl_determine_tlsoffset()).
++      const uintptr_t align = phdr.p_align ? phdr.p_align : 1;
++      if ((align & (align - 1)) != 0 || phdr.p_filesz > phdr.p_memsz ||
++          phdr.p_filesz > UINTPTR_MAX - phdr.p_vaddr) {
++        __builtin_trap();
++      }
++      const uintptr_t tp =
++          reinterpret_cast<uintptr_t>(__builtin_thread_pointer());
++      const uintptr_t pad = (-phdr.p_vaddr - phdr.p_memsz) & (align - 1);
++      if (phdr.p_memsz > tp || pad > tp - phdr.p_memsz) {
++        __builtin_trap();
++      }
 +      tls_template = base + phdr.p_vaddr;
 +      tls_template_size = phdr.p_filesz;
-+      const uintptr_t align = phdr.p_align ? phdr.p_align : 1;
-+      tls_block = reinterpret_cast<uintptr_t>(__builtin_thread_pointer()) -
-+                  phdr.p_memsz - ((-phdr.p_vaddr - phdr.p_memsz) & (align - 1));
++      tls_block = tp - phdr.p_memsz - pad;
 +    }
 +  }
 +  if (!relr_in_ro_load) {
++    __builtin_trap();
++  }
++
++  // Verify that our variant-II tls_block formula agrees with the linker's
++  // local-exec address for g_tls_canary and with the loader's main-thread TLS
++  // copy, trapping if a future glibc changes its static TLS layout.
++  const uintptr_t canary_addr = reinterpret_cast<uintptr_t>(&g_tls_canary);
++  if (tls_template == 0 ||
++      !RangeContains(tls_block, tls_template_size, canary_addr,
++                     sizeof(kTlsCanary)) ||
++      At<const uintptr_t>(tls_template + (canary_addr - tls_block)) !=
++          kTlsCanary ||
++      At<const volatile uintptr_t>(canary_addr) != kTlsCanary) {
 +    __builtin_trap();
 +  }
 +
