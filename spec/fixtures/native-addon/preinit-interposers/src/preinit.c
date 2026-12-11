@@ -1,6 +1,5 @@
 #define _GNU_SOURCE
 #include <elf.h>
-#include <errno.h>
 #include <link.h>
 #if defined(__GLIBC__)
 #include <malloc.h>
@@ -88,15 +87,15 @@ static const char* find_env(char** envp, const char* prefix) {
 // executable's DT_INIT. That guarantees no prior malloc() has already applied
 // hidden RELR relocations.
 //
-// Coverage note: the three unguarded Chromium interposers (close(),
-// localtime*(), getaddrinfo()) gate their non-passthrough logic on runtime
-// flags (g_is_ownership_enforced, g_am_zygote_or_renderer,
-// g_getaddrinfo_discouraged) that stay false until after main(). Calling them
-// here therefore exercises all reachable pre-DT_INIT code in those functions
-// (short of dlsym(RTLD_NEXT, ...) returning NULL in a broken libc). If an
-// upstream Chromium roll adds a new pre-DT_INIT branch that touches relocated
-// data, this constructor will SIGSEGV in CI; fix by keeping that path
-// relocation-free or guarding it with EnsureHiddenRelrApplied().
+// Coverage note: the two unguarded exported Chromium interposers (localtime*()
+// and getaddrinfo()) gate their non-passthrough logic on runtime flags
+// (g_am_zygote_or_renderer, g_getaddrinfo_discouraged) that stay false until
+// after main(). Calling them here therefore exercises all reachable
+// pre-DT_INIT code in those functions (short of dlsym(RTLD_NEXT, ...)
+// returning NULL in a broken libc). If an upstream Chromium roll adds a new
+// pre-DT_INIT branch that touches relocated data, this constructor will
+// SIGSEGV in CI; fix by keeping that path relocation-free or guarding it with
+// EnsureHiddenRelrApplied().
 __attribute__((constructor)) static void preinit_interposers_ctor(int argc,
                                                                   char** argv,
                                                                   char** envp) {
@@ -116,12 +115,7 @@ __attribute__((constructor)) static void preinit_interposers_ctor(int argc,
   const uintptr_t before =
       has_canary ? (uintptr_t)preinit_malloc_hook_canary : 0;
 
-  if (strcmp(mode, "close") == 0) {
-    errno = 0;
-    if (close(-1) != -1 || errno != EBADF) {
-      fail(10, "preinit-interposers: close(-1) did not return -1/EBADF\n");
-    }
-  } else if (strcmp(mode, "localtime") == 0) {
+  if (strcmp(mode, "localtime") == 0) {
     time_t epoch = 1700000000;
     struct tm tm_val;
     if (!localtime_r(&epoch, &tm_val) || tm_val.tm_year < 100) {

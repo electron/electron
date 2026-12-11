@@ -229,26 +229,19 @@ describe('process module', () => {
 
     // On hidden-RELR builds, preinit_interposers.so prints "<before>><after>"
     // indicating whether the __malloc_hook RELR canary was relocated before
-    // and after the interposer call. Because close(), localtime*(), and
-    // getaddrinfo() gate their non-passthrough paths on flags that stay
-    // false until after main(), calling them from a -z initfirst constructor
-    // covers their entire reachable pre-DT_INIT surface:
+    // and after the interposer call. Because localtime*() and getaddrinfo()
+    // gate their non-passthrough paths on flags that stay false until after
+    // main(), calling them from a -z initfirst constructor covers their entire
+    // reachable pre-DT_INIT surface:
     // - A SIGSEGV here means the interposer read relocated data before
     //   DT_INIT; either keep it relocation-free or guard it with
     //   EnsureHiddenRelrApplied().
     // - "?>" means PartitionAlloc dropped __malloc_hook (e.g. after a
     //   sysroot upgrade past glibc 2.34) and preinit.c needs another
     //   exported RELR-relocated STT_OBJECT canary.
-    const cases: Array<{ name: string; expectAfterWhenHidden: '0' | '1' }> = [
-      { name: 'close', expectAfterWhenHidden: '0' },
-      { name: 'localtime', expectAfterWhenHidden: '1' },
-      { name: 'getaddrinfo', expectAfterWhenHidden: '1' },
-      { name: 'setenv', expectAfterWhenHidden: '1' },
-      { name: 'mallinfo', expectAfterWhenHidden: '1' },
-      { name: 'malloc', expectAfterWhenHidden: '1' }
-    ];
+    const cases = ['localtime', 'getaddrinfo', 'setenv', 'mallinfo', 'malloc'];
 
-    for (const { name, expectAfterWhenHidden } of cases) {
+    for (const name of cases) {
       it(`handles ${name}() from a -z initfirst constructor before DT_INIT`, async () => {
         const ldPreload = [preloadPath, process.env.LD_PRELOAD].filter(Boolean).join(':');
         const { code, signal, stdout, stderr } = await spawnAndWait(
@@ -272,13 +265,13 @@ describe('process module', () => {
           jsLine: 'js-ok'
         });
         if (hiddenRelr && glibcAtLeast234) {
-          expect(lines[0], stderrNote).toBe(`0>${expectAfterWhenHidden}`);
+          expect(lines[0], stderrNote).toBe('0>1');
         } else if (hiddenRelr) {
           // On glibc < 2.34, libpthread.so.0 carries DF_1_INITFIRST and
           // overwrites glibc's single _dl_initfirst slot, so earlier
           // DT_NEEDED constructors (e.g. libglib) may call malloc() and
           // apply hidden RELR before preinit_interposers_ctor runs.
-          expect(lines[0], stderrNote).toMatch(expectAfterWhenHidden === '1' ? /^[01]>1$/ : /^(?:0>0|1>1)$/);
+          expect(lines[0], stderrNote).toMatch(/^[01]>1$/);
         } else {
           expect(lines[0], stderrNote).toMatch(/^(?:[01]>[01]|\?>\?)$/);
         }
