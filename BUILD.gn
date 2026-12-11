@@ -1269,30 +1269,39 @@ if (current_toolchain == default_toolchain) {
   }
 }
 
-# Resource allowlisting (slimmed paks + the completeness check) is
-# wired up for Linux and macOS: Windows still needs PDB-based extraction.
-electron_use_resource_allowlist =
-    enable_resource_allowlist_generation && (is_linux || is_mac)
-
-if (electron_use_resource_allowlist) {
-  # The list of grit resource IDs actually referenced by the link inputs of
-  # the electron executable (the Electron Framework on macOS), extracted from
-  # the ui::AllowlistedResource<id> markers that --allowlist-support plants at
+# Resource allowlisting (slimmed paks + the completeness check) is wired up
+# for Linux, macOS, and Windows.
+if (enable_resource_allowlist_generation) {
+  # The list of grit resource IDs actually referenced by the electron binary
+  # (the link inputs on Linux, the Electron Framework on macOS, and
+  # electron.exe.pdb on Windows), extracted from the
+  # ui::AllowlistedResource<id> markers that --allowlist-support plants at
   # every resource-macro use. Used to repack only reachable resources into the
   # .pak files.
   electron_resource_allowlist_file =
       "$target_gen_dir/electron_resource_allowlist.txt"
 
   # On macOS this target is defined with the framework below.
-  if (!is_mac) {
-    # TODO: on Windows this should extract from electron.exe.pdb instead of the
-    # inputs pseudo-link (and the executable must then stop depending on
-    # :packed_resources to avoid a dependency cycle).
+  if (is_linux) {
     generate_resource_allowlist("electron_resource_allowlist") {
       deps = [ ":electron_resource_allowlist_inputs" ]
       inputs = [
         "$root_out_dir/libelectron_resource_allowlist_inputs$shlib_extension",
       ]
+      output = electron_resource_allowlist_file
+    }
+  } else if (is_win) {
+    # Extract the markers from electron.exe.pdb (matching Chrome's
+    # //chrome:resource_allowlist on chrome.dll.pdb). On COFF, clang emits
+    # /INCLUDE directives for __attribute__((used)) markers so /OPT:REF keeps
+    # them in the PDB publics stream, even at symbol_level = 0 because
+    # //build/config/compiler:no_symbols still passes /DEBUG. :electron_app
+    # omits :packed_resources from its deps on Windows when allowlisting is
+    # enabled so :packed_resources -> :electron_resource_allowlist ->
+    # :electron_app does not form a dependency cycle.
+    generate_resource_allowlist("electron_resource_allowlist") {
+      deps = [ ":electron_app" ]
+      inputs = [ "$root_out_dir/$electron_project_name.exe.pdb" ]
       output = electron_resource_allowlist_file
     }
   }
@@ -1305,18 +1314,18 @@ electron_paks("packed_resources") {
   } else {
     output_dir = root_out_dir
   }
-  if (electron_use_resource_allowlist) {
+  if (enable_resource_allowlist_generation) {
     # Filter all .pak outputs (resources.pak, chrome_*_percent.pak, and
-    # locales/*.pak) against the binary's resource allowlist. Both the Linux
-    # executable and the macOS framework bundle already wait on the locale
-    # repacks (and therefore on :electron_resource_allowlist), so filtering the
-    # remaining three paks runs in parallel with them.
+    # locales/*.pak) against the binary's resource allowlist. All three
+    # platforms already wait on the locale repacks (and therefore on
+    # :electron_resource_allowlist), so filtering the remaining three paks
+    # runs in parallel with them.
     repack_allowlist = electron_resource_allowlist_file
     deps = [ ":electron_resource_allowlist" ]
   }
 }
 
-if (electron_use_resource_allowlist) {
+if (enable_resource_allowlist_generation) {
   # Asserts that every grit resource the binary can request is present in one
   # of the shipped .pak files, so a missing string/.grd fails the build
   # instead of rendering as an empty string at runtime.
@@ -1347,8 +1356,11 @@ if (electron_use_resource_allowlist) {
     inputs = [
                electron_resource_allowlist_file,
                "build/resource_allowlist_check_suppressions.txt",
+               "//build/action_helpers.py",
+               "//build/gn_helpers.py",
              ] + _shipped_paks
     outputs = [ "$target_gen_dir/electron_resource_allowlist_check.stamp" ]
+    depfile = "$target_gen_dir/$target_name.d"
     args = [
       "--allowlist",
       rebase_path(electron_resource_allowlist_file, root_build_dir),
@@ -1359,6 +1371,8 @@ if (electron_use_resource_allowlist) {
       "--suppressions",
       rebase_path("build/resource_allowlist_check_suppressions.txt",
                   root_build_dir),
+      "--depfile",
+      rebase_path(depfile, root_build_dir),
       "--stamp",
       rebase_path(outputs[0], root_build_dir),
     ]
@@ -1455,7 +1469,7 @@ if (is_mac) {
     }
   }
 
-  if (electron_use_resource_allowlist) {
+  if (enable_resource_allowlist_generation) {
     # Read the markers back from the linked framework's symbol table (the
     # dSYM's copy when the framework itself is stripped). The paks that
     # consume this reach the framework through bundle_deps, not the link, so
@@ -1848,7 +1862,7 @@ if (is_mac) {
   }
 
   # Deps that determine the native code linked into the electron executable.
-  # Shared with :electron_resource_allowlist_inputs below so the resource
+  # Shared with :electron_resource_allowlist_inputs on Linux so the resource
   # allowlist is computed from exactly the same link inputs as the shipped
   # binary.
   electron_app_link_deps = [
@@ -1863,7 +1877,7 @@ if (is_mac) {
     "//ui/strings",
   ]
 
-  if (electron_use_resource_allowlist) {
+  if (is_linux && enable_resource_allowlist_generation) {
     # Pseudo-link sharing the executable's link inputs: --collect-inputs-only
     # makes gcc_solink_wrapper.py skip the real link and write the list of
     # link inputs instead. generate_resource_allowlist greps those inputs for
@@ -1899,7 +1913,15 @@ if (is_mac) {
       ]
     }
     include_dirs = [ "." ]
-    deps = electron_app_link_deps + [ ":packed_resources" ]
+    deps = electron_app_link_deps
+    if (!(is_win && enable_resource_allowlist_generation)) {
+      # On Windows with resource allowlisting enabled, :packed_resources
+      # depends on :electron_resource_allowlist -> :electron_app (to read
+      # electron.exe.pdb), so consumers (:electron, :electron_dist_zip) depend
+      # on :packed_resources instead to avoid a cycle. Keep the .pak files in
+      # `data` below so runtime_deps still lists them.
+      deps += [ ":packed_resources" ]
+    }
 
     data = []
     data_deps = []
@@ -2168,8 +2190,15 @@ dist_zip("electron_dist_zip") {
     data_deps += [ "//sandbox/linux:chrome_sandbox" ]
   }
   deps = data_deps
-  if (electron_use_resource_allowlist) {
+  if (enable_resource_allowlist_generation) {
     build_deps = [ ":electron_resource_allowlist_check" ]
+    if (is_win) {
+      # :electron_app omits :packed_resources on Windows when allowlisting is
+      # enabled to avoid a cycle with :electron_resource_allowlist; build them
+      # here without pulling their intermediate runtime_deps into dist.zip
+      # (the .pak files come from :electron_app's `data`).
+      build_deps += [ ":packed_resources" ]
+    }
   }
   outputs = [ "$root_build_dir/dist.zip" ]
 }
@@ -2328,8 +2357,12 @@ if (is_debug || dcheck_always_on) {
 
 group("electron") {
   public_deps = [ ":electron_app" ]
+  data_deps = [ ":electron_app" ]
+  if (is_win && enable_resource_allowlist_generation) {
+    public_deps += [ ":packed_resources" ]
+  }
   if (is_debug || dcheck_always_on) {
-    data_deps = [ ":v8_code_cache_spec_assets" ]
+    data_deps += [ ":v8_code_cache_spec_assets" ]
   }
 }
 
