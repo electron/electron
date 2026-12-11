@@ -180,29 +180,16 @@ _ALLOWED_NON_ABI_PATTERNS = (
     'nodedbg_*',
 )
 
-_ALLOWED_ABI_PATTERNS = (
+_ALLOWED_ABI_C_PATTERNS = (
     'napi_*',
     'node_api_*',
     'node_module_register',
     'uv_*',
-    '_ZN2v8*',
-    '_ZNK2v8*',
-    '_ZTVN2v8*',
-    '_ZTIN2v8*',
-    '_ZTSN2v8*',
-    '_ZThn*N2v8*',
-    '_ZN5cppgc*',
-    '_ZNK5cppgc*',
-    '_ZTVN5cppgc*',
-    '_ZTIN5cppgc*',
-    '_ZTSN5cppgc*',
-    '_ZThn*N5cppgc*',
-    '_ZN4node*',
-    '_ZNK4node*',
-    '_ZTVN4node*',
-    '_ZTIN4node*',
-    '_ZTSN4node*',
-    '_ZThn*N4node*',
+)
+_ALLOWED_ABI_NAMESPACES = (
+    'v8',
+    'cppgc',
+    'node',
 )
 
 _SHT_DYNSYM = 11
@@ -307,12 +294,24 @@ def itanium_namespace_patterns(namespace):
   tok = f'{len(namespace)}{namespace}'
   return (
       f'_ZN{tok}*',
-      f'_ZNK{tok}*',
+      f'_ZN[KRO]{tok}*',
+      f'_ZNK[RO]{tok}*',
       f'_ZTVN{tok}*',
       f'_ZTIN{tok}*',
       f'_ZTSN{tok}*',
-      f'_ZThn*N{tok}*',
+      f'_ZTTN{tok}*',
+      f'_ZTCN{tok}*',
+      f'_ZT[hvc]*_N{tok}*',
+      f'_ZT[hvc]*_N[KRO]{tok}*',
+      f'_ZT[hvc]*_NK[RO]{tok}*',
   )
+
+
+_ALLOWED_ABI_PATTERNS = _ALLOWED_ABI_C_PATTERNS + tuple(
+    pat
+    for ns in _ALLOWED_ABI_NAMESPACES
+    for pat in itanium_namespace_patterns(ns)
+)
 
 
 def _eval_condition(directive, macros):
