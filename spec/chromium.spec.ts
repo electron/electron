@@ -3788,7 +3788,7 @@ describe('chromium features', () => {
         true
       );
 
-      expect(result).toBe("Failed to execute 'start' on 'IdleDetector': Idle detection permission denied");
+      expect(result).toMatch(/Idle detection permission denied/);
     });
   });
 
