@@ -6,10 +6,10 @@ Subject: frame_host_manager.patch
 Allows embedder to intercept site instances created by chromium.
 
 diff --git a/content/browser/renderer_host/render_frame_host_manager.cc b/content/browser/renderer_host/render_frame_host_manager.cc
-index b862ee78adb6de257dc3327ab76deb1f56e3de3f..d9c1a489c61ca806ca118888c85655bce2f4ffdb 100644
+index fedcd0942920d2a1bef2a7a084b1a1ddc27b2fac..9ccb2e7dc30b95562317c5fb83e159d02cfe4125 100644
 --- a/content/browser/renderer_host/render_frame_host_manager.cc
 +++ b/content/browser/renderer_host/render_frame_host_manager.cc
-@@ -5465,6 +5465,9 @@ RenderFrameHostManager::GetSiteInstanceForNavigationRequest(
+@@ -5386,6 +5386,9 @@ RenderFrameHostManager::GetSiteInstanceForNavigationRequest(
      request->ResetStateForSiteInstanceChange();
    }
  
@@ -20,7 +20,7 @@ index b862ee78adb6de257dc3327ab76deb1f56e3de3f..d9c1a489c61ca806ca118888c85655bc
  }
  
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index 02ce48568bc987da1afb9819ee51060917fbb158..c99aeff4f488887df8a7c122c19c7cda3a23c76e 100644
+index 554f7714ed0a4019b79c45b9cd37afc3b7334fad..002f004a8b9139a58eefbafa04555b4e5da3bf7b 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
 @@ -373,6 +373,11 @@ class CONTENT_EXPORT ContentBrowserClient {

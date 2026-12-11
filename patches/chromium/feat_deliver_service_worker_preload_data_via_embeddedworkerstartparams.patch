@@ -16,10 +16,10 @@ WebServiceWorkerContextProxy::ElectronPreloadData() getter backed by
 WorkerGlobalScope.
 
 diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
-index 4ae6dbd0354ad7beb647f23b5dc7ac456d92da53..c7f4c88cb4db0d210538318222382bebd4eab459 100644
+index 968639cae9b68cdffaadbe6d0d029ba62c202e66..52390ea8246216992f24fd1096a048e90414d2ae 100644
 --- a/content/browser/service_worker/service_worker_version.cc
 +++ b/content/browser/service_worker/service_worker_version.cc
-@@ -2997,6 +2997,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
+@@ -3045,6 +3045,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
    params->ukm_source_id = ukm_source_id_;
    params->storage_key = key_;
  
@@ -33,10 +33,10 @@ index 4ae6dbd0354ad7beb647f23b5dc7ac456d92da53..c7f4c88cb4db0d210538318222382beb
    if (policy_container_host_) {
      params->policy_container =
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index 2f49e6edfba8b1114c4246c9905f0a8a78800bcf..bb1f478b96b123d1343933d0c5019bd708f6397f 100644
+index 0fb48f63dadcc2a3931ce09cecaf9d5e89261298..279b600aa855b11c67fb1276b899b959954f9e6c 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -853,6 +853,13 @@ ContentBrowserClient::GetExtraCreateNewWindowReplyData(
+@@ -854,6 +854,13 @@ ContentBrowserClient::GetExtraCreateNewWindowReplyData(
    return std::nullopt;
  }
  
@@ -51,7 +51,7 @@ index 2f49e6edfba8b1114c4246c9905f0a8a78800bcf..bb1f478b96b123d1343933d0c5019bd7
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index f4f3b1fb0621215688e9fd314bf20806434bb1dd..edcdc9fb6f28f2956787e45628984b30b6058d02 100644
+index 71b13200412a2b2e50828e0e075a157742cf7436..9555044e7b9044355f5c556f15da5029eda5e8cf 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
 @@ -1340,6 +1340,17 @@ class CONTENT_EXPORT ContentBrowserClient {
@@ -73,7 +73,7 @@ index f4f3b1fb0621215688e9fd314bf20806434bb1dd..edcdc9fb6f28f2956787e45628984b30
    // The delegate will be owned by the manager. It's valid to return nullptr.
    virtual SpeechRecognitionManagerDelegate*
 diff --git a/content/renderer/service_worker/embedded_worker_instance_client_impl.cc b/content/renderer/service_worker/embedded_worker_instance_client_impl.cc
-index 5a85ad9a264b8498a220bfc0e87ff618478b917a..2b6971342cf2aeed469e9326eca0464a44b0adbe 100644
+index 3cde7bf724835885f92feb46c9e8c94525e3e268..8fed179495808e930fad032471be1f8237ba4a4a 100644
 --- a/content/renderer/service_worker/embedded_worker_instance_client_impl.cc
 +++ b/content/renderer/service_worker/embedded_worker_instance_client_impl.cc
 @@ -97,6 +97,7 @@ void EmbeddedWorkerInstanceClientImpl::StartWorker(
@@ -85,7 +85,7 @@ index 5a85ad9a264b8498a220bfc0e87ff618478b917a..2b6971342cf2aeed469e9326eca0464a
    // `cache_storage` may be null if COEP is not enabled, we cannot bind
    // eagerly in that case.
 diff --git a/third_party/blink/public/mojom/service_worker/embedded_worker.mojom b/third_party/blink/public/mojom/service_worker/embedded_worker.mojom
-index a863f8280663bf5ca2e2972da07037a1c22b059e..7737a102d10a242070f5646ff1f7b171eff7f43c 100644
+index 22840cd8b6fe04b1625c33e5f5be994137dfd6c2..4a92284c08e202df53d864c3afc67b22bf6e37fb 100644
 --- a/third_party/blink/public/mojom/service_worker/embedded_worker.mojom
 +++ b/third_party/blink/public/mojom/service_worker/embedded_worker.mojom
 @@ -4,6 +4,7 @@
@@ -95,8 +95,8 @@ index a863f8280663bf5ca2e2972da07037a1c22b059e..7737a102d10a242070f5646ff1f7b171
 +import "mojo/public/mojom/base/big_buffer.mojom";
  import "mojo/public/mojom/base/string16.mojom";
  import "mojo/public/mojom/base/time.mojom";
- import "mojo/public/mojom/base/unguessable_token.mojom";
-@@ -163,6 +164,14 @@ struct EmbeddedWorkerStartParams {
+ import "services/network/public/mojom/url_loader_factory.mojom";
+@@ -164,6 +165,14 @@ struct EmbeddedWorkerStartParams {
    // Used to check whether the ServiceWorker has access to cross-origin
    // isolated APIs or not.
    bool cross_origin_isolated;

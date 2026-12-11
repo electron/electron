@@ -20,10 +20,10 @@ This could be upstreamed if Chrome ever wants a combined picker, but
 Chrome itself has no caller for it today.
 
 diff --git a/content/browser/media/capture/native_screen_capture_picker_mac.mm b/content/browser/media/capture/native_screen_capture_picker_mac.mm
-index 65a33ac77e5ee33f43a7c7cae36690de830c3cdf..38a2aa004c24aa4012e0d81bac3ca35f00d72693 100644
+index 8366b4f827eeab87c33daccda167c7aa78001cd0..f9d0e8e206566ecffe6c6cdd143002d751ee7535 100644
 --- a/content/browser/media/capture/native_screen_capture_picker_mac.mm
 +++ b/content/browser/media/capture/native_screen_capture_picker_mac.mm
-@@ -344,6 +344,9 @@ void LogSessionEvent(SCContentSharingPickerSessionEvent event) {
+@@ -343,6 +343,9 @@ void LogSessionEvent(SCContentSharingPickerSessionEvent event) {
      case DesktopMediaID::Type::TYPE_WINDOW:
        return "Window";
      case DesktopMediaID::Type::TYPE_NONE:
@@ -33,7 +33,7 @@ index 65a33ac77e5ee33f43a7c7cae36690de830c3cdf..38a2aa004c24aa4012e0d81bac3ca35f
      case DesktopMediaID::Type::TYPE_WEB_CONTENTS:
        NOTREACHED();
    }
-@@ -584,7 +587,8 @@ void API_AVAILABLE(macos(14.0))
+@@ -583,7 +586,8 @@ void API_AVAILABLE(macos(14.0))
    CHECK(device_task_runner_->RunsTasksInCurrentSequence(),
          base::NotFatalUntil::M160);
    CHECK(type == DesktopMediaID::Type::TYPE_SCREEN ||
@@ -43,7 +43,7 @@ index 65a33ac77e5ee33f43a7c7cae36690de830c3cdf..38a2aa004c24aa4012e0d81bac3ca35f
    if (@available(macOS 14.0, *)) {
      LogPickerRequestTracking(type,
                               SCContentSharingPickerRequestTracking::kOpened);
-@@ -656,7 +660,19 @@ void API_AVAILABLE(macos(14.0))
+@@ -655,7 +659,19 @@ void API_AVAILABLE(macos(14.0))
      }
      config.excludedWindowIDs = excluded_window_ids;
      NSNumber* max_stream_count = @(kMaxContentShareCountValue.Get());
@@ -64,7 +64,7 @@ index 65a33ac77e5ee33f43a7c7cae36690de830c3cdf..38a2aa004c24aa4012e0d81bac3ca35f
        config.allowedPickerModes = SCContentSharingPickerModeSingleDisplay;
        picker.defaultConfiguration = config;
        picker.maximumStreamCount = max_stream_count;
-@@ -792,7 +808,10 @@ void API_AVAILABLE(macos(14.0))
+@@ -791,7 +807,10 @@ void API_AVAILABLE(macos(14.0))
    Source source;
    source.id = session_id;
    if (@available(macOS 15.2, *)) {

@@ -58,7 +58,7 @@ system font by checking if it's kCTFontPriorityAttribute is set to
 system priority.
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index 28d854627d2c3f744822ff7b8903f1984fb586b9..85ee346f79a1b4cb9a1aaf47df8416950dfd9f18 100644
+index 0190a277bfabf472d360218bd492ace61c2c44ca..7ed8212c7c34dc3b49bbf98ef11276df7522e7a9 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
 @@ -1163,6 +1163,7 @@ component("base") {
@@ -660,7 +660,7 @@ index 174ebd93d094a30789520c36f219577295ed0825..5d19f1e3090bd43df51010ef512033eb
  // The NSWindow used by BridgedNativeWidget. Provides hooks into AppKit that
  // can only be accomplished by overriding methods.
 diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
-index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de0814021509621 100644
+index 26844fc0f81bd47032d82cb5c8f1e5b6458883e2..3b4a5543d40b822a0d4291549a2a20b94f3281aa 100644
 --- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 @@ -24,6 +24,7 @@
@@ -671,7 +671,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  #include "ui/accessibility/platform/ax_platform_node.h"
  #import "ui/base/cocoa/default_command_dispatcher_delegate.h"
  #import "ui/base/cocoa/user_interface_item_command_handler.h"
-@@ -113,15 +114,17 @@ void OrderChildWindow(NSWindow* child_window,
+@@ -129,15 +130,17 @@ void OrderChildWindow(NSWindow* child_window,
  
  }  // namespace
  
@@ -690,7 +690,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  - (long long)_resizeDirectionForMouseLocation:(CGPoint)location;
  - (BOOL)_isConsideredOpenForPersistentState;
  - (void)_zoomToScreenEdge:(NSUInteger)edge;
-@@ -132,6 +135,8 @@ - (void)_setFrame:(NSRect)frameRect
+@@ -148,6 +151,8 @@ - (void)_setFrame:(NSRect)frameRect
                     animate:(BOOL)animate;
  - (void)_setFrameAfterMove:(NSRect)frameRect;
  - (BOOL)_isNonactivatingPanel;
@@ -699,7 +699,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  @end
  
  struct NSEdgeAndCornerThicknesses {
-@@ -176,13 +181,30 @@ - (void)cr_mouseDownOnFrameView:(NSEvent*)event;
+@@ -192,13 +197,30 @@ - (void)cr_mouseDownOnFrameView:(NSEvent*)event;
  @implementation NSView (CRFrameViewAdditions)
  // If a mouseDown: falls through to the frame view, turn it into a window drag.
  - (void)cr_mouseDownOnFrameView:(NSEvent*)event {
@@ -730,7 +730,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  @implementation NativeWidgetMacNSWindowTitledFrame
  - (void)mouseDown:(NSEvent*)event {
    if (self.window.movable) {
-@@ -211,6 +233,8 @@ - (BOOL)usesCustomDrawing {
+@@ -227,6 +249,8 @@ - (BOOL)usesCustomDrawing {
  }
  @end
  
@@ -739,7 +739,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  @implementation NativeWidgetMacNSWindow {
   @private
    CommandDispatcher* __strong _commandDispatcher;
-@@ -301,6 +325,7 @@ - (BOOL)ancestorsUpdateCursorWhileKey {
+@@ -317,6 +341,7 @@ - (BOOL)ancestorsUpdateCursorWhileKey {
  // bubbles and the find bar, but these should not be movable.
  // Instead, let's push this up to the parent window which should be
  // the browser.
@@ -747,7 +747,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  - (void)_zoomToScreenEdge:(NSUInteger)edge {
    if (self.parentWindow) {
      [self.parentWindow _zoomToScreenEdge:edge];
-@@ -308,6 +333,7 @@ - (void)_zoomToScreenEdge:(NSUInteger)edge {
+@@ -324,6 +349,7 @@ - (void)_zoomToScreenEdge:(NSUInteger)edge {
      [super _zoomToScreenEdge:edge];
    }
  }
@@ -755,7 +755,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  
  // This override helps diagnose lifetime issues in crash stacktraces by
  // inserting a symbol on NativeWidgetMacNSWindow and should be kept even if it
-@@ -482,6 +508,8 @@ - (NSAccessibilityRole)accessibilityRole {
+@@ -498,6 +524,8 @@ - (NSAccessibilityRole)accessibilityRole {
  
  // NSWindow overrides.
  
@@ -764,7 +764,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  + (Class)frameViewClassForStyleMask:(NSWindowStyleMask)windowStyle {
    if (windowStyle & NSWindowStyleMaskTitled) {
      if (Class customFrame = [NativeWidgetMacNSWindowTitledFrame class])
-@@ -493,6 +521,8 @@ + (Class)frameViewClassForStyleMask:(NSWindowStyleMask)windowStyle {
+@@ -509,6 +537,8 @@ + (Class)frameViewClassForStyleMask:(NSWindowStyleMask)windowStyle {
    return [super frameViewClassForStyleMask:windowStyle];
  }
  
@@ -773,7 +773,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  // Constrains the frame rect during an active window move loop so that the top
  // of the window does not exceed the menu bar / visible top of the display,
  // while allowing smooth unrestricted dragging across display boundaries without
-@@ -621,6 +651,8 @@ - (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen*)screen {
+@@ -637,6 +667,8 @@ - (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen*)screen {
    return [super constrainFrameRect:frameRect toScreen:screen];
  }
  
@@ -782,7 +782,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  // AppKit's internal screen layout manager invokes
  // _setFrame:fromAdjustmentToScreen: and _setFrameAfterMove: asynchronously
  // during screen layout changes or display boundary transitions to adjust the
-@@ -665,6 +697,8 @@ - (void)_setFrameAfterMove:(NSRect)frameRect {
+@@ -681,6 +713,8 @@ - (void)_setFrameAfterMove:(NSRect)frameRect {
    }
  }
  
@@ -791,7 +791,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  - (NSWindow*)topmostVisibleChildModalWindow {
    if (!_bridge) {
      return nil;
-@@ -708,12 +742,14 @@ - (BOOL)_usesCustomDrawing {
+@@ -724,12 +758,14 @@ - (BOOL)_usesCustomDrawing {
  // if it were valid to set that style for windows, setting the window style
  // recalculates and re-caches a bunch of stuff, so a surgical override is the
  // cleanest approach.
@@ -806,7 +806,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  
  + (void)_getExteriorResizeEdgeThicknesses:
              (NSEdgeAndCornerThicknesses*)outThicknesses
-@@ -1045,9 +1081,11 @@ - (id)archiver:(NSKeyedArchiver*)archiver willEncodeObject:(id)object {
+@@ -1061,9 +1097,11 @@ - (id)archiver:(NSKeyedArchiver*)archiver willEncodeObject:(id)object {
  }
  
  - (void)saveRestorableState {
@@ -818,7 +818,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  
    // Certain conditions, such as in the Speedometer 3 benchmark, can trigger a
    // rapid succession of calls to saveRestorableState. If there's no pending
-@@ -1114,6 +1152,7 @@ - (void)reallySaveRestorableState {
+@@ -1130,6 +1168,7 @@ - (void)reallySaveRestorableState {
  // affects its restorable state changes.
  - (void)invalidateRestorableState {
    [super invalidateRestorableState];
@@ -826,7 +826,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
    if ([self _isConsideredOpenForPersistentState]) {
      if (_willUpdateRestorableState)
        return;
-@@ -1126,6 +1165,7 @@ - (void)invalidateRestorableState {
+@@ -1142,6 +1181,7 @@ - (void)invalidateRestorableState {
      _willUpdateRestorableState = NO;
      [NSObject cancelPreviousPerformRequestsWithTarget:self];
    }
@@ -834,7 +834,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
  }
  
  // On newer SDKs, _canMiniaturize respects NSWindowStyleMaskMiniaturizable in
-@@ -1304,6 +1344,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
+@@ -1320,6 +1360,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
    // Since _removeFromGroups: is not documented it could go away in newer
    // versions of macOS. If the selector does not exist, DumpWithoutCrashing() so
    // we hear about the change.
@@ -842,7 +842,7 @@ index 5f1c9752645d2c88739f3f4f205b8bfd672ff198..80dd6f1fe081760b132428c65de08140
    if (![NSWindow instancesRespondToSelector:@selector(_removeFromGroups:)]) {
      base::debug::DumpWithoutCrashing();
      return;
-@@ -1321,6 +1362,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
+@@ -1337,6 +1378,7 @@ - (void)maybeRemoveTreeFromOrderingGroups {
        [currentWindow _removeFromGroups:child];
      }
    }
@@ -1013,10 +1013,10 @@ index db81aaeb1a54ce134f3d95ca2aded8f1eaec67fb..7adaf434785f8008330ed0b055e98f8b
    return kAttributes;
  }
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 6e9921667c554d6a0594fd41106ac0f38cac3d40..f83a2ec185d62d3ac22a8be26bc8628f5b94232f 100644
+index b74f36127e95dfa13d42e707e24fa7034e7934bb..3a16b7f678d118561f5bacf91191203f424eb670 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -393,6 +393,7 @@ source_set("browser") {
+@@ -394,6 +394,7 @@ source_set("browser") {
      "//ui/webui/resources",
      "//v8",
      "//v8:v8_version",
@@ -1059,7 +1059,7 @@ index 119556d1bfc0fa79e75b2eb0bf1c67d10701c52b..94399663cbfb8b54e259da3908d2825c
    ui::AXTreeID parent_ax_tree_id_ = ui::AXTreeIDUnknown();
  
 diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
-index d5f57d57d2f676aed72ba5717c553ca3e1ce339e..da00102591a04d68577afa17b40c7d8740ef0b10 100644
+index ce4be287d86cbfa3986c4f927dc68650541878d0..1a8d504a861baccd9aed0a6585a725a652557a88 100644
 --- a/content/browser/renderer_host/render_widget_host_view_mac.mm
 +++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
 @@ -57,6 +57,7 @@
@@ -1081,7 +1081,7 @@ index d5f57d57d2f676aed72ba5717c553ca3e1ce339e..da00102591a04d68577afa17b40c7d87
  
    // Reset `ns_view_` before resetting `remote_ns_view_` to avoid dangling
    // pointers. `ns_view_` gets reinitialized later in this method.
-@@ -1922,10 +1925,12 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+@@ -1934,10 +1937,12 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
  
  gfx::NativeViewAccessible
  RenderWidgetHostViewMac::AccessibilityGetNativeViewAccessibleForWindow() {
@@ -1094,7 +1094,7 @@ index d5f57d57d2f676aed72ba5717c553ca3e1ce339e..da00102591a04d68577afa17b40c7d87
    return gfx::NativeViewAccessible([GetInProcessNSView() window]);
  }
  
-@@ -2000,9 +2005,11 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+@@ -2012,9 +2017,11 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
  }
  
  void RenderWidgetHostViewMac::SetAccessibilityWindow(NSWindow* window) {
@@ -1106,7 +1106,7 @@ index d5f57d57d2f676aed72ba5717c553ca3e1ce339e..da00102591a04d68577afa17b40c7d87
  }
  
  bool RenderWidgetHostViewMac::SyncIsWidgetForMainFrame(
-@@ -2640,20 +2647,26 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+@@ -2652,20 +2659,26 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
  void RenderWidgetHostViewMac::GetRenderWidgetAccessibilityToken(
      GetRenderWidgetAccessibilityTokenCallback callback) {
    base::ProcessId pid = getpid();
@@ -1134,7 +1134,7 @@ index d5f57d57d2f676aed72ba5717c553ca3e1ce339e..da00102591a04d68577afa17b40c7d87
  
  ///////////////////////////////////////////////////////////////////////////////
 diff --git a/content/common/BUILD.gn b/content/common/BUILD.gn
-index dfd244e3727d0b0fe7fd8993a49fd226e72ecfff..d9342f365106c01b0ecefe00dc7a20698809c574 100644
+index 4ee09a2340e842f10bfc2a216f4e71a66a8594dd..89e5969b898b5379fefa42c9bf9eddc66e442a0a 100644
 --- a/content/common/BUILD.gn
 +++ b/content/common/BUILD.gn
 @@ -278,6 +278,7 @@ source_set("common") {
@@ -1228,7 +1228,7 @@ index a1068589ad844518038ee7bc15a3de9bc5cba525..1ff781c49f086ec8015c7d3c44567dbe
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index b693a2c82760eba83c0b4f3cd55fc4c7206df329..4d97f65e4947b5c161ddd7071af466e86e895752 100644
+index 81f0e445c98b5ee353472c6d7343112bc0af9688..6e3e39f6c1d8ce81949e4a04e91ab0e1940caba6 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -648,6 +648,7 @@ static_library("test_support") {
@@ -1256,7 +1256,7 @@ index b693a2c82760eba83c0b4f3cd55fc4c7206df329..4d97f65e4947b5c161ddd7071af466e8
    ]
  
    if (!(is_chromeos && target_cpu == "arm64" && current_cpu == "arm")) {
-@@ -3488,6 +3492,7 @@ test("content_unittests") {
+@@ -3492,6 +3496,7 @@ test("content_unittests") {
      "//ui/shell_dialogs",
      "//ui/webui:test_support",
      "//url",
@@ -1335,10 +1335,10 @@ index d73f8e50af2722299724592b73c817034b8e3b3d..bd7748cbf0be3aab349aa8ad1590e628
  
  base::WeakPtr<BluetoothLowEnergyAdapterApple>
 diff --git a/gpu/ipc/service/BUILD.gn b/gpu/ipc/service/BUILD.gn
-index 09c54277c1c4c57b47cc3f3da59e90e1bcc1ad48..db62df05e62cb411013a3adf1c8ac543b7e75d0e 100644
+index bb3b095e8a67bed7c73acce16f62dcae2235d111..cd99da5c00a13983cd8b0a5019d4603aefd88ed9 100644
 --- a/gpu/ipc/service/BUILD.gn
 +++ b/gpu/ipc/service/BUILD.gn
-@@ -136,6 +136,7 @@ component("service") {
+@@ -135,6 +135,7 @@ component("service") {
          "QuartzCore.framework",
        ]
        defines += [ "GL_SILENCE_DEPRECATION" ]
@@ -1369,7 +1369,7 @@ index 6ea6c1130663f04ee766750dde257f3cc701a5b0..355930d10267b8c2c95c320c6d154080
  
  namespace ui {
 diff --git a/media/audio/BUILD.gn b/media/audio/BUILD.gn
-index 8c5e4e584c4794f2fb0b7f5df3894106c867c55f..36f22773269b8f64942449e188c5dd9ef5475c28 100644
+index 8eca122cd52cffa7787b2d4cedf361bd2adb29d5..944f339c9eb88cf20256e2c913b267ab20413041 100644
 --- a/media/audio/BUILD.gn
 +++ b/media/audio/BUILD.gn
 @@ -200,6 +200,7 @@ source_set("audio") {
@@ -1417,10 +1417,10 @@ index d9014423b00c31677765e5eede59b79576451fdc..239fbc68ac6ada16dce7c7b1bac74df4
  }  // namespace
  #endif
 diff --git a/net/dns/BUILD.gn b/net/dns/BUILD.gn
-index 016e36e5048d71a0c65065d5e13eed04d3582609..7014790af00f126fa7b5148e24c7a1eaa0a597cf 100644
+index 1180abdec7f4f2fa8a63bf328de7f37fb89b29c3..9c3a0a1f23e1da5771e062c6a89a6adf99e91e30 100644
 --- a/net/dns/BUILD.gn
 +++ b/net/dns/BUILD.gn
-@@ -224,6 +224,8 @@ source_set("dns") {
+@@ -231,6 +231,8 @@ source_set("dns") {
      ":host_resolver_manager",
      ":mdns_client",
    ]
@@ -2171,10 +2171,10 @@ index 9423a2891552e8df3ea5b05c720ab11795c4b92d..610c479ef03759d3082b42d7a402cbea
    // Accessible object
    if (AXElementWrapper::IsValidElement(value)) {
 diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
-index 4bdd61742c99b1f69b947a1a7f97bd4cc734d717..76357e99cf7e45880e8dba67f5e983f8f00f5f67 100644
+index 5c17961cd4ba0213abd9ea139aa444bcd1a844a1..ec1e61498db418aeeacfe325cb045ab7b2da7f17 100644
 --- a/ui/base/BUILD.gn
 +++ b/ui/base/BUILD.gn
-@@ -363,6 +363,13 @@ component("base") {
+@@ -362,6 +362,13 @@ component("base") {
      ]
    }
  
@@ -2188,7 +2188,7 @@ index 4bdd61742c99b1f69b947a1a7f97bd4cc734d717..76357e99cf7e45880e8dba67f5e983f8
    if (is_ios) {
      sources += [
        "device_form_factor_ios.mm",
-@@ -519,6 +526,12 @@ component("base") {
+@@ -518,6 +525,12 @@ component("base") {
      "//url",
    ]
  
@@ -2309,10 +2309,10 @@ index f25c241aee429d85993def8ae12e69e7ae51724d..0458e029c231b750927221fdb92252d2
      deps += [ "//build:ios_buildflags" ]
    }
 diff --git a/ui/display/mac/ca_display_link_mac.mm b/ui/display/mac/ca_display_link_mac.mm
-index 017514ef0a23818c7d1748253cb9bc0e5df27716..2f73fbc59c16a23d078cb5a76d9ea8779f671aba 100644
+index 9a673f635a0fc84c5d2b988baf0b033f8d8b8936..fefe192d64d657f61bee716834de3ed8e1dc0efd 100644
 --- a/ui/display/mac/ca_display_link_mac.mm
 +++ b/ui/display/mac/ca_display_link_mac.mm
-@@ -27,15 +27,18 @@
+@@ -28,15 +28,18 @@
  #include "base/no_destructor.h"
  #include "base/strings/strcat.h"
  #include "base/trace_event/trace_event.h"
@@ -2331,7 +2331,7 @@ index 017514ef0a23818c7d1748253cb9bc0e5df27716..2f73fbc59c16a23d078cb5a76d9ea877
  
  // Undocumented SkyLight framework functions.
  // SLSGetDisplayLink() is a private function (SPI) that creates a CADisplayLink
-@@ -389,6 +392,15 @@ void RecordWindowServerEventPumpResult(
+@@ -390,6 +393,15 @@ void RecordWindowServerEventPumpResult(
  
    weak_ptr_ = weak_factory_.GetWeakPtr();
  
@@ -2347,7 +2347,7 @@ index 017514ef0a23818c7d1748253cb9bc0e5df27716..2f73fbc59c16a23d078cb5a76d9ea877
    base::Thread::Options thread_options;
    thread_options.message_pump_type = base::MessagePumpType::NS_RUNLOOP;
    thread_options.thread_type = base::ThreadType::kBackground;
-@@ -398,6 +410,7 @@ void RecordWindowServerEventPumpResult(
+@@ -399,6 +411,7 @@ void RecordWindowServerEventPumpResult(
        FROM_HERE,
        base::BindOnce(&WindowServerEventPumpThread::PumpWindowServerEvents,
                       base::Unretained(this)));
@@ -2355,7 +2355,7 @@ index 017514ef0a23818c7d1748253cb9bc0e5df27716..2f73fbc59c16a23d078cb5a76d9ea877
  }
  
  // In a standard out-of-process GPU scenario,
-@@ -415,6 +428,7 @@ void RecordWindowServerEventPumpResult(
+@@ -416,6 +429,7 @@ void RecordWindowServerEventPumpResult(
  
    shutdown_ = true;
  
@@ -2363,7 +2363,7 @@ index 017514ef0a23818c7d1748253cb9bc0e5df27716..2f73fbc59c16a23d078cb5a76d9ea877
    // Send an empty message to wake up the thread and quit the while loop.
    // See WindowServerEventPumpThread::PumpWindowServerEvents() for details.
    CGSConnectionID connection_id = CGSMainConnectionID();
-@@ -438,10 +452,12 @@ void RecordWindowServerEventPumpResult(
+@@ -439,10 +453,12 @@ void RecordWindowServerEventPumpResult(
          << "CGSGetEventPort() in ~WindowServerEventPumpThread failed. Error: "
          << err;
    }
@@ -2376,7 +2376,7 @@ index 017514ef0a23818c7d1748253cb9bc0e5df27716..2f73fbc59c16a23d078cb5a76d9ea877
  void WindowServerEventPumpThread::PumpWindowServerEvents() {
    {
      TRACE_EVENT0("gpu",
-@@ -596,6 +612,7 @@ void RecordWindowServerEventPumpResult(
+@@ -602,6 +618,7 @@ void RecordWindowServerEventPumpResult(
      }
    }
  }
@@ -2415,7 +2415,7 @@ index 1f38d4a312b761a227b85e6098de13fa8252c8e6..99103d0539d405be8f2e2f092e620a68
    // Query the display's refresh rate. To get a float number such as 59.95Hz,
    // use 1.0/screen.minimumRefreshInterval instead of
 diff --git a/ui/gfx/BUILD.gn b/ui/gfx/BUILD.gn
-index 16c80ca0ad45b1d90dcde0a4581ebca3557470b7..c98ebb1090ca312104bb136a7b495d61a0378151 100644
+index 8577e8d91afb00196116be5a958b6ae951bd04d7..22044aebb11b40b608358e39e827b9db498cc116 100644
 --- a/ui/gfx/BUILD.gn
 +++ b/ui/gfx/BUILD.gn
 @@ -302,6 +302,8 @@ component("gfx") {
@@ -2466,10 +2466,10 @@ index 84060d2c442e2786e12d9837e0128bc4536d7d0b..933f2020ae89a02a39e21a7115b5f651
      // enough.
      return PlatformFontMac::SystemFontType::kGeneral;
 diff --git a/ui/views/BUILD.gn b/ui/views/BUILD.gn
-index c16d081ef147fe7965dd1efbea12ab978afd2a6f..0cf37e78edf089c62f063a7fdbf93b9f93d34dff 100644
+index c099be7ed39242b08d34df707c2f77e7c2d56780..9547a257eb55d80c0f8f5901cb320b71593379a6 100644
 --- a/ui/views/BUILD.gn
 +++ b/ui/views/BUILD.gn
-@@ -804,6 +804,8 @@ component("views") {
+@@ -801,6 +801,8 @@ component("views") {
        "IOSurface.framework",
        "QuartzCore.framework",
      ]
@@ -2478,7 +2478,7 @@ index c16d081ef147fe7965dd1efbea12ab978afd2a6f..0cf37e78edf089c62f063a7fdbf93b9f
    }
  
    if (is_win) {
-@@ -1218,6 +1220,8 @@ source_set("test_support") {
+@@ -1215,6 +1217,8 @@ source_set("test_support") {
      "//ui/base/mojom:ui_base_types",
    ]
  

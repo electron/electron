@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charles Kerr <charles@charleskerr.com>
+Date: Fri, 11 Dec 2026 08:38:10 -0600
+Subject: fix: avoid misaligned epoll_event::data.ptr reference in
+ MessagePumpEpoll
+
+On Linux x86_64, struct epoll_event is __attribute__((__packed__)), so
+data.ptr sits at offset 4 (4-byte aligned). Passing event.data.ptr or
+active_event->data.ptr directly to DCHECK_EQ/CHECK_EQ binds a
+`void* const&` to that misaligned address, aborting UBSan builds
+(introduced in https://chromium-review.googlesource.com/c/chromium/src/+/8942912).
+
+Cast data.ptr to EpollEventEntry* (performing an unaligned value load
+into an aligned temporary) before passing it to DCHECK_EQ/CHECK_EQ.
+
+This patch can be removed once upstream Chromium fixes the misaligned
+reference binding in MessagePumpEpoll.
+
+diff --git a/base/message_loop/message_pump_epoll.cc b/base/message_loop/message_pump_epoll.cc
+index 3851eaa2790bcbdc02ee198a0975a45ab88ed5fd..debe821b68779cd736f5549541097d1ed08efbd6 100644
+--- a/base/message_loop/message_pump_epoll.cc
++++ b/base/message_loop/message_pump_epoll.cc
+@@ -692,13 +692,13 @@ MessagePumpEpoll::EpollEventEntry::~EpollEventEntry() {
+ 
+ void MessagePumpEpoll::EpollEventEntry::SetActiveEvent(epoll_event& event) {
+   InvalidateActiveEvent();
+-  DCHECK_EQ(this, event.data.ptr);
++  DCHECK_EQ(this, static_cast<EpollEventEntry*>(event.data.ptr));
+   active_event = &event;
+ }
+ 
+ void MessagePumpEpoll::EpollEventEntry::InvalidateActiveEvent() {
+   if (active_event) {
+-    CHECK_EQ(this, active_event->data.ptr);
++    CHECK_EQ(this, static_cast<EpollEventEntry*>(active_event->data.ptr));
+     active_event->data.ptr = nullptr;
+     active_event = nullptr;
+   }

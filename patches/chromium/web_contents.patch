@@ -9,10 +9,10 @@ is needed for OSR.
 Originally landed in https://github.com/electron/libchromiumcontent/pull/226.
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 738363e7c45295d5df7e098b4cc2fd9b4b5a065c..af0e21f857fcb47b2b84f9ae95360353994712ed 100644
+index 28d33520bf0b9f9a9b54969ef86a71eeb422be73..160ff36b6c9fdd84d929d968ef931db2d66c4459 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -4690,6 +4690,13 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
+@@ -4702,6 +4702,13 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
      }
    }
  
@@ -26,7 +26,7 @@ index 738363e7c45295d5df7e098b4cc2fd9b4b5a065c..af0e21f857fcb47b2b84f9ae95360353
    std::unique_ptr<WebContentsViewDelegate> delegate =
        GetContentClient()->browser()->GetWebContentsViewDelegate(this);
  
-@@ -4700,6 +4707,7 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
+@@ -4712,6 +4719,7 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
      view_ = CreateWebContentsView(this, std::move(delegate),
                                    &render_view_host_delegate_view_);
    }
@@ -35,10 +35,10 @@ index 738363e7c45295d5df7e098b4cc2fd9b4b5a065c..af0e21f857fcb47b2b84f9ae95360353
    CHECK(view_.get());
  
 diff --git a/content/public/browser/web_contents.h b/content/public/browser/web_contents.h
-index 7f659b403cdfd9e20dd27b792a89900c251a84a9..890478c8193e3133602f766bb45a58282d60f929 100644
+index 8295aae1b8dbd8a61aae06177d442320c5f2496e..690368f05f41ea0d456715945c2381d84bf44f58 100644
 --- a/content/public/browser/web_contents.h
 +++ b/content/public/browser/web_contents.h
-@@ -138,12 +138,14 @@ class PrerenderHandle;
+@@ -139,12 +139,14 @@ class PrerenderHandle;
  class RenderFrameHost;
  class RenderViewHost;
  class RenderWidgetHost;
@@ -53,7 +53,7 @@ index 7f659b403cdfd9e20dd27b792a89900c251a84a9..890478c8193e3133602f766bb45a5828
  class WebUI;
  struct DropData;
  struct GlobalDOMNodeId;
-@@ -328,6 +330,10 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
+@@ -329,6 +331,10 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
      network::mojom::WebSandboxFlags starting_sandbox_flags =
          network::mojom::WebSandboxFlags::kNone;
  

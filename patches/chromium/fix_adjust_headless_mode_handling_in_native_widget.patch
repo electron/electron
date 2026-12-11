@@ -23,10 +23,10 @@ additional headless changes from breaking macOS window behavior.
 https://chromium-review.googlesource.com/c/chromium/src/+/7487666
 
 diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
-index 80dd6f1fe081760b132428c65de0814021509621..fff8a6ed684f53848e717ca9d3c1015100c81ac9 100644
+index 3b4a5543d40b822a0d4291549a2a20b94f3281aa..497fe0c15e5efec5c8d1808121873e68826ee39b 100644
 --- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
-@@ -250,6 +250,7 @@ @implementation NativeWidgetMacNSWindow {
+@@ -266,6 +266,7 @@ @implementation NativeWidgetMacNSWindow {
    BOOL _isEnforcingNeverMadeVisible;
    BOOL _activationIndependence;
    BOOL _isTooltip;
@@ -34,7 +34,7 @@ index 80dd6f1fe081760b132428c65de0814021509621..fff8a6ed684f53848e717ca9d3c10151
    BOOL _isShufflingForOrdering;
    BOOL _miniaturizationInProgress;
    BOOL _inSetFrameFromAdjustment;
-@@ -259,6 +260,7 @@ @implementation NativeWidgetMacNSWindow {
+@@ -275,6 +276,7 @@ @implementation NativeWidgetMacNSWindow {
  @synthesize bridgedNativeWidgetId = _bridgedNativeWidgetId;
  @synthesize bridge = _bridge;
  @synthesize isTooltip = _isTooltip;
@@ -42,7 +42,7 @@ index 80dd6f1fe081760b132428c65de0814021509621..fff8a6ed684f53848e717ca9d3c10151
  @synthesize isShufflingForOrdering = _isShufflingForOrdering;
  @synthesize preventKeyWindow = _preventKeyWindow;
  @synthesize childWindowAddedHandler = _childWindowAddedHandler;
-@@ -284,23 +286,6 @@ - (instancetype)initWithContentRect:(NSRect)contentRect
+@@ -300,23 +302,6 @@ - (instancetype)initWithContentRect:(NSRect)contentRect
    return self;
  }
  
@@ -141,7 +141,7 @@ index f8414123b69a61aaad3a414b246ec3dec7f58995..b7fc55871006d02bec9a389dcbf843a3
  
    // Register the CGWindowID (used to identify this window for video capture)
 diff --git a/ui/views/widget/widget.cc b/ui/views/widget/widget.cc
-index 1aab8ae186e655a5739bd1496edf7fc1e28b0ed6..5facecf959b4b31600dd3b5ee6099a5cdc9ec781 100644
+index 74dab68cc5a3958693f835b8e67e4bc6b0a25600..e669214aef84b40870bc6b2344251161f682ca5a 100644
 --- a/ui/views/widget/widget.cc
 +++ b/ui/views/widget/widget.cc
 @@ -298,6 +298,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
@@ -172,7 +172,7 @@ index 1aab8ae186e655a5739bd1496edf7fc1e28b0ed6..5facecf959b4b31600dd3b5ee6099a5c
  
    if (params.opacity == views::Widget::InitParams::WindowOpacity::kInferred &&
 diff --git a/ui/views/widget/widget.h b/ui/views/widget/widget.h
-index 46aace896f6fd28f8951c4e18576157fb562ba3b..6b706dcd0b3b6be6fef82e099d65274a1226d684 100644
+index c598c944cdc72dd08c37552c70280d92fb699421..81790b14db51dc8ea7cc32318e971be8be9558c5 100644
 --- a/ui/views/widget/widget.h
 +++ b/ui/views/widget/widget.h
 @@ -328,6 +328,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,

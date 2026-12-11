@@ -109,21 +109,6 @@ index 88a2ae37d6e1c72c881cf9c4cdd59215b9de0549..dc1764e2d837b24b436d718d791eaa0f
  }
  
  devtools_entrypoint("bundle") {
-diff --git a/front_end/third_party/legacy-javascript/BUILD.gn b/front_end/third_party/legacy-javascript/BUILD.gn
-index acb7ca889d1f121cccd62f82c374959deb659d02..a8bb46f76db9812b18fc75c721ea231235768f07 100644
---- a/front_end/third_party/legacy-javascript/BUILD.gn
-+++ b/front_end/third_party/legacy-javascript/BUILD.gn
-@@ -13,6 +13,10 @@ devtools_pre_built("legacy-javascript") {
-     "lib/legacy-javascript.d.ts",
-     "lib/legacy-javascript.js",
-   ]
-+
-+  # esbuild reads the package.json (and tsconfig.json) above each file it
-+  # bundles; declare them so the bundle step has them under remote execution.
-+  inputs = [ "package.json" ]
- }
- 
- devtools_entrypoint("bundle") {
 diff --git a/front_end/third_party/lit/BUILD.gn b/front_end/third_party/lit/BUILD.gn
 index 51461ceb32a47a272f7ff109728afbe0274e6ca5..734bbe57082fd9e9051f88955dfd441f61e3cb86 100644
 --- a/front_end/third_party/lit/BUILD.gn
@@ -140,7 +125,7 @@ index 51461ceb32a47a272f7ff109728afbe0274e6ca5..734bbe57082fd9e9051f88955dfd441f
  
  devtools_entrypoint("bundle") {
 diff --git a/front_end/third_party/marked/BUILD.gn b/front_end/third_party/marked/BUILD.gn
-index d70027fae5059122b92954ff45a8aa16dd90ecee..337c336d31b3fa0fa998b35b8094d90bdb1867c4 100644
+index b139325396ef7cdb2423faf88a289b472bcc13cc..c3aa9a18070247b6850716bae6859a37814b42df 100644
 --- a/front_end/third_party/marked/BUILD.gn
 +++ b/front_end/third_party/marked/BUILD.gn
 @@ -14,6 +14,10 @@ devtools_pre_built("marked") {
@@ -203,7 +188,7 @@ index 592f80dadcc8e185b21a86f4a6abf01302dd39ef..20d9dc8397c8e4e1ecf87c639233c605
  
  devtools_entrypoint("bundle") {
 diff --git a/front_end/third_party/source-map-scopes-codec/BUILD.gn b/front_end/third_party/source-map-scopes-codec/BUILD.gn
-index 7af972559d066cd2f11cdbd8a49406edbca7b517..210c5d2ae8a5c8cf8f5ed07c54a2e39633fe7e78 100644
+index c42d0bae4b067fbffa3a3bd868c67c7bd9d86147..558da76937f0e08c0a86535254b2e8a2d707f3e5 100644
 --- a/front_end/third_party/source-map-scopes-codec/BUILD.gn
 +++ b/front_end/third_party/source-map-scopes-codec/BUILD.gn
 @@ -18,6 +18,35 @@ devtools_foundation_module("source-map-scopes-codec") {
@@ -241,7 +226,7 @@ index 7af972559d066cd2f11cdbd8a49406edbca7b517..210c5d2ae8a5c8cf8f5ed07c54a2e396
 +  ]
  }
  
- devtools_entrypoint("bundle") {
+ devtools_foundation_entrypoint("bundle") {
 diff --git a/front_end/third_party/third-party-web/BUILD.gn b/front_end/third_party/third-party-web/BUILD.gn
 index e5ffbd38532eced1d04b4c104436d1d1dfc69da2..adbddc9fb9997a49c055ec80b5d94a2d20c5fd55 100644
 --- a/front_end/third_party/third-party-web/BUILD.gn
@@ -311,7 +296,7 @@ index a816e5d10a7efe72c1fbb70058f7007b9e128bef..a51eba7e625d8ef8ded606104e5a090e
    deps = [
      ":inspector_overlay",
 diff --git a/scripts/build/ninja/bundle.gni b/scripts/build/ninja/bundle.gni
-index 8ee2b2c699ba3e02395974fd4c09f821c7975953..cae966e683a7dd2ddfcfeb046d845d598908dae4 100644
+index 77a5296d0bbca068652204e5822baff803cbb876..e3fbd42077bacade92a903c14a5995d8164b1ea4 100644
 --- a/scripts/build/ninja/bundle.gni
 +++ b/scripts/build/ninja/bundle.gni
 @@ -43,6 +43,14 @@ template("bundle") {
@@ -329,7 +314,7 @@ index 8ee2b2c699ba3e02395974fd4c09f821c7975953..cae966e683a7dd2ddfcfeb046d845d59
      ]
      if (defined(invoker.inputs)) {
        inputs += invoker.inputs
-@@ -178,6 +186,10 @@ template("bundle") {
+@@ -191,6 +199,10 @@ template("bundle") {
      }
  
      outputs = [ invoker.output_file_location ]

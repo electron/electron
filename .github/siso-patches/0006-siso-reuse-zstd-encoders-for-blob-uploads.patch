@@ -1,4 +1,4 @@
-From e2430b79385233e0e541f1588b18cedc27480d11 Mon Sep 17 00:00:00 2001
+From f9a6ff0639412aa2b9e12deb1fb3680f7186c7d8 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 17 Nov 2026 11:32:47 +0000
 Subject: [PATCH] siso: reuse zstd encoders for blob uploads
@@ -22,16 +22,12 @@ Client CPU for the same upload drops to 1.7 s, and wall time on a
 Add tests that batch-encoded blobs round-trip across concurrent
 callers, and that pooled stream encoders produce valid frames when
 reused and treat a second Close as a no-op.
----
- siso/reapi/cas.go      |  82 ++++++++++++++++++++++-----
- siso/reapi/cas_test.go | 126 +++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 195 insertions(+), 13 deletions(-)
 
 diff --git a/siso/reapi/cas.go b/siso/reapi/cas.go
-index 024664b..61cc5ea 100644
+index bcd2d9e..496527e 100644
 --- a/siso/reapi/cas.go
 +++ b/siso/reapi/cas.go
-@@ -1099,21 +1099,30 @@ func (c *Client) encodeForBatchUpload(ctx context.Context, data blob.Data) (*rpb
+@@ -1122,21 +1122,30 @@ func (c *Client) encodeForBatchUpload(ctx context.Context, data blob.Data) (*rpb
  			Data:   b,
  		}, nil
  	}
@@ -74,7 +70,7 @@ index 024664b..61cc5ea 100644
  		Compressor: compressor,
  	}, nil
  }
-@@ -1333,7 +1342,9 @@ func newEncoderForCompressor(w io.Writer, compressor rpb.Compressor_Value) (io.W
+@@ -1356,7 +1365,9 @@ func newEncoderForCompressor(w io.Writer, compressor rpb.Compressor_Value) (io.W
  	case rpb.Compressor_IDENTITY:
  		return nopWriteCloser{w}, nil
  	case rpb.Compressor_ZSTD:
@@ -85,7 +81,7 @@ index 024664b..61cc5ea 100644
  	case rpb.Compressor_DEFLATE:
  		return flate.NewWriter(w, flate.DefaultCompression)
  	default:
-@@ -1341,6 +1352,51 @@ func newEncoderForCompressor(w io.Writer, compressor rpb.Compressor_Value) (io.W
+@@ -1364,6 +1375,51 @@ func newEncoderForCompressor(w io.Writer, compressor rpb.Compressor_Value) (io.W
  	}
  }
  
@@ -137,14 +133,33 @@ index 024664b..61cc5ea 100644
  type nopWriteCloser struct {
  	io.Writer
  }
-diff --git a/siso/reapi/cas_test.go b/siso/reapi/cas_test.go
-index 89f6d83..aba2f49 100644
---- a/siso/reapi/cas_test.go
-+++ b/siso/reapi/cas_test.go
-@@ -1101,3 +1101,129 @@ func TestGetWithBatchReadBlobs_LocalCache(t *testing.T) {
- 		t.Errorf("LocalCache.HasContent(%s) = true after error; want false", missing)
- 	}
- }
+diff --git a/siso/reapi/cas_zstd_test.go b/siso/reapi/cas_zstd_test.go
+new file mode 100644
+index 0000000..15847f2
+--- /dev/null
++++ b/siso/reapi/cas_zstd_test.go
+@@ -0,0 +1,147 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package reapi
++
++import (
++	"bytes"
++	"fmt"
++	"math/rand/v2"
++	"sync"
++	"testing"
++
++	"github.com/klauspost/compress/zstd"
++	"google.golang.org/protobuf/proto"
++
++	"go.chromium.org/build/hashigo/digest"
++	rpb "go.chromium.org/build/remote-apis/build/bazel/remote/execution/v2"
++
++	"go.chromium.org/build/siso/blob"
++)
 +
 +// compressibleBytes returns n bytes that zstd can shrink: random words
 +// drawn from a small vocabulary.
@@ -271,6 +286,3 @@ index 89f6d83..aba2f49 100644
 +		}
 +	}
 +}
--- 
-2.43.0
-
