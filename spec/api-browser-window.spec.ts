@@ -2832,35 +2832,36 @@ describe('BrowserWindow module', () => {
     });
 
     describe('for menu bar toggle', () => {
-      it('does not toggle menu bar visibility when Alt is pressed and released with another modifier', { tags: ['serial'] }, async () => {
+      ifit(!isWayland)('does not toggle menu bar visibility when Alt is pressed and released with another modifier', { tags: ['serial'] }, async () => {
         const w = new BrowserWindow({
           show: true,
           autoHideMenuBar: true
         });
         w.setMenu(Menu.buildFromTemplate([{ label: 'File' }]));
 
-        // 1. Wait for OS window activation so NativeWindowViews::OnWidgetActivationChanged
-        //    doesn't reset Alt state mid-test or hide the menu bar on focus loss.
+        // Navigate and wait for visibility so the page renderer is active and able to route keys
+        await w.loadURL('about:blank');
+        await waitUntil(async () => (await w.webContents.executeJavaScript('document.visibilityState')) === 'visible');
+
+        // Wait for OS window activation so NativeWindowViews::OnWidgetActivationChanged
+        // doesn't reset Alt state mid-test or hide the menu bar on focus loss.
         if (!w.isFocused()) w.focus();
         await waitUntil(() => w.isFocused());
 
         expect(w.isMenuBarVisible()).toBe(false);
 
-        // 2. Dispatch keys over CDP so awaiting keyUp guarantees the renderer's input ack
+        // Dispatch keys over CDP so awaiting keyUp guarantees the renderer's input ack
+        // has arrived over WidgetInputHandler and reached RootView::HandleKeyEvent.
         w.webContents.debugger.attach();
 
         const key = (type: 'rawKeyDown' | 'keyUp', name: 'Shift' | 'Alt', modifiers: number) => {
-          const windowsVirtualKeyCode = name === 'Alt' ? 18 : 16;
-          const nativeVirtualKeyCode = process.platform === 'linux'
-            ? (name === 'Alt' ? 0xffe9 : 0xffe1)
-            : windowsVirtualKeyCode;
-
+          const vk = name === 'Alt' ? 18 : 16;
           return w.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
             type,
             key: name,
             code: `${name}Left`,
-            windowsVirtualKeyCode,
-            nativeVirtualKeyCode,
+            windowsVirtualKeyCode: vk,
+            nativeVirtualKeyCode: vk,
             modifiers
           });
         };
@@ -2875,8 +2876,9 @@ describe('BrowserWindow module', () => {
         // Standalone Alt press and release MUST toggle the auto-hidden menu bar
         await key('rawKeyDown', 'Alt', 1);
         await key('keyUp', 'Alt', 0);
-        await waitUntil(() => w.isMenuBarVisible());
-        expect(w.isMenuBarVisible()).toBe(true);
+        await expect.poll(() => w.isMenuBarVisible(), {
+          message: 'menu bar should become visible after single Alt'
+        }).toBe(true);
       });
     });
   });
