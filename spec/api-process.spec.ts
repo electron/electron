@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 
-import { defer, ifdescribe } from './lib/spec-helpers.ts';
+import { defer, getSpecTimeout, ifdescribe, spawnAndWait } from './lib/spec-helpers.ts';
 import { closeAllWindows } from './lib/window-helpers.ts';
 
 describe('process module', () => {
@@ -223,25 +223,19 @@ describe('process module', () => {
 
       for (const { name, expectAfterWhenHidden } of cases) {
         it(`handles ${name}() from a -z initfirst constructor before DT_INIT`, async () => {
-          const child = cp.spawn(process.execPath, ['-e', 'console.log("js-ok")'], {
-            env: {
-              ...process.env,
-              ELECTRON_RUN_AS_NODE: '1',
-              LD_PRELOAD: preloadPath,
-              ELECTRON_PREINIT_CASE: name
-            },
-            stdio: ['ignore', 'pipe', 'inherit']
-          });
-          defer(() => {
-            if (child.pid && child.exitCode === null && child.signalCode === null) {
-              child.kill();
+          const { code, signal, stdout } = await spawnAndWait(
+            process.execPath,
+            ['-e', 'console.log("js-ok")'],
+            {
+              timeout: getSpecTimeout(),
+              env: {
+                ...process.env,
+                ELECTRON_RUN_AS_NODE: '1',
+                LD_PRELOAD: preloadPath,
+                ELECTRON_PREINIT_CASE: name
+              }
             }
-          });
-          let stdout = '';
-          child.stdout.on('data', (chunk) => {
-            stdout += chunk;
-          });
-          const [code, signal] = await once(child, 'close');
+          );
           const lines = stdout.trim().split('\n');
           expect({ code, signal, jsLine: lines[1] }).toEqual({
             code: 0,
