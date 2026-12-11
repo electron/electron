@@ -15,7 +15,7 @@ Refs changes in:
 This patch reverts the changes to fix associated crashes in Electron.
 
 diff --git a/third_party/blink/renderer/core/frame/frame.cc b/third_party/blink/renderer/core/frame/frame.cc
-index e8b884ff8c5ea6f06e5acca939bc9e8de9ac0185..ee1dc645195fd80f0a9ddc95ad945facc84d0247 100644
+index 2aace2a2eeb0efdcab5371634ab430f9d95c27d4..fc71ac27a21b32a6b1765f42a541e255118418b6 100644
 --- a/third_party/blink/renderer/core/frame/frame.cc
 +++ b/third_party/blink/renderer/core/frame/frame.cc
 @@ -138,14 +138,6 @@ bool Frame::Detach(FrameDetachType type) {
@@ -49,7 +49,7 @@ index e8b884ff8c5ea6f06e5acca939bc9e8de9ac0185..ee1dc645195fd80f0a9ddc95ad945fac
    // its owning reference back to our owning LocalFrame.
    client_->Detached(type);
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index 31dfdc5db79f4342a86c329f0889c57309c58569..eb42ee6394c548af9d79d7a2c495413364cd3981 100644
+index 2d4aefd9a7f7fc775b8f610a6ae43da4442c4263..c8f29acde9f909d84985b1ce78c3964ab7be181e 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
 @@ -927,10 +927,6 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
