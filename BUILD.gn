@@ -2061,6 +2061,10 @@ if (is_mac) {
       }
     }
 
+    # Wired into electron_dist_zip (built by testing_build and release_build,
+    # matching electron_resource_allowlist_check) and kept out of
+    # group("electron") so local `e build` runs do not pay for
+    # generate_node_headers, header scanning, or stripping.
     linux_exports_check("electron_linux_exports_check") {
       deps = [ ":electron_app" ]
       binary = "$root_out_dir/$electron_project_name"
@@ -2069,8 +2073,7 @@ if (is_mac) {
     if (is_official_build) {
       # Also check the stripped binary that dist.zip actually ships, so an
       # llvm-strip/llvm-objcopy change cannot silently drop dynamic symbols or
-      # ELF tags. Kept out of group("electron") to avoid adding strip time to
-      # local `e build` runs.
+      # ELF tags.
       linux_exports_check("electron_linux_stripped_exports_check") {
         deps = [ ":strip_electron_binary" ]
         binary = "$root_out_dir/$electron_project_name.stripped"
@@ -2362,9 +2365,6 @@ if (is_debug || dcheck_always_on) {
 
 group("electron") {
   public_deps = [ ":electron_app" ]
-  if (is_linux && !is_component_build && !using_sanitizer) {
-    deps = [ ":electron_linux_exports_check" ]
-  }
   if (is_debug || dcheck_always_on) {
     data_deps = [ ":v8_code_cache_spec_assets" ]
   }
