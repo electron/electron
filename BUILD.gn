@@ -1146,6 +1146,7 @@ if (electron_generate_js2c_code_cache) {
               "--no-freeze-flags-after-init " +
               "--external-memory-max-reasonable-size=0"
       node_builtins = true
+      node_builtins_allowlist = "build/renderer_code_cache_builtins.txt"
     },
     {
       name = "utility"
@@ -1202,6 +1203,11 @@ if (electron_generate_js2c_code_cache) {
         args += [ "1" ]
       } else {
         args += [ "0" ]
+      }
+      if (defined(_f.node_builtins_allowlist)) {
+        inputs = [ _f.node_builtins_allowlist ]
+        args += [ "--builtins-allowlist=" +
+                  rebase_path(_f.node_builtins_allowlist, root_build_dir) ]
       }
     }
   }

@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { copyApp } from './lib/fs-helpers.ts';
-import { ifdescribe, isTestingBindingAvailable } from './lib/spec-helpers.ts';
+import { defer, getSpecTimeout, ifdescribe, isTestingBindingAvailable } from './lib/spec-helpers.ts';
 
 // Asserts the build-time V8 code cache for each internal/electron/js2c/* bundle -- and
 // for Node's own builtins, from the embedded Node snapshot in the browser
@@ -23,9 +23,34 @@ type Result = { browser: Status; sandbox: Status; renderer: Status; utility: Sta
 
 const APP = path.resolve(import.meta.dirname, 'fixtures/api/js2c-code-cache/app');
 
+const STRIPPED_ENV_VARS = new Set([
+  'ELECTRON_NO_ASAR',
+  'ELECTRON_RUN_AS_NODE',
+  'NODE_DEBUG',
+  'NODE_EXTRA_CA_CERTS',
+  'NODE_OPTIONS',
+  'NODE_USE_ENV_PROXY',
+  'NODE_V8_COVERAGE'
+]);
+
 async function runFixtureApp(execPath: string): Promise<Result> {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (STRIPPED_ENV_VARS.has(key.toUpperCase())) {
+      delete env[key];
+    }
+  }
+  const fixtureTimeout = Math.max(30000, getSpecTimeout() - 10000);
   const out = await new Promise<string>((resolve, reject) => {
-    const child = childProcess.spawn(execPath, [APP], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const child = childProcess.spawn(execPath, [APP], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+    defer(async () => {
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+        child.kill('SIGKILL');
+        child.stdout.destroy();
+        await exited;
+      }
+    });
     let stdout = '';
     child.stdout.on('data', (d) => {
       stdout += d.toString();
@@ -33,10 +58,14 @@ async function runFixtureApp(execPath: string): Promise<Result> {
     const to = setTimeout(() => {
       child.kill('SIGKILL');
       reject(new Error('fixture app timed out\n' + stdout));
-    }, 90000);
-    child.on('close', (code) => {
+    }, fixtureTimeout);
+    child.once('error', (err) => {
       clearTimeout(to);
-      if (code !== 0) reject(new Error(`fixture app exited ${code}\n${stdout}`));
+      reject(err);
+    });
+    child.on('close', (code, signal) => {
+      clearTimeout(to);
+      if (code !== 0) reject(new Error(`fixture app exited ${code} (signal ${signal})\n${stdout}`));
       else resolve(stdout);
     });
   });
@@ -53,37 +82,48 @@ function expectConsumed(status: Status, id: string) {
 // Every Node builtin the process compiled so far must have consumed a cache
 // entry. internal/deps/* (undici, acorn, ...) are deliberately not cached --
 // nothing loads them during startup -- so they are exempt if app code happened
-// to pull one in.
+// to pull one in. The renderer flavor caches only the allowlisted built-ins in
+// build/renderer_code_cache_builtins.txt, so this catches any new startup
+// built-in introduced by a Node.js update.
 function expectNodeBuiltinsConsumed(status: Status, processType: string) {
   const nodeIds = Object.keys(status).filter(
     (id) => !id.startsWith('internal/electron/js2c/') && !id.startsWith('internal/deps/')
   );
   expect(nodeIds.length, `${processType} should have compiled some Node builtins`).toBeGreaterThan(20);
   const notConsumed = nodeIds.filter((id) => !status[id]);
-  expect(notConsumed, `${processType}: Node builtins compiled WITHOUT consuming the code cache`).toEqual([]);
+  const hint =
+    processType === 'renderer'
+      ? ' (update build/renderer_code_cache_builtins.txt via ' +
+        '`node script/generate-renderer-code-cache-profile.mjs --electron <path>`)'
+      : '';
+  expect(notConsumed, `${processType}: Node builtins compiled WITHOUT consuming the code cache${hint}`).toEqual([]);
 }
 
 ifdescribe(isTestingBindingAvailable())('js2c build-time code cache', () => {
-  it('is consumed across browser / sandboxed renderer / renderer / utility / run-as-node', async () => {
-    const r = await runFixtureApp(process.execPath);
+  it(
+    'is consumed across browser / sandboxed renderer / renderer / utility / run-as-node',
+    { timeout: Math.max(100000, getSpecTimeout()) },
+    async () => {
+      const r = await runFixtureApp(process.execPath);
 
-    expectConsumed(r.browser, 'internal/electron/js2c/browser_init');
-    expectConsumed(r.browser, 'internal/electron/js2c/node_init');
+      expectConsumed(r.browser, 'internal/electron/js2c/browser_init');
+      expectConsumed(r.browser, 'internal/electron/js2c/node_init');
 
-    expectConsumed(r.sandbox, 'internal/electron/js2c/webview_bundle');
+      expectConsumed(r.sandbox, 'internal/electron/js2c/webview_bundle');
 
-    expectConsumed(r.renderer, 'internal/electron/js2c/renderer_init');
-    expectConsumed(r.renderer, 'internal/electron/js2c/node_init');
+      expectConsumed(r.renderer, 'internal/electron/js2c/renderer_init');
+      expectConsumed(r.renderer, 'internal/electron/js2c/node_init');
 
-    expectConsumed(r.utility, 'internal/electron/js2c/utility_init');
-    expectConsumed(r.utility, 'internal/electron/js2c/node_init');
+      expectConsumed(r.utility, 'internal/electron/js2c/utility_init');
+      expectConsumed(r.utility, 'internal/electron/js2c/node_init');
 
-    expectConsumed(r.runAsNode, 'internal/electron/js2c/node_init');
+      expectConsumed(r.runAsNode, 'internal/electron/js2c/node_init');
 
-    for (const processType of ['browser', 'renderer', 'utility', 'runAsNode'] as const) {
-      expectNodeBuiltinsConsumed(r[processType], processType);
+      for (const processType of ['browser', 'renderer', 'utility', 'runAsNode'] as const) {
+        expectNodeBuiltinsConsumed(r[processType], processType);
+      }
     }
-  });
+  );
 
   // A copied ASan build can't start (the sanitizer runtime isn't part of the dist).
   ifdescribe(!process.env.IS_ASAN)(
