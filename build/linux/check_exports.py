@@ -28,6 +28,14 @@ import re
 import struct
 import sys
 
+SRC_DIR = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), '..', '..', '..')
+)
+sys.path.append(os.path.join(SRC_DIR, 'build'))
+
+# pylint: disable=wrong-import-position
+import action_helpers
+
 # Symbols in //build/linux/chrome.map that Electron intentionally omits.
 _CHROME_MAP_IGNORED = frozenset({
     'ChromeMain',
@@ -240,6 +248,10 @@ def read_defined_dynsyms(elf, path):
     sym_fmt = '<IIIBBH'
   else:
     raise ValueError(f'{path}: unsupported ELF class {elf_class}')
+
+  if e_shnum == 0 and e_shoff != 0:
+    # ELF extended section numbering stores the real count in shdr[0].sh_size.
+    e_shnum = struct.unpack_from(shdr_fmt, elf, e_shoff)[5]
 
   shdrs = [
       struct.unpack_from(shdr_fmt, elf, e_shoff + i * e_shentsize)
@@ -512,21 +524,6 @@ def collect_node_header_exports(node_headers_json, node_headers_dir):
   return namespaces, c_symbols, unscoped_cxx, scanned_files
 
 
-def write_depfile(depfile, output, inputs):
-  def escape(path):
-    return path.replace(' ', '\\ ')
-
-  dep_dir = os.path.dirname(depfile)
-  if dep_dir:
-    os.makedirs(dep_dir, exist_ok=True)
-  with open(depfile, 'w', encoding='utf-8') as f:
-    f.write(
-        f'{escape(output)}: '
-        + ' '.join(escape(p) for p in sorted(set(inputs)))
-        + '\n'
-    )
-
-
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--binary', required=True, help='Path to electron binary')
@@ -670,7 +667,7 @@ def main():
   with open(args.stamp, 'w', encoding='utf-8') as f:
     f.write('')
   if args.depfile:
-    write_depfile(args.depfile, args.stamp, scanned_headers)
+    action_helpers.write_depfile(args.depfile, args.stamp, scanned_headers)
   return 0
 
 
