@@ -917,7 +917,7 @@ describe('app module', () => {
         const emitted = once(app, 'render-process-gone') as Promise<
           [any, WebContents, Electron.RenderProcessGoneDetails]
         >;
-        w.webContents.executeJavaScript('process.crash()');
+        w.webContents.executeJavaScript('process.crash()').catch(() => {});
 
         const [, webContents, details] = await emitted;
         expect(webContents).toBe(w.webContents);

@@ -9,12 +9,14 @@ import * as path from 'node:path';
 import {
   defer,
   getSpecTimeout,
+  ifit,
   removeTempDir,
   runCleanupFunctions,
+  spawnAndWait,
   startRemoteControlApp
 } from './lib/spec-helpers.ts';
 
-// Behaviour that spec/vitest/runner.ts adds to vitest.
+// Behaviour that spec/vitest/runner.ts and spec/vitest/worker.ts add to vitest.
 describe('spec runner', () => {
   describe('when afterEach hooks and defer()-ed cleanup throw', () => {
     const ran: string[] = [];
@@ -100,6 +102,56 @@ describe('spec runner', () => {
     it('still runs every later cleanup and hook', () => {
       expect(ran).toEqual(['second deferred', 'first deferred', 'afterEach']);
       expect(reported).toEqual(['defer()-ed cleanup timed out in 100ms']);
+    });
+  });
+
+  describe('when a test leaves an unhandled rejection', { retry: 0 }, () => {
+    ifit(!!process.env.ELECTRON_SPEC_TRIGGER_UNHANDLED_REJECTION)('triggers an unhandled rejection', async () => {
+      Promise.reject(new Error('unhandled rejection sentinel'));
+      await new Promise((resolve) => setImmediate(resolve));
+    });
+
+    ifit(!process.env.ELECTRON_SPEC_TRIGGER_UNHANDLED_REJECTION)('fails the run with an unhandled error', async () => {
+      const vitestMjs = path.join(import.meta.dirname, 'node_modules', 'vitest', 'vitest.mjs');
+      const vitestConfig = path.join(import.meta.dirname, 'vitest.config.ts');
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: '1',
+        ELECTRON_SPEC_ELECTRON_PATH: process.execPath,
+        ELECTRON_SPEC_KEEP_RUNNING_INSTANCES: '1',
+        ELECTRON_SPEC_TRIGGER_UNHANDLED_REJECTION: '1',
+        ELECTRON_SPEC_WORKERS: '1'
+      };
+      delete env.CI;
+      delete env.GITHUB_ACTIONS;
+      delete env.ELECTRON_SPEC_JUNIT_FILE;
+      // Avoid contending on --log-file with the outer run.
+      if (env.ELECTRON_SPEC_WORKER_ARGS) {
+        env.ELECTRON_SPEC_WORKER_ARGS = env.ELECTRON_SPEC_WORKER_ARGS.split(' ')
+          .filter((arg) => !arg.startsWith('--log-file='))
+          .join(' ');
+      }
+
+      const { code, stdout, stderr } = await spawnAndWait(
+        process.execPath,
+        [
+          vitestMjs,
+          'run',
+          '--config',
+          vitestConfig,
+          '--project',
+          'parallel',
+          'vitest-runner.spec.ts',
+          '-t',
+          'triggers an unhandled rejection'
+        ],
+        { cwd: path.dirname(import.meta.dirname), env, timeout: Math.max(1000, getSpecTimeout() - 2000) }
+      );
+
+      const output = `${stdout}\n${stderr}`;
+      expect(code).not.toBe(0);
+      expect(output).toContain('Unhandled Rejection');
+      expect(output).toContain('unhandled rejection sentinel');
     });
   });
 

@@ -29,10 +29,11 @@ const features = process._linkedBinding('electron_common_features');
 async function loadWebView(
   w: WebContents,
   attributes: Record<string, string>,
-  opts?: { openDevTools?: boolean }
+  opts?: { openDevTools?: boolean; waitForLoad?: boolean }
 ): Promise<void> {
-  const { openDevTools } = {
+  const { openDevTools, waitForLoad } = {
     openDevTools: false,
+    waitForLoad: true,
     ...opts
   };
   await w.executeJavaScript(`
@@ -48,9 +49,13 @@ async function loadWebView(
           webview.openDevTools()
         }
       })
-      webview.addEventListener('did-finish-load', () => {
+      if (${waitForLoad}) {
+        webview.addEventListener('did-finish-load', () => {
+          resolve()
+        })
+      } else {
         resolve()
-      })
+      }
     })
   `);
 }
@@ -366,39 +371,64 @@ describe('<webview> tag', () => {
           allowFileAccess: true
         });
 
-        w.loadFile(path.join(import.meta.dirname, 'fixtures', 'pages', 'webview-devtools.html'));
-        loadWebView(
-          w.webContents,
-          {
-            nodeintegration: 'on',
-            webpreferences: 'contextIsolation=no',
-            src: `file://${path.join(import.meta.dirname, 'fixtures', 'blank.html')}`
-          },
-          { openDevTools: true }
-        );
+        await w.loadFile(path.join(import.meta.dirname, 'fixtures', 'pages', 'webview-devtools.html'));
         let childWebContentsId = 0;
-        app.once('web-contents-created', (e, webContents) => {
-          childWebContentsId = webContents.id;
-          webContents.on('devtools-opened', function () {
-            const showPanelIntervalId = setInterval(function () {
-              if (!webContents.isDestroyed() && webContents.devToolsWebContents) {
-                webContents.devToolsWebContents.executeJavaScript(`(async () => {
-                  const { InspectorView } = await import('./ui/legacy/legacy.js');
-                  const instance = InspectorView.InspectorView.instance();
-                  const tabs = instance.tabbedPane.tabs;
-                  instance.showPanel(tabs[tabs.length - 1].id);
-                })()`);
-              } else {
-                clearInterval(showPanelIntervalId);
-              }
-            }, 100);
-          });
-        });
+        const ac = new AbortController();
+        const answerPromise = once(ipcMain, 'answer');
+        const pollDevTools = (async () => {
+          let webContents: WebContents;
+          try {
+            [, webContents] = (await once(app, 'web-contents-created', { signal: ac.signal })) as [any, WebContents];
+            childWebContentsId = webContents.id;
+            await once(webContents, 'devtools-opened', { signal: ac.signal });
+          } catch {
+            return;
+          }
+          const showLastPanel = `(async () => {
+            const { InspectorView } = await import('./ui/legacy/legacy.js');
+            const instance = InspectorView.InspectorView.instance();
+            const tabs = instance.tabbedPane.tabs;
+            instance.showPanel(tabs[tabs.length - 1].id);
+          })()`;
+          while (!ac.signal.aborted && !webContents.isDestroyed()) {
+            try {
+              await setTimeout(100, undefined, { signal: ac.signal });
+            } catch {
+              return;
+            }
+            if (
+              webContents.isDestroyed() ||
+              !webContents.devToolsWebContents ||
+              webContents.devToolsWebContents.isDestroyed()
+            ) {
+              return;
+            }
+            try {
+              await webContents.devToolsWebContents.executeJavaScript(showLastPanel);
+            } catch {
+              // DevTools may still be initializing or closing.
+            }
+          }
+        })();
+        try {
+          await loadWebView(
+            w.webContents,
+            {
+              nodeintegration: 'on',
+              webpreferences: 'contextIsolation=no',
+              src: `file://${path.join(import.meta.dirname, 'fixtures', 'blank.html')}`
+            },
+            { openDevTools: true, waitForLoad: false }
+          );
 
-        const [, { runtimeId, tabId }] = await once(ipcMain, 'answer');
-        expect(runtimeId).toMatch(/^[a-z]{32}$/);
-        expect(tabId).toBe(childWebContentsId);
-        await w.webContents.executeJavaScript('webview.closeDevTools()');
+          const [, { runtimeId, tabId }] = await answerPromise;
+          expect(runtimeId).toMatch(/^[a-z]{32}$/);
+          expect(tabId).toBe(childWebContentsId);
+          await w.webContents.executeJavaScript('webview.closeDevTools()');
+        } finally {
+          ac.abort();
+          await pollDevTools;
+        }
       }
     );
   });
@@ -731,7 +761,7 @@ describe('<webview> tag', () => {
       const waitForEnterHtmlFullScreen = once(webview, 'enter-html-full-screen');
 
       const jsScript = "document.querySelector('video').webkitRequestFullscreen()";
-      webview.executeJavaScript(jsScript, true);
+      await webview.executeJavaScript(jsScript, true);
 
       await waitForEnterHtmlFullScreen;
 
@@ -761,53 +791,73 @@ describe('<webview> tag', () => {
     afterEach(closeAllWindows);
 
     it('opens window of about:blank with cross-scripting enabled', async () => {
+      const answer = once(ipcMain, 'answer');
       // Don't wait for loading to finish.
-      loadWebView(w.webContents, {
-        allowpopups: 'on',
-        nodeintegration: 'on',
-        webpreferences: 'contextIsolation=no',
-        src: `file://${path.join(fixtures, 'api', 'native-window-open-blank.html')}`
-      });
+      await loadWebView(
+        w.webContents,
+        {
+          allowpopups: 'on',
+          nodeintegration: 'on',
+          webpreferences: 'contextIsolation=no',
+          src: `file://${path.join(fixtures, 'api', 'native-window-open-blank.html')}`
+        },
+        { waitForLoad: false }
+      );
 
-      const [, content] = await once(ipcMain, 'answer');
+      const [, content] = await answer;
       expect(content).toBe('Hello');
     });
 
     it('opens window of same domain with cross-scripting enabled', async () => {
+      const answer = once(ipcMain, 'answer');
       // Don't wait for loading to finish.
-      loadWebView(w.webContents, {
-        allowpopups: 'on',
-        nodeintegration: 'on',
-        webpreferences: 'contextIsolation=no',
-        src: `file://${path.join(fixtures, 'api', 'native-window-open-file.html')}`
-      });
+      await loadWebView(
+        w.webContents,
+        {
+          allowpopups: 'on',
+          nodeintegration: 'on',
+          webpreferences: 'contextIsolation=no',
+          src: `file://${path.join(fixtures, 'api', 'native-window-open-file.html')}`
+        },
+        { waitForLoad: false }
+      );
 
-      const [, content] = await once(ipcMain, 'answer');
+      const [, content] = await answer;
       expect(content).toBe('Hello');
     });
 
     it('returns null from window.open when allowpopups is not set', async () => {
+      const answer = once(ipcMain, 'answer');
       // Don't wait for loading to finish.
-      loadWebView(w.webContents, {
-        nodeintegration: 'on',
-        webpreferences: 'contextIsolation=no',
-        src: `file://${path.join(fixtures, 'api', 'native-window-open-no-allowpopups.html')}`
-      });
+      await loadWebView(
+        w.webContents,
+        {
+          nodeintegration: 'on',
+          webpreferences: 'contextIsolation=no',
+          src: `file://${path.join(fixtures, 'api', 'native-window-open-no-allowpopups.html')}`
+        },
+        { waitForLoad: false }
+      );
 
-      const [, { windowOpenReturnedNull }] = await once(ipcMain, 'answer');
+      const [, { windowOpenReturnedNull }] = await answer;
       expect(windowOpenReturnedNull).toBe(true);
     });
 
     it('blocks accessing cross-origin frames', async () => {
+      const answer = once(ipcMain, 'answer');
       // Don't wait for loading to finish.
-      loadWebView(w.webContents, {
-        allowpopups: 'on',
-        nodeintegration: 'on',
-        webpreferences: 'contextIsolation=no',
-        src: `file://${path.join(fixtures, 'api', 'native-window-open-cross-origin.html')}`
-      });
+      await loadWebView(
+        w.webContents,
+        {
+          allowpopups: 'on',
+          nodeintegration: 'on',
+          webpreferences: 'contextIsolation=no',
+          src: `file://${path.join(fixtures, 'api', 'native-window-open-cross-origin.html')}`
+        },
+        { waitForLoad: false }
+      );
 
-      const [, content] = await once(ipcMain, 'answer');
+      const [, content] = await answer;
       const expectedContent =
         /Failed to read a named property 'toString' from 'Location': Blocked a frame with origin "(.*?)" from accessing a cross-origin frame./;
 
@@ -815,14 +865,19 @@ describe('<webview> tag', () => {
     });
 
     it('emits a browser-window-created event', async () => {
+      const created = once(app, 'browser-window-created');
       // Don't wait for loading to finish.
-      loadWebView(w.webContents, {
-        allowpopups: 'on',
-        webpreferences: 'contextIsolation=no',
-        src: `file://${fixtures}/pages/window-open.html`
-      });
+      await loadWebView(
+        w.webContents,
+        {
+          allowpopups: 'on',
+          webpreferences: 'contextIsolation=no',
+          src: `file://${fixtures}/pages/window-open.html`
+        },
+        { waitForLoad: false }
+      );
 
-      await once(app, 'browser-window-created');
+      await created;
     });
 
     it('emits a web-contents-created event', async () => {
@@ -832,21 +887,30 @@ describe('<webview> tag', () => {
         (event: Electron.Event, contents: Electron.WebContents) => contents.getType() === 'window'
       );
 
-      loadWebView(w.webContents, {
-        allowpopups: 'on',
-        webpreferences: 'contextIsolation=no',
-        src: `file://${fixtures}/pages/window-open.html`
-      });
+      await loadWebView(
+        w.webContents,
+        {
+          allowpopups: 'on',
+          webpreferences: 'contextIsolation=no',
+          src: `file://${fixtures}/pages/window-open.html`
+        },
+        { waitForLoad: false }
+      );
 
       await webContentsCreated;
     });
 
     it('does not crash when creating window with noopener', async () => {
-      loadWebView(w.webContents, {
-        allowpopups: 'on',
-        src: `file://${path.join(fixtures, 'api', 'native-window-open-noopener.html')}`
-      });
-      await once(app, 'browser-window-created');
+      const created = once(app, 'browser-window-created');
+      await loadWebView(
+        w.webContents,
+        {
+          allowpopups: 'on',
+          src: `file://${path.join(fixtures, 'api', 'native-window-open-noopener.html')}`
+        },
+        { waitForLoad: false }
+      );
+      await created;
     });
   });
 
@@ -859,14 +923,19 @@ describe('<webview> tag', () => {
     afterEach(closeAllWindows);
 
     it('can enable context isolation', async () => {
-      loadWebView(w.webContents, {
-        allowpopups: 'yes',
-        preload: `file://${fixtures}/api/isolated-preload.js`,
-        src: `file://${fixtures}/api/isolated.html`,
-        webpreferences: 'contextIsolation=yes'
-      });
+      const isolatedWorld = once(ipcMain, 'isolated-world');
+      await loadWebView(
+        w.webContents,
+        {
+          allowpopups: 'yes',
+          preload: `file://${fixtures}/api/isolated-preload.js`,
+          src: `file://${fixtures}/api/isolated.html`,
+          webpreferences: 'contextIsolation=yes'
+        },
+        { waitForLoad: false }
+      );
 
-      const [, data] = await once(ipcMain, 'isolated-world');
+      const [, data] = await isolatedWorld;
       expect(data).toEqual({
         preloadContext: {
           preloadProperty: 'number',
@@ -1064,13 +1133,18 @@ describe('<webview> tag', () => {
 
     it('emits when using navigator.geolocation api', async () => {
       const errorFromRenderer = once(ipcMain, 'message');
-      loadWebView(w.webContents, {
-        src: `file://${fixtures}/pages/permissions/geolocation.html`,
-        partition,
-        nodeintegration: 'on',
-        webpreferences: 'contextIsolation=no'
-      });
-      const [, webViewContents] = (await once(app, 'web-contents-created')) as [any, WebContents];
+      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
+      await loadWebView(
+        w.webContents,
+        {
+          src: `file://${fixtures}/pages/permissions/geolocation.html`,
+          partition,
+          nodeintegration: 'on',
+          webpreferences: 'contextIsolation=no'
+        },
+        { waitForLoad: false }
+      );
+      const [, webViewContents] = await created;
       setUpRequestHandler(webViewContents.id, 'geolocation');
       const [, error] = await errorFromRenderer;
       expect(error).toBe('User denied Geolocation');
@@ -1078,13 +1152,18 @@ describe('<webview> tag', () => {
 
     it('emits when using navigator.requestMIDIAccess without sysex api', async () => {
       const errorFromRenderer = once(ipcMain, 'message');
-      loadWebView(w.webContents, {
-        src: `file://${fixtures}/pages/permissions/midi.html`,
-        partition,
-        nodeintegration: 'on',
-        webpreferences: 'contextIsolation=no'
-      });
-      const [, webViewContents] = (await once(app, 'web-contents-created')) as [any, WebContents];
+      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
+      await loadWebView(
+        w.webContents,
+        {
+          src: `file://${fixtures}/pages/permissions/midi.html`,
+          partition,
+          nodeintegration: 'on',
+          webpreferences: 'contextIsolation=no'
+        },
+        { waitForLoad: false }
+      );
+      const [, webViewContents] = await created;
       setUpRequestHandler(webViewContents.id, 'midi');
       const [, error] = await errorFromRenderer;
       expect(error).toBe('NotAllowedError');
@@ -1092,36 +1171,51 @@ describe('<webview> tag', () => {
 
     it('emits when using navigator.requestMIDIAccess with sysex api', async () => {
       const errorFromRenderer = once(ipcMain, 'message');
-      loadWebView(w.webContents, {
-        src: `file://${fixtures}/pages/permissions/midi-sysex.html`,
-        partition,
-        nodeintegration: 'on',
-        webpreferences: 'contextIsolation=no'
-      });
-      const [, webViewContents] = (await once(app, 'web-contents-created')) as [any, WebContents];
+      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
+      await loadWebView(
+        w.webContents,
+        {
+          src: `file://${fixtures}/pages/permissions/midi-sysex.html`,
+          partition,
+          nodeintegration: 'on',
+          webpreferences: 'contextIsolation=no'
+        },
+        { waitForLoad: false }
+      );
+      const [, webViewContents] = await created;
       setUpRequestHandler(webViewContents.id, 'midiSysex');
       const [, error] = await errorFromRenderer;
       expect(error).toBe('NotAllowedError');
     });
 
     it('emits when accessing external protocol', async () => {
-      loadWebView(w.webContents, {
-        src: 'magnet:test',
-        partition
-      });
-      const [, webViewContents] = (await once(app, 'web-contents-created')) as [any, WebContents];
+      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
+      await loadWebView(
+        w.webContents,
+        {
+          src: 'magnet:test',
+          partition
+        },
+        { waitForLoad: false }
+      );
+      const [, webViewContents] = await created;
       await setUpRequestHandler(webViewContents.id, 'openExternal');
     });
 
     it('emits when using Notification.requestPermission', async () => {
       const errorFromRenderer = once(ipcMain, 'message');
-      loadWebView(w.webContents, {
-        src: `file://${fixtures}/pages/permissions/notification.html`,
-        partition,
-        nodeintegration: 'on',
-        webpreferences: 'contextIsolation=no'
-      });
-      const [, webViewContents] = (await once(app, 'web-contents-created')) as [any, WebContents];
+      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
+      await loadWebView(
+        w.webContents,
+        {
+          src: `file://${fixtures}/pages/permissions/notification.html`,
+          partition,
+          nodeintegration: 'on',
+          webpreferences: 'contextIsolation=no'
+        },
+        { waitForLoad: false }
+      );
+      const [, webViewContents] = await created;
 
       await setUpRequestHandler(webViewContents.id, 'notifications');
 
@@ -1248,7 +1342,7 @@ describe('<webview> tag', () => {
       });
 
       it('ignores empty values', async () => {
-        loadWebView(w, {});
+        await loadWebView(w, {}, { waitForLoad: false });
 
         for (const emptyValue of ['""', 'null', 'undefined']) {
           const src = await w.executeJavaScript(`webview.src = ${emptyValue}, webview.src`);
@@ -1508,11 +1602,15 @@ describe('<webview> tag', () => {
             }
           });
           listen(server).then(({ url }) => {
-            loadWebView(w, {
-              httpreferrer: referrer,
-              src: url
-            });
-          });
+            loadWebView(
+              w,
+              {
+                httpreferrer: referrer,
+                src: url
+              },
+              { waitForLoad: false }
+            ).catch(reject);
+          }, reject);
         });
         expect(received).toBe(referrer);
       });
