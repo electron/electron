@@ -6,6 +6,7 @@
 
 #include <utility>
 
+#include "base/check.h"
 #include "chrome/common/chrome_constants.h"
 #include "content/public/browser/shared_cors_origin_access_list.h"
 #include "content/public/common/content_features.h"
@@ -131,6 +132,31 @@ void NetworkContextService::ConfigureNetworkContextParams(
   }
 
   proxy_config_monitor_.AddToNetworkContextParams(network_context_params);
+
+  ProxyingCertVerifierService::SetPendingNetworkContextService(
+      weak_factory_.GetWeakPtr());
+}
+
+void NetworkContextService::SetCertVerifyProc(CertVerifyProc proc) {
+  const bool changed = !cert_verify_proc_.is_null() || !proc.is_null();
+  cert_verify_proc_ = std::move(proc);
+  if (changed) {
+    for (const auto& service : cert_verifier_services_) {
+      service->OnCertVerifyProcChanged();
+    }
+  }
+}
+
+void NetworkContextService::AttachCertVerifierService(
+    std::unique_ptr<ProxyingCertVerifierService> service) {
+  cert_verifier_services_.insert(std::move(service));
+}
+
+void NetworkContextService::RemoveCertVerifierService(
+    const ProxyingCertVerifierService* const service) {
+  const auto it = cert_verifier_services_.find(service);
+  CHECK(it != cert_verifier_services_.end());
+  cert_verifier_services_.erase(it);
 }
 
 }  // namespace electron

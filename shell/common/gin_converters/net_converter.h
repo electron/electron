@@ -11,7 +11,7 @@
 #include "gin/converter.h"
 #include "services/network/public/mojom/host_resolver.mojom-forward.h"
 #include "services/network/public/mojom/host_resolver.mojom.h"
-#include "shell/browser/net/cert_verifier_client.h"
+#include "shell/browser/net/proxying_cert_verifier_service.h"
 
 namespace net {
 class AuthChallengeInfo;

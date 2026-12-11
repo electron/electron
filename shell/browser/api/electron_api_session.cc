@@ -48,8 +48,6 @@
 #include "electron/buildflags/buildflags.h"
 #include "gin/arguments.h"
 #include "gin/converter.h"
-#include "mojo/public/cpp/bindings/pending_remote.h"
-#include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "net/base/completion_repeating_callback.h"
 #include "net/base/load_flags.h"
 #include "net/base/network_anonymization_key.h"
@@ -79,7 +77,9 @@
 #include "shell/browser/electron_permission_manager.h"
 #include "shell/browser/javascript_environment.h"
 #include "shell/browser/media/media_device_id_salt.h"
-#include "shell/browser/net/cert_verifier_client.h"
+#include "shell/browser/net/network_context_service.h"
+#include "shell/browser/net/network_context_service_factory.h"
+#include "shell/browser/net/proxying_cert_verifier_service.h"
 #include "shell/browser/net/resolve_host_function.h"
 #include "shell/browser/net/resolve_proxy_helper.h"
 #include "shell/browser/session_preferences.h"
@@ -892,22 +892,14 @@ void Session::DisableNetworkEmulation() {
 
 void Session::SetCertVerifyProc(v8::Local<v8::Value> val,
                                 gin::Arguments* args) {
-  CertVerifierClient::CertVerifyProc proc;
+  CertVerifyProc proc;
   if (!(val->IsNull() || gin::ConvertFromV8(args->isolate(), val, &proc))) {
     args->ThrowTypeError("Must pass null or function");
     return;
   }
 
-  mojo::PendingRemote<network::mojom::CertVerifierClient>
-      cert_verifier_client_remote;
-  if (proc) {
-    mojo::MakeSelfOwnedReceiver(
-        std::make_unique<CertVerifierClient>(proc),
-        cert_verifier_client_remote.InitWithNewPipeAndPassReceiver());
-  }
-  browser_context_->GetDefaultStoragePartition()
-      ->GetNetworkContext()
-      ->SetCertVerifierClient(std::move(cert_verifier_client_remote));
+  NetworkContextServiceFactory::GetForContext(browser_context_)
+      ->SetCertVerifyProc(std::move(proc));
 }
 
 void Session::SetPermissionRequestHandler(v8::Local<v8::Value> val,
