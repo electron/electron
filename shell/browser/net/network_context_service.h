@@ -6,12 +6,16 @@
 #define ELECTRON_SHELL_BROWSER_NET_NETWORK_CONTEXT_SERVICE_H_
 
 #include <memory>
+#include <set>
 
+#include "base/containers/unique_ptr_adapters.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "chrome/browser/net/proxy_config_monitor.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "services/cert_verifier/public/mojom/cert_verifier_service_factory.mojom-forward.h"
 #include "services/network/public/mojom/network_context.mojom-forward.h"
+#include "shell/browser/net/proxying_cert_verifier_service.h"
 
 class CookieEncryptionProviderImpl;
 
@@ -38,6 +42,16 @@ class NetworkContextService : public KeyedService {
       cert_verifier::mojom::CertVerifierCreationParams*
           cert_verifier_creation_params);
 
+  void SetCertVerifyProc(CertVerifyProc proc);
+  [[nodiscard]] constexpr const CertVerifyProc& cert_verify_proc()
+      const noexcept {
+    return cert_verify_proc_;
+  }
+
+  void AttachCertVerifierService(
+      std::unique_ptr<ProxyingCertVerifierService> service);
+  void RemoveCertVerifierService(const ProxyingCertVerifierService* service);
+
   void FlushProxyConfigMonitorForTesting() {
     proxy_config_monitor_.FlushForTesting();
   }
@@ -46,6 +60,11 @@ class NetworkContextService : public KeyedService {
   raw_ptr<ElectronBrowserContext> browser_context_;
   ProxyConfigMonitor proxy_config_monitor_;
   std::unique_ptr<CookieEncryptionProviderImpl> cookie_encryption_provider_;
+  CertVerifyProc cert_verify_proc_;
+  std::set<std::unique_ptr<ProxyingCertVerifierService>,
+           base::UniquePtrComparator>
+      cert_verifier_services_;
+  base::WeakPtrFactory<NetworkContextService> weak_factory_{this};
 };
 
 }  // namespace electron
