@@ -20,6 +20,7 @@ build failures:
 
 import argparse
 import fnmatch
+import glob
 import json
 import mmap
 import os
@@ -289,6 +290,18 @@ def matches_any(name, patterns):
   return any(fnmatch.fnmatchcase(name, pat) for pat in patterns)
 
 
+def covers_version_script_entry(entry, patterns, pattern_set):
+  """Returns whether `patterns` covers a global entry from chrome.map.
+
+  Glob entries require an identical pattern so a narrower glob (e.g.
+  `v8dbg_?` or `v8dbg_[*]`) cannot match the literal characters of a
+  broader upstream glob (e.g. `v8dbg_*`).
+  """
+  if glob.has_magic(entry):
+    return entry in pattern_set
+  return matches_any(entry, patterns)
+
+
 def itanium_namespace_patterns(namespace):
   """Returns the Itanium C++ ABI patterns for top-level `namespace`."""
   tok = f'{len(namespace)}{namespace}'
@@ -546,7 +559,7 @@ def main():
   missing_from_map = [
       sym for sym in chrome_entries
       if sym not in _CHROME_MAP_IGNORED and
-      not matches_any(sym, electron_entries)
+      not covers_version_script_entry(sym, electron_entries, electron_entry_set)
   ]
   if missing_from_map:
     errors.append(
