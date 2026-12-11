@@ -18,9 +18,11 @@ allocator before DT_INIT runs, and the allocator reads relocated data.
 This adds the missing pieces:
 
 - PartitionAllocApplyHiddenRelr() (partition_alloc/shim/hidden_relr_linux.cc)
-  finds the hidden tags through _DYNAMIC, makes PT_GNU_RELRO writable,
-  applies the relocations (including to the main thread's copy of .tdata)
-  and restores the protection. It runs once, is a no-op in executables
+  finds the hidden tags through PT_DYNAMIC (via AT_PHDR), validates that the
+  RELR table sits in a non-writable PT_LOAD and every decoded target sits in
+  PT_GNU_RELRO or a writable PT_LOAD before writing, makes PT_GNU_RELRO
+  writable, applies the relocations (including to the main thread's copy of
+  .tdata) and restores the protection. It runs once, is a no-op in executables
   without hidden tags, disables profile/coverage instrumentation on itself,
   and cache-line-aligns its hot flag to avoid false sharing.
 - Behind the new shim_supports_hidden_relr arg (x86-64 Linux,
@@ -146,10 +148,10 @@ index 45dd8175788e0b21825bfa1656704ebf59afc779..6750a353c6060f9a07ef9d63271850b2
  
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..5c499d8854190d908dce90ac5981300b09e49805
+index 0000000000000000000000000000000000000000..306e7e8a9ed66f64cf6aa988ec5407afc7680b5d
 --- /dev/null
 +++ b/base/allocator/partition_allocator/src/partition_alloc/shim/hidden_relr_linux.cc
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,341 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -194,13 +196,9 @@ index 0000000000000000000000000000000000000000..5c499d8854190d908dce90ac5981300b
 +#endif
 +
 +extern "C" {
-+// Defined by the linker. They are declared hidden so that they are addressed
-+// relative to the program counter; going through the GOT would read a
-+// relocated pointer. <link.h> declares _DYNAMIC without the attribute, hence
-+// the different name.
++// Defined by the linker. Declared hidden so that it is addressed relative to
++// the program counter; going through the GOT would read a relocated pointer.
 +extern const ElfW(Ehdr) __ehdr_start __attribute__((visibility("hidden")));
-+extern const ElfW(Dyn) pa_hidden_relr_dynamic[] __asm__("_DYNAMIC")
-+    __attribute__((visibility("hidden")));
 +}
 +
 +namespace allocator_shim::internal {
@@ -212,9 +210,10 @@ index 0000000000000000000000000000000000000000..5c499d8854190d908dce90ac5981300b
 +// hide_relr.py hides a dynamic tag by setting this bit in it, as
 +// Firefox's relrhack does. Loaders ignore tags they don't know.
 +constexpr ElfW(Sxword) kHiddenTagBit = 0x8000000;
-+// DT_RELRSZ and DT_RELR, which glibc < 2.36's <elf.h> lacks.
++// DT_RELRSZ, DT_RELR and DT_RELRENT, which glibc < 2.36's <elf.h> lacks.
 +constexpr ElfW(Sxword) kDtRelrSz = 35;
 +constexpr ElfW(Sxword) kDtRelr = 36;
++constexpr ElfW(Sxword) kDtRelrEnt = 37;
 +
 +constexpr uint32_t kPending = 0;
 +constexpr uint32_t kApplying = 1;
@@ -226,6 +225,94 @@ index 0000000000000000000000000000000000000000..5c499d8854190d908dce90ac5981300b
 +template <typename T>
 +PA_ALWAYS_INLINE PA_HIDDEN_RELR_FUNC T& At(uintptr_t address) {
 +  return *reinterpret_cast<T*>(address);
++}
++
++// Returns true if [addr, addr + len) fits inside [lo, lo + size) without
++// wrapping.
++PA_ALWAYS_INLINE PA_HIDDEN_RELR_FUNC bool RangeContains(uintptr_t lo,
++                                                        size_t size,
++                                                        uintptr_t addr,
++                                                        size_t len) {
++  return size <= UINTPTR_MAX - lo && addr >= lo && size >= len &&
++         (addr - lo) <= (size - len);
++}
++
++// Traps unless [vaddr, vaddr + sizeof(uintptr_t)) sits inside PT_GNU_RELRO or
++// a writable PT_LOAD segment. RELR targets are sorted, so a single-entry cache
++// avoids rescanning the program headers for almost every target.
++PA_ALWAYS_INLINE PA_HIDDEN_RELR_FUNC void EnsureValidRelrTarget(
++    uintptr_t phdr_addr,
++    size_t phent,
++    size_t phnum,
++    uintptr_t vaddr,
++    uintptr_t& cached_lo,
++    size_t& cached_size) {
++  if (RangeContains(cached_lo, cached_size, vaddr, sizeof(uintptr_t))) {
++    return;
++  }
++  for (size_t i = 0; i < phnum; ++i) {
++    const auto& phdr = At<const ElfW(Phdr)>(phdr_addr + i * phent);
++    if ((phdr.p_type == PT_GNU_RELRO ||
++         (phdr.p_type == PT_LOAD &&
++          (phdr.p_flags & (PF_R | PF_W)) == (PF_R | PF_W))) &&
++        RangeContains(phdr.p_vaddr, phdr.p_memsz, vaddr, sizeof(uintptr_t))) {
++      cached_lo = phdr.p_vaddr;
++      cached_size = phdr.p_memsz;
++      return;
++    }
++  }
++  __builtin_trap();
++}
++
++// Decodes the entire hidden RELR table without writing anything, trapping if
++// any entry is malformed or targets an address outside PT_GNU_RELRO and
++// writable PT_LOAD segments. This catches post-link ELF rewriters (such as
++// patchelf) that move or clobber the relocation section without updating the
++// hidden DT_RELR tag, turning silent corruption into an immediate crash.
++PA_HIDDEN_RELR_FUNC void ValidateHiddenRelr(uintptr_t phdr_addr,
++                                            size_t phent,
++                                            size_t phnum,
++                                            uintptr_t relr,
++                                            size_t relr_size) {
++  constexpr size_t kBitmapSpan =
++      (8 * sizeof(uintptr_t) - 1) * sizeof(uintptr_t);
++  uintptr_t cached_lo = 0;
++  size_t cached_size = 0;
++  uintptr_t next_vaddr = 0;
++  bool has_next = false;
++
++  for (size_t offset = 0; offset < relr_size; offset += sizeof(uintptr_t)) {
++    const uintptr_t entry = At<const uintptr_t>(relr + offset);
++    if ((entry & 1) == 0) {
++      EnsureValidRelrTarget(phdr_addr, phent, phnum, entry, cached_lo,
++                            cached_size);
++      next_vaddr = entry + sizeof(uintptr_t);
++      has_next = true;
++    } else {
++      if (!has_next) {
++        __builtin_trap();
++      }
++      uintptr_t word = next_vaddr;
++      for (uintptr_t bits = entry >> 1; bits != 0; bits >>= 1) {
++        if (bits & 1) {
++          EnsureValidRelrTarget(phdr_addr, phent, phnum, word, cached_lo,
++                                cached_size);
++        }
++        if (word > UINTPTR_MAX - sizeof(uintptr_t)) {
++          if ((bits >> 1) != 0) {
++            __builtin_trap();
++          }
++          break;
++        }
++        word += sizeof(uintptr_t);
++      }
++      if (next_vaddr > UINTPTR_MAX - kBitmapSpan) {
++        has_next = false;
++      } else {
++        next_vaddr += kBitmapSpan;
++      }
++    }
++  }
 +}
 +
 +PA_ALWAYS_INLINE PA_HIDDEN_RELR_FUNC void RelocateWord(uintptr_t address,
@@ -250,39 +337,88 @@ index 0000000000000000000000000000000000000000..5c499d8854190d908dce90ac5981300b
 +
 +PA_HIDDEN_RELR_FUNC void ApplyHiddenRelr() {
 +  const uintptr_t base = reinterpret_cast<uintptr_t>(&__ehdr_start);
++  const uintptr_t phdr_addr = getauxval(AT_PHDR);
++  const size_t phent = getauxval(AT_PHENT);
++  const size_t phnum = getauxval(AT_PHNUM);
++  if (!phdr_addr || phent < sizeof(ElfW(Phdr)) || !phnum) {
++    __builtin_trap();
++  }
 +
-+  uintptr_t relr = 0;
-+  size_t relr_size = 0;
-+  for (uintptr_t address = reinterpret_cast<uintptr_t>(pa_hidden_relr_dynamic);
-+       At<const ElfW(Dyn)>(address).d_tag != DT_NULL;
-+       address += sizeof(ElfW(Dyn))) {
-+    const auto& dyn = At<const ElfW(Dyn)>(address);
-+    if (dyn.d_tag == (kDtRelr | kHiddenTagBit)) {
-+      relr = base + dyn.d_un.d_ptr;
-+    } else if (dyn.d_tag == (kDtRelrSz | kHiddenTagBit)) {
-+      relr_size = dyn.d_un.d_val;
++  // Locate the dynamic section through PT_DYNAMIC rather than _DYNAMIC so that
++  // post-link rewriters (e.g. patchelf --add-needed) that move .dynamic and
++  // clobber the old copy still work.
++  uintptr_t dynamic_addr = 0;
++  size_t dynamic_size = 0;
++  for (size_t i = 0; i < phnum; ++i) {
++    const auto& phdr = At<const ElfW(Phdr)>(phdr_addr + i * phent);
++    if (phdr.p_type == PT_DYNAMIC) {
++      if (phdr.p_filesz > UINTPTR_MAX - phdr.p_vaddr ||
++          phdr.p_memsz > UINTPTR_MAX - phdr.p_vaddr) {
++        __builtin_trap();
++      }
++      dynamic_addr = base + phdr.p_vaddr;
++      dynamic_size =
++          phdr.p_filesz < phdr.p_memsz ? phdr.p_filesz : phdr.p_memsz;
++      break;
 +    }
 +  }
-+  if (!relr || !relr_size) {
++  if (!dynamic_size) {
++    return;
++  }
++
++  bool has_relr = false;
++  bool has_relr_size = false;
++  uintptr_t relr_vaddr = 0;
++  size_t relr_size = 0;
++  for (size_t offset = 0; offset + sizeof(ElfW(Dyn)) <= dynamic_size;
++       offset += sizeof(ElfW(Dyn))) {
++    const auto& dyn = At<const ElfW(Dyn)>(dynamic_addr + offset);
++    if (dyn.d_tag == DT_NULL) {
++      break;
++    }
++    if (dyn.d_tag == (kDtRelr | kHiddenTagBit)) {
++      has_relr = true;
++      relr_vaddr = dyn.d_un.d_ptr;
++    } else if (dyn.d_tag == (kDtRelrSz | kHiddenTagBit)) {
++      has_relr_size = true;
++      relr_size = dyn.d_un.d_val;
++    } else if (dyn.d_tag == (kDtRelrEnt | kHiddenTagBit) &&
++               dyn.d_un.d_val != sizeof(uintptr_t)) {
++      __builtin_trap();
++    }
++  }
++  if (!has_relr && !has_relr_size) {
 +    // Nothing is hidden, so the loader applied every relocation.
 +    return;
++  }
++  if (!has_relr || !has_relr_size || relr_size == 0 ||
++      (relr_vaddr % sizeof(uintptr_t)) != 0 ||
++      (relr_size % sizeof(uintptr_t)) != 0) {
++    __builtin_trap();
 +  }
 +
 +  const size_t page_size = getauxval(AT_PAGESZ);
 +  if (page_size == 0 || (page_size & (page_size - 1)) != 0) {
 +    __builtin_trap();
 +  }
++
++  bool relr_in_ro_load = false;
 +  uintptr_t relro_start = 0;
 +  uintptr_t relro_end = 0;
 +  uintptr_t tls_template = 0;
 +  size_t tls_template_size = 0;
 +  uintptr_t tls_block = 0;
-+  for (size_t i = 0; i < __ehdr_start.e_phnum; ++i) {
-+    const auto& phdr = At<const ElfW(Phdr)>(base + __ehdr_start.e_phoff +
-+                                            i * __ehdr_start.e_phentsize);
-+    if (phdr.p_type == PT_GNU_RELRO) {
++  for (size_t i = 0; i < phnum; ++i) {
++    const auto& phdr = At<const ElfW(Phdr)>(phdr_addr + i * phent);
++    if (phdr.p_type == PT_LOAD && (phdr.p_flags & (PF_R | PF_W)) == PF_R &&
++        RangeContains(phdr.p_vaddr, phdr.p_filesz, relr_vaddr, relr_size)) {
++      relr_in_ro_load = true;
++    } else if (phdr.p_type == PT_GNU_RELRO) {
 +      // The range that the loader made read-only after relocating, as in
 +      // glibc's _dl_protect_relro(). A partial last page stays writable.
++      if (phdr.p_memsz > UINTPTR_MAX - phdr.p_vaddr) {
++        __builtin_trap();
++      }
 +      relro_start = (base + phdr.p_vaddr) & ~(page_size - 1);
 +      relro_end = (base + phdr.p_vaddr + phdr.p_memsz) & ~(page_size - 1);
 +    } else if (phdr.p_type == PT_TLS) {
@@ -296,6 +432,12 @@ index 0000000000000000000000000000000000000000..5c499d8854190d908dce90ac5981300b
 +                  phdr.p_memsz - ((-phdr.p_vaddr - phdr.p_memsz) & (align - 1));
 +    }
 +  }
++  if (!relr_in_ro_load) {
++    __builtin_trap();
++  }
++
++  const uintptr_t relr = base + relr_vaddr;
++  ValidateHiddenRelr(phdr_addr, phent, phnum, relr, relr_size);
 +
 +  if (relro_end > relro_start &&
 +      mprotect(reinterpret_cast<void*>(relro_start), relro_end - relro_start,
@@ -307,9 +449,8 @@ index 0000000000000000000000000000000000000000..5c499d8854190d908dce90ac5981300b
 +  // bitmap: bit i, for i >= 1, relocates word i - 1 of the next
 +  // 8 * sizeof(uintptr_t) - 1 words after the last ones covered.
 +  uintptr_t next = 0;
-+  for (uintptr_t address = relr; address < relr + relr_size;
-+       address += sizeof(uintptr_t)) {
-+    uintptr_t entry = At<const uintptr_t>(address);
++  for (size_t offset = 0; offset < relr_size; offset += sizeof(uintptr_t)) {
++    uintptr_t entry = At<const uintptr_t>(relr + offset);
 +    if ((entry & 1) == 0) {
 +      RelocateWord(base + entry, base, tls_template, tls_template_size,
 +                   tls_block);
