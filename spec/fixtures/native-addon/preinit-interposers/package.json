@@ -5,6 +5,6 @@
   "private": true,
   "licenses": "MIT",
   "scripts": {
-    "install": "node-gyp configure && node-gyp build"
+    "install": "node -e \"if (process.platform === 'linux') require('node:child_process').execSync('node-gyp configure && node-gyp build', { stdio: 'inherit' })\""
   }
 }
