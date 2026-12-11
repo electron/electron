@@ -350,8 +350,11 @@ int NodeMain() {
                                              snapshot_wrapper.get());
       CHECK_NE(nullptr, isolate_data);
 
-      uint64_t env_flags = node::EnvironmentFlags::kDefaultFlags |
-                           node::EnvironmentFlags::kHideConsoleWindows;
+      // Electron's RunAsNode bootstrap also uses built-in linked bindings.
+      constexpr uint64_t env_flags =
+          node::EnvironmentFlags::kDefaultFlags |
+          node::EnvironmentFlags::kHideConsoleWindows |
+          node::EnvironmentFlags::kNoAddonPermissionForLinkedBindings;
       std::vector<std::string> exec_args = result->exec_args();
       if (auto it = std::ranges::find(exec_args, kNoSourcePhaseImports);
           it != exec_args.end()) {
