@@ -867,6 +867,29 @@ describe('node feature', () => {
         expect(stdout.trim()).toBe('ok');
       }
     );
+
+    // Skip under UBSan: UBSan compiles Electron with -fsanitize=vptr/-frtti
+    // while node-gyp builds addons with -fno-rtti, so passing an addon-defined
+    // polymorphic subclass into V8 trips vptr checks (and electron.map is not
+    // applied to sanitizer builds anyway).
+    ifit(
+      !process.env.ELECTRON_SKIP_NATIVE_MODULE_TESTS &&
+        !process.env.ELECTRON_SKIP_ELECTRON_HEADER_ADDON_SPECS &&
+        !process.env.IS_UBSAN
+    )('exports v8::, node::, cppgc::, and libuv symbols for C++ addons', () => {
+      const { checkExports } = require('@electron-ci/abi-exports');
+      const result = checkExports(() => 'from-async-resource');
+      expect(result.roundtrip).toBe(42);
+      expect(result.asyncId).toBeGreaterThan(0);
+      expect(result.callbackResult).toBe('from-async-resource');
+      expect(result.cppgcTracing).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(result.cppgcBytes).toBeTypeOf('number');
+        expect(result.cppgcBytes).toBeGreaterThanOrEqual(0);
+      }
+      expect(result.uvVersion).toBeGreaterThan(0);
+      expect(result.uvVersionString).toBe(process.versions.uv);
+    });
   });
 
   describe('message loop in renderer', () => {
