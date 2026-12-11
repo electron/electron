@@ -82,6 +82,10 @@ bool ElectronMenuModel::WorksWhenHiddenAt(size_t index) const {
   return ItemAt(index).WorksWhenHidden();
 }
 
+bool ElectronMenuModel::ShouldCloseMenuOnClickAt(size_t index) const {
+  return ItemAt(index).ShouldCloseMenuOnClick();
+}
+
 #if BUILDFLAG(IS_MAC)
 bool ElectronMenuModel::GetSharingItemAt(size_t index,
                                          SharingItem* item) const {

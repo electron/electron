@@ -45,6 +45,9 @@ See [`Menu`](menu.md) for examples.
     menu items.
   * `registerAccelerator` boolean (optional) _Linux_ _Windows_ - If false, the accelerator won't be registered
     with the system, but it will still be displayed. Defaults to true.
+  * `closeMenuOnClick` boolean (optional) _Linux_ _Windows_ - If false, clicking or tapping the item, or
+    pressing <kbd>Enter</kbd> on it, runs it without closing the menu, so users can pick several `checkbox`
+    or `radio` items in a row. Defaults to true.
   * `sharingItem` [SharingItem](structures/sharing-item.md) (optional) _macOS_ - The item to share when the `role` is `shareMenu`.
   * `submenu` ([MenuItemConstructorOptions](#new-menuitemoptions)[] | [Menu](menu.md)) (optional) - Should be specified
     for `submenu` type menu items. If `submenu` is specified, the `type: 'submenu'` can be omitted.
@@ -224,6 +227,24 @@ added:
 
 A `boolean` indicating if the accelerator should be registered with the
 system or just displayed.
+
+This property can be dynamically changed.
+
+#### `menuItem.closeMenuOnClick` _Linux_ _Windows_
+
+A `boolean` indicating whether activating the item closes the menu. When
+`false`, clicking or tapping the item, or pressing <kbd>Enter</kbd> on it, runs
+its `click` handler and leaves the menu open. Choosing the item by typing its
+mnemonic still closes the menu.
+
+While the menu stays open, only the check marks of the items in the same menu
+as the activated item are updated. Other changes the `click` handler makes,
+such as to an item's `label`, `enabled` or `visible`, or to the items of
+another menu, appear the next time the menu is opened.
+
+The option applies to the window menu bar and to menus shown with
+`menu.popup()`. It has no effect on macOS, in the Linux global menu bar, or in
+[`Tray`](tray.md) context menus.
 
 This property can be dynamically changed.
 

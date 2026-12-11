@@ -55,6 +55,8 @@ class MenuDelegate : public views::MenuDelegate {
   void ExecuteCommand(int id, int mouse_event_flags) override;
   bool IsTriggerableEvent(views::MenuItemView* source,
                           const ui::Event& e) override;
+  bool ShouldExecuteCommandWithoutClosingMenu(int id,
+                                              const ui::Event& e) override;
   bool GetAccelerator(int id, ui::Accelerator* accelerator) const override;
   std::u16string GetLabel(int id) const override;
   const gfx::FontList* GetLabelFontList(int id) const override;
@@ -75,6 +77,8 @@ class MenuDelegate : public views::MenuDelegate {
   void CancelSelf();
   raw_ptr<MenuBar> menu_bar_;
   int id_ = -1;
+  // Command MenuController is about to run without closing the menu.
+  int command_keeping_menu_open_ = -1;
   std::unique_ptr<views::MenuDelegate> adapter_;
   std::unique_ptr<views::MenuRunner> menu_runner_;
 
