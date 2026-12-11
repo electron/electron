@@ -111,6 +111,13 @@ enable_pdf_save_to_drive = false
 # in //components/resources:about_credits.
 generate_about_credits = false
 
+# Only WebNN uses LiteRT's ML Drift WebGPU accelerator, and WebNN is disabled
+# by default (Electron runs no field trials). Don't build it, as on Android
+# and iOS. Apps that pass --enable-features=WebMachineLearningNeuralNetwork
+# still get WebNN; requests that Core ML or ONNX Runtime doesn't take now run
+# on LiteRT's CPU path instead of WebGPU.
+build_litert_with_ml_drift = false
+
 # Blink's crowdsourced V8 compile hints producer randomly selects 0.5% of
 # renderer processes (Windows only) to compile every http(s) script from
 # source -- deliberately not consuming an existing code cache, and neither
