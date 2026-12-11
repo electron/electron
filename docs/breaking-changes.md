@@ -80,6 +80,21 @@ document.execCommand('paste')
 const text = await navigator.clipboard.readText()
 ```
 
+### Behavior Changed: Node.js internals are no longer exported on Linux and macOS
+
+On Linux and macOS, Electron used to export every Node.js C++ symbol to native
+addons, including internals that Node.js does not support using from addons.
+Electron now exports only the Node.js addon API: Node-API, libuv, V8 and the
+Node.js C++ functions and classes declared `NODE_EXTERN` in the node headers.
+This matches Electron on Windows, which has never exported Node.js internals.
+
+Native addons that only use those APIs are unaffected. An addon that calls a
+Node.js internal, for example by compiling against Node.js source headers with
+`NODE_WANT_INTERNALS` defined, now fails to load with an `undefined symbol`
+(Linux) or `symbol not found` (macOS) error, as it already did on Windows. Port
+such addons to [Node-API](https://nodejs.org/api/n-api.html) or the public
+Node.js C++ API.
+
 ### Deprecated: `preconnect` event on `session`
 
 The `preconnect` event on `Session` is deprecated. Use the
