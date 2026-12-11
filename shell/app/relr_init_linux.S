@@ -17,13 +17,13 @@
 // even earlier through the functions it exports (see build/linux/electron.map).
 // The allocator shim (see //base/allocator/partition_allocator/src/
 // partition_alloc/shim/hidden_relr_linux.h) and environ_linux.cc apply the
-// relocations on first use. The remaining exported libc interposers (close(),
-// localtime*(), and getaddrinfo()) are gated on runtime flags
-// (g_is_ownership_enforced, g_am_zygote_or_renderer, g_getaddrinfo_discouraged)
-// that remain false until after main(), so before DT_INIT they only execute
-// their relocation-free passthrough paths (unless dlsym() fails and they log
-// an error). spec/fixtures/native-addon/preinit-interposers exercises all of
-// those passthrough paths directly before DT_INIT.
+// relocations on first use. The remaining exported libc interposers
+// (localtime*() and getaddrinfo()) are gated on runtime flags
+// (g_am_zygote_or_renderer, g_getaddrinfo_discouraged) that remain false until
+// after main(), so before DT_INIT they only execute their relocation-free
+// passthrough paths (unless dlsym() fails and they log an error).
+// spec/fixtures/native-addon/preinit-interposers exercises those passthrough
+// paths directly before DT_INIT.
 
 #if !defined(__x86_64__)
 #error "Hidden RELR relocations are only supported on x86-64."

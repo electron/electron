@@ -23,8 +23,8 @@
 # initializers run. On x64 that is before the executable's relative
 # relocations are applied (see //electron/shell/app/relr_init_linux.S), so on
 # that path they must either call EnsureHiddenRelrApplied() (the allocator shim
-# and environ_linux.cc do) or not read relocated data (close(), localtime*()
-# and getaddrinfo()).
+# and environ_linux.cc do) or not read relocated data (localtime*() and
+# getaddrinfo()).
 {
 global:
   __bss_start;
