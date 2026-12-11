@@ -46,6 +46,7 @@
 #include "shell/common/gin_helper/self_keep_alive.h"
 #include "third_party/blink/public/mojom/css/preferred_color_scheme.mojom.h"
 #include "third_party/skia/include/core/SkRegion.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "ui/gfx/geometry/point.h"
 #include "v8/include/cppgc/persistent.h"
 
@@ -304,7 +305,7 @@ class WebContents final : public gin::Wrappable<WebContents>,
       const GURL& target_url,
       const std::string& frame_name,
       const std::string& raw_features,
-      WindowOpenDisposition disposition,
+      ui::mojom::WindowOpenDisposition disposition,
       const content::Referrer& referrer,
       const scoped_refptr<network::ResourceRequestBody>& body,
       bool opener_suppressed,
@@ -620,7 +621,7 @@ class WebContents final : public gin::Wrappable<WebContents>,
       content::WebContents* source,
       std::unique_ptr<content::WebContents> new_contents,
       const GURL& target_url,
-      WindowOpenDisposition disposition,
+      ui::mojom::WindowOpenDisposition disposition,
       const blink::mojom::WindowFeatures& window_features,
       bool user_gesture,
       bool* was_blocked) override;

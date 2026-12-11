@@ -35,6 +35,7 @@ import { setTimeout } from 'node:timers/promises';
 import * as nodeUrl from 'node:url';
 
 import { emittedUntil, emittedNTimes } from './lib/events-helpers.ts';
+import { collectGarbage } from './lib/heapsnapshot-helpers.js';
 import { randomString } from './lib/net-helpers.ts';
 import {
   type DisplayPixels,
@@ -183,19 +184,14 @@ describe('BrowserWindow module', { retry: 0 }, () => {
   });
 
   describe('garbage collection', () => {
-    const v8Util = process._linkedBinding('electron_common_v8_util');
     afterEach(closeAllWindows);
 
     it('window does not get garbage collected when opened', async () => {
-      const w = new BrowserWindow({ show: false });
-      // Keep a weak reference to the window.
-      const wr = new WeakRef(w);
-      await setTimeout();
-      // Do garbage collection, since |w| is not referenced in this closure
-      // it would be gone after next call if there is no other reference.
-      v8Util.requestGarbageCollectionForTesting();
+      // Hold the window only weakly. A local in this async function would stay
+      // alive in its suspended frame across the await below.
+      const wr = (() => new WeakRef(new BrowserWindow({ show: false })))();
+      await collectGarbage();
 
-      await setTimeout();
       expect(wr.deref()).not.toBeUndefined();
     });
   });
@@ -8525,8 +8521,6 @@ describe('BrowserWindow module', { retry: 0 }, () => {
     });
 
     describe('shared texture', () => {
-      const v8Util = process._linkedBinding('electron_common_v8_util');
-
       it('does not crash when release() is called after the texture is garbage collected', async () => {
         const sw = new BrowserWindow({
           width: 100,
@@ -8556,14 +8550,10 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         const weakTexture = new WeakRef(event.texture);
         event.texture = undefined;
 
-        // Force GC until the texture object is collected.
-        let collected = false;
-        for (let i = 0; i < 30 && !collected; ++i) {
-          await setTimeout();
-          v8Util.requestGarbageCollectionForTesting();
-          collected = weakTexture.deref() === undefined;
-        }
-        expect(collected, 'texture should be garbage collected').toBe(true);
+        expect(
+          await collectGarbage(() => weakTexture.deref() === undefined),
+          'texture should be garbage collected'
+        ).toBe(true);
 
         // This should return safely and not crash the main process.
         expect(() => staleRelease()).not.toThrow();

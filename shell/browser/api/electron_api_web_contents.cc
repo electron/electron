@@ -197,6 +197,7 @@
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/views/widget/widget.h"
@@ -289,25 +290,25 @@ struct Converter<printing::mojom::DuplexMode> {
 #endif
 
 template <>
-struct Converter<WindowOpenDisposition> {
+struct Converter<ui::mojom::WindowOpenDisposition> {
   static v8::Local<v8::Value> ToV8(v8::Isolate* isolate,
-                                   WindowOpenDisposition val) {
+                                   ui::mojom::WindowOpenDisposition val) {
     std::string_view disposition = "other";
     switch (val) {
-      case WindowOpenDisposition::kCurrentTab:
+      case ui::mojom::WindowOpenDisposition::kCurrentTab:
         disposition = "default";
         break;
-      case WindowOpenDisposition::kNewForegroundTab:
+      case ui::mojom::WindowOpenDisposition::kNewForegroundTab:
         disposition = "foreground-tab";
         break;
-      case WindowOpenDisposition::kNewBackgroundTab:
+      case ui::mojom::WindowOpenDisposition::kNewBackgroundTab:
         disposition = "background-tab";
         break;
-      case WindowOpenDisposition::kNewPopup:
-      case WindowOpenDisposition::kNewWindow:
+      case ui::mojom::WindowOpenDisposition::kNewPopup:
+      case ui::mojom::WindowOpenDisposition::kNewWindow:
         disposition = "new-window";
         break;
-      case WindowOpenDisposition::kSaveToDisk:
+      case ui::mojom::WindowOpenDisposition::kSaveToDisk:
         disposition = "save-to-disk";
         break;
       default:
@@ -1003,7 +1004,7 @@ class WebContents::NativeLifecycle final
       content::WebContents* source,
       std::unique_ptr<content::WebContents> new_contents,
       const GURL& url,
-      WindowOpenDisposition disposition,
+      ui::mojom::WindowOpenDisposition disposition,
       const blink::mojom::WindowFeatures& features,
       bool user_gesture,
       bool* was_blocked) override {
@@ -2239,7 +2240,7 @@ bool WebContents::OnWillCreateWindow(
     const GURL& target_url,
     const std::string& frame_name,
     const std::string& raw_features,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const content::Referrer& referrer,
     const scoped_refptr<network::ResourceRequestBody>& body,
     bool opener_suppressed,
@@ -2339,7 +2340,7 @@ content::WebContents* WebContents::AddNewContents(
     content::WebContents* source,
     std::unique_ptr<content::WebContents> new_contents,
     const GURL& target_url,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const blink::mojom::WindowFeatures& window_features,
     bool user_gesture,
     bool* was_blocked) {
@@ -2412,7 +2413,7 @@ content::WebContents* WebContents::OpenURLFromTab(
     base::OnceCallback<void(content::NavigationHandle&)>
         navigation_handle_callback) {
   auto weak_this = WeakRef();
-  if (params.disposition != WindowOpenDisposition::kCurrentTab) {
+  if (params.disposition != ui::mojom::WindowOpenDisposition::kCurrentTab) {
     // A link opened into a new window (modifier-click, middle-click,
     // target=_blank form post routed here, ...) is a popup like window.open()
     // and is subject to the same embedder policy; see

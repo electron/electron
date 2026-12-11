@@ -10,7 +10,7 @@ Subject: chore: "grandfather in" Electron Views and Delegates
 6448510: Lock further access to View::set_owned_by_client(). | https://chromium-review.googlesource.com/c/chromium/src/+/6448510
 
 diff --git a/ui/views/view.h b/ui/views/view.h
-index b801213e3ea2b02c89469ee317e0ff14acd2b5a2..4b12968f72e0b56bd39347be1c93419da8f6120a 100644
+index 670031752683c8c8dfdb7273a6bf114a15b956f1..155d6b75d6720a8d0ff94ed4edc87638160fde44 100644
 --- a/ui/views/view.h
 +++ b/ui/views/view.h
 @@ -77,6 +77,17 @@ namespace ash {
@@ -45,7 +45,7 @@ index b801213e3ea2b02c89469ee317e0ff14acd2b5a2..4b12968f72e0b56bd39347be1c93419d
      // These existing cases are "grandfathered in", but there shouldn't be more.
      // See comments atop class.
 diff --git a/ui/views/widget/widget_delegate.h b/ui/views/widget/widget_delegate.h
-index d70c2113c506319a56061caa8ade88479102525b..91a833b5c0b8a99f2e339e825a073dc150e4b6dc 100644
+index 01cc3c15be7f4b83f7741af4eefefed585b84f69..cebb369ac208f7cf03472ce7920d98ad68a33455 100644
 --- a/ui/views/widget/widget_delegate.h
 +++ b/ui/views/widget/widget_delegate.h
 @@ -161,6 +161,12 @@ namespace crostini {
@@ -69,7 +69,7 @@ index d70c2113c506319a56061caa8ade88479102525b..91a833b5c0b8a99f2e339e825a073dc1
      // DO NOT ADD TO THIS LIST!
      // These existing cases are "grandfathered in", but there shouldn't be more.
      // See comments atop `SetOwnedByWidget()`.
-@@ -335,6 +342,7 @@ class VIEWS_EXPORT WidgetDelegate {
+@@ -336,6 +343,7 @@ class VIEWS_EXPORT WidgetDelegate {
    };
    class RegisterDeleteCallbackPassKey {
     private:
@@ -77,7 +77,7 @@ index d70c2113c506319a56061caa8ade88479102525b..91a833b5c0b8a99f2e339e825a073dc1
      // DO NOT ADD TO THIS LIST!
      // These existing cases are "grandfathered in", but there shouldn't be more.
      // See comments atop `RegisterDeleteDelegateCallback()`.
-@@ -898,6 +906,7 @@ class VIEWS_EXPORT WidgetDelegateView : public WidgetDelegate, public View {
+@@ -899,6 +907,7 @@ class VIEWS_EXPORT WidgetDelegateView : public WidgetDelegate, public View {
    const View* AsView(AsViewPassKey) const override;
  
   private:

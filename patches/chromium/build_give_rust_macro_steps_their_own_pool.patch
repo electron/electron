@@ -38,7 +38,7 @@ index 6f3bc67d1fa38724f7c475a1160c1e9c7814a53a..8fa1b59b0e5ae693028943e83b31b2fd
      depth = action_pool_depth
    }
 diff --git a/build/toolchain/gcc_toolchain.gni b/build/toolchain/gcc_toolchain.gni
-index b8d8086637e4a91b29f41526a19921a47520792b..b3f003873f6b2c55e5b6a8e2aa96e41082478efe 100644
+index 6f44eada50885774e1561502707bd4dd226d085a..646a8ba59a4ad6292cc0fe2e14f3ff280eefbeb0 100644
 --- a/build/toolchain/gcc_toolchain.gni
 +++ b/build/toolchain/gcc_toolchain.gni
 @@ -872,7 +872,7 @@ template("single_gcc_toolchain") {

@@ -12,10 +12,10 @@ that the new window is created in its own BrowsingInstance (and process).
 TODO(loc): this patch is currently broken.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 89188fc1949d464a21ac23bdc207c396ab05a65a..2a20d707dee62b6f81254bb6f3b761a6a922f7b7 100644
+index 2e0cab4186b63f47ca0477eb7c5622cad709a68f..3cbff8052b15a51186902c4b2df61331f7d204f7 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -11190,8 +11190,9 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11295,8 +11295,9 @@ void RenderFrameHostImpl::CreateNewWindow(
        GetOutermostMainFrame()->GetLastCommittedURL(), last_committed_origin_,
        params->window_container_type, params->target_url,
        params->referrer.To<Referrer>(), params->frame_name, params->disposition,
@@ -27,7 +27,7 @@ index 89188fc1949d464a21ac23bdc207c396ab05a65a..2a20d707dee62b6f81254bb6f3b761a6
  
    // If this frame isn't allowed to create a window, return early (before we
    // consume transient user activation).
-@@ -11200,6 +11201,11 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11305,6 +11306,11 @@ void RenderFrameHostImpl::CreateNewWindow(
      return;
    }
  
@@ -40,10 +40,10 @@ index 89188fc1949d464a21ac23bdc207c396ab05a65a..2a20d707dee62b6f81254bb6f3b761a6
    // important to do this before we return from the |opener_suppressed| case
    // below.
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 922b03cce4ccef4af480ba9fc6cecded1e6e823f..b096596a470fb33a351f32771cf2f5e22f399fd0 100644
+index 3720b39a70b69f70f83517b36d251d2f7f959a86..534c90062dbd1808403dc5c19457c5f8f3c1fa3d 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -5920,6 +5920,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -6000,6 +6000,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
    create_params.initially_hidden = renderer_started_hidden;
    create_params.initial_popup_url = params.target_url;
  
@@ -54,7 +54,7 @@ index 922b03cce4ccef4af480ba9fc6cecded1e6e823f..b096596a470fb33a351f32771cf2f5e2
    // Even though all codepaths leading here are in response to a renderer
    // trying to open a new window, if the new window ends up in a different
    // browsing instance, then the RenderViewHost, RenderWidgetHost,
-@@ -5974,6 +5978,13 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -6054,6 +6058,13 @@ FrameTree* WebContentsImpl::CreateNewWindow(
    // Sets the newly created WebContents WindowOpenDisposition.
    new_contents_impl->original_window_open_disposition_ = params.disposition;
  
@@ -68,7 +68,7 @@ index 922b03cce4ccef4af480ba9fc6cecded1e6e823f..b096596a470fb33a351f32771cf2f5e2
    // If the new frame has a name, make sure any SiteInstances that can find
    // this named frame have proxies for it.  Must be called after
    // SetSessionStorageNamespace, since this calls CreateRenderView, which uses
-@@ -6029,13 +6040,6 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -6109,13 +6120,6 @@ FrameTree* WebContentsImpl::CreateNewWindow(
      AddWebContentsDestructionObserver(new_contents_impl);
    }
  
@@ -83,10 +83,10 @@ index 922b03cce4ccef4af480ba9fc6cecded1e6e823f..b096596a470fb33a351f32771cf2f5e2
                               new_contents_impl, opener, params.target_url,
                               params.referrer.To<Referrer>(), params.disposition,
 diff --git a/content/common/frame.mojom b/content/common/frame.mojom
-index 019dbddec6ba2a38f831465d6ee32b840fb6d9d1..8ab9ba2a20c8e1bd87f6f9b62615fe0c86c47e42 100644
+index 47ab7881dc88c91e5eae806ea8b33907f985be9e..16e7eab296807d4e0b5de25321a16304f28d9958 100644
 --- a/content/common/frame.mojom
 +++ b/content/common/frame.mojom
-@@ -571,6 +571,10 @@ struct CreateNewWindowParams {
+@@ -579,6 +579,10 @@ struct CreateNewWindowParams {
    pending_associated_remote<blink.mojom.Widget> widget;
    pending_associated_receiver<blink.mojom.FrameWidgetHost> frame_widget_host;
    pending_associated_remote<blink.mojom.FrameWidget> frame_widget;
@@ -98,12 +98,12 @@ index 019dbddec6ba2a38f831465d6ee32b840fb6d9d1..8ab9ba2a20c8e1bd87f6f9b62615fe0c
  
  // Operation result when the renderer asks the browser to create a new window.
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index d44f831eb8af75e1c3bc66982534eebe93873554..37418cac92f6fb7cf19f5529a2292c0c669366cf 100644
+index f0c958e1ab663191ddad79dddd91572f898ec91e..10d1a358a44d4668531d08bec0a63620b858a3fb 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -836,6 +836,8 @@ bool ContentBrowserClient::CanCreateWindow(
+@@ -838,6 +838,8 @@ bool ContentBrowserClient::CanCreateWindow(
      const std::string& frame_name,
-     WindowOpenDisposition disposition,
+     ui::mojom::WindowOpenDisposition disposition,
      const blink::mojom::WindowFeatures& features,
 +    const std::string& raw_features,
 +    const scoped_refptr<network::ResourceRequestBody>& body,
@@ -111,10 +111,10 @@ index d44f831eb8af75e1c3bc66982534eebe93873554..37418cac92f6fb7cf19f5529a2292c0c
      bool opener_suppressed,
      bool* no_javascript_access) {
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index 9977581e94489ee37e66b6d4e96aac206720641c..060e42ed0ade5583ecd8f8a0a2370c4d13b446e4 100644
+index e2773b82106a0613b85c23f14172e67ccd7d9b57..554f7714ed0a4019b79c45b9cd37afc3b7334fad 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
-@@ -217,6 +217,7 @@ class TrustedURLLoaderHeaderClient;
+@@ -218,6 +218,7 @@ class TrustedURLLoaderHeaderClient;
  class URLResponseHead;
  }  // namespace mojom
  struct ResourceRequest;
@@ -122,9 +122,9 @@ index 9977581e94489ee37e66b6d4e96aac206720641c..060e42ed0ade5583ecd8f8a0a2370c4d
  }  // namespace network
  
  namespace sandbox {
-@@ -1310,6 +1311,8 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -1316,6 +1317,8 @@ class CONTENT_EXPORT ContentBrowserClient {
        const std::string& frame_name,
-       WindowOpenDisposition disposition,
+       ui::mojom::WindowOpenDisposition disposition,
        const blink::mojom::WindowFeatures& features,
 +      const std::string& raw_features,
 +      const scoped_refptr<network::ResourceRequestBody>& body,
@@ -132,10 +132,10 @@ index 9977581e94489ee37e66b6d4e96aac206720641c..060e42ed0ade5583ecd8f8a0a2370c4d
        bool opener_suppressed,
        bool* no_javascript_access);
 diff --git a/content/public/browser/web_contents_delegate.cc b/content/public/browser/web_contents_delegate.cc
-index dae35c92321a6b8ee4fc4773719df1f9a6cd1a3f..efb692a53057f449c23588238663acc278406277 100644
+index 9056a5a23bca8aff2c66afd6355343eeb098642d..fac6f7674337b08b241a3255330b7fe50e15a38d 100644
 --- a/content/public/browser/web_contents_delegate.cc
 +++ b/content/public/browser/web_contents_delegate.cc
-@@ -35,6 +35,18 @@ namespace content {
+@@ -36,6 +36,18 @@ namespace content {
  
  WebContentsDelegate::WebContentsDelegate() = default;
  
@@ -155,7 +155,7 @@ index dae35c92321a6b8ee4fc4773719df1f9a6cd1a3f..efb692a53057f449c23588238663acc2
      WebContents* source,
      const OpenURLParams& params,
 diff --git a/content/public/browser/web_contents_delegate.h b/content/public/browser/web_contents_delegate.h
-index 37603d30d13b40ca6ea1fcc5b60f3346b3a29389..1c7b649e830544b1d303d4e759320aa147924d50 100644
+index afc758b4d27c6bb258aad3a64eba9edb2f41c5ca..31c5c096c7d129b318667727d730f9c5ac8af621 100644
 --- a/content/public/browser/web_contents_delegate.h
 +++ b/content/public/browser/web_contents_delegate.h
 @@ -19,6 +19,7 @@
@@ -192,10 +192,10 @@ index 37603d30d13b40ca6ea1fcc5b60f3346b3a29389..1c7b649e830544b1d303d4e759320aa1
    // typically happens when popups are created.
    virtual void WebContentsCreated(WebContents* source_contents,
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index d44dd8f7242e8292519f4968a19e90648178f838..158d26bf10684d190e7ccd98b6ad0936bc4e8b57 100644
+index bf0126618b4d72dcbd38c38636144a91788a60ad..ebff9d1f56e4de7ba954e50f8426b1291b1678ff 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -6556,6 +6556,10 @@ WebView* RenderFrameImpl::CreateNewWindow(
+@@ -6461,6 +6461,10 @@ WebView* RenderFrameImpl::CreateNewWindow(
    params->started_with_transient_activation = request.HasUserGesture();
    params->started_by_ad = is_ad_frame || is_ad_script_in_stack;
  
@@ -246,10 +246,10 @@ index fa85c237083f73e4fe5fb3359d1f51fbd25e70f5..68f37d13b45a4d3a4f695f6a5638739f
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
-index 80fdb365bfd6d2ce46cdd66160f69651876ba389..6c15fc4dde0ca996882336c14d42a9076b0979f3 100644
+index 28418ff074a57cb83eceda1f5244a69a9e073545..9ccfce4d3933d1e80e5224c202a89f03b314c954 100644
 --- a/third_party/blink/renderer/core/frame/local_dom_window.cc
 +++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
-@@ -2469,6 +2469,8 @@ DOMWindow* LocalDOMWindow::open(v8::Isolate* isolate,
+@@ -2439,6 +2439,8 @@ DOMWindow* LocalDOMWindow::open(v8::Isolate* isolate,
    WebWindowFeatures window_features =
        GetWindowFeaturesFromString(features, entered_window);
  

@@ -98,6 +98,7 @@
 #include "shell/common/options_switches.h"
 #include "shell/common/thread_restrictions.h"
 #include "shell/common/v8_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/gfx/image/image.h"
 #include "v8/include/cppgc/allocation.h"
 #include "v8/include/v8-traced-handle.h"
@@ -730,7 +731,7 @@ bool App::CanCreateWindow(
     const GURL& target_url,
     const content::Referrer& referrer,
     const std::string& frame_name,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const blink::mojom::WindowFeatures& features,
     const std::string& raw_features,
     const scoped_refptr<network::ResourceRequestBody>& body,
