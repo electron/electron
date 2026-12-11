@@ -1393,6 +1393,11 @@ class WebContents::NativeLifecycle final
     if (auto* contents = contents_.Get())
       contents->RenderViewDeleted(host);
   }
+  void RenderWidgetHostCreated(content::RenderWidgetHost* widget) override {
+    // Popup widgets, e.g. for <select>, have no frame and so never reach
+    // HandleNewRenderFrame, but 'before-mouse-event' must still fire for them.
+    RegisterMouseEventCallback(widget);
+  }
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override {
     if (auto* contents = contents_.Get())
@@ -1568,6 +1573,21 @@ class WebContents::NativeLifecycle final
     if (auto* contents = contents_.Get())
       return contents->OnMouseEvent(event);
     return false;
+  }
+
+  void RegisterMouseEventCallback(content::RenderWidgetHost* widget) {
+    if (!mouse_event_callback_) {
+      mouse_event_callback_ = base::BindRepeating(
+          [](base::WeakPtr<NativeLifecycle> lifecycle,
+             const blink::WebMouseEvent& event) {
+            return lifecycle && lifecycle->OnMouseEvent(event);
+          },
+          weak_factory_.GetWeakPtr());
+    }
+    // A widget is seen both when it is created and when each of its frames
+    // is, and adding a callback twice CHECKs, so remove it first.
+    widget->RemoveMouseEventCallback(mouse_event_callback_);
+    widget->AddMouseEventCallback(mouse_event_callback_);
   }
 
   void ReconcileCaretBrowsingCount(bool enabled) {
@@ -3048,18 +3068,8 @@ void WebContents::HandleNewRenderFrame(
       static_cast<content::RenderWidgetHostImpl*>(rwhv->GetRenderWidgetHost());
   if (rwh_impl) {
     rwh_impl->disable_hidden_ = !background_throttling_;
-    if (!native_lifecycle_->mouse_event_callback_) {
-      native_lifecycle_->mouse_event_callback_ = base::BindRepeating(
-          [](base::WeakPtr<NativeLifecycle> lifecycle,
-             const blink::WebMouseEvent& event) {
-            return lifecycle && lifecycle->OnMouseEvent(event);
-          },
-          native_lifecycle_->GetWeakPtr());
-    }
-    // Frames in one local root share a widget, so re-registering is expected.
-    rwh_impl->RemoveMouseEventCallback(
-        native_lifecycle_->mouse_event_callback_);
-    rwh_impl->AddMouseEventCallback(native_lifecycle_->mouse_event_callback_);
+    // Covers widgets created before this WebContents started observing.
+    native_lifecycle_->RegisterMouseEventCallback(rwh_impl);
   }
 
   auto* web_frame = WebFrameMain::FromRenderFrameHost(render_frame_host);
