@@ -11,10 +11,10 @@ creation. This lets Electron register the callback on every widget whose
 delegate is the WebContents.
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index e53dcfba9330be635d6b114dd4f89300bd104eef..249daa7349acda189c20b108b4e21c8463e750b1 100644
+index eafba1be6222599daf7e252f27e3b750fbfd492b..39fb531cb354df23806fa8fde5ec15bef1ed470f 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -4935,6 +4935,8 @@ void WebContentsImpl::RenderWidgetCreated(
+@@ -4947,6 +4947,8 @@ void WebContentsImpl::RenderWidgetCreated(
    OPTIONAL_TRACE_EVENT1("content", "WebContentsImpl::RenderWidgetCreated",
                          "render_widget_host", render_widget_host);
    created_widgets_[render_widget_host->GetFrameSinkId()] = render_widget_host;
@@ -24,7 +24,7 @@ index e53dcfba9330be635d6b114dd4f89300bd104eef..249daa7349acda189c20b108b4e21c84
  
  void WebContentsImpl::RenderWidgetDeleted(
 diff --git a/content/public/browser/web_contents_observer.h b/content/public/browser/web_contents_observer.h
-index 051681897fdac441bb32e77ce8a0add7b0229b23..2e33d511f5b12c8a2e8cdd912010c6e2de937dc7 100644
+index 26a529bdcf3416a5c9fd8eb57933a1a4b5871715..04a9410cd0844cbfb4ed473df131ef5f63e1df98 100644
 --- a/content/public/browser/web_contents_observer.h
 +++ b/content/public/browser/web_contents_observer.h
 @@ -270,6 +270,11 @@ class CONTENT_EXPORT WebContentsObserver : public base::CheckedObserver {
