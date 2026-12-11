@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charles Kerr <charles@charleskerr.com>
+Date: Sun, 6 Dec 2026 17:48:40 -0600
+Subject: build: don't create unused WPD branch funnels on Windows
+
+On x86-64, whole-program devirtualization (-fwhole-program-vtables)
+creates a "branch funnel" for each virtual call slot with up to 10
+possible targets that it can't otherwise devirtualize. It only redirects
+a call to the funnel when the caller is built with retpoline (LLVM
+commit 2974856ad432, "Use branch funnels for virtual calls when
+retpoline mitigation is enabled"). Chromium never enables retpoline, so
+no call uses a funnel and the linker drops every one of them.
+
+Creating a funnel still has a side effect that survives: LowerTypeTests
+lays out the vtables of all of the funnel's targets contiguously in one
+global and turns each vtable into an alias into it. The linker can then
+only keep or drop those vtables as a unit. One live vtable keeps the
+others, their virtual functions, and everything those functions
+reference. In Electron's Windows x64 release build this kept
+never-constructed classes such as password_manager::PasswordStore,
+password_manager::LoginDatabase, signin::IdentityManager and
+history::HistoryBackend in electron.exe, along with sync, policy,
+Safe Browsing and gpu::gles2 code. Not creating funnels makes
+electron.exe 3.7 MiB (1.4%) smaller.
+
+Setting -wholeprogramdevirt-branch-funnel-threshold=0 stops WPD from
+creating funnels. Single-implementation devirtualization, virtual
+constant propagation and the uniform/unique return value optimizations
+are unchanged, and code generated for virtual calls is identical, so
+this should have no runtime cost.
+
+The same packing happens on other x86-64 targets, but this patch is
+limited to Windows, where the size impact was measured. It should be
+upstreamed to Chromium.
+
+Only release (ThinLTO) builds pass the flag, so Electron's BUILD.gn also
+links a small program with it in every Windows build: if a toolchain
+roll renames or removes this hidden LLVM option, PR CI fails instead of
+only nightly and release builds.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+
+diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+index 1df435d60f8eae4053a7e69142685abe17087301..46836b8010e0267c0c42034a69ebdb1f28ceb28a 100644
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -893,6 +893,16 @@ config("compiler") {
+ 
+       if (!is_win) {
+         ldflags += [ "-fwhole-program-vtables" ]
++      } else {
++        # On x86-64, whole-program devirtualization creates a "branch funnel"
++        # for virtual calls with up to 10 possible targets, but only redirects
++        # calls to it when the caller is built with retpoline, which Chromium
++        # never is. The unused funnel still makes LowerTypeTests pack all of
++        # its targets' vtables into one global that the linker must keep or
++        # drop as a unit, so one live vtable keeps never-constructed classes
++        # and everything their virtual functions reach. Don't create funnels.
++        # Revisit this if Chromium ever enables retpoline on Windows.
++        ldflags += [ "-mllvm:-wholeprogramdevirt-branch-funnel-threshold=0" ]
+       }
+     }
+ 

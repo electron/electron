@@ -2392,6 +2392,20 @@ group("node_headers") {
   public_deps = [ ":tar_node_headers" ]
 }
 
+if (is_win) {
+  # patches/chromium/build_don_t_create_unused_wpd_branch_funnels_on_windows.patch
+  # passes this hidden LLVM option to Windows ThinLTO links, so only release
+  # builds use it. lld-link rejects an unknown -mllvm option in any link,
+  # LTO or not, so linking this empty program with it makes every Windows
+  # build, including PR CI's testing builds, fail if a toolchain roll renames
+  # or removes the option, rather than only nightly and release builds. Keep
+  # the flag in sync with the patch.
+  executable("lld_link_flag_check") {
+    sources = [ "build/win/lld_link_flag_check.cc" ]
+    ldflags = [ "-mllvm:-wholeprogramdevirt-branch-funnel-threshold=0" ]
+  }
+}
+
 group("testing_build") {
   public_deps = [
     ":electron_dist_zip",
@@ -2403,6 +2417,9 @@ group("testing_build") {
   }
   if (!is_mas_build) {
     public_deps += [ ":electron_xcache_zip" ]
+  }
+  if (is_win) {
+    public_deps += [ ":lld_link_flag_check" ]
   }
 }
 
