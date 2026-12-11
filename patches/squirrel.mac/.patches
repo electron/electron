@@ -1,1 +1,2 @@
 build_keep_squirrel_and_its_dependencies_on_c11.patch
+fix_wait_for_the_requesting_process_before_installing_when_launch_services_cannot_see_it.patch
