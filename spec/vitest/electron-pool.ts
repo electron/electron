@@ -11,7 +11,7 @@ import * as path from 'node:path';
 
 import { deserialize, serialize, WORKER_READY_MESSAGE } from './ipc-serialization.ts';
 
-import type { PoolOptions, PoolRunnerInitializer, PoolWorker, WorkerRequest } from 'vitest/node';
+import type { PoolOptions, PoolRunnerInitializer, PoolWorker, Vitest, WorkerRequest } from 'vitest/node';
 
 export interface ElectronPoolOptions {
   /** Path to the Electron executable that runs the specs. */
@@ -31,9 +31,17 @@ export interface ElectronPoolOptions {
    * project).
    */
   exclusive?: boolean;
+  /**
+   * How long a worker may take to quit once vitest has told it to stop. After
+   * half of it the worker gets SIGTERM, after all of it SIGKILL, and whatever
+   * it had yet to print or report is lost. A worker already past its message
+   * loop, such as one printing a sanitizer report at exit, dies at the SIGTERM,
+   * so it gets only half. Defaults to 5 seconds.
+   */
+  quitTimeout?: number;
 }
 
-const SIGKILL_TIMEOUT = 5_000;
+const QUIT_TIMEOUT = 5_000;
 // Time for Electron to start and reach app 'ready' (sanitizer builds are slow).
 const START_TIMEOUT = 3 * 60_000;
 // How long to wait for a stopped worker's output pipes to drain; a process
@@ -50,6 +58,47 @@ let nextWorkerId = 1;
 // Electron processes.
 const liveWorkers = new Set<Promise<void>>();
 
+// Track per Vitest instance whether unhandled errors have already been
+// snapshotted for reporting (onCoverage / onTestRunEnd), so checkQuitExit()
+// knows whether vitest.state.catchError() will still appear in the summary and
+// reporters (JUnit, GitHub Actions) or must be logged directly.
+interface RunState {
+  runEnded: boolean;
+}
+type VitestWithReporters = Vitest & {
+  reporters?: Array<{
+    onTestRunStart?(): void;
+    onCoverage?(): void;
+    onTestRunEnd?(): void;
+  }>;
+};
+const runStates = new WeakMap<NonNullable<VitestWithReporters['reporters']>, RunState>();
+
+function getRunState(vitest: Vitest): RunState {
+  const reporters = (vitest as VitestWithReporters).reporters;
+  // Unknown Vitest layout: fall back to logging directly so errors are
+  // never dropped silently.
+  if (!Array.isArray(reporters)) return { runEnded: true };
+  const existing = runStates.get(reporters);
+  if (existing) return existing;
+  const state: RunState = { runEnded: false };
+  // Prepend so runEnded flips synchronously before any reporter's async
+  // onTestRunEnd/onCoverage hook runs.
+  reporters.unshift({
+    onTestRunStart() {
+      state.runEnded = false;
+    },
+    onCoverage() {
+      state.runEnded = true;
+    },
+    onTestRunEnd() {
+      state.runEnded = true;
+    }
+  });
+  runStates.set(reporters, state);
+  return state;
+}
+
 export function electronPool(poolOptions: ElectronPoolOptions): PoolRunnerInitializer {
   return {
     name: 'electron',
@@ -64,16 +113,25 @@ class ElectronPoolWorker implements PoolWorker {
   cacheFs = true;
 
   private child: childProcess.ChildProcess | undefined;
+  private exited: Promise<void> | undefined;
   private stopped = false;
+  // vitest has told the worker to quit (see checkQuitExit()).
+  private quitRequested = false;
+  // The spec files vitest last gave the worker, for checkQuitExit()'s report.
+  private files: string[] = [];
   private readonly errors = new EventEmitter();
   private readonly env: Partial<NodeJS.ProcessEnv>;
   private readonly stdout: NodeJS.WritableStream;
   private readonly stderr: NodeJS.WritableStream;
   private readonly id = nextWorkerId++;
   private readonly electron: ElectronPoolOptions;
+  private readonly vitest: Vitest;
+  private readonly runState: RunState;
 
   constructor(options: PoolOptions, electron: ElectronPoolOptions) {
     this.electron = electron;
+    this.vitest = options.project.vitest;
+    this.runState = getRunState(this.vitest);
     this.env = options.env;
     this.stdout = options.project.vitest.logger.outputStream;
     this.stderr = options.project.vitest.logger.errorStream;
@@ -90,8 +148,13 @@ class ElectronPoolWorker implements PoolWorker {
   }
 
   send(message: WorkerRequest): void {
+    if (message.type === 'run' || message.type === 'collect') {
+      this.files = message.context.files.map((file) => file.filepath);
+    } else if (message.type === 'stop') {
+      this.quitRequested = true;
+    }
     this.proc.send(serialize(message), (error) => {
-      if (error) this.emitError(error);
+      if (error && !this.quitRequested) this.emitError(error);
     });
   }
 
@@ -103,8 +166,8 @@ class ElectronPoolWorker implements PoolWorker {
     if (this.child) return;
 
     if (this.electron.exclusive) {
-      // stop() SIGKILLs a worker that has not quit after SIGKILL_TIMEOUT, so
-      // this wait is bounded.
+      // stop() SIGKILLs a worker that has not quit after quitTimeout, so this
+      // wait is bounded.
       await Promise.all(liveWorkers);
       // stop() may have been called while waiting (a cancelled run); starting
       // Electron now would leave it running with nobody to stop it.
@@ -147,6 +210,7 @@ class ElectronPoolWorker implements PoolWorker {
       // A child that failed to spawn never emits 'exit'.
       child.once('error', () => child.pid === undefined && resolve());
     });
+    this.exited = exited;
     liveWorkers.add(exited);
     exited.then(() => liveWorkers.delete(exited));
 
@@ -208,15 +272,22 @@ class ElectronPoolWorker implements PoolWorker {
     if (!child) return;
     this.child = undefined;
 
-    const exited = new Promise<void>((resolve) => {
-      if (child.exitCode !== null || child.signalCode !== null) resolve();
-      else child.once('exit', () => resolve());
-    });
     // The worker calls app.quit() once vitest has told it to stop; only step in
-    // if that does not happen.
-    const sigterm = setTimeout(() => child.kill(), SIGKILL_TIMEOUT / 2);
-    const sigkill = setTimeout(() => child.kill('SIGKILL'), SIGKILL_TIMEOUT);
-    await exited;
+    // if that does not happen. Clamp non-finite/oversized values so setTimeout
+    // cannot overflow Node's 32-bit timer limit and fire after 1ms.
+    const rawQuitTimeout = this.electron.quitTimeout;
+    const quitTimeout =
+      rawQuitTimeout !== undefined && Number.isFinite(rawQuitTimeout) && rawQuitTimeout > 0
+        ? Math.min(rawQuitTimeout, 2_147_483_647)
+        : QUIT_TIMEOUT;
+    const sentSignals = new Set<NodeJS.Signals>();
+    const sigterm = setTimeout(() => {
+      if (child.kill()) sentSignals.add('SIGTERM');
+    }, quitTimeout / 2);
+    const sigkill = setTimeout(() => {
+      if (child.kill('SIGKILL')) sentSignals.add('SIGKILL');
+    }, quitTimeout);
+    await this.exited;
     clearTimeout(sigterm);
     clearTimeout(sigkill);
     // Do not let anything a spec leaked outlive the file.
@@ -238,10 +309,48 @@ class ElectronPoolWorker implements PoolWorker {
     child.stderr!.unpipe(this.stderr);
     this.stdout.setMaxListeners(this.stdout.getMaxListeners() - 1);
     this.stderr.setMaxListeners(this.stderr.getMaxListeners() - 1);
+
+    this.checkQuitExit(child, sentSignals);
+  }
+
+  // vitest stops watching for the worker's exit once it has told the worker
+  // to quit, so on its own a worker that crashes or exits with an error code
+  // while quitting does not fail the run. Report that here, after stdio has
+  // drained so the message does not interleave with the worker's crash output.
+  // A worker that stop() had to kill is not reported: see quitTimeout.
+  private checkQuitExit(child: childProcess.ChildProcess, sentSignals: ReadonlySet<NodeJS.Signals>) {
+    const code = child.exitCode;
+    const signal = child.signalCode;
+    if (!this.quitRequested || (!signal && !code)) return;
+    if (
+      (sentSignals.has('SIGTERM') && (signal === 'SIGTERM' || code === 128 + 15)) ||
+      (sentSignals.has('SIGKILL') && signal === 'SIGKILL')
+    ) {
+      return;
+    }
+    const status = signal
+      ? `signal ${signal}`
+      : `exit code ${process.platform === 'win32' ? `0x${code!.toString(16)}` : code}`;
+    const files = this.files.map((file) => path.relative(this.vitest.config.root, file)).join(', ');
+    const error = new Error(
+      `Electron spec worker ${this.id} (pid ${child.pid}) exited with ${status} while quitting` +
+        (files ? ` after running ${files}` : '')
+    );
+    if (!this.runState.runEnded) {
+      // onTestRunEnd has not snapshotted unhandled errors yet, so this error
+      // will appear in the summary and reporters (JUnit, GitHub Actions).
+      Object.assign(error, { VITEST_TEST_PATH: this.files[0] });
+      this.vitest.state.catchError(error, 'Teardown Error');
+    } else {
+      // The summary has already started or been printed.
+      this.vitest.logger.error(`\n${error.message}\n`);
+    }
+    // Fails the run however the summary turns out.
+    if (!process.exitCode) process.exitCode = 1;
   }
 
   private readonly emitError = (error: Error): void => {
-    this.errors.emit('error', error);
+    if (!this.stopped && this.errors.listenerCount('error') > 0) this.errors.emit('error', error);
   };
 
   private get proc(): childProcess.ChildProcess {
