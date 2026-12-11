@@ -15,10 +15,10 @@ makes it defer main frames until the view is eventually shown. Key the
 decision off the host's visibility, as RenderWidgetHostViewMac does.
 
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index 3112c17da7161ac495db683969d101dfe3a882bf..7b17af78c259b26818794a3cba6c528961f1310a 100644
+index 555cbd8b380ae6b89aa81f0bf49c6384f66172f7..e71a71d4d3e022bae8d1392f90daf0155a51548f 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -962,6 +962,10 @@ void RenderWidgetHostImpl::WasHidden() {
+@@ -964,6 +964,10 @@ void RenderWidgetHostImpl::WasHidden() {
      return;
    }
  
@@ -43,7 +43,7 @@ index fd9d7f67d8c81ab93ef5ed68bd528b7596ef9436..0ec304b1173529b14e3b05d1ec877358
    // |routing_id| must not be IPC::mojom::kRoutingIdNone.
    // If this object outlives |delegate|, DetachDelegate() must be called when
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index b2564f1f97cd950708ded5568b9ee2ed9d9b7d89..5fe1687c048ce2c36a74149ac14259a363180a03 100644
+index c45254da7386556177bf68f52400c4bf0185d1dd..c78ec7b4e0ca90c06952505aa7acb23c158075ef 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
 @@ -877,7 +877,7 @@ void RenderWidgetHostViewAura::HideImpl() {
@@ -55,7 +55,7 @@ index b2564f1f97cd950708ded5568b9ee2ed9d9b7d89..5fe1687c048ce2c36a74149ac14259a3
      auto weak_this = weak_ptr_factory_.GetWeakPtr();
      host()->WasHidden();
      if (!weak_this) {
-@@ -4368,7 +4368,12 @@ RenderWidgetHostViewAura::DidUpdateVisualProperties(
+@@ -4396,7 +4396,12 @@ RenderWidgetHostViewAura::DidUpdateVisualProperties(
  void RenderWidgetHostViewAura::DidNavigate() {
    CHECK(delegated_frame_host_) << "Cannot be invoked during destruction.";
  

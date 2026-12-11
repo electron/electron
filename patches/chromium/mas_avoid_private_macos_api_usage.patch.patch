@@ -58,7 +58,7 @@ system font by checking if it's kCTFontPriorityAttribute is set to
 system priority.
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index 28d854627d2c3f744822ff7b8903f1984fb586b9..85ee346f79a1b4cb9a1aaf47df8416950dfd9f18 100644
+index 0190a277bfabf472d360218bd492ace61c2c44ca..7ed8212c7c34dc3b49bbf98ef11276df7522e7a9 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
 @@ -1163,6 +1163,7 @@ component("base") {
@@ -1013,10 +1013,10 @@ index db81aaeb1a54ce134f3d95ca2aded8f1eaec67fb..7adaf434785f8008330ed0b055e98f8b
    return kAttributes;
  }
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 6e9921667c554d6a0594fd41106ac0f38cac3d40..f83a2ec185d62d3ac22a8be26bc8628f5b94232f 100644
+index b74f36127e95dfa13d42e707e24fa7034e7934bb..3a16b7f678d118561f5bacf91191203f424eb670 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -393,6 +393,7 @@ source_set("browser") {
+@@ -394,6 +394,7 @@ source_set("browser") {
      "//ui/webui/resources",
      "//v8",
      "//v8:v8_version",
@@ -1134,7 +1134,7 @@ index ce4be287d86cbfa3986c4f927dc68650541878d0..1a8d504a861baccd9aed0a6585a725a6
  
  ///////////////////////////////////////////////////////////////////////////////
 diff --git a/content/common/BUILD.gn b/content/common/BUILD.gn
-index 7aaf95eca05e6dcc98e290fb63015384978e854c..34a77c8c7d1f3daa1be9253367f187b1e21a10b4 100644
+index 4ee09a2340e842f10bfc2a216f4e71a66a8594dd..89e5969b898b5379fefa42c9bf9eddc66e442a0a 100644
 --- a/content/common/BUILD.gn
 +++ b/content/common/BUILD.gn
 @@ -278,6 +278,7 @@ source_set("common") {
@@ -1228,7 +1228,7 @@ index a1068589ad844518038ee7bc15a3de9bc5cba525..1ff781c49f086ec8015c7d3c44567dbe
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 64f21a3a00d9c55b7ff0ba1d316c0eaf4c6fc3f8..f60025ee8a9c36e49a98cd836acdb80f517580b9 100644
+index 81f0e445c98b5ee353472c6d7343112bc0af9688..6e3e39f6c1d8ce81949e4a04e91ab0e1940caba6 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -648,6 +648,7 @@ static_library("test_support") {
@@ -1256,7 +1256,7 @@ index 64f21a3a00d9c55b7ff0ba1d316c0eaf4c6fc3f8..f60025ee8a9c36e49a98cd836acdb80f
    ]
  
    if (!(is_chromeos && target_cpu == "arm64" && current_cpu == "arm")) {
-@@ -3491,6 +3495,7 @@ test("content_unittests") {
+@@ -3492,6 +3496,7 @@ test("content_unittests") {
      "//ui/shell_dialogs",
      "//ui/webui:test_support",
      "//url",
@@ -1335,10 +1335,10 @@ index d73f8e50af2722299724592b73c817034b8e3b3d..bd7748cbf0be3aab349aa8ad1590e628
  
  base::WeakPtr<BluetoothLowEnergyAdapterApple>
 diff --git a/gpu/ipc/service/BUILD.gn b/gpu/ipc/service/BUILD.gn
-index 09c54277c1c4c57b47cc3f3da59e90e1bcc1ad48..db62df05e62cb411013a3adf1c8ac543b7e75d0e 100644
+index bb3b095e8a67bed7c73acce16f62dcae2235d111..cd99da5c00a13983cd8b0a5019d4603aefd88ed9 100644
 --- a/gpu/ipc/service/BUILD.gn
 +++ b/gpu/ipc/service/BUILD.gn
-@@ -136,6 +136,7 @@ component("service") {
+@@ -135,6 +135,7 @@ component("service") {
          "QuartzCore.framework",
        ]
        defines += [ "GL_SILENCE_DEPRECATION" ]
@@ -1369,7 +1369,7 @@ index 6ea6c1130663f04ee766750dde257f3cc701a5b0..355930d10267b8c2c95c320c6d154080
  
  namespace ui {
 diff --git a/media/audio/BUILD.gn b/media/audio/BUILD.gn
-index 8c5e4e584c4794f2fb0b7f5df3894106c867c55f..36f22773269b8f64942449e188c5dd9ef5475c28 100644
+index 8eca122cd52cffa7787b2d4cedf361bd2adb29d5..944f339c9eb88cf20256e2c913b267ab20413041 100644
 --- a/media/audio/BUILD.gn
 +++ b/media/audio/BUILD.gn
 @@ -200,6 +200,7 @@ source_set("audio") {
@@ -2171,7 +2171,7 @@ index 9423a2891552e8df3ea5b05c720ab11795c4b92d..610c479ef03759d3082b42d7a402cbea
    // Accessible object
    if (AXElementWrapper::IsValidElement(value)) {
 diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
-index d325eaa85d881b477a13d5ce8f1e74ed924115ff..8c545e87cae37dc4fcccb0f35e0440455853fe7c 100644
+index 5c17961cd4ba0213abd9ea139aa444bcd1a844a1..ec1e61498db418aeeacfe325cb045ab7b2da7f17 100644
 --- a/ui/base/BUILD.gn
 +++ b/ui/base/BUILD.gn
 @@ -362,6 +362,13 @@ component("base") {
@@ -2309,10 +2309,10 @@ index f25c241aee429d85993def8ae12e69e7ae51724d..0458e029c231b750927221fdb92252d2
      deps += [ "//build:ios_buildflags" ]
    }
 diff --git a/ui/display/mac/ca_display_link_mac.mm b/ui/display/mac/ca_display_link_mac.mm
-index 017514ef0a23818c7d1748253cb9bc0e5df27716..2f73fbc59c16a23d078cb5a76d9ea8779f671aba 100644
+index 9a673f635a0fc84c5d2b988baf0b033f8d8b8936..fefe192d64d657f61bee716834de3ed8e1dc0efd 100644
 --- a/ui/display/mac/ca_display_link_mac.mm
 +++ b/ui/display/mac/ca_display_link_mac.mm
-@@ -27,15 +27,18 @@
+@@ -28,15 +28,18 @@
  #include "base/no_destructor.h"
  #include "base/strings/strcat.h"
  #include "base/trace_event/trace_event.h"
@@ -2331,7 +2331,7 @@ index 017514ef0a23818c7d1748253cb9bc0e5df27716..2f73fbc59c16a23d078cb5a76d9ea877
  
  // Undocumented SkyLight framework functions.
  // SLSGetDisplayLink() is a private function (SPI) that creates a CADisplayLink
-@@ -389,6 +392,15 @@ void RecordWindowServerEventPumpResult(
+@@ -390,6 +393,15 @@ void RecordWindowServerEventPumpResult(
  
    weak_ptr_ = weak_factory_.GetWeakPtr();
  
@@ -2347,7 +2347,7 @@ index 017514ef0a23818c7d1748253cb9bc0e5df27716..2f73fbc59c16a23d078cb5a76d9ea877
    base::Thread::Options thread_options;
    thread_options.message_pump_type = base::MessagePumpType::NS_RUNLOOP;
    thread_options.thread_type = base::ThreadType::kBackground;
-@@ -398,6 +410,7 @@ void RecordWindowServerEventPumpResult(
+@@ -399,6 +411,7 @@ void RecordWindowServerEventPumpResult(
        FROM_HERE,
        base::BindOnce(&WindowServerEventPumpThread::PumpWindowServerEvents,
                       base::Unretained(this)));
@@ -2355,7 +2355,7 @@ index 017514ef0a23818c7d1748253cb9bc0e5df27716..2f73fbc59c16a23d078cb5a76d9ea877
  }
  
  // In a standard out-of-process GPU scenario,
-@@ -415,6 +428,7 @@ void RecordWindowServerEventPumpResult(
+@@ -416,6 +429,7 @@ void RecordWindowServerEventPumpResult(
  
    shutdown_ = true;
  
@@ -2363,7 +2363,7 @@ index 017514ef0a23818c7d1748253cb9bc0e5df27716..2f73fbc59c16a23d078cb5a76d9ea877
    // Send an empty message to wake up the thread and quit the while loop.
    // See WindowServerEventPumpThread::PumpWindowServerEvents() for details.
    CGSConnectionID connection_id = CGSMainConnectionID();
-@@ -438,10 +452,12 @@ void RecordWindowServerEventPumpResult(
+@@ -439,10 +453,12 @@ void RecordWindowServerEventPumpResult(
          << "CGSGetEventPort() in ~WindowServerEventPumpThread failed. Error: "
          << err;
    }
@@ -2376,7 +2376,7 @@ index 017514ef0a23818c7d1748253cb9bc0e5df27716..2f73fbc59c16a23d078cb5a76d9ea877
  void WindowServerEventPumpThread::PumpWindowServerEvents() {
    {
      TRACE_EVENT0("gpu",
-@@ -596,6 +612,7 @@ void RecordWindowServerEventPumpResult(
+@@ -602,6 +618,7 @@ void RecordWindowServerEventPumpResult(
      }
    }
  }
@@ -2415,7 +2415,7 @@ index 1f38d4a312b761a227b85e6098de13fa8252c8e6..99103d0539d405be8f2e2f092e620a68
    // Query the display's refresh rate. To get a float number such as 59.95Hz,
    // use 1.0/screen.minimumRefreshInterval instead of
 diff --git a/ui/gfx/BUILD.gn b/ui/gfx/BUILD.gn
-index 16c80ca0ad45b1d90dcde0a4581ebca3557470b7..c98ebb1090ca312104bb136a7b495d61a0378151 100644
+index 8577e8d91afb00196116be5a958b6ae951bd04d7..22044aebb11b40b608358e39e827b9db498cc116 100644
 --- a/ui/gfx/BUILD.gn
 +++ b/ui/gfx/BUILD.gn
 @@ -302,6 +302,8 @@ component("gfx") {
@@ -2466,10 +2466,10 @@ index 84060d2c442e2786e12d9837e0128bc4536d7d0b..933f2020ae89a02a39e21a7115b5f651
      // enough.
      return PlatformFontMac::SystemFontType::kGeneral;
 diff --git a/ui/views/BUILD.gn b/ui/views/BUILD.gn
-index c16d081ef147fe7965dd1efbea12ab978afd2a6f..0cf37e78edf089c62f063a7fdbf93b9f93d34dff 100644
+index c099be7ed39242b08d34df707c2f77e7c2d56780..9547a257eb55d80c0f8f5901cb320b71593379a6 100644
 --- a/ui/views/BUILD.gn
 +++ b/ui/views/BUILD.gn
-@@ -804,6 +804,8 @@ component("views") {
+@@ -801,6 +801,8 @@ component("views") {
        "IOSurface.framework",
        "QuartzCore.framework",
      ]
@@ -2478,7 +2478,7 @@ index c16d081ef147fe7965dd1efbea12ab978afd2a6f..0cf37e78edf089c62f063a7fdbf93b9f
    }
  
    if (is_win) {
-@@ -1218,6 +1220,8 @@ source_set("test_support") {
+@@ -1215,6 +1217,8 @@ source_set("test_support") {
      "//ui/base/mojom:ui_base_types",
    ]
  

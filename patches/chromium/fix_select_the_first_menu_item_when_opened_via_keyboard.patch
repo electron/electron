@@ -11,10 +11,10 @@ PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard
 covers the other views platforms.
 
 diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/menu_controller.cc
-index 347c004921a71a4fc8516472b50d9ac65ddcb825..69d9b4bba0830b4f6f61efefeb451fe72dcc44bf 100644
+index c7dcfb237e6520af7758e2406595d64f0310c7bc..7322eb99262c689cda9c62cb96ef2b5426f8e181 100644
 --- a/ui/views/controls/menu/menu_controller.cc
 +++ b/ui/views/controls/menu/menu_controller.cc
-@@ -1015,6 +1015,22 @@ void MenuController::Run(Widget* parent,
+@@ -1005,6 +1005,22 @@ void MenuController::Run(Widget* parent,
      SetSelection(root, SELECTION_OPEN_SUBMENU | SELECTION_UPDATE_IMMEDIATELY);
    }
  
@@ -37,7 +37,7 @@ index 347c004921a71a4fc8516472b50d9ac65ddcb825..69d9b4bba0830b4f6f61efefeb451fe7
    if (button_controller) {
      pressed_lock_ = button_controller->TakeLock(
          false, ui::LocatedEvent::FromIfValid(event));
-@@ -3401,18 +3417,15 @@ void MenuController::OpenMenuImpl(MenuItemView* item, bool show) {
+@@ -3391,18 +3407,15 @@ void MenuController::OpenMenuImpl(MenuItemView* item, bool show) {
        submenu_focus_manager_observations_.AddObservation(focus_manager);
      }
  

@@ -19,7 +19,7 @@ index 522bebe21044f86f23af006546757c0d4b285cdb..596e74cedcb1e96a932416140ca89a86
                                     excluded_margin);
  }
 diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
-index be70ff3f5b63d770491ff5fdc2d141b29b38924b..7f15ed836c392e2e7231d3fdc94a2f6efc99e107 100644
+index 97855f65cf89e4390880f4a858d05ed395aa8f56..44fe0f797c1333a65241822e1e97dee4f8c2caa6 100644
 --- a/ui/views/win/hwnd_message_handler.cc
 +++ b/ui/views/win/hwnd_message_handler.cc
 @@ -1210,8 +1210,11 @@ void HWNDMessageHandler::SetFullscreen(bool fullscreen,

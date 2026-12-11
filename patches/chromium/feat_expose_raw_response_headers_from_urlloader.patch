@@ -112,10 +112,10 @@ index 2551c74d161edc11e3d4e95c858c144a063ae80a..a3d1eb8d487a207a5a9c8cdc01ae01dd
    string mime_type;
  
 diff --git a/services/network/url_loader.cc b/services/network/url_loader.cc
-index 3fd6f5973f1857252c4c4e5f69265ddbc0ff2f0b..f11518f8c8e68a8b2cc2cddb0ecdacad7660b6c0 100644
+index 28c3d075403d6c1540670e6daa542ea43b2b625f..30ba3b3dee53c5e000399b80c021fac52610b6d8 100644
 --- a/services/network/url_loader.cc
 +++ b/services/network/url_loader.cc
-@@ -378,6 +378,9 @@ URLLoader::URLLoader(
+@@ -382,6 +382,9 @@ URLLoader::URLLoader(
                                    mojo::SimpleWatcher::ArmingPolicy::MANUAL,
                                    TaskRunner(request.priority)),
        per_factory_orb_state_(context.GetMutableOrbState()),
@@ -125,7 +125,7 @@ index 3fd6f5973f1857252c4c4e5f69265ddbc0ff2f0b..f11518f8c8e68a8b2cc2cddb0ecdacad
        devtools_request_id_(request.devtools_request_id),
        options_(PopulateOptions(options,
                                 factory_params_->is_orb_enabled,
-@@ -597,7 +600,7 @@ void URLLoader::SetUpUrlRequestCallbacks(
+@@ -601,7 +604,7 @@ void URLLoader::SetUpUrlRequestCallbacks(
          &URLLoader::IsSharedDictionaryReadAllowed, base::Unretained(this)));
    }
  
@@ -134,7 +134,7 @@ index 3fd6f5973f1857252c4c4e5f69265ddbc0ff2f0b..f11518f8c8e68a8b2cc2cddb0ecdacad
      url_request_->SetResponseHeadersCallback(base::BindRepeating(
          &URLLoader::SetRawResponseHeaders, base::Unretained(this)));
    }
-@@ -1212,6 +1215,19 @@ void URLLoader::OnResponseStarted(net::URLRequest* url_request, int net_error) {
+@@ -1222,6 +1225,19 @@ void URLLoader::OnResponseStarted(net::URLRequest* url_request, int net_error) {
    }
  
    response_ = BuildResponseHead();
@@ -155,10 +155,10 @@ index 3fd6f5973f1857252c4c4e5f69265ddbc0ff2f0b..f11518f8c8e68a8b2cc2cddb0ecdacad
  
    if (expected_response_headers_for_synthetic_response &&
 diff --git a/services/network/url_loader.h b/services/network/url_loader.h
-index 4d90dc8989da9a4d2986f1b8da8bf93c0820b2d8..f3331b4ec88abf854b7cb788c328b7d767b88a79 100644
+index fd66096f218c48ea33670c6206eacf5138059ee5..9803b206de45d8bb2b6724d46d3c25c210598789 100644
 --- a/services/network/url_loader.h
 +++ b/services/network/url_loader.h
-@@ -571,6 +571,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoader
+@@ -588,6 +588,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoader
    std::unique_ptr<ResourceScheduler::ScheduledResourceRequest>
        resource_scheduler_request_handle_;
  

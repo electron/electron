@@ -141,7 +141,7 @@ index f8414123b69a61aaad3a414b246ec3dec7f58995..b7fc55871006d02bec9a389dcbf843a3
  
    // Register the CGWindowID (used to identify this window for video capture)
 diff --git a/ui/views/widget/widget.cc b/ui/views/widget/widget.cc
-index 0f7298359837059873476c9d2c474bf7bf410edb..1747cd8488a2b6c97ed64550d143046a60360482 100644
+index 74dab68cc5a3958693f835b8e67e4bc6b0a25600..e669214aef84b40870bc6b2344251161f682ca5a 100644
 --- a/ui/views/widget/widget.cc
 +++ b/ui/views/widget/widget.cc
 @@ -298,6 +298,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
@@ -172,7 +172,7 @@ index 0f7298359837059873476c9d2c474bf7bf410edb..1747cd8488a2b6c97ed64550d143046a
  
    if (params.opacity == views::Widget::InitParams::WindowOpacity::kInferred &&
 diff --git a/ui/views/widget/widget.h b/ui/views/widget/widget.h
-index 46aace896f6fd28f8951c4e18576157fb562ba3b..6b706dcd0b3b6be6fef82e099d65274a1226d684 100644
+index c598c944cdc72dd08c37552c70280d92fb699421..81790b14db51dc8ea7cc32318e971be8be9558c5 100644
 --- a/ui/views/widget/widget.h
 +++ b/ui/views/widget/widget.h
 @@ -328,6 +328,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,

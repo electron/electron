@@ -73,10 +73,10 @@ index cba373664bec3a32abad6fe0396bd67b53b7e67f..13284f693f406cea171e450af7784a44
  
  #endif  // THIRD_PARTY_BLINK_PUBLIC_WEB_WEB_SCRIPT_EXECUTION_CALLBACK_H_
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index eb42ee6394c548af9d79d7a2c495413364cd3981..cec1c370e6b46242d4eb03a4bdc1a2791d5d64ed 100644
+index c8f29acde9f909d84985b1ce78c3964ab7be181e..7e4ff136d91101a17c747c302062312081557fbc 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
-@@ -3520,6 +3520,7 @@ void LocalFrame::RequestExecuteScript(
+@@ -3540,6 +3540,7 @@ void LocalFrame::RequestExecuteScript(
      mojom::blink::EvaluationTiming evaluation_timing,
      mojom::blink::LoadEventBlockingOption blocking_option,
      WebScriptExecutionCallback callback,
@@ -84,7 +84,7 @@ index eb42ee6394c548af9d79d7a2c495413364cd3981..cec1c370e6b46242d4eb03a4bdc1a279
      BackForwardCacheAware back_forward_cache_aware,
      mojom::blink::WantResultOption want_result_option,
      mojom::blink::PromiseResultOption promise_behavior,
-@@ -3579,7 +3580,8 @@ void LocalFrame::RequestExecuteScript(
+@@ -3599,7 +3600,8 @@ void LocalFrame::RequestExecuteScript(
    PausableScriptExecutor::CreateAndRun(
        script_state, std::move(script_sources), execute_script_policy,
        user_gesture, evaluation_timing, blocking_option, want_result_option,
@@ -95,10 +95,10 @@ index eb42ee6394c548af9d79d7a2c495413364cd3981..cec1c370e6b46242d4eb03a4bdc1a279
  
  void LocalFrame::SetEvictCachedSessionStorageOnFreezeOrUnload() {
 diff --git a/third_party/blink/renderer/core/frame/local_frame.h b/third_party/blink/renderer/core/frame/local_frame.h
-index d038e4fea18a6cfc9785fe324d781a0537a51661..4a603b0050debc463d4e7edcaff8372e72c9932f 100644
+index d127932c822c8e7383ad5e89a6757ff9deed9f61..aca427ee86c2efe2e2f4d6669df05e7608f14e14 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.h
 +++ b/third_party/blink/renderer/core/frame/local_frame.h
-@@ -880,6 +880,7 @@ class CORE_EXPORT LocalFrame final
+@@ -883,6 +883,7 @@ class CORE_EXPORT LocalFrame final
                              mojom::blink::EvaluationTiming,
                              mojom::blink::LoadEventBlockingOption,
                              WebScriptExecutionCallback,
@@ -319,10 +319,10 @@ index 4ed8807eadcbdef7c77cb06fa072f90e216b9d2d..d12223bb29774d75e78380887299e831
    const mojom::blink::UserActivationOption user_activation_option_;
    const mojom::blink::LoadEventBlockingOption blocking_option_;
 diff --git a/third_party/blink/renderer/core/frame/web_frame_test.cc b/third_party/blink/renderer/core/frame/web_frame_test.cc
-index 7d44df29be765803b52ba5da4db8175e17bae737..cb588c53a7134d200fa464fce5e0525c7140a4fd 100644
+index 7cea8ca3c8218f77f23f5f8fe0206c271f9d2bc4..02b4cdca1563c1544592e9f7ba69272eacc83cfa 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_test.cc
 +++ b/third_party/blink/renderer/core/frame/web_frame_test.cc
-@@ -332,6 +332,7 @@ void ExecuteScriptsInMainWorld(
+@@ -333,6 +333,7 @@ void ExecuteScriptsInMainWorld(
        DOMWrapperWorld::kMainWorldId, sources, user_gesture,
        mojom::blink::EvaluationTiming::kSynchronous,
        mojom::blink::LoadEventBlockingOption::kDoNotBlock, std::move(callback),
