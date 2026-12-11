@@ -1,4 +1,4 @@
-const { app, BrowserWindow, BrowserView } = require('electron');
+const { app, BrowserWindow, WebContentsView } = require('electron');
 
 const { expect } = require('../../../lib/vitest-cjs.cjs');
 
@@ -11,8 +11,8 @@ function createWindow() {
       nodeIntegration: true
     }
   });
-  const view = new BrowserView();
-  mainWindow.addBrowserView(view);
+  const view = new WebContentsView();
+  mainWindow.contentView.addChildView(view);
   view.webContents.destroy();
   view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
   const bounds = view.getBounds();

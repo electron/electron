@@ -8,7 +8,7 @@ bottlenecks, or optimization opportunities.
 
 The most comprehensive tool to debug individual renderer processes is the
 Chromium Developer Toolset. It is available for all renderer processes,
-including instances of `BrowserWindow`, `BrowserView`, and `WebView`. You
+including instances of `BrowserWindow`, `WebContentsView`, and `WebView`. You
 can open them programmatically by calling the `openDevTools()` API on the
 `webContents` of the instance:
 

@@ -120,7 +120,6 @@ class OffScreenWebContentsView;
 
 namespace api {
 
-class BaseWindow;
 class Debugger;
 class FrameSubscriber;
 class Session;
@@ -140,9 +139,6 @@ class WebContents final : public gin::Wrappable<WebContents>,
   enum class Type {
     kBackgroundPage,  // An extension background page.
     kBrowserWindow,   // Used by BrowserWindow.
-    kBrowserView,     // Used by the JS implementation of BrowserView for
-                      // backwards compatibility. Otherwise identical to
-                      // kBrowserWindow.
     kRemote,          // Thin wrap around an existing WebContents.
     kWebView,         // Used by <webview>.
     kOffScreen,       // Used for offscreen rendering
@@ -482,7 +478,6 @@ class WebContents final : public gin::Wrappable<WebContents>,
   }
   void SetOwnerWindow(content::WebContents* web_contents,
                       NativeWindow* owner_window);
-  void SetOwnerBaseWindow(std::optional<BaseWindow*> owner_window);
 
   // Returns the WebContents managed by this delegate.
   content::WebContents* GetWebContents() const;

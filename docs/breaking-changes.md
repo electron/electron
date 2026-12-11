@@ -16,6 +16,56 @@ This document uses the following convention to categorize breaking changes:
 
 ## Breaking API Changes (47.0)
 
+### Removed: `BrowserView`
+
+The `BrowserView` class, deprecated in Electron 30, has been removed. Use the
+[`WebContentsView`](./api/web-contents-view.md) class instead.
+
+The `BrowserView` related methods on [`BrowserWindow`](./api/browser-window.md)
+have also been removed:
+
+```js
+BrowserWindow.fromBrowserView(browserView)
+win.setBrowserView(browserView)
+win.getBrowserView()
+win.addBrowserView(browserView)
+win.removeBrowserView(browserView)
+win.setTopBrowserView(browserView)
+win.getBrowserViews()
+```
+
+`webContents.getType()` no longer returns `browserView`.
+
+```js
+// Removed
+const browserView = new BrowserView()
+win.addBrowserView(browserView)
+browserView.setBounds({ x: 0, y: 0, width: 400, height: 300 })
+
+// Replace with
+const view = new WebContentsView()
+win.contentView.addChildView(view)
+view.setBounds({ x: 0, y: 0, width: 400, height: 300 })
+win.on('closed', () => {
+  view.webContents?.close()
+})
+```
+
+Note these behavioral differences when migrating:
+
+* **Resource management:** Unlike `BrowserView`, closing the owning window does
+  not automatically close child `WebContentsView`s, and does not run their
+  `beforeunload` handlers. Close `view.webContents` yourself when the window
+  closes (pass `{ waitForBeforeUnload: true }` to `close()` if you need
+  `beforeunload` handlers to run). See
+  [`BaseWindow` resource management](./api/base-window.md#resource-management).
+* **Default background color:** `BrowserView` defaulted to a transparent
+  background, whereas `WebContentsView` defaults to opaque white. Call
+  `view.setBackgroundColor('#00000000')` if you need transparency.
+* **Auto-resizing:** `WebContentsView` has no equivalent to
+  `BrowserView.setAutoResize()`. Listen for the window's `resize` event and call
+  `view.setBounds()` instead.
+
 ### Removed: `level`, `message`, `line`, and `sourceId` arguments in `console-message` event on `WebContents`
 
 The positional arguments of the `console-message` event on `WebContents`,
@@ -1542,7 +1592,7 @@ If so, that logic will no longer be needed in Electron 30 as autoresizing behavi
 
 ### Deprecated: `BrowserView`
 
-The [`BrowserView`](./api/browser-view.md) class has been deprecated and
+The `BrowserView` class has been deprecated and
 replaced by the new [`WebContentsView`](./api/web-contents-view.md) class.
 
 `BrowserView` related methods in [`BrowserWindow`](./api/browser-window.md) have

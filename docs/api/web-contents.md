@@ -654,9 +654,6 @@ win.webContents.on('will-prevent-unload', (event) => {
 })
 ```
 
-> [!NOTE]
-> This will be emitted for `BrowserViews` but will _not_ be respected - this is because we have chosen not to tie the `BrowserView` lifecycle to its owning BrowserWindow should one exist per the [specification](https://developer.mozilla.org/en-US/docs/Web/API/Window/beforeunload_event).
-
 #### Event: 'render-process-gone'
 
 <!--
@@ -2131,10 +2128,10 @@ submitting a form with `<form target="_blank">`. See
 [`window.open()`](window-open.md) for more details and how to use this in
 conjunction with `did-create-window`.
 
-An example showing how to customize the process of new `BrowserWindow` creation to be `BrowserView` attached to main window instead:
+An example showing how to customize the process of new `BrowserWindow` creation to be a `WebContentsView` attached to main window instead:
 
 ```js
-const { BrowserView, BrowserWindow } = require('electron')
+const { BrowserWindow, WebContentsView } = require('electron')
 
 const mainWindow = new BrowserWindow()
 
@@ -2142,10 +2139,10 @@ mainWindow.webContents.setWindowOpenHandler((details) => {
   return {
     action: 'allow',
     createWindow: (options) => {
-      const browserView = new BrowserView(options)
-      mainWindow.addBrowserView(browserView)
-      browserView.setBounds({ x: 0, y: 0, width: 640, height: 480 })
-      return browserView.webContents
+      const view = new WebContentsView(options)
+      mainWindow.contentView.addChildView(view)
+      view.setBounds({ x: 0, y: 0, width: 640, height: 480 })
+      return view.webContents
     }
   }
 })
@@ -3627,7 +3624,7 @@ added:
 ```
 -->
 
-Returns `string` - the type of the webContent. Can be `backgroundPage`, `window`, `browserView`, `remote`, `webview` or `offscreen`.
+Returns `string` - the type of the webContent. Can be `backgroundPage`, `window`, `remote`, `webview` or `offscreen`.
 
 #### `contents.setImageAnimationPolicy(policy)`
 

@@ -4,7 +4,6 @@ import {
   BrowserWindow,
   BaseWindow,
   type BrowserWindowConstructorOptions,
-  BrowserView,
   dialog,
   ipcMain,
   type OnBeforeSendHeadersListenerDetails,
@@ -3590,16 +3589,15 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       }
     });
 
-    it('returns the correct window for a BrowserView webcontents', async () => {
+    it('returns the correct window for a WebContentsView webcontents', async () => {
       const w = new BrowserWindow({ show: false });
-      const bv = new BrowserView();
-      w.setBrowserView(bv);
+      const view = new WebContentsView();
+      w.contentView.addChildView(view);
       defer(() => {
-        w.removeBrowserView(bv);
-        bv.webContents.destroy();
+        view.webContents.destroy();
       });
-      await bv.webContents.loadURL('about:blank');
-      expect(BrowserWindow.fromWebContents(bv.webContents)!.id).toBe(w.id);
+      await view.webContents.loadURL('about:blank');
+      expect(BrowserWindow.fromWebContents(view.webContents)!.id).toBe(w.id);
     });
 
     it('returns the correct window for a WebView webcontents', async () => {
@@ -3632,45 +3630,6 @@ describe('BrowserWindow module', { retry: 0 }, () => {
     it('does not crash for frameless window', () => {
       const w = new BrowserWindow({ show: false, frame: false });
       w.webContents.openDevTools();
-    });
-  });
-
-  describe('BrowserWindow.fromBrowserView(browserView)', () => {
-    afterEach(closeAllWindows);
-
-    it('returns the window with the BrowserView', () => {
-      const w = new BrowserWindow({ show: false });
-      const bv = new BrowserView();
-      w.setBrowserView(bv);
-      defer(() => {
-        w.removeBrowserView(bv);
-        bv.webContents.destroy();
-      });
-      expect(BrowserWindow.fromBrowserView(bv)!.id).toBe(w.id);
-    });
-
-    it('returns the window when there are multiple BrowserViews', () => {
-      const w = new BrowserWindow({ show: false });
-      const bv1 = new BrowserView();
-      w.addBrowserView(bv1);
-      const bv2 = new BrowserView();
-      w.addBrowserView(bv2);
-      defer(() => {
-        w.removeBrowserView(bv1);
-        w.removeBrowserView(bv2);
-        bv1.webContents.destroy();
-        bv2.webContents.destroy();
-      });
-      expect(BrowserWindow.fromBrowserView(bv1)!.id).toBe(w.id);
-      expect(BrowserWindow.fromBrowserView(bv2)!.id).toBe(w.id);
-    });
-
-    it('returns undefined if not attached', () => {
-      const bv = new BrowserView();
-      defer(() => {
-        bv.webContents.destroy();
-      });
-      expect(BrowserWindow.fromBrowserView(bv), 'BrowserWindow associated with bv').toBeNull();
     });
   });
 
