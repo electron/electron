@@ -2960,12 +2960,15 @@ describe('chromium features', () => {
       }));
 
       await w.loadURL(`file://${fixturesPath}/pages/blank.html`);
-      const childCreated = once(app, 'browser-window-created') as Promise<[any, BrowserWindow]>;
-      w.webContents.executeJavaScript(
+      const childLoaded = new Promise<BrowserWindow>((resolve) => {
+        app.once('browser-window-created', (_event, child) => {
+          child.webContents.once('did-finish-load', () => resolve(child));
+        });
+      });
+      await w.webContents.executeJavaScript(
         `window.open(${JSON.stringify(`file://${fixturesPath}/pages/blank.html`)}); void 0;`
       );
-      const [, child] = await childCreated;
-      await once(child.webContents, 'did-finish-load');
+      const child = await childLoaded;
 
       const data = await child.webContents.executeJavaScript(`
         const worker = new Worker('../workers/worker_node.js');
@@ -3007,12 +3010,15 @@ describe('chromium features', () => {
       `);
       expect(parentData).toBe('undefined undefined undefined undefined');
 
-      const childCreated = once(app, 'browser-window-created') as Promise<[any, BrowserWindow]>;
-      w.webContents.executeJavaScript(
+      const childLoaded = new Promise<BrowserWindow>((resolve) => {
+        app.once('browser-window-created', (_event, child) => {
+          child.webContents.once('did-finish-load', () => resolve(child));
+        });
+      });
+      await w.webContents.executeJavaScript(
         `window.open(${JSON.stringify(`file://${fixturesPath}/pages/blank.html`)}); void 0;`
       );
-      const [, child] = await childCreated;
-      await once(child.webContents, 'did-finish-load');
+      const child = await childLoaded;
 
       // Child's workers should have node integration.
       const childData = await child.webContents.executeJavaScript(`
@@ -3161,11 +3167,13 @@ describe('chromium features', () => {
 
           const loadPromise = once(w.webContents, 'did-finish-load');
 
-          w.webContents.executeJavaScript(`
+          w.webContents
+            .executeJavaScript(`
             const form = document.querySelector('form')
             form.action = '${serverUrl}';
             form.submit();
-          `);
+          `)
+            .catch(() => {});
 
           await loadPromise;
 
@@ -3185,7 +3193,7 @@ describe('chromium features', () => {
 
           const windowCreatedPromise = once(app, 'browser-window-created') as Promise<[any, BrowserWindow]>;
 
-          w.webContents.executeJavaScript(`
+          await w.webContents.executeJavaScript(`
             const form = document.querySelector('form')
             form.action = '${serverUrl}';
             form.target = '_blank';
@@ -4110,14 +4118,15 @@ describe('chromium features', () => {
         await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
 
         const loadIframe = async (allow: string) => {
-          w.webContents.executeJavaScript(`(() => {
+          const frameLoaded = once(w.webContents, 'did-frame-finish-load');
+          await w.webContents.executeJavaScript(`(() => {
             for (const f of document.querySelectorAll('iframe')) f.remove();
             const iframe = document.createElement('iframe');
             iframe.src = ${JSON.stringify(iframeUrl)};
             iframe.allow = ${JSON.stringify(allow)};
             document.body.appendChild(iframe);
           })()`);
-          const [, , frameProcessId, frameRoutingId] = await once(w.webContents, 'did-frame-finish-load');
+          const [, , frameProcessId, frameRoutingId] = await frameLoaded;
           return webFrameMain.fromId(frameProcessId, frameRoutingId)!;
         };
 
@@ -4533,7 +4542,7 @@ describe('chromium features', () => {
         expect(w.webContents.navigationHistory.length()).toBe(1);
 
         const waitCommit = once(w.webContents, 'navigation-entry-committed');
-        w.webContents.executeJavaScript('window.history.pushState({}, "")');
+        await w.webContents.executeJavaScript('window.history.pushState({}, "")');
         await waitCommit;
         // Initial page + pushed state.
         expect(w.webContents.navigationHistory.length()).toBe(2);
@@ -4543,15 +4552,15 @@ describe('chromium features', () => {
     describe('window.history.back', () => {
       it('should not allow sandboxed iframe to modify main frame state', async () => {
         const w = new BrowserWindow({ show: false });
-        w.loadURL('data:text/html,<iframe sandbox="allow-scripts"></iframe>');
         await Promise.all([
+          w.loadURL('data:text/html,<iframe sandbox="allow-scripts"></iframe>'),
           once(w.webContents, 'navigation-entry-committed'),
           once(w.webContents, 'did-frame-navigate'),
           once(w.webContents, 'did-navigate')
         ]);
 
-        w.webContents.executeJavaScript('window.history.pushState(1, "")');
         await Promise.all([
+          w.webContents.executeJavaScript('window.history.pushState(1, "")'),
           once(w.webContents, 'navigation-entry-committed'),
           once(w.webContents, 'did-navigate-in-page')
         ]);

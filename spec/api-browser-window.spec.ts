@@ -666,12 +666,14 @@ describe('BrowserWindow module', { retry: 0 }, () => {
             resolve(details);
           });
         });
-        w.webContents.executeJavaScript(`
+        w.webContents
+          .executeJavaScript(`
           form = document.createElement('form')
           document.body.appendChild(form)
           form.method = 'POST'
           form.submit()
-        `);
+        `)
+          .catch(() => {});
         const details = await requestDetails;
         expect(details.requestHeaders['Content-Type']).toBe('application/x-www-form-urlencoded');
       });
@@ -682,7 +684,8 @@ describe('BrowserWindow module', { retry: 0 }, () => {
             resolve(details);
           });
         });
-        w.webContents.executeJavaScript(`
+        w.webContents
+          .executeJavaScript(`
           form = document.createElement('form')
           document.body.appendChild(form)
           form.method = 'POST'
@@ -692,7 +695,8 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           file.name = 'file'
           form.appendChild(file)
           form.submit()
-        `);
+        `)
+          .catch(() => {});
         const details = await requestDetails;
         expect(
           details.requestHeaders['Content-Type'].startsWith('multipart/form-data; boundary=----WebKitFormBoundary')
@@ -829,42 +833,42 @@ describe('BrowserWindow module', { retry: 0 }, () => {
 
         it('is triggered when navigating from file: to http:', async () => {
           await w.loadFile(path.join(fixtures, 'api', 'blank.html'));
-          w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
-          const navigatedTo = await new Promise((resolve) => {
+          const navigatedTo = new Promise((resolve) => {
             w.webContents.once('will-navigate', (e, url) => {
               e.preventDefault();
               resolve(url);
             });
           });
-          expect(navigatedTo).toBe(url + '/');
+          await w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
+          expect(await navigatedTo).toBe(url + '/');
           expect(w.webContents.getURL()).toMatch(/^file:/);
         });
 
         it('is triggered when navigating from about:blank to http:', async () => {
           await w.loadURL('about:blank');
-          w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
-          const navigatedTo = await new Promise((resolve) => {
+          const navigatedTo = new Promise((resolve) => {
             w.webContents.once('will-navigate', (e, url) => {
               e.preventDefault();
               resolve(url);
             });
           });
-          expect(navigatedTo).toBe(url + '/');
+          await w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
+          expect(await navigatedTo).toBe(url + '/');
           expect(w.webContents.getURL()).toBe('about:blank');
         });
 
         it('is triggered when a cross-origin iframe navigates _top', async () => {
-          w.loadURL(
+          await w.loadURL(
             `data:text/html,<iframe src="http://127.0.0.1:${(server.address() as AddressInfo).port}/navigate-top"></iframe>`
           );
-          await emittedUntil(w.webContents, 'did-frame-finish-load', (e: any, isMainFrame: boolean) => !isMainFrame);
           let initiator: WebFrameMain | null | undefined;
           w.webContents.on('will-navigate', (e) => {
             initiator = e.initiator;
           });
           const subframe = w.webContents.mainFrame.frames[0];
-          subframe.executeJavaScript('document.getElementsByTagName("a")[0].click()', true);
-          await once(w.webContents, 'did-navigate');
+          const didNavigate = once(w.webContents, 'did-navigate');
+          subframe.executeJavaScript('document.getElementsByTagName("a")[0].click()', true).catch(() => {});
+          await didNavigate;
           expect(initiator).not.toBeUndefined();
           expect(initiator).toBe(subframe);
         });
@@ -883,7 +887,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           // shouldn't emit for browser-initiated request via loadURL
           expect(hasEmittedWillNavigate).toBe(false);
 
-          w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
+          await w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
           const navigatedTo = await willNavigatePromise;
           expect(navigatedTo).toBe(url + '/');
           expect(w.webContents.getURL()).toBe('chrome://gpu/');
@@ -987,27 +991,27 @@ describe('BrowserWindow module', { retry: 0 }, () => {
 
         it('is triggered when navigating from file: to http:', async () => {
           await w.loadFile(path.join(fixtures, 'api', 'blank.html'));
-          w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
-          const navigatedTo = await new Promise((resolve) => {
+          const navigatedTo = new Promise((resolve) => {
             w.webContents.once('will-frame-navigate', (e) => {
               e.preventDefault();
               resolve(e.url);
             });
           });
-          expect(navigatedTo).toBe(url + '/');
+          await w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
+          expect(await navigatedTo).toBe(url + '/');
           expect(w.webContents.getURL()).toMatch(/^file:/);
         });
 
         it('is triggered when navigating from about:blank to http:', async () => {
           await w.loadURL('about:blank');
-          w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
-          const navigatedTo = await new Promise((resolve) => {
+          const navigatedTo = new Promise((resolve) => {
             w.webContents.once('will-frame-navigate', (e) => {
               e.preventDefault();
               resolve(e.url);
             });
           });
-          expect(navigatedTo).toBe(url + '/');
+          await w.webContents.executeJavaScript(`location.href = ${JSON.stringify(url)}`);
+          expect(await navigatedTo).toBe(url + '/');
           expect(w.webContents.getURL()).toBe('about:blank');
         });
 
@@ -1278,7 +1282,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
             'did-frame-navigate',
             (_event: Electron.Event, _url: string, _code: number, _status: string, isMainFrame: boolean) => !isMainFrame
           );
-          iframe.executeJavaScript(`location.href = 'http://localhost:${port}/navigated'`);
+          iframe.executeJavaScript(`location.href = 'http://localhost:${port}/navigated'`).catch(() => {});
           const [, , , , , processId, routingId] = await navigated;
           const navigatedIframe = webFrameMain.fromId(processId, routingId);
           expect(navigatedIframe).toBe(iframe);
@@ -5939,11 +5943,12 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       };
       w.webContents.once('destroyed', destroyListener);
 
-      w.webContents.executeJavaScript('installBeforeUnload(2)', true);
+      const installed = once(w.webContents, 'console-message');
+      await w.webContents.executeJavaScript('installBeforeUnload(2)', true);
       // The renderer needs to report the status of beforeunload handler
       // back to main process, so wait for next console message, which means
       // the SuddenTerminationStatus message have been flushed.
-      await once(w.webContents, 'console-message');
+      await installed;
       w.close();
       await once(w.webContents, '-before-unload-fired');
       w.close();
@@ -5963,11 +5968,12 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       };
       w.webContents.once('did-start-navigation', navigationListener);
 
-      w.webContents.executeJavaScript('installBeforeUnload(2)', true);
+      const installed = once(w.webContents, 'console-message');
+      await w.webContents.executeJavaScript('installBeforeUnload(2)', true);
       // The renderer needs to report the status of beforeunload handler
       // back to main process, so wait for next console message, which means
       // the SuddenTerminationStatus message have been flushed.
-      await once(w.webContents, 'console-message');
+      await installed;
       w.reload();
       // Chromium does not emit '-before-unload-fired' on WebContents for
       // navigations, so we have to use other ways to know if beforeunload
@@ -5989,17 +5995,18 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       };
       w.webContents.once('did-start-navigation', navigationListener);
 
-      w.webContents.executeJavaScript('installBeforeUnload(2)', true);
+      const installed = once(w.webContents, 'console-message');
+      await w.webContents.executeJavaScript('installBeforeUnload(2)', true);
       // The renderer needs to report the status of beforeunload handler
       // back to main process, so wait for next console message, which means
       // the SuddenTerminationStatus message have been flushed.
-      await once(w.webContents, 'console-message');
-      w.loadURL('about:blank');
+      await installed;
+      w.loadURL('about:blank').catch(() => {});
       // Chromium does not emit '-before-unload-fired' on WebContents for
       // navigations, so we have to use other ways to know if beforeunload
       // is fired.
       await emittedUntil(w.webContents, 'console-message', isBeforeUnload);
-      w.loadURL('about:blank');
+      w.loadURL('about:blank').catch(() => {});
       await emittedUntil(w.webContents, 'console-message', isBeforeUnload);
 
       w.webContents.removeListener('did-start-navigation', navigationListener);
@@ -7128,46 +7135,48 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         const w = new BrowserWindow({ show: false });
 
         const didStartLoading = once(w.webContents, 'did-start-loading');
-        w.webContents.loadURL(serverUrl);
+        const loaded = w.webContents.loadURL(serverUrl);
         await didStartLoading;
 
         expect(w.webContents.isLoadingMainFrame(), 'isLoadingMainFrame').toBe(true);
+        await loaded;
       });
 
       it('is false when only a subframe is loading', async () => {
         const w = new BrowserWindow({ show: false });
 
         const didStopLoading = once(w.webContents, 'did-stop-loading');
-        w.webContents.loadURL(serverUrl);
-        await didStopLoading;
+        await Promise.all([w.webContents.loadURL(serverUrl), didStopLoading]);
 
         expect(w.webContents.isLoadingMainFrame(), 'isLoadingMainFrame').toBe(false);
 
         const didStartLoading = once(w.webContents, 'did-start-loading');
-        w.webContents.executeJavaScript(`
+        const appended = w.webContents.executeJavaScript(`
           var iframe = document.createElement('iframe')
           iframe.src = '${serverUrl}/page2'
           document.body.appendChild(iframe)
+          null
         `);
         await didStartLoading;
 
         expect(w.webContents.isLoadingMainFrame(), 'isLoadingMainFrame').toBe(false);
+        await appended;
       });
 
       it('is true when navigating to pages from the same origin', async () => {
         const w = new BrowserWindow({ show: false });
 
         const didStopLoading = once(w.webContents, 'did-stop-loading');
-        w.webContents.loadURL(serverUrl);
-        await didStopLoading;
+        await Promise.all([w.webContents.loadURL(serverUrl), didStopLoading]);
 
         expect(w.webContents.isLoadingMainFrame(), 'isLoadingMainFrame').toBe(false);
 
         const didStartLoading = once(w.webContents, 'did-start-loading');
-        w.webContents.loadURL(`${serverUrl}/page2`);
+        const loaded = w.webContents.loadURL(`${serverUrl}/page2`);
         await didStartLoading;
 
         expect(w.webContents.isLoadingMainFrame(), 'isLoadingMainFrame').toBe(true);
+        await loaded;
       });
     });
 
