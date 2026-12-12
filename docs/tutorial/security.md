@@ -286,13 +286,13 @@ const { URL } = require('node:url')
 session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
   const parsedUrl = new URL(webContents.getURL())
 
-  if (permission === 'notifications') {
-    // Approves the permissions request
-    callback(true)
-  }
+    const isTrustedOrigin = parsedUrl.protocol === 'https:' && parsedUrl.hostname === 'example.com'
 
-  // Verify URL
-  if (parsedUrl.protocol !== 'https:' || parsedUrl.host !== 'example.com') {
+    if (isTrustedOrigin && permission === 'notifications') {
+        // Approves the permissions request
+        return callback(true)
+    }
+
     // Denies the permissions request
     return callback(false)
   }
