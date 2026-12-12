@@ -106,7 +106,7 @@ index be83c9634176224a98eb1d93a84766722a106c13..321d66a4b85c0f8657edd98890bcdd0e
    bool is_visible_on_all_workspaces_ = false;
    gfx::Rect window_bounds_before_fullscreen_;
 diff --git a/ui/views/cocoa/native_widget_mac_ns_window_host.mm b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
-index f8414123b69a61aaad3a414b246ec3dec7f58995..b7fc55871006d02bec9a389dcbf843a3bcf32006 100644
+index f4821bb7fdad9eb01809890932d1c013e7ec85d1..85278778cd845adc42fd4053dacf71a59f266211 100644
 --- a/ui/views/cocoa/native_widget_mac_ns_window_host.mm
 +++ b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
 @@ -490,6 +490,7 @@ void HandleAccelerator(const ui::Accelerator& accelerator,

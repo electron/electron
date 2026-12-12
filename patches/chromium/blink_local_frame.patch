@@ -49,10 +49,10 @@ index 2aace2a2eeb0efdcab5371634ab430f9d95c27d4..fc71ac27a21b32a6b1765f42a541e255
    // its owning reference back to our owning LocalFrame.
    client_->Detached(type);
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index 2d4aefd9a7f7fc775b8f610a6ae43da4442c4263..c8f29acde9f909d84985b1ce78c3964ab7be181e 100644
+index 72eb463ad5f4b38213c7d573e4d8792831580bd1..a5308ea2afaf588859aee4b64fe295b5e9bbbe00 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
-@@ -927,10 +927,6 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
+@@ -928,10 +928,6 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
    }
    DCHECK(!view_ || !view_->IsAttached());
  
@@ -63,7 +63,7 @@ index 2d4aefd9a7f7fc775b8f610a6ae43da4442c4263..c8f29acde9f909d84985b1ce78c3964a
    if (!Client()) {
      return false;
    }
-@@ -1005,6 +1001,11 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
+@@ -1006,6 +1002,11 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {
    DCHECK(!view_->IsAttached());
    Client()->WillBeDetached();
  
