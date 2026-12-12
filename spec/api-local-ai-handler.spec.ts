@@ -40,6 +40,10 @@ async function waitForMessage(aiHandler: Electron.UtilityProcess, messageType: s
 
   await listenForMessage(aiHandler, messageType, () => {
     promise = fn();
+    // Mark the promise handled immediately so a rejection arriving while an
+    // intermediate step (e.g. `once(aiHandler, 'exit')`) is awaited does not
+    // trip `unhandledRejection` before `expect(promise).rejects` attaches.
+    promise.catch(() => {});
   });
 
   return { promise: promise! };
@@ -1118,8 +1122,6 @@ ifdescribe(features.isPromptAPIEnabled())('localAIHandler module', () => {
       const message = await listenForMessage(aiHandler, 'append-aborted', async () => {
         await w.webContents.executeJavaScript('window._model.destroy()');
       });
-
-      await w.webContents.executeJavaScript('window._model.destroy()');
 
       await appendRejected;
       expect(message).not.toBeNull();

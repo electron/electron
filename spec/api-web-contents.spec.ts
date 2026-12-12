@@ -1483,11 +1483,11 @@ describe('webContents module', { retry: 0 }, () => {
         oscillator.start()
       `);
       let p = once(w.webContents, 'audio-state-changed');
-      w.webContents.executeJavaScript('context.resume()');
+      await w.webContents.executeJavaScript('context.resume()');
       await p;
       expect(w.webContents.isCurrentlyAudible()).toBe(true);
       p = once(w.webContents, 'audio-state-changed');
-      w.webContents.executeJavaScript('oscillator.stop()');
+      await w.webContents.executeJavaScript('oscillator.stop()');
       await p;
       expect(w.webContents.isCurrentlyAudible()).toBe(false);
     });
@@ -6181,11 +6181,12 @@ describe('webContents module', { retry: 0 }, () => {
     it('emits when the renderer process sends an asynchronous message', async () => {
       const w = new BrowserWindow({ show: true, webPreferences: { nodeIntegration: true, contextIsolation: false } });
       await w.webContents.loadURL('about:blank');
-      w.webContents.executeJavaScript(`
+      const received = once(w.webContents, 'ipc-message');
+      await w.webContents.executeJavaScript(`
         require('electron').ipcRenderer.send('message', 'Hello World!')
       `);
 
-      const [, channel, message] = await once(w.webContents, 'ipc-message');
+      const [, channel, message] = await received;
       expect(channel).toBe('message');
       expect(message).toBe('Hello World!');
     });
