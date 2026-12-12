@@ -865,10 +865,9 @@ describe('app module', () => {
   describe('BrowserWindow events', () => {
     let w: BrowserWindow = null as any;
 
-    afterEach(() => {
-      closeWindow(w).then(() => {
-        w = null as any;
-      });
+    afterEach(async () => {
+      await closeWindow(w);
+      w = null as any;
     });
 
     it('should emit browser-window-focus event when window is focused', async () => {
@@ -1671,11 +1670,10 @@ describe('app module', () => {
       });
     });
 
-    afterEach(() =>
-      closeWindow(w).then(() => {
-        w = null as any;
-      })
-    );
+    afterEach(async () => {
+      await closeWindow(w);
+      w = null as any;
+    });
 
     afterAll(() => session.fromPartition('empty-certificate').setCertificateVerifyProc(null));
 
