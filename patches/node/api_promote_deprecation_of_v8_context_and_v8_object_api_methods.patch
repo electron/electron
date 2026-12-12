@@ -72,7 +72,7 @@ index 5f04e7085f4246b673f8ea629d03cc8b02e93f2a..60d61aef3f8db2e1d43096de580c5127
  
  inline Environment* Environment::GetCurrent(
 diff --git a/src/env.cc b/src/env.cc
-index 1e60e62acff0bf310ff6b9b721c2f5df803af751..a7165f244fbbeb5be9c920f5a48d91869b6d12fc 100644
+index 90bab56a47cb2067ae0614dbf6e6f85317bb24b4..736bd7de816f6535589d65907fc0710d88d628a5 100644
 --- a/src/env.cc
 +++ b/src/env.cc
 @@ -707,13 +707,16 @@ void TrackingTraceStateObserver::UpdateTraceCategoryState() {
