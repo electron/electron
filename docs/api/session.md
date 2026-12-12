@@ -1001,7 +1001,9 @@ changes:
 
 * `options` Object (optional)
   * `origin` string (optional) - Should follow `window.location.origin`’s representation
-    `scheme://host:port`.
+    `scheme://host:port`. Storage keyed by origin is cleared in both first-party
+    and third-party contexts, including cross-site iframes. An empty or invalid
+    origin rejects the promise.
   * `storages` string[] (optional) - The types of storages to clear, can be
     `cookies`, `filesystem`, `indexdb`, `localstorage`,
     `shadercache`, `serviceworkers`, `cachestorage`. If not

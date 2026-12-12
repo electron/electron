@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -54,6 +55,7 @@
 #include "net/base/load_flags.h"
 #include "net/base/network_anonymization_key.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+#include "net/cookies/cookie_partition_key_collection.h"
 #include "net/http/http_auth_handler_factory.h"
 #include "net/http/http_auth_preferences.h"
 #include "net/http/http_cache.h"
@@ -63,6 +65,7 @@
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/request_destination.h"
 #include "services/network/public/mojom/clear_data_filter.mojom.h"
+#include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "shell/browser/api/electron_api_app.h"
 #include "shell/browser/api/electron_api_cookies.h"
 #include "shell/browser/api/electron_api_data_pipe_holder.h"
@@ -109,6 +112,7 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "url/origin.h"
 #include "v8/include/cppgc/allocation.h"
+#include "v8/include/v8-exception.h"
 #include "v8/include/v8-traced-handle.h"
 
 #if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
@@ -151,7 +155,7 @@ constexpr net::NetworkTrafficAnnotationTag kPreconnectTrafficAnnotation =
         })");
 
 struct ClearStorageDataOptions {
-  blink::StorageKey storage_key;
+  std::optional<url::Origin> origin;
   uint32_t storage_types = StoragePartition::REMOVE_DATA_MASK_ALL;
 };
 
@@ -419,9 +423,13 @@ struct Converter<ClearStorageDataOptions> {
     gin_helper::Dictionary options;
     if (!ConvertFromV8(isolate, val, &options))
       return false;
-    if (GURL storage_origin; options.Get("origin", &storage_origin))
-      out->storage_key = blink::StorageKey::CreateFirstParty(
-          url::Origin::Create(storage_origin));
+    v8::Local<v8::Value> origin;
+    if (options.Get("origin", &origin) && !origin->IsUndefined()) {
+      GURL storage_origin;
+      if (origin->IsString())
+        ConvertFromV8(isolate, origin, &storage_origin);
+      out->origin = url::Origin::Create(storage_origin);
+    }
     std::vector<std::string> types;
     if (options.Get("storages", &types))
       out->storage_types = GetStorageMask(types);
@@ -772,7 +780,18 @@ v8::Local<v8::Promise> Session::ClearStorageData(gin::Arguments* args) {
   v8::Local<v8::Promise> handle = promise.GetHandle();
 
   ClearStorageDataOptions options;
-  args->GetNext(&options);
+  {
+    v8::TryCatch try_catch(isolate);
+    args->GetNext(&options);
+    if (try_catch.HasCaught()) {
+      try_catch.ReThrow();
+      return handle;
+    }
+  }
+  if (options.origin && options.origin->opaque()) {
+    promise.RejectWithErrorMessage("Invalid origin");
+    return handle;
+  }
 
   if (options.storage_types & StoragePartition::REMOVE_DATA_MASK_COOKIES) {
     // Reset media device id salt when cookies are cleared.
@@ -780,11 +799,32 @@ v8::Local<v8::Promise> Session::ClearStorageData(gin::Arguments* args) {
     MediaDeviceIDSalt::Reset(browser_context()->prefs());
   }
 
-  browser_context()->GetDefaultStoragePartition()->ClearData(
-      options.storage_types, options.storage_key, base::Time(),
-      base::Time::Max(),
-      base::BindOnce(gin_helper::Promise<void>::ResolvePromise,
-                     std::move(promise)));
+  auto* partition = browser_context()->GetDefaultStoragePartition();
+  auto done = base::BindOnce(gin_helper::Promise<void>::ResolvePromise,
+                             std::move(promise));
+  if (options.origin) {
+    const auto& origin = *options.origin;
+    auto filter = BrowsingDataFilterBuilder::Create(
+        BrowsingDataFilterBuilder::Mode::kDelete,
+        BrowsingDataFilterBuilder::OriginMatchingMode::kOriginInAllContexts);
+    filter->AddOrigin(origin);
+
+    // Cookies have their own filter and retain the existing partition scope.
+    auto cookie_filter = network::mojom::CookieDeletionFilter::New();
+    if (!origin.host().empty())
+      cookie_filter->host_name = origin.host();
+    cookie_filter->cookie_partition_key_collection =
+        net::CookiePartitionKeyCollection(
+            blink::StorageKey::CreateFirstParty(origin).ToCookiePartitionKey());
+    partition->ClearData(options.storage_types, filter.get(),
+                         StoragePartition::StorageKeyPolicyMatcherFunction(),
+                         std::move(cookie_filter),
+                         /*perform_storage_cleanup=*/false, base::Time(),
+                         base::Time::Max(), std::move(done));
+  } else {
+    partition->ClearData(options.storage_types, blink::StorageKey(),
+                         base::Time(), base::Time::Max(), std::move(done));
+  }
   return handle;
 }
 

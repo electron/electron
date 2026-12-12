@@ -571,6 +571,58 @@ describe('session module', { retry: 0 }, () => {
         // trying until it is.
       }
     });
+    it('clears localStorage for an origin in both top-level and cross-site frames', async () => {
+      const server = http.createServer((req, res) => {
+        res.setHeader('Content-Type', 'text/html');
+        res.end(req.url === '/embed' ? `<iframe src="${embeddedOrigin}"></iframe>` : '');
+      });
+      defer(() => {
+        server.close();
+      });
+      const { url: topOrigin } = await listen(server);
+      const embeddedOrigin = topOrigin.replace('127.0.0.1', 'localhost');
+      const ses = session.fromPartition('clear-storage-data-cross-site');
+      const w = new BrowserWindow({ show: false, webPreferences: { session: ses } });
+
+      await w.loadURL(embeddedOrigin);
+      await w.webContents.executeJavaScript("localStorage.setItem('key', 'first-party')");
+      await w.loadURL(topOrigin + '/embed');
+      const [frame] = w.webContents.mainFrame.frames;
+      expect(frame.origin).toBe(embeddedOrigin);
+      const readStorage = "localStorage.getItem('key')";
+      expect(await frame.executeJavaScript(readStorage)).toBeNull();
+      await frame.executeJavaScript("localStorage.setItem('key', 'third-party')");
+      expect(await frame.executeJavaScript(readStorage)).toBe('third-party');
+      await w.webContents.executeJavaScript("localStorage.setItem('key', 'top-level')");
+
+      await ses.clearStorageData({ origin: embeddedOrigin, storages: ['localstorage'] });
+      await waitUntil(async () => (await frame.executeJavaScript(readStorage)) === null);
+      expect(await w.webContents.executeJavaScript(readStorage)).toBe('top-level');
+
+      await w.loadURL(embeddedOrigin);
+      await waitUntil(async () => (await w.webContents.executeJavaScript(readStorage)) === null);
+    });
+
+    it('rejects invalid origins without clearing localStorage', async () => {
+      const ses = session.fromPartition('clear-storage-data-invalid-origin');
+      const w = new BrowserWindow({ show: false, webPreferences: { session: ses } });
+      await w.loadFile(path.join(fixtures, 'api', 'localstorage.html'));
+      const readStorage = 'localStorage.length';
+      expect(await w.webContents.executeJavaScript(readStorage)).toBeGreaterThan(0);
+
+      for (const origin of ['', 'invalid', 'data:text/plain,opaque']) {
+        await expect(ses.clearStorageData({ origin, storages: ['localstorage'] })).rejects.toThrow('Invalid origin');
+      }
+      expect(() =>
+        ses.clearStorageData({
+          get origin(): string {
+            throw new Error('origin getter failed');
+          },
+          storages: ['localstorage']
+        })
+      ).toThrow('origin getter failed');
+      expect(await w.webContents.executeJavaScript(readStorage)).toBeGreaterThan(0);
+    });
   });
 
   describe('shared dictionary APIs', () => {
