@@ -2960,12 +2960,15 @@ describe('chromium features', () => {
       }));
 
       await w.loadURL(`file://${fixturesPath}/pages/blank.html`);
-      const childCreated = once(app, 'browser-window-created') as Promise<[any, BrowserWindow]>;
-      w.webContents.executeJavaScript(
+      const childLoaded = new Promise<BrowserWindow>((resolve) => {
+        app.once('browser-window-created', (_event, child) => {
+          child.webContents.once('did-finish-load', () => resolve(child));
+        });
+      });
+      await w.webContents.executeJavaScript(
         `window.open(${JSON.stringify(`file://${fixturesPath}/pages/blank.html`)}); void 0;`
       );
-      const [, child] = await childCreated;
-      await once(child.webContents, 'did-finish-load');
+      const child = await childLoaded;
 
       const data = await child.webContents.executeJavaScript(`
         const worker = new Worker('../workers/worker_node.js');
@@ -3007,12 +3010,15 @@ describe('chromium features', () => {
       `);
       expect(parentData).toBe('undefined undefined undefined undefined');
 
-      const childCreated = once(app, 'browser-window-created') as Promise<[any, BrowserWindow]>;
-      w.webContents.executeJavaScript(
+      const childLoaded = new Promise<BrowserWindow>((resolve) => {
+        app.once('browser-window-created', (_event, child) => {
+          child.webContents.once('did-finish-load', () => resolve(child));
+        });
+      });
+      await w.webContents.executeJavaScript(
         `window.open(${JSON.stringify(`file://${fixturesPath}/pages/blank.html`)}); void 0;`
       );
-      const [, child] = await childCreated;
-      await once(child.webContents, 'did-finish-load');
+      const child = await childLoaded;
 
       // Child's workers should have node integration.
       const childData = await child.webContents.executeJavaScript(`
@@ -3161,11 +3167,13 @@ describe('chromium features', () => {
 
           const loadPromise = once(w.webContents, 'did-finish-load');
 
-          w.webContents.executeJavaScript(`
+          w.webContents
+            .executeJavaScript(`
             const form = document.querySelector('form')
             form.action = '${serverUrl}';
             form.submit();
-          `);
+          `)
+            .catch(() => {});
 
           await loadPromise;
 
@@ -3185,7 +3193,7 @@ describe('chromium features', () => {
 
           const windowCreatedPromise = once(app, 'browser-window-created') as Promise<[any, BrowserWindow]>;
 
-          w.webContents.executeJavaScript(`
+          await w.webContents.executeJavaScript(`
             const form = document.querySelector('form')
             form.action = '${serverUrl}';
             form.target = '_blank';
@@ -3202,6 +3210,13 @@ describe('chromium features', () => {
   });
 
   describe('window.open', () => {
+    const waitForPopupLoad = () =>
+      new Promise<WebContents>((resolve) => {
+        app.once('browser-window-created', (_event, win) => {
+          win.webContents.once('did-finish-load', () => resolve(win.webContents));
+        });
+      });
+
     for (const show of [true, false]) {
       it(`shows the child regardless of parent visibility when parent {show=${show}}`, async () => {
         const w = new BrowserWindow({ show });
@@ -3226,11 +3241,12 @@ describe('chromium features', () => {
 
     it('is always resizable', async () => {
       const w = new BrowserWindow({ show: false });
-      w.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
-      w.webContents.executeJavaScript(`
+      await w.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
+      const created = once(app, 'browser-window-created') as Promise<[any, BrowserWindow]>;
+      await w.webContents.executeJavaScript(`
         { b = window.open('about:blank', '', 'resizable=no,show=no'); null }
       `);
-      const [, popup] = (await once(app, 'browser-window-created')) as [any, BrowserWindow];
+      const [, popup] = await created;
       expect(popup.isResizable()).toBe(true);
     });
 
@@ -3262,22 +3278,24 @@ describe('chromium features', () => {
       // NB. webSecurity is disabled because native window.open() is not
       // allowed to load devtools:// URLs.
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, webSecurity: false } });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript(`
+      await w.loadURL('about:blank');
+      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
+      await w.webContents.executeJavaScript(`
         { b = window.open('devtools://devtools/bundled/inspector.html', '', 'nodeIntegration=no,show=no'); null }
       `);
-      const [, contents] = (await once(app, 'web-contents-created')) as [any, WebContents];
+      const [, contents] = await created;
       const typeofProcessGlobal = await contents.executeJavaScript('typeof process');
       expect(typeofProcessGlobal).toBe('undefined');
     });
 
     it('can disable node integration when it is enabled on the parent window', async () => {
       const w = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true } });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript(`
+      await w.loadURL('about:blank');
+      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
+      await w.webContents.executeJavaScript(`
         { b = window.open('about:blank', '', 'nodeIntegration=no,show=no'); null }
       `);
-      const [, contents] = (await once(app, 'web-contents-created')) as [any, WebContents];
+      const [, contents] = await created;
       const typeofProcessGlobal = await contents.executeJavaScript('typeof process');
       expect(typeofProcessGlobal).toBe('undefined');
     });
@@ -3287,21 +3305,26 @@ describe('chromium features', () => {
       'disables JavaScript when it is disabled on the parent window',
       async () => {
         const w = new BrowserWindow({ show: true, webPreferences: { nodeIntegration: true } });
-        w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
+        await w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
         const windowUrl = url.format({
           pathname: `${fixturesPath}/pages/window-no-javascript.html`,
           protocol: 'file',
           slashes: true
         });
-        w.webContents.executeJavaScript(`
+        const created = new Promise<WebContents>((resolve) => {
+          app.once('web-contents-created', (_event, contents) => {
+            contents.once('did-finish-load', () => resolve(contents));
+          });
+        });
+        await w.webContents.executeJavaScript(`
         { b = window.open(${JSON.stringify(windowUrl)}, '', 'javascript=no,show=no'); null }
       `);
-        const [, contents] = (await once(app, 'web-contents-created')) as [any, WebContents];
-        await once(contents, 'did-finish-load');
+        const contents = await created;
         // Click link on page
+        const popupCreated = once(app, 'browser-window-created') as Promise<[any, BrowserWindow]>;
         contents.sendInputEvent({ type: 'mouseDown', clickCount: 1, x: 1, y: 1 });
         contents.sendInputEvent({ type: 'mouseUp', clickCount: 1, x: 1, y: 1 });
-        const [, window] = (await once(app, 'browser-window-created')) as [any, BrowserWindow];
+        const [, window] = await popupCreated;
         const preferences = window.webContents.getLastWebPreferences();
         expect(preferences!.javascript).toBe(false);
       }
@@ -3315,67 +3338,70 @@ describe('chromium features', () => {
         targetURL = `file://${fixturesPath}/pages/base-page.html`;
       }
       const w = new BrowserWindow({ show: false });
-      w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
-      w.webContents.executeJavaScript(`{ b = window.open(${JSON.stringify(targetURL)}); null }`);
-      const [, window] = (await once(app, 'browser-window-created')) as [any, BrowserWindow];
-      await once(window.webContents, 'did-finish-load');
+      await w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
+      const loaded = waitForPopupLoad();
+      await w.webContents.executeJavaScript(`{ b = window.open(${JSON.stringify(targetURL)}); null }`);
+      await loaded;
       expect(await w.webContents.executeJavaScript('b.location.href')).toBe(targetURL);
     });
 
     it('defines a window.location setter', async () => {
       const w = new BrowserWindow({ show: false });
-      w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
-      w.webContents.executeJavaScript('{ b = window.open("about:blank"); null }');
-      const [, { webContents }] = (await once(app, 'browser-window-created')) as [any, BrowserWindow];
-      await once(webContents, 'did-finish-load');
+      await w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
+      const loaded = waitForPopupLoad();
+      await w.webContents.executeJavaScript('{ b = window.open("about:blank"); null }');
+      const webContents = await loaded;
       // When it loads, redirect
-      w.webContents.executeJavaScript(
+      const redirected = once(webContents, 'did-finish-load');
+      await w.webContents.executeJavaScript(
         `{ b.location = ${JSON.stringify(`file://${fixturesPath}/pages/base-page.html`)}; null }`
       );
-      await once(webContents, 'did-finish-load');
+      await redirected;
     });
 
     it('defines a window.location.href setter', async () => {
       const w = new BrowserWindow({ show: false });
-      w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
-      w.webContents.executeJavaScript('{ b = window.open("about:blank"); null }');
-      const [, { webContents }] = (await once(app, 'browser-window-created')) as [any, BrowserWindow];
-      await once(webContents, 'did-finish-load');
+      await w.webContents.loadFile(path.resolve(import.meta.dirname, 'fixtures', 'blank.html'));
+      const loaded = waitForPopupLoad();
+      await w.webContents.executeJavaScript('{ b = window.open("about:blank"); null }');
+      const webContents = await loaded;
       // When it loads, redirect
-      w.webContents.executeJavaScript(
+      const redirected = once(webContents, 'did-finish-load');
+      await w.webContents.executeJavaScript(
         `{ b.location.href = ${JSON.stringify(`file://${fixturesPath}/pages/base-page.html`)}; null }`
       );
-      await once(webContents, 'did-finish-load');
+      await redirected;
     });
 
     it('open a blank page when no URL is specified', async () => {
       const w = new BrowserWindow({ show: false });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript('{ b = window.open(); null }');
-      const [, { webContents }] = (await once(app, 'browser-window-created')) as [any, BrowserWindow];
-      await once(webContents, 'did-finish-load');
+      await w.loadURL('about:blank');
+      const loaded = waitForPopupLoad();
+      await w.webContents.executeJavaScript('{ b = window.open(); null }');
+      await loaded;
       expect(await w.webContents.executeJavaScript('b.location.href')).toBe('about:blank');
     });
 
     it('open a blank page when an empty URL is specified', async () => {
       const w = new BrowserWindow({ show: false });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript("{ b = window.open(''); null }");
-      const [, { webContents }] = (await once(app, 'browser-window-created')) as [any, BrowserWindow];
-      await once(webContents, 'did-finish-load');
+      await w.loadURL('about:blank');
+      const loaded = waitForPopupLoad();
+      await w.webContents.executeJavaScript("{ b = window.open(''); null }");
+      await loaded;
       expect(await w.webContents.executeJavaScript('b.location.href')).toBe('about:blank');
     });
 
     it('does not throw an exception when the frameName is a built-in object property', async () => {
       const w = new BrowserWindow({ show: false });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript("{ b = window.open('', '__proto__'); null }");
-      const frameName = await new Promise((resolve) => {
+      await w.loadURL('about:blank');
+      const frameNamePromise = new Promise((resolve) => {
         w.webContents.setWindowOpenHandler((details) => {
           setImmediate(() => resolve(details.frameName));
           return { action: 'allow' };
         });
       });
+      await w.webContents.executeJavaScript("{ b = window.open('', '__proto__'); null }");
+      const frameName = await frameNamePromise;
       expect(frameName).toBe('__proto__');
     });
 
@@ -3482,10 +3508,14 @@ describe('chromium features', () => {
           }
         }
       }));
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript('window.child = window.open(); child.opener = null');
-      const [, { webContents }] = await once(app, 'browser-window-created');
-      const [{ message }] = await once(webContents, 'console-message');
+      await w.loadURL('about:blank');
+      const messagePromise = new Promise<string>((resolve) => {
+        app.once('browser-window-created', (_event, win) => {
+          win.webContents.once('console-message', ({ message }) => resolve(message));
+        });
+      });
+      await w.webContents.executeJavaScript('window.child = window.open(); child.opener = null');
+      const message = await messagePromise;
       expect(message).toBe(
         '{"require":"function","module":"object","exports":"object","process":"object","Buffer":"undefined"}'
       );
@@ -4088,14 +4118,15 @@ describe('chromium features', () => {
         await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
 
         const loadIframe = async (allow: string) => {
-          w.webContents.executeJavaScript(`(() => {
+          const frameLoaded = once(w.webContents, 'did-frame-finish-load');
+          await w.webContents.executeJavaScript(`(() => {
             for (const f of document.querySelectorAll('iframe')) f.remove();
             const iframe = document.createElement('iframe');
             iframe.src = ${JSON.stringify(iframeUrl)};
             iframe.allow = ${JSON.stringify(allow)};
             document.body.appendChild(iframe);
           })()`);
-          const [, , frameProcessId, frameRoutingId] = await once(w.webContents, 'did-frame-finish-load');
+          const [, , frameProcessId, frameRoutingId] = await frameLoaded;
           return webFrameMain.fromId(frameProcessId, frameRoutingId)!;
         };
 
@@ -4511,7 +4542,7 @@ describe('chromium features', () => {
         expect(w.webContents.navigationHistory.length()).toBe(1);
 
         const waitCommit = once(w.webContents, 'navigation-entry-committed');
-        w.webContents.executeJavaScript('window.history.pushState({}, "")');
+        await w.webContents.executeJavaScript('window.history.pushState({}, "")');
         await waitCommit;
         // Initial page + pushed state.
         expect(w.webContents.navigationHistory.length()).toBe(2);
@@ -4521,15 +4552,15 @@ describe('chromium features', () => {
     describe('window.history.back', () => {
       it('should not allow sandboxed iframe to modify main frame state', async () => {
         const w = new BrowserWindow({ show: false });
-        w.loadURL('data:text/html,<iframe sandbox="allow-scripts"></iframe>');
         await Promise.all([
+          w.loadURL('data:text/html,<iframe sandbox="allow-scripts"></iframe>'),
           once(w.webContents, 'navigation-entry-committed'),
           once(w.webContents, 'did-frame-navigate'),
           once(w.webContents, 'did-navigate')
         ]);
 
-        w.webContents.executeJavaScript('window.history.pushState(1, "")');
         await Promise.all([
+          w.webContents.executeJavaScript('window.history.pushState(1, "")'),
           once(w.webContents, 'navigation-entry-committed'),
           once(w.webContents, 'did-navigate-in-page')
         ]);
@@ -4765,9 +4796,10 @@ describe('chromium features', () => {
         });
       });
       const w = new BrowserWindow({ show: false });
-      w.loadURL('about:blank');
-      w.webContents.executeJavaScript(`
+      await w.loadURL('about:blank');
+      await w.webContents.executeJavaScript(`
         new WebSocket('ws://127.0.0.1:${port}');
+        null;
       `);
       expect(await finished).toContain('Electron');
     });
@@ -4847,20 +4879,22 @@ describe('chromium features', () => {
 
       it('shows a message box', async () => {
         const w = new BrowserWindow({ show: false });
-        w.loadURL('about:blank');
+        await w.loadURL('about:blank');
         const p = once(w.webContents, '-run-dialog');
-        w.webContents.executeJavaScript('alert("hello")', true);
-        const [info] = await p;
+        const resultPromise = w.webContents.executeJavaScript('alert("hello")', true);
+        const [info, cb] = await p;
         expect(info.frame).toBe(w.webContents.mainFrame);
         expect(info.messageText).toBe('hello');
         expect(info.dialogType).toBe('alert');
+        cb(true, '');
+        await resultPromise;
       });
 
       it('does not crash if a webContents is destroyed while an alert is showing', async () => {
         const w = new BrowserWindow({ show: false });
-        w.loadURL('about:blank');
+        await w.loadURL('about:blank');
         const p = once(w.webContents, '-run-dialog');
-        w.webContents.executeJavaScript('alert("hello")', true);
+        w.webContents.executeJavaScript('alert("hello")', true).catch(() => {});
         await p;
         w.webContents.close();
       });
@@ -6685,7 +6719,7 @@ describe('external protocol permission attribution', () => {
     });
     // The trusted main frame navigates itself to an untrusted URL that
     // redirects to the external protocol; the requester is still that frame.
-    w.webContents.executeJavaScript(`location.href = ${JSON.stringify(untrustedUrl + '/slow-redirect')}; true`);
+    await w.webContents.executeJavaScript(`location.href = ${JSON.stringify(untrustedUrl + '/slow-redirect')}; true`);
     const details = await request;
     expect(details.externalURL).toBe('magnet:attribution-test');
     expect(details.requestingUrl).toBe(`${trustedUrl}/blank`);

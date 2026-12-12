@@ -2266,14 +2266,15 @@ describe('session module', { retry: 0 }, () => {
       };
 
       await w.loadFile(path.join(fixtures, 'api', 'blank.html'));
-      w.webContents.executeJavaScript(`
+      const frameLoaded = once(w.webContents, 'did-frame-finish-load');
+      await w.webContents.executeJavaScript(`
         var iframe = document.createElement('iframe');
         iframe.src = '${loadUrl}';
         iframe.allow = 'clipboard-read';
         document.body.appendChild(iframe);
         null;
       `);
-      const [, , frameProcessId, frameRoutingId] = await once(w.webContents, 'did-frame-finish-load');
+      const [, , frameProcessId, frameRoutingId] = await frameLoaded;
       const state = await readClipboardPermission(webFrameMain.fromId(frameProcessId, frameRoutingId));
       expect(state).toBe('granted');
       expect(handlerDetails!.requestingUrl).toBe(loadUrl);
@@ -2311,14 +2312,15 @@ describe('session module', { retry: 0 }, () => {
 
       try {
         await w.loadFile(path.join(fixtures, 'api', 'blank.html'));
-        w.webContents.executeJavaScript(`
+        const frameLoaded = once(w.webContents, 'did-frame-finish-load');
+        await w.webContents.executeJavaScript(`
           var iframe = document.createElement('iframe');
           iframe.src = '${iframeUrl}';
           iframe.allow = 'camera; microphone';
           document.body.appendChild(iframe);
           null;
         `);
-        const [, , frameProcessId, frameRoutingId] = await once(w.webContents, 'did-frame-finish-load');
+        const [, , frameProcessId, frameRoutingId] = await frameLoaded;
         const frame = webFrameMain.fromId(frameProcessId, frameRoutingId)!;
         await frame.executeJavaScript(
           'navigator.mediaDevices.enumerateDevices().then(() => {}).catch(() => {});',
@@ -2363,14 +2365,15 @@ describe('session module', { retry: 0 }, () => {
 
         try {
           await w.loadFile(path.join(fixtures, 'api', 'blank.html'));
-          w.webContents.executeJavaScript(`
+          const frameLoaded = once(w.webContents, 'did-frame-finish-load');
+          await w.webContents.executeJavaScript(`
             var iframe = document.createElement('iframe');
             iframe.src = '${iframeUrl}';
             iframe.allow = '${permission}';
             document.body.appendChild(iframe);
             null;
           `);
-          const [, , frameProcessId, frameRoutingId] = await once(w.webContents, 'did-frame-finish-load');
+          const [, , frameProcessId, frameRoutingId] = await frameLoaded;
           const frame = webFrameMain.fromId(frameProcessId, frameRoutingId)!;
           await frame.executeJavaScript(`${api}.then(() => {}).catch(() => {});`, true);
 

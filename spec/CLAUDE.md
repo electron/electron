@@ -1,5 +1,21 @@
 # Writing specs
 
+## Unhandled rejections and async listeners
+
+- Vitest fails the run on any unhandled promise rejection in the main process.
+  Always `await` promises returned by `executeJavaScript()`, `loadURL()` /
+  `loadFile()` (when inside an `async` helper), `remotely()`, and `once()`.
+- When a test intentionally aborts, closes, or crashes a window or remote app
+  while a call such as `executeJavaScript()` or `remotely()` is in flight,
+  either assert on the rejection (`await expect(p).rejects.toThrow(...)`) or
+  explicitly attach `.catch(() => {})` before triggering teardown. If asserting
+  later with `expect(promise).rejects`, attach the expectation before awaiting
+  the action that causes the rejection.
+- Never pass an `async` callback to an EventEmitter `.on()` / `.once()` or
+  `setTimeout()`. A rejection or failed `expect()` inside it is not awaited by
+  the emitter and becomes an unhandled rejection; `await once(emitter, event)`
+  in the test body instead.
+
 ## Child processes and stdio
 
 - Never call `expect()` inside a stream or event listener (`'data'`, `'message'`,

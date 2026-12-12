@@ -283,7 +283,10 @@ describe('setDisplayMediaRequestHandler', () => {
       pending = { request, callback };
     });
     const iframe = await addIframe(w);
-    iframe.executeJavaScript('navigator.mediaDevices.getDisplayMedia({ video: true }).catch(() => {}); true', true);
+    await iframe.executeJavaScript(
+      'navigator.mediaDevices.getDisplayMedia({ video: true }).catch(() => {}); true',
+      true
+    );
     await waitUntil(() => !!pending);
     expect(pending!.request.frame).toBe(iframe);
     await w.webContents.executeJavaScript("document.querySelector('iframe').remove()");

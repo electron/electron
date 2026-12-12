@@ -44,7 +44,9 @@ describe('webContents.setWindowOpenHandler', () => {
           assert.fail('did-create-window should not be called with an overridden window.open');
         });
 
-        browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true");
+        browserWindow.webContents
+          .executeJavaScript("window.open('about:blank', '', 'show=no') && true")
+          .catch(() => {});
 
         browserWindow.webContents.setWindowOpenHandler(() => {
           throw error;
@@ -63,7 +65,7 @@ describe('webContents.setWindowOpenHandler', () => {
         assert.fail('did-create-window should not be called with an overridden window.open');
       });
 
-      browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true");
+      await browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true");
 
       await bad;
     });
@@ -80,7 +82,7 @@ describe('webContents.setWindowOpenHandler', () => {
         assert.fail('did-create-window should not be called with an overridden window.open');
       });
 
-      browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true");
+      await browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true");
 
       await denied;
     });
@@ -214,16 +216,16 @@ describe('webContents.setWindowOpenHandler', () => {
       const testFrameName = 'test-frame-name';
       const testFeatures = 'top=10&left=10&something-unknown&show=no';
       const testUrl = 'app://does-not-exist/';
-      const details = await new Promise<Electron.HandlerDetails>((resolve) => {
+      const detailsPromise = new Promise<Electron.HandlerDetails>((resolve) => {
         browserWindow.webContents.setWindowOpenHandler((details) => {
           setTimeout(() => resolve(details));
           return { action: 'deny' };
         });
-
-        browserWindow.webContents.executeJavaScript(
-          `window.open('${testUrl}', '${testFrameName}', '${testFeatures}') && true`
-        );
       });
+      await browserWindow.webContents.executeJavaScript(
+        `window.open('${testUrl}', '${testFrameName}', '${testFeatures}') && true`
+      );
+      const details = await detailsPromise;
       const { url, frameName, features, disposition, referrer } = details;
       expect(url).toBe(testUrl);
       expect(frameName).toBe(testFrameName);
@@ -236,21 +238,21 @@ describe('webContents.setWindowOpenHandler', () => {
     });
 
     it('includes post body', async () => {
-      const details = await new Promise<Electron.HandlerDetails>((resolve) => {
+      const detailsPromise = new Promise<Electron.HandlerDetails>((resolve) => {
         browserWindow.webContents.setWindowOpenHandler((details) => {
           setTimeout(() => resolve(details));
           return { action: 'deny' };
         });
-
-        browserWindow.webContents.loadURL(
-          `data:text/html,${encodeURIComponent(`
+      });
+      await browserWindow.webContents.loadURL(
+        `data:text/html,${encodeURIComponent(`
           <form action="http://example.com" target="_blank" method="POST" id="form">
             <input name="key" value="value"></input>
           </form>
           <script>form.submit()</script>
         `)}`
-        );
-      });
+      );
+      const details = await detailsPromise;
       const { url, frameName, features, disposition, referrer, postBody } = details;
       expect(url).toBe('http://example.com/');
       expect(frameName).toBe('');
@@ -274,11 +276,9 @@ describe('webContents.setWindowOpenHandler', () => {
     it('does fire window creation events if an override returns action: allow', async () => {
       browserWindow.webContents.setWindowOpenHandler(() => ({ action: 'allow' }));
 
-      setImmediate(() => {
-        browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true");
-      });
-
-      await once(browserWindow.webContents, 'did-create-window');
+      const didCreateWindow = once(browserWindow.webContents, 'did-create-window');
+      await browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true");
+      await didCreateWindow;
     });
 
     it('reuses an existing window when window.open is called with the same frame name', async () => {
@@ -329,7 +329,7 @@ describe('webContents.setWindowOpenHandler', () => {
       const didCreateWindow = once(browserWindow.webContents, 'did-create-window') as Promise<
         [BrowserWindow, Electron.DidCreateWindowDetails]
       >;
-      browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true");
+      await browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true");
       const [childWindow] = await didCreateWindow;
 
       await childWindow.webContents.executeJavaScript("document.write('hello')");
@@ -386,7 +386,7 @@ describe('webContents.setWindowOpenHandler', () => {
 
     it('does not hang parent window when denying window.open', async () => {
       browserWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      browserWindow.webContents.executeJavaScript("window.open('https://127.0.0.1')");
+      await browserWindow.webContents.executeJavaScript("window.open('https://127.0.0.1')");
       expect(await browserWindow.webContents.executeJavaScript('42')).toBe(42);
     });
 
@@ -396,7 +396,7 @@ describe('webContents.setWindowOpenHandler', () => {
       const didCreateWindow = once(browserWindow.webContents, 'did-create-window') as Promise<
         [BrowserWindow, Electron.DidCreateWindowDetails]
       >;
-      browserWindow.webContents.executeJavaScript(
+      await browserWindow.webContents.executeJavaScript(
         "window.open('about:blank', '', 'show=no,width=400,icon=/tmp/does-not-exist.png') && true"
       );
       const [, details] = await didCreateWindow;
@@ -416,7 +416,7 @@ describe('webContents.setWindowOpenHandler', () => {
       const didCreateWindow = once(browserWindow.webContents, 'did-create-window') as Promise<
         [BrowserWindow, Electron.DidCreateWindowDetails]
       >;
-      browserWindow.webContents.executeJavaScript(
+      await browserWindow.webContents.executeJavaScript(
         "window.open('about:blank', '', 'show=no,icon=/tmp/attacker.png') && true"
       );
       const [, details] = await didCreateWindow;
@@ -436,7 +436,7 @@ describe('webContents.setWindowOpenHandler', () => {
 
       const didCreateWindow = once(browserWindow.webContents, 'did-create-window');
       const url = `file://${nodePath.join('fixtures', 'pages', 'content.html')}`;
-      browserWindow.webContents.executeJavaScript(`window.open('${JSON.stringify(url)}') && true`);
+      await browserWindow.webContents.executeJavaScript(`window.open('${JSON.stringify(url)}') && true`);
       const [childWindow] = await didCreateWindow;
       expect(childWindow.webContents.isOffscreen(), 'Child window should be offscreen').toBe(true);
     });
@@ -454,7 +454,7 @@ describe('webContents.setWindowOpenHandler', () => {
 
       const didCreateWindow = once(obw.webContents, 'did-create-window');
       const url = `file://${nodePath.join('fixtures', 'pages', 'content.html')}`;
-      obw.webContents.executeJavaScript(`window.open('${JSON.stringify(url)}') && true`);
+      await obw.webContents.executeJavaScript(`window.open('${JSON.stringify(url)}') && true`);
       const [childWindow] = await didCreateWindow;
       expect(childWindow.webContents.isOffscreen(), 'Child window should not be offscreen').toBe(false);
     });
@@ -479,7 +479,7 @@ describe('webContents.setWindowOpenHandler', () => {
 
       const didCreateWindow = once(obw.webContents, 'did-create-window');
       const url = `file://${nodePath.join('fixtures', 'pages', 'content.html')}`;
-      obw.webContents.executeJavaScript(`window.open('${JSON.stringify(url)}') && true`);
+      await obw.webContents.executeJavaScript(`window.open('${JSON.stringify(url)}') && true`);
       const [childWindow] = await didCreateWindow;
       expect(childWindow.webContents.isOffscreen(), 'Child window should be offscreen').toBe(true);
     });
@@ -490,7 +490,7 @@ describe('webContents.setWindowOpenHandler', () => {
       async () => {
         browserWindow.webContents.setWindowOpenHandler(() => ({ action: 'allow' }));
         const didCreateWindow = once(browserWindow.webContents, 'did-create-window');
-        browserWindow.webContents.executeJavaScript("window.open('about:blank') && true");
+        await browserWindow.webContents.executeJavaScript("window.open('about:blank') && true");
         const [childWindow] = await didCreateWindow;
         const display = screen.getPrimaryDisplay();
         childWindow.setBounds(display.bounds);
@@ -573,7 +573,7 @@ describe('webContents.setWindowOpenHandler', () => {
         };
       });
 
-      browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true");
+      browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true").catch(() => {});
 
       await uncaughtExceptionEmitted;
     });
@@ -581,7 +581,7 @@ describe('webContents.setWindowOpenHandler', () => {
     it('spawns browser window when createWindow is provided', async () => {
       const browserWindowTitle = 'Child browser window';
 
-      const childWindow = await new Promise<Electron.BrowserWindow>((resolve) => {
+      const childWindowPromise = new Promise<Electron.BrowserWindow>((resolve) => {
         browserWindow.webContents.setWindowOpenHandler(() => {
           return {
             action: 'allow',
@@ -592,9 +592,9 @@ describe('webContents.setWindowOpenHandler', () => {
             }
           };
         });
-
-        browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true");
       });
+      await browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true");
+      const childWindow = await childWindowPromise;
 
       expect(childWindow.title).toBe(browserWindowTitle);
     });
@@ -626,7 +626,7 @@ describe('webContents.setWindowOpenHandler', () => {
     });
 
     it('spawns browser window with overridden options', async () => {
-      const childWindow = await new Promise<Electron.BrowserWindow>((resolve) => {
+      const childWindowPromise = new Promise<Electron.BrowserWindow>((resolve) => {
         browserWindow.webContents.setWindowOpenHandler(() => {
           return {
             action: 'allow',
@@ -643,9 +643,9 @@ describe('webContents.setWindowOpenHandler', () => {
             }
           };
         });
-
-        browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true");
       });
+      await browserWindow.webContents.executeJavaScript("window.open('about:blank', '', 'show=no') && true");
+      const childWindow = await childWindowPromise;
 
       const size = childWindow.getSize();
       expect(size[0]).toBe(640);
@@ -653,42 +653,41 @@ describe('webContents.setWindowOpenHandler', () => {
     });
 
     it('spawns browser window with access to opener property', async () => {
-      const childWindow = await new Promise<Electron.BrowserWindow>((resolve) => {
+      const childReady = new Promise<Electron.BrowserWindow>((resolve) => {
         browserWindow.webContents.setWindowOpenHandler(() => {
           return {
             action: 'allow',
             createWindow: (options) => {
               const childWindow = new BrowserWindow(options);
-              resolve(childWindow);
+              childWindow.once('ready-to-show', () => resolve(childWindow));
               return childWindow.webContents;
             }
           };
         });
-
-        browserWindow.webContents.executeJavaScript(`window.open('${url}/child', '', 'show=no') && true`);
       });
+      await browserWindow.webContents.executeJavaScript(`window.open('${url}/child', '', 'show=no') && true`);
+      const childWindow = await childReady;
 
-      await once(childWindow.webContents, 'ready-to-show');
       const childWindowOpenerTitle = await childWindow.webContents.executeJavaScript('window.opener.document.title');
       expect(childWindowOpenerTitle).toBe(browserWindow.title);
     });
 
     it('spawns browser window without access to opener property because of noopener attribute ', async () => {
-      const childWindow = await new Promise<Electron.BrowserWindow>((resolve) => {
+      const childReady = new Promise<Electron.BrowserWindow>((resolve) => {
         browserWindow.webContents.setWindowOpenHandler(() => {
           return {
             action: 'allow',
             createWindow: (options) => {
               const childWindow = new BrowserWindow(options);
-              resolve(childWindow);
+              childWindow.once('ready-to-show', () => resolve(childWindow));
               return childWindow.webContents;
             }
           };
         });
-        browserWindow.webContents.executeJavaScript(`window.open('${url}/child', '', 'noopener,show=no') && true`);
       });
+      await browserWindow.webContents.executeJavaScript(`window.open('${url}/child', '', 'noopener,show=no') && true`);
+      const childWindow = await childReady;
 
-      await once(childWindow.webContents, 'ready-to-show');
       await expect(childWindow.webContents.executeJavaScript('window.opener.document.title')).rejects.toThrow(
         'Script failed to execute, this normally means an error was thrown. Check the renderer console for the error.'
       );
