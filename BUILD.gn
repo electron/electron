@@ -684,6 +684,7 @@ source_set("electron_lib") {
     "//components/tracing:tracing_metrics",
     "//components/upload_list",
     "//components/user_prefs",
+    "//components/viz/common",
     "//components/viz/host",
     "//components/viz/service",
     "//components/webrtc",
