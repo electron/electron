@@ -38,14 +38,13 @@ Change-Id: Ib64cec52c4f32de2b803b3cf252b365af886ccdc
 Electron adaptation notes (45-x-y): The prepared M156 rebase (and the M157 rebase 8756911) carry unresolved conflict markers inside their gpu/command_buffer/service/raster_decoder_unittest.cc hunk, so that test file could not be taken from them. skia/ext/rgba_to_yuva.cc and skia/ext/rgba_to_yuva_unittest.cc merged cleanly and are byte-identical to the main CL (8725593). For raster_decoder_unittest.cc the hunk from the original main CL was applied instead: its include/helper hunks applied cleanly, and the two new tests RasterDecoderOOPTest.CopySharedImageOddSizeMultiplanar and CopySharedImageOddSizeMultiplanarClearWhenSourceUnavailable were appended before the namespace close; the neighbouring main-only test MakeCurrentAndDestroyWithGrContextTypeNone that appeared as context in that hunk was not added (it is not part of this change and does not exist on this branch). Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8755140, https://chromium-review.googlesource.com/c/chromium/src/+/8756172, https://chromium-review.googlesource.com/c/chromium/src/+/8756911.
 
 diff --git a/gpu/command_buffer/service/raster_decoder_unittest.cc b/gpu/command_buffer/service/raster_decoder_unittest.cc
-index db07f74f30ba22f8b2a00012b89ba76fd1951a91..44456607c40e7d6271cb0cdb4c4edb0cd9bc72e3 100644
+index 64c5431ee71c950e05df1592a926655e8932b8c4..37341054901ff064e15523fe9d090e4609b1772b 100644
 --- a/gpu/command_buffer/service/raster_decoder_unittest.cc
 +++ b/gpu/command_buffer/service/raster_decoder_unittest.cc
-@@ -4,10 +4,14 @@
+@@ -6,10 +6,13 @@
  
- #include "gpu/command_buffer/service/raster_decoder.h"
- 
-+#include <array>
+ #include <algorithm>
+ #include <array>
 +#include <cstddef>
 +#include <cstdint>
  #include <limits>
@@ -56,7 +55,7 @@ index db07f74f30ba22f8b2a00012b89ba76fd1951a91..44456607c40e7d6271cb0cdb4c4edb0c
  
  #include "base/command_line.h"
  #include "base/compiler_specific.h"
-@@ -31,6 +35,14 @@
+@@ -33,6 +36,14 @@
  #include "gpu/config/gpu_preferences.h"
  #include "testing/gtest/include/gtest/gtest.h"
  #include "third_party/skia/include/core/SkBitmap.h"
@@ -68,10 +67,10 @@ index db07f74f30ba22f8b2a00012b89ba76fd1951a91..44456607c40e7d6271cb0cdb4c4edb0c
 +#include "third_party/skia/include/gpu/ganesh/gl/GrGLBackendSurface.h"
 +#include "third_party/skia/include/gpu/ganesh/gl/GrGLTypes.h"
 +#include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
+ #include "ui/gl/gl_context_stub.h"
  #include "ui/gl/gl_mock.h"
  #include "ui/gl/gl_surface_stub.h"
- #include "ui/gl/init/gl_factory.h"
-@@ -276,7 +288,9 @@ class RasterDecoderOOPTest : public testing::Test, DecoderClient {
+@@ -279,7 +290,9 @@ class RasterDecoderOOPTest : public testing::Test, DecoderClient {
                               bool cleared) {
      gpu::Mailbox mailbox = gpu::Mailbox::Generate();
      gfx::Size size(width, height);
@@ -82,7 +81,7 @@ index db07f74f30ba22f8b2a00012b89ba76fd1951a91..44456607c40e7d6271cb0cdb4c4edb0c
  
      // Via this function, this test creates mailboxes that are used as both the
      // sources of reads and destinations of writes via the raster interface.
-@@ -284,7 +298,8 @@ class RasterDecoderOOPTest : public testing::Test, DecoderClient {
+@@ -287,7 +300,8 @@ class RasterDecoderOOPTest : public testing::Test, DecoderClient {
          mailbox,
          SharedImageInfo(
              format, size, color_space, kTopLeft_GrSurfaceOrigin,
@@ -92,7 +91,7 @@ index db07f74f30ba22f8b2a00012b89ba76fd1951a91..44456607c40e7d6271cb0cdb4c4edb0c
              SHARED_IMAGE_USAGE_RASTER_READ | SHARED_IMAGE_USAGE_RASTER_WRITE,
              "TestLabel"),
          gpu::kNullSurfaceHandle);
-@@ -667,6 +682,206 @@ GLErrorOnAccessTestImageBacking::ProduceMemory(SharedImageManager* manager,
+@@ -1177,6 +1191,206 @@ GLErrorOnAccessTestImageBacking::ProduceMemory(SharedImageManager* manager,
        manager, this, tracker);
  }
  
@@ -299,7 +298,7 @@ index db07f74f30ba22f8b2a00012b89ba76fd1951a91..44456607c40e7d6271cb0cdb4c4edb0c
  }  // namespace
  
  class RasterDecoderOOPCopyGLErrorTest
-@@ -739,5 +954,132 @@ TEST_P(RasterDecoderOOPCopyGLErrorTest, ClearWhenSourceUnavailable) {
+@@ -1249,5 +1463,132 @@ TEST_P(RasterDecoderOOPCopyGLErrorTest, ClearWhenSourceUnavailable) {
    EXPECT_EQ(!raise_gl_error(), representation->IsCleared());
  }
  

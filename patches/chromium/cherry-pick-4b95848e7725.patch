@@ -27,18 +27,10 @@ Commit-Queue: Mason Freed <masonf@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1729189}
 
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 818e2978be207bd323a7d6bca3af72c1b4abd083..a018ff0fecc6b95cad3476951eebc5b3b539542f 100644
+index 3c0aa1b3d5758a4e80e905fda59358b4695e0c85..29d17530f7b3a1a2fc2d8683add6b4a0dd17cbac 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -13907,18 +13907,26 @@ ALWAYS_INLINE void Element::SetAttributeInternal(
-       GetElementData()->Attributes().at(index);
-   QualifiedName existing_attribute_name = existing_attribute.GetName();
- 
-+  // `new_value` may be a reference into `ElementData::Attributes()`, which can
-+  // be reallocated if `WillModifyAttribute()` pauses in the debugger and script
-+  // mutates attributes. Copy it here (rather than taking `new_value` by value
-+  // in `SetAttributeInternal`, which would add refcount churn to the
-+  // `AppendAttributeInternal` fast path).
+@@ -13949,15 +13949,18 @@ ALWAYS_INLINE void Element::SetAttributeInternal(
    if (new_value == existing_attribute.Value()) {
      if (reason !=
          AttributeModificationReason::kBySynchronizationOfLazyAttribute) {
@@ -60,7 +52,7 @@ index 818e2978be207bd323a7d6bca3af72c1b4abd083..a018ff0fecc6b95cad3476951eebc5b3
      }
      MutableAttributeCollection mutable_attributes =
          EnsureUniqueElementData().Attributes();
-@@ -13930,14 +13938,14 @@ ALWAYS_INLINE void Element::SetAttributeInternal(
+@@ -13969,14 +13972,14 @@ ALWAYS_INLINE void Element::SetAttributeInternal(
        index = mutable_attributes.FindIndex(existing_attribute_name);
      }
      if (index != kNotFound) {

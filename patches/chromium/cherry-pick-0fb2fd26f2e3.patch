@@ -28,7 +28,7 @@ Cr-Commit-Position: refs/heads/main@{#1748463}
 Electron adaptation notes (45-x-y): 45-x-y's DoWritePixelsINTERNAL() has no ApplyBackendSurfaceEndState() calls in the removed early-return blocks; the replacement (always flush and submit, report failure afterwards) is taken verbatim from upstream.
 
 diff --git a/gpu/command_buffer/service/copy_shared_image_helper.cc b/gpu/command_buffer/service/copy_shared_image_helper.cc
-index d515564a20dc352400c9215d8f2e168a3021bb82..03216371815d4c37c2617f9c2c3b7234592d7a0f 100644
+index 7e75a6cb7ed59cb28852d107c807c9666f1efd63..60e6c56feaa5a7230fdeb4ee813a5537d3a3415d 100644
 --- a/gpu/command_buffer/service/copy_shared_image_helper.cc
 +++ b/gpu/command_buffer/service/copy_shared_image_helper.cc
 @@ -185,20 +185,26 @@ bool CopyPixelsToTexture(
@@ -65,22 +65,8 @@ index d515564a20dc352400c9215d8f2e168a3021bb82..03216371815d4c37c2617f9c2c3b7234
      upload_error = DrainGLErrors(gl_api);
      if (upload_error == GL_NO_ERROR) {
        dest_shared_image->SetClearedRect(dest_cleared_rect);
-@@ -755,10 +761,9 @@ base::expected<void, GLError> CopySharedImageHelper::ReadPixels(
-   } else {
-     auto* graphite_shared_context =
-         shared_context_state_->graphite_shared_context();
--    success =
--        GraphiteImageReadPixels(graphite_shared_context, std::move(sk_image),
--                                src_x, src_y, dst_info, pixel_address,
--                                row_bytes);
-+    success = GraphiteImageReadPixels(graphite_shared_context,
-+                                      std::move(sk_image), src_x, src_y,
-+                                      dst_info, pixel_address, row_bytes);
-   }
-   if (!success) {
-     return base::unexpected(GLError(GL_INVALID_OPERATION, "ReadPixels",
 diff --git a/gpu/command_buffer/service/raster_decoder.cc b/gpu/command_buffer/service/raster_decoder.cc
-index b3c2a6d5a90aa100fec14840893febb92d780883..e301637679694396926318684e0b3e02ab181f02 100644
+index 4c2ebc4308111a7247e108934efac45d3777b22f..aef57055b21e24ed254f7c8b86588d666e321091 100644
 --- a/gpu/command_buffer/service/raster_decoder.cc
 +++ b/gpu/command_buffer/service/raster_decoder.cc
 @@ -2042,32 +2042,27 @@ void RasterDecoderImpl::DoWritePixelsINTERNAL(GLint x_offset,

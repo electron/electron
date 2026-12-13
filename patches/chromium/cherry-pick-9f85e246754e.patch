@@ -17,7 +17,7 @@ Commit-Queue: Jonathan Ross <jonross@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1713877}
 
 diff --git a/gpu/command_buffer/service/copy_shared_image_helper.cc b/gpu/command_buffer/service/copy_shared_image_helper.cc
-index 1c83cb4a63fbf6fdce7762b89b32cb8867254e1a..e3dd63421ab12cc73b1ef642b9f8c3f85debe45c 100644
+index 52fe1fa5302ba855d38ac27560f895d5146b6bb2..8e138c293065afbe432657ddd0f8449d844bd1b2 100644
 --- a/gpu/command_buffer/service/copy_shared_image_helper.cc
 +++ b/gpu/command_buffer/service/copy_shared_image_helper.cc
 @@ -116,6 +116,8 @@ sk_sp<SkSurface> CreateSkSurfaceWrappingGLTexture(
@@ -139,41 +139,19 @@ index cf2d4c0f883fb54a2474550e4cc5acca61699548..4f0ce3b1f0ea5b2b83b6b7f42e280156
    GLenum first_error = error;
    while (error != GL_NO_ERROR) {
 diff --git a/gpu/command_buffer/service/raster_decoder_unittest.cc b/gpu/command_buffer/service/raster_decoder_unittest.cc
-index 32a0f482bab9fa9fa075fe90a215d8a6bfd3e9a1..db07f74f30ba22f8b2a00012b89ba76fd1951a91 100644
+index 815cad0e735bf50d95615fc19a4b41bf5bf5a9df..64c5431ee71c950e05df1592a926655e8932b8c4 100644
 --- a/gpu/command_buffer/service/raster_decoder_unittest.cc
 +++ b/gpu/command_buffer/service/raster_decoder_unittest.cc
-@@ -4,8 +4,6 @@
- 
- #include "gpu/command_buffer/service/raster_decoder.h"
- 
--#include "cc/paint/paint_op_buffer.h"
--
- #include <limits>
- #include <memory>
- #include <string>
-@@ -16,6 +14,7 @@
- #include "base/functional/callback_helpers.h"
- #include "base/memory/ptr_util.h"
- #include "base/memory/raw_ptr.h"
-+#include "cc/paint/paint_op_buffer.h"
- #include "gpu/command_buffer/common/gles2_cmd_utils.h"
- #include "gpu/command_buffer/common/mailbox.h"
- #include "gpu/command_buffer/common/raster_cmd_format.h"
-@@ -26,9 +25,12 @@
- #include "gpu/command_buffer/service/shared_image/gl_texture_image_backing_factory.h"
- #include "gpu/command_buffer/service/shared_image/shared_image_factory.h"
- #include "gpu/command_buffer/service/shared_image/shared_image_manager.h"
-+#include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
-+#include "gpu/command_buffer/service/shared_image/test_image_backing.h"
+@@ -32,6 +32,7 @@
  #include "gpu/command_buffer/service/test_helper.h"
  #include "gpu/config/gpu_preferences.h"
  #include "testing/gtest/include/gtest/gtest.h"
 +#include "third_party/skia/include/core/SkBitmap.h"
+ #include "ui/gl/gl_context_stub.h"
  #include "ui/gl/gl_mock.h"
  #include "ui/gl/gl_surface_stub.h"
- #include "ui/gl/init/gl_factory.h"
-@@ -598,5 +600,144 @@ TEST_F(RasterDecoderOOPTest, SharedImageProviderRejectsActiveOutputMailbox) {
-   EXPECT_EQ(error, cc::SharedImageProvider::Error::kNoAccess);
+@@ -1109,5 +1110,144 @@ TEST_F(RasterDecoderGaneshGLReadbackTest,
+   }
  }
  
 +namespace {
