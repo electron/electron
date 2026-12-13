@@ -17,7 +17,7 @@ Electron still needs on top of it:
   Electron adds to Chromium's net blocklist.
 
 diff --git a/src/crypto/crypto_context.cc b/src/crypto/crypto_context.cc
-index c24a45f79cd9aae77d98bc6fd50d86b827d78846..317201419724ff65587a78ea2950f5b389e9672b 100644
+index 97cee5192661fb401be5d955316242e4c44b08a7..6fb5b55b9ee0fc86c3cc9c3eda9c3ee4d8d7561a 100644
 --- a/src/crypto/crypto_context.cc
 +++ b/src/crypto/crypto_context.cc
 @@ -1500,6 +1500,49 @@ constexpr SpkiHash kBlockedSPKIs[] = {
