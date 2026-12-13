@@ -12,10 +12,10 @@ that the new window is created in its own BrowsingInstance (and process).
 TODO(loc): this patch is currently broken.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 673539d25871e9abcb3aa92d0686f506a5a9043a..9c4444424c92f806099088e6e495d73db1570c2d 100644
+index 99c8c89bffeab89335b1a17cf0da06ef16054dcd..1e8a2480b54d29529f6e3a42abe38b72421fec90 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -10665,6 +10665,7 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -10673,6 +10673,7 @@ void RenderFrameHostImpl::CreateNewWindow(
            last_committed_origin_, params->window_container_type,
            params->target_url, params->referrer.To<Referrer>(),
            params->frame_name, params->disposition, *params->features,
@@ -23,7 +23,7 @@ index 673539d25871e9abcb3aa92d0686f506a5a9043a..9c4444424c92f806099088e6e495d73d
            effective_transient_activation_state, params->opener_suppressed,
            &no_javascript_access);
  
-@@ -10675,6 +10676,11 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -10683,6 +10684,11 @@ void RenderFrameHostImpl::CreateNewWindow(
      return;
    }
  
@@ -36,10 +36,10 @@ index 673539d25871e9abcb3aa92d0686f506a5a9043a..9c4444424c92f806099088e6e495d73d
    // important to do this before we return from the |opener_suppressed| case
    // below.
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 223c3492d16999d1cfbf1d459ceff0035200c26b..9e5dee95991850c91b406d303d4f934a623a7b7b 100644
+index 2929663d2de53c73753b518a6ea36d68e4d55afa..df79e92192b63131b0ed8ca263d142f8a5f885eb 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -5828,6 +5828,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -5861,6 +5861,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
    create_params.initially_hidden = renderer_started_hidden;
    create_params.initial_popup_url = params.target_url;
  
@@ -50,7 +50,7 @@ index 223c3492d16999d1cfbf1d459ceff0035200c26b..9e5dee95991850c91b406d303d4f934a
    // Even though all codepaths leading here are in response to a renderer
    // trying to open a new window, if the new window ends up in a different
    // browsing instance, then the RenderViewHost, RenderWidgetHost,
-@@ -5882,6 +5886,13 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -5915,6 +5919,13 @@ FrameTree* WebContentsImpl::CreateNewWindow(
    // Sets the newly created WebContents WindowOpenDisposition.
    new_contents_impl->original_window_open_disposition_ = params.disposition;
  
@@ -64,7 +64,7 @@ index 223c3492d16999d1cfbf1d459ceff0035200c26b..9e5dee95991850c91b406d303d4f934a
    // If the new frame has a name, make sure any SiteInstances that can find
    // this named frame have proxies for it.  Must be called after
    // SetSessionStorageNamespace, since this calls CreateRenderView, which uses
-@@ -5923,13 +5934,6 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -5956,13 +5967,6 @@ FrameTree* WebContentsImpl::CreateNewWindow(
      AddWebContentsDestructionObserver(new_contents_impl);
    }
  
@@ -242,10 +242,10 @@ index 1208199428a2de729650c82e988ab67abeb0e786..2e6643ede047a580a636dbf75e86c99f
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
-index 8285e3768996571cdae7409078a502a8f18bda89..d6385ad2fb57cd9cc28d6b17d940ff6154ad9090 100644
+index 35789ce5dd2ed1f84fe256ab2afa786b318146fc..6d1cff5006e44f35005858867b1ef20b3a323a79 100644
 --- a/third_party/blink/renderer/core/frame/local_dom_window.cc
 +++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
-@@ -2500,6 +2500,8 @@ DOMWindow* LocalDOMWindow::open(v8::Isolate* isolate,
+@@ -2490,6 +2490,8 @@ DOMWindow* LocalDOMWindow::open(v8::Isolate* isolate,
    WebWindowFeatures window_features =
        GetWindowFeaturesFromString(features, entered_window);
  

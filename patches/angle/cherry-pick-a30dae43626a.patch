@@ -163,7 +163,7 @@ index f62d8a9b97646e0cd4d4b11caec5050a67f1fea7..e3560d7c09510b24f4170c727e16789b
  42267082 PIXEL4ORXL GLES : BlobCacheTest.FragmentOutputLocationKey/* = SKIP
  42267082 PIXEL4ORXL GLES : EGLBlobCacheTest.FragmentOutputLocationKey/* = SKIP
 diff --git a/src/tests/gl_tests/GLSLTest.cpp b/src/tests/gl_tests/GLSLTest.cpp
-index 7b737cebb848981c48fd656041df4069b790f78f..8b257ac761b4525f02638026b4d72af198efb833 100644
+index 18899723fdb8185c0490386ca79baffdf471e52d..ccf4c0dd3f83d405f88100eaa51227466a3a2516 100644
 --- a/src/tests/gl_tests/GLSLTest.cpp
 +++ b/src/tests/gl_tests/GLSLTest.cpp
 @@ -10217,6 +10217,69 @@ void main()

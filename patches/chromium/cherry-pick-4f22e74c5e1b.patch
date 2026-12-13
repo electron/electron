@@ -24,7 +24,7 @@ Commit-Queue: Mike West <mkwst@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1730122}
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index feee01fabf2f1506fe90debdf8fba7ef75e18525..11b45e397c7ee19952050e93ef0b409893513268 100644
+index fd0a06d6e3c59556115aab9a99b7e4d4f1eefcc6..7f94f95068f108347ec8812462326312f41c72f9 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
 @@ -8916,8 +8916,10 @@ void RenderFrameHostImpl::SetVirtualKeyboardMode(

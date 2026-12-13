@@ -23,7 +23,7 @@ Reviewed-by: Zhenyao Mo <zmo@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1714011}
 
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
-index 4e65d1f0636f3e9d83e370eabb368052fc0a6e90..3a395df6c0448dd4a6cbe3376b2818d795f6a510 100644
+index c951d41ea46a896222146d0b476871cdc044f038..047bc99a23a20667882d516474b37a4109e52c16 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
 @@ -523,6 +523,53 @@ GLES2DecoderPassthroughImpl::ScopedPixelLocalStorageInterrupt::
@@ -80,7 +80,7 @@ index 4e65d1f0636f3e9d83e370eabb368052fc0a6e90..3a395df6c0448dd4a6cbe3376b2818d7
  PassthroughResources::PassthroughResources() : texture_object_map(nullptr) {}
  PassthroughResources::~PassthroughResources() = default;
  
-@@ -2134,9 +2181,9 @@ GLES2DecoderPassthroughImpl::LazySharedContextState::LazySharedContextState(
+@@ -2143,9 +2190,9 @@ GLES2DecoderPassthroughImpl::LazySharedContextState::LazySharedContextState(
  
  GLES2DecoderPassthroughImpl::LazySharedContextState::~LazySharedContextState() {
    if (shared_context_state_) {
@@ -93,7 +93,7 @@ index 4e65d1f0636f3e9d83e370eabb368052fc0a6e90..3a395df6c0448dd4a6cbe3376b2818d7
      shared_context_state_.reset();
    }
  }
-@@ -2170,8 +2217,15 @@ bool GLES2DecoderPassthroughImpl::LazySharedContextState::Initialize() {
+@@ -2179,8 +2226,15 @@ bool GLES2DecoderPassthroughImpl::LazySharedContextState::Initialize() {
    }
  
    // Make current context using `gl_context` and `gl_surface`
@@ -112,7 +112,7 @@ index 4e65d1f0636f3e9d83e370eabb368052fc0a6e90..3a395df6c0448dd4a6cbe3376b2818d7
    ContextGroup* group = impl_->GetContextGroup();
    const GpuPreferences& gpu_preferences = group->gpu_preferences();
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
-index 75172439b536b900807dd4b0ccd189efdf7ebd2a..443a6ddaa2f4c8736308ef65b2ea6141b97f25a4 100644
+index 86c0846e7a1caf01b1a0eff5b13cc1840c033944..396d00dc14b2e178f7a894a6a31e1cd0dde8dd96 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
 @@ -35,6 +35,7 @@
@@ -123,7 +123,7 @@ index 75172439b536b900807dd4b0ccd189efdf7ebd2a..443a6ddaa2f4c8736308ef65b2ea6141
  
  namespace gl {
  class GLFence;
-@@ -753,6 +754,37 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl : public GLES2Decoder {
+@@ -754,6 +755,37 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl : public GLES2Decoder {
    };
  
    std::unique_ptr<LazySharedContextState> lazy_context_;
@@ -162,10 +162,10 @@ index 75172439b536b900807dd4b0ccd189efdf7ebd2a..443a6ddaa2f4c8736308ef65b2ea6141
    std::unique_ptr<GPUTracer> gpu_tracer_;
    int gpu_trace_level_;
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-index 36cdddd2b62ae2e39c6485773b879c9445cdfbc1..982aa58bd32611f12f50e3c476c25fa02eb5ea25 100644
+index 815aaae492551a08535a1ed9608f4fda23a58b13..6d166c4743f052b6499015eaded0c57339a61132 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-@@ -2263,10 +2263,13 @@ error::Error GLES2DecoderPassthroughImpl::DoWritePixelsYUVINTERNAL(
+@@ -2275,10 +2275,13 @@ error::Error GLES2DecoderPassthroughImpl::DoWritePixelsYUVINTERNAL(
        return error::kNoError;
      }
    }
@@ -182,7 +182,7 @@ index 36cdddd2b62ae2e39c6485773b879c9445cdfbc1..982aa58bd32611f12f50e3c476c25fa0
  
    if (src_yuv_plane_config > static_cast<int>(SkYUVAInfo::PlaneConfig::kLast)) {
      InsertError(GL_INVALID_ENUM,
-@@ -2469,9 +2472,13 @@ error::Error GLES2DecoderPassthroughImpl::DoReadbackARGBImagePixelsINTERNAL(
+@@ -2481,9 +2484,13 @@ error::Error GLES2DecoderPassthroughImpl::DoReadbackARGBImagePixelsINTERNAL(
        return error::kNoError;
      }
    }
@@ -199,7 +199,7 @@ index 36cdddd2b62ae2e39c6485773b879c9445cdfbc1..982aa58bd32611f12f50e3c476c25fa0
  
    if (dst_sk_color_type > kLastEnum_SkColorType) {
      InsertError(GL_INVALID_ENUM,
-@@ -4803,9 +4810,13 @@ error::Error GLES2DecoderPassthroughImpl::DoCopySharedImageINTERNAL(
+@@ -4840,9 +4847,13 @@ error::Error GLES2DecoderPassthroughImpl::DoCopySharedImageINTERNAL(
        return error::kNoError;
      }
    }
@@ -216,7 +216,7 @@ index 36cdddd2b62ae2e39c6485773b879c9445cdfbc1..982aa58bd32611f12f50e3c476c25fa0
    CopySharedImageHelper helper(group_->shared_image_representation_factory(),
                                 lazy_context_->shared_context_state());
    auto result = helper.CopySharedImage(xoffset, yoffset, x, y, width, height,
-@@ -4833,9 +4844,13 @@ error::Error GLES2DecoderPassthroughImpl::DoCopySharedImageToTextureINTERNAL(
+@@ -4870,9 +4881,13 @@ error::Error GLES2DecoderPassthroughImpl::DoCopySharedImageToTextureINTERNAL(
        return error::kNoError;
      }
    }
@@ -234,7 +234,7 @@ index 36cdddd2b62ae2e39c6485773b879c9445cdfbc1..982aa58bd32611f12f50e3c476c25fa0
    if (target != GL_TEXTURE_2D && target != GL_TEXTURE_RECTANGLE_ANGLE) {
      InsertError(GL_INVALID_VALUE, "Invalid texture target");
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
-index c21086b3fd3db2da12eed2d52305f524f9d5be72..d3e34d205e247224f984263bc8d12855c5e63e5b 100644
+index a5fdd0f8cb97c0af3abe5c709f3214a5320f178c..701ec5d0f5f49a4def878f7eb1e0d80681e9652c 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
 @@ -5,6 +5,8 @@
@@ -254,7 +254,7 @@ index c21086b3fd3db2da12eed2d52305f524f9d5be72..d3e34d205e247224f984263bc8d12855
  #include "ui/gl/gl_utils.h"
  #include "ui/gl/init/gl_factory.h"
  #include "ui/gl/scoped_gl_framebuffer.h"
-@@ -525,5 +528,126 @@ TEST_F(GLES2DecoderPassthroughReadbackResetCheckTest,
+@@ -587,5 +590,126 @@ TEST_F(GLES2DecoderPassthroughReadbackResetCheckTest,
    shared_image.reset();
  }
  

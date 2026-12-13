@@ -81,7 +81,7 @@ index ea4a4ad146338b95f8243f8f2a44c117d0d5bbc4..a9218f0a7309646938b253529b37443a
              "name": "initialize_current_vertex_attributes",
              "category": "Workarounds",
 diff --git a/src/libANGLE/renderer/gl/FramebufferGL.cpp b/src/libANGLE/renderer/gl/FramebufferGL.cpp
-index 6c9ae025bfee6980c13423b859a8a8175654bf6f..e4bbcdecdafcd7671adc252b515e926f56f4b3b4 100644
+index d424a1b90bcbd6f321bdbf18c35c8020a0adb0f8..399e288d4d65cd92be8064b350966840ea0b1349 100644
 --- a/src/libANGLE/renderer/gl/FramebufferGL.cpp
 +++ b/src/libANGLE/renderer/gl/FramebufferGL.cpp
 @@ -502,6 +502,81 @@ void SetNonDefaultBits(const FramebufferState &state,
@@ -204,7 +204,7 @@ index 6c9ae025bfee6980c13423b859a8a8175654bf6f..e4bbcdecdafcd7671adc252b515e926f
  }
  
  angle::Result FramebufferGL::blit(const gl::Context *context,
-@@ -1947,8 +2031,12 @@ angle::Result FramebufferGL::readPixelsAllAtOnce(const gl::Context *context,
+@@ -1960,8 +2044,12 @@ angle::Result FramebufferGL::readPixelsAllAtOnce(const gl::Context *context,
          directPack.alignment = 1;
          ANGLE_TRY(stateManager->setPixelPackState(context, directPack));
  

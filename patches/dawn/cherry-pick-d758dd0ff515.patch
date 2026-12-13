@@ -197,7 +197,7 @@ index 2f190505658a98e2aa6256e3a71dde14a3fc7434..b08e3657ea56437e34a9e132004ecde1
                  physicalDevices.push_back(physicalDevice);
              }
 diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-index a147691f8c0ba52ecadc167d2b12e372777d4a5f..d3aba204b2efb852e78b73dba18ae8d82b080ead 100644
+index 5c141387679f61093f36f5fc87914e519f59b876..36258729b76a4d7bac5cd9b0bc3277e0383b33d7 100644
 --- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 +++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 @@ -933,9 +933,9 @@ MaybeError PhysicalDevice::InitializeSupportedLimitsInternal(wgpu::FeatureLevel
@@ -212,7 +212,7 @@ index a147691f8c0ba52ecadc167d2b12e372777d4a5f..d3aba204b2efb852e78b73dba18ae8d8
      }
  
      // OpArrayLength returns 0 for buffers >= 2GB for some NVIDIA devices.
-@@ -1798,6 +1798,12 @@ void PhysicalDevice::PopulateBackendProperties(UnpackedPtr<AdapterInfo>& info,
+@@ -1803,6 +1803,12 @@ void PhysicalDevice::PopulateBackendProperties(UnpackedPtr<AdapterInfo>& info,
      if (auto* vkProperties = info.Get<AdapterPropertiesVk>()) {
          vkProperties->driverVersion = mDeviceInfo.properties.driverVersion;
      }

@@ -200,10 +200,10 @@ index 166962ca185a49ccfafb008205cfa6cfec991907..0dc9687be3179bbe3aaab54caac90216
    Member<ViewportData> viewport_data_;
  
 diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
-index b01eb01fff6639a9ded7cf9324fed741dfa1f45e..7b999efa8e3e8ef7b6833fad238b4ee198612916 100644
+index 408b100fc06bab495f7759b263b3634964dc6e56..a14ccc5949f23a8d0f8ebfe6fb7ab5e7d53de5d5 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_view.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
-@@ -2540,6 +2540,23 @@ void LocalFrameView::UpdateLifecyclePhasesInternal(
+@@ -2565,6 +2565,23 @@ void LocalFrameView::UpdateLifecyclePhasesInternal(
  
    auto old_force_commit_criteria = ForceCommitCriteria();
  
@@ -227,7 +227,7 @@ index b01eb01fff6639a9ded7cf9324fed741dfa1f45e..7b999efa8e3e8ef7b6833fad238b4ee1
    // Run style, layout, compositing, and prepaint lifecycle phases, followed by
    // post-layout steps (such as post-layout intersection observations, resize
    // observations, container query list notifications, and view transitions).
-@@ -2660,20 +2677,27 @@ void LocalFrameView::UpdateLifecyclePhasesInternal(
+@@ -2685,20 +2702,27 @@ void LocalFrameView::UpdateLifecyclePhasesInternal(
      if (needs_to_repeat_lifecycle)
        continue;
  
@@ -267,7 +267,7 @@ index b01eb01fff6639a9ded7cf9324fed741dfa1f45e..7b999efa8e3e8ef7b6833fad238b4ee1
        if (RuntimeEnabledFeatures::RunSnapshotPostLayoutStateStepsEnabled()) {
          should_run_post_layout_snapshot_client_steps = true;
        }
-@@ -2689,20 +2713,14 @@ void LocalFrameView::UpdateLifecyclePhasesInternal(
+@@ -2714,20 +2738,14 @@ void LocalFrameView::UpdateLifecyclePhasesInternal(
      if (should_run_container_query_list_steps &&
          RuntimeEnabledFeatures::ElementMatchContainerEnabled()) {
        should_run_container_query_list_steps = false;

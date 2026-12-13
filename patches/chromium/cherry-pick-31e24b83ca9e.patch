@@ -24,7 +24,7 @@ Cr-Commit-Position: refs/heads/main@{#1755087}
 Electron adaptation notes (45-x-y): 45-x-y tracks the active bubble in WaylandWindow::ActivateBubble() rather than WaylandToplevelWindow::SetActiveBubble() (main moved it in chromium/src 8803877, together with hide_deferred_ from 8773651-era PiP work, neither of which is on this branch). The fix is ported onto that structure: WaylandToplevelWindow::Hide() sets hiding_, deactivates the active bubble through ActivateBubble(nullptr), hides child popup and bubbles with the same weak-pointer/xdg_toplevel_ checks as upstream, and clears hiding_ before xdg_toplevel_ is reset; WaylandWindow::ActivateBubble() rejects activation of a bubble (and skips re-activating the toplevel delegate after deactivation) while the root toplevel is hiding, which mirrors upstream's can_activate() check. The new HidingToplevelRejectsBubbleActivation test was added as upstream.
 
 diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
-index 8fbac8ac7da837ec783f86eddfd119223297e544..65fb8709cade3ad7d4aea98e60e6070df8bfce04 100644
+index 5d983dc5d5da4b5de74ff311f89df2ce26148a25..8ff07f1a5d573ff07f8a863c57c31478257e1769 100644
 --- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
 @@ -167,13 +167,26 @@ void WaylandToplevelWindow::Hide() {
@@ -78,7 +78,7 @@ index 15cc9a2d4afed55c79f51ef57763d97c85c36a81..8c2d7230d6f119ee581c243bee94307c
  
    gfx::ImageSkia initial_icon_;
 diff --git a/ui/ozone/platform/wayland/host/wayland_window.cc b/ui/ozone/platform/wayland/host/wayland_window.cc
-index 010e823ac1447be6869f0811a8e0ce41e2b62356..a7bc392714882339e028d032751b59ddf4522ccc 100644
+index a6f4745339ab0e1ba410d71b8343b98874f2a30e..a1f3527b3fec071a136f82c5a0e138aafab284e1 100644
 --- a/ui/ozone/platform/wayland/host/wayland_window.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_window.cc
 @@ -46,6 +46,7 @@
@@ -120,10 +120,10 @@ index 010e823ac1447be6869f0811a8e0ce41e2b62356..a7bc392714882339e028d032751b59dd
      return;
    }
 diff --git a/ui/ozone/platform/wayland/host/wayland_window_unittest.cc b/ui/ozone/platform/wayland/host/wayland_window_unittest.cc
-index 638dae1d01a38e3fa9da7a84559a0c5247959d04..f51202c530e826630c25527db354c26332b43431 100644
+index 1b8b5323949fdbb2e19f538c8b196fb6225c42ef..b0878843e32470f3522b7df9bbbdf40fcf4abf7f 100644
 --- a/ui/ozone/platform/wayland/host/wayland_window_unittest.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_window_unittest.cc
-@@ -5924,6 +5924,35 @@ TEST_P(WaylandWindowTest, WaylandBubbleShowUaf) {
+@@ -5976,6 +5976,35 @@ TEST_P(WaylandWindowTest, WaylandBubbleShowUaf) {
    wayland_bubble->Show(false);
  }
  

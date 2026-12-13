@@ -16,7 +16,7 @@ Reviewed-by: Zhenyao Mo <zmo@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1719864}
 
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
-index 3a395df6c0448dd4a6cbe3376b2818d795f6a510..84e56201b111fdc7da410638b8ef6251d716b1ae 100644
+index 047bc99a23a20667882d516474b37a4109e52c16..32c0ade7f995be685b0d24043b6ee95f64f85843 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
 @@ -666,7 +666,7 @@ void PassthroughResources::Destroy(gl::GLApi* api,
@@ -72,7 +72,7 @@ index 3a395df6c0448dd4a6cbe3376b2818d795f6a510..84e56201b111fdc7da410638b8ef6251
        // Mark the shared image as cleared.
        representation_->SetCleared();
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
-index 443a6ddaa2f4c8736308ef65b2ea6141b97f25a4..e66e1d99ac66c7b28815a531ebd8cdb9105e27d4 100644
+index 396d00dc14b2e178f7a894a6a31e1cd0dde8dd96..2c62ab1736b8639e6333adfe40478cb14e040480 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
 @@ -95,7 +95,7 @@ struct PassthroughResources {
@@ -102,7 +102,7 @@ index 443a6ddaa2f4c8736308ef65b2ea6141b97f25a4..e66e1d99ac66c7b28815a531ebd8cdb9
      std::unique_ptr<GLTexturePassthroughImageRepresentation> representation_;
      std::unique_ptr<GLTexturePassthroughImageRepresentation::ScopedAccess>
          scoped_access_;
-@@ -374,6 +374,8 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl : public GLES2Decoder {
+@@ -375,6 +375,8 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl : public GLES2Decoder {
   private:
    // Allow unittests to inspect internal state tracking
    friend class GLES2DecoderPassthroughTestBase;
@@ -112,7 +112,7 @@ index 443a6ddaa2f4c8736308ef65b2ea6141b97f25a4..e66e1d99ac66c7b28815a531ebd8cdb9
    const char* GetCommandName(unsigned int command_id) const;
  
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
-index d3e34d205e247224f984263bc8d12855c5e63e5b..d1cc3589cbcd924d296c341ff2afe8d35cac8745 100644
+index 701ec5d0f5f49a4def878f7eb1e0d80681e9652c..ccdd6309108656a46f78c66c076b640162c94a9a 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
 @@ -25,7 +25,8 @@ namespace gpu {

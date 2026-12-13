@@ -621,7 +621,7 @@ index 1a3eb2c6f6930870984ff8c519160333a572847d..be91a30988d1fb26ab85af57e47a2e92
  
    bool NeedsKeyframeSnapshotUpdate() {
 diff --git a/third_party/blink/renderer/core/css/resolver/style_resolver.cc b/third_party/blink/renderer/core/css/resolver/style_resolver.cc
-index e1d2f5826fa82c651c872e65b80277e8b03e1b27..1ce9e7111c38fb07755567a4992e46a5851bbb77 100644
+index 771d7d87e8b83a3623855cf8f119be7c48f94cf6..4ee02d21a589de5543ae812e5ca526081a05c82d 100644
 --- a/third_party/blink/renderer/core/css/resolver/style_resolver.cc
 +++ b/third_party/blink/renderer/core/css/resolver/style_resolver.cc
 @@ -3042,10 +3042,18 @@ const CSSValue* StyleResolver::ComputeValue(

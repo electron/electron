@@ -24,16 +24,22 @@ Commit-Queue: Zhenyao Mo <zmo@chromium.org>
 Reviewed-by: Kenneth Russell <kbr@chromium.org>
 
 diff --git a/src/libANGLE/renderer/gl/FramebufferGL.cpp b/src/libANGLE/renderer/gl/FramebufferGL.cpp
-index 4341be32db33211059bc4464f37fe3c6a0d32acd..11bb01d8409e0291adc576aae7179fc9a74b9531 100644
+index fd5388a953a3cdedfd722e591e4c8dd2ff4fe1f0..554a6aa77d81083471ff604c9cae597a28e45868 100644
 --- a/src/libANGLE/renderer/gl/FramebufferGL.cpp
 +++ b/src/libANGLE/renderer/gl/FramebufferGL.cpp
-@@ -1469,9 +1469,20 @@ angle::Result FramebufferGL::ensureAttachmentsInitialized(
+@@ -1469,7 +1469,7 @@ angle::Result FramebufferGL::ensureAttachmentsInitialized(
  angle::Result FramebufferGL::onAttachmentLayerCountChange(gl::FramebufferAttachment *attachment)
  {
      ASSERT(!isDefault() && attachment && attachment->isAttached() &&
 -           attachment->type() == GL_TEXTURE && mFunctions->framebufferTextureLayer);
 +           attachment->type() == GL_TEXTURE);
+     const bool wasDrawFboBound =
+         (mStateManager->getFramebufferID(angle::FramebufferBindingDraw) == mFramebufferID);
      mStateManager->bindFramebuffer(GL_FRAMEBUFFER, mFramebufferID);
+@@ -1477,7 +1477,18 @@ angle::Result FramebufferGL::onAttachmentLayerCountChange(gl::FramebufferAttachm
+     {
+         mStateManager->flushQueriesIfNecessary();
+     }
 -    mFunctions->framebufferTextureLayer(GL_FRAMEBUFFER, attachment->getBinding(), 0, 0, 0);
 +    // Detaching with a texture of 0 ignores the remaining parameters.  glFramebufferTextureLayer
 +    // is not available on ES 2.0 drivers, while cube map textures are, so fall back to
@@ -51,10 +57,10 @@ index 4341be32db33211059bc4464f37fe3c6a0d32acd..11bb01d8409e0291adc576aae7179fc9
  }
  
 diff --git a/src/libANGLE/renderer/gl/TextureGL.cpp b/src/libANGLE/renderer/gl/TextureGL.cpp
-index 7b076a998f08c0792fc0435f5a70f4061b4ab82f..f78c70d5e3de31c8210c082aa5c783e2174a3f68 100644
+index b447c374b2c7a4b09248394b2f3610194255e9e9..969fbf2aa2dedf933ee9f8b588e7e59324ebedd6 100644
 --- a/src/libANGLE/renderer/gl/TextureGL.cpp
 +++ b/src/libANGLE/renderer/gl/TextureGL.cpp
-@@ -1519,15 +1519,12 @@ angle::Result TextureGL::setStorage(const gl::Context *context,
+@@ -1543,15 +1543,12 @@ angle::Result TextureGL::setStorage(const gl::Context *context,
      if (features.reattachTextureToFboAfterLayerIncrease.enabled &&
          gl::IsLayeredTextureType(getType()))
      {

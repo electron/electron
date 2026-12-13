@@ -20,7 +20,7 @@ Cr-Commit-Position: refs/heads/main@{#1717573}
 Electron adaptation notes (45-x-y): html_canvas_element_test.cc: the new SlotAssignmentDuringSetIsInCanvasSubtree test was appended by hand next to tests added by earlier Electron backports at the same location; element.cc merged cleanly.
 
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 4d17e691e3e75f811bcf7fdd7c39d5a46c3408a1..8c55af880393d2597027d46406bfa8a58d048d38 100644
+index cf12a3cfdb581bbf1ec648a4c84853e642e30b8a..8901098b457b625209c21d287c1c41ae15210cb0 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
 @@ -4447,7 +4447,8 @@ void Element::VerifySubtreeIsInCanvas(bool value) {

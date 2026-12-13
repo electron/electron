@@ -27,10 +27,10 @@ Cr-Commit-Position: refs/heads/main@{#1749336}
 Electron adaptation notes (45-x-y): blink_notification_service_impl_unittest.cc on 45-x-y lacks the main-only ClosePersistentNotificationRejectsEmptyId test; only this change's new tests and helpers were added.
 
 diff --git a/content/browser/notifications/blink_notification_service_impl.cc b/content/browser/notifications/blink_notification_service_impl.cc
-index 552179d1b93a9914af889fdf9377cbbfb6e487c8..70a618ed31f5b350904a1be3af3de959e8c69a3d 100644
+index aeafcc9d531c4f3ddcfeb673ca240836222bf723..ca2dcc0274776cbecc4ae5141219f62e7f09a773 100644
 --- a/content/browser/notifications/blink_notification_service_impl.cc
 +++ b/content/browser/notifications/blink_notification_service_impl.cc
-@@ -329,6 +329,16 @@ void BlinkNotificationServiceImpl::DisplayPersistentNotification(
+@@ -337,6 +337,16 @@ void BlinkNotificationServiceImpl::DisplayPersistentNotification(
      return;
    }
  
@@ -48,7 +48,7 @@ index 552179d1b93a9914af889fdf9377cbbfb6e487c8..70a618ed31f5b350904a1be3af3de959
        "Notifications.PersistentNotificationThirdPartyCount",
        storage_key_if_3psp_enabled.IsThirdPartyContext());
 diff --git a/content/browser/notifications/blink_notification_service_impl_unittest.cc b/content/browser/notifications/blink_notification_service_impl_unittest.cc
-index bb24fbb3659e3cdb00e89c62c4a09c13b7951f62..7389b15c08b43dc6f2b03f38edacf7c8cbd29920 100644
+index e7b51a8caef3df470bb6e3ec774d3a702fc71ec2..59eaa59811f39cf0effc9596a6774add69d65292 100644
 --- a/content/browser/notifications/blink_notification_service_impl_unittest.cc
 +++ b/content/browser/notifications/blink_notification_service_impl_unittest.cc
 @@ -17,15 +17,22 @@
@@ -82,7 +82,7 @@ index bb24fbb3659e3cdb00e89c62c4a09c13b7951f62..7389b15c08b43dc6f2b03f38edacf7c8
  #include "testing/gmock/include/gmock/gmock.h"
  #include "testing/gtest/include/gtest/gtest.h"
  #include "third_party/blink/public/common/notifications/notification_constants.h"
-@@ -46,6 +54,7 @@
+@@ -48,6 +56,7 @@
  #include "third_party/blink/public/mojom/notifications/notification_service.mojom.h"
  #include "third_party/blink/public/mojom/permissions/permission_status.mojom.h"
  #include "third_party/blink/public/mojom/service_worker/service_worker_registration_options.mojom.h"
@@ -90,7 +90,7 @@ index bb24fbb3659e3cdb00e89c62c4a09c13b7951f62..7389b15c08b43dc6f2b03f38edacf7c8
  #include "third_party/skia/include/core/SkBitmap.h"
  #include "ui/gfx/image/image_unittest_util.h"
  
-@@ -62,10 +71,55 @@ namespace content {
+@@ -64,12 +73,57 @@ namespace content {
  namespace {
  
  const char kTestOrigin[] = "https://example.com";
@@ -98,6 +98,8 @@ index bb24fbb3659e3cdb00e89c62c4a09c13b7951f62..7389b15c08b43dc6f2b03f38edacf7c8
 +const char kOtherTestOrigin[] = "https://other.test";
  const char kBadMessageInvalidNotificationTriggerTimestamp[] =
      "Received an invalid notification trigger timestamp.";
+ const char kBadMessageNonPersistentNotificationWithActions[] =
+     "Received a non-persistent notification with actions.";
  
 +// Counts the notification events that reach the service worker.
 +class NotificationEventCountingServiceWorker : public FakeServiceWorker {
@@ -147,7 +149,7 @@ index bb24fbb3659e3cdb00e89c62c4a09c13b7951f62..7389b15c08b43dc6f2b03f38edacf7c8
  class MockNonPersistentNotificationListener
      : public blink::mojom::NonPersistentNotificationListener {
   public:
-@@ -161,11 +215,19 @@ class BlinkNotificationServiceImplTest : public ::testing::Test {
+@@ -177,11 +231,19 @@ class BlinkNotificationServiceImplTest : public ::testing::Test {
  
    void RegisterServiceWorker(
        scoped_refptr<ServiceWorkerRegistration>* service_worker_registration) {
@@ -168,7 +170,7 @@ index bb24fbb3659e3cdb00e89c62c4a09c13b7951f62..7389b15c08b43dc6f2b03f38edacf7c8
  
      {
        auto fetch_client_settings_object =
-@@ -174,7 +236,7 @@ class BlinkNotificationServiceImplTest : public ::testing::Test {
+@@ -190,7 +252,7 @@ class BlinkNotificationServiceImplTest : public ::testing::Test {
            blink::mojom::PolicyContainerPolicies::New();
        base::RunLoop run_loop;
        embedded_worker_helper_->context()->RegisterServiceWorker(
@@ -177,7 +179,7 @@ index bb24fbb3659e3cdb00e89c62c4a09c13b7951f62..7389b15c08b43dc6f2b03f38edacf7c8
            std::move(fetch_client_settings_object),
            base::BindOnce(
                &BlinkNotificationServiceImplTest::DidRegisterServiceWorker,
-@@ -193,7 +255,7 @@ class BlinkNotificationServiceImplTest : public ::testing::Test {
+@@ -209,7 +271,7 @@ class BlinkNotificationServiceImplTest : public ::testing::Test {
      {
        base::RunLoop run_loop;
        embedded_worker_helper_->context()->registry().FindRegistrationForId(
@@ -186,7 +188,7 @@ index bb24fbb3659e3cdb00e89c62c4a09c13b7951f62..7389b15c08b43dc6f2b03f38edacf7c8
            base::BindOnce(&BlinkNotificationServiceImplTest::
                               DidFindServiceWorkerRegistration,
                           base::Unretained(this), service_worker_registration,
-@@ -427,6 +489,21 @@ class BlinkNotificationServiceImplTest : public ::testing::Test {
+@@ -443,6 +505,21 @@ class BlinkNotificationServiceImplTest : public ::testing::Test {
          .WillByDefault(Return(PermissionResult(permission_status)));
    }
  
@@ -208,8 +210,8 @@ index bb24fbb3659e3cdb00e89c62c4a09c13b7951f62..7389b15c08b43dc6f2b03f38edacf7c8
   protected:
    void OnMojoError(const std::string& error) { bad_messages_.push_back(error); }
  
-@@ -924,4 +1001,243 @@ TEST_F(BlinkNotificationServiceImplTest, RejectsTriggerTimestampOverAYear) {
-   EXPECT_EQ(kBadMessageInvalidNotificationTriggerTimestamp, bad_messages_[0]);
+@@ -989,4 +1066,243 @@ TEST_F(BlinkNotificationServiceImplTest,
+   EXPECT_TRUE(GetDisplayedNotifications().empty());
  }
  
 +TEST_F(BlinkNotificationServiceImplTest,

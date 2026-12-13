@@ -69,10 +69,10 @@ index 6eda212160af27e3e607eafb18f1f5cc635182a2..ea4a4ad146338b95f8243f8f2a44c117
      ]
  }
 diff --git a/src/libANGLE/renderer/gl/FramebufferGL.cpp b/src/libANGLE/renderer/gl/FramebufferGL.cpp
-index a2c800c12a75654255de104ceb6d06fec21e7f54..6c9ae025bfee6980c13423b859a8a8175654bf6f 100644
+index 98ec15e1e42615715b0c4c9479cfc81389150820..d424a1b90bcbd6f321bdbf18c35c8020a0adb0f8 100644
 --- a/src/libANGLE/renderer/gl/FramebufferGL.cpp
 +++ b/src/libANGLE/renderer/gl/FramebufferGL.cpp
-@@ -1581,6 +1581,12 @@ angle::Result FramebufferGL::syncState(const gl::Context *context,
+@@ -1587,6 +1587,12 @@ angle::Result FramebufferGL::syncState(const gl::Context *context,
              activeColorAttachments.set(*mState.getColorAttachmentsMask().begin());
          }
      }
@@ -83,13 +83,13 @@ index a2c800c12a75654255de104ceb6d06fec21e7f54..6c9ae025bfee6980c13423b859a8a817
 +        stateManager->forcefullyFlush();
 +    }
  
-     stateManager->bindFramebuffer(GL_FRAMEBUFFER, mFramebufferID);
- 
+     const bool wasDrawFboBound =
+         (stateManager->getFramebufferID(angle::FramebufferBindingDraw) == mFramebufferID);
 diff --git a/src/libANGLE/renderer/gl/StateManagerGL.cpp b/src/libANGLE/renderer/gl/StateManagerGL.cpp
-index 1c841a58f2a1a00f9b6678ad768fecb2bdfefd44..99bf96757611dbdadafbac72e5de4d15c71020da 100644
+index 79d1197bddad5207220bb2bb360a22c70c9fea37..b9ad9f9c1f32873e84fc9feed33d92ff3dd8a91b 100644
 --- a/src/libANGLE/renderer/gl/StateManagerGL.cpp
 +++ b/src/libANGLE/renderer/gl/StateManagerGL.cpp
-@@ -2143,6 +2143,14 @@ angle::Result StateManagerGL::setPixelPackBuffer(const gl::Context *context,
+@@ -2146,6 +2146,14 @@ angle::Result StateManagerGL::setPixelPackBuffer(const gl::Context *context,
  
  void StateManagerGL::bindFramebuffer(GLenum type, GLuint framebuffer)
  {

@@ -47,7 +47,7 @@ index 1c3376ff87b8f3b714f32a4e5203725d3bceeba9..499fa3432b846145903b7bb0e98fe75c
        To<CompositorKeyframeFilterOperations>(value)->Operations(),
        is_backdrop_filter);
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 06f64576917243deee04d68200589bbbf2c0a224..68229bc802848a4ba814abb8030276a2aa70d2e7 100644
+index ddc7363edc947c4eb1f3f3ed253779564bee3770..b70a4f3fb77c526522662c9d61975a9ed1cf428e 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
 @@ -4552,9 +4552,9 @@ void Element::DidChangeIsInCanvasSubtree() {
@@ -164,7 +164,7 @@ index 8d31c36dd6ec3c2cffb141b875d4518d8f6e5d03..afffc9ec8cd4cd3cbd7629049d2d0969
    // Note that |operations| may be empty here, if the |filter_operations| list
    // contains only invalid filters (e.g. invalid reference filters). See
 diff --git a/third_party/blink/renderer/core/svg/svg_element.cc b/third_party/blink/renderer/core/svg/svg_element.cc
-index 82f55ac5eb3eeb482c0c664fa601b069a22e1e15..0b6eaee3a9d2762f56b1638a8354258f5b15a2e8 100644
+index 2599eeef613c19155da4f4147cc0acb429964b44..ff01db66e31564f9b3cd1ee927efd5edc890824a 100644
 --- a/third_party/blink/renderer/core/svg/svg_element.cc
 +++ b/third_party/blink/renderer/core/svg/svg_element.cc
 @@ -48,6 +48,7 @@
@@ -190,7 +190,7 @@ index 82f55ac5eb3eeb482c0c664fa601b069a22e1e15..0b6eaee3a9d2762f56b1638a8354258f
      const ExecutionContext* execution_context,
      const QualifiedName& attr_name) {
 diff --git a/third_party/blink/renderer/core/svg/svg_element.h b/third_party/blink/renderer/core/svg/svg_element.h
-index 45001200561bebe76e72571c4ac4206ceb80081b..8fc0ac79cde412949b0318d0569250cab1f2a895 100644
+index 17f94b9121477f7e1b6ef0044c43607691e75156..355df03b1fcdfd28c9360d14edf2a1c5fa3ea634 100644
 --- a/third_party/blink/renderer/core/svg/svg_element.h
 +++ b/third_party/blink/renderer/core/svg/svg_element.h
 @@ -233,6 +233,7 @@ class CORE_EXPORT SVGElement : public Element {

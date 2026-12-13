@@ -131,7 +131,7 @@ index 10732bf35ca60ffec42de72ac04efb4b87207630..2e93894ddfd1355b42e13cb22bf4e288
                                                          blockInfo);
                  return {};
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index 89594c20b51f4e19ebeb9decaeec6ab4d35cc27e..02daad2123c1efa8bec664a8ab75171acedf632d 100644
+index b10a3053af4831fe570aaa8d141bfc8df5996496..00b35a33b68db101955c5207d6af2bb09353b1c7 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
 @@ -527,13 +527,6 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
@@ -149,7 +149,7 @@ index 89594c20b51f4e19ebeb9decaeec6ab4d35cc27e..02daad2123c1efa8bec664a8ab75171a
       {"gl_use_array_length_from_immediate",
        "Use immediate data to replace arrayLength() function calls of dynamic storage buffers. "
 diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
-index 8137d1ed7e3a7c9d23db376a38b176d9e6a3101f..451396c25125592155b33145e1574e64027dea34 100644
+index c5da2317e60543c5fb18289464a30dca3ce10531..2253b1242751d0cf83264f02ac0c83d2e40dd6a7 100644
 --- a/src/dawn/native/Toggles.h
 +++ b/src/dawn/native/Toggles.h
 @@ -131,7 +131,6 @@ enum class Toggle {
@@ -224,10 +224,10 @@ index 6af52899a934df2c5d56d5e04d7085c14850c2ba..228c4725a3bb7a5eb187e7599bdba04a
      // platform feature is enabled.
      deviceToggles->Default(
 diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-index d3aba204b2efb852e78b73dba18ae8d82b080ead..b64aaaef6995c75231b6cc6654e5de6119e84a53 100644
+index 36258729b76a4d7bac5cd9b0bc3277e0383b33d7..4a92cc3fc2147f316b878860bedf207679a65941 100644
 --- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 +++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-@@ -1161,14 +1161,6 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+@@ -1166,14 +1166,6 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
          deviceToggles->Default(Toggle::VulkanForceAlphaWriteForAlphaToCoverage, true);
      }
  

@@ -91,13 +91,13 @@ index 4f9f1d22ab2f3c9102a82e6b530003e2ae772a5c..f0c8d8fcbd40041a56b400ff85b4bcb5
  CombinedLimits ApplyLimitTiers(const CombinedLimits& limits);
  
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index 02daad2123c1efa8bec664a8ab75171acedf632d..f1107f4852a85050d8d7cea6b34d6d14f9158eb0 100644
+index 00b35a33b68db101955c5207d6af2bb09353b1c7..74e3da13e8a3383c03b71ce107436f2251acf9c5 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
-@@ -977,6 +977,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
-       "Use the full polyfill for extractBits() instead of clamping to work around an Apple Metal "
-       "compiler bug.",
-       "https://crbug.com/587021111", ToggleStage::Device}},
+@@ -982,6 +982,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "Wrap sample-rate fragment shader entry points in a sample_index branch to work around a "
+       "sample-rate splitting bug in Imagination/PowerVR drivers.",
+       "https://crbug.com/589728740", ToggleStage::Device}},
 +    {Toggle::GLLimitTextureImageUnitsTo13,
 +     {"gl_limit_texture_image_units_to_13",
 +      "Limit maxSampledTexturesPerShaderStage and maxSamplersPerShaderStage to 13, and reject "
@@ -107,13 +107,13 @@ index 02daad2123c1efa8bec664a8ab75171acedf632d..f1107f4852a85050d8d7cea6b34d6d14
      // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
  }};
 diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
-index 451396c25125592155b33145e1574e64027dea34..b2712122c9779eab6cd48beb6c451e5ed6ecad4f 100644
+index 2253b1242751d0cf83264f02ac0c83d2e40dd6a7..21c417e5dd9543c6d42f360c7a38817d8af36175 100644
 --- a/src/dawn/native/Toggles.h
 +++ b/src/dawn/native/Toggles.h
-@@ -235,6 +235,7 @@ enum class Toggle {
-     VulkanRelaxMaxInterStageShaderVariables,
+@@ -236,6 +236,7 @@ enum class Toggle {
      Limit3DTexturePotFootprintTo4GB,
      MetalPolyfillExtractBits,
+     VulkanGuardSampleRateFragmentShaders,
 +    GLLimitTextureImageUnitsTo13,
  
      EnumCount,

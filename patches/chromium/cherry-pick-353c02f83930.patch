@@ -464,7 +464,7 @@ index 0ff28ef1b7403bd14e166868ab084ac637171827..ffb274153b2c5f5ac4cf2d5a50609e7f
    fprintf(stderr, "[%16p]: OfflineAudioContext::OfflineAudioContext()\n",
            audio_context);
 diff --git a/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc b/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc
-index 6c2a1e35ad2ed931cdf00c21811a08e0d8b81f19..9d74382cc1efbb2bc6ff00a5765ab6dd96f97625 100644
+index 619487f9bc1d3b457c890d8e356077215050ad6d..57467d4fdb12b1bd2465c4d5fe90697842bc1089 100644
 --- a/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc
 +++ b/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc
 @@ -203,7 +203,9 @@ void RealtimeAudioDestinationHandler::RestartRendering() {

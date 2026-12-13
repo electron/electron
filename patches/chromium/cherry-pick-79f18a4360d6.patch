@@ -20,7 +20,7 @@ Commit-Queue: Jiacheng Guo <gjc@google.com>
 Cr-Commit-Position: refs/heads/main@{#1745246}
 
 diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc
-index 4455ce4edad24bb50b5ddd9467dff08581397e9e..aeccf06dc988e6ade0261e72b9fb9e7cfb267d72 100644
+index c5728b3a158ddf886ba0b002cd746a0adffc4c61..db98de9d2eeeb1c9f97723cfdc749bf76985d500 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc
 +++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc
 @@ -40,6 +40,7 @@
@@ -106,7 +106,7 @@ index 4455ce4edad24bb50b5ddd9467dff08581397e9e..aeccf06dc988e6ade0261e72b9fb9e7c
      redirect_or_response_event.Wait();
    }
 diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
-index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655313bd33a 100644
+index d224f1d7fc354ac3b41ae384add89257a4b80b1f..a3d03460f4a12cb8dda5f7cc03cf5d7ee903a7cf 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
 +++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
 @@ -36,7 +36,7 @@
@@ -190,7 +190,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
      base::WaitableEvent* redirect_or_response_event,
      base::WaitableEvent* abort_event,
      base::TimeDelta timeout,
-@@ -117,15 +142,13 @@ void SyncLoadContext::StartAsyncWithWaitableEvent(
+@@ -117,42 +142,40 @@ void SyncLoadContext::StartAsyncWithWaitableEvent(
      const Vector<String>& cors_exempt_header_list,
      std::unique_ptr<ResourceLoadInfoNotifierWrapper>
          resource_load_info_notifier_wrapper) {
@@ -212,9 +212,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
 +      std::move(throttles), std::move(resource_load_info_notifier_wrapper),
        /*code_cache_host=*/nullptr,
        /*evict_from_bfcache_callback=*/
-       base::OnceCallback<void(mojom::blink::RendererEvictionReason)>(),
-@@ -133,28 +156,28 @@ void SyncLoadContext::StartAsyncWithWaitableEvent(
-       base::RepeatingCallback<void(size_t)>());
+       base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>());
  }
  
 -SyncLoadContext::SyncLoadContext(
@@ -256,7 +254,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
    url_loader_factory_ =
        network::SharedURLLoaderFactory::Create(std::move(url_loader_factory));
  
-@@ -169,8 +192,6 @@ SyncLoadContext::SyncLoadContext(
+@@ -167,8 +190,6 @@ SyncLoadContext::SyncLoadContext(
        request->headers.HasHeader(net::HttpRequestHeaders::kAuthorization);
  }
  
@@ -265,7 +263,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
  void SyncLoadContext::OnUploadProgress(uint64_t position, uint64_t size) {}
  
  void SyncLoadContext::OnReceivedRedirect(
-@@ -189,10 +210,9 @@ void SyncLoadContext::OnReceivedRedirect(
+@@ -187,10 +208,9 @@ void SyncLoadContext::OnReceivedRedirect(
    response_->url = redirect_info.new_url;
    response_->head = std::move(head);
    response_->redirect_info = redirect_info;
@@ -277,7 +275,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
  }
  
  void SyncLoadContext::FollowRedirect(std::vector<std::string> removed_headers,
-@@ -201,7 +221,6 @@ void SyncLoadContext::FollowRedirect(std::vector<std::string> removed_headers,
+@@ -199,7 +219,6 @@ void SyncLoadContext::FollowRedirect(std::vector<std::string> removed_headers,
    if (deferred_completion_status_) {
      follow_redirect_callback_.Reset();
      response_->redirect_info.reset();
@@ -285,7 +283,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
      OnCompletedRequest(
          *std::exchange(deferred_completion_status_, std::nullopt));
      return;
-@@ -212,7 +231,6 @@ void SyncLoadContext::FollowRedirect(std::vector<std::string> removed_headers,
+@@ -210,7 +229,6 @@ void SyncLoadContext::FollowRedirect(std::vector<std::string> removed_headers,
    }
  
    response_->redirect_info.reset();
@@ -293,7 +291,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
    std::move(follow_redirect_callback_)
        .Run(std::move(removed_headers), std::move(modified_headers));
  }
-@@ -221,7 +239,6 @@ void SyncLoadContext::CancelRedirect() {
+@@ -219,7 +237,6 @@ void SyncLoadContext::CancelRedirect() {
    follow_redirect_callback_.Reset();
    deferred_completion_status_.reset();
    response_->redirect_info.reset();
@@ -301,7 +299,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
  
    response_->error_code = net::ERR_ABORTED;
    CompleteRequest();
-@@ -258,13 +275,13 @@ void SyncLoadContext::OnReceivedResponse(
+@@ -256,13 +273,13 @@ void SyncLoadContext::OnReceivedResponse(
    mode_ = Mode::kDataPipe;
    // setup datapipe to read.
    body_handle_ = std::move(body);
@@ -317,7 +315,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
  }
  
  void SyncLoadContext::OnTransferSizeUpdated(base::ByteSize transfer_size_diff) {
-@@ -279,8 +296,8 @@ void SyncLoadContext::OnCompletedRequest(
+@@ -277,8 +294,8 @@ void SyncLoadContext::OnCompletedRequest(
    }
    if (follow_redirect_callback_) {
      // Defer completion until FollowRedirect() or CancelRedirect() runs so
@@ -328,7 +326,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
      if (!deferred_completion_status_) {
        network::URLLoaderCompletionStatus deferred_status = status;
        // Completing with `net::OK` before the redirect is followed means no
-@@ -305,7 +322,7 @@ void SyncLoadContext::OnCompletedRequest(
+@@ -303,7 +320,7 @@ void SyncLoadContext::OnCompletedRequest(
    response_->head->encoded_body_length = network::mojom::EncodedBodyLength::New(
        status.encoded_body_length.InBytes());
    if ((blob_response_started_ && !blob_finished_) || body_handle_.is_valid()) {
@@ -337,7 +335,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
      // handle. Wait until it's completed.
      return;
    }
-@@ -317,8 +334,9 @@ void SyncLoadContext::OnFinishCreatingBlob(
+@@ -315,8 +332,9 @@ void SyncLoadContext::OnFinishCreatingBlob(
    DCHECK(!Completed());
    blob_finished_ = true;
    response_->downloaded_blob = blob;
@@ -348,7 +346,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
  }
  
  void SyncLoadContext::OnBodyReadable(MojoResult,
-@@ -329,21 +347,22 @@ void SyncLoadContext::OnBodyReadable(MojoResult,
+@@ -327,21 +345,22 @@ void SyncLoadContext::OnBodyReadable(MojoResult,
    MojoResult result =
        body_handle_->BeginReadData(MOJO_READ_DATA_FLAG_NONE, buffer);
    if (result == MOJO_RESULT_SHOULD_WAIT) {
@@ -375,7 +373,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
      response_->error_code = net::ERR_FAILED;
      CompleteRequest();
      return;
-@@ -355,13 +374,13 @@ void SyncLoadContext::OnBodyReadable(MojoResult,
+@@ -353,13 +372,13 @@ void SyncLoadContext::OnBodyReadable(MojoResult,
      response_->data->Append(buffer);
    }
    body_handle_->EndReadData(buffer.size());
@@ -391,7 +389,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
    response_->error_code = net::ERR_ABORTED;
    CompleteRequest();
  }
-@@ -371,7 +390,7 @@ void SyncLoadContext::OnTimeout() {
+@@ -369,7 +388,7 @@ void SyncLoadContext::OnTimeout() {
    // the OneShotTimer must have been stopped.
    DCHECK(!Completed());
    body_handle_.reset();
@@ -400,7 +398,7 @@ index 25a4defed56810c32ecb866aab96d2a28a8e67be..1b037f5915617ecde3664b0c3fe36655
    response_->error_code = net::ERR_TIMED_OUT;
    CompleteRequest();
  }
-@@ -381,14 +400,15 @@ void SyncLoadContext::CompleteRequest() {
+@@ -379,14 +398,15 @@ void SyncLoadContext::CompleteRequest() {
    DCHECK(!body_handle_.is_valid());
    CHECK(!follow_redirect_callback_);
    CHECK(!deferred_completion_status_);

@@ -15,7 +15,7 @@ Note that we also need to manually update embedder's
 `api::WebContents::IsFullscreenForTabOrPending` value.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 9c4444424c92f806099088e6e495d73db1570c2d..796c653fe25e0234e1595f2fc02c7c0a4951145f 100644
+index 1e8a2480b54d29529f6e3a42abe38b72421fec90..fd1df99547616c70d8965a6bab1c7e5461f8410b 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
 @@ -9579,6 +9579,17 @@ void RenderFrameHostImpl::EnterFullscreen(
@@ -33,14 +33,14 @@ index 9c4444424c92f806099088e6e495d73db1570c2d..796c653fe25e0234e1595f2fc02c7c0a
 +    }
 +  }
 +
-   // Focus the window if another frame may have delegated the capability.
-   if (had_fullscreen_token && !GetView()->HasFocus()) {
-     GetView()->Focus();
+   // Focusing the window and entering fullscreen mode below run embedder code
+   // that can destroy this object. For example, focusing the window
+   // synchronously notifies window activation observers, which can end up
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index a1f17b5adcb1315b21e1ab80c28ae33692094e73..07213be3e2e9cbe71812ea5ce85cb4a43e323270 100644
+index 6d5437aa30e5a770c14bb4841545e22c6b2a5eca..597a37677219f6e55e624d5eeaec5726ba0702a0 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -4848,21 +4848,28 @@ KeyboardEventProcessingResult WebContentsImpl::PreHandleKeyboardEvent(
+@@ -4873,21 +4873,28 @@ KeyboardEventProcessingResult WebContentsImpl::PreHandleKeyboardEvent(
      const input::NativeWebKeyboardEvent& event) {
    OPTIONAL_TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("content.verbose"),
                          "WebContentsImpl::PreHandleKeyboardEvent");
@@ -84,7 +84,7 @@ index a1f17b5adcb1315b21e1ab80c28ae33692094e73..07213be3e2e9cbe71812ea5ce85cb4a4
  
  bool WebContentsImpl::HandleMouseEvent(const blink::WebMouseEvent& event) {
 diff --git a/third_party/blink/renderer/core/fullscreen/fullscreen.cc b/third_party/blink/renderer/core/fullscreen/fullscreen.cc
-index eac4cc103a8276e7d6c37c11a788579a1d052b9e..f6700361d848021d423983a8f2b65f4a5ea8c4ef 100644
+index 9b63c2231a5db969e18b6f37dd6883a0f4f4feed..b9d3f262f0256ab0358d326c242699def7baadd2 100644
 --- a/third_party/blink/renderer/core/fullscreen/fullscreen.cc
 +++ b/third_party/blink/renderer/core/fullscreen/fullscreen.cc
 @@ -106,7 +106,6 @@ void FullscreenElementChanged(Document& document,

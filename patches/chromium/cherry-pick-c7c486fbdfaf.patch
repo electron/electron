@@ -352,10 +352,10 @@ index 18642209b7c3e5538a12b19d07ec87a09f9b6e3e..0177248973ca5ab6151c62df0bbe78e9
  }  // namespace
  }  // namespace blink
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index aed8976154e9870c6d357ee41bd9b94255952d95..905d701c1f33ba4ca335899ccdca7b9c8d6d7d5c 100644
+index b3dd33ea75e39a9e8a687e506f7a3d727996c41e..1d9d53587ea4b0705a8e5a321eb610843359cc31 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -2781,6 +2781,11 @@
+@@ -2786,6 +2786,11 @@
        name: "EventTrigger",
        status: "experimental",
      },

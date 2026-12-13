@@ -241,7 +241,7 @@ index 1684fa6e85b0d07a5c504d967873c5a497c675c9..04a527a072abe10f31572c58dc27447f
 +
  }  // namespace content
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index 885e992349e407335ced22b8cc93a5898dd7db1e..aafeb216dce9e0630c2f6428e3a6b5473d37d823 100644
+index dd0ccad5bc2404d1a7ff089092d856f66e6fd97a..1968da813ce564a63f68438a1f68f0b66e259968 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
 @@ -906,7 +906,8 @@ ukm::SourceId GetPageUkmSourceId(FrameTreeNode* frame_tree_node) {

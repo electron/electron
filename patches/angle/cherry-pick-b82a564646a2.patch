@@ -117,7 +117,7 @@ index 73307e86a51514e3e04650b0a09db6c40d8ddd61..c4bffb73ab91f88b196362edc79d9b38
    "src/compiler/translator/tree_ops/msl/FixTypeConstructors.h",
    "src/compiler/translator/tree_ops/msl/GuardFragDepthWrite.cpp",
 diff --git a/src/compiler/translator/Compiler.cpp b/src/compiler/translator/Compiler.cpp
-index ea0b75c82c348b9682f40beaeca1993c8128e182..71337663866471dd1f53cae139c4a0165ef5a208 100644
+index 1cb71ec4818753dcc366214842dbf579df8c8b26..56c0a73cccf8690ac4dc92bf74fbc4744c907437 100644
 --- a/src/compiler/translator/Compiler.cpp
 +++ b/src/compiler/translator/Compiler.cpp
 @@ -31,6 +31,7 @@
@@ -128,15 +128,15 @@ index ea0b75c82c348b9682f40beaeca1993c8128e182..71337663866471dd1f53cae139c4a016
  #include "compiler/translator/tree_ops/ExpandFragmentOutputsToVec4.h"
  #include "compiler/translator/tree_ops/FoldConstantSwitch.h"
  #include "compiler/translator/tree_ops/FoldExpressions.h"
-@@ -51,7 +52,6 @@
- #include "compiler/translator/tree_ops/glsl/WrapStructConstructors.h"
+@@ -50,7 +51,6 @@
+ #include "compiler/translator/tree_ops/glsl/UseInterfaceBlockFields.h"
  #include "compiler/translator/tree_ops/glsl/apple/AddAndTrueToLoopCondition.h"
  #include "compiler/translator/tree_ops/glsl/apple/UnfoldShortCircuitAST.h"
 -#include "compiler/translator/tree_ops/msl/EnsureLoopForwardProgress.h"
  #include "compiler/translator/tree_util/FindSymbolNode.h"
  #include "compiler/translator/tree_util/IntermNodePatternMatcher.h"
  #include "compiler/translator/tree_util/IntermNode_util.h"
-@@ -971,7 +971,10 @@ bool TCompiler::checkAndSimplifyAST(TIntermBlock *root,
+@@ -970,7 +970,10 @@ bool TCompiler::checkAndSimplifyAST(TIntermBlock *root,
      // Needs to run before SimplifyLoopConditions to be able to detect |for| loops correctly.
      if (compileOptions.ensureLoopForwardProgress)
      {

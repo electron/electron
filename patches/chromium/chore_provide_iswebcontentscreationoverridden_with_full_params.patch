@@ -251,10 +251,10 @@ index b969f1d97b7e3396119b579cfbe61e19ff7d2dd4..b8d6169652da28266a514938b45b39c5
    content::WebContents* AddNewContents(
        content::WebContents* source,
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 03596e08130aa13789d04ae0aba50aa56363075a..d1d4600af0189905b16f8f32b4d878fa572acfc3 100644
+index 0d2711c041fc2df066113fc84ec363446fcf7edc..0f35409043867c478cff8ed23b92bab5faf95123 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -5763,8 +5763,7 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -5796,8 +5796,7 @@ FrameTree* WebContentsImpl::CreateNewWindow(
    if (delegate_ &&
        delegate_->IsWebContentsCreationOverridden(
            opener, source_site_instance, params.window_container_type,

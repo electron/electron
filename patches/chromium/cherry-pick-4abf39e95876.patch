@@ -105,10 +105,10 @@ index c54c6ff6f6ec7dfb29d5b7d7dfd2c2782de48999..6a9b543f940abebb2e1cfaaefe9868d1
        SecurityOrigin::CreateUniqueOpaque();
    std::unique_ptr<UrlIndex> url_index_;
 diff --git a/third_party/blink/web_tests/TestExpectations b/third_party/blink/web_tests/TestExpectations
-index 0d7096c2a5f15bf643b84e176ac0138f520a49d8..6ab891835143bb23dba7b77da6f2478ca039639c 100644
+index f38aad656715de9a1647141bbf47cc64fd2f7053..1a289d1c867dcd5a0362655f5da824aa67a97120 100644
 --- a/third_party/blink/web_tests/TestExpectations
 +++ b/third_party/blink/web_tests/TestExpectations
-@@ -7971,6 +7971,10 @@ crbug.com/40336192 virtual/disable-css-line-clamp/external/wpt/css/css-text/whit
+@@ -7974,6 +7974,10 @@ crbug.com/40336192 virtual/disable-css-line-clamp/external/wpt/css/css-text/whit
  crbug.com/40336192 virtual/disable-css-line-clamp/external/wpt/css/css-text/white-space/text-wrap-balance-line-clamp-007.html [ Failure ]
  crbug.com/40336192 virtual/disable-css-line-clamp/fast/overflow/line-clamp-floats-dont-grow-container.html [ Failure ]
  

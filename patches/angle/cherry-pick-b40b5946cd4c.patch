@@ -59,7 +59,7 @@ index 093bff069658dfa789a8d422cdb2f782aeb75d7a..3aada7c9407e4e8fc6688e7e21d15c30
      ]
  }
 diff --git a/src/libANGLE/renderer/gl/FramebufferGL.cpp b/src/libANGLE/renderer/gl/FramebufferGL.cpp
-index ca7caeeab233ae8ade0cf44df4b152faa51747f2..4341be32db33211059bc4464f37fe3c6a0d32acd 100644
+index 39ab80b2ca1de1e680486c95d3e5d1e22306e8c8..fd5388a953a3cdedfd722e591e4c8dd2ff4fe1f0 100644
 --- a/src/libANGLE/renderer/gl/FramebufferGL.cpp
 +++ b/src/libANGLE/renderer/gl/FramebufferGL.cpp
 @@ -451,6 +451,57 @@ bool IsNonTrivialClearColor(const GLuint *color)
@@ -128,7 +128,7 @@ index ca7caeeab233ae8ade0cf44df4b152faa51747f2..4341be32db33211059bc4464f37fe3c6
        mAppliedEnabledDrawBuffers(1),
        mFunctions(functions),
        mStateManager(stateManager)
-@@ -1434,15 +1486,56 @@ angle::Result FramebufferGL::syncState(const gl::Context *context,
+@@ -1440,8 +1492,49 @@ angle::Result FramebufferGL::syncState(const gl::Context *context,
          return angle::Result::Continue;
      }
  
@@ -178,8 +178,9 @@ index ca7caeeab233ae8ade0cf44df4b152faa51747f2..4341be32db33211059bc4464f37fe3c6
 +        }
 +    }
  
-     stateManager->bindFramebuffer(GL_FRAMEBUFFER, mFramebufferID);
- 
+     const bool wasDrawFboBound =
+         (stateManager->getFramebufferID(angle::FramebufferBindingDraw) == mFramebufferID);
+@@ -1455,7 +1548,7 @@ angle::Result FramebufferGL::syncState(const gl::Context *context,
      // A pointer to one of the attachments for which the texture or the render buffer is not zero.
      const FramebufferAttachment *attachment = nullptr;
  
@@ -188,7 +189,7 @@ index ca7caeeab233ae8ade0cf44df4b152faa51747f2..4341be32db33211059bc4464f37fe3c6
      {
          switch (dirtyBit)
          {
-@@ -1521,6 +1614,17 @@ angle::Result FramebufferGL::syncState(const gl::Context *context,
+@@ -1534,6 +1627,17 @@ angle::Result FramebufferGL::syncState(const gl::Context *context,
                      size_t index =
                          static_cast<size_t>(dirtyBit - Framebuffer::DIRTY_BIT_COLOR_ATTACHMENT_0);
                      const FramebufferAttachment *newAttachment = mState.getColorAttachment(index);
@@ -206,7 +207,7 @@ index ca7caeeab233ae8ade0cf44df4b152faa51747f2..4341be32db33211059bc4464f37fe3c6
                      BindFramebufferAttachment(functions,
                                                static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + index),
                                                newAttachment, GetFeaturesGL(context));
-@@ -1544,6 +1648,11 @@ angle::Result FramebufferGL::syncState(const gl::Context *context,
+@@ -1557,6 +1661,11 @@ angle::Result FramebufferGL::syncState(const gl::Context *context,
          }
      }
  
