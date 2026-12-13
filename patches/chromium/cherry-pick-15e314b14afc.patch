@@ -281,18 +281,10 @@ index 509aae95e9100b5f60a11d2ed7a56ffd462b6c15..c189d82ddcb73aaa84012351d465481c
 +
  }  // namespace blink
 diff --git a/third_party/blink/renderer/modules/canvas/offscreencanvas/offscreen_canvas_test.cc b/third_party/blink/renderer/modules/canvas/offscreencanvas/offscreen_canvas_test.cc
-index 8b02ee2e8d5b011682203f17b93e0ee78ad32824..da5f0ffcd053faaa5bce7a37397984e63e9b7871 100644
+index ae5ddac7843728b47e862263bcfe878ce587211a..b167b690a90fcbb52c386a2007f2c12ed4c569ba 100644
 --- a/third_party/blink/renderer/modules/canvas/offscreencanvas/offscreen_canvas_test.cc
 +++ b/third_party/blink/renderer/modules/canvas/offscreencanvas/offscreen_canvas_test.cc
-@@ -4,6 +4,7 @@
- 
- #include "third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.h"
- 
-+#include "base/test/bind.h"
- #include "base/test/scoped_feature_list.h"
- #include "mojo/public/cpp/bindings/receiver.h"
- #include "services/viz/public/mojom/hit_test/hit_test_region_list.mojom-blink.h"
-@@ -12,6 +13,8 @@
+@@ -15,6 +15,8 @@
  #include "third_party/blink/public/common/features.h"
  #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
  #include "third_party/blink/renderer/core/dom/document.h"
@@ -301,7 +293,7 @@ index 8b02ee2e8d5b011682203f17b93e0ee78ad32824..da5f0ffcd053faaa5bce7a37397984e6
  #include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
  #include "third_party/blink/renderer/core/frame/local_dom_window.h"
  #include "third_party/blink/renderer/core/frame/local_frame_view.h"
-@@ -366,6 +369,91 @@ TEST_F(OffscreenCanvasTest, VisibilityPropagation) {
+@@ -384,6 +386,91 @@ TEST_F(OffscreenCanvasTest, VisibilityPropagation) {
    }
  }
  
