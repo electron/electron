@@ -570,10 +570,10 @@ index 2fb31229c2b0d3537b9f76babdd3854bc1a2bdea..4fa61f4e1dc1af2c2a244415f5e67f37
  }  // namespace service_worker_main_resource_loader_unittest
  }  // namespace content
 diff --git a/content/browser/worker_host/dedicated_worker_host.cc b/content/browser/worker_host/dedicated_worker_host.cc
-index c1f329d754d290cf25806bf75a0513c8733df0c8..92b8572609f421c40b308c5056e991f2fcd7b69a 100644
+index 58505d38ced93cf5f51da0a2df8ea76d004061f1..9a282d03ae92d6bb861474e77e7c76b63452214d 100644
 --- a/content/browser/worker_host/dedicated_worker_host.cc
 +++ b/content/browser/worker_host/dedicated_worker_host.cc
-@@ -616,15 +616,27 @@ void DedicatedWorkerHost::DidStartScriptLoad(
+@@ -660,15 +660,27 @@ void DedicatedWorkerHost::DidStartScriptLoad(
    result->subresource_loader_factories->set_bypass_redirect_checks(
        bypass_redirect_checks);
  
@@ -610,7 +610,7 @@ index c1f329d754d290cf25806bf75a0513c8733df0c8..92b8572609f421c40b308c5056e991f2
      service_worker_handle_.reset();
    }
  
-@@ -928,10 +940,28 @@ void DedicatedWorkerHost::CreateNestedDedicatedWorker(
+@@ -973,10 +985,28 @@ void DedicatedWorkerHost::CreateNestedDedicatedWorker(
    base::WeakPtr<CrossOriginEmbedderPolicyReporter> creator_coep_reporter =
        GetWorkerCoepReporter();
  
@@ -641,10 +641,10 @@ index c1f329d754d290cf25806bf75a0513c8733df0c8..92b8572609f421c40b308c5056e991f2
        policy_container_host_->policies(), creator_coep_reporter,
        network_restrictions_id_);
 diff --git a/content/browser/worker_host/dedicated_worker_host.h b/content/browser/worker_host/dedicated_worker_host.h
-index 4eb2a7ddb104f6ee47a11204729f806ed075f56f..d135d662be11624dfcc59332a3f712135a76234c 100644
+index 03656dfb00ccf0f83f306b370096c9943161c128..cede54ede869c0b3d652c23a85041da460b6dd81 100644
 --- a/content/browser/worker_host/dedicated_worker_host.h
 +++ b/content/browser/worker_host/dedicated_worker_host.h
-@@ -372,6 +372,11 @@ class CONTENT_EXPORT DedicatedWorkerHost final
+@@ -407,6 +407,11 @@ class CONTENT_EXPORT DedicatedWorkerHost final
    // for retrieving the origin of this worker
    // (https://html.spec.whatwg.org/C/#concept-settings-object-origin).
    const blink::StorageKey worker_storage_key_;
@@ -657,18 +657,18 @@ index 4eb2a7ddb104f6ee47a11204729f806ed075f56f..d135d662be11624dfcc59332a3f71213
    // The origin used by this dedicated worker on the renderer side. This will
    // almost always be the same as `worker_storage_key_`'s origin, except in the
 diff --git a/content/browser/worker_host/dedicated_worker_service_impl_unittest.cc b/content/browser/worker_host/dedicated_worker_service_impl_unittest.cc
-index afb679540b946766dc2044336096bf3756389a57..2cd73f2974a58e3c727bf2589689c162d5bed705 100644
+index 74510293176ed646b4c7b6c4176bf68b53bd41ed..bd6a9525f3c275c4c4f6d54afd438f61d12e7803 100644
 --- a/content/browser/worker_host/dedicated_worker_service_impl_unittest.cc
 +++ b/content/browser/worker_host/dedicated_worker_service_impl_unittest.cc
-@@ -5,6 +5,7 @@
- #include "content/browser/worker_host/dedicated_worker_service_impl.h"
+@@ -6,6 +6,7 @@
  
  #include <memory>
+ #include <optional>
 +#include <tuple>
  #include <utility>
  
  #include "base/command_line.h"
-@@ -145,6 +146,11 @@ class MockDedicatedWorker
+@@ -156,6 +157,11 @@ class MockDedicatedWorker
      return service_worker_container_host_;
    }
  
@@ -680,7 +680,7 @@ index afb679540b946766dc2044336096bf3756389a57..2cd73f2974a58e3c727bf2589689c162
    void FlushForTesting() { receiver_.FlushForTesting(); }
  
    // blink::mojom::DedicatedWorkerHostFactoryClient:
-@@ -176,9 +182,11 @@ class MockDedicatedWorker
+@@ -187,6 +193,7 @@ class MockDedicatedWorker
        service_worker_container_host_.Bind(
            std::move(service_worker_container_info->host_remote));
      }
@@ -688,11 +688,7 @@ index afb679540b946766dc2044336096bf3756389a57..2cd73f2974a58e3c727bf2589689c162
      policy_container_policies_ = std::move(policy_container->policies);
      policy_container_host_.Bind(std::move(policy_container->remote));
    }
-+
-   void OnScriptLoadStartFailed() override {}
- 
-  private:
-@@ -194,6 +202,7 @@ class MockDedicatedWorker
+@@ -212,6 +219,7 @@ class MockDedicatedWorker
    mojo::AssociatedRemote<blink::mojom::ServiceWorkerContainerHost>
        service_worker_container_host_;
    blink::mojom::PolicyContainerPoliciesPtr policy_container_policies_;
@@ -700,7 +696,7 @@ index afb679540b946766dc2044336096bf3756389a57..2cd73f2974a58e3c727bf2589689c162
    mojo::AssociatedRemote<blink::mojom::PolicyContainerHost>
        policy_container_host_;
  };
-@@ -975,7 +984,8 @@ TEST_F(DedicatedWorkerServiceImplTest,
+@@ -1129,7 +1137,8 @@ TEST_F(DedicatedWorkerServiceImplTest,
    EXPECT_TRUE(HasServiceWorkerHandle(host));
  
    // Simulate receiving a worker script response with `Content-Security-Policy:
@@ -710,19 +706,20 @@ index afb679540b946766dc2044336096bf3756389a57..2cd73f2974a58e3c727bf2589689c162
    auto response_head = network::mojom::URLResponseHead::New();
    response_head->parsed_headers = network::mojom::ParsedHeaders::New();
    auto csp = network::mojom::ContentSecurityPolicy::New();
-@@ -984,14 +994,117 @@ TEST_F(DedicatedWorkerServiceImplTest,
+@@ -1138,14 +1147,117 @@ TEST_F(DedicatedWorkerServiceImplTest,
    csp->sandbox = network::mojom::WebSandboxFlags::kOrigin;
    response_head->parsed_headers->content_security_policy.push_back(
        std::move(csp));
 +  std::ignore = response_head->cache_storage_side_data_writer
 +                    .InitWithNewPipeAndPassReceiver();
-+
+ 
+-  // Verify that the service worker handle is dropped when script load starts.
 +  // Verify that the service worker handle and side data writer are dropped when
 +  // script load starts.
-+  DidStartScriptLoad(host, GURL("https://example.com/worker.js"),
-+                     std::move(response_head));
-+  EXPECT_FALSE(HasServiceWorkerHandle(host));
-+  EXPECT_FALSE(host->GetServiceWorkerClient());
+   DidStartScriptLoad(host, GURL("https://example.com/worker.js"),
+                      std::move(response_head));
+   EXPECT_FALSE(HasServiceWorkerHandle(host));
+   EXPECT_FALSE(host->GetServiceWorkerClient());
 +  mock_dedicated_worker->FlushForTesting();
 +  ASSERT_TRUE(mock_dedicated_worker->main_script_load_params());
 +  ASSERT_TRUE(mock_dedicated_worker->main_script_load_params()->response_head);
@@ -763,19 +760,18 @@ index afb679540b946766dc2044336096bf3756389a57..2cd73f2974a58e3c727bf2589689c162
 +  response_head->parsed_headers = network::mojom::ParsedHeaders::New();
 +  std::ignore = response_head->cache_storage_side_data_writer
 +                    .InitWithNewPipeAndPassReceiver();
- 
--  // Verify that the service worker handle is dropped when script load starts.
-   DidStartScriptLoad(host, GURL("https://example.com/worker.js"),
-                      std::move(response_head));
-   EXPECT_FALSE(HasServiceWorkerHandle(host));
-   EXPECT_FALSE(host->GetServiceWorkerClient());
++
++  DidStartScriptLoad(host, GURL("https://example.com/worker.js"),
++                     std::move(response_head));
++  EXPECT_FALSE(HasServiceWorkerHandle(host));
++  EXPECT_FALSE(host->GetServiceWorkerClient());
 +  mock_dedicated_worker->FlushForTesting();
 +  ASSERT_TRUE(mock_dedicated_worker->main_script_load_params());
 +  ASSERT_TRUE(mock_dedicated_worker->main_script_load_params()->response_head);
 +  EXPECT_FALSE(mock_dedicated_worker->main_script_load_params()
 +                   ->response_head->cache_storage_side_data_writer.is_valid());
- }
- 
++}
++
 +// Tests that a dedicated worker with a non-opaque origin and no CSP sandbox
 +// keeps both its ServiceWorkerMainResourceHandle and the
 +// CacheStorageSideDataWriter on its main script response.
@@ -815,8 +811,8 @@ index afb679540b946766dc2044336096bf3756389a57..2cd73f2974a58e3c727bf2589689c162
 +  ASSERT_TRUE(mock_dedicated_worker->main_script_load_params()->response_head);
 +  EXPECT_TRUE(mock_dedicated_worker->main_script_load_params()
 +                  ->response_head->cache_storage_side_data_writer.is_valid());
-+}
-+
+ }
+ 
 +
 +  std::ignore = response_head->cache_storage_side_data_writer
 +                    .InitWithNewPipeAndPassReceiver();
@@ -829,7 +825,7 @@ index afb679540b946766dc2044336096bf3756389a57..2cd73f2974a58e3c727bf2589689c162
  TEST_F(DedicatedWorkerServiceImplTest,
         CreateNestedDedicatedWorkerBeforeScriptLoad) {
    TestDedicatedWorkerServiceObserver observer;
-@@ -1026,6 +1139,158 @@ TEST_F(DedicatedWorkerServiceImplTest,
+@@ -1180,6 +1292,158 @@ TEST_F(DedicatedWorkerServiceImplTest,
        bad_message_observer.WaitForBadMessage());
  }
  
@@ -989,10 +985,10 @@ index afb679540b946766dc2044336096bf3756389a57..2cd73f2974a58e3c727bf2589689c162
  // sandbox flags from their parent worker (rather than their grandparent's
  // policies).
 diff --git a/content/browser/worker_host/mock_shared_worker.cc b/content/browser/worker_host/mock_shared_worker.cc
-index d2d0ad21930c3ce5bb0e77c729ec1b6df74b0070..1f73a41e45eebb4cb258a836fb9d084163ba3851 100644
+index c763e88bfbafe2db3fd3749abd662ae648f32095..248e0e743ae11f18cf36c080c4762e953990cc11 100644
 --- a/content/browser/worker_host/mock_shared_worker.cc
 +++ b/content/browser/worker_host/mock_shared_worker.cc
-@@ -100,7 +100,8 @@ bool MockSharedWorkerFactory::CheckReceivedCreateSharedWorker(
+@@ -101,7 +101,8 @@ bool MockSharedWorkerFactory::CheckReceivedCreateSharedWorker(
      const std::vector<network::mojom::ContentSecurityPolicyPtr>&
          expected_content_security_policies,
      mojo::Remote<blink::mojom::SharedWorkerHost>* host,
@@ -1002,7 +998,7 @@ index d2d0ad21930c3ce5bb0e77c729ec1b6df74b0070..1f73a41e45eebb4cb258a836fb9d0841
    std::unique_ptr<CreateParams> create_params = std::move(create_params_);
    if (!create_params)
      return false;
-@@ -118,6 +119,10 @@ bool MockSharedWorkerFactory::CheckReceivedCreateSharedWorker(
+@@ -119,6 +120,10 @@ bool MockSharedWorkerFactory::CheckReceivedCreateSharedWorker(
    }
    host->Bind(std::move(create_params->host));
    *receiver = std::move(create_params->receiver);
@@ -1013,7 +1009,7 @@ index d2d0ad21930c3ce5bb0e77c729ec1b6df74b0070..1f73a41e45eebb4cb258a836fb9d0841
    return true;
  }
  
-@@ -168,6 +173,7 @@ void MockSharedWorkerFactory::CreateSharedWorker(
+@@ -169,6 +174,7 @@ void MockSharedWorkerFactory::CreateSharedWorker(
    create_params_->info = std::move(info);
    create_params_->pause_on_start = pause_on_start;
    create_params_->content_settings = std::move(content_settings);
@@ -1022,7 +1018,7 @@ index d2d0ad21930c3ce5bb0e77c729ec1b6df74b0070..1f73a41e45eebb4cb258a836fb9d0841
    create_params_->receiver = std::move(receiver);
    create_params_->ukm_source_id = ukm_source_id;
 diff --git a/content/browser/worker_host/mock_shared_worker.h b/content/browser/worker_host/mock_shared_worker.h
-index 1645cb8d75cb5f8d3a5552d2498320594e77e4c9..2a5bacb8fe01911d4c73a583ea4bc61938b7f85a 100644
+index 9227eaae4e584d150d76accfa186c1af2d47f9c6..48a1aa02020044081f39b1dd6643398bd3afe306 100644
 --- a/content/browser/worker_host/mock_shared_worker.h
 +++ b/content/browser/worker_host/mock_shared_worker.h
 @@ -88,7 +88,9 @@ class MockSharedWorkerFactory : public blink::mojom::SharedWorkerFactory {

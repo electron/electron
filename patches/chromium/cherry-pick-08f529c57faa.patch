@@ -23,10 +23,10 @@ Commit-Queue: Takashi Nakayama <tnak@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1712040}
 
 diff --git a/content/browser/worker_host/dedicated_worker_host.cc b/content/browser/worker_host/dedicated_worker_host.cc
-index d87c6b6c0f41e3d5f790a033ef49b6b95e8bc4a8..9330ef4cda6a907ccb11348f3094e6ee7e759016 100644
+index a86140c82a97025723697a3f64e7cc8c1b2923fc..69495681b088fdff1d9d8161e58f82a2e61384ac 100644
 --- a/content/browser/worker_host/dedicated_worker_host.cc
 +++ b/content/browser/worker_host/dedicated_worker_host.cc
-@@ -43,6 +43,7 @@
+@@ -47,6 +47,7 @@
  #include "content/browser/worker_host/dedicated_worker_service_impl.h"
  #include "content/browser/worker_host/worker_script_fetcher.h"
  #include "content/browser/worker_host/worker_util.h"
@@ -34,7 +34,7 @@ index d87c6b6c0f41e3d5f790a033ef49b6b95e8bc4a8..9330ef4cda6a907ccb11348f3094e6ee
  #include "content/public/browser/browser_context.h"
  #include "content/public/browser/browser_thread.h"
  #include "content/public/browser/network_service_util.h"
-@@ -228,8 +229,8 @@ void DedicatedWorkerHost::CreateLockManager(
+@@ -234,8 +235,8 @@ void DedicatedWorkerHost::CreateLockManager(
      mojo::PendingReceiver<blink::mojom::LockManager> receiver) {
    GetStoragePartitionImpl()->BindLockManager(
        GetWorkerStorageKey(), GetToken().value(), std::move(receiver));
@@ -45,7 +45,7 @@ index d87c6b6c0f41e3d5f790a033ef49b6b95e8bc4a8..9330ef4cda6a907ccb11348f3094e6ee
  }
  
  bool DedicatedWorkerHost::OnLockContention() {
-@@ -553,7 +554,6 @@ void DedicatedWorkerHost::DidStartScriptLoad(
+@@ -597,7 +598,6 @@ void DedicatedWorkerHost::DidStartScriptLoad(
      worker_client_security_state_->cross_origin_embedder_policy =
          result->main_script_load_params->response_head->parsed_headers
              ->cross_origin_embedder_policy;
@@ -53,7 +53,7 @@ index d87c6b6c0f41e3d5f790a033ef49b6b95e8bc4a8..9330ef4cda6a907ccb11348f3094e6ee
    }
  
    // The worker global scope's document isolation policy is the same as its
-@@ -616,6 +616,18 @@ void DedicatedWorkerHost::DidStartScriptLoad(
+@@ -660,6 +660,18 @@ void DedicatedWorkerHost::DidStartScriptLoad(
    auto policy_container_host = base::MakeRefCounted<PolicyContainerHost>(
        std::move(result->policy_container_policies));
  
@@ -72,24 +72,11 @@ index d87c6b6c0f41e3d5f790a033ef49b6b95e8bc4a8..9330ef4cda6a907ccb11348f3094e6ee
    blink::mojom::ServiceWorkerContainerInfoForClientPtr container_info;
    blink::mojom::ControllerServiceWorkerInfoPtr controller;
    if (GetServiceWorkerClient()) {
-diff --git a/content/browser/worker_host/dedicated_worker_host.h b/content/browser/worker_host/dedicated_worker_host.h
-index 21a3f05b04d57c321e82a9b63d6d6498bd76e56e..5bb431950f2b9f752927ab0e946342449f3e4e40 100644
---- a/content/browser/worker_host/dedicated_worker_host.h
-+++ b/content/browser/worker_host/dedicated_worker_host.h
-@@ -301,6 +301,8 @@ class CONTENT_EXPORT DedicatedWorkerHost final
-   }
- 
-  private:
-+  friend class DedicatedWorkerServiceImplTest;
-+
-   // RenderProcessHostObserver:
-   void RenderProcessExited(RenderProcessHost* render_process_host,
-                            const ChildProcessTerminationInfo& info) override;
 diff --git a/content/browser/worker_host/dedicated_worker_service_impl_unittest.cc b/content/browser/worker_host/dedicated_worker_service_impl_unittest.cc
-index d4e3f17e19b86decebbd685016b24bdf387458b8..6bafa747a6e9e4b14fdeb196cb238f5ffd955a58 100644
+index c8d091ace0bdb5a10f43a2da0f166158f1dcc46e..e238fa7429400621f43c5f3d4779f18fc06a6cca 100644
 --- a/content/browser/worker_host/dedicated_worker_service_impl_unittest.cc
 +++ b/content/browser/worker_host/dedicated_worker_service_impl_unittest.cc
-@@ -19,6 +19,7 @@
+@@ -21,6 +21,7 @@
  #include "content/browser/storage_partition_impl.h"
  #include "content/browser/worker_host/dedicated_worker_host.h"
  #include "content/browser/worker_host/dedicated_worker_host_factory_impl.h"
@@ -97,16 +84,16 @@ index d4e3f17e19b86decebbd685016b24bdf387458b8..6bafa747a6e9e4b14fdeb196cb238f5f
  #include "content/common/content_navigation_policy.h"
  #include "content/public/browser/back_forward_cache.h"
  #include "content/public/browser/storage_partition.h"
-@@ -36,6 +37,8 @@
- #include "net/storage_access_api/status.h"
+@@ -39,6 +40,8 @@
  #include "services/network/public/cpp/constants.h"
  #include "services/network/public/mojom/client_security_state.mojom.h"
+ #include "services/network/public/mojom/cross_origin_embedder_policy.mojom.h"
 +#include "services/network/public/mojom/parsed_headers.mojom.h"
 +#include "services/network/public/mojom/url_response_head.mojom.h"
  #include "third_party/blink/public/common/storage_key/storage_key.h"
  #include "third_party/blink/public/common/tokens/tokens.h"
  #include "third_party/blink/public/common/tokens/tokens_mojom_traits.h"
-@@ -71,7 +74,7 @@ class MockDedicatedWorker
+@@ -82,7 +85,7 @@ class MockDedicatedWorker
      // ignored.
      auto* ancestor_rfh =
          RenderFrameHostImpl::FromID(ancestor_render_frame_host_id);
@@ -115,24 +102,24 @@ index d4e3f17e19b86decebbd685016b24bdf387458b8..6bafa747a6e9e4b14fdeb196cb238f5f
          ancestor_rfh->GetStoragePartition()->GetWeakPtr(), GURL(), std::nullopt,
          std::nullopt, base::UnguessableToken::Create(),
          net::NetworkAnonymizationKey());
-@@ -82,7 +85,7 @@ class MockDedicatedWorker
+@@ -93,7 +96,7 @@ class MockDedicatedWorker
          blink::StorageKey::CreateFirstParty(origin),
          net::IsolationInfo::CreateTransient(/*nonce=*/std::nullopt),
-         network::mojom::ClientSecurityState::New(), PolicyContainerPolicies(),
+         std::move(creator_client_security_state), PolicyContainerPolicies(),
 -        coep_reporter->GetWeakPtr(), network::GetTestNetworkRestrictionsId());
 +        coep_reporter_->GetWeakPtr(), network::GetTestNetworkRestrictionsId());
  
      auto fetch_client_settings_object =
          blink::mojom::FetchClientSettingsObject::New();
-@@ -131,6 +134,7 @@ class MockDedicatedWorker
-   void OnScriptLoadStartFailed() override {}
+@@ -149,6 +152,7 @@ class MockDedicatedWorker
+   }
  
   private:
 +  std::unique_ptr<CrossOriginEmbedderPolicyReporter> coep_reporter_;
    mojo::Receiver<blink::mojom::DedicatedWorkerHostFactoryClient> receiver_{
        this};
  
-@@ -141,8 +145,7 @@ class MockDedicatedWorker
+@@ -159,8 +163,7 @@ class MockDedicatedWorker
    mojo::Remote<blink::mojom::DedicatedWorkerHost> remote_host_;
  };
  
@@ -142,48 +129,28 @@ index d4e3f17e19b86decebbd685016b24bdf387458b8..6bafa747a6e9e4b14fdeb196cb238f5f
   public:
    DedicatedWorkerServiceImplTest() = default;
    ~DedicatedWorkerServiceImplTest() override = default;
-@@ -182,6 +185,40 @@ class DedicatedWorkerServiceImplTest
-             ->GetDedicatedWorkerService());
-   }
+@@ -220,11 +223,18 @@ class DedicatedWorkerServiceImplTest
+     auto subresource_loader_factories =
+         std::make_unique<blink::PendingURLLoaderFactoryBundle>();
  
-+  void DidStartScriptLoad(DedicatedWorkerHost* host,
-+                          const GURL& final_response_url,
-+                          network::mojom::URLResponseHeadPtr response_head) {
-+    auto main_script_load_params =
-+        blink::mojom::WorkerMainScriptLoadParams::New();
-+    if (!response_head) {
-+      response_head = network::mojom::URLResponseHead::New();
-+    }
-+    if (!response_head->parsed_headers) {
-+      response_head->parsed_headers = network::mojom::ParsedHeaders::New();
-+    }
-+    main_script_load_params->response_head = std::move(response_head);
-+    mojo::ScopedDataPipeProducerHandle producer_handle;
-+    mojo::ScopedDataPipeConsumerHandle consumer_handle;
-+    ASSERT_EQ(MOJO_RESULT_OK,
-+              mojo::CreateDataPipe(nullptr, producer_handle, consumer_handle));
-+    main_script_load_params->response_body = std::move(consumer_handle);
-+    auto subresource_loader_factories =
-+        std::make_unique<blink::PendingURLLoaderFactoryBundle>();
-+
 +    PolicyContainerPolicies policies =
 +        WorkerScriptFetcher::ComputePolicyContainerPoliciesForTesting(
 +            final_response_url, main_script_load_params->response_head.get(),
 +            /*creator_policies=*/nullptr);
-+    host->DidStartScriptLoad(
-+        WorkerScriptFetcherResult(std::move(subresource_loader_factories),
-+                                  std::move(main_script_load_params),
+     host->DidStartScriptLoad(
+         WorkerScriptFetcherResult(std::move(subresource_loader_factories),
+                                   std::move(main_script_load_params),
+-                                  PolicyContainerPolicies(),
+-                                  final_response_url));
 +                                  std::move(policies), final_response_url));
 +  }
 +
 +  bool HasServiceWorkerHandle(DedicatedWorkerHost* host) const {
 +    return host->service_worker_handle_ != nullptr;
-+  }
-+
-  private:
-   std::unique_ptr<TestBrowserContext> browser_context_;
- };
-@@ -219,16 +256,18 @@ class TestDedicatedWorkerServiceObserver
+   }
+ 
+   void SetScriptLoadStarted(DedicatedWorkerHost* host) {
+@@ -294,16 +304,18 @@ class TestDedicatedWorkerServiceObserver
              .second;
      DCHECK(inserted);
  
@@ -204,11 +171,18 @@ index d4e3f17e19b86decebbd685016b24bdf387458b8..6bafa747a6e9e4b14fdeb196cb238f5f
    }
    void OnFinalResponseURLDetermined(const blink::DedicatedWorkerToken& token,
                                      const GURL& url) override {}
-@@ -852,4 +891,52 @@ TEST_F(DedicatedWorkerServiceImplTest, CreateBlobUrlStoreProviderOpaqueOrigin) {
+@@ -956,6 +968,7 @@ TEST_F(DedicatedWorkerServiceImplTest, CreateBlobUrlStoreProviderOpaqueOrigin) {
    host->CreateBlobUrlStoreProvider(remote.BindNewPipeAndPassReceiver());
    EXPECT_TRUE(remote.is_bound());
  }
 +
+ TEST_F(DedicatedWorkerServiceImplTest, BindersRejectedBeforeScriptLoad) {
+   WorkerAndHost state = CreateWorkerAndHost();
+   ASSERT_TRUE(state.worker->browser_interface_broker().is_bound());
+@@ -1033,4 +1046,51 @@ TEST_F(DedicatedWorkerServiceImplTest,
+       state.worker.get());
+ }
+ 
 +// Tests that DedicatedWorkerHost::DidStartScriptLoad drops the
 +// ServiceWorkerMainResourceHandle when the worker script response has a CSP
 +// sandbox directive without allow-same-origin.
@@ -582,10 +556,10 @@ index b32dc0b047691e2ae71d2727efa4dd4bab37a48e..c86dcb8e086ef96ca6d0d7f609c21cd2
 +
  }  // namespace content
 diff --git a/content/common/features.cc b/content/common/features.cc
-index 27f7314ba2503e0adb0e9e2b573c65ef9aad400e..ef6fbcc30de1c11b78002c89e85d49d4062a6a7a 100644
+index f67f87ba8362c5cfc704da6e151acdb17e65442f..6ed089ad1e2c9056278e54332dcc73fb492e74de 100644
 --- a/content/common/features.cc
 +++ b/content/common/features.cc
-@@ -746,6 +746,10 @@ const base::FeatureParam<std::string>
+@@ -754,6 +754,10 @@ const base::FeatureParam<std::string>
          &kServiceWorkerBypassFetchHandlerHashStrings,
          "script_checksum_to_bypass", ""};
  
@@ -597,10 +571,10 @@ index 27f7314ba2503e0adb0e9e2b573c65ef9aad400e..ef6fbcc30de1c11b78002c89e85d49d4
  // same service worker that controls their parent.
  BASE_FEATURE(kServiceWorkerSrcdocSupport, base::FEATURE_ENABLED_BY_DEFAULT);
 diff --git a/content/common/features.h b/content/common/features.h
-index 993cc0584d54a28951396fdfa69047f79b607433..ef24cbfec5a19af42b9865adcb0a328a6afbc1c8 100644
+index 869ceafcd0e6dd060886e523a97b279856b5f71d..76b4aecf7591db926cc69e6da9706fc7e1be16b8 100644
 --- a/content/common/features.h
 +++ b/content/common/features.h
-@@ -229,6 +229,8 @@ CONTENT_EXPORT BASE_DECLARE_FEATURE(
+@@ -230,6 +230,8 @@ CONTENT_EXPORT BASE_DECLARE_FEATURE(
      kServiceWorkerBypassFetchHandlerHashStrings);
  CONTENT_EXPORT extern const base::FeatureParam<std::string>
      kServiceWorkerBypassFetchHandlerBypassedHashStrings;
