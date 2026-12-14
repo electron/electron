@@ -148,3 +148,10 @@ regenerations. Setting `ELECTRON_V8_EMBEDDER_STRING` in the environment when
 not track environment variable changes across regenerations. Either override
 bypasses automatic fingerprint generation and validation; the packager must
 change the identity whenever V8 cache compatibility changes.
+
+An override must start with `-` and contain no whitespace. Keep it short: V8
+appends it to its version number, and the startup snapshot stores that version
+string in a 64-byte field. When running Electron's specs against such a build,
+set `ELECTRON_V8_EMBEDDER_STRING` to the same value so
+`spec/api-v8-code-cache.spec.ts` checks for that identity instead of an
+automatic fingerprint.
