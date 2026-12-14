@@ -7,8 +7,10 @@ description: 'Re-fetches GCS dependencies from a DEPS file for the current host'
 inputs:
   dependencies:
     description: 'Whitespace-separated DEPS paths of the GCS dependencies to install, e.g. src/third_party/rust-toolchain'
+    required: true
   bucket:
     description: 'GCS bucket the dependencies are stored in'
+    required: true
   deps-file:
     description: 'Location of DEPS file that defines the dependencies'
     default: 'src/DEPS'
@@ -23,6 +25,12 @@ runs:
         DEPS_FILE: ${{ inputs.deps-file }}
       run: |
         set -eo pipefail
+        # Composite actions do not enforce required inputs, so check them here
+        # rather than let gclient sync an empty DEPS or fail late on the bucket.
+        if [ -z "${DEPENDENCIES//[[:space:]]/}" ] || [ -z "$BUCKET" ]; then
+          echo "::error::gcs-install needs both the dependencies and bucket inputs"
+          exit 1
+        fi
         GCS_DEPS=gcs-install.DEPS
         {
           # Some objects are conditioned on non_git_source (see src/DEPS).
