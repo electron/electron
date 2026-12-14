@@ -48,9 +48,14 @@ runs:
           python3 src/tools/clang/scripts/update.py --package clang-tidy
         }
 
+        # Fetch the Windows rust-toolchain archive pinned in src/DEPS rather
+        # than running update_rust.py: update_rust.py constructs the archive
+        # name from CLANG_REVISION in tools/clang/scripts/update.py, which
+        # 404s whenever Chromium rolls Clang without rolling Rust.
         fix_rustc() {
           rm -rf src/third_party/rust-toolchain
-          python3 src/tools/rust/update_rust.py
+          OBJECTS=$(e d gclient getdep --deps-file=src/DEPS -r src/third_party/rust-toolchain | tail -1)
+          python3 -c 'import ast, sys; sys.path.insert(0, "src/tools/clang/scripts"); from update import CDS_URL, DownloadAndUnpack; win_obj = next(o["object_name"] for o in ast.literal_eval(sys.argv[1]) if o["object_name"].startswith("Win/")); DownloadAndUnpack(f"{CDS_URL}/{win_obj}", "src/third_party/rust-toolchain")' "$OBJECTS"
         }
 
         fix_angle_git() {

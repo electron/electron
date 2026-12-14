@@ -16,10 +16,10 @@ WebServiceWorkerContextProxy::ElectronPreloadData() getter backed by
 WorkerGlobalScope.
 
 diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
-index 968639cae9b68cdffaadbe6d0d029ba62c202e66..52390ea8246216992f24fd1096a048e90414d2ae 100644
+index dfb899926557911762a2f4538e3a71d348e690f4..4caba65e662e4629b46cecd27f39b4b1ffafdef0 100644
 --- a/content/browser/service_worker/service_worker_version.cc
 +++ b/content/browser/service_worker/service_worker_version.cc
-@@ -3045,6 +3045,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
+@@ -3060,6 +3060,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
    params->ukm_source_id = ukm_source_id_;
    params->storage_key = key_;
  
@@ -33,7 +33,7 @@ index 968639cae9b68cdffaadbe6d0d029ba62c202e66..52390ea8246216992f24fd1096a048e9
    if (policy_container_host_) {
      params->policy_container =
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index 0fb48f63dadcc2a3931ce09cecaf9d5e89261298..279b600aa855b11c67fb1276b899b959954f9e6c 100644
+index f85c7a335bba8e580e89f643758cc0283fb89e02..273f185e0703c44656159ae91923e7099bebeb5a 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
 @@ -854,6 +854,13 @@ ContentBrowserClient::GetExtraCreateNewWindowReplyData(
@@ -51,10 +51,10 @@ index 0fb48f63dadcc2a3931ce09cecaf9d5e89261298..279b600aa855b11c67fb1276b899b959
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index 71b13200412a2b2e50828e0e075a157742cf7436..9555044e7b9044355f5c556f15da5029eda5e8cf 100644
+index 61bba89bbfdbfa73e2aaca799a2cac30eb25b184..5897d37804bdda27a7ceb48d5f909a8723415660 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
-@@ -1340,6 +1340,17 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -1339,6 +1339,17 @@ class CONTENT_EXPORT ContentBrowserClient {
        RenderFrameHost* new_window_main_frame,
        const GURL& target_url);
  

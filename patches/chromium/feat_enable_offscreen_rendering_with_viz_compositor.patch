@@ -520,7 +520,7 @@ index 4f9e8946fa02d859e92a6896beba82721914f868..78486eaa993ee7ffd5188b31503de7dd
    waiting_on_draw_ack_ = true;
  
 diff --git a/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc b/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
-index 98475aa307b720f478d57a34c9230599eb35b7ad..b510f05688340c828cc08d061e5dc08722160cba 100644
+index 75cd0559ce9ab3c49f18da67ea546160fbb0293a..922517ca0fca21636b19bfce15346e6a3a1a8f19 100644
 --- a/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
 +++ b/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
 @@ -135,7 +135,8 @@ RootCompositorFrameSinkImpl::Create(
@@ -562,10 +562,10 @@ index 399fba1a3d4e601dc2cdd5f1f4def8b7fd7a3011..8bcbe0d26c80323155d536c0d3a177a1
    gpu::SyncPointManager* GetSyncPointManager() override;
    gpu::Scheduler* GetGpuScheduler() override;
 diff --git a/content/browser/compositor/viz_process_transport_factory.cc b/content/browser/compositor/viz_process_transport_factory.cc
-index 60ccb970ae6b47cb6d0888a9c31000ce7710887d..60ea405b17549778f50d727c13a1fa27ada89a12 100644
+index 2c651ac0f33051b5a4818a85a934a695d44a5d4c..a22205cfe21ef7bb2afe3720d93f5482c5355a0f 100644
 --- a/content/browser/compositor/viz_process_transport_factory.cc
 +++ b/content/browser/compositor/viz_process_transport_factory.cc
-@@ -432,8 +432,14 @@ void VizProcessTransportFactory::OnEstablishedGpuChannel(
+@@ -433,8 +433,14 @@ void VizProcessTransportFactory::OnEstablishedGpuChannel(
    mojo::AssociatedRemote<viz::mojom::DisplayPrivate> display_private;
    root_params->display_private =
        display_private.BindNewEndpointAndPassReceiver();
@@ -595,7 +595,7 @@ index 98ee808df01b37542a92865f1abed263018e4310..f2bfe82f731c95943d956d405a8a4ed6
  
    // Sends the created child window to the browser process so that it can be
 diff --git a/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom b/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
-index bab4d6a1575d24f7ef7793f06a8c4d50b7542222..2dbd7aeeb46ddb5b484be550275b6cf9ee3fc1f2 100644
+index 92c48972d243f18cf4fb28c85fdbc0419154fc31..a89e2fe84f1632f1d80cf08d2e246d0ae13deb5e 100644
 --- a/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
 +++ b/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
 @@ -40,6 +40,7 @@ struct RootCompositorFrameSinkParams {

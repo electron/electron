@@ -9,10 +9,10 @@ focus node change via TextInputManager.
 chromium-bug: https://crbug.com/1369605
 
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index 633ace26aed0c1008a9c682ac65e6a37dea8101d..056dbbd56c2ab54c5d26c664c3421942ca90db33 100644
+index 1067c99d86ff4487659355a4b7c1b0c58076b2a3..908ed6fa5e9d54d8db41bc826466b5545f5e759f 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
-@@ -4338,6 +4338,12 @@ void RenderWidgetHostViewAura::FlushPendingSelectionClipboard() {
+@@ -4353,6 +4353,12 @@ void RenderWidgetHostViewAura::FlushPendingSelectionClipboard() {
    }
  }
  
@@ -26,10 +26,10 @@ index 633ace26aed0c1008a9c682ac65e6a37dea8101d..056dbbd56c2ab54c5d26c664c3421942
      RenderWidgetHostViewAura* popup_child_host_view) {
    popup_child_host_view_ = popup_child_host_view;
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.h b/content/browser/renderer_host/render_widget_host_view_aura.h
-index 0d7dc82c1e7f1d6eb1df2b202990897bf88b4926..497d8ec581210e948bb4a0308f6ddf8ef35d698c 100644
+index 7fd400f4edf1ad54ef8989064233b0fe6b0c8298..7659a0cb4125db9ed387f624cfc5651aab2c988a 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.h
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.h
-@@ -712,6 +712,8 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
+@@ -713,6 +713,8 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
        RenderWidgetHostViewBase* updated_view) override;
    void OnTextSelectionChanged(TextInputManager* text_input_mangager,
                                RenderWidgetHostViewBase* updated_view) override;
@@ -39,7 +39,7 @@ index 0d7dc82c1e7f1d6eb1df2b202990897bf88b4926..497d8ec581210e948bb4a0308f6ddf8e
    // Writes the selection deferred during a mouse drag, if any, to the
    // selection clipboard.
 diff --git a/content/browser/renderer_host/text_input_manager.cc b/content/browser/renderer_host/text_input_manager.cc
-index db3e1b967603d2ce5105c75ddcd89983d7c4d785..fed702134ac1e608073e5293629beaaa80245153 100644
+index d2de870bee2595da5e45404150c0d4a399386ea2..1b1a0d14f59902641e43f4f57dde99f92187fb78 100644
 --- a/content/browser/renderer_host/text_input_manager.cc
 +++ b/content/browser/renderer_host/text_input_manager.cc
 @@ -286,6 +286,7 @@ void TextInputManager::UpdateTextInputState(
@@ -50,7 +50,7 @@ index db3e1b967603d2ce5105c75ddcd89983d7c4d785..fed702134ac1e608073e5293629beaaa
      // We reached here because an IPC is received to reset the TextInputState
      // for |view|. But |view| != |active_view_|, which means that either another
      // view has become active or we have already cleared |active_view_| (e.g.,
-@@ -761,6 +762,12 @@ void TextInputManager::NotifyTextSelectionChanged(
+@@ -762,6 +763,12 @@ void TextInputManager::NotifyTextSelectionChanged(
    }
  }
  
@@ -64,7 +64,7 @@ index db3e1b967603d2ce5105c75ddcd89983d7c4d785..fed702134ac1e608073e5293629beaaa
  
  TextInputManager::ViewState::~ViewState() = default;
 diff --git a/content/browser/renderer_host/text_input_manager.h b/content/browser/renderer_host/text_input_manager.h
-index afbdc04c71712b4faabdb0e43d8e70a36374195f..673e6534cc66443f9ad7c0de0bee04d6393b945c 100644
+index 296dc09f03cc0daee414a9b32d1d80bb6bcee3a1..da97e24a94418822111fde863f14d53ffba638e5 100644
 --- a/content/browser/renderer_host/text_input_manager.h
 +++ b/content/browser/renderer_host/text_input_manager.h
 @@ -70,6 +70,10 @@ class CONTENT_EXPORT TextInputManager {
@@ -87,10 +87,10 @@ index afbdc04c71712b4faabdb0e43d8e70a36374195f..673e6534cc66443f9ad7c0de0bee04d6
    // The view with active text input state, i.e., a focused <input> element.
    // It will be nullptr if no such view exists. Note that the active view
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 3aff90a98bdc8f3bf74b3b61f12ebed9897053ce..e908c03b45140f009a28554db0bd7951cdc90780 100644
+index 2bf2452c22d3bd0a7d81cfacd286e5888cb07a16..64bcdb3a418c440fe1c3b66aff457b1c9d4a8a6d 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -11671,7 +11671,7 @@ void WebContentsImpl::OnFocusedElementChangedInFrame(
+@@ -11792,7 +11792,7 @@ void WebContentsImpl::OnFocusedElementChangedInFrame(
      return;
    }
    RenderWidgetHostViewBase* root_view =
