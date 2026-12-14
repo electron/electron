@@ -72,7 +72,7 @@ index 6761af089e94bcd6c1d008289a05179d74e8060a..038f1f86de2a9ca15f46533af423a388
        if (!page->is_quarantined()) {
          page->set_is_quarantined(true);
 diff --git a/src/heap/mark-compact.cc b/src/heap/mark-compact.cc
-index 6712456d29aa5a7032bd7280b141853d476c6de3..e887991c393340fad9972c469976f2292f88f494 100644
+index 5cd50d062c7d72c34d4439278c59357dd7fb3577..1a3e18a5366538407047810d826c788b4b280a99 100644
 --- a/src/heap/mark-compact.cc
 +++ b/src/heap/mark-compact.cc
 @@ -682,7 +682,6 @@ void MarkCompactCollector::CollectEvacuationCandidates(PagedSpace* space) {
@@ -104,7 +104,7 @@ index 6712456d29aa5a7032bd7280b141853d476c6de3..e887991c393340fad9972c469976f229
      return kObjectsOldToOld;
    }
  
-@@ -5110,10 +5110,10 @@ class PrecisePagePinningVisitor final : public RootVisitor {
+@@ -5112,10 +5112,10 @@ class PrecisePagePinningVisitor final : public RootVisitor {
        // need to be pinned.
        return;
      }
@@ -117,7 +117,7 @@ index 6712456d29aa5a7032bd7280b141853d476c6de3..e887991c393340fad9972c469976f229
        // Young gen pages are not considered evacuation candidates. Pinning is
        // done by marking them as quarantined and promoting the page as is.
        DCHECK(v8_flags.minor_ms ? chunk->IsToPage() : chunk->IsFromPage());
-@@ -5430,7 +5430,7 @@ class RememberedSetUpdatingItem : public UpdatingItem {
+@@ -5432,7 +5432,7 @@ class RememberedSetUpdatingItem : public UpdatingItem {
          marking_state_(heap_->non_atomic_marking_state()),
          page_(page),
          record_old_to_shared_slots_(heap->isolate()->has_shared_space() &&
@@ -126,7 +126,7 @@ index 6712456d29aa5a7032bd7280b141853d476c6de3..e887991c393340fad9972c469976f229
    ~RememberedSetUpdatingItem() override = default;
  
    void Process() override {
-@@ -5765,8 +5765,7 @@ void CollectRememberedSetUpdatingItems(
+@@ -5767,8 +5767,7 @@ void CollectRememberedSetUpdatingItems(
    for (MutablePage* page : *space) {
      // No need to update pointers on evacuation candidates. Evacuated pages will
      // be released after this phase.
@@ -136,7 +136,7 @@ index 6712456d29aa5a7032bd7280b141853d476c6de3..e887991c393340fad9972c469976f229
        continue;
      }
      if (page->ContainsAnySlots()) {
-@@ -5890,7 +5889,6 @@ void MarkCompactCollector::UpdatePointersInClientHeap(Isolate* client) {
+@@ -5892,7 +5891,6 @@ void MarkCompactCollector::UpdatePointersInClientHeap(Isolate* client) {
  
    while (chunk_iterator.HasNext()) {
      MutablePage* page = chunk_iterator.Next();
@@ -144,7 +144,7 @@ index 6712456d29aa5a7032bd7280b141853d476c6de3..e887991c393340fad9972c469976f229
  
      const auto slot_count = RememberedSet<OLD_TO_SHARED>::Iterate(
          page,
-@@ -5899,7 +5897,8 @@ void MarkCompactCollector::UpdatePointersInClientHeap(Isolate* client) {
+@@ -5901,7 +5899,8 @@ void MarkCompactCollector::UpdatePointersInClientHeap(Isolate* client) {
          },
          SlotSet::FREE_EMPTY_BUCKETS);
  
@@ -154,7 +154,7 @@ index 6712456d29aa5a7032bd7280b141853d476c6de3..e887991c393340fad9972c469976f229
        page->ReleaseSlotSet(OLD_TO_SHARED);
      }
  
-@@ -5937,7 +5936,9 @@ void MarkCompactCollector::UpdatePointersInClientHeap(Isolate* client) {
+@@ -5939,7 +5938,9 @@ void MarkCompactCollector::UpdatePointersInClientHeap(Isolate* client) {
                  return UpdateStrongOldToSharedSlot(cage_base, slot);
                });
          });
@@ -165,7 +165,7 @@ index 6712456d29aa5a7032bd7280b141853d476c6de3..e887991c393340fad9972c469976f229
        page->ReleaseTypedSlotSet(OLD_TO_SHARED);
      }
    }
-@@ -6185,7 +6186,7 @@ void MarkCompactCollector::StartSweepSpace(PagedSpace* space) {
+@@ -6187,7 +6188,7 @@ void MarkCompactCollector::StartSweepSpace(PagedSpace* space) {
      NormalPage* p = *(it++);
      DCHECK(p->SweepingDone());
  
@@ -174,7 +174,7 @@ index 6712456d29aa5a7032bd7280b141853d476c6de3..e887991c393340fad9972c469976f229
        DCHECK(!p->is_black_allocated());
        DCHECK_NE(NEW_SPACE, space->identity());
        // Will be processed in Evacuate.
-@@ -6356,10 +6357,11 @@ void RootMarkingVisitor::VisitRunningCode(
+@@ -6358,10 +6359,11 @@ void RootMarkingVisitor::VisitRunningCode(
    if (istream_or_smi_zero != Smi::zero()) {
      Tagged<InstructionStream> istream =
          TrustedCast<InstructionStream>(istream_or_smi_zero);
@@ -255,10 +255,10 @@ index aa8cc8050983f55bb5c4aff84e16698e81d96561..6c95851185952d8b10eced2c3ad3b720
    // Destroy the chunk and the metadata object but do not release the underlying
    // memory as that is going to be pooled.
 diff --git a/src/heap/scavenger.cc b/src/heap/scavenger.cc
-index 64d996f2b252fb34e12539417f60d2f77d2d8b6d..b030030b8c3cee815fd4242fe835ba249d0f287d 100644
+index 1aab54ad6fc7c193c1b884124abdffa54f12d120..2c8f5811377b9c14cac7c791a6f325cfa9e5b36d 100644
 --- a/src/heap/scavenger.cc
 +++ b/src/heap/scavenger.cc
-@@ -1357,12 +1357,12 @@ void ScavengerCollector::QuarantinedPageSweeper::JobTask::Run(
+@@ -1362,12 +1362,12 @@ void ScavengerCollector::QuarantinedPageSweeper::JobTask::Run(
      NormalPage* page =
          static_cast<NormalPage*>(chunk->Metadata(heap_->isolate()));
      DCHECK(!chunk->IsFromPage());
@@ -275,7 +275,7 @@ index 64d996f2b252fb34e12539417f60d2f77d2d8b6d..b030030b8c3cee815fd4242fe835ba24
        // If for some reason the page is swept twice, this DCHECK will fail.
        DCHECK_EQ(page->area_size(), page->allocated_bytes());
 diff --git a/src/heap/sweeper.cc b/src/heap/sweeper.cc
-index 7195f390f59d6e21dac13ccfcb819cf811a004c6..51f3ee502e5d74e08c5fa89189764632fa9ac128 100644
+index 24ee1d276448db0310531844b7d5d89d01debfce..034b520fb5ccf441fbaa72c8049d597a2e54bc96 100644
 --- a/src/heap/sweeper.cc
 +++ b/src/heap/sweeper.cc
 @@ -679,7 +679,7 @@ void Sweeper::LocalSweeper::ParallelIteratePromotedPage(MutablePage* page) {
@@ -286,8 +286,8 @@ index 7195f390f59d6e21dac13ccfcb819cf811a004c6..51f3ee502e5d74e08c5fa89189764632
 +      DCHECK(!page->is_evacuation_candidate());
        const ZappingMode zapping_mode = ShouldZapDeadObjectsOnPage();
        Address dead_start = page->area_start();
-       for (auto [object, size] :
-@@ -1188,7 +1188,7 @@ void Sweeper::RawSweep(NormalPage* p,
+       for (auto [object, size] : LiveObjectRange<ConcurrencyMode::kConcurrent>(
+@@ -1189,7 +1189,7 @@ void Sweeper::RawSweep(NormalPage* p,
           space->identity() == TRUSTED_SPACE ||
           space->identity() == SHARED_TRUSTED_SPACE ||
           (space->identity() == NEW_SPACE && v8_flags.minor_ms));

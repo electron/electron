@@ -393,7 +393,7 @@ index d904355a0f64546d468871994ef25f8dab53257f..00d8869de9743ec5d5caea6647825a60
  
      Ref<TextureBase> texture;
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index 02daad2123c1efa8bec664a8ab75171acedf632d..31a892d556a377a263e49864fa4e60e7da16c2d3 100644
+index 00b35a33b68db101955c5207d6af2bb09353b1c7..f8aeaf1df9486caa9ebc1592886193b3329a20c7 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
 @@ -527,6 +527,12 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
@@ -410,7 +410,7 @@ index 02daad2123c1efa8bec664a8ab75171acedf632d..31a892d556a377a263e49864fa4e60e7
       {"gl_use_array_length_from_immediate",
        "Use immediate data to replace arrayLength() function calls of dynamic storage buffers. "
 diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
-index 451396c25125592155b33145e1574e64027dea34..8137d1ed7e3a7c9d23db376a38b176d9e6a3101f 100644
+index 2253b1242751d0cf83264f02ac0c83d2e40dd6a7..c5da2317e60543c5fb18289464a30dca3ce10531 100644
 --- a/src/dawn/native/Toggles.h
 +++ b/src/dawn/native/Toggles.h
 @@ -131,6 +131,7 @@ enum class Toggle {
@@ -459,10 +459,10 @@ index 141a35eaeada6e5662b0020c09031e16dff3a29f..c5cf13fe1be68ae4eb5257850e9cbce1
          const gpu_info::IntelWindowsDriverVersion kAffectedMaximumDriverVersion = {27, 20, 100,
                                                                                     9664};
 diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-index 862c4868838ec9cf40f85db136458930e42486b5..8bf45984044183b8e572cd552aba3248b8eca9df 100644
+index 886049e58357437d8d4916894e4e017b37010a70..18fba1e4916ef16ac4a1c67982aaf128a6747cfd 100644
 --- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 +++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-@@ -1161,6 +1161,12 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+@@ -1166,6 +1166,12 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
          deviceToggles->Default(Toggle::VulkanForceAlphaWriteForAlphaToCoverage, true);
      }
  

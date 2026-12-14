@@ -406,10 +406,10 @@ index 7e7b53326633c5d11179c9412055886c25ff12dd..de2aafcb5bcb14a647a2e4613097c885
      self.RestartBrowserIfNecessaryWithArgs(
        [
 diff --git a/gpu/command_buffer/service/raster_decoder.cc b/gpu/command_buffer/service/raster_decoder.cc
-index 04ee7a3f6c3532ec5c3e2888df69f5c410ce6938..f6a25685a85132fb917bf81a99f52dcab93c8c9f 100644
+index e1f543ce4a02ec4bbfb33137f51b4130587ef130..5ad3bef378dccda36e2fd59115a0191ae0503e5a 100644
 --- a/gpu/command_buffer/service/raster_decoder.cc
 +++ b/gpu/command_buffer/service/raster_decoder.cc
-@@ -3273,15 +3273,10 @@ void RasterDecoderImpl::DoCreateTransferCacheEntryINTERNAL(
+@@ -3295,15 +3295,10 @@ void RasterDecoderImpl::DoCreateTransferCacheEntryINTERNAL(
    ServiceDiscardableHandle handle(std::move(handle_buffer), handle_shm_offset,
                                    handle_shm_id);
  
@@ -426,7 +426,7 @@ index 04ee7a3f6c3532ec5c3e2888df69f5c410ce6938..f6a25685a85132fb917bf81a99f52dca
      LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glCreateTransferCacheEntryINTERNAL",
                         "Failure to deserialize transfer cache entry.");
      return;
-@@ -3290,7 +3285,7 @@ void RasterDecoderImpl::DoCreateTransferCacheEntryINTERNAL(
+@@ -3312,7 +3307,7 @@ void RasterDecoderImpl::DoCreateTransferCacheEntryINTERNAL(
    // The only entry using the GrContext are image transfer cache entries for
    // image uploads. Since this tends to a slow operation, yield to allow the
    // decoder to be pre-empted.

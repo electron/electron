@@ -23,31 +23,10 @@ Commit-Queue: Robert Phillips <robertphillips@google.com>
 Electron adaptation notes (45-x-y): The ImageShaderPackedYUYV* tests do not exist on 45-x-y (skia 1402257 is main-only) and the branch's M156 merge of 1415356 already guards ImageShader_LargeTranslationSubset, so tests/graphite/ImageShaderTest.cpp is unchanged; the FilterResultTest.cpp (BlurTransformSubsetClamp) guard applies as upstream.
 
 diff --git a/tests/FilterResultTest.cpp b/tests/FilterResultTest.cpp
-index 51a9678f7e12d48943ab42042beb18c2ad5661c7..4598675cde8a5b75aa775dfe7031cf9d7597bef7 100644
+index bca5c69e9efca97e6fb20d9f0c21629d1c76e978..e19ca17054cfb0e8cb967a294afbe216d6346b13 100644
 --- a/tests/FilterResultTest.cpp
 +++ b/tests/FilterResultTest.cpp
-@@ -668,6 +668,20 @@ public:
-     skif::Backend* backend() const { return fBackend.get(); }
-     sk_sp<skif::Backend> refBackend() const { return fBackend; }
- 
-+    bool supportsProtectedContent() const {
-+#if defined(SK_GANESH)
-+        if (fDirectContext) {
-+            return fDirectContext->supportsProtectedContent();
-+        }
-+#endif
-+#if defined(SK_GRAPHITE)
-+        if (fRecorder) {
-+            return fRecorder->priv().isProtected() == skgpu::Protected::kYes;
-+        }
-+#endif
-+        return false;
-+    }
-+
-     bool compareImages(const skif::Context& ctx,
-                        SkSpecialImage* expectedImage,
-                        SkIPoint expectedOrigin,
-@@ -2799,6 +2813,10 @@ DEF_TEST_SUITE(BlurTransformSubsetClamp,
+@@ -2814,6 +2814,10 @@ DEF_TEST_SUITE(BlurTransformSubsetClamp,
                 r,
                 CtsEnforcement::kNever,
                 CtsEnforcement::kNever) {

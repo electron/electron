@@ -28,10 +28,10 @@ Reviewed-by: Kenneth Russell <kbr@chromium.org>
 Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
 
 diff --git a/src/libANGLE/renderer/gl/TextureGL.cpp b/src/libANGLE/renderer/gl/TextureGL.cpp
-index e1c40a2b89c44a3d0d09a87b6fe18d65546cb93d..7b076a998f08c0792fc0435f5a70f4061b4ab82f 100644
+index 50f037f42579be2fc2cb27650a20f03ce9c93dba..b447c374b2c7a4b09248394b2f3610194255e9e9 100644
 --- a/src/libANGLE/renderer/gl/TextureGL.cpp
 +++ b/src/libANGLE/renderer/gl/TextureGL.cpp
-@@ -3237,7 +3237,12 @@ angle::Result TextureGL::recreateTextureOnTexImage3DDepthIncreaseWorkaround(
+@@ -3289,7 +3289,12 @@ angle::Result TextureGL::recreateTextureOnTexImage3DDepthIncreaseWorkaround(
      StateManagerGL *stateManager      = GetStateManagerGL(context);
  
      const gl::ImageDesc &currentDesc = mState.getImageDesc(target, level);
@@ -45,7 +45,7 @@ index e1c40a2b89c44a3d0d09a87b6fe18d65546cb93d..7b076a998f08c0792fc0435f5a70f406
      {
          return angle::Result::Continue;
      }
-@@ -3270,6 +3275,10 @@ angle::Result TextureGL::recreateTextureOnTexImage3DDepthIncreaseWorkaround(
+@@ -3322,6 +3327,10 @@ angle::Result TextureGL::recreateTextureOnTexImage3DDepthIncreaseWorkaround(
          const gl::ImageDesc &desc = mState.getImageDesc(target, l);
          if (desc.size.empty())
          {
@@ -56,7 +56,7 @@ index e1c40a2b89c44a3d0d09a87b6fe18d65546cb93d..7b076a998f08c0792fc0435f5a70f406
              continue;
          }
  
-@@ -3302,7 +3311,15 @@ angle::Result TextureGL::recreateTextureOnTexImage3DDepthIncreaseWorkaround(
+@@ -3354,7 +3363,15 @@ angle::Result TextureGL::recreateTextureOnTexImage3DDepthIncreaseWorkaround(
  
      stateManager->deleteTexture(oldTextureID);
  

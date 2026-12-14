@@ -117,10 +117,10 @@ index 1199895a0b023ada0b47743cac3ec8552910f45f..4f1cd4fa771302b15c99e2d2b5ede09e
  }
  
 diff --git a/src/compiler/simplified-operator-reducer.cc b/src/compiler/simplified-operator-reducer.cc
-index de1e01fba6945d0a5f107142765cd24be5906384..c3cafc777becc126282efa3e09a3f37f17939592 100644
+index d4c19e9964a3abab4579d30f99cb6686efea3cd3..56c6adbe26512bb95641ab5453f64b30b56bb1b0 100644
 --- a/src/compiler/simplified-operator-reducer.cc
 +++ b/src/compiler/simplified-operator-reducer.cc
-@@ -392,11 +392,11 @@ Reduction SimplifiedOperatorReducer::ReplaceInt32(int32_t value) {
+@@ -391,11 +391,11 @@ Reduction SimplifiedOperatorReducer::ReplaceInt32(int32_t value) {
  }
  
  Reduction SimplifiedOperatorReducer::ReplaceNumber(double value) {

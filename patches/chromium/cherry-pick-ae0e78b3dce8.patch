@@ -122,7 +122,7 @@ index e5a78ac624fbc1d7e3bc12cf6d0d16c44abb5bdb..78c50a2a10fd70f2717225c8f5038537
    blink::mojom::FetchAPIResponsePtr response = CreateBlobBodyResponse();
  
 diff --git a/content/common/features.cc b/content/common/features.cc
-index ef6fbcc30de1c11b78002c89e85d49d4062a6a7a..3eb121c7f9066881fd8ebee0ac0b8a46186aab46 100644
+index 6ed089ad1e2c9056278e54332dcc73fb492e74de..de5f413b48d131feaa9a79cd9b37118881b5c551 100644
 --- a/content/common/features.cc
 +++ b/content/common/features.cc
 @@ -151,6 +151,13 @@ BASE_FEATURE(kCancelCompositionWhenWindowLosesFocus,
@@ -140,7 +140,7 @@ index ef6fbcc30de1c11b78002c89e85d49d4062a6a7a..3eb121c7f9066881fd8ebee0ac0b8a46
  // the LocalSurfaceId instead of waiting for ForceRedraw to complete.
  // This should avoid a possible stall due to frames not being presented.
 diff --git a/content/common/features.h b/content/common/features.h
-index ef24cbfec5a19af42b9865adcb0a328a6afbc1c8..ff67a7a529ef266b3bae9c92ff7c8a2d937f5385 100644
+index 76b4aecf7591db926cc69e6da9706fc7e1be16b8..17bda289f29ca72e583906d1f1d85a6f15b862ef 100644
 --- a/content/common/features.h
 +++ b/content/common/features.h
 @@ -68,6 +68,8 @@ BASE_DECLARE_FEATURE(kBeforeUnloadBrowserResponseQueue);

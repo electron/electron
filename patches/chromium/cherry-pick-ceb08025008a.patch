@@ -253,7 +253,7 @@ index 6f0492ff71a1517cd8f87c2abf1d6beb5aff394a..5797662e2a010841cfcf53f6a35cfe8b
    // This allow deferring starting a navigation transition until some conditions
    // are met, such as existing transitions are finished.
 diff --git a/third_party/blink/renderer/core/view_transition/view_transition_test.cc b/third_party/blink/renderer/core/view_transition/view_transition_test.cc
-index 09779e536ed97409a48889fae7f8261bb62ba18a..0af4f37d2933a5fef05e9a463f210deb6f83d790 100644
+index a44af5f7622ac4e6263e5b715656397754e85830..57bd2c6f6693a0cecec5e307f57914be09cdb65e 100644
 --- a/third_party/blink/renderer/core/view_transition/view_transition_test.cc
 +++ b/third_party/blink/renderer/core/view_transition/view_transition_test.cc
 @@ -48,6 +48,7 @@
@@ -264,8 +264,8 @@ index 09779e536ed97409a48889fae7f8261bb62ba18a..0af4f37d2933a5fef05e9a463f210deb
  #include "third_party/blink/renderer/platform/bindings/script_state.h"
  #include "third_party/blink/renderer/platform/graphics/compositing/paint_artifact_compositor.h"
  #include "third_party/blink/renderer/platform/testing/find_cc_layer.h"
-@@ -2042,4 +2043,81 @@ TEST_P(ViewTransitionTest, ContentVisibilityHiddenOnNewlyCreatedGroup) {
-   EXPECT_TRUE(new_b->GetLayoutObject());
+@@ -2085,4 +2086,81 @@ TEST_P(ViewTransitionTest, ReplaceDocumentElementAbortsAndClearsPseudo) {
+   EXPECT_FALSE(new_root->GetPseudoElement(kPseudoIdViewTransition));
  }
  
 +// When a transition is skipped during the rendering lifecycle, other captured

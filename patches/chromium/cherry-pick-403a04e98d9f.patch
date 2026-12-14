@@ -343,7 +343,7 @@ index 32b480011d32c58fe84fcada22d4fbcca87344cc..b53e5b61d6552322c4a639718b38d355
  // background timeout timer is fired.
  void PrerenderBrowserTest::TestCancelPrerendersWhenTimeout(
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index e8deae4177dc4d16cb9425790e6c450e02725f0f..c4864b9190ba7a0cfc1ae0ea97b3de413179444a 100644
+index f6d183a3a1ea98732f910e5b32799cf15e8fc629..868af91f96e790b70547c2eca4934c8447d3534e 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
 @@ -2631,6 +2631,15 @@ RenderFrameHostImpl::RenderFrameHostImpl(
@@ -374,7 +374,7 @@ index e8deae4177dc4d16cb9425790e6c450e02725f0f..c4864b9190ba7a0cfc1ae0ea97b3de41
      mojo_binder_policy_applier_.reset();
    }
  }
-@@ -10234,12 +10244,20 @@ void RenderFrameHostImpl::SetCloseListener(
+@@ -10242,12 +10252,20 @@ void RenderFrameHostImpl::SetCloseListener(
  void RenderFrameHostImpl::BindBrowserInterfaceBrokerReceiver(
      mojo::PendingReceiver<blink::mojom::BrowserInterfaceBroker> receiver) {
    // TODO(crbug.com/458719426): Move this call to SetUpMojoConnection.
@@ -396,7 +396,7 @@ index e8deae4177dc4d16cb9425790e6c450e02725f0f..c4864b9190ba7a0cfc1ae0ea97b3de41
      // RenderFrameHostImpl will rebind the receiver end of
      // BrowserInterfaceBroker if it receives a new one sent from renderer
      // processes. It happens when renderer processes navigate to a new document,
-@@ -10247,8 +10265,6 @@ void RenderFrameHostImpl::BindBrowserInterfaceBrokerReceiver(
+@@ -10255,8 +10273,6 @@ void RenderFrameHostImpl::BindBrowserInterfaceBrokerReceiver(
      // RenderFrameHostImpl::DidCommitNavigation(). So before binding a new
      // receiver end of BrowserInterfaceBroker, RenderFrameHostImpl should drop
      // all deferred binders to avoid connecting Mojo pipes with old documents.
@@ -405,7 +405,7 @@ index e8deae4177dc4d16cb9425790e6c450e02725f0f..c4864b9190ba7a0cfc1ae0ea97b3de41
      mojo_binder_policy_applier_->DropDeferredBinders();
    }
  
-@@ -10261,11 +10277,7 @@ bool RenderFrameHostImpl::ResetBrowserInterfaceBrokerReceiverForTesting() {
+@@ -10269,11 +10285,7 @@ bool RenderFrameHostImpl::ResetBrowserInterfaceBrokerReceiverForTesting() {
    if (!broker_holder_) {
      return true;
    }
@@ -418,7 +418,7 @@ index e8deae4177dc4d16cb9425790e6c450e02725f0f..c4864b9190ba7a0cfc1ae0ea97b3de41
  }
  
  void RenderFrameHostImpl::BindAssociatedInterfaceProviderReceiver(
-@@ -13964,13 +13976,7 @@ void RenderFrameHostImpl::CreateBrokerHolder() {
+@@ -13972,13 +13984,7 @@ void RenderFrameHostImpl::CreateBrokerHolder() {
    CHECK(!broker_holder_);
  
    broker_holder_.emplace(this);
@@ -433,7 +433,7 @@ index e8deae4177dc4d16cb9425790e6c450e02725f0f..c4864b9190ba7a0cfc1ae0ea97b3de41
      broker_holder_->broker().ApplyMojoBinderPolicies(
          mojo_binder_policy_applier_.get());
    }
-@@ -17718,15 +17724,8 @@ void RenderFrameHostImpl::DidCommitNavigation(
+@@ -17726,15 +17732,8 @@ void RenderFrameHostImpl::DidCommitNavigation(
    }
  
    if (interface_params) {
@@ -451,7 +451,7 @@ index e8deae4177dc4d16cb9425790e6c450e02725f0f..c4864b9190ba7a0cfc1ae0ea97b3de41
      }
      BindBrowserInterfaceBrokerReceiver(
          std::move(interface_params->browser_interface_broker_receiver));
-@@ -17740,8 +17739,9 @@ void RenderFrameHostImpl::DidCommitNavigation(
+@@ -17748,8 +17747,9 @@ void RenderFrameHostImpl::DidCommitNavigation(
      // hence possibly from a different security origin, will no longer be
      // dispatched.
      if (!frame_tree_node_->is_on_initial_empty_document()) {

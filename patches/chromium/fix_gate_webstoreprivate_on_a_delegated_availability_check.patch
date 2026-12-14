@@ -16,10 +16,10 @@ earlier ones. Generated features are now immutable, so the override has
 to be made in the core definition.
 
 diff --git a/extensions/common/api/_api_features.json b/extensions/common/api/_api_features.json
-index e5d9b3e6fcc6081bfcfc965e470f1ae8014a8f13..f28387ddd74ec6719a38f67db41a9071918b47c9 100644
+index 3d2dcf4996468b7491d7e60d25498a78ac35c0fb..34de754f815afe7ad2a7704d7c383d3be58f1ab6 100644
 --- a/extensions/common/api/_api_features.json
 +++ b/extensions/common/api/_api_features.json
-@@ -994,6 +994,10 @@
+@@ -993,6 +993,10 @@
    "webstorePrivate": [{
      "channel": "stable",
      "contexts": ["web_page"],

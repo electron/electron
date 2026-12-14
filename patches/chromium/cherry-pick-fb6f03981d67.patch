@@ -75,10 +75,10 @@ index b6c488abc001399b1d7a4d57a4268caae02430ae..aa85c0545b18c50761224f9c44235ae3
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
-index ec3787ced6ce401dd658c7934a81040bfe89fbc4..ec57d14030d921869b44b7479c102f8ccc601f2b 100644
+index e5f5ba88abfe766d99350d28ec31ef36290f735e..4eb84483412cdbebcc6471dd62b87a5896d900a2 100644
 --- a/third_party/blink/renderer/core/dom/container_node.cc
 +++ b/third_party/blink/renderer/core/dom/container_node.cc
-@@ -1506,7 +1506,7 @@ void ContainerNode::ChildrenChanged(const ChildrenChange& change) {
+@@ -1538,7 +1538,7 @@ void ContainerNode::ChildrenChanged(const ChildrenChange& change) {
    }
    if (!InActiveDocument())
      return;

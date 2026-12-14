@@ -33,10 +33,10 @@ Commit-Queue: Zhenyao Mo <zmo@chromium.org>
 Reviewed-by: Ran Wang <wangra@google.com>
 
 diff --git a/src/libANGLE/renderer/gl/TextureGL.cpp b/src/libANGLE/renderer/gl/TextureGL.cpp
-index f78c70d5e3de31c8210c082aa5c783e2174a3f68..b1c1f3171636a97e95cbed9f24dcc314cbf214d7 100644
+index 969fbf2aa2dedf933ee9f8b588e7e59324ebedd6..1148c1448951531c7665db0a651d6e14cdc21335 100644
 --- a/src/libANGLE/renderer/gl/TextureGL.cpp
 +++ b/src/libANGLE/renderer/gl/TextureGL.cpp
-@@ -336,8 +336,7 @@ angle::Result TextureGL::setImageHelper(const gl::Context *context,
+@@ -345,8 +345,7 @@ angle::Result TextureGL::setImageHelper(const gl::Context *context,
      stateManager->bindTexture(getType(), mTextureID);
  
      if (features.recreateTextureOnTexImage3dDepthIncrease.enabled &&
@@ -46,7 +46,7 @@ index f78c70d5e3de31c8210c082aa5c783e2174a3f68..b1c1f3171636a97e95cbed9f24dcc314
      {
          ANGLE_TRY(recreateTextureOnTexImage3DDepthIncreaseWorkaround(context, target, level, size));
      }
-@@ -3244,6 +3243,23 @@ angle::Result TextureGL::recreateTextureOnTexImage3DDepthIncreaseWorkaround(
+@@ -3296,6 +3295,23 @@ angle::Result TextureGL::recreateTextureOnTexImage3DDepthIncreaseWorkaround(
          return angle::Result::Continue;
      }
  

@@ -225,7 +225,7 @@ index 2dece13c59e8b6ccce4dc22b67dbf8ed0b6f399c..ef32166b087d88d0c6ec0aeb1be84ef4
    RecordForeignLayer(context, paint_layer_,
                       DisplayItem::kForeignLayerViewTransitionContent,
 diff --git a/third_party/blink/renderer/core/view_transition/view_transition_test.cc b/third_party/blink/renderer/core/view_transition/view_transition_test.cc
-index 0af4f37d2933a5fef05e9a463f210deb6f83d790..dfd8acdd91c6ad8dff2f28d31f1deafc8c458dcd 100644
+index 57bd2c6f6693a0cecec5e307f57914be09cdb65e..ba2a6eae080c34d40daaef8bd675c312e5c2369f 100644
 --- a/third_party/blink/renderer/core/view_transition/view_transition_test.cc
 +++ b/third_party/blink/renderer/core/view_transition/view_transition_test.cc
 @@ -5,6 +5,7 @@
@@ -282,7 +282,7 @@ index 0af4f37d2933a5fef05e9a463f210deb6f83d790..dfd8acdd91c6ad8dff2f28d31f1deafc
   protected:
    test::TaskEnvironment task_environment;
  
-@@ -2120,4 +2151,102 @@ TEST_P(ViewTransitionTest,
+@@ -2163,4 +2194,102 @@ TEST_P(ViewTransitionTest,
    EXPECT_FALSE(data.ran_during_lifecycle);
  }
  
@@ -386,10 +386,10 @@ index 0af4f37d2933a5fef05e9a463f210deb6f83d790..dfd8acdd91c6ad8dff2f28d31f1deafc
 +
  }  // namespace blink
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 1395ae197d1380a50f4cdea0646ffa9321d5f4b0..aed8976154e9870c6d357ee41bd9b94255952d95 100644
+index 09feee419e9cd1d63b30d795e0e8d909f61c0e02..b3dd33ea75e39a9e8a687e506f7a3d727996c41e 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -6939,6 +6939,13 @@
+@@ -6988,6 +6988,13 @@
        name: "ViewTransitionLongCallbackTimeoutForTesting",
        status: "test",
      },

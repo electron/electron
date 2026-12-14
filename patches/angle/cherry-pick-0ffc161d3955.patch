@@ -151,10 +151,10 @@ index a788d4763444a3a937a91c199512e7a03f4eba2b..0294e85be6d2e09a5bfa8a0d3e9249b8
      void attachShaders();
      void applyTransformFeedbackState();
 diff --git a/src/libANGLE/renderer/gl/StateManagerGL.cpp b/src/libANGLE/renderer/gl/StateManagerGL.cpp
-index 053586271f9d845e8c8ac161eade40ddcaa6fe13..1c841a58f2a1a00f9b6678ad768fecb2bdfefd44 100644
+index 2a4efde9167344aef89f01a86eb8b43b19f253eb..79d1197bddad5207220bb2bb360a22c70c9fea37 100644
 --- a/src/libANGLE/renderer/gl/StateManagerGL.cpp
 +++ b/src/libANGLE/renderer/gl/StateManagerGL.cpp
-@@ -1876,6 +1876,12 @@ void StateManagerGL::useProgram(GLuint program)
+@@ -1879,6 +1879,12 @@ void StateManagerGL::useProgram(GLuint program)
  
  void StateManagerGL::forceUseProgram(GLuint program)
  {
@@ -167,7 +167,7 @@ index 053586271f9d845e8c8ac161eade40ddcaa6fe13..1c841a58f2a1a00f9b6678ad768fecb2
      mState.program = program;
      mFunctions->useProgram(program);
      mLocalDirtyBits.set(gl::state::DIRTY_BIT_PROGRAM_BINDING);
-@@ -2384,9 +2390,8 @@ void StateManagerGL::updateDispatchIndirectBufferBinding(const gl::Context *cont
+@@ -2444,9 +2450,8 @@ void StateManagerGL::updateDispatchIndirectBufferBinding(const gl::Context *cont
  
  void StateManagerGL::pauseTransformFeedback()
  {

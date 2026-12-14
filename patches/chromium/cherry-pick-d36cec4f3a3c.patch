@@ -62,10 +62,10 @@ Cr-Commit-Position: refs/branch-heads/8103@{#1517}
 Cr-Branched-From: e7baefea94b4a90087e3043e4a8effec33c2025f-refs/heads/main@{#1717349}
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index c4864b9190ba7a0cfc1ae0ea97b3de413179444a..ea3358525211ce1fd9ed0112ed41785555fe5e38 100644
+index 868af91f96e790b70547c2eca4934c8447d3534e..69325086c7be60c0328ba73010c14258bd22488f 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -16408,37 +16408,52 @@ bool RenderFrameHostImpl::DidCommitNavigationInternal(
+@@ -16416,37 +16416,52 @@ bool RenderFrameHostImpl::DidCommitNavigationInternal(
      // Guest views currently don't appear to set the origin correctly for
      // synchronous new window commits under MPArch.
      //

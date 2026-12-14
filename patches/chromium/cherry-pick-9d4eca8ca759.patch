@@ -32,10 +32,10 @@ Bug: 573451783,571284308
 Change-Id: I624e1bcdc6e75392e4f93c9c500a5cf88e4f2adb
 
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index 733e738fcd5eecfb01d27bb64afd8610008a66ac..885e992349e407335ced22b8cc93a5898dd7db1e 100644
+index 22fd530a721de94143b012e48f8f0710ade730dd..dd0ccad5bc2404d1a7ff089092d856f66e6fd97a 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -2903,14 +2903,23 @@ void NavigationRequest::BeginNavigationImpl() {
+@@ -2910,14 +2910,23 @@ void NavigationRequest::BeginNavigationImpl() {
    base::WeakPtr<NavigationRequest> this_ptr(weak_factory_.GetWeakPtr());
    bool should_override_url_loading = false;
  
@@ -67,7 +67,7 @@ index 733e738fcd5eecfb01d27bb64afd8610008a66ac..885e992349e407335ced22b8cc93a589
      if (reserved_prerender_host_info_.has_value()) {
        // Prerender activation must not fail but some reports imply it can
        // actually be failing: crbug.com/408969974. This dump is useful for
-@@ -2928,12 +2937,6 @@ void NavigationRequest::BeginNavigationImpl() {
+@@ -2935,12 +2944,6 @@ void NavigationRequest::BeginNavigationImpl() {
      return;
    }
  

@@ -26,10 +26,10 @@ hook called before the new RenderFrame is created so it can be picked up
 by RenderFrameCreated() on the same call stack.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 796c653fe25e0234e1595f2fc02c7c0a4951145f..fee3755201ad8e0689124562d14a9b089418763e 100644
+index fd1df99547616c70d8965a6bab1c7e5461f8410b..4f3aefa9e256fe14049fa742cbabe43a1d1b3421 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -10861,7 +10861,12 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -10869,7 +10869,12 @@ void RenderFrameHostImpl::CreateNewWindow(
        new_main_rfh->GetSiteInstance()->browsing_instance_token(),
        delegate_->GetColorProviderColorMaps(),
        /*widget_screen_rect=*/std::nullopt,

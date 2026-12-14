@@ -48,7 +48,7 @@ Change-Id: Iee522c5adc1e55aed61b47fd7ca5f5963b7c0ade
 Electron adaptation notes (45-x-y): The prepared M156 rebase (Gerrit 8769377), as well as the M157 (8769417) and M158 (8769437) rebases, are auto-generated uploads that contain unresolved diff3 conflict markers inside their gles2_cmd_decoder_passthrough.{cc,h} and unittest hunks, so none of them could be applied. The diff of the original main CL (https://chromium-review.googlesource.com/c/chromium/src/+/8758491, commit 58a22a83bc625d168a4daea64f20a489aced294b) was applied instead under this commit message. Its only conflicts were in the feature declaration blocks of gles2_cmd_decoder_passthrough.cc/.h, where upstream's context also contains kRestrictSharedImageAttachmentsToColorAttachments from an unrelated CL (crbug.com/582302547) that is not on this branch; only the new kRejectUnclearedSharedImageOnClearFailure BASE_FEATURE/BASE_DECLARE_FEATURE was added, after the existing kEnforceSharedImageAccessForGLReads. All other hunks (EnsureClear() restructuring, DoCreateAndTexStorage2DSharedImageINTERNAL rejection, unit tests, gl_manager/gl_test_service_helper test plumbing) merged as upstream. Upstream landings of this change / chromium roll CLs listed by triage: https://chromium-review.googlesource.com/c/chromium/src/+/8769377, https://chromium-review.googlesource.com/c/chromium/src/+/8769417, https://chromium-review.googlesource.com/c/chromium/src/+/8769437.
 
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
-index 9f43aedeb45e2ede3906c7ac684cec483da3a9bb..1955db68b9cc1e33f92b8233ddfd4e7614cce981 100644
+index 8142693d2a2f014d8b14dd47737245efa4241468..2695c86930a796454ceefd506557958226d5baaf 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
 @@ -58,6 +58,8 @@ namespace gles2 {
@@ -224,7 +224,7 @@ index 9f43aedeb45e2ede3906c7ac684cec483da3a9bb..1955db68b9cc1e33f92b8233ddfd4e76
  }
  
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
-index d6e8bbe7b671b5bdb18405fcf855b94a8c56cebe..506ff5923d052654c657b3b825c0c2f6c7787a49 100644
+index f2452fbd34cd9e49a168823ac9c8d30d32d594d2..fa7dc38a8e88b254bba6dbefa922f18d7bff516f 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
 @@ -54,6 +54,12 @@ namespace gles2 {
@@ -241,10 +241,10 @@ index d6e8bbe7b671b5bdb18405fcf855b94a8c56cebe..506ff5923d052654c657b3b825c0c2f6
  class GPUTracer;
  class MultiDrawManager;
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-index 843394990bd9c4ce949542d7b60f8ca4ccd7765b..0561e3e738d4eb97d2dca8c894b66515dcf65f49 100644
+index dcccf76b0a79f4910b2d05f571ddbacad0e83820..1768313264ed59c8646ae2f02338692909d1c178 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-@@ -4802,17 +4802,28 @@ GLES2DecoderPassthroughImpl::DoCreateAndTexStorage2DSharedImageINTERNAL(
+@@ -4839,17 +4839,28 @@ GLES2DecoderPassthroughImpl::DoCreateAndTexStorage2DSharedImageINTERNAL(
      return error::kNoError;
    }
  
@@ -279,7 +279,7 @@ index 843394990bd9c4ce949542d7b60f8ca4ccd7765b..0561e3e738d4eb97d2dca8c894b66515
    return error::kNoError;
  }
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
-index ca54063d8b494295fd15597ccfd7977c4c70c736..5d7aa8ef60146af2be687080eeb07883cb6092f4 100644
+index 87eb2165427c030ecb87ab99a584aed39bcd1287..de1f104a704504ad75b2a2ca10712876b0ff9508 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
 @@ -37,15 +37,21 @@ std::unique_ptr<BackingType> AllocateTextureAndCreateSharedImage(

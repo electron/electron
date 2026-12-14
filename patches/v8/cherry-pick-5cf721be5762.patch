@@ -186,10 +186,10 @@ index df32614b67e57150f46d26ce0059f98bb033fea3..b4216241d601d8ffbb3d945fed01eaf4
    static Callable CallApiCallback(Isolate* isolate);
  
 diff --git a/src/compiler/js-generic-lowering.cc b/src/compiler/js-generic-lowering.cc
-index d32bb061c04a6d373d743491922431c322bd2816..24626cae225ee8913431a04051db024da3d14bb1 100644
+index 259c649db6dc2155c26fb17008e5213d3190a25f..387d071a9b85bcb2c899e5a609c89b2f3bcae007 100644
 --- a/src/compiler/js-generic-lowering.cc
 +++ b/src/compiler/js-generic-lowering.cc
-@@ -482,13 +482,18 @@ void JSGenericLowering::LowerJSDefineNamedOwnProperty(Node* node) {
+@@ -488,13 +488,18 @@ void JSGenericLowering::LowerJSDefineNamedOwnProperty(Node* node) {
      node->InsertInput(zone(), 1, jsgraph()->ConstantNoHole(p.name(), broker()));
      node->InsertInput(zone(), 3,
                        jsgraph()->TaggedIndexConstant(p.feedback().index()));

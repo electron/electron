@@ -15,7 +15,7 @@ makes it defer main frames until the view is eventually shown. Key the
 decision off the host's visibility, as RenderWidgetHostViewMac does.
 
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index a5b440dabfdb5ecb65c4b0640920c87c485b2b79..94cfa22c076a7d027e21287dedf3cb8423725e87 100644
+index 9de879b2ecae3a2160d820f33d4094822bf3ee37..d7dcb44e0e44377fb64256fd0cbfdc912e218701 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
 @@ -911,6 +911,10 @@ void RenderWidgetHostImpl::WasHidden() {

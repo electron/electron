@@ -34,10 +34,10 @@ The WPT offscreenCanvas-drawElementImage-worker test hunk was not taken
 (test-only, branch version differs).
 
 diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
-index dd84ddca8a1c968f1fc50c89ef56088767c0ad4a..457db56da6c175c3f39b746780832b4063599b55 100644
+index 0d38133b18cf760dd645cacf2ae78b820854ad46..fb8774ca4fef04bb3041ff02e0e56930e4e5fa0c 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_view.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
-@@ -228,8 +228,14 @@ std::optional<cc::PaintRecord> GetCanvasSnapshot(DOMNodeId id) {
+@@ -230,8 +230,14 @@ std::optional<cc::PaintRecord> GetCanvasSnapshot(DOMNodeId id) {
      if (!nested_canvas->OriginClean() || !nested_canvas->GetLayoutObject()) {
        return cc::PaintRecord();
      }

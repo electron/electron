@@ -293,7 +293,7 @@ index 239b0acc9010e4fe495068e8dcae0e43989c86f7..4eea8acc765adcaae673414fd2cafdaf
 +
  }  // namespace content
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index aafeb216dce9e0630c2f6428e3a6b5473d37d823..60c920e4993d295d1e5db1fc55c59624a36f8e58 100644
+index 1968da813ce564a63f68438a1f68f0b66e259968..7efeb379cc2cbfebd7c9f8a2469b3f4f45a9140c 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
 @@ -247,6 +247,7 @@
@@ -332,7 +332,7 @@ index aafeb216dce9e0630c2f6428e3a6b5473d37d823..60c920e4993d295d1e5db1fc55c59624
  std::optional<base::SafeRef<RenderFrameHostImpl>>
  GetRenderFrameHostForBackForwardCacheRestore(FrameTreeNode* frame_tree_node,
                                               NavigationEntryImpl* entry) {
-@@ -5098,8 +5120,11 @@ void NavigationRequest::OnResponseStarted(
+@@ -5105,8 +5127,11 @@ void NavigationRequest::OnResponseStarted(
    RecordAddressSpaceFeature();
  
    const bool is_mhtml_archive = IsMhtmlMimeType(response_head_->mime_type);
@@ -345,7 +345,7 @@ index aafeb216dce9e0630c2f6428e3a6b5473d37d823..60c920e4993d295d1e5db1fc55c59624
  
    if (CheckCSPEmbeddedEnforcement() ==
        CSPEmbeddedEnforcementResult::BLOCK_RESPONSE) {
-@@ -5277,6 +5302,24 @@ void NavigationRequest::OnResponseStarted(
+@@ -5284,6 +5309,24 @@ void NavigationRequest::OnResponseStarted(
      return;
    }
  

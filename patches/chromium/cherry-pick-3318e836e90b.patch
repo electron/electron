@@ -29,10 +29,10 @@ Reviewed-by: Joey Arhar <jarhar@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1727352}
 
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 7107e239ab0d54608f2ca60cfcb7527e6e1e9123..4d17e691e3e75f811bcf7fdd7c39d5a46c3408a1 100644
+index 94bfd014ed20f65d0e60a993b42acf975853771f..cf12a3cfdb581bbf1ec648a4c84853e642e30b8a 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -8343,7 +8343,8 @@ void Element::RemoveAttributeInternal(wtf_size_t index,
+@@ -8377,7 +8377,8 @@ void Element::RemoveAttributeInternal(wtf_size_t index,
      DetachAttrNodeFromElementWithValue(attr_node, value_being_removed);
    }
  
@@ -42,7 +42,7 @@ index 7107e239ab0d54608f2ca60cfcb7527e6e1e9123..4d17e691e3e75f811bcf7fdd7c39d5a4
    // attributes, invalidating `index`.
    if (index >= mutable_attributes.size() ||
        mutable_attributes[index].GetName() != name) {
-@@ -8372,7 +8373,15 @@ void Element::AppendAttributeInternal(const QualifiedName& name,
+@@ -8409,7 +8410,15 @@ void Element::AppendAttributeInternal(QualifiedName name,
    }
    attribute_or_class_bloom_ |= FilterForAttribute(name);
    UpdateSubtreeBloomFilterAfterInsert();
@@ -59,7 +59,7 @@ index 7107e239ab0d54608f2ca60cfcb7527e6e1e9123..4d17e691e3e75f811bcf7fdd7c39d5a4
    if (reason !=
        AttributeModificationReason::kBySynchronizationOfLazyAttribute) {
      DidAddAttribute(name, value);
-@@ -12267,13 +12276,13 @@ void Element::DidMoveToNewDocument(Document& old_document) {
+@@ -12301,13 +12310,13 @@ void Element::DidMoveToNewDocument(Document& old_document) {
      // this element's attributes, we shouldn't make UniqueElementData, and this
      // element should point to the shareable one.
  
@@ -75,7 +75,7 @@ index 7107e239ab0d54608f2ca60cfcb7527e6e1e9123..4d17e691e3e75f811bcf7fdd7c39d5a4
        if (!class_attr.ContainsNoAsciiUpper()) {
          EnsureUniqueElementData();
          // Going through setAttribute() to synchronize the attribute is only
-@@ -13904,8 +13913,9 @@ ALWAYS_INLINE void Element::SetAttributeInternal(
+@@ -13943,8 +13952,9 @@ ALWAYS_INLINE void Element::SetAttributeInternal(
      }
      MutableAttributeCollection mutable_attributes =
          EnsureUniqueElementData().Attributes();

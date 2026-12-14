@@ -59,7 +59,7 @@ index 3aada7c9407e4e8fc6688e7e21d15c30b8c78bd7..e83bab6c1daeac8f964d05054775a1c8
      ]
  }
 diff --git a/src/libANGLE/renderer/gl/FramebufferGL.cpp b/src/libANGLE/renderer/gl/FramebufferGL.cpp
-index 11bb01d8409e0291adc576aae7179fc9a74b9531..a2c800c12a75654255de104ceb6d06fec21e7f54 100644
+index 554a6aa77d81083471ff604c9cae597a28e45868..98ec15e1e42615715b0c4c9479cfc81389150820 100644
 --- a/src/libANGLE/renderer/gl/FramebufferGL.cpp
 +++ b/src/libANGLE/renderer/gl/FramebufferGL.cpp
 @@ -819,7 +819,6 @@ angle::Result FramebufferGL::readPixels(const gl::Context *context,

@@ -17,7 +17,7 @@ TODO(codebytere): figure out how to properly wait for paint-hold instead
 (carried over from feature_list.cc).
 
 diff --git a/components/input/render_input_router.cc b/components/input/render_input_router.cc
-index f6a35a61c842ef4601c65ad28ac80f6af93c26ea..ad5df469ca97195fa18fbdafaae0a06329009bec 100644
+index 552216aa69261dbe2d4e3a03e4563bbacbbcb1ac..aebc46829a35df81f8d6e47db128dabe2a6599ab 100644
 --- a/components/input/render_input_router.cc
 +++ b/components/input/render_input_router.cc
 @@ -31,6 +31,7 @@
@@ -28,7 +28,7 @@ index f6a35a61c842ef4601c65ad28ac80f6af93c26ea..ad5df469ca97195fa18fbdafaae0a063
  #include "third_party/blink/public/common/input/web_input_event.h"
  #include "ui/base/mojom/menu_source_type.mojom.h"
  #include "ui/latency/latency_info.h"
-@@ -343,7 +344,10 @@ blink::mojom::InputEventResultState RenderInputRouter::FilterInputEvent(
+@@ -347,7 +348,10 @@ blink::mojom::InputEventResultState RenderInputRouter::FilterInputEvent(
    // Right after a navigation, RenderWidgetHost keeps the InputRouter inactive
    // while browser paint-holding is active.  This is equivalent to a
    // non-existent input event consumer.

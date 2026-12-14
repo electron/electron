@@ -24,7 +24,7 @@ Auto-Submit: Jakob Linke <jgruber@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#111136}
 
 diff --git a/src/runtime/runtime-regexp.cc b/src/runtime/runtime-regexp.cc
-index 513452cabadaa1fc46240f38a542f5af24389382..41060a34fa9aed3c4bba4c2c253bdf5fb8bf1ba5 100644
+index d5b48146bcefb4ab119cc565b689020bdc556686..56165ca0537ea9bd1ce5da65d60209584d8a97ee 100644
 --- a/src/runtime/runtime-regexp.cc
 +++ b/src/runtime/runtime-regexp.cc
 @@ -1309,6 +1309,21 @@ DirectHandle<FixedArray> CopyMatches(Isolate* isolate,
@@ -49,7 +49,7 @@ index 513452cabadaa1fc46240f38a542f5af24389382..41060a34fa9aed3c4bba4c2c253bdf5f
  // Only called from Runtime_RegExpExecMultiple so it doesn't need to maintain
  // separate last match info.  See comment on that function.
  template <bool has_capture>
-@@ -1350,23 +1365,30 @@ static Tagged<UnionOf<ExceptionHole, Null, FixedArray>> SearchRegExpMultiple(
+@@ -1354,20 +1369,27 @@ static Tagged<UnionOf<ExceptionHole, Null, FixedArray>> SearchRegExpMultiple(
          isolate->heap(), *subject, regexp_data->wrapper(), &last_match_cache,
          regexp::ResultsCache::REGEXP_MULTIPLE_INDICES);
      if (IsFixedArray(cached_answer)) {
@@ -72,24 +72,18 @@ index 513452cabadaa1fc46240f38a542f5af24389382..41060a34fa9aed3c4bba4c2c253bdf5f
 +        }
 +        DirectHandle<FixedArray> cached_fixed_array(cached_answer_array,
 +                                                    isolate);
-+        // The cache FixedArray is a COW-array and we need to return a copy. A
-+        // cache hit implies an earlier run compiled the pattern, so the capture
-+        // name map is populated.
++        // The cache FixedArray is a COW-array and we need to return a copy.
 +        DirectHandle<FixedArray> copied_fixed_array = CopyMatches(
-+            isolate, cached_fixed_array,
-+            has_capture && re_data->has_capture_name_map(), capture_count);
++            isolate, cached_fixed_array, has_named_captures, capture_count);
 +        RegExp::SetLastMatchInfo(isolate, last_match_array, subject,
 +                                 capture_count, raw_last_match);
 +        return *copied_fixed_array;
        }
 -      DirectHandle<FixedArray> cached_fixed_array(
 -          Cast<FixedArray>(cached_answer), isolate);
--      // The cache FixedArray is a COW-array and we need to return a copy. A
--      // cache hit implies an earlier run compiled the pattern, so the capture
--      // name map is populated.
+-      // The cache FixedArray is a COW-array and we need to return a copy.
 -      DirectHandle<FixedArray> copied_fixed_array = CopyMatches(
--          isolate, cached_fixed_array,
--          has_capture && re_data->has_capture_name_map(), capture_count);
+-          isolate, cached_fixed_array, has_named_captures, capture_count);
 -      RegExp::SetLastMatchInfo(isolate, last_match_array, subject,
 -                               capture_count, raw_last_match);
 -      return *copied_fixed_array;

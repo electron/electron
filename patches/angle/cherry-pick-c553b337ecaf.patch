@@ -56,10 +56,10 @@ index 2e6115f0af17c7d911a808fff03ee2ed02acba9f..093bff069658dfa789a8d422cdb2f782
      ]
  }
 diff --git a/src/libANGLE/renderer/gl/BlitGL.cpp b/src/libANGLE/renderer/gl/BlitGL.cpp
-index aeeb78bc9c38bb983c007d9b390cffe461f29548..833e3dbb323f1cc3d62ff9642cafc53eef9ece7a 100644
+index 008694667ab237df1d8d3dac2ebd35a8d2b15908..235aaf62c622e4d2978eaefa62d492beeb3bf9d8 100644
 --- a/src/libANGLE/renderer/gl/BlitGL.cpp
 +++ b/src/libANGLE/renderer/gl/BlitGL.cpp
-@@ -1374,7 +1374,7 @@ angle::Result BlitGL::generateMipmap(const gl::Context *context,
+@@ -1392,7 +1392,7 @@ angle::Result BlitGL::generateMipmap(const gl::Context *context,
      // Copy source to an intermediate texture.
      GLuint intermediateTexture = mScratchTextures[0];
      mStateManager->bindTexture(sourceType, intermediateTexture);
@@ -68,7 +68,7 @@ index aeeb78bc9c38bb983c007d9b390cffe461f29548..833e3dbb323f1cc3d62ff9642cafc53e
      ANGLE_GL_TRY(context, mFunctions->texParameteri(ToGLenum(sourceTarget), GL_TEXTURE_MIN_FILTER,
                                                      GL_NEAREST));
      ANGLE_GL_TRY(context, mFunctions->texParameteri(ToGLenum(sourceTarget), GL_TEXTURE_MAG_FILTER,
-@@ -1467,7 +1467,8 @@ angle::Result BlitGL::initializeResources(const gl::Context *context)
+@@ -1485,7 +1485,8 @@ angle::Result BlitGL::initializeResources(const gl::Context *context)
      ANGLE_GL_TRY(context, mFunctions->genFramebuffers(1, &mScratchFBO));
  
      ANGLE_GL_TRY(context, mFunctions->genBuffers(1, &mVertexBuffer));
@@ -78,7 +78,7 @@ index aeeb78bc9c38bb983c007d9b390cffe461f29548..833e3dbb323f1cc3d62ff9642cafc53e
  
      // Use a single, large triangle, to avoid arithmetic precision issues where fragments
      // with the same Y coordinate don't get exactly the same interpolated texcoord Y.
-@@ -1583,7 +1584,8 @@ angle::Result BlitGL::setVAOState(const gl::Context *context)
+@@ -1613,7 +1614,8 @@ angle::Result BlitGL::setVAOState(const gl::Context *context)
  
  angle::Result BlitGL::initializeVAOState(const gl::Context *context)
  {
@@ -200,7 +200,7 @@ index 7e1375f7dfc24a8de3c47e03547038f93be0f2b6..87a41938e873720e6b8c95ab4e3857c5
          const GLuint typeBytes = gl::GetDrawElementsTypeSize(type);
          const uint8_t *bufferData =
 diff --git a/src/libANGLE/renderer/gl/ContextGL.cpp b/src/libANGLE/renderer/gl/ContextGL.cpp
-index 4ac601b23b67cab6412145b64be4796f859deb8c..c74b531c24f06749831b04c1b602ff12cfdb6cf3 100644
+index 08fef74ad276f6472298ddc93341ae95b4f0ec64..84d15942149572743da513449bf30a48d73f301c 100644
 --- a/src/libANGLE/renderer/gl/ContextGL.cpp
 +++ b/src/libANGLE/renderer/gl/ContextGL.cpp
 @@ -418,7 +418,8 @@ angle::Result ContextGL::drawArraysInstanced(const gl::Context *context,
@@ -275,7 +275,7 @@ index 4ac601b23b67cab6412145b64be4796f859deb8c..c74b531c24f06749831b04c1b602ff12
      }
  
      mRenderer->markWorkSubmitted();
-@@ -1114,7 +1119,8 @@ angle::Result ContextGL::getDepthInitPBO(const gl::Context *context,
+@@ -1115,7 +1120,8 @@ angle::Result ContextGL::getDepthInitPBO(const gl::Context *context,
  
      if (requestedSize > pbo.size)
      {
@@ -302,7 +302,7 @@ index 99dd6d57b7109d81989c676ff2844488d908b544..143f251b4c886423dbfb464a6aefec1f
    protected:
      std::shared_ptr<RendererGL> mRenderer;
 diff --git a/src/libANGLE/renderer/gl/QueryGL.cpp b/src/libANGLE/renderer/gl/QueryGL.cpp
-index fbd3613fe4f4bbe0a737c3f4743ecb95afca804f..e2b7ff42a5606187307adee0f5401fb99026a655 100644
+index d5e1cde021dc145350236d22af857c047b0833c3..bf1c2c671c5b313adbbb10349a50f7e1f188dc0b 100644
 --- a/src/libANGLE/renderer/gl/QueryGL.cpp
 +++ b/src/libANGLE/renderer/gl/QueryGL.cpp
 @@ -64,7 +64,8 @@ StandardQueryGL::StandardQueryGL(gl::QueryType type,
@@ -370,7 +370,7 @@ index d611c9f2dc648c0ec34c83abbbb01ef023362d78..e509bdbb6ef916ac061084572b0575cc
      if (mFeatures.finishDoesNotCauseQueriesToBeAvailable.enabled && mUseDebugOutput)
      {
 diff --git a/src/libANGLE/renderer/gl/StateManagerGL.cpp b/src/libANGLE/renderer/gl/StateManagerGL.cpp
-index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40ddcaa6fe13 100644
+index f8271aa1cb7e3873306d7ee4ac33e6a65b00db02..2a4efde9167344aef89f01a86eb8b43b19f253eb 100644
 --- a/src/libANGLE/renderer/gl/StateManagerGL.cpp
 +++ b/src/libANGLE/renderer/gl/StateManagerGL.cpp
 @@ -42,6 +42,9 @@ namespace rx
@@ -453,7 +453,7 @@ index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40dd
  }
  
  void StateManagerGL::deleteFramebuffer(GLuint fbo)
-@@ -1870,7 +1902,7 @@ void StateManagerGL::forceBindVertexArray(GLuint vao)
+@@ -1873,7 +1905,7 @@ void StateManagerGL::forceBindVertexArray(GLuint vao)
      mLocalDirtyBits.set(gl::state::DIRTY_BIT_VERTEX_ARRAY_BINDING);
  }
  
@@ -462,7 +462,7 @@ index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40dd
  {
      // GL drivers differ in whether the transform feedback bind point is modified when
      // glBindTransformFeedback is called. To avoid these behavior differences we shouldn't try to
-@@ -1889,6 +1921,10 @@ void StateManagerGL::bindBuffer(gl::BufferBinding target, GLuint buffer)
+@@ -1892,6 +1924,10 @@ void StateManagerGL::bindBuffer(gl::BufferBinding target, GLuint buffer)
              {
                  vaoState->elementArrayBuffer = buffer;
              }
@@ -473,7 +473,7 @@ index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40dd
          }
      }
  }
-@@ -2047,7 +2083,7 @@ angle::Result StateManagerGL::setPixelUnpackBuffer(const gl::Context *context,
+@@ -2050,7 +2086,7 @@ angle::Result StateManagerGL::setPixelUnpackBuffer(const gl::Context *context,
      {
          bufferID = GetImplAs<BufferGL>(pixelBuffer)->getBufferID();
      }
@@ -482,7 +482,7 @@ index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40dd
  
      return angle::Result::Continue;
  }
-@@ -2094,7 +2130,7 @@ angle::Result StateManagerGL::setPixelPackBuffer(const gl::Context *context,
+@@ -2097,7 +2133,7 @@ angle::Result StateManagerGL::setPixelPackBuffer(const gl::Context *context,
      {
          bufferID = GetImplAs<BufferGL>(pixelBuffer)->getBufferID();
      }
@@ -491,8 +491,8 @@ index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40dd
  
      return angle::Result::Continue;
  }
-@@ -2168,6 +2204,68 @@ void StateManagerGL::onSyncedFlushOrFinish()
-     mHasUnflushedQueries = false;
+@@ -2193,6 +2229,68 @@ void StateManagerGL::onSyncedFlushOrFinish()
+     mHasUnflushedQueries = hasActiveQueries();
  }
  
 +void StateManagerGL::onFinish()
@@ -560,7 +560,7 @@ index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40dd
  void StateManagerGL::forcefullyFlush()
  {
      if (mFunctions->fenceSync != nullptr && mFunctions->clientWaitSync != nullptr &&
-@@ -2186,6 +2284,7 @@ void StateManagerGL::forcefullyFlush()
+@@ -2211,6 +2309,7 @@ void StateManagerGL::forcefullyFlush()
      // Sync creation not supported or failed; fall back to finish()
      mFunctions->finish();
      onSyncedFlushOrFinish();
@@ -568,7 +568,7 @@ index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40dd
  }
  
  void StateManagerGL::bindRenderbuffer(GLenum type, GLuint renderbuffer)
-@@ -2266,7 +2365,8 @@ void StateManagerGL::updateDrawIndirectBufferBinding(const gl::Context *context)
+@@ -2326,7 +2425,8 @@ void StateManagerGL::updateDrawIndirectBufferBinding(const gl::Context *context)
      if (drawIndirectBuffer != nullptr)
      {
          const BufferGL *bufferGL = GetImplAs<BufferGL>(drawIndirectBuffer);
@@ -578,7 +578,7 @@ index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40dd
      }
  }
  
-@@ -2277,7 +2377,8 @@ void StateManagerGL::updateDispatchIndirectBufferBinding(const gl::Context *cont
+@@ -2337,7 +2437,8 @@ void StateManagerGL::updateDispatchIndirectBufferBinding(const gl::Context *cont
      if (dispatchIndirectBuffer != nullptr)
      {
          const BufferGL *bufferGL = GetImplAs<BufferGL>(dispatchIndirectBuffer);
@@ -588,7 +588,7 @@ index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40dd
      }
  }
  
-@@ -4165,7 +4266,7 @@ void StateManagerGL::updateMultiviewBaseViewLayerIndexUniformImpl(
+@@ -4225,7 +4326,7 @@ void StateManagerGL::updateMultiviewBaseViewLayerIndexUniformImpl(
          executableGL->enableLayeredRenderingPath(drawFramebufferState.getBaseViewIndex());
      }
  }
@@ -597,7 +597,7 @@ index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40dd
  {
      if (mState.defaultVAOState == state)
      {
-@@ -4177,7 +4278,7 @@ void StateManagerGL::setDefaultVAOState(const VertexArrayStateGL &state)
+@@ -4237,7 +4338,7 @@ void StateManagerGL::setDefaultVAOState(const VertexArrayStateGL &state)
      const bool supportsBindings = nativegl::SupportsVertexAttributeBindings(mFunctions);
      const bool supportsInstancing = nativegl::SupportsInstancing(mFunctions);
  
@@ -606,7 +606,7 @@ index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40dd
      for (GLint i = 0; i < mCaps.maxVertexAttributes; i++)
      {
          VertexAttributeGL &curAttrib       = mState.defaultVAOState.attributes[i];
-@@ -4217,7 +4318,7 @@ void StateManagerGL::setDefaultVAOState(const VertexArrayStateGL &state)
+@@ -4277,7 +4378,7 @@ void StateManagerGL::setDefaultVAOState(const VertexArrayStateGL &state)
              if (curAttrib.format != newAttrib.format || curAttrib.pointer != newAttrib.pointer ||
                  curBinding.buffer != newBinding.buffer || curBinding.stride != newBinding.stride)
              {
@@ -615,7 +615,7 @@ index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40dd
                  mFunctions->vertexAttribPointer(i, newAttrib.format->channelCount,
                                                  gl::ToGLenum(newAttrib.format->vertexAttribType),
                                                  newAttrib.format->isNorm(), newBinding.stride,
-@@ -4284,8 +4385,9 @@ void StateManagerGL::setDefaultVAOState(const VertexArrayStateGL &state)
+@@ -4344,8 +4445,9 @@ void StateManagerGL::setDefaultVAOState(const VertexArrayStateGL &state)
  angle::Result StateManagerGL::setState(const gl::Context *context, const ContextStateGL &state)
  {
      useProgram(state.program);
@@ -627,7 +627,7 @@ index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40dd
      bindVertexArray(state.vao);
      for (size_t attribIndex = 0; attribIndex < state.vertexAttribCurrentValues.size();
           attribIndex++)
-@@ -4316,7 +4418,7 @@ angle::Result StateManagerGL::setState(const gl::Context *context, const Context
+@@ -4376,7 +4478,7 @@ angle::Result StateManagerGL::setState(const gl::Context *context, const Context
              }
          }
  
@@ -637,7 +637,7 @@ index ba1bc56b5a5d7a5c72e8a88a93cca336188515f2..053586271f9d845e8c8ac161eade40dd
      for (size_t textureUnit = 0; textureUnit < gl::IMPLEMENTATION_MAX_ACTIVE_TEXTURES;
           textureUnit++)
 diff --git a/src/libANGLE/renderer/gl/StateManagerGL.h b/src/libANGLE/renderer/gl/StateManagerGL.h
-index 01440c6798aea1e80f15b0697ec359786e161352..1b3cdb7f5bcb0d01f9abb1e30f149bf0c63f85e1 100644
+index a0444fcac9bb997218463cd402627929fa9f01c0..38ca0b5848d8524a5b546f8859def5f727d4d772 100644
 --- a/src/libANGLE/renderer/gl/StateManagerGL.h
 +++ b/src/libANGLE/renderer/gl/StateManagerGL.h
 @@ -10,6 +10,7 @@
@@ -658,7 +658,7 @@ index 01440c6798aea1e80f15b0697ec359786e161352..1b3cdb7f5bcb0d01f9abb1e30f149bf0
  
  namespace gl
  {
-@@ -234,21 +237,28 @@ class StateManagerGL final : angle::NonCopyable
+@@ -234,11 +237,14 @@ class StateManagerGL final : angle::NonCopyable
                     const angle::FeaturesGL &features);
      ~StateManagerGL();
  
@@ -674,8 +674,10 @@ index 01440c6798aea1e80f15b0697ec359786e161352..1b3cdb7f5bcb0d01f9abb1e30f149bf0
      void deleteFramebuffer(GLuint fbo);
      void deleteRenderbuffer(GLuint rbo);
      void deleteTransformFeedback(GLuint transformFeedback);
- 
-     void onSyncedFlushOrFinish();
+@@ -253,11 +259,15 @@ class StateManagerGL final : angle::NonCopyable
+     //   3. Reallocates or deletes backing storage of a texture/renderbuffer that may be attached
+     //      to an FBO.
+     void flushQueriesIfNecessary();
 +    void onFinish();
 +    ExecutionSerial onFenceSync();
 +    ExecutionSerial onBeginQuery();
@@ -689,7 +691,7 @@ index 01440c6798aea1e80f15b0697ec359786e161352..1b3cdb7f5bcb0d01f9abb1e30f149bf0
      void bindBufferBase(gl::BufferBinding target, size_t index, GLuint buffer);
      void bindBufferRange(gl::BufferBinding target,
                           size_t index,
-@@ -445,10 +455,11 @@ class StateManagerGL final : angle::NonCopyable
+@@ -455,10 +465,11 @@ class StateManagerGL final : angle::NonCopyable
          const gl::ProgramExecutable *executable,
          const gl::FramebufferState &drawFramebufferState) const;
  
@@ -702,7 +704,7 @@ index 01440c6798aea1e80f15b0697ec359786e161352..1b3cdb7f5bcb0d01f9abb1e30f149bf0
  
      const FunctionsGL *mFunctions;
      const angle::FeaturesGL &mFeatures;
-@@ -499,6 +510,19 @@ class StateManagerGL final : angle::NonCopyable
+@@ -509,6 +520,19 @@ class StateManagerGL final : angle::NonCopyable
      gl::state::DirtyBits mLocalDirtyBits;
      gl::state::ExtendedDirtyBits mLocalExtendedDirtyBits;
      gl::AttributesMask mLocalDirtyCurrentValues;
@@ -786,10 +788,10 @@ index 581efc9deccc80f7e9806dcc57738fd4542b32d6..01485477e7c806cfa14dfa19a3dbd1cd
  }  // namespace rx
  
 diff --git a/src/libANGLE/renderer/gl/TextureGL.cpp b/src/libANGLE/renderer/gl/TextureGL.cpp
-index 8c54843685053c027a86fa0362bb7e8756d80c80..e1c40a2b89c44a3d0d09a87b6fe18d65546cb93d 100644
+index 110fc40280b7d2bfa22d274f3ed8a0e2e3ef1de5..50f037f42579be2fc2cb27650a20f03ce9c93dba 100644
 --- a/src/libANGLE/renderer/gl/TextureGL.cpp
 +++ b/src/libANGLE/renderer/gl/TextureGL.cpp
-@@ -447,7 +447,7 @@ angle::Result TextureGL::setImageViaScratchUnpackBuffer(const gl::Context *conte
+@@ -456,7 +456,7 @@ angle::Result TextureGL::setImageViaScratchUnpackBuffer(const gl::Context *conte
  
      GLuint scratch = 0;
      functions->genBuffers(1, &scratch);
@@ -798,7 +800,7 @@ index 8c54843685053c027a86fa0362bb7e8756d80c80..e1c40a2b89c44a3d0d09a87b6fe18d65
      // Regardless of whether the user supplied data (pixels != nullptr), the pixel unpack buffer
      // must be allocated with the expected amount of data.
      if (uploadBytes > 0)
-@@ -503,7 +503,7 @@ angle::Result TextureGL::setImageViaScratchUnpackBuffer(const gl::Context *conte
+@@ -512,7 +512,7 @@ angle::Result TextureGL::setImageViaScratchUnpackBuffer(const gl::Context *conte
          setLevelInfo(context, target, level, 1, levelInfo);
      }
  
@@ -807,7 +809,7 @@ index 8c54843685053c027a86fa0362bb7e8756d80c80..e1c40a2b89c44a3d0d09a87b6fe18d65
  
      contextGL->markWorkSubmitted();
      return angle::Result::Continue;
-@@ -1562,7 +1562,8 @@ angle::Result TextureGL::setStorage(const gl::Context *context,
+@@ -1586,7 +1586,8 @@ angle::Result TextureGL::setStorage(const gl::Context *context,
          else
          {
              // Make sure no pixel unpack buffer is bound
@@ -817,7 +819,7 @@ index 8c54843685053c027a86fa0362bb7e8756d80c80..e1c40a2b89c44a3d0d09a87b6fe18d65
  
              const gl::InternalFormat &internalFormatInfo =
                  gl::GetSizedInternalFormatInfo(internalFormat);
-@@ -1681,7 +1682,8 @@ angle::Result TextureGL::setStorage(const gl::Context *context,
+@@ -1705,7 +1706,8 @@ angle::Result TextureGL::setStorage(const gl::Context *context,
          else
          {
              // Make sure no pixel unpack buffer is bound
@@ -827,7 +829,7 @@ index 8c54843685053c027a86fa0362bb7e8756d80c80..e1c40a2b89c44a3d0d09a87b6fe18d65
  
              // Internal format must be sized
              ASSERT(internalFormatInfo.sized);
-@@ -1969,7 +1971,8 @@ angle::Result TextureGL::allocateMipmapLevelsForGeneration(const gl::Context *co
+@@ -2007,7 +2009,8 @@ angle::Result TextureGL::allocateMipmapLevelsForGeneration(const gl::Context *co
          if (levelDesc.size != levelSize || *levelDesc.format.info != baseLevelInternalFormat)
          {
              // Make sure no pixel unpack buffer is bound
@@ -837,7 +839,7 @@ index 8c54843685053c027a86fa0362bb7e8756d80c80..e1c40a2b89c44a3d0d09a87b6fe18d65
  
              switch (getType())
              {
-@@ -3052,7 +3055,7 @@ angle::Result TextureGL::initializeContentsImpl(const gl::Context *context,
+@@ -3104,7 +3107,7 @@ angle::Result TextureGL::initializeContentsImpl(const gl::Context *context,
      ANGLE_TRY(stateManager->setPixelUnpackState(context, unpackState));
  
      GLuint prevUnpackBuffer = stateManager->getBufferID(gl::BufferBinding::PixelUnpack);
@@ -846,7 +848,7 @@ index 8c54843685053c027a86fa0362bb7e8756d80c80..e1c40a2b89c44a3d0d09a87b6fe18d65
  
      stateManager->bindTexture(getType(), mTextureID);
      if (internalFormatInfo.compressed)
-@@ -3127,7 +3130,8 @@ angle::Result TextureGL::initializeContentsImpl(const gl::Context *context,
+@@ -3179,7 +3182,8 @@ angle::Result TextureGL::initializeContentsImpl(const gl::Context *context,
          angle::Span<const uint8_t> uploadSpan;
          if (usePBO)
          {
@@ -856,7 +858,7 @@ index 8c54843685053c027a86fa0362bb7e8756d80c80..e1c40a2b89c44a3d0d09a87b6fe18d65
          }
          else
          {
-@@ -3169,7 +3173,8 @@ angle::Result TextureGL::initializeContentsImpl(const gl::Context *context,
+@@ -3221,7 +3225,8 @@ angle::Result TextureGL::initializeContentsImpl(const gl::Context *context,
      // glTexImage call, we need to make sure that the texture data to be uploaded later has the
      // expected unpack state.
      ANGLE_TRY(stateManager->setPixelUnpackState(context, context->getState().getUnpackState()));

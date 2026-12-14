@@ -11,7 +11,7 @@ Commit-Queue: Vasiliy Telezhnikov <vasilyt@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1730515}
 
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
-index 84e56201b111fdc7da410638b8ef6251d716b1ae..ae2ad07d09f9acd871fa8ab092f74db16294bb86 100644
+index 32c0ade7f995be685b0d24043b6ee95f64f85843..988f1eeaea7e31c7699b59bc57b7adeb7b80d541 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
 @@ -56,6 +56,11 @@ namespace gpu {
@@ -26,7 +26,7 @@ index 84e56201b111fdc7da410638b8ef6251d716b1ae..ae2ad07d09f9acd871fa8ab092f74db1
  GLenum GetterForTextureTarget(GLenum target) {
    switch (target) {
      case GL_TEXTURE_2D:
-@@ -2970,6 +2975,25 @@ bool GLES2DecoderPassthroughImpl::CheckErrorCallbackState() {
+@@ -2979,6 +2984,25 @@ bool GLES2DecoderPassthroughImpl::CheckErrorCallbackState() {
    return had_error_;
  }
  
@@ -53,10 +53,10 @@ index 84e56201b111fdc7da410638b8ef6251d716b1ae..ae2ad07d09f9acd871fa8ab092f74db1
    {                                                        \
        &GLES2DecoderPassthroughImpl::Handle##name,          \
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
-index e66e1d99ac66c7b28815a531ebd8cdb9105e27d4..49173f4d14b4dc26ae5fe21416c695b2c1e84159 100644
+index 2c62ab1736b8639e6333adfe40478cb14e040480..9ceb4d748baec429027f201bd43d165d97f9590a 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
-@@ -479,6 +479,8 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl : public GLES2Decoder {
+@@ -480,6 +480,8 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl : public GLES2Decoder {
  
    void BuildRequestableExtensionString();
  
@@ -66,10 +66,10 @@ index e66e1d99ac66c7b28815a531ebd8cdb9105e27d4..49173f4d14b4dc26ae5fe21416c695b2
  
    int commands_to_process_;
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-index 982aa58bd32611f12f50e3c476c25fa02eb5ea25..aab14d4488b11fd7e8a6a6c3cc16c30c3d9c4ae2 100644
+index 6d166c4743f052b6499015eaded0c57339a61132..b1056a0ee32b5744d97327a576230e90bb68ea4a 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-@@ -741,6 +741,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage2D(
+@@ -753,6 +753,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage2D(
      GLint border,
      GLsizei image_size,
      const void* data) {
@@ -80,7 +80,7 @@ index 982aa58bd32611f12f50e3c476c25fa02eb5ea25..aab14d4488b11fd7e8a6a6c3cc16c30c
    CheckErrorCallbackState();
    api()->glCompressedTexImage2DFn(target, level, internalformat, width, height,
                                    border, image_size, data);
-@@ -787,6 +791,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage3D(
+@@ -799,6 +803,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage3D(
      GLint border,
      GLsizei image_size,
      const void* data) {
@@ -91,7 +91,7 @@ index 982aa58bd32611f12f50e3c476c25fa02eb5ea25..aab14d4488b11fd7e8a6a6c3cc16c30c
    CheckErrorCallbackState();
    api()->glCompressedTexImage3DFn(target, level, internalformat, width, height,
                                    depth, border, image_size, data);
-@@ -853,6 +861,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTexImage2D(
+@@ -865,6 +873,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTexImage2D(
      GLsizei width,
      GLsizei height,
      GLint border) {
@@ -102,7 +102,7 @@ index 982aa58bd32611f12f50e3c476c25fa02eb5ea25..aab14d4488b11fd7e8a6a6c3cc16c30c
    CheckErrorCallbackState();
    api()->glCopyTexImage2DFn(target, level, internalformat, x, y, width, height,
                              border);
-@@ -2910,6 +2922,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage2D(GLenum target,
+@@ -2933,6 +2945,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage2D(GLenum target,
                                                         GLenum type,
                                                         GLsizei image_size,
                                                         const void* pixels) {
@@ -111,9 +111,9 @@ index 982aa58bd32611f12f50e3c476c25fa02eb5ea25..aab14d4488b11fd7e8a6a6c3cc16c30c
 +  }
 +
    ScopedUnpackStateButAlignmentReset reset_unpack(
-       api(), image_size != 0 && feature_info_->gl_version_info().is_es3, false);
- 
-@@ -2940,6 +2956,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage3D(GLenum target,
+       api(),
+       bound_buffers_[GL_PIXEL_UNPACK_BUFFER] == 0 && pixels != nullptr &&
+@@ -2967,6 +2983,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage3D(GLenum target,
                                                         GLenum type,
                                                         GLsizei image_size,
                                                         const void* pixels) {
@@ -122,9 +122,9 @@ index 982aa58bd32611f12f50e3c476c25fa02eb5ea25..aab14d4488b11fd7e8a6a6c3cc16c30c
 +  }
 +
    ScopedUnpackStateButAlignmentReset reset_unpack(
-       api(), image_size != 0 && feature_info_->gl_version_info().is_es3, true);
- 
-@@ -3026,6 +3046,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage3D(GLenum target,
+       api(),
+       bound_buffers_[GL_PIXEL_UNPACK_BUFFER] == 0 && pixels != nullptr &&
+@@ -3056,6 +3076,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage3D(GLenum target,
                                                           GLsizei width,
                                                           GLsizei height,
                                                           GLsizei depth) {
@@ -135,7 +135,7 @@ index 982aa58bd32611f12f50e3c476c25fa02eb5ea25..aab14d4488b11fd7e8a6a6c3cc16c30c
    CheckErrorCallbackState();
    api()->glTexStorage3DFn(target, levels, internalFormat, width, height, depth);
    if (CheckErrorCallbackState()) {
-@@ -3594,6 +3618,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage2DEXT(
+@@ -3631,6 +3655,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage2DEXT(
      GLenum internalFormat,
      GLsizei width,
      GLsizei height) {
