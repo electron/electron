@@ -17,10 +17,10 @@ Electron still needs on top of it:
   Electron adds to Chromium's net blocklist.
 
 diff --git a/src/crypto/crypto_context.cc b/src/crypto/crypto_context.cc
-index 420991e1d14e0c26797db4e324cf7b78fa11dd8d..335e7bd0d8b1ab7282c57a830949a79410b69942 100644
+index 97cee5192661fb401be5d955316242e4c44b08a7..6fb5b55b9ee0fc86c3cc9c3eda9c3ee4d8d7561a 100644
 --- a/src/crypto/crypto_context.cc
 +++ b/src/crypto/crypto_context.cc
-@@ -1484,6 +1484,49 @@ constexpr SpkiHash kBlockedSPKIs[] = {
+@@ -1500,6 +1500,49 @@ constexpr SpkiHash kBlockedSPKIs[] = {
      {0xe0, 0x25, 0x4c, 0x7f, 0xcd, 0xc2, 0x65, 0xe2, 0xf0, 0xf8, 0xa4,
       0x28, 0xda, 0xbb, 0x75, 0xab, 0x4a, 0xe0, 0x39, 0xb4, 0x87, 0x2d,
       0x62, 0xf5, 0xee, 0x57, 0xf0, 0x87, 0x7d, 0x5a, 0x8a, 0x41},
@@ -70,7 +70,7 @@ index 420991e1d14e0c26797db4e324cf7b78fa11dd8d..335e7bd0d8b1ab7282c57a830949a794
  };
  
  // Extra entries registered by the test-only hooks on the crypto binding.
-@@ -1541,12 +1584,12 @@ SpkiCheck CheckSPKIs(const STACK_OF(X509) * certs,
+@@ -1557,12 +1600,12 @@ SpkiCheck CheckSPKIs(const STACK_OF(X509) * certs,
                       X509** offender,
                       int* depth) {
    if (certs == nullptr) return SpkiCheck::kAllowed;
@@ -85,7 +85,7 @@ index 420991e1d14e0c26797db4e324cf7b78fa11dd8d..335e7bd0d8b1ab7282c57a830949a794
        return result;
      }
    }
-@@ -1650,6 +1693,18 @@ void InstallCertVerifyCallback(SSL_CTX* ctx) {
+@@ -1740,6 +1783,18 @@ void InstallCertVerifyCallback(SSL_CTX* ctx) {
    SSL_CTX_set_cert_verify_callback(ctx, CertVerifyCallback, nullptr);
  }
  
@@ -105,7 +105,7 @@ index 420991e1d14e0c26797db4e324cf7b78fa11dd8d..335e7bd0d8b1ab7282c57a830949a794
      const FunctionCallbackInfo<Value>& args) {
    Environment* env = Environment::GetCurrent(args);
 diff --git a/src/crypto/crypto_context.h b/src/crypto/crypto_context.h
-index aa981fc7500fbcfb4b0e81f6f37d5383863a1ace..c5a067bb9528f2b3bf86a356e47e0d956a55bea4 100644
+index 909010f7370a43582558e6ba0c1c5e091310a726..775a2c99fcb5cd33706767e1be21e2fe69632ab5 100644
 --- a/src/crypto/crypto_context.h
 +++ b/src/crypto/crypto_context.h
 @@ -33,6 +33,12 @@ X509_STORE* GetOrCreateRootCertStore(Environment* env);

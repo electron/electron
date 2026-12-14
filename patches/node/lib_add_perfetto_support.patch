@@ -58,7 +58,7 @@ index 8d7204f6cb48f783adc4d1c1eb2de0c83b7fffe2..8ddb8ba81e6c4536f5d9c3042e3a0cbb
  
    // Non-alphabetic chars.
 diff --git a/lib/internal/http.js b/lib/internal/http.js
-index 342f5b82d014b73a13f6bd371ab5a23347072653..23034bb227f2259e5485feddb4ebbe12d561f03a 100644
+index efa1d0ba4f3cda79ea7d04d93a81a32e78c3b41c..c849a095f429830b03d41a750bbf3201448f8693 100644
 --- a/lib/internal/http.js
 +++ b/lib/internal/http.js
 @@ -9,11 +9,13 @@ const {

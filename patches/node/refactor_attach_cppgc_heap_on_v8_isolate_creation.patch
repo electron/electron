@@ -89,7 +89,7 @@ index f8e6af0da2a4c6471c05c61c69e44bd32caeeb52..3dfd31bcb29e6072c45144d7f9f13d4d
  #endif  // defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
  
 diff --git a/src/env.cc b/src/env.cc
-index 9d268cb5f469d9107dc3f000158b66345adee0e5..0fe7c9628afa29515ae16c5ba129776b6f164e48 100644
+index 969524fdb9d26a3aed30cec402d11bf7bee29581..c4ea4477d99f4065bbdb7b1c8bab80e461d95316 100644
 --- a/src/env.cc
 +++ b/src/env.cc
 @@ -646,7 +646,7 @@ IsolateData::~IsolateData() {
