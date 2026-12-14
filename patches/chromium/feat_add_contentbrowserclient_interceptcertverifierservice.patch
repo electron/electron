@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Charles Kerr <charles@charleskerr.com>
+Date: Mon, 14 Dec 2026 16:50:54 -0600
+Subject: feat: add ContentBrowserClient::InterceptCertVerifierService()
+
+Electron's session.setCertificateVerifyProc() lets apps decide whether to
+trust a certificate after Chromium's verifier has produced its default
+result. To do that, Electron interposes a browser-process proxy between
+each of a session's NetworkContexts and its upstream CertVerifierService.
+
+content/ creates those CertVerifierService pipes itself in
+StoragePartitionImpl::InitNetworkContext() and discards any
+cert_verifier_params set by ConfigureNetworkContextParams(), so there is
+no supported way for an embedder to wrap them. This adds a hook, called
+with the owning BrowserContext right after the pipes are created, that
+lets the embedder replace the endpoints with a proxy's.
+
+This replaces the much larger
+network_service_allow_remote_certificate_verification_logic.patch, which
+added a RemoteCertVerifier and CertVerifierClient to services/network/.
+
+diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
+index bb8931b0b1bcf8b8f6671c74fd99391937147901..c76e20cef93c5fa305859e9100c95281581f8a12 100644
+--- a/content/browser/storage_partition_impl.cc
++++ b/content/browser/storage_partition_impl.cc
+@@ -3774,6 +3774,8 @@ void StoragePartitionImpl::InitNetworkContext() {
+   context_params->cert_verifier_params = GetCertVerifierParamsWithUpdater(
+       std::move(cert_verifier_creation_params),
+       cert_verifier_service_updater_.BindNewPipeAndPassReceiver());
++  GetContentClient()->browser()->InterceptCertVerifierService(
++      browser_context_, context_params->cert_verifier_params.get());
+ 
+   // This mechanisms should be used only for legacy internal headers. You can
+   // find a recommended alternative approach on URLRequest::cors_exempt_headers
+diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
+index 0fb96cb1efd0d622232fb01de6ad1f7d0573a00f..a594103f3dc2e49b0b075a809bb90ca2dca2e7c9 100644
+--- a/content/public/browser/content_browser_client.h
++++ b/content/public/browser/content_browser_client.h
+@@ -2315,6 +2315,16 @@ class CONTENT_EXPORT ContentBrowserClient {
+       cert_verifier::mojom::CertVerifierCreationParams*
+           cert_verifier_creation_params);
+ 
++  // Allows the embedder to interpose on the CertVerifierService connection
++  // created for the NetworkContext of one of |context|'s StoragePartitions.
++  // Called after ConfigureNetworkContextParams() each time that NetworkContext
++  // is (re)created. The embedder may replace the endpoints in
++  // |cert_verifier_params| with those of a proxy that forwards to the
++  // original endpoints.
++  virtual void InterceptCertVerifierService(
++      BrowserContext* context,
++      network::mojom::CertVerifierServiceRemoteParams* cert_verifier_params) {}
++
+   // Returns the parent paths that contain all the network service's
+   // BrowserContexts' storage. Multiple paths can be returned, e.g. in case the
+   // persistent storage location differs from the cache storage location.

@@ -10,7 +10,6 @@
 
 #include "base/containers/unique_ptr_adapters.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/weak_ptr.h"
 #include "chrome/browser/net/proxy_config_monitor.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "services/cert_verifier/public/mojom/cert_verifier_service_factory.mojom-forward.h"
@@ -42,14 +41,17 @@ class NetworkContextService : public KeyedService {
       cert_verifier::mojom::CertVerifierCreationParams*
           cert_verifier_creation_params);
 
+  // Splices a ProxyingCertVerifierService for this BrowserContext between a
+  // NetworkContext and its upstream CertVerifierService.
+  void InterceptCertVerifierService(
+      network::mojom::CertVerifierServiceRemoteParams* cert_verifier_params);
+
   void SetCertVerifyProc(CertVerifyProc proc);
   [[nodiscard]] constexpr const CertVerifyProc& cert_verify_proc()
       const noexcept {
     return cert_verify_proc_;
   }
 
-  void AttachCertVerifierService(
-      std::unique_ptr<ProxyingCertVerifierService> service);
   void RemoveCertVerifierService(const ProxyingCertVerifierService* service);
 
   void FlushProxyConfigMonitorForTesting() {
@@ -64,7 +66,6 @@ class NetworkContextService : public KeyedService {
   std::set<std::unique_ptr<ProxyingCertVerifierService>,
            base::UniquePtrComparator>
       cert_verifier_services_;
-  base::WeakPtrFactory<NetworkContextService> weak_factory_{this};
 };
 
 }  // namespace electron

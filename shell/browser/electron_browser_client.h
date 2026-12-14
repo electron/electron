@@ -241,6 +241,10 @@ class ElectronBrowserClient : public content::ContentBrowserClient,
       network::mojom::NetworkContextParams* network_context_params,
       cert_verifier::mojom::CertVerifierCreationParams*
           cert_verifier_creation_params) override;
+  void InterceptCertVerifierService(
+      content::BrowserContext* browser_context,
+      network::mojom::CertVerifierServiceRemoteParams* cert_verifier_params)
+      override;
   network::mojom::NetworkContext* GetSystemNetworkContext() override;
   content::MediaObserver* GetMediaObserver() override;
   std::unique_ptr<content::DevToolsManagerDelegate>

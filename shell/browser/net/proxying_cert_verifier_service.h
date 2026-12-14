@@ -65,12 +65,6 @@ class ProxyingCertVerifierService
   ProxyingCertVerifierService& operator=(const ProxyingCertVerifierService&) =
       delete;
 
-  // Records the NetworkContextService whose NetworkContext is currently being
-  // initialized in StoragePartitionImpl::InitNetworkContext(), so the
-  // immediately following GetNewCertVerifier() call wraps it.
-  static void SetPendingNetworkContextService(
-      base::WeakPtr<NetworkContextService> service);
-
   // Notifies the Network Service's MojoCertVerifier that the session's custom
   // CertVerifyProc changed, invalidating cached verification results,
   // preventing new requests from joining pre-change coalesced jobs, and
