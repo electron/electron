@@ -10,88 +10,17 @@
 
 #include "base/check.h"
 #include "base/functional/bind.h"
-#include "base/no_destructor.h"
-#include "content/public/browser/browser_thread.h"
-#include "content/public/browser/network_service_instance.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/message.h"
 #include "mojo/public/cpp/bindings/pending_flush.h"
 #include "net/base/net_errors.h"
 #include "net/cert/cert_status_flags.h"
 #include "net/cert/cert_verify_result.h"
-#include "services/cert_verifier/public/mojom/cert_verifier_service_factory.mojom-test-utils.h"
 #include "shell/browser/net/network_context_service.h"
 
 namespace electron {
 
 namespace {
-
-class CertVerifierServiceFactoryInterceptor final
-    : public cert_verifier::mojom::
-          CertVerifierServiceFactoryInterceptorForTesting {
- public:
-  CertVerifierServiceFactoryInterceptor() = default;
-  ~CertVerifierServiceFactoryInterceptor() override = default;
-
-  CertVerifierServiceFactoryInterceptor(
-      const CertVerifierServiceFactoryInterceptor&) = delete;
-  CertVerifierServiceFactoryInterceptor& operator=(
-      const CertVerifierServiceFactoryInterceptor&) = delete;
-
-  void Arm(base::WeakPtr<NetworkContextService> service) {
-    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-    DCHECK(!pending_service_);
-    pending_service_ = std::move(service);
-    content::SetCertVerifierServiceFactoryForTesting(this);
-  }
-
- private:
-  // cert_verifier::mojom::CertVerifierServiceFactoryInterceptorForTesting:
-  [[nodiscard]] cert_verifier::mojom::CertVerifierServiceFactory*
-  GetForwardingInterface() override {
-    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-    content::SetCertVerifierServiceFactoryForTesting(nullptr);
-    auto* const factory = content::GetCertVerifierServiceFactory();
-    content::SetCertVerifierServiceFactoryForTesting(this);
-    return factory;
-  }
-
-  void GetNewCertVerifier(
-      mojo::PendingReceiver<cert_verifier::mojom::CertVerifierService> receiver,
-      mojo::PendingReceiver<cert_verifier::mojom::CertVerifierServiceUpdater>
-          updater,
-      mojo::PendingRemote<cert_verifier::mojom::CertVerifierServiceClient>
-          client,
-      cert_verifier::mojom::CertVerifierCreationParamsPtr creation_params)
-      override {
-    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-    content::SetCertVerifierServiceFactoryForTesting(nullptr);
-    const auto pending_service = std::exchange(pending_service_, nullptr);
-    auto* const upstream_factory = content::GetCertVerifierServiceFactory();
-    if (!pending_service) {
-      upstream_factory->GetNewCertVerifier(
-          std::move(receiver), std::move(updater), std::move(client),
-          std::move(creation_params));
-      return;
-    }
-
-    mojo::PendingRemote<cert_verifier::mojom::CertVerifierService>
-        upstream_service;
-    mojo::PendingReceiver<cert_verifier::mojom::CertVerifierServiceClient>
-        upstream_client;
-    upstream_factory->GetNewCertVerifier(
-        upstream_service.InitWithNewPipeAndPassReceiver(), std::move(updater),
-        upstream_client.InitWithNewPipeAndPassRemote(),
-        std::move(creation_params));
-
-    pending_service->AttachCertVerifierService(
-        std::make_unique<ProxyingCertVerifierService>(
-            pending_service.get(), std::move(receiver), std::move(client),
-            std::move(upstream_service), std::move(upstream_client)));
-  }
-
-  base::WeakPtr<NetworkContextService> pending_service_;
-};
 
 [[nodiscard]] int SanitizeClientError(const int error_from_client) {
   // Only allow documented values: OK (0), ERR_FAILED (-2), and defined
@@ -273,13 +202,6 @@ class ProxyingCertVerifierService::PendingVerifyRequest
   bool waiting_for_flush_ = false;
   base::WeakPtrFactory<PendingVerifyRequest> weak_factory_{this};
 };
-
-// static
-void ProxyingCertVerifierService::SetPendingNetworkContextService(
-    base::WeakPtr<NetworkContextService> service) {
-  static base::NoDestructor<CertVerifierServiceFactoryInterceptor> interceptor;
-  interceptor->Arm(std::move(service));
-}
 
 ProxyingCertVerifierService::ProxyingCertVerifierService(
     NetworkContextService* const network_context_service,

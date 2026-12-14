@@ -11,11 +11,14 @@
 #include "content/public/browser/shared_cors_origin_access_list.h"
 #include "content/public/common/content_features.h"
 #include "electron/fuses.h"
+#include "mojo/public/cpp/bindings/pending_receiver.h"
+#include "mojo/public/cpp/bindings/pending_remote.h"
 #include "net/http/http_util.h"
 #include "net/net_buildflags.h"
 #include "services/network/network_service.h"
 #include "services/network/public/cpp/cookie_encryption_provider_impl.h"
 #include "services/network/public/cpp/cors/origin_access_list.h"
+#include "services/network/public/mojom/network_context.mojom.h"
 #include "shell/browser/browser_process_impl.h"
 #include "shell/browser/electron_browser_client.h"
 #include "shell/browser/electron_browser_context.h"
@@ -132,9 +135,25 @@ void NetworkContextService::ConfigureNetworkContextParams(
   }
 
   proxy_config_monitor_.AddToNetworkContextParams(network_context_params);
+}
 
-  ProxyingCertVerifierService::SetPendingNetworkContextService(
-      weak_factory_.GetWeakPtr());
+void NetworkContextService::InterceptCertVerifierService(
+    network::mojom::CertVerifierServiceRemoteParams* const
+        cert_verifier_params) {
+  mojo::PendingReceiver<cert_verifier::mojom::CertVerifierService>
+      service_receiver;
+  auto upstream_service =
+      std::exchange(cert_verifier_params->cert_verifier_service,
+                    service_receiver.InitWithNewPipeAndPassRemote());
+
+  mojo::PendingRemote<cert_verifier::mojom::CertVerifierServiceClient> client;
+  auto upstream_client_receiver =
+      std::exchange(cert_verifier_params->cert_verifier_service_client_receiver,
+                    client.InitWithNewPipeAndPassReceiver());
+
+  cert_verifier_services_.insert(std::make_unique<ProxyingCertVerifierService>(
+      this, std::move(service_receiver), std::move(client),
+      std::move(upstream_service), std::move(upstream_client_receiver)));
 }
 
 void NetworkContextService::SetCertVerifyProc(CertVerifyProc proc) {
@@ -145,11 +164,6 @@ void NetworkContextService::SetCertVerifyProc(CertVerifyProc proc) {
       service->OnCertVerifyProcChanged();
     }
   }
-}
-
-void NetworkContextService::AttachCertVerifierService(
-    std::unique_ptr<ProxyingCertVerifierService> service) {
-  cert_verifier_services_.insert(std::move(service));
 }
 
 void NetworkContextService::RemoveCertVerifierService(
