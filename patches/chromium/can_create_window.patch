@@ -12,10 +12,10 @@ that the new window is created in its own BrowsingInstance (and process).
 TODO(loc): this patch is currently broken.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 7ca6c6cb1809c556cffe2f245294bab2f9b04c65..cd1212835d0bd3343a01115f77105e58094ececc 100644
+index fdd077ab16c4fc7459fc8f2e21727104d70761af..90f5823c5f0c875158e872807aaa2eb43deeb6b3 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -11313,8 +11313,9 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11314,8 +11314,9 @@ void RenderFrameHostImpl::CreateNewWindow(
        GetOutermostMainFrame()->GetLastCommittedURL(), last_committed_origin_,
        params->window_container_type, params->target_url,
        params->referrer.To<Referrer>(), params->frame_name, params->disposition,
@@ -27,7 +27,7 @@ index 7ca6c6cb1809c556cffe2f245294bab2f9b04c65..cd1212835d0bd3343a01115f77105e58
  
    // If this frame isn't allowed to create a window, return early (before we
    // consume transient user activation).
-@@ -11323,6 +11324,11 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11324,6 +11325,11 @@ void RenderFrameHostImpl::CreateNewWindow(
      return;
    }
  
@@ -246,10 +246,10 @@ index fa85c237083f73e4fe5fb3359d1f51fbd25e70f5..68f37d13b45a4d3a4f695f6a5638739f
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
-index 932933090ba89cb3e5067b42297fdd11dba4271f..c3247f6858c480f22797ebc219ec08991f08be1b 100644
+index 261f9839715a8737a879df31a6bf75533fc51afd..fab15ebc321eee18c85e6ae283f8b5acc38faf7e 100644
 --- a/third_party/blink/renderer/core/frame/local_dom_window.cc
 +++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
-@@ -2439,6 +2439,8 @@ DOMWindow* LocalDOMWindow::open(v8::Isolate* isolate,
+@@ -2452,6 +2452,8 @@ DOMWindow* LocalDOMWindow::open(v8::Isolate* isolate,
    WebWindowFeatures window_features =
        GetWindowFeaturesFromString(features, entered_window);
  
