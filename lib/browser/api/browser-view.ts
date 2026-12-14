@@ -13,7 +13,7 @@ export default class BrowserView {
   #webContentsView: WebContentsView;
   #ownerWindow: BrowserWindow | null = null;
 
-  #destroyListener: ((e: any) => void) | null = null;
+  #closedListener: (() => void) | null = null;
 
   // AutoResize state
   #resizeListener: ((...args: any[]) => void) | null = null;
@@ -28,8 +28,7 @@ export default class BrowserView {
     webPreferences.type = 'browserView';
     this.#webContentsView = new WebContentsView({ webPreferences });
 
-    this.#destroyListener = this.#onDestroy.bind(this);
-    this.#webContentsView.webContents.once('destroyed', this.#destroyListener);
+    this.#webContentsView.webContents.once('destroyed', () => this.#onDestroy());
   }
 
   get webContents() {
@@ -75,34 +74,53 @@ export default class BrowserView {
   // a webContents can be closed by the user while the BrowserView
   // remains alive and attached to a BrowserWindow.
   set ownerWindow(w: BrowserWindow | null) {
-    this.#removeResizeListener();
+    const bounds = w ? w.getBounds() : null;
+
+    this.#removeOwnerWindowListeners();
+    this.#ownerWindow = null;
 
     if (this.webContents && !this.webContents.isDestroyed()) {
       this.webContents._setOwnerWindow(w);
     }
 
     this.#ownerWindow = w;
-    if (w) {
-      this.#lastWindowSize = w.getBounds();
+    if (w && bounds) {
+      this.#lastWindowSize = bounds;
       w.on('resize', (this.#resizeListener = this.#autoResize.bind(this)));
-      w.on('closed', () => {
-        this.#removeResizeListener();
-        this.#ownerWindow = null;
-        this.#destroyListener = null;
-      });
+      w.once('closed', (this.#closedListener = this.#onOwnerWindowClosed.bind(this, w)));
     }
+  }
+
+  #onOwnerWindowClosed(w: BrowserWindow) {
+    if (this.#ownerWindow !== w) return;
+    // `once` already removed `#closedListener` before invoking this callback.
+    this.#closedListener = null;
+    this.#removeOwnerWindowListeners();
+    this.#ownerWindow = null;
   }
 
   #onDestroy() {
     // Ensure that if #webContentsView's webContents is destroyed,
     // the WebContentsView is removed from the view hierarchy.
-    this.#ownerWindow?.contentView.removeChildView(this.webContentsView);
+    if (this.#ownerWindow && !this.#ownerWindow.isDestroyed()) {
+      this.#ownerWindow.contentView?.removeChildView(this.webContentsView);
+    }
   }
 
-  #removeResizeListener() {
-    if (this.#ownerWindow && this.#resizeListener) {
-      this.#ownerWindow.off('resize', this.#resizeListener);
-      this.#resizeListener = null;
+  #removeOwnerWindowListeners() {
+    const ownerWindow = this.#ownerWindow;
+    const resizeListener = this.#resizeListener;
+    const closedListener = this.#closedListener;
+    this.#resizeListener = null;
+    this.#closedListener = null;
+    if (!ownerWindow) return;
+
+    if (resizeListener) {
+      ownerWindow.off('resize', resizeListener);
+    }
+
+    if (closedListener) {
+      ownerWindow.off('closed', closedListener);
     }
   }
 

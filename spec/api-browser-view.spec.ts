@@ -7,6 +7,7 @@ import * as path from 'node:path';
 
 import { ScreenCapture, hasCapturableScreen } from './lib/screen-helpers.ts';
 import { defer, ifit, startRemoteControlApp, waitUntil } from './lib/spec-helpers.ts';
+import { expectWarningMessages } from './lib/warning-helpers.ts';
 import { closeWindow } from './lib/window-helpers.ts';
 
 describe('BrowserView module', () => {
@@ -426,6 +427,7 @@ describe('BrowserView module', () => {
       view = new BrowserView();
 
       expect(view.ownerWindow, 'ownerWindow').toBeNull();
+      const initialWClosedListeners = w.listenerCount('closed');
 
       w.addBrowserView(view);
       view.webContents.loadURL('about:blank');
@@ -434,19 +436,28 @@ describe('BrowserView module', () => {
       expect(view.ownerWindow).toBe(w);
 
       const w2 = new BrowserWindow({ show: false });
+      defer(async () => {
+        if (!w2.isDestroyed()) {
+          if (view) w2.removeBrowserView(view);
+          await closeWindow(w2, { assertNotWindows: false });
+        }
+      });
       w2.addBrowserView(view);
 
       expect(view.ownerWindow).toBe(w2);
+      expect(w.listenerCount('closed')).toBe(initialWClosedListeners);
+      const w2ResizeListeners = w2.listenerCount('resize');
 
+      const wClosed = once(w, 'closed');
       w.close();
+      await wClosed;
+
+      expect(view.ownerWindow).toBe(w2);
+      expect(w2.listenerCount('resize')).toBe(w2ResizeListeners);
+      expect(() => w2.setTopBrowserView(view)).not.toThrow();
 
       view.webContents.loadURL(`file://${fixtures}/pages/blank.html`);
       await once(view.webContents, 'did-finish-load');
-
-      // Clean up - the afterEach hook assumes the webContents on w is still alive.
-      w = new BrowserWindow({ show: false });
-      w2.close();
-      w2.destroy();
     });
 
     it('allows attaching a BrowserView with a previously-closed webContents', async () => {
@@ -549,6 +560,23 @@ describe('BrowserView module', () => {
       expect(BrowserWindow.fromWebContents(devtools)).toBe(w);
       w.removeBrowserView(view);
       expect(BrowserWindow.fromWebContents(devtools)).toBe(w);
+    });
+
+    it('does not leak closed or resize listeners when adding and removing BrowserViews', async () => {
+      const initialClosedCount = w.listenerCount('closed');
+      const initialResizeCount = w.listenerCount('resize');
+      const iterations = w.getMaxListeners() + 1;
+
+      view = new BrowserView({ webPreferences: { session: ses } });
+      await expectWarningMessages(() => {
+        for (let i = 0; i < iterations; i++) {
+          w.addBrowserView(view);
+          w.removeBrowserView(view);
+        }
+      });
+
+      expect(w.listenerCount('closed')).toBe(initialClosedCount);
+      expect(w.listenerCount('resize')).toBe(initialResizeCount);
     });
   });
 
