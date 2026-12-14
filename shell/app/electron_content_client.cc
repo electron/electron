@@ -40,6 +40,7 @@
 #include "content/public/common/cdm_info.h"
 #include "media/base/audio_codecs.h"
 #include "media/base/cdm_capability.h"
+#include "media/base/encryption_scheme.h"
 #include "media/base/video_codecs.h"
 #include "media/cdm/cdm_paths.h"
 #include "shell/browser/api/electron_api_app.h"
@@ -175,7 +176,7 @@ bool IsWidevineAvailable(
     std::vector<media::AudioCodec>* audio_codecs_supported,
     std::vector<media::VideoCodec>* codecs_supported,
     base::flat_set<media::CdmSessionType>* session_types_supported,
-    base::flat_set<media::EncryptionScheme>* modes_supported,
+    media::EncryptionSchemeSet* modes_supported,
     std::optional<base::Version>* cdm_version_out) {
   static WidevineCdmFileCheck widevine_cdm_file_check =
       WidevineCdmFileCheck::kNotChecked;
@@ -244,8 +245,7 @@ bool IsWidevineAvailable(
       session_types_supported->insert(
           (*cached_capability)->session_types.begin(),
           (*cached_capability)->session_types.end());
-      modes_supported->insert((*cached_capability)->encryption_schemes.begin(),
-                              (*cached_capability)->encryption_schemes.end());
+      modes_supported->PutAll((*cached_capability)->encryption_schemes);
     } else {
       // Add the supported codecs as if they came from the component manifest.
       // This list must match the CDM that is being bundled with Chrome.
@@ -268,7 +268,7 @@ bool IsWidevineAvailable(
           media::CdmSessionType::kPersistentLicense);
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
-      modes_supported->insert(media::EncryptionScheme::kCenc);
+      modes_supported->Put(media::EncryptionScheme::kCenc);
     }
 
     return true;
@@ -378,7 +378,7 @@ void ElectronContentClient::AddContentDecryptionModules(
     std::vector<media::AudioCodec> audio_codecs_supported;
     std::vector<media::VideoCodec> video_codecs_supported;
     base::flat_set<media::CdmSessionType> session_types_supported;
-    base::flat_set<media::EncryptionScheme> encryption_modes_supported;
+    media::EncryptionSchemeSet encryption_modes_supported;
     std::optional<base::Version> cdm_version;
     if (IsWidevineAvailable(&cdm_path, &audio_codecs_supported,
                             &video_codecs_supported, &session_types_supported,
