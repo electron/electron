@@ -10,10 +10,10 @@ Needed for:
 2) //electron/shell/common:web_contents_utility
 
 diff --git a/content/public/common/BUILD.gn b/content/public/common/BUILD.gn
-index db7d9efb4a4d02eb1d0ab94309f0ce28a0b3bdc1..193f9713140ae6fca3c5ea0ea69d964fe00e8d5b 100644
+index 7aa30a91f5ddf7918c7df2c7ceb06465cba959f3..3021f2f2d1b94747605b9df07ca49505a3eb487c 100644
 --- a/content/public/common/BUILD.gn
 +++ b/content/public/common/BUILD.gn
-@@ -394,6 +394,8 @@ mojom("interfaces") {
+@@ -395,6 +395,8 @@ mojom("interfaces") {
      "//content/common/*",
      "//extensions/common:mojom",
      "//extensions/common:mojom_blink",

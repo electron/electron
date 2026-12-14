@@ -19,15 +19,17 @@ index 522bebe21044f86f23af006546757c0d4b285cdb..596e74cedcb1e96a932416140ca89a86
                                     excluded_margin);
  }
 diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
-index 97855f65cf89e4390880f4a858d05ed395aa8f56..44fe0f797c1333a65241822e1e97dee4f8c2caa6 100644
+index 9006afc5c63a9384503896cdbcead39f6b24cb52..1bcc13aa79b29153612e0d52b9218450e1abb77a 100644
 --- a/ui/views/win/hwnd_message_handler.cc
 +++ b/ui/views/win/hwnd_message_handler.cc
-@@ -1210,8 +1210,11 @@ void HWNDMessageHandler::SetFullscreen(bool fullscreen,
+@@ -1212,10 +1212,11 @@ void HWNDMessageHandler::SetFullscreen(bool fullscreen,
  
  void HWNDMessageHandler::SetAspectRatio(float aspect_ratio,
                                          const gfx::Size& excluded_margin) {
 -  // If the aspect ratio is not in the valid range, do nothing.
--  CHECK_GT(aspect_ratio, 0.0f, base::NotFatalUntil::M163);
+-  // TODO(crbug.com/593751469): CHECK-exclusion: Convert to a CHECK once we are
+-  // confident it won't be triggered.
+-  DCHECK_GT(aspect_ratio, 0.0f);
 +  // If the aspect ratio is 0, reset it to null.
 +  if (aspect_ratio == 0.0f) {
 +    aspect_ratio_.reset();
