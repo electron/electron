@@ -102,6 +102,28 @@ win.webContents.on('frame-created', (event, { frame }) => {
 })
 ```
 
+### Behavior Changed: window sizes are capped below the GPU limit
+
+A window's outer size, frame included, is now clamped to the maximum
+supported window size: 16384 physical pixels divided by the highest scale
+factor the window can render at, minus 128 for shadows (16256 at 1x, 8064 at
+2x). Offscreen windows use their `deviceScaleFactor`. Larger windows crash
+Chromium's GPU compositor. This applies to every programmatic resize, including
+`win.setSize`, `win.setContentSize`, `win.setBounds`, `win.setContentBounds`,
+`window.resizeTo()` and the DevTools protocol's `Browser.setWindowBounds`, as
+well as `win.setMinimumSize`, `win.setMaximumSize` and the `width`, `height`,
+`minWidth`, `minHeight`, `maxWidth` and `maxHeight` constructor options.
+Resizing a window by dragging its edges is capped at the same size on every
+platform, including macOS with `enableLargerThanScreen: true`. On Linux and
+Windows `win.getMaximumSize()` still returns `0` for an axis with no maximum
+set.
+
+Oversized values are no longer passed through to the OS. They are clamped
+without throwing, and a `WindowSizeClamped` process warning is emitted. Apps that size windows past
+the cap on purpose, for example a hidden window sized for a full-page
+`capturePage()`, now get a smaller window and should capture in tiles instead.
+See [`win.setSize`](api/browser-window.md#winsetsizewidth-height-animate).
+
 ## Breaking API Changes (46.0)
 
 ### Removed: `--experimental-transform-types` command-line switch
