@@ -51,7 +51,7 @@ index a4880729dc407cbf1dfe770f7ae17ee8bd61e979..26453ebab0170d45d1c5529f9532b15c
    void SendRendererPreferencesToRenderer(
        const blink::RendererPreferences& preferences);
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index c78ec7b4e0ca90c06952505aa7acb23c158075ef..633ace26aed0c1008a9c682ac65e6a37dea8101d 100644
+index 911e2fb28b870c575a7786b0d2847c0eb589456c..1067c99d86ff4487659355a4b7c1b0c58076b2a3 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
 @@ -818,8 +818,8 @@ void RenderWidgetHostViewAura::ShowImpl(PageVisibilityState page_visibility) {

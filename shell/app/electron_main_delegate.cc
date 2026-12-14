@@ -65,6 +65,10 @@
 #include "shell/app/electron_main_delegate_mac.h"
 #endif
 
+#if IS_MAS_BUILD()
+#include "components/viz/common/switches.h"
+#endif
+
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
 

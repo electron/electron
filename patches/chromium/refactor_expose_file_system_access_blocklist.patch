@@ -96,10 +96,10 @@ index 2e671459229a00418da53e17a9cbb45359976207..b106705d887420b8cd67df0d5adaef01
      "file_system_access_permission_context_factory.cc",
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_blocklist.cc b/chrome/browser/file_system_access/chrome_file_system_access_blocklist.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..dfdb559be33fd1cbc0ca67792cb885bca8640542
+index 0000000000000000000000000000000000000000..f6e4de09d56f8a772d9df3178de7986e026e7ea7
 --- /dev/null
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_blocklist.cc
-@@ -0,0 +1,1120 @@
+@@ -0,0 +1,1129 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -585,6 +585,15 @@ index 0000000000000000000000000000000000000000..dfdb559be33fd1cbc0ca67792cb885bc
 +      // directory, but not whole directories.
 +      BlockPath::CreateRelative(base::DIR_IE_INTERNET_CACHE,
 +                                BlockType::kBlockNestedDirectories),
++      // Block Windows PowerShell 5.1 and PowerShell 7+ per-user profile,
++      // configuration (`powershell.config.json`), and module directories, see
++      // crbug.com/579272659.
++      BlockPath::CreateRelative(chrome::DIR_USER_DOCUMENTS,
++                                FILE_PATH_LITERAL("WindowsPowerShell"),
++                                BlockType::kBlockAllChildren),
++      BlockPath::CreateRelative(chrome::DIR_USER_DOCUMENTS,
++                                FILE_PATH_LITERAL("PowerShell"),
++                                BlockType::kBlockAllChildren),
 +#endif
 +#if BUILDFLAG(IS_MAC)
 +      // Similar Mac specific blocks.
@@ -1221,10 +1230,10 @@ index 0000000000000000000000000000000000000000..dfdb559be33fd1cbc0ca67792cb885bc
 +  return true;
 +}
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-index c61722701be59e588ce5f2da80c456daa32c37ff..ad8fc13dbe2265d3c7e99d2afe46789f6af69962 100644
+index 78051b5eb652783a82b6d1b8c6b0126023b93b77..ad8fc13dbe2265d3c7e99d2afe46789f6af69962 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-@@ -280,604 +280,9 @@ void ShowFileSystemAccessDangerousFileDialogOnUIThread(
+@@ -280,613 +280,9 @@ void ShowFileSystemAccessDangerousFileDialogOnUIThread(
  }
  #endif
  
@@ -1669,6 +1678,15 @@ index c61722701be59e588ce5f2da80c456daa32c37ff..ad8fc13dbe2265d3c7e99d2afe46789f
 -      // directory, but not whole directories.
 -      BlockPath::CreateRelative(base::DIR_IE_INTERNET_CACHE,
 -                                BlockType::kBlockNestedDirectories),
+-      // Block Windows PowerShell 5.1 and PowerShell 7+ per-user profile,
+-      // configuration (`powershell.config.json`), and module directories, see
+-      // crbug.com/579272659.
+-      BlockPath::CreateRelative(chrome::DIR_USER_DOCUMENTS,
+-                                FILE_PATH_LITERAL("WindowsPowerShell"),
+-                                BlockType::kBlockAllChildren),
+-      BlockPath::CreateRelative(chrome::DIR_USER_DOCUMENTS,
+-                                FILE_PATH_LITERAL("PowerShell"),
+-                                BlockType::kBlockAllChildren),
 -#endif
 -#if BUILDFLAG(IS_MAC)
 -      // Similar Mac specific blocks.
@@ -1829,7 +1847,7 @@ index c61722701be59e588ce5f2da80c456daa32c37ff..ad8fc13dbe2265d3c7e99d2afe46789f
  // Match case aliases conservatively when revoking grants, as for removals.
  // This may also revoke a distinct case-variant path on a case-sensitive volume.
  bool IsSamePathIgnoreCase(const base::FilePath& first,
-@@ -886,21 +291,6 @@ bool IsSamePathIgnoreCase(const base::FilePath& first,
+@@ -895,21 +291,6 @@ bool IsSamePathIgnoreCase(const base::FilePath& first,
                              base::FilePath::CompareEqualIgnoreCase);
  }
  
@@ -1851,7 +1869,7 @@ index c61722701be59e588ce5f2da80c456daa32c37ff..ad8fc13dbe2265d3c7e99d2afe46789f
  // Returns true if `child_path` is the same as or a descendant of
  // `parent_path`, ignoring case differences. Unlike
  // `base::FilePath::IsParent()`, this handles case-variant paths returned by
-@@ -913,464 +303,16 @@ bool IsPathOrDescendantIgnoreCase(
+@@ -922,464 +303,16 @@ bool IsPathOrDescendantIgnoreCase(
    if (child_path == parent_path || parent_path.IsParent(child_path)) {
      return true;
    }
