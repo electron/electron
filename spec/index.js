@@ -2,6 +2,8 @@ import { app, protocol } from 'electron';
 
 import * as v8 from 'node:v8';
 
+import { getWorkerId, workerUserDataPath } from './vitest/worker-user-data.ts';
+
 // This app is started by the vitest Electron pool (spec/vitest/electron-pool.ts),
 // several instances at a time, each running one spec file after another in
 // the main process. Everything up to app 'ready' configures the process the
@@ -11,7 +13,7 @@ if (isVitestWorker) {
   // Workers run concurrently; give each its own profile directory so they do
   // not fight over cookie/localStorage/cache databases. Keep the app name in
   // the path, some specs check for it.
-  app.setPath('userData', `${app.getPath('userData')}-worker-${process.env.ELECTRON_SPEC_WORKER_ID || process.pid}`);
+  app.setPath('userData', workerUserDataPath(app.getPath('userData'), getWorkerId()));
 }
 
 // Uncaught exceptions before the worker runtime is up are fatal; afterwards
