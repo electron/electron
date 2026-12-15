@@ -204,10 +204,10 @@ index 3a378e7ad63d2b5c9bdaae6606ade1e10d16e5b1..9bc870fcaa5eedaf70399822bf0976f4
      // Keep the border box as the origin rect so that inset/outset contours
      // derived from it (e.g. the inner border) remain aligned to it.
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index b9e182041254752b6d16d2ac0efe1058628a29cf..6d507e65cc27476fadf5400e360420faac177965 100644
+index 8972cf3700228fa27aed666dbdb4c01666b4bc08..e6729b4719a9c87b6551b344f3a00e0cd34c0aa9 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1765,6 +1765,8 @@ component("platform") {
+@@ -1767,6 +1767,8 @@ component("platform") {
      "widget/widget_base.h",
      "widget/widget_base_client.h",
      "windows_keyboard_codes.h",
@@ -315,7 +315,7 @@ index aac33fed6b728961596ed73ef40caa1c711c5206..49cc2c8260ada3a5370e6cf47016b699
  
    auto draw_as_single_path = [&]() {
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 718fafe0caf69ac00fd3a6d07f37630e04327f12..055f930346e61a728f4dc5172430fd310e79f987 100644
+index f94244cf9cae14544bcc19dc11bf8c34635b6c3e..99e5b63d58ce97ca2694423d91f6e6eefa6552c8 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -254,6 +254,10 @@

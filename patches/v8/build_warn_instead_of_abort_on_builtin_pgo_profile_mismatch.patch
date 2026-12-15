@@ -15,7 +15,7 @@ Rather than disabling builtins PGO entirely, warn and skip mismatched
 builtins so all other builtins still benefit from PGO.
 
 diff --git a/BUILD.gn b/BUILD.gn
-index 066e2b8947e412d5bacf6982c18728c07c9ba46c..e84d56a900d3ff132947ad9e3265bae7b0c0331b 100644
+index c0959939f7283e7c7d21cf3c85fbb44ef290219e..77a8e8eba999bd15fc88bdec6e1c8a49467fb27a 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
 @@ -3378,9 +3378,11 @@ template("run_mksnapshot") {

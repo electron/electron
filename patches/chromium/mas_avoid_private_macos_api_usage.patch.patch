@@ -1013,10 +1013,10 @@ index e8cd98863c632088d59c46252d6543221b83044a..a2d6a30ece856a4382754ac530b49b1c
    return kAttributes;
  }
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 68b8d0a4ea7d36557750740c87c5378b8665cee3..20729ca4a4f4c9da4c75b2be0faeef59f9480366 100644
+index d027aa3273250ffc8e722cb430e0cf31e2eadd44..b0084e229dad51fd330b5e9163006534fc643d41 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -394,6 +394,7 @@ source_set("browser") {
+@@ -396,6 +396,7 @@ source_set("browser") {
      "//ui/webui/resources",
      "//v8",
      "//v8:v8_version",
@@ -1134,10 +1134,10 @@ index fe61f7621427d2215724e09c77436b96f9690466..98e2104fe410dc6138b8c248837276c2
  
  ///////////////////////////////////////////////////////////////////////////////
 diff --git a/content/common/BUILD.gn b/content/common/BUILD.gn
-index c5eb26faac3da236eb5830f37c38dad9fdfb13e6..f16a449852f649be3683a553e11308b8091151a7 100644
+index f2af798caa6023b22e21f413892d524ed92650d7..f74b4aa354942709c6d975808e9eb4472011ade2 100644
 --- a/content/common/BUILD.gn
 +++ b/content/common/BUILD.gn
-@@ -277,6 +277,7 @@ source_set("common") {
+@@ -279,6 +279,7 @@ source_set("common") {
      "//ui/shell_dialogs",
      "//url",
      "//url/ipc:url_ipc",
@@ -1228,7 +1228,7 @@ index a1068589ad844518038ee7bc15a3de9bc5cba525..1ff781c49f086ec8015c7d3c44567dbe
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 7522ae468b5d37ddf221290627d904096fe1b48b..8b45817bffdb1b5d7670bc550f7d14a3b0a74fdd 100644
+index d72d7122d80907f701bcb9855cfd49f6241e37b9..c87289ff5edff5c265327d6e69fad26fecac0a7c 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -648,6 +648,7 @@ static_library("test_support") {
@@ -1248,7 +1248,7 @@ index 7522ae468b5d37ddf221290627d904096fe1b48b..8b45817bffdb1b5d7670bc550f7d14a3
  }
  
  mojom("content_test_mojo_bindings") {
-@@ -2071,6 +2074,7 @@ test("content_browsertests") {
+@@ -2072,6 +2075,7 @@ test("content_browsertests") {
      "//ui/shell_dialogs",
      "//ui/snapshot",
      "//ui/webui:test_support",
@@ -1256,7 +1256,7 @@ index 7522ae468b5d37ddf221290627d904096fe1b48b..8b45817bffdb1b5d7670bc550f7d14a3
    ]
  
    if (!(is_chromeos && target_cpu == "arm64" && current_cpu == "arm")) {
-@@ -3493,6 +3497,7 @@ test("content_unittests") {
+@@ -3495,6 +3499,7 @@ test("content_unittests") {
      "//ui/touch_selection",
      "//ui/webui:test_support",
      "//url",
@@ -2171,10 +2171,10 @@ index 9423a2891552e8df3ea5b05c720ab11795c4b92d..610c479ef03759d3082b42d7a402cbea
    // Accessible object
    if (AXElementWrapper::IsValidElement(value)) {
 diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
-index 5c17961cd4ba0213abd9ea139aa444bcd1a844a1..ec1e61498db418aeeacfe325cb045ab7b2da7f17 100644
+index b8e15a9cac3c448e5581d73bf8c8c9926ca27524..8fca1a3e77411f97dc10457b4a468d11e4edc455 100644
 --- a/ui/base/BUILD.gn
 +++ b/ui/base/BUILD.gn
-@@ -362,6 +362,13 @@ component("base") {
+@@ -360,6 +360,13 @@ component("base") {
      ]
    }
  
