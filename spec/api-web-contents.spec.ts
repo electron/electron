@@ -6797,6 +6797,19 @@ describe('webContents module', { retry: 0 }, () => {
         A6: { width: 4.13, height: 5.83 }
       };
 
+      // Warm up with one print and parse so that the first size test does not
+      // also pay for loading pdf.js and the first print of the fixture, which
+      // has pushed it past the per-test timeout on slow Windows CI hosts.
+      beforeAll(async () => {
+        const warmup = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+        try {
+          await warmup.loadFile(path.join(fixturesPath, 'api', 'print-to-pdf-small.html'));
+          await readPDF(await warmup.webContents.printToPDF({ pageSize: 'Letter' }));
+        } finally {
+          warmup.destroy();
+        }
+      }, 120000);
+
       for (const [format, size] of Object.entries(paperFormats) as [PageSizeString, ElectronInternal.PageSize][]) {
         it(format, async () => {
           await w.loadFile(path.join(fixturesPath, 'api', 'print-to-pdf-small.html'));
