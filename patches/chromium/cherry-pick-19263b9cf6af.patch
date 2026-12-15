@@ -1,0 +1,1151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mason Freed <masonf@chromium.org>
+Date: Thu, 10 Dec 2026 14:05:02 -0800
+Subject: Replace DetachLayoutTree(bool) with DetachReason enum [4a/4]
+
+See go/making-movebefore-safe for the design doc.
+
+Mechanically replace bool performing_reattach on
+Node::DetachLayoutTree() and its overrides and helpers with
+Node::DetachReason { kRemove, kReattach }. This is a pure refactor with
+no behavior change, preparing for adding DetachReason::kAtomicMove in
+the follow-up CL.
+
+Bug: 591887552
+Change-Id: I7de40c7df3328ec9e28fb740dfe678d4267e9dcd
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8905921
+Commit-Queue: Mason Freed <masonf@chromium.org>
+Reviewed-by: Rune Lillesveen <futhark@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1768984}
+
+diff --git a/third_party/blink/renderer/core/css/style_recalc_root.cc b/third_party/blink/renderer/core/css/style_recalc_root.cc
+index aa85c0545b18c50761224f9c44235ae38150cfd3..6f487ceb712969b5dd5eceed742c699f46bfd511 100644
+--- a/third_party/blink/renderer/core/css/style_recalc_root.cc
++++ b/third_party/blink/renderer/core/css/style_recalc_root.cc
+@@ -82,8 +82,8 @@ bool IsFlatTreeConnected(const Node& root) {
+   }
+   // If the recalc root is removed from the flat tree because its assigned slot
+   // is removed from the flat tree, the recalc flags will be cleared in
+-  // DetachLayoutTree() with performing_reattach=false. We use that to decide if
+-  // the root node is no longer part of the flat tree.
++  // `DetachLayoutTree(DetachReason::kRemove)`. We use that to decide if the
++  // root node is no longer part of the flat tree.
+   return root.IsDirtyForStyleRecalc() || root.ChildNeedsStyleRecalc();
+ }
+ 
+diff --git a/third_party/blink/renderer/core/dom/column_pseudo_element.cc b/third_party/blink/renderer/core/dom/column_pseudo_element.cc
+index 8e469834b050ed51fcdcb391185e2db446b94c95..16277e4f5c2c2102e020266d977bbc1a67b55812 100644
+--- a/third_party/blink/renderer/core/dom/column_pseudo_element.cc
++++ b/third_party/blink/renderer/core/dom/column_pseudo_element.cc
+@@ -125,9 +125,9 @@ void ColumnPseudoElement::AttachLayoutTree(AttachContext& context) {
+   ContainerNode::AttachLayoutTree(context);
+ }
+ 
+-void ColumnPseudoElement::DetachLayoutTree(bool performing_reattach) {
+-  DetachPseudoElement(kPseudoIdScrollMarker, performing_reattach);
+-  ContainerNode::DetachLayoutTree(performing_reattach);
++void ColumnPseudoElement::DetachLayoutTree(DetachReason reason) {
++  DetachPseudoElement(kPseudoIdScrollMarker, reason);
++  ContainerNode::DetachLayoutTree(reason);
+ }
+ 
+ void ColumnPseudoElement::Dispose() {
+diff --git a/third_party/blink/renderer/core/dom/column_pseudo_element.h b/third_party/blink/renderer/core/dom/column_pseudo_element.h
+index e723264065088fae9ea85e7a04bb733810106327..0b61f1636a87f137d827750bd2e9d5870f9a6cf5 100644
+--- a/third_party/blink/renderer/core/dom/column_pseudo_element.h
++++ b/third_party/blink/renderer/core/dom/column_pseudo_element.h
+@@ -32,7 +32,7 @@ class CORE_EXPORT ColumnPseudoElement : public IndexedPseudoElement {
+   void SetIsInsideInactiveColumnTabForDescendants(bool is_inactive) const;
+ 
+   void AttachLayoutTree(AttachContext&) final;
+-  void DetachLayoutTree(bool performing_reattach) final;
++  void DetachLayoutTree(DetachReason reason) final;
+   bool LayoutObjectIsNeeded(const DisplayStyle&) const final;
+   void Dispose() final;
+ 
+diff --git a/third_party/blink/renderer/core/dom/comment.h b/third_party/blink/renderer/core/dom/comment.h
+index 16d4e3ebd19fbbd1e29338f8bae0c5da78c617bf..e72962f911cbf516787378e019f25a79c3bf1ef9 100644
+--- a/third_party/blink/renderer/core/dom/comment.h
++++ b/third_party/blink/renderer/core/dom/comment.h
+@@ -40,7 +40,7 @@ class CORE_EXPORT Comment final : public CharacterData {
+  private:
+   String nodeName() const override;
+   CharacterData* CloneWithData(Document&, const String&) const override;
+-  void DetachLayoutTree(bool performing_reattach) final {}
++  void DetachLayoutTree(DetachReason reason) final {}
+ };
+ 
+ template <>
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index a204e162443e530b56b5e666a1b59f6589096dc7..48ac6220d61691d146bec8581329892a96e18bba 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -1535,10 +1535,11 @@ void ContainerNode::AttachLayoutTree(AttachContext& context) {
+   ClearChildNeedsReattachLayoutTree();
+ }
+ 
+-void ContainerNode::DetachLayoutTree(bool performing_reattach) {
+-  for (Node* child = firstChild(); child; child = child->nextSibling())
+-    child->DetachLayoutTree(performing_reattach);
+-  Node::DetachLayoutTree(performing_reattach,
++void ContainerNode::DetachLayoutTree(DetachReason reason) {
++  for (Node* child = firstChild(); child; child = child->nextSibling()) {
++    child->DetachLayoutTree(reason);
++  }
++  Node::DetachLayoutTree(reason,
+                          /*dom_children_already_detached=*/true);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/dom/container_node.h b/third_party/blink/renderer/core/dom/container_node.h
+index 0e5bc8adfa32f41d5eb8d4d128775546e1ebae6f..fc9b3180555a784c3ad3a898fa2623751c029c16 100644
+--- a/third_party/blink/renderer/core/dom/container_node.h
++++ b/third_party/blink/renderer/core/dom/container_node.h
+@@ -212,7 +212,7 @@ class CORE_EXPORT ContainerNode : public Node {
+ 
+   using Node::DetachLayoutTree;
+   void AttachLayoutTree(AttachContext&) override;
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+   PhysicalRect BoundingBox() const final;
+ 
+   void RemovedFrom(ContainerNode& insertion_point) override;
+diff --git a/third_party/blink/renderer/core/dom/document_type.h b/third_party/blink/renderer/core/dom/document_type.h
+index 09742f654a3e2189e6ec70460199b96312acf013..34a671da43ffca656c0aa869ac6324250bcf7392 100644
+--- a/third_party/blink/renderer/core/dom/document_type.h
++++ b/third_party/blink/renderer/core/dom/document_type.h
+@@ -52,7 +52,7 @@ class DocumentType final : public Node {
+ 
+   InsertionNotificationRequest InsertedInto(ContainerNode&) override;
+   void RemovedFrom(ContainerNode&) override;
+-  void DetachLayoutTree(bool performing_reattach) final {}
++  void DetachLayoutTree(DetachReason reason) final {}
+ 
+   String name_;
+   String public_id_;
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 3cc61d77122c1bd22b83a214a528a7e51c868b9d..3b8e0da77629742721fe0e57acf05d27d0a172f1 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -4958,10 +4958,10 @@ void Element::AttachColumnPseudoElements(AttachContext& context) {
+   }
+ }
+ 
+-void Element::DetachColumnPseudoElements(bool performing_reattach) {
++void Element::DetachColumnPseudoElements(DetachReason reason) {
+   if (const ColumnPseudoElementsVector* columns = GetColumnPseudoElements()) {
+     for (ColumnPseudoElement* column : *columns) {
+-      column->DetachLayoutTree(performing_reattach);
++      column->DetachLayoutTree(reason);
+     }
+   }
+ }
+@@ -5019,38 +5019,38 @@ void Element::AttachSucceedingPseudoElements(AttachContext& context) {
+   }
+ }
+ 
+-void Element::DetachPrecedingPseudoElements(bool performing_reattach) {
++void Element::DetachPrecedingPseudoElements(DetachReason reason) {
+   // Both the pseudo-elements and the overscroll area tracker live in rare data.
+   if (!RareData()) {
+     return;
+   }
+   if (HasPseudoElements()) {
+-    DetachPseudoElement(kPseudoIdScrollMarker, performing_reattach);
+-    DetachPseudoElement(kPseudoIdScrollMarkerGroupBefore, performing_reattach);
+-    DetachPseudoElement(kPseudoIdMarker, performing_reattach);
+-    DetachPseudoElement(kPseudoIdCheckMark, performing_reattach);
+-    DetachPseudoElement(kPseudoIdBefore, performing_reattach);
++    DetachPseudoElement(kPseudoIdScrollMarker, reason);
++    DetachPseudoElement(kPseudoIdScrollMarkerGroupBefore, reason);
++    DetachPseudoElement(kPseudoIdMarker, reason);
++    DetachPseudoElement(kPseudoIdCheckMark, reason);
++    DetachPseudoElement(kPseudoIdBefore, reason);
+   }
+   // The overscroll area parents belong to other elements (see
+   // AttachPrecedingPseudoElements()), so detach them regardless.
+-  DetachOverscrollPseudoElements(performing_reattach);
++  DetachOverscrollPseudoElements(reason);
+ }
+ 
+-void Element::DetachSucceedingPseudoElements(bool performing_reattach) {
++void Element::DetachSucceedingPseudoElements(DetachReason reason) {
+   if (!HasPseudoElements()) {
+     return;
+   }
+-  DetachPseudoElement(kPseudoIdAfter, performing_reattach);
+-  DetachPseudoElement(kPseudoIdExpandIcon, performing_reattach);
+-  DetachPseudoElement(kPseudoIdPickerIcon, performing_reattach);
+-  DetachPseudoElement(kPseudoIdInterestButton, performing_reattach);
+-  DetachPseudoElement(kPseudoIdScrollButtonBlockStart, performing_reattach);
+-  DetachPseudoElement(kPseudoIdScrollButtonInlineStart, performing_reattach);
+-  DetachPseudoElement(kPseudoIdScrollButtonInlineEnd, performing_reattach);
+-  DetachPseudoElement(kPseudoIdScrollButtonBlockEnd, performing_reattach);
+-  DetachPseudoElement(kPseudoIdScrollMarkerGroupAfter, performing_reattach);
+-  DetachPseudoElement(kPseudoIdBackdrop, performing_reattach);
+-  DetachPseudoElement(kPseudoIdFirstLetter, performing_reattach);
++  DetachPseudoElement(kPseudoIdAfter, reason);
++  DetachPseudoElement(kPseudoIdExpandIcon, reason);
++  DetachPseudoElement(kPseudoIdPickerIcon, reason);
++  DetachPseudoElement(kPseudoIdInterestButton, reason);
++  DetachPseudoElement(kPseudoIdScrollButtonBlockStart, reason);
++  DetachPseudoElement(kPseudoIdScrollButtonInlineStart, reason);
++  DetachPseudoElement(kPseudoIdScrollButtonInlineEnd, reason);
++  DetachPseudoElement(kPseudoIdScrollButtonBlockEnd, reason);
++  DetachPseudoElement(kPseudoIdScrollMarkerGroupAfter, reason);
++  DetachPseudoElement(kPseudoIdBackdrop, reason);
++  DetachPseudoElement(kPseudoIdFirstLetter, reason);
+ }
+ 
+ void Element::AttachLayoutTree(AttachContext& context) {
+@@ -5085,7 +5085,7 @@ void Element::AttachLayoutTree(AttachContext& context) {
+         // elements to be position:absolute, as an attempt to create an
+         // out-of-flow positioned box, that won't work if it's a BR element, for
+         // instance.
+-        DetachLayoutTree(/*performing_reattach=*/false);
++        DetachLayoutTree(DetachReason::kRemove);
+       }
+       return;
+     }
+@@ -5247,13 +5247,14 @@ void Element::AttachLayoutTree(AttachContext& context) {
+   }
+ }
+ 
+-void Element::DetachLayoutTree(bool performing_reattach) {
++void Element::DetachLayoutTree(DetachReason reason) {
++  const bool is_removing = reason == DetachReason::kRemove;
+   // Pseudo-elements that may have child pseudo-elements (such as ::column) must
+   // be cleared before clearing the rare data vector below.
+   ClearColumnPseudoElements();
+ 
+   if (NodeRareData* data = RareData()) {
+-    if (!performing_reattach) {
++    if (is_removing) {
+       DetachOverscroll();
+       data->ClearPseudoElements();
+       data->ClearContainerQueryData();
+@@ -5266,7 +5267,7 @@ void Element::DetachLayoutTree(bool performing_reattach) {
+     }
+ 
+     if (ElementAnimations* element_animations = data->GetElementAnimations()) {
+-      if (!performing_reattach) {
++      if (is_removing) {
+         DocumentLifecycle::DetachScope will_detach(GetDocument().Lifecycle());
+         element_animations->CssAnimations().Cancel(GetDocument());
+         element_animations->CssImageAnimations().Clear();
+@@ -5279,8 +5280,8 @@ void Element::DetachLayoutTree(bool performing_reattach) {
+   }
+ 
+   ContainerQueryListController::InvalidateSelectorCacheFor(*this);
+-  DetachColumnPseudoElements(performing_reattach);
+-  DetachPrecedingPseudoElements(performing_reattach);
++  DetachColumnPseudoElements(reason);
++  DetachPrecedingPseudoElements(reason);
+ 
+   auto* context = GetDisplayLockContext();
+ 
+@@ -5293,27 +5294,27 @@ void Element::DetachLayoutTree(bool performing_reattach) {
+   // https://crbug.com/967548
+   // https://crbug.com/939769
+   if (ChildNeedsReattachLayoutTree() || GetComputedStyle() ||
+-      (!performing_reattach && IsUserActionElement())) {
++      (is_removing && IsUserActionElement())) {
+     if (ShadowRoot* shadow_root = GetShadowRoot()) {
+-      shadow_root->DetachLayoutTree(performing_reattach);
+-      Node::DetachLayoutTree(performing_reattach);
++      shadow_root->DetachLayoutTree(reason);
++      Node::DetachLayoutTree(reason);
+     } else {
+-      ContainerNode::DetachLayoutTree(performing_reattach);
++      ContainerNode::DetachLayoutTree(reason);
+     }
+   } else {
+-    Node::DetachLayoutTree(performing_reattach);
++    Node::DetachLayoutTree(reason);
+   }
+ 
+-  DetachSucceedingPseudoElements(performing_reattach);
+-  DetachTransitionPseudoElements(performing_reattach);
++  DetachSucceedingPseudoElements(reason);
++  DetachTransitionPseudoElements(reason);
+ 
+-  if (!performing_reattach) {
++  if (is_removing) {
+     UpdateCallbackSelectors(GetComputedStyle(), nullptr);
+     NotifyIfMatchedDocumentRulesSelectorsChanged(GetComputedStyle(), nullptr);
+     SetComputedStyle(nullptr);
+   }
+ 
+-  if (!performing_reattach && IsUserActionElement()) {
++  if (is_removing && IsUserActionElement()) {
+     if (IsHovered()) {
+       GetDocument().HoveredElementDetached(*this);
+     }
+@@ -5352,28 +5353,26 @@ void Element::ReattachLayoutTreeChildren(base::PassKey<StyleEngine>) {
+   DCHECK(ChildNeedsReattachLayoutTree());
+   DCHECK(GetLayoutObject());
+ 
+-  constexpr bool performing_reattach = true;
+-
+-  DetachPrecedingPseudoElements(performing_reattach);
++  DetachPrecedingPseudoElements(DetachReason::kReattach);
+ 
+   ShadowRoot* shadow_root = GetShadowRoot();
+ 
+   if (shadow_root) {
+-    shadow_root->DetachLayoutTree(performing_reattach);
++    shadow_root->DetachLayoutTree(DetachReason::kReattach);
+   } else {
+     // Can not use ContainerNode::DetachLayoutTree() because that would also
+     // call Node::DetachLayoutTree for this element.
+     for (Node* child = firstChild(); child; child = child->nextSibling()) {
+-      child->DetachLayoutTree(performing_reattach);
++      child->DetachLayoutTree(DetachReason::kReattach);
+     }
+   }
+ 
+-  DetachSucceedingPseudoElements(performing_reattach);
++  DetachSucceedingPseudoElements(DetachReason::kReattach);
+ 
+   LayoutObject* layout_object = GetLayoutObject();
+   AttachContext context;
+   context.parent = layout_object;
+-  context.performing_reattach = performing_reattach;
++  context.performing_reattach = true;
+   context.use_previous_in_flow = true;
+   context.next_sibling_valid = true;
+ 
+@@ -6726,7 +6725,7 @@ void Element::AttachOverscrollPseudoElements(AttachContext& context) {
+   }
+ }
+ 
+-void Element::DetachOverscrollPseudoElements(bool performing_reattach) {
++void Element::DetachOverscrollPseudoElements(DetachReason reason) {
+   OverscrollAreaTracker* overscroll_area_tracker = GetOverscrollAreaTracker();
+   if (!overscroll_area_tracker) {
+     return;
+@@ -6742,7 +6741,7 @@ void Element::DetachOverscrollPseudoElements(bool performing_reattach) {
+     PseudoElement* pseudo_element =
+         overscroll_area->GetPseudoElement(kPseudoIdOverscrollAreaParent);
+     if (pseudo_element) {
+-      pseudo_element->DetachLayoutTree(performing_reattach);
++      pseudo_element->DetachLayoutTree(reason);
+     }
+   }
+ }
+@@ -6770,12 +6769,12 @@ void Element::AttachTransitionPseudoElements(AttachContext& context) {
+       *this, attach_pseudo, ViewTransitionUtils::Filter::kDirectChildren);
+ }
+ 
+-void Element::DetachTransitionPseudoElements(bool performing_reattach) {
++void Element::DetachTransitionPseudoElements(DetachReason reason) {
+   if (!HasPseudoElements()) {
+     return;
+   }
+   auto detach_pseudo = [&](PseudoElement* pseudo_element) {
+-    pseudo_element->DetachLayoutTree(performing_reattach);
++    pseudo_element->DetachLayoutTree(reason);
+   };
+   ViewTransitionUtils::ForEachTransitionPseudo(
+       *this, detach_pseudo, ViewTransitionUtils::Filter::kDirectChildren);
+@@ -11610,10 +11609,9 @@ void Element::AttachPseudoElement(PseudoId pseudo_id, AttachContext& context) {
+   }
+ }
+ 
+-void Element::DetachPseudoElement(PseudoId pseudo_id,
+-                                  bool performing_reattach) {
++void Element::DetachPseudoElement(PseudoId pseudo_id, DetachReason reason) {
+   if (PseudoElement* pseudo_element = GetPseudoElement(pseudo_id)) {
+-    pseudo_element->DetachLayoutTree(performing_reattach);
++    pseudo_element->DetachLayoutTree(reason);
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/core/dom/element.h b/third_party/blink/renderer/core/dom/element.h
+index 6387608118c455996a6df9528e783a7fc2720cab..310cfef894d9d6a9b733f84fe521605fc9373501 100644
+--- a/third_party/blink/renderer/core/dom/element.h
++++ b/third_party/blink/renderer/core/dom/element.h
+@@ -1015,7 +1015,7 @@ class CORE_EXPORT Element : public ContainerNode {
+ 
+   using Node::DetachLayoutTree;
+   void AttachLayoutTree(AttachContext&) override;
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+ 
+   virtual LayoutObject* CreateLayoutObject(const ComputedStyle&);
+   virtual bool LayoutObjectIsNeeded(const DisplayStyle&) const;
+@@ -2415,7 +2415,7 @@ class CORE_EXPORT Element : public ContainerNode {
+   std::optional<TextDirection> ResolveAutoDirectionality() const;
+ 
+   void AttachPseudoElement(PseudoId, AttachContext&);
+-  void DetachPseudoElement(PseudoId, bool performing_reattach);
++  void DetachPseudoElement(PseudoId, DetachReason reason);
+ 
+   void ProcessElementRenderBlocking(const AtomicString& id_or_name);
+ 
+@@ -2634,16 +2634,16 @@ class CORE_EXPORT Element : public ContainerNode {
+   // These pseudo-elements are added as siblings of the contents of this
+   // element's layout children.
+   void AttachOverscrollPseudoElements(AttachContext& context);
+-  void DetachOverscrollPseudoElements(bool performing_reattach);
++  void DetachOverscrollPseudoElements(DetachReason reason);
+ 
+   void AttachColumnPseudoElements(AttachContext& context);
+   void AttachTransitionPseudoElements(AttachContext& context);
+ 
+-  void DetachPrecedingPseudoElements(bool performing_reattach);
+-  void DetachSucceedingPseudoElements(bool performing_reattach);
++  void DetachPrecedingPseudoElements(DetachReason reason);
++  void DetachSucceedingPseudoElements(DetachReason reason);
+ 
+-  void DetachColumnPseudoElements(bool performing_reattach);
+-  void DetachTransitionPseudoElements(bool performing_reattach);
++  void DetachColumnPseudoElements(DetachReason reason);
++  void DetachTransitionPseudoElements(DetachReason reason);
+ 
+   void RecomputeDirectionFromParent();
+ 
+diff --git a/third_party/blink/renderer/core/dom/first_letter_pseudo_element.cc b/third_party/blink/renderer/core/dom/first_letter_pseudo_element.cc
+index 337d06fb13adb2bdbe96aa04ddc506f908e9dc89..6e3544ecc27767a69ed5045b812824d05693bc22 100644
+--- a/third_party/blink/renderer/core/dom/first_letter_pseudo_element.cc
++++ b/third_party/blink/renderer/core/dom/first_letter_pseudo_element.cc
+@@ -478,7 +478,7 @@ void FirstLetterPseudoElement::AttachLayoutTree(AttachContext& context) {
+     AttachFirstLetterTextLayoutObjects(first_letter_text);
+ }
+ 
+-void FirstLetterPseudoElement::DetachLayoutTree(bool performing_reattach) {
++void FirstLetterPseudoElement::DetachLayoutTree(DetachReason reason) {
+   if (remaining_text_layout_object_) {
+     if (remaining_text_layout_object_->GetNode() && GetDocument().IsActive()) {
+       auto* text_node = To<Text>(remaining_text_layout_object_->GetNode());
+@@ -490,7 +490,7 @@ void FirstLetterPseudoElement::DetachLayoutTree(bool performing_reattach) {
+   }
+   remaining_text_layout_object_ = nullptr;
+ 
+-  PseudoElement::DetachLayoutTree(performing_reattach);
++  PseudoElement::DetachLayoutTree(reason);
+ }
+ 
+ LayoutObject* FirstLetterPseudoElement::CreateLayoutObject(
+diff --git a/third_party/blink/renderer/core/dom/first_letter_pseudo_element.h b/third_party/blink/renderer/core/dom/first_letter_pseudo_element.h
+index 487fd83fdf0e24ab55cbe5b88a8e3d53f408209a..e5653e24cf44817d3c38c82f751b22627f09d9c2 100644
+--- a/third_party/blink/renderer/core/dom/first_letter_pseudo_element.h
++++ b/third_party/blink/renderer/core/dom/first_letter_pseudo_element.h
+@@ -80,7 +80,7 @@ class CORE_EXPORT FirstLetterPseudoElement final : public PseudoElement {
+   void UpdateTextFragments();
+ 
+   void AttachLayoutTree(AttachContext&) override;
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+   Node* InnerNodeForHitTesting() override;
+ 
+  private:
+diff --git a/third_party/blink/renderer/core/dom/node.cc b/third_party/blink/renderer/core/dom/node.cc
+index 43161ad34e6dbaee966c14a0513d049f65a23bff..eb0bdd6e15781f5f465b141c6e5e45beca25bf4c 100644
+--- a/third_party/blink/renderer/core/dom/node.cc
++++ b/third_party/blink/renderer/core/dom/node.cc
+@@ -1994,7 +1994,7 @@ void Node::ReattachLayoutTree(AttachContext& context) {
+   context.performing_reattach = true;
+   ReattachHookScope reattach_scope(*this);
+ 
+-  DetachLayoutTree(context.performing_reattach);
++  DetachLayoutTree(DetachReason::kReattach);
+   AttachLayoutTree(context);
+   DCHECK(!NeedsReattachLayoutTree());
+ }
+@@ -2024,17 +2024,16 @@ void Node::AttachLayoutTree(AttachContext& context) {
+   }
+ }
+ 
+-void Node::DetachLayoutTree(bool performing_reattach) {
+-  DetachLayoutTree(performing_reattach,
+-                   /*dom_children_already_detached=*/false);
++void Node::DetachLayoutTree(DetachReason reason) {
++  DetachLayoutTree(reason, /*dom_children_already_detached=*/false);
+ }
+ 
+-void Node::DetachLayoutTree(bool performing_reattach,
++void Node::DetachLayoutTree(DetachReason reason,
+                             bool dom_children_already_detached) {
+   DCHECK(GetDocument().Lifecycle().StateAllowsDetach() ||
+          GetDocument().GetStyleEngine().InInterleavedStyleRecalc() ||
+          GetDocument().GetStyleEngine().InScrollMarkersAttachment());
+-  DCHECK(!performing_reattach ||
++  DCHECK(reason != DetachReason::kReattach ||
+          GetDocument().GetStyleEngine().InRebuildLayoutTree() ||
+          GetDocument().GetStyleEngine().InScrollMarkersAttachment());
+   DocumentLifecycle::DetachScope will_detach(GetDocument().Lifecycle());
+@@ -2044,15 +2043,16 @@ void Node::DetachLayoutTree(bool performing_reattach,
+                          dom_children_already_detached);
+   }
+ 
+-  if (performing_reattach) {
++  if (reason == DetachReason::kReattach) {
+     ReattachHookScope::NotifyDetach(*this);
+   }
+ 
+   if (GetLayoutObject()) {
+-    GetLayoutObject()->DestroyAndCleanupAnonymousWrappers(performing_reattach);
++    GetLayoutObject()->DestroyAndCleanupAnonymousWrappers(
++        /*performing_reattach=*/reason == DetachReason::kReattach);
+   }
+   SetLayoutObject(nullptr);
+-  if (!performing_reattach) {
++  if (reason == DetachReason::kRemove) {
+     // We are clearing the ComputedStyle for elements, which means we should not
+     // need to recalc style. Also, this way we can detect if we need to remove
+     // this Node as a StyleRecalcRoot if this detach is because the node is
+diff --git a/third_party/blink/renderer/core/dom/node.h b/third_party/blink/renderer/core/dom/node.h
+index 3862db48bc1a840e0d21adf249f2dbfe088b16c1..e3f5cb4ab5c116a8b0a43680110e70f26438a817 100644
+--- a/third_party/blink/renderer/core/dom/node.h
++++ b/third_party/blink/renderer/core/dom/node.h
+@@ -908,12 +908,23 @@ class CORE_EXPORT Node : public EventTarget {
+   // makes the node visible in the LocalFrameView.
+   virtual void AttachLayoutTree(AttachContext&);
+ 
++  enum class DetachReason : uint8_t {
++    // Removing the node from the flat tree (DOM removal, slot assignment
++    // changes, etc.). Destroys layout objects and clears `ComputedStyle` and
++    // associated state.
++    kRemove,
++    // Reattaching the layout tree in place during `RebuildLayoutTree()`
++    // (including transitions to `display: none`). Preserves `ComputedStyle`
++    // and associated state.
++    kReattach,
++  };
++
+   // Detaches the node from the layout tree, making it invisible in the rendered
+   // view. This method will remove the node's layout object from the layout tree
+   // and delete it.
+-  void DetachLayoutTree() { DetachLayoutTree(/*performing_reattach=*/false); }
+-  virtual void DetachLayoutTree(bool performing_reattach);
+-  void DetachLayoutTree(bool performing_reattach,
++  void DetachLayoutTree() { DetachLayoutTree(DetachReason::kRemove); }
++  virtual void DetachLayoutTree(DetachReason reason);
++  void DetachLayoutTree(DetachReason reason,
+                         bool dom_children_already_detached);
+ 
+   void ReattachLayoutTree(AttachContext&);
+diff --git a/third_party/blink/renderer/core/dom/processing_instruction.h b/third_party/blink/renderer/core/dom/processing_instruction.h
+index dea927710040645793db0467dd49e11ea5c0d11b..205a8c7066932bf608c96087b3eb691367379f80 100644
+--- a/third_party/blink/renderer/core/dom/processing_instruction.h
++++ b/third_party/blink/renderer/core/dom/processing_instruction.h
+@@ -117,7 +117,7 @@ class CORE_EXPORT ProcessingInstruction final : public CharacterData,
+   InsertionNotificationRequest InsertedInto(ContainerNode&) override;
+   void DidNotifySubtreeInsertionsToDocument() override;
+   void RemovedFrom(ContainerNode&) override;
+-  void DetachLayoutTree(bool performing_reattach) final {}
++  void DetachLayoutTree(DetachReason reason) final {}
+ 
+   void ProcessAttributesIfNeeded();
+   void MaybeRegisterPatchMarker();
+diff --git a/third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.cc b/third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.cc
+index d1960c8a9197907aeb3ad3509ebf9897c39c4659..1ebcbd656a5fa313d86c525854984eda1f1761ae 100644
+--- a/third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.cc
++++ b/third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.cc
+@@ -226,16 +226,14 @@ void ScrollMarkerGroupPseudoElement::UpdateSelectedScrollMarker() {
+   scroll_marker_group_data_->UpdateSelectedScrollMarker();
+ }
+ 
+-void ScrollMarkerGroupPseudoElement::DetachLayoutTree(
+-    bool performing_reattach) {
++void ScrollMarkerGroupPseudoElement::DetachLayoutTree(DetachReason reason) {
+   HeapVector<Member<Element>> focus_group =
+       scroll_marker_group_data_->ScrollMarkers();
+   for (Element* scroll_marker : focus_group) {
+-    To<ScrollMarkerPseudoElement>(scroll_marker)
+-        ->DetachLayoutTree(performing_reattach);
++    To<ScrollMarkerPseudoElement>(scroll_marker)->DetachLayoutTree(reason);
+   }
+   scroll_marker_group_data_->ClearFocusGroup();
+-  PseudoElement::DetachLayoutTree(performing_reattach);
++  PseudoElement::DetachLayoutTree(reason);
+ }
+ 
+ void ScrollMarkerGroupPseudoElement::ScrollSelectedIntoView(bool apply_snap) {
+diff --git a/third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h b/third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h
+index 62d4a5989d9a0339e00211f240203e27fd41a098..003c5b0d2bd20e1fc9cccc33f5af584dec1a8b6b 100644
+--- a/third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h
++++ b/third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h
+@@ -47,7 +47,7 @@ class ScrollMarkerGroupPseudoElement : public PseudoElement {
+       ScrollMarkerPseudoElement* scroll_marker,
+       bool apply_snap_alignment = true);
+ 
+-  void DetachLayoutTree(bool performing_reattach) final;
++  void DetachLayoutTree(DetachReason reason) final;
+   void Dispose() final;
+   void Trace(Visitor* v) const final;
+ 
+diff --git a/third_party/blink/renderer/core/dom/shadow_root.cc b/third_party/blink/renderer/core/dom/shadow_root.cc
+index 708c0f59e981bab6b915a3bc76c9c84945f57730..e549aebb7761e9522f85c8e0e6449e961059a8c8 100644
+--- a/third_party/blink/renderer/core/dom/shadow_root.cc
++++ b/third_party/blink/renderer/core/dom/shadow_root.cc
+@@ -285,16 +285,16 @@ void ShadowRoot::RebuildLayoutTree(WhitespaceAttacher& whitespace_attacher) {
+   RebuildChildrenLayoutTrees(whitespace_attacher);
+ }
+ 
+-void ShadowRoot::DetachLayoutTree(bool performing_reattach) {
+-  ContainerNode::DetachLayoutTree(performing_reattach);
++void ShadowRoot::DetachLayoutTree(DetachReason reason) {
++  ContainerNode::DetachLayoutTree(reason);
+ 
+   // Shadow host may contain unassigned light dom children that need detaching,
+   // or children whose assigned slot did not detach them (for example if the
+   // slot's assigned nodes were cleared during an atomic move). Assigned nodes
+   // that were already detached by their slot have no LayoutObject (and no
+-  // ComputedStyle when !performing_reattach). A display:contents child has no
+-  // LayoutObject of its own, so still detach it even when performing_reattach
+-  // is true in case its descendants still own LayoutObjects.
++  // ComputedStyle when reason != DetachReason::kReattach). A display:contents
++  // child has no LayoutObject of its own, so still detach it even on reattach
++  // in case its descendants still own LayoutObjects.
+   for (Node& child : NodeTraversal::ChildrenOf(host())) {
+     if (!child.IsSlotable()) {
+       continue;
+@@ -305,12 +305,13 @@ void ShadowRoot::DetachLayoutTree(bool performing_reattach) {
+     const bool has_display_contents =
+         child_element && child_element->HasDisplayContentsStyle();
+     if (child.AssignedSlotWithoutRecalc() && !child.GetLayoutObject() &&
+-        !has_display_contents && (performing_reattach || !has_computed_style)) {
++        !has_display_contents &&
++        (reason == DetachReason::kReattach || !has_computed_style)) {
+       continue;
+     }
+ 
+     if (child.GetDocument() == GetDocument()) {
+-      child.DetachLayoutTree(performing_reattach);
++      child.DetachLayoutTree(reason);
+     }
+   }
+ }
+diff --git a/third_party/blink/renderer/core/dom/shadow_root.h b/third_party/blink/renderer/core/dom/shadow_root.h
+index cea31a52c7ab909fd906990a7a1ba0227db7a3d6..ce4ad913e36617500920e1b773340b445cf90434 100644
+--- a/third_party/blink/renderer/core/dom/shadow_root.h
++++ b/third_party/blink/renderer/core/dom/shadow_root.h
+@@ -111,7 +111,7 @@ class CORE_EXPORT ShadowRoot final : public DocumentFragment,
+   unsigned ChildShadowRootCount() const { return child_shadow_root_count_; }
+ 
+   void RebuildLayoutTree(WhitespaceAttacher&);
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+ 
+   SlotAssignment& GetSlotAssignment() {
+     DCHECK(slot_assignment_);
+diff --git a/third_party/blink/renderer/core/dom/text.cc b/third_party/blink/renderer/core/dom/text.cc
+index 070160d636ad883ebff95129cabdb91d93bd73b8..f31448fe6b4d674873edddc78b680a06cb049c40 100644
+--- a/third_party/blink/renderer/core/dom/text.cc
++++ b/third_party/blink/renderer/core/dom/text.cc
+@@ -424,7 +424,7 @@ void Text::ReattachLayoutTreeIfNeeded(AttachContext& context) {
+     LayoutTreeBuilderForText(*this, context, style_parent->ComputedStyleRef())
+         .CreateLayoutObject();
+   } else {
+-    DetachLayoutTree(/*performing_reattach=*/true);
++    DetachLayoutTree(DetachReason::kReattach);
+   }
+   CharacterData::AttachLayoutTree(reattach_context);
+ }
+diff --git a/third_party/blink/renderer/core/html/forms/html_form_control_element.cc b/third_party/blink/renderer/core/html/forms/html_form_control_element.cc
+index 372e45b6e0e7ea83d370a001d106c0b98667113d..0782e587b6913587c4207f1f5d011eecc7e76445 100644
+--- a/third_party/blink/renderer/core/html/forms/html_form_control_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_form_control_element.cc
+@@ -162,9 +162,9 @@ void HTMLFormControlElement::AttachLayoutTree(AttachContext& context) {
+   }
+ }
+ 
+-void HTMLFormControlElement::DetachLayoutTree(bool performing_reattach) {
+-  HTMLElement::DetachLayoutTree(performing_reattach);
+-  if (!performing_reattach) {
++void HTMLFormControlElement::DetachLayoutTree(DetachReason reason) {
++  HTMLElement::DetachLayoutTree(reason);
++  if (reason == DetachReason::kRemove) {
+     FocusabilityLost();
+   }
+ }
+diff --git a/third_party/blink/renderer/core/html/forms/html_form_control_element.h b/third_party/blink/renderer/core/html/forms/html_form_control_element.h
+index eae04202c902ae02f4c0209d931c04ec3d49563b..42710ba3cf83c7bf1353a5a45f8a2b85e0c0bdcb 100644
+--- a/third_party/blink/renderer/core/html/forms/html_form_control_element.h
++++ b/third_party/blink/renderer/core/html/forms/html_form_control_element.h
+@@ -59,7 +59,7 @@ class CORE_EXPORT HTMLFormControlElement : public HTMLElement,
+   void Reset();
+ 
+   void AttachLayoutTree(AttachContext& context) override;
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+ 
+   HTMLFormElement* formOwner() const final;
+   HTMLElement* formForBinding() const final;
+diff --git a/third_party/blink/renderer/core/html/forms/html_form_element.cc b/third_party/blink/renderer/core/html/forms/html_form_element.cc
+index d90d8dd668101537ed98d26155cfb1c1ceedd4e8..1eb265a4b6c65309e8d2008cca22402bd7718f36 100644
+--- a/third_party/blink/renderer/core/html/forms/html_form_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_form_element.cc
+@@ -1184,9 +1184,9 @@ void HTMLFormElement::AttachLayoutTree(AttachContext& context) {
+   }
+ }
+ 
+-void HTMLFormElement::DetachLayoutTree(bool performing_reattach) {
+-  HTMLElement::DetachLayoutTree(performing_reattach);
+-  if (!performing_reattach) {
++void HTMLFormElement::DetachLayoutTree(DetachReason reason) {
++  HTMLElement::DetachLayoutTree(reason);
++  if (reason == DetachReason::kRemove) {
+     FocusabilityLost();
+   }
+ }
+diff --git a/third_party/blink/renderer/core/html/forms/html_form_element.h b/third_party/blink/renderer/core/html/forms/html_form_element.h
+index b1baa29e3c106a11e3c59542670b04845ed3a42b..a11ef2f631b750e3338f7945c1702f7deb1f1d1a 100644
+--- a/third_party/blink/renderer/core/html/forms/html_form_element.h
++++ b/third_party/blink/renderer/core/html/forms/html_form_element.h
+@@ -114,7 +114,7 @@ class CORE_EXPORT HTMLFormElement final : public HTMLElement {
+   void reset();
+ 
+   void AttachLayoutTree(AttachContext& context) override;
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+ 
+   void SubmitImplicitly(const Event&, bool from_implicit_submission_trigger);
+ 
+diff --git a/third_party/blink/renderer/core/html/forms/html_input_element.cc b/third_party/blink/renderer/core/html/forms/html_input_element.cc
+index 58c8afc022373fb6de91d5c2c05b2d6afb3030cc..a417c8313d91b63986b7719c586f45556ccc50e8 100644
+--- a/third_party/blink/renderer/core/html/forms/html_input_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_input_element.cc
+@@ -1091,11 +1091,11 @@ void HTMLInputElement::AttachLayoutTree(AttachContext& context) {
+   input_type_->CountUsage();
+ }
+ 
+-void HTMLInputElement::DetachLayoutTree(bool performing_reattach) {
++void HTMLInputElement::DetachLayoutTree(DetachReason reason) {
+   if (GetLayoutObject()) {
+     input_type_->OnDetachWithLayoutObject();
+   }
+-  TextControlElement::DetachLayoutTree(performing_reattach);
++  TextControlElement::DetachLayoutTree(reason);
+   needs_to_update_view_value_ = true;
+   input_type_view_->ClosePopupView();
+ }
+diff --git a/third_party/blink/renderer/core/html/forms/html_input_element.h b/third_party/blink/renderer/core/html/forms/html_input_element.h
+index 63b4d5923b024fdd199cd3c6d62e2d7be24f2be7..a5bf40bcae9333a4f23c6ca74436f291e8096914 100644
+--- a/third_party/blink/renderer/core/html/forms/html_input_element.h
++++ b/third_party/blink/renderer/core/html/forms/html_input_element.h
+@@ -241,7 +241,7 @@ class CORE_EXPORT HTMLInputElement
+ 
+   bool LayoutObjectIsNeeded(const DisplayStyle&) const final;
+   LayoutObject* CreateLayoutObject(const ComputedStyle&) override;
+-  void DetachLayoutTree(bool performing_reattach) final;
++  void DetachLayoutTree(DetachReason reason) final;
+   void UpdateSelectionOnFocus(SelectionBehaviorOnFocus,
+                               const FocusOptions*) final;
+ 
+diff --git a/third_party/blink/renderer/core/html/forms/html_legend_element.cc b/third_party/blink/renderer/core/html/forms/html_legend_element.cc
+index 9214fe726d0270153609c7e6df47d0606200110e..7d1aacec0dc1f45fef88fb32fddec9f3fad3ff76 100644
+--- a/third_party/blink/renderer/core/html/forms/html_legend_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_legend_element.cc
+@@ -45,11 +45,12 @@ HTMLElement* HTMLLegendElement::formForBinding() const {
+   return nullptr;
+ }
+ 
+-void HTMLLegendElement::DetachLayoutTree(bool performing_reattach) {
++void HTMLLegendElement::DetachLayoutTree(DetachReason reason) {
+   LayoutObject* object = GetLayoutObject();
+-  if (!performing_reattach && object && object->IsRenderedLegend())
++  if (reason == DetachReason::kRemove && object && object->IsRenderedLegend()) {
+     object->Parent()->GetNode()->SetForceReattachLayoutTree();
+-  HTMLElement::DetachLayoutTree(performing_reattach);
++  }
++  HTMLElement::DetachLayoutTree(reason);
+ }
+ 
+ LayoutObject* HTMLLegendElement::CreateLayoutObject(
+diff --git a/third_party/blink/renderer/core/html/forms/html_legend_element.h b/third_party/blink/renderer/core/html/forms/html_legend_element.h
+index 813054b882b81b5b17b486c8328d0eb3422d838d..7be882fe40a58c984541d861a17e44afde65f929 100644
+--- a/third_party/blink/renderer/core/html/forms/html_legend_element.h
++++ b/third_party/blink/renderer/core/html/forms/html_legend_element.h
+@@ -41,7 +41,7 @@ class HTMLLegendElement final : public HTMLElement {
+   HTMLElement* formForBinding() const override;
+ 
+  private:
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+   LayoutObject* CreateLayoutObject(const ComputedStyle&) override;
+ };
+ 
+diff --git a/third_party/blink/renderer/core/html/forms/html_select_element.cc b/third_party/blink/renderer/core/html/forms/html_select_element.cc
+index 3867c413d2561a7c03faa39c86950d95f48fc892..6d6c8f81fc7e5638940aa6da271703120e4046d6 100644
+--- a/third_party/blink/renderer/core/html/forms/html_select_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_select_element.cc
+@@ -1906,8 +1906,8 @@ void HTMLSelectElement::AttachLayoutTree(AttachContext& context) {
+   }
+ }
+ 
+-void HTMLSelectElement::DetachLayoutTree(bool performing_reattach) {
+-  HTMLFormControlElementWithState::DetachLayoutTree(performing_reattach);
++void HTMLSelectElement::DetachLayoutTree(DetachReason reason) {
++  HTMLFormControlElementWithState::DetachLayoutTree(reason);
+   select_type_->DidDetachLayoutTree();
+ }
+ 
+diff --git a/third_party/blink/renderer/core/html/forms/html_select_element.h b/third_party/blink/renderer/core/html/forms/html_select_element.h
+index ac924a5ace160d9e51fcd95ea00d461cf85ca29a..d071a8f0b79ad4692c5fd27b36c5e761df24b7f6 100644
+--- a/third_party/blink/renderer/core/html/forms/html_select_element.h
++++ b/third_party/blink/renderer/core/html/forms/html_select_element.h
+@@ -481,7 +481,7 @@ class CORE_EXPORT HTMLSelectElement final
+   LayoutObject* CreateLayoutObject(const ComputedStyle&) override;
+   void DidRecalcStyle(const StyleRecalcChange) override;
+   void AttachLayoutTree(AttachContext&) override;
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+   void RemovedFrom(ContainerNode&) override;
+   void AppendToFormData(FormData&) override;
+   void DidAddUserAgentShadowRoot(ShadowRoot&) override;
+diff --git a/third_party/blink/renderer/core/html/forms/picker_indicator_element.cc b/third_party/blink/renderer/core/html/forms/picker_indicator_element.cc
+index a0a4343cf18df14b13ebde067165e252061904df..27e19ad6483f30695bc827addb412770f5cbe664 100644
+--- a/third_party/blink/renderer/core/html/forms/picker_indicator_element.cc
++++ b/third_party/blink/renderer/core/html/forms/picker_indicator_element.cc
+@@ -170,9 +170,9 @@ bool PickerIndicatorElement::IsPickerVisible() const {
+   return chooser_ && chooser_->IsPickerVisible();
+ }
+ 
+-void PickerIndicatorElement::DetachLayoutTree(bool performing_reattach) {
++void PickerIndicatorElement::DetachLayoutTree(DetachReason reason) {
+   ClosePopup();
+-  HTMLDivElement::DetachLayoutTree(performing_reattach);
++  HTMLDivElement::DetachLayoutTree(reason);
+ }
+ 
+ AXObject* PickerIndicatorElement::PopupRootAXObject() const {
+diff --git a/third_party/blink/renderer/core/html/forms/picker_indicator_element.h b/third_party/blink/renderer/core/html/forms/picker_indicator_element.h
+index cbe6a706396c7921c30c844e4aa6d4f3c5c34d78..92cd64bfd4b2fc8856aaeb566fc2fdf9eb5399e8 100644
+--- a/third_party/blink/renderer/core/html/forms/picker_indicator_element.h
++++ b/third_party/blink/renderer/core/html/forms/picker_indicator_element.h
+@@ -79,7 +79,7 @@ class PickerIndicatorElement final : public HTMLDivElement,
+ 
+  private:
+   void DefaultEventHandler(Event&) override;
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+   bool IsPickerIndicatorElement() const override;
+   InsertionNotificationRequest InsertedInto(ContainerNode&) override;
+   void DidNotifySubtreeInsertionsToDocument() override;
+diff --git a/third_party/blink/renderer/core/html/forms/slider_thumb_element.cc b/third_party/blink/renderer/core/html/forms/slider_thumb_element.cc
+index e8d0440298293682110cf3a24c7096bd6a4c6679..59d33a470b156e883cc5ee9428a1ad9ba714fffd 100644
+--- a/third_party/blink/renderer/core/html/forms/slider_thumb_element.cc
++++ b/third_party/blink/renderer/core/html/forms/slider_thumb_element.cc
+@@ -274,14 +274,14 @@ bool SliderThumbElement::WillRespondToMouseClickEvents() {
+   return HTMLDivElement::WillRespondToMouseClickEvents();
+ }
+ 
+-void SliderThumbElement::DetachLayoutTree(bool performing_reattach) {
++void SliderThumbElement::DetachLayoutTree(DetachReason reason) {
+   if (in_drag_mode_) {
+     if (LocalFrame* frame = GetDocument().GetFrame()) {
+       frame->GetEventHandler().ReleasePointerCapture(
+           PointerEventFactory::kMouseId, this);
+     }
+   }
+-  HTMLDivElement::DetachLayoutTree(performing_reattach);
++  HTMLDivElement::DetachLayoutTree(reason);
+ }
+ 
+ HTMLInputElement* SliderThumbElement::HostInput() const {
+diff --git a/third_party/blink/renderer/core/html/forms/slider_thumb_element.h b/third_party/blink/renderer/core/html/forms/slider_thumb_element.h
+index ed1161c478c3b2e6cf1cbbf685713467562b6c23..1b8a94364f82b633cb917c43c907de21976e8019 100644
+--- a/third_party/blink/renderer/core/html/forms/slider_thumb_element.h
++++ b/third_party/blink/renderer/core/html/forms/slider_thumb_element.h
+@@ -59,7 +59,7 @@ class SliderThumbElement final : public HTMLDivElement {
+   void DefaultEventHandler(Event&) override;
+   bool WillRespondToMouseMoveEvents() const override;
+   bool WillRespondToMouseClickEvents() override;
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+   const AtomicString& ShadowPseudoId() const override;
+   HTMLInputElement* HostInput() const;
+   void SetPositionFromPoint(const PhysicalOffset&);
+diff --git a/third_party/blink/renderer/core/html/forms/spin_button_element.cc b/third_party/blink/renderer/core/html/forms/spin_button_element.cc
+index a6b477ec02837cd65ed0986f7fa3d89b49436da3..4e3e73aeef8c9177492afd359b6cab204c282a80 100644
+--- a/third_party/blink/renderer/core/html/forms/spin_button_element.cc
++++ b/third_party/blink/renderer/core/html/forms/spin_button_element.cc
+@@ -58,9 +58,9 @@ SpinButtonElement::SpinButtonElement(Document& document,
+   setAttribute(html_names::kIdAttr, shadow_element_names::kIdSpinButton);
+ }
+ 
+-void SpinButtonElement::DetachLayoutTree(bool performing_reattach) {
++void SpinButtonElement::DetachLayoutTree(DetachReason reason) {
+   ReleaseCapture(kEventDispatchDisallowed);
+-  HTMLDivElement::DetachLayoutTree(performing_reattach);
++  HTMLDivElement::DetachLayoutTree(reason);
+ }
+ 
+ void SpinButtonElement::DefaultEventHandler(Event& event) {
+diff --git a/third_party/blink/renderer/core/html/forms/spin_button_element.h b/third_party/blink/renderer/core/html/forms/spin_button_element.h
+index 9bcf20748b7800220b0ebb5ca19886f93c0eb9ed..ade5f59067daa8d0cd7f7688945a84a416261797 100644
+--- a/third_party/blink/renderer/core/html/forms/spin_button_element.h
++++ b/third_party/blink/renderer/core/html/forms/spin_button_element.h
+@@ -75,7 +75,7 @@ class CORE_EXPORT SpinButtonElement final : public HTMLDivElement,
+   void Trace(Visitor*) const override;
+ 
+  private:
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+   bool IsSpinButtonElement() const override { return true; }
+   bool IsDisabledFormControl() const override {
+     return OwnerShadowHost() && OwnerShadowHost()->IsDisabledFormControl();
+diff --git a/third_party/blink/renderer/core/html/html_anchor_element.cc b/third_party/blink/renderer/core/html/html_anchor_element.cc
+index 79fbccbdb3e419a85e8b4f34749da8dbcbebfef3..608343f33dacb874ee6973b7165de570b03700ab 100644
+--- a/third_party/blink/renderer/core/html/html_anchor_element.cc
++++ b/third_party/blink/renderer/core/html/html_anchor_element.cc
+@@ -654,9 +654,9 @@ void HTMLAnchorElement::AttachLayoutTree(AttachContext& context) {
+   UpdateScrollTargetGroupMembership();
+ }
+ 
+-void HTMLAnchorElement::DetachLayoutTree(bool performing_reattach) {
++void HTMLAnchorElement::DetachLayoutTree(DetachReason reason) {
+   ClearScrollTargetGroupMembership();
+-  HTMLAnchorElementBase::DetachLayoutTree(performing_reattach);
++  HTMLAnchorElementBase::DetachLayoutTree(reason);
+ }
+ 
+ void HTMLAnchorElement::UpdateScrollTargetGroupMembership() {
+diff --git a/third_party/blink/renderer/core/html/html_anchor_element.h b/third_party/blink/renderer/core/html/html_anchor_element.h
+index 3925525a7f3414dca895b0153b6d8eced60b0fb6..1624adea4bd6c5abcff53b3378dfe651df3cff6e 100644
+--- a/third_party/blink/renderer/core/html/html_anchor_element.h
++++ b/third_party/blink/renderer/core/html/html_anchor_element.h
+@@ -143,7 +143,7 @@ class CORE_EXPORT HTMLAnchorElement : public HTMLAnchorElementBase {
+   }
+ 
+   void AttachLayoutTree(AttachContext& context) override;
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+ 
+   // Updates the anchor's membership in scroll-target-group scopes.
+   // Called when the href attribute changes to re-evaluate the scroll target.
+diff --git a/third_party/blink/renderer/core/html/html_capability_element_base.cc b/third_party/blink/renderer/core/html/html_capability_element_base.cc
+index c4e7ff56bc17224cfd34a77959d9eb578d3bcdf4..c34a70ddef71ffec884782d9b9207b3df69b1c2c 100644
+--- a/third_party/blink/renderer/core/html/html_capability_element_base.cc
++++ b/third_party/blink/renderer/core/html/html_capability_element_base.cc
+@@ -364,12 +364,12 @@ void HTMLCapabilityElementBase::AttachLayoutTree(AttachContext& context) {
+   }
+ }
+ 
+-void HTMLCapabilityElementBase::DetachLayoutTree(bool performing_reattach) {
+-  Element::DetachLayoutTree(performing_reattach);
++void HTMLCapabilityElementBase::DetachLayoutTree(DetachReason reason) {
++  Element::DetachLayoutTree(reason);
+   if (auto* view = GetDocument().View()) {
+     view->UnregisterFromLifecycleNotifications(this);
+   }
+-  if (!performing_reattach && intersection_observer_) {
++  if (reason == DetachReason::kRemove && intersection_observer_) {
+     intersection_observer_->disconnect();
+     intersection_observer_ = nullptr;
+   }
+diff --git a/third_party/blink/renderer/core/html/html_capability_element_base.h b/third_party/blink/renderer/core/html/html_capability_element_base.h
+index 0756587082986fa8df69bc9c8cd3b56cb4d37b99..8b7e1667747124653b0a971d591168cf2199395b 100644
+--- a/third_party/blink/renderer/core/html/html_capability_element_base.h
++++ b/third_party/blink/renderer/core/html/html_capability_element_base.h
+@@ -75,7 +75,7 @@ class CORE_EXPORT HTMLCapabilityElementBase
+   InsertionNotificationRequest InsertedInto(ContainerNode&) override;
+   void RemovedFrom(ContainerNode&) override;
+   void AttachLayoutTree(AttachContext& context) override;
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+   void Focus(const FocusParams& params) override;
+   FocusableState SupportsFocus(UpdateBehavior) const override;
+   int DefaultTabIndex() const override;
+diff --git a/third_party/blink/renderer/core/html/html_html_element.cc b/third_party/blink/renderer/core/html/html_html_element.cc
+index ee3d9bc3bbe5e23ef68c9f62f2fa092fd88408cc..a9895bb7e3705ba8a3314b1fc76f160d18962792 100644
+--- a/third_party/blink/renderer/core/html/html_html_element.cc
++++ b/third_party/blink/renderer/core/html/html_html_element.cc
+@@ -71,10 +71,10 @@ void HTMLHtmlElement::AttachLayoutTree(AttachContext& context) {
+   }
+ }
+ 
+-void HTMLHtmlElement::DetachLayoutTree(bool performing_reattach) {
+-  HTMLElement::DetachLayoutTree(performing_reattach);
++void HTMLHtmlElement::DetachLayoutTree(DetachReason reason) {
++  HTMLElement::DetachLayoutTree(reason);
+   if (PseudoElement* skeleton = GetPseudoElement(kPseudoIdSkeleton)) {
+-    skeleton->DetachLayoutTree(performing_reattach);
++    skeleton->DetachLayoutTree(reason);
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/core/html/html_html_element.h b/third_party/blink/renderer/core/html/html_html_element.h
+index eef3a95fcf222cb7884a04e62b46b38671795d99..ada60058215e13461f79a122a4c43612207ef2dd 100644
+--- a/third_party/blink/renderer/core/html/html_html_element.h
++++ b/third_party/blink/renderer/core/html/html_html_element.h
+@@ -44,7 +44,7 @@ class CORE_EXPORT HTMLHtmlElement final : public HTMLElement {
+ 
+   bool HasNonInBodyInsertionMode() const override { return true; }
+   void AttachLayoutTree(AttachContext&) override;
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+   void PropagateWritingModeAndDirectionFromBody();
+   const ComputedStyle& LayoutStyleForElement(const ComputedStyle& style);
+ 
+diff --git a/third_party/blink/renderer/core/html/html_plugin_element.cc b/third_party/blink/renderer/core/html/html_plugin_element.cc
+index d55117288688d31a71c429c1f21f08c9f1e4085b..9ba94c62a8c90b531b45fc2f0ab6ebb296a60870 100644
+--- a/third_party/blink/renderer/core/html/html_plugin_element.cc
++++ b/third_party/blink/renderer/core/html/html_plugin_element.cc
+@@ -303,7 +303,8 @@ network::ParsedPermissionsPolicy HTMLPlugInElement::ConstructContainerPolicy()
+   return GetLegacyFramePolicies();
+ }
+ 
+-void HTMLPlugInElement::DetachLayoutTree(bool performing_reattach) {
++void HTMLPlugInElement::DetachLayoutTree(DetachReason reason) {
++  const bool is_reattaching = reason == DetachReason::kReattach;
+   // Update the EmbeddedContentView the next time we attach (detaching destroys
+   // the plugin).
+   // FIXME: None of this "needsPluginUpdate" related code looks right.
+@@ -315,7 +316,7 @@ void HTMLPlugInElement::DetachLayoutTree(bool performing_reattach) {
+     GetDocument().DecrementLoadEventDelayCount();
+   }
+ 
+-  bool keep_plugin = performing_reattach && !dispose_view_;
++  bool keep_plugin = is_reattaching && !dispose_view_;
+ 
+   // Only try to persist a plugin we actually own.
+   WebPluginContainerImpl* plugin = OwnedPlugin();
+@@ -339,13 +340,14 @@ void HTMLPlugInElement::DetachLayoutTree(bool performing_reattach) {
+   // state. But only if we're reattaching. Otherwise we need to throw it away,
+   // since there's no telling what's going to happen next, and it wouldn't be
+   // safe to keep it.
+-  if (!performing_reattach)
++  if (!is_reattaching) {
+     SetDisposeView();
++  }
+ 
+   RemovePluginFromFrameView(plugin);
+   ResetInstance();
+ 
+-  HTMLFrameOwnerElement::DetachLayoutTree(performing_reattach);
++  HTMLFrameOwnerElement::DetachLayoutTree(reason);
+ }
+ 
+ LayoutObject* HTMLPlugInElement::CreateLayoutObject(
+diff --git a/third_party/blink/renderer/core/html/html_plugin_element.h b/third_party/blink/renderer/core/html/html_plugin_element.h
+index 4ac791be11bdb801b2d662ac403b9495fd853baf..0d7c392881e1054c229f6df06a68fc37ac28b472 100644
+--- a/third_party/blink/renderer/core/html/html_plugin_element.h
++++ b/third_party/blink/renderer/core/html/html_plugin_element.h
+@@ -158,7 +158,7 @@ class CORE_EXPORT HTMLPlugInElement
+   bool CanStartSelection() const override;
+   bool WillRespondToMouseClickEvents() final;
+   void DefaultEventHandler(Event&) final;
+-  void DetachLayoutTree(bool performing_reattach) final;
++  void DetachLayoutTree(DetachReason reason) final;
+   void FinishParsingChildren() final;
+ 
+   // Element overrides:
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.cc b/third_party/blink/renderer/core/html/html_slot_element.cc
+index af3ea65d129675356266a0a8be900d203eadd122..7362e14bde16107fc0b52965c99e729dc4f52495 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.cc
++++ b/third_party/blink/renderer/core/html/html_slot_element.cc
+@@ -518,12 +518,12 @@ void HTMLSlotElement::AttachLayoutTreeForSlotChildren(AttachContext& context) {
+   }
+ }
+ 
+-void HTMLSlotElement::DetachLayoutTree(bool performing_reattach) {
+-  DetachAssignedNodesLayoutTree(performing_reattach);
+-  HTMLElement::DetachLayoutTree(performing_reattach);
++void HTMLSlotElement::DetachLayoutTree(DetachReason reason) {
++  DetachAssignedNodesLayoutTree(reason);
++  HTMLElement::DetachLayoutTree(reason);
+ }
+ 
+-void HTMLSlotElement::DetachAssignedNodesLayoutTree(bool performing_reattach) {
++void HTMLSlotElement::DetachAssignedNodesLayoutTree(DetachReason reason) {
+   if (SupportsAssignment()) {
+     auto* host = OwnerShadowHost();
+     // Defensive copy to prevent UAF from sync recalc. See crbug.com/497830330.
+@@ -540,7 +540,7 @@ void HTMLSlotElement::DetachAssignedNodesLayoutTree(bool performing_reattach) {
+       //    calling DetachLayoutTree here would have incorrectly cleared those
+       //    dirty bits.
+       if (host == node->parentNode()) {
+-        node->DetachLayoutTree(performing_reattach);
++        node->DetachLayoutTree(reason);
+       }
+     }
+     // If pass 1 ran lazily without pass 2 yet, nodes that were previously
+@@ -556,7 +556,7 @@ void HTMLSlotElement::DetachAssignedNodesLayoutTree(bool performing_reattach) {
+             side_effects->old_flat_tree_children;
+         for (auto& node : old_assigned) {
+           if (host == node->parentNode()) {
+-            node->DetachLayoutTree(performing_reattach);
++            node->DetachLayoutTree(reason);
+           }
+         }
+       }
+@@ -569,8 +569,8 @@ void HTMLSlotElement::DetachAssignedNodesLayoutTree(bool performing_reattach) {
+     // ancestor). Check that layout-tree parenting relationship explicitly
+     // before detaching so unrelated children under other slots/wrappers are
+     // left untouched. For display:contents children (which have no
+-    // LayoutObject of their own, though their descendants may even when
+-    // `performing_reattach` is true), detach unconditionally rather than
++    // LayoutObject of their own, though their descendants may even on
++    // reattach), detach unconditionally rather than
+     // walking their descendants. Note that if two display:contents slots share
+     // the same layout container and both lost their `assigned_nodes_`, this
+     // can also detach unassigned children from the sibling slot, which is safe.
+@@ -589,7 +589,7 @@ void HTMLSlotElement::DetachAssignedNodesLayoutTree(bool performing_reattach) {
+           if (has_display_contents ||
+               (child_layout_object &&
+                child_layout_object->IsDescendantOf(slot_layout_container))) {
+-            child.DetachLayoutTree(performing_reattach);
++            child.DetachLayoutTree(reason);
+           }
+         }
+       }
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.h b/third_party/blink/renderer/core/html/html_slot_element.h
+index 84f1f53208dbc4bb01901b6f43c0478d2e04dcf0..e1b00889322813c4101afb0f4acecf6aa0e4d24a 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.h
++++ b/third_party/blink/renderer/core/html/html_slot_element.h
+@@ -130,8 +130,9 @@ class CORE_EXPORT HTMLSlotElement final : public HTMLElement {
+                               bool display_locked_subtree);
+ 
+   void AttachLayoutTreeForSlotChildren(AttachContext&);
+-  void DetachLayoutTree(bool performing_reattach) final;
+-  void DetachAssignedNodesLayoutTree(bool performing_reattach = false);
++  void DetachLayoutTree(DetachReason reason) final;
++  void DetachAssignedNodesLayoutTree(
++      DetachReason reason = DetachReason::kRemove);
+   void RebuildDistributedChildrenLayoutTrees(WhitespaceAttacher&);
+ 
+   void AttributeChanged(const AttributeModificationParams&) final;
+diff --git a/third_party/blink/renderer/core/layout/block_node.cc b/third_party/blink/renderer/core/layout/block_node.cc
+index 825b9de4918551d2733ebf7850f2e6753a19875c..494e83946133f66bee068737b8d5661808cd89f6 100644
+--- a/third_party/blink/renderer/core/layout/block_node.cc
++++ b/third_party/blink/renderer/core/layout/block_node.cc
+@@ -1461,7 +1461,7 @@ void BlockNode::PopulateScrollMarkerGroup(const BlockNode& scroller) const {
+          walker = walker->NextInPreOrder(child)) {
+       if (walker->GetNode() &&
+           walker->GetNode()->IsScrollMarkerPseudoElement()) {
+-        walker->GetNode()->DetachLayoutTree(/*performing_reattach=*/true);
++        walker->GetNode()->DetachLayoutTree(Node::DetachReason::kReattach);
+         break;
+       }
+     }
+diff --git a/third_party/blink/renderer/core/svg/svg_element.cc b/third_party/blink/renderer/core/svg/svg_element.cc
+index bc754f8f9fbe40924f463f1e529944aecac0e9b0..137dbc39fb01a36b3fffffb90aa8ca603f1d69f6 100644
+--- a/third_party/blink/renderer/core/svg/svg_element.cc
++++ b/third_party/blink/renderer/core/svg/svg_element.cc
+@@ -95,8 +95,8 @@ SVGAnimatedString& SVGElement::EnsureClassName() const {
+   return *class_name_;
+ }
+ 
+-void SVGElement::DetachLayoutTree(bool performing_reattach) {
+-  Element::DetachLayoutTree(performing_reattach);
++void SVGElement::DetachLayoutTree(DetachReason reason) {
++  Element::DetachLayoutTree(reason);
+   // To avoid a noncollectable Blink GC reference cycle, we must clear the
+   // ComputedStyle here. See http://crbug.com/878032#c11
+   if (HasSVGRareData())
+diff --git a/third_party/blink/renderer/core/svg/svg_element.h b/third_party/blink/renderer/core/svg/svg_element.h
+index 7ac81e856f7a47716251f111dcfe0cf2a5e3e970..047906414f6d511a0fa26061b8566a5f98a16dc2 100644
+--- a/third_party/blink/renderer/core/svg/svg_element.h
++++ b/third_party/blink/renderer/core/svg/svg_element.h
+@@ -236,7 +236,7 @@ class CORE_EXPORT SVGElement : public Element {
+   void ChildrenChanged(const ChildrenChange&) override;
+   void DidChangeIsInCanvasSubtree(CanvasSubtreePropagation) override;
+ 
+-  void DetachLayoutTree(bool performing_reattach) override;
++  void DetachLayoutTree(DetachReason reason) override;
+ 
+   static CSSPropertyID CssPropertyIdForSVGAttributeName(const ExecutionContext*,
+                                                         const QualifiedName&);

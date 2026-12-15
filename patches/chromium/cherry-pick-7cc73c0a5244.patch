@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rob Pitkin <robpitkin@google.com>
+Date: Thu, 3 Dec 2026 10:50:38 -0800
+Subject: Forbid slot assignment recalc during post-lifecycle steps
+
+If an earlier invalidation bug leaves a shadow root dirty, occlusion hit
+testing during `RunPostLifecycleSteps` can trigger lazy slot assignment
+recalculation. That detaches layout trees and disconnects internal
+observers, causing a use-after-free while iterating tracked containers.
+
+Adding `SlotAssignmentRecalcForbiddenScope` turns any slot assignment
+recalculation during post-lifecycle steps into a deterministic crash
+instead of a use-after-free, without hiding the underlying invalidation
+bugs.
+
+Bug: 591923417
+Change-Id: Ic291198b1b6dc0f5b934fddb9f3d9c6ff5ab10ea
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8897786
+Auto-Submit: Rob Pitkin <robpitkin@chromium.org>
+Reviewed-by: Stefan Zager <szager@chromium.org>
+Commit-Queue: Stefan Zager <szager@chromium.org>
+Commit-Queue: Rob Pitkin <robpitkin@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1761794}
+
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 6c422b35d96142a4106f87c154b0b15e9b49e54e..aeb3a55aa12b2935742005c175cbcae2dddeabd0 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -1149,15 +1149,19 @@ void LocalFrameView::RunPostLifecycleSteps() {
+   {
+     InvalidationDisallowedScope invalidation_disallowed(*this);
+     AllowThrottlingScope allow_throttling(*this);
+-    RunAccessibilitySteps();
+-    RunIntersectionObserverSteps();
+-    if (mobile_friendliness_checker_) {
+-      mobile_friendliness_checker_->MaybeRecompute();
+-    }
++    {
++      SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(
++          *frame_->GetDocument());
++      RunAccessibilitySteps();
++      RunIntersectionObserverSteps();
++      if (mobile_friendliness_checker_) {
++        mobile_friendliness_checker_->MaybeRecompute();
++      }
+ 
+-    ForAllRemoteFrameViews([](RemoteFrameView& frame_view) {
+-      frame_view.UpdateCompositingScaleFactor();
+-    });
++      ForAllRemoteFrameViews([](RemoteFrameView& frame_view) {
++        frame_view.UpdateCompositingScaleFactor();
++      });
++    }
+ 
+     NotifyPostLifecycleObservers();
+   }

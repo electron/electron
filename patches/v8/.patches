@@ -1,3 +1,12 @@
 build_warn_instead_of_abort_on_builtin_pgo_profile_mismatch.patch
 src_use_legacy_trace_macros_in_perfetto_to_support_all_phases.patch
 fix_support_pending_trusted_objects_in_snapshot_serialization.patch
+cherry-pick-d87b90b1930e.patch
+cherry-pick-efeeb95d9a93.patch
+cherry-pick-7b953da41193.patch
+cherry-pick-a8d39ba7607b.patch
+cherry-pick-27a192299421.patch
+cherry-pick-ab1b5dec784c.patch
+cherry-pick-d9447f9e1d6a.patch
+cherry-pick-32b6f30acfab.patch
+cherry-pick-10478cda764e.patch

@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Adam Rice <ricea@chromium.org>
+Date: Tue, 15 Dec 2026 01:28:41 -0800
+Subject: [SimpleCache] Validate header key_length in CheckHeaderAndKey
+
+In SimpleSynchronousEntry::CheckHeaderAndKey(), header->key_length was
+passed to GetHeaderSize() and vector::resize() without checking whether
+it matched a known key_, overflowed size_t, or exceeded the file length.
+On 64-bit platforms, an iterator open (!key_.has_value()) on a corrupt
+header with a large key_length could attempt a multi-gigabyte
+allocation.
+
+Reject mismatched key_length values immediately when key_ is known, use
+base::CheckAdd() to compute expected_header_size, and verify
+file->GetLength() covers expected_header_size before enlarging
+header_data.
+
+Bug: 589852955
+Change-Id: If8f3f76afdb88885d23bb35656b373da23e13d7c
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8904383
+Commit-Queue: Adam Rice <ricea@chromium.org>
+Reviewed-by: Maks Orlovich <morlovich@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1772887}
+
+diff --git a/net/disk_cache/entry_unittest.cc b/net/disk_cache/entry_unittest.cc
+index ca728cd21315cfd7cce5a0419a7e58afc2cf6325..2dea4fb1c890dc42aa55c59be1b5f3de05941073 100644
+--- a/net/disk_cache/entry_unittest.cc
++++ b/net/disk_cache/entry_unittest.cc
+@@ -4,6 +4,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <limits>
+ #include <optional>
+ #include <ostream>
+ #include <string_view>
+@@ -5619,6 +5620,22 @@ void PrintTo(const RecordedFileOp& op, std::ostream* os) {
+   *os << "}";
+ }
+ 
++bool OverwriteHeaderKeyLength(const base::FilePath& path,
++                              uint32_t new_key_length) {
++  base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ |
++                            base::File::FLAG_WRITE |
++                            base::File::FLAG_WIN_SHARE_DELETE);
++  if (!file.IsValid()) {
++    return false;
++  }
++  disk_cache::SimpleFileHeader header;
++  if (!file.ReadAndCheck(0, base::byte_span_from_ref(header))) {
++    return false;
++  }
++  header.key_length = new_key_length;
++  return file.WriteAndCheck(0, base::byte_span_from_ref(header));
++}
++
+ auto SetLengthOp(std::string_view filename, auto length_matcher) {
+   return testing::AllOf(
+       testing::Field("filename", &RecordedFileOp::filename, filename),
+@@ -6249,6 +6266,108 @@ TEST_P(SimpleCacheZeroEOFTest, OpenDiscardsUncommittedStream2Snapshot) {
+   CloseAndWait(std::move(entry));
+ }
+ 
++TEST_P(SimpleCacheZeroEOFTest, RejectsMismatchedHeaderKeyLengthOnLegacyOpen) {
++  const base::FilePath file0_path = EntryFilePath(kKey, 0);
++  CreateCommittedEntry(kKey, kStreamContents0, kStreamContents1);
++  ASSERT_TRUE(
++      disk_cache::simple_util::RemoveKeySHA256FromEntry(kKey, cache_path_));
++  ASSERT_TRUE(OverwriteHeaderKeyLength(
++      file0_path, static_cast<uint32_t>(std::string_view(kKey).size() + 1)));
++
++  ExpectOpenFailsAndRemovesFile0(kKey);
++}
++
++TEST_P(SimpleCacheZeroEOFTest, RejectsMaxHeaderKeyLengthOnLegacyOpen) {
++  const base::FilePath file0_path = EntryFilePath(kKey, 0);
++  CreateCommittedEntry(kKey, kStreamContents0, kStreamContents1);
++  ASSERT_TRUE(
++      disk_cache::simple_util::RemoveKeySHA256FromEntry(kKey, cache_path_));
++  ASSERT_TRUE(OverwriteHeaderKeyLength(file0_path,
++                                       std::numeric_limits<uint32_t>::max()));
++
++  ExpectOpenFailsAndRemovesFile0(kKey);
++}
++
++TEST_P(SimpleCacheZeroEOFTest,
++       RejectsOverflowingHeaderKeyLengthOnIteratorOpen) {
++  const base::FilePath file0_path = EntryFilePath(kKey, 0);
++  CreateCommittedEntry(kKey, kStreamContents0, kStreamContents1);
++  ASSERT_TRUE(OverwriteHeaderKeyLength(file0_path,
++                                       std::numeric_limits<uint32_t>::max()));
++
++  auto iter = CreateIterator();
++  disk_cache::Entry* raw_next = nullptr;
++  const int rv = iter->OpenNextEntry(&raw_next);
++  ScopedEntryPtr next_entry(raw_next);
++  EXPECT_THAT(rv, IsError(net::ERR_FAILED));
++  EXPECT_EQ(nullptr, next_entry.get());
++  EXPECT_FALSE(base::PathExists(file0_path));
++}
++
++TEST_P(SimpleCacheZeroEOFTest, RejectsMismatchedHeaderKeyLengthOnStream2Read) {
++  const base::FilePath file1_path = EntryFilePath(kKey, 1);
++  CreateCommittedEntry(kKey, kStreamContents0, kStreamContents1,
++                       kStreamContents2);
++  ASSERT_TRUE(OverwriteHeaderKeyLength(
++      file1_path, static_cast<uint32_t>(std::string_view(kKey).size() + 1)));
++  ScopedEntryPtr entry = OpenSimpleEntry(kKey);
++  ASSERT_NE(nullptr, entry.get());
++
++  auto read_s2 =
++      base::MakeRefCounted<net::IOBufferWithSize>(kStreamContents2.size());
++  EXPECT_THAT(
++      ReadData(entry.get(), 2, 0, read_s2.get(), kStreamContents2.size()),
++      IsError(net::ERR_FAILED));
++  CloseAndWait(std::move(entry));
++  EXPECT_FALSE(base::PathExists(file1_path));
++}
++
++TEST_P(SimpleCacheZeroEOFTest, RejectsMismatchedHeaderKeyLengthOnSparseOpen) {
++  const base::FilePath sparse_path = cache_path_.AppendASCII(
++      disk_cache::simple_util::GetSparseFilenameFromEntryFileKey(
++          disk_cache::SimpleFileTracker::EntryFileKey(
++              disk_cache::simple_util::GetEntryHashKey(kKey))));
++  {
++    ScopedEntryPtr entry = CreateSimpleEntry(kKey);
++    ASSERT_NE(nullptr, entry.get());
++    WriteString(entry.get(), 0, 0, kStreamContents0);
++    auto sparse_buf =
++        base::MakeRefCounted<net::StringIOBuffer>(kStreamContents1);
++    ASSERT_EQ(static_cast<int>(kStreamContents1.size()),
++              WriteSparseData(entry.get(), 0, sparse_buf.get(),
++                              static_cast<int>(kStreamContents1.size())));
++    CloseAndWait(std::move(entry));
++  }
++  ASSERT_TRUE(OverwriteHeaderKeyLength(
++      sparse_path, static_cast<uint32_t>(std::string_view(kKey).size() + 1)));
++
++  ExpectOpenFailsAndRemovesFile0(kKey);
++  EXPECT_FALSE(base::PathExists(sparse_path));
++}
++
++TEST_P(SimpleCacheZeroEOFTest, RejectsMaxHeaderKeyLengthOnSparseOpen) {
++  const base::FilePath sparse_path = cache_path_.AppendASCII(
++      disk_cache::simple_util::GetSparseFilenameFromEntryFileKey(
++          disk_cache::SimpleFileTracker::EntryFileKey(
++              disk_cache::simple_util::GetEntryHashKey(kKey))));
++  {
++    ScopedEntryPtr entry = CreateSimpleEntry(kKey);
++    ASSERT_NE(nullptr, entry.get());
++    WriteString(entry.get(), 0, 0, kStreamContents0);
++    auto sparse_buf =
++        base::MakeRefCounted<net::StringIOBuffer>(kStreamContents1);
++    ASSERT_EQ(static_cast<int>(kStreamContents1.size()),
++              WriteSparseData(entry.get(), 0, sparse_buf.get(),
++                              static_cast<int>(kStreamContents1.size())));
++    CloseAndWait(std::move(entry));
++  }
++  ASSERT_TRUE(OverwriteHeaderKeyLength(sparse_path,
++                                       std::numeric_limits<uint32_t>::max()));
++
++  ExpectOpenFailsAndRemovesFile0(kKey);
++  EXPECT_FALSE(base::PathExists(sparse_path));
++}
++
+ INSTANTIATE_TEST_SUITE_P(
+     All,
+     SimpleCacheZeroEOFTest,
+diff --git a/net/disk_cache/simple/simple_synchronous_entry.cc b/net/disk_cache/simple/simple_synchronous_entry.cc
+index 3be2764af136253cc8dceca49468d534c96a8a38..e9f1e51afab6db3de436e11f7ccc63b7a712d460 100644
+--- a/net/disk_cache/simple/simple_synchronous_entry.cc
++++ b/net/disk_cache/simple/simple_synchronous_entry.cc
+@@ -1594,8 +1594,24 @@ bool SimpleSynchronousEntry::CheckHeaderAndKey(CacheFile* file,
+     return false;
+   }
+ 
+-  size_t expected_header_size = GetHeaderSize(header->key_length);
++  if (key_.has_value() && header->key_length != key_->size()) {
++    RecordSyncOpenResult(cache_type_, OPEN_ENTRY_KEY_MISMATCH);
++    return false;
++  }
++
++  size_t expected_header_size = 0;
++  if (!base::CheckAdd(sizeof(SimpleFileHeader), header->key_length)
++           .AssignIfValid(&expected_header_size)) {
++    RecordSyncOpenResult(cache_type_, OPEN_ENTRY_CANT_READ_KEY);
++    return false;
++  }
+   if (header_data.size() < expected_header_size) {
++    const int64_t file_length = file->GetLength();
++    if (file_length < 0 ||
++        static_cast<uint64_t>(file_length) < expected_header_size) {
++      RecordSyncOpenResult(cache_type_, OPEN_ENTRY_CANT_READ_KEY);
++      return false;
++    }
+     size_t old_size = header_data.size();
+     size_t bytes_to_read = expected_header_size - old_size;
+     // This resize will invalidate iterators, since it is enlarging header_data.
+@@ -2185,8 +2201,18 @@ bool SimpleSynchronousEntry::ScanSparseFile(CacheFile* sparse_file,
+     return false;
+   }
+ 
+-  size_t expected_header_size = GetHeaderSize(header.key_length);
+-  if (expected_header_size > static_cast<size_t>(sparse_file->GetLength())) {
++  if (key_.has_value() && header.key_length != key_->size()) {
++    return false;
++  }
++
++  size_t expected_header_size = 0;
++  if (!base::CheckAdd(sizeof(SimpleFileHeader), header.key_length)
++           .AssignIfValid(&expected_header_size)) {
++    return false;
++  }
++  const int64_t file_length = sparse_file->GetLength();
++  if (file_length < 0 ||
++      static_cast<uint64_t>(file_length) < expected_header_size) {
+     return false;
+   }
+ 

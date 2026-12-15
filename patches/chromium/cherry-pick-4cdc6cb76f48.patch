@@ -1,0 +1,237 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Qiu Jianlin <jianlin.qiu@intel.com>
+Date: Tue, 8 Dec 2026 22:03:18 -0800
+Subject: [M160] Avoid CreateTexture2D with initial data on Intel
+
+Original change's description:
+> Avoid CreateTexture2D with initial data on Intel
+>
+> Creating textures with initial data is unreliable on Intel D3D11 drivers.
+>
+> Add a driver-bug workaround, enabled for Intel on Windows, that creates
+> the textures without initial data and uploads the contents via
+> UpdateSubresource instead, in the Media Foundation encoder input path and
+> D3D SharedImage creation.
+>
+> Bug: 591583380
+> Change-Id: I274007fe916d02f93c09556a3b2c3c6a07d18a4a
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8888083
+> Reviewed-by: Vasiliy Telezhnikov <vasilyt@chromium.org>
+> Commit-Queue: Qiu, Jianlin <jianlin.qiu@intel.com>
+> Reviewed-by: Eugene Zemtsov <eugene@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1761014}
+
+(cherry picked from commit 22751eb65872e363ce5808387237c52681bf8f5c)
+
+Bug: 594600227,591583380
+Change-Id: I274007fe916d02f93c09556a3b2c3c6a07d18a4a
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8938069
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8195@{#1003}
+Cr-Branched-From: 94a14563e62852609a2d09e2b000dd859ae39996-refs/heads/main@{#1758256}
+
+diff --git a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
+index 9a5b13174a4d527057a50593b66070a2f3d052e7..d79a353f67a737522c9ce13ee28a4618ece3655a 100644
+--- a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
++++ b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
+@@ -318,6 +318,7 @@ D3DImageBackingFactory::D3DImageBackingFactory(
+       angle_d3d11_device_(gl::QueryD3D11DeviceObjectFromANGLE()),
+       gl_format_caps_(gl_format_caps),
+       use_update_subresource1_(!workarounds.disable_d3d11_update_subresource1),
++      workarounds_(workarounds),
+       enable_webnn_only_d3d_factory_(enable_webnn_only_d3d_factory) {
+   CHECK(angle_d3d11_device_ || enable_webnn_only_d3d_factory)
+       << "D3DImageBackingFactory requires a D3D11 device.";
+@@ -824,9 +825,11 @@ std::unique_ptr<SharedImageBacking> D3DImageBackingFactory::CreateSharedImage(
+       return nullptr;
+     }
+ 
+-    initial_data.pSysMem = pixel_data.data();
+-    initial_data.SysMemPitch = format.BytesPerPixel() * size.width();
+-    initial_data.SysMemSlicePitch = 0;
++    if (!workarounds_.dont_use_d3d11_initial_data) {
++      initial_data.pSysMem = pixel_data.data();
++      initial_data.SysMemPitch = format.BytesPerPixel() * size.width();
++      initial_data.SysMemSlicePitch = 0;
++    }
+   }
+ 
+   Microsoft::WRL::ComPtr<ID3D11Texture2D> d3d11_texture;
+@@ -838,6 +841,15 @@ std::unique_ptr<SharedImageBacking> D3DImageBackingFactory::CreateSharedImage(
+     return nullptr;
+   }
+ 
++  if (!pixel_data.empty() && workarounds_.dont_use_d3d11_initial_data) {
++    Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3d11_context;
++    d3d11_device_->GetImmediateContext(&d3d11_context);
++    d3d11_context->UpdateSubresource(
++        d3d11_texture.Get(), 0, nullptr, pixel_data.data(),
++        static_cast<UINT>(format.BytesPerPixel() * size.width()),
++        static_cast<UINT>(format.EstimatedSizeInBytes(size)));
++  }
++
+   std::string debug_label = "D3DSharedImage_" + si_info.debug_label;
+   d3d11_texture->SetPrivateData(WKPDID_D3DDebugObjectName, debug_label.length(),
+                                 debug_label.c_str());
+diff --git a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.h b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.h
+index 7e25f873322a151adcef9f9e7287f1efd91df20a..337346b11eda1a98f67c6152b4a394d74329e92f 100644
+--- a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.h
++++ b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.h
+@@ -180,6 +180,9 @@ class GPU_GLES2_EXPORT D3DImageBackingFactory
+   // True if using UpdateSubresource1() in UploadFromMemory() is allowed.
+   const bool use_update_subresource1_;
+ 
++  // Gpu driver bug workarounds.
++  gpu::GpuDriverBugWorkarounds workarounds_;
++
+   // Allow D3D factory for WebNN even if support is disabled.
+   const bool enable_webnn_only_d3d_factory_ = false;
+ };
+diff --git a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory_unittest.cc b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory_unittest.cc
+index 85501c78730bf354ee0426700c9937c926fa89dd..5762e914b8f2c1bdc28dcffbb4ab80893e2e901e 100644
+--- a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory_unittest.cc
++++ b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory_unittest.cc
+@@ -1171,6 +1171,51 @@ TEST_P(D3DImageBackingFactoryTest, CreateFromPixelData) {
+   CheckSkiaPixels(mailbox, size, pixel_data);
+ }
+ 
++TEST_P(D3DImageBackingFactoryTest, CreateFromPixelDataWithoutInitialData) {
++  GpuDriverBugWorkarounds workarounds;
++  workarounds.dont_use_d3d11_initial_data = true;
++  D3DImageBackingFactory factory_with_workaround(
++      shared_image_factory_->GetDeviceForTesting(),
++      shared_image_manager_.dxgi_shared_handle_manager(), GLFormatCaps(),
++      workarounds);
++
++  auto mailbox = Mailbox::Generate();
++  const auto format = viz::SinglePlaneFormat::kRGBA_8888;
++  const gfx::Size size(2, 3);
++  const auto color_space = gfx::ColorSpace::CreateSRGB();
++  const gpu::SharedImageUsageSet usage = GetDisplayReadUsage();
++  const std::vector<uint8_t> pixel_data = {
++      0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C,
++      0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18};
++  auto backing = factory_with_workaround.CreateSharedImage(
++      mailbox,
++      {format, size, color_space, kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
++       usage, "TestLabel"},
++      /*is_thread_safe=*/false, base::span<const uint8_t>(pixel_data));
++  ASSERT_NE(backing, nullptr);
++
++  std::unique_ptr<SharedImageRepresentationFactoryRef> factory_ref =
++      shared_image_manager_.Register(std::move(backing),
++                                     memory_type_tracker_.get());
++
++  auto skia_representation = shared_image_representation_factory_->ProduceSkia(
++      mailbox, context_state_);
++  ASSERT_NE(skia_representation, nullptr);
++  std::unique_ptr<SkiaImageRepresentation::ScopedReadAccess>
++      scoped_read_access =
++          skia_representation->BeginScopedReadAccess(nullptr, nullptr);
++  ASSERT_TRUE(scoped_read_access);
++  auto sk_image = scoped_read_access->CreateSkImage(context_state_.get());
++  ASSERT_NE(sk_image, nullptr);
++  const SkImageInfo dst_info =
++      SkImageInfo::Make(size.width(), size.height(), kRGBA_8888_SkColorType,
++                        kOpaque_SkAlphaType, nullptr);
++  std::vector<uint8_t> dst_pixels(pixel_data.size());
++  EXPECT_TRUE(ReadPixels(scoped_read_access.get(), sk_image, dst_info,
++                         dst_pixels.data(), dst_info.minRowBytes(), 0, 0));
++  EXPECT_EQ(dst_pixels, pixel_data);
++}
++
+ void D3DImageBackingFactoryTest::RunCreateSharedImageFromHandleTest(
+     DXGI_FORMAT dxgi_format) {
+   auto mailbox = Mailbox::Generate();
+diff --git a/gpu/config/gpu_driver_bug_list.json b/gpu/config/gpu_driver_bug_list.json
+index 18c96246dcc75cbd821682b8d538dee46595ad93..bdab3dc7ea9b4f6361ba1391462f7a952260ab88 100644
+--- a/gpu/config/gpu_driver_bug_list.json
++++ b/gpu/config/gpu_driver_bug_list.json
+@@ -3439,6 +3439,22 @@
+       "features": [
+         "disable_dawn_vulkan_adapter_enumeration"
+       ]
++    },
++    {
++      "id": 515,
++      "cr_bugs": [591583380],
++      "description": "Creating a texture with initial data is unreliable on Intel D3D11 drivers",
++      "os": {
++        "type": "win"
++      },
++      "vendor_id": "0x8086",
++      "intel_gpu_generation": {
++        "op": "<=",
++        "value": "12"
++      },
++      "features": [
++        "dont_use_d3d11_initial_data"
++      ]
+     }
+   ]
+ }
+diff --git a/gpu/config/gpu_workaround_list.txt b/gpu/config/gpu_workaround_list.txt
+index dee8185ff4657340d907a374e3757da57dfe5b10..cda6338cde424fd6be6299d2852011fefa2e16aa 100644
+--- a/gpu/config/gpu_workaround_list.txt
++++ b/gpu/config/gpu_workaround_list.txt
+@@ -69,6 +69,7 @@ disallow_large_instanced_draw
+ dont_change_base_level_for_npot_immutable_textures
+ dont_delete_source_texture_for_egl_image
+ dont_invalidate_incomplete_fbos
++dont_use_d3d11_initial_data
+ dont_use_loops_to_initialize_variables
+ enable_bgra8_overlays_with_yuv_overlay_support
+ enable_webgl_timer_query_extensions
+diff --git a/media/gpu/windows/media_foundation_video_encode_accelerator_win.cc b/media/gpu/windows/media_foundation_video_encode_accelerator_win.cc
+index 1d6d6f5349b425a6fb0802624e8e552f466d6d8b..9182632bc9b9be7d7dcac56880fcd2ef6a7f72c0 100644
+--- a/media/gpu/windows/media_foundation_video_encode_accelerator_win.cc
++++ b/media/gpu/windows/media_foundation_video_encode_accelerator_win.cc
+@@ -2268,20 +2268,36 @@ HRESULT MediaFoundationVideoEncodeAccelerator::PopulateInputSampleBuffer(
+         .BindFlags = D3D11_BIND_VIDEO_ENCODER,
+         .CPUAccessFlags = 0,
+         .MiscFlags = 0};
+-    D3D11_SUBRESOURCE_DATA init_data = {
+-        .pSysMem = scoped_buffer.as_span().data(),
+-        .SysMemPitch = static_cast<UINT>(dst_y_stride),
+-        .SysMemSlicePitch = 0};
+     ComD3D11Texture2D input_texture;
+-    hr = dxgi_device_manager_->GetDevice()->CreateTexture2D(
+-        &input_desc, &init_data, &input_texture);
+-    RETURN_ON_HR_FAILURE(hr, "Failed to create input texture for frame", hr);
+-    if (vendor_ == DriverVendor::kNvidia) {
+-      // When passing an initialized texture to the Nvidia MFT, it may not
+-      // "see" the data unless the device is flushed.
++    if (workarounds_.dont_use_d3d11_initial_data) {
++      // Workaround for Intel D3D11 drivers: create the texture without
++      // initial data and upload the frame contents afterwards.
++      hr = dxgi_device_manager_->GetDevice()->CreateTexture2D(
++          &input_desc, nullptr, &input_texture);
++      RETURN_ON_HR_FAILURE(hr, "Failed to create input texture for frame", hr);
+       ComD3D11DeviceContext device_context;
+       dxgi_device_manager_->GetDevice()->GetImmediateContext(&device_context);
++      device_context->UpdateSubresource(
++          input_texture.Get(), 0, nullptr, scoped_buffer.as_span().data(),
++          static_cast<UINT>(dst_y_stride), static_cast<UINT>(written_size));
++      // The upload is queued on the immediate context; flush it so the MFT
++      // sees the data when the sample is processed.
+       device_context->Flush();
++    } else {
++      D3D11_SUBRESOURCE_DATA init_data = {
++          .pSysMem = scoped_buffer.as_span().data(),
++          .SysMemPitch = static_cast<UINT>(dst_y_stride),
++          .SysMemSlicePitch = 0};
++      hr = dxgi_device_manager_->GetDevice()->CreateTexture2D(
++          &input_desc, &init_data, &input_texture);
++      RETURN_ON_HR_FAILURE(hr, "Failed to create input texture for frame", hr);
++      if (vendor_ == DriverVendor::kNvidia) {
++        // When passing an initialized texture to the Nvidia MFT, it may not
++        // "see" the data unless the device is flushed.
++        ComD3D11DeviceContext device_context;
++        dxgi_device_manager_->GetDevice()->GetImmediateContext(&device_context);
++        device_context->Flush();
++      }
+     }
+     ComMFMediaBuffer input_texture_buffer;
+     hr = MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D),

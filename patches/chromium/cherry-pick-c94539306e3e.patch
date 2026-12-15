@@ -1,0 +1,223 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Fran=C3=A7ois=20Doray?= <fdoray@chromium.org>
+Date: Tue, 1 Dec 2026 09:27:34 -0800
+Subject: [base] Drop redundant SequenceToken from SequenceCheckerImpl in
+ release
+
+SequenceCheckerImpl stores both `sequence_token_` and
+`fast_sequence_token_`. When `DCHECK_IS_ON()` is false, `locks_` does
+not exist, so `fast_sequence_token_` is always identical to
+`sequence_token_`.
+
+This CL omits `sequence_token_` when `!DCHECK_IS_ON()` and uses
+`fast_sequence_token_` directly under `lock_`. This saves 8 bytes per
+SequenceCheckerImpl in non-DCHECK builds, offsetting the size increase
+from widening SequenceToken to 64-bit in crrev.com/c/8871811. In
+production, this matters most for `mojo::InterfaceEndpointClient` [1],
+which embeds a `SequenceCheckerImpl` directly in every bound Mojo
+endpoint.
+
+[1] https://source.chromium.org/chromium/chromium/src/+/main:mojo/public/cpp/bindings/interface_endpoint_client.h;l=394;drc=b27e18d2dc038289db9774d9e519c04865465fdd
+
+Bug: 584004150
+Change-Id: I84b0b9efe6f59c8ba956bf3bd8fbade84b79c95b
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8873693
+Auto-Submit: Francois Pierre Doray <fdoray@chromium.org>
+Commit-Queue: Francois Pierre Doray <fdoray@chromium.org>
+Reviewed-by: Etienne Pierre-Doray <etiennep@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1758985}
+
+diff --git a/base/sequence_checker_impl.cc b/base/sequence_checker_impl.cc
+index 9d78d478227145203fb2d13ef9910d33ee7d7715..a81aa5a974f160a608c030effcbadceefb8d879f 100644
+--- a/base/sequence_checker_impl.cc
++++ b/base/sequence_checker_impl.cc
+@@ -43,11 +43,11 @@ SequenceCheckerImpl::SequenceCheckerImpl(SequenceCheckerImpl&& other) {
+   CHECK(other.CalledOnValidSequence());
+ 
+   bound_at_ = std::move(other.bound_at_);
+-  sequence_token_ = other.sequence_token_;
+   fast_sequence_token_.store(
+       other.fast_sequence_token_.load(std::memory_order_relaxed),
+       std::memory_order_relaxed);
+ #if DCHECK_IS_ON()
++  sequence_token_ = other.sequence_token_;
+   locks_ = std::move(other.locks_);
+ #endif  // DCHECK_IS_ON()
+   thread_ref_ = other.thread_ref_;
+@@ -56,8 +56,8 @@ SequenceCheckerImpl::SequenceCheckerImpl(SequenceCheckerImpl&& other) {
+   DCHECK(!other.bound_at_);
+ #if DCHECK_IS_ON()
+   DCHECK(other.locks_.empty());
+-#endif  // DCHECK_IS_ON()
+   other.sequence_token_ = internal::SequenceToken();
++#endif  // DCHECK_IS_ON()
+   other.fast_sequence_token_.store(internal::SequenceToken(),
+                                    std::memory_order_relaxed);
+   other.thread_ref_ = PlatformThreadRef();
+@@ -70,11 +70,11 @@ SequenceCheckerImpl& SequenceCheckerImpl::operator=(
+   CHECK(other.CalledOnValidSequence());
+ 
+   TS_UNCHECKED_READ(bound_at_) = std::move(TS_UNCHECKED_READ(other.bound_at_));
+-  TS_UNCHECKED_READ(sequence_token_) = TS_UNCHECKED_READ(other.sequence_token_);
+   fast_sequence_token_.store(
+       other.fast_sequence_token_.load(std::memory_order_relaxed),
+       std::memory_order_relaxed);
+ #if DCHECK_IS_ON()
++  TS_UNCHECKED_READ(sequence_token_) = TS_UNCHECKED_READ(other.sequence_token_);
+   TS_UNCHECKED_READ(locks_) = std::move(TS_UNCHECKED_READ(other.locks_));
+ #endif  // DCHECK_IS_ON()
+   TS_UNCHECKED_READ(thread_ref_) = TS_UNCHECKED_READ(other.thread_ref_);
+@@ -83,8 +83,8 @@ SequenceCheckerImpl& SequenceCheckerImpl::operator=(
+   DCHECK(!TS_UNCHECKED_READ(other.bound_at_));
+ #if DCHECK_IS_ON()
+   DCHECK(TS_UNCHECKED_READ(other.locks_).empty());
+-#endif  // DCHECK_IS_ON()
+   TS_UNCHECKED_READ(other.sequence_token_) = internal::SequenceToken();
++#endif  // DCHECK_IS_ON()
+   other.fast_sequence_token_.store(internal::SequenceToken(),
+                                    std::memory_order_relaxed);
+   TS_UNCHECKED_READ(other.thread_ref_) = PlatformThreadRef();
+@@ -110,7 +110,13 @@ bool SequenceCheckerImpl::CalledOnValidSequence(
+   CHECK(!thread_ref_.is_null());
+ 
+   // Valid if current sequence is the bound sequence.
+-  bool is_valid = (sequence_token_ == current_sequence_token);
++#if DCHECK_IS_ON()
++  const internal::SequenceToken bound_sequence_token = sequence_token_;
++#else
++  const internal::SequenceToken bound_sequence_token =
++      fast_sequence_token_.load(std::memory_order_relaxed);
++#endif  // DCHECK_IS_ON()
++  bool is_valid = (bound_sequence_token == current_sequence_token);
+ 
+   // Valid if holding a bound lock.
+   if (!is_valid) {
+@@ -175,12 +181,20 @@ bool SequenceCheckerImpl::CalledOnValidSequence(
+   }
+ #endif  // DCHECK_IS_ON()
+ 
+-  // `sequence_token_` is reset if this returns true from a different sequence.
+-  if (sequence_token_ != current_sequence_token) {
++  // Reset the bound sequence token if this returns true from a different
++  // sequence.
++  if (bound_sequence_token != current_sequence_token) {
++#if DCHECK_IS_ON()
+     sequence_token_ = internal::SequenceToken();
++#else
++    fast_sequence_token_.store(internal::SequenceToken(),
++                               std::memory_order_relaxed);
++#endif  // DCHECK_IS_ON()
+   }
+ 
++#if DCHECK_IS_ON()
+   UpdateFastSequenceToken();
++#endif  // DCHECK_IS_ON()
+ 
+   return true;
+ }
+@@ -188,12 +202,13 @@ bool SequenceCheckerImpl::CalledOnValidSequence(
+ void SequenceCheckerImpl::DetachFromSequence() {
+   AutoLock auto_lock(lock_);
+   bound_at_.reset();
+-  sequence_token_ = internal::SequenceToken();
+ #if DCHECK_IS_ON()
++  sequence_token_ = internal::SequenceToken();
+   locks_.clear();
+ #endif  // DCHECK_IS_ON()
+   thread_ref_ = PlatformThreadRef();
+-  UpdateFastSequenceToken();
++  fast_sequence_token_.store(internal::SequenceToken(),
++                             std::memory_order_relaxed);
+ }
+ 
+ void SequenceCheckerImpl::EnsureAssigned() const {
+@@ -208,9 +223,16 @@ void SequenceCheckerImpl::EnsureAssigned() const {
+     bound_at_ = std::make_unique<debug::StackTrace>(size_t{10});
+   }
+ 
+-  sequence_token_ = internal::SequenceToken::GetForCurrentThread();
++  const internal::SequenceToken current_sequence_token =
++      internal::SequenceToken::GetForCurrentThread();
++  DCHECK(current_sequence_token.IsValid());
++
++  thread_ref_ = PlatformThread::CurrentRef();
++  DCHECK(!thread_ref_.is_null());
+ 
+ #if DCHECK_IS_ON()
++  sequence_token_ = current_sequence_token;
++
+   // Copy all held locks to `locks_`, except `&lock_` (this is an implementation
+   // detail of `SequenceCheckerImpl` and doesn't provide mutual exclusion
+   // guarantees to the caller).
+@@ -218,22 +240,18 @@ void SequenceCheckerImpl::EnsureAssigned() const {
+   std::ranges::remove_copy(subtle::GetTrackedLocksHeldByCurrentThread(),
+                            std::back_inserter(locks_),
+                            reinterpret_cast<uintptr_t>(&lock_));
+-#endif  // DCHECK_IS_ON()
+-
+-  DCHECK(sequence_token_.IsValid());
+-  thread_ref_ = PlatformThread::CurrentRef();
+-  DCHECK(!thread_ref_.is_null());
+   UpdateFastSequenceToken();
++#else
++  fast_sequence_token_.store(current_sequence_token, std::memory_order_relaxed);
++#endif  // DCHECK_IS_ON()
+ }
+ 
+-void SequenceCheckerImpl::UpdateFastSequenceToken() const {
+ #if DCHECK_IS_ON()
++void SequenceCheckerImpl::UpdateFastSequenceToken() const {
+   const internal::SequenceToken token =
+       locks_.empty() ? sequence_token_ : internal::SequenceToken();
+-#else
+-  const internal::SequenceToken token = sequence_token_;
+-#endif
+   fast_sequence_token_.store(token, std::memory_order_relaxed);
+ }
++#endif  // DCHECK_IS_ON()
+ 
+ }  // namespace base
+diff --git a/base/sequence_checker_impl.h b/base/sequence_checker_impl.h
+index 868d3ca616caf51847d67102b13c224dd30eca87..c1b95035aa353db4e3d9e7ef352d01aecfab0976 100644
+--- a/base/sequence_checker_impl.h
++++ b/base/sequence_checker_impl.h
+@@ -11,6 +11,7 @@
+ #include <vector>
+ 
+ #include "base/base_export.h"
++#include "base/dcheck_is_on.h"
+ #include "base/sequence_token.h"
+ #include "base/synchronization/lock.h"
+ #include "base/thread_annotations.h"
+@@ -68,7 +69,9 @@ class THREAD_ANNOTATION_ATTRIBUTE__(capability("context"))
+ 
+  private:
+   void EnsureAssigned() const EXCLUSIVE_LOCKS_REQUIRED(lock_);
++#if DCHECK_IS_ON()
+   void UpdateFastSequenceToken() const EXCLUSIVE_LOCKS_REQUIRED(lock_);
++#endif  // DCHECK_IS_ON()
+ 
+   // Members are mutable so that `CalledOnValidSequence()` can set them.
+ 
+@@ -77,12 +80,17 @@ class THREAD_ANNOTATION_ATTRIBUTE__(capability("context"))
+   // Stack from which this was bound (set if `EnableStackLogging()` was called).
+   mutable std::unique_ptr<debug::StackTrace> bound_at_ GUARDED_BY(lock_);
+ 
+-  // Sequence to which this is bound.
++#if DCHECK_IS_ON()
++  // Sequence to which this is bound. In non-DCHECK builds, `locks_` does not
++  // exist so `fast_sequence_token_` holds the bound sequence token directly.
+   mutable internal::SequenceToken sequence_token_ GUARDED_BY(lock_);
++#endif  // DCHECK_IS_ON()
+ 
+-  // Fast-path sequence token. Set to `sequence_token_` when bound with no
+-  // tracked locks (`locks_.empty()`), or an invalid `SequenceToken()`
+-  // otherwise.
++  // Fast-path sequence token. In DCHECK builds, set to `sequence_token_` when
++  // bound with no tracked locks (`locks_.empty()`), or an invalid
++  // `SequenceToken()` otherwise. In non-DCHECK builds, holds the bound sequence
++  // token directly. Written only under `lock_`; read lock-free on the fast path
++  // with `std::memory_order_relaxed`.
+   mutable std::atomic<internal::SequenceToken> fast_sequence_token_;
+ 
+ #if DCHECK_IS_ON()

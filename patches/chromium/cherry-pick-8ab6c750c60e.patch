@@ -1,0 +1,341 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Liam Brady <lbrady@google.com>
+Date: Tue, 15 Dec 2026 09:13:52 -0800
+Subject: [M160] Reland "Forbid WebContents destruction during dialog cancel
+ and Mac BuildMenu"
+
+Original change's description:
+> Reland "Forbid WebContents destruction during dialog cancel and Mac BuildMenu"
+>
+> This is a reland of commit e3b728bdb14e53e50962c26c0d9330162aad1d9a
+> (https://crrev.com/c/8902332), reverted in https://crrev.com/c/8954700.
+>
+> Why the original CL was reverted: shortly before it landed,
+> https://crrev.com/c/8904003 removed content::WebContentsGuard from
+> ChromeWebContentsViewDelegateViews::ShowMenu() and ShowContextMenu()
+> and replaced it with a WeakPtr check in
+> RenderViewContextMenuViews::Show(). That broke the newly added
+> ShowMenuPreventsWebContentsDestruction death test, which asserted that
+> Aura ShowMenu() still forbade synchronous WebContents destruction.
+>
+> What changed in this reland: dropped the Aura ShowMenu() death test
+> (chrome_web_contents_view_delegate_views_death_unittest.cc and its
+> BUILD.gn entry) so the uncontested WebContentsImpl dialog-cancellation
+> guard and Mac BuildMenu() guard can land without blocking on the Aura
+> context-menu changes.
+>
+> Follow-up needed: https://crrev.com/c/8904003 used a caller-side
+> WeakPtr check in RenderViewContextMenuViews::Show() rather than
+> enforcing a non-destruction invariant and deferring any real
+> synchronous teardown trigger to a posted task, and removing the guard
+> from ChromeWebContentsViewDelegateViews::ShowMenu() also reopened a
+> UAF window when replacing an existing context_menu_. We need to follow
+> up separately to revisit https://crrev.com/c/8904003, restore a
+> killswitch-gated WebContentsGuard on Aura ShowMenu() (or defer any
+> observed synchronous teardown triggers), and bring the death-test
+> coverage back.
+>
+> Original change's description:
+> > Forbid WebContents destruction during dialog cancel and Mac BuildMenu
+> >
+> > Recent browser-side UAF bug reports have come from embedder callouts
+> > synchronously destroying a WebContents while content or views code up
+> > the stack still expects it (and its FrameTree) to stay alive. Up until
+> > now, people have been fixing these with WeakPtr checks at every caller.
+> > This is fragile and adds tech debt, while the real fixes are upstream
+> > changes that defer the triggering side effects to posted tasks (e.g.
+> > https://crrev.com/c/8892565).
+> >
+> > This CL adds a defense-in-depth safety backstop at the remaining
+> > dialog-cancellation callouts in WebContentsImpl and at BuildMenu() in
+> > ChromeWebContentsViewDelegateViewsMac, along with death-test coverage
+> > for the Aura ShowMenu() guard landed in https://crrev.com/c/8933748.
+> > Using the existing fatal prevent_destruction_ CHECK rather than
+> > NotFatalUntil ensures that if an unhandled or newly introduced code path
+> > synchronously destroys the WebContents here, we fail closed with an
+> > actionable crash report instead of allowing a UAF. Each guard is gated
+> > behind a separate default-enabled killswitch
+> > (kPreventWebContentsDestructionDuringDialogCancel and
+> > kPreventWebContentsDestructionDuringMacBuildMenu) so each path can be
+> > disabled independently if unexpected crash spikes show up.
+> >
+> > If crash reports appear with this signature, the offending re-entrant
+> > teardown or trigger should be deferred to a posted task rather than
+> > working around it with caller-side WeakPtr checks.
+> >
+> > Bug: 591244131, 591079665, 591883273
+>
+> Bug: 591244131, 591079665, 591883273
+> Change-Id: I36bb3f6286d5bd6677f69e3506a65408673d15df
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8955428
+> Commit-Queue: Liam Brady <lbrady@google.com>
+> Reviewed-by: Alex Moshchuk <alexmos@chromium.org>
+> Owners-Override: Liam Brady <lbrady@google.com>
+> Cr-Commit-Position: refs/heads/main@{#1769216}
+
+(cherry picked from commit fb832d5a090e4307aac549755fa9f870733fadab)
+
+Bug: 591244131,591079665,591883273,596244393,595017845
+Fixed: 597118356
+Change-Id: I36bb3f6286d5bd6677f69e3506a65408673d15df
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8991209
+Reviewed-by: Gabriel Charette <gab@chromium.org>
+Owners-Override: Gabriel Charette <gab@chromium.org>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: Gabriel Charette <gab@chromium.org>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8195@{#1714}
+Cr-Branched-From: 94a14563e62852609a2d09e2b000dd859ae39996-refs/heads/main@{#1758256}
+
+diff --git a/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm b/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm
+index afd469eb01d47559167774b4bae4b650347736b0..34564f73f6d3857675390b4dc3da4b2a2463e801 100644
+--- a/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm
++++ b/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm
+@@ -7,6 +7,7 @@
+ #include <memory>
+ #include <optional>
+ 
++#include "base/feature_list.h"
+ #import "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+@@ -26,6 +27,7 @@
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/user_browser_context.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_guard.h"
+ #include "content/public/common/drop_data.h"
+ #include "third_party/blink/public/common/context_menu_data/edit_flags.h"
+ #include "ui/base/base_window.h"
+@@ -33,6 +35,15 @@
+ #include "ui/base/data_transfer_policy/data_transfer_endpoint.h"
+ #include "ui/views/widget/widget.h"
+ 
++namespace {
++
++// Killswitch for forbidding synchronous WebContents destruction while building
++// a context menu on macOS.
++BASE_FEATURE(kPreventWebContentsDestructionDuringMacBuildMenu,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
++}  // namespace
++
+ ChromeWebContentsViewDelegateViewsMac::ChromeWebContentsViewDelegateViewsMac(
+     content::WebContents* web_contents)
+     : ContextMenuDelegate(web_contents),
+@@ -196,6 +207,11 @@
+ ChromeWebContentsViewDelegateViewsMac::BuildMenu(
+     content::RenderFrameHost& render_frame_host,
+     const content::ContextMenuParams& params) {
++  std::optional<content::WebContentsGuard> guard;
++  if (base::FeatureList::IsEnabled(
++          kPreventWebContentsDestructionDuringMacBuildMenu)) {
++    guard.emplace(*web_contents_);
++  }
+   std::unique_ptr<RenderViewContextMenuMac> menu;
+   if (remote_cocoa::IsWindowRemote(GetNativeWindow())) {
+     menu = std::make_unique<RenderViewContextMenuMacRemoteCocoa>(
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index 3cddba047925ff283f4f467f95257394540016ef..17bc579521f1a5483706432c914f8b07c8b75338 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -289,6 +289,11 @@ namespace content {
+ 
+ namespace {
+ 
++// Killswitch for forbidding synchronous WebContents destruction while canceling
++// dialogs.
++BASE_FEATURE(kPreventWebContentsDestructionDuringDialogCancel,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // These values are persisted to logs. Entries should not be renumbered and
+ // numeric values should never be reused.
+ //
+@@ -2204,6 +2209,13 @@ RenderViewHostImpl* WebContentsImpl::GetRenderViewHost() {
+ void WebContentsImpl::CancelActiveAndPendingDialogs() {
+   OPTIONAL_TRACE_EVENT0("content",
+                         "WebContentsImpl::CancelActiveAndPendingDialogs");
++  // Callers keep using `this` after canceling dialogs (including guest
++  // dialogs), so `this` must not be destroyed synchronously here.
++  std::optional<base::AutoReset<bool>> scope;
++  if (base::FeatureList::IsEnabled(
++          kPreventWebContentsDestructionDuringDialogCancel)) {
++    scope.emplace(&prevent_destruction_, true);
++  }
+   CancelDialogManagerDialogs(/*reset_state=*/false);
+   if (browser_plugin_embedder_) {
+     browser_plugin_embedder_->CancelGuestDialogs();
+@@ -11726,6 +11738,15 @@ void WebContentsImpl::CancelDialogManagerDialogs(bool reset_state) {
+   if (!delegate_) {
+     return;
+   }
++  // Callers (e.g. RenderFrameHostManager::CommitPending(),
++  // DidNavigateAnyFramePostCommit(), RenderViewTerminated()) keep using `this`
++  // and its FrameTree after canceling dialogs, so `this` must not be destroyed
++  // synchronously while calling out to the dialog manager.
++  std::optional<base::AutoReset<bool>> scope;
++  if (base::FeatureList::IsEnabled(
++          kPreventWebContentsDestructionDuringDialogCancel)) {
++    scope.emplace(&prevent_destruction_, true);
++  }
+   JavaScriptDialogManager* dialog_manager =
+       delegate_->GetJavaScriptDialogManager(this);
+   if (!dialog_manager) {
+diff --git a/content/browser/web_contents/web_contents_impl_unittest.cc b/content/browser/web_contents/web_contents_impl_unittest.cc
+index e1c9f0d469ec9acfd0ee8de02426497b15ff03e0..08c3998163637581ebe7115aca3ff2c3803c6932 100644
+--- a/content/browser/web_contents/web_contents_impl_unittest.cc
++++ b/content/browser/web_contents/web_contents_impl_unittest.cc
+@@ -10,7 +10,9 @@
+ #include "base/check.h"
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/functional/function_ref.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/run_loop.h"
+@@ -40,6 +42,7 @@
+ #include "content/common/content_navigation_policy.h"
+ #include "content/common/features.h"
+ #include "content/common/frame.mojom.h"
++#include "content/public/browser/browser_plugin_guest_manager.h"
+ #include "content/public/browser/child_process_security_policy.h"
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/context_menu_params.h"
+@@ -3274,6 +3277,10 @@ class TestJavaScriptDialogManager : public JavaScriptDialogManager,
+ 
+   size_t reset_count() { return reset_count_; }
+ 
++  void set_on_cancel_dialogs(base::RepeatingClosure callback) {
++    on_cancel_dialogs_ = std::move(callback);
++  }
++
+   // WebContentsDelegate
+ 
+   JavaScriptDialogManager* GetJavaScriptDialogManager(
+@@ -3308,10 +3315,41 @@ class TestJavaScriptDialogManager : public JavaScriptDialogManager,
+     if (reset_state) {
+       ++reset_count_;
+     }
++    if (on_cancel_dialogs_) {
++      on_cancel_dialogs_.Run();
++    }
+   }
+ 
+  private:
+   size_t reset_count_ = 0;
++  base::RepeatingClosure on_cancel_dialogs_;
++};
++
++class StubBrowserPluginGuestManager : public BrowserPluginGuestManager {
++ public:
++  explicit StubBrowserPluginGuestManager(WebContents* guest) : guest_(guest) {}
++
++  bool ForEachGuest(WebContents* owner_web_contents,
++                    base::FunctionRef<bool(WebContents*)> fn) override {
++    return fn(guest_);
++  }
++
++ private:
++  raw_ptr<WebContents> guest_;
++};
++
++class GuestManagerTestBrowserContext : public TestBrowserContext {
++ public:
++  void set_guest_manager(BrowserPluginGuestManager* guest_manager) {
++    guest_manager_ = guest_manager;
++  }
++
++  BrowserPluginGuestManager* GetGuestManager() override {
++    return guest_manager_;
++  }
++
++ private:
++  raw_ptr<BrowserPluginGuestManager> guest_manager_ = nullptr;
+ };
+ 
+ }  // namespace
+@@ -3345,6 +3383,70 @@ TEST_F(WebContentsImplTest, ResetJavaScriptDialogOnUserNavigate) {
+   contents()->SetDelegate(nullptr);
+ }
+ 
++TEST_F(WebContentsImplTest,
++       CancelActiveAndPendingDialogsPreventsWebContentsDestruction) {
++  TestJavaScriptDialogManager dialog_manager;
++  dialog_manager.set_on_cancel_dialogs(
++      base::BindLambdaForTesting([this] { DeleteContents(); }));
++  contents()->SetDelegate(&dialog_manager);
++  contents()->RunJavaScriptDialog(
++      main_test_rfh(), u"msg", u"", JAVASCRIPT_DIALOG_TYPE_ALERT,
++      /*disable_third_party_subframe_suppresion=*/false, base::DoNothing());
++
++  EXPECT_CHECK_DEATH_WITH(contents()->CancelActiveAndPendingDialogs(),
++                          "prevent_destruction_");
++
++  contents()->SetDelegate(nullptr);
++}
++
++TEST_F(WebContentsImplTest,
++       CancelGuestDialogsPreventsEmbedderWebContentsDestruction) {
++  GuestManagerTestBrowserContext guest_browser_context;
++  std::unique_ptr<TestWebContents> embedder =
++      TestWebContents::Create(&guest_browser_context, nullptr);
++  std::unique_ptr<TestWebContents> guest =
++      TestWebContents::Create(&guest_browser_context, nullptr);
++  StubBrowserPluginGuestManager guest_manager(guest.get());
++  guest_browser_context.set_guest_manager(&guest_manager);
++  embedder->CreateBrowserPluginEmbedderIfNecessary();
++
++  // Only the guest has a dialog so `embedder->CancelDialogManagerDialogs()`
++  // returns early and `CancelActiveAndPendingDialogs()`'s own guard is tested.
++  TestJavaScriptDialogManager guest_dialog_manager;
++  guest_dialog_manager.set_on_cancel_dialogs(
++      base::BindLambdaForTesting([&] { embedder.reset(); }));
++  guest->SetDelegate(&guest_dialog_manager);
++  guest->RunJavaScriptDialog(
++      guest->GetPrimaryMainFrame(), u"msg", u"", JAVASCRIPT_DIALOG_TYPE_ALERT,
++      /*disable_third_party_subframe_suppresion=*/false, base::DoNothing());
++
++  EXPECT_CHECK_DEATH_WITH(embedder->CancelActiveAndPendingDialogs(),
++                          "prevent_destruction_");
++
++  guest->SetDelegate(nullptr);
++  guest_browser_context.set_guest_manager(nullptr);
++}
++
++TEST_F(WebContentsImplTest,
++       CommitPendingCancelModalDialogsPreventsWebContentsDestruction) {
++  NavigationSimulator::NavigateAndCommitFromBrowser(contents(),
++                                                    GURL("http://a.test/"));
++
++  TestJavaScriptDialogManager dialog_manager;
++  dialog_manager.set_on_cancel_dialogs(
++      base::BindLambdaForTesting([this] { DeleteContents(); }));
++  contents()->SetDelegate(&dialog_manager);
++  contents()->RunJavaScriptDialog(
++      main_test_rfh(), u"msg", u"", JAVASCRIPT_DIALOG_TYPE_ALERT,
++      /*disable_third_party_subframe_suppresion=*/false, base::DoNothing());
++
++  EXPECT_CHECK_DEATH_WITH(NavigationSimulator::NavigateAndCommitFromBrowser(
++                              contents(), GURL("http://b.test/")),
++                          "prevent_destruction_");
++
++  contents()->SetDelegate(nullptr);
++}
++
+ TEST_F(WebContentsImplTest, StartingSandboxFlags) {
+   WebContents::CreateParams params(browser_context());
+   network::mojom::WebSandboxFlags expected_flags =
+diff --git a/content/public/browser/javascript_dialog_manager.h b/content/public/browser/javascript_dialog_manager.h
+index 8be842ddefc4b480baa3808ee78eab35ea9fbd5e..17b621cc31807ce96809a29b871b03cf182209f1 100644
+--- a/content/public/browser/javascript_dialog_manager.h
++++ b/content/public/browser/javascript_dialog_manager.h
+@@ -50,6 +50,7 @@ class CONTENT_EXPORT JavaScriptDialogManager {
+ 
+   // Cancels all active and pending dialogs for the given WebContents. If
+   // |reset_state| is true, resets any saved state tied to |web_contents|.
++  // Implementations must not synchronously destroy `web_contents`.
+   virtual void CancelDialogs(WebContents* web_contents,
+                              bool reset_state) = 0;
+ 

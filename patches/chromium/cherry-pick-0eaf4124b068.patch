@@ -1,0 +1,1776 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mason Freed <masonf@chromium.org>
+Date: Thu, 10 Dec 2026 22:39:26 -0800
+Subject: Eagerly detach LayoutObjects on moveBefore() and slot moves [4b/4]
+
+See go/making-movebefore-safe for the design doc.
+
+ContainerNode::RemoveBetween() previously skipped DetachLayoutTree()
+during moveBefore(), and Node::ParentSlotChanged() deferred detach
+until RebuildLayoutTree(), leaving live LayoutObjects attached under
+the old layout parent. Because Node::FlatTreeParentChanged()
+unconditionally sets kForceReattachLayoutTree anyway, those
+LayoutObjects were never reused, while leaving them attached under old
+parents caused stale-box UAFs and SOP bypasses across display:contents
+wrappers, old-parent removals, <legend> moves into display locks, and
+skipped containers.
+
+Add DetachReason::kAtomicMove on top of the DetachReason enum, guarded
+behind the MoveBeforeEagerDetachLayoutTree kill switch (status:
+stable). Call DetachLayoutTree(DetachReason::kAtomicMove) eagerly in
+both ContainerNode::RemoveBetween() and Node::ParentSlotChanged(),
+followed by CHECK(!GetLayoutObject()).
+
+DetachReason::kAtomicMove destroys LayoutObjects immediately while
+preserving ComputedStyle, ElementAnimations, plugin views, form-control
+focus, capability element IntersectionObserver, DisplayLockContext
+state (also skipping ElementDisconnected()/ElementConnected() during
+atomic moves), pseudo-elements, hover/active state, and
+SavedLayerScrollOffset. HTMLFrameOwnerElement also defers the
+DidChangeFrameOwnerProperties(is_display_none=true) IPC across
+kAtomicMove detach (flushing on AttachLayoutTree() without a reattached
+view or on DetachReason::kRemove) so OOPIFs do not transiently detach
+and rebuild their layout tree across a visible moveBefore(). Unlike
+kReattach, kAtomicMove still runs StyleEngine::DetachedFromParent(),
+old-<fieldset> invalidation in HTMLLegendElement::DetachLayoutTree(),
+::first-letter detach before children, and ScrollMarkerPseudoElement
+scroller invalidation and group detachment. Promote fail-closed CHECKs
+in Element::RemovedFrom(), LayoutInline::AddChildAsBlockInInline(),
+Document::UpdateStyleAndLayoutTree(), and
+StyleEngine::UpdateStyleAndLayoutTreeForSizeContainer().
+
+Note on the Fixed bugs below: these are all either directly fixed by
+this change or converted from security bugs to correctness bugs, which
+I have decided to close. Most are likely very convoluted and hard to
+hit, so we will rely on crash bugs and other bug reports to suss out
+which ones need to get fixed in the future.
+
+Fixed: 591964934, 591964933, 591950876, 591958927, 591919021
+Fixed: 591919018, 591919008, 591923417, 591913144, 591887574
+Fixed: 591883292, 591887552, 591409499, 586638349, 586072415
+Fixed: 583473835, 582922945, 591960021, 591946349, 591927072
+Fixed: 591927065, 591919016, 591923416, 591883282, 591253716
+Fixed: 590503956, 590188326, 590200890, 590033069
+Bug: 589815789, 581885400, 592003422, 591946352, 591946344
+Bug: 591927064, 591927060, 591913156, 591919010, 591913154
+Bug: 591919004, 591960018, 591958933, 591950866, 591937790
+Bug: 591946348, 591937785, 591923434, 591923433, 591937783
+Bug: 591927056, 591919007, 591913143, 591887555, 591885428
+Bug: 591883275, 591012097, 590200902, 590200900, 590200893
+Change-Id: I270ec338afe298124f8d9a0d463b7ab4737d52c5
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896319
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Commit-Queue: Mason Freed <masonf@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1769505}
+
+Electron adaptation notes (46-x-y): Picked after prerequisites https://chromium-review.googlesource.com/c/chromium/src/+/8905921 (Replace DetachLayoutTree(bool) with DetachReason enum [4a/4]) and https://chromium-review.googlesource.com/c/chromium/src/+/8893396 ([DisplayLock] Skip disconnect/connect notifications during atomic moves). This branch predates https://chromium-review.googlesource.com/c/chromium/src/+/8896316 ([1/4]), which scoped the atomic-move state to the moving Node, so: (1) the per-node is_in_atomic_move_subtree checks in Element::InsertedInto()/RemovedFrom() (DisplayLockContext notification skip, SavedLayerScrollOffset reset, and the promoted HasPseudoElements CHECK) and the persisted_plugin_ CHECK in HTMLPlugInElement::RemovedFrom() use this branch's document-wide Document::StatePreservingAtomicMoveInProgress(), which is the state RemoveBetween() keys the kAtomicMove detach on here; (2) for the HTMLSlotElement::DetachLayoutTree() host check, the minimal moving-node tracking from [1/4] was added (Document::SetStatePreservingAtomicMove/ClearStatePreservingAtomicMove, Document::IsInAtomicMoveSubtree(), Node::IsInAtomicMoveSubtree(), set in Node::moveBefore), so host->IsInAtomicMoveSubtree() keeps its upstream meaning; the existing SetStatePreservingAtomicMoveType() setter is kept for callers on this branch. Test-only conflicts: html_canvas_element_test.cc kept this branch's version (upstream test uses APIs renamed later); slot_assignment_test.cc and html_frame_owner_test.cc add-only context conflicts kept upstream additions.
+
+diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
+index 69ec7f8195fcbfabaa4ffdfd5cbe42dd484a1cdc..9981a121afa03666fcb7d79db3010a1cbd58ad04 100644
+--- a/third_party/blink/renderer/core/css/style_engine.cc
++++ b/third_party/blink/renderer/core/css/style_engine.cc
+@@ -4011,7 +4011,7 @@ void StyleEngine::UpdateStyleAndLayoutTreeForSizeContainer(
+     const LogicalSize& logical_size,
+     LogicalAxes contained_axes) {
+   DCHECK(!style_recalc_root_.GetRootNode());
+-  DCHECK(!container.NeedsStyleRecalc());
++  CHECK(!container.NeedsStyleRecalc());
+   DCHECK(!in_container_query_style_recalc_);
+ 
+   std::optional<base::AutoReset<bool>> cq_recalc(
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index 48ac6220d61691d146bec8581329892a96e18bba..ffd135e23971bc193849636e1fa28fbf9df8fd41 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -1139,6 +1139,10 @@ void ContainerNode::RemoveBetween(Node* previous_child,
+   if (InActiveDocument()) {
+     if (!GetDocument().StatePreservingAtomicMoveInProgress()) {
+       old_child.DetachLayoutTree();
++    } else if (RuntimeEnabledFeatures::
++                   MoveBeforeEagerDetachLayoutTreeEnabled()) {
++      old_child.DetachLayoutTree(DetachReason::kAtomicMove);
++      CHECK(!old_child.GetLayoutObject());
+     } else if (IsInShadowTree() &&
+                GetDocument().StatePreservingAtomicMoveBetweenTrees() &&
+                ContainingShadowRoot()->HasSlotAssignment()) {
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index 4b35389f8cdaae9af41960a7911e541ebce9986a..2cc26c3e6c9d40afe9ba068f0d55d38b2cef5255 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -2675,7 +2675,7 @@ static void AssertLayoutTreeUpdated(
+ #if EXPENSIVE_DCHECKS_ARE_ON()
+ void Document::AssertLayoutTreeUpdatedAfterLayout() {
+   AssertLayoutTreeUpdated(*this, /*allow_dirty_container_subtrees=*/false);
+-  DCHECK(!GetStyleEngine().SkippedContainerRecalc());
++  CHECK(!GetStyleEngine().SkippedContainerRecalc());
+ }
+ #endif
+ 
+@@ -2722,7 +2722,7 @@ void Document::UpdateStyleAndLayoutTree(LayoutUpgrade& upgrade) {
+   // layout to clear that flag again.
+   //
+   // [1] LayoutUpgrade::ShouldUpgrade
+-  DCHECK(!GetStyleEngine().SkippedContainerRecalc());
++  CHECK(!GetStyleEngine().SkippedContainerRecalc());
+ }
+ 
+ void Document::UpdateStyleAndLayoutTreeForThisDocument() {
+@@ -9805,6 +9805,7 @@ void Document::Trace(Visitor* visitor) const {
+   visitor->Trace(focused_element_change_observers_);
+   visitor->Trace(pending_link_header_preloads_);
+   visitor->Trace(elements_needing_shadow_tree_);
++  visitor->Trace(state_preserving_atomic_move_node_);
+ #if BUILDFLAG(IS_ANDROID)
+   visitor->Trace(payment_link_handler_);
+ #endif  // BUILDFLAG(IS_ANDROID)
+@@ -9818,6 +9819,22 @@ void Document::Trace(Visitor* visitor) const {
+   ContainerNode::Trace(visitor);
+ }
+ 
++bool Document::IsInAtomicMoveSubtreeSlow(const Node& node) const {
++  CHECK(state_preserving_atomic_move_node_);
++  // Walk shadow-including DOM ancestors (`ParentOrShadowHostNode`) rather than
++  // flat-tree ancestors: `moveBefore()` moves a shadow-including DOM subtree,
++  // whereas flat-tree traversal would wrongly include light-DOM children
++  // slotted into a moving `<slot>`, omit unslotted children of a moving shadow
++  // host, and could trigger forbidden slot assignment recalc.
++  for (const Node* curr = node.ParentOrShadowHostNode(); curr;
++       curr = curr->ParentOrShadowHostNode()) {
++    if (curr == state_preserving_atomic_move_node_) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ SlotAssignmentEngine& Document::GetSlotAssignmentEngine() {
+   if (!slot_assignment_engine_)
+     slot_assignment_engine_ = MakeGarbageCollected<SlotAssignmentEngine>();
+diff --git a/third_party/blink/renderer/core/dom/document.h b/third_party/blink/renderer/core/dom/document.h
+index 3769e11c59649d3a27ee819a360029671bfa46bc..90487cc7a14414fd28d3e3da445a23f477ce41fd 100644
+--- a/third_party/blink/renderer/core/dom/document.h
++++ b/third_party/blink/renderer/core/dom/document.h
+@@ -436,12 +436,30 @@ class CORE_EXPORT Document : public ContainerNode,
+   void SetStatePreservingAtomicMoveType(AtomicMoveType type) {
+     state_preserving_atomic_move_type_ = type;
+   }
++  void SetStatePreservingAtomicMove(Node& node, AtomicMoveType type) {
++    CHECK_NE(type, AtomicMoveType::kNone);
++    state_preserving_atomic_move_node_ = &node;
++    state_preserving_atomic_move_type_ = type;
++  }
++  void ClearStatePreservingAtomicMove() {
++    state_preserving_atomic_move_node_ = nullptr;
++    state_preserving_atomic_move_type_ = AtomicMoveType::kNone;
++  }
+   bool StatePreservingAtomicMoveInProgress() const {
+     return state_preserving_atomic_move_type_ != AtomicMoveType::kNone;
+   }
+   bool StatePreservingAtomicMoveBetweenTrees() const {
+     return state_preserving_atomic_move_type_ == AtomicMoveType::kBetweenTrees;
+   }
++  bool IsInAtomicMoveSubtree(const Node& node) const {
++    if (!state_preserving_atomic_move_node_) {
++      return false;
++    }
++    if (&node == state_preserving_atomic_move_node_) {
++      return true;
++    }
++    return IsInAtomicMoveSubtreeSlow(node);
++  }
+ 
+   // Focus Management.
+   Element* ActiveElement() const;
+@@ -3368,6 +3386,9 @@ class CORE_EXPORT Document : public ContainerNode,
+   // code in the Node insertion/removal path that's interested in NOT resetting
+   // certain state, when the insertion is triggered via the state-preserving
+   // atomic move API (so far, `Node#moveBefore()`).
++  bool IsInAtomicMoveSubtreeSlow(const Node& node) const;
++
++  Member<Node> state_preserving_atomic_move_node_;
+   AtomicMoveType state_preserving_atomic_move_type_ = AtomicMoveType::kNone;
+ 
+   // See VisitedLinkPassKey class description.
+@@ -3435,6 +3456,10 @@ inline bool Node::IsDocumentNode() const {
+   return this == GetDocument();
+ }
+ 
++inline bool Node::IsInAtomicMoveSubtree() const {
++  return GetDocument().IsInAtomicMoveSubtree(*this);
++}
++
+ Node* EventTargetNodeForDocument(Document*);
+ 
+ template <>
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 63ea64bd091b2ab5ce45e7bb75b86c488f712e34..25624e1585e271ee7d4f773e1ea74480693a5587 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -4827,7 +4827,10 @@ void Element::RemovedFrom(ContainerNode& insertion_point) {
+     local_frame_view->NotifyElementWithRememberedSizeDisconnected(this);
+   }
+ 
+-  SetSavedLayerScrollOffset(ScrollOffset());
++  if (!GetDocument().StatePreservingAtomicMoveInProgress() ||
++      !RuntimeEnabledFeatures::MoveBeforeEagerDetachLayoutTreeEnabled()) {
++    SetSavedLayerScrollOffset(ScrollOffset());
++  }
+ 
+   const AtomicString id_value = GetIdAttribute();
+   if (insertion_point.IsInTreeScope() && GetTreeScope() == document) {
+@@ -4905,8 +4908,8 @@ void Element::RemovedFrom(ContainerNode& insertion_point) {
+       }
+     }
+ 
+-    DCHECK(!data->HasPseudoElements() ||
+-           GetDocument().StatePreservingAtomicMoveInProgress());
++    CHECK(!data->HasPseudoElements() ||
++          GetDocument().StatePreservingAtomicMoveInProgress());
+   }
+ 
+   // Make sure the element's custom element registry is explicitly set
+@@ -5282,6 +5285,14 @@ void Element::DetachLayoutTree(DetachReason reason) {
+ 
+   ContainerQueryListController::InvalidateSelectorCacheFor(*this);
+   DetachColumnPseudoElements(reason);
++  if (reason == DetachReason::kAtomicMove && HasPseudoElements()) {
++    DCHECK(RuntimeEnabledFeatures::MoveBeforeEagerDetachLayoutTreeEnabled());
++    // Detach `::first-letter` before preceding pseudo-elements and DOM children
++    // so destroying the remaining `LayoutTextFragment` does not call
++    // `FirstLetterPseudoElement::ClearRemainingTextLayoutObject()` and mark the
++    // originating element's old ancestors style-dirty mid-move.
++    DetachPseudoElement(kPseudoIdFirstLetter, reason);
++  }
+   DetachPrecedingPseudoElements(reason);
+ 
+   auto* context = GetDisplayLockContext();
+diff --git a/third_party/blink/renderer/core/dom/node.cc b/third_party/blink/renderer/core/dom/node.cc
+index eb0bdd6e15781f5f465b141c6e5e45beca25bf4c..9220d060ea414fbf5f3304acb5df4bfe02cdbb4e 100644
+--- a/third_party/blink/renderer/core/dom/node.cc
++++ b/third_party/blink/renderer/core/dom/node.cc
+@@ -795,10 +795,10 @@ void Node::moveBefore(Node* new_child,
+   // impossible for nested `moveBefore()` calls to occur. Assert that no atomic
+   // move is already in progress.
+   DCHECK(!GetDocument().StatePreservingAtomicMoveInProgress());
+-  GetDocument().SetStatePreservingAtomicMoveType(
+-      GetTreeScope() == new_child->GetTreeScope()
+-          ? Document::AtomicMoveType::kSameTree
+-          : Document::AtomicMoveType::kBetweenTrees);
++  GetDocument().SetStatePreservingAtomicMove(
++      *new_child, GetTreeScope() == new_child->GetTreeScope()
++                      ? Document::AtomicMoveType::kSameTree
++                      : Document::AtomicMoveType::kBetweenTrees);
+ 
+   ContainerNode* old_parent = new_child->parentNode();
+   auto* moved_element = DynamicTo<Element>(new_child);
+@@ -810,8 +810,7 @@ void Node::moveBefore(Node* new_child,
+   }
+ 
+   insertBefore(new_child, ref_child, exception_state);
+-  GetDocument().SetStatePreservingAtomicMoveType(
+-      Document::AtomicMoveType::kNone);
++  GetDocument().ClearStatePreservingAtomicMove();
+ 
+   if (exception_state.HadException()) {
+     return;
+@@ -2036,6 +2035,8 @@ void Node::DetachLayoutTree(DetachReason reason,
+   DCHECK(reason != DetachReason::kReattach ||
+          GetDocument().GetStyleEngine().InRebuildLayoutTree() ||
+          GetDocument().GetStyleEngine().InScrollMarkersAttachment());
++  DCHECK(reason != DetachReason::kAtomicMove ||
++         RuntimeEnabledFeatures::MoveBeforeEagerDetachLayoutTreeEnabled());
+   DocumentLifecycle::DetachScope will_detach(GetDocument().Lifecycle());
+ 
+   if (auto* cache = GetDocument().ExistingAXObjectCache()) {
+@@ -4030,6 +4031,18 @@ void Node::ParentSlotChanged() {
+   }
+   DCHECK(IsSlotable());
+   DCHECK(IsShadowHost(parentNode()) || IsA<HTMLSlotElement>(parentNode()));
++  if (InActiveDocument() &&
++      (GetLayoutObject() ||
++       (IsElementNode() && To<Element>(this)->GetComputedStyle())) &&
++      RuntimeEnabledFeatures::MoveBeforeEagerDetachLayoutTreeEnabled()) {
++    // Slot reassignment moves this node to a new flat-tree parent while
++    // preserving ComputedStyle and element state (the same layout pattern as
++    // moveBefore()), so eagerly detach its old layout tree with kAtomicMove.
++    StyleEngine& engine = GetDocument().GetStyleEngine();
++    StyleEngine::DetachLayoutTreeScope detach_scope(engine);
++    DetachLayoutTree(DetachReason::kAtomicMove);
++    CHECK(!GetLayoutObject());
++  }
+   FlatTreeParentChanged();
+ }
+ 
+diff --git a/third_party/blink/renderer/core/dom/node.h b/third_party/blink/renderer/core/dom/node.h
+index e3f5cb4ab5c116a8b0a43680110e70f26438a817..41171f4e08a21c5334b56cde80f38f57fa346ddb 100644
+--- a/third_party/blink/renderer/core/dom/node.h
++++ b/third_party/blink/renderer/core/dom/node.h
+@@ -543,6 +543,7 @@ class CORE_EXPORT Node : public EventTarget {
+   }
+ 
+   bool IsDocumentNode() const;
++  bool IsInAtomicMoveSubtree() const;
+   bool IsTreeScope() const;
+   bool IsShadowRoot() const {
+     const bool result = parent_or_shadow_host_node_.Is<ShadowHostTag>();
+@@ -917,6 +918,12 @@ class CORE_EXPORT Node : public EventTarget {
+     // (including transitions to `display: none`). Preserves `ComputedStyle`
+     // and associated state.
+     kReattach,
++    // State-preserving flat-tree move (`moveBefore()` or
++    // `ParentSlotChanged()`). Destroys layout objects from the old parent
++    // (still calling `StyleEngine::DetachedFromParent()` and
++    // `HTMLLegendElement` old-fieldset invalidation), while preserving
++    // `ComputedStyle`, animations, scroll offset, and plugin/frame views.
++    kAtomicMove,
+   };
+ 
+   // Detaches the node from the layout tree, making it invisible in the rendered
+diff --git a/third_party/blink/renderer/core/dom/node_test.cc b/third_party/blink/renderer/core/dom/node_test.cc
+index 2c2eb7ec48965a612553e0cebf212f28455251b2..dc815919f084efc9e44cb003f546cf08b0a9b53b 100644
+--- a/third_party/blink/renderer/core/dom/node_test.cc
++++ b/third_party/blink/renderer/core/dom/node_test.cc
+@@ -763,20 +763,20 @@ TEST_F(NodeTest, moveBefore_ShadowDomInvalidationAndDetach) {
+   EXPECT_FALSE(item5->GetLayoutObject());
+ 
+   // 6. Moving into a <slot> whose assigned node was removed in the same task
+-  // preserves ComputedStyle and LayoutObject instead of detaching.
++  // preserves ComputedStyle while eagerly detaching its LayoutObject.
+   const ComputedStyle* old_item6_style = item6->GetComputedStyle();
+-  const LayoutObject* old_item6_layout = item6->GetLayoutObject();
+   slotted_span->remove();
+   active_slot->moveBefore(item6, nullptr, ASSERT_NO_EXCEPTION);
+   EXPECT_EQ(item6->GetComputedStyle(), old_item6_style);
+-  EXPECT_EQ(item6->GetLayoutObject(), old_item6_layout);
++  EXPECT_FALSE(item6->GetLayoutObject());
+   GetDocument().GetSlotAssignmentEngine().RecalcSlotAssignments();
+   EXPECT_EQ(item6->GetComputedStyle(), old_item6_style);
+-  EXPECT_EQ(item6->GetLayoutObject(), old_item6_layout);
++  EXPECT_FALSE(item6->GetLayoutObject());
+   EXPECT_TRUE(item6->NeedsStyleRecalc());
+   EXPECT_TRUE(active_slot->ChildNeedsStyleRecalc());
+ 
+   UpdateAllLifecyclePhasesForTest();
++  EXPECT_TRUE(item6->GetLayoutObject());
+ 
+   // 7. Moving a slotted child out of its shadow host, mutating style, and
+   // moving it back into the same shadow host (or moving between assigned and
+@@ -1161,28 +1161,27 @@ TEST_F(NodeTest, moveBefore_SlotAssignedNodesDetachAndPreserve) {
+   Element* assigned2 = GetElementById("assigned2");
+ 
+   // 1. Moving a <slot> (directly or via an ancestor) within the same shadow
+-  // tree does not detach its assigned nodes during removal.
++  // tree eagerly detaches LayoutObjects while preserving ComputedStyle.
+   const ComputedStyle* old_assigned1_style = assigned1->GetComputedStyle();
+-  const LayoutObject* old_assigned1_layout = assigned1->GetLayoutObject();
+   const ComputedStyle* old_slot1_style = slot1->GetComputedStyle();
+-  const LayoutObject* old_slot1_layout = slot1->GetLayoutObject();
+   ASSERT_TRUE(old_assigned1_style);
+-  ASSERT_TRUE(old_assigned1_layout);
++  ASSERT_TRUE(assigned1->GetLayoutObject());
+   ASSERT_TRUE(old_slot1_style);
+-  ASSERT_TRUE(old_slot1_layout);
++  ASSERT_TRUE(slot1->GetLayoutObject());
+ 
+   same_tree_dest->moveBefore(slot1, nullptr, ASSERT_NO_EXCEPTION);
+   EXPECT_EQ(assigned1->GetComputedStyle(), old_assigned1_style);
+-  EXPECT_EQ(assigned1->GetLayoutObject(), old_assigned1_layout);
++  EXPECT_FALSE(assigned1->GetLayoutObject());
+   EXPECT_EQ(slot1->GetComputedStyle(), old_slot1_style);
+-  EXPECT_EQ(slot1->GetLayoutObject(), old_slot1_layout);
++  EXPECT_FALSE(slot1->GetLayoutObject());
+ 
+   same_tree_src->moveBefore(same_tree_dest, nullptr, ASSERT_NO_EXCEPTION);
+   EXPECT_EQ(assigned1->GetComputedStyle(), old_assigned1_style);
+-  EXPECT_EQ(assigned1->GetLayoutObject(), old_assigned1_layout);
++  EXPECT_FALSE(assigned1->GetLayoutObject());
+ 
+   UpdateAllLifecyclePhasesForTest();
+   ASSERT_TRUE(assigned1->GetLayoutObject());
++  ASSERT_TRUE(slot1->GetLayoutObject());
+   ASSERT_TRUE(slot1->GetComputedStyle());
+ 
+   // 2. Moving a <slot> between trees synchronously detaches its assigned nodes
+@@ -1198,21 +1197,20 @@ TEST_F(NodeTest, moveBefore_SlotAssignedNodesDetachAndPreserve) {
+ 
+   // 3. Moving a subtree across trees synchronously detaches assigned nodes of
+   // descendant <slot>s in the same TreeScope (cleaning up StyleRecalcRoot if an
+-  // assigned node was dirty), without detaching assigned nodes of <slot>s in a
+-  // nested shadow host's TreeScope.
++  // assigned node was dirty), while preserving ComputedStyle on assigned nodes
++  // of <slot>s in a nested shadow host's TreeScope.
+   assigned2->SetInlineStyleProperty(CSSPropertyID::kColor, "red");
+   EXPECT_EQ(GetStyleRecalcRoot(), assigned2);
+   const ComputedStyle* old_nested_style = nested_assigned->GetComputedStyle();
+-  const LayoutObject* old_nested_layout = nested_assigned->GetLayoutObject();
+   ASSERT_TRUE(old_nested_style);
+-  ASSERT_TRUE(old_nested_layout);
++  ASSERT_TRUE(nested_assigned->GetLayoutObject());
+ 
+   move_to->moveBefore(subtree, nullptr, ASSERT_NO_EXCEPTION);
+   EXPECT_FALSE(assigned2->GetLayoutObject());
+   EXPECT_FALSE(assigned2->GetComputedStyle());
+   EXPECT_FALSE(assigned2->NeedsStyleRecalc());
+   EXPECT_EQ(nested_assigned->GetComputedStyle(), old_nested_style);
+-  EXPECT_EQ(nested_assigned->GetLayoutObject(), old_nested_layout);
++  EXPECT_FALSE(nested_assigned->GetLayoutObject());
+ 
+   UpdateAllLifecyclePhasesForTest();
+   EXPECT_TRUE(nested_assigned->GetLayoutObject());
+diff --git a/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc b/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc
+index 448e1627bd9c72eaf2d43c6ff020583b18dcb714..eb2c8ea066f631123432b6751a42366ad5a88239 100644
+--- a/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc
++++ b/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc
+@@ -278,6 +278,25 @@ void ScrollMarkerPseudoElement::SetActive(bool active) {
+   }
+ }
+ 
++void ScrollMarkerPseudoElement::DetachLayoutTree(DetachReason reason) {
++  if (reason == DetachReason::kAtomicMove) {
++    if (scroll_marker_group_) {
++      if (LayoutBox* group_box = scroll_marker_group_->GetLayoutBox()) {
++        if (LayoutObject* scroller_box =
++                group_box->ScrollerFromScrollMarkerGroup()) {
++          // Mark the scroller for layout before clearing `scroll_marker_group_`
++          // so it repopulates `::scroll-marker-group` even if the moved element
++          // is inside a `contain: strict` subtree.
++          scroller_box->SetNeedsLayoutAndFullPaintInvalidation(
++              layout_invalidation_reason::kScrollMarkersChanged);
++        }
++      }
++    }
++    SetScrollMarkerGroup(nullptr);
++  }
++  PseudoElement::DetachLayoutTree(reason);
++}
++
+ void ScrollMarkerPseudoElement::Dispose() {
+   SetScrollMarkerGroup(nullptr);
+   PseudoElement::Dispose();
+diff --git a/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.h b/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.h
+index eeeae5b4398cc0b1ee62d9fe9837d6fad7814597..3abf9839b4f6b385bc92b6a4aba7a82d3556885f 100644
+--- a/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.h
++++ b/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.h
+@@ -30,6 +30,7 @@ class ScrollMarkerPseudoElement : public PseudoElement {
+   }
+ 
+   void AttachLayoutTree(AttachContext&) final;
++  void DetachLayoutTree(DetachReason) final;
+   void Dispose() final;
+   void RemovedFrom(ContainerNode&) override;
+   void Trace(Visitor* v) const final;
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment_test.cc b/third_party/blink/renderer/core/dom/slot_assignment_test.cc
+index cbe3d7334ae2e7486c8a1b0685df82ea5735e23a..04e623ef32953b768d49810ade31b08902c7eb57 100644
+--- a/third_party/blink/renderer/core/dom/slot_assignment_test.cc
++++ b/third_party/blink/renderer/core/dom/slot_assignment_test.cc
+@@ -20,6 +20,8 @@
+ #include "third_party/blink/renderer/core/html/html_div_element.h"
+ #include "third_party/blink/renderer/core/html/html_slot_element.h"
+ #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
++#include "third_party/blink/renderer/platform/graphics/color.h"
++#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+ #include "third_party/blink/renderer/platform/testing/task_environment.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ 
+@@ -696,11 +698,13 @@ TEST_F(SlotAssignmentTest,
+ }
+ 
+ // Verifies that DetachAssignedNodesLayoutTree() checks layout-object parenting
+-// when `assigned_nodes_` is empty: a display:contents child with layout
+-// descendants under the detached slot is detached, while an unrelated
+-// unassigned child parented under a different slot is left intact.
++// when `assigned_nodes_` is empty (reachable when eager moveBefore() detach is
++// disabled): a display:contents child with layout descendants under the
++// detached slot is detached, while an unrelated unassigned child parented under
++// a different slot is left intact.
+ TEST_F(SlotAssignmentTest,
+        DetachAssignedNodesChecksParentingAndDisplayContents) {
++  ScopedMoveBeforeEagerDetachLayoutTreeForTest disable_eager_detach(false);
+   SetBody(R"HTML(
+     <div id="host">
+       <template shadowrootmode="open">
+@@ -742,6 +746,54 @@ TEST_F(SlotAssignmentTest,
+   GetDocument().View()->UpdateAllLifecyclePhasesForTest();
+ }
+ 
++// Verifies that with MoveBeforeEagerDetachLayoutTree enabled, moving a slot via
++// moveBefore() eagerly detaches only its own assigned nodes (including
++// display:contents descendants) without touching nodes assigned to sibling
++// slots.
++TEST_F(SlotAssignmentTest,
++       MoveBeforeSlotEagerlyDetachesAssignedNodesAndDisplayContents) {
++  ScopedMoveBeforeEagerDetachLayoutTreeForTest enable_eager_detach(true);
++  SetBody(R"HTML(
++    <div id="host">
++      <template shadowrootmode="open">
++        <slot id="s1" name="a" style="display:block"></slot>
++        <slot id="s2" name="b" style="display:block"></slot>
++      </template>
++      <div id="contents" slot="a" style="display:contents">
++        <span id="grandchild">hello</span>
++      </div>
++      <div id="other" slot="b">world</div>
++    </div>
++  )HTML");
++  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
++
++  Element* host = GetDocument().getElementById(AtomicString("host"));
++  Element* contents = GetDocument().getElementById(AtomicString("contents"));
++  Element* grandchild =
++      GetDocument().getElementById(AtomicString("grandchild"));
++  Element* other = GetDocument().getElementById(AtomicString("other"));
++  ShadowRoot* sr = host->OpenShadowRoot();
++  auto* s1 = To<HTMLSlotElement>(sr->getElementById(AtomicString("s1")));
++  auto* s2 = To<HTMLSlotElement>(sr->getElementById(AtomicString("s2")));
++  ASSERT_EQ(nullptr, contents->GetLayoutObject());
++  ASSERT_TRUE(contents->HasDisplayContentsStyle());
++  ASSERT_NE(nullptr, grandchild->GetLayoutObject());
++  ASSERT_NE(nullptr, other->GetLayoutObject());
++
++  // Moving s1 eagerly detaches `contents`'s layout descendants without touching
++  // `other` assigned to s2.
++  sr->moveBefore(s1, nullptr, ASSERT_NO_EXCEPTION);
++  EXPECT_EQ(nullptr, grandchild->GetLayoutObject());
++  EXPECT_NE(nullptr, other->GetLayoutObject());
++
++  // Moving s2 eagerly detaches `other`.
++  sr->moveBefore(s2, nullptr, ASSERT_NO_EXCEPTION);
++  EXPECT_EQ(nullptr, other->GetLayoutObject());
++
++  s1->remove();
++  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
++}
++
+ using SlotAssignmentDeathTest = SlotAssignmentTest;
+ 
+ // Verifies that SlotAssignmentRecalcForbiddenScope is global across documents,
+diff --git a/third_party/blink/renderer/core/html/fenced_frame/html_fenced_frame_element.cc b/third_party/blink/renderer/core/html/fenced_frame/html_fenced_frame_element.cc
+index 3264343b1b9cb3ca8b6d93f04b3f44b772a75eb7..fa2cc1f7f3aad69665aaff9c141fd193bbc11f61 100644
+--- a/third_party/blink/renderer/core/html/fenced_frame/html_fenced_frame_element.cc
++++ b/third_party/blink/renderer/core/html/fenced_frame/html_fenced_frame_element.cc
+@@ -348,8 +348,10 @@ void HTMLFencedFrameElement::CreateDelegateAndNavigate() {
+ 
+ void HTMLFencedFrameElement::AttachLayoutTree(AttachContext& context) {
+   HTMLFrameOwnerElement::AttachLayoutTree(context);
+-  if (frame_delegate_)
++  if (frame_delegate_) {
+     frame_delegate_->AttachLayoutTree();
++  }
++  FlushDeferredDisplayNoneNotification();
+ }
+ 
+ bool HTMLFencedFrameElement::LayoutObjectIsNeeded(
+diff --git a/third_party/blink/renderer/core/html/forms/html_legend_element.cc b/third_party/blink/renderer/core/html/forms/html_legend_element.cc
+index 7d1aacec0dc1f45fef88fb32fddec9f3fad3ff76..7178281883ead66660b051249046585a8be136d1 100644
+--- a/third_party/blink/renderer/core/html/forms/html_legend_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_legend_element.cc
+@@ -47,7 +47,8 @@ HTMLElement* HTMLLegendElement::formForBinding() const {
+ 
+ void HTMLLegendElement::DetachLayoutTree(DetachReason reason) {
+   LayoutObject* object = GetLayoutObject();
+-  if (reason == DetachReason::kRemove && object && object->IsRenderedLegend()) {
++  if (reason != DetachReason::kReattach && object &&
++      object->IsRenderedLegend()) {
+     object->Parent()->GetNode()->SetForceReattachLayoutTree();
+   }
+   HTMLElement::DetachLayoutTree(reason);
+diff --git a/third_party/blink/renderer/core/html/html_frame_element_base.cc b/third_party/blink/renderer/core/html/html_frame_element_base.cc
+index 5a885b4e2236aeec23b52ae30939b81f12e73af5..227efa300602c648ec3a2b6d2f0b6f77fce290e7 100644
+--- a/third_party/blink/renderer/core/html/html_frame_element_base.cc
++++ b/third_party/blink/renderer/core/html/html_frame_element_base.cc
+@@ -213,8 +213,11 @@ void HTMLFrameElementBase::DidNotifySubtreeInsertionsToDocument() {
+ void HTMLFrameElementBase::AttachLayoutTree(AttachContext& context) {
+   HTMLFrameOwnerElement::AttachLayoutTree(context);
+ 
+-  if (GetLayoutEmbeddedContent() && ContentFrame())
++  if (GetLayoutEmbeddedContent() && ContentFrame()) {
+     SetEmbeddedContentView(ContentFrame()->View());
++  } else {
++    FlushDeferredDisplayNoneNotification();
++  }
+ }
+ 
+ void HTMLFrameElementBase::SetLocation(const StringView& str) {
+diff --git a/third_party/blink/renderer/core/html/html_frame_owner_element.cc b/third_party/blink/renderer/core/html/html_frame_owner_element.cc
+index 18c57d6c69c51f5061a814549653338ebcaffa68..83804da007bd68f9c085343d1a0963b24d4840f6 100644
+--- a/third_party/blink/renderer/core/html/html_frame_owner_element.cc
++++ b/third_party/blink/renderer/core/html/html_frame_owner_element.cc
+@@ -259,6 +259,32 @@ void HTMLFrameOwnerElement::RemovedFrom(ContainerNode& insertion_point) {
+   HTMLElement::RemovedFrom(insertion_point);
+ }
+ 
++void HTMLFrameOwnerElement::DetachLayoutTree(DetachReason reason) {
++  if (reason == DetachReason::kAtomicMove) {
++    DCHECK(RuntimeEnabledFeatures::MoveBeforeEagerDetachLayoutTreeEnabled());
++    ClearEmbeddedContentViewForAtomicMove();
++  }
++  HTMLElement::DetachLayoutTree(reason);
++  if (reason == DetachReason::kRemove) {
++    FlushDeferredDisplayNoneNotification();
++  }
++}
++
++void HTMLFrameOwnerElement::ClearEmbeddedContentViewForAtomicMove() {
++  SetEmbeddedContentViewInternal(nullptr,
++                                 /*defer_display_none_notification=*/true);
++}
++
++void HTMLFrameOwnerElement::FlushDeferredDisplayNoneNotification() {
++  if (!has_deferred_display_none_notification_) {
++    return;
++  }
++  has_deferred_display_none_notification_ = false;
++  if (IsDisplayNone()) {
++    FrameOwnerPropertiesChanged();
++  }
++}
++
+ void HTMLFrameOwnerElement::SetContentFrame(Frame& frame) {
+   // Make sure we will not end up with two frames referencing the same owner
+   // element.
+@@ -318,6 +344,7 @@ void HTMLFrameOwnerElement::ClearContentFrame() {
+       *content_frame_, *this);
+ 
+   content_frame_ = nullptr;
++  has_deferred_display_none_notification_ = false;
+ 
+   for (ContainerNode* node = this; node; node = node->ParentOrShadowHostNode())
+     node->DecrementConnectedSubframeCount();
+@@ -504,7 +531,8 @@ void HTMLFrameOwnerElement::FrameOwnerPropertiesChanged() {
+   properties->margin_height = MarginHeight();
+   properties->allow_fullscreen = AllowFullscreen();
+   properties->allow_payment_request = AllowPaymentRequest();
+-  properties->is_display_none = IsDisplayNone();
++  properties->is_display_none =
++      IsDisplayNone() && !has_deferred_display_none_notification_;
+   properties->color_scheme = GetColorScheme();
+   properties->preferred_color_scheme = GetPreferredColorScheme();
+   properties->responsive_sizing = GetResponsiveSizing();
+@@ -579,6 +607,13 @@ Document* HTMLFrameOwnerElement::getSVGDocument() const {
+ 
+ void HTMLFrameOwnerElement::SetEmbeddedContentView(
+     EmbeddedContentView* embedded_content_view) {
++  SetEmbeddedContentViewInternal(embedded_content_view,
++                                 /*defer_display_none_notification=*/false);
++}
++
++void HTMLFrameOwnerElement::SetEmbeddedContentViewInternal(
++    EmbeddedContentView* embedded_content_view,
++    bool defer_display_none_notification) {
+   if (embedded_content_view == embedded_content_view_)
+     return;
+ 
+@@ -604,7 +639,17 @@ void HTMLFrameOwnerElement::SetEmbeddedContentView(
+     }
+   }
+ 
+-  FrameOwnerPropertiesChanged();
++  if (!embedded_content_view && defer_display_none_notification) {
++    // Defer the `is_display_none` IPC across an atomic move's eager detach so
++    // an OOPIF does not transiently detach and rebuild its layout tree before
++    // the outer frame reattaches this owner element on the next update.
++    has_deferred_display_none_notification_ = true;
++  } else {
++    if (embedded_content_view_) {
++      has_deferred_display_none_notification_ = false;
++    }
++    FrameOwnerPropertiesChanged();
++  }
+ 
+   GetDocument().GetRootScrollerController().DidUpdateIFrameFrameView(*this);
+ 
+diff --git a/third_party/blink/renderer/core/html/html_frame_owner_element.h b/third_party/blink/renderer/core/html/html_frame_owner_element.h
+index 320df835ba2ae11eb23bde083aacf08d0c167f8d..4883ac185a883778ec0e7dc261429dd2427f3c42 100644
+--- a/third_party/blink/renderer/core/html/html_frame_owner_element.h
++++ b/third_party/blink/renderer/core/html/html_frame_owner_element.h
+@@ -98,6 +98,7 @@ class CORE_EXPORT HTMLFrameOwnerElement : public HTMLElement,
+       ContainerNode& insertion_point) override;
+   void DidChangeIsInCanvasSubtree(CanvasSubtreePropagation) override;
+   void RemovedFrom(ContainerNode& insertion_point) override;
++  void DetachLayoutTree(DetachReason) override;
+   // Element overrides:
+   void DidRecalcStyle(const StyleRecalcChange) override;
+ 
+@@ -172,6 +173,13 @@ class CORE_EXPORT HTMLFrameOwnerElement : public HTMLElement,
+           UpdateBehavior::kStyleAndLayout) const override;
+   FocusgroupFlags NativeArrowKeyAxes() const final;
+   void FrameOwnerPropertiesChanged();
++  // Clears `embedded_content_view_` during an atomic move while deferring the
++  // `is_display_none` frame owner property notification until reattach.
++  void ClearEmbeddedContentViewForAtomicMove();
++  // Sends a deferred `is_display_none=true` notification if no view was
++  // reattached. Subclasses overriding `AttachLayoutTree()` must call this on
++  // paths that do not call `SetEmbeddedContentView()`.
++  void FlushDeferredDisplayNoneNotification();
+   virtual void DidChangeAttributes() {}
+ 
+   // Return the origin which is to be used for permissions policy container
+@@ -243,6 +251,14 @@ class CORE_EXPORT HTMLFrameOwnerElement : public HTMLElement,
+     return network::mojom::ReferrerPolicy::kDefault;
+   }
+ 
++  // Updates `embedded_content_view_` and notifies the browser of changed
++  // FrameOwnerProperties. When `defer_display_none_notification` is true and
++  // clearing the view during an atomic move's eager detach, defers the
++  // `is_display_none` notification until the next attach or full removal so an
++  // OOPIF does not transiently tear down its layout tree.
++  void SetEmbeddedContentViewInternal(EmbeddedContentView*,
++                                      bool defer_display_none_notification);
++
+   Member<Frame> content_frame_;
+   Member<EmbeddedContentView> embedded_content_view_;
+   FramePolicy frame_policy_;
+@@ -252,6 +268,7 @@ class CORE_EXPORT HTMLFrameOwnerElement : public HTMLElement,
+   std::optional<NaturalSizingInfo> last_natural_sizing_info_;
+   bool should_lazy_load_children_;
+   bool is_swapping_frames_{false};
++  bool has_deferred_display_none_notification_{false};
+   mojom::blink::FrameResponsiveSizing responsive_sizing_{
+       mojom::blink::FrameResponsiveSizing::kNone};
+   mojom::blink::PreferredColorScheme preferred_color_scheme_{
+diff --git a/third_party/blink/renderer/core/html/html_frame_owner_test.cc b/third_party/blink/renderer/core/html/html_frame_owner_test.cc
+index c8eb8c9699d4e52b1b894dcb69795bec4b88742e..26f6a6a3b5bdcf4de11d6e2278a1f8bcd98915ad 100644
+--- a/third_party/blink/renderer/core/html/html_frame_owner_test.cc
++++ b/third_party/blink/renderer/core/html/html_frame_owner_test.cc
+@@ -2,18 +2,29 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <memory>
+ #include <string_view>
+ 
++#include "base/memory/raw_ptr.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/renderer/core/dom/shadow_root.h"
++#include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
++#include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
+ #include "third_party/blink/renderer/core/html/html_body_element.h"
+ #include "third_party/blink/renderer/core/html/html_frame_owner_element.h"
+ #include "third_party/blink/renderer/core/html/html_iframe_element.h"
+ #include "third_party/blink/renderer/core/html/html_object_element.h"
++#include "third_party/blink/renderer/core/html_names.h"
++#include "third_party/blink/renderer/core/testing/fake_local_frame_host.h"
++#include "third_party/blink/renderer/core/testing/sim/sim_compositor.h"
+ #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
+ #include "third_party/blink/renderer/core/testing/sim/sim_test.h"
+ #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
++#include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
++#include "third_party/blink/renderer/platform/wtf/vector.h"
+ 
+ namespace blink {
+ 
+@@ -78,4 +89,355 @@ TEST_P(HTMLFrameOwnerTest, InsertWithContentFrameCrashes) {
+   }
+ }
+ 
++TEST_P(HTMLFrameOwnerTest, InsertIntoAuthorShadowRootAllowed) {
++  SimRequest main("https://example.com/", "text/html");
++  LoadURL("https://example.com/");
++  main.Complete("<!doctype html><div id='host'></div>");
++
++  ShadowRoot& author_shadow =
++      GetElementById("host")->AttachShadowRootForTesting(ShadowRootMode::kOpen);
++  Element* frame_owner = CreateFrameOwner();
++
++  author_shadow.AppendChild(frame_owner);
++  EXPECT_EQ(frame_owner->ContainingShadowRoot(), &author_shadow);
++}
++
++TEST_P(HTMLFrameOwnerTest, InsertIntoUserAgentShadowRootAllowedWithScope) {
++  ShadowRoot& ua_shadow = LoadHostWithUserAgentShadowRoot(
++      "<!doctype html><div id='host'></div><div id='dest'></div>");
++  Element* host = GetElementById("host");
++  Element* frame_owner = CreateFrameOwner();
++
++  {
++    HTMLFrameOwnerElement::AllowInUserAgentShadowTreeScope allow(GetDocument());
++    ua_shadow.AppendChild(frame_owner);
++  }
++  EXPECT_EQ(frame_owner->ContainingShadowRoot(), &ua_shadow);
++
++  // Moving the host within light DOM does not re-trigger the CHECK.
++  Element* dest = GetElementById("dest");
++  dest->AppendChild(host);
++  EXPECT_EQ(host->parentNode(), dest);
++  EXPECT_EQ(frame_owner->ContainingShadowRoot(), &ua_shadow);
++}
++
++TEST_P(HTMLFrameOwnerTest, InsertIntoUserAgentShadowRootAllowedWhenDisabled) {
++  ScopedForbidFrameOwnerInUserAgentShadowTreeForTest disabled(false);
++
++  ShadowRoot& ua_shadow = LoadHostWithUserAgentShadowRoot();
++  Element* frame_owner = CreateFrameOwner();
++
++  ua_shadow.AppendChild(frame_owner);
++  EXPECT_EQ(frame_owner->ContainingShadowRoot(), &ua_shadow);
++}
++
++TEST_P(HTMLFrameOwnerTest, InsertIntoUserAgentShadowRootCrashes) {
++  ShadowRoot& ua_shadow = LoadHostWithUserAgentShadowRoot();
++  Element* frame_owner = CreateFrameOwner();
++
++  EXPECT_DEATH_IF_SUPPORTED(ua_shadow.AppendChild(frame_owner), "");
++}
++
++TEST_P(HTMLFrameOwnerTest,
++       InsertIntoUserAgentShadowRootCrashesWhenScopeIsForOtherDocument) {
++  ShadowRoot& ua_shadow = LoadHostWithUserAgentShadowRoot();
++  Element* frame_owner = CreateFrameOwner();
++  Document* other_document =
++      Document::CreateForTest(*GetDocument().GetExecutionContext());
++
++  HTMLFrameOwnerElement::AllowInUserAgentShadowTreeScope allow(*other_document);
++  EXPECT_DEATH_IF_SUPPORTED(ua_shadow.AppendChild(frame_owner), "");
++}
++
++TEST_P(HTMLFrameOwnerTest, InsertOrphanSubtreeIntoUserAgentShadowRootCrashes) {
++  ShadowRoot& ua_shadow = LoadHostWithUserAgentShadowRoot();
++  Element* wrapper = GetDocument().CreateRawElement(html_names::kDivTag);
++  wrapper->AppendChild(CreateFrameOwner());
++
++  EXPECT_DEATH_IF_SUPPORTED(ua_shadow.AppendChild(wrapper), "");
++}
++
++TEST_P(HTMLFrameOwnerTest,
++       InsertNestedAuthorShadowSubtreeIntoUserAgentShadowRootCrashes) {
++  ShadowRoot& ua_shadow = LoadHostWithUserAgentShadowRoot();
++
++  // Case 1: Orphan host with an author shadow root containing a frame owner
++  // inserted into a UA shadow tree.
++  Element* inner_host = GetDocument().CreateRawElement(html_names::kDivTag);
++  ShadowRoot& author_shadow =
++      inner_host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
++  author_shadow.AppendChild(CreateFrameOwner());
++  EXPECT_DEATH_IF_SUPPORTED(ua_shadow.AppendChild(inner_host), "");
++
++  // Case 2: Author shadow root already inside a UA shadow tree receives a
++  // frame owner afterwards.
++  Element* inner_host2 = GetDocument().CreateRawElement(html_names::kDivTag);
++  ShadowRoot& author_shadow2 =
++      inner_host2->AttachShadowRootForTesting(ShadowRootMode::kOpen);
++  ua_shadow.AppendChild(inner_host2);
++  EXPECT_DEATH_IF_SUPPORTED(author_shadow2.AppendChild(CreateFrameOwner()), "");
++}
++
++TEST_P(HTMLFrameOwnerTest, AllowScopeStillCrashesOnNestedShadowInsertions) {
++  ShadowRoot& ua_shadow = LoadHostWithUserAgentShadowRoot();
++
++  // Case 1: Nested author shadow root inside a UA shadow tree.
++  Element* author_host = GetDocument().CreateRawElement(html_names::kDivTag);
++  ShadowRoot& nested_author_shadow =
++      author_host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
++  ua_shadow.AppendChild(author_host);
++  {
++    HTMLFrameOwnerElement::AllowInUserAgentShadowTreeScope allow(GetDocument());
++    EXPECT_DEATH_IF_SUPPORTED(
++        nested_author_shadow.AppendChild(CreateFrameOwner()), "");
++  }
++
++  // Case 2: Orphan host with an author shadow root containing a frame owner
++  // inserted into a UA shadow tree while the scope is active.
++  Element* orphan_author_host =
++      GetDocument().CreateRawElement(html_names::kDivTag);
++  ShadowRoot& orphan_author_shadow =
++      orphan_author_host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
++  orphan_author_shadow.AppendChild(CreateFrameOwner());
++  {
++    HTMLFrameOwnerElement::AllowInUserAgentShadowTreeScope allow(GetDocument());
++    EXPECT_DEATH_IF_SUPPORTED(ua_shadow.AppendChild(orphan_author_host), "");
++  }
++
++  // Case 3: UA shadow root nested inside another UA shadow tree.
++  Element* inner_ua_host = GetDocument().CreateRawElement(html_names::kDivTag);
++  ShadowRoot& nested_ua_shadow = inner_ua_host->EnsureUserAgentShadowRoot();
++  ua_shadow.AppendChild(inner_ua_host);
++  {
++    HTMLFrameOwnerElement::AllowInUserAgentShadowTreeScope allow(GetDocument());
++    EXPECT_DEATH_IF_SUPPORTED(nested_ua_shadow.AppendChild(CreateFrameOwner()),
++                              "");
++  }
++}
++
++TEST_P(HTMLFrameOwnerTest, MoveBeforeIntoUserAgentShadowRootCrashes) {
++  SimRequest main("https://example.com/", "text/html");
++  SimRequest child("https://example.com/child.html", "text/html");
++  LoadURL("https://example.com/");
++  if (std::string_view(GetParam()) == "iframe") {
++    main.Complete(R"HTML(
++      <!doctype html>
++      <div id="host"></div>
++      <iframe id="el" src="child.html"></iframe>
++    )HTML");
++  } else if (std::string_view(GetParam()) == "embed") {
++    main.Complete(R"HTML(
++      <!doctype html>
++      <div id="host"></div>
++      <embed id="el" type="text/html" src="child.html">
++    )HTML");
++  } else {
++    main.Complete(R"HTML(
++      <!doctype html>
++      <div id="host"></div>
++      <object id="el" type="text/html" data="child.html"></object>
++    )HTML");
++  }
++  child.Complete("<!doctype html>child");
++  test::RunPendingTasks();
++
++  ShadowRoot& ua_shadow = GetElementById("host")->EnsureUserAgentShadowRoot();
++  Element* el = GetElementById("el");
++  ASSERT_TRUE(el);
++
++  DummyExceptionStateForTesting exception_state;
++  EXPECT_DEATH_IF_SUPPORTED(ua_shadow.moveBefore(el, nullptr, exception_state),
++                            "");
++}
++
++namespace {
++
++class FrameOwnerPropertiesLocalFrameHost : public FakeLocalFrameHost {
++ public:
++  void DidChangeFrameOwnerProperties(
++      const blink::FrameToken& child_frame_token,
++      mojom::blink::FrameOwnerPropertiesPtr properties) override {
++    display_none_updates_.push_back(properties->is_display_none);
++  }
++
++  const Vector<bool>& DisplayNoneUpdates() const {
++    return display_none_updates_;
++  }
++  void ClearUpdates() { display_none_updates_.clear(); }
++
++ private:
++  Vector<bool> display_none_updates_;
++};
++
++class FrameOwnerPropertiesWebFrameClient
++    : public frame_test_helpers::TestWebFrameClient {
++ public:
++  explicit FrameOwnerPropertiesWebFrameClient(
++      FrameOwnerPropertiesLocalFrameHost* host)
++      : host_(host) {}
++
++  void BindToFrame(WebNavigationControl* frame) override {
++    TestWebFrameClient::BindToFrame(frame);
++    host_->Init(GetRemoteNavigationAssociatedInterfaces());
++  }
++
++ private:
++  raw_ptr<FrameOwnerPropertiesLocalFrameHost> host_;
++};
++
++class HTMLFrameOwnerMoveBeforeTest : public SimTest {
++ protected:
++  std::unique_ptr<frame_test_helpers::TestWebFrameClient>
++  CreateWebFrameClientForMainFrame() override {
++    return std::make_unique<FrameOwnerPropertiesWebFrameClient>(&frame_host_);
++  }
++
++  void LoadMainDocument(const String& main_html) {
++    SimRequest main("https://example.com/", "text/html");
++    LoadURL("https://example.com/");
++    main.Complete(main_html);
++    Compositor().BeginFrame();
++    test::RunPendingTasks();
++    if (Compositor().NeedsBeginFrame()) {
++      Compositor().BeginFrame();
++    }
++  }
++
++  void FlushAndResetHost() {
++    MainFrame().GetFrame()->FlushLocalFrameHostForTesting();
++    frame_host_.ClearUpdates();
++  }
++
++  const Vector<bool>& FlushAndGetDisplayNoneUpdates() {
++    MainFrame().GetFrame()->FlushLocalFrameHostForTesting();
++    return frame_host_.DisplayNoneUpdates();
++  }
++
++ private:
++  FrameOwnerPropertiesLocalFrameHost frame_host_;
++};
++
++}  // namespace
++
++TEST_F(HTMLFrameOwnerMoveBeforeTest,
++       MoveBeforeVisibleDoesNotSendTransientDisplayNone) {
++  LoadMainDocument(R"HTML(
++    <!doctype html>
++    <div id="src"><iframe id="f" src="about:blank"></iframe></div>
++    <div id="dst"></div>
++    <div id="hidden" style="display: none"></div>
++    <div id="locked" style="content-visibility: hidden"></div>
++  )HTML");
++
++  auto* dst = GetElementById("dst");
++  auto* hidden = GetElementById("hidden");
++  auto* locked = GetElementById("locked");
++  auto* iframe = To<HTMLIFrameElement>(GetElementById("f"));
++  ASSERT_TRUE(iframe && iframe->ContentFrame());
++  ASSERT_FALSE(iframe->IsDisplayNone());
++
++  // 1. Moving to a visible destination must not send a transient
++  // is_display_none=true IPC before the next frame rebuilds the layout tree.
++  FlushAndResetHost();
++  dst->moveBefore(iframe, nullptr, ASSERT_NO_EXCEPTION);
++  EXPECT_FALSE(FlushAndGetDisplayNoneUpdates().Contains(true));
++
++  Compositor().BeginFrame();
++  EXPECT_FALSE(FlushAndGetDisplayNoneUpdates().Contains(true));
++  EXPECT_FALSE(iframe->IsDisplayNone());
++
++  // 2. Moving into a display:none container must send is_display_none=true.
++  FlushAndResetHost();
++  hidden->moveBefore(iframe, nullptr, ASSERT_NO_EXCEPTION);
++  EXPECT_TRUE(FlushAndGetDisplayNoneUpdates().Contains(true));
++  EXPECT_TRUE(iframe->IsDisplayNone());
++
++  // Move back to visible and verify is_display_none=false is sent.
++  FlushAndResetHost();
++  dst->moveBefore(iframe, nullptr, ASSERT_NO_EXCEPTION);
++  Compositor().BeginFrame();
++  EXPECT_TRUE(FlushAndGetDisplayNoneUpdates().Contains(false));
++  EXPECT_FALSE(iframe->IsDisplayNone());
++
++  // 3. Moving to a visible container and setting display:none in the same turn
++  // must send is_display_none=true once style/layout updates.
++  FlushAndResetHost();
++  dst->moveBefore(iframe, nullptr, ASSERT_NO_EXCEPTION);
++  iframe->setAttribute(html_names::kStyleAttr, AtomicString("display: none"));
++  Compositor().BeginFrame();
++  EXPECT_TRUE(FlushAndGetDisplayNoneUpdates().Contains(true));
++  EXPECT_TRUE(iframe->IsDisplayNone());
++
++  // Restore visible.
++  iframe->removeAttribute(html_names::kStyleAttr);
++  Compositor().BeginFrame();
++  ASSERT_FALSE(iframe->IsDisplayNone());
++
++  // 4. Moving into a content-visibility:hidden container must send
++  // is_display_none=true once style/layout skips the locked subtree.
++  FlushAndResetHost();
++  locked->moveBefore(iframe, nullptr, ASSERT_NO_EXCEPTION);
++  Compositor().BeginFrame();
++  EXPECT_TRUE(FlushAndGetDisplayNoneUpdates().Contains(true));
++  EXPECT_TRUE(iframe->IsDisplayNone());
++}
++
++TEST_F(HTMLFrameOwnerMoveBeforeTest,
++       MoveBeforeWithEagerDetachKillSwitchDisabled) {
++  ScopedMoveBeforeEagerDetachLayoutTreeForTest disable_eager_detach(false);
++
++  LoadMainDocument(R"HTML(
++    <!doctype html>
++    <div id="src"><iframe id="f" src="about:blank"></iframe></div>
++    <div id="dst"></div>
++  )HTML");
++
++  auto* dst = GetElementById("dst");
++  auto* iframe = To<HTMLIFrameElement>(GetElementById("f"));
++  ASSERT_TRUE(iframe && iframe->ContentFrame());
++  ASSERT_TRUE(iframe->GetLayoutObject());
++
++  // With the kill switch disabled, `moveBefore()` defers detaching the
++  // `LayoutObject` until the next lifecycle update.
++  FlushAndResetHost();
++  dst->moveBefore(iframe, nullptr, ASSERT_NO_EXCEPTION);
++  EXPECT_TRUE(iframe->GetLayoutObject());
++  EXPECT_FALSE(FlushAndGetDisplayNoneUpdates().Contains(true));
++
++  Compositor().BeginFrame();
++  EXPECT_TRUE(iframe->GetLayoutObject());
++  EXPECT_FALSE(iframe->IsDisplayNone());
++}
++
++TEST_F(HTMLFrameOwnerMoveBeforeTest,
++       MoveBeforeObjectDisposeViewFlushesDeferredDisplayNone) {
++  LoadMainDocument(R"HTML(
++    <!doctype html>
++    <div id="src">
++      <object id="obj" type="text/html" data="data:text/html,child"></object>
++    </div>
++    <div id="dst"></div>
++  )HTML");
++
++  auto* dst = GetElementById("dst");
++  auto* obj = To<HTMLObjectElement>(GetElementById("obj"));
++  ASSERT_TRUE(obj && obj->ContentFrame());
++  ASSERT_FALSE(obj->IsDisplayNone());
++
++  // Move `<object>` and change its `type` attribute to an image type in the
++  // same turn so `dispose_view_` is set before `AttachLayoutTree()` runs and
++  // the frame reuse branch is skipped. The deferred `is_display_none=true`
++  // notification must still flush cleanly at the end of `AttachLayoutTree()`.
++  FlushAndResetHost();
++  dst->moveBefore(obj, nullptr, ASSERT_NO_EXCEPTION);
++  obj->setAttribute(html_names::kTypeAttr, AtomicString("image/gif"));
++  obj->setAttribute(
++      html_names::kDataAttr,
++      AtomicString("data:image/gif;base64,"
++                   "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"));
++  Compositor().BeginFrame();
++  EXPECT_TRUE(FlushAndGetDisplayNoneUpdates().Contains(true));
++  EXPECT_TRUE(obj->IsDisplayNone());
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/html/html_plugin_element.cc b/third_party/blink/renderer/core/html/html_plugin_element.cc
+index 9ba94c62a8c90b531b45fc2f0ab6ebb296a60870..be617b8edc7acbcefcc1fc443a77317b6fbab3f2 100644
+--- a/third_party/blink/renderer/core/html/html_plugin_element.cc
++++ b/third_party/blink/renderer/core/html/html_plugin_element.cc
+@@ -219,6 +219,7 @@ void HTMLPlugInElement::AttachLayoutTree(AttachContext& context) {
+     if (persisted_plugin_) {
+       SetPersistedPlugin(nullptr);
+     }
++    FlushDeferredDisplayNoneNotification();
+     return;
+   }
+ 
+@@ -235,8 +236,9 @@ void HTMLPlugInElement::AttachLayoutTree(AttachContext& context) {
+     // having triggered a plugin reload, and that this layout object type change
+     // happens now "for free" for completely different reasons (e.g. CSS display
+     // type change).
+-    if (layout_object->IsLayoutEmbeddedContent())
++    if (layout_object->IsLayoutEmbeddedContent()) {
+       SetEmbeddedContentView(content_frame->View());
++    }
+   } else if (!IsImageType() && NeedsPluginUpdate() &&
+              GetLayoutEmbeddedObject() &&
+              !GetLayoutEmbeddedObject()->ShowsUnavailablePluginIndicator() &&
+@@ -261,6 +263,7 @@ void HTMLPlugInElement::AttachLayoutTree(AttachContext& context) {
+   if (layout_object->AffectsWhitespaceSiblings())
+     context.previous_in_flow = layout_object;
+ 
++  FlushDeferredDisplayNoneNotification();
+   dispose_view_ = false;
+ }
+ 
+@@ -287,8 +290,9 @@ Node::InsertionNotificationRequest HTMLPlugInElement::InsertedInto(
+ 
+ void HTMLPlugInElement::RemovedFrom(ContainerNode& insertion_point) {
+   // Plugins can persist only through reattachment during a lifecycle
+-  // update. This method shouldn't be called in that lifecycle phase.
+-  DCHECK(!persisted_plugin_);
++  // update or a state-preserving atomic move.
++  CHECK(!persisted_plugin_ ||
++        GetDocument().StatePreservingAtomicMoveInProgress());
+ 
+   HTMLFrameOwnerElement::RemovedFrom(insertion_point);
+ }
+@@ -304,7 +308,7 @@ network::ParsedPermissionsPolicy HTMLPlugInElement::ConstructContainerPolicy()
+ }
+ 
+ void HTMLPlugInElement::DetachLayoutTree(DetachReason reason) {
+-  const bool is_reattaching = reason == DetachReason::kReattach;
++  const bool is_preserving_state = reason != DetachReason::kRemove;
+   // Update the EmbeddedContentView the next time we attach (detaching destroys
+   // the plugin).
+   // FIXME: None of this "needsPluginUpdate" related code looks right.
+@@ -316,7 +320,7 @@ void HTMLPlugInElement::DetachLayoutTree(DetachReason reason) {
+     GetDocument().DecrementLoadEventDelayCount();
+   }
+ 
+-  bool keep_plugin = is_reattaching && !dispose_view_;
++  const bool keep_plugin = is_preserving_state && !dispose_view_;
+ 
+   // Only try to persist a plugin we actually own.
+   WebPluginContainerImpl* plugin = OwnedPlugin();
+@@ -332,15 +336,20 @@ void HTMLPlugInElement::DetachLayoutTree(DetachReason reason) {
+       SetPersistedPlugin(nullptr);
+ 
+     // Clear the plugin; will trigger disposal of it with Oilpan.
+-    if (!persisted_plugin_)
+-      SetEmbeddedContentView(nullptr);
++    if (!persisted_plugin_) {
++      if (reason == DetachReason::kAtomicMove) {
++        ClearEmbeddedContentViewForAtomicMove();
++      } else {
++        SetEmbeddedContentView(nullptr);
++      }
++    }
+   }
+ 
+   // We should attempt to use the same view afterwards, so that we don't lose
+-  // state. But only if we're reattaching. Otherwise we need to throw it away,
+-  // since there's no telling what's going to happen next, and it wouldn't be
+-  // safe to keep it.
+-  if (!is_reattaching) {
++  // state. But only if we're reattaching or atomically moving. Otherwise we
++  // need to throw it away, since there's no telling what's going to happen
++  // next, and it wouldn't be safe to keep it.
++  if (!is_preserving_state) {
+     SetDisposeView();
+   }
+ 
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.cc b/third_party/blink/renderer/core/html/html_slot_element.cc
+index 7362e14bde16107fc0b52965c99e729dc4f52495..1cfba6a900876ce7c0cf035cfc3399071e51d08a 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.cc
++++ b/third_party/blink/renderer/core/html/html_slot_element.cc
+@@ -519,7 +519,21 @@ void HTMLSlotElement::AttachLayoutTreeForSlotChildren(AttachContext& context) {
+ }
+ 
+ void HTMLSlotElement::DetachLayoutTree(DetachReason reason) {
+-  DetachAssignedNodesLayoutTree(reason);
++  DetachReason assigned_reason = reason;
++  if (reason == DetachReason::kAtomicMove &&
++      GetDocument().StatePreservingAtomicMoveBetweenTrees()) {
++    DCHECK(RuntimeEnabledFeatures::MoveBeforeEagerDetachLayoutTreeEnabled());
++    Element* host = OwnerShadowHost();
++    if (host && !host->IsInAtomicMoveSubtree()) {
++      // Moving a <slot> out of a shadow tree whose host is staying behind
++      // removes its assigned nodes from the flat tree, so detach them as a full
++      // removal rather than preserving state. Slots inside a moved nested
++      // shadow host move together with their assigned nodes, so preserve state
++      // with `kAtomicMove`.
++      assigned_reason = DetachReason::kRemove;
++    }
++  }
++  DetachAssignedNodesLayoutTree(assigned_reason);
+   HTMLElement::DetachLayoutTree(reason);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/layout/layout_inline.cc b/third_party/blink/renderer/core/layout/layout_inline.cc
+index dbe65a989718c24d1da27889d6b4f53b9b420adf..9411b3a7bda83280dae38453c284f868cb73da95 100644
+--- a/third_party/blink/renderer/core/layout/layout_inline.cc
++++ b/third_party/blink/renderer/core/layout/layout_inline.cc
+@@ -338,8 +338,9 @@ void LayoutInline::AddChildAsBlockInInline(LayoutObject* new_child,
+     // If |before_child| is not inline, it should have been added to the
+     // anonymous block.
+     anonymous_box = DynamicTo<LayoutBlockFlow>(before_child->Parent());
+-    DCHECK(anonymous_box);
+-    DCHECK(anonymous_box->IsBlockInInline());
++    CHECK(anonymous_box);
++    CHECK(anonymous_box->IsBlockInInline());
++    CHECK_EQ(anonymous_box->Parent(), this);
+     anonymous_box->AddChild(new_child, before_child);
+     return;
+   }
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 96008ec645aba683db5c9b0e571069323ac5a678..5347bc20974b8611b0da61214fa480a41649da40 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -4854,6 +4854,14 @@
+       name: "MonospaceGlyphCompaction",
+       status: "stable",
+     },
++    {
++      // Kill switch for eagerly detaching LayoutObjects during moveBefore()
++      // and slot moves via DetachReason::kAtomicMove.
++      // https://crbug.com/591887552
++      // Landed in M161, remove after M163.
++      name: "MoveBeforeEagerDetachLayoutTree",
++      status: "stable",
++    },
+     // Move the selection to the last position in the list item. See
+     // https://crbug.com/331841851
+     {
+diff --git a/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-display-contents-detach.html b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-display-contents-detach.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..3571eb3ebc971d569a912dc2813f793381eec0d3
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-display-contents-detach.html
+@@ -0,0 +1,38 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<link rel="author" href="mailto:masonf@chromium.org">
++<link rel="help" href="https://crbug.com/591887552">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<div id="oldParent">
++  <div id="contentsWrapper" style="display: contents;">
++    <div id="innerBox" style="width: 80px; height: 80px;"></div>
++  </div>
++</div>
++<div id="newParent">
++  <div id="floated" style="float: left; width: 40px; height: 40px;"></div>
++</div>
++
++<script>
++test(() => {
++  const oldParent = document.getElementById('oldParent');
++  const contentsWrapper = document.getElementById('contentsWrapper');
++  const innerBox = document.getElementById('innerBox');
++  const newParent = document.getElementById('newParent');
++  const floated = document.getElementById('floated');
++
++  assert_equals(innerBox.getBoundingClientRect().width, 80);
++  assert_equals(oldParent.getBoundingClientRect().height, 80);
++
++  // Move the display:contents wrapper behind a floated element that stops
++  // floating in the same layout update. Its child box must move cleanly into
++  // newParent without leaving stale layout in oldParent.
++  newParent.moveBefore(contentsWrapper, null);
++  floated.style.float = 'none';
++
++  assert_equals(oldParent.getBoundingClientRect().height, 0);
++  assert_equals(innerBox.getBoundingClientRect().width, 80);
++  assert_equals(newParent.getBoundingClientRect().height, 120);
++}, 'moveBefore() of display:contents element updates layout to match new parent');
++</script>
+diff --git a/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-display-lock-preserve.html b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-display-lock-preserve.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..4a8da8236712919e9f1ff92bc12df4905489b2c4
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-display-lock-preserve.html
+@@ -0,0 +1,48 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<link rel="author" href="mailto:masonf@chromium.org">
++<link rel="help" href="https://dom.spec.whatwg.org/#dom-parentnode-movebefore">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<div id="src">
++  <div id="locked" style="content-visibility: hidden;">
++    <div id="inner" style="width: 50px; height: 50px;">text</div>
++  </div>
++  <div id="autoLock" style="content-visibility: auto;">
++    <div id="autoInner" style="width: 50px; height: 50px;">auto</div>
++  </div>
++</div>
++<div id="dst"></div>
++
++<script>
++promise_test(async () => {
++  const locked = document.getElementById('locked');
++  const autoLock = document.getElementById('autoLock');
++  const dst = document.getElementById('dst');
++
++  // Wait for content-visibility: auto intersection observation to unlock it.
++  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
++
++  assert_equals(locked.getBoundingClientRect().height, 0,
++      'content-visibility: hidden should be locked before moveBefore');
++  assert_equals(autoLock.getBoundingClientRect().height, 50,
++      'on-screen content-visibility: auto should be unlocked before moveBefore');
++
++  // Moving content-visibility: hidden / auto elements via moveBefore() should
++  // preserve their rendering state until unlocked.
++  dst.moveBefore(locked, null);
++  dst.moveBefore(autoLock, null);
++
++  assert_equals(locked.parentNode, dst);
++  assert_equals(autoLock.parentNode, dst);
++  assert_equals(locked.getBoundingClientRect().height, 0,
++      'content-visibility: hidden should remain locked after moveBefore');
++  assert_equals(autoLock.getBoundingClientRect().height, 50,
++      'on-screen content-visibility: auto should remain unlocked after moveBefore');
++
++  locked.style.contentVisibility = 'visible';
++  assert_equals(locked.getBoundingClientRect().height, 50,
++      'unlocking content-visibility: hidden after moveBefore should lay out children');
++}, 'moveBefore() of content-visibility elements preserves display lock state cleanly');
++</script>
+diff --git a/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-first-letter-detach.html b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-first-letter-detach.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..dcdd27e40b2ffde34df5b96872d8d0979a2ba293
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-first-letter-detach.html
+@@ -0,0 +1,88 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<link rel="author" href="mailto:masonf@chromium.org">
++<link rel="help" href="https://dom.spec.whatwg.org/#dom-parentnode-movebefore">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<style>
++  .fl::first-letter {
++    font-size: 32px;
++    color: rgb(255, 0, 0);
++  }
++  .hidden {
++    display: none;
++  }
++</style>
++
++<div id="src"></div>
++<div id="dst"></div>
++<div id="hiddenDst" class="hidden"></div>
++
++<script>
++test(() => {
++  const src = document.getElementById('src');
++  const hiddenDst = document.getElementById('hiddenDst');
++  src.textContent = '';
++  hiddenDst.textContent = '';
++
++  const p = document.createElement('p');
++  p.className = 'fl';
++  p.textContent = 'Hello world';
++  src.appendChild(p);
++  p.getBoundingClientRect();
++
++  // Moving an element with ::first-letter into a display:none container should
++  // not leave stale layout or affect the old parent.
++  hiddenDst.moveBefore(p, null);
++
++  src.style.paddingLeft = '1px';
++  assert_equals(p.getBoundingClientRect().width, 0);
++  src.style.paddingLeft = '';
++}, 'moveBefore() of element with ::first-letter into display:none updates cleanly');
++
++test(() => {
++  const src = document.getElementById('src');
++  const dst = document.getElementById('dst');
++  src.textContent = '';
++  dst.textContent = '';
++
++  const p = document.createElement('p');
++  p.className = 'fl';
++  p.textContent = 'Hello world';
++  src.appendChild(p);
++  const initialHeight = p.getBoundingClientRect().height;
++  assert_greater_than(initialHeight, 0);
++
++  dst.moveBefore(p, null);
++
++  assert_equals(p.parentNode, dst);
++  assert_greater_than(p.getBoundingClientRect().height, 0);
++  assert_equals(getComputedStyle(p, '::first-letter').color, 'rgb(255, 0, 0)');
++}, 'moveBefore() of element with ::first-letter into visible container reattaches cleanly');
++
++test(() => {
++  const src = document.getElementById('src');
++  const dst = document.getElementById('dst');
++  src.textContent = '';
++  dst.textContent = '';
++
++  const p = document.createElement('p');
++  p.className = 'fl';
++  const span1 = document.createElement('span');
++  span1.textContent = 'First ';
++  const span2 = document.createElement('span');
++  span2.textContent = 'Second';
++  p.append(span1, span2);
++  src.appendChild(p);
++  p.getBoundingClientRect();
++
++  // Moving only the child span containing the first-letter text out of a
++  // ::first-letter parent should still update the parent's ::first-letter.
++  dst.moveBefore(span1, null);
++
++  assert_equals(span1.parentNode, dst);
++  assert_greater_than(p.getBoundingClientRect().width, 0);
++  assert_greater_than(span1.getBoundingClientRect().width, 0);
++}, 'moveBefore() of child text span out of ::first-letter container updates ::first-letter');
++</script>
+diff --git a/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-legend-into-content-visibility-hidden.html b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-legend-into-content-visibility-hidden.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..a515ff16acc7d65cf4d758e2fb6d59dac0b8ada9
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-legend-into-content-visibility-hidden.html
+@@ -0,0 +1,32 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<link rel="author" href="mailto:masonf@chromium.org">
++<link rel="help" href="https://crbug.com/591409499">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<fieldset id="fs">
++  <legend id="leg">Legend</legend>
++  <div id="child" style="color: rgb(0, 0, 0);">Content</div>
++</fieldset>
++<div id="locked" style="content-visibility: hidden;"></div>
++
++<script>
++test(() => {
++  const fs = document.getElementById('fs');
++  const leg = document.getElementById('leg');
++  const child = document.getElementById('child');
++  const locked = document.getElementById('locked');
++
++  fs.getBoundingClientRect();
++
++  // Move <legend> into a content-visibility: hidden container. Its layout tree
++  // must detach eagerly during DOM mutation (dirtying the old <fieldset> before
++  // style recalc rather than mid-recalc under the display lock).
++  locked.moveBefore(leg, null);
++  locked.getBoundingClientRect();
++
++  child.style.color = 'rgb(0, 128, 0)';
++  assert_equals(getComputedStyle(child).color, 'rgb(0, 128, 0)');
++}, 'moveBefore() of <legend> into content-visibility: hidden keeps old <fieldset> style updates working');
++</script>
+diff --git a/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-old-parent-removed-recalc.html b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-old-parent-removed-recalc.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..b89497ce589e80e568965cade9fcca53c256582c
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-old-parent-removed-recalc.html
+@@ -0,0 +1,43 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<link rel="author" href="mailto:masonf@chromium.org">
++<link rel="help" href="https://crbug.com/591887575">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<div id="target" style="width: 100px;"></div>
++<div id="oldParent">
++  <div id="moved">
++    <span id="sib1">a</span>
++    <span id="sib2">b</span>
++    <span id="sib3">c</span>
++  </div>
++</div>
++
++<script>
++test(() => {
++  const target = document.getElementById('target');
++  const oldParent = document.getElementById('oldParent');
++  const moved = document.getElementById('moved');
++  const sib1 = document.getElementById('sib1');
++  const sib2 = document.getElementById('sib2');
++  const sib3 = document.getElementById('sib3');
++
++  target.getBoundingClientRect();
++
++  // Dirty `target`, move `moved` into it, remove `oldParent` before any layout
++  // update, then mutate `target` style. Removing `oldParent` must not destroy
++  // leftover boxes belonging to `moved` or corrupt style dirty bits.
++  target.style.color = 'green';
++  target.moveBefore(moved, null);
++  sib1.remove();
++  sib2.style.color = 'blue';
++  oldParent.remove();
++  sib3.style.color = 'red';
++  target.style.width = '50px';
++
++  assert_equals(getComputedStyle(target).width, '50px');
++  assert_equals(getComputedStyle(sib2).color, 'rgb(0, 0, 255)');
++  assert_equals(getComputedStyle(sib3).color, 'rgb(255, 0, 0)');
++}, 'Removing old parent immediately after moveBefore() preserves style recalc invariants');
++</script>
+diff --git a/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-parent-slot-changed-detach.html b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-parent-slot-changed-detach.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..059992401cacaab4fd49734172c7760e035f4d6a
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-parent-slot-changed-detach.html
+@@ -0,0 +1,93 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<link rel="author" href="mailto:masonf@chromium.org">
++<link rel="help" href="https://crbug.com/591887552">
++<link rel="help" href="https://crbug.com/591409499">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<div id="host1"></div>
++<div id="host2"></div>
++<div id="host3"></div>
++
++<script>
++test(() => {
++  const host = document.getElementById('host1');
++  const shadow = host.attachShadow({mode: 'open'});
++  shadow.innerHTML = `
++    <div id="s1Wrap"><slot name="s1"></slot></div>
++    <div id="s2Wrap"><span id="inlineWrap"><span id="fl" style="float: left;">F</span><slot name="s2"></slot></span></div>
++  `;
++
++  const contents = document.createElement('div');
++  contents.slot = 's1';
++  contents.style.display = 'contents';
++  const child = document.createElement('div');
++  child.style.width = '50px';
++  child.style.height = '50px';
++  contents.appendChild(child);
++  host.appendChild(contents);
++  child.getBoundingClientRect();
++
++  // Re-slotting a display:contents element behind a float that stops floating
++  // in the same update must eagerly detach its child's LayoutObject.
++  contents.slot = 's2';
++  shadow.getElementById('fl').style.float = 'none';
++  assert_equals(child.getBoundingClientRect().width, 50);
++}, 'ParentSlotChanged() eagerly detaches display:contents children');
++
++test(() => {
++  const host = document.getElementById('host2');
++  const shadow = host.attachShadow({mode: 'open'});
++  shadow.innerHTML = `
++    <fieldset id="fs">
++      <slot name="s1"></slot>
++      <div id="content">text</div>
++    </fieldset>
++    <div id="lockWrap"><slot name="s2"></slot></div>
++  `;
++
++  const legend = document.createElement('legend');
++  legend.slot = 's1';
++  legend.textContent = 'Title';
++  host.appendChild(legend);
++  legend.getBoundingClientRect();
++
++  // Re-slotting a <legend> out of a <fieldset> into a container that becomes
++  // content-visibility: hidden in the same frame must not leave the old
++  // fieldset style-dirty after recalc.
++  legend.slot = 's2';
++  shadow.getElementById('lockWrap').style.contentVisibility = 'hidden';
++  shadow.getElementById('fs').getBoundingClientRect();
++
++  const content = shadow.getElementById('content');
++  content.style.color = 'rgb(0, 128, 0)';
++  assert_equals(getComputedStyle(content).color, 'rgb(0, 128, 0)');
++}, 'ParentSlotChanged() of <legend> into content-visibility:hidden keeps old fieldset clean');
++
++test(() => {
++  const host = document.getElementById('host3');
++  const shadow = host.attachShadow({mode: 'open'});
++  shadow.innerHTML = `
++    <div id="box1"><slot name="s1"></slot></div>
++    <div id="box2"><slot name="s2"></slot></div>
++  `;
++
++  const scroller = document.createElement('div');
++  scroller.slot = 's1';
++  scroller.style.cssText = 'width: 100px; height: 100px; overflow: scroll;';
++  const tall = document.createElement('div');
++  tall.style.cssText = 'width: 400px; height: 400px;';
++  scroller.appendChild(tall);
++  host.appendChild(scroller);
++
++  scroller.scrollTop = 120;
++  scroller.scrollLeft = 60;
++  assert_equals(scroller.scrollTop, 120);
++  assert_equals(scroller.scrollLeft, 60);
++
++  scroller.slot = 's2';
++  assert_equals(scroller.scrollTop, 120);
++  assert_equals(scroller.scrollLeft, 60);
++}, 'ParentSlotChanged() preserves scroll offset on eager kAtomicMove detach');
++</script>
+diff --git a/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-scroll-marker.html b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-scroll-marker.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..02a0d94af2d6ffab2f646f125e73a5ff7b098066
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-scroll-marker.html
+@@ -0,0 +1,65 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<link rel="author" href="mailto:masonf@chromium.org">
++<link rel="help" href="https://dom.spec.whatwg.org/#dom-parentnode-movebefore">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<style>
++  #scroller {
++    overflow: auto;
++    width: 200px;
++    height: 100px;
++    scroll-marker-group: after;
++  }
++  #scroller::scroll-marker-group {
++    display: flex;
++    height: 20px;
++  }
++  .strict-box {
++    contain: strict;
++    width: 180px;
++    height: 120px;
++  }
++  .item {
++    width: 50px;
++    height: 50px;
++  }
++  .item::scroll-marker {
++    content: "";
++    display: block;
++    width: 10px;
++    height: 10px;
++  }
++</style>
++
++<div id="scroller">
++  <div id="box1" class="strict-box"><div id="item1" class="item">1</div></div>
++  <div id="box2" class="strict-box"><div id="item2" class="item">2</div></div>
++</div>
++
++<script>
++test(() => {
++  const scroller = document.getElementById('scroller');
++  const box1 = document.getElementById('box1');
++  const box2 = document.getElementById('box2');
++  const item1 = document.getElementById('item1');
++  const item2 = document.getElementById('item2');
++
++  // Force initial layout so ::scroll-marker pseudo-elements are populated.
++  scroller.offsetTop;
++
++  // Move an element with ::scroll-marker between contain:strict children of the
++  // scroller and verify layout completes cleanly without stale group pointers.
++  box2.moveBefore(item1, item2);
++  scroller.offsetTop;
++
++  assert_equals(item1.parentNode, box2);
++  assert_equals(item1.getBoundingClientRect().width, 50);
++
++  // Move out of the scroller completely and verify layout stays clean.
++  document.body.moveBefore(item1, null);
++  scroller.offsetTop;
++  assert_equals(item1.parentNode, document.body);
++}, 'moveBefore() on element with ::scroll-marker inside contain:strict updates scroller cleanly');
++</script>
+diff --git a/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-scroll-offset-preserve.html b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-scroll-offset-preserve.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..a8d6050765654b77016001023cb30088418214c6
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/nodes/moveBefore/moveBefore-scroll-offset-preserve.html
+@@ -0,0 +1,51 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<link rel="author" href="mailto:masonf@chromium.org">
++<link rel="help" href="https://dom.spec.whatwg.org/#dom-parentnode-movebefore">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<div id="src">
++  <div id="scroller" style="width: 100px; height: 100px; overflow: scroll;">
++    <div style="width: 400px; height: 400px;"></div>
++  </div>
++  <div id="wrapper">
++    <div id="nestedScroller" style="width: 100px; height: 100px; overflow: scroll;">
++      <div style="width: 400px; height: 400px;"></div>
++    </div>
++  </div>
++</div>
++<div id="dst"></div>
++
++<script>
++test(() => {
++  const scroller = document.getElementById('scroller');
++  const dst = document.getElementById('dst');
++
++  scroller.scrollTop = 120;
++  scroller.scrollLeft = 80;
++  assert_equals(scroller.scrollTop, 120);
++  assert_equals(scroller.scrollLeft, 80);
++
++  dst.moveBefore(scroller, null);
++
++  assert_equals(scroller.scrollTop, 120);
++  assert_equals(scroller.scrollLeft, 80);
++}, 'moveBefore() preserves scroll offset of moved scroller');
++
++test(() => {
++  const wrapper = document.getElementById('wrapper');
++  const nestedScroller = document.getElementById('nestedScroller');
++  const dst = document.getElementById('dst');
++
++  nestedScroller.scrollTop = 150;
++  nestedScroller.scrollLeft = 90;
++  assert_equals(nestedScroller.scrollTop, 150);
++  assert_equals(nestedScroller.scrollLeft, 90);
++
++  dst.moveBefore(wrapper, null);
++
++  assert_equals(nestedScroller.scrollTop, 150);
++  assert_equals(nestedScroller.scrollLeft, 90);
++}, 'moveBefore() preserves scroll offset of descendant scroller inside moved wrapper');
++</script>

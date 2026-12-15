@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mason Freed <masonf@chromium.org>
+Date: Wed, 2 Dec 2026 15:03:14 -0800
+Subject: Validate cached assigned slot in FlatTreeParentForChildDirty
+
+When a <slot> with assigned nodes is removed from a shadow tree and
+moved into another document (or out of its shadow host), its former
+assignees retain a stale cached assigned_slot_ pointer until the next
+slot assignment recalc. Node::FlatTreeParentForChildDirty() previously
+returned that cached slot without checking that it still belonged to
+the shadow host, allowing MarkAncestorsWithChildNeedsStyleRecalc() to
+walk into another document and install a foreign node as
+StyleRecalcRoot. The first document's style recalc could then traverse
+the other document without flushing its pending slot assignments,
+causing Element::UpdateColumnPseudoElements() to iterate a live
+ColumnPseudoElementsVector across a re-entrant recalc that freed the
+vector backing.
+
+Fix this by:
+
+1. Validating slot->OwnerShadowHost() == parentElement() in
+Node::FlatTreeParentForChildDirty() and
+Node::AssignedSlotWithoutRecalc().
+
+2. Using an index-based loop in Element::UpdateColumnPseudoElements()
+so clearing the vector during a re-entrant style recalc cannot read
+freed backing memory.
+
+Fixed: 586370038
+Change-Id: I6a4a66c85de422e6ab9f0e9eb21cd9b6d0fe200f
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8883098
+Commit-Queue: Joey Arhar <jarhar@chromium.org>
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Auto-Submit: Mason Freed <masonf@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1760820}
+
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index d521c87c15a64851066aa83c2fb76f569659b644..1018649a21b9dc2065768064287d6317972396dd 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -11394,7 +11394,8 @@ void Element::UpdateColumnPseudoElements(const StyleRecalcChange change,
+   if (!CanGeneratePseudoElement(kPseudoIdColumn)) {
+     return ClearColumnPseudoElements();
+   }
+-  for (ColumnPseudoElement* column : *columns) {
++  HeapVector<Member<ColumnPseudoElement>> columns_copy(*columns);
++  for (ColumnPseudoElement* column : columns_copy) {
+     if (change.ShouldUpdatePseudoElement(*column)) {
+       column->RecalcStyle(change, context);
+     }
+diff --git a/third_party/blink/renderer/core/dom/node.cc b/third_party/blink/renderer/core/dom/node.cc
+index 0cd50664d720fc0ac5acbc85fdd42b65ec41c2ec..c9ad255e034e33225d2318c06f30c82442fb59f4 100644
+--- a/third_party/blink/renderer/core/dom/node.cc
++++ b/third_party/blink/renderer/core/dom/node.cc
+@@ -1641,7 +1641,10 @@ Element* Node::FlatTreeParentForChildDirty() const {
+   }
+   if (IsChildOfShadowHost()) {
+     if (auto* data = GetFlatTreeNodeData()) {
+-      return data->AssignedSlot();
++      HTMLSlotElement* slot = data->AssignedSlot();
++      if (slot && slot->OwnerShadowHost() == parentElement()) {
++        return slot;
++      }
+     }
+     return nullptr;
+   }
+@@ -3837,7 +3840,10 @@ HTMLSlotElement* Node::AssignedSlotWithoutRecalc() const {
+   }
+ 
+   if (FlatTreeNodeData* data = GetFlatTreeNodeData()) {
+-    return data->AssignedSlot();
++    HTMLSlotElement* slot = data->AssignedSlot();
++    if (slot && slot->OwnerShadowHost() == parentElement()) {
++      return slot;
++    }
+   }
+ 
+   return nullptr;
+diff --git a/third_party/blink/web_tests/external/wpt/shadow-dom/slot-moved-across-documents-style-recalc.html b/third_party/blink/web_tests/external/wpt/shadow-dom/slot-moved-across-documents-style-recalc.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..3653c848861548364b86c8248b276ce9ab110c2e
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/shadow-dom/slot-moved-across-documents-style-recalc.html
+@@ -0,0 +1,144 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<link rel="author" href="mailto:masonf@chromium.org">
++<link rel="help" href="https://crbug.com/586370038">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<body>
++<script>
++'use strict';
++
++test((t) => {
++  const frameA = document.createElement('iframe');
++  const frameB = document.createElement('iframe');
++  document.body.append(frameA, frameB);
++  t.add_cleanup(() => {
++    frameA.remove();
++    frameB.remove();
++  });
++
++  const docA = frameA.contentDocument;
++  const docB = frameB.contentDocument;
++
++  docA.body.innerHTML = '<div id="hostA"><span id="itemA">itemA</span></div>';
++  const hostA = docA.getElementById('hostA');
++  const itemA = docA.getElementById('itemA');
++  const shadowA = hostA.attachShadow({mode: 'open'});
++  const movedSlot = docA.createElement('slot');
++  shadowA.appendChild(movedSlot);
++
++  docB.body.innerHTML = `
++    <style>
++      #multicolB {
++        columns: 2;
++        column-fill: auto;
++        height: 40px;
++        width: 100px;
++        overflow: hidden;
++        scroll-marker-group: after;
++      }
++      #multicolB::column::scroll-marker {
++        content: "";
++        display: inline-block;
++        width: 5px;
++        height: 5px;
++      }
++      @container missing-container (min-width: 1px) {
++        #multicolB::column::scroll-marker {
++          color: rgb(255, 0, 0);
++        }
++      }
++    </style>
++    <div id="hostB">
++      <div id="slottedB">
++        <div id="multicolB">a<br>b<br>c<br>d<br>e<br>f<br>g<br>h<br></div>
++      </div>
++    </div>
++  `;
++  const hostB = docB.getElementById('hostB');
++  const slottedB = docB.getElementById('slottedB');
++  const multicolB = docB.getElementById('multicolB');
++  hostB.attachShadow({mode: 'open'}).innerHTML = '<slot></slot>';
++
++  docA.body.offsetTop;
++  docB.body.offsetTop;
++
++  // Move the active slot from docA into docB, then force layout in docB.
++  docB.body.appendChild(movedSlot);
++  docB.body.offsetTop;
++
++  // Mark slot assignment dirty in docB and dirty multicolB's style.
++  slottedB.slot = 'unmatched';
++  multicolB.style.outlineColor = 'rgb(255, 0, 0)';
++
++  // Dirty the former assignee in docA and force style/layout in docA.
++  itemA.style.color = 'rgb(0, 0, 255)';
++  assert_greater_than_equal(docA.body.offsetTop, 0);
++  assert_array_equals(movedSlot.assignedNodes(), []);
++  assert_equals(itemA.offsetHeight, 0);
++  assert_greater_than_equal(docB.body.offsetTop, 0);
++  assert_equals(slottedB.offsetHeight, 0);
++}, 'Moving an active slot to another document does not cross-wire style recalc roots');
++
++test((t) => {
++  const frameA = document.createElement('iframe');
++  const frameB = document.createElement('iframe');
++  document.body.append(frameA, frameB);
++  t.add_cleanup(() => {
++    frameA.remove();
++    frameB.remove();
++  });
++
++  const docA = frameA.contentDocument;
++  const docB = frameB.contentDocument;
++
++  docA.body.innerHTML =
++      '<div id="host"><span id="item" slot="named">sample</span></div>';
++  const host = docA.getElementById('host');
++  const item = docA.getElementById('item');
++  const shadow = host.attachShadow({mode: 'open'});
++  shadow.innerHTML =
++      '<slot id="first" name="named"></slot><slot id="second" name="named"></slot>';
++  const firstSlot = shadow.getElementById('first');
++  const secondSlot = shadow.getElementById('second');
++
++  docA.body.offsetTop;
++  assert_array_equals(firstSlot.assignedNodes(), [item]);
++
++  docB.body.appendChild(firstSlot);
++  docB.body.offsetTop;
++  item.style.color = 'rgb(0, 128, 0)';
++  docA.body.offsetTop;
++
++  assert_array_equals(secondSlot.assignedNodes(), [item]);
++  assert_equals(docA.defaultView.getComputedStyle(item).color, 'rgb(0, 128, 0)');
++}, 'Style updates still apply when a former assignee redistributes to a remaining slot');
++
++test((t) => {
++  const container = document.createElement('div');
++  container.innerHTML = `
++    <div id="unrelated">baseline</div>
++    <div id="hidden" style="display: none"></div>
++    <div id="host"><span id="slotted">text</span></div>
++  `;
++  document.body.appendChild(container);
++  t.add_cleanup(() => container.remove());
++
++  const unrelated = container.querySelector('#unrelated');
++  const hidden = container.querySelector('#hidden');
++  const host = container.querySelector('#host');
++  const slotted = container.querySelector('#slotted');
++  const shadow = host.attachShadow({mode: 'open'});
++  shadow.innerHTML = '<slot id="slot"></slot>';
++  const slot = shadow.querySelector('#slot');
++
++  document.body.offsetTop;
++  unrelated.style.color = 'rgb(128, 0, 128)';
++  hidden.appendChild(slot);
++  slotted.style.color = 'rgb(0, 128, 0)';
++
++  assert_equals(getComputedStyle(unrelated).color, 'rgb(128, 0, 128)');
++}, 'Mutating a former assignee after moving its slot to display:none in the same document preserves unrelated style updates');
++</script>
++</body>

@@ -1,0 +1,519 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Noam Rosenthal <nrosenthal@chromium.org>
+Date: Thu, 10 Dec 2026 12:53:53 -0800
+Subject: [M160] [Bindings] Reject non-runnable promise callbacks
+
+Original change's description:
+> [Bindings] Reject non-runnable promise callbacks
+>
+> When a promise-returning Web IDL callback cannot be invoked (for
+> example, when its relevant or incumbent realm belongs to a detached
+> frame), generated Invoke() previously threw an Error in the callback's
+> context and returned v8::Nothing with an uncaught exception pending on
+> the isolate. Callers either had to handle IsNothing() manually or risked
+> leaving the exception pending across synchronous navigations.
+>
+> Update generated Invoke() on promise-returning Web IDL callbacks to
+> accept a fallback ScriptState* and reject with an AbortError
+> DOMException in that realm when the callback is not runnable (or
+> SecurityError on cross-origin access), without leaving a pending
+> exception on the isolate. Simplify the callers in NavigateEvent,
+> DOMViewTransition, ModelContext, and SmartCardConnection accordingly,
+> and use InvokeAndReportException for NavigationApi restore callbacks.
+>
+> The new Navigation API WPTs are marked tentative while Web IDL behavior
+> for invoking callbacks from non-fully-active realms remains open in
+> https://github.com/whatwg/webidl/issues/993 (see also
+> https://github.com/web-platform-tests/wpt/pull/63315).
+>
+> Bug: 589323187
+> Change-Id: I36265808fbdc666579a6397a104b67e878107814
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8864826
+> Commit-Queue: Noam Rosenthal <nrosenthal@google.com>
+> Reviewed-by: Nate Chapin <japhet@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1761335}
+
+(cherry picked from commit c6f20990d099f181538d7daec91b443230c11c9c)
+
+Bug: 594607375,589323187
+Change-Id: I36265808fbdc666579a6397a104b67e878107814
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8954140
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8195@{#1189}
+Cr-Branched-From: 94a14563e62852609a2d09e2b000dd859ae39996-refs/heads/main@{#1758256}
+
+diff --git a/third_party/blink/renderer/core/navigation_api/navigate_event.cc b/third_party/blink/renderer/core/navigation_api/navigate_event.cc
+index 35cff3201912c8e848be7421f45341bd6f00d87a..8b12d95ed1501dadfbedc879255c69c05bedfec7 100644
+--- a/third_party/blink/renderer/core/navigation_api/navigate_event.cc
++++ b/third_party/blink/renderer/core/navigation_api/navigate_event.cc
+@@ -12,6 +12,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
+ #include "third_party/blink/renderer/bindings/core/v8/promise_all.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_function.h"
++#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_navigate_event_init.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_navigation_defer_page_swap_handler.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_navigation_defer_page_swap_options.h"
+@@ -51,12 +52,15 @@
+ #include "third_party/blink/renderer/core/timing/dom_window_performance.h"
+ #include "third_party/blink/renderer/core/timing/responsiveness_metrics.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
++#include "third_party/blink/renderer/platform/bindings/v8_throw_exception.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/post_cancellable_task.h"
+-#include "v8-function.h"
++#include "v8/include/v8-exception.h"
++#include "v8/include/v8-function.h"
++#include "v8/include/v8-local-handle.h"
+ 
+ namespace blink {
+ 
+@@ -70,6 +74,33 @@ TaskAttributionTopLevelOverrideScope::Type GetTaskAttributionScopeType(
+              ? TaskAttributionTopLevelOverrideScope::Type::kDoNotOverride
+              : TaskAttributionTopLevelOverrideScope::Type::kOverride;
+ }
++
++// Invokes a NavigateEvent callback and catches any pre-call V8 exception
++// (e.g., when a callback from a detached frame is no longer runnable) so it
++// does not leak as a pending exception on the isolate across a synchronous
++// navigation. Rejects with a fresh Error in `script_state`'s realm to avoid
++// exposing cross-realm exception objects to navigateerror listeners.
++template <typename PromiseType, typename InvokeFn>
++ScriptPromise<PromiseType> InvokeHandlerWithTryCatch(ScriptState* script_state,
++                                                     InvokeFn invoke_fn) {
++  v8::Isolate* isolate = script_state->GetIsolate();
++  v8::HandleScope handle_scope(isolate);
++  v8::TryCatch try_catch(isolate);
++  ScriptPromise<PromiseType> result;
++  if (invoke_fn().To(&result)) {
++    return result;
++  }
++  if (try_catch.HasCaught() && try_catch.CanContinue() &&
++      script_state->ContextIsValid()) {
++    ScriptState::Scope scope(script_state);
++    return ScriptPromise<PromiseType>::Reject(
++        script_state,
++        V8ThrowException::CreateError(
++            isolate, "The provided callback is no longer runnable."));
++  }
++  return ScriptPromise<PromiseType>();
++}
++
+ }  // namespace
+ 
+ NavigateEvent::NavigateEvent(ExecutionContext* context,
+@@ -259,9 +290,10 @@ void NavigateEvent::MaybeDeferCrossDocumentCommit(
+   auto* controller =
+       MakeGarbageCollected<NavigationDeferPageSwapController>(this);
+   for (auto& handler : handler_list) {
+-    ScriptPromise<IDLAny> result;
+-    if (handler->Invoke(this, controller).To(&result)) {
+-      defer_promise_list.push_back(result);
++    if (auto promise = InvokeHandlerWithTryCatch<IDLAny>(
++            script_state, [&]() { return handler->Invoke(this, controller); });
++        !promise.IsEmpty()) {
++      defer_promise_list.push_back(promise);
+     }
+   }
+ 
+@@ -416,9 +448,10 @@ void NavigateEvent::MaybeCommitImmediately(ScriptState* script_state) {
+     TaskAttributionTopLevelOverrideScope override_scope(
+         DomWindow(), GetTaskAttributionScopeType(dispatch_params_),
+         TaskAttributionTopLevelOverrideScope::PassKeyType{});
+-    ScriptPromise<IDLUndefined> result;
+-    if (function->Invoke(this, controller).To(&result)) {
+-      precommit_promises_list.push_back(result);
++    if (auto promise = InvokeHandlerWithTryCatch<IDLUndefined>(
++            script_state, [&]() { return function->Invoke(this, controller); });
++        !promise.IsEmpty()) {
++      precommit_promises_list.push_back(promise);
+     }
+   }
+ 
+@@ -609,13 +642,24 @@ void NavigateEvent::FinalizeNavigationActionPromisesList() {
+   HeapVector<Member<V8NavigationInterceptHandler>> handlers_list;
+   handlers_list.swap(navigation_action_handlers_list_);
+ 
++  if (handlers_list.empty() || !DomWindow()) {
++    return;
++  }
++
++  ScriptState* script_state =
++      ToScriptStateForMainWorld(DomWindow()->GetFrame());
++  if (!script_state || !script_state->ContextIsValid()) {
++    return;
++  }
++
+   for (auto& function : handlers_list) {
+-    ScriptPromise<IDLUndefined> result;
+     TaskAttributionTopLevelOverrideScope override_scope(
+         DomWindow(), GetTaskAttributionScopeType(dispatch_params_),
+         TaskAttributionTopLevelOverrideScope::PassKeyType{});
+-    if (function->Invoke(this).To(&result)) {
+-      navigation_action_promises_list_.push_back(result);
++    if (auto promise = InvokeHandlerWithTryCatch<IDLUndefined>(
++            script_state, [&]() { return function->Invoke(this); });
++        !promise.IsEmpty()) {
++      navigation_action_promises_list_.push_back(promise);
+     }
+   }
+ }
+diff --git a/third_party/blink/renderer/core/navigation_api/navigation_api.cc b/third_party/blink/renderer/core/navigation_api/navigation_api.cc
+index d90dc855edf9c79ced91774bb7029dc93e4597f7..0b9a76629a25f1b10330b2b32e64c58f7c6cc69d 100644
+--- a/third_party/blink/renderer/core/navigation_api/navigation_api.cc
++++ b/third_party/blink/renderer/core/navigation_api/navigation_api.cc
+@@ -1085,7 +1085,7 @@ void NavigationApi::FlushRestoreCallbacks() {
+         RuntimeEnabledFeatures::NavigateEventDeferCrossDocumentCommitEnabled());
+ 
+   for (auto& callback : restore_callback_list) {
+-    (void)callback->Invoke(this);
++    callback->InvokeAndReportException(this);
+   }
+ }
+ 
+diff --git a/third_party/blink/web_tests/external/wpt/navigation-api/navigate-event/cross-window/location-samedocument-crossorigin-detached-handler.tentative.html b/third_party/blink/web_tests/external/wpt/navigation-api/navigate-event/cross-window/location-samedocument-crossorigin-detached-handler.tentative.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..594b420c2fb62e5cfdf3898699fce9c95ec136d5
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/navigation-api/navigate-event/cross-window/location-samedocument-crossorigin-detached-handler.tentative.html
+@@ -0,0 +1,76 @@
++<!doctype html>
++<link rel="help" href="https://github.com/whatwg/webidl/issues/993">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/common/get-host-info.sub.js"></script>
++<body>
++<script>
++promise_test(async t => {
++  let globalErrorFired = false;
++  let unhandledRejectionFired = false;
++  const onError = () => { globalErrorFired = true; };
++  const onUnhandledRejection = () => { unhandledRejectionFired = true; };
++  window.addEventListener("error", onError);
++  window.addEventListener("unhandledrejection", onUnhandledRejection);
++  t.add_cleanup(() => {
++    window.removeEventListener("error", onError);
++    window.removeEventListener("unhandledrejection", onUnhandledRejection);
++  });
++
++  const iframeURL = new URL(
++      "resources/cross-origin-detached-handler-helper.html", location.href);
++  iframeURL.hostname = get_host_info().REMOTE_HOST;
++
++  const iframe = document.createElement("iframe");
++  iframe.src = iframeURL.href;
++  document.body.append(iframe);
++  t.add_cleanup(() => iframe.remove());
++
++  await new Promise(resolve => {
++    window.addEventListener("message", function onReady(e) {
++      if (e.data && e.data.type === "ready") {
++        window.removeEventListener("message", onReady);
++        resolve();
++      }
++    });
++  });
++
++  for (const hash of ["#handler", "#precommit"]) {
++    const navigateErrorPromise = new Promise(resolve => {
++      window.addEventListener("message", function onNavigateError(e) {
++        if (e.data && e.data.type === "navigateerror" && e.data.hash === hash) {
++          window.removeEventListener("message", onNavigateError);
++          resolve(e.data);
++        }
++      });
++    });
++
++    let threw = false;
++    try {
++      iframe.contentWindow.location.href = iframeURL.href + hash;
++    } catch (e) {
++      void e?.name;
++      void e?.leaked;
++      threw = true;
++    }
++    assert_false(
++        threw,
++        `cross-origin location.href assignment must not throw synchronously for ${hash}`);
++
++    const report = await navigateErrorPromise;
++    assert_true(
++        report.isOwnRealmError,
++        `navigateerror.error must be an own-realm Error for ${hash}`);
++    assert_false(
++        report.isDetachedError,
++        `navigateerror.error must not be an instance of DetachedError for ${hash}`);
++    assert_false(
++        report.detachedGetterRan,
++        `detached realm's Error.prototype getter must never run for ${hash}`);
++    assert_false(globalErrorFired, `no global error event must fire for ${hash}`);
++    assert_false(
++        unhandledRejectionFired,
++        `no unhandledrejection event must fire for ${hash}`);
++  }
++}, "same-site cross-origin same-document location.href navigation with detached-iframe intercept handlers");
++</script>
+diff --git a/third_party/blink/web_tests/external/wpt/navigation-api/navigate-event/cross-window/resources/cross-origin-detached-handler-helper.html b/third_party/blink/web_tests/external/wpt/navigation-api/navigate-event/cross-window/resources/cross-origin-detached-handler-helper.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..b90ad45513c39f6aa3ca042185578692d75490fc
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/navigation-api/navigate-event/cross-window/resources/cross-origin-detached-handler-helper.html
+@@ -0,0 +1,55 @@
++<!doctype html>
++<body>
++<script>
++window.onload = () => {
++  const grandchild = document.createElement("iframe");
++  grandchild.src = "/common/blank.html";
++  document.body.append(grandchild);
++  grandchild.onload = () => {
++    const DetachedError = grandchild.contentWindow.Error;
++    let detachedGetterRan = false;
++    Object.defineProperty(DetachedError.prototype, "name", {
++      configurable: true,
++      get() {
++        detachedGetterRan = true;
++        return "Error";
++      }
++    });
++    Object.defineProperty(DetachedError.prototype, "leaked", {
++      configurable: true,
++      get() {
++        detachedGetterRan = true;
++        return "leaked";
++      }
++    });
++
++    const detachedFn =
++        new grandchild.contentWindow.Function("return Promise.resolve();");
++    grandchild.remove();
++
++    let currentHash = null;
++    navigation.addEventListener("navigate", e => {
++      currentHash = new URL(e.destination.url).hash;
++      if (currentHash === "#precommit") {
++        e.intercept({ precommitHandler: detachedFn });
++      } else if (currentHash === "#handler") {
++        e.intercept({ handler: detachedFn });
++      }
++    });
++
++    navigation.addEventListener("navigateerror", e => {
++      void e.error?.name;
++      void e.error?.leaked;
++      top.postMessage({
++        type: "navigateerror",
++        hash: currentHash,
++        isOwnRealmError: e.error instanceof Error,
++        isDetachedError: e.error instanceof DetachedError,
++        detachedGetterRan
++      }, "*");
++    });
++
++    top.postMessage({ type: "ready" }, "*");
++  };
++};
++</script>
+diff --git a/third_party/blink/web_tests/external/wpt/navigation-api/navigate-event/intercept-handler-detached-iframe.tentative.html b/third_party/blink/web_tests/external/wpt/navigation-api/navigate-event/intercept-handler-detached-iframe.tentative.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..485ad43784c2b9e3526a9ad2366a1d3d4a6a6ef0
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/navigation-api/navigate-event/intercept-handler-detached-iframe.tentative.html
+@@ -0,0 +1,192 @@
++<!doctype html>
++<link rel="help" href="https://github.com/whatwg/webidl/issues/993">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<body>
++<script>
++async function createDetachedIframeCallback(t) {
++  const iframe = document.createElement("iframe");
++  iframe.src = "/common/blank.html";
++  document.body.append(iframe);
++  t.add_cleanup(() => iframe.remove());
++  await new Promise(resolve => iframe.onload = resolve);
++
++  const detachedFn =
++      new iframe.contentWindow.Function("return Promise.resolve();");
++  const DetachedError = iframe.contentWindow.Error;
++  iframe.remove();
++  return { detachedFn, DetachedError };
++}
++
++promise_test(async t => {
++  const { detachedFn: detachedHandler, DetachedError } =
++      await createDetachedIframeCallback(t);
++
++  let navigateEvent = null;
++  let navigateErrorEvent = null;
++  const errorPromise = new Promise(resolve => {
++    navigation.addEventListener("navigateerror", e => {
++      navigateErrorEvent = e;
++      resolve();
++    }, { once: true });
++  });
++
++  navigation.addEventListener("navigate", e => {
++    navigateEvent = e;
++    e.intercept({ handler: detachedHandler });
++  }, { once: true });
++
++  const result = navigation.navigate("#handler");
++  let committedEntry = null;
++  const committedDone = result.committed.then(
++      t.step_func(entry => { committedEntry = entry; }),
++      t.unreached_func("committed must fulfill"));
++  let finishedErr = null;
++  const finishedDone = result.finished.then(
++      t.unreached_func("finished must reject"),
++      t.step_func(err => { finishedErr = err; }));
++
++  assert_equals(location.hash, "#handler");
++
++  await Promise.all([committedDone, finishedDone, errorPromise]);
++
++  assert_equals(committedEntry, navigation.currentEntry);
++  assert_equals(location.hash, "#handler");
++  assert_true(finishedErr instanceof window.Error,
++              "rejection reason must be an Error in the current window's realm");
++  assert_false(finishedErr instanceof DetachedError,
++               "rejection reason must not be from the detached iframe's realm");
++  assert_not_equals(navigateErrorEvent, null);
++  assert_equals(navigateErrorEvent.error, finishedErr);
++  assert_true(navigateEvent.signal.aborted);
++  assert_equals(navigateEvent.signal.reason, finishedErr);
++}, "intercept({ handler }) with a callback from a detached iframe");
++
++promise_test(async t => {
++  const { detachedFn: detachedPrecommitHandler, DetachedError } =
++      await createDetachedIframeCallback(t);
++
++  const hashBefore = location.hash;
++  let navigateEvent = null;
++  let navigateErrorEvent = null;
++  const errorPromise = new Promise(resolve => {
++    navigation.addEventListener("navigateerror", e => {
++      navigateErrorEvent = e;
++      resolve();
++    }, { once: true });
++  });
++
++  navigation.addEventListener("navigate", e => {
++    navigateEvent = e;
++    e.intercept({ precommitHandler: detachedPrecommitHandler });
++  }, { once: true });
++
++  const result = navigation.navigate("#precommit");
++  let committedErr = null;
++  let finishedErr = null;
++  await Promise.all([
++    result.committed.then(
++        t.unreached_func("committed must reject"),
++        t.step_func(err => { committedErr = err; })),
++    result.finished.then(
++        t.unreached_func("finished must reject"),
++        t.step_func(err => { finishedErr = err; })),
++    errorPromise
++  ]);
++
++  assert_equals(committedErr, finishedErr);
++  assert_true(finishedErr instanceof window.Error,
++              "rejection reason must be an Error in the current window's realm");
++  assert_false(finishedErr instanceof DetachedError,
++               "rejection reason must not be from the detached iframe's realm");
++  assert_not_equals(location.hash, "#precommit");
++  assert_equals(location.hash, hashBefore);
++  assert_not_equals(navigateErrorEvent, null);
++  assert_equals(navigateErrorEvent.error, finishedErr);
++  assert_true(navigateEvent.signal.aborted);
++  assert_equals(navigateEvent.signal.reason, finishedErr);
++}, "intercept({ precommitHandler }) with a callback from a detached iframe");
++
++promise_test(async t => {
++  const { detachedFn: detachedHandler, DetachedError } =
++      await createDetachedIframeCallback(t);
++
++  let navigateEvent = null;
++  let navigateErrorEvent = null;
++  const errorPromise = new Promise(resolve => {
++    navigation.addEventListener("navigateerror", e => {
++      navigateErrorEvent = e;
++      resolve();
++    }, { once: true });
++  });
++
++  navigation.addEventListener("navigate", e => {
++    navigateEvent = e;
++    e.intercept({
++      precommitHandler(controller) {
++        controller.addHandler(detachedHandler);
++      }
++    });
++  }, { once: true });
++
++  const result = navigation.navigate("#addHandler");
++  let committedEntry = null;
++  const committedDone = result.committed.then(
++      t.step_func(entry => { committedEntry = entry; }),
++      t.unreached_func("committed must fulfill"));
++  let finishedErr = null;
++  const finishedDone = result.finished.then(
++      t.unreached_func("finished must reject"),
++      t.step_func(err => { finishedErr = err; }));
++
++  await Promise.all([committedDone, finishedDone, errorPromise]);
++
++  assert_equals(committedEntry, navigation.currentEntry);
++  assert_equals(location.hash, "#addHandler");
++  assert_true(finishedErr instanceof window.Error,
++              "rejection reason must be an Error in the current window's realm");
++  assert_false(finishedErr instanceof DetachedError,
++               "rejection reason must not be from the detached iframe's realm");
++  assert_not_equals(navigateErrorEvent, null);
++  assert_equals(navigateErrorEvent.error, finishedErr);
++  assert_true(navigateEvent.signal.aborted);
++  assert_equals(navigateEvent.signal.reason, finishedErr);
++}, "controller.addHandler() during precommitHandler with a callback from a detached iframe");
++
++promise_test(async t => {
++  const iframe = document.createElement("iframe");
++  iframe.src = "/common/blank.html";
++  document.body.append(iframe);
++  t.add_cleanup(() => iframe.remove());
++  await new Promise(resolve => iframe.onload = resolve);
++
++  const childWindow = iframe.contentWindow;
++  let handler1Ran = false;
++  let handler2Ran = false;
++  childWindow.markHandler2Ran = () => { handler2Ran = true; };
++  const handler2 = new childWindow.Function("markHandler2Ran();");
++
++  childWindow.navigation.addEventListener("navigate", e => {
++    e.intercept({
++      handler() {
++        handler1Ran = true;
++        iframe.remove();
++      }
++    });
++    e.intercept({ handler: handler2 });
++  }, { once: true });
++
++  let threw = false;
++  try {
++    childWindow.location.hash = "#multi-detach";
++  } catch (e) {
++    threw = true;
++  }
++
++  assert_false(threw, "navigating must not throw synchronously");
++  assert_true(handler1Ran, "first handler must have run");
++  await new Promise(resolve => t.step_timeout(resolve, 0));
++  assert_false(handler2Ran,
++               "second handler from the detached iframe realm must not run");
++}, "multiple intercept() handlers where handler 1 detaches the current iframe before handler 2 runs");
++</script>

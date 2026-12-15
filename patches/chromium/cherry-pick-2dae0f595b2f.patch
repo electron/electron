@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ted Janeczko <tjaneczko@google.com>
+Date: Tue, 8 Dec 2026 14:56:26 -0800
+Subject: [M160] Use strict loader deferral when freezing SharedWorker
+
+Original change's description:
+> Use strict loader deferral when freezing SharedWorker
+>
+> WebSharedWorkerImpl::Freeze() previously froze worker threads with
+> is_in_back_forward_cache=true (LoaderFreezeMode::kBufferIncoming), even
+> though SharedWorkerGlobalScope does not implement back-forward cache
+> eviction or buffer-limit accounting. Freeze shared workers with strict
+> loader deferral instead, guarded by kStrictFreezeSharedWorker (enabled
+> by default).
+>
+> Fixed: 590196192
+> Change-Id: I2df27f69289e7d950d54f5eb28273d225a703ba6
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8868664
+> Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+> Commit-Queue: Ted Janeczko <tjaneczko@google.com>
+> Cr-Commit-Position: refs/heads/main@{#1762488}
+
+(cherry picked from commit c103437d5fba89bbce26e4caedb7ec977f87aeeb)
+
+Bug: 593677209,590196192
+Change-Id: I2df27f69289e7d950d54f5eb28273d225a703ba6
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8913262
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: Ted Janeczko <tjaneczko@google.com>
+Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8195@{#974}
+Cr-Branched-From: 94a14563e62852609a2d09e2b000dd859ae39996-refs/heads/main@{#1758256}
+
+diff --git a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
+index 289f599cd53e40a7ba267bf55cd19ff0c627b041..9e848a6f87ec328f09a7d1108950ff8826b65bbb 100644
+--- a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
+@@ -36,6 +36,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/feature_list.h"
+ #include "base/memory/ptr_util.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "net/http/http_response_headers.h"
+@@ -91,6 +92,8 @@ namespace blink {
+ 
+ namespace {
+ 
++BASE_FEATURE(kStrictFreezeSharedWorker, base::FEATURE_ENABLED_BY_DEFAULT);
++
+ String GetPermissionsPolicyHeader(
+     const WorkerMainScriptLoadParameters& worker_main_script_load_params) {
+   CHECK(worker_main_script_load_params.response_head);
+@@ -505,7 +508,12 @@ void WebSharedWorkerImpl::Freeze() {
+   if (asked_to_terminate_ || !worker_thread_) {
+     return;
+   }
+-  worker_thread_->Freeze(true /* is_in_back_forward_cache */);
++  // SharedWorkerGlobalScope does not implement back/forward cache eviction or
++  // buffer-limit accounting, so freeze using strict loader deferral rather than
++  // kBufferIncoming.
++  const bool is_in_back_forward_cache =
++      !base::FeatureList::IsEnabled(kStrictFreezeSharedWorker);
++  worker_thread_->Freeze(is_in_back_forward_cache);
+ }
+ 
+ void WebSharedWorkerImpl::Resume() {
+diff --git a/third_party/blink/renderer/core/workers/shared_worker_test.cc b/third_party/blink/renderer/core/workers/shared_worker_test.cc
+index 027810add2d7ef1426c4591a77ce7b9195bf53e9..e05d04134aeb11db345765d333e83beb2f4a226c 100644
+--- a/third_party/blink/renderer/core/workers/shared_worker_test.cc
++++ b/third_party/blink/renderer/core/workers/shared_worker_test.cc
+@@ -61,7 +61,9 @@
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/heap/thread_state.h"
++#include "third_party/blink/renderer/platform/loader/fetch/loader_freeze_mode.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
++#include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher_properties.h"
+ #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+ #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
+@@ -693,22 +695,22 @@ class WebSharedWorkerMixedContentUseCounterTest : public testing::Test {
+   }
+ 
+   template <typename Func>
+-  void RunOnWorkerThread(Func&& func) {
++  void RunOnWorkerThread(Func&& func,
++                         TaskType task_type = TaskType::kInternalDefault) {
+     base::RunLoop run_loop;
+     base::OnceClosure quit_closure = run_loop.QuitClosure();
+     SharedWorkerThread* worker_thread =
+         static_cast<WebSharedWorkerImpl*>(worker_.get())
+             ->GetWorkerThreadForTesting();
+     ASSERT_TRUE(worker_thread);
+-    worker_thread->GetTaskRunner(TaskType::kInternalDefault)
+-        ->PostTask(
+-            FROM_HERE, base::BindLambdaForTesting([&]() {
+-              base::ScopedClosureRunner quit_runner(std::move(quit_closure));
+-              auto* global_scope =
+-                  To<SharedWorkerGlobalScope>(worker_thread->GlobalScope());
+-              ASSERT_TRUE(global_scope);
+-              func(*global_scope);
+-            }));
++    worker_thread->GetTaskRunner(task_type)->PostTask(
++        FROM_HERE, base::BindLambdaForTesting([&]() {
++          base::ScopedClosureRunner quit_runner(std::move(quit_closure));
++          auto* global_scope =
++              To<SharedWorkerGlobalScope>(worker_thread->GlobalScope());
++          ASSERT_TRUE(global_scope);
++          func(*global_scope);
++        }));
+     run_loop.Run();
+   }
+ 
+@@ -806,6 +808,36 @@ TEST_F(WebSharedWorkerMixedContentUseCounterTest,
+   EXPECT_FALSE(host_.HasUsedFeature(WebFeature::kMixedContentInSharedWorker));
+ }
+ 
++TEST_F(WebSharedWorkerMixedContentUseCounterTest,
++       FreezeUsesStrictLoaderFreezeModeAndResumeRestoresExecution) {
++  StartWorker(KURL("https://example.com/worker.js"),
++              KURL("https://example.com/"),
++              /*is_constructor_secure_context=*/true);
++
++  worker_->Freeze();
++
++  // TaskType::kInternalTest runs inside the worker's nested freeze loop.
++  RunOnWorkerThread(
++      [](SharedWorkerGlobalScope& global_scope) {
++        EXPECT_TRUE(global_scope.IsContextFrozenOrPaused());
++        EXPECT_FALSE(global_scope.is_in_back_forward_cache());
++        EXPECT_EQ(LoaderFreezeMode::kStrict,
++                  global_scope.GetLoaderFreezeMode());
++        EXPECT_EQ(LoaderFreezeMode::kStrict,
++                  global_scope.Fetcher()->GetProperties().FreezeMode());
++      },
++      TaskType::kInternalTest);
++
++  worker_->Resume();
++  RunOnWorkerThread([](SharedWorkerGlobalScope& global_scope) {
++    EXPECT_FALSE(global_scope.IsContextFrozenOrPaused());
++    EXPECT_FALSE(global_scope.is_in_back_forward_cache());
++    EXPECT_EQ(LoaderFreezeMode::kNone, global_scope.GetLoaderFreezeMode());
++    EXPECT_EQ(LoaderFreezeMode::kNone,
++              global_scope.Fetcher()->GetProperties().FreezeMode());
++  });
++}
++
+ class SharedWorkerEarlyAbortTest : public PageTestBase {
+  public:
+   void SetUp() override {
