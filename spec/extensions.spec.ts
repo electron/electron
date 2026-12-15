@@ -1371,7 +1371,7 @@ describe('chrome extensions', { retry: 0 }, () => {
     // Regression test for https://github.com/electron/electron/issues/41613
     it('launches background service worker after restarting the app', async () => {
       const partition = `persist:${randomUUID()}`;
-      const userDataDir = await createTempDir('electron-rc-');
+      const userDataDir = createTempDir('electron-rc-');
       const extensionPath = path.join(fixtures, 'extensions', 'mv3-service-worker');
 
       const runRemoteControlApp = async () => {
@@ -1424,10 +1424,10 @@ describe('chrome extensions', { retry: 0 }, () => {
 
     // Loads a generated extension in a fresh app, reports what its worker saw
     // and quits. `write` replaces the extension's files between launches.
-    const setUpRestartingExtension = async () => {
+    const setUpRestartingExtension = () => {
       const partition = `persist:${crypto.randomUUID()}`;
-      const userDataDir = await createTempDir('electron-rc-');
-      const extensionPath = await createTempDir('electron-extension-');
+      const userDataDir = createTempDir('electron-rc-');
+      const extensionPath = createTempDir('electron-extension-');
 
       const writeExtension = async (version: string, marker: string) => {
         await fs.writeFile(
@@ -1483,7 +1483,7 @@ describe('chrome extensions', { retry: 0 }, () => {
     };
 
     it('runs the worker script on disk after restarting the app', async () => {
-      const extension = await setUpRestartingExtension();
+      const extension = setUpRestartingExtension();
 
       await extension.write('1.0', 'first');
       expect((await extension.launch()).marker).toBe('first');
@@ -1495,7 +1495,7 @@ describe('chrome extensions', { retry: 0 }, () => {
 
     it('persists alarms and dynamic content scripts across restarts', async () => {
       const partition = `persist:${crypto.randomUUID()}`;
-      const userDataDir = await createTempDir('electron-rc-');
+      const userDataDir = createTempDir('electron-rc-');
       const extensionPath = path.join(fixtures, 'extensions', 'persistent-state');
 
       const runRemoteControlApp = async (script: string) => {

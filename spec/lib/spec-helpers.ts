@@ -4,7 +4,7 @@ import { afterAll, assert, beforeAll, describe, it, TestRunner } from 'vitest';
 
 import * as childProcess from 'node:child_process';
 import { once } from 'node:events';
-import * as fs from 'node:fs/promises';
+import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -141,38 +141,24 @@ export async function removeTempDir(dir: string) {
   // On Windows, child helpers (crashpad_handler, Network Service, WER) can
   // briefly keep files in userData open after the browser process exits, and
   // fs.rm's built-in maxRetries does not retry EACCES.
+  let lastError: unknown;
   for (let attempt = 0; attempt < 12; attempt++) {
     if (attempt > 0) await setTimeout(Math.min(500, 100 * attempt));
     try {
-      await fs.rm(dir, { recursive: true, force: true });
+      await fs.promises.rm(dir, { recursive: true, force: true });
       return;
     } catch (error) {
       if (!isRetryableRmError(error)) throw error;
+      lastError = error;
     }
   }
+  console.warn(`Failed to remove temp directory ${dir}:`, lastError);
 }
 
-export async function createTempDir(prefix = 'electron-spec-'): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+export function createTempDir(prefix = 'electron-spec-'): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   defer(() => removeTempDir(dir));
   return dir;
-}
-
-const USER_DATA_DIR_SWITCHES =
-  process.platform === 'win32'
-    ? ['--user-data-dir', '-user-data-dir', '/user-data-dir']
-    : ['--user-data-dir', '-user-data-dir'];
-
-function hasUserDataDirSwitch(args: string[]): boolean {
-  for (const arg of args) {
-    const trimmed = arg.trim();
-    if (trimmed === '--') return false;
-    const eq = trimmed.indexOf('=');
-    const rawName = eq === -1 ? trimmed : trimmed.slice(0, eq);
-    const name = process.platform === 'win32' ? rawName.toLowerCase() : rawName;
-    if (USER_DATA_DIR_SWITCHES.includes(name)) return true;
-  }
-  return false;
 }
 
 export async function startRemoteControlApp(extraArgs: string[] = [], options?: childProcess.SpawnOptionsWithoutStdio) {
@@ -192,9 +178,9 @@ export async function startRemoteControlApp(extraArgs: string[] = [], options?: 
   // that restart the app against the same profile. createTempDir registers its
   // defer() before the process kill defer() below, so LIFO cleanup stops the
   // process before removing the directory.
-  const userDataArgs = hasUserDataDirSwitch(extraArgs)
+  const userDataArgs = extraArgs.some((arg) => arg.startsWith('--user-data-dir='))
     ? []
-    : [`--user-data-dir=${await createTempDir('electron-rc-')}`];
+    : [`--user-data-dir=${createTempDir('electron-rc-')}`];
   const appProcess = childProcess.spawn(
     process.execPath,
     [appPath, ...ciGpuArgs, ...userDataArgs, ...timeoutArgs, ...extraArgs],
