@@ -7,10 +7,10 @@ This adds a callback from the network service that's used to implement
 session.setCertificateVerifyCallback.
 
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index 3261093b774256a80accb5632f41af048d7526d5..d27eb6ac79bd17ccfda62d7c5c29b3e211aabb67 100644
+index fbccf89a6d251bee2a4b9c73ae333e67803fd09e..95e59e860f36f2358e6de325f38045977669896b 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -205,6 +205,11 @@
+@@ -210,6 +210,11 @@
  #include "services/network/ssl_private_key_proxy.h"
  #endif
  
@@ -22,7 +22,7 @@ index 3261093b774256a80accb5632f41af048d7526d5..d27eb6ac79bd17ccfda62d7c5c29b3e2
  #if BUILDFLAG(IS_CT_SUPPORTED)
  // gn check does not account for BUILDFLAG(). So, for iOS builds, it will
  // complain about a missing dependency on the target exposing this header. Add a
-@@ -740,6 +745,132 @@ void RemoveInvalidationFilterCallback(
+@@ -745,6 +750,132 @@ void RemoveInvalidationFilterCallback(
  
  }  // namespace
  
@@ -155,7 +155,7 @@ index 3261093b774256a80accb5632f41af048d7526d5..d27eb6ac79bd17ccfda62d7c5c29b3e2
  constexpr uint32_t NetworkContext::kMaxOutstandingRequestsPerProcess;
  
  NetworkContext::NetworkContextHttpAuthPreferences::
-@@ -1232,6 +1363,12 @@ void NetworkContext::CreateSocketFactory(
+@@ -1237,6 +1368,12 @@ void NetworkContext::CreateSocketFactory(
    socket_factory_receivers_.Add(socket_factory_.get(), std::move(receiver));
  }
  
@@ -168,7 +168,7 @@ index 3261093b774256a80accb5632f41af048d7526d5..d27eb6ac79bd17ccfda62d7c5c29b3e2
  void NetworkContext::CreateURLLoaderFactory(
      mojo::PendingReceiver<mojom::URLLoaderFactory> receiver,
      mojom::URLLoaderFactoryParamsPtr params) {
-@@ -3473,6 +3610,10 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
+@@ -3500,6 +3637,10 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
      cert_verifier = std::make_unique<net::CachingCertVerifier>(
          std::make_unique<net::CoalescingCertVerifier>(
              std::move(cert_verifier)));
@@ -180,10 +180,10 @@ index 3261093b774256a80accb5632f41af048d7526d5..d27eb6ac79bd17ccfda62d7c5c29b3e2
  
    builder.SetCertVerifier(IgnoreErrorsCertVerifier::MaybeWrapCertVerifier(
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index 98cc3085c7428a9f25578532a78d9847b482a116..edf0e3f6d85138cc0ea5724e9a9570a54dbc1e6b 100644
+index d11ee9be5c36951ad0738d7255faa5412aa2de96..93f9a4196dbf66307bac56272d030284c125958e 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
-@@ -138,6 +138,7 @@ class SimpleUrlPatternMatcher;
+@@ -140,6 +140,7 @@ class SimpleUrlPatternMatcher;
  }
  
  namespace network {
@@ -191,16 +191,16 @@ index 98cc3085c7428a9f25578532a78d9847b482a116..edf0e3f6d85138cc0ea5724e9a9570a5
  class CookieManager;
  class HostResolver;
  class MdnsResponderManager;
-@@ -288,6 +289,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+@@ -290,6 +291,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
    void CreateURLLoaderFactory(
        mojo::PendingReceiver<mojom::URLLoaderFactory> receiver,
        mojom::URLLoaderFactoryParamsPtr params) override;
 +  void SetCertVerifierClient(
 +      mojo::PendingRemote<mojom::CertVerifierClient> client) override;
    void ResetURLLoaderFactories() override;
-   void GetViaObliviousHttp(
-       mojom::ObliviousHttpRequestPtr request,
-@@ -1261,6 +1264,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+   void CancelKeepaliveRequests(
+       const std::vector<base::UnguessableToken>& tokens,
+@@ -1276,6 +1279,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
    std::vector<base::OnceClosure> dismount_closures_;
  #endif  // BUILDFLAG(IS_DIRECTORY_TRANSFER_REQUIRED)
  
@@ -210,7 +210,7 @@ index 98cc3085c7428a9f25578532a78d9847b482a116..edf0e3f6d85138cc0ea5724e9a9570a5
    std::unique_ptr<HostResolver> internal_host_resolver_;
    std::set<std::unique_ptr<HostResolver>, base::UniquePtrComparator>
 diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
-index 4cf420feb6b289a18dae314080a2a629f4d13d32..b0853f75b1e72ec58284602f507b5e0ca797b682 100644
+index 44ce49085d7983b413d3e5ab76ecb91015373db6..b17f8cd7f7305057abaa8be530fcc966c68400d5 100644
 --- a/services/network/public/mojom/network_context.mojom
 +++ b/services/network/public/mojom/network_context.mojom
 @@ -356,6 +356,17 @@ struct SocketBrokerRemotes {
@@ -241,13 +241,13 @@ index 4cf420feb6b289a18dae314080a2a629f4d13d32..b0853f75b1e72ec58284602f507b5e0c
    CreateURLLoaderFactory(
        pending_receiver<URLLoaderFactory> url_loader_factory,
 diff --git a/services/network/test/test_network_context.h b/services/network/test/test_network_context.h
-index 92bf4cab512a7f64a31884717a5299d7d63e7a96..bc4dccda75ce43cc260bbe96b2b483a0ffc573b6 100644
+index 71937f798ffb2bd3cc97781d70bf6c028f4523ee..ae1f032d6779317548d06489c3b23499518ae951 100644
 --- a/services/network/test/test_network_context.h
 +++ b/services/network/test/test_network_context.h
-@@ -68,6 +68,8 @@ class TestNetworkContext : public mojom::NetworkContext {
-   void CreateURLLoaderFactory(
-       mojo::PendingReceiver<mojom::URLLoaderFactory> receiver,
-       mojom::URLLoaderFactoryParamsPtr params) override {}
+@@ -71,6 +71,8 @@ class TestNetworkContext : public mojom::NetworkContext {
+   void CancelKeepaliveRequests(
+       const std::vector<base::UnguessableToken>& tokens,
+       CancelKeepaliveRequestsCallback callback) override {}
 +  void SetCertVerifierClient(
 +      mojo::PendingRemote<mojom::CertVerifierClient> client) override {}
    void GetCookieManager(

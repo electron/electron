@@ -223,7 +223,7 @@ index 02123df2d574a31d534fd550a08051a0532b7e75..f8f6cf9d30edf50ff272e81840094657
    MakeFirstResponder();
  
 diff --git a/ui/views/cocoa/native_widget_mac_ns_window_host.mm b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
-index b7fc55871006d02bec9a389dcbf843a3bcf32006..4b84276fbfacf9f4b186196add01ed17f5f647a6 100644
+index 85278778cd845adc42fd4053dacf71a59f266211..3abca5514a796ebe18b7093814d1a44f4124c0a8 100644
 --- a/ui/views/cocoa/native_widget_mac_ns_window_host.mm
 +++ b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
 @@ -952,8 +952,17 @@ void HandleAccelerator(const ui::Accelerator& accelerator,

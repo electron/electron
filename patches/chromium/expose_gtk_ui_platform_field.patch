@@ -10,7 +10,7 @@ This patch should be proposed upstream.
 Ref: https://chromium-review.googlesource.com/c/chromium/src/+/7237910 "7237910: Remove g_gtk_ui global"
 
 diff --git a/ui/gtk/gtk_ui.h b/ui/gtk/gtk_ui.h
-index aba0520c4a480870f737c0545760f35d7c465f56..d78a6562caeee2ba5c21d4a5c98c3efe4eab9146 100644
+index 376db80dd09f7f1f762176eec29fef3c5267740b..fdccc3bf3869f346c8d16cfb6b5fd3f63782d7f5 100644
 --- a/ui/gtk/gtk_ui.h
 +++ b/ui/gtk/gtk_ui.h
 @@ -54,6 +54,8 @@ class GtkUi : public ui::LinuxUiAndTheme {

@@ -107,10 +107,10 @@ index 2c9a8ee1dd74903552eff4197d6b61481e09948b..3c2eeec636c577a730375ad5d6cdfc9f
        printer_name, print_backend->GetPrinterDriverInfo(printer_name));
  }
 diff --git a/chrome/browser/printing/print_job.cc b/chrome/browser/printing/print_job.cc
-index af343b972f38a9d08be0a6c36de096c486d33512..37a139966c79ad0301ef4ca71b12fd946d64ccbb 100644
+index c552169b59df0b689e1689a66bb3b8a951cd763a..5cbe638871795697d8e6b3199d3ed431c56463d0 100644
 --- a/chrome/browser/printing/print_job.cc
 +++ b/chrome/browser/printing/print_job.cc
-@@ -97,6 +97,7 @@ bool PrintWithReducedRasterization(PrefService* prefs) {
+@@ -94,6 +94,7 @@ bool PrintWithReducedRasterization(PrefService* prefs) {
    return base::FeatureList::IsEnabled(features::kPrintWithReducedRasterization);
  }
  
@@ -118,7 +118,7 @@ index af343b972f38a9d08be0a6c36de096c486d33512..37a139966c79ad0301ef4ca71b12fd94
  PrefService* GetPrefsForWebContents(content::WebContents* web_contents) {
    // TODO(thestig): Figure out why crbug.com/40692772 occurred, which is likely
    // because `web_contents` was null. As a result, this section has many more
-@@ -111,6 +112,7 @@ content::WebContents* GetWebContents(content::GlobalRenderFrameHostId rfh_id) {
+@@ -108,6 +109,7 @@ content::WebContents* GetWebContents(content::GlobalRenderFrameHostId rfh_id) {
    auto* rfh = content::RenderFrameHost::FromID(rfh_id);
    return rfh ? content::WebContents::FromRenderFrameHost(rfh) : nullptr;
  }
@@ -126,7 +126,7 @@ index af343b972f38a9d08be0a6c36de096c486d33512..37a139966c79ad0301ef4ca71b12fd94
  
  #endif  // BUILDFLAG(IS_WIN)
  
-@@ -206,10 +208,8 @@ void PrintJob::Initialize(std::unique_ptr<PrinterQuery> query,
+@@ -203,10 +205,8 @@ void PrintJob::Initialize(std::unique_ptr<PrinterQuery> query,
  
  #if BUILDFLAG(IS_WIN)
    pdf_page_mapping_ = PageNumber::GetPages(settings->ranges(), page_count);
@@ -139,7 +139,7 @@ index af343b972f38a9d08be0a6c36de096c486d33512..37a139966c79ad0301ef4ca71b12fd94
  #endif
  
    auto new_doc = base::MakeRefCounted<PrintedDocument>(std::move(settings),
-@@ -409,8 +409,10 @@ void PrintJob::StartPdfToEmfConversion(
+@@ -392,8 +392,10 @@ void PrintJob::StartPdfToEmfConversion(
  
    const PrintSettings& settings = document()->settings();
  
@@ -151,7 +151,7 @@ index af343b972f38a9d08be0a6c36de096c486d33512..37a139966c79ad0301ef4ca71b12fd94
  
    using RenderMode = PdfRenderSettings::Mode;
    RenderMode mode = print_with_reduced_rasterization
-@@ -502,8 +504,10 @@ void PrintJob::StartPdfToPostScriptConversion(
+@@ -485,8 +487,10 @@ void PrintJob::StartPdfToPostScriptConversion(
    if (ps_level2) {
      mode = PdfRenderSettings::Mode::POSTSCRIPT_LEVEL2;
    } else {
@@ -164,7 +164,7 @@ index af343b972f38a9d08be0a6c36de096c486d33512..37a139966c79ad0301ef4ca71b12fd94
                 : PdfRenderSettings::Mode::POSTSCRIPT_LEVEL3;
    }
 diff --git a/chrome/browser/printing/print_view_manager_base.cc b/chrome/browser/printing/print_view_manager_base.cc
-index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da1394836042e36 100644
+index fd478a666192ac3db12b3347fd063c7e70e00057..f7f391d47dd39b5f8664c2e0145f315377b228f4 100644
 --- a/chrome/browser/printing/print_view_manager_base.cc
 +++ b/chrome/browser/printing/print_view_manager_base.cc
 @@ -72,6 +72,20 @@ namespace printing {
@@ -290,7 +290,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
    // Populating `content_analysis_before_printing_document_` if needed should be
    // done first in this function's workflow, this way other code can check if
    // content analysis is going to happen and delay starting `print_job_` to
-@@ -558,7 +580,7 @@ void PrintViewManagerBase::GetDefaultPrintSettings(
+@@ -572,7 +594,7 @@ void PrintViewManagerBase::GetDefaultPrintSettings(
  
  #if BUILDFLAG(ENABLE_OOP_PRINTING)
    if (ShouldPrintJobOop() &&
@@ -299,7 +299,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
        !analyzing_content_ &&
  #endif
        !query_with_ui_client_id().has_value()) {
-@@ -586,7 +608,7 @@ void PrintViewManagerBase::GetDefaultPrintSettings(
+@@ -600,7 +622,7 @@ void PrintViewManagerBase::GetDefaultPrintSettings(
  
    // Sometimes it is desired to get the PDF settings as opposed to the settings
    // of the default system print driver.
@@ -308,7 +308,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
    bool want_pdf_settings = analyzing_content_;
  #else
    bool want_pdf_settings = false;
-@@ -604,7 +626,7 @@ void PrintViewManagerBase::GetDefaultPrintSettings(
+@@ -618,7 +640,7 @@ void PrintViewManagerBase::GetDefaultPrintSettings(
  void PrintViewManagerBase::IsPrintingEnabled(
      IsPrintingEnabledCallback callback) {
    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
@@ -317,7 +317,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
  }
  
  void PrintViewManagerBase::ScriptedPrint(mojom::ScriptedPrintParamsPtr params,
-@@ -635,7 +657,7 @@ void PrintViewManagerBase::ScriptedPrint(mojom::ScriptedPrintParamsPtr params,
+@@ -649,7 +671,7 @@ void PrintViewManagerBase::ScriptedPrint(mojom::ScriptedPrintParamsPtr params,
      return;
    }
  #endif
@@ -326,7 +326,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
    std::optional<enterprise_connectors::ContentAnalysisDelegate::Data>
        scanning_data = enterprise_data_protection::GetPrintAnalysisData(
            web_contents(), enterprise_data_protection::PrintScanningContext::
-@@ -666,11 +688,9 @@ void PrintViewManagerBase::PrintingFailed(int32_t cookie,
+@@ -680,11 +702,9 @@ void PrintViewManagerBase::PrintingFailed(int32_t cookie,
    // destroyed.  In such cases the error notification to the user will
    // have already been displayed, and a second message should not be
    // shown.
@@ -340,7 +340,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
    ReleasePrinterQuery();
  }
  
-@@ -682,15 +702,33 @@ void PrintViewManagerBase::RemoveTestObserver(TestObserver& observer) {
+@@ -696,15 +716,33 @@ void PrintViewManagerBase::RemoveTestObserver(TestObserver& observer) {
    test_observers_.RemoveObserver(&observer);
  }
  
@@ -374,7 +374,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
  }
  
  void PrintViewManagerBase::RenderFrameDeleted(
-@@ -732,30 +770,40 @@ void PrintViewManagerBase::SystemDialogCancelled() {
+@@ -746,30 +784,40 @@ void PrintViewManagerBase::SystemDialogCancelled() {
    // System dialog was cancelled. Clean up the print job and notify the
    // BackgroundPrintingManager.
    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
@@ -417,7 +417,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
    }
  
    TerminatePrintJob(true);
-@@ -767,7 +815,7 @@ bool PrintViewManagerBase::RenderAllMissingPagesNow() {
+@@ -781,7 +829,7 @@ bool PrintViewManagerBase::RenderAllMissingPagesNow() {
  
    // Is the document already complete?
    if (print_job_->document() && print_job_->document()->IsComplete()) {
@@ -426,7 +426,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
      return true;
    }
  
-@@ -822,7 +870,10 @@ bool PrintViewManagerBase::SetupNewPrintJob(
+@@ -836,7 +884,10 @@ bool PrintViewManagerBase::SetupNewPrintJob(
  
    // Disconnect the current `print_job_`.
    auto weak_this = weak_ptr_factory_.GetWeakPtr();
@@ -438,7 +438,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
    if (!weak_this)
      return false;
  
-@@ -842,7 +893,7 @@ bool PrintViewManagerBase::SetupNewPrintJob(
+@@ -856,7 +907,7 @@ bool PrintViewManagerBase::SetupNewPrintJob(
  #endif
    print_job_->AddObserver(*this);
  
@@ -447,7 +447,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
    return true;
  }
  
-@@ -900,7 +951,7 @@ void PrintViewManagerBase::ReleasePrintJob() {
+@@ -914,7 +965,7 @@ void PrintViewManagerBase::ReleasePrintJob() {
      // Ensure that any residual registration of printing client is released.
      // This might be necessary in some abnormal cases, such as the associated
      // render process having terminated.
@@ -456,7 +456,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
      if (!analyzing_content_) {
        UnregisterSystemPrintClient();
      }
-@@ -910,6 +961,11 @@ void PrintViewManagerBase::ReleasePrintJob() {
+@@ -924,6 +975,11 @@ void PrintViewManagerBase::ReleasePrintJob() {
    }
  #endif
  
@@ -468,7 +468,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
    if (!print_job_) {
      return;
    }
-@@ -918,7 +974,7 @@ void PrintViewManagerBase::ReleasePrintJob() {
+@@ -932,7 +988,7 @@ void PrintViewManagerBase::ReleasePrintJob() {
      // printing_rfh_ should only ever point to a RenderFrameHost with a live
      // RenderFrame.
      CHECK(rfh->IsRenderFrameLive(), base::NotFatalUntil::M162);
@@ -477,7 +477,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
    }
  
    print_job_->RemoveObserver(*this);
-@@ -960,7 +1016,7 @@ bool PrintViewManagerBase::RunInnerMessageLoop() {
+@@ -975,7 +1031,7 @@ bool PrintViewManagerBase::RunInnerMessageLoop() {
  }
  
  bool PrintViewManagerBase::OpportunisticallyCreatePrintJob(int cookie) {
@@ -486,7 +486,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
      return true;
  
    if (!cookie) {
-@@ -983,7 +1039,7 @@ bool PrintViewManagerBase::OpportunisticallyCreatePrintJob(int cookie) {
+@@ -998,7 +1054,7 @@ bool PrintViewManagerBase::OpportunisticallyCreatePrintJob(int cookie) {
      return false;
    }
  
@@ -495,7 +495,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
    // Don't start printing if enterprise checks are being performed to check if
    // printing is allowed, or if content analysis is going to take place right
    // before starting `print_job_`.
-@@ -1114,6 +1170,8 @@ void PrintViewManagerBase::CompleteScriptedPrint(
+@@ -1129,6 +1185,8 @@ void PrintViewManagerBase::CompleteScriptedPrint(
    auto callback_wrapper = base::BindOnce(
        &PrintViewManagerBase::ScriptedPrintReply, weak_ptr_factory_.GetWeakPtr(),
        std::move(callback), render_process_host->GetDeprecatedID());
@@ -504,7 +504,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
    std::unique_ptr<PrinterQuery> printer_query =
        queue()->PopPrinterQuery(params->cookie);
    if (!printer_query)
-@@ -1124,10 +1182,10 @@ void PrintViewManagerBase::CompleteScriptedPrint(
+@@ -1139,10 +1197,10 @@ void PrintViewManagerBase::CompleteScriptedPrint(
        params->expected_pages_count, params->has_selection, params->margin_type,
        params->is_scripted, !render_process_host->IsPdf(),
        base::BindOnce(&OnDidScriptedPrint, queue_, std::move(printer_query),
@@ -518,7 +518,7 @@ index 26f5a4a5cf5823ea47c78f09af6f5dbb1ae2362e..e806f217f26d0ecf0b14c5714da13948
      scoped_refptr<base::RefCountedMemory> print_data,
      const gfx::Size& page_size,
 diff --git a/chrome/browser/printing/print_view_manager_base.h b/chrome/browser/printing/print_view_manager_base.h
-index 76dcc3f301f1d4423311591bceec7eaf492994e7..9c30499f7120902a5c45b94c3fef1e028101b58a 100644
+index 972cb91599f6f29885bcfc9fca2df801226d6276..b99364ee0242f0880685ba253396238cc22aa24b 100644
 --- a/chrome/browser/printing/print_view_manager_base.h
 +++ b/chrome/browser/printing/print_view_manager_base.h
 @@ -51,6 +51,8 @@ namespace printing {
@@ -576,7 +576,7 @@ index 76dcc3f301f1d4423311591bceec7eaf492994e7..9c30499f7120902a5c45b94c3fef1e02
    // Helper method bound to `content_analysis_before_printing_document_` when
    // content analysis should happen right before the document is to be printed.
    // This method is virtual for testing purposes.
-@@ -363,8 +377,11 @@ class PrintViewManagerBase : public PrintManager, public PrintJob::Observer {
+@@ -365,8 +379,11 @@ class PrintViewManagerBase : public PrintManager, public PrintJob::Observer {
    // The current RFH that is printing with a system printing dialog.
    raw_ptr<content::RenderFrameHost> printing_rfh_ = nullptr;
  
@@ -701,7 +701,7 @@ index 0b9322fdc0e474cd37a89c5821eead137e4f9fe5..3cbf35101f39a8fe9f228ccd08602679
        document_page_count, has_selection, is_scripted,
        base::BindOnce(&PrinterQueryOop::OnDidAskUserForSettings,
 diff --git a/components/printing/browser/print_manager.cc b/components/printing/browser/print_manager.cc
-index f3478a5167c238afcdc090530b5c795aa5d90cc6..41951ae74253a80554dcc22480f403ca954d32de 100644
+index c91857887fcf7143423956c2b6138138e74d37d4..dd445548bfde8bbfb906292e7847f8e817940dc1 100644
 --- a/components/printing/browser/print_manager.cc
 +++ b/components/printing/browser/print_manager.cc
 @@ -47,6 +47,8 @@ void PrintManager::IsPrintingEnabled(IsPrintingEnabledCallback callback) {
@@ -714,10 +714,10 @@ index f3478a5167c238afcdc090530b5c795aa5d90cc6..41951ae74253a80554dcc22480f403ca
                                    mojom::PrintFailureReason reason) {
    // Note: Not redundant with cookie checks in the same method in other parts of
 diff --git a/components/printing/browser/print_manager.h b/components/printing/browser/print_manager.h
-index 0df0106455726f11fed749e17d3f8b2093fa1111..fe9604fe3e308560ccf6e5a98ec48d5cde022730 100644
+index d34c48b3996217d45733ca33f1ea15325b595d7d..bee913f3a49ac93d9d4302e18556945762eb1f54 100644
 --- a/components/printing/browser/print_manager.h
 +++ b/components/printing/browser/print_manager.h
-@@ -48,6 +48,7 @@ class PrintManager : public content::WebContentsObserver,
+@@ -49,6 +49,7 @@ class PrintManager : public content::WebContentsObserver,
                          DidPrintDocumentCallback callback) override;
    void IsPrintingEnabled(IsPrintingEnabledCallback callback) override;
    void DidShowPrintDialog() override;

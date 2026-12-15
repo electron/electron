@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { setImmediate, setTimeout } from 'node:timers/promises';
 
 import { singleModifierCombinations } from './lib/accelerator-helpers.ts';
+import { collectGarbage } from './lib/heapsnapshot-helpers.js';
 import { defer, ifit, isWayland, spawnAndWait, waitUntil } from './lib/spec-helpers.ts';
 import { closeWindow } from './lib/window-helpers.ts';
 
@@ -957,20 +958,15 @@ describe('Menu module', () => {
       }));
 
     it('prevents menu from getting garbage-collected when popuping', async () => {
-      const menu = Menu.buildFromTemplate([{ role: 'paste' }]);
-      menu.popup({ window: w });
+      // Hold the menu only weakly. A local in this async function would stay
+      // alive in its suspended frame across the await below.
+      const wr = (() => {
+        const menu = Menu.buildFromTemplate([{ role: 'paste' }]);
+        menu.popup({ window: w });
+        return new WeakRef(menu);
+      })();
 
-      // Keep a weak reference to the menu.
-      const wr = new WeakRef(menu);
-
-      await setTimeout();
-
-      // Do garbage collection, since |menu| is not referenced in this closure
-      // it would be gone after next call.
-      const v8Util = process._linkedBinding('electron_common_v8_util');
-      v8Util.requestGarbageCollectionForTesting();
-
-      await setTimeout();
+      await collectGarbage();
 
       // Try to receive menu from weak reference.
       if (wr.deref()) {

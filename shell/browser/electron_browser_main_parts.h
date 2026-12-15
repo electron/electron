@@ -101,6 +101,12 @@ class ElectronBrowserMainParts : public content::BrowserMainParts {
   Browser* browser() { return browser_.get(); }
   BrowserProcessImpl* browser_process() { return fake_browser_process_.get(); }
 
+#if BUILDFLAG(IS_LINUX)
+  // Exits the browser cleanly when the display server or D-Bus session bus
+  // disconnects, with a watchdog fallback if shutdown hangs.
+  static void ExitOnSessionLoss();
+#endif
+
  protected:
   // content::BrowserMainParts:
   int PreEarlyInitialization() override;

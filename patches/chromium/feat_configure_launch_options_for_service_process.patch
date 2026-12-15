@@ -751,10 +751,10 @@ index 421e7f2baa1ca05ac3db1a2499273de740a98724..10751e2aabadd53b2213178d65357fac
  
    // An interface which can be implemented and used with
 diff --git a/sandbox/policy/win/sandbox_win.cc b/sandbox/policy/win/sandbox_win.cc
-index 8f28bcef6b7f3c9cb1c56de1739d6c57e03247cd..f39ecd5e58ec9c70a1c059e2d7d8d40a435d1905 100644
+index c80dc23b27a0bd5521794c8d69aac8857a0dd025..18f141e43f40449ea994adb72838cc100428a79c 100644
 --- a/sandbox/policy/win/sandbox_win.cc
 +++ b/sandbox/policy/win/sandbox_win.cc
-@@ -630,11 +630,9 @@ base::win::ScopedHandle CreateUnsandboxedJob() {
+@@ -637,11 +637,9 @@ base::win::ScopedHandle CreateUnsandboxedJob() {
  // command line flag.
  ResultCode LaunchWithoutSandbox(
      const base::CommandLine& cmd_line,
@@ -767,7 +767,7 @@ index 8f28bcef6b7f3c9cb1c56de1739d6c57e03247cd..f39ecd5e58ec9c70a1c059e2d7d8d40a
    options.feedback_cursor_off = true;
    // Network process runs in a job even when unsandboxed. This is to ensure it
    // does not outlive the browser, which could happen if there is a lot of I/O
-@@ -915,7 +913,7 @@ bool SandboxWin::InitTargetServices(TargetServices* target_services) {
+@@ -922,7 +920,7 @@ bool SandboxWin::InitTargetServices(TargetServices* target_services) {
  // static
  ResultCode SandboxWin::GeneratePolicyForSandboxedProcess(
      const base::CommandLine& cmd_line,
@@ -776,7 +776,7 @@ index 8f28bcef6b7f3c9cb1c56de1739d6c57e03247cd..f39ecd5e58ec9c70a1c059e2d7d8d40a
      SandboxDelegate* delegate,
      TargetPolicy* policy) {
    const base::CommandLine& launcher_process_command_line =
-@@ -929,7 +927,7 @@ ResultCode SandboxWin::GeneratePolicyForSandboxedProcess(
+@@ -936,7 +934,7 @@ ResultCode SandboxWin::GeneratePolicyForSandboxedProcess(
    }
  
    // Add any handles to be inherited to the policy.
@@ -785,7 +785,7 @@ index 8f28bcef6b7f3c9cb1c56de1739d6c57e03247cd..f39ecd5e58ec9c70a1c059e2d7d8d40a
      policy->AddHandleToShare(handle);
  
    if (!policy->GetConfig()->IsConfigured()) {
-@@ -944,6 +942,13 @@ ResultCode SandboxWin::GeneratePolicyForSandboxedProcess(
+@@ -951,6 +949,13 @@ ResultCode SandboxWin::GeneratePolicyForSandboxedProcess(
    // have no effect. These calls can fail with SBOX_ERROR_BAD_PARAMS.
    policy->SetStdoutHandle(GetStdHandle(STD_OUTPUT_HANDLE));
    policy->SetStderrHandle(GetStdHandle(STD_ERROR_HANDLE));
@@ -799,7 +799,7 @@ index 8f28bcef6b7f3c9cb1c56de1739d6c57e03247cd..f39ecd5e58ec9c70a1c059e2d7d8d40a
  #endif
  
    if (!delegate->PreSpawnTarget(policy))
-@@ -955,7 +960,7 @@ ResultCode SandboxWin::GeneratePolicyForSandboxedProcess(
+@@ -962,7 +967,7 @@ ResultCode SandboxWin::GeneratePolicyForSandboxedProcess(
  // static
  ResultCode SandboxWin::StartSandboxedProcess(
      const base::CommandLine& cmd_line,
@@ -808,7 +808,7 @@ index 8f28bcef6b7f3c9cb1c56de1739d6c57e03247cd..f39ecd5e58ec9c70a1c059e2d7d8d40a
      SandboxDelegate* delegate,
      StartSandboxedProcessCallback result_callback) {
    SandboxLaunchTimer timer;
-@@ -965,7 +970,7 @@ ResultCode SandboxWin::StartSandboxedProcess(
+@@ -972,7 +977,7 @@ ResultCode SandboxWin::StartSandboxedProcess(
                             *base::CommandLine::ForCurrentProcess())) {
      base::Process process;
      ResultCode result =
@@ -817,7 +817,7 @@ index 8f28bcef6b7f3c9cb1c56de1739d6c57e03247cd..f39ecd5e58ec9c70a1c059e2d7d8d40a
      DWORD last_error = GetLastError();
      std::move(result_callback).Run(std::move(process), last_error, result);
      return SBOX_ALL_OK;
-@@ -975,7 +980,7 @@ ResultCode SandboxWin::StartSandboxedProcess(
+@@ -982,7 +987,7 @@ ResultCode SandboxWin::StartSandboxedProcess(
    timer.OnPolicyCreated();
  
    ResultCode result = GeneratePolicyForSandboxedProcess(

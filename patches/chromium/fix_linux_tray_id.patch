@@ -13,7 +13,7 @@ https://github.com/electron/electron/pull/48675#issuecomment-3452781711
 for more info.
 
 diff --git a/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc b/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
-index 1a0ae82b628a5a3cdb84b2f127df5c1086b81ab4..fd4b21cbdc196fc59a31e125e3a105f39132b52e 100644
+index 1a0ae82b628a5a3cdb84b2f127df5c1086b81ab4..70047bb158a5b214234a8c991a64f3dec90b0a36 100644
 --- a/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
 +++ b/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
 @@ -141,8 +141,9 @@ int NextServiceId() {
@@ -28,14 +28,9 @@ index 1a0ae82b628a5a3cdb84b2f127df5c1086b81ab4..fd4b21cbdc196fc59a31e125e3a105f3
  }
  
  using DbusImage = std::tuple</*width=*/int32_t,
-@@ -253,15 +254,17 @@ scoped_refptr<dbus::Bus> GetBusForNewStatusIcon() {
- 
- }  // namespace
- 
--StatusIconLinuxDbus::StatusIconLinuxDbus()
--    : StatusIconLinuxDbus(GetBusForNewStatusIcon()) {}
-+StatusIconLinuxDbus::StatusIconLinuxDbus(const std::string_view app_name)
-+    : StatusIconLinuxDbus(GetBusForNewStatusIcon(), app_name) {}
+@@ -256,12 +257,14 @@ scoped_refptr<dbus::Bus> GetBusForNewStatusIcon() {
+ StatusIconLinuxDbus::StatusIconLinuxDbus()
+     : StatusIconLinuxDbus(GetBusForNewStatusIcon()) {}
  
 -StatusIconLinuxDbus::StatusIconLinuxDbus(scoped_refptr<dbus::Bus> bus)
 +StatusIconLinuxDbus::StatusIconLinuxDbus(scoped_refptr<dbus::Bus> bus,
@@ -61,16 +56,14 @@ index 1a0ae82b628a5a3cdb84b2f127df5c1086b81ab4..fd4b21cbdc196fc59a31e125e3a105f3
    SetProperty<"s">(kPropertyStatus, kPropertyValueStatus, false);
    SetProperty<"s">(kPropertyTitle, "", false);
 diff --git a/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.h b/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.h
-index 010236fef5afe8b517c6db7035bd521f2efe01ab..7805a0f4933e18aae42c3e9bbaca272b56b631a5 100644
+index 010236fef5afe8b517c6db7035bd521f2efe01ab..72f7b054eda40e52bd2efd30b1532d2e0eb1a7de 100644
 --- a/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.h
 +++ b/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.h
-@@ -38,8 +38,9 @@ class StatusIconLinuxDbus : public ui::StatusIconLinux,
-                             public ui::SimpleMenuModel::Delegate,
+@@ -39,7 +39,8 @@ class StatusIconLinuxDbus : public ui::StatusIconLinux,
                              public base::RefCounted<StatusIconLinuxDbus> {
   public:
--  StatusIconLinuxDbus();
+   StatusIconLinuxDbus();
 -  explicit StatusIconLinuxDbus(scoped_refptr<dbus::Bus> bus);
-+  StatusIconLinuxDbus(const std::string_view app_name = "chrome");
 +  explicit StatusIconLinuxDbus(scoped_refptr<dbus::Bus> bus,
 +                               const std::string_view app_name = "chrome");
  

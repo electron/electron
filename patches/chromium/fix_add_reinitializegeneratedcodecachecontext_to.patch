@@ -14,10 +14,10 @@ This new method properly shuts down the existing context and creates a
 fresh one, allowing Electron session.setCodeCachePath() to work correctly.
 
 diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
-index b94cfb83cf773f9e4e73c9b1d07f763cedfaf2e4..ea5850174f345a792f712e86ccb45e2e2077825b 100644
+index d55aa8a87268d3a3c62815195058bc81d2dde8da..f35a7017a5dcef1102233279ea28de4eaeb8ce59 100644
 --- a/content/browser/storage_partition_impl.cc
 +++ b/content/browser/storage_partition_impl.cc
-@@ -1907,6 +1907,22 @@ StoragePartitionImpl::GetGeneratedCodeCacheContext() {
+@@ -1946,6 +1946,22 @@ StoragePartitionImpl::GetGeneratedCodeCacheContext() {
    return generated_code_cache_context_.get();
  }
  
@@ -41,10 +41,10 @@ index b94cfb83cf773f9e4e73c9b1d07f763cedfaf2e4..ea5850174f345a792f712e86ccb45e2e
  StoragePartitionImpl::GetDevToolsBackgroundServicesContext() {
    CHECK(initialized_, base::NotFatalUntil::M159);
 diff --git a/content/browser/storage_partition_impl.h b/content/browser/storage_partition_impl.h
-index 69d9622f11a842b5073a72c3730ab37f745a82f7..97836a2ca4f7adfce16bddb754b9ff38dd664ebb 100644
+index d799e3a9e13bb83ca78c56e80b94d862ac9063ce..84f690176eff94fe21c7c99f658d36b008906958 100644
 --- a/content/browser/storage_partition_impl.h
 +++ b/content/browser/storage_partition_impl.h
-@@ -190,6 +190,8 @@ class CONTENT_EXPORT StoragePartitionImpl
+@@ -191,6 +191,8 @@ class CONTENT_EXPORT StoragePartitionImpl
    DedicatedWorkerServiceImpl* GetDedicatedWorkerService() override;
    SharedWorkerService* GetSharedWorkerService() override;
    GeneratedCodeCacheContext* GetGeneratedCodeCacheContext() override;

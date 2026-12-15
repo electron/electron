@@ -8,10 +8,10 @@ Allow registering custom protocols to handle service worker main script fetching
 Refs https://bugs.chromium.org/p/chromium/issues/detail?id=996511
 
 diff --git a/content/browser/service_worker/service_worker_context_wrapper.cc b/content/browser/service_worker/service_worker_context_wrapper.cc
-index 168893e1b72a8da13378f71afeabc47c591b6495..556fbd827944115bf267adc7d0775eb9bbac559a 100644
+index 9faa2009c48d6741f4a38149723204f547c696b5..ee3b311587fedde3ec1795837c45252a71261aec 100644
 --- a/content/browser/service_worker/service_worker_context_wrapper.cc
 +++ b/content/browser/service_worker/service_worker_context_wrapper.cc
-@@ -2054,6 +2054,25 @@ ServiceWorkerContextWrapper::GetLoaderFactoryForBrowserInitiatedRequest(
+@@ -2089,6 +2089,26 @@ ServiceWorkerContextWrapper::GetLoaderFactoryForBrowserInitiatedRequest(
        loader_factory_bundle_info =
            context()->loader_factory_bundle_for_update_check()->Clone();
  
@@ -34,6 +34,7 @@ index 168893e1b72a8da13378f71afeabc47c591b6495..556fbd827944115bf267adc7d0775eb9
 +    pending_scheme_specific_factories.emplace(
 +        scheme, std::move(factory_remote));
 +  }
- 
++
    static_cast<blink::PendingURLLoaderFactoryBundle*>(
        loader_factory_bundle_info.get())
+       ->pending_default_factory() = std::move(remote);

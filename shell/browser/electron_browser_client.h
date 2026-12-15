@@ -23,6 +23,7 @@
 #include "electron/buildflags/buildflags.h"
 #include "net/ssl/client_cert_identity.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 
 namespace base {
 class FilePath;
@@ -213,7 +214,7 @@ class ElectronBrowserClient : public content::ContentBrowserClient,
                        const GURL& target_url,
                        const content::Referrer& referrer,
                        const std::string& frame_name,
-                       WindowOpenDisposition disposition,
+                       ui::mojom::WindowOpenDisposition disposition,
                        const blink::mojom::WindowFeatures& features,
                        const std::string& raw_features,
                        const scoped_refptr<network::ResourceRequestBody>& body,

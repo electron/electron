@@ -15,10 +15,10 @@ makes it defer main frames until the view is eventually shown. Key the
 decision off the host's visibility, as RenderWidgetHostViewMac does.
 
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index fccde89adba41814eb056eb0239397d1a940af25..4e9ffef60fae4c8e56f66d238743bfa0e73ddbf9 100644
+index de674a10f3aa03d66e2020dcb98f0e04935899ed..9b5823584f80838554a3a9c839f44b22b0f40cd6 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -940,6 +940,10 @@ void RenderWidgetHostImpl::WasHidden() {
+@@ -964,6 +964,10 @@ void RenderWidgetHostImpl::WasHidden() {
      return;
    }
  
@@ -30,10 +30,10 @@ index fccde89adba41814eb056eb0239397d1a940af25..4e9ffef60fae4c8e56f66d238743bfa0
    // Prompts should remain open and functional across tab switches.
    if (!delegate_ || !delegate_->IsWaitingForPointerLockPrompt(this)) {
 diff --git a/content/browser/renderer_host/render_widget_host_impl.h b/content/browser/renderer_host/render_widget_host_impl.h
-index 33d336f4d3ee2ffc92590e4417fbfa5d95f55ba3..884d8cb39bb5dacec42fd44f2373b8186d73562e 100644
+index b86215341fd177e786436564c412ada8bbcf9a3a..96916c2cbcda1040355bc610da2e0f844d342c26 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.h
 +++ b/content/browser/renderer_host/render_widget_host_impl.h
-@@ -1133,6 +1133,8 @@ class CONTENT_EXPORT RenderWidgetHostImpl
+@@ -1138,6 +1138,8 @@ class CONTENT_EXPORT RenderWidgetHostImpl
  
    base::TimeDelta GetHungRendererDelayForTesting();
  
@@ -43,19 +43,19 @@ index 33d336f4d3ee2ffc92590e4417fbfa5d95f55ba3..884d8cb39bb5dacec42fd44f2373b818
    // |routing_id| must not be IPC::mojom::kRoutingIdNone.
    // If this object outlives |delegate|, DetachDelegate() must be called when
 diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
-index d9c20aef1e7ac0ec578ab6a8b6493e77a0b36700..6486a015ce1a0c0c0023bcccf1fd4786768949d2 100644
+index 60a783fdd8f21f5b36f9180640a99c4c37ee102b..911e2fb28b870c575a7786b0d2847c0eb589456c 100644
 --- a/content/browser/renderer_host/render_widget_host_view_aura.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
-@@ -873,7 +873,7 @@ void RenderWidgetHostViewAura::HideImpl() {
+@@ -877,7 +877,7 @@ void RenderWidgetHostViewAura::HideImpl() {
    CHECK(visibility_ == Visibility::HIDDEN ||
          visibility_ == Visibility::OCCLUDED);
  
 -  if (!host()->IsHidden()) {
 +  if (!host()->IsHidden() && !host()->disable_hidden_) {
+     auto weak_this = weak_ptr_factory_.GetWeakPtr();
      host()->WasHidden();
-     aura::WindowTreeHost* host = window_->GetHost();
-       aura::Window* parent = window_->parent();
-@@ -4359,7 +4359,12 @@ RenderWidgetHostViewAura::DidUpdateVisualProperties(
+     if (!weak_this) {
+@@ -4411,7 +4411,12 @@ RenderWidgetHostViewAura::DidUpdateVisualProperties(
  void RenderWidgetHostViewAura::DidNavigate() {
    CHECK(delegated_frame_host_) << "Cannot be invoked during destruction.";
  

@@ -36,6 +36,7 @@ import { setTimeout } from 'node:timers/promises';
 import * as nodeUrl from 'node:url';
 
 import { emittedUntil, emittedNTimes } from './lib/events-helpers.ts';
+import { collectGarbage } from './lib/heapsnapshot-helpers.js';
 import { randomString } from './lib/net-helpers.ts';
 import {
   type DisplayPixels,
@@ -184,19 +185,14 @@ describe('BrowserWindow module', { retry: 0 }, () => {
   });
 
   describe('garbage collection', () => {
-    const v8Util = process._linkedBinding('electron_common_v8_util');
     afterEach(closeAllWindows);
 
     it('window does not get garbage collected when opened', async () => {
-      const w = new BrowserWindow({ show: false });
-      // Keep a weak reference to the window.
-      const wr = new WeakRef(w);
-      await setTimeout();
-      // Do garbage collection, since |w| is not referenced in this closure
-      // it would be gone after next call if there is no other reference.
-      v8Util.requestGarbageCollectionForTesting();
+      // Hold the window only weakly. A local in this async function would stay
+      // alive in its suspended frame across the await below.
+      const wr = (() => new WeakRef(new BrowserWindow({ show: false })))();
+      await collectGarbage();
 
-      await setTimeout();
       expect(wr.deref()).not.toBeUndefined();
     });
   });
@@ -4227,6 +4223,190 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       });
 
       await testOverlay(w, INITIAL_SIZE + 10);
+    });
+  });
+
+  describe('maximum window size', () => {
+    afterEach(closeAllWindows);
+
+    // Mirrors NativeWindow::GetMaxWindowDimension(), minus per-window scaling
+    // (e.g. Wayland's UI scale) that JS cannot see; that only lowers the cap.
+    const getMaxWindowDimension = (extraScaleFactor = 1) => {
+      const maxScaleFactor = Math.max(1, extraScaleFactor, ...screen.getAllDisplays().map((d) => d.scaleFactor));
+      return Math.floor(16384 / maxScaleFactor) - 128;
+    };
+
+    const nextFrame = (w: BrowserWindow) =>
+      w.webContents.executeJavaScript('new Promise((resolve) => requestAnimationFrame(() => resolve()))');
+
+    const expectSizeClampedWithoutCrash = async (
+      w: BrowserWindow,
+      resize: () => void,
+      getSize: () => number[] = () => w.getSize()
+    ) => {
+      const max = getMaxWindowDimension();
+      let gpuGone = false;
+      const onGone = (_event: unknown, details: { type: string }) => {
+        if (details.type === 'GPU') gpuGone = true;
+      };
+      app.on('child-process-gone', onGone);
+      const warned = emittedUntil(
+        process,
+        'warning',
+        (warning: Error) => warning.name === 'WindowSizeClamped'
+      ) as Promise<[Error]>;
+      try {
+        await w.loadURL('about:blank');
+        resize();
+        const [warning] = await warned;
+        expect(warning.name).toBe('WindowSizeClamped');
+        await nextFrame(w);
+        // The window manager may clamp further, so only check the upper bound.
+        const [width, height] = getSize();
+        expect(width).toBeLessThanOrEqual(max);
+        expect(height).toBeLessThanOrEqual(max);
+        expect(gpuGone).toBe(false);
+      } finally {
+        app.off('child-process-gone', onGone);
+      }
+    };
+
+    it('clamps setSize() to the maximum window size', async () => {
+      const w = new BrowserWindow({ show: true });
+      await expectSizeClampedWithoutCrash(w, () => w.setSize(46369, 46369));
+    });
+
+    it('clamps setSize() to the maximum window size with enableLargerThanScreen', async () => {
+      const w = new BrowserWindow({ show: true, enableLargerThanScreen: true });
+      await expectSizeClampedWithoutCrash(w, () => w.setSize(46369, 46369));
+    });
+
+    it('clamps setContentSize() to the maximum window size', async () => {
+      const w = new BrowserWindow({ show: true, enableLargerThanScreen: true });
+      // The outer window, frame included, is what gets clamped.
+      await expectSizeClampedWithoutCrash(w, () => w.setContentSize(46369, 46369));
+    });
+
+    it('clamps setContentSize() on a frameless window', async () => {
+      // A frameless window adds no frame, so the content size itself is clamped.
+      const w = new BrowserWindow({ show: true, frame: false, enableLargerThanScreen: true });
+      await expectSizeClampedWithoutCrash(w, () => w.setContentSize(46369, 600));
+    });
+
+    it('clamps setBounds() to the maximum window size', async () => {
+      const w = new BrowserWindow({ show: true, enableLargerThanScreen: true });
+      await expectSizeClampedWithoutCrash(w, () => w.setBounds({ width: 46369, height: 46369 }));
+    });
+
+    it('clamps setMaximumSize() to the maximum window size', () => {
+      const w = new BrowserWindow({ show: false });
+      const max = getMaxWindowDimension();
+      w.setMaximumSize(46369, 46369);
+      const [width, height] = w.getMaximumSize();
+      expect(width).toBeLessThanOrEqual(max);
+      expect(height).toBeLessThanOrEqual(max);
+    });
+
+    it('clamps the width and height constructor options to the maximum window size', async () => {
+      const max = getMaxWindowDimension();
+      const warned = emittedUntil(
+        process,
+        'warning',
+        (warning: Error) => warning.name === 'WindowSizeClamped'
+      ) as Promise<[Error]>;
+      const w = new BrowserWindow({ show: true, enableLargerThanScreen: true, width: 46369, height: 46369 });
+      const [warning] = await warned;
+      expect(warning.name).toBe('WindowSizeClamped');
+      await w.loadURL('about:blank');
+      await nextFrame(w);
+      const [width, height] = w.getSize();
+      expect(width).toBeLessThanOrEqual(max);
+      expect(height).toBeLessThanOrEqual(max);
+    });
+
+    it('clamps the maxWidth and maxHeight constructor options to the maximum window size', async () => {
+      const max = getMaxWindowDimension();
+      const warned = emittedUntil(
+        process,
+        'warning',
+        (warning: Error) => warning.name === 'WindowSizeClamped'
+      ) as Promise<[Error]>;
+      const w = new BrowserWindow({ show: false, maxWidth: 46369, maxHeight: 46369 });
+      const [warning] = await warned;
+      expect(warning.name).toBe('WindowSizeClamped');
+      const [width, height] = w.getMaximumSize();
+      expect(width).toBeLessThanOrEqual(max);
+      expect(height).toBeLessThanOrEqual(max);
+    });
+
+    it('clamps the minWidth and minHeight constructor options to the maximum window size', async () => {
+      const max = getMaxWindowDimension();
+      const warned = emittedUntil(process, 'warning', (warning: Error) => warning.name === 'WindowSizeClamped');
+      const w = new BrowserWindow({ show: false, enableLargerThanScreen: true, minWidth: 50000, minHeight: 50000 });
+      await warned;
+      for (const [width, height] of [w.getMinimumSize(), w.getMaximumSize(), w.getSize()]) {
+        expect(width).toBeLessThanOrEqual(max);
+        expect(height).toBeLessThanOrEqual(max);
+      }
+    });
+
+    it('caps the outer size of useContentSize constraints at the maximum window size', async () => {
+      const max = getMaxWindowDimension();
+      const warned = emittedUntil(process, 'warning', (warning: Error) => warning.name === 'WindowSizeClamped');
+      const w = new BrowserWindow({
+        show: false,
+        useContentSize: true,
+        enableLargerThanScreen: true,
+        minWidth: 50000,
+        minHeight: 50000,
+        maxWidth: 50000,
+        maxHeight: 50000
+      });
+      await warned;
+      // The frame is added on top of content constraints, so check the outer size.
+      for (const [width, height] of [w.getMinimumSize(), w.getMaximumSize(), w.getSize()]) {
+        expect(width).toBeLessThanOrEqual(max);
+        expect(height).toBeLessThanOrEqual(max);
+      }
+    });
+
+    it('clamps setMinimumSize() to the maximum window size', () => {
+      const w = new BrowserWindow({ show: false });
+      const max = getMaxWindowDimension();
+      w.setMinimumSize(50000, 50000);
+      const [width, height] = w.getMinimumSize();
+      expect(width).toBeLessThanOrEqual(max);
+      expect(height).toBeLessThanOrEqual(max);
+    });
+
+    it('caps the unset axis when only maxWidth is passed', () => {
+      const w = new BrowserWindow({ show: false, maxWidth: 900 });
+      const [width, height] = w.getMaximumSize();
+      expect(width).toBe(900);
+      expect(height).toBeLessThanOrEqual(getMaxWindowDimension());
+    });
+
+    it("uses an offscreen window's own scale factor", async () => {
+      const max = getMaxWindowDimension(2);
+      const w = new BrowserWindow({
+        show: false,
+        enableLargerThanScreen: true,
+        webPreferences: { offscreen: { deviceScaleFactor: 2 } }
+      });
+      // Resize after construction: on Linux the initial bounds are fitted to
+      // the screen's work area, which would leave nothing to clamp.
+      const warned = emittedUntil(process, 'warning', (warning: Error) => warning.name === 'WindowSizeClamped');
+      w.setSize(10000, 10000);
+      await warned;
+      const [width, height] = w.getSize();
+      expect(width).toBeLessThanOrEqual(max);
+      expect(height).toBeLessThanOrEqual(max);
+    });
+
+    it('leaves sizes below the maximum alone', () => {
+      const w = new BrowserWindow({ show: false });
+      w.setMaximumSize(900, 600);
+      expectBoundsEqual(w.getMaximumSize(), [900, 600]);
     });
   });
 
@@ -8566,8 +8746,6 @@ describe('BrowserWindow module', { retry: 0 }, () => {
     });
 
     describe('shared texture', () => {
-      const v8Util = process._linkedBinding('electron_common_v8_util');
-
       it('does not crash when release() is called after the texture is garbage collected', async () => {
         const sw = new BrowserWindow({
           width: 100,
@@ -8597,14 +8775,10 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         const weakTexture = new WeakRef(event.texture);
         event.texture = undefined;
 
-        // Force GC until the texture object is collected.
-        let collected = false;
-        for (let i = 0; i < 30 && !collected; ++i) {
-          await setTimeout();
-          v8Util.requestGarbageCollectionForTesting();
-          collected = weakTexture.deref() === undefined;
-        }
-        expect(collected, 'texture should be garbage collected').toBe(true);
+        expect(
+          await collectGarbage(() => weakTexture.deref() === undefined),
+          'texture should be garbage collected'
+        ).toBe(true);
 
         // This should return safely and not crash the main process.
         expect(() => staleRelease()).not.toThrow();

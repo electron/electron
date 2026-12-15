@@ -133,10 +133,10 @@ index 108a6fc124f6768d0ef988296591177db3537fd0..f33de1d6544a093becc4929dc31d10e0
  }  // namespace css_longhand
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc b/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc
-index 560533fa4f3f4645f0f544cf712a2e3d82ed3c8f..8ed61b5b1fc689d605afe4fc321604cb0423c001 100644
+index eebfe18216e46422e812743753a182776d36310c..17231a53217066164e8e1534508e99fe22c3d1ec 100644
 --- a/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc
 +++ b/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc
-@@ -4285,6 +4285,15 @@ PositionTryFallback StyleBuilderConverter::ConvertSinglePositionTryFallback(
+@@ -4281,6 +4281,15 @@ PositionTryFallback StyleBuilderConverter::ConvertSinglePositionTryFallback(
    return PositionTryFallback(scoped_name, tactic_list);
  }
  
@@ -204,10 +204,10 @@ index 3a378e7ad63d2b5c9bdaae6606ade1e10d16e5b1..9bc870fcaa5eedaf70399822bf0976f4
      // Keep the border box as the origin rect so that inset/outset contours
      // derived from it (e.g. the inner border) remain aligned to it.
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index e83f840e00817adf90ce7e7e37a88794e2eb81cf..40ed6e340039a5dd4694f260be017905a7ab42d3 100644
+index b9e182041254752b6d16d2ac0efe1058628a29cf..6d507e65cc27476fadf5400e360420faac177965 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1761,6 +1761,8 @@ component("platform") {
+@@ -1765,6 +1765,8 @@ component("platform") {
      "widget/widget_base.h",
      "widget/widget_base_client.h",
      "windows_keyboard_codes.h",
@@ -315,7 +315,7 @@ index aac33fed6b728961596ed73ef40caa1c711c5206..49cc2c8260ada3a5370e6cf47016b699
  
    auto draw_as_single_path = [&]() {
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index b31f9690bde9bee01123d459a949645a56c01f89..5547285df5b306dc2858019dbbbeb7227f4bfb5f 100644
+index 17f2def9235799157b32a21fb668b0cd0e7e1de1..0a9c48b117f1db1a165d60b0824b3e26acf6b253 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -254,6 +254,10 @@

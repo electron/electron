@@ -16,7 +16,7 @@ Linux or Windows to un-fullscreen in some circumstances without this
 change.
 
 diff --git a/chrome/browser/ui/exclusive_access/fullscreen_controller.cc b/chrome/browser/ui/exclusive_access/fullscreen_controller.cc
-index 3f8d81fc14b5275907f107aece01abc16c0afcc0..a2d45cda5cf13f8379110e7bdb4cda35e73255b2 100644
+index 5a0809dcb51c4e628fa9cd6a2e005bd0a4f06898..dd156687866f1e2c545d7982c5e47a830dc18523 100644
 --- a/chrome/browser/ui/exclusive_access/fullscreen_controller.cc
 +++ b/chrome/browser/ui/exclusive_access/fullscreen_controller.cc
 @@ -39,7 +39,7 @@
@@ -52,7 +52,7 @@ index 3f8d81fc14b5275907f107aece01abc16c0afcc0..a2d45cda5cf13f8379110e7bdb4cda35
  }
  
  }  // namespace
-@@ -219,7 +218,7 @@ void FullscreenController::EnterFullscreenModeForTab(
+@@ -218,7 +217,7 @@ void FullscreenController::EnterFullscreenModeForTab(
    CHECK(web_contents, base::NotFatalUntil::M162);
  
    if (MaybeToggleFullscreenWithinTab(web_contents, true)) {
@@ -61,7 +61,7 @@ index 3f8d81fc14b5275907f107aece01abc16c0afcc0..a2d45cda5cf13f8379110e7bdb4cda35
      if (auto* connector = CastRemotingConnector::Get(web_contents)) {
        connector->DidAcquireFullscreen(requesting_frame);
      }
-@@ -229,7 +228,7 @@ void FullscreenController::EnterFullscreenModeForTab(
+@@ -228,7 +227,7 @@ void FullscreenController::EnterFullscreenModeForTab(
      return;
    }
  
@@ -70,7 +70,7 @@ index 3f8d81fc14b5275907f107aece01abc16c0afcc0..a2d45cda5cf13f8379110e7bdb4cda35
    if (!popunder_preventer_) {
      popunder_preventer_ = std::make_unique<PopunderPreventer>(web_contents);
    } else {
-@@ -289,7 +288,7 @@ void FullscreenController::EnterFullscreenModeForTab(
+@@ -288,7 +287,7 @@ void FullscreenController::EnterFullscreenModeForTab(
          requesting_another_screen) {
        EnterFullscreenModeInternal(FullscreenInternalOption::kTab,
                                    requesting_frame, fullscreen_tab_params);
@@ -79,7 +79,7 @@ index 3f8d81fc14b5275907f107aece01abc16c0afcc0..a2d45cda5cf13f8379110e7bdb4cda35
        if (auto* connector = CastRemotingConnector::Get(web_contents)) {
          connector->DidAcquireFullscreen(requesting_frame);
        }
-@@ -303,7 +302,7 @@ void FullscreenController::EnterFullscreenModeForTab(
+@@ -302,7 +301,7 @@ void FullscreenController::EnterFullscreenModeForTab(
      exclusive_access_manager()->UpdateBubble(base::NullCallback());
    }
  
@@ -88,7 +88,7 @@ index 3f8d81fc14b5275907f107aece01abc16c0afcc0..a2d45cda5cf13f8379110e7bdb4cda35
    if (auto* connector = CastRemotingConnector::Get(web_contents)) {
      connector->DidAcquireFullscreen(requesting_frame);
    }
-@@ -382,12 +381,14 @@ void FullscreenController::ExitFullscreenModeForTab(WebContents* web_contents) {
+@@ -381,12 +380,14 @@ void FullscreenController::ExitFullscreenModeForTab(WebContents* web_contents) {
  void FullscreenController::FullscreenTabOpeningPopup(
      content::WebContents* opener,
      content::WebContents* popup) {
@@ -103,7 +103,7 @@ index 3f8d81fc14b5275907f107aece01abc16c0afcc0..a2d45cda5cf13f8379110e7bdb4cda35
  }
  #endif  // !BUILDFLAG(IS_ANDROID)
  
-@@ -477,14 +478,14 @@ void FullscreenController::WindowFullscreenStateChanged() {
+@@ -476,14 +477,14 @@ void FullscreenController::WindowFullscreenStateChanged() {
  #endif  // DCHECK_IS_ON()
    tab_fullscreen_target_display_id_ = display::kInvalidDisplayId;
    started_fullscreen_transition_ = false;
@@ -120,7 +120,7 @@ index 3f8d81fc14b5275907f107aece01abc16c0afcc0..a2d45cda5cf13f8379110e7bdb4cda35
  #if !BUILDFLAG(IS_ANDROID)
    if (browser_command_controller_) {
      browser_command_controller_->FullscreenStateChanged();
-@@ -494,9 +495,11 @@ void FullscreenController::WindowFullscreenStateChanged() {
+@@ -493,9 +494,11 @@ void FullscreenController::WindowFullscreenStateChanged() {
      bookmark_bar_controller_->UpdateBookmarkBarState(
          BookmarkBarController::StateChangeReason::kToggleFullscreen);
    }
@@ -132,7 +132,7 @@ index 3f8d81fc14b5275907f107aece01abc16c0afcc0..a2d45cda5cf13f8379110e7bdb4cda35
  #if !BUILDFLAG(IS_ANDROID)
    if (browser_command_controller_) {
      browser_command_controller_->FullscreenStateChanged();
-@@ -506,6 +509,7 @@ void FullscreenController::FullscreenTopUIStateChanged() {
+@@ -505,6 +508,7 @@ void FullscreenController::FullscreenTopUIStateChanged() {
      bookmark_bar_controller_->UpdateBookmarkBarState(
          BookmarkBarController::StateChangeReason::kToolbarOptionChange);
    }
@@ -140,7 +140,7 @@ index 3f8d81fc14b5275907f107aece01abc16c0afcc0..a2d45cda5cf13f8379110e7bdb4cda35
  }
  
  void FullscreenController::RunOrDeferUntilTransitionIsComplete(
-@@ -645,9 +649,12 @@ void FullscreenController::EnterFullscreenModeInternal(
+@@ -644,9 +648,12 @@ void FullscreenController::EnterFullscreenModeInternal(
    fullscreen_parameters_ = fullscreen_tab_params;
    started_fullscreen_transition_ = true;
    toggled_into_fullscreen_ = true;
@@ -153,7 +153,7 @@ index 3f8d81fc14b5275907f107aece01abc16c0afcc0..a2d45cda5cf13f8379110e7bdb4cda35
    if (option == FullscreenInternalOption::kTab) {
      origin = GetRequestingOrigin();
      tab_fullscreen_ = true;
-@@ -686,6 +693,7 @@ void FullscreenController::EnterFullscreenModeInternal(
+@@ -685,6 +692,7 @@ void FullscreenController::EnterFullscreenModeInternal(
        origin = url::Origin::Create(extension_url_.value());
      }
    }
@@ -161,7 +161,7 @@ index 3f8d81fc14b5275907f107aece01abc16c0afcc0..a2d45cda5cf13f8379110e7bdb4cda35
  
    fullscreen_start_time_ = base::TimeTicks::Now();
    if (option == FullscreenInternalOption::kBrowser) {
-@@ -707,6 +715,7 @@ void FullscreenController::ExitFullscreenModeInternal() {
+@@ -706,6 +714,7 @@ void FullscreenController::ExitFullscreenModeInternal() {
      return;
    }
  
@@ -169,7 +169,7 @@ index 3f8d81fc14b5275907f107aece01abc16c0afcc0..a2d45cda5cf13f8379110e7bdb4cda35
    // `fullscreen_start_time_` is null if a fullscreen tab moves to a new window.
    if (fullscreen_start_time_ && exclusive_access_tab()) {
      ukm::SourceId source_id =
-@@ -718,13 +727,14 @@ void FullscreenController::ExitFullscreenModeInternal() {
+@@ -717,13 +726,14 @@ void FullscreenController::ExitFullscreenModeInternal() {
          .Record(ukm::UkmRecorder::Get());
      fullscreen_start_time_.reset();
    }
@@ -186,7 +186,7 @@ index 3f8d81fc14b5275907f107aece01abc16c0afcc0..a2d45cda5cf13f8379110e7bdb4cda35
    // state_prior_to_tab_fullscreen_ to match them else other logic using
    // state_prior_to_tab_fullscreen_ will be incorrect.
    // On Android the state of fullscreen is keep in the Java Fullscreen
-@@ -734,7 +744,7 @@ void FullscreenController::ExitFullscreenModeInternal() {
+@@ -733,7 +743,7 @@ void FullscreenController::ExitFullscreenModeInternal() {
    if (!weak_ptr) {
      return;
    }

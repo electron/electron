@@ -138,23 +138,6 @@ namespace electron {
 namespace {
 
 #if BUILDFLAG(IS_LINUX)
-// The display server connection or the session bus is gone: exit like
-// Chrome's SessionEnding(), with an off-thread watchdog that crashes us if
-// exiting hangs on the dead connection.
-void ExitOnSessionLoss() {
-  class ShutdownWatchdogDelegate : public base::Watchdog::Delegate {
-   public:
-    void Alarm() override { LOG(FATAL) << "Failed to shutdown."; }
-  };
-  static base::NoDestructor<ShutdownWatchdogDelegate> delegate;
-  static base::NoDestructor<base::Watchdog> watchdog(
-      base::Seconds(10), "SessionLossShutdown", /*enabled=*/true,
-      delegate.get());
-  watchdog->Arm();
-  if (Browser* browser = Browser::Get())
-    browser->ExitWithCode(content::RESULT_CODE_NORMAL_EXIT);
-}
-
 class LinuxUiGetterImpl : public ui::LinuxUiGetter {
  public:
   LinuxUiGetterImpl() = default;
@@ -672,12 +655,33 @@ void ElectronBrowserMainParts::WillRunMainMessageLoop(
       run_loop->QuitWhenIdleClosure());
 }
 
+#if BUILDFLAG(IS_LINUX)
+// static
+void ElectronBrowserMainParts::ExitOnSessionLoss() {
+  // The display server connection or the session bus is gone: exit like
+  // Chrome's SessionEnding(), with an off-thread watchdog that crashes us if
+  // exiting hangs on the dead connection.
+  class ShutdownWatchdogDelegate : public base::Watchdog::Delegate {
+   public:
+    void Alarm() override { LOG(FATAL) << "Failed to shutdown."; }
+  };
+  static base::NoDestructor<ShutdownWatchdogDelegate> delegate;
+  static base::NoDestructor<base::Watchdog> watchdog(
+      base::Seconds(10), "SessionLossShutdown", /*enabled=*/true,
+      delegate.get());
+  watchdog->Arm();
+  if (Browser* browser = Browser::Get())
+    browser->ExitWithCode(content::RESULT_CODE_NORMAL_EXIT);
+}
+#endif
+
 void ElectronBrowserMainParts::PostCreateMainMessageLoop() {
 #if BUILDFLAG(IS_LINUX)
   ui::OzonePlatform::GetInstance()->PostCreateMainMessageLoop(
-      base::BindOnce(&ExitOnSessionLoss),
+      base::BindOnce(&ElectronBrowserMainParts::ExitOnSessionLoss),
       content::GetUIThreadTaskRunner({content::BrowserTaskType::kUserInput}));
-  dbus_thread_linux::Initialize(base::BindRepeating(&ExitOnSessionLoss));
+  dbus_thread_linux::Initialize(
+      base::BindRepeating(&ElectronBrowserMainParts::ExitOnSessionLoss));
 
   if (!bluez::BluezDBusManager::IsInitialized())
     bluez::DBusBluezManagerWrapperLinux::Initialize();
