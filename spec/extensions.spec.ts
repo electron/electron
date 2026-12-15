@@ -63,6 +63,11 @@ describe('chrome extensions', { retry: 0 }, () => {
         }
       });
     });
+    server.on('upgrade', (request, socket, head) => {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    });
 
     ({ port, url } = await listen(server));
   });
@@ -739,30 +744,64 @@ describe('chrome extensions', { retry: 0 }, () => {
       await beforeRequest;
     });
 
+    const loadWebSocketExtension = async () => {
+      const bgPageReady = new Promise<WebContents>((resolve) => {
+        const onCreated = (_event: Electron.Event, wc: WebContents) => {
+          if (wc.session === customSession && wc.getType() === 'backgroundPage') {
+            app.off('web-contents-created', onCreated);
+            wc.once('did-finish-load', () => resolve(wc));
+          }
+        };
+        app.on('web-contents-created', onCreated);
+        defer(() => app.off('web-contents-created', onCreated));
+      });
+      await customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'chrome-webRequest-wss'));
+      const bgPage = await bgPageReady;
+      // Flush the background page's addListener() IPC to the browser process
+      // before issuing requests so negative tests cannot pass merely because
+      // the extension listener had not finished registering yet.
+      await bgPage.executeJavaScript('new Promise((resolve) => chrome.webRequest.handlerBehaviorChanged(resolve))');
+    };
+
+    const connectWebSocket = (contents: WebContents, wsUrl: string): Promise<string> =>
+      contents.executeJavaScript(`
+        new Promise((resolve, reject) => {
+          const ws = new WebSocket(${JSON.stringify(wsUrl)});
+          ws.onopen = () => ws.send('foo');
+          ws.onmessage = (event) => {
+            ws.close();
+            resolve(event.data);
+          };
+          ws.onerror = () => reject(new Error('WebSocket error'));
+        })
+      `);
+
     it('does not take precedence over Electron webRequest - WebSocket', async () => {
       await w.loadURL(url);
-      await customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'chrome-webRequest-wss'));
+      await loadWebSocketExtension();
       const beforeSendHeaders = new Promise<void>((resolve) => {
         customSession.webRequest.onBeforeSendHeaders((details, callback) => {
           if (details.url.startsWith('ws://')) resolve();
           callback({});
         });
       });
-      await w.webContents.executeJavaScript(
-        `new WebSocket(${JSON.stringify(`ws://127.0.0.1:${port}/websocket`)}); null`
-      );
+      const connection = once(wss, 'connection') as Promise<[any, http.IncomingMessage]>;
+      const reply = await connectWebSocket(w.webContents, `ws://127.0.0.1:${port}/websocket`);
       await beforeSendHeaders;
+      const [, req] = await connection;
+      expect(reply).toBe('bar');
+      expect(req.headers.foo).toBeUndefined();
     });
 
     describe('WebSocket', () => {
       it('can be proxied', async () => {
-        await w.loadFile(path.join(fixtures, 'api', 'webrequest.html'), { query: { port: `${port}` } });
-        await customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'chrome-webRequest-wss'));
-        customSession.webRequest.onSendHeaders((details) => {
-          if (details.url.startsWith('ws://')) {
-            expect(details.requestHeaders.foo).toBe('bar');
-          }
-        });
+        await w.loadURL(url);
+        await loadWebSocketExtension();
+        const connection = once(wss, 'connection') as Promise<[any, http.IncomingMessage]>;
+        const reply = await connectWebSocket(w.webContents, `ws://127.0.0.1:${port}/websocket`);
+        const [, req] = await connection;
+        expect(reply).toBe('bar');
+        expect(req.headers.foo).toBe('bar');
       });
     });
 
