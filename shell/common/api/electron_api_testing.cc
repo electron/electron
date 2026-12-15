@@ -16,15 +16,18 @@
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/power_monitor/power_monitor_source.h"
 #include "base/run_loop.h"
 #include "base/synchronization/lock.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
@@ -60,7 +63,9 @@
 #include "shell/common/gin_helper/function_template.h"
 #include "shell/common/gin_helper/function_template_cache.h"
 #include "shell/common/gin_helper/promise.h"
+#include "shell/common/node_bindings.h"
 #include "shell/common/node_includes.h"
+#include "shell/common/process_util.h"
 #include "shell/common/uv_includes.h"
 #include "shell/common/v8_code_cache_test_helpers.h"  // nogncheck
 #include "ui/accessibility/platform/ax_platform.h"
@@ -78,6 +83,8 @@
 #include <CoreFoundation/CoreFoundation.h>
 #elif BUILDFLAG(IS_WIN)
 #include <windows.h>
+
+#include "base/containers/flat_map.h"
 #endif
 
 namespace {
@@ -451,64 +458,79 @@ void ClearHeldPromiseForTesting() {
   GetHeldPromise().reset();
 }
 
+#if BUILDFLAG(IS_WIN)
+[[nodiscard]] base::flat_map<UINT_PTR, base::OnceClosure>&
+PendingNativeSourceCallbacks() noexcept {
+  static base::NoDestructor<base::flat_map<UINT_PTR, base::OnceClosure>>
+      callbacks;
+  return *callbacks;
+}
+
+void CALLBACK RunNativeSourceCallback(HWND, UINT, const UINT_PTR id, DWORD) {
+  ::KillTimer(nullptr, id);
+  auto& callbacks = PendingNativeSourceCallbacks();
+  if (const auto it = callbacks.find(id); it != callbacks.end()) {
+    base::OnceClosure cb = std::move(it->second);
+    callbacks.erase(it);
+    std::move(cb).Run();
+  }
+}
+#endif
+
+// Runs |callback| on the UI thread directly from a platform event source
+// rather than from inside a Chromium task.
+[[nodiscard]] bool PostToNativeEventSource(base::OnceClosure callback) {
+#if BUILDFLAG(IS_LINUX)
+  g_idle_add(
+      [](const gpointer data) {
+        std::move(*base::WrapUnique(static_cast<base::OnceClosure*>(data)))
+            .Run();
+        return G_SOURCE_REMOVE;
+      },
+      new base::OnceClosure(std::move(callback)));
+  return true;
+#elif BUILDFLAG(IS_MAC)
+  CFRunLoopTimerContext timer_context = {
+      0, new base::OnceClosure(std::move(callback)), nullptr, nullptr, nullptr};
+  const CFRunLoopTimerRef timer = CFRunLoopTimerCreate(
+      kCFAllocatorDefault, CFAbsoluteTimeGetCurrent(), 0, 0, 0,
+      [](CFRunLoopTimerRef, void* const data) {
+        std::move(*base::WrapUnique(static_cast<base::OnceClosure*>(data)))
+            .Run();
+      },
+      &timer_context);
+  CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
+  CFRelease(timer);
+  return true;
+#elif BUILDFLAG(IS_WIN)
+  const UINT_PTR id =
+      ::SetTimer(nullptr, 0, USER_TIMER_MINIMUM, &RunNativeSourceCallback);
+  if (id == 0)
+    return false;
+  PendingNativeSourceCallbacks().emplace(id, std::move(callback));
+  return true;
+#else
+  return false;
+#endif
+}
+
 // Settles a promise from a native event source callback, the way an X11 reply
 // or an OS event handler would: on the UI thread, but not from inside a task.
 // Once it has, |after_settle| is posted as an ordinary task, so a test can
 // check that the promise's continuations ran before that task did.
-struct SettleOutsideTask {
-  gin_helper::Promise<void> promise;
-  base::OnceClosure after_settle;
-
-  static void Run(std::unique_ptr<SettleOutsideTask> self) {
-    self->promise.Resolve();
-    content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
-                                                 std::move(self->after_settle));
-  }
-
-#if BUILDFLAG(IS_LINUX)
-  static gboolean OnIdle(gpointer data) {
-    Run(base::WrapUnique(static_cast<SettleOutsideTask*>(data)));
-    return G_SOURCE_REMOVE;
-  }
-#elif BUILDFLAG(IS_MAC)
-  static void OnTimer(CFRunLoopTimerRef timer, void* info) {
-    Run(base::WrapUnique(static_cast<SettleOutsideTask*>(info)));
-    CFRunLoopTimerInvalidate(timer);
-    CFRelease(timer);
-  }
-#elif BUILDFLAG(IS_WIN)
-  static SettleOutsideTask*& Pending() {
-    static SettleOutsideTask* pending = nullptr;
-    return pending;
-  }
-  static void CALLBACK OnTimer(HWND, UINT, UINT_PTR id, DWORD) {
-    ::KillTimer(nullptr, id);
-    if (auto* self = std::exchange(Pending(), nullptr))
-      Run(base::WrapUnique(self));
-  }
-#endif
-};
-
 v8::Local<v8::Promise> SettlePromiseOutsideTask(
-    v8::Isolate* isolate,
+    v8::Isolate* const isolate,
     base::OnceClosure after_settle) {
-  auto state = std::make_unique<SettleOutsideTask>(SettleOutsideTask{
-      gin_helper::Promise<void>(isolate), std::move(after_settle)});
-  v8::Local<v8::Promise> handle = state->promise.GetHandle();
-#if BUILDFLAG(IS_LINUX)
-  g_idle_add(&SettleOutsideTask::OnIdle, state.release());
-#elif BUILDFLAG(IS_MAC)
-  CFRunLoopTimerContext context = {0, state.release(), nullptr, nullptr,
-                                   nullptr};
-  CFRunLoopTimerRef timer =
-      CFRunLoopTimerCreate(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent(), 0,
-                           0, 0, &SettleOutsideTask::OnTimer, &context);
-  CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
-#elif BUILDFLAG(IS_WIN)
-  CHECK(!SettleOutsideTask::Pending());
-  SettleOutsideTask::Pending() = state.release();
-  ::SetTimer(nullptr, 0, USER_TIMER_MINIMUM, &SettleOutsideTask::OnTimer);
-#endif
+  gin_helper::Promise<void> promise(isolate);
+  const v8::Local<v8::Promise> handle = promise.GetHandle();
+  const bool posted = PostToNativeEventSource(base::BindOnce(
+      [](gin_helper::Promise<void> promise, base::OnceClosure after_settle) {
+        promise.Resolve();
+        content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
+                                                     std::move(after_settle));
+      },
+      std::move(promise), std::move(after_settle)));
+  CHECK(posted);
   return handle;
 }
 
@@ -608,48 +630,91 @@ void SimulatePowerEvent(gin_helper::ErrorThrower thrower,
     thrower.ThrowTypeError("unknown power event");
 }
 
+// Owns a libuv handle whose callback invokes |done| once via
+// node::MakeCallback and then closes and deletes itself. Registers a Node
+// environment cleanup hook so an open handle is closed cleanly on teardown.
+template <typename Handle>
+struct UvCallbackHandle {
+  electron::UvHandle<Handle> handle;
+  raw_ptr<node::Environment> env;
+  v8::Global<v8::Function> done;
+  base::WeakPtrFactory<UvCallbackHandle> weak_factory{this};
+
+  UvCallbackHandle(node::Environment* const env,
+                   const v8::Local<v8::Function> done)
+      : env{env}, done{env->isolate(), done} {
+    handle->data = this;
+    env->AddCleanupHook(&OnEnvCleanup, this);
+  }
+
+  ~UvCallbackHandle() {
+    if (env)
+      env->RemoveCleanupHook(&OnEnvCleanup, this);
+  }
+
+  UvCallbackHandle(const UvCallbackHandle&) = delete;
+  UvCallbackHandle& operator=(const UvCallbackHandle&) = delete;
+
+  void FireAndClose() {
+    v8::Isolate* const isolate = env->isolate();
+    v8::HandleScope handle_scope(isolate);
+    const v8::Local<v8::Function> cb = done.Get(isolate);
+    const v8::Local<v8::Context> context =
+        cb->GetCreationContextChecked(isolate);
+    v8::Context::Scope context_scope(context);
+    // Close and delete before invoking JS so re-entering the loop from |cb|
+    // cannot deliver a second callback or double-close the handle.
+    delete this;
+    std::ignore =
+        node::MakeCallback(isolate, context->Global(), cb, 0, nullptr, {0, 0});
+  }
+
+  static void OnEnvCleanup(void* const data) {
+    auto* const self = static_cast<UvCallbackHandle*>(data);
+    self->env = nullptr;
+    delete self;
+  }
+};
+
 // Starts a libuv timer from a plain Chromium task with no JavaScript on the
 // stack, the way a native module hooked into the message loop would, and
 // calls |done| from the timer callback the way Node.js calls its own.
-struct UvTimerFromTask {
-  uv_timer_t timer;
-  raw_ptr<v8::Isolate> isolate;
-  v8::Global<v8::Function> done;
-};
+void StartUvTimerFromTask(const gin_helper::ErrorThrower thrower,
+                          const int delay_ms,
+                          const v8::Local<v8::Function> done) {
+  if (delay_ms < 0) {
+    thrower.ThrowRangeError("delay_ms must be non-negative");
+    return;
+  }
+  node::Environment* const env =
+      node::Environment::GetCurrent(thrower.isolate());
+  if (!env) {
+    thrower.ThrowError("startUvTimerFromTask requires a Node.js environment");
+    return;
+  }
 
-void StartUvTimerFromTask(v8::Isolate* isolate,
-                          int delay_ms,
-                          v8::Local<v8::Function> done) {
-  uv_loop_t* loop = node::Environment::GetCurrent(isolate)->event_loop();
-  auto* state =
-      new UvTimerFromTask{{}, isolate, v8::Global<v8::Function>(isolate, done)};
-  state->timer.data = state;
+  auto* const state = new UvCallbackHandle<uv_timer_t>(env, done);
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(
-          [](uv_loop_t* loop, int delay_ms, UvTimerFromTask* state) {
+          [](const base::WeakPtr<UvCallbackHandle<uv_timer_t>> state,
+             const int delay_ms) {
+            if (!state)
+              return;
+            uv_loop_t* const loop = state->env->event_loop();
             uv_update_time(loop);
-            uv_timer_init(loop, &state->timer);
-            uv_timer_start(
-                &state->timer,
-                [](uv_timer_t* timer) {
-                  auto* state = static_cast<UvTimerFromTask*>(timer->data);
-                  v8::Isolate* isolate = state->isolate;
-                  v8::HandleScope handle_scope(isolate);
-                  v8::Local<v8::Function> done = state->done.Get(isolate);
-                  v8::Local<v8::Context> context =
-                      done->GetCreationContextChecked(isolate);
-                  v8::Context::Scope context_scope(context);
-                  std::ignore = node::MakeCallback(isolate, context->Global(),
-                                                   done, 0, nullptr, {0, 0});
-                  uv_close(reinterpret_cast<uv_handle_t*>(timer),
-                           [](uv_handle_t* handle) {
-                             delete static_cast<UvTimerFromTask*>(handle->data);
-                           });
-                },
-                delay_ms, 0);
+            if (uv_timer_init(loop, state->handle.get()) != 0 ||
+                uv_timer_start(
+                    state->handle.get(),
+                    [](uv_timer_t* const timer) {
+                      static_cast<UvCallbackHandle<uv_timer_t>*>(timer->data)
+                          ->FireAndClose();
+                    },
+                    static_cast<uint64_t>(delay_ms), 0) != 0) {
+              delete state.get();
+            }
           },
-          loop, delay_ms, state));
+          state->weak_factory.GetWeakPtr(), delay_ms));
 }
 
 // Starts listening on a loopback port with bare libuv calls from the calling
@@ -657,49 +722,82 @@ void StartUvTimerFromTask(v8::Isolate* isolate,
 // from the connection callback. Returns the port for the other process to
 // connect to. Nothing here goes through Node.js, so only the embedder's own
 // deadline checks can get the socket polled.
-struct UvListenFromJs {
-  uv_tcp_t server;
-  raw_ptr<v8::Isolate> isolate;
-  v8::Global<v8::Function> done;
-};
+[[nodiscard]] int StartUvListen(const gin_helper::ErrorThrower thrower,
+                                const v8::Local<v8::Function> done) {
+  node::Environment* const env =
+      node::Environment::GetCurrent(thrower.isolate());
+  if (!env) {
+    thrower.ThrowError("startUvListen requires a Node.js environment");
+    return 0;
+  }
 
-int StartUvListen(v8::Isolate* isolate, v8::Local<v8::Function> done) {
-  uv_loop_t* loop = node::Environment::GetCurrent(isolate)->event_loop();
-  auto* state =
-      new UvListenFromJs{{}, isolate, v8::Global<v8::Function>(isolate, done)};
-  state->server.data = state;
-  uv_tcp_init(loop, &state->server);
+  auto state = std::make_unique<UvCallbackHandle<uv_tcp_t>>(env, done);
+  const auto fail = [&](const char* const what, const int err) {
+    thrower.ThrowError(std::string(what) + ": " + uv_strerror(err));
+    return 0;
+  };
+
+  if (const int r = uv_tcp_init(env->event_loop(), state->handle.get());
+      r != 0) {
+    return fail("uv_tcp_init", r);
+  }
   sockaddr_in addr;
-  uv_ip4_addr("127.0.0.1", 0, &addr);
-  uv_tcp_bind(&state->server, reinterpret_cast<const sockaddr*>(&addr), 0);
-  uv_listen(reinterpret_cast<uv_stream_t*>(&state->server), 1,
-            [](uv_stream_t* server, int status) {
-              auto* state = static_cast<UvListenFromJs*>(server->data);
-              v8::Isolate* isolate = state->isolate;
-              v8::HandleScope handle_scope(isolate);
-              v8::Local<v8::Function> done = state->done.Get(isolate);
-              v8::Local<v8::Context> context =
-                  done->GetCreationContextChecked(isolate);
-              v8::Context::Scope context_scope(context);
-              std::ignore = node::MakeCallback(isolate, context->Global(), done,
-                                               0, nullptr, {0, 0});
-              uv_close(reinterpret_cast<uv_handle_t*>(server),
-                       [](uv_handle_t* handle) {
-                         delete static_cast<UvListenFromJs*>(handle->data);
-                       });
-            });
+  if (const int r = uv_ip4_addr("127.0.0.1", 0, &addr); r != 0)
+    return fail("uv_ip4_addr", r);
+  if (const int r = uv_tcp_bind(state->handle.get(),
+                                reinterpret_cast<const sockaddr*>(&addr), 0);
+      r != 0) {
+    return fail("uv_tcp_bind", r);
+  }
+  if (const int r =
+          uv_listen(reinterpret_cast<uv_stream_t*>(state->handle.get()), 1,
+                    [](uv_stream_t* const server, int) {
+                      static_cast<UvCallbackHandle<uv_tcp_t>*>(server->data)
+                          ->FireAndClose();
+                    });
+      r != 0) {
+    return fail("uv_listen", r);
+  }
   int len = sizeof(addr);
-  uv_tcp_getsockname(&state->server, reinterpret_cast<sockaddr*>(&addr), &len);
+  if (const int r = uv_tcp_getsockname(
+          state->handle.get(), reinterpret_cast<sockaddr*>(&addr), &len);
+      r != 0) {
+    return fail("uv_tcp_getsockname", r);
+  }
+  state.release();
   return ntohs(addr.sin_port);
 }
 
-// Runs a nested run loop that processes tasks for |ms| while the calling
-// JavaScript frame stays on the stack, like a synchronous dialog does.
-void RunNestedLoopForTesting(int ms) {
+[[nodiscard]] std::vector<base::RepeatingClosure>& NestedLoopQuits() noexcept {
+  thread_local base::NoDestructor<std::vector<base::RepeatingClosure>> quits;
+  return *quits;
+}
+
+// Runs a nested run loop that processes tasks for up to |ms| (or until
+// QuitNestedLoopForTesting() is called) while the calling JavaScript frame
+// stays on the stack, like a synchronous dialog does.
+void RunNestedLoopForTesting(const gin_helper::ErrorThrower thrower,
+                             const int ms) {
+  if (ms < 0) {
+    thrower.ThrowRangeError("ms must be non-negative");
+    return;
+  }
   base::RunLoop loop(base::RunLoop::Type::kNestableTasksAllowed);
-  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
-      FROM_HERE, loop.QuitClosure(), base::Milliseconds(ms));
+  auto& quits = NestedLoopQuits();
+  quits.push_back(loop.QuitClosure());
+  const base::ScopedClosureRunner pop_quit(
+      base::BindOnce([] { NestedLoopQuits().pop_back(); }));
+  // Use a stack-local timer so quitting early cancels the fallback delayed
+  // task instead of firing a stray Chromium task into later tests.
+  base::OneShotTimer fallback_timer;
+  fallback_timer.Start(FROM_HERE, base::Milliseconds(ms), loop.QuitClosure());
   loop.Run();
+}
+
+void QuitNestedLoopForTesting() {
+  const auto& quits = NestedLoopQuits();
+  if (!quits.empty())
+    quits.back().Run();
 }
 
 // Calls |fn| from a platform event source rather than a Chromium task, the
@@ -712,16 +810,17 @@ struct NativeSourceCall {
   v8::Global<v8::Function> fn;
   bool via_emit;
 
-  static void Run(void* data) {
-    std::unique_ptr<NativeSourceCall> call(
-        static_cast<NativeSourceCall*>(data));
-    v8::Isolate* isolate = call->isolate;
+  static void Run(const std::unique_ptr<NativeSourceCall> call) {
+    v8::Isolate* const isolate = call->isolate;
     v8::HandleScope handle_scope(isolate);
-    v8::Local<v8::Context> context = call->context.Get(isolate);
+    const v8::Local<v8::Context> context = call->context.Get(isolate);
     v8::Context::Scope context_scope(context);
-    v8::Local<v8::Function> fn = call->fn.Get(isolate);
+    const v8::Local<v8::Function> fn = call->fn.Get(isolate);
+    // Catch exceptions so they do not escape pending on |isolate| back into
+    // the OS event loop (for example when running inside a nested RunLoop).
+    v8::TryCatch try_catch(isolate);
     if (call->via_emit) {
-      v8::Local<v8::Object> holder = v8::Object::New(isolate);
+      const v8::Local<v8::Object> holder = v8::Object::New(isolate);
       holder->Set(context, gin::StringToV8(isolate, "run"), fn).Check();
       gin_helper::CallMethod(isolate, holder, "run");
     } else {
@@ -732,40 +831,23 @@ struct NativeSourceCall {
   }
 };
 
-#if BUILDFLAG(IS_WIN)
-NativeSourceCall* g_native_source_call = nullptr;
-
-void CALLBACK RunNativeSourceCall(HWND, UINT, UINT_PTR id, DWORD) {
-  ::KillTimer(nullptr, id);
-  NativeSourceCall::Run(std::exchange(g_native_source_call, nullptr));
-}
-#endif
-
-void InvokeFromNativeSourceForTesting(v8::Isolate* isolate,
-                                      v8::Local<v8::Function> fn,
-                                      bool via_emit) {
-  auto* call = new NativeSourceCall{
+void InvokeFromNativeSourceForTesting(const gin_helper::ErrorThrower thrower,
+                                      const v8::Local<v8::Function> fn,
+                                      const bool via_emit) {
+  if (!electron::IsBrowserProcess() || electron::IsRunningAsNode() ||
+      !content::BrowserThread::CurrentlyOn(content::BrowserThread::UI)) {
+    thrower.ThrowError(
+        "invokeFromNativeSourceForTesting requires the browser UI thread");
+    return;
+  }
+  v8::Isolate* const isolate = thrower.isolate();
+  auto call = base::WrapUnique(new NativeSourceCall{
       isolate, v8::Global<v8::Context>(isolate, isolate->GetCurrentContext()),
-      v8::Global<v8::Function>(isolate, fn), via_emit};
-#if BUILDFLAG(IS_LINUX)
-  g_idle_add(
-      [](gpointer data) {
-        NativeSourceCall::Run(data);
-        return G_SOURCE_REMOVE;
-      },
-      call);
-#elif BUILDFLAG(IS_MAC)
-  CFRunLoopTimerContext timer_context = {0, call, nullptr, nullptr, nullptr};
-  CFRunLoopTimerRef timer = CFRunLoopTimerCreate(
-      kCFAllocatorDefault, CFAbsoluteTimeGetCurrent(), 0, 0, 0,
-      [](CFRunLoopTimerRef, void* data) { NativeSourceCall::Run(data); },
-      &timer_context);
-  CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
-  CFRelease(timer);
-#elif BUILDFLAG(IS_WIN)
-  g_native_source_call = call;
-  ::SetTimer(nullptr, 0, USER_TIMER_MINIMUM, &RunNativeSourceCall);
-#endif
+      v8::Global<v8::Function>(isolate, fn), via_emit});
+  if (!PostToNativeEventSource(
+          base::BindOnce(&NativeSourceCall::Run, std::move(call)))) {
+    thrower.ThrowError("failed to schedule native event source callback");
+  }
 }
 
 void SimulateWebAuthnUvLockedPinSecurityKey(bool enabled) {
@@ -871,6 +953,7 @@ void Initialize(v8::Local<v8::Object> exports,
   dict.SetMethod<&StartUvTimerFromTask>("startUvTimerFromTask");
   dict.SetMethod<&StartUvListen>("startUvListen");
   dict.SetMethod<&RunNestedLoopForTesting>("runNestedLoopForTesting");
+  dict.SetMethod<&QuitNestedLoopForTesting>("quitNestedLoopForTesting");
   dict.SetMethod<&InvokeFromNativeSourceForTesting>(
       "invokeFromNativeSourceForTesting");
   dict.SetMethod<&TriggerV8FatalError>("triggerV8FatalError");

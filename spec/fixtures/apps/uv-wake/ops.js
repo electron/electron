@@ -18,7 +18,9 @@ const { MessageChannel } = require('node:worker_threads');
 const zlib = require('node:zlib');
 
 // One scratch directory per app run, shared with the renderer through env.
-process.env.UV_WAKE_TMP ??= fs.mkdtempSync(path.join(os.tmpdir(), 'uv-wake-'));
+if (process.type === 'browser') {
+  process.env.UV_WAKE_TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'uv-wake-'));
+}
 const watched = path.join(process.env.UV_WAKE_TMP, `watched-${process.type}`);
 fs.writeFileSync(watched, '0');
 
@@ -29,8 +31,7 @@ timers.setInterval(() => {}, 60_000);
 
 // The other process touches the watched file or connects to a port on
 // request, so that starting an op never wakes this process's loop itself.
-// Both export touchRepeatedly() for their side of it.
-let other = { touch: () => {}, connect: () => {} };
+let other = { touch: () => {}, stopTouch: () => {}, connect: () => {} };
 
 const ops = {
   'timers.setTimeout': { expect: 50, run: (done) => timers.setTimeout(done, 50) },
@@ -47,47 +48,55 @@ const ops = {
   'process.nextTick': { deferred: true, run: (done) => process.nextTick(done) },
   'fs.readFile': { run: (done, fail) => fs.readFile(__filename, (e) => (e ? fail(e) : done())) },
   'fs.promises.readFile': { deferred: true, run: (done, fail) => fs.promises.readFile(__filename).then(done, fail) },
-  // The other process writes the file, repeatedly, since kqueue only reports
-  // writes made after the loop has registered the watcher; so this measures
-  // how soon the watcher reached the kernel. registers: see main.js.
+  // The other process writes the file, repeatedly, since kqueue (and Linux's
+  // first inotify watch) only report writes made after the loop has registered
+  // the watcher; so this measures how soon the watcher reached the kernel.
+  // Windows IOCP binds the directory handle synchronously. registers: see main.js.
   'fs.watch': {
-    registers: process.platform === 'darwin',
+    registers: process.platform !== 'win32',
     run: (done, fail) => {
-      const w = fs.watch(watched, () => {
-        w.close();
-        done();
-      });
+      const w = fs.watch(watched, () => done());
       w.on('error', fail);
       other.touch(watched);
+      return () => {
+        w.close();
+        other.stopTouch(watched);
+      };
     }
   },
   'crypto.pbkdf2': { run: (done, fail) => crypto.pbkdf2('pw', 'salt', 1, 16, 'sha256', (e) => (e ? fail(e) : done())) },
   // Completes through stream events, which are queued with process.nextTick.
   'zlib.deflate': { deferred: true, run: (done, fail) => zlib.deflate('x', (e) => (e ? fail(e) : done())) },
-  // listen() queues the socket's watcher synchronously and the connection
-  // arrives from the other process, so only a deadline check gets it polled.
+  // End-to-end Node.js net.Server listen (internally calls process.nextTick
+  // for 'listening'); native uv_listen below tests an unwrapped socket watcher.
   'net.listen': {
     run: (done, fail) => {
       const server = net.createServer((sock) => {
         sock.destroy();
-        server.close();
         done();
       });
       server.on('error', fail);
       // Without a host, listen() binds synchronously and address() is set.
       server.listen(0);
-      other.connect(server.address().port);
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        server.close();
+        fail(new Error('net.listen did not bind a port'));
+        return;
+      }
+      other.connect(addr.port);
+      return () => server.close();
     }
   },
   'worker_threads.MessageChannel': {
     run: (done) => {
       const { port1, port2 } = new MessageChannel();
-      port2.once('message', () => {
+      port2.once('message', () => done());
+      port1.postMessage(1);
+      return () => {
         port1.close();
         port2.close();
-        done();
-      });
-      port1.postMessage(1);
+      };
     }
   },
   'child_process.exit': {
@@ -117,10 +126,21 @@ for (const op of Object.values(ops)) {
   op.budget ??= 100;
 }
 
-// Writes straight away and then every 10 ms for half a second or until the
-// file's directory is gone, with libuv timers, which each process's own loop
-// serves on time.
+const activeTouches = new Map();
+
+function stopTouch(file) {
+  const timer = activeTouches.get(file);
+  if (timer) {
+    timers.clearInterval(timer);
+    activeTouches.delete(file);
+  }
+}
+
+// Writes straight away and then every 10 ms for half a second (or until
+// stopped / the directory is gone) using libuv timers, which each process's
+// own loop serves on time.
 function touchRepeatedly(file) {
+  stopTouch(file);
   let n = 0;
   const touch = () => {
     try {
@@ -128,17 +148,95 @@ function touchRepeatedly(file) {
     } catch {
       n = 50;
     }
-    if (n++ >= 50) clearInterval(timer);
+    if (n++ >= 50) stopTouch(file);
   };
-  const timer = setInterval(touch, 10);
+  const timer = timers.setInterval(touch, 10);
+  activeTouches.set(file, timer);
   touch();
+}
+
+function wireOtherProcess(ipc, send) {
+  ipc.on('uv-wake:touch', (_e, file) => touchRepeatedly(file));
+  ipc.on('uv-wake:stop-touch', (_e, file) => stopTouch(file));
+  ipc.on('uv-wake:connect', (_e, port) => {
+    net.connect(port, '127.0.0.1').on('error', () => {});
+  });
+  other = {
+    touch: (file) => send('uv-wake:touch', file),
+    stopTouch: (file) => send('uv-wake:stop-touch', file),
+    connect: (port) => send('uv-wake:connect', port)
+  };
+}
+
+// Runs one op behind |trigger| and resolves with latency in ms beyond
+// op.expect, 'no-trigger', 'timeout', or 'error: ...'. |after(ms, fn)|
+// schedules a cancellable Blink timer and returns its cancel callback.
+function measure(trigger, opName, after, watchdogMs, onSettle) {
+  const op = ops[opName];
+  return new Promise((resolve) => {
+    let triggered = false;
+    let settled = false;
+    let cancelNotTriggered = () => {};
+    let cancelOpTimeout = () => {};
+    let cancelTrigger = null;
+    let cancelOp = null;
+
+    const finish = (value) => {
+      if (settled) return;
+      triggered = true;
+      settled = true;
+      cancelNotTriggered();
+      cancelOpTimeout();
+      cancelTrigger?.();
+      cancelOp?.();
+      onSettle?.();
+      resolve(value);
+    };
+
+    cancelNotTriggered = after(watchdogMs, () => finish('no-trigger'));
+
+    const cleanup = trigger(
+      () => {
+        if (triggered) return;
+        triggered = true;
+        cancelNotTriggered();
+        const t0 = performance.now();
+        cancelOpTimeout = after(watchdogMs, () => {
+          // Kick the loop so a stuck op has a chance to drain, but do not wait.
+          process.activateUvLoop();
+          finish('timeout');
+        });
+        try {
+          const opCleanup = op.run(
+            () => finish(performance.now() - t0 - op.expect),
+            (err) => finish(`error: ${err && err.message}`)
+          );
+          if (typeof opCleanup === 'function') {
+            if (settled) opCleanup();
+            else cancelOp = opCleanup;
+          }
+        } catch (err) {
+          finish(`error: ${err && err.message}`);
+        }
+      },
+      () => finish('no-trigger'),
+      () => settled
+    );
+    if (cleanup === false) {
+      finish('no-trigger');
+    } else if (typeof cleanup === 'function') {
+      if (settled) cleanup();
+      else cancelTrigger = cleanup;
+    }
+  });
 }
 
 module.exports = {
   ops,
-  touchRepeatedly,
-  setOtherProcess: (impl) => {
-    other = impl;
-  },
-  cleanup: () => fs.rmSync(process.env.UV_WAKE_TMP, { recursive: true, force: true })
+  measure,
+  wireOtherProcess,
+  cleanup: () => {
+    for (const file of [...activeTouches.keys()]) stopTouch(file);
+    fs.rmSync(process.env.UV_WAKE_TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
 };
