@@ -16,7 +16,11 @@ NodeBindingsMac::NodeBindingsMac(BrowserEnvironment browser_env,
                                  uv_loop_t* loop)
     : NodeBindings(browser_env, loop) {}
 
-void NodeBindingsMac::PollEvents(int timeout) {
+NodeBindingsMac::~NodeBindingsMac() {
+  StopPolling();
+}
+
+void NodeBindingsMac::PollEvents(const int timeout) {
   struct pollfd pfd;
   pfd.fd = uv_backend_fd(uv_loop());
   pfd.events = POLLIN;

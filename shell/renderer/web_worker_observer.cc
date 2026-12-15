@@ -144,6 +144,11 @@ void WebWorkerObserver::ShareEnvironmentWithContext(
   env->AssignToContext(worker_context, env->principal_realm(),
                        node::ContextInfo("electron_worker"));
 
+  // The new context's WorkerThread just registered a TaskObserver to drain its
+  // per-Agent microtask queue; move NodeBindings behind it so DidProcessTask()
+  // sees work started from this context's microtasks.
+  node_bindings_->RefreshTaskObserver();
+
   // Get process and require from the original context to make Node.js
   // APIs available in the new context.
   v8::Local<v8::Context> original_context = env->context();

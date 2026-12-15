@@ -30,7 +30,11 @@ NodeBindingsWin::NodeBindingsWin(BrowserEnvironment browser_env,
   }
 }
 
-void NodeBindingsWin::PollEvents(int timeout) {
+NodeBindingsWin::~NodeBindingsWin() {
+  StopPolling();
+}
+
+void NodeBindingsWin::PollEvents(const int timeout) {
   auto* const event_loop = uv_loop();
 
   DWORD bytes;

@@ -603,7 +603,7 @@ void NodeBindings::StopPolling() {
   ++polling_generation_;
 }
 
-void NodeBindings::set_uv_env(node::Environment* env) {
+void NodeBindings::set_uv_env(node::Environment* const env) {
   if (uv_env_)
     EnableDeadlineChecks(false);
   uv_env_ = env;
@@ -611,7 +611,14 @@ void NodeBindings::set_uv_env(node::Environment* env) {
     EnableDeadlineChecks(true);
 }
 
-void NodeBindings::EnableDeadlineChecks(bool enable) {
+void NodeBindings::RefreshTaskObserver() {
+  if (!uv_env_ || !base::CurrentThread::IsSet())
+    return;
+  base::CurrentThread::Get()->RemoveTaskObserver(this);
+  base::CurrentThread::Get()->AddTaskObserver(this);
+}
+
+void NodeBindings::EnableDeadlineChecks(const bool enable) {
   v8::Isolate* const isolate = uv_env_->isolate();
   v8::HandleScope handle_scope(isolate);
 
@@ -1203,8 +1210,10 @@ void NodeBindings::UvRunOnce(uint64_t polling_generation) {
   // instead of leaving its loop stopped.
   v8::MicrotaskQueue* const microtask_queue =
       env->context()->GetMicrotaskQueue();
-  if (!microtask_queue)
+  if (!microtask_queue) {
+    poll_deadline_ = 0;
     return;
+  }
 
   // Enter node context while dealing with uv events.
   v8::Context::Scope context_scope(env->context());
@@ -1229,18 +1238,23 @@ void NodeBindings::UvRunOnce(uint64_t polling_generation) {
   if (polling_generation != polling_generation_)
     return;
 
-  // Tell the worker thread to continue polling. A zero timeout comes straight
-  // back, so there is nothing to wake in that case.
+  // Tell the worker thread to continue polling, or re-post directly when the
+  // loop already has immediate work instead of bouncing through a 0 ms poll.
   uv_update_time(uv_loop_);
-  poll_timeout_ = uv_backend_timeout(uv_loop_);
-  poll_deadline_ = poll_timeout_ < 0    ? std::numeric_limits<uint64_t>::max()
-                   : poll_timeout_ == 0 ? 0
-                                        : uv_now(uv_loop_) + poll_timeout_;
+  const int timeout = uv_backend_timeout(uv_loop_);
+  if (timeout == 0) {
+    WakeupMainThread(polling_generation);
+    return;
+  }
+  poll_timeout_ = timeout;
+  poll_deadline_ = timeout < 0
+                       ? std::numeric_limits<uint64_t>::max()
+                       : uv_now(uv_loop_) + static_cast<uint64_t>(timeout);
   uv_sem_post(&embed_sem_);
 }
 
 // static
-void NodeBindings::OnMicrotasksCompleted(v8::Isolate*, void* self) {
+void NodeBindings::OnMicrotasksCompleted(v8::Isolate*, void* const self) {
   static_cast<NodeBindings*>(self)->WakeupEmbedThreadIfLoopHasEarlierWork();
 }
 
@@ -1250,7 +1264,7 @@ void NodeBindings::OnCallCompleted(v8::Isolate*) {
 }
 
 // static
-NodeBindings*& NodeBindings::MainThreadInstance() {
+NodeBindings*& NodeBindings::MainThreadInstance() noexcept {
   static NodeBindings* instance = nullptr;
   return instance;
 }
@@ -1266,16 +1280,22 @@ void NodeBindings::OnBeginNestedRunLoop() {
 void NodeBindings::WakeupEmbedThreadIfLoopHasEarlierWork() {
   if (poll_deadline_ == 0)
     return;
-  uv_update_time(uv_loop_);
   // 0 when a handle, request or watcher change needs a uv_run() to take
-  // effect, otherwise the time until the next timer.
+  // effect, otherwise the time until the next timer. Check before reading the
+  // clock: no-timer (-1), immediate (0), and earlier-deadline cases do not
+  // need a clock syscall.
   const int timeout = uv_backend_timeout(uv_loop_);
-  // Only stay quiet while the poll is still due in time: once its deadline has
-  // passed on the loop clock it may still be asleep (the loop clock counts
-  // system sleep on macOS, and a poll can overshoot), so wake it anyway.
-  const uint64_t now = uv_now(uv_loop_);
-  if (timeout < 0 || (now < poll_deadline_ && now + timeout >= poll_deadline_))
+  if (timeout < 0)
     return;
+  if (timeout > 0 && poll_deadline_ != std::numeric_limits<uint64_t>::max() &&
+      uv_now(uv_loop_) + static_cast<uint64_t>(timeout) >= poll_deadline_) {
+    // Only stay quiet while the poll is still due in time: once its deadline
+    // has passed on the loop clock it may still be asleep (the loop clock
+    // counts system sleep on macOS, and a poll can overshoot), so wake it.
+    uv_update_time(uv_loop_);
+    if (uv_now(uv_loop_) < poll_deadline_)
+      return;
+  }
   poll_deadline_ = 0;
   WakeupEmbedThread();
 }

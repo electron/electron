@@ -5,6 +5,7 @@
 #ifndef ELECTRON_SHELL_COMMON_NODE_BINDINGS_H_
 #define ELECTRON_SHELL_COMMON_NODE_BINDINGS_H_
 
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -202,6 +203,11 @@ class NodeBindings : private base::TaskObserver,
   void set_uv_env(node::Environment* env);
   node::Environment* uv_env() const { return uv_env_; }
 
+  // Re-registers this instance at the tail of the current thread's task
+  // observers so newly added Blink worklet contexts still drain microtasks
+  // before DidProcessTask() checks the uv deadline.
+  void RefreshTaskObserver();
+
   [[nodiscard]] constexpr uv_loop_t* uv_loop() { return uv_loop_; }
 
   // disable copy
@@ -244,7 +250,7 @@ class NodeBindings : private base::TaskObserver,
   static void OnCallCompleted(v8::Isolate* isolate);
   // The browser or utility process's instance; v8::CallCompletedCallback
   // carries no data pointer.
-  static NodeBindings*& MainThreadInstance();
+  [[nodiscard]] static NodeBindings*& MainThreadInstance() noexcept;
 
   // base::TaskObserver
   void WillProcessTask(const base::PendingTask& pending_task,
@@ -299,7 +305,7 @@ class NodeBindings : private base::TaskObserver,
   bool app_code_loaded_ = false;
 
   // Whether the libuv loop has ended.
-  bool embed_closed_ = false;
+  std::atomic<bool> embed_closed_{false};
 
   // Dummy handle to make uv's loop not quit.
   UvHandle<uv_async_t> dummy_uv_handle_;
@@ -315,8 +321,8 @@ class NodeBindings : private base::TaskObserver,
   int poll_timeout_ = -1;
 
   // Loop time (uv_now() base) at which that PollEvents() times out; 0 while
-  // the embed thread is parked in UvRunOnce(), has been woken, or was handed
-  // a zero timeout. Main thread.
+  // the embed thread is parked in UvRunOnce(), has been woken, or a zero
+  // timeout re-posted UvRunOnce() directly. Main thread.
   uint64_t poll_deadline_ = 0;
 
   // Bumped by StopPolling(), which can also run underneath a UvRunOnce().

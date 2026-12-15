@@ -154,9 +154,9 @@ it with a `uv_idle_t` or the `uv_async_send()` above if it has to run at once.
 
 For JavaScript, anything other than those four calls (a socket, a watcher,
 `dns.resolve()`, `timers/promises`, `socket.setTimeout()`) that a handler
-starts and then follows with a synchronous dialog on macOS or Windows, or that
-a menu, tray or global shortcut handler starts while a synchronous dialog or a
-drag is in progress on any platform, is serviced once that dialog or drag ends.
+starts and then follows with a synchronous dialog, or that a menu, tray or
+global shortcut handler starts while a synchronous dialog or a drag is in
+progress, is serviced once that dialog or drag ends.
 
 ## Breaking API Changes (46.0)
 

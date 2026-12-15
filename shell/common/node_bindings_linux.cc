@@ -25,7 +25,7 @@ NodeBindingsLinux::~NodeBindingsLinux() {
   StopPolling();
 }
 
-void NodeBindingsLinux::PollEvents(int timeout) {
+void NodeBindingsLinux::PollEvents(const int timeout) {
   int r;
   do {
     struct epoll_event ev;
