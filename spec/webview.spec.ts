@@ -1089,8 +1089,10 @@ describe('<webview> tag', () => {
             // All midi permission requests are blocked or allowed as midiSysex permissions
             // since https://chromium-review.googlesource.com/c/chromium/src/+/5154368
             if (permission === 'midiSysex') {
-              const allowed = requestedPermission === 'midi' || requestedPermission === 'midiSysex';
-              return allow(!allowed);
+              const isMidiRequest = requestedPermission === 'midi' || requestedPermission === 'midiSysex';
+              allow(!isMidiRequest);
+              if (isMidiRequest) resolve();
+              return;
             }
 
             try {
@@ -1102,6 +1104,18 @@ describe('<webview> tag', () => {
             resolve();
           }
         });
+      });
+    }
+
+    // Install the permission handler synchronously when the guest WebContents
+    // is created so it cannot race the initial loadURL() navigation.
+    function expectPermissionRequest(requestedPermission: string) {
+      return new Promise<void>((resolve, reject) => {
+        const onCreated = (_event: Electron.Event, webViewContents: WebContents) => {
+          setUpRequestHandler(webViewContents.id, requestedPermission).then(resolve, reject);
+        };
+        app.once('web-contents-created', onCreated);
+        defer(() => app.off('web-contents-created', onCreated));
       });
     }
     afterEach(() => {
@@ -1133,8 +1147,8 @@ describe('<webview> tag', () => {
 
     it('emits when using navigator.geolocation api', async () => {
       const errorFromRenderer = once(ipcMain, 'message');
-      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
-      await loadWebView(
+      const permissionRequested = expectPermissionRequest('geolocation');
+      const loaded = loadWebView(
         w.webContents,
         {
           src: `file://${fixtures}/pages/permissions/geolocation.html`,
@@ -1144,16 +1158,14 @@ describe('<webview> tag', () => {
         },
         { waitForLoad: false }
       );
-      const [, webViewContents] = await created;
-      setUpRequestHandler(webViewContents.id, 'geolocation');
-      const [, error] = await errorFromRenderer;
+      const [, [, error]] = await Promise.all([loaded, errorFromRenderer, permissionRequested]);
       expect(error).toBe('User denied Geolocation');
     });
 
     it('emits when using navigator.requestMIDIAccess without sysex api', async () => {
       const errorFromRenderer = once(ipcMain, 'message');
-      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
-      await loadWebView(
+      const permissionRequested = expectPermissionRequest('midi');
+      const loaded = loadWebView(
         w.webContents,
         {
           src: `file://${fixtures}/pages/permissions/midi.html`,
@@ -1163,16 +1175,14 @@ describe('<webview> tag', () => {
         },
         { waitForLoad: false }
       );
-      const [, webViewContents] = await created;
-      setUpRequestHandler(webViewContents.id, 'midi');
-      const [, error] = await errorFromRenderer;
+      const [, [, error]] = await Promise.all([loaded, errorFromRenderer, permissionRequested]);
       expect(error).toBe('NotAllowedError');
     });
 
     it('emits when using navigator.requestMIDIAccess with sysex api', async () => {
       const errorFromRenderer = once(ipcMain, 'message');
-      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
-      await loadWebView(
+      const permissionRequested = expectPermissionRequest('midiSysex');
+      const loaded = loadWebView(
         w.webContents,
         {
           src: `file://${fixtures}/pages/permissions/midi-sysex.html`,
@@ -1182,15 +1192,13 @@ describe('<webview> tag', () => {
         },
         { waitForLoad: false }
       );
-      const [, webViewContents] = await created;
-      setUpRequestHandler(webViewContents.id, 'midiSysex');
-      const [, error] = await errorFromRenderer;
+      const [, [, error]] = await Promise.all([loaded, errorFromRenderer, permissionRequested]);
       expect(error).toBe('NotAllowedError');
     });
 
     it('emits when accessing external protocol', async () => {
-      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
-      await loadWebView(
+      const permissionRequested = expectPermissionRequest('openExternal');
+      const loaded = loadWebView(
         w.webContents,
         {
           src: 'magnet:test',
@@ -1198,14 +1206,13 @@ describe('<webview> tag', () => {
         },
         { waitForLoad: false }
       );
-      const [, webViewContents] = await created;
-      await setUpRequestHandler(webViewContents.id, 'openExternal');
+      await Promise.all([loaded, permissionRequested]);
     });
 
     it('emits when using Notification.requestPermission', async () => {
       const errorFromRenderer = once(ipcMain, 'message');
-      const created = once(app, 'web-contents-created') as Promise<[any, WebContents]>;
-      await loadWebView(
+      const permissionRequested = expectPermissionRequest('notifications');
+      const loaded = loadWebView(
         w.webContents,
         {
           src: `file://${fixtures}/pages/permissions/notification.html`,
@@ -1215,11 +1222,7 @@ describe('<webview> tag', () => {
         },
         { waitForLoad: false }
       );
-      const [, webViewContents] = await created;
-
-      await setUpRequestHandler(webViewContents.id, 'notifications');
-
-      const [, error] = await errorFromRenderer;
+      const [, [, error]] = await Promise.all([loaded, errorFromRenderer, permissionRequested]);
       expect(error).toBe('denied');
     });
   });
