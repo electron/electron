@@ -61,6 +61,19 @@ PATHS_TO_SKIP = [
   'debug',
 ]
 
+MKSNAPSHOT_FILES_TO_SKIP = (
+  # Pulled into mksnapshot.zip via v8_context_snapshot_generator's transitive
+  # data_deps on //third_party/blink/public:blink, but never used at runtime
+  # by mksnapshot or v8_context_snapshot_generator.
+  'libvk_swiftshader.so',
+  'libvk_swiftshader.dylib',
+  'vk_swiftshader.dll',
+  'vk_swiftshader_icd.json',
+  'libvulkan.so.1',
+  'libvulkan.dylib',
+  'vulkan-1.dll',
+)
+
 def is_v8_context_snapshot(dep):
   name = dep.removeprefix('./')
   return (
@@ -92,6 +105,10 @@ def skip_path(dep, dist_zip, target_cpu, has_v8_context_snapshot=False):
       "arm" in target_cpu
       and dist_zip == "mksnapshot.zip"
       and "snapshot_blob.bin" in candidates
+    ) or
+    (
+      dist_zip == "mksnapshot.zip"
+      and os.path.basename(dep) in MKSNAPSHOT_FILES_TO_SKIP
     ) or
     # electron_xcache links V8 but is always handed the target's blob.
     (dist_zip == "xcache.zip" and "snapshot_blob.bin" in candidates) or

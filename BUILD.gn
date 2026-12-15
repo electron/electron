@@ -2228,7 +2228,6 @@ dist_zip("electron_mksnapshot_zip") {
   if (is_linux && is_official_build) {
     data_deps += [
       ":strip_libffmpeg_shlib",
-      ":strip_libvk_swiftshader_shlib",
       ":strip_mksnapshot_binary",
       ":strip_v8_context_snapshot_generator_binary",
     ]
