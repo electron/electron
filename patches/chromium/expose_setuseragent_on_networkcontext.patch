@@ -33,10 +33,10 @@ index 0ab8187b0db8ae6db46d81738f653a2bc4c566f6..de3d55e85c22317f7f9375eb94d0d5d4
  
  }  // namespace net
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index 95e59e860f36f2358e6de325f38045977669896b..f43651842b89e840cd095b1be70514215a9101fe 100644
+index a995a6858f687346ee62536eb7ef80a00afe0d1f..a27908b2401c8236d311f6b05207f42dd8394cd4 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -2657,6 +2657,13 @@ NetworkContext::GetIsolatedTransactionFactory(
+@@ -2660,6 +2660,13 @@ NetworkContext::GetIsolatedTransactionFactory(
    return session ? session->factory_handle : nullptr;
  }
  
@@ -51,7 +51,7 @@ index 95e59e860f36f2358e6de325f38045977669896b..f43651842b89e840cd095b1be7051421
    // This may only be called on NetworkContexts created with the constructor
    // that calls MakeURLRequestContext().
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index 93f9a4196dbf66307bac56272d030284c125958e..6999e9a41c862d39fcf9cb4c7971bef36dc558dc 100644
+index a171e3a156866d6dac59a2064f6170556079b4a8..ee5e94196f01dde5f114365697be3f515421085f 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
 @@ -401,6 +401,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
@@ -63,10 +63,10 @@ index 93f9a4196dbf66307bac56272d030284c125958e..6999e9a41c862d39fcf9cb4c7971bef3
    void SetEnableReferrers(bool enable_referrers) override;
  #if BUILDFLAG(IS_CT_SUPPORTED)
 diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
-index b17f8cd7f7305057abaa8be530fcc966c68400d5..23f6cec72c91bbebf64e1c91c95ac52ddfd42ec0 100644
+index 259a3f60e4aadc9a559272cf91e92a804d45da4c..2b84d69cd7b479d3a1dbffa7447751a2f0fdc416 100644
 --- a/services/network/public/mojom/network_context.mojom
 +++ b/services/network/public/mojom/network_context.mojom
-@@ -1568,6 +1568,9 @@ interface NetworkContext {
+@@ -1569,6 +1569,9 @@ interface NetworkContext {
        mojo_base.mojom.UnguessableToken throttling_profile_id,
        mojo_base.mojom.UnguessableToken throttling_client_id);
  

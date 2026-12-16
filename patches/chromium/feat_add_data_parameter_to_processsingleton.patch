@@ -72,7 +72,7 @@ index f11356af503ffe8b42a7a4241dd4ca21061210af..6c6947d3d7ea91af1cad30943912a166
  #if BUILDFLAG(IS_WIN)
    bool EscapeVirtualization(const base::FilePath& user_data_dir);
 diff --git a/chrome/browser/process_singleton_posix.cc b/chrome/browser/process_singleton_posix.cc
-index 628c4327f60e8595d711d28a99c5f21af68fb3fe..31f4174c738e35bf929072b94e0b596f6d8dbd02 100644
+index df6a4f34406bb89f95de42db34248303629de7c7..c2bef086c9c877e2a46f099f5e462a70d856c901 100644
 --- a/chrome/browser/process_singleton_posix.cc
 +++ b/chrome/browser/process_singleton_posix.cc
 @@ -41,6 +41,7 @@
@@ -83,7 +83,7 @@ index 628c4327f60e8595d711d28a99c5f21af68fb3fe..31f4174c738e35bf929072b94e0b596f
  #include <signal.h>
  #include <stddef.h>
  #include <string.h>
-@@ -145,7 +146,9 @@ constexpr std::string_view kStartToken = "START";
+@@ -146,7 +147,9 @@ constexpr std::string_view kStartToken = "START";
  constexpr std::string_view kACKToken = "ACK";
  constexpr std::string_view kShutdownToken = "SHUTDOWN";
  const char kTokenDelimiter = '\0';
@@ -94,7 +94,7 @@ index 628c4327f60e8595d711d28a99c5f21af68fb3fe..31f4174c738e35bf929072b94e0b596f
  
  bool g_disable_prompt = false;
  bool g_skip_is_chrome_process_check = false;
-@@ -168,15 +171,32 @@ void CloseSocket(int fd) {
+@@ -169,15 +172,32 @@ void CloseSocket(int fd) {
    DPCHECK(rv == 0) << "Error closing socket";
  }
  
@@ -131,7 +131,7 @@ index 628c4327f60e8595d711d28a99c5f21af68fb3fe..31f4174c738e35bf929072b94e0b596f
          LOG(ERROR) << "ProcessSingleton would block on write(), so it gave up.";
          return false;
        }
-@@ -563,10 +583,7 @@ class ProcessSingleton::LinuxWatcher
+@@ -637,10 +657,7 @@ class ProcessSingleton::LinuxWatcher
      SocketReader(ProcessSingleton::LinuxWatcher* parent,
                   scoped_refptr<base::SingleThreadTaskRunner> ui_task_runner,
                   int fd)
@@ -143,7 +143,7 @@ index 628c4327f60e8595d711d28a99c5f21af68fb3fe..31f4174c738e35bf929072b94e0b596f
        CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M162);
        // Wait for reads.
        fd_watch_controller_ = base::FileDescriptorWatcher::WatchReadable(
-@@ -610,11 +627,10 @@ class ProcessSingleton::LinuxWatcher
+@@ -687,11 +704,10 @@ class ProcessSingleton::LinuxWatcher
      const int fd_;
  
      // Store the message in this buffer.
@@ -158,7 +158,7 @@ index 628c4327f60e8595d711d28a99c5f21af68fb3fe..31f4174c738e35bf929072b94e0b596f
  
      base::OneShotTimer timer_;
    };
-@@ -636,6 +652,7 @@ class ProcessSingleton::LinuxWatcher
+@@ -713,6 +729,7 @@ class ProcessSingleton::LinuxWatcher
    // |reader| is for sending back ACK message.
    void HandleMessage(const std::string& current_dir,
                       const std::vector<std::string>& argv,
@@ -166,7 +166,7 @@ index 628c4327f60e8595d711d28a99c5f21af68fb3fe..31f4174c738e35bf929072b94e0b596f
                       SocketReader* reader);
  
    // Called when the ProcessSingleton that owns this class is about to be
-@@ -696,13 +713,17 @@ void ProcessSingleton::LinuxWatcher::StartListening(int socket) {
+@@ -773,13 +790,17 @@ void ProcessSingleton::LinuxWatcher::StartListening(int socket) {
  }
  
  void ProcessSingleton::LinuxWatcher::HandleMessage(
@@ -186,7 +186,7 @@ index 628c4327f60e8595d711d28a99c5f21af68fb3fe..31f4174c738e35bf929072b94e0b596f
      // Send back "ACK" message to prevent the client process from starting up.
      reader->FinishWithACK(kACKToken);
    } else {
-@@ -729,23 +750,58 @@ void ProcessSingleton::LinuxWatcher::RemoveSocketReader(SocketReader* reader) {
+@@ -806,23 +827,58 @@ void ProcessSingleton::LinuxWatcher::RemoveSocketReader(SocketReader* reader) {
  void ProcessSingleton::LinuxWatcher::SocketReader::
      OnSocketCanReadWithoutBlocking() {
    CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M162);
@@ -254,7 +254,7 @@ index 628c4327f60e8595d711d28a99c5f21af68fb3fe..31f4174c738e35bf929072b94e0b596f
  
    if (tokens.size() < 3 || tokens[0] != kStartToken) {
      LOG(ERROR) << "Wrong message format: " << str;
-@@ -763,10 +819,45 @@ void ProcessSingleton::LinuxWatcher::SocketReader::
+@@ -840,10 +896,45 @@ void ProcessSingleton::LinuxWatcher::SocketReader::
    tokens.erase(tokens.begin());
    tokens.erase(tokens.begin());
  
@@ -301,7 +301,7 @@ index 628c4327f60e8595d711d28a99c5f21af68fb3fe..31f4174c738e35bf929072b94e0b596f
    fd_watch_controller_.reset();
  
    // LinuxWatcher::HandleMessage() is in charge of destroying this SocketReader
-@@ -795,8 +886,10 @@ void ProcessSingleton::LinuxWatcher::SocketReader::FinishWithACK(
+@@ -872,8 +963,10 @@ void ProcessSingleton::LinuxWatcher::SocketReader::FinishWithACK(
  //
  ProcessSingleton::ProcessSingleton(
      const base::FilePath& user_data_dir,
@@ -312,7 +312,7 @@ index 628c4327f60e8595d711d28a99c5f21af68fb3fe..31f4174c738e35bf929072b94e0b596f
        current_pid_(base::GetCurrentProcId()) {
    socket_path_ = user_data_dir.Append(chrome::kSingletonSocketFilename);
    lock_path_ = user_data_dir.Append(chrome::kSingletonLockFilename);
-@@ -917,7 +1010,8 @@ ProcessSingleton::NotifyResult ProcessSingleton::NotifyOtherProcessWithTimeout(
+@@ -994,7 +1087,8 @@ ProcessSingleton::NotifyResult ProcessSingleton::NotifyOtherProcessWithTimeout(
               sizeof(socket_timeout));
  
    // Found another process, prepare our command line
@@ -322,7 +322,7 @@ index 628c4327f60e8595d711d28a99c5f21af68fb3fe..31f4174c738e35bf929072b94e0b596f
    std::string to_send(kStartToken);
    to_send.push_back(kTokenDelimiter);
  
-@@ -927,13 +1021,23 @@ ProcessSingleton::NotifyResult ProcessSingleton::NotifyOtherProcessWithTimeout(
+@@ -1004,13 +1098,23 @@ ProcessSingleton::NotifyResult ProcessSingleton::NotifyOtherProcessWithTimeout(
    to_send.append(current_dir.value());
  
    const std::vector<std::string>& argv = cmd_line.argv();
