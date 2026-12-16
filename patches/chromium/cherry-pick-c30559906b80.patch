@@ -1,0 +1,227 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vladimir Levin <vmpstr@chromium.org>
+Date: Mon, 30 Nov 2026 09:37:37 -0800
+Subject: [cc] Avoid UAF when swap-promise callbacks reentrantly queue promises
+
+SwapPromiseManager::BreakSwapPromises() previously iterated directly
+over swap_promise_list_ while invoking SwapPromise::DidNotSwap().
+However, DidNotSwap() can synchronously run presentation-failure
+callbacks on the main thread that request a new commit and reentrantly
+call QueueSwapPromise(). If swap_promise_list_ reallocates during
+DidNotSwap(), the loop iterator and element reference dangle, causing
+a heap-use-after-free, and newly queued promises were also dropped or
+overwritten at the end of BreakSwapPromises().
+
+Move swap_promise_list_ into a local vector via std::exchange() before
+invoking DidNotSwap(), pushing KEEP_ACTIVE promises back into
+swap_promise_list_ alongside any newly queued promises. Apply the same
+pattern to LayerTreeImpl's DidNotSwap() and DidSwap() loops
+(PassSwapPromises(), ClearSwapPromises(), and BreakSwapPromises()).
+
+Bug: 590289210
+Test: cc_unittests --gtest_filter="*SwapPromise*"
+Change-Id: I969d60d6376ee7c399dda034e767e44938c39c25
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8856940
+Reviewed-by: Jonathan Ross <jonross@chromium.org>
+Reviewed-by: Robert Flack <flackr@chromium.org>
+Commit-Queue: Vladimir Levin <vmpstr@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1757770}
+
+diff --git a/cc/trees/layer_tree_impl.cc b/cc/trees/layer_tree_impl.cc
+index aae25d05ab89ca449a0480ed7a3f361fc6110153..ea84d85d61e11fc01339a8c6dc278ce130e060f6 100644
+--- a/cc/trees/layer_tree_impl.cc
++++ b/cc/trees/layer_tree_impl.cc
+@@ -2321,17 +2321,17 @@ void LayerTreeImpl::QueuePinnedSwapPromise(
+ 
+ void LayerTreeImpl::PassSwapPromises(
+     std::vector<std::unique_ptr<SwapPromise>> new_swap_promises) {
++  std::vector<std::unique_ptr<SwapPromise>> previous_swap_promises =
++      std::exchange(swap_promise_list_, std::move(new_swap_promises));
+   base::TimeTicks timestamp = base::TimeTicks::Now();
+-  for (auto& swap_promise : swap_promise_list_) {
++  for (auto& swap_promise : previous_swap_promises) {
+     if (swap_promise->DidNotSwap(SwapPromise::SWAP_FAILS, timestamp) ==
+         SwapPromise::DidNotSwapAction::KEEP_ACTIVE) {
+-      // |swap_promise| must remain active, so place it in |new_swap_promises|
++      // `swap_promise` must remain active, so keep it in `swap_promise_list_`
+       // in order to keep it alive and active.
+-      new_swap_promises.push_back(std::move(swap_promise));
++      swap_promise_list_.push_back(std::move(swap_promise));
+     }
+   }
+-  swap_promise_list_.clear();
+-  swap_promise_list_.swap(new_swap_promises);
+ }
+ 
+ void LayerTreeImpl::AppendSwapPromises(
+@@ -2349,39 +2349,43 @@ void LayerTreeImpl::FinishSwapPromises(viz::CompositorFrameMetadata* metadata) {
+ }
+ 
+ void LayerTreeImpl::ClearSwapPromises() {
+-  for (const auto& swap_promise : swap_promise_list_)
++  std::vector<std::unique_ptr<SwapPromise>> swap_promises =
++      std::exchange(swap_promise_list_, {});
++  std::vector<std::unique_ptr<SwapPromise>> pinned_swap_promises =
++      std::exchange(pinned_swap_promise_list_, {});
++
++  for (const auto& swap_promise : swap_promises) {
+     swap_promise->DidSwap();
+-  swap_promise_list_.clear();
+-  for (const auto& swap_promise : pinned_swap_promise_list_)
++  }
++  swap_promises.clear();
++
++  for (const auto& swap_promise : pinned_swap_promises) {
+     swap_promise->DidSwap();
+-  pinned_swap_promise_list_.clear();
++  }
+ }
+ 
+ void LayerTreeImpl::BreakSwapPromises(SwapPromise::DidNotSwapReason reason) {
+   base::TimeTicks invocation_timestamp = base::TimeTicks::Now();
+-  {
+-    std::vector<std::unique_ptr<SwapPromise>> persistent_swap_promises;
+-    for (auto& swap_promise : swap_promise_list_) {
+-      if (swap_promise->DidNotSwap(reason, invocation_timestamp) ==
+-          SwapPromise::DidNotSwapAction::KEEP_ACTIVE) {
+-        persistent_swap_promises.push_back(std::move(swap_promise));
+-      }
++  std::vector<std::unique_ptr<SwapPromise>> current_swap_promises =
++      std::exchange(swap_promise_list_, {});
++  std::vector<std::unique_ptr<SwapPromise>> current_pinned_swap_promises =
++      std::exchange(pinned_swap_promise_list_, {});
++
++  for (auto& swap_promise : current_swap_promises) {
++    if (swap_promise->DidNotSwap(reason, invocation_timestamp) ==
++        SwapPromise::DidNotSwapAction::KEEP_ACTIVE) {
++      // Persistent swap promises must remain active even when swap fails.
++      swap_promise_list_.push_back(std::move(swap_promise));
+     }
+-    // |persistent_swap_promises| must remain active even when swap fails.
+-    swap_promise_list_ = std::move(persistent_swap_promises);
+   }
++  current_swap_promises.clear();
+ 
+-  {
+-    std::vector<std::unique_ptr<SwapPromise>> persistent_swap_promises;
+-    for (auto& swap_promise : pinned_swap_promise_list_) {
+-      if (swap_promise->DidNotSwap(reason, invocation_timestamp) ==
+-          SwapPromise::DidNotSwapAction::KEEP_ACTIVE) {
+-        persistent_swap_promises.push_back(std::move(swap_promise));
+-      }
++  for (auto& swap_promise : current_pinned_swap_promises) {
++    if (swap_promise->DidNotSwap(reason, invocation_timestamp) ==
++        SwapPromise::DidNotSwapAction::KEEP_ACTIVE) {
++      // Persistent swap promises must remain active even when swap fails.
++      pinned_swap_promise_list_.push_back(std::move(swap_promise));
+     }
+-
+-    // |persistent_swap_promises| must remain active even when swap fails.
+-    pinned_swap_promise_list_ = std::move(persistent_swap_promises);
+   }
+ }
+ 
+diff --git a/cc/trees/swap_promise_manager.cc b/cc/trees/swap_promise_manager.cc
+index e589a8a8d06d6082f3741bef8bf5906868141a99..f541d0522139651123d404cbd6b519351770bec1 100644
+--- a/cc/trees/swap_promise_manager.cc
++++ b/cc/trees/swap_promise_manager.cc
+@@ -48,24 +48,21 @@ void SwapPromiseManager::WillCommit() {
+ 
+ std::vector<std::unique_ptr<SwapPromise>>
+ SwapPromiseManager::TakeSwapPromises() {
+-  std::vector<std::unique_ptr<SwapPromise>> result;
+-  result.swap(swap_promise_list_);
+-  return result;
++  return std::exchange(swap_promise_list_, {});
+ }
+ 
+ void SwapPromiseManager::BreakSwapPromises(
+     SwapPromise::DidNotSwapReason reason) {
+-  std::vector<std::unique_ptr<SwapPromise>> keep_active_swap_promises;
+-  keep_active_swap_promises.reserve(swap_promise_list_.size());
++  std::vector<std::unique_ptr<SwapPromise>> current_swap_promises =
++      std::exchange(swap_promise_list_, {});
+ 
+   base::TimeTicks timestamp = base::TimeTicks::Now();
+-  for (auto& swap_promise : swap_promise_list_) {
++  for (auto& swap_promise : current_swap_promises) {
+     if (swap_promise->DidNotSwap(reason, timestamp) ==
+         SwapPromise::DidNotSwapAction::KEEP_ACTIVE) {
+-      keep_active_swap_promises.push_back(std::move(swap_promise));
++      swap_promise_list_.push_back(std::move(swap_promise));
+     }
+   }
+-  swap_promise_list_.swap(keep_active_swap_promises);
+ }
+ 
+ }  // namespace cc
+diff --git a/cc/trees/swap_promise_manager_unittest.cc b/cc/trees/swap_promise_manager_unittest.cc
+index 057d9dfc2b89f02628259cd5d43b0e7b1f620854..37cf9f4abe1b2a5c9fc0ce29991841b20380b831 100644
+--- a/cc/trees/swap_promise_manager_unittest.cc
++++ b/cc/trees/swap_promise_manager_unittest.cc
+@@ -6,12 +6,15 @@
+ 
+ #include <memory>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/time/time.h"
+ #include "cc/test/mock_latency_info_swap_promise_monitor.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ 
++using ::testing::_;
++using ::testing::Return;
+ using ::testing::StrictMock;
+ 
+ namespace cc {
+@@ -25,10 +28,10 @@ class MockSwapPromise : public SwapPromise {
+   void DidActivate() override {}
+   void WillSwap(viz::CompositorFrameMetadata* metadata) override {}
+   void DidSwap() override {}
+-  DidNotSwapAction DidNotSwap(DidNotSwapReason reason,
+-                              base::TimeTicks ts) override {
+-    return DidNotSwapAction::BREAK_PROMISE;
+-  }
++  MOCK_METHOD(DidNotSwapAction,
++              DidNotSwap,
++              (DidNotSwapReason, base::TimeTicks),
++              (override));
+   MOCK_METHOD0(OnCommit, void());
+   int64_t GetTraceId() const override { return 0; }
+ };
+@@ -62,5 +65,34 @@ TEST(SwapPromiseManagerTest, SwapPromises) {
+   EXPECT_EQ(1u, swap_promise_list.size());
+ }
+ 
++TEST(SwapPromiseManagerTest, BreakSwapPromisesWithReentrantQueue) {
++  SwapPromiseManager manager;
++  auto promise1 = std::make_unique<StrictMock<MockSwapPromise>>();
++  auto promise2 = std::make_unique<StrictMock<MockSwapPromise>>();
++  auto queued_during_break = std::make_unique<StrictMock<MockSwapPromise>>();
++  MockSwapPromise* promise2_ptr = promise2.get();
++  MockSwapPromise* queued_ptr = queued_during_break.get();
++
++  EXPECT_CALL(*promise1, DidNotSwap(SwapPromise::COMMIT_NO_UPDATE, _))
++      .WillOnce([&](SwapPromise::DidNotSwapReason, base::TimeTicks) {
++        manager.QueueSwapPromise(std::move(queued_during_break));
++        return SwapPromise::DidNotSwapAction::BREAK_PROMISE;
++      });
++  EXPECT_CALL(*promise2, DidNotSwap(SwapPromise::COMMIT_NO_UPDATE, _))
++      .WillOnce(Return(SwapPromise::DidNotSwapAction::KEEP_ACTIVE));
++
++  manager.QueueSwapPromise(std::move(promise1));
++  manager.QueueSwapPromise(std::move(promise2));
++  manager.BreakSwapPromises(SwapPromise::COMMIT_NO_UPDATE);
++
++  EXPECT_CALL(*promise2_ptr, OnCommit()).Times(1);
++  EXPECT_CALL(*queued_ptr, OnCommit()).Times(1);
++  manager.WillCommit();
++
++  std::vector<std::unique_ptr<SwapPromise>> remaining_promises =
++      manager.TakeSwapPromises();
++  EXPECT_EQ(2u, remaining_promises.size());
++}
++
+ }  // namespace
+ }  // namespace cc

@@ -1,0 +1,399 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Victor Gomes <victorgomes@chromium.org>
+Date: Tue, 1 Dec 2026 15:28:15 +0100
+Subject: [turbolev] Use pinned BytecodeArray and SFI in frontend
+
+Follow TurboFan in using OptimizedCompilationInfo::bytecode_array()
+instead of re-fetching the bytecode off-thread. Also use the pinned
+shared_info() instead of re-reading closure()->shared() in both
+Turbolev and TurboFan.
+
+Fixed: 585341230
+Change-Id: I12a6e4cd6207e2745122487b68ac4344eecba451
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8873171
+Commit-Queue: Victor Gomes <victorgomes@chromium.org>
+Reviewed-by: Leszek Swirski <leszeks@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112940}
+
+Electron adaptation notes (45-x-y):
+MaglevCompilationInfo on this branch owns its Zone directly
+(zone_(isolate->allocator(), ...) with no zone_ptr_), and
+MaglevCompilationUnit's inner constructor has no ValueNode*
+context/function parameters; the new constructor/parameter plumbing was
+ported onto those signatures (OptionalBytecodeArrayRef added as the last
+parameter, delegating constructor adjusted accordingly). mjsunit.status
+only gained the regress-585341230 skip entry.
+
+diff --git a/src/compiler/pipeline.cc b/src/compiler/pipeline.cc
+index 27f9007b2dda7fc38f36f7af05cc6fa22d5d37e7..b6fd88d3f0cf19c6bccfd8c01ec315ca2e2622a3 100644
+--- a/src/compiler/pipeline.cc
++++ b/src/compiler/pipeline.cc
+@@ -869,7 +869,7 @@ struct GraphBuilderPhase {
+     JSHeapBroker* broker = data->broker();
+     UnparkedScopeIfNeeded scope(broker);
+     SharedFunctionInfoRef sfi_ref =
+-        MakeRef(broker, data->info()->closure()->shared());
++        MakeRef(broker, data->info()->shared_info());
+     FeedbackCellRef feedback_cell_ref =
+         MakeRef(broker, data->info()->closure()->raw_feedback_cell());
+     BytecodeArrayRef bytecode = MakeRef(broker, data->info()->bytecode_array());
+diff --git a/src/compiler/turboshaft/turbolev-frontend-pipeline.cc b/src/compiler/turboshaft/turbolev-frontend-pipeline.cc
+index e79cbab4e435b299bd4229a6cf6f2593b22cf582..862dce282f0fd68e6ef3b2a60cbe61eed2c250ed 100644
+--- a/src/compiler/turboshaft/turbolev-frontend-pipeline.cc
++++ b/src/compiler/turboshaft/turbolev-frontend-pipeline.cc
+@@ -84,12 +84,12 @@ bool TurbolevFrontendPipeline::TurbolevPhaseMatchesFilter(
+   return false;
+ }
+ 
+-
+ TurbolevFrontendPipeline::TurbolevFrontendPipeline(PipelineData* data,
+                                                    Linkage* linkage)
+     : data_(*data),
+       compilation_info_(maglev::MaglevCompilationInfo::NewForTurbolev(
+           data->isolate(), data->broker(), data->info()->closure(),
++          data->info()->shared_info(), data->info()->bytecode_array(),
+           data->info()->osr_offset(),
+           data->info()->function_context_specializing(),
+           data->info()->debug_name())) {
+diff --git a/src/maglev/maglev-compilation-info.cc b/src/maglev/maglev-compilation-info.cc
+index cf7073c99d4a60b857c3da0b748ba5b288ad7a77..4f08d706fd694701d745e6ca3fe639b35ffeede7 100644
+--- a/src/maglev/maglev-compilation-info.cc
++++ b/src/maglev/maglev-compilation-info.cc
+@@ -106,7 +106,9 @@ MaglevCompilationInfo::MaglevCompilationInfo(
+     Isolate* isolate, IndirectHandle<JSFunction> function,
+     BytecodeOffset osr_offset, std::optional<compiler::JSHeapBroker*> js_broker,
+     std::optional<bool> specialize_to_function_context, bool is_turbolev,
+-    std::string function_name)
++    std::optional<std::string> function_name,
++    MaybeIndirectHandle<SharedFunctionInfo> shared,
++    MaybeIndirectHandle<BytecodeArray> bytecode)
+     : zone_(isolate->allocator(), kMaglevZoneName),
+       broker_(js_broker.has_value()
+                   ? js_broker.value()
+@@ -114,19 +116,23 @@ MaglevCompilationInfo::MaglevCompilationInfo(
+                                                v8_flags.trace_heap_broker,
+                                                CodeKind::MAGLEV)),
+       toplevel_function_(function),
+-      function_name_(function_name.empty()
+-                         ? function->shared()->DebugNameCStr().get()
+-                         : std::move(function_name)),
++      function_name_(
++          function_name.has_value()
++              ? std::move(*function_name)
++              : std::string(function->shared()->DebugNameCStr().get())),
+       osr_offset_(osr_offset),
+       trace_id_(static_cast<uint16_t>(
+           reinterpret_cast<uint64_t>(this) ^ function.address() ^
+-          function->shared()->function_literal_id(kRelaxedLoad))),
++          (shared.is_null() ? function->shared() : *shared.ToHandleChecked())
++              ->function_literal_id(kRelaxedLoad))),
+       owns_broker_(!js_broker.has_value()),
+       is_turbolev_(is_turbolev),
+       flags_(is_turbolev ? CompilationFlags::ForTurbolev()
+                          : CompilationFlags::ForMaglev()),
+       specialize_to_function_context_(SpecializeToFunctionContext(
+           isolate, osr_offset, function, specialize_to_function_context)) {
++  DCHECK_EQ(owns_broker_, shared.is_null());
++  DCHECK_EQ(owns_broker_, bytecode.is_null());
+   if (owns_broker_) {
+     canonical_handles_ = std::make_unique<CanonicalHandlesMap>(
+         isolate->heap(), ZoneAllocationPolicy(&zone_));
+@@ -152,8 +158,12 @@ MaglevCompilationInfo::MaglevCompilationInfo(
+     toplevel_compilation_unit_ =
+         MaglevCompilationUnit::New(zone(), this, function);
+   } else {
+-    toplevel_compilation_unit_ =
+-        MaglevCompilationUnit::New(zone(), this, function);
++    // When borrowing an external broker off-thread (TurbolevFrontendPipeline),
++    // use the SharedFunctionInfo and BytecodeArray handles pinned on the main
++    // thread rather than re-reading them concurrently from the JSFunction.
++    toplevel_compilation_unit_ = MaglevCompilationUnit::New(
++        zone(), this, function, shared.ToHandleChecked(),
++        bytecode.ToHandleChecked());
+   }
+ 
+   if (FlagsMightEnableMaglevTracing()) {
+diff --git a/src/maglev/maglev-compilation-info.h b/src/maglev/maglev-compilation-info.h
+index 383defe276a58bbfb8eede72bb4fc30ae11eff26..c06081ab20ba6ac957fb15305b072db36485557e 100644
+--- a/src/maglev/maglev-compilation-info.h
++++ b/src/maglev/maglev-compilation-info.h
+@@ -138,12 +138,14 @@ class MaglevCompilationInfo final {
+  public:
+   static std::unique_ptr<MaglevCompilationInfo> NewForTurbolev(
+       Isolate* isolate, compiler::JSHeapBroker* broker,
+-      IndirectHandle<JSFunction> function, BytecodeOffset osr_offset,
++      IndirectHandle<JSFunction> function,
++      IndirectHandle<SharedFunctionInfo> shared,
++      IndirectHandle<BytecodeArray> bytecode, BytecodeOffset osr_offset,
+       bool specialize_to_function_context, std::string function_name) {
+     // Doesn't use make_unique due to the private ctor.
+     return std::unique_ptr<MaglevCompilationInfo>(new MaglevCompilationInfo(
+         isolate, function, osr_offset, broker, specialize_to_function_context,
+-        /*is_turbolev*/ true, std::move(function_name)));
++        /*is_turbolev=*/true, std::move(function_name), shared, bytecode));
+   }
+   static std::unique_ptr<MaglevCompilationInfo> New(
+       Isolate* isolate, IndirectHandle<JSFunction> function,
+@@ -240,7 +242,10 @@ class MaglevCompilationInfo final {
+       BytecodeOffset osr_offset,
+       std::optional<compiler::JSHeapBroker*> broker = std::nullopt,
+       std::optional<bool> specialize_to_function_context = std::nullopt,
+-      bool is_turbolev = false, std::string function_name = "");
++      bool is_turbolev = false,
++      std::optional<std::string> function_name = std::nullopt,
++      MaybeIndirectHandle<SharedFunctionInfo> shared = {},
++      MaybeIndirectHandle<BytecodeArray> bytecode = {});
+ 
+   // Storing the raw pointer to the CanonicalHandlesMap is generally not safe.
+   // Use DetachCanonicalHandles() to transfer ownership instead.
+diff --git a/src/maglev/maglev-compilation-unit.cc b/src/maglev/maglev-compilation-unit.cc
+index 91cb1ded4853dd6deab38536a977c8858ed01b53..7dffdf7e5f72de938e40d1b6737d48a3d9b06a7f 100644
+--- a/src/maglev/maglev-compilation-unit.cc
++++ b/src/maglev/maglev-compilation-unit.cc
+@@ -21,16 +21,33 @@ MaglevCompilationUnit::MaglevCompilationUnit(MaglevCompilationInfo* info,
+           MakeRef(info->broker(), info->broker()->CanonicalPersistentHandle(
+                                       function->shared())),
+           MakeRef(info->broker(), info->broker()->CanonicalPersistentHandle(
+-                                      function->raw_feedback_cell()))) {}
++                                      function->raw_feedback_cell()))) {
++  DCHECK(info->broker()->IsMainThread());
++}
++
++MaglevCompilationUnit::MaglevCompilationUnit(
++    MaglevCompilationInfo* info, DirectHandle<JSFunction> function,
++    IndirectHandle<SharedFunctionInfo> shared_function_info,
++    IndirectHandle<BytecodeArray> bytecode)
++    : MaglevCompilationUnit(
++          info, nullptr, MakeRef(info->broker(), shared_function_info),
++          MakeRef(info->broker(), function->raw_feedback_cell()),
++          MakeRef(info->broker(), bytecode)) {
++  DCHECK(info->broker()->IsCanonicalHandle(shared_function_info));
++  DCHECK(info->broker()->IsCanonicalHandle(bytecode));
++}
+ 
+ MaglevCompilationUnit::MaglevCompilationUnit(
+     MaglevCompilationInfo* info, const MaglevCompilationUnit* caller,
+     compiler::SharedFunctionInfoRef shared_function_info,
+-    compiler::FeedbackCellRef feedback_cell)
++    compiler::FeedbackCellRef feedback_cell,
++    compiler::OptionalBytecodeArrayRef bytecode)
+     : info_(info),
+       caller_(caller),
+       shared_function_info_(shared_function_info),
+-      bytecode_(shared_function_info.GetBytecodeArray(broker())),
++      bytecode_(bytecode.has_value()
++                    ? bytecode.value()
++                    : shared_function_info.GetBytecodeArray(broker())),
+       feedback_cell_(feedback_cell),
+       register_count_(bytecode_->register_count()),
+       parameter_count_(bytecode_->parameter_count()),
+diff --git a/src/maglev/maglev-compilation-unit.h b/src/maglev/maglev-compilation-unit.h
+index 5e7469af5ab8e39590495a42f3642f49ba333b02..c30ae859947db3331134a498c56e54dc2dc8c68f 100644
+--- a/src/maglev/maglev-compilation-unit.h
++++ b/src/maglev/maglev-compilation-unit.h
+@@ -26,6 +26,14 @@ class MaglevCompilationUnit : public ZoneObject {
+                                     Handle<JSFunction> function) {
+     return zone->New<MaglevCompilationUnit>(info, function);
+   }
++  static MaglevCompilationUnit* New(
++      Zone* zone, MaglevCompilationInfo* info,
++      DirectHandle<JSFunction> function,
++      IndirectHandle<SharedFunctionInfo> shared_function_info,
++      IndirectHandle<BytecodeArray> bytecode) {
++    return zone->New<MaglevCompilationUnit>(info, function,
++                                            shared_function_info, bytecode);
++  }
+   static MaglevCompilationUnit* NewInner(
+       Zone* zone, const MaglevCompilationUnit* caller,
+       compiler::SharedFunctionInfoRef shared_function_info,
+@@ -46,9 +54,15 @@ class MaglevCompilationUnit : public ZoneObject {
+                         DirectHandle<JSFunction> function);
+ 
+   MaglevCompilationUnit(MaglevCompilationInfo* info,
+-                        const MaglevCompilationUnit* caller,
+-                        compiler::SharedFunctionInfoRef shared_function_info,
+-                        compiler::FeedbackCellRef feedback_cell);
++                        DirectHandle<JSFunction> function,
++                        IndirectHandle<SharedFunctionInfo> shared_function_info,
++                        IndirectHandle<BytecodeArray> bytecode);
++
++  MaglevCompilationUnit(
++      MaglevCompilationInfo* info, const MaglevCompilationUnit* caller,
++      compiler::SharedFunctionInfoRef shared_function_info,
++      compiler::FeedbackCellRef feedback_cell,
++      compiler::OptionalBytecodeArrayRef bytecode = std::nullopt);
+ 
+   MaglevCompilationUnit(MaglevCompilationInfo* info,
+                         const MaglevCompilationUnit* caller, int register_count,
+diff --git a/test/mjsunit/mjsunit.status b/test/mjsunit/mjsunit.status
+index 3375bc299dfbc8f2a8df72e5bfe65e17597a7151..ac226ba32550e677e1e204395998f0eb3b9ed453 100644
+--- a/test/mjsunit/mjsunit.status
++++ b/test/mjsunit/mjsunit.status
+@@ -2045,6 +2045,7 @@
+   # https://crbug.com/539796962
+   'compiler/concurrent-string-ext-seq': [SKIP],
+   'compiler/regress-519664497': [SKIP],
++  'sandbox/regress/regress-585341230': [SKIP],
+   'turboshaft/regress-539984773': [SKIP],
+ 
+ }],  # 'isolates'
+diff --git a/test/mjsunit/sandbox/regress/regress-585341230.js b/test/mjsunit/sandbox/regress/regress-585341230.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..0bc095b39ce73d01357fd9594cb6d112ba9fa777
+--- /dev/null
++++ b/test/mjsunit/sandbox/regress/regress-585341230.js
+@@ -0,0 +1,154 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --expose-memory-corruption-api --allow-natives-syntax --expose-gc
++// Flags: --turbolev --turbofan --no-maglev-osr
++// Flags: --no-optimize-on-next-call-optimizes-to-maglev
++// Flags: --concurrent-turbofan-max-threads=1
++
++// Verify that concurrent Turbolev OSR compilation uses the BytecodeArray pinned
++// on the main thread rather than re-fetching SharedFunctionInfo's
++// trusted_function_data_ on the background thread (which otherwise produces
++// out-of-frame tagged OSR slots and underflows EncodeSafepointEntry).
++
++const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
++const kJSFunctionType = Sandbox.getInstanceTypeIdFor('JS_FUNCTION_TYPE');
++const kSharedFunctionInfoType =
++    Sandbox.getInstanceTypeIdFor('SHARED_FUNCTION_INFO_TYPE');
++const kFeedbackCellType = Sandbox.getInstanceTypeIdFor('FEEDBACK_CELL_TYPE');
++const kSfiOffset =
++    Sandbox.getFieldOffset(kJSFunctionType, 'shared_function_info');
++const kFeedbackCellOffset =
++    Sandbox.getFieldOffset(kJSFunctionType, 'feedback_cell');
++const kTrustedDataOffset =
++    Sandbox.getFieldOffset(kSharedFunctionInfoType, 'trusted_function_data');
++const kCellValueOffset = Sandbox.getFieldOffset(kFeedbackCellType, 'value');
++// FeedbackVector layout: map(4) + length(4) + invocation_count(4) +
++// invocation_count_before_stable(1) + osr_state(1) -> flags(uint16) at 14.
++const kFvFlagsOffset = 14;
++const kOsrTieringInProgress = 1 << 1;  // FeedbackVector::Flags bit 1
++
++function getSfiAddr(fn) {
++  return memory.getUint32(Sandbox.getAddressOf(fn) + kSfiOffset, true) & ~1;
++}
++
++function getFvAddr(fn) {
++  const cell = memory.getUint32(
++      Sandbox.getAddressOf(fn) + kFeedbackCellOffset, true) & ~1;
++  return memory.getUint32(cell + kCellValueOffset, true) & ~1;
++}
++
++function makeLoopFn(name, padRegs, marker) {
++  const vars = [];
++  for (let i = 0; i < padRegs; i++) vars.push('v' + i);
++  return (0, eval)(
++      '(function ' + name + '(n, cbA, cbB) {\n' +
++      '  var i = 0, sink = 0, step = 0, t = 0, y;\n' +
++      '  var ' + vars.join(',') + ', x;\n' +
++      '  for (; i < n; ) {\n' +
++      '    sink = (sink + 1) | 0;\n' +
++      '    i = (i + step) | 0;\n' +
++      '    t = cbA(' + marker + ');\n' +
++      '    sink = (sink + t) | 0;\n' +
++      '    y = x;\n' +
++      '    step = cbB(%CurrentFrameIsTurbofan());\n' +
++      '    x = 0;\n' +
++      '  }\n' +
++      '  if (n < 0) { ' + vars.map(v => v + '=0;').join('') + ' }\n' +
++      '  return sink;\n' +
++      '})');
++}
++
++function blocker(x) {
++  return x + 1;
++}
++%PrepareFunctionForOptimization(blocker);
++blocker(1);
++
++const victim = makeLoopFn('victim', 20, 1);
++const donor = makeLoopFn('donor', 100, 2);
++%NeverOptimizeFunction(donor);
++
++const noopCallbacks = [
++  () => 1, () => 1, () => 1, () => 1, () => 1, () => 1, () => 1, () => 1
++];
++for (let k = 0; k < 8; k++) {
++  donor(2, noopCallbacks[k], noopCallbacks[(k + 1) & 7]);
++  victim(2, noopCallbacks[k], noopCallbacks[(k + 1) & 7]);
++}
++
++function runTest() {
++  if (!%IsTurbofanEnabled() || !%IsConcurrentRecompilationSupported()) return;
++  %WaitForBackgroundOptimization();
++
++  // Hold the single background compiler thread inside `blocker` so `victim`'s
++  // concurrent Turbolev OSR job stays queued after main-thread preparation.
++  %BlockAt('TurboshaftMachineLowering', 10000);
++  %OptimizeFunctionOnNextCall(blocker, 'concurrent');
++  blocker(2);
++  assertTrue(%WaitUntilBlocked('TurboshaftMachineLowering', 10000));
++
++  let queued = false;
++  function checkQueued() {
++    if ((memory.getUint16(getFvAddr(victim) + kFvFlagsOffset, true) &
++         kOsrTieringInProgress) !== 0) {
++      queued = true;
++      return 0x10000000;
++    }
++    return 1;
++  }
++  %NeverOptimizeFunction(checkQueued);
++  victim(200000, () => 1, checkQueued);
++  if (!queued) {
++    %Resume('TurboshaftMachineLowering');
++  }
++  assertTrue(queued);
++
++  // Re-run `donor` right before reading its bytecode in case
++  // `--stress-flush-code` flushed it during `victim`'s warmup, and read
++  // `donorBytecode` before `getSfiAddr(victim)` in case compaction moves
++  // `victim`'s SFI.
++  donor(1, noopCallbacks[0], noopCallbacks[1]);
++  const donorBytecode =
++      memory.getUint32(getSfiAddr(donor) + kTrustedDataOffset, true);
++  const victimSfiBefore = getSfiAddr(victim);
++  const victimBytecode =
++      memory.getUint32(victimSfiBefore + kTrustedDataOffset, true);
++  memory.setUint32(victimSfiBefore + kTrustedDataOffset, donorBytecode, true);
++
++  assertTrue(%Resume('TurboshaftMachineLowering'));
++  %WaitForBackgroundOptimization();
++
++  // Restore `victim`'s original bytecode (re-querying SFI address in case of
++  // compaction during finalization), then enter the OSR loop and trigger a GC
++  // stack walk across the safepoint table.
++  memory.setUint32(getSfiAddr(victim) + kTrustedDataOffset, victimBytecode,
++                   true);
++
++  let observedMarker = 0;
++  let inOsr = false;
++  let didGc = false;
++  function onIterA(marker) {
++    observedMarker = marker;
++    if (inOsr && !didGc) {
++      didGc = true;
++      gc();
++    }
++    return 1;
++  }
++  function onIterB(isTurbofanFrame) {
++    inOsr = isTurbofanFrame;
++    return 1;
++  }
++  %NeverOptimizeFunction(onIterA);
++  %NeverOptimizeFunction(onIterB);
++  victim(5000, onIterA, onIterB);
++  assertEquals(1, observedMarker);
++  if ((%GetOptimizationStatus(victim) & V8OptimizationStatus.kMaybeDeopted) ===
++      0) {
++    assertTrue(didGc);
++  }
++}
++
++runTest();

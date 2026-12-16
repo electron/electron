@@ -1,0 +1,930 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Antonio Maiorano <amaiorano@google.com>
+Date: Wed, 2 Dec 2026 05:45:18 -0800
+Subject: [native] Split oversized-row copies from staging buffers
+
+With inclusive per-row limits (<= 16384 texels and <= 256 KiB),
+compact staging rows fit without horizontal row splitting as long as
+texture dimensions stay <= 16384 and block byte sizes stay <= 16.
+However, multi-slice staging copies can still exceed the 256 MiB
+bytes-per-image limit (e.g. multi-layer 8192x8192 RGBA8 or
+16384x8192 Depth16Unorm).
+
+- Cap maxTextureDimension1D/2D to kMaxTextureDimension1D/2D (16384)
+  in NormalizeLimits and check every format's block byteSize <= 16
+  in Format.cpp (kMaxTexelBlockByteSize), ensuring compact rows fit
+  under both per-row limits.
+- Add ForEachSplitBufferTextureCopyForOversizedRow (single copy when
+  within limits, per-slice split when only multi-slice bytesPerImage
+  >= 256 MiB is oversized, else per unpadded row) and use it
+  unconditionally in both encoder copies and
+  DeviceBase::CopyFromStagingToTexture (including per-slice
+  depth/stencil staging copies).
+- Trim the mapped span in webgpu::Device::CopyFromStagingToTextureImpl
+  to each sub-copy's range.
+- Add unit tests covering split thresholds and coverage invariants.
+
+Bug: 587994305
+Change-Id: I53ae445fab6e5d94c31effdfbe25ecbc3819a918
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/362697
+Reviewed-by: Loko Kung <lokokung@google.com>
+Reviewed-by: Kai Ninomiya <kainino@chromium.org>
+Commit-Queue: Antonio Maiorano <amaiorano@google.com>
+
+Electron adaptation notes (45-x-y):
+src/dawn/native/Queue.cpp: the upstream diff rewrites the
+WriteTextureInternal() tail into an if/else; this branch already carries
+the semantically identical '[[likely]]' form from 'Handle oversized
+strides in Queue::WriteTexture', so that hunk was kept as the branch has
+it (same condition, same calls). All other hunks applied cleanly.
+
+diff --git a/src/dawn/common/Constants.h b/src/dawn/common/Constants.h
+index 1aade4e48c786c94491d1e59e6df34935887a168..368c0578a863e4a3f3e5eb4a3bbce52469d357a9 100644
+--- a/src/dawn/common/Constants.h
++++ b/src/dawn/common/Constants.h
+@@ -41,6 +41,12 @@ inline constexpr uint32_t kMaxVertexBufferArrayStride = 2048u;
+ inline constexpr uint32_t kMaxBindGroupsPlusVertexBuffers = 24u;
+ inline constexpr uint32_t kNumStages = 3;
+ inline constexpr uint8_t kMaxColorAttachments = 8u;
++// Cap 1D/2D texture dimensions to 16384 and texel block byte sizes to 16 so a single compact row of
++// any uncompressed or power-of-two-block texture fits within GPU buffer<->texture copy row pitch
++// limits (kMaxTexelsPerRow and kMaxBytesPerRow; see crbug.com/481934465, crbug.com/587994305).
++inline constexpr uint32_t kMaxTextureDimension1D = 16384u;
++inline constexpr uint32_t kMaxTextureDimension2D = 16384u;
++inline constexpr uint32_t kMaxTexelBlockByteSize = 16u;
+ inline constexpr uint32_t kTextureBytesPerRowAlignment = 256u;
+ inline constexpr uint32_t kQueryResolveAlignment = 256u;
+ inline constexpr uint32_t kMaxInterStageShaderVariables = 16u;
+diff --git a/src/dawn/native/BufferTextureCopyOversizedRow.cpp b/src/dawn/native/BufferTextureCopyOversizedRow.cpp
+index e5f8f9bd86f75a2d53bd7a40ad859d1f6529d85d..d9262ff0684937fda466ae51eac321c1b56ff840 100644
+--- a/src/dawn/native/BufferTextureCopyOversizedRow.cpp
++++ b/src/dawn/native/BufferTextureCopyOversizedRow.cpp
+@@ -48,46 +48,27 @@ namespace {
+ // These thresholds also cover the larger row pitch overflow / wrap-around limits on ARM Mali
+ // (2^28 bytes, crbug.com/569161611), ImgTec PowerVR (2^28 bytes, crbug.com/529867799),
+ // Qualcomm Adreno (2^28 bytes, crbug.com/380487895), and NVIDIA (2^31 bytes, crbug.com/583083283).
++// TODO(crbug.com/590457108): Move these thresholds to backend/adapter-specific internal limits so
++// backends that don't need splitting (or have higher limits) don't unnecessarily split copies.
+ constexpr uint64_t kMaxBytesPerRow = 1u << 18;
+ constexpr uint64_t kMaxTexelsPerRow = 1u << 14;
++static_assert(kMaxTextureDimension1D <= kMaxTexelsPerRow);
++static_assert(kMaxTextureDimension2D <= kMaxTexelsPerRow);
++static_assert(uint64_t{kMaxTextureDimension2D} * kMaxTexelBlockByteSize <= kMaxBytesPerRow);
+ 
+ // Multi-slice copies also step across images by `bytesPerImage = bytesPerRow * rowsPerImage`.
+ // ARM Mali GLES wraps signed 32-bit bit strides at 2^28 bytes (256 MiB), and drivers that compute
+ // byte strides in signed 32-bit integers (e.g. NVIDIA Vulkan, crbug.com/583083283) wrap at 2 GiB.
+ constexpr uint64_t kMaxBytesPerImage = 1ull << 28;
+ 
+-// Splits {bufferCopy, textureCopy, copySize} into one sub-copy per unpadded row, in row-major
+-// order, invoking `func(bufferOffset, origin)` for each one. `bufferOffset` is the real
+-// (unclamped) offset of the row in the buffer; `origin` is the texture origin of this row (the
+-// rest of the TextureCopy is unchanged from the original, unsplit copy).
+-template <typename Func>
+-void SplitBufferTextureCopyByRow(const BufferCopy& bufferCopy,
+-                                 const TextureCopy& textureCopy,
+-                                 const BlockExtent3D& copySize,
+-                                 const TypedTexelBlockInfo& blockInfo,
+-                                 Func&& func) {
+-    DAWN_CHECK(!copySize.IsEmpty());
+-    const BlockOrigin3D origin = blockInfo.ToBlock(textureCopy.origin);
+-    const uint64_t bytesPerRow = blockInfo.ToBytes(bufferCopy.blocksPerRow);
+-
+-    for (BlockCount z{0u}; z < copySize.depthOrArrayLayers; z += BlockCount{1u}) {
+-        // Buffer offset of the first row of this layer.
+-        const uint64_t layerOffset =
+-            bufferCopy.offset +
+-            blockInfo.ToBytes(z * bufferCopy.rowsPerImage * bufferCopy.blocksPerRow);
+-        for (BlockCount y{0u}; y < copySize.height; y += BlockCount{1u}) {
+-            // Advance from the layer's first row by y rows of (possibly padded) bytes per row.
+-            func(layerOffset + static_cast<uint64_t>(y) * bytesPerRow,
+-                 blockInfo.ToTexel(BlockOrigin3D{origin.x, origin.y + y, origin.z + z}));
+-        }
+-    }
+-}
+-
+ }  // namespace
+ 
+ bool NeedsBufferTextureCopySplitForOversizedRow(const BufferCopy& bufferCopy,
+                                                 const BlockExtent3D& copySize,
+                                                 const TypedTexelBlockInfo& blockInfo) {
++    DAWN_CHECK(static_cast<uint64_t>(blockInfo.ToTexelWidth(copySize.width)) <= kMaxTexelsPerRow);
++    DAWN_CHECK(Align(blockInfo.ToBytes(copySize.width), uint64_t{kTextureBytesPerRowAlignment}) <=
++               kMaxBytesPerRow);
+     const uint64_t bytesPerRow = blockInfo.ToBytes(bufferCopy.blocksPerRow);
+     const bool exceedsMaxBytesPerRow = bytesPerRow > kMaxBytesPerRow;
+     const bool exceedsMaxTexelsPerRow =
+@@ -112,27 +93,98 @@ bool NeedsBufferTextureCopySplitForOversizedRow(const TexelCopyBufferLayout& lay
+     return NeedsBufferTextureCopySplitForOversizedRow(bufferCopy, copySize, blockInfo);
+ }
+ 
++MaybeError ForEachSplitBufferTextureCopyForOversizedRow(
++    const BufferCopy& bufferCopy,
++    const TextureCopy& textureCopy,
++    const BlockExtent3D& copySize,
++    const TypedTexelBlockInfo& blockInfo,
++    absl::FunctionRef<MaybeError(const BufferCopy&, const TextureCopy&, const BlockExtent3D&)>
++        func) {
++    DAWN_CHECK(!copySize.IsEmpty());
++    const BlockOrigin3D origin = blockInfo.ToBlock(textureCopy.origin);
++
++    // If the copy already fits within kMaxTexelsPerRow, kMaxBytesPerRow, and kMaxBytesPerImage,
++    // emit it as a single copy.
++    if (!NeedsBufferTextureCopySplitForOversizedRow(bufferCopy, copySize, blockInfo)) {
++        return func(bufferCopy, textureCopy, copySize);
++    }
++
++    // If a single slice already fits under kMaxTexelsPerRow and kMaxBytesPerRow (only multi-slice
++    // kMaxBytesPerImage was exceeded), emit one sub-copy per slice.
++    const BlockExtent3D sliceSize{copySize.width, copySize.height, BlockCount{1u}};
++    if (!NeedsBufferTextureCopySplitForOversizedRow(bufferCopy, sliceSize, blockInfo)) {
++        BufferCopy subBufferCopy;
++        subBufferCopy.buffer = bufferCopy.buffer;
++        subBufferCopy.blocksPerRow = bufferCopy.blocksPerRow;
++        subBufferCopy.rowsPerImage = copySize.height;
++        DAWN_ASSERT(!sliceSize.IsEmpty());
++        DAWN_ASSERT(
++            !NeedsBufferTextureCopySplitForOversizedRow(subBufferCopy, sliceSize, blockInfo));
++
++        TextureCopy subTextureCopy = textureCopy;
++        for (BlockCount z{0u}; z < copySize.depthOrArrayLayers; z += BlockCount{1u}) {
++            subBufferCopy.offset =
++                bufferCopy.offset +
++                blockInfo.ToBytes(z * bufferCopy.rowsPerImage * bufferCopy.blocksPerRow);
++            subTextureCopy.origin =
++                blockInfo.ToTexel(BlockOrigin3D{origin.x, origin.y, origin.z + z});
++            DAWN_TRY(func(subBufferCopy, subTextureCopy, sliceSize));
++        }
++        return {};
++    }
++
++    // Otherwise, split per unpadded row. Since maxTextureDimension1D/2D <= 16384 and
++    // block.byteSize <= 16, we never need to split further into sub-rows.
++    const BlockExtent3D rowSize{copySize.width, BlockCount{1u}, BlockCount{1u}};
++
++    BufferCopy subBufferCopy;
++    subBufferCopy.buffer = bufferCopy.buffer;
++    subBufferCopy.blocksPerRow = blockInfo.BytesToBlocks(
++        Align(blockInfo.ToBytes(copySize.width), uint64_t{kTextureBytesPerRowAlignment}));
++    subBufferCopy.rowsPerImage = BlockCount{1u};
++    DAWN_ASSERT(!rowSize.IsEmpty());
++    DAWN_ASSERT(!IsPowerOfTwo(static_cast<uint64_t>(blockInfo.width)) ||
++                !NeedsBufferTextureCopySplitForOversizedRow(subBufferCopy, rowSize, blockInfo));
++
++    TextureCopy subTextureCopy = textureCopy;
++
++    for (BlockCount z{0u}; z < copySize.depthOrArrayLayers; z += BlockCount{1u}) {
++        // Buffer offset of the first row of this layer.
++        const uint64_t layerOffset =
++            bufferCopy.offset +
++            blockInfo.ToBytes(z * bufferCopy.rowsPerImage * bufferCopy.blocksPerRow);
++        for (BlockCount y{0u}; y < copySize.height; y += BlockCount{1u}) {
++            // Advance from the layer's first row by y rows of (possibly padded) blocks per row.
++            subBufferCopy.offset = layerOffset + blockInfo.ToBytes(y * bufferCopy.blocksPerRow);
++            subTextureCopy.origin =
++                blockInfo.ToTexel(BlockOrigin3D{origin.x, origin.y + y, origin.z + z});
++            DAWN_TRY(func(subBufferCopy, subTextureCopy, rowSize));
++        }
++    }
++    return {};
++}
++
+ void SplitCopyTextureToBufferForOversizedRow(CommandAllocator* allocator,
+                                              const BufferCopy& bufferCopy,
+                                              const TextureCopy& textureCopy,
+                                              const BlockExtent3D& copySize,
+                                              const TypedTexelBlockInfo& blockInfo) {
+-    const BlockCount blocksPerRow = blockInfo.BytesToBlocks(
+-        Align(blockInfo.ToBytes(copySize.width), uint64_t{kTextureBytesPerRowAlignment}));
+-    SplitBufferTextureCopyByRow(
++    MaybeError result = ForEachSplitBufferTextureCopyForOversizedRow(
+         bufferCopy, textureCopy, copySize, blockInfo,
+-        [&](uint64_t bufferOffset, const TexelOrigin3D& origin) {
++        [&](const BufferCopy& subBufferCopy, const TextureCopy& subTextureCopy,
++            const BlockExtent3D& subCopySize) -> MaybeError {
+             CopyTextureToBufferCmd* cmd =
+                 allocator->Allocate<CopyTextureToBufferCmd>(Command::CopyTextureToBuffer);
+-            cmd->source = textureCopy;
+-            cmd->source.origin = origin;
+-            cmd->destination.buffer = bufferCopy.buffer;
+-            cmd->destination.offset = bufferOffset;
+-            cmd->destination.blocksPerRow = blocksPerRow;
+-            cmd->destination.rowsPerImage = BlockCount{1u};
+-            cmd->copySize =
+-                blockInfo.ToTexel(BlockExtent3D{copySize.width, BlockCount{1u}, BlockCount{1u}});
++            cmd->source = subTextureCopy;
++            cmd->destination.buffer = subBufferCopy.buffer;
++            cmd->destination.offset = subBufferCopy.offset;
++            cmd->destination.blocksPerRow = subBufferCopy.blocksPerRow;
++            cmd->destination.rowsPerImage = subBufferCopy.rowsPerImage;
++            cmd->copySize = blockInfo.ToTexel(subCopySize);
++            return {};
+         });
++    // Callback never returns an error.
++    DAWN_ASSERT(!result.IsError());
+ }
+ 
+ void SplitCopyBufferToTextureForOversizedRow(CommandAllocator* allocator,
+@@ -140,22 +192,22 @@ void SplitCopyBufferToTextureForOversizedRow(CommandAllocator* allocator,
+                                              const TextureCopy& textureCopy,
+                                              const BlockExtent3D& copySize,
+                                              const TypedTexelBlockInfo& blockInfo) {
+-    const BlockCount blocksPerRow = blockInfo.BytesToBlocks(
+-        Align(blockInfo.ToBytes(copySize.width), uint64_t{kTextureBytesPerRowAlignment}));
+-    SplitBufferTextureCopyByRow(
++    MaybeError result = ForEachSplitBufferTextureCopyForOversizedRow(
+         bufferCopy, textureCopy, copySize, blockInfo,
+-        [&](uint64_t bufferOffset, const TexelOrigin3D& origin) {
++        [&](const BufferCopy& subBufferCopy, const TextureCopy& subTextureCopy,
++            const BlockExtent3D& subCopySize) -> MaybeError {
+             CopyBufferToTextureCmd* cmd =
+                 allocator->Allocate<CopyBufferToTextureCmd>(Command::CopyBufferToTexture);
+-            cmd->source.buffer = bufferCopy.buffer;
+-            cmd->source.offset = bufferOffset;
+-            cmd->source.blocksPerRow = blocksPerRow;
+-            cmd->source.rowsPerImage = BlockCount{1u};
+-            cmd->destination = textureCopy;
+-            cmd->destination.origin = origin;
+-            cmd->copySize =
+-                blockInfo.ToTexel(BlockExtent3D{copySize.width, BlockCount{1u}, BlockCount{1u}});
++            cmd->source.buffer = subBufferCopy.buffer;
++            cmd->source.offset = subBufferCopy.offset;
++            cmd->source.blocksPerRow = subBufferCopy.blocksPerRow;
++            cmd->source.rowsPerImage = subBufferCopy.rowsPerImage;
++            cmd->destination = subTextureCopy;
++            cmd->copySize = blockInfo.ToTexel(subCopySize);
++            return {};
+         });
++    // Callback never returns an error.
++    DAWN_ASSERT(!result.IsError());
+ }
+ 
+ }  // namespace dawn::native
+diff --git a/src/dawn/native/BufferTextureCopyOversizedRow.h b/src/dawn/native/BufferTextureCopyOversizedRow.h
+index f3e55844ddfe5cce574acc2d2349dfd394700f6e..18a195fb91cf3e3be0174fcbcce5ea893087f40e 100644
+--- a/src/dawn/native/BufferTextureCopyOversizedRow.h
++++ b/src/dawn/native/BufferTextureCopyOversizedRow.h
+@@ -28,8 +28,10 @@
+ #ifndef SRC_DAWN_NATIVE_BUFFERTEXTURECOPYOVERSIZEDROW_H_
+ #define SRC_DAWN_NATIVE_BUFFERTEXTURECOPYOVERSIZEDROW_H_
+ 
++#include "absl/functional/function_ref.h"
+ #include "src/dawn/native/BlockInfo.h"
+ #include "src/dawn/native/Commands.h"
++#include "src/dawn/native/Error.h"
+ 
+ namespace dawn::native {
+ 
+@@ -50,18 +52,31 @@ bool NeedsBufferTextureCopySplitForOversizedRow(const TexelCopyBufferLayout& lay
+                                                 const BlockExtent3D& copySize,
+                                                 const TypedTexelBlockInfo& blockInfo);
+ 
+-// Applies the oversized-row-pitch workaround to a texture-to-buffer copy: splits
+-// {bufferCopy, textureCopy, copySize} into one sub-copy per unpadded row and allocates one
+-// CopyTextureToBufferCmd per sub-copy into `allocator`. Callers should only call this when
+-// NeedsBufferTextureCopySplitForOversizedRow returns true.
++// Splits {bufferCopy, textureCopy, copySize} as needed so each sub-copy stays within
++// kMaxTexelsPerRow, kMaxBytesPerRow, and kMaxBytesPerImage, invoking `func` for each one in order:
++// a single copy unchanged if no split is needed, one sub-copy per slice if only multi-slice
++// kMaxBytesPerImage is exceeded, otherwise one full-width sub-copy per unpadded row (every single
++// row fits within the inclusive per-row limits since maxTextureDimension1D/2D <= 16384 and
++// block.byteSize <= 16).
++MaybeError ForEachSplitBufferTextureCopyForOversizedRow(
++    const BufferCopy& bufferCopy,
++    const TextureCopy& textureCopy,
++    const BlockExtent3D& copySize,
++    const TypedTexelBlockInfo& blockInfo,
++    absl::FunctionRef<MaybeError(const BufferCopy&, const TextureCopy&, const BlockExtent3D&)>
++        func);
++
++// Allocates CopyTextureToBufferCmd(s) into `allocator`, splitting
++// {bufferCopy, textureCopy, copySize} as ForEachSplitBufferTextureCopyForOversizedRow does and
++// emitting a single command when no split is needed.
+ void SplitCopyTextureToBufferForOversizedRow(CommandAllocator* allocator,
+                                              const BufferCopy& bufferCopy,
+                                              const TextureCopy& textureCopy,
+                                              const BlockExtent3D& copySize,
+                                              const TypedTexelBlockInfo& blockInfo);
+ 
+-// Same as SplitCopyTextureToBufferForOversizedRow but for the buffer-to-texture direction:
+-// allocates one CopyBufferToTextureCmd per sub-copy into `allocator`.
++// Same as SplitCopyTextureToBufferForOversizedRow for the buffer-to-texture direction: allocates
++// CopyBufferToTextureCmd(s) into `allocator` (a single command when no split is needed).
+ void SplitCopyBufferToTextureForOversizedRow(CommandAllocator* allocator,
+                                              const BufferCopy& bufferCopy,
+                                              const TextureCopy& textureCopy,
+diff --git a/src/dawn/native/CommandEncoder.cpp b/src/dawn/native/CommandEncoder.cpp
+index 2e93894ddfd1355b42e13cb22bf4e2882482292b..f04ba2d0a46539e413888cc1ebcf967a568f8737 100644
+--- a/src/dawn/native/CommandEncoder.cpp
++++ b/src/dawn/native/CommandEncoder.cpp
+@@ -1943,18 +1943,8 @@ void CommandEncoder::APICopyBufferToTexture(const TexelCopyBufferInfo* source,
+ 
+                 return {};
+             }
+-            if (NeedsBufferTextureCopySplitForOversizedRow(src, blockCopySize, blockInfo)) {
+-                SplitCopyBufferToTextureForOversizedRow(allocator, src, dst, blockCopySize,
+-                                                        blockInfo);
+-                return {};
+-            }
+-
+-            CopyBufferToTextureCmd* copy =
+-                allocator->Allocate<CopyBufferToTextureCmd>(Command::CopyBufferToTexture);
+-            copy->source = std::move(src);
+-            copy->destination = std::move(dst);
+-            copy->copySize = *copySize;
+-
++            // Emit the copy, splitting into per-slice or per-row sub-copies if oversized.
++            SplitCopyBufferToTextureForOversizedRow(allocator, src, dst, blockCopySize, blockInfo);
+             return {};
+         },
+         "encoding %s.CopyBufferToTexture(%s, %s, %s).", this, source->buffer, destination.texture,
+@@ -2049,19 +2039,8 @@ void CommandEncoder::APICopyTextureToBuffer(const TexelCopyTextureInfo* sourceOr
+                 return {};
+             }
+ 
+-            // Workaround to split copies with oversized rows into per-row copies.
+-            if (NeedsBufferTextureCopySplitForOversizedRow(dst, blockCopySize, blockInfo)) {
+-                SplitCopyTextureToBufferForOversizedRow(allocator, dst, src, blockCopySize,
+-                                                        blockInfo);
+-                return {};
+-            }
+-
+-            CopyTextureToBufferCmd* t2b =
+-                allocator->Allocate<CopyTextureToBufferCmd>(Command::CopyTextureToBuffer);
+-            t2b->source = std::move(src);
+-            t2b->destination = std::move(dst);
+-            t2b->copySize = *copySize;
+-
++            // Emit the copy, splitting into per-slice or per-row sub-copies if oversized.
++            SplitCopyTextureToBufferForOversizedRow(allocator, dst, src, blockCopySize, blockInfo);
+             return {};
+         },
+         "encoding %s.CopyTextureToBuffer(%s, %s, %s).", this, source.texture, destination->buffer,
+diff --git a/src/dawn/native/Device.cpp b/src/dawn/native/Device.cpp
+index 73031198e7087a50d1819970b95481f160e4caa4..8dd3061a3901854084b269d98ba89ac7f02df7f2 100644
+--- a/src/dawn/native/Device.cpp
++++ b/src/dawn/native/Device.cpp
+@@ -56,6 +56,7 @@
+ #include "src/dawn/native/BlitBufferToDepthStencil.h"
+ #include "src/dawn/native/BlobCache.h"
+ #include "src/dawn/native/Buffer.h"
++#include "src/dawn/native/BufferTextureCopyOversizedRow.h"
+ #include "src/dawn/native/CacheRequest.h"
+ #include "src/dawn/native/CacheResult.h"
+ #include "src/dawn/native/ChainUtils.h"
+@@ -2627,7 +2628,35 @@ MaybeError DeviceBase::CopyFromStagingToTexture(BufferBase* source,
+             "copying from staging buffer to stencil aspect of %s using blit workaround.",
+             dst.texture.Get());
+     } else {
+-        DAWN_TRY(CopyFromStagingToTextureImpl(source, src, dst, copySizePixels));
++        // Even compact strides can exceed hardware multi-slice image pitch limits (e.g. a
++        // multi-layer 8192x8192 RGBA8 write is 256 MiB per slice, or 16384x8192 Depth16Unorm is
++        // 256 MiB per slice), so split here just like the command encoder does. Depth/stencil
++        // copies must cover whole subresources, which is guaranteed because
++        // maxTextureDimension1D/2D <= 16384 keeps every compact single-slice depth/stencil copy
++        // within per-row limits (so it only ever splits per slice).
++        const TypedTexelBlockInfo& blockInfo = GetBlockInfo(dst);
++        const BlockExtent3D blockCopySize = blockInfo.ToBlock(copySizePixels);
++        BufferCopy bufferCopy;
++        bufferCopy.buffer = source;
++        bufferCopy.offset = src.offset;
++        bufferCopy.blocksPerRow = blockInfo.BytesToBlocks(src.bytesPerRow);
++        bufferCopy.rowsPerImage = BlockCount{src.rowsPerImage};
++        DAWN_TRY(ForEachSplitBufferTextureCopyForOversizedRow(
++            bufferCopy, dst, blockCopySize, blockInfo,
++            [&](const BufferCopy& subBufferCopy, const TextureCopy& subTextureCopy,
++                const BlockExtent3D& subCopySize) -> MaybeError {
++                DAWN_ASSERT(!dst.texture->GetFormat().HasDepthOrStencil() ||
++                            (subCopySize.width == blockCopySize.width &&
++                             subCopySize.height == blockCopySize.height));
++                TexelCopyBufferLayout subLayout = {
++                    .offset = subBufferCopy.offset,
++                    .bytesPerRow =
++                        checked_cast<uint32_t>(blockInfo.ToBytes(subBufferCopy.blocksPerRow)),
++                    .rowsPerImage = dchecked_cast<uint32_t>(subBufferCopy.rowsPerImage),
++                };
++                return CopyFromStagingToTextureImpl(source, subLayout, subTextureCopy,
++                                                    blockInfo.ToTexel(subCopySize).ToExtent3D());
++            }));
+     }
+ 
+     return {};
+diff --git a/src/dawn/native/Format.cpp b/src/dawn/native/Format.cpp
+index b88d50def4fa436d840254359044c1dc940936da..da27883b8b3f3e5af317021f4f249b9be0748e59 100644
+--- a/src/dawn/native/Format.cpp
++++ b/src/dawn/native/Format.cpp
+@@ -423,6 +423,12 @@ FormatTable BuildFormatTable(const DeviceBase* device) {
+         DAWN_CHECK(hasMultipleAspects ||
+                    (kTextureBytesPerRowAlignment % format.aspectInfo[0].block.byteSize) == 0);
+ 
++        // BufferTextureCopyOversizedRow relies on every format having block byteSize <= 16 so a
++        // compact row of up to kMaxTextureDimension2D (16384) texels fits within the 256 KiB
++        // bytes-per-row limit.
++        DAWN_CHECK(hasMultipleAspects ||
++                   format.aspectInfo[0].block.byteSize <= kMaxTexelBlockByteSize);
++
+         table[index] = format;
+         formatsSet.set(index);
+     };
+diff --git a/src/dawn/native/Limits.cpp b/src/dawn/native/Limits.cpp
+index 145e748ffd8d9da25649fb7fc53269359b3024ef..b435250669c7d687b3d82066f4d409d1d466fbf6 100644
+--- a/src/dawn/native/Limits.cpp
++++ b/src/dawn/native/Limits.cpp
+@@ -359,6 +359,10 @@ void LimitGLTextureImageUnits(CombinedLimits* limits) {
+ void NormalizeLimits(CombinedLimits* limits) {
+     // Enforce internal Dawn constants for some limits to ensure they don't go over fixed limits
+     // in Dawn's internal code.
++    limits->v1.maxTextureDimension1D =
++        std::min(limits->v1.maxTextureDimension1D, kMaxTextureDimension1D);
++    limits->v1.maxTextureDimension2D =
++        std::min(limits->v1.maxTextureDimension2D, kMaxTextureDimension2D);
+     limits->v1.maxVertexBufferArrayStride =
+         std::min(limits->v1.maxVertexBufferArrayStride, kMaxVertexBufferArrayStride);
+     limits->v1.maxColorAttachments =
+diff --git a/src/dawn/native/Queue.h b/src/dawn/native/Queue.h
+index b2d6481992720d013f35c0ba7499b54eea579486..3024fa0e783f5280b6b4983053ef79ac498ffed0 100644
+--- a/src/dawn/native/Queue.h
++++ b/src/dawn/native/Queue.h
+@@ -118,6 +118,9 @@ class QueueBase : public ExecutionQueueBase, public WeakRefSupport<QueueBase> {
+     virtual MaybeError WriteBufferImpl(BufferBase* buffer,
+                                        uint64_t bufferOffset,
+                                        Span<const std::byte> data);
++    // Direct CPU-to-texture upload path used only by backends where
++    // SupportsPersistentlyMappedStagingBuffer() is false (D3D11, OpenGL, WGPU), when caller
++    // strides and dimensions do not require splitting/staging.
+     virtual MaybeError WriteTextureImpl(const TexelCopyTextureInfo& destination,
+                                         Span<const std::byte> data,
+                                         const TexelCopyBufferLayout& dataLayout,
+diff --git a/src/dawn/native/webgpu/DeviceWGPU.cpp b/src/dawn/native/webgpu/DeviceWGPU.cpp
+index 4f9e79b559b7dae7af455a29a433d3679c1f30f8..9ba0f8eecef4fc5101c95777b0b01ceb7137c899 100644
+--- a/src/dawn/native/webgpu/DeviceWGPU.cpp
++++ b/src/dawn/native/webgpu/DeviceWGPU.cpp
+@@ -38,6 +38,7 @@
+ #include "src/dawn/native/ChainUtils.h"
+ #include "src/dawn/native/CommandBuffer.h"
+ #include "src/dawn/native/CommandEncoder.h"
++#include "src/dawn/native/CommandValidation.h"
+ #include "src/dawn/native/ErrorData.h"
+ #include "src/dawn/native/Instance.h"
+ #include "src/dawn/native/PhysicalDevice.h"
+@@ -421,13 +422,22 @@ MaybeError Device::CopyFromStagingToTextureImpl(BufferBase* source,
+                                                 const TexelCopyBufferLayout& src,
+                                                 const TextureCopy& dst,
+                                                 const Extent3D& copySizePixels) {
++    const TypedTexelBlockInfo& blockInfo = GetBlockInfo(dst);
++    const uint64_t requiredBytes = ComputeRequiredBytesInCopy(
++        blockInfo, blockInfo.ToBlock(copySizePixels), blockInfo.BytesToBlocks(src.bytesPerRow),
++        BlockCount{src.rowsPerImage});
++
+     TexelCopyTextureInfo destination = {};
+     destination.texture = dst.texture.Get();
+     destination.mipLevel = dst.mipLevel;
+     destination.origin = dst.origin.ToOrigin3D();
+     destination.aspect = FromAPI(ToWGPU(dst.aspect));
+-    return ToBackend(GetQueue())
+-        ->WriteTextureImpl(destination, source->GetMappedRange(), src, copySizePixels);
++
++    TexelCopyBufferLayout trimmedSrc = src;
++    trimmedSrc.offset = 0;
++    Span<const std::byte> data = source->GetMappedRange().subspan(
++        checked_cast<size_t>(src.offset), checked_cast<size_t>(requiredBytes));
++    return ToBackend(GetQueue())->WriteTextureImpl(destination, data, trimmedSrc, copySizePixels);
+ }
+ 
+ MaybeError Device::TickImpl() {
+diff --git a/src/dawn/tests/BUILD.gn b/src/dawn/tests/BUILD.gn
+index 68bb2e9e7c0bdfddf47b061f79b0ec60f49e204c..28a61e74ab48c391e5c24a8c1ef318bf6b4f7eea 100644
+--- a/src/dawn/tests/BUILD.gn
++++ b/src/dawn/tests/BUILD.gn
+@@ -316,6 +316,7 @@ dawn_test("dawn_unittests") {
+     "unittests/native/BlobCacheTests.cpp",
+     "unittests/native/BlobTests.cpp",
+     "unittests/native/BufferBaseTests.cpp",
++    "unittests/native/BufferTextureCopyOversizedRowTests.cpp",
+     "unittests/native/CacheRequestTests.cpp",
+     "unittests/native/CommandBufferEncodingTests.cpp",
+     "unittests/native/CreatePipelineAsyncEventTests.cpp",
+diff --git a/src/dawn/tests/CMakeLists.txt b/src/dawn/tests/CMakeLists.txt
+index e552efe66f4c54b85119324637a4bee7b11e0776..8465cd70ca58db25bfe361b43426100e961906bb 100644
+--- a/src/dawn/tests/CMakeLists.txt
++++ b/src/dawn/tests/CMakeLists.txt
+@@ -612,6 +612,7 @@ set(unittest_sources
+     "unittests/native/BlobCacheTests.cpp"
+     "unittests/native/BlobTests.cpp"
+     "unittests/native/BufferBaseTests.cpp"
++    "unittests/native/BufferTextureCopyOversizedRowTests.cpp"
+     "unittests/native/CacheRequestTests.cpp"
+     "unittests/native/CommandBufferEncodingTests.cpp"
+     "unittests/native/CreatePipelineAsyncEventTests.cpp"
+diff --git a/src/dawn/tests/unittests/native/BufferTextureCopyOversizedRowTests.cpp b/src/dawn/tests/unittests/native/BufferTextureCopyOversizedRowTests.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..9dd3ba94d19556a3b0cf03ca043d769a828cfdd4
+--- /dev/null
++++ b/src/dawn/tests/unittests/native/BufferTextureCopyOversizedRowTests.cpp
+@@ -0,0 +1,276 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#include <gtest/gtest.h>
++
++#include <cstdint>
++#include <optional>
++#include <vector>
++
++#include "src/dawn/native/BufferTextureCopyOversizedRow.h"
++#include "src/dawn/native/Commands.h"
++
++namespace dawn::native {
++namespace {
++
++// Directly test `NeedsBufferTextureCopySplitForOversizedRow` thresholds without command mocking.
++TEST(BufferTextureCopyOversizedRowTests, NeedsSplit) {
++    // Synthetic 32-byte block (real formats are checked <= kMaxTexelBlockByteSize in Format.cpp)
++    // to exercise the bytesPerRow threshold independently of texelsPerRow.
++    constexpr TypedTexelBlockInfo kBlock32B{32, TexelCount{1u}, TexelCount{1u}};
++    constexpr TypedTexelBlockInfo kRGBA32{16, TexelCount{1u}, TexelCount{1u}};
++    constexpr TypedTexelBlockInfo kRGBA8{4, TexelCount{1u}, TexelCount{1u}};
++    constexpr TypedTexelBlockInfo kR8{1, TexelCount{1u}, TexelCount{1u}};
++    constexpr BlockExtent3D kSingleSlice{BlockCount{2u}, BlockCount{2u}, BlockCount{1u}};
++    constexpr BlockExtent3D kMultiSlice{BlockCount{2u}, BlockCount{2u}, BlockCount{2u}};
++
++    auto MakeCopy = [](uint32_t blocksPerRow, uint32_t rowsPerImage) {
++        BufferCopy copy;
++        copy.blocksPerRow = BlockCount{blocksPerRow};
++        copy.rowsPerImage = BlockCount{rowsPerImage};
++        return copy;
++    };
++
++    // bytesPerRow threshold (> 256 KiB == 16384 RGBA32 blocks, or 8192 32-byte blocks where
++    // texelsPerRow == 8192 <= 16384).
++    EXPECT_FALSE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16384, 2), kSingleSlice, kRGBA32));
++    EXPECT_TRUE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16385, 2), kSingleSlice, kRGBA32));
++    EXPECT_FALSE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(8192, 2), kSingleSlice, kBlock32B));
++    EXPECT_TRUE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(8193, 2), kSingleSlice, kBlock32B));
++
++    // texelsPerRow threshold (> 16384 R8 blocks, even though bytesPerRow == 16 KiB <= 256 KiB).
++    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16384, 2), kSingleSlice, kR8));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16385, 2), kSingleSlice, kR8));
++
++    // bytesPerImage threshold (>= 256 MiB == 64 RGBA8 blocks/row * 2^20 rows/image) applies only
++    // to multi-slice copies, and handles max `uint32_t` layout strides without `uint64_t` overflow.
++    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(64, 0x0010'0000), kSingleSlice,
++                                                            kRGBA8));
++    EXPECT_FALSE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(64, 0x000F'FFFF), kMultiSlice, kRGBA8));
++    EXPECT_TRUE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(64, 0x0010'0000), kMultiSlice, kRGBA8));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(0xFFFF'FFFFu / 4, 0xFFFF'FFFFu),
++                                                           kMultiSlice, kRGBA8));
++}
++
++// Directly test the `TexelCopyBufferLayout` overload of
++// `NeedsBufferTextureCopySplitForOversizedRow`, including non-block-aligned `bytesPerRow`.
++TEST(BufferTextureCopyOversizedRowTests, NeedsSplitLayout) {
++    // Synthetic 32-byte block (real formats are checked <= kMaxTexelBlockByteSize in Format.cpp)
++    // to exercise the bytesPerRow threshold independently of texelsPerRow.
++    constexpr TypedTexelBlockInfo kBlock32B{32, TexelCount{1u}, TexelCount{1u}};
++    constexpr TypedTexelBlockInfo kRGBA32{16, TexelCount{1u}, TexelCount{1u}};
++    constexpr TypedTexelBlockInfo kRGBA8{4, TexelCount{1u}, TexelCount{1u}};
++    constexpr TypedTexelBlockInfo kR8{1, TexelCount{1u}, TexelCount{1u}};
++    constexpr BlockExtent3D kSingleSlice{BlockCount{2u}, BlockCount{2u}, BlockCount{1u}};
++    constexpr BlockExtent3D kMultiSlice{BlockCount{2u}, BlockCount{2u}, BlockCount{2u}};
++
++    auto MakeLayout = [](uint32_t bytesPerRow, uint32_t rowsPerImage) {
++        TexelCopyBufferLayout layout = {};
++        layout.bytesPerRow = bytesPerRow;
++        layout.rowsPerImage = rowsPerImage;
++        return layout;
++    };
++
++    // bytesPerRow (> 256 KiB == 1u << 18) and texelsPerRow (> 16384, including non-block-aligned
++    // `16384 * 4 + 1` which rounds up to 16385 RGBA8 blocks).
++    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(1u << 18, 2), kSingleSlice,
++                                                            kBlock32B));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout((1u << 18) + 1, 2),
++                                                           kSingleSlice, kBlock32B));
++    EXPECT_FALSE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(1u << 18, 2), kSingleSlice, kRGBA32));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout((1u << 18) + 1, 2),
++                                                           kSingleSlice, kRGBA32));
++    EXPECT_FALSE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16384, 2), kSingleSlice, kR8));
++    EXPECT_TRUE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16385, 2), kSingleSlice, kR8));
++    EXPECT_FALSE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16384 * 4, 2), kSingleSlice, kRGBA8));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16384 * 4 + 1, 2),
++                                                           kSingleSlice, kRGBA8));
++
++    // Multi-slice bytesPerImage threshold (>= 256 MiB == 256 * 2^20) and max `uint32_t` strides.
++    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(256, 0x0010'0000),
++                                                            kSingleSlice, kRGBA8));
++    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(256, 0x000F'FFFF),
++                                                            kMultiSlice, kRGBA8));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(256, 0x0010'0000),
++                                                           kMultiSlice, kRGBA8));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(0xFFFF'FFFFu, 0xFFFF'FFFFu),
++                                                           kMultiSlice, kRGBA8));
++}
++
++struct RecordedSubCopy {
++    uint64_t offset;
++    TexelOrigin3D origin;
++    BlockExtent3D copySize;
++};
++
++// Runs `ForEachSplitBufferTextureCopyForOversizedRow`, verifies every (y, z) slice-row of
++// `{baseOrigin, copySize}` is covered exactly once at the matching buffer offset without gaps or
++// overlaps, and returns the emitted sub-copy count.
++uint64_t SplitAndCheckCoverage(const BlockOrigin3D& baseOrigin,
++                               const BlockExtent3D& copySize,
++                               uint64_t baseOffset,
++                               BlockCount blocksPerRow,
++                               BlockCount rowsPerImage,
++                               const TypedTexelBlockInfo& blockInfo) {
++    BufferCopy bufferCopy;
++    bufferCopy.offset = baseOffset;
++    bufferCopy.blocksPerRow = blocksPerRow;
++    bufferCopy.rowsPerImage = rowsPerImage;
++
++    TextureCopy textureCopy;
++    textureCopy.origin = blockInfo.ToTexel(baseOrigin);
++
++    std::vector<RecordedSubCopy> subCopies;
++    MaybeError result = ForEachSplitBufferTextureCopyForOversizedRow(
++        bufferCopy, textureCopy, copySize, blockInfo,
++        [&](const BufferCopy& subBuffer, const TextureCopy& subTexture,
++            const BlockExtent3D& subSize) -> MaybeError {
++            subCopies.push_back({subBuffer.offset, subTexture.origin, subSize});
++            return {};
++        });
++    EXPECT_FALSE(result.IsError());
++    EXPECT_FALSE(subCopies.empty());
++
++    const uint64_t totalWidth = static_cast<uint64_t>(copySize.width);
++    const uint64_t totalHeight = static_cast<uint64_t>(copySize.height);
++    const uint64_t totalDepth = static_cast<uint64_t>(copySize.depthOrArrayLayers);
++
++    struct SliceRowEnd {
++        uint64_t y;
++        uint64_t z;
++    };
++    std::optional<SliceRowEnd> prevEnd;
++    uint64_t totalCoveredSliceRows = 0;
++
++    for (const RecordedSubCopy& sub : subCopies) {
++        const BlockOrigin3D subOrigin = blockInfo.ToBlock(sub.origin);
++        EXPECT_EQ(subOrigin.x, baseOrigin.x);
++        EXPECT_GE(subOrigin.y, baseOrigin.y);
++        EXPECT_GE(subOrigin.z, baseOrigin.z);
++
++        const uint64_t dy = static_cast<uint64_t>(subOrigin.y - baseOrigin.y);
++        const uint64_t dz = static_cast<uint64_t>(subOrigin.z - baseOrigin.z);
++        const uint64_t w = static_cast<uint64_t>(sub.copySize.width);
++        const uint64_t h = static_cast<uint64_t>(sub.copySize.height);
++        const uint64_t d = static_cast<uint64_t>(sub.copySize.depthOrArrayLayers);
++        EXPECT_EQ(w, totalWidth);
++        EXPECT_LE(dy + h, totalHeight);
++        EXPECT_LE(dz + d, totalDepth);
++
++        const uint64_t expectedOffset =
++            baseOffset + blockInfo.ToBytes(BlockCount{dz} * rowsPerImage * blocksPerRow +
++                                           BlockCount{dy} * blocksPerRow);
++        EXPECT_EQ(sub.offset, expectedOffset);
++
++        // Strictly monotone (z, y) ordering guarantees sub-copies are mutually non-overlapping.
++        if (prevEnd.has_value()) {
++            const bool strictlyAfter =
++                prevEnd->z <= dz || (prevEnd->z == dz + d && prevEnd->y <= dy);
++            EXPECT_TRUE(strictlyAfter);
++        }
++        prevEnd = {dy + h, dz + d};
++        totalCoveredSliceRows += h * d;
++    }
++
++    EXPECT_EQ(totalCoveredSliceRows, totalHeight * totalDepth);
++    return subCopies.size();
++}
++
++// A compact 16384-wide RGBA32Float copy (256 KiB/row, 16384 texels/row) hits both inclusive limits
++// simultaneously and emits a single copy without splitting.
++TEST(BufferTextureCopyOversizedRowTests, SplitNoSplitAtExactLimits) {
++    constexpr TypedTexelBlockInfo kRGBA32{16, TexelCount{1u}, TexelCount{1u}};
++    constexpr BlockCount kWidth{16384u};
++    constexpr BlockCount kHeight{2u};
++    constexpr BlockExtent3D kCopySize{kWidth, kHeight, BlockCount{1u}};
++    EXPECT_EQ(SplitAndCheckCoverage(BlockOrigin3D{}, kCopySize, /*baseOffset=*/0u, kWidth, kHeight,
++                                    kRGBA32),
++              1u);
++}
++
++// Multi-slice copies where only bytesPerImage (>= kMaxBytesPerImage == 256 MiB) is oversized split
++// into one whole-slice sub-copy per slice (including depth/stencil-sized 16384x8192 slices).
++TEST(BufferTextureCopyOversizedRowTests, SplitOversizedBytesPerImageBySlice) {
++    constexpr TypedTexelBlockInfo kRGBA8{4, TexelCount{1u}, TexelCount{1u}};
++    constexpr TypedTexelBlockInfo kDepth16{2, TexelCount{1u}, TexelCount{1u}};
++    // 8192x8192 RGBA8 == 256 MiB per slice.
++    EXPECT_EQ(
++        SplitAndCheckCoverage(BlockOrigin3D{},
++                              BlockExtent3D{BlockCount{8192u}, BlockCount{8192u}, BlockCount{2u}},
++                              /*baseOffset=*/0u, BlockCount{8192u}, BlockCount{8192u}, kRGBA8),
++        2u);
++    // 16384x8192 Depth16Unorm == 256 MiB per slice, within per-row limits.
++    EXPECT_EQ(
++        SplitAndCheckCoverage(BlockOrigin3D{},
++                              BlockExtent3D{BlockCount{16384u}, BlockCount{8192u}, BlockCount{2u}},
++                              /*baseOffset=*/0u, BlockCount{16384u}, BlockCount{8192u}, kDepth16),
++        2u);
++}
++
++// Padded 16384-wide RGBA8 rows (> kMaxTexelsPerRow) split into one full-width sub-copy per row.
++TEST(BufferTextureCopyOversizedRowTests, SplitOversizedPaddedRowByRow) {
++    constexpr TypedTexelBlockInfo kRGBA8{4, TexelCount{1u}, TexelCount{1u}};
++    constexpr BlockCount kWidth{16384u};
++    constexpr BlockCount kHeight{2u};
++    constexpr BlockCount kBlocksPerRow{16384u + 64u};  // +256 bytes padding
++    EXPECT_EQ(SplitAndCheckCoverage(BlockOrigin3D{}, BlockExtent3D{kWidth, kHeight, BlockCount{1u}},
++                                    /*baseOffset=*/0u, kBlocksPerRow, kHeight, kRGBA8),
++              static_cast<uint64_t>(kHeight));
++}
++
++// Directly test `ForEachSplitBufferTextureCopyForOversizedRow` with non-power-of-two compressed
++// block widths (ASTC 12x12) and non-zero buffer offset and texture origin.
++TEST(BufferTextureCopyOversizedRowTests, SplitCompressedBlocksAndNonZeroOrigin) {
++    constexpr TypedTexelBlockInfo kASTC12x12{16, TexelCount{12u}, TexelCount{12u}};
++    // 1408 blocks/row = 22528 bytes (256-byte aligned) = 16896 > 16384 texels, so the copy splits
++    // into one full-width unpadded sub-copy per row.
++    constexpr BlockCount kWidthBlocks{16u};
++    constexpr BlockCount kHeightBlocks{2u};
++    constexpr BlockCount kLayers{2u};
++    constexpr uint64_t kBaseOffset = 64;
++    constexpr BlockCount kBlocksPerRow{1408u};
++    constexpr BlockCount kRowsPerImage{3u};
++    constexpr BlockOrigin3D kBaseOrigin{BlockCount{2u}, BlockCount{3u}, BlockCount{1u}};
++
++    EXPECT_EQ(
++        SplitAndCheckCoverage(kBaseOrigin, BlockExtent3D{kWidthBlocks, kHeightBlocks, kLayers},
++                              kBaseOffset, kBlocksPerRow, kRowsPerImage, kASTC12x12),
++        static_cast<uint64_t>(kHeightBlocks * kLayers));
++}
++
++}  // anonymous namespace
++}  // namespace dawn::native
+diff --git a/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp b/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp
+index e37b02d421e0e28a824704ef7766199f8c2c9c35..53a128bff19a94d0735dcf4505ab6cb17178370a 100644
+--- a/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp
++++ b/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp
+@@ -29,7 +29,6 @@
+ #include <vector>
+ 
+ #include "src/dawn/common/Enumerator.h"
+-#include "src/dawn/native/BufferTextureCopyOversizedRow.h"
+ #include "src/dawn/native/CommandBuffer.h"
+ #include "src/dawn/native/Commands.h"
+ #include "src/dawn/native/ComputePassEncoder.h"
+@@ -474,95 +473,5 @@ TEST_F(CommandBufferEncodingTests, OversizedBytesPerRowSplitsCopyCommands) {
+     EXPECT_FALSE(commands->NextCommandId(&commandId));
+ }
+ 
+-// Directly test `NeedsBufferTextureCopySplitForOversizedRow` thresholds without command mocking.
+-TEST(BufferTextureCopyOversizedRowTests, NeedsSplit) {
+-    constexpr TypedTexelBlockInfo kBlock32B{32, TexelCount{1u}, TexelCount{1u}};
+-    constexpr TypedTexelBlockInfo kRGBA32{16, TexelCount{1u}, TexelCount{1u}};
+-    constexpr TypedTexelBlockInfo kRGBA8{4, TexelCount{1u}, TexelCount{1u}};
+-    constexpr TypedTexelBlockInfo kR8{1, TexelCount{1u}, TexelCount{1u}};
+-    constexpr BlockExtent3D kSingleSlice{BlockCount{2u}, BlockCount{2u}, BlockCount{1u}};
+-    constexpr BlockExtent3D kMultiSlice{BlockCount{2u}, BlockCount{2u}, BlockCount{2u}};
+-
+-    auto MakeCopy = [](uint32_t blocksPerRow, uint32_t rowsPerImage) {
+-        BufferCopy copy;
+-        copy.blocksPerRow = BlockCount{blocksPerRow};
+-        copy.rowsPerImage = BlockCount{rowsPerImage};
+-        return copy;
+-    };
+-
+-    // bytesPerRow threshold (> 256 KiB == 16384 RGBA32 blocks, or 8192 32-byte blocks where
+-    // texelsPerRow == 8192 <= 16384).
+-    EXPECT_FALSE(
+-        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16384, 2), kSingleSlice, kRGBA32));
+-    EXPECT_TRUE(
+-        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16385, 2), kSingleSlice, kRGBA32));
+-    EXPECT_FALSE(
+-        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(8192, 2), kSingleSlice, kBlock32B));
+-    EXPECT_TRUE(
+-        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(8193, 2), kSingleSlice, kBlock32B));
+-
+-    // texelsPerRow threshold (> 16384 R8 blocks, even though bytesPerRow == 16 KiB <= 256 KiB).
+-    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16384, 2), kSingleSlice, kR8));
+-    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16385, 2), kSingleSlice, kR8));
+-
+-    // bytesPerImage threshold (256 MiB == 64 RGBA8 blocks/row * 2^20 rows/image) applies only to
+-    // multi-slice copies, and handles max `uint32_t` layout strides without `uint64_t` overflow.
+-    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(64, 0x0010'0000), kSingleSlice,
+-                                                            kRGBA8));
+-    EXPECT_FALSE(
+-        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(64, 0x000F'FFFF), kMultiSlice, kRGBA8));
+-    EXPECT_TRUE(
+-        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(64, 0x0010'0000), kMultiSlice, kRGBA8));
+-    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(0xFFFF'FFFFu / 4, 0xFFFF'FFFFu),
+-                                                           kMultiSlice, kRGBA8));
+-}
+-
+-// Directly test the `TexelCopyBufferLayout` overload of
+-// `NeedsBufferTextureCopySplitForOversizedRow`, including non-block-aligned `bytesPerRow`.
+-TEST(BufferTextureCopyOversizedRowTests, NeedsSplitLayout) {
+-    constexpr TypedTexelBlockInfo kBlock32B{32, TexelCount{1u}, TexelCount{1u}};
+-    constexpr TypedTexelBlockInfo kRGBA32{16, TexelCount{1u}, TexelCount{1u}};
+-    constexpr TypedTexelBlockInfo kRGBA8{4, TexelCount{1u}, TexelCount{1u}};
+-    constexpr TypedTexelBlockInfo kR8{1, TexelCount{1u}, TexelCount{1u}};
+-    constexpr BlockExtent3D kSingleSlice{BlockCount{2u}, BlockCount{2u}, BlockCount{1u}};
+-    constexpr BlockExtent3D kMultiSlice{BlockCount{2u}, BlockCount{2u}, BlockCount{2u}};
+-
+-    auto MakeLayout = [](uint32_t bytesPerRow, uint32_t rowsPerImage) {
+-        TexelCopyBufferLayout layout = {};
+-        layout.bytesPerRow = bytesPerRow;
+-        layout.rowsPerImage = rowsPerImage;
+-        return layout;
+-    };
+-
+-    // bytesPerRow (> 256 KiB == 1u << 18) and texelsPerRow (> 16384, including non-block-aligned
+-    // `16384 * 4 + 1` which rounds up to 16385 RGBA8 blocks).
+-    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(1u << 18, 2), kSingleSlice,
+-                                                            kBlock32B));
+-    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout((1u << 18) + 1, 2),
+-                                                           kSingleSlice, kBlock32B));
+-    EXPECT_FALSE(
+-        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(1u << 18, 2), kSingleSlice, kRGBA32));
+-    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout((1u << 18) + 1, 2),
+-                                                           kSingleSlice, kRGBA32));
+-    EXPECT_FALSE(
+-        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16384, 2), kSingleSlice, kR8));
+-    EXPECT_TRUE(
+-        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16385, 2), kSingleSlice, kR8));
+-    EXPECT_FALSE(
+-        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16384 * 4, 2), kSingleSlice, kRGBA8));
+-    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16384 * 4 + 1, 2),
+-                                                           kSingleSlice, kRGBA8));
+-
+-    // Multi-slice bytesPerImage threshold (256 MiB == 256 * 2^20) and max `uint32_t` strides.
+-    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(256, 0x0010'0000),
+-                                                            kSingleSlice, kRGBA8));
+-    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(256, 0x000F'FFFF),
+-                                                            kMultiSlice, kRGBA8));
+-    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(256, 0x0010'0000),
+-                                                           kMultiSlice, kRGBA8));
+-    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(0xFFFF'FFFFu, 0xFFFF'FFFFu),
+-                                                           kMultiSlice, kRGBA8));
+-}
+-
+ }  // anonymous namespace
+ }  // namespace dawn::native
+diff --git a/src/dawn/tests/unittests/native/LimitsTests.cpp b/src/dawn/tests/unittests/native/LimitsTests.cpp
+index 8287eff22d9223bb214f08bc18b5cf0197531d60..64982bdf1f40bed5ed0551f3ebfe6eb273c17fe3 100644
+--- a/src/dawn/tests/unittests/native/LimitsTests.cpp
++++ b/src/dawn/tests/unittests/native/LimitsTests.cpp
+@@ -379,6 +379,8 @@ TEST(Limits, NormalizeLimits) {
+     // Test specific limit values are clamped to internal Dawn constants.
+     {
+         CombinedLimits limits = defaults;
++        limits.v1.maxTextureDimension1D = kMaxTextureDimension1D + 1;
++        limits.v1.maxTextureDimension2D = kMaxTextureDimension2D + 1;
+         limits.v1.maxVertexBufferArrayStride = kMaxVertexBufferArrayStride + 1;
+         limits.v1.maxColorAttachments = uint32_t{kMaxColorAttachments} + 1;
+         limits.v1.maxBindGroups = kMaxBindGroups + 1;
+@@ -394,6 +396,8 @@ TEST(Limits, NormalizeLimits) {
+ 
+         NormalizeLimits(&limits);
+ 
++        EXPECT_EQ(limits.v1.maxTextureDimension1D, kMaxTextureDimension1D);
++        EXPECT_EQ(limits.v1.maxTextureDimension2D, kMaxTextureDimension2D);
+         EXPECT_EQ(limits.v1.maxVertexBufferArrayStride, kMaxVertexBufferArrayStride);
+         EXPECT_EQ(limits.v1.maxColorAttachments, uint32_t{kMaxColorAttachments});
+         EXPECT_EQ(limits.v1.maxBindGroups, kMaxBindGroups);

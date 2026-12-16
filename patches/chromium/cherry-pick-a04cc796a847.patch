@@ -1,0 +1,726 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kent Tamura <tkent@chromium.org>
+Date: Thu, 3 Dec 2026 08:04:48 -0800
+Subject: Abort editing commands when the frame navigates to a new Document
+
+Editing and clipboard command handlers can run synchronous script during
+fragment parsing, event dispatch, or layout updates. If an in-place
+navigation commits a new Document on the same LocalFrame during those
+steps, continuing the command can read from or mutate the newly
+committed Document instead of the originating one.
+
+Track the originating Document on Editor while executing an
+EditorCommand, abort command execution if the frame's current Document
+changes mid-command, and assert Document identity when constructing
+EditCommand and ReplaceSelectionCommand.
+
+Fixed: 589891966
+Change-Id: Ie51322e3cdf880c6558b2b2363c82a49468bf204
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8888286
+Commit-Queue: Koji Ishii <kojii@chromium.org>
+Auto-Submit: Kent Tamura <tkent@chromium.org>
+Reviewed-by: Koji Ishii <kojii@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1761620}
+
+Electron adaptation notes (45-x-y):
+Picked the main-branch landing
+(https://chromium-review.googlesource.com/c/chromium/src/+/8888286,
+a04cc796a847) instead of the M156 merge 8924508 listed by triage: this
+branch already carries main-CL 8803675 ('Ensure EditorCommand stays
+bound to its Document', patches/chromium/cherry-pick-d1fb473aef48.patch)
+which the M156 merge was adapted to live without, so the main CL applies
+on top of the branch's EditorCommand while the M156 merge conflicts.
+runtime_enabled_features.json5 only gained the
+EditingCommandAbortOnDocumentChange entry (context drift).
+
+diff --git a/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc b/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
+index 35c16d475b189ee777f7c0411764bacfcc698cab..29e858c8fc0d629aebf5c6bd8171ff4be4472e99 100644
+--- a/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
++++ b/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
+@@ -284,7 +284,8 @@ bool ClipboardCommands::DispatchClipboardEvent(LocalFrame& frame,
+     target->DispatchEvent(*evt);
+     no_default_processing = evt->defaultPrevented();
+   }
+-  if (no_default_processing && policy == DataTransferAccessPolicy::kWritable) {
++  if (no_default_processing && policy == DataTransferAccessPolicy::kWritable &&
++      frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
+     frame.GetSystemClipboard()->WriteDataObject(data_transfer->GetDataObject());
+     frame.GetSystemClipboard()->CommitWrite();
+   }
+@@ -300,6 +301,9 @@ bool ClipboardCommands::DispatchCopyOrCutEvent(LocalFrame& frame,
+   // TODO(editing-dev): The use of UpdateStyleAndLayout
+   // needs to be audited.  See http://crbug.com/590369 for more details.
+   frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return false;
++  }
+   if (IsInPasswordField(
+           frame.Selection().ComputeVisibleSelectionInDomTree().Start())) {
+     return true;
+@@ -366,6 +370,9 @@ static SystemClipboard::SmartReplaceOption GetSmartReplaceOption(
+ }
+ 
+ void ClipboardCommands::WriteSelectionToClipboard(LocalFrame& frame) {
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return;
++  }
+   const KURL& url = frame.GetDocument()->Url();
+   const String html = frame.Selection().SelectedHtmlForClipboard();
+   String plain_text = frame.SelectedTextForClipboard();
+@@ -391,8 +398,14 @@ bool ClipboardCommands::ExecuteCopy(LocalFrame& frame,
+                                     Event*,
+                                     EditorCommandSource source,
+                                     const String&) {
+-  if (!DispatchCopyOrCutEvent(frame, source, event_type_names::kCopy))
++  const bool should_continue =
++      DispatchCopyOrCutEvent(frame, source, event_type_names::kCopy);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return source == EditorCommandSource::kMenuOrKeyBinding;
++  }
++  if (!should_continue) {
+     return true;
++  }
+   if (!frame.GetEditor().CanCopy())
+     return true;
+ 
+@@ -403,6 +416,9 @@ bool ClipboardCommands::ExecuteCopy(LocalFrame& frame,
+   // A 'copy' event handler might have dirtied the layout so we need to update
+   // before we obtain the selection.
+   document->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return source == EditorCommandSource::kMenuOrKeyBinding;
++  }
+ 
+   if (HTMLImageElement* image_element =
+           ImageElementFromImageDocument(document)) {
+@@ -474,8 +490,14 @@ bool ClipboardCommands::ExecuteCut(LocalFrame& frame,
+     return true;
+   }
+ 
+-  if (!DispatchCopyOrCutEvent(frame, source, event_type_names::kCut))
++  const bool should_continue =
++      DispatchCopyOrCutEvent(frame, source, event_type_names::kCut);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return source == EditorCommandSource::kMenuOrKeyBinding;
++  }
++  if (!should_continue) {
+     return true;
++  }
+   if (!frame.GetEditor().CanCut())
+     return true;
+ 
+@@ -484,6 +506,9 @@ bool ClipboardCommands::ExecuteCut(LocalFrame& frame,
+   // A 'cut' event handler might have dirtied the layout so we need to update
+   // before we obtain the selection.
+   frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return source == EditorCommandSource::kMenuOrKeyBinding;
++  }
+ 
+   if (source == EditorCommandSource::kMenuOrKeyBinding &&
+       !frame.Selection().SelectionHasFocus())
+@@ -508,8 +533,12 @@ bool ClipboardCommands::ExecuteCut(LocalFrame& frame,
+             nullptr) != DispatchEventResult::kNotCanceled)
+       return true;
+     // 'beforeinput' event handler may destroy target frame.
+-    if (frame.GetDocument()->GetFrame() != frame)
++    if (frame.GetDocument()->GetFrame() != frame) {
++      return true;
++    }
++    if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
+       return true;
++    }
+ 
+     // No DOM mutation if EditContext is active.
+     if (frame.GetInputMethodController().GetActiveEditContext())
+@@ -529,6 +558,9 @@ void ClipboardCommands::PasteAsFragment(LocalFrame& frame,
+                                         bool match_style,
+                                         EditorCommandSource source,
+                                         DataTransfer* data_transfer) {
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return;
++  }
+   Element* const target = FindEventTargetForClipboardEvent(frame, source);
+   if (!target) {
+     return;
+@@ -542,6 +574,9 @@ void ClipboardCommands::PasteAsPlainTextFromClipboard(
+     LocalFrame& frame,
+     EditorCommandSource source,
+     absl::uint128 paste_sequence_number) {
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return;
++  }
+   Element* const target = FindEventTargetForClipboardEvent(frame, source);
+   if (!target)
+     return;
+@@ -566,6 +601,9 @@ ClipboardCommands::GetFragmentFromClipboard(LocalFrame& frame) {
+         frame.GetSystemClipboard()->ReadHTML(url, fragment_start, fragment_end);
+     fragment = CreateStrictlyProcessedFragmentFromMarkupWithContext(
+         *frame.GetDocument(), markup, fragment_start, fragment_end, url);
++    if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++      return std::make_pair(nullptr, false);
++    }
+   }
+   if (fragment)
+     return std::make_pair(fragment, false);
+@@ -581,6 +619,9 @@ ClipboardCommands::GetFragmentFromClipboard(LocalFrame& frame) {
+     fragment = CreateFragmentFromMarkup(*frame.GetDocument(), markup,
+                                         /* base_url */ "",
+                                         kDisallowScriptingAndPluginContent);
++    if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++      return std::make_pair(nullptr, false);
++    }
+     DCHECK(fragment);
+     return std::make_pair(fragment, false);
+   }
+@@ -594,6 +635,9 @@ ClipboardCommands::GetFragmentFromClipboard(LocalFrame& frame) {
+   // |SelectedRange| requires clean layout for visible selection
+   // normalization.
+   frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return std::make_pair(nullptr, false);
++  }
+   fragment = CreateFragmentFromText(frame.GetEditor().SelectedRange(), text);
+   return std::make_pair(fragment, true);
+ }
+@@ -636,8 +680,9 @@ void ClipboardCommands::Paste(LocalFrame& frame, EditorCommandSource source) {
+ 
+   if (!DispatchPasteEvent(frame, PasteMode::kAllMimeTypes, source))
+     return;
+-  // A 'paste' event handler may destroy target frame.
+-  if (frame.GetDocument()->GetFrame() != frame) {
++  // A 'paste' event handler may destroy or navigate target frame.
++  if (frame.GetDocument()->GetFrame() != frame ||
++      !frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
+     return;
+   }
+   if (!frame.GetEditor().CanPaste())
+@@ -648,6 +693,9 @@ void ClipboardCommands::Paste(LocalFrame& frame, EditorCommandSource source) {
+   // A 'paste' event handler might have dirtied the layout so we need to update
+   // before we obtain the selection.
+   frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return;
++  }
+ 
+   if (source == EditorCommandSource::kMenuOrKeyBinding &&
+       !frame.Selection().SelectionHasFocus())
+@@ -672,9 +720,11 @@ void ClipboardCommands::Paste(LocalFrame& frame, EditorCommandSource source) {
+         DispatchEventResult::kNotCanceled) {
+       return;
+     }
+-    // 'beforeinput' event handler may destroy target frame.
+-    if (frame.GetDocument()->GetFrame() != frame)
++    // 'beforeinput' event handler may destroy or navigate target frame.
++    if (frame.GetDocument()->GetFrame() != frame ||
++        !frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
+       return;
++    }
+ 
+     // No DOM mutation if EditContext is active.
+     if (frame.GetInputMethodController().GetActiveEditContext())
+@@ -875,7 +925,8 @@ bool ClipboardCommands::ExecutePaste(LocalFrame& frame,
+                                      EditorCommandSource source,
+                                      const String&) {
+   Paste(frame, source);
+-  return true;
++  return source == EditorCommandSource::kMenuOrKeyBinding ||
++         frame.GetEditor().IsExecutingCommandDocumentCurrent();
+ }
+ 
+ bool ClipboardCommands::ExecutePasteGlobalSelection(LocalFrame& frame,
+@@ -908,8 +959,9 @@ bool ClipboardCommands::ExecutePasteAndMatchStyle(LocalFrame& frame,
+ 
+   if (!DispatchPasteEvent(frame, PasteMode::kPlainTextOnly, source))
+     return false;
+-  // A 'paste' event handler may destroy target frame.
+-  if (frame.GetDocument()->GetFrame() != frame) {
++  // A 'paste' event handler may destroy or navigate target frame.
++  if (frame.GetDocument()->GetFrame() != frame ||
++      !frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
+     return false;
+   }
+   if (!frame.GetEditor().CanPaste())
+@@ -920,6 +972,9 @@ bool ClipboardCommands::ExecutePasteAndMatchStyle(LocalFrame& frame,
+   // A 'paste' event handler might have dirtied the layout so we need to update
+   // before we obtain the selection.
+   frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return false;
++  }
+ 
+   if (source == EditorCommandSource::kMenuOrKeyBinding) {
+     if (!frame.Selection().SelectionHasFocus())
+@@ -935,8 +990,12 @@ bool ClipboardCommands::ExecutePasteAndMatchStyle(LocalFrame& frame,
+       return true;
+     }
+     // 'beforeinput' event handler may destroy target frame.
+-    if (frame.GetDocument()->GetFrame() != frame)
++    if (frame.GetDocument()->GetFrame() != frame) {
+       return true;
++    }
++    if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++      return true;
++    }
+ 
+     // No DOM mutation if EditContext is active.
+     if (frame.GetInputMethodController().GetActiveEditContext())
+diff --git a/third_party/blink/renderer/core/editing/commands/composite_edit_command.cc b/third_party/blink/renderer/core/editing/commands/composite_edit_command.cc
+index c6563a749ed68ba59c252af6b25f9b48d736d153..8c4b7087b6d2d279b5e7ab0f9f06e456847ad84a 100644
+--- a/third_party/blink/renderer/core/editing/commands/composite_edit_command.cc
++++ b/third_party/blink/renderer/core/editing/commands/composite_edit_command.cc
+@@ -186,7 +186,14 @@ bool CompositeEditCommand::Apply() {
+   GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
+ 
+   LocalFrame* frame = GetDocument().GetFrame();
+-  DCHECK(frame);
++  if (RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled()) {
++    if (!frame || frame->GetDocument() != &GetDocument() ||
++        !frame->GetEditor().IsExecutingCommandDocumentCurrent(GetDocument())) {
++      return false;
++    }
++  } else {
++    DCHECK(frame);
++  }
+   // directional is stored at the top level command, so that before and after
+   // executing command same directional will be there.
+   SetSelectionIsDirectional(frame->Selection().IsDirectional());
+diff --git a/third_party/blink/renderer/core/editing/commands/edit_command.cc b/third_party/blink/renderer/core/editing/commands/edit_command.cc
+index decc9f2c8c9fe50f4f0ce6c69078c6ef3976d3c5..224bab02bf88363ce239ef7db1b0628ea1b6d80f 100644
+--- a/third_party/blink/renderer/core/editing/commands/edit_command.cc
++++ b/third_party/blink/renderer/core/editing/commands/edit_command.cc
+@@ -28,6 +28,7 @@
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/node_traversal.h"
+ #include "third_party/blink/renderer/core/editing/commands/composite_edit_command.h"
++#include "third_party/blink/renderer/core/editing/editor.h"
+ #include "third_party/blink/renderer/core/editing/frame_selection.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/layout/inline/offset_mapping.h"
+@@ -39,6 +40,9 @@ EditCommand::EditCommand(Document& document)
+     : document_(&document), parent_(nullptr) {
+   DCHECK(document_);
+   DCHECK(document_->GetFrame());
++  if (LocalFrame* frame = document_->GetFrame()) {
++    frame->GetEditor().VerifyExecutingCommandDocument(*document_);
++  }
+ }
+ 
+ EditCommand::~EditCommand() = default;
+diff --git a/third_party/blink/renderer/core/editing/commands/editing_command_test.cc b/third_party/blink/renderer/core/editing/commands/editing_command_test.cc
+index bbe018e9d0521a304e9286b0c30dfb9ba9c0c5b0..c9eaf1e4c80816a1ac8496b2ae65162e5f1dd8ee 100644
+--- a/third_party/blink/renderer/core/editing/commands/editing_command_test.cc
++++ b/third_party/blink/renderer/core/editing/commands/editing_command_test.cc
+@@ -6,9 +6,12 @@
+ 
+ #include "base/functional/callback.h"
+ #include "base/test/bind.h"
++#include "base/test/gtest_util.h"
+ #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
+ #include "third_party/blink/public/platform/web_policy_container.h"
+ #include "third_party/blink/public/web/web_navigation_params.h"
++#include "third_party/blink/renderer/core/clipboard/system_clipboard.h"
++#include "third_party/blink/renderer/core/dom/document_fragment.h"
+ #include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
+ #include "third_party/blink/renderer/core/dom/focus_params.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
+@@ -16,6 +19,7 @@
+ #include "third_party/blink/renderer/core/editing/commands/editing_command_type.h"
+ #include "third_party/blink/renderer/core/editing/commands/editor_command.h"
+ #include "third_party/blink/renderer/core/editing/commands/editor_command_names.h"
++#include "third_party/blink/renderer/core/editing/commands/replace_selection_command.h"
+ #include "third_party/blink/renderer/core/editing/editor.h"
+ #include "third_party/blink/renderer/core/editing/frame_selection.h"
+ #include "third_party/blink/renderer/core/editing/selection_template.h"
+@@ -35,6 +39,7 @@
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/loader/static_data_navigation_body_loader.h"
++#include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+ 
+ namespace blink {
+@@ -530,4 +535,101 @@ TEST_F(EditingCommandTest, ExecuteNoOpWhenBeforeInputNavigatesToNewDocument) {
+   EXPECT_EQ("next", GetDocument().body()->GetInnerHTMLString());
+ }
+ 
++TEST_F(EditingCommandTest,
++       ReplaceSelectionCommandCrashesOnCrossDocumentFragment) {
++  NavigateTo(KURL("https://example.com/"));
++  Document* other_doc =
++      Document::CreateForTest(*GetDocument().GetExecutionContext());
++  DocumentFragment* foreign_fragment = DocumentFragment::Create(*other_doc);
++  EXPECT_CHECK_DEATH(MakeGarbageCollected<ReplaceSelectionCommand>(
++      GetDocument(), foreign_fragment, ReplaceSelectionCommand::kPreventNesting,
++      EditCommand::PasswordEchoBehavior::kDoNotEcho));
++}
++
++TEST_F(EditingCommandTest,
++       EditCommandCrashesOnExecutingCommandDocumentMismatch) {
++  NavigateTo(KURL("https://example.com/"));
++  Document* initial_doc = &GetDocument();
++  Editor::ScopedExecutingCommandDocument executing_document(
++      GetFrame().GetEditor(), initial_doc);
++  CommitHtmlNavigation(GetFrame(),
++                       KURL("https://other.example.com/victim.html"),
++                       "<body contenteditable>victim</body>");
++  ASSERT_NE(initial_doc, &GetDocument());
++  EXPECT_CHECK_DEATH(MakeGarbageCollected<ReplaceSelectionCommand>(
++      GetDocument(), DocumentFragment::Create(GetDocument()),
++      ReplaceSelectionCommand::kPreventNesting,
++      EditCommand::PasswordEchoBehavior::kDoNotEcho));
++}
++
++TEST_F(EditingCommandTest,
++       InsertHtmlNoOpWhenFrameNavigatesDuringFragmentParsing) {
++  NavigateTo(KURL("https://example.com/"));
++  GetDocument().GetSettings()->SetScriptEnabled(true);
++  GetDocument().setDesignMode("on");
++  Selection().SetSelection(SetSelectionTextToBody("<div>^initial|</div>"),
++                           SetSelectionOptions());
++  Document& initial_doc = GetDocument();
++  GetDocument().addEventListener(
++      AtomicString("trigger-nav"),
++      MakeGarbageCollected<CallbackEventListener>(
++          base::BindLambdaForTesting([&]() {
++            CommitHtmlNavigation(GetFrame(),
++                                 KURL("https://other.example.com/victim.html"),
++                                 "<body contenteditable>victim</body>");
++            Document* next_doc = GetFrame().GetDocument();
++            next_doc->body()->Focus();
++            GetFrame().Selection().SetSelection(
++                SelectionInDomTree::Builder()
++                    .SelectAllChildren(*next_doc->body())
++                    .Build(),
++                SetSelectionOptions());
++          })));
++
++  EXPECT_FALSE(GetDocument().execCommand(
++      "insertHTML", false,
++      "<b id='injected'>injected</b><svg><svg onload=\"document.dispatchEvent("
++      "new Event('trigger-nav'))\"></svg></svg>",
++      ASSERT_NO_EXCEPTION));
++  ASSERT_NE(&initial_doc, &GetDocument());
++  EXPECT_EQ(KURL("https://other.example.com/victim.html"), GetDocument().Url());
++  EXPECT_EQ(nullptr, GetDocument().getElementById(AtomicString("injected")));
++  EXPECT_EQ("victim", GetDocument().body()->GetInnerHTMLString());
++}
++
++TEST_F(EditingCommandTest, CopyNoOpWhenFrameNavigatesDuringCopyEvent) {
++  NavigateTo(KURL("https://example.com/"));
++  GetFrame().GetSystemClipboard()->WritePlainText("sentinel");
++  GetFrame().GetSystemClipboard()->CommitWrite();
++  test::RunPendingTasks();
++  Selection().SetSelection(
++      SetSelectionTextToBody("<div id='ed' contenteditable>^initial|</div>"),
++      SetSelectionOptions());
++  Element* div = GetElementById("ed");
++  div->Focus();
++  Document& initial_doc = GetDocument();
++  div->addEventListener(event_type_names::kCopy,
++                        MakeGarbageCollected<CallbackEventListener>(
++                            base::BindLambdaForTesting([&]() {
++                              CommitHtmlNavigation(
++                                  GetFrame(),
++                                  KURL("https://other.example.com/victim.html"),
++                                  "<body>secret</body>");
++                              Document* next_doc = GetFrame().GetDocument();
++                              GetFrame().Selection().SetSelection(
++                                  SelectionInDomTree::Builder()
++                                      .SelectAllChildren(*next_doc->body())
++                                      .Build(),
++                                  SetSelectionOptions());
++                            })));
++
++  EXPECT_TRUE(GetFrame().GetEditor().ExecuteCommand("Copy"));
++  test::RunPendingTasks();
++  ASSERT_NE(&initial_doc, &GetDocument());
++  EXPECT_EQ("sentinel", GetFrame().GetSystemClipboard()->ReadPlainText());
++  GetFrame().GetSystemClipboard()->WritePlainText(String(""));
++  GetFrame().GetSystemClipboard()->CommitWrite();
++  test::RunPendingTasks();
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/editing/commands/editor_command.cc b/third_party/blink/renderer/core/editing/commands/editor_command.cc
+index 614a875afb030425215e48cbd74cd1c85250c4e3..ce12d56539538d4c5b93fc20b4d58fc982c17712 100644
+--- a/third_party/blink/renderer/core/editing/commands/editor_command.cc
++++ b/third_party/blink/renderer/core/editing/commands/editor_command.cc
+@@ -1006,6 +1006,9 @@ static bool ExecuteTranspose(LocalFrame& frame,
+   // TODO(editing-dev): The use of UpdateStyleAndLayout
+   // needs to be audited.  See http://crbug.com/590369 for more details.
+   document->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return false;
++  }
+ 
+   // 'beforeinput' event handler may change selection, we need to re-calculate
+   // range.
+@@ -1074,14 +1077,18 @@ static bool ExecuteYank(LocalFrame& frame,
+     return true;
+   }
+ 
+-  // 'beforeinput' event handler may destroy document.
+-  if (frame.GetDocument()->GetFrame() != &frame) {
++  // 'beforeinput' event handler may destroy or navigate document.
++  if (frame.GetDocument()->GetFrame() != &frame ||
++      !frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
+     return false;
+   }
+ 
+   // TODO(editing-dev): The use of UpdateStyleAndLayout
+   // needs to be audited. see http://crbug.com/590369 for more details.
+   frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return false;
++  }
+ 
+   frame.GetEditor().InsertTextWithoutSendingTextEvent(
+       yank_string, false, nullptr, InputEvent::InputType::kInsertFromYank);
+@@ -1101,14 +1108,18 @@ static bool ExecuteYankAndSelect(LocalFrame& frame,
+     return true;
+   }
+ 
+-  // 'beforeinput' event handler may destroy document.
+-  if (frame.GetDocument()->GetFrame() != &frame) {
++  // 'beforeinput' event handler may destroy or navigate document.
++  if (frame.GetDocument()->GetFrame() != &frame ||
++      !frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
+     return false;
+   }
+ 
+   // TODO(editing-dev): The use of UpdateStyleAndLayout
+   // needs to be audited. see http://crbug.com/590369 for more details.
+   frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return false;
++  }
+ 
+   frame.GetEditor().InsertTextWithoutSendingTextEvent(
+       frame.GetEditor().GetKillRing().Yank(), true, nullptr,
+@@ -2213,6 +2224,8 @@ bool EditorCommand::Execute(const String& parameter,
+   if (!IsCurrentDocument()) {
+     return false;
+   }
++  Editor::ScopedExecutingCommandDocument executing_document(frame_->GetEditor(),
++                                                            document_);
+   return command_->execute(*frame_, triggering_event, source_, parameter);
+ }
+ 
+@@ -2245,6 +2258,8 @@ bool EditorCommand::IsEnabled(Event* triggering_event) const {
+   if (!IsSupported() || !IsCurrentDocument()) {
+     return false;
+   }
++  Editor::ScopedExecutingCommandDocument executing_document(frame_->GetEditor(),
++                                                            document_);
+   return command_->is_enabled(*frame_, triggering_event, source_) &&
+          IsCurrentDocument();
+ }
+diff --git a/third_party/blink/renderer/core/editing/commands/insert_commands.cc b/third_party/blink/renderer/core/editing/commands/insert_commands.cc
+index 395cfe6dc7ded64779ddd28603e599650013e82b..2b6a7839517a5a037047ade53fb9bf6e454d2b03 100644
+--- a/third_party/blink/renderer/core/editing/commands/insert_commands.cc
++++ b/third_party/blink/renderer/core/editing/commands/insert_commands.cc
+@@ -112,6 +112,9 @@ bool InsertCommands::ExecuteInsertHtml(LocalFrame& frame,
+   DCHECK(frame.GetDocument());
+   DocumentFragment* fragment =
+       CreateFragmentFromMarkup(*frame.GetDocument(), value, "");
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return false;
++  }
+   if (const auto* text_control = EnclosingTextControl(
+           frame.Selection().RootEditableElementOrDocumentElement())) {
+     if (IsA<HTMLInputElement>(text_control)) {
+diff --git a/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc b/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc
+index 43704b60f16519f9f29d0f0fd6e3589a7ae0960b..7457853fda7872e3c861df50892e94d59264bd0c 100644
+--- a/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc
++++ b/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc
+@@ -182,6 +182,10 @@ ReplacementFragment::ReplacementFragment(Document* document,
+     : document_(document), fragment_(fragment) {
+   if (!document_)
+     return;
++  if (RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled() &&
++      fragment_) {
++    CHECK_EQ(&fragment_->GetDocument(), document_);
++  }
+   if (!fragment_ || !fragment_->HasChildren())
+     return;
+ 
+@@ -538,7 +542,12 @@ ReplaceSelectionCommand::ReplaceSelectionCommand(
+       moving_paragraph_(options & kMovingParagraph),
+       password_echo_behavior_(password_echo_behavior),
+       input_type_(input_type),
+-      sanitize_fragment_(options & kSanitizeFragment) {}
++      sanitize_fragment_(options & kSanitizeFragment) {
++  if (RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled() &&
++      fragment) {
++    CHECK_EQ(&fragment->GetDocument(), &document);
++  }
++}
+ 
+ String ReplaceSelectionCommand::TextDataForInputEvent() const {
+   // As per spec https://www.w3.org/TR/input-events-1/#overview
+diff --git a/third_party/blink/renderer/core/editing/editor.cc b/third_party/blink/renderer/core/editing/editor.cc
+index b6526cb1fd41698a1e831a892e0152edabf917c4..60caf247aa008ab8a0a28d9362df8773fe843fee 100644
+--- a/third_party/blink/renderer/core/editing/editor.cc
++++ b/third_party/blink/renderer/core/editing/editor.cc
+@@ -156,9 +156,17 @@ bool Editor::HandleTextEvent(TextEvent* event) {
+   // TODO(editing-dev): The use of UpdateStyleAndLayout
+   // needs to be audited.  See http://crbug.com/590369 for more details.
+   frame_->GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!IsExecutingCommandDocumentCurrent()) {
++    return false;
++  }
+ 
+   if (event->IsPaste()) {
+     if (event->PastingFragment()) {
++      if (RuntimeEnabledFeatures::
++              EditingCommandAbortOnDocumentChangeEnabled() &&
++          &event->PastingFragment()->GetDocument() != frame_->GetDocument()) {
++        return false;
++      }
+       ReplaceSelectionWithFragment(
+           event->PastingFragment(), false, event->ShouldSmartReplace(),
+           event->ShouldMatchStyle(), InputEvent::InputType::kInsertFromPaste,
+@@ -981,8 +989,46 @@ void Editor::ElementRemoved(Element* element) {
+   }
+ }
+ 
++bool Editor::IsExecutingCommandDocumentCurrent() const {
++  if (!RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled()) {
++    return true;
++  }
++  return !executing_command_document_ ||
++         (executing_command_document_.Get() == frame_->GetDocument() &&
++          executing_command_document_->GetFrame() == frame_.Get());
++}
++
++bool Editor::IsExecutingCommandDocumentCurrent(const Document& document) const {
++  if (!RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled()) {
++    return true;
++  }
++  return IsExecutingCommandDocumentCurrent() &&
++         (!executing_command_document_ ||
++          executing_command_document_.Get() == &document);
++}
++
++void Editor::VerifyExecutingCommandDocument() const {
++  if (!RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled()) {
++    return;
++  }
++  if (executing_command_document_) {
++    CHECK_EQ(executing_command_document_.Get(), frame_->GetDocument());
++  }
++}
++
++void Editor::VerifyExecutingCommandDocument(const Document& document) const {
++  if (!RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled()) {
++    return;
++  }
++  if (executing_command_document_) {
++    CHECK_EQ(executing_command_document_.Get(), &document);
++    CHECK_EQ(executing_command_document_.Get(), frame_->GetDocument());
++  }
++}
++
+ void Editor::Trace(Visitor* visitor) const {
+   visitor->Trace(frame_);
++  visitor->Trace(executing_command_document_);
+   visitor->Trace(last_edit_command_);
+   visitor->Trace(undo_stack_);
+   visitor->Trace(mark_);
+diff --git a/third_party/blink/renderer/core/editing/editor.h b/third_party/blink/renderer/core/editing/editor.h
+index 1f176e96ff08f2d8bedcfb4bfe3cb99f294b3287..811bbac5d620d45412c643b23409c1e2d550c9e4 100644
+--- a/third_party/blink/renderer/core/editing/editor.h
++++ b/third_party/blink/renderer/core/editing/editor.h
+@@ -40,11 +40,13 @@
+ #include "third_party/blink/renderer/core/loader/resource/image_resource_observer.h"
+ #include "third_party/blink/renderer/core/scroll/scroll_alignment.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+ 
+ namespace blink {
+ 
+ class CompositeEditCommand;
+ class DataTransfer;
++class Document;
+ class DragData;
+ class EditingBehavior;
+ class EditorCommand;
+@@ -69,6 +71,31 @@ enum class EditorCommandSource { kMenuOrKeyBinding, kDom };
+ 
+ class CORE_EXPORT Editor final : public GarbageCollected<Editor> {
+  public:
++  // Tracks the originating Document for the currently executing EditorCommand
++  // so that downstream editing and clipboard operations can verify the frame
++  // has not navigated to a different Document mid-command.
++  class ScopedExecutingCommandDocument {
++    STACK_ALLOCATED();
++
++   public:
++    ScopedExecutingCommandDocument(Editor& editor, const Document* document)
++        : editor_(&editor),
++          previous_document_(editor.executing_command_document_.Get()) {
++      editor_->executing_command_document_ = document;
++    }
++    ScopedExecutingCommandDocument(const ScopedExecutingCommandDocument&) =
++        delete;
++    ScopedExecutingCommandDocument& operator=(
++        const ScopedExecutingCommandDocument&) = delete;
++    ~ScopedExecutingCommandDocument() {
++      editor_->executing_command_document_ = previous_document_;
++    }
++
++   private:
++    Editor* editor_;
++    const Document* previous_document_;
++  };
++
+   explicit Editor(LocalFrame&);
+   Editor(const Editor&) = delete;
+   Editor& operator=(const Editor&) = delete;
+@@ -249,8 +276,14 @@ class CORE_EXPORT Editor final : public GarbageCollected<Editor> {
+   void AddImageResourceObserver(ImageResourceObserver*);
+   void RemoveImageResourceObserver(ImageResourceObserver*);
+ 
++  bool IsExecutingCommandDocumentCurrent() const;
++  bool IsExecutingCommandDocumentCurrent(const Document& document) const;
++  void VerifyExecutingCommandDocument() const;
++  void VerifyExecutingCommandDocument(const Document& document) const;
++
+  private:
+   Member<LocalFrame> frame_;
++  Member<const Document> executing_command_document_;
+   Member<CompositeEditCommand> last_edit_command_;
+   const Member<UndoStack> undo_stack_;
+   int prevent_reveal_selection_ = 0;
+diff --git a/third_party/blink/renderer/core/editing/editor_key_bindings.cc b/third_party/blink/renderer/core/editing/editor_key_bindings.cc
+index 7980a6f4cd100b5a580a64959db97ad4a6d3b027..6df681b2629e3ff3c1929375889a5631ffed97de 100644
+--- a/third_party/blink/renderer/core/editing/editor_key_bindings.cc
++++ b/third_party/blink/renderer/core/editing/editor_key_bindings.cc
+@@ -45,8 +45,9 @@ namespace blink {
+ 
+ bool Editor::HandleEditingKeyboardEvent(KeyboardEvent* evt) {
+   const WebKeyboardEvent* key_event = evt->KeyEvent();
+-  if (!key_event)
++  if (!key_event || !frame_->Selection().IsAvailable()) {
+     return false;
++  }
+ 
+   WritingMode writing_mode = WritingMode::kHorizontalTb;
+   const Node* node =
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 425d685c8a0418a4096b5150184ae473f91b5b4a..97cabe72c0c77a979bd86fca0111c59bca3905ed 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -2679,6 +2679,11 @@
+       name: "EditContextSelectionUpdateBeforeTextUpdateEvent",
+       status: "stable",
+     },
++    {
++      // https://crbug.com/589891966
++      name: "EditingCommandAbortOnDocumentChange",
++      status: "stable",
++    },
+     {
+       name: "EditingUseDomPositionApi",
+       status: "test",

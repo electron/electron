@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tom Sepez <tsepez@google.com>
+Date: Tue, 1 Dec 2026 10:09:45 -0800
+Subject: Check FT_Outline point and contour limits in CFX_Face::RenderGlyph()
+
+Use pdfium::CheckedNumeric in CFX_Face::CloseContours() and
+CFX_Face::RenderGlyph() so outlines exceeding 16-bit FT_Outline
+point or contour limits return nullptr instead of truncating.
+
+Expose CFX_Face::CloseContours() and add a unit test for the
+16-bit point limit.
+
+Fixed: 591529584
+Change-Id: I665da91f4f6b16c27aaf9753ce17b4b6cfa5ba56
+Reviewed-on: https://pdfium-review.googlesource.com/c/pdfium/+/165810
+Reviewed-by: Lei Zhang <thestig@chromium.org>
+Commit-Queue: Tom Sepez <tsepez@chromium.org>
+
+Electron adaptation notes (45-x-y):
+Hand-ported onto the older cfx_face.cpp of this branch: CloseContours() lives under the PDF_ENABLE_FONTATIONS block here, so the hunks were re-applied by hand. The CloseContoursForTesting() accessor and the cfx_face_unittest.cpp test were omitted because core/fxge/cfx_face_unittest.cpp does not exist on this branch (test-only).
+
+diff --git a/core/fxge/cfx_face.cpp b/core/fxge/cfx_face.cpp
+index a2895d72f7bf13d3182c607e65b848b55b850ff5..d44453400516a770ba04cef6e8084f90036396bc 100644
+--- a/core/fxge/cfx_face.cpp
++++ b/core/fxge/cfx_face.cpp
+@@ -176,14 +176,20 @@ CFX_PointF ToCFXPointF(const skrifa::Point& pt) {
+   return CFX_PointF(pt.x, pt.y);
+ }
+ 
+-void CloseContours(pdfium::span<FT_Vector> points,
++bool CloseContours(pdfium::span<const FT_Vector> points,
+                    std::vector<uint16_t>& contours) {
+-  if (!points.empty()) {
+-    uint16_t last = static_cast<uint16_t>(points.size() - 1);
+-    if (contours.empty() || contours.back() != last) {
+-      contours.push_back(last);
+-    }
++  if (points.empty()) {
++    return true;
++  }
++  pdfium::CheckedNumeric<uint16_t> last = points.size() - 1;
++  if (!last.IsValid()) {
++    return false;
+   }
++  uint16_t last_val = last.ValueOrDie();
++  if (contours.empty() || contours.back() != last_val) {
++    contours.push_back(last_val);
++  }
++  return true;
+ }
+ 
+ std::unique_ptr<CFX_Path> ConvertOutline(const skrifa::Outline& outline) {
+@@ -276,7 +282,9 @@ ConvertedFTOutline ConvertToFTOutline(const skrifa::Outline& outline,
+         if (point_idx >= outline.points.size()) {
+           break;
+         }
+-        CloseContours(result.points, result.contours);
++        if (!CloseContours(result.points, result.contours)) {
++          return {};
++        }
+         result.points.push_back(
+             ToFTVector(outline.points[point_idx++], scaled_matrix));
+         result.tags.push_back(FT_CURVE_TAG_ON);
+@@ -322,11 +330,15 @@ ConvertedFTOutline ConvertToFTOutline(const skrifa::Outline& outline,
+         break;
+       }
+       case skrifa::PathVerb::Close:
+-        CloseContours(result.points, result.contours);
++        if (!CloseContours(result.points, result.contours)) {
++          return {};
++        }
+         break;
+     }
+   }
+-  CloseContours(result.points, result.contours);
++  if (!CloseContours(result.points, result.contours)) {
++    return {};
++  }
+   return result;
+ }
+ 
+@@ -942,9 +954,16 @@ std::unique_ptr<CFX_GlyphBitmap> CFX_Face::RenderGlyph(
+       return nullptr;
+     }
+ 
++    pdfium::CheckedNumeric<unsigned short> n_points = converted.points.size();
++    pdfium::CheckedNumeric<unsigned short> n_contours =
++        converted.contours.size();
++    if (!n_points.IsValid() || !n_contours.IsValid()) {
++      return nullptr;
++    }
++
+     FT_Outline ft_outline;
+-    ft_outline.n_points = static_cast<short>(converted.points.size());
+-    ft_outline.n_contours = static_cast<short>(converted.contours.size());
++    ft_outline.n_points = n_points.ValueOrDie();
++    ft_outline.n_contours = n_contours.ValueOrDie();
+     ft_outline.points = converted.points.data();
+     ft_outline.tags = converted.tags.data();
+     ft_outline.contours = converted.contours.data();

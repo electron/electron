@@ -1,0 +1,817 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Clemens Backes <clemensb@chromium.org>
+Date: Mon, 30 Nov 2026 12:09:44 +0000
+Subject: [wasm] Fix 32-bit stack check address wraparound
+
+Secondary Wasm and worker stacks on 32-bit targets can be mapped near
+either end of the 4 GiB address space. Computing sp - frame_size without
+checking for borrow underflows when sp < frame_size, and computing
+stack_limit + frame_size on ARM wraps modulo 2^32 near the top of the
+address space, letting large Wasm frames skip the lower guard page.
+
+Add MacroAssembler::CompareRealStackLimit on ARM (predicated subs/subscs
+chunks) and IA32 (borrow check before comparing with real_jslimit, using
+lea for < 4 KiB frames) for Liftoff and Turboshaft Wasm prologues, and
+guard C++ StackLimitCheck gap subtractions against unsigned underflow.
+
+TAG=agy
+CONV=6c8d89cb-7204-477a-8203-147e4c887deb
+
+Fixed: 587037183
+Change-Id: I5d6d4da34b59289cff8a7e464fb8388b3a7bbdfa
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8833709
+Reviewed-by: Jakob Kummerow <jkummerow@chromium.org>
+Commit-Queue: Clemens Backes <clemensb@chromium.org>
+Reviewed-by: Thibaud Michaud <thibaudm@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#112904}
+
+Electron adaptation notes (45-x-y):
+Hand-ported the code-generator hunks: this branch's
+AssembleConstructFrame (arm/ia32) predates the is_js_to_wasm / size_t
+stack_space rewrite, so only the stack-limit comparison was replaced by
+the new MacroAssembler::CompareRealStackLimit() call inside the existing
+'if (stack_space < v8_flags.stack_size * KB)' block.
+test/unittests/unittests.status only gained the
+WasmStackCheckWraparoundTest skip entry (the other wasm skip entries in
+the upstream pre-image are not on this branch).
+
+diff --git a/src/codegen/arm/macro-assembler-arm.cc b/src/codegen/arm/macro-assembler-arm.cc
+index a753eb6f5ee18144fc65ab419ad0ad4d567b0f61..511e2a0678e9844b9627e6124d58b059cb458221 100644
+--- a/src/codegen/arm/macro-assembler-arm.cc
++++ b/src/codegen/arm/macro-assembler-arm.cc
+@@ -1664,6 +1664,28 @@ void MacroAssembler::LoadStackLimit(Register destination, StackLimitKind kind) {
+   ldr(destination, MemOperand(kRootRegister, offset));
+ }
+ 
++void MacroAssembler::CompareRealStackLimit(uint32_t stack_space) {
++  ASM_CODE_COMMENT(this);
++  UseScratchRegisterScope temps(this);
++  Register remaining = temps.Acquire();
++  LoadStackLimit(remaining, StackLimitKind::kRealStackLimit);
++  // Compute {sp - real_jslimit}; sets C iff {sp >= real_jslimit}.
++  sub(remaining, sp, remaining, SetCC);
++  // ARM32 immediates only encode an even-shifted 8-bit window and {ip} is our
++  // only scratch register. {Assembler::AddrMode1} splits multi-chunk immediates
++  // only when {!set_flags} (since unconditional {subs} chunks would lose
++  // earlier borrows), so emit the 0..4 chunks (0..3 for < 1 MiB frames)
++  // explicitly as predicated {subscs} instructions: any borrow clears C and
++  // skips the remaining chunks, leaving C set iff {sp >= real_jslimit} and
++  // {sp - real_jslimit >= stack_space}.
++  while (stack_space != 0) {
++    int shift = base::bits::CountTrailingZeros(stack_space) & ~1;
++    uint32_t chunk = stack_space & (0xFFu << shift);
++    sub(remaining, remaining, Operand(chunk), SetCC, cs);
++    stack_space &= ~chunk;
++  }
++}
++
+ void MacroAssembler::StackOverflowCheck(Register num_args, Register scratch,
+                                         Label* stack_overflow) {
+   ASM_CODE_COMMENT(this);
+diff --git a/src/codegen/arm/macro-assembler-arm.h b/src/codegen/arm/macro-assembler-arm.h
+index ab3048481cf20c9b477b370de45a04846157a101..fc55fa62b73bd310110f62c1f5af8fe62242808a 100644
+--- a/src/codegen/arm/macro-assembler-arm.h
++++ b/src/codegen/arm/macro-assembler-arm.h
+@@ -969,6 +969,11 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
+   // ---------------------------------------------------------------------------
+   // Stack limit utilities
+   void LoadStackLimit(Register destination, StackLimitKind kind);
++  // Checks whether at least {stack_space} bytes are available between {sp} and
++  // the real stack limit without 32-bit wraparound at either end of the address
++  // space. Leaves the carry flag set ({cs}) iff enough stack space is
++  // available.
++  void CompareRealStackLimit(uint32_t stack_space);
+   void StackOverflowCheck(Register num_args, Register scratch,
+                           Label* stack_overflow);
+ 
+diff --git a/src/codegen/ia32/macro-assembler-ia32.cc b/src/codegen/ia32/macro-assembler-ia32.cc
+index 35852941b8922c60b39efbbd64a1c0f59f285b25..ae5dc0c4a5f23269454b901c5e134e799226490e 100644
+--- a/src/codegen/ia32/macro-assembler-ia32.cc
++++ b/src/codegen/ia32/macro-assembler-ia32.cc
+@@ -1272,6 +1272,31 @@ void MacroAssembler::CompareStackLimit(Register with, StackLimitKind kind) {
+   cmp(with, StackLimitAsOperand(kind));
+ }
+ 
++void MacroAssembler::CompareRealStackLimit(uint32_t stack_space) {
++  ASM_CODE_COMMENT(this);
++  if (stack_space == 0) {
++    CompareStackLimit(esp, StackLimitKind::kRealStackLimit);
++    return;
++  }
++  push(eax);
++  if (stack_space < 4 * KB) {
++    // Page 0 is never mapped, so {esp >= 4 * KB} and {esp - stack_space}
++    // cannot underflow (e.g. compiled JS-to-Wasm wrappers).
++    lea(eax, Operand(esp, -static_cast<int32_t>(stack_space)));
++    CompareStackLimit(eax, StackLimitKind::kRealStackLimit);
++  } else {
++    Label underflow;
++    mov(eax, esp);
++    sub(eax, Immediate(static_cast<int32_t>(stack_space)));
++    // On underflow ({esp < stack_space}), {sub} leaves CF = 1; skip the
++    // compare so {pop} preserves CF = 1 ({below}).
++    j(below, &underflow, Label::kNear);
++    CompareStackLimit(eax, StackLimitKind::kRealStackLimit);
++    bind(&underflow);
++  }
++  pop(eax);
++}
++
+ void MacroAssembler::StackOverflowCheck(Register num_args, Register scratch,
+                                         Label* stack_overflow,
+                                         bool include_receiver) {
+diff --git a/src/codegen/ia32/macro-assembler-ia32.h b/src/codegen/ia32/macro-assembler-ia32.h
+index e864b884f6abb6875de2b1536bf38f02ce1e12ba..8a9185ed731aea97da13ed5db77a4f987258fc55 100644
+--- a/src/codegen/ia32/macro-assembler-ia32.h
++++ b/src/codegen/ia32/macro-assembler-ia32.h
+@@ -727,6 +727,10 @@ class V8_EXPORT_PRIVATE MacroAssembler
+   // ---------------------------------------------------------------------------
+   // Stack limit utilities
+   void CompareStackLimit(Register with, StackLimitKind kind);
++  // Checks whether at least {stack_space} bytes are available between {esp}
++  // and the real stack limit without 32-bit unsigned underflow. Leaves CF = 0
++  // ({above_equal}) iff enough stack space is available.
++  void CompareRealStackLimit(uint32_t stack_space);
+   Operand StackLimitAsOperand(StackLimitKind kind);
+ 
+   void StackOverflowCheck(Register num_args, Register scratch,
+diff --git a/src/compiler/backend/arm/code-generator-arm.cc b/src/compiler/backend/arm/code-generator-arm.cc
+index bcaaeb2b8b0aaf3c23547d132cfe7692409e6147..99f2fbef3072d8c4f9799eaa63800d45197587c3 100644
+--- a/src/compiler/backend/arm/code-generator-arm.cc
++++ b/src/compiler/backend/arm/code-generator-arm.cc
+@@ -3999,14 +3999,11 @@ void CodeGenerator::AssembleConstructFrame() {
+       Label done;
+ 
+       // If the frame is bigger than the stack, we throw the stack overflow
+-      // exception unconditionally. Thereby we can avoid the integer overflow
+-      // check in the condition code.
++      // exception unconditionally. Otherwise check that at least {stack_space}
++      // bytes remain between {sp} and the real stack limit without 32-bit
++      // wraparound at either end of the address space.
+       if (stack_space < v8_flags.stack_size * KB) {
+-        UseScratchRegisterScope temps(masm());
+-        Register stack_limit = temps.Acquire();
+-        __ LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
+-        __ add(stack_limit, stack_limit, Operand(stack_space));
+-        __ cmp(sp, stack_limit);
++        __ CompareRealStackLimit(static_cast<uint32_t>(stack_space));
+         __ b(cs, &done);
+       }
+ 
+diff --git a/src/compiler/backend/ia32/code-generator-ia32.cc b/src/compiler/backend/ia32/code-generator-ia32.cc
+index e5a113d3f1f860198809f2852ba25c5e4ec3ec6e..6ea91c8846e983ba924278fbb4733e1b0005d15c 100644
+--- a/src/compiler/backend/ia32/code-generator-ia32.cc
++++ b/src/compiler/backend/ia32/code-generator-ia32.cc
+@@ -4215,15 +4215,11 @@ void CodeGenerator::AssembleConstructFrame() {
+       Label done;
+ 
+       // If the frame is bigger than the stack, we throw the stack overflow
+-      // exception unconditionally. Thereby we can avoid the integer overflow
+-      // check in the condition code.
++      // exception unconditionally. Otherwise check that at least {stack_space}
++      // bytes remain between {esp} and the real stack limit without 32-bit
++      // underflow.
+       if (stack_space < v8_flags.stack_size * KB) {
+-        Register scratch = esi;
+-        __ push(scratch);
+-        __ mov(scratch, esp);
+-        __ sub(scratch, Immediate(stack_space));
+-        __ CompareStackLimit(scratch, StackLimitKind::kRealStackLimit);
+-        __ pop(scratch);
++        __ CompareRealStackLimit(static_cast<uint32_t>(stack_space));
+         __ j(above_equal, &done, Label::kNear);
+       }
+ 
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index c867bfc0dfba995a372e098dc0680ba537b19112..5d58f4ea3cfdfb9edfe3becbdbf774a662b9a57e 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -8253,15 +8253,26 @@ bool StackLimitCheck::HandleStackOverflowAndTerminationRequest() {
+   return false;
+ }
+ 
++namespace {
++// Guard {sp - gap} against unsigned underflow when a 32-bit stack sits below
++// {gap} (e.g. a low-placed secondary Wasm stack).
++bool StackBelowLimitWithGap(uintptr_t sp, uintptr_t gap, uintptr_t limit) {
++  return sp < gap || sp - gap < limit;
++}
++}  // namespace
++
+ bool StackLimitCheck::JsHasOverflowed(uintptr_t gap) const {
+   StackGuard* stack_guard = isolate_->stack_guard();
+ #ifdef USE_SIMULATOR
+   // The simulator uses a separate JS stack.
+   Address jssp_address = Simulator::current(isolate_)->get_sp();
+   uintptr_t jssp = static_cast<uintptr_t>(jssp_address);
+-  if (jssp - gap < stack_guard->real_jslimit()) return true;
++  if (StackBelowLimitWithGap(jssp, gap, stack_guard->real_jslimit())) {
++    return true;
++  }
+ #endif  // USE_SIMULATOR
+-  return GetCurrentStackPosition() - gap < stack_guard->real_climit();
++  return StackBelowLimitWithGap(GetCurrentStackPosition(), gap,
++                                stack_guard->real_climit());
+ }
+ 
+ #if V8_ENABLE_WEBASSEMBLY
+@@ -8287,12 +8298,14 @@ bool StackLimitCheck::WasmHasOverflowed(uintptr_t gap) const {
+     // Use it if code is executed on the central stack.
+     Address jssp_address = Simulator::current(isolate_)->get_sp();
+     uintptr_t jssp = static_cast<uintptr_t>(jssp_address);
+-    if (jssp - gap < stack_guard->real_jslimit()) return true;
++    if (StackBelowLimitWithGap(jssp, gap, stack_guard->real_jslimit())) {
++      return true;
++    }
+ #endif  // USE_SIMULATOR
+     sp = GetCurrentStackPosition();
+     limit = stack_guard->real_climit();
+   }
+-  return sp - gap < limit;
++  return StackBelowLimitWithGap(sp, gap, limit);
+ }
+ 
+ bool StackLimitCheck::WasmGrowableStackHasOverflowed(uintptr_t gap) const {
+@@ -8306,7 +8319,7 @@ bool StackLimitCheck::WasmGrowableStackHasOverflowed(uintptr_t gap) const {
+ #endif
+   DCHECK(active_stack->Contains(sp));
+   uintptr_t limit = reinterpret_cast<uintptr_t>(active_stack->jslimit());
+-  return sp - gap < limit;
++  return StackBelowLimitWithGap(sp, gap, limit);
+ }
+ #endif
+ 
+diff --git a/src/wasm/baseline/arm/liftoff-assembler-arm-inl.h b/src/wasm/baseline/arm/liftoff-assembler-arm-inl.h
+index 24e597152831fdeea1532e30f89371f0a9336e0b..cb6bbcb246cbbfcfd425b062005e13a6b639cb1f 100644
+--- a/src/wasm/baseline/arm/liftoff-assembler-arm-inl.h
++++ b/src/wasm/baseline/arm/liftoff-assembler-arm-inl.h
+@@ -580,16 +580,13 @@ void LiftoffAssembler::PatchPrepareStackFrame(
+   patching_assembler.PadWithNops();
+ 
+   // If the frame is bigger than the stack, we throw the stack overflow
+-  // exception unconditionally. Thereby we can avoid the integer overflow
+-  // check in the condition code.
++  // exception unconditionally. Otherwise check that at least {max_stack_space}
++  // bytes remain between {sp} and the real stack limit without 32-bit
++  // wraparound at either end of the address space.
+   RecordComment("OOL: stack check for large frame");
+   Label continuation;
+   if (max_stack_space < v8_flags.stack_size * 1024) {
+-    UseScratchRegisterScope temps(this);
+-    Register stack_limit = temps.Acquire();
+-    LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
+-    add(stack_limit, stack_limit, Operand(max_stack_space));
+-    cmp(sp, stack_limit);
++    CompareRealStackLimit(max_stack_space);
+     b(cs /* higher or same */, &continuation);
+   }
+ 
+diff --git a/src/wasm/baseline/ia32/liftoff-assembler-ia32-inl.h b/src/wasm/baseline/ia32/liftoff-assembler-ia32-inl.h
+index edcbbd074f7882014d03aa8f895978a4f791bec8..83ec70c8e50562994438b7cc86e389eca370ac4d 100644
+--- a/src/wasm/baseline/ia32/liftoff-assembler-ia32-inl.h
++++ b/src/wasm/baseline/ia32/liftoff-assembler-ia32-inl.h
+@@ -325,18 +325,13 @@ void LiftoffAssembler::PatchPrepareStackFrame(
+   patching_assembler.Nop(liftoff::kSubSpSize - patching_assembler.pc_offset());
+ 
+   // If the frame is bigger than the stack, we throw the stack overflow
+-  // exception unconditionally. Thereby we can avoid the integer overflow
+-  // check in the condition code.
++  // exception unconditionally. Otherwise check that at least {max_stack_space}
++  // bytes remain between {esp} and the real stack limit without 32-bit
++  // underflow.
+   RecordComment("OOL: stack check for large frame");
+   Label continuation;
+   if (max_stack_space < v8_flags.stack_size * 1024) {
+-    // We do not have a scratch register, so pick any and push it first.
+-    Register stack_limit = eax;
+-    push(stack_limit);
+-    mov(stack_limit, esp);
+-    sub(stack_limit, Immediate(max_stack_space));
+-    CompareStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
+-    pop(stack_limit);
++    CompareRealStackLimit(max_stack_space);
+     j(above_equal, &continuation, Label::kNear);
+   }
+ 
+diff --git a/test/unittests/unittests.status b/test/unittests/unittests.status
+index f32d348d3fe0e4afde8a93422cc572ae07660161..01e16769f2ab73a3f810a5eb9bc41fe526875826 100644
+--- a/test/unittests/unittests.status
++++ b/test/unittests/unittests.status
+@@ -112,6 +112,7 @@
+   'ApiWasmTest.WasmStreaming*': [SKIP],
+   'ApiWasmTest.WasmCompileToWasmModuleObject': [SKIP],
+   'ApiWasmTest.WasmStreamingCallback': [SKIP],
++  'WasmStackCheckWraparoundTest.*': [SKIP],
+ }],  # not has_webassembly or variant == jitless
+ 
+ ##############################################################################
+diff --git a/test/unittests/wasm/stacks-unittest.cc b/test/unittests/wasm/stacks-unittest.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..2893bc31d06cddbc64307336162f99a2d61a4dc5
+--- /dev/null
++++ b/test/unittests/wasm/stacks-unittest.cc
+@@ -0,0 +1,504 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "src/wasm/stacks.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <cstring>
++#include <map>
++#include <memory>
++#include <optional>
++#include <vector>
++
++#include "include/v8-array-buffer.h"
++#include "src/base/platform/mutex.h"
++#include "src/base/platform/platform.h"
++#include "src/execution/isolate.h"
++#include "src/flags/flags.h"
++#include "src/utils/allocation.h"
++#include "src/wasm/wasm-module-builder.h"
++#include "src/wasm/wasm-opcodes.h"
++#include "src/zone/accounting-allocator.h"
++#include "src/zone/zone.h"
++#include "test/common/flag-utils.h"
++#include "test/unittests/test-utils.h"
++
++namespace v8::internal::wasm {
++
++namespace {
++
++// Decorates the platform page allocator and records which page reservations
++// are alive and which have been freed.
++class ReservationTrackingPageAllocator : public v8::PageAllocator {
++ public:
++  explicit ReservationTrackingPageAllocator(v8::PageAllocator* page_allocator)
++      : page_allocator_(page_allocator) {}
++
++  size_t AllocatePageSize() override {
++    return page_allocator_->AllocatePageSize();
++  }
++  size_t CommitPageSize() override { return page_allocator_->CommitPageSize(); }
++  void SetRandomMmapSeed(int64_t seed) override {
++    page_allocator_->SetRandomMmapSeed(seed);
++  }
++  void* GetRandomMmapAddr() override {
++    return page_allocator_->GetRandomMmapAddr();
++  }
++
++  void* AllocatePages(void* address, size_t size, size_t alignment,
++                      Permission access) override {
++    void* result =
++        page_allocator_->AllocatePages(address, size, alignment, access);
++    if (result != nullptr) {
++      base::MutexGuard guard(&mutex_);
++      live_[reinterpret_cast<Address>(result)] = size;
++    }
++    return result;
++  }
++
++  bool FreePages(void* address, size_t size) override {
++    {
++      base::MutexGuard guard(&mutex_);
++      auto it = live_.find(reinterpret_cast<Address>(address));
++      if (it != live_.end()) {
++        // Freeing must cover exactly one whole reservation; this is what the
++        // Windows implementation (VirtualFree with MEM_RELEASE) requires.
++        CHECK_EQ(it->second, size);
++        live_.erase(it);
++        freed_.push_back(reinterpret_cast<Address>(address));
++      }
++    }
++    return page_allocator_->FreePages(address, size);
++  }
++
++  bool ReleasePages(void* address, size_t size, size_t new_size) override {
++    bool result = page_allocator_->ReleasePages(address, size, new_size);
++    if (result) {
++      base::MutexGuard guard(&mutex_);
++      auto it = live_.find(reinterpret_cast<Address>(address));
++      if (it != live_.end()) it->second = new_size;
++    }
++    return result;
++  }
++  bool SetPermissions(void* address, size_t size, Permission access) override {
++    return page_allocator_->SetPermissions(address, size, access);
++  }
++  bool RecommitPages(void* address, size_t size, Permission access) override {
++    return page_allocator_->RecommitPages(address, size, access);
++  }
++  bool DiscardSystemPages(void* address, size_t size) override {
++    return page_allocator_->DiscardSystemPages(address, size);
++  }
++  bool DecommitPages(void* address, size_t size) override {
++    return page_allocator_->DecommitPages(address, size);
++  }
++  bool SealPages(void* address, size_t size) override {
++    return page_allocator_->SealPages(address, size);
++  }
++  bool ReserveForSharedMemoryMapping(void* address, size_t size) override {
++    return page_allocator_->ReserveForSharedMemoryMapping(address, size);
++  }
++  std::unique_ptr<SharedMemory> AllocateSharedPages(
++      size_t size, const void* original_address) override {
++    return page_allocator_->AllocateSharedPages(size, original_address);
++  }
++  bool CanAllocateSharedPages() override {
++    return page_allocator_->CanAllocateSharedPages();
++  }
++
++  bool IsLive(Address reservation) {
++    base::MutexGuard guard(&mutex_);
++    return live_.contains(reservation);
++  }
++
++  // Returns how often {reservation} was freed. A freed address range can be
++  // handed out again by later allocations, so this can be more than one.
++  size_t FreeCount(Address reservation) {
++    base::MutexGuard guard(&mutex_);
++    return std::count(freed_.begin(), freed_.end(), reservation);
++  }
++
++ private:
++  v8::PageAllocator* const page_allocator_;
++  base::Mutex mutex_;
++  std::map<Address, size_t> live_;
++  std::vector<Address> freed_;
++};
++
++// {StackMemory::Grow} expects the thread's stack bounds to already be switched
++// to {stack} and installs the new segment's bounds in the Windows TEB. Switch
++// to {stack}'s bounds beforehand and restore the central stack bounds after.
++class V8_NODISCARD ThreadStackBoundsScope {
++ public:
++  explicit ThreadStackBoundsScope(StackMemory* stack) {
++    stack->SwitchStackBoundsFromCentral();
++  }
++  ~ThreadStackBoundsScope() { StackMemory::RestoreCentralStackBounds(); }
++};
++
++}  // namespace
++
++// Regression tests for https://crbug.com/579560894: destroying a stack must
++// return its whole reservation (including the guard pages) to the OS, not
++// just decommit it.
++class WasmStackMemoryReleaseTest : public TestWithPlatform {
++ protected:
++  void SetUp() override {
++    old_page_allocator_ = SetPlatformPageAllocatorForTesting(&tracker_);
++  }
++  void TearDown() override {
++    v8::PageAllocator* tracker = &tracker_;
++    CHECK_EQ(tracker, SetPlatformPageAllocatorForTesting(old_page_allocator_));
++  }
++
++  // Returns the start of the reservation of the active segment of {stack}: one
++  // guard page below its limit.
++  Address ActiveSegmentReservation(const StackMemory& stack) {
++    return stack.limit() - tracker_.AllocatePageSize();
++  }
++
++  ReservationTrackingPageAllocator tracker_{GetPlatformPageAllocator()};
++  v8::PageAllocator* old_page_allocator_ = nullptr;
++};
++
++TEST_F(WasmStackMemoryReleaseTest, StackDestruction) {
++  std::unique_ptr<StackMemory> stack = StackMemory::New();
++  Address reservation = ActiveSegmentReservation(*stack);
++  ASSERT_TRUE(tracker_.IsLive(reservation));
++
++  stack.reset();
++  EXPECT_EQ(1u, tracker_.FreeCount(reservation));
++}
++
++TEST_F(WasmStackMemoryReleaseTest, GrownStackDestruction) {
++  // Start with the smallest possible segment so that the stack can grow.
++  FlagScope<int> stack_size(&v8_flags.wasm_stack_switching_stack_size, 1);
++  std::unique_ptr<StackMemory> stack = StackMemory::New();
++  Address first_reservation = ActiveSegmentReservation(*stack);
++  bool grew = false;
++  {
++    ThreadStackBoundsScope thread_stack_bounds(stack.get());
++    grew = stack->Grow(stack->base(), KB);
++  }
++  ASSERT_TRUE(grew);
++  Address second_reservation = ActiveSegmentReservation(*stack);
++  ASSERT_NE(first_reservation, second_reservation);
++  ASSERT_TRUE(tracker_.IsLive(first_reservation));
++  ASSERT_TRUE(tracker_.IsLive(second_reservation));
++
++  stack.reset();
++  EXPECT_EQ(1u, tracker_.FreeCount(first_reservation));
++  EXPECT_EQ(1u, tracker_.FreeCount(second_reservation));
++}
++
++TEST_F(WasmStackMemoryReleaseTest, PoolTrimming) {
++  FlagScope<int> pool_capacity(&v8_flags.wasm_stack_pool_capacity_mb, 0);
++  StackPool pool;
++  std::unique_ptr<StackMemory> stack1 = StackMemory::New();
++  std::unique_ptr<StackMemory> stack2 = StackMemory::New();
++  Address reservation1 = ActiveSegmentReservation(*stack1);
++  Address reservation2 = ActiveSegmentReservation(*stack2);
++  pool.Add(std::move(stack1));
++  pool.Add(std::move(stack2));
++
++  // The pool is over capacity, so this destroys both pooled stacks and
++  // allocates a fresh one (which may reuse one of the freed address ranges).
++  std::unique_ptr<StackMemory> stack = pool.GetOrAllocate();
++  EXPECT_EQ(1u, tracker_.FreeCount(reservation1));
++  EXPECT_EQ(1u, tracker_.FreeCount(reservation2));
++  EXPECT_EQ(0u, pool.Size());
++}
++
++TEST_F(WasmStackMemoryReleaseTest, ReleaseFinishedStacks) {
++  StackPool pool;
++  std::unique_ptr<StackMemory> stack1 = StackMemory::New();
++  std::unique_ptr<StackMemory> stack2 = StackMemory::New();
++  Address reservation1 = ActiveSegmentReservation(*stack1);
++  Address reservation2 = ActiveSegmentReservation(*stack2);
++  pool.Add(std::move(stack1));
++  pool.Add(std::move(stack2));
++
++  pool.ReleaseFinishedStacks();
++  EXPECT_EQ(1u, tracker_.FreeCount(reservation1));
++  EXPECT_EQ(1u, tracker_.FreeCount(reservation2));
++}
++
++TEST_F(WasmStackMemoryReleaseTest, PoolDestruction) {
++  // This is what happens to the isolate's stack pool on isolate teardown.
++  Address reservation1;
++  Address reservation2;
++  {
++    StackPool pool;
++    std::unique_ptr<StackMemory> stack1 = StackMemory::New();
++    std::unique_ptr<StackMemory> stack2 = StackMemory::New();
++    reservation1 = ActiveSegmentReservation(*stack1);
++    reservation2 = ActiveSegmentReservation(*stack2);
++    pool.Add(std::move(stack1));
++    pool.Add(std::move(stack2));
++  }
++  EXPECT_EQ(1u, tracker_.FreeCount(reservation1));
++  EXPECT_EQ(1u, tracker_.FreeCount(reservation2));
++}
++
++#if !USE_SIMULATOR
++using CentralStackBoundsTest = TestWithIsolate;
++
++TEST_F(CentralStackBoundsTest, IsOnCentralStackUsesReservedLimit) {
++  base::Stack::StackBounds bounds = base::Stack::GetStackBounds();
++  if (bounds.reserved_limit == kNullAddress) {
++    GTEST_SKIP() << "Reserved stack limit unavailable on this thread";
++  }
++  Address stack_start = bounds.start;
++  Address reserved_limit = bounds.reserved_limit;
++
++  // Temporarily set V8's stack_size so that stack_start - (stack_size +
++  // JSStackLimitMargin) falls below the real reserved stack limit.
++  size_t old_stack_size = i_isolate()->stack_size();
++  i_isolate()->SetStackSize(stack_start - reserved_limit);
++
++  EXPECT_FALSE(i_isolate()->IsOnCentralStack(reserved_limit));
++  EXPECT_FALSE(i_isolate()->IsOnCentralStack(reserved_limit - 1));
++  EXPECT_TRUE(i_isolate()->IsOnCentralStack(reserved_limit + 1));
++  EXPECT_TRUE(i_isolate()->IsOnCentralStack(stack_start));
++  EXPECT_FALSE(i_isolate()->IsOnCentralStack(stack_start + 1));
++
++  i_isolate()->SetStackSize(old_stack_size);
++}
++#endif  // !USE_SIMULATOR
++
++#if V8_TARGET_ARCH_IA32 || V8_TARGET_ARCH_ARM
++namespace {
++
++// Passes a one-shot address hint to the next hint-less reservation.
++class HintingPageAllocator : public ReservationTrackingPageAllocator {
++ public:
++  using ReservationTrackingPageAllocator::ReservationTrackingPageAllocator;
++  void set_hint(Address hint) { hint_ = hint; }
++  void* AllocatePages(void* address, size_t size, size_t alignment,
++                      Permission access) override {
++    if (address == nullptr) {
++      address = reinterpret_cast<void*>(hint_.exchange(kNullAddress));
++    }
++    return ReservationTrackingPageAllocator::AllocatePages(address, size,
++                                                           alignment, access);
++  }
++
++ private:
++  std::atomic<Address> hint_{kNullAddress};
++};
++
++// Keeps {allocator_} alive past {~WithDefaultPlatformMixin} ({v8::V8::Dispose})
++// so pooled {VirtualMemory} reservations freed during teardown (e.g. under
++// {--managed-zone-memory} / {--future}) still see a valid {v8::PageAllocator*}.
++template <typename TMixin>
++class WithHintingPageAllocatorStorageMixin : public TMixin {
++ protected:
++  std::optional<HintingPageAllocator> allocator_;
++};
++
++// Installed before Isolate creation so no background thread races on the
++// global page allocator pointer.
++template <typename TMixin>
++class WithHintingPageAllocatorMixin : public TMixin {
++ public:
++  WithHintingPageAllocatorMixin() {
++    this->allocator_.emplace(GetPlatformPageAllocator());
++    old_allocator_ = SetPlatformPageAllocatorForTesting(&*this->allocator_);
++  }
++  ~WithHintingPageAllocatorMixin() override {
++    v8::PageAllocator* expected = &*this->allocator_;
++    CHECK_EQ(expected, SetPlatformPageAllocatorForTesting(old_allocator_));
++  }
++
++ private:
++  v8::PageAllocator* old_allocator_;
++};
++
++}  // namespace
++
++// Regression tests for https://crbug.com/587037183: 32-bit large-frame stack
++// checks must not wrap when a secondary stack is mapped near address 0 or near
++// 2^32.
++class WasmStackCheckWraparoundTest
++    : public WithContextMixin<WithIsolateScopeMixin<WithIsolateMixin<
++          WithHintingPageAllocatorMixin<WithDefaultPlatformMixin<
++              WithHintingPageAllocatorStorageMixin<::testing::Test>>>>>> {
++ protected:
++  enum Boundary { kLow, kHigh };
++  // {large} keeps 43 * 1000 f64 values alive across calls (~344 KiB frame in
++  // both Liftoff and Turboshaft, exceeding ARM's ~248 KiB low-stack top).
++  static constexpr size_t kNumValues = 1000;
++  static constexpr size_t kNumCalls = 43;
++  static constexpr size_t kFrameSize = kNumCalls * kNumValues * sizeof(double);
++
++  std::unique_ptr<StackMemory> NewBoundaryStack(Boundary boundary) {
++    const size_t page = allocator_->AllocatePageSize();
++    const size_t reservation =
++        RoundUp((v8_flags.wasm_stack_switching_stack_size +
++                 StackMemory::JSGrowableStackLimitMarginKB()) *
++                    KB,
++                page) +
++        2 * page;
++    for (size_t distance = 64 * KB; distance < kFrameSize;
++         distance += 64 * KB) {
++      if (boundary == kLow && distance + reservation >= kFrameSize) break;
++      allocator_->set_hint(
++          boundary == kLow ? distance : uintptr_t{0} - distance - reservation);
++      std::unique_ptr<StackMemory> stack = StackMemory::New();
++      allocator_->set_hint(kNullAddress);
++      const uintptr_t limit = reinterpret_cast<uintptr_t>(stack->jslimit());
++      if (boundary == kLow ? stack->base() < kFrameSize
++                           : limit + kFrameSize < limit) {
++        return stack;
++      }
++    }
++    return nullptr;
++  }
++
++  v8::Local<v8::ArrayBuffer> BuildLargeFrameModule() {
++    AccountingAllocator allocator;
++    Zone zone(&allocator, ZONE_NAME);
++    WasmModuleBuilder builder(&zone);
++
++    FunctionSig::Builder produce_sig(&zone, kNumValues, 0);
++    FunctionSig::Builder consume_sig(&zone, 0, kNumValues);
++    for (size_t i = 0; i < kNumValues; ++i) {
++      produce_sig.AddReturn(kWasmF64);
++      consume_sig.AddParam(kWasmF64);
++    }
++    WasmFunctionBuilder* produce = builder.AddFunction(produce_sig.Get());
++    for (size_t i = 0; i < kNumValues; ++i) produce->EmitF64Const(1.0);
++    produce->Emit(kExprEnd);
++
++    WasmFunctionBuilder* consume = builder.AddFunction(consume_sig.Get());
++    consume->Emit(kExprEnd);
++
++    uint32_t table = builder.AddTable(kWasmFuncRef, 2, 2);
++    builder.SetIndirectFunction(table, 0, produce->func_index());
++    builder.SetIndirectFunction(table, 1, consume->func_index());
++
++    ValueType i32 = kWasmI32;
++    FunctionSig sig_v_i(0, 1, &i32);
++    WasmFunctionBuilder* large = builder.AddFunction(&sig_v_i);
++    large->EmitGetLocal(0);
++    large->EmitWithU8(kExprIf, kVoidCode);
++    for (size_t c = 0; c < kNumCalls; ++c) {
++      large->EmitI32Const(0);
++      large->Emit(kExprCallIndirect);
++      large->EmitU32V(produce->sig_index());
++      large->EmitU32V(table);
++    }
++    for (size_t c = 0; c < kNumCalls; ++c) {
++      large->EmitI32Const(1);
++      large->Emit(kExprCallIndirect);
++      large->EmitU32V(consume->sig_index());
++      large->EmitU32V(table);
++    }
++    large->Emit(kExprEnd);
++    large->Emit(kExprEnd);
++    builder.AddExport("large", large);
++
++    ZoneBuffer buffer(&zone);
++    builder.WriteTo(&buffer);
++    v8::Local<v8::ArrayBuffer> ab =
++        v8::ArrayBuffer::New(v8_isolate(), buffer.size());
++    std::memcpy(ab->GetBackingStore()->Data(), buffer.begin(), buffer.size());
++    return ab;
++  }
++
++  void CheckLargeFrame(Boundary boundary, bool liftoff, bool growable = false,
++                       int max_stack_size_kb = 500,
++                       bool expect_overflow = true) {
++    if (v8_flags.jitless || v8_flags.wasm_jitless) GTEST_SKIP();
++    if (!liftoff) {
++#if !defined(V8_ENABLE_TURBOFAN)
++      GTEST_SKIP();
++#else
++      if (v8_flags.disable_optimizing_compilers) GTEST_SKIP();
++#endif
++    }
++    FlagScope<bool> liftoff_only(&v8_flags.liftoff_only, liftoff);
++    FlagScope<bool> liftoff_flag(&v8_flags.liftoff, liftoff);
++    FlagScope<bool> lazy_compile(&v8_flags.wasm_lazy_compilation, false);
++    FlagScope<bool> tier_up(&v8_flags.wasm_tier_up, false);
++    FlagScope<bool> dynamic_tiering(&v8_flags.wasm_dynamic_tiering, false);
++    FlagScope<bool> no_stress_switch(&v8_flags.stress_wasm_stack_switching,
++                                     false);
++    FlagScope<bool> growable_flag(&v8_flags.wasm_growable_stacks, growable);
++    FlagScope<int> max_stack_size(&v8_flags.stack_size, max_stack_size_kb);
++    FlagScope<int> switching_size(&v8_flags.wasm_stack_switching_stack_size,
++                                  16);
++
++    v8_context()
++        ->Global()
++        ->Set(v8_context(), NewString("bytes"), BuildLargeFrameModule())
++        .Check();
++    RunJS(
++        "const large = WebAssembly.promising(new WebAssembly.Instance("
++        "    new WebAssembly.Module(bytes)).exports.large);"
++        "let resolved = false;"
++        "let error;");
++
++    i_isolate()->stack_pool().ReleaseFinishedStacks();
++    std::unique_ptr<StackMemory> stack = NewBoundaryStack(boundary);
++    // Assert on standard 4 KiB-page Linux builds so low-address coverage cannot
++    // silently skip on CI; high addresses, ASan, Android, and larger pages may
++    // not permit mapping in the target boundary range.
++#if V8_OS_LINUX && !V8_OS_ANDROID && !defined(ADDRESS_SANITIZER)
++    if (boundary == kLow && allocator_->AllocatePageSize() == 4 * KB) {
++      ASSERT_NE(nullptr, stack);
++    }
++#endif
++    if (!stack) GTEST_SKIP() << "Boundary address range unavailable";
++    i_isolate()->stack_pool().Add(std::move(stack));
++
++    if (expect_overflow) {
++      // Without the fix, the stack check wraps and {large(0)} fulfills instead
++      // of rejecting with RangeError.
++      RunJS("large(0).then(() => resolved = true, e => error = e);");
++      v8_isolate()->PerformMicrotaskCheckpoint();
++      EXPECT_TRUE(RunJS("error instanceof RangeError")->IsTrue());
++    } else {
++      // With growable stacks and sufficient headroom, {large(1)} must grow the
++      // low segment and write all spilled frame slots without crashing.
++      RunJS("large(1).then(() => resolved = true, e => error = e);");
++      v8_isolate()->PerformMicrotaskCheckpoint();
++      EXPECT_TRUE(RunJS("resolved")->IsTrue());
++      EXPECT_TRUE(RunJS("error === undefined")->IsTrue());
++    }
++  }
++};
++
++TEST_F(WasmStackCheckWraparoundTest, LiftoffLowAddress) {
++  CheckLargeFrame(kLow, /*liftoff=*/true);
++}
++
++TEST_F(WasmStackCheckWraparoundTest, TurboshaftLowAddress) {
++  CheckLargeFrame(kLow, /*liftoff=*/false);
++}
++
++TEST_F(WasmStackCheckWraparoundTest, LiftoffHighAddress) {
++  CheckLargeFrame(kHigh, /*liftoff=*/true);
++}
++
++TEST_F(WasmStackCheckWraparoundTest, TurboshaftHighAddress) {
++  CheckLargeFrame(kHigh, /*liftoff=*/false);
++}
++
++TEST_F(WasmStackCheckWraparoundTest, GrowableLowAddress) {
++  // Exercises WasmGrowableStackHasOverflowed (segment growth succeeds).
++  CheckLargeFrame(kLow, /*liftoff=*/true, /*growable=*/true,
++                  /*max_stack_size_kb=*/500, /*expect_overflow=*/false);
++}
++
++TEST_F(WasmStackCheckWraparoundTest, GrowableLowAddressOverflow) {
++  // Exercises WasmHasOverflowed fallback when segment growth hits stack_size.
++  CheckLargeFrame(kLow, /*liftoff=*/true, /*growable=*/true,
++                  /*max_stack_size_kb=*/360, /*expect_overflow=*/true);
++}
++#endif  // V8_TARGET_ARCH_IA32 || V8_TARGET_ARCH_ARM
++
++}  // namespace v8::internal::wasm

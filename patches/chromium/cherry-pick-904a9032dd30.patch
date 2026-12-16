@@ -1,0 +1,361 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jeremy Roman <jbroman@chromium.org>
+Date: Tue, 1 Dec 2026 11:25:30 -0800
+Subject: [blink] Preserve incumbent context in Observable.from() iterable
+ aborts
+
+When an Observable created from a sync or async iterable is aborted,
+the abort algorithm synchronously closes the iterator, which accesses
+and invokes the iterator's return method. Because AbortSignal runs
+internal abort algorithms directly without going through Web IDL
+callback invocation, no backup incumbent context is on the stack. If a
+different realm triggers the abort (for example, another same-origin
+frame aborting the signal, or a cross-origin frame canceling a
+navigation whose NavigateEvent signal was passed to subscribe()), a
+bound built-in return method or getter sees the aborter's realm as
+incumbent instead of the subscribing realm.
+
+Store the subscription-time incumbent ScriptState in both iterable
+subscription runners, guard abort execution on both script states
+remaining valid, enter the observable's ScriptState, and push a
+BackupIncumbentScope for the subscribing incumbent before closing the
+iterator.
+
+Bug: 589392161
+Change-Id: I3c138841b509cd496e36161c1cc8fa6c9bb86f4e
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8869498
+Reviewed-by: Dominic Farolino <dom@chromium.org>
+Commit-Queue: Jeremy Roman <jbroman@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1759119}
+
+diff --git a/third_party/blink/renderer/core/dom/observable.cc b/third_party/blink/renderer/core/dom/observable.cc
+index 0c24c4b85dbbfe5ad83cfd7516ae50e9b5912ab4..422679b0d18469c7796fb51d0d55e71f45fb06f9 100644
+--- a/third_party/blink/renderer/core/dom/observable.cc
++++ b/third_party/blink/renderer/core/dom/observable.cc
+@@ -1626,7 +1626,8 @@ class OperatorFromAsyncIterableSubscribeDelegate final
+     // `SubscriptionRunner::next_promise_` is kept alive by the script that owns
+     // the resolver.
+     MakeGarbageCollected<SubscriptionRunner>(
+-        async_iterable_.V8Value().As<v8::Object>(), subscriber, script_state);
++        async_iterable_.V8Value().As<v8::Object>(), subscriber, script_state,
++        incumbent_script_state);
+   }
+ 
+   void Trace(Visitor* visitor) const override {
+@@ -1647,8 +1648,11 @@ class OperatorFromAsyncIterableSubscribeDelegate final
+    public:
+     SubscriptionRunner(v8::Local<v8::Object> v8_async_iterable,
+                        Subscriber* subscriber,
+-                       ScriptState* script_state)
+-        : subscriber_(subscriber), script_state_(script_state) {
++                       ScriptState* script_state,
++                       ScriptState* incumbent_script_state)
++        : subscriber_(subscriber),
++          script_state_(script_state),
++          incumbent_script_state_(incumbent_script_state) {
+       v8::TryCatch try_catch(script_state->GetIsolate());
+ 
+       // "Let |iteratorRecord| be GetIterator(value, async)."
+@@ -1781,6 +1785,17 @@ class OperatorFromAsyncIterableSubscribeDelegate final
+     void Run() override {
+       // The abort algorithm is only set up once the `iterator_` is established.
+       DCHECK(!iterator_.IsNull());
++      if (!script_state_->ContextIsValid() ||
++          !incumbent_script_state_->ContextIsValid()) {
++        return;
++      }
++      ScriptState::Scope scope(script_state_);
++      // Establish the subscription-time incumbent realm before invoking
++      // `CloseAsync()`, which synchronously accesses and calls the iterator's
++      // `return` method (potentially a bound built-in with no JS frame) during
++      // abort steps that may have been triggered from another realm.
++      v8::Context::BackupIncumbentScope backup_incumbent_scope(
++          incumbent_script_state_->GetContext());
+       iterator_.CloseAsync(
+           script_state_,
+           ExceptionContext(v8::ExceptionContext::kOperation, "Observable",
+@@ -1792,6 +1807,7 @@ class OperatorFromAsyncIterableSubscribeDelegate final
+       visitor->Trace(abort_algorithm_handle_);
+       visitor->Trace(subscriber_);
+       visitor->Trace(script_state_);
++      visitor->Trace(incumbent_script_state_);
+       visitor->Trace(iterator_);
+       visitor->Trace(next_promise_);
+ 
+@@ -1808,6 +1824,7 @@ class OperatorFromAsyncIterableSubscribeDelegate final
+     // `iterator_`, as they are asynchronously emitted.
+     Member<Subscriber> subscriber_;
+     Member<ScriptState> script_state_;
++    Member<ScriptState> incumbent_script_state_;
+     // The `ScriptIterator` that this subscription is associated with. Per the
+     // Observable specification's conversion semantics [1], each subscription
+     // from an Observable that was created from an async iterable, will be
+@@ -1967,7 +1984,8 @@ class OperatorFromIterableSubscribeDelegate final
+     }
+ 
+     MakeGarbageCollected<SubscriptionRunner>(
+-        iterable_.V8Value().As<v8::Object>(), subscriber, script_state);
++        iterable_.V8Value().As<v8::Object>(), subscriber, script_state,
++        incumbent_script_state);
+   }
+ 
+   void Trace(Visitor* visitor) const override {
+@@ -1981,8 +1999,11 @@ class OperatorFromIterableSubscribeDelegate final
+    public:
+     SubscriptionRunner(v8::Local<v8::Object> v8_iterable,
+                        Subscriber* subscriber,
+-                       ScriptState* script_state)
+-        : signal_(subscriber->signal()), script_state_(script_state) {
++                       ScriptState* script_state,
++                       ScriptState* incumbent_script_state)
++        : signal_(subscriber->signal()),
++          script_state_(script_state),
++          incumbent_script_state_(incumbent_script_state) {
+       CHECK(subscriber);
+       CHECK(script_state);
+ 
+@@ -2070,6 +2091,7 @@ class OperatorFromIterableSubscribeDelegate final
+       visitor->Trace(iterator_);
+       visitor->Trace(signal_);
+       visitor->Trace(script_state_);
++      visitor->Trace(incumbent_script_state_);
+ 
+       Algorithm::Trace(visitor);
+     }
+@@ -2082,6 +2104,17 @@ class OperatorFromIterableSubscribeDelegate final
+     void Run() override {
+       // The abort algorithm is only set up once the `iterator_` is established.
+       DCHECK(!iterator_.IsNull());
++      if (!script_state_->ContextIsValid() ||
++          !incumbent_script_state_->ContextIsValid()) {
++        return;
++      }
++      ScriptState::Scope scope(script_state_);
++      // Establish the subscription-time incumbent realm before invoking
++      // `CloseSync()`, which synchronously accesses and calls the iterator's
++      // `return` method (potentially a bound built-in with no JS frame) during
++      // abort steps that may have been triggered from another realm.
++      v8::Context::BackupIncumbentScope backup_incumbent_scope(
++          incumbent_script_state_->GetContext());
+       // Don't ApplyContextToException(), because CloseSync() might return
+       // a user-defined exception, which we shouldn't modify.
+       iterator_.CloseSync(script_state_,
+@@ -2094,6 +2127,7 @@ class OperatorFromIterableSubscribeDelegate final
+     ScriptIterator iterator_;
+     Member<AbortSignal> signal_;
+     Member<ScriptState> script_state_;
++    Member<ScriptState> incumbent_script_state_;
+   };
+ 
+   // The iterable that `this` synchronously pushes values from, for the
+diff --git a/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-from-iterable-abort-incumbent.html b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-from-iterable-abort-incumbent.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec2287e869e773bb5cdc5b3c82c65205f21b572a
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-from-iterable-abort-incumbent.html
+@@ -0,0 +1,177 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>Observable.from() iterable abort preserves subscription incumbent context</title>
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/common/get-host-info.sub.js"></script>
++<body>
++<script>
++"use strict";
++
++const CROSS_ORIGIN_NAVIGATE_FRAME_URL =
++  get_host_info().REMOTE_ORIGIN +
++  new URL("resources/navigate-abort-frame.html", location.href).pathname;
++
++function appendBlankIframe(t) {
++  const iframe = document.createElement("iframe");
++  t.add_cleanup(() => iframe.remove());
++  document.body.appendChild(iframe);
++  return iframe;
++}
++
++function loadIframe(t, src) {
++  return new Promise((resolve) => {
++    const iframe = document.createElement("iframe");
++    t.add_cleanup(() => iframe.remove());
++    iframe.onload = () => resolve(iframe);
++    iframe.src = src;
++    document.body.appendChild(iframe);
++  });
++}
++
++function waitForMessage(t, predicate) {
++  return new Promise((resolve) => {
++    function onMessage(event) {
++      if (predicate(event)) {
++        window.removeEventListener("message", onMessage);
++        resolve(event);
++      }
++    }
++    window.addEventListener("message", onMessage);
++    t.add_cleanup(() => window.removeEventListener("message", onMessage));
++  });
++}
++
++promise_test(async (t) => {
++  const readyPromise = waitForMessage(
++    t,
++    (e) => e.data === "navigate-intercepted"
++  );
++  const crossOriginFrame = await loadIframe(t, CROSS_ORIGIN_NAVIGATE_FRAME_URL);
++  await readyPromise;
++
++  const abortMessagePromise = waitForMessage(
++    t,
++    (e) => e.data === "cross-origin-abort"
++  );
++  // Removing the iframe synchronously cancels its intercepted navigation and
++  // aborts NavigateEvent.signal while this cross-origin parent is on the stack.
++  crossOriginFrame.remove();
++
++  const event = await abortMessagePromise;
++  assert_equals(event.origin, get_host_info().REMOTE_ORIGIN);
++  assert_not_equals(event.source, window);
++}, "Cross-origin navigation cancel preserves Observable.from(asyncIterable) subscription incumbent");
++
++promise_test(async (t) => {
++  const targetFrame = appendBlankIframe(t);
++  const subscriberFrame = appendBlankIframe(t);
++  const targetWin = targetFrame.contentWindow;
++  const subscriberWin = subscriberFrame.contentWindow;
++
++  const asyncIterable = {
++    [Symbol.asyncIterator]() {
++      const iterator = { next: () => new Promise(() => {}) };
++      Object.defineProperty(iterator, "return", {
++        get: window.postMessage.bind(window, "async-iterable-abort", "*"),
++      });
++      return iterator;
++    },
++  };
++  const observable = targetWin.Observable.from(asyncIterable);
++  const controller = new AbortController();
++
++  subscriberWin.eval(
++    "(obs, signal) => obs.subscribe({}, { signal })"
++  )(observable, controller.signal);
++
++  const messagePromise = waitForMessage(
++    t,
++    (e) => e.data === "async-iterable-abort"
++  );
++  controller.abort();
++
++  const event = await messagePromise;
++  assert_equals(event.source, subscriberWin);
++}, "Same-origin multi-realm Observable.from(asyncIterable) abort preserves subscribing incumbent");
++
++promise_test(async (t) => {
++  const targetFrame = appendBlankIframe(t);
++  const subscriberFrame = appendBlankIframe(t);
++  const targetWin = targetFrame.contentWindow;
++  const subscriberWin = subscriberFrame.contentWindow;
++
++  const syncIterable = {
++    [Symbol.iterator]() {
++      const iterator = { next: () => ({ value: 1, done: false }) };
++      Object.defineProperty(iterator, "return", {
++        get: window.postMessage.bind(window, "sync-iterable-abort", "*"),
++      });
++      return iterator;
++    },
++  };
++  const observable = targetWin.Observable.from(syncIterable);
++  const controller = new AbortController();
++  const messagePromise = waitForMessage(
++    t,
++    (e) => e.data === "sync-iterable-abort"
++  );
++
++  // Abort from `window`'s `next` callback while synchronous iteration is
++  // active so aborter, target, and subscribing incumbent all differ.
++  const abortOnNext = () => controller.abort();
++  subscriberWin.eval(
++    "(obs, next, signal) => obs.subscribe(next, { signal })"
++  )(observable, abortOnNext, controller.signal);
++
++  const event = await messagePromise;
++  assert_equals(event.source, subscriberWin);
++}, "Same-origin multi-realm Observable.from(syncIterable) abort preserves subscribing incumbent");
++
++promise_test(async (t) => {
++  const targetFrame = appendBlankIframe(t);
++  const subscriberFrame = appendBlankIframe(t);
++  const targetWin = targetFrame.contentWindow;
++  const subscriberWin = subscriberFrame.contentWindow;
++
++  let observedSource = null;
++  function onMessage(event) {
++    if (event.data === "detached-iterable-abort") {
++      observedSource = event.source;
++    }
++  }
++  window.addEventListener("message", onMessage);
++  t.add_cleanup(() => window.removeEventListener("message", onMessage));
++
++  const asyncIterable = {
++    [Symbol.asyncIterator]() {
++      const iterator = { next: () => new Promise(() => {}) };
++      Object.defineProperty(iterator, "return", {
++        get: window.postMessage.bind(window, "detached-iterable-abort", "*"),
++      });
++      return iterator;
++    },
++  };
++  const observable = targetWin.Observable.from(asyncIterable);
++  const controller = new AbortController();
++
++  subscriberWin.eval(
++    "(obs, signal) => obs.subscribe({}, { signal })"
++  )(observable, controller.signal);
++
++  subscriberFrame.remove();
++  controller.abort();
++
++  const flushPromise = waitForMessage(
++    t,
++    (e) => e.data === "detached-iterable-abort-flush"
++  );
++  window.postMessage("detached-iterable-abort-flush", "*");
++  await flushPromise;
++
++  // No MessageEvent with a forged source may be received.
++  assert_not_equals(observedSource, window);
++  assert_not_equals(observedSource, targetWin);
++}, "Detached subscribing incumbent does not fall back to aborting or target frame on iterable abort");
++</script>
++</body>
+diff --git a/third_party/blink/web_tests/external/wpt/dom/observable/tentative/resources/navigate-abort-frame.html b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/resources/navigate-abort-frame.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..976afe392fe87527c7eeda30efa63c2c88937b68
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/resources/navigate-abort-frame.html
+@@ -0,0 +1,22 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<script>
++navigation.addEventListener("navigate", (event) => {
++  event.intercept({ handler: () => new Promise(() => {}) });
++  const asyncIterable = {
++    [Symbol.asyncIterator]() {
++      const iterator = { next: () => new Promise(() => {}) };
++      // Bound built-ins have no [[ScriptOrModule]], so determining the
++      // incumbent settings object during abort relies on the backup incumbent
++      // settings object stack.
++      Object.defineProperty(iterator, "return", {
++        get: parent.postMessage.bind(parent, "cross-origin-abort", "*"),
++      });
++      return iterator;
++    },
++  };
++  Observable.from(asyncIterable).subscribe({}, { signal: event.signal });
++  parent.postMessage("navigate-intercepted", "*");
++});
++navigation.navigate("#intercepted");
++</script>

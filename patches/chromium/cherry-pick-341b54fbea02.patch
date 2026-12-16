@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Koji Ishii <kojii@chromium.org>
+Date: Tue, 1 Dec 2026 17:47:58 -0800
+Subject: [layout] Mark `NeedsCollectInlines` on insert with `InlineNodeData`
+
+`LayoutObjectChildList::InsertChildNode()` previously only marked an
+inline-formatting-context root as `NeedsCollectInlines` when
+`EverHadLayout()` was true. However, pre-layout intrinsic sizing
+(`ComputeMinMaxSizes`) can populate `InlineNodeData` and clear
+`NeedsCollectInlines` before the block has ever had layout. Inserting or
+merging children into such a block (for example during anonymous block
+merging after `@container anchored()` fallback) left `InlineNodeData`
+stale and skipped layout for the inserted children.
+
+Mark `NeedsCollectInlines` when inserting into a `LayoutBlockFlow` that
+already has `InlineNodeData` even if `EverHadLayout()` is false.
+
+Originally reported at crbug.com/591012095, which was fixed by turning
+the nested table layout caused by the invalidation failure to crashes.
+This patch fixes the crashes.
+
+Guarded by the `LayoutInsertChildCollectInlinesFix` killswitch.
+
+Bug: 591900986
+Change-Id: I55f5b7d661f220a2eb35b811501611cf1c5faf5d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8886225
+Auto-Submit: Koji Ishii <kojii@chromium.org>
+Reviewed-by: Kent Tamura <tkent@chromium.org>
+Commit-Queue: Koji Ishii <kojii@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1759638}
+
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_node_test.cc b/third_party/blink/renderer/core/layout/inline/inline_node_test.cc
+index 62c30303d254c5d356857ce5d1ff187be2532852..f8148ff6ba3c5e9cf7a0c4e10533a6f0bed58ddf 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_node_test.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_node_test.cc
+@@ -1795,4 +1795,62 @@ TEST_F(InlineNodeTest, NestedRubyMinMaxCrash) {
+   // Pass if no crash in ComputeContentSize().
+ }
+ 
++// crbug.com/591900986
++TEST_F(InlineNodeTest, NeedsCollectInlinesOnInsertAfterPreLayoutMeasure) {
++  GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
++    <div id="measured">hello</div>
++    <div id="unmeasured">hello</div>
++  )HTML");
++  GetDocument().UpdateStyleAndLayoutTree();
++
++  auto* measured_block =
++      To<LayoutBlockFlow>(GetLayoutObjectByElementId("measured"));
++  auto* unmeasured_block =
++      To<LayoutBlockFlow>(GetLayoutObjectByElementId("unmeasured"));
++  ASSERT_TRUE(measured_block);
++  ASSERT_TRUE(unmeasured_block);
++  ASSERT_TRUE(measured_block->ChildrenInline());
++  ASSERT_FALSE(measured_block->EverHadLayout());
++  ASSERT_FALSE(measured_block->GetInlineNodeData());
++  ASSERT_FALSE(measured_block->NeedsCollectInlines());
++  ASSERT_FALSE(unmeasured_block->EverHadLayout());
++  ASSERT_FALSE(unmeasured_block->GetInlineNodeData());
++  ASSERT_FALSE(unmeasured_block->NeedsCollectInlines());
++
++  // Pre-layout intrinsic sizing populates InlineNodeData and clears
++  // NeedsCollectInlines without laying out the block.
++  ComputeMinMaxSizes(InlineNode(measured_block));
++  ASSERT_FALSE(measured_block->EverHadLayout());
++  ASSERT_TRUE(measured_block->GetInlineNodeData());
++  ASSERT_FALSE(measured_block->NeedsCollectInlines());
++
++  auto append_inline_block = [&](const char* parent_id, const char* child_id) {
++    Element* child = GetDocument().CreateRawElement(html_names::kSpanTag);
++    child->setAttribute(html_names::kIdAttr, AtomicString(child_id));
++    child->setAttribute(
++        html_names::kStyleAttr,
++        AtomicString("display: inline-block; width: 50px; height: 10px"));
++    GetElementById(parent_id)->appendChild(child);
++  };
++
++  append_inline_block("measured", "inserted_measured");
++  append_inline_block("unmeasured", "inserted_unmeasured");
++  GetDocument().UpdateStyleAndLayoutTree();
++
++  // Only the block with InlineNodeData needs to be marked NeedsCollectInlines
++  // upon child insertion before its first layout.
++  EXPECT_TRUE(measured_block->NeedsCollectInlines());
++  EXPECT_FALSE(unmeasured_block->NeedsCollectInlines());
++
++  UpdateAllLifecyclePhasesForTest();
++
++  for (const char* child_id : {"inserted_measured", "inserted_unmeasured"}) {
++    auto* child_box = To<LayoutBox>(GetLayoutObjectByElementId(child_id));
++    ASSERT_TRUE(child_box);
++    EXPECT_TRUE(child_box->EverHadLayout());
++    EXPECT_FALSE(child_box->NeedsLayout());
++    EXPECT_EQ(LayoutUnit(50), child_box->StitchedSize().width);
++  }
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/layout/layout_object_child_list.cc b/third_party/blink/renderer/core/layout/layout_object_child_list.cc
+index 254dbc36dc9e00ba965a063fb5999bf8b4ee609d..eb214b4bddd265e04dfeb460d6175c0f23c3745e 100644
+--- a/third_party/blink/renderer/core/layout/layout_object_child_list.cc
++++ b/third_party/blink/renderer/core/layout/layout_object_child_list.cc
+@@ -30,17 +30,35 @@
+ #include "third_party/blink/renderer/core/dom/element.h"
+ #include "third_party/blink/renderer/core/html/html_element.h"
+ #include "third_party/blink/renderer/core/layout/inline/fragment_items.h"
++#include "third_party/blink/renderer/core/layout/layout_block_flow.h"
+ #include "third_party/blink/renderer/core/layout/layout_counter.h"
+ #include "third_party/blink/renderer/core/layout/layout_inline.h"
+ #include "third_party/blink/renderer/core/layout/layout_object.h"
+ #include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
+ #include "third_party/blink/renderer/core/layout/layout_view.h"
+ #include "third_party/blink/renderer/core/paint/object_paint_invalidator.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ 
+ namespace blink {
+ 
+ namespace {
+ 
++bool ShouldMarkOwnerForCollectInlines(const LayoutObject* owner) {
++  if (owner->IsInLayoutNGInlineFormattingContext()) {
++    return true;
++  }
++  if (!owner->ChildrenInline()) {
++    return false;
++  }
++  if (owner->EverHadLayout()) {
++    return true;
++  }
++  // Pre-layout intrinsic sizing can populate InlineNodeData before the block
++  // has ever had layout, so inserting a child must still trigger re-collection.
++  const auto* block_flow = DynamicTo<LayoutBlockFlow>(owner);
++  return block_flow && block_flow->GetInlineNodeData();
++}
++
+ // Invalidate LayoutNG properties for insertion.
+ //
+ // They need to be invalidated when moving across inline formatting context
+@@ -200,9 +218,15 @@ void LayoutObjectChildList::InsertChildNode(LayoutObject* owner,
+     new_child->InsertedIntoTree();
+   }
+ 
+-  if (owner->IsInLayoutNGInlineFormattingContext() ||
+-      (owner->EverHadLayout() && owner->ChildrenInline())) {
+-    owner->SetChildNeedsCollectInlines();
++  if (RuntimeEnabledFeatures::LayoutInsertChildCollectInlinesFixEnabled()) {
++    if (ShouldMarkOwnerForCollectInlines(owner)) {
++      owner->SetChildNeedsCollectInlines();
++    }
++  } else {
++    if (owner->IsInLayoutNGInlineFormattingContext() ||
++        (owner->EverHadLayout() && owner->ChildrenInline())) {
++      owner->SetChildNeedsCollectInlines();
++    }
+   }
+ 
+   // Propagate the need to notify ancestors down into any
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 1d9d53587ea4b0705a8e5a321eb610843359cc31..5e1a0456d9e6d841b2d2c06b87cd9d7fd15437cb 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -3969,6 +3969,13 @@
+     {
+       name: "LayoutIgnoreMarginsForSticky",
+     },
++    {
++      // Killswitch for marking NeedsCollectInlines when inserting a child into
++      // a LayoutBlockFlow that already has InlineNodeData before its first
++      // layout. See crbug.com/591900986.
++      name: "LayoutInsertChildCollectInlinesFix",
++      status: "stable",
++    },
+     {
+       name: "LayoutOOFCollectInlinesFix",
+       status: "stable",
+diff --git a/third_party/blink/web_tests/TestExpectations b/third_party/blink/web_tests/TestExpectations
+index 5044d6a52611e7cab6e349007155671d9228daf3..b9bf8fab39f168349b243b82f4ca183dabe3b61d 100644
+--- a/third_party/blink/web_tests/TestExpectations
++++ b/third_party/blink/web_tests/TestExpectations
+@@ -9269,5 +9269,3 @@ crbug.com/566469808 [ Mac ] external/wpt/css/css-overflow/scrollbar-gutter-propa
+ # commit of the net::ERR_FILE_NOT_FOUND error page. Fix pending in crrev.com/c/8677279.
+ crbug.com/566257733 tables/mozilla/bugs/bug137388-1.html [ Failure Pass ]
+ crbug.com/566257733 tables/mozilla/bugs/bug137388-2.html [ Failure Pass ]
+-
+-crbug.com/591012095 external/wpt/css/css-anchor-position/container-queries/anchored-fallback-merge-anonymous-blocks.html [ Crash Failure ]

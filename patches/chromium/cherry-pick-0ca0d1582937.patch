@@ -1,0 +1,206 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Philip=20J=C3=A4genstedt?= <foolip@chromium.org>
+Date: Wed, 9 Dec 2026 05:14:53 -0800
+Subject: [M156] Prevent sync load completion in ResourceFetcher::StartLoad
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Original change's description:
+> Prevent sync load completion in ResourceFetcher::StartLoad
+>
+> Give StartLoad() the same treatment as RequestResource() and
+> EmulateLoadStartedForInspector(), letting IsInitiatingRequest()
+> (formerly IsInRequestResource()) return true while inside those methods.
+>
+> This is used by Document::ShouldComplete() to prevent the load event from firing synchronously within one of these methods.
+>
+> Fixed: 590435432
+> Change-Id: I9c801fef6a3a46fbc7868be35f9167c266089230
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8888405
+> Commit-Queue: Philip Jägenstedt <foolip@chromium.org>
+> Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1761299}
+
+(cherry picked from commit 8800c5da276dc1d5656e26b93bc338ef397d6901)
+
+Bug: 593320640,590435432
+Change-Id: I9c801fef6a3a46fbc7868be35f9167c266089230
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8924006
+Commit-Queue: Philip Jägenstedt <foolip@chromium.org>
+Reviewed-by: Philip Jägenstedt <foolip@chromium.org>
+Reviewed-by: Morten Stenshorne <mstensho@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2675}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index 6c5b527de07d8e25992ae9d6ba789f65076b28a0..03b897a2823227a21f7f3d574030b63b26bd621c 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -4447,7 +4447,7 @@ bool Document::ShouldComplete() {
+          !fetcher_->BlockingRequestCount() && !IsDelayingLoadEvent() &&
+          !javascript_url_task_handle_.IsActive() &&
+          load_event_progress_ != kLoadEventInProgress &&
+-         AllDescendantsAreComplete(this) && !Fetcher()->IsInRequestResource();
++         AllDescendantsAreComplete(this) && !Fetcher()->IsInitiatingRequest();
+ }
+ 
+ void Document::Abort() {
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
+index de2f14bc5480dde74c1958cbf4a0d7064a5a47b4..dee7f4db1437af376f07c88abae34242d18f01f8 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
+@@ -1354,7 +1354,7 @@ ukm::MojoUkmRecorder* ResourceFetcher::UkmRecorder() {
+ Resource* ResourceFetcher::RequestResource(FetchParameters& params,
+                                            const ResourceFactory& factory,
+                                            ResourceClient* client) {
+-  base::AutoReset<bool> r(&is_in_request_resource_, true);
++  base::AutoReset<bool> r(&is_initiating_request_, true);
+ 
+   // If detached, we do very early return here to skip all processing below.
+   if (properties_->IsDetached()) {
+@@ -2778,6 +2778,8 @@ bool ResourceFetcher::StartLoad(
+   DCHECK(resource);
+   DCHECK(resource->StillNeedsLoad());
+ 
++  base::AutoReset<bool> r(&is_initiating_request_, true);
++
+   ResourceLoader* loader = nullptr;
+ 
+   {
+@@ -3128,7 +3130,7 @@ void ResourceFetcher::EmulateLoadStartedForInspector(
+     mojom::blink::RequestContextType request_context,
+     network::mojom::RequestDestination request_destination,
+     const AtomicString& initiator_name) {
+-  base::AutoReset<bool> r(&is_in_request_resource_, true);
++  base::AutoReset<bool> r(&is_initiating_request_, true);
+ 
+   const KURL& url = resource->Url();
+   if (CachedResource(url)) {
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
+index 09598287fc96c5ea834bff15c6aae494815d5e28..0f659465cd086305b8af4686e0546330b27a9b1d 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
+@@ -153,9 +153,9 @@ class PLATFORM_EXPORT ResourceFetcher
+   // Returns whether this fetcher is detached from the associated context.
+   bool IsDetached() const;
+ 
+-  // Returns whether RequestResource or EmulateLoadStartedForInspector are being
+-  // called.
+-  bool IsInRequestResource() const { return is_in_request_resource_; }
++  // Returns whether RequestResource, StartLoad, or
++  // EmulateLoadStartedForInspector is being called.
++  bool IsInitiatingRequest() const { return is_initiating_request_; }
+ 
+   // Returns the observer object associated with this fetcher.
+   ResourceLoadObserver* GetResourceLoadObserver() {
+@@ -742,7 +742,7 @@ class PLATFORM_EXPORT ResourceFetcher
+   Member<ContextLifecycleNotifier> context_lifecycle_notifier_;
+ 
+   // This is not in the bit field below because we want to use AutoReset.
+-  bool is_in_request_resource_ = false;
++  bool is_initiating_request_ = false;
+ 
+   bool auto_load_images_ : 1;
+   bool allow_stale_resources_ : 1;
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher_test.cc b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher_test.cc
+index df7f778ec47b5726830d0a0faa4b3a0d3cfa0714..9406697202206c2493035cf3f346ced87c430996 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher_test.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher_test.cc
+@@ -153,6 +153,9 @@ class ResourceFetcherTestBase : public testing::Test {
+ 
+   class TestResourceLoadObserver final : public ResourceLoadObserver {
+    public:
++    explicit TestResourceLoadObserver(ResourceFetcher* fetcher = nullptr)
++        : fetcher_(fetcher) {}
++
+     // ResourceLoadObserver implementation.
+     void DidStartRequest(const FetchParameters&, ResourceType) override {}
+     void WillSendRequest(const ResourceRequest& request,
+@@ -163,6 +166,10 @@ class ResourceFetcherTestBase : public testing::Test {
+                          const Resource*) override {
+       request_ = PartialResourceRequest(request);
+       world_for_csp_ = options.world_for_csp;
++      if (fetcher_) {
++        is_initiating_request_during_will_send_ =
++            fetcher_->IsInitiatingRequest();
++      }
+     }
+     void DidChangePriority(uint64_t identifier,
+                            ResourceLoadPriority,
+@@ -180,7 +187,11 @@ class ResourceFetcherTestBase : public testing::Test {
+     void DidFinishLoading(uint64_t identifier,
+                           base::TimeTicks finish_time,
+                           int64_t encoded_data_length,
+-                          int64_t decoded_body_length) override {}
++                          int64_t decoded_body_length) override {
++      if (fetcher_) {
++        is_initiating_request_during_finish_ = fetcher_->IsInitiatingRequest();
++      }
++    }
+     void DidFailLoading(const KURL&,
+                         uint64_t identifier,
+                         const ResourceError&,
+@@ -201,6 +212,12 @@ class ResourceFetcherTestBase : public testing::Test {
+     const DOMWrapperWorld* GetLastWorldForCsp() const {
+       return world_for_csp_.Get();
+     }
++    std::optional<bool> IsInitiatingRequestDuringWillSend() const {
++      return is_initiating_request_during_will_send_;
++    }
++    std::optional<bool> IsInitiatingRequestDuringFinish() const {
++      return is_initiating_request_during_finish_;
++    }
+ 
+     void ClearLastRequest() {
+       request_ = std::nullopt;
+@@ -208,14 +225,18 @@ class ResourceFetcherTestBase : public testing::Test {
+     }
+ 
+     void Trace(Visitor* visitor) const override {
++      visitor->Trace(fetcher_);
+       visitor->Trace(world_for_csp_);
+       ResourceLoadObserver::Trace(visitor);
+     }
+ 
+    private:
++    Member<ResourceFetcher> fetcher_;
+     std::optional<PartialResourceRequest> request_;
+     bool interested_in_all_requests_ = false;
+     Member<const DOMWrapperWorld> world_for_csp_;
++    std::optional<bool> is_initiating_request_during_will_send_;
++    std::optional<bool> is_initiating_request_during_finish_;
+   };
+ 
+  protected:
+@@ -2882,4 +2903,30 @@ TEST_P(ResourceFetcherTest, UpdateImagePrioritiesWithAdditionalRequests) {
+   EXPECT_EQ(pending_update_count, 1);
+ }
+ 
++TEST_P(ResourceFetcherTest, IsInitiatingRequestDuringDirectStartLoad) {
++  auto* fetcher = CreateFetcher();
++  auto* observer = MakeGarbageCollected<TestResourceLoadObserver>(fetcher);
++  fetcher->SetResourceLoadObserver(observer);
++
++  KURL url("https://example.com/image.png");
++  RegisterMockedURLLoad(url);
++  ResourceRequest request(url);
++  request.SetRequestContext(mojom::blink::RequestContextType::IMAGE);
++  FetchParameters params = FetchParameters::CreateForTest(std::move(request));
++  params.SetLazyImageDeferred();
++  Resource* resource =
++      fetcher->RequestResource(params, TestImageResourceFactory(), nullptr);
++  ASSERT_TRUE(resource);
++  ASSERT_TRUE(resource->StillNeedsLoad());
++
++  EXPECT_FALSE(fetcher->IsInitiatingRequest());
++  EXPECT_TRUE(fetcher->StartLoad(resource));
++  EXPECT_FALSE(fetcher->IsInitiatingRequest());
++  EXPECT_EQ(observer->IsInitiatingRequestDuringWillSend(), true);
++  EXPECT_EQ(observer->IsInitiatingRequestDuringFinish(), std::nullopt);
++
++  platform_->GetURLLoaderMockFactory()->ServeAsynchronousRequests();
++  EXPECT_EQ(observer->IsInitiatingRequestDuringFinish(), false);
++}
++
+ }  // namespace blink

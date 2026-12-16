@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Antonio Maiorano <amaiorano@google.com>
+Date: Tue, 1 Dec 2026 08:23:55 -0800
+Subject: [vulkan] Fix Win Intel multi-layer copy hang/crash
+
+Enable Toggle::VulkanSplitBufferTextureCopyForArrayLayers on Windows
+Intel Vulkan, where multi-layer vkCmdCopyBufferToImage copies from
+host-visible buffers with bytesPerRow >= 16 KiB can hang or crash the
+GPU driver.
+
+Cover bytesPerRow == 16 KiB in CopyTests_B2T.ReallyLargeBytesPerRow.
+
+Bug: 590790716, 587994305
+Change-Id: I10ac31e11eaf2512c14f9ca103e40849c7c72df2
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/365395
+Reviewed-by: Kai Ninomiya <kainino@chromium.org>
+Commit-Queue: Antonio Maiorano <amaiorano@google.com>
+
+Electron adaptation notes (45-x-y):
+Test-only context drift in src/dawn/tests/end2end/CopyTests.cpp (the
+branch spells SCOPED_TRACE(testing::Message()) where upstream has
+Message()); the new 16 KiB bytesPerRow case was kept.
+
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index 0bdcee58155e61c5d2a244bf105be994dc8e69a8..b1a172ca30076c30fa2e974d1d7711fd33ffe3f7 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -513,9 +513,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+      {"vulkan_split_buffer_texture_copy_for_array_layers",
+       "Split a multi-layer buffer-to-texture / texture-to-buffer copy into one vkCmdCopy*Image "
+       "region per array layer / depth slice, each with an explicit per-layer buffer offset, "
+-      "instead of a single region with layerCount > 1. Workaround for Huawei Maleoon GPUs, whose "
+-      "drivers mis-stride the buffer between layers when bufferImageHeight is padded, corrupting "
+-      "every layer after the first.",
++      "instead of a single region with layerCount > 1. Workaround for Huawei Maleoon GPUs "
++      "(crbug.com/520126486), whose drivers mis-stride the buffer between layers when "
++      "bufferImageHeight is padded, corrupting every layer after the first, and for Windows Intel "
++      "Vulkan drivers (crbug.com/590790716) that can hang or crash on multi-layer host-visible "
++      "buffer copies with bytesPerRow >= 16 KiB.",
+       "https://issues.chromium.org/issues/520126486", ToggleStage::Device}},
+     {Toggle::VulkanForceAlphaWriteForAlphaToCoverage,
+      {"vulkan_force_alpha_write_for_alpha_to_coverage",
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index c0e2b72da9a19102affb33b343224e1888370e5b..1c9c562e2d59c7b174b669753a0a650c435ae896 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1262,6 +1262,10 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         // Dynamically indexed stores on boolean vectors cause crashes on Intel Windows Vulkan
+         // (crbug.com/556809584).
+         deviceToggles->Default(Toggle::PolyfillBoolVecDynamicStore, true);
++
++        // Multi-layer buffer-to-texture copies from host-visible buffers with bytesPerRow >= 16 KiB
++        // can hang or crash the GPU driver on Intel Windows Vulkan (crbug.com/590790716).
++        deviceToggles->Default(Toggle::VulkanSplitBufferTextureCopyForArrayLayers, true);
+     }
+ 
+     // The environment can request to various options for depth-stencil formats that could be
+diff --git a/src/dawn/tests/end2end/CopyTests.cpp b/src/dawn/tests/end2end/CopyTests.cpp
+index 329c0ec34fc5b83d226cb756cf6cc44f81fd34fd..41e5146d03da4a7ba5eddb9fba61f3c60ab98bef 100644
+--- a/src/dawn/tests/end2end/CopyTests.cpp
++++ b/src/dawn/tests/end2end/CopyTests.cpp
+@@ -3255,7 +3255,9 @@ TEST_P(CopyTests_B2T, ReallyLargeBytesPerRow) {
+     // - 18-bit row-pitch bytes boundary and near/above-boundary values to catch truncation
+     //   behavior (262144->0, 262400->256, 524288/1048576->0 without the workaround)
+     // - 14-bit row-width texels boundary with 1 byte/texel format (such as R8Unorm)
+-    for (uint32_t bytesPerRow : {(1u << 18), (1u << 18) + 256u, (1u << 19), (1u << 20)}) {
++    // - 16 KiB for multi-layer MapWrite copies on Windows Intel Vulkan (crbug.com/590790716)
++    for (uint32_t bytesPerRow :
++         {(1u << 14), (1u << 18), (1u << 18) + 256u, (1u << 19), (1u << 20)}) {
+         SCOPED_TRACE(testing::Message() << "bytesPerRow=" << bytesPerRow);
+         BufferSpec bufferSpec = MinimumBufferSpec({2, 2, 2}, /*overrideBytesPerRow=*/bytesPerRow);
+         DoTest(textureSpec, bufferSpec, {2, 2, 2});

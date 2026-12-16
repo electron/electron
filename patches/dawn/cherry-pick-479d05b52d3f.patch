@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lokbondo Kung <lokokung@google.com>
+Date: Mon, 16 Nov 2026 08:33:37 -0800
+Subject: [vulkan] Flush pending commands before exporting external images.
+
+- Passive operations such as Queue::WriteTexture() (and any mandatory
+  lazy clear recorded for partial writes) record into the pending
+  command context and update mLastSharedTextureMemoryUsageSerial without
+  scheduling a submission.
+- Previously, ImportedTextureBase::EndAccess() only submitted pending
+  commands when no export semaphore existed yet or when a layout
+  transition was needed, exporting a stale semaphore and reporting the
+  texture as initialized before the recorded commands ran.
+- Also trigger SubmitPendingCommands() in ImportedTextureBase::EndAccess
+  when mLastSharedTextureMemoryUsageSerial exceeds the last submitted
+  serial.
+- Add a white-box regression test in VulkanImageWrappingTests.
+
+Bug: 584071084
+Change-Id: I095cfd35ef4f51b38ea4960352722369db4124e0
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/358415
+Reviewed-by: Corentin Wallez <cwallez@chromium.org>
+Auto-Submit: Loko Kung <lokokung@google.com>
+Commit-Queue: Corentin Wallez <cwallez@chromium.org>
+
+diff --git a/src/dawn/native/vulkan/TextureVk.cpp b/src/dawn/native/vulkan/TextureVk.cpp
+index 2249f7f9fe1c31ddc98664faf91e7b0115703c23..f4a2f3d6c71403478e8719e9f7bf04c7af40472c 100644
+--- a/src/dawn/native/vulkan/TextureVk.cpp
++++ b/src/dawn/native/vulkan/TextureVk.cpp
+@@ -1812,13 +1812,19 @@ MaybeError ImportedTextureBase::EndAccess(ExternalSemaphoreHandle* handle,
+         targetLayout = VK_IMAGE_LAYOUT_GENERAL;
+     }
+ 
+-    // We have to manually trigger a transition if the texture hasn't been actually used or if we
+-    // need a layout transition.
+-    // TODO(dawn:1509): Avoid the empty submit.
+-    if (mExternalSemaphoreHandle == kNullExternalSemaphoreHandle || targetLayout != currentLayout) {
++    Queue* queue = ToBackend(GetDevice()->GetQueue());
++    bool hasPendingCommands = !GetDevice()->IsLost() && mLastSharedTextureMemoryUsageSerial >
++                                                            queue->GetLastSubmittedCommandSerial();
++
++    // We have to manually trigger a transition if the texture hasn't been actually used, if we
++    // need a layout transition, or if there are pending unsubmitted commands using the texture
++    // (such as a Queue::WriteTexture).
++    // TODO(crbug.com/42240696): Remove hasPendingCommands once WrapVulkanImage is removed, as
++    // SharedResourceMemory::EndAccessInternal already flushes pending commands.
++    if (mExternalSemaphoreHandle == kNullExternalSemaphoreHandle || targetLayout != currentLayout ||
++        hasPendingCommands) {
+         mDesiredExportLayout = targetLayout;
+ 
+-        Queue* queue = ToBackend(GetDevice()->GetQueue());
+         CommandRecordingContext* recordingContext = queue->GetPendingRecordingContext();
+         recordingContext->specialSyncTextures.insert(this);
+         DAWN_TRY(queue->SubmitPendingCommands());
+diff --git a/src/dawn/tests/white_box/VulkanImageWrappingTests.cpp b/src/dawn/tests/white_box/VulkanImageWrappingTests.cpp
+index 8ff81aa6e21c3932bbace6a666c38e01027db664..7a633d4d0ac343eeb315d07719d987cc30f64761 100644
+--- a/src/dawn/tests/white_box/VulkanImageWrappingTests.cpp
++++ b/src/dawn/tests/white_box/VulkanImageWrappingTests.cpp
+@@ -1023,6 +1023,72 @@ TEST_P(VulkanImageWrappingUsageTests, SRGBReinterpretation) {
+ 
+     IgnoreSignalSemaphore(texture);
+ }
++
++// Regression test for crbug.com/584071084: exporting a wrapped texture after a submitted render
++// pass with StoreOp::Discard (which populates an export semaphore while leaving the texture
++// uninitialized) followed by a partial Queue::WriteTexture (which records a lazy zero-clear and
++// copy into the recording context without submitting) must flush the pending context so
++// that both the lazy clear and the upload execute before export.
++TEST_P(VulkanImageWrappingUsageTests, WriteTextureAfterDiscardedRenderPassThenExport) {
++    // Use a 2x1 texture so the 1x1 Queue::WriteTexture below is a partial write that requires a
++    // lazy zero-clear of pixel (1, 0) when the texture is uninitialized.
++    wgpu::TextureDescriptor descriptor = defaultDescriptor;
++    descriptor.size = {2, 1, 1};
++
++    std::unique_ptr<ExternalTexture> externalTexture = mBackend->CreateTexture(
++        descriptor.size.width, descriptor.size.height, descriptor.format, descriptor.usage);
++
++    wgpu::Texture wrappedTexture =
++        WrapVulkanImage(secondDevice, &descriptor, externalTexture.get(), {},
++                        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
++    ASSERT_NE(wrappedTexture.Get(), nullptr);
++
++    // Clear to a known value, different from the one for the WriteTexture below.
++    ClearImage(secondDevice, wrappedTexture, {1.0f, 0.0f, 1.0f, 1.0f});
++
++    // ClearImage marks the texture initialized. Submit a LoadOp::Load + StoreOp::Discard render
++    // pass so that an export semaphore remains populated while Dawn's subresource tracking marks
++    // the texture uninitialized again, forcing the partial Queue::WriteTexture below to record a
++    // lazy zero-clear for pixel (1, 0) and flip the texture back to initialized at record time.
++    {
++        utils::ComboRenderPassDescriptor renderPass({wrappedTexture.CreateView()});
++        renderPass.cColorAttachments[0].loadOp = wgpu::LoadOp::Load;
++        renderPass.cColorAttachments[0].storeOp = wgpu::StoreOp::Discard;
++
++        wgpu::CommandEncoder encoder = secondDevice.CreateCommandEncoder();
++        encoder.BeginRenderPass(&renderPass).End();
++        wgpu::CommandBuffer commands = encoder.Finish();
++        secondDevice.GetQueue().Submit(1, &commands);
++    }
++
++    // Record a 1x1 Queue::WriteTexture at (0, 0) without calling Submit().
++    utils::RGBA8 writtenPixel(17, 34, 51, 255);
++    wgpu::TexelCopyTextureInfo dst = {.texture = wrappedTexture};
++    wgpu::TexelCopyBufferLayout dataLayout = {};
++    wgpu::Extent3D writeSize = {1, 1, 1};
++    secondDevice.GetQueue().WriteTexture(&dst, &writtenPixel, sizeof(writtenPixel), &dataLayout,
++                                         &writeSize);
++
++    ExternalImageExportInfoVkForTesting exportInfo = GetExternalImageExportInfo();
++    ASSERT_TRUE(mBackend->ExportImage(wrappedTexture, &exportInfo));
++    EXPECT_TRUE(exportInfo.isInitialized);
++    EXPECT_EQ(exportInfo.releasedOldLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++    EXPECT_EQ(exportInfo.releasedNewLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++    EXPECT_EQ(exportInfo.semaphores.size(), 1u);
++
++    // Import onto |device| as initialized (trusting exportInfo.isInitialized) and verify that
++    // pixel (0, 0) holds the written value and pixel (1, 0) was zero-cleared.
++    wgpu::Texture nextWrappedTexture = WrapVulkanImage(
++        device, &descriptor, externalTexture.get(), std::move(exportInfo.semaphores),
++        exportInfo.releasedOldLayout, exportInfo.releasedNewLayout, exportInfo.isInitialized);
++    ASSERT_NE(nextWrappedTexture.Get(), nullptr);
++
++    EXPECT_PIXEL_RGBA8_EQ(writtenPixel, nextWrappedTexture, 0, 0);
++    EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(0, 0, 0, 0), nextWrappedTexture, 1, 0);
++
++    IgnoreSignalSemaphore(nextWrappedTexture);
++}
++
+ class VulkanImageWrappingMultithreadTests : public VulkanImageWrappingUsageTests {
+   protected:
+     std::vector<wgpu::FeatureName> GetRequiredFeatures() override {

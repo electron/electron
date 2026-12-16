@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rob Pitkin <robpitkin@google.com>
+Date: Mon, 14 Dec 2026 11:00:29 -0800
+Subject: [M156] [ViewTransition] Re-evaluate owning document after
+ SkipTransition
+
+Original change's description:
+> [ViewTransition] Re-evaluate owning document after SkipTransition
+>
+> SkipTransition() during ViewTransitionSupplement::StartTransition() can
+> synchronously run script that moves the target element to another
+> Document, disconnects it, or starts a new transition. Previously,
+> StartTransition() cached the element's document and document-element
+> status beforehand, allowing the old document's ViewTransitionSupplement
+> to retain a transition whose element had moved to another frame.
+>
+> Loop to re-check navigation/active transitions after each
+> SkipTransition(), delegate to the new document's supplement if the
+> element moved, and evaluate the document and document-element status
+> afterwards.
+>
+> Fixed: 591887568
+> Change-Id: I90602826198a6a4d85a1b175b966f6d363dabd71
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8895529
+> Commit-Queue: Noam Rosenthal <nrosenthal@google.com>
+> Reviewed-by: Vladimir Levin <vmpstr@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1762503}
+
+(cherry picked from commit c4deec65cb5cc7d2f76db9e6a7bb046ea54f65be)
+
+Bug: 593676895,591887568
+Change-Id: I90602826198a6a4d85a1b175b966f6d363dabd71
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8916386
+Reviewed-by: Noam Rosenthal <nrosenthal@google.com>
+Commit-Queue: Rob Pitkin <robpitkin@chromium.org>
+Reviewed-by: Rob Pitkin <robpitkin@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2742}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/third_party/blink/renderer/core/view_transition/view_transition_supplement.cc b/third_party/blink/renderer/core/view_transition/view_transition_supplement.cc
+index 690ab84592ba76cd791bec89b05cb82013084605..469942179743094c7af883b5a95f319773ff1f5f 100644
+--- a/third_party/blink/renderer/core/view_transition/view_transition_supplement.cc
++++ b/third_party/blink/renderer/core/view_transition/view_transition_supplement.cc
+@@ -108,26 +108,41 @@ DOMViewTransition* ViewTransitionSupplement::StartTransition(
+     V8ViewTransitionCallback* callback,
+     const std::optional<Vector<String>>& types,
+     ExceptionState& exception_state) {
+-  bool for_document = element.IsDocumentElement();
+-  Document& document = element.GetDocument();
++  ViewTransition* active_transition = nullptr;
++  while (true) {
++    // Disallow script initiated transitions during a navigation initiated
++    // transition.
++    if (document_transition_ &&
++        !document_transition_->IsCreatedViaScriptAPI()) {
++      return ViewTransition::CreateSkipped(
++                 &element, callback,
++                 ViewTransition::PromiseResponse::kRejectAbort,
++                 ViewTransitionSkipReason::kNavigationTransitionActive, types)
++          ->GetScriptDelegate();
++    }
+ 
+-  // Disallow script initiated transitions during a navigation initiated
+-  // transition.
+-  if (document_transition_ && !document_transition_->IsCreatedViaScriptAPI()) {
+-    return ViewTransition::CreateSkipped(
+-               &element, callback,
+-               ViewTransition::PromiseResponse::kRejectAbort,
+-               ViewTransitionSkipReason::kNavigationTransitionActive, types)
+-        ->GetScriptDelegate();
+-  }
++    active_transition = GetTransition(element);
++    if (active_transition) {
++      // Starting a view-transition skips the currently active view-transition.
++      active_transition->SkipTransition(
++          ViewTransition::PromiseResponse::kRejectAbort,
++          ViewTransitionSkipReason::kNewTransitionStarted);
++      if (&element.GetDocument() != document_) {
++        // If `element` moved to a different Document during SkipTransition(),
++        // skip the new transition rather than mutating this supplement or
++        // starting a transition on the new Document.
++        return ViewTransition::CreateSkipped(
++                   &element, callback,
++                   ViewTransition::PromiseResponse::kRejectInvalidState,
++                   ViewTransitionSkipReason::kUnsupportedCapture, types)
++            ->GetScriptDelegate();
++      }
++      // SkipTransition() can synchronously advance captured transitions and run
++      // their DOM callbacks, which may start another transition on `element`.
++      // Loop to re-check navigation and active transitions.
++      continue;
++    }
+ 
+-  ViewTransition* active_transition = GetTransition(element);
+-  if (active_transition) {
+-    // Starting a view-transition skips the currently active view-transition.
+-    active_transition->SkipTransition(
+-        ViewTransition::PromiseResponse::kRejectAbort,
+-        ViewTransitionSkipReason::kNewTransitionStarted);
+-  } else {
+     auto it = skipped_with_pending_dom_callback_.find(&element);
+     if (it != skipped_with_pending_dom_callback_.end()) {
+       // A recently skipped view transition might not have triggered its DOM
+@@ -135,11 +150,16 @@ DOMViewTransition* ViewTransitionSupplement::StartTransition(
+       // the new view-transition.
+       active_transition = it->value;
+     }
++    break;
+   }
+ 
++  DCHECK_EQ(&element.GetDocument(), document_);
+   DCHECK(!GetTransition(element))
+       << "SkipTransition() should finish previously active view transition";
+ 
++  bool for_document = element.IsDocumentElement();
++  Document& document = element.GetDocument();
++
+   // We need to be connected to a view to have a transition.
+   if (!element.isConnected() || !document.View()) {
+     return ViewTransition::CreateSkipped(
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-view-transitions/move-element-on-skip-during-start.html b/third_party/blink/web_tests/external/wpt/css/css-view-transitions/move-element-on-skip-during-start.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..25f96e0d9ee29e7ab613af07110e72f7c406e3a0
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-view-transitions/move-element-on-skip-during-start.html
+@@ -0,0 +1,92 @@
++<!DOCTYPE html>
++<html>
++<title>View transitions: mutating or moving element when skipping active transition during startViewTransition</title>
++<link rel="help" href="https://www.w3.org/TR/css-view-transitions-1/">
++
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++
++<body></body>
++<script>
++async function createIframe(t) {
++  const iframe = document.createElement("iframe");
++  iframe.srcdoc = "<!DOCTYPE html><html><body><div>test</div></body></html>";
++  document.body.appendChild(iframe);
++  t.add_cleanup(() => iframe.remove());
++  await new Promise(resolve => {
++    iframe.addEventListener("load", resolve, { once: true });
++  });
++  return iframe;
++}
++
++promise_test(async t => {
++  assert_implements(document.startViewTransition,
++                    "Missing document.startViewTransition");
++
++  const iframe1 = await createIframe(t);
++  const doc1 = iframe1.contentDocument;
++  const doc2 = document.implementation.createHTMLDocument();
++  const root = doc1.documentElement;
++
++  const vt1 = doc1.startViewTransition(() => {
++    doc2.replaceChild(root, doc2.documentElement);
++  });
++  const vt2 = doc1.startViewTransition();
++
++  await Promise.allSettled([
++    vt1.ready,
++    vt1.finished,
++    vt2.ready,
++    vt2.finished,
++  ]);
++
++  assert_equals(doc1.activeViewTransition, null,
++                "Original document should not retain an activeViewTransition");
++  assert_equals(doc2.activeViewTransition, null,
++                "Target document should not leak an activeViewTransition");
++}, "Moving root element to another document when skipping an active transition does not crash or leak");
++
++promise_test(async t => {
++  assert_implements(document.startViewTransition,
++                    "Missing document.startViewTransition");
++
++  const iframe = await createIframe(t);
++  const doc = iframe.contentDocument;
++  const root = doc.documentElement;
++
++  const vt1 = doc.startViewTransition(() => {
++    root.remove();
++  });
++  const vt2 = doc.startViewTransition();
++
++  await promise_rejects_dom(t, "AbortError", doc.defaultView.DOMException, vt1.ready);
++  await Promise.allSettled([vt1.finished, vt2.ready, vt2.finished]);
++
++  assert_equals(doc.activeViewTransition, null,
++                "Document should not retain an activeViewTransition after root is disconnected");
++}, "Disconnecting root element when skipping an active transition cleans up cleanly");
++
++promise_test(async t => {
++  assert_implements(document.startViewTransition,
++                    "Missing document.startViewTransition");
++
++  const iframe = await createIframe(t);
++  const doc = iframe.contentDocument;
++
++  let vt3 = null;
++  const vt1 = doc.startViewTransition(() => {
++    vt3 = doc.startViewTransition();
++  });
++  const vt2 = doc.startViewTransition();
++
++  await promise_rejects_dom(t, "AbortError", doc.defaultView.DOMException, vt1.ready);
++  await Promise.allSettled([vt1.finished, vt2.ready, vt2.finished]);
++  if (vt3) {
++    await Promise.allSettled([vt3.ready, vt3.finished]);
++  }
++
++  assert_equals(doc.activeViewTransition, null,
++                "Document should not leak an activeViewTransition after nested startViewTransition");
++}, "Starting another transition when skipping an active transition does not hit DCHECK or leak");
++</script>
++</html>

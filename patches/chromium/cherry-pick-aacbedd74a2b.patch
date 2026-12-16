@@ -1,0 +1,579 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kevin Babbitt <kbabbitt@microsoft.com>
+Date: Fri, 11 Dec 2026 11:23:52 -0800
+Subject: [M156] Do not advance pseudo_ancestor_index on failed sub-matches or
+ @scope
+
+Original change's description:
+> Do not advance pseudo_ancestor_index on failed sub-matches or @scope
+>
+> When matching a rule against a PseudoElement (such as ::marker),
+> SelectorChecker tracks progress along context.pseudo_element_ancestors
+> via MatchResult::pseudo_ancestor_index. If the end-of-compound check
+> sees pseudo_ancestor_index >= size - 1, it concludes the selector
+> matched the PseudoElement.
+>
+> Two paths could advance pseudo_ancestor_index during a failed match,
+> allowing rules that do not name ::marker to match a marker
+> pseudo-element and bypass its property filter:
+>
+> 1. Failed sub-matches: SubResult::~SubResult() unconditionally
+>    propagated pseudo_ancestor_index back to the parent MatchResult even
+>    when the sub-match failed. For example, when matching the following
+>    against an li's marker:
+>
+>      ::after, .never { li:not(&) { outline-offset: 7px; } }
+>
+>    While matching :not(&), CheckPseudoElement() called
+>    DescendToNextPseudoElement() before rejecting ::after, and
+>    ~SubResult() committed index 0 to the outer MatchResult, causing the
+>    end-of-compound check to treat ::marker (index 0) as matched. The
+>    same incorrect advance occurred for :has(), :nth-child(... of ...),
+>    and ::slotted().
+>    Fix: propagate pseudo_ancestor_index only when CheckOne() succeeds,
+>    and reject pseudo-elements disallowed inside nested selector lists
+>    (like :not(&)) before descending.
+>
+> 2. Nested @scope retries: MatchForScopeActivation() passed the outer
+>    MatchResult directly into each scope-root attempt (innermost first).
+>    When a rightmost compound like ::marker or ::before advanced
+>    pseudo_ancestor_index before an ancestor compound failed on an inner
+>    root, the retry against an outer root inherited that stale state.
+>    Fix: isolate each attempt in a local MatchResult copy and commit it
+>    only on a match.
+>
+> Also guard MatchSelector()'s pseudo_ancestor_index end-of-compound check
+> with !CSSLogicalCombinationPseudoEnabled(). Under that flag,
+> PseudoElements are matched directly rather than via
+> pseudo_ancestor_index, and existing :is(::before) tests only passed
+> previously because ~SubResult() propagated pseudo_ancestor_index out of
+> :is().
+>
+> Fixed: 591883281
+> Change-Id: I47e94220e3d721a75deb4095a37c7d79334cd721
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8883912
+> Reviewed-by: Rune Lillesveen <futhark@chromium.org>
+> Commit-Queue: Kevin Babbitt <kbabbitt@microsoft.com>
+> Cr-Commit-Position: refs/heads/main@{#1764392}
+
+(cherry picked from commit 75f1d47ffaa3fdd1d5826268903d2059b4871f05)
+
+Bug: 594608036,591883281
+Change-Id: I47e94220e3d721a75deb4095a37c7d79334cd721
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8965267
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2728}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/third_party/blink/renderer/core/css/selector_checker.cc b/third_party/blink/renderer/core/css/selector_checker.cc
+index a7f0688cc25ecc94c58fde9a37aec0b191a31cc8..4500948c1caf8e8e9ff7c237012568dca6b6d316 100644
+--- a/third_party/blink/renderer/core/css/selector_checker.cc
++++ b/third_party/blink/renderer/core/css/selector_checker.cc
+@@ -885,8 +885,12 @@ SelectorChecker::MatchStatus SelectorChecker::MatchSelector(
+     return kSelectorFailsLocally;
+   }
+ 
+-  // Doing it manually here instead of destructor as result is later used in
+-  // MatchForSubSelector below.
++  // When CheckOne() succeeds on a pseudo-element simple selector,
++  // CheckPseudoElement() has advanced `sub_result.pseudo_ancestor_index`.
++  // Commit that progress back to `result` here so MatchForSubSelector() and the
++  // end-of-compound check below see the updated index. Failed sub-matches
++  // return above without committing, so a failed pseudo-element probe cannot
++  // advance the outer match state.
+   sub_result.PropagatePseudoAncestorIndex();
+   if (sub_result.dynamic_pseudo != kPseudoIdNone || context.pseudo_element) {
+     result.dynamic_pseudo = sub_result.dynamic_pseudo;
+@@ -927,7 +931,8 @@ SelectorChecker::MatchStatus SelectorChecker::MatchSelector(
+     // the pseudo-element ::column::scroll-marker (with the vector
+     // {::column, ::scroll-marker}), we'd get index 0, which isn't
+     // a match.
+-    if (context.pseudo_element &&
++    if (!RuntimeEnabledFeatures::CSSLogicalCombinationPseudoEnabled() &&
++        context.pseudo_element &&
+         (result.pseudo_ancestor_index == kNotFound ||
+          result.pseudo_ancestor_index <
+              context.pseudo_element_ancestors.size() - 1)) {
+@@ -1063,10 +1068,13 @@ SelectorChecker::MatchStatus SelectorChecker::MatchForScopeActivation(
+     next_context.style_scope = nullptr;
+     next_context.scope = activation.root;
+     CHECK(!NeedsScopeActivation(next_context));  // Keeps recursing otherwise.
+-    if (MatchSelector(next_context, result) == kSelectorMatches) {
+-      result.proximity = activation.proximity;
++    MatchResult sub_result = result;
++    if (MatchSelector(next_context, sub_result) == kSelectorMatches) {
++      sub_result.proximity = activation.proximity;
++      result = sub_result;
+       return kSelectorMatches;
+     }
++    result.flags |= sub_result.flags;
+   }
+   return kSelectorFailsLocally;
+ }
+@@ -3297,6 +3305,14 @@ bool SelectorChecker::MatchAllHighlightRules(
+ 
+ bool SelectorChecker::CheckPseudoElement(const SelectorCheckingContext& context,
+                                          MatchResult& result) const {
++  if (!RuntimeEnabledFeatures::CSSLogicalCombinationPseudoEnabled() &&
++      context.in_nested_complex_selector) {
++    // This would normally be rejected parse-time, but can happen
++    // with the & selector, so reject it match-time.
++    // See https://github.com/w3c/csswg-drafts/issues/7912.
++    return false;
++  }
++
+   const CSSSelector& selector = *context.selector;
+   PseudoId pseudo_id = selector.GetPseudoId(selector.GetPseudoType());
+   // Only descend down the ancestors chain if matching a (real) PseudoElement.
+@@ -3306,14 +3322,6 @@ bool SelectorChecker::CheckPseudoElement(const SelectorCheckingContext& context,
+ 
+   Element& element = GetCandidateElement(context, result);
+ 
+-  if (!RuntimeEnabledFeatures::CSSLogicalCombinationPseudoEnabled() &&
+-      context.in_nested_complex_selector) {
+-    // This would normally be rejected parse-time, but can happen
+-    // with the & selector, so reject it match-time.
+-    // See https://github.com/w3c/csswg-drafts/issues/7912.
+-    return false;
+-  }
+-
+   switch (selector.GetPseudoType()) {
+     case CSSSelector::kPseudoCue: {
+       SelectorCheckingContext sub_context(context);
+diff --git a/third_party/blink/renderer/core/css/selector_checker.h b/third_party/blink/renderer/core/css/selector_checker.h
+index 1d458ca6fc36c1e7d62379fe3ca06654a083f3fd..728173425e8d788cd6297bd77977f8199dd6f977 100644
+--- a/third_party/blink/renderer/core/css/selector_checker.h
++++ b/third_party/blink/renderer/core/css/selector_checker.h
+@@ -349,9 +349,11 @@ class CORE_EXPORT SelectorChecker {
+     MatchFlags flags{0};
+   };
+ 
+-  // Used for situations where we have "inner" selector matching, such as
+-  // :is(...). Ensures that we propagate the necessary sub-result data
+-  // to the outer MatchResult.
++  // A scoped MatchResult used for inner selector matching (such as :is() or
++  // :has()) and individual CheckOne() calls. On destruction, invalidation flags
++  // are always merged back into `parent_`, while other fields (dynamic_pseudo,
++  // custom_highlight_name, pseudo_ancestor_index) are discarded unless the
++  // caller explicitly commits them on a match.
+   class SubResult : public MatchResult {
+     STACK_ALLOCATED();
+ 
+@@ -359,17 +361,15 @@ class CORE_EXPORT SelectorChecker {
+     explicit SubResult(MatchResult& parent) : parent_(parent) {
+       pseudo_ancestor_index = parent_.pseudo_ancestor_index;
+     }
+-    ~SubResult() {
+-      parent_.flags |= flags;
+-      PropagatePseudoAncestorIndex();
+-    }
++    ~SubResult() { parent_.flags |= flags; }
++    // Propagates forward progress on `pseudo_ancestor_index` (see MatchResult)
++    // back to `parent_` so subsequent simple selectors in the compound match
++    // against the next ancestor in `context.pseudo_element_ancestors`, and the
++    // end-of-compound check can verify the entire ancestor chain was matched.
++    //
++    // Must only be called when the sub-match succeeded; calling it on a failed
++    // sub-match would incorrectly advance `parent_`'s position in the chain.
+     void PropagatePseudoAncestorIndex() {
+-      // Propagate only useful change in index, which is either:
+-      // a) kNotFound -> 0;
+-      // b) increasing index value.
+-      // Propagating is needed to later check that we've reached the end of
+-      // the ancestors array, meaning that the selector matches the full
+-      // ancestors chain.
+       if (pseudo_ancestor_index != kNotFound) {
+         parent_.pseudo_ancestor_index =
+             parent_.pseudo_ancestor_index == kNotFound
+diff --git a/third_party/blink/renderer/core/css/selector_checker_test.cc b/third_party/blink/renderer/core/css/selector_checker_test.cc
+index 16c1e6e17ae7a20bbd54a501cfd283abff321e01..eb7366ecc31026b8ee2d44de9486316178d5fc90 100644
+--- a/third_party/blink/renderer/core/css/selector_checker_test.cc
++++ b/third_party/blink/renderer/core/css/selector_checker_test.cc
+@@ -1222,6 +1222,174 @@ TEST_F(SelectorCheckerTest, PseudoScopeWithoutScope) {
+   EXPECT_FALSE(checker.Match(context, result));
+ }
+ 
++// Verifies internal MatchResult state (invalidation flags,
++// pseudo_ancestor_index, dynamic_pseudo, custom_highlight_name) and nested
++// ::before::marker backtracking across @scope activations, which cannot be
++// inspected via getComputedStyle in portable web tests.
++TEST_F(SelectorCheckerTest,
++       ScopeActivationPreservesFlagsAndIsolatesPseudoState) {
++  GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
++    <style>
++      #target::before { content: "x"; display: list-item; }
++      @scope (.a) {
++        #outer:scope #target:not(:scope)::before::marker {
++          unicode-bidi: bidi-override;
++        }
++        :scope:empty :not(:scope):not(:hover) {
++          outline-offset: 5px;
++        }
++      }
++    </style>
++    <div id="outer" class="a outer">
++      <div class="a">
++        <div class="a">
++          <ol><li id="item">item</li></ol>
++          <div id="target"></div>
++          <div id="regular"></div>
++        </div>
++      </div>
++    </div>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  // Multi-level nested @scope roots backtracking over a ::before::marker rule
++  // must not incorrectly advance pseudo_ancestor_index across failed attempts
++  // and must match the outer root.
++  Element* target = GetElementById("target");
++  ASSERT_TRUE(target);
++  PseudoElement* target_before = target->GetPseudoElement(kPseudoIdBefore);
++  ASSERT_TRUE(target_before);
++  PseudoElement* target_nested_marker =
++      target_before->GetPseudoElement(kPseudoIdMarker);
++  ASSERT_TRUE(target_nested_marker);
++  ASSERT_TRUE(target_nested_marker->GetComputedStyle());
++  EXPECT_EQ(UnicodeBidi::kBidiOverride,
++            target_nested_marker->ComputedStyleRef().GetUnicodeBidi());
++
++  Element* item = GetElementById("item");
++  ASSERT_TRUE(item);
++  PseudoElement* item_marker = item->GetPseudoElement(kPseudoIdMarker);
++  ASSERT_TRUE(item_marker);
++
++  Element* regular = GetElementById("regular");
++  ASSERT_TRUE(regular);
++  EXPECT_TRUE(regular->ComputedStyleRef().AffectedByHover());
++
++  auto match_scoped_rule = [&](const char* rule_text, Element& match_element,
++                               SelectorChecker::MatchResult& result) -> bool {
++    auto* scope_rule = DynamicTo<StyleRuleScope>(
++        css_test_helpers::ParseRule(GetDocument(), rule_text));
++    CHECK(scope_rule);
++    CHECK_EQ(1u, scope_rule->ChildRules().size());
++    auto* inner_rule = DynamicTo<StyleRule>(scope_rule->ChildRules()[0].Get());
++    CHECK(inner_rule);
++
++    SelectorChecker checker(SelectorChecker::kResolvingStyle);
++    ElementResolveContext element_context(match_element);
++    StyleScopeFrame style_scope_frame(
++        element_context.GetUltimateOriginatingElementOrSelf(),
++        /*parent=*/nullptr);
++    SelectorChecker::SelectorCheckingContext context{element_context};
++    context.selector = inner_rule->FirstSelector();
++    context.style_scope = &scope_rule->GetStyleScope();
++    context.style_scope_frame = &style_scope_frame;
++    return checker.Match(context, result);
++  };
++
++  // Failed @scope retries preserve invalidation flags without advancing
++  // pseudo_ancestor_index or retaining dynamic_pseudo.
++  {
++    SelectorChecker::MatchResult result;
++    EXPECT_FALSE(
++        match_scoped_rule("@scope (.a) { :not(:scope):not(:hover)::before {} }",
++                          *item_marker, result));
++    EXPECT_TRUE(result.HasFlag(MatchFlag::kAffectedByHover));
++    EXPECT_EQ(kNotFound, result.pseudo_ancestor_index);
++    EXPECT_EQ(kPseudoIdNone, result.dynamic_pseudo);
++  }
++  {
++    SelectorChecker::MatchResult result;
++    EXPECT_FALSE(match_scoped_rule(
++        "@scope (.a) { :scope:empty :not(:scope):not(:hover)::marker {} }",
++        *item_marker, result));
++    EXPECT_TRUE(result.HasFlag(MatchFlag::kAffectedByHover));
++    EXPECT_EQ(kNotFound, result.pseudo_ancestor_index);
++    EXPECT_EQ(kPseudoIdNone, result.dynamic_pseudo);
++  }
++  {
++    SelectorChecker::MatchResult result;
++    EXPECT_FALSE(match_scoped_rule(
++        "@scope (.a) { :scope:empty :not(:scope)::before {} }", *regular,
++        result));
++    EXPECT_EQ(kPseudoIdNone, result.dynamic_pseudo);
++  }
++  // Matching @scope propagates dynamic_pseudo and custom_highlight_name.
++  {
++    SelectorChecker::MatchResult result;
++    EXPECT_TRUE(match_scoped_rule(
++        "@scope (.a) { :not(:scope)::highlight(foo) {} }", *regular, result));
++    EXPECT_EQ(kPseudoIdHighlight, result.dynamic_pseudo);
++    EXPECT_EQ(AtomicString("foo"), AtomicString(result.custom_highlight_name));
++  }
++  // Scope activation at IsLastInComplexSelector() (e.g. @import scope(...))
++  // preserves already-matched dynamic_pseudo.
++  {
++    auto* scope_rule = DynamicTo<StyleRuleScope>(
++        css_test_helpers::ParseRule(GetDocument(), "@scope (.a) {}"));
++    ASSERT_TRUE(scope_rule);
++    auto* style_rule = DynamicTo<StyleRule>(
++        css_test_helpers::ParseRule(GetDocument(), "::before:not(:is()) {}"));
++    ASSERT_TRUE(style_rule);
++
++    SelectorChecker checker(SelectorChecker::kResolvingStyle);
++    ElementResolveContext element_context(*regular);
++    StyleScopeFrame style_scope_frame(*regular, /*parent=*/nullptr);
++    SelectorChecker::SelectorCheckingContext context{element_context};
++    context.selector = style_rule->FirstSelector();
++    context.pseudo_id = kPseudoIdBefore;
++    context.style_scope = &scope_rule->GetStyleScope();
++    context.style_scope_frame = &style_scope_frame;
++
++    SelectorChecker::MatchResult result;
++    EXPECT_TRUE(checker.Match(context, result));
++    EXPECT_EQ(kPseudoIdBefore, result.dynamic_pseudo);
++  }
++}
++
++// Direct uncached check for descendant :has(&) on a PseudoElement, since
++// StyleEngine::RecalcStyle otherwise caches :has() while styling the
++// originating element.
++TEST_F(SelectorCheckerTest,
++       UncachedPseudoHasDoesNotAdvancePseudoAncestorIndex) {
++  GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
++    <ol><li id="item-has" class="has-case"><span>item</span></li></ol>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  Element* item_has = GetElementById("item-has");
++  ASSERT_TRUE(item_has);
++  PseudoElement* marker = item_has->GetPseudoElement(kPseudoIdMarker);
++  ASSERT_TRUE(marker);
++
++  auto* parent_rule = DynamicTo<StyleRule>(css_test_helpers::ParseRule(
++      GetDocument(),
++      "::after, span { li.has-case:has(&)::before:not(:is()) {} }"));
++  ASSERT_TRUE(parent_rule);
++  ASSERT_TRUE(parent_rule->ChildRules());
++  ASSERT_EQ(1u, parent_rule->ChildRules()->size());
++  auto* child_rule =
++      DynamicTo<StyleRule>((*parent_rule->ChildRules())[0].Get());
++  ASSERT_TRUE(child_rule);
++
++  SelectorChecker checker(SelectorChecker::kResolvingStyle);
++  ElementResolveContext element_context(*marker);
++  SelectorChecker::SelectorCheckingContext context{element_context};
++  context.selector = child_rule->FirstSelector();
++  SelectorChecker::MatchResult result;
++  EXPECT_FALSE(checker.Match(context, result));
++  EXPECT_EQ(kNotFound, result.pseudo_ancestor_index);
++}
++
+ class LangTest : public PageTestBase {
+  public:
+   void SetUp() override {
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-cascade/scope-pseudo-element-matching.html b/third_party/blink/web_tests/external/wpt/css/css-cascade/scope-pseudo-element-matching.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..23ed7403f26b2d10129d722934ac980bec8a9d11
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-cascade/scope-pseudo-element-matching.html
+@@ -0,0 +1,101 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>@scope pseudo-element matching across nested scope activations</title>
++<link rel="help" href="https://drafts.csswg.org/css-cascade-6/#scoped-styles">
++<link rel="help" href="https://drafts.csswg.org/css-pseudo-4/#marker-pseudo">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<style>
++  body {
++    color: rgb(0, 128, 0);
++  }
++  #s {
++    display: inline list-item;
++  }
++  #s::before {
++    content: "x";
++  }
++  @scope (.a) {
++    :not(:scope)::before:not(:is()) {
++      color: rgb(255, 0, 0);
++      display: inline-block;
++      content-visibility: hidden;
++      outline-offset: 10px;
++    }
++    :scope.outer li:not(:scope)::marker {
++      unicode-bidi: bidi-override;
++    }
++    :scope:empty :not(:scope)::before {
++      content: "x";
++    }
++    #s:not(:scope)::marker {
++      unicode-bidi: bidi-override;
++    }
++  }
++  @scope (.s) {
++    li:not(:scope)::before:not(:is()) {
++      color: rgb(255, 0, 0);
++      outline-offset: 7px;
++    }
++  }
++</style>
++
++<div id="outer" class="a outer">
++  <div class="a">
++    <div class="a">
++      <span id="s">text</span>
++      <ol><li id="item">item</li></ol>
++      <div id="regular"></div>
++    </div>
++  </div>
++</div>
++
++<div class="s">
++  <div class="s">
++    <ul><li id="nested-scope-li">nested</li></ul>
++  </div>
++</div>
++<div class="s">
++  <ul><li id="single-scope-li">single</li></ul>
++</div>
++
++<script>
++test(() => {
++  const s = document.getElementById("s");
++  const markerStyle = getComputedStyle(s, "::marker");
++  assert_equals(markerStyle.color, "rgb(0, 128, 0)");
++  assert_equals(markerStyle.contentVisibility, "visible");
++  assert_equals(markerStyle.outlineOffset, "0px");
++  assert_equals(markerStyle.unicodeBidi, "bidi-override");
++
++  const beforeStyle = getComputedStyle(s, "::before");
++  assert_equals(beforeStyle.color, "rgb(255, 0, 0)");
++  assert_equals(beforeStyle.contentVisibility, "hidden");
++  assert_equals(beforeStyle.outlineOffset, "10px");
++}, "Failed ::before match in inner @scope activation does not match ::marker");
++
++test(() => {
++  const nestedLi = document.getElementById("nested-scope-li");
++  const singleLi = document.getElementById("single-scope-li");
++  const nestedMarkerStyle = getComputedStyle(nestedLi, "::marker");
++  const singleMarkerStyle = getComputedStyle(singleLi, "::marker");
++  assert_equals(nestedMarkerStyle.color, "rgb(0, 128, 0)");
++  assert_equals(nestedMarkerStyle.outlineOffset, "0px");
++  assert_equals(singleMarkerStyle.color, "rgb(0, 128, 0)");
++  assert_equals(singleMarkerStyle.outlineOffset, "0px");
++}, "Nested @scope roots do not apply ::before:not(:is()) properties to ::marker");
++
++test(() => {
++  const item = document.getElementById("item");
++  const markerStyle = getComputedStyle(item, "::marker");
++  assert_equals(markerStyle.color, "rgb(0, 128, 0)");
++  assert_equals(markerStyle.contentVisibility, "visible");
++  assert_equals(markerStyle.outlineOffset, "0px");
++  assert_equals(markerStyle.unicodeBidi, "bidi-override");
++}, "Backtracking across nested @scope roots still matches outer ::marker rule");
++
++test(() => {
++  const regular = document.getElementById("regular");
++  assert_equals(getComputedStyle(regular, "::before").content, "none");
++}, "Failed @scope activation does not generate ::before");
++</script>
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-pseudo/marker-not-matched-by-other-pseudo-selectors.html b/third_party/blink/web_tests/external/wpt/css/css-pseudo/marker-not-matched-by-other-pseudo-selectors.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..ee5c441bb5d2be9f727137a47360b5be51ba54fe
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-pseudo/marker-not-matched-by-other-pseudo-selectors.html
+@@ -0,0 +1,98 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>CSS Pseudo-Elements: ::marker is not matched by rules targeting other pseudo-elements</title>
++<link rel="help" href="https://drafts.csswg.org/css-pseudo-4/#marker-pseudo">
++<link rel="help" href="https://drafts.csswg.org/selectors-4/#pseudo-elements">
++<link rel="help" href="https://drafts.csswg.org/css-nesting-1/#nest-selector">
++<link rel="help" href="https://drafts.csswg.org/css-scoping-1/#slotted-pseudo">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<style>
++  body {
++    color: rgb(0, 128, 0);
++  }
++  li.k::before {
++    content: "x";
++  }
++  ::after, .never {
++    li.not-case:not(&)::before:not(:is()) {
++      color: rgb(255, 0, 0);
++      position: fixed;
++      outline-offset: 10px;
++    }
++    li.nth-case:nth-child(n of &, li)::before:not(:is()) {
++      color: rgb(255, 0, 0);
++      position: fixed;
++      outline-offset: 12px;
++    }
++    li.nth-last-case:nth-last-child(n of &, li)::before:not(:is()) {
++      color: rgb(255, 0, 0);
++      position: fixed;
++      outline-offset: 14px;
++    }
++  }
++  ::after, span {
++    li.has-case:has(> &)::before:not(:is()) {
++      color: rgb(255, 0, 0);
++      position: fixed;
++      outline-offset: 16px;
++    }
++  }
++  li.k:nth-child(n of li)::marker {
++    unicode-bidi: bidi-override;
++  }
++</style>
++
++<ol>
++  <li id="item-not" class="k not-case">item</li>
++  <li id="item-has" class="k has-case"><span>item</span></li>
++  <li id="item-nth" class="k nth-case">item</li>
++  <li id="item-nth-last" class="k nth-last-case">item</li>
++</ol>
++
++<div id="slotted-host">
++  <template shadowrootmode="open">
++    <style>
++      ::after, .never {
++        ::slotted(li.slotted-not:not(&)) {
++          unicode-bidi: plaintext;
++          outline-offset: 7px;
++        }
++      }
++    </style>
++    <ul><slot></slot></ul>
++  </template>
++  <li id="slotted-not" class="slotted-not">slotted-not</li>
++</div>
++
++<script>
++for (const [id, label] of [
++  ["item-not", ":not(&) with pseudo-element in parent rule"],
++  ["item-has", ":has(> &) with pseudo-element in parent rule"],
++  ["item-nth", ":nth-child(n of &, li) with pseudo-element in parent rule"],
++  ["item-nth-last", ":nth-last-child(n of &, li) with pseudo-element in parent rule"],
++]) {
++  test(() => {
++    const item = document.getElementById(id);
++    const markerStyle = getComputedStyle(item, "::marker");
++    assert_equals(markerStyle.color, "rgb(0, 128, 0)");
++    assert_equals(markerStyle.position, "static");
++    assert_equals(markerStyle.outlineOffset, "0px");
++    assert_equals(markerStyle.unicodeBidi, "bidi-override");
++
++    const beforeStyle = getComputedStyle(item, "::before");
++    assert_equals(beforeStyle.color, "rgb(255, 0, 0)");
++    assert_equals(beforeStyle.position, "fixed");
++  }, `Failed sub-match in ${label} does not match ::marker`);
++}
++
++test(() => {
++  const slottedNot = document.getElementById("slotted-not");
++  const markerStyle = getComputedStyle(slottedNot, "::marker");
++  assert_equals(markerStyle.unicodeBidi, "isolate");
++  assert_equals(markerStyle.outlineOffset, "0px");
++  const itemStyle = getComputedStyle(slottedNot);
++  assert_equals(itemStyle.unicodeBidi, "plaintext");
++  assert_equals(itemStyle.outlineOffset, "7px");
++}, "::slotted() with :not(&) containing a pseudo-element does not match ::marker");
++</script>
