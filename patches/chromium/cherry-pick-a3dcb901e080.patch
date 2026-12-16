@@ -1,0 +1,588 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mason Freed <masonf@chromium.org>
+Date: Mon, 7 Dec 2026 19:35:01 -0800
+Subject: Make SlotAssignmentRecalcForbiddenScope global across lifecycle [2/3]
+
+Design doc: go/fixing-slot-assignment-recalc-2
+
+SlotAssignmentRecalcForbiddenScope previously tracked a per-Document
+counter, which allowed a flat-tree walk in document A (during style
+recalc, layout, or lifecycle) to climb across a frame boundary and
+trigger synchronous slot assignment recalc in document B. In addition,
+several post-layout and post-lifecycle phases (scroll anchoring, scroll
+marker selection updates, compositing inputs, pre-paint, paint, and
+IntersectionObserverController::ComputeIntersections) did not hold a
+SlotAssignmentRecalcForbiddenScope.
+
+Make SlotAssignmentRecalcForbiddenScope a global main-thread counter so
+forbidding slot assignment recalc in one document forbids it across all
+documents, with a PassKey<SVGImage>-gated AllowForSVGImage scope for
+SVGImage's isolated scriptless Page lifecycle updates. Cover scroll
+anchoring, scroll marker selection updates, compositing inputs,
+pre-paint, paint, and
+IntersectionObserverController::ComputeIntersections.
+
+Fixed: 589800511, 589957945, 589824264, 586227403, 586070966
+Fixed: 591010999, 591240689, 591244124, 586172543, 584675203
+Fixed: 584004187, 589800512, 590200886
+Change-Id: I474110bf44bfed1b80b4bf6bd1e0ee70191f7af7
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8883745
+Reviewed-by: Stefan Zager <szager@chromium.org>
+Commit-Queue: Mason Freed <masonf@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1765288}
+
+Electron adaptation notes (45-x-y): Ported from the 44-x-y version of this pick. This branch predates the slot-assignment invariant series (no SlotAssignmentRecalcInProgressScope, single-pass SlotAssignment::RecalcAssignment(), DCHECK-only per-Document SlotAssignmentRecalcForbiddenScope), so: slot_assignment_recalc_forbidden_scope.h/.cc and build.gni were taken from upstream (global main-thread counter, IsForbidden(), AllowForSVGImage); Document::SlotAssignmentRecalcForbiddenRecursionDepth()/IsSlotAssignmentRecalcForbidden() and the DCHECK-only member were removed from document.h; every existing scope construction on this branch was switched to the no-argument form (container_node.cc, document.cc UpdateStyleAndLayoutTreeForThisDocument(), local_frame_view.cc PerformLayout()/RunStyleAndLayoutLifecyclePhases()/PropagateFrameRectsRecursively(), scroll_marker_group_data.cc, slot_assignment.cc, style_engine.h DOMRemovalScope, node_test.cc), and the readers were switched to SlotAssignmentRecalcForbiddenScope::IsForbidden() (node.cc ToString(), element.cc SetIsInCanvasSubtree(), slot_assignment.cc RecalcAssignment()). Element::CreateAndAttachShadowRoot() replaced its DCHECK-only NestingLevelIncrementer with the scope. New scopes added as upstream: ContainerNode::RemoveChildInternal() (by hand; this branch's body differs) and RemoveChildren(), LocalFrameView compositing-inputs, pre-paint (keeping this branch's LocalFrameMetricsAggregator timer) and paint phases, IntersectionObserverController::ComputeIntersections(), and scroll anchoring + ExecutePendingScrollMarkerSelectionUpdates() moved into the post-layout scope. Upstream hunks that only converted scopes or IsSlotAssignmentRecalcForbidden() readers that do not exist on this branch were not applied (StyleEngine, Document::Shutdown(), other LocalFrameView sites, Element overscroll/scroll-target helpers, display_lock_document_state.cc, display_lock_utilities.cc, anchor_element_metrics.cc, hit_test_result.cc, html_media_element.cc); slot_assignment.h's R5 comment edit had no counterpart. container_node.cc gained a direct document.h include as upstream has. Test files display_lock_context_test.cc and slot_assignment_test.cc conflicted (they exercise upstream-only APIs) and were left unchanged; node_test.cc and svg_image_test.cc were kept. On this branch the pick is DCHECK-only: the only readers of the global counter are DCHECKs and DCHECK_IS_ON() blocks, because release enforcement upstream comes from the slot-assignment invariant series, which is not backported; the header comment was adjusted to say so instead of referring to SlotAssignment::RecalcShadowRoots().
+
+diff --git a/third_party/blink/renderer/core/css/style_engine.h b/third_party/blink/renderer/core/css/style_engine.h
+index c3cb44c49d437046e959a9eade9734380078dbae..f03588c09b656d0d07d99d0cbde80bb11cd390bc 100644
+--- a/third_party/blink/renderer/core/css/style_engine.h
++++ b/third_party/blink/renderer/core/css/style_engine.h
+@@ -142,8 +142,7 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
+ 
+    public:
+     explicit DOMRemovalScope(StyleEngine& engine)
+-        : forbid_slot_recalc_(engine.GetDocument()),
+-          in_removal_(&engine.in_dom_removal_, true) {}
++        : in_removal_(&engine.in_dom_removal_, true) {}
+ 
+    private:
+     // Recalculating slot assignment during DOM/flat-tree removal can reassign
+diff --git a/third_party/blink/renderer/core/dom/build.gni b/third_party/blink/renderer/core/dom/build.gni
+index 4fd0981f9ce8d834fd6cf8264649ed68d6d44b74..ea377bf59bb8ce5df02e7536c0075c5a217c1bdc 100644
+--- a/third_party/blink/renderer/core/dom/build.gni
++++ b/third_party/blink/renderer/core/dom/build.gni
+@@ -271,6 +271,7 @@ blink_core_sources_dom = [
+   "slot_assignment.h",
+   "slot_assignment_engine.cc",
+   "slot_assignment_engine.h",
++  "slot_assignment_recalc_forbidden_scope.cc",
+   "slot_assignment_recalc_forbidden_scope.h",
+   "space_split_string.cc",
+   "space_split_string.h",
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index 4195ea680a67a161e616a72e8ff1b8d286f08973..8f3959d8300d7f62b6563060f74b06212aceaa42 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -37,6 +37,7 @@
+ #include "third_party/blink/renderer/core/dom/child_frame_disconnector.h"
+ #include "third_party/blink/renderer/core/dom/child_list_mutation_scope.h"
+ #include "third_party/blink/renderer/core/dom/class_collection.h"
++#include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+ #include "third_party/blink/renderer/core/dom/element_traversal.h"
+ #include "third_party/blink/renderer/core/dom/events/event_dispatch_forbidden_scope.h"
+@@ -554,7 +555,7 @@ void ContainerNode::InsertBefore(const VectorOf<Node>& new_children,
+   // 5. Insert node into parent before reference child.
+   NodeVector post_insertion_notification_targets;
+   {
+-    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+     ChildListMutationScope mutation(*this);
+     InsertNodeVector(new_children, ref_child, AdoptAndInsertBefore(),
+                      post_insertion_notification_targets);
+@@ -604,7 +605,7 @@ Node* ContainerNode::InsertBefore(Node* new_child,
+   // 5. Insert node into parent before reference child.
+   NodeVector post_insertion_notification_targets;
+   {
+-    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+     ChildListMutationScope mutation(*this);
+     InsertNodeVector(targets, ref_child, AdoptAndInsertBefore(),
+                      post_insertion_notification_targets);
+@@ -808,7 +809,7 @@ void ContainerNode::ReplaceChild(const VectorOf<Node>& new_children,
+       return;
+     }
+ 
+-    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+ 
+     // 10. Adopt node into parent’s node document.
+     // 14. Insert node into parent before reference child with the suppress
+@@ -888,7 +889,7 @@ Node* ContainerNode::ReplaceChild(Node* new_child,
+         needs_recheck = true;
+     }
+ 
+-    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+ 
+     // 13. Let nodes be node’s children if node is a DocumentFragment node, and
+     // a list containing solely node otherwise.
+@@ -1082,6 +1083,7 @@ bool ContainerNode::RemoveChildInternal(Node& old_child,
+   Node* prev = old_child.previousSibling();
+   Node* next = old_child.nextSibling();
+   {
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+     StyleEngine::DOMRemovalScope style_scope(engine);
+     RemoveBetween(prev, next, old_child);
+     NotifyNodeRemoved(old_child);
+@@ -1185,6 +1187,7 @@ void ContainerNode::RemoveChildren() {
+     StyleEngine::DetachLayoutTreeScope detach_scope(engine);
+     bool has_element_child = false;
+     {
++      SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+       StyleEngine::DOMRemovalScope style_scope(engine);
+       EventDispatchForbiddenScope assert_no_event_dispatch;
+       ScriptForbiddenScope forbid_script;
+@@ -1237,7 +1240,7 @@ void ContainerNode::AppendChildren(const VectorOf<Node>& new_children,
+ 
+   NodeVector post_insertion_notification_targets;
+   {
+-    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+     ChildListMutationScope mutation(*this);
+     InsertNodeVector(new_children, nullptr, AdoptAndAppendChild(),
+                      post_insertion_notification_targets);
+@@ -1269,7 +1272,7 @@ Node* ContainerNode::AppendChild(Node* new_child,
+ 
+   NodeVector post_insertion_notification_targets;
+   {
+-    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+     ChildListMutationScope mutation(*this);
+     InsertNodeVector(targets, nullptr, AdoptAndAppendChild(),
+                      post_insertion_notification_targets);
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index ae1d222acdb5be33823a3ee4dc0948a9e7568089..8b83a2797936f5ee7644e6a68832de9b0b394d7e 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -2792,7 +2792,7 @@ void Document::UpdateStyleAndLayoutTreeForThisDocument() {
+   // least after InStyleRecalc() check below in order to avoid superfluous
+   // check, which would be the cause of web tests timeout when dcheck is on.
+ 
+-  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(*this);
++  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+ 
+   if (InStyleRecalc()) {
+     NOTREACHED() << "We should not re-enter style recalc for the same document";
+diff --git a/third_party/blink/renderer/core/dom/document.h b/third_party/blink/renderer/core/dom/document.h
+index 0dc9687be3179bbe3aaab54caac9021661d6187b..b26f54bbd8f1c1892e514f80259e47312b3ce6b4 100644
+--- a/third_party/blink/renderer/core/dom/document.h
++++ b/third_party/blink/renderer/core/dom/document.h
+@@ -1975,15 +1975,6 @@ class CORE_EXPORT Document : public ContainerNode,
+ 
+   bool IsSlotAssignmentDirty() const;
+ 
+-#if DCHECK_IS_ON()
+-  unsigned& SlotAssignmentRecalcForbiddenRecursionDepth() {
+-    return slot_assignment_recalc_forbidden_recursion_depth_;
+-  }
+-  bool IsSlotAssignmentRecalcForbidden() {
+-    return slot_assignment_recalc_forbidden_recursion_depth_ > 0;
+-  }
+-#endif
+-
+   // Queues `control` to have its suggested (autofill preview) value cleared,
+   // because it entered a canvas subtree. That can run script, so it can't be
+   // done where controls enter a canvas subtree (e.g. during slot assignment
+@@ -3180,9 +3171,6 @@ class CORE_EXPORT Document : public ContainerNode,
+   std::unique_ptr<ukm::UkmRecorder> ukm_recorder_;
+   const int64_t ukm_source_id_;
+ 
+-#if DCHECK_IS_ON()
+-  unsigned slot_assignment_recalc_forbidden_recursion_depth_ = 0;
+-#endif
+   unsigned slot_assignment_recalc_depth_ = 0;
+   unsigned flat_tree_traversal_forbidden_recursion_depth_ = 0;
+ 
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index ba6f0a1a5d4204e50d3675b502ce17a7a78064a3..37bb858fc1f7fae7fb0d8f3c979957cc398bba2c 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -160,6 +160,7 @@
+ #include "third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
+ #include "third_party/blink/renderer/core/dom/slot_assignment.h"
++#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
+ #include "third_party/blink/renderer/core/dom/space_split_string.h"
+ #include "third_party/blink/renderer/core/dom/text.h"
+ #include "third_party/blink/renderer/core/dom/user_action_element_traversal.h"
+@@ -4509,7 +4510,7 @@ void Element::VerifySubtreeIsInCanvas(bool value) {
+ void Element::SetIsInCanvasSubtree(bool value) {
+   if (value == IsInCanvasSubtree()) {
+ #if DCHECK_IS_ON()
+-    if (!GetDocument().IsSlotAssignmentRecalcForbidden()) {
++    if (!SlotAssignmentRecalcForbiddenScope::IsForbidden()) {
+       VerifySubtreeIsInCanvas(value);
+     }
+ #endif
+@@ -6903,10 +6904,7 @@ void Element::UpdateAncestorWithDirAuto(UpdateAncestorTraversal traversal) {
+ 
+ ShadowRoot& Element::CreateAndAttachShadowRoot(ShadowRootMode type,
+                                                SlotAssignmentMode mode) {
+-#if DCHECK_IS_ON()
+-  NestingLevelIncrementer slot_assignment_recalc_forbidden_scope(
+-      GetDocument().SlotAssignmentRecalcForbiddenRecursionDepth());
+-#endif
++  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+   EventDispatchForbiddenScope assert_no_event_dispatch;
+   ScriptForbiddenScope forbid_script;
+ 
+diff --git a/third_party/blink/renderer/core/dom/node.cc b/third_party/blink/renderer/core/dom/node.cc
+index 23120ce92bb737bfa0a9f71d232cc51db53849a1..905ad156b7306264b8aee7070574cb06b7acc19b 100644
+--- a/third_party/blink/renderer/core/dom/node.cc
++++ b/third_party/blink/renderer/core/dom/node.cc
+@@ -71,6 +71,7 @@
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
+ #include "third_party/blink/renderer/core/dom/slot_assignment.h"
+ #include "third_party/blink/renderer/core/dom/slot_assignment_engine.h"
++#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
+ #include "third_party/blink/renderer/core/dom/static_node_list.h"
+ #include "third_party/blink/renderer/core/dom/template_content_document_fragment.h"
+ #include "third_party/blink/renderer/core/dom/text.h"
+@@ -2718,7 +2719,7 @@ String Node::ToString() const {
+     DumpAttributeDesc(*this, html_names::kStyleAttr, builder);
+   }
+ #if DCHECK_IS_ON()
+-  if (!GetDocument().IsSlotAssignmentRecalcForbidden() && IsEditable(*this)) {
++  if (!SlotAssignmentRecalcForbiddenScope::IsForbidden() && IsEditable(*this)) {
+     builder.Append(" (editable)");
+   }
+ #else
+diff --git a/third_party/blink/renderer/core/dom/node_test.cc b/third_party/blink/renderer/core/dom/node_test.cc
+index 48a69f81eeb9bd651159da9552169399994cf8b6..4d857765dd6b7229a01418c7b5c35d88cdf67617 100644
+--- a/third_party/blink/renderer/core/dom/node_test.cc
++++ b/third_party/blink/renderer/core/dom/node_test.cc
+@@ -1042,7 +1042,7 @@ TEST_F(NodeTest, ToStringDisallowedAssignmentRecalc) {
+   Element* element = GetDocument().getElementById(AtomicString("element"));
+   element->setAttribute(html_names::kSlotAttr, AtomicString("slot"));
+ 
+-  SlotAssignmentRecalcForbiddenScope forbidden_scope(GetDocument());
++  SlotAssignmentRecalcForbiddenScope forbidden_scope;
+   element->ToString();
+ }
+ #endif
+diff --git a/third_party/blink/renderer/core/dom/scroll_marker_group_data.cc b/third_party/blink/renderer/core/dom/scroll_marker_group_data.cc
+index b4de8ff7757105a1e1489789abb6679b1f318062..c2187baa93bfbb8e7bc4371aa1fd0b27b40a4320 100644
+--- a/third_party/blink/renderer/core/dom/scroll_marker_group_data.cc
++++ b/third_party/blink/renderer/core/dom/scroll_marker_group_data.cc
+@@ -563,8 +563,7 @@ Element* ScrollMarkerGroupData::ChooseMarkerRecursively() {
+     return nullptr;
+   }
+   // Verify that the flat tree walks below do not recalculate slot assignments.
+-  SlotAssignmentRecalcForbiddenScope forbid_slot_assignment_recalc(
+-      scroll_markers.front()->GetDocument());
++  SlotAssignmentRecalcForbiddenScope forbid_slot_assignment_recalc;
+ 
+   HeapVector<Member<Element>> scroll_marker_targets;
+   HeapVector<Member<Node>> nearest_ancestor_scroll_container;
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment.cc b/third_party/blink/renderer/core/dom/slot_assignment.cc
+index b08621d2678ca1fcea967814af97f386102bf244..ebc56400577a0a0ee763905f7ac663bc7afe95c4 100644
+--- a/third_party/blink/renderer/core/dom/slot_assignment.cc
++++ b/third_party/blink/renderer/core/dom/slot_assignment.cc
+@@ -248,12 +248,9 @@ void SlotAssignment::RecalcAssignment() {
+     NestingLevelIncrementer slot_assignment_recalc_depth(
+         owner_->GetDocument().SlotAssignmentRecalcDepth());
+ 
+-#if DCHECK_IS_ON()
+-    DCHECK(!owner_->GetDocument().IsSlotAssignmentRecalcForbidden());
+-#endif
++    DCHECK(!SlotAssignmentRecalcForbiddenScope::IsForbidden());
+     // To detect recursive RecalcAssignment, which shouldn't happen.
+-    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(
+-        owner_->GetDocument());
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+ 
+     // The accessibility cache must be invalidated before flat tree traversal
+     // is forbidden, because the process of invalidation accesses the old flat
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.cc b/third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..003da40a84705d2bfd2c5bc7710beb5d6a889b5a
+--- /dev/null
++++ b/third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.cc
+@@ -0,0 +1,41 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
++
++#include "base/check_op.h"
++#include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/platform/wtf/wtf.h"
++
++namespace blink {
++
++unsigned SlotAssignmentRecalcForbiddenScope::depth_ = 0;
++
++SlotAssignmentRecalcForbiddenScope::SlotAssignmentRecalcForbiddenScope() {
++  DCHECK(IsMainThread());
++  ++depth_;
++  CHECK_NE(depth_, 0u);
++}
++
++SlotAssignmentRecalcForbiddenScope::~SlotAssignmentRecalcForbiddenScope() {
++  DCHECK(IsMainThread());
++  CHECK_NE(depth_, 0u);
++  --depth_;
++}
++
++SlotAssignmentRecalcForbiddenScope::AllowForSVGImage::AllowForSVGImage(
++    base::PassKey<SVGImage>,
++    const Document& document) {
++  DCHECK(IsMainThread());
++  if (!document.InStyleRecalc()) {
++    reset_depth_.emplace(&SlotAssignmentRecalcForbiddenScope::depth_, 0u);
++  }
++}
++
++SlotAssignmentRecalcForbiddenScope::AllowForSVGImage::~AllowForSVGImage() {
++  DCHECK(IsMainThread());
++  CHECK(!reset_depth_.has_value() || depth_ == 0u);
++}
++
++}  // namespace blink
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h b/third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h
+index 3eaf280087c043bcb6f1740bc42cfcbc032554bb..7a835ca9b3675f62c08a166b6150a9b7695acdae 100644
+--- a/third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h
++++ b/third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h
+@@ -5,42 +5,64 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_DOM_SLOT_ASSIGNMENT_RECALC_FORBIDDEN_SCOPE_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_DOM_SLOT_ASSIGNMENT_RECALC_FORBIDDEN_SCOPE_H_
+ 
+-#include "base/dcheck_is_on.h"
+-#include "third_party/blink/renderer/core/dom/document.h"
++#include <optional>
++
++#include "base/auto_reset.h"
++#include "base/types/pass_key.h"
++#include "third_party/blink/renderer/core/core_export.h"
++#include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+ 
+ namespace blink {
+ 
+-#if DCHECK_IS_ON()
+-class SlotAssignmentRecalcForbiddenScope {
++class Document;
++class SVGImage;
++
++// Marks a region where the tree is unstable (in the middle of a DOM mutation,
++// during layout-tree detach, or during style, layout, compositing inputs,
++// pre-paint, paint, or post-layout/post-lifecycle observation walks), so slot
++// assignment recalc must not run in any document (rule R5 in
++// slot_assignment.h). The counter is global rather than per-document so that
++// cross-document traversals cannot bypass the guard. On this branch the scope
++// is only enforced in DCHECK builds; release enforcement needs the upstream
++// slot-assignment invariant series, which is not backported.
++class CORE_EXPORT [[nodiscard]] SlotAssignmentRecalcForbiddenScope {
+   STACK_ALLOCATED();
+ 
+  public:
+-  explicit SlotAssignmentRecalcForbiddenScope(Document& document)
+-      : count_(document.SlotAssignmentRecalcForbiddenRecursionDepth()) {
+-    ++count_;
+-  }
+-
++  SlotAssignmentRecalcForbiddenScope();
+   SlotAssignmentRecalcForbiddenScope(
+       const SlotAssignmentRecalcForbiddenScope&) = delete;
+   SlotAssignmentRecalcForbiddenScope& operator=(
+       const SlotAssignmentRecalcForbiddenScope&) = delete;
+-  ~SlotAssignmentRecalcForbiddenScope() { --count_; }
++  ~SlotAssignmentRecalcForbiddenScope();
+ 
+- private:
+-  unsigned& count_;
+-};
+-#else
+-class SlotAssignmentRecalcForbiddenScope {
+-  STACK_ALLOCATED();
++  static bool IsForbidden() { return depth_ > 0; }
+ 
+- public:
+-  explicit SlotAssignmentRecalcForbiddenScope(Document&) {}
+-  SlotAssignmentRecalcForbiddenScope(
+-      const SlotAssignmentRecalcForbiddenScope&) = delete;
+-  SlotAssignmentRecalcForbiddenScope& operator=(
+-      const SlotAssignmentRecalcForbiddenScope&) = delete;
++  // SVGImage owns an isolated, scriptless Page whose lifecycle update can run
++  // while an outer Page is in layout or paint. That isolated document cannot
++  // share DOM nodes with the outer Page, so it may flush its own slot
++  // assignments (provided it is not already in style recalc) before
++  // re-entering SlotAssignmentRecalcForbiddenScope for its own
++  // style/layout/paint.
++  class CORE_EXPORT [[nodiscard]] AllowForSVGImage {
++    STACK_ALLOCATED();
++
++   public:
++    AllowForSVGImage(base::PassKey<SVGImage>, const Document&);
++    AllowForSVGImage(const AllowForSVGImage&) = delete;
++    AllowForSVGImage& operator=(const AllowForSVGImage&) = delete;
++    ~AllowForSVGImage();
++
++   private:
++    std::optional<base::AutoReset<unsigned>> reset_depth_;
++  };
++
++ private:
++  // TODO(crbug.com/589824264): Consider whether a process-global counter is
++  // overly restrictive and could be scoped to the local frame root instead
++  // (taking care for cross-page/popup references and frameless documents).
++  static unsigned depth_;
+ };
+-#endif
+ 
+ }  // namespace blink
+ 
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index c4dc06aa8058dda3939e97bbfb935cf3f8c5c1da..24b3d3426db6b18470d6d18f71009ae84626d64d 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -801,7 +801,7 @@ void LocalFrameView::PerformLayout() {
+ 
+   const bool has_subtree_layout_roots = HasSubtreeLayoutRoots();
+ 
+-  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(*document);
++  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+   if (!has_subtree_layout_roots) {
+     Node* body = document->body();
+     if (IsA<HTMLFrameSetElement>(body) && body->GetLayoutObject()) {
+@@ -2983,18 +2983,15 @@ bool LocalFrameView::RunStyleAndLayoutLifecyclePhases(
+     return false;
+ 
+   // Now we can run post layout steps in preparation for further phases.
+-  ForAllNonThrottledLocalFrameViews([](LocalFrameView& frame_view) {
+-    frame_view.PerformScrollAnchoringAdjustments();
+-  });
+-
+   {
+-    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(
+-        *frame_->GetDocument());
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
++    ForAllNonThrottledLocalFrameViews([](LocalFrameView& frame_view) {
++      frame_view.PerformScrollAnchoringAdjustments();
++    });
+     ExecutePendingSnapUpdates();
++    ExecutePendingScrollMarkerSelectionUpdates();
+   }
+ 
+-  ExecutePendingScrollMarkerSelectionUpdates();
+-
+   ProcessDeferredScrollEvents();
+ 
+   frame_->GetPage()->GetValidationMessageClient().LayoutOverlay();
+@@ -3028,6 +3025,7 @@ bool LocalFrameView::RunCompositingInputsLifecyclePhase(
+   // TODO(pdr): This descendant dependent treewalk should be integrated into
+   // the prepaint tree walk.
+   {
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+ #if DCHECK_IS_ON()
+     SetIsUpdatingDescendantDependentFlags(true);
+ #endif
+@@ -3096,6 +3094,7 @@ bool LocalFrameView::RunPrePaintLifecyclePhase(
+       kPostOrder);
+ 
+   {
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+     SCOPED_UMA_AND_UKM_TIMER(GetMetricsAggregator(),
+                              LocalFrameMetricsAggregator::kPrePaint);
+ 
+@@ -3141,6 +3140,7 @@ void LocalFrameView::RunPaintLifecyclePhase(PaintBenchmarkMode benchmark_mode) {
+ 
+   bool needed_full_update = false;
+   {
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+     // paint_controller will be constructed when PaintTree repaints, and will
+     // be destructed after PushPaintArtifactToCompositor.
+     std::optional<PaintController> paint_controller;
+@@ -4327,7 +4327,7 @@ void LocalFrameView::PropagateFrameRectsInternal() {
+ 
+ void LocalFrameView::PropagateFrameRectsRecursively() {
+   CHECK(RuntimeEnabledFeatures::AvoidEmbeddedContentViewLocationEnabled());
+-  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(*frame_->GetDocument());
++  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+   if (NeedsFrameRectPropagation()) {
+     PropagateFrameRects();
+   }
+diff --git a/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.cc b/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.cc
+index bec48899001f0a48fdca511e78dd36fb830ee9e5..ea6591103bbc125adaf5d05b09586063cbdb3c80 100644
+--- a/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.cc
++++ b/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.cc
+@@ -7,6 +7,7 @@
+ #include "third_party/blink/public/platform/task_type.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
+ #include "third_party/blink/renderer/core/frame/frame_owner.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+@@ -152,6 +153,7 @@ void IntersectionObserverController::ComputeIntersections(
+   if (!GetExecutionContext()) {
+     return;
+   }
++  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
+   TRACE_EVENT0("blink,devtools.timeline",
+                "IntersectionObserverController::"
+                "computeIntersections");
+diff --git a/third_party/blink/renderer/core/svg/graphics/svg_image.cc b/third_party/blink/renderer/core/svg/graphics/svg_image.cc
+index 3b9129de750d230a44658bb80a44cbdde3f73cc3..76b8bfac871873aa045f4dadab24ec326e785c14 100644
+--- a/third_party/blink/renderer/core/svg/graphics/svg_image.cc
++++ b/third_party/blink/renderer/core/svg/graphics/svg_image.cc
+@@ -33,6 +33,7 @@
+ #include "third_party/blink/renderer/core/animation/document_timeline.h"
+ #include "third_party/blink/renderer/core/dom/element_traversal.h"
+ #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
++#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
+@@ -502,6 +503,8 @@ std::optional<PaintRecord> SVGImage::PaintRecordForCurrentFrame(
+   frame->GetPage()->GetSettings().SetForceDarkModeEnabled(
+       draw_info.IsDarkModeEnabled());
+ 
++  SlotAssignmentRecalcForbiddenScope::AllowForSVGImage allow_slot_recalc(
++      base::PassKey<SVGImage>(), *frame->GetDocument());
+   view->UpdateAllLifecyclePhases(DocumentUpdateReason::kSVGImage);
+ 
+   if (RuntimeEnabledFeatures::SvgImageAnimationResetEnabled()) {
+@@ -777,6 +780,8 @@ void SVGImage::ServiceAnimations(
+   // but to preserve correct coherence of the cache of the output with
+   // the needsRepaint bits of the PaintLayers in the image.
+   LocalFrameView* frame_view = frame->View();
++  SlotAssignmentRecalcForbiddenScope::AllowForSVGImage allow_slot_recalc(
++      base::PassKey<SVGImage>(), *frame->GetDocument());
+   frame_view->UpdateAllLifecyclePhasesExceptPaint(
+       DocumentUpdateReason::kSVGImage);
+ 
+@@ -852,6 +857,8 @@ void SVGImage::UpdateLifecycleForUse(
+   // Temporarily disable change notifications triggered by the lifecycle
+   // update.
+   ImageObserverDisabler disable_image_observer(this);
++  SlotAssignmentRecalcForbiddenScope::AllowForSVGImage allow_slot_recalc(
++      base::PassKey<SVGImage>(), *GetFrame()->GetDocument());
+   GetFrame()->View()->UpdateAllLifecyclePhasesExceptPaint(
+       DocumentUpdateReason::kSVGImage);
+ }
+diff --git a/third_party/blink/renderer/core/svg/graphics/svg_image_test.cc b/third_party/blink/renderer/core/svg/graphics/svg_image_test.cc
+index 8d2ffed91aba4eec197c8aaddfb9a4d8c92c6832..0b50cde29617587f35ac3c0d0d77ea2dde943ba9 100644
+--- a/third_party/blink/renderer/core/svg/graphics/svg_image_test.cc
++++ b/third_party/blink/renderer/core/svg/graphics/svg_image_test.cc
+@@ -15,6 +15,7 @@
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/common/scheme_registry.h"
+ #include "third_party/blink/public/platform/scheduler/test/renderer_scheduler_test_support.h"
++#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+ #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+@@ -1326,4 +1327,21 @@ TEST_F(SVGImageTest, DeferredShutdownDetachesChromeClientImmediately) {
+   test::RunPendingTasks();
+ }
+ 
++TEST_F(SVGImageTest, AllowedDuringOuterSlotAssignmentRecalcForbiddenScope) {
++  static constexpr char kUseDocument[] = R"SVG(
++    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
++      <defs>
++        <rect id="r" width="100" height="100" fill="green"/>
++      </defs>
++      <use href="#r"/>
++    </svg>
++  )SVG";
++  Load(base::span_from_cstring(kUseDocument), /*should_pause=*/false);
++
++  SlotAssignmentRecalcForbiddenScope outer_forbid;
++  ASSERT_TRUE(SlotAssignmentRecalcForbiddenScope::IsForbidden());
++  PumpFrame();
++  EXPECT_TRUE(SlotAssignmentRecalcForbiddenScope::IsForbidden());
++}
++
+ }  // namespace blink
