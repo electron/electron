@@ -15,6 +15,7 @@ import {
   spawnAndWait,
   startRemoteControlApp
 } from './lib/spec-helpers.ts';
+import { baseUserDataPath, getWorkerId, workerUserDataPath } from './vitest/worker-user-data.ts';
 
 // Behaviour that spec/vitest/runner.ts and spec/vitest/worker.ts add to vitest.
 describe('spec runner', () => {
@@ -115,14 +116,10 @@ describe('spec runner', () => {
       const vitestMjs = path.join(import.meta.dirname, 'node_modules', 'vitest', 'vitest.mjs');
       const vitestConfig = path.join(import.meta.dirname, 'vitest.config.ts');
       const workerPrefix = `nested-${process.pid}-`;
-      const userData = app.getPath('userData');
-      const userDataParent = path.dirname(userData);
-      const outerSuffix = `-worker-${process.env.ELECTRON_SPEC_WORKER_ID || process.pid}`;
-      const userDataBase = path.basename(userData);
-      const appDirName = userDataBase.endsWith(outerSuffix)
-        ? userDataBase.slice(0, -outerSuffix.length)
-        : userDataBase.replace(/-worker-.*$/, '');
-      const nestedDirPrefix = `${appDirName}-worker-${workerPrefix}`;
+      const baseUserData = baseUserDataPath(app.getPath('userData'), getWorkerId());
+      const nestedPrefixPath = workerUserDataPath(baseUserData, workerPrefix);
+      const userDataParent = path.dirname(nestedPrefixPath);
+      const nestedDirPrefix = path.basename(nestedPrefixPath);
       defer(async () => {
         const entries = await fs.promises.readdir(userDataParent).catch(() => [] as string[]);
         await Promise.all(
