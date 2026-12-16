@@ -1517,7 +1517,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         expect(w.isVisible(), 'parent is visible').toBe(true);
         expect(c.isVisible(), 'child is visible').toBe(true);
 
-        await closeWindow(c);
+        await closeWindow(c, { assertNotWindows: false });
       });
     });
 
@@ -2543,7 +2543,8 @@ describe('BrowserWindow module', { retry: 0 }, () => {
 
       ifdescribe(process.platform === 'win32')('Fullscreen state', { tags: ['serial'] }, () => {
         describe('with properties', () => {
-          it('can be set with the fullscreen constructor option', () => {
+          it('can be set with the fullscreen constructor option', async () => {
+            await closeWindow(w);
             w = new BrowserWindow({ fullscreen: true });
             expect(w.fullScreen).toBe(true);
           });
@@ -2631,7 +2632,8 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         });
 
         describe('with functions', () => {
-          it('can be set with the fullscreen constructor option', () => {
+          it('can be set with the fullscreen constructor option', async () => {
+            await closeWindow(w);
             w = new BrowserWindow({ fullscreen: true });
             expect(w.isFullScreen()).toBe(true);
           });
