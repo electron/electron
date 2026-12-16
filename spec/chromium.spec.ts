@@ -5657,7 +5657,7 @@ describe('window.getScreenDetails', () => {
       }
     });
     const screens = await getScreenDetails();
-    expect(screens).toBe('Permission denied.');
+    expect(screens).toBe("Failed to execute 'getScreenDetails' on 'Window': Permission denied.");
   });
 
   it('returns screens when permission is granted', async () => {

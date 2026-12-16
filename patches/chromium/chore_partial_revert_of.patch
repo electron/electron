@@ -14,10 +14,10 @@ track down the source of this problem & figure out if we can fix it
 by changing something in Electron.
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 64bcdb3a418c440fe1c3b66aff457b1c9d4a8a6d..7b1e8bd3ddbca1f08309e7ab80374da79f9f15b8 100644
+index 22356fc5f7cd48b5b73f4436c15e4f15a8a18cd8..1821cfd3edb88c9aee7f721a029c679bcdc205b1 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -5975,7 +5975,7 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -5976,7 +5976,7 @@ FrameTree* WebContentsImpl::CreateNewWindow(
            : IsGuest();
    // While some guest types do not have a guest SiteInstance, the ones that
    // don't all override WebContents creation above.

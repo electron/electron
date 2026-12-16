@@ -12,10 +12,10 @@ that the new window is created in its own BrowsingInstance (and process).
 TODO(loc): this patch is currently broken.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 7ca6c6cb1809c556cffe2f245294bab2f9b04c65..cd1212835d0bd3343a01115f77105e58094ececc 100644
+index 0ba960638e87233162e58813dbd3c67437f3c619..776235a034f684b8ce44242dc7ad42ff10ff10c6 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -11313,8 +11313,9 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11327,8 +11327,9 @@ void RenderFrameHostImpl::CreateNewWindow(
        GetOutermostMainFrame()->GetLastCommittedURL(), last_committed_origin_,
        params->window_container_type, params->target_url,
        params->referrer.To<Referrer>(), params->frame_name, params->disposition,
@@ -27,7 +27,7 @@ index 7ca6c6cb1809c556cffe2f245294bab2f9b04c65..cd1212835d0bd3343a01115f77105e58
  
    // If this frame isn't allowed to create a window, return early (before we
    // consume transient user activation).
-@@ -11323,6 +11324,11 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11337,6 +11338,11 @@ void RenderFrameHostImpl::CreateNewWindow(
      return;
    }
  
@@ -40,10 +40,10 @@ index 7ca6c6cb1809c556cffe2f245294bab2f9b04c65..cd1212835d0bd3343a01115f77105e58
    // important to do this before we return from the |opener_suppressed| case
    // below.
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index e582edbda3de43cece2ba7f32a90c9369ccaf349..8ab1962eb70661697cf449c03014c8b0b87481f7 100644
+index 3ea77d9a61a240fbfa2154920f572343b7a05861..5e97a24f0af5e0c8dd49941a1bc5f75ca3776e27 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -6000,6 +6000,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -6001,6 +6001,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
    create_params.initially_hidden = renderer_started_hidden;
    create_params.initial_popup_url = params.target_url;
  
@@ -54,7 +54,7 @@ index e582edbda3de43cece2ba7f32a90c9369ccaf349..8ab1962eb70661697cf449c03014c8b0
    // Even though all codepaths leading here are in response to a renderer
    // trying to open a new window, if the new window ends up in a different
    // browsing instance, then the RenderViewHost, RenderWidgetHost,
-@@ -6054,6 +6058,13 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -6055,6 +6059,13 @@ FrameTree* WebContentsImpl::CreateNewWindow(
    // Sets the newly created WebContents WindowOpenDisposition.
    new_contents_impl->original_window_open_disposition_ = params.disposition;
  
@@ -68,7 +68,7 @@ index e582edbda3de43cece2ba7f32a90c9369ccaf349..8ab1962eb70661697cf449c03014c8b0
    // If the new frame has a name, make sure any SiteInstances that can find
    // this named frame have proxies for it.  Must be called after
    // SetSessionStorageNamespace, since this calls CreateRenderView, which uses
-@@ -6109,13 +6120,6 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -6110,13 +6121,6 @@ FrameTree* WebContentsImpl::CreateNewWindow(
      AddWebContentsDestructionObserver(new_contents_impl);
    }
  
@@ -98,7 +98,7 @@ index 47ab7881dc88c91e5eae806ea8b33907f985be9e..16e7eab296807d4e0b5de25321a16304
  
  // Operation result when the renderer asks the browser to create a new window.
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index 9d711d57f9f511a8651063030b4fbdd1f01b4f0b..584b491ffbe186515a7ff46d0b3b716d2353e0f6 100644
+index 79a5ede3f593792606c5b04e8006ce3f3f079f4d..ad0f1f82d6fac6e7899f3d56a4a767182d8bfaaa 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
 @@ -838,6 +838,8 @@ bool ContentBrowserClient::CanCreateWindow(
@@ -111,7 +111,7 @@ index 9d711d57f9f511a8651063030b4fbdd1f01b4f0b..584b491ffbe186515a7ff46d0b3b716d
      bool opener_suppressed,
      bool* no_javascript_access) {
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index cf4e31f0576ab741f122bd0e4e0892801b2d44f6..ffca7ef3657e84860be0dffd445b2c46ed8cb45e 100644
+index b1d0d890e8dc713675665f13bdc4dffac89cde56..80f830fdc130b1e765c4fa6c1ef422ef8f4d1f0c 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
 @@ -217,6 +217,7 @@ class TrustedURLLoaderHeaderClient;
@@ -246,10 +246,10 @@ index fa85c237083f73e4fe5fb3359d1f51fbd25e70f5..68f37d13b45a4d3a4f695f6a5638739f
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
-index 932933090ba89cb3e5067b42297fdd11dba4271f..c3247f6858c480f22797ebc219ec08991f08be1b 100644
+index 64d92d8e9f91f1ed1395581f147e2d6abecc1c17..d9ceca65cbbf95fc9ef2d6e26f82e163145437e3 100644
 --- a/third_party/blink/renderer/core/frame/local_dom_window.cc
 +++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
-@@ -2439,6 +2439,8 @@ DOMWindow* LocalDOMWindow::open(v8::Isolate* isolate,
+@@ -2464,6 +2464,8 @@ DOMWindow* LocalDOMWindow::open(v8::Isolate* isolate,
    WebWindowFeatures window_features =
        GetWindowFeaturesFromString(features, entered_window);
  
