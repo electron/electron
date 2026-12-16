@@ -14,7 +14,7 @@ Reviewed-on: https://chromium-review.googlesource.com/c/chromium/third_party/ffm
 Reviewed-by: Thomas Guilbert <tguilbert@chromium.org>
 
 diff --git a/libavformat/mov.c b/libavformat/mov.c
-index 89dca68b8eb679bbbf46b05d51dfd91b8df11b16..e123b391240e0e7ede1b9fabba9ba1b77d853160 100644
+index 29fe34e76e86544ea96df28fc60bddc4ced2e2bd..bf3aba7550e4af9f766c35a529cac7a20728f07b 100644
 --- a/libavformat/mov.c
 +++ b/libavformat/mov.c
 @@ -910,12 +910,13 @@ static int mov_read_iacb(MOVContext *c, AVIOContext *pb, MOVAtom atom)

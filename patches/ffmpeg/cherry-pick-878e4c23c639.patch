@@ -66,7 +66,7 @@ index 9b5437fb16280993dca3d223f1034af63a80ddbc..8004f614ac0bff318063a0a599a1f195
      int nb_heif_item;
      HEIFGrid *heif_grid;
 diff --git a/libavformat/mov.c b/libavformat/mov.c
-index e123b391240e0e7ede1b9fabba9ba1b77d853160..173d091e545b3154d350080e2252d2c982699a8a 100644
+index bf3aba7550e4af9f766c35a529cac7a20728f07b..d5f1db894169d36b5d927e57b5fc4197c5dc1c6c 100644
 --- a/libavformat/mov.c
 +++ b/libavformat/mov.c
 @@ -206,6 +206,23 @@ static HEIFItem *get_heif_item(MOVContext *c, unsigned id)
@@ -145,7 +145,7 @@ index e123b391240e0e7ede1b9fabba9ba1b77d853160..173d091e545b3154d350080e2252d2c9
      st = get_curr_st(c);
      if (!st)
          return 0;
-@@ -2000,7 +2012,7 @@ static int mov_read_mvhd(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+@@ -2003,7 +2015,7 @@ static int mov_read_mvhd(MOVContext *c, AVIOContext *pb, MOVAtom atom)
  
  static void set_curr_stream_little_endian(MOVContext *c)
  {
@@ -154,7 +154,7 @@ index e123b391240e0e7ede1b9fabba9ba1b77d853160..173d091e545b3154d350080e2252d2c9
  
      if (!st)
          return;
-@@ -2062,7 +2074,7 @@ static int mov_read_pcmc(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+@@ -2065,7 +2077,7 @@ static int mov_read_pcmc(MOVContext *c, AVIOContext *pb, MOVAtom atom)
      format_flags = avio_r8(pb);
      pcm_sample_size = avio_r8(pb);
  
@@ -163,7 +163,7 @@ index e123b391240e0e7ede1b9fabba9ba1b77d853160..173d091e545b3154d350080e2252d2c9
      if (!st)
          return 0;
      sc = st->priv_data;
-@@ -2121,7 +2133,7 @@ static int mov_read_colr(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+@@ -2124,7 +2136,7 @@ static int mov_read_colr(MOVContext *c, AVIOContext *pb, MOVAtom atom)
  
      st = get_curr_st(c);
      if (!st) {
@@ -172,7 +172,7 @@ index e123b391240e0e7ede1b9fabba9ba1b77d853160..173d091e545b3154d350080e2252d2c9
          if (!item)
              return 0;
      }
-@@ -3182,8 +3194,9 @@ int ff_mov_read_stsd_entries(MOVContext *c, AVIOContext *pb, int entries)
+@@ -3185,8 +3197,9 @@ int ff_mov_read_stsd_entries(MOVContext *c, AVIOContext *pb, int entries)
      MOVStreamContext *sc;
      int pseudo_stream_id;
  
@@ -184,7 +184,7 @@ index e123b391240e0e7ede1b9fabba9ba1b77d853160..173d091e545b3154d350080e2252d2c9
      sc = st->priv_data;
  
      for (pseudo_stream_id = 0;
-@@ -3283,7 +3296,7 @@ static int mov_read_stsd(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+@@ -3286,7 +3299,7 @@ static int mov_read_stsd(MOVContext *c, AVIOContext *pb, MOVAtom atom)
      MOVStreamContext *sc;
      int ret, entries;
  
@@ -193,7 +193,7 @@ index e123b391240e0e7ede1b9fabba9ba1b77d853160..173d091e545b3154d350080e2252d2c9
      if (!st)
          return 0;
      sc = st->priv_data;
-@@ -7550,7 +7563,7 @@ static int mov_read_frma(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+@@ -7566,7 +7579,7 @@ static int mov_read_frma(MOVContext *c, AVIOContext *pb, MOVAtom atom)
      enum AVCodecID id;
      AVStream *st;
  
@@ -202,7 +202,7 @@ index e123b391240e0e7ede1b9fabba9ba1b77d853160..173d091e545b3154d350080e2252d2c9
      if (!st)
          return 0;
      sc = st->priv_data;
-@@ -9464,6 +9477,9 @@ static int mov_read_ispe(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+@@ -9480,6 +9493,9 @@ static int mov_read_ispe(MOVContext *c, AVIOContext *pb, MOVAtom atom)
      HEIFItem *item;
      uint32_t width, height;
  
@@ -212,7 +212,7 @@ index e123b391240e0e7ede1b9fabba9ba1b77d853160..173d091e545b3154d350080e2252d2c9
      avio_r8(pb);  /* version */
      avio_rb24(pb);  /* flags */
      width  = avio_rb32(pb);
-@@ -9486,6 +9502,9 @@ static int mov_read_irot(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+@@ -9502,6 +9518,9 @@ static int mov_read_irot(MOVContext *c, AVIOContext *pb, MOVAtom atom)
      HEIFItem *item;
      int angle;
  
@@ -222,7 +222,7 @@ index e123b391240e0e7ede1b9fabba9ba1b77d853160..173d091e545b3154d350080e2252d2c9
      angle = avio_r8(pb) & 0x3;
  
      av_log(c->fc, AV_LOG_TRACE, "irot: item_id %d, angle %u\n",
-@@ -9506,6 +9525,9 @@ static int mov_read_imir(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+@@ -9522,6 +9541,9 @@ static int mov_read_imir(MOVContext *c, AVIOContext *pb, MOVAtom atom)
      HEIFItem *item;
      int axis;
  
@@ -232,7 +232,7 @@ index e123b391240e0e7ede1b9fabba9ba1b77d853160..173d091e545b3154d350080e2252d2c9
      axis = avio_r8(pb) & 0x1;
  
      av_log(c->fc, AV_LOG_TRACE, "imir: item_id %d, axis %u\n",
-@@ -9533,14 +9555,21 @@ static int mov_read_iprp(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+@@ -9549,14 +9571,21 @@ static int mov_read_iprp(MOVContext *c, AVIOContext *pb, MOVAtom atom)
      unsigned count;
      int nb_atoms = 0;
      int version, flags;
@@ -254,7 +254,7 @@ index e123b391240e0e7ede1b9fabba9ba1b77d853160..173d091e545b3154d350080e2252d2c9
      a.size -= 8;
      while (a.size >= 8) {
          MOVAtoms *ref = av_dynarray2_add((void**)&atoms, &nb_atoms, sizeof(MOVAtoms), NULL);
-@@ -9621,9 +9650,11 @@ static int mov_read_iprp(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+@@ -9637,9 +9666,11 @@ static int mov_read_iprp(MOVContext *c, AVIOContext *pb, MOVAtom atom)
          }
      }
  
@@ -267,7 +267,7 @@ index e123b391240e0e7ede1b9fabba9ba1b77d853160..173d091e545b3154d350080e2252d2c9
      for (int i = 0; i < nb_atoms; i++)
          av_free(atoms[i].data);
      av_free(atoms);
-@@ -11088,6 +11119,7 @@ static int mov_read_header(AVFormatContext *s)
+@@ -11104,6 +11135,7 @@ static int mov_read_header(AVFormatContext *s)
      mov->trak_index = -1;
      mov->primary_item_id = -1;
      mov->cur_item_id = -1;
@@ -275,7 +275,7 @@ index e123b391240e0e7ede1b9fabba9ba1b77d853160..173d091e545b3154d350080e2252d2c9
      /* .mov and .mp4 aren't streamable anyway (only progressive download if moov is before mdat) */
      if (pb->seekable & AVIO_SEEKABLE_NORMAL)
          atom.size = avio_size(pb);
-@@ -11115,10 +11147,10 @@ static int mov_read_header(AVFormatContext *s)
+@@ -11131,10 +11163,10 @@ static int mov_read_header(AVFormatContext *s)
          if (err < 0)
              return err;
      }
