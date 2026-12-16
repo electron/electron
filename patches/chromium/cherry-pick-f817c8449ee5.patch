@@ -27,9 +27,13 @@ Cr-Commit-Position: refs/heads/main@{#1755937}
 
 Electron adaptation notes (45-x-y):
 This branch predates the LayoutObject::GetWeak() helper the fix relies
-on (upstream 70d1335079704); the same static helper (returns the
-WeakMember target unless it was already destroyed, using the existing
-is_destroyed_ flag) was added to layout_object.h as part of this pick.
+on; the same static helper (returns the WeakMember target unless it was
+already destroyed) was added to layout_object.h as part of this pick.
+Upstream checks is_destroyed_, which upstream made an unconditional
+bitfield, but on this branch is_destroyed_ only exists when
+DCHECK_IS_ON(). The helper instead checks being_destroyed_, which is
+always present and is set at the start of Destroy(), so it is true
+whenever is_destroyed_ would be.
 
 diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
 index a14ccc5949f23a8d0f8ebfe6fb7ab5e7d53de5d5..8875d9723b84e1eb3d46268db324b6f9bd390f7e 100644
@@ -160,7 +164,7 @@ index a25957811aea589cb757327ee0d8df5d65831876..b0569770126f18d9442208930bbe7271
 +    requires(std::derived_from<T, LayoutObject>)
 +  static T* GetWeak(WeakMember<T> weak_member) {
 +    T* ptr = weak_member.Get();
-+    if (ptr && !ptr->is_destroyed_) {
++    if (ptr && !ptr->being_destroyed_) {
 +      return ptr;
 +    }
 +    return nullptr;
