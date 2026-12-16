@@ -18,6 +18,11 @@
 #include "shell/app/uv_stdio_fix.h"
 #include "shell/common/electron_constants.h"
 
+#if !defined(HELPER_EXECUTABLE) && !IS_MAS_BUILD()
+#include <mach/mach.h>
+#include <servers/bootstrap.h>
+#endif
+
 #if defined(HELPER_EXECUTABLE) && !IS_MAS_BUILD()
 #include <mach-o/dyld.h>
 
@@ -38,6 +43,23 @@ namespace {
   const char* const indicator = getenv(name.c_str());
   return indicator && *indicator;
 }
+
+#if !defined(HELPER_EXECUTABLE) && !IS_MAS_BUILD()
+[[nodiscard]] bool LaunchServicesLookupDenied() {
+  // On macOS 26 and later, AppKit can abort while registering NSApplication
+  // if the launch environment explicitly denies access to Launch Services.
+  // Leave other lookup failures to AppKit because the service name can change.
+  if (__builtin_available(macOS 26.0, *)) {
+    mach_port_t service = MACH_PORT_NULL;
+    kern_return_t result = bootstrap_look_up(
+        bootstrap_port, "com.apple.coreservices.launchservicesd", &service);
+    if (result == KERN_SUCCESS)
+      mach_port_deallocate(mach_task_self(), service);
+    return result == BOOTSTRAP_NOT_PRIVILEGED;
+  }
+  return false;
+}
+#endif
 
 #if defined(HELPER_EXECUTABLE)
 // Helper apps only ever host child processes, which are always launched with
@@ -107,6 +129,14 @@ int main(int argc, char* argv[]) {
     }
   }
 #endif  // defined(HELPER_EXECUTABLE) && !IS_MAS_BUILD
+
+#if !defined(HELPER_EXECUTABLE) && !IS_MAS_BUILD()
+  if (LaunchServicesLookupDenied()) {
+    std::cerr << "Electron cannot start because this process is denied access "
+                 "to macOS Launch Services.\n";
+    return EX_UNAVAILABLE;
+  }
+#endif
 
   return ElectronMain(argc, argv);
 }
