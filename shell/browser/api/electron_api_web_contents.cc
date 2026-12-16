@@ -2860,8 +2860,10 @@ void WebContents::OnReadAvailableTypes(
   // nothing reports the renderer's context menu closed the way Chrome's
   // RenderViewContextMenu does. Until it is, Blink's ContextMenuController
   // keeps the right-clicked node and its ancestors alive, even after the page
-  // removes them.
-  web_contents()->NotifyContextMenuClosed(GURL());
+  // removes them. Report no followed link, as no menu item was chosen here.
+  content::ContextMenuParams closed_params = params;
+  closed_params.link_followed = GURL();
+  web_contents()->NotifyContextMenuClosed(closed_params);
 }
 
 void WebContents::DidReceiveFindReply(int request_id,

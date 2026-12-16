@@ -58,7 +58,7 @@ system font by checking if it's kCTFontPriorityAttribute is set to
 system priority.
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index e85780e14dfbbd28f7491937d01552fa61e2c851..f6934b30bb0a55d0ebae56161e39bbd0e4e725ec 100644
+index c2aa9ef3521be3e5d59cde264f44b139cd9c88e3..4b6627f219f7e048a6e4b15084aadcea7f425ca6 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
 @@ -1168,6 +1168,7 @@ _base = {
@@ -908,7 +908,7 @@ index 969e5ad895e91742eb1d3a8d23510f204184a918..e9a179f84306e5c66bcf51b046155e3b
    // Beware: This view was briefly removed (in favor of a bare CALayer) in
    // https://crrev.com/c/1236675. The ordering of unassociated layers relative
 diff --git a/components/viz/service/BUILD.gn b/components/viz/service/BUILD.gn
-index 415ce5a390f3ccffcbab17d28224b3d1d6183ffd..4dfa55c790b17502e3412a00f9652c42f65dff47 100644
+index 549bbdab74f5e14d04894ef9a3ccc3865daca6f5..833768fd0c89290d9b7e46f1dffcf18c09109058 100644
 --- a/components/viz/service/BUILD.gn
 +++ b/components/viz/service/BUILD.gn
 @@ -383,6 +383,7 @@ viz_component("service") {
@@ -1013,7 +1013,7 @@ index e8cd98863c632088d59c46252d6543221b83044a..a2d6a30ece856a4382754ac530b49b1c
    return kAttributes;
  }
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index d027aa3273250ffc8e722cb430e0cf31e2eadd44..b0084e229dad51fd330b5e9163006534fc643d41 100644
+index 56cbbb74558302242a943a92f847e1e62a417a07..4ca75961fa1bb4ef1a6bb6dca177c9efed52426c 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -396,6 +396,7 @@ source_set("browser") {
@@ -1146,10 +1146,10 @@ index f2af798caa6023b22e21f413892d524ed92650d7..f74b4aa354942709c6d975808e9eb447
  
    defines = []
 diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
-index b4a4a8fb4a71bf5d2e9ee97143e7992eef38e8ac..c0d504875aa89f0eb893be45bd1a62fe2b97d37d 100644
+index 66d4cb19aa10edc923e5a3ccb5f4e81eef64b25e..94e782a1bcdc949b7cfeeaf36cd2771d51bce49f 100644
 --- a/content/renderer/BUILD.gn
 +++ b/content/renderer/BUILD.gn
-@@ -315,6 +315,7 @@ target(link_target_type, "renderer") {
+@@ -316,6 +316,7 @@ target(link_target_type, "renderer") {
      "//ui/strings:auto_image_annotation_strings_grit",
      "//url",
      "//v8",
@@ -1228,7 +1228,7 @@ index a1068589ad844518038ee7bc15a3de9bc5cba525..1ff781c49f086ec8015c7d3c44567dbe
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index d72d7122d80907f701bcb9855cfd49f6241e37b9..c87289ff5edff5c265327d6e69fad26fecac0a7c 100644
+index efd2c3ebb93e455d5e64c2e58d21199995682fac..20213b8840c848ed56ad70b273341f482070474a 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -648,6 +648,7 @@ static_library("test_support") {
@@ -1248,7 +1248,7 @@ index d72d7122d80907f701bcb9855cfd49f6241e37b9..c87289ff5edff5c265327d6e69fad26f
  }
  
  mojom("content_test_mojo_bindings") {
-@@ -2072,6 +2075,7 @@ test("content_browsertests") {
+@@ -2071,6 +2074,7 @@ test("content_browsertests") {
      "//ui/shell_dialogs",
      "//ui/snapshot",
      "//ui/webui:test_support",
@@ -1256,7 +1256,7 @@ index d72d7122d80907f701bcb9855cfd49f6241e37b9..c87289ff5edff5c265327d6e69fad26f
    ]
  
    if (!(is_chromeos && target_cpu == "arm64" && current_cpu == "arm")) {
-@@ -3495,6 +3499,7 @@ test("content_unittests") {
+@@ -3497,6 +3501,7 @@ test("content_unittests") {
      "//ui/touch_selection",
      "//ui/webui:test_support",
      "//url",
@@ -1277,7 +1277,7 @@ index 4c7895db99898f923fad9dde8054f392fca39692..b16f4e8352084a2b958276b8bfd2fd76
  
    if (is_mac) {
 diff --git a/device/bluetooth/BUILD.gn b/device/bluetooth/BUILD.gn
-index 9e1af8c4ed42041d88a94277691cab2dd20f149f..8e8e00b960fd1359f63479edde6d64890e25bfd7 100644
+index 4f702dc31d6f1ac87df48cce8e2cb059baf386a0..b29fd5fca9324737039d8f2ffdd5ce272f8ce4c8 100644
 --- a/device/bluetooth/BUILD.gn
 +++ b/device/bluetooth/BUILD.gn
 @@ -255,6 +255,7 @@ component("bluetooth") {
@@ -1289,10 +1289,10 @@ index 9e1af8c4ed42041d88a94277691cab2dd20f149f..8e8e00b960fd1359f63479edde6d6489
  
    if (is_mac) {
 diff --git a/device/bluetooth/bluetooth_adapter_mac.mm b/device/bluetooth/bluetooth_adapter_mac.mm
-index d73f8e50af2722299724592b73c817034b8e3b3d..bd7748cbf0be3aab349aa8ad1590e6283c45c451 100644
+index 34eda5842736a2963cb868de4726c0463fe18a98..9608c41195680e9ec3469fcd48b52fca267ae489 100644
 --- a/device/bluetooth/bluetooth_adapter_mac.mm
 +++ b/device/bluetooth/bluetooth_adapter_mac.mm
-@@ -40,7 +40,9 @@
+@@ -39,7 +39,9 @@
  #include "device/bluetooth/bluetooth_discovery_session_outcome.h"
  #include "device/bluetooth/bluetooth_socket_mac.h"
  #include "device/bluetooth/public/cpp/bluetooth_address.h"
@@ -1302,15 +1302,15 @@ index d73f8e50af2722299724592b73c817034b8e3b3d..bd7748cbf0be3aab349aa8ad1590e628
  extern "C" {
  // Undocumented IOBluetooth Preference API [1]. Used by `blueutil` [2] and
  // `Karabiner` [3] to programmatically control the Bluetooth state. Calling the
-@@ -54,6 +56,7 @@
+@@ -53,6 +55,7 @@
  // [4] https://support.apple.com/kb/PH25091
  void IOBluetoothPreferenceSetControllerPowerState(int state);
  }
 +#endif
  
- namespace device {
- class BluetoothDevicesConnectListenerBridge;
-@@ -237,8 +240,10 @@ bool IsDeviceSystemPaired(const std::string& device_address) {
+ namespace {
+ 
+@@ -104,8 +107,10 @@ bool IsDeviceSystemPaired(const std::string& device_address) {
      : controller_state_function_(
            base::BindRepeating(&BluetoothAdapterMac::GetHostControllerState,
                                base::Unretained(this))),
@@ -1319,9 +1319,9 @@ index d73f8e50af2722299724592b73c817034b8e3b3d..bd7748cbf0be3aab349aa8ad1590e628
            base::BindRepeating(IOBluetoothPreferenceSetControllerPowerState)),
 +#endif
        device_paired_status_callback_(
-           base::BindRepeating(&IsDeviceSystemPaired)) {
- }
-@@ -399,8 +404,12 @@ bool IsDeviceSystemPaired(const std::string& device_address) {
+           base::BindRepeating(&IsDeviceSystemPaired)) {}
+ 
+@@ -264,8 +269,12 @@ bool IsDeviceSystemPaired(const std::string& device_address) {
  }
  
  bool BluetoothAdapterMac::SetPoweredImpl(bool powered) {
@@ -1825,7 +1825,7 @@ index eb81a70e4d5d5cd3e6ae9b45f8cd1c795ea76c51..9921ccb10d3455600eddd85f77f10228
  
  }  // namespace sandbox
 diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
-index 2b891ab39f35af595a999a56c09ff7e3d805f768..5998134d61e37b86cd36a2ae3c8232428a367b2b 100644
+index dd9102e160ea2f78fa0a87c61f9b25a3e1979a1b..79fb22826a4ca485c5c8a0b71bee3118c6cfb2c4 100644
 --- a/third_party/blink/renderer/core/BUILD.gn
 +++ b/third_party/blink/renderer/core/BUILD.gn
 @@ -442,6 +442,7 @@ component("core") {
@@ -2292,7 +2292,7 @@ index 93e90c4eba9bc9b93d68e834eb6baabeb2d0ecf0..1b90f41d05f847a94adf2f4da827b1d0
  
  }  // namespace
 diff --git a/ui/display/BUILD.gn b/ui/display/BUILD.gn
-index f25c241aee429d85993def8ae12e69e7ae51724d..0458e029c231b750927221fdb92252d24dead38b 100644
+index a5c9ec3f744276263d6f4edeb23de41a786ee623..48711ac3162082b9638e5c53ff54d15464323dc7 100644
 --- a/ui/display/BUILD.gn
 +++ b/ui/display/BUILD.gn
 @@ -139,6 +139,12 @@ component("display") {
@@ -2466,10 +2466,10 @@ index 84060d2c442e2786e12d9837e0128bc4536d7d0b..933f2020ae89a02a39e21a7115b5f651
      // enough.
      return PlatformFontMac::SystemFontType::kGeneral;
 diff --git a/ui/views/BUILD.gn b/ui/views/BUILD.gn
-index c52c98b13c2dc52069c41edeb629d3a4f1313922..729415cbb4a22ee489fb6cb91337bac1da4f1c7b 100644
+index 7354ce631382edff0d4320435f478990e78675d1..3c3523dcf8e36f542dab3855c523233474e1dafc 100644
 --- a/ui/views/BUILD.gn
 +++ b/ui/views/BUILD.gn
-@@ -801,6 +801,8 @@ component("views") {
+@@ -803,6 +803,8 @@ component("views") {
        "IOSurface.framework",
        "QuartzCore.framework",
      ]
@@ -2478,7 +2478,7 @@ index c52c98b13c2dc52069c41edeb629d3a4f1313922..729415cbb4a22ee489fb6cb91337bac1
    }
  
    if (is_win) {
-@@ -1213,6 +1215,8 @@ source_set("test_support") {
+@@ -1215,6 +1217,8 @@ source_set("test_support") {
      "//ui/base/mojom:ui_base_types",
    ]
  
@@ -2523,7 +2523,7 @@ index e84b7fb5f94033c96863a22812dc5e82a9f53783..be83c9634176224a98eb1d93a8476672
    // Used to force the NSApplication's focused accessibility element to be the
    // views::Views accessibility tree when the NSView for this is focused.
 diff --git a/ui/views/cocoa/native_widget_mac_ns_window_host.mm b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
-index 871db63e018ee9dfeba3f2c744ac9d4e0f6abf40..f4821bb7fdad9eb01809890932d1c013e7ec85d1 100644
+index 39c07fbc7fd277224472863067ad8ecd79722044..abaca15f260b5c6b7f9d1788ab9a6af0556ee0f0 100644
 --- a/ui/views/cocoa/native_widget_mac_ns_window_host.mm
 +++ b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
 @@ -25,6 +25,7 @@
@@ -2534,7 +2534,7 @@ index 871db63e018ee9dfeba3f2c744ac9d4e0f6abf40..f4821bb7fdad9eb01809890932d1c013
  #include "mojo/public/cpp/bindings/self_owned_associated_receiver.h"
  #include "ui/accelerated_widget_mac/window_resize_helper_mac.h"
  #include "ui/accessibility/accessibility_features.h"
-@@ -383,8 +384,12 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
+@@ -385,8 +386,12 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
    if (in_process_ns_window_bridge_) {
      return gfx::NativeViewAccessible(in_process_ns_window_bridge_->ns_view());
    }
@@ -2547,7 +2547,7 @@ index 871db63e018ee9dfeba3f2c744ac9d4e0f6abf40..f4821bb7fdad9eb01809890932d1c013
  }
  
  gfx::NativeViewAccessible
-@@ -400,8 +405,12 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
+@@ -402,8 +407,12 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
          [in_process_ns_window_bridge_->ns_view() window]);
    }
  
@@ -2560,7 +2560,7 @@ index 871db63e018ee9dfeba3f2c744ac9d4e0f6abf40..f4821bb7fdad9eb01809890932d1c013
  }
  
  remote_cocoa::mojom::NativeWidgetNSWindow*
-@@ -1804,9 +1813,11 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
+@@ -1806,9 +1815,11 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
    // for PWAs. However this breaks accessibility on in-process windows,
    // so set it back to NO when a local window gains focus. See
    // https://crbug.com/41485830.
@@ -2572,7 +2572,7 @@ index 871db63e018ee9dfeba3f2c744ac9d4e0f6abf40..f4821bb7fdad9eb01809890932d1c013
    // Explicitly set the keyboard accessibility state on regaining key
    // window status.
    if (is_key && is_content_first_responder) {
-@@ -1969,17 +1980,20 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
+@@ -1971,17 +1982,20 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
  void NativeWidgetMacNSWindowHost::SetRemoteAccessibilityTokens(
      const std::vector<uint8_t>& window_token,
      const std::vector<uint8_t>& view_token) {
@@ -2593,7 +2593,7 @@ index 871db63e018ee9dfeba3f2c744ac9d4e0f6abf40..f4821bb7fdad9eb01809890932d1c013
    *pid = getpid();
    id element_id = GetNativeViewAccessible();
  
-@@ -1992,6 +2006,7 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
+@@ -1994,6 +2008,7 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
    }
  
    *token = ui::RemoteAccessibility::GetTokenForLocalElement(element_id);

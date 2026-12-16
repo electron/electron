@@ -7,7 +7,7 @@ Sets the Electron app's actual XDG app ID and DBus path instead of org.chromium.
 This avoids conflicts with portals, e.g. the global shortcut portal.
 
 diff --git a/base/version_info/nix/version_extra_utils.cc b/base/version_info/nix/version_extra_utils.cc
-index 0b59eef43aae15822b9e053cf90dbe94054379d1..916ef89d47d7e2fa9c674453d594c772c024c02b 100644
+index 5f54e6fad99b28fe224ddc9e31497ab97d517b00..2dc3d5031a1a900a2713d5c4d188ad53728b2ce7 100644
 --- a/base/version_info/nix/version_extra_utils.cc
 +++ b/base/version_info/nix/version_extra_utils.cc
 @@ -11,8 +11,29 @@

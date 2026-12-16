@@ -55,7 +55,7 @@ class ElectronSandboxedRendererClient : public RendererClientBase {
       const GURL& service_worker_scope,
       const GURL& script_url,
       const blink::ServiceWorkerToken& service_worker_token) override;
-  std::unique_ptr<media::KeySystemSupportRegistration> GetSupportedKeySystems(
+  std::unique_ptr<content::KeySystemSupportClient> GetSupportedKeySystems(
       content::RenderFrame* render_frame,
       media::GetSupportedKeySystemsCB cb) override;
 
