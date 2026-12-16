@@ -53,10 +53,9 @@ jobs:
         sudo dscacheutil -flushcache
         sudo killall -HUP mDNSResponder
     # Same workaround as pipeline-segment-electron-test.yml.
-    - name: Fix node20 on arm32 runners
+    - name: Fix node on arm32 runners
       if: ${{ inputs.target-arch == 'arm' && inputs.target-platform == 'linux' }}
       run: |
-        cp $(which node) /mnt/runner-externals/node20/bin/
         cp $(which node) /mnt/runner-externals/node24/bin/
     - name: Checkout Electron
       uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
