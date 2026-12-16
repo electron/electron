@@ -20,7 +20,7 @@ This patch can be removed if CreateDownloadItem() gains a way for an
 embedder to opt out of the .crdownload requirement.
 
 diff --git a/content/browser/download/download_manager_impl.cc b/content/browser/download/download_manager_impl.cc
-index b9409d4fa7be77cec6e407e5fc75351856d1835b..a06491c1741a27ba7546f56d64d16f5e7e11c4b1 100644
+index bf93497a3c4a97068987a0a59120a62311e36695..9deb04bab7dd5fcf35dd715873156f08d31b971f 100644
 --- a/content/browser/download/download_manager_impl.cc
 +++ b/content/browser/download/download_manager_impl.cc
 @@ -1436,7 +1436,9 @@ download::DownloadItem* DownloadManagerImpl::CreateDownloadItem(

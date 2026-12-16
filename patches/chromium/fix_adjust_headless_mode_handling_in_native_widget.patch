@@ -106,10 +106,10 @@ index be83c9634176224a98eb1d93a84766722a106c13..321d66a4b85c0f8657edd98890bcdd0e
    bool is_visible_on_all_workspaces_ = false;
    gfx::Rect window_bounds_before_fullscreen_;
 diff --git a/ui/views/cocoa/native_widget_mac_ns_window_host.mm b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
-index f4821bb7fdad9eb01809890932d1c013e7ec85d1..85278778cd845adc42fd4053dacf71a59f266211 100644
+index abaca15f260b5c6b7f9d1788ab9a6af0556ee0f0..8d635956bf28b961b6e690cd0c924ca36c524feb 100644
 --- a/ui/views/cocoa/native_widget_mac_ns_window_host.mm
 +++ b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
-@@ -490,6 +490,7 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
+@@ -492,6 +492,7 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
    if (!is_tooltip) {
      tooltip_manager_ = std::make_unique<TooltipManagerMac>(GetNSWindowMojo());
    }
@@ -117,7 +117,7 @@ index f4821bb7fdad9eb01809890932d1c013e7ec85d1..85278778cd845adc42fd4053dacf71a5
  
    if (params.workspace.length()) {
      if (std::optional<std::vector<uint8_t>> restoration_data =
-@@ -507,6 +508,7 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
+@@ -509,6 +510,7 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
      window_params->modal_type = widget->widget_delegate()->GetModalType();
      window_params->is_translucent =
          params.opacity == Widget::InitParams::WindowOpacity::kTranslucent;
@@ -125,7 +125,7 @@ index f4821bb7fdad9eb01809890932d1c013e7ec85d1..85278778cd845adc42fd4053dacf71a5
      window_params->is_tooltip = is_tooltip;
  
      // macOS likes to put shadows on most things. However, frameless windows
-@@ -730,10 +732,11 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
+@@ -732,10 +734,11 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
    // case it will never become visible but we want its compositor to produce
    // frames for screenshooting and screencasting.
    UpdateCompositorProperties();
@@ -141,7 +141,7 @@ index f4821bb7fdad9eb01809890932d1c013e7ec85d1..85278778cd845adc42fd4053dacf71a5
  
    // Register the CGWindowID (used to identify this window for video capture)
 diff --git a/ui/views/widget/widget.cc b/ui/views/widget/widget.cc
-index 632bc7e4c575fee2a1c9401a50db695cf785be77..059416f5f2517c30dbf18f3901618790f9362c6a 100644
+index e25843c7a44fe5a5813d0fc9e3de35bf5a0e9607..045319a90feaf0148a6c7ba09fe3ae710e0de0cd 100644
 --- a/ui/views/widget/widget.cc
 +++ b/ui/views/widget/widget.cc
 @@ -300,6 +300,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {

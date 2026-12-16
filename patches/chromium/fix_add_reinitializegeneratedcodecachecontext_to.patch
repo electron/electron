@@ -14,10 +14,10 @@ This new method properly shuts down the existing context and creates a
 fresh one, allowing Electron session.setCodeCachePath() to work correctly.
 
 diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
-index 0edafd9eb2c15fd23d377bb37ec3d238b65b9b0d..6bade429022d259de8b8dd6cd3e0daa8f5f22474 100644
+index 2f8df7766468c200ae09f633954cd1c2001bdcc3..d951fbb8ae0626f2cfda4d4791366669812d03cc 100644
 --- a/content/browser/storage_partition_impl.cc
 +++ b/content/browser/storage_partition_impl.cc
-@@ -1933,6 +1933,22 @@ StoragePartitionImpl::GetGeneratedCodeCacheContext() {
+@@ -1932,6 +1932,22 @@ StoragePartitionImpl::GetGeneratedCodeCacheContext() {
    return generated_code_cache_context_.get();
  }
  

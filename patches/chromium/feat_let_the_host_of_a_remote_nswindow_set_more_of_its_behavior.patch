@@ -179,10 +179,10 @@ index 4243c00b5452c7dfae45d01d68b17313f9b04cec..65f4950c8af6de4bce44927177a7f7ec
    MakeFirstResponder();
  
 diff --git a/ui/views/cocoa/native_widget_mac_ns_window_host.mm b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
-index 85278778cd845adc42fd4053dacf71a59f266211..3abca5514a796ebe18b7093814d1a44f4124c0a8 100644
+index 8d635956bf28b961b6e690cd0c924ca36c524feb..2159206a0870d43cc5863f55868e80e2240a0cb4 100644
 --- a/ui/views/cocoa/native_widget_mac_ns_window_host.mm
 +++ b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
-@@ -952,8 +952,17 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
+@@ -954,8 +954,17 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
    if (@available(macOS 14, *)) {
      if (application_host_ &&
          new_state == WindowVisibilityState::kShowAndActivateWindow) {

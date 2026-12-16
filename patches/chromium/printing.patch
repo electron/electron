@@ -518,7 +518,7 @@ index fd478a666192ac3db12b3347fd063c7e70e00057..f7f391d47dd39b5f8664c2e0145f3153
      scoped_refptr<base::RefCountedMemory> print_data,
      const gfx::Size& page_size,
 diff --git a/chrome/browser/printing/print_view_manager_base.h b/chrome/browser/printing/print_view_manager_base.h
-index 972cb91599f6f29885bcfc9fca2df801226d6276..b99364ee0242f0880685ba253396238cc22aa24b 100644
+index 00389bcabcee65e0a8436f3e3ed18f440b2ca152..80711000b234670a6e1160539bd885354036edf5 100644
 --- a/chrome/browser/printing/print_view_manager_base.h
 +++ b/chrome/browser/printing/print_view_manager_base.h
 @@ -51,6 +51,8 @@ namespace printing {
@@ -567,7 +567,7 @@ index 972cb91599f6f29885bcfc9fca2df801226d6276..b99364ee0242f0880685ba253396238c
   protected:
  #if BUILDFLAG(ENTERPRISE_CONTENT_ANALYSIS)
    using PrintDocumentCallback =
-@@ -218,7 +232,7 @@ class PrintViewManagerBase : public PrintManager, public PrintJob::Observer {
+@@ -219,7 +233,7 @@ class PrintViewManagerBase : public PrintManager, public PrintJob::Observer {
                                       mojom::ScriptedPrintParamsPtr params,
                                       ScriptedPrintCallback callback);
  
@@ -576,7 +576,7 @@ index 972cb91599f6f29885bcfc9fca2df801226d6276..b99364ee0242f0880685ba253396238c
    // Helper method bound to `content_analysis_before_printing_document_` when
    // content analysis should happen right before the document is to be printed.
    // This method is virtual for testing purposes.
-@@ -365,8 +379,11 @@ class PrintViewManagerBase : public PrintManager, public PrintJob::Observer {
+@@ -366,8 +380,11 @@ class PrintViewManagerBase : public PrintManager, public PrintJob::Observer {
    // The current RFH that is printing with a system printing dialog.
    raw_ptr<content::RenderFrameHost> printing_rfh_ = nullptr;
  
