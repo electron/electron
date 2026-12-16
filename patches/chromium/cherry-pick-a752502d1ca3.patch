@@ -18,10 +18,10 @@ Commit-Queue: David Bienvenu <davidbienvenu@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1726393}
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 69325086c7be60c0328ba73010c14258bd22488f..fd0a06d6e3c59556115aab9a99b7e4d4f1eefcc6 100644
+index 80daad4838b54f290516cb7af4cd68e2a59ddefb..0ab78a10989fef2ba932416476ff998e63672d1e 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -9223,8 +9223,14 @@ void RenderFrameHostImpl::SendAccessibilityEventsToManager(
+@@ -9281,8 +9281,14 @@ void RenderFrameHostImpl::SendAccessibilityEventsToManager(
    }
  
    CHECK(delegate_->GetAccessibilityMode().has_mode(ui::AXMode::kNativeAPIs));
@@ -36,7 +36,7 @@ index 69325086c7be60c0328ba73010c14258bd22488f..fd0a06d6e3c59556115aab9a99b7e4d4
    if (accessibility_error) {
      // OnAccessibilityEvents returns false in IPC error conditions.
      UnrecoverableAccessibilityError();
-@@ -11750,7 +11756,11 @@ void RenderFrameHostImpl::HandleAXEvents(
+@@ -11808,7 +11814,11 @@ void RenderFrameHostImpl::HandleAXEvents(
    delegate_->ProcessAccessibilityUpdatesAndEvents(updates_and_events);
  
    // This call steals the contents of the data to avoid copying.
@@ -48,7 +48,7 @@ index 69325086c7be60c0328ba73010c14258bd22488f..fd0a06d6e3c59556115aab9a99b7e4d4
  
    // For testing only.
    if (!accessibility_testing_callback_.is_null()) {
-@@ -13822,7 +13832,11 @@ void RenderFrameHostImpl::UpdateAXTreeData() {
+@@ -13895,7 +13905,11 @@ void RenderFrameHostImpl::UpdateAXTreeData() {
    detail.updates[0].has_tree_data = true;
    detail.updates[0].tree_data = GetAXTreeData();
  

@@ -27,7 +27,7 @@ Commit-Queue: Jonathan Ross <jonross@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1708239}
 
 diff --git a/gpu/BUILD.gn b/gpu/BUILD.gn
-index d7056881ab5f26f7bcc0746d9d14f2b089f28a42..356628d7976e59898b008c713f0c788eaf52862c 100644
+index a30652e1e561a5a2775e62394142670cd1ac367e..45fd0971bf91c68546cb3391455232f485161ff1 100644
 --- a/gpu/BUILD.gn
 +++ b/gpu/BUILD.gn
 @@ -548,6 +548,7 @@ test("gpu_unittests") {

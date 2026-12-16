@@ -53,10 +53,10 @@ index 9492ac8dcc639244aa55b05472f7bab7a9f50fea..49d2733f5033e93d83b76edb8d8030a0
  gfx::RectF CornerPointsToBoundingBox(
      base::span<const ChromePointF>& corner_points) {
 diff --git a/third_party/blink/renderer/modules/BUILD.gn b/third_party/blink/renderer/modules/BUILD.gn
-index 1a17cf8c0d2bba8c4ddc21d6adc31a6ff4ce75bf..c499503d77a18b1477fcd3ff7ad67ec138c8bc90 100644
+index 879d7b17a5b1774057e62f64d752851087e213b8..77981925192d23a0356de3f4ad82455b2320a787 100644
 --- a/third_party/blink/renderer/modules/BUILD.gn
 +++ b/third_party/blink/renderer/modules/BUILD.gn
-@@ -776,6 +776,7 @@ source_set("unit_tests") {
+@@ -777,6 +777,7 @@ source_set("unit_tests") {
      "//third_party/blink/renderer/modules/ml:unit_tests",
      "//third_party/blink/renderer/modules/peerconnection:test_support",
      "//third_party/blink/renderer/modules/permissions:unit_tests",

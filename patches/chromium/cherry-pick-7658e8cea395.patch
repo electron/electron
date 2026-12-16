@@ -18,7 +18,7 @@ Cr-Commit-Position: refs/heads/main@{#1721557}
 Electron adaptation notes (45-x-y): html_canvas_element_test.cc: only the RemoveAndReinsertSlottedElementToSameHost test added by this change is carried; the 3-way merge had pulled in an unrelated upstream test as context.
 
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 8901098b457b625209c21d287c1c41ae15210cb0..3c0aa1b3d5758a4e80e905fda59358b4695e0c85 100644
+index 5e3c87a305079d8dc369dbcd1904352edcbc2611..4e5c57c47e95a544c6c606fe09c5d6d683f3ee79 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
 @@ -4263,12 +4263,17 @@ Node::InsertionNotificationRequest Element::InsertedInto(
@@ -43,10 +43,10 @@ index 8901098b457b625209c21d287c1c41ae15210cb0..3c0aa1b3d5758a4e80e905fda59358b4
      }
    } else if (!parent && insertion_point.IsDocumentNode()) {
 diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
-index 345f3423efc69fa15b577480c30ea306c791240a..022268eb150116881e2e290c2639514f8e4e2c17 100644
+index 92874cd342ca9edc5a9b68714256530c23cbddeb..88c9277e76c5b610c4b86059cac601600fd22181 100644
 --- a/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
 +++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
-@@ -1153,4 +1153,80 @@ TEST_P(HTMLCanvasElementTest, SlotAssignmentDuringSetIsInCanvasSubtree) {
+@@ -1465,4 +1465,80 @@ TEST_P(HTMLCanvasElementTest, SlotAssignmentDuringSetIsInCanvasSubtree) {
    EXPECT_FALSE(y->IsInCanvasSubtree());
  }
  

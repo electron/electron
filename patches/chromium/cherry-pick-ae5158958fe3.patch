@@ -215,10 +215,10 @@ index 94f4cd5f86e3d994915bf0825b4d958243691ce0..71d40b1d1329055e01700652acc097b5
 +
  }  // namespace blink
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 5e1a0456d9e6d841b2d2c06b87cd9d7fd15437cb..58595dae7cb944f8d4933ec611781daa1b0dc848 100644
+index 03bd7e384647329768f54af2bc21a5d86a1c5c71..66e15b8e2e867bd62cef474e52ccb7dfdfad5a09 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -5847,6 +5847,11 @@
+@@ -5879,6 +5879,11 @@
        status: "experimental",
        settable_from_internals: true,
      },

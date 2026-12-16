@@ -44,10 +44,10 @@ index 9800eabf59bf507a73de2c6375e07431ff98c417..05d55b983f514defec8543f7cfa4a5cb
  
  base::WeakPtr<FileSystemAccessHandleBase>
 diff --git a/content/browser/file_system_access/file_system_access_handle_base.cc b/content/browser/file_system_access/file_system_access_handle_base.cc
-index 3d277734a2ddab154633382784871cb81fe7697a..0c3a97a0794e77151521b8ce55cbbace2d0263d6 100644
+index 7d159378ededa35a7c77869fb46519c9a3a9d411..55a0d2f17b25782645757e4e7983ff7855921846 100644
 --- a/content/browser/file_system_access/file_system_access_handle_base.cc
 +++ b/content/browser/file_system_access/file_system_access_handle_base.cc
-@@ -856,7 +856,6 @@ void FileSystemAccessHandleBase::DidRemove(
+@@ -1072,7 +1072,6 @@ void FileSystemAccessHandleBase::DidRemove(
  }
  
  void FileSystemAccessHandleBase::DoGetCloudIdentifiers(
@@ -55,7 +55,7 @@ index 3d277734a2ddab154633382784871cb81fe7697a..0c3a97a0794e77151521b8ce55cbbace
      ContentBrowserClient::GetCloudIdentifiersCallback callback) {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
  
-@@ -876,7 +875,7 @@ void FileSystemAccessHandleBase::DoGetCloudIdentifiers(
+@@ -1092,7 +1091,7 @@ void FileSystemAccessHandleBase::DoGetCloudIdentifiers(
      return;
    }
  
@@ -65,7 +65,7 @@ index 3d277734a2ddab154633382784871cb81fe7697a..0c3a97a0794e77151521b8ce55cbbace
  }
  
 diff --git a/content/browser/file_system_access/file_system_access_handle_base.h b/content/browser/file_system_access/file_system_access_handle_base.h
-index 629b8b4aafabb4567a1554de4359f7e1773d5ca8..ca3a95f4af635b924d9e0834318fac7757195f1f 100644
+index edceae8a99c1ef6b18fc56ec20b2f6a1002db6b1..4bd1eff9624e132724d47df14e4778a378a09690 100644
 --- a/content/browser/file_system_access/file_system_access_handle_base.h
 +++ b/content/browser/file_system_access/file_system_access_handle_base.h
 @@ -146,10 +146,10 @@ class CONTENT_EXPORT FileSystemAccessHandleBase {

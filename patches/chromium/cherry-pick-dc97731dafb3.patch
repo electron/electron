@@ -267,10 +267,10 @@ index 2695c86930a796454ceefd506557958226d5baaf..18f5e4aa61a2a59b9be9ba8bc70a1ff2
  }
  
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-index 1768313264ed59c8646ae2f02338692909d1c178..8c75754a1987ed491fab3596248a01a307e991a4 100644
+index 4e21b6412edb919003f60aaf869123b7939286b8..6ba32a09420a38f9ec13185e314a7a8fae9176d6 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-@@ -4841,7 +4841,8 @@ GLES2DecoderPassthroughImpl::DoCreateAndTexStorage2DSharedImageINTERNAL(
+@@ -4885,7 +4885,8 @@ GLES2DecoderPassthroughImpl::DoCreateAndTexStorage2DSharedImageINTERNAL(
  
    PassthroughResources::SharedImageData shared_image_data(
        this, std::move(shared_image));

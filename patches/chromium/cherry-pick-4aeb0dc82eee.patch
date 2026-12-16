@@ -267,7 +267,7 @@ index 188f5cd3165e4c11e5d69415f0891d6b1ac3304e..26f5a8195a132d2327b5022aa9cc3ede
  
    // The CrashpadInfo structure and its associated directory entry are injected
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index e2d309c40be434188fbf351390efa917d156a311..63ff1161a807f60ccb5847a31b768f5e501caf50 100644
+index ac52060af291772106b21d91919e6f7991d41e1d..0ad4dea849fc2146d5315c6675381972172d9a08 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
 @@ -327,9 +327,6 @@ const void* const kProcessPerSiteUmaLoggedKey = &kProcessPerSiteUmaLoggedKey;
@@ -280,7 +280,7 @@ index e2d309c40be434188fbf351390efa917d156a311..63ff1161a807f60ccb5847a31b768f5e
  // Memory threshold for subframe process reuse, in bytes. A process may be
  // reused for another subframe only if the process's memory footprint stays
  // below this threshold. The default memory threshold is 512MB, for more details
-@@ -5684,12 +5681,6 @@ ChildProcessTerminationInfo RenderProcessHostImpl::GetChildTerminationInfo(
+@@ -5690,12 +5687,6 @@ ChildProcessTerminationInfo RenderProcessHostImpl::GetChildTerminationInfo(
      // RenderProcessExited with status TERMINATION_STATUS_STILL_RUNNING,
      // since this will break WebContentsImpl logic.
      info.status = base::TERMINATION_STATUS_PROCESS_CRASHED;
@@ -293,7 +293,7 @@ index e2d309c40be434188fbf351390efa917d156a311..63ff1161a807f60ccb5847a31b768f5e
    }
  
  #if BUILDFLAG(IS_ANDROID)
-@@ -5851,12 +5842,6 @@ void RenderProcessHost::PostTaskWhenProcessIsReady(base::OnceClosure task) {
+@@ -5857,12 +5848,6 @@ void RenderProcessHost::PostTaskWhenProcessIsReady(base::OnceClosure task) {
    new RenderProcessHostIsReadyObserver(this, std::move(task));
  }
  

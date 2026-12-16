@@ -91,7 +91,7 @@ index 64ea2d72682413f825d0a28dd9a85488fd5b9c1e..5feada8833d848cca26e1d75940807e9
    context_->RecordUMACanvasRenderingAPI();
  
 diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
-index 022268eb150116881e2e290c2639514f8e4e2c17..2d59933984d4b9f69d9b39e26b4c794bcfed1ed8 100644
+index 88c9277e76c5b610c4b86059cac601600fd22181..cd8f3276b3765b268f63bdb7cab040ed86d16fd4 100644
 --- a/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
 +++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
 @@ -119,6 +119,47 @@ TEST_P(HTMLCanvasElementTest, CanvasResizeClearsFrameBuffer) {

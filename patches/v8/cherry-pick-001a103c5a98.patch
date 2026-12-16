@@ -211,7 +211,7 @@ index 0000000000000000000000000000000000000000..dd33a40c03d291affd9ff20e4b80f121
 +heap_obj.x = 42;
 +assertEquals(42, loadConstantHeapObjectField());
 diff --git a/test/mjsunit/mjsunit.status b/test/mjsunit/mjsunit.status
-index 1c400b40c678772149afc2e7f1f1834e4a8f5a4a..b773528a0acfe2fb7d0499f295f503637baa7e93 100644
+index 8827f8986847a8b35277471c02ed1220d7b352ff..3a03ca9f0d98a0915a09de19500e80899ce7202e 100644
 --- a/test/mjsunit/mjsunit.status
 +++ b/test/mjsunit/mjsunit.status
 @@ -145,6 +145,7 @@

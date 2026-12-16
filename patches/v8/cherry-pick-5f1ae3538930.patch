@@ -87,10 +87,10 @@ index cc94381f48c97d7a8e2640e0ce1ed3bd4ff45321..d4f27c81810dad12d9db77c191c1a8d3
    profiler->QueryObjects(Utils::OpenDirectHandle(*v8_context), predicate,
                           objects);
 diff --git a/src/debug/debug.cc b/src/debug/debug.cc
-index 62b24a590e62bfc683f26813d26f802bdfb64ec9..af60435d80a782bb36ed8d6946d668c110db3527 100644
+index 92b00c9c1e756ff464e8856666937d8295fd1649..bd73c5bdcbdb88791970e5432f4a0b100bebec02 100644
 --- a/src/debug/debug.cc
 +++ b/src/debug/debug.cc
-@@ -2845,6 +2845,13 @@ void Debug::ProcessCompileEvent(bool has_compile_error,
+@@ -2851,6 +2851,13 @@ void Debug::ProcessCompileEvent(bool has_compile_error,
    DebugScope debug_scope(this);
    HandleScope scope(isolate_);
    DisableBreak no_recursive_break(this);
@@ -102,9 +102,9 @@ index 62b24a590e62bfc683f26813d26f802bdfb64ec9..af60435d80a782bb36ed8d6946d668c1
 +    Deoptimizer::DeoptimizeTopmostFrame(isolate_);
 +  }
    AllowJavascriptExecution allow_script(isolate_);
+   AllowSideEffectsInInterruptHandler allow_side_effects(isolate_);
    {
-     RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebuggerCallback);
-@@ -2911,6 +2918,10 @@ void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
+@@ -2918,6 +2925,10 @@ void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
    StackLimitCheck check(isolate_);
    if (check.HasOverflowed()) return;
  
@@ -115,7 +115,7 @@ index 62b24a590e62bfc683f26813d26f802bdfb64ec9..af60435d80a782bb36ed8d6946d668c1
    HandleScope scope(isolate_);
    MaybeHandle<FixedArray> break_points;
    {
-@@ -2925,19 +2936,6 @@ void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
+@@ -2932,19 +2943,6 @@ void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
        DirectHandle<JSFunction> function(frame->function(), isolate_);
        DirectHandle<SharedFunctionInfo> shared(function->shared(), isolate_);
  
@@ -185,10 +185,10 @@ index 87703aa4d56541dbd0d742b8f01c304e1f66e918..946170051d33cb9c33f4626d89d7cbcd
    V8_EXPORT_PRIVATE static void DeoptimizeAll(Isolate* isolate);
  
 diff --git a/test/cctest/test-api.cc b/test/cctest/test-api.cc
-index 56899b0e4f18130d9b49cddf22116ce865db16fb..576884647d92515ef53a1f686bb81736a208188a 100644
+index a8587b4dc15d5bebb054d72ed25b2a77338985db..35555fbfba844070f679cd68ef93057fe15573d3 100644
 --- a/test/cctest/test-api.cc
 +++ b/test/cctest/test-api.cc
-@@ -23924,6 +23924,153 @@ TEST_WITH_PLATFORM(DumpOnJavascriptExecution, MockPlatform) {
+@@ -23925,6 +23925,153 @@ TEST_WITH_PLATFORM(DumpOnJavascriptExecution, MockPlatform) {
    CHECK_EQ(1, api_call_count);
  }
  

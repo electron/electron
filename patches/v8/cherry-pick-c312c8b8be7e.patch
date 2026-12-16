@@ -25,7 +25,7 @@ parameter, delegating constructor adjusted accordingly). mjsunit.status
 only gained the regress-585341230 skip entry.
 
 diff --git a/src/compiler/pipeline.cc b/src/compiler/pipeline.cc
-index 27f9007b2dda7fc38f36f7af05cc6fa22d5d37e7..b6fd88d3f0cf19c6bccfd8c01ec315ca2e2622a3 100644
+index f3420b8b81a5d4e62b8eee92de5b614131080b0d..ca066dc2ebb2159248d57803af18f5f2f3c88772 100644
 --- a/src/compiler/pipeline.cc
 +++ b/src/compiler/pipeline.cc
 @@ -869,7 +869,7 @@ struct GraphBuilderPhase {
@@ -226,10 +226,10 @@ index 5e7469af5ab8e39590495a42f3642f49ba333b02..c30ae859947db3331134a498c56e54dc
    MaglevCompilationUnit(MaglevCompilationInfo* info,
                          const MaglevCompilationUnit* caller, int register_count,
 diff --git a/test/mjsunit/mjsunit.status b/test/mjsunit/mjsunit.status
-index 3375bc299dfbc8f2a8df72e5bfe65e17597a7151..ac226ba32550e677e1e204395998f0eb3b9ed453 100644
+index 3a03ca9f0d98a0915a09de19500e80899ce7202e..b18f9773ede67ae91b4544b9017bf312cee037e8 100644
 --- a/test/mjsunit/mjsunit.status
 +++ b/test/mjsunit/mjsunit.status
-@@ -2045,6 +2045,7 @@
+@@ -2046,6 +2046,7 @@
    # https://crbug.com/539796962
    'compiler/concurrent-string-ext-seq': [SKIP],
    'compiler/regress-519664497': [SKIP],

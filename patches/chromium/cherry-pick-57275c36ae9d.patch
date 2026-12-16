@@ -66,10 +66,10 @@ index 2c62ab1736b8639e6333adfe40478cb14e040480..9ceb4d748baec429027f201bd43d165d
  
    int commands_to_process_;
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-index 6d166c4743f052b6499015eaded0c57339a61132..b1056a0ee32b5744d97327a576230e90bb68ea4a 100644
+index 7efb1ee62345f44a7d3d6f0b695e680f25b78338..a764201c7d2c8502335382ab8b89a9c88d9afcc1 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-@@ -753,6 +753,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage2D(
+@@ -785,6 +785,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage2D(
      GLint border,
      GLsizei image_size,
      const void* data) {
@@ -80,7 +80,7 @@ index 6d166c4743f052b6499015eaded0c57339a61132..b1056a0ee32b5744d97327a576230e90
    CheckErrorCallbackState();
    api()->glCompressedTexImage2DFn(target, level, internalformat, width, height,
                                    border, image_size, data);
-@@ -799,6 +803,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage3D(
+@@ -831,6 +835,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage3D(
      GLint border,
      GLsizei image_size,
      const void* data) {
@@ -91,7 +91,7 @@ index 6d166c4743f052b6499015eaded0c57339a61132..b1056a0ee32b5744d97327a576230e90
    CheckErrorCallbackState();
    api()->glCompressedTexImage3DFn(target, level, internalformat, width, height,
                                    depth, border, image_size, data);
-@@ -865,6 +873,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTexImage2D(
+@@ -897,6 +905,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTexImage2D(
      GLsizei width,
      GLsizei height,
      GLint border) {
@@ -102,7 +102,7 @@ index 6d166c4743f052b6499015eaded0c57339a61132..b1056a0ee32b5744d97327a576230e90
    CheckErrorCallbackState();
    api()->glCopyTexImage2DFn(target, level, internalformat, x, y, width, height,
                              border);
-@@ -2933,6 +2945,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage2D(GLenum target,
+@@ -2977,6 +2989,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage2D(GLenum target,
                                                         GLenum type,
                                                         GLsizei image_size,
                                                         const void* pixels) {
@@ -113,7 +113,7 @@ index 6d166c4743f052b6499015eaded0c57339a61132..b1056a0ee32b5744d97327a576230e90
    ScopedUnpackStateButAlignmentReset reset_unpack(
        api(),
        bound_buffers_[GL_PIXEL_UNPACK_BUFFER] == 0 && pixels != nullptr &&
-@@ -2967,6 +2983,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage3D(GLenum target,
+@@ -3011,6 +3027,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage3D(GLenum target,
                                                         GLenum type,
                                                         GLsizei image_size,
                                                         const void* pixels) {
@@ -124,7 +124,7 @@ index 6d166c4743f052b6499015eaded0c57339a61132..b1056a0ee32b5744d97327a576230e90
    ScopedUnpackStateButAlignmentReset reset_unpack(
        api(),
        bound_buffers_[GL_PIXEL_UNPACK_BUFFER] == 0 && pixels != nullptr &&
-@@ -3056,6 +3076,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage3D(GLenum target,
+@@ -3100,6 +3120,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage3D(GLenum target,
                                                           GLsizei width,
                                                           GLsizei height,
                                                           GLsizei depth) {
@@ -135,7 +135,7 @@ index 6d166c4743f052b6499015eaded0c57339a61132..b1056a0ee32b5744d97327a576230e90
    CheckErrorCallbackState();
    api()->glTexStorage3DFn(target, levels, internalFormat, width, height, depth);
    if (CheckErrorCallbackState()) {
-@@ -3631,6 +3655,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage2DEXT(
+@@ -3675,6 +3699,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage2DEXT(
      GLenum internalFormat,
      GLsizei width,
      GLsizei height) {

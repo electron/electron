@@ -22,19 +22,19 @@ Commit-Queue: Toon Verwaest <verwaest@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#111963}
 
 diff --git a/src/objects/js-objects.cc b/src/objects/js-objects.cc
-index 034058de3a056b6aec54f5f85d9ef28e8ffcdce7..6fefddb3795558a50ae8d466938e9e79fbe32024 100644
+index e17994a4566f3162022c862c2bd1db8104996efb..d3fe425a76af970f711451da50d8ae7db3a7c987 100644
 --- a/src/objects/js-objects.cc
 +++ b/src/objects/js-objects.cc
-@@ -198,7 +198,7 @@ Handle<Object> JSReceiver::GetDataProperty(LookupIterator* it,
-         // Special handling for AccessorInfo, which behaves like a data
-         // property.
-         if (allow_allocation && IsAccessorInfo(*accessors)) {
+@@ -206,7 +206,7 @@ Handle<Object> JSReceiver::GetDataProperty(LookupIterator* it,
+         if (allow_allocation &&
+             AllowSideEffectsInInterruptHandler::IsAllowed(it->isolate()) &&
+             IsAccessorInfo(*accessors)) {
 -          auto info = Cast<AccessorInfo>(*accessors);
 +          auto info = Cast<AccessorInfo>(accessors);
            if (info->getter_side_effect_type() ==
                SideEffectType::kHasNoSideEffect) {
              v8::TryCatch try_catch(
-@@ -206,7 +206,7 @@ Handle<Object> JSReceiver::GetDataProperty(LookupIterator* it,
+@@ -214,7 +214,7 @@ Handle<Object> JSReceiver::GetDataProperty(LookupIterator* it,
              try_catch.SetVerbose(false);
              try_catch.SetCaptureMessage(false);
              Handle<Object> result;
@@ -43,7 +43,7 @@ index 034058de3a056b6aec54f5f85d9ef28e8ffcdce7..6fefddb3795558a50ae8d466938e9e79
                return result;
              }
            }
-@@ -257,16 +257,19 @@ MaybeHandle<Object> JSReceiver::TryGetDataProperty(LookupIterator* it) {
+@@ -269,16 +269,19 @@ MaybeHandle<Object> JSReceiver::TryGetDataProperty(LookupIterator* it) {
          // AccessorPairs are never called, not even API functions declared
          // side-effect free, as script can install them on arbitrary objects.
          DirectHandle<Object> accessors = it->GetAccessors();
@@ -56,7 +56,7 @@ index 034058de3a056b6aec54f5f85d9ef28e8ffcdce7..6fefddb3795558a50ae8d466938e9e79
 +            SideEffectType::kHasNoSideEffect) {
            return {};
          }
-         v8::TryCatch try_catch(reinterpret_cast<v8::Isolate*>(it->isolate()));
+         v8::TryCatch try_catch(reinterpret_cast<v8::Isolate*>(isolate));
          try_catch.SetVerbose(false);
          try_catch.SetCaptureMessage(false);
          Handle<Object> result;
@@ -66,8 +66,8 @@ index 034058de3a056b6aec54f5f85d9ef28e8ffcdce7..6fefddb3795558a50ae8d466938e9e79
 +        }
          return result;
        }
-       case LookupIterator::DATA:
-@@ -2064,13 +2067,19 @@ Maybe<bool> JSReceiver::GetOwnPropertyDescriptor(LookupIterator* it,
+       case LookupIterator::DATA: {
+@@ -2082,13 +2085,19 @@ Maybe<bool> JSReceiver::GetOwnPropertyDescriptor(LookupIterator* it,
    // 3. Let D be a newly created Property Descriptor with no fields.
    DCHECK(desc->is_empty());
    // 4. Let X be O's own property whose key is P.
@@ -91,7 +91,7 @@ index 034058de3a056b6aec54f5f85d9ef28e8ffcdce7..6fefddb3795558a50ae8d466938e9e79
        DCHECK(isolate->has_exception());
        return Nothing<bool>();
      }
-@@ -2079,15 +2088,15 @@ Maybe<bool> JSReceiver::GetOwnPropertyDescriptor(LookupIterator* it,
+@@ -2097,15 +2106,15 @@ Maybe<bool> JSReceiver::GetOwnPropertyDescriptor(LookupIterator* it,
      desc->set_writable((attrs & READ_ONLY) == 0);
    } else {
      // 6. Else X is an accessor property, so
@@ -112,7 +112,7 @@ index 034058de3a056b6aec54f5f85d9ef28e8ffcdce7..6fefddb3795558a50ae8d466938e9e79
    }
  
    // 7. Set D.[[Enumerable]] to the value of X's [[Enumerable]] attribute.
-@@ -3989,7 +3998,8 @@ Maybe<bool> JSObject::DefineOwnPropertyIgnoreAttributes(
+@@ -4007,7 +4016,8 @@ Maybe<bool> JSObject::DefineOwnPropertyIgnoreAttributes(
                                                     accessors, attributes));
            }
  
@@ -123,7 +123,7 @@ index 034058de3a056b6aec54f5f85d9ef28e8ffcdce7..6fefddb3795558a50ae8d466938e9e79
  
          it->ReconfigureDataProperty(value, attributes);
 diff --git a/src/objects/lookup.cc b/src/objects/lookup.cc
-index 27af06bca45bea516ce3aa8a9789df011227c17a..9ea95f9bf6121c3bee36c8e461f05255304e85e4 100644
+index bcdc8679e525d8e3d130963964d05ff756d4386e..5929f03bf5c718c4ae086eeb6d51737d825d4c0a 100644
 --- a/src/objects/lookup.cc
 +++ b/src/objects/lookup.cc
 @@ -902,8 +902,7 @@ Maybe<bool> LookupIterator::TransitionToAccessorProperty(
@@ -136,7 +136,7 @@ index 27af06bca45bea516ce3aa8a9789df011227c17a..9ea95f9bf6121c3bee36c8e461f05255
      // If the component and attributes are identical, nothing has to be done.
      if (pair->Equals(*getter, *setter)) {
        if (property_details().attributes() == attributes) {
-@@ -1562,7 +1561,7 @@ bool LookupIterator::LookupCachedProperty(
+@@ -1559,7 +1558,7 @@ bool LookupIterator::LookupCachedProperty(
    }
  
    DCHECK_EQ(state(), LookupIterator::ACCESSOR);

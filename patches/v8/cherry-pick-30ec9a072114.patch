@@ -564,7 +564,7 @@ index b96f347e1bb1c8289737d129f975468a08a971f6..18eddedb16b5168e048dc3bdecbfdd43
      return Get().GetBuiltinType(MAP_TYPE_STRING);
    }
 diff --git a/test/mjsunit/mjsunit.status b/test/mjsunit/mjsunit.status
-index a303f96c99ff0526e52f2caf55d8787d8026d342..1c400b40c678772149afc2e7f1f1834e4a8f5a4a 100644
+index f269b7aee4a815e51121db143ddd1aace1d0561a..8827f8986847a8b35277471c02ed1220d7b352ff 100644
 --- a/test/mjsunit/mjsunit.status
 +++ b/test/mjsunit/mjsunit.status
 @@ -823,6 +823,7 @@
@@ -572,9 +572,9 @@ index a303f96c99ff0526e52f2caf55d8787d8026d342..1c400b40c678772149afc2e7f1f1834e
    'sandbox/regress/regress-334120897': [SKIP],
    'sandbox/regress/regress-349502157': [SKIP],
 +  'sandbox/regress/regress-581560002': [SKIP],
+   'sandbox/regress/regress-590962346': [SKIP],
+   'sandbox/regress/regress-591991751': [SKIP],
    'sandbox/regress-537948358': [SKIP],
-   'sandbox/wasm-inlining-sigcheck': [SKIP],
-   'sandbox/wasm-signature-verification': [SKIP],
 diff --git a/test/mjsunit/sandbox/regress/regress-581560002.js b/test/mjsunit/sandbox/regress/regress-581560002.js
 new file mode 100644
 index 0000000000000000000000000000000000000000..5ab4a47b252a30100f05b8261b8e7dc8204ef071

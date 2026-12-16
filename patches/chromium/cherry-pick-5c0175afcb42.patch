@@ -748,10 +748,10 @@ index 76f180076d2db5e143c9a5031b4350ec87d93ba1..6eec4919cd6fc862f5eb9f6a4fece17f
 +
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/html/track/text_track.cc b/third_party/blink/renderer/core/html/track/text_track.cc
-index 2655c071d9baae8ad326b615a8a8b176b77aa27f..5aa7fc0ba2d66bb8ca463b9148797552f4e4f10c 100644
+index d05a7d4feafaab8d1129f9aa15012ad9e5e317f5..51736e1316bc3614af307ee341d87cb2aa1363b8 100644
 --- a/third_party/blink/renderer/core/html/track/text_track.cc
 +++ b/third_party/blink/renderer/core/html/track/text_track.cc
-@@ -103,11 +103,14 @@ bool TextTrack::IsValidKindKeyword(const String& value) {
+@@ -104,11 +104,14 @@ bool TextTrack::IsValidKindKeyword(const String& value) {
  }
  
  void TextTrack::SetTrackList(TextTrackList* track_list) {
@@ -767,8 +767,8 @@ index 2655c071d9baae8ad326b615a8a8b176b77aa27f..5aa7fc0ba2d66bb8ca463b9148797552
 +  }
  }
  
- bool TextTrack::IsVisualKind() const {
-@@ -163,17 +166,19 @@ void TextTrack::Reset() {
+ void TextTrack::SetKind(const V8TextTrackKind& kind) {
+@@ -177,17 +180,19 @@ void TextTrack::Reset() {
    if (!cues_)
      return;
  
@@ -796,7 +796,7 @@ index 2655c071d9baae8ad326b615a8a8b176b77aa27f..5aa7fc0ba2d66bb8ca463b9148797552
  }
  
  void TextTrack::AddListOfCues(
-@@ -309,9 +314,10 @@ void TextTrack::CueDidChange(TextTrackCue* cue, bool update_cue_index) {
+@@ -335,9 +340,10 @@ void TextTrack::CueDidChange(TextTrackCue* cue, bool update_cue_index) {
    DCHECK(!cue->IsActive());
  
    // Removing the display tree may synchronously dispatch blur/focusout events

@@ -23,10 +23,10 @@ Reviewed-by: Patrick Thier <pthier@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#112083}
 
 diff --git a/src/execution/frames.cc b/src/execution/frames.cc
-index 12cadd2327239004b5be6e71ad6207dc196b4ff9..4bf69e2afa19c1165a55d804bb9053f6521c02d2 100644
+index 18d5ee300ccc7e45dd44c951123c5e5dc5ee614d..25c032dc9fdbc97f87105b9fcd83bc6ef9a8030f 100644
 --- a/src/execution/frames.cc
 +++ b/src/execution/frames.cc
-@@ -978,10 +978,21 @@ StackFrame::Type StackFrameIterator::ComputeStackFrameType(
+@@ -979,10 +979,21 @@ StackFrame::Type StackFrameIterator::ComputeStackFrameType(
      case CodeKind::BUILTIN:
      case CodeKind::FOR_TESTING:
      case CodeKind::FOR_TESTING_JS: {
@@ -49,7 +49,7 @@ index 12cadd2327239004b5be6e71ad6207dc196b4ff9..4bf69e2afa19c1165a55d804bb9053f6
        // Baseline code can be deoptimized by DiscardBaselineCodeVisitor.
        if (lookup_result.value()->marked_for_deoptimization()) {
          return StackFrame::INTERPRETED;
-@@ -998,6 +1009,7 @@ StackFrame::Type StackFrameIterator::ComputeStackFrameType(
+@@ -999,6 +1010,7 @@ StackFrame::Type StackFrameIterator::ComputeStackFrameType(
        }
        return StackFrame::MAGLEV;
      case CodeKind::TURBOFAN_JS:

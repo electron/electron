@@ -13,7 +13,7 @@ Cr-Commit-Position: refs/heads/main@{#1718306}
 Electron adaptation notes (45-x-y): element.cc conflicted only on the signature line, since the branch's Element::DidChangeIsInCanvasSubtree() takes no CanvasSubtreePropagation argument (added upstream later); the fix's IsLink() style-recalc block is inserted at the top of the branch's function unchanged. html_canvas_element_test.cc conflicted because the earlier Electron backport of 8564744 appended RemoveAndReinsertSlottedElementToSameHost at the same spot; both tests are kept, the new SlotReassignmentInvalidatesVisitedLinkStyle test after it.
 
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 29d17530f7b3a1a2fc2d8683add6b4a0dd17cbac..ddc7363edc947c4eb1f3f3ed253779564bee3770 100644
+index 38d10928c2db1fff4922ca82b85f3c2b814072be..bfa2447fefa21e7afde5924e3e803776700c2db1 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
 @@ -4543,6 +4543,11 @@ bool Element::IsCanvasOrInCanvasSubtree() const {
@@ -29,10 +29,10 @@ index 29d17530f7b3a1a2fc2d8683add6b4a0dd17cbac..ddc7363edc947c4eb1f3f3ed25377956
      layout_object->SetNeedsPaintPropertyUpdate();
      layout_object->SetSubtreeShouldDoFullPaintInvalidation();
 diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
-index 2d59933984d4b9f69d9b39e26b4c794bcfed1ed8..5f4bb09085a23091710bda104f6054fa2eef8e2c 100644
+index cd8f3276b3765b268f63bdb7cab040ed86d16fd4..4323993b1adb813b24681638bb929ef7ad4dbaa1 100644
 --- a/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
 +++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
-@@ -1270,4 +1270,62 @@ TEST_P(HTMLCanvasElementTest, RemoveAndReinsertSlottedElementToSameHost) {
+@@ -1582,4 +1582,62 @@ TEST_P(HTMLCanvasElementTest, RemoveAndReinsertSlottedElementToSameHost) {
    EXPECT_TRUE(child2->IsInCanvasSubtree());
  }
  

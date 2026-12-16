@@ -141,10 +141,10 @@ index c2cd7b0c5c2b137d0699f20bf30ae90974c14251..4c4290f0fa4b1b35eeff78cd711bcd76
  
    // Register the CGWindowID (used to identify this window for video capture)
 diff --git a/ui/views/widget/widget.cc b/ui/views/widget/widget.cc
-index 35d5b656d91fad27a065d3d33e8fb76e4fdf281b..9f9bd2bbd38e0b11b12aeb79e58b6273f91c2187 100644
+index e58559281b5a507ae0179449541a0cd33ff39729..ce71cf63e8b6627add165634925597d73f770897 100644
 --- a/ui/views/widget/widget.cc
 +++ b/ui/views/widget/widget.cc
-@@ -262,6 +262,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
+@@ -266,6 +266,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
    }
  }
  
@@ -163,7 +163,7 @@ index 35d5b656d91fad27a065d3d33e8fb76e4fdf281b..9f9bd2bbd38e0b11b12aeb79e58b6273
  void Widget::InitParams::SetParent(Widget* parent_widget) {
    SetParent(parent_widget->GetNativeView());
  }
-@@ -529,6 +541,7 @@ void Widget::Init(InitParams params) {
+@@ -533,6 +545,7 @@ void Widget::Init(InitParams params) {
  
    params.child |= (params.type == InitParams::TYPE_CONTROL);
    is_top_level_ = !params.child;

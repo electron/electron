@@ -355,10 +355,10 @@ index 617a7eb60823ee40c74ebab3d544dd86b52536b4..771d7d87e8b83a3623855cf8f119be7c
    if (decl->IsEmpty()) {
      decl->SetProperty(CSSPropertyID::kOverlay,
 diff --git a/third_party/blink/renderer/core/css/resolver/style_resolver_state.cc b/third_party/blink/renderer/core/css/resolver/style_resolver_state.cc
-index e235367e6ec83d6017371769f9c7274b5c628889..9490451826543ba7f846d8eda734a77b0db69ae6 100644
+index d6eb11ea03b14468cd4f05274c0eba152ae0495e..b74435a18824b7ff73b9858267b06a0ff2764f2a 100644
 --- a/third_party/blink/renderer/core/css/resolver/style_resolver_state.cc
 +++ b/third_party/blink/renderer/core/css/resolver/style_resolver_state.cc
-@@ -85,6 +85,7 @@ cssvalue::CSSColorImageValue& TransparentImage() {
+@@ -86,6 +86,7 @@ cssvalue::CSSColorImageValue& TransparentImage() {
        Persistent<cssvalue::CSSColorImageValue>, image,
        (MakeGarbageCollected<cssvalue::CSSColorImageValue>(
            CSSIdentifierValue::Create(CSSValueID::kTransparent))));

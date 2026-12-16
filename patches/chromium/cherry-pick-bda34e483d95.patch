@@ -23,18 +23,18 @@ Reviewed-by: Maks Orlovich <morlovich@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1772887}
 
 diff --git a/net/disk_cache/entry_unittest.cc b/net/disk_cache/entry_unittest.cc
-index 47e582236a1295f8b0509c2202528f5f9858970b..a2704046f551beb7ae84eda7cb3b31a23e63287f 100644
+index 77b73e7a01fc50408e2f0b47bfc159c1c0ca9e89..1033db85ea16256a2e0341224b746c51759d7c98 100644
 --- a/net/disk_cache/entry_unittest.cc
 +++ b/net/disk_cache/entry_unittest.cc
-@@ -50,6 +50,7 @@
- #include "testing/gtest/include/gtest/gtest.h"
+@@ -4,6 +4,7 @@
+ 
  #include <algorithm>
  #include <array>
 +#include <limits>
  #include <optional>
  #include <ostream>
  #include <string_view>
-@@ -5624,6 +5625,22 @@ void PrintTo(const RecordedFileOp& op, std::ostream* os) {
+@@ -5625,6 +5626,22 @@ void PrintTo(const RecordedFileOp& op, std::ostream* os) {
    *os << "}";
  }
  
@@ -57,7 +57,7 @@ index 47e582236a1295f8b0509c2202528f5f9858970b..a2704046f551beb7ae84eda7cb3b31a2
  auto SetLengthOp(std::string_view filename, auto length_matcher) {
    return testing::AllOf(
        testing::Field("filename", &RecordedFileOp::filename, filename),
-@@ -6254,6 +6271,108 @@ TEST_P(SimpleCacheZeroEOFTest, OpenDiscardsUncommittedStream2Snapshot) {
+@@ -6255,6 +6272,108 @@ TEST_P(SimpleCacheZeroEOFTest, OpenDiscardsUncommittedStream2Snapshot) {
    CloseAndWait(std::move(entry));
  }
  

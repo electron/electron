@@ -16,10 +16,10 @@ Commit-Queue: Maks Orlovich <morlovich@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1736313}
 
 diff --git a/net/disk_cache/entry_unittest.cc b/net/disk_cache/entry_unittest.cc
-index 7aa2197faf70b5d85f865a1b8d81c86591fe34c0..e7b90f83f179b774fea000de3f1e24a32e0e49d7 100644
+index c2be69c876ea4e5a297e13fc7a45525fa506756e..ab5de07f174101f7962a065a83f5557b586fe3cf 100644
 --- a/net/disk_cache/entry_unittest.cc
 +++ b/net/disk_cache/entry_unittest.cc
-@@ -5172,6 +5172,74 @@ TEST_F(DiskCacheEntryTest, SimpleCacheSparseErrorHandling) {
+@@ -5189,6 +5189,74 @@ TEST_F(DiskCacheEntryTest, SimpleCacheSparseErrorHandling) {
    EXPECT_FALSE(base::PathExists(path_s));
  }
  
@@ -95,10 +95,10 @@ index 7aa2197faf70b5d85f865a1b8d81c86591fe34c0..e7b90f83f179b774fea000de3f1e24a3
    // These two keys collide; this test is that we properly handled creation
    // of both.
 diff --git a/net/disk_cache/simple/simple_synchronous_entry.cc b/net/disk_cache/simple/simple_synchronous_entry.cc
-index 7c352146be0e79c4983f317a7becbf7253b325ff..6cf29212d50145578b58ef3fe6dcce3e101434d4 100644
+index f50c9812956e486d7ebc3991af5513c3215d302b..adade387e925028d56e1a081e45760d0bcd96c54 100644
 --- a/net/disk_cache/simple/simple_synchronous_entry.cc
 +++ b/net/disk_cache/simple/simple_synchronous_entry.cc
-@@ -2029,6 +2029,21 @@ bool SimpleSynchronousEntry::ScanSparseFile(CacheFile* sparse_file,
+@@ -2185,6 +2185,21 @@ bool SimpleSynchronousEntry::ScanSparseFile(CacheFile* sparse_file,
      return false;
    }
  

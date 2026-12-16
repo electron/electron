@@ -28,10 +28,10 @@ Commit-Queue: Leszek Swirski <leszeks@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#111500}
 
 diff --git a/src/compiler/js-call-reducer.cc b/src/compiler/js-call-reducer.cc
-index 79c38aa624a4dbdbc84801b1fb467a9057b45fcb..0f3b05d56ee0814fcbe515cf91d78c8de30d9bd5 100644
+index dcd7f510d4d1a73b8b179bd36ce7e5c77395004c..eb44c0a786d7090bc834c854135577d3d3b03478 100644
 --- a/src/compiler/js-call-reducer.cc
 +++ b/src/compiler/js-call-reducer.cc
-@@ -5355,6 +5355,10 @@ Reduction JSCallReducer::ReduceJSCall(Node* node) {
+@@ -5358,6 +5358,10 @@ Reduction JSCallReducer::ReduceJSCall(Node* node) {
      feedback_target = feedback.AsCall().target();
    } else {
      DCHECK_EQ(p.feedback_relation(), CallFeedbackRelation::kReceiver);
@@ -42,7 +42,7 @@ index 79c38aa624a4dbdbc84801b1fb467a9057b45fcb..0f3b05d56ee0814fcbe515cf91d78c8d
      feedback_target = native_context().function_prototype_apply(broker());
    }
  
-@@ -5377,6 +5381,9 @@ Reduction JSCallReducer::ReduceJSCall(Node* node) {
+@@ -5380,6 +5384,9 @@ Reduction JSCallReducer::ReduceJSCall(Node* node) {
      // Try to further reduce the JSCall {node}.
      return Changed(node).FollowedBy(ReduceJSCall(node));
    } else if (feedback_target.has_value() && feedback_target->IsFeedbackCell()) {

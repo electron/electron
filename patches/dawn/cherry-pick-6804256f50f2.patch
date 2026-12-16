@@ -23,10 +23,10 @@ Change-Id: I014e6a01e543a9f64e5c199631d4bf007a6dd709
 Electron adaptation notes (45-x-y): Applied using the content of the upstream M156 rebase of this same Change-Id (https://dawn-review.googlesource.com/c/dawn/+/359477, chromium/8078 branch), which upstream ABANDONED in favour of only merging the M159 rebase (359535); its src/tint hunks (internal_limits.h kMaxTemporaryStorageSize 64KB->32KB, validator_value_test.cc and program_to_ir_test.cc expectation updates) applied byte-identically. Relative to the original main CL (6804256f50f2) this rebase, like upstream's own 8078 rebase, does not carry the main CL's update (16385 -> 8193 elements) to the SpirvParserTest.Var_Private_ExceedsTemporaryStorageLimit test in src/tint/lang/spirv/reader/parser/var_test.cc, because that test does not exist on this branch and the hunk had nothing to apply to. src/dawn/tests/end2end/ShaderTests.cpp conflicted only because this branch already carries another end2end test (ExtractBitsInDeadBranchRobustness, from the Electron-carried M156 pick 64d303d0bd) appended at the same place before DAWN_INSTANTIATE_TEST; resolved by keeping both tests, the new ExcessiveArraySizeWithScalarStores test placed after it. No source (non-test) hunk was altered. Upstream landings of this change / chromium roll CLs listed by triage: https://dawn-review.googlesource.com/c/dawn/+/359535.
 
 diff --git a/src/dawn/tests/end2end/ShaderTests.cpp b/src/dawn/tests/end2end/ShaderTests.cpp
-index 13f357f50d1e7da69513d9ed7d1a859a56d2b22a..6511902e506bd5b4ecf5cba644f7096ae92ed9de 100644
+index e5e1ecead9134060cac1a673542e72bf769c2f10..f6e5406067eea90710375e6b317b745cf49f9059 100644
 --- a/src/dawn/tests/end2end/ShaderTests.cpp
 +++ b/src/dawn/tests/end2end/ShaderTests.cpp
-@@ -50,6 +50,14 @@ class ShaderTests : public DawnTest {
+@@ -51,6 +51,14 @@ class ShaderTests : public DawnTest {
          supported.UnlinkedCopyTo(&required);
      }
  
@@ -41,8 +41,8 @@ index 13f357f50d1e7da69513d9ed7d1a859a56d2b22a..6511902e506bd5b4ecf5cba644f7096a
    public:
      wgpu::Buffer CreateBuffer(const std::vector<uint32_t>& data,
                                wgpu::BufferUsage usage = wgpu::BufferUsage::Storage |
-@@ -3915,6 +3923,44 @@ struct VO { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) fl: f
-     WaitForAllOperations();
+@@ -4533,6 +4541,44 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+                                expected.size());
  }
  
 +// Regression test for crbug.com/581340668 where a function-local array with 32768 elements

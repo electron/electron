@@ -11,10 +11,10 @@ Commit-Queue: Maks Orlovich <morlovich@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1758012}
 
 diff --git a/net/disk_cache/entry_unittest.cc b/net/disk_cache/entry_unittest.cc
-index e7b90f83f179b774fea000de3f1e24a32e0e49d7..1d0c3b277112b584ba9fdbe3ebf6c9c815e18c47 100644
+index ab5de07f174101f7962a065a83f5557b586fe3cf..77b73e7a01fc50408e2f0b47bfc159c1c0ca9e89 100644
 --- a/net/disk_cache/entry_unittest.cc
 +++ b/net/disk_cache/entry_unittest.cc
-@@ -5662,6 +5662,88 @@ TEST_F(DiskCacheEntryTest, SimpleCacheCloseResurrection) {
+@@ -7095,6 +7095,88 @@ TEST_F(DiskCacheEntryTest, SimpleCacheCloseResurrection) {
    entry2->Close();
  }
  
@@ -104,12 +104,12 @@ index e7b90f83f179b774fea000de3f1e24a32e0e49d7..1d0c3b277112b584ba9fdbe3ebf6c9c8
    // Test of behavior of ~EntryImpl for sparse entry that runs after backend
    // destruction.
 diff --git a/net/disk_cache/simple/simple_synchronous_entry.cc b/net/disk_cache/simple/simple_synchronous_entry.cc
-index 6cf29212d50145578b58ef3fe6dcce3e101434d4..e7d6b381afaf95ef6b6193d66cdd62158799e1ba 100644
+index adade387e925028d56e1a081e45760d0bcd96c54..50071475573b307e260eeea081f8d0699ef6fa3c 100644
 --- a/net/disk_cache/simple/simple_synchronous_entry.cc
 +++ b/net/disk_cache/simple/simple_synchronous_entry.cc
-@@ -1214,6 +1214,9 @@ void SimpleSynchronousEntry::Close(
-       break;
-     }
+@@ -1341,6 +1341,9 @@ void SimpleSynchronousEntry::Close(
+     RecordCloseResult(cache_type_, CLOSE_RESULT_WRITE_FAILURE);
+     DoomInternal(file_operations.get());
    }
 +
 +  // Check to see if there is a problem with file keys which suggests we should
@@ -117,7 +117,7 @@ index 6cf29212d50145578b58ef3fe6dcce3e101434d4..e7d6b381afaf95ef6b6193d66cdd6215
    for (int i = 0; i < kSimpleEntryNormalFileCount; ++i) {
      if (empty_file_omitted_[i])
        continue;
-@@ -1221,9 +1224,21 @@ void SimpleSynchronousEntry::Close(
+@@ -1348,9 +1351,21 @@ void SimpleSynchronousEntry::Close(
      if (header_and_key_check_needed_[i]) {
        SimpleFileTracker::FileHandle file = file_tracker_->Acquire(
            file_operations.get(), this, SubFileForFileIndex(i));

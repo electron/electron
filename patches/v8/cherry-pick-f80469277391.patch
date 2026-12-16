@@ -40,7 +40,7 @@ index 3294507f807d658d94cf9c8fcfa4e806a87df6ff..7084a19dbe74935a0efc4eca29e01e52
                                                   p->value());
          Return(p->value());
 diff --git a/src/objects/lookup.cc b/src/objects/lookup.cc
-index 301b4cca914d1098e25a65818a16acb1d7a8a091..729310abfa10870042f3982581d09fc88adf02ff 100644
+index 84788e0bd1b85f46452f4f4ae00d00b518ea31d1..4b681f955a80eb2a324bf04b4d33498dd4933f6d 100644
 --- a/src/objects/lookup.cc
 +++ b/src/objects/lookup.cc
 @@ -614,7 +614,9 @@ void LookupIterator::ReconfigureDataProperty(DirectHandle<Object> value,

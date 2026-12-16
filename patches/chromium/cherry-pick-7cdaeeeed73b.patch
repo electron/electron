@@ -31,7 +31,7 @@ Cr-Commit-Position: refs/heads/main@{#1734882}
 Electron adaptation notes (45-x-y): On 45-x-y the Electron patch 'refactor: expose file system access blocklist' moved GenerateBlockPaths() and kBlockPaths out of chrome_file_system_access_permission_context.cc into a static member function in chrome_file_system_access_permission_context.h, so the upstream hunk that edits GenerateBlockPaths() in the .cc had no target there. That hunk was hand-ported verbatim into the header's GenerateBlockPaths(): the final block_path_rules_.emplace_back() now first computes normalized_path = NormalizeFilePathForBlocklist(path, should_normalize_file_path), records it in block_path_rules->home_path_ when blocked_path.base_path_key == base::DIR_HOME && !blocked_path.path, and emplaces std::move(normalized_path). The header's existing function-local constexpr kUseProfilePathForDirHome was left in place (upstream deleted the function-local copy because it moved it to file scope in the .cc); the .cc additionally gains the file-scope constexpr kUseProfilePathForDirHome in the anonymous namespace as upstream, used by ShouldBlockAccessToPath(). GetBlockedHomeDotPath() was added immediately before ShouldBlockAccessToPath() and the kFileSystemAccessBlockHomeDotFiles check was inserted before the suffix-rule loop exactly as upstream; however the upstream 'move path_components declaration below the new block' part of that hunk was not applied because on this branch path_components is already declared earlier (and is const) since it is used by the should_block_with_rule lambda. The .cc also received the git-am 3-way merge of the include hunk (base/feature_list.h). BlockPathRules::home_path_ member, file_system_access_features.{h,cc} and the unittest hunks applied as upstream. Further upstream landings of this fix listed by triage (own Change-Ids): https://chromium-review.googlesource.com/c/chromium/src/+/8793170.
 
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-index a87011ae1b7e760b6375bcbc72dac5f585ec141b..aec75a5681810974f76c2f8621d8d9b8beff3bcc 100644
+index b88f3e749796affadd61d84211989bbd1a5d923b..a2a0b7e83e3c1efa8610fdfb76c8a32960ff3d12 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
 @@ -15,6 +15,7 @@
@@ -41,8 +41,8 @@ index a87011ae1b7e760b6375bcbc72dac5f585ec141b..aec75a5681810974f76c2f8621d8d9b8
 +#include "base/feature_list.h"
  #include "base/files/file_path.h"
  #include "base/files/file_util.h"
- #include "base/json/values_util.h"
-@@ -554,6 +555,35 @@ bool ShouldBlockAccessToGitPath(const base::FilePath& git_dir,
+ #include "base/functional/function_ref.h"
+@@ -555,6 +556,35 @@ bool ShouldBlockAccessToGitPath(const base::FilePath& git_dir,
    return true;
  }
  
@@ -78,7 +78,7 @@ index a87011ae1b7e760b6375bcbc72dac5f585ec141b..aec75a5681810974f76c2f8621d8d9b8
  // Checks if `path` should be blocked by the `rules`.
  // The BlockType of the nearest ancestor of a path to check is what
  // ultimately determines if a path is blocked or not. If a blocked path is a
-@@ -643,6 +673,21 @@ bool ShouldBlockAccessToPath(
+@@ -644,6 +674,21 @@ bool ShouldBlockAccessToPath(
      }
    }
  
@@ -132,10 +132,10 @@ index adc989c24e451fd33754c082690ce9c99cc40ca8..916e3ba85d468a5486f7b2730def436b
  
      return block_path_rules;
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context_unittest.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context_unittest.cc
-index 35b43eaca077c95c5611855e9c80ce86397c3e3f..dceb5207e3b9581830ea86d47c444c7b245a054d 100644
+index 5d99515c679fd7a1327b3d2ddad86f6bffd8ad1e..1561f40093244982aa8221ec7b3ac411cfbc3b6b 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context_unittest.cc
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context_unittest.cc
-@@ -17,6 +17,7 @@
+@@ -18,6 +18,7 @@
  #include "base/task/current_thread.h"
  #include "base/test/bind.h"
  #include "base/test/metrics/histogram_tester.h"
@@ -143,7 +143,7 @@ index 35b43eaca077c95c5611855e9c80ce86397c3e3f..dceb5207e3b9581830ea86d47c444c7b
  #include "base/test/scoped_path_override.h"
  #include "base/test/simple_test_clock.h"
  #include "base/test/test_file_util.h"
-@@ -993,6 +994,176 @@ TEST_F(ChromeFileSystemAccessPermissionContextTest,
+@@ -1020,6 +1021,176 @@ TEST_F(ChromeFileSystemAccessPermissionContextTest,
              SensitiveDirectoryResult::kAllowed);
  }
  
