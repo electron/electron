@@ -1,4 +1,4 @@
-import { getHeapSnapshot } from 'node:v8';
+import { getCppHeapStatistics, getHeapSnapshot } from 'node:v8';
 
 // These helpers read V8's flat heap snapshot arrays directly. Building a JS
 // object for every node and edge, as test/common/heap's recordState() does,
@@ -172,4 +172,17 @@ export async function collectGarbage(until, attempts = until ? 30 : 10) {
     if (until?.()) return true;
   }
   return !until;
+}
+
+// The bytes taken by objects in the calling isolate's C++ (cppgc) heap. Use it
+// after collectGarbage() to compare the heap across rounds of the same work.
+//
+// getCppHeapStatistics('brief').used_size_bytes is not precise enough for that.
+// It counts a whole linear allocation buffer as used as soon as cppgc hands it
+// out, so one small object allocated after the last collection, such as the
+// Event for a native event that arrives late on a busy machine, can add more
+// than 100 KB to it. The detailed statistics finish sweeping first and add up
+// the size of each object.
+export function getCppHeapUsedSize() {
+  return getCppHeapStatistics('detailed').used_size_bytes;
 }
