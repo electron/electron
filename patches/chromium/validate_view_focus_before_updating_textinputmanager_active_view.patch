@@ -1,0 +1,466 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonathan Ross <jonross@chromium.org>
+Date: Tue, 22 Sep 2026 07:14:05 -0700
+Subject: Validate view focus before updating TextInputManager active view
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+TextInputManager coordinates text input state across
+RenderWidgetHostViewBase instances. Previously, UpdateTextInputState did
+not verify whether the reporting view possessed frame focus before
+assigning it as the active view. As a result, an unfocused frame sending
+a text input state update could inadvertently override the active view
+and clear state for the currently focused frame.
+
+This change adds browser-side focus verification before updating the
+active view in TextInputManager. It also ensures that
+RenderWidgetHostViewAura only dispatches selection bounds notifications
+and composition monitoring requests for the currently active view.
+
+We also update popup focus and virtual keyboards to validate their
+focus.
+
+TAG=agy
+
+Bug: 497072295
+Change-Id: I5850a657f7963b911ce31514c567763e267bd6f7
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8420104
+Reviewed-by: Mustaq Ahmed <mustaq@chromium.org>
+Commit-Queue: Jonathan Ross <jonross@chromium.org>
+Reviewed-by: Łukasz Anforowicz <lukasza@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1702586}
+
+Electron adaptation notes (44-x-y): Picked as a prerequisite for
+https://chromium-review.googlesource.com/c/chromium/src/+/8845217, which
+modifies TextInputManager::IsViewFocused(); that helper (and the focus
+validation in UpdateTextInputState()) did not exist on this branch (M152
+base). All non-test hunks (text_input_manager.cc/.h, render_widget_host_impl.h,
+render_widget_host_view_aura.cc/.h, render_widget_host_view_mac.mm) applied
+cleanly. The only conflict was in
+content/browser/renderer_host/text_input_manager_unittest.cc, which was
+resolved by keeping the branch's version (new unit tests dropped).
+
+diff --git a/chrome/browser/site_isolation/site_per_process_text_input_interactive_uitest.cc b/chrome/browser/site_isolation/site_per_process_text_input_interactive_uitest.cc
+index fc6fc3147f0b20e83a374b1ab2ada03f541308be..7de49e50470e403686f823f158e284423307f2ca 100644
+--- a/chrome/browser/site_isolation/site_per_process_text_input_interactive_uitest.cc
++++ b/chrome/browser/site_isolation/site_per_process_text_input_interactive_uitest.cc
+@@ -1425,4 +1425,41 @@ IN_PROC_BROWSER_TEST_F(
+ }
+ #endif  //  defined(MAC_OSX)
+ 
++// Test that an unfocused child frame cannot become the active view.
++IN_PROC_BROWSER_TEST_F(SitePerProcessTextInputManagerTest,
++                       UnfocusedChildFrameCannotBecomeActive) {
++  CreateIframePage("a(b)");
++  content::RenderFrameHost* main_frame = GetFrame(IndexVector{});
++  content::RenderFrameHost* child_frame = GetFrame(IndexVector{0});
++
++  AddInputFieldToFrame(main_frame, "password", "secret", true);
++  AddInputFieldToFrame(child_frame, "text", "child", true);
++
++  // Focus the input in the main frame.
++  content::TextInputManagerTypeObserver main_type_observer(
++      active_contents(), ui::TEXT_INPUT_TYPE_PASSWORD);
++  content::SimulateCharTyped(active_contents(), '\t');
++  main_type_observer.Wait();
++
++  EXPECT_EQ(main_frame->GetView(),
++            content::GetActiveViewFromWebContents(active_contents()));
++  EXPECT_EQ(ui::TEXT_INPUT_TYPE_PASSWORD,
++            content::GetTextInputTypeFromWebContents(active_contents()));
++
++  // Send a TextInputStateChanged update with a non-NONE type from the unfocused
++  // child frame.
++  auto modified_state = ui::mojom::TextInputState::New();
++  modified_state->type = ui::TEXT_INPUT_TYPE_TEXT;
++  modified_state->mode = ui::TEXT_INPUT_MODE_DEFAULT;
++  content::SendTextInputStateChangedToWidget(child_frame->GetRenderWidgetHost(),
++                                             std::move(modified_state));
++
++  // The active view must remain the main frame view since the child frame is
++  // not focused.
++  EXPECT_EQ(main_frame->GetView(),
++            content::GetActiveViewFromWebContents(active_contents()));
++  EXPECT_EQ(ui::TEXT_INPUT_TYPE_PASSWORD,
++            content::GetTextInputTypeFromWebContents(active_contents()));
++}
++
+ #endif  // !BUILDFLAG(IS_ANDROID)
+diff --git a/content/browser/renderer_host/render_widget_host_impl.h b/content/browser/renderer_host/render_widget_host_impl.h
+index 395437bd1fb19b63608ca8f1586da27c3e02ba05..05e484d177efb8398db415cba85e51a7fbc091c4 100644
+--- a/content/browser/renderer_host/render_widget_host_impl.h
++++ b/content/browser/renderer_host/render_widget_host_impl.h
+@@ -245,6 +245,10 @@ class CONTENT_EXPORT RenderWidgetHostImpl
+   const viz::FrameSinkId& GetFrameSinkId() override;
+   std::optional<GlobalRenderFrameHostId> GetPopupCreatorFrameId()
+       const override;
++  void set_popup_creator_frame_id_for_testing(
++      std::optional<GlobalRenderFrameHostId> id) {
++    popup_creator_frame_id_ = id;
++  }
+   void UpdateTextDirection(base::i18n::TextDirection direction) override;
+   void NotifyTextDirection() override;
+   void SetExternallySourcedComposition(
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
+index 9c033218517a24dbc7fe1a1ad1deefcd9e7c2d8f..daa0c80a25d5b51a8939095c0d48af932d64556c 100644
+--- a/content/browser/renderer_host/render_widget_host_view_aura.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
+@@ -3482,7 +3482,14 @@ void RenderWidgetHostViewAura::OnUpdateTextInputStateCalled(
+     return true;
+   };
+ 
+-  if (did_update_state) {
++  const bool is_active_view =
++      text_input_manager->GetActiveWidget() &&
++      text_input_manager->GetActiveWidget()->GetView() == updated_view;
++
++  const ui::TextInputType current_type = GetTextInputType();
++  if (did_update_state &&
++      (is_active_view || current_type != last_text_input_type_)) {
++    last_text_input_type_ = current_type;
+     GetInputMethod()->OnTextInputTypeChanged(this);
+     if (!check_alive()) {
+       return;
+@@ -3493,7 +3500,7 @@ void RenderWidgetHostViewAura::OnUpdateTextInputStateCalled(
+       text_input_manager_->GetTextInputState();
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+-  if (state && state->type != ui::TEXT_INPUT_TYPE_NONE) {
++  if (is_active_view && state && state->type != ui::TEXT_INPUT_TYPE_NONE) {
+     if (state->last_vk_visibility_request ==
+         ui::mojom::VirtualKeyboardVisibilityRequest::SHOW) {
+       GetInputMethod()->SetVirtualKeyboardVisibilityIfEnabled(true);
+@@ -3511,7 +3518,7 @@ void RenderWidgetHostViewAura::OnUpdateTextInputStateCalled(
+ #endif
+ 
+   // Show the virtual keyboard if needed.
+-  if (state && state->type != ui::TEXT_INPUT_TYPE_NONE &&
++  if (is_active_view && state && state->type != ui::TEXT_INPUT_TYPE_NONE &&
+       state->mode != ui::TEXT_INPUT_MODE_NONE) {
+ #if !BUILDFLAG(IS_WIN)
+     if (state->show_ime_if_needed &&
+@@ -3545,7 +3552,7 @@ void RenderWidgetHostViewAura::OnUpdateTextInputStateCalled(
+   }
+ 
+   // Ensure that selection bounds changes are sent to the IME.
+-  if (state && state->type != ui::TEXT_INPUT_TYPE_NONE) {
++  if (state && state->type != ui::TEXT_INPUT_TYPE_NONE && is_active_view) {
+     text_input_manager->NotifySelectionBoundsChanged(updated_view);
+     if (!check_alive()) {
+       return;
+@@ -3559,7 +3566,7 @@ void RenderWidgetHostViewAura::OnUpdateTextInputStateCalled(
+     // Monitor the composition information if there is a focused editable node.
+     render_widget_host->RequestCompositionUpdates(
+         false /* immediate_request */,
+-        state &&
++        is_active_view && state &&
+             (state->type != ui::TEXT_INPUT_TYPE_NONE) /* monitor_updates */);
+   }
+ }
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura.h b/content/browser/renderer_host/render_widget_host_view_aura.h
+index 658e7250fb083f26e69c196c212404a2f323488b..3e3e9d0e8faef7fcd3ceb0aa44728d23ac9e10b6 100644
+--- a/content/browser/renderer_host/render_widget_host_view_aura.h
++++ b/content/browser/renderer_host/render_widget_host_view_aura.h
+@@ -872,6 +872,9 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
+   ui::EventPointerType last_pointer_type_before_focus_ =
+       ui::EventPointerType::kUnknown;
+ 
++  // Tracks the last text input type notified to the InputMethod.
++  ui::TextInputType last_text_input_type_ = ui::TEXT_INPUT_TYPE_NONE;
++
+   bool is_first_navigation_ = true;
+   viz::LocalSurfaceId inset_surface_id_;
+ 
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura_unittest.cc b/content/browser/renderer_host/render_widget_host_view_aura_unittest.cc
+index e00a0054f42572135cbd82e770be2ae4f0960adb..316b0835764373b64b350c55f3040decead2bfb9 100644
+--- a/content/browser/renderer_host/render_widget_host_view_aura_unittest.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura_unittest.cc
+@@ -26,6 +26,7 @@
+ #include "base/test/bind.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/test/null_task_runner.h"
++#include "base/test/run_until.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "base/test/test_timeouts.h"
+ #include "base/test/with_feature_override.h"
+@@ -722,10 +723,8 @@ class RenderWidgetHostViewAuraTest : public testing::Test {
+                                        ui::TextInputType type) {
+     DCHECK_NE(ui::TEXT_INPUT_TYPE_NONE, type);
+     // First mock-focus the widget if not already.
+-    if (render_widget_host_delegate()->GetFocusedRenderWidgetHost(
+-            widget_host_) != view->GetRenderWidgetHost()) {
+-      render_widget_host_delegate()->set_focused_widget(view->host());
+-    }
++    render_widget_host_delegate()->set_focused_widget(view ? view->host()
++                                                           : nullptr);
+ 
+     TextInputManager* manager = GetTextInputManager(view);
+     if (manager->GetActiveWidget()) {
+@@ -6482,6 +6481,43 @@ TEST_F(InputMethodResultAuraTest, ChangeTextDirectionAndLayoutAlignment) {
+   }
+ }
+ 
++// Test that an unfocused view cannot become active in TextInputManager.
++TEST_F(InputMethodResultAuraTest, UnfocusedViewCannotBecomeActive) {
++  TextInputManager* manager = GetTextInputManager(tab_view());
++  EXPECT_TRUE(manager);
++
++  ActivateViewForTextInputManager(views_[0], ui::TEXT_INPUT_TYPE_TEXT);
++  EXPECT_EQ(views_[0], manager->active_view_for_testing());
++  EXPECT_EQ(widget_hosts_[0], manager->GetActiveWidget());
++  EXPECT_EQ(ui::TEXT_INPUT_TYPE_TEXT, tab_view()->GetTextInputType());
++
++  // Attempt to activate an unfocused view without granting focus.
++  ui::mojom::TextInputState child_state;
++  child_state.type = ui::TEXT_INPUT_TYPE_PASSWORD;
++  views_[1]->TextInputStateChanged(child_state);
++
++  // The active view, active widget, and text input type must remain unchanged.
++  EXPECT_EQ(views_[0], manager->active_view_for_testing());
++  EXPECT_EQ(widget_hosts_[0], manager->GetActiveWidget());
++  EXPECT_EQ(ui::TEXT_INPUT_TYPE_TEXT, tab_view()->GetTextInputType());
++
++  // Inserting text should route to the focused widget (index 0), not widget 1.
++  text_input_client()->InsertText(
++      u"sample_text",
++      ui::TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
++  std::string dispatched_messages;
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    dispatched_messages = GetMessageNames(
++        widget_hosts_[0]->input_handler()->GetAndResetDispatchedMessages());
++    return !dispatched_messages.empty();
++  }));
++  EXPECT_EQ("CommitText", dispatched_messages);
++  EXPECT_EQ(
++      "",
++      GetMessageNames(
++          widget_hosts_[1]->input_handler()->GetAndResetDispatchedMessages()));
++}
++
+ // A class of tests which verify the correctness of some tracked IME related
+ // state at the browser side. Each test verifies the correctness tracking for
+ // one specific state. To do so, the views are activated in a predetermined
+@@ -6698,22 +6734,24 @@ TEST_F(InputMethodStateAuraTest, GetAutocorrectRangeFromActiveView) {
+   ASSERT_TRUE(manager);
+ 
+   // Send an autocorrect span from a child view, making it the active view.
++  ActivateViewForTextInputManager(views_[1], ui::TEXT_INPUT_TYPE_TEXT);
+   ui::mojom::TextInputState child_state;
+   child_state.type = ui::TEXT_INPUT_TYPE_TEXT;
+   child_state.ime_text_spans_info.push_back(ui::mojom::ImeTextSpanInfo::New(
+       ui::ImeTextSpan(ui::ImeTextSpan::Type::kAutocorrect, 0, 1000),
+       gfx::Rect()));
+   views_[1]->TextInputStateChanged(child_state);
+-  ASSERT_EQ(views_[1], manager->active_view_for_testing());
++  EXPECT_EQ(views_[1], manager->active_view_for_testing());
+   EXPECT_EQ(gfx::Range(0, 1000), manager->GetAutocorrectRange());
+ 
+   // Activate the tab view with no autocorrect span. The child view's span is
+   // still stored in the manager, but it must not be returned for the now
+   // active tab view.
++  ActivateViewForTextInputManager(views_[0], ui::TEXT_INPUT_TYPE_TEXT);
+   ui::mojom::TextInputState tab_state;
+   tab_state.type = ui::TEXT_INPUT_TYPE_TEXT;
+   views_[0]->TextInputStateChanged(tab_state);
+-  ASSERT_EQ(views_[0], manager->active_view_for_testing());
++  EXPECT_EQ(views_[0], manager->active_view_for_testing());
+   EXPECT_EQ(gfx::Range(), manager->GetAutocorrectRange());
+ 
+   // Activate the tab view with its own autocorrect span and verify that the
+diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
+index 6032494dc031249e8352563b164b54d26c033b05..c8bbce1bb694cd5a9639c899558e88630591bc7e 100644
+--- a/content/browser/renderer_host/render_widget_host_view_mac.mm
++++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
+@@ -827,13 +827,16 @@ void SendVisibleTimeRequestToDelegatedFrameHost(
+ 
+   // Set the monitor state based on the text input focus state.
+   const bool has_focus = HasFocus();
+-  bool need_monitor_composition =
+-      has_focus && state && state->type != ui::TEXT_INPUT_TYPE_NONE;
++  const bool is_active_view =
++      text_input_manager->GetActiveWidget() &&
++      text_input_manager->GetActiveWidget()->GetView() == updated_view;
++  bool need_monitor_composition = has_focus && is_active_view && state &&
++                                  state->type != ui::TEXT_INPUT_TYPE_NONE;
+ 
+   widget_host->RequestCompositionUpdates(false /* immediate_request */,
+                                          need_monitor_composition);
+ 
+-  if (has_focus) {
++  if (has_focus && is_active_view) {
+     SetTextInputActive(true);
+ 
+     // Let AppKit cache the new input context to make IMEs happy.
+diff --git a/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm b/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm
+index a8eb580b19ffac81af4bfd737f87c1f5af2b4f2a..a67865f0619349ae5f52e9aaef5659929b0097ff 100644
+--- a/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm
++++ b/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm
+@@ -581,6 +581,9 @@ void RecycleAndWait() {
+ 
+   void ActivateViewWithTextInputManager(RenderWidgetHostViewBase* view,
+                                         ui::TextInputType type) {
++    if (view && view->host()) {
++      delegate_.set_focused_widget(view->host());
++    }
+     ui::mojom::TextInputState state;
+     state.type = type;
+     view->TextInputStateChanged(state);
+@@ -1917,6 +1920,9 @@ void TearDown() override {
+   void SetTextInputType(RenderWidgetHostViewBase* view,
+                         ui::TextInputType type,
+                         ui::TextInputFlags flags = ui::TEXT_INPUT_FLAG_NONE) {
++    if (view && view->host()) {
++      delegate_.set_focused_widget(view->host());
++    }
+     ui::mojom::TextInputState state;
+     state.type = type;
+     state.flags = flags;
+@@ -2300,7 +2306,7 @@ void SetTextInputType(RenderWidgetHostViewBase* view,
+   state.type = ui::TEXT_INPUT_TYPE_TEXT;
+ 
+   // Make the tab's widget active.
+-  tab_view()->TextInputStateChanged(state);
++  SetTextInputType(tab_view(), ui::TEXT_INPUT_TYPE_TEXT);
+ 
+   base::RunLoop().RunUntilIdle();
+   MockWidgetInputHandler::MessageVector events =
+@@ -2315,7 +2321,7 @@ void SetTextInputType(RenderWidgetHostViewBase* view,
+   EXPECT_TRUE(message->monitor_request());
+ 
+   // Now make the child view active.
+-  child_view_->TextInputStateChanged(state);
++  SetTextInputType(child_view_, ui::TEXT_INPUT_TYPE_TEXT);
+ 
+   // The tab should receive another IPC for composition updates.
+   base::RunLoop().RunUntilIdle();
+@@ -2339,7 +2345,7 @@ void SetTextInputType(RenderWidgetHostViewBase* view,
+   EXPECT_TRUE(message->monitor_request());
+ 
+   // Make the tab view active again.
+-  tab_view()->TextInputStateChanged(state);
++  SetTextInputType(tab_view(), ui::TEXT_INPUT_TYPE_TEXT);
+ 
+   base::RunLoop().RunUntilIdle();
+   events = child_widget_->GetAndResetDispatchedMessages();
+diff --git a/content/browser/renderer_host/text_input_manager.cc b/content/browser/renderer_host/text_input_manager.cc
+index 92739596ac9452eebd7a0e0205222be5f343e403..91ccdbd608e369478da9dccdc3a77c2179d71aec 100644
+--- a/content/browser/renderer_host/text_input_manager.cc
++++ b/content/browser/renderer_host/text_input_manager.cc
+@@ -12,6 +12,9 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "content/browser/renderer_host/frame_tree.h"
++#include "content/browser/renderer_host/frame_tree_node.h"
++#include "content/browser/renderer_host/render_frame_host_impl.h"
+ #include "content/browser/renderer_host/render_widget_host_impl.h"
+ #include "content/browser/renderer_host/render_widget_host_view_base.h"
+ #include "ui/gfx/geometry/rect.h"
+@@ -263,17 +266,17 @@ void TextInputManager::UpdateTextInputState(
+   base::WeakPtr<RenderWidgetHostViewBase> weak_view = view->GetWeakPtr();
+ 
+   // If |view| is different from |active_view| and its |TextInputState.type| is
+-  // not NONE, |active_view_| should change to |view|.
++  // not NONE, |active_view_| should change to |view| only if |view| has focus.
+   if (text_input_state.type != ui::TEXT_INPUT_TYPE_NONE &&
+-      active_view_ != view) {
++      active_view_ != view && IsViewFocused(view)) {
+     if (active_view_) {
+       // Ideally, we should always receive an IPC from |active_view_|'s
+       // RenderWidget to reset its |TextInputState.type| to NONE, before any
+       // other RenderWidget updates its TextInputState. But there is no
+-      // guarantee in the order of IPCs from different RenderWidgets and another
+-      // RenderWidget's IPC might arrive sooner and we reach here. To make the
+-      // IME behavior identical to the non-OOPIF case, we have to manually reset
+-      // the state for |active_view_|.
++      // guarantee in the order of IPCs from different RenderWidgets and
++      // another RenderWidget's IPC might arrive sooner and we reach here. To
++      // make the IME behavior identical to the non-OOPIF case, we have to
++      // manually reset the state for |active_view_|.
+       text_input_state_map_[active_view_]->type = ui::TEXT_INPUT_TYPE_NONE;
+       RenderWidgetHostViewBase* active_view = active_view_;
+       active_view_ = nullptr;
+@@ -287,10 +290,13 @@ void TextInputManager::UpdateTextInputState(
+     active_view_ = view;
+   }
+ 
+-  // If the state for |active_view_| is none, then we no longer have an
+-  // |active_view_|.
+-  if (active_view_ == view && text_input_state.type == ui::TEXT_INPUT_TYPE_NONE)
++  // If the state for |active_view_| is none, or if |active_view_| is no longer
++  // focused, then we no longer have an |active_view_|.
++  if (active_view_ == view &&
++      (text_input_state.type == ui::TEXT_INPUT_TYPE_NONE ||
++       !IsViewFocused(view))) {
+     active_view_ = nullptr;
++  }
+ 
+   NotifyObserversAboutInputStateUpdate(view, changed);
+ }
+@@ -495,6 +501,49 @@ bool TextInputManager::IsRegistered(RenderWidgetHostViewBase* view) const {
+   return text_input_state_map_.count(view) == 1;
+ }
+ 
++bool TextInputManager::IsViewFocused(RenderWidgetHostViewBase* view) const {
++  if (!view || !view->host()) {
++    return false;
++  }
++  if (view->GetWidgetType() == WidgetType::kPopup) {
++    // Popups themselves do not hold frame focus directly. Instead, delegate the
++    // focus check to the frame that created the popup.
++    if (auto creator_id = view->host()->GetPopupCreatorFrameId()) {
++      RenderFrameHostImpl* creator_rfh =
++          RenderFrameHostImpl::FromID(*creator_id);
++      if (!creator_rfh) {
++        return false;
++      }
++      // When site isolation is disabled (such as for subframes on Android),
++      // child frames share the root RenderWidgetHostView with the main frame.
++      // Checking only whether the creator's view is focused would incorrectly
++      // return true even if the creator frame is not focused. Verify that the
++      // creator frame itself is the currently focused frame in the frame tree.
++      FrameTreeNode* focused_frame =
++          creator_rfh->frame_tree_node()->frame_tree().GetFocusedFrame();
++      RenderFrameHostImpl* focused_rfh =
++          focused_frame ? focused_frame->current_frame_host()
++                        : creator_rfh->GetMainFrame();
++      if (creator_rfh != focused_rfh) {
++        return false;
++      }
++      RenderWidgetHostViewBase* creator_view =
++          static_cast<RenderWidgetHostViewBase*>(creator_rfh->GetView());
++      return IsViewFocused(creator_view);
++    }
++    return false;
++  }
++  RenderWidgetHostViewBase* root_view = view->GetRootView();
++  if (!root_view) {
++    return false;
++  }
++  RenderWidgetHostImpl* focused_widget = root_view->GetFocusedWidget();
++  if (!focused_widget) {
++    return false;
++  }
++  return view->GetRenderWidgetHost() == focused_widget;
++}
++
+ void TextInputManager::AddObserver(Observer* observer) {
+   observer_list_.AddObserver(observer);
+ }
+diff --git a/content/browser/renderer_host/text_input_manager.h b/content/browser/renderer_host/text_input_manager.h
+index 4db66e1b62dca58fbcbf3c7350b4036a915b8b9c..d0d51103b7b008a3aef08eadb161084111070174 100644
+--- a/content/browser/renderer_host/text_input_manager.h
++++ b/content/browser/renderer_host/text_input_manager.h
+@@ -289,6 +289,11 @@ class CONTENT_EXPORT TextInputManager {
+   // Returns true if |view| is already registered.
+   bool IsRegistered(RenderWidgetHostViewBase* view) const;
+ 
++  // Returns true if |view| is currently the focused view. For popup widgets,
++  // popups do not hold frame focus directly, so this check is performed
++  // against the focus state of the frame that created the popup.
++  bool IsViewFocused(RenderWidgetHostViewBase* view) const;
++
+   // Add and remove observers for notifications regarding updates in the
+   // TextInputState. Clients must be sure to remove themselves before they go
+   // away.

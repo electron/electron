@@ -1,0 +1,233 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kent Tamura <tkent@chromium.org>
+Date: Thu, 3 Dec 2026 20:07:42 -0800
+Subject: [M156] DOM: CHECK against PseudoElements in ContainerNode tree
+ mutations
+
+Original change's description:
+> DOM: CHECK against PseudoElements in ContainerNode tree mutations
+>
+> Although PseudoElements should never reach ContainerNode tree-mutation
+> methods (InsertBefore(), ReplaceChild(), RemoveChild(), etc.), a bug in
+> editing or hit-testing can pass a PseudoElement and corrupt the DOM
+> child list. Because PseudoElement sets parentNode() to its originating
+> element without being linked into the child list, checking only
+> parentNode() != &parent lets it pass.
+>
+> Every node actually linked in a ContainerNode's child list has a
+> non-null PreviousSiblingCircular(), whereas a PseudoElement has a null
+> PreviousSiblingCircular(). CHECK(IsInParentChildList(...)) in
+> CheckReferenceChildParent() and RemoveChild() catches PseudoElements
+> without a virtual call or extra node_flags_ load.
+>
+> In addition, ContainerNode::EnsurePreInsertionValidity() placed its
+> CHECK(!new_child->IsPseudoElement()) after the IsElementNode() fast
+> path, allowing a leaked PseudoElement as parent or new_child to bypass
+> it. Narrowing the fast path to IsStyledElement() routes PseudoElements
+> to out-of-line slow-path CHECKs without adding CHECKs or virtual calls
+> to hot paths.
+>
+> Bug: 591079666, 591919003
+> Change-Id: Icde0eacedcabbead43692527338e34f90b3e6cd8
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8886308
+> Commit-Queue: Kent Tamura <tkent@chromium.org>
+> Reviewed-by: Rune Lillesveen <futhark@chromium.org>
+> Reviewed-by: Joey Arhar <jarhar@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1760959}
+
+(cherry picked from commit e0ee578072716980804d612aa25b5ad71ca8a0a7)
+
+Bug: 593212884,591079666,591919003
+Change-Id: Icde0eacedcabbead43692527338e34f90b3e6cd8
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8902902
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2574}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8886308, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8902902, upstream commit 464e316a881d99ddca629210b9a28988493f1fc2). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index 1add36ceb22d2e5e6002b21db16a0042fe6b1a4e..467ead01eea9ac3d1fc00c8b19e97b6bffb6a5c3 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -25,6 +25,7 @@
+ 
+ #include <algorithm>
+ 
++#include "base/compiler_specific.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_get_html_options.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_union_sethtmlunsafeoptions_trustedparseroptions.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
+@@ -143,22 +144,53 @@ class DOMTreeMutationDetector {
+   const uint64_t original_parent_document_version_;
+ };
+ 
++// Out-of-line so the virtual call does not bloat or increase register pressure
++// in hot callers like EnsurePreInsertionValidity().
++NOINLINE void CheckNotPseudoElementSlow(const Node& node) {
++  CHECK(!node.IsPseudoElement());
++}
++
++ALWAYS_INLINE void CheckNotPseudoElement(const Node& node) {
++  // PseudoElement inherits directly from Element without setting HTML, SVG,
++  // or MathML namespace flags, so non-elements and styled elements cannot be
++  // pseudo-elements.
++  if (node.IsElementNode() && !node.IsStyledElement()) [[unlikely]] {
++    CheckNotPseudoElementSlow(node);
++  }
++}
++
++// Returns true if `child` (whose parentNode() is already known to be non-null)
++// is actually linked in its parent's child list. Every node in a
++// ContainerNode's child list has a non-null PreviousSiblingCircular()
++// (firstChild()->previous_ points to lastChild()), whereas PseudoElements set
++// parentNode() to their originating element without being in the child list.
++ALWAYS_INLINE bool IsInParentChildList(const Node& child) {
++  DCHECK(child.parentNode());
++  return child.PreviousSiblingCircular() != nullptr;
++}
++
+ inline bool CheckReferenceChildParent(const Node& parent,
+                                       const Node* next,
+                                       const Node* old_child,
+                                       ExceptionState& exception_state) {
+-  if (next && next->parentNode() != &parent) {
+-    exception_state.ThrowDOMException(DOMExceptionCode::kNotFoundError,
+-                                      "The node before which the new node is "
+-                                      "to be inserted is not a child of this "
+-                                      "node.");
+-    return false;
++  if (next) {
++    if (next->parentNode() != &parent) {
++      exception_state.ThrowDOMException(DOMExceptionCode::kNotFoundError,
++                                        "The node before which the new node is "
++                                        "to be inserted is not a child of this "
++                                        "node.");
++      return false;
++    }
++    CHECK(IsInParentChildList(*next));
+   }
+-  if (old_child && old_child->parentNode() != &parent) {
+-    exception_state.ThrowDOMException(
+-        DOMExceptionCode::kNotFoundError,
+-        "The node to be replaced is not a child of this node.");
+-    return false;
++  if (old_child) {
++    if (old_child->parentNode() != &parent) {
++      exception_state.ThrowDOMException(
++          DOMExceptionCode::kNotFoundError,
++          "The node to be replaced is not a child of this node.");
++      return false;
++    }
++    CHECK(IsInParentChildList(*old_child));
+   }
+   return true;
+ }
+@@ -253,8 +285,10 @@ bool ContainerNode::EnsurePreInsertionValidity(
+   CHECK_NE(!new_child, !new_children);
+ 
+   // Use common case fast path if possible.
+-  if (new_child && (new_child->IsElementNode() || new_child->IsTextNode()) &&
+-      IsElementNode()) {
++  // IsStyledElement() also excludes PseudoElements, which fall through to the
++  // CHECKs below.
++  if (new_child && (new_child->IsStyledElement() || new_child->IsTextNode()) &&
++      IsStyledElement()) {
+     DCHECK(ChildTypeAllowed(new_child->getNodeType()));
+     // 2. If node is a host-including inclusive ancestor of parent, throw a
+     // HierarchyRequestError.
+@@ -268,11 +302,12 @@ bool ContainerNode::EnsurePreInsertionValidity(
+ 
+   // This should never happen, but also protect release builds from tree
+   // corruption.
++  CheckNotPseudoElement(*this);
+   if (new_child) {
+-    CHECK(!new_child->IsPseudoElement());
++    CheckNotPseudoElement(*new_child);
+   } else {
+     for (const Node* child : *new_children) {
+-      CHECK(!child->IsPseudoElement());
++      CheckNotPseudoElement(*child);
+     }
+   }
+ 
+@@ -978,16 +1013,15 @@ static bool ShouldMergeCombinedTextAfterRemoval(const Node& old_child) {
+ Node* ContainerNode::RemoveChild(Node* old_child,
+                                  ExceptionState& exception_state) {
+   // NotFoundError: Raised if oldChild is not a child of this node.
+-  // FIXME: We should never really get PseudoElements in here, but editing will
+-  // sometimes attempt to remove them still. We should fix that and enable this
+-  // DCHECK.  DCHECK(!oldChild->isPseudoElement())
+-  if (!old_child || old_child->parentNode() != this ||
+-      old_child->IsPseudoElement()) {
++  if (!old_child || old_child->parentNode() != this) {
+     exception_state.ThrowDOMException(
+         DOMExceptionCode::kNotFoundError,
+         "The node to be removed is not a child of this node.");
+     return nullptr;
+   }
++  // Reject generated PseudoElements (which set parentNode() to their
++  // originating element without being linked in its child list).
++  CHECK(IsInParentChildList(*old_child));
+ 
+   Node* child = old_child;
+ 
+diff --git a/third_party/blink/renderer/core/dom/container_node_test.cc b/third_party/blink/renderer/core/dom/container_node_test.cc
+index 28aeb846c7d009ce64279c95125604513cd41d4f..2b606f03a0d44c4cd0e0b5dc11a7737ad09471a8 100644
+--- a/third_party/blink/renderer/core/dom/container_node_test.cc
++++ b/third_party/blink/renderer/core/dom/container_node_test.cc
+@@ -4,10 +4,13 @@
+ 
+ #include "third_party/blink/renderer/core/dom/container_node.h"
+ 
++#include "testing/gtest/include/gtest/gtest-death-test.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/core/dom/pseudo_element.h"
+ #include "third_party/blink/renderer/core/dom/text.h"
+ #include "third_party/blink/renderer/core/editing/testing/editing_test_base.h"
+ #include "third_party/blink/renderer/core/execution_context/agent.h"
++#include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/bindings/script_regexp.h"
+ #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+@@ -144,4 +147,38 @@ TEST_F(ContainerNodeTest, CanFindOnlyTextNodesThatMatch) {
+             GetDocument().getElementById(AtomicString("id_2"))->firstChild());
+ }
+ 
++TEST_F(ContainerNodeTest, CrashOnPseudoElementInTreeMutations) {
++  InsertStyleElement("#host::after { content: 'x'; }");
++  SetBodyContent("<div id='host'><span id='a'>a</span><b id='b'>b</b></div>");
++  UpdateAllLifecyclePhasesForTest();
++
++  Element* host = GetElementById("host");
++  ASSERT_TRUE(host);
++
++  PseudoElement* after_pseudo = host->GetPseudoElement(kPseudoIdAfter);
++  ASSERT_TRUE(after_pseudo);
++  ASSERT_EQ(after_pseudo->parentNode(), host);
++
++  Element* div = GetDocument().CreateRawElement(html_names::kDivTag);
++  HeapVector<Member<Node>> nodes;
++  nodes.push_back(div);
++
++  EXPECT_DEATH_IF_SUPPORTED(
++      host->InsertBefore(div, after_pseudo, IGNORE_EXCEPTION_FOR_TESTING), "");
++  EXPECT_DEATH_IF_SUPPORTED(
++      host->InsertBefore(nodes, after_pseudo, IGNORE_EXCEPTION_FOR_TESTING),
++      "");
++  EXPECT_DEATH_IF_SUPPORTED(
++      host->ReplaceChild(div, after_pseudo, IGNORE_EXCEPTION_FOR_TESTING), "");
++  EXPECT_DEATH_IF_SUPPORTED(
++      host->ReplaceChild(nodes, after_pseudo, IGNORE_EXCEPTION_FOR_TESTING),
++      "");
++  EXPECT_DEATH_IF_SUPPORTED(
++      host->RemoveChild(after_pseudo, IGNORE_EXCEPTION_FOR_TESTING), "");
++  EXPECT_DEATH_IF_SUPPORTED(
++      host->AppendChild(after_pseudo, IGNORE_EXCEPTION_FOR_TESTING), "");
++  EXPECT_DEATH_IF_SUPPORTED(
++      after_pseudo->AppendChild(div, IGNORE_EXCEPTION_FOR_TESTING), "");
++}
++
+ }  // namespace blink

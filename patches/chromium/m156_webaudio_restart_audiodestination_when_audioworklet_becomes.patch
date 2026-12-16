@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hongchan Choi <hongchan@google.com>
+Date: Wed, 2 Dec 2026 15:28:32 -0800
+Subject: [M156] [WebAudio] Restart AudioDestination when AudioWorklet becomes
+ ready
+
+Original change's description:
+> [WebAudio] Restart AudioDestination when AudioWorklet becomes ready
+>
+> AudioDestination now switches to the worklet task runner only while
+> the device is stopped.
+>
+> Changes:
+> - Restart a running destination with the worklet task runner.
+> - Defer the switch for a paused destination until Resume().
+> - Accept the interrupted state in PrepareTaskRunnerForWorklet().
+>
+> Fixed: 591372433
+> Test: AudioDestinationTest.SetWorkletTaskRunner*
+> Change-Id: Ib85d1b472cfdb5c7ea4ba08a74115ced90879142
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8884015
+> Reviewed-by: Michael Wilson <mjwilson@chromium.org>
+> Commit-Queue: Hongchan Choi <hongchan@google.com>
+> Cr-Commit-Position: refs/heads/main@{#1759127}
+
+(cherry picked from commit 7d90c85f1509735be59de0106098c05ef81bbaa8)
+
+Bug: 592452387,591372433
+Change-Id: Ib85d1b472cfdb5c7ea4ba08a74115ced90879142
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8887214
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2534}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8884015, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8887214, upstream commit 827decb6c9f6ad774203776fdd037381c245b4c4). Test-only conflicts in third_party/blink/renderer/platform/audio/audio_destination_test.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc b/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc
+index d47c9cd7e1c215f1dd5be4d962e33c7edfb7988a..b9ac346ab5c5748cd058a15cf62f47de7bf94dd1 100644
+--- a/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc
+@@ -489,7 +489,8 @@ void RealtimeAudioDestinationHandler::StopPlatformDestination() {
+ 
+ void RealtimeAudioDestinationHandler::PrepareTaskRunnerForWorklet() {
+   DCHECK(IsMainThread());
+-  DCHECK_EQ(Context()->ContextState(), V8AudioContextState::Enum::kSuspended);
++  DCHECK(Context()->ContextState() == V8AudioContextState::Enum::kSuspended ||
++         Context()->ContextState() == V8AudioContextState::Enum::kInterrupted);
+   DCHECK(Context()->audioWorklet());
+   DCHECK(Context()->audioWorklet()->IsReady());
+ 
+diff --git a/third_party/blink/renderer/platform/audio/audio_destination.cc b/third_party/blink/renderer/platform/audio/audio_destination.cc
+index 93947967d18610a253ead8a47dee4c4ac413003c..f1aea945daef4c2dd29472788215d574b92ab665 100644
+--- a/third_party/blink/renderer/platform/audio/audio_destination.cc
++++ b/third_party/blink/renderer/platform/audio/audio_destination.cc
+@@ -364,6 +364,7 @@ void AudioDestination::Stop() {
+   // AudioDestination::Render() won't be called after WebAudioDevice::Stop()
+   // call above.
+   worklet_task_runner_ = nullptr;
++  pending_worklet_task_runner_ = nullptr;
+ 
+   SetDeviceState(DeviceState::kStopped);
+   output_buffer_bypass_stop_event_.Reset();
+@@ -390,6 +391,15 @@ void AudioDestination::Resume() {
+   if (device_state_ != DeviceState::kPaused) {
+     return;
+   }
++
++  if (pending_worklet_task_runner_) {
++    scoped_refptr<base::SingleThreadTaskRunner> worklet_task_runner =
++        std::move(pending_worklet_task_runner_);
++    Stop();
++    StartWithWorkletTaskRunner(std::move(worklet_task_runner));
++    return;
++  }
++
+   output_buffer_bypass_stop_event_.Reset();
+   SetDeviceState(DeviceState::kRunning);
+   // Signal the wait event to unblock the audio thread if it was waiting on the
+@@ -401,6 +411,7 @@ void AudioDestination::Resume() {
+ void AudioDestination::SetWorkletTaskRunner(
+     scoped_refptr<base::SingleThreadTaskRunner> worklet_task_runner) {
+   DCHECK(IsMainThread());
++  DCHECK(worklet_task_runner);
+   TRACE_EVENT0("webaudio", "AudioDestination::SetWorkletTaskRunner");
+ 
+   if (worklet_task_runner_) {
+@@ -408,12 +419,24 @@ void AudioDestination::SetWorkletTaskRunner(
+     return;
+   }
+ 
+-  // The dual-thread rendering kicks off, so update the earmark frames
+-  // accordingly.
+-  fifo_->SetEarmarkedFrames(callback_buffer_size_);
+-  worklet_task_runner_ = std::move(worklet_task_runner);
++  // The render thread changes only while the device is stopped.
++  switch (device_state_) {
++    case DeviceState::kRunning:
++      Stop();
++      StartWithWorkletTaskRunner(std::move(worklet_task_runner));
++      return;
++    case DeviceState::kPaused:
++      if (pending_worklet_task_runner_) {
++        DCHECK_EQ(pending_worklet_task_runner_, worklet_task_runner);
++        return;
++      }
++      pending_worklet_task_runner_ = std::move(worklet_task_runner);
++      return;
++    case DeviceState::kStopped:
++      break;
++  }
+ 
+-  uma_reporter_.UpdateMetricNameForDualThreadMode();
++  ApplyWorkletTaskRunner(std::move(worklet_task_runner));
+ }
+ 
+ void AudioDestination::StartWithWorkletTaskRunner(
+@@ -426,11 +449,30 @@ void AudioDestination::StartWithWorkletTaskRunner(
+     return;
+   }
+ 
+-  SetWorkletTaskRunner(worklet_task_runner);
++  ApplyWorkletTaskRunner(std::move(worklet_task_runner));
+   SetDeviceState(DeviceState::kRunning);
+   web_audio_device_->Start();
+ }
+ 
++void AudioDestination::ApplyWorkletTaskRunner(
++    scoped_refptr<base::SingleThreadTaskRunner> worklet_task_runner) {
++  DCHECK(IsMainThread());
++  DCHECK_EQ(device_state_, DeviceState::kStopped);
++  DCHECK(worklet_task_runner);
++
++  if (worklet_task_runner_) {
++    DCHECK_EQ(worklet_task_runner_, worklet_task_runner);
++    return;
++  }
++
++  // The dual-thread rendering kicks off, so update the earmark frames
++  // accordingly.
++  fifo_->SetEarmarkedFrames(callback_buffer_size_);
++  worklet_task_runner_ = std::move(worklet_task_runner);
++
++  uma_reporter_.UpdateMetricNameForDualThreadMode();
++}
++
+ bool AudioDestination::IsPlaying() const {
+   DCHECK(IsMainThread());
+   return device_state_ == DeviceState::kRunning;
+diff --git a/third_party/blink/renderer/platform/audio/audio_destination.h b/third_party/blink/renderer/platform/audio/audio_destination.h
+index d0010caa0589255e12112c01ba5a365635984604..74edd9494b35c6669993fef81a6e3571fcb76614 100644
+--- a/third_party/blink/renderer/platform/audio/audio_destination.h
++++ b/third_party/blink/renderer/platform/audio/audio_destination.h
+@@ -119,7 +119,9 @@ class PLATFORM_EXPORT AudioDestination final
+   void Pause();
+   void Resume();
+ 
+-  // Sets the destination for worklet operation, but does not start rendering.
++  // Sets the destination for worklet operation. A stopped destination does not
++  // start rendering, a running one restarts, and a paused one switches when it
++  // resumes.
+   void SetWorkletTaskRunner(
+       scoped_refptr<base::SingleThreadTaskRunner> worklet_task_runner);
+ 
+@@ -191,6 +193,10 @@ class PLATFORM_EXPORT AudioDestination final
+ 
+   void SetDeviceState(DeviceState);
+ 
++  // Applies the worklet task runner to a stopped destination.
++  void ApplyWorkletTaskRunner(
++      scoped_refptr<base::SingleThreadTaskRunner> worklet_task_runner);
++
+   // The actual render request to the WebAudio destination node. This method
+   // can be invoked on both AudioDeviceThread (single-thread rendering) and
+   // AudioWorkletThread (dual-thread rendering).
+@@ -273,6 +279,10 @@ class PLATFORM_EXPORT AudioDestination final
+   // the AudioWorklet is activated.
+   scoped_refptr<base::SingleThreadTaskRunner> worklet_task_runner_;
+ 
++  // The task runner given while paused, applied by Resume(). Accessed only by
++  // the main thread.
++  scoped_refptr<base::SingleThreadTaskRunner> pending_worklet_task_runner_;
++
+   // This protects `device_state_` below.
+   mutable base::Lock device_state_lock_;
+ 

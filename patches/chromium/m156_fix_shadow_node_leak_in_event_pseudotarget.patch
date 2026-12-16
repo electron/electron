@@ -1,0 +1,291 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Joey Arhar <jarhar@chromium.org>
+Date: Wed, 9 Dec 2026 09:09:27 -0800
+Subject: [M156] Fix shadow node leak in Event::pseudoTarget()
+
+Original change's description:
+> Fix shadow node leak in Event::pseudoTarget()
+>
+> This patch fixes two different ways that event.pseudoTarget can leak
+> shadow nodes:
+> 1. Using the pseudoTarget node's TreeScope to perform retargeting.
+>    This TreeScope can change when the target node gets removed from the
+>    shadow root which would leak the target node, and would leak the
+>    entire shadow root if it gets reconnected. This happens with some
+>    builtin elements with user-agent shadow roots. This is fixed by
+>    looking at RawTarget, which is already always retargeted for safety.
+> 2. After event dispatch, the pseudo target node wasn't being cleared and
+>    could be retrieved by redispatching the event. This is fixed by
+>    clearing pseudoTarget in DispatchEventPostProcess.
+>
+> Fixed: 591885440
+> Change-Id: I5bb482a911884c0ff3cc9a8687193830365cc023
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8902504
+> Commit-Queue: Joey Arhar <jarhar@chromium.org>
+> Reviewed-by: Mustaq Ahmed <mustaq@chromium.org>
+> Reviewed-by: Joey Arhar <jarhar@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1765110}
+
+(cherry picked from commit a32ddd0bfb42f4c74623645f0c30c34244b57df3)
+
+Bug: 595017348,591885440
+Change-Id: I5bb482a911884c0ff3cc9a8687193830365cc023
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8941496
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2678}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8902504, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8941496, upstream commit d4f430a79c249d317fdaff323105948f3473a5c5). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/dom/events/event.cc b/third_party/blink/renderer/core/dom/events/event.cc
+index 20eb522b2c0ab6fe275f0a704a7897bd985315d7..fa5e4d13502b16594420701262d9e6ff6dfa1624 100644
+--- a/third_party/blink/renderer/core/dom/events/event.cc
++++ b/third_party/blink/renderer/core/dom/events/event.cc
+@@ -458,7 +458,9 @@ CSSPseudoElement* Event::pseudoTarget() const {
+   }
+ 
+   Element* originating_element = pseudo_element_target_->element();
+-  if (Retarget(originating_element) == originating_element) {
++  // `RawTarget()` gets retargeted when events bubble out of the current shadow
++  // root. We shouldn't reveal the `PseudoElement` in this case.
++  if (originating_element && RawTarget() == originating_element) {
+     return pseudo_element_target_.Get();
+   }
+   return nullptr;
+diff --git a/third_party/blink/renderer/core/dom/events/event.h b/third_party/blink/renderer/core/dom/events/event.h
+index 2c5c84337c7a5148a0ee97a24697bfd9449bb346..54d3ff1d778f90709e6cdc142097b013bf68dda2 100644
+--- a/third_party/blink/renderer/core/dom/events/event.h
++++ b/third_party/blink/renderer/core/dom/events/event.h
+@@ -152,6 +152,7 @@ class CORE_EXPORT Event : public ScriptWrappable, public DOMOriginUtils {
+   // CSSPseudoElement::From() and stores it. Called while the pseudo is still
+   // connected (during event path construction), so From() won't crash.
+   void SetPseudoElementTarget(PseudoElement* pseudo_element_target);
++  void ClearPseudoElementTarget() { pseudo_element_target_ = nullptr; }
+ 
+   EventTarget* currentTarget() const;
+   void SetCurrentTarget(EventTarget* current_target) {
+diff --git a/third_party/blink/renderer/core/dom/events/event_dispatcher.cc b/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
+index 3a05473f73528820baae08766a6ef61dfdf09dc7..bee5f34193221fcf3844ff800cbb1f45060d1507 100644
+--- a/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
++++ b/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
+@@ -391,6 +391,7 @@ inline void EventDispatcher::DispatchEventPostProcess(
+ 
+   // 8. Set event's currentTarget attribute to null.
+   event_->SetCurrentTarget(nullptr);
++  event_->ClearPseudoElementTarget();
+ 
+   // 10. Unset event's dispatch flag, stop propagation flag, and stop immediate
+   // propagation flag.
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-pseudo/events-on-pseudo-element-shadow-dom.html b/third_party/blink/web_tests/external/wpt/css/css-pseudo/events-on-pseudo-element-shadow-dom.html
+index fbe2b3b3034e65d3ab050bf86e3a5a5d19b616a7..3f4fff983e48acea88d063c8b58038f1c3dbddea 100644
+--- a/third_party/blink/web_tests/external/wpt/css/css-pseudo/events-on-pseudo-element-shadow-dom.html
++++ b/third_party/blink/web_tests/external/wpt/css/css-pseudo/events-on-pseudo-element-shadow-dom.html
+@@ -243,4 +243,206 @@
+         'pseudoTarget should be null after event dispatch.');
+     }, `event.pseudoTarget is preserved when clicking host ${pseudoType}::marker pseudo-element`);
+   }
++
++  promise_test(async t => {
++    const host = document.createElement('div');
++    host.style.margin = '20px';
++    document.body.appendChild(host);
++    t.add_cleanup(() => host.remove());
++
++    const shadowRoot = host.attachShadow({ mode: 'closed' });
++    shadowRoot.innerHTML = `
++      <style>
++        #detached-inner::before {
++          content: "CLOSED";
++          display: block;
++          width: 100px;
++          height: 100px;
++          background: green;
++        }
++      </style>
++      <div id="detached-inner"></div>
++    `;
++    const inner = shadowRoot.getElementById('detached-inner');
++    const pseudo = inner.pseudo('::before');
++
++    let innerBeforeRemove = undefined;
++    let innerAfterRemove = undefined;
++    let hostPseudoTarget = undefined;
++    let docPseudoTarget = undefined;
++    let windowPseudoTarget = undefined;
++    let savedEvent = undefined;
++    let savedOverEvent = undefined;
++
++    host.addEventListener('pointerover', event => {
++      savedOverEvent = event;
++    }, { once: true });
++    inner.addEventListener('click', event => {
++      innerBeforeRemove = event.pseudoTarget;
++      savedEvent = event;
++      inner.remove();
++      innerAfterRemove = event.pseudoTarget;
++    }, { once: true });
++    host.addEventListener('click', event => {
++      hostPseudoTarget = event.pseudoTarget;
++    });
++    const docListener = event => {
++      if (event === savedEvent) {
++        docPseudoTarget = event.pseudoTarget;
++      }
++    };
++    const windowListener = event => {
++      if (event === savedEvent) {
++        windowPseudoTarget = event.pseudoTarget;
++      }
++    };
++    document.addEventListener('click', docListener);
++    window.addEventListener('click', windowListener);
++    t.add_cleanup(() => {
++      document.removeEventListener('click', docListener);
++      window.removeEventListener('click', windowListener);
++    });
++
++    inner.scrollIntoView();
++    const rect = inner.getBoundingClientRect();
++    await new test_driver.Actions()
++      .pointerMove(0, 0)
++      .pointerMove(Math.round(rect.left + 50), Math.round(rect.top + 50))
++      .pointerDown()
++      .pointerUp()
++      .send();
++
++    assert_equals(innerBeforeRemove, pseudo,
++      'Inside closed shadow DOM before removal: pseudoTarget should be the CSSPseudoElement');
++    assert_equals(innerAfterRemove, pseudo,
++      'Inside closed shadow DOM after removal: pseudoTarget should remain the CSSPseudoElement');
++    assert_false(inner.isConnected,
++      'Originating element should be detached during dispatch');
++    assert_equals(hostPseudoTarget, null,
++      'Outside closed shadow DOM on host after detachment: pseudoTarget should be null');
++    assert_equals(docPseudoTarget, null,
++      'Outside closed shadow DOM on document after detachment: pseudoTarget should be null');
++    assert_equals(windowPseudoTarget, null,
++      'Outside closed shadow DOM on window after detachment: pseudoTarget should be null');
++    assert_equals(savedEvent.pseudoTarget, null,
++      'After dispatch: pseudoTarget should be null');
++
++    let redispatchDirect = undefined;
++    inner.addEventListener('click', event => {
++      redispatchDirect = event.pseudoTarget;
++    });
++    inner.dispatchEvent(savedEvent);
++    assert_equals(redispatchDirect, null,
++      'Direct redispatch of saved event should have null pseudoTarget');
++
++    let redispatchHost = undefined;
++    host.addEventListener('again', event => {
++      redispatchHost = event.pseudoTarget;
++    });
++    savedEvent.initEvent('again', true, false);
++    host.dispatchEvent(savedEvent);
++    assert_equals(redispatchHost, null,
++      'Redispatching click event after initEvent on host should have null pseudoTarget');
++
++    assert_not_equals(savedOverEvent, undefined,
++      'pointerover listener on host should have fired');
++    let redispatchOverHost = undefined;
++    host.addEventListener('again-over', event => {
++      redispatchOverHost = event.pseudoTarget;
++    });
++    savedOverEvent.initEvent('again-over', true, false);
++    host.dispatchEvent(savedOverEvent);
++    assert_equals(redispatchOverHost, null,
++      'Redispatching pointerover event after initEvent on host should have null pseudoTarget');
++  }, 'event.pseudoTarget stays null outside closed shadow DOM when originating element is detached or event is redispatched');
++
++  promise_test(async t => {
++    const style = document.createElement('style');
++    style.textContent = `
++      #slotted-child::before {
++        content: "SLOTTED";
++        display: block;
++        width: 100px;
++        height: 100px;
++        background: purple;
++      }
++    `;
++    document.head.appendChild(style);
++    t.add_cleanup(() => style.remove());
++
++    const host = document.createElement('div');
++    host.style.margin = '20px';
++    const slotted = document.createElement('div');
++    slotted.id = 'slotted-child';
++    host.appendChild(slotted);
++    document.body.appendChild(host);
++    t.add_cleanup(() => host.remove());
++
++    const shadowRoot = host.attachShadow({ mode: 'open' });
++    shadowRoot.innerHTML = '<div id="wrapper"><slot></slot></div>';
++    const wrapper = shadowRoot.getElementById('wrapper');
++    const slot = shadowRoot.querySelector('slot');
++    const pseudo = slotted.pseudo('::before');
++
++    let slottedPseudoTarget = undefined;
++    let slotPseudoTarget = undefined;
++    let wrapperPseudoTarget = undefined;
++    let hostPseudoTarget = undefined;
++    let savedEvent = undefined;
++    let savedOverEvent = undefined;
++
++    slotted.addEventListener('pointerover', event => {
++      savedOverEvent = event;
++    }, { once: true });
++    slotted.addEventListener('click', event => {
++      slottedPseudoTarget = event.pseudoTarget;
++      savedEvent = event;
++    }, { once: true });
++    slot.addEventListener('click', event => {
++      slotPseudoTarget = event.pseudoTarget;
++    });
++    wrapper.addEventListener('click', event => {
++      wrapperPseudoTarget = event.pseudoTarget;
++    });
++    host.addEventListener('click', event => {
++      hostPseudoTarget = event.pseudoTarget;
++    });
++
++    slotted.scrollIntoView();
++    const rect = slotted.getBoundingClientRect();
++    await new test_driver.Actions()
++      .pointerMove(0, 0)
++      .pointerMove(Math.round(rect.left + 50), Math.round(rect.top + 50))
++      .pointerDown()
++      .pointerUp()
++      .send();
++
++    assert_equals(slottedPseudoTarget, pseudo,
++      'On slotted light-DOM element: pseudoTarget should be preserved');
++    assert_equals(slotPseudoTarget, pseudo,
++      'On shadow slot: pseudoTarget should be preserved');
++    assert_equals(wrapperPseudoTarget, pseudo,
++      'On shadow wrapper: pseudoTarget should be preserved');
++    assert_equals(hostPseudoTarget, pseudo,
++      'On shadow host: pseudoTarget should be preserved');
++
++    let redispatchOnElement = undefined;
++    slotted.addEventListener('click', event => {
++      redispatchOnElement = event.pseudoTarget;
++    });
++    slotted.dispatchEvent(savedEvent);
++    assert_equals(redispatchOnElement, null,
++      'Redispatching saved click event directly on originating element should have null pseudoTarget');
++
++    assert_not_equals(savedOverEvent, undefined,
++      'pointerover listener on slotted element should have fired');
++    let redispatchOverOnElement = undefined;
++    slotted.addEventListener('again-over', event => {
++      redispatchOverOnElement = event.pseudoTarget;
++    });
++    savedOverEvent.initEvent('again-over', true, false);
++    slotted.dispatchEvent(savedOverEvent);
++    assert_equals(redispatchOverOnElement, null,
++      'Redispatching saved pointerover event after initEvent on originating element should have null pseudoTarget');
++  }, 'event.pseudoTarget is preserved for slotted light-DOM element and cleared on redispatch');
+ </script>

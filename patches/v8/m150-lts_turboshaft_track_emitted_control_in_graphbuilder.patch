@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 11 Dec 2026 04:57:55 +0000
+Subject: [M150-LTS][turboshaft] Track emitted control in GraphBuilder
+
+Lowering an operation (e.g. CheckedUint32Bounds with AbortOnOutOfBounds)
+can split a scheduled BasicBlock into multiple Turboshaft blocks. If a
+later node terminates the continuation early (e.g. DeadValue or
+Unreachable), the entry block still ends in a BranchOp rather than
+UnreachableOp, so Phi lowering retained an invalid input and
+dominating_frame_state could merge from dead predecessors.
+
+Track whether each scheduled block emitted control-flow edges to its
+successors, skip non-emitting predecessors in Phi and
+dominating_frame_state handling, and assert the Phi input count matches
+the block's predecessor count.
+
+TAG=agy
+CONV=c9d70d7d-3efa-4ce7-b28f-8ad2c0cafbd9
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+Fixed: 592581501
+Change-Id: I3730b2e2435de1ddc3cf57716f36c8ba6cae9fc8
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8899713
+Auto-Submit: Jakob Kummerow <jkummerow@chromium.org>
+Commit-Queue: Manos Koukoutos <manoskouk@chromium.org>
+Reviewed-by: Manos Koukoutos <manoskouk@chromium.org>
+Commit-Queue: Jakob Kummerow <jkummerow@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#113114}
+(cherry picked from commit 0fd8aa5a7de1afe1e1a6b77df579d9a55bd05b96)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/v8/v8/+/8899713, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/v8/v8/+/8958289, upstream commit 96a22c3d5efd5b17445bb7232aeb9751ecd6dffa). Applied without changes.
+
+diff --git a/src/compiler/turboshaft/graph-builder.cc b/src/compiler/turboshaft/graph-builder.cc
+index d6042054425a942e1a20a771019c9e157c798c9f..67405102dd4410694ca358903dbfe2a934156702 100644
+--- a/src/compiler/turboshaft/graph-builder.cc
++++ b/src/compiler/turboshaft/graph-builder.cc
+@@ -95,6 +95,11 @@ struct GraphBuilder {
+   struct BlockData {
+     Block* block;
+     V<EagerFrameState> final_frame_state;
++    // True once this scheduled block has emitted control-flow edges to its
++    // successors. False if the block was unreachable, terminated early (e.g.
++    // via `Unreachable` or `DeadValue`), or ended with a non-branching
++    // terminator (`Return`, `Deoptimize`, `Throw`, `TailCall`).
++    bool has_emitted_control = false;
+   };
+   NodeAuxData<OpIndex> op_mapping{phase_zone};
+   ZoneVector<BlockData> block_mapping{schedule.RpoBlockCount(), phase_zone};
+@@ -286,8 +291,9 @@ std::optional<BailoutReason> GraphBuilder::Run() {
+                        predecessors[j]->rpo_number();
+               });
+ 
+-    // Skip loop back-edge predecessors: their final_frame_state hasn't been
+-    // computed yet at header-visit time.
++    // Skip loop back-edge predecessors (their final_frame_state hasn't been
++    // computed yet at header-visit time) and predecessors that did not emit
++    // control edges (unreachable or terminated early).
+     V<EagerFrameState> dominating_frame_state = V<EagerFrameState>::Invalid();
+     bool first_fs = true;
+     for (BasicBlock* pred : predecessors) {
+@@ -296,8 +302,11 @@ std::optional<BailoutReason> GraphBuilder::Run() {
+         DCHECK(block->IsLoopHeader());
+         continue;
+       }
+-      V<EagerFrameState> pred_fs =
+-          block_mapping[pred->rpo_number()].final_frame_state;
++      const BlockData& pred_data = block_mapping[pred->rpo_number()];
++      if (!pred_data.has_emitted_control) {
++        continue;
++      }
++      V<EagerFrameState> pred_fs = pred_data.final_frame_state;
+       if (first_fs) {
+         dominating_frame_state = pred_fs;
+         first_fs = false;
+@@ -307,15 +316,6 @@ std::optional<BailoutReason> GraphBuilder::Run() {
+       }
+     }
+ 
+-    // Provisionally store the incoming frame state here as the block's final
+-    // frame state, such that the successor blocks can still compute their
+-    // dominating_frame_state even if this block terminates prematurely due to
+-    // `Unreachable` or `DeadValue`. In this block contains a new Checkpoint, we
+-    // will overwrite this block's `final_frame_state` after visiting all
+-    // operations.
+-    block_mapping[block->rpo_number()].final_frame_state =
+-        dominating_frame_state;
+-
+     std::optional<BailoutReason> bailout = std::nullopt;
+     for (Node* node : *block->nodes()) {
+       if (V8_UNLIKELY(node->InputCount() >=
+@@ -362,14 +362,17 @@ std::optional<BailoutReason> GraphBuilder::Run() {
+           DCHECK(destination->IsLoop());
+           FixLoopPhis(block->SuccessorAt(0));
+         }
++        block_mapping[block->rpo_number()].has_emitted_control = true;
+         break;
+       }
+       case BasicBlock::kBranch:
+       case BasicBlock::kSwitch:
++      case BasicBlock::kCall:
++        block_mapping[block->rpo_number()].has_emitted_control = true;
++        break;
+       case BasicBlock::kReturn:
+       case BasicBlock::kDeoptimize:
+       case BasicBlock::kThrow:
+-      case BasicBlock::kCall:
+       case BasicBlock::kTailCall:
+         break;
+       case BasicBlock::kNone:
+@@ -500,15 +503,16 @@ OpIndex GraphBuilder::Process(
+       } else {
+         base::SmallVector<OpIndex, 16> inputs;
+         for (int i = 0; i < input_count; ++i) {
+-          // If this predecessor end with an unreachable (and doesn't jump to
+-          // this merge block), we skip its Phi input.
+-          Block* pred = Map(block->PredecessorAt(predecessor_permutation[i]));
+-          if (!pred->IsBound() ||
+-              pred->LastOperation(__ output_graph()).Is<UnreachableOp>()) {
++          // If this predecessor was unreachable or terminated early (even
++          // after being split into multiple Turboshaft blocks), it never
++          // emitted an edge to this merge block, so skip its Phi input.
++          BasicBlock* pred = block->PredecessorAt(predecessor_permutation[i]);
++          if (!block_mapping[pred->rpo_number()].has_emitted_control) {
+             continue;
+           }
+           inputs.push_back(Map(node->InputAt(predecessor_permutation[i])));
+         }
++        DCHECK_EQ(inputs.size(), __ current_block()->PredecessorCount());
+         return __ Phi(base::VectorOf(inputs), rep);
+       }
+     }
+diff --git a/test/mjsunit/turboshaft/regress-592581501.js b/test/mjsunit/turboshaft/regress-592581501.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..5fd3e0c79b3d2298839a6b2a32197029ca39df43
+--- /dev/null
++++ b/test/mjsunit/turboshaft/regress-592581501.js
+@@ -0,0 +1,55 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax
++
++const get = function() {
++  'use strict';
++  return !this.at(-134217728);
++};
++Object.defineProperty(Array.prototype, 'boom', {get});
++
++function probe(receiver) {
++  return receiver.boom;
++}
++
++function sloppy(y) {
++  arguments.length = 134217728;
++  return probe(y === 2 ? null : arguments);
++}
++
++function hidden() {
++  'use strict';
++  if (this) {
++    const z = sloppy(1);
++    if (z) return 4;
++  }
++  return 5;
++}
++Object.defineProperty(Boolean.prototype, 'secret', {get: hidden});
++
++function victim(flag, y) {
++  if (flag) {
++    y = y | 0;
++    return ((y >>> 2 >>> 3) !== (y >>> 5)).secret;
++  }
++}
++
++%PrepareFunctionForOptimization(get);
++%PrepareFunctionForOptimization(probe);
++%PrepareFunctionForOptimization(sloppy);
++%PrepareFunctionForOptimization(hidden);
++%PrepareFunctionForOptimization(victim);
++
++const array = [1, , {}];
++probe(array);
++probe(array);
++true.secret;
++true.secret;
++victim(true, 1);
++victim(true, 1);
++
++%OptimizeFunctionOnNextCall(victim);
++assertEquals(undefined, victim(false, 1));
++assertEquals(5, victim(true, 1));

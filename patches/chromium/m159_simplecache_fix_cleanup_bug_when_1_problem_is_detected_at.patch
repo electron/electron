@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Maks Orlovich <morlovich@chromium.org>
+Date: Fri, 4 Dec 2026 06:37:56 -0800
+Subject: [M159] SimpleCache: fix cleanup bug when _1 problem is detected at
+ Close()
+
+Original change's description:
+> SimpleCache: fix cleanup bug when _1 problem is detected at Close()
+>
+> Bug: 590196565
+> Change-Id: I6dd0827070286418a1b800de7950d38a8b1d5a1f
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8879065
+> Reviewed-by: Josh Karlin <jkarlin@chromium.org>
+> Commit-Queue: Maks Orlovich <morlovich@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1758012}
+
+(cherry picked from commit 5e41950444b8867ead71ba5a7852e14a2be76893)
+
+Bug: 593322671,590196565
+Change-Id: I6dd0827070286418a1b800de7950d38a8b1d5a1f
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8892756
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8154@{#2553}
+Cr-Branched-From: 5abc82b75a12aba2070f008c93349d463e81dc10-refs/heads/main@{#1739869}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8879065, cherry-picked from its M159 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8892756, upstream commit 8a863451d852d10b231c5f40959ead60abf10cb3). Applied without changes.
+
+diff --git a/net/disk_cache/entry_unittest.cc b/net/disk_cache/entry_unittest.cc
+index e7b90f83f179b774fea000de3f1e24a32e0e49d7..1d0c3b277112b584ba9fdbe3ebf6c9c815e18c47 100644
+--- a/net/disk_cache/entry_unittest.cc
++++ b/net/disk_cache/entry_unittest.cc
+@@ -5662,6 +5662,88 @@ TEST_F(DiskCacheEntryTest, SimpleCacheCloseResurrection) {
+   entry2->Close();
+ }
+ 
++// Cleanup bug when we notice an unverified _1 file missing on Close.
++// See https://crbug.com/590196565
++TEST_F(DiskCacheEntryTest, SimpleRenamedFileCleanup) {
++  const int kSize = 4096;
++  auto buffer = CacheTestCreateAndFillBuffer(kSize, false);
++
++  const char kKey[] = "key";
++  const uint64_t entry_hash = disk_cache::simple_util::GetEntryHashKey(kKey);
++  disk_cache::SimpleFileTracker::EntryFileKey file_key(entry_hash);
++
++  SetBackendToTest(BackendToTest::kSimple);
++  InitCache();
++
++  // Create an entry with all streams, and close it fully.
++  {
++    disk_cache::Entry* entry = nullptr;
++    ASSERT_THAT(CreateEntry(kKey, &entry), IsOk());
++    ASSERT_TRUE(entry != nullptr);
++    WriteData(entry, /*index=*/0, /*offset=*/0, buffer.get(), /*len=*/kSize / 8,
++              /*truncate=*/true);
++    WriteData(entry, /*index=*/1, /*offset=*/0, buffer.get(), /*len=*/kSize / 2,
++              /*truncate=*/true);
++    WriteData(entry, /*index=*/2, /*offset=*/0, buffer.get(), /*len=*/kSize,
++              /*truncate=*/true);
++    entry->Close();
++
++    // Make sure the close committed.
++    EXPECT_TRUE(base::test::RunUntil([&]() {
++      return simple_cache_impl_->GetNumActiveEntriesForTesting() == 0;
++    }));
++  }
++
++  base::FilePath path_1 = cache_path_.AppendASCII(
++      disk_cache::simple_util::GetFilenameFromEntryFileKeyAndFileIndex(file_key,
++                                                                       1));
++
++  // Open the entry via iterator interface.
++  std::unique_ptr<TestIterator> iter = CreateIterator();
++  disk_cache::Entry* entry = nullptr;
++  ASSERT_EQ(net::OK, iter->OpenNextEntry(&entry));
++
++  // Generate a bunch of FD pressure to cause `entry` to close its files.
++  // (The test fixture sets a limit of 64).
++  const int kOtherEntries = 70;
++  std::vector<disk_cache::Entry*> others;
++  for (int i = 0; i < kOtherEntries; ++i) {
++    disk_cache::Entry* other;
++    ASSERT_THAT(CreateEntry(base::NumberToString(i), &other), IsOk());
++    ASSERT_TRUE(other != nullptr);
++    WriteData(other, /*index=*/0, /*offset=*/0, buffer.get(), /*len=*/kSize / 8,
++              /*truncate=*/true);
++    others.push_back(other);
++  }
++
++  for (auto* other : others) {
++    other->Close();
++  }
++
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return simple_cache_impl_->GetNumActiveEntriesForTesting() == 1;
++  }));
++
++  // Delete the _1 file (which hasn't been key-checked yet), and close the
++  // entry, which should flag a problem due to _1 missing.
++  EXPECT_TRUE(base::DeleteFile(path_1));
++  entry->Close();
++  EXPECT_TRUE(base::test::RunUntil([&]() {
++    return simple_cache_impl_->GetNumActiveEntriesForTesting() == 0;
++  }));
++
++  file_key.doom_generation = 1;
++  base::FilePath renamed_path_0 = cache_path_.AppendASCII(
++      disk_cache::simple_util::GetFilenameFromEntryFileKeyAndFileIndex(file_key,
++                                                                       0));
++  base::FilePath renamed_path_1 = cache_path_.AppendASCII(
++      disk_cache::simple_util::GetFilenameFromEntryFileKeyAndFileIndex(file_key,
++                                                                       1));
++  // Both _todelete_ files must be gone; we previously left one behind.
++  EXPECT_FALSE(base::PathExists(renamed_path_0));
++  EXPECT_FALSE(base::PathExists(renamed_path_1));
++}
++
+ TEST_F(DiskCacheEntryTest, BlockFileSparsePendingAfterDtor) {
+   // Test of behavior of ~EntryImpl for sparse entry that runs after backend
+   // destruction.
+diff --git a/net/disk_cache/simple/simple_synchronous_entry.cc b/net/disk_cache/simple/simple_synchronous_entry.cc
+index 6cf29212d50145578b58ef3fe6dcce3e101434d4..e7d6b381afaf95ef6b6193d66cdd62158799e1ba 100644
+--- a/net/disk_cache/simple/simple_synchronous_entry.cc
++++ b/net/disk_cache/simple/simple_synchronous_entry.cc
+@@ -1214,6 +1214,9 @@ void SimpleSynchronousEntry::Close(
+       break;
+     }
+   }
++
++  // Check to see if there is a problem with file keys which suggests we should
++  // delete them to avoid trouble.
+   for (int i = 0; i < kSimpleEntryNormalFileCount; ++i) {
+     if (empty_file_omitted_[i])
+       continue;
+@@ -1221,9 +1224,21 @@ void SimpleSynchronousEntry::Close(
+     if (header_and_key_check_needed_[i]) {
+       SimpleFileTracker::FileHandle file = file_tracker_->Acquire(
+           file_operations.get(), this, SubFileForFileIndex(i));
+-      if (!file.IsOK() || !CheckHeaderAndKey(file.get(), i))
++      if (!file.IsOK() || !CheckHeaderAndKey(file.get(), i)) {
+         DoomInternal(file_operations.get());
++      }
++    }
++  }
++
++  // Now close the files. This is done as a separate loop to ensure that if
++  // DoomInternal() got called above all files get cleaned up.
++  // SimpleFileTracker will keep the hash + doom generation combination marked
++  // as in use until everything is closed.
++  for (int i = 0; i < kSimpleEntryNormalFileCount; ++i) {
++    if (empty_file_omitted_[i]) {
++      continue;
+     }
++
+     CloseFile(file_operations.get(), i);
+   }
+ 

@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Thu, 10 Dec 2026 19:21:54 -0800
+Subject: [M150-LTS][layout] Keep `InlineNodeData` when `SetTextWithOffset`
+ bails out
+
+`InlineNode::SetTextWithOffset()` calls
+`InlineNodeDataEditor::Prepare()`, which, before this change,
+took `InlineNodeData` out of the `LayoutBlockFlow` via
+`TakeInlineNodeData()`, before running
+`LayoutText::TransformAndSecureText()`.
+
+When a variable-length `text-transform` produced a non-empty
+`TextOffsetMap`, it returned `false` and left the block
+without its `InlineNodeData`. On the next layout, clean
+sibling text nodes were collected from scratch instead of
+reusing their previous items while old lines were still
+reused, causing stale `InlineBreakToken` item indices that
+could skip laying out out-of-flow descendants.
+
+Keep `InlineNodeData` on the block in
+`InlineNodeDataEditor::Prepare()` by using
+`GetInlineNodeData()` instead of `TakeInlineNodeData()`, and
+call `ResetInlineNodeData()` right before creating the new
+`InlineNode` once all early returns have passed.
+
+Guarded by the `InlineNodeSetTextKeepData` kill-switch flag.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+(cherry picked from commit 63e54c8c085818418252bab0ef3493c87d3186b1)
+
+Fixed: 591244133
+Change-Id: I84a9683d3955490ad87c83e94d2922bc51eb442c
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8870830
+Commit-Queue: Kent Tamura <tkent@chromium.org>
+Reviewed-by: Kent Tamura <tkent@chromium.org>
+Auto-Submit: Koji Ishii <kojii@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1758125}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8884662
+Reviewed-by: Giovanni Pezzino <giovax@google.com>
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4782}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8870830, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8884662, upstream commit 736b8d82ef0194dd7a72524257817d81c94bc293). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_node.cc b/third_party/blink/renderer/core/layout/inline/inline_node.cc
+index ac96b2a2e7d8af063db17d118a32a60dda644fc1..3547641f5442ab839552bc840222ffc640e5b3c4 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_node.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_node.cc
+@@ -737,8 +737,8 @@ class InlineNodeDataEditor final {
+     if (layout_text_.HasBidiControlInlineItems())
+       return nullptr;
+ 
+-    // Note: We should compute offset mapping before calling
+-    // |LayoutBlockFlow::TakeInlineNodeData()|
++    // Note: We should compute offset mapping before resetting
++    // |InlineNodeData|.
+     const OffsetMapping* const offset_mapping =
+         InlineNode::GetOffsetMapping(block_flow_);
+     DCHECK(offset_mapping);
+@@ -749,7 +749,9 @@ class InlineNodeDataEditor final {
+       data_->items.clear();
+       data_->text_content = String();
+     }
+-    data_ = block_flow_->TakeInlineNodeData();
++    data_ = RuntimeEnabledFeatures::InlineNodeSetTextKeepDataEnabled()
++                ? block_flow_->GetInlineNodeData()
++                : block_flow_->TakeInlineNodeData();
+     return data_;
+   }
+ 
+@@ -1014,8 +1016,9 @@ bool InlineNode::SetTextWithOffset(LayoutText* layout_text,
+ 
+   InlineNodeDataEditor editor(*layout_text);
+   InlineNodeData* const previous_data = editor.Prepare();
+-  if (!previous_data)
++  if (!previous_data) {
+     return false;
++  }
+ 
+   TextOffsetMap offset_map;
+   new_text = layout_text->TransformAndSecureText(new_text, offset_map);
+@@ -1026,8 +1029,12 @@ bool InlineNode::SetTextWithOffset(LayoutText* layout_text,
+   layout_text->ClearHasNoControlItems();
+   layout_text->ClearHasVariableLengthTransform();
+ 
++  if (RuntimeEnabledFeatures::InlineNodeSetTextKeepDataEnabled()) {
++    editor.GetLayoutBlockFlow()->ResetInlineNodeData();
++  }
+   InlineNode node(editor.GetLayoutBlockFlow());
+   InlineNodeData* data = node.MutableData();
++  DCHECK_NE(data, previous_data);
+   data->items.reserve(previous_data->items.size());
+   InlineItemsBuilder builder(
+       editor.GetLayoutBlockFlow(), &data->items,
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_node_test.cc b/third_party/blink/renderer/core/layout/inline/inline_node_test.cc
+index c0c3d94e6766a588f099cbdaedbfbaf152a263e4..07d02dce8785a7ae396d40d7809e7531d68253e9 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_node_test.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_node_test.cc
+@@ -762,16 +762,19 @@ TEST_F(InlineNodeTest, NeedsCollectInlinesOnSetText) {
+   EXPECT_FALSE(next->GetLayoutObject()->NeedsCollectInlines());
+ }
+ 
+-// crbug.com/325306591
+-// We had a crash in OffsetMapping building during SetTextWithOffset().
++// crbug.com/325306591, crbug.com/591244133
++// We had a crash in OffsetMapping building during SetTextWithOffset(), and
++// SetTextWithOffset() must not clear InlineNodeData when bailing out.
+ TEST_F(InlineNodeTest, SetTextWithOffsetWithTextTransform) {
+   SetBodyInnerHTML(R"HTML(
+     <div id="container" style="text-transform:uppercase">&#xdf;X</div>)HTML");
+ 
+   Element* container = GetElementById("container");
++  auto* block_flow = To<LayoutBlockFlow>(container->GetLayoutObject());
+   auto* text = To<Text>(container->firstChild());
+ 
+   text->deleteData(1, 1, ASSERT_NO_EXCEPTION);
++  EXPECT_TRUE(block_flow->GetInlineNodeData());
+   UpdateAllLifecyclePhasesForTest();
+   // Pass if no crash in InlineItemsBuilder.
+ }
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 3eb92521f487672276c8a3a9a9d5d59bb92f7ef0..16c605fc5e5449b53c3d600d8440cb01d4e95265 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -3734,6 +3734,12 @@
+       name: "InlineBlockLineNavigation",
+       status: "stable",
+     },
++    {
++      // Keeps InlineNodeData intact when InlineNode::SetTextWithOffset() bails
++      // out on a variable-length text-transform. https://crbug.com/591244133
++      name: "InlineNodeSetTextKeepData",
++      status: "stable",
++    },
+     {
+       name: "InlineScriptCacheHint",
+       status: "experimental",
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-text/text-transform/text-transform-uppercase-dynamic-001.html b/third_party/blink/web_tests/external/wpt/css/css-text/text-transform/text-transform-uppercase-dynamic-001.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..1fdcd37d8d9aedb7a21d9d91622a1d406207521e
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-text/text-transform/text-transform-uppercase-dynamic-001.html
+@@ -0,0 +1,33 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>CSS Text Test: dynamic text append with variable-length text-transform updates out-of-flow box</title>
++<link rel="help" href="https://drafts.csswg.org/css-text-3/#text-transform">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<style>
++#container {
++  position: relative;
++  white-space: pre-wrap;
++  text-transform: uppercase;
++  width: 200px;
++}
++#abs {
++  position: absolute;
++  width: 40px;
++}
++</style>
++<div id="container"><span> a<br><div id="abs"></div>b<br></span>&#xdf;</div>
++<script>
++test(() => {
++  const container = document.getElementById('container');
++  const abs = document.getElementById('abs');
++  assert_equals(abs.offsetWidth, 40);
++
++  container.prepend(document.createElement('wbr'));
++  container.offsetTop;
++
++  container.lastChild.appendData('x');
++  abs.style.width = '41px';
++  assert_equals(abs.offsetWidth, 41);
++}, 'Appending text with variable-length text-transform must not skip laying out an out-of-flow descendant');
++</script>

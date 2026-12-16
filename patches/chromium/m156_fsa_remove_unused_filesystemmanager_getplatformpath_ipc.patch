@@ -1,0 +1,617 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mingyu Lei <leimy@chromium.org>
+Date: Mon, 14 Dec 2026 01:17:57 -0800
+Subject: [M156] FSA: remove unused FileSystemManager::GetPlatformPath IPC
+
+Backport note: Resolved a trivial adjacent-context conflict in
+content/browser/file_system/file_system_manager_impl.h by keeping M156's
+`DidCreateSnapshot()` and `ContinueDidCreateSnapshot()` declarations and
+deleting only `DidGetPlatformPath()` and
+`GetPlatformPathOnFileThread()`. Exact line-for-line match with the
+trunk diff across all 15 files.
+
+Original change's description:
+> FSA: remove unused FileSystemManager::GetPlatformPath IPC
+>
+> `FileSystemManager::GetPlatformPath()` and its browser and storage
+> helpers (`DoGetPlatformPath()`, `SyncGetPlatformPath()`, and
+> `kGetLocalPath`) were originally introduced for Pepper plugins and have
+> had zero production callers since Pepper renderer and browser support
+> were removed in 721d543f35b6c and dfbb32eb6cf44.
+>
+> Remove the unused Mojo method and its browser and storage plumbing.
+>
+> Bug: 583672969, 40810215
+> Change-Id: I4f2a81c6b9e735018462d9f0a3e17c5b4829d603
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8774229
+> Reviewed-by: Ming-Ying Chung <mych@chromium.org>
+> Reviewed-by: Takashi Toyoshima <toyoshim@chromium.org>
+> Commit-Queue: Mingyu Lei <leimy@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1765317}
+
+(cherry picked from commit 73834053014d501d96bcb9ada4492d10215096f2)
+
+Bug: 584272432
+Bug: 583672969, 40810215
+Fixed: 594608050
+Change-Id: I4f2a81c6b9e735018462d9f0a3e17c5b4829d603
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8950116
+Commit-Queue: Takashi Toyoshima <toyoshim@chromium.org>
+Auto-Submit: Mingyu Lei <leimy@chromium.org>
+Reviewed-by: Ming-Ying Chung <mych@chromium.org>
+Reviewed-by: Takashi Toyoshima <toyoshim@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2738}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of the M156 merge
+(https://chromium-review.googlesource.com/c/chromium/src/+/8950116) of
+https://chromium-review.googlesource.com/c/chromium/src/+/8774229. Conflicts
+in content/browser/file_system/browser_file_system_helper.cc (removal of
+CheckCanReadFileSystemFileOnUIThread, GrantReadAccessOnUIThread,
+GetPlatformPathOnFileThread and DoGetPlatformPath) and
+content/browser/file_system/file_system_manager_impl.cc (removal of
+FileSystemManagerImpl::GetPlatformPath, DidGetPlatformPath and
+GetPlatformPathOnFileThread) arose only because this branch's copies of the
+deleted functions use DCHECK_CURRENTLY_ON / DCHECK rather than upstream's
+CHECK_CURRENTLY_ON(..., NotFatalUntil::M159) form; resolved by deleting the
+branch's versions of those functions in full, matching upstream. The
+test-only content/browser/file_system/browser_file_system_helper_unittest.cc
+conflicted and the branch's version was kept. All other hunks (headers,
+file_system.mojom GetPlatformPath removal, storage/ SyncGetPlatformPath
+removal and its unittest, file_test.cc, and the chrome/browser/
+sync_file_system files, which Electron does not compile) applied cleanly.
+
+diff --git a/chrome/browser/sync_file_system/local/syncable_file_system_operation.cc b/chrome/browser/sync_file_system/local/syncable_file_system_operation.cc
+index 566839bbf7f51c3f9a79c2ceab8cdb195b2547cb..cd0919035f61042593775856648df1c6a02eb78b 100644
+--- a/chrome/browser/sync_file_system/local/syncable_file_system_operation.cc
++++ b/chrome/browser/sync_file_system/local/syncable_file_system_operation.cc
+@@ -365,12 +365,6 @@ void SyncableFileSystemOperation::MoveFileLocal(const FileSystemURL& src_url,
+   impl_->MoveFileLocal(src_url, dest_url, options, std::move(callback));
+ }
+ 
+-base::File::Error SyncableFileSystemOperation::SyncGetPlatformPath(
+-    const FileSystemURL& url,
+-    base::FilePath* platform_path) {
+-  return impl_->SyncGetPlatformPath(url, platform_path);
+-}
+-
+ SyncableFileSystemOperation::SyncableFileSystemOperation(
+     storage::OperationType type,
+     const FileSystemURL& url,
+diff --git a/chrome/browser/sync_file_system/local/syncable_file_system_operation.h b/chrome/browser/sync_file_system/local/syncable_file_system_operation.h
+index 8dca9e99dafd046aa8bb28e2585265940a9a25eb..756f2bdfa4987d0abebb22e696f503dda737bd08 100644
+--- a/chrome/browser/sync_file_system/local/syncable_file_system_operation.h
++++ b/chrome/browser/sync_file_system/local/syncable_file_system_operation.h
+@@ -115,8 +115,6 @@ class SyncableFileSystemOperation : public storage::FileSystemOperation {
+                      const storage::FileSystemURL& dest_url,
+                      CopyOrMoveOptionSet options,
+                      StatusCallback callback) override;
+-  base::File::Error SyncGetPlatformPath(const storage::FileSystemURL& url,
+-                                        base::FilePath* platform_path) override;
+ 
+  private:
+   typedef SyncableFileSystemOperation self;
+diff --git a/content/browser/file_system/browser_file_system_helper.cc b/content/browser/file_system/browser_file_system_helper.cc
+index 208efc8f13033e6f181faffb8d6b774a3a53b74f..bad7f610760b5a94d877de7795ce56cf52e9209f 100644
+--- a/content/browser/file_system/browser_file_system_helper.cc
++++ b/content/browser/file_system/browser_file_system_helper.cc
+@@ -13,7 +13,6 @@
+ 
+ #include "base/command_line.h"
+ #include "base/files/file_path.h"
+-#include "base/functional/bind.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/lazy_thread_pool_task_runner.h"
+ #include "base/task/sequenced_task_runner.h"
+@@ -24,7 +23,6 @@
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/child_process_security_policy.h"
+ #include "content/public/browser/content_browser_client.h"
+-#include "content/public/browser/render_process_host.h"
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_switches.h"
+ #include "content/public/common/drop_data.h"
+@@ -34,13 +32,11 @@
+ #include "storage/browser/file_system/file_permission_policy.h"
+ #include "storage/browser/file_system/file_system_backend.h"
+ #include "storage/browser/file_system/file_system_context.h"
+-#include "storage/browser/file_system/file_system_operation_runner.h"
+ #include "storage/browser/file_system/file_system_options.h"
+ #include "storage/browser/file_system/file_system_url.h"
+ #include "storage/browser/file_system/isolated_context.h"
+ #include "storage/browser/quota/quota_manager.h"
+ #include "storage/browser/quota/quota_manager_proxy.h"
+-#include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "third_party/leveldatabase/leveldb_chrome.h"
+ #include "url/gurl.h"
+ #include "url/url_constants.h"
+@@ -66,64 +62,6 @@ FileSystemOptions CreateBrowserFileSystemOptions(bool is_incognito) {
+                            additional_allowed_schemes);
+ }
+ 
+-bool CheckCanReadFileSystemFileOnUIThread(
+-    std::unique_ptr<ChildProcessSecurityPolicyImpl::Handle>
+-        security_policy_handle,
+-    const storage::FileSystemURL& url) {
+-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+-  return security_policy_handle->CanReadFileSystemFile(url);
+-}
+-
+-void GrantReadAccessOnUIThread(
+-    std::unique_ptr<ChildProcessSecurityPolicyImpl::Handle>
+-        security_policy_handle,
+-    const base::FilePath& platform_path) {
+-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+-  CHECK(!platform_path.empty());
+-
+-  // It is only possible to grant new permissions if the RenderProcessHost still
+-  // exists by the time this task runs. If it does exist and doesn't yet have
+-  // read access to the platform path that corresponds to the FileSystemURL that
+-  // was verified in CheckCanReadFileSystemFileOnUIThread, grant access now.
+-  ChildProcessId process_id = security_policy_handle->child_id();
+-  if (RenderProcessHost::FromID(process_id) &&
+-      !security_policy_handle->CanReadFile(platform_path)) {
+-    ChildProcessSecurityPolicyImpl::GetInstance()->GrantReadFile(process_id,
+-                                                                 platform_path);
+-  }
+-}
+-
+-// Helper function that used by GetPlatformPath() to get the platform
+-// path, grant read access, and send return the path via a callback.
+-void GetPlatformPathOnFileThread(
+-    scoped_refptr<storage::FileSystemContext> context,
+-    std::unique_ptr<ChildProcessSecurityPolicyImpl::Handle>
+-        security_policy_handle,
+-    const storage::FileSystemURL& url,
+-    DoGetPlatformPathCB callback,
+-    bool can_read_filesystem_file) {
+-  DCHECK(context->default_file_task_runner()->RunsTasksInCurrentSequence());
+-
+-  if (!can_read_filesystem_file || context->is_incognito()) {
+-    std::move(callback).Run(base::FilePath());
+-    return;
+-  }
+-
+-  base::FilePath platform_path;
+-  if (context->operation_runner()->SyncGetPlatformPath(url, &platform_path) !=
+-          base::File::FILE_OK ||
+-      platform_path.empty()) {
+-    std::move(callback).Run(base::FilePath());
+-    return;
+-  }
+-
+-  GetUIThreadTaskRunner({})->PostTaskAndReply(
+-      FROM_HERE,
+-      base::BindOnce(&GrantReadAccessOnUIThread,
+-                     std::move(security_policy_handle), platform_path),
+-      base::BindOnce(std::move(callback), platform_path));
+-}
+-
+ }  // namespace
+ 
+ scoped_refptr<storage::FileSystemContext> CreateFileSystemContext(
+@@ -174,47 +112,6 @@ bool FileSystemURLIsValid(storage::FileSystemContext* context,
+   return context->GetFileSystemBackend(url.type()) != nullptr;
+ }
+ 
+-void DoGetPlatformPath(scoped_refptr<storage::FileSystemContext> context,
+-                       std::unique_ptr<ChildProcessSecurityPolicyImpl::Handle>
+-                           security_policy_handle,
+-                       const GURL& path,
+-                       const blink::StorageKey& storage_key,
+-                       DoGetPlatformPathCB callback) {
+-  DCHECK(context->default_file_task_runner()->RunsTasksInCurrentSequence());
+-  DCHECK(callback);
+-
+-  storage::FileSystemURL url(context->CrackURL(path, storage_key));
+-  if (!FileSystemURLIsValid(context.get(), url)) {
+-    // Note: Posting a task here so this function always returns
+-    // before the callback is called no matter which path is taken.
+-    base::ThreadPool::PostTask(
+-        FROM_HERE, base::BindOnce(std::move(callback), base::FilePath()));
+-    return;
+-  }
+-
+-  // Make sure if this file is ok to be read (in the current architecture
+-  // which means roughly same as the renderer is allowed to get the platform
+-  // path to the file).
+-  //
+-  // The access check for `url` runs on the UI thread using a duplicated
+-  // ChildProcessSecurityPolicy::Handle, ensuring the ProcessState exists when
+-  // the task runs. If the access check passes, the file thread will determine
+-  // the platform path, then another Handle (which can be the one that was
+-  // passed to this function) is needed on the UI thread to check and grant
+-  // access to the platform path if needed. Using separate Handles for these
+-  // tasks allows each task to own and delete their Handle independently.
+-  std::unique_ptr<ChildProcessSecurityPolicyImpl::Handle> ui_handle =
+-      std::make_unique<ChildProcessSecurityPolicyImpl::Handle>(
+-          security_policy_handle->Duplicate());
+-  GetUIThreadTaskRunner({})->PostTaskAndReplyWithResult(
+-      FROM_HERE,
+-      base::BindOnce(&CheckCanReadFileSystemFileOnUIThread,
+-                     std::move(ui_handle), url),
+-      base::BindOnce(&GetPlatformPathOnFileThread, std::move(context),
+-                     std::move(security_policy_handle), url,
+-                     std::move(callback)));
+-}
+-
+ void PrepareDropDataForChildProcess(
+     DropData* drop_data,
+     ChildProcessSecurityPolicyImpl* security_policy,
+diff --git a/content/browser/file_system/browser_file_system_helper.h b/content/browser/file_system/browser_file_system_helper.h
+index 0abe1cc01c6ec69d82a00d147146051fd8bc49b8..a75365dee67f3d965197a71f99527b9d765be9e5 100644
+--- a/content/browser/file_system/browser_file_system_helper.h
++++ b/content/browser/file_system/browser_file_system_helper.h
+@@ -5,23 +5,19 @@
+ #ifndef CONTENT_BROWSER_FILE_SYSTEM_BROWSER_FILE_SYSTEM_HELPER_H_
+ #define CONTENT_BROWSER_FILE_SYSTEM_BROWSER_FILE_SYSTEM_HELPER_H_
+ 
++#include <string>
++#include <vector>
++
+ #include "base/memory/scoped_refptr.h"
+-#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
+ #include "content/common/content_export.h"
+ #include "content/public/common/child_process_id.h"
+ #include "storage/browser/file_system/file_system_context.h"
+ #include "ui/base/clipboard/file_info.h"
+ 
+-class GURL;
+-
+ namespace base {
+ class FilePath;
+ }  // namespace base
+ 
+-namespace blink {
+-class StorageKey;
+-}  // namespace blink
+-
+ namespace storage {
+ class FileSystemContext;
+ class FileSystemURL;
+@@ -31,6 +27,7 @@ class QuotaManagerProxy;
+ namespace content {
+ 
+ class BrowserContext;
++class ChildProcessSecurityPolicyImpl;
+ struct DropData;
+ 
+ // Helper method that returns FileSystemContext constructed for
+@@ -46,18 +43,6 @@ CreateFileSystemContext(
+ CONTENT_EXPORT bool FileSystemURLIsValid(storage::FileSystemContext* context,
+                                          const storage::FileSystemURL& url);
+ 
+-// TODO(crbug.com/40810215): Consider making this a method on FileSystemContext.
+-// Get the platform path from a file system URL. This needs to be called
+-// on the FILE thread.
+-using DoGetPlatformPathCB = base::OnceCallback<void(const base::FilePath&)>;
+-CONTENT_EXPORT void DoGetPlatformPath(
+-    scoped_refptr<storage::FileSystemContext> context,
+-    std::unique_ptr<content::ChildProcessSecurityPolicyImpl::Handle>
+-        security_policy_handle,
+-    const GURL& path,
+-    const blink::StorageKey& storage_key,
+-    DoGetPlatformPathCB callback);
+-
+ // Make it possible for a `drop_data`'s resources to be read by `child_id`'s
+ // process -- by granting permissions, rewriting `drop_data`, or both.
+ //
+diff --git a/content/browser/file_system/file_system_manager_impl.cc b/content/browser/file_system/file_system_manager_impl.cc
+index fab606a5b181c323e5c1e9bd5c94825a888c761d..56c4883999acdd8380056cf4e51a54154a5ed8e0 100644
+--- a/content/browser/file_system/file_system_manager_impl.cc
++++ b/content/browser/file_system/file_system_manager_impl.cc
+@@ -1048,22 +1048,6 @@ void FileSystemManagerImpl::ContinueCreateSnapshotFile(
+   }
+ }
+ 
+-void FileSystemManagerImpl::GetPlatformPath(const GURL& path,
+-                                            GetPlatformPathCallback callback) {
+-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+-  base::FilePath platform_path;
+-  // The access check for `path` runs on the UI thread using a duplicated
+-  // ChildProcessSecurityPolicy::Handle, ensuring the ProcessState exists when
+-  // the task runs even if `security_policy_handle_` has been deleted.
+-  context_->default_file_task_runner()->PostTask(
+-      FROM_HERE,
+-      base::BindOnce(&FileSystemManagerImpl::GetPlatformPathOnFileThread, path,
+-                     std::make_unique<ChildProcessSecurityPolicyImpl::Handle>(
+-                         security_policy_handle_.Duplicate()),
+-                     context_, GetWeakPtr(), receivers_.current_context(),
+-                     std::move(callback)));
+-}
+-
+ void FileSystemManagerImpl::RegisterBlob(
+     const std::string& content_type,
+     const GURL& url,
+@@ -1360,43 +1344,6 @@ void FileSystemManagerImpl::ContinueDidCreateSnapshot(
+   std::move(callback).Run(info, platform_path, result, mojo::NullRemote());
+ }
+ 
+-void FileSystemManagerImpl::DidGetPlatformPath(
+-    scoped_refptr<storage::FileSystemContext> /*context*/,
+-    GetPlatformPathCallback callback,
+-    base::FilePath platform_path) {
+-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+-  std::move(callback).Run(platform_path);
+-}
+-
+-// static
+-void FileSystemManagerImpl::GetPlatformPathOnFileThread(
+-    const GURL& path,
+-    std::unique_ptr<ChildProcessSecurityPolicyImpl::Handle>
+-        security_policy_handle,
+-    scoped_refptr<storage::FileSystemContext> context,
+-    base::WeakPtr<FileSystemManagerImpl> file_system_manager,
+-    const blink::StorageKey& storage_key,
+-    GetPlatformPathCallback callback) {
+-  DCHECK(context->default_file_task_runner()->RunsTasksInCurrentSequence());
+-
+-  // Bind `context` to the callback to ensure it stays alive.
+-  DoGetPlatformPath(
+-      context, std::move(security_policy_handle), path, storage_key,
+-      base::BindOnce(
+-          [](base::WeakPtr<FileSystemManagerImpl> file_system_manager,
+-             scoped_refptr<storage::FileSystemContext> context,
+-             GetPlatformPathCallback callback,
+-             const base::FilePath& platform_path) {
+-            GetIOThreadTaskRunner({})->PostTask(
+-                FROM_HERE,
+-                base::BindOnce(&FileSystemManagerImpl::DidGetPlatformPath,
+-                               std::move(file_system_manager),
+-                               std::move(context), std::move(callback),
+-                               platform_path));
+-          },
+-          std::move(file_system_manager), context, std::move(callback)));
+-}
+-
+ std::optional<base::File::Error> FileSystemManagerImpl::ValidateFileSystemURL(
+     const storage::FileSystemURL& url) {
+   DCHECK_CURRENTLY_ON(BrowserThread::IO);
+diff --git a/content/browser/file_system/file_system_manager_impl.h b/content/browser/file_system/file_system_manager_impl.h
+index 016bce4cd519b7e1f0b444289d070ff2583bc11f..e580732875f85272b485977306b2ddbeb70f6225 100644
+--- a/content/browser/file_system/file_system_manager_impl.h
++++ b/content/browser/file_system/file_system_manager_impl.h
+@@ -124,8 +124,6 @@ class CONTENT_EXPORT FileSystemManagerImpl
+                     TruncateSyncCallback callback) override;
+   void CreateSnapshotFile(const GURL& file_path,
+                           CreateSnapshotFileCallback callback) override;
+-  void GetPlatformPath(const GURL& file_path,
+-                       GetPlatformPathCallback callback) override;
+   void RegisterBlob(const std::string& content_type,
+                     const GURL& url,
+                     uint64_t length,
+@@ -273,17 +271,6 @@ class CONTENT_EXPORT FileSystemManagerImpl
+                                  const base::File::Info& info,
+                                  const base::FilePath& platform_path,
+                                  bool security_check_success);
+-  void DidGetPlatformPath(scoped_refptr<storage::FileSystemContext> context,
+-                          GetPlatformPathCallback callback,
+-                          base::FilePath platform_path);
+-  static void GetPlatformPathOnFileThread(
+-      const GURL& path,
+-      std::unique_ptr<ChildProcessSecurityPolicyImpl::Handle>
+-          security_policy_handle,
+-      scoped_refptr<storage::FileSystemContext> context,
+-      base::WeakPtr<FileSystemManagerImpl> file_system_manager,
+-      const blink::StorageKey& storage_key,
+-      GetPlatformPathCallback callback);
+   // Returns an error if `url` is invalid.
+   std::optional<base::File::Error> ValidateFileSystemURL(
+       const storage::FileSystemURL& url);
+diff --git a/storage/browser/file_system/file_system_operation.h b/storage/browser/file_system/file_system_operation.h
+index 653b967993b376088afb0331f00bd492d135bd5b..22fa51c2ebb305c0abb29872cf56dbfa89c05363 100644
+--- a/storage/browser/file_system/file_system_operation.h
++++ b/storage/browser/file_system/file_system_operation.h
+@@ -52,7 +52,6 @@ enum class OperationType {
+   kTouchFile,
+   kOpenFile,
+   kCloseFile,
+-  kGetLocalPath,
+   kCancel,
+ };
+ 
+@@ -468,15 +467,6 @@ class FileSystemOperation {
+                              CopyOrMoveOptionSet options,
+                              StatusCallback callback) = 0;
+ 
+-  // Synchronously gets the platform path for the given `url`.
+-  // This may fail if the given `url`'s filesystem type is neither
+-  // temporary nor persistent, or if the context is in incognito mode.
+-  // In such a case, `base::File::FILE_ERROR_INVALID_OPERATION` will be
+-  // returned.
+-  virtual base::File::Error SyncGetPlatformPath(
+-      const FileSystemURL& url,
+-      base::FilePath* platform_path) = 0;
+-
+  protected:
+   FileSystemOperation() = default;
+ 
+diff --git a/storage/browser/file_system/file_system_operation_impl.cc b/storage/browser/file_system/file_system_operation_impl.cc
+index 5961141491076646031ade14d657cbc5f965a612..84ac3e9d8119c7ecb9e69397e0393ab9669e57c4 100644
+--- a/storage/browser/file_system/file_system_operation_impl.cc
++++ b/storage/browser/file_system/file_system_operation_impl.cc
+@@ -23,9 +23,7 @@
+ #include "storage/browser/file_system/file_observers.h"
+ #include "storage/browser/file_system/file_system_backend.h"
+ #include "storage/browser/file_system/file_system_context.h"
+-#include "storage/browser/file_system/file_system_file_util.h"
+ #include "storage/browser/file_system/remove_operation_delegate.h"
+-#include "storage/browser/file_system/sandbox_file_system_backend_delegate.h"
+ #include "storage/browser/quota/quota_manager_proxy.h"
+ #include "storage/common/file_system/file_system_types.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
+@@ -377,22 +375,6 @@ void FileSystemOperationImpl::MoveFileLocal(const FileSystemURL& src_url,
+                      base::File::FILE_ERROR_FAILED));
+ }
+ 
+-base::File::Error FileSystemOperationImpl::SyncGetPlatformPath(
+-    const FileSystemURL& url,
+-    base::FilePath* platform_path) {
+-  CheckOperationType(OperationType::kGetLocalPath);
+-  CHECK(platform_path);
+-  *platform_path = base::FilePath();
+-  if (!file_system_context()->IsSandboxFileSystem(url.type()) ||
+-      file_system_context()->is_incognito()) {
+-    return base::File::FILE_ERROR_INVALID_OPERATION;
+-  }
+-  FileSystemFileUtil* file_util =
+-      file_system_context()->sandbox_delegate()->sync_file_util();
+-  return file_util->GetLocalFilePath(operation_context_.get(), url,
+-                                     platform_path);
+-}
+-
+ FileSystemOperationImpl::FileSystemOperationImpl(
+     OperationType type,
+     const FileSystemURL& url,
+diff --git a/storage/browser/file_system/file_system_operation_impl.h b/storage/browser/file_system/file_system_operation_impl.h
+index 85618d3c79ff9ef836f4e73a8f1672d5e53e3c4d..3470c74456e0c8e8667f6d1cebee915331f53f22 100644
+--- a/storage/browser/file_system/file_system_operation_impl.h
++++ b/storage/browser/file_system/file_system_operation_impl.h
+@@ -115,8 +115,6 @@ class COMPONENT_EXPORT(STORAGE_BROWSER) FileSystemOperationImpl
+                      const FileSystemURL& dest_url,
+                      CopyOrMoveOptionSet options,
+                      StatusCallback callback) override;
+-  base::File::Error SyncGetPlatformPath(const FileSystemURL& url,
+-                                        base::FilePath* platform_path) override;
+ 
+   FileSystemContext* file_system_context() const {
+     return file_system_context_.get();
+diff --git a/storage/browser/file_system/file_system_operation_impl_unittest.cc b/storage/browser/file_system/file_system_operation_impl_unittest.cc
+index ee455da00519efbeddf8593f862067340adac412..6bb747799c1c6d261775bf25a66fdd06cb82b7e8 100644
+--- a/storage/browser/file_system/file_system_operation_impl_unittest.cc
++++ b/storage/browser/file_system/file_system_operation_impl_unittest.cc
+@@ -44,7 +44,6 @@
+ #include "storage/browser/test/mock_quota_manager_proxy.h"
+ #include "storage/browser/test/mock_special_storage_policy.h"
+ #include "storage/browser/test/sandbox_file_system_test_helper.h"
+-#include "storage/browser/test/test_file_system_context.h"
+ #include "storage/common/file_system/file_system_util.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
+@@ -1306,57 +1305,4 @@ TEST_F(FileSystemOperationImplTest,
+   EXPECT_EQ(0, GetFileSize("dest"));
+ }
+ 
+-TEST_F(FileSystemOperationImplTest, TestSyncGetPlatformPath) {
+-  FileSystemURL dir(CreateDirectory("dir"));
+-  FileSystemURL file(CreateFile("dir/file"));
+-  FileSystemURL nonexistent = URLForPath("dir/nonexistent");
+-
+-  base::FilePath platform_path;
+-  EXPECT_EQ(base::File::FILE_OK,
+-            operation_runner()->SyncGetPlatformPath(file, &platform_path));
+-  EXPECT_EQ(PlatformPath("dir/file"), platform_path);
+-
+-  base::FilePath dir_platform_path(FILE_PATH_LITERAL("stale"));
+-  EXPECT_EQ(base::File::FILE_ERROR_NOT_FOUND,
+-            operation_runner()->SyncGetPlatformPath(dir, &dir_platform_path));
+-  EXPECT_TRUE(dir_platform_path.empty());
+-
+-  base::FilePath nonexistent_platform_path(FILE_PATH_LITERAL("stale"));
+-  EXPECT_EQ(base::File::FILE_ERROR_NOT_FOUND,
+-            operation_runner()->SyncGetPlatformPath(
+-                nonexistent, &nonexistent_platform_path));
+-  EXPECT_TRUE(nonexistent_platform_path.empty());
+-}
+-
+-TEST_F(FileSystemOperationImplTest, TestSyncGetPlatformPathIncognito) {
+-  // Share the same base directory as the regular test fixture so an on-disk
+-  // file exists at the matching numbered slot.
+-  FileSystemURL regular_file(CreateFile("file"));
+-  ASSERT_TRUE(base::PathExists(PlatformPath("file")));
+-
+-  scoped_refptr<FileSystemContext> incognito_context =
+-      CreateIncognitoFileSystemContextForTesting(
+-          base::SingleThreadTaskRunner::GetCurrentDefault(),
+-          base::SingleThreadTaskRunner::GetCurrentDefault(),
+-          quota_manager_proxy(), base_.GetPath().AppendASCII("filesystem"));
+-  SandboxFileSystemTestHelper incognito_file_system;
+-  incognito_file_system.SetUp(incognito_context);
+-
+-  FileSystemURL incognito_file =
+-      incognito_file_system.CreateURLFromUTF8("file");
+-  EXPECT_EQ(base::File::FILE_OK, AsyncFileTestHelper::CreateFile(
+-                                     incognito_context.get(), incognito_file));
+-  EXPECT_TRUE(
+-      AsyncFileTestHelper::FileExists(incognito_context.get(), incognito_file,
+-                                      AsyncFileTestHelper::kDontCheckSize));
+-
+-  base::FilePath platform_path(FILE_PATH_LITERAL("stale"));
+-  EXPECT_EQ(base::File::FILE_ERROR_INVALID_OPERATION,
+-            incognito_file_system.operation_runner()->SyncGetPlatformPath(
+-                incognito_file, &platform_path));
+-  EXPECT_TRUE(platform_path.empty());
+-
+-  incognito_file_system.TearDown();
+-}
+-
+ }  // namespace storage
+diff --git a/storage/browser/file_system/file_system_operation_runner.cc b/storage/browser/file_system/file_system_operation_runner.cc
+index aba2a3431195770c23831639a2357d42b093415b..f8def2f7603ebd0c0ea87ed2f479bd3c0ff3c2db 100644
+--- a/storage/browser/file_system/file_system_operation_runner.cc
++++ b/storage/browser/file_system/file_system_operation_runner.cc
+@@ -565,18 +565,6 @@ OperationID FileSystemOperationRunner::MoveFileLocal(
+   return id;
+ }
+ 
+-base::File::Error FileSystemOperationRunner::SyncGetPlatformPath(
+-    const FileSystemURL& url,
+-    base::FilePath* platform_path) {
+-  base::File::Error error = base::File::FILE_OK;
+-  std::unique_ptr<FileSystemOperation> operation(
+-      file_system_context_->CreateFileSystemOperation(
+-          OperationType::kGetLocalPath, url, &error));
+-  if (!operation.get())
+-    return error;
+-  return operation->SyncGetPlatformPath(url, platform_path);
+-}
+-
+ FileSystemOperationRunner::FileSystemOperationRunner(
+     FileSystemContext* file_system_context)
+     : file_system_context_(file_system_context) {
+diff --git a/storage/browser/file_system/file_system_operation_runner.h b/storage/browser/file_system/file_system_operation_runner.h
+index 49befebe0d920bd33391d17f6502ef1b27f1896f..615e7e4559fb20a6f3a854fb12c8a0f2fdff5be4 100644
+--- a/storage/browser/file_system/file_system_operation_runner.h
++++ b/storage/browser/file_system/file_system_operation_runner.h
+@@ -254,12 +254,6 @@ class COMPONENT_EXPORT(STORAGE_BROWSER) FileSystemOperationRunner {
+                             CopyOrMoveOptionSet options,
+                             StatusCallback callback);
+ 
+-  // This is called only by pepper plugin as of writing to synchronously get
+-  // the underlying platform path to upload a file in the sandboxed filesystem
+-  // (e.g. TEMPORARY or PERSISTENT).
+-  base::File::Error SyncGetPlatformPath(const FileSystemURL& url,
+-                                        base::FilePath* platform_path);
+-
+  private:
+   explicit FileSystemOperationRunner(FileSystemContext* file_system_context);
+ 
+diff --git a/third_party/blink/public/mojom/filesystem/file_system.mojom b/third_party/blink/public/mojom/filesystem/file_system.mojom
+index 32cc697ef692bd8a095ea3c96d2608bb98100850..ee90384e03e790f0fc91cbb987e5e49e2e547b72 100644
+--- a/third_party/blink/public/mojom/filesystem/file_system.mojom
++++ b/third_party/blink/public/mojom/filesystem/file_system.mojom
+@@ -192,11 +192,6 @@ interface FileSystemManager {
+        mojo_base.mojom.FileError error_code,
+        pending_remote<ReceivedSnapshotListener>? snapshot_listener);
+ 
+-  // Synchronously gets the platform path for the given |file_path|.
+-  [Sync]
+-  GetPlatformPath(url.mojom.Url file_path) =>
+-      (mojo_base.mojom.FilePath platform_path);
+-
+   // Register a new blob and return the SerializedBlob (which is typemapped to
+   // blink::BlobDataHandle). Since Blob construction is generally a synchronous
+   // process even in window environments, this IPC is expected to be called
+diff --git a/third_party/blink/renderer/core/fileapi/file_test.cc b/third_party/blink/renderer/core/fileapi/file_test.cc
+index 1bd91b9bb2b04a81127637882f7065a4c7d9fced..3252e92cfe792834633b38738b4cbe23c407b72f 100644
+--- a/third_party/blink/renderer/core/fileapi/file_test.cc
++++ b/third_party/blink/renderer/core/fileapi/file_test.cc
+@@ -138,8 +138,6 @@ class MockFileSystemManager : public mojom::blink::FileSystemManager {
+                     TruncateSyncCallback callback) override {}
+   void CreateSnapshotFile(const KURL& file_path,
+                           CreateSnapshotFileCallback callback) override {}
+-  void GetPlatformPath(const KURL& file_path,
+-                       GetPlatformPathCallback callback) override {}
+   void RegisterBlob(const String& content_type,
+                     const KURL& url,
+                     uint64_t length,

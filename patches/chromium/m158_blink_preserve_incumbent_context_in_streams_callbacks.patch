@@ -1,0 +1,824 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jeremy Roman <jbroman@chromium.org>
+Date: Tue, 15 Dec 2026 12:53:53 -0800
+Subject: [M158] [blink] Preserve incumbent context in Streams callbacks
+
+Original change's description:
+> [blink] Preserve incumbent context in Streams callbacks
+>
+> WHATWG Streams defines underlying source, underlying sink, transformer,
+> and queuing strategy methods as Web IDL callback functions, which
+> capture the incumbent settings object at construction time and use it
+> as the backup incumbent when invoked. Blink's Streams implementation
+> currently stores raw V8 function references and invokes them directly
+> without pushing a backup incumbent scope, so synchronous invocation of
+> a bound built-in callback (such as a cross-origin navigation abort
+> canceling a pipeTo stream, or a same-origin cross-realm stream
+> operation) can attribute the triggering caller as the incumbent.
+>
+> Capture both the callback's relevant realm and the constructing
+> incumbent realm when creating deferred stream and strategy size
+> algorithms. Before invoking the callback, check that both contexts are
+> still runnable (matching Web IDL callback semantics), enter the
+> callback's relevant realm, and push the stored incumbent context onto
+> the backup incumbent stack. If the callback is no longer runnable,
+> reject with or throw a non-runnable callback error created in the
+> callback's relevant realm instead of invoking it. Start algorithms are
+> left unchanged because they only execute synchronously during stream
+> construction, when the constructing caller is already on the stack.
+>
+> This spot-fixes the raw V8 callback paths directly so the change stays
+> minimal and mergeable without changing dictionary conversion order or
+> per-chunk overhead; migrating Streams dictionaries and callbacks fully
+> to generated Web IDL bindings can be done separately.
+>
+> Bug: 589392161
+> Change-Id: Ifc5be119d4726d350b1a19dbe9c15a717db965ee
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8868715
+> Commit-Queue: Jeremy Roman <jbroman@chromium.org>
+> Reviewed-by: Adam Rice <ricea@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1757759}
+
+(cherry picked from commit 3032b762cd34df79b2e183c0ee318dbb3fb07d5c)
+
+Bug: 597383561,589392161
+Change-Id: Ifc5be119d4726d350b1a19dbe9c15a717db965ee
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8868715, cherry-picked from its M158 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8991693, upstream commit 30858c11a7150aa97934f4bd6c09610cc198f807). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/streams/miscellaneous_operations.cc b/third_party/blink/renderer/core/streams/miscellaneous_operations.cc
+index 0159c2d6e887c901c713130769b23d85b8f8a365..90adb95bd5d977a719778e13b8f561638c92e4c1 100644
+--- a/third_party/blink/renderer/core/streams/miscellaneous_operations.cc
++++ b/third_party/blink/renderer/core/streams/miscellaneous_operations.cc
+@@ -17,12 +17,15 @@
+ #include "third_party/blink/renderer/bindings/core/v8/v8_microtasks_scope.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_readable_stream.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_writable_stream.h"
++#include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/streams/readable_stream.h"
+ #include "third_party/blink/renderer/core/streams/stream_algorithms.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/bindings/trace_wrapper_v8_reference.h"
+ #include "third_party/blink/renderer/platform/bindings/v8_binding.h"
++#include "third_party/blink/renderer/platform/bindings/v8_throw_exception.h"
+ #include "third_party/blink/renderer/platform/heap/visitor.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+ 
+@@ -30,6 +33,92 @@ namespace blink {
+ 
+ namespace {
+ 
++constexpr char kCallbackNotRunnableMessage[] =
++    "The provided callback is no longer runnable.";
++
++// Holds a JS function together with its relevant and incumbent contexts,
++// mirroring Web IDL callback function semantics.
++class JavaScriptCallback final {
++  DISALLOW_NEW();
++
++ public:
++  JavaScriptCallback(v8::Isolate* isolate,
++                     v8::Local<v8::Function> function,
++                     ScriptState* callback_relevant_script_state,
++                     ScriptState* incumbent_script_state)
++      : function_(isolate, function),
++        callback_relevant_script_state_(callback_relevant_script_state),
++        incumbent_script_state_(incumbent_script_state) {}
++
++  // Mirrors IsCallbackFunctionRunnable() in generated Web IDL bindings.
++  bool IsRunnable() const {
++    auto is_context_runnable = [](const ScriptState* script_state) {
++      if (!script_state->ContextIsValid()) {
++        return false;
++      }
++      const ExecutionContext* execution_context =
++          ExecutionContext::From(script_state);
++      return execution_context && !execution_context->IsContextDestroyed() &&
++             !execution_context->IsContextPaused();
++    };
++    if (!is_context_runnable(callback_relevant_script_state_) ||
++        !is_context_runnable(incumbent_script_state_)) {
++      return false;
++    }
++    return !incumbent_script_state_->World().IsMainWorld() ||
++           ExecutionContext::From(incumbent_script_state_)
++               ->CanExecuteScripts(kAboutToExecuteScript);
++  }
++
++  // Creates a non-runnable callback Error in the callback's relevant realm.
++  v8::Local<v8::Value> CreateNotRunnableError(v8::Isolate* isolate) const {
++    v8::Context::Scope context_scope(
++        callback_relevant_script_state_->GetContext());
++    return V8ThrowException::CreateError(isolate, kCallbackNotRunnableMessage);
++  }
++
++  ScriptPromise<IDLUndefined> InvokePromise(
++      ScriptState* caller_script_state,
++      v8::Local<v8::Object> recv,
++      base::span<v8::Local<v8::Value>> argv) const {
++    v8::Isolate* isolate = caller_script_state->GetIsolate();
++    if (!IsRunnable()) {
++      return ScriptPromise<IDLUndefined>::Reject(
++          caller_script_state, CreateNotRunnableError(isolate));
++    }
++
++    // Mirror Web IDL's "invoke a callback function": prepare to run script with
++    // the callback's relevant settings and prepare to run a callback with the
++    // stored incumbent settings.
++    ScriptState::Scope relevant_scope(callback_relevant_script_state_);
++    v8::Context::BackupIncumbentScope backup_incumbent_scope(
++        incumbent_script_state_->GetContext());
++    return PromiseCall(callback_relevant_script_state_, function_.Get(isolate),
++                       recv, base::checked_cast<int>(argv.size()), argv.data());
++  }
++
++  v8::Local<v8::Function> GetFunction(v8::Isolate* isolate) const {
++    return function_.Get(isolate);
++  }
++  ScriptState* RelevantScriptState() const {
++    return callback_relevant_script_state_.Get();
++  }
++  ScriptState* IncumbentScriptState() const {
++    return incumbent_script_state_.Get();
++  }
++
++  void Trace(Visitor* visitor) const {
++    visitor->Trace(function_);
++    visitor->Trace(callback_relevant_script_state_);
++    visitor->Trace(incumbent_script_state_);
++  }
++
++ private:
++  TraceWrapperV8Reference<v8::Function> function_;
++  Member<ScriptState> callback_relevant_script_state_;
++  Member<ScriptState> incumbent_script_state_;
++};
++
+ class DefaultSizeAlgorithm final : public StrategySizeAlgorithm {
+  public:
+   std::optional<double> Run(ScriptState*, v8::Local<v8::Value>) override {
+@@ -39,27 +128,47 @@ class DefaultSizeAlgorithm final : public StrategySizeAlgorithm {
+ 
+ class JavaScriptSizeAlgorithm final : public StrategySizeAlgorithm {
+  public:
+-  JavaScriptSizeAlgorithm(v8::Isolate* isolate, v8::Local<v8::Function> size)
+-      : function_(isolate, size) {}
++  JavaScriptSizeAlgorithm(v8::Isolate* isolate,
++                          v8::Local<v8::Function> size,
++                          ScriptState* callback_relevant_script_state,
++                          ScriptState* incumbent_script_state)
++      : callback_(isolate,
++                  size,
++                  callback_relevant_script_state,
++                  incumbent_script_state) {}
+ 
+   std::optional<double> Run(ScriptState* script_state,
+                             v8::Local<v8::Value> chunk) override {
+     auto* isolate = script_state->GetIsolate();
+-    auto context = script_state->GetContext();
++    if (!callback_.IsRunnable()) {
++      V8ThrowException::ThrowException(
++          isolate, callback_.CreateNotRunnableError(isolate));
++      return std::nullopt;
++    }
++
++    // Mirror Web IDL's "invoke a callback function": prepare to run script with
++    // the callback's relevant settings and prepare to run a callback with the
++    // stored incumbent settings.
++    ScriptState* relevant_script_state = callback_.RelevantScriptState();
++    ScriptState::Scope relevant_scope(relevant_script_state);
++    v8::Context::BackupIncumbentScope backup_incumbent_scope(
++        callback_.IncumbentScriptState()->GetContext());
++    auto context = relevant_script_state->GetContext();
+     v8::Local<v8::Value> argv[] = {chunk};
+ 
+     // https://streams.spec.whatwg.org/#make-size-algorithm-from-size-function
+     // 3.a. Return ? Call(size, undefined, « chunk »).
+     v8::MaybeLocal<v8::Value> result_maybe =
+-        function_.Get(isolate)->Call(context, v8::Undefined(isolate), 1, argv);
++        callback_.GetFunction(isolate)->Call(context, v8::Undefined(isolate), 1,
++                                             argv);
+     v8::Local<v8::Value> result;
+     if (!result_maybe.ToLocal(&result)) {
+       return std::nullopt;
+     }
+ 
+-    // This conversion to double comes from the EnqueueValueWithSize
+-    // operation: https://streams.spec.whatwg.org/#enqueue-value-with-size
+-    // 2. Let size be ? ToNumber(size).
++    // Convert the return value to a number in the callback's relevant realm,
++    // matching Web IDL's `unrestricted double` return conversion for
++    // `QueuingStrategySize`.
+     v8::MaybeLocal<v8::Number> number_maybe = result->ToNumber(context);
+     v8::Local<v8::Number> number;
+     if (!number_maybe.ToLocal(&number)) {
+@@ -69,12 +178,12 @@ class JavaScriptSizeAlgorithm final : public StrategySizeAlgorithm {
+   }
+ 
+   void Trace(Visitor* visitor) const override {
+-    visitor->Trace(function_);
++    visitor->Trace(callback_);
+     StrategySizeAlgorithm::Trace(visitor);
+   }
+ 
+  private:
+-  TraceWrapperV8Reference<v8::Function> function_;
++  JavaScriptCallback callback_;
+ };
+ 
+ class TrivialStreamAlgorithm final : public StreamAlgorithm {
+@@ -88,10 +197,17 @@ class TrivialStreamAlgorithm final : public StreamAlgorithm {
+ 
+ class JavaScriptStreamAlgorithmWithoutExtraArg final : public StreamAlgorithm {
+  public:
+-  JavaScriptStreamAlgorithmWithoutExtraArg(v8::Isolate* isolate,
+-                                           v8::Local<v8::Function> method,
+-                                           v8::Local<v8::Object> recv)
+-      : recv_(isolate, recv), method_(isolate, method) {}
++  JavaScriptStreamAlgorithmWithoutExtraArg(
++      v8::Isolate* isolate,
++      v8::Local<v8::Function> method,
++      v8::Local<v8::Object> recv,
++      ScriptState* callback_relevant_script_state,
++      ScriptState* incumbent_script_state)
++      : recv_(isolate, recv),
++        callback_(isolate,
++                  method,
++                  callback_relevant_script_state,
++                  incumbent_script_state) {}
+ 
+   // |argc| is equivalent to the "algoArgCount" argument to
+   // CreateAlgorithmFromUnderlyingMethod() in the standard, but it is
+@@ -108,30 +224,35 @@ class JavaScriptStreamAlgorithmWithoutExtraArg final : public StreamAlgorithm {
+     // 6.b.i. Return ! PromiseCall(method, underlyingObject, extraArgs).
+     // In this class extraArgs is always empty, but there may be other arguments
+     // supplied to the method.
+-    return PromiseCall(script_state, method_.Get(isolate), recv_.Get(isolate),
+-                       base::checked_cast<int>(argv.size()), argv.data());
++    return callback_.InvokePromise(script_state, recv_.Get(isolate), argv);
+   }
+ 
+   void Trace(Visitor* visitor) const override {
+     visitor->Trace(recv_);
+-    visitor->Trace(method_);
++    visitor->Trace(callback_);
+     StreamAlgorithm::Trace(visitor);
+   }
+ 
+  private:
+   TraceWrapperV8Reference<v8::Object> recv_;
+-  TraceWrapperV8Reference<v8::Function> method_;
++  JavaScriptCallback callback_;
+ };
+ 
+ class JavaScriptStreamAlgorithmWithExtraArg final : public StreamAlgorithm {
+  public:
+-  JavaScriptStreamAlgorithmWithExtraArg(v8::Isolate* isolate,
+-                                        v8::Local<v8::Function> method,
+-                                        v8::Local<v8::Value> extra_arg,
+-                                        v8::Local<v8::Object> recv)
++  JavaScriptStreamAlgorithmWithExtraArg(
++      v8::Isolate* isolate,
++      v8::Local<v8::Function> method,
++      v8::Local<v8::Value> extra_arg,
++      v8::Local<v8::Object> recv,
++      ScriptState* callback_relevant_script_state,
++      ScriptState* incumbent_script_state)
+       : recv_(isolate, recv),
+-        method_(isolate, method),
+-        extra_arg_(isolate, extra_arg) {}
++        extra_arg_(isolate, extra_arg),
++        callback_(isolate,
++                  method,
++                  callback_relevant_script_state,
++                  incumbent_script_state) {}
+ 
+   // |argc| is equivalent to the "algoArgCount" argument to
+   // CreateAlgorithmFromUnderlyingMethod() in the standard,
+@@ -150,24 +271,24 @@ class JavaScriptStreamAlgorithmWithExtraArg final : public StreamAlgorithm {
+       full_argv[0] = argv[0];
+     }
+     full_argv[argv.size()] = extra_arg_.Get(isolate);
+-    int full_argc = base::checked_cast<int>(argv.size() + 1);
+ 
+     //     ii. Return ! PromiseCall(method, underlyingObject, fullArgs).
+-    return PromiseCall(script_state, method_.Get(isolate), recv_.Get(isolate),
+-                       full_argc, full_argv.data());
++    return callback_.InvokePromise(
++        script_state, recv_.Get(isolate),
++        base::span(full_argv).first(argv.size() + 1));
+   }
+ 
+   void Trace(Visitor* visitor) const override {
+     visitor->Trace(recv_);
+-    visitor->Trace(method_);
+     visitor->Trace(extra_arg_);
++    visitor->Trace(callback_);
+     StreamAlgorithm::Trace(visitor);
+   }
+ 
+  private:
+   TraceWrapperV8Reference<v8::Object> recv_;
+-  TraceWrapperV8Reference<v8::Function> method_;
+   TraceWrapperV8Reference<v8::Value> extra_arg_;
++  JavaScriptCallback callback_;
+ };
+ 
+ class JavaScriptByteStreamStartAlgorithm : public StreamStartAlgorithm {
+@@ -322,6 +443,11 @@ CORE_EXPORT StreamAlgorithm* CreateAlgorithmFromResolvedMethod(
+   DCHECK(method->IsFunction());
+ 
+   auto* isolate = script_state->GetIsolate();
++  v8::Local<v8::Function> method_function = method.As<v8::Function>();
++  ScriptState* callback_relevant_script_state =
++      ScriptState::ForRelevantRealm(isolate, method_function);
++  ScriptState* incumbent_script_state =
++      ScriptState::From(isolate, isolate->GetIncumbentContext());
+ 
+   // The standard switches on the number of arguments to be passed to the
+   // algorithm, but this implementation doesn't care about that. Instead we
+@@ -330,11 +456,13 @@ CORE_EXPORT StreamAlgorithm* CreateAlgorithmFromResolvedMethod(
+   v8::Local<v8::Value> extra_arg_local;
+   if (!extra_arg.ToLocal(&extra_arg_local)) {
+     return MakeGarbageCollected<JavaScriptStreamAlgorithmWithoutExtraArg>(
+-        isolate, method.As<v8::Function>(), underlying_object);
++        isolate, method_function, underlying_object,
++        callback_relevant_script_state, incumbent_script_state);
+   }
+ 
+   return MakeGarbageCollected<JavaScriptStreamAlgorithmWithExtraArg>(
+-      isolate, method.As<v8::Function>(), extra_arg_local, underlying_object);
++      isolate, method_function, extra_arg_local, underlying_object,
++      callback_relevant_script_state, incumbent_script_state);
+ }
+ 
+ CORE_EXPORT StreamStartAlgorithm* CreateStartAlgorithm(
+@@ -472,8 +600,15 @@ CORE_EXPORT StrategySizeAlgorithm* MakeSizeAlgorithmFromSizeFunction(
+   // 3. Return an algorithm that performs the following steps, taking a chunk
+   // argument:
+   //    a. Return ? Call(size, undefined, « chunk »).
++  auto* isolate = script_state->GetIsolate();
++  v8::Local<v8::Function> size_function = size.As<v8::Function>();
++  ScriptState* callback_relevant_script_state =
++      ScriptState::ForRelevantRealm(isolate, size_function);
++  ScriptState* incumbent_script_state =
++      ScriptState::From(isolate, isolate->GetIncumbentContext());
+   return MakeGarbageCollected<JavaScriptSizeAlgorithm>(
+-      script_state->GetIsolate(), size.As<v8::Function>());
++      isolate, size_function, callback_relevant_script_state,
++      incumbent_script_state);
+ }
+ 
+ CORE_EXPORT StrategySizeAlgorithm* CreateDefaultSizeAlgorithm() {
+diff --git a/third_party/blink/renderer/core/streams/miscellaneous_operations_test.cc b/third_party/blink/renderer/core/streams/miscellaneous_operations_test.cc
+index da6166cfb29237a1705d37bd41ec7f21318475cf..509535e118c63f61b8e7edf8dc83c5f9befed4cb 100644
+--- a/third_party/blink/renderer/core/streams/miscellaneous_operations_test.cc
++++ b/third_party/blink/renderer/core/streams/miscellaneous_operations_test.cc
+@@ -486,6 +486,115 @@ TEST(MiscellaneousOperationsTest, UnconvertibleSize) {
+   ASSERT_FALSE(optional.has_value());
+ }
+ 
++String ExceptionToString(V8TestingScope* scope, v8::Local<v8::Value> value) {
++  return ToCoreString(scope->GetIsolate(),
++                      value->ToString(scope->GetContext()).ToLocalChecked());
++}
++
++TEST(MiscellaneousOperationsTest, AlgorithmRejectsWhenIncumbentDetached) {
++  test::TaskEnvironment task_environment;
++  V8TestingScope scope;
++  ScriptValue underlying_value = EvalWithPrintingError(
++      &scope,
++      "globalThis.called = false; ({ cancel() { globalThis.called = true; } "
++      "})");
++  ASSERT_TRUE(underlying_value.IsObject());
++  auto underlying_object = underlying_value.V8Value().As<v8::Object>();
++
++  StreamAlgorithm* algo = nullptr;
++  {
++    V8TestingScope incumbent_scope;
++    algo = CreateAlgorithmFromUnderlyingMethod(
++        scope.GetScriptState(), underlying_object, "cancel",
++        "underlyingSource.cancel", EmptyExtraArg(), ASSERT_NO_EXCEPTION);
++  }
++  ASSERT_TRUE(algo);
++
++  auto promise = algo->Run(scope.GetScriptState(), {});
++  ASSERT_FALSE(promise.IsEmpty());
++  ASSERT_EQ(promise.V8Promise()->State(), v8::Promise::kRejected);
++  EXPECT_TRUE(promise.V8Promise()->Result()->IsNativeError());
++  EXPECT_EQ(ExceptionToString(&scope, promise.V8Promise()->Result()),
++            "Error: The provided callback is no longer runnable.");
++
++  ScriptValue called = EvalWithPrintingError(&scope, "globalThis.called");
++  EXPECT_FALSE(called.V8Value()->BooleanValue(scope.GetIsolate()));
++}
++
++TEST(MiscellaneousOperationsTest, SizeAlgorithmThrowsWhenIncumbentDetached) {
++  test::TaskEnvironment task_environment;
++  V8TestingScope scope;
++  ScriptValue size_value = EvalWithPrintingError(
++      &scope,
++      "globalThis.called = false; (() => { globalThis.called = true; return "
++      "1; })");
++  ASSERT_TRUE(size_value.IsFunction());
++
++  StrategySizeAlgorithm* algo = nullptr;
++  {
++    V8TestingScope incumbent_scope;
++    algo = MakeSizeAlgorithmFromSizeFunction(
++        scope.GetScriptState(), size_value.V8Value(), ASSERT_NO_EXCEPTION);
++  }
++  ASSERT_TRUE(algo);
++
++  v8::TryCatch try_catch(scope.GetIsolate());
++  auto optional =
++      algo->Run(scope.GetScriptState(), v8::Number::New(scope.GetIsolate(), 1));
++  EXPECT_FALSE(optional.has_value());
++  ASSERT_TRUE(try_catch.HasCaught());
++  EXPECT_TRUE(try_catch.Exception()->IsNativeError());
++  EXPECT_EQ(ExceptionToString(&scope, try_catch.Exception()),
++            "Error: The provided callback is no longer runnable.");
++
++  ScriptValue called = EvalWithPrintingError(&scope, "globalThis.called");
++  EXPECT_FALSE(called.V8Value()->BooleanValue(scope.GetIsolate()));
++}
++
++TEST(MiscellaneousOperationsTest, DetachedCallbackRealmIsNotRunnable) {
++  test::TaskEnvironment task_environment;
++  V8TestingScope scope;
++
++  StreamAlgorithm* stream_algo = nullptr;
++  StrategySizeAlgorithm* size_algo = nullptr;
++  {
++    V8TestingScope callback_scope;
++    ScriptValue underlying_value =
++        EvalWithPrintingError(&callback_scope, "({ cancel() {} })");
++    ScriptValue size_value = EvalWithPrintingError(&callback_scope, "() => 1");
++    ASSERT_TRUE(underlying_value.IsObject());
++    ASSERT_TRUE(size_value.IsFunction());
++
++    // Enter `scope` so `scope` is the incumbent while `callback_scope` is the
++    // callback functions' relevant realm.
++    ScriptState::Scope incumbent_scope(scope.GetScriptState());
++    stream_algo = CreateAlgorithmFromUnderlyingMethod(
++        scope.GetScriptState(), underlying_value.V8Value().As<v8::Object>(),
++        "cancel", "underlyingSource.cancel", EmptyExtraArg(),
++        ASSERT_NO_EXCEPTION);
++    size_algo = MakeSizeAlgorithmFromSizeFunction(
++        scope.GetScriptState(), size_value.V8Value(), ASSERT_NO_EXCEPTION);
++  }
++  ASSERT_TRUE(stream_algo);
++  ASSERT_TRUE(size_algo);
++
++  auto promise = stream_algo->Run(scope.GetScriptState(), {});
++  ASSERT_FALSE(promise.IsEmpty());
++  ASSERT_EQ(promise.V8Promise()->State(), v8::Promise::kRejected);
++  EXPECT_TRUE(promise.V8Promise()->Result()->IsNativeError());
++  EXPECT_EQ(ExceptionToString(&scope, promise.V8Promise()->Result()),
++            "Error: The provided callback is no longer runnable.");
++
++  v8::TryCatch try_catch(scope.GetIsolate());
++  auto optional = size_algo->Run(scope.GetScriptState(),
++                                 v8::Number::New(scope.GetIsolate(), 1));
++  EXPECT_FALSE(optional.has_value());
++  ASSERT_TRUE(try_catch.HasCaught());
++  EXPECT_TRUE(try_catch.Exception()->IsNativeError());
++  EXPECT_EQ(ExceptionToString(&scope, try_catch.Exception()),
++            "Error: The provided callback is no longer runnable.");
++}
++
+ }  // namespace
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/web_tests/external/wpt/streams/callback-incumbent.html b/third_party/blink/web_tests/external/wpt/streams/callback-incumbent.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..07d16fa8b8ef6eba4200b214ee1bb842e177953d
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/streams/callback-incumbent.html
+@@ -0,0 +1,285 @@
++<!doctype html>
++<meta charset="utf-8">
++<title>Streams callbacks preserve their incumbent settings object</title>
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/common/get-host-info.sub.js"></script>
++<body>
++<script>
++"use strict";
++
++function addSameOriginFrame(t) {
++  const iframe = document.createElement("iframe");
++  document.body.appendChild(iframe);
++  t.add_cleanup(() => { iframe.remove(); });
++  return iframe;
++}
++
++function createSameOriginFrames(t) {
++  const creatorFrame = addSameOriginFrame(t);
++  const targetFrame = addSameOriginFrame(t);
++  return {
++    creatorFrame,
++    creatorWin: creatorFrame.contentWindow,
++    targetWin: targetFrame.contentWindow,
++  };
++}
++
++function nextMessage(t, targetWin, predicate) {
++  return new Promise((resolve) => {
++    const onMessage = (event) => {
++      if (predicate(event)) {
++        targetWin.removeEventListener("message", onMessage);
++        resolve(event);
++      }
++    };
++    targetWin.addEventListener("message", onMessage);
++    t.add_cleanup(() => {
++      targetWin.removeEventListener("message", onMessage);
++    });
++  });
++}
++
++promise_test(async (t) => {
++  const remoteOrigin = get_host_info().REMOTE_ORIGIN;
++  const token = `pipeTo-${Math.random()}`;
++  const iframe = document.createElement("iframe");
++  t.add_cleanup(() => { iframe.remove(); });
++
++  const readyPromise = nextMessage(
++    t,
++    window,
++    (e) => e.data && e.data.token === token && e.data.kind === "ready"
++  );
++  const cancelMessagePromise = nextMessage(
++    t,
++    window,
++    (e) => e.data && e.data.token === token && e.data.kind === "cancel"
++  );
++
++  iframe.src =
++    `${remoteOrigin}/streams/resources/navigate-abort-stream-frame.html` +
++    `?token=${encodeURIComponent(token)}`;
++  document.body.appendChild(iframe);
++  await readyPromise;
++
++  // Removing the iframe synchronously cancels its ongoing navigation and runs
++  // the NavigateEvent AbortSignal algorithms while this window is on the stack.
++  iframe.remove();
++
++  const event = await cancelMessagePromise;
++  assert_equals(
++    event.origin,
++    remoteOrigin,
++    "Bound postMessage cancel callback must use the stream creator's incumbent origin"
++  );
++  assert_not_equals(
++    event.source,
++    window,
++    "Bound postMessage cancel callback must not attribute this window as source"
++  );
++}, "Cross-origin pipeTo abort via NavigateEvent.signal preserves cancel callback incumbent");
++
++promise_test(async (t) => {
++  const { creatorWin, targetWin } = createSameOriginFrames(t);
++
++  const sizeEventPromise = nextMessage(t, targetWin, (e) => e.data === "rs:size");
++  const pullEventPromise = nextMessage(t, targetWin, (e) => e.data === "rs:pull");
++  const cancelEventPromise = nextMessage(
++    t,
++    targetWin,
++    (e) => e.data === "rs:cancel"
++  );
++
++  // Construct the streams from creatorWin so creatorWin is the callback context
++  // for size, pull, and cancel, while this window triggers each operation.
++  creatorWin.targetWin = targetWin;
++  const { stream, sizeController } = creatorWin.eval(`(() => {
++    let sizeController;
++    new parent.ReadableStream(
++      {
++        start(c) { sizeController = c; },
++      },
++      {
++        highWaterMark: 2,
++        size: targetWin.postMessage.bind(targetWin, "rs:size", "*", []),
++      }
++    );
++    const stream = new parent.ReadableStream({
++      pull: targetWin.postMessage.bind(targetWin, "rs:pull", "*", []),
++      cancel: targetWin.postMessage.bind(targetWin, "rs:cancel", "*", []),
++    });
++    return { stream, sizeController };
++  })()`);
++
++  // Bound postMessage returns undefined (NaN size), which throws RangeError
++  // after invoking the size callback.
++  assert_throws_js(RangeError, () => sizeController.enqueue("chunk"));
++  const sizeEvent = await sizeEventPromise;
++  const pullEvent = await pullEventPromise;
++
++  const reader = stream.getReader();
++  const readPromise = reader.read();
++  await reader.cancel();
++  await readPromise;
++  const cancelEvent = await cancelEventPromise;
++
++  assert_equals(sizeEvent.source, creatorWin, "size incumbent");
++  assert_equals(pullEvent.source, creatorWin, "pull incumbent");
++  assert_equals(cancelEvent.source, creatorWin, "cancel incumbent");
++}, "ReadableStream pull, cancel, and strategy.size preserve constructing incumbent");
++
++promise_test(async (t) => {
++  const { creatorWin, targetWin } = createSameOriginFrames(t);
++
++  const pullEventPromise = nextMessage(
++    t,
++    targetWin,
++    (e) => e.data === "rbs:pull"
++  );
++  const cancelEventPromise = nextMessage(
++    t,
++    targetWin,
++    (e) => e.data === "rbs:cancel"
++  );
++
++  creatorWin.targetWin = targetWin;
++  const stream = creatorWin.eval(`
++    new parent.ReadableStream({
++      type: "bytes",
++      pull: targetWin.postMessage.bind(targetWin, "rbs:pull", "*", []),
++      cancel: targetWin.postMessage.bind(targetWin, "rbs:cancel", "*", []),
++    })
++  `);
++
++  const reader = stream.getReader();
++  const readPromise = reader.read();
++  const pullEvent = await pullEventPromise;
++  await reader.cancel();
++  await readPromise;
++  const cancelEvent = await cancelEventPromise;
++
++  assert_equals(pullEvent.source, creatorWin, "byte pull incumbent");
++  assert_equals(cancelEvent.source, creatorWin, "byte cancel incumbent");
++}, "ReadableStream byte source pull and cancel preserve constructing incumbent");
++
++promise_test(async (t) => {
++  const { creatorWin, targetWin } = createSameOriginFrames(t);
++
++  const received = new Map();
++  const allReceived = new Promise((resolve) => {
++    targetWin.addEventListener("message", (event) => {
++      if (typeof event.data === "string" && event.data.startsWith("wst:")) {
++        received.set(event.data, event.source);
++        if (received.size === 6) {
++          resolve();
++        }
++      }
++    });
++  });
++
++  creatorWin.targetWin = targetWin;
++  const { wsClose, wsSize, wsAbort, ts } = creatorWin.eval(`(() => {
++    const wsClose = new parent.WritableStream({
++      write: targetWin.postMessage.bind(targetWin, "wst:write", "*", []),
++      close: targetWin.postMessage.bind(targetWin, "wst:close", "*", []),
++    });
++    const wsSize = new parent.WritableStream(
++      {},
++      {
++        highWaterMark: 2,
++        size: targetWin.postMessage.bind(targetWin, "wst:size", "*", []),
++      }
++    );
++    const wsAbort = new parent.WritableStream({
++      abort: targetWin.postMessage.bind(targetWin, "wst:abort", "*", []),
++    });
++    const ts = new parent.TransformStream(
++      {
++        transform: targetWin.postMessage.bind(targetWin, "wst:transform", "*", []),
++        flush: targetWin.postMessage.bind(targetWin, "wst:flush", "*", []),
++      },
++      {},
++      { highWaterMark: 1 }
++    );
++    return { wsClose, wsSize, wsAbort, ts };
++  })()`);
++
++  const writerClose = wsClose.getWriter();
++  await writerClose.write("a");
++  await writerClose.close();
++
++  await wsSize.getWriter().write("a").catch(() => {});
++
++  await wsAbort.abort("reason");
++
++  const tsWriter = ts.writable.getWriter();
++  await tsWriter.write("b");
++  await tsWriter.close();
++
++  await allReceived;
++
++  assert_equals(received.get("wst:size"), creatorWin, "writable size incumbent");
++  assert_equals(received.get("wst:write"), creatorWin, "writable write incumbent");
++  assert_equals(received.get("wst:close"), creatorWin, "writable close incumbent");
++  assert_equals(received.get("wst:abort"), creatorWin, "writable abort incumbent");
++  assert_equals(received.get("wst:transform"), creatorWin, "transform incumbent");
++  assert_equals(received.get("wst:flush"), creatorWin, "flush incumbent");
++}, "WritableStream and TransformStream callbacks preserve constructing incumbent");
++
++promise_test(async (t) => {
++  const { creatorFrame, creatorWin, targetWin } = createSameOriginFrames(t);
++
++  const sources = [];
++  let flushResolve;
++  const flushed = new Promise((resolve) => { flushResolve = resolve; });
++  targetWin.addEventListener("message", (event) => {
++    if (event.data === "detached-flush") {
++      flushResolve();
++    } else if (
++      event.data === "detached-size" ||
++      event.data === "detached-cancel"
++    ) {
++      sources.push(event.source);
++    }
++  });
++
++  // Construct the streams from creatorWin with bound postMessage callbacks
++  // created in targetWin, then detach creatorWin before invoking them.
++  creatorWin.targetWin = targetWin;
++  const { stream, sizeController } = creatorWin.eval(`(() => {
++    let sizeController;
++    new parent.ReadableStream(
++      {
++        start(c) { sizeController = c; },
++      },
++      {
++        highWaterMark: 2,
++        size: targetWin.postMessage.bind(targetWin, "detached-size", "*", []),
++      }
++    );
++    const stream = new parent.ReadableStream({
++      cancel: targetWin.postMessage.bind(targetWin, "detached-cancel", "*", []),
++    });
++    return { stream, sizeController };
++  })()`);
++
++  creatorFrame.remove();
++
++  try {
++    sizeController.enqueue("chunk");
++  } catch (e) {}
++  await stream.cancel().catch(() => {});
++
++  // Flush the message queue in FIFO order so any queued postMessage has arrived.
++  targetWin.postMessage("detached-flush", "*");
++  await flushed;
++
++  // No MessageEvent with a forged source may be received.
++  for (const source of sources) {
++    assert_not_equals(source, window, "must not attribute triggering window");
++    assert_not_equals(source, targetWin, "must not attribute callback realm");
++  }
++}, "Detached constructing incumbent does not forge source for stream callbacks");
++</script>
++</body>
+diff --git a/third_party/blink/web_tests/external/wpt/streams/resources/navigate-abort-stream-frame.html b/third_party/blink/web_tests/external/wpt/streams/resources/navigate-abort-stream-frame.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..625279ca2e57b5f201f4aa8099ebad034dc44097
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/streams/resources/navigate-abort-stream-frame.html
+@@ -0,0 +1,33 @@
++<!doctype html>
++<meta charset="utf-8">
++<script>
++const params = new URLSearchParams(location.search);
++const token = params.get("token");
++
++navigation.addEventListener("navigate", (e) => {
++  e.intercept({
++    handler: () => new Promise(() => {}),
++  });
++
++  let wsController;
++  const rs = new ReadableStream({
++    start(c) {
++      c.enqueue("chunk");
++    },
++    cancel: parent.postMessage.bind(parent, { token, kind: "cancel" }, "*", []),
++  });
++  const ws = new WritableStream({
++    start(c) {
++      wsController = c;
++    },
++    write() {
++      wsController.error(new Error("erroring"));
++      parent.postMessage({ token, kind: "ready" }, "*");
++      return new Promise(() => {});
++    },
++  });
++  rs.pipeTo(ws, { signal: e.signal }).catch(() => {});
++});
++
++navigation.navigate("#pending");
++</script>

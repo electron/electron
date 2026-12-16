@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Baron <dbaron@chromium.org>
+Date: Sat, 12 Dec 2026 09:54:30 -0800
+Subject: [M160] Call TextControlElement::ChildrenChanged from
+ HTMLInputElement::ChildrenChanged
+
+Original change's description:
+> Call TextControlElement::ChildrenChanged from HTMLInputElement::ChildrenChanged
+>
+> HTMLInputElement::ChildrenChanged previously called
+> ContainerNode::ChildrenChanged directly, bypassing
+> Element::ChildrenChanged. It was the only Element subclass in Blink to
+> do so.
+>
+> Bypassing Element::ChildrenChanged omitted:
+> - ShadowRoot::SetNeedsAssignmentRecalc(), which allowed a <slot>
+>   inserted into an <input>'s user-agent shadow root (via UA shadow root
+>   exposure bugs) to retain stale assigned nodes after children were
+>   moved out without CheckSlotChangeBeforeRemoved() running, leading to
+>   duplicate LayoutObjects and orphaned boxes in the layout tree.
+> - :empty, sibling, :has(), and dir=auto invalidation when children of an
+>   <input> are dynamically mutated via DOM APIs.
+>
+> Calling TextControlElement::ChildrenChanged ensures Element::ChildrenChanged
+> runs for <input> as it does for all other elements.
+>
+> Bug: 593211514, 593433180
+> Change-Id: I94ee1b02e3acd9b0d38fe5f94b213f5bda35df71
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8910695
+> Reviewed-by: Mason Freed <masonf@chromium.org>
+> Commit-Queue: David Baron <dbaron@chromium.org>
+> Auto-Submit: David Baron <dbaron@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1766093}
+
+(cherry picked from commit 4e6eccdc567f6162d72d859a4d2fb9976b1b9b5e)
+
+Bug: 596244731,593211514,593433180
+Change-Id: I94ee1b02e3acd9b0d38fe5f94b213f5bda35df71
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8973465
+Commit-Queue: David Baron <dbaron@chromium.org>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8195@{#1396}
+Cr-Branched-From: 94a14563e62852609a2d09e2b000dd859ae39996-refs/heads/main@{#1758256}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8910695, cherry-picked from its M160 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8973465, upstream commit 9a5e976c104a976542d6b0906a431a1e5b135556). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/html/forms/html_input_element.cc b/third_party/blink/renderer/core/html/forms/html_input_element.cc
+index 8e6bae333bab721e24b390719ec9a8deda908c6a..39c01c1b3dc225fc70efcc6c1caf61e9704c01f9 100644
+--- a/third_party/blink/renderer/core/html/forms/html_input_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_input_element.cc
+@@ -2613,7 +2613,7 @@ void HTMLInputElement::ChildrenChanged(const ChildrenChange& change) {
+       HasChildren()) {
+     EnsureUserAgentShadowRoot();
+   }
+-  ContainerNode::ChildrenChanged(change);
++  TextControlElement::ChildrenChanged(change);
+ }
+ 
+ LayoutBox* HTMLInputElement::GetLayoutBoxForScrolling() const {
+diff --git a/third_party/blink/web_tests/external/wpt/css/selectors/invalidation/input-children-changed.html b/third_party/blink/web_tests/external/wpt/css/selectors/invalidation/input-children-changed.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..db385501fac3481aa786914210d43d3f08fa1424
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/selectors/invalidation/input-children-changed.html
+@@ -0,0 +1,59 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<link rel="help" href="https://drafts.csswg.org/selectors-4/#the-empty-pseudo">
++<link rel="help" href="https://drafts.csswg.org/selectors-4/#relational">
++<title>Selector invalidation when mutating children of &lt;input&gt;</title>
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<style>
++  #empty-test { color: rgb(255, 0, 0); }
++  #empty-test:empty { color: rgb(0, 128, 0); }
++
++  #has-test { color: rgb(255, 0, 0); }
++  #has-test:has(> span) { color: rgb(0, 128, 0); }
++
++  #wipe-test { color: rgb(255, 0, 0); }
++  #wipe-test:has(> span) { color: rgb(0, 128, 0); }
++</style>
++<body>
++  <input id="empty-test">
++  <input id="has-test">
++  <input id="wipe-test">
++<script>
++const RED = "rgb(255, 0, 0)";
++const GREEN = "rgb(0, 128, 0)";
++
++test(() => {
++  const input = document.getElementById("empty-test");
++  assert_equals(getComputedStyle(input).color, GREEN, "initially :empty");
++
++  const child = document.createElement("span");
++  input.appendChild(child);
++  assert_equals(getComputedStyle(input).color, RED, "not :empty after appendChild");
++
++  child.remove();
++  assert_equals(getComputedStyle(input).color, GREEN, ":empty again after remove");
++}, ":empty invalidation when mutating children of <input>");
++
++test(() => {
++  const input = document.getElementById("has-test");
++  assert_equals(getComputedStyle(input).color, RED, "initially does not match :has(> span)");
++
++  const child = document.createElement("span");
++  input.appendChild(child);
++  assert_equals(getComputedStyle(input).color, GREEN, "matches :has(> span) after appendChild");
++
++  child.remove();
++  assert_equals(getComputedStyle(input).color, RED, "does not match :has(> span) after remove");
++}, ":has() invalidation when appending and removing a child of <input>");
++
++test(() => {
++  const input = document.getElementById("wipe-test");
++  input.append(document.createElement("span"), document.createElement("div"));
++  assert_equals(getComputedStyle(input).color, GREEN, "matches :has(> span) with children");
++
++  input.textContent = "";
++  assert_equals(getComputedStyle(input).color, RED, "does not match :has(> span) after clearing children");
++}, ":has() invalidation when removing all children of <input>");
++</script>
++</body>

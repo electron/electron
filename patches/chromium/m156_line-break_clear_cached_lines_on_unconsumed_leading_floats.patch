@@ -1,0 +1,1138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Koji Ishii <kojii@chromium.org>
+Date: Wed, 2 Dec 2026 22:45:46 -0800
+Subject: [M156] [line-break] Clear cached lines on unconsumed leading floats
+
+Original change's description:
+> [line-break] Clear cached lines on unconsumed leading floats
+>
+> `ScoreLineBreaker::OptimalBreakPoints` passes the first line's
+> `LeadingFloats` to a `LineBreaker` that breaks and caches multiple
+> lines. If the first line rewinds before consuming all leading floats, a
+> cached subsequent line could consume a leading float (and its
+> parallel-flow break token) that gets laid out again on the next real
+> line, potentially leaving a stale break token referencing a destroyed
+> `LayoutObject`.
+>
+> Stop caching and discard `LineInfoList` when leading floats remain
+> unconsumed or when the first line is empty next to leading floats or
+> exclusions, reject optimized break points that would leave leading
+> floats unconsumed or empty the first line, preserve `ScoreLineBreaker`'s
+> synthetic `LineLayoutOpportunity` when `RewindFloats` sees an unchanged
+> `ExclusionSpace`, and roll back prepared `LineBreakStrategy` state on
+> opportunity retries or aborts.
+>
+> Guarded by the `ScoreLineBreakerUnconsumedLeadingFloats` killswitch.
+>
+> Fixed: 591026415
+> Change-Id: Idcf19bed46e10d4d62af46592d46f866d9fefe86
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8873349
+> Commit-Queue: Koji Ishii <kojii@chromium.org>
+> Reviewed-by: Kent Tamura <tkent@chromium.org>
+> Auto-Submit: Koji Ishii <kojii@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1759948}
+
+(cherry picked from commit 79d47f1fa93e193e498797f4f43f0cb690e4e7e9)
+
+Fixed: 592452943
+Bug: 591026415
+Change-Id: Idcf19bed46e10d4d62af46592d46f866d9fefe86
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8884238
+Reviewed-by: Kent Tamura <tkent@chromium.org>
+Commit-Queue: Koji Ishii <kojii@chromium.org>
+Commit-Queue: Kent Tamura <tkent@chromium.org>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2542}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8873349, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8884238, upstream commit 729292e7f5608783f2c6365fdb3c1b4348b33e21). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
+index 30c5accbb2977b82dfaa51cbd7da21890dc4a150..b123376c1bafc4bad85e6fdeb7d3c53d6ffbc415 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
+@@ -64,7 +64,8 @@ class LineBreakStrategy {
+                     const InlineNode& node,
+                     const ComputedStyle& block_style,
+                     const InlineBreakToken* break_token,
+-                    const ColumnSpannerPath* column_spanner_path) {
++                    const ColumnSpannerPath* column_spanner_path)
++      : context_(context) {
+     if (!column_spanner_path) {
+       const TextWrapStyle text_wrap = block_style.GetTextWrapStyle();
+       if (text_wrap == TextWrapStyle::kBalance) [[unlikely]] {
+@@ -94,10 +95,33 @@ class LineBreakStrategy {
+ #endif  // EXPENSIVE_DCHECKS_ARE_ON()
+   }
+ 
++  ~LineBreakStrategy() {
++    if (did_prepare_ && RuntimeEnabledFeatures::
++                            ScoreLineBreakerUnconsumedLeadingFloatsEnabled())
++        [[unlikely]] {
++      ResetPrepared();
++    }
++  }
++
+   bool NeedsToPrepare() const {
+     return initiate_balancing_ || use_score_line_break_;
+   }
+ 
++  bool DidPrepare() const { return did_prepare_; }
++
++  void ResetPrepared() {
++    if (!did_prepare_) {
++      return;
++    }
++    did_prepare_ = false;
++    if (score_line_break_context_) {
++      score_line_break_context_->Reset();
++    }
++    if (initiate_balancing_) {
++      context_->SetBalancedAvailableWidth(std::nullopt);
++    }
++  }
++
+   void Prepare(InlineChildLayoutContext* context,
+                const InlineNode& node,
+                const ConstraintSpace& space,
+@@ -106,6 +130,7 @@ class LineBreakStrategy {
+                const LeadingFloats& leading_floats,
+                const InlineBreakToken* break_token,
+                ExclusionSpace* exclusion_space) {
++    did_prepare_ = true;
+     if (initiate_balancing_) {
+       Balance(context, node, space, opportunities, line_opportunity,
+               leading_floats, break_token, exclusion_space);
+@@ -131,6 +156,7 @@ class LineBreakStrategy {
+   }
+ 
+   void DidCreateLine(bool is_end_paragraph) {
++    did_prepare_ = false;
+     if (score_line_break_context_) [[unlikely]] {
+       score_line_break_context_->DidCreateLine(is_end_paragraph);
+     }
+@@ -217,8 +243,10 @@ class LineBreakStrategy {
+     }
+   }
+ 
++  InlineChildLayoutContext* context_ = nullptr;
+   bool initiate_balancing_ = false;
+   bool use_score_line_break_ = false;
++  bool did_prepare_ = false;
+   ScoreLineBreakContext* score_line_break_context_ = nullptr;
+ };
+ 
+@@ -1224,6 +1252,30 @@ const LayoutResult* InlineLayoutAlgorithm::Layout() {
+     container_builder_.Reset();
+     container_builder_.SetExclusionSpace(initial_exclusion_space);
+     is_line_created = false;
++    if (line_break_strategy.DidPrepare() &&
++        RuntimeEnabledFeatures::
++            ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++      // A previous opportunity failed; rollback prepared line-break state so
++      // the next opportunity can prepare cleanly.
++      line_break_strategy.ResetPrepared();
++    }
++    if (ScoreLineBreakContext* score_context =
++            context_->GetScoreLineBreakContext();
++        score_context && !score_context->GetLineInfoList().IsEmpty()) {
++      const bool has_mismatched_start =
++          break_token
++              ? score_context->GetLineInfoList().Front().Start() !=
++                    break_token->Start()
++              : !score_context->GetLineInfoList().Front().Start().IsZero();
++      if ((!leading_floats.Empty() || opportunities_index > 0 ||
++           has_mismatched_start) &&
++          RuntimeEnabledFeatures::
++              ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++        // Cached lines were computed before these leading floats were
++        // positioned (or for a previous opportunity/pass) and cannot be reused.
++        score_context->GetLineInfoList().Clear();
++      }
++    }
+ 
+     LineLayoutOpportunity line_opportunity =
+         opportunity.ComputeLineLayoutOpportunity(constraint_space,
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.h b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.h
+index 28b0463fa65eee975de797e2d7e62b063ddb2fe1..775fbb4bce706f9db506d21009cfb103e129210e 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.h
++++ b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.h
+@@ -85,6 +85,7 @@ class CORE_EXPORT InlineLayoutAlgorithm final
+ 
+  private:
+   friend class LineWidthsTest;
++  friend class ScoreLineBreakerTest;
+ 
+   void PositionLeadingFloats(ExclusionSpace&, LeadingFloats&);
+   PositionedFloat PositionFloat(LayoutUnit origin_block_bfc_offset,
+diff --git a/third_party/blink/renderer/core/layout/inline/line_breaker.cc b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+index 937fa3964381bd6170cf11c4b5549f0560a5c987..9751d8b5102386c8baa6eb1860ceb76054e6ec43 100644
+--- a/third_party/blink/renderer/core/layout/inline/line_breaker.cc
++++ b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+@@ -3918,8 +3918,18 @@ void LineBreaker::RewindFloats(unsigned new_end,
+         }
+       }
+ 
+-      *exclusion_space_ = item_result.exclusion_space_before_position_float;
+-      UpdateLineOpportunity();
++      // Only restore `exclusion_space_` and recompute the line opportunity when
++      // a subsequent float actually modified it. `ScoreLineBreaker` uses a
++      // synthetic `LineLayoutOpportunity` at offset 0, where re-querying an
++      // unchanged exclusion space would overwrite its width or mismatch
++      // offsets.
++      if (*exclusion_space_ !=
++              item_result.exclusion_space_before_position_float ||
++          !RuntimeEnabledFeatures::
++              ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) {
++        *exclusion_space_ = item_result.exclusion_space_before_position_float;
++        UpdateLineOpportunity();
++      }
+       break;
+     }
+   }
+diff --git a/third_party/blink/renderer/core/layout/inline/line_breaker.h b/third_party/blink/renderer/core/layout/inline/line_breaker.h
+index 507c26b5dae2f0d84c2da735e15b34156a0c083f..1d4f0f9d524bc480a1abd460732f1903428fe96b 100644
+--- a/third_party/blink/renderer/core/layout/inline/line_breaker.h
++++ b/third_party/blink/renderer/core/layout/inline/line_breaker.h
+@@ -71,6 +71,10 @@ class CORE_EXPORT LineBreaker {
+   // `InlineNode::IsScoreLineBreakDisabled()`, but some conditions can change
+   // withoiut `CollectInlines`. They are determined by this.
+   bool ShouldDisableScoreLineBreak() const { return disable_score_line_break_; }
++  // True if there are leading floats that have not been consumed yet.
++  bool HasUnconsumedLeadingFloats() const {
++    return leading_floats_index_ < leading_floats_.Count();
++  }
+   // True if there are items that `ParagraphLineBreaker` doesn't support.
+   bool ShouldDisableBisectLineBreak() const {
+     return disable_bisect_line_break_;
+diff --git a/third_party/blink/renderer/core/layout/inline/score_line_break_context.h b/third_party/blink/renderer/core/layout/inline/score_line_break_context.h
+index 29179bbb3143d6208b2d390cb24422473911061e..5c06c0908aec0baa58c94057ea6586ecc652e8c8 100644
+--- a/third_party/blink/renderer/core/layout/inline/score_line_break_context.h
++++ b/third_party/blink/renderer/core/layout/inline/score_line_break_context.h
+@@ -46,6 +46,15 @@ class CORE_EXPORT ScoreLineBreakContext {
+   // Update states after a line was created.
+   void DidCreateLine(bool is_end_paragraph);
+ 
++  // Reset cached lines, break points, and suspension state when a layout pass
++  // is retried or aborted before `DidCreateLine()`.
++  void Reset() {
++    line_info_list_.Clear();
++    line_break_points_.Shrink(0);
++    line_break_points_index_ = 0;
++    is_suspended_ = false;
++  }
++
+  protected:
+   explicit ScoreLineBreakContext(LineInfoList& line_info_list)
+       : line_info_list_(line_info_list) {}
+diff --git a/third_party/blink/renderer/core/layout/inline/score_line_breaker.cc b/third_party/blink/renderer/core/layout/inline/score_line_breaker.cc
+index bb46c2c5c73e3e5ba10874bea7709b58d557a257..796d3a4cefb5b2701359913b406d54e4f31a85cf 100644
+--- a/third_party/blink/renderer/core/layout/inline/score_line_breaker.cc
++++ b/third_party/blink/renderer/core/layout/inline/score_line_breaker.cc
+@@ -7,6 +7,7 @@
+ #include "base/containers/adapters.h"
+ #include "third_party/blink/renderer/core/layout/inline/inline_break_token.h"
+ #include "third_party/blink/renderer/core/layout/inline/inline_node.h"
++#include "third_party/blink/renderer/core/layout/inline/leading_floats.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_breaker.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_info_list.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_widths.h"
+@@ -49,6 +50,43 @@ ALWAYS_INLINE bool ShouldOptimize(const LineInfoList& line_info_list,
+   return false;
+ }
+ 
++// True if breaking the first line at `first_break` would leave a leading float
++// unconsumed or leave the first line empty (with no item creating a line box).
++bool LeavesLeadingFloatsUnconsumedOrEmpty(const LineInfo& first_line_info,
++                                          const LeadingFloats& leading_floats,
++                                          bool has_exclusions,
++                                          const LineBreakPoint& first_break) {
++  if (leading_floats.Empty() && !has_exclusions) {
++    return false;
++  }
++  if (!leading_floats.Empty() &&
++      first_break.offset.item_index <=
++          leading_floats.At(leading_floats.Count() - 1).item_index) {
++    return true;
++  }
++  if (first_break.offset == first_line_info.End()) {
++    return false;
++  }
++  if (!first_break) {
++    return true;
++  }
++  for (const InlineItemResult& item_result : first_line_info.Results()) {
++    if (!item_result.should_create_line_box) {
++      continue;
++    }
++    if (!item_result.item->Length()) {
++      return first_break.offset.item_index <= item_result.item_index;
++    }
++    // `InlineItemTextIndex::operator<=` is component-wise (`item_index <=` and
++    // `text_offset <=`). Every preceding item has `item_index + 1 <=
++    // start.item_index` and `EndOffset() <= start.text_offset`, so `offset <=
++    // item_result.Start()` holds iff `BreakLine()` stops before consuming any
++    // part of `item_result`.
++    return first_break.offset <= item_result.Start();
++  }
++  return false;  // HasLineIfEmpty() (e.g., contenteditable).
++}
++
+ }  // namespace
+ 
+ void ScoreLineBreaker::SetScoresOutForTesting(Vector<float>* scores_out) {
+@@ -67,14 +105,20 @@ void ScoreLineBreaker::OptimalBreakPoints(const LeadingFloats& leading_floats,
+   DCHECK_LT(line_info_list.Size(), max_lines);
+   wtf_size_t line_index = 0;
+   if (!line_info_list.IsEmpty()) {
+-    line_index = line_info_list.Size();
+-    // To compute the next line after the last cached line, update
+-    // `break_token_` to the last cached break token.
+-    const LineInfo& last_line = line_info_list.Back();
+-    break_token_ = last_line.GetBreakToken();
+-    // The last line should not be the end of paragraph.
+-    // `SuspendUntilConsumed()` should have prevented this from happening.
+-    DCHECK(break_token_ && !last_line.HasForcedBreak());
++    if (!leading_floats.Empty() &&
++        RuntimeEnabledFeatures::
++            ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++      line_info_list.Clear();
++    } else {
++      line_index = line_info_list.Size();
++      // To compute the next line after the last cached line, update
++      // `break_token_` to the last cached break token.
++      const LineInfo& last_line = line_info_list.Back();
++      break_token_ = last_line.GetBreakToken();
++      // The last line should not be the end of paragraph.
++      // `SuspendUntilConsumed()` should have prevented this from happening.
++      DCHECK(break_token_ && !last_line.HasForcedBreak());
++    }
+   }
+ 
+   // Compute line breaks and cache the results (`LineInfo`) up to
+@@ -101,6 +145,26 @@ void ScoreLineBreaker::OptimalBreakPoints(const LeadingFloats& leading_floats,
+     LineInfo& line_info = line_info_list.Append();
+     line_breaker.NextLine(&line_info);
+     break_token_ = line_info.GetBreakToken();
++    if (line_breaker.HasUnconsumedLeadingFloats() &&
++        RuntimeEnabledFeatures::
++            ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++      // Leading floats are positioned for the first line only. If any remain
++      // unconsumed, subsequent lines will reposition them, so stop and discard
++      // cached lines without suspending the context.
++      line_info_list.Clear();
++      return;
++    }
++    if (line_index == 0 && line_info.IsEmptyLine() &&
++        !line_info.IsEndParagraph() &&
++        (!leading_floats.Empty() || line_widths_.HasExclusions()) &&
++        RuntimeEnabledFeatures::
++            ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++      // An empty first line has zero block size and preserves
++      // first-formatted-line state, so subsequent lines cannot reuse
++      // `line_widths_` or cached lookahead lines from this pass.
++      line_info_list.Clear();
++      return;
++    }
+     if (RuntimeEnabledFeatures::ScoreLineBreakerAbortEnabled() &&
+         line_info.HasUnsuccessfulBlockInInline()) {
+       context.SuspendUntilEndParagraph();
+@@ -153,6 +217,18 @@ void ScoreLineBreaker::OptimalBreakPoints(const LeadingFloats& leading_floats,
+   }
+   DCHECK(!break_points.empty());
+ 
++  if (LeavesLeadingFloatsUnconsumedOrEmpty(
++          line_info_list.Front(), leading_floats, line_widths_.HasExclusions(),
++          break_points[0]) &&
++      RuntimeEnabledFeatures::ScoreLineBreakerUnconsumedLeadingFloatsEnabled())
++      [[unlikely]] {
++    // Reject break points that would leave a leading float unconsumed or leave
++    // the first line empty, falling back to the greedy `line_info_list` which
++    // already consumed all leading floats on a non-empty first line.
++    break_points.clear();
++    return;
++  }
++
+   // If succeeded, clear the previously computed `line_info_list` if optimized
+   // break points are different.
+   DCHECK_EQ(line_info_list.Size(), break_points.size());
+diff --git a/third_party/blink/renderer/core/layout/inline/score_line_breaker_test.cc b/third_party/blink/renderer/core/layout/inline/score_line_breaker_test.cc
+index c6306b47afd77d563e1b75c8292cd0b86049a95c..9f155a6eab3c1fe72808274e861b5b097ff50a37 100644
+--- a/third_party/blink/renderer/core/layout/inline/score_line_breaker_test.cc
++++ b/third_party/blink/renderer/core/layout/inline/score_line_breaker_test.cc
+@@ -4,13 +4,22 @@
+ 
+ #include "third_party/blink/renderer/core/layout/inline/score_line_breaker.h"
+ 
++#include "third_party/blink/renderer/core/layout/box_fragment_builder.h"
+ #include "third_party/blink/renderer/core/layout/constraint_space_builder.h"
++#include "third_party/blink/renderer/core/layout/exclusions/exclusion_area.h"
++#include "third_party/blink/renderer/core/layout/inline/fragment_item.h"
++#include "third_party/blink/renderer/core/layout/inline/fragment_items.h"
++#include "third_party/blink/renderer/core/layout/inline/inline_child_layout_context.h"
+ #include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
++#include "third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.h"
+ #include "third_party/blink/renderer/core/layout/inline/inline_node.h"
+ #include "third_party/blink/renderer/core/layout/inline/leading_floats.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_break_point.h"
++#include "third_party/blink/renderer/core/layout/inline/line_breaker.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_info_list.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_widths.h"
++#include "third_party/blink/renderer/core/layout/inline/physical_line_box_fragment.h"
++#include "third_party/blink/renderer/core/layout/layout_result.h"
+ #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
+ #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
+ 
+@@ -31,6 +40,30 @@ void TestLinesAreContiguous(const LineInfoList& line_info_list) {
+   }
+ }
+ 
++void ExpectAllFragmentsReferenceLiveLayoutObjects(
++    const PhysicalBoxFragment& fragment) {
++  EXPECT_FALSE(fragment.IsLayoutObjectDestroyedOrMoved());
++  if (!fragment.IsLayoutObjectDestroyedOrMoved()) {
++    if (Node* node = fragment.GetNode()) {
++      EXPECT_EQ(node->GetLayoutObject(), fragment.GetLayoutObject());
++    }
++  }
++  for (const PhysicalFragmentLink& child : fragment.Children()) {
++    EXPECT_FALSE(child->IsLayoutObjectDestroyedOrMoved());
++    if (const auto* child_box = DynamicTo<PhysicalBoxFragment>(child.get())) {
++      ExpectAllFragmentsReferenceLiveLayoutObjects(*child_box);
++    }
++  }
++  if (const FragmentItems* items = fragment.Items()) {
++    for (const FragmentItem& item : items->Items()) {
++      EXPECT_FALSE(item.IsLayoutObjectDestroyedOrMoved());
++      if (const PhysicalBoxFragment* item_box = item.BoxFragment()) {
++        ExpectAllFragmentsReferenceLiveLayoutObjects(*item_box);
++      }
++    }
++  }
++}
++
+ }  // namespace
+ 
+ class ScoreLineBreakerTest : public RenderingTest {
+@@ -73,6 +106,47 @@ class ScoreLineBreakerTest : public RenderingTest {
+     optimizer.OptimalBreakPoints(empty_leading_floats, context);
+     return scores;
+   }
++
++  void PositionLeadingFloatsForTest(const InlineNode& node,
++                                    const ConstraintSpace& space,
++                                    ExclusionSpace& exclusion_space,
++                                    LeadingFloats& leading_floats) {
++    const ComputedStyle& style = node.Style();
++    BoxFragmentBuilder container_builder(node, &style, space,
++                                         style.GetWritingDirection(),
++                                         /*previous_break_token=*/nullptr);
++    SimpleInlineChildLayoutContext context(node, &container_builder);
++    InlineLayoutAlgorithm algorithm(node, space, /*break_token=*/nullptr,
++                                    /*column_spanner_path=*/nullptr, &context);
++    algorithm.PositionLeadingFloats(exclusion_space, leading_floats);
++  }
++
++  void RunScoreLineBreakerWithLeadingFloats(const InlineNode& node,
++                                            wtf_size_t expected_leading_floats,
++                                            bool balance,
++                                            ScoreLineBreakContext& context) {
++    const LayoutUnit width = FragmentWidth(node);
++    ConstraintSpace space = ConstraintSpaceForAvailableSize(width);
++    ExclusionSpace exclusion_space(space.GetExclusionSpace());
++    LeadingFloats leading_floats;
++    PositionLeadingFloatsForTest(node, space, exclusion_space, leading_floats);
++    ASSERT_EQ(leading_floats.Count(), expected_leading_floats);
++
++    const LayoutOpportunityVector opportunities =
++        exclusion_space.AllLayoutOpportunities(
++            {space.GetBfcOffset().line_offset, LayoutUnit()},
++            space.AvailableSize().inline_size, space.Direction());
++    LineWidths line_widths;
++    ASSERT_TRUE(line_widths.Set(node, opportunities));
++
++    ScoreLineBreaker optimizer(node, space, line_widths,
++                               /*break_token=*/nullptr, &exclusion_space);
++    if (balance) {
++      optimizer.BalanceBreakPoints(leading_floats, context);
++    } else {
++      optimizer.OptimalBreakPoints(leading_floats, context);
++    }
++  }
+ };
+ 
+ TEST_F(ScoreLineBreakerTest, LastLines) {
+@@ -543,4 +617,559 @@ TEST_F(ScoreLineBreakerTest, LineCountMismatchFallback) {
+   }
+ }
+ 
++struct UnconsumedLeadingFloatMulticolData {
++  const char* text_wrap;
++  const char* extra_p_style;
++  const char* nowrap_text;
++} unconsumed_leading_float_multicol_data[] = {
++    {"pretty", "", "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"},
++    {"balance", "", "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"},
++    {"pretty", "text-indent: 200px;", "wwwwwwww"},
++    {"balance", "text-indent: 200px;", "wwwwwwww"},
++};
++
++class UnconsumedLeadingFloatMulticolTest
++    : public ScoreLineBreakerTest,
++      public testing::WithParamInterface<UnconsumedLeadingFloatMulticolData> {};
++
++INSTANTIATE_TEST_SUITE_P(
++    ScoreLineBreakerTest,
++    UnconsumedLeadingFloatMulticolTest,
++    testing::ValuesIn(unconsumed_leading_float_multicol_data));
++
++TEST_P(UnconsumedLeadingFloatMulticolTest, ContainerQueryRelayout) {
++  const auto& data = GetParam();
++  LoadAhem();
++  SetBodyInnerHTML(StrCat({
++      R"HTML(
++    <!DOCTYPE html>
++    <style>
++    body { margin: 0; font: 16px/20px Ahem; }
++    #m { columns: 3; column-fill: auto; height: 150px; width: 750px; gap: 0; }
++    #w { float: right; width: 20px; height: 200px; }
++    #v { float: right; clear: right; }
++    #p { text-wrap: )HTML",
++      data.text_wrap, "; ", data.extra_p_style,
++      R"HTML( }
++    #h { float: left; width: 0; height: 0; }
++    #g { text-wrap-mode: nowrap; }
++    #f { float: left; clear: left; width: 78%; margin-right: -78%; }
++    #a { float: left; width: 100px; height: 60px; contain: size; }
++    #d { container: d / inline-size; }
++    #cut { height: 300px; }
++    @container d (max-width: 149px) { #cut { display: contents; } }
++    #e { container: e / inline-size; height: 70px; contain: size; }
++    </style>
++    <div id="m">
++      <div id="w"></div>
++      <div id="v">wwww</div>
++      <div style="display: flow-root">
++        <div style="height: 50px"></div>
++        <div id="p"><div id="h"></div><span id="g"><div id="f"><div id="a"></div><div id="d"><div style="height: 40px"></div><div id="cut"><div id="e"></div></div></div></div>)HTML",
++      data.nowrap_text,
++      R"HTML(</span></div>
++      </div>
++    </div>
++  )HTML"}));
++
++  const LayoutBox* multicol = GetLayoutBoxByElementId("m");
++  ASSERT_TRUE(multicol);
++  ASSERT_GT(multicol->PhysicalFragmentCount(), 0u);
++  ExpectAllFragmentsReferenceLiveLayoutObjects(
++      *multicol->GetPhysicalFragment(0));
++
++  Element* cut = GetElementById("cut");
++  ASSERT_TRUE(cut);
++  EXPECT_FALSE(cut->GetLayoutObject());
++
++  Element* e = GetElementById("e");
++  ASSERT_TRUE(e);
++  ASSERT_TRUE(e->GetLayoutBox());
++  EXPECT_FALSE(e->GetLayoutBox()->NeedsLayout());
++  ASSERT_GT(e->GetLayoutBox()->PhysicalFragmentCount(), 0u);
++  EXPECT_EQ(e->GetLayoutBox()->GetPhysicalFragment(0)->Size().height,
++            LayoutUnit(70));
++
++  // Removing #e and shrinking #v triggers relayout of column 2 without reusing
++  // a stale break token.
++  e->remove();
++  Element* v = GetElementById("v");
++  ASSERT_TRUE(v);
++  v->setTextContent("ww");
++  UpdateAllLifecyclePhasesForTest();
++  ASSERT_TRUE(cut->GetLayoutObject());
++  EXPECT_FALSE(cut->GetLayoutObject()->NeedsLayout());
++  ASSERT_GT(multicol->PhysicalFragmentCount(), 0u);
++  ExpectAllFragmentsReferenceLiveLayoutObjects(
++      *multicol->GetPhysicalFragment(0));
++}
++
++TEST_F(ScoreLineBreakerTest, UnconsumedLeadingFloat) {
++  LoadAhem();
++  struct Case {
++    const char* text_wrap;
++    const char* extra_style;
++    const char* text;
++    bool editable;
++  } cases[] = {
++      {"pretty", "", "12345678901234", false},
++      {"balance", "", "12345678901234", false},
++      {"pretty", "text-indent: 8ch;", "12345", false},
++      {"balance", "text-indent: 8ch;", "12345", false},
++      {"pretty", "", "12345678901234", true},
++      {"balance", "", "12345678901234", true},
++  };
++
++  for (const Case& data : cases) {
++    SetBodyInnerHTML(StrCat({
++        R"HTML(
++      <!DOCTYPE html>
++      <style>
++      #target {
++        font-family: Ahem;
++        font-size: 10px;
++        width: 10ch;
++        text-wrap: )HTML",
++        data.text_wrap, "; ", data.extra_style,
++        R"HTML(
++      }
++      .f1 { float: left; width: 0; height: 0; }
++      .f2 { float: left; width: 0; height: 0; }
++      </style>
++      <div id="target")HTML",
++        data.editable ? " contenteditable" : "",
++        R"HTML(><div class="f1"></div><span style="text-wrap-mode: nowrap"><div class="f2"></div>)HTML",
++        data.text, R"HTML(</span></div>
++    )HTML"}));
++
++    const InlineNode node = GetInlineNodeByElementId("target");
++    ScoreLineBreakContextOf<kMaxLinesForBalance> context;
++    ASSERT_NO_FATAL_FAILURE(RunScoreLineBreakerWithLeadingFloats(
++        node, /*expected_leading_floats=*/2u,
++        /*balance=*/StringView(data.text_wrap) == "balance", context));
++
++    EXPECT_TRUE(context.IsActive()) << data.text_wrap << " " << data.extra_style
++                                    << " editable=" << data.editable;
++    EXPECT_TRUE(context.GetLineInfoList().IsEmpty())
++        << data.text_wrap << " " << data.extra_style
++        << " editable=" << data.editable;
++    EXPECT_TRUE(context.GetLineBreakPoints().empty())
++        << data.text_wrap << " " << data.extra_style
++        << " editable=" << data.editable;
++  }
++}
++
++TEST_F(ScoreLineBreakerTest, RewindLeadingFloatWithPrecedingExclusion) {
++  LoadAhem();
++  SetBodyInnerHTML(R"HTML(
++    <!DOCTYPE html>
++    <style>
++    body { margin: 0; font: 16px/20px Ahem; }
++    #container { width: 250px; }
++    #above_left { float: left; width: 260px; height: 40px; }
++    #above_right { float: right; width: 20px; height: 20px; }
++    #spacer { height: 70px; }
++    #p { text-wrap: pretty; }
++    #h { float: left; width: 0; height: 0; }
++    #g { text-wrap-mode: nowrap; }
++    #f { float: left; width: 20px; height: 20px; }
++    </style>
++    <div id="container">
++      <div id="above_left"></div>
++      <div id="above_right"></div>
++      <div id="spacer"></div>
++      <div id="p"><div id="h"></div><span id="g"><div id="f"></div>wwwwwwwwwwwwwwwwwwwwwwwwwwwwww</span></div>
++    </div>
++  )HTML");
++
++  const LayoutBox* container = GetLayoutBoxByElementId("container");
++  ASSERT_TRUE(container);
++  ASSERT_GT(container->PhysicalFragmentCount(), 0u);
++  ExpectAllFragmentsReferenceLiveLayoutObjects(
++      *container->GetPhysicalFragment(0));
++
++  // Also verify directly that rewinding a leading float without modifying
++  // `exclusion_space` preserves the synthetic `LineLayoutOpportunity` width
++  // and offset used by `ScoreLineBreaker` even when a preceding exclusion
++  // sits at offset 0.
++  const InlineNode node = GetInlineNodeByElementId("p");
++  const LayoutUnit width(250);
++  ConstraintSpace space = ConstraintSpaceForAvailableSize(width);
++  ExclusionSpace exclusion_space;
++  LeadingFloats leading_floats;
++  PositionLeadingFloatsForTest(node, space, exclusion_space, leading_floats);
++  ASSERT_EQ(leading_floats.Count(), 2u);
++  exclusion_space.Add(ExclusionArea::Create(
++      BfcRect({LayoutUnit(), LayoutUnit()}, {LayoutUnit(100), LayoutUnit(40)}),
++      EFloat::kLeft));
++
++  LineBreaker line_breaker(node, LineBreakerMode::kContent, space,
++                           LineLayoutOpportunity(width), leading_floats,
++                           /*break_token=*/nullptr,
++                           /*column_spanner_path=*/nullptr, &exclusion_space);
++  LineInfo line_info;
++  line_breaker.NextLine(&line_info);
++  EXPECT_TRUE(line_breaker.HasUnconsumedLeadingFloats());
++  EXPECT_EQ(line_info.AvailableWidth(), width);
++  EXPECT_EQ(line_info.GetBfcOffset().line_offset, LayoutUnit());
++
++  // Conversely, when rewinding past a non-leading float that actually mutated
++  // `exclusion_space`, RewindFloats() must still restore `exclusion_space` and
++  // recompute the line opportunity.
++  SetBodyInnerHTML(R"HTML(
++    <!DOCTYPE html>
++    <style>
++    #non_leading {
++      font-family: Ahem;
++      font-size: 10px;
++      width: 100px;
++    }
++    .nf { float: left; width: 40px; height: 20px; }
++    </style>
++    <div id="non_leading">aa <span style="text-wrap-mode: nowrap"><div class="nf"></div>1234567890</span></div>
++  )HTML");
++  const InlineNode non_leading_node = GetInlineNodeByElementId("non_leading");
++  const LayoutUnit nl_width(100);
++  ConstraintSpace nl_space = ConstraintSpaceForAvailableSize(nl_width);
++  ExclusionSpace nl_exclusion_space;
++  LeadingFloats empty_leading_floats;
++  LineBreaker nl_breaker(non_leading_node, LineBreakerMode::kContent, nl_space,
++                         LineLayoutOpportunity(nl_width), empty_leading_floats,
++                         /*break_token=*/nullptr,
++                         /*column_spanner_path=*/nullptr, &nl_exclusion_space);
++  LineInfo nl_line_info;
++  nl_breaker.NextLine(&nl_line_info);
++  EXPECT_TRUE(nl_exclusion_space.IsEmpty());
++  EXPECT_EQ(nl_line_info.AvailableWidth(), nl_width);
++}
++
++TEST_F(ScoreLineBreakerTest, OptimizeDoesNotSplitOrEmptyLeadingFloats) {
++  LoadAhem();
++  struct Case {
++    const char* name;
++    const char* extra_style;
++    const char* body_html;
++    wtf_size_t expected_leading_floats;
++  } cases[] = {
++      // Optimize() would otherwise prefer breaking between `#f1` and `#f2`.
++      {"split_leading_floats", "",
++       R"HTML(<div id="f1"></div><span id="g"><div id="f2"></div>a</span> bbbb cccccc)HTML",
++       2u},
++      // Single float: Optimize() would otherwise break immediately after `#f2`,
++      // turning line 1 into an empty float-only line.
++      {"empty_after_single_float", "",
++       R"HTML(<div id="f2"></div>a bbbb cccccc)HTML", 1u},
++      // Ignorable control (`\f`) + bidi control after a leading float must not
++      // bypass the empty first-line check.
++      {"empty_after_control_and_bidi", "white-space: pre-wrap;",
++       R"HTML(<span dir="rtl"><div id="f2"></div>&#12;</span>a bbbb cccccc)HTML",
++       1u},
++  };
++
++  for (const Case& data : cases) {
++    SetBodyInnerHTML(StrCat({
++        R"HTML(
++      <!DOCTYPE html>
++      <style>
++      #target {
++        font-family: Ahem;
++        font-size: 10px;
++        line-height: 10px;
++        width: 10ch;
++        text-wrap: balance;
++        )HTML",
++        data.extra_style,
++        R"HTML(
++      }
++      #f1 { float: left; width: 0; height: 0; }
++      #g { text-wrap-mode: nowrap; }
++      #f2 { float: left; width: 80px; height: 10px; }
++      </style>
++      <div id="target">)HTML",
++        data.body_html, R"HTML(</div>
++    )HTML"}));
++
++    const InlineNode node = GetInlineNodeByElementId("target");
++    ScoreLineBreakContextOf<kMaxLinesForBalance> context;
++    ASSERT_NO_FATAL_FAILURE(RunScoreLineBreakerWithLeadingFloats(
++        node, data.expected_leading_floats, /*balance=*/true, context));
++    EXPECT_FALSE(context.IsActive()) << data.name;
++    EXPECT_TRUE(context.GetLineBreakPoints().empty()) << data.name;
++    EXPECT_EQ(context.GetLineInfoList().Size(), 3u) << data.name;
++  }
++}
++
++TEST_F(ScoreLineBreakerTest, EmptyFirstLineWithLeadingFloatNotCached) {
++  LoadAhem();
++  SetBodyInnerHTML(R"HTML(
++    <!DOCTYPE html>
++    <style>
++    body { margin: 0; }
++    #target {
++      font-family: Ahem;
++      font-size: 10px;
++      line-height: 20px;
++      width: 100px;
++      text-wrap: pretty;
++    }
++    #f { float: left; width: 90px; height: 20px; }
++    </style>
++    <div id="target"><div id="f"></div>aaaa bbbb cccc d</div>
++  )HTML");
++
++  // Direct check: line 1 consumes `#f` as an empty line, so ScoreLineBreaker
++  // must not cache line 2 computed against line_widths_[1] (100px).
++  const InlineNode node = GetInlineNodeByElementId("target");
++  ScoreLineBreakContextOf<kMaxLinesForOptimal> context;
++  ASSERT_NO_FATAL_FAILURE(RunScoreLineBreakerWithLeadingFloats(
++      node, /*expected_leading_floats=*/1u, /*balance=*/false, context));
++  EXPECT_TRUE(context.IsActive());
++  EXPECT_TRUE(context.GetLineInfoList().IsEmpty());
++  EXPECT_TRUE(context.GetLineBreakPoints().empty());
++
++  // End-to-end check: the first text line must be placed below `#f` at
++  // (0, 20), not beside `#f` at (90, 0).
++  const LayoutBlockFlow* target = GetLayoutBlockFlowByElementId("target");
++  ASSERT_TRUE(target);
++  InlineCursor cursor(*target);
++  cursor.MoveToFirstLine();
++  ASSERT_TRUE(cursor);
++  while (cursor && cursor.Current().IsEmptyLineBox()) {
++    cursor.MoveToNextLine();
++  }
++  ASSERT_TRUE(cursor);
++  EXPECT_EQ(cursor.Current().OffsetInContainerFragment().left, LayoutUnit());
++  EXPECT_EQ(cursor.Current().OffsetInContainerFragment().top, LayoutUnit(20));
++}
++
++TEST_F(ScoreLineBreakerTest, ShortFloatOpportunityRetry) {
++  LoadAhem();
++  // Part 1: Direct opportunity block-size retry (`total_block_size >
++  // opportunity.rect.BlockSize()`). An exclusion spanning y=[10, 30] across the
++  // full width yields opportunities[0] with BlockSize=10px (< line-height 20px)
++  // and opportunities[1] below y=30px. `Prepare()` populates
++  // `line_break_points_` on opportunities[0], then retries opportunities[1].
++  // Prepared `ScoreLineBreakContext` state must be rolled back cleanly without
++  // hitting DCHECKs or reusing stale break points.
++  for (const char* text_wrap : {"pretty", "balance"}) {
++    SetBodyInnerHTML(StrCat({
++        R"HTML(
++      <!DOCTYPE html>
++      <style>
++      #p {
++        font: 10px/20px Ahem;
++        width: 200px;
++        text-wrap: )HTML",
++        text_wrap, R"HTML(;
++      }
++      </style>
++      <div id="p">aaaa bbbb cccc dddd eeee gggg hhhh iiii f</div>
++    )HTML"}));
++
++    const InlineNode node = GetInlineNodeByElementId("p");
++    const LayoutUnit width(200);
++    ExclusionSpace exclusion_space;
++    exclusion_space.Add(ExclusionArea::Create(
++        BfcRect({LayoutUnit(), LayoutUnit(10)}, {width, LayoutUnit(30)}),
++        EFloat::kLeft));
++
++    ConstraintSpaceBuilder builder(node.Style().GetWritingMode(),
++                                   node.Style().GetWritingDirection(),
++                                   /*is_new_fc=*/false);
++    builder.SetAvailableSize({width, kIndefiniteSize});
++    builder.SetExclusionSpace(exclusion_space);
++    ConstraintSpace space = builder.ToConstraintSpace();
++
++    const ComputedStyle& style = node.Style();
++    BoxFragmentBuilder container_builder(node, &style, space,
++                                         style.GetWritingDirection(),
++                                         /*previous_break_token=*/nullptr);
++    OptimalInlineChildLayoutContext<kMaxLinesForBalance> context(
++        node, &container_builder);
++    InlineLayoutAlgorithm algorithm(node, space, /*break_token=*/nullptr,
++                                    /*column_spanner_path=*/nullptr, &context);
++    const LayoutResult* result = algorithm.Layout();
++    ASSERT_TRUE(result) << text_wrap;
++    EXPECT_EQ(result->LineBoxBfcBlockOffset(), LayoutUnit(30)) << text_wrap;
++  }
++
++  // Part 2: End-to-end overflow opportunity retry (`line_info.HasOverflow()`).
++  // Line 1 overflows the 80px opportunity beside `#f` (suspending the context
++  // on opportunities[0]), then retries the full 200px opportunity below `#f`.
++  // Rolling back prepared state allows `text-wrap: pretty` to optimize at 200px
++  // rather than leaving the single-character orphan "f".
++  SetBodyInnerHTML(R"HTML(
++    <!DOCTYPE html>
++    <style>
++    body { margin: 0; }
++    #c { width: 200px; font: 10px/20px Ahem; }
++    #f { float: left; width: 120px; height: 20px; }
++    #p { text-wrap: pretty; }
++    </style>
++    <div id="c"><div id="f"></div><div id="p">aaaaaaaaa bbbb cccc dddd eeee gggg hhhh f</div></div>
++  )HTML");
++  const LayoutBlockFlow* p = GetLayoutBlockFlowByElementId("p");
++  ASSERT_TRUE(p);
++  InlineCursor cursor(*p);
++  cursor.MoveToLastLine();
++  ASSERT_TRUE(cursor);
++  cursor.MoveToNext();
++  ASSERT_TRUE(cursor);
++  ASSERT_EQ(cursor.Current()->Type(), FragmentItem::kText);
++  EXPECT_GT(cursor.Current()->TextLength(), 1u);
++}
++
++TEST_F(ScoreLineBreakerTest, PositionLeadingFloatsClearsStaleCachedLineInfo) {
++  LoadAhem();
++  SetBodyInnerHTML(R"HTML(
++    <!DOCTYPE html>
++    <style>
++    #target {
++      font-family: Ahem;
++      font-size: 10px;
++      width: 10ch;
++      text-wrap: pretty;
++    }
++    #f1 { float: left; width: 0; height: 0; }
++    #g { text-wrap-mode: nowrap; }
++    #f2 { float: left; width: 20px; height: 10px; }
++    </style>
++    <div id="target"><div id="f1"></div><span id="g"><div id="f2"></div>123456789012345</span></div>
++  )HTML");
++
++  const InlineNode node = GetInlineNodeByElementId("target");
++  const LayoutUnit width = FragmentWidth(node);
++  ConstraintSpace space = ConstraintSpaceForAvailableSize(width);
++  const ComputedStyle& style = node.Style();
++  BoxFragmentBuilder container_builder(node, &style, space,
++                                       style.GetWritingDirection(),
++                                       /*previous_break_token=*/nullptr);
++  OptimalInlineChildLayoutContext<kMaxLinesForOptimal> context(
++      node, &container_builder);
++
++  InlineLayoutAlgorithm line1_algorithm(node, space, /*break_token=*/nullptr,
++                                        /*column_spanner_path=*/nullptr,
++                                        &context);
++  const LayoutResult* line1_result = line1_algorithm.Layout();
++  ASSERT_TRUE(line1_result);
++  const auto* line1_break_token =
++      To<InlineBreakToken>(line1_result->GetPhysicalFragment().GetBreakToken());
++  ASSERT_TRUE(line1_break_token);
++
++  // Inject a stale cached LineInfo entry matching line 2's start token.
++  ScoreLineBreakContext* score_context = context.GetScoreLineBreakContext();
++  ASSERT_TRUE(score_context);
++  LineInfoList& line_info_list = score_context->GetLineInfoList();
++  line_info_list.Clear();
++  LineInfo& stale_line = line_info_list.Append();
++  stale_line.Reset();
++  stale_line.SetStart(line1_break_token->Start());
++  stale_line.SetLineStyle(node, node.ItemsData(/*is_first_line=*/false),
++                          /*use_first_line_style=*/false);
++  stale_line.SetIsEmptyLine();
++  ASSERT_EQ(line_info_list.Size(), 1u);
++
++  // Laying out line 2 positions `#f2` as a leading float and must discard the
++  // stale cached LineInfo rather than reusing it.
++  InlineLayoutAlgorithm line2_algorithm(node, space, line1_break_token,
++                                        /*column_spanner_path=*/nullptr,
++                                        &context);
++  const LayoutResult* line2_result = line2_algorithm.Layout();
++  ASSERT_TRUE(line2_result);
++  EXPECT_FALSE(To<PhysicalLineBoxFragment>(line2_result->GetPhysicalFragment())
++                   .IsEmptyLineBox());
++  EXPECT_TRUE(line_info_list.IsEmpty());
++}
++
++TEST_F(ScoreLineBreakerTest, ConsumedLeadingFloatsStillOptimize) {
++  LoadAhem();
++  struct Case {
++    const char* name;
++    const char* extra_style;
++    const char* body_html;
++    wtf_size_t expected_leading_floats;
++  } cases[] = {
++      {"multiple_leading_floats", "",
++       R"HTML(<div class="float"></div><div class="float"></div>12 456 1234 6789 12)HTML",
++       2u},
++      {"inline_padding_close_tag", "",
++       R"HTML(<span style="padding-right: 10px"><div class="wide"></div></span>aaaa bbbb cccc dddd ee)HTML",
++       1u},
++      {"pre_wrap_leading_spaces", "white-space: pre-wrap;",
++       R"HTML(<div class="mid"></div>  123456 789 0123 56789 12)HTML", 1u},
++      {"wbr_after_float", "",
++       R"HTML(<div class="wide"></div><wbr>aaaa bbbb cccc dddd ee)HTML", 1u},
++  };
++
++  for (const Case& data : cases) {
++    SetBodyInnerHTML(StrCat({
++        R"HTML(
++      <!DOCTYPE html>
++      <style>
++      #target {
++        font-family: Ahem;
++        font-size: 10px;
++        line-height: 10px;
++        width: 10ch;
++        text-wrap: pretty;
++        )HTML",
++        data.extra_style,
++        R"HTML(
++      }
++      .float { float: left; width: 15px; height: 10px; }
++      .mid { float: left; width: 60px; height: 10px; }
++      .wide { float: left; width: 80px; height: 10px; }
++      </style>
++      <div id="target">)HTML",
++        data.body_html, R"HTML(</div>
++    )HTML"}));
++
++    // Verify end-to-end layout still applies `text-wrap: pretty` optimization
++    // (avoiding leaving a 2-character orphan word alone on the last line).
++    const LayoutBlockFlow* target = GetLayoutBlockFlowByElementId("target");
++    ASSERT_TRUE(target) << data.name;
++    InlineCursor cursor(*target);
++    cursor.MoveToLastLine();
++    ASSERT_TRUE(cursor) << data.name;
++    cursor.MoveToNext();
++    ASSERT_TRUE(cursor) << data.name;
++    ASSERT_EQ(cursor.Current()->Type(), FragmentItem::kText) << data.name;
++    EXPECT_GT(cursor.Current()->TextLength(), 2u) << data.name;
++
++    const InlineNode node = GetInlineNodeByElementId("target");
++    ScoreLineBreakContextOf<kMaxLinesForOptimal> context;
++    ASSERT_NO_FATAL_FAILURE(RunScoreLineBreakerWithLeadingFloats(
++        node, data.expected_leading_floats, /*balance=*/false, context));
++    EXPECT_FALSE(context.IsActive()) << data.name;
++    EXPECT_FALSE(context.GetLineBreakPoints().empty()) << data.name;
++  }
++
++  // Verify `text-wrap: pretty` also remains active and optimizes trailing lines
++  // after an unconsumed leading float on line 1.
++  SetBodyInnerHTML(R"HTML(
++    <!DOCTYPE html>
++    <style>
++    #target {
++      font-family: Ahem;
++      font-size: 10px;
++      line-height: 10px;
++      width: 10ch;
++      text-wrap: pretty;
++    }
++    #f1 { float: left; width: 0; height: 0; }
++    #f2 { float: left; width: 0; height: 0; }
++    </style>
++    <div id="target"><div id="f1"></div><span style="text-wrap-mode: nowrap"><div id="f2"></div>123456789012</span> 123 5678 1234 6789 12</div>
++  )HTML");
++  const LayoutBlockFlow* target = GetLayoutBlockFlowByElementId("target");
++  ASSERT_TRUE(target);
++  InlineCursor cursor(*target);
++  cursor.MoveToLastLine();
++  ASSERT_TRUE(cursor);
++  cursor.MoveToNext();
++  ASSERT_TRUE(cursor);
++  ASSERT_EQ(cursor.Current()->Type(), FragmentItem::kText);
++  EXPECT_GT(cursor.Current()->TextLength(), 2u);
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 696e9748d4602e745e4f7848d4330a9615e8c44c..8187c4456b6a95b91cb0ab27348aa1d6633759fd 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -5489,6 +5489,12 @@
+       name: "ScoreLineBreakerAbort",
+       status: "stable",
+     },
++    {
++      // Stops score line breaking and clears cached lines when leading floats
++      // remain unconsumed or cannot be preserved across lines.
++      name: "ScoreLineBreakerUnconsumedLeadingFloats",
++      status: "stable",
++    },
+     {
+       // https://github.com/w3c/window-management/issues/149
+       name: "ScreenDetailedHdrHeadroom",
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-text/text-wrap-style/crashtests/text-wrap-style-pretty-leading-floats-multicol-crash.html b/third_party/blink/web_tests/external/wpt/css/css-text/text-wrap-style/crashtests/text-wrap-style-pretty-leading-floats-multicol-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..e065dfd2e211fe72e1262e2ba5e343c81c1f30c4
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-text/text-wrap-style/crashtests/text-wrap-style-pretty-leading-floats-multicol-crash.html
+@@ -0,0 +1,91 @@
++<!DOCTYPE html>
++<link rel="help" href="https://drafts.csswg.org/css-text-4/#text-wrap-style">
++<style>
++body {
++  margin: 0;
++  font: 16px/20px monospace;
++}
++.multicol {
++  columns: 3;
++  column-fill: auto;
++  height: 150px;
++  width: 750px;
++  gap: 0;
++}
++.w {
++  float: right;
++  width: 20px;
++  height: 200px;
++}
++.v {
++  float: right;
++  clear: right;
++  width: 64px;
++  height: 20px;
++}
++.pretty {
++  text-wrap: pretty;
++}
++.balance {
++  text-wrap: balance;
++}
++.h {
++  float: left;
++  width: 0;
++  height: 0;
++}
++.g {
++  text-wrap-mode: nowrap;
++}
++.f {
++  float: left;
++  clear: left;
++  width: 78%;
++  margin-right: -78%;
++}
++.a {
++  float: left;
++  width: 100px;
++  height: 60px;
++  contain: size;
++}
++.d {
++  container-type: inline-size;
++}
++.cut {
++  height: 300px;
++}
++@container (max-width: 149px) {
++  .cut {
++    display: contents;
++  }
++}
++.e {
++  height: 70px;
++  contain: size;
++}
++</style>
++<div class="multicol">
++  <div class="w"></div>
++  <div id="v1" class="v"></div>
++  <div style="display: flow-root">
++    <div style="height: 50px"></div>
++    <div class="pretty"><div class="h"></div><span class="g"><div class="f"><div class="a"></div><div class="d"><div style="height: 40px"></div><div class="cut"><div id="e1" class="e"></div></div></div></div>wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww</span></div>
++  </div>
++</div>
++<div class="multicol">
++  <div class="w"></div>
++  <div id="v2" class="v"></div>
++  <div style="display: flow-root">
++    <div style="height: 50px"></div>
++    <div class="balance"><div class="h"></div><span class="g"><div class="f"><div class="a"></div><div class="d"><div style="height: 40px"></div><div class="cut"><div id="e2" class="e"></div></div></div></div>wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww</span></div>
++  </div>
++</div>
++<script>
++document.body.offsetTop;
++document.getElementById('e1').remove();
++document.getElementById('v1').style.width = '32px';
++document.getElementById('e2').remove();
++document.getElementById('v2').style.width = '32px';
++document.body.offsetTop;
++</script>

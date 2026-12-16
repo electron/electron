@@ -1,0 +1,472 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: cristina <huangcristina@google.com>
+Date: Wed, 2 Dec 2026 16:20:52 -0500
+Subject: [graphite] Set Device::fLastTask in setImmutable()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Previously, Device::flushPendingWork(/*drawContext=*/nullptr) populated
+fLastTask for scratch devices even while the device was still mutable
+(e.g. during snapSpecial() for a nested backdrop-filter or
+kInitWithPrevious saveLayer). When the child layer then read the outer
+layer, Device::notifyInUse() registered a pending read on the still-open
+outer proxy. If Recorder::snap() ran before the outer layer was
+restored, RenderPassTask::prepareResources() saw pendingReadCount > 0,
+instantiated the target as Shareable::kScratch instead of
+Shareable::kNo, and returned the texture to the scratch pool after the
+child read completed—allowing texture aliasing while the outer layer
+remained open.
+
+Changes:
+- Return the snapped sk_sp<Task> from Device::flushPendingWork() instead
+  of mutating fLastTask, and assert !fLastTask.
+- Set fLastTask for scratch devices only in Device::setImmutable() after
+  deregistering and abandoning the Recorder, and add
+  Device::isImmutable().
+- Assert this->isImmutable() in Device::notifyInUse() when fLastTask is
+  non-null, and assert in Recorder::snap() (SK_DEBUG) that no surviving
+  tracked scratch device has pending reads.
+- Update stale comments in Surface::flushToDrawContext() and Device.h.
+- Add regression tests RecorderOpenLayerBackdropScratchTest and
+  RecorderOpenLayerVariantsScratchTest in RecorderTest.cpp.
+
+Bug: b/582927014
+Change-Id: I231f18af8801c4acad1c4fafdafc2f50c8e1e3c2
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1439118
+Commit-Queue: Cristina Huang <huangcristina@google.com>
+Reviewed-by: Julia Lavrova <jlavrova@google.com>
+
+Electron adaptation notes (44-x-y): Cherry-pick of the main landing https://skia-review.googlesource.com/c/skia/+/1439118 (6013e7c4d6dbc1c674f0e301bb02a7a1047ed595), applied on top of the backport of https://skia-review.googlesource.com/c/skia/+/1441916. Two source hunks conflicted because this branch predates the upstream Device storage-cache change (b/540923063) and has no Device::resetStorageCache(): (1) in Device::setImmutable() the upstream block that stores the final flushed DrawTask into fLastTask for scratch devices was applied as-is, but the trailing this->resetStorageCache() call and its TODO comment were omitted since that method does not exist on this branch; (2) in Recorder::snap() upstream drops device->clearLastTask() from a per-device loop that otherwise only calls resetStorageCache(); on this branch that loop existed solely for clearLastTask() (added by the previous backport), so the now-empty loop was removed, leaving the branch's fStorageBufferManager reset in place. tests/graphite/RecorderTest.cpp conflicted and was left at the branch's version (test-only changes not ported). All other hunks (Device.h, RecorderPriv.h, ScratchResourceManager.h, Surface_Graphite.cpp, task/DrawTask.cpp, task/RenderPassTask.cpp) applied cleanly; no semantic changes and no prerequisite commits were needed.
+
+diff --git a/src/gpu/graphite/Device.cpp b/src/gpu/graphite/Device.cpp
+index 14fdd6e2134c9855d062cb7497a72f7198514117..4a359e12fca0b11782b124c22b94546a86498470 100644
+--- a/src/gpu/graphite/Device.cpp
++++ b/src/gpu/graphite/Device.cpp
+@@ -554,32 +554,43 @@ void Device::setImmutable() {
+         // both cases this is restricted to the Recorder's thread. This is in contrast to ~Device(),
+         // which might be called from another thread if it was linked to an Image used in multiple
+         // recorders.
+-        this->flushPendingWork(/*drawContext=*/nullptr);
++        sk_sp<Task> finalTask = this->flushPendingWork(/*drawContext=*/nullptr);
+         fRecorder->deregisterDevice(this);
+         // Abandoning the recorder ensures that there are no further operations that can be recorded
+         // and is relied on by Image::notifyInUse() to detect when it can unlink from a Device.
+         this->abandonRecorder();
++        if (this->isScratchDevice()) {
++            // Only track `fLastTask` once the scratch Device is finalized (immutable). Intermediate
++            // flushes while the device is still open (e.g. snapSpecial() for a nested backdrop
++            // filter layer or atlas flushes) must leave `fLastTask` null so notifyInUse() does not
++            // count pending reads before the device's lifetime inside the Recording is closed.
++            // TODO(b/323887221): Once shared atlas resources are less brittle, scratch devices
++            // won't flush to the recorder at all and will only store the snapped task here.
++            fLastTask = std::move(finalTask);
++        }
+     }
+ }
+ 
+ bool Device::notifyInUse(Recorder* recorder, DrawContext* drawContext) {
+     if (this->isScratchDevice()) {
+-        if (!drawContext && fRecorder == recorder) {
+-            // Flush any pending work to the root task list before the subsequent copy task
+-            this->flushPendingWork(/*drawContext=*/nullptr);
+-        }
+-        if (fLastTask) {
+-            if (drawContext) {
+-                // Defer the pending read count and DrawTask dependency until drawContext records
+-                // the draw so mid-draw flushes or aborted draws cannot orphan the read count
+-                drawContext->stageScratchReadDependency(fDC->target().refProxy(), fLastTask);
+-            } else {
+-                // fLastTask is already on the root task list from flushPendingWork(nullptr).
+-                // Root copy tasks do not participate in ScratchResourceManager scope tracking, so
+-                // disallow scratch instantiation to keep the target alive until the copy executes
+-                SkASSERT(!fRecorder || fRecorder == recorder);
+-                recorder->priv().disallowScratch(fDC->target().proxy());
++        if (!drawContext) {
++            // If there's no `drawContext` this notify represents a copy on the root task list
++            // (e.g. Image::copyImage()). Flush any pending work before the copy task, and disallow
++            // scratch instantiation since root copy tasks do not participate in
++            // ScratchResourceManager scope tracking.
++            SkASSERT(this->isImmutable() || fRecorder == recorder);
++            if (fRecorder == recorder) {
++                this->flushPendingWork(/*drawContext=*/nullptr);
+             }
++            recorder->priv().disallowScratch(fDC->target().proxy());
++        } else if (fLastTask) {
++            // `fLastTask` is only populated inside setImmutable(), so a still-open/mutable scratch
++            // device (such as an outer saveLayer read by a nested backdrop-filter layer) will never
++            // increment pending read counts here and be misclassified as Shareable::kScratch.
++            SkASSERT(this->isImmutable());
++            // Defer the pending read count and DrawTask dependency until drawContext records
++            // the draw so mid-draw flushes or aborted draws cannot orphan the read count
++            drawContext->stageScratchReadDependency(fDC->target().refProxy(), fLastTask);
+         } else {
+             // If there's no draw task yet, there are two possible scenarios:
+             //
+@@ -595,7 +606,7 @@ bool Device::notifyInUse(Recorder* recorder, DrawContext* drawContext) {
+             //    pending work but also no lastTask. The correct action is again to do nothing. In
+             //    this case, it is also possible that the device was not registered with the
+             //    recorder.
+-            SkASSERT(!fRecorder || fRecorder == recorder);
++            SkASSERT(this->isImmutable() || fRecorder == recorder);
+         }
+ 
+         // Scratch devices are often already marked immutable, but they are also the way in which
+@@ -680,11 +691,6 @@ sk_sp<Image> Device::makeImageCopy(const SkIRect& subset,
+     // Although we have our own DrawContext here, we pass a nullptr to both flushPendingWork and
+     // Image::Copy so that tasks end up on the root task list.
+     this->flushPendingWork(/*drawContext=*/nullptr);
+-    if (this->isScratchDevice()) {
+-        // Root copy tasks do not participate in ScratchResourceManager scope tracking, so prevent
+-        // an earlier tracked read from returning this target before the copy executes
+-        fRecorder->priv().disallowScratch(fDC->target().proxy());
+-    }
+ 
+     std::string label = fDC->target().proxy()->label();
+     if (label.empty()) {
+@@ -693,15 +699,21 @@ sk_sp<Image> Device::makeImageCopy(const SkIRect& subset,
+         label += "_DeviceCopy";
+     }
+ 
+-    return Image::Copy(fRecorder,
+-                       /*drawContext=*/nullptr,
+-                       fDC->target(),
+-                       this->imageInfo().colorInfo(),
+-                       subset,
+-                       budgeted,
+-                       mipmapped,
+-                       backingFit,
+-                       label);
++    sk_sp<Image> copy = Image::Copy(fRecorder,
++                                    /*drawContext=*/nullptr,
++                                    fDC->target(),
++                                    this->imageInfo().colorInfo(),
++                                    subset,
++                                    budgeted,
++                                    mipmapped,
++                                    backingFit,
++                                    label);
++    if (copy && this->isScratchDevice()) {
++        // Root copy tasks do not participate in ScratchResourceManager scope tracking, so prevent
++        // any tracked read from instantiating and returning this target before the copy executes.
++        fRecorder->priv().disallowScratch(fDC->target().proxy());
++    }
++    return copy;
+ }
+ 
+ bool Device::onReadPixels(const SkPixmap& pm, int srcX, int srcY) {
+@@ -2267,14 +2279,13 @@ sk_sp<Task> Device::lastDrawTask() const {
+     return fLastTask;
+ }
+ 
+-void Device::clearLastTask() { fLastTask = nullptr; }
+-
+-void Device::flushPendingWork(DrawContext* drawContext) {
++sk_sp<Task> Device::flushPendingWork(DrawContext* drawContext) {
+     TRACE_EVENT0("skia.gpu", TRACE_FUNC);
+ 
+     // If this is a scratch device being flushed, it should only be flushing into the expected
+     // next recording from when the Device was first created.
+     SkASSERT(fRecorder);
++    SkASSERT(!fLastTask);
+     SkASSERT(fScopedRecordingID == 0 || fScopedRecordingID == fRecorder->priv().nextRecordingID());
+ 
+     // Ideally we would just check if `drawTask` was non-null and then call flushTrackedDevices()
+@@ -2298,38 +2309,13 @@ void Device::flushPendingWork(DrawContext* drawContext) {
+     this->internalFlush();
+     sk_sp<Task> drawTask = fDC->snapDrawTask();
+     if (drawContext) {
+-        drawContext->recordDependency(std::move(drawTask));
+-    } else {
+-        if (this->isScratchDevice()) {
+-            // TODO(b/323887221): Once shared atlas resources are less brittle, scratch devices
+-            // won't flush to the recorder at all and will only store the snapped task here.
+-
+-            // Preserve fLastTask when drawTask is null so an empty flush (e.g. setImmutable()
+-            // after an earlier dependency flush) does not drop dependency tracking for prior draws
+-            if (drawTask) {
+-                fLastTask = drawTask;
+-                fRecorder->priv().recordScratchWrite(fDC->target().proxy());
+-            }
+-        } else {
+-            // Non-scratch devices do not need to point back to the last snapped task since they are
+-            // always added to the root task list.
+-            // TODO: It is currently possible for scratch devices to be flushed and instantiated
+-            // before their work is finished, meaning they will produce additional tasks to be
+-            // included in a follow-up Recording:
+-            // https://chat.google.com/room/AAAA2HlH94I/YU0XdFqX2Uw. However, in this case they no
+-            // longer appear scratch because the first Recording instantiated the targets. When
+-            // scratch devices are not actually registered with the Recorder and are only included
+-            // when they are drawn (e.g. restored), we should be able to assert that `fLastTask` is
+-            // null.
+-            fLastTask = nullptr;
+-        }
+-
+-        if (drawTask) {
+-            fRecorder->priv().add(std::move(drawTask));
+-        }
++        drawContext->recordDependency(drawTask);
++    } else if (drawTask) {
++        fRecorder->priv().add(drawTask);
+     }
+ 
+     SkDEBUGCODE(fIsFlushing = false;)
++    return drawTask;
+ }
+ 
+ void Device::internalFlush() {
+diff --git a/src/gpu/graphite/Device.h b/src/gpu/graphite/Device.h
+index 4a676f2f1b9c0625e064b6967c1587603c940185..2f2a8aa480024f78d5f90d93ee594f4e908accdf 100644
+--- a/src/gpu/graphite/Device.h
++++ b/src/gpu/graphite/Device.h
+@@ -119,19 +119,15 @@ public:
+     void abandonRecorder() { fRecorder = nullptr; }
+ 
+     // Ensures clip elements are drawn that will clip previous draw calls, snaps all pending work
+-    // from the DrawContext as a RenderPassTask and records it in the Device's recorder.
+-    //
+-    // The behavior of this function depends on whether a drawContext is provided:
+-    // - If a drawContext is provided, then any flushed tasks will be added to that drawContext's
+-    //   task list. Note, no lastTask will be recorded in this case.
+-    // - Else, flushed tasks are added to the root task list, and if this device is a scratch
+-    //   device, the last task will be recorded.
+-    void flushPendingWork(DrawContext*);
++    // from the DrawContext as a DrawTask, and adds it to `drawContext` (if non-null) or to the
++    // Recorder's root task list. Returns the snapped DrawTask (may be null).
++    sk_sp<Task> flushPendingWork(DrawContext*);
+ 
+     const Transform& localToDeviceTransform();
+ 
+     // Flushes any pending work to the recorder and then deregisters and abandons the recorder.
+     void setImmutable() override;
++    bool isImmutable() const { return !fRecorder; }
+ 
+     SkStrikeDeviceInfo strikeDeviceInfo() const override;
+ 
+@@ -162,8 +158,6 @@ public:
+ 
+     // Only used for scratch devices.
+     sk_sp<Task> lastDrawTask() const;
+-    // Clears the cached last DrawTask after Recorder::snap() finalizes the Recording's task graph
+-    void clearLastTask();
+ 
+     // Called by an Image wrapping this Device to mark that the pending contents of this Device
+     // will be read by `recorder`, and specifically by `drawContext` (if non-null). Flushes any
+@@ -360,8 +354,9 @@ private:
+ 
+     Recorder* fRecorder;
+     sk_sp<DrawContext> fDC;
+-    // Scratch devices hold on to their last snapped DrawTask so that they can be directly
+-    // referenced when the device image is drawn into some other surface.
++    // Immutable scratch devices hold on to their final snapped DrawTask (set in setImmutable()) so
++    // that it can be directly referenced when the device image is drawn into some other surface.
++    // Always null while the device is still mutable (`!this->isImmutable()`).
+     // NOTE: For now, this task is still added to the root task list when the Device is flushed, but
+     // in the long-term, these scratch draw tasks will only be executed if they are referenced by
+     // some other task chain that makes it to the root list.
+diff --git a/src/gpu/graphite/Recorder.cpp b/src/gpu/graphite/Recorder.cpp
+index f1e5f4eae8adf72b742925e2f84a5e5218633f81..3706cadf52166e1996b643ed1ea1df20648878d6 100644
+--- a/src/gpu/graphite/Recorder.cpp
++++ b/src/gpu/graphite/Recorder.cpp
+@@ -210,18 +210,19 @@ std::unique_ptr<Recording> Recorder::snap() {
+     // Collect all pending tasks on the deferred recording canvas and any other tracked device.
+     this->priv().flushTrackedDevices(SK_DUMP_TASKS_CODE("Recorder::Snap"));
+ 
+-    // Any scratch Device still registered after flushTrackedDevices() remains open (e.g. an
+-    // unrestored saveLayer) and may be read or written in a later Recording, so its target cannot
+-    // use a reusable scratch texture
+-    for (const sk_sp<Device>& device : fTrackedDevices) {
+-        if (device->isScratchDevice()) {
+-            fProxyReadCounts->disallowScratch(device->target().proxy());
+-        }
+-    }
+-
+     // The scratch resources only need to be tracked until prepareResources() is finished, so
+     // Recorder doesn't hold a persistent manager and it can be deleted when snap() returns.
+     ScratchResourceManager scratchManager{fResourceProvider, std::move(fProxyReadCounts)};
++#if defined(SK_DEBUG)
++    // Any scratch Device still tracked after flushTrackedDevices() has not been finalized via
++    // setImmutable(). Pending reads must only be counted once a device is immutable, so no
++    // surviving scratch Device may have pending reads here; otherwise RenderPassTask would
++    // instantiate its target as Shareable::kScratch instead of Shareable::kNo.
++    for (const auto& device : fTrackedDevices) {
++        SkASSERT(!device || !device->isScratchDevice() ||
++                 scratchManager.pendingReadCount(device->target().proxy()) == 0);
++    }
++#endif
+     std::unique_ptr<Recording> recording(new Recording(fNextRecordingID++,
+                                                        fRequireOrderedRecordings ? fUniqueID
+                                                                                  : SK_InvalidGenID,
+@@ -271,11 +272,6 @@ std::unique_ptr<Recording> Recorder::snap() {
+     fRuntimeEffectDict = sk_make_sp<RuntimeEffectDictionary>();
+     fProxyReadCounts = std::make_unique<ProxyReadCountMap>();
+     fStorageBufferManager = sk_make_sp<StorageBufferManager>();
+-    for (const auto& device : fTrackedDevices) {
+-        if (device) {
+-            device->clearLastTask();
+-        }
+-    }
+     if (!fRequireOrderedRecordings) {
+         fAtlasProvider->invalidateAtlases();
+     }
+@@ -611,11 +607,6 @@ void RecorderPriv::addPendingRead(const TextureProxy* proxy) {
+     fRecorder->fProxyReadCounts->increment(proxy);
+ }
+ 
+-void RecorderPriv::recordScratchWrite(const TextureProxy* proxy) {
+-    ASSERT_SINGLE_OWNER_PRIV
+-    fRecorder->fProxyReadCounts->recordWrite(proxy);
+-}
+-
+ void RecorderPriv::disallowScratch(const TextureProxy* proxy) {
+     ASSERT_SINGLE_OWNER_PRIV
+     fRecorder->fProxyReadCounts->disallowScratch(proxy);
+diff --git a/src/gpu/graphite/RecorderPriv.h b/src/gpu/graphite/RecorderPriv.h
+index b74db0f74f3f55adc45acdd9716492ec9796b7d2..8f921b8faf3a4c35146a75473f6491cf67a74361 100644
+--- a/src/gpu/graphite/RecorderPriv.h
++++ b/src/gpu/graphite/RecorderPriv.h
+@@ -97,10 +97,8 @@ public:
+     }
+     ProxyCache* proxyCache() { return this->resourceProvider()->proxyCache(); }
+ 
+-    // Temporary access for DrawContext, DrawTask, and Device to track scratch proxy reads/writes
++    // Temporary access for DrawContext, DrawTask, and Device to track scratch proxy reads
+     void addPendingRead(const TextureProxy*);
+-    // Records that a scratch proxy has a newly snapped DrawTask write in the current Recording
+-    void recordScratchWrite(const TextureProxy*);
+     // Prevents proxy from instantiating as a reusable scratch texture in the current Recording
+     void disallowScratch(const TextureProxy*);
+ 
+diff --git a/src/gpu/graphite/ScratchResourceManager.h b/src/gpu/graphite/ScratchResourceManager.h
+index f05ff4d2008fd7351a6fcbc8216fa5b50a2f1642..21967d694b2cbb5af382d66ae06645bfb53d331d 100644
+--- a/src/gpu/graphite/ScratchResourceManager.h
++++ b/src/gpu/graphite/ScratchResourceManager.h
+@@ -32,9 +32,7 @@ public:
+     ProxyReadCountMap() = default;
+ 
+     void increment(const TextureProxy* proxy) {
+-        Entry& entry = fCounts[proxy];
+-        entry.fReadCount++;
+-        entry.fHasUnreadWrite = false;
++        fCounts[proxy].fReadCount++;
+     }
+ 
+     bool decrement(const TextureProxy* proxy) {
+@@ -50,40 +48,28 @@ public:
+         return entry ? entry->fReadCount : 0;
+     }
+ 
+-    // Marks proxy as having a snapped DrawTask write with no subsequent tracked read yet
+-    void recordWrite(const TextureProxy* proxy) { fCounts[proxy].fHasUnreadWrite = true; }
+-
+-    // Marks an already-tracked proxy ineligible for scratch instantiation when its contents must
+-    // outlive intra-Recording tracked reads (open Device across snap() or untracked root copy)
++    // Marks proxy ineligible for scratch instantiation when read outside tracked DrawTasks (e.g. a
++    // copy task on the root task list). Inserts an entry so copies recorded before later tracked
++    // reads still force Shareable::kNo; callers pass proxies anchored until snap() by a root task.
+     void disallowScratch(const TextureProxy* proxy) {
+-        // Only update existing entries: increment() and recordWrite() only insert proxies whose
+-        // lifetime is anchored until snap() by a DrawTask in fRootTaskList, avoiding dangling keys
+-        // when unused unique() scratch Devices are cleaned up mid-Recording
+-        if (Entry* entry = fCounts.find(proxy)) {
+-            entry->fDisallowed = true;
+-        }
++        fCounts[proxy].fDisallowed = true;
+     }
+ 
+-    // Returns true iff proxy has pending tracked reads, no trailing unread write, and has not
+-    // been disallowed from scratch reuse
++    // Returns true iff proxy has pending tracked reads and has not been disallowed from scratch
++    // reuse.
+     bool canInstantiateAsScratch(const TextureProxy* proxy) const {
+         const Entry* entry = fCounts.find(proxy);
+-        return entry && entry->fReadCount > 0 && !entry->fHasUnreadWrite && !entry->fDisallowed;
++        return entry && entry->fReadCount > 0 && !entry->fDisallowed;
+     }
+ 
+     SkDEBUGCODE(bool hasPendingReads() const;)
+ 
+ private:
+-    // A scratch texture may be reused once its read count drops to zero only if every use in this
+-    // Recording is a tracked read and the last one releases it; each field records how that fails
+     struct Entry {
+         // Tracked reads not yet completed; DrawTask::onUseCompleted returns the texture at zero
+         int fReadCount = 0;
+-        // A flushed write has no tracked read after it; releasing at zero would let that write land
+-        // in a texture already handed to another layer. Cleared by the next increment()
+-        bool fHasUnreadWrite = false;
+-        // Used outside tracked reads (Device still open at snap() or copied on the root task list),
+-        // so fReadCount does not bound its lifetime. Never cleared within a Recording
++        // Used outside tracked reads (e.g. copied on the root task list), so fReadCount does not
++        // bound its lifetime. Never cleared within a Recording.
+         bool fDisallowed = false;
+     };
+ 
+@@ -201,8 +187,8 @@ public:
+         return fProxyReadCounts->get(proxy);
+     }
+ 
+-    // Returns true if proxy has pending reads in this Recording, has no trailing unread writes,
+-    // and does not outlive this Recording on a tracked Device or untracked copy
++    // Returns true if proxy has pending tracked reads in this Recording and has not been
++    // disallowed from scratch reuse (e.g. by an untracked copy on the root task list).
+     bool canInstantiateAsScratch(const TextureProxy* proxy) const {
+         return fProxyReadCounts->canInstantiateAsScratch(proxy);
+     }
+diff --git a/src/gpu/graphite/Surface_Graphite.cpp b/src/gpu/graphite/Surface_Graphite.cpp
+index 0e7f1b8d5af76dccb4b3681be57508a2d030d787..204507f07e78e572a34240e98365d7abc2594124 100644
+--- a/src/gpu/graphite/Surface_Graphite.cpp
++++ b/src/gpu/graphite/Surface_Graphite.cpp
+@@ -25,6 +25,7 @@
+ #include "src/gpu/graphite/Texture.h"
+ #include "src/gpu/graphite/TextureFormat.h"
+ #include "src/gpu/graphite/TextureInfoPriv.h"
++#include "src/gpu/graphite/task/Task.h"
+ 
+ namespace skgpu::graphite {
+ 
+@@ -134,9 +135,8 @@ sk_sp<const SkCapabilities> Surface::onCapabilities() {
+     return fDevice->recorder()->priv().caps()->capabilities();
+ }
+ 
+-// Note, devices flushed with this method add their tasks to the provided drawContext's task list,
+-// but no last task is tracked. If no drawContext is provided, the task is added to the root task
+-// list and if the device is a scratch device, the last task is recorded.
++// Flushes pending work to the provided drawContext's task list, or to the Recorder's root task
++// list if drawContext is null. Does not record Device::fLastTask (only setImmutable() does).
+ void Surface::flushToDrawContext(DrawContext* drawContext) {
+     this->fDevice->flushPendingWork(drawContext);
+ }
+diff --git a/src/gpu/graphite/task/DrawTask.cpp b/src/gpu/graphite/task/DrawTask.cpp
+index 5141ae000938123db1f990b7e27fa2bf8e6938fb..d4aab37b1e603f17a89ab934db63477464a66110 100644
+--- a/src/gpu/graphite/task/DrawTask.cpp
++++ b/src/gpu/graphite/task/DrawTask.cpp
+@@ -59,8 +59,8 @@ void DrawTask::onUseCompleted(ScratchResourceManager* scratchManager) {
+     SkASSERT(!fTarget->isLazy() && fTarget->isInstantiated());
+     SkASSERT(scratchManager->pendingReadCount(fTarget.get()) > 0);
+     if (scratchManager->removePendingRead(fTarget.get())) {
+-        // Targets disallowed from scratch reuse (e.g. open across snap() or copied on the root
+-        // task list) still decrement tracked reads here, but use non-scratch textures
++        // Targets disallowed from scratch reuse (e.g. copied on the root task list) still
++        // decrement tracked reads here, but use non-scratch textures.
+         if (fTarget->texture()->shareable() == Shareable::kScratch) {
+             scratchManager->returnTexture(fTarget->refTexture());
+         }
+diff --git a/src/gpu/graphite/task/RenderPassTask.cpp b/src/gpu/graphite/task/RenderPassTask.cpp
+index 53fbe3997a606f96809d91249e74bfb9bcb6447e..39bc6376615868385c9cffaeb5fd51645a2cf386 100644
+--- a/src/gpu/graphite/task/RenderPassTask.cpp
++++ b/src/gpu/graphite/task/RenderPassTask.cpp
+@@ -133,9 +133,10 @@ Task::Status RenderPassTask::prepareResources(ResourceProvider* resourceProvider
+ 
+     bool instantiated;
+     if (!scratchManager->canInstantiateAsScratch(fTarget.get())) {
+-        // Targets with no pending reads, a trailing unread write, or a Device/copy lifetime
+-        // exceeding intra-Recording tracked reads are not bounded by DrawTask::onUseCompleted in
+-        // this Recording and need a regular non-shareable resource
++        // Targets with no pending reads (e.g. an open scratch Device caught by
++        // flushTrackedDevices() before restore()) or disallowed from scratch reuse (e.g. read by
++        // an untracked copy on the root task list) are not bounded by DrawTask::onUseCompleted in
++        // this Recording and need a regular non-shareable resource.
+         instantiated = TextureProxy::InstantiateIfNotLazy(resourceProvider, fTarget.get());
+     } else {
+         instantiated = TextureProxy::InstantiateIfNotLazy(scratchManager, fTarget.get());

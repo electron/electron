@@ -1,0 +1,227 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Darius Mercadier <dmercadier@chromium.org>
+Date: Fri, 27 Nov 2026 15:03:55 +0100
+Subject: [M150] [compiler] Turn dead speculative Div/Mod into DeadValue
+
+Original change's description:
+> [compiler] Turn dead speculative Div/Mod into DeadValue
+>
+> When a speculative SignedSmall division or modulus gets Type::None()
+> during Retype (e.g. an input failing its SignedSmall check), downstream
+> pure uses become DeadValue(node). Its truncated Int32Div/Int32Mod
+> lowering called DeferReplacement directly, severing DeadValue's
+> dependency on the deopting check and letting Scheduler sink it past
+> DeadValue branches.
+>
+> Extract ReplaceWithValueNode from ReplaceWithPureNode for replacements
+> without effect or control outputs, use it in those two SignedSmall
+> Div/Mod lowerings (also returning zero directly in Int32Div when rhs
+> matches 0 through a TypeGuard), and verify DeadValue inputs in
+> SimplifiedLoweringVerifier.
+>
+> TAG=agy
+> CONV=e1390dcd-01e7-45fe-a6f7-ca0e6b2ea108
+>
+> Fixed: 588793692
+> Change-Id: I579d04a486831d551128c27c1c34e1b4689cf95c
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8832610
+> Auto-Submit: Darius Mercadier <dmercadier@chromium.org>
+> Commit-Queue: Leszek Swirski <leszeks@chromium.org>
+> Reviewed-by: Leszek Swirski <leszeks@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#113083}
+
+(cherry picked from commit 685f4b057f47fde1b0d687a330eb8cb328238351)
+
+Bug: 594976128,588793692
+Change-Id: I579d04a486831d551128c27c1c34e1b4689cf95c
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/v8/v8/+/8832610, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/v8/v8/+/8982896, upstream commit 6f3f45e9f5471b83c3f419980696dd8e436a4410). Applied without changes.
+
+diff --git a/src/compiler/simplified-lowering-verifier.cc b/src/compiler/simplified-lowering-verifier.cc
+index 78d589f3b729a03a98301b4a9772b39885d39740..9940d74bc98dafc0bda990c0fd9d3219ace9a32d 100644
+--- a/src/compiler/simplified-lowering-verifier.cc
++++ b/src/compiler/simplified-lowering-verifier.cc
+@@ -352,6 +352,13 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
+       break;
+     }
+     case IrOpcode::kDeadValue: {
++      for (int i = 0; i < node->op()->ValueInputCount(); ++i) {
++        Node* input = NodeProperties::GetValueInput(node, i);
++        CHECK(!IrOpcode::IsConstantOpcode(input->opcode()));
++        CHECK(!IrOpcode::IsMachineConstantOpcode(input->opcode()));
++        CHECK_NE(input->opcode(), IrOpcode::kPlug);
++        CHECK(InputType(node, i).IsNone());
++      }
+       CheckAndSet(node, Type::None(), Truncation::Any());
+       break;
+     }
+diff --git a/src/compiler/simplified-lowering.cc b/src/compiler/simplified-lowering.cc
+index 977f6fd629c1c7f075d840f10f266c73a555371e..b6f1eae76c7f3b871f5d5208616216388312c86f 100644
+--- a/src/compiler/simplified-lowering.cc
++++ b/src/compiler/simplified-lowering.cc
+@@ -960,23 +960,27 @@ class RepresentationSelector {
+   }
+ 
+   // This function is a generalization of ChangeToPureOp. It can be used to
+-  // replace a node that is part of the effect and control chain by a pure node.
+-  void ReplaceWithPureNode(Node* node, Node* pure_node) {
+-    DCHECK(pure_node->op()->HasProperty(Operator::kPure));
++  // replace a node that is part of the effect and control chain by a value-only
++  // node (one without effect or control outputs).
++  void ReplaceWithValueNode(Node* node, Node* replacement) {
++    DCHECK_EQ(0, replacement->op()->EffectOutputCount());
++    DCHECK_EQ(0, replacement->op()->ControlOutputCount());
+     if (node->op()->EffectInputCount() > 0) {
+       DCHECK_LT(0, node->op()->ControlInputCount());
+-      Node* control = NodeProperties::GetControlInput(node);
+-      Node* effect = NodeProperties::GetEffectInput(node);
+       if (TypeOf(node).IsNone()) {
+-        ChangeToDeadValue(node, effect, control);
++        ChangeToDeadValue(node, NodeProperties::GetEffectInput(node),
++                          NodeProperties::GetControlInput(node));
+         return;
+       }
+-      // Rewire the effect and control chains.
+-      ReplaceEffectControlUses(node, effect, control);
+     } else {
+       DCHECK_EQ(0, node->op()->ControlInputCount());
+     }
+-    DeferReplacement(node, pure_node);
++    DeferReplacement(node, replacement);
++  }
++
++  void ReplaceWithPureNode(Node* node, Node* pure_node) {
++    DCHECK(pure_node->op()->HasProperty(Operator::kPure));
++    ReplaceWithValueNode(node, pure_node);
+   }
+ 
+   void ChangeToPureOp(Node* node, const Operator* new_op) {
+@@ -2004,7 +2008,7 @@ class RepresentationSelector {
+           CheckedUseInfoAsWord32FromHint(hint, kIdentifyZeros);
+       if (truncation.IsUsedAsWord32() && !truncation.check_safe_integer()) {
+         VisitBinop<T>(node, lhs_use, rhs_use, MachineRepresentation::kWord32);
+-        if (lower<T>()) DeferReplacement(node, lowering->Int32Mod(node));
++        if (lower<T>()) ReplaceWithValueNode(node, lowering->Int32Mod(node));
+       } else if (BothInputsAre(node, Type::Unsigned32OrMinusZeroOrNaN())) {
+         Type const restriction =
+             truncation.IdentifiesZeroAndMinusZero() &&
+@@ -3119,7 +3123,9 @@ class RepresentationSelector {
+           if (truncation.IsUsedAsWord32() && !truncation.check_safe_integer()) {
+             VisitBinop<T>(node, CheckedUseInfoAsWord32FromHint(hint),
+                           MachineRepresentation::kWord32);
+-            if (lower<T>()) DeferReplacement(node, lowering->Int32Div(node));
++            if (lower<T>()) {
++              ReplaceWithValueNode(node, lowering->Int32Div(node));
++            }
+             return;
+           } else if (hint != NumberOperationHint::kSignedSmallInputs) {
+             VisitBinop<T>(node, CheckedUseInfoAsWord32FromHint(hint),
+@@ -5725,7 +5731,7 @@ Node* SimplifiedLowering::Int32Div(Node* const node) {
+   if (m.right().Is(-1)) {
+     return graph()->NewNode(machine()->Int32Sub(), zero, lhs);
+   } else if (m.right().Is(0)) {
+-    return rhs;
++    return zero;
+   } else if (machine()->Int32DivIsSafe() || m.right().HasResolvedValue()) {
+     return graph()->NewNode(machine()->Int32Div(), lhs, rhs, graph()->start());
+   }
+diff --git a/test/mjsunit/compiler/regress-588793692.js b/test/mjsunit/compiler/regress-588793692.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..70e49c2e7a16838fc01e76fc3b5ee56d5efeb4a2
+--- /dev/null
++++ b/test/mjsunit/compiler/regress-588793692.js
+@@ -0,0 +1,94 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax --verify-simplified-lowering
++
++(function TestTruncatedDiv() {
++  function inner(c, y, a, b) {
++    const v = (c ? 1 : 0) ? 's' : 2;
++    const z = c ? 0 : 1;
++    if (y + 1 === 0) return 0;
++    const d = (v / z) | 0;
++    let res = true;
++    if (a) {
++      const safe = Number.isSafeInteger(d);
++      res = b ? safe : !safe;
++    }
++    return res ? 1 : 0;
++  }
++
++  function foo(y, a, b) {
++    return inner(true, y, a, b);
++  }
++
++  %PrepareFunctionForOptimization(inner);
++  %PrepareFunctionForOptimization(foo);
++  inner(false, 1, true, true);
++  inner(false, 1, true, false);
++  inner(false, -1, false, false);
++  foo(-1, false, false);
++  %OptimizeFunctionOnNextCall(foo);
++  assertEquals(0, foo(-1, false, false));
++  assertEquals(1, foo(1, true, true));
++  assertEquals(0, foo(1, true, false));
++})();
++
++(function TestTruncatedMod() {
++  function inner(c, y, a, b) {
++    const v = (c ? 1 : 0) ? 's' : 2;
++    const z = c ? 0 : 1;
++    if (y + 1 === 0) return 0;
++    const d = (v % z) | 0;
++    let res = true;
++    if (a) {
++      const safe = Number.isSafeInteger(d);
++      res = b ? safe : !safe;
++    }
++    return res ? 1 : 0;
++  }
++
++  function foo(y, a, b) {
++    return inner(true, y, a, b);
++  }
++
++  %PrepareFunctionForOptimization(inner);
++  %PrepareFunctionForOptimization(foo);
++  inner(false, 1, true, true);
++  inner(false, 1, true, false);
++  inner(false, -1, false, false);
++  foo(-1, false, false);
++  %OptimizeFunctionOnNextCall(foo);
++  assertEquals(0, foo(-1, false, false));
++  assertEquals(1, foo(1, true, true));
++  assertEquals(0, foo(1, true, false));
++})();
++
++(function TestTruncatedModByOne() {
++  function inner(c, y, a, b) {
++    const v = (c ? 1 : 0) ? 's' : 2;
++    if (y + 1 === 0) return 0;
++    const d = (v % 1) | 0;
++    let res = true;
++    if (a) {
++      const safe = Number.isSafeInteger(d);
++      res = b ? safe : !safe;
++    }
++    return res ? 1 : 0;
++  }
++
++  function foo(y, a, b) {
++    return inner(true, y, a, b);
++  }
++
++  %PrepareFunctionForOptimization(inner);
++  %PrepareFunctionForOptimization(foo);
++  inner(false, 1, true, true);
++  inner(false, 1, true, false);
++  inner(false, -1, false, false);
++  foo(-1, false, false);
++  %OptimizeFunctionOnNextCall(foo);
++  assertEquals(0, foo(-1, false, false));
++  assertEquals(1, foo(1, true, true));
++  assertEquals(0, foo(1, true, false));
++})();

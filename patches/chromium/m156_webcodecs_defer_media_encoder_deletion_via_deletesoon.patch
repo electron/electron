@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugene Zemtsov <ezemtsov@google.com>
+Date: Thu, 3 Dec 2026 16:54:09 -0800
+Subject: [M156] webcodecs: Defer media_encoder_ deletion via DeleteSoon
+
+Original change's description:
+> webcodecs: Defer media_encoder_ deletion via DeleteSoon
+>
+> Defer media_encoder_ deletion via DeleteSoon in ~EncoderBase (which can
+> run during GC sweeping inside a callback) and
+> VideoEncoder::ContinueConfigureWithGpuFactories so media_encoder_ is
+> never destroyed synchronously from its own callbacks.
+>
+> Bug: 590253993
+> Change-Id: I7da7f005fbbbf9e43aa642a68e01b7b89ca04d90
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8865586
+> Reviewed-by: Dale Curtis <dalecurtis@chromium.org>
+> Commit-Queue: Eugene Zemtsov <eugene@chromium.org>
+> Reviewed-by: Eugene Zemtsov <eugene@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1759736}
+
+(cherry picked from commit 67c793e5ce684778eac53100bf0b604971ec2b12)
+
+Bug: 592896943,590253993
+Change-Id: I7da7f005fbbbf9e43aa642a68e01b7b89ca04d90
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896678
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2563}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8865586 (picked from the M156 merge https://chromium-review.googlesource.com/c/chromium/src/+/8896678). The ~EncoderBase() hunk in encoder_base.cc was hand-applied because the neighbouring base::UmaHistogramSparse() call on this branch still uses String::Format(...) wrapped in UNSAFE_TODO instead of StrCat(); the new DeleteSoon block was inserted unchanged above the branch's existing histogram call. The video_encoder.cc hunk (ContinueConfigureWithGpuFactories) applied cleanly. The video_encoder_test.cc changes were dropped (test-only; branch version kept).
+
+diff --git a/third_party/blink/renderer/modules/webcodecs/encoder_base.cc b/third_party/blink/renderer/modules/webcodecs/encoder_base.cc
+index 33af59e5c5ca2f07a0885ffb3212dc7129c12c9c..58ad9cffd9b4487c1f4f3faad6febc6df1b751f6 100644
+--- a/third_party/blink/renderer/modules/webcodecs/encoder_base.cc
++++ b/third_party/blink/renderer/modules/webcodecs/encoder_base.cc
+@@ -87,6 +87,12 @@ EncoderBase<Traits>::EncoderBase(ScriptState* script_state,
+ template <typename Traits>
+ EncoderBase<Traits>::~EncoderBase() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (media_encoder_) {
++    // Defer deletion of `media_encoder_` just like ResetInternal(). GC sweeping
++    // can run `~EncoderBase()` synchronously inside a callback invoked by
++    // `media_encoder_`.
++    callback_runner_->DeleteSoon(FROM_HERE, std::move(media_encoder_));
++  }
+   base::UmaHistogramSparse(UNSAFE_TODO(
+       String::Format("Blink.WebCodecs.%s.FinalStatus", Traits::GetName())
+           .Ascii(),
+diff --git a/third_party/blink/renderer/modules/webcodecs/video_encoder.cc b/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
+index 0250799383800035eb74e6907d2607fabdfcace7..0bfe480782c1f32d44167522e9244cf86f8df073 100644
+--- a/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
++++ b/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
+@@ -793,7 +793,9 @@ void VideoEncoder::ContinueConfigureWithGpuFactories(
+   DCHECK(active_config_);
+   DCHECK_EQ(request->type, Request::Type::kConfigure);
+   bool is_platform_encoder = false;
+-  media_encoder_.reset();
++  if (media_encoder_) {
++    callback_runner_->DeleteSoon(FROM_HERE, std::move(media_encoder_));
++  }
+   auto encoder_or_error = CreateMediaVideoEncoder(
+       *active_config_, gpu_factories, is_platform_encoder);
+   if (!encoder_or_error.has_value()) {

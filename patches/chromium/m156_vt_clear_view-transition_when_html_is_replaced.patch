@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Free Debreuil <freedebreuil@google.com>
+Date: Mon, 7 Dec 2026 07:14:31 -0800
+Subject: [M156] [vt] Clear ::view-transition when <html> is replaced
+ mid-transition
+
+Branch conflict notes (M156):
+- Replace element != element_ with element != scope_element (using
+  OriginatingElement()) in HasContainmentBoundary(). On main and M160
+  this was already updated in crrev.com/c/8814747 (8109a3623bbd), a
+  large experimental shadowRoots feature not suitable for backport.
+- Keep the OriginatingElement() name to minimize branch diff and keep
+  all functional changes identical to crrev.com/c/8889498 (including
+  narrowing the null check in InvalidateStyleAndCompositing()).
+- Resolved end-of-file test placement conflict in
+  view_transition_test.cc.
+
+Original change's description:
+> [vt] Clear ::view-transition when <html> is replaced mid-transition
+>
+> The <html> element of a Document can change during a view transition.
+> ViewTransitionStyleTracker saved the initial <html> in element_, so
+> replacing <html> left ::view-transition attached to the new root after
+> the transition ended.
+>
+> Leave element_ null when constructed with the document element so
+> Scope() (renamed from OriginatingElement() to match
+> ViewTransition::Scope()) falls back to document_->documentElement().
+> Narrow the null check in InvalidateStyleAndCompositing() to only guard
+> SetNeedsStyleRecalc(), so the rest of the invalidation still runs if
+> <html> is removed.
+>
+> Bug: 591927059
+> Change-Id: I41e7331135d39effbb258aef9a800c194c041657
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8889498
+> Commit-Queue: Free Debreuil <freedebreuil@google.com>
+> Reviewed-by: Vladimir Levin <vmpstr@chromium.org>
+> Auto-Submit: Free Debreuil <freedebreuil@google.com>
+> Cr-Commit-Position: refs/heads/main@{#1762718}
+
+(cherry picked from commit c3b89124d990a9d979776c692c3e5032f49b587a)
+
+Bug: 591927059
+Fixed: 593677947
+Change-Id: I41e7331135d39effbb258aef9a800c194c041657
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8911163
+Commit-Queue: Vladimir Levin <vmpstr@chromium.org>
+Auto-Submit: Free Debreuil <freedebreuil@google.com>
+Reviewed-by: Vladimir Levin <vmpstr@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2617}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8889498, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8911163, upstream commit cad7c791ce937376be746358158141181b717816). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc b/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc
+index e2097be418aae8804b5c4aff506d3f4c634be60e..13af8c460ca2d6154d0594375c303dc303e3f034 100644
+--- a/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc
++++ b/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc
+@@ -436,7 +436,7 @@ ViewTransitionStyleTracker::ViewTransitionStyleTracker(
+     Element& element,
+     const blink::ViewTransitionToken& transition_token)
+     : document_(element.GetDocument()),
+-      element_(element),
++      element_(element.IsDocumentElement() ? nullptr : &element),
+       transition_token_(transition_token),
+       device_pixel_ratio_(DevicePixelRatioFromDocument(element.GetDocument())) {
+ }
+@@ -899,10 +899,11 @@ bool ViewTransitionStyleTracker::HasContainmentBoundary(
+   // There are several discrepancies between the element hierarchy and
+   // layout hierarchy that need to be taken into account to ensure that we
+   // properly scan the correct range.
++  const Element* scope_element = OriginatingElement();
+   Node* root_node = root_object.GetNode();
+   while (node != root_node) {
+     if (Element* element = DynamicTo<Element>(node)) {
+-      if (element != element_ &&
++      if (element != scope_element &&
+           element->GetComputedStyle()->ViewTransitionScope() ==
+               EViewTransitionScope::kAll) {
+         return true;
+@@ -2239,15 +2240,12 @@ void ViewTransitionStyleTracker::InvalidatePseudoStyle() {
+ }
+ 
+ void ViewTransitionStyleTracker::InvalidateStyleAndCompositing() {
+-  auto* originating_element = OriginatingElement();
+-  if (!originating_element) {
+-    return;
++  if (auto* originating_element = OriginatingElement()) {
++    originating_element->SetNeedsStyleRecalc(
++        kLocalStyleChange, StyleChangeReasonForTracing::Create(
++                               style_change_reason::kViewTransition));
+   }
+ 
+-  originating_element->SetNeedsStyleRecalc(
+-      kLocalStyleChange, StyleChangeReasonForTracing::Create(
+-                             style_change_reason::kViewTransition));
+-
+   InvalidatePseudoStyle();
+ 
+   // Invalidate layout view compositing properties.
+diff --git a/third_party/blink/renderer/core/view_transition/view_transition_test.cc b/third_party/blink/renderer/core/view_transition/view_transition_test.cc
+index 40b4506cc511ccd3ff7392afef778b664ac55961..2a291f22da7f53d7ebd03b87ccc0f5c92e9dfa1b 100644
+--- a/third_party/blink/renderer/core/view_transition/view_transition_test.cc
++++ b/third_party/blink/renderer/core/view_transition/view_transition_test.cc
+@@ -1943,4 +1943,47 @@ TEST_P(ViewTransitionTest, ScopeSnapshotLayerWithoutSvgFilter_FeatureDisabled) {
+       WebFeature::kViewTransitionPreventSvgFilterPaint));
+ }
+ 
++TEST_P(ViewTransitionTest, ReplaceDocumentElementAndSkipClearsPseudo) {
++  ScriptState* script_state = GetScriptState();
++  ScriptState::Scope scope(script_state);
++  auto* transition = ViewTransitionSupplement::startViewTransition(
++      script_state, GetDocument(), ASSERT_NO_EXCEPTION);
++  UpdateAllLifecyclePhasesAndFinishDirectives();
++  test::RunPendingTasks();
++  ASSERT_EQ(GetState(transition), State::kAnimating);
++
++  // Removing old <html> destroys its ::view-transition; style recalc creates a
++  // new one on the replacement <html> while the transition is still active.
++  Element* old_root = GetDocument().documentElement();
++  Element* new_root = GetDocument().CreateRawElement(html_names::kHTMLTag);
++  GetDocument().replaceChild(new_root, old_root, ASSERT_NO_EXCEPTION);
++  GetDocument().UpdateStyleAndLayoutTree();
++  EXPECT_FALSE(old_root->GetPseudoElement(kPseudoIdViewTransition));
++  ASSERT_TRUE(new_root->GetPseudoElement(kPseudoIdViewTransition));
++
++  // Skipping must invalidate the live <html>, not the detached original one.
++  transition->skipTransition();
++  GetDocument().UpdateStyleAndLayoutTree();
++  EXPECT_FALSE(new_root->GetPseudoElement(kPseudoIdViewTransition));
++}
++
++TEST_P(ViewTransitionTest, ReplaceDocumentElementAbortsAndClearsPseudo) {
++  ScriptState* script_state = GetScriptState();
++  ScriptState::Scope scope(script_state);
++  auto* transition = ViewTransitionSupplement::startViewTransition(
++      script_state, GetDocument(), ASSERT_NO_EXCEPTION);
++  UpdateAllLifecyclePhasesAndFinishDirectives();
++  test::RunPendingTasks();
++  ASSERT_EQ(GetState(transition), State::kAnimating);
++
++  // By default :root participates, so replacing <html> detaches it. The next
++  // full frame auto-aborts and clears ::view-transition from the new <html>.
++  Element* new_root = GetDocument().CreateRawElement(html_names::kHTMLTag);
++  GetDocument().replaceChild(new_root, GetDocument().documentElement(),
++                             ASSERT_NO_EXCEPTION);
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_EQ(GetState(transition), State::kAborted);
++  EXPECT_FALSE(new_root->GetPseudoElement(kPseudoIdViewTransition));
++}
++
+ }  // namespace blink

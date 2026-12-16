@@ -1,0 +1,221 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Noam Rosenthal <nrosenthal@chromium.org>
+Date: Thu, 3 Dec 2026 01:55:38 -0800
+Subject: [M156] [Blink] Avoid ParserSetAttributes after custom element
+ constructor
+
+Original change's description:
+> [Blink] Avoid ParserSetAttributes after custom element constructor
+>
+> In HTMLConstructionSite::InsertHTMLHtmlStartTagBeforeHTML and
+> HTMLConstructionSite::InsertScriptElement, customized built-in elements
+> (with an `is` attribute) were created via Document::CreateElement(),
+> which runs synchronous custom element constructors, and then immediately
+> passed to SetAttributes(), which calls Element::ParserSetAttributes().
+>
+> If the custom element constructor sets attributes, appends children, or
+> connects the element to a tree, ParserSetAttributes() violates its
+> newly-created-element invariants and overwrites element_data_ without
+> firing attribute change or slot assignment invalidations.
+>
+> Extract HTMLConstructionSite::CreateSynchronousCustomElement() and
+> parameterize SetAttributes() to set attributes one-by-one via
+> setAttribute() when a synchronous custom element constructor ran,
+> matching HTMLConstructionSite::CreateElement(). Also guard against
+> attachment_root_ becoming null if the constructor detaches the parser.
+>
+> Fixed: 590071829
+> Change-Id: I35d98355e8eb536b8d0a3cce1f3ace10c7da84e9
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8880203
+> Reviewed-by: Joey Arhar <jarhar@chromium.org>
+> Commit-Queue: Noam Rosenthal <nrosenthal@google.com>
+> Cr-Commit-Position: refs/heads/main@{#1758260}
+
+(cherry picked from commit e38d0b7aec8aa34ea8063ee6c433eddb7670546b)
+
+Bug: 592451762,590071829
+Change-Id: I35d98355e8eb536b8d0a3cce1f3ace10c7da84e9
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896459
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2544}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8880203, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8896459, upstream commit 96a6acb41504791e6ef4a28bcbf45bfe193d4bbe). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/html/parser/html_construction_site.cc b/third_party/blink/renderer/core/html/parser/html_construction_site.cc
+index 3e67a23962ed7baf41f40118814c8f10bafec064..aa9a78576ce6250b45554ab3e346849bd34bb435 100644
+--- a/third_party/blink/renderer/core/html/parser/html_construction_site.cc
++++ b/third_party/blink/renderer/core/html/parser/html_construction_site.cc
+@@ -97,7 +97,20 @@ void HTMLConstructionSite::SetAttributes(Element* element,
+   if (!is_scripting_content_allowed_) {
+     element->StripScriptingAttributes(token->Attributes());
+   }
+-  element->ParserSetAttributes(token->Attributes());
++  // If a synchronous custom element constructor already ran on `element`, it
++  // may have manipulated attributes, children, or tree connectivity, so
++  // ParserSetAttributes() is no longer safe. This only happens for customized
++  // built-in elements (is="...") in InsertHTMLHtmlStartTagBeforeHTML and
++  // InsertScriptElement, and can be removed if customized built-in elements are
++  // removed.
++  if (element->GetCustomElementState() == CustomElementState::kCustom ||
++      element->GetCustomElementState() == CustomElementState::kFailed) {
++    for (const auto& attribute : token->Attributes()) {
++      element->setAttribute(attribute.GetName(), attribute.Value());
++    }
++  } else {
++    element->ParserSetAttributes(token->Attributes());
++  }
+   if (token->HasDuplicateAttribute()) {
+     // UseCounter is not free, and only the first call matters. Only call to it
+     // if necessary.
+@@ -619,6 +632,9 @@ void HTMLConstructionSite::InsertHTMLHtmlStartTagBeforeHTML(
+     element = To<HTMLHtmlElement>(document_->CreateElement(
+         html_names::kHTMLTag, GetCreateElementFlags(), is_attribute->Value(),
+         CustomElementRegistry::DefaultRegistry(*document_)));
++    if (!attachment_root_) {
++      return;
++    }
+   } else {
+     element = MakeGarbageCollected<HTMLHtmlElement>(*document_);
+   }
+diff --git a/third_party/blink/web_tests/external/wpt/custom-elements/parser/parser-sets-attributes-after-built-in-html-script-constructor.html b/third_party/blink/web_tests/external/wpt/custom-elements/parser/parser-sets-attributes-after-built-in-html-script-constructor.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..22cfb0cc54835467bebd47160441fd6e658d77e8
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/custom-elements/parser/parser-sets-attributes-after-built-in-html-script-constructor.html
+@@ -0,0 +1,133 @@
++<!doctype html>
++<title>
++  Custom Elements: HTML parser sets attributes observably on &lt;html is=...&gt;
++  and &lt;script is=...&gt; after customized built-in constructor runs
++</title>
++<link rel="help" href="https://html.spec.whatwg.org/#create-an-element-for-the-token">
++<link rel="help" href="https://html.spec.whatwg.org/#the-before-html-insertion-mode">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<div id="script-container"></div>
++<script>
++  test(() => {
++    const iframe = document.createElement("iframe");
++    document.body.appendChild(iframe);
++    const doc = iframe.contentDocument;
++    const win = iframe.contentWindow;
++
++    const host = doc.createElement("div");
++    const shadow = host.attachShadow({ mode: "open" });
++    const slot = doc.createElement("slot");
++    slot.name = "n";
++    shadow.appendChild(slot);
++
++    const observed = [];
++    win.customElements.define(
++      "custom-html",
++      class extends win.HTMLHtmlElement {
++        static observedAttributes = ["data-a", "slot"];
++        constructor() {
++          super();
++          this.setAttribute("slot", "n");
++          host.appendChild(this);
++          // Move slot under a descendant of `this` while `this` is slotted.
++          const child = doc.createElement("div");
++          this.appendChild(child);
++          child.appendChild(slot);
++        }
++        attributeChangedCallback(name, oldValue, newValue) {
++          observed.push({ name, oldValue, newValue });
++        }
++      },
++      { extends: "html" },
++    );
++
++    doc.open();
++    doc.write('<html is="custom-html" data-a="1"><body>hello</body></html>');
++    doc.close();
++
++    const html = doc.documentElement;
++    assert_equals(html.getAttribute("data-a"), "1");
++    assert_equals(html.getAttribute("slot"), "n");
++    assert_equals(html.assignedSlot, null);
++    assert_array_equals(
++      observed.map((o) => `${o.name}:${o.oldValue}->${o.newValue}`),
++      ["data-a:null->1"],
++    );
++    iframe.remove();
++  }, "<html is=...> sets attributes observably after synchronous custom element constructor");
++
++  test(() => {
++    const iframe = document.createElement("iframe");
++    document.body.appendChild(iframe);
++    const doc = iframe.contentDocument;
++    const win = iframe.contentWindow;
++
++    const observed = [];
++    win.customElements.define(
++      "custom-html-overwrite",
++      class extends win.HTMLHtmlElement {
++        static observedAttributes = ["slot", "data-a"];
++        constructor() {
++          super();
++          this.setAttribute("slot", "n");
++        }
++        attributeChangedCallback(name, oldValue, newValue) {
++          observed.push({ name, oldValue, newValue });
++        }
++      },
++      { extends: "html" },
++    );
++
++    doc.open();
++    doc.write(
++      '<html is="custom-html-overwrite" slot="other" data-a="1"><body></body></html>',
++    );
++    doc.close();
++
++    const html = doc.documentElement;
++    assert_equals(html.getAttribute("slot"), "other");
++    assert_equals(html.getAttribute("data-a"), "1");
++    assert_array_equals(
++      observed.map((o) => `${o.name}:${o.oldValue}->${o.newValue}`),
++      ["slot:n->other", "data-a:null->1"],
++    );
++    iframe.remove();
++  }, "<html is=...> overwrites constructor-set attribute observably");
++
++  test(() => {
++    const scriptContainer = document.getElementById("script-container");
++    const observed = [];
++    customElements.define(
++      "custom-script",
++      class extends HTMLScriptElement {
++        static observedAttributes = ["data-b", "type"];
++        constructor() {
++          super();
++          this.setAttribute("type", "text/plain");
++          scriptContainer.appendChild(this);
++          this.appendChild(document.createTextNode("// from constructor"));
++        }
++        attributeChangedCallback(name, oldValue, newValue) {
++          observed.push({ name, oldValue, newValue });
++        }
++      },
++      { extends: "script" },
++    );
++
++    const iframe = document.createElement("iframe");
++    document.body.appendChild(iframe);
++    // Test in the current document via document.write.
++    document.write('<script is="custom-script" data-b="2"><\/script>');
++
++    const el = document.querySelector('script[is="custom-script"]');
++    assert_not_equals(el, null);
++    assert_equals(el.getAttribute("data-b"), "2");
++    assert_equals(el.getAttribute("type"), "text/plain");
++    assert_array_equals(
++      observed.map((o) => `${o.name}:${o.oldValue}->${o.newValue}`),
++      ["data-b:null->2"],
++    );
++    iframe.remove();
++  }, "<script is=...> sets attributes observably after synchronous custom element constructor");
++</script>

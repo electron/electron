@@ -1,0 +1,248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Dominik=20Inf=C3=BChr?= <dinfuehr@chromium.org>
+Date: Thu, 26 Nov 2026 08:48:23 +0100
+Subject: [M150] [heap] Handle ThinStrings in EvacuateShortcutCandidate
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Original change's description:
+> [heap] Handle ThinStrings in EvacuateShortcutCandidate
+>
+> Previously, shortcutting of ConsStrings directly evacuated the
+> unforwarded young first string via EvacuateObjectDefault, bypassing
+> special handling for ThinStrings. When first was a young ThinString,
+> scavenging slots in the order [child, parent, child] split two
+> references to the same HeapObject:
+>
+> 1. Scavenging the first slot for child went through EvacuateThinString,
+>    updating the slot to child->actual() without writing a forwarding
+>    pointer.
+> 2. Scavenging parent (a flat ConsString with first == child) entered
+>    EvacuateShortcutCandidate, which copied or promoted the ThinString
+>    via EvacuateObjectDefault and installed a forwarding pointer to the
+>    copy.
+> 3. Scavenging the second slot for child followed that forwarding
+>    pointer, leaving the two slots pointing to different objects.
+>
+> Fix this by calling ScavengeObject with AllowShortcutCandidate::kNo for
+> young first strings in EvacuateShortcutCandidate to handle ThinStrings
+> while avoiding recursion.
+>
+> In addition, this CL starts to install forwarding pointers for
+> ThinStrings to make it uniform with all other objects.
+>
+> Bug: 585624822
+> Change-Id: Ifae41b242942f6823146bb4e2110a2c565c699b3
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8864445
+> Reviewed-by: Omer Katz <omerkatz@chromium.org>
+> Commit-Queue: Dominik Inführ <dinfuehr@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#112648}
+
+(cherry picked from commit ac54686f251e732c2618b0a81fca0a26d4565d23)
+
+Bug: 593285003,585624822
+Change-Id: Ifae41b242942f6823146bb4e2110a2c565c699b3
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/v8/v8/+/8864445, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/v8/v8/+/8936466, upstream commit b1b81ace0f0ebaed8d66267ba3e95a0709248983). Applied without changes.
+
+diff --git a/src/heap/scavenger.cc b/src/heap/scavenger.cc
+index ec7fe2ed7fa357da0c9f8f046986110ffb4c6423..e3dd8658aed910d268f40d486a5c92e71ba0ab54 100644
+--- a/src/heap/scavenger.cc
++++ b/src/heap/scavenger.cc
+@@ -327,6 +327,7 @@ class Scavenger {
+ 
+  private:
+   enum PromotionHeapChoice { kPromoteIntoLocalHeap, kPromoteIntoSharedHeap };
++  enum class AllowShortcutCandidate { kYes, kNo };
+ 
+   // Number of objects to process before interrupting for potentially waking
+   // up other tasks.
+@@ -354,7 +355,9 @@ class Scavenger {
+ 
+   // Scavenges an object |object| referenced from slot |p|. |object| is required
+   // to be in from space.
+-  template <typename THeapObjectSlot>
++  template <typename THeapObjectSlot,
++            AllowShortcutCandidate allow_shortcut_candidate =
++                AllowShortcutCandidate::kYes>
+   inline SlotCallbackResult ScavengeObject(THeapObjectSlot p,
+                                            Tagged<HeapObject> object);
+ 
+@@ -383,7 +386,9 @@ class Scavenger {
+                                SafeHeapObjectSize object_size,
+                                ObjectFields object_fields);
+ 
+-  template <typename THeapObjectSlot>
++  template <typename THeapObjectSlot,
++            AllowShortcutCandidate allow_shortcut_candidate =
++                AllowShortcutCandidate::kYes>
+   V8_INLINE SlotCallbackResult EvacuateObject(THeapObjectSlot slot,
+                                               Tagged<Map> map,
+                                               Tagged<HeapObject> source);
+@@ -2150,14 +2155,12 @@ SlotCallbackResult Scavenger::EvacuateThinString(
+                     std::is_same_v<THeapObjectSlot, HeapObjectSlot>,
+                 "Only FullHeapObjectSlot and HeapObjectSlot are expected here");
+   if (shortcut_strings_) {
+-    // The ThinString should die after Scavenge, so avoid writing the proper
+-    // forwarding pointer and instead just signal the actual object as forwarded
+-    // reference.
+     Tagged<String> actual = object->actual();
+     // ThinStrings always refer to internalized strings, which are always in old
+     // space.
+     DCHECK(!HeapLayout::InYoungGeneration(actual));
+     UpdateHeapObjectReferenceSlot(slot, actual);
++    object->set_map_word_forwarded(actual, kRelaxedStore);
+     return REMOVE_SLOT;
+   }
+ 
+@@ -2187,19 +2190,12 @@ SlotCallbackResult Scavenger::EvacuateShortcutCandidate(
+       return REMOVE_SLOT;
+     }
+ 
+-    MapWord first_word = first->map_word(kRelaxedLoad);
+-    if (first_word.IsForwardingAddress()) {
+-      Tagged<HeapObject> target = first_word.ToForwardingAddress(first);
+-
+-      UpdateHeapObjectReferenceSlot(slot, target);
+-      SynchronizePageAccess(target);
+-      object->set_map_word_forwarded(target, kRelaxedStore);
+-      return HeapLayout::InYoungGeneration(target) ? KEEP_SLOT : REMOVE_SLOT;
+-    }
+-    Tagged<Map> first_map = first_word.ToMap();
+-    SlotCallbackResult result = EvacuateObjectDefault(
+-        first_map, slot, first, first->SafeSizeFromMap(first_map),
+-        Map::ObjectFieldsFrom(first_map->visitor_id()));
++    // Use ScavengeObject to properly handle special string types like
++    // ThinStrings, while disallowing ConsString shortcutting to avoid
++    // recursion.
++    SlotCallbackResult result =
++        ScavengeObject<THeapObjectSlot, AllowShortcutCandidate::kNo>(slot,
++                                                                     first);
+     object->set_map_word_forwarded(slot.ToHeapObject(), kRelaxedStore);
+     return result;
+   }
+@@ -2222,7 +2218,8 @@ SlotCallbackResult Scavenger::EvacuateInPlaceInternalizableString(
+   return EvacuateObjectDefault(map, slot, object, object_size, object_fields);
+ }
+ 
+-template <typename THeapObjectSlot>
++template <typename THeapObjectSlot,
++          Scavenger::AllowShortcutCandidate allow_shortcut_candidate>
+ SlotCallbackResult Scavenger::EvacuateObject(THeapObjectSlot slot,
+                                              Tagged<Map> map,
+                                              Tagged<HeapObject> source) {
+@@ -2242,10 +2239,14 @@ SlotCallbackResult Scavenger::EvacuateObject(THeapObjectSlot slot,
+       return EvacuateThinString(map, slot, UncheckedCast<ThinString>(source),
+                                 size);
+     case kVisitShortcutCandidate:
+-      DCHECK(!(*slot).IsWeak());
+-      // At the moment we don't allow weak pointers to cons strings.
+-      return EvacuateShortcutCandidate(map, slot,
+-                                       UncheckedCast<ConsString>(source), size);
++      if constexpr (allow_shortcut_candidate == AllowShortcutCandidate::kYes) {
++        DCHECK(!(*slot).IsWeak());
++        // At the moment we don't allow weak pointers to cons strings.
++        return EvacuateShortcutCandidate(
++            map, slot, UncheckedCast<ConsString>(source), size);
++      }
++      return EvacuateObjectDefault(map, slot, source, size,
++                                   Map::ObjectFieldsFrom(visitor_id));
+     case kVisitSeqOneByteString:
+     case kVisitSeqTwoByteString:
+       DCHECK(String::IsInPlaceInternalizable(map->instance_type()));
+@@ -2260,7 +2261,8 @@ SlotCallbackResult Scavenger::EvacuateObject(THeapObjectSlot slot,
+   }
+ }
+ 
+-template <typename THeapObjectSlot>
++template <typename THeapObjectSlot,
++          Scavenger::AllowShortcutCandidate allow_shortcut_candidate>
+ SlotCallbackResult Scavenger::ScavengeObject(THeapObjectSlot p,
+                                              Tagged<HeapObject> object) {
+   static_assert(std::is_same_v<THeapObjectSlot, FullHeapObjectSlot> ||
+@@ -2313,7 +2315,8 @@ SlotCallbackResult Scavenger::ScavengeObject(THeapObjectSlot p,
+   // AllocationMementos are unrooted and shouldn't survive a scavenge
+   DCHECK_NE(ReadOnlyRoots(heap()).allocation_memento_map(), map);
+   // Call the slow part of scavenge object.
+-  return EvacuateObject(p, map, object);
++  return EvacuateObject<THeapObjectSlot, allow_shortcut_candidate>(p, map,
++                                                                   object);
+ }
+ 
+ template <typename TSlot>
+diff --git a/test/unittests/heap/heap-unittest.cc b/test/unittests/heap/heap-unittest.cc
+index 9f7218d0568c540b0d8b487b1e341d28e8cb9277..723f1494a4ab507dd1d0c626820cfdd0e06a8198 100644
+--- a/test/unittests/heap/heap-unittest.cc
++++ b/test/unittests/heap/heap-unittest.cc
+@@ -1431,5 +1431,70 @@ TEST_F(HeapTest, CheckCrashKeysAreReportedInOOM) {
+   g_crash_key_store_for_oom = nullptr;
+ }
+ 
++TEST_F(HeapTest, ScavengerShortcutFlatConsToThinString) {
++  if (v8_flags.single_generation || v8_flags.gc_global) return;
++  FLAG_VALUE_SCOPE(shortcut_strings_with_stack, true);
++  ManualGCScope manual_gc_scope(i_isolate());
++  Isolate* isolate = i_isolate();
++  Factory* factory = isolate->factory();
++  HandleScope outer_scope(isolate);
++
++  IndirectHandle<String> canonical =
++      factory->InternalizeUtf8String("sample_prefix_0123456789_sample_suffix");
++  ASSERT_TRUE(IsInternalizedString(*canonical));
++  ASSERT_FALSE(HeapLayout::InYoungGeneration(*canonical));
++
++  IndirectHandle<FixedArray> slots =
++      factory->NewFixedArray(3, AllocationType::kOld);
++
++  {
++    HandleScope inner_scope(isolate);
++
++    DirectHandle<String> prefix =
++        factory->NewStringFromAsciiChecked("sample_prefix_");
++    DirectHandle<String> suffix =
++        factory->NewStringFromAsciiChecked("0123456789_sample_suffix");
++    DirectHandle<ConsString> parent = Cast<ConsString>(
++        factory->NewConsString(prefix, suffix, AllocationType::kYoung)
++            .ToHandleChecked());
++    // Flatten allocates a young SeqString with the same content as `canonical`
++    // and rewrites `parent` into a flat ConsString pointing to it.
++    DirectHandle<String> child =
++        String::Flatten(isolate, parent, AllocationType::kYoung);
++    ASSERT_TRUE(parent->IsFlat());
++    ASSERT_EQ(parent->first(), *child);
++    ASSERT_TRUE(HeapLayout::InYoungGeneration(*parent));
++    ASSERT_TRUE(HeapLayout::InYoungGeneration(*child));
++
++    // Internalizing `child` hits `canonical` in the StringTable and converts
++    // `child` in-place into a young ThinString while `parent->first()` still
++    // points to it.
++    ASSERT_EQ(*factory->InternalizeString(child), *canonical);
++    ASSERT_TRUE(IsThinString(*child));
++    ASSERT_EQ(parent->first(), *child);
++
++    // Visit [child, parent, child] in order during minor GC.
++    slots->set(0, *child);
++    slots->set(1, *parent);
++    slots->set(2, *child);
++  }
++
++  {
++    DisableConservativeStackScanningScopeForTesting no_css(heap());
++    InvokeAtomicMinorGC();
++  }
++
++  // Identical pre-GC references must always relocate to the same HeapObject.
++  EXPECT_EQ(slots->get(0), slots->get(2));
++
++  if (!v8_flags.minor_ms && !v8_flags.sticky_mark_bits &&
++      !v8_flags.stress_scavenger_conservative_object_pinning) {
++    for (int i = 0; i < 3; ++i) {
++      EXPECT_EQ(slots->get(i), *canonical);
++      EXPECT_FALSE(IsThinString(slots->get(i)));
++    }
++  }
++}
++
+ }  // namespace internal
+ }  // namespace v8

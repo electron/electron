@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dana Fried <dfried@chromium.org>
+Date: Tue, 8 Dec 2026 14:33:45 -0800
+Subject: [M150] [Views] Copy an optional list of callbacks before calling it
+
+Original change's description:
+> [Views] Copy an optional list of callbacks before calling it
+>
+> The member is a unique_ptr<Views> and either the pointer or the Views
+> vector may be modified during callbacks. To avoid this causing memory
+> issues, make a local copy of the list and iterate that.
+>
+> Fixed: 591976578
+> Change-Id: Ic8acf1ed1ae0cf6a3c282ec8b40801473faa76b6
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8891593
+> Reviewed-by: Muhammad Salmaan <musalmaan@chromium.org>
+> Auto-Submit: Dana Fried <dfried@chromium.org>
+> Commit-Queue: Dana Fried <dfried@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1759012}
+
+(cherry picked from commit f42bfab1bb8e49db3159f58000e72783398f2b53)
+
+Bug: 593284594,591976578
+Change-Id: Ic8acf1ed1ae0cf6a3c282ec8b40801473faa76b6
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8932057
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4744}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8891593, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8932057, upstream commit a0c115605dbdf4c8c2d2e142db55aa50492b76ee). Applied without changes.
+
+diff --git a/ui/views/view.cc b/ui/views/view.cc
+index 84027ee9b65bb827525af29663c7f4471e1d53db..68292dfa6dc363baa50c69dce2e1c127d319e81f 100644
+--- a/ui/views/view.cc
++++ b/ui/views/view.cc
+@@ -468,7 +468,14 @@ void View::SetBoundsRect(const gfx::Rect& bounds) {
+   // Notify interested Views that visible bounds within the root view may have
+   // changed.
+   if (descendants_to_notify_) {
+-    for (views::View* i : *descendants_to_notify_) {
++    // This list may be modified or freed during callbacks, so make a copy.
++    // Use an inlined vector on the stack to avoid heap allocation where
++    // possible. Empirically, the maximum number of children notified is around
++    // 16 (FrameView, BrowserView, NonClientView), so give a nice cushion in
++    // case that increases slightly over time.
++    absl::InlinedVector<View*, 32> to_notify(descendants_to_notify_->begin(),
++                                             descendants_to_notify_->end());
++    for (views::View* i : to_notify) {
+       i->OnVisibleBoundsChangedImpl();
+     }
+   }

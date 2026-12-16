@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Tue, 8 Dec 2026 07:26:31 +0000
+Subject: [M150-LTS][editing] Skip pseudo-elements in
+ RootUserSelectAllForNode()
+
+Previously, EditingAlgorithm::RootUserSelectAllForNode() returned a
+pseudo-element when it had `user-select: all` without a non-pseudo
+ancestor sharing that style. SelectionController passes
+HitTestResult::InnerPossiblyPseudoNode() to
+ExpandSelectionToRespectUserSelectAll(), so passing the returned
+pseudo-element to PositionInFlatTree::BeforeNode() and AfterNode()
+violated Position invariants and could expose a live PseudoElement via
+Selection.anchorNode.
+
+Return nullptr from RootUserSelectAllForNode() when the candidate root
+is a pseudo-element, and use HitTestResult::InnerNode() in
+SelectionController::SetCaretAtHitTestResult() when falling back to
+FirstPositionInOrBeforeNode(). Guard both changes behind the
+SelectionSkipPseudoElement kill switch.
+
+Fixed: 591919003
+Change-Id: Ia124d676c7dd5d2e0cfafdc19e11389c7d984416
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8886625
+Reviewed-by: Koji Ishii <kojii@chromium.org>
+Commit-Queue: Koji Ishii <kojii@chromium.org>
+Auto-Submit: Kent Tamura <tkent@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1759848}
+(cherry picked from commit ae5158958fe310f7da5a53af5ac2182c7fe6e06c)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8886625, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8928622, upstream commit 1b52dc906b6ac9f17417842061da7152c253c979). Test-only conflicts in third_party/blink/renderer/core/editing/editing_strategy_test.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/third_party/blink/renderer/core/editing/editing_strategy.cc b/third_party/blink/renderer/core/editing/editing_strategy.cc
+index 106a9115e557e397a84ba925a66163730a692ebf..15f09d6302dfaf965ff8528c3ced1f6c30c66243 100644
+--- a/third_party/blink/renderer/core/editing/editing_strategy.cc
++++ b/third_party/blink/renderer/core/editing/editing_strategy.cc
+@@ -10,6 +10,7 @@
+ #include "third_party/blink/renderer/core/html/html_element.h"
+ #include "third_party/blink/renderer/core/layout/layout_text.h"
+ #include "third_party/blink/renderer/core/layout/layout_text_fragment.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ 
+ namespace blink {
+ 
+@@ -82,22 +83,24 @@ wtf_size_t EditingAlgorithm<Traversal>::LastOffsetForEditing(const Node* node) {
+ 
+ template <typename Strategy>
+ Node* EditingAlgorithm<Strategy>::RootUserSelectAllForNode(Node* node) {
+-  if (!node || UsedValueOfUserSelect(*node) != EUserSelect::kAll)
++  if (!node || UsedValueOfUserSelect(*node) != EUserSelect::kAll) {
+     return nullptr;
+-  Node* parent = Strategy::Parent(*node);
+-  if (!parent)
+-    return node;
++  }
+ 
+   Node* candidate_root = node;
+-  while (parent) {
++  for (Node* parent = Strategy::Parent(*node); parent;
++       parent = Strategy::Parent(*parent)) {
+     if (!parent->GetLayoutObject()) {
+-      parent = Strategy::Parent(*parent);
+       continue;
+     }
+-    if (UsedValueOfUserSelect(*parent) != EUserSelect::kAll)
++    if (UsedValueOfUserSelect(*parent) != EUserSelect::kAll) {
+       break;
++    }
+     candidate_root = parent;
+-    parent = Strategy::Parent(*candidate_root);
++  }
++  if (RuntimeEnabledFeatures::SelectionSkipPseudoElementEnabled() &&
++      candidate_root->IsPseudoElement()) {
++    return nullptr;
+   }
+   return candidate_root;
+ }
+diff --git a/third_party/blink/renderer/core/editing/selection_controller.cc b/third_party/blink/renderer/core/editing/selection_controller.cc
+index ad92ae287c0eae1f20a73ad15282787fd647e344..27591d8326b017634f6f6c03cf82f5cd38748514 100644
+--- a/third_party/blink/renderer/core/editing/selection_controller.cc
++++ b/third_party/blink/renderer/core/editing/selection_controller.cc
+@@ -1043,11 +1043,18 @@ void SelectionController::SetCaretAtHitTestResult(
+       CreateVisiblePosition(
+           PositionWithAffinityOfHitTestResult(hit_test_result))
+           .ToPositionWithAffinity();
++  Node* const fallback_node =
++      RuntimeEnabledFeatures::SelectionSkipPseudoElementEnabled()
++          ? hit_test_result.InnerNode()
++          : inner_node;
+   const PositionInFlatTreeWithAffinity visible_pos =
+       visible_hit_pos.IsNull()
+-          ? CreateVisiblePosition(
+-                PositionInFlatTree::FirstPositionInOrBeforeNode(*inner_node))
+-                .ToPositionWithAffinity()
++          ? (fallback_node
++                 ? CreateVisiblePosition(
++                       PositionInFlatTree::FirstPositionInOrBeforeNode(
++                           *fallback_node))
++                       .ToPositionWithAffinity()
++                 : PositionInFlatTreeWithAffinity())
+           : visible_hit_pos;
+ 
+   if (visible_pos.IsNull()) {
+diff --git a/third_party/blink/renderer/core/editing/selection_controller_test.cc b/third_party/blink/renderer/core/editing/selection_controller_test.cc
+index 46a11f81808ba07db534912dca86b24663087d83..6b01e3e8c31fd5a67c33fca62910ecc81f6ad69f 100644
+--- a/third_party/blink/renderer/core/editing/selection_controller_test.cc
++++ b/third_party/blink/renderer/core/editing/selection_controller_test.cc
+@@ -623,4 +623,64 @@ TEST_F(SelectionControllerTest, MAYBE_MiddleClickPasteToggle) {
+   EXPECT_FALSE(Controller().HandlePasteGlobalSelection(mouse_event_down));
+ }
+ 
++// Regression test for crbug.com/591919003.
++TEST_F(SelectionControllerTest, SelectClosestWordOnUserSelectAllPseudoElement) {
++  SetBodyContent(
++      "<style>"
++      "#target::before {"
++      "  content: 'before';"
++      "  display: inline-block;"
++      "  width: 100px;"
++      "  height: 50px;"
++      "  user-select: all;"
++      "}"
++      "</style>"
++      "<div id='target'>hello</div>");
++  UpdateAllLifecyclePhasesForTest();
++
++  HitTestResult hit_test_result = HitTestResultAtLocation(10, 10);
++  ASSERT_TRUE(hit_test_result.InnerPossiblyPseudoNode());
++  ASSERT_TRUE(hit_test_result.InnerPossiblyPseudoNode()->IsPseudoElement());
++
++  SelectClosestWordFromHitTestResult(hit_test_result,
++                                     AppendTrailingWhitespace::kDontAppend,
++                                     SelectInputEventType::kMouse);
++
++  const SelectionInDOMTree& selection = Selection().GetSelectionInDOMTree();
++  ASSERT_FALSE(selection.IsNone());
++  EXPECT_FALSE(selection.Anchor().AnchorNode()->IsPseudoElement());
++  EXPECT_FALSE(selection.Focus().AnchorNode()->IsPseudoElement());
++  EXPECT_EQ("hello", Selection().SelectedText());
++}
++
++// Regression test for crbug.com/591919003.
++TEST_F(SelectionControllerTest, SetCaretAtHitTestResultOnEmptyPseudoElement) {
++  SetBodyContent(
++      "<style>"
++      "#target { user-select: none; }"
++      "#target::before {"
++      "  content: '';"
++      "  display: block;"
++      "  width: 100px;"
++      "  height: 100px;"
++      "  user-select: text;"
++      "}"
++      "</style>"
++      "<div id='target'></div>");
++  UpdateAllLifecyclePhasesForTest();
++
++  HitTestResult hit_test_result = HitTestResultAtLocation(10, 10);
++  ASSERT_TRUE(hit_test_result.InnerPossiblyPseudoNode());
++  ASSERT_TRUE(hit_test_result.InnerPossiblyPseudoNode()->IsPseudoElement());
++
++  // Should not DCHECK or anchor a Position at the pseudo-element when
++  // PositionWithAffinityOfHitTestResult() yields no visible position.
++  SetCaretAtHitTestResult(hit_test_result);
++  const SelectionInDOMTree& selection = Selection().GetSelectionInDOMTree();
++  if (!selection.IsNone()) {
++    EXPECT_FALSE(selection.Anchor().AnchorNode()->IsPseudoElement());
++    EXPECT_FALSE(selection.Focus().AnchorNode()->IsPseudoElement());
++  }
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 4544b2fa531bd44f64aef8a7042423de4475a110..500972464382d2737de92d233a38f0c44fcc7f47 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -5764,6 +5764,11 @@
+       status: "experimental",
+       settable_from_internals: true,
+     },
++    {
++      // https://crbug.com/591919003
++      name: "SelectionSkipPseudoElement",
++      status: "stable",
++    },
+     {
+       // Enables skipping user-select: none content
+       // in DOMSelection::toString()

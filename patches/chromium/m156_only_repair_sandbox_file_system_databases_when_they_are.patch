@@ -1,0 +1,300 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anna Sato <annasato@chromium.org>
+Date: Sun, 13 Dec 2026 23:55:37 -0800
+Subject: [M156] Only repair sandbox file system databases when they are
+ corrupt
+
+Original change's description:
+> Only repair sandbox file system databases when they are corrupt
+>
+> SandboxOriginDatabase::Init() and SandboxDirectoryDatabase::Init()
+> treated any IOError from opening the database as corruption. A transient
+> error could therefore make them repair the database, which can lose
+> entries, or delete the database and the files it tracks if the repair
+> also failed.
+>
+> Only repair or delete these databases for corruption, including the
+> IOError from opening a missing MANIFEST file, which is the case the
+> original comments describe. Other errors now just fail the open, so it
+> can be retried later.
+>
+> Fixed: 583008762
+> Change-Id: Ied395875f2f1e25c358dce122822f712a50bfc6c
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8884279
+> Commit-Queue: Anna Sato <annasato@chromium.org>
+> Reviewed-by: Mingyu Lei <leimy@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1769528}
+
+(cherry picked from commit f2e8cb80c26469a2077f810942a09e51fd2ded0c)
+
+Bug: 596733681,583008762
+Change-Id: Ied395875f2f1e25c358dce122822f712a50bfc6c
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8978568
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2737}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8884279, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8978568, upstream commit b27e28b210f320d5a6feafe9c48a7e63522788ea). Applied without changes.
+
+diff --git a/storage/browser/file_system/sandbox_directory_database.cc b/storage/browser/file_system/sandbox_directory_database.cc
+index d848acea43b53527954f650c2957fdd744a58073..ca440d1e33658bfe6408552cb49689760f940fcf 100644
+--- a/storage/browser/file_system/sandbox_directory_database.cc
++++ b/storage/browser/file_system/sandbox_directory_database.cc
+@@ -15,6 +15,7 @@
+ #include "base/check.h"
+ #include "base/containers/span.h"
+ #include "base/containers/stack.h"
++#include "base/files/file.h"
+ #include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+ #include "base/location.h"
+@@ -115,6 +116,27 @@ std::string GetFileLookupKey(SandboxDirectoryDatabase::FileId file_id) {
+   return base::NumberToString(file_id);
+ }
+ 
++namespace {
++
++// Returns whether `status`, from opening the database, indicates that the
++// database is corrupt.
++bool IndicatesCorruption(const leveldb::Status& status) {
++  if (status.IsCorruption()) {
++    return true;
++  }
++  // A missing MANIFEST-* file causes an IOError with FILE_ERROR_NOT_FOUND from
++  // opening it, instead of a Corruption error.
++  leveldb_env::MethodID method;
++  base::File::Error error = base::File::FILE_OK;
++  return status.IsIOError() &&
++         leveldb_env::ParseMethodAndError(status, &method, &error) ==
++             leveldb_env::METHOD_AND_BFE &&
++         method == leveldb_env::kNewSequentialFile &&
++         error == base::File::FILE_ERROR_NOT_FOUND;
++}
++
++}  // namespace
++
+ // Assumptions:
+ //  - Any database entry is one of:
+ //    - ("CHILD_OF:|parent_id|:<name>", "|file_id|"),
+@@ -730,11 +752,12 @@ bool SandboxDirectoryDatabase::Init(RecoveryOption recovery_option) {
+   }
+   HandleError(FROM_HERE, status);
+ 
+-  // Corruption due to missing necessary MANIFEST-* file causes IOError instead
+-  // of Corruption error.
+-  // Try to repair database even when IOError case.
+-  if (!status.IsCorruption() && !status.IsIOError())
++  // Only try to repair (or delete) the database if it is corrupt. Other errors,
++  // e.g. from running out of file descriptors, may be transient, and repairing
++  // a database that can't be read right now can lose its contents.
++  if (!IndicatesCorruption(status)) {
+     return false;
++  }
+ 
+   switch (recovery_option) {
+     case FAIL_ON_CORRUPTION:
+diff --git a/storage/browser/file_system/sandbox_directory_database_unittest.cc b/storage/browser/file_system/sandbox_directory_database_unittest.cc
+index 05053a795138c8f5cdaf8019cc04b8485d8b2a53..16c5a3ab6bf740fc5c037ff2e42da1453722f0cb 100644
+--- a/storage/browser/file_system/sandbox_directory_database_unittest.cc
++++ b/storage/browser/file_system/sandbox_directory_database_unittest.cc
+@@ -691,4 +691,22 @@ TEST_F(SandboxDirectoryDatabaseTest, TestRepairDatabase_MissingManifest) {
+   EXPECT_TRUE(db()->IsFileSystemConsistent());
+ }
+ 
++TEST_F(SandboxDirectoryDatabaseTest, NoRecoveryForTransientErrorTest) {
++  FileId file_id;
++  CreateFile(0, FPL("foo"), FPL("hoge"), &file_id);
++  CloseDatabase();
++
++  TooManyOpenFilesEnv env;
++  SandboxDirectoryDatabase database(path(), &env);
++
++  // A transient error must not make the database get repaired or deleted.
++  env.set_fail_opens(true);
++  FileId found_id;
++  EXPECT_FALSE(database.GetFileWithPath(base::FilePath(FPL("foo")), &found_id));
++  env.set_fail_opens(false);
++  EXPECT_TRUE(database.GetFileWithPath(base::FilePath(FPL("foo")), &found_id));
++  EXPECT_EQ(file_id, found_id);
++  EXPECT_TRUE(base::PathExists(path().Append(FPL("hoge"))));
++}
++
+ }  // namespace storage
+diff --git a/storage/browser/file_system/sandbox_origin_database.cc b/storage/browser/file_system/sandbox_origin_database.cc
+index 685348b437689dabc67b7db3f43485d455977c72..6e4f27445b4720e41acca994c0a05855ba18d136 100644
+--- a/storage/browser/file_system/sandbox_origin_database.cc
++++ b/storage/browser/file_system/sandbox_origin_database.cc
+@@ -11,6 +11,7 @@
+ #include <utility>
+ 
+ #include "base/debug/dump_without_crashing.h"
++#include "base/files/file.h"
+ #include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+ #include "base/format_macros.h"
+@@ -60,6 +61,23 @@ const char* LastPathKey() {
+   return kSandboxOriginLastPathKey;
+ }
+ 
++// Returns whether `status`, from opening the database, indicates that the
++// database is corrupt.
++bool IndicatesCorruption(const leveldb::Status& status) {
++  if (status.IsCorruption()) {
++    return true;
++  }
++  // A missing MANIFEST-* file causes an IOError with FILE_ERROR_NOT_FOUND from
++  // opening it, instead of a Corruption error.
++  leveldb_env::MethodID method;
++  base::File::Error error = base::File::FILE_OK;
++  return status.IsIOError() &&
++         leveldb_env::ParseMethodAndError(status, &method, &error) ==
++             leveldb_env::METHOD_AND_BFE &&
++         method == leveldb_env::kNewSequentialFile &&
++         error == base::File::FILE_ERROR_NOT_FOUND;
++}
++
+ }  // namespace
+ 
+ namespace storage {
+@@ -94,11 +112,12 @@ bool SandboxOriginDatabase::Init(InitOption init_option,
+   }
+   HandleError(FROM_HERE, status);
+ 
+-  // Corruption due to missing necessary MANIFEST-* file causes IOError instead
+-  // of Corruption error.
+-  // Try to repair database even when IOError case.
+-  if (!status.IsCorruption() && !status.IsIOError())
++  // Only try to repair (or delete) the database if it is corrupt. Other errors,
++  // e.g. from running out of file descriptors, may be transient, and repairing
++  // a database that can't be read right now can lose its contents.
++  if (!IndicatesCorruption(status)) {
+     return false;
++  }
+ 
+   switch (recovery_option) {
+     case FAIL_ON_CORRUPTION:
+diff --git a/storage/browser/file_system/sandbox_origin_database_unittest.cc b/storage/browser/file_system/sandbox_origin_database_unittest.cc
+index 26fb55784a1b3816046d2530d0c155954ceab99a..d9b750ea84d31896c27c1c600c221f4e8034a071 100644
+--- a/storage/browser/file_system/sandbox_origin_database_unittest.cc
++++ b/storage/browser/file_system/sandbox_origin_database_unittest.cc
+@@ -31,6 +31,7 @@ const base::FilePath::CharType kFileSystemDirName[] =
+     FILE_PATH_LITERAL("File System");
+ const base::FilePath::CharType kOriginDatabaseName[] =
+     FILE_PATH_LITERAL("Origins");
++
+ }  // namespace
+ 
+ TEST(SandboxOriginDatabaseTest, BasicTest) {
+@@ -298,4 +299,26 @@ TEST(SandboxOriginDatabaseTest, DatabaseRecoveryForMissingDBFileTest) {
+   }
+ }
+ 
++TEST(SandboxOriginDatabaseTest, NoRecoveryForTransientErrorTest) {
++  base::ScopedTempDir dir;
++  ASSERT_TRUE(dir.CreateUniqueTempDir());
++  const base::FilePath kFSDir = dir.GetPath().Append(kFileSystemDirName);
++  EXPECT_TRUE(base::CreateDirectory(kFSDir));
++
++  TooManyOpenFilesEnv env;
++  SandboxOriginDatabase database(kFSDir, &env);
++  const std::string kOrigin("foo.example.com");
++  base::FilePath path;
++  EXPECT_TRUE(database.GetPathForOrigin(kOrigin, &path));
++  EXPECT_TRUE(base::CreateDirectory(kFSDir.Append(path)));
++  database.DropDatabase();
++
++  // A transient error must not make the database get repaired or deleted.
++  env.set_fail_opens(true);
++  EXPECT_FALSE(database.HasOriginPath(kOrigin));
++  env.set_fail_opens(false);
++  EXPECT_TRUE(database.HasOriginPath(kOrigin));
++  EXPECT_TRUE(base::DirectoryExists(kFSDir.Append(path)));
++}
++
+ }  // namespace storage
+diff --git a/storage/browser/test/sandbox_database_test_helper.cc b/storage/browser/test/sandbox_database_test_helper.cc
+index d259a11d5d96f011e3be5fa1cbed17092b622b58..97a2e54930cedb69ac99ebcce8beb8cb0c6e17c3 100644
+--- a/storage/browser/test/sandbox_database_test_helper.cc
++++ b/storage/browser/test/sandbox_database_test_helper.cc
+@@ -17,6 +17,7 @@
+ #include "base/files/file_util.h"
+ #include "storage/common/file_system/file_system_util.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/leveldatabase/env_chromium.h"
+ #include "third_party/leveldatabase/leveldb_chrome.h"
+ 
+ namespace storage {
+@@ -94,4 +95,30 @@ void DeleteDatabaseFile(const base::FilePath& db_path,
+   }
+ }
+ 
++TooManyOpenFilesEnv::TooManyOpenFilesEnv()
++    : leveldb::EnvWrapper(leveldb::Env::Default()) {}
++
++TooManyOpenFilesEnv::~TooManyOpenFilesEnv() = default;
++
++leveldb::Status TooManyOpenFilesEnv::NewSequentialFile(
++    const std::string& fname,
++    leveldb::SequentialFile** result) {
++  if (fail_opens_) {
++    return leveldb_env::MakeIOError(fname, "Too many open files",
++                                    leveldb_env::kNewSequentialFile,
++                                    base::File::FILE_ERROR_TOO_MANY_OPENED);
++  }
++  return leveldb::EnvWrapper::NewSequentialFile(fname, result);
++}
++
++leveldb::Status TooManyOpenFilesEnv::LockFile(const std::string& fname,
++                                              leveldb::FileLock** lock) {
++  if (fail_opens_) {
++    return leveldb_env::MakeIOError(fname, "Too many open files",
++                                    leveldb_env::kLockFile,
++                                    base::File::FILE_ERROR_TOO_MANY_OPENED);
++  }
++  return leveldb::EnvWrapper::LockFile(fname, lock);
++}
++
+ }  // namespace storage
+diff --git a/storage/browser/test/sandbox_database_test_helper.h b/storage/browser/test/sandbox_database_test_helper.h
+index 62c1d6cf37430013b6a29b7f3b5e0a677bef8115..b133652653b267ce30a46cabe5dacbbe3020e727 100644
+--- a/storage/browser/test/sandbox_database_test_helper.h
++++ b/storage/browser/test/sandbox_database_test_helper.h
+@@ -7,7 +7,10 @@
+ 
+ #include <stddef.h>
+ 
++#include <string>
++
+ #include "third_party/leveldatabase/src/db/filename.h"
++#include "third_party/leveldatabase/src/include/leveldb/env.h"
+ 
+ namespace base {
+ class FilePath;
+@@ -23,6 +26,25 @@ void CorruptDatabase(const base::FilePath& db_path,
+ void DeleteDatabaseFile(const base::FilePath& db_path,
+                         leveldb::FileType type);
+ 
++// While `fail_opens` is set, fails to lock databases and to open files for
++// reading, as if the process had run out of file descriptors.
++class TooManyOpenFilesEnv : public leveldb::EnvWrapper {
++ public:
++  TooManyOpenFilesEnv();
++  ~TooManyOpenFilesEnv() override;
++
++  void set_fail_opens(bool fail_opens) { fail_opens_ = fail_opens; }
++
++  // leveldb::EnvWrapper:
++  leveldb::Status NewSequentialFile(const std::string& fname,
++                                    leveldb::SequentialFile** result) override;
++  leveldb::Status LockFile(const std::string& fname,
++                           leveldb::FileLock** lock) override;
++
++ private:
++  bool fail_opens_ = false;
++};
++
+ }  // namespace storage
+ 
+ #endif  // STORAGE_BROWSER_TEST_SANDBOX_DATABASE_TEST_HELPER_H_

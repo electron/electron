@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Antonio Maiorano <amaiorano@google.com>
+Date: Mon, 7 Dec 2026 17:13:15 -0800
+Subject: [M158] [vulkan] Fix Win Intel multi-layer copy hang/crash
+
+Original change's description:
+> [vulkan] Fix Win Intel multi-layer copy hang/crash
+>
+> Enable Toggle::VulkanSplitBufferTextureCopyForArrayLayers on Windows
+> Intel Vulkan, where multi-layer vkCmdCopyBufferToImage copies from
+> host-visible buffers with bytesPerRow >= 16 KiB can hang or crash the
+> GPU driver.
+>
+> Cover bytesPerRow == 16 KiB in CopyTests_B2T.ReallyLargeBytesPerRow.
+>
+> Bug: 590790716, 587994305
+> Change-Id: I10ac31e11eaf2512c14f9ca103e40849c7c72df2
+> Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/365395
+> Reviewed-by: Kai Ninomiya <kainino@chromium.org>
+> Commit-Queue: Antonio Maiorano <amaiorano@google.com>
+
+(cherry picked from commit ce9b9ca3040b6f2f326d45d539ac1e443aaa41db)
+
+Bug: 593322301,590790716,587994305
+Change-Id: I10ac31e11eaf2512c14f9ca103e40849c7c72df2
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/369517
+Auto-Submit: Chrome Cherry Picker <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Bot-Commit: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+
+Electron adaptation notes (44-x-y): Backport of https://dawn-review.googlesource.com/c/dawn/+/365395 (picked the M158 merge 369517). The PhysicalDeviceVk.cpp hunk was hand-applied: upstream adds the toggle default inside an existing `if (IsWindows() && gpu_info::IsIntel(GetVendorId()))` block that only exists there for the PolyfillBoolVecDynamicStore toggle, which this branch does not have, so an equivalent block containing only the VulkanSplitBufferTextureCopyForArrayLayers default was added at the same place. Toggles.cpp description update applied cleanly. The conflicting end2end CopyTests.cpp change (bytesPerRow == 16 KiB coverage) was dropped, keeping the branch version.
+
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index e7d7decd6d80427caffa6709918d9f0b8811b383..71701fe56eee76eba5ff57e3e54a241b961fa183 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -523,9 +523,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+      {"vulkan_split_buffer_texture_copy_for_array_layers",
+       "Split a multi-layer buffer-to-texture / texture-to-buffer copy into one vkCmdCopy*Image "
+       "region per array layer / depth slice, each with an explicit per-layer buffer offset, "
+-      "instead of a single region with layerCount > 1. Workaround for Huawei Maleoon GPUs, whose "
+-      "drivers mis-stride the buffer between layers when bufferImageHeight is padded, corrupting "
+-      "every layer after the first.",
++      "instead of a single region with layerCount > 1. Workaround for Huawei Maleoon GPUs "
++      "(crbug.com/520126486), whose drivers mis-stride the buffer between layers when "
++      "bufferImageHeight is padded, corrupting every layer after the first, and for Windows Intel "
++      "Vulkan drivers (crbug.com/590790716) that can hang or crash on multi-layer host-visible "
++      "buffer copies with bytesPerRow >= 16 KiB.",
+       "https://issues.chromium.org/issues/520126486", ToggleStage::Device}},
+     {Toggle::GLUseArrayLengthFromUniform,
+      {"gl_use_array_length_from_uniform",
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index 38d6548a8fa39154843440e8916f3af10482fd35..632eca347b884c3ca19ffd8652f8fdbc1c68a01b 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1199,6 +1199,12 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         }
+     }
+ 
++    if (IsWindows() && gpu_info::IsIntel(GetVendorId())) {
++        // Multi-layer buffer-to-texture copies from host-visible buffers with bytesPerRow >= 16 KiB
++        // can hang or crash the GPU driver on Intel Windows Vulkan (crbug.com/590790716).
++        deviceToggles->Default(Toggle::VulkanSplitBufferTextureCopyForArrayLayers, true);
++    }
++
+     // The environment can request to various options for depth-stencil formats that could be
+     // unavailable. Override the decision if it is not applicable.
+     bool supportsD32s8 = IsDepthStencilFormatSupported(VK_FORMAT_D32_SFLOAT_S8_UINT);

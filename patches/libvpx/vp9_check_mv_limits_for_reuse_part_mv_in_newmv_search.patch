@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marco Paniconi <marpan@google.com>
+Date: Sun, 29 Nov 2026 04:43:37 +0000
+Subject: vp9: Check mv_limits for reuse part MV in NEWMV search
+
+In combined_motion_search(), in nonrd_pickmode, verify that the
+cached superblock partition MV (sb_mvrow_part, sb_mvcol_part)
+lies within x->mv_limits before bypassing vp9_full_pixel_search().
+Otherwise the differential MV against ref_mv can exceed MV_MAX
+and read out of bounds in mv_cost().
+
+Added unittest EncodeAPI.Vp9ReusedPartitionMvCostRange.
+
+Bug: 591187675
+Change-Id: I1b335528c8d899123b76f4704c53f13a43d0fac4
+(cherry picked from commit 61cd13437e34b4a59a2b45e1868362ac34c99424)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/webm/libvpx/+/8869601, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/webm/libvpx/+/8901326, upstream commit 936a463816332905e0e6921ea016bddc996c75f1). Test-only conflicts in test/encode_api_test.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/vp9/encoder/vp9_pickmode.c b/vp9/encoder/vp9_pickmode.c
+index 267e3a7a39e015d1065cb20496155e50b7a9822b..0529093bdb3eddd850386fd1248bd6c5cf6d1c18 100644
+--- a/vp9/encoder/vp9_pickmode.c
++++ b/vp9/encoder/vp9_pickmode.c
+@@ -219,13 +219,26 @@ static int combined_motion_search(VP9_COMP *cpi, MACROBLOCK *x,
+   else
+     center_mv = tmp_mv->as_mv;
+ 
+-  if (x->sb_use_mv_part) {
+-    tmp_mv->as_mv.row = x->sb_mvrow_part >> 3;
+-    tmp_mv->as_mv.col = x->sb_mvcol_part >> 3;
+-  } else {
+-    vp9_full_pixel_search(
+-        cpi, x, bsize, &mvp_full, step_param, cpi->sf.mv.search_method, sadpb,
+-        cond_cost_list(cpi, cost_list), &center_mv, &tmp_mv->as_mv, INT_MAX, 0);
++  {
++    int use_mv_part = 0;
++    if (x->sb_use_mv_part) {
++      const int sb_mvrow_part = x->sb_mvrow_part >> 3;
++      const int sb_mvcol_part = x->sb_mvcol_part >> 3;
++      if (sb_mvrow_part >= x->mv_limits.row_min &&
++          sb_mvrow_part <= x->mv_limits.row_max &&
++          sb_mvcol_part >= x->mv_limits.col_min &&
++          sb_mvcol_part <= x->mv_limits.col_max) {
++        tmp_mv->as_mv.row = sb_mvrow_part;
++        tmp_mv->as_mv.col = sb_mvcol_part;
++        use_mv_part = 1;
++      }
++    }
++    if (!use_mv_part) {
++      vp9_full_pixel_search(cpi, x, bsize, &mvp_full, step_param,
++                            cpi->sf.mv.search_method, sadpb,
++                            cond_cost_list(cpi, cost_list), &center_mv,
++                            &tmp_mv->as_mv, INT_MAX, 0);
++    }
+   }
+ 
+   x->mv_limits = tmp_mv_limits;

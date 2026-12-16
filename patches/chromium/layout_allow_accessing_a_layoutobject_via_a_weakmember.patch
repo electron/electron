@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ian Kilpatrick <ikilpatrick@chromium.org>
+Date: Wed, 7 Oct 2026 07:43:16 -0700
+Subject: [layout] Allow accessing a LayoutObject via a WeakMember<>
+
+Previously we didn't store the is_destroyed_ bit in non-debug builds as
+we had no reason to do so. When a LayoutObject was destroyed we cleared
+any references to it within the WillBeDestroyed method.
+
+This is a non-trivial amount of book-keeping that we need to do. It's
+useful if we could store these references via a WeakMember<>, and check
+if they are destroyed.
+
+This patch promotes the is_destroyed_ bit to non-debug, and allows
+callers to check if something is destroyed *only* if they are holding
+onto the object via. a WeakMember<>.
+
+```
+WeakMember<LayoutObject> object_;
+LayoutObject* object = LayoutObject::GetWeak(object_);
+```
+
+This just introduces the mechanism, it will be used in a future patch.
+
+Change-Id: I10ad4c0798a04d3f5747882e2843f0beecd11d9c
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/7499211
+Commit-Queue: Ian Kilpatrick <ikilpatrick@chromium.org>
+Reviewed-by: Morten Stenshorne <mstensho@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1713413}
+
+Electron adaptation notes (44-x-y): prerequisite picked for https://chromium-review.googlesource.com/c/chromium/src/+/8858283 (cherry-picked from the M156 rebase https://chromium-review.googlesource.com/c/chromium/src/+/8891605), which calls LayoutObject::GetWeak() introduced by this change. Adapted to the branch: LayoutObject on this branch keeps being_destroyed in bitfields_ (no being_destroyed_ bitfield) and WillBeDestroyed() takes no style argument, so those hunks were resolved to keep the branch code; is_destroyed_ becomes an unconditional bool (it was DCHECK-only) declared at the end of the class and set after WillBeDestroyed() in Destroy(), as upstream does, so GetWeak() works in release builds. The other hunks (LocalFrameView plugin set as WeakMember, CachedTextInputInfo DCHECK removal) applied cleanly.
+
+diff --git a/third_party/blink/renderer/core/editing/ime/cached_text_input_info.cc b/third_party/blink/renderer/core/editing/ime/cached_text_input_info.cc
+index 8ae62e1780a7a7bf338096492089fedbb7d5f139..7163366842895b1773cbfcfaa1e478a6dd114333 100644
+--- a/third_party/blink/renderer/core/editing/ime/cached_text_input_info.cc
++++ b/third_party/blink/renderer/core/editing/ime/cached_text_input_info.cc
+@@ -90,13 +90,6 @@ void CachedTextInputInfo::DidLayoutSubtree(const LayoutObject& layout_object) {
+     return;
+   }
+ 
+-#if DCHECK_IS_ON()
+-  // TODO(crbug.com/375143253): To investigate flaky failures.
+-  if (layout_object_->is_destroyed_) [[unlikely]] {
+-    DCHECK(false) << layout_object_;
+-  }
+-#endif  // DCHECK_IS_ON()
+-
+   if (layout_object_->IsDescendantOf(&layout_object)) {
+     // `<span contenteditable>...</span>` reaches here.
+     return Clear();
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index b3d7d09dad3279cabdc3638eaa664b154e56140c..4f4e647a8f2f2bc920b1cfd5647e51dd86b15ad8 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -1870,23 +1870,22 @@ bool LocalFrameView::UpdatePlugins() {
+   EmbeddedContentSet objects;
+   objects.swap(part_update_set_);
+ 
+-  for (const auto& embedded_object : objects) {
+-    LayoutEmbeddedContent& object = *embedded_object;
+-
+-#if DCHECK_IS_ON()
+-    if (object.is_destroyed_)
++  for (const WeakMember<LayoutEmbeddedContent>& embedded_object : objects) {
++    LayoutEmbeddedContent* object = LayoutObject::GetWeak(embedded_object);
++    if (!object) {
+       continue;
+-#endif
++    }
+ 
+-    auto* element = To<HTMLPlugInElement>(object.GetNode());
++    auto* element = To<HTMLPlugInElement>(object->GetNode());
+ 
+     // The object may have already been destroyed (thus node cleared).
+     if (!element)
+       continue;
+ 
+     // No need to update if it's already crashed or known to be missing.
+-    if (object.ShowsUnavailablePluginIndicator())
++    if (object->ShowsUnavailablePluginIndicator()) {
+       continue;
++    }
+ 
+     if (element->NeedsPluginUpdate() && element->GetLayoutObject())
+       element->UpdatePlugin();
+@@ -1895,7 +1894,7 @@ bool LocalFrameView::UpdatePlugins() {
+ 
+     // Prevent plugins from causing infinite updates of themselves.
+     // FIXME: Do we really need to prevent this?
+-    part_update_set_.erase(&object);
++    part_update_set_.erase(object);
+   }
+ 
+   return part_update_set_.empty();
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.h b/third_party/blink/renderer/core/frame/local_frame_view.h
+index 1e835ddca138d9ce9a19c8cc9749dd58a414da7c..c14a53d38072acd29e0934bafa15f9a42d84f788 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.h
++++ b/third_party/blink/renderer/core/frame/local_frame_view.h
+@@ -1165,7 +1165,7 @@ class CORE_EXPORT LocalFrameView final
+ 
+   void RunCanvasOnpaintSteps();
+ 
+-  typedef HeapHashSet<Member<LayoutEmbeddedContent>> EmbeddedContentSet;
++  typedef HeapHashSet<WeakMember<LayoutEmbeddedContent>> EmbeddedContentSet;
+   EmbeddedContentSet part_update_set_;
+ 
+   Member<LocalFrame> frame_;
+diff --git a/third_party/blink/renderer/core/layout/layout_object.cc b/third_party/blink/renderer/core/layout/layout_object.cc
+index f40111f2fcb436eac0675bf6e939a48f9bb7d6e4..916195e6bf26d4fe0fde185c6f39a203093a88f5 100644
+--- a/third_party/blink/renderer/core/layout/layout_object.cc
++++ b/third_party/blink/renderer/core/layout/layout_object.cc
+@@ -334,9 +334,6 @@ struct SameSizeAsLayoutObject : public GarbageCollected<SameSizeAsLayoutObject>,
+   unsigned bitfields2_;
+   unsigned bitfields3_;
+   Member<void*> members[6];
+-#if DCHECK_IS_ON()
+-  bool is_destroyed_;
+-#endif
+ };
+ 
+ ASSERT_SIZE(LayoutObject, SameSizeAsLayoutObject);
+@@ -493,9 +490,7 @@ LayoutObject::LayoutObject(Node* node)
+ 
+ LayoutObject::~LayoutObject() {
+   DCHECK(bitfields_.BeingDestroyed());
+-#if DCHECK_IS_ON()
+   DCHECK(is_destroyed_);
+-#endif
+   InstanceCounters::DecrementCounter(InstanceCounters::kLayoutObjectCounter);
+ }
+ 
+@@ -2697,16 +2692,13 @@ void LayoutObject::DumpLayoutObject(StringBuilder& string_builder,
+                                     bool dump_address,
+                                     unsigned show_tree_character_offset) const {
+   // This function doesn't call `NOT_DESTROYED()` to aid debugging.
+-#if DCHECK_IS_ON()
+-  std::optional<base::AutoReset<bool>> is_destroyed;
+-  if (is_destroyed_) {
++  const bool is_destroyed = is_destroyed_;
++  if (is_destroyed) {
+     string_builder.Append("[DESTROYED] ");
+-
+     // Temporarily reset `is_destroyed_` to make dumping possible. Code and
+     // functions in this function must be safe to call for a destroyed object.
+-    is_destroyed.emplace(const_cast<bool*>(&is_destroyed_), false);
++    const_cast<LayoutObject*>(this)->is_destroyed_ = false;
+   }
+-#endif  // DCHECK_IS_ON()
+ 
+   string_builder.Append(DecoratedName());
+ 
+@@ -2724,6 +2716,10 @@ void LayoutObject::DumpLayoutObject(StringBuilder& string_builder,
+     string_builder.Append('\t');
+     string_builder.Append(GetNode()->ToString());
+   }
++
++  if (is_destroyed) {
++    const_cast<LayoutObject*>(this)->is_destroyed_ = true;
++  }
+ }
+ 
+ void LayoutObject::DumpLayoutTreeAndMark(StringBuilder& string_builder,
+@@ -4236,9 +4232,10 @@ void LayoutObject::Destroy() {
+   // other house keepings.
+   bitfields_.SetBeingDestroyed(true);
+   WillBeDestroyed();
++
++  is_destroyed_ = true;
+ #if DCHECK_IS_ON()
+   DCHECK(!has_ax_object_) << this;
+-  is_destroyed_ = true;
+ #endif
+ }
+ 
+diff --git a/third_party/blink/renderer/core/layout/layout_object.h b/third_party/blink/renderer/core/layout/layout_object.h
+index 0352ceb9a80be04fb14f11d967e5a51e6da23842..658c1af8f5d4f491b6664a14cbd4ec2e83261507 100644
+--- a/third_party/blink/renderer/core/layout/layout_object.h
++++ b/third_party/blink/renderer/core/layout/layout_object.h
+@@ -306,6 +306,17 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
+   ~LayoutObject() override;
+   void Trace(Visitor*) const override;
+ 
++  // We only support checking if an object is destroyed if held by a WeakMember.
++  template <typename T>
++    requires(std::derived_from<T, LayoutObject>)
++  static T* GetWeak(WeakMember<T> weak_member) {
++    T* ptr = weak_member.Get();
++    if (ptr && !ptr->is_destroyed_) {
++      return ptr;
++    }
++    return nullptr;
++  }
++
+ // Should be added at the beginning of every method to ensure we are not
+ // accessing a LayoutObject after the Desroy() call.
+ #if DCHECK_IS_ON()
+@@ -3501,9 +3512,7 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
+   void SetDestroyedForTesting() {
+     NOT_DESTROYED();
+     bitfields_.SetBeingDestroyed(true);
+-#if DCHECK_IS_ON()
+     is_destroyed_ = true;
+-#endif
+   }
+ 
+   const ComputedStyle& SlowEffectiveStyle(StyleVariant style_variant) const;
+@@ -4319,10 +4328,10 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
+   Member<LayoutObject> next_;
+   Member<FragmentDataList> fragment_;
+ 
+-#if DCHECK_IS_ON()
+-  friend class CachedTextInputInfo;
++  // True after calling `WillBeDestroyed()`.
++  // DO NOT add a public accessor for this. Instead you should use a
++  // WeakMember, and LayoutObject::GetWeak to access.
+   bool is_destroyed_ = false;
+-#endif
+ };
+ 
+ template <typename T>

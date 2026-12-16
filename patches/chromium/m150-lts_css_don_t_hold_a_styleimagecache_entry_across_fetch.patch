@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 11 Dec 2026 01:43:00 +0000
+Subject: [M150-LTS][css] Don't hold a StyleImageCache entry across Fetch()
+
+CacheImageContent() kept a reference to its fetched_image_map_ entry
+while ImageResourceContent::Fetch() ran. Fetch() can lay out an SVG
+image synchronously, which can resolve style for the same document and
+insert into the map, growing it and freeing the backing array the
+reference pointed into.
+
+Store the result with Set() after Fetch() returns instead.
+
+Split out of https://crrev.com/c/8885149.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+Bug: 589094220, 589392168
+Change-Id: I9f1b3e5f732c7488b004324e7457a4395e09eb28
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896914
+Reviewed-by: Philip Rogers <pdr@chromium.org>
+Auto-Submit: David Grogan <dgrogan@chromium.org>
+Commit-Queue: Philip Rogers <pdr@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1763507}
+(cherry picked from commit 628c2d59889b02ffb1a752776eb2b6cca5137d14)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8896914, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8960469, upstream commit b23800df03e09bed94830b764c353955cde59ae7). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/css/style_image_cache.cc b/third_party/blink/renderer/core/css/style_image_cache.cc
+index 6e9e03560c196bf466bf6e535306edda07e43fa6..a70f979a3ba09d522bf747990b633122ca16d106 100644
+--- a/third_party/blink/renderer/core/css/style_image_cache.cc
++++ b/third_party/blink/renderer/core/css/style_image_cache.cc
+@@ -33,13 +33,18 @@ ImageResourceContent* StyleImageCache::CacheImageContent(
+ 
+   const KURL url_without_fragment =
+       MemoryCache::RemoveFragmentIdentifierIfNeeded(params.Url());
+-  auto& image_content =
+-      fetched_image_map_.insert(url_without_fragment.GetString(), nullptr)
+-          .stored_value->value;
+-  if (!image_content || !CanReuseImageContent(*image_content, params)) {
+-    image_content = ImageResourceContent::Fetch(params, fetcher);
++  const auto it = fetched_image_map_.find(url_without_fragment.GetString());
++  if (it != fetched_image_map_.end() && it->value &&
++      CanReuseImageContent(*it->value, params)) {
++    return it->value.Get();
+   }
+-  return image_content.Get();
++  // Fetch() can synchronously lay out an SVG image, which can resolve style
++  // for this document and insert into fetched_image_map_. Don't hold an
++  // iterator or reference into the map across it.
++  ImageResourceContent* image_content =
++      ImageResourceContent::Fetch(params, fetcher);
++  fetched_image_map_.Set(url_without_fragment.GetString(), image_content);
++  return image_content;
+ }
+ 
+ void StyleImageCache::Trace(Visitor* visitor) const {
+diff --git a/third_party/blink/renderer/core/css/style_image_cache_test.cc b/third_party/blink/renderer/core/css/style_image_cache_test.cc
+index 7cf38c3eb2d6fe0d788be1d36c3722098c8a8241..3c73a46f641120d00d31e2bea63348e5b332f43d 100644
+--- a/third_party/blink/renderer/core/css/style_image_cache_test.cc
++++ b/third_party/blink/renderer/core/css/style_image_cache_test.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "third_party/blink/renderer/core/css/style_image_cache.h"
+ 
++#include "base/functional/callback.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/test/bind.h"
+ #include "third_party/blink/renderer/core/css/style_engine.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+@@ -13,7 +16,11 @@
+ #include "third_party/blink/renderer/core/style/computed_style.h"
+ #include "third_party/blink/renderer/core/style/style_fetched_image.h"
+ #include "third_party/blink/renderer/core/testing/page_test_base.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
++#include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/heap/thread_state.h"
++#include "third_party/blink/renderer/platform/loader/fetch/fetch_parameters.h"
++#include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
+ #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+ #include "third_party/blink/renderer/platform/testing/url_test_helpers.h"
+ 
+@@ -34,6 +41,10 @@ class StyleImageCacheTest : public PageTestBase {
+   FetchedImageMap() {
+     return GetDocument().GetStyleEngine().style_image_cache_.fetched_image_map_;
+   }
++  ImageResourceContent* CacheImageContent(FetchParameters& params) {
++    return GetDocument().GetStyleEngine().style_image_cache_.CacheImageContent(
++        GetDocument().Fetcher(), params);
++  }
+ };
+ 
+ TEST_F(StyleImageCacheTest, DuplicateBackgroundImageURLs) {
+@@ -180,9 +191,21 @@ TEST_F(StyleImageCacheTest, WeakReferenceGC) {
+ 
+ class StyleImageCacheFrameClientTest : public EmptyLocalFrameClient {
+  public:
++  // Runs `callback` the next time a URL loader is created, i.e. synchronously
++  // inside ImageResourceContent::Fetch().
++  void SetOnCreateURLLoader(base::OnceClosure callback) {
++    on_create_url_loader_ = std::move(callback);
++  }
++
+   std::unique_ptr<URLLoader> CreateURLLoaderForTesting() override {
++    if (on_create_url_loader_) {
++      std::move(on_create_url_loader_).Run();
++    }
+     return URLLoaderMockFactory::GetSingletonInstance()->CreateURLLoader();
+   }
++
++ private:
++  base::OnceClosure on_create_url_loader_;
+ };
+ 
+ class StyleImageCacheWithLoadingTest : public StyleImageCacheTest {
+@@ -197,10 +220,12 @@ class StyleImageCacheWithLoadingTest : public StyleImageCacheTest {
+     auto setting_overrider = [](Settings& settings) {
+       settings.SetLoadsImagesAutomatically(true);
+     };
+-    PageTestBase::SetupPageWithClients(
+-        nullptr, MakeGarbageCollected<StyleImageCacheFrameClientTest>(),
+-        setting_overrider);
++    frame_client_ = MakeGarbageCollected<StyleImageCacheFrameClientTest>();
++    PageTestBase::SetupPageWithClients(nullptr, frame_client_,
++                                       setting_overrider);
+   }
++
++  Persistent<StyleImageCacheFrameClientTest> frame_client_;
+ };
+ 
+ TEST_F(StyleImageCacheWithLoadingTest, DuplicateBackgroundImageURLs) {
+@@ -312,4 +337,47 @@ TEST_F(StyleImageCacheWithLoadingTest, DifferingCORSModesImageURLs) {
+   EXPECT_NE(rule1_image, rule2_image);
+ }
+ 
++// ImageResourceContent::Fetch() can synchronously run code that caches more
++// images for the same document, e.g. when it lays out an SVG image. Those
++// inserts can rehash fetched_image_map_, so CacheImageContent() must not hold
++// a reference into the map across Fetch(). crbug.com/589094220
++TEST_F(StyleImageCacheWithLoadingTest, CacheImageContentReenteredDuringFetch) {
++  constexpr int kInnerCount = 24;
++  const KURL outer_url = url_test_helpers::ToKURL("http://test.com/outer.png");
++  url_test_helpers::RegisterMockedURLLoad(
++      outer_url, test::CoreTestDataPath(kTestResourceFilename),
++      kTestResourceMimeType);
++  Vector<KURL> inner_urls;
++  for (int i = 0; i < kInnerCount; ++i) {
++    inner_urls.push_back(url_test_helpers::ToKURL(
++        "http://test.com/inner" + base::NumberToString(i) + ".png"));
++    url_test_helpers::RegisterMockedURLLoad(
++        inner_urls.back(), test::CoreTestDataPath(kTestResourceFilename),
++        kTestResourceMimeType);
++  }
++
++  Persistent<GCedHeapVector<Member<ImageResourceContent>>> inner_images =
++      MakeGarbageCollected<GCedHeapVector<Member<ImageResourceContent>>>();
++  frame_client_->SetOnCreateURLLoader(base::BindLambdaForTesting([&]() {
++    for (const KURL& url : inner_urls) {
++      FetchParameters params(ResourceRequest(url),
++                             ResourceLoaderOptions(nullptr));
++      inner_images->push_back(CacheImageContent(params));
++    }
++  }));
++
++  FetchParameters outer_params(ResourceRequest(outer_url),
++                               ResourceLoaderOptions(nullptr));
++  ImageResourceContent* outer_image = CacheImageContent(outer_params);
++  url_test_helpers::ServeAsynchronousRequests();
++
++  ASSERT_TRUE(outer_image);
++  ASSERT_EQ(inner_images->size(), static_cast<wtf_size_t>(kInnerCount));
++  EXPECT_EQ(outer_image, FetchedImageMap().at(outer_url.GetString()));
++  for (int i = 0; i < kInnerCount; ++i) {
++    EXPECT_EQ(inner_images->at(i),
++              FetchedImageMap().at(inner_urls[i].GetString()));
++  }
++}
++
+ }  // namespace blink

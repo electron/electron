@@ -1,0 +1,310 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kent Tamura <tkent@chromium.org>
+Date: Mon, 7 Dec 2026 14:19:24 -0800
+Subject: [M156] Don't blur form controls synchronously on <fieldset> changes
+
+Original change's description:
+> Don't blur form controls synchronously on <fieldset> changes
+>
+> Previously, DisabledAttributeChanged() and ChildrenChanged() on
+> HTMLFieldSetElement called blur() synchronously on focused disabled
+> descendants, which could trigger style and layout tree updates during
+> DOM mutations and violate StyleEngine::DetachLayoutTreeScope invariants.
+> Per the HTML focus fixup rule, focus on newly disabled controls is fixed
+> up asynchronously during rendering instead.
+>
+> Guard these synchronous blur() calls behind a new kill-switch
+> RuntimeEnabledFeature, AvoidSynchronousBlurOnFieldsetChange, enabled by
+> default.
+>
+> Remove reconstruct-active-formatting-reentrant-document-write.html
+> because it relied on synchronous focusout/blur from <fieldset> child
+> changes to re-enter document.write() during
+> ReconstructTheActiveFormattingElements(); without synchronous blur in
+> HTMLFieldSetElement, that re-entry path during foster-parented
+> formatting element attachment no longer occurs. Existing unit tests that
+> relied on the same synchronous blur are updated to disable the
+> kill-switch flag for test coverage while the flag exists.
+>
+> Fixed: 591240690
+> Change-Id: I743f67097239f452307bd1a630691160eff880b8
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8887604
+> Auto-Submit: Kent Tamura <tkent@chromium.org>
+> Reviewed-by: Joey Arhar <jarhar@chromium.org>
+> Commit-Queue: Kent Tamura <tkent@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1760827}
+
+(cherry picked from commit f47429fe36516feb6890d7af86f8ce4f32d0bb82)
+
+Bug: 592896968,591240690
+Change-Id: I743f67097239f452307bd1a630691160eff880b8
+
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8895899
+Reviewed-by: Koji Ishii <kojii@chromium.org>
+Commit-Queue: Kent Tamura <tkent@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2629}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8887604, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8895899, upstream commit c30e568d61eb8e42dc10c688abcfb2b23a4d1f16). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/editing/commands/insert_text_command_test.cc b/third_party/blink/renderer/core/editing/commands/insert_text_command_test.cc
+index a737317374e0c01ccf9a5be16f37ee7558452d71..a09982cfd336e7a02a708b367293df4c8b6994c1 100644
+--- a/third_party/blink/renderer/core/editing/commands/insert_text_command_test.cc
++++ b/third_party/blink/renderer/core/editing/commands/insert_text_command_test.cc
+@@ -14,6 +14,7 @@
+ #include "third_party/blink/renderer/core/event_type_names.h"
+ #include "third_party/blink/renderer/core/page/focus_controller.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
++#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+ 
+ namespace blink {
+ 
+@@ -370,6 +371,7 @@ TEST_F(InsertTextCommandTest, MultilineSelectionCrash) {
+ }
+ 
+ TEST_F(InsertTextCommandTest, TrivialReplaceWithTargetTextShortenedDuringBlur) {
++  ScopedAvoidSynchronousBlurOnFieldsetChangeForTest avoid_sync_blur(false);
+   GetPage().GetFocusController().SetActive(true);
+   GetPage().GetFocusController().SetFocused(true);
+   SetBodyContent(
+@@ -407,6 +409,7 @@ TEST_F(InsertTextCommandTest, TrivialReplaceWithTargetTextShortenedDuringBlur) {
+ }
+ 
+ TEST_F(InsertTextCommandTest, TrivialReplaceWithTargetTextRemovedDuringBlur) {
++  ScopedAvoidSynchronousBlurOnFieldsetChangeForTest avoid_sync_blur(false);
+   GetPage().GetFocusController().SetActive(true);
+   GetPage().GetFocusController().SetFocused(true);
+   SetBodyContent(
+diff --git a/third_party/blink/renderer/core/editing/commands/replace_selection_command_test.cc b/third_party/blink/renderer/core/editing/commands/replace_selection_command_test.cc
+index a9d399ceb9c41b7e65725fca1268a3fc2a1101e6..133b78ed07f0252edbe927dc88810e113c7354ec 100644
+--- a/third_party/blink/renderer/core/editing/commands/replace_selection_command_test.cc
++++ b/third_party/blink/renderer/core/editing/commands/replace_selection_command_test.cc
+@@ -28,6 +28,7 @@
+ #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
+ #include "third_party/blink/renderer/core/testing/page_test_base.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+ 
+ namespace blink {
+ 
+@@ -722,6 +723,7 @@ TEST_F(ReplaceSelectionCommandTest, NormalizeNbspSkippedForTextarea) {
+ 
+ TEST_F(ReplaceSelectionCommandTest,
+        TrivialReplaceWithParkableTextMutatedDuringBlur) {
++  ScopedAvoidSynchronousBlurOnFieldsetChangeForTest avoid_sync_blur(false);
+   GetPage().GetFocusController().SetActive(true);
+   GetPage().GetFocusController().SetFocused(true);
+   SetBodyContent(
+@@ -765,6 +767,7 @@ TEST_F(ReplaceSelectionCommandTest,
+ 
+ TEST_F(ReplaceSelectionCommandTest,
+        TrivialReplaceWithTargetTextShortenedDuringBlur) {
++  ScopedAvoidSynchronousBlurOnFieldsetChangeForTest avoid_sync_blur(false);
+   GetPage().GetFocusController().SetActive(true);
+   GetPage().GetFocusController().SetFocused(true);
+   SetBodyContent(
+@@ -808,6 +811,7 @@ TEST_F(ReplaceSelectionCommandTest,
+ 
+ TEST_F(ReplaceSelectionCommandTest,
+        TrivialReplaceWithTargetTextRemovedDuringBlur) {
++  ScopedAvoidSynchronousBlurOnFieldsetChangeForTest avoid_sync_blur(false);
+   GetPage().GetFocusController().SetActive(true);
+   GetPage().GetFocusController().SetFocused(true);
+   SetBodyContent(
+diff --git a/third_party/blink/renderer/core/html/forms/html_field_set_element.cc b/third_party/blink/renderer/core/html/forms/html_field_set_element.cc
+index 7c4cb9432ad5dd8b825a1e19fb0ce24616b97650..916a1d38cde0edc58d6f09b0269088a05c3f6863 100644
+--- a/third_party/blink/renderer/core/html/forms/html_field_set_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_field_set_element.cc
+@@ -164,7 +164,10 @@ void HTMLFieldSetElement::DisabledAttributeChanged(
+   }
+   if (Element* focused_element =
+           InvalidateDescendantDisabledStateAndFindFocusedOne(*this, reason)) {
+-    focused_element->blur();
++    if (!RuntimeEnabledFeatures::
++            AvoidSynchronousBlurOnFieldsetChangeEnabled()) {
++      focused_element->blur();
++    }
+   }
+ }
+ 
+@@ -198,7 +201,8 @@ void HTMLFieldSetElement::ChildrenChanged(const ChildrenChange& change) {
+       }
+     }
+   }
+-  if (!GetDocument().StatePreservingAtomicMoveInProgress() && focused_element) {
++  if (!RuntimeEnabledFeatures::AvoidSynchronousBlurOnFieldsetChangeEnabled() &&
++      !GetDocument().StatePreservingAtomicMoveInProgress() && focused_element) {
+     focused_element->blur();
+   }
+ }
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 8187c4456b6a95b91cb0ab27348aa1d6633759fd..7c80b3dfcf6558eb5dba121faf828cad3d41f589 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -838,6 +838,11 @@
+       name: "AvoidSynchronousBlurOnDisabledAttributeChange",
+       status: "stable",
+     },
++    {
++      // https://crbug.com/591240690.
++      name: "AvoidSynchronousBlurOnFieldsetChange",
++      status: "stable",
++    },
+     // When enabled, enforces new interoperable semantics for 3D transforms.
+     // See crbug.com/1008483.
+     {
+diff --git a/third_party/blink/web_tests/external/wpt/html/interaction/focus/processing-model/focus-fixup-rule-one-no-dialogs-expected.txt b/third_party/blink/web_tests/external/wpt/html/interaction/focus/processing-model/focus-fixup-rule-one-no-dialogs-expected.txt
+index 36637678ac3e7e686d2465b812cf555898aacb64..0fda545e82aced9bdf3988748c23b5f99f842f21 100644
+--- a/third_party/blink/web_tests/external/wpt/html/interaction/focus/processing-model/focus-fixup-rule-one-no-dialogs-expected.txt
++++ b/third_party/blink/web_tests/external/wpt/html/interaction/focus/processing-model/focus-fixup-rule-one-no-dialogs-expected.txt
+@@ -1,13 +1,8 @@
+ This is a testharness.js-based test.
+ [FAIL] #button2
+   assert_equals: active element isn't fixed-up sync expected Element node <button id="button2" hidden="">Button 2</button> but got Element node <body><div>\n  <button id="button1" disabled="">Button 1</...
+-[FAIL] #button4
+-  assert_equals: active element isn't fixed-up sync expected Element node <button id="button4">Button 4</button> but got Element node <body><div>\n  <button id="button1" disabled="">Button 1</...
+-[FAIL] #button5
+-  assert_equals: active element isn't fixed-up sync expected Element node <button id="button5">Button 5</button> but got Element node <body><div>\n  <button id="button1" disabled="">Button 1</...
+ [FAIL] #div
+   assert_equals: active element isn't fixed-up sync expected Element node <div id="div">Div</div> but got Element node <body><div>\n  <button id="button1" disabled="">Button 1</...
+ [FAIL] #editable
+   assert_equals: active element isn't fixed-up sync expected Element node <div id="editable" contenteditable="false">editor</div> but got Element node <body><div>\n  <button id="button1" disabled="">Button 1</...
+ Harness: the test ran to completion.
+-
+diff --git a/third_party/blink/web_tests/external/wpt/html/semantics/forms/the-fieldset-element/disabled-003.html b/third_party/blink/web_tests/external/wpt/html/semantics/forms/the-fieldset-element/disabled-003.html
+index de01eb57fcc6f4bc3ea94032673bdba312cc6313..da34c485627d84380eef2c0b85f06dc5c44836b8 100644
+--- a/third_party/blink/web_tests/external/wpt/html/semantics/forms/the-fieldset-element/disabled-003.html
++++ b/third_party/blink/web_tests/external/wpt/html/semantics/forms/the-fieldset-element/disabled-003.html
+@@ -2,10 +2,12 @@
+ <meta charset="utf-8">
+ <title>Disable nested fieldsets with focused element</title>
+ <link rel="help" href="https://html.spec.whatwg.org/multipage/#the-fieldset-element">
++<link rel="help" href="https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering">
+ <link rel="help" href="https://bugs.chromium.org/p/chromium/issues/detail?id=1427047">
+ <link rel="author" href="mailto:xiaochengh@chromium.org">
+ <script src="/resources/testharness.js"></script>
+ <script src="/resources/testharnessreport.js"></script>
++<script src="/common/rendering-utils.js"></script>
+ 
+ <div id=container1>
+   <fieldset id=target1>
+@@ -17,23 +19,29 @@
+   </fieldset>
+ </div>
+ <script>
+-test(() => {
++promise_test(async () => {
+   input1.focus();
++  assert_equals(document.activeElement, input1, 'Input should initially be focused');
+   target1.disabled = true;
++
++  // Focus fixup runs during a rendering update.
++  await waitForAtLeastOneFrame();
+   assert_not_equals(document.activeElement, input1);
+ }, 'Disable light-nested fieldsets should not crash');
+ </script>
+ 
+ <div id=container2></div>
+ <script>
+-test(() => {
++promise_test(async () => {
+   let n = 100;
+   let markup = '<fieldset><legend>foo</legend>'.repeat(n) +
+                '<input id=input2>' + '</fieldset>'.repeat(n);
+   container2.innerHTML = markup;
+   input2.focus();
++  assert_equals(document.activeElement, input2, 'Input should initially be focused');
+   container2.firstChild.disabled = true;
++
++  await waitForAtLeastOneFrame();
+   assert_not_equals(document.activeElement, input2);
+ }, 'Disable deep-nested fieldsets should not hang');
+ </script>
+-
+diff --git a/third_party/blink/web_tests/external/wpt/html/semantics/forms/the-fieldset-element/remove-child-with-focused-disabled-legend-control-crash.html b/third_party/blink/web_tests/external/wpt/html/semantics/forms/the-fieldset-element/remove-child-with-focused-disabled-legend-control-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..d23fa6cf507215f7b67fa0fc1306746f06ee6a5b
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/html/semantics/forms/the-fieldset-element/remove-child-with-focused-disabled-legend-control-crash.html
+@@ -0,0 +1,15 @@
++<!DOCTYPE html>
++<link rel="help" href="https://html.spec.whatwg.org/multipage/interaction.html#focus-fixup-rule">
++<link rel="help" href="https://crbug.com/591240690">
++<fieldset id="fieldset">
++  <legend><button id="button">b</button></legend>
++  <div id="child">c</div>
++</fieldset>
++<script>
++  document.body.offsetTop;
++  button.focus();
++  button.setAttribute("disabled", "");
++  document.body.offsetTop;
++  fieldset.style.display = "grid";
++  child.remove();
++</script>
+diff --git a/third_party/blink/web_tests/wpt_internal/html/syntax/parsing/reconstruct-active-formatting-reentrant-document-write.html b/third_party/blink/web_tests/wpt_internal/html/syntax/parsing/reconstruct-active-formatting-reentrant-document-write.html
+deleted file mode 100644
+index 5fab4ad594e70ae154827066631cda41d95a19ee..0000000000000000000000000000000000000000
+--- a/third_party/blink/web_tests/wpt_internal/html/syntax/parsing/reconstruct-active-formatting-reentrant-document-write.html
++++ /dev/null
+@@ -1,60 +0,0 @@
+-<!DOCTYPE html>
+-<meta charset="utf-8">
+-<link rel="author" href="mailto:masonf@chromium.org">
+-<link rel="help" href="https://html.spec.whatwg.org/multipage/parsing.html#reconstruct-the-active-formatting-elements">
+-<script src="/resources/testharness.js"></script>
+-<script src="/resources/testharnessreport.js"></script>
+-
+-<script>
+-if (window.testRunner) {
+-  testRunner.setWindowFocus(true);
+-}
+-
+-function parseInIframe(t, html) {
+-  const iframe = document.createElement("iframe");
+-  document.documentElement.appendChild(iframe);
+-  t.add_cleanup(() => iframe.remove());
+-  return new Promise((resolve) => {
+-    iframe.onload = () => resolve(iframe);
+-    const doc = iframe.contentDocument;
+-    doc.open();
+-    doc.write(html);
+-    doc.close();
+-  });
+-}
+-
+-promise_test(async (t) => {
+-  const iframe = await parseInIframe(
+-    t,
+-    `<!DOCTYPE html>
+-    <fieldset>
+-      <legend><input id="inp"></legend>
+-      <table>
+-        <b>
+-        <script>
+-        window.focusOutFired = false;
+-        const inp = document.getElementById("inp");
+-        inp.addEventListener("focusout", () => {
+-          window.focusOutFired = true;
+-          let s = "";
+-          for (let i = 0; i < 50; ++i) {
+-            s += "<b a" + i + ">";
+-          }
+-          document.write(s);
+-        }, { once: true });
+-        window.focus();
+-        inp.focus();
+-        inp.disabled = true;
+-        <\/script>
+-        <tbody>
+-        <img>
+-      </table>
+-    </fieldset>`,
+-  );
+-
+-  const doc = iframe.contentDocument;
+-  const win = iframe.contentWindow;
+-  assert_true(win.focusOutFired, "focusout should have fired during foster-parented element attachment");
+-  assert_equals(doc.querySelectorAll("[a0]").length, 1, "Injected formatting elements should not be duplicated");
+-}, "ReconstructTheActiveFormattingElements reentrancy check, via document.write");
+-</script>

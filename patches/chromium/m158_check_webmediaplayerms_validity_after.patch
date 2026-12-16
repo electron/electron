@@ -1,0 +1,283 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Guido Urdaneta <guidou@chromium.org>
+Date: Thu, 3 Dec 2026 02:13:30 -0800
+Subject: [M158] Check WebMediaPlayerMS validity after
+ PaintCanvasVideoRenderer::Copy
+
+Original change's description:
+> Check WebMediaPlayerMS validity after PaintCanvasVideoRenderer::Copy
+>
+> In WebMediaPlayerMSCompositor::ReplaceCurrentFrameWithACopy(), copying a
+> shared-image-backed frame performs raster operations that can
+> synchronously flush pending GPU channel callbacks and trigger teardown
+> of WebMediaPlayerMS and its compositor.
+>
+> Use a local PaintCanvasVideoRenderer during CopyFrame() and verify a
+> stack-local player WeakPtr in ReplaceCurrentFrameWithACopy() before
+> touching any member of the compositor.
+>
+> Fixed: 591378381
+> Change-Id: Ifaa39c66c065c98985493a7df7e1fa8cf06588e8
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8881076
+> Commit-Queue: Guido Urdaneta <guidou@chromium.org>
+> Reviewed-by: Johannes Kron <kron@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1758683}
+
+(cherry picked from commit 77b9ee8df528018f97d678fa5538849d4786a674)
+
+Bug: 592451221,591378381
+Change-Id: Ifaa39c66c065c98985493a7df7e1fa8cf06588e8
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8899282
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8127@{#3152}
+Cr-Branched-From: df5c5abe6527926adf7ebf8540a8e6a0f9df7945-refs/heads/main@{#1727472}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8881076, cherry-picked from its M158 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8899282, upstream commit ffe3047a35256ce693fec1304443dc63d73e7740). Applied without changes.
+
+diff --git a/third_party/blink/renderer/modules/mediastream/DEPS b/third_party/blink/renderer/modules/mediastream/DEPS
+index b5717880bcae8bf4115463c420db1350034e867a..98b29aa74c49ec665ea51a5226227675c3d41776 100644
+--- a/third_party/blink/renderer/modules/mediastream/DEPS
++++ b/third_party/blink/renderer/modules/mediastream/DEPS
+@@ -74,4 +74,8 @@ specific_include_rules = {
+         "+base/threading/thread.h",
+         "+third_party/blink/renderer/platform/testing/video_frame_utils.h",
+     ],
++    "web_media_player_ms_test\\.cc": [
++        "+components/viz/test/test_context_provider.h",
++        "+components/viz/test/test_raster_interface.h",
++    ],
+ }
+diff --git a/third_party/blink/renderer/modules/mediastream/web_media_player_ms_compositor.cc b/third_party/blink/renderer/modules/mediastream/web_media_player_ms_compositor.cc
+index 0e08d117eeeda6221c601ca7cf2eb801056c1479..be178db8a63c9d757c33dd5a45ac7bbf02c513a7 100644
+--- a/third_party/blink/renderer/modules/mediastream/web_media_player_ms_compositor.cc
++++ b/third_party/blink/renderer/modules/mediastream/web_media_player_ms_compositor.cc
+@@ -64,8 +64,7 @@ enum class ReasonToClearRenderBuffer {
+ 
+ // This function copies |frame| to a new I420 or YV12A media::VideoFrame.
+ scoped_refptr<media::VideoFrame> CopyFrame(
+-    scoped_refptr<media::VideoFrame> frame,
+-    base::WeakPtr<WebMediaPlayerMS> player) {
++    scoped_refptr<media::VideoFrame> frame) {
+   scoped_refptr<media::VideoFrame> new_frame;
+   if (frame->HasSharedImage()) {
+     DCHECK(frame->format() == media::PIXEL_FORMAT_ARGB ||
+@@ -75,12 +74,6 @@ scoped_refptr<media::VideoFrame> CopyFrame(
+            frame->format() == media::PIXEL_FORMAT_I420 ||
+            frame->format() == media::PIXEL_FORMAT_NV12);
+     auto provider = Platform::Current()->SharedMainThreadContextProvider();
+-    // Creating or accessing the shared main thread context provider can
+-    // synchronously flush pending GPU channel callbacks, which may trigger
+-    // garbage collection and shut down `player`.
+-    if (!player) {
+-      return nullptr;
+-    }
+     if (!provider) {
+       // Return a black frame (yuv = {0, 0x80, 0x80}).
+       return media::VideoFrame::CreateColorFrame(
+@@ -93,8 +86,8 @@ scoped_refptr<media::VideoFrame> CopyFrame(
+     cc::SkiaPaintCanvas paint_canvas(bitmap);
+ 
+     DCHECK(provider->RasterInterface());
+-    player->GetPaintCanvasVideoRenderer()->Copy(frame.get(), &paint_canvas,
+-                                                provider.get());
++    media::PaintCanvasVideoRenderer video_renderer;
++    video_renderer.Copy(frame.get(), &paint_canvas, provider.get());
+ 
+     bitmap.setImmutable();
+     new_frame =
+@@ -1154,24 +1147,25 @@ void WebMediaPlayerMSCompositor::StopRenderingInternal() {
+ void WebMediaPlayerMSCompositor::ReplaceCurrentFrameWithACopy() {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+   scoped_refptr<media::VideoFrame> current_frame_ref;
++  base::WeakPtr<WebMediaPlayerMS> player;
+   {
+     base::AutoLock auto_lock(current_frame_lock_);
+     if (!current_frame_ || !player_ || current_frame_is_copy_)
+       return;
+     current_frame_ref = current_frame_;
++    player = player_;
+   }
+   // Copy the frame so that rendering can show the last received frame.
+   // The original frame must not be referenced when the player is paused since
+   // there might be a finite number of available buffers. E.g, video that
+   // originates from a video camera, HW decoded frames.
+-  scoped_refptr<media::VideoFrame> copied_frame =
+-      CopyFrame(current_frame_ref, player_);
+-  if (!copied_frame) {
++  scoped_refptr<media::VideoFrame> copied_frame = CopyFrame(current_frame_ref);
++  if (!player || !copied_frame) {
+     // Pending GPU channel callbacks flushed while `CopyFrame()` accesses the
+-    // context provider may trigger garbage collection and run
+-    // `WebMediaPlayerMS::Shutdown()`, which posts `this` for deletion on
+-    // another thread. Do not access any members of `this` when `copied_frame`
+-    // is null.
++    // context provider or copies the frame may trigger garbage collection and
++    // run `WebMediaPlayerMS::Shutdown()`, which posts `this` for deletion on
++    // another thread. Do not access any members of `this` when `player` has
++    // been invalidated.
+     return;
+   }
+   // Copying frame can take time, so only set the copied frame if
+diff --git a/third_party/blink/renderer/modules/mediastream/web_media_player_ms_test.cc b/third_party/blink/renderer/modules/mediastream/web_media_player_ms_test.cc
+index c45c48e2dcd12b7312d2ee6cc72f5ff2fadece7d..2236b83c75ee45fdd46bec73cbb13202a2192892 100644
+--- a/third_party/blink/renderer/modules/mediastream/web_media_player_ms_test.cc
++++ b/third_party/blink/renderer/modules/mediastream/web_media_player_ms_test.cc
+@@ -23,6 +23,8 @@
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+ #include "cc/layers/layer.h"
++#include "components/viz/test/test_context_provider.h"
++#include "components/viz/test/test_raster_interface.h"
+ #include "gpu/command_buffer/client/client_shared_image.h"
+ #include "gpu/command_buffer/client/test_shared_image_interface.h"
+ #include "media/base/media_content_type.h"
+@@ -665,6 +667,41 @@ class WebMediaPlayerMSTest
+ 
+   void RunCompositorTaskRunner();
+ 
++  void EnqueueMappableGpuFrame() {
++    InitializeWebMediaPlayerMS();
++    LoadAndGetFrameProvider(false);
++
++    const gfx::Size frame_size(320, 240);
++    auto shared_image = test_sii_->CreateSharedImage(
++        {viz::MultiPlaneFormat::kNV12, frame_size, gfx::ColorSpace(),
++         gpu::SharedImageUsageSet(gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY |
++                                  gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
++                                  gpu::SHARED_IMAGE_USAGE_RASTER_READ),
++         "WebMediaPlayerMSTest"},
++        gpu::kNullSurfaceHandle, gfx::BufferUsage::GPU_READ);
++    auto gpu_frame = media::VideoFrame::WrapMappableSharedImage(
++        std::move(shared_image), test_sii_->GenVerifiedSyncToken(),
++        base::NullCallback(), gfx::Rect(frame_size), frame_size,
++        base::TimeDelta());
++
++    compositor_->SetVideoFrameProviderClient(submitter_ptr_);
++    compositor_->EnqueueFrame(std::move(gpu_frame), /*is_copy=*/false);
++    RunCompositorTaskRunner();
++  }
++
++  void ShutdownPlayerAndWaitForCompositorDestruction(
++      bool& compositor_destroyed) {
++    base::RunLoop destroy_loop;
++    EXPECT_CALL(*submitter_ptr_, StopUsingProvider()).WillOnce([&]() {
++      compositor_destroyed = true;
++      destroy_loop.Quit();
++    });
++    compositor_ = nullptr;
++    player_->Shutdown();
++    player_.reset();
++    destroy_loop.Run();
++  }
++
+   base::test::TaskEnvironment task_environment_{
+       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
+   raw_ptr<MockRenderFactory, DanglingUntriaged> render_factory_;
+@@ -1709,44 +1746,78 @@ TEST_P(WebMediaPlayerMSTest,
+     base::OnceClosure on_query_;
+   };
+ 
+-  InitializeWebMediaPlayerMS();
+-  LoadAndGetFrameProvider(false);
+-
+-  const gfx::Size frame_size(320, 240);
+-  auto shared_image = test_sii_->CreateSharedImage(
+-      {viz::MultiPlaneFormat::kNV12, frame_size, gfx::ColorSpace(),
+-       gpu::SharedImageUsageSet(gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY |
+-                                gpu::SHARED_IMAGE_USAGE_DISPLAY_READ),
+-       "WebMediaPlayerMSTest"},
+-      gpu::kNullSurfaceHandle, gfx::BufferUsage::GPU_READ);
+-  auto gpu_frame = media::VideoFrame::WrapMappableSharedImage(
+-      std::move(shared_image), test_sii_->GenVerifiedSyncToken(),
+-      base::NullCallback(), gfx::Rect(frame_size), frame_size,
+-      base::TimeDelta());
+-
+-  compositor_->SetVideoFrameProviderClient(submitter_ptr_);
+-  compositor_->EnqueueFrame(std::move(gpu_frame), /*is_copy=*/false);
+-  RunCompositorTaskRunner();
++  EnqueueMappableGpuFrame();
+ 
+   bool compositor_destroyed = false;
+   ScopedTestingPlatformSupport<ContextProviderTestingPlatform,
+                                base::OnceClosure>
+       platform(base::BindLambdaForTesting([&]() {
+-        base::RunLoop destroy_loop;
+-        EXPECT_CALL(*submitter_ptr_, StopUsingProvider()).WillOnce([&]() {
+-          compositor_destroyed = true;
+-          destroy_loop.Quit();
+-        });
+-        compositor_ = nullptr;
+-        player_->Shutdown();
+-        player_.reset();
+-        destroy_loop.Run();
++        ShutdownPlayerAndWaitForCompositorDestruction(compositor_destroyed);
+       }));
+ 
+   compositor_->ReplaceCurrentFrameWithACopy();
+   EXPECT_TRUE(compositor_destroyed);
+ }
+ 
++TEST_P(WebMediaPlayerMSTest,
++       ReplaceCurrentFrameWithACopyHandlesPlayerShutdownDuringRasterCopy) {
++  class ShutdownOnCopyRasterInterface : public viz::TestRasterInterface {
++   public:
++    explicit ShutdownOnCopyRasterInterface(base::OnceClosure on_copy)
++        : on_copy_(std::move(on_copy)) {}
++
++    void CopySharedImage(const gpu::Mailbox& source_mailbox,
++                         const gpu::Mailbox& dest_mailbox,
++                         GLint xoffset,
++                         GLint yoffset,
++                         GLint x,
++                         GLint y,
++                         GLsizei width,
++                         GLsizei height) override {
++      if (on_copy_) {
++        std::move(on_copy_).Run();
++      }
++    }
++
++   private:
++    base::OnceClosure on_copy_;
++  };
++
++  class ContextProviderTestingPlatform : public TestingPlatformSupport {
++   public:
++    explicit ContextProviderTestingPlatform(
++        scoped_refptr<viz::RasterContextProvider> provider)
++        : provider_(std::move(provider)) {}
++
++    scoped_refptr<viz::RasterContextProvider> SharedMainThreadContextProvider()
++        override {
++      return provider_;
++    }
++
++   private:
++    scoped_refptr<viz::RasterContextProvider> provider_;
++  };
++
++  EnqueueMappableGpuFrame();
++
++  bool compositor_destroyed = false;
++  auto raster_interface = std::make_unique<ShutdownOnCopyRasterInterface>(
++      base::BindLambdaForTesting([&]() {
++        ShutdownPlayerAndWaitForCompositorDestruction(compositor_destroyed);
++      }));
++  auto context_provider =
++      viz::TestContextProvider::CreateRaster(std::move(raster_interface));
++  ASSERT_EQ(context_provider->BindToCurrentSequence(),
++            gpu::ContextResult::kSuccess);
++
++  ScopedTestingPlatformSupport<ContextProviderTestingPlatform,
++                               scoped_refptr<viz::RasterContextProvider>>
++      platform(std::move(context_provider));
++
++  compositor_->ReplaceCurrentFrameWithACopy();
++  EXPECT_TRUE(compositor_destroyed);
++}
++
+ TEST_P(WebMediaPlayerMSTest, VolumeMultiplierAdjustsOutputVolume) {
+   InitializeWebMediaPlayerMS();
+   is_audio_element_ = true;

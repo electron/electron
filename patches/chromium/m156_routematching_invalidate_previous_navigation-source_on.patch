@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Noam Rosenthal <nrosenthal@chromium.org>
+Date: Thu, 3 Dec 2026 02:30:55 -0800
+Subject: [M156] [RouteMatching] Invalidate previous :navigation-source on
+ state replace
+
+Original change's description:
+> [RouteMatching] Invalidate previous :navigation-source on state replace
+>
+> When a nested navigation starts while an earlier NavigationState is
+> still installed on the Document (for example, during focus reset),
+> NavigationState::Create replaces the Document's NavigationState but
+> previously only invalidated the incoming source element. Retain the
+> outgoing source element before replacing the state and invalidate it
+> when it differs from the new source element.
+>
+> Fixed: 590209766
+> Change-Id: Ib99b9bffa0140f19c70a7c34adf84d667ce33b6d
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8889423
+> Reviewed-by: Morten Stenshorne <mstensho@chromium.org>
+> Commit-Queue: Noam Rosenthal <nrosenthal@google.com>
+> Cr-Commit-Position: refs/heads/main@{#1758742}
+
+(cherry picked from commit 61d353f2097491ed89299c67e92fe4b8a188e655)
+
+Bug: 592452618,590209766
+Change-Id: Ib99b9bffa0140f19c70a7c34adf84d667ce33b6d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8891146
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2546}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8889423 (picked from the M156 merge https://chromium-review.googlesource.com/c/chromium/src/+/8891146). On this branch NavigationState has no Create() and is not a Document supplement; the state is created and installed by RouteMap::OnNavigationStart() in third_party/blink/renderer/core/route_matching/route_map.cc (upstream moved it to NavigationState::Create() in the later "Untangle NavigationState from RouteMap" refactor), so the hunk was hand-applied there: the outgoing source element is retained from navigation_state_ before it is replaced, and it is invalidated when it differs from the new source element, while the new source element is only invalidated when it differs from the previous one. The pseudo-class enum on this branch is still CSSSelector::kPseudoNavSource (renamed to kPseudoNavigationSource upstream later). navigation_state.cc was kept as the branch version (nothing to change there). The new web test navigation-source-nested-navigation.html was dropped.
+
+diff --git a/third_party/blink/renderer/core/route_matching/route_map.cc b/third_party/blink/renderer/core/route_matching/route_map.cc
+index 9a105acc44d508d3e4f9d4569d74fc4188867d6c..40b37457182b13398faf283333ec88e5667938ea 100644
+--- a/third_party/blink/renderer/core/route_matching/route_map.cc
++++ b/third_party/blink/renderer/core/route_matching/route_map.cc
+@@ -164,6 +164,10 @@ void RouteMap::EstablishNavigationStateFromActivation() {
+ void RouteMap::OnNavigationStart(const KURL& previous_url,
+                                  const KURL& next_url,
+                                  Element* source_element) {
++  Element* previous_source = nullptr;
++  if (navigation_state_) {
++    previous_source = navigation_state_->GetSourceElement();
++  }
+   navigation_state_ = MakeGarbageCollected<NavigationState>(
+       previous_url, next_url, source_element);
+   UpdateActiveRoutes();
+@@ -173,7 +177,10 @@ void RouteMap::OnNavigationStart(const KURL& previous_url,
+   style_engine.SetNeedsActiveStyleUpdate(GetDocument());
+   style_engine.UpdateActiveStyle();
+ 
+-  if (source_element) {
++  if (previous_source && previous_source != source_element) {
++    previous_source->PseudoStateChanged(CSSSelector::kPseudoNavSource);
++  }
++  if (source_element && source_element != previous_source) {
+     source_element->PseudoStateChanged(CSSSelector::kPseudoNavSource);
+   }
+ }

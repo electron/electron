@@ -1,0 +1,454 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Greg Daniel <egdaniel@google.com>
+Date: Thu, 19 Nov 2026 10:10:31 -0500
+Subject: [M150-LTS] Keep nearest decal subset test edges within fp16 precision
+
+On GPUs whose fragment shaders only have fp16 floats (e.g. Mali-400),
+coordinates within ~1/600 texel of a decal decision edge can't be
+resolved at larger texture coordinates: just below 3 or 4 the +0.001
+border-test bias rounds up a full fp16 step (1/512) onto the integer,
+and just below 5 round-to-nearest conversion alone lands on 5.0. This
+flipped the SubTexel 300x edge at 3.0 on the Mali-400 bot.
+
+Rework the shared NearestDecalSubsetTestCases and FilterResultTest's
+NearestDecalSubsetSampling to use a 3x3 source whose single blue center
+texel is the subset, so every edge approached from below sits at
+texture coordinate <= 2 for both surface origins (the center texel is
+its own Y-flip). Expectations stay exact on all backends, and every case
+still detects out-of-subset (red) reads. The bias-window case now
+asserts exactly one blue pixel among the backend-dependent candidates.
+
+Bug: b/580510188
+Change-Id: I7e565965d94c22b7139cba61054581f64cb7be05
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1434297
+Commit-Queue: Greg Daniel <egdaniel@google.com>
+Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+(cherry picked from commit 2f1436ba8e649110e53a1cc9ed1d4e42a637d92f)
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1450636
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+
+Electron adaptation notes (44-x-y): Backport of https://skia-review.googlesource.com/c/skia/+/1434297, cherry-picked from its M150 LTS landing (https://skia-review.googlesource.com/c/skia/+/1450636, upstream commit 4c208a2031b268a4d4844d1a38488546d2e51951). Applied without changes.
+
+diff --git a/tests/FilterResultTest.cpp b/tests/FilterResultTest.cpp
+index 96af24e03ab505ccee4642da183e508f26c5baeb..10427437d13a66729755b0ba033f3d7a9c58592e 100644
+--- a/tests/FilterResultTest.cpp
++++ b/tests/FilterResultTest.cpp
+@@ -2995,10 +2995,13 @@ DEF_TEST_SUITE(NearestDecalSubsetSampling,
+         return bm;
+     };
+ 
+-    // Build a 6x6 image whose outer 1px border is red and inner [1, 1, 5, 5] is blue, then
+-    // decal-crop to [1, 1, 5, 5] so decal tiling operates on a strict subset surrounded on all
+-    // four sides by red texels in the same backing store (immune to desiredOutput backpropagation).
+-    sk_sp<SkDevice> srcDev = r.backend()->makeDevice({6, 6}, colorSpace);
++    // Build a 3x3 red image whose single center texel [1, 1, 2, 2] is blue, then decal-crop to
++    // [1, 1, 2, 2] so decal tiling operates on a strict subset surrounded on all four sides by red
++    // texels in the same backing store (immune to desiredOutput backpropagation). Keeping every
++    // decision edge at texture coordinate <= 2 avoids fp16 fragment precision limits on devices
++    // like Mali-400 (see tests/NearestDecalSubsetTestCases.h).
++    constexpr SkRect kSubset = {1.f, 1.f, 2.f, 2.f};
++    sk_sp<SkDevice> srcDev = r.backend()->makeDevice({3, 3}, colorSpace);
+     if (!srcDev) {
+         return;
+     }
+@@ -3008,19 +3011,17 @@ DEF_TEST_SUITE(NearestDecalSubsetSampling,
+         SkPaint bluePaint;
+         bluePaint.setColor(SK_ColorBLUE);
+         bluePaint.setBlendMode(SkBlendMode::kSrc);
+-        srcCanvas.drawRect(SkRect::MakeLTRB(1.f, 1.f, 5.f, 5.f), bluePaint);
++        srcCanvas.drawRect(kSubset, bluePaint);
+         srcDev->setImmutable();
+     }
+-    sk_sp<SkSpecialImage> srcSpecial = srcDev->snapSpecial(SkIRect::MakeWH(6, 6));
++    sk_sp<SkSpecialImage> srcSpecial = srcDev->snapSpecial(SkIRect::MakeWH(3, 3));
+     if (!srcSpecial) {
+         return;
+     }
+     sk_sp<SkImageFilter> imgFilter =
+             SkImageFilters::Image(srcSpecial->asImage(), SkFilterMode::kNearest);
+     sk_sp<SkImageFilter> cropFilter =
+-            SkImageFilters::Crop(SkRect::MakeLTRB(1.f, 1.f, 5.f, 5.f),
+-                                 SkTileMode::kDecal,
+-                                 std::move(imgFilter));
++            SkImageFilters::Crop(kSubset, SkTileMode::kDecal, std::move(imgFilter));
+ 
+     auto expectPixel = [&](const SkBitmap& bm, int x, int y, SkColor expected, const char* label) {
+         const SkColor actual = bm.getColor(x, y);
+@@ -3037,55 +3038,51 @@ DEF_TEST_SUITE(NearestDecalSubsetSampling,
+     // Case 1: Fractional translations outside Ganesh's +0.001 near-integer snap bias window but
+     // within an 8-bit sub-texel sampler's round-to-nearest window (half of the 1/256 LSB, i.e.
+     // 1/512 ~= 0.00195), where hardware would snap the coordinate onto the next texel:
+-    // - offset 0.5015 -> local coords k - 0.0015 -> subset [1, 5] lands on pixels [2, 5].
+-    // - offset 0.4985 -> local coords k + 0.0015 -> subset [1, 5] lands on pixels [1, 4].
++    // - offset 0.5015 -> local coords k - 0.0015 -> subset [1, 2] lands on pixel 2.
++    // - offset 0.4985 -> local coords k + 0.0015 -> subset [1, 2] lands on pixel 1.
+     for (float offset : {0.5015f, 0.4985f}) {
+-        const int firstInside = offset > 0.5f ? 2 : 1;
++        const int inside = offset > 0.5f ? 2 : 1;
+         sk_sp<SkImageFilter> matrixFilter = SkImageFilters::MatrixTransform(
+                 SkMatrix::Translate(offset, offset),
+                 SkSamplingOptions(SkFilterMode::kNearest),
+                 cropFilter);
+-        SkBitmap actual = renderFilteredLayer(std::move(matrixFilter), {8, 8});
++        SkBitmap actual = renderFilteredLayer(std::move(matrixFilter), {4, 4});
+         if (!actual.drawsNothing()) {
+-            for (int y = 0; y < 8; ++y) {
+-                for (int x = 0; x < 8; ++x) {
+-                    const bool inside = x >= firstInside && x <= firstInside + 3 &&
+-                                        y >= firstInside && y <= firstInside + 3;
+-                    const SkColor expected = inside ? SK_ColorBLUE : SK_ColorTRANSPARENT;
++            for (int y = 0; y < 4; ++y) {
++                for (int x = 0; x < 4; ++x) {
++                    const SkColor expected =
++                            (x == inside && y == inside) ? SK_ColorBLUE : SK_ColorTRANSPARENT;
+                     expectPixel(actual, x, y, expected, "Case 1");
+                 }
+             }
+         }
+     }
+ 
+-    // Case 2: 300x nearest magnification of the strict subset [1, 1, 5, 5] along both X and Y.
++    // Case 2: 300x nearest magnification of the strict subset [1, 1, 2, 2] along both X and Y. The
++    // subset covers device pixels [300, 600) along the magnified axis and pixel 1 along the other.
+     {
+         sk_sp<SkImageFilter> scaleX = SkImageFilters::MatrixTransform(
+-                SkMatrix::Scale(300.f, 1.f),
+-                SkSamplingOptions(SkFilterMode::kNearest),
+-                cropFilter);
+-        SkBitmap actualX = renderFilteredLayer(std::move(scaleX), {1600, 8});
++                SkMatrix::Scale(300.f, 1.f), SkSamplingOptions(SkFilterMode::kNearest), cropFilter);
++        SkBitmap actualX = renderFilteredLayer(std::move(scaleX), {700, 3});
+         if (!actualX.drawsNothing()) {
+-            expectPixel(actualX, 299,  2, SK_ColorTRANSPARENT, "Case 2 X");
+-            expectPixel(actualX, 300,  2, SK_ColorBLUE,        "Case 2 X");
+-            expectPixel(actualX, 900,  2, SK_ColorBLUE,        "Case 2 X");
+-            expectPixel(actualX, 1498, 2, SK_ColorBLUE,        "Case 2 X");
+-            expectPixel(actualX, 1499, 2, SK_ColorBLUE,        "Case 2 X");
+-            expectPixel(actualX, 1500, 2, SK_ColorTRANSPARENT, "Case 2 X");
++            expectPixel(actualX, 299, 1, SK_ColorTRANSPARENT, "Case 2 X");
++            expectPixel(actualX, 300, 1, SK_ColorBLUE, "Case 2 X");
++            expectPixel(actualX, 450, 1, SK_ColorBLUE, "Case 2 X");
++            expectPixel(actualX, 598, 1, SK_ColorBLUE, "Case 2 X");
++            expectPixel(actualX, 599, 1, SK_ColorBLUE, "Case 2 X");
++            expectPixel(actualX, 600, 1, SK_ColorTRANSPARENT, "Case 2 X");
+         }
+ 
+         sk_sp<SkImageFilter> scaleY = SkImageFilters::MatrixTransform(
+-                SkMatrix::Scale(1.f, 300.f),
+-                SkSamplingOptions(SkFilterMode::kNearest),
+-                cropFilter);
+-        SkBitmap actualY = renderFilteredLayer(std::move(scaleY), {8, 1600});
++                SkMatrix::Scale(1.f, 300.f), SkSamplingOptions(SkFilterMode::kNearest), cropFilter);
++        SkBitmap actualY = renderFilteredLayer(std::move(scaleY), {3, 700});
+         if (!actualY.drawsNothing()) {
+-            expectPixel(actualY, 2, 299,  SK_ColorTRANSPARENT, "Case 2 Y");
+-            expectPixel(actualY, 2, 300,  SK_ColorBLUE,        "Case 2 Y");
+-            expectPixel(actualY, 2, 900,  SK_ColorBLUE,        "Case 2 Y");
+-            expectPixel(actualY, 2, 1498, SK_ColorBLUE,        "Case 2 Y");
+-            expectPixel(actualY, 2, 1499, SK_ColorBLUE,        "Case 2 Y");
+-            expectPixel(actualY, 2, 1500, SK_ColorTRANSPARENT, "Case 2 Y");
++            expectPixel(actualY, 1, 299, SK_ColorTRANSPARENT, "Case 2 Y");
++            expectPixel(actualY, 1, 300, SK_ColorBLUE, "Case 2 Y");
++            expectPixel(actualY, 1, 450, SK_ColorBLUE, "Case 2 Y");
++            expectPixel(actualY, 1, 598, SK_ColorBLUE, "Case 2 Y");
++            expectPixel(actualY, 1, 599, SK_ColorBLUE, "Case 2 Y");
++            expectPixel(actualY, 1, 600, SK_ColorTRANSPARENT, "Case 2 Y");
+         }
+     }
+ }
+diff --git a/tests/NearestDecalSubsetTestCases.h b/tests/NearestDecalSubsetTestCases.h
+index a441b5f83d14c383ce1d011376ec4b338eef1783..f25e88f53b3e69e01b8c6ddeaebcf451ea932098 100644
+--- a/tests/NearestDecalSubsetTestCases.h
++++ b/tests/NearestDecalSubsetTestCases.h
+@@ -46,6 +46,14 @@
+ // while a dedicated bias-window case checks that neither backend ever leaks out-of-subset texels
+ // there. These expectations (and SkImageShader::MakeSubset itself) are GPU-specific and must not
+ // be run against raster backends.
++//
++// Every border-vs-texel decision edge that is approached from below is kept at a texture
++// coordinate <= 2. GPUs whose fragment shaders only have fp16 floats (e.g. Mali-400) can't resolve
++// coordinates within ~1/600 texel of larger edges: just below 3 or 4 the +0.001 bias rounds up a
++// full fp16 step (1/512) onto the integer, and just below 5 round-to-nearest conversion alone
++// lands on 5.0. The magnified and fractional-translation cases therefore use a 3x3 source whose
++// single blue center texel [1, 2] x [1, 2] is the subset; it is surrounded by red texels and is its
++// own Y-flip, so bottom-left origin sources see the same edges.
+ namespace skiatest::NearestDecalSubset {
+ 
+ struct Factories {
+@@ -72,10 +80,12 @@ inline void DrawSolidRect(SkSurface* surface, const SkRect& rect, SkColor color)
+     surface->getCanvas()->drawRect(rect, paint);
+ }
+ 
+-// Builds a 6x6 image cleared to red and then filled with each (rect, color) pair in order.
++// Builds a `size` x `size` image cleared to red and then filled with each (rect, color) pair in
++// order.
+ inline sk_sp<SkImage> MakeSourceImage(const Factories& factories,
++                                      int size,
+                                       std::initializer_list<std::pair<SkRect, SkColor>> fills) {
+-    sk_sp<SkSurface> surface = factories.makeSourceSurface(MakeInfo(6, 6));
++    sk_sp<SkSurface> surface = factories.makeSourceSurface(MakeInfo(size, size));
+     if (!surface) {
+         return nullptr;
+     }
+@@ -158,46 +168,47 @@ inline void Run(Reporter* reporter, const Factories& factories) {
+     SkASSERT(factories.makeSourceSurface && factories.makeTargetSurface && factories.makeImage);
+     using namespace detail;
+ 
+-    constexpr SkRect kSubset = {1.f, 1.f, 5.f, 5.f};
+-
+-    // Surround the [1, 1, 5, 5] blue subset with a 1px red border so any out-of-subset read
+-    // produces red.
+-    sk_sp<SkImage> srcImage = MakeSourceImage(factories, {{kSubset, SK_ColorBLUE}});
++    // A 3x3 red image whose single center texel [1, 2] x [1, 2] is blue, so any out-of-subset read
++    // produces red. All decision edges are at texture coordinates 1 and 2 for both surface origins
++    // (see the comment at the top of this file).
++    constexpr SkRect kSubset = {1.f, 1.f, 2.f, 2.f};
++    sk_sp<SkImage> srcImage = MakeSourceImage(factories, /*size=*/3, {{kSubset, SK_ColorBLUE}});
+     REPORTER_ASSERT(reporter, srcImage);
+     if (!srcImage) {
+         return;
+     }
+ 
+-    // 1. Fractional translations into an 8x8 target:
+-    // (a) ±0.0015 sits outside Ganesh's +0.001 near-integer snap bias window while staying inside
+-    //     8-bit fixed-point hardware rounding (1/512 ≈ 0.00195):
+-    //     - 0.5015 places local coords at k - 0.0015 (texture-space coords just below integers for
+-    //       top-left sources and just above for bottom-left sources), mapping [1, 5] onto [2, 5].
+-    //     - 0.4985 places local coords at k + 0.0015 (texture-space coords just above integers for
+-    //       top-left sources and just below for bottom-left sources), mapping [1, 5] onto [1, 4].
+-    // (b) ±0.0005 sits inside Ganesh's +0.001 bias window (e.g. texture-space 0.9995 < 1.0 is
+-    //     treated as inside by Ganesh's border test while samplers with more than ~10 bits of
+-    //     sub-texel precision, or that truncate rather than round, would read red texel 0 without
+-    //     coordinate clamping). Because +0.001 shifts both integer subset edges (0.9995 at index 1
+-    //     and 4.9995 at index 5, mapping [1, 5] to [1, 4] vs. Graphite's [2, 5]), the 1px boundary
+-    //     ring of [1, 5] x [1, 5] (for 0.4995 only the Y boundary rows, since X is at k + 0.0005)
+-    //     may be blue or transparent depending on backend and origin, while the remaining interior
+-    //     must be blue and everything outside must be transparent.
+-    if (sk_sp<SkSurface> dst8x8 = factories.makeTargetSurface(MakeInfo(8, 8))) {
++    // 1. Fractional translations into a 4x4 target:
++    // (a) +/-0.0015 sits outside Ganesh's +0.001 near-integer snap bias window while staying inside
++    //     8-bit fixed-point hardware rounding (half of the 1/256 LSB, i.e. 1/512 ~= 0.00195):
++    //     - 0.5015 places local coords at k - 0.0015, mapping the subset onto pixel 2. For top-left
++    //       sources pixel 2 samples 1.9985, which 8-bit rounding samplers would snap onto red
++    //       texel 2 without coordinate clamping.
++    //     - 0.4985 places local coords at k + 0.0015, mapping the subset onto pixel 1. For
++    //       bottom-left sources pixel 1 samples texture-space 1.9985 (3 - 1.0015), with the same
++    //       leak.
++    // (b) +/-0.0005 sits inside Ganesh's +0.001 bias window (e.g. 0.9995 < 1.0 is treated as
++    //     inside by Ganesh's border test, while samplers with more than ~10 bits of sub-texel
++    //     precision, or that truncate rather than round, would read red texel 0 without coordinate
++    //     clamping). Ganesh and Graphite intentionally disagree on which of pixels 1 and 2 shows
++    //     the texel along each axis, so exactly one pixel in [1, 2] x [1, 2] must be blue and every
++    //     other pixel must be transparent.
++    if (sk_sp<SkSurface> dst4x4 = factories.makeTargetSurface(MakeInfo(4, 4))) {
+         for (float offset : {0.5015f, 0.4985f}) {
+-            const int firstInside = offset > 0.5f ? 2 : 1;
++            const int inside = offset > 0.5f ? 2 : 1;
+             const SkMatrix localMatrix = SkMatrix::Translate(offset, offset);
+             SkString label = SkStringPrintf("FracTranslate %.4f", offset);
+             CheckShaderWindow(
+                     reporter,
+-                    dst8x8.get(),
+-                    MakeNearestSubsetShader(
+-                            srcImage, kSubset, SkTileMode::kDecal, SkTileMode::kDecal, &localMatrix),
++                    dst4x4.get(),
++                    MakeNearestSubsetShader(srcImage,
++                                            kSubset,
++                                            SkTileMode::kDecal,
++                                            SkTileMode::kDecal,
++                                            &localMatrix),
+                     /*canvasOffset=*/{0.f, 0.f},
+-                    [firstInside](int x, int y) {
+-                        const bool inside = x >= firstInside && x <= firstInside + 3 &&
+-                                            y >= firstInside && y <= firstInside + 3;
+-                        return inside ? SK_ColorBLUE : SK_ColorTRANSPARENT;
++                    [inside](int x, int y) {
++                        return (x == inside && y == inside) ? SK_ColorBLUE : SK_ColorTRANSPARENT;
+                     },
+                     label.c_str());
+         }
+@@ -205,46 +216,47 @@ inline void Run(Reporter* reporter, const Factories& factories) {
+         for (float offset : {0.5005f, 0.4995f}) {
+             const SkMatrix localMatrix = SkMatrix::Translate(offset, offset);
+             SkString label = SkStringPrintf("FracTranslateBiasWindow %.4f", offset);
++            int blueCount = 0;
+             CheckShaderWindow(
+                     reporter,
+-                    dst8x8.get(),
+-                    MakeNearestSubsetShader(
+-                            srcImage, kSubset, SkTileMode::kDecal, SkTileMode::kDecal, &localMatrix),
++                    dst4x4.get(),
++                    MakeNearestSubsetShader(srcImage,
++                                            kSubset,
++                                            SkTileMode::kDecal,
++                                            SkTileMode::kDecal,
++                                            &localMatrix),
+                     /*canvasOffset=*/{0.f, 0.f},
+-                    [offset](int x, int y, SkColor actual) {
+-                        // X is only in the [k - 0.001, k) bias window for 0.5005; for 0.4995 local
+-                        // X is k + 0.0005, so both backends agree X is inside [1, 4]. Y can hit
+-                        // the bias window for either offset (top-left on 0.5005, bottom-left on
+-                        // 0.4995).
+-                        const int minX = 1;
+-                        const int maxX = offset > 0.5f ? 5 : 4;
+-                        if (x < minX || x > maxX || y < 1 || y > 5) {
+-                            return actual == SK_ColorTRANSPARENT;
+-                        }
+-                        const int strictMinX = offset > 0.5f ? 2 : 1;
+-                        if (x >= strictMinX && x <= 4 && y >= 2 && y <= 4) {
+-                            return actual == SK_ColorBLUE;
++                    [&blueCount](int x, int y, SkColor actual) {
++                        const bool candidate = x >= 1 && x <= 2 && y >= 1 && y <= 2;
++                        if (candidate && actual == SK_ColorBLUE) {
++                            ++blueCount;
++                            return true;
+                         }
+-                        return actual == SK_ColorBLUE || actual == SK_ColorTRANSPARENT;
++                        return actual == SK_ColorTRANSPARENT;
+                     },
+                     label.c_str());
++            REPORTER_ASSERT(reporter,
++                            blueCount == 1,
++                            "%s: expected exactly 1 blue pixel, got %d",
++                            label.c_str(),
++                            blueCount);
+         }
+     }
+ 
+     // 2. High-magnification (300x) nearest upscale around both the top-left (300, 300) and
+-    // bottom-right (1500, 1500) subset corners, across Decal paired with Decal, Clamp, Repeat, and
+-    // Mirror. With 8 bits of sub-texel precision, 300x places the outermost fragment center at
+-    // 5 - 0.5/300 (≈ 4.99833), outside Ganesh's 0.001 snap bias window yet within 1/600 texel
++    // bottom-right (600, 600) subset corners, across Decal paired with Decal, Clamp, Repeat, and
++    // Mirror. With 8 bits of sub-texel precision, 300x places the outermost inside fragment center
++    // at 2 - 0.5/300 (~= 1.99833), outside Ganesh's 0.001 snap bias window yet within 1/600 texel
+     // (< 1/256 sampler LSB, and < 1/512 round-to-nearest threshold) of the subset edge, where
+     // hardware fixed-point conversion rounds onto the next texel unless clamped.
+     if (sk_sp<SkSurface> winSurface = factories.makeTargetSurface(MakeInfo(16, 16))) {
+         constexpr std::pair<SkTileMode, SkTileMode> kTileCombos[] = {
+-                {SkTileMode::kDecal,  SkTileMode::kDecal},
+-                {SkTileMode::kDecal,  SkTileMode::kClamp},
+-                {SkTileMode::kClamp,  SkTileMode::kDecal},
+-                {SkTileMode::kDecal,  SkTileMode::kRepeat},
++                {SkTileMode::kDecal, SkTileMode::kDecal},
++                {SkTileMode::kDecal, SkTileMode::kClamp},
++                {SkTileMode::kClamp, SkTileMode::kDecal},
++                {SkTileMode::kDecal, SkTileMode::kRepeat},
+                 {SkTileMode::kRepeat, SkTileMode::kDecal},
+-                {SkTileMode::kDecal,  SkTileMode::kMirror},
++                {SkTileMode::kDecal, SkTileMode::kMirror},
+                 {SkTileMode::kMirror, SkTileMode::kDecal},
+         };
+         constexpr float kScale = 300.f;
+@@ -254,9 +266,9 @@ inline void Run(Reporter* reporter, const Factories& factories) {
+                     MakeNearestSubsetShader(srcImage, kSubset, tmx, tmy, &localMatrix);
+ 
+             // Inspect 16x16 windows centered on the scaled subset's top-left (300, 300) and
+-            // bottom-right (1500, 1500) corners.
++            // bottom-right (600, 600) corners.
+             for (bool bottomRight : {false, true}) {
+-                const float edge = bottomRight ? 5.f * kScale : kScale;
++                const float edge = bottomRight ? 2.f * kScale : kScale;
+                 SkString label = SkStringPrintf("scale=%.0f tm=(%d,%d) br=%d",
+                                                 kScale,
+                                                 static_cast<int>(tmx),
+@@ -282,12 +294,14 @@ inline void Run(Reporter* reporter, const Factories& factories) {
+     // 3. Fractional subsets: on GPU (both Ganesh and Graphite), the clamp uses
+     // floor/ceil(subset) while the border test compares the snapped texel center against the
+     // fractional subset bounds (an intentional GPU behavior that includes whole texels iff
+-    // their center lies inside the subset). Build a 6x6 image with outer ring [0..6] red,
+-    // middle ring [1..5] green (texel centers 1.5 and 4.5), and inner [2..4] blue (texel
+-    // centers 2.5 and 3.5).
++    // their center lies inside the subset). These draw at 1:1 so every sample is at a texel center
++    // (k + 0.5), far from any decision edge. Build a 6x6 image with outer ring [0..6] red, middle
++    // ring [1..5] green (texel centers 1.5 and 4.5), and inner [2..4] blue (texel centers 2.5 and
++    // 3.5).
+     {
+         sk_sp<SkImage> ringedImage =
+                 MakeSourceImage(factories,
++                                /*size=*/6,
+                                 {{SkRect{1.f, 1.f, 5.f, 5.f}, SK_ColorGREEN},
+                                  {SkRect{2.f, 2.f, 4.f, 4.f}, SK_ColorBLUE}});
+         sk_sp<SkSurface> dst6x6 = factories.makeTargetSurface(MakeInfo(6, 6));
+@@ -296,8 +310,10 @@ inline void Run(Reporter* reporter, const Factories& factories) {
+                 return (x >= 2 && x <= 3 && y >= 2 && y <= 3) ? SK_ColorBLUE : SK_ColorGREEN;
+             };
+             auto checkFracSubset = [&](const SkRect& subset,
+-                                       int firstX, int lastX,
+-                                       int firstY, int lastY,
++                                       int firstX,
++                                       int lastX,
++                                       int firstY,
++                                       int lastY,
+                                        const char* label) {
+                 CheckShaderWindow(
+                         reporter,
+@@ -329,31 +345,26 @@ inline void Run(Reporter* reporter, const Factories& factories) {
+         }
+     }
+ 
+-    // 4. Sub-texel subsets (< 1 texel wide/tall): [2.2, 2.2, 2.8, 2.8] collapses the clamp
+-    // rect to the single texel center (2.5, 2.5) while surrounded on all sides by red texels.
+-    // Because GPU decal compares the snapped texel center (2.5) against [2.2, 2.8], texel 2
+-    // fills the entire [600, 900) device range at 300x.
++    // 4. Sub-texel subsets (< 1 texel wide/tall) of the 3x3 source: [1.2, 1.2, 1.8, 1.8] collapses
++    // the clamp rect to the single texel center (1.5, 1.5) while surrounded on all sides by red
++    // texels. Because GPU decal compares the snapped texel center (1.5) against [1.2, 1.8], texel 1
++    // fills the entire [300, 600) device range at 300x.
+     {
+-        sk_sp<SkImage> singleTexelImage =
+-                MakeSourceImage(factories, {{SkRect{2.f, 2.f, 3.f, 3.f}, SK_ColorBLUE}});
+         sk_sp<SkSurface> winSurface = factories.makeTargetSurface(MakeInfo(16, 16));
+-        sk_sp<SkSurface> dst6x6 = factories.makeTargetSurface(MakeInfo(6, 6));
+-        if (singleTexelImage && winSurface && dst6x6) {
+-            constexpr SkRect kSubTexelSubset = {2.2f, 2.2f, 2.8f, 2.8f};
++        sk_sp<SkSurface> dst3x3 = factories.makeTargetSurface(MakeInfo(3, 3));
++        if (winSurface && dst3x3) {
++            constexpr SkRect kSubTexelSubset = {1.2f, 1.2f, 1.8f, 1.8f};
+             const SkMatrix scale300 = SkMatrix::Scale(300.f, 300.f);
+-            sk_sp<SkShader> subTexelShader = MakeNearestSubsetShader(singleTexelImage,
+-                                                                     kSubTexelSubset,
+-                                                                     SkTileMode::kDecal,
+-                                                                     SkTileMode::kDecal,
+-                                                                     &scale300);
++            sk_sp<SkShader> subTexelShader = MakeNearestSubsetShader(
++                    srcImage, kSubTexelSubset, SkTileMode::kDecal, SkTileMode::kDecal, &scale300);
+ 
+-            // Check both the top-left (600, 600) and bottom-right (900, 900) corners of the
+-            // magnified texel [600, 900) x [600, 900).
++            // Check both the top-left (300, 300) and bottom-right (600, 600) corners of the
++            // magnified texel [300, 600) x [300, 600).
+             CheckShaderWindow(
+                     reporter,
+                     winSurface.get(),
+                     subTexelShader,
+-                    /*canvasOffset=*/{-(600.f - 8.f), -(600.f - 8.f)},
++                    /*canvasOffset=*/{-(300.f - 8.f), -(300.f - 8.f)},
+                     [](int x, int y) {
+                         return (x >= 8 && y >= 8) ? SK_ColorBLUE : SK_ColorTRANSPARENT;
+                     },
+@@ -362,18 +373,18 @@ inline void Run(Reporter* reporter, const Factories& factories) {
+                     reporter,
+                     winSurface.get(),
+                     std::move(subTexelShader),
+-                    /*canvasOffset=*/{-(900.f - 8.f), -(900.f - 8.f)},
++                    /*canvasOffset=*/{-(600.f - 8.f), -(600.f - 8.f)},
+                     [](int x, int y) {
+                         return (x < 8 && y < 8) ? SK_ColorBLUE : SK_ColorTRANSPARENT;
+                     },
+                     "SubTexel 300x BottomRight");
+ 
+-            // [2.6, 2.6, 3.4, 3.4] straddles a texel boundary without containing any texel
+-            // center (2.5 < 2.6 and 3.5 > 3.4): every pixel must resolve to border.
++            // [1.6, 1.6, 2.4, 2.4] straddles a texel boundary without containing any texel
++            // center (1.5 < 1.6 and 2.5 > 2.4): every pixel must resolve to border.
+             CheckShaderWindow(reporter,
+-                              dst6x6.get(),
+-                              MakeNearestSubsetShader(singleTexelImage,
+-                                                      {2.6f, 2.6f, 3.4f, 3.4f},
++                              dst3x3.get(),
++                              MakeNearestSubsetShader(srcImage,
++                                                      {1.6f, 1.6f, 2.4f, 2.4f},
+                                                       SkTileMode::kDecal,
+                                                       SkTileMode::kDecal,
+                                                       /*localMatrix=*/nullptr),

@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leszek Swirski <leszeks@chromium.org>
+Date: Fri, 4 Dec 2026 12:35:50 +0100
+Subject: [maglev] Remove unused BasicBlock::is_inline()
+
+BasicBlock::is_inline() and MergePointInterpreterFrameState::is_inline()
+were added in https://crrev.com/c/6994738 solely for the receiver
+ExceptionPhi special case in StraightForwardRegisterAllocator. Now that
+https://crrev.com/c/8891459 removed that special case, they have no
+remaining callers.
+
+TAG=agy
+CONV=67d60908-d1ae-401e-b5d5-8977856afb1e
+
+Bug: 592533078
+Change-Id: I5c6b643f8623af18659d42d81b73870f92aa82aa
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8900609
+Commit-Queue: Leszek Swirski <leszeks@chromium.org>
+Reviewed-by: Victor Gomes <victorgomes@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#113173}
+
+Electron adaptation notes (44-x-y): Picked from the main landing (no milestone merges exist). Both header hunks applied cleanly. The single hunk in src/maglev/maglev-interpreter-frame-state.cc conflicted only on context: on this branch the MergePointInterpreterFrameState constructor initializes merge_offset_ before unit_ (upstream initializes it after bitfield_), so the bitfield_ initializer was replaced by upstream's `bitfield_(kBasicBlockTypeBits::encode(type))` without re-adding merge_offset_. Verified that no callers of BasicBlock::is_inline()/MergePointInterpreterFrameState::is_inline() or kIsInline remain on this branch (the counterpart of crrev.com/c/8891459, "Don't pin exception receiver Phis to the parameter slot", is already present).
+
+diff --git a/src/maglev/maglev-basic-block.h b/src/maglev/maglev-basic-block.h
+index b30e6731cb6f6fd3e441c46c609fe8c5cb440ad2..6bbd900037c9fee7e41842c88e64150aa87105d6 100644
+--- a/src/maglev/maglev-basic-block.h
++++ b/src/maglev/maglev-basic-block.h
+@@ -296,7 +296,6 @@ class BasicBlock {
+   bool is_exception_handler_block() const {
+     return has_state() && state_->is_exception_handler();
+   }
+-  bool is_inline() const { return has_state() && state_->is_inline(); }
+ 
+   // If the basic block is an empty (unnecessary) block containing only an
+   // unconditional jump to the successor block, return the successor block.
+diff --git a/src/maglev/maglev-interpreter-frame-state.cc b/src/maglev/maglev-interpreter-frame-state.cc
+index 826fa7f57585b3c58ccc97f900caee5c28bb86a6..5d903c2f47fe2b05232f87aa0c3cbc88c361a0bb 100644
+--- a/src/maglev/maglev-interpreter-frame-state.cc
++++ b/src/maglev/maglev-interpreter-frame-state.cc
+@@ -246,8 +246,7 @@ MergePointInterpreterFrameState::MergePointInterpreterFrameState(
+       unit_(&info),
+       predecessor_count_(predecessor_count),
+       predecessors_so_far_(predecessors_so_far),
+-      bitfield_(kBasicBlockTypeBits::encode(type) |
+-                kIsInline::encode(info.is_inline())),
++      bitfield_(kBasicBlockTypeBits::encode(type)),
+       predecessors_(predecessors),
+       frame_state_(info, liveness),
+       context_scope_info_(context_scope_info),
+diff --git a/src/maglev/maglev-interpreter-frame-state.h b/src/maglev/maglev-interpreter-frame-state.h
+index d2039c186a39ff2d7fa65f782880be24de33bd77..9e4f63bff6512d7fb291e4cc696b9158712b02bc 100644
+--- a/src/maglev/maglev-interpreter-frame-state.h
++++ b/src/maglev/maglev-interpreter-frame-state.h
+@@ -478,8 +478,6 @@ class MergePointInterpreterFrameState {
+            basic_block_type() == BasicBlockType::kUnusedExceptionHandlerStart;
+   }
+ 
+-  bool is_inline() const { return kIsInline::decode(bitfield_); }
+-
+   bool is_unmerged_loop() const {
+     // If this is a loop and not all predecessors are set, then the loop isn't
+     // merged yet.
+@@ -556,7 +554,6 @@ class MergePointInterpreterFrameState {
+   using kBasicBlockTypeBits = base::BitField<BasicBlockType, 0, 2>;
+   using kIsResumableLoopBit = kBasicBlockTypeBits::Next<bool, 1>;
+   using kIsLoopWithPeeledIterationBit = kIsResumableLoopBit::Next<bool, 1>;
+-  using kIsInline = kIsLoopWithPeeledIterationBit::Next<bool, 1>;
+ 
+   // For each non-Phi value in the frame state, store its alternative
+   // representations to avoid re-converting on Phi creation.

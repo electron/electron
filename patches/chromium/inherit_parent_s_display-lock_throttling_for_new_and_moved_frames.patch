@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Philip=20J=C3=A4genstedt?= <foolip@chromium.org>
+Date: Mon, 7 Dec 2026 15:30:33 -0800
+Subject: Inherit parent's display-lock throttling for new and moved frames
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A display-lock-throttled frame skips lifecycle updates, so its child
+frames cannot be brought up to date either. Lifecycle and
+IntersectionObserver code relies on those children being display-lock
+throttled too, so that they are skipped rather than treated as
+updatable.
+
+Make that hold wherever a frame's throttling state is set outside the
+post-lifecycle update. LocalFrame::CreateView() and
+HTMLFrameOwnerElement::UpdateThrottlingStatusAfterMove() now inherit
+the parent view's IsDisplayLockThrottled() in addition to the live
+display-lock state, as FrameView::UpdateRenderThrottlingStatus()
+already does when recursing. Previously, a frame created or moved under
+a parent that was still display-lock throttled, but whose lock had just
+been removed, was not display-lock throttled itself.
+
+Also DCHECK at the end of LocalFrameView::UpdateAllLifecyclePhases()
+that the children of a display-lock-throttled frame are display-lock
+throttled.
+
+Bug: 589824264
+Change-Id: I356424191fcaf8cdf01894a7648e134b1b90ee08
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8879868
+Commit-Queue: Stefan Zager <szager@chromium.org>
+Auto-Submit: Philip Jägenstedt <foolip@chromium.org>
+Reviewed-by: Stefan Zager <szager@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1765000}
+
+Electron adaptation notes (44-x-y): Requires the prerequisite "Fix FrameView display-lock bookkeeping related to render throttling" (upstream baf82fbba75759ae5b4ce623e3998d140d273a6a, https://chromium-review.googlesource.com/c/chromium/src/+/8819670), which was picked and adapted just before this commit because this branch had neither FrameView::IsDisplayLockThrottled(), HTMLFrameOwnerElement::UpdateThrottlingStatusAfterMove() nor the throttling initialization in LocalFrame::CreateView(). With that in place, local_frame.cc and html_frame_owner_element.cc merged cleanly. Hand-applied hunk: local_frame_view.cc UpdateAllLifecyclePhases(), where only the comment placement conflicted; the new child-frame DCHECK block was inserted unchanged and the existing comment was moved inside the lambda keeping the branch's "to kLayoutClean" wording (this branch's DCHECK compares against kLayoutClean, not kPrePaintClean). Both WPT crashtests were kept.
+
+diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
+index 96a2cb2c35f16a213e418c7eb8e3535a09d1ede9..9fd433ac30da5afde69f5b2dd32f0dd147d2fd72 100644
+--- a/third_party/blink/renderer/core/frame/local_frame.cc
++++ b/third_party/blink/renderer/core/frame/local_frame.cc
+@@ -478,14 +478,17 @@ void LocalFrame::CreateView(const gfx::Size& viewport_size,
+     frame_view->SetParentVisible(true);
+ 
+   bool subtree_throttled = false;
++  bool parent_display_lock_throttled = false;
+   if (Frame* parent = Tree().Parent()) {
+     if (FrameView* parent_view = parent->View()) {
+       subtree_throttled = parent_view->CanThrottleRenderingForPropagation();
++      parent_display_lock_throttled = parent_view->IsDisplayLockThrottled();
+     }
+   }
+   frame_view->UpdateRenderThrottlingStatus(
+       /*hidden_for_throttling=*/false, subtree_throttled,
+-      /*display_locked=*/Owner() && Owner()->IsDisplayLocked(),
++      /*display_locked=*/parent_display_lock_throttled ||
++          (Owner() && Owner()->IsDisplayLocked()),
+       /*recurse=*/false);
+ 
+   // FIXME: Not clear what the right thing for OOPI is here.
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 699cda1be9cefb05b7d72f4f5f64fb6a0d4f6a2f..a0870426cf0cd1a6569a0a1dd5e1b3b1276ee866 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -2190,9 +2190,16 @@ bool LocalFrameView::UpdateAllLifecyclePhases(DocumentUpdateReason reason) {
+                 DocumentLifecycle::kPaintClean);
+     });
+ 
+-    // A required intersection observation should run throttled frames to
+-    // kLayoutClean.
+     ForAllThrottledLocalFrameViews([](LocalFrameView& frame_view) {
++      // A display-lock-throttled frame skips lifecycle updates, so its child
++      // frames can't be updated either and must be display-lock throttled too.
++      if (frame_view.IsDisplayLockThrottled()) {
++        frame_view.ForAllChildLocalFrameViews([](LocalFrameView& child_view) {
++          DCHECK(child_view.IsDisplayLockThrottled());
++        });
++      }
++      // A required intersection observation should run throttled frames to
++      // kLayoutClean.
+       DCHECK(frame_view.intersection_observation_state_ != kRequired ||
+              frame_view.IsDisplayLockThrottled() ||
+              frame_view.Lifecycle().GetState() >=
+diff --git a/third_party/blink/renderer/core/html/html_frame_owner_element.cc b/third_party/blink/renderer/core/html/html_frame_owner_element.cc
+index 5f7e11fb30330dff6bc84ec0966f621633a45b36..7d5f20c6fb0ef1f3f17033ca69eeb55539d3322d 100644
+--- a/third_party/blink/renderer/core/html/html_frame_owner_element.cc
++++ b/third_party/blink/renderer/core/html/html_frame_owner_element.cc
+@@ -881,9 +881,13 @@ void HTMLFrameOwnerElement::UpdateThrottlingStatusAfterMove() {
+     return;
+   }
+   if (FrameView* content_view = ContentFrame()->View()) {
++    LocalFrameView* parent_view = GetDocument().View();
++    bool display_locked =
++        (parent_view && parent_view->IsDisplayLockThrottled()) ||
++        IsDisplayLocked();
+     content_view->UpdateRenderThrottlingStatus(
+         content_view->IsHiddenForThrottling(),
+-        content_view->IsSubtreeThrottled(), IsDisplayLocked(),
++        content_view->IsSubtreeThrottled(), display_locked,
+         /*recurse=*/true);
+   }
+ }
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-contain/content-visibility/content-visibility-nested-iframe-slot-crash.html b/third_party/blink/web_tests/external/wpt/css/css-contain/content-visibility/content-visibility-nested-iframe-slot-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..21937b68ac9435f031dcfc626839e4a2e57cfa08
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-contain/content-visibility/content-visibility-nested-iframe-slot-crash.html
+@@ -0,0 +1,31 @@
++<!DOCTYPE html>
++<html class="test-wait">
++<link rel="help" href="https://issues.chromium.org/issues/589824264">
++<div id="wrap" style="content-visibility:hidden"></div>
++<script>
++  wrap.offsetTop;
++  wrap.innerHTML = '<iframe></iframe>';
++  wrap.style.contentVisibility = 'visible';
++
++  const outer = wrap.firstChild.contentDocument;
++  outer.body.setHTMLUnsafe(
++      '<div id="host"><template shadowrootmode="open"><slot></slot></template><div id="slotted">text</div></div>');
++  const host = outer.getElementById('host');
++  const slotted = outer.getElementById('slotted');
++  outer.body.offsetTop;
++
++  const frame = outer.createElement('iframe');
++  host.append(frame);
++  const inner = frame.contentDocument;
++  inner.body.offsetTop;
++  new frame.contentWindow.IntersectionObserver(() => {}, {root: inner}).observe(inner.body);
++
++  slotted.slot = 'absent';
++
++  requestAnimationFrame(() => {
++    requestAnimationFrame(() => {
++      document.documentElement.classList.remove('test-wait');
++    });
++  });
++</script>
++</html>
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-contain/content-visibility/content-visibility-nested-iframe-slot-movebefore-crash.html b/third_party/blink/web_tests/external/wpt/css/css-contain/content-visibility/content-visibility-nested-iframe-slot-movebefore-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e900201de75dcea45fb15e1f6de221ea3382c33
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-contain/content-visibility/content-visibility-nested-iframe-slot-movebefore-crash.html
+@@ -0,0 +1,33 @@
++<!DOCTYPE html>
++<html class="test-wait">
++<link rel="help" href="https://issues.chromium.org/issues/589824264">
++<div id="wrap" style="content-visibility:hidden"></div>
++<script>
++  wrap.offsetTop;
++  wrap.innerHTML = '<iframe></iframe>';
++
++  const outer = wrap.firstChild.contentDocument;
++  outer.body.setHTMLUnsafe(
++      '<div id="host"><template shadowrootmode="open"><slot></slot></template><iframe></iframe><div id="slotted">text</div></div>');
++  const host = outer.getElementById('host');
++  const frame = host.firstChild;
++  const slotted = outer.getElementById('slotted');
++
++  wrap.style.contentVisibility = 'visible';
++  wrap.offsetTop;
++  outer.body.offsetTop;
++
++  host.moveBefore(frame, null);
++  const inner = frame.contentDocument;
++  inner.body.offsetTop;
++  new frame.contentWindow.IntersectionObserver(() => {}, {root: inner}).observe(inner.body);
++
++  slotted.slot = 'absent';
++
++  requestAnimationFrame(() => {
++    requestAnimationFrame(() => {
++      document.documentElement.classList.remove('test-wait');
++    });
++  });
++</script>
++</html>

@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matt Reynolds <mattreynolds@google.com>
+Date: Mon, 7 Dec 2026 16:13:04 -0800
+Subject: [M156] bluetooth: Avoid reentry during WebBluetoothServiceImpl
+ destruction
+
+Original change's description:
+> bluetooth: Avoid reentry during WebBluetoothServiceImpl destruction
+>
+> Unregister WebContents and BluetoothDelegate observers in
+> WebBluetoothServiceImpl destructor before destroying members to
+> avoid reentry from observer callbacks.
+>
+> Bug: 590071820
+> Change-Id: I5f063049dc1762deb55e9b32e342d08f9e9c2953
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8865188
+> Commit-Queue: Matt Reynolds <mattreynolds@chromium.org>
+> Reviewed-by: Alvin Ji <alvinji@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1758421}
+
+(cherry picked from commit 158a12beda4f28dafc7926b586109b898053b587)
+
+Bug: 592451816,590071820
+Change-Id: I5f063049dc1762deb55e9b32e342d08f9e9c2953
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8919105
+Reviewed-by: Alvin Ji <alvinji@chromium.org>
+Reviewed-by: Matt Reynolds <mattreynolds@chromium.org>
+Commit-Queue: Matt Reynolds <mattreynolds@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2635}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8865188, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8919105, upstream commit 833700bae34a1b53898ec45b038dfea25a859696). Test-only conflicts in content/browser/bluetooth/web_bluetooth_service_impl_unittest.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/content/browser/bluetooth/web_bluetooth_service_impl.cc b/content/browser/bluetooth/web_bluetooth_service_impl.cc
+index 735920522b3624e347327621db14358db3452187..a7186e558223b46bd3271c032db4f4e2b3ad5f88 100644
+--- a/content/browser/bluetooth/web_bluetooth_service_impl.cc
++++ b/content/browser/bluetooth/web_bluetooth_service_impl.cc
+@@ -428,6 +428,13 @@ bool WebBluetoothServiceImpl::Bind(
+ WebBluetoothServiceImpl::~WebBluetoothServiceImpl() {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+ 
++  // Stop observing WebContents and BluetoothDelegate before tearing down
++  // controllers or members. Closing UI (such as the chooser or scanning prompt)
++  // can synchronously fire visibility, focus, or permission callbacks that
++  // would otherwise re-enter `this` during destruction.
++  Observe(nullptr);
++  observer_.Reset();
++
+ #if PAIR_BLUETOOTH_ON_DEMAND()
+   // Destroy the pairing manager before releasing the adapter to give it an
+   // opportunity to cancel pairing operations that are in progress.
+@@ -436,9 +443,10 @@ WebBluetoothServiceImpl::~WebBluetoothServiceImpl() {
+ 
+   BluetoothAdapterFactoryWrapper::Get().ReleaseAdapter(this);
+ 
+-  // Force destructor of device_scanning_prompt_controller_ happening before
+-  // members destruction stage to prevent use-after-free accessing
+-  // scanning_clients_.empty().
++  // Reset before member destruction since its destructor calls back into `this`
++  // via WeakPtr and accesses `scanning_clients_`. `device_chooser_controller_`
++  // can rely on normal member destruction because WeakPtrs and observers are
++  // already cleared by then.
+   device_scanning_prompt_controller_.reset();
+ }
+ 
+@@ -519,7 +527,7 @@ void WebBluetoothServiceImpl::OnBluetoothScanningPromptEvent(
+     BluetoothDelegate* delegate =
+         GetContentClient()->browser()->GetBluetoothDelegate();
+     if (delegate) {
+-      delegate->BlockBluetoothScanning(web_contents()->GetBrowserContext(),
++      delegate->BlockBluetoothScanning(render_frame_host().GetBrowserContext(),
+                                        requesting_origin, embedding_origin);
+     }
+   } else if (event == BluetoothScanningPrompt::Event::kCanceled) {

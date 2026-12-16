@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Thu, 10 Dec 2026 11:32:10 +0000
+Subject: [M150-LTS] Prevent sync load completion in ResourceFetcher::StartLoad
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Give StartLoad() the same treatment as RequestResource() and
+EmulateLoadStartedForInspector(), letting IsInitiatingRequest()
+(formerly IsInRequestResource()) return true while inside those methods.
+
+This is used by Document::ShouldComplete() to prevent the load event from firing synchronously within one of these methods.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+Fixed: 590435432
+Change-Id: I9c801fef6a3a46fbc7868be35f9167c266089230
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8888405
+Commit-Queue: Philip Jägenstedt <foolip@chromium.org>
+Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1761299}
+(cherry picked from commit 8800c5da276dc1d5656e26b93bc338ef397d6901)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8888405, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8952976, upstream commit e4edb55cb2055f4f37032e4249f16aa5f9ae80e0). Test-only conflicts in third_party/blink/renderer/platform/loader/fetch/resource_fetcher_test.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index 36e2979eb68df00a388f0f3ff1dc34a998b42ec0..db75ff9e69dd4297841ce20bc95e34077d78502f 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -4339,7 +4339,7 @@ bool Document::ShouldComplete() {
+          !fetcher_->BlockingRequestCount() && !IsDelayingLoadEvent() &&
+          !javascript_url_task_handle_.IsActive() &&
+          load_event_progress_ != kLoadEventInProgress &&
+-         AllDescendantsAreComplete(this) && !Fetcher()->IsInRequestResource();
++         AllDescendantsAreComplete(this) && !Fetcher()->IsInitiatingRequest();
+ }
+ 
+ void Document::Abort() {
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
+index 0197b173a733f2844c87797ce6ef8173fe3240b8..8a43f0bbeaa87a36b201573bcdadaf610a18d989 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
+@@ -1364,7 +1364,7 @@ ukm::MojoUkmRecorder* ResourceFetcher::UkmRecorder() {
+ Resource* ResourceFetcher::RequestResource(FetchParameters& params,
+                                            const ResourceFactory& factory,
+                                            ResourceClient* client) {
+-  base::AutoReset<bool> r(&is_in_request_resource_, true);
++  base::AutoReset<bool> r(&is_initiating_request_, true);
+ 
+   // If detached, we do very early return here to skip all processing below.
+   if (properties_->IsDetached()) {
+@@ -2763,6 +2763,8 @@ bool ResourceFetcher::StartLoad(
+   DCHECK(resource);
+   DCHECK(resource->StillNeedsLoad());
+ 
++  base::AutoReset<bool> r(&is_initiating_request_, true);
++
+   ResourceLoader* loader = nullptr;
+ 
+   {
+@@ -3113,7 +3115,7 @@ void ResourceFetcher::EmulateLoadStartedForInspector(
+     mojom::blink::RequestContextType request_context,
+     network::mojom::RequestDestination request_destination,
+     const AtomicString& initiator_name) {
+-  base::AutoReset<bool> r(&is_in_request_resource_, true);
++  base::AutoReset<bool> r(&is_initiating_request_, true);
+ 
+   const KURL& url = resource->Url();
+   if (CachedResource(url)) {
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
+index 09598287fc96c5ea834bff15c6aae494815d5e28..0f659465cd086305b8af4686e0546330b27a9b1d 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
+@@ -153,9 +153,9 @@ class PLATFORM_EXPORT ResourceFetcher
+   // Returns whether this fetcher is detached from the associated context.
+   bool IsDetached() const;
+ 
+-  // Returns whether RequestResource or EmulateLoadStartedForInspector are being
+-  // called.
+-  bool IsInRequestResource() const { return is_in_request_resource_; }
++  // Returns whether RequestResource, StartLoad, or
++  // EmulateLoadStartedForInspector is being called.
++  bool IsInitiatingRequest() const { return is_initiating_request_; }
+ 
+   // Returns the observer object associated with this fetcher.
+   ResourceLoadObserver* GetResourceLoadObserver() {
+@@ -742,7 +742,7 @@ class PLATFORM_EXPORT ResourceFetcher
+   Member<ContextLifecycleNotifier> context_lifecycle_notifier_;
+ 
+   // This is not in the bit field below because we want to use AutoReset.
+-  bool is_in_request_resource_ = false;
++  bool is_initiating_request_ = false;
+ 
+   bool auto_load_images_ : 1;
+   bool allow_stale_resources_ : 1;

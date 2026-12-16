@@ -1,0 +1,335 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonathan Ross <jonross@chromium.org>
+Date: Tue, 1 Dec 2026 18:39:57 +0000
+Subject: [M156] Reland "Only treat primary-page widgets as focused in
+ TextInputManager"
+
+Original change's description:
+> Reland "Only treat primary-page widgets as focused in TextInputManager"
+>
+> Relands commit 090dfdc292c69c23bb3b90a2ec6c16542e865cd9 so non-primary
+> root widgets (back-forward cache, prerender, or pending deletion) are
+> not treated as focused and cannot take over TextInputManager's active
+> view.
+>
+> To fix the ChromeOS virtual keyboard staying open across
+> cross-RenderFrameHost navigations, sync RenderWidgetHostViewAura's
+> cached text input type whenever it attaches to or detaches from the
+> InputMethod so subsequent transitions to NONE are notified.
+>
+> Bug: 574410501
+> Test: TextInputManagerTest.NonPrimaryRootWidgetCannotBecomeActive
+> Test: RenderWidgetHostViewAuraIMETest.DeactivatingOldPrimaryNotifiesIME
+> Test: content_browsertests --gtest_filter=*CachedPageCannotBecomeActive*
+> Change-Id: Ic6f7582e0c296b59ebe390bd22129d1ef330e4e9
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8845217
+> Commit-Queue: Jonathan Ross <jonross@chromium.org>
+> Reviewed-by: Rakina Zata Amni <rakina@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1752833}
+
+(cherry picked from commit 4deeaf272eb13bb958dea45d1c6b4b558ddd78f0)
+
+Bug: 591215827,574410501
+Change-Id: Ic6f7582e0c296b59ebe390bd22129d1ef330e4e9
+
+Electron adaptation notes (44-x-y): Backport of
+https://chromium-review.googlesource.com/c/chromium/src/+/8845217 via the M156
+rebase (https://chromium-review.googlesource.com/c/chromium/src/+/8869861).
+This branch (M152 base) did not have TextInputManager::IsViewFocused(), so the
+prerequisite upstream CL
+https://chromium-review.googlesource.com/c/chromium/src/+/8420104 ("Validate
+view focus before updating TextInputManager active view", commit
+cfa51540e478dc1096448e4eeb3e2c1012a70977) was cherry-picked first. With that
+in place every non-test hunk of this change (text_input_manager.cc/.h,
+render_widget_host_view_aura.cc, mock_render_widget_host_delegate.cc/.h)
+applied cleanly. The only conflict was in
+content/browser/renderer_host/text_input_manager_unittest.cc, resolved by
+keeping the branch's version (new unit test dropped).
+
+diff --git a/content/browser/back_forward_cache_browsertest.cc b/content/browser/back_forward_cache_browsertest.cc
+index 7e914aba9bb94051f611cf62948f98801e8144ef..edbad42141cd645df3d3718a3a0cdce1af24e813 100644
+--- a/content/browser/back_forward_cache_browsertest.cc
++++ b/content/browser/back_forward_cache_browsertest.cc
+@@ -1974,6 +1974,50 @@ IN_PROC_BROWSER_TEST_F(BackForwardCacheBrowserTest,
+   }
+ }
+ 
++// Tests that a page in the back-forward cache cannot take over the
++// TextInputManager's active view (the tab-wide IME target) from the primary
++// page by sending TextInputStateChanged while cached. See crbug.com/574410501.
++IN_PROC_BROWSER_TEST_F(BackForwardCacheBrowserTest,
++                       CachedPageCannotBecomeActiveTextInputView) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  GURL url_1(embedded_test_server()->GetURL("a.com", "/title1.html"));
++  GURL url_2(embedded_test_server()->GetURL("b.com", "/title2.html"));
++
++  // 1) Navigate to |url_1|, then to |url_2| so |rfh_1| enters the
++  // back-forward cache.
++  EXPECT_TRUE(NavigateToURL(shell(), url_1));
++  RenderFrameHostImplWrapper rfh_1(current_frame_host());
++  RenderWidgetHost* rwh_1 = rfh_1->GetRenderWidgetHost();
++  EXPECT_TRUE(NavigateToURL(shell(), url_2));
++  ASSERT_TRUE(rfh_1->IsInBackForwardCache());
++
++  // 2) Focus a password <input> on the primary page.
++  RenderFrameHostImpl* rfh_2 = current_frame_host();
++  SimulateEndOfPaintHoldingOnPrimaryMainFrame(web_contents());
++  EXPECT_TRUE(ExecJs(rfh_2,
++                     "var input = document.createElement('input');"
++                     "input.setAttribute('type', 'password');"
++                     "document.body.appendChild(input);"));
++  {
++    TextInputManagerTypeObserver type_observer(web_contents(),
++                                               ui::TEXT_INPUT_TYPE_PASSWORD);
++    SimulateKeyPress(web_contents(), ui::DomKey::TAB, ui::DomCode::TAB,
++                     ui::VKEY_TAB, false, false, false, false);
++    type_observer.Wait();
++  }
++  ASSERT_EQ(rfh_2->GetView(), GetActiveViewFromWebContents(web_contents()));
++
++  // 3) Send a non-NONE TextInputState on the cached page's main-frame widget.
++  // The primary page must remain the active text input view.
++  auto state = ui::mojom::TextInputState::New();
++  state->type = ui::TEXT_INPUT_TYPE_TEXT;
++  SendTextInputStateChangedToWidget(rwh_1, std::move(state));
++
++  EXPECT_EQ(rfh_2->GetView(), GetActiveViewFromWebContents(web_contents()));
++  EXPECT_EQ(ui::TEXT_INPUT_TYPE_PASSWORD,
++            GetTextInputTypeFromWebContents(web_contents()));
++}
++
+ // Tests that trying to focus on a BFCached cross-site iframe won't crash.
+ // See https://crbug.com/1250218.
+ // TODO(crbug.com/40856039): Flaky on linux tsan
+diff --git a/content/browser/renderer_host/render_widget_host_unittest.cc b/content/browser/renderer_host/render_widget_host_unittest.cc
+index 634043ffbc2dfa4f8b43ed81239d8e4fb9d37d79..4427118bf878817769166394ed9ce499970429e5 100644
+--- a/content/browser/renderer_host/render_widget_host_unittest.cc
++++ b/content/browser/renderer_host/render_widget_host_unittest.cc
+@@ -541,6 +541,10 @@ class MockRenderWidgetHostDelegate : public RenderWidgetHostDelegate {
+     return visible_time_request_trigger_;
+   }
+ 
++  bool IsWidgetForPrimaryMainFrame(RenderWidgetHostImpl*) override {
++    return true;
++  }
++
+  private:
+   bool prehandle_keyboard_event_;
+   bool prehandle_keyboard_event_is_shortcut_;
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
+index daa0c80a25d5b51a8939095c0d48af932d64556c..42cf077e621aa9090f84400191191b6809a18fcc 100644
+--- a/content/browser/renderer_host/render_widget_host_view_aura.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
+@@ -2791,6 +2791,7 @@ void RenderWidgetHostViewAura::OnWindowFocused(aura::Window* gained_focus,
+     if (input_method) {
+       // Ask the system-wide IME to send all TextInputClient messages to |this|
+       // object.
++      last_text_input_type_ = GetTextInputType();
+       auto weak_this = weak_ptr_factory_.GetWeakPtr();
+       input_method->SetFocusedTextInputClient(this);
+       if (!weak_this) {
+@@ -3296,6 +3297,7 @@ void RenderWidgetHostViewAura::AddedToRootWindow() {
+   if (HasFocus()) {
+     ui::InputMethod* input_method = GetInputMethod();
+     if (input_method) {
++      last_text_input_type_ = GetTextInputType();
+       input_method->SetFocusedTextInputClient(this);
+       if (!weak_this) {
+         return;
+@@ -3341,6 +3343,7 @@ void RenderWidgetHostViewAura::RemovingFromRootWindow() {
+ void RenderWidgetHostViewAura::DetachFromInputMethod(bool is_removed) {
+   ui::InputMethod* input_method = GetInputMethod();
+   if (input_method) {
++    last_text_input_type_ = ui::TEXT_INPUT_TYPE_NONE;
+     auto weak_this = weak_ptr_factory_.GetWeakPtr();
+     input_method->DetachTextInputClient(this);
+     if (!weak_this) {
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura_unittest.cc b/content/browser/renderer_host/render_widget_host_view_aura_unittest.cc
+index 316b0835764373b64b350c55f3040decead2bfb9..bff28ffd66a297a5b61efdd34f5502b5d95a2c8d 100644
+--- a/content/browser/renderer_host/render_widget_host_view_aura_unittest.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura_unittest.cc
+@@ -103,6 +103,7 @@
+ #include "ui/base/clipboard/test/clipboard_test_util.h"
+ #include "ui/base/ime/init/input_method_factory.h"
+ #include "ui/base/ime/input_method.h"
++#include "ui/base/ime/input_method_observer.h"
+ #include "ui/base/ime/mock_input_method.h"
+ #include "ui/base/ime/mojom/text_input_state.mojom.h"
+ #include "ui/base/ime/virtual_keyboard_controller.h"
+@@ -7273,6 +7274,88 @@ TEST_F(RenderWidgetHostViewAuraReentrantDestructionIME,
+   target_view->OnGestureEvent(&gesture_tap);
+ }
+ 
++using RenderWidgetHostViewAuraIMETest =
++    RenderWidgetHostViewAuraReentrantDestructionIME;
++
++// Regression test for crbug.com/574410501: during a cross-RenderFrameHost
++// navigation, CommitPending() swaps the primary main frame to the incoming
++// RenderWidgetHostViewAura and focuses it before UnloadOldFrame() clears
++// TextInputManager::active_view_ for the outgoing view. Verify that when the
++// outgoing (now non-primary) view subsequently deactivates, the focused
++// incoming view dispatches OnTextInputTypeChanged(TEXT_INPUT_TYPE_NONE) to the
++// InputMethod so any open virtual keyboard is dismissed.
++TEST_F(RenderWidgetHostViewAuraIMETest, DeactivatingOldPrimaryNotifiesIME) {
++  class RecordingInputMethodObserver : public ui::InputMethodObserver {
++   public:
++    void OnFocus() override {}
++    void OnBlur() override {}
++    void OnCaretBoundsChanged(const ui::TextInputClient* client) override {}
++    void OnTextInputStateChanged(const ui::TextInputClient* client) override {
++      notifications.emplace_back(client, client ? client->GetTextInputType()
++                                                : ui::TEXT_INPUT_TYPE_NONE);
++    }
++    void OnInputMethodDestroyed(const ui::InputMethod* input_method) override {}
++
++    std::vector<std::pair<const ui::TextInputClient*, ui::TextInputType>>
++        notifications;
++  };
++
++  InitViewForFrame(nullptr);
++  ParentHostView(view_, parent_view_);
++
++  MockRenderWidgetHostDelegate* delegate = render_widget_host_delegate();
++  TextInputManager* manager = GetTextInputManager(view_);
++
++  // 1) `view_` is the focused primary main frame widget with an active search
++  // input (e.g. chrome://os-settings/ search box).
++  delegate->set_primary_main_frame_widget(widget_host_);
++  delegate->set_focused_widget(widget_host_);
++  view_->OnWindowFocused(view_->GetNativeView(), nullptr);
++  ASSERT_EQ(view_.get(), input_method_->GetTextInputClient());
++
++  ui::mojom::TextInputState search_state;
++  search_state.type = ui::TEXT_INPUT_TYPE_SEARCH;
++  manager->UpdateTextInputState(view_, search_state);
++  ASSERT_EQ(view_.get(), manager->active_view_for_testing());
++  ASSERT_EQ(ui::TEXT_INPUT_TYPE_SEARCH, view_->GetTextInputType());
++
++  // 2) Create speculative `new_view` after `view_` is already active, then
++  // simulate CommitPending(): `new_host` becomes the primary main frame and
++  // `new_view` gains Aura focus while `active_view_` still points to `view_`.
++  auto* new_host = MockRenderWidgetHostImpl::Create(
++      GetFrameTree(), delegate, site_instance_group_->GetSafeRef(),
++      process_host_->GetNextRoutingID(), /*hidden=*/false);
++  auto* new_view = new FakeRenderWidgetHostViewAura(new_host);
++  new_view->InitAsChild(nullptr);
++  ParentHostView(new_view, parent_view_);
++  ASSERT_EQ(manager, GetTextInputManager(new_view));
++
++  delegate->set_primary_main_frame_widget(new_host);
++  delegate->set_focused_widget(new_host);
++  view_->OnWindowFocused(new_view->GetNativeView(), view_->GetNativeView());
++  new_view->OnWindowFocused(new_view->GetNativeView(), view_->GetNativeView());
++  ASSERT_EQ(new_view, input_method_->GetTextInputClient());
++  ASSERT_EQ(ui::TEXT_INPUT_TYPE_SEARCH, new_view->GetTextInputType());
++  ASSERT_FALSE(manager->IsViewFocused(view_));
++
++  // 3) Simulate UnloadOldFrame() -> DidEnterBackForwardCache(`view_`) clearing
++  // `active_view_`. `new_view` must notify the InputMethod that its
++  // TextInputType transitioned from SEARCH to NONE.
++  RecordingInputMethodObserver observer;
++  input_method_->AddObserver(&observer);
++  manager->DidEnterBackForwardCache(view_);
++  input_method_->RemoveObserver(&observer);
++
++  EXPECT_EQ(nullptr, manager->active_view_for_testing());
++  EXPECT_EQ(ui::TEXT_INPUT_TYPE_NONE, new_view->GetTextInputType());
++  ASSERT_EQ(1u, observer.notifications.size());
++  EXPECT_EQ(new_view, observer.notifications[0].first);
++  EXPECT_EQ(ui::TEXT_INPUT_TYPE_NONE, observer.notifications[0].second);
++
++  delegate->set_primary_main_frame_widget(std::nullopt);
++  DestroyView(new_view);
++}
++
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
+ class MockVirtualKeyboardController final
+     : public ui::VirtualKeyboardController {
+diff --git a/content/browser/renderer_host/text_input_manager.cc b/content/browser/renderer_host/text_input_manager.cc
+index 91ccdbd608e369478da9dccdc3a77c2179d71aec..3a6b44dcae7559499a4720a56192ae79b085ca7b 100644
+--- a/content/browser/renderer_host/text_input_manager.cc
++++ b/content/browser/renderer_host/text_input_manager.cc
+@@ -534,7 +534,18 @@ bool TextInputManager::IsViewFocused(RenderWidgetHostViewBase* view) const {
+     return false;
+   }
+   RenderWidgetHostViewBase* root_view = view->GetRootView();
+-  if (!root_view) {
++  if (!root_view || !root_view->host()) {
++    return false;
++  }
++  // Only the primary main frame's widget (and widgets embedded under it) can
++  // be focused. RenderWidgetHostViewBase::GetFocusedWidget() echoes back any
++  // widget that is not the primary main frame's widget (a routing rule for
++  // popups), so without this check the main-frame widget of a non-primary
++  // page (e.g. in the back-forward cache, prerendering, or pending deletion)
++  // would always report itself as focused.
++  RenderWidgetHostImpl* root_host = root_view->host();
++  if (!root_host->delegate() ||
++      !root_host->delegate()->IsWidgetForPrimaryMainFrame(root_host)) {
+     return false;
+   }
+   RenderWidgetHostImpl* focused_widget = root_view->GetFocusedWidget();
+diff --git a/content/browser/renderer_host/text_input_manager.h b/content/browser/renderer_host/text_input_manager.h
+index d0d51103b7b008a3aef08eadb161084111070174..c9c471619ee612505c80d3d91f880336a9b9e371 100644
+--- a/content/browser/renderer_host/text_input_manager.h
++++ b/content/browser/renderer_host/text_input_manager.h
+@@ -291,7 +291,9 @@ class CONTENT_EXPORT TextInputManager {
+ 
+   // Returns true if |view| is currently the focused view. For popup widgets,
+   // popups do not hold frame focus directly, so this check is performed
+-  // against the focus state of the frame that created the popup.
++  // against the focus state of the frame that created the popup. Views whose
++  // root is not the primary main frame's widget (e.g. pages in the
++  // back-forward cache, prerendering, or pending deletion) are never focused.
+   bool IsViewFocused(RenderWidgetHostViewBase* view) const;
+ 
+   // Add and remove observers for notifications regarding updates in the
+diff --git a/content/test/mock_render_widget_host_delegate.cc b/content/test/mock_render_widget_host_delegate.cc
+index 3017f0ce69d744503a2dfff3737048c9c32182ec..a57af23ecdf2342de67db9c52b5347374a282d63 100644
+--- a/content/test/mock_render_widget_host_delegate.cc
++++ b/content/test/mock_render_widget_host_delegate.cc
+@@ -79,6 +79,12 @@ TextInputManager* MockRenderWidgetHostDelegate::GetTextInputManager() {
+   return &text_input_manager_;
+ }
+ 
++bool MockRenderWidgetHostDelegate::IsWidgetForPrimaryMainFrame(
++    RenderWidgetHostImpl* render_widget_host) {
++  return !primary_main_frame_widget_.has_value() ||
++         primary_main_frame_widget_.value() == render_widget_host;
++}
++
+ bool MockRenderWidgetHostDelegate::IsFullscreen() {
+   return is_fullscreen_;
+ }
+diff --git a/content/test/mock_render_widget_host_delegate.h b/content/test/mock_render_widget_host_delegate.h
+index dcc764d1659fde716a9db17249790116cd423b66..56d7f07f747c4e8005c835bda4dfa92f9d4dab7c 100644
+--- a/content/test/mock_render_widget_host_delegate.h
++++ b/content/test/mock_render_widget_host_delegate.h
+@@ -40,6 +40,10 @@ class MockRenderWidgetHostDelegate
+   void set_focused_widget(RenderWidgetHostImpl* focused_widget) {
+     focused_widget_ = focused_widget;
+   }
++  void set_primary_main_frame_widget(
++      std::optional<RenderWidgetHostImpl*> primary_main_frame_widget) {
++    primary_main_frame_widget_ = primary_main_frame_widget;
++  }
+   void set_pre_handle_keyboard_event_result(
+       KeyboardEventProcessingResult result) {
+     pre_handle_keyboard_event_result_ = result;
+@@ -70,6 +74,8 @@ class MockRenderWidgetHostDelegate
+   RenderWidgetHostImpl* GetRenderWidgetHostWithPageFocus() override;
+   void SendScreenRects() override;
+   TextInputManager* GetTextInputManager() override;
++  bool IsWidgetForPrimaryMainFrame(
++      RenderWidgetHostImpl* render_widget_host) override;
+   bool IsFullscreen() override;
+   RenderViewHostDelegateView* GetDelegateView() override;
+   VisibleTimeRequestTrigger& GetVisibleTimeRequestTrigger() override;
+@@ -90,6 +96,7 @@ class MockRenderWidgetHostDelegate
+   bool is_fullscreen_ = false;
+   TextInputManager text_input_manager_;
+   raw_ptr<RenderWidgetHostImpl, DanglingUntriaged> focused_widget_ = nullptr;
++  std::optional<raw_ptr<RenderWidgetHostImpl>> primary_main_frame_widget_;
+   KeyboardEventProcessingResult pre_handle_keyboard_event_result_ =
+       KeyboardEventProcessingResult::NOT_HANDLED;
+   StubRenderViewHostDelegateView rvh_delegate_view_;

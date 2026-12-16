@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Maks Orlovich <morlovich@chromium.org>
+Date: Mon, 14 Dec 2026 11:09:31 -0800
+Subject: [M150] net: Fix logic error in ValidationHeaders::Match
+
+Original change's description:
+> net: Fix logic error in ValidationHeaders::Match
+>
+> Bug: 590196190
+> Change-Id: I58a237bd92266d7ee7fff4a3ca265182e710800f
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8895625
+> Reviewed-by: Tsuyoshi Horo <horo@chromium.org>
+> Commit-Queue: Maks Orlovich <morlovich@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1760887}
+
+(cherry picked from commit 1c8fdeca02f83a2c5069021ba312f24cb063d4b8)
+
+Bug: 594975559,590196190
+Change-Id: I58a237bd92266d7ee7fff4a3ca265182e710800f
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8981214
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4826}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8895625, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8981214, upstream commit ab765af25008916529716d7bb394e5119203bfe4). Applied without changes.
+
+diff --git a/net/BUILD.gn b/net/BUILD.gn
+index 0b7096d46d03fcfc28537960a77ada9e1834e03b..a97f5f8d7ac2c93cafbded94fd4fd760f903994c 100644
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -2998,6 +2998,7 @@ target(_test_target_type, "net_unittests") {
+     "http/http_byte_range_unittest.cc",
+     "http/http_cache_invalidation_pickle_traits_unittest.cc",
+     "http/http_cache_unittest.cc",
++    "http/http_cache_util_unittest.cc",
+     "http/http_cache_writers_unittest.cc",
+     "http/http_chunked_decoder_unittest.cc",
+     "http/http_content_disposition_unittest.cc",
+diff --git a/net/http/http_cache_util.cc b/net/http/http_cache_util.cc
+index 5ceea4d53d6ebeb5d8fbf9568fbe1ee75bebc83c..19c398b6d78a56ab395e04ad50a724896ccbd24b 100644
+--- a/net/http/http_cache_util.cc
++++ b/net/http/http_cache_util.cc
+@@ -153,7 +153,7 @@ bool ValidationHeaders::Match(
+         response_headers.EnumerateHeader(
+             nullptr, kValidationHeaders[i].related_response_header_name);
+ 
+-    if (validator && *validator != values_[i]) {
++    if (!validator || *validator != values_[i]) {
+       return false;
+     }
+   }
+diff --git a/net/http/http_cache_util.h b/net/http/http_cache_util.h
+index a44fbc6ac4b3911e46705167f331854deec65f62..767bbc615e0b731179f9d4f7dc8df1a77ae2c3fc 100644
+--- a/net/http/http_cache_util.h
++++ b/net/http/http_cache_util.h
+@@ -11,6 +11,7 @@
+ #include <string_view>
+ 
+ #include "base/types/expected.h"
++#include "net/base/net_export.h"
+ 
+ namespace net {
+ 
+@@ -33,7 +34,7 @@ int GetLoadFlagsForExtraHeaders(const HttpRequestHeaders& extra_headers);
+ // Manages HTTP validation headers (e.g., If-Modified-Since, If-None-Match)
+ // provided in a request. It can parse them from HttpRequestHeaders and
+ // match them against HttpResponseHeaders.
+-class ValidationHeaders {
++class NET_EXPORT_PRIVATE ValidationHeaders {
+  public:
+   // Attempts to create a ValidationHeaders object by parsing
+   // "If-Modified-Since" and "If-None-Match" headers from the provided
+diff --git a/net/http/http_cache_util_unittest.cc b/net/http/http_cache_util_unittest.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c95eaa53b6d368d055114415b1c81b55d737829
+--- /dev/null
++++ b/net/http/http_cache_util_unittest.cc
+@@ -0,0 +1,46 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "net/http/http_cache_util.h"
++
++#include "net/http/http_request_headers.h"
++#include "net/http/http_response_headers.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace net::http_cache_util {
++
++TEST(ValidationHeadersTest, Match) {
++  HttpRequestHeaders if_none_match;
++  if_none_match.SetHeader(HttpRequestHeaders::kIfNoneMatch, "v1");
++
++  auto maybe_validation_headers = ValidationHeaders::MaybeCreate(if_none_match);
++  // The result has both base::expected and std::optional
++  ASSERT_TRUE(maybe_validation_headers.has_value());
++  ASSERT_TRUE(maybe_validation_headers.value().has_value());
++
++  ValidationHeaders validation_headers =
++      std::move(maybe_validation_headers.value().value());
++
++  EXPECT_TRUE(validation_headers.Match(
++      *HttpResponseHeaders::Builder(HttpVersion(1, 1), "200 OK")
++           .AddHeader("Etag", "v1")
++           .Build()));
++
++  EXPECT_FALSE(validation_headers.Match(
++      *HttpResponseHeaders::Builder(HttpVersion(1, 1), "200 OK")
++           .AddHeader("Etag", "v2")
++           .Build()));
++
++  EXPECT_FALSE(validation_headers.Match(
++      *HttpResponseHeaders::Builder(HttpVersion(1, 1), "200 OK")
++           .AddHeader("Etag", "")
++           .Build()));
++
++  EXPECT_FALSE(validation_headers.Match(
++      *HttpResponseHeaders::Builder(HttpVersion(1, 1), "200 OK")
++           .AddHeader("Last-Modified", "yesterday")
++           .Build()));
++}
++
++}  // namespace net::http_cache_util

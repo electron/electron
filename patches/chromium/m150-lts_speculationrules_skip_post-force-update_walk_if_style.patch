@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 11 Dec 2026 08:39:43 +0000
+Subject: [M150-LTS] SpeculationRules: Skip post-force-update walk if style
+ stays dirty
+
+When `DisplayLockUtilities::ScopedForcedUpdate` ends, it invokes
+`DocumentSpeculationRules::DisplayLockedRootsForceUpdateEnded()` to
+re-mark links under display-locked roots as stale via
+`ChildStyleRecalcBlocked()`, which walks descendants using
+`FlatTreeTraversal`.
+
+If the forced style update returned early without cleaning style (for
+example, because rendering is throttled or the lifecycle is postponed),
+no links under those roots were newly styled and pending slot assignment
+recalculations may still remain. Walking the flat tree in that state
+runs `SlotAssignment::RecalcAssignment()` outside style recalc.
+
+This CL skips `DisplayLockedRootsForceUpdateEnded()` when
+`NeedsLayoutTreeUpdate()` is still true or a root is disconnected, and
+enforces `!IsSlotAssignmentDirty()` and `ScriptForbiddenScope` in
+`ChildStyleRecalcBlocked()` and `DidStyleChildren()`.
+
+TAG=agy
+CONV=694f3843-9b3f-472c-9c33-04841baf7985
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+Bug: 567651964
+Change-Id: Id853a8089d269dd28a0f3718e43c5732f72e9b54
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8860852
+Commit-Queue: Ken Okada <kenoss@chromium.org>
+Reviewed-by: Lingqi Chi <lingqi@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1759358}
+(cherry picked from commit 169b46f78b135a47940dbd13fd0501c2ac86bc1c)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8860852, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8963968, upstream commit fc9fc05151fdf9a3b7a873cc30f261bd04741d9e). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc b/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
+index 7431d1e1d3140d60b093a0b9b850dd07e4ccd708..7804307f3458fe2478d52cd58996e56f2c3923bc 100644
+--- a/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
++++ b/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
+@@ -492,6 +492,14 @@ void DocumentSpeculationRules::DisplayLockedRootsForceUpdateEnded(
+   if (!initialized_) {
+     return;
+   }
++
++  // If the forced style update returned early without cleaning the tree (e.g.
++  // because rendering is throttled or the lifecycle is postponed), style under
++  // `roots` was not updated and slot assignments may still be dirty.
++  if (GetSupplementable()->NeedsLayoutTreeUpdate()) {
++    return;
++  }
++
+   // During force update, the links under display-locked roots can by styled
+   // and removed from stale_links_. These links shall be added back to
+   // stale_links_ when the force update ends. To avoid repeatedly traverse
+@@ -501,6 +509,10 @@ void DocumentSpeculationRules::DisplayLockedRootsForceUpdateEnded(
+     elements_blocking_child_style_recalc_.erase(root);
+   }
+   for (Element* root : roots) {
++    if (!root->isConnected()) {
++      continue;
++    }
++
+     ChildStyleRecalcBlocked(root);
+   }
+ }
+@@ -510,6 +522,9 @@ void DocumentSpeculationRules::ChildStyleRecalcBlocked(Element* root) {
+     return;
+   }
+ 
++  CHECK(!GetSupplementable()->IsSlotAssignmentDirty());
++  ScriptForbiddenScope forbid_script;
++
+   if (!elements_blocking_child_style_recalc_.insert(root).is_new_entry) {
+     return;
+   }
+@@ -549,6 +564,9 @@ void DocumentSpeculationRules::DidStyleChildren(Element* root) {
+     return;
+   }
+ 
++  CHECK(!GetSupplementable()->IsSlotAssignmentDirty());
++  ScriptForbiddenScope forbid_script;
++
+   if (!elements_blocking_child_style_recalc_.Take(root)) {
+     return;
+   }
+diff --git a/third_party/blink/renderer/core/speculation_rules/speculation_rule_set_test.cc b/third_party/blink/renderer/core/speculation_rules/speculation_rule_set_test.cc
+index a848d1562ef7afb34bd226474b8885b965c07b5a..86b260b7851845ee4dcfbc831427a8f8c26fa0ef 100644
+--- a/third_party/blink/renderer/core/speculation_rules/speculation_rule_set_test.cc
++++ b/third_party/blink/renderer/core/speculation_rules/speculation_rule_set_test.cc
+@@ -4884,5 +4884,109 @@ TEST_F(DocumentRulesTest,
+   broker.SetBinderForTesting(mojom::blink::SpeculationHost::Name_, {});
+ }
+ 
++// Verifies that `DisplayLockedRootsForceUpdateEnded()` does not walk a dirty
++// flat tree when a forced style update returns early due to render throttling.
++//
++// Scenario:
++//
++// - A subframe has a display-locked `#lock` element containing both a `#target`
++//   sibling and a `#host` shadow host whose slot assignment is made dirty.
++// - While the subframe is render-throttled, calling
++//   `UpdateStyleAndLayoutTreeForElement(#target)` constructs a
++//   `ScopedForcedUpdate` for `#lock`, returns early from
++//   `UpdateStyleAndLayoutTree()`, and invokes
++//   `DisplayLockedRootsForceUpdateEnded({#lock})` on scope destruction.
++// - `DisplayLockedRootsForceUpdateEnded()` must bail out while
++//   `NeedsLayoutTreeUpdate()` is true instead of traversing `#lock`'s flat-tree
++//   descendants and triggering `SlotAssignment::RecalcAssignment()`.
++TEST_F(DocumentRulesTest,
++       ForcedUpdateWhileRenderThrottledDoesNotWalkDirtyFlatTree) {
++  StubSpeculationHost speculation_host;
++  frame_test_helpers::WebViewHelper web_view_helper;
++  web_view_helper.Initialize();
++  frame_test_helpers::LoadHTMLString(
++      web_view_helper.LocalMainFrame(),
++      "<html><body><div><iframe "
++      "src='about:blank'></iframe></div></body></html>",
++      KURL("https://example.com/"));
++
++  LocalFrame* main_frame = web_view_helper.LocalMainFrame()->GetFrame();
++  LocalFrame* child_frame =
++      To<WebLocalFrameImpl>(web_view_helper.LocalMainFrame()->FirstChild())
++          ->GetFrame();
++  ASSERT_TRUE(child_frame);
++  Document& document = *child_frame->GetDocument();
++  child_frame->GetSettings()->SetScriptEnabled(true);
++
++  auto& broker = child_frame->DomWindow()->GetBrowserInterfaceBroker();
++  broker.SetBinderForTesting(mojom::blink::SpeculationHost::Name_,
++                             BindRepeating(&StubSpeculationHost::BindUnsafe,
++                                           Unretained(&speculation_host)));
++  auto event_loop = child_frame->DomWindow()->GetAgent()->event_loop();
++
++  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
++    <div id="lock" style="content-visibility: hidden">
++      <div id="target"></div>
++      <div id="host"></div>
++    </div>
++  )HTML");
++  Element* target = document.getElementById(AtomicString("target"));
++  Element* host = document.getElementById(AtomicString("host"));
++  ShadowRoot& shadow_root =
++      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
++  shadow_root.SetInnerHTMLWithoutTrustedTypes(
++      R"HTML(<slot name="s"></slot>)HTML");
++  HTMLAnchorElement* link = AddAnchor(*host, "https://example.com/locked-link");
++  link->setAttribute(html_names::kSlotAttr, AtomicString("s"));
++
++  InsertSpeculationRules(document, R"({
++    "prefetch": [{
++      "source": "document",
++      "where": {"selector_matches": "#lock a"}
++    }]
++  })");
++  event_loop->PerformMicrotaskCheckpoint();
++  main_frame->View()->UpdateAllLifecyclePhasesForTest();
++  DocumentSpeculationRules::From(document).FlushMojoMessageForTesting();
++  EXPECT_THAT(speculation_host.candidates(), HasURLs());
++
++  // Dirty both `#target`'s style and `#host`'s slot assignment, then throttle
++  // `child_frame` and trigger a forced element style update on `#target` while
++  // throttling is active.
++  target->setAttribute(html_names::kClassAttr, AtomicString("dirty"));
++  shadow_root.firstChild()->remove();
++  ASSERT_TRUE(document.IsSlotAssignmentDirty());
++
++  document.View()->UpdateRenderThrottlingStatus(
++      /*hidden_for_throttling=*/false, /*subtree_throttled=*/false,
++      /*display_locked=*/true);
++  bool ran_while_throttled = false;
++  auto* observer = MakeGarbageCollected<PostLayoutCallback>(
++      base::BindLambdaForTesting([&]() {
++        ASSERT_TRUE(document.View()->ShouldThrottleRendering());
++        document.UpdateStyleAndLayoutTreeForElement(
++            target, DocumentUpdateReason::kComputedStyle);
++        ran_while_throttled = true;
++      }));
++  main_frame->View()->RegisterForLifecycleNotifications(observer);
++  main_frame->View()->UpdateAllLifecyclePhasesForTest();
++  main_frame->View()->UnregisterFromLifecycleNotifications(observer);
++  ASSERT_TRUE(ran_while_throttled);
++
++  // `DisplayLockedRootsForceUpdateEnded()` must not have traversed `#lock` or
++  // recalculated `#host`'s slot assignment while the tree remained dirty.
++  EXPECT_TRUE(document.IsSlotAssignmentDirty());
++  EXPECT_TRUE(document.NeedsLayoutTreeUpdate());
++
++  document.View()->UpdateRenderThrottlingStatus(
++      /*hidden_for_throttling=*/false, /*subtree_throttled=*/false,
++      /*display_locked=*/false);
++  main_frame->View()->UpdateAllLifecyclePhasesForTest();
++  EXPECT_FALSE(document.IsSlotAssignmentDirty());
++  EXPECT_FALSE(document.NeedsLayoutTreeUpdate());
++
++  broker.SetBinderForTesting(mojom::blink::SpeculationHost::Name_, {});
++}
++
+ }  // namespace
+ }  // namespace blink

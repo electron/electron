@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 11 Dec 2026 02:18:23 +0000
+Subject: [M150-LTS] CHECK that a BlockNode being laid out isn't already inside
+ Layout().
+
+Guard against layout re-entrancy (that should never happen), which may
+cause use-after-free issues, and what not. Crash instead.
+
+Add a safe exception for a column balancing measure pass, which may
+happen at the end of laying out a node. This is safe, because the node
+is at the bottom of the call stack, and the (outer) layout algorithm
+doesn't do any work afterwards.
+
+This turns a bunch of existing use-after-free bugs into safe crashers.
+This affects many open vulnerability bugs, but in many cases the bug
+reports have multiple test cases, where this CL might not "fix" all of
+them. The vulnerability bugs listed below in the footer have been found
+to be fully solved (i.e. they crash instead of causing vulnerabilities).
+
+By adding one more LayoutObject flag, the size increased on *some*
+platforms, but not all. I ended up disabling the SameSizeAsLayoutObject
+check, since I failed to find a way of getting the two values to match
+on all platforms (see individual patch sets in this CL).
+
+There's a kill-switch for this: ReentrantLayoutCheck
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+Bug: 592731119, 591240691, 591913154, 591919004, 590200893
+Change-Id: Ibc1abfcca3f34b6a9f7a76b1d2711ba22c8928a5
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8887050
+Commit-Queue: Morten Stenshorne <mstensho@chromium.org>
+Reviewed-by: Ian Kilpatrick <ikilpatrick@chromium.org>
+Reviewed-by: Koji Ishii <kojii@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1762544}
+(cherry picked from commit 980b8c41672017259bc1e962cf1ecf07cff185f0)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8887050, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8961008, upstream commit ab731aa815552ced6bf2e960be9117771c5d11db). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/layout/block_node.cc b/third_party/blink/renderer/core/layout/block_node.cc
+index 71fd9d0497e7ddae27e78150e22416d2dfe397d4..70c5e7921fe0354f834244b620e72ecda43cea94 100644
+--- a/third_party/blink/renderer/core/layout/block_node.cc
++++ b/third_party/blink/renderer/core/layout/block_node.cc
+@@ -407,6 +407,8 @@ const LayoutResult* BlockNode::Layout(
+     const BlockBreakToken* break_token,
+     const EarlyBreak* early_break,
+     const ColumnSpannerPath* column_spanner_path) const {
++  // Guard against re-entrant layout.
++  LayoutObject::InLayoutScope in_layout(box_);
+   // The exclusion space internally is a pointer to a shared vector, and
+   // equality of exclusion spaces is performed using pointer comparison on this
+   // internal shared vector.
+@@ -774,6 +776,21 @@ const LayoutResult* BlockNode::LayoutRepeatableRoot(
+   return result;
+ }
+ 
++const LayoutResult* BlockNode::LayoutReentrant(
++    const ConstraintSpace& space) const {
++  // Temporarily set this object as not being laid out, so that the inner
++  // Layout() may set and clear the flag on its own.
++  box_->SetBeingLaidOut(false);
++
++  const LayoutResult* result = Layout(space);
++
++  // Set it as being laid out again, so that the outer Layout() may clear the
++  // flag.
++  box_->SetBeingLaidOut(true);
++
++  return result;
++}
++
+ void BlockNode::FinishRepeatableRoot() const {
+   DCHECK(!DisableLayoutSideEffectsScope::IsDisabled());
+ 
+diff --git a/third_party/blink/renderer/core/layout/block_node.h b/third_party/blink/renderer/core/layout/block_node.h
+index a7711cd85b827a6459f44fa2325b9546bbbd4d3e..e98589c16ece5a6390349f6dcaf539b9c9b527ff 100644
+--- a/third_party/blink/renderer/core/layout/block_node.h
++++ b/third_party/blink/renderer/core/layout/block_node.h
+@@ -78,6 +78,16 @@ class CORE_EXPORT BlockNode : public LayoutInputNode {
+   const LayoutResult* LayoutRepeatableRoot(const ConstraintSpace&,
+                                            const BlockBreakToken*) const;
+ 
++  // Lay out the node again, while it's already being laid out on the stack.
++  //
++  // The node in question should be the very same as the one that's being laid
++  // out, and the (outer) layout algorithm used must not attempt to do anything
++  // after this call.
++  //
++  // TODO(crbug.com/592731119): This isn't very pretty, and should be removed,
++  // if possible.
++  const LayoutResult* LayoutReentrant(const ConstraintSpace&) const;
++
+   // Finalize the cloned layout results of a repeatable root. This will
+   // deep-clone and set the correct break token sequence numbers, and make sure
+   // that the final fragment has no outgoing break token.
+diff --git a/third_party/blink/renderer/core/layout/box_fragment_builder.cc b/third_party/blink/renderer/core/layout/box_fragment_builder.cc
+index 547ee6a99ae6106abc8894f2b90523f323c8bda9..5c4ae948e3e62f62e1e232b35f5a59874ecd7e91 100644
+--- a/third_party/blink/renderer/core/layout/box_fragment_builder.cc
++++ b/third_party/blink/renderer/core/layout/box_fragment_builder.cc
+@@ -728,7 +728,8 @@ const LayoutResult* BoxFragmentBuilder::ToBoxFragment(
+       if (!IsBreakInside(previous_break_token)) {
+         DisableLayoutSideEffectsScope nothing_happened_here;
+         ConstraintSpace measure_space = space.CloneWithoutFragmentation();
+-        const LayoutResult* measure_result = Node().Layout(measure_space);
++        const LayoutResult* measure_result =
++            Node().LayoutReentrant(measure_space);
+         if (measure_result->Status() == LayoutResult::kSuccess) {
+           LogicalFragment fragment(measure_space.GetWritingDirection(),
+                                    measure_result->GetPhysicalFragment());
+diff --git a/third_party/blink/renderer/core/layout/layout_object.cc b/third_party/blink/renderer/core/layout/layout_object.cc
+index 916195e6bf26d4fe0fde185c6f39a203093a88f5..244ecd677f945ec1da026a418e0df2f96b50a1a8 100644
+--- a/third_party/blink/renderer/core/layout/layout_object.cc
++++ b/third_party/blink/renderer/core/layout/layout_object.cc
+@@ -336,7 +336,12 @@ struct SameSizeAsLayoutObject : public GarbageCollected<SameSizeAsLayoutObject>,
+   Member<void*> members[6];
+ };
+ 
++// TODO(layout-dev): Re-enable when we find a way of matching the structure size
++// across all platforms. This got disabled in crrev.com/c/8887050 (check
++// individual patch sets to see what *didn't* work).
++#if 0
+ ASSERT_SIZE(LayoutObject, SameSizeAsLayoutObject);
++#endif
+ 
+ LayoutObject* LayoutObject::CreateObject(Element* element,
+                                          const ComputedStyle& style) {
+diff --git a/third_party/blink/renderer/core/layout/layout_object.h b/third_party/blink/renderer/core/layout/layout_object.h
+index 658c1af8f5d4f491b6664a14cbd4ec2e83261507..6727027aa70f878473ffa9424b74e7a22a660724 100644
+--- a/third_party/blink/renderer/core/layout/layout_object.h
++++ b/third_party/blink/renderer/core/layout/layout_object.h
+@@ -478,6 +478,19 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
+   // Return the nearest fragmentation context root, if any.
+   LayoutBlock* ContainingFragmentationContextRoot() const;
+ 
++  class InLayoutScope {
++    STACK_ALLOCATED();
++
++   public:
++    explicit InLayoutScope(LayoutObject* obj) : object_(obj) {
++      object_->SetBeingLaidOut(true);
++    }
++    ~InLayoutScope() { object_->SetBeingLaidOut(false); }
++
++   private:
++    LayoutObject* object_;
++  };
++
+ #if DCHECK_IS_ON()
+   void SetHasAXObject(bool flag) {
+     NOT_DESTROYED();
+@@ -3324,6 +3337,19 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
+     return context && !context->ShouldPaintChildren();
+   }
+ 
++  void SetBeingLaidOut(bool b) {
++    NOT_DESTROYED();
++    if (RuntimeEnabledFeatures::ReentrantLayoutCheckEnabled()) {
++      CHECK_NE(being_laid_out_, b);
++    }
++    being_laid_out_ = b;
++  }
++
++  bool BeingLaidOut() const {
++    NOT_DESTROYED();
++    return being_laid_out_;
++  }
++
+   bool BeingDestroyed() const {
+     NOT_DESTROYED();
+     return bitfields_.BeingDestroyed();
+@@ -3789,6 +3815,9 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
+ 
+   unsigned overflow_clip_axes_ : 2;
+ 
++  // True if currently inside BlockNode::Layout().
++  unsigned being_laid_out_ : 1 = false;
++
+ #if DCHECK_IS_ON()
+   unsigned has_ax_object_ : 1;
+   unsigned set_needs_layout_forbidden_ : 1;
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 22a21746a2c3c5b44bbd45e73f2048ecbcc22af0..ad600d5d390d501a3b4648e541d7732a73964240 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -5158,6 +5158,12 @@
+       name: "ReduceUserAgentMinorVersion",
+       status: "stable",
+     },
++    {
++      // CHECK that a BlockNode isn't already being laid out further up on the
++      // stack when entering BlockNode::Layout(). See crbug.com/592731119
++      name: "ReentrantLayoutCheck",
++      status: "stable",
++    },
+     {
+       public: true,
+       name: "RegionCapture",

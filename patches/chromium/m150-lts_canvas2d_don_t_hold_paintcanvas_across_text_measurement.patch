@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Tue, 15 Dec 2026 08:01:55 +0000
+Subject: [M150-LTS][canvas2d] Don't hold PaintCanvas across text measurement
+
+Before this CL, BaseRenderingContext2D::DrawTextInternal() obtained a
+raw PaintCanvas pointer and a state reference before measuring the text,
+and used them afterwards to apply the maxWidth scale. Measuring text can
+trigger font loading and re-entrancy that resets the canvas, destroying
+the recorder that owns the PaintCanvas.
+
+This CL stops holding the PaintCanvas pointer and state reference across
+measurement. It checks for a paint canvas before measurement, re-fetches
+the PaintCanvas pointer afterwards before applying the maxWidth save and
+scale, and reads the transform from GetState() directly.
+
+A follow-up CL will shape once before Draw() and draw via
+PlainTextPainter::DrawNode() to remove the second shaping inside the
+Draw() callback.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+Bug: 590196548
+Change-Id: Id986e81b26938f5ddf223344f92e4580c8614afb
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896660
+Commit-Queue: Andres Ricardo Perez Rojas <andresrperez@chromium.org>
+Reviewed-by: Jean-Philippe Gravel <jpgravel@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1765869}
+(cherry picked from commit af8d03a73995c305baa6c757fd032f665938d7ba)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8896660, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8988982, upstream commit d6025139fd8f96b09d9c85d883793cced2b3a520). Test-only conflicts in third_party/blink/renderer/modules/canvas/canvas2d/DEPS, third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index 1e272e5307838ed98c0814ed2c76d2b8c5ae68c4..db64297074ba23f191ed222e92212a274cc5a020 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -1054,12 +1054,14 @@ void BaseRenderingContext2D::DrawTextInternal(
+   bool bidi_override =
+       computed_style ? IsOverride(computed_style->GetUnicodeBidi()) : false;
+ 
+-  // Obtain `paint_canvas` and `state` after `AccessFont`,
+-  // `EnsureComputedStyle`, and `ToTextDirection`, which can synchronously
+-  // execute script and reset the canvas recorder or state stack.
+-  // Abort if we don't have a paint canvas (e.g. the context was lost).
+-  cc::PaintCanvas* paint_canvas = GetOrCreatePaintCanvas();
+-  if (!paint_canvas) {
++  // Resolve any pending filter after `AccessFont`, `EnsureComputedStyle`, and
++  // `ToTextDirection`, and abort early if there is no paint canvas (e.g. the
++  // context was lost). Do not keep the `PaintCanvas` pointer or state reference
++  // across text measurement below.
++  if (IsTransformInvertible() && GetState().IsFilterUnresolved()) [[unlikely]] {
++    StateGetFilter();
++  }
++  if (!GetOrCreatePaintCanvas()) {
+     return;
+   }
+   const CanvasRenderingContext2DState& state = GetState();
+@@ -1077,6 +1079,14 @@ void BaseRenderingContext2D::DrawTextInternal(
+                                                    *font, &bounds);
+   }
+ 
++  // Text measurement can trigger font loading and re-entrancy that resets the
++  // recorder or state stack. Re-fetch `paint_canvas` before recording or
++  // drawing.
++  cc::PaintCanvas* paint_canvas = GetOrCreatePaintCanvas();
++  if (!paint_canvas) {
++    return;
++  }
++
+   bool use_max_width = (max_width && *max_width < font_width);
+   double width = use_max_width ? *max_width : font_width;
+ 

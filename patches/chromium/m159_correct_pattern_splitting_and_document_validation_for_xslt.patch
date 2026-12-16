@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Emmanuele Bassi <ebassi@igalia.com>
+Date: Mon, 14 Dec 2026 10:19:32 -0800
+Subject: [M159] Correct pattern splitting and document validation for XSLT
+ keys
+
+Update xsltAddKey to properly account for string literals outside
+predicates when splitting key match patterns across union operators.
+This prevents string literals containing brackets from desynchronizing
+predicate state and ensures leading whitespace is trimmed prior to
+relative path normalization.
+
+Additionally, update xsltInitCtxtKey to verify that matched nodes belong
+to the target document before adding them to the document key table,
+preventing references to temporary nodes from being retained across
+evaluations.
+
+TAG=agy
+
+(cherry picked from commit 2b913803f1f9c62be47e19f231e5c67d4a5fd8d0)
+
+Change-Id: I1771465701f7b5ec9d74e156a98669631aaf816d
+Bug: 573533411
+Fixed: 590348933
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8975195
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Commit-Queue: Joey Arhar <jarhar@chromium.org>
+Auto-Submit: David Baron <dbaron@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8154@{#3263}
+Cr-Branched-From: 5abc82b75a12aba2070f008c93349d463e81dc10-refs/heads/main@{#1739869}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8775917, cherry-picked from its M159 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8975195, upstream commit 9762449b90f7f7d5d32e8ad4bfff8ff8de34f9da). Test-only conflicts in third_party/blink/renderer/core/xml/parser/xml_document_parser_sim_test.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/third_party/libxslt/chromium/0009-Fix-key-pattern-parsing-and-validate-node-document-i.patch b/third_party/libxslt/chromium/0009-Fix-key-pattern-parsing-and-validate-node-document-i.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..cbcec293a6ce2a607688acc483f1b242c45d3418
+--- /dev/null
++++ b/third_party/libxslt/chromium/0009-Fix-key-pattern-parsing-and-validate-node-document-i.patch
+@@ -0,0 +1,82 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Emmanuele Bassi <ebassi@igalia.com>
++Date: Fri, 30 Oct 2026 00:00:00 +0000
++Subject: [PATCH] Fix key pattern parsing and validate node document in keys.c
++
++In xsltAddKey, skip string literals when splitting the match pattern on
++'|' and check the leading character after skipping whitespace so that
++quoted brackets or pipes do not desynchronize union branch splitting.
++
++In xsltInitCtxtKey, verify that matched nodes belong to the target
++document (cur->doc == idoc->doc) before adding them to the document's
++key table.
++
++Bug: 573533411
++---
++ libxslt/keys.c | 18 +++++++++++++-----
++ 1 file changed, 13 insertions(+), 5 deletions(-)
++
++diff --git a/libxslt/keys.c b/libxslt/keys.c
++index f23cc4e9fca9d..656cd9170a837 100644
++--- a/libxslt/keys.c
+++++ b/libxslt/keys.c
++@@ -283,7 +283,7 @@ xsltAddKey(xsltStylesheetPtr style, const xmlChar *name,
++ 	   const xmlChar *use, xmlNodePtr inst) {
++     xsltKeyDefPtr key;
++     xmlChar *pattern = NULL;
++-    int current, end, start, i = 0;
+++    int current, end, i = 0;
++
++     if ((style == NULL) || (name == NULL) || (match == NULL) || (use == NULL))
++ 	return(-1);
++@@ -311,7 +311,6 @@ xsltAddKey(xsltStylesheetPtr style, const xmlChar *name,
++      */
++     current = end = 0;
++     while (match[current] != 0) {
++-	start = current;
++ 	while (xmlIsBlank_ch(match[current]))
++ 	    current++;
++ 	end = current;
++@@ -325,6 +324,15 @@ xsltAddKey(xsltStylesheetPtr style, const xmlChar *name,
++ 		    if (style != NULL) style->errors++;
++ 		    goto error;
++ 		}
+++	    } else if ((match[end] == '\'') || (match[end] == '"')) {
+++	        end = skipString(match, end);
+++		if (end <= 0) {
+++		    xsltTransformError(NULL, style, inst,
+++		        "xsl:key : 'match' pattern is malformed: %s",
+++		        key->match);
+++		    if (style != NULL) style->errors++;
+++		    goto error;
+++		}
++ 	    } else
++ 		end++;
++ 	}
++@@ -334,14 +342,14 @@ xsltAddKey(xsltStylesheetPtr style, const xmlChar *name,
++ 	    if (style != NULL) style->errors++;
++ 	    goto error;
++ 	}
++-	if (match[start] != '/') {
+++	if (match[current] != '/') {
++ 	    pattern = xmlStrcat(pattern, (xmlChar *)"//");
++ 	    if (pattern == NULL) {
++ 		if (style != NULL) style->errors++;
++ 		goto error;
++ 	    }
++ 	}
++-	pattern = xmlStrncat(pattern, &match[start], end - start);
+++	pattern = xmlStrncat(pattern, &match[current], end - current);
++ 	if (pattern == NULL) {
++ 	    if (style != NULL) style->errors++;
++ 	    goto error;
++@@ -770,7 +778,7 @@ fprintf(stderr, "xsltInitCtxtKey %s : %d\n", keyDef->name, ctxt->keyInitLevel);
++
++     for (i = 0; i < matchList->nodeNr; i++) {
++ 	cur = matchList->nodeTab[i];
++-	if (! IS_XSLT_REAL_NODE(cur))
+++	if ((! IS_XSLT_REAL_NODE(cur)) || (cur->doc != idoc->doc))
++ 	    continue;
++         ctxt->node = cur;
++ 	xpctxt->node = cur;
++--
+diff --git a/third_party/libxslt/chromium/roll.py b/third_party/libxslt/chromium/roll.py
+index 0b32cea4a915ad8f993060e05308cfbae7622b87..f6f3fb65319b1c473dc1fdf75ef3794a7c2a94fd 100755
+--- a/third_party/libxslt/chromium/roll.py
++++ b/third_party/libxslt/chromium/roll.py
+@@ -76,6 +76,7 @@ PATCHES = [
+     '0005-Verify-dictionary-ownership-before-aliasing-attribut.patch',
+     '0006-Fix-type-confusion-in-xsltParseTemplateContent.patch',
+     '0008-Fix-use-after-free-in-direct-pattern-match-cache.patch',
++    '0009-Fix-key-pattern-parsing-and-validate-node-document-i.patch',
+     '0011-Check-allocation-failure-in-xsltAddTextString.patch',
+ ]
+ 
+diff --git a/third_party/libxslt/src/libxslt/keys.c b/third_party/libxslt/src/libxslt/keys.c
+index f23cc4e9fca9d301d37b887c24d072ec642e0127..f184493d2e83f7f37005167dc527d0840b220ad2 100644
+--- a/third_party/libxslt/src/libxslt/keys.c
++++ b/third_party/libxslt/src/libxslt/keys.c
+@@ -283,7 +283,7 @@ xsltAddKey(xsltStylesheetPtr style, const xmlChar *name,
+ 	   const xmlChar *use, xmlNodePtr inst) {
+     xsltKeyDefPtr key;
+     xmlChar *pattern = NULL;
+-    int current, end, start, i = 0;
++    int current, end, i = 0;
+ 
+     if ((style == NULL) || (name == NULL) || (match == NULL) || (use == NULL))
+ 	return(-1);
+@@ -311,7 +311,6 @@ xsltAddKey(xsltStylesheetPtr style, const xmlChar *name,
+      */
+     current = end = 0;
+     while (match[current] != 0) {
+-	start = current;
+ 	while (xmlIsBlank_ch(match[current]))
+ 	    current++;
+ 	end = current;
+@@ -325,6 +324,15 @@ xsltAddKey(xsltStylesheetPtr style, const xmlChar *name,
+ 		    if (style != NULL) style->errors++;
+ 		    goto error;
+ 		}
++	    } else if ((match[end] == '\'') || (match[end] == '"')) {
++	        end = skipString(match, end);
++		if (end <= 0) {
++		    xsltTransformError(NULL, style, inst,
++		        "xsl:key : 'match' pattern is malformed: %s",
++		        key->match);
++		    if (style != NULL) style->errors++;
++		    goto error;
++		}
+ 	    } else
+ 		end++;
+ 	}
+@@ -334,14 +342,14 @@ xsltAddKey(xsltStylesheetPtr style, const xmlChar *name,
+ 	    if (style != NULL) style->errors++;
+ 	    goto error;
+ 	}
+-	if (match[start] != '/') {
++	if (match[current] != '/') {
+ 	    pattern = xmlStrcat(pattern, (xmlChar *)"//");
+ 	    if (pattern == NULL) {
+ 		if (style != NULL) style->errors++;
+ 		goto error;
+ 	    }
+ 	}
+-	pattern = xmlStrncat(pattern, &match[start], end - start);
++	pattern = xmlStrncat(pattern, &match[current], end - current);
+ 	if (pattern == NULL) {
+ 	    if (style != NULL) style->errors++;
+ 	    goto error;
+@@ -770,7 +778,7 @@ fprintf(stderr, "xsltInitCtxtKey %s : %d\n", keyDef->name, ctxt->keyInitLevel);
+ 
+     for (i = 0; i < matchList->nodeNr; i++) {
+ 	cur = matchList->nodeTab[i];
+-	if (! IS_XSLT_REAL_NODE(cur))
++	if ((! IS_XSLT_REAL_NODE(cur)) || (cur->doc != idoc->doc))
+ 	    continue;
+         ctxt->node = cur;
+ 	xpctxt->node = cur;

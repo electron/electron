@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kent Tamura <tkent@chromium.org>
+Date: Mon, 14 Dec 2026 01:42:43 -0800
+Subject: [M156] Defer Document::CheckCompletedInternal() when script is
+ forbidden
+
+Original change's description:
+> Defer Document::CheckCompletedInternal() when script is forbidden
+>
+> Calling Document::CheckCompletedInternal() synchronously while script is
+> forbidden or during style recalc / layout (for example, when a font load
+> started during PerformLayout() is synchronously cancelled by a
+> URLLoaderThrottle in a NoStatePrefetch document) can synchronously enter
+> Document::DispatchLoadEventAndFinalize(). This can dispatch load events
+> or invoke a nested UpdateStyleAndLayout() on an ancestor document, which
+> resets the thread-global ScriptForbiddenScope via AllowUserAgentScript
+> and allows author script to mutate DOM/layout state while another frame
+> is in PerformLayout().
+>
+> Defer completion via Document::CheckLoadEventSoon() whenever
+> ScriptForbiddenScope::IsScriptForbidden(), InStyleRecalc(), or
+> View()->IsInPerformLayout() is true, guarded by the
+> DeferCheckCompletedWhenScriptForbidden runtime-enabled killswitch.
+>
+> Fixed: 591409498
+> Change-Id: I22984c72b31df93997dfc92a623726834cd6d439
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8912782
+> Commit-Queue: Koji Ishii <kojii@chromium.org>
+> Auto-Submit: Kent Tamura <tkent@chromium.org>
+> Reviewed-by: Koji Ishii <kojii@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1764051}
+
+(cherry picked from commit fae17f7a71fe04c59317b6ebf9808733e60cac79)
+
+Bug: 594603388,591409498
+Change-Id: I22984c72b31df93997dfc92a623726834cd6d439
+
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8958048
+Reviewed-by: Koji Ishii <kojii@chromium.org>
+Commit-Queue: Koji Ishii <kojii@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2739}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8912782, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8958048, upstream commit 64393e44c20bb5b1ea02e4ce133994b9ec467900). Test-only conflicts in third_party/blink/renderer/core/dom/document_test.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index e6aae2ff44f478a36be0a4e954e6683ef7325d74..a5f47adfff4113dcf0c58b296992030c3203ccfa 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -354,6 +354,7 @@
+ #include "third_party/blink/renderer/core/scroll/scrollbar_theme.h"
+ #include "third_party/blink/renderer/core/scroll/snap_event.h"
+ #include "third_party/blink/renderer/core/speculation_rules/document_speculation_rules.h"
++#include "third_party/blink/renderer/core/svg/graphics/svg_image.h"
+ #include "third_party/blink/renderer/core/svg/svg_document_extensions.h"
+ #include "third_party/blink/renderer/core/svg/svg_script_element.h"
+ #include "third_party/blink/renderer/core/svg/svg_svg_element.h"
+@@ -4377,6 +4378,17 @@ bool Document::CheckCompletedInternal() {
+   if (!ShouldComplete())
+     return false;
+ 
++  // Defer completion when script is forbidden (except for isolated SVG images,
++  // which disable script execution and expect synchronous data: URL loads
++  // during style recalc) or during style recalc / layout.
++  if (RuntimeEnabledFeatures::DeferCheckCompletedWhenScriptForbiddenEnabled() &&
++      ((ScriptForbiddenScope::IsScriptForbidden() &&
++        !SVGImage::IsInSVGImage(this)) ||
++       InStyleRecalc() || (View() && View()->IsInPerformLayout()))) {
++    CheckLoadEventSoon();
++    return false;
++  }
++
+   if (GetFrame() && !UnloadStarted()) {
+     GetFrame()->Client()->RunScriptsAtDocumentIdle();
+ 
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 16add7fe5f9f5bae4743ab1bd8b31129aac7b74d..eb581a496fffbd1c09079291cf26a317ca1ddf44 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -2268,6 +2268,12 @@
+       public: true,
+       status: "stable",
+     },
++    {
++      // Killswitch for deferring Document::CheckCompletedInternal() when script
++      // is forbidden or during style/layout. See https://crbug.com/591409498.
++      name: "DeferCheckCompletedWhenScriptForbidden",
++      status: "stable",
++    },
+     {
+       // Killswitch for https://crbug.com/400317114 fix.
+       // This lands in M142, and the flag can be removed in M144.

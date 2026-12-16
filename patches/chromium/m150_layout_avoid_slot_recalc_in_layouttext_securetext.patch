@@ -1,0 +1,317 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nan Lin <linnan@chromium.org>
+Date: Wed, 9 Dec 2026 11:26:52 -0800
+Subject: [M150] [Layout] Avoid slot recalc in LayoutText::SecureText
+
+Original change's description:
+> [Layout] Avoid slot recalc in LayoutText::SecureText
+>
+> In LayoutText::SecureText(), walk ParentOrShadowHostNode() instead of
+> the flat tree and skip password marking while
+> DocumentLifecycle::InDetach() is true, avoiding synchronous slot
+> assignment recalculation during detach and text updates. For bare
+> light-DOM text children of an author shadow host, this intentionally
+> marks the shadow host instead of the <slot> element (which defaults to
+> "display: contents" with no LayoutObject).
+>
+> Also move SlotAssignmentRecalcForbiddenScope into
+> StyleEngine::DOMRemovalScope so ContainerNode::ParserRemoveChild() and
+> all other DOMRemovalScope callers automatically forbid slot assignment
+> recalculation during removal.
+>
+> Fixed: 589800521
+> Change-Id: Ieff624535c4f9e70f0d1600feb5e2eb3cf996857
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8856386
+> Reviewed-by: Joey Arhar <jarhar@chromium.org>
+> Commit-Queue: Nan Lin <linnan@chromium.org>
+> Reviewed-by: Ian Kilpatrick <ikilpatrick@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1760549}
+
+(cherry picked from commit f7932312287371d875116275740fe872b82a395c)
+
+Bug: 593299534,589800521
+Change-Id: Ieff624535c4f9e70f0d1600feb5e2eb3cf996857
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8891740
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: Nan Lin <linnan@chromium.org>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4762}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8856386, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8891740, upstream commit 7cda099ec35138063312bcc1d842f9fa121cf833). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/css/style_engine.h b/third_party/blink/renderer/core/css/style_engine.h
+index dd0992a78c8afbc892b945ba5dbb59286610ee15..15c497cb1a32421e58c7ef95c7b1b20601c44d1f 100644
+--- a/third_party/blink/renderer/core/css/style_engine.h
++++ b/third_party/blink/renderer/core/css/style_engine.h
+@@ -62,6 +62,7 @@
+ #include "third_party/blink/renderer/core/css/vision_deficiency.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
+ #include "third_party/blink/renderer/core/layout/geometry/axis.h"
+ #include "third_party/blink/renderer/core/style/position_try_fallbacks.h"
+ #include "third_party/blink/renderer/platform/bindings/name_client.h"
+@@ -140,9 +141,14 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
+ 
+    public:
+     explicit DOMRemovalScope(StyleEngine& engine)
+-        : in_removal_(&engine.in_dom_removal_, true) {}
++        : forbid_slot_recalc_(engine.GetDocument()),
++          in_removal_(&engine.in_dom_removal_, true) {}
+ 
+    private:
++    // Recalculating slot assignment during DOM/flat-tree removal can reassign
++    // nodes mid-detach and leave them with stale/undetached layout objects
++    // (rule R5 in slot_assignment.h).
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc_;
+     base::AutoReset<bool> in_removal_;
+   };
+ 
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index d5c0805fc2ef1ae69341517ef901aaa6492df9a9..1add36ceb22d2e5e6002b21db16a0042fe6b1a4e 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -1033,7 +1033,6 @@ Node* ContainerNode::RemoveChild(Node* old_child,
+     Node* prev = child->previousSibling();
+     Node* next = child->nextSibling();
+     {
+-      SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
+       StyleEngine::DOMRemovalScope style_scope(engine);
+       RemoveBetween(prev, next, *child);
+       NotifyNodeRemoved(*child);
+@@ -1146,7 +1145,6 @@ void ContainerNode::RemoveChildren() {
+     StyleEngine::DetachLayoutTreeScope detach_scope(engine);
+     bool has_element_child = false;
+     {
+-      SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
+       StyleEngine::DOMRemovalScope style_scope(engine);
+       EventDispatchForbiddenScope assert_no_event_dispatch;
+       ScriptForbiddenScope forbid_script;
+diff --git a/third_party/blink/renderer/core/layout/layout_text.cc b/third_party/blink/renderer/core/layout/layout_text.cc
+index cd7609677b9f596dcde5805cb7042d8f855ce545..7f7f3a61cf4a53497a0417a89bfa2f992b5f9af3 100644
+--- a/third_party/blink/renderer/core/layout/layout_text.cc
++++ b/third_party/blink/renderer/core/layout/layout_text.cc
+@@ -926,14 +926,19 @@ std::pair<String, TextOffsetMap> LayoutText::SecureText(const String& plain,
+     return std::make_pair(plain, TextOffsetMap());
+   }
+ 
+-  if (Node* node = GetNode()) {
+-    auto ancestors = FlatTreeTraversal::InclusiveAncestorsOf(*node);
+-    auto it = std::ranges::find_if(ancestors, [](Node& n) {
+-      return n.IsElementNode() && !n.IsInUserAgentShadowRoot();
+-    });
+-
+-    if (it != ancestors.end()) {
+-      To<Element>(*it).SetHasBeenHeuristicCustomPasswordCSS();
++  // Skip marking during layout-tree detach to avoid allocating rare data or
++  // invalidating paint/box-fragment state on ancestors mid-teardown.
++  if (Node* node = GetNode(); node && !GetDocument().Lifecycle().InDetach()) {
++    // Walk DOM / shadow-host ancestors rather than the flat tree so we never
++    // trigger synchronous slot assignment recalculation (which is forbidden
++    // during layout tree detach and DOM mutations).
++    for (Node* ancestor = node; ancestor;
++         ancestor = ancestor->ParentOrShadowHostNode()) {
++      if (auto* element = DynamicTo<Element>(ancestor);
++          element && !element->IsInUserAgentShadowRoot()) {
++        element->SetHasBeenHeuristicCustomPasswordCSS();
++        break;
++      }
+     }
+   }
+ 
+diff --git a/third_party/blink/renderer/core/layout/layout_text_test.cc b/third_party/blink/renderer/core/layout/layout_text_test.cc
+index 724e465b3c447f22a56542ba1e96539836121a4a..133999ddf36625a2fc8990e7d8e7d1edd0a58d5b 100644
+--- a/third_party/blink/renderer/core/layout/layout_text_test.cc
++++ b/third_party/blink/renderer/core/layout/layout_text_test.cc
+@@ -11,10 +11,13 @@
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/renderer/core/dom/pseudo_element.h"
++#include "third_party/blink/renderer/core/dom/shadow_root.h"
++#include "third_party/blink/renderer/core/dom/text.h"
+ #include "third_party/blink/renderer/core/editing/frame_selection.h"
+ #include "third_party/blink/renderer/core/editing/position_with_affinity.h"
+ #include "third_party/blink/renderer/core/editing/selection_template.h"
+ #include "third_party/blink/renderer/core/editing/testing/selection_sample.h"
++#include "third_party/blink/renderer/core/html/html_element.h"
+ #include "third_party/blink/renderer/core/layout/inline/inline_node_data.h"
+ #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
+ #include "third_party/blink/renderer/platform/testing/font_test_helpers.h"
+@@ -1764,4 +1767,151 @@ TEST_F(LayoutTextTest, OriginalTextEmptyWhenTransformedTextIsNonEmpty) {
+   EXPECT_FALSE(layout_text2.PlainText().empty());
+ }
+ 
++// Regression test for crbug.com/589800521.
++// Detaching a shadow host with `text-transform: capitalize` and
++// `-webkit-text-security` while slot assignment is dirty must not trigger slot
++// assignment recalculation during layout tree detach.
++TEST_F(LayoutTextTest, DetachDirtyShadowHostWithSecureTextAndCapitalize) {
++  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
++    <style>
++      #h { text-transform: capitalize; -webkit-text-security: square; }
++    </style>
++    <div id="h">
++      <template shadowrootmode="open">
++        <slot name="a"></slot><slot></slot><slot name="b"></slot>
++      </template>
++      <div slot="a">x</div>text<div id="n" slot="b" popover="manual"></div>
++    </div>
++  )HTML");
++
++  Element* host = GetElementById("h");
++  ASSERT_TRUE(host);
++  ShadowRoot* shadow_root = host->OpenShadowRoot();
++  ASSERT_TRUE(shadow_root);
++  auto* popover = To<HTMLElement>(GetElementById("n"));
++  ASSERT_TRUE(popover);
++
++  popover->showPopover(ASSERT_NO_EXCEPTION);
++  UpdateAllLifecyclePhasesForTest();
++  ASSERT_NE(popover->GetLayoutObject(), nullptr);
++  EXPECT_TRUE(host->HasBeenHeuristicCustomPasswordCSS());
++
++  popover->setAttribute(html_names::kSlotAttr, AtomicString("a"));
++  ASSERT_TRUE(shadow_root->NeedsSlotAssignmentRecalc());
++
++  host->remove();
++  EXPECT_EQ(popover->GetLayoutObject(), nullptr);
++  EXPECT_TRUE(shadow_root->NeedsSlotAssignmentRecalc());
++
++  UpdateAllLifecyclePhasesForTest();
++}
++
++// Regression test for crbug.com/589800521.
++// Verifies the ParserRemoveChild() path (e.g. HTML parser adoption agency) also
++// detaches the popover cleanly without recalculating slot assignment.
++TEST_F(LayoutTextTest, ParserRemoveDirtyShadowHostWithSecureTextAndCapitalize) {
++  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
++    <style>
++      #h { text-transform: capitalize; -webkit-text-security: square; }
++    </style>
++    <div id="fb">
++      <div id="h">
++        <template shadowrootmode="open">
++          <slot name="a"></slot><slot></slot><slot name="b"></slot>
++        </template>
++        <div slot="a">x</div>text<div id="n" slot="b" popover="manual"></div>
++      </div>
++    </div>
++  )HTML");
++
++  Element* fb = GetElementById("fb");
++  Element* host = GetElementById("h");
++  ASSERT_TRUE(fb);
++  ASSERT_TRUE(host);
++  ShadowRoot* shadow_root = host->OpenShadowRoot();
++  ASSERT_TRUE(shadow_root);
++  auto* popover = To<HTMLElement>(GetElementById("n"));
++  ASSERT_TRUE(popover);
++
++  popover->showPopover(ASSERT_NO_EXCEPTION);
++  UpdateAllLifecyclePhasesForTest();
++  ASSERT_NE(popover->GetLayoutObject(), nullptr);
++
++  popover->setAttribute(html_names::kSlotAttr, AtomicString("a"));
++  ASSERT_TRUE(shadow_root->NeedsSlotAssignmentRecalc());
++
++  GetDocument().body()->ParserRemoveChild(*fb);
++  EXPECT_EQ(popover->GetLayoutObject(), nullptr);
++  EXPECT_TRUE(shadow_root->NeedsSlotAssignmentRecalc());
++
++  UpdateAllLifecyclePhasesForTest();
++}
++
++// Regression test for crbug.com/589800521.
++// Verifies that LayoutText::SecureText() marks the shadow host element for
++// heuristic password detection without triggering slot assignment recalc.
++TEST_F(LayoutTextTest, SecureTextMarksShadowHostWithoutSlotRecalc) {
++  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(
++      "<div id='h' style='-webkit-text-security: disc'>"
++      "<template shadowrootmode='open'><slot></slot></template>abc</div>");
++
++  Element* host = GetElementById("h");
++  ASSERT_TRUE(host);
++  ShadowRoot* shadow_root = host->OpenShadowRoot();
++  ASSERT_TRUE(shadow_root);
++
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_TRUE(host->HasBeenHeuristicCustomPasswordCSS());
++
++  // Dirty slot assignment and update the text node directly; SecureText()
++  // must not trigger synchronous slot assignment recalculation.
++  auto* extra = GetDocument().CreateRawElement(html_names::kDivTag);
++  host->appendChild(extra);
++  ASSERT_TRUE(shadow_root->NeedsSlotAssignmentRecalc());
++
++  auto* text_node = To<Text>(host->firstChild());
++  text_node->setData("xyz");
++  EXPECT_TRUE(shadow_root->NeedsSlotAssignmentRecalc());
++}
++
++// Regression test for crbug.com/589800521.
++// Updating a secure text node's data while slot assignment is dirty (and would
++// unassign the text node) runs outside InDetach(). LayoutText::SecureText()
++// must not trigger synchronous slot assignment recalculation, which would
++// detach and destroy the LayoutText while TextDidChangeWithoutInvalidation() is
++// still on the stack.
++TEST_F(LayoutTextTest, SetDataOnSecureTextWithPendingSlotUnassign) {
++  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(
++      "<div id='h' style='-webkit-text-security: disc'>"
++      "<template shadowrootmode='open'><slot id='s'></slot></template>abc"
++      "</div>");
++
++  Element* host = GetElementById("h");
++  ASSERT_TRUE(host);
++  ShadowRoot* shadow_root = host->OpenShadowRoot();
++  ASSERT_TRUE(shadow_root);
++  Element* slot = shadow_root->getElementById(AtomicString("s"));
++  ASSERT_TRUE(slot);
++
++  UpdateAllLifecyclePhasesForTest();
++  auto* text_node = To<Text>(host->firstChild());
++  LayoutText* layout_text = text_node->GetLayoutObject();
++  ASSERT_TRUE(layout_text);
++
++  // Renaming the slot marks slot assignment dirty and will unassign
++  // `text_node` on the next recalc, detaching `layout_text`.
++  slot->setAttribute(html_names::kNameAttr, AtomicString("other"));
++  ASSERT_TRUE(shadow_root->NeedsSlotAssignmentRecalc());
++
++  // Calling setData() reaches LayoutText::SecureText() outside InDetach().
++  // It must not trigger slot recalc (which would destroy `layout_text`
++  // mid-call).
++  text_node->setData("xyz");
++  EXPECT_TRUE(shadow_root->NeedsSlotAssignmentRecalc());
++  EXPECT_EQ(text_node->GetLayoutObject(), layout_text);
++
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_EQ(text_node->GetLayoutObject(), nullptr);
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/web_tests/wpt_internal/css/webkit-text-security/detach-dirty-slot-capitalize-crash.html b/third_party/blink/web_tests/wpt_internal/css/webkit-text-security/detach-dirty-slot-capitalize-crash.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..593cc44ac2d004f58f767e275d5a1f798661c85e
+--- /dev/null
++++ b/third_party/blink/web_tests/wpt_internal/css/webkit-text-security/detach-dirty-slot-capitalize-crash.html
+@@ -0,0 +1,19 @@
++<!doctype html>
++<title>Do not crash when detaching a shadow host with dirty slot assignment and -webkit-text-security</title>
++<link rel="help" href="https://crbug.com/589800521">
++<style>
++  #h {
++    text-transform: capitalize;
++    -webkit-text-security: square;
++  }
++</style>
++<div id="h">
++  <template shadowrootmode="open"><slot name="a"></slot><slot></slot></template>
++  <div slot="a">x</div>text
++</div>
++<script>
++  const h = document.getElementById('h');
++  h.offsetTop;
++  h.appendChild(document.createElement('div'));
++  h.remove();
++</script>

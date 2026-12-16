@@ -1,2 +1,4 @@
 cherry-pick-ed2a5b572f0f.patch
 cherry-pick-1d448f4918b2.patch
+vp9_check_mv_limits_for_reuse_part_mv_in_newmv_search.patch
+vp9_fix_dynamic_svc_when_last_is_the_inter-layer_ref.patch

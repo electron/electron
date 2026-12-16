@@ -1,0 +1,325 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jakob Kummerow <jkummerow@chromium.org>
+Date: Tue, 8 Dec 2026 21:07:22 +0000
+Subject: [M156] [wasm][turbofan] Bake in WasmInternalFunction target and
+ implicit_arg
+
+Original change's description:
+> [wasm][turbofan] Bake in WasmInternalFunction target and implicit_arg
+>
+> When inlining a JS-to-Wasm wrapper in TurboFan, the wrapper previously
+> reloaded implicit_arg and call_target at runtime via the in-sandbox
+> SharedFunctionInfo. Corrupting trusted_function_data_ to a re-exported
+> JS import's WasmExportedFunctionData could substitute a smaller
+> WasmImportData for WasmTrustedInstanceData, causing an inlined Wasm body
+> to read out-of-bounds in TrustedSpace.
+>
+> Pass the statically known WasmInternalFunction on JSWasmCallParameters
+> and embed its implicit_arg and call_target as compile-time constants in
+> BuildInlinedJSToWasmWrapper.
+>
+> TAG=agy
+> CONV=eaaf57ef-14d3-4e07-ba49-b8350a81d2b8
+>
+> Fixed: 591991751
+> Change-Id: I96aa65673c94a37ac1596dca155d355c9ce79b0c
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8899770
+> Reviewed-by: Matthias Liedtke <mliedtke@chromium.org>
+> Commit-Queue: Jakob Kummerow <jkummerow@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#113171}
+
+(cherry picked from commit 2141ae7375a223e04167890b7b88fdd214ebc94f)
+
+Bug: 593677954,591991751
+Change-Id: I96aa65673c94a37ac1596dca155d355c9ce79b0c
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8930936
+Reviewed-by: Jakob Kummerow <jkummerow@chromium.org>
+Commit-Queue: Matthias Liedtke <mliedtke@chromium.org>
+Reviewed-by: Matthias Liedtke <mliedtke@chromium.org>
+Owners-Override: Jakob Kummerow <jkummerow@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.6@{#218}
+Cr-Branched-From: b976f35da8356fcf4e5e176d1d810ba6a6f05718-refs/heads/15.6.75@{#1}
+Cr-Branched-From: a424b0597aab8e27f12ea4a700bae3961fa1a076-refs/heads/main@{#110135}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/v8/v8/+/8899770 via the M156 merge (8930936). js-call-reducer.cc, js-inlining.cc, js-operator.h, pipeline.cc, wasm-compiler.{h,cc} applied cleanly. Only src/compiler/js-operator.cc conflicted, in hash_value(JSWasmCallParameters) and operator==: upstream's context lines already hash/compare `shared_fct_info().object().location()` (from a later unrelated CL not on this branch), so the branch's existing hash/equality terms were kept and only the new `internal_function().location()` term was appended to both, exactly as the upstream diff adds it. Test files dropped: test/mjsunit/sandbox/regress/regress-591991751.js not added and test/mjsunit/mjsunit.status kept at the branch version.
+
+diff --git a/src/compiler/js-call-reducer.cc b/src/compiler/js-call-reducer.cc
+index 4fa73451c9381fbf28b37bfebf226f20ac78049f..c39788057815c20ef4eb801aebb8e06aaac7cdd1 100644
+--- a/src/compiler/js-call-reducer.cc
++++ b/src/compiler/js-call-reducer.cc
+@@ -4413,13 +4413,16 @@ Reduction JSCallReducer::ReduceCallWasmFunction(
+ 
+   // Keep the instance data (and thus the NativeModule) alive via a GC root.
+   broker()->CanonicalPersistentHandle(instance_data);
++  Handle<WasmInternalFunction> internal_function =
++      broker()->CanonicalPersistentHandle(function_data->internal());
+ 
+   // TODO(mliedtke): We should be able to remove module, signature, native
+   // module and function index from the SharedFunctionInfoRef. However, for some
+   // reason I may dereference the SharedFunctionInfoRef here but not in
+   // JSInliningHeuristic later on.
+-  const Operator* op = javascript()->CallWasm(
+-      native_module, wasm_function_index, shared, p.feedback());
++  const Operator* op =
++      javascript()->CallWasm(native_module, wasm_function_index, shared,
++                             p.feedback(), internal_function);
+ 
+   size_t actual_arity = n.ArgumentCount();
+   DCHECK(JSCallNode::kFeedbackVectorIsLastInput);
+diff --git a/src/compiler/js-inlining.cc b/src/compiler/js-inlining.cc
+index bf28bfe87ec33f2db62fdece4daf6a533ddba9bc..7c074981af434e2092121538261b8ee4aa04f6bf 100644
+--- a/src/compiler/js-inlining.cc
++++ b/src/compiler/js-inlining.cc
+@@ -28,6 +28,7 @@
+ #include "src/wasm/canonical-types.h"
+ #include "src/wasm/names-provider.h"
+ #include "src/wasm/string-builder.h"
++#include "src/wasm/wasm-objects-inl.h"
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
+ namespace v8 {
+@@ -505,8 +506,16 @@ Reduction JSInliner::ReduceJSWasmCall(Node* node) {
+     // surrounding exception handler, if present.
+     subgraph_min_node_id = graph()->NodeCount();
+ 
++    DirectHandle<WasmInternalFunction> internal_function =
++        wasm_call_params.internal_function();
++    Handle<TrustedObject> implicit_arg =
++        broker()->CanonicalPersistentHandle(internal_function->implicit_arg());
++    DCHECK_IMPLIES(inline_result.can_inline_body,
++                   IsWasmTrustedInstanceData(*implicit_arg));
++
+     BuildInlinedJSToWasmWrapper(graph()->zone(), jsgraph(), sig, isolate(),
+-                                source_positions_, continuation_frame_state);
++                                source_positions_, continuation_frame_state,
++                                implicit_arg, internal_function->call_target());
+ 
+     // Extract the inlinee start/end nodes.
+     wrapper_start_node = graph()->start();
+diff --git a/src/compiler/js-operator.cc b/src/compiler/js-operator.cc
+index 2d049f4426e32823b6aa8b26541580253b0a2721..89a6960a9533b30b06c74172d5f04259b232e127 100644
+--- a/src/compiler/js-operator.cc
++++ b/src/compiler/js-operator.cc
+@@ -838,11 +838,13 @@ ForInParameters const& ForInParametersOf(const Operator* op) {
+ #if V8_ENABLE_WEBASSEMBLY
+ JSWasmCallParameters::JSWasmCallParameters(
+     wasm::NativeModule* native_module, int function_index,
+-    SharedFunctionInfoRef shared_fct_info, FeedbackSource const& feedback)
++    SharedFunctionInfoRef shared_fct_info, FeedbackSource const& feedback,
++    IndirectHandle<WasmInternalFunction> internal_function)
+     : native_module_(native_module),
+       function_index_(function_index),
+       shared_fct_info_(shared_fct_info),
+-      feedback_(feedback) {}
++      feedback_(feedback),
++      internal_function_(internal_function) {}
+ 
+ JSWasmCallParameters const& JSWasmCallParametersOf(const Operator* op) {
+   DCHECK_EQ(IrOpcode::kJSWasmCall, op->opcode());
+@@ -856,14 +858,17 @@ std::ostream& operator<<(std::ostream& os, JSWasmCallParameters const& p) {
+ 
+ size_t hash_value(JSWasmCallParameters const& p) {
+   return base::hash_combine(p.native_module(), p.function_index(),
+-                            FeedbackSource::Hash()(p.feedback()));
++                            FeedbackSource::Hash()(p.feedback()),
++                            p.internal_function().location());
+ }
+ 
+ bool operator==(JSWasmCallParameters const& lhs,
+                 JSWasmCallParameters const& rhs) {
+   return lhs.native_module() == rhs.native_module() &&
+          lhs.function_index() == rhs.function_index() &&
+-         lhs.feedback() == rhs.feedback();
++         lhs.feedback() == rhs.feedback() &&
++         lhs.internal_function().location() ==
++             rhs.internal_function().location();
+ }
+ 
+ int JSWasmCallParameters::arity_without_implicit_args() const {
+@@ -1139,9 +1144,11 @@ const Operator* JSOperatorBuilder::CallRuntime(
+ #if V8_ENABLE_WEBASSEMBLY
+ const Operator* JSOperatorBuilder::CallWasm(
+     wasm::NativeModule* native_module, int wasm_function_index,
+-    SharedFunctionInfoRef shared_fct_info, FeedbackSource const& feedback) {
++    SharedFunctionInfoRef shared_fct_info, FeedbackSource const& feedback,
++    IndirectHandle<WasmInternalFunction> internal_function) {
++  DCHECK(!internal_function.is_null());
+   JSWasmCallParameters parameters(native_module, wasm_function_index,
+-                                  shared_fct_info, feedback);
++                                  shared_fct_info, feedback, internal_function);
+   return zone()->New<Operator1<JSWasmCallParameters>>(
+       IrOpcode::kJSWasmCall, Operator::kNoProperties,  // opcode
+       "JSWasmCall",                                    // name
+diff --git a/src/compiler/js-operator.h b/src/compiler/js-operator.h
+index 05417768f921210438d1e3c58b3345e30fbe91c5..c2845c13f37975ed07a054cb864e8e54ef69857b 100644
+--- a/src/compiler/js-operator.h
++++ b/src/compiler/js-operator.h
+@@ -975,15 +975,18 @@ const ForInParameters& ForInParametersOf(const Operator* op);
+ #if V8_ENABLE_WEBASSEMBLY
+ class JSWasmCallParameters {
+  public:
+-  explicit JSWasmCallParameters(wasm::NativeModule* native_module,
+-                                int function_index,
+-                                SharedFunctionInfoRef shared_fct_info,
+-                                FeedbackSource const& feedback);
++  explicit JSWasmCallParameters(
++      wasm::NativeModule* native_module, int function_index,
++      SharedFunctionInfoRef shared_fct_info, FeedbackSource const& feedback,
++      IndirectHandle<WasmInternalFunction> internal_function = {});
+ 
+   wasm::NativeModule* native_module() const { return native_module_; }
+   int function_index() const { return function_index_; }
+   SharedFunctionInfoRef shared_fct_info() const { return shared_fct_info_; }
+   FeedbackSource const& feedback() const { return feedback_; }
++  IndirectHandle<WasmInternalFunction> internal_function() const {
++    return internal_function_;
++  }
+   int input_count() const;
+   int arity_without_implicit_args() const;
+ 
+@@ -992,6 +995,7 @@ class JSWasmCallParameters {
+   int function_index_;
+   SharedFunctionInfoRef shared_fct_info_;
+   const FeedbackSource feedback_;
++  IndirectHandle<WasmInternalFunction> internal_function_;
+ };
+ 
+ JSWasmCallParameters const& JSWasmCallParametersOf(const Operator* op)
+@@ -1142,10 +1146,10 @@ class V8_EXPORT_PRIVATE JSOperatorBuilder final
+       Operator::Properties properties = Operator::kNoProperties);
+ 
+ #if V8_ENABLE_WEBASSEMBLY
+-  const Operator* CallWasm(wasm::NativeModule* native_module,
+-                           int wasm_function_index,
+-                           SharedFunctionInfoRef shared_fct_info,
+-                           FeedbackSource const& feedback);
++  const Operator* CallWasm(
++      wasm::NativeModule* native_module, int wasm_function_index,
++      SharedFunctionInfoRef shared_fct_info, FeedbackSource const& feedback,
++      IndirectHandle<WasmInternalFunction> internal_function);
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
+   const Operator* ConstructForwardVarargs(size_t arity, uint32_t start_index);
+diff --git a/src/compiler/pipeline.cc b/src/compiler/pipeline.cc
+index 601c54d65ff591a559c6eecfef50c6d9a7951ff9..f7c85bc7124d59e51178b77acd896aa42a7d2718 100644
+--- a/src/compiler/pipeline.cc
++++ b/src/compiler/pipeline.cc
+@@ -984,6 +984,11 @@ struct JSWasmInliningPhase {
+     DCHECK(data->has_js_wasm_calls());
+     DCHECK_NOT_NULL(data->wasm_native_module_for_inlining());
+ 
++    // Unpark the LocalHeap because JSInliner::ReduceJSWasmCall dereferences
++    // `internal_function` and creates a canonical persistent handle for its
++    // `implicit_arg`.
++    UnparkedScopeIfNeeded scope(data->broker());
++
+     OptimizedCompilationInfo* info = data->info();
+     GraphReducer graph_reducer(temp_zone, data->graph(), &info->tick_counter(),
+                                data->broker(), data->jsgraph()->Dead());
+diff --git a/src/compiler/wasm-compiler.cc b/src/compiler/wasm-compiler.cc
+index 970ec9a9317faf4321c8892d4a563cb933254b82..0b8dcafebeaa6417b817375bc83ab5510a1e7f51 100644
+--- a/src/compiler/wasm-compiler.cc
++++ b/src/compiler/wasm-compiler.cc
+@@ -489,25 +489,20 @@ class WasmWrapperGraphBuilder : public WasmGraphBuilder {
+       : WasmGraphBuilder(nullptr, zone, mcgraph, nullptr, spt, parameter_mode,
+                          isolate, wasm::WasmEnabledFeatures::All(), sig) {}
+ 
+-  Node* BuildCallAndReturn(Node* js_context, Node* function_data,
++  Node* BuildCallAndReturn(Handle<TrustedObject> implicit_arg_handle,
++                           WasmCodePointer call_target,
+                            base::SmallVector<Node*, 16> args,
+                            Node* frame_state) {
+     const int rets_count = static_cast<int>(wrapper_sig_->return_count());
+     base::SmallVector<Node*, 1> rets(rets_count);
+ 
+-    // Call to an import or a wasm function defined in this module.
+-    // The (cached) call target is the jump table slot for that function.
+-    // We do not use the imports dispatch table here so that the wrapper is
+-    // target independent, in particular for tier-up.
+-    Node* internal = gasm_->LoadImmutableProtectedPointerFromObject(
+-        function_data,
+-        offsetof(WasmFunctionData, protected_internal_) - kHeapObjectTag);
+-    args[0] = gasm_->LoadFromObject(
+-        MachineType::Uint32(), internal,
+-        offsetof(WasmInternalFunction, raw_call_target_) - kHeapObjectTag);
+-    Node* implicit_arg = gasm_->LoadImmutableProtectedPointerFromObject(
+-        internal, offsetof(WasmInternalFunction, protected_implicit_arg_) -
+-                      kHeapObjectTag);
++    // The target Wasm function is statically known when inlining into JS, so
++    // embed its permanent WasmCodePointer and implicit_arg as constants
++    // instead of reloading them through the in-sandbox SharedFunctionInfo at
++    // runtime.
++    args[0] = mcgraph_->Uint32Constant(call_target.value());
++    Node* implicit_arg = graph()->NewNode(
++        mcgraph_->common()->TrustedHeapConstant(implicit_arg_handle));
+     BuildWasmCall(wrapper_sig_, base::VectorOf(args), base::VectorOf(rets),
+                   implicit_arg, true, frame_state);
+ 
+@@ -522,7 +517,9 @@ class WasmWrapperGraphBuilder : public WasmGraphBuilder {
+     return jsval;
+   }
+ 
+-  void BuildJSToWasmWrapper(Node* frame_state) {
++  void BuildJSToWasmWrapper(Node* frame_state,
++                            Handle<TrustedObject> implicit_arg_handle,
++                            WasmCodePointer call_target) {
+     const int wasm_param_count =
+         static_cast<int>(wrapper_sig_->parameter_count());
+ 
+@@ -534,11 +531,9 @@ class WasmWrapperGraphBuilder : public WasmGraphBuilder {
+     // static_assert
+     Start(wasm_param_count + 6);
+ 
+-    // Create the js_closure and js_context parameters.
+-    Node* js_closure = Param(Linkage::kJSCallClosureParamIndex, "%closure");
++    // Create the js_context parameter.
+     Node* js_context = Param(
+         Linkage::GetJSCallContextParamIndex(wasm_param_count + 1), "%context");
+-    Node* function_data = gasm_->LoadFunctionDataFromJSFunction(js_closure);
+ 
+     if (!wasm::IsJSCompatibleSignature(wrapper_sig_)) {
+       // Throw a TypeError. Use the js_context of the calling javascript
+@@ -587,7 +582,7 @@ class WasmWrapperGraphBuilder : public WasmGraphBuilder {
+     }
+ 
+     Node* jsval =
+-        BuildCallAndReturn(js_context, function_data, args, frame_state);
++        BuildCallAndReturn(implicit_arg_handle, call_target, args, frame_state);
+ 
+ #if V8_ENABLE_DRUMBRAKE
+     if (v8_flags.wasm_enable_exec_time_histograms && v8_flags.slow_histograms &&
+@@ -612,15 +607,14 @@ class WasmWrapperGraphBuilder : public WasmGraphBuilder {
+ 
+ }  // namespace
+ 
+-void BuildInlinedJSToWasmWrapper(Zone* zone, MachineGraph* mcgraph,
+-                                 const wasm::CanonicalSig* signature,
+-                                 Isolate* isolate,
+-                                 compiler::SourcePositionTable* spt,
+-                                 Node* frame_state) {
++void BuildInlinedJSToWasmWrapper(
++    Zone* zone, MachineGraph* mcgraph, const wasm::CanonicalSig* signature,
++    Isolate* isolate, compiler::SourcePositionTable* spt, Node* frame_state,
++    Handle<TrustedObject> implicit_arg, WasmCodePointer call_target) {
+   WasmWrapperGraphBuilder builder(zone, mcgraph, signature,
+                                   WasmGraphBuilder::kJSFunctionAbiMode, isolate,
+                                   spt);
+-  builder.BuildJSToWasmWrapper(frame_state);
++  builder.BuildJSToWasmWrapper(frame_state, implicit_arg, call_target);
+ }
+ 
+ std::unique_ptr<OptimizedCompilationJob> NewJSToWasmCompilationJob(
+diff --git a/src/compiler/wasm-compiler.h b/src/compiler/wasm-compiler.h
+index b61117e5cfde223eb7a62c4bbd4eaf2ac42411e4..038a81582520952875d973bee2efc3022d9b096a 100644
+--- a/src/compiler/wasm-compiler.h
++++ b/src/compiler/wasm-compiler.h
+@@ -251,7 +251,8 @@ class WasmGraphBuilder {
+ 
+ V8_EXPORT_PRIVATE void BuildInlinedJSToWasmWrapper(
+     Zone* zone, MachineGraph* mcgraph, const wasm::CanonicalSig* signature,
+-    Isolate* isolate, compiler::SourcePositionTable* spt, Node* frame_state);
++    Isolate* isolate, compiler::SourcePositionTable* spt, Node* frame_state,
++    Handle<TrustedObject> implicit_arg, WasmCodePointer call_target);
+ 
+ AssemblerOptions WasmAssemblerOptions();
+ AssemblerOptions WasmStubAssemblerOptions();

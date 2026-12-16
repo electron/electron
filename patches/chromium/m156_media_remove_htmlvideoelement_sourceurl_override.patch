@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dale Curtis <dalecurtis@chromium.org>
+Date: Wed, 2 Dec 2026 18:01:05 -0800
+Subject: [M156] [media] Remove HTMLVideoElement::SourceURL() override
+
+Original change's description:
+> [media] Remove HTMLVideoElement::SourceURL() override
+>
+> HTMLVideoElement::SourceURL() returned currentSrc(), which is not bound
+> to the active WebMediaPlayer. WouldTaintCanvasOrigin() short-circuits to
+> origin-clean whenever CanvasImageSource::SourceURL() is a data: URL,
+> bypassing HTMLVideoElement::WouldTaintOrigin() for both Canvas2D and
+> WebGL.
+>
+> That data: URL exception only exists for SVG <foreignObject> images
+> (crbug.com/294129) and was restored onto HTMLVideoElement in
+> 91ae23a52889d. Legitimate data: URL videos are loaded via
+> MemoryDataSource, whose WouldTaintOrigin() already returns false.
+>
+> Remove the override so HTMLVideoElement inherits
+> CanvasImageSource::SourceURL() (BlankUrl()) and WouldTaintCanvasOrigin()
+> always delegates to HTMLVideoElement::WouldTaintOrigin(). Update the
+> sole other caller in ai_page_content_agent.cc to use currentSrc().
+>
+> NO_IFTTT=No-op C++ refactor replacing SourceURL() with currentSrc()
+>
+> Fixed: 590196194
+> Test: blink_unittests --gtest_filter="*CanvasRenderingContext2DVideoTaintTest*:*HTMLVideoElementTest*:*AIPageContentAgentTest.Video*"
+> Change-Id: I829f985960ce9139ee3aaddb35407f64139a66b2
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8885245
+> Commit-Queue: Dale Curtis <dalecurtis@chromium.org>
+> Reviewed-by: Khushal Sagar <khushalsagar@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1759440}
+
+(cherry picked from commit e42e98f332bd5c5d4825a67955dab3c5477cb213)
+
+Bug: 592452261,590196194
+Change-Id: I829f985960ce9139ee3aaddb35407f64139a66b2
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8894924
+Commit-Queue: Dale Curtis <dalecurtis@chromium.org>
+Reviewed-by: Khushal Sagar <khushalsagar@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2538}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8885245, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8894924, upstream commit d9476e9ad6932cdbccbb74ace78a59562cc96e60). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/html/media/html_video_element.h b/third_party/blink/renderer/core/html/media/html_video_element.h
+index a12fac01ad33d05084a6ccfffbd769823dd88663..1ac37260eb6fc6d6178a31f1e64362daf927d3b5 100644
+--- a/third_party/blink/renderer/core/html/media/html_video_element.h
++++ b/third_party/blink/renderer/core/html/media/html_video_element.h
+@@ -126,7 +126,10 @@ class CORE_EXPORT HTMLVideoElement final
+   bool WouldTaintOrigin() const override;
+   gfx::SizeF ElementSize(const gfx::SizeF&,
+                          const RespectImageOrientationEnum) const override;
+-  const KURL& SourceURL() const override { return currentSrc(); }
++  // Intentionally do not override `SourceURL()`: the data: URL bypass in
++  // `WouldTaintCanvasOrigin()` only exists for SVG <foreignObject> images, and
++  // `currentSrc()` is not bound to the active `WebMediaPlayer`
++  // (crbug.com/590196194).
+   bool IsHTMLVideoElement() const override { return true; }
+   // Video elements currently always go through RAM when used as a canvas image
+   // source.
+diff --git a/third_party/blink/renderer/modules/content_extraction/ai_page_content_agent.cc b/third_party/blink/renderer/modules/content_extraction/ai_page_content_agent.cc
+index cd5ae561087ac46720cf2aae386c0101d9d3bb8c..fc362bcbf0d9ae6de42ed361135d7d74c9987ad2 100644
+--- a/third_party/blink/renderer/modules/content_extraction/ai_page_content_agent.cc
++++ b/third_party/blink/renderer/modules/content_extraction/ai_page_content_agent.cc
+@@ -1333,7 +1333,7 @@ void ProcessVideoNode(const HTMLVideoElement& video_element,
+   }
+ 
+   auto video_data = mojom::blink::AIPageContentVideoData::New();
+-  KURL video_url = video_element.SourceURL();
++  const KURL& video_url = video_element.currentSrc();
+   // TODO(b/382558422): Consider filtering out data URLs.
+   video_data->url = video_url;
+   video_data->source_origin = GetOriginForUrl(video_url, &video_element);
