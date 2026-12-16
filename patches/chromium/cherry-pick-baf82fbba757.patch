@@ -1,0 +1,729 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Zager <szager@chromium.org>
+Date: Mon, 16 Nov 2026 09:11:24 -0800
+Subject: Fix FrameView display-lock bookkeeping related to render throttling
+
+Prior to this CL, FrameView::IsDisplayLocked() returned a boolean value
+which was cached and only reevaluated by a call to
+UpdateRenderThrottlingStatus, which only happened towards the end of a
+lifecycle update, from FrameView::UpdateViewportIntersection. This
+could cause coherency problems if an iframe was created from scratch
+or moved into or out of a display-locked subtree during a lifecycle
+update, which could then cause IntersectionObserver to attempt a flat
+tree traversal at a time when slot assignments were dirty and slot
+recalc was not safe to perform.
+
+This CL renames FrameView::IsDisplayLocked() to IsDisplayLockThrottled,
+to clarify that its function is entirely related to render throttling,
+and that it is cached and updated at the same time as other render
+throttling related bits such as subtree_throttled_.
+
+It also adds FrameOwner::IsDisplayLocked(), which returns the "live"
+display-lock state based on the current flat tree. RemoteFrameOwner
+returns the most recently transmitted display-lock state sent from
+the embedding renderer process.
+
+Finally, this CL ensures that FrameView::IsDisplayLockThrottled is
+updated as necessary in response to flat tree changes; and that its
+initial value is set accurately for a newly-created LocalFrameView.
+
+Bug: 583238769
+Change-Id: Ife889f6486e93f8a16e02ce3698229bd685a3dc0
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8819670
+Commit-Queue: Stefan Zager <szager@chromium.org>
+Reviewed-by: Vladimir Levin <vmpstr@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1745762}
+
+Electron adaptation notes (45-x-y): Picked as a prerequisite for https://chromium-review.googlesource.com/c/chromium/src/+/8879868, which builds on FrameView::IsDisplayLockThrottled(), FrameOwner::IsDisplayLocked(), HTMLFrameOwnerElement::UpdateThrottlingStatusAfterMove() and the throttling initialization in LocalFrame::CreateView() introduced here. Hand-applied hunks: frame_owner.h (added the IsDisplayLocked() virtual at the end of FrameOwner's public section; this branch additionally carries FrameOwnerPropertiesChanged/SetIsSwappingFrames/FrameSwapScope after it); local_frame.cc CreateView() (inserted the UpdateRenderThrottlingStatus() block before the SetEmbeddedContentView() block, since this branch does not have AttachViewToOwner()); local_frame_view.cc (IsDisplayLocked() -> IsDisplayLockThrottled() renames in AttachToLayout(), AddPlugin() and the plugin re-propagation in UpdateRenderThrottlingStatus(), which here iterates via ForAllPlugins(); the ResponsiveIframesAsyncResize context in AttachToLayout() does not exist on this branch); intersection_geometry.cc (slot_assignment_engine.h include added next to the branch's includes); intersection_observer_test.cc (new regression test appended at the end of the file, after tests this branch already carries). All other files applied cleanly.
+
+diff --git a/third_party/blink/renderer/core/display_lock/display_lock_utilities.cc b/third_party/blink/renderer/core/display_lock/display_lock_utilities.cc
+index b571dd14ff60fad94bdc246d119dda2e5af40d2b..8426d86bfdfce9db674f79acf13f98418f6c7cd5 100644
+--- a/third_party/blink/renderer/core/display_lock/display_lock_utilities.cc
++++ b/third_party/blink/renderer/core/display_lock/display_lock_utilities.cc
+@@ -672,8 +672,9 @@ bool DisplayLockUtilities::IsInLockedSubtreeCrossingFrames(
+     const Node& source_node,
+     IncludeSelfOrNot self) {
+   if (LocalFrameView* frame_view = source_node.GetDocument().View()) {
+-    if (frame_view->IsDisplayLocked())
++    if (frame_view->IsDisplayLockThrottled()) {
+       return true;
++    }
+   }
+   const Node* node = &source_node;
+ 
+diff --git a/third_party/blink/renderer/core/display_lock/display_lock_utilities_test.cc b/third_party/blink/renderer/core/display_lock/display_lock_utilities_test.cc
+index 7de90de3148a2ce4eb2f4ef2781bad575a95ab00..4ac4f47d6206ba970798ee9826206bae3fb98178 100644
+--- a/third_party/blink/renderer/core/display_lock/display_lock_utilities_test.cc
++++ b/third_party/blink/renderer/core/display_lock/display_lock_utilities_test.cc
+@@ -373,4 +373,39 @@ TEST_F(DisplayLockUtilitiesTest, ScrollMarkerGroupContentVisibilityCrash) {
+   UpdateAllLifecyclePhasesForTest();
+ }
+ 
++TEST_F(DisplayLockUtilitiesTest, MoveBeforeSlotWithSlottedIframe) {
++  SetHtmlInnerHTML(R"HTML(
++    <div id="host">
++      <iframe id="frame"></iframe>
++    </div>
++  )HTML");
++  Element* host = GetElementById("host");
++  ASSERT_TRUE(host);
++  ShadowRoot& shadow_root =
++      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
++  shadow_root.SetInnerHTMLWithoutTrustedTypes(R"HTML(
++    <div id="locked" style="content-visibility: hidden"></div>
++    <div id="unlocked"><slot id="slot"></slot></div>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  Element* locked = shadow_root.getElementById(AtomicString("locked"));
++  Element* unlocked = shadow_root.getElementById(AtomicString("unlocked"));
++  Element* slot = shadow_root.getElementById(AtomicString("slot"));
++  ASSERT_TRUE(locked);
++  ASSERT_TRUE(unlocked);
++  ASSERT_TRUE(slot);
++
++  EXPECT_FALSE(ChildDocument().View()->IsDisplayLockThrottled());
++  EXPECT_FALSE(ChildDocument().View()->ShouldThrottleRenderingForTest());
++
++  locked->moveBefore(slot, nullptr, ASSERT_NO_EXCEPTION);
++  EXPECT_TRUE(ChildDocument().View()->IsDisplayLockThrottled());
++  EXPECT_TRUE(ChildDocument().View()->ShouldThrottleRenderingForTest());
++
++  unlocked->moveBefore(slot, nullptr, ASSERT_NO_EXCEPTION);
++  EXPECT_FALSE(ChildDocument().View()->IsDisplayLockThrottled());
++  EXPECT_FALSE(ChildDocument().View()->ShouldThrottleRenderingForTest());
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index d7915ec81b0f36b72726fc1cd4d6c9138b30f90b..ba6f0a1a5d4204e50d3675b502ce17a7a78064a3 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -4400,11 +4400,40 @@ Node::InsertionNotificationRequest Element::InsertedInto(
+   return kInsertionDone;
+ }
+ 
++namespace {
++
++void UpdateSubframeThrottlingAfterMove(Node& root) {
++  // We are only concerned with frame-owning flat tree descendants of root, so
++  // return early if there aren't any.
++  if (!root.GetDocument().ConnectedSubframeCount()) {
++    return;
++  }
++  // ConnectedSubframeCount() is based on the DOM tree, so climb up to the
++  // upper-most shadow host before checking it.
++  Node* count_root = &root;
++  while (Node* host = count_root->OwnerShadowHost()) {
++    count_root = host;
++  }
++  if (!count_root->ConnectedSubframeCount()) {
++    return;
++  }
++  // `root` may have frame-owning descendants, so traverse them
++  for (Node& node : FlatTreeTraversal::InclusiveDescendantsOf(root)) {
++    if (auto* frame_owner = DynamicTo<HTMLFrameOwnerElement>(node)) {
++      frame_owner->UpdateThrottlingStatusAfterMove();
++    }
++  }
++}
++
++}  // namespace
++
+ void Element::MovedFrom(ContainerNode& old_parent) {
+   Node::MovedFrom(old_parent);
+ 
+   DCHECK(!GetDocument().StatePreservingAtomicMoveInProgress());
+ 
++  UpdateSubframeThrottlingAfterMove(*this);
++
+   // `old_parent` can be the document.
+   if (!old_parent.IsElementNode()) {
+     return;
+diff --git a/third_party/blink/renderer/core/frame/frame_owner.h b/third_party/blink/renderer/core/frame/frame_owner.h
+index ea7b4450585dba72a57bce16f23758604756712e..8d66b1d1f6614552c85b25534dbdfad7abc9846d 100644
+--- a/third_party/blink/renderer/core/frame/frame_owner.h
++++ b/third_party/blink/renderer/core/frame/frame_owner.h
+@@ -82,6 +82,11 @@ class CORE_EXPORT FrameOwner : public GarbageCollectedMixin {
+   // https://wicg.github.io/anonymous-iframe/#dom-htmliframeelement-credentialless
+   virtual bool Credentialless() const { return false; }
+ 
++  // Returns whether the frame owner is currently inside a display-locked
++  // subtree of its containing Document (if any); or if its containing Frame
++  // has a FrameOwner for which IsDisplayLocked() is true.
++  virtual bool IsDisplayLocked() const { return false; }
++
+  protected:
+   virtual void FrameOwnerPropertiesChanged() {}
+   virtual void DidChangeAttributes() {}
+diff --git a/third_party/blink/renderer/core/frame/frame_view.cc b/third_party/blink/renderer/core/frame/frame_view.cc
+index 52be68e9361181485162be8949d33d23865bf28b..71d7ed9a0a6993043e615d7869494eae6e173d5f 100644
+--- a/third_party/blink/renderer/core/frame/frame_view.cc
++++ b/third_party/blink/renderer/core/frame/frame_view.cc
+@@ -5,7 +5,6 @@
+ #include "third_party/blink/renderer/core/frame/frame_view.h"
+ 
+ #include "third_party/blink/public/common/frame/frame_visual_properties.h"
+-#include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ #include "third_party/blink/renderer/core/frame/frame_client.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/remote_frame.h"
+@@ -44,31 +43,6 @@ bool FrameView::CanThrottleRenderingForPropagation() const {
+   return (parent_frame && !frame.OwnerLayoutObject());
+ }
+ 
+-bool FrameView::DisplayLockedInParentFrame() {
+-  Frame& frame = GetFrame();
+-  // If the parent frame is display locked, then this frame does not get
+-  // lifecycle updates either, regardless of whether the owner element has a
+-  // layout object (e.g. if it is display:none).
+-  if (Frame* parent_frame = frame.Tree().Parent()) {
+-    if (FrameView* parent_view = parent_frame->View();
+-        parent_view && parent_view->IsDisplayLocked()) {
+-      return true;
+-    }
+-  }
+-  LayoutEmbeddedContent* owner = frame.OwnerLayoutObject();
+-  if (!owner)
+-    return false;
+-  DCHECK(owner->GetFrameView());
+-  if (owner->GetFrameView()->IsDisplayLocked())
+-    return true;
+-  // We check the inclusive ancestor to determine whether the subtree is locked,
+-  // since the contents of the frame are in the subtree of the frame, so they
+-  // would be locked if the frame owner is itself locked.
+-  // We use a paint check here, since as lock as we don't allow paint, we are
+-  // display locked.
+-  return DisplayLockUtilities::LockedInclusiveAncestorPreventingPaint(*owner);
+-}
+-
+ void FrameView::UpdateViewportIntersection(
+     IntersectionObservation::ComputeFlags flags,
+     bool needs_occlusion_tracking) {
+@@ -106,11 +80,11 @@ void FrameView::UpdateViewportIntersection(
+ 
+   LayoutEmbeddedContent* owner_layout_object =
+       owner_element->GetLayoutEmbeddedContent();
+-  bool display_locked_in_parent_frame = DisplayLockedInParentFrame();
++  bool owner_is_display_locked = owner_element->IsDisplayLocked();
+   if (!owner_layout_object ||
+       owner_layout_object->PhysicalContentBoxRect().IsEmpty() ||
+       flags.Has(IntersectionObservation::kAncestorFrameIsDetachedFromLayout) ||
+-      display_locked_in_parent_frame) {
++      owner_is_display_locked) {
+     // The frame, or an ancestor frame, is detached from layout, not visible, or
+     // zero size, or it's display locked in parent frame; leave
+     // viewport_intersection empty, and signal the frame as occluded if
+@@ -322,7 +296,7 @@ void FrameView::UpdateViewportIntersection(
+         parent_frame->View()->CanThrottleRenderingForPropagation();
+   }
+   UpdateRenderThrottlingStatus(should_throttle, subtree_throttled,
+-                               display_locked_in_parent_frame);
++                               owner_is_display_locked);
+ }
+ 
+ void FrameView::UpdateFrameVisibility(bool intersects_viewport) {
+@@ -348,11 +322,12 @@ void FrameView::UpdateRenderThrottlingStatus(bool hidden_for_throttling,
+                                              bool display_locked,
+                                              bool recurse) {
+   bool visibility_changed =
+-      (hidden_for_throttling_ || subtree_throttled_ || display_locked_) !=
++      (hidden_for_throttling_ || subtree_throttled_ ||
++       display_lock_throttled_) !=
+       (hidden_for_throttling || subtree_throttled || display_locked);
+   hidden_for_throttling_ = hidden_for_throttling;
+   subtree_throttled_ = subtree_throttled;
+-  display_locked_ = display_locked;
++  display_lock_throttled_ = display_locked;
+   if (visibility_changed)
+     VisibilityForThrottlingChanged();
+   if (recurse) {
+@@ -362,7 +337,9 @@ void FrameView::UpdateRenderThrottlingStatus(bool hidden_for_throttling,
+         child_view->UpdateRenderThrottlingStatus(
+             child_view->IsHiddenForThrottling(),
+             child_view->IsAttached() && CanThrottleRenderingForPropagation(),
+-            child_view->IsDisplayLocked(), true);
++            display_lock_throttled_ ||
++                (child->Owner() && child->Owner()->IsDisplayLocked()),
++            true);
+       }
+     }
+   }
+diff --git a/third_party/blink/renderer/core/frame/frame_view.h b/third_party/blink/renderer/core/frame/frame_view.h
+index e09fa24901a80982e5a9c2e2113b5d6662e14ce0..a3ba9df631f4921894e6b06e82b489953c508eca 100644
+--- a/third_party/blink/renderer/core/frame/frame_view.h
++++ b/third_party/blink/renderer/core/frame/frame_view.h
+@@ -63,10 +63,10 @@ class CORE_EXPORT FrameView : public EmbeddedContentView {
+   bool IsSubtreeThrottled() const { return subtree_throttled_; }
+   // This indicates whether this is an iframe whose contents are display-locked
+   // due to an active DisplayLock in the parent frame. Note that this value must
+-  // be stable between main frames, and only gets updated based on the current
+-  // state of display locking in the parent frame when
+-  // UpdateViewportIntersection is run during post-lifecycle steps.
+-  bool IsDisplayLocked() const { return display_locked_; }
++  // be stable between main frames, and only gets updated when
++  // UpdateRenderThrottlingStatus is called (during FrameView creation, DOM
++  // moves, or UpdateViewportIntersection in post-lifecycle steps).
++  bool IsDisplayLockThrottled() const { return display_lock_throttled_; }
+   virtual void UpdateRenderThrottlingStatus(bool hidden_for_throttling,
+                                             bool subtree_throttled,
+                                             bool display_locked,
+@@ -90,8 +90,6 @@ class CORE_EXPORT FrameView : public EmbeddedContentView {
+   // lifecycle updates for a frame outside the viewport.
+   void UpdateFrameVisibility(bool);
+ 
+-  bool DisplayLockedInParentFrame();
+-
+   virtual void VisibilityChanged(mojom::blink::FrameVisibility visibilty) = 0;
+   std::optional<mojom::blink::FrameVisibility> frame_visibility() const {
+     return frame_visibility_;
+@@ -107,7 +105,7 @@ class CORE_EXPORT FrameView : public EmbeddedContentView {
+   std::optional<mojom::blink::FrameVisibility> frame_visibility_;
+   bool hidden_for_throttling_ = false;
+   bool subtree_throttled_ = false;
+-  bool display_locked_ = false;
++  bool display_lock_throttled_ = false;
+ };
+ 
+ template <>
+diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
+index 4b928a5defd9d9ce455fcbdab16d3de8ae9a83a5..ee0e2da7b40a41b6bbbc1caba4d52436f892dbe8 100644
+--- a/third_party/blink/renderer/core/frame/local_frame.cc
++++ b/third_party/blink/renderer/core/frame/local_frame.cc
+@@ -501,6 +501,17 @@ void LocalFrame::CreateView(const gfx::Size& viewport_size,
+     frame_view->SetParentVisible(true);
+   }
+ 
++  bool subtree_throttled = false;
++  if (Frame* parent = Tree().Parent()) {
++    if (FrameView* parent_view = parent->View()) {
++      subtree_throttled = parent_view->CanThrottleRenderingForPropagation();
++    }
++  }
++  frame_view->UpdateRenderThrottlingStatus(
++      /*hidden_for_throttling=*/false, subtree_throttled,
++      /*display_locked=*/Owner() && Owner()->IsDisplayLocked(),
++      /*recurse=*/false);
++
+   // FIXME: Not clear what the right thing for OOPI is here.
+   if (OwnerLayoutObject()) {
+     HTMLFrameOwnerElement* owner = DeprecatedLocalOwner();
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 86511654443fda413c7abd365222fe7160d6a7ea..a28376b06bf6f3ca4151f36fbd77800bd29b33f4 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -2231,7 +2231,7 @@ bool LocalFrameView::UpdateAllLifecyclePhases(DocumentUpdateReason reason) {
+     // kPrePaintClean.
+     ForAllThrottledLocalFrameViews([](LocalFrameView& frame_view) {
+       DCHECK(frame_view.intersection_observation_state_ != kRequired ||
+-             frame_view.IsDisplayLocked() ||
++             frame_view.IsDisplayLockThrottled() ||
+              frame_view.Lifecycle().GetState() >=
+                  DocumentLifecycle::kPrePaintClean);
+     });
+@@ -4208,7 +4208,7 @@ void LocalFrameView::AttachToLayout() {
+     SetParentVisible(true);
+   UpdateRenderThrottlingStatus(IsHiddenForThrottling(),
+                                parent_view->CanThrottleRendering(),
+-                               IsDisplayLocked());
++                               IsDisplayLockThrottled());
+ 
+   // This is to handle a special case: a display:none iframe may have a fully
+   // populated layout tree if it contains an <embed>. In that case, we must
+@@ -4248,8 +4248,8 @@ void LocalFrameView::AddPlugin(WebPluginContainerImpl* plugin) {
+   }
+   DCHECK(!plugins_.Contains(plugin));
+   plugins_.insert(plugin);
+-  plugin->UpdateRenderThrottlingStatus(IsHiddenForThrottling(),
+-                                       IsSubtreeThrottled(), IsDisplayLocked());
++  plugin->UpdateRenderThrottlingStatus(
++      IsHiddenForThrottling(), IsSubtreeThrottled(), IsDisplayLockThrottled());
+ }
+ 
+ void LocalFrameView::RemovePlugin(WebPluginContainerImpl* plugin) {
+@@ -4963,13 +4963,13 @@ void LocalFrameView::CrossOriginToNearestMainFrameChanged() {
+   // If any of these conditions hold, then a change in cross-origin status does
+   // not affect throttling.
+   if (lifecycle_updates_throttled_ || IsSubtreeThrottled() ||
+-      IsDisplayLocked() || !IsHiddenForThrottling()) {
++      IsDisplayLockThrottled() || !IsHiddenForThrottling()) {
+     return;
+   }
+   RenderThrottlingStatusChanged();
+   // Immediately propagate changes to children.
+   UpdateRenderThrottlingStatus(IsHiddenForThrottling(), IsSubtreeThrottled(),
+-                               IsDisplayLocked(), true);
++                               IsDisplayLockThrottled(), true);
+ }
+ 
+ void LocalFrameView::CrossOriginToParentFrameChanged() {
+@@ -5174,7 +5174,8 @@ bool LocalFrameView::ShouldThrottleRendering() const {
+   // geometry. So there is no point in suppressing throttling here.
+   auto* local_frame_root_view = GetFrame().LocalFrameRoot().View();
+   if (local_frame_root_view->IsUpdatingLifecycle() &&
+-      intersection_observation_state_ == kRequired && !IsDisplayLocked()) {
++      intersection_observation_state_ == kRequired &&
++      !IsDisplayLockThrottled()) {
+     return Lifecycle().GetState() >= DocumentLifecycle::kPrePaintClean;
+   }
+ 
+@@ -5188,7 +5189,7 @@ bool LocalFrameView::ShouldThrottleRenderingForTest() const {
+ 
+ bool LocalFrameView::CanThrottleRendering() const {
+   if (lifecycle_updates_throttled_ || IsSubtreeThrottled() ||
+-      IsDisplayLocked() || throttled_for_view_transition_) {
++      IsDisplayLockThrottled() || throttled_for_view_transition_) {
+     return true;
+   }
+   // We only throttle hidden cross-origin frames. This is to avoid a situation
+@@ -5207,7 +5208,7 @@ void LocalFrameView::UpdateRenderThrottlingStatus(bool hidden_for_throttling,
+   bool was_throttled = CanThrottleRendering();
+   bool was_hidden = IsHiddenForThrottling();
+   bool was_subtree_throttled = IsSubtreeThrottled();
+-  bool was_display_locked = IsDisplayLocked();
++  bool was_display_locked = IsDisplayLockThrottled();
+ 
+   FrameView::UpdateRenderThrottlingStatus(
+       hidden_for_throttling, subtree_throttled, display_locked, recurse);
+@@ -5217,10 +5218,11 @@ void LocalFrameView::UpdateRenderThrottlingStatus(bool hidden_for_throttling,
+ 
+   if (was_hidden != IsHiddenForThrottling() ||
+       was_subtree_throttled != IsSubtreeThrottled() ||
+-      was_display_locked != IsDisplayLocked()) {
++      was_display_locked != IsDisplayLockThrottled()) {
+     ForAllPlugins([this](WebPluginContainerImpl& plugin) {
+-      plugin.UpdateRenderThrottlingStatus(
+-          IsHiddenForThrottling(), IsSubtreeThrottled(), IsDisplayLocked());
++      plugin.UpdateRenderThrottlingStatus(IsHiddenForThrottling(),
++                                          IsSubtreeThrottled(),
++                                          IsDisplayLockThrottled());
+     });
+   }
+ }
+diff --git a/third_party/blink/renderer/core/frame/remote_frame_owner.cc b/third_party/blink/renderer/core/frame/remote_frame_owner.cc
+index 021e608332329436ad571dd1a694d8e6947a0d5e..882f46e07ab6e0b4c1cde9f08d1c469b20a33da3 100644
+--- a/third_party/blink/renderer/core/frame/remote_frame_owner.cc
++++ b/third_party/blink/renderer/core/frame/remote_frame_owner.cc
+@@ -30,6 +30,8 @@ RemoteFrameOwner::RemoteFrameOwner(
+       margin_height_(frame_owner_properties.margin_height),
+       allow_fullscreen_(frame_owner_properties.allow_fullscreen),
+       allow_payment_request_(frame_owner_properties.allow_payment_request),
++      // TODO(paint-dev): add `is_display_locked` to WebFrameOwnerProperties
++      is_display_locked_(false),
+       is_display_none_(frame_owner_properties.is_display_none),
+       responsive_sizing_(frame_owner_properties.responsive_sizing),
+       color_scheme_(frame_owner_properties.color_scheme),
+@@ -45,6 +47,21 @@ void RemoteFrameOwner::SetScrollbarMode(mojom::blink::ScrollbarMode mode) {
+   scrollbar_ = mode;
+ }
+ 
++void RemoteFrameOwner::SetIsDisplayLocked(bool is_display_locked) {
++  if (is_display_locked_ == is_display_locked) {
++    return;
++  }
++  is_display_locked_ = is_display_locked;
++  if (!frame_) {
++    return;
++  }
++  if (auto* view = frame_->View()) {
++    view->UpdateRenderThrottlingStatus(view->IsHiddenForThrottling(),
++                                       view->IsSubtreeThrottled(),
++                                       is_display_locked, /*recurse=*/true);
++  }
++}
++
+ void RemoteFrameOwner::SetContentFrame(Frame& frame) {
+   frame_ = &frame;
+ }
+diff --git a/third_party/blink/renderer/core/frame/remote_frame_owner.h b/third_party/blink/renderer/core/frame/remote_frame_owner.h
+index 3577af050989e45bb7464a96c703befd5ddef678..569c85555cdd636160b9bb75aa4b9b80ff149089 100644
+--- a/third_party/blink/renderer/core/frame/remote_frame_owner.h
++++ b/third_party/blink/renderer/core/frame/remote_frame_owner.h
+@@ -53,6 +53,7 @@ class CORE_EXPORT RemoteFrameOwner final
+   int MarginHeight() const override { return margin_height_; }
+   bool AllowFullscreen() const override { return allow_fullscreen_; }
+   bool AllowPaymentRequest() const override { return allow_payment_request_; }
++  bool IsDisplayLocked() const override { return is_display_locked_; }
+   bool IsDisplayNone() const override { return is_display_none_; }
+   mojom::blink::FrameResponsiveSizing GetResponsiveSizing() const override {
+     return responsive_sizing_;
+@@ -80,6 +81,7 @@ class CORE_EXPORT RemoteFrameOwner final
+   void SetAllowPaymentRequest(bool allow_payment_request) {
+     allow_payment_request_ = allow_payment_request;
+   }
++  void SetIsDisplayLocked(bool is_display_locked);
+   void SetIsDisplayNone(bool is_display_none) {
+     is_display_none_ = is_display_none;
+   }
+@@ -111,6 +113,7 @@ class CORE_EXPORT RemoteFrameOwner final
+   int margin_height_;
+   bool allow_fullscreen_;
+   bool allow_payment_request_;
++  bool is_display_locked_;
+   bool is_display_none_;
+   mojom::blink::FrameResponsiveSizing responsive_sizing_;
+   mojom::blink::ColorScheme color_scheme_;
+diff --git a/third_party/blink/renderer/core/frame/remote_frame_view.cc b/third_party/blink/renderer/core/frame/remote_frame_view.cc
+index 935f80906190cad1a473b0c887cf498d067b64db..74ff7bcd47488280e410cdf61540d1989207fe4c 100644
+--- a/third_party/blink/renderer/core/frame/remote_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/remote_frame_view.cc
+@@ -94,7 +94,7 @@ void RemoteFrameView::AttachToLayout() {
+   UpdateRenderThrottlingStatus(
+       IsHiddenForThrottling(),
+       ParentFrameView()->CanThrottleRenderingForPropagation(),
+-      IsDisplayLocked());
++      IsDisplayLockThrottled());
+   SetNeedsFrameRectPropagation();
+   ParentFrameView()->SetNeedsUpdateGeometries();
+ }
+@@ -459,10 +459,10 @@ void RemoteFrameView::ParentVisibleChanged() {
+ 
+ void RemoteFrameView::VisibilityForThrottlingChanged() {
+   TRACE_EVENT0("blink", "RemoteFrameView::VisibilityForThrottlingChanged");
+-  // TODO(szager,vmpstr): Send IsSubtreeThrottled() and IsDisplayLocked() as
+-  // separate bits.
++  // TODO(szager,vmpstr): Send IsSubtreeThrottled() and
++  // IsDisplayLockThrottled() as separate bits.
+   remote_frame_->GetRemoteFrameHostRemote().UpdateRenderThrottlingStatus(
+-      IsHiddenForThrottling(), IsSubtreeThrottled(), IsDisplayLocked());
++      IsHiddenForThrottling(), IsSubtreeThrottled(), IsDisplayLockThrottled());
+ }
+ 
+ void RemoteFrameView::VisibilityChanged(
+@@ -471,7 +471,8 @@ void RemoteFrameView::VisibilityChanged(
+ }
+ 
+ bool RemoteFrameView::CanThrottleRendering() const {
+-  return IsHiddenForThrottling() || IsSubtreeThrottled() || IsDisplayLocked();
++  return IsHiddenForThrottling() || IsSubtreeThrottled() ||
++         IsDisplayLockThrottled();
+ }
+ 
+ std::optional<NaturalSizingInfo> RemoteFrameView::GetNaturalDimensions() const {
+diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+index 8034d6e936ed26a9304e264ea9a992ad5306fd07..3b3c949cfb93bb5da580b7ca1d732359cfbc5795 100644
+--- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
++++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+@@ -114,6 +114,7 @@
+ #include "third_party/blink/renderer/core/frame/local_frame_metrics_aggregator.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+ #include "third_party/blink/renderer/core/frame/remote_frame_client.h"
++#include "third_party/blink/renderer/core/frame/remote_frame_owner.h"
+ #include "third_party/blink/renderer/core/frame/screen.h"
+ #include "third_party/blink/renderer/core/frame/screen_metrics_emulator.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
+@@ -925,6 +926,10 @@ void WebFrameWidgetImpl::UpdateRenderThrottlingStatusForSubFrame(
+   // display_locked into the value of subtree throttled here; display_locked
+   // should be maintained as a separate bit and transmitted between render
+   // processes.
++  if (auto* frame_owner =
++          DynamicTo<RemoteFrameOwner>(LocalRootImpl()->GetFrame()->Owner())) {
++    frame_owner->SetIsDisplayLocked(display_locked);
++  }
+   LocalRootImpl()->GetFrameView()->UpdateRenderThrottlingStatus(
+       is_throttled, subtree_throttled, display_locked, /*recurse=*/true);
+ }
+diff --git a/third_party/blink/renderer/core/html/forms/html_selected_content_element.cc b/third_party/blink/renderer/core/html/forms/html_selected_content_element.cc
+index 1a6107ffa7d114dd19469df2f42ec23a155fcd69..a7cecd50b66060be5407875bce56c8a3cf343657 100644
+--- a/third_party/blink/renderer/core/html/forms/html_selected_content_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_selected_content_element.cc
+@@ -142,6 +142,7 @@ void HTMLSelectedContentElement::RemovedFrom(ContainerNode& removed_from) {
+ }
+ 
+ void HTMLSelectedContentElement::MovedFrom(ContainerNode& old_parent) {
++  HTMLElement::MovedFrom(old_parent);
+   GetDocument().GetAgent().event_loop()->EnqueueMicrotask(
+       BindOnce(&HTMLSelectedContentElement::UpdateFromAncestorSelect,
+                WrapWeakPersistent(this)));
+diff --git a/third_party/blink/renderer/core/html/html_frame_owner_element.cc b/third_party/blink/renderer/core/html/html_frame_owner_element.cc
+index 6d83a091d9b7a567a02e6c46fcc662beaa7ad8df..4663daae6e75afd1d2a012f782001dd52e2a0716 100644
+--- a/third_party/blink/renderer/core/html/html_frame_owner_element.cc
++++ b/third_party/blink/renderer/core/html/html_frame_owner_element.cc
+@@ -38,6 +38,7 @@
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
+ #include "third_party/blink/renderer/core/css/style_change_reason.h"
+ #include "third_party/blink/renderer/core/css/style_engine.h"
++#include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
+ #include "third_party/blink/renderer/core/events/current_input_event.h"
+@@ -814,6 +815,28 @@ bool HTMLFrameOwnerElement::ShouldLazyLoadChildren() const {
+   return should_lazy_load_children_;
+ }
+ 
++// This is the FrameOwner concept of display-locked
++bool HTMLFrameOwnerElement::IsDisplayLocked() const {
++  if (Frame* frame = GetDocument().GetFrame()) {
++    if (FrameOwner* owner = frame->Owner(); owner && owner->IsDisplayLocked()) {
++      return true;
++    }
++  }
++  return DisplayLockUtilities::LockedInclusiveAncestorPreventingPaint(*this);
++}
++
++void HTMLFrameOwnerElement::UpdateThrottlingStatusAfterMove() {
++  if (!ContentFrame()) {
++    return;
++  }
++  if (FrameView* content_view = ContentFrame()->View()) {
++    content_view->UpdateRenderThrottlingStatus(
++        content_view->IsHiddenForThrottling(),
++        content_view->IsSubtreeThrottled(), IsDisplayLocked(),
++        /*recurse=*/true);
++  }
++}
++
+ void HTMLFrameOwnerElement::ParseAttribute(
+     const AttributeModificationParams& params) {
+   if (params.name == html_names::kLoadingAttr) {
+diff --git a/third_party/blink/renderer/core/html/html_frame_owner_element.h b/third_party/blink/renderer/core/html/html_frame_owner_element.h
+index 4289c8ee5ae0c4dba5859575c89202baa0388c5b..79b1c0739d29eaf0eb9fddfe65df0c771f0df09d 100644
+--- a/third_party/blink/renderer/core/html/html_frame_owner_element.h
++++ b/third_party/blink/renderer/core/html/html_frame_owner_element.h
+@@ -124,6 +124,8 @@ class CORE_EXPORT HTMLFrameOwnerElement : public HTMLElement,
+   mojom::blink::ColorScheme GetColorScheme() const override;
+   mojom::blink::PreferredColorScheme GetPreferredColorScheme() const override;
+   bool ShouldLazyLoadChildren() const final;
++  bool IsDisplayLocked() const final;
++  void UpdateThrottlingStatusAfterMove();
+   void DidReportResourceTiming();
+   bool HasPendingFallbackTimingInfo() const;
+ 
+diff --git a/third_party/blink/renderer/core/intersection_observer/intersection_geometry.cc b/third_party/blink/renderer/core/intersection_observer/intersection_geometry.cc
+index 68d1b314b013262f37ec9208b6ccc49beffeb9cd..0b82480a72b42d84078d0c1c22a1417c28a6c7ad 100644
+--- a/third_party/blink/renderer/core/intersection_observer/intersection_geometry.cc
++++ b/third_party/blink/renderer/core/intersection_observer/intersection_geometry.cc
+@@ -9,6 +9,7 @@
+ #include "base/containers/adapters.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
++#include "third_party/blink/renderer/core/dom/slot_assignment_engine.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
+@@ -323,8 +324,13 @@ const LayoutObject* IntersectionGeometry::GetTargetLayoutObject(
+     return nullptr;
+   }
+   // If the target is inside a locked subtree, it isn't ever visible.
+-  if (target->GetFrameView()->IsDisplayLocked() ||
+-      DisplayLockUtilities::IsInLockedSubtreeCrossingFrames(target_element))
++  if (target->GetFrameView()->IsDisplayLockThrottled()) [[unlikely]] {
++    return nullptr;
++  }
++  CHECK(!target_element.GetDocument()
++             .GetSlotAssignmentEngine()
++             .HasPendingSlotAssignmentRecalc());
++  if (DisplayLockUtilities::IsInLockedSubtreeCrossingFrames(target_element))
+       [[unlikely]] {
+     return nullptr;
+   }
+diff --git a/third_party/blink/renderer/core/intersection_observer/intersection_observer_test.cc b/third_party/blink/renderer/core/intersection_observer/intersection_observer_test.cc
+index 955954acbd769e0f3fd9a157f714c6fc63e31537..6590cdf33fc69c558c1ecb0a07d42e6b2ea7b4e1 100644
+--- a/third_party/blink/renderer/core/intersection_observer/intersection_observer_test.cc
++++ b/third_party/blink/renderer/core/intersection_observer/intersection_observer_test.cc
+@@ -3250,7 +3250,7 @@ TEST_F(IntersectionObserverTest,
+       ->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+   Compositor().BeginFrame();
+   test::RunPendingTasks();
+-  EXPECT_TRUE(middle_view->IsDisplayLocked());
++  EXPECT_TRUE(middle_view->IsDisplayLockThrottled());
+   EXPECT_TRUE(inner_view->CanThrottleRendering());
+ 
+   Element* host = inner_document->getElementById(AtomicString("host"));
+@@ -3275,7 +3275,7 @@ TEST_F(IntersectionObserverTest,
+ 
+   Compositor().BeginFrame();
+   test::RunPendingTasks();
+-  EXPECT_TRUE(middle_view->IsDisplayLocked());
++  EXPECT_TRUE(middle_view->IsDisplayLockThrottled());
+   EXPECT_TRUE(shadow_root->NeedsSlotAssignmentRecalc());
+   EXPECT_EQ(observer_delegate->CallCount(), 1);
+   EXPECT_EQ(observer_delegate->EntryCount(), 1);
+@@ -3405,4 +3405,87 @@ TEST_F(IntersectionObserverTest,
+   EXPECT_EQ(implicit_delegate->CallCount(), 1);
+ }
+ 
++// Regression test for https://crbug.com/583238769 (vulnerability 1):
++// A newly-created iframe inside an already display-locked ancestor frame must
++// initialize its FrameView with IsDisplayLockThrottled() == true so that
++// ComputeIntersections short-circuits before doing a flat-tree walk in a
++// document with pending slot assignment recalc.
++TEST_F(IntersectionObserverTest,
++       DirtySlotAssignmentInNewlyCreatedFrameUnderDisplayLock) {
++  WebView().MainFrameViewWidget()->Resize(gfx::Size(800, 600));
++  SimRequest main_resource("https://example.com/", "text/html");
++  SimRequest outer_resource("https://example.com/outer.html", "text/html");
++  LoadURL("https://example.com/");
++  main_resource.Complete(R"HTML(
++    <div id="lock">
++      <iframe id="outer" src="outer.html"></iframe>
++    </div>
++  )HTML");
++  outer_resource.Complete("<!doctype html><body></body>");
++  Compositor().BeginFrame();
++  test::RunPendingTasks();
++
++  // Lock `#lock` so that `outer` becomes display-locked.
++  GetDocument()
++      .getElementById(AtomicString("lock"))
++      ->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
++  Compositor().BeginFrame();
++  test::RunPendingTasks();
++
++  auto* outer_frame = To<WebLocalFrameImpl>(MainFrame().FirstChild());
++  ASSERT_TRUE(outer_frame);
++  Document* outer_document = outer_frame->GetFrame()->GetDocument();
++  EXPECT_TRUE(outer_document->View()->IsDisplayLockThrottled());
++
++  // Append a new iframe inside the already display-locked `outer` frame.
++  Element* inner_iframe =
++      outer_document->CreateRawElement(html_names::kIFrameTag);
++  outer_document->body()->AppendChild(inner_iframe);
++  test::RunPendingTasks();
++  auto* inner_frame = To<WebLocalFrameImpl>(outer_frame->FirstChild());
++  ASSERT_TRUE(inner_frame);
++  Document* inner_document = inner_frame->GetFrame()->GetDocument();
++  EXPECT_TRUE(inner_document->View()->IsDisplayLockThrottled());
++
++  inner_document->body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
++    <div id="host">
++      <div id="target">Hello, world!</div>
++      <div id="wrap"></div>
++    </div>
++  )HTML");
++  Element* host = inner_document->getElementById(AtomicString("host"));
++  ASSERT_TRUE(host);
++  ShadowRoot& shadow_root =
++      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
++  shadow_root.SetInnerHTMLWithoutTrustedTypes("<slot></slot>");
++
++  // Force layout via script in the inner frame so `target` gets a LayoutObject.
++  inner_document->UpdateStyleAndLayout(DocumentUpdateReason::kTest);
++  Element* target = inner_document->getElementById(AtomicString("target"));
++  ASSERT_TRUE(target);
++  EXPECT_TRUE(target->GetLayoutObject());
++
++  // Dirty slot assignment in the inner frame and require an intersection
++  // observation on the next frame.
++  Element* wrap = inner_document->getElementById(AtomicString("wrap"));
++  ASSERT_TRUE(wrap);
++  wrap->setAttribute(html_names::kSlotAttr, AtomicString("x"));
++  EXPECT_TRUE(shadow_root.NeedsSlotAssignmentRecalc());
++
++  TestIntersectionObserverDelegate* observer_delegate =
++      MakeGarbageCollected<TestIntersectionObserverDelegate>(*inner_document);
++  IntersectionObserver* observer = MakeGarbageCollected<IntersectionObserver>(
++      *observer_delegate, std::nullopt,
++      IntersectionObserver::Params{.root = inner_document, .thresholds = {0}});
++  observer->observe(target);
++
++  Compositor().BeginFrame();
++  test::RunPendingTasks();
++  EXPECT_TRUE(inner_document->View()->IsDisplayLockThrottled());
++  EXPECT_TRUE(shadow_root.NeedsSlotAssignmentRecalc());
++  EXPECT_EQ(observer_delegate->CallCount(), 1);
++  EXPECT_EQ(observer_delegate->EntryCount(), 1);
++  EXPECT_FALSE(observer_delegate->LastEntry()->isIntersecting());
++}
++
+ }  // namespace blink
