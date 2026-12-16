@@ -1,0 +1,314 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Ricardo Perez <andresrperez@chromium.org>
+Date: Fri, 11 Dec 2026 13:16:01 -0800
+Subject: [canvas2d] Shape text once upfront in DrawTextInternal()
+
+Before this CL, BaseRenderingContext2D::DrawTextInternal() measured text
+via ComputeInlineSize() or ComputeSubInlineSize(), and then looked up or
+shaped the text again inside the Draw() callback via
+PlainTextPainter::DrawWithBidiReorder() while Draw() holds a raw
+PaintCanvas pointer.
+
+This CL shapes text once upfront into a PlainTextNode via
+PlainTextPainter::SegmentAndShape(), measures from that node, and draws
+unconditionally via PlainTextPainter::DrawNode() inside the Draw()
+callback. Because DrawNode() is const and performs no shaping or font
+loading, this eliminates the duplicate lookup/shaping inside Draw().
+
+To support all DrawTextInternal() callers, this CL also removes the
+stale DirectionalOverride DCHECK from
+PlainTextPainter::SegmentAndShape() (PlainTextNode already supports
+directional overrides) and replaces
+PlainTextPainter::ComputeSubInlineSize()'s TextRun parameter with a
+PlainTextNode parameter.
+
+Bug: 590196548
+Change-Id: Idb67ba7b86c04b0f66c1369a0581df16641fff37
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8899938
+Reviewed-by: Jean-Philippe Gravel <jpgravel@chromium.org>
+Reviewed-by: Stefan Zager <szager@chromium.org>
+Commit-Queue: Andres Ricardo Perez Rojas <andresrperez@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1770397}
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index c4ad3b169af8f37ce08220d4427775ee75b0281b..ed5e39b59b4f56fd9354b849ebda3591138317d9 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -106,6 +106,7 @@
+ #include "third_party/blink/renderer/platform/fonts/font.h"
+ #include "third_party/blink/renderer/platform/fonts/font_selection_types.h"
+ #include "third_party/blink/renderer/platform/fonts/font_selector.h"
++#include "third_party/blink/renderer/platform/fonts/plain_text_node.h"
+ #include "third_party/blink/renderer/platform/fonts/plain_text_painter.h"
+ #include "third_party/blink/renderer/platform/fonts/simple_font_data.h"
+ #include "third_party/blink/renderer/platform/geometry/path.h"
+@@ -2337,10 +2338,11 @@ void BaseRenderingContext2D::DrawTextInternal(
+     bounds.Offset(-run_visual_left, 0.0f);
+   } else {
+     TextRun text_run(text, direction, bidi_override);
++    shaped_node = &text_painter.SegmentAndShape(text_run, *font);
+     if (run_start == 0 && run_end == text.length()) [[likely]] {
+-      font_width = text_painter.ComputeInlineSize(text_run, *font, &bounds);
++      font_width = shaped_node->AccumulateInlineSize(&bounds);
+     } else {
+-      font_width = text_painter.ComputeSubInlineSize(text_run, run_start,
++      font_width = text_painter.ComputeSubInlineSize(*shaped_node, run_start,
+                                                      run_end, *font, &bounds);
+     }
+   }
+@@ -2421,8 +2423,7 @@ void BaseRenderingContext2D::DrawTextInternal(
+ 
+   Draw<OverdrawOp::kNone>(
+       /*draw_func=*/
+-      [font, shaped_node, text = std::move(text), direction, bidi_override,
+-       location, run_start, run_end, canvas, &text_painter](
++      [font, shaped_node, location, run_start, run_end, canvas, &text_painter](
+           MemoryManagedPaintCanvas* c, const cc::PaintFlags* flags) {
+         // Font::DrawType::kGlyphsAndClusters is required for printing to PDF,
+         // otherwise the character to glyph mapping will not be reversible,
+@@ -2436,15 +2437,8 @@ void BaseRenderingContext2D::DrawTextInternal(
+         Font::DrawType draw_type = (canvas && canvas->IsPrinting())
+                                        ? Font::DrawType::kGlyphsAndClusters
+                                        : Font::DrawType::kGlyphsOnly;
+-        if (shaped_node) {
+-          text_painter.DrawNode(*shaped_node, run_start, run_end, *font, *c,
+-                                location, *flags, draw_type);
+-          return;
+-        }
+-        TextRun text_run(text, direction, bidi_override);
+-        text_painter.DrawWithBidiReorder(text_run, run_start, run_end, *font,
+-                                         Font::kUseFallbackIfFontNotReady, *c,
+-                                         location, *flags, draw_type);
++        text_painter.DrawNode(*shaped_node, run_start, run_end, *font, *c,
++                              location, *flags, draw_type);
+       },
+       NoOverdraw, bounds, paint_type, CanvasRenderingContext2DState::kNoImage,
+       CanvasPerformanceMonitor::DrawType::kText, /*resolve_filter=*/false);
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
+index 620472722de6fdf41768ebc7410640b7496e7f24..708ee2d82a71656fd3799f37688a5ed1672e8092 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc
+@@ -4871,7 +4871,7 @@ class CanvasRenderingContext2DFontReentrancyTest
+     CanvasRenderingContext2DTest::SetUp();
+     CreateContext();
+     // Register a remote 'TestFont' face that only loads when shaping 'a'.
+-    AddRemoteFontFace();
++    AddRemoteFontFace("url('https://example.test/font1.woff2')");
+     Context2D()->setFont("10px TestFont, sans-serif");
+     UpdateAllLifecyclePhasesForTest();
+   }
+@@ -4883,12 +4883,12 @@ class CanvasRenderingContext2DFontReentrancyTest
+ 
+   // Adds a remote 'TestFont' face restricted to 'a' (U+0061) so `PrimaryFont()`
+   // resolves to the fallback font and loading starts during text shaping.
+-  void AddRemoteFontFace() {
++  void AddRemoteFontFace(const String& source_css) {
+     ScriptState* script_state = GetScriptState();
+     ScriptState::Scope scope(script_state);
+     auto* source =
+         MakeGarbageCollected<V8UnionArrayBufferOrArrayBufferViewOrString>(
+-            String("url('https://example.test/font1.woff2')"));
++            source_css);
+     auto* descriptors = FontFaceDescriptors::Create();
+     descriptors->setUnicodeRange("U+0061");
+     FontFace* face = FontFace::Create(
+@@ -4985,5 +4985,38 @@ TEST_P(CanvasRenderingContext2DFontReentrancyTest,
+   EXPECT_TRUE(manager->CanvasAnnotation().empty());
+ }
+ 
++TEST_P(CanvasRenderingContext2DFontReentrancyTest,
++       SecondFontFaceAddedDuringMeasurementDoesNotTriggerSecondLoad) {
++  // Add a second face mid-shaping to verify `DrawTextInternal()` shapes only
++  // once and does not shape again inside `Draw()`.
++  SetOnFontLoad(base::BindLambdaForTesting([this] {
++    if (FontLoadCount() == 1u) {
++      AddRemoteFontFace("url('https://example.test/font2.woff2')");
++    }
++  }));
++
++  Context2D()->fillText("aaaa", 0, 20, /*max_width=*/4);
++
++  EXPECT_EQ(FontLoadCount(), 1u);
++
++  // Verify the second face is live and loads on a subsequent `fillText()`.
++  Context2D()->fillText("aaaa", 0, 20, /*max_width=*/4);
++  EXPECT_EQ(FontLoadCount(), 2u);
++}
++
++TEST_P(CanvasRenderingContext2DTest, FillTextWithBidiOverride) {
++  CreateContext();
++  CanvasElement().setAttribute(
++      html_names::kStyleAttr,
++      AtomicString("unicode-bidi: bidi-override; direction: rtl"));
++  UpdateAllLifecyclePhasesForTest();
++
++  // Use x = 100 so RTL right-aligned text stays inside the canvas clip bounds.
++  Context2D()->fillText("abc", 100, 20);
++
++  EXPECT_THAT(Context2D()->FlushCanvas(FlushReason::kOther),
++              Optional(RecordedOpsAre(PaintOpIs<DrawTextBlobOp>())));
++}
++
+ }  // namespace
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/fonts/plain_text_painter.cc b/third_party/blink/renderer/platform/fonts/plain_text_painter.cc
+index 0ca5e4797b5363c30ecaf9a0da7637fee8eb12e8..8ee3af4e4afcaf7f635d928fe2cc86482b63802c 100644
+--- a/third_party/blink/renderer/platform/fonts/plain_text_painter.cc
++++ b/third_party/blink/renderer/platform/fonts/plain_text_painter.cc
+@@ -70,9 +70,6 @@ PlainTextPainter& PlainTextPainter::Shared() {
+ 
+ const PlainTextNode& PlainTextPainter::SegmentAndShape(const TextRun& run,
+                                                        const Font& font) {
+-  // This function doesn't support DirectionOverride because there are no such
+-  // callers.
+-  DCHECK(!run.DirectionalOverride());
+   return CreateNode(run, font);
+ }
+ 
+@@ -198,16 +195,15 @@ float PlainTextPainter::ComputeInlineSize(const TextRun& run,
+   return CreateNode(run, font).AccumulateInlineSize(glyph_bounds);
+ }
+ 
+-float PlainTextPainter::ComputeSubInlineSize(const TextRun& run,
++float PlainTextPainter::ComputeSubInlineSize(const PlainTextNode& node,
+                                              wtf_size_t from_index,
+                                              wtf_size_t to_index,
+                                              const Font& font,
+                                              gfx::RectF* glyph_bounds) {
+-  if (run.length() == 0) {
++  if (node.TextContent().empty()) {
+     return 0;
+   }
+ 
+-  const PlainTextNode& node = CreateNode(run, font);
+   float x_pos = 0;
+   for (const auto& item : node.ItemList()) {
+     wtf_size_t start_offset = item.StartOffset();
+diff --git a/third_party/blink/renderer/platform/fonts/plain_text_painter.h b/third_party/blink/renderer/platform/fonts/plain_text_painter.h
+index 8e76a5c394fbbdfd9cdeb423ab14f071e5a992f4..ee93c911b55574a408f7fb90cd20f9b4590ace3c 100644
+--- a/third_party/blink/renderer/platform/fonts/plain_text_painter.h
++++ b/third_party/blink/renderer/platform/fonts/plain_text_painter.h
+@@ -84,7 +84,8 @@ class PLATFORM_EXPORT PlainTextPainter
+                            Font::DrawType = Font::DrawType::kGlyphsOnly);
+ 
+   // Draws the logical range [from_index, to_index) of an already-shaped node
+-  // at location, coalescing contiguous same-direction items
++  // at location, coalescing contiguous same-direction items. Must not shape or
++  // trigger font loads.
+   void DrawNode(const PlainTextNode& node,
+                 wtf_size_t from_index,
+                 wtf_size_t to_index,
+@@ -101,7 +102,8 @@ class PLATFORM_EXPORT PlainTextPainter
+   float ComputeInlineSize(const TextRun& run,
+                           const Font& font,
+                           gfx::RectF* glyph_bounds = nullptr);
+-  float ComputeSubInlineSize(const TextRun&,
++  // `font` must be the same `Font` that was used to shape `node`.
++  float ComputeSubInlineSize(const PlainTextNode& node,
+                              wtf_size_t from_index,
+                              wtf_size_t to_index,
+                              const Font& font,
+diff --git a/third_party/blink/renderer/platform/fonts/plain_text_painter_test.cc b/third_party/blink/renderer/platform/fonts/plain_text_painter_test.cc
+index 06569f24b44272e4efe645148678c18cd1662889..29d9e6d82ea2135d12b5cde80b43aef8d50211d9 100644
+--- a/third_party/blink/renderer/platform/fonts/plain_text_painter_test.cc
++++ b/third_party/blink/renderer/platform/fonts/plain_text_painter_test.cc
+@@ -66,15 +66,16 @@ TEST_F(PlainTextPainterTest, ComputeSubInlineSizeMultipleItems) {
+       MakeGarbageCollected<PlainTextPainter>(PlainTextPainter::kCanvas);
+   Font* font = test::CreateAhemFont(kFontSize);
+   const TextRun run("AB CD EF");
+-  ASSERT_GT(painter->SegmentAndShape(run, *font).ItemList().size(), 1u);
++  const PlainTextNode& node = painter->SegmentAndShape(run, *font);
++  ASSERT_GT(node.ItemList().size(), 1u);
+ 
+   // All Ahem glyphs advance by kFontSize.
+   EXPECT_FLOAT_EQ(4 * kFontSize,
+-                  painter->ComputeSubInlineSize(run, 1, 5, *font));
++                  painter->ComputeSubInlineSize(node, 1, 5, *font));
+   EXPECT_FLOAT_EQ(6 * kFontSize,
+-                  painter->ComputeSubInlineSize(run, 1, 7, *font));
++                  painter->ComputeSubInlineSize(node, 1, 7, *font));
+   EXPECT_FLOAT_EQ(7 * kFontSize,
+-                  painter->ComputeSubInlineSize(run, 0, 7, *font));
++                  painter->ComputeSubInlineSize(node, 0, 7, *font));
+ }
+ 
+ TEST_F(PlainTextPainterTest, DrawWithBidiReorderSubRunMultipleItems) {
+@@ -86,7 +87,8 @@ TEST_F(PlainTextPainterTest, DrawWithBidiReorderSubRunMultipleItems) {
+       MakeGarbageCollected<PlainTextPainter>(PlainTextPainter::kCanvas);
+   Font* font = test::CreateAhemFont(kFontSize);
+   const TextRun run("AB CD EF");
+-  ASSERT_GT(painter->SegmentAndShape(run, *font).ItemList().size(), 1u);
++  const PlainTextNode& node = painter->SegmentAndShape(run, *font);
++  ASSERT_GT(node.ItemList().size(), 1u);
+ 
+   // Contiguous same-direction items overlapping [kFrom, kTo) are coalesced
+   // into a single text blob starting at location
+@@ -110,13 +112,14 @@ TEST_F(PlainTextPainterTest, DrawWithBidiReorderSubRunMultipleItems) {
+   ASSERT_EQ(1u, actual_lefts.size());
+   EXPECT_NEAR(location.x(), actual_lefts[0], 0.01f);
+   const float expected_width =
+-      painter->ComputeSubInlineSize(run, kFrom, kTo, *font);
++      painter->ComputeSubInlineSize(node, kFrom, kTo, *font);
+   EXPECT_NEAR(expected_width, actual_widths[0], 0.01f);
+ 
+   // Mixed-BiDi text splits only at direction boundaries, coalescing multi-word
+   // runs within each direction
+   const String bidi_text(u"AB \u05D0\u05D1 \u05D2\u05D3 EF");
+   const TextRun bidi_run(bidi_text, TextDirection::kLtr);
++  const PlainTextNode& bidi_node = painter->SegmentAndShape(bidi_run, *font);
+   cc::PaintRecorder bidi_recorder;
+   EXPECT_TRUE(painter->DrawWithBidiReorder(
+       bidi_run, 1, 10, *font, Font::kUseFallbackIfFontNotReady,
+@@ -133,9 +136,9 @@ TEST_F(PlainTextPainterTest, DrawWithBidiReorderSubRunMultipleItems) {
+   }
+ 
+   const float ltr_prefix_width =
+-      painter->ComputeSubInlineSize(bidi_run, 1, 3, *font);
++      painter->ComputeSubInlineSize(bidi_node, 1, 3, *font);
+   const float rtl_run_width =
+-      painter->ComputeSubInlineSize(bidi_run, 3, 8, *font);
++      painter->ComputeSubInlineSize(bidi_node, 3, 8, *font);
+   ASSERT_EQ(3u, bidi_xs.size());
+   EXPECT_NEAR(location.x(), bidi_xs[0], 0.01f);
+   EXPECT_NEAR(location.x() + ltr_prefix_width, bidi_xs[1], 0.01f);
+@@ -185,7 +188,7 @@ TEST_F(PlainTextPainterTest, DrawNodeSubRangesMatchFullDrawPixels) {
+       painter->DrawNode(node, range.from, range.to, *font, sub_canvas, curr,
+                         flags, draw_type);
+       curr.Offset(
+-          painter->ComputeSubInlineSize(run, range.from, range.to, *font), 0);
++          painter->ComputeSubInlineSize(node, range.from, range.to, *font), 0);
+     }
+ 
+     // Report only the first differing pixel instead of one failure per pixel
+@@ -216,4 +219,31 @@ TEST_F(PlainTextPainterTest, DrawNodeSubRangesMatchFullDrawPixels) {
+                    Font::DrawType::kGlyphsAndClusters);
+ }
+ 
++TEST_F(PlainTextPainterTest, SegmentAndShapeDirectionalOverride) {
++  auto* painter =
++      MakeGarbageCollected<PlainTextPainter>(PlainTextPainter::kCanvas);
++  Font* font = test::CreateAhemFont(10);
++
++  const TextRun rtl_override("ABC", TextDirection::kRtl,
++                             /*directional_override=*/true);
++  const PlainTextNode& rtl_node = painter->SegmentAndShape(rtl_override, *font);
++  EXPECT_EQ(rtl_node.TextContent(), "ABC");
++  EXPECT_TRUE(rtl_node.ContainsRtlItems());
++  ASSERT_FALSE(rtl_node.ItemList().empty());
++  for (const PlainTextItem& item : rtl_node.ItemList()) {
++    EXPECT_EQ(item.Direction(), TextDirection::kRtl);
++  }
++
++  const String hebrew(u"\u05D0\u05D1\u05D2");
++  const TextRun ltr_override(hebrew, TextDirection::kLtr,
++                             /*directional_override=*/true);
++  const PlainTextNode& ltr_node = painter->SegmentAndShape(ltr_override, *font);
++  EXPECT_EQ(ltr_node.TextContent(), hebrew);
++  EXPECT_FALSE(ltr_node.ContainsRtlItems());
++  ASSERT_FALSE(ltr_node.ItemList().empty());
++  for (const PlainTextItem& item : ltr_node.ItemList()) {
++    EXPECT_EQ(item.Direction(), TextDirection::kLtr);
++  }
++}
++
+ }  // namespace blink

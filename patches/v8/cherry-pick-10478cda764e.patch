@@ -1,0 +1,403 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Dominik=20Inf=C3=BChr?= <dinfuehr@chromium.org>
+Date: Tue, 15 Dec 2026 11:56:31 +0100
+Subject: [heap] Synchronize concurrent JSObject size reads with slack tracking
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+HeapVisitor::VisitJSObjectSubclass previously read a map's instance_size
+relaxed without confirming that the object still had that map. This
+allowed the same interleaving with in-object slack tracking as
+crbug.com/585624829:
+1. ConcurrentMarking::Run reads object X's map M_old.
+2. The main thread migrates X in-place to a detached map M_new outside
+   the initial map's transition tree (preserving the unshrunk size).
+3. Another constructor call finishes slack tracking and shrinks M_old's
+   instance_size in-place.
+4. VisitJSObjectSubclass returns the shrunk instance_size from M_old,
+   under-counting page live_bytes relative to the synchronized sweeper
+   and hitting DCHECK_GE(old_counter, new_counter) in
+   PagedSpace::RefineAllocatedBytesAfterSweeping.
+
+Share the acquire-load and map-confirmation fast path in
+JSObject::TryReadSizeFromMapConcurrently() between
+LiveObjectRange::iterator::ReadMapAndSize() and
+HeapVisitor::VisitJSObjectSubclass() (for visitors with
+EnableConcurrentVisitation()), outlining the rare mismatch retry loop
+into ReloadJSObjectMapAndSizeConcurrent(). Move VisitMapPointerIfNeeded
+after confirmation so map visitation, UsedInstanceSize(), and
+IterateBody() all operate on the same map.
+
+The change is neutral on Pinpoint.
+
+Fixed: 595852936
+Change-Id: I05cb043642ea42719a7121041c397580b9159562
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8959957
+Reviewed-by: Michael Lippautz <mlippautz@chromium.org>
+Commit-Queue: Dominik Inführ <dinfuehr@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#113615}
+
+Electron adaptation notes (46-x-y): This branch predates https://chromium-review.googlesource.com/c/v8/v8/+/8893342 ([heap] Clean up HeapVisitor dispatch, DataOnly IDs, and Map forwarding), so HeapVisitor::VisitMapPointerIfNeeded() still takes only the host object here and FatalVisitorFallthrough() does not exist. In VisitJSObjectSubclass() the map-pointer visit is moved after the size confirmation exactly as upstream, but keeps this branch's VisitMapPointerIfNeeded<VisitorId::kVisitJSObject>(object) form; the FatalVisitorFallthrough declaration/definition that appeared as context in heap-visitor.h/.cc was not added. Everything else (TryReadSizeFromMapConcurrently, ReloadJSObjectMapAndSizeConcurrent, the visitor_id template parameter and its callers, live-object-range-inl.h, map-updater.cc) applies as upstream.
+
+diff --git a/src/heap/heap-visitor-inl.h b/src/heap/heap-visitor-inl.h
+index 8c24113e0f3b5f3addee8c4a6e2812df11ad5fca..bbe77b5c25b00ad03af887799eb6cf07c289c897 100644
+--- a/src/heap/heap-visitor-inl.h
++++ b/src/heap/heap-visitor-inl.h
+@@ -9,6 +9,7 @@
+ // Include the non-inl header before the rest of the headers.
+ 
+ #include <optional>
++#include <tuple>
+ 
+ #include "src/base/logging.h"
+ #include "src/execution/local-isolate.h"
+@@ -19,7 +20,7 @@
+ #include "src/objects/data-handler-inl.h"
+ #include "src/objects/free-space-inl.h"
+ #include "src/objects/js-array-buffer-inl.h"
+-#include "src/objects/js-objects.h"
++#include "src/objects/js-objects-inl.h"
+ #include "src/objects/js-weak-refs-inl.h"
+ #include "src/objects/literal-objects-inl.h"
+ #include "src/objects/map.h"
+@@ -253,7 +254,8 @@ TRUSTED_VISITOR_ID_LIST(VISIT)
+       Tagged<Map> map, Tagged<TypeName> object,                               \
+       MaybeObjectSize maybe_object_size) {                                    \
+     return static_cast<ConcreteVisitor*>(this)                                \
+-        ->template VisitJSObjectSubclass<TypeName, TypeName::BodyDescriptor>( \
++        ->template VisitJSObjectSubclass<VisitorId::kVisit##TypeName,         \
++                                         TypeName, TypeName::BodyDescriptor>( \
+             map, object, maybe_object_size);                                  \
+   }
+ 
+@@ -299,7 +301,8 @@ size_t HeapVisitor<ConcreteVisitor>::VisitJSObjectFast(
+     Tagged<Map> map, Tagged<JSObject> object,
+     MaybeObjectSize maybe_object_size) {
+   return static_cast<ConcreteVisitor*>(this)
+-      ->template VisitJSObjectSubclass<JSObject, JSObject::FastBodyDescriptor>(
++      ->template VisitJSObjectSubclass<VisitorId::kVisitJSObjectFast, JSObject,
++                                       JSObject::FastBodyDescriptor>(
+           map, object, maybe_object_size);
+ }
+ 
+@@ -309,8 +312,9 @@ size_t HeapVisitor<ConcreteVisitor>::VisitJSApiObject(
+     MaybeObjectSize maybe_object_size) {
+   return static_cast<ConcreteVisitor*>(this)
+       ->template VisitJSObjectSubclass<
+-          JSObject, JSAPIObjectWithEmbedderSlots::BodyDescriptor>(
+-          map, object, maybe_object_size);
++          VisitorId::kVisitJSApiObject, JSObject,
++          JSAPIObjectWithEmbedderSlots::BodyDescriptor>(map, object,
++                                                        maybe_object_size);
+ }
+ 
+ template <typename ConcreteVisitor>
+@@ -344,7 +348,7 @@ size_t HeapVisitor<ConcreteVisitor>::VisitStruct(
+ }
+ 
+ template <typename ConcreteVisitor>
+-template <typename T, typename TBodyDescriptor>
++template <VisitorId visitor_id, typename T, typename TBodyDescriptor>
+ size_t HeapVisitor<ConcreteVisitor>::VisitJSObjectSubclass(
+     Tagged<Map> map, Tagged<T> object, MaybeObjectSize maybe_object_size) {
+   // JSObject types are subject to slack tracking. At the end of slack tracking
+@@ -354,12 +358,24 @@ size_t HeapVisitor<ConcreteVisitor>::VisitJSObjectSubclass(
+   // Map.
+ 
+   ConcreteVisitor* visitor = static_cast<ConcreteVisitor*>(this);
+-  visitor->template VisitMapPointerIfNeeded<VisitorId::kVisitJSObject>(object);
+ 
+-  const size_t size =
+-      ConcreteVisitor::UsePrecomputedObjectSize()
+-          ? maybe_object_size.AssumeSize()
+-          : static_cast<uint32_t>(TBodyDescriptor::SizeOf(map, object));
++  size_t size;
++  if constexpr (ConcreteVisitor::UsePrecomputedObjectSize()) {
++    size = maybe_object_size.AssumeSize();
++  } else if constexpr (ConcreteVisitor::EnableConcurrentVisitation()) {
++    if (std::optional<int> raw_size =
++            JSObject::TryReadSizeFromMapConcurrently(object, map)) [[likely]] {
++      DCHECK_NE(*raw_size, kVariableSizeSentinel);
++      size = static_cast<uint32_t>(*raw_size);
++    } else {
++      std::tie(map, size) =
++          ReloadJSObjectMapAndSizeConcurrent(object, visitor_id);
++    }
++  } else {
++    size = static_cast<uint32_t>(TBodyDescriptor::SizeOf(map, object));
++  }
++
++  visitor->template VisitMapPointerIfNeeded<VisitorId::kVisitJSObject>(object);
+ 
+   int visitation_size = static_cast<int>(size);
+ 
+diff --git a/src/heap/heap-visitor.cc b/src/heap/heap-visitor.cc
+index c0e3524c660fae630cc0416787360c1f7bd9b7f2..f66c8d0178fcacb6e6eea196b232fd885652ba62 100644
+--- a/src/heap/heap-visitor.cc
++++ b/src/heap/heap-visitor.cc
+@@ -15,6 +15,19 @@
+ namespace v8 {
+ namespace internal {
+ 
++std::pair<Tagged<Map>, size_t> ReloadJSObjectMapAndSizeConcurrent(
++    Tagged<HeapObject> object, VisitorId visitor_id) {
++  while (true) {
++    Tagged<Map> map = object->map(kAcquireLoad);
++    DCHECK_EQ(map->visitor_id(), visitor_id);
++    if (std::optional<int> raw_size =
++            JSObject::TryReadSizeFromMapConcurrently(object, map)) [[likely]] {
++      DCHECK_NE(*raw_size, kVariableSizeSentinel);
++      return {map, static_cast<uint32_t>(*raw_size)};
++    }
++  }
++}
++
+ template <class T>
+ struct WeakListVisitor;
+ 
+diff --git a/src/heap/heap-visitor.h b/src/heap/heap-visitor.h
+index 935e5cfc4b90747a3a35b9307b5b25e2bf3626a1..0e55c117392c1afd1f2391e4f8d095fc88a2546f 100644
+--- a/src/heap/heap-visitor.h
++++ b/src/heap/heap-visitor.h
+@@ -5,6 +5,8 @@
+ #ifndef V8_HEAP_HEAP_VISITOR_H_
+ #define V8_HEAP_HEAP_VISITOR_H_
+ 
++#include <utility>
++
+ #include "src/base/logging.h"
+ #include "src/execution/local-isolate.h"
+ #include "src/objects/bytecode-array.h"
+@@ -302,7 +304,8 @@ class HeapVisitor : public ObjectVisitorWithCageBases {
+   V8_INLINE size_t VisitFreeSpace(Tagged<Map> map, Tagged<FreeSpace> object,
+                                   MaybeObjectSize maybe_object_size);
+ 
+-  template <typename T, typename TBodyDescriptor = typename T::BodyDescriptor>
++  template <VisitorId visitor_id, typename T,
++            typename TBodyDescriptor = typename T::BodyDescriptor>
+   V8_INLINE size_t VisitJSObjectSubclass(Tagged<Map> map, Tagged<T> object,
+                                          MaybeObjectSize maybe_object_size);
+ 
+@@ -419,6 +422,12 @@ class NewSpaceVisitor : public ConcurrentHeapVisitor<ConcreteVisitor> {
+   friend class HeapVisitor<ConcreteVisitor>;
+ };
+ 
++// Out-of-line slow path for HeapVisitor::VisitJSObjectSubclass when a
++// concurrently visited JSObject's map changes before its size is confirmed.
++V8_EXPORT_PRIVATE V8_NOINLINE V8_PRESERVE_MOST std::pair<Tagged<Map>, size_t>
++ReloadJSObjectMapAndSizeConcurrent(Tagged<HeapObject> object,
++                                   VisitorId visitor_id);
++
+ class WeakObjectRetainer;
+ 
+ // A weak list is single linked list where each element has a weak pointer to
+diff --git a/src/heap/live-object-range-inl.h b/src/heap/live-object-range-inl.h
+index cacc28fc6c7b975d933f5d183da83ac7798955c0..1e3128906b7e6230bd3a108d5f32dd8ee39615b0 100644
+--- a/src/heap/live-object-range-inl.h
++++ b/src/heap/live-object-range-inl.h
+@@ -8,11 +8,13 @@
+ #include "src/heap/live-object-range.h"
+ // Include the non-inl header before the rest of the headers.
+ 
++#include <optional>
++
+ #include "src/heap/heap-inl.h"
+ #include "src/heap/normal-page-inl.h"
+ #include "src/objects/instance-type-inl.h"
++#include "src/objects/js-objects-inl.h"
+ #include "src/objects/map-inl.h"
+-#include "src/sandbox/check.h"
+ 
+ namespace v8::internal {
+ 
+@@ -127,20 +129,15 @@ LiveObjectRange<kConcurrencyMode>::iterator::ReadMapAndSize(
+       if (!IsJSObjectMap(map)) {
+         return {map, object->SafeSizeFromMap(map)};
+       }
+-      const int raw_size = map->instance_size(kAcquireLoad);
+-      SBXCHECK_NE(raw_size, kVariableSizeSentinel);
+-      // Between loading `map` above and reading its `instance_size` here,
+-      // `object` may have migrated to a different map that keeps the full size
+-      // while in-object slack tracking shrank `map` in-place. Because slack
+-      // tracking updates `instance_size` with a release store and `raw_size`
+-      // was read with an acquire load, a relaxed reload of `object->map` here
+-      // is guaranteed to observe any migration that happened before `map`
+-      // shrank.
+-      Tagged<Map> confirmed_map = object->map(kAcquireLoad);
+-      if (V8_LIKELY(confirmed_map == map)) {
+-        return {map, SafeHeapObjectSize(static_cast<uint32_t>(raw_size))};
++      if (std::optional<int> raw_size =
++              JSObject::TryReadSizeFromMapConcurrently(object, map))
++          [[likely]] {
++        // Size must be non-zero to guarantee forward progress and avoid an
++        // infinite loop in `AdvanceToNextMarkedObject()`.
++        CHECK_NE(*raw_size, kVariableSizeSentinel);
++        return {map, SafeHeapObjectSize(static_cast<uint32_t>(*raw_size))};
+       }
+-      map = confirmed_map;
++      map = object->map(kAcquireLoad);
+     }
+   }
+ }
+diff --git a/src/objects/js-objects-inl.h b/src/objects/js-objects-inl.h
+index 1e4db715cf87477e6507ed17d9d942d5711b02b7..545b08bb436e73a91a8b1e8326567d0e61228d1d 100644
+--- a/src/objects/js-objects-inl.h
++++ b/src/objects/js-objects-inl.h
+@@ -32,6 +32,7 @@
+ #include "src/objects/js-interceptor-map-inl.h"
+ #include "src/objects/keys.h"
+ #include "src/objects/lookup-inl.h"
++#include "src/objects/map-inl.h"
+ #include "src/objects/primitive-heap-object.h"
+ #include "src/objects/property-array-inl.h"
+ #include "src/objects/prototype-inl.h"
+@@ -313,6 +314,23 @@ int JSObject::GetHeaderSize(Tagged<Map> map) {
+                                          : GetHeaderSize(instance_type);
+ }
+ 
++// static
++std::optional<int> JSObject::TryReadSizeFromMapConcurrently(
++    Tagged<HeapObject> object, Tagged<Map> map) {
++  DCHECK(IsJSObjectMap(map));
++  const int raw_size = map->instance_size(kAcquireLoad);
++  // Between loading `map` and reading its `instance_size` here, `object` may
++  // have migrated to a different map that keeps the full size while in-object
++  // slack tracking shrank `map` in-place. Because slack tracking updates
++  // `instance_size` with a release store and `raw_size` was read with an
++  // acquire load, a relaxed reload of `object->map()` here is guaranteed to
++  // observe any migration that happened before `map` shrank.
++  if (object->map() == map) [[likely]] {
++    return raw_size;
++  }
++  return std::nullopt;
++}
++
+ // static
+ int JSObject::GetEmbedderFieldsStartOffset(Tagged<Map> map) {
+   // Embedder fields are located after the object header.
+diff --git a/src/objects/js-objects.h b/src/objects/js-objects.h
+index 516b40a77d66de215d92a27ddc6fc045cec22b38..37bd6ed621466a61736d9dc0879a371bbc4094ec 100644
+--- a/src/objects/js-objects.h
++++ b/src/objects/js-objects.h
+@@ -735,6 +735,13 @@ V8_OBJECT class JSObject : public JSReceiver {
+   static V8_EXPORT_PRIVATE int GetHeaderSize(InstanceType instance_type);
+   static inline int GetHeaderSize(Tagged<Map> map);
+ 
++  // Reads a JSObject's instance size from `map` concurrently with in-object
++  // slack tracking (see `MapUpdater::CompleteInobjectSlackTracking`). Returns
++  // the size in bytes if `object->map()` still equals `map`, or std::nullopt if
++  // the object's map changed and the caller must reload it.
++  static V8_INLINE std::optional<int> TryReadSizeFromMapConcurrently(
++      Tagged<HeapObject> object, Tagged<Map> map);
++
+   static inline bool MayHaveEmbedderFields(Tagged<Map> map);
+   inline bool MayHaveEmbedderFields() const;
+ 
+diff --git a/src/objects/map-updater.cc b/src/objects/map-updater.cc
+index aaf3fbb826d535218633994b652687f09c424aa9..9d0cd406893272224050a7b8963024db8a683b6c 100644
+--- a/src/objects/map-updater.cc
++++ b/src/objects/map-updater.cc
+@@ -477,10 +477,10 @@ void MapUpdater::CompleteInobjectSlackTracking(Isolate* isolate,
+       int old_visitor_id = Map::GetVisitorId(map);
+       int new_unused = map->UnusedPropertyFields() - slack;
+ #endif
+-      // Synchronize with the concurrent sweeper (see
+-      // `LiveObjectRange::iterator::ReadMapAndSize`): if the sweeper observes
+-      // this shrunk `instance_size` via an acquire load, a subsequent reload of
+-      // an object's map is guaranteed to see any map migration that happened
++      // Synchronize with concurrent readers (see
++      // `JSObject::TryReadSizeFromMapConcurrently`): if a reader observes this
++      // shrunk `instance_size` via an acquire load, a subsequent reload of an
++      // object's map is guaranteed to see any map migration that happened
+       // before slack tracking completed.
+       DCHECK(IsJSObjectMap(map));
+       map->set_instance_size(map->InstanceSizeFromSlack(slack), kReleaseStore);
+diff --git a/test/unittests/heap/mark-compact-unittest.cc b/test/unittests/heap/mark-compact-unittest.cc
+index 924106661ef6114675871fc99b71018064b32442..be636287cffc5da8584bf7e1f10b3cf1c8bf6829 100644
+--- a/test/unittests/heap/mark-compact-unittest.cc
++++ b/test/unittests/heap/mark-compact-unittest.cc
+@@ -13,6 +13,7 @@
+ #include "src/handles/handles-inl.h"
+ #include "src/heap/concurrent-marking.h"
+ #include "src/heap/factory.h"
++#include "src/heap/heap-visitor-inl.h"
+ #include "src/heap/incremental-marking.h"
+ #include "src/heap/live-object-range-inl.h"
+ #include "src/heap/memory-chunk-inl.h"
+@@ -704,5 +705,75 @@ TEST_F(MarkCompactTest,
+   heap->RemoveNearHeapLimitCallback(reset_oom, 0u);
+ }
+ 
++TEST_F(MarkCompactTest, ConcurrentVisitJSObjectReloadsMapAfterSlackShrink) {
++  class TestConcurrentVisitor final
++      : public ConcurrentHeapVisitor<TestConcurrentVisitor> {
++   public:
++    explicit TestConcurrentVisitor(Isolate* isolate)
++        : ConcurrentHeapVisitor(isolate) {}
++
++    static constexpr bool EnableConcurrentVisitation() { return true; }
++
++    using HeapVisitor<TestConcurrentVisitor>::VisitJSObjectFast;
++
++    void VisitMapPointerWithMap(Tagged<HeapObject>, Tagged<Map> map) {
++      visited_map_ = map;
++    }
++    void VisitPointers(Tagged<HeapObject>, ObjectSlot, ObjectSlot) override {}
++    void VisitPointers(Tagged<HeapObject>, MaybeObjectSlot,
++                       MaybeObjectSlot) override {}
++    void VisitInstructionStreamPointer(Tagged<Code>,
++                                       InstructionStreamSlot) override {}
++
++    Tagged<Map> visited_map() const { return visited_map_; }
++
++   private:
++    Tagged<Map> visited_map_;
++  };
++
++  Isolate* isolate = i_isolate();
++  v8::HandleScope scope(v8_isolate());
++
++  DirectHandle<JSObject> object = Cast<JSObject>(RunJS(R"(
++    class C extends Array {
++      constructor(init) {
++        super();
++        if (init) {
++          this.p0 = 0; this.p1 = 1; this.p2 = 2; this.p3 = 3;
++          this.p4 = 4; this.p5 = 5; this.p6 = 6; this.p7 = 7;
++        }
++      }
++    }
++    globalThis.C = C;
++    globalThis.x = new C(false);
++    globalThis.x.push({});
++    Object.preventExtensions(globalThis.x);
++    globalThis.x;
++  )"));
++  DirectHandle<Map> old_map(object->map(), isolate);
++  ASSERT_TRUE(old_map->IsInobjectSlackTrackingInProgress());
++  const int original_size = old_map->instance_size();
++
++  // Migrate `object` to a detached map keeping the unshrunk instance size, then
++  // finish slack tracking so `old_map` shrinks in-place.
++  RunJS("globalThis.x.length = 2;");
++  DirectHandle<Map> detached_map(object->map(), isolate);
++  ASSERT_NE(*detached_map, *old_map);
++  ASSERT_EQ(detached_map->instance_size(), original_size);
++
++  RunJS("for (let i = 0; i < 10; i++) new C(false);");
++  ASSERT_FALSE(old_map->IsInobjectSlackTrackingInProgress());
++  ASSERT_LT(old_map->instance_size(), original_size);
++  ASSERT_EQ(object->map()->instance_size(), original_size);
++
++  DisallowGarbageCollection no_gc;
++  ASSERT_EQ(old_map->visitor_id(), VisitorId::kVisitJSObjectFast);
++  TestConcurrentVisitor visitor(isolate);
++  const size_t visited_size =
++      visitor.VisitJSObjectFast(*old_map, *object, MaybeObjectSize());
++  EXPECT_EQ(visited_size, static_cast<size_t>(original_size));
++  EXPECT_EQ(visitor.visited_map(), *detached_map);
++}
++
+ }  // namespace internal
+ }  // namespace v8

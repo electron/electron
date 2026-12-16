@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Khushal Sagar <khushalsagar@chromium.org>
+Date: Tue, 8 Dec 2026 16:42:38 -0800
+Subject: [M160] Skip ChildrenChanged() for nodes moved out during insertion
+
+Original change's description:
+> Skip ChildrenChanged() for nodes moved out during insertion
+>
+> ContainerNode::DidInsertNodeVector() notifies the container about each
+> inserted node in turn. Notifying about an earlier node can run script
+> (e.g. when the container is a connected, empty <script> and the first
+> inserted node is text), and that script can move a later node
+> somewhere else before its notification is sent.
+>
+> The stale notification then runs against a node that is no longer a
+> child of the container. Among other things it clears the node's
+> flat-tree data when its new parent is a shadow host, so the node stays
+> in its slot's assigned nodes but no longer has an assigned slot. Code
+> that relies on these staying consistent can then misbehave.
+>
+> Skip the notification for nodes whose parent is no longer this
+> container. When a node is moved, its new parent already gets its own
+> insertion notification.
+>
+> The new WPT checks that the moved node keeps its assigned slot. It
+> fails without this change (and hits the "Assigned slot mismatch"
+> DCHECK in Node::AssignedSlot()), and passes with it and in Firefox.
+>
+> Fixed: 590760710
+> Change-Id: Iab4b29c152d0fc04c1ea22bc400a0d4ffba584b2
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8884138
+> Reviewed-by: Mason Freed <masonf@chromium.org>
+> Commit-Queue: Mason Freed <masonf@chromium.org>
+> Auto-Submit: Khushal Sagar <khushalsagar@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1762171}
+
+(cherry picked from commit 916ad1e6abad43d32784afcbce5cc8c7bc578063)
+
+Bug: 593322973,590760710
+Change-Id: Iab4b29c152d0fc04c1ea22bc400a0d4ffba584b2
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8936135
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Reviewed-by: Khushal Sagar <khushalsagar@chromium.org>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8195@{#984}
+Cr-Branched-From: 94a14563e62852609a2d09e2b000dd859ae39996-refs/heads/main@{#1758256}
+
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index 237390152e1a5f63be7aa64bdf6250726e619812..bc94de2edc559ffe87bcd1c86ab70d0e874eb693 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -474,6 +474,13 @@ void ContainerNode::DidInsertNodeVector(
+   Node* unchanged_previous =
+       targets.size() > 0 ? targets[0]->previousSibling() : nullptr;
+   for (const auto& target_node : targets) {
++    // ChildrenChanged() for an earlier target can run script (e.g. when `this`
++    // is a <script> element) that moves a later target elsewhere. Notifying
++    // `this` about a node that is no longer its child would clobber state that
++    // the node's new parent has set up.
++    if (target_node->parentNode() != this) {
++      continue;
++    }
+     ChildrenChanged(ChildrenChange::ForInsertion(
+         *target_node, unchanged_previous, next, ChildrenChangeSource::kAPI));
+     SoftNavigationHeuristics::InsertedNode(target_node,
+diff --git a/third_party/blink/web_tests/external/wpt/shadow-dom/slot-assignment-node-moved-by-script-during-insertion.html b/third_party/blink/web_tests/external/wpt/shadow-dom/slot-assignment-node-moved-by-script-during-insertion.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..bb2d7ff3d3930897ebce97c73da694ac3077425a
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/shadow-dom/slot-assignment-node-moved-by-script-during-insertion.html
+@@ -0,0 +1,33 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>Shadow DOM: slot assignment of a node moved into a shadow host by a script that runs while the node is being inserted</title>
++<link rel="help" href="https://dom.spec.whatwg.org/#find-a-slot">
++<link rel="help" href="https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<div id="host"></div>
++<script>
++test(() => {
++  const host = document.getElementById('host');
++  const slot = document.createElement('slot');
++  host.attachShadow({mode: 'open'}).appendChild(slot);
++
++  const target = document.createElement('span');
++  window.moveTargetToHost = () => {
++    host.appendChild(target);
++    assert_array_equals(slot.assignedNodes(), [target],
++                        'target is assigned once it is moved into the host');
++  };
++
++  // An empty connected script runs when its first child is inserted. It
++  // moves `target` out of the script element before `append()` returns.
++  const script = document.createElement('script');
++  document.body.appendChild(script);
++  script.append('moveTargetToHost();', target);
++
++  assert_equals(target.parentNode, host);
++  assert_array_equals(slot.assignedNodes(), [target]);
++  assert_equals(target.assignedSlot, slot);
++}, 'A node moved into a shadow host by a script that runs during insertion ' +
++   'keeps its assigned slot');
++</script>

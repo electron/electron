@@ -1,0 +1,1453 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mason Freed <masonf@chromium.org>
+Date: Tue, 8 Dec 2026 10:56:25 -0800
+Subject: Make lazy flat-tree reads pass-1-only; run pass 2 at lifecycle [3/3]
+
+Design doc: go/fixing-slot-assignment-recalc-2
+
+Lazy flat-tree reads (such as Node::AssignedSlot(),
+HTMLSlotElement::AssignedNodes(), and FlatTreeTraversal) previously
+called SlotAssignment::RecalcAssignment(), which ran both pass 1
+(computing slot membership and FlatTreeNodeData) and pass 2 (detaching
+unassigned and fallback layout trees, firing ParentSlotChanged() /
+RemovedFromFlatTree(), updating display-lock / IntersectionObserver /
+canvas subtree state). Running pass 2 during arbitrary reads caused
+layout tree detachment and container mutation under live iterators
+across IntersectionObserver, pre-paint, spellcheck, style/layout
+rebuild, and transform updates.
+
+Split lazy reads from lifecycle pass-2 side effects:
+SlotAssignment::RecalcAssignment() now runs pass 1 only
+(ComputeShadowRoots()) and records/merges pending side effects on the
+SlotAssignment, tracked by SlotAssignmentEngine across disconnect and
+document adoption. Pass 2 (ApplySideEffects()) runs only at the
+lifecycle boundary via SlotAssignmentEngine::RecalcSlotAssignments().
+DetachAssignedNodesLayoutTree() also detaches previously assigned nodes
+from pending pass-1 side effects if a slot is detached before pass 2
+runs.
+
+Fixed: 584716762, 584656609, 587614484, 580230610
+Bug: 589800511, 589957945, 589824264, 586227403, 586070966
+Bug: 591010999, 591240689, 591244124, 586172543, 584675203
+Bug: 584004187, 589800512, 590200886
+Change-Id: Ib5a00f63d134d52d9202bde41b78a80551a1d2aa
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8883746
+Reviewed-by: David Baron <dbaron@chromium.org>
+Commit-Queue: Mason Freed <masonf@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1766077}
+
+diff --git a/third_party/blink/renderer/core/animation/css/css_animations_test.cc b/third_party/blink/renderer/core/animation/css/css_animations_test.cc
+index 07976d1f617c85ae27a942a9b07c80b6ed1e3d5b..758b9cd825d8b78365b0ae2188a2bb61e1e307df 100644
+--- a/third_party/blink/renderer/core/animation/css/css_animations_test.cc
++++ b/third_party/blink/renderer/core/animation/css/css_animations_test.cc
+@@ -34,9 +34,12 @@
+ #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
+ #include "third_party/blink/renderer/core/css/style_recalc_context.h"
+ #include "third_party/blink/renderer/core/dom/dom_token_list.h"
++#include "third_party/blink/renderer/core/dom/node_traversal.h"
+ #include "third_party/blink/renderer/core/dom/pseudo_element.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "third_party/blink/renderer/core/html/html_div_element.h"
++#include "third_party/blink/renderer/core/html/html_slot_element.h"
+ #include "third_party/blink/renderer/core/html_names.h"
+ #include "third_party/blink/renderer/core/layout/layout_object.h"
+ #include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
+@@ -4913,6 +4916,61 @@ class CSSAnimationsDeathTest : public RenderingTest {
+       : RenderingTest(MakeGarbageCollected<SingleChildLocalFrameClient>()) {}
+ };
+ 
++namespace {
++
++// A shadow host with user-agent manual slotting whose ManuallyAssignSlots()
++// hook invokes CSSAnimations::Cancel() on a target element during pass 1 of
++// lazy slot assignment recalc. Used by CSSAnimationsDeathTest to trigger a
++// reentrant Cancel() call from inside ApplyAnimatedStyle() and
++// PostStyleUpdateScope::Apply().
++class CancelOnSlotAssignHostElement final : public HTMLDivElement {
++ public:
++  explicit CancelOnSlotAssignHostElement(Document& document)
++      : HTMLDivElement(document) {
++    ShadowRoot& root = EnsureUserAgentShadowRoot(SlotAssignmentMode::kManual);
++    slot_ = MakeGarbageCollected<HTMLSlotElement>(document);
++    root.AppendChild(slot_);
++  }
++
++  void CancelOnNextAssign(Element* target) { cancel_target_ = target; }
++
++  void ManuallyAssignSlots() override {
++    HeapVector<Member<Node>> nodes;
++    for (Node& child : NodeTraversal::ChildrenOf(*this)) {
++      if (child.IsSlotable()) {
++        nodes.push_back(&child);
++      }
++    }
++    slot_->SetManuallyAssignedNodesForRecalc(nodes);
++    if (Element* target = cancel_target_.Release()) {
++      target->GetElementAnimations()->CssAnimations().Cancel(
++          target->GetDocument());
++    }
++  }
++
++  void Trace(Visitor* visitor) const override {
++    visitor->Trace(slot_);
++    visitor->Trace(cancel_target_);
++    HTMLDivElement::Trace(visitor);
++  }
++
++ private:
++  Member<HTMLSlotElement> slot_;
++  Member<Element> cancel_target_;
++};
++
++CancelOnSlotAssignHostElement* AppendCancelOnSlotAssignHost(
++    ContainerNode& parent,
++    const String& inner_html) {
++  auto* host =
++      MakeGarbageCollected<CancelOnSlotAssignHostElement>(parent.GetDocument());
++  host->SetInnerHTMLWithoutTrustedTypes(inner_html);
++  parent.AppendChild(host);
++  return host;
++}
++
++}  // namespace
++
+ TEST_F(CSSAnimationsDeathTest, CancelForbiddenDuringApplyAnimatedStyle) {
+   SetBodyInnerHTML(R"HTML(
+     <style>
+@@ -4925,32 +4983,22 @@ TEST_F(CSSAnimationsDeathTest, CancelForbiddenDuringApplyAnimatedStyle) {
+         animation: anim 1s linear;
+       }
+     </style>
+-    <div id="host">
+-      <div id="slotted" slot="s">
+-        <div id="target"></div>
+-      </div>
+-    </div>
+   )HTML");
+ 
+-  Element* host = GetElementById("host");
+-  ShadowRoot& shadow_root =
+-      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
+-  shadow_root.SetInnerHTMLWithoutTrustedTypes(
+-      R"HTML(<slot name="s"></slot>)HTML");
++  auto* host = AppendCancelOnSlotAssignHost(
++      *GetDocument().body(), "<div><div id=\"target\"></div></div>");
+   UpdateAllLifecyclePhasesForTest();
+ 
+-  Element* slotted = GetElementById("slotted");
+   Element* target = GetElementById("target");
+   ASSERT_TRUE(target->GetElementAnimations());
+   ASSERT_TRUE(target->GetElementAnimations()->CssAnimations().HasTimelines());
+ 
+-  // Dirtying slot assignment before resolving animated style causes flat-tree
+-  // timeline lookup in ForEachTimeline to trigger
+-  // SlotAssignment::RecalcAssignment and detach #slotted/#target, calling
+-  // CSSAnimations::Cancel() mid-iteration.
++  // Triggering a reentrant CSSAnimations::Cancel() during flat-tree timeline
++  // lookup in ForEachTimeline must hit the InApplyAnimatedStyle CHECK.
+   EXPECT_CHECK_DEATH_WITH(
+       {
+-        slotted->setAttribute(html_names::kSlotAttr, AtomicString("other"));
++        host->CancelOnNextAssign(target);
++        host->UserAgentShadowRoot()->SetNeedsAssignmentRecalc();
+         GetDocument().GetStyleResolver().ResolveStyle(target,
+                                                       StyleRecalcContext());
+       },
+@@ -4967,19 +5015,12 @@ TEST_F(CSSAnimationsDeathTest, CancelForbiddenDuringApplyAnimationUpdate) {
+         scroll-timeline-name: --t;
+       }
+     </style>
+-    <div id="scope">
+-      <div id="host">
+-        <div id="first" slot="s"></div>
+-        <div id="second" slot="s"></div>
+-      </div>
+-    </div>
++    <div id="scope"></div>
+   )HTML");
+ 
+-  Element* host = GetElementById("host");
+-  ShadowRoot& shadow_root =
+-      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
+-  shadow_root.SetInnerHTMLWithoutTrustedTypes(
+-      R"HTML(<slot name="s"></slot>)HTML");
++  auto* host = AppendCancelOnSlotAssignHost(
++      *GetElementById("scope"),
++      "<div id=\"first\"></div><div id=\"second\"></div>");
+   UpdateAllLifecyclePhasesForTest();
+ 
+   Element* first = GetElementById("first");
+@@ -4988,9 +5029,8 @@ TEST_F(CSSAnimationsDeathTest, CancelForbiddenDuringApplyAnimationUpdate) {
+   ASSERT_TRUE(first->GetElementAnimations()->CssAnimations().HasTimelines());
+ 
+   // Applying a pending timeline attachment compares flat-tree positions in
+-  // DeferredTimeline::AttachTimeline; if a dirty slot assignment detaches
+-  // slotted elements there, CSSAnimations::Cancel() must CHECK rather than
+-  // clearing pending updates and attached timelines mid-application.
++  // DeferredTimeline::AttachTimeline; a reentrant CSSAnimations::Cancel()
++  // there must hit the InApplyAnimationUpdate CHECK.
+   EXPECT_CHECK_DEATH_WITH(
+       {
+         PostStyleUpdateScope post_style_update_scope(GetDocument());
+@@ -4998,8 +5038,8 @@ TEST_F(CSSAnimationsDeathTest, CancelForbiddenDuringApplyAnimationUpdate) {
+                              AtomicString("scroll-timeline-name: --t"));
+         GetDocument().GetStyleResolver().ResolveStyle(second,
+                                                       StyleRecalcContext());
+-        first->setAttribute(html_names::kSlotAttr, AtomicString("other"));
+-        second->setAttribute(html_names::kSlotAttr, AtomicString("other"));
++        host->CancelOnNextAssign(first);
++        host->UserAgentShadowRoot()->SetNeedsAssignmentRecalc();
+         post_style_update_scope.Apply();
+       },
+       "InApplyAnimationUpdate");
+@@ -5017,19 +5057,12 @@ TEST_F(CSSAnimationsDeathTest,
+         scroll-timeline-name: --t;
+       }
+     </style>
+-    <div id="scope">
+-      <div id="host">
+-        <div id="first" slot="s"></div>
+-        <div id="second" slot="s"></div>
+-      </div>
+-    </div>
++    <div id="scope"></div>
+   )HTML");
+ 
+-  Element* host = ChildDocument().getElementById(AtomicString("host"));
+-  ShadowRoot& shadow_root =
+-      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
+-  shadow_root.SetInnerHTMLWithoutTrustedTypes(
+-      R"HTML(<slot name="s"></slot>)HTML");
++  auto* host = AppendCancelOnSlotAssignHost(
++      *ChildDocument().getElementById(AtomicString("scope")),
++      "<div id=\"first\"></div><div id=\"second\"></div>");
+   UpdateAllLifecyclePhasesForTest();
+ 
+   Element* first = ChildDocument().getElementById(AtomicString("first"));
+@@ -5047,8 +5080,8 @@ TEST_F(CSSAnimationsDeathTest,
+                              AtomicString("scroll-timeline-name: --t"));
+         ChildDocument().GetStyleResolver().ResolveStyle(second,
+                                                         StyleRecalcContext());
+-        first->setAttribute(html_names::kSlotAttr, AtomicString("other"));
+-        second->setAttribute(html_names::kSlotAttr, AtomicString("other"));
++        host->CancelOnNextAssign(first);
++        host->UserAgentShadowRoot()->SetNeedsAssignmentRecalc();
+         outer_scope.Apply();
+       },
+       "InApplyAnimationUpdate");
+diff --git a/third_party/blink/renderer/core/animation/document_timeline_test.cc b/third_party/blink/renderer/core/animation/document_timeline_test.cc
+index 910dc8c2b9f7f76d42ba32b936cfe59008ca254c..b3e7e182040af7e7911a49559c08898cab1a1281 100644
+--- a/third_party/blink/renderer/core/animation/document_timeline_test.cc
++++ b/third_party/blink/renderer/core/animation/document_timeline_test.cc
+@@ -619,17 +619,19 @@ TEST_F(AnimationDocumentTimelineTest, SlotRecalcDuringServiceAnimations) {
+   EXPECT_TRUE(shadow_root->NeedsSlotAssignmentRecalc());
+   EXPECT_TRUE(doc_timeline.HasOutdatedAnimation());
+ 
+-  // At 2000ms, kept_anim finishes and IsInDisplayLockedSubtree() triggers
+-  // slot assignment recalc, synchronously detaching #reassigned (into the
+-  // unstyled display-locked slot) and #unslotted (removed from the flat tree)
+-  // and cancelling their CSS animations while ServiceAnimations is in progress.
+-  // #reassigned-styled (into the previously-styled display-locked slot) defers
+-  // detach until the subsequent style update.
++  // At 2000ms, kept_anim finishes and IsInDisplayLockedSubtree() triggers a
++  // lazy pass-1-only slot assignment recalc. Because pass 2 is deferred to the
++  // lifecycle boundary, #reassigned is not synchronously detached while
++  // ServiceAnimations is in progress (whereas #unslotted was already detached
++  // when remove_slot->remove() ran above). Both #reassigned and
++  // #reassigned-styled stay running until the subsequent lifecycle update
++  // applies pass 2 and style recalc.
+   GetAnimationClock().UpdateTime(TimeTicksFromMillisecondsD(2000));
+   doc_timeline.ServiceAnimations(kTimingUpdateForAnimationFrame);
+ 
+   EXPECT_FALSE(shadow_root->NeedsSlotAssignmentRecalc());
+-  EXPECT_EQ(V8AnimationPlayState::Enum::kIdle,
++  EXPECT_TRUE(shadow_root->HasPendingSlotAssignmentSideEffects());
++  EXPECT_EQ(V8AnimationPlayState::Enum::kRunning,
+             reassigned_anim->CalculateAnimationPlayState());
+   EXPECT_EQ(V8AnimationPlayState::Enum::kRunning,
+             reassigned_styled_anim->CalculateAnimationPlayState());
+@@ -639,13 +641,19 @@ TEST_F(AnimationDocumentTimelineTest, SlotRecalcDuringServiceAnimations) {
+             kept_anim->CalculateAnimationPlayState());
+   EXPECT_FALSE(doc_timeline.HasOutdatedAnimation());
+   EXPECT_TRUE(doc_timeline.HasPendingUpdates());
+-  EXPECT_EQ(1u, doc_timeline.AnimationsNeedingUpdateCount());
++  EXPECT_EQ(2u, doc_timeline.AnimationsNeedingUpdateCount());
+ 
+-  // #reassigned-styled should cancel its animtion during style recalc.
++  // The lifecycle update applies pass 2 (detaching #reassigned and #unslotted)
++  // and style recalc (detaching #reassigned-styled), cancelling all three.
+   GetDocument().View()->UpdateLifecycleToLayoutClean(
+       DocumentUpdateReason::kTest);
++  EXPECT_FALSE(shadow_root->HasPendingSlotAssignmentSideEffects());
++  EXPECT_EQ(V8AnimationPlayState::Enum::kIdle,
++            reassigned_anim->CalculateAnimationPlayState());
+   EXPECT_EQ(V8AnimationPlayState::Enum::kIdle,
+             reassigned_styled_anim->CalculateAnimationPlayState());
++  EXPECT_EQ(V8AnimationPlayState::Enum::kIdle,
++            unslotted_anim->CalculateAnimationPlayState());
+   EXPECT_FALSE(doc_timeline.HasOutdatedAnimation());
+   EXPECT_EQ(0u, doc_timeline.AnimationsNeedingUpdateCount());
+ 
+diff --git a/third_party/blink/renderer/core/animation/scroll_timeline_test.cc b/third_party/blink/renderer/core/animation/scroll_timeline_test.cc
+index c2c0672a9a45d5f3e4b610ac9b07f34b596451bf..460207cf2f032d8ec1743a4f3d2ebaeafd1041b2 100644
+--- a/third_party/blink/renderer/core/animation/scroll_timeline_test.cc
++++ b/third_party/blink/renderer/core/animation/scroll_timeline_test.cc
+@@ -1470,14 +1470,18 @@ TEST_F(ScrollTimelineTest, UpdateSnapshotHandlesReentrantAnimationDetach) {
+   EXPECT_EQ(nullptr, range_animation->timeline());
+   EXPECT_FALSE(range_animation->GetRangeStartInternal().has_value());
+   EXPECT_FALSE(range_animation->GetRangeEndInternal().has_value());
+-  EXPECT_EQ(nullptr, target->GetComputedStyle());
++  // Lazy slot assignment during UpdateSnapshot runs pass 1 only, so target's
++  // layout tree / ComputedStyle are detached at the next lifecycle update.
++  EXPECT_NE(nullptr, target->GetComputedStyle());
+   EXPECT_EQ(3u, scroll_timeline->GetAnimations().size());
+ 
+-  // Verify remaining attached animations continue to update on scroll.
++  // Verify remaining attached animations continue to update on scroll, and
++  // pass 2 detaches the unassigned target on the lifecycle update.
+   scrollable_area->SetScrollOffset(ScrollOffset(0, 150),
+                                    mojom::blink::ScrollType::kProgrammatic,
+                                    cc::ScrollSourceType::kNone);
+   SimulateFrame();
++  EXPECT_EQ(nullptr, target->GetComputedStyle());
+   for (wtf_size_t i = 8; i < siblings.size(); ++i) {
+     EXPECT_EQ(V8AnimationPlayState::Enum::kRunning, siblings[i]->playState());
+     EXPECT_CURRENT_TIME_AS_PERCENT_NEAR(50.0, siblings[i]);
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 37c4375a8f6c3285e8ecfca54f8a8b696fc10282..3cc61d77122c1bd22b83a214a528a7e51c868b9d 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -4582,6 +4582,11 @@ void Element::UpdateFocusWithinAfterMove(Element* old_focus_within_parent) {
+ }
+ 
+ #if DCHECK_IS_ON()
++// Verifies that every element in this flat-tree subtree has the expected
++// IsInCanvasSubtree() flag. Skips shadow roots (and slots within them) whose
++// slot assignment is dirty or has pending pass-2 side effects, because
++// IsInCanvasSubtree() on slotted and fallback descendants is not reconciled
++// until pass 2 of slot assignment recalc runs at the lifecycle boundary.
+ void Element::VerifySubtreeIsInCanvas(bool value) {
+   DCHECK(IsInCanvasSubtree() == value);
+   if (IsA<HTMLCanvasElement>(this)) {
+@@ -4599,15 +4604,29 @@ void Element::VerifySubtreeIsInCanvas(bool value) {
+   // 3. Otherwise, traverse DOM children (for a slot with no assigned nodes,
+   //    this visits active fallback content).
+   if (ShadowRoot* shadow_root = GetShadowRoot()) {
++    if (shadow_root->NeedsSlotAssignmentRecalc() ||
++        shadow_root->HasPendingSlotAssignmentSideEffects()) {
++      return;
++    }
+     for (Element& child : ElementTraversal::ChildrenOf(*shadow_root)) {
+       child.VerifySubtreeIsInCanvas(value);
+     }
+-  } else if (auto* slot = ToHTMLSlotElementIfSupportsAssignmentOrNull(*this);
+-             slot && !slot->AssignedNodesNoRecalc().empty()) {
+-    for (Node* node : slot->AssignedNodesNoRecalc()) {
+-      if (auto* child = DynamicTo<Element>(node);
+-          child && child->AssignedSlotWithoutRecalc() == slot) {
+-        child->VerifySubtreeIsInCanvas(value);
++  } else if (auto* slot = ToHTMLSlotElementIfSupportsAssignmentOrNull(*this)) {
++    if (ShadowRoot* root = slot->ContainingShadowRoot();
++        root && (root->NeedsSlotAssignmentRecalc() ||
++                 root->HasPendingSlotAssignmentSideEffects())) {
++      return;
++    }
++    if (!slot->AssignedNodesNoRecalc().empty()) {
++      for (Node* node : slot->AssignedNodesNoRecalc()) {
++        if (auto* child = DynamicTo<Element>(node);
++            child && child->AssignedSlotWithoutRecalc() == slot) {
++          child->VerifySubtreeIsInCanvas(value);
++        }
++      }
++    } else {
++      for (Element& child : ElementTraversal::ChildrenOf(*this)) {
++        child.VerifySubtreeIsInCanvas(value);
+       }
+     }
+   } else {
+diff --git a/third_party/blink/renderer/core/dom/flat_tree_traversal.cc b/third_party/blink/renderer/core/dom/flat_tree_traversal.cc
+index e4d89611b8c08010f91451da1ef61a80a5eeaab4..356b554ddce17a3b8fc701b9314270cf3ca48a6a 100644
+--- a/third_party/blink/renderer/core/dom/flat_tree_traversal.cc
++++ b/third_party/blink/renderer/core/dom/flat_tree_traversal.cc
+@@ -54,6 +54,7 @@ void FlatTreeTraversal::AssertFlatTreeNodeDataUpdated(
+     if (auto* element = DynamicTo<Element>(node)) {
+       if (ShadowRoot* shadow_root = element->GetShadowRoot()) {
+         DCHECK(!shadow_root->NeedsSlotAssignmentRecalc());
++        DCHECK(!shadow_root->HasPendingSlotAssignmentSideEffects());
+         AssertFlatTreeNodeDataUpdated(*shadow_root,
+                                       assigned_nodes_in_slot_count,
+                                       nodes_which_have_assigned_slot_count);
+diff --git a/third_party/blink/renderer/core/dom/layout_tree_builder_traversal.cc b/third_party/blink/renderer/core/dom/layout_tree_builder_traversal.cc
+index 616273560d778d893cec351d74d210c816003f7c..d3edca74fe9fed30d1429728c222c869c47a35f0 100644
+--- a/third_party/blink/renderer/core/dom/layout_tree_builder_traversal.cc
++++ b/third_party/blink/renderer/core/dom/layout_tree_builder_traversal.cc
+@@ -786,7 +786,12 @@ int LayoutTreeBuilderTraversal::ComparePreorderTreePosition(const Node& node1,
+   }
+   // Do some quick checks.
+   const Node* parent = Parent(*anc1);
+-  DCHECK(parent);
++  if (!parent) {
++    // `node1` and `node2` do not share a common flat-tree ancestor (for
++    // example, one or both became unslotted during a lazy pass-1 slot
++    // assignment recalc before pass 2 detached them).
++    return 0;
++  }
+   if (NextSibling(*anc2) == anc1 || FirstChild(*parent) == anc2) {
+     return 1;
+   }
+diff --git a/third_party/blink/renderer/core/dom/shadow_root.cc b/third_party/blink/renderer/core/dom/shadow_root.cc
+index d642d87a3692c3011ea9fb06bf43e70d9a3414b1..708c0f59e981bab6b915a3bc76c9c84945f57730 100644
+--- a/third_party/blink/renderer/core/dom/shadow_root.cc
++++ b/third_party/blink/renderer/core/dom/shadow_root.cc
+@@ -344,8 +344,9 @@ Node::InsertionNotificationRequest ShadowRoot::InsertedInto(
+ 
+ void ShadowRoot::RemovedFrom(ContainerNode& insertion_point) {
+   if (insertion_point.isConnected()) {
+-    if (NeedsSlotAssignmentRecalc())
++    if (NeedsSlotAssignmentRecalc() || HasPendingSlotAssignmentSideEffects()) {
+       GetDocument().GetSlotAssignmentEngine().Disconnected(*this);
++    }
+     GetDocument().GetStyleEngine().ShadowRootRemovedFromDocument(this);
+     if (registered_with_parent_shadow_root_) {
+       ShadowRoot* root = host().ContainingShadowRoot();
+@@ -542,6 +543,10 @@ bool ShadowRoot::NeedsSlotAssignmentRecalc() const {
+   return slot_assignment_ && slot_assignment_->NeedsAssignmentRecalc();
+ }
+ 
++bool ShadowRoot::HasPendingSlotAssignmentSideEffects() const {
++  return slot_assignment_ && slot_assignment_->HasPendingSideEffects();
++}
++
+ void ShadowRoot::ChildrenChanged(const ChildrenChange& change) {
+   ContainerNode::ChildrenChanged(change);
+ 
+diff --git a/third_party/blink/renderer/core/dom/shadow_root.h b/third_party/blink/renderer/core/dom/shadow_root.h
+index a66379cb3fe658ad4e224f7e536f5f1e42258ab1..cea31a52c7ab909fd906990a7a1ba0227db7a3d6 100644
+--- a/third_party/blink/renderer/core/dom/shadow_root.h
++++ b/third_party/blink/renderer/core/dom/shadow_root.h
+@@ -105,6 +105,7 @@ class CORE_EXPORT ShadowRoot final : public DocumentFragment,
+ 
+   void SetNeedsAssignmentRecalc();
+   bool NeedsSlotAssignmentRecalc() const;
++  bool HasPendingSlotAssignmentSideEffects() const;
+ 
+   // For Internals, don't use this.
+   unsigned ChildShadowRootCount() const { return child_shadow_root_count_; }
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment.cc b/third_party/blink/renderer/core/dom/slot_assignment.cc
+index 077745a73b476bcaec5227e090da445581b73671..34a8c3fc4a392fdd8c24a92267d8cc3d4d65e7f2 100644
+--- a/third_party/blink/renderer/core/dom/slot_assignment.cc
++++ b/third_party/blink/renderer/core/dom/slot_assignment.cc
+@@ -22,6 +22,8 @@
+ #include "third_party/blink/renderer/core/html/html_slot_element.h"
+ #include "third_party/blink/renderer/core/inspector/console_message.h"
+ #include "third_party/blink/renderer/core/paint/paint_layer.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_linked_hash_set.h"
+ 
+ namespace blink {
+ 
+@@ -238,7 +240,8 @@ void SlotAssignment::SetNeedsAssignmentRecalc() {
+ }
+ 
+ // The side effects of recomputing one shadow root's assignment, recorded in
+-// pass 1 and applied in pass 2.
++// pass 1 and applied in pass 2. If pass 1 runs multiple times lazily before
++// pass 2 runs at the lifecycle boundary, side effects are merged here.
+ class SlotAssignment::RecalcSideEffects final
+     : public GarbageCollected<RecalcSideEffects> {
+  public:
+@@ -248,37 +251,36 @@ class SlotAssignment::RecalcSideEffects final
+     visitor->Trace(root);
+     visitor->Trace(slots);
+     visitor->Trace(slot_side_effects);
+-    visitor->Trace(slotted_nodes);
+-    visitor->Trace(unassigned_nodes);
++  }
++
++  SlotRecalcSideEffects& EnsureSlotSideEffects(HTMLSlotElement& slot) {
++    slots.insert(&slot);
++    Member<SlotRecalcSideEffects>& entry =
++        slot_side_effects.insert(&slot, nullptr).stored_value->value;
++    if (!entry) {
++      entry = MakeGarbageCollected<SlotRecalcSideEffects>();
++    }
++    return *entry;
++  }
++
++  const SlotRecalcSideEffects* FindSlotSideEffects(
++      const HTMLSlotElement& slot) const {
++    auto it = slot_side_effects.find(&const_cast<HTMLSlotElement&>(slot));
++    return it != slot_side_effects.end() ? it->value.Get() : nullptr;
+   }
+ 
+   Member<ShadowRoot> root;
+-  // The slots of `root` at the time of pass 1, and their side effects (same
+-  // indices).
+-  HeapVector<Member<HTMLSlotElement>> slots;
+-  HeapVector<Member<SlotRecalcSideEffects>> slot_side_effects;
+-  // Host children that were assigned to a slot.
+-  HeapVector<Member<Node>> slotted_nodes;
+-  // Host children that were not assigned to any slot, whether or not they
+-  // were assigned before. RemovedFromFlatTree() is called on each of them.
+-  HeapVector<Member<Node>> unassigned_nodes;
++  // The slots of `root` that were updated during pass 1, in insertion order.
++  HeapLinkedHashSet<Member<HTMLSlotElement>> slots;
++  HeapHashMap<Member<HTMLSlotElement>, Member<SlotRecalcSideEffects>>
++      slot_side_effects;
+ };
+ 
+-void SlotAssignment::RecalcAssignment() {
+-  if (!needs_assignment_recalc_) {
+-    return;
+-  }
+-  SlotAssignment::RecalcShadowRoots(owner_->GetDocument()
+-                                        .GetSlotAssignmentEngine()
+-                                        .CollectShadowRootsToRecalc(*owner_));
+-}
++namespace {
+ 
+-// static
+-void SlotAssignment::RecalcShadowRoots(
+-    const HeapVector<Member<ShadowRoot>>& roots) {
+-  if (roots.empty()) {
+-    return;
+-  }
++// Checks rules R4/R6 (no re-entrant recalc) and R5 (no recalc while
++// forbidden). Returns false if recalc must bail out due to re-entrancy.
++bool CanStartSlotAssignmentRecalc() {
+   // Recalc must not re-enter recalc (rules R4 and R6 in slot_assignment.h).
+   // Reaching here during recalc means a side effect read a shadow root that
+   // is not in the recalc list and is still dirty, or that a side effect
+@@ -288,17 +290,49 @@ void SlotAssignment::RecalcShadowRoots(
+   if (SlotAssignmentRecalcInProgressScope::ReportViolationIf(
+           SlotAssignmentRecalcInProgressScope::IsActive(),
+           SlotAssignmentInvariant::kNoReentrantRecalc)) {
+-    return;
++    return false;
+   }
+-  Document& document = roots.front()->GetDocument();
+   // Recalc must not run while the tree is unstable (rule R5 in
+   // slot_assignment.h). If reporting is disabled, recalc anyway, as before
+   // this was enforced.
+   SlotAssignmentRecalcInProgressScope::ReportViolationIf(
+       SlotAssignmentRecalcForbiddenScope::IsForbidden(),
+       SlotAssignmentInvariant::kNoRecalcWhileForbidden);
++  return true;
++}
+ 
++}  // namespace
++
++const SlotRecalcSideEffects* SlotAssignment::PendingSideEffectsForSlot(
++    const HTMLSlotElement& slot) const {
++  return pending_side_effects_
++             ? pending_side_effects_->FindSlotSideEffects(slot)
++             : nullptr;
++}
++
++void SlotAssignment::RecalcAssignment() {
++  if (!needs_assignment_recalc_) {
++    return;
++  }
++  HeapVector<Member<ShadowRoot>> roots =
++      owner_->GetDocument()
++          .GetSlotAssignmentEngine()
++          .CollectShadowRootsToRecalc(*owner_);
++  if (roots.empty() || !CanStartSlotAssignmentRecalc()) {
++    return;
++  }
+   SlotAssignmentRecalcInProgressScope recalc_scope;
++  ComputeShadowRoots(roots, roots.front()->GetDocument());
++}
++
++// static
++void SlotAssignment::ComputeShadowRoots(
++    const HeapVector<Member<ShadowRoot>>& roots,
++    Document& document) {
++  DCHECK(SlotAssignmentRecalcInProgressScope::IsActive());
++  if (roots.empty()) {
++    return;
++  }
+ 
+   // The accessibility cache must be invalidated before pass 1, because the
+   // process of invalidation accesses the old flat tree children in order to
+@@ -307,22 +341,54 @@ void SlotAssignment::RecalcShadowRoots(
+   // call SlotAssignmentWillChange() on all of them.
+   if (AXObjectCache* cache = document.ExistingAXObjectCache()) {
+     for (const Member<ShadowRoot>& root : roots) {
+-      DCHECK_EQ(&root->GetDocument(), &document);
+       for (Member<HTMLSlotElement>& slot : root->GetSlotAssignment().Slots()) {
+         cache->SlotAssignmentWillChange(slot);
+       }
+     }
+   }
+ 
+-  // Pass 1: compute the assignment of every root in the list, without side
+-  // effects.
++  // Pass 1: compute the assignment of every dirty root in the list, without
++  // side effects.
++  SlotAssignmentRecalcInProgressScope::ForbidFlatTreeTraversal
++      forbid_flat_tree_traversal;
++  for (const Member<ShadowRoot>& root : roots) {
++    DCHECK_EQ(&root->GetDocument(), &document);
++    root->GetSlotAssignment().ComputeAssignment();
++  }
++}
++
++// static
++void SlotAssignment::RecalcShadowRoots(
++    const HeapVector<Member<ShadowRoot>>& roots_needing_recalc,
++    const HeapVector<Member<ShadowRoot>>& roots_needing_side_effects) {
++  if (roots_needing_recalc.empty() && roots_needing_side_effects.empty()) {
++    return;
++  }
++  if (!CanStartSlotAssignmentRecalc()) {
++    return;
++  }
++  Document& document = !roots_needing_recalc.empty()
++                           ? roots_needing_recalc.front()->GetDocument()
++                           : roots_needing_side_effects.front()->GetDocument();
++  SlotAssignmentRecalcInProgressScope recalc_scope;
++  ComputeShadowRoots(roots_needing_recalc, document);
++
++  // Drain all pending side effects before pass 2 runs so that
++  // Document::IsSlotAssignmentDirty() is false during pass 2.
+   HeapVector<Member<RecalcSideEffects>> pending;
+-  pending.reserve(roots.size());
+-  {
+-    SlotAssignmentRecalcInProgressScope::ForbidFlatTreeTraversal
+-        forbid_flat_tree_traversal;
+-    for (const Member<ShadowRoot>& root : roots) {
+-      pending.push_back(root->GetSlotAssignment().ComputeAssignment());
++  pending.reserve(roots_needing_recalc.size() +
++                  roots_needing_side_effects.size());
++  for (const Member<ShadowRoot>& root : roots_needing_recalc) {
++    if (RecalcSideEffects* side_effects =
++            root->GetSlotAssignment().TakePendingSideEffects()) {
++      pending.push_back(side_effects);
++    }
++  }
++  for (const Member<ShadowRoot>& root : roots_needing_side_effects) {
++    DCHECK_EQ(&root->GetDocument(), &document);
++    if (RecalcSideEffects* side_effects =
++            root->GetSlotAssignment().TakePendingSideEffects()) {
++      pending.push_back(side_effects);
+     }
+   }
+ 
+@@ -334,11 +400,14 @@ void SlotAssignment::RecalcShadowRoots(
+   }
+ }
+ 
+-SlotAssignment::RecalcSideEffects* SlotAssignment::ComputeAssignment() {
++void SlotAssignment::ComputeAssignment() {
+   // Every root in the recalc list is dirty. Only ComputeAssignment() cleans a
+   // root, and only its own, and nested recalc bails out.
+   CHECK(needs_assignment_recalc_);
+-  auto* side_effects = MakeGarbageCollected<RecalcSideEffects>(*owner_);
++  if (!pending_side_effects_) {
++    pending_side_effects_ = MakeGarbageCollected<RecalcSideEffects>(*owner_);
++  }
++  RecalcSideEffects& side_effects = *pending_side_effects_;
+ 
+   // Clear the flag first: nothing below may dirty it again.
+   needs_assignment_recalc_ = false;
+@@ -347,8 +416,8 @@ SlotAssignment::RecalcSideEffects* SlotAssignment::ComputeAssignment() {
+     owner_->host().ManuallyAssignSlots();
+   }
+ 
+-  side_effects->slots = Slots();
+-  for (Member<HTMLSlotElement>& slot : side_effects->slots) {
++  HeapVector<Member<HTMLSlotElement>> slots = Slots();
++  for (Member<HTMLSlotElement>& slot : slots) {
+     slot->WillRecalcAssignedNodes();
+   }
+ 
+@@ -365,7 +434,7 @@ SlotAssignment::RecalcSideEffects* SlotAssignment::ComputeAssignment() {
+       children_to_clear.insert(&child);
+     }
+ 
+-    for (Member<HTMLSlotElement>& slot : side_effects->slots) {
++    for (Member<HTMLSlotElement>& slot : slots) {
+       for (Node* slottable : slot->ManuallyAssignedNodes()) {
+         // Some of the manually assigned nodes might have been moved
+         // to other trees or documents. In that case, don't assign them
+@@ -375,14 +444,12 @@ SlotAssignment::RecalcSideEffects* SlotAssignment::ComputeAssignment() {
+             slottable->parentElement() == owner_->host()) {
+           slot->AppendAssignedNode(*slottable);
+           children_to_clear.erase(slottable);
+-          side_effects->slotted_nodes.push_back(slottable);
+         }
+       }
+     }
+ 
+     for (auto& child : children_to_clear) {
+       child->ClearFlatTreeNodeData();
+-      side_effects->unassigned_nodes.push_back(child);
+     }
+   } else {
+     for (Node& child : NodeTraversal::ChildrenOf(owner_->host())) {
+@@ -392,24 +459,32 @@ SlotAssignment::RecalcSideEffects* SlotAssignment::ComputeAssignment() {
+ 
+       if (HTMLSlotElement* slot = FindSlotByName(child.SlotName())) {
+         slot->AppendAssignedNode(child);
+-        side_effects->slotted_nodes.push_back(&child);
+       } else {
+         child.ClearFlatTreeNodeData();
+-        side_effects->unassigned_nodes.push_back(&child);
+       }
+     }
+   }
+ 
+-  owner_->GetDocument().GetSlotAssignmentEngine().RemoveShadowRootNeedingRecalc(
+-      *owner_);
++  SlotAssignmentEngine& engine =
++      owner_->GetDocument().GetSlotAssignmentEngine();
++  engine.RemoveShadowRootNeedingRecalc(*owner_);
++  engine.AddShadowRootNeedingSideEffects(*owner_);
+ 
+-  side_effects->slot_side_effects.reserve(side_effects->slots.size());
+-  for (Member<HTMLSlotElement>& slot : side_effects->slots) {
+-    side_effects->slot_side_effects.push_back(slot->DidRecalcAssignedNodes());
++  for (Member<HTMLSlotElement>& slot : slots) {
++    slot->DidRecalcAssignedNodes(side_effects.EnsureSlotSideEffects(*slot));
+   }
+   // Nothing above (including ManuallyAssignSlots()) may dirty slot
+   // assignment.
+   CHECK(!needs_assignment_recalc_);
++}
++
++SlotAssignment::RecalcSideEffects* SlotAssignment::TakePendingSideEffects() {
++  RecalcSideEffects* side_effects = pending_side_effects_.Release();
++  if (side_effects) {
++    owner_->GetDocument()
++        .GetSlotAssignmentEngine()
++        .RemoveShadowRootNeedingSideEffects(*owner_);
++  }
+   return side_effects;
+ }
+ 
+@@ -417,30 +492,36 @@ SlotAssignment::RecalcSideEffects* SlotAssignment::ComputeAssignment() {
+ void SlotAssignment::ApplySideEffects(RecalcSideEffects& side_effects,
+                                       AXObjectCache* cache) {
+   ShadowRoot& root = *side_effects.root;
++  Element& host = root.host();
++  Document& document = root.GetDocument();
+ 
+-  // If changing tree scope, recompute the a11y subtree. This normally occurs
+-  // when the slottable node is removed from the flat tree via the
+-  // RemovedFromFlatTree() call below, which calls DetachLayoutTree().
+-  if (cache) {
+-    for (Node* node : side_effects.slotted_nodes) {
+-      cache->RemoveSubtree(node);
++  for (Node& child : NodeTraversal::ChildrenOf(host)) {
++    if (!child.IsSlotable()) {
++      continue;
++    }
++    if (child.AssignedSlotWithoutRecalc()) {
++      // Unassigned children are detached via RemovedFromFlatTree() in the else
++      // branch below, which clears their a11y subtree. Slotted children aren't
++      // detached here, so explicitly remove their a11y subtree to force
++      // recomputation in case they changed slots / flat-tree position.
++      if (cache) {
++        cache->RemoveSubtree(&child);
++      }
++    } else {
++      child.RemovedFromFlatTree();
+     }
+   }
+ 
+-  for (Node* node : side_effects.unassigned_nodes) {
+-    node->RemovedFromFlatTree();
+-  }
+-
+-  const bool has_display_locks = root.GetDocument()
+-                                     .GetDisplayLockDocumentState()
+-                                     .LockedDisplayLockCount() > 0;
+-  for (auto [slot, slot_side_effects] :
+-       std::views::zip(side_effects.slots, side_effects.slot_side_effects)) {
+-    // Defense in depth: DOM mutation is forbidden here, but if it happens
+-    // anyway (and is not fatal), skip slots that left this root.
++  const bool has_display_locks =
++      document.GetDisplayLockDocumentState().LockedDisplayLockCount() > 0;
++  for (HTMLSlotElement* slot : side_effects.slots) {
++    // Skip slots that left this root between pass 1 and pass 2.
+     if (slot->ContainingShadowRoot() != &root) {
+       continue;
+     }
++    const SlotRecalcSideEffects* slot_side_effects =
++        side_effects.FindSlotSideEffects(*slot);
++    DCHECK(slot_side_effects);
+     slot->ApplyRecalcSideEffects(*slot_side_effects, has_display_locks);
+   }
+ 
+@@ -453,8 +534,7 @@ void SlotAssignment::ApplySideEffects(RecalcSideEffects& side_effects,
+   //      calls happen when it's not safe to recalc assignment).
+   //
+   // This uses FlatTreeTraversal (Element::UpdateDescendantHasDirAutoAttribute),
+-  // which is allowed in pass 2. The ContainingShadowRoot() check is the same
+-  // defense in depth as above.
++  // which is allowed in pass 2.
+   for (HTMLSlotElement* slot : side_effects.slots) {
+     if (slot->ContainingShadowRoot() == &root && slot->HasDirectionAuto()) {
+       slot->AdjustDirectionAutoAfterRecalcAssignedNodes();
+@@ -526,6 +606,7 @@ HTMLSlotElement* SlotAssignment::GetCachedFirstSlotWithoutAccessingNodeTree(
+ void SlotAssignment::Trace(Visitor* visitor) const {
+   visitor->Trace(slots_);
+   visitor->Trace(slot_map_);
++  visitor->Trace(pending_side_effects_);
+   visitor->Trace(owner_);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment.h b/third_party/blink/renderer/core/dom/slot_assignment.h
+index 099525fd5d9fb0e4ec84264fd9c8792ae5b678bb..a570272e463d2d78e0585a78339be01b93c81b72 100644
+--- a/third_party/blink/renderer/core/dom/slot_assignment.h
++++ b/third_party/blink/renderer/core/dom/slot_assignment.h
+@@ -14,9 +14,11 @@
+ namespace blink {
+ 
+ class AXObjectCache;
++class Document;
+ class HTMLSlotElement;
+ class Node;
+ class ShadowRoot;
++class SlotRecalcSideEffects;
+ 
+ // Slot assignment for one shadow root.
+ //
+@@ -40,11 +42,15 @@ class ShadowRoot;
+ //  - Pass 1 computes the assignment data for every root in the list, with no
+ //    side effects. Flat tree traversal is forbidden. Computing one root's
+ //    assignment only reads its host's children, its slots, and those slots'
+-//    children, so no other root's flat tree data is needed.
++//    children, so no other root's flat tree data is needed. Lazy flat-tree
++//    reads (RecalcAssignment()) run pass 1 only and record the resulting side
++//    effects on the shadow root for the next lifecycle update.
+ //  - Pass 2 applies the side effects (style and layout tree invalidation,
+-//    canvas subtree propagation, accessibility, dir=auto). Every root in the
+-//    list is clean, so flat tree reads, including the *NoRecalc accessors,
+-//    are accurate.
++//    canvas subtree propagation, accessibility, dir=auto). Pass 2 runs only
++//    from SlotAssignmentEngine::RecalcSlotAssignments() (the document
++//    lifecycle boundary and explicit selector-querying flushes), when every
++//    connected root is clean and flat tree reads (including *NoRecalc
++//    accessors) are accurate.
+ //
+ // Rules
+ // -----
+@@ -121,13 +127,30 @@ class SlotAssignment final : public GarbageCollected<SlotAssignment> {
+   bool NeedsAssignmentRecalc() const { return needs_assignment_recalc_; }
+   void SetNeedsAssignmentRecalc();
+ 
+-  // Lazy entry point: if this shadow root's assignment is dirty, recalculates
+-  // its recalc list.
++  // True if pass 1 has run lazily and its pass 2 side effects are waiting for
++  // the next lifecycle flush (SlotAssignmentEngine::RecalcSlotAssignments()).
++  bool HasPendingSideEffects() const {
++    return pending_side_effects_ != nullptr;
++  }
++
++  // Returns the pending pass-2 side effects for `slot`, if pass 1 ran lazily
++  // without pass 2 having run yet.
++  const SlotRecalcSideEffects* PendingSideEffectsForSlot(
++      const HTMLSlotElement& slot) const;
++
++  // Lazy entry point: if this shadow root's assignment is dirty, runs pass 1
++  // only on its recalc list, recording side effects for the next lifecycle
++  // flush. Does not detach layout trees or mutate style/observers.
+   void RecalcAssignment();
+ 
+-  // Recalculates the assignment of the shadow roots in `roots`, in two
+-  // passes. All of `roots` must be dirty and belong to the same document.
+-  static void RecalcShadowRoots(const HeapVector<Member<ShadowRoot>>& roots);
++  // Runs pass 1 on `roots_needing_recalc` and then pass 2 on all roots with
++  // pending side effects (`roots_needing_recalc` plus
++  // `roots_needing_side_effects`). Called from
++  // SlotAssignmentEngine::RecalcSlotAssignments(). All roots must belong to
++  // the same document.
++  static void RecalcShadowRoots(
++      const HeapVector<Member<ShadowRoot>>& roots_needing_recalc,
++      const HeapVector<Member<ShadowRoot>>& roots_needing_side_effects);
+ 
+  private:
+   enum class SlotMutationType {
+@@ -137,6 +160,12 @@ class SlotAssignment final : public GarbageCollected<SlotAssignment> {
+ 
+   class RecalcSideEffects;
+ 
++  // Runs pass 1 only on `roots` (caller must hold
++  // SlotAssignmentRecalcInProgressScope). All of `roots` must be dirty and
++  // belong to `document`.
++  static void ComputeShadowRoots(const HeapVector<Member<ShadowRoot>>& roots,
++                                 Document& document);
++
+   HTMLSlotElement* FindSlotInManualSlotting(Node&);
+ 
+   void CollectSlots();
+@@ -149,13 +178,18 @@ class SlotAssignment final : public GarbageCollected<SlotAssignment> {
+                              SlotMutationType);
+ 
+   // Pass 1: computes this shadow root's assignment data, without side
+-  // effects. Returns the side effects to apply in pass 2.
+-  RecalcSideEffects* ComputeAssignment();
++  // effects, recording/merging pending side effects into
++  // `pending_side_effects_`.
++  void ComputeAssignment();
++  // Takes and clears `pending_side_effects_`, removing the root from the
++  // engine's pending side-effects set.
++  RecalcSideEffects* TakePendingSideEffects();
+   // Pass 2.
+   static void ApplySideEffects(RecalcSideEffects&, AXObjectCache*);
+ 
+   HeapVector<Member<HTMLSlotElement>> slots_;
+   Member<TreeOrderedMap> slot_map_;
++  Member<RecalcSideEffects> pending_side_effects_;
+   WeakMember<ShadowRoot> owner_;
+   unsigned needs_collect_slots_ : 1;
+   unsigned needs_assignment_recalc_ : 1;
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment_engine.cc b/third_party/blink/renderer/core/dom/slot_assignment_engine.cc
+index 17b4accc9d3cf8132f4e0044d240cd6e59866fde..060e618a46ea23b7daae0a49a32fea570ac64255 100644
+--- a/third_party/blink/renderer/core/dom/slot_assignment_engine.cc
++++ b/third_party/blink/renderer/core/dom/slot_assignment_engine.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/dom/slot_assignment_engine.h"
+ 
++#include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
+ #include "third_party/blink/renderer/core/dom/slot_assignment.h"
+ #include "third_party/blink/renderer/core/dom/slot_assignment_recalc_in_progress_scope.h"
+@@ -34,15 +35,34 @@ void SlotAssignmentEngine::RemoveShadowRootNeedingRecalc(
+   disconnected_shadow_roots_needing_recalc_.erase(&shadow_root);
+ }
+ 
++void SlotAssignmentEngine::AddShadowRootNeedingSideEffects(
++    ShadowRoot& shadow_root) {
++  DCHECK(shadow_root.HasPendingSlotAssignmentSideEffects());
++  if (shadow_root.isConnected()) {
++    shadow_roots_needing_side_effects_.insert(&shadow_root);
++  }
++}
++
++void SlotAssignmentEngine::RemoveShadowRootNeedingSideEffects(
++    ShadowRoot& shadow_root) {
++  DCHECK(!shadow_root.HasPendingSlotAssignmentSideEffects());
++  shadow_roots_needing_side_effects_.erase(&shadow_root);
++}
++
+ void SlotAssignmentEngine::Connected(ShadowRoot& shadow_root) {
+   // Note that ShadowRoot::InsertedInto() calls this after the shadow root's
+   // connected flag is set.
+   DCHECK(!shadow_roots_needing_recalc_.Contains(&shadow_root));
++  DCHECK(!shadow_roots_needing_side_effects_.Contains(&shadow_root));
+   if (shadow_root.NeedsSlotAssignmentRecalc()) {
+     DCHECK(disconnected_shadow_roots_needing_recalc_.Contains(&shadow_root));
+     disconnected_shadow_roots_needing_recalc_.erase(&shadow_root);
+     shadow_roots_needing_recalc_.insert(&shadow_root);
+   }
++  if (shadow_root.HasPendingSlotAssignmentSideEffects()) {
++    shadow_roots_needing_side_effects_.insert(&shadow_root);
++    shadow_root.GetDocument().ScheduleLayoutTreeUpdateIfNeeded();
++  }
+   // A clean shadow root can still have a stale entry in
+   // disconnected_shadow_roots_needing_recalc_ if it was adopted into another
+   // document while dirty and then back into this one, so that is not checked.
+@@ -58,6 +78,12 @@ void SlotAssignmentEngine::Disconnected(ShadowRoot& shadow_root) {
+   } else {
+     DCHECK(!shadow_roots_needing_recalc_.Contains(&shadow_root));
+   }
++  if (shadow_root.HasPendingSlotAssignmentSideEffects()) {
++    DCHECK(shadow_roots_needing_side_effects_.Contains(&shadow_root));
++    shadow_roots_needing_side_effects_.erase(&shadow_root);
++  } else {
++    DCHECK(!shadow_roots_needing_side_effects_.Contains(&shadow_root));
++  }
+ }
+ 
+ HeapVector<Member<ShadowRoot>> SlotAssignmentEngine::CollectShadowRootsToRecalc(
+@@ -90,26 +116,42 @@ HeapVector<Member<ShadowRoot>> SlotAssignmentEngine::CollectShadowRootsToRecalc(
+ }
+ 
+ void SlotAssignmentEngine::RecalcSlotAssignments() {
+-  if (shadow_roots_needing_recalc_.empty())
++  if (shadow_roots_needing_recalc_.empty() &&
++      shadow_roots_needing_side_effects_.empty()) {
+     return;
++  }
+   TRACE_EVENT0("blink", "SlotAssignmentEngine::RecalcSlotAssignments");
+-  HeapVector<Member<ShadowRoot>> roots;
++  HeapVector<Member<ShadowRoot>> roots_needing_recalc;
+   for (auto& shadow_root : shadow_roots_needing_recalc_) {
+     DCHECK(shadow_root->isConnected());
+     DCHECK(shadow_root->NeedsSlotAssignmentRecalc());
+-    roots.push_back(shadow_root);
++    roots_needing_recalc.push_back(shadow_root);
++  }
++  HeapVector<Member<ShadowRoot>> roots_needing_side_effects;
++  for (auto& shadow_root : shadow_roots_needing_side_effects_) {
++    DCHECK(shadow_root->isConnected());
++    DCHECK(shadow_root->HasPendingSlotAssignmentSideEffects());
++    DCHECK_EQ(shadow_root->NeedsSlotAssignmentRecalc(),
++              shadow_roots_needing_recalc_.Contains(shadow_root));
++    if (!shadow_root->NeedsSlotAssignmentRecalc()) {
++      roots_needing_side_effects.push_back(shadow_root);
++    }
+   }
+   // SlotAssignment::RecalcShadowRoots() removes each shadow root from
+-  // shadow_roots_needing_recalc_. If this runs during a recalc (which rule R4
+-  // forbids), RecalcShadowRoots() bails out and leaves them in the set.
+-  SlotAssignment::RecalcShadowRoots(roots);
+-  DCHECK(shadow_roots_needing_recalc_.empty() ||
++  // shadow_roots_needing_recalc_ and shadow_roots_needing_side_effects_. If
++  // this runs during a recalc (which rule R4 forbids), RecalcShadowRoots()
++  // bails out and leaves them in the sets.
++  SlotAssignment::RecalcShadowRoots(roots_needing_recalc,
++                                    roots_needing_side_effects);
++  DCHECK((shadow_roots_needing_recalc_.empty() &&
++          shadow_roots_needing_side_effects_.empty()) ||
+          SlotAssignmentRecalcInProgressScope::IsActive());
+ }
+ 
+ void SlotAssignmentEngine::Trace(Visitor* visitor) const {
+   visitor->Trace(shadow_roots_needing_recalc_);
+   visitor->Trace(disconnected_shadow_roots_needing_recalc_);
++  visitor->Trace(shadow_roots_needing_side_effects_);
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment_engine.h b/third_party/blink/renderer/core/dom/slot_assignment_engine.h
+index 7c0c7a3d0014eeb6a0ff09a834a105e1673086ed..0fc8aa78155aa1f6256dec145052078b25fbedbb 100644
+--- a/third_party/blink/renderer/core/dom/slot_assignment_engine.h
++++ b/third_party/blink/renderer/core/dom/slot_assignment_engine.h
+@@ -26,13 +26,20 @@ class CORE_EXPORT SlotAssignmentEngine final
+   void AddShadowRootNeedingRecalc(ShadowRoot&);
+   void RemoveShadowRootNeedingRecalc(ShadowRoot&);
+ 
++  // Tracks connected shadow roots whose pass 1 ran lazily and whose pass 2 side
++  // effects are waiting for the next lifecycle flush.
++  void AddShadowRootNeedingSideEffects(ShadowRoot&);
++  void RemoveShadowRootNeedingSideEffects(ShadowRoot&);
++
+   void Connected(ShadowRoot&);
+   void Disconnected(ShadowRoot&);
+ 
+   // Only connected shadow roots count as pending; disconnected ones are
+-  // recalculated lazily.
++  // recalculated lazily. True if any connected shadow root needs pass 1 or
++  // has pending pass 2 side effects.
+   bool HasPendingSlotAssignmentRecalc() const {
+-    return !shadow_roots_needing_recalc_.empty();
++    return !shadow_roots_needing_recalc_.empty() ||
++           !shadow_roots_needing_side_effects_.empty();
+   }
+ 
+   // Returns the dirty shadow roots that must be recalculated together with
+@@ -43,8 +50,8 @@ class CORE_EXPORT SlotAssignmentEngine final
+   HeapVector<Member<ShadowRoot>> CollectShadowRootsToRecalc(
+       ShadowRoot& shadow_root);
+ 
+-  // Recalculates every dirty connected shadow root. Called from the document
+-  // lifecycle.
++  // Recalculates every dirty connected shadow root (pass 1) and applies all
++  // pending pass 2 side effects. Called from the document lifecycle.
+   void RecalcSlotAssignments();
+ 
+   void Trace(Visitor*) const;
+@@ -52,6 +59,7 @@ class CORE_EXPORT SlotAssignmentEngine final
+  private:
+   HeapHashSet<WeakMember<ShadowRoot>> shadow_roots_needing_recalc_;
+   HeapHashSet<WeakMember<ShadowRoot>> disconnected_shadow_roots_needing_recalc_;
++  HeapHashSet<WeakMember<ShadowRoot>> shadow_roots_needing_side_effects_;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment_test.cc b/third_party/blink/renderer/core/dom/slot_assignment_test.cc
+index 7ccad6d1809eff10fa5d196e596fd730d7efdcbd..cbe3d7334ae2e7486c8a1b0685df82ea5735e23a 100644
+--- a/third_party/blink/renderer/core/dom/slot_assignment_test.cc
++++ b/third_party/blink/renderer/core/dom/slot_assignment_test.cc
+@@ -771,4 +771,153 @@ TEST_F(SlotAssignmentDeathTest, ForbiddenScopeIsGlobalAcrossDocuments) {
+       "recalc-forbidden");
+ }
+ 
++// Verifies that lazy flat-tree reads (AssignedSlot / AssignedNodes) run pass 1
++// only and do not synchronously detach layout trees; pass 2 runs at the
++// lifecycle boundary.
++TEST_F(SlotAssignmentTest, LazyReadDoesNotDetachLayoutTree) {
++  SetBody(R"HTML(
++    <div id="host">
++      <template shadowrootmode="open">
++        <slot name="a"></slot>
++      </template>
++      <div id="child" slot="a">hello</div>
++    </div>
++  )HTML");
++  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
++
++  Element* child = GetDocument().getElementById(AtomicString("child"));
++  ASSERT_NE(nullptr, child);
++  ASSERT_NE(nullptr, child->GetLayoutObject());
++
++  child->setAttribute(html_names::kSlotAttr, AtomicString("unmatched"));
++  EXPECT_TRUE(GetDocument().IsSlotAssignmentDirty());
++
++  // Lazy read updates the flat tree (pass 1) without detaching layout (pass 2).
++  EXPECT_EQ(nullptr, child->AssignedSlot());
++  EXPECT_NE(nullptr, child->GetLayoutObject());
++  EXPECT_TRUE(GetDocument().IsSlotAssignmentDirty());
++
++  // Lifecycle update applies pass 2 and detaches the unassigned node.
++  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
++  EXPECT_EQ(nullptr, child->GetLayoutObject());
++  EXPECT_FALSE(GetDocument().IsSlotAssignmentDirty());
++}
++
++// Verifies that multiple lazy pass-1 runs before the next lifecycle update
++// merge their side effects accurately against the last pass-2 state.
++TEST_F(SlotAssignmentTest, MultipleLazyPass1RunsMergedBeforeLifecyclePass2) {
++  SetBody(R"HTML(
++    <div id="host">
++      <template shadowrootmode="open">
++        <slot id="s1" name="a"></slot>
++        <slot id="s2" name="b"><span id="fb">fallback</span></slot>
++      </template>
++      <div id="child" slot="a">hello</div>
++    </div>
++  )HTML");
++  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
++
++  Element* host = GetDocument().getElementById(AtomicString("host"));
++  Element* child = GetDocument().getElementById(AtomicString("child"));
++  ShadowRoot* shadow_root = host->OpenShadowRoot();
++  Element* fb = shadow_root->getElementById(AtomicString("fb"));
++  auto* s2 =
++      To<HTMLSlotElement>(shadow_root->getElementById(AtomicString("s2")));
++  ASSERT_NE(nullptr, child->GetLayoutObject());
++  ASSERT_NE(nullptr, fb->GetLayoutObject());
++
++  // Pass 1 #1: unassign child.
++  child->setAttribute(html_names::kSlotAttr, AtomicString("none"));
++  EXPECT_EQ(nullptr, child->AssignedSlot());
++  EXPECT_NE(nullptr, child->GetLayoutObject());
++  EXPECT_NE(nullptr, fb->GetLayoutObject());
++
++  // Pass 1 #2: reassign child to s2 (which has rendered fallback).
++  child->setAttribute(html_names::kSlotAttr, AtomicString("b"));
++  EXPECT_EQ(s2, child->AssignedSlot());
++  EXPECT_NE(nullptr, fb->GetLayoutObject());
++
++  // Lifecycle update runs pass 2: child stays attached under s2 and fallback
++  // is detached.
++  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
++  EXPECT_EQ(s2, child->AssignedSlot());
++  EXPECT_NE(nullptr, child->GetLayoutObject());
++  EXPECT_EQ(nullptr, fb->GetLayoutObject());
++  EXPECT_FALSE(GetDocument().IsSlotAssignmentDirty());
++}
++
++// Verifies that removing a display:block slot after a lazy pass 1 reassigned
++// its child elsewhere still detaches the child's layout object before
++// destroying the slot's layout object.
++TEST_F(SlotAssignmentTest, RemoveBlockSlotAfterLazyPass1DetachesOldChild) {
++  SetBody(R"HTML(
++    <div id="host">
++      <template shadowrootmode="open">
++        <slot id="s1" name="a" style="display:block"></slot>
++        <slot id="s2" name="b" style="display:block"></slot>
++      </template>
++      <div id="child" slot="a">hello</div>
++    </div>
++  )HTML");
++  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
++
++  Element* host = GetDocument().getElementById(AtomicString("host"));
++  Element* child = GetDocument().getElementById(AtomicString("child"));
++  ShadowRoot* shadow_root = host->OpenShadowRoot();
++  auto* s1 =
++      To<HTMLSlotElement>(shadow_root->getElementById(AtomicString("s1")));
++  auto* s2 =
++      To<HTMLSlotElement>(shadow_root->getElementById(AtomicString("s2")));
++  ASSERT_NE(nullptr, s1->GetLayoutObject());
++  ASSERT_NE(nullptr, child->GetLayoutObject());
++
++  child->setAttribute(html_names::kSlotAttr, AtomicString("b"));
++  EXPECT_EQ(s2, child->AssignedSlot());
++
++  // Removing s1 before pass 2 runs must detach child's layout object cleanly.
++  s1->remove();
++  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
++  EXPECT_EQ(s2, child->AssignedSlot());
++  EXPECT_NE(nullptr, child->GetLayoutObject());
++}
++
++// Verifies that pending pass-2 side effects from a lazy pass-1 read on a
++// disconnected shadow root migrate across cross-document adoption and drain
++// cleanly on the new document's lifecycle update once connected.
++TEST_F(SlotAssignmentTest,
++       DisconnectedLazyPass1DrainsAfterCrossDocumentAdoptAndConnect) {
++  auto* host = MakeGarbageCollected<HTMLDivElement>(GetDocument());
++  ShadowRoot& shadow_root =
++      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
++  auto* slot = MakeGarbageCollected<HTMLSlotElement>(GetDocument());
++  slot->setAttribute(html_names::kNameAttr, AtomicString("a"));
++  auto* fallback = MakeGarbageCollected<HTMLDivElement>(GetDocument());
++  slot->appendChild(fallback);
++  shadow_root.appendChild(slot);
++
++  auto* child = MakeGarbageCollected<HTMLDivElement>(GetDocument());
++  child->setAttribute(html_names::kSlotAttr, AtomicString("a"));
++  host->appendChild(child);
++
++  // Lazy pass-1 read while disconnected queues pending pass-2 side effects.
++  EXPECT_EQ(slot, child->AssignedSlot());
++  EXPECT_FALSE(shadow_root.NeedsSlotAssignmentRecalc());
++  EXPECT_TRUE(shadow_root.HasPendingSlotAssignmentSideEffects());
++
++  // Adopt into another document and connect it; pass 2 must drain on the new
++  // document's lifecycle update and leave fallback detached while child is
++  // attached.
++  auto other_holder = std::make_unique<DummyPageHolder>(gfx::Size(800, 600));
++  Document& other_doc = other_holder->GetDocument();
++  other_doc.body()->appendChild(host);
++  EXPECT_TRUE(shadow_root.HasPendingSlotAssignmentSideEffects());
++  EXPECT_TRUE(other_doc.IsSlotAssignmentDirty());
++
++  other_doc.View()->UpdateAllLifecyclePhasesForTest();
++  EXPECT_FALSE(shadow_root.HasPendingSlotAssignmentSideEffects());
++  EXPECT_FALSE(other_doc.IsSlotAssignmentDirty());
++  EXPECT_NE(nullptr, child->GetLayoutObject());
++  EXPECT_EQ(nullptr, fallback->GetLayoutObject());
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
+index 8ebd4a58e9e3553214162e66ebb53b78fd0f6e24..51cebcb5d348135121c0e4bb594fe76241530aaf 100644
+--- a/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
++++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element_test.cc
+@@ -21,6 +21,7 @@
+ #include "third_party/blink/renderer/core/dom/dom_implementation.h"
+ #include "third_party/blink/renderer/core/dom/focused_element_change_observer.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
++#include "third_party/blink/renderer/core/dom/slot_assignment_engine.h"
+ #include "third_party/blink/renderer/core/dom/slot_assignment_recalc_in_progress_scope.h"
+ #include "third_party/blink/renderer/core/html/canvas/canvas_draw_listener.h"
+ #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
+@@ -1615,6 +1616,10 @@ TEST_P(HTMLCanvasElementTest, SlotIntoCanvasWithoutSuggestedValueKeepsFocus) {
+ 
+   date->setAttribute(html_names::kSlotAttr, AtomicString("inside"));
+   inside->AssignedNodes();
++  // Lazy read runs pass 1 only; pass 2 updates canvas subtree state at the
++  // lifecycle boundary.
++  EXPECT_FALSE(date->IsInCanvasSubtree());
++  GetDocument().GetSlotAssignmentEngine().RecalcSlotAssignments();
+ 
+   EXPECT_TRUE(date->IsInCanvasSubtree());
+   EXPECT_EQ(0, counter->Count());
+@@ -1701,6 +1706,9 @@ TEST_P(HTMLCanvasElementTest, SlotIntoCanvasWithSuggestedValueDefersClear) {
+ 
+   date->setAttribute(html_names::kSlotAttr, AtomicString("first"));
+   s1->AssignedNodes();
++  // Lazy read runs pass 1 only; pass 2 runs at RecalcSlotAssignments().
++  EXPECT_FALSE(date->IsInCanvasSubtree());
++  GetDocument().GetSlotAssignmentEngine().RecalcSlotAssignments();
+ 
+   // The recalc did not clear the preview (which would rebuild the fields), so
+   // focus did not change during the recalc.
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.cc b/third_party/blink/renderer/core/html/html_slot_element.cc
+index 1499014d3b8d51a5a42cd142abf8ee920ab2137c..af3ea65d129675356266a0a8be900d203eadd122 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.cc
++++ b/third_party/blink/renderer/core/html/html_slot_element.cc
+@@ -391,7 +391,7 @@ void HTMLSlotElement::UpdateFlatTreeNodeDataForAssignedNodes(
+     }
+     previous = current;
+     if (mark_parent_slot_changed) {
+-      side_effects.nodes_needing_parent_slot_changed.push_back(current);
++      side_effects.nodes_needing_parent_slot_changed.insert(current);
+     }
+   }
+   if (previous) {
+@@ -421,8 +421,14 @@ void HTMLSlotElement::RecalcFlatTreeChildren(
+     SlotRecalcSideEffects& side_effects) {
+   DCHECK(SupportsAssignment());
+ 
+-  CHECK(side_effects.old_flat_tree_children.empty());
+-  side_effects.old_flat_tree_children.swap(flat_tree_children_);
++  if (!side_effects.initialized) {
++    side_effects.initialized = true;
++    CHECK(side_effects.old_flat_tree_children.empty());
++    side_effects.old_flat_tree_children.swap(flat_tree_children_);
++    side_effects.old_children_were_fallback = flat_tree_children_are_fallback_;
++  } else {
++    flat_tree_children_.clear();
++  }
+ 
+   const bool new_children_are_fallback = assigned_nodes_.empty();
+   if (new_children_are_fallback) {
+@@ -437,7 +443,7 @@ void HTMLSlotElement::RecalcFlatTreeChildren(
+     flat_tree_children_ = assigned_nodes_;
+   }
+ 
+-  side_effects.switched_between_assignment_and_fallback =
++  const bool switched_between_assignment_and_fallback =
+       flat_tree_children_are_fallback_ != new_children_are_fallback;
+   flat_tree_children_are_fallback_ = new_children_are_fallback;
+   // Children of a slot with assigned nodes are inactive fallback content, and
+@@ -446,16 +452,15 @@ void HTMLSlotElement::RecalcFlatTreeChildren(
+   // have been attached since then (see fallback_children_changed_).
+   side_effects.detach_fallback_children =
+       !new_children_are_fallback &&
+-      (side_effects.switched_between_assignment_and_fallback ||
+-       fallback_children_changed_);
++      (side_effects.detach_fallback_children ||
++       switched_between_assignment_and_fallback || fallback_children_changed_);
+   fallback_children_changed_ = false;
+ }
+ 
+-SlotRecalcSideEffects* HTMLSlotElement::DidRecalcAssignedNodes() {
+-  auto* side_effects = MakeGarbageCollected<SlotRecalcSideEffects>();
+-  UpdateFlatTreeNodeDataForAssignedNodes(*side_effects);
+-  RecalcFlatTreeChildren(*side_effects);
+-  return side_effects;
++void HTMLSlotElement::DidRecalcAssignedNodes(
++    SlotRecalcSideEffects& side_effects) {
++  UpdateFlatTreeNodeDataForAssignedNodes(side_effects);
++  RecalcFlatTreeChildren(side_effects);
+ }
+ 
+ void HTMLSlotElement::ApplyRecalcSideEffects(
+@@ -465,10 +470,15 @@ void HTMLSlotElement::ApplyRecalcSideEffects(
+     has_slotted_invalidation_pending_ = false;
+     PseudoStateChanged(CSSSelector::kPseudoHasSlotted);
+   }
++  Element* host = OwnerShadowHost();
+   for (Node* node : side_effects.nodes_needing_parent_slot_changed) {
+-    node->ParentSlotChanged();
++    if (node->parentNode() == host &&
++        node->AssignedSlotWithoutRecalc() == this) {
++      node->ParentSlotChanged();
++    }
+   }
+-  if (side_effects.detach_fallback_children) {
++  if (side_effects.detach_fallback_children &&
++      !flat_tree_children_are_fallback_) {
+     for (auto& child : NodeTraversal::ChildrenOf(*this)) {
+       // Detach fallback nodes. Host children which are no longer slotted are
+       // detached by SlotAssignment.
+@@ -477,9 +487,12 @@ void HTMLSlotElement::ApplyRecalcSideEffects(
+       }
+     }
+   }
+-  NotifySlottedNodesOfFlatTreeChange(
+-      side_effects.old_flat_tree_children, flat_tree_children_,
+-      side_effects.switched_between_assignment_and_fallback);
++  const bool switched_between_assignment_and_fallback =
++      side_effects.old_children_were_fallback !=
++      flat_tree_children_are_fallback_;
++  NotifySlottedNodesOfFlatTreeChange(side_effects.old_flat_tree_children,
++                                     flat_tree_children_,
++                                     switched_between_assignment_and_fallback);
+   if (display_locked_subtree) {
+     MarkAssignedNodesForDisplayLockDetachCheck();
+   }
+@@ -530,6 +543,24 @@ void HTMLSlotElement::DetachAssignedNodesLayoutTree(bool performing_reattach) {
+         node->DetachLayoutTree(performing_reattach);
+       }
+     }
++    // If pass 1 ran lazily without pass 2 yet, nodes that were previously
++    // assigned to this slot may still have layout objects parented under this
++    // slot's LayoutObject. Detach them before this slot's LayoutObject is
++    // destroyed.
++    if (ShadowRoot* root = ContainingShadowRoot();
++        root && root->HasSlotAssignment()) {
++      if (const SlotRecalcSideEffects* side_effects =
++              root->GetSlotAssignment().PendingSideEffectsForSlot(*this);
++          side_effects && !side_effects->old_children_were_fallback) {
++        const HeapVector<Member<Node>> old_assigned =
++            side_effects->old_flat_tree_children;
++        for (auto& node : old_assigned) {
++          if (host == node->parentNode()) {
++            node->DetachLayoutTree(performing_reattach);
++          }
++        }
++      }
++    }
+     // If `assigned_nodes_` was cleared during a state-preserving move (for
+     // example, moving the host while slot assignment was dirty, or moving this
+     // slot within the same shadow tree), unassigned light-DOM children of
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.h b/third_party/blink/renderer/core/html/html_slot_element.h
+index 443ab62b1cdf8a68c63bb1e65fb3a920df4c2e7a..84f1f53208dbc4bb01901b6f43c0478d2e04dcf0 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.h
++++ b/third_party/blink/renderer/core/html/html_slot_element.h
+@@ -43,7 +43,9 @@ namespace blink {
+ class AssignedNodesOptions;
+ 
+ // The side effects of recomputing one slot's assigned nodes, recorded during
+-// pass 1 of slot assignment recalc and applied during pass 2. See
++// pass 1 of slot assignment recalc and applied during pass 2. If pass 1 runs
++// multiple times lazily before pass 2 runs at the lifecycle boundary, the side
++// effects are merged against the state as of the last pass 2. See
+ // SlotAssignment.
+ class SlotRecalcSideEffects final
+     : public GarbageCollected<SlotRecalcSideEffects> {
+@@ -53,14 +55,18 @@ class SlotRecalcSideEffects final
+     visitor->Trace(nodes_needing_parent_slot_changed);
+   }
+ 
++  // True once `old_flat_tree_children` and `old_children_were_fallback` have
++  // been captured from the last pass-2-applied state.
++  bool initialized = false;
+   HeapVector<Member<Node>> old_flat_tree_children;
++  bool old_children_were_fallback = true;
+   // Assigned nodes that need ParentSlotChanged() even if the flat tree
+   // children diff does not detect them (see
+   // UpdateFlatTreeNodeDataForAssignedNodes()).
+-  HeapVector<Member<Node>> nodes_needing_parent_slot_changed;
+-  bool switched_between_assignment_and_fallback = false;
++  HeapLinkedHashSet<Member<Node>> nodes_needing_parent_slot_changed;
+   // True if the slot's children are inactive fallback content that may have
+-  // layout objects, so ApplyRecalcSideEffects() must detach them.
++  // layout objects, so ApplyRecalcSideEffects() must detach them if the slot
++  // still has assigned nodes when pass 2 runs.
+   bool detach_fallback_children = false;
+ };
+ 
+@@ -113,10 +119,10 @@ class CORE_EXPORT HTMLSlotElement final : public HTMLElement {
+   //
+   // Pass 1 (no side effects): WillRecalcAssignedNodes(), AppendAssignedNode(),
+   // then DidRecalcAssignedNodes(), which updates the flat tree node data of the
+-  // assigned nodes and the flat tree children, and returns the side effects
+-  // to apply in pass 2.
++  // assigned nodes and the flat tree children, and records/merges the side
++  // effects to apply in pass 2.
+   void WillRecalcAssignedNodes() { ClearAssignedNodes(); }
+-  SlotRecalcSideEffects* DidRecalcAssignedNodes();
++  void DidRecalcAssignedNodes(SlotRecalcSideEffects&);
+   // Pass 2: applies the side effects recorded in pass 1. Every shadow root in
+   // the recalc list has clean assignment data at this point. Side effects
+   // must follow "Recalc hooks" in slot_assignment.h.
+diff --git a/third_party/blink/renderer/core/inspector/inspector_dom_agent.cc b/third_party/blink/renderer/core/inspector/inspector_dom_agent.cc
+index c2463f2602c8175b63c152cff4a06c33dcfe9f87..03c193dbef56b027c9a794c653f0d42c31dca846 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_dom_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_dom_agent.cc
+@@ -1048,12 +1048,16 @@ protocol::Response InspectorDOMAgent::getTopLayerElements(
+ 
+   *result = std::make_unique<protocol::Array<int>>();
+   const HeapVector<Member<Document>> documents = Documents();
+-  // Pushing a node to the frontend can serialize <slot> elements, which
+-  // recalculates the slot assignment. That can remove elements from the top
+-  // layer, e.g. the ::backdrop of a dialog that is no longer slotted. So push
+-  // from a copy of each list, and do it for all documents before collecting
+-  // any ids, since pushing a node in a subframe also serializes its ancestors
+-  // in the parent document.
++  // Flush style and pending slot assignment side effects up front so top-layer
++  // pseudo-elements (e.g. ::backdrop of a dialog that is no longer slotted)
++  // are up-to-date before pushing nodes to the frontend.
++  for (const auto& document : documents) {
++    document->UpdateStyleAndLayoutTree();
++  }
++  // Pushing a node to the frontend can serialize <slot> elements; push from a
++  // copy of each list and do it for all documents before collecting any ids,
++  // since pushing a node in a subframe also serializes its ancestors in the
++  // parent document.
+   for (const auto& document : documents) {
+     const HeapVector<Member<Element>> elements = document->TopLayerElements();
+     for (const auto& element : elements) {

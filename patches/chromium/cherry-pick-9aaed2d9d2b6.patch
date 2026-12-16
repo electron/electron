@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Stade <evanstade@microsoft.com>
+Date: Mon, 14 Dec 2026 16:37:59 -0800
+Subject: SandboxFS: try to keep DB state and filesystem state more aligned
+
+This is a second layer of defense for the linked bug. This attempts to
+make the action of creating a new directory for some storage key's data
+more atomic.
+
+When the db and filesystem are out-of-sync because there's no DB entry
+pointing to 000 (e.g.) but there is a pre-existing folder at 000, and
+then deleting the pre-existing folder from the filesystem fails (e.g.
+due to FD exhaustion), we should not leave behind the brand new DB entry
+pointing to that pre-existing folder.
+
+Bug: 583008762
+Change-Id: Id09e773cda3a956d300e5035bde38dce3cdb2b8e
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8955735
+Reviewed-by: Mingyu Lei <leimy@chromium.org>
+Commit-Queue: Evan Stade <evanstade@microsoft.com>
+Cr-Commit-Position: refs/heads/main@{#1772447}
+
+diff --git a/storage/browser/file_system/obfuscated_file_util.cc b/storage/browser/file_system/obfuscated_file_util.cc
+index 1bc9829e6495b963f4c82095f087b14092e1a484..abc8b0a123c3ad6517f406153b4b3aa4ff445018 100644
+--- a/storage/browser/file_system/obfuscated_file_util.cc
++++ b/storage/browser/file_system/obfuscated_file_util.cc
+@@ -1374,6 +1374,8 @@ base::FileErrorOr<base::FilePath> ObfuscatedFileUtil::GetDirectoryForStorageKey(
+   bool exists_in_fs = delegate_->DirectoryExists(path);
+   if (!exists_in_db && exists_in_fs) {
+     if (!delegate_->DeleteFileOrDirectory(path, true)) {
++      // If deleting the directory fails, revert the DB to its prior state.
++      origin_database_->RemovePathForOrigin(id);
+       return base::unexpected(base::File::FILE_ERROR_FAILED);
+     }
+     exists_in_fs = false;
+@@ -1383,6 +1385,11 @@ base::FileErrorOr<base::FilePath> ObfuscatedFileUtil::GetDirectoryForStorageKey(
+     if (!create || delegate_->CreateDirectory(path, false /* exclusive */,
+                                               true /* recursive */) !=
+                        base::File::FILE_OK) {
++      // If creating the directory fails, remove from the DB as well. Otherwise
++      // that row may be orphaned indefinitely, since future
++      // GetDirectoryForStorageKey() calls with create=false will keep returning
++      // FILE_ERROR_NOT_FOUND.
++      origin_database_->RemovePathForOrigin(id);
+       return base::unexpected(create ? base::File::FILE_ERROR_FAILED
+                                      : base::File::FILE_ERROR_NOT_FOUND);
+     }
+diff --git a/storage/browser/file_system/obfuscated_file_util_unittest.cc b/storage/browser/file_system/obfuscated_file_util_unittest.cc
+index 79ce6f8318257099408e939c760194d2ec019bba..1b2d4491ccb9676c3ceb20206e53c78e60258b1c 100644
+--- a/storage/browser/file_system/obfuscated_file_util_unittest.cc
++++ b/storage/browser/file_system/obfuscated_file_util_unittest.cc
+@@ -45,6 +45,7 @@
+ #include "storage/browser/file_system/file_system_operation_context.h"
+ #include "storage/browser/file_system/file_system_url.h"
+ #include "storage/browser/file_system/file_system_usage_cache.h"
++#include "storage/browser/file_system/obfuscated_file_util_disk_delegate.h"
+ #include "storage/browser/file_system/obfuscated_file_util_memory_delegate.h"
+ #include "storage/browser/file_system/sandbox_directory_database.h"
+ #include "storage/browser/file_system/sandbox_file_system_backend_delegate.h"
+@@ -862,6 +863,55 @@ class ObfuscatedFileUtilTest : public testing::Test,
+     task_environment_.RunUntilIdle();
+   }
+ 
++  void GetDirectoryRollbackOnDeleteFailureTestBody() {
++    if (GetParam() != TestMode::kRegularFirstParty) {
++      return;
++    }
++
++    class FailDeleteDelegate : public ObfuscatedFileUtilDiskDelegate {
++     public:
++      bool DeleteFileOrDirectory(const base::FilePath& path,
++                                 bool recursive) override {
++        return false;
++      }
++    };
++
++    base::ScopedTempDir temp_dir;
++    ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
++    std::unique_ptr<ObfuscatedFileUtil> file_util =
++        ObfuscatedFileUtil::CreateForTesting(/*special_storage_policy=*/nullptr,
++                                             temp_dir.GetPath(),
++                                             /*env_override=*/nullptr,
++                                             /*is_incognito=*/false);
++    file_util->delegate_ = std::make_unique<FailDeleteDelegate>();
++
++    // Simulate a pre-existing directory "000" on disk that is not tracked in
++    // the origin database (e.g. after database reset).
++    base::FilePath stale_dir =
++        file_util->file_system_directory_.AppendASCII("000");
++    ASSERT_TRUE(base::CreateDirectory(stale_dir));
++    ASSERT_TRUE(base::WriteFile(stale_dir.AppendASCII("file"), "data"));
++
++    blink::StorageKey origin_a_key =
++        blink::StorageKey::CreateFromStringForTesting("https://foo.example");
++    std::string origin_a_id = GetIdentifierFromOrigin(origin_a_key.origin());
++
++    // First attempt allocates "000", but fails to delete the pre-existing
++    // directory.
++    EXPECT_THAT(
++        file_util->GetDirectoryForStorageKey(origin_a_key, /*create=*/true),
++        base::test::ErrorIs(base::File::FILE_ERROR_FAILED));
++    EXPECT_FALSE(file_util->origin_database_->HasOriginPath(origin_a_id));
++
++    // A subsequent attempt must not bind the origin to the undeleted "000"
++    // directory.
++    base::FileErrorOr<base::FilePath> second_result =
++        file_util->GetDirectoryForStorageKey(origin_a_key, /*create=*/true);
++    ASSERT_TRUE(second_result.has_value());
++    EXPECT_NE(stale_dir, second_result.value());
++    EXPECT_TRUE(base::PathExists(stale_dir.AppendASCII("file")));
++  }
++
+   void DestroyDirectoryDatabase_IsolatedTestBody() {
+     storage_policy_->AddIsolated(origin().GetURL());
+     FileSystemURL url = FileSystemURL::CreateForTest(
+@@ -2741,4 +2791,8 @@ TEST_P(ObfuscatedFileUtilTest, DeleteDirectoryForBucketAndType_DeleteAll) {
+                   .has_value());
+ }
+ 
++TEST_P(ObfuscatedFileUtilTest, GetDirectoryRollbackOnDeleteFailure) {
++  GetDirectoryRollbackOnDeleteFailureTestBody();
++}
++
+ }  // namespace storage

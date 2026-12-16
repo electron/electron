@@ -1,0 +1,642 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fred Shih <ffred@chromium.org>
+Date: Fri, 11 Dec 2026 15:50:00 -0800
+Subject: [M160] [views] Defer occlusion and update SublevelManager children
+ first
+
+Original change's description:
+> [views] Defer occlusion and update SublevelManager children first
+>
+> SublevelManager::OrderChildWidget() previously erased `child` from
+> `children_`, retained iterators (`insert_it` / `next_it`) into
+> `children_`, called Widget::StackAboveWidget(), and then re-inserted
+> `child` using the saved `insert_it`.
+>
+> On Aura, Widget::StackAboveWidget() reaches
+> aura::Window::StackChildRelativeTo(), whose local
+> WindowOcclusionTracker::ScopedPause triggers synchronous occlusion
+> recomputation and observer notifications on exit. Those observers can
+> create, reorder, or destroy child widgets mid-operation, invalidating
+> the saved iterators or mutating the widget tree before sublevel ordering
+> finishes.
+>
+> Fix this in two parts:
+> 1. Platform-agnostic: in SublevelManager::OrderChildWidget(), finish
+>    updating `children_` (erase, compute insertion position and
+>    neighbors, insert) before issuing any Widget::StackAboveWidget()
+>    calls (including ShouldStackAboveParent()) so iterators into
+>    `children_` are never held across native stacking calls and
+>    `children_` stays consistent if observers mutate it.
+> 2. Aura (USE_AURA): hold aura::WindowOcclusionTracker::ScopedPause
+>    across SublevelManager::EnsureOwnerSublevel(),
+>    SublevelManager::EnsureOwnerTreeSublevel(), and
+>    Widget::HandleShowRequested() so occlusion notifications are deferred
+>    until sublevel ordering (including the two-step `next_widget`
+>    stacking workaround) and OnAnyWidgetShown() finish. On macOS (the
+>    only non-Aura Views platform), WindowOcclusionCheckerMac already
+>    schedules occlusion updates asynchronously (crbug.com/1300929).
+>
+> TAG=agy
+> CONV=d602f1cd-dde6-4e8f-a415-78d1d1376bf3
+>
+> Bug: 590077497
+> Test: views_unittests --gtest_filter=*SublevelManager*
+> Change-Id: If26e66eaf1a80a9f4df25f4d63ac6ce85c11b9c6
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896948
+> Reviewed-by: David Yeung <dayeung@chromium.org>
+> Commit-Queue: Fred Shih <ffred@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1762224}
+
+(cherry picked from commit f1c76613ec0ff70d22151d43e9381d5212ae27d4)
+
+Bug: 593677092,590077497
+Change-Id: If26e66eaf1a80a9f4df25f4d63ac6ce85c11b9c6
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8962389
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8195@{#1334}
+Cr-Branched-From: 94a14563e62852609a2d09e2b000dd859ae39996-refs/heads/main@{#1758256}
+
+diff --git a/ui/views/widget/sublevel_manager.cc b/ui/views/widget/sublevel_manager.cc
+index d78cb32ac112db55e7fd1baa7f231bf7aa05c170..474afe5a6794c079a02b0ad496498c411e927a32 100644
+--- a/ui/views/widget/sublevel_manager.cc
++++ b/ui/views/widget/sublevel_manager.cc
+@@ -5,11 +5,18 @@
+ #include "ui/views/widget/sublevel_manager.h"
+ 
+ #include <algorithm>
++#include <iterator>
+ 
++#include "base/check_op.h"
++#include "base/not_fatal_until.h"
+ #include "build/build_config.h"
+ #include "ui/views/widget/native_widget_private.h"
+ #include "ui/views/widget/widget.h"
+ 
++#if defined(USE_AURA)
++#include "ui/aura/window_occlusion_tracker.h"
++#endif
++
+ namespace {
+ 
+ bool ShouldStackAboveParent(views::Widget* widget) {
+@@ -56,6 +63,11 @@ int SublevelManager::GetSublevel() const {
+ }
+ 
+ void SublevelManager::EnsureOwnerSublevel() {
++#if defined(USE_AURA)
++  // Defer occlusion notifications until sublevel ordering completes so
++  // synchronous occlusion observers cannot mutate or destroy widgets mid-walk.
++  aura::WindowOcclusionTracker::ScopedPause pause_occlusion;
++#endif
+   // Walk through the path to the root and ensure sublevel on every widget
+   // on the path. This is to work around the behavior on some platforms
+   // where showing an activatable widget brings its ancestors to the front.
+@@ -69,6 +81,11 @@ void SublevelManager::EnsureOwnerSublevel() {
+ }
+ 
+ void SublevelManager::EnsureOwnerTreeSublevel() {
++#if defined(USE_AURA)
++  // Defer occlusion notifications until the entire tree walk completes so
++  // synchronous occlusion observers cannot mutate or destroy widgets mid-walk.
++  aura::WindowOcclusionTracker::ScopedPause pause_occlusion;
++#endif
+   auto children_copy = children_;
+   for (Widget* child : children_copy) {
+     if (IsTrackingChildWidget(child)) {
+@@ -103,46 +120,60 @@ void SublevelManager::OnWidgetChildRemoved(Widget* owner, Widget* child) {
+ }
+ 
+ void SublevelManager::OrderChildWidget(Widget* child) {
+-  auto removed = std::ranges::remove(children_, child);
+-  CHECK_EQ(1u, removed.size(), base::NotFatalUntil::M163);
+-  children_.erase(removed.begin(), removed.end());
++  Widget* prev_widget = nullptr;
++  Widget* next_widget = nullptr;
++  {
++    auto removed = std::ranges::remove(children_, child);
++    CHECK_EQ(1u, removed.size(), base::NotFatalUntil::M163);
++    children_.erase(removed.begin(), removed.end());
++
++    ui::ZOrderLevel child_level = child->GetZOrderLevel();
++    auto insert_it = FindInsertPosition(child);
++
++    // Stacking above an invisible widget is a no-op on Mac. Therefore, find
++    // only visible ones.
++    auto find_visible_widget_of_same_level = [child_level](Widget* widget) {
++      return widget->IsVisible() && widget->GetZOrderLevel() == child_level;
++    };
++
++    auto prev_it = std::ranges::find_if(std::make_reverse_iterator(insert_it),
++                                        std::crend(children_),
++                                        find_visible_widget_of_same_level);
++    if (prev_it != std::crend(children_)) {
++      prev_widget = *prev_it;
++    } else {
++      // x11 bug: stacking above the base `owner_` will cause `child` to become
++      // unresponsive after the base widget is minimized. As a workaround, we
++      // position `child` relative to the next child widget.
++
++      // Find the closest next widget at the same level.
++      auto next_it = std::ranges::find_if(insert_it, std::cend(children_),
++                                          find_visible_widget_of_same_level);
++      if (next_it != std::cend(children_)) {
++        next_widget = *next_it;
++      }
++    }
++
++    // Update `children_` before calling `StackAboveWidget()`, which may
++    // synchronously notify window observers and mutate `children_`,
++    // invalidating iterators.
++    children_.insert(insert_it, child);
++  }
+ 
++  // macOS fullscreen workaround: stack `child` above its parent `owner_` first
++  // so subsequent sibling stacking positions `child` among its siblings rather
++  // than having `StackAboveWidget(owner_)` move `child` below them.
+   if (ShouldStackAboveParent(child)) {
+     child->StackAboveWidget(owner_);
+   }
+ 
+-  ui::ZOrderLevel child_level = child->GetZOrderLevel();
+-  auto insert_it = FindInsertPosition(child);
+-
+-  // Stacking above an invisible widget is a no-op on Mac. Therefore, find only
+-  // visible ones.
+-  auto find_visible_widget_of_same_level = [child_level](Widget* widget) {
+-    return widget->IsVisible() && widget->GetZOrderLevel() == child_level;
+-  };
+-
+-  auto prev_it = std::ranges::find_if(std::make_reverse_iterator(insert_it),
+-                                      std::crend(children_),
+-                                      find_visible_widget_of_same_level);
+-
+-  if (prev_it == children_.rend()) {
+-    // x11 bug: stacking above the base `owner_` will cause `child` to become
+-    // unresponsive after the base widget is minimized. As a workaround, we
+-    // position `child` relative to the next child widget.
+-
+-    // Find the closest next widget at the same level.
+-    auto next_it = std::ranges::find_if(insert_it, std::cend(children_),
+-                                        find_visible_widget_of_same_level);
+-
+-    // Put `child` below `next_it`.
+-    if (next_it != std::end(children_)) {
+-      child->StackAboveWidget(*next_it);
+-      (*next_it)->StackAboveWidget(child);
+-    }
+-  } else {
+-    child->StackAboveWidget(*prev_it);
++  if (prev_widget) {
++    child->StackAboveWidget(prev_widget);
++  } else if (next_widget) {
++    // Put `child` below `next_widget`.
++    child->StackAboveWidget(next_widget);
++    next_widget->StackAboveWidget(child);
+   }
+-
+-  children_.insert(insert_it, child);
+ }
+ 
+ bool SublevelManager::IsTrackingChildWidget(Widget* child) {
+diff --git a/ui/views/widget/sublevel_manager_unittest.cc b/ui/views/widget/sublevel_manager_unittest.cc
+index 6eb42660e5946c37859e8350a4508510ad7873b3..17be73494cdc5c55c5a1692e36e257adb71e3f9d 100644
+--- a/ui/views/widget/sublevel_manager_unittest.cc
++++ b/ui/views/widget/sublevel_manager_unittest.cc
+@@ -5,6 +5,7 @@
+ #include "ui/views/widget/sublevel_manager.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <memory>
+ #include <string>
+ #include <tuple>
+@@ -14,6 +15,18 @@
+ #include "ui/views/test/views_test_base.h"
+ #include "ui/views/test/widget_test.h"
+ 
++#if defined(USE_AURA)
++#include <vector>
++
++#include "base/functional/callback.h"
++#include "base/scoped_observation.h"
++#include "base/test/bind.h"
++#include "ui/aura/window.h"
++#include "ui/aura/window_observer.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/views/widget/any_widget_observer.h"
++#endif
++
+ #if BUILDFLAG(IS_MAC)
+ #include "base/mac/mac_util.h"
+ #endif
+@@ -385,6 +398,380 @@ TEST_P(SublevelManagerTest, DestroyingChildIsUntracked) {
+   EXPECT_FALSE(IsTrackingChildWidget(root->GetSublevelManager(), child_ptr));
+ }
+ 
++#if defined(USE_AURA)
++namespace {
++
++class OnStackingChangedCallbackObserver : public aura::WindowObserver {
++ public:
++  OnStackingChangedCallbackObserver(aura::Window* window,
++                                    base::OnceClosure callback)
++      : callback_(std::move(callback)) {
++    observation_.Observe(window);
++  }
++
++  void OnWindowStackingChanged(aura::Window* window) override {
++    if (callback_) {
++      observation_.Reset();
++      std::move(callback_).Run();
++    }
++  }
++
++  void OnWindowDestroying(aura::Window* window) override {
++    observation_.Reset();
++  }
++
++ private:
++  base::ScopedObservation<aura::Window, aura::WindowObserver> observation_{
++      this};
++  base::OnceClosure callback_;
++};
++
++class OnOcclusionChangedCallbackObserver : public aura::WindowObserver {
++ public:
++  OnOcclusionChangedCallbackObserver(aura::Window* window,
++                                     base::OnceClosure callback)
++      : callback_(std::move(callback)) {
++    observation_.Observe(window);
++  }
++
++  void OnWindowOcclusionChanged(aura::Window* window) override {
++    if (callback_) {
++      observation_.Reset();
++      std::move(callback_).Run();
++    }
++  }
++
++  void OnWindowDestroying(aura::Window* window) override {
++    observation_.Reset();
++  }
++
++ private:
++  base::ScopedObservation<aura::Window, aura::WindowObserver> observation_{
++      this};
++  base::OnceClosure callback_;
++};
++
++void MakeOpaqueAtBounds(Widget* widget, const gfx::Rect& bounds) {
++  widget->SetBounds(bounds);
++  widget->GetNativeWindow()->SetTransparent(false);
++}
++
++}  // namespace
++
++// Regression test for crbug.com/590077497: adding child widgets synchronously
++// during `StackAboveWidget()` reallocates `SublevelManager::children_` and must
++// not invalidate iterators in `OrderChildWidget()`.
++TEST_P(SublevelManagerTest, ReentrantChildAddedDuringOrderChildWidget) {
++  std::unique_ptr<Widget> root =
++      CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET);
++  ShowWidget(root);
++
++  const auto activatable =
++      std::get<Widget::InitParams::Activatable>(GetParam());
++  std::unique_ptr<Widget> child0 =
++      CreateChildWidget(root.get(), ui::ZOrderLevel::kNormal, 0, activatable);
++  std::unique_ptr<Widget> child1 =
++      CreateChildWidget(root.get(), ui::ZOrderLevel::kNormal, 1, activatable);
++  std::unique_ptr<Widget> child2 =
++      CreateChildWidget(root.get(), ui::ZOrderLevel::kNormal, 2, activatable);
++
++  ShowWidget(child0);
++  ShowWidget(child2);
++
++  // Exercise the `prev_widget` path: ordering `child1` (sublevel 1) stacks it
++  // above `child0` (sublevel 0). Synchronously add enough children during
++  // stacking to force `children_` reallocation.
++  std::vector<std::unique_ptr<Widget>> extra_children;
++  bool prev_callback_ran = false;
++  OnStackingChangedCallbackObserver prev_observer(
++      child1->GetNativeWindow(), base::BindLambdaForTesting([&]() {
++        prev_callback_ran = true;
++        for (int i = 0; i < 16; ++i) {
++          extra_children.push_back(CreateChildWidget(
++              root.get(), ui::ZOrderLevel::kNormal, 3, activatable));
++        }
++      }));
++
++  ShowWidget(child1);
++  EXPECT_TRUE(prev_callback_ran);
++  EXPECT_TRUE(IsTrackingChildWidget(root->GetSublevelManager(), child1.get()));
++  EXPECT_TRUE(
++      test::WidgetTest::IsWindowStackedAbove(child1.get(), child0.get()));
++
++  // Exercise the `next_widget` path: moving `child2` to sublevel -1 has no
++  // preceding visible sibling, so it stacks relative to `child0`.
++  bool next_callback_ran = false;
++  OnStackingChangedCallbackObserver next_observer(
++      child2->GetNativeWindow(), base::BindLambdaForTesting([&]() {
++        next_callback_ran = true;
++        for (int i = 0; i < 32; ++i) {
++          extra_children.push_back(CreateChildWidget(
++              root.get(), ui::ZOrderLevel::kNormal, 4, activatable));
++        }
++      }));
++
++  child2->SetZOrderSublevel(-1);
++  EXPECT_TRUE(next_callback_ran);
++  EXPECT_TRUE(IsTrackingChildWidget(root->GetSublevelManager(), child2.get()));
++  EXPECT_TRUE(
++      test::WidgetTest::IsWindowStackedAbove(child0.get(), child2.get()));
++}
++
++// Destroying the child being ordered during `StackAboveWidget()` (via
++// occlusion notification) must not re-insert a dangling pointer into
++// `SublevelManager::children_` or UAF in `Widget::HandleShowRequested()`.
++TEST_P(SublevelManagerTest, ReentrantChildDestroyedDuringOrderChildWidget) {
++  const gfx::Rect kOverlapBounds(0, 0, 100, 100);
++  const gfx::Rect kNonOverlapBounds(200, 0, 100, 100);
++  const auto activatable =
++      std::get<Widget::InitParams::Activatable>(GetParam());
++
++  std::unique_ptr<Widget> root =
++      CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET);
++  MakeOpaqueAtBounds(root.get(), kNonOverlapBounds);
++  ShowWidget(root);
++
++  std::unique_ptr<Widget> child0 =
++      CreateChildWidget(root.get(), ui::ZOrderLevel::kNormal, 0, activatable);
++  MakeOpaqueAtBounds(child0.get(), kOverlapBounds);
++  ShowWidget(child0);
++
++  // `occluded` sits at sublevel 1 (above `child0`), so it is initially visible.
++  std::unique_ptr<Widget> occluded =
++      CreateChildWidget(root.get(), ui::ZOrderLevel::kNormal, 1, activatable);
++  MakeOpaqueAtBounds(occluded.get(), kOverlapBounds);
++  ShowWidget(occluded);
++  occluded->GetNativeWindow()->TrackOcclusionState();
++  ASSERT_EQ(occluded->GetNativeWindow()->GetOcclusionState(),
++            aura::Window::OcclusionState::VISIBLE);
++
++  Widget* child0_ptr = child0.get();
++  bool callback_ran = false;
++  OnOcclusionChangedCallbackObserver observer(occluded->GetNativeWindow(),
++                                              base::BindLambdaForTesting([&]() {
++                                                callback_ran = true;
++                                                child0.reset();
++                                              }));
++
++  // Raising `child0` to sublevel 2 stacks it above `occluded`, synchronously
++  // firing `OnWindowOcclusionChanged` inside `OrderChildWidget()`, which
++  // destroys `child0`.
++  child0->SetZOrderSublevel(2);
++
++  EXPECT_TRUE(callback_ran);
++  EXPECT_EQ(child0, nullptr);
++  EXPECT_FALSE(IsTrackingChildWidget(root->GetSublevelManager(), child0_ptr));
++}
++
++// Verifies that `Widget::HandleShowRequested()` defers occlusion notifications
++// until after `EnsureOwnerSublevel()` and `OnAnyWidgetShown()` complete.
++TEST_P(SublevelManagerTest, ReentrantChildDestroyedDuringShowInactive) {
++  const gfx::Rect kOverlapBounds(0, 0, 100, 100);
++  const gfx::Rect kNonOverlapBounds(200, 0, 100, 100);
++  const auto activatable =
++      std::get<Widget::InitParams::Activatable>(GetParam());
++
++  std::unique_ptr<Widget> root =
++      CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET);
++  MakeOpaqueAtBounds(root.get(), kNonOverlapBounds);
++  ShowWidget(root);
++
++  std::unique_ptr<Widget> occluded =
++      CreateChildWidget(root.get(), ui::ZOrderLevel::kNormal, 1, activatable);
++  MakeOpaqueAtBounds(occluded.get(), kOverlapBounds);
++  ShowWidget(occluded);
++  occluded->GetNativeWindow()->TrackOcclusionState();
++
++  std::unique_ptr<Widget> child =
++      CreateChildWidget(root.get(), ui::ZOrderLevel::kNormal, 2, activatable);
++  MakeOpaqueAtBounds(child.get(), kOverlapBounds);
++  // Ensure `child` starts below `occluded` in native stacking order regardless
++  // of platform activation-time reordering (e.g., Windows).
++  occluded->StackAboveWidget(child.get());
++  ASSERT_EQ(occluded->GetNativeWindow()->GetOcclusionState(),
++            aura::Window::OcclusionState::VISIBLE);
++
++  // Calling `ShowInactive()` invokes `HandleShowRequested()` ->
++  // `EnsureOwnerSublevel()` -> `OrderChildWidget()`, stacking `child` above
++  // `occluded`. Occlusion notifications must be deferred until after
++  // `OnAnyWidgetShown()` completes.
++  Widget* child_ptr = child.get();
++  bool shown_callback_ran = false;
++  bool occlusion_callback_ran = false;
++  AnyWidgetObserver any_widget_observer{test::AnyWidgetTestPasskey()};
++  any_widget_observer.set_shown_callback(
++      base::BindLambdaForTesting([&](Widget* widget) {
++        if (widget == child_ptr) {
++          EXPECT_FALSE(occlusion_callback_ran);
++          shown_callback_ran = true;
++        }
++      }));
++  OnOcclusionChangedCallbackObserver observer(occluded->GetNativeWindow(),
++                                              base::BindLambdaForTesting([&]() {
++                                                EXPECT_TRUE(shown_callback_ran);
++                                                occlusion_callback_ran = true;
++                                                child.reset();
++                                              }));
++
++  child->ShowInactive();
++
++  EXPECT_TRUE(shown_callback_ran);
++  EXPECT_TRUE(occlusion_callback_ran);
++  EXPECT_EQ(child, nullptr);
++  EXPECT_FALSE(IsTrackingChildWidget(root->GetSublevelManager(), child_ptr));
++}
++
++// Verifies that occlusion computation is paused across the two-step
++// `next_widget` stacking workaround (`child` above `next_widget`, then
++// `next_widget` above `child`), so the transient inverted stacking state does
++// not dispatch spurious occlusion notifications mid-operation.
++TEST_P(SublevelManagerTest, OcclusionDeferredAcrossTwoStepNextWidgetStacking) {
++  const gfx::Rect kOverlapBounds(0, 0, 100, 100);
++  const gfx::Rect kNonOverlapBounds(200, 0, 100, 100);
++  const auto activatable =
++      std::get<Widget::InitParams::Activatable>(GetParam());
++
++  std::unique_ptr<Widget> root =
++      CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET);
++  MakeOpaqueAtBounds(root.get(), kNonOverlapBounds);
++  ShowWidget(root);
++
++  std::unique_ptr<Widget> child0 =
++      CreateChildWidget(root.get(), ui::ZOrderLevel::kNormal, 0, activatable);
++  MakeOpaqueAtBounds(child0.get(), kOverlapBounds);
++
++  std::unique_ptr<Widget> occluded =
++      CreateChildWidget(root.get(), ui::ZOrderLevel::kNormal, 1, activatable);
++  MakeOpaqueAtBounds(occluded.get(), kOverlapBounds);
++  ShowWidget(occluded);
++  occluded->GetNativeWindow()->TrackOcclusionState();
++  ASSERT_EQ(occluded->GetNativeWindow()->GetOcclusionState(),
++            aura::Window::OcclusionState::VISIBLE);
++
++  // `child0` (sublevel 0) has no preceding sibling, so `OrderChildWidget()`
++  // temporarily stacks `child0` above `occluded` and then stacks `occluded`
++  // back above `child0`. With occlusion paused across `EnsureOwnerSublevel()`,
++  // `occluded` remains VISIBLE throughout and never notifies observers. Use
++  // `ShowInactive()` so activation does not stack `child0` to top beforehand.
++  bool occlusion_callback_ran = false;
++  OnOcclusionChangedCallbackObserver observer(
++      occluded->GetNativeWindow(),
++      base::BindLambdaForTesting([&]() { occlusion_callback_ran = true; }));
++
++  child0->ShowInactive();
++
++  EXPECT_FALSE(occlusion_callback_ran);
++  EXPECT_EQ(occluded->GetNativeWindow()->GetOcclusionState(),
++            aura::Window::OcclusionState::VISIBLE);
++  EXPECT_TRUE(
++      test::WidgetTest::IsWindowStackedAbove(occluded.get(), child0.get()));
++}
++
++// Destroying an ancestor widget during `EnsureOwnerSublevel()` must not UAF
++// when continuing the walk up the widget hierarchy.
++TEST_P(SublevelManagerTest, ReentrantParentDestroyedDuringEnsureOwnerSublevel) {
++  const gfx::Rect kOverlapBounds(0, 0, 100, 100);
++  const gfx::Rect kNonOverlapBounds(200, 0, 100, 100);
++  const auto activatable =
++      std::get<Widget::InitParams::Activatable>(GetParam());
++
++  std::unique_ptr<Widget> grandparent =
++      CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET);
++  MakeOpaqueAtBounds(grandparent.get(), kNonOverlapBounds);
++  ShowWidget(grandparent);
++
++  std::unique_ptr<Widget> parent = CreateChildWidget(
++      grandparent.get(), ui::ZOrderLevel::kNormal, 0, activatable);
++  MakeOpaqueAtBounds(parent.get(), kOverlapBounds);
++  ShowWidget(parent);
++
++  std::unique_ptr<Widget> occluded = CreateChildWidget(
++      grandparent.get(), ui::ZOrderLevel::kNormal, 1, activatable);
++  MakeOpaqueAtBounds(occluded.get(), kOverlapBounds);
++  ShowWidget(occluded);
++  occluded->GetNativeWindow()->TrackOcclusionState();
++  ASSERT_EQ(occluded->GetNativeWindow()->GetOcclusionState(),
++            aura::Window::OcclusionState::VISIBLE);
++
++  std::unique_ptr<Widget> child =
++      CreateChildWidget(parent.get(), ui::ZOrderLevel::kNormal, 0, activatable);
++  MakeOpaqueAtBounds(child.get(), kNonOverlapBounds);
++  ShowWidget(child);
++
++  bool callback_ran = false;
++  OnOcclusionChangedCallbackObserver observer(occluded->GetNativeWindow(),
++                                              base::BindLambdaForTesting([&]() {
++                                                callback_ran = true;
++                                                child.reset();
++                                                parent.reset();
++                                              }));
++
++  // Raising `parent` above `occluded` stacks it above `occluded`, triggering
++  // `OnWindowOcclusionChanged` which destroys `parent` (and `child`) during
++  // `EnsureOwnerSublevel()`.
++  parent->SetZOrderSublevel(2);
++
++  EXPECT_TRUE(callback_ran);
++  EXPECT_EQ(parent, nullptr);
++  EXPECT_EQ(child, nullptr);
++}
++
++// Destroying sibling widgets during `EnsureOwnerTreeSublevel()` must not UAF
++// when continuing iteration over remaining children.
++TEST_P(SublevelManagerTest,
++       ReentrantSiblingDestroyedDuringEnsureOwnerTreeSublevel) {
++  const gfx::Rect kOverlapBounds(0, 0, 100, 100);
++  const gfx::Rect kNonOverlapBounds(200, 0, 100, 100);
++  const auto activatable =
++      std::get<Widget::InitParams::Activatable>(GetParam());
++
++  std::unique_ptr<Widget> root =
++      CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET);
++  MakeOpaqueAtBounds(root.get(), kNonOverlapBounds);
++  ShowWidget(root);
++
++  std::unique_ptr<Widget> occluded =
++      CreateChildWidget(root.get(), ui::ZOrderLevel::kNormal, 1, activatable);
++  MakeOpaqueAtBounds(occluded.get(), kOverlapBounds);
++  ShowWidget(occluded);
++  occluded->GetNativeWindow()->TrackOcclusionState();
++
++  // Create `child0` (sublevel 2) and `child1` (sublevel 0) after showing
++  // `occluded` so platform activation-time reordering (e.g., Windows) does not
++  // pre-reorder them. Place `child0` below `occluded` in native order while
++  // leaving `children_` out of order (`[occluded(1), child0(2), child1(0)]`).
++  std::unique_ptr<Widget> child0 =
++      CreateChildWidget(root.get(), ui::ZOrderLevel::kNormal, 2, activatable);
++  MakeOpaqueAtBounds(child0.get(), kOverlapBounds);
++  occluded->StackAboveWidget(child0.get());
++  child0->GetNativeWindow()->Show();
++  ASSERT_EQ(occluded->GetNativeWindow()->GetOcclusionState(),
++            aura::Window::OcclusionState::VISIBLE);
++
++  std::unique_ptr<Widget> child1 =
++      CreateChildWidget(root.get(), ui::ZOrderLevel::kNormal, 0, activatable);
++  MakeOpaqueAtBounds(child1.get(), kNonOverlapBounds);
++
++  Widget* child0_ptr = child0.get();
++  Widget* child1_ptr = child1.get();
++  bool callback_ran = false;
++  OnOcclusionChangedCallbackObserver observer(occluded->GetNativeWindow(),
++                                              base::BindLambdaForTesting([&]() {
++                                                callback_ran = true;
++                                                child1.reset();
++                                                child0.reset();
++                                              }));
++
++  root->GetSublevelManager()->EnsureOwnerTreeSublevel();
++
++  EXPECT_TRUE(callback_ran);
++  EXPECT_EQ(child0, nullptr);
++  EXPECT_EQ(child1, nullptr);
++  EXPECT_FALSE(IsTrackingChildWidget(root->GetSublevelManager(), child0_ptr));
++  EXPECT_FALSE(IsTrackingChildWidget(root->GetSublevelManager(), child1_ptr));
++}
++#endif  // defined(USE_AURA)
++
+ // TODO(crbug.com/40227915): We should also test NativeWidgetType::kDesktop,
+ // but currently IsWindowStackedAbove() does not work for desktop widgets.
+ INSTANTIATE_TEST_SUITE_P(
+diff --git a/ui/views/widget/widget.cc b/ui/views/widget/widget.cc
+index f76ebbea68fc0c14c018a5d2a0aaf4f12bc946db..f1a5d6348c45aa0379fa5069273462f44254c356 100644
+--- a/ui/views/widget/widget.cc
++++ b/ui/views/widget/widget.cc
+@@ -82,6 +82,10 @@
+ #include "ui/ozone/public/ozone_platform.h"
+ #endif
+ 
++#if defined(USE_AURA)
++#include "ui/aura/window_occlusion_tracker.h"
++#endif
++
+ namespace views {
+ 
+ class Widget::ParentThemeObserver : public ui::ColorProviderSourceObserver {
+@@ -3108,6 +3112,12 @@ void Widget::MaybeNotifyParentAboutWindowModalVisibilityChanged(bool visible) {
+ }
+ 
+ void Widget::HandleShowRequested() {
++#if defined(USE_AURA)
++  // Defer occlusion notifications until after sublevel ordering and
++  // `OnAnyWidgetShown()` complete so occlusion observers cannot destroy `this`
++  // before `OnAnyWidgetShown()` runs.
++  aura::WindowOcclusionTracker::ScopedPause pause_occlusion;
++#endif
+   sublevel_manager_->EnsureOwnerSublevel();
+   internal::AnyWidgetObserverSingleton::GetInstance()->OnAnyWidgetShown(this);
+ }

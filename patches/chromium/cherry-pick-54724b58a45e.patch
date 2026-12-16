@@ -1,0 +1,347 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rakina Zata Amni <rakina@chromium.org>
+Date: Wed, 9 Dec 2026 09:28:58 -0800
+Subject: [M160] Guard RenderProcessGone() against deleting `this`
+
+Original change's description:
+> Guard RenderProcessGone() against deleting `this`
+>
+> When a speculative RenderFrameHost with a pending-commit navigation
+> gets RenderProcessGone(), ResetOwnedNavigationRequests() destroys the
+> navigation requests it owns. That can synchronously delete `this`:
+> destroying a NavigationRequest can drop the last reference to a
+> SiteInstance and trigger renderer fast shutdown, which evicts a
+> back/forward cached page whose restore is queued behind the
+> pending-commit navigation. Evicting it restarts the restore, which
+> resets the FrameTreeNode's NavigationRequest and, since the speculative
+> RenderFrameHost no longer owns any pending-commit navigation, discards
+> it via DiscardSpeculativeRFHIfUnused(). RenderProcessGone() then
+> continues to use the freed `this`.
+>
+> Fix the reported chain by taking a WeakPtr in RenderProcessGone() and
+> returning early after ResetOwnedNavigationRequests() if `this` was
+> destroyed; there is nothing left to clean up in that case. The
+> regression test triggers the eviction from a DidFinishNavigation()
+> observer of the discarded pending-commit navigation.
+>
+> As defense in depth, also return early after the other calls in
+> RenderProcessGone() that run observers or callbacks and could likewise
+> delete `this`: EvictFromBackForwardCacheWithReason(),
+> CancelPrerendering(), RenderWidgetHostImpl::RendererExited(),
+> ResetLoadingState(), resetting `pending_navigate_`,
+> CleanUpMediaStreams(), ResetChildren(), RenderFrameDeleted(), and the
+> Android smart clip callbacks (which are now moved out of
+> `smart_clip_callbacks_` before running). Add matching WeakPtr checks
+> inside RenderFrameDeleted() (after notifying the delegate) and
+> CleanUpMediaStreams() (after each OnMediaStreamRemoved()).
+>
+> Fixed: 590106540
+> Change-Id: I8c660f340b553d7a7b9503a177c6dae13932e51f
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8835247
+> Reviewed-by: Charlie Reis <creis@chromium.org>
+> Commit-Queue: Rakina Zata Amni <rakina@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1758795}
+
+(cherry picked from commit 1b2a0b68b2b9664ca0f8a15bdf71d35864528e46)
+
+Bug: 592451300,590106540
+Change-Id: I8c660f340b553d7a7b9503a177c6dae13932e51f
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8890829
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: Rakina Zata Amni <rakina@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8195@{#1059}
+Cr-Branched-From: 94a14563e62852609a2d09e2b000dd859ae39996-refs/heads/main@{#1758256}
+
+diff --git a/content/browser/back_forward_cache_internal_browsertest.cc b/content/browser/back_forward_cache_internal_browsertest.cc
+index 44698e7a91beafedb72cc64488e19f78a3967fd4..ff551c3e4d25ae70fa23c3ee81afc12f5ae4b09f 100644
+--- a/content/browser/back_forward_cache_internal_browsertest.cc
++++ b/content/browser/back_forward_cache_internal_browsertest.cc
+@@ -4320,6 +4320,135 @@ IN_PROC_BROWSER_TEST_F(BackForwardCacheBrowserTest,
+ 
+ namespace {
+ 
++// Drops DidCommitProvisionalLoad for a target URL so its speculative
++// RenderFrameHost stays in `kPendingCommit` with an owned NavigationRequest.
++class DropDidCommitForUrlInterceptor : public DidCommitNavigationInterceptor {
++ public:
++  DropDidCommitForUrlInterceptor(WebContents* web_contents,
++                                 const GURL& target_url)
++      : DidCommitNavigationInterceptor(web_contents), target_url_(target_url) {}
++
++  void WaitUntilDropped() { run_loop_.Run(); }
++
++  // DidCommitNavigationInterceptor:
++  bool WillProcessDidCommitNavigation(
++      RenderFrameHost* render_frame_host,
++      NavigationRequest* navigation_request,
++      mojom::DidCommitProvisionalLoadParamsPtr* params,
++      mojom::DidCommitProvisionalLoadInterfaceParamsPtr* interface_params)
++      override {
++    if ((*params)->url == target_url_) {
++      run_loop_.Quit();
++      return false;
++    }
++    return true;
++  }
++
++ private:
++  const GURL target_url_;
++  base::RunLoop run_loop_;
++};
++
++class DidFinishNavigationCallbackObserver : public WebContentsObserver {
++ public:
++  DidFinishNavigationCallbackObserver(
++      WebContents* web_contents,
++      base::RepeatingCallback<void(NavigationHandle*)> callback)
++      : WebContentsObserver(web_contents), callback_(std::move(callback)) {}
++
++  void DidFinishNavigation(NavigationHandle* navigation_handle) override {
++    callback_.Run(navigation_handle);
++  }
++
++ private:
++  base::RepeatingCallback<void(NavigationHandle*)> callback_;
++};
++
++}  // namespace
++
++// Regression test for https://crbug.com/590106540: when a back/forward cache
++// restore waits behind a pending-commit speculative RenderFrameHost whose
++// renderer process exits, `ResetOwnedNavigationRequests()` empties
++// `navigation_requests_` mid-`RenderProcessGone()`. Evicting the cached page
++// from a `DidFinishNavigation()` observer synchronously calls
++// `ResetNavigationRequest()` -> `DiscardSpeculativeRFHIfUnused()`, discarding
++// the doomed speculative RenderFrameHost while `RenderProcessGone()` is still
++// on the stack; `RenderProcessGone()` must return early via its `WeakPtr` guard
++// without touching freed `this`.
++IN_PROC_BROWSER_TEST_F(BackForwardCacheBrowserTest,
++                       EvictDuringRestoreDiscardsDyingSpeculativeRFHSafely) {
++  IsolateAllSitesForTesting(base::CommandLine::ForCurrentProcess());
++
++  ASSERT_TRUE(embedded_test_server()->Start());
++  GURL url_a(embedded_test_server()->GetURL("a.com", "/title1.html"));
++  GURL url_b(embedded_test_server()->GetURL("b.com", "/title1.html"));
++  GURL url_c(embedded_test_server()->GetURL("c.com", "/title1.html"));
++
++  // 1) Navigate to A, then B, so that A is stored in the back/forward cache.
++  EXPECT_TRUE(NavigateToURL(shell(), url_a));
++  RenderFrameHostImplWrapper rfh_a(current_frame_host());
++  EXPECT_TRUE(NavigateToURL(shell(), url_b));
++  ASSERT_TRUE(rfh_a->IsInBackForwardCache());
++
++  // 2) Start a cross-site navigation to C and drop its DidCommit IPC so C's
++  // speculative RenderFrameHost stays in `kPendingCommit`.
++  DropDidCommitForUrlInterceptor drop_c_commit(web_contents(), url_c);
++  shell()->LoadURL(url_c);
++  drop_c_commit.WaitUntilDropped();
++
++  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
++  RenderFrameHostImpl* spec_rfh_c =
++      root->render_manager()->speculative_frame_host();
++  ASSERT_TRUE(spec_rfh_c);
++  ASSERT_EQ(RenderFrameHostImpl::LifecycleStateImpl::kPendingCommit,
++            spec_rfh_c->lifecycle_state());
++  base::WeakPtr<RenderFrameHostImpl> weak_spec_rfh_c = spec_rfh_c->GetWeakPtr();
++
++  // 3) Go back to A while `spec_rfh_c` is pending commit. The BFCache restore
++  // waits on `FrameTreeNode` with `AssociatedRenderFrameHostType::CURRENT`.
++  web_contents()->GetController().GoBack();
++  ASSERT_TRUE(root->navigation_request());
++  ASSERT_EQ(rfh_a.get(),
++            root->navigation_request()
++                ->GetRenderFrameHostRestoredFromBackForwardCache());
++
++  // 4) Simulate `spec_rfh_c`'s process crashing, and evict `rfh_a` when C's
++  // pending-commit NavigationRequest finishes inside
++  // `RenderFrameHostImpl::RenderProcessGone()`. Resetting the BFCache restore
++  // discards the doomed `spec_rfh_c`, and `RenderProcessGone()` must safely
++  // unwind without crashing.
++  bool evicted_during_c_finish = false;
++  DidFinishNavigationCallbackObserver finish_observer(
++      web_contents(),
++      base::BindLambdaForTesting([&](NavigationHandle* navigation_handle) {
++        if (!evicted_during_c_finish && navigation_handle->GetURL() == url_c) {
++          evicted_during_c_finish = true;
++          rfh_a->EvictFromBackForwardCacheWithReason(
++              BackForwardCacheMetrics::NotRestoredReason::kJavaScriptExecution);
++          EXPECT_FALSE(root->navigation_request());
++          EXPECT_FALSE(weak_spec_rfh_c);
++        }
++      }));
++
++  TestNavigationObserver restart_observer(web_contents());
++  {
++    RenderProcessHost* process = spec_rfh_c->GetProcess();
++    RenderProcessHostWatcher crash_observer(
++        process, RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
++    EXPECT_TRUE(process->Shutdown(0));
++    crash_observer.Wait();
++  }
++  EXPECT_TRUE(evicted_during_c_finish);
++  EXPECT_FALSE(weak_spec_rfh_c);
++
++  // 5) The restarted back navigation loads A cleanly.
++  restart_observer.Wait();
++  EXPECT_TRUE(restart_observer.last_navigation_succeeded());
++  EXPECT_EQ(url_a, web_contents()->GetLastCommittedURL());
++}
++
++namespace {
++
+ // Injects an ungranted file path into `frame_entry`'s `PageState` so that
+ // `ValidateDidCommitParams()` rejects the commit with
+ // `RFH_CAN_ACCESS_FILES_OF_PAGE_STATE_AT_COMMIT`, while keeping the entry
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index e6cfc5b38fb4cc2b90391e747e69c3ec368ee4ae..9e2c03ee83a2e83ce4afd7755736843343e02aaa 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -4766,6 +4766,10 @@ void RenderFrameHostImpl::RenderProcessGone(
+     const ChildProcessTerminationInfo& info) {
+   CHECK_EQ(site_instance_->group(), site_instance_group);
+ 
++  // Observers and callbacks run by the calls below can synchronously delete
++  // `this` (e.g. https://crbug.com/590106540). Return early if that happens.
++  base::WeakPtr<RenderFrameHostImpl> weak_self = GetWeakPtr();
++
+   if (IsInBackForwardCache()) {
+     EvictFromBackForwardCacheWithReason(
+         info.status == base::TERMINATION_STATUS_PROCESS_CRASHED
+@@ -4773,12 +4777,18 @@ void RenderFrameHostImpl::RenderProcessGone(
+                   kRendererProcessCrashed
+             : BackForwardCacheMetrics::NotRestoredReason::
+                   kRendererProcessKilled);
++    if (!weak_self) {
++      return;
++    }
+   }
+ 
+   CancelPrerendering(PrerenderCancellationReason(
+       info.status == base::TERMINATION_STATUS_PROCESS_CRASHED
+           ? PrerenderFinalStatus::kRendererProcessCrashed
+           : PrerenderFinalStatus::kRendererProcessKilled));
++  if (!weak_self) {
++    return;
++  }
+ 
+   // Generate crash reports for this frame and any descendant frames hosted in
+   // the crashed process before `owned_render_widget_host_->RendererExited()`
+@@ -4793,11 +4803,25 @@ void RenderFrameHostImpl::RenderProcessGone(
+ 
+   if (owned_render_widget_host_) {
+     owned_render_widget_host_->RendererExited();
++    if (!weak_self) {
++      return;
++    }
+   }
+ 
+   // The renderer process is gone, so this frame can no longer be loading.
+   ResetOwnedNavigationRequests(NavigationDiscardReason::kRenderProcessGone);
++  // Destroying owned NavigationRequests can drop the last SiteInstance
++  // reference and trigger renderer fast shutdown -> BFCache eviction ->
++  // restarting a queued BFCache restore -> discarding this speculative /
++  // pending-commit RenderFrameHost. There is nothing else to clean up since
++  // `this` is gone. See https://crbug.com/590106540.
++  if (!weak_self) {
++    return;
++  }
+   ResetLoadingState();
++  if (!weak_self) {
++    return;
++  }
+ 
+   // Also, clear any pending navigations that have been blocked while the
+   // embedder is processing window.open() requests.  This is consistent
+@@ -4805,6 +4829,12 @@ void RenderFrameHostImpl::RenderProcessGone(
+   // makes sense because certain parts of `pending_navigate_`, like the
+   // NavigationClient remote interface, can no longer be used.
+   pending_navigate_.reset();
++  // Destroying the pending navigation can drop the last reference to a
++  // SiteInstance and trigger renderer fast shutdown, like the
++  // ResetOwnedNavigationRequests() case above.
++  if (!weak_self) {
++    return;
++  }
+ 
+   // Any future UpdateState or UpdateTitle messages from this or a recreated
+   // process should be ignored until the next commit.
+@@ -4814,6 +4844,9 @@ void RenderFrameHostImpl::RenderProcessGone(
+   // removal notifications after this function ends.
+   if (!GetProcess()->FastShutdownStarted()) {
+     CleanUpMediaStreams();
++    if (!weak_self) {
++      return;
++    }
+   }
+ 
+   ++renderer_exit_count_;
+@@ -4821,10 +4854,16 @@ void RenderFrameHostImpl::RenderProcessGone(
+   // When a frame's process dies, its RenderFrame no longer exists, which means
+   // that its child frames must be cleaned up as well.
+   ResetChildren();
++  if (!weak_self) {
++    return;
++  }
+ 
+   // Reset state for the current RenderFrameHost once the FrameTreeNode has been
+   // reset.
+   RenderFrameDeleted();
++  if (!weak_self) {
++    return;
++  }
+ 
+   // Reporting API: Send any queued reports and mark the reporting source as
+   // expired so that the reporting configuration in the network service can be
+@@ -4851,14 +4890,22 @@ void RenderFrameHostImpl::RenderProcessGone(
+   has_committed_any_navigation_ = false;
+ 
+ #if BUILDFLAG(IS_ANDROID)
+-  // Execute any pending Samsung smart clip callbacks.
++  // Move pending Samsung smart clip callbacks out of `smart_clip_callbacks_`
++  // before running them, as running a callback may synchronously delete `this`
++  // (and `base::IDMap::iterator` holds a `raw_ptr` to `smart_clip_callbacks_`).
++  std::vector<ExtractSmartClipDataCallback> smart_clip_callbacks;
+   for (base::IDMap<std::unique_ptr<ExtractSmartClipDataCallback>>::iterator
+            iter(&smart_clip_callbacks_);
+        !iter.IsAtEnd(); iter.Advance()) {
+-    std::move(*iter.GetCurrentValue())
+-        .Run(std::u16string(), std::u16string(), gfx::Rect());
++    smart_clip_callbacks.push_back(std::move(*iter.GetCurrentValue()));
+   }
+   smart_clip_callbacks_.Clear();
++  for (auto& callback : smart_clip_callbacks) {
++    std::move(callback).Run(std::u16string(), std::u16string(), gfx::Rect());
++  }
++  if (!weak_self) {
++    return;
++  }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+   // Ensure that future remote interface requests are associated with the new
+@@ -5243,7 +5290,11 @@ void RenderFrameHostImpl::RenderFrameDeleted() {
+   // If the current status is different than the new status, the delegate
+   // needs to be notified.
+   if (was_created) {
++    base::WeakPtr<RenderFrameHostImpl> weak_self = GetWeakPtr();
+     delegate_->RenderFrameDeleted(this);
++    if (!weak_self) {
++      return;
++    }
+   }
+   TearDownMojoConnection();
+ 
+@@ -19778,9 +19829,13 @@ void RenderFrameHostImpl::OnWebAuthSecurityChecksCompleted(
+ #endif
+ 
+ void RenderFrameHostImpl::CleanUpMediaStreams() {
++  base::WeakPtr<RenderFrameHostImpl> weak_self = GetWeakPtr();
+   for (int i = 0; i < static_cast<int>(MediaStreamType::kCount); ++i) {
+     while (media_stream_counts_[i] != 0) {
+       OnMediaStreamRemoved(static_cast<MediaStreamType>(i));
++      if (!weak_self) {
++        return;
++      }
+     }
+   }
+ }

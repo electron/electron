@@ -1,0 +1,479 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrey Kosyakov <caseq@chromium.org>
+Date: Wed, 9 Dec 2026 12:28:58 -0800
+Subject: [M160] Set strict COOP/COEP/CORP in DevTools server responses
+
+Original change's description:
+> Set strict COOP/COEP/CORP in DevTools server responses
+>
+> ... to avoid the returned page sharing a potentially compromised renderer with a malicious page and thus enabling a malicious page to make ws connection from the --remote-debugging-server origin.
+>
+> Fixed: 584295143
+> Change-Id: I9163724c32f3fb4f737a450cc6ff8e3922514408
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8883477
+> Reviewed-by: Adam Rice <ricea@chromium.org>
+> Commit-Queue: Andrey Kosyakov <caseq@chromium.org>
+> Reviewed-by: Peter Kvitek <kvitekp@chromium.org>
+> Reviewed-by: Camille Lamy <clamy@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1765310}
+
+(cherry picked from commit ac55f71103d5d4111d800a39c7315dd7a940ddc8)
+
+Bug: 595017178,584295143
+Change-Id: I9163724c32f3fb4f737a450cc6ff8e3922514408
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8941315
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8195@{#1076}
+Cr-Branched-From: 94a14563e62852609a2d09e2b000dd859ae39996-refs/heads/main@{#1758256}
+
+diff --git a/content/browser/devtools/devtools_http_handler.cc b/content/browser/devtools/devtools_http_handler.cc
+index 8c1827cd4d7e5677bee366aa0db21c6006f9c325..1d931501fefe4bb2c080d28f83a636db7e17f65d 100644
+--- a/content/browser/devtools/devtools_http_handler.cc
++++ b/content/browser/devtools/devtools_http_handler.cc
+@@ -159,8 +159,7 @@ class ServerWrapper : net::HttpServer::Delegate {
+   void AcceptWebSocket(int connection_id,
+                        const net::HttpServerRequestInfo& request);
+   void SendOverWebSocket(int connection_id, std::string message);
+-  void SendResponse(int connection_id,
+-                    const net::HttpServerResponseInfo& response);
++  void SendResponse(int connection_id, net::HttpServerResponseInfo response);
+   void Send200(int connection_id,
+                std::string_view data,
+                std::string_view mime_type);
+@@ -179,6 +178,8 @@ class ServerWrapper : net::HttpServer::Delegate {
+                           const net::HttpServerRequestInfo& info) override;
+   void OnWebSocketMessage(int connection_id, std::string data) override;
+   void OnClose(int connection_id) override;
++  void PopulateDefaultResponseHeaders(
++      net::HttpServerResponseInfo& response) override;
+ 
+   base::WeakPtr<DevToolsHttpHandler> handler_;
+   std::unique_ptr<net::HttpServer> server_;
+@@ -213,7 +214,8 @@ void ServerWrapper::SendOverWebSocket(int connection_id, std::string message) {
+ }
+ 
+ void ServerWrapper::SendResponse(int connection_id,
+-                                 const net::HttpServerResponseInfo& response) {
++                                 net::HttpServerResponseInfo response) {
++  PopulateDefaultResponseHeaders(response);
+   server_->SendResponse(connection_id, response,
+                         kDevtoolsHttpHandlerTrafficAnnotation);
+ }
+@@ -507,7 +509,7 @@ void ServerWrapper::OnHttpRequest(int connection_id,
+ 
+   if (!base::StartsWith(info.path, "/devtools/",
+                         base::CompareCase::SENSITIVE)) {
+-    server_->Send404(connection_id, kDevtoolsHttpHandlerTrafficAnnotation);
++    Send404(connection_id);
+     return;
+   }
+ 
+@@ -519,8 +521,7 @@ void ServerWrapper::OnHttpRequest(int connection_id,
+     base::FilePath filepath = debug_frontend_dir_.AppendASCII(filename);
+     std::string data;
+     base::ReadFileToString(filepath, &data);
+-    server_->Send200(connection_id, data, mime_type,
+-                     kDevtoolsHttpHandlerTrafficAnnotation);
++    Send200(connection_id, data, mime_type);
+     return;
+   }
+ 
+@@ -531,7 +532,7 @@ void ServerWrapper::OnHttpRequest(int connection_id,
+                        handler_, connection_id, std::string(filename)));
+     return;
+   }
+-  server_->Send404(connection_id, kDevtoolsHttpHandlerTrafficAnnotation);
++  Send404(connection_id);
+ }
+ 
+ void ServerWrapper::OnWebSocketRequest(
+@@ -560,6 +561,15 @@ void ServerWrapper::OnClose(int connection_id) {
+       base::BindOnce(&DevToolsHttpHandler::OnClose, handler_, connection_id));
+ }
+ 
++void ServerWrapper::PopulateDefaultResponseHeaders(
++    net::HttpServerResponseInfo& response) {
++  response.AddHeader("Cross-Origin-Opener-Policy", "same-origin");
++  response.AddHeader("Cross-Origin-Embedder-Policy", "require-corp");
++  response.AddHeader("Cross-Origin-Resource-Policy", "same-origin");
++  response.AddHeader("X-Frame-Options", "DENY");
++  response.AddHeader("Content-Security-Policy", "frame-ancestors 'none'");
++}
++
+ std::string DevToolsHttpHandler::GetFrontendURLInternal(
+     scoped_refptr<DevToolsAgentHost> agent_host,
+     const std::string& id,
+@@ -797,7 +807,6 @@ void DevToolsHttpHandler::OnDiscoveryPageRequest(int connection_id) {
+     return;
+   }
+   net::HttpServerResponseInfo response(net::HTTP_OK);
+-  response.AddHeader("X-Frame-Options", "DENY");
+   response.SetBody(delegate_->GetDiscoveryPageHTML(),
+                    "text/html; charset=UTF-8");
+ 
+@@ -1008,7 +1017,6 @@ void DevToolsHttpHandler::SendJson(int connection_id,
+   }
+ 
+   net::HttpServerResponseInfo response(status_code);
+-  response.AddHeader("Content-Security-Policy", "frame-ancestors 'none'");
+   response.SetBody(base::StrCat({json_value, message}),
+                    "application/json; charset=UTF-8");
+ 
+diff --git a/content/browser/devtools/devtools_http_handler_unittest.cc b/content/browser/devtools/devtools_http_handler_unittest.cc
+index 9c383bd0158386233e2dfab137cb981252e12520..c64a8aa95e7a7cb6a5088889ddce61edc17f3513 100644
+--- a/content/browser/devtools/devtools_http_handler_unittest.cc
++++ b/content/browser/devtools/devtools_http_handler_unittest.cc
+@@ -43,6 +43,7 @@
+ #include "net/base/ip_endpoint.h"
+ #include "net/base/net_errors.h"
+ #include "net/base/network_handle.h"
++#include "net/http/http_response_headers.h"
+ #include "net/socket/server_socket.h"
+ #include "net/socket/tcp_server_socket.h"
+ #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
+@@ -507,16 +508,16 @@ class DevToolsHttpHandlerWithServerTest : public DevToolsHttpHandlerTest {
+  public:
+   DevToolsHttpHandlerWithServerTest() = default;
+ 
+-  int StartServer(
+-      DevToolsAgentHost::RemoteDebuggingServerMode mode =
+-          DevToolsAgentHost::RemoteDebuggingServerMode::kDefault) {
++  int StartServer(DevToolsAgentHost::RemoteDebuggingServerMode mode =
++                      DevToolsAgentHost::RemoteDebuggingServerMode::kDefault,
++                  const base::FilePath& debug_frontend_dir = base::FilePath()) {
+     std::unique_ptr<TCPServerSocketFactory> factory =
+         std::make_unique<TCPServerSocketFactory>(run_loop_.QuitClosure(),
+                                                  run_loop_2_.QuitClosure());
+     TCPServerSocketFactory* factory_raw = factory.get();
+ 
+     DevToolsAgentHost::StartRemoteDebuggingServer(
+-        std::move(factory), base::FilePath(), base::FilePath(), mode);
++        std::move(factory), base::FilePath(), debug_frontend_dir, mode);
+     // Our dummy socket factory will post a quit message once the server will
+     // become ready.
+     run_loop_.Run();
+@@ -530,7 +531,8 @@ class DevToolsHttpHandlerWithServerTest : public DevToolsHttpHandlerTest {
+ 
+   std::unique_ptr<net::URLRequest> RunRequestUntilCompletion(
+       std::string url,
+-      std::map<std::string, std::string> headers = {}) {
++      std::map<std::string, std::string> headers = {},
++      std::string* response_body = nullptr) {
+     net::TestDelegate delegate;
+     auto request = request_context_->CreateRequest(
+         GURL(url), net::DEFAULT_PRIORITY, &delegate,
+@@ -542,6 +544,9 @@ class DevToolsHttpHandlerWithServerTest : public DevToolsHttpHandlerTest {
+     request->Start();
+     delegate.RunUntilComplete();
+     EXPECT_GE(delegate.request_status(), 0);
++    if (response_body) {
++      *response_body = delegate.data_received();
++    }
+     return request;
+   }
+ 
+@@ -884,4 +889,98 @@ TEST_F(DevToolsWebSocketHandlerTest, WebSocketClientExposesTransportMetadata) {
+   StopServer();
+ }
+ 
++TEST_F(DevToolsWebSocketHandlerTest, SecurityResponseHeaders) {
++  base::ScopedTempDir temp_dir;
++  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
++  ASSERT_TRUE(base::WriteFile(temp_dir.GetPath().AppendASCII("test.html"),
++                              "<html>devtools</html>"));
++
++  int port = StartServer(DevToolsAgentHost::RemoteDebuggingServerMode::kDefault,
++                         temp_dir.GetPath());
++
++  auto expect_security_headers = [](const net::HttpResponseHeaders* headers) {
++    ASSERT_NE(headers, nullptr);
++    EXPECT_EQ(headers->GetNormalizedHeader("Cross-Origin-Opener-Policy"),
++              "same-origin");
++    EXPECT_EQ(headers->GetNormalizedHeader("Cross-Origin-Embedder-Policy"),
++              "require-corp");
++    EXPECT_EQ(headers->GetNormalizedHeader("Cross-Origin-Resource-Policy"),
++              "same-origin");
++    EXPECT_EQ(headers->GetNormalizedHeader("X-Frame-Options"), "DENY");
++    EXPECT_EQ(headers->GetNormalizedHeader("Content-Security-Policy"),
++              "frame-ancestors 'none'");
++    EXPECT_FALSE(headers->HasHeader("Origin-Agent-Cluster"));
++  };
++
++  // Discovery page (SendResponse, 200).
++  auto request = RunRequestUntilCompletion(
++      base::StringPrintf("http://127.0.0.1:%d/", port));
++  EXPECT_EQ(200, request->response_info().headers->response_code());
++  expect_security_headers(request->response_info().headers.get());
++
++  // JSON endpoint (SendJson -> SendResponse, 200).
++  request = RunRequestUntilCompletion(
++      base::StringPrintf("http://127.0.0.1:%d/json/version", port));
++  EXPECT_EQ(200, request->response_info().headers->response_code());
++  expect_security_headers(request->response_info().headers.get());
++
++  // Frontend resource (Send200, 200).
++  {
++    net::TestDelegate delegate;
++    auto frontend_request = request_context_->CreateRequest(
++        GURL(
++            base::StringPrintf("http://127.0.0.1:%d/devtools/test.html", port)),
++        net::DEFAULT_PRIORITY, &delegate, TRAFFIC_ANNOTATION_FOR_TESTS,
++        net::handles::kInvalidNetworkHandle);
++    frontend_request->Start();
++    delegate.RunUntilComplete();
++    EXPECT_GE(delegate.request_status(), 0);
++    EXPECT_EQ(200, frontend_request->response_info().headers->response_code());
++    EXPECT_EQ("<html>devtools</html>", delegate.data_received());
++    expect_security_headers(frontend_request->response_info().headers.get());
++  }
++
++  // Missing resource (Send404, 404).
++  request = RunRequestUntilCompletion(
++      base::StringPrintf("http://127.0.0.1:%d/unknown", port));
++  EXPECT_EQ(404, request->response_info().headers->response_code());
++  expect_security_headers(request->response_info().headers.get());
++
++  // Rejected WebSocket origin (Send403 -> SendResponse, 403).
++  request = RunRequestUntilCompletion(
++      base::StringPrintf("http://127.0.0.1:%d/devtools/browser", port),
++      {{"connection", "upgrade"},
++       {"upgrade", "websocket"},
++       {"origin", "http://evil.example"}});
++  EXPECT_EQ(403, request->response_info().headers->response_code());
++  expect_security_headers(request->response_info().headers.get());
++
++  // Rejected Host header (Send500, 500).
++  request = RunRequestUntilCompletion(
++      base::StringPrintf("http://127.0.0.1:%d/json/version", port),
++      {{"host", "attacker.com"}});
++  EXPECT_EQ(500, request->response_info().headers->response_code());
++  expect_security_headers(request->response_info().headers.get());
++
++  // Malformed WebSocket upgrade (error reported directly by net::WebSocket,
++  // 500).
++  std::string body;
++  request = RunRequestUntilCompletion(
++      GetWebSocketDebuggingURL(port),
++      {{"connection", "upgrade"}, {"upgrade", "websocket"}}, &body);
++  EXPECT_EQ(500, request->response_info().headers->response_code());
++  EXPECT_EQ("Invalid request format. The version is not valid.", body);
++  expect_security_headers(request->response_info().headers.get());
++
++  // Oversized Content-Length (error reported directly by net::HttpServer, 500).
++  request = RunRequestUntilCompletion(
++      base::StringPrintf("http://127.0.0.1:%d/json/version", port),
++      {{"content-length", "1073741824"}}, &body);
++  EXPECT_EQ(500, request->response_info().headers->response_code());
++  EXPECT_EQ("request content-length too big or unknown.", body);
++  expect_security_headers(request->response_info().headers.get());
++
++  StopServer();
++}
++
+ }  // namespace content
+diff --git a/net/server/http_server.cc b/net/server/http_server.cc
+index 9f4d11805e7d1d16cfab1a3e4ba3e0496d45b884..4127a62373c2386134fe2694e5b6195fbfbd4343 100644
+--- a/net/server/http_server.cc
++++ b/net/server/http_server.cc
+@@ -117,6 +117,7 @@ void HttpServer::Send(int connection_id,
+                       NetworkTrafficAnnotationTag traffic_annotation) {
+   HttpServerResponseInfo response(status_code);
+   response.SetContentHeaders(data.size(), content_type);
++  delegate_->PopulateDefaultResponseHeaders(response);
+   SendResponse(connection_id, response, traffic_annotation);
+   SendRaw(connection_id, data, traffic_annotation);
+ }
+@@ -130,15 +131,18 @@ void HttpServer::Send200(int connection_id,
+ 
+ void HttpServer::Send404(int connection_id,
+                          NetworkTrafficAnnotationTag traffic_annotation) {
+-  SendResponse(connection_id, HttpServerResponseInfo::CreateFor404(),
+-               traffic_annotation);
++  HttpServerResponseInfo response = HttpServerResponseInfo::CreateFor404();
++  delegate_->PopulateDefaultResponseHeaders(response);
++  SendResponse(connection_id, response, traffic_annotation);
+ }
+ 
+ void HttpServer::Send500(int connection_id,
+                          std::string_view message,
+                          NetworkTrafficAnnotationTag traffic_annotation) {
+-  SendResponse(connection_id, HttpServerResponseInfo::CreateFor500(message),
+-               traffic_annotation);
++  HttpServerResponseInfo response =
++      HttpServerResponseInfo::CreateFor500(message);
++  delegate_->PopulateDefaultResponseHeaders(response);
++  SendResponse(connection_id, response, traffic_annotation);
+ }
+ 
+ void HttpServer::Close(int connection_id) {
+@@ -306,10 +310,8 @@ int HttpServer::HandleReadResult(HttpConnection* connection, int rv) {
+       if (!base::StringToSizeT(request.GetHeaderValue(kContentLength),
+                                &content_length) ||
+           content_length > kMaxBodySize) {
+-        SendResponse(connection->id(),
+-                     HttpServerResponseInfo::CreateFor500(
+-                         "request content-length too big or unknown."),
+-                     kHttpServerErrorResponseTrafficAnnotation);
++        Send500(connection->id(), "request content-length too big or unknown.",
++                kHttpServerErrorResponseTrafficAnnotation);
+         Close(connection->id());
+         return ERR_CONNECTION_CLOSED;
+       }
+diff --git a/net/server/http_server.h b/net/server/http_server.h
+index cfc1ef37ef16c6042fa7cc020fbf80527ef1b9d0..6784304a61b119a9d4ee44e46ca10d52a519bd5e 100644
+--- a/net/server/http_server.h
++++ b/net/server/http_server.h
+@@ -44,6 +44,14 @@ class NET_EXPORT HttpServer {
+                                     const HttpServerRequestInfo& info) = 0;
+     virtual void OnWebSocketMessage(int connection_id, std::string data) = 0;
+     virtual void OnClose(int connection_id) = 0;
++
++    // Allows the delegate to populate default headers on HTTP responses
++    // constructed by HttpServer (i.e. Send(), Send200(), Send404(), Send500(),
++    // and error responses generated internally by HttpServer). Not called for
++    // SendResponse(), where the caller constructs HttpServerResponseInfo
++    // explicitly.
++    virtual void PopulateDefaultResponseHeaders(
++        HttpServerResponseInfo& response) {}
+   };
+ 
+   // Instantiates a http server with |server_socket| which already started
+diff --git a/net/server/http_server_unittest.cc b/net/server/http_server_unittest.cc
+index 12d63e5fce03b577d79297bdf93f693d0ff5a562..e457eb6481e76b03417b663b5e8e7b85139582b6 100644
+--- a/net/server/http_server_unittest.cc
++++ b/net/server/http_server_unittest.cc
+@@ -46,6 +46,7 @@
+ #include "net/log/net_log_source.h"
+ #include "net/log/net_log_with_source.h"
+ #include "net/server/http_server_request_info.h"
++#include "net/server/http_server_response_info.h"
+ #include "net/socket/tcp_client_socket.h"
+ #include "net/socket/tcp_server_socket.h"
+ #include "net/test/gtest_util.h"
+@@ -1184,6 +1185,124 @@ TEST_F(CloseOnConnectHttpServerTest, ServerImmediatelyClosesConnection) {
+   EXPECT_FALSE(HasRequest());
+ }
+ 
++class DefaultResponseHeadersHttpServerTest : public HttpServerTest {
++ public:
++  void OnWebSocketRequest(int connection_id,
++                          const HttpServerRequestInfo& info) override {
++    HttpServerTest::OnHttpRequest(connection_id, info);
++    server_->AcceptWebSocket(connection_id, info, TRAFFIC_ANNOTATION_FOR_TESTS);
++  }
++
++  void PopulateDefaultResponseHeaders(
++      HttpServerResponseInfo& response) override {
++    response.AddHeader("X-Default", "1");
++    response.AddHeader("X-Frame-Options", "DENY");
++  }
++};
++
++TEST_F(DefaultResponseHeadersHttpServerTest, SendMethodsIncludeHeaders) {
++  TestHttpClient client;
++  CreateConnection(&client);
++
++  // Send200.
++  client.Send("GET /ok HTTP/1.1\r\n\r\n");
++  auto request = WaitForRequest();
++  server_->Send200(request.connection_id, "ok", "text/plain",
++                   TRAFFIC_ANNOTATION_FOR_TESTS);
++  std::string response;
++  ASSERT_TRUE(client.ReadResponse(&response));
++  EXPECT_EQ(
++      "HTTP/1.1 200 OK\r\n"
++      "Content-Length:2\r\n"
++      "Content-Type:text/plain\r\n"
++      "X-Default:1\r\n"
++      "X-Frame-Options:DENY\r\n\r\n"
++      "ok",
++      response);
++
++  // Send404.
++  client.Send("GET /missing HTTP/1.1\r\n\r\n");
++  request = WaitForRequest();
++  server_->Send404(request.connection_id, TRAFFIC_ANNOTATION_FOR_TESTS);
++  ASSERT_TRUE(client.ReadResponse(&response));
++  EXPECT_EQ(
++      "HTTP/1.1 404 Not Found\r\n"
++      "Content-Length:0\r\n"
++      "Content-Type:text/html\r\n"
++      "X-Default:1\r\n"
++      "X-Frame-Options:DENY\r\n\r\n",
++      response);
++
++  // Send500.
++  client.Send("GET /error HTTP/1.1\r\n\r\n");
++  request = WaitForRequest();
++  server_->Send500(request.connection_id, "boom", TRAFFIC_ANNOTATION_FOR_TESTS);
++  ASSERT_TRUE(client.ReadResponse(&response));
++  EXPECT_EQ(
++      "HTTP/1.1 500 Internal Server Error\r\n"
++      "Content-Length:4\r\n"
++      "Content-Type:text/html\r\n"
++      "X-Default:1\r\n"
++      "X-Frame-Options:DENY\r\n\r\n"
++      "boom",
++      response);
++
++  // SendResponse does not populate default headers automatically.
++  client.Send("GET /custom HTTP/1.1\r\n\r\n");
++  request = WaitForRequest();
++  HttpServerResponseInfo custom_response(HTTP_FORBIDDEN);
++  custom_response.SetBody("denied", "text/plain");
++  server_->SendResponse(request.connection_id, custom_response,
++                        TRAFFIC_ANNOTATION_FOR_TESTS);
++  ASSERT_TRUE(client.ReadResponse(&response));
++  EXPECT_EQ(
++      "HTTP/1.1 403 Forbidden\r\n"
++      "Content-Length:6\r\n"
++      "Content-Type:text/plain\r\n\r\n"
++      "denied",
++      response);
++}
++
++TEST_F(DefaultResponseHeadersHttpServerTest,
++       InternalContentLengthErrorIncludesHeaders) {
++  TestHttpClient client;
++  CreateConnection(&client);
++  client.Send(
++      "GET /test HTTP/1.1\r\n"
++      "Content-Length: 1073741824\r\n\r\n");
++  std::string response;
++  ASSERT_TRUE(client.ReadResponse(&response));
++  EXPECT_EQ(
++      "HTTP/1.1 500 Internal Server Error\r\n"
++      "Content-Length:42\r\n"
++      "Content-Type:text/html\r\n"
++      "X-Default:1\r\n"
++      "X-Frame-Options:DENY\r\n\r\n"
++      "request content-length too big or unknown.",
++      response);
++}
++
++TEST_F(DefaultResponseHeadersHttpServerTest,
++       InternalWebSocketErrorIncludesHeaders) {
++  TestHttpClient client;
++  CreateConnection(&client);
++  client.Send(
++      "GET /ws HTTP/1.1\r\n"
++      "Upgrade: WebSocket\r\n"
++      "Connection: Upgrade\r\n\r\n");
++  WaitForRequest();
++  std::string response;
++  ASSERT_TRUE(client.ReadResponse(&response));
++  EXPECT_EQ(
++      "HTTP/1.1 500 Internal Server Error\r\n"
++      "Content-Length:49\r\n"
++      "Content-Type:text/html\r\n"
++      "X-Default:1\r\n"
++      "X-Frame-Options:DENY\r\n\r\n"
++      "Invalid request format. The version is not valid.",
++      response);
++}
++
+ }  // namespace
+ 
+ }  // namespace net
