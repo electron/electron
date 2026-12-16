@@ -19,7 +19,7 @@ This is specific to Electron's permission model and is not intended for
 upstream.
 
 diff --git a/content/browser/hid/hid_service.cc b/content/browser/hid/hid_service.cc
-index 4487a4e8fae0e97df560897e93274bb6e5fca431..9bfaed9404d04016b4902bf9260fc1486f613b04 100644
+index f52ec111ac11b48fa8a630a9267cc4cab9facf23..f7fef58fdac9b208f351bb71f84317f1203638d8 100644
 --- a/content/browser/hid/hid_service.cc
 +++ b/content/browser/hid/hid_service.cc
 @@ -137,7 +137,7 @@ HidService::HidService(
@@ -32,10 +32,10 @@ index 4487a4e8fae0e97df560897e93274bb6e5fca431..9bfaed9404d04016b4902bf9260fc148
  HidService::HidService(
      base::WeakPtr<ServiceWorkerVersion> service_worker_version,
 diff --git a/content/browser/usb/web_usb_service_impl.cc b/content/browser/usb/web_usb_service_impl.cc
-index d85b45867243a476a64ebaf00d4ea4cd495d2a4c..9b5b86a8ab694496bf5691780f45cb8a57c5bbe0 100644
+index 6e2f55a1aeed59bf668123e772a73b90369961f2..ab37da634efe5db3a89b483ea8e66fca3d11be34 100644
 --- a/content/browser/usb/web_usb_service_impl.cc
 +++ b/content/browser/usb/web_usb_service_impl.cc
-@@ -208,7 +208,7 @@ void WebUsbServiceImpl::Create(
+@@ -221,7 +221,7 @@ void WebUsbServiceImpl::Create(
        std::make_unique<WebUsbServiceImpl>(
            &render_frame_host,
            /*service_worker_version=*/nullptr,

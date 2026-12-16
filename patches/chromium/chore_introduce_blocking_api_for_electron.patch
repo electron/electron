@@ -7,7 +7,7 @@ This patch comes after Chromium removed the ScopedAllowIO API in favor
 of explicitly adding ScopedAllowBlocking calls as friends.
 
 diff --git a/base/threading/thread_restrictions.h b/base/threading/thread_restrictions.h
-index 2fab04e1b9e5b0857897a25c0c635aa66156126a..01393515fea5b6c73eed632d396a2c0207c2da09 100644
+index 9922b0b1f3f15901c3536aefb5cd79b3ce608521..1a47742ed634eb6583c956b634755d5bd81e6c05 100644
 --- a/base/threading/thread_restrictions.h
 +++ b/base/threading/thread_restrictions.h
 @@ -133,6 +133,7 @@ class KeyStorageLinux;
@@ -28,7 +28,7 @@ index 2fab04e1b9e5b0857897a25c0c635aa66156126a..01393515fea5b6c73eed632d396a2c02
  namespace enterprise_connectors {
  class LinuxKeyRotationCommand;
  }  // namespace enterprise_connectors
-@@ -594,6 +598,7 @@ class BASE_EXPORT ScopedAllowBlocking {
+@@ -596,6 +600,7 @@ class BASE_EXPORT ScopedAllowBlocking {
    friend class ::DesktopNotificationBalloon;
    friend class ::FirefoxProfileLock;
    friend class ::GaiaConfig;
@@ -36,7 +36,7 @@ index 2fab04e1b9e5b0857897a25c0c635aa66156126a..01393515fea5b6c73eed632d396a2c02
    friend class ::ProfileImpl;
    friend class ::ScopedAllowBlockingForProfile;
  #if BUILDFLAG(IS_WIN)
-@@ -640,6 +645,7 @@ class BASE_EXPORT ScopedAllowBlocking {
+@@ -642,6 +647,7 @@ class BASE_EXPORT ScopedAllowBlocking {
    friend class cronet::CronetPrefsManager;
    friend class crypto::ScopedAllowBlockingForNSS;  // http://crbug.com/59847
    friend class drive::FakeDriveService;

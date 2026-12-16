@@ -92,10 +92,10 @@ index 1bcbb14bda6f1d71d08debabd7a408286cbc053f..9b3cf95fd6d753079a9090144d8dfdb2
        return ValueEquals(a.EmptyCells(), b.EmptyCells());
      case CSSPropertyID::kFill:
 diff --git a/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc b/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
-index 108a6fc124f6768d0ef988296591177db3537fd0..f33de1d6544a093becc4929dc31d10e0bf95bb91 100644
+index d9e80a994ea67d2a36c08c2ba008fb796336d4ee..2b795c3b107d1109be4c556d1cd3786d1a0e9c66 100644
 --- a/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
 +++ b/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
-@@ -13005,5 +13005,36 @@ const CSSValue* InternalEmptyLineHeight::ParseSingleValue(
+@@ -13007,5 +13007,36 @@ const CSSValue* InternalEmptyLineHeight::ParseSingleValue(
                                           CSSValueID::kNone>(stream);
  }
  
@@ -133,10 +133,10 @@ index 108a6fc124f6768d0ef988296591177db3537fd0..f33de1d6544a093becc4929dc31d10e0
  }  // namespace css_longhand
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc b/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc
-index 560533fa4f3f4645f0f544cf712a2e3d82ed3c8f..8ed61b5b1fc689d605afe4fc321604cb0423c001 100644
+index 9e84e588816941f58f1152ea669f3f1e8a0086e9..9a358ffd873c00156b200551b89c29944e2a7bfd 100644
 --- a/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc
 +++ b/third_party/blink/renderer/core/css/resolver/style_builder_converter.cc
-@@ -4285,6 +4285,15 @@ PositionTryFallback StyleBuilderConverter::ConvertSinglePositionTryFallback(
+@@ -4279,6 +4279,15 @@ PositionTryFallback StyleBuilderConverter::ConvertSinglePositionTryFallback(
    return PositionTryFallback(scoped_name, tactic_list);
  }
  
@@ -204,10 +204,10 @@ index 3a378e7ad63d2b5c9bdaae6606ade1e10d16e5b1..9bc870fcaa5eedaf70399822bf0976f4
      // Keep the border box as the origin rect so that inset/outset contours
      // derived from it (e.g. the inner border) remain aligned to it.
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index e83f840e00817adf90ce7e7e37a88794e2eb81cf..40ed6e340039a5dd4694f260be017905a7ab42d3 100644
+index f78de8b2946960c9460ee4254df515c0ad4dfce7..b3b6d2ec5da42b2aadeefaad0aba4a6277db767a 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1761,6 +1761,8 @@ component("platform") {
+@@ -1767,6 +1767,8 @@ component("platform") {
      "widget/widget_base.h",
      "widget/widget_base_client.h",
      "windows_keyboard_codes.h",
@@ -315,7 +315,7 @@ index aac33fed6b728961596ed73ef40caa1c711c5206..49cc2c8260ada3a5370e6cf47016b699
  
    auto draw_as_single_path = [&]() {
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index b31f9690bde9bee01123d459a949645a56c01f89..5547285df5b306dc2858019dbbbeb7227f4bfb5f 100644
+index 1096b93decce4b58e6ec1bc445263f026f4c8739..e2d735084dd9d0ca3d2d135f61fb20c66a7dd19c 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -254,6 +254,10 @@

@@ -2,6 +2,9 @@
 // Use of this source code is governed by the MIT license that can be
 // found in the LICENSE file.
 
+#include <algorithm>
+#include <cmath>
+
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <wrl/client.h>
@@ -28,6 +31,7 @@
 #include "ui/color/win/accent_color_observer.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
+#include "ui/display/win/screen_win.h"
 #include "ui/gfx/geometry/resize_utils.h"
 
 // Must be included after other Windows headers.
@@ -497,6 +501,40 @@ bool NativeWindowViews::PreHandleMSG(UINT message,
       return false;
     }
   }
+}
+
+void NativeWindowViews::PostHandleMSG(UINT message,
+                                      WPARAM w_param,
+                                      LPARAM l_param) {
+  if (message != WM_GETMINMAXINFO)
+    return;
+
+  // Windows lets the user drag a window up to roughly the size of the virtual
+  // desktop, which can exceed what the GPU can render across several high
+  // resolution monitors (https://crbug.com/332366102). Cap the tracking size
+  // here, after HWNDMessageHandler::OnGetMinMaxInfo() has filled it in.
+  // External resize borders of frameless windows sit outside the logical
+  // bounds, so allow for them.
+  auto* const minmax_info = reinterpret_cast<MINMAXINFO*>(l_param);
+  const float scale_factor =
+      display::win::GetScreenWin()->GetScaleFactorForHWND(
+          GetAcceleratedWidget());
+  const gfx::Insets insets = GetRestoredFrameBorderInsets();
+  const int max_dimension = GetMaxWindowDimension();
+  const auto to_pixels = [scale_factor](int dips) {
+    return static_cast<LONG>(std::floor(dips * scale_factor));
+  };
+  minmax_info->ptMaxTrackSize.x = std::min(
+      minmax_info->ptMaxTrackSize.x, to_pixels(max_dimension + insets.width()));
+  minmax_info->ptMaxTrackSize.y =
+      std::min(minmax_info->ptMaxTrackSize.y,
+               to_pixels(max_dimension + insets.height()));
+  // A minimum set before the cap shrank, or enlarged for a menu bar, would
+  // otherwise override the maximum.
+  minmax_info->ptMinTrackSize.x =
+      std::min(minmax_info->ptMinTrackSize.x, minmax_info->ptMaxTrackSize.x);
+  minmax_info->ptMinTrackSize.y =
+      std::min(minmax_info->ptMinTrackSize.y, minmax_info->ptMaxTrackSize.y);
 }
 
 void NativeWindowViews::HandleSizeEvent(WPARAM w_param, LPARAM l_param) {

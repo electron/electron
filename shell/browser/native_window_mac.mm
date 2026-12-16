@@ -125,8 +125,9 @@ NativeWindowMac::NativeWindowMac(const int32_t base_window_id,
   ui::NativeTheme::GetInstanceForNativeUi()->AddObserver(this);
   display::Screen::Get()->AddObserver(this);
 
-  int width = options.ValueOrDefault(options::kWidth, 800);
-  int height = options.ValueOrDefault(options::kHeight, 600);
+  const gfx::Size initial_size = GetInitialSizeFromOptions(options);
+  int width = initial_size.width();
+  int height = initial_size.height();
 
   NSRect main_screen_rect = [[[NSScreen screens] firstObject] frame];
   gfx::Rect bounds(round((NSWidth(main_screen_rect) - width) / 2),
@@ -209,6 +210,15 @@ NativeWindowMac::NativeWindowMac(const int32_t base_window_id,
                                      this));
 
   [window_ setEnableLargerThanScreen:enable_larger_than_screen()];
+  if (enable_larger_than_screen()) {
+    // constrainFrameRect: no longer keeps the window on screen, so give user
+    // resizes the same ceiling as programmatic ones. Set it as a window size
+    // (NSWindow maxSize) so that a maximum the app sets later replaces it;
+    // a contentMaxSize would take precedence over that.
+    const int max_dimension = GetMaxWindowDimension();
+    SetSizeConstraints(extensions::SizeConstraints(
+        gfx::Size(), gfx::Size(max_dimension, max_dimension)));
+  }
 
   window_delegate_ = [[ElectronNSWindowDelegate alloc] initWithShell:this];
   [window_ setDelegate:window_delegate_];
@@ -682,10 +692,13 @@ bool NativeWindowMac::IsFullscreen() const {
   return HasStyleMask(NSWindowStyleMaskFullScreen);
 }
 
-void NativeWindowMac::SetBounds(const gfx::Rect& bounds, bool animate) {
+void NativeWindowMac::SetBounds(const gfx::Rect& requested_bounds,
+                                bool animate) {
   // Do nothing if in fullscreen mode.
   if (IsFullscreen())
     return;
+
+  const gfx::Rect bounds = ClampWindowBounds(requested_bounds);
 
   // Check size constraints since setFrame does not check it.
   gfx::Size size = bounds.size();
@@ -693,6 +706,10 @@ void NativeWindowMac::SetBounds(const gfx::Rect& bounds, bool animate) {
   gfx::Size max_size = GetMaximumSize();
   if (!max_size.IsEmpty())
     size.SetToMin(max_size);
+  // The minimum size may have been set before the cap shrank, e.g. when a
+  // denser display was attached, so cap the result again.
+  const int max_dimension = GetMaxWindowDimension();
+  size.SetToMin(gfx::Size(max_dimension, max_dimension));
 
   NSRect cocoa_bounds = NSMakeRect(bounds.x(), 0, size.width(), size.height());
   // Flip coordinates based on the primary screen.
@@ -731,11 +748,16 @@ gfx::Rect NativeWindowMac::GetNormalBounds() const {
 
 void NativeWindowMac::SetSizeConstraints(
     const extensions::SizeConstraints& window_constraints) {
-  // Apply the size constraints to NSWindow.
-  if (window_constraints.HasMinimumSize())
+  // Apply the size constraints to NSWindow. Clear any content size
+  // constraints, which AppKit would otherwise give precedence.
+  if (window_constraints.HasMinimumSize()) {
+    [window_ setContentMinSize:NSZeroSize];
     [window_ setMinSize:window_constraints.GetMinimumSize().ToCGSize()];
-  if (window_constraints.HasMaximumSize())
+  }
+  if (window_constraints.HasMaximumSize()) {
+    [window_ setContentMaxSize:NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX)];
     [window_ setMaxSize:window_constraints.GetMaximumSize().ToCGSize()];
+  }
   NativeWindow::SetSizeConstraints(window_constraints);
 }
 

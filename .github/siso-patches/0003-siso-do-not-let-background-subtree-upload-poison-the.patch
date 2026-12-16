@@ -1,4 +1,4 @@
-From 9a7ae452a4005399a21b4ca6af03d834bf2ef863 Mon Sep 17 00:00:00 2001
+From a4a6c4d3832edabe471e6cab2b6962cfe324ab47 Mon Sep 17 00:00:00 2001
 From: Samuel Attard <sam@electronjs.org>
 Date: Thu, 25 Jun 2026 15:27:05 -0700
 Subject: [PATCH] siso: do not let background subtree upload poison the cached
@@ -23,7 +23,7 @@ Also adds reapitest.Fake.UnaryInterceptor so tests can inject CAS RPC
 failures, plus a regression test that fails on the previous code.
 
 diff --git a/siso/build/tree_input.go b/siso/build/tree_input.go
-index a0d0bcc..e56b5ac 100644
+index 490ed14..89351c0 100644
 --- a/siso/build/tree_input.go
 +++ b/siso/build/tree_input.go
 @@ -228,35 +228,37 @@ func (st *subtree) init(ctx context.Context, b *Builder, dir string, files []str
@@ -74,11 +74,11 @@ index a0d0bcc..e56b5ac 100644
  	})
  	st.mu.Lock()
  	defer st.mu.Unlock()
-diff --git a/siso/build/tree_input_test.go b/siso/build/tree_input_test.go
+diff --git a/siso/build/tree_input_background_upload_test.go b/siso/build/tree_input_background_upload_test.go
 new file mode 100644
 index 0000000..d43a4a4
 --- /dev/null
-+++ b/siso/build/tree_input_test.go
++++ b/siso/build/tree_input_background_upload_test.go
 @@ -0,0 +1,146 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
@@ -227,7 +227,7 @@ index 0000000..d43a4a4
 +	}
 +}
 diff --git a/siso/reapi/reapitest/reapitest.go b/siso/reapi/reapitest/reapitest.go
-index f03e1b6..ef2fb18 100644
+index bb26340..19b6993 100644
 --- a/siso/reapi/reapitest/reapitest.go
 +++ b/siso/reapi/reapitest/reapitest.go
 @@ -46,6 +46,12 @@ type Fake struct {
@@ -253,6 +253,6 @@ index f03e1b6..ef2fb18 100644
 +		sopts = append(sopts, grpc.UnaryInterceptor(fake.UnaryInterceptor))
 +	}
 +	serv := grpc.NewServer(sopts...)
- 	s.cleanups = append(s.cleanups, func() {
- 		serv.Stop()
- 	})
+ 
+ 	cfg := server.Config{}
+ 	capabilities.Register(serv, cfg, capabilities.ServiceOptions{ActionCache: true, Execution: true})

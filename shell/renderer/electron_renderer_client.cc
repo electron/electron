@@ -10,6 +10,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "components/cdm/renderer/key_system_support_update.h"
+#include "content/public/renderer/key_system_support_client.h"
 #include "content/public/renderer/render_frame.h"
 #include "net/http/http_request_headers.h"
 #include "shell/common/api/electron_bindings.h"
@@ -129,7 +130,7 @@ void ElectronRendererClient::UndeferLoad(content::RenderFrame* render_frame) {
       blink::LoaderFreezeMode::kNone);
 }
 
-std::unique_ptr<media::KeySystemSupportRegistration>
+std::unique_ptr<content::KeySystemSupportClient>
 ElectronRendererClient::GetSupportedKeySystems(
     content::RenderFrame* render_frame,
     media::GetSupportedKeySystemsCB cb) {

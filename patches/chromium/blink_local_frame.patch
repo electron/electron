@@ -15,10 +15,10 @@ Refs changes in:
 This patch reverts the changes to fix associated crashes in Electron.
 
 diff --git a/third_party/blink/renderer/core/frame/frame.cc b/third_party/blink/renderer/core/frame/frame.cc
-index e8b884ff8c5ea6f06e5acca939bc9e8de9ac0185..ee1dc645195fd80f0a9ddc95ad945facc84d0247 100644
+index e95a5a7f2c5832e1931e00e07b323e49eff0ab8e..955990a3986f39eab03ebc6731a4d971f43523d8 100644
 --- a/third_party/blink/renderer/core/frame/frame.cc
 +++ b/third_party/blink/renderer/core/frame/frame.cc
-@@ -138,14 +138,6 @@ bool Frame::Detach(FrameDetachType type) {
+@@ -139,14 +139,6 @@ bool Frame::Detach(FrameDetachType type) {
  
    DCHECK(!IsDetached());
  
@@ -33,7 +33,7 @@ index e8b884ff8c5ea6f06e5acca939bc9e8de9ac0185..ee1dc645195fd80f0a9ddc95ad945fac
    if (type == FrameDetachType::kRemove) {
      if (provisional_frame_) {
        provisional_frame_->Detach(FrameDetachType::kRemove);
-@@ -170,6 +162,14 @@ bool Frame::Detach(FrameDetachType type) {
+@@ -171,6 +163,14 @@ bool Frame::Detach(FrameDetachType type) {
      GetWindowProxyManager()->ClearForSwap();
    }
  
@@ -49,7 +49,7 @@ index e8b884ff8c5ea6f06e5acca939bc9e8de9ac0185..ee1dc645195fd80f0a9ddc95ad945fac
    // its owning reference back to our owning LocalFrame.
    client_->Detached(type);
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index 31dfdc5db79f4342a86c329f0889c57309c58569..eb42ee6394c548af9d79d7a2c495413364cd3981 100644
+index c57cf8fbf556358070661413ea08e856e66b1dd9..5b9236d27a125277fbd0030ccb15483e08afdc4c 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
 @@ -927,10 +927,6 @@ bool LocalFrame::DetachImpl(FrameDetachType type) {

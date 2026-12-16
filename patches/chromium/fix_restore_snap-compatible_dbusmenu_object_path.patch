@@ -29,10 +29,10 @@ adoption time has passed.
 Upstream snapd bug: https://bugs.launchpad.net/snapd/+bug/2161950
 
 diff --git a/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc b/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
-index c53b7f11df72cbbea14fcae52c3f1aca002d1bd4..ff22f9b04f0dfea6d01c0932f2da40ecc28988ca 100644
+index f3eba4b5cfef753372e91411558f69448ac7cd73..34495fc32c47f827265178adb479daa6e3116f58 100644
 --- a/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
 +++ b/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
-@@ -72,7 +72,7 @@ const char kInterfaceStatusNotifierWatcher[] = "org.kde.StatusNotifierWatcher";
+@@ -75,7 +75,7 @@ const char kInterfaceStatusNotifierWatcher[] = "org.kde.StatusNotifierWatcher";
  // Object paths.
  const char kPathStatusNotifierItem[] = "/StatusNotifierItem";
  const char kPathStatusNotifierWatcher[] = "/StatusNotifierWatcher";
