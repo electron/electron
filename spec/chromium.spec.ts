@@ -5893,7 +5893,7 @@ describe('paste execCommand', { tags: ['serial'] }, () => {
     const childPromise = once(w.webContents, 'did-create-window') as Promise<
       [BrowserWindow, Electron.DidCreateWindowDetails]
     >;
-    w.webContents.executeJavaScript('window.open("about:blank")', true);
+    await w.webContents.executeJavaScript('window.open("about:blank"); null', true);
     const [childWindow] = await childPromise;
     expect(childWindow.webContents.opener).toBe(w.webContents.mainFrame);
     const text = 'Sync Clipboard Test for Child Window';
