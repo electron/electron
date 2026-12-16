@@ -21,7 +21,7 @@ Commit-Queue: Dan Clark <daniec@microsoft.com>
 Reviewed-by: Kent Tamura <tkent@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1744371}
 
-Electron adaptation notes (45-x-y): The EnabledInTextControlOrEditableText() hunk was dropped because that function does not exist on 45-x-y; all other UpdateStyleAndLayoutForCommand()/IsCurrentDocument() hunks apply as upstream.
+Electron adaptation notes (45-x-y): The EnabledInTextControlOrEditableText() hunk was dropped because that function does not exist on 45-x-y; all other UpdateStyleAndLayoutForCommand()/IsCurrentDocument() hunks apply as upstream. Rebased onto the M156 merge of https://crrev.com/c/8888286 (https://crrev.com/c/8924508): EditorCommand::Execute()/IsEnabled() keep Editor::ScopedExecutingCommandDocument bound to document_ as on main, and editing_command_test.cc shares the CommitHtmlNavigation()/CallbackEventListener helpers with that change's tests.
 
 diff --git a/third_party/blink/renderer/core/editing/commands/document_exec_command.cc b/third_party/blink/renderer/core/editing/commands/document_exec_command.cc
 index e052fd0cfb44db48698323f3339dd7d665590f48..67c06c9648ffd90e5fb492de9e3e6f7ca2a05dd0 100644
@@ -41,82 +41,41 @@ index e052fd0cfb44db48698323f3339dd7d665590f48..67c06c9648ffd90e5fb492de9e3e6f7c
  
  // Trusted Types requires that HTML (or Script, or script URLs) to be
 diff --git a/third_party/blink/renderer/core/editing/commands/editing_command_test.cc b/third_party/blink/renderer/core/editing/commands/editing_command_test.cc
-index 912a0845d2c478806264e9a6b38faf025a455f0d..bbe018e9d0521a304e9286b0c30dfb9ba9c0c5b0 100644
+index 0e9cfd665482f175425eb56c758f068024419642..14e7278e685023c12ddbd2016bb194fc66b342ee 100644
 --- a/third_party/blink/renderer/core/editing/commands/editing_command_test.cc
 +++ b/third_party/blink/renderer/core/editing/commands/editing_command_test.cc
-@@ -4,8 +4,14 @@
- 
- #include <array>
- 
-+#include "base/functional/callback.h"
-+#include "base/test/bind.h"
- #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
-+#include "third_party/blink/public/platform/web_policy_container.h"
-+#include "third_party/blink/public/web/web_navigation_params.h"
-+#include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
+@@ -15,6 +15,7 @@
+ #include "third_party/blink/renderer/core/dom/document_fragment.h"
+ #include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
  #include "third_party/blink/renderer/core/dom/focus_params.h"
 +#include "third_party/blink/renderer/core/dom/shadow_root.h"
  #include "third_party/blink/renderer/core/dom/static_range.h"
  #include "third_party/blink/renderer/core/editing/commands/editing_command_type.h"
  #include "third_party/blink/renderer/core/editing/commands/editor_command.h"
-@@ -13,9 +19,22 @@
+@@ -23,12 +24,19 @@
  #include "third_party/blink/renderer/core/editing/editor.h"
  #include "third_party/blink/renderer/core/editing/frame_selection.h"
  #include "third_party/blink/renderer/core/editing/selection_template.h"
 +#include "third_party/blink/renderer/core/editing/set_selection_options.h"
  #include "third_party/blink/renderer/core/editing/testing/editing_test_base.h"
-+#include "third_party/blink/renderer/core/event_type_names.h"
+ #include "third_party/blink/renderer/core/event_type_names.h"
 +#include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
 +#include "third_party/blink/renderer/core/frame/local_dom_window.h"
  #include "third_party/blink/renderer/core/frame/local_frame.h"
  #include "third_party/blink/renderer/core/frame/settings.h"
-+#include "third_party/blink/renderer/core/html/html_html_element.h"
+ #include "third_party/blink/renderer/core/html/html_html_element.h"
 +#include "third_party/blink/renderer/core/html/html_iframe_element.h"
 +#include "third_party/blink/renderer/core/svg_names.h"
-+#include "third_party/blink/renderer/core/testing/mock_policy_container_host.h"
+ #include "third_party/blink/renderer/core/testing/mock_policy_container_host.h"
 +#include "third_party/blink/renderer/core/testing/sim/sim_request.h"
 +#include "third_party/blink/renderer/core/testing/sim/sim_test.h"
-+#include "third_party/blink/renderer/platform/bindings/exception_state.h"
-+#include "third_party/blink/renderer/platform/heap/garbage_collected.h"
-+#include "third_party/blink/renderer/platform/loader/static_data_navigation_body_loader.h"
- #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/loader/static_data_navigation_body_loader.h"
+@@ -338,8 +346,196 @@ class CallbackEventListener final : public NativeEventListener {
+   base::RepeatingClosure callback_;
+ };
  
- namespace blink {
-@@ -290,4 +309,225 @@ TEST_F(EditingCommandTest, RemoveFormatInPlaintextOnly) {
-       << "removeFormat should be enabled in richly editable";
- }
- 
-+namespace {
-+
-+void CommitHtmlNavigation(LocalFrame& frame,
-+                          const KURL& url,
-+                          const char* html) {
-+  auto params = WebNavigationParams::CreateWithEmptyHTMLForTesting(url);
-+  params->body_loader = std::make_unique<StaticDataNavigationBodyLoader>();
-+  MockPolicyContainerHost mock_policy_container_host;
-+  params->policy_container = std::make_unique<WebPolicyContainer>(
-+      WebPolicyContainerPolicies(),
-+      mock_policy_container_host.BindNewEndpointAndPassDedicatedRemote());
-+  frame.Loader().CommitNavigation(std::move(params), /*extra_data=*/nullptr);
-+  Document* doc = frame.GetDocument();
-+  if (!doc->documentElement()) {
-+    doc->AppendChild(MakeGarbageCollected<HTMLHtmlElement>(*doc));
-+  }
-+  doc->documentElement()->SetInnerHTMLWithoutTrustedTypes(
-+      String::FromUtf8(html));
-+}
-+
-+class CallbackEventListener final : public NativeEventListener {
-+ public:
-+  explicit CallbackEventListener(base::RepeatingClosure callback)
-+      : callback_(std::move(callback)) {}
-+
-+  void Invoke(ExecutionContext*, Event*) override { callback_.Run(); }
-+
-+ private:
-+  base::RepeatingClosure callback_;
-+};
-+
 +class ContextDestroyObserver final
 +    : public GarbageCollected<ContextDestroyObserver>,
 +      public ExecutionContextLifecycleObserver {
@@ -190,8 +149,8 @@ index 912a0845d2c478806264e9a6b38faf025a455f0d..bbe018e9d0521a304e9286b0c30dfb9b
 +  Persistent<ContextDestroyObserver> observer_;
 +};
 +
-+}  // namespace
-+
+ }  // namespace
+ 
 +TEST_F(EditingCommandSubframeTest,
 +       InsertHtmlNoOpWhenFrameNavigatesDuringLayout) {
 +  bool did_navigate = false;
@@ -307,12 +266,14 @@ index 912a0845d2c478806264e9a6b38faf025a455f0d..bbe018e9d0521a304e9286b0c30dfb9b
 +  EXPECT_EQ("next", GetDocument().body()->GetInnerHTMLString());
 +}
 +
- }  // namespace blink
+ TEST_F(EditingCommandTest,
+        ReplaceSelectionCommandCrashesOnCrossDocumentFragment) {
+   NavigateTo(KURL("https://example.com/"));
 diff --git a/third_party/blink/renderer/core/editing/commands/editor_command.cc b/third_party/blink/renderer/core/editing/commands/editor_command.cc
-index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c85250c4e3 100644
+index 9a27364b791ce8947c0b2f40a08b58eec6830740..ce12d56539538d4c5b93fc20b4d58fc982c17712 100644
 --- a/third_party/blink/renderer/core/editing/commands/editor_command.cc
 +++ b/third_party/blink/renderer/core/editing/commands/editor_command.cc
-@@ -1129,6 +1129,14 @@ static bool SupportedFromMenuOrKeyBinding(LocalFrame*) {
+@@ -1140,6 +1140,14 @@ static bool SupportedFromMenuOrKeyBinding(LocalFrame*) {
  
  // Enabled functions
  
@@ -327,7 +288,7 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
  static bool Enabled(LocalFrame&, Event*, EditorCommandSource) {
    return true;
  }
-@@ -1141,7 +1149,9 @@ static bool EnabledVisibleSelection(LocalFrame& frame,
+@@ -1152,7 +1160,9 @@ static bool EnabledVisibleSelection(LocalFrame& frame,
      return false;
    }
  
@@ -338,7 +299,7 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
  
    if (source == EditorCommandSource::kMenuOrKeyBinding &&
        !frame.Selection().SelectionHasFocus()) {
-@@ -1165,7 +1175,9 @@ static bool EnabledVisibleSelectionAndMark(LocalFrame& frame,
+@@ -1176,7 +1186,9 @@ static bool EnabledVisibleSelectionAndMark(LocalFrame& frame,
      return false;
    }
  
@@ -349,7 +310,7 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
  
    if (source == EditorCommandSource::kMenuOrKeyBinding &&
        !frame.Selection().SelectionHasFocus()) {
-@@ -1188,7 +1200,9 @@ static bool EnableCaretInEditableText(LocalFrame& frame,
+@@ -1199,7 +1211,9 @@ static bool EnableCaretInEditableText(LocalFrame& frame,
      return false;
    }
  
@@ -360,7 +321,7 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
  
    if (source == EditorCommandSource::kMenuOrKeyBinding &&
        !frame.Selection().SelectionHasFocus()) {
-@@ -1215,7 +1229,9 @@ static bool EnabledInEditableText(LocalFrame& frame,
+@@ -1226,7 +1240,9 @@ static bool EnabledInEditableText(LocalFrame& frame,
      }
    }
  
@@ -371,7 +332,7 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
    if (source == EditorCommandSource::kMenuOrKeyBinding &&
        !frame.Selection().SelectionHasFocus()) {
      return false;
-@@ -1256,7 +1272,9 @@ static bool EnabledInRichlyEditableText(LocalFrame& frame,
+@@ -1267,7 +1283,9 @@ static bool EnabledInRichlyEditableText(LocalFrame& frame,
      return false;
    }
  
@@ -382,7 +343,7 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
    if (source == EditorCommandSource::kMenuOrKeyBinding &&
        !frame.Selection().SelectionHasFocus()) {
      return false;
-@@ -1275,7 +1293,9 @@ static bool EnabledRangeInRichlyEditableText(LocalFrame& frame,
+@@ -1286,7 +1304,9 @@ static bool EnabledRangeInRichlyEditableText(LocalFrame& frame,
      return false;
    }
  
@@ -393,7 +354,7 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
    if (source == EditorCommandSource::kMenuOrKeyBinding &&
        !frame.Selection().SelectionHasFocus()) {
      return false;
-@@ -1307,7 +1327,9 @@ static bool EnabledUnselect(LocalFrame& frame,
+@@ -1318,7 +1338,9 @@ static bool EnabledUnselect(LocalFrame& frame,
      return false;
    }
  
@@ -404,7 +365,7 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
  
    // The term "visible" here includes a caret in editable text or a range in any
    // text.
-@@ -1327,7 +1349,9 @@ static bool EnabledSelectAll(LocalFrame& frame,
+@@ -1338,7 +1360,9 @@ static bool EnabledSelectAll(LocalFrame& frame,
  
    // TODO(editing-dev): The use of UpdateStyleAndLayout
    // needs to be audited.  See http://crbug.com/590369 for more details.
@@ -415,7 +376,7 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
    const VisibleSelection& selection =
        frame.Selection().ComputeVisibleSelectionInDomTree();
    if (selection.IsNone()) {
-@@ -2079,12 +2103,17 @@ EditorCommand::EditorCommand()
+@@ -2090,12 +2114,17 @@ EditorCommand::EditorCommand()
  EditorCommand::EditorCommand(const EditorInternalCommand* command,
                               EditorCommandSource source,
                               LocalFrame* frame)
@@ -434,7 +395,7 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
    }
  }
  
-@@ -2093,6 +2122,11 @@ LocalFrame& EditorCommand::GetFrame() const {
+@@ -2104,6 +2133,11 @@ LocalFrame& EditorCommand::GetFrame() const {
    return *frame_;
  }
  
@@ -446,7 +407,7 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
  bool EditorCommand::Execute(const String& parameter,
                              Event* triggering_event) const {
    if (!CanExecute(triggering_event)) {
-@@ -2117,16 +2151,15 @@ bool EditorCommand::Execute(const String& parameter,
+@@ -2128,16 +2162,15 @@ bool EditorCommand::Execute(const String& parameter,
            undo_step = *frame_->GetEditor().GetUndoStack().RedoSteps().begin();
          }
        }
@@ -467,7 +428,7 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
          return false;
        }
      }
-@@ -2172,14 +2205,14 @@ bool EditorCommand::Execute(const String& parameter,
+@@ -2183,19 +2216,16 @@ bool EditorCommand::Execute(const String& parameter,
    // ExecuteFindString/Editor::FindString will hit bad style/layout data.
    DisplayLockDocumentState::ScopedForceActivatableDisplayLocks forced_locks;
    if (command_->command_type == EditingCommandType::kFindString) {
@@ -478,16 +439,21 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
                           .GetScopedForceActivatableLocks());
    }
  
--  GetFrame().GetDocument()->UpdateStyleAndLayout(
--      DocumentUpdateReason::kEditing);
+-  Document* document = GetFrame().GetDocument();
+-  Editor::ScopedExecutingCommandDocument executing_document(frame_->GetEditor(),
+-                                                            document);
+-  document->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
+-  if (!frame_->GetEditor().IsExecutingCommandDocumentCurrent()) {
 +  document_->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
 +  if (!IsCurrentDocument()) {
-+    return false;
-+  }
+     return false;
+   }
++  Editor::ScopedExecutingCommandDocument executing_document(frame_->GetEditor(),
++                                                            document_);
    return command_->execute(*frame_, triggering_event, source_, parameter);
  }
  
-@@ -2191,7 +2224,8 @@ bool EditorCommand::CanExecute(Event* triggering_event) const {
+@@ -2207,7 +2237,8 @@ bool EditorCommand::CanExecute(Event* triggering_event) const {
    if (IsEnabled(triggering_event)) {
      return true;
    }
@@ -497,7 +463,7 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
  }
  
  bool EditorCommand::IsSupported() const {
-@@ -2208,24 +2242,27 @@ bool EditorCommand::IsSupported() const {
+@@ -2224,27 +2255,29 @@ bool EditorCommand::IsSupported() const {
  }
  
  bool EditorCommand::IsEnabled(Event* triggering_event) const {
@@ -505,8 +471,12 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
 +  if (!IsSupported() || !IsCurrentDocument()) {
      return false;
    }
--  return command_->is_enabled(*frame_, triggering_event, source_);
-+  return command_->is_enabled(*frame_, triggering_event, source_) &&
+-  Editor::ScopedExecutingCommandDocument executing_document(
+-      frame_->GetEditor(), frame_->GetDocument());
++  Editor::ScopedExecutingCommandDocument executing_document(frame_->GetEditor(),
++                                                            document_);
+   return command_->is_enabled(*frame_, triggering_event, source_) &&
+-         frame_->GetEditor().IsExecutingCommandDocumentCurrent();
 +         IsCurrentDocument();
  }
  
@@ -531,7 +501,7 @@ index 0a89434bc7edd5e9beb06a008810dcf0cbb6d699..614a875afb030425215e48cbd74cd1c8
  }
  
  bool EditorCommand::IsTextInsertion() const {
-@@ -2242,8 +2279,11 @@ int EditorCommand::IdForHistogram() const {
+@@ -2261,8 +2294,11 @@ int EditorCommand::IdForHistogram() const {
  }
  
  const GCedStaticRangeVector* EditorCommand::GetTargetRanges() const {
