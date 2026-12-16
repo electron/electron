@@ -2118,6 +2118,14 @@ void WebContents::Dispose() {
   if (disposing_)
     return;
   disposing_ = true;
+  // An attached <webview> guest is owned by its embedder's frame tree, so the
+  // teardown below only releases it. Remove the outer frame once teardown is
+  // done, so no observer or JS listener runs inside Chromium's RemoveChild().
+  base::WeakPtr<content::WebContents> attached_guest;
+  if (is_guest() && native_lifecycle_->externally_owned_ && web_contents() &&
+      !web_contents()->IsBeingDestroyed()) {
+    attached_guest = web_contents()->GetWeakPtr();
+  }
   weak_factory_.Invalidate();
   DetachNativeCallbacks();
   // Stop observing the inspectable contents' views before destroying them.
@@ -2128,11 +2136,6 @@ void WebContents::Dispose() {
   if (native_lifecycle_->inspectable_web_contents_ && !destroyed_)
     Emit("will-destroy");
 
-  if (is_guest() && native_lifecycle_->externally_owned_ && web_contents() &&
-      !web_contents()->IsBeingDestroyed()) {
-    DetachFromOuterFrame();
-  }
-
   native_lifecycle_->DisposeNative();
   WebContentsDestroyed();
   session_ = nullptr;
@@ -2140,6 +2143,9 @@ void WebContents::Dispose() {
   embedder_ = nullptr;
   devtools_web_contents_.Reset();
   pending_child_web_preferences_.Reset();
+
+  if (attached_guest)
+    RemoveFromOuterFrame(attached_guest.get());
 }
 
 void WebContents::Destroy() {

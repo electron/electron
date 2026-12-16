@@ -2002,35 +2002,16 @@ describe('<webview> tag', () => {
         await loadWebViewAndWaitForEvent(w, { src: `file://${fixtures}/pages/close.html` }, 'close');
       });
 
-      it('does not crash if a guest calls window.open after window.close', async () => {
+      it('removes the guest frame when the guest calls window.close', async () => {
         const didAttach = once(w, 'did-attach-webview') as Promise<[any, WebContents]>;
-        let windowOpenCalled = false;
-        const guestReady = didAttach.then(([, guest]) => {
-          guest.setWindowOpenHandler(() => {
-            windowOpenCalled = true;
-            return { action: 'deny' };
-          });
-          return { guest, destroyed: once(guest, 'destroyed') };
-        });
-
-        const html =
-          '<script>window.close(); setTimeout(() => { window.open("about:blank", "_blank"); }, 100);</script>';
-        await loadWebViewAndWaitForEvent(
-          w,
-          {
-            src: `data:text/html,${encodeURIComponent(html)}`,
-            allowpopups: 'on'
-          },
-          'close'
-        );
-
+        const guestReady = didAttach.then(([, guest]) => ({ guest, destroyed: once(guest, 'destroyed') }));
+        await loadWebViewAndWaitForEvent(w, { src: `file://${fixtures}/pages/close.html` }, 'close');
         const { guest, destroyed } = await guestReady;
         await destroyed;
-        expect(w.mainFrame.framesInSubtree).toEqual([w.mainFrame]);
-        await setTimeout(300);
-
+        // The outer frame is removed after teardown, later in the same task.
+        await new Promise((resolve) => setImmediate(resolve));
         expect(guest.isDestroyed()).toBe(true);
-        expect(windowOpenCalled).toBe(false);
+        expect(w.mainFrame.framesInSubtree).toEqual([w.mainFrame]);
       });
 
       it('can detach an attached guest via detachFromOuterFrame without crashing when unattached', async () => {

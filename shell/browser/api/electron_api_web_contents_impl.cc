@@ -16,18 +16,23 @@
 
 namespace electron::api {
 
-void WebContents::DetachFromOuterFrame() {
-  if (!web_contents())
+// static
+void WebContents::RemoveFromOuterFrame(content::WebContents* web_contents) {
+  if (!web_contents || web_contents->IsBeingDestroyed())
     return;
   // See detach_webview_frame.patch on how to detach.
   content::FrameTreeNodeId frame_tree_node_id =
-      static_cast<content::WebContentsImpl*>(web_contents())
+      static_cast<content::WebContentsImpl*>(web_contents)
           ->GetOuterDelegateFrameTreeNodeId();
   if (frame_tree_node_id) {
     auto* node = content::FrameTreeNode::GloballyFindByID(frame_tree_node_id);
     if (node && node->parent())
       node->frame_tree().RemoveFrame(node);
   }
+}
+
+void WebContents::DetachFromOuterFrame() {
+  RemoveFromOuterFrame(web_contents());
 }
 
 OffScreenWebContentsView* WebContents::GetOffScreenWebContentsView() const {
