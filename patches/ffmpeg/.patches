@@ -3,3 +3,6 @@ avformat_mov_keep_frag_index_current_on_its_fragment_in.patch
 avcodec_h264_slice_reset_next_output_pic.patch
 avformat_mov_zero_uninitialized_tts_data_realloc_slack.patch
 cherry-pick-42a2a7a2b2ce.patch
+cherry-pick-53a707254426.patch
+cherry-pick-14908894b769.patch
+cherry-pick-878e4c23c639.patch
