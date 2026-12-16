@@ -216,10 +216,9 @@ title bar in a separate `WebContentsView` can use the window's
 [`window-controls-overlay-changed`](../api/base-window.md#event-window-controls-overlay-changed)
 event to obtain geometry relative to the window's content area.
 
-:::warning Mac App Store
-These modes use private macOS APIs and are unavailable in Mac App Store builds of
-Electron (`is_mas_build = true`).
-:::
+> [!CAUTION]
+> These modes use private macOS APIs and are unavailable in Mac App Store builds of
+> Electron (`is_mas_build = true`).
 
 #### Custom window controls
 
