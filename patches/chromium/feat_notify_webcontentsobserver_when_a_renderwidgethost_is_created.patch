@@ -11,10 +11,10 @@ creation. This lets Electron register the callback on every widget whose
 delegate is the WebContents.
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 92850ea3c2e93c425d02cb19c7f5b94154546d30..5bacbe741d259d9f8b160428579ad5f157ea5814 100644
+index 3b20079e1f88565e4ec0d259fe7aa0a1c3968b3f..15464726c2741f842ff0c6065ef883c42b5a0a83 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -4947,6 +4947,8 @@ void WebContentsImpl::RenderWidgetCreated(
+@@ -4948,6 +4948,8 @@ void WebContentsImpl::RenderWidgetCreated(
    OPTIONAL_TRACE_EVENT1("content", "WebContentsImpl::RenderWidgetCreated",
                          "render_widget_host", render_widget_host);
    created_widgets_[render_widget_host->GetFrameSinkId()] = render_widget_host;
