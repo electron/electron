@@ -21,7 +21,7 @@ to STDOUT_FILENO/STD_OUTPUT_HANDLE and STDERR_FILENO/STD_ERROR_HANDLE allowing t
 parent process to read from the pipe.
 
 diff --git a/content/browser/child_process_launcher.h b/content/browser/child_process_launcher.h
-index ef70a149fe4db8b942b34e95af6d5eee2680a9a5..01e770eaac3fda7382cd4780f3b182fdc0d7c6cb 100644
+index f91bf93681a4167cc8fee29c779049834ba85794..cb7b6e0786c508f531d65cc93ac3b9f7d3987662 100644
 --- a/content/browser/child_process_launcher.h
 +++ b/content/browser/child_process_launcher.h
 @@ -33,6 +33,7 @@
