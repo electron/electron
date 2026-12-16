@@ -30,10 +30,10 @@ The patch should be removed in favor of either:
 Upstream bug https://bugs.chromium.org/p/chromium/issues/detail?id=1081397.
 
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index c533bcde6206127c9b6b7ff797c46e8f395f0d37..b1e0c3d8f7b52bc717eb63d1f2eef1dfbf25e307 100644
+index 890f9176e6cd1ea6c3603f2204dba5858caa26f9..2706df31cce0ca6c3eff0594685366963d521a91 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -13545,6 +13545,12 @@ url::Origin NavigationRequest::GetOriginForURLLoaderFactoryUnchecked() {
+@@ -13562,6 +13562,12 @@ url::Origin NavigationRequest::GetOriginForURLLoaderFactoryUnchecked() {
      return url::Origin();
    }
  
@@ -47,10 +47,10 @@ index c533bcde6206127c9b6b7ff797c46e8f395f0d37..b1e0c3d8f7b52bc717eb63d1f2eef1df
    // origin of |common_params.url| and/or |common_params.initiator_origin|.
    url::Origin resolved_origin = url::Origin::Resolve(
 diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
-index d17983b4599bff380f26b9cf7b40207cda79c99c..b0c2223c153bf89af4b339cf3aaf0ee461e7aa03 100644
+index 9ea151377885ea45ab8c39ea36950ba21531e7cb..857f45476a2b787059118bdfabd9faf1ad410f77 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.cc
 +++ b/third_party/blink/renderer/core/loader/document_loader.cc
-@@ -2540,6 +2540,7 @@ Frame* DocumentLoader::CalculateOwnerFrame() {
+@@ -2539,6 +2539,7 @@ Frame* DocumentLoader::CalculateOwnerFrame() {
  scoped_refptr<SecurityOrigin> DocumentLoader::CalculateOrigin(
      Document* owner_document) {
    scoped_refptr<SecurityOrigin> origin;
@@ -58,7 +58,7 @@ index d17983b4599bff380f26b9cf7b40207cda79c99c..b0c2223c153bf89af4b339cf3aaf0ee4
    // Whether the origin is newly created within this call, instead of copied
    // from an existing document's origin or from `origin_to_commit_`. If this is
    // true, we won't try to compare the nonce of this origin (if it's opaque) to
-@@ -2576,6 +2577,9 @@ scoped_refptr<SecurityOrigin> DocumentLoader::CalculateOrigin(
+@@ -2575,6 +2576,9 @@ scoped_refptr<SecurityOrigin> DocumentLoader::CalculateOrigin(
      // non-renderer only origin bits will be the same, which will be asserted at
      // the end of this function.
      origin = origin_to_commit_;

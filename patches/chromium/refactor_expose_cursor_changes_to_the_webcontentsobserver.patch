@@ -30,10 +30,10 @@ index 17e1d9ed4dc70f3c011f054b16a43baf82bea19a..9f01f7128198ece4678c72d221740321
    // RenderWidgetHost on the primary main frame, and false otherwise.
    virtual bool IsWidgetForPrimaryMainFrame(RenderWidgetHostImpl*);
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index 9b5823584f80838554a3a9c839f44b22b0f40cd6..241274b9df10362b260899d2d99dc850eb862122 100644
+index 7e98bf5109915609a7cbc4fd611e674cf780c6fb..17a39a71f58e345a3369155297ff970b21764b5e 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -2485,6 +2485,9 @@ void RenderWidgetHostImpl::FilterDropData(DropData* drop_data) {
+@@ -2508,6 +2508,9 @@ void RenderWidgetHostImpl::FilterDropData(DropData* drop_data) {
  }
  
  void RenderWidgetHostImpl::SetCursor(const ui::Cursor& cursor) {
@@ -44,10 +44,10 @@ index 9b5823584f80838554a3a9c839f44b22b0f40cd6..241274b9df10362b260899d2d99dc850
      return;
    }
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 8ab1962eb70661697cf449c03014c8b0b87481f7..c4a00732e297a420a4ec634378b1538e49bd63f1 100644
+index 5e97a24f0af5e0c8dd49941a1bc5f75ca3776e27..f8ce3b4cebe659fdb6aea2746e33579d7a081800 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -7050,6 +7050,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
+@@ -7051,6 +7051,11 @@ TextInputManager* WebContentsImpl::GetTextInputManager() {
    return text_input_manager_.get();
  }
  

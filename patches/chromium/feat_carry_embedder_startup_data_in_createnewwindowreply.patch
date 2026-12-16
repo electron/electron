@@ -26,10 +26,10 @@ hook called before the new RenderFrame is created so it can be picked up
 by RenderFrameCreated() on the same call stack.
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 46ce55744029d4b906ba473f672e36937101bc1f..3bc3cce87ef0e2f57c49888ea24593b84cb432a0 100644
+index 3c894507e138f76bb63e7603cfc1febc3f96fbb1..73c22269792aebdbf93f9a2f75e627afd3c0e0b7 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -11509,7 +11509,12 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11523,7 +11523,12 @@ void RenderFrameHostImpl::CreateNewWindow(
        new_main_rfh->GetSiteInstance()->browsing_instance_token(),
        delegate_->GetColorProviderColorMaps(),
        /*widget_screen_rect=*/std::nullopt,
@@ -71,7 +71,7 @@ index 16e7eab296807d4e0b5de25321a16304f28d9958..476bca0ad60769c3df04bdee4a0ca368
  
  // A per-navigation interface passed along with the BeginNavigation call, used
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index 584b491ffbe186515a7ff46d0b3b716d2353e0f6..f85c7a335bba8e580e89f643758cc0283fb89e02 100644
+index ad0f1f82d6fac6e7899f3d56a4a767182d8bfaaa..897af5c044efdedfab3cf12b58db973bada8e72d 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
 @@ -847,6 +847,13 @@ bool ContentBrowserClient::CanCreateWindow(
@@ -89,7 +89,7 @@ index 584b491ffbe186515a7ff46d0b3b716d2353e0f6..f85c7a335bba8e580e89f643758cc028
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index f5f7d684c6aef487cbdf846f7204e03ce0a0bbec..61bba89bbfdbfa73e2aaca799a2cac30eb25b184 100644
+index e41f92626d7e3ee985d0ab51f0e6620d8addc95b..7aa1c13e5e2434cb7d5658b2267dadd165ac4288 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
 @@ -60,6 +60,7 @@

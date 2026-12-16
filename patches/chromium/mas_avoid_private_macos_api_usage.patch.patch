@@ -58,11 +58,11 @@ system font by checking if it's kCTFontPriorityAttribute is set to
 system priority.
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index 44bd0af9fe5cd398391f5bfaf28aacf70690ea74..bae0324ee71eb95b85c72eccd2d188e717794f66 100644
+index e85780e14dfbbd28f7491937d01552fa61e2c851..f6934b30bb0a55d0ebae56161e39bbd0e4e725ec 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
-@@ -1163,6 +1163,7 @@ component("base") {
-     "//build:ios_buildflags",
+@@ -1168,6 +1168,7 @@ _base = {
+     "//build:branding_buildflags",
      "//build/config/compiler:compiler_buildflags",
      "//third_party/modp_b64",
 +    "//electron/build/config:generate_mas_config",
@@ -851,10 +851,10 @@ index 26844fc0f81bd47032d82cb5c8f1e5b6458883e2..3b4a5543d40b822a0d4291549a2a20b9
  
  - (NSWindow*)rootWindow {
 diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-index 176625624aa808d70ba5d4876057c56bdf827202..555b907b32139b74f05356163d9a2fa49741344c 100644
+index 969e5ad895e91742eb1d3a8d23510f204184a918..e9a179f84306e5c66bcf51b046155e3bae48c5f6 100644
 --- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-@@ -45,6 +45,7 @@
+@@ -46,6 +46,7 @@
  #import "components/remote_cocoa/app_shim/window_move_loop.h"
  #import "components/remote_cocoa/app_shim/window_occlusion_checker_mac.h"
  #include "components/remote_cocoa/common/native_widget_ns_window_host.mojom.h"
@@ -862,7 +862,7 @@ index 176625624aa808d70ba5d4876057c56bdf827202..555b907b32139b74f05356163d9a2fa4
  #include "mojo/public/cpp/bindings/self_owned_receiver.h"
  #include "net/cert/x509_util_apple.h"
  #include "ui/accelerated_widget_mac/window_resize_helper_mac.h"
-@@ -82,10 +83,13 @@
+@@ -83,10 +84,13 @@
  using CGRegionRef = CFTypeRef;
  
  CG_EXTERN CGSConnectionID CGSMainConnectionID(void);
@@ -876,7 +876,7 @@ index 176625624aa808d70ba5d4876057c56bdf827202..555b907b32139b74f05356163d9a2fa4
  
  namespace remote_cocoa {
  
-@@ -98,6 +102,7 @@ CG_EXTERN CGError CGSSetWindowCaptureExcludeShape(CGSConnectionID cid,
+@@ -99,6 +103,7 @@ CG_EXTERN CGError CGSSetWindowCaptureExcludeShape(CGSConnectionID cid,
  constexpr auto kUIPaintTimeout = base::Milliseconds(500);
  
  void ApplyCaptureExclusion(NSWindow* window, bool allow) {
@@ -884,7 +884,7 @@ index 176625624aa808d70ba5d4876057c56bdf827202..555b907b32139b74f05356163d9a2fa4
    CGSConnectionID connection_id = CGSMainConnectionID();
    CGSWindowID window_id = window.windowNumber;
    CGRect frame = window.frame;
-@@ -107,6 +112,9 @@ void ApplyCaptureExclusion(NSWindow* window, bool allow) {
+@@ -108,6 +113,9 @@ void ApplyCaptureExclusion(NSWindow* window, bool allow) {
      region.reset(CGRegionCreateWithRect(frame));
    }
    CGSSetWindowCaptureExcludeShape(connection_id, window_id, region.get());
@@ -894,7 +894,7 @@ index 176625624aa808d70ba5d4876057c56bdf827202..555b907b32139b74f05356163d9a2fa4
  }
  
  // Returns the display that the specified window is on.
-@@ -793,10 +801,12 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+@@ -794,10 +802,12 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
    // this should be treated as an error and caught early.
    CHECK(bridged_view_);
  
@@ -1013,10 +1013,10 @@ index e8cd98863c632088d59c46252d6543221b83044a..a2d6a30ece856a4382754ac530b49b1c
    return kAttributes;
  }
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 68b8d0a4ea7d36557750740c87c5378b8665cee3..20729ca4a4f4c9da4c75b2be0faeef59f9480366 100644
+index d027aa3273250ffc8e722cb430e0cf31e2eadd44..b0084e229dad51fd330b5e9163006534fc643d41 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -394,6 +394,7 @@ source_set("browser") {
+@@ -396,6 +396,7 @@ source_set("browser") {
      "//ui/webui/resources",
      "//v8",
      "//v8:v8_version",
@@ -1059,7 +1059,7 @@ index 119556d1bfc0fa79e75b2eb0bf1c67d10701c52b..94399663cbfb8b54e259da3908d2825c
    ui::AXTreeID parent_ax_tree_id_ = ui::AXTreeIDUnknown();
  
 diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
-index e2d1ce836579b78a0ef9ad3cdfd788a3c90d0985..8f6e2ccbd7bb5d7f72d4eb57daf245a025439e0a 100644
+index fe61f7621427d2215724e09c77436b96f9690466..98e2104fe410dc6138b8c248837276c2b2d38763 100644
 --- a/content/browser/renderer_host/render_widget_host_view_mac.mm
 +++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
 @@ -57,6 +57,7 @@
@@ -1106,7 +1106,7 @@ index e2d1ce836579b78a0ef9ad3cdfd788a3c90d0985..8f6e2ccbd7bb5d7f72d4eb57daf245a0
  }
  
  bool RenderWidgetHostViewMac::SyncIsWidgetForMainFrame(
-@@ -2670,20 +2677,26 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+@@ -2671,20 +2678,26 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
  void RenderWidgetHostViewMac::GetRenderWidgetAccessibilityToken(
      GetRenderWidgetAccessibilityTokenCallback callback) {
    base::ProcessId pid = getpid();
@@ -1134,10 +1134,10 @@ index e2d1ce836579b78a0ef9ad3cdfd788a3c90d0985..8f6e2ccbd7bb5d7f72d4eb57daf245a0
  
  ///////////////////////////////////////////////////////////////////////////////
 diff --git a/content/common/BUILD.gn b/content/common/BUILD.gn
-index c5eb26faac3da236eb5830f37c38dad9fdfb13e6..f16a449852f649be3683a553e11308b8091151a7 100644
+index f2af798caa6023b22e21f413892d524ed92650d7..f74b4aa354942709c6d975808e9eb4472011ade2 100644
 --- a/content/common/BUILD.gn
 +++ b/content/common/BUILD.gn
-@@ -277,6 +277,7 @@ source_set("common") {
+@@ -279,6 +279,7 @@ source_set("common") {
      "//ui/shell_dialogs",
      "//url",
      "//url/ipc:url_ipc",
@@ -1228,7 +1228,7 @@ index a1068589ad844518038ee7bc15a3de9bc5cba525..1ff781c49f086ec8015c7d3c44567dbe
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 5662d2df786acf9146ce3b3360fd851cbcdbda6c..f3b70830f4e3d3b376c9fb2cffe0b9252c582d54 100644
+index d72d7122d80907f701bcb9855cfd49f6241e37b9..c87289ff5edff5c265327d6e69fad26fecac0a7c 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
 @@ -648,6 +648,7 @@ static_library("test_support") {
@@ -1239,7 +1239,7 @@ index 5662d2df786acf9146ce3b3360fd851cbcdbda6c..f3b70830f4e3d3b376c9fb2cffe0b925
    ]
  
    data_deps = [
-@@ -1130,6 +1131,8 @@ static_library("browsertest_support") {
+@@ -1131,6 +1132,8 @@ static_library("browsertest_support") {
    }
  
    configs += [ "//v8:external_startup_data" ]
@@ -1248,7 +1248,7 @@ index 5662d2df786acf9146ce3b3360fd851cbcdbda6c..f3b70830f4e3d3b376c9fb2cffe0b925
  }
  
  mojom("content_test_mojo_bindings") {
-@@ -2071,6 +2074,7 @@ test("content_browsertests") {
+@@ -2072,6 +2075,7 @@ test("content_browsertests") {
      "//ui/shell_dialogs",
      "//ui/snapshot",
      "//ui/webui:test_support",
@@ -1256,7 +1256,7 @@ index 5662d2df786acf9146ce3b3360fd851cbcdbda6c..f3b70830f4e3d3b376c9fb2cffe0b925
    ]
  
    if (!(is_chromeos && target_cpu == "arm64" && current_cpu == "arm")) {
-@@ -3493,6 +3497,7 @@ test("content_unittests") {
+@@ -3495,6 +3499,7 @@ test("content_unittests") {
      "//ui/touch_selection",
      "//ui/webui:test_support",
      "//url",
@@ -2089,7 +2089,7 @@ index 7361f529c65a7e3da05324b01525ed5fc6eb3358..66671f4adb2f2f6e45e9bdc8a96c75dd
  
      if (is_ios) {
 diff --git a/ui/accessibility/platform/browser_accessibility_manager_mac.mm b/ui/accessibility/platform/browser_accessibility_manager_mac.mm
-index 51a973fa5bb30a07614f3bdf99abc33beb3c567e..fa4c4454c51e8c4c6f65be756e0325de61717b77 100644
+index e0600bc31a8cd138bca38293a2ec35aeb4173c62..1b8aabe15280c6b1d492b5defa829000eac59a33 100644
 --- a/ui/accessibility/platform/browser_accessibility_manager_mac.mm
 +++ b/ui/accessibility/platform/browser_accessibility_manager_mac.mm
 @@ -17,6 +17,7 @@
@@ -2110,7 +2110,7 @@ index 51a973fa5bb30a07614f3bdf99abc33beb3c567e..fa4c4454c51e8c4c6f65be756e0325de
  
  using base::apple::CFToNSPtrCast;
  using base::apple::ObjCCast;
-@@ -243,6 +246,7 @@ void PostAnnouncementNotification(NSString* announcement,
+@@ -257,6 +260,7 @@ void PostAnnouncementNotification(NSString* announcement,
          return;
        }
  
@@ -2118,7 +2118,7 @@ index 51a973fa5bb30a07614f3bdf99abc33beb3c567e..fa4c4454c51e8c4c6f65be756e0325de
        BrowserAccessibilityManager* root_manager = GetManagerForRootFrame();
        if (root_manager) {
          BrowserAccessibilityManagerMac* root_manager_mac =
-@@ -265,6 +269,7 @@ void PostAnnouncementNotification(NSString* announcement,
+@@ -279,6 +283,7 @@ void PostAnnouncementNotification(NSString* announcement,
            return;
          }
        }
@@ -2126,7 +2126,7 @@ index 51a973fa5bb30a07614f3bdf99abc33beb3c567e..fa4c4454c51e8c4c6f65be756e0325de
  
        // Use native VoiceOver support for live regions.
        BrowserAccessibilityCocoa* retained_node = native_node;
-@@ -766,6 +771,7 @@ void PostAnnouncementNotification(NSString* announcement,
+@@ -785,6 +790,7 @@ void PostAnnouncementNotification(NSString* announcement,
      return window == [NSApp accessibilityFocusedWindow];
    }
  
@@ -2134,7 +2134,7 @@ index 51a973fa5bb30a07614f3bdf99abc33beb3c567e..fa4c4454c51e8c4c6f65be756e0325de
    // TODO(accessibility): We need a solution to the problem described below.
    // If the window is NSAccessibilityRemoteUIElement, there are some challenges:
    // 1. NSApp is the browser which spawned the PWA, and what it considers the
-@@ -794,6 +800,7 @@ void PostAnnouncementNotification(NSString* announcement,
+@@ -813,6 +819,7 @@ void PostAnnouncementNotification(NSString* announcement,
    if ([window isKindOfClass:[NSAccessibilityRemoteUIElement class]]) {
      return true;
    }
@@ -2171,10 +2171,10 @@ index 9423a2891552e8df3ea5b05c720ab11795c4b92d..610c479ef03759d3082b42d7a402cbea
    // Accessible object
    if (AXElementWrapper::IsValidElement(value)) {
 diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
-index 5c17961cd4ba0213abd9ea139aa444bcd1a844a1..ec1e61498db418aeeacfe325cb045ab7b2da7f17 100644
+index b8e15a9cac3c448e5581d73bf8c8c9926ca27524..8fca1a3e77411f97dc10457b4a468d11e4edc455 100644
 --- a/ui/base/BUILD.gn
 +++ b/ui/base/BUILD.gn
-@@ -362,6 +362,13 @@ component("base") {
+@@ -360,6 +360,13 @@ component("base") {
      ]
    }
  

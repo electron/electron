@@ -16,10 +16,10 @@ WebServiceWorkerContextProxy::ElectronPreloadData() getter backed by
 WorkerGlobalScope.
 
 diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
-index dfb899926557911762a2f4538e3a71d348e690f4..4caba65e662e4629b46cecd27f39b4b1ffafdef0 100644
+index 89535ea1bdb9c2534e820feee5a8f41999b71c46..549e74a1180521f705ab4b3252603ab75766e2ee 100644
 --- a/content/browser/service_worker/service_worker_version.cc
 +++ b/content/browser/service_worker/service_worker_version.cc
-@@ -3060,6 +3060,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
+@@ -3032,6 +3032,12 @@ void ServiceWorkerVersion::StartWorkerInternal() {
    params->ukm_source_id = ukm_source_id_;
    params->storage_key = key_;
  
@@ -33,7 +33,7 @@ index dfb899926557911762a2f4538e3a71d348e690f4..4caba65e662e4629b46cecd27f39b4b1
    if (policy_container_host_) {
      params->policy_container =
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index f85c7a335bba8e580e89f643758cc0283fb89e02..273f185e0703c44656159ae91923e7099bebeb5a 100644
+index 897af5c044efdedfab3cf12b58db973bada8e72d..e4ec4797f81cbbbc007204227da1f001ac7f8ad3 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
 @@ -854,6 +854,13 @@ ContentBrowserClient::GetExtraCreateNewWindowReplyData(
@@ -51,7 +51,7 @@ index f85c7a335bba8e580e89f643758cc0283fb89e02..273f185e0703c44656159ae91923e709
  ContentBrowserClient::CreateSpeechRecognitionManagerDelegate() {
    return nullptr;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index 61bba89bbfdbfa73e2aaca799a2cac30eb25b184..5897d37804bdda27a7ceb48d5f909a8723415660 100644
+index 7aa1c13e5e2434cb7d5658b2267dadd165ac4288..8bc512e2a8ab59a693d48bd0d679e397aadfd0f4 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
 @@ -1339,6 +1339,17 @@ class CONTENT_EXPORT ContentBrowserClient {
@@ -169,7 +169,7 @@ index 2210162199e6bb8d3450831f29509b3ac6a15aa4..960ea20c1c9bda384b6caf2f8cb49435
        WebFetchClientSettingsObject outside_fetch_client_settings_object)
        : wait_for_debugger_mode(kDontWaitForDebugger),
 diff --git a/third_party/blink/renderer/core/workers/global_scope_creation_params.h b/third_party/blink/renderer/core/workers/global_scope_creation_params.h
-index 5c7d95af4aab61e7b4c00b9c74a75f970d9c9fd8..0c0ecf44af1c483ad5beb553914931825ca75291 100644
+index 96328e4a079daea7add3937f28db6e216ca0f465..08ad0c80ccb3c1ebe4a0b52d70459c74716c2562 100644
 --- a/third_party/blink/renderer/core/workers/global_scope_creation_params.h
 +++ b/third_party/blink/renderer/core/workers/global_scope_creation_params.h
 @@ -13,6 +13,7 @@
@@ -180,7 +180,7 @@ index 5c7d95af4aab61e7b4c00b9c74a75f970d9c9fd8..0c0ecf44af1c483ad5beb55391493182
  #include "mojo/public/cpp/bindings/pending_remote.h"
  #include "net/storage_access_api/status.h"
  #include "services/metrics/public/cpp/ukm_source_id.h"
-@@ -284,6 +285,11 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
+@@ -289,6 +290,11 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
    // Shared and service worker scripts have no ResourceTiming entry.
    KURL dedicated_worker_script_initiator_url;
  
