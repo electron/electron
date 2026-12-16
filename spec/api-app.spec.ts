@@ -55,6 +55,25 @@ describe('electron module', () => {
   });
 });
 
+ifdescribe(process.platform === 'darwin' && !process.mas && Number.parseInt(process.getSystemVersion(), 10) >= 26)(
+  'macOS startup',
+  () => {
+    it('exits cleanly when the sandbox denies Launch Services access', async () => {
+      const profile =
+        '(version 1) (allow default) (deny mach-lookup (global-name "com.apple.coreservices.launchservicesd"))';
+      const { ELECTRON_RUN_AS_NODE: _, ...env } = process.env;
+      const { code, signal, stderr } = await spawnAndWait(
+        '/usr/bin/sandbox-exec',
+        ['-p', profile, process.execPath, '--version'],
+        { env, timeout: 10_000 }
+      );
+      expect(signal, stderr).toBeNull();
+      expect(code, stderr).toBe(69);
+      expect(stderr).toContain('denied access to macOS Launch Services');
+    });
+  }
+);
+
 describe('app module', () => {
   let server: https.Server;
   let secureUrl: string;
