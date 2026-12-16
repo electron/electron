@@ -50,10 +50,12 @@ namespace {
   // if the launch environment explicitly denies access to Launch Services.
   // Leave other lookup failures to AppKit because the service name can change.
   if (__builtin_available(macOS 26.0, *)) {
+    constexpr char kLaunchServicesBootstrapName[] =
+        "com.apple.coreservices.launchservicesd";
     mach_port_t service = MACH_PORT_NULL;
-    kern_return_t result = bootstrap_look_up(
-        bootstrap_port, "com.apple.coreservices.launchservicesd", &service);
-    if (result == KERN_SUCCESS)
+    const kern_return_t result = bootstrap_look_up(
+        bootstrap_port, kLaunchServicesBootstrapName, &service);
+    if (result == KERN_SUCCESS && MACH_PORT_VALID(service))
       mach_port_deallocate(mach_task_self(), service);
     return result == BOOTSTRAP_NOT_PRIVILEGED;
   }
