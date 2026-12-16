@@ -605,8 +605,7 @@ describe('cpp heap', { retry: 0 }, () => {
         const http = require('node:http');
         const os = require('node:os');
         const path = require('node:path');
-        const { getCppHeapStatistics } = require('node:v8');
-        const { collectGarbage } = require(snapshotHelper);
+        const { collectGarbage, getCppHeapUsedSize } = require(snapshotHelper);
 
         const payload = Buffer.alloc(1024);
         const server = http.createServer((_req: any, res: any) => {
@@ -638,7 +637,7 @@ describe('cpp heap', { retry: 0 }, () => {
             await downloadOnce();
           }
           await collectGarbage();
-          return getCppHeapStatistics('brief').used_size_bytes;
+          return getCppHeapUsedSize();
         }
 
         await measure(5);
@@ -1204,8 +1203,7 @@ describe('cpp heap', { retry: 0 }, () => {
       const result = await rc.remotely(async (snapshotHelper: string) => {
         const { net, app } = require('electron');
         const http = require('node:http');
-        const { getCppHeapStatistics } = require('node:v8');
-        const { collectGarbage } = require(snapshotHelper);
+        const { collectGarbage, getCppHeapUsedSize } = require(snapshotHelper);
         const server = http.createServer((req: any, res: any) => {
           req.on('data', () => {});
           req.on('end', () => res.end('ok'));
@@ -1237,7 +1235,7 @@ describe('cpp heap', { retry: 0 }, () => {
             await uploadOnce();
           }
           await collectGarbage();
-          return getCppHeapStatistics('brief').used_size_bytes;
+          return getCppHeapUsedSize();
         }
 
         await measure(5);
@@ -1586,8 +1584,7 @@ describe('cpp heap', { retry: 0 }, () => {
       const { remotely } = await startRemoteControlApp(['--js-flags=--expose-gc']);
       const result = await remotely(async (snapshotHelper: string) => {
         const { Menu } = require('electron');
-        const { getCppHeapStatistics } = require('node:v8');
-        const { collectGarbage } = require(snapshotHelper);
+        const { collectGarbage, getCppHeapUsedSize } = require(snapshotHelper);
 
         function buildLargeMenu() {
           return Menu.buildFromTemplate(
@@ -1610,7 +1607,7 @@ describe('cpp heap', { retry: 0 }, () => {
         async function rebuildAndMeasure(n: number) {
           rebuild(n);
           await collectGarbage();
-          return getCppHeapStatistics('brief').used_size_bytes;
+          return getCppHeapUsedSize();
         }
 
         await rebuildAndMeasure(50);
@@ -2606,8 +2603,7 @@ describe('cpp heap', { retry: 0 }, () => {
         async (fixturePath: string, snapshotHelper: string) => {
           const { utilityProcess } = require('electron');
           const { once } = require('node:events');
-          const { getCppHeapStatistics } = require('node:v8');
-          const { collectGarbage } = require(snapshotHelper);
+          const { collectGarbage, getCppHeapUsedSize } = require(snapshotHelper);
 
           async function forkAndWait() {
             const child = utilityProcess.fork(fixturePath);
@@ -2619,7 +2615,7 @@ describe('cpp heap', { retry: 0 }, () => {
               await forkAndWait();
             }
             await collectGarbage();
-            return getCppHeapStatistics('brief').used_size_bytes;
+            return getCppHeapUsedSize();
           }
 
           await measure(5);
