@@ -379,18 +379,18 @@ describe('ServiceWorkerMain module', () => {
       it('does not receive message on ipcMain', async () => {
         loadWorkerScript();
         const serviceWorker = await waitForServiceWorker('running');
-        const abortController = new AbortController();
+        let pingReceived = false;
+        const onPing = () => {
+          pingReceived = true;
+        };
+        ipcMain.once('ping', onPing);
         try {
-          let pingReceived = false;
-          once(ipcMain, 'ping', { signal: abortController.signal }).then(() => {
-            pingReceived = true;
-          });
           runTest(serviceWorker, { name: 'testSend', args: ['ping'] });
           await once(ses, '-ipc-message');
           await new Promise<void>(queueMicrotask);
           expect(pingReceived).toBe(false);
         } finally {
-          abortController.abort();
+          ipcMain.off('ping', onPing);
         }
       });
     });

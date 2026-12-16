@@ -2718,14 +2718,18 @@ describe('protocol module', () => {
         protocol.unhandle('cors');
       });
       await contents.loadURL('cors://foo/');
-      contents.executeJavaScript(`
+      contents
+        .executeJavaScript(
+          `
         const stream = new ReadableStream({
           async start(controller) {
             window.controller = controller // no GC
           },
         });
         fetch(location.href + '/fetch', {method: 'POST', body: stream, duplex: 'half'}).then(x => x.text()).catch(err => err)
-      `);
+      `
+        )
+        .catch(() => {});
       const req = await receivedRequest;
       contents.destroy();
       // Undo .destroy() for the next test

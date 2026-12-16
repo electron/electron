@@ -1096,11 +1096,12 @@ ifdescribe(features.isPromptAPIEnabled())('localAIHandler module', () => {
       const { promise } = await waitForMessage(aiHandler, 'prompt-called', () => {
         return w.webContents.executeJavaScript('window._model.prompt("Test").catch(err => { throw err.message; })');
       });
+      const promptRejected = expect(promise).rejects.toThrow(/has been destroyed/);
       const message = await listenForMessage(aiHandler, 'prompt-aborted', async () => {
         await w.webContents.executeJavaScript('window._model.destroy()');
       });
 
-      await expect(promise).rejects.toThrow(/has been destroyed/);
+      await promptRejected;
       expect(message).not.toBeNull();
     });
 
@@ -1113,13 +1114,14 @@ ifdescribe(features.isPromptAPIEnabled())('localAIHandler module', () => {
       const { promise } = await waitForMessage(aiHandler, 'append-called', () => {
         return w.webContents.executeJavaScript('window._model.append("Test").catch(err => { throw err.message; })');
       });
+      const appendRejected = expect(promise).rejects.toThrow(/has been destroyed/);
       const message = await listenForMessage(aiHandler, 'append-aborted', async () => {
         await w.webContents.executeJavaScript('window._model.destroy()');
       });
 
       await w.webContents.executeJavaScript('window._model.destroy()');
 
-      await expect(promise).rejects.toThrow(/has been destroyed/);
+      await appendRejected;
       expect(message).not.toBeNull();
     });
 
