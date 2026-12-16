@@ -21,6 +21,7 @@ import * as fs from 'node:fs/promises';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { emittedNTimes, emittedUntil } from './lib/events-helpers.ts';
@@ -60,6 +61,11 @@ describe('chrome extensions', { retry: 0 }, () => {
         if (message.toString() === 'foo') {
           ws.send('bar');
         }
+      });
+    });
+    server.on('upgrade', (request, socket, head) => {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
       });
     });
 
@@ -726,41 +732,76 @@ describe('chrome extensions', { retry: 0 }, () => {
     });
 
     it('does not take precedence over Electron webRequest - http', async () => {
-      return new Promise<void>((resolve) => {
-        (async () => {
-          customSession.webRequest.onBeforeRequest((details, callback) => {
-            resolve();
-            callback({ cancel: true });
-          });
-          await w.loadURL(url);
-
-          await customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'chrome-webRequest'));
-          fetch(w.webContents, url);
-        })();
+      await w.loadURL(url);
+      await customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'chrome-webRequest'));
+      const beforeRequest = new Promise<void>((resolve) => {
+        customSession.webRequest.onBeforeRequest((details, callback) => {
+          resolve();
+          callback({ cancel: true });
+        });
       });
+      await expect(fetch(w.webContents, url)).rejects.toThrow();
+      await beforeRequest;
     });
 
-    it('does not take precedence over Electron webRequest - WebSocket', () => {
-      return new Promise<void>((resolve) => {
-        (async () => {
-          customSession.webRequest.onBeforeSendHeaders(() => {
-            resolve();
-          });
-          await w.loadFile(path.join(fixtures, 'api', 'webrequest.html'), { query: { port: `${port}` } });
-          await customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'chrome-webRequest-wss'));
-        })();
+    const loadWebSocketExtension = async () => {
+      const bgPageReady = new Promise<WebContents>((resolve) => {
+        const onCreated = (_event: Electron.Event, wc: WebContents) => {
+          if (wc.session === customSession && wc.getType() === 'backgroundPage') {
+            app.off('web-contents-created', onCreated);
+            wc.once('did-finish-load', () => resolve(wc));
+          }
+        };
+        app.on('web-contents-created', onCreated);
+        defer(() => app.off('web-contents-created', onCreated));
       });
+      await customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'chrome-webRequest-wss'));
+      const bgPage = await bgPageReady;
+      // Flush the background page's addListener() IPC to the browser process
+      // before issuing requests so negative tests cannot pass merely because
+      // the extension listener had not finished registering yet.
+      await bgPage.executeJavaScript('new Promise((resolve) => chrome.webRequest.handlerBehaviorChanged(resolve))');
+    };
+
+    const connectWebSocket = (contents: WebContents, wsUrl: string): Promise<string> =>
+      contents.executeJavaScript(`
+        new Promise((resolve, reject) => {
+          const ws = new WebSocket(${JSON.stringify(wsUrl)});
+          ws.onopen = () => ws.send('foo');
+          ws.onmessage = (event) => {
+            ws.close();
+            resolve(event.data);
+          };
+          ws.onerror = () => reject(new Error('WebSocket error'));
+        })
+      `);
+
+    it('does not take precedence over Electron webRequest - WebSocket', async () => {
+      await w.loadURL(url);
+      await loadWebSocketExtension();
+      const beforeSendHeaders = new Promise<void>((resolve) => {
+        customSession.webRequest.onBeforeSendHeaders((details, callback) => {
+          if (details.url.startsWith('ws://')) resolve();
+          callback({});
+        });
+      });
+      const connection = once(wss, 'connection') as Promise<[any, http.IncomingMessage]>;
+      const reply = await connectWebSocket(w.webContents, `ws://127.0.0.1:${port}/websocket`);
+      await beforeSendHeaders;
+      const [, req] = await connection;
+      expect(reply).toBe('bar');
+      expect(req.headers.foo).toBeUndefined();
     });
 
     describe('WebSocket', () => {
       it('can be proxied', async () => {
-        await w.loadFile(path.join(fixtures, 'api', 'webrequest.html'), { query: { port: `${port}` } });
-        await customSession.extensions.loadExtension(path.join(fixtures, 'extensions', 'chrome-webRequest-wss'));
-        customSession.webRequest.onSendHeaders((details) => {
-          if (details.url.startsWith('ws://')) {
-            expect(details.requestHeaders.foo).toBe('bar');
-          }
-        });
+        await w.loadURL(url);
+        await loadWebSocketExtension();
+        const connection = once(wss, 'connection') as Promise<[any, http.IncomingMessage]>;
+        const reply = await connectWebSocket(w.webContents, `ws://127.0.0.1:${port}/websocket`);
+        const [, req] = await connection;
+        expect(reply).toBe('bar');
+        expect(req.headers.foo).toBe('bar');
       });
     });
 
@@ -970,33 +1011,38 @@ describe('chrome extensions', { retry: 0 }, () => {
   });
 
   describe('devtools extensions', () => {
-    let showPanelTimeoutId: any = null;
-    afterEach(async () => {
-      if (showPanelTimeoutId) clearTimeout(showPanelTimeoutId);
-      await closeAllWindows();
-    });
-    const showLastDevToolsPanel = (w: BrowserWindow) => {
-      w.webContents.once('devtools-opened', () => {
-        const show = () => {
-          if (w == null || w.isDestroyed()) return;
-          const { devToolsWebContents } = w as unknown as { devToolsWebContents: WebContents | undefined };
-          if (devToolsWebContents == null || devToolsWebContents.isDestroyed()) {
-            return;
-          }
+    afterEach(closeAllWindows);
 
-          // Executed in the DevTools page.
-          const showLastPanel = `(async () => {
-            const { InspectorView } = await import('./ui/legacy/legacy.js');
-            const instance = InspectorView.InspectorView.instance();
-            const tabs = instance.tabbedPane.tabs;
-            instance.showPanel(tabs[tabs.length - 1].id);
-          })()`;
-          devToolsWebContents.executeJavaScript(showLastPanel, false).then(() => {
-            showPanelTimeoutId = setTimeout(show, 100);
-          });
-        };
-        showPanelTimeoutId = setTimeout(show, 100);
-      });
+    const showLastDevToolsPanel = async (w: BrowserWindow, signal: AbortSignal) => {
+      try {
+        await once(w.webContents, 'devtools-opened', { signal });
+      } catch {
+        return;
+      }
+
+      // Executed in the DevTools page.
+      const showLastPanel = `(async () => {
+        const { InspectorView } = await import('./ui/legacy/legacy.js');
+        const instance = InspectorView.InspectorView.instance();
+        const tabs = instance.tabbedPane.tabs;
+        instance.showPanel(tabs[tabs.length - 1].id);
+      })()`;
+
+      while (!signal.aborted && !w.isDestroyed()) {
+        try {
+          await setTimeout(100, undefined, { signal });
+        } catch {
+          return;
+        }
+        if (w.isDestroyed()) return;
+        const { devToolsWebContents } = w as unknown as { devToolsWebContents: WebContents | undefined };
+        if (devToolsWebContents == null || devToolsWebContents.isDestroyed()) return;
+        try {
+          await devToolsWebContents.executeJavaScript(showLastPanel, false);
+        } catch {
+          // DevTools may still be initializing or closing.
+        }
+      }
     };
 
     // TODO(jkleinsc) fix this flaky test on WOA
@@ -1009,9 +1055,15 @@ describe('chrome extensions', { retry: 0 }, () => {
         webPreferences: { session: customSession, nodeIntegration: true, contextIsolation: false }
       });
       await w.loadURL(url);
+      const ac = new AbortController();
+      const poll = showLastDevToolsPanel(w, ac.signal);
       w.webContents.openDevTools();
-      showLastDevToolsPanel(w);
-      await winningMessage;
+      try {
+        await winningMessage;
+      } finally {
+        ac.abort();
+        await poll;
+      }
     });
   });
 
@@ -1064,11 +1116,12 @@ describe('chrome extensions', { retry: 0 }, () => {
 
           it('should run content script at document_start', async () => {
             await addExtension('content-script-document-start');
-            w.webContents.once('dom-ready', async () => {
-              const result = await w.webContents.executeJavaScript('document.documentElement.style.backgroundColor');
-              expect(result).toBe('red');
-            });
-            w.loadURL(url);
+            const domReady = once(w.webContents, 'dom-ready');
+            const loaded = w.loadURL(url);
+            await domReady;
+            const result = await w.webContents.executeJavaScript('document.documentElement.style.backgroundColor');
+            await loaded;
+            expect(result).toBe('red');
           });
 
           const getWorldDiscoveryState = async () => {
@@ -1141,18 +1194,16 @@ describe('chrome extensions', { retry: 0 }, () => {
 
           it('should run content script at document_idle', async () => {
             await addExtension('content-script-document-idle');
-            w.loadURL(url);
+            await w.loadURL(url);
             const result = await w.webContents.executeJavaScript('document.body.style.backgroundColor');
             expect(result).toBe('red');
           });
 
           it('should run content script at document_end', async () => {
             await addExtension('content-script-document-end');
-            w.webContents.once('did-finish-load', async () => {
-              const result = await w.webContents.executeJavaScript('document.documentElement.style.backgroundColor');
-              expect(result).toBe('red');
-            });
-            w.loadURL(url);
+            await w.loadURL(url);
+            const result = await w.webContents.executeJavaScript('document.documentElement.style.backgroundColor');
+            expect(result).toBe('red');
           });
         });
 
