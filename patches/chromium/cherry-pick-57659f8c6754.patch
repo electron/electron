@@ -1,0 +1,503 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jeremy Roman <jbroman@chromium.org>
+Date: Tue, 1 Dec 2026 10:52:24 -0800
+Subject: [blink] Preserve incumbent context in ObservableEventListener
+
+Event listeners created for EventTarget.when() dispatch events natively
+without establishing the subscription-time backup incumbent context.
+When an event fires synchronously from another frame and no inner script
+frame is pushed during dispatch, operations that query the incumbent
+context can inherit the outer caller's context.
+
+Capture the incumbent context when subscribing, establish it as the
+backup incumbent context when dispatching events, and skip invocation if
+the subscribing incumbent context is no longer valid, matching WebIDL
+event listeners.
+
+Bug: 589392161
+Change-Id: I81dbe6a037b8d4771f33c9353251a545c9cf1dce
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8868233
+Reviewed-by: Dominic Farolino <dom@chromium.org>
+Commit-Queue: Jeremy Roman <jbroman@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1759085}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/dom/events/event_target.cc: the ObservableEventListener::Invoke() hunk conflicted because upstream's surrounding context contains an `event->CanBeDispatchedInWorld(script_state_->World())` early-return block (from a separate upstream change) that this branch's Invoke() does not have; resolved by inserting only the upstream-added `if (!incumbent_script_state_->ContextIsValid()) return;` check after the existing DCHECK, keeping the branch's Invoke() otherwise as-is. The constructor/member/Trace/OnSubscribe signature hunks in event_target.cc, and all hunks in observable.h and observable.cc, applied unchanged; every SubscribeDelegate::OnSubscribe override on the branch now carries the new `ScriptState* incumbent_script_state` parameter.
+
+diff --git a/third_party/blink/renderer/core/dom/events/event_target.cc b/third_party/blink/renderer/core/dom/events/event_target.cc
+index b834347d83d66615aa1214576e630c4d496c72f0..87ea21b1fd6ce82760f16071c5c5a2dd62fe869b 100644
+--- a/third_party/blink/renderer/core/dom/events/event_target.cc
++++ b/third_party/blink/renderer/core/dom/events/event_target.cc
+@@ -223,7 +223,8 @@ void CountFiringEventListeners(const Event& event,
+ class ObservableEventListener final : public NativeEventListener {
+  public:
+   ObservableEventListener(Subscriber*,
+-                          ScriptState*,
++                          ScriptState* script_state,
++                          ScriptState* incumbent_script_state,
+                           const AtomicString&,
+                           EventTarget*,
+                           const ObservableEventListenerOptions*);
+@@ -242,19 +243,26 @@ class ObservableEventListener final : public NativeEventListener {
+   // transform the events into `ScriptValue` objects (which requires a
+   // `ScriptState`) and forward them to `subscriber_` above.
+   const Member<ScriptState> script_state_;
++  // The incumbent `ScriptState` when the subscription was created, used to
++  // establish the backup incumbent settings object during `Invoke()`.
++  const Member<ScriptState> incumbent_script_state_;
+ };
+ 
+ ObservableEventListener::ObservableEventListener(
+     Subscriber* subscriber,
+     ScriptState* script_state,
++    ScriptState* incumbent_script_state,
+     const AtomicString& event_type,
+     EventTarget* event_target,
+     const ObservableEventListenerOptions* options)
+-    : subscriber_(subscriber), script_state_(script_state) {
++    : subscriber_(subscriber),
++      script_state_(script_state),
++      incumbent_script_state_(incumbent_script_state) {
+   // `event_target_` is non-null here. If the event target were null (i.e.,
+   // garbage collected before this gets called), then this constructor would not
+   // be invoked with it.
+   CHECK(event_target);
++  CHECK(incumbent_script_state_);
+ 
+   // `this` only gets constructed if `subscriber_` is active. If the subscriber
+   // becomes inactive immediately upon subscription (i.e., an already-aborted
+@@ -282,7 +290,20 @@ void ObservableEventListener::Invoke(ExecutionContext* execution_context,
+   // `EventTarget::FireEventListeners()` early-returns if its `ExecutionContext`
+   // is detached.
+   DCHECK(script_state_->ContextIsValid());
++
++  if (!incumbent_script_state_->ContextIsValid()) {
++    return;
++  }
++
+   ScriptState::Scope scope(script_state_);
++  // Establish the subscription-time incumbent realm before invoking
++  // `subscriber_->next()`. Even when the downstream observer is a native
++  // promise-producing operator (e.g., `first()`), resolving a promise with an
++  // object synchronously accesses its `"then"` property before any promise
++  // reaction runs, which can invoke arbitrary getters (including bound
++  // built-ins that push no JS frame onto the stack).
++  v8::Context::BackupIncumbentScope backup_incumbent_scope(
++      incumbent_script_state_->GetContext());
+   ScriptValue script_value = ScriptValue::From(script_state_, event);
+ 
+   subscriber_->next(script_value);
+@@ -291,6 +312,7 @@ void ObservableEventListener::Invoke(ExecutionContext* execution_context,
+ void ObservableEventListener::Trace(Visitor* visitor) const {
+   visitor->Trace(subscriber_);
+   visitor->Trace(script_state_);
++  visitor->Trace(incumbent_script_state_);
+ 
+   NativeEventListener::Trace(visitor);
+ }
+@@ -307,7 +329,9 @@ class ObservableSubscribeDelegate final : public Observable::SubscribeDelegate {
+                               const ObservableEventListenerOptions*);
+ 
+   // Observable::SubscribeDelegate overrides:
+-  void OnSubscribe(Subscriber*, ScriptState*) final;
++  void OnSubscribe(Subscriber*,
++                   ScriptState* script_state,
++                   ScriptState* incumbent_script_state) final;
+ 
+   void Trace(Visitor*) const override;
+ 
+@@ -336,8 +360,10 @@ ObservableSubscribeDelegate::ObservableSubscribeDelegate(
+     const ObservableEventListenerOptions* options)
+     : event_target_(event_target), event_type_(event_type), options_(options) {}
+ 
+-void ObservableSubscribeDelegate::OnSubscribe(Subscriber* subscriber,
+-                                              ScriptState* script_state) {
++void ObservableSubscribeDelegate::OnSubscribe(
++    Subscriber* subscriber,
++    ScriptState* script_state,
++    ScriptState* incumbent_script_state) {
+   // This should have already been checked by `Observable::subscribe()` before
+   // getting here.
+   CHECK(script_state->ContextIsValid());
+@@ -368,7 +394,8 @@ void ObservableSubscribeDelegate::OnSubscribe(Subscriber* subscriber,
+   // `event_target_`'s event listener vector. `this` does not need to hold onto
+   // any of the event listeners created here.
+   MakeGarbageCollected<ObservableEventListener>(
+-      subscriber, script_state, event_type_, event_target_, options_);
++      subscriber, script_state, incumbent_script_state, event_type_,
++      event_target_, options_);
+ }
+ 
+ void ObservableSubscribeDelegate::Trace(Visitor* visitor) const {
+diff --git a/third_party/blink/renderer/core/dom/observable.cc b/third_party/blink/renderer/core/dom/observable.cc
+index f85bca96cf86670e7a89436d3938db155dad5910..422679b0d18469c7796fb51d0d55e71f45fb06f9 100644
+--- a/third_party/blink/renderer/core/dom/observable.cc
++++ b/third_party/blink/renderer/core/dom/observable.cc
+@@ -643,7 +643,9 @@ class OperatorFromPromiseSubscribeDelegate final
+   explicit OperatorFromPromiseSubscribeDelegate(ScriptPromise<IDLAny> promise)
+       : promise_(promise) {}
+ 
+-  void OnSubscribe(Subscriber* subscriber, ScriptState* script_state) override {
++  void OnSubscribe(Subscriber* subscriber,
++                   ScriptState* script_state,
++                   ScriptState* incumbent_script_state) override {
+     promise_.Unwrap().Then(
+         script_state,
+         MakeGarbageCollected<ObservablePromiseResolverFunction>(
+@@ -706,7 +708,9 @@ class OperatorCatchSubscribeDelegate final
+                                  V8CatchCallback* catch_callback)
+       : source_observable_(source_observable),
+         catch_callback_(catch_callback) {}
+-  void OnSubscribe(Subscriber* subscriber, ScriptState* script_state) override {
++  void OnSubscribe(Subscriber* subscriber,
++                   ScriptState* script_state,
++                   ScriptState* incumbent_script_state) override {
+     SubscribeOptions* options = MakeGarbageCollected<SubscribeOptions>();
+     options->setSignal(subscriber->signal());
+ 
+@@ -842,7 +846,9 @@ class OperatorFinallySubscribeDelegate final
+   OperatorFinallySubscribeDelegate(Observable* source_observable,
+                                    V8VoidFunction* callback)
+       : source_observable_(source_observable), callback_(callback) {}
+-  void OnSubscribe(Subscriber* subscriber, ScriptState* script_state) override {
++  void OnSubscribe(Subscriber* subscriber,
++                   ScriptState* script_state,
++                   ScriptState* incumbent_script_state) override {
+     subscriber->addTeardown(callback_);
+     SubscribeOptions* options = MakeGarbageCollected<SubscribeOptions>();
+     options->setSignal(subscriber->signal());
+@@ -923,7 +929,9 @@ class OperatorInspectSubscribeDelegate final
+         complete_callback_(complete_callback),
+         subscribe_callback_(subscribe_callback),
+         abort_callback_(abort_callback) {}
+-  void OnSubscribe(Subscriber* subscriber, ScriptState* script_state) override {
++  void OnSubscribe(Subscriber* subscriber,
++                   ScriptState* script_state,
++                   ScriptState* incumbent_script_state) override {
+     if (subscribe_callback_) {
+       // `ScriptState::Scope` can only be created in a valid context, so
+       // early-return if we're in a detached one.
+@@ -1146,7 +1154,9 @@ class OperatorSwitchMapSubscribeDelegate final
+   OperatorSwitchMapSubscribeDelegate(Observable* source_observable,
+                                      V8Mapper* mapper)
+       : source_observable_(source_observable), mapper_(mapper) {}
+-  void OnSubscribe(Subscriber* subscriber, ScriptState* script_state) override {
++  void OnSubscribe(Subscriber* subscriber,
++                   ScriptState* script_state,
++                   ScriptState* incumbent_script_state) override {
+     SubscribeOptions* options = MakeGarbageCollected<SubscribeOptions>();
+     options->setSignal(subscriber->signal());
+ 
+@@ -1366,7 +1376,9 @@ class OperatorFlatMapSubscribeDelegate final
+   OperatorFlatMapSubscribeDelegate(Observable* source_observable,
+                                    V8Mapper* mapper)
+       : source_observable_(source_observable), mapper_(mapper) {}
+-  void OnSubscribe(Subscriber* subscriber, ScriptState* script_state) override {
++  void OnSubscribe(Subscriber* subscriber,
++                   ScriptState* script_state,
++                   ScriptState* incumbent_script_state) override {
+     SubscribeOptions* options = MakeGarbageCollected<SubscribeOptions>();
+     options->setSignal(subscriber->signal());
+ 
+@@ -1598,7 +1610,9 @@ class OperatorFromAsyncIterableSubscribeDelegate final
+ 
+   // "Return a new Observable whose subscribe callback is an algorithm that
+   // takes a Subscriber |subscriber| and does the following:"
+-  void OnSubscribe(Subscriber* subscriber, ScriptState* script_state) override {
++  void OnSubscribe(Subscriber* subscriber,
++                   ScriptState* script_state,
++                   ScriptState* incumbent_script_state) override {
+     if (subscriber->signal()->aborted()) {
+       return;
+     }
+@@ -1962,7 +1976,9 @@ class OperatorFromIterableSubscribeDelegate final
+   explicit OperatorFromIterableSubscribeDelegate(ScriptValue iterable)
+       : iterable_(iterable) {}
+ 
+-  void OnSubscribe(Subscriber* subscriber, ScriptState* script_state) override {
++  void OnSubscribe(Subscriber* subscriber,
++                   ScriptState* script_state,
++                   ScriptState* incumbent_script_state) override {
+     if (subscriber->signal()->aborted()) {
+       return;
+     }
+@@ -2126,7 +2142,9 @@ class OperatorDropSubscribeDelegate final
+                                 uint64_t number_to_drop)
+       : source_observable_(source_observable),
+         number_to_drop_(number_to_drop) {}
+-  void OnSubscribe(Subscriber* subscriber, ScriptState* script_state) override {
++  void OnSubscribe(Subscriber* subscriber,
++                   ScriptState* script_state,
++                   ScriptState* incumbent_script_state) override {
+     SubscribeOptions* options = MakeGarbageCollected<SubscribeOptions>();
+     options->setSignal(subscriber->signal());
+ 
+@@ -2194,7 +2212,9 @@ class OperatorTakeSubscribeDelegate final
+                                 uint64_t number_to_take)
+       : source_observable_(source_observable),
+         number_to_take_(number_to_take) {}
+-  void OnSubscribe(Subscriber* subscriber, ScriptState* script_state) override {
++  void OnSubscribe(Subscriber* subscriber,
++                   ScriptState* script_state,
++                   ScriptState* incumbent_script_state) override {
+     if (number_to_take_ == 0) {
+       subscriber->complete(script_state);
+       return;
+@@ -2270,7 +2290,9 @@ class OperatorFilterSubscribeDelegate final
+   OperatorFilterSubscribeDelegate(Observable* source_observable,
+                                   V8Predicate* predicate)
+       : source_observable_(source_observable), predicate_(predicate) {}
+-  void OnSubscribe(Subscriber* subscriber, ScriptState* script_state) override {
++  void OnSubscribe(Subscriber* subscriber,
++                   ScriptState* script_state,
++                   ScriptState* incumbent_script_state) override {
+     SubscribeOptions* options = MakeGarbageCollected<SubscribeOptions>();
+     options->setSignal(subscriber->signal());
+ 
+@@ -2348,7 +2370,9 @@ class OperatorMapSubscribeDelegate final
+  public:
+   OperatorMapSubscribeDelegate(Observable* source_observable, V8Mapper* mapper)
+       : source_observable_(source_observable), mapper_(mapper) {}
+-  void OnSubscribe(Subscriber* subscriber, ScriptState* script_state) override {
++  void OnSubscribe(Subscriber* subscriber,
++                   ScriptState* script_state,
++                   ScriptState* incumbent_script_state) override {
+     SubscribeOptions* options = MakeGarbageCollected<SubscribeOptions>();
+     options->setSignal(subscriber->signal());
+ 
+@@ -2425,7 +2449,9 @@ class OperatorTakeUntilSubscribeDelegate final
+   OperatorTakeUntilSubscribeDelegate(Observable* source_observable,
+                                      Observable* notifier)
+       : source_observable_(source_observable), notifier_(notifier) {}
+-  void OnSubscribe(Subscriber* subscriber, ScriptState* script_state) override {
++  void OnSubscribe(Subscriber* subscriber,
++                   ScriptState* script_state,
++                   ScriptState* incumbent_script_state) override {
+     SubscribeOptions* options = MakeGarbageCollected<SubscribeOptions>();
+     options->setSignal(subscriber->signal());
+ 
+@@ -2657,7 +2683,11 @@ void Observable::SubscribeInternal(
+       << "Exactly one of subscribe_callback_ or subscribe_delegate_ should be "
+          "non-null";
+   if (subscribe_delegate_) {
+-    subscribe_delegate_->OnSubscribe(weak_subscriber_, script_state);
++    v8::Isolate* isolate = script_state->GetIsolate();
++    ScriptState* incumbent_script_state =
++        ScriptState::From(isolate, isolate->GetIncumbentContext());
++    subscribe_delegate_->OnSubscribe(weak_subscriber_, script_state,
++                                     incumbent_script_state);
+     return;
+   }
+ 
+diff --git a/third_party/blink/renderer/core/dom/observable.h b/third_party/blink/renderer/core/dom/observable.h
+index 409aad2640591b1042aeba0a17d7bbc0e77c592a..269902418dd3a7a25a028857715a4c4d0996bfe2 100644
+--- a/third_party/blink/renderer/core/dom/observable.h
++++ b/third_party/blink/renderer/core/dom/observable.h
+@@ -46,7 +46,9 @@ class CORE_EXPORT Observable final : public ScriptWrappable,
+   class SubscribeDelegate : public GarbageCollected<SubscribeDelegate> {
+    public:
+     virtual ~SubscribeDelegate() = default;
+-    virtual void OnSubscribe(Subscriber*, ScriptState*) = 0;
++    virtual void OnSubscribe(Subscriber*,
++                             ScriptState* script_state,
++                             ScriptState* incumbent_script_state) = 0;
+     virtual void Trace(Visitor* visitor) const {}
+   };
+ 
+diff --git a/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-event-target-incumbent.html b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-event-target-incumbent.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..3ea32443dc12fd76fc549fbcbe92a6e13f4dfb1a
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/observable-event-target-incumbent.html
+@@ -0,0 +1,177 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>EventTarget.when() Observable preserves subscription incumbent context</title>
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/common/get-host-info.sub.js"></script>
++<body>
++<script>
++"use strict";
++
++const CROSS_ORIGIN_FOCUS_FRAME_URL =
++  get_host_info().REMOTE_ORIGIN +
++  new URL("resources/focus-frame.html", location.href).pathname;
++
++function appendBlankIframe(t) {
++  const iframe = document.createElement("iframe");
++  t.add_cleanup(() => iframe.remove());
++  document.body.appendChild(iframe);
++  return iframe;
++}
++
++function loadIframe(t, src) {
++  return new Promise((resolve) => {
++    const iframe = document.createElement("iframe");
++    t.add_cleanup(() => iframe.remove());
++    iframe.onload = () => resolve(iframe);
++    iframe.src = src;
++    document.body.appendChild(iframe);
++  });
++}
++
++function waitForMessage(t, predicate) {
++  return new Promise((resolve) => {
++    function onMessage(event) {
++      if (predicate(event)) {
++        window.removeEventListener("message", onMessage);
++        resolve(event);
++      }
++    }
++    window.addEventListener("message", onMessage);
++    t.add_cleanup(() => window.removeEventListener("message", onMessage));
++  });
++}
++
++promise_test(async (t) => {
++  const crossOriginFrame = await loadIframe(t, CROSS_ORIGIN_FOCUS_FRAME_URL);
++  const input = document.createElement("input");
++  document.body.appendChild(input);
++  t.add_cleanup(() => {
++    input.remove();
++    delete Event.prototype.then;
++  });
++
++  input.focus();
++
++  // Bound built-ins have no [[ScriptOrModule]], so determining the incumbent
++  // settings object relies on the backup incumbent settings object stack
++  // during the synchronous `blur` dispatch triggered by cross-origin `focus()`.
++  Object.defineProperty(Event.prototype, "then", {
++    configurable: true,
++    get: Reflect.set.bind(
++      null,
++      crossOriginFrame.contentWindow,
++      "location",
++      "javascript:void(0)"
++    ),
++  });
++
++  // Attach `.then()` directly rather than using `promise_rejects_dom()`, which
++  // re-wraps the promise via `resolve()` and would re-read `Event.prototype.then`
++  // in this realm if the promise erroneously fulfilled with the Event.
++  const errorPromise = input.when("blur").first().then(
++    () => {
++      assert_unreached("cross-origin javascript: navigation should reject");
++    },
++    (e) => e
++  );
++
++  crossOriginFrame.contentWindow.postMessage("focus", "*");
++  const error = await errorPromise;
++  assert_throws_dom("SecurityError", () => {
++    throw error;
++  });
++}, "Cross-origin focus() -> blur preserves subscription incumbent in EventTarget.when().first()");
++
++promise_test(async (t) => {
++  const dataHtml = `<!DOCTYPE html><script>
++    Object.defineProperty(Event.prototype, "then", {
++      configurable: true,
++      get: parent.postMessage.bind(parent, "data-pagehide", "*"),
++    });
++    window.when("pagehide").first();
++  <\/script>`;
++
++  const dataFrame = await loadIframe(
++    t,
++    "data:text/html;charset=utf-8," + encodeURIComponent(dataHtml)
++  );
++
++  const messagePromise = waitForMessage(t, (e) => e.data === "data-pagehide");
++  // Removing the iframe synchronously dispatches `pagehide` while this parent
++  // frame is on the JS stack.
++  dataFrame.remove();
++
++  const event = await messagePromise;
++  assert_equals(event.origin, "null");
++  assert_not_equals(event.source, window);
++}, "Removing a data: iframe preserves its opaque incumbent during pagehide");
++
++promise_test(async (t) => {
++  const targetFrame = appendBlankIframe(t);
++  const subscriberFrame = appendBlankIframe(t);
++  const targetWin = targetFrame.contentWindow;
++  const subscriberWin = subscriberFrame.contentWindow;
++
++  t.add_cleanup(() => {
++    delete targetWin.Event.prototype.then;
++  });
++
++  Object.defineProperty(targetWin.Event.prototype, "then", {
++    configurable: true,
++    get: window.postMessage.bind(window, "multi-realm", "*"),
++  });
++
++  const messagePromise = waitForMessage(t, (e) => e.data === "multi-realm");
++
++  // Subscribe from `subscriberWin` on `targetWin`'s EventTarget, then dispatch
++  // from `window` so dispatcher, target, and incumbent all differ.
++  subscriberWin.eval("(target => target.when('test').first())")(targetWin);
++  targetWin.dispatchEvent(new targetWin.Event("test"));
++
++  const event = await messagePromise;
++  assert_equals(event.source, subscriberWin);
++}, "Same-origin multi-realm EventTarget.when() preserves subscribing incumbent");
++
++promise_test(async (t) => {
++  const targetFrame = appendBlankIframe(t);
++  const subscriberFrame = appendBlankIframe(t);
++  const targetWin = targetFrame.contentWindow;
++  const subscriberWin = subscriberFrame.contentWindow;
++
++  t.add_cleanup(() => {
++    delete targetWin.Event.prototype.then;
++  });
++
++  let observedSource = null;
++  function onMessage(event) {
++    if (event.data === "detached-incumbent") {
++      observedSource = event.source;
++    }
++  }
++  window.addEventListener("message", onMessage);
++  t.add_cleanup(() => window.removeEventListener("message", onMessage));
++
++  Object.defineProperty(targetWin.Event.prototype, "then", {
++    configurable: true,
++    get: window.postMessage.bind(window, "detached-incumbent", "*"),
++  });
++
++  subscriberWin.eval("(target => target.when('test').first())")(targetWin);
++
++  subscriberFrame.remove();
++  targetWin.dispatchEvent(new targetWin.Event("test"));
++
++  const flushPromise = waitForMessage(
++    t,
++    (e) => e.data === "detached-incumbent-flush"
++  );
++  window.postMessage("detached-incumbent-flush", "*");
++  await flushPromise;
++
++  // No MessageEvent with a forged source may be received.
++  assert_not_equals(observedSource, window);
++  assert_not_equals(observedSource, targetWin);
++}, "Detached subscribing incumbent does not fall back to dispatching or target frame");
++</script>
++</body>
+diff --git a/third_party/blink/web_tests/external/wpt/dom/observable/tentative/resources/focus-frame.html b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/resources/focus-frame.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..4cf4d93823f48be94b40b9d9521c6f893ea1f503
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/dom/observable/tentative/resources/focus-frame.html
+@@ -0,0 +1,8 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<input>
++<script>
++window.addEventListener("message", () => {
++  document.querySelector("input").focus();
++});
++</script>

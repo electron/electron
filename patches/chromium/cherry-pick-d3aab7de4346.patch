@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kent Tamura <tkent@chromium.org>
+Date: Mon, 7 Dec 2026 02:20:24 -0800
+Subject: [M156] ruby: Preserve ruby break token on overflow
+
+Original change's description:
+> ruby: Preserve ruby break token on overflow
+>
+> When handling line overflow, retrying a breakable ruby column after the
+> start of the line could split the ruby base without making it shorter.
+> If no earlier break opportunity existed, line breaking continued from
+> the middle of the ruby base, causing the ruby break token to be dropped
+> and the ruby annotation to be laid out twice.
+>
+> Stop the line once overflow handling falls back to a split ruby column
+> at the end of the line, and discard stale break candidates when
+> rewinding to the ruby column. Guard the change behind the
+> RubyHandleOverflowBreakToken runtime flag as a kill switch.
+>
+> Fixed: 591937782
+> Change-Id: Id03ecd906d86990a9d579b07223d6f247144a989
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8887707
+> Reviewed-by: Koji Ishii <kojii@chromium.org>
+> Auto-Submit: Kent Tamura <tkent@chromium.org>
+> Commit-Queue: Koji Ishii <kojii@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1761035}
+
+(cherry picked from commit d3196b8474317d791de2bab0bf4b1b0625460f38)
+
+Bug: 593321255,591937782
+Change-Id: Id03ecd906d86990a9d579b07223d6f247144a989
+
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8913922
+Commit-Queue: Koji Ishii <kojii@chromium.org>
+Reviewed-by: Koji Ishii <kojii@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2615}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/third_party/blink/renderer/core/layout/inline/line_breaker.cc b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+index 0026744b6d5abe5a62da59fd88b920fb391dd8e4..7d8938e2eb239bbbb22b8731b46e00cf492788a3 100644
+--- a/third_party/blink/renderer/core/layout/inline/line_breaker.cc
++++ b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+@@ -970,6 +970,15 @@ void LineBreaker::NextLine(LineInfo* line_info) {
+   if (!results.empty() && results.back().IsRubyColumn()) {
+     ruby_break_token_ = results.back().ruby_column->end_ruby_break_token;
+   }
++#if DCHECK_IS_ON()
++  if (RuntimeEnabledFeatures::RubyHandleOverflowBreakTokenEnabled() &&
++      !results.empty()) {
++    for (wtf_size_t i = 0; i < results.size() - 1; ++i) {
++      DCHECK(!results[i].IsRubyColumn() ||
++             !results[i].ruby_column->end_ruby_break_token);
++    }
++  }
++#endif
+   if (mode_ == LineBreakerMode::kContent) {
+     line_info->SetBreakToken(CreateBreakToken(*line_info));
+   }
+@@ -4191,6 +4200,11 @@ void LineBreaker::HandleOverflow(LineInfo* line_info) {
+         const auto& rewound_ruby_column = *item_result->ruby_column;
+         const LineInfo& base_line = rewound_ruby_column.base_line;
+         Rewind(i, line_info);
++        if (RuntimeEnabledFeatures::RubyHandleOverflowBreakTokenEnabled()) {
++          // `Rewind(i)` discards any items after `i`, so an earlier recorded
++          // `break_before` is now stale.
++          break_before = 0;
++        }
+         HandleRuby(line_info, base_line.Width());
+         const LineInfo& new_base_line =
+             line_info->Results().back().ruby_column->base_line;
+@@ -4273,6 +4287,17 @@ void LineBreaker::HandleOverflow(LineInfo* line_info) {
+     return;
+   }
+ 
++  // If the loop above broke a ruby column at `i > 0` without shortening it and
++  // found no earlier break opportunity, `current_` points into the middle of
++  // the ruby base. Finish the line here so BreakLine() does not continue from
++  // the middle of the base and drop `end_ruby_break_token` in NextLine().
++  if (RuntimeEnabledFeatures::RubyHandleOverflowBreakTokenEnabled() &&
++      !item_results->empty() && item_results->back().IsRubyColumn() &&
++      item_results->back().ruby_column->end_ruby_break_token) {
++    state_ = LineBreakState::kDone;
++    return;
++  }
++
+   if (CanBreakAfterLast(*item_results)) {
+     state_ = LineBreakState::kTrailing;
+     return;
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index a2646d1eab8a7137657b9d110c6244a4df82b2a3..84fd41cc029eafe373147664ed640d2a81a6021a 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -5153,6 +5153,11 @@
+       name: "RubyAnnotationPropagationByAncestry",
+       status: "stable",
+     },
++    {
++      // https://crbug.com/591937782
++      name: "RubyHandleOverflowBreakToken",
++      status: "stable",
++    },
+     {
+       // Prevents PositionLeadingFloats from positioning floats inside ruby
+       // columns, and verifies leading float item indices match in
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-ruby/crashtests/ruby-overflow-rewind-duplicate-annotation.html b/third_party/blink/web_tests/external/wpt/css/css-ruby/crashtests/ruby-overflow-rewind-duplicate-annotation.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..833b0444133915bb0d175d4b8f5429f898981642
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-ruby/crashtests/ruby-overflow-rewind-duplicate-annotation.html
+@@ -0,0 +1,28 @@
++<!DOCTYPE html>
++<html class="reftest-wait">
++<meta charset="utf-8">
++<title>Crash test: overflowing ruby column that fails to shorten preserves ruby break token</title>
++<link rel="help" href="https://drafts.csswg.org/css-ruby-1/#break-within">
++<link rel="help" href="https://crbug.com/591937782">
++<link rel="stylesheet" href="/fonts/ahem.css">
++<style>
++#container {
++  font: 10px/1 Ahem;
++  width: 40px;
++}
++ruby {
++  word-spacing: -20px;
++}
++rt {
++  font-size: 1px;
++  word-spacing: normal;
++}
++</style>
++<div id="container"><span style="padding-left:1px"><ruby>AA &#x3000;<span style="font-size:0">B</span><rt id="rt"><span id="a">XXXX</span>RRRRRRRRR</rt></ruby>TTTTTTTTTTTT</span></div>
++<script>
++document.fonts.ready.then(() => {
++  document.body.offsetTop;
++  document.documentElement.classList.remove('reftest-wait');
++});
++</script>
++</html>

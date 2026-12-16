@@ -1,0 +1,593 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andy Phan <andyphan@chromium.org>
+Date: Thu, 10 Dec 2026 14:13:48 -0800
+Subject: [M156] [PDF] Validate sender origin in handleScriptingMessage()
+
+Merge conflict resolution:
+- Keep IN_PROC_BROWSER_TEST_P for PDFExtensionTest tests, since
+  GuestView PDF test parameterization still exists on this branch.
+- Skip GuestView PDF (!UseOopif()) in affected parameterized tests.
+- Apply the ink2 test origin fix in ink2_test.ts instead of
+  ink2_text_integration_test.ts, which was split out after M156.
+- Drop tests in post_message_proxy_test.ts for crrev.com/c/8383498,
+  which is not in M156.
+
+Original change's description:
+> [PDF] Validate sender origin in handleScriptingMessage()
+>
+> Restrict the PDF viewer's postMessage() scripting handlers so only
+> authorized senders can register as the parent window or invoke scripting
+> commands:
+>
+> - In PdfViewerBaseElement.handleScriptingMessage(), check
+>   shouldHandleScriptingMessage() (defaulting to same-origin only) before
+>   registering parentWindow_ and delegating to
+>   handleAuthorizedScriptingMessage().
+> - In PdfViewerElement (the PDF Viewer extension), override
+>   shouldHandleScriptingMessage() to also allow the PDF's own http,
+>   https, or chrome-extension origin, and direct ancestor embedder frames
+>   for 'print' (for window.print() and cross-origin <embed> printing) and
+>   'initialize' (for load notifications).
+> - PdfViewerPrintElement (Print Preview) inherits the same-origin default
+>   (chrome://print only).
+> - Remove overrideSendScriptingMessageForTest() and
+>   handleSelectedTextReply(), which became unused after updating
+>   TestGetSelectedTextReply() to send 'flush' from a test listener since
+>   blocked getSelectedText messages no longer reach the plugin.
+>
+> Bug: 589392173
+> Change-Id: I5f6463c48960e8b7651cbbd128e4fa41a192087a
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8893406
+> Reviewed-by: Lei Zhang <thestig@chromium.org>
+> Commit-Queue: Andy Phan <andyphan@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1762238}
+
+(cherry picked from commit af6acaab76fb0c01a59a1b6563336ee4e90ce2a9)
+
+Bug: 593677602,589392173
+Change-Id: I5f6463c48960e8b7651cbbd128e4fa41a192087a
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8916469
+Reviewed-by: Lei Zhang <thestig@chromium.org>
+Commit-Queue: Andy Phan <andyphan@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2716}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- chrome/browser/pdf/pdf_extension_test.cc: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+
+diff --git a/chrome/browser/extensions/api/tabs/tabs_test.cc b/chrome/browser/extensions/api/tabs/tabs_test.cc
+index 448630f63b9e9ec22122a27ab2bf077f5f5c0047..2082cc60a5c635d6b2ed2c032353b2c5cf293756 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_test.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_test.cc
+@@ -2905,7 +2905,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionApiPdfTest, TemporaryAddressSpoof) {
+ 
+ // TODO(crbug.com/40268279): Stop testing both modes after OOPIF PDF viewer
+ // launches.
+-INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(ExtensionApiPdfTest);
++INSTANTIATE_TEST_SUITE_P(All, ExtensionApiPdfTest, testing::Values(true));
+ #endif  // BUILDFLAG(ENABLE_PDF)
+ 
+ // Tests how chrome.windows.create behaves when setSelfAsOpener parameter is
+diff --git a/chrome/browser/pdf/pdf_extension_js_test.cc b/chrome/browser/pdf/pdf_extension_js_test.cc
+index fe588e697db927c420111eac89b7993b2088b780..92aace956ee43aa451fb70fa450678f190052e61 100644
+--- a/chrome/browser/pdf/pdf_extension_js_test.cc
++++ b/chrome/browser/pdf/pdf_extension_js_test.cc
+@@ -302,6 +302,9 @@ IN_PROC_BROWSER_TEST_P(PDFExtensionJSTest, Fullscreen) {
+ }
+ 
+ IN_PROC_BROWSER_TEST_P(PDFExtensionJSTest, PostMessageProxy) {
++  if (!UseOopif()) {
++    GTEST_SKIP();
++  }
+   // Although this test file does not require a PDF to be loaded, loading the
+   // elements without loading a PDF is difficult.
+   RunTestsInJsModule("post_message_proxy_test.js", "test.pdf");
+diff --git a/chrome/browser/pdf/pdf_extension_printing_test.cc b/chrome/browser/pdf/pdf_extension_printing_test.cc
+index 11c2358538f10b5b3567c0485b8ca2489c25b0aa..ffd768d83fbd47d9a36f4aff4333271023edf56d 100644
+--- a/chrome/browser/pdf/pdf_extension_printing_test.cc
++++ b/chrome/browser/pdf/pdf_extension_printing_test.cc
+@@ -12,6 +12,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/run_loop.h"
++#include "base/strings/strcat.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/pdf/pdf_extension_test_base.h"
+ #include "chrome/browser/pdf/pdf_extension_test_util.h"
+@@ -395,6 +396,23 @@ IN_PROC_BROWSER_TEST_P(PDFExtensionPrintingTest, PrintButton) {
+   EXPECT_TRUE(ExecJs(extension_host, kClickPrintButtonScript));
+   print_observer.WaitUntilPreviewIsReady();
+ }
++
++IN_PROC_BROWSER_TEST_P(PDFExtensionPrintingTest, CrossOriginEmbedPrint) {
++  if (!UseOopif()) {
++    GTEST_SKIP();
++  }
++  std::string url = embedded_test_server()->GetURL("/pdf/test.pdf").spec();
++  std::string data_url = base::StrCat(
++      {"data:text/html,<html><body><embed type=\"application/pdf\" src=\"", url,
++       "\"></body></html>"});
++  ASSERT_TRUE(LoadPdfInFirstChild(GURL(data_url)));
++
++  printing::TestPrintPreviewObserver print_observer(/*wait_for_loaded=*/false);
++  ASSERT_TRUE(content::ExecJs(
++      GetActiveWebContents(),
++      "document.querySelector('embed').postMessage({type: 'print'});"));
++  print_observer.WaitUntilPreviewIsReady();
++}
+ #endif  // BUILDFLAG(ENABLE_PRINT_PREVIEW)
+ 
+ INSTANTIATE_TEST_SUITE_P(All,
+diff --git a/chrome/browser/pdf/pdf_extension_test_base.cc b/chrome/browser/pdf/pdf_extension_test_base.cc
+index 882a9445fb2783bde885e2fdec58d91e9f176f0a..97599a55b546d9909b1cf00d8f6138ace81d1b24 100644
+--- a/chrome/browser/pdf/pdf_extension_test_base.cc
++++ b/chrome/browser/pdf/pdf_extension_test_base.cc
+@@ -190,9 +190,17 @@ void PDFExtensionTestBase::TestGetSelectedTextReply(
+   )";
+ 
+   // Reach into the extension host and hook into it such that it posts back a
+-  // 'flush' message after every getSelectedTextReply message sent.
+-  ASSERT_TRUE(content::ExecJs(extension_host,
+-                              "viewer.overrideSendScriptingMessageForTest();"));
++  // 'flush' message after any getSelectedTextReply message sent (or after
++  // getSelectedText is rejected before querying the plugin).
++  ASSERT_TRUE(content::ExecJs(extension_host, R"(
++    window.addEventListener('message', async function onMessage(event) {
++      if (event.data?.type === 'getSelectedText') {
++        window.removeEventListener('message', onMessage);
++        await viewer.currentController.getSelectedText();
++        event.source.postMessage('flush', '*');
++      }
++    });
++  )"));
+ 
+   // Add an event listener for flush messages and request the selected text.
+   // If there's a flush message received but not a getSelectedText message, then
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu_browsertest.cc b/chrome/browser/renderer_context_menu/render_view_context_menu_browsertest.cc
+index 5067843ed6dfd7a7047d16320f981b1280a1efb0..ab90a1375e549f98ea50022d8bcdf2e1c7232fb8 100644
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu_browsertest.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu_browsertest.cc
+@@ -3310,8 +3310,9 @@ IN_PROC_BROWSER_TEST_F(OopifPdfPluginContextMenuBrowserTest,
+ 
+ // TODO(crbug.com/40268279): Stop testing both modes after OOPIF PDF viewer
+ // launches.
+-INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(
+-    PdfPluginContextMenuBrowserTestWithOopifOverride);
++INSTANTIATE_TEST_SUITE_P(All,
++                         PdfPluginContextMenuBrowserTestWithOopifOverride,
++                         testing::Values(true));
+ 
+ #endif  // BUILDFLAG(ENABLE_PDF)
+ 
+diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
+index 4b6442d43484aea1afaf46c2d1488fe624deff4b..a8918230557079a4bf8206ddc359c9cd359ed826 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer.ts
+@@ -219,6 +219,21 @@ function saveToDriveStateIsFinalState(state: SaveToDriveState): boolean {
+ }
+ // </if> enable_pdf_save_to_drive
+ 
++/**
++ * Returns the serialized origin of `url` if it uses an allowed scheme (http,
++ * https, or chrome-extension), or null otherwise (including opaque and local
++ * schemes such as 'file:', 'externalfile:', or 'content:').
++ */
++function parseAllowedOrigin(url: string): string|null {
++  const origin = URL.parse(url)?.origin;
++  if (!origin ||
++      (!origin.startsWith('http://') && !origin.startsWith('https://') &&
++       !origin.startsWith('chrome-extension://'))) {
++    return null;
++  }
++  return origin;
++}
++
+ export interface PdfViewerElement {
+   $: {
+     content: HTMLElement,
+@@ -353,6 +368,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       FormFieldFocusType.NONE;
+   protected accessor loadProgress_: number = 0;
+   private navigator_: PdfNavigator|null = null;
++  private originalOrigin_: string|null = null;
+   protected accessor pageNo_: number = 0;
+   private pdfGetSaveDataInBlocks_: boolean = false;
+   // <if expr="enable_pdf_ink2">
+@@ -512,6 +528,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+     // </if>
+ 
+     this.embedded_ = this.browserApi!.getStreamInfo().embedded;
++    this.originalOrigin_ = parseAllowedOrigin(this.originalUrl);
+ 
+     if (this.pdfOopifEnabled && !this.embedded_) {
+       // Give the full page PDF viewer focus so it can handle keyboard events
+@@ -955,11 +972,44 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+     }
+   }
+ 
+-  override handleScriptingMessage(message: MessageEvent<unknown>) {
+-    if (super.handleScriptingMessage(message)) {
++  protected override shouldHandleScriptingMessage(message: MessageEvent):
++      boolean {
++    // Allow all scripting messages from the PDF extension itself or from the
++    // PDF document's own allowed origin (same-origin pages/embedders).
++    if (super.shouldHandleScriptingMessage(message) ||
++        (this.originalOrigin_ !== null &&
++         message.origin === this.originalOrigin_)) {
+       return true;
+     }
+ 
++    // Allow 'print' and 'initialize' regardless of origin from ancestor
++    // embedder frames, while restricting other commands (such as 'selectAll'
++    // and 'getSelectedText') to allowed origins:
++    // 1. The PDF embedder host (`window.parent`), which hosts the PDF
++    //    document's synthetic container frame and posts `{type: 'print'}` for
++    //    `window.print()`, including for 'file:' and 'data:' PDFs.
++    // 2. The directly embedding HTML document (`window.parent.parent`) for an
++    //    embedded PDF (`<embed>` or `<object>`).
++    const dataType = (message.data as {type: string}).type;
++    if (dataType !== 'print' && dataType !== 'initialize') {
++      return false;
++    }
++
++    if (!message.source) {
++      return false;
++    }
++    const parent = window.parent;
++    if (!parent || parent === window) {
++      return false;
++    }
++    if (message.source === parent) {
++      return true;
++    }
++    return this.embedded_ && message.source === parent.parent;
++  }
++
++  protected override handleAuthorizedScriptingMessage(
++      message: MessageEvent<unknown>): boolean {
+     if (this.delayScriptingMessage(message)) {
+       return true;
+     }
+@@ -969,7 +1019,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       case 'getSelectedText':
+         messageType = PostMessageDataType.GET_SELECTED_TEXT;
+         this.pluginController_.getSelectedText().then(
+-            this.handleSelectedTextReply.bind(this));
++            this.sendScriptingMessage.bind(this));
+         break;
+       case 'print':
+         messageType = PostMessageDataType.PRINT;
+diff --git a/chrome/browser/resources/pdf/pdf_viewer_base.ts b/chrome/browser/resources/pdf/pdf_viewer_base.ts
+index 56d89b6d4d8544c247490bf48f7e8dde434f9e73..0f5c513fcfbb9393ec4ca43b0661c534a6568fc8 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer_base.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer_base.ts
+@@ -92,7 +92,6 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
+   private initialLoadComplete_: boolean = false;
+   private loaded_: PromiseResolver<void>|null = null;
+   private loadState_: LoadState = LoadState.LOADING;
+-  private overrideSendScriptingMessageForTest_: boolean = false;
+   private parentOrigin_: string|null = null;
+   private parentWindow_: WindowProxy|null = null;
+   private plugin_: HTMLEmbedElement|null = null;
+@@ -357,6 +356,10 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
+       return true;
+     }
+ 
++    if (!this.shouldHandleScriptingMessage(message)) {
++      return false;
++    }
++
+     if (this.parentWindow_ !== message.source) {
+       this.parentWindow_ = message.source as WindowProxy;
+       this.parentOrigin_ = message.origin;
+@@ -365,9 +368,27 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
+         this.sendDocumentLoadedMessage();
+       }
+     }
+-    return false;
++
++    return this.handleAuthorizedScriptingMessage(message);
++  }
++
++  /**
++   * Returns whether `message` comes from a sender allowed to dispatch the
++   * requested scripting command. Defaults to allowing only same-origin
++   * messages; subclasses may override to allow additional senders.
++   */
++  protected shouldHandleScriptingMessage(message: MessageEvent): boolean {
++    return message.origin === window.location.origin;
+   }
+ 
++  /**
++   * Dispatches a scripting message that has already passed
++   * `shouldHandleScriptingMessage()`.
++   * @return Whether the message was handled.
++   */
++  protected abstract handleAuthorizedScriptingMessage(message: MessageEvent):
++      boolean;
++
+   /**
+    * @return Whether the message was delayed and added to the queue.
+    */
+@@ -514,10 +535,6 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
+     this.isUserInitiatedEvent = userInitiated;
+   }
+ 
+-  overrideSendScriptingMessageForTest() {
+-    this.overrideSendScriptingMessageForTest_ = true;
+-  }
+-
+   /**
+    * Send a scripting message outside the extension (typically to
+    * PdfScriptingApi in a page containing the extension).
+@@ -569,20 +586,6 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
+     record(UserAction.ZOOM_OUT);
+   }
+ 
+-  /** Handles a selected text reply from the current controller. */
+-  protected handleSelectedTextReply(message: SelectedTextData) {
+-    if (this.overrideSendScriptingMessageForTest_) {
+-      this.overrideSendScriptingMessageForTest_ = false;
+-      try {
+-        this.sendScriptingMessage(message);
+-      } finally {
+-        this.parentWindow_!.postMessage('flush', '*');
+-      }
+-      return;
+-    }
+-    this.sendScriptingMessage(message);
+-  }
+-
+   protected rotateClockwise() {
+     record(UserAction.ROTATE);
+     this.currentController!.rotateClockwise();
+diff --git a/chrome/browser/resources/pdf/pdf_viewer_print.ts b/chrome/browser/resources/pdf/pdf_viewer_print.ts
+index bdff2adea6361e71c327369b4309eab51b062ed8..1f7aa7bf5deb9445ba4751959698eb3c01c5ad7e 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer_print.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer_print.ts
+@@ -195,11 +195,8 @@ export class PdfViewerPrintElement extends PdfViewerBaseElement {
+     this.pluginController_.viewportChanged();
+   }
+ 
+-  override handleScriptingMessage(message: MessageEvent) {
+-    if (super.handleScriptingMessage(message)) {
+-      return true;
+-    }
+-
++  protected override handleAuthorizedScriptingMessage(message: MessageEvent):
++      boolean {
+     if (this.handlePrintPreviewScriptingMessage_(message)) {
+       return true;
+     }
+diff --git a/chrome/browser/save_to_drive/pdf_content_reader_browsertest.cc b/chrome/browser/save_to_drive/pdf_content_reader_browsertest.cc
+index bb01b9ea0e4a699281310a29f5376de1a5c77e5f..7f77332a19598c53e49c567d26d27d57cf3d8507 100644
+--- a/chrome/browser/save_to_drive/pdf_content_reader_browsertest.cc
++++ b/chrome/browser/save_to_drive/pdf_content_reader_browsertest.cc
+@@ -110,6 +110,8 @@ IN_PROC_BROWSER_TEST_P(PDFContentReaderBrowserTest, ReadInChunks) {
+   }
+ }
+ 
+-INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(PDFContentReaderBrowserTest);
++INSTANTIATE_TEST_SUITE_P(All,
++                         PDFContentReaderBrowserTest,
++                         testing::Values(true));
+ 
+ }  // namespace save_to_drive
+diff --git a/chrome/browser/save_to_drive/save_to_drive_event_dispatcher_browsertest.cc b/chrome/browser/save_to_drive/save_to_drive_event_dispatcher_browsertest.cc
+index 735dc45e1df06f7b929cdce7383f4f5930b2ec2d..2139b221c33bdbe16395b745e4038a36041e9cec 100644
+--- a/chrome/browser/save_to_drive/save_to_drive_event_dispatcher_browsertest.cc
++++ b/chrome/browser/save_to_drive/save_to_drive_event_dispatcher_browsertest.cc
+@@ -219,6 +219,8 @@ IN_PROC_BROWSER_TEST_P(SaveToDriveEventDispatcherBrowserTest,
+   EXPECT_FALSE(captured_progress->file_metadata.has_value());
+ }
+ 
+-INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(SaveToDriveEventDispatcherBrowserTest);
++INSTANTIATE_TEST_SUITE_P(All,
++                         SaveToDriveEventDispatcherBrowserTest,
++                         testing::Values(true));
+ 
+ }  // namespace save_to_drive
+diff --git a/chrome/browser/save_to_drive/save_to_drive_flow_browsertest.cc b/chrome/browser/save_to_drive/save_to_drive_flow_browsertest.cc
+index a3829a57d21f717c9d9de824d74fbdba060e9a33..b0cd909bdb68ab4ef286f0fe70f37b0ecc24a911 100644
+--- a/chrome/browser/save_to_drive/save_to_drive_flow_browsertest.cc
++++ b/chrome/browser/save_to_drive/save_to_drive_flow_browsertest.cc
+@@ -362,6 +362,8 @@ IN_PROC_BROWSER_TEST_P(SaveToDriveFlowBrowserTest, SucceedsForAllowedAccounts) {
+   TestCreateMultipartUploaderForSmallFile(/*is_managed=*/false);
+ }
+ 
+-INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(SaveToDriveFlowBrowserTest);
++INSTANTIATE_TEST_SUITE_P(All,
++                         SaveToDriveFlowBrowserTest,
++                         testing::Values(true));
+ 
+ }  // namespace save_to_drive
+diff --git a/chrome/test/data/pdf/ink2_test.ts b/chrome/test/data/pdf/ink2_test.ts
+index 079006303e796e312eac01b7d523d9bb5de66024..4c0d4c19476be254be030307fb1226ffacdd32ee 100644
+--- a/chrome/test/data/pdf/ink2_test.ts
++++ b/chrome/test/data/pdf/ink2_test.ts
+@@ -374,6 +374,7 @@ chrome.test.runTests([
+     // Trigger print via scripting API.
+     viewer.handleScriptingMessage(new MessageEvent('message', {
+       data: {type: 'print'},
++      origin: window.location.origin,
+     }));
+     await microtasksFinished();
+ 
+diff --git a/chrome/test/data/pdf/post_message_proxy_test.ts b/chrome/test/data/pdf/post_message_proxy_test.ts
+index f76c0d0bbd546deda7d810af5a3b6262bd421d14..418d8e62a7202207e894684e094bc52af83098dd 100644
+--- a/chrome/test/data/pdf/post_message_proxy_test.ts
++++ b/chrome/test/data/pdf/post_message_proxy_test.ts
+@@ -3,7 +3,10 @@
+ // found in the LICENSE file.
+ 
+ import type {PdfViewerElement} from 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/pdf_viewer_wrapper.js';
+-import {eventToPromise} from 'chrome://webui-test/test_util.js';
++import {PluginController} from 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/pdf_viewer_wrapper.js';
++import {eventToPromise, microtasksFinished} from 'chrome://webui-test/test_util.js';
++
++import {createMockPdfPluginForTest} from './test_util.js';
+ 
+ const viewer = document.body.querySelector<PdfViewerElement>('#viewer')!;
+ 
+@@ -22,6 +25,39 @@ const tests = [
+     await whenConnectionDenied;
+     chrome.test.succeed();
+   },
++  async function testOriginAndEmbedderRestrictions() {
++    const port = new MessageChannel().port1;
++    port.postMessage = () => chrome.test.fail('Unexpected reply');
++    chrome.test.assertFalse(
++        viewer.handleScriptingMessage(new MessageEvent('message', {
++          data: {type: 'print'},
++          source: port,
++          origin: 'https://example.com',
++        })));
++
++    // `window.parent` (the PDF embedder host) is allowed to trigger 'print'
++    // even with an opaque origin (e.g. file: or data: PDFs invoking
++    // `window.print()`), but not 'selectAll'.
++    const mockPlugin = createMockPdfPluginForTest();
++    PluginController.getInstance().setPluginForTesting(mockPlugin);
++    chrome.test.assertFalse(
++        viewer.handleScriptingMessage(new MessageEvent('message', {
++          data: {type: 'selectAll'},
++          source: window.parent,
++          origin: 'null',
++        })));
++    chrome.test.assertTrue(
++        viewer.handleScriptingMessage(new MessageEvent('message', {
++          data: {type: 'print'},
++          source: window.parent,
++          origin: 'null',
++        })));
++    await microtasksFinished();
++
++    chrome.test.assertEq(
++        1, mockPlugin.messages.filter(m => m.type === 'print').length);
++    chrome.test.succeed();
++  },
+ ];
+ 
+ chrome.test.runTests(tests);
+diff --git a/chrome/test/data/webui/chromeos/print_preview/pdf_viewer_test.ts b/chrome/test/data/webui/chromeos/print_preview/pdf_viewer_test.ts
+index cdd6771bde16389ef12e050a14231df3ad048bf5..bbdb95ebbb4705bce9ddd0344b2a4c5d6f20c77e 100644
+--- a/chrome/test/data/webui/chromeos/print_preview/pdf_viewer_test.ts
++++ b/chrome/test/data/webui/chromeos/print_preview/pdf_viewer_test.ts
+@@ -9,6 +9,7 @@ import 'chrome://print/pdf/pdf_print_wrapper.js';
+ 
+ import type {PdfViewerPrintElement} from 'chrome://print/pdf/pdf_print_wrapper.js';
+ import {pdfCreateOutOfProcessPlugin} from 'chrome://print/pdf/pdf_scripting_api.js';
++import {assert} from 'chrome://resources/js/assert.js';
+ import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
+ import {waitAfterNextRender} from 'chrome://webui-test/polymer_test_util.js';
+ import {eventToPromise, microtasksFinished} from 'chrome://webui-test/test_util.js';
+@@ -76,4 +77,33 @@ suite('PdfViewerTest', function() {
+     await microtasksFinished();
+     assertEquals('5', indicator.$.text.textContent);
+   });
++
++  test('ScriptingMessageOrigin', async function() {
++    const plugin = pdfCreateOutOfProcessPlugin(
++        'chrome-untrusted://print/test.pdf',
++        'chrome://print/pdf/index_print.html');
++    const loaded = eventToPromise('load', plugin);
++    document.body.appendChild(plugin);
++    await loaded;
++    assert(plugin.contentDocument);
++    const viewer = plugin.contentDocument.querySelector<PdfViewerPrintElement>(
++        'pdf-viewer-print');
++    assert(viewer);
++
++    const data = {type: 'selectAll'};
++
++    // Untrusted origins are rejected.
++    assertFalse(viewer.handleScriptingMessage(new MessageEvent('message', {
++      data,
++      source: window,
++      origin: 'chrome-untrusted://print',
++    })));
++
++    // Messages from chrome://print are accepted.
++    assertTrue(viewer.handleScriptingMessage(new MessageEvent('message', {
++      data,
++      source: window,
++      origin: window.location.origin,
++    })));
++  });
+ });
+diff --git a/chrome/test/data/webui/chromeos/print_preview/print_preview_browsertest.cc b/chrome/test/data/webui/chromeos/print_preview/print_preview_browsertest.cc
+index a5dc2e138c42187e8074e7184415fb64b89a04f0..3e8f23c4394410e30ab8424be6cedbba89e6fb39 100644
+--- a/chrome/test/data/webui/chromeos/print_preview/print_preview_browsertest.cc
++++ b/chrome/test/data/webui/chromeos/print_preview/print_preview_browsertest.cc
+@@ -228,6 +228,10 @@ IN_PROC_BROWSER_TEST_F(PrintPreviewPdfViewerTest, PageIndicator) {
+   RunTestCase("PageIndicator");
+ }
+ 
++IN_PROC_BROWSER_TEST_F(PrintPreviewPdfViewerTest, ScriptingMessageOrigin) {
++  RunTestCase("ScriptingMessageOrigin");
++}
++
+ class PrintPreviewPdfZoomToolbarTest : public PrintPreviewBrowserTest {
+  protected:
+   void RunTestCase(const std::string& testCase) {
+diff --git a/chrome/test/data/webui/print_preview/pdf_viewer_test.ts b/chrome/test/data/webui/print_preview/pdf_viewer_test.ts
+index d70c6452df8c796641d22d2294e74ef9463d8054..6b8ae539fac14187f71af564175a6ec048f56783 100644
+--- a/chrome/test/data/webui/print_preview/pdf_viewer_test.ts
++++ b/chrome/test/data/webui/print_preview/pdf_viewer_test.ts
+@@ -9,6 +9,7 @@ import 'chrome://print/pdf/pdf_print_wrapper.js';
+ 
+ import type {PdfViewerPrintElement} from 'chrome://print/pdf/pdf_print_wrapper.js';
+ import {pdfCreateOutOfProcessPlugin} from 'chrome://print/pdf/pdf_scripting_api.js';
++import {assert} from 'chrome://resources/js/assert.js';
+ import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
+ import {eventToPromise, microtasksFinished} from 'chrome://webui-test/test_util.js';
+ 
+@@ -75,4 +76,33 @@ suite('PdfViewerTest', function() {
+     await microtasksFinished();
+     assertEquals('5', indicator.$.text.textContent);
+   });
++
++  test('ScriptingMessageOrigin', async function() {
++    const plugin = pdfCreateOutOfProcessPlugin(
++        'chrome-untrusted://print/test.pdf',
++        'chrome://print/pdf/index_print.html');
++    const loaded = eventToPromise('load', plugin);
++    document.body.appendChild(plugin);
++    await loaded;
++    assert(plugin.contentDocument);
++    const viewer = plugin.contentDocument.querySelector<PdfViewerPrintElement>(
++        'pdf-viewer-print');
++    assert(viewer);
++
++    const data = {type: 'selectAll'};
++
++    // Untrusted origins are rejected.
++    assertFalse(viewer.handleScriptingMessage(new MessageEvent('message', {
++      data,
++      source: window,
++      origin: 'chrome-untrusted://print',
++    })));
++
++    // Messages from chrome://print are accepted.
++    assertTrue(viewer.handleScriptingMessage(new MessageEvent('message', {
++      data,
++      source: window,
++      origin: window.location.origin,
++    })));
++  });
+ });
+diff --git a/chrome/test/data/webui/print_preview/print_preview_browsertest.cc b/chrome/test/data/webui/print_preview/print_preview_browsertest.cc
+index f97363db9f12902985013e2022ae511c773a8f01..2949a7e192991704924e6791c08ed8e7708c6015 100644
+--- a/chrome/test/data/webui/print_preview/print_preview_browsertest.cc
++++ b/chrome/test/data/webui/print_preview/print_preview_browsertest.cc
+@@ -200,6 +200,10 @@ IN_PROC_BROWSER_TEST_F(PrintPreviewPdfViewerTest, PageIndicator) {
+   RunTestCase("PageIndicator");
+ }
+ 
++IN_PROC_BROWSER_TEST_F(PrintPreviewPdfViewerTest, ScriptingMessageOrigin) {
++  RunTestCase("ScriptingMessageOrigin");
++}
++
+ class PrintPreviewPdfZoomToolbarTest : public PrintPreviewBrowserTest {
+  protected:
+   void RunTestCase(const std::string& testCase) {

@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mustaq Ahmed <mustaq@google.com>
+Date: Mon, 7 Dec 2026 08:23:54 -0800
+Subject: Restore TouchEventContext after event dispatch
+
+EventDispatcher::DispatchEventPostProcess did not restore
+TouchEventContext from WindowEventContext, so a TouchEvent saved during
+capturing could retain un-retargeted shadow DOM nodes if propagation
+stopped inside a shadow tree.
+
+Restore TouchEventContext after dispatch, or clear touch lists when a
+trusted TouchEvent's target is cleared.
+
+Bug: 591913137
+Change-Id: I159b210b34c288442b4ed3a5769f9c776f0c6f4d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8902107
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Commit-Queue: Mustaq Ahmed <mustaq@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1764419}
+
+diff --git a/third_party/blink/renderer/core/dom/events/event_dispatcher.cc b/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
+index 352e0a414ff2cf066210dda35f76714414ada056..a6d1ad7d1e4075b9437fb4b4ee2335f06fc79309 100644
+--- a/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
++++ b/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
+@@ -52,6 +52,8 @@
+ #include "third_party/blink/renderer/core/events/pointer_event_context.h"
+ #include "third_party/blink/renderer/core/events/simulated_event_util.h"
+ #include "third_party/blink/renderer/core/events/text_event.h"
++#include "third_party/blink/renderer/core/events/touch_event.h"
++#include "third_party/blink/renderer/core/events/touch_event_context.h"
+ #include "third_party/blink/renderer/core/execution_context/agent.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+@@ -59,6 +61,7 @@
+ #include "third_party/blink/renderer/core/html/forms/html_input_element.h"
+ #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
+ #include "third_party/blink/renderer/core/html/html_element.h"
++#include "third_party/blink/renderer/core/input/touch_list.h"
+ #include "third_party/blink/renderer/core/inspector/inspector_trace_events.h"
+ #include "third_party/blink/renderer/core/keywords.h"
+ #include "third_party/blink/renderer/core/layout/layout_shift_tracker.h"
+@@ -490,7 +493,21 @@ inline void EventDispatcher::DispatchEventPostProcess(
+   // 16. If target's root is a shadow root, then set event's target attribute
+   // and event's relatedTarget to null.
+   event_->SetTarget(event_->GetEventPath().GetWindowEventContext().Target());
+-  if (RuntimeEnabledFeatures::RetargetEventsInPointerEventListsEnabled()) {
++  if (event_->IsTouchEvent() &&
++      RuntimeEnabledFeatures::RetargetTouchEventListsEnabled()) {
++    if (TouchEventContext* touch_event_context = event_->GetEventPath()
++                                                     .GetWindowEventContext()
++                                                     .GetTouchEventContext()) {
++      touch_event_context->HandleLocalEvents(*event_);
++    } else if (!event_->RawTarget() && event_->isTrusted()) {
++      auto* touch_event = To<TouchEvent>(event_);
++      touch_event->SetTouches(TouchList::Create());
++      touch_event->SetTargetTouches(TouchList::Create());
++      touch_event->SetChangedTouches(TouchList::Create());
++    }
++  } else if (event_->IsPointerEvent() &&
++             RuntimeEnabledFeatures::
++                 RetargetEventsInPointerEventListsEnabled()) {
+     if (PointerEventContext* pointer_event_context =
+             event_->GetEventPath()
+                 .GetWindowEventContext()
+diff --git a/third_party/blink/renderer/core/dom/events/window_event_context.h b/third_party/blink/renderer/core/dom/events/window_event_context.h
+index c44396d7e1b2aba6e5bd2d65dda1374b873d701c..e40833072e72cc38e10961b93d7f7a45c16e9288 100644
+--- a/third_party/blink/renderer/core/dom/events/window_event_context.h
++++ b/third_party/blink/renderer/core/dom/events/window_event_context.h
+@@ -49,6 +49,7 @@ class WindowEventContext : public GarbageCollected<WindowEventContext> {
+   EventTarget* Target() const;
+   EventTarget* RelatedTarget() const;
+   PointerEventContext* GetPointerEventContext() const;
++  TouchEventContext* GetTouchEventContext() const;
+   bool HandleLocalEvents(Event&);
+ 
+   void Trace(Visitor*) const;
+@@ -77,6 +78,10 @@ inline PointerEventContext* WindowEventContext::GetPointerEventContext() const {
+   return pointer_event_context_.Get();
+ }
+ 
++inline TouchEventContext* WindowEventContext::GetTouchEventContext() const {
++  return touch_event_context_.Get();
++}
++
+ }  // namespace blink
+ 
+ #endif  // THIRD_PARTY_BLINK_RENDERER_CORE_DOM_EVENTS_WINDOW_EVENT_CONTEXT_H_
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 84fd41cc029eafe373147664ed640d2a81a6021a..1db4926b381acef9524ae12c8e01952f17e396a8 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -5049,6 +5049,13 @@
+       name: "RetargetEventsInPointerEventLists",
+       status: "stable",
+     },
++    {
++      // Prevent TouchEvent touch lists from leaking shadow DOM nodes after
++      // DOM mutations or post-dispatch.
++      // crbug.com/591913137
++      name: "RetargetTouchEventLists",
++      status: "stable",
++    },
+     {
+       // If enabled, makes the root scrollbars' foreground elements follow the
+       // browser
+diff --git a/third_party/blink/web_tests/external/wpt/touch-events/touch-retargeting-dom-mutation.html b/third_party/blink/web_tests/external/wpt/touch-events/touch-retargeting-dom-mutation.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..5df09270ee84a6eb8c514fc24c7335aac714dcc3
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/touch-events/touch-retargeting-dom-mutation.html
+@@ -0,0 +1,61 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>TouchEvent.touches should not leak shadow DOM nodes</title>
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/resources/testdriver.js"></script>
++<script src="/resources/testdriver-actions.js"></script>
++<script src="/resources/testdriver-vendor.js"></script>
++<style>
++  .box {
++    display: block;
++    width: 120px;
++    height: 60px;
++    margin: 10px;
++    touch-action: none;
++  }
++</style>
++<div id="container"></div>
++<script>
++"use strict";
++
++const container = document.getElementById("container");
++
++function setupContainer(t) {
++  container.replaceChildren();
++  t.add_cleanup(() => container.replaceChildren());
++}
++
++promise_test(async t => {
++  setupContainer(t);
++  const host = document.createElement("div");
++  host.className = "box";
++  container.appendChild(host);
++
++  const shadow = host.attachShadow({ mode: "closed" });
++  const inner = document.createElement("div");
++  inner.id = "stop-prop-shadow-inner";
++  inner.style.cssText = "width: 100%; height: 100%;";
++  shadow.appendChild(inner);
++
++  let savedEvent = null;
++  host.addEventListener("touchstart", e => {
++    savedEvent = e;
++  }, { capture: true });
++  inner.addEventListener("touchstart", e => {
++    e.stopPropagation();
++  });
++
++  await new test_driver.Actions()
++    .addPointer("f1", "touch")
++    .pointerMove(0, 0, { origin: host, sourceName: "f1" })
++    .pointerDown({ sourceName: "f1" })
++    .pointerUp({ sourceName: "f1" })
++    .send();
++
++  assert_not_equals(savedEvent, null, "Capturing listener should have seen touchstart");
++  assert_equals(savedEvent.touches[0].target, host, "savedEvent.touches[0].target should be retargeted to host");
++  assert_equals(savedEvent.targetTouches[0].target, host, "savedEvent.targetTouches[0].target should be retargeted to host");
++  assert_equals(savedEvent.changedTouches[0].target, host, "savedEvent.changedTouches[0].target should be retargeted to host");
++}, "Saved TouchEvent touch lists do not retain shadow DOM node after stopPropagation");
++</script>

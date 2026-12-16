@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thomas Anderson <thomasanderson@chromium.org>
+Date: Sat, 5 Dec 2026 09:35:53 -0800
+Subject: [M156] [ozone/wayland] Check window lifetime after applying state
+ requests
+
+Original change's description:
+> [ozone/wayland] Check window lifetime after applying state requests
+>
+> WaylandWindow::MaybeApplyLatestStateRequest() replays re-entrant state
+> requests and processes sequence points after the delegate's
+> OnStateUpdate() returns. Both can call OnStateUpdate() again, which may
+> destroy the window. Return early when the window is gone, and do the
+> same in WaylandToplevelWindow and WaylandPopup::OnSequencePoint(),
+> matching WaylandBubble.
+>
+> Fixed: 578051265
+> Change-Id: I4a59ca48334e83a7666ebd6a92b0236822eb4b69
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8904028
+> Commit-Queue: Thomas Anderson <thomasanderson@chromium.org>
+> Reviewed-by: Avi Drissman <avi@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1763231}
+
+(cherry picked from commit 9048986b1d700f5b833656cc3d7256b2839e42cd)
+
+Bug: 593678397,578051265
+Change-Id: I4a59ca48334e83a7666ebd6a92b0236822eb4b69
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8908382
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Reviewed-by: Thomas Anderson <thomasanderson@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2599}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/ui/ozone/platform/wayland/host/wayland_popup.cc b/ui/ozone/platform/wayland/host/wayland_popup.cc
+index 75c74757a552d5038eff6292bcef64ba350faf87..a509b18ad5a9796dc597d175099af1769d3b0ed9 100644
+--- a/ui/ozone/platform/wayland/host/wayland_popup.cc
++++ b/ui/ozone/platform/wayland/host/wayland_popup.cc
+@@ -277,7 +277,13 @@ void WaylandPopup::OnSequencePoint(int64_t seq) {
+     return;
+   }
+ 
++  // `ProcessSequencePoint()` may call `OnStateUpdate()`, which may destroy
++  // `this`.
++  auto weak_this = AsWeakPtr();
+   ProcessSequencePoint(seq);
++  if (!weak_this) {
++    return;
++  }
+   MaybeApplyLatestStateRequest(/*force=*/false);
+ }
+ 
+diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+index 1dac5241204e28cd3a13c78ed0dadaf45521c220..6fc8283ea1af7aaae1ec876d42ba103f7c05de50 100644
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+@@ -639,7 +639,13 @@ void WaylandToplevelWindow::OnSequencePoint(int64_t seq) {
+     return;
+   }
+ 
++  // `ProcessSequencePoint()` may call `OnStateUpdate()`, which may destroy
++  // `this`.
++  auto weak_this = AsWeakPtr();
+   ProcessSequencePoint(seq);
++  if (!weak_this) {
++    return;
++  }
+   MaybeApplyLatestStateRequest(/*force=*/false);
+ }
+ 
+diff --git a/ui/ozone/platform/wayland/host/wayland_window.cc b/ui/ozone/platform/wayland/host/wayland_window.cc
+index 0ff95cca7454b249997e77494a976fdfa9fdfba5..011a1589f3d3e89f04d20eaf3c7c1792aad403a3 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_window.cc
+@@ -1690,7 +1690,12 @@ void WaylandWindow::MaybeApplyLatestStateRequest(bool force) {
+   auto reentrant_requests = std::move(reentrant_requests_);
+   reentrant_requests_.clear();
+   for (const auto& [req_state, req_serial, req_force] : reentrant_requests) {
++    // Each replayed request may call `OnStateUpdate()`, which may destroy
++    // `this`.
+     RequestState(req_state, req_serial, req_force);
++    if (!weak_this) {
++      return;
++    }
+   }
+ 
+   // If we have state requests which don't require synchronization to latch, or
+@@ -1700,6 +1705,9 @@ void WaylandWindow::MaybeApplyLatestStateRequest(bool force) {
+   // to re-map -1 to a large number to handle GPU process crashes.
+   constexpr int64_t kLatchAllWithoutVizSeq = -2;
+   ProcessSequencePoint(kLatchAllWithoutVizSeq);
++  if (!weak_this) {
++    return;
++  }
+ 
+   // Latch in tests immediately if the test config is set.
+   // Otherwise, such tests as interactive_ui_tests fail.
+diff --git a/ui/ozone/platform/wayland/host/wayland_window_unittest.cc b/ui/ozone/platform/wayland/host/wayland_window_unittest.cc
+index 6914b688252ea97fdab7bd081440d1521bc04b4c..18c687ecc2e36821391f18118ea8956b27c0447d 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window_unittest.cc
++++ b/ui/ozone/platform/wayland/host/wayland_window_unittest.cc
+@@ -499,6 +499,58 @@ TEST_P(WaylandWindowTest, DeleteWindowFromOnStateUpdateDuringSurfaceConfigure) {
+   EXPECT_FALSE(window_);
+ }
+ 
++// Regression test for https://crbug.com/578051265.
++TEST_P(WaylandWindowTest, DeleteWindowFromReentrantStateUpdate) {
++  EXPECT_CALL(delegate_, OnBoundsChanged(_)).Times(testing::AnyNumber());
++  int calls = 0;
++  delegate_.set_on_state_update_callback(base::BindLambdaForTesting([&]() {
++    if (++calls == 1) {
++      window_->SetBoundsInDIP(gfx::Rect(234, 345));
++      return true;
++    }
++    window_.reset();
++    return false;
++  }));
++
++  window_->SetBoundsInDIP(gfx::Rect(123, 234));
++
++  EXPECT_EQ(2, calls);
++  EXPECT_FALSE(window_);
++}
++
++// Regression test for https://crbug.com/578051265.
++TEST_P(WaylandWindowTest, DeleteWindowFromStateUpdateDuringSequencePoint) {
++  EXPECT_CALL(delegate_, OnBoundsChanged(_)).Times(testing::AnyNumber());
++
++  // Keep the maximum number of applied requests in flight so the next
++  // configure is throttled.
++  const int64_t first_viz_seq = delegate_.viz_seq() + 1;
++  window_->SetBoundsInDIP(gfx::Rect(500, 300));
++  window_->SetBoundsInDIP(gfx::Rect(510, 310));
++  window_->SetBoundsInDIP(gfx::Rect(520, 320));
++  ASSERT_EQ(first_viz_seq + 2, delegate_.viz_seq());
++
++  int calls = 0;
++  delegate_.set_on_state_update_callback(base::BindLambdaForTesting([&]() {
++    ++calls;
++    window_.reset();
++    return false;
++  }));
++  SendConfigureEvent(surface_id_, {700, 500},
++                     InitializeWlArrayWithActivatedState());
++  WaylandTestBase::SyncDisplay();
++  ASSERT_EQ(0, calls);
++  ASSERT_TRUE(window_);
++
++  // Latching the first request applies the throttled configure, which deletes
++  // the window.
++  WaylandWindow* window = window_.get();
++  window->OnSequencePoint(first_viz_seq);
++
++  EXPECT_EQ(1, calls);
++  EXPECT_FALSE(window_);
++}
++
+ TEST_P(WaylandWindowTest, SetTitle) {
+   window_->SetTitle(u"hello");
+   PostToServerAndWait([id = surface_id_](wl::TestWaylandServerThread* server) {

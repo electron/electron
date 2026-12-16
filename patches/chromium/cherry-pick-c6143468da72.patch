@@ -1,0 +1,190 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kent Tamura <tkent@chromium.org>
+Date: Thu, 10 Dec 2026 15:20:20 -0800
+Subject: [M156] Omit blur events on removal while script is forbidden
+
+Original change's description:
+> Omit blur events on removal while script is forbidden
+>
+> Removing a focused element inside a ScriptForbiddenScope (such as
+> rebuilding an SVG <use> shadow tree during style and layout tree
+> updates) still dispatches synchronous blur and change events when
+> OmitBlurEventOnElementRemoval is disabled. NativeEventListener
+> implementations such as Observable can run during these events and
+> re-enter callers that rely on ScriptForbiddenScope.
+>
+> Drop blur and change events on element removal whenever script execution
+> is forbidden, behind a stable killswitch flag, and forbid event dispatch
+> while updating <use> shadow trees.
+>
+> This change is a temporary workaround until ScriptForbiddenScope
+> completely blocks script execution or OmitBlurEventOnElementRemoval is
+> enabled by default.
+>
+> Bug: 593057701
+> Change-Id: I010a6d552c6c88144434195633d19e6ae422f888
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8903404
+> Commit-Queue: Joey Arhar <jarhar@chromium.org>
+> Reviewed-by: Joey Arhar <jarhar@chromium.org>
+> Auto-Submit: Kent Tamura <tkent@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1763477}
+
+(cherry picked from commit 21a936d8ed5750480d8be4243a965676e727389b)
+
+Bug: 594197813,593057701
+Change-Id: I010a6d552c6c88144434195633d19e6ae422f888
+
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8949236
+Reviewed-by: Mason Freed <masonf@chromium.org>
+Commit-Queue: Kent Tamura <tkent@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2719}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/dom/document.cc: RemoveFocusedElementOfSubtree() on this branch calls the bool-based ClearFocusedElement(bool omit_blur_events) (no BlurEventBehavior enum here); applied the same `should_omit_blur` condition (OmitBlurEventOnElementRemoval || (OmitBlurEventWhenScriptForbidden && ScriptForbiddenScope::IsScriptForbidden())) and passed it as the bool. The UpdateUseShadowTreesIfNeeded() EventDispatchForbiddenScope hunk merged automatically.
+- third_party/blink/renderer/platform/runtime_enabled_features.json5: added only the new OmitBlurEventWhenScriptForbidden entry (status stable) after OmitBlurEventOnElementRemoval; the upstream context entry OmitSubframeDetachmentEventsOnRemoval does not exist on this branch and was not added.
+- third_party/blink/renderer/core/dom/document_test.cc: test-only file conflicted; kept the branch version. svg_use_element_test.cc merged automatically.
+
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index 03d26f77b91a4db077aa000a405404984902aea1..be4fd474b6d0c387f98d480428b1e03148e653c8 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -3201,6 +3201,15 @@ void Document::UnscheduleUseShadowTreeUpdate(SVGUseElement& element) {
+ 
+ void Document::UpdateUseShadowTreesIfNeeded() {
+   ScriptForbiddenScope forbid_script;
++  std::optional<EventDispatchForbiddenScope> forbid_event_dispatch;
++  // Prevent synchronous event dispatch (which can still invoke
++  // `NativeEventListener` such as `Observable` under `ScriptForbiddenScope`)
++  // while rebuilding `<use>` shadow trees. Removable once
++  // `ScriptForbiddenScope` blocks all script execution or
++  // `OmitBlurEventOnElementRemoval` ships.
++  if (RuntimeEnabledFeatures::OmitBlurEventWhenScriptForbiddenEnabled()) {
++    forbid_event_dispatch.emplace();
++  }
+ 
+   // Breadth-first search since nested use elements add to the queue.
+   while (!use_elements_needing_update_.empty()) {
+@@ -5760,9 +5769,14 @@ void Document::RemoveFocusedElementOfSubtree(Node& node,
+       // up with the new node's position in the DOM.
+       SetShouldUpdateSelectionAfterLayout(true);
+     } else {
+-      bool omit_blur_events =
+-          RuntimeEnabledFeatures::OmitBlurEventOnElementRemovalEnabled();
+-      ClearFocusedElement(omit_blur_events);
++      // Synchronous blur/change dispatch while script is forbidden can still
++      // invoke `NativeEventListener` (e.g. `Observable`) and re-enter callers
++      // that rely on `ScriptForbiddenScope`.
++      const bool should_omit_blur =
++          RuntimeEnabledFeatures::OmitBlurEventOnElementRemovalEnabled() ||
++          (RuntimeEnabledFeatures::OmitBlurEventWhenScriptForbiddenEnabled() &&
++           ScriptForbiddenScope::IsScriptForbidden());
++      ClearFocusedElement(should_omit_blur);
+     }
+   }
+ }
+diff --git a/third_party/blink/renderer/core/svg/svg_use_element_test.cc b/third_party/blink/renderer/core/svg/svg_use_element_test.cc
+index 6baea881689a7a8850cabe6175ec295e8686a508..797000dcc308e9811a30f974bf59c339be425f34 100644
+--- a/third_party/blink/renderer/core/svg/svg_use_element_test.cc
++++ b/third_party/blink/renderer/core/svg/svg_use_element_test.cc
+@@ -2,14 +2,19 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-#include "third_party/blink/renderer/core/svg/svg_element.h"
++#include "third_party/blink/renderer/core/svg/svg_use_element.h"
+ 
+ #include "third_party/blink/renderer/core/dom/dom_implementation.h"
++#include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
++#include "third_party/blink/renderer/core/event_type_names.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+ #include "third_party/blink/renderer/core/html/html_element.h"
+-#include "third_party/blink/renderer/core/svg/svg_use_element.h"
++#include "third_party/blink/renderer/core/page/focus_controller.h"
++#include "third_party/blink/renderer/core/svg/svg_element.h"
++#include "third_party/blink/renderer/core/svg_names.h"
+ #include "third_party/blink/renderer/core/testing/page_test_base.h"
++#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+ 
+ namespace blink {
+ 
+@@ -147,4 +152,58 @@ TEST_F(SVGUseElementTest, NullInstanceRootWhenShadowTreePendingRebuild) {
+   ASSERT_FALSE(target->InstanceRoot());
+ }
+ 
++namespace {
++
++class CountingEventListener final : public NativeEventListener {
++ public:
++  void Invoke(ExecutionContext*, Event*) override { ++count_; }
++  int Count() const { return count_; }
++
++ private:
++  int count_ = 0;
++};
++
++}  // namespace
++
++// Regression test for crbug.com/593057701: rebuilding a <use> shadow tree
++// during style and layout tree update must not synchronously dispatch blur
++// events.
++TEST_F(SVGUseElementTest, RebuildShadowTreeWithFocusedInstanceOmitsBlurEvents) {
++  ScopedOmitBlurEventOnElementRemovalForTest omit_blur(false);
++  GetFocusController().SetActive(true);
++  GetFocusController().SetFocused(true);
++
++  GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
++    <svg>
++      <defs>
++        <rect id="a" tabindex="0" width="9" height="9"/>
++        <rect id="b" tabindex="0" width="9" height="9"/>
++      </defs>
++      <use id="use" href="#a"/>
++    </svg>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  auto* use = To<SVGUseElement>(GetElementById("use"));
++  ASSERT_TRUE(use);
++  ShadowRoot* shadow_root = use->UserAgentShadowRoot();
++  ASSERT_TRUE(shadow_root);
++  auto* instance = DynamicTo<Element>(shadow_root->firstChild());
++  ASSERT_TRUE(instance);
++
++  instance->Focus();
++  ASSERT_EQ(instance, GetDocument().FocusedElement());
++
++  auto* listener = MakeGarbageCollected<CountingEventListener>();
++  instance->addEventListener(event_type_names::kBlur, listener);
++  instance->addEventListener(event_type_names::kFocusout, listener);
++  instance->addEventListener(event_type_names::kDOMFocusOut, listener);
++
++  use->setAttribute(svg_names::kHrefAttr, AtomicString("#b"));
++  GetDocument().UpdateStyleAndLayoutTree();
++
++  EXPECT_EQ(nullptr, GetDocument().FocusedElement());
++  EXPECT_EQ(0, listener->Count());
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 0ecfcd48012f82092c1f230dde6745f263a0c615..e2e82c3cfa90c75306d9ac249491743441938f77 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -4280,6 +4280,15 @@
+       name: "OmitBlurEventOnElementRemoval",
+       status: "test"
+     },
++    {
++      // Killswitch M161 for https://crbug.com/593057701. Omits synchronous
++      // blur/change events on element removal while script is forbidden and
++      // forbids event dispatch while updating SVG <use> shadow trees.
++      // Removable once `ScriptForbiddenScope` blocks all script execution or
++      // `OmitBlurEventOnElementRemoval` ships.
++      name: "OmitBlurEventWhenScriptForbidden",
++      status: "stable",
++    },
+     {
+       name: "OnDeviceWebSpeechAvailable",
+       status: "stable",

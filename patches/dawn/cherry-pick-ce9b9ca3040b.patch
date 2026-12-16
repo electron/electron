@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Antonio Maiorano <amaiorano@google.com>
+Date: Tue, 1 Dec 2026 08:23:55 -0800
+Subject: [vulkan] Fix Win Intel multi-layer copy hang/crash
+
+Enable Toggle::VulkanSplitBufferTextureCopyForArrayLayers on Windows
+Intel Vulkan, where multi-layer vkCmdCopyBufferToImage copies from
+host-visible buffers with bytesPerRow >= 16 KiB can hang or crash the
+GPU driver.
+
+Cover bytesPerRow == 16 KiB in CopyTests_B2T.ReallyLargeBytesPerRow.
+
+Bug: 590790716, 587994305
+Change-Id: I10ac31e11eaf2512c14f9ca103e40849c7c72df2
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/365395
+Reviewed-by: Kai Ninomiya <kainino@chromium.org>
+Commit-Queue: Antonio Maiorano <amaiorano@google.com>
+
+Electron adaptation notes (43-x-y):
+- Depends on Toggle::VulkanSplitBufferTextureCopyForArrayLayers, which was introduced by CL 317116 ("vulkan: Split multi-layer buffer copies on Maleoon"); that CL was picked as a prerequisite commit immediately before this one.
+- src/dawn/native/vulkan/PhysicalDeviceVk.cpp: this branch has no Windows+Intel block and no PhysicalDevice::IsWindows() helper; the new default was added in its own block using the branch's `#if DAWN_PLATFORM_IS(WINDOWS)` idiom (as IsWindowsAMD() does) with gpu_info::IsIntel(GetVendorId()). The PolyfillBoolVecDynamicLoad/Store Win Intel defaults seen in the upstream context belong to other CLs and were not added.
+- src/dawn/native/Toggles.cpp: the toggle description update applied cleanly.
+- src/dawn/tests/end2end/CopyTests.cpp: conflicting end2end test file; kept the branch version (dropped the ReallyLargeBytesPerRow 16 KiB case).
+
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index ce750b589808b3f7d6f6b537d2e9e850d0c31bf6..7d5b8b19f2c43aaf0b54cc4ba5669bab0fc2f21d 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -520,9 +520,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+      {"vulkan_split_buffer_texture_copy_for_array_layers",
+       "Split a multi-layer buffer-to-texture / texture-to-buffer copy into one vkCmdCopy*Image "
+       "region per array layer / depth slice, each with an explicit per-layer buffer offset, "
+-      "instead of a single region with layerCount > 1. Workaround for Huawei Maleoon GPUs, whose "
+-      "drivers mis-stride the buffer between layers when bufferImageHeight is padded, corrupting "
+-      "every layer after the first.",
++      "instead of a single region with layerCount > 1. Workaround for Huawei Maleoon GPUs "
++      "(crbug.com/520126486), whose drivers mis-stride the buffer between layers when "
++      "bufferImageHeight is padded, corrupting every layer after the first, and for Windows Intel "
++      "Vulkan drivers (crbug.com/590790716) that can hang or crash on multi-layer host-visible "
++      "buffer copies with bytesPerRow >= 16 KiB.",
+       "https://issues.chromium.org/issues/520126486", ToggleStage::Device}},
+     {Toggle::GLUseArrayLengthFromUniform,
+      {"gl_use_array_length_from_uniform",
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index 41697954fa4570cb6258b14cc916abddb17782c7..eb559ee8a66692955517382f1f33efb3f662e0f4 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1185,6 +1185,14 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         }
+     }
+ 
++#if DAWN_PLATFORM_IS(WINDOWS)
++    if (gpu_info::IsIntel(GetVendorId())) {
++        // Multi-layer buffer-to-texture copies from host-visible buffers with bytesPerRow >= 16 KiB
++        // can hang or crash the GPU driver on Intel Windows Vulkan (crbug.com/590790716).
++        deviceToggles->Default(Toggle::VulkanSplitBufferTextureCopyForArrayLayers, true);
++    }
++#endif
++
+     // The environment can request to various options for depth-stencil formats that could be
+     // unavailable. Override the decision if it is not applicable.
+     bool supportsD32s8 = IsDepthStencilFormatSupported(VK_FORMAT_D32_SFLOAT_S8_UINT);

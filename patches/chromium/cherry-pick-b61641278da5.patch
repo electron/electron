@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alex Moshchuk <alexmos@chromium.org>
+Date: Thu, 10 Dec 2026 13:29:05 -0800
+Subject: [M156] Only give MHTML documents a data: scheme-specific
+ URLLoaderFactory
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Conflict resolution: the only conflict was at the end of
+render_frame_host_impl_unittest.cc, because trunk has unrelated tests
+there that aren't on this branch. This keeps the branch's tests and
+adds only the two new MHTML tests from the original change. The rest
+is identical to the trunk change.
+
+Original change's description:
+> Only give MHTML documents a data: scheme-specific URLLoaderFactory
+>
+> MHTML documents, and other documents in an MHTML frame tree, load all of
+> their subresources from the MHTML archive. Blink blocks any other
+> subresource request except for data: URLs (see
+> blink::ResourceFetcher::RequestResource()). So these documents don't
+> need any other scheme-specific URLLoaderFactories, such as the file:,
+> content:, filesystem:, WebUI, or embedder-provided ones.
+>
+> Today, RenderFrameHostImpl::CommitNavigation() only replaces the default
+> factory for MHTML documents. It still hands out the scheme-specific
+> factories, some of which (e.g., the file: and WebUI ones) are picked
+> based on the scheme of the origin being committed (or its precursor).
+> This CL drops all scheme-specific factories other than data: for
+> documents in MHTML frame trees, behind the
+> kMhtmlDataOnlySchemeSpecificFactories kill switch.
+>
+> A more general hardening, checking ChildProcessSecurityPolicy before
+> handing out such factories rather than relying on the origin's
+> precursor, is tracked in https://crbug.com/565835891.
+>
+> Fixed: 585383377
+> Change-Id: I5ae95b5ab5fc47afdcae2d81229a6af6729370d7
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8903872
+> Reviewed-by: Łukasz Anforowicz <lukasza@chromium.org>
+> Commit-Queue: Alex Moshchuk <alexmos@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1765056}
+
+(cherry picked from commit e83c16ff7784586c6bc3ad1269493cc9e386fcb8)
+
+Bug: 595016742,585383377
+Change-Id: I5ae95b5ab5fc47afdcae2d81229a6af6729370d7
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8944982
+Reviewed-by: Łukasz Anforowicz <lukasza@chromium.org>
+Owners-Override: Alex Moshchuk <alexmos@chromium.org>
+Commit-Queue: Alex Moshchuk <alexmos@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2714}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- content/browser/renderer_host/render_frame_host_impl_unittest.cc: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index 72d20409e554338f056d91a9c6c5438c95d1fadf..0a2e5bf7eea4296df726afcd3c5c5b32b708c349 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -373,6 +373,12 @@ BASE_FEATURE(kDoNotEvictOnAXLocationChange, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kEnforceUserActivationForBeforeUnload,
+              base::FEATURE_ENABLED_BY_DEFAULT);
++
++// When enabled, documents in MHTML frame trees only get a data: factory in the
++// scheme-specific URLLoaderFactories sent with CommitNavigation. This is a kill
++// switch. TODO(crbug.com/585383377): Remove after M163.
++BASE_FEATURE(kMhtmlDataOnlySchemeSpecificFactories,
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ }  // namespace features
+ 
+ namespace content {
+@@ -13162,6 +13168,21 @@ void RenderFrameHostImpl::CommitNavigation(
+           scheme, std::move(pending_factory_proxy));
+     }
+ 
++    // Documents in MHTML frame trees load their subresources only from the
++    // MHTML archive, except for data: URLs (see
++    // blink::ResourceFetcher::RequestResource()), so they don't need any other
++    // scheme-specific factories. Some of the factories above (e.g., the file:
++    // and WebUI ones) are picked based on the scheme of the origin being
++    // committed (or its precursor), and commit-time origin checks are relaxed
++    // for MHTML subframes, so don't hand them out to MHTML documents at all.
++    if (navigation_request->IsMhtmlOrSubframe() &&
++        base::FeatureList::IsEnabled(
++            features::kMhtmlDataOnlySchemeSpecificFactories)) {
++      std::erase_if(
++          subresource_loader_factories->pending_scheme_specific_factories(),
++          [](const auto& entry) { return entry.first != url::kDataScheme; });
++    }
++
+     subresource_loader_factories->pending_isolated_world_factories() =
+         CreateURLLoaderFactoriesForIsolatedWorlds(
+             subresource_loader_factories_config,
+diff --git a/content/browser/renderer_host/render_frame_host_impl.h b/content/browser/renderer_host/render_frame_host_impl.h
+index 04f9129a9b7671b21408097f8a231fd035ee3e13..e3eed406cd5e68b1475767771772fe48a409dc48 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.h
++++ b/content/browser/renderer_host/render_frame_host_impl.h
+@@ -270,6 +270,8 @@ namespace features {
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kDoNotEvictOnAXLocationChange);
+ 
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kEnforceUserActivationForBeforeUnload);
++
++CONTENT_EXPORT BASE_DECLARE_FEATURE(kMhtmlDataOnlySchemeSpecificFactories);
+ }  // namespace features
+ 
+ namespace content {
+diff --git a/content/test/test_render_frame_host.cc b/content/test/test_render_frame_host.cc
+index 51bf389517d4f8fecedb165ff0313aac917ad351..61ed9418f8ab6e6def14e8ad48ef69264ffad4a2 100644
+--- a/content/test/test_render_frame_host.cc
++++ b/content/test/test_render_frame_host.cc
+@@ -667,6 +667,13 @@ void TestRenderFrameHost::SendCommitNavigation(
+     const blink::DocumentToken& document_token,
+     const base::UnguessableToken& devtools_navigation_token) {
+   CHECK(navigation_request->GetCommitNavigationClient());
++  last_commit_scheme_specific_factories_.clear();
++  if (subresource_loader_factories) {
++    for (const auto& [scheme, factory] :
++         subresource_loader_factories->pending_scheme_specific_factories()) {
++      last_commit_scheme_specific_factories_.insert(scheme);
++    }
++  }
+   commit_callback_[navigation_request] =
+       BuildCommitNavigationCallback(navigation_request);
+ }
+diff --git a/content/test/test_render_frame_host.h b/content/test/test_render_frame_host.h
+index 02109d1e407a59d2c2183924c1b9a5bb2b3d45ac..033251e9b583cd4689da923e2c538a727ceba6f5 100644
+--- a/content/test/test_render_frame_host.h
++++ b/content/test/test_render_frame_host.h
+@@ -9,6 +9,7 @@
+ 
+ #include <map>
+ #include <optional>
++#include <set>
+ #include <string>
+ #include <vector>
+ 
+@@ -257,6 +258,12 @@ class TestRenderFrameHost : public RenderFrameHostImpl,
+   // Expose this for testing.
+   using RenderFrameHostImpl::SetPolicyContainerHost;
+ 
++  // Returns the schemes of the scheme-specific URLLoaderFactories that were
++  // sent with the last cross-document CommitNavigation for this frame.
++  const std::set<std::string>& last_commit_scheme_specific_factories() const {
++    return last_commit_scheme_specific_factories_;
++  }
++
+  protected:
+   void SendCommitNavigation(
+       NavigationRequest* navigation_request,
+@@ -349,6 +356,9 @@ class TestRenderFrameHost : public RenderFrameHostImpl,
+   // The last commit was for an error page.
+   bool last_commit_was_error_page_;
+ 
++  // See last_commit_scheme_specific_factories() above.
++  std::set<std::string> last_commit_scheme_specific_factories_;
++
+   std::map<NavigationRequest*,
+            mojom::NavigationClient::CommitNavigationCallback>
+       commit_callback_;

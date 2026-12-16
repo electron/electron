@@ -1,0 +1,415 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kent Tamura <tkent@chromium.org>
+Date: Wed, 2 Dec 2026 22:21:22 -0800
+Subject: Avoid anchoring caret positions on PseudoElements
+
+PositionForPoint() and InlineCaretPosition::ToPositionInDOMTreeWithAffinity()
+can construct Positions anchored on PseudoElement nodes when hitting a
+display-locked pseudo-element with pointer-events: none or when bidi
+adjustment lands next to an atomic-inline pseudo-element. For nested
+pseudo-elements such as ::view-transition-group(), resolving the
+parent-anchored position exposes a live ::view-transition PseudoElement
+to page script via caretPositionFromPoint() / caretRangeFromPoint().
+
+Map display-locked pseudo-elements to their ultimate originating
+element in PhysicalBoxFragment::PositionForPoint*(), and skip
+pseudo-element boxes in
+InlineCaretPosition::ToPositionInDOMTreeWithAffinity() (falling back to
+the unadjusted text position or unchanged selection when needed),
+guarded by the PositionForPointSkipPseudoElement kill switch.
+
+Fixed: 589701327
+Change-Id: I9dbde927984a2fb9ac2e3019ddbea4cf0c4b50b3
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8885467
+Commit-Queue: Koji Ishii <kojii@chromium.org>
+Reviewed-by: Koji Ishii <kojii@chromium.org>
+Auto-Submit: Kent Tamura <tkent@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1761194}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/layout/physical_box_fragment.cc: the upstream hunk adds PositionForDisplayLockedBox() to an existing anonymous namespace that on main also holds IsNextToNestedEditableAtomicInline() (from the unrelated CaretOutsideEditableAtomicInline feature, absent here). Added the new helper in its own anonymous namespace at the same spot, before PhysicalBoxFragment::PositionForPoint(); the two call-site hunks applied unchanged.
+- third_party/blink/renderer/core/css/cssom/caret_position_test.cc: the branch's test file lacks several unrelated tests that appeared as merge context (suggested-value and BlockInputWithSuggestedValueTypeChangeDoesNotLeakPreview tests); kept the branch's tests and appended only the two new tests. Added the v8_caret_position_from_point_options.h include, since this file did not previously use CaretPositionFromPointOptions.
+
+diff --git a/third_party/blink/renderer/core/css/cssom/caret_position_test.cc b/third_party/blink/renderer/core/css/cssom/caret_position_test.cc
+index aff73dbabc90e03335b2467073f19cdc0ade5506..b2426354d6b469be085973aed5bf786f50cf7f8e 100644
+--- a/third_party/blink/renderer/core/css/cssom/caret_position_test.cc
++++ b/third_party/blink/renderer/core/css/cssom/caret_position_test.cc
+@@ -5,6 +5,7 @@
+ #include "third_party/blink/renderer/core/css/cssom/caret_position.h"
+ 
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/blink/renderer/bindings/core/v8/v8_caret_position_from_point_options.h"
+ #include "third_party/blink/renderer/core/dom/range.h"
+ #include "third_party/blink/renderer/core/geometry/dom_rect.h"
+ #include "third_party/blink/renderer/core/html/forms/text_control_element.h"
+@@ -117,4 +118,91 @@ TEST_F(CaretPositionTest, getClientRectInInput) {
+   EXPECT_NE(nullptr, caret_position_client_rect);
+   EXPECT_EQ(*range_client_rect, *caret_position_client_rect);
+ }
++
++TEST_F(CaretPositionTest, DisplayLockedPseudoElementWithPointerEventsNone) {
++  SetBodyContent(R"HTML(
++    <style>
++      body { margin: 0; }
++      #block-host, #grid-host { width: 100px; height: 60px; }
++      #grid-host { display: grid; }
++      #block-host::before, #grid-host::before {
++        content: "x";
++        display: block;
++        width: 100px;
++        height: 60px;
++        pointer-events: none;
++        content-visibility: hidden;
++      }
++      #grid-host::before { display: grid; }
++    </style>
++    <div id="block-host"></div>
++    <div id="grid-host"></div>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  for (const char* id : {"block-host", "grid-host"}) {
++    Element* host = GetElementById(id);
++    ASSERT_TRUE(host);
++    DOMRect* rect = host->GetBoundingClientRect();
++    const float x = rect->left() + 10.0f;
++    const float y = rect->top() + 10.0f;
++
++    CaretPosition* pos = GetDocument().caretPositionFromPoint(
++        x, y, CaretPositionFromPointOptions::Create());
++    ASSERT_NE(nullptr, pos);
++    ASSERT_NE(nullptr, pos->offsetNode());
++    EXPECT_FALSE(pos->offsetNode()->IsPseudoElement());
++    EXPECT_EQ(host, pos->offsetNode());
++
++    Range* range = GetDocument().caretRangeFromPoint(static_cast<int>(x),
++                                                     static_cast<int>(y));
++    ASSERT_NE(nullptr, range);
++    ASSERT_NE(nullptr, range->startContainer());
++    EXPECT_FALSE(range->startContainer()->IsPseudoElement());
++    EXPECT_EQ(host, range->startContainer());
++  }
++}
++
++TEST_F(CaretPositionTest, BidiAdjustmentNextToInlineBlockPseudoElement) {
++  SetBodyContent(R"HTML(
++    <style>
++      body { margin: 0; }
++      #ltr {
++        width: 400px;
++        font: 20px/30px monospace;
++      }
++      #rtl-embed {
++        direction: rtl;
++        unicode-bidi: embed;
++      }
++      #rtl-embed::after {
++        content: "c";
++        display: inline-block;
++        width: 200px;
++        height: 20px;
++      }
++    </style>
++    <div id="ltr"><span>&#x5d0;&#x5d1;&#x5d2;</span><span id="rtl-embed"></span></div>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  Element* ltr = GetElementById("ltr");
++  ASSERT_TRUE(ltr);
++  DOMRect* rect = ltr->GetBoundingClientRect();
++  for (float x : {rect->left() + 5.0f, rect->right() - 10.0f}) {
++    const float y = rect->top() + 15.0f;
++    CaretPosition* pos = GetDocument().caretPositionFromPoint(
++        x, y, CaretPositionFromPointOptions::Create());
++    ASSERT_NE(nullptr, pos);
++    ASSERT_NE(nullptr, pos->offsetNode());
++    EXPECT_FALSE(pos->offsetNode()->IsPseudoElement());
++
++    Range* range = GetDocument().caretRangeFromPoint(static_cast<int>(x),
++                                                     static_cast<int>(y));
++    ASSERT_NE(nullptr, range);
++    ASSERT_NE(nullptr, range->startContainer());
++    EXPECT_FALSE(range->startContainer()->IsPseudoElement());
++  }
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/editing/bidi_adjustment.cc b/third_party/blink/renderer/core/editing/bidi_adjustment.cc
+index 5d44dbe6f5e3fa5599da29942dc771bb361ff8d4..0bdf3723a94ed220e81c02ae6b82a1b144f5ef6f 100644
+--- a/third_party/blink/renderer/core/editing/bidi_adjustment.cc
++++ b/third_party/blink/renderer/core/editing/bidi_adjustment.cc
+@@ -568,6 +568,11 @@ class RangeSelectionAdjuster {
+       if (ShouldAdjustBaseAtBidiBoundary(base, extent)) {
+         const PositionInFlatTree adjusted_base =
+             CreateVisiblePosition(base.GetPosition()).DeepEquivalent();
++        if (adjusted_base.IsNull() &&
++            RuntimeEnabledFeatures::
++                PositionForPointSkipPseudoElementEnabled()) {
++          return unchanged_selection;
++        }
+         return SelectionInFlatTree::Builder()
+             .SetBaseAndExtent(adjusted_base, visible_extent.GetPosition())
+             .Build();
+@@ -578,6 +583,10 @@ class RangeSelectionAdjuster {
+     if (ShouldAdjustExtentAtBidiBoundary(base, extent)) {
+       const PositionInFlatTree adjusted_extent =
+           CreateVisiblePosition(extent.GetPosition()).DeepEquivalent();
++      if (adjusted_extent.IsNull() &&
++          RuntimeEnabledFeatures::PositionForPointSkipPseudoElementEnabled()) {
++        return unchanged_selection;
++      }
+       return SelectionInFlatTree::Builder()
+           .SetBaseAndExtent(visible_base.GetPosition(), adjusted_extent)
+           .Build();
+diff --git a/third_party/blink/renderer/core/layout/inline/fragment_item.cc b/third_party/blink/renderer/core/layout/inline/fragment_item.cc
+index 359d1c56fa12f424e116fd670c0f9ce033ba87be..fa04e059005f84ed1a9cd4a0b4060e3396c12bf0 100644
+--- a/third_party/blink/renderer/core/layout/inline/fragment_item.cc
++++ b/third_party/blink/renderer/core/layout/inline/fragment_item.cc
+@@ -1279,8 +1279,14 @@ PositionWithAffinity FragmentItem::PositionForPointInText(
+     return unadjusted_position.ToPositionInDOMTreeWithAffinity();
+   if (text_offset > StartOffset() && text_offset < EndOffset())
+     return unadjusted_position.ToPositionInDOMTreeWithAffinity();
+-  return BidiAdjustment::AdjustForHitTest(unadjusted_position)
+-      .ToPositionInDOMTreeWithAffinity();
++  const PositionWithAffinity adjusted =
++      BidiAdjustment::AdjustForHitTest(unadjusted_position)
++          .ToPositionInDOMTreeWithAffinity();
++  if (adjusted.IsNotNull() ||
++      !RuntimeEnabledFeatures::PositionForPointSkipPseudoElementEnabled()) {
++    return adjusted;
++  }
++  return unadjusted_position.ToPositionInDOMTreeWithAffinity();
+ }
+ 
+ unsigned FragmentItem::TextOffsetForPoint(const PhysicalOffset& point,
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_caret_position.cc b/third_party/blink/renderer/core/layout/inline/inline_caret_position.cc
+index 6c0c6c7712110de2dafe2841bc66b4b3f52af8d1..9d91a8555264429f6805f858a193f70b919da488 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_caret_position.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_caret_position.cc
+@@ -13,6 +13,7 @@
+ #include "third_party/blink/renderer/core/layout/inline/offset_mapping.h"
+ #include "third_party/blink/renderer/core/layout/inline/physical_line_box_fragment.h"
+ #include "third_party/blink/renderer/core/layout/layout_block_flow.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ 
+ namespace blink {
+ 
+@@ -501,14 +502,22 @@ PositionWithAffinity InlineCaretPosition::ToPositionInDOMTreeWithAffinity()
+   switch (position_type) {
+     case InlineCaretPositionType::kBeforeBox:
+       if (const Node* node = cursor.Current().GetNode()) {
+-        return PositionWithAffinity(Position::BeforeNode(*node),
+-                                    TextAffinity::kDownstream);
++        if (!RuntimeEnabledFeatures::
++                PositionForPointSkipPseudoElementEnabled() ||
++            !node->IsPseudoElement()) {
++          return PositionWithAffinity(Position::BeforeNode(*node),
++                                      TextAffinity::kDownstream);
++        }
+       }
+       return PositionWithAffinity();
+     case InlineCaretPositionType::kAfterBox:
+       if (const Node* node = cursor.Current().GetNode()) {
+-        return PositionWithAffinity(Position::AfterNode(*node),
+-                                    TextAffinity::kUpstreamIfPossible);
++        if (!RuntimeEnabledFeatures::
++                PositionForPointSkipPseudoElementEnabled() ||
++            !node->IsPseudoElement()) {
++          return PositionWithAffinity(Position::AfterNode(*node),
++                                      TextAffinity::kUpstreamIfPossible);
++        }
+       }
+       return PositionWithAffinity();
+     case InlineCaretPositionType::kAtTextOffset:
+diff --git a/third_party/blink/renderer/core/layout/physical_box_fragment.cc b/third_party/blink/renderer/core/layout/physical_box_fragment.cc
+index b3e70e2876b801c5c0df8abcbfea9f880ecafb7a..2c971b85c6f42d4deef1512ce0615fb7a6507fa6 100644
+--- a/third_party/blink/renderer/core/layout/physical_box_fragment.cc
++++ b/third_party/blink/renderer/core/layout/physical_box_fragment.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "build/build_config.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
++#include "third_party/blink/renderer/core/dom/pseudo_element.h"
+ #include "third_party/blink/renderer/core/editing/editing_utilities.h"
+ #include "third_party/blink/renderer/core/editing/position_with_affinity.h"
+ #include "third_party/blink/renderer/core/editing/text_affinity.h"
+@@ -1529,6 +1530,24 @@ void PhysicalBoxFragment::AddOutlineRectsForDescendant(
+   }
+ }
+ 
++namespace {
++
++PositionWithAffinity PositionForDisplayLockedBox(
++    const LayoutObject& layout_object) {
++  const Node* node = layout_object.GetNode();
++  if (RuntimeEnabledFeatures::PositionForPointSkipPseudoElementEnabled()) {
++    if (const auto* pseudo = DynamicTo<PseudoElement>(node)) {
++      node = &pseudo->UltimateOriginatingElement();
++    }
++    if (!node) {
++      return layout_object.FirstPositionInOrBeforeThis();
++    }
++  }
++  return AdjustForEditingBoundary(FirstPositionInOrBeforeNode(*node));
++}
++
++}  // namespace
++
+ PositionWithAffinity PhysicalBoxFragment::PositionForPoint(
+     PhysicalOffset point) const {
+   if (layout_object_->IsLayoutReplaced()) {
+@@ -1573,8 +1592,7 @@ PositionWithAffinity PhysicalBoxFragment::PositionForPointByClosestChild(
+   if (layout_object_->ChildPaintBlockedByDisplayLock()) {
+     // If this node is DisplayLocked, then Children() will have invalid layout
+     // information.
+-    return AdjustForEditingBoundary(
+-        FirstPositionInOrBeforeNode(*layout_object_->GetNode()));
++    return PositionForDisplayLockedBox(*layout_object_);
+   }
+ 
+   PhysicalFragmentLink closest_child = {nullptr};
+@@ -1656,8 +1674,7 @@ PositionWithAffinity PhysicalBoxFragment::PositionForPointInBlockFlowDirection(
+   if (layout_object_->ChildPaintBlockedByDisplayLock()) {
+     // If this node is DisplayLocked, then Children() will have invalid layout
+     // information.
+-    return AdjustForEditingBoundary(
+-        FirstPositionInOrBeforeNode(*layout_object_->GetNode()));
++    return PositionForDisplayLockedBox(*layout_object_);
+   }
+ 
+   const bool blocks_are_flipped = Style().IsFlippedBlocksWritingMode();
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index cd649e77e64ab815e44081628c02499e3759fbc2..b762b9bf878cc62239ab3102d8e27979a7544c9d 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -4596,6 +4596,11 @@
+       // This shipped in M150 and can be removed in M152.
+       name: "PopoverHintNewBehavior",
+     },
++    {
++      // https://crbug.com/589701327.
++      name: "PositionForPointSkipPseudoElement",
++      status: "stable",
++    },
+     {
+       name: "PositionOutsideTabSpanCheckSiblingNode",
+       status: "stable",
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-view-transitions/caret-position-from-point-pseudo-element.html b/third_party/blink/web_tests/external/wpt/css/css-view-transitions/caret-position-from-point-pseudo-element.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..48eff7aa7711284d19655ebfdb60e80a47ae4b06
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-view-transitions/caret-position-from-point-pseudo-element.html
+@@ -0,0 +1,113 @@
++<!doctype html>
++<meta charset="utf-8">
++<title>caretPositionFromPoint and caretRangeFromPoint do not return view-transition pseudo-elements</title>
++<link rel="help" href="https://drafts.csswg.org/cssom-view-1/#dom-document-caretpositionfrompoint">
++<link rel="help" href="https://drafts.csswg.org/css-view-transitions-1/">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<style>
++  :root {
++    view-transition-name: none;
++  }
++  body {
++    margin: 0;
++  }
++  @keyframes hold {
++    to { opacity: 1; }
++  }
++
++  /* Case 1: Display-locked ::view-transition-group with pointer-events: none */
++  .locked::view-transition-group(a) {
++    position: static;
++    display: block;
++    animation: hold 999s;
++    content-visibility: hidden;
++    pointer-events: none;
++  }
++  .locked.grid::view-transition-group(a) {
++    display: grid;
++  }
++  .locked.columns::view-transition-group(a) {
++    columns: 2;
++  }
++
++  /* Case 2: Bidi adjustment next to inline-block ::view-transition-group */
++  #bidi-host {
++    contain: layout;
++    view-transition-scope: all;
++    view-transition-name: none;
++    width: 400px;
++    font: 20px/30px monospace;
++  }
++  #bidi-host::view-transition-group(b) {
++    animation: hold 999s;
++    width: 200px;
++    height: 20px;
++    transform: none;
++  }
++  #bidi-host.go::view-transition {
++    position: static;
++    display: inline;
++    pointer-events: none;
++    direction: rtl;
++    unicode-bidi: embed;
++  }
++  #bidi-host.go::view-transition-group(b) {
++    position: static;
++    display: inline-block;
++  }
++</style>
++<div id="target" style="view-transition-name: a; width: 300px; height: 200px">x</div>
++<div id="bidi-host"><span style="view-transition-name: b; display: inline-block">c</span><br><span>&#x5d0;&#x5d1;&#x5d2;</span></div>
++<script>
++function assertNotPseudoNode(node, context) {
++  assert_not_equals(node, null, `${context}: node should not be null`);
++  assert_false(
++    node.nodeName.startsWith('::'),
++    `${context}: should not return pseudo-element, got ${node.nodeName}`
++  );
++}
++
++promise_test(async t => {
++  const transition = document.startViewTransition(() => {});
++  t.add_cleanup(() => {
++    transition.skipTransition();
++    document.documentElement.className = '';
++  });
++  await transition.ready;
++
++  for (const cls of ['locked', 'locked grid', 'locked columns']) {
++    document.documentElement.className = cls;
++    const pos = document.caretPositionFromPoint(40, 12);
++    assert_not_equals(pos, null, `${cls}: caretPositionFromPoint`);
++    assertNotPseudoNode(pos.offsetNode, `${cls}: caretPositionFromPoint`);
++
++    const range = document.caretRangeFromPoint(40, 12);
++    assert_not_equals(range, null, `${cls}: caretRangeFromPoint`);
++    assertNotPseudoNode(range.startContainer, `${cls}: caretRangeFromPoint`);
++  }
++}, 'Display-locked ::view-transition-group with pointer-events: none');
++
++promise_test(async t => {
++  const host = document.getElementById('bidi-host');
++  const transition = host.startViewTransition(() => {});
++  t.add_cleanup(() => {
++    transition.skipTransition();
++    host.className = '';
++  });
++  await transition.ready;
++
++  host.className = 'go';
++  const rect = host.getBoundingClientRect();
++  const x = rect.left + 390;
++  const y = rect.top + 45;
++
++  const pos = document.caretPositionFromPoint(x, y);
++  assert_not_equals(pos, null, 'bidi: caretPositionFromPoint');
++  assertNotPseudoNode(pos.offsetNode, 'bidi: caretPositionFromPoint');
++
++  const range = document.caretRangeFromPoint(x, y);
++  assert_not_equals(range, null, 'bidi: caretRangeFromPoint');
++  assertNotPseudoNode(range.startContainer, 'bidi: caretRangeFromPoint');
++}, 'Bidi adjustment next to inline-block ::view-transition-group');
++</script>

@@ -1,0 +1,285 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Joey Arhar <jarhar@chromium.org>
+Date: Tue, 8 Dec 2026 14:34:52 -0800
+Subject: [M150] Avoid UAF in FileChooser on re-entrant Mojo disconnect
+
+Original change's description:
+> Avoid UAF in FileChooser on re-entrant Mojo disconnect
+>
+> Use blink::RetainedRef(this) instead of blink::Unretained(this) with
+> manual AddRef()/Release() on FileChooser's Mojo callbacks, and reset
+> file_chooser_ before synchronous event dispatch in DidChooseFiles() so a
+> nested message loop cannot invoke DidCloseChooser() mid-dispatch.
+>
+> Bug: 589865723
+> Change-Id: Iac57a5496f8e3433957d9f77bd4f4109eff3a32e
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8893408
+> Reviewed-by: David Grogan <dgrogan@chromium.org>
+> Commit-Queue: Joey Arhar <jarhar@chromium.org>
+> Reviewed-by: Joey Arhar <jarhar@chromium.org>
+> Auto-Submit: Joey Arhar <jarhar@chromium.org>
+> Commit-Queue: David Grogan <dgrogan@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1759567}
+
+(cherry picked from commit f6cb8d42f50e7029f69e7103db6dbf759a79c6cc)
+
+Bug: 594283769,589865723
+Change-Id: Iac57a5496f8e3433957d9f77bd4f4109eff3a32e
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8934117
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4745}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/third_party/blink/renderer/core/html/forms/file_chooser.cc b/third_party/blink/renderer/core/html/forms/file_chooser.cc
+index 4d7e6588ee38166849d9cd3fcba6ddb62e434928..d4446df53da6ba3487c7d59095dde255fe8ef97b 100644
+--- a/third_party/blink/renderer/core/html/forms/file_chooser.cc
++++ b/third_party/blink/renderer/core/html/forms/file_chooser.cc
+@@ -81,13 +81,10 @@ bool FileChooser::OpenFileChooser(ChromeClientImpl& chrome_client_impl) {
+   frame->GetBrowserInterfaceBroker().GetInterface(
+       file_chooser_.BindNewPipeAndPassReceiver());
+   file_chooser_.set_disconnect_handler(
+-      blink::BindOnce(&FileChooser::DidCloseChooser, blink::Unretained(this)));
++      blink::BindOnce(&FileChooser::DidCloseChooser, blink::RetainedRef(this)));
+   file_chooser_->OpenFileChooser(
+       params_.Clone(),
+-      blink::BindOnce(&FileChooser::DidChooseFiles, blink::Unretained(this)));
+-
+-  // Should be released on file choosing or connection error.
+-  AddRef();
++      blink::BindOnce(&FileChooser::DidChooseFiles, blink::RetainedRef(this)));
+   chrome_client_impl.RegisterPopupOpeningObserver(client_);
+   return true;
+ }
+@@ -101,16 +98,16 @@ void FileChooser::EnumerateChosenDirectory() {
+   frame->GetBrowserInterfaceBroker().GetInterface(
+       file_chooser_.BindNewPipeAndPassReceiver());
+   file_chooser_.set_disconnect_handler(
+-      blink::BindOnce(&FileChooser::DidCloseChooser, blink::Unretained(this)));
++      blink::BindOnce(&FileChooser::DidCloseChooser, blink::RetainedRef(this)));
+   file_chooser_->EnumerateChosenDirectory(
+       std::move(params_->selected_files[0]),
+-      blink::BindOnce(&FileChooser::DidChooseFiles, blink::Unretained(this)));
+-
+-  // Should be released on file choosing or connection error.
+-  AddRef();
++      blink::BindOnce(&FileChooser::DidChooseFiles, blink::RetainedRef(this)));
+ }
+ 
+ void FileChooser::DidChooseFiles(mojom::blink::FileChooserResultPtr result) {
++  // Close the single-response remote before synchronous event dispatch so a
++  // nested message loop cannot invoke the disconnect handler mid-dispatch.
++  file_chooser_.reset();
+   if (client_) {
+     if (result) {
+       client_->FilesChosen(std::move(result->files), result->base_directory);
+@@ -137,7 +134,6 @@ void FileChooser::DidCloseChooser() {
+ 
+   if (client_)
+     client_->DisconnectFileChooser();
+-  Release();
+ }
+ 
+ FileChooserFileInfoPtr CreateFileChooserFileInfoNative(
+diff --git a/third_party/blink/renderer/core/html/forms/file_input_type_test.cc b/third_party/blink/renderer/core/html/forms/file_input_type_test.cc
+index 5e5d6f455067b70eacf7dd7eec6144ca249cd299..82d59eb9745770afb2e94ed339595e1fcd7c496d 100644
+--- a/third_party/blink/renderer/core/html/forms/file_input_type_test.cc
++++ b/third_party/blink/renderer/core/html/forms/file_input_type_test.cc
+@@ -26,6 +26,7 @@
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/testing/task_environment.h"
+ #include "third_party/blink/renderer/platform/wtf/date_math.h"
++#include "third_party/blink/renderer/platform/wtf/functional.h"
+ 
+ namespace blink {
+ 
+@@ -38,6 +39,21 @@ class MockEventListener final : public NativeEventListener {
+   void ClearInvoked() { invoked = false; }
+ };
+ 
++class OnceActionEventListener final : public NativeEventListener {
++ public:
++  explicit OnceActionEventListener(base::OnceClosure action)
++      : action_(std::move(action)) {}
++
++  void Invoke(ExecutionContext*, Event*) override {
++    if (action_) {
++      std::move(action_).Run();
++    }
++  }
++
++ private:
++  base::OnceClosure action_;
++};
++
+ class WebKitDirectoryChromeClient : public EmptyChromeClient {
+  public:
+   void RegisterPopupOpeningObserver(PopupOpeningObserver*) override {
+@@ -494,4 +510,133 @@ TEST(FileInputTypeTest, SetFilesFireCorrectEventsCancelWithoutSelection) {
+   EXPECT_TRUE(listener_cancel->invoked);
+ }
+ 
++TEST(FileInputTypeTest, DisconnectDuringCancelNestedLoopAndReopen) {
++  test::TaskEnvironment task_environment;
++  frame_test_helpers::WebViewHelper helper;
++  helper.Initialize();
++  LocalFrame* frame = helper.LocalMainFrame()->GetFrame();
++  ASSERT_TRUE(frame);
++
++  Document& doc = *frame->GetDocument();
++  doc.body()->SetInnerHTMLWithoutTrustedTypes(
++      "<input id=first type=file><input id=second type=file>");
++  auto& first_input =
++      *To<HTMLInputElement>(doc.getElementById(AtomicString("first")));
++  auto& second_input =
++      *To<HTMLInputElement>(doc.getElementById(AtomicString("second")));
++
++  base::RunLoop open_first_loop;
++  MockFileChooser chooser(frame->GetBrowserInterfaceBroker(),
++                          open_first_loop.QuitClosure());
++
++  LocalFrame::NotifyUserActivation(
++      frame, mojom::blink::UserActivationNotificationType::kInteraction);
++  first_input.click();
++  open_first_loop.Run();
++
++  bool cancel_handled = false;
++  base::RunLoop open_second_loop;
++  first_input.addEventListener(
++      event_type_names::kCancel,
++      MakeGarbageCollected<OnceActionEventListener>(blink::BindOnce(
++          [](Document* doc, LocalFrame* frame, HTMLInputElement* first_input,
++             HTMLInputElement* second_input, MockFileChooser* chooser,
++             base::OnceClosure quit_second, bool* cancel_handled) {
++            *cancel_handled = true;
++            EXPECT_EQ(first_input,
++                      doc->QuerySelector(AtomicString("input:open")));
++
++            chooser->SetQuitClosure(std::move(quit_second));
++            chooser->DisconnectReceivers();
++            base::RunLoop(base::RunLoop::Type::kNestableTasksAllowed)
++                .RunUntilIdle();
++
++            // Replace `first_input`'s chooser and queue a chooser on
++            // `second_input` while `DidChooseFiles()` is still on the stack.
++            LocalFrame::NotifyUserActivation(
++                frame,
++                mojom::blink::UserActivationNotificationType::kInteraction);
++            first_input->click();
++
++            LocalFrame::NotifyUserActivation(
++                frame,
++                mojom::blink::UserActivationNotificationType::kInteraction);
++            second_input->click();
++          },
++          WrapPersistent(&doc), WrapPersistent(frame),
++          WrapPersistent(&first_input), WrapPersistent(&second_input),
++          blink::Unretained(&chooser), open_second_loop.QuitClosure(),
++          blink::Unretained(&cancel_handled))));
++
++  chooser.CancelFileChooserWithoutFlush();
++  open_second_loop.Run();
++  EXPECT_TRUE(cancel_handled);
++  EXPECT_EQ(&second_input, doc.QuerySelector(AtomicString("input:open")));
++
++  chooser.ResponseOnOpenFileChooser(FileChooserFileInfoList());
++  EXPECT_EQ(nullptr, doc.QuerySelector(AtomicString("input:open")));
++}
++
++TEST(FileInputTypeTest, DisconnectDuringDirectoryEnumerationNestedLoop) {
++  test::TaskEnvironment task_environment;
++  ScopedNullExecutionContext execution_context;
++  auto* chrome_client = MakeGarbageCollected<WebKitDirectoryChromeClient>();
++  auto page_holder =
++      std::make_unique<DummyPageHolder>(gfx::Size(), chrome_client);
++  Document& doc = page_holder->GetDocument();
++
++  doc.body()->SetInnerHTMLWithoutTrustedTypes(
++      "<input type=file webkitdirectory>");
++  auto& input = *To<HTMLInputElement>(doc.body()->firstChild());
++
++  base::RunLoop first_drop_loop;
++  MockFileChooser chooser(doc.GetFrame()->GetBrowserInterfaceBroker(),
++                          first_drop_loop.QuitClosure());
++
++  base::RunLoop second_drop_loop;
++  bool first_change_handled = false;
++  input.addEventListener(
++      event_type_names::kChange,
++      MakeGarbageCollected<OnceActionEventListener>(blink::BindOnce(
++          [](MockFileChooser* chooser, ExecutionContext* context,
++             HTMLInputElement* input, base::OnceClosure second_drop_quit,
++             bool* first_change_handled) {
++            *first_change_handled = true;
++            chooser->DisconnectReceivers();
++            base::RunLoop(base::RunLoop::Type::kNestableTasksAllowed)
++                .RunUntilIdle();
++
++            // Replace `input`'s active directory chooser while `DidChooseFiles`
++            // is still executing on the stack.
++            chooser->SetQuitClosure(std::move(second_drop_quit));
++            DragData second_drag(DataObject::Create(), gfx::PointF(),
++                                 gfx::PointF(), kDragOperationCopy, false);
++            second_drag.PlatformData()->Add(
++                MakeGarbageCollected<File>(context, "/second/folder"));
++            input->ReceiveDroppedFiles(&second_drag);
++          },
++          blink::Unretained(&chooser),
++          WrapPersistent(&execution_context.GetExecutionContext()),
++          WrapPersistent(&input), second_drop_loop.QuitClosure(),
++          blink::Unretained(&first_change_handled))));
++
++  DragData first_drag(DataObject::Create(), gfx::PointF(), gfx::PointF(),
++                      kDragOperationCopy, false);
++  first_drag.PlatformData()->Add(MakeGarbageCollected<File>(
++      &execution_context.GetExecutionContext(), "/first/folder"));
++  input.ReceiveDroppedFiles(&first_drag);
++  first_drop_loop.Run();
++
++  FileChooserFileInfoList first_files;
++  first_files.push_back(
++      CreateFileChooserFileInfoNative("/first/folder/a.txt", "a.txt"));
++  chooser.ResponseOnOpenFileChooserWithoutFlush(std::move(first_files));
++  second_drop_loop.Run();
++  EXPECT_TRUE(first_change_handled);
++
++  chooser.ResponseOnOpenFileChooser(FileChooserFileInfoList());
++  ASSERT_EQ(1u, input.files()->length());
++  EXPECT_EQ("a.txt", input.files()->item(0)->name());
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/html/forms/mock_file_chooser.h b/third_party/blink/renderer/core/html/forms/mock_file_chooser.h
+index 04a4b5c20e74935e8ce6f54842feac474b311222..7b53a32a93bbb3059358bd8095519a868b9efe94 100644
+--- a/third_party/blink/renderer/core/html/forms/mock_file_chooser.h
++++ b/third_party/blink/renderer/core/html/forms/mock_file_chooser.h
+@@ -41,14 +41,27 @@ class MockFileChooser : public mojom::blink::FileChooser {
+   }
+ 
+   void ResponseOnOpenFileChooser(FileChooserFileInfoList files) {
++    ResponseOnOpenFileChooserWithoutFlush(std::move(files));
++    receivers_.FlushForTesting();
++  }
++
++  void ResponseOnOpenFileChooserWithoutFlush(FileChooserFileInfoList files) {
+     DCHECK(callback_)
+         << "OpenFileChooser() or EnumerateChosenDirectory() should "
+            "be called beforehand.";
+     std::move(callback_).Run(mojom::blink::FileChooserResult::New(
+         std::move(files), base::FilePath()));
+-    receivers_.FlushForTesting();
+   }
+ 
++  void CancelFileChooserWithoutFlush() {
++    DCHECK(callback_)
++        << "OpenFileChooser() or EnumerateChosenDirectory() should "
++           "be called beforehand.";
++    std::move(callback_).Run(nullptr);
++  }
++
++  void DisconnectReceivers() { receivers_.Clear(); }
++
+  private:
+   void BindFileChooserReceiver(mojo::ScopedMessagePipeHandle handle) {
+     receivers_.Add(this, mojo::PendingReceiver<FileChooser>(std::move(handle)));

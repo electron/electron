@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Patrick Meenan <pmeenan@chromium.org>
+Date: Fri, 11 Dec 2026 22:24:22 -0800
+Subject: [M150-LTS][XSLT] Avoid calling CheckLoaded() while loading child XSL
+ stylesheets
+
+Child XSL stylesheets are loaded synchronously during ParseString(), and ProcessingInstruction already calls CheckLoaded() once parsing finishes. Calling CheckLoaded() from XSLStyleSheet::LoadChildSheet() can notify the stylesheet's owner node prematurely while parsing is still in progress. Remove that redundant call.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+(cherry picked from commit 4801d1ea6c5c202f77a349e50ab112ca57f2cb2b)
+
+Fixed: 590263462
+Change-Id: I29f85b954b8cea65b8564711c296bcd221783b3f
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8884577
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Commit-Queue: Patrick Meenan <pmeenan@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1760507}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8940370
+Reviewed-by: Giovanni Pezzino <giovax@google.com>
+Reviewed-by: Patrick Meenan <pmeenan@chromium.org>
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4809}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/third_party/blink/renderer/core/xml/xsl_style_sheet_libxslt.cc b/third_party/blink/renderer/core/xml/xsl_style_sheet_libxslt.cc
+index 731c9cd0bf5ef5286d74dab9daeabea43724cfcb..4eaa200cff99706dd975cae470f2156557267318 100644
+--- a/third_party/blink/renderer/core/xml/xsl_style_sheet_libxslt.cc
++++ b/third_party/blink/renderer/core/xml/xsl_style_sheet_libxslt.cc
+@@ -264,7 +264,6 @@ void XSLStyleSheet::LoadChildSheet(const String& href) {
+       this, url_string, resource->GetResponse().CurrentRequestUrl());
+   children_.push_back(style_sheet);
+   style_sheet->ParseString(resource->Sheet());
+-  CheckLoaded();
+ }
+ 
+ xsltStylesheetPtr XSLStyleSheet::CompileStyleSheet() {
+diff --git a/third_party/blink/web_tests/external/wpt/xml/xslt/import-stylesheet-child-load-reentrancy.html b/third_party/blink/web_tests/external/wpt/xml/xslt/import-stylesheet-child-load-reentrancy.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..4428531a5d56d8bdd18871aa297b8d3fbf98823e
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/xml/xslt/import-stylesheet-child-load-reentrancy.html
+@@ -0,0 +1,66 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>XSLTProcessor child stylesheet loading with xml-stylesheet PI</title>
++<link rel="help" href="https://crbug.com/590263462">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<body>
++<script>
++const XSL_NS = 'http://www.w3.org/1999/XSL/Transform';
++const XSL_ATTRS = `xsl:version="1.0" xmlns:xsl="${XSL_NS}"`;
++
++async function waitForPiSheet(t, pi) {
++  for (let i = 0; i < 500 && !pi.sheet; ++i) {
++    await new Promise(resolve => t.step_timeout(resolve, 10));
++  }
++  assert_not_equals(pi.sheet, null, 'PI stylesheet should finish loading');
++}
++
++for (const directive of ['import', 'include']) {
++  promise_test(async t => {
++    assert_true('XSLTProcessor' in window, 'XSLTProcessor must be enabled');
++
++    const iframe = document.createElement('iframe');
++    document.body.appendChild(iframe);
++    const win = iframe.contentWindow;
++    const doc = iframe.contentDocument;
++    const url = win.URL.createObjectURL(
++        new win.Blob([`<html ${XSL_ATTRS}></html>`], {type: 'text/xsl'}));
++    t.add_cleanup(() => {
++      win.onpagehide = null;
++      win.URL.revokeObjectURL(url);
++      iframe.remove();
++    });
++
++    doc.open();
++    const pi = doc.createProcessingInstruction('xml-stylesheet', '');
++    pi.data = `type="text/xsl" href="${url}" >?>` +
++              `<xsl:text ${XSL_ATTRS}><xsl:${directive} href="${url}"/>` +
++              `<xsl:include href="${url}"/></xsl:text><?z `;
++    doc.appendChild(pi);
++
++    await waitForPiSheet(t, pi);
++    win.stop();
++
++    let pagehideCount = 0;
++    const processor = new win.XSLTProcessor();
++    win.onpagehide = () => {
++      pagehideCount++;
++      processor.transformToDocument(pi);
++    };
++
++    let result;
++    try {
++      processor.importStylesheet(pi);
++      result = processor.transformToDocument(pi);
++    } finally {
++      win.onpagehide = null;
++    }
++
++    assert_equals(result, null);
++    assert_equals(pagehideCount, 0);
++    assert_equals(iframe.contentDocument, doc);
++  }, `XSLTProcessor child <xsl:${directive}> loading with xml-stylesheet PI`);
++}
++</script>
++</body>

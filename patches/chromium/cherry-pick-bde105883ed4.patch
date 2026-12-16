@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eugene Zemtsov <ezemtsov@google.com>
+Date: Thu, 3 Dec 2026 16:54:09 -0800
+Subject: [M156] webcodecs: Defer media_encoder_ deletion via DeleteSoon
+
+Original change's description:
+> webcodecs: Defer media_encoder_ deletion via DeleteSoon
+>
+> Defer media_encoder_ deletion via DeleteSoon in ~EncoderBase (which can
+> run during GC sweeping inside a callback) and
+> VideoEncoder::ContinueConfigureWithGpuFactories so media_encoder_ is
+> never destroyed synchronously from its own callbacks.
+>
+> Bug: 590253993
+> Change-Id: I7da7f005fbbbf9e43aa642a68e01b7b89ca04d90
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8865586
+> Reviewed-by: Dale Curtis <dalecurtis@chromium.org>
+> Commit-Queue: Eugene Zemtsov <eugene@chromium.org>
+> Reviewed-by: Eugene Zemtsov <eugene@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1759736}
+
+(cherry picked from commit 67c793e5ce684778eac53100bf0b604971ec2b12)
+
+Bug: 592896943,590253993
+Change-Id: I7da7f005fbbbf9e43aa642a68e01b7b89ca04d90
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896678
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2563}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- (general) `git am --3way` could not construct the 3-way base because the abbreviated pre-image blob id `6ad4807` in the upstream patch is ambiguous in this repository; the patch was applied with plain `git apply` inside the open am session instead, and the two rejected hunks were re-applied by hand as described below.
+- third_party/blink/renderer/modules/webcodecs/encoder_base.cc: the ~EncoderBase() hunk was rejected because the branch's UMA line still uses `base::UmaHistogramSparse(UNSAFE_TODO(String::Format(...)))` instead of upstream's `StrCat(...)`; inserted the identical `if (media_encoder_) { callback_runner_->DeleteSoon(FROM_HERE, std::move(media_encoder_)); }` block after the sequence-checker DCHECK, leaving the branch's UMA line untouched.
+- third_party/blink/renderer/modules/webcodecs/video_encoder.cc: hunk applied unchanged (offset only).
+- third_party/blink/renderer/modules/webcodecs/video_encoder_test.cc: the include hunk adding v8_hardware_preference.h was rejected because the branch's include list lacks the neighbouring v8_dom_rect_init.h line; added the v8_hardware_preference.h include by hand in sorted position (HardwarePreference enum IDL exists on the branch). The two new tests applied unchanged.
+
+diff --git a/third_party/blink/renderer/modules/webcodecs/encoder_base.cc b/third_party/blink/renderer/modules/webcodecs/encoder_base.cc
+index 84738f805396a4dee62b94b9c6986ff2adaf3220..5f90cb2f19dbfbe6f8b8822fb79964483782da95 100644
+--- a/third_party/blink/renderer/modules/webcodecs/encoder_base.cc
++++ b/third_party/blink/renderer/modules/webcodecs/encoder_base.cc
+@@ -87,6 +87,12 @@ EncoderBase<Traits>::EncoderBase(ScriptState* script_state,
+ template <typename Traits>
+ EncoderBase<Traits>::~EncoderBase() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (media_encoder_) {
++    // Defer deletion of `media_encoder_` just like ResetInternal(). GC sweeping
++    // can run `~EncoderBase()` synchronously inside a callback invoked by
++    // `media_encoder_`.
++    callback_runner_->DeleteSoon(FROM_HERE, std::move(media_encoder_));
++  }
+   base::UmaHistogramSparse(UNSAFE_TODO(
+       String::Format("Blink.WebCodecs.%s.FinalStatus", Traits::GetName())
+           .Ascii(),
+diff --git a/third_party/blink/renderer/modules/webcodecs/video_encoder.cc b/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
+index 478c52c58e58b05d54a060896acdf09765dd225c..4674b52ff6c83be0c7ee0a580f2d02c3d0dba267 100644
+--- a/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
++++ b/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
+@@ -793,7 +793,9 @@ void VideoEncoder::ContinueConfigureWithGpuFactories(
+   DCHECK(active_config_);
+   DCHECK_EQ(request->type, Request::Type::kConfigure);
+   bool is_platform_encoder = false;
+-  media_encoder_.reset();
++  if (media_encoder_) {
++    callback_runner_->DeleteSoon(FROM_HERE, std::move(media_encoder_));
++  }
+   auto encoder_or_error = CreateMediaVideoEncoder(
+       *active_config_, gpu_factories, is_platform_encoder);
+   if (!encoder_or_error.has_value()) {
+diff --git a/third_party/blink/renderer/modules/webcodecs/video_encoder_test.cc b/third_party/blink/renderer/modules/webcodecs/video_encoder_test.cc
+index 05513f6afb38ceb3560ebc59601da1a8c1c85d7e..24d7957e0e9a9e25e0ffc2c641ee3283a9f0cdcc 100644
+--- a/third_party/blink/renderer/modules/webcodecs/video_encoder_test.cc
++++ b/third_party/blink/renderer/modules/webcodecs/video_encoder_test.cc
+@@ -15,6 +15,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_tester.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_encoded_video_chunk.h"
++#include "third_party/blink/renderer/bindings/modules/v8/v8_hardware_preference.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_union_cssimagevalue_htmlcanvaselement_htmlimageelement_htmlvideoelement_imagebitmap_offscreencanvas_svgimageelement_videoframe.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_video_encoder_config.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_video_encoder_encode_options.h"
+@@ -31,6 +32,7 @@
+ #include "third_party/blink/renderer/modules/webcodecs/encoded_video_chunk.h"
+ #include "third_party/blink/renderer/modules/webcodecs/video_encoder.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/page_scheduler.h"
+ #include "third_party/blink/renderer/platform/testing/task_environment.h"
+ #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+@@ -607,6 +609,129 @@ TEST_F(VideoEncoderTest, SoftwareEncoderCallbacksDeferredWhileFrozenOrPaused) {
+     EXPECT_TRUE(support_tester.IsFulfilled());
+   }
+ }
++
++TEST_F(VideoEncoderTest, MediaEncoderDeletedAsynchronouslyOnGC) {
++  V8TestingScope v8_scope;
++  auto& es = v8_scope.GetExceptionState();
++  auto* script_state = v8_scope.GetScriptState();
++
++  // Destroy the context before creating the encoder so ContextDestroyed() does
++  // not run and ActiveScriptWrappable does not keep the encoder alive.
++  v8_scope.GetExecutionContext()->NotifyContextDestroyed();
++
++  base::RunLoop dtor_run_loop;
++  bool media_encoder_destroyed = false;
++  WeakPersistent<MockVideoEncoder> weak_encoder;
++  {
++    MockFunctionScope mock_function(script_state);
++    auto* init = CreateInit(script_state, mock_function.ExpectNoCall(),
++                            mock_function.ExpectNoCall());
++    auto* encoder = CreateMockEncoder(script_state, init, es);
++    ASSERT_FALSE(es.HadException());
++    weak_encoder = encoder;
++
++    auto media_encoder = std::make_unique<media::MockVideoEncoder>();
++    auto* mock_media_encoder = media_encoder.get();
++    EXPECT_CALL(*mock_media_encoder, Dtor()).WillOnce([&] {
++      media_encoder_destroyed = true;
++      dtor_run_loop.Quit();
++    });
++    EXPECT_CALL(*encoder, CreateMediaVideoEncoder(_, _, _))
++        .WillOnce(Return(ByMove(
++            std::unique_ptr<media::VideoEncoder>(std::move(media_encoder)))));
++    EXPECT_CALL(*encoder, CreateVideoEncoderMetricsProvider())
++        .WillOnce(Return(ByMove(
++            std::make_unique<media::MockVideoEncoderMetricsProvider>())));
++    EXPECT_CALL(*mock_media_encoder, Initialize(_, _, _, _, _))
++        .WillOnce(WithArgs<4>([](media::VideoEncoder::EncoderStatusCB done_cb) {
++          std::move(done_cb).Run(media::EncoderStatus::Codes::kOk);
++        }));
++
++    auto* config = CreateConfig();
++    config->setHardwareAcceleration(
++        V8HardwarePreference::Enum::kPreferSoftware);
++    encoder->configure(config, es);
++    ASSERT_FALSE(es.HadException());
++  }
++
++  // Collecting the encoder must defer `media_encoder_` deletion via DeleteSoon
++  // rather than destroying it synchronously during GC sweeping.
++  ThreadState::Current()->CollectAllGarbageForTesting();
++  ASSERT_EQ(weak_encoder.Get(), nullptr);
++  EXPECT_FALSE(media_encoder_destroyed);
++
++  dtor_run_loop.Run();
++  EXPECT_TRUE(media_encoder_destroyed);
++}
++
++TEST_F(VideoEncoderTest, MediaEncoderDeletedAsynchronouslyOnReconfigure) {
++  V8TestingScope v8_scope;
++  auto& es = v8_scope.GetExceptionState();
++  auto* script_state = v8_scope.GetScriptState();
++
++  MockFunctionScope mock_function(script_state);
++  auto* init = CreateInit(script_state, mock_function.ExpectNoCall(),
++                          mock_function.ExpectNoCall());
++  auto* encoder = CreateMockEncoder(script_state, init, es);
++  ASSERT_FALSE(es.HadException());
++
++  base::RunLoop dtor_run_loop;
++  auto first_encoder = std::make_unique<media::MockVideoEncoder>();
++  auto* first_mock = first_encoder.get();
++  bool first_destroyed = false;
++  EXPECT_CALL(*first_mock, Dtor()).WillOnce([&] {
++    first_destroyed = true;
++    dtor_run_loop.Quit();
++  });
++  EXPECT_CALL(*encoder, CreateMediaVideoEncoder(_, _, _))
++      .WillOnce(Return(ByMove(
++          std::unique_ptr<media::VideoEncoder>(std::move(first_encoder)))));
++  EXPECT_CALL(*encoder, CreateVideoEncoderMetricsProvider())
++      .WillOnce(Return(
++          ByMove(std::make_unique<media::MockVideoEncoderMetricsProvider>())));
++  EXPECT_CALL(*first_mock, Initialize(_, _, _, _, _))
++      .WillOnce(WithArgs<4>([](media::VideoEncoder::EncoderStatusCB done_cb) {
++        std::move(done_cb).Run(media::EncoderStatus::Codes::kOk);
++      }));
++
++  auto* config = CreateConfig();
++  config->setHardwareAcceleration(V8HardwarePreference::Enum::kPreferSoftware);
++  encoder->configure(config, es);
++  ASSERT_FALSE(es.HadException());
++
++  // Reconfiguring with a different codec flushes the old encoder and creates a
++  // new one synchronously from the flush callback when kPreferSoftware is set.
++  media::VideoEncoder::EncoderStatusCB saved_flush_cb;
++  EXPECT_CALL(*first_mock, Flush(_))
++      .WillOnce([&](media::VideoEncoder::EncoderStatusCB done_cb) {
++        saved_flush_cb = std::move(done_cb);
++      });
++
++  auto second_encoder = std::make_unique<media::MockVideoEncoder>();
++  auto* second_mock = second_encoder.get();
++  EXPECT_CALL(*encoder, CreateMediaVideoEncoder(_, _, _))
++      .WillOnce(Return(ByMove(
++          std::unique_ptr<media::VideoEncoder>(std::move(second_encoder)))));
++  EXPECT_CALL(*second_mock, Initialize(_, _, _, _, _))
++      .WillOnce(WithArgs<4>([](media::VideoEncoder::EncoderStatusCB done_cb) {
++        std::move(done_cb).Run(media::EncoderStatus::Codes::kOk);
++      }));
++
++  auto* new_config = CreateConfig();
++  new_config->setCodec("vp09.00.10.08");
++  new_config->setHardwareAcceleration(
++      V8HardwarePreference::Enum::kPreferSoftware);
++  encoder->configure(new_config, es);
++  ASSERT_FALSE(es.HadException());
++  ASSERT_TRUE(saved_flush_cb);
++
++  // Running the flush callback must not synchronously destroy the old encoder.
++  std::move(saved_flush_cb).Run(media::EncoderStatus::Codes::kOk);
++  EXPECT_FALSE(first_destroyed);
++
++  dtor_run_loop.Run();
++  EXPECT_TRUE(first_destroyed);
++}
+ }  // namespace
+ 
+ }  // namespace blink

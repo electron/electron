@@ -1,0 +1,379 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dale Curtis <dalecurtis@chromium.org>
+Date: Thu, 3 Dec 2026 23:04:43 -0800
+Subject: [M156] [media] Close active MediaSource and player before reload
+
+Original change's description:
+> [media] Close active MediaSource and player before reload
+>
+> If HTMLMediaElement::LoadResource() or ExecuteDeferredLoad() runs while
+> a MediaSourceAttachment or WebMediaPlayer is still active (for example
+> via synchronous re-entrancy during SetNetworkState(), or via lazy-load
+> resumption after src removal), LoadResource() previously relied only on
+> DCHECKs and overwrote media_source_attachment_ without calling Close().
+> When a single-use MediaSourceHandle returned nullptr on the second
+> TakeAttachment(), the previous CrossThreadMediaSourceAttachment stayed
+> open across ~ChunkDemuxer, causing a heap-use-after-free on the worker
+> thread.
+>
+> Enforce the teardown invariants and close the lazy-load gaps:
+> - Extract ResetActiveLoadIfNeeded() to cancel any preload="none"
+>   deferred load and tear down active MediaSourceAttachment /
+>   WebMediaPlayer state before lazy deferral, LoadResource(), and
+>   ExecuteDeferredLoad(), and upgrade the attachment/tracer/player
+>   DCHECKs to CHECKs.
+> - Move media_source_attachment_ and media_source_tracer_ into locals
+>   before calling Close() in CloseMediaSource(), and guard null
+>   media_source_attachment_, srcObject, and web_media_player_ in
+>   MediaSourceOpened(), LoadSourceFromObject(), and StartPlayerLoad().
+> - Prevent HTMLVideoElement::InsertedInto() and
+>   UpdatePosterImageInternal() from transitioning a video with an active
+>   player, MediaSource, or deferred preload into kDeferred after src
+>   removal.
+> - Cancel any pending load_timer_ in LoadDeferredMediaIfNeededInternal(),
+>   call LoadInternal() instead of SelectMediaResource() (so
+>   AddPendingTextTracksFromCurrentList() now runs on lazy resume to match
+>   the cancelled timer path), and use std::exchange in LoadTimerFired()
+>   so resource selection does not run twice.
+>
+> Fixed: 589323181
+> Test: blink_unittests --gtest_filter="*HTML*Element*:*LazyLoadMedia*"
+> Change-Id: I29a0c91ccf33e9882ff4e41154926664b91787bd
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8874231
+> Auto-Submit: Dale Curtis <dalecurtis@chromium.org>
+> Commit-Queue: Sangwhan Moon <sxm@chromium.org>
+> Reviewed-by: Helmut Januschka <helmut@januschka.com>
+> Reviewed-by: Sangwhan Moon <sxm@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1759657}
+
+(cherry picked from commit ee991c0e78f9341b9ee29bb26eaac01faceb8639)
+
+Bug: 592892311,589323181
+Change-Id: I29a0c91ccf33e9882ff4e41154926664b91787bd
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8899288
+Commit-Queue: Sangwhan Moon <sxm@chromium.org>
+Owners-Override: Dale Curtis <dalecurtis@chromium.org>
+Reviewed-by: Sangwhan Moon <sxm@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2576}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/html/media/html_media_element.cc: LoadTimerFired() on this branch still handles kLoadTextTrackResource inline (upstream later moved text-track selection to ScheduleAutomaticTextTrackSelection()). Applied the std::exchange(pending_action_flags_, 0) change by hand and kept the HonorUserPreferencesForAutomaticTextTrackSelection() call, now keyed off the exchanged `actions` value, so resource selection still cannot run twice. All other hunks applied as upstream.
+- third_party/blink/renderer/core/html/media/html_video_element_test.cc: the file on this branch lacks several unrelated tests (CreateStaticBitmapImage_Rotated*, CanvasSubtreeChangeTriggersEvents, ImmersiveVideoPlayback*, AdVideoHDRUseCounter*) that appeared as merge context; kept the branch's tests and appended only the two new PosterLazyLoadDoesNotDefer*AfterSrcRemoval tests. Added the event_loop.h include they need and did not add the unrelated ad_tagging_utils.h include.
+
+diff --git a/third_party/blink/renderer/core/html/media/html_media_element.cc b/third_party/blink/renderer/core/html/media/html_media_element.cc
+index 3cc55c069b03103019ffd8485ecc92512b7e0f55..886265393415b886dae3ac4780d9e84e7ec1b03a 100644
+--- a/third_party/blink/renderer/core/html/media/html_media_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
+@@ -952,17 +952,17 @@ void HTMLMediaElement::ScheduleEvent(Event* event) {
+ }
+ 
+ void HTMLMediaElement::LoadTimerFired(TimerBase*) {
+-  if (pending_action_flags_ & kLoadTextTrackResource)
++  const PendingActionFlags actions = std::exchange(pending_action_flags_, 0);
++  if (actions & kLoadTextTrackResource)
+     HonorUserPreferencesForAutomaticTextTrackSelection();
+ 
+-  if (pending_action_flags_ & kLoadMediaResource) {
+-    if (load_state_ == kLoadingFromSourceElement)
++  if (actions & kLoadMediaResource) {
++    if (load_state_ == kLoadingFromSourceElement) {
+       LoadNextSourceChild();
+-    else
++    } else {
+       LoadInternal();
++    }
+   }
+-
+-  pending_action_flags_ = 0;
+ }
+ 
+ MediaError* HTMLMediaElement::error() const {
+@@ -1321,6 +1321,7 @@ void HTMLMediaElement::SelectMediaResource() {
+       LazyMediaHelper::ShouldDeferMediaLoad(*GetDocument().GetFrame(), this)) {
+     DVLOG(3) << "selectMediaResource(" << *this
+              << "), deferring due to lazy loading";
++    ResetActiveLoadIfNeeded();
+     lazy_media_load_state_ = LazyMediaLoadState::kDeferred;
+     // Only start IntersectionObserver monitoring if the element is connected
+     // to the document. Disconnected elements remain deferred until they are
+@@ -1364,7 +1365,9 @@ void HTMLMediaElement::SelectMediaResource() {
+ }
+ 
+ void HTMLMediaElement::LoadSourceFromObject() {
+-  DCHECK(src_object_stream_descriptor_ || src_object_media_source_handle_);
++  if (!HasSrcObject()) {
++    return;
++  }
+   load_state_ = kLoadingFromSrcObject;
+ 
+   if (src_object_media_source_handle_) {
+@@ -1499,10 +1502,15 @@ void HTMLMediaElement::LoadResource(const WebMediaPlayerSource& source,
+ 
+   StartProgressEventTimer();
+ 
++  // Ensure any previously deferred load, active player, or MediaSource
++  // attachment is torn down before attaching a new resource so an existing
++  // MediaSourceAttachment can never be overwritten without Close().
++  ResetActiveLoadIfNeeded();
++
+   SetPlayerPreload();
+ 
+-  DCHECK(!media_source_attachment_);
+-  DCHECK(!media_source_tracer_);
++  CHECK(!media_source_attachment_);
++  CHECK(!media_source_tracer_);
+   DCHECK(!error_);
+ 
+   bool attempt_load = true;
+@@ -1550,7 +1558,7 @@ void HTMLMediaElement::LoadResource(const WebMediaPlayerSource& source,
+   bool can_load_resource =
+       source.IsMediaStream() || CanLoadURL(url, content_type);
+   if (attempt_load && can_load_resource) {
+-    DCHECK(!web_media_player_);
++    CHECK(!web_media_player_);
+ 
+     // Conditionally defer the load if effective preload is 'none'.
+     // Skip this optional deferral for MediaStream sources or any blob URL,
+@@ -1647,7 +1655,7 @@ bool HTMLMediaElement::HandleCommandInternal(HTMLElement& invoker,
+ }
+ 
+ void HTMLMediaElement::StartPlayerLoad() {
+-  DCHECK(!web_media_player_);
++  CHECK(!web_media_player_);
+ 
+   // OOM interventions may destroy the JavaScript context while still allowing
+   // the page to operate without JavaScript. The media element is too
+@@ -1775,6 +1783,13 @@ void HTMLMediaElement::StartPlayerLoad() {
+                          &is_cache_disabled);
+   auto load_timing = web_media_player_->Load(GetLoadType(), source, CorsMode(),
+                                              is_cache_disabled);
++  // WebMediaPlayer::Load() can synchronously report a network or ready state
++  // change (e.g., an immediate load failure), which notifies MediaControls via
++  // SetNetworkState() and may re-entrantly invoke load() / ClearMediaPlayer(),
++  // clearing `web_media_player_`.
++  if (!web_media_player_) {
++    return;
++  }
+   if (load_timing == WebMediaPlayer::LoadTiming::kDeferred) {
+     // Deferred media loading is not part of the spec, but intuition is that
+     // this should not hold up the Window's "load" event (similar to user
+@@ -1843,6 +1858,8 @@ void HTMLMediaElement::ExecuteDeferredLoad() {
+ 
+   StartProgressEventTimer();
+ 
++  ResetActiveLoadIfNeeded();
++
+   StartPlayerLoad();
+ }
+ 
+@@ -2994,17 +3011,24 @@ void HTMLMediaElement::LoadDeferredMediaIfNeededInternal() {
+   DCHECK(RuntimeEnabledFeatures::LazyLoadVideoAndAudioEnabled());
+   // Check that we're still in the right state (element may have been removed
+   // or state changed since the microtask was queued).
+-  if (lazy_media_load_state_ != LazyMediaLoadState::kFullMedia) {
++  if (!GetExecutionContext() || GetExecutionContext()->IsContextDestroyed() ||
++      lazy_media_load_state_ != LazyMediaLoadState::kFullMedia) {
+     return;
+   }
+ 
+   // Notify subclass (e.g., HTMLVideoElement for poster loading).
+   OnLazyLoadResumed();
+ 
++  // Cancel any pending load_timer_ so resource selection cannot run twice
++  // (e.g. if a <source> was appended after loading="eager" queued this
++  // microtask).
++  pending_action_flags_ &= ~kLoadMediaResource;
++  load_timer_.Stop();
++
+   // Continue with normal resource selection.
+   // Note: Autoplay is handled by existing AutoplayPolicy which already
+   // uses IntersectionObserver to defer muted autoplay until visible.
+-  SelectMediaResource();
++  LoadInternal();
+ 
+   // Load any deferred track elements.
+   LoadDeferredTracks();
+@@ -3273,12 +3297,14 @@ void HTMLMediaElement::FlingingStopped() {
+ }
+ 
+ void HTMLMediaElement::CloseMediaSource() {
+-  if (!media_source_attachment_)
++  if (!media_source_attachment_) {
+     return;
++  }
+ 
+-  media_source_attachment_->Close(media_source_tracer_);
+-  media_source_attachment_.reset();
+-  media_source_tracer_ = nullptr;
++  scoped_refptr<MediaSourceAttachment> attachment =
++      std::move(media_source_attachment_);
++  MediaSourceTracer* tracer = media_source_tracer_.Release();
++  attachment->Close(tracer);
+ }
+ 
+ bool HTMLMediaElement::Loop() const {
+@@ -4715,6 +4741,16 @@ void HTMLMediaElement::ResetMediaPlayerAndMediaSource() {
+     GetAudioSourceProvider().SetClient(audio_source_node_);
+ }
+ 
++void HTMLMediaElement::ResetActiveLoadIfNeeded() {
++  if (LoadIsDeferred()) {
++    CancelDeferredLoad();
++  }
++  if (media_source_attachment_ || web_media_player_) {
++    ForgetResourceSpecificTracks();
++    ResetMediaPlayerAndMediaSource();
++  }
++}
++
+ void HTMLMediaElement::SetAudioSourceNode(
+     AudioSourceProviderClient* source_node) {
+   DCHECK(IsMainThread());
+@@ -4747,6 +4783,9 @@ void HTMLMediaElement::SetCcLayer(cc::Layer* cc_layer) {
+ void HTMLMediaElement::MediaSourceOpened(
+     std::unique_ptr<WebMediaSource> web_media_source) {
+   SetShouldDelayLoadEvent(false);
++  if (!media_source_attachment_) {
++    return;
++  }
+   media_source_attachment_->CompleteAttachingToMediaElement(
+       media_source_tracer_, std::move(web_media_source));
+ }
+diff --git a/third_party/blink/renderer/core/html/media/html_media_element.h b/third_party/blink/renderer/core/html/media/html_media_element.h
+index 91eb3fbf720f8ff1f6e2be424c01f086b8a8e5ef..1856410c057488217b40ebb9a440c2432c61e34e 100644
+--- a/third_party/blink/renderer/core/html/media/html_media_element.h
++++ b/third_party/blink/renderer/core/html/media/html_media_element.h
+@@ -517,6 +517,7 @@ class CORE_EXPORT HTMLMediaElement
+   LazyMediaLoadState GetLazyMediaLoadState() const {
+     return lazy_media_load_state_;
+   }
++  bool LoadIsDeferred() const;
+ 
+  private:
+   // Friend class for testing.
+@@ -696,6 +697,7 @@ class CORE_EXPORT HTMLMediaElement
+   void LoadNextSourceChild();
+   void ClearMediaPlayer();
+   void ClearMediaPlayerAndAudioSourceProviderClientWithoutLocking();
++  void ResetActiveLoadIfNeeded();
+   bool HavePotentialSourceChild();
+   void NoneSupported(const String&);
+   void MediaEngineError(MediaError*);
+@@ -708,7 +710,6 @@ class CORE_EXPORT HTMLMediaElement
+   void MediaLoadingFailed(WebMediaPlayer::NetworkState, const String&);
+ 
+   // deferred loading (preload=none)
+-  bool LoadIsDeferred() const;
+   void DeferLoad();
+   void CancelDeferredLoad();
+   void StartDeferredLoad();
+diff --git a/third_party/blink/renderer/core/html/media/html_video_element.cc b/third_party/blink/renderer/core/html/media/html_video_element.cc
+index 868d74c35b27b82119dc63b9ec2d36e68760d4f9..0ad27282361d6d2523c5a64eac062b7012f29f5f 100644
+--- a/third_party/blink/renderer/core/html/media/html_video_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_video_element.cc
+@@ -183,7 +183,8 @@ Node::InsertionNotificationRequest HTMLVideoElement::InsertedInto(
+   if (RuntimeEnabledFeatures::LazyLoadVideoAndAudioEnabled() &&
+       poster_deferred_for_lazy_load_ &&
+       GetLazyMediaLoadState() == LazyMediaLoadState::kNone &&
+-      !HasMediaSources() && GetDocument().GetFrame()) {
++      !HasMediaSources() && !GetWebMediaPlayer() && !HasMediaSource() &&
++      !LoadIsDeferred() && GetDocument().GetFrame()) {
+     SetLazyMediaLoadState(LazyMediaLoadState::kDeferred);
+     LazyMediaHelper::StartMonitoring(this);
+   }
+@@ -265,7 +266,9 @@ void HTMLVideoElement::UpdatePosterImageInternal() {
+     // starting lazy load monitoring. Start monitoring here so the poster loads
+     // when the element becomes visible. Also set the deferred state so
+     // LoadDeferredMediaIfNeeded doesn't return early.
+-    if (!HasMediaSources() && GetDocument().GetFrame()) {
++    if (GetLazyMediaLoadState() == LazyMediaLoadState::kNone &&
++        !HasMediaSources() && !GetWebMediaPlayer() && !HasMediaSource() &&
++        !LoadIsDeferred() && GetDocument().GetFrame()) {
+       SetLazyMediaLoadState(LazyMediaLoadState::kDeferred);
+       LazyMediaHelper::StartMonitoring(this);
+     }
+diff --git a/third_party/blink/renderer/core/html/media/html_video_element_test.cc b/third_party/blink/renderer/core/html/media/html_video_element_test.cc
+index 0ef0304c705b2cc70280ed211139825fa9787397..9f7531cd92d2991f4ed5b45821a2a8e794d07086 100644
+--- a/third_party/blink/renderer/core/html/media/html_video_element_test.cc
++++ b/third_party/blink/renderer/core/html/media/html_video_element_test.cc
+@@ -12,6 +12,7 @@
+ #include "third_party/blink/public/platform/web_fullscreen_video_status.h"
+ #include "third_party/blink/public/platform/web_media_player.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
++#include "third_party/blink/renderer/core/execution_context/agent.h"
+ #include "third_party/blink/renderer/core/fileapi/public_url_manager.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
+@@ -29,6 +30,7 @@
+ #include "third_party/blink/renderer/core/testing/page_test_base.h"
+ #include "third_party/blink/renderer/platform/blob/testing/fake_blob_url_store.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/scheduler/public/event_loop.h"
+ #include "third_party/blink/renderer/platform/testing/empty_web_media_player.h"
+ #include "third_party/blink/renderer/platform/testing/paint_test_configurations.h"
+ #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+@@ -695,4 +697,63 @@ TEST_P(HTMLVideoElementTest, RequestSaveVideoFrame) {
+   EXPECT_EQ(FrameHost()->BlobURLStore()->resolved_url(), params->url);
+ }
+ 
++TEST_P(HTMLVideoElementTest,
++       PosterLazyLoadDoesNotDeferActiveMediaPlayerAfterSrcRemoval) {
++  ScopedLazyLoadVideoAndAudioForTest scoped_feature(true);
++
++  video()->SetSrc(AtomicString("http://example.com/foo.mp4"));
++  test::RunPendingTasks();
++  ASSERT_TRUE(video()->GetWebMediaPlayer());
++  ASSERT_FALSE(video()->IsLazyLoadDeferred());
++
++  // Removing the src attribute does not tear down the active player.
++  // Setting poster + loading="lazy" (microtask path) or reinserting the
++  // element (InsertedInto path) must not put an active player into kDeferred.
++  video()->removeAttribute(html_names::kSrcAttr);
++  video()->setAttribute(html_names::kPosterAttr,
++                        AtomicString("http://example.com/poster.jpg"));
++  video()->setAttribute(html_names::kLoadingAttr, AtomicString("lazy"));
++  GetDocument().GetAgent().event_loop()->PerformMicrotaskCheckpoint();
++  test::RunPendingTasks();
++
++  EXPECT_FALSE(video()->IsLazyLoadDeferred());
++
++  video()->remove();
++  GetDocument().body()->appendChild(video());
++  GetDocument().GetAgent().event_loop()->PerformMicrotaskCheckpoint();
++  test::RunPendingTasks();
++
++  EXPECT_FALSE(video()->IsLazyLoadDeferred());
++}
++
++TEST_P(HTMLVideoElementTest,
++       PosterLazyLoadDoesNotDeferPreloadNoneVideoAfterSrcRemoval) {
++  ScopedLazyLoadVideoAndAudioForTest scoped_feature(true);
++
++  video()->setAttribute(html_names::kPreloadAttr, AtomicString("none"));
++  video()->SetSrc(AtomicString("http://example.com/foo.mp4"));
++  test::RunPendingTasks();
++  ASSERT_EQ(video()->getNetworkState(), HTMLMediaElement::kNetworkIdle);
++  ASSERT_FALSE(video()->GetWebMediaPlayer());
++
++  // Removing src leaves preload="none" deferred load armed. Setting poster +
++  // loading="lazy" or reinserting must not also put the video into
++  // LazyMediaLoadState::kDeferred.
++  video()->removeAttribute(html_names::kSrcAttr);
++  video()->setAttribute(html_names::kPosterAttr,
++                        AtomicString("http://example.com/poster.jpg"));
++  video()->setAttribute(html_names::kLoadingAttr, AtomicString("lazy"));
++  GetDocument().GetAgent().event_loop()->PerformMicrotaskCheckpoint();
++  test::RunPendingTasks();
++
++  EXPECT_FALSE(video()->IsLazyLoadDeferred());
++
++  video()->remove();
++  GetDocument().body()->appendChild(video());
++  GetDocument().GetAgent().event_loop()->PerformMicrotaskCheckpoint();
++  test::RunPendingTasks();
++
++  EXPECT_FALSE(video()->IsLazyLoadDeferred());
++}
++
+ }  // namespace blink

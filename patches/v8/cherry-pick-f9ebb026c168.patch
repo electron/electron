@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Igor Sheludko <ishell@chromium.org>
+Date: Wed, 9 Dec 2026 19:17:21 +0100
+Subject: [M156] [lookup] Don't skip regular properties when processing
+ non-masking interceptors
+
+Original change's description:
+> [lookup] Don't skip regular properties when processing non-masking interceptors
+>
+> When a lookup restarts to process non-masking interceptors, stop
+> skipping regular properties of each holder so LookupIterator stays
+> consistent if a declining non-masking interceptor defines a property.
+>
+> TAG=agy
+> CONV=d1c27a13-17ec-4522-aac6-8dff3c5fe2f6
+>
+> Fixed: 589215591
+> Change-Id: I1257adc0d5c39d57b8ea98c372186ef66fb2645e
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8891290
+> Reviewed-by: Leszek Swirski <leszeks@chromium.org>
+> Commit-Queue: Igor Sheludko <ishell@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#113181}
+
+(cherry picked from commit 084ccfb290883b24bf688c977ded91570c069b66)
+
+Bug: 593677306,589215591
+Change-Id: I1257adc0d5c39d57b8ea98c372186ef66fb2645e
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8941933
+Reviewed-by: Michael Lippautz <mlippautz@chromium.org>
+Commit-Queue: Igor Sheludko <ishell@chromium.org>
+Reviewed-by: Igor Sheludko <ishell@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.6@{#222}
+Cr-Branched-From: b976f35da8356fcf4e5e176d1d810ba6a6f05718-refs/heads/15.6.75@{#1}
+Cr-Branched-From: a424b0597aab8e27f12ea4a700bae3961fa1a076-refs/heads/main@{#110135}
+
+diff --git a/src/objects/lookup.cc b/src/objects/lookup.cc
+index bc327796d041a37819f011e7f8e0e7ca84377dfb..f8c95e16a96eaa28307b4529cba842b536f3b41a 100644
+--- a/src/objects/lookup.cc
++++ b/src/objects/lookup.cc
+@@ -1440,9 +1440,6 @@ template <bool is_element>
+ LookupIterator::State LookupIterator::LookupInRegularHolder(
+     Tagged<Map> const map, Tagged<JSReceiver> const holder) {
+   DisallowGarbageCollection no_gc;
+-  if (interceptor_state_ == InterceptorState::kProcessNonMasking) {
+-    return NOT_FOUND;
+-  }
+   DCHECK(!IsWasmObject(holder));
+   if (is_element && IsElement(holder)) {
+     Tagged<JSObject> js_object = Cast<JSObject>(holder);

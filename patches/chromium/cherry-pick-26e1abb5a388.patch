@@ -1,0 +1,273 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alex Moshchuk <alexmos@chromium.org>
+Date: Mon, 7 Dec 2026 12:50:08 -0800
+Subject: [M156] Take fullscreen WeakPtrs before focusing or activating the
+ window
+
+Original change's description:
+> Take fullscreen WeakPtrs before focusing or activating the window
+>
+> RenderFrameHostImpl::EnterFullscreen() and
+> WebContentsImpl::EnterFullscreenMode() already take WeakPtrs to guard
+> against EnterFullscreenMode() / EnterFullscreenModeForTab() destroying
+> `this` (https://crbug.com/1506535, https://crbug.com/498752242). But
+> both take them too late: after GetView()->Focus() (for delegated
+> fullscreen requests) and after Activate(), respectively. Focusing or
+> activating the window synchronously notifies window activation observers
+> in the embedder, and that code can close the WebContents. For example,
+> in https://crbug.com/591405838, activating a document Picture-in-Picture
+> window ends up closing that same PiP window, and EnterFullscreen() then
+> uses the freed RenderFrameHostImpl.
+>
+> Take the WeakPtrs before Focus() and Activate(), and return early if the
+> objects are gone.
+>
+> Also update the comments next to these WeakPtrs, and the matching one in
+> ExitFullscreenMode(). They used to say that these calls "may spin the
+> message loop". That wording came from the speculative fix for
+> https://crbug.com/1506535, and https://crbug.com/498752242 copied it
+> here, reasoning that ::SetWindowPos runs a nested loop where a pending
+> task can destroy the tab. Per content/browser/SECURITY.md, that isn't
+> how it works: same-thread window calls like ::SetWindowPos run window
+> procedures directly on the stack and don't run posted tasks or Mojo
+> messages. The real risk here is embedder code that runs synchronously
+> from these calls, so the comments now say that.
+>
+> The unit tests are adapted from ksukh@'s prototype in
+> https://crrev.com/c/8886564.
+>
+> Bug: 591405838
+> Change-Id: I77c20de6273ec56e8d997d5afe896dfc9d97a1c6
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8893703
+> Reviewed-by: Daniel Murphy <dmurph@chromium.org>
+> Commit-Queue: Alex Moshchuk <alexmos@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1761760}
+
+(cherry picked from commit 3b782e2d16b4734f2dd85ad969f430057ae21c88)
+
+Bug: 593322020,591405838
+Change-Id: I77c20de6273ec56e8d997d5afe896dfc9d97a1c6
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8912967
+Commit-Queue: Alex Moshchuk <alexmos@chromium.org>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2624}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- content/browser/renderer_host/render_frame_host_impl.cc: Electron's "fix: also propagate fullscreen state for outer frame" patch inserts a webview outer-proxy WillEnterFullscreen() block in EnterFullscreen() exactly where upstream adds the early WeakPtr; kept Electron's block and placed the new weak_ptr declaration and comment immediately after it (still before GetView()->Focus(), as upstream). The remaining hunks (Focus() null-check, removal of the late weak_ptr) and all web_contents_impl.cc / web_contents_impl_unittest.cc hunks applied as upstream.
+
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index 0a2e5bf7eea4296df726afcd3c5c5b32b708c349..bd8addace479e1f4dad4e44cd694c74827ade704 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -9451,13 +9451,21 @@ void RenderFrameHostImpl::EnterFullscreen(
+     }
+   }
+ 
++  // Focusing the window and entering fullscreen mode below run embedder code
++  // that can destroy this object. For example, focusing the window
++  // synchronously notifies window activation observers, which can end up
++  // closing this WebContents (see crbug.com/591405838). See also
++  // crbug.com/1506535 and crbug.com/498752242.
++  base::WeakPtr<RenderFrameHostImpl> weak_ptr = GetWeakPtr();
++
+   // Focus the window if another frame may have delegated the capability.
+   if (had_fullscreen_token && !GetView()->HasFocus()) {
+     GetView()->Focus();
++    if (!weak_ptr) {
++      return;
++    }
+   }
+-  // This may spin the message loop and destroy this object.
+-  // See crbug.com/1506535, crbug.com/498752242.
+-  base::WeakPtr<RenderFrameHostImpl> weak_ptr = GetWeakPtr();
++
+   delegate_->EnterFullscreenMode(this, *options);
+   if (!weak_ptr) {
+     return;
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index 45c2106b50fdf1cc01b0df4ca1238ee59e738fa3..9994f2d86c4d403c87887b015e70940931d63b23 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -4912,12 +4912,23 @@ void WebContentsImpl::EnterFullscreenMode(
+       ContainsOrIsFocusedWebContents() ||
+       GetContentClient()->browser()->IsFullscreenAllowedForUnfocusedWebContents(
+           this));
++
++  // Activating the window and entering fullscreen mode below run embedder code
++  // that can destroy this object. For example, activating the window
++  // synchronously notifies window activation observers, which can end up
++  // closing this WebContents (see crbug.com/591405838). See also
++  // crbug.com/1506535 and crbug.com/498752242.
++  base::WeakPtr<WebContents> weak_ptr = GetWeakPtr();
++
+   // Ensure the window is made active to take input focus. The window may be
+   // inactive when sites request fullscreen via capability delegation, consume
+   // transient activation from a gesture made before another window was focused,
+   // or if the site has been granted the Automatic Fullscreen content setting.
+   // Note: requests by inactive tabs of multi-tab windows are rejected earlier.
+   Activate();
++  if (!weak_ptr) {
++    return;
++  }
+ 
+   // When WebView is the `delegate_` we can end up with VisualProperties changes
+   // synchronously. Notify the view ahead so it can handle the transition.
+@@ -4926,9 +4937,6 @@ void WebContentsImpl::EnterFullscreenMode(
+   }
+ 
+   if (delegate_) {
+-    // This may spin the message loop and destroy this object.
+-    // See crbug.com/1506535, crbug.com/498752242.
+-    base::WeakPtr<WebContents> weak_ptr = GetWeakPtr();
+     delegate_->EnterFullscreenModeForTab(requesting_frame, options);
+     if (!weak_ptr) {
+       return;
+@@ -4960,8 +4968,8 @@ void WebContentsImpl::ExitFullscreenMode(bool will_cause_resize) {
+                          base::TimeTicks::Now());
+ 
+   if (delegate_) {
+-    // This may spin the message loop and destroy this object.
+-    // See crbug.com/1506535, crbug.com/498752242.
++    // ExitFullscreenModeForTab() runs embedder code that can destroy this
++    // object. See crbug.com/1506535.
+     base::WeakPtr<WebContents> weak_ptr = GetWeakPtr();
+     delegate_->ExitFullscreenModeForTab(this);
+     if (!weak_ptr) {
+diff --git a/content/browser/web_contents/web_contents_impl_unittest.cc b/content/browser/web_contents/web_contents_impl_unittest.cc
+index 47327168dcbadafd4929e66981b06794a05170d8..e37017e8d4e82f1223e4a8edd1785402c1f7ed46 100644
+--- a/content/browser/web_contents/web_contents_impl_unittest.cc
++++ b/content/browser/web_contents/web_contents_impl_unittest.cc
+@@ -95,6 +95,7 @@
+ #include "third_party/blink/public/mojom/frame/fullscreen.mojom.h"
+ #include "third_party/blink/public/mojom/image_downloader/image_downloader.mojom.h"
+ #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
++#include "third_party/blink/public/mojom/messaging/delegated_capability.mojom.h"
+ #include "third_party/blink/public/mojom/page/page_visibility_state.mojom.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/gfx/geometry/size.h"
+@@ -1862,6 +1863,123 @@ TEST_F(WebContentsImplTest,
+   contents()->SetDelegate(nullptr);
+ }
+ 
++namespace {
++
++// A view that reports that it doesn't have focus and runs a callback when
++// asked to focus.
++class FocusCallbackTestRenderWidgetHostView : public TestRenderWidgetHostView {
++ public:
++  FocusCallbackTestRenderWidgetHostView(RenderWidgetHost* rwh,
++                                        base::OnceClosure on_focus)
++      : TestRenderWidgetHostView(rwh), on_focus_(std::move(on_focus)) {}
++
++  bool HasFocus() override { return false; }
++
++  void Focus() override {
++    if (on_focus_) {
++      // Running the callback may destroy `this`.
++      std::move(on_focus_).Run();
++    }
++  }
++
++ private:
++  base::OnceClosure on_focus_;
++};
++
++// A fullscreen delegate that runs a callback when asked to activate the
++// WebContents.
++class ActivateCallbackFullscreenDelegate : public FakeFullscreenDelegate {
++ public:
++  void set_on_activate(base::OnceClosure on_activate) {
++    on_activate_ = std::move(on_activate);
++  }
++
++  bool activate_called() const { return activate_called_; }
++  bool enter_fullscreen_called() const { return enter_fullscreen_called_; }
++
++  void ActivateContents(WebContents* contents) override {
++    activate_called_ = true;
++    if (on_activate_) {
++      std::move(on_activate_).Run();
++    }
++  }
++
++  void EnterFullscreenModeForTab(
++      RenderFrameHost* requesting_frame,
++      const blink::mojom::FullscreenOptions& options) override {
++    enter_fullscreen_called_ = true;
++    FakeFullscreenDelegate::EnterFullscreenModeForTab(requesting_frame,
++                                                      options);
++  }
++
++ private:
++  base::OnceClosure on_activate_;
++  bool activate_called_ = false;
++  bool enter_fullscreen_called_ = false;
++};
++
++}  // namespace
++
++// Regression test for https://crbug.com/591405838: destroying the WebContents
++// while RenderFrameHostImpl::EnterFullscreen() focuses the view (for a
++// delegated fullscreen request) must not cause a use-after-free.
++TEST_F(WebContentsImplTest, EnterFullscreenDestroyedDuringFocus) {
++  ActivateCallbackFullscreenDelegate fake_delegate;
++  contents()->SetDelegate(&fake_delegate);
++
++  NavigationSimulator::NavigateAndCommitFromBrowser(
++      contents(), GURL("http://www.google.com"));
++
++  // Replace the view with one that isn't focused and destroys the WebContents
++  // when asked to focus.
++  RenderWidgetHostImpl* rwh = main_test_rfh()->GetRenderWidgetHost();
++  if (RenderWidgetHostViewBase* old_view = rwh->GetView()) {
++    rwh->SetView(nullptr);
++    old_view->DestroyOrDefer();
++  }
++  bool focus_called = false;
++  // Self-owned: registers itself with `rwh` and is deleted when `rwh` is
++  // destroyed.
++  new FocusCallbackTestRenderWidgetHostView(rwh,
++                                            base::BindLambdaForTesting([&]() {
++                                              focus_called = true;
++                                              DeleteContents();
++                                            }));
++
++  // Simulate another frame delegating the fullscreen capability to this frame.
++  main_test_rfh()->ReceivedDelegatedCapability(
++      blink::mojom::DelegatedCapability::kFullscreenRequest);
++  main_test_rfh()->EnterFullscreen(blink::mojom::FullscreenOptions::New(),
++                                   base::BindOnce(&ExpectTrue));
++
++  EXPECT_TRUE(focus_called);
++  EXPECT_EQ(nullptr, contents());
++  EXPECT_FALSE(fake_delegate.enter_fullscreen_called());
++}
++
++// Regression test for https://crbug.com/591405838: destroying the WebContents
++// while WebContentsImpl::EnterFullscreenMode() activates it must not cause a
++// use-after-free.
++TEST_F(WebContentsImplTest, EnterFullscreenDestroyedDuringActivate) {
++  ActivateCallbackFullscreenDelegate fake_delegate;
++  fake_delegate.set_on_activate(
++      base::BindLambdaForTesting([&]() { DeleteContents(); }));
++  contents()->SetDelegate(&fake_delegate);
++
++  NavigationSimulator::NavigateAndCommitFromBrowser(
++      contents(), GURL("http://www.google.com"));
++
++  EXPECT_TRUE(main_test_rfh()->frame_tree_node()->UpdateUserActivationState(
++      blink::mojom::UserActivationUpdateType::kNotifyActivation,
++      blink::mojom::UserActivationNotificationType::kTest));
++  main_test_rfh()->EnterFullscreen(blink::mojom::FullscreenOptions::New(),
++                                   base::BindOnce(&ExpectTrue));
++
++  EXPECT_TRUE(fake_delegate.activate_called());
++  EXPECT_EQ(nullptr, contents());
++  EXPECT_FALSE(fake_delegate.enter_fullscreen_called());
++}
++
+ // Regression test for http://crbug.com/168611 - the URLs passed by the
+ // DidFinishLoad and DidFailLoadWithError IPCs should get filtered.
+ TEST_F(WebContentsImplTest, FilterURLs) {

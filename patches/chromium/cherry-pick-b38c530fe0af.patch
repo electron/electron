@@ -1,0 +1,190 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nidhi Jaju <nidhijaju@chromium.org>
+Date: Fri, 27 Nov 2026 20:41:56 -0800
+Subject: Validate XMLHttpRequest and EventSource state after synchronous
+ events
+
+Synchronous event listeners invoked during XMLHttpRequest readystatechange
+or upload progress dispatch can abort or reopen the request, changing
+state_ or loader_. Capture the current loader before dispatching events
+in TrackProgress(), DidFinishLoading(), DidSendData(), DidReceiveData(),
+and DidDownloadData(), and return early if error_ is set or the state
+or loader has changed.
+
+Similarly, stop EventSourceParser in EventSource::NetworkRequestEnded()
+and return immediately from EventSourceParser::AddBytes() if ParseLine()
+stops the parser.
+
+Bug: 574804521
+Change-Id: Ie46b4d369c26c24202ce0af8f8daa5bb973e8024
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8870204
+Commit-Queue: Kouhei Ueno <kouhei@chromium.org>
+Reviewed-by: Kouhei Ueno <kouhei@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1756970}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/xmlhttprequest/xml_http_request_test.cc: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+
+diff --git a/third_party/blink/renderer/core/xmlhttprequest/xml_http_request.cc b/third_party/blink/renderer/core/xmlhttprequest/xml_http_request.cc
+index b345c249ecc28c584ecf25b5f614151a17341e85..9a0d2894341fb04d0b90db95c6f77f0594a060f7 100644
+--- a/third_party/blink/renderer/core/xmlhttprequest/xml_http_request.cc
++++ b/third_party/blink/renderer/core/xmlhttprequest/xml_http_request.cc
+@@ -555,8 +555,12 @@ XMLHttpRequestUpload* XMLHttpRequest::upload() {
+ void XMLHttpRequest::TrackProgress(uint64_t length) {
+   received_length_ += length;
+ 
++  ThreadableLoader* previous_loader = loader_.Get();
+   ChangeState(kLoading);
+   if (async_) {
++    if (error_ || loader_ != previous_loader) {
++      return;
++    }
+     // readyStateChange event is fired as well.
+     DispatchProgressEventFromSnapshot(event_type_names::kProgress);
+   }
+@@ -1699,8 +1703,13 @@ void XMLHttpRequest::DidFinishLoading(uint64_t identifier) {
+   if (error_)
+     return;
+ 
+-  if (state_ < kHeadersReceived)
++  if (state_ < kHeadersReceived) {
++    ThreadableLoader* previous_loader = loader_.Get();
+     ChangeState(kHeadersReceived);
++    if (error_ || state_ != kHeadersReceived || loader_ != previous_loader) {
++      return;
++    }
++  }
+ 
+   if (downloading_to_blob_ &&
+       response_type_code_ != V8XMLHttpRequestResponseType::Enum::kBlob &&
+@@ -1803,8 +1812,13 @@ void XMLHttpRequest::DidSendData(uint64_t bytes_sent,
+   if (!upload_)
+     return;
+ 
+-  if (upload_events_allowed_)
++  if (upload_events_allowed_) {
++    ThreadableLoader* previous_loader = loader_.Get();
+     upload_->DispatchProgressEvent(bytes_sent, total_bytes_to_be_sent);
++    if (error_ || loader_ != previous_loader) {
++      return;
++    }
++  }
+ 
+   if (bytes_sent == total_bytes_to_be_sent && !upload_complete_) {
+     upload_complete_ = true;
+@@ -1893,13 +1907,16 @@ void XMLHttpRequest::DidReceiveData(base::span<const char> data) {
+ 
+   DCHECK(!downloading_to_blob_ || blob_loader_);
+ 
+-  if (state_ < kHeadersReceived)
++  if (state_ < kHeadersReceived) {
++    ThreadableLoader* previous_loader = loader_.Get();
+     ChangeState(kHeadersReceived);
+-
+-  // We need to check for |m_error| again, because |changeState| may trigger
+-  // readystatechange, and user javascript can cause |abort()|.
+-  if (error_)
+-    return;
++    // We need to check for |error_|, |state_|, and |loader_| again, because
++    // |ChangeState()| may trigger readystatechange, and user javascript can
++    // cause |abort()| or |open()|.
++    if (error_ || state_ != kHeadersReceived || loader_ != previous_loader) {
++      return;
++    }
++  }
+ 
+   if (data.empty()) {
+     return;
+@@ -1950,17 +1967,19 @@ void XMLHttpRequest::DidDownloadData(uint64_t data_length) {
+ 
+   DCHECK(downloading_to_blob_);
+ 
+-  if (state_ < kHeadersReceived)
++  if (state_ < kHeadersReceived) {
++    ThreadableLoader* previous_loader = loader_.Get();
+     ChangeState(kHeadersReceived);
++    // readystatechange event handler may put this XHR in an error state or
++    // reopen it. Check |error_|, |state_|, and |loader_| again here.
++    if (error_ || state_ != kHeadersReceived || loader_ != previous_loader) {
++      return;
++    }
++  }
+ 
+   if (!data_length)
+     return;
+ 
+-  // readystatechange event handler may do something to put this XHR in error
+-  // state. We need to check m_error again here.
+-  if (error_)
+-    return;
+-
+   length_downloaded_to_blob_ += data_length;
+   ReportMemoryUsageToV8();
+ 
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source.cc b/third_party/blink/renderer/modules/eventsource/event_source.cc
+index 1ae38143c5ac6a7d2232508fafc1ea3e2868cd9c..3917c2c522ea597491a8ba890c691720f10b8ee1 100644
+--- a/third_party/blink/renderer/modules/eventsource/event_source.cc
++++ b/third_party/blink/renderer/modules/eventsource/event_source.cc
+@@ -174,6 +174,9 @@ void EventSource::Connect() {
+ }
+ 
+ void EventSource::NetworkRequestEnded() {
++  if (parser_) {
++    parser_->Stop();
++  }
+   loader_ = nullptr;
+ 
+   if (state_ != kClosed)
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source_parser.cc b/third_party/blink/renderer/modules/eventsource/event_source_parser.cc
+index 1778ca05580e6a2538514154ea78ab81e5cb2ccf..663c94434d65fc8a2f6984528f866cee5ef4076c 100644
+--- a/third_party/blink/renderer/modules/eventsource/event_source_parser.cc
++++ b/third_party/blink/renderer/modules/eventsource/event_source_parser.cc
+@@ -50,11 +50,15 @@ void EventSourceParser::AddBytes(base::span<const char> bytes) {
+     is_recognizing_crlf_ = false;
+     if (bytes[i] == '\r' || bytes[i] == '\n') {
+       line_.append_range(bytes.subspan(start, i - start));
+-      ParseLine();
+-      line_.clear();
+-      start = i + 1;
+       is_recognizing_crlf_ = bytes[i] == '\r';
+       is_recognizing_bom_ = false;
++      start = i + 1;
++      ParseLine();
++      line_.clear();
++      // ParseLine() may synchronously stop the parser.
++      if (is_stopped_) {
++        return;
++      }
+     }
+   }
+   if (is_stopped_)
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source_parser_test.cc b/third_party/blink/renderer/modules/eventsource/event_source_parser_test.cc
+index beb20fbd1f7dccef1ba96ad1759f157e03d54719..30d34a2484ce5e10ecab646527a34e9e292b3486 100644
+--- a/third_party/blink/renderer/modules/eventsource/event_source_parser_test.cc
++++ b/third_party/blink/renderer/modules/eventsource/event_source_parser_test.cc
+@@ -394,6 +394,25 @@ TEST(EventSourceParserStoppingTest, StopWhileParsing) {
+   EXPECT_EQ("99", parser->LastEventId());
+ }
+ 
++TEST(EventSourceParserStoppingTest, StopDuringParseLineWithCRLF) {
++  test::TaskEnvironment task_environment;
++  StoppingClient* client = MakeGarbageCollected<StoppingClient>();
++  EventSourceParser* parser =
++      MakeGarbageCollected<EventSourceParser>(AtomicString(), client);
++  client->SetParser(parser);
++
++  const char kInput[] = "data:hello\r\nid:99\r\n\r\nid:44\ndata:bye\n\n";
++  parser->AddBytes(base::span_from_cstring(kInput));
++
++  const auto& events = client->Events();
++
++  ASSERT_EQ(1u, events.size());
++  ASSERT_EQ(EventOrReconnectionTimeSetting::Type::kEvent, events[0].type);
++  EXPECT_EQ("message", events[0].event);
++  EXPECT_EQ("hello", events[0].data);
++  EXPECT_EQ("99", parser->LastEventId());
++}
++
+ TEST_F(EventSourceParserTest, IgnoreIdHavingNullCharacter) {
+   constexpr char input[] =
+       "id:99\ndata:hello\n\nid:4\x0"

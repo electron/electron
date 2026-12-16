@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Sun, 13 Dec 2026 18:36:29 -0800
+Subject: [M150-LTS][animation-trigger] Copy document triggers before iterating
+ them
+
+This CL fixes a use-after-free in animation triggers. A document's
+triggers were iterated in place, on the assumption that acting on a
+trigger cannot create new triggers. But setting up a trigger on the
+compositor can resolve style-dependent offsets, which can force a
+style update that creates triggers. Adding those to the set being
+iterated can free the storage that the iteration is still reading.
+The triggers are now copied before they are iterated.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+(cherry picked from commit d0465f127fe7ca987015fc8e8055f4a85c2ea802)
+
+Bug: 584278375
+Change-Id: I019ef007ae12007632438952c8e7bc599226767d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8840351
+Reviewed-by: Kevin Ellis <kevers@chromium.org>
+Commit-Queue: David A <awogbemila@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1755945}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8899606
+Reviewed-by: Giovanni Pezzino <giovax@google.com>
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4815}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/third_party/blink/renderer/core/animation/document_animations.cc b/third_party/blink/renderer/core/animation/document_animations.cc
+index 75d0ecf0bb3335f205a7c69b23f46515c23b8c88..f1e463df22d66cf4c58a616ec0ccc4146c8dc063 100644
+--- a/third_party/blink/renderer/core/animation/document_animations.cc
++++ b/third_party/blink/renderer/core/animation/document_animations.cc
+@@ -431,7 +431,12 @@ void DocumentAnimations::UpdateCompositorAnimationTriggers(
+     return;
+   }
+ 
+-  for (AnimationTrigger* trigger : triggers_) {
++  // Creating a compositor trigger can resolve style-dependent timeline
++  // offsets, which can synchronously recalculate slot assignments and update
++  // style. Triggers constructed by that style update are added to `triggers_`,
++  // so iterate over a copy.
++  HeapVector<Member<AnimationTrigger>> triggers(triggers_);
++  for (AnimationTrigger* trigger : triggers) {
+     trigger->UpdateCompositorTrigger(paint_artifact_compositor);
+   }
+ }
+diff --git a/third_party/blink/renderer/core/animation/document_animations.h b/third_party/blink/renderer/core/animation/document_animations.h
+index 84ca278caf8cec87361367647f731956d0570f06..92e12063e4cd431429fac0ba29ce13fbb276f7a2 100644
+--- a/third_party/blink/renderer/core/animation/document_animations.h
++++ b/third_party/blink/renderer/core/animation/document_animations.h
+@@ -95,6 +95,10 @@ class CORE_EXPORT DocumentAnimations final
+       const {
+     return timelines_;
+   }
++  const HeapHashSet<WeakMember<AnimationTrigger>>& GetTriggersForTesting()
++      const {
++    return triggers_;
++  }
+ 
+   using TriggerAttachmentMap =
+       HeapHashMap<Member<const TriggerScopedName>,
+diff --git a/third_party/blink/renderer/core/animation/document_animations_test.cc b/third_party/blink/renderer/core/animation/document_animations_test.cc
+index 2725d36c19da738bade6592111549cc0a5519cd5..c3702e4f2e1849b96ab0ead9ee03a2c34433be97 100644
+--- a/third_party/blink/renderer/core/animation/document_animations_test.cc
++++ b/third_party/blink/renderer/core/animation/document_animations_test.cc
+@@ -8,10 +8,13 @@
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/renderer/core/animation/animation_timeline.h"
++#include "third_party/blink/renderer/core/animation/document_timeline.h"
++#include "third_party/blink/renderer/core/animation/timeline_trigger.h"
+ #include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
+ #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
+ #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
+ #include "third_party/blink/renderer/platform/heap/thread_state.h"
++#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+ 
+ using ::testing::_;
+ using ::testing::Mock;
+@@ -43,6 +46,13 @@ class MockAnimationTimeline : public AnimationTimeline {
+   MOCK_METHOD0(CurrentPhaseAndTime, PhaseAndTime());
+ };
+ 
++class MockTimelineTrigger : public TimelineTrigger {
++ public:
++  MockTimelineTrigger() : TimelineTrigger(/*ranges=*/nullptr) {}
++
++  MOCK_METHOD(void, CreateCompositorTrigger, (), (override));
++};
++
+ class DocumentAnimationsTest : public RenderingTest {
+  protected:
+   DocumentAnimationsTest()
+@@ -167,4 +177,40 @@ TEST_F(DocumentAnimationsTest, UpdateAnimationsUpdatesAllTimelines) {
+   EXPECT_EQ(5u, host->MainThreadAnimationsCount());
+ }
+ 
++// Regression test for crbug.com/584278375: adding new triggers while updating
++// compositor triggers must not invalidate iteration over the document's
++// triggers set.
++TEST_F(DocumentAnimationsTest,
++       UpdateCompositorAnimationTriggersAllowsTriggerAdditionDuringUpdate) {
++  ScopedCompositorTimelineTriggerForTest scoped_compositor_timeline_trigger(
++      true);
++  DocumentAnimations& document_animations = document->GetDocumentAnimations();
++  // AnimationTrigger::UpdateCompositorTrigger() only creates compositor
++  // triggers for triggers that have animations.
++  Animation* animation = document->Timeline().Play(nullptr);
++  auto add_trigger = [&]() {
++    auto* trigger = MakeGarbageCollected<MockTimelineTrigger>();
++    trigger->UpdateBehaviorMap(*animation, AnimationTrigger::Behavior::kPlay,
++                               AnimationTrigger::Behavior::kPause);
++    document_animations.AddAnimationTrigger(*trigger);
++    return trigger;
++  };
++  MockTimelineTrigger* trigger1 = add_trigger();
++  MockTimelineTrigger* trigger2 = add_trigger();
++
++  HeapVector<Member<MockTimelineTrigger>> added_triggers;
++  EXPECT_CALL(*trigger1, CreateCompositorTrigger()).WillOnce([&]() {
++    for (int i = 0; i < 64; ++i) {
++      MockTimelineTrigger* added = add_trigger();
++      EXPECT_CALL(*added, CreateCompositorTrigger()).Times(0);
++      added_triggers.push_back(added);
++    }
++  });
++  EXPECT_CALL(*trigger2, CreateCompositorTrigger());
++
++  document_animations.UpdateCompositorAnimationTriggers(
++      document->View()->GetPaintArtifactCompositor());
++  EXPECT_EQ(66u, document_animations.GetTriggersForTesting().size());
++}
++
+ }  // namespace blink

@@ -1,0 +1,1286 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Natalie Chouinard <chouinard@google.com>
+Date: Fri, 27 Nov 2026 17:30:33 -0800
+Subject: Polyfill nested struct and array constructors on Qualcomm Vulkan
+
+Qualcomm's Vulkan shader compiler crashes on some nested struct and
+array constructors.
+
+Add a SPIR-V transform that rewrites constructors containing another
+struct or array to build the value in a local variable one field at a
+time instead. Enable it by default on Qualcomm's proprietary Vulkan
+driver.
+
+Bug: 590811404
+Change-Id: I175d7e41fcc159b4db2006b8db03354588957e6c
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/365175
+Reviewed-by: James Price <jrprice@google.com>
+Commit-Queue: Natalie Chouinard <chouinard@google.com>
+
+Electron adaptation notes (43-x-y):
+- src/dawn/native/Toggles.h, src/dawn/native/Toggles.cpp: the upstream neighbours (SpirvFloatControls2/32bit/16bit) do not exist on this branch; Toggle::VulkanPolyfillNestedAggregateConstruct was appended after GLLimitStorageBufferKeyLength (this branch's last toggle) in both the enum and the info list.
+- src/dawn/native/vulkan/ShaderModuleVk.cpp: added only the `workarounds.polyfill_nested_aggregate_construct` assignment; the polyfill_bool_vec_dynamic_store context line is not on this branch. The PhysicalDeviceVk.cpp default-on-Qualcomm hunk applied cleanly.
+- src/tint/cmd/tint/main.cc: added only the polyfill_nested_aggregate_construct Options field and its --polyfill-nested-aggregate-construct BoolOption (placed after use-storage-input-output-16, since the use-float-controls* options do not exist here); the gen_options hunk merged cleanly.
+- src/tint/lang/spirv/writer/common/options.h: added the `polyfill_nested_aggregate_construct` Workarounds field and TINT_REFLECT entry after polyfill_bool_vec_dynamic_load, this branch's last workaround (the upstream polyfill_bool_vec_dynamic_store/scalarize_clip_distances context does not exist here).
+- src/tint/lang/spirv/writer/raise/raise.cc: this branch does not have the post-ShaderIO DecomposeAccess(immediate)/BuiltinPolyfill rerun/BlockDecoratedStructs sequence from the upstream context; the PolyfillNestedAggregateConstruct call was inserted directly after ShaderIO and before ForkExplicitLayoutTypes, preserving the required ordering. The include hunk merged cleanly.
+- src/tint/lang/spirv/writer/writer_fuzz.cc: added only the polyfill_nested_aggregate_construct FuzzedOptions field, TINT_REFLECT entry and assignment after polyfill_bool_vec_dynamic_load.
+- src/tint/lang/spirv/writer/raise/polyfill_nested_aggregate_construct.cc: this branch's validator header is src/tint/lang/core/ir/validator.h (not validator/validate.h); no other changes. The BUILD.gn/BUILD.cmake/BUILD.bazel registrations in src/tint/lang/spirv/writer/raise applied cleanly.
+- src/dawn/tests/end2end/ShaderTests.cpp: conflicting end2end test file; kept the branch version (dropped the new regression test). The new polyfill_nested_aggregate_construct_test.cc and test/tint/bug/chromium/590811404.* files applied cleanly.
+
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index 586433278354eff4c2409c184601ce9319fd3bfe..2ea1a06e8d31ebab3b1f972f11870c9c54bc96ff 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -948,6 +948,12 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "exceeds 31 bytes to work around buffer truncation and stack buffer overflow bugs in the "
+       "PowerVR GLSL compiler.",
+       "https://crbug.com/588864303", ToggleStage::Device}},
++    {Toggle::VulkanPolyfillNestedAggregateConstruct,
++     {"vulkan_polyfill_nested_aggregate_construct",
++      "Build nested structs and arrays in a local variable one member at a time instead of "
++      "emitting OpCompositeConstruct. Works around a shader compiler bug in Qualcomm's "
++      "proprietary Adreno Vulkan driver.",
++      "https://crbug.com/590811404", ToggleStage::Device}},
+ 
+     // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
+ }};
+diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
+index 5361412a9d221b77031c3335ac2a4b115d21a802..7202e5527a8514235ae562f4965d547255ec825c 100644
+--- a/src/dawn/native/Toggles.h
++++ b/src/dawn/native/Toggles.h
+@@ -229,6 +229,7 @@ enum class Toggle {
+     MetalPolyfillExtractBits,
+     VulkanGuardSampleRateFragmentShaders,
+     GLLimitStorageBufferKeyLength,
++    VulkanPolyfillNestedAggregateConstruct,
+ 
+     EnumCount,
+     InvalidEnum = EnumCount,
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index c04faf1626f19231157896daecf8fb42dcbaa93f..c884a758139c7bb9d8d88423771f48254e6578ad 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1040,6 +1040,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         // of boolean vectors.
+         // TODO(crbug.com/587337006): Gate this on driver version once a fixed driver is available.
+         deviceToggles->Default(Toggle::PolyfillBoolVecDynamicLoad, true);
++
++        // crbug.com/590811404: Qualcomm's shader compiler fails when optimizing nested aggregate
++        // OpCompositeConstruct instructions.
++        // TODO(crbug.com/590811404): Gate this on driver version once a fixed driver is available.
++        deviceToggles->Default(Toggle::VulkanPolyfillNestedAggregateConstruct, true);
+     }
+ 
+     if (IsPixel10() || IsAndroidSamsung()) {
+diff --git a/src/dawn/native/vulkan/ShaderModuleVk.cpp b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+index 6ef4026473e53d1c2bf300beddcbb2315ea8185b..382dbf61b85a2e1e3263bf2c2757c9a32336c071 100644
+--- a/src/dawn/native/vulkan/ShaderModuleVk.cpp
++++ b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+@@ -345,6 +345,8 @@ ResultOrError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpirv(
+         GetDevice()->IsToggleEnabled(Toggle::VulkanCooperativeMatrixStrideIsMatrixElements);
+     req.tintOptions.workarounds.polyfill_bool_vec_dynamic_load =
+         GetDevice()->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicLoad);
++    req.tintOptions.workarounds.polyfill_nested_aggregate_construct =
++        GetDevice()->IsToggleEnabled(Toggle::VulkanPolyfillNestedAggregateConstruct);
+ 
+     // Pass matrices to user functions by pointer on Qualcomm devices to workaround a known bug.
+     // See crbug.com/tint/2045.
+diff --git a/src/tint/cmd/tint/main.cc b/src/tint/cmd/tint/main.cc
+index 574e95b1ec9f105ffe463fdc8fb00d140bc6a9ee..98159fb06f80a46e4c82690f16dd14ed1b578ed5 100644
+--- a/src/tint/cmd/tint/main.cc
++++ b/src/tint/cmd/tint/main.cc
+@@ -165,6 +165,7 @@ struct Options {
+ 
+ #if TINT_BUILD_SPV_WRITER
+     bool use_storage_input_output_16 = true;
++    bool polyfill_nested_aggregate_construct = false;
+     tint::spirv::writer::SpvVersion spirv_version = tint::spirv::writer::SpvVersion::kSpv13;
+ 
+     std::unordered_set<tint::BindingPoint> ycbcr_bindings;
+@@ -457,6 +458,14 @@ violations that may be produced)",
+                                 "Use the StorageInputOutput16 SPIR-V capability", Default{true});
+     TINT_DEFER(opts->use_storage_input_output_16 = *use_storage_input_output_16.value);
+ 
++    auto& polyfill_nested_aggregate_construct = options.Add<BoolOption>(
++        "polyfill-nested-aggregate-construct",
++        "Build nested structs and arrays in a local variable instead of OpCompositeConstruct "
++        "(SPIR-V only)",
++        Default{false});
++    TINT_DEFER(opts->polyfill_nested_aggregate_construct =
++                   *polyfill_nested_aggregate_construct.value);
++
+     tint::Vector<EnumName<tint::spirv::writer::SpvVersion>, 2> version_enum_names{
+         EnumName(tint::spirv::writer::SpvVersion::kSpv13, "1.3"),
+         EnumName(tint::spirv::writer::SpvVersion::kSpv14, "1.4"),
+@@ -962,6 +971,8 @@ std::string Disassemble(const std::vector<uint32_t>& data) {
+     gen_options.extensions.use_storage_input_output_16 = options.use_storage_input_output_16;
+     gen_options.spirv_version = options.spirv_version;
+     gen_options.workarounds.polyfill_bool_vec_dynamic_load = options.polyfill_bool_vec_dynamic_load;
++    gen_options.workarounds.polyfill_nested_aggregate_construct =
++        options.polyfill_nested_aggregate_construct;
+ 
+     auto entry_point = inspector.GetEntryPoint(options.ep_name);
+ 
+diff --git a/src/tint/lang/spirv/writer/common/options.h b/src/tint/lang/spirv/writer/common/options.h
+index 17a35885a881e8316c6742d07209d7b8c839da49..29457bf256d2dd3c39eb8d1d9b1096f9148d67e8 100644
+--- a/src/tint/lang/spirv/writer/common/options.h
++++ b/src/tint/lang/spirv/writer/common/options.h
+@@ -135,6 +135,11 @@ struct Options {
+         /// element extractions and a branchless scalar select chain.
+         bool polyfill_bool_vec_dynamic_load = false;
+ 
++        /// Set to `true` to build nested structs and arrays in a local variable one member at a
++        /// time instead of emitting `OpCompositeConstruct`.
++        /// Works around a shader compiler bug in Qualcomm's proprietary Adreno driver.
++        bool polyfill_nested_aggregate_construct = false;
++
+         TINT_REFLECT(Workarounds,
+                      polyfill_case_switch,
+                      scalarize_max_min_clamp,
+@@ -153,7 +158,8 @@ struct Options {
+                      cooperative_matrix_stride_is_matrix_elements,
+                      collapse_subgroup_min_max,
+                      guard_sample_rate_fragment_shaders,
+-                     polyfill_bool_vec_dynamic_load);
++                     polyfill_bool_vec_dynamic_load,
++                     polyfill_nested_aggregate_construct);
+     };
+ 
+     /// Any options which are controlled by the presence/absence of a vulkan extension.
+diff --git a/src/tint/lang/spirv/writer/raise/BUILD.bazel b/src/tint/lang/spirv/writer/raise/BUILD.bazel
+index 791396f9cb1c95e5f90461b01a55e169b8b8e631..936ddf2a557064a45d51704847c11d6e65ec9b5e 100644
+--- a/src/tint/lang/spirv/writer/raise/BUILD.bazel
++++ b/src/tint/lang/spirv/writer/raise/BUILD.bazel
+@@ -51,6 +51,7 @@ cc_library(
+     "keep_binding_array_as_pointer.cc",
+     "merge_return.cc",
+     "pass_matrix_by_pointer.cc",
++    "polyfill_nested_aggregate_construct.cc",
+     "raise.cc",
+     "remove_unreachable_in_loop_continuing.cc",
+     "resource_table_helper.cc",
+@@ -67,6 +68,7 @@ cc_library(
+     "keep_binding_array_as_pointer.h",
+     "merge_return.h",
+     "pass_matrix_by_pointer.h",
++    "polyfill_nested_aggregate_construct.h",
+     "raise.h",
+     "remove_unreachable_in_loop_continuing.h",
+     "resource_table_helper.h",
+@@ -116,6 +118,7 @@ cc_library(
+     "keep_binding_array_as_pointer_test.cc",
+     "merge_return_test.cc",
+     "pass_matrix_by_pointer_test.cc",
++    "polyfill_nested_aggregate_construct_test.cc",
+     "remove_unreachable_in_loop_continuing_test.cc",
+     "shader_io_test.cc",
+     "unary_polyfill_test.cc",
+diff --git a/src/tint/lang/spirv/writer/raise/BUILD.cmake b/src/tint/lang/spirv/writer/raise/BUILD.cmake
+index fb9fc634e2e586c083f9551bfcd687e5dadd641d..c8a7066b90979b8b6f11e3371302bb2f7f10bbc5 100644
+--- a/src/tint/lang/spirv/writer/raise/BUILD.cmake
++++ b/src/tint/lang/spirv/writer/raise/BUILD.cmake
+@@ -57,6 +57,8 @@ tint_add_target(tint_lang_spirv_writer_raise lib
+   lang/spirv/writer/raise/merge_return.h
+   lang/spirv/writer/raise/pass_matrix_by_pointer.cc
+   lang/spirv/writer/raise/pass_matrix_by_pointer.h
++  lang/spirv/writer/raise/polyfill_nested_aggregate_construct.cc
++  lang/spirv/writer/raise/polyfill_nested_aggregate_construct.h
+   lang/spirv/writer/raise/raise.cc
+   lang/spirv/writer/raise/raise.h
+   lang/spirv/writer/raise/remove_unreachable_in_loop_continuing.cc
+@@ -118,6 +120,7 @@ tint_add_target(tint_lang_spirv_writer_raise_test test
+   lang/spirv/writer/raise/keep_binding_array_as_pointer_test.cc
+   lang/spirv/writer/raise/merge_return_test.cc
+   lang/spirv/writer/raise/pass_matrix_by_pointer_test.cc
++  lang/spirv/writer/raise/polyfill_nested_aggregate_construct_test.cc
+   lang/spirv/writer/raise/remove_unreachable_in_loop_continuing_test.cc
+   lang/spirv/writer/raise/shader_io_test.cc
+   lang/spirv/writer/raise/unary_polyfill_test.cc
+diff --git a/src/tint/lang/spirv/writer/raise/BUILD.gn b/src/tint/lang/spirv/writer/raise/BUILD.gn
+index 9dd1b094f899803b2c0b6107fafde361b33737a7..1851e36ca2b5878e6411b84c43280b26cd821a70 100644
+--- a/src/tint/lang/spirv/writer/raise/BUILD.gn
++++ b/src/tint/lang/spirv/writer/raise/BUILD.gn
+@@ -61,6 +61,8 @@ if (tint_build_spv_writer) {
+       "merge_return.h",
+       "pass_matrix_by_pointer.cc",
+       "pass_matrix_by_pointer.h",
++      "polyfill_nested_aggregate_construct.cc",
++      "polyfill_nested_aggregate_construct.h",
+       "raise.cc",
+       "raise.h",
+       "remove_unreachable_in_loop_continuing.cc",
+@@ -115,6 +117,7 @@ if (tint_build_unittests) {
+         "keep_binding_array_as_pointer_test.cc",
+         "merge_return_test.cc",
+         "pass_matrix_by_pointer_test.cc",
++        "polyfill_nested_aggregate_construct_test.cc",
+         "remove_unreachable_in_loop_continuing_test.cc",
+         "shader_io_test.cc",
+         "unary_polyfill_test.cc",
+diff --git a/src/tint/lang/spirv/writer/raise/polyfill_nested_aggregate_construct.cc b/src/tint/lang/spirv/writer/raise/polyfill_nested_aggregate_construct.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec5688730fdae7e32560c3e3425ef2899cd7ceba
+--- /dev/null
++++ b/src/tint/lang/spirv/writer/raise/polyfill_nested_aggregate_construct.cc
+@@ -0,0 +1,141 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#include "src/tint/lang/spirv/writer/raise/polyfill_nested_aggregate_construct.h"
++
++#include "src/tint/lang/core/fluent_types.h"
++#include "src/tint/lang/core/ir/builder.h"
++#include "src/tint/lang/core/ir/construct.h"
++#include "src/tint/lang/core/ir/module.h"
++#include "src/tint/lang/core/ir/unused.h"
++#include "src/tint/lang/core/ir/validator.h"
++#include "src/tint/lang/core/type/array.h"
++#include "src/tint/lang/core/type/struct.h"
++#include "src/tint/utils/containers/vector.h"
++
++using namespace tint::core::fluent_types;     // NOLINT
++using namespace tint::core::number_suffixes;  // NOLINT
++
++namespace tint::spirv::writer::raise {
++
++namespace {
++
++/// PIMPL state for the transform.
++struct State {
++    /// The IR module.
++    core::ir::Module& ir;
++
++    /// The IR builder.
++    core::ir::Builder b{ir};
++
++    /// The type manager.
++    core::type::Manager& ty{ir.Types()};
++
++    /// Process the module.
++    void Process() {
++        Vector<core::ir::Construct*, 8> worklist;
++        for (auto* inst : ir.Instructions()) {
++            if (auto* construct = inst->As<core::ir::Construct>()) {
++                if (ShouldReplace(construct)) {
++                    worklist.Push(construct);
++                }
++            }
++        }
++
++        for (auto* construct : worklist) {
++            Replace(construct);
++        }
++    }
++
++    /// @returns true if @p construct builds a struct or array containing another struct or array.
++    bool ShouldReplace(core::ir::Construct* construct) {
++        if (construct->Block() == ir.root_block) {
++            return false;
++        }
++
++        auto args = construct->Args();
++        if (args.empty()) {
++            // Zero-value constructs are emitted as OpConstantNull.
++            return false;
++        }
++
++        auto* result_ty = construct->Result()->Type();
++        if (!result_ty->IsConstructible()) {
++            return false;
++        }
++
++        if (!result_ty->IsAnyOf<core::type::Struct, core::type::Array>()) {
++            return false;
++        }
++
++        for (auto* arg : args) {
++            if (!arg || arg->Is<core::ir::Unused>()) {
++                continue;
++            }
++            if (arg->Type()->IsAnyOf<core::type::Struct, core::type::Array>()) {
++                return true;
++            }
++        }
++
++        return false;
++    }
++
++    /// Replace @p construct with a function-scope var, element-wise stores, and a load.
++    void Replace(core::ir::Construct* construct) {
++        auto* result_ty = construct->Result()->Type();
++        auto args = construct->Args();
++
++        core::ir::Var* var = nullptr;
++        b.InsertBefore(construct, [&] {
++            var = b.Var(ty.ptr<function>(result_ty));
++            for (uint32_t i = 0; i < args.size(); ++i) {
++                auto* arg = args[i];
++                if (!arg || arg->Is<core::ir::Unused>()) {
++                    continue;
++                }
++                auto* ptr = b.Access(ty.ptr<function>(arg->Type()), var, u32(i));
++                b.Store(ptr, arg);
++            }
++        });
++
++        auto* load = b.LoadWithResult(construct->DetachResult(), var);
++        construct->ReplaceWith(load);
++        construct->Destroy();
++    }
++};
++
++}  // namespace
++
++Result<SuccessType> PolyfillNestedAggregateConstruct(core::ir::Module& ir) {
++    AssertValid(ir, "before spirv.PolyfillNestedAggregateConstruct");
++
++    State{ir}.Process();
++
++    return Success;
++}
++
++}  // namespace tint::spirv::writer::raise
+diff --git a/src/tint/lang/spirv/writer/raise/polyfill_nested_aggregate_construct.h b/src/tint/lang/spirv/writer/raise/polyfill_nested_aggregate_construct.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a3e2186fa66efe8c28c2630de743ca3791045695
+--- /dev/null
++++ b/src/tint/lang/spirv/writer/raise/polyfill_nested_aggregate_construct.h
+@@ -0,0 +1,50 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#ifndef SRC_TINT_LANG_SPIRV_WRITER_RAISE_POLYFILL_NESTED_AGGREGATE_CONSTRUCT_H_
++#define SRC_TINT_LANG_SPIRV_WRITER_RAISE_POLYFILL_NESTED_AGGREGATE_CONSTRUCT_H_
++
++#include "src/tint/utils/result.h"
++
++// Forward declarations.
++namespace tint::core::ir {
++class Module;
++}
++
++namespace tint::spirv::writer::raise {
++
++/// PolyfillNestedAggregateConstruct rewrites `Construct` instructions that build a struct or array
++/// containing another struct or array to store each member into a local `var` and load the result.
++/// This avoids emitting nested `OpCompositeConstruct` instructions that trigger a bug in Qualcomm's
++/// Adreno Vulkan shader compiler.
++/// @param module the module to transform
++/// @returns success or failure
++Result<SuccessType> PolyfillNestedAggregateConstruct(core::ir::Module& ir);
++
++}  // namespace tint::spirv::writer::raise
++
++#endif  // SRC_TINT_LANG_SPIRV_WRITER_RAISE_POLYFILL_NESTED_AGGREGATE_CONSTRUCT_H_
+diff --git a/src/tint/lang/spirv/writer/raise/polyfill_nested_aggregate_construct_test.cc b/src/tint/lang/spirv/writer/raise/polyfill_nested_aggregate_construct_test.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..7357e54cf3d701b707ece50e68fc83c50eb41674
+--- /dev/null
++++ b/src/tint/lang/spirv/writer/raise/polyfill_nested_aggregate_construct_test.cc
+@@ -0,0 +1,414 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#include "src/tint/lang/spirv/writer/raise/polyfill_nested_aggregate_construct.h"
++
++#include "src/tint/lang/core/ir/transform/helper_test.h"
++
++namespace tint::spirv::writer::raise {
++namespace {
++
++using namespace tint::core::fluent_types;     // NOLINT
++using namespace tint::core::number_suffixes;  // NOLINT
++
++using SpirvWriter_PolyfillNestedAggregateConstructTest = core::ir::transform::TransformTest;
++
++TEST_F(SpirvWriter_PolyfillNestedAggregateConstructTest, NoModify_FlatStruct) {
++    auto* str_ty =
++        ty.Struct(mod.symbols.New("S"), {
++                                            {mod.symbols.Register("a"), ty.u32()},
++                                            {mod.symbols.Register("v"), ty.vec2f()},
++                                            {mod.symbols.Register("m"), ty.mat2x2<f32>()},
++                                        });
++    auto* a = b.FunctionParam("a", ty.u32());
++    auto* v = b.FunctionParam("v", ty.vec2f());
++    auto* m = b.FunctionParam("m", ty.mat2x2<f32>());
++    auto* func = b.Function("foo", str_ty);
++    func->SetParams({a, v, m});
++
++    b.Append(func->Block(), [&] {
++        auto* result = b.Construct(str_ty, a, v, m);
++        b.Return(func, result);
++    });
++
++    auto* src = R"(
++S = struct @align(8) {
++  a:u32 @offset(0)
++  v:vec2<f32> @offset(8)
++  m:mat2x2<f32> @offset(16)
++}
++
++%foo = func(%a:u32, %v:vec2<f32>, %m:mat2x2<f32>):S {
++  $B1: {
++    %5:S = construct %a, %v, %m
++    ret %5
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    Run(PolyfillNestedAggregateConstruct);
++
++    EXPECT_EQ(src, str());
++}
++
++TEST_F(SpirvWriter_PolyfillNestedAggregateConstructTest, NoModify_FlatArray) {
++    auto* a = b.FunctionParam("a", ty.u32());
++    auto* func = b.Function("foo", ty.array<u32, 2>());
++    func->SetParams({a});
++
++    b.Append(func->Block(), [&] {
++        auto* result = b.Construct(ty.array<u32, 2>(), a, a);
++        b.Return(func, result);
++    });
++
++    auto* src = R"(
++%foo = func(%a:u32):array<u32, 2> {
++  $B1: {
++    %3:array<u32, 2> = construct %a, %a
++    ret %3
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    Run(PolyfillNestedAggregateConstruct);
++
++    EXPECT_EQ(src, str());
++}
++
++TEST_F(SpirvWriter_PolyfillNestedAggregateConstructTest, NoModify_ZeroValueNestedStruct) {
++    auto* inner = ty.Struct(mod.symbols.New("S"), {
++                                                      {mod.symbols.Register("a"), ty.u32()},
++                                                      {mod.symbols.Register("b"), ty.u32()},
++                                                  });
++    auto* outer = ty.Struct(mod.symbols.New("T"), {
++                                                      {mod.symbols.Register("x"), inner},
++                                                      {mod.symbols.Register("y"), inner},
++                                                  });
++    auto* func = b.Function("foo", outer);
++
++    b.Append(func->Block(), [&] {
++        auto* result = mod.CreateInstruction<core::ir::Construct>(b.InstructionResult(outer));
++        func->Block()->Append(result);
++        b.Return(func, result);
++    });
++
++    auto* src = R"(
++S = struct @align(4) {
++  a:u32 @offset(0)
++  b:u32 @offset(4)
++}
++
++T = struct @align(4) {
++  x:S @offset(0)
++  y:S @offset(8)
++}
++
++%foo = func():T {
++  $B1: {
++    %2:T = construct
++    ret %2
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    Run(PolyfillNestedAggregateConstruct);
++
++    EXPECT_EQ(src, str());
++}
++
++TEST_F(SpirvWriter_PolyfillNestedAggregateConstructTest, StructOfStruct) {
++    auto* inner = ty.Struct(mod.symbols.New("S"), {
++                                                      {mod.symbols.Register("a"), ty.u32()},
++                                                      {mod.symbols.Register("b"), ty.u32()},
++                                                  });
++    auto* outer = ty.Struct(mod.symbols.New("T"), {
++                                                      {mod.symbols.Register("x"), inner},
++                                                      {mod.symbols.Register("y"), inner},
++                                                  });
++    auto* v = b.FunctionParam("v", ty.u32());
++    auto* func = b.Function("foo", outer);
++    func->SetParams({v});
++
++    b.Append(func->Block(), [&] {
++        auto* t = b.Construct(inner, v, v);
++        auto* u = b.Construct(outer, t, t);
++        b.Return(func, u);
++    });
++
++    auto* src = R"(
++S = struct @align(4) {
++  a:u32 @offset(0)
++  b:u32 @offset(4)
++}
++
++T = struct @align(4) {
++  x:S @offset(0)
++  y:S @offset(8)
++}
++
++%foo = func(%v:u32):T {
++  $B1: {
++    %3:S = construct %v, %v
++    %4:T = construct %3, %3
++    ret %4
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++S = struct @align(4) {
++  a:u32 @offset(0)
++  b:u32 @offset(4)
++}
++
++T = struct @align(4) {
++  x:S @offset(0)
++  y:S @offset(8)
++}
++
++%foo = func(%v:u32):T {
++  $B1: {
++    %3:S = construct %v, %v
++    %4:ptr<function, T, read_write> = var
++    %5:ptr<function, S, read_write> = access %4, 0u
++    store %5, %3
++    %6:ptr<function, S, read_write> = access %4, 1u
++    store %6, %3
++    %7:T = load %4
++    ret %7
++  }
++}
++)";
++
++    Run(PolyfillNestedAggregateConstruct);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_PolyfillNestedAggregateConstructTest, StructOfMixedMembers) {
++    auto* inner = ty.Struct(mod.symbols.New("S"), {
++                                                      {mod.symbols.Register("a"), ty.u32()},
++                                                      {mod.symbols.Register("b"), ty.u32()},
++                                                  });
++    auto* arr_ty = ty.array<u32, 2>();
++    auto* outer = ty.Struct(mod.symbols.New("T"), {
++                                                      {mod.symbols.Register("k"), ty.u32()},
++                                                      {mod.symbols.Register("x"), inner},
++                                                      {mod.symbols.Register("y"), arr_ty},
++                                                  });
++    auto* k = b.FunctionParam("k", ty.u32());
++    auto* s = b.FunctionParam("s", inner);
++    auto* a = b.FunctionParam("a", arr_ty);
++    auto* func = b.Function("foo", outer);
++    func->SetParams({k, s, a});
++
++    b.Append(func->Block(), [&] {
++        auto* u = b.Construct(outer, k, s, a);
++        b.Return(func, u);
++    });
++
++    auto* expect = R"(
++S = struct @align(4) {
++  a:u32 @offset(0)
++  b:u32 @offset(4)
++}
++
++T = struct @align(4) {
++  k:u32 @offset(0)
++  x:S @offset(4)
++  y:array<u32, 2> @offset(12)
++}
++
++%foo = func(%k:u32, %s:S, %a:array<u32, 2>):T {
++  $B1: {
++    %5:ptr<function, T, read_write> = var
++    %6:ptr<function, u32, read_write> = access %5, 0u
++    store %6, %k
++    %7:ptr<function, S, read_write> = access %5, 1u
++    store %7, %s
++    %8:ptr<function, array<u32, 2>, read_write> = access %5, 2u
++    store %8, %a
++    %9:T = load %5
++    ret %9
++  }
++}
++)";
++
++    Run(PolyfillNestedAggregateConstruct);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_PolyfillNestedAggregateConstructTest, ArrayOfArray) {
++    auto* inner_ty = ty.array<u32, 2>();
++    auto* outer_ty = ty.array(inner_ty, 2u);
++    auto* v = b.FunctionParam("v", ty.u32());
++    auto* func = b.Function("foo", outer_ty);
++    func->SetParams({v});
++
++    b.Append(func->Block(), [&] {
++        auto* t = b.Construct(inner_ty, v, v);
++        auto* u = b.Construct(outer_ty, t, t);
++        b.Return(func, u);
++    });
++
++    auto* expect = R"(
++%foo = func(%v:u32):array<array<u32, 2>, 2> {
++  $B1: {
++    %3:array<u32, 2> = construct %v, %v
++    %4:ptr<function, array<array<u32, 2>, 2>, read_write> = var
++    %5:ptr<function, array<u32, 2>, read_write> = access %4, 0u
++    store %5, %3
++    %6:ptr<function, array<u32, 2>, read_write> = access %4, 1u
++    store %6, %3
++    %7:array<array<u32, 2>, 2> = load %4
++    ret %7
++  }
++}
++)";
++
++    Run(PolyfillNestedAggregateConstruct);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_PolyfillNestedAggregateConstructTest, ThreeLevelNesting) {
++    auto* s = ty.Struct(mod.symbols.New("S"), {
++                                                  {mod.symbols.Register("a"), ty.u32()},
++                                                  {mod.symbols.Register("b"), ty.u32()},
++                                              });
++    auto* t = ty.Struct(mod.symbols.New("T"), {
++                                                  {mod.symbols.Register("x"), s},
++                                                  {mod.symbols.Register("y"), s},
++                                              });
++    auto* u = ty.Struct(mod.symbols.New("U"), {
++                                                  {mod.symbols.Register("p"), t},
++                                                  {mod.symbols.Register("q"), t},
++                                              });
++    auto* v = b.FunctionParam("v", ty.u32());
++    auto* func = b.Function("foo", u);
++    func->SetParams({v});
++
++    b.Append(func->Block(), [&] {
++        auto* sv = b.Construct(s, v, v);
++        auto* tv = b.Construct(t, sv, sv);
++        auto* uv = b.Construct(u, tv, tv);
++        b.Return(func, uv);
++    });
++
++    auto* expect = R"(
++S = struct @align(4) {
++  a:u32 @offset(0)
++  b:u32 @offset(4)
++}
++
++T = struct @align(4) {
++  x:S @offset(0)
++  y:S @offset(8)
++}
++
++U = struct @align(4) {
++  p:T @offset(0)
++  q:T @offset(16)
++}
++
++%foo = func(%v:u32):U {
++  $B1: {
++    %3:S = construct %v, %v
++    %4:ptr<function, T, read_write> = var
++    %5:ptr<function, S, read_write> = access %4, 0u
++    store %5, %3
++    %6:ptr<function, S, read_write> = access %4, 1u
++    store %6, %3
++    %7:T = load %4
++    %8:ptr<function, U, read_write> = var
++    %9:ptr<function, T, read_write> = access %8, 0u
++    store %9, %7
++    %10:ptr<function, T, read_write> = access %8, 1u
++    store %10, %7
++    %11:U = load %8
++    ret %11
++  }
++}
++)";
++
++    Run(PolyfillNestedAggregateConstruct);
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_PolyfillNestedAggregateConstructTest, StructWithUnusedMember) {
++    auto* inner = ty.Struct(mod.symbols.New("S"), {
++                                                      {mod.symbols.Register("a"), ty.u32()},
++                                                      {mod.symbols.Register("b"), ty.u32()},
++                                                  });
++    auto* outer = ty.Struct(mod.symbols.New("T"), {
++                                                      {mod.symbols.Register("x"), inner},
++                                                      {mod.symbols.Register("y"), inner},
++                                                  });
++    auto* s = b.FunctionParam("s", inner);
++    auto* func = b.Function("foo", outer);
++    func->SetParams({s});
++
++    b.Append(func->Block(), [&] {
++        auto* u = b.Construct(outer, s, b.Unused());
++        b.Return(func, u);
++    });
++
++    auto* expect = R"(
++S = struct @align(4) {
++  a:u32 @offset(0)
++  b:u32 @offset(4)
++}
++
++T = struct @align(4) {
++  x:S @offset(0)
++  y:S @offset(8)
++}
++
++%foo = func(%s:S):T {
++  $B1: {
++    %3:ptr<function, T, read_write> = var
++    %4:ptr<function, S, read_write> = access %3, 0u
++    store %4, %s
++    %5:T = load %3
++    ret %5
++  }
++}
++)";
++
++    Run(PolyfillNestedAggregateConstruct);
++
++    EXPECT_EQ(expect, str());
++}
++
++}  // namespace
++}  // namespace tint::spirv::writer::raise
+diff --git a/src/tint/lang/spirv/writer/raise/raise.cc b/src/tint/lang/spirv/writer/raise/raise.cc
+index fa95ca7e4941c961707a92e2d09a0b5fcaf7447f..f5fbcc06b1d8f562447e89c385c7c3b8dda027b2 100644
+--- a/src/tint/lang/spirv/writer/raise/raise.cc
++++ b/src/tint/lang/spirv/writer/raise/raise.cc
+@@ -64,6 +64,7 @@
+ #include "src/tint/lang/spirv/writer/raise/keep_binding_array_as_pointer.h"
+ #include "src/tint/lang/spirv/writer/raise/merge_return.h"
+ #include "src/tint/lang/spirv/writer/raise/pass_matrix_by_pointer.h"
++#include "src/tint/lang/spirv/writer/raise/polyfill_nested_aggregate_construct.h"
+ #include "src/tint/lang/spirv/writer/raise/remove_unreachable_in_loop_continuing.h"
+ #include "src/tint/lang/spirv/writer/raise/resource_table_helper.h"
+ #include "src/tint/lang/spirv/writer/raise/shader_io.h"
+@@ -269,6 +270,13 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+                         options.workarounds.guard_sample_rate_fragment_shaders,
+                 }));
+ 
++    // PolyfillNestedAggregateConstruct must come before ForkExplicitLayoutTypes so any newly
++    // created function-scope variables are considered when deciding whether types need to be
++    // forked without explicit layout decorations.
++    if (options.workarounds.polyfill_nested_aggregate_construct) {
++        TINT_CHECK_RESULT(raise::PolyfillNestedAggregateConstruct(module));
++    }
++
+     // ForkExplicitLayoutTypes must come after DecomposeAccess, since it rewrites
+     // host-shareable array types to use the explicitly laid array type defined by the SPIR-V
+     // dialect.
+diff --git a/src/tint/lang/spirv/writer/writer_fuzz.cc b/src/tint/lang/spirv/writer/writer_fuzz.cc
+index 2dfebcd6e5f56af8869a30fcb5e41af49d5c6ce3..48d7ddb2cba26646029a9ab4b42dd0c4cacae8b6 100644
+--- a/src/tint/lang/spirv/writer/writer_fuzz.cc
++++ b/src/tint/lang/spirv/writer/writer_fuzz.cc
+@@ -89,6 +89,7 @@ struct FuzzedOptions {
+     bool collapse_subgroup_min_max;
+     bool guard_sample_rate_fragment_shaders;
+     bool polyfill_bool_vec_dynamic_load;
++    bool polyfill_nested_aggregate_construct;
+ 
+     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+     TINT_REFLECT(FuzzedOptions,
+@@ -127,7 +128,8 @@ struct FuzzedOptions {
+                  polyfill_distance_scalar_float,
+                  collapse_subgroup_min_max,
+                  guard_sample_rate_fragment_shaders,
+-                 polyfill_bool_vec_dynamic_load);
++                 polyfill_bool_vec_dynamic_load,
++                 polyfill_nested_aggregate_construct);
+     TINT_REFLECT_HASH_CODE(FuzzedOptions);
+ };
+ 
+@@ -353,6 +355,8 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+         fuzzed_options.guard_sample_rate_fragment_shaders;
+     options.workarounds.polyfill_bool_vec_dynamic_load =
+         fuzzed_options.polyfill_bool_vec_dynamic_load;
++    options.workarounds.polyfill_nested_aggregate_construct =
++        fuzzed_options.polyfill_nested_aggregate_construct;
+     options.multisampled_framebuffer_fetch = fuzzed_options.multisampled_framebuffer_fetch;
+ 
+     TINT_CHECK_RESULT_UNWRAP(output, Generate(module, options));
+diff --git a/test/tint/bug/chromium/590811404.wgsl b/test/tint/bug/chromium/590811404.wgsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..fc2000ffe27631fa0bbfa78c8428c2607abaceee
+--- /dev/null
++++ b/test/tint/bug/chromium/590811404.wgsl
+@@ -0,0 +1,29 @@
++// flags: --polyfill-nested-aggregate-construct
++
++struct S {
++    a : u32,
++    b : u32,
++    c : u32,
++}
++struct T {
++    x : S,
++    y : S,
++    z : S,
++}
++struct In {
++    @builtin(global_invocation_id) gid : vec3<u32>,
++}
++
++@compute @workgroup_size(1)
++fn main(inp : In) {
++    var s : S;
++    let v = s;
++    let k = i32(f32(v.a));
++    switch k {
++        case 2144158127: {
++            let t = S(v.a, v.a, v.a);
++            let u = T(t, t, t);
++        }
++        default: {}
++    }
++}
+diff --git a/test/tint/bug/chromium/590811404.wgsl.expected.dxc.hlsl b/test/tint/bug/chromium/590811404.wgsl.expected.dxc.hlsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..758b3d220f4f56d176e56d899078254d6f9bf783
+--- /dev/null
++++ b/test/tint/bug/chromium/590811404.wgsl.expected.dxc.hlsl
+@@ -0,0 +1,49 @@
++struct In {
++  uint3 gid;
++};
++
++struct S {
++  uint a;
++  uint b;
++  uint c;
++};
++
++struct T {
++  S x;
++  S y;
++  S z;
++};
++
++struct main_inputs {
++  uint3 In_gid : SV_DispatchThreadID;
++};
++
++
++int tint_f32_to_i32(float value) {
++  return int(clamp(value, -2147483648.0f, 2147483520.0f));
++}
++
++void main_inner(In inp) {
++  S s = (S)0;
++  S v = s;
++  int k = tint_f32_to_i32(float(v.a));
++  switch(k) {
++    case int(2144158127):
++    {
++      S t = {v.a, v.a, v.a};
++      T u = {t, t, t};
++      break;
++    }
++    default:
++    {
++      break;
++    }
++  }
++}
++
++[numthreads(1, 1, 1)]
++void main(main_inputs inputs) {
++  In v_1 = {inputs.In_gid};
++  main_inner(v_1);
++}
++
+diff --git a/test/tint/bug/chromium/590811404.wgsl.expected.fxc.hlsl b/test/tint/bug/chromium/590811404.wgsl.expected.fxc.hlsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..758b3d220f4f56d176e56d899078254d6f9bf783
+--- /dev/null
++++ b/test/tint/bug/chromium/590811404.wgsl.expected.fxc.hlsl
+@@ -0,0 +1,49 @@
++struct In {
++  uint3 gid;
++};
++
++struct S {
++  uint a;
++  uint b;
++  uint c;
++};
++
++struct T {
++  S x;
++  S y;
++  S z;
++};
++
++struct main_inputs {
++  uint3 In_gid : SV_DispatchThreadID;
++};
++
++
++int tint_f32_to_i32(float value) {
++  return int(clamp(value, -2147483648.0f, 2147483520.0f));
++}
++
++void main_inner(In inp) {
++  S s = (S)0;
++  S v = s;
++  int k = tint_f32_to_i32(float(v.a));
++  switch(k) {
++    case int(2144158127):
++    {
++      S t = {v.a, v.a, v.a};
++      T u = {t, t, t};
++      break;
++    }
++    default:
++    {
++      break;
++    }
++  }
++}
++
++[numthreads(1, 1, 1)]
++void main(main_inputs inputs) {
++  In v_1 = {inputs.In_gid};
++  main_inner(v_1);
++}
++
+diff --git a/test/tint/bug/chromium/590811404.wgsl.expected.glsl b/test/tint/bug/chromium/590811404.wgsl.expected.glsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d3cabf6551b55575689d7645195370a10fd95c7
+--- /dev/null
++++ b/test/tint/bug/chromium/590811404.wgsl.expected.glsl
+@@ -0,0 +1,43 @@
++#version 310 es
++
++
++struct In {
++  uvec3 gid;
++};
++
++struct S {
++  uint a;
++  uint b;
++  uint c;
++};
++
++struct T {
++  S x;
++  S y;
++  S z;
++};
++
++int tint_f32_to_i32(float value) {
++  return int(clamp(value, -2147483648.0f, 2147483520.0f));
++}
++void main_inner(In inp) {
++  S s = S(0u, 0u, 0u);
++  S v = s;
++  int k = tint_f32_to_i32(float(v.a));
++  switch(k) {
++    case 2144158127:
++    {
++      S t = S(v.a, v.a, v.a);
++      T u = T(t, t, t);
++      break;
++    }
++    default:
++    {
++      break;
++    }
++  }
++}
++layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
++void main() {
++  main_inner(In(gl_GlobalInvocationID));
++}
+diff --git a/test/tint/bug/chromium/590811404.wgsl.expected.msl b/test/tint/bug/chromium/590811404.wgsl.expected.msl
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f017920a1b1c2b2375f541500208e4a7415edab
+--- /dev/null
++++ b/test/tint/bug/chromium/590811404.wgsl.expected.msl
+@@ -0,0 +1,45 @@
++#include <metal_stdlib>
++using namespace metal;
++
++struct In {
++  uint3 gid;
++};
++
++struct S {
++  uint a;
++  uint b;
++  uint c;
++};
++
++struct T {
++  S x;
++  S y;
++  S z;
++};
++
++int tint_f32_to_i32(float value) {
++  return int(clamp(value, -2147483648.0f, 2147483520.0f));
++}
++
++void main_inner(In inp) {
++  S s = {};
++  S const v = s;
++  int const k = tint_f32_to_i32(float(v.a));
++  switch(k) {
++    case 2144158127:
++    {
++      S const t = S{.a=v.a, .b=v.a, .c=v.a};
++      T const u = T{.x=t, .y=t, .z=t};
++      break;
++    }
++    default:
++    {
++      break;
++    }
++  }
++}
++
++[[max_total_threads_per_threadgroup(1)]]
++kernel void v_1(uint3 In_gid [[thread_position_in_grid]]) {
++  (main_inner(In{.gid=In_gid}));
++}
+diff --git a/test/tint/bug/chromium/590811404.wgsl.expected.spvasm b/test/tint/bug/chromium/590811404.wgsl.expected.spvasm
+new file mode 100644
+index 0000000000000000000000000000000000000000..efd3965b58345bb724daca630bba041c7b778395
+--- /dev/null
++++ b/test/tint/bug/chromium/590811404.wgsl.expected.spvasm
+@@ -0,0 +1,99 @@
++; SPIR-V
++; Version: 1.3
++; Generator: Google Tint Compiler; 1
++; Bound: 54
++; Schema: 0
++               OpCapability Shader
++         %44 = OpExtInstImport "GLSL.std.450"
++               OpMemoryModel Logical GLSL450
++               OpEntryPoint GLCompute %main "main" %main_global_invocation_id_Input
++               OpExecutionMode %main LocalSize 1 1 1
++               OpName %main_global_invocation_id_Input "main_global_invocation_id_Input"
++               OpName %main_inner "main_inner"
++               OpMemberName %In 0 "gid"
++               OpName %In "In"
++               OpName %inp "inp"
++               OpMemberName %S 0 "a"
++               OpMemberName %S 1 "b"
++               OpMemberName %S 2 "c"
++               OpName %S "S"
++               OpName %s "s"
++               OpName %v "v"
++               OpName %k "k"
++               OpName %t "t"
++               OpMemberName %T 0 "x"
++               OpMemberName %T 1 "y"
++               OpMemberName %T 2 "z"
++               OpName %T "T"
++               OpName %u "u"
++               OpName %tint_f32_to_i32 "tint_f32_to_i32"
++               OpName %value "value"
++               OpName %main "main"
++               OpDecorate %main_global_invocation_id_Input BuiltIn GlobalInvocationId
++       %uint = OpTypeInt 32 0
++     %v3uint = OpTypeVector %uint 3
++%_ptr_Input_v3uint = OpTypePointer Input %v3uint
++%main_global_invocation_id_Input = OpVariable %_ptr_Input_v3uint Input
++       %void = OpTypeVoid
++         %In = OpTypeStruct %v3uint
++          %9 = OpTypeFunction %void %In
++          %S = OpTypeStruct %uint %uint %uint
++%_ptr_Function_S = OpTypePointer Function %S
++         %14 = OpConstantNull %S
++      %float = OpTypeFloat 32
++        %int = OpTypeInt 32 1
++          %T = OpTypeStruct %S %S %S
++%_ptr_Function_T = OpTypePointer Function %T
++         %32 = OpConstantNull %T
++     %uint_0 = OpConstant %uint 0
++     %uint_1 = OpConstant %uint 1
++     %uint_2 = OpConstant %uint 2
++         %41 = OpTypeFunction %int %float
++%float_n2_14748365e_09 = OpConstant %float -2.14748365e+09
++%float_2_14748352e_09 = OpConstant %float 2.14748352e+09
++         %49 = OpTypeFunction %void
++ %main_inner = OpFunction %void None %9
++        %inp = OpFunctionParameter %In
++         %10 = OpLabel
++          %s = OpVariable %_ptr_Function_S Function
++         %29 = OpVariable %_ptr_Function_T Function
++               OpStore %s %14
++          %v = OpLoad %S %s None
++         %16 = OpCompositeExtract %uint %v 0
++         %18 = OpConvertUToF %float %16
++          %k = OpFunctionCall %int %tint_f32_to_i32 %18
++               OpSelectionMerge %24 None
++               OpSwitch %k %22 2144158127 %23
++         %22 = OpLabel
++               OpBranch %24
++         %23 = OpLabel
++         %25 = OpCompositeExtract %uint %v 0
++         %26 = OpCompositeExtract %uint %v 0
++         %27 = OpCompositeExtract %uint %v 0
++          %t = OpCompositeConstruct %S %25 %26 %27
++               OpStore %29 %32
++         %33 = OpAccessChain %_ptr_Function_S %29 %uint_0
++               OpStore %33 %t None
++         %35 = OpAccessChain %_ptr_Function_S %29 %uint_1
++               OpStore %35 %t None
++         %37 = OpAccessChain %_ptr_Function_S %29 %uint_2
++               OpStore %37 %t None
++          %u = OpLoad %T %29 None
++               OpBranch %24
++         %24 = OpLabel
++               OpReturn
++               OpFunctionEnd
++%tint_f32_to_i32 = OpFunction %int None %41
++      %value = OpFunctionParameter %float
++         %42 = OpLabel
++         %43 = OpExtInst %float %44 NClamp %value %float_n2_14748365e_09 %float_2_14748352e_09
++         %47 = OpConvertFToS %int %43
++               OpReturnValue %47
++               OpFunctionEnd
++       %main = OpFunction %void None %49
++         %50 = OpLabel
++         %51 = OpLoad %v3uint %main_global_invocation_id_Input None
++         %52 = OpCompositeConstruct %In %51
++         %53 = OpFunctionCall %void %main_inner %52
++               OpReturn
++               OpFunctionEnd
+diff --git a/test/tint/bug/chromium/590811404.wgsl.expected.wgsl b/test/tint/bug/chromium/590811404.wgsl.expected.wgsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..3719cdba637247024483dc671e0ffab19958cf4f
+--- /dev/null
++++ b/test/tint/bug/chromium/590811404.wgsl.expected.wgsl
+@@ -0,0 +1,31 @@
++struct S {
++  a : u32,
++  b : u32,
++  c : u32,
++}
++
++struct T {
++  x : S,
++  y : S,
++  z : S,
++}
++
++struct In {
++  @builtin(global_invocation_id)
++  gid : vec3<u32>,
++}
++
++@compute @workgroup_size(1)
++fn main(inp : In) {
++  var s : S;
++  let v = s;
++  let k = i32(f32(v.a));
++  switch(k) {
++    case 2144158127: {
++      let t = S(v.a, v.a, v.a);
++      let u = T(t, t, t);
++    }
++    default: {
++    }
++  }
++}

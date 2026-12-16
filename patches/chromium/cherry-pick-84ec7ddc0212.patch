@@ -1,0 +1,285 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Mon, 14 Dec 2026 21:51:21 -0800
+Subject: [M150-LTS][mime-handler] Restrict container policy override to
+ handler commits
+
+ChromeContentBrowserClient::GetContainerPolicyOverrideForCommit()
+previously matched only by frame tree node, applying the Permissions
+Policy override to any commit in a MIME handler extension frame.
+
+Only apply the override on the initial navigation to the registered
+handler extension's URL and origin, and require
+`extensions::kExtensionScheme` in
+MimeHandlerStreamManager::IsExtensionFrameTreeNodeIdForUrl(). Also scope
+each policy declaration to `self_if_matches` instead of
+`matches_all_origins`.
+
+Merge Conflicts Fixes: Production fix in
+chrome_content_browser_client.cc merged cleanly; added the
+self-contained 12-line
+MimeHandlerStreamManager::IsExtensionFrameTreeNodeIdForUrl() helper
+declaration/definition (using M150's existing
+IsExtensionFrameTreeNodeId() and GetClaimedStreamInfo()), resolved
+header conflict in chrome_content_browser_client_unittest.cc, and
+adapted the unit test in mime_handler_stream_manager_unittest.cc to M150
+helpers. All 4 modified translation units compiled cleanly.
+
+(cherry picked from commit 055faeb99226a4d6ad1bb124c003ef717d593a5a)
+
+Bug: 589112215
+Change-Id: I9a06099d7b2f38f5cf225fed06f84c079389d45b
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8883938
+Reviewed-by: Camille Lamy <clamy@chromium.org>
+Commit-Queue: Andy Phan <andyphan@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1760440}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8926445
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Reviewed-by: Giovanni Pezzino <giovax@google.com>
+Reviewed-by: Andy Phan <andyphan@chromium.org>
+Cr-Commit-Position: refs/branch-heads/7871@{#4839}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 0fa5d9bae910ab3cc2e1f719ee598cd048eb5193..9e422ceb7d66693e8e24362f7a8a7097b11b062c 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -8887,17 +8887,35 @@ ChromeContentBrowserClient::GetContainerPolicyOverrideForCommit(
+   if (!commit_origin) {
+     return std::nullopt;
+   }
++  // `GetOutermostMimeHandlerExtensionFrame()` only identifies the extension
++  // frame slot, not the document committing into it. Only apply the override to
++  // the initial commit of the registered handler extension's URL and origin;
++  // otherwise a non-handler or subsequent document in this frame could use
++  // permissions granted to the embedder.
++  content::RenderFrameHost* parent_host = rfh->GetParent();
++  content::FrameTreeNodeId frame_tree_node_id = rfh->GetFrameTreeNodeId();
++  auto* manager =
++      extensions::mime_handler::MimeHandlerStreamManager::FromRenderFrameHost(
++          rfh);
++  CHECK(manager);
++  if (manager->DidExtensionFrameFinishNavigation(parent_host) ||
++      !manager->IsExtensionFrameTreeNodeIdForUrl(
++          parent_host, frame_tree_node_id, navigation_handle.GetURL()) ||
++      !manager->IsExtensionFrameTreeNodeIdForUrl(
++          parent_host, frame_tree_node_id, commit_origin->GetURL())) {
++    return std::nullopt;
++  }
+   // The MIME handler extension RFH is a cross-origin iframe of the
+   // embedder, so `EnableForSelf` features (the schema default for most
+   // of the catalog) would be blocked without an explicit `allow`
+-  // attribute. Grant every feature so the extension document has the
+-  // same starting set as a top-level extension context, and can
+-  // delegate to its own cross-origin children via `allow="..."`.
++  // attribute. Scope every feature to `*commit_origin` so the extension
++  // document has the same starting set as a top-level extension context
++  // and can delegate to its own cross-origin children via `allow="..."`.
+   network::ParsedPermissionsPolicy policy;
+   for (const auto& [feature, _] :
+        network::GetPermissionsPolicyFeatureList(*commit_origin)) {
+     network::ParsedPermissionsPolicyDeclaration decl(feature);
+-    decl.matches_all_origins = true;
++    decl.self_if_matches = *commit_origin;
+     policy.push_back(std::move(decl));
+   }
+   return policy;
+diff --git a/chrome/browser/chrome_content_browser_client_unittest.cc b/chrome/browser/chrome_content_browser_client_unittest.cc
+index 9bbbd42c1bf31a93a53450829f3dd8e7b7d599c7..453d0813958cc932d31c7ab2816f13235f578c64 100644
+--- a/chrome/browser/chrome_content_browser_client_unittest.cc
++++ b/chrome/browser/chrome_content_browser_client_unittest.cc
+@@ -89,6 +89,7 @@
+ #include "content/public/common/content_switches.h"
+ #include "content/public/test/browser_task_environment.h"
+ #include "content/public/test/browser_test_utils.h"
++#include "content/public/test/mock_navigation_handle.h"
+ #include "content/public/test/mock_render_process_host.h"
+ #include "content/public/test/navigation_simulator.h"
+ #include "content/public/test/test_web_ui.h"
+@@ -111,6 +112,7 @@
+ #include "third_party/blink/public/common/web_preferences/web_preferences.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
++#include "url/url_constants.h"
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
+@@ -179,6 +181,9 @@
+ #include "extensions/browser/mime_handler/mime_handler_stream_manager.h"
+ #include "extensions/browser/mime_handler/mime_handler_test_helpers.h"
+ #include "extensions/browser/mime_handler/stream_container.h"
++#include "extensions/browser/mime_handler/stream_info.h"
++#include "extensions/common/extension.h"
++#include "services/network/public/cpp/permissions_policy/permissions_policy_declaration.h"
+ #include "third_party/blink/public/common/features.h"
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+ 
+@@ -193,7 +198,6 @@
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ 
+ #if BUILDFLAG(ENABLE_PDF)
+-#include "content/public/test/mock_navigation_handle.h"
+ #include "content/public/test/test_renderer_host.h"
+ #include "pdf/pdf_features.h"
+ #endif  // BUILDFLAG(ENABLE_PDF)
+@@ -2411,6 +2415,73 @@ TEST_F(ChromeContentBrowserClientMimeHandlerFilePickerTest,
+       url::Origin::Create(GURL(
+           "chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/viewer.html"))));
+ }
++
++class ChromeContentBrowserClientMimeHandlerContainerPolicyTest
++    : public ChromeContentBrowserClientMimeHandlerFilePickerTest {
++ protected:
++  static std::optional<network::ParsedPermissionsPolicy>
++  GetContainerPolicyOverride(ChromeContentBrowserClient& client,
++                             content::RenderFrameHost* rfh,
++                             const GURL& url,
++                             const url::Origin& origin) {
++    ::testing::NiceMock<content::MockNavigationHandle> handle(url, rfh);
++    ON_CALL(handle, GetOriginToCommit())
++        .WillByDefault(::testing::Return(origin));
++    return client.GetContainerPolicyOverrideForCommit(handle);
++  }
++};
++
++TEST_F(ChromeContentBrowserClientMimeHandlerContainerPolicyTest,
++       RequiresRegisteredExtensionOrigin) {
++  NavigateAndCommit(GURL(kOriginalUrl));
++  const GURL handler_url =
++      extensions::Extension::GetBaseURLFromExtensionId("extension_id1")
++          .Resolve("viewer.html");
++  const url::Origin handler_origin = url::Origin::Create(handler_url);
++  content::RenderFrameHost* extension_host =
++      CreateMimeHandlerExtensionHost(main_rfh(), handler_url);
++
++  ChromeContentBrowserClient client;
++
++  // Cross-origin `about:blank`, handler-origin `about:blank`, mismatched
++  // non-opaque origins, and opaque origins do not receive the override.
++  const url::Origin other_origin =
++      url::Origin::Create(GURL("https://other.test/"));
++  EXPECT_EQ(std::nullopt, GetContainerPolicyOverride(client, extension_host,
++                                                     GURL(url::kAboutBlankURL),
++                                                     other_origin));
++  EXPECT_EQ(std::nullopt, GetContainerPolicyOverride(client, extension_host,
++                                                     GURL(url::kAboutBlankURL),
++                                                     handler_origin));
++  EXPECT_EQ(std::nullopt,
++            GetContainerPolicyOverride(client, extension_host, handler_url,
++                                       other_origin));
++  EXPECT_EQ(std::nullopt,
++            GetContainerPolicyOverride(client, extension_host, handler_url,
++                                       handler_origin.DeriveNewOpaqueOrigin()));
++
++  // The registered handler origin receives a self-scoped override rather than a
++  // wildcard policy.
++  std::optional<network::ParsedPermissionsPolicy> policy =
++      GetContainerPolicyOverride(client, extension_host, handler_url,
++                                 handler_origin);
++  ASSERT_TRUE(policy.has_value());
++  EXPECT_FALSE(policy->empty());
++  for (const network::ParsedPermissionsPolicyDeclaration& decl : *policy) {
++    ASSERT_FALSE(decl.matches_all_origins);
++    ASSERT_EQ(handler_origin, decl.self_if_matches);
++  }
++
++  // Subsequent commits after the extension frame finishes navigating do not
++  // receive the override.
++  extensions::mime_handler::MimeHandlerStreamManager::FromWebContents(
++      web_contents())
++      ->GetClaimedStreamInfoForTesting(main_rfh())
++      ->SetDidExtensionFinishNavigation();
++  EXPECT_EQ(std::nullopt,
++            GetContainerPolicyOverride(client, extension_host, handler_url,
++                                       handler_origin));
++}
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS) && !BUILDFLAG(IS_ANDROID)
+ 
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+diff --git a/extensions/browser/mime_handler/mime_handler_stream_manager.cc b/extensions/browser/mime_handler/mime_handler_stream_manager.cc
+index e0e7d4aa3e61f9ebebe26cfa2008e7abbf78f572..6394e02e9841455277f8edf8faee85a94a26a42a 100644
+--- a/extensions/browser/mime_handler/mime_handler_stream_manager.cc
++++ b/extensions/browser/mime_handler/mime_handler_stream_manager.cc
+@@ -273,6 +273,19 @@ bool MimeHandlerStreamManager::IsExtensionFrameTreeNodeId(
+              stream_info->stream()->original_url());
+ }
+ 
++bool MimeHandlerStreamManager::IsExtensionFrameTreeNodeIdForUrl(
++    const content::RenderFrameHost* embedder_host,
++    content::FrameTreeNodeId frame_tree_node_id,
++    const GURL& url) const {
++  if (!url.SchemeIs(kExtensionScheme) ||
++      !IsExtensionFrameTreeNodeId(embedder_host, frame_tree_node_id)) {
++    return false;
++  }
++  const extensions::StreamInfo* stream_info =
++      GetClaimedStreamInfo(embedder_host);
++  CHECK(stream_info);
++  return url.host() == stream_info->stream()->extension_id();
++}
+ bool MimeHandlerStreamManager::DidExtensionFrameFinishNavigation(
+     const content::RenderFrameHost* embedder_host) const {
+   const auto* stream_info = GetClaimedStreamInfo(embedder_host);
+diff --git a/extensions/browser/mime_handler/mime_handler_stream_manager.h b/extensions/browser/mime_handler/mime_handler_stream_manager.h
+index 570503ceda6de914f2d907bc8d113512644dd3da..44e4fbdc48726ca01b22df3d623b90edde785e61 100644
+--- a/extensions/browser/mime_handler/mime_handler_stream_manager.h
++++ b/extensions/browser/mime_handler/mime_handler_stream_manager.h
+@@ -147,6 +147,14 @@ class MimeHandlerStreamManager
+       const content::RenderFrameHost* embedder_host,
+       content::FrameTreeNodeId frame_tree_node_id) const;
+ 
++  // Returns true if `frame_tree_node_id` is the extension frame under
++  // `embedder_host` (see `IsExtensionFrameTreeNodeId()`) whose registered
++  // handler extension owns `url`.
++  bool IsExtensionFrameTreeNodeIdForUrl(
++      const content::RenderFrameHost* embedder_host,
++      content::FrameTreeNodeId frame_tree_node_id,
++      const GURL& url) const;
++
+   // Returns true if `embedder_host` has an extension frame and it has already
+   // finished its navigation, false otherwise.
+   bool DidExtensionFrameFinishNavigation(
+diff --git a/extensions/browser/mime_handler/mime_handler_stream_manager_unittest.cc b/extensions/browser/mime_handler/mime_handler_stream_manager_unittest.cc
+index 29c4f915ca5eee842af84d72969bd7ff81426bd0..f65b23f1318ea5425f83287df0415204619de0f4 100644
+--- a/extensions/browser/mime_handler/mime_handler_stream_manager_unittest.cc
++++ b/extensions/browser/mime_handler/mime_handler_stream_manager_unittest.cc
+@@ -256,6 +256,39 @@ TEST_F(MimeHandlerStreamManagerTest, IsExtensionHost) {
+   EXPECT_FALSE(manager->IsExtensionHost(other_host));
+ }
+ 
++TEST_F(MimeHandlerStreamManagerTest, IsExtensionFrameTreeNodeIdForUrl) {
++  auto* embedder_host = CreateChildRenderFrameHost(main_rfh(), "embedder host");
++  embedder_host = NavigateAndCommit(embedder_host, GURL(kOriginalUrl1));
++  auto* extension_host =
++      CreateChildRenderFrameHost(embedder_host, "extension host");
++
++  MimeHandlerStreamManager* manager = mime_handler_stream_manager();
++  manager->AddStreamContainer(
++      embedder_host->GetFrameTreeNodeId(), "internal_id",
++      extensions::mime_handler::GenerateSampleStreamContainer(1),
++      std::make_unique<NiceMock<MockMimeHandlerStreamDelegate>>());
++  manager->ClaimStreamInfoForTesting(embedder_host);
++  manager->SetExtensionFrameTreeNodeIdForTesting(
++      embedder_host, extension_host->GetFrameTreeNodeId());
++
++  base::WeakPtr<StreamContainer> stream =
++      manager->GetStreamContainer(embedder_host);
++  ASSERT_TRUE(stream);
++  const ExtensionId& handler_id = stream->extension_id();
++
++  EXPECT_TRUE(manager->IsExtensionFrameTreeNodeIdForUrl(
++      embedder_host, extension_host->GetFrameTreeNodeId(),
++      GURL("chrome-extension://" + handler_id + "/viewer.html")));
++  EXPECT_FALSE(manager->IsExtensionFrameTreeNodeIdForUrl(
++      embedder_host, extension_host->GetFrameTreeNodeId(),
++      GURL("chrome-extension://" + handler_id + "other/viewer.html")));
++  EXPECT_FALSE(manager->IsExtensionFrameTreeNodeIdForUrl(
++      embedder_host, extension_host->GetFrameTreeNodeId(),
++      GURL("https://example.test/index.html")));
++  EXPECT_FALSE(manager->IsExtensionFrameTreeNodeIdForUrl(
++      embedder_host, extension_host->GetFrameTreeNodeId(),
++      GURL("https://" + handler_id + "/index.html")));
++}
+ // `MimeHandlerStreamManager::IsContentHost()` should correctly identify the
+ // content hosts.
+ TEST_F(MimeHandlerStreamManagerTest, IsContentHost) {

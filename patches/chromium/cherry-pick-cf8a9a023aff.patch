@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dominic Austria <dominicaustria@google.com>
+Date: Mon, 7 Dec 2026 14:31:53 -0800
+Subject: [M156] Ask WebContentsViewDelegate for top level window when detached
+
+Original change's description:
+> Ask WebContentsViewDelegate for top level window when detached
+>
+> In WebContentsViewAura it is possible for the window of the tab to be
+> detached from the top level window when invoking
+> WebContentsViewAura::GetTopLevelNativeWindow. The change in this CL is
+> so that in this situation, we instead ask for the top level window from
+> WebContentsViewDelegate. This returns the proper browser window because
+> this object is ChromeWebContentsViewDelegateViewscode, which gets the
+> browser from the web contents and returns the window associated with the
+> browser.
+>
+> We also add lifetime guards by CHECKing a weak ptr ref to the
+> TabDragController after some method calls that could potentially destroy
+> the TabDragController.
+>
+> Bug: b:590269806
+> Change-Id: Ibd615b931e0f39499cee3eb3cefc56da789716b4
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8891685
+> Commit-Queue: Dominic Austria <dominicaustria@google.com>
+> Reviewed-by: Avi Drissman <avi@chromium.org>
+> Reviewed-by: David Pennington <dpenning@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1761955}
+
+(cherry picked from commit 29e1040b459d305b620793251df629a15b17cfb7)
+
+Bug: 593322154,b:590269806
+Change-Id: Ibd615b931e0f39499cee3eb3cefc56da789716b4
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8922065
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2631}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu_browsertest.cc b/chrome/browser/renderer_context_menu/render_view_context_menu_browsertest.cc
+index 4a18d731d26a69245627b09ad3a7ad48d7c60654..5067843ed6dfd7a7047d16320f981b1280a1efb0 100644
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu_browsertest.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu_browsertest.cc
+@@ -3710,6 +3710,42 @@ IN_PROC_BROWSER_TEST_F(ContextMenuBrowserTest, BackAfterBackEntryRemoved) {
+   menu_observer.WaitForMenuOpenAndClose();
+ }
+ 
++#if defined(USE_AURA)
++// Proves that, after opening a RenderViewContextMenu on a page,
++// the page can switch the active tab while the menu remains open.
++// This detaches the originating tab's Aura window from the browser window
++// before a menu command runs. We also verify in this case, that
++// WebContentsViewAura::GetTopLevelNativeWindow() still resolves to the
++// browser window.
++IN_PROC_BROWSER_TEST_F(ContextMenuBrowserTest,
++                       GetTopLevelNativeWindowWhenTabDetachedBehindMenu) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  WebContents* tab1_contents =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/title1.html")));
++  gfx::NativeWindow browser_window = browser()->GetWindow()->GetNativeWindow();
++  ASSERT_TRUE(browser_window->Contains(tab1_contents->GetNativeView()));
++
++  base::OnceClosure switch_tabs = base::BindLambdaForTesting([&]() {
++    EXPECT_TRUE(content::ExecJs(tab1_contents, "window.open('about:blank');"));
++    ASSERT_EQ(browser()->GetTabStripModel()->count(), 2);
++    // After opening a new page, the web contents is no longer
++    // parented to the browser window.
++    EXPECT_FALSE(browser_window->Contains(tab1_contents->GetNativeView()));
++    EXPECT_EQ(tab1_contents->GetNativeView()->GetToplevelWindow(),
++              tab1_contents->GetNativeView());
++    EXPECT_EQ(tab1_contents->GetTopLevelNativeWindow(), browser_window);
++  });
++
++  ContextMenuWaiter menu_observer(IDC_RELOAD, std::move(switch_tabs));
++  content::SimulateMouseClickAt(tab1_contents, 0,
++                                blink::WebMouseEvent::Button::kRight,
++                                gfx::Point(15, 15));
++  menu_observer.WaitForMenuOpenAndClose();
++}
++#endif  // defined(USE_AURA)
++
+ class SubframeContextMenuBrowserTest : public ContextMenuBrowserTest {
+  public:
+   void RunSubframeInitiatorTestForCommand(int command_id) {
+diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
+index c62650dcade18ae2d975e6204f89b8c3601822fb..0702e5306b054eec3bd5f317dda586fc58518a81 100644
+--- a/content/browser/web_contents/web_contents_view_aura.cc
++++ b/content/browser/web_contents/web_contents_view_aura.cc
+@@ -899,11 +899,16 @@ gfx::NativeView WebContentsViewAura::GetContentNativeView() const {
+ 
+ gfx::NativeWindow WebContentsViewAura::GetTopLevelNativeWindow() const {
+   gfx::NativeWindow window = window_->GetToplevelWindow();
+-  if (window)
++  if (window && window != window_.get()) {
+     return window;
+-  if (delegate_)
+-    return delegate_->GetNativeWindow();
+-  return nullptr;
++  }
++
++  if (delegate_) {
++    if (gfx::NativeWindow delegate_window = delegate_->GetNativeWindow()) {
++      return delegate_window;
++    }
++  }
++  return window;
+ }
+ 
+ gfx::Rect WebContentsViewAura::GetContainerBounds() const {

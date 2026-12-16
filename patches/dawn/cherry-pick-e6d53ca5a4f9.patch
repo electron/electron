@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sarath Singapati <sarath.singapati@huawei.com>
+Date: Thu, 18 Jun 2026 01:52:17 -0700
+Subject: vulkan: Split multi-layer buffer copies on Maleoon
+
+Huawei Maleoon drivers mis-stride multi-layer buffer<->image copies: in
+a single VkBufferImageCopy region with layerCount > 1 and a padded
+bufferImageHeight, only the first array layer / depth slice lands at the
+correct buffer offset; every later layer is read/written at the wrong
+offset and comes back corrupted.
+
+Add a VulkanSplitBufferTextureCopyForArrayLayers toggle that emits one
+copy region per layer, each with layerCount = 1 and an explicit
+per-layer buffer offset, so the driver never strides between layers
+itself. The toggle is enabled by default only on Maleoon and applies to
+both CopyBufferToTexture and CopyTextureToBuffer.
+
+Fixes the WebGPU CTS image_copy clusters on Mate60 / Maleoon 910:
+api,operation,command_buffer,image_copy:mip_levels:*
+api,operation,command_buffer,image_copy:rowsPerImage_and_bytesPerRow:*
+api,operation,command_buffer,image_copy:rowsPerImage_and_bytesPerRow_depth_stencil:*
+
+Bug: 520126486, 520126487
+Change-Id: Ic913e3ca25c84169f9ff19d974e86ecf0b61f650
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/317116
+Reviewed-by: Brandon Jones <bajones@chromium.org>
+Reviewed-by: Kai Ninomiya <kainino@chromium.org>
+Commit-Queue: Kai Ninomiya <kainino@chromium.org>
+
+Electron adaptation notes (43-x-y):
+- Picked as a small self-contained prerequisite for the Win Intel multi-layer copy fix (CL 365395), which enables Toggle::VulkanSplitBufferTextureCopyForArrayLayers; the toggle and the per-layer copy splitting in CommandBufferVk.cpp did not exist on this branch.
+- src/dawn/native/Toggles.h, src/dawn/native/Toggles.cpp: ordering-only conflict with this branch's UseBlitFor*TextureToBufferCopy toggles; VulkanSplitBufferTextureCopyForArrayLayers was inserted after UseBlitForSintTextureToBufferCopy (before GLUseArrayLengthFromUniform, as upstream) in both the enum and the info list.
+- src/dawn/native/vulkan/CommandBufferVk.cpp and src/dawn/native/vulkan/PhysicalDeviceVk.cpp hunks applied cleanly; gpu_info::IsHuaweiMaleoon is generated from this branch's gpu_info.json (Huawei/Maleoon entry present).
+
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index 2ea1a06e8d31ebab3b1f972f11870c9c54bc96ff..ce750b589808b3f7d6f6b537d2e9e850d0c31bf6 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -516,6 +516,14 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "Use a blit instead of a copy command to copy sint textures to a buffer. "
+       "Workaround for OpenGLES.",
+       "https://issues.chromium.org/issues/556959073", ToggleStage::Device}},
++    {Toggle::VulkanSplitBufferTextureCopyForArrayLayers,
++     {"vulkan_split_buffer_texture_copy_for_array_layers",
++      "Split a multi-layer buffer-to-texture / texture-to-buffer copy into one vkCmdCopy*Image "
++      "region per array layer / depth slice, each with an explicit per-layer buffer offset, "
++      "instead of a single region with layerCount > 1. Workaround for Huawei Maleoon GPUs, whose "
++      "drivers mis-stride the buffer between layers when bufferImageHeight is padded, corrupting "
++      "every layer after the first.",
++      "https://issues.chromium.org/issues/520126486", ToggleStage::Device}},
+     {Toggle::GLUseArrayLengthFromUniform,
+      {"gl_use_array_length_from_uniform",
+       "Use arrayLengthFromUniform transform to replace arrayLength() function calls of dynamic "
+diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
+index 7202e5527a8514235ae562f4965d547255ec825c..af1385806bd951b46e5da08ee5ee175ba6eea8e9 100644
+--- a/src/dawn/native/Toggles.h
++++ b/src/dawn/native/Toggles.h
+@@ -130,6 +130,7 @@ enum class Toggle {
+     UseBlitForNonRGBAFloatTextureToBufferCopy,
+     UseBlitForUintTextureToBufferCopy,
+     UseBlitForSintTextureToBufferCopy,
++    VulkanSplitBufferTextureCopyForArrayLayers,
+     GLUseArrayLengthFromUniform,
+     D3D11DisableCPUUploadBuffers,
+     UseT2B2TForSRGBTextureCopy,
+diff --git a/src/dawn/native/vulkan/CommandBufferVk.cpp b/src/dawn/native/vulkan/CommandBufferVk.cpp
+index abb87ac0416ab8ec18d1b95360e2272e3d9e9e06..18e5c9b0654fba4966904a3042e50a6bb0909e6f 100644
+--- a/src/dawn/native/vulkan/CommandBufferVk.cpp
++++ b/src/dawn/native/vulkan/CommandBufferVk.cpp
+@@ -85,6 +85,33 @@ VkIndexType VulkanIndexType(wgpu::IndexFormat format) {
+     DAWN_UNREACHABLE();
+ }
+ 
++std::vector<VkBufferImageCopy> ComputePerArrayLayerBufferImageCopyRegions(
++    const BufferCopy& bufferCopy,
++    const TextureCopy& textureCopy,
++    const TexelExtent3D& copySize,
++    const TypedTexelBlockInfo& blockInfo) {
++    const uint64_t bytesPerImage =
++        blockInfo.ToBytes(bufferCopy.blocksPerRow) * static_cast<uint64_t>(bufferCopy.rowsPerImage);
++    const uint32_t layerCount =
++        static_cast<uint32_t>(static_cast<uint64_t>(copySize.depthOrArrayLayers));
++
++    TexelExtent3D singleLayerSize = copySize;
++    singleLayerSize.depthOrArrayLayers = TexelCount{1u};
++
++    std::vector<VkBufferImageCopy> regions;
++    regions.reserve(layerCount);
++    for (uint32_t layer = 0; layer < layerCount; ++layer) {
++        TextureCopy layerTextureCopy = textureCopy;
++        layerTextureCopy.origin.z = textureCopy.origin.z + TexelCount{layer};
++
++        VkBufferImageCopy region = ComputeBufferImageCopyRegion(bufferCopy, layerTextureCopy,
++                                                                blockInfo.ToBlock(singleLayerSize));
++        region.bufferOffset = bufferCopy.offset + uint64_t{layer} * bytesPerImage;
++        regions.push_back(region);
++    }
++    return regions;
++}
++
+ bool HasSameTextureCopyExtent(const TextureCopy& srcCopy,
+                               const TextureCopy& dstCopy,
+                               const TexelExtent3D& copySize) {
+@@ -1167,15 +1194,21 @@ MaybeError CommandBuffer::RecordCommands(CommandRecordingContext* recordingConte
+                 ToBackend(src.buffer)->EnsureDataInitialized(recordingContext);
+ 
+                 const TypedTexelBlockInfo& blockInfo = GetBlockInfo(dst);
+-                VkBufferImageCopy region =
+-                    ComputeBufferImageCopyRegion(src, dst, blockInfo.ToBlock(copy->copySize));
+-                VkImageSubresourceLayers subresource = region.imageSubresource;
++                std::vector<VkBufferImageCopy> regions;
++                if (device->IsToggleEnabled(Toggle::VulkanSplitBufferTextureCopyForArrayLayers) &&
++                    copy->copySize.depthOrArrayLayers > TexelCount{1u}) {
++                    regions = ComputePerArrayLayerBufferImageCopyRegions(src, dst, copy->copySize,
++                                                                         blockInfo);
++                } else {
++                    regions.push_back(
++                        ComputeBufferImageCopyRegion(src, dst, blockInfo.ToBlock(copy->copySize)));
++                }
+ 
+                 SubresourceRange range =
+                     GetSubresourcesAffectedByCopy(copy->destination, copy->copySize);
+ 
+-                if (IsCompleteSubresourceCopiedTo(dst.texture.Get(), copy->copySize,
+-                                                  subresource.mipLevel, dst.aspect)) {
++                if (IsCompleteSubresourceCopiedTo(dst.texture.Get(), copy->copySize, dst.mipLevel,
++                                                  dst.aspect)) {
+                     // Since texture has been overwritten, it has been "initialized"
+                     dst.texture->SetIsSubresourceContentInitialized(true, range);
+                 } else {
+@@ -1194,8 +1227,9 @@ MaybeError CommandBuffer::RecordCommands(CommandRecordingContext* recordingConte
+ 
+                 // Dawn guarantees dstImage be in the TRANSFER_DST_OPTIMAL layout after the
+                 // copy command.
+-                device->fn.CmdCopyBufferToImage(commands, srcBuffer, dstImage,
+-                                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
++                device->fn.CmdCopyBufferToImage(
++                    commands, srcBuffer, dstImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                    static_cast<uint32_t>(regions.size()), regions.data());
+                 break;
+             }
+ 
+@@ -1211,8 +1245,15 @@ MaybeError CommandBuffer::RecordCommands(CommandRecordingContext* recordingConte
+                 ToBackend(dst.buffer)->EnsureDataInitializedAsDestination(recordingContext, copy);
+ 
+                 const TypedTexelBlockInfo& blockInfo = GetBlockInfo(src);
+-                VkBufferImageCopy region =
+-                    ComputeBufferImageCopyRegion(dst, src, blockInfo.ToBlock(copy->copySize));
++                std::vector<VkBufferImageCopy> regions;
++                if (device->IsToggleEnabled(Toggle::VulkanSplitBufferTextureCopyForArrayLayers) &&
++                    copy->copySize.depthOrArrayLayers > TexelCount{1u}) {
++                    regions = ComputePerArrayLayerBufferImageCopyRegions(dst, src, copy->copySize,
++                                                                         blockInfo);
++                } else {
++                    regions.push_back(
++                        ComputeBufferImageCopyRegion(dst, src, blockInfo.ToBlock(copy->copySize)));
++                }
+ 
+                 SubresourceRange range =
+                     GetSubresourcesAffectedByCopy(copy->source, copy->copySize);
+@@ -1230,7 +1271,8 @@ MaybeError CommandBuffer::RecordCommands(CommandRecordingContext* recordingConte
+                 VkBuffer dstBuffer = ToBackend(dst.buffer)->GetHandle();
+                 // The Dawn CopySrc usage is always mapped to GENERAL
+                 device->fn.CmdCopyImageToBuffer(commands, srcImage, VK_IMAGE_LAYOUT_GENERAL,
+-                                                dstBuffer, 1, &region);
++                                                dstBuffer, static_cast<uint32_t>(regions.size()),
++                                                regions.data());
+                 break;
+             }
+ 
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index c884a758139c7bb9d8d88423771f48254e6578ad..41697954fa4570cb6258b14cc916abddb17782c7 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1115,6 +1115,14 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         deviceToggles->Default(Toggle::IgnoreImportedAHardwareBufferVulkanImageSize, true);
+     }
+ 
++    if (gpu_info::IsHuaweiMaleoon(GetVendorId(), GetDeviceId())) {
++        // crbug.com/520126486: Huawei Maleoon drivers mis-stride multi-layer
++        // buffer<->image copies: only the first array layer / depth slice lands at
++        // the correct buffer offset when a copy region has layerCount > 1.
++        // Split such copies into one region per layer.
++        deviceToggles->Default(Toggle::VulkanSplitBufferTextureCopyForArrayLayers, true);
++    }
++
+     // Collapse redundant subgroup min and max operations to workaround a driver crash on some AMD
+     // GPUs.  Should only affect AMD Windows Driver versions < 31.0.22000.0, but because this is a
+     // harmless "optimizing" workaround go ahead enable for all versions. See:

@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marco Paniconi <marpan@google.com>
+Date: Sun, 29 Nov 2026 08:43:10 +0000
+Subject: vp9: Fix dynamic SVC when LAST is the inter-layer ref
+
+When svc_force_zero_mode is set and force_mv_inter_layer is 0
+(e.g., downsample_filter_phase == 0 after disabling/re-enabling
+the top spatial layer), vp9_pick_inter_mode() only checked
+frame_mv[this_mode][ref_frame].as_int != 0. If use_base_mv seeded
+frame_mv[NEWMV][LAST_FRAME] with (0, 0), NEWMV bypassed that check
+and ran search_new_mv() on the smaller unscaled LAST_FRAME buffer.
+
+Note that commit 3f3482688 avoids the phase == 0 trigger for 1/2
+scaling by resetting downsample_filter_phase back to 8, while this
+fixes the underlying use_base_mv and svc_force_zero_mode gap:
+- Disable use_base_mv in find_predictors() when vp9_is_scaled(sf).
+- Skip NEWMV at the svc_force_zero_mode gate.
+
+Also add a unit test in encode_api_test.cc.
+
+Bug: 590961992
+Change-Id: I655c1be623ee4b906b26b039eedfb0ce80c516fd
+(cherry picked from commit 3187592c8f904e7b975e715843a91df5b775f986)
+
+diff --git a/test/encode_api_test.cc b/test/encode_api_test.cc
+index 13ffd8e97ef05a49a256f5c46f0d6a083b66abde..ace8bfe94ec7a40f5c91bac4a765360d93e91a34 100644
+--- a/test/encode_api_test.cc
++++ b/test/encode_api_test.cc
+@@ -3668,6 +3668,182 @@ TEST(EncodeAPI, SvcDeactivateLowerLayersBaseMv) {
+     ASSERT_EQ(vpx_codec_destroy(&enc), VPX_CODEC_OK);
+   }
+ }
++
++// Regression test for OOB read in NEWMV search on an unscaled LAST_FRAME
++// inter-layer reference after disabling and re-enabling the top spatial layer.
++// Bug: 590961992.
++TEST(EncodeAPI, Vp9SvcLastInterLayerNewmvScreenContent) {
++  const vpx_codec_iface_t *const iface = vpx_codec_vp9_cx();
++  vpx_codec_enc_cfg_t cfg = {};
++  ASSERT_EQ(vpx_codec_enc_config_default(iface, &cfg, 0), VPX_CODEC_OK);
++  cfg.g_w = 960;
++  cfg.g_h = 540;
++  cfg.g_timebase.num = 1;
++  cfg.g_timebase.den = 30;
++  cfg.g_lag_in_frames = 0;
++  cfg.g_pass = VPX_RC_ONE_PASS;
++  cfg.rc_end_usage = VPX_CBR;
++  cfg.rc_buf_initial_sz = 500;
++  cfg.rc_buf_optimal_sz = 600;
++  cfg.rc_buf_sz = 1000;
++  cfg.rc_min_quantizer = 2;
++  cfg.rc_max_quantizer = 56;
++  cfg.rc_dropframe_thresh = 30;
++  cfg.rc_target_bitrate = 1500;
++  cfg.g_threads = 1;
++  cfg.ss_number_layers = 2;
++  cfg.ts_number_layers = 1;
++  cfg.temporal_layering_mode = VP9E_TEMPORAL_LAYERING_MODE_BYPASS;
++  cfg.ss_target_bitrate[0] = 500;
++  cfg.ss_target_bitrate[1] = 1000;
++  cfg.layer_target_bitrate[0] = 500;
++  cfg.layer_target_bitrate[1] = 1000;
++  cfg.ts_rate_decimator[0] = 1;
++
++  vpx_codec_ctx_t enc;
++  ASSERT_EQ(vpx_codec_enc_init(&enc, iface, &cfg, 0), VPX_CODEC_OK);
++  ASSERT_EQ(vpx_codec_control(&enc, VP8E_SET_CPUUSED, 8), VPX_CODEC_OK);
++  ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_AQ_MODE, 3), VPX_CODEC_OK);
++  ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_TUNE_CONTENT, VP9E_CONTENT_SCREEN),
++            VPX_CODEC_OK);
++
++  vpx_svc_extra_cfg_t svc_cfg = {};
++  for (int i = 0; i < 2; ++i) {
++    svc_cfg.max_quantizers[i] = 56;
++    svc_cfg.min_quantizers[i] = 2;
++    svc_cfg.speed_per_layer[i] = 8;
++  }
++  svc_cfg.scaling_factor_num[0] = 1;
++  svc_cfg.scaling_factor_den[0] = 2;
++  svc_cfg.scaling_factor_num[1] = 1;
++  svc_cfg.scaling_factor_den[1] = 1;
++  ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_SVC_PARAMETERS, &svc_cfg),
++            VPX_CODEC_OK);
++  ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_SVC, 1), VPX_CODEC_OK);
++
++  // Deterministic noise + +/-delta 1px checkerboard: averages out on 2x
++  // downsampled SL0 (so SL0 stays static and picks (0, 0) base MVs) while
++  // varying SL1 each frame (so SL1 does not early-exit NEWMV search).
++  auto fill_frame = [](vpx_image_t *img, int delta) {
++    const int w = img->d_w, h = img->d_h;
++    uint32_t s = 0x13572468u;
++    for (int y = 0; y < h; ++y) {
++      uint8_t *row = img->planes[0] + y * img->stride[0];
++      for (int x = 0; x < w; ++x) {
++        s = (s >> 1) ^ ((s & 1) ? 0x80200003u : 0u);
++        const int base = 100 + static_cast<int>(s % 56);
++        const int offset = ((x + y) & 1) ? delta : -delta;
++        row[x] = static_cast<uint8_t>(base + offset);
++      }
++    }
++    for (int p = 1; p < 3; ++p) {
++      const int cw = (w + 1) >> 1;
++      const int ch = (h + 1) >> 1;
++      for (int y = 0; y < ch; ++y) {
++        memset(img->planes[p] + y * img->stride[p], 128, cw);
++      }
++    }
++  };
++
++  vpx_image_t *img_full = CreateImage(VPX_BITS_8, VPX_IMG_FMT_I420, 960, 540);
++  vpx_image_t *img_half = CreateImage(VPX_BITS_8, VPX_IMG_FMT_I420, 480, 270);
++  ASSERT_NE(img_full, nullptr);
++  ASSERT_NE(img_half, nullptr);
++
++  vpx_codec_pts_t pts = 0;
++  auto encode_layer = [&](vpx_image_t *img, int sid,
++                          vpx_svc_ref_frame_config_t &ref_cfg,
++                          vpx_enc_frame_flags_t flags) {
++    vpx_svc_layer_id_t layer_id = {};
++    layer_id.spatial_layer_id = sid;
++    ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_SVC_LAYER_ID, &layer_id),
++              VPX_CODEC_OK);
++    ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_SVC_REF_FRAME_CONFIG, &ref_cfg),
++              VPX_CODEC_OK);
++    ASSERT_EQ(vpx_codec_encode(&enc, img, pts, 1, flags, VPX_DL_REALTIME),
++              VPX_CODEC_OK);
++  };
++
++  // Encode 2 superframes with both spatial layers active.
++  for (int f = 0; f < 2; ++f) {
++    fill_frame(img_full, (f & 1) ? 100 : 20);
++    vpx_svc_ref_frame_config_t ref_cfg = {};
++    ref_cfg.lst_fb_idx[0] = 0;
++    ref_cfg.reference_last[0] = (f > 0) ? 1 : 0;
++    ref_cfg.update_buffer_slot[0] = (1 << 0);
++    ref_cfg.lst_fb_idx[1] = 0;
++    ref_cfg.reference_last[1] = 1;
++    ref_cfg.gld_fb_idx[1] = 1;
++    ref_cfg.reference_golden[1] = (f > 0) ? 1 : 0;
++    ref_cfg.update_buffer_slot[1] = (1 << 1);
++    ASSERT_NO_FATAL_FAILURE(
++        encode_layer(img_full, 0, ref_cfg, (f == 0) ? VPX_EFLAG_FORCE_KF : 0));
++    ASSERT_NO_FATAL_FAILURE(encode_layer(img_full, 1, ref_cfg, 0));
++    ++pts;
++  }
++
++  // Disable top spatial layer (SL0 becomes 1/1, resetting its phase to 0).
++  cfg.g_w = 480;
++  cfg.g_h = 270;
++  cfg.rc_target_bitrate = 500;
++  cfg.ss_target_bitrate[1] = 0;
++  cfg.layer_target_bitrate[1] = 0;
++  svc_cfg.scaling_factor_num[0] = 1;
++  svc_cfg.scaling_factor_den[0] = 1;
++  svc_cfg.scaling_factor_num[1] = 1;
++  svc_cfg.scaling_factor_den[1] = 1;
++  ASSERT_EQ(vpx_codec_enc_config_set(&enc, &cfg), VPX_CODEC_OK);
++  ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_SVC_PARAMETERS, &svc_cfg),
++            VPX_CODEC_OK);
++
++  for (int f = 0; f < 2; ++f) {
++    fill_frame(img_half, 0);
++    vpx_svc_ref_frame_config_t ref_cfg = {};
++    ref_cfg.lst_fb_idx[0] = 0;
++    ref_cfg.reference_last[0] = 1;
++    ref_cfg.update_buffer_slot[0] = (1 << 0);
++    ASSERT_NO_FATAL_FAILURE(encode_layer(img_half, 0, ref_cfg, 0));
++    ++pts;
++  }
++
++  // Re-enable top spatial layer; both LAST and GOLDEN reference SL0 so
++  // inter_layer_ref is overwritten to GOLDEN_FRAME, leaving
++  // force_mv_inter_layer == 0 on LAST_FRAME even when phase resets to 8.
++  cfg.g_w = 960;
++  cfg.g_h = 540;
++  cfg.rc_target_bitrate = 4000;
++  cfg.ss_target_bitrate[0] = 500;
++  cfg.ss_target_bitrate[1] = 3500;
++  cfg.layer_target_bitrate[0] = 500;
++  cfg.layer_target_bitrate[1] = 3500;
++  svc_cfg.scaling_factor_num[0] = 1;
++  svc_cfg.scaling_factor_den[0] = 2;
++  svc_cfg.scaling_factor_num[1] = 1;
++  svc_cfg.scaling_factor_den[1] = 1;
++  ASSERT_EQ(vpx_codec_enc_config_set(&enc, &cfg), VPX_CODEC_OK);
++  ASSERT_EQ(vpx_codec_control(&enc, VP9E_SET_SVC_PARAMETERS, &svc_cfg),
++            VPX_CODEC_OK);
++
++  for (int f = 0; f < 4; ++f) {
++    fill_frame(img_full, (f & 1) ? 100 : 20);
++    vpx_svc_ref_frame_config_t ref_cfg = {};
++    ref_cfg.lst_fb_idx[0] = 0;
++    ref_cfg.reference_last[0] = 1;
++    ref_cfg.update_buffer_slot[0] = (1 << 0);
++    ref_cfg.lst_fb_idx[1] = 0;
++    ref_cfg.reference_last[1] = 1;
++    ref_cfg.gld_fb_idx[1] = 0;
++    ref_cfg.reference_golden[1] = 1;
++    ref_cfg.update_buffer_slot[1] = (1 << 1);
++    ASSERT_NO_FATAL_FAILURE(encode_layer(img_full, 0, ref_cfg, 0));
++    ASSERT_NO_FATAL_FAILURE(encode_layer(img_full, 1, ref_cfg, 0));
++    ++pts;
++  }
++
++  vpx_img_free(img_full);
++  vpx_img_free(img_half);
++  ASSERT_EQ(vpx_codec_destroy(&enc), VPX_CODEC_OK);
++}
+ #endif  // CONFIG_VP9_ENCODER
+ 
+ }  // namespace
+diff --git a/vp9/encoder/vp9_pickmode.c b/vp9/encoder/vp9_pickmode.c
+index 267e3a7a39e015d1065cb20496155e50b7a9822b..728e58dd350e0ce82acd784c5acb61ea6a5136e6 100644
+--- a/vp9/encoder/vp9_pickmode.c
++++ b/vp9/encoder/vp9_pickmode.c
+@@ -1293,11 +1293,11 @@ static INLINE void find_predictors(
+                        x->mbmi_ext->mode_context);
+     } else {
+       // Only use base_mv when a lower spatial layer was encoded in this
+-      // superframe.
++      // superframe and the reference frame is not scaled.
+       const_motion[ref_frame] =
+           mv_refs_rt(cpi, cm, x, xd, tile_info, xd->mi[0], ref_frame,
+                      candidates, &frame_mv[NEWMV][ref_frame], mi_row, mi_col,
+-                     (int)(cpi->svc.use_base_mv &&
++                     (int)(cpi->svc.use_base_mv && !vp9_is_scaled(sf) &&
+                            cpi->svc.spatial_layer_id >
+                                cpi->svc.first_spatial_layer_to_encode));
+     }
+@@ -2204,8 +2204,11 @@ void vp9_pick_inter_mode(VP9_COMP *cpi, MACROBLOCK *x, TileDataEnc *tile_data,
+     }
+ 
+     if (cpi->use_svc) {
++      // Skip NEWMV on an unscaled inter-layer reference: search_new_mv()
++      // reads the unscaled reference buffer directly, and use_base_mv can
++      // seed NEWMV with (0, 0) on LAST_FRAME.
+       if (!force_mv_inter_layer && svc_force_zero_mode[ref_frame - 1] &&
+-          frame_mv[this_mode][ref_frame].as_int != 0)
++          (this_mode == NEWMV || frame_mv[this_mode][ref_frame].as_int != 0))
+         continue;
+     }
+ 

@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Adam Rice <ricea@chromium.org>
+Date: Tue, 15 Dec 2026 01:28:41 -0800
+Subject: [SimpleCache] Validate header key_length in CheckHeaderAndKey
+
+In SimpleSynchronousEntry::CheckHeaderAndKey(), header->key_length was
+passed to GetHeaderSize() and vector::resize() without checking whether
+it matched a known key_, overflowed size_t, or exceeded the file length.
+On 64-bit platforms, an iterator open (!key_.has_value()) on a corrupt
+header with a large key_length could attempt a multi-gigabyte
+allocation.
+
+Reject mismatched key_length values immediately when key_ is known, use
+base::CheckAdd() to compute expected_header_size, and verify
+file->GetLength() covers expected_header_size before enlarging
+header_data.
+
+Bug: 589852955
+Change-Id: If8f3f76afdb88885d23bb35656b373da23e13d7c
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8904383
+Commit-Queue: Adam Rice <ricea@chromium.org>
+Reviewed-by: Maks Orlovich <morlovich@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1772887}
+
+Electron adaptation notes (43-x-y):
+- net/disk_cache/entry_unittest.cc: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+
+diff --git a/net/disk_cache/simple/simple_synchronous_entry.cc b/net/disk_cache/simple/simple_synchronous_entry.cc
+index 0e04a30bc6d4b510b4cb9ca6c655ce450c776bf5..20ea3df0b6903f216061f1e8bf984dd717650931 100644
+--- a/net/disk_cache/simple/simple_synchronous_entry.cc
++++ b/net/disk_cache/simple/simple_synchronous_entry.cc
+@@ -1570,8 +1570,24 @@ bool SimpleSynchronousEntry::CheckHeaderAndKey(CacheFile* file,
+     return false;
+   }
+ 
+-  size_t expected_header_size = GetHeaderSize(header->key_length);
++  if (key_.has_value() && header->key_length != key_->size()) {
++    RecordSyncOpenResult(cache_type_, OPEN_ENTRY_KEY_MISMATCH);
++    return false;
++  }
++
++  size_t expected_header_size = 0;
++  if (!base::CheckAdd(sizeof(SimpleFileHeader), header->key_length)
++           .AssignIfValid(&expected_header_size)) {
++    RecordSyncOpenResult(cache_type_, OPEN_ENTRY_CANT_READ_KEY);
++    return false;
++  }
+   if (header_data.size() < expected_header_size) {
++    const int64_t file_length = file->GetLength();
++    if (file_length < 0 ||
++        static_cast<uint64_t>(file_length) < expected_header_size) {
++      RecordSyncOpenResult(cache_type_, OPEN_ENTRY_CANT_READ_KEY);
++      return false;
++    }
+     size_t old_size = header_data.size();
+     size_t bytes_to_read = expected_header_size - old_size;
+     // This resize will invalidate iterators, since it is enlarging header_data.
+@@ -2161,8 +2177,18 @@ bool SimpleSynchronousEntry::ScanSparseFile(CacheFile* sparse_file,
+     return false;
+   }
+ 
+-  size_t expected_header_size = GetHeaderSize(header.key_length);
+-  if (expected_header_size > static_cast<size_t>(sparse_file->GetLength())) {
++  if (key_.has_value() && header.key_length != key_->size()) {
++    return false;
++  }
++
++  size_t expected_header_size = 0;
++  if (!base::CheckAdd(sizeof(SimpleFileHeader), header.key_length)
++           .AssignIfValid(&expected_header_size)) {
++    return false;
++  }
++  const int64_t file_length = sparse_file->GetLength();
++  if (file_length < 0 ||
++      static_cast<uint64_t>(file_length) < expected_header_size) {
+     return false;
+   }
+ 

@@ -1,0 +1,411 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Igor Sheludko <ishell@chromium.org>
+Date: Wed, 9 Dec 2026 19:33:30 +0100
+Subject: [M156] [execution] Disallow side effects in restricted interrupt
+ handlers
+
+Original change's description:
+> [execution] Disallow side effects in restricted interrupt handlers
+>
+> Optimized loops without heap writes assume non-kAnyEffect interrupts do
+> not mutate existing JSObjects or maps. Side-effect-free AccessorInfo
+> getters, lazy closure instantiation, and API frame function
+> materialization can still mutate internal object/map state (e.g.
+> migrating slow Error prototypes when a getter throws).
+>
+> Add DisallowSideEffectsInInterruptHandler for non-kAnyEffect interrupts
+> to skip these paths during property and stack-frame inspection, and
+> re-allow them in debugger handlers after deoptimizing frames.
+>
+> TAG=agy
+> CONV=ee67acd0-5a24-4bde-9188-985cb81d6ecf
+>
+> Fixed: 589412816
+> Change-Id: Ie7748adc32ed8112f47eee52e81f768a5206d1f0
+> Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8887045
+> Commit-Queue: Igor Sheludko <ishell@chromium.org>
+> Reviewed-by: Leszek Swirski <leszeks@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#113219}
+
+(cherry picked from commit 5766b39b1dca617e364ed7018f60083228730007)
+
+Bug: 594604145,589412816
+Change-Id: Ie7748adc32ed8112f47eee52e81f768a5206d1f0
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8943543
+Reviewed-by: Igor Sheludko <ishell@chromium.org>
+Commit-Queue: Igor Sheludko <ishell@chromium.org>
+Reviewed-by: Leszek Swirski <leszeks@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.6@{#226}
+Cr-Branched-From: b976f35da8356fcf4e5e176d1d810ba6a6f05718-refs/heads/15.6.75@{#1}
+Cr-Branched-From: a424b0597aab8e27f12ea4a700bae3961fa1a076-refs/heads/main@{#110135}
+
+Electron adaptation notes (43-x-y):
+- src/execution/frames.cc: ApiCallbackExitFrame::GetFunction on this branch takes the enum `AllowAllocation` (kYes/kNo) rather than a bool; re-applied the hunk as `allow_allocation == AllowAllocation::kNo || !AllowSideEffectsInInterruptHandler::IsAllowed(isolate())`.
+- src/objects/js-objects.cc: JSReceiver::GetDataProperty's ACCESSOR case on this branch has no `allow_allocation &&` prefix (and uses Cast<AccessorInfo>(accessors)); only the new `AllowSideEffectsInInterruptHandler::IsAllowed(it->isolate()) &&` condition and the upstream comment were added to the branch's existing condition. JSReceiver::TryGetDataProperty (and the v8::Object::TryGetWithNoSideEffects API it backs) does not exist on this branch, so that function's hunks were dropped.
+- test/cctest/test-api.cc: the new regression test applied cleanly but used v8::Object::TryGetWithNoSideEffects and PropertyCallbackInfo::DataV2, neither of which exists on this branch; replaced DataV2() with Data() (the branch idiom) and removed the single TryGetWithNoSideEffects CHECK inside the interrupt callback. The rest of the test is unchanged.
+
+diff --git a/src/common/assert-scope.h b/src/common/assert-scope.h
+index 1f9499717c35f2ea40d11c67c4d448c6cea0e8d3..fb867f7d548df57eb2873f0b6f71bba8fe220bca 100644
+--- a/src/common/assert-scope.h
++++ b/src/common/assert-scope.h
+@@ -95,15 +95,19 @@ class V8_NODISCARD PerThreadAssertScope
+   V(AllowJSObjectModification, DisallowJSObjectModification,              \
+     js_object_modification_assert, enable)
+ 
+-#define PER_ISOLATE_CHECK_TYPE(V, enable)                                    \
+-  /* Scope in which javascript execution leads to exception being thrown. */ \
+-  /* Scope to introduce an exception to ThrowOnJavascriptExecution. */       \
+-  V(NoThrowOnJavascriptExecution, ThrowOnJavascriptExecution,                \
+-    javascript_execution_throws, enable)                                     \
+-  /* Scope in which javascript execution causes dumps. */                    \
+-  /* Scope in which javascript execution doesn't cause dumps. */             \
+-  V(NoDumpOnJavascriptExecution, DumpOnJavascriptExecution,                  \
+-    javascript_execution_dump, enable)
++#define PER_ISOLATE_CHECK_TYPE(V, enable)                                      \
++  /* Scope in which javascript execution leads to exception being thrown. */   \
++  /* Scope to introduce an exception to ThrowOnJavascriptExecution. */         \
++  V(NoThrowOnJavascriptExecution, ThrowOnJavascriptExecution,                  \
++    javascript_execution_throws, enable)                                       \
++  /* Scope in which javascript execution causes dumps. */                      \
++  /* Scope in which javascript execution doesn't cause dumps. */               \
++  V(NoDumpOnJavascriptExecution, DumpOnJavascriptExecution,                    \
++    javascript_execution_dump, enable)                                         \
++  /* Scope in which side effects (e.g. AccessorInfo callbacks and lazy */      \
++  /* JSObject materializations) are disallowed in interrupt handlers. */       \
++  V(AllowSideEffectsInInterruptHandler, DisallowSideEffectsInInterruptHandler, \
++    allow_side_effects_in_interrupt_handler, enable)
+ 
+ #define PER_ISOLATE_ASSERT_SCOPE_DECLARATION(ScopeType)              \
+   class V8_NODISCARD ScopeType {                                     \
+diff --git a/src/debug/debug.cc b/src/debug/debug.cc
+index dfa73e320b8872e9ba10acf828909fab907a3808..08f0602334f6934ec7083171f09e07af97e702ff 100644
+--- a/src/debug/debug.cc
++++ b/src/debug/debug.cc
+@@ -2620,6 +2620,12 @@ void Debug::OnException(DirectHandle<Object> exception,
+ 
+   DebugScope debug_scope(this);
+   DisableBreak no_recursive_break(this);
++  // An API call inside a restricted API_INTERRUPT (e.g. v8::Script::Compile
++  // syntax error) can throw with JS frames on the stack and pause here when
++  // pause-on-exceptions is active. All optimized JS frames were already
++  // lazy-deoptimized above, so re-allow side effects for ExceptionThrown /
++  // pause inspection.
++  AllowSideEffectsInInterruptHandler allow_side_effects(isolate_);
+ 
+   {
+     DirectHandle<Object> promise_object;
+@@ -2829,6 +2835,7 @@ void Debug::ProcessCompileEvent(bool has_compile_error,
+     Deoptimizer::DeoptimizeTopmostFrame(isolate_);
+   }
+   AllowJavascriptExecution allow_script(isolate_);
++  AllowSideEffectsInInterruptHandler allow_side_effects(isolate_);
+   {
+     RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebuggerCallback);
+     debug_delegate_->ScriptCompiled(ToApiHandle<debug::Script>(script),
+@@ -3011,6 +3018,11 @@ void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
+   ClearStepping();
+ 
+   DebugScope debug_scope(this);
++  // Breaks scheduled through an API interrupt (Debugger.pause, OOM) arrive here
++  // with interrupt-handler side effects disallowed. DeoptimizeTopmostFrame
++  // above has already invalidated the interrupted frame's optimized
++  // assumptions, so re-allow side effects for OnDebugBreak.
++  AllowSideEffectsInInterruptHandler allow_side_effects(isolate_);
+   OnDebugBreak(break_points.is_null() ? isolate_->factory()->empty_fixed_array()
+                                       : break_points.ToHandleChecked(),
+                lastStepAction, break_reasons);
+diff --git a/src/execution/frames.cc b/src/execution/frames.cc
+index 556187b762b774e1e0516e1392ef62969bc9dc37..381d743e15ff2e1319651eb8c24cd5c3e6615690 100644
+--- a/src/execution/frames.cc
++++ b/src/execution/frames.cc
+@@ -18,6 +18,7 @@
+ #include "src/codegen/maglev-safepoint-table.h"
+ #include "src/codegen/register-configuration.h"
+ #include "src/codegen/safepoint-table.h"
++#include "src/common/assert-scope.h"
+ #include "src/common/globals.h"
+ #include "src/deoptimizer/deoptimizer.h"
+ #include "src/execution/arguments.h"
+@@ -1333,8 +1334,9 @@ DirectHandle<JSFunction> ApiCallbackExitFrame::GetFunction(
+   if (IsJSFunction(maybe_function)) {
+     return DirectHandle<JSFunction>::FromSlot(target_slot().location());
+   }
+-  if (allow_allocation == AllowAllocation::kNo) {
+-    // Instantiation would allocate, return empty handle.
++  if (allow_allocation == AllowAllocation::kNo ||
++      !AllowSideEffectsInInterruptHandler::IsAllowed(isolate())) {
++    // Instantiation would allocate and mutate JSObjects, return empty handle.
+     return {};
+   }
+   DCHECK(IsFunctionTemplateInfo(maybe_function));
+diff --git a/src/execution/frames.h b/src/execution/frames.h
+index e7992601c6f7ab30db7ae83eba868d541d678998..454e440c20205f23b617d63ce9ccacef8f1b7de1 100644
+--- a/src/execution/frames.h
++++ b/src/execution/frames.h
+@@ -993,8 +993,8 @@ class ApiCallbackExitFrame : public ExitFrame {
+ 
+   // In case function slot contains FunctionTemplateInfo, instantiate the
+   // function, stores it in the function slot and returns JSFunction handle.
+-  // Returns an empty handle if allow_allocation is kNever and instantiation
+-  // would be required.
++  // Returns an empty handle if instantiation would be required and either
++  // allow_allocation is false or interrupt-handler side effects are disallowed.
+   DirectHandle<JSFunction> GetFunction(
+       AllowAllocation allow_allocation = AllowAllocation::kYes) const;
+ 
+diff --git a/src/execution/isolate.h b/src/execution/isolate.h
+index f878e72ad2feb69e0a39f78cfb095321c5a42ffe..59599256e57660e1bf95eba87017d0e8e68b4c12 100644
+--- a/src/execution/isolate.h
++++ b/src/execution/isolate.h
+@@ -543,6 +543,7 @@ using DebugObjectCache = std::vector<Handle<HeapObject>>;
+   V(bool, compilation_assert, true)                                         \
+   V(bool, no_exception_assert, true)                                        \
+   V(bool, js_object_modification_assert, true)                              \
++  V(bool, allow_side_effects_in_interrupt_handler, true)                    \
+   V(uint32_t, wasm_switch_to_the_central_stack_counter, 0)
+ 
+ #define THREAD_LOCAL_TOP_ACCESSOR(type, name)                         \
+diff --git a/src/execution/stack-guard.cc b/src/execution/stack-guard.cc
+index 33f0a514e757ef2fd46ee317bffd225ed156fcaa..0d1cdde33d5660e410909fa739685b51c4a52bea 100644
+--- a/src/execution/stack-guard.cc
++++ b/src/execution/stack-guard.cc
+@@ -4,7 +4,10 @@
+ 
+ #include "src/execution/stack-guard.h"
+ 
++#include <optional>
++
+ #include "src/base/atomicops.h"
++#include "src/common/assert-scope.h"
+ #include "src/compiler-dispatcher/optimizing-compile-dispatcher.h"
+ #include "src/execution/interrupts-scope.h"
+ #include "src/execution/isolate.h"
+@@ -314,6 +317,14 @@ Tagged<Object> StackGuard::HandleInterrupts(InterruptLevel level) {
+   // All interrupts should be fully processed when returning from this method.
+   ShouldBeZeroOnReturnScope should_be_zero_on_return(&interrupt_flags);
+ 
++  // Temporary backmergeable fix until debugger/inspector reentrancy through
++  // restricted interrupts is addressed properly (at which point full
++  // DisallowJSObjectModification can be enforced here).
++  std::optional<DisallowSideEffectsInInterruptHandler> no_side_effects;
++  if (level != InterruptLevel::kAnyEffect) {
++    no_side_effects.emplace(isolate_);
++  }
++
+   if (TestAndClear(&interrupt_flags, TERMINATE_EXECUTION)) {
+     TRACE_EVENT("v8.execute", "V8.TerminateExecution");
+     return isolate_->TerminateExecution();
+diff --git a/src/objects/js-objects.cc b/src/objects/js-objects.cc
+index 1af7194994a88141b376543b0b27e9f8f31efa12..ca5d251997a4ce95f4c98965504bf9a1e12324df 100644
+--- a/src/objects/js-objects.cc
++++ b/src/objects/js-objects.cc
+@@ -189,8 +189,15 @@ Handle<Object> JSReceiver::GetDataProperty(LookupIterator* it,
+       case LookupIterator::ACCESSOR: {
+         auto accessors = it->GetAccessors();
+         // Special handling for AccessorInfo, which behaves like a data
+-        // property.
+-        if (IsAccessorInfo(*accessors)) {
++        // property. Skip it when interrupt-handler side effects are disallowed
++        // (during non-kAnyEffect interrupts, where optimized code assumes no
++        // heap writes): even kHasNoSideEffect getters (JS-observable
++        // side-effect free) can mutate V8-internal object/map state — such as
++        // lazy FunctionPrototypeGetter, replace_on_access reconfiguring the
++        // holder, or error construction migrating slow Error prototypes when a
++        // getter throws (e.g. TDZ ModuleNamespaceEntryGetter).
++        if (AllowSideEffectsInInterruptHandler::IsAllowed(it->isolate()) &&
++            IsAccessorInfo(*accessors)) {
+           auto info = Cast<AccessorInfo>(accessors);
+           if (info->getter_side_effect_type() ==
+               SideEffectType::kHasNoSideEffect) {
+diff --git a/test/cctest/test-api.cc b/test/cctest/test-api.cc
+index 28fa7f818f5d0cf4626a90a741fc2768e2a741ac..1047c1adadd9a16e5f875f3a60a9ef2e1a5c2e93 100644
+--- a/test/cctest/test-api.cc
++++ b/test/cctest/test-api.cc
+@@ -62,6 +62,7 @@
+ #include "src/base/platform/platform.h"
+ #include "src/base/strings.h"
+ #include "src/codegen/compilation-cache.h"
++#include "src/common/assert-scope.h"
+ #include "src/common/globals.h"
+ #include "src/compiler/globals.h"
+ #include "src/execution/execution.h"
+@@ -32114,3 +32115,99 @@ TEST(IsolateFree) {
+   v8::Isolate::Free(isolate1);
+   v8::Isolate::Free(isolate2);
+ }
++
++namespace {
++struct StackTraceInterruptData {
++  v8::Local<v8::Object> holder;
++  v8::Local<v8::Object> ref_error_proto;
++  int getter_calls = 0;
++  bool ran_in_interrupt = false;
++};
++
++void SideEffectFreeNameGetter(v8::Local<v8::Name> property,
++                              const v8::PropertyCallbackInfo<v8::Value>& info) {
++  auto* data = static_cast<StackTraceInterruptData*>(
++      v8::External::Cast(*info.Data())->Value(kTestPtrTag));
++  data->getter_calls++;
++  info.GetIsolate()->ThrowException(
++      v8::Exception::ReferenceError(v8_str("boom")));
++}
++
++void RunNoHeapWritesInterruptWithStackTrace(
++    const v8::FunctionCallbackInfo<v8::Value>& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate);
++  auto* data = static_cast<StackTraceInterruptData*>(
++      v8::External::Cast(*info.Data())->Value(kTestPtrTag));
++  isolate->RequestInterrupt(
++      [](v8::Isolate* isolate, void* raw_data) {
++        auto* d = static_cast<StackTraceInterruptData*>(raw_data);
++        CHECK(!i::AllowSideEffectsInInterruptHandler::IsAllowed(
++            reinterpret_cast<i::Isolate*>(isolate)));
++        std::ostringstream ss;
++        v8::Message::PrintCurrentStackTrace(isolate, ss);
++        d->ran_in_interrupt = true;
++      },
++      data);
++  i_isolate->stack_guard()->HandleInterrupts(
++      i::StackGuard::InterruptLevel::kNoHeapWrites);
++  i::DirectHandle<i::JSObject> i_proto =
++      i::Cast<i::JSObject>(v8::Utils::OpenDirectHandle(*data->ref_error_proto));
++  CHECK_EQ(0, data->getter_calls);
++  CHECK(!i_proto->HasFastProperties());
++
++  // Outside kNoHeapWrites, PrintCurrentStackTrace invokes kHasNoSideEffect
++  // native data property getters as usual.
++  std::ostringstream ss;
++  v8::Message::PrintCurrentStackTrace(isolate, ss);
++  CHECK_EQ(1, data->getter_calls);
++  CHECK_EQ(!V8_DICT_PROPERTY_CONST_TRACKING_BOOL, i_proto->HasFastProperties());
++}
++}  // namespace
++
++TEST(PrintStackTraceOnNoHeapWritesInterruptDoesNotMutateObjects) {
++  LocalContext context;
++  v8::Isolate* isolate = context.isolate();
++  v8::HandleScope scope(isolate);
++
++  StackTraceInterruptData data;
++  v8::Local<v8::Value> ext = v8::External::New(isolate, &data, kTestPtrTag);
++
++  v8::Local<v8::ObjectTemplate> templ = v8::ObjectTemplate::New(isolate);
++  templ->SetNativeDataProperty(v8_str("name"), SideEffectFreeNameGetter,
++                               nullptr, ext, v8::None,
++                               v8::SideEffectType::kHasNoSideEffect);
++  v8::Local<v8::Object> holder =
++      templ->NewInstance(context.local()).ToLocalChecked();
++  data.holder = holder;
++  CHECK(context->Global()
++            ->Set(context.local(), v8_str("holder"), holder)
++            .FromJust());
++
++  v8::Local<v8::Function> trigger =
++      v8::Function::New(context.local(), RunNoHeapWritesInterruptWithStackTrace,
++                        ext)
++          .ToLocalChecked();
++  CHECK(context->Global()
++            ->Set(context.local(), v8_str("trigger"), trigger)
++            .FromJust());
++
++  data.ref_error_proto =
++      CompileRun(
++          "const P = ReferenceError.prototype;\n"
++          "P.x = 'text';\n"
++          "Object.defineProperty(P, 'x', {enumerable: false});\n"
++          "function run() { trigger(); }\n"
++          "delete run.name;\n"
++          "Object.setPrototypeOf(run, holder);\n"
++          "P")
++          .As<v8::Object>();
++  i::DirectHandle<i::JSObject> i_proto =
++      i::Cast<i::JSObject>(v8::Utils::OpenDirectHandle(*data.ref_error_proto));
++  CHECK(!i_proto->HasFastProperties());
++
++  CompileRun("run()");
++  CHECK(data.ran_in_interrupt);
++  CHECK_EQ(1, data.getter_calls);
++  CHECK_EQ(!V8_DICT_PROPERTY_CONST_TRACKING_BOOL, i_proto->HasFastProperties());
++}
+diff --git a/test/inspector/regress/regress-589412816-expected.txt b/test/inspector/regress/regress-589412816-expected.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..ed030af008c06e9e22f53da7a6ec9e9eefc9124e
+--- /dev/null
++++ b/test/inspector/regress/regress-589412816-expected.txt
+@@ -0,0 +1,3 @@
++Debugger.pause inside kNoHeapWrites loop.
++Paused in: bound target
++Evaluated: 2
+diff --git a/test/inspector/regress/regress-589412816.js b/test/inspector/regress/regress-589412816.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..532465eaf0e500b1318a8965b38edeb29e98d1a9
+--- /dev/null
++++ b/test/inspector/regress/regress-589412816.js
+@@ -0,0 +1,65 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax --no-concurrent-recompilation
++
++const {session, contextGroup, Protocol} =
++    InspectorTest.start('Debugger.pause inside kNoHeapWrites loop.');
++
++contextGroup.addScript(`
++let arm = false;
++function maybeArmPause() {
++  if (!arm) return;
++  console.log('arm');
++  inspector.runNestedMessageLoop();
++  %ExhaustInterruptBudget(spin);
++}
++%NeverOptimizeFunction(maybeArmPause);
++
++function spin(n) {
++  maybeArmPause();
++  let s = 0;
++  for (let i = 0; i < n; i++) s = (s + i) & 1023;
++  return s;
++}
++delete spin.name;
++Object.setPrototypeOf(spin, (function target() {}).bind());
++
++%PrepareFunctionForOptimization(spin);
++spin(10);
++spin(10);
++%OptimizeFunctionOnNextCall(spin);
++spin(10);
++arm = true;
++`);
++
++Protocol.Debugger.onPaused(async message => {
++  const topFrame = message.params.callFrames[0];
++  InspectorTest.log('Paused in: ' + topFrame.functionName);
++  const res = await Protocol.Debugger.evaluateOnCallFrame({
++    callFrameId: topFrame.callFrameId,
++    expression: '({a: 1}).b = 2',
++    returnByValue: true,
++  });
++  InspectorTest.log('Evaluated: ' + res.result.result.value);
++  await Protocol.Debugger.resume();
++});
++
++(async () => {
++  await Protocol.Runtime.enable();
++
++  const consolePromise = Protocol.Runtime.onceConsoleAPICalled();
++  const evalPromise = Protocol.Runtime.evaluate({
++    expression: 'spin(10)',
++    returnByValue: true,
++  });
++
++  await consolePromise;
++  await Protocol.Debugger.enable();
++  Protocol.Debugger.pause();
++  await Protocol.Runtime.runIfWaitingForDebugger();
++
++  await evalPromise;
++  InspectorTest.completeTest();
++})();

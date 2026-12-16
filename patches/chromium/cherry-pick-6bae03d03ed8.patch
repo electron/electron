@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matt Reynolds <mattreynolds@google.com>
+Date: Thu, 10 Dec 2026 15:44:34 -0800
+Subject: [M150] gamepad: Require a minimum size for Switch controller output
+ reports
+
+Original change's description:
+> gamepad: Require a minimum size for Switch controller output reports
+>
+> Bug: 589385544
+> Change-Id: I94fb09919a4a2ef374f6056925bd0e9be9902b41
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8867164
+> Reviewed-by: Alvin Ji <alvinji@chromium.org>
+> Commit-Queue: Matt Reynolds <mattreynolds@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1760538}
+
+(cherry picked from commit 5b89d44620fa74509c4ba1e3b4a0912fd3074cdf)
+
+Bug: 595623340,589385544
+Change-Id: I94fb09919a4a2ef374f6056925bd0e9be9902b41
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8953541
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4769}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/device/gamepad/nintendo_controller.cc b/device/gamepad/nintendo_controller.cc
+index 3f09ad5619a6dc2c6ff5f0a8ef32389268f76519..350186e6d1e88fd25a5a1356ab1c5b8f785d9dab 100644
+--- a/device/gamepad/nintendo_controller.cc
++++ b/device/gamepad/nintendo_controller.cc
+@@ -8,6 +8,7 @@
+ #include <array>
+ #include <utility>
+ 
++#include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+ #include "base/functional/bind.h"
+@@ -894,11 +895,21 @@ std::unique_ptr<NintendoController> NintendoController::Create(
+     int source_id,
+     mojom::HidDeviceInfoPtr device_info,
+     mojom::HidManager* hid_manager) {
++  // Minimum `max_output_report_size` accepted for Nintendo Switch devices.
++  // `ReadSpi()` caps its requested length using
++  // `output_report_size_bytes_ - kSpiDataOffset`, so any device reporting fewer
++  // than `kSpiDataOffset + kSpiImuCalibrationSize` (44) bytes cannot complete
++  // initialization. Real Switch controllers advertise 48 bytes over Bluetooth
++  // and 63 bytes over USB.
++  static constexpr size_t kMinOutputReportSizeBytes =
++      kSpiDataOffset + kSpiImuCalibrationSize;
++
+   // Ignore if BusTypeFromDeviceInfo could not determine the bus type.
+   GamepadBusType bus_type = device_info
+                                 ? BusTypeFromDeviceInfo(device_info.get())
+                                 : GAMEPAD_BUS_UNKNOWN;
+-  if (bus_type == GAMEPAD_BUS_UNKNOWN) {
++  if (bus_type == GAMEPAD_BUS_UNKNOWN ||
++      device_info->max_output_report_size < kMinOutputReportSizeBytes) {
+     return nullptr;
+   }
+ 
+@@ -1578,6 +1589,7 @@ void NintendoController::MakeInitSequenceRequests(InitializationState state) {
+ 
+ void NintendoController::SubCommand(uint8_t sub_command,
+                                     const std::vector<uint8_t>& bytes) {
++  CHECK_GE(output_report_size_bytes_, kSubCommandDataOffset);
+   std::vector<uint8_t> report_bytes(output_report_size_bytes_ - 1);
+   // Serial subcommands also carry vibration data. Configure the vibration
+   // portion of the report for a neutral vibration effect (zero amplitude).
+@@ -1592,8 +1604,9 @@ void NintendoController::SubCommand(uint8_t sub_command,
+   report_bytes[7] = 0x40;
+   report_bytes[8] = 0x40;
+   report_bytes[9] = sub_command;
+-  DCHECK_LT(bytes.size() + kSubCommandDataOffset, output_report_size_bytes_);
+-  std::ranges::copy(bytes, &report_bytes[kSubCommandDataOffset - 1]);
++  base::span(report_bytes)
++      .subspan(kSubCommandDataOffset - 1)
++      .copy_prefix_from(bytes);
+   WriteOutputReport(kReportIdOutput01, report_bytes, true);
+ }
+ 
+diff --git a/device/gamepad/nintendo_controller.h b/device/gamepad/nintendo_controller.h
+index a1b68f16a7a72d2e06921a0abf760675d4d7f617..e23810683373bced974ffbfc75af2fd760849f4a 100644
+--- a/device/gamepad/nintendo_controller.h
++++ b/device/gamepad/nintendo_controller.h
+@@ -13,6 +13,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "device/gamepad/abstract_haptic_gamepad.h"
++#include "device/gamepad/gamepad_export.h"
+ #include "device/gamepad/gamepad_id_list.h"
+ #include "device/gamepad/gamepad_standard_mappings.h"
+ #include "device/gamepad/public/cpp/gamepad.h"
+@@ -60,7 +61,8 @@ namespace device {
+ // strong and weak effect magnitudes. When a vibration effect is played on a
+ // composite device, the effect is split so that each component receives one
+ // channel of the dual-rumble effect.
+-class NintendoController final : public AbstractHapticGamepad {
++class DEVICE_GAMEPAD_EXPORT NintendoController final
++    : public AbstractHapticGamepad {
+  public:
+   struct SwitchCalibrationData {
+     SwitchCalibrationData();
+diff --git a/device/gamepad/nintendo_data_fetcher_unittest.cc b/device/gamepad/nintendo_data_fetcher_unittest.cc
+index 157b19f37c254c614ad2635c3dcd0019cef566c0..4cde70409b63551db49274aeb443913fd0899e8e 100644
+--- a/device/gamepad/nintendo_data_fetcher_unittest.cc
++++ b/device/gamepad/nintendo_data_fetcher_unittest.cc
+@@ -4,6 +4,11 @@
+ 
+ #include "device/gamepad/nintendo_data_fetcher.h"
+ 
++#include <array>
++#include <cstdint>
++#include <memory>
++#include <string>
++#include <string_view>
+ #include <utility>
+ 
+ #include "base/memory/raw_ptr.h"
+@@ -14,6 +19,7 @@
+ #include "base/threading/thread.h"
+ #include "build/build_config.h"
+ #include "device/gamepad/gamepad_service.h"
++#include "device/gamepad/nintendo_controller.h"
+ #include "services/device/device_service_test_base.h"
+ #include "services/device/hid/hid_manager_impl.h"
+ #include "services/device/public/cpp/test/mock_hid_service.h"
+@@ -174,4 +180,85 @@ TEST_F(NintendoDataFetcherTest, AddAndRemoveSwitchPro) {
+   EXPECT_TRUE(fetcher_->GetControllersForTesting().empty());
+ }
+ 
++namespace {
++
++mojom::HidDeviceInfoPtr CreateMojomDeviceInfo(uint16_t vendor_id,
++                                              uint16_t product_id,
++                                              std::string_view product_name,
++                                              mojom::HidBusType bus_type,
++                                              uint64_t max_output_report_size) {
++  auto info = mojom::HidDeviceInfo::New();
++  info->guid = "test-guid";
++  info->vendor_id = vendor_id;
++  info->product_id = product_id;
++  info->product_name = std::string(product_name);
++  info->bus_type = bus_type;
++  info->max_input_report_size = 64;
++  info->max_output_report_size = max_output_report_size;
++  return info;
++}
++
++struct DeviceSizeTestCase {
++  uint16_t vendor_id;
++  uint16_t product_id;
++  std::string_view product_name;
++  mojom::HidBusType bus_type;
++  uint64_t max_output_report_size;
++};
++
++}  // namespace
++
++TEST(NintendoControllerTest, CreateRejectsShortOutputReportSizes) {
++  constexpr auto kInvalidCases = std::to_array<DeviceSizeTestCase>({
++      // PowerA Lic Pro Controller with 0-byte, 12-byte, and boundary (43-byte)
++      // output reports.
++      {0x0000, 0x0000, "Lic Pro Controller",
++       mojom::HidBusType::kHIDBusTypeBluetooth, 0},
++      {0x0000, 0x0000, "Lic Pro Controller",
++       mojom::HidBusType::kHIDBusTypeBluetooth, 12},
++      {0x0000, 0x0000, "Lic Pro Controller",
++       mojom::HidBusType::kHIDBusTypeBluetooth, 43},
++  });
++
++  for (const auto& test_case : kInvalidCases) {
++    mojom::HidDeviceInfoPtr device_info = CreateMojomDeviceInfo(
++        test_case.vendor_id, test_case.product_id, test_case.product_name,
++        test_case.bus_type, test_case.max_output_report_size);
++    std::unique_ptr<NintendoController> controller = NintendoController::Create(
++        /*source_id=*/1, std::move(device_info), /*hid_manager=*/nullptr);
++    EXPECT_EQ(controller, nullptr)
++        << "Expected device " << test_case.product_name
++        << " with max_output_report_size=" << test_case.max_output_report_size
++        << " to be rejected";
++    if (controller) {
++      controller->Shutdown();
++    }
++  }
++}
++
++TEST(NintendoControllerTest, CreateAcceptsValidOutputReportSizes) {
++  constexpr auto kValidCases = std::to_array<DeviceSizeTestCase>({
++      {0x0000, 0x0000, "Lic Pro Controller",
++       mojom::HidBusType::kHIDBusTypeBluetooth, 44},
++      {0x057e, 0x2009, "Pro Controller",
++       mojom::HidBusType::kHIDBusTypeBluetooth, 48},
++      {0x057e, 0x2009, "Pro Controller", mojom::HidBusType::kHIDBusTypeUSB, 63},
++  });
++
++  for (const auto& test_case : kValidCases) {
++    mojom::HidDeviceInfoPtr device_info = CreateMojomDeviceInfo(
++        test_case.vendor_id, test_case.product_id, test_case.product_name,
++        test_case.bus_type, test_case.max_output_report_size);
++    std::unique_ptr<NintendoController> controller = NintendoController::Create(
++        /*source_id=*/1, std::move(device_info), /*hid_manager=*/nullptr);
++    EXPECT_NE(controller, nullptr)
++        << "Expected device " << test_case.product_name
++        << " with max_output_report_size=" << test_case.max_output_report_size
++        << " to be accepted";
++    if (controller) {
++      controller->Shutdown();
++    }
++  }
++}
++
+ }  // namespace device

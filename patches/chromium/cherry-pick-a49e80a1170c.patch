@@ -1,0 +1,468 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Matt Reynolds <mattreynolds@google.com>
+Date: Mon, 14 Dec 2026 11:11:56 -0800
+Subject: [M150] serial: Fix Flush and data pipe I/O handling in
+ BluetoothSerialPortImpl
+
+Original change's description:
+> serial: Fix Flush and data pipe I/O handling in BluetoothSerialPortImpl
+>
+> Bug: 585117773
+> Change-Id: I242389c8e8bc8881850ec05471dbd1b4cf9119c0
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8866204
+> Commit-Queue: Matt Reynolds <mattreynolds@chromium.org>
+> Reviewed-by: Alvin Ji <alvinji@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1760536}
+
+(cherry picked from commit d6a8b2bc326986b725ac3544b645f4790509007e)
+
+Bug: 595498430,585117773
+Change-Id: I242389c8e8bc8881850ec05471dbd1b4cf9119c0
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8981914
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4827}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/services/device/serial/bluetooth_serial_port_impl.cc b/services/device/serial/bluetooth_serial_port_impl.cc
+index 7498c8343e63661bdf1a2920f086e2983eaf35d6..7ab0b1b6224ff8d39e48299c782943e8fa33adb3 100644
+--- a/services/device/serial/bluetooth_serial_port_impl.cc
++++ b/services/device/serial/bluetooth_serial_port_impl.cc
+@@ -9,7 +9,6 @@
+ #include <algorithm>
+ 
+ #include "base/command_line.h"
+-#include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -181,7 +180,12 @@ void BluetoothSerialPortImpl::ReadFromSocketAndWriteOut(
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   switch (result) {
+     case MOJO_RESULT_OK:
+-      DCHECK(!read_pending_);
++      if (read_pending_) {
++        // Ignore duplicate ready notifications while a socket receive is
++        // already in flight (e.g., if the watcher was cancelled while armed
++        // and then re-watched on a new pipe).
++        return;
++      }
+       ReadMore();
+       break;
+     case MOJO_RESULT_SHOULD_WAIT:
+@@ -199,10 +203,6 @@ void BluetoothSerialPortImpl::ReadFromSocketAndWriteOut(
+   }
+ }
+ 
+-void BluetoothSerialPortImpl::ResetPendingWriteBuffer() {
+-  pending_write_buffer_ = base::span<char>();
+-}
+-
+ void BluetoothSerialPortImpl::ResetReceiveBuffer() {
+   receive_buffer_size_ = 0;
+   receive_buffer_next_byte_pos_ = 0;
+@@ -226,6 +226,7 @@ void BluetoothSerialPortImpl::ReadMore() {
+   if (result != MOJO_RESULT_OK) {
+     out_stream_watcher_.Cancel();
+     out_stream_.reset();
++    ResetReceiveBuffer();
+     return;
+   }
+ 
+@@ -249,10 +250,16 @@ void BluetoothSerialPortImpl::ReadMore() {
+     out_stream_watcher_.ArmOrNotify();
+     return;
+   }
++
++  // End the two-phase write before starting an asynchronous socket receive so
++  // we never hold a pointer into |out_stream_|'s shared memory across an async
++  // boundary.
++  const size_t buffer_size = buffer.size();
++  out_stream_->EndWriteData(0);
++
+   read_pending_ = true;
+-  pending_write_buffer_ = base::as_writable_chars(buffer);
+   bluetooth_socket_->Receive(
+-      base::checked_cast<int>(buffer.size()),
++      base::checked_cast<int>(buffer_size),
+       base::BindOnce(&BluetoothSerialPortImpl::OnBluetoothSocketReceive,
+                      weak_ptr_factory_.GetWeakPtr()),
+       base::BindOnce(&BluetoothSerialPortImpl::OnBluetoothSocketReceiveError,
+@@ -266,40 +273,20 @@ void BluetoothSerialPortImpl::OnBluetoothSocketReceive(
+   DCHECK_GT(num_bytes_received, 0);
+   DCHECK(receive_buffer->data());
+ 
+-  const bool receive_completed_after_flush = pending_write_buffer_.empty();
+   read_pending_ = false;
+-
+-  if (receive_completed_after_flush) {
+-    if (out_stream_) {
+-      // The prior pipe was flushed while a read was in-flight. Now that
+-      // StartReading() has been called, put this received data in the receive
+-      // buffer which will prepend to the next read output and call ReadMore()
+-      // to start consuming receive_buffer_.
+-      receive_buffer_size_ = num_bytes_received;
+-      receive_buffer_next_byte_pos_ = 0;
+-      receive_buffer_ = std::move(receive_buffer);
+-      ReadMore();
+-    }
++  if (!out_stream_) {
+     return;
+   }
+ 
++  // Buffer the received data and let ReadMore() write it to |out_stream_|.
+   // Note: Some platform implementations of BluetoothSocket::Receive ignore the
+-  // buffer size parameter. This means that |num_bytes_received| could be
+-  // larger than |pending_write_buffer_|. Check to avoid buffer overflow.
+-  DCHECK(out_stream_);
+-  size_t bytes_to_copy = std::min(pending_write_buffer_.size(),
+-                                  static_cast<size_t>(num_bytes_received));
+-  std::copy(receive_buffer->data(),
+-            UNSAFE_TODO(receive_buffer->data() + bytes_to_copy),
+-            pending_write_buffer_.data());
+-  out_stream_->EndWriteData(bytes_to_copy);
+-  if (pending_write_buffer_.size() < static_cast<size_t>(num_bytes_received)) {
+-    receive_buffer_size_ = num_bytes_received;
+-    receive_buffer_next_byte_pos_ = pending_write_buffer_.size();
+-    receive_buffer_ = std::move(receive_buffer);
+-  }
+-  ResetPendingWriteBuffer();
+-
++  // buffer size parameter, so |num_bytes_received| could be larger than the
++  // pipe capacity. ReadMore() will write as much as fits and keep the
++  // remainder in |receive_buffer_|.
++  DCHECK(!receive_buffer_);
++  receive_buffer_size_ = base::checked_cast<size_t>(num_bytes_received);
++  receive_buffer_next_byte_pos_ = 0;
++  receive_buffer_ = std::move(receive_buffer);
+   ReadMore();
+ }
+ 
+@@ -311,7 +298,6 @@ void BluetoothSerialPortImpl::OnBluetoothSocketReceiveError(
+                     << ", message: " << error_message;
+ 
+   read_pending_ = false;
+-  ResetPendingWriteBuffer();
+ 
+   if (out_stream_) {
+     if (client_) {
+@@ -328,7 +314,6 @@ void BluetoothSerialPortImpl::OnBluetoothSocketReceiveError(
+       }
+     }
+ 
+-    out_stream_->EndWriteData(0);
+     out_stream_watcher_.Cancel();
+     out_stream_.reset();
+     ResetReceiveBuffer();
+@@ -341,7 +326,12 @@ void BluetoothSerialPortImpl::WriteToSocket(
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   switch (result) {
+     case MOJO_RESULT_OK:
+-      DCHECK(!write_pending_);
++      if (write_pending_) {
++        // Ignore duplicate ready notifications while a socket send is already
++        // in flight (e.g., if the watcher was cancelled while armed and then
++        // re-watched on a new pipe).
++        return;
++      }
+       WriteMore();
+       break;
+     case MOJO_RESULT_SHOULD_WAIT:
+@@ -461,12 +451,9 @@ void BluetoothSerialPortImpl::Flush(mojom::SerialPortFlushMode mode,
+       // method and is not used by the Web Serial API.
+       break;
+     case mojom::SerialPortFlushMode::kReceive:
+-      if (read_pending_)
+-        out_stream_->EndWriteData(0);
+       out_stream_watcher_.Cancel();
+       out_stream_.reset();
+       ResetReceiveBuffer();
+-      ResetPendingWriteBuffer();
+       break;
+     case mojom::SerialPortFlushMode::kTransmit:
+       if (write_pending_) {
+diff --git a/services/device/serial/bluetooth_serial_port_impl.h b/services/device/serial/bluetooth_serial_port_impl.h
+index 31bd5dd809d108c7df6912f8235b452f9033c36e..3db7a94e283ca7bb5401ab6debbb8c7753661841 100644
+--- a/services/device/serial/bluetooth_serial_port_impl.h
++++ b/services/device/serial/bluetooth_serial_port_impl.h
+@@ -5,8 +5,6 @@
+ #ifndef SERVICES_DEVICE_SERIAL_BLUETOOTH_SERIAL_PORT_IMPL_H_
+ #define SERVICES_DEVICE_SERIAL_BLUETOOTH_SERIAL_PORT_IMPL_H_
+ 
+-#include "base/containers/span.h"
+-#include "base/memory/raw_span.h"
+ #include "base/sequence_checker.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "device/bluetooth/bluetooth_adapter.h"
+@@ -70,7 +68,6 @@ class BluetoothSerialPortImpl : public mojom::SerialPort {
+   void ReadFromSocketAndWriteOut(MojoResult result,
+                                  const mojo::HandleSignalsState& state);
+ 
+-  void ResetPendingWriteBuffer();
+   void ResetReceiveBuffer();
+ 
+   void ReadMore();
+@@ -98,10 +95,6 @@ class BluetoothSerialPortImpl : public mojom::SerialPort {
+   mojo::ScopedDataPipeProducerHandle out_stream_;
+   mojo::SimpleWatcher out_stream_watcher_;
+ 
+-  // Used for pending writes to |out_stream_|. When empty this indicates that
+-  // |out_stream_| has been closed (and possibly replaced).
+-  base::raw_span<char> pending_write_buffer_;
+-
+   // Holds the callback for a drain until pending operations have been
+   // completed.
+   DrainCallback drain_callback_;
+@@ -116,9 +109,8 @@ class BluetoothSerialPortImpl : public mojom::SerialPort {
+   // Field to track whether the a write had a Flush call.
+   bool flush_next_write_ = false;
+ 
+-  // |receive_buffer_| is used to temporarily hold larger than expected
+-  // BluetoothSocket::Receive() responses, or responses received on a replaced
+-  // |out_stream_|.
++  // |receive_buffer_| temporarily holds BluetoothSocket::Receive() responses
++  // until ReadMore() copies them into |out_stream_|.
+   size_t receive_buffer_size_ = 0;
+   size_t receive_buffer_next_byte_pos_ = 0;
+   scoped_refptr<net::IOBuffer> receive_buffer_;
+diff --git a/services/device/serial/bluetooth_serial_port_impl_unittest.cc b/services/device/serial/bluetooth_serial_port_impl_unittest.cc
+index 83e2dc1caaa0917d08f7abd2c009f2c0f12bf71c..37bc82bf010f775e7bbc4faac44e2ee04a3151ca 100644
+--- a/services/device/serial/bluetooth_serial_port_impl_unittest.cc
++++ b/services/device/serial/bluetooth_serial_port_impl_unittest.cc
+@@ -14,6 +14,7 @@
+ #include "base/test/gmock_callback_support.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/test/task_environment.h"
++#include "base/test/test_future.h"
+ #include "device/bluetooth/bluetooth_adapter_factory.h"
+ #include "device/bluetooth/bluetooth_socket.h"
+ #include "device/bluetooth/test/mock_bluetooth_adapter.h"
+@@ -35,9 +36,12 @@ namespace device {
+ 
+ namespace {
+ 
++using ::base::test::InvokeFuture;
+ using ::base::test::RunOnceCallback;
++using ::base::test::TestFuture;
+ using ::testing::_;
+ using ::testing::Return;
++using ::testing::WithArg;
+ using ::testing::WithArgs;
+ 
+ constexpr char kBuffer[] = "test";
+@@ -796,4 +800,214 @@ TEST_F(BluetoothSerialPortImplTest, Close) {
+   disconnect_loop.Run();
+ }
+ 
++// Flushing kReceive while the output pipe is full (leaving the watcher's
++// MojoTrap armed) with the consumer still open, and then calling StartReading()
++// with a new pipe, triggers two ready notifications on the new pipe. The second
++// notification must not reset the new pipe or cause a use-after-unmap write
++// when the socket receives data.
++TEST_F(BluetoothSerialPortImplTest, FlushReadWhilePipeFullAndReadNewPipe) {
++  mojo::Remote<mojom::SerialPort> serial_port;
++  mojo::SelfOwnedReceiverRef<mojom::SerialPortConnectionWatcher> watcher;
++  CreatePort(&serial_port, &watcher);
++
++  mojo::ScopedDataPipeProducerHandle producer1;
++  mojo::ScopedDataPipeConsumerHandle consumer1;
++  CreateDataPipe(&producer1, &consumer1);
++
++  // Fill pipe1 completely without reading from consumer1 so that ReadMore()
++  // hits MOJO_RESULT_SHOULD_WAIT and arms out_stream_watcher_.
++  const std::string fill_data = CreateTestData(kCapacityNumBytes);
++  auto fill_buffer = base::MakeRefCounted<net::StringIOBuffer>(fill_data);
++  EXPECT_CALL(mock_socket(), Receive(_, _, _))
++      .WillOnce(RunOnceCallback<1>(fill_buffer->size(), fill_buffer));
++
++  TestFuture<MojoResult, mojo::HandleSignalsState> pipe1_filled_future;
++  mojo::SimpleWatcher consumer1_watcher(
++      FROM_HERE, mojo::SimpleWatcher::ArmingPolicy::MANUAL);
++  EXPECT_EQ(MOJO_RESULT_OK,
++            consumer1_watcher.Watch(
++                consumer1.get(), MOJO_HANDLE_SIGNAL_READABLE,
++                MOJO_TRIGGER_CONDITION_SIGNALS_SATISFIED,
++                pipe1_filled_future.GetRepeatingCallback<
++                    MojoResult, const mojo::HandleSignalsState&>()));
++  consumer1_watcher.ArmOrNotify();
++
++  serial_port->StartReading(std::move(producer1));
++  auto [watch_result, watch_state] = pipe1_filled_future.Take();
++  EXPECT_EQ(watch_result, MOJO_RESULT_OK);
++  EXPECT_TRUE(watch_state.readable());
++  consumer1_watcher.Cancel();
++
++  // Flush(kReceive) while consumer1 is still open and pipe1 is full, so the
++  // watcher is cancelled while its MojoTrap is armed.
++  base::RunLoop flush_loop;
++  serial_port->Flush(mojom::SerialPortFlushMode::kReceive,
++                     flush_loop.QuitClosure());
++  flush_loop.Run();
++
++  // Now start reading on a fresh writable pipe2. Because MojoTrap remained
++  // armed across Cancel(), Watch() and ArmOrNotify() will both queue a ready
++  // notification.
++  mojo::ScopedDataPipeProducerHandle producer2;
++  mojo::ScopedDataPipeConsumerHandle consumer2;
++  CreateDataPipe(&producer2, &consumer2);
++
++  const std::string second_data = CreateTestData(16);
++  auto second_buffer = base::MakeRefCounted<net::StringIOBuffer>(second_data);
++
++  TestFuture<MockBluetoothSocket::ReceiveCompletionCallback> receive_future;
++  EXPECT_CALL(mock_socket(), Receive(_, _, _))
++      .WillOnce(WithArg<1>(InvokeFuture(receive_future)))
++      .WillOnce(RunOnceCallback<2>(BluetoothSocket::kSystemError, "Error"));
++  EXPECT_CALL(mock_socket(), Disconnect(_)).WillOnce(RunOnceCallback<0>());
++
++  serial_port->StartReading(std::move(producer2));
++  auto second_receive_callback = receive_future.Take();
++  // Ensure the second queued watcher notification has also been processed
++  // before completing the socket receive.
++  serial_port.FlushForTesting();
++
++  ASSERT_TRUE(second_receive_callback);
++  std::move(second_receive_callback).Run(second_buffer->size(), second_buffer);
++
++  std::string consumer2_data;
++  EXPECT_EQ(MOJO_RESULT_OK, ReadConsumerData(consumer2, &consumer2_data));
++  EXPECT_EQ(consumer2_data, second_data);
++
++  base::RunLoop disconnect_loop;
++  watcher->set_connection_error_handler(disconnect_loop.QuitClosure());
++  serial_port.reset();
++  disconnect_loop.Run();
++}
++
++// Closing the consumer end of the data pipe while a socket receive is pending
++// should discard the received bytes when the receive completes, rather than
++// leaking them into a subsequent StartReading() call.
++TEST_F(BluetoothSerialPortImplTest, CloseConsumerWhileReadPending) {
++  mojo::Remote<mojom::SerialPort> serial_port;
++  mojo::SelfOwnedReceiverRef<mojom::SerialPortConnectionWatcher> watcher;
++  CreatePort(&serial_port, &watcher);
++
++  mojo::ScopedDataPipeProducerHandle producer1;
++  mojo::ScopedDataPipeConsumerHandle consumer1;
++  CreateDataPipe(&producer1, &consumer1);
++
++  TestFuture<MockBluetoothSocket::ReceiveCompletionCallback> receive_future;
++  EXPECT_CALL(mock_socket(), Receive(_, _, _))
++      .WillOnce(WithArg<1>(InvokeFuture(receive_future)));
++
++  serial_port->StartReading(std::move(producer1));
++  auto receive_callback = receive_future.Take();
++  ASSERT_TRUE(receive_callback);
++
++  // Close the consumer while Receive() is in flight, then deliver data.
++  consumer1.reset();
++  auto discarded_buffer =
++      base::MakeRefCounted<net::StringIOBuffer>(kDiscardedBuffer);
++  std::move(receive_callback).Run(discarded_buffer->size(), discarded_buffer);
++
++  // Start reading on a new pipe and verify only the new data is received.
++  mojo::ScopedDataPipeProducerHandle producer2;
++  mojo::ScopedDataPipeConsumerHandle consumer2;
++  CreateDataPipe(&producer2, &consumer2);
++
++  auto write_buffer = base::MakeRefCounted<net::StringIOBuffer>(kBuffer);
++  EXPECT_CALL(mock_socket(), Receive(_, _, _))
++      .WillOnce(RunOnceCallback<1>(write_buffer->size(), write_buffer))
++      .WillOnce(RunOnceCallback<2>(BluetoothSocket::kSystemError, "Error"));
++  EXPECT_CALL(mock_socket(), Disconnect(_)).WillOnce(RunOnceCallback<0>());
++
++  serial_port->StartReading(std::move(producer2));
++
++  std::string consumer2_data;
++  EXPECT_EQ(MOJO_RESULT_OK, ReadConsumerData(consumer2, &consumer2_data));
++  EXPECT_EQ(consumer2_data, kBuffer);
++
++  base::RunLoop disconnect_loop;
++  watcher->set_connection_error_handler(disconnect_loop.QuitClosure());
++  serial_port.reset();
++  disconnect_loop.Run();
++}
++
++// Flushing kTransmit while the input pipe is empty (leaving in_stream_watcher_
++// armed) with the producer still open, and then calling StartWriting() with a
++// new readable pipe, triggers two ready notifications on the new pipe. The
++// second notification must not reset the new pipe or crash when Send()
++// completes.
++TEST_F(BluetoothSerialPortImplTest, FlushWriteWhilePipeEmptyAndWriteNewPipe) {
++  mojo::Remote<mojom::SerialPort> serial_port;
++  mojo::SelfOwnedReceiverRef<mojom::SerialPortConnectionWatcher> watcher;
++  CreatePort(&serial_port, &watcher);
++
++  mojo::ScopedDataPipeProducerHandle producer1;
++  mojo::ScopedDataPipeConsumerHandle consumer1;
++  CreateDataPipe(&producer1, &consumer1);
++
++  EXPECT_CALL(mock_socket(), Send).Times(0);
++  serial_port->StartWriting(std::move(consumer1));
++  serial_port.FlushForTesting();
++
++  // Flush(kTransmit) while producer1 is still open and empty.
++  base::RunLoop flush_loop;
++  serial_port->Flush(mojom::SerialPortFlushMode::kTransmit,
++                     flush_loop.QuitClosure());
++  flush_loop.Run();
++
++  // Start writing on a new pipe that already contains data.
++  mojo::ScopedDataPipeProducerHandle producer2;
++  mojo::ScopedDataPipeConsumerHandle consumer2;
++  CreateDataPipe(&producer2, &consumer2);
++
++  size_t written_bytes = 0;
++  EXPECT_EQ(MOJO_RESULT_OK,
++            producer2->WriteData(base::byte_span_from_cstring(kBuffer),
++                                 MOJO_WRITE_DATA_FLAG_NONE, written_bytes));
++  EXPECT_EQ(written_bytes, kBufferNumBytes);
++
++  TestFuture<scoped_refptr<net::IOBuffer>, int,
++             MockBluetoothSocket::SendCompletionCallback>
++      first_send_future;
++  TestFuture<scoped_refptr<net::IOBuffer>, int,
++             MockBluetoothSocket::SendCompletionCallback>
++      second_send_future;
++  EXPECT_CALL(mock_socket(), Send)
++      .WillOnce(WithArgs<0, 1, 2>(InvokeFuture(first_send_future)))
++      .WillOnce(WithArgs<0, 1, 2>(InvokeFuture(second_send_future)));
++  EXPECT_CALL(mock_socket(), Disconnect(_)).WillOnce(RunOnceCallback<0>());
++
++  serial_port->StartWriting(std::move(consumer2));
++  auto [first_buf, first_size, first_callback] = first_send_future.Take();
++  ASSERT_TRUE(first_buf);
++  EXPECT_EQ(first_size, static_cast<int>(kBufferNumBytes));
++  EXPECT_EQ(std::string_view(first_buf->data(), first_buf->size()),
++            std::string_view(kBuffer));
++
++  // Ensure the second queued watcher notification has also been processed
++  // before completing the socket send.
++  serial_port.FlushForTesting();
++
++  ASSERT_TRUE(first_callback);
++  std::move(first_callback).Run(kBufferNumBytes);
++
++  // Verify producer2 is still open and usable for subsequent writes.
++  written_bytes = 0;
++  EXPECT_EQ(MOJO_RESULT_OK,
++            producer2->WriteData(base::byte_span_from_cstring(kBuffer),
++                                 MOJO_WRITE_DATA_FLAG_NONE, written_bytes));
++  EXPECT_EQ(written_bytes, kBufferNumBytes);
++
++  auto [second_buf, second_size, second_callback] = second_send_future.Take();
++  ASSERT_TRUE(second_buf);
++  EXPECT_EQ(second_size, static_cast<int>(kBufferNumBytes));
++  EXPECT_EQ(std::string_view(second_buf->data(), second_buf->size()),
++            std::string_view(kBuffer));
++  ASSERT_TRUE(second_callback);
++  std::move(second_callback).Run(second_size);
++
++  base::RunLoop disconnect_loop;
++  watcher->set_connection_error_handler(disconnect_loop.QuitClosure());
++  serial_port.reset();
++  disconnect_loop.Run();
++}
++
+ }  // namespace device

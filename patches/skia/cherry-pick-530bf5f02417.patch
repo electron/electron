@@ -1,0 +1,585 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Tue, 8 Dec 2026 05:33:43 +0000
+Subject: [M150-LTS][graphite] Keep scratch textures until last read
+
+RenderPassTask::prepareResources instantiated a scratch Device's target
+from the reusable scratch pool whenever the proxy had any pending read.
+DrawTask::onUseCompleted then returned the texture to the pool once
+that count reached zero, even if the Device still had later writes or
+reads outside DrawTask tracking: an open saveLayer across snap(), a
+write flushed after its last tracked read, or a root-list copy. Another
+layer could then receive the same texture while the original contents
+were still needed, so a later read showed another surface's pixels.
+
+ProxyReadCountMap now tracks per proxy, in one O(1) hash map entry:
+- the pending tracked read count,
+- whether a snapped DrawTask write has no tracked read after it,
+- whether scratch reuse is disallowed (Device still open at snap(), or
+  read by a copy on the root task list).
+RenderPassTask uses a scratch texture only when all three allow it,
+otherwise a regular non-shareable texture. DrawTask returns only
+Shareable::kScratch textures to the pool. Device keeps fLastTask across
+an empty flush and clears it after snap().
+
+Without the fix, all three NotifyInUseTest cases added in the previous
+patchset fail with wrong layer colors (5 failures):
+OpenLayerBackdropAcrossRecordings (keepInnerOpen, closeInner),
+BalancedLayerMidFlushPreservesScratch, and
+AbandonedOpenLayerDoesNotClobberScratch.
+
+Alternatives considered:
+- Keeping the read count in a single DrawTask per scratch Device (the
+  NOTE in ScratchResourceManager.h) would remove ProxyReadCountMap, but
+  needs atlas flushes to stop splitting a Device into several DrawTasks;
+  too large a refactor for this fix
+- Never giving layers scratch textures is a one-line fix, but every
+  saveLayer in a Recording would keep its own texture, raising GPU
+  memory on pages with many layers
+
+Tested:
+- dm --src tests --config grvk -m NotifyInUseTest, Debug and Release,
+  Linux x86_64, clang 22, Graphite Vulkan on Mesa Lavapipe 26.1: the
+  3 new tests, Snapshot, AsImage and 15 Layer blend tests pass; 14
+  advanced/HSL Layer blend tests fail identically without the change
+- dm --src tests --config grvk --match '~Ganesh', Debug and Release:
+  3626 tests, 62 failures in 15 tests (BigImageTest_Graphite and the
+  14 Layer blend tests above), all failing identically without the
+  change; 0 new failures
+- Mutation check: dropping the snap() disallow or the unread-write
+  check makes OpenLayerBackdropAcrossRecordings /
+  AbandonedOpenLayerDoesNotClobberScratch fail;
+  BalancedLayerMidFlushPreservesScratch is guarded twice and fails
+  only when both the RenderPassTask scratch check and keeping
+  fLastTask across an empty flush are removed
+- Trybots on patchset 2, all green:
+  Test-Mac15-Clang-MacMini16.10-GPU-AppleM4-arm64-Debug-All-ASAN_Graphite_Native_Metal,
+  Test-Mac14-Clang-MacMini9.1-GPU-AppleM1-arm64-Debug-All-ASAN_Graphite_Dawn_Metal,
+  Test-Ubuntu24.04-Clang-NUC11TZi5-GPU-IntelIrisXe-x86_64-Debug-All-DDL3_ASAN_Vulkan
+  (Ganesh only, does not run the Graphite tests)
+
+Not tested:
+- Root-list copies of a scratch Device (Device::notifyInUse without a
+  DrawContext, Device::makeImageCopy) have no test: no public API
+  reaches them with controllable task order
+- Graphite Vulkan on a physical GPU, Android, Windows
+
+Bug: chromium:589891969, chromium:582927014
+Assisted-by: Claude Opus 5.5 (Medium)
+Change-Id: I3b10d6106e3a304629b4759dd3b0c8a6a8bd3136
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1441916
+Commit-Queue: Julia Lavrova <jlavrova@google.com>
+Reviewed-by: Michael Ludwig <michaelludwig@google.com>
+(cherry picked from commit b056f9e938879a65adad25700b24d5bd0be8a830)
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1449676
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Reviewed-by: Julia Lavrova <jlavrova@google.com>
+
+Electron adaptation notes (43-x-y):
+- src/gpu/graphite/Device.cpp: Device::notifyInUse() conflicted because this branch already carries the later fix that defers scratch reads through DrawContext::stageScratchReadDependency() (commit "[graphite] Stamp glyph atlas tokens after toKey"), whereas the M150-LTS merge was written against the older addPendingRead()+recordDependency() form. Kept the branch's drawContext path (stageScratchReadDependency) and took the upstream root-copy path (disallowScratch() instead of addPendingRead()+add(fLastTask)), which is exactly what the main CL (b056f9e9) does on top of that fix. The flushPendingWork(nullptr)-before-copy hunk, the makeImageCopy() disallowScratch() hunk, Device::clearLastTask() and the fLastTask/recordScratchWrite() hunk in flushPendingWork() applied unchanged.
+- All other files (Device.h, Recorder.cpp, RecorderPriv.h, ScratchResourceManager.{h,cpp}, task/DrawTask.cpp, task/RenderPassTask.cpp, tests/graphite/NotifyInUseTest.cpp) applied without conflict.
+
+diff --git a/src/gpu/graphite/Device.cpp b/src/gpu/graphite/Device.cpp
+index a26c68d4ce0420c6f71b7196fa4513aa6c79adaa..02f65dcdd18d858562f1f304d2bc7a0fc4cbe1e1 100644
+--- a/src/gpu/graphite/Device.cpp
++++ b/src/gpu/graphite/Device.cpp
+@@ -564,17 +564,21 @@ void Device::setImmutable() {
+ 
+ bool Device::notifyInUse(Recorder* recorder, DrawContext* drawContext) {
+     if (this->isScratchDevice()) {
++        if (!drawContext && fRecorder == recorder) {
++            // Flush any pending work to the root task list before the subsequent copy task
++            this->flushPendingWork(/*drawContext=*/nullptr);
++        }
+         if (fLastTask) {
+             if (drawContext) {
+                 // Defer the pending read count and DrawTask dependency until drawContext records
+                 // the draw so mid-draw flushes or aborted draws cannot orphan the read count
+                 drawContext->stageScratchReadDependency(fDC->target().refProxy(), fLastTask);
+             } else {
+-                // If there's no `drawContext` this notify represents a copy, so for now append the
+-                // task to the root task list since that is where the subsequent copy task will go
+-                // as well.
+-                recorder->priv().addPendingRead(fDC->target().proxy());
+-                recorder->priv().add(fLastTask);
++                // fLastTask is already on the root task list from flushPendingWork(nullptr).
++                // Root copy tasks do not participate in ScratchResourceManager scope tracking, so
++                // disallow scratch instantiation to keep the target alive until the copy executes
++                SkASSERT(!fRecorder || fRecorder == recorder);
++                recorder->priv().disallowScratch(fDC->target().proxy());
+             }
+         } else {
+             // If there's no draw task yet, there are two possible scenarios:
+@@ -676,6 +680,11 @@ sk_sp<Image> Device::makeImageCopy(const SkIRect& subset,
+     // Although we have our own DrawContext here, we pass a nullptr to both flushPendingWork and
+     // Image::Copy so that tasks end up on the root task list.
+     this->flushPendingWork(/*drawContext=*/nullptr);
++    if (this->isScratchDevice()) {
++        // Root copy tasks do not participate in ScratchResourceManager scope tracking, so prevent
++        // an earlier tracked read from returning this target before the copy executes
++        fRecorder->priv().disallowScratch(fDC->target().proxy());
++    }
+ 
+     std::string label = fDC->target().proxy()->label();
+     if (label.empty()) {
+@@ -2189,6 +2198,8 @@ sk_sp<Task> Device::lastDrawTask() const {
+     return fLastTask;
+ }
+ 
++void Device::clearLastTask() { fLastTask = nullptr; }
++
+ void Device::flushPendingWork(DrawContext* drawContext) {
+     TRACE_EVENT0("skia.gpu", TRACE_FUNC);
+ 
+@@ -2223,7 +2234,13 @@ void Device::flushPendingWork(DrawContext* drawContext) {
+         if (this->isScratchDevice()) {
+             // TODO(b/323887221): Once shared atlas resources are less brittle, scratch devices
+             // won't flush to the recorder at all and will only store the snapped task here.
+-            fLastTask = drawTask;
++
++            // Preserve fLastTask when drawTask is null so an empty flush (e.g. setImmutable()
++            // after an earlier dependency flush) does not drop dependency tracking for prior draws
++            if (drawTask) {
++                fLastTask = drawTask;
++                fRecorder->priv().recordScratchWrite(fDC->target().proxy());
++            }
+         } else {
+             // Non-scratch devices do not need to point back to the last snapped task since they are
+             // always added to the root task list.
+diff --git a/src/gpu/graphite/Device.h b/src/gpu/graphite/Device.h
+index 0ccac4a16279a360f2b18b0b4180eb58f2a297a0..62bafdf73ade149938bba76e26965de08a7a1b6d 100644
+--- a/src/gpu/graphite/Device.h
++++ b/src/gpu/graphite/Device.h
+@@ -162,6 +162,8 @@ public:
+ 
+     // Only used for scratch devices.
+     sk_sp<Task> lastDrawTask() const;
++    // Clears the cached last DrawTask after Recorder::snap() finalizes the Recording's task graph
++    void clearLastTask();
+ 
+     // Called by an Image wrapping this Device to mark that the pending contents of this Device
+     // will be read by `recorder`, and specifically by `drawContext` (if non-null). Flushes any
+diff --git a/src/gpu/graphite/Recorder.cpp b/src/gpu/graphite/Recorder.cpp
+index ef0d33983efe88b616c16e20c414d70af70d0a66..52dcc7de3bd1fb598a75a28a110ffefe6208509d 100644
+--- a/src/gpu/graphite/Recorder.cpp
++++ b/src/gpu/graphite/Recorder.cpp
+@@ -210,6 +210,15 @@ std::unique_ptr<Recording> Recorder::snap() {
+     // Collect all pending tasks on the deferred recording canvas and any other tracked device.
+     this->priv().flushTrackedDevices(SK_DUMP_TASKS_CODE("Recorder::Snap"));
+ 
++    // Any scratch Device still registered after flushTrackedDevices() remains open (e.g. an
++    // unrestored saveLayer) and may be read or written in a later Recording, so its target cannot
++    // use a reusable scratch texture
++    for (const sk_sp<Device>& device : fTrackedDevices) {
++        if (device->isScratchDevice()) {
++            fProxyReadCounts->disallowScratch(device->target().proxy());
++        }
++    }
++
+     // The scratch resources only need to be tracked until prepareResources() is finished, so
+     // Recorder doesn't hold a persistent manager and it can be deleted when snap() returns.
+     ScratchResourceManager scratchManager{fResourceProvider, std::move(fProxyReadCounts)};
+@@ -262,6 +271,11 @@ std::unique_ptr<Recording> Recorder::snap() {
+     fRuntimeEffectDict = sk_make_sp<RuntimeEffectDictionary>();
+     fProxyReadCounts = std::make_unique<ProxyReadCountMap>();
+     fFloatStorageManager = sk_make_sp<FloatStorageManager>();
++    for (const auto& device : fTrackedDevices) {
++        if (device) {
++            device->clearLastTask();
++        }
++    }
+     if (!fRequireOrderedRecordings) {
+         fAtlasProvider->invalidateAtlases();
+     }
+@@ -598,6 +612,16 @@ void RecorderPriv::addPendingRead(const TextureProxy* proxy) {
+     fRecorder->fProxyReadCounts->increment(proxy);
+ }
+ 
++void RecorderPriv::recordScratchWrite(const TextureProxy* proxy) {
++    ASSERT_SINGLE_OWNER_PRIV
++    fRecorder->fProxyReadCounts->recordWrite(proxy);
++}
++
++void RecorderPriv::disallowScratch(const TextureProxy* proxy) {
++    ASSERT_SINGLE_OWNER_PRIV
++    fRecorder->fProxyReadCounts->disallowScratch(proxy);
++}
++
+ void RecorderPriv::add(sk_sp<Task> task) {
+     ASSERT_SINGLE_OWNER_PRIV
+     // Associate each task with current flush count.
+diff --git a/src/gpu/graphite/RecorderPriv.h b/src/gpu/graphite/RecorderPriv.h
+index 0f0f8db049b78b61735aa50762fa456a37a391be..6f4981016b0b28414bae07ccbe3571611818aaff 100644
+--- a/src/gpu/graphite/RecorderPriv.h
++++ b/src/gpu/graphite/RecorderPriv.h
+@@ -97,8 +97,12 @@ public:
+     }
+     ProxyCache* proxyCache() { return this->resourceProvider()->proxyCache(); }
+ 
+-    // NOTE: Temporary access for DrawTask to manipulate pending read counts.
++    // Temporary access for DrawContext, DrawTask, and Device to track scratch proxy reads/writes
+     void addPendingRead(const TextureProxy*);
++    // Records that a scratch proxy has a newly snapped DrawTask write in the current Recording
++    void recordScratchWrite(const TextureProxy*);
++    // Prevents proxy from instantiating as a reusable scratch texture in the current Recording
++    void disallowScratch(const TextureProxy*);
+ 
+     static sk_sp<TextureProxy> CreateCachedProxy(Recorder*,
+                                                  const SkBitmap&,
+diff --git a/src/gpu/graphite/ScratchResourceManager.cpp b/src/gpu/graphite/ScratchResourceManager.cpp
+index 7ca8d2bf7f3476d5914aa170326884b481bfb3a2..af791cf267dadd94590e731658439e70e65a662e 100644
+--- a/src/gpu/graphite/ScratchResourceManager.cpp
++++ b/src/gpu/graphite/ScratchResourceManager.cpp
+@@ -17,8 +17,8 @@ namespace skgpu::graphite {
+ #if defined(SK_DEBUG)
+ bool ProxyReadCountMap::hasPendingReads() const {
+     bool hasPendingReads = false;
+-    fCounts.foreach([&hasPendingReads](const TextureProxy*, int proxyReadCount) {
+-        hasPendingReads |= (proxyReadCount > 0);
++    fCounts.foreach ([&hasPendingReads](const TextureProxy*, const Entry& entry) {
++        hasPendingReads |= (entry.fReadCount > 0);
+     });
+     return hasPendingReads;
+ }
+diff --git a/src/gpu/graphite/ScratchResourceManager.h b/src/gpu/graphite/ScratchResourceManager.h
+index ff992de03cd4264030bb5b3ca77975473e871803..e0bb3225c51dc7a17904a81e3cea09fbb98f72eb 100644
+--- a/src/gpu/graphite/ScratchResourceManager.h
++++ b/src/gpu/graphite/ScratchResourceManager.h
+@@ -32,29 +32,62 @@ public:
+     ProxyReadCountMap() = default;
+ 
+     void increment(const TextureProxy* proxy) {
+-        int* count = fCounts.find(proxy);
+-        if (!count) {
+-            count = fCounts.set(proxy, 0);
+-        }
+-        (*count)++;
++        Entry& entry = fCounts[proxy];
++        entry.fReadCount++;
++        entry.fHasUnreadWrite = false;
+     }
+ 
+     bool decrement(const TextureProxy* proxy) {
+-        int* count = fCounts.find(proxy);
+-        SkASSERT(count && *count > 0);
+-        (*count)--;
+-        return *count == 0;
++        Entry* entry = fCounts.find(proxy);
++        SkASSERT(entry);
++        SkASSERT(entry->fReadCount > 0);
++        entry->fReadCount--;
++        return entry->fReadCount == 0;
+     }
+ 
+     int get(const TextureProxy* proxy) const {
+-        const int* count = fCounts.find(proxy);
+-        return count ? *count : 0;
++        const Entry* entry = fCounts.find(proxy);
++        return entry ? entry->fReadCount : 0;
++    }
++
++    // Marks proxy as having a snapped DrawTask write with no subsequent tracked read yet
++    void recordWrite(const TextureProxy* proxy) { fCounts[proxy].fHasUnreadWrite = true; }
++
++    // Marks an already-tracked proxy ineligible for scratch instantiation when its contents must
++    // outlive intra-Recording tracked reads (open Device across snap() or untracked root copy)
++    void disallowScratch(const TextureProxy* proxy) {
++        // Only update existing entries: increment() and recordWrite() only insert proxies whose
++        // lifetime is anchored until snap() by a DrawTask in fRootTaskList, avoiding dangling keys
++        // when unused unique() scratch Devices are cleaned up mid-Recording
++        if (Entry* entry = fCounts.find(proxy)) {
++            entry->fDisallowed = true;
++        }
++    }
++
++    // Returns true iff proxy has pending tracked reads, no trailing unread write, and has not
++    // been disallowed from scratch reuse
++    bool canInstantiateAsScratch(const TextureProxy* proxy) const {
++        const Entry* entry = fCounts.find(proxy);
++        return entry && entry->fReadCount > 0 && !entry->fHasUnreadWrite && !entry->fDisallowed;
+     }
+ 
+     SkDEBUGCODE(bool hasPendingReads() const;)
+ 
+ private:
+-    skia_private::THashMap<const TextureProxy*, int> fCounts;
++    // A scratch texture may be reused once its read count drops to zero only if every use in this
++    // Recording is a tracked read and the last one releases it; each field records how that fails
++    struct Entry {
++        // Tracked reads not yet completed; DrawTask::onUseCompleted returns the texture at zero
++        int fReadCount = 0;
++        // A flushed write has no tracked read after it; releasing at zero would let that write land
++        // in a texture already handed to another layer. Cleared by the next increment()
++        bool fHasUnreadWrite = false;
++        // Used outside tracked reads (Device still open at snap() or copied on the root task list),
++        // so fReadCount does not bound its lifetime. Never cleared within a Recording
++        bool fDisallowed = false;
++    };
++
++    skia_private::THashMap<const TextureProxy*, Entry> fCounts;
+ };
+ 
+ /**
+@@ -168,6 +201,12 @@ public:
+         return fProxyReadCounts->get(proxy);
+     }
+ 
++    // Returns true if proxy has pending reads in this Recording, has no trailing unread writes,
++    // and does not outlive this Recording on a tracked Device or untracked copy
++    bool canInstantiateAsScratch(const TextureProxy* proxy) const {
++        return fProxyReadCounts->canInstantiateAsScratch(proxy);
++    }
++
+     // Returns true if the read count reached zero; must only be called if it was > 0 previously.
+     bool removePendingRead(const TextureProxy* proxy) {
+         return fProxyReadCounts->decrement(proxy);
+diff --git a/src/gpu/graphite/task/DrawTask.cpp b/src/gpu/graphite/task/DrawTask.cpp
+index 18cdeb74f4bee17860d9b8e84c19b3b1d8bac3b5..60123aa42801aad6cd891e261bbeed2f16f3d967 100644
+--- a/src/gpu/graphite/task/DrawTask.cpp
++++ b/src/gpu/graphite/task/DrawTask.cpp
+@@ -8,6 +8,7 @@
+ #include "src/gpu/graphite/task/DrawTask.h"
+ 
+ #include "include/private/base/SkAssert.h"
++#include "src/gpu/graphite/ResourceTypes.h"
+ #include "src/gpu/graphite/ScratchResourceManager.h"
+ #include "src/gpu/graphite/Texture.h"  // IWYU pragma: keep
+ 
+@@ -58,7 +59,11 @@ void DrawTask::onUseCompleted(ScratchResourceManager* scratchManager) {
+     SkASSERT(!fTarget->isLazy() && fTarget->isInstantiated());
+     SkASSERT(scratchManager->pendingReadCount(fTarget.get()) > 0);
+     if (scratchManager->removePendingRead(fTarget.get())) {
+-        scratchManager->returnTexture(fTarget->refTexture());
++        // Targets disallowed from scratch reuse (e.g. open across snap() or copied on the root
++        // task list) still decrement tracked reads here, but use non-scratch textures
++        if (fTarget->texture()->shareable() == Shareable::kScratch) {
++            scratchManager->returnTexture(fTarget->refTexture());
++        }
+     }
+ }
+ 
+diff --git a/src/gpu/graphite/task/RenderPassTask.cpp b/src/gpu/graphite/task/RenderPassTask.cpp
+index 33ce782ae3b411eb7c30fdba2d32ab58eccaf15c..baaf832c945a461844d883ff08ef9dbb1c6de449 100644
+--- a/src/gpu/graphite/task/RenderPassTask.cpp
++++ b/src/gpu/graphite/task/RenderPassTask.cpp
+@@ -131,15 +131,10 @@ Task::Status RenderPassTask::prepareResources(ResourceProvider* resourceProvider
+     SkASSERT(fTarget);
+ 
+     bool instantiated;
+-    if (scratchManager->pendingReadCount(fTarget.get()) == 0) {
+-        // TODO(b/389908339, b/338976898): If there are no pending reads on a scratch texture
+-        // instantiation request, it means that the scratch Device was caught by a
+-        // Recorder::flushTrackedDevices() event but hasn't actually been restored to its parent. In
+-        // this case, the eventual read of the surface will be in another Recording and it can't be
+-        // allocated as a true scratch resource.
+-        //
+-        // Without pending reads, DrawTask does not track its lifecycle to return the scratch
+-        // resource, so we need to match that and instantiate with a regular non-shareable resource.
++    if (!scratchManager->canInstantiateAsScratch(fTarget.get())) {
++        // Targets with no pending reads, a trailing unread write, or a Device/copy lifetime
++        // exceeding intra-Recording tracked reads are not bounded by DrawTask::onUseCompleted in
++        // this Recording and need a regular non-shareable resource
+         instantiated = TextureProxy::InstantiateIfNotLazy(resourceProvider, fTarget.get());
+     } else {
+         instantiated = TextureProxy::InstantiateIfNotLazy(scratchManager, fTarget.get());
+diff --git a/tests/graphite/NotifyInUseTest.cpp b/tests/graphite/NotifyInUseTest.cpp
+index 01476c344d2b87a95bcfaa68d1b934b3b5544240..63b0afc87726d67ca8b83913714859c559b5f44c 100644
+--- a/tests/graphite/NotifyInUseTest.cpp
++++ b/tests/graphite/NotifyInUseTest.cpp
+@@ -8,13 +8,16 @@
+ #include "include/core/SkCanvas.h"
+ #include "include/core/SkColor.h"
+ #include "include/core/SkImage.h"
++#include "include/core/SkImageFilter.h"
+ #include "include/core/SkImageInfo.h"
+ #include "include/core/SkPaint.h"
+ #include "include/core/SkRect.h"
+ #include "include/core/SkSurface.h"
+ #include "include/effects/SkBlurMaskFilter.h"
++#include "include/effects/SkImageFilters.h"
+ #include "include/gpu/graphite/Context.h"
+ #include "include/gpu/graphite/Recorder.h"
++#include "include/gpu/graphite/Recording.h"
+ #include "include/gpu/graphite/Surface.h"
+ #include "tests/Test.h"
+ 
+@@ -64,6 +67,73 @@ bool layer_test(SkBitmap& bitmap, Context* context, SkBlendMode blendMode) {
+     return canvas->readPixels(bitmap, 0, 0);
+ }
+ 
++bool snap_and_insert(Context* context, Recorder* recorder) {
++    std::unique_ptr<Recording> recording = recorder->snap();
++    if (!recording) {
++        return false;
++    }
++    InsertRecordingInfo info;
++    info.fRecording = recording.get();
++    return context->insertRecording(info);
++}
++
++struct ScratchLayerTestEnv {
++    static constexpr SkRect kFullBounds = {0, 0, 64, 64};
++    static constexpr SkRect kInnerBounds = {0, 0, 16, 16};
++
++    std::unique_ptr<Recorder> fRecorder;
++    SkImageInfo fInfo = SkImageInfo::Make(64, 64, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
++    sk_sp<SkImageFilter> fBackdropBlur = SkImageFilters::Blur(1.0f, 1.0f, nullptr);
++
++    explicit ScratchLayerTestEnv(Context* context) : fRecorder(context->makeRecorder()) {}
++
++    sk_sp<SkSurface> makeSurface() const {
++        return SkSurfaces::RenderTarget(fRecorder.get(), fInfo);
++    }
++
++    void drawBalancedSolidLayer(SkSurface* surface, SkColor color) const {
++        SkCanvas* canvas = surface->getCanvas();
++        canvas->clear(SK_ColorBLACK);
++        canvas->saveLayer(&kFullBounds, nullptr);
++        SkPaint paint;
++        paint.setColor(color);
++        canvas->drawRect(kFullBounds, paint);
++        canvas->restore();
++    }
++
++    void openBackdropSampledLayer(SkCanvas* canvas, SkColor color, bool closeInner) const {
++        canvas->saveLayer(&kFullBounds, nullptr);
++        SkPaint paint;
++        paint.setColor(color);
++        canvas->drawRect(kFullBounds, paint);
++        canvas->save();
++        canvas->clipRect(kInnerBounds);
++        canvas->saveLayer(SkCanvas::SaveLayerRec(&kInnerBounds, nullptr, fBackdropBlur.get(), 0));
++        if (closeInner) {
++            canvas->restore();
++            canvas->restore();
++        }
++    }
++};
++
++void assert_pixel_color(
++        skiatest::Reporter* reporter, SkSurface* surface, int x, int y, SkColor expected) {
++    SkBitmap bitmap;
++    bitmap.allocPixels(SkImageInfo::Make(1, 1, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
++    if (!surface->readPixels(bitmap, x, y)) {
++        ERRORF(reporter, "readPixels(%d, %d) failed", x, y);
++        return;
++    }
++    SkColor actual = bitmap.getColor(0, 0);
++    REPORTER_ASSERT(reporter,
++                    actual == expected,
++                    "Pt(%d,%d): expected 0x%08X, got 0x%08X",
++                    x,
++                    y,
++                    expected,
++                    actual);
++}
++
+ } // namespace
+ 
+ /*
+@@ -423,3 +493,105 @@ DEFINE_LAYER_BLEND_TEST(Color, SkBlendMode::kColor, 0xFF0099FF, 0xCC33FF99, 0xFF
+                                                     0xFFFF4314)
+ DEFINE_LAYER_BLEND_TEST(Luminosity, SkBlendMode::kLuminosity, 0xFF0099FF, 0xCC33FF99, 0xFF60BFFF,
+                                                               0xFFFE3302, 0xFF2180C0)
++
++// Open saveLayer targets sampled by an inner backdrop filter must retain their own backing
++// store across Recorder::snap() when later Recordings allocate matching scratch layers
++DEF_GRAPHITE_TEST_FOR_RENDERING_CONTEXTS(NotifyInUseTestOpenLayerBackdropAcrossRecordings,
++                                         reporter,
++                                         context,
++                                         CtsEnforcement::kNextRelease) {
++    if (context->supportsProtectedContent()) {
++        return;
++    }
++
++    ScratchLayerTestEnv env(context);
++    for (bool closeInnerBeforeSnap : {false, true}) {
++        skiatest::ReporterContext subtest(reporter,
++                                          closeInnerBeforeSnap ? "closeInner" : "keepInnerOpen");
++
++        sk_sp<SkSurface> surfaceA = env.makeSurface();
++        sk_sp<SkSurface> surfaceB = env.makeSurface();
++        REPORTER_ASSERT(reporter, surfaceA && surfaceB);
++
++        SkCanvas* canvasA = surfaceA->getCanvas();
++        canvasA->clear(SK_ColorBLACK);
++        env.openBackdropSampledLayer(canvasA, SK_ColorBLUE, closeInnerBeforeSnap);
++        REPORTER_ASSERT(reporter, snap_and_insert(context, env.fRecorder.get()));
++
++        env.drawBalancedSolidLayer(surfaceB.get(), SK_ColorGREEN);
++        REPORTER_ASSERT(reporter, snap_and_insert(context, env.fRecorder.get()));
++
++        canvasA->restoreToCount(1);
++        REPORTER_ASSERT(reporter, snap_and_insert(context, env.fRecorder.get()));
++
++        assert_pixel_color(reporter, surfaceA.get(), 8, 8, SK_ColorBLUE);
++        assert_pixel_color(reporter, surfaceA.get(), 48, 48, SK_ColorBLUE);
++        assert_pixel_color(reporter, surfaceB.get(), 32, 32, SK_ColorGREEN);
++    }
++}
++
++// A balanced saveLayer whose pending draws were already flushed by a dependent surface before
++// restore() must keep its scratch backing until its parent composite pass reads it
++DEF_GRAPHITE_TEST_FOR_RENDERING_CONTEXTS(NotifyInUseTestBalancedLayerMidFlushPreservesScratch,
++                                         reporter,
++                                         context,
++                                         CtsEnforcement::kNextRelease) {
++    if (context->supportsProtectedContent()) {
++        return;
++    }
++
++    ScratchLayerTestEnv env(context);
++    sk_sp<SkSurface> surfaceA = env.makeSurface();
++    sk_sp<SkSurface> surfaceB = env.makeSurface();
++    sk_sp<SkSurface> helperSurface = SkSurfaces::RenderTarget(
++            env.fRecorder.get(),
++            SkImageInfo::Make(16, 16, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
++    REPORTER_ASSERT(reporter, surfaceA && surfaceB && helperSurface);
++
++    helperSurface->getCanvas()->clear(SK_ColorGREEN);
++
++    SkCanvas* canvasA = surfaceA->getCanvas();
++    canvasA->clear(SK_ColorBLACK);
++    env.openBackdropSampledLayer(canvasA, SK_ColorGREEN, /*closeInner=*/true);
++
++    // Modifying helperSurface after sampling flushes canvasA's open layer before restore()
++    canvasA->drawImage(SkSurfaces::AsImage(helperSurface), 0, 0);
++    helperSurface->getCanvas()->clear(SK_ColorWHITE);
++    helperSurface.reset();
++    canvasA->restore();
++
++    env.drawBalancedSolidLayer(surfaceB.get(), SK_ColorRED);
++
++    REPORTER_ASSERT(reporter, snap_and_insert(context, env.fRecorder.get()));
++    assert_pixel_color(reporter, surfaceA.get(), 48, 48, SK_ColorGREEN);
++    assert_pixel_color(reporter, surfaceB.get(), 48, 48, SK_ColorRED);
++}
++
++// Destroying a surface while an open backdrop-sampled layer still has unflushed draws must not
++// allow its trailing flush during snap() to overwrite another layer's scratch texture
++DEF_GRAPHITE_TEST_FOR_RENDERING_CONTEXTS(NotifyInUseTestAbandonedOpenLayerDoesNotClobberScratch,
++                                         reporter,
++                                         context,
++                                         CtsEnforcement::kNextRelease) {
++    if (context->supportsProtectedContent()) {
++        return;
++    }
++
++    ScratchLayerTestEnv env(context);
++    sk_sp<SkSurface> droppedSurface = env.makeSurface();
++    REPORTER_ASSERT(reporter, droppedSurface);
++
++    SkCanvas* droppedCanvas = droppedSurface->getCanvas();
++    env.openBackdropSampledLayer(droppedCanvas, SK_ColorBLUE, /*closeInner=*/true);
++    SkPaint bluePaint;
++    bluePaint.setColor(SK_ColorBLUE);
++    droppedCanvas->drawRect(ScratchLayerTestEnv::kFullBounds, bluePaint);
++    droppedSurface.reset();
++
++    sk_sp<SkSurface> activeSurface = env.makeSurface();
++    REPORTER_ASSERT(reporter, activeSurface);
++    env.drawBalancedSolidLayer(activeSurface.get(), SK_ColorGREEN);
++
++    REPORTER_ASSERT(reporter, snap_and_insert(context, env.fRecorder.get()));
++    assert_pixel_color(reporter, activeSurface.get(), 48, 48, SK_ColorGREEN);
++}

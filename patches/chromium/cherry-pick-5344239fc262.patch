@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Philip=20J=C3=A4genstedt?= <foolip@chromium.org>
+Date: Wed, 2 Dec 2026 01:03:24 -0800
+Subject: Prune stale IntersectionObserver entries unconditionally
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+When an observer's explicit root or implicit-root target moves to
+another frame, the old frame's IntersectionObserverController still
+computes intersections for it during passes without kUpdateTracking
+(such as ComputePostLayoutIntersections()). Because the other frame may
+be throttled or on an independent LocalFrameRoot with pending slot
+assignments, this can crash in IntersectionGeometry or trigger
+synchronous slot assignment recalc during ComputeIntersections().
+
+https://crrev.com/c/7038511 moved pruning of tracked entries into
+ComputeIntersections() and gated all of it on kUpdateTracking. Only
+the post-loop passes, which drop disconnected roots and targets after
+they have had a chance to produce a final not-intersecting
+notification, need to wait for a kUpdateTracking pass. Run the
+pre-loop stale-entry passes (and empty-bucket cleanup)
+unconditionally.
+
+Bug: 589824264
+Change-Id: I8559943f9358490f2e4a4d42763465305aa41ed7
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8890003
+Reviewed-by: Stefan Zager <szager@chromium.org>
+Auto-Submit: Philip Jägenstedt <foolip@chromium.org>
+Commit-Queue: Philip Jägenstedt <foolip@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1760006}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.cc: ComputeIntersections() on this branch takes `unsigned flags`, so the kUpdateTracking test stays `flags & IntersectionObservation::kUpdateTracking` instead of upstream's `flags.Has(...)`; the explicit-root pruning was made unconditional as upstream. The implicit-root observation pruning and empty-bucket cleanup hunks applied unchanged.
+- third_party/blink/renderer/core/intersection_observer/intersection_observer_test.cc: the merge context contained two tests from a different upstream change (DirtySlotAssignmentInThrottledFrameObservedFromResizeObserver, DirtySlotAssignmentWithCrossDocumentExplicitRoot) that are not on this branch; appended only the new PostLayoutTestIntersectionObserverDelegate helper and PostLayoutComputePrunesMovedCrossFrameObservers test. Added explicit includes for dummy_page_holder.h, dom/shadow_root.h and html_names.h, which this branch's test file did not already include.
+
+diff --git a/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.cc b/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.cc
+index e3d690a130c4c2b5c38cb5c86eb57bdce39280f9..d1d21c99add7f6f4cddf5ec50ad989a058e3c6e9 100644
+--- a/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.cc
++++ b/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.cc
+@@ -186,17 +186,19 @@ void IntersectionObserverController::ComputeIntersections(
+     }
+   };
+ 
++  // Disconnected same-document roots/targets are only pruned in the
++  // post-lifecycle pass (kUpdateTracking). Other passes compute only a subset
++  // of observers, so pruning there would drop entries that the post-lifecycle
++  // pass still needs to notify as "not intersecting".
+   bool update_tracking = flags & IntersectionObservation::kUpdateTracking;
+-  if (update_tracking) {
+-    // If the root has disappeared, then this observer is toast. If the
+-    // root is in another document, that document will take over updates.
+-    tracked_explicit_root_observers_.erase_if(
+-        [&frame_view](const auto& observer) {
+-          return !observer->HasObservations() || !observer->root() ||
+-                 observer->root()->GetDocument().GetFrame() !=
+-                     &frame_view.GetFrame();
+-        });
+-  }
++
++  // If the root has disappeared, then this observer is toast. If the
++  // root is in another document, that document will take over updates.
++  tracked_explicit_root_observers_.erase_if([&frame_view](
++                                                const auto& observer) {
++    return !observer->HasObservations() || !observer->root() ||
++           observer->root()->GetDocument().GetFrame() != &frame_view.GetFrame();
++  });
+   for (auto& observer : tracked_explicit_root_observers_) {
+     DCHECK(!observer->RootIsImplicit());
+     compute_observer_intersections(*observer, observer->Observations());
+@@ -212,15 +214,13 @@ void IntersectionObserverController::ComputeIntersections(
+ 
+   for (auto& [observer, observations] : tracked_implicit_root_observations_) {
+     DCHECK(observer->RootIsImplicit());
+-    if (update_tracking) {
+-      // If the target has disappeared, then this observation is toast. If the
+-      // target is in another document, that document will take over updates.
+-      observations.erase_if([&frame_view](const auto& observation) {
+-        return !observation->Target() ||
+-               observation->Target()->GetDocument().GetFrame() !=
+-                   &frame_view.GetFrame();
+-      });
+-    }
++    // If the target has disappeared, then this observation is toast. If the
++    // target is in another document, that document will take over updates.
++    observations.erase_if([&frame_view](const auto& observation) {
++      return !observation->Target() ||
++             observation->Target()->GetDocument().GetFrame() !=
++                 &frame_view.GetFrame();
++    });
+     compute_observer_intersections(*observer, observations);
+     if (update_tracking) {
+       // If the target is not connected, then we should have just generated a
+@@ -231,10 +231,8 @@ void IntersectionObserverController::ComputeIntersections(
+       });
+     }
+   }
+-  if (update_tracking) {
+-    tracked_implicit_root_observations_.erase_if(
+-        [](const auto& entry) { return entry.value.empty(); });
+-  }
++  tracked_implicit_root_observations_.erase_if(
++      [](const auto& entry) { return entry.value.empty(); });
+ 
+   if (metrics_aggregator) {
+     metrics_aggregator->RecordCountSample(
+diff --git a/third_party/blink/renderer/core/intersection_observer/intersection_observer_test.cc b/third_party/blink/renderer/core/intersection_observer/intersection_observer_test.cc
+index 82850f577f701910322144b88f1d96bb5116530e..fa2f14fcd30567757a55983e4f5d1fc7fa7255cd 100644
+--- a/third_party/blink/renderer/core/intersection_observer/intersection_observer_test.cc
++++ b/third_party/blink/renderer/core/intersection_observer/intersection_observer_test.cc
+@@ -12,10 +12,12 @@
+ #include "third_party/blink/renderer/bindings/core/v8/v8_union_document_element.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_union_double_doublesequence.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/renderer/core/dom/shadow_root.h"
+ #include "third_party/blink/renderer/core/exported/web_view_impl.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+ #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
++#include "third_party/blink/renderer/core/html_names.h"
+ #include "third_party/blink/renderer/core/intersection_observer/element_intersection_observer_data.h"
+ #include "third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.h"
+ #include "third_party/blink/renderer/core/intersection_observer/intersection_observer_delegate.h"
+@@ -23,6 +25,7 @@
+ #include "third_party/blink/renderer/core/layout/layout_view.h"
+ #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
+ #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
++#include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
+ #include "third_party/blink/renderer/core/testing/intersection_observer_test_helper.h"
+ #include "third_party/blink/renderer/core/testing/sim/sim_compositor.h"
+ #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
+@@ -3928,4 +3931,109 @@ TEST_F(IntersectionObserverTest,
+   EXPECT_FALSE(observer_delegate->LastEntry()->isIntersecting());
+ }
+ 
++namespace {
++
++class PostLayoutTestIntersectionObserverDelegate final
++    : public TestIntersectionObserverDelegate {
++ public:
++  explicit PostLayoutTestIntersectionObserverDelegate(Document& document)
++      : TestIntersectionObserverDelegate(document) {}
++
++  IntersectionObserver::DeliveryBehavior GetDeliveryBehavior() const override {
++    return IntersectionObserver::kDeliverDuringPostLayoutSteps;
++  }
++};
++
++}  // namespace
++
++// Regression test for https://crbug.com/589824264:
++// Even when ComputeIntersections() runs without kUpdateTracking (e.g. during
++// post-layout intersection updates), it must prune tracked explicit-root
++// observers and implicit-root observations whose root or target has moved to
++// another frame, rather than inspecting another frame's dirty flat tree.
++TEST_F(IntersectionObserverTest,
++       PostLayoutComputePrunesMovedCrossFrameObservers) {
++  WebView().MainFrameViewWidget()->Resize(gfx::Size(800, 600));
++  SimRequest main_resource("https://example.com/", "text/html");
++  LoadURL("https://example.com/");
++  main_resource.Complete(R"HTML(
++    <div id="root"><div id="target">Hello</div></div>
++    <div id="implicit-target">Implicit</div>
++  )HTML");
++  Compositor().BeginFrame();
++  test::RunPendingTasks();
++
++  // Create a second page, like a popup, whose lifecycle does not run with the
++  // main frame's BeginFrame.
++  auto other_page = std::make_unique<DummyPageHolder>(gfx::Size(800, 600));
++  Document& other_document = other_page->GetDocument();
++  other_document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
++    <div id="host"><div id="wrap"></div></div>
++  )HTML");
++  Element* host = other_document.getElementById(AtomicString("host"));
++  Element* wrap = other_document.getElementById(AtomicString("wrap"));
++  ASSERT_TRUE(host);
++  ASSERT_TRUE(wrap);
++  ShadowRoot& shadow_root =
++      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
++  shadow_root.SetInnerHTMLWithoutTrustedTypes("<slot></slot>");
++  other_page->GetFrameView().UpdateAllLifecyclePhasesForTest();
++
++  Element* root = GetDocument().getElementById(AtomicString("root"));
++  Element* target = GetDocument().getElementById(AtomicString("target"));
++  Element* implicit_target =
++      GetDocument().getElementById(AtomicString("implicit-target"));
++  ASSERT_TRUE(root);
++  ASSERT_TRUE(target);
++  ASSERT_TRUE(implicit_target);
++
++  // Track both an explicit-root observer and an implicit-root observation with
++  // post-layout delivery on the main document.
++  auto* explicit_delegate =
++      MakeGarbageCollected<PostLayoutTestIntersectionObserverDelegate>(
++          GetDocument());
++  IntersectionObserver* explicit_observer =
++      MakeGarbageCollected<IntersectionObserver>(
++          *explicit_delegate, std::nullopt,
++          IntersectionObserver::Params{.root = root, .thresholds = {0}});
++  explicit_observer->observe(target);
++
++  auto* implicit_delegate =
++      MakeGarbageCollected<PostLayoutTestIntersectionObserverDelegate>(
++          GetDocument());
++  IntersectionObserver* implicit_observer =
++      MakeGarbageCollected<IntersectionObserver>(
++          *implicit_delegate, std::nullopt,
++          IntersectionObserver::Params{.thresholds = {0}});
++  implicit_observer->observe(implicit_target);
++
++  Compositor().BeginFrame();
++  test::RunPendingTasks();
++  EXPECT_EQ(explicit_delegate->CallCount(), 1);
++  EXPECT_EQ(implicit_delegate->CallCount(), 1);
++
++  // Move the explicit root (with its target) and the implicit target into the
++  // other document, force layout there so they have LayoutObjects, and then
++  // dirty slot assignment in the other document.
++  other_document.body()->AppendChild(root);
++  other_document.body()->AppendChild(implicit_target);
++  other_document.UpdateStyleAndLayout(DocumentUpdateReason::kTest);
++  EXPECT_TRUE(target->GetLayoutObject());
++  EXPECT_TRUE(implicit_target->GetLayoutObject());
++
++  wrap->setAttribute(html_names::kSlotAttr, AtomicString("x"));
++  EXPECT_TRUE(shadow_root.NeedsSlotAssignmentRecalc());
++
++  // Trigger a main-frame lifecycle update so post-layout intersection updates
++  // run ComputeIntersections() without kUpdateTracking while the other
++  // document still has dirty slot assignment.
++  GetDocument().body()->SetInlineStyleProperty(CSSPropertyID::kWidth, "100px");
++  Compositor().BeginFrame();
++  test::RunPendingTasks();
++
++  EXPECT_TRUE(shadow_root.NeedsSlotAssignmentRecalc());
++  EXPECT_EQ(explicit_delegate->CallCount(), 1);
++  EXPECT_EQ(implicit_delegate->CallCount(), 1);
++}
++
+ }  // namespace blink

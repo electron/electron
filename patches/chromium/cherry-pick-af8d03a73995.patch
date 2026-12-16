@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Ricardo Perez <andresrperez@chromium.org>
+Date: Tue, 8 Dec 2026 07:39:53 -0800
+Subject: [canvas2d] Don't hold PaintCanvas across text measurement
+
+Before this CL, BaseRenderingContext2D::DrawTextInternal() obtained a
+raw PaintCanvas pointer and a state reference before measuring the text,
+and used them afterwards to apply the maxWidth scale. Measuring text can
+trigger font loading and re-entrancy that resets the canvas, destroying
+the recorder that owns the PaintCanvas.
+
+This CL stops holding the PaintCanvas pointer and state reference across
+measurement. It checks for a paint canvas before measurement, re-fetches
+the PaintCanvas pointer afterwards before applying the maxWidth save and
+scale, and reads the transform from GetState() directly.
+
+A follow-up CL will shape once before Draw() and draw via
+PlainTextPainter::DrawNode() to remove the second shaping inside the
+Draw() callback.
+
+Bug: 590196548
+Change-Id: Id986e81b26938f5ddf223344f92e4580c8614afb
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896660
+Commit-Queue: Andres Ricardo Perez Rojas <andresrperez@chromium.org>
+Reviewed-by: Jean-Philippe Gravel <jpgravel@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1765869}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc: DrawTextInternal() conflicted because this branch does not call ResolveFilterIfNeeded() at this point, has no `const CanvasRenderingContext2DState& state` local, and lacks the ShouldCaptureRenderedText()/RecordRenderedText block that upstream also touched. Ported the fix by hand on the branch's code: replaced the early `cc::PaintCanvas* paint_canvas = GetOrCreatePaintCanvas()` with a bare `if (!GetOrCreatePaintCanvas()) return;` check before measurement, and re-fetched `paint_canvas` (with the same null check) after ComputeInlineSize()/ComputeSubInlineSize() and before the maxWidth save/scale, exactly as upstream. No ResolveFilterIfNeeded() call was added (it is upstream context, not part of this fix), and the `state` -> `GetState()` substitution had no counterpart here.
+- third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d_test.cc: test-only file conflicted (branch lacks the surrounding test fixtures); kept the branch version, upstream test dropped.
+- third_party/blink/renderer/modules/canvas/canvas2d/DEPS: conflicted; the added "+services/network/public/cpp/resource_request.h" include rule only served the dropped test, so the branch version was kept.
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index 4544f64fdb7368bc7b0fea35cbf019d62200bdbe..2a12c44b5b665e85817c6e2bb7eae6cb7c7f1320 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -1029,12 +1029,11 @@ void BaseRenderingContext2D::DrawTextInternal(
+   bool bidi_override =
+       computed_style ? IsOverride(computed_style->GetUnicodeBidi()) : false;
+ 
+-  // Obtain `paint_canvas` and `state` after `AccessFont`,
+-  // `EnsureComputedStyle`, and `ToTextDirection`, which can synchronously
+-  // execute script and reset the canvas recorder or state stack.
+-  // Abort if we don't have a paint canvas (e.g. the context was lost).
+-  cc::PaintCanvas* paint_canvas = GetOrCreatePaintCanvas();
+-  if (!paint_canvas) {
++  // Abort early after `AccessFont`, `EnsureComputedStyle`, and
++  // `ToTextDirection` if there is no paint canvas (e.g. the context was lost).
++  // Do not keep the `PaintCanvas` pointer or state reference across text
++  // measurement below.
++  if (!GetOrCreatePaintCanvas()) {
+     return;
+   }
+ 
+@@ -1051,6 +1050,14 @@ void BaseRenderingContext2D::DrawTextInternal(
+                                                    *font, &bounds);
+   }
+ 
++  // Text measurement can trigger font loading and re-entrancy that resets the
++  // recorder or state stack. Re-fetch `paint_canvas` before recording or
++  // drawing.
++  cc::PaintCanvas* paint_canvas = GetOrCreatePaintCanvas();
++  if (!paint_canvas) {
++    return;
++  }
++
+   bool use_max_width = (max_width && *max_width < font_width);
+   double width = use_max_width ? *max_width : font_width;
+ 

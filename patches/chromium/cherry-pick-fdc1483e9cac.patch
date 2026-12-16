@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kenoss <kenoss@chromium.org>
+Date: Wed, 9 Dec 2026 01:20:39 -0800
+Subject: [M156] SpeculationRules: Skip post-force-update walk if style stays
+ dirty
+
+Original change's description:
+> SpeculationRules: Skip post-force-update walk if style stays dirty
+>
+> When `DisplayLockUtilities::ScopedForcedUpdate` ends, it invokes
+> `DocumentSpeculationRules::DisplayLockedRootsForceUpdateEnded()` to
+> re-mark links under display-locked roots as stale via
+> `ChildStyleRecalcBlocked()`, which walks descendants using
+> `FlatTreeTraversal`.
+>
+> If the forced style update returned early without cleaning style (for
+> example, because rendering is throttled or the lifecycle is postponed),
+> no links under those roots were newly styled and pending slot assignment
+> recalculations may still remain. Walking the flat tree in that state
+> runs `SlotAssignment::RecalcAssignment()` outside style recalc.
+>
+> This CL skips `DisplayLockedRootsForceUpdateEnded()` when
+> `NeedsLayoutTreeUpdate()` is still true or a root is disconnected, and
+> enforces `!IsSlotAssignmentDirty()` and `ScriptForbiddenScope` in
+> `ChildStyleRecalcBlocked()` and `DidStyleChildren()`.
+>
+> TAG=agy
+> CONV=694f3843-9b3f-472c-9c33-04841baf7985
+>
+> Bug: 567651964
+> Change-Id: Id853a8089d269dd28a0f3718e43c5732f72e9b54
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8860852
+> Commit-Queue: Ken Okada <kenoss@chromium.org>
+> Reviewed-by: Lingqi Chi <lingqi@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1759358}
+
+(cherry picked from commit 169b46f78b135a47940dbd13fd0501c2ac86bc1c)
+
+Bug: 594608642,567651964
+Change-Id: Id853a8089d269dd28a0f3718e43c5732f72e9b54
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8939445
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Reviewed-by: Lingqi Chi <lingqi@chromium.org>
+Commit-Queue: Ken Okada <kenoss@chromium.org>
+Commit-Queue: Lingqi Chi <lingqi@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2672}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/speculation_rules/speculation_rule_set_test.cc: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+
+diff --git a/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc b/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
+index 1099eaca5a61619e9540318e841644e8a388cede..7b1178ec3de1763e158665d428b9c6a7948bf035 100644
+--- a/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
++++ b/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
+@@ -471,6 +471,14 @@ void DocumentSpeculationRules::DisplayLockedRootsForceUpdateEnded(
+   if (!initialized_) {
+     return;
+   }
++
++  // If the forced style update returned early without cleaning the tree (e.g.
++  // because rendering is throttled or the lifecycle is postponed), style under
++  // `roots` was not updated and slot assignments may still be dirty.
++  if (GetSupplementable()->NeedsLayoutTreeUpdate()) {
++    return;
++  }
++
+   // During force update, the links under display-locked roots can by styled
+   // and removed from stale_links_. These links shall be added back to
+   // stale_links_ when the force update ends. To avoid repeatedly traverse
+@@ -480,6 +488,10 @@ void DocumentSpeculationRules::DisplayLockedRootsForceUpdateEnded(
+     elements_blocking_child_style_recalc_.erase(root);
+   }
+   for (Element* root : roots) {
++    if (!root->isConnected()) {
++      continue;
++    }
++
+     ChildStyleRecalcBlocked(root);
+   }
+ }
+@@ -489,6 +501,9 @@ void DocumentSpeculationRules::ChildStyleRecalcBlocked(Element* root) {
+     return;
+   }
+ 
++  CHECK(!GetSupplementable()->IsSlotAssignmentDirty());
++  ScriptForbiddenScope forbid_script;
++
+   if (!elements_blocking_child_style_recalc_.insert(root).is_new_entry) {
+     return;
+   }
+@@ -528,6 +543,9 @@ void DocumentSpeculationRules::DidStyleChildren(Element* root) {
+     return;
+   }
+ 
++  CHECK(!GetSupplementable()->IsSlotAssignmentDirty());
++  ScriptForbiddenScope forbid_script;
++
+   if (!elements_blocking_child_style_recalc_.Take(root)) {
+     return;
+   }

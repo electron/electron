@@ -1,0 +1,345 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Mon, 14 Dec 2026 19:14:22 -0800
+Subject: [M150-LTS] [ruby] Propagate ruby annotations by box ancestry
+
+Previously, inline boxes claimed ruby columns solely by comparing
+line-item index ranges. When a ruby wraps across multiple lines, an
+inline box inside the ruby base starts before the continuation ruby
+column on middle lines and falsely claims its sibling annotation.
+Conversely, enclosing inline boxes did not propagate nested ruby
+annotations recursively, leaving them unclaimed, and could create box
+fragments prematurely when a box owned ruby columns with no base items
+on that line. When an inline box establishes an out-of-flow containing
+block, these mismatches corrupt containing-block propagation for
+positioned descendants inside annotations.
+
+Fix this within inline_box_state.cc to keep the change minimal and safe
+to merge: verify LayoutObject ancestry from the annotation items before
+assigning a ruby column to an inline box, propagate nested ruby
+annotations recursively, and defer box fragment creation while an inline
+box owns ruby columns. Guard the new behavior with a
+RuntimeEnabledFeatures kill switch.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+(cherry picked from commit e37924588ae8d8d4291e021372977d85df4c8ac7)
+
+Fixed: 591950863
+Change-Id: I996af898533d957a99bf9fd41916fa84e1116a62
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8886629
+Commit-Queue: Koji Ishii <kojii@chromium.org>
+Auto-Submit: Kent Tamura <tkent@chromium.org>
+Reviewed-by: Koji Ishii <kojii@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1759842}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8887691
+Reviewed-by: Giovanni Pezzino <giovax@google.com>
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4835}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_box_state.cc b/third_party/blink/renderer/core/layout/inline/inline_box_state.cc
+index 86b9406983e9024c3f4778e56a92579ef19dbf44..210561d344d455f6997bc53930c9230ddad92d5b 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_box_state.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_box_state.cc
+@@ -14,6 +14,7 @@
+ #include "third_party/blink/renderer/core/layout/inline/line_box_fragment_builder.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_info.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_utils.h"
++#include "third_party/blink/renderer/core/layout/layout_object.h"
+ #include "third_party/blink/renderer/core/layout/layout_result.h"
+ #include "third_party/blink/renderer/core/layout/layout_text_combine.h"
+ #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
+@@ -27,6 +28,38 @@
+ 
+ namespace blink {
+ 
++namespace {
++
++// TODO(crbug.com/591950863): For performance, it is ideal to propagate the
++// annotation (<rt>) LayoutObject directly from LineBreaker to LogicalRubyColumn
++// so that ancestry checks are O(1) per column without scanning annotation_items
++// or walking up deeper descendants in IsDescendantOf(). We scan here to keep
++// the fix localized for mergeability.
++const LayoutObject* FindAnnotationLayoutObject(LogicalRubyColumn& column) {
++  if (column.annotation_items) {
++    for (const LogicalLineItem& child : *column.annotation_items) {
++      if (const LayoutObject* layout_object = child.GetLayoutObject()) {
++        return layout_object;
++      }
++      if (child.out_of_flow_positioned_box) {
++        return child.out_of_flow_positioned_box;
++      }
++      if (child.unpositioned_float) {
++        return child.unpositioned_float;
++      }
++    }
++  }
++  for (const auto& sub_column : column.RubyColumnList()) {
++    if (const LayoutObject* layout_object =
++            FindAnnotationLayoutObject(*sub_column)) {
++      return layout_object;
++    }
++  }
++  return nullptr;
++}
++
++}  // namespace
++
+ void LogicalRubyColumn::Trace(Visitor* visitor) const {
+   visitor->Trace(annotation_items);
+   visitor->Trace(state_stack);
+@@ -591,6 +624,15 @@ void InlineLayoutStateStack::AddBoxData(const ConstraintSpace& space,
+     }
+     if (box->fragment_start <= logical_column->start_index &&
+         logical_column->EndIndex() <= fragment_end) {
++      if (RuntimeEnabledFeatures::
++              RubyAnnotationPropagationByAncestryEnabled()) {
++        const LayoutObject* annotation_object =
++            FindAnnotationLayoutObject(*logical_column);
++        if (!annotation_object ||
++            !annotation_object->IsDescendantOf(box->item->GetLayoutObject())) {
++          continue;
++        }
++      }
+       if (!box_data.ruby_column_list) {
+         box_data.ruby_column_list =
+             MakeGarbageCollected<GCedHeapVector<Member<LogicalRubyColumn>>>();
+@@ -601,8 +643,11 @@ void InlineLayoutStateStack::AddBoxData(const ConstraintSpace& space,
+ 
+   DCHECK((*line_box)[box->fragment_start].IsPlaceholder());
+   DCHECK_GT(fragment_end, box->fragment_start);
+-  if (fragment_end > box->fragment_start + 1)
++  if (fragment_end > box->fragment_start + 1 ||
++      (RuntimeEnabledFeatures::RubyAnnotationPropagationByAncestryEnabled() &&
++       box_data.ruby_column_list)) {
+     return;
++  }
+ 
+   // Do not defer creating a box fragment if this is an empty inline box.
+   // An empty box fragment is still flat that we do not have to defer.
+@@ -1104,19 +1149,46 @@ const LayoutResult* InlineLayoutStateStack::BoxData::CreateBoxFragment(
+     // but don't add children to it and keep them in the flat list.
+   }
+   if (ruby_column_list) {
+-    for (auto& logical_column : *ruby_column_list) {
+-      auto& annotation_items = *logical_column->annotation_items;
+-      if (annotation_items.WasPropagated()) {
+-        continue;
++    if (RuntimeEnabledFeatures::RubyAnnotationPropagationByAncestryEnabled()) {
++      auto propagate_ruby_column =
++          [&](auto& self, LogicalRubyColumn& logical_column) -> void {
++        if (!logical_column.annotation_items) {
++          return;
++        }
++        auto& annotation_items = *logical_column.annotation_items;
++        if (annotation_items.WasPropagated()) {
++          return;
++        }
++        for (wtf_size_t i = 0; i < annotation_items.size(); ++i) {
++          LogicalLineItem& child = annotation_items[i];
++          if (child.children_count) {
++            i += child.children_count - 1;
++          }
++          handle_box_child(child);
++        }
++        annotation_items.SetPropagated();
++        for (auto& sub_column : logical_column.RubyColumnList()) {
++          self(self, *sub_column);
++        }
++      };
++      for (auto& logical_column : *ruby_column_list) {
++        propagate_ruby_column(propagate_ruby_column, *logical_column);
+       }
+-      for (unsigned i = 0; i < annotation_items.size(); ++i) {
+-        LogicalLineItem& child = annotation_items[i];
+-        if (child.children_count) {
+-          i += child.children_count - 1;
++    } else {
++      for (auto& logical_column : *ruby_column_list) {
++        auto& annotation_items = *logical_column->annotation_items;
++        if (annotation_items.WasPropagated()) {
++          continue;
++        }
++        for (wtf_size_t i = 0; i < annotation_items.size(); ++i) {
++          LogicalLineItem& child = annotation_items[i];
++          if (child.children_count) {
++            i += child.children_count - 1;
++          }
++          handle_box_child(child);
+         }
+-        handle_box_child(child);
++        annotation_items.SetPropagated();
+       }
+-      annotation_items.SetPropagated();
+     }
+     ruby_column_list.Clear();
+   }
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 3502a5f30750f55aa4bd132872702947c46c1b94..9e542ac216950cfda00a6ffca88354c161f68929 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -5143,6 +5143,11 @@
+       name: "RubyDeferFloats",
+       status: "stable",
+     },
++    {
++      // https://crbug.com/591950863
++      name: "RubyAnnotationPropagationByAncestry",
++      status: "stable",
++    },
+     {
+       // Prevents PositionLeadingFloats from positioning floats inside ruby
+       // columns, and verifies leading float item indices match in
+diff --git a/third_party/blink/web_tests/fast/ruby/ruby-annotation-oof-containing-block.html b/third_party/blink/web_tests/fast/ruby/ruby-annotation-oof-containing-block.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..33497b8b273bfc6c54b8f617b3e8c645d3ea7be0
+--- /dev/null
++++ b/third_party/blink/web_tests/fast/ruby/ruby-annotation-oof-containing-block.html
+@@ -0,0 +1,146 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<title>Ruby annotation out-of-flow containing block propagation</title>
++<script src="../../resources/testharness.js"></script>
++<script src="../../resources/testharnessreport.js"></script>
++<style>
++.container {
++  font: 20px/1.5 monospace;
++}
++.same-font-rt rt {
++  font-size: 100%;
++}
++.filter-inline {
++  filter: blur(0px);
++}
++.fixed-full {
++  position: fixed;
++  width: 100%;
++  height: 10px;
++}
++</style>
++
++<!-- Case 1a: 3-line wrapped ruby with a filter inline in the base inside a fixedpos CB -->
++<div id="case1a-cb" class="container same-font-rt" style="contain: layout; width: 70px;">
++  <ruby><span id="case1a-span" class="filter-inline">AAAA BBBB CCCC</span><rt>AAAA <div id="case1a-fixed" class="fixed-full"></div>BBBB CCCC</rt></ruby>
++</div>
++
++<!-- Case 1b: 3-line wrapped ruby with a filter inline in the base, viewport as CB -->
++<div id="case1b-box" class="container same-font-rt" style="width: 70px;">
++  <ruby><span class="filter-inline">AAAA BBBB CCCC</span><rt>AAAA <div id="case1b-fixed" class="fixed-full"></div>BBBB CCCC</rt></ruby>
++</div>
++
++<!-- Case 1c: 3-line wrapped ruby inside multicol with a filter inline in the base -->
++<div id="case1c-mc" class="container same-font-rt" style="columns: 2; column-width: 70px; width: 160px;">
++  <div style="contain: layout;">
++    <ruby><span class="filter-inline">AAAA BBBB CCCC</span><rt>AAAA <div id="case1c-fixed" class="fixed-full"></div>BBBB CCCC</rt></ruby>
++  </div>
++</div>
++
++<!-- Case 2: Nested ruby inside annotation wrapped by an outer filter inline -->
++<div class="container same-font-rt" style="width: 400px;">
++  <span id="case2-outer" class="filter-inline">XXXX<ruby>base1<rt><ruby>base2<rt><div id="case2-fixed" class="fixed-full"></div></rt></ruby></rt></ruby>YYYY</span>
++</div>
++
++<!-- Case 2b: 3-level nested ruby inside annotation wrapped by an outer filter inline -->
++<div class="container same-font-rt" style="width: 400px;">
++  <span id="case2b-outer" class="filter-inline">XXXX<ruby>b1<rt><ruby>b2<rt><ruby>b3<rt><div id="case2b-fixed" class="fixed-full"></div></rt></ruby></rt></ruby></rt></ruby>YYYY</span>
++</div>
++
++<!-- Case 2c: Mixed claimed and unclaimed nested rubies inside annotation -->
++<div class="container same-font-rt" style="width: 400px;">
++  <span id="case2c-outer" class="filter-inline">XXXX<ruby>b1<rt><span id="case2c-inner-rt" class="filter-inline">ZZ<ruby>b2a<rt><div id="case2c-fixed-a" class="fixed-full"></div></rt></ruby></span><ruby>b2b<rt><div id="case2c-fixed-b" class="fixed-full"></div></rt></ruby></rt></ruby>YYYY</span>
++</div>
++
++<!-- Case 3: Continuation line where base finished on line 1 and only annotation continues -->
++<div class="container same-font-rt" style="width: 70px;">
++  <span id="case3-outer" class="filter-inline"><ruby>B<rt>AAAA <span id="case3-rt-span" class="filter-inline">XXXX<div id="case3-fixed" class="fixed-full"></div></span></rt></ruby></span>
++</div>
++
++<!-- Case 4: Orphan <rt> inside a filter inline -->
++<div class="container same-font-rt" style="width: 400px;">
++  <span id="case4-outer" class="filter-inline">XXXX<rt><div id="case4-fixed" class="fixed-full"></div></rt>YYYY</span>
++</div>
++
++<!-- Case 5: Nested ruby inside ruby base with filter inline around inner ruby -->
++<div id="case5-cb" class="container same-font-rt" style="contain: layout; width: 70px;">
++  <ruby><span id="case5-base-span" class="filter-inline">AAAA <ruby>b2<rt><div id="case5-inner-fixed" class="fixed-full"></div></rt></ruby> BBBB CCCC</span><rt>AAAA <div id="case5-outer-fixed" class="fixed-full"></div>BBBB CCCC</rt></ruby>
++</div>
++
++<script>
++test(() => {
++  const cb = document.getElementById('case1a-cb');
++  const span = document.getElementById('case1a-span');
++  const fixed = document.getElementById('case1a-fixed');
++  // Ensure the ruby actually wraps over 3 lines.
++  assert_greater_than_equal(span.getClientRects().length, 3);
++  assert_equals(fixed.offsetWidth, cb.clientWidth);
++  cb.style.width = '80px';
++  assert_equals(fixed.offsetWidth, cb.clientWidth);
++}, 'Filter inline in ruby base must not claim sibling annotation fixedpos (contain: layout CB)');
++
++test(() => {
++  const fixed = document.getElementById('case1b-fixed');
++  assert_equals(fixed.offsetWidth, document.documentElement.clientWidth);
++}, 'Filter inline in ruby base must not claim sibling annotation fixedpos (viewport CB)');
++
++test(() => {
++  const fixed = document.getElementById('case1c-fixed');
++  assert_greater_than(fixed.offsetWidth, 0);
++}, 'Filter inline in ruby base inside multicol must not break annotation fixedpos layout');
++
++test(() => {
++  const outer = document.getElementById('case2-outer');
++  const fixed = document.getElementById('case2-fixed');
++  const outerWidth = outer.getBoundingClientRect().width;
++  assert_less_than(outerWidth, window.innerWidth);
++  assert_approx_equals(fixed.getBoundingClientRect().width, outerWidth, 1);
++}, 'Outer filter inline must claim nested ruby annotation fixedpos');
++
++test(() => {
++  const outer = document.getElementById('case2b-outer');
++  const fixed = document.getElementById('case2b-fixed');
++  const outerWidth = outer.getBoundingClientRect().width;
++  assert_less_than(outerWidth, document.documentElement.clientWidth);
++  assert_approx_equals(fixed.getBoundingClientRect().width, outerWidth, 1);
++}, 'Outer filter inline must claim 3-level nested ruby annotation fixedpos');
++
++test(() => {
++  const outer = document.getElementById('case2c-outer');
++  const innerRt = document.getElementById('case2c-inner-rt');
++  const fixedA = document.getElementById('case2c-fixed-a');
++  const fixedB = document.getElementById('case2c-fixed-b');
++  const outerWidth = outer.getBoundingClientRect().width;
++  const innerRtWidth = innerRt.getBoundingClientRect().width;
++  assert_less_than(innerRtWidth, outerWidth);
++  assert_less_than(outerWidth, document.documentElement.clientWidth);
++  assert_approx_equals(fixedA.getBoundingClientRect().width, innerRtWidth, 1);
++  assert_approx_equals(fixedB.getBoundingClientRect().width, outerWidth, 1);
++}, 'Mixed claimed and unclaimed nested rubies propagate to their respective filter inline CBs');
++
++test(() => {
++  const rtSpan = document.getElementById('case3-rt-span');
++  const fixed = document.getElementById('case3-fixed');
++  const rtSpanWidth = rtSpan.getBoundingClientRect().width;
++  assert_greater_than(rtSpanWidth, 0);
++  assert_less_than(rtSpanWidth, window.innerWidth);
++  assert_approx_equals(fixed.getBoundingClientRect().width, rtSpanWidth, 1);
++}, 'Filter inline inside annotation on empty-base continuation line must remain fixedpos CB');
++
++test(() => {
++  const outer = document.getElementById('case4-outer');
++  const fixed = document.getElementById('case4-fixed');
++  const outerWidth = outer.getBoundingClientRect().width;
++  assert_less_than(outerWidth, window.innerWidth);
++  assert_approx_equals(fixed.getBoundingClientRect().width, outerWidth, 1);
++}, 'Filter inline wrapping orphan <rt> must be fixedpos CB');
++
++test(() => {
++  const cb = document.getElementById('case5-cb');
++  const innerFixed = document.getElementById('case5-inner-fixed');
++  const outerFixed = document.getElementById('case5-outer-fixed');
++  assert_equals(outerFixed.offsetWidth, cb.clientWidth);
++  assert_less_than(innerFixed.offsetWidth, window.innerWidth);
++  assert_not_equals(innerFixed.offsetWidth, cb.clientWidth);
++}, 'Filter inline in ruby base claims inner ruby annotation but not outer sibling annotation');
++</script>

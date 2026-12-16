@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Tue, 8 Dec 2026 03:43:09 +0000
+Subject: [M150-LTS][compiler] Preserve control input on lowered closure and
+ array calls
+
+Removing the control input in LowerJSCreateClosure and
+LowerJSCreateEmptyLiteralArray lets the builtin calls float above a
+resumable loop's SwitchOnGeneratorState.
+
+(cherry picked from commit 15a524cbb8535c5fd97dc9de339134aa17da7f78)
+
+Fixed: 592453632
+Change-Id: Ia957b807b6118d2ff69ee1904d183006aff78dbb
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8890172
+Reviewed-by: Leszek Swirski <leszeks@chromium.org>
+Auto-Submit: Victor Gomes <victorgomes@chromium.org>
+Commit-Queue: Victor Gomes <victorgomes@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#113101}
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8927362
+Reviewed-by: Darius Mercadier <dmercadier@chromium.org>
+Cr-Commit-Position: refs/branch-heads/15.0@{#205}
+Cr-Branched-From: 0c6c73eea6994260f0a1d88469708360ea60c660-refs/heads/15.0.245@{#1}
+Cr-Branched-From: 03d64f40934c058cd1c6d7e5cead5b757a4faedd-refs/heads/main@{#107679}
+
+diff --git a/src/compiler/js-generic-lowering.cc b/src/compiler/js-generic-lowering.cc
+index eaaffd5299daff9479c25ac8e76f4ec447b7cdab..3ccae39905e8832ded67baada73da5702b2add54 100644
+--- a/src/compiler/js-generic-lowering.cc
++++ b/src/compiler/js-generic-lowering.cc
+@@ -116,8 +116,14 @@ void JSGenericLowering::ReplaceWithBuiltinCall(
+ void JSGenericLowering::ReplaceWithRuntimeCall(Node* node,
+                                                Runtime::FunctionId f,
+                                                int nargs_override) {
++  ReplaceWithRuntimeCall(node, f, node->op()->properties(), nargs_override);
++}
++
++void JSGenericLowering::ReplaceWithRuntimeCall(Node* node,
++                                               Runtime::FunctionId f,
++                                               Operator::Properties properties,
++                                               int nargs_override) {
+   CallDescriptor::Flags flags = FrameStateFlagForCall(node);
+-  Operator::Properties properties = node->op()->properties();
+   const Runtime::Function* fun = Runtime::FunctionForId(f);
+   int nargs = (nargs_override < 0) ? fun->nargs : nargs_override;
+   auto call_descriptor =
+@@ -681,13 +687,18 @@ void JSGenericLowering::LowerJSCreateClosure(Node* node) {
+   static_assert(n.FeedbackCellIndex() == 0);
+   node->InsertInput(zone(), 0,
+                     jsgraph()->ConstantNoHole(shared_info, broker()));
+-  node->RemoveInput(4);  // control
+ 
++  // Preserve the control input so the call cannot float above a resumable
++  // loop's SwitchOnGeneratorState where its context input may be undefined.
+   // Use the FastNewClosure builtin only for functions allocated in new space.
+   if (p.allocation() == AllocationType::kYoung) {
+-    ReplaceWithBuiltinCall(node, Builtin::kFastNewClosure);
++    Callable callable =
++        Builtins::CallableFor(isolate(), Builtin::kFastNewClosure);
++    ReplaceWithBuiltinCall(node, callable, FrameStateFlagForCall(node),
++                           Operator::kNoDeopt | Operator::kNoThrow);
+   } else {
+-    ReplaceWithRuntimeCall(node, Runtime::kNewClosure_Tenured);
++    ReplaceWithRuntimeCall(node, Runtime::kNewClosure_Tenured,
++                           Operator::kNoDeopt | Operator::kNoThrow);
+   }
+ }
+ 
+@@ -779,8 +790,12 @@ void JSGenericLowering::LowerJSCreateEmptyLiteralArray(Node* node) {
+   static_assert(n.FeedbackVectorIndex() == 0);
+   node->InsertInput(zone(), 1,
+                     jsgraph()->TaggedIndexConstant(p.feedback().index()));
+-  node->RemoveInput(4);  // control
+-  ReplaceWithBuiltinCall(node, Builtin::kCreateEmptyArrayLiteral);
++  // Preserve the control input so the call cannot float above a resumable
++  // loop's SwitchOnGeneratorState.
++  Callable callable =
++      Builtins::CallableFor(isolate(), Builtin::kCreateEmptyArrayLiteral);
++  ReplaceWithBuiltinCall(node, callable, FrameStateFlagForCall(node),
++                         Operator::kNoDeopt | Operator::kNoThrow);
+ }
+ 
+ void JSGenericLowering::LowerJSCreateArrayFromIterable(Node* node) {
+diff --git a/src/compiler/js-generic-lowering.h b/src/compiler/js-generic-lowering.h
+index 156b0ac547391206ceebc4794a7e8f7d8517dd7d..ed938b5c8d7ea0ddb9fa2182a219d7282ecbc41f 100644
+--- a/src/compiler/js-generic-lowering.h
++++ b/src/compiler/js-generic-lowering.h
+@@ -44,6 +44,8 @@ class JSGenericLowering final : public AdvancedReducer {
+                               CallDescriptor::Flags flags,
+                               Operator::Properties properties);
+   void ReplaceWithRuntimeCall(Node* node, Runtime::FunctionId f, int args = -1);
++  void ReplaceWithRuntimeCall(Node* node, Runtime::FunctionId f,
++                              Operator::Properties properties, int args = -1);
+ 
+   void ReplaceUnaryOpWithBuiltinCall(Node* node,
+                                      Builtin builtin_without_feedback,
+diff --git a/test/mjsunit/compiler/regress-592453632.js b/test/mjsunit/compiler/regress-592453632.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..70b708e9a4f6637657f571cd534ab0e4a21424aa
+--- /dev/null
++++ b/test/mjsunit/compiler/regress-592453632.js
+@@ -0,0 +1,39 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Flags: --allow-natives-syntax
++
++function* genClosure(flag, cond, cond0) {
++  let r;
++  {
++    let x = 1;
++    () => x;
++    outer: while (true) {
++      if (cond0) {
++        r = 'a';
++        break outer;
++      }
++      do {
++        if (flag) {
++          yield x;
++          return 'c';
++        }
++        if (cond) {
++          r = 'b';
++          break outer;
++        }
++      } while (1 + 1 === 3);
++    }
++  }
++  let g = function() { return 1; };
++  return r;
++}
++
++%PrepareFunctionForOptimization(genClosure);
++assertEquals({value: 'a', done: true}, genClosure(false, false, true).next());
++
++%OptimizeFunctionOnNextCall(genClosure);
++const it1 = genClosure(true, false, false);
++assertEquals({value: 1, done: false}, it1.next());
++assertEquals({value: 'done', done: true}, it1.return('done'));

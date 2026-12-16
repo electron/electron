@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Thu, 10 Dec 2026 20:23:46 -0800
+Subject: [M150-LTS] Guard NavigationRequest lifetime across
+ AddOrUpdateFrameEntry
+
+In NavigationRequest::SelectFrameHostForOnResponseStarted(), replacing a
+previous siteless NavigationEntry's root FrameNavigationEntry via
+AddOrUpdateFrameEntry() can clear child entries or drop the last
+SiteInstance reference in a SiteInstanceGroup. If that triggers
+RenderProcessHostImpl::Cleanup() -> FastShutdown() and evicts the
+BackForwardCached page being restored, the in-flight NavigationRequest
+is synchronously destroyed.
+
+Guard `this` with a WeakPtr across both AddOrUpdateFrameEntry() and the
+destruction of the local `frame_entry` reference (scoped inside an inner
+block), returning early if the NavigationRequest was destroyed.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+(cherry picked from commit d92260059e1877e574017809376e644a89cfb09f)
+
+Bug: 590077502
+Change-Id: I8fd49464287431275f8feb2f32f3d13bc077721a
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8897823
+Reviewed-by: Alex Moshchuk <alexmos@chromium.org>
+Commit-Queue: Nasko Oskov <nasko@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1763509}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8940047
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Reviewed-by: Giovanni Pezzino <giovax@google.com>
+Reviewed-by: Nasko Oskov <nasko@chromium.org>
+Cr-Commit-Position: refs/branch-heads/7871@{#4793}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+index e2bfc02e80e3e55c12ca5047e1ea645b62672f3e..1022df72234959e0b971e3ef6e0fbbc9d070ffe5 100644
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -5423,25 +5423,42 @@ void NavigationRequest::SelectFrameHostForOnResponseStarted(
+     if (nav_entry && !nav_entry->GetURL().IsAboutBlank() &&
+         !SiteInstance::ShouldAssignSiteForURL(nav_entry->GetURL()) &&
+         SiteInstanceImpl::ShouldAssignSiteForUrlInfo(GetUrlInfo())) {
+-      scoped_refptr<FrameNavigationEntry> frame_entry =
+-          nav_entry->root_node()->frame_entry;
+-      scoped_refptr<SiteInstanceImpl> new_site_instance =
+-          base::WrapRefCounted<SiteInstanceImpl>(static_cast<SiteInstanceImpl*>(
+-              instance->GetRelatedSiteInstance(frame_entry->url()).get()));
+-      nav_entry->AddOrUpdateFrameEntry(
+-          frame_tree_node_, NavigationEntryImpl::UpdatePolicy::kReplace,
+-          frame_entry->item_sequence_number(),
+-          frame_entry->document_sequence_number(),
+-          frame_entry->navigation_api_key(), new_site_instance.get(),
+-          frame_entry->source_site_instance(), frame_entry->url(),
+-          frame_entry->committed_origin(), frame_entry->referrer(),
+-          frame_entry->initiator_origin(), frame_entry->initiator_base_url(),
+-          frame_entry->redirect_chain(), frame_entry->page_state(),
+-          frame_entry->method(), frame_entry->post_id(),
+-          frame_entry->blob_url_loader_factory(),
+-          frame_entry->policy_container_policies()
+-              ? frame_entry->policy_container_policies()->ClonePtr()
+-              : nullptr);
++      base::WeakPtr<NavigationRequest> weak_self(weak_factory_.GetWeakPtr());
++      {
++        scoped_refptr<FrameNavigationEntry> frame_entry =
++            nav_entry->root_node()->frame_entry;
++        scoped_refptr<SiteInstanceImpl> new_site_instance =
++            base::WrapRefCounted<SiteInstanceImpl>(
++                static_cast<SiteInstanceImpl*>(
++                    instance->GetRelatedSiteInstance(frame_entry->url())
++                        .get()));
++        nav_entry->AddOrUpdateFrameEntry(
++            frame_tree_node_, NavigationEntryImpl::UpdatePolicy::kReplace,
++            frame_entry->item_sequence_number(),
++            frame_entry->document_sequence_number(),
++            frame_entry->navigation_api_key(), new_site_instance.get(),
++            frame_entry->source_site_instance(), frame_entry->url(),
++            frame_entry->committed_origin(), frame_entry->referrer(),
++            frame_entry->initiator_origin(), frame_entry->initiator_base_url(),
++            frame_entry->redirect_chain(), frame_entry->page_state(),
++            frame_entry->method(), frame_entry->post_id(),
++            frame_entry->blob_url_loader_factory(),
++            frame_entry->policy_container_policies()
++                ? frame_entry->policy_container_policies()->ClonePtr()
++                : nullptr);
++      }
++      // When the `SiteInstance` changes, `AddOrUpdateFrameEntry()` replaces the
++      // root `FrameNavigationEntry` and clears its child entries. Dropping
++      // those child entries (or releasing `frame_entry` at the end of the block
++      // above) can drop the last `SiteInstanceImpl` reference in a
++      // `SiteInstanceGroup` and synchronously run
++      // `RenderProcessHostImpl::Cleanup()`, which may evict a BackForwardCache
++      // entry and destroy `this`.
++      if (!weak_self) {
++        // DO NOT ADD CODE after this. Replacing the root `FrameNavigationEntry`
++        // above has destroyed the NavigationRequest.
++        return;
++      }
+     }
+   }
+ 
+diff --git a/content/browser/renderer_host/unassigned_site_instance_browsertest.cc b/content/browser/renderer_host/unassigned_site_instance_browsertest.cc
+index 64d8536f5dae4b70590c4d97c8b58ec2c6f7a9f9..1c54f1bef449a935fa083f4e486a075a762399c9 100644
+--- a/content/browser/renderer_host/unassigned_site_instance_browsertest.cc
++++ b/content/browser/renderer_host/unassigned_site_instance_browsertest.cc
+@@ -933,4 +933,116 @@ INSTANTIATE_TEST_SUITE_P(All,
+                          kTestParams,
+                          UnassignedSiteInstanceBrowserTest::DescribeParams);
+ 
++class UnassignedSiteInstanceBfCacheBrowserTest
++    : public UnassignedSiteInstanceBrowserTest {
++ public:
++  void SetUpCommandLine(base::CommandLine* command_line) override {
++    UnassignedSiteInstanceBrowserTest::SetUpCommandLine(command_line);
++    IsolateAllSitesForTesting(command_line);
++  }
++};
++
++// Regression test for https://crbug.com/590077502:
++// Exercises NavigationRequest::SelectFrameHostForOnResponseStarted replacing
++// a previous siteless NavigationEntry's root FrameNavigationEntry while
++// restoring a BackForwardCached page. Clearing root_node()->children drops the
++// last SiteInstance reference in a SiteInstanceGroup, triggering
++// RenderProcessHostImpl::Cleanup() -> FastShutdown() -> RenderProcessExited(),
++// which evicts the BFCached page and synchronously destroys the in-flight
++// NavigationRequest (`this`).
++IN_PROC_BROWSER_TEST_P(
++    UnassignedSiteInstanceBfCacheBrowserTest,
++    SelectFrameHostForOnResponseStarted_BfCacheEvictionOnChildEntryClear) {
++  if (!BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
++    GTEST_SKIP();
++  }
++
++  GURL a_url = embedded_test_server()->GetURL(
++      "a.com", "/cross_site_iframe_factory.html?a(b)");
++
++  // 1. Navigate to a.com with a cross-site b.com subframe and name it so
++  // `window.open('', 'k')` can target it after its process exits.
++  EXPECT_TRUE(NavigateToURL(shell(), a_url));
++  RenderFrameHostImpl* rfh_a = web_contents()->GetPrimaryMainFrame();
++  RenderFrameHostWrapper rfh_a_wrapper(rfh_a);
++  EXPECT_EQ(1u, rfh_a->child_count());
++  RenderFrameHostImpl* rfh_b = rfh_a->child_at(0)->current_frame_host();
++  GURL b_url = rfh_b->GetLastCommittedURL();
++  RenderProcessHost* process_b = rfh_b->GetProcess();
++  EXPECT_NE(rfh_a->GetProcess(), process_b);
++  EXPECT_TRUE(ExecJs(rfh_b, "window.name = 'k';"));
++  EXPECT_EQ("k", rfh_b->frame_tree_node()->frame_name());
++
++  // 2. Create a second SiteInstanceGroup sharing `process_b`.
++  scoped_refptr<SiteInstanceImpl> si_b2 = SiteInstanceImpl::CreateForTesting(
++      web_contents()->GetBrowserContext(), b_url);
++  si_b2->ReuseExistingProcessIfPossible(process_b);
++  EXPECT_EQ(process_b, si_b2->GetProcess());
++
++  // 3. Terminate `process_b` (simulating a renderer crash) so `rfh_b` becomes
++  // non-live, then target the crashed subframe with `window.open('', 'k')`,
++  // which restarts `process_b` by creating a proxy/RenderView in that process
++  // without creating a live RenderFrameHost.
++  {
++    RenderProcessHostWatcher exit_observer(
++        process_b, RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
++    process_b->Shutdown(0);
++    exit_observer.Wait();
++  }
++  EXPECT_FALSE(rfh_b->IsRenderFrameLive());
++  EXPECT_FALSE(process_b->IsInitializedAndNotDead());
++
++  EXPECT_TRUE(ExecJs(rfh_a, "window.open('', 'k');"));
++  EXPECT_TRUE(process_b->IsInitializedAndNotDead());
++  EXPECT_FALSE(rfh_b->IsRenderFrameLive());
++
++  // 4. Navigate to a siteless URL so a.com (with non-live `rfh_b` and
++  // initialized `process_b`) enters BackForwardCache.
++  EXPECT_TRUE(NavigateToURL(shell(), embedder_defined_unassigned_url()));
++  EXPECT_TRUE(rfh_a->IsInBackForwardCache());
++  EXPECT_TRUE(rfh_b->IsInBackForwardCache());
++
++  // 5. Attach a child FrameNavigationEntry holding the sole reference to
++  // `si_b2` directly onto the siteless NavigationEntry to set up the state
++  // described in https://crbug.com/590077502.
++  NavigationEntryImpl* nav_entry =
++      web_contents()->GetController().GetLastCommittedEntry();
++  EXPECT_TRUE(nav_entry);
++  scoped_refptr<FrameNavigationEntry> root_fne =
++      nav_entry->root_node()->frame_entry;
++  nav_entry->AddOrUpdateFrameEntry(
++      rfh_b->frame_tree_node(), NavigationEntryImpl::UpdatePolicy::kUpdate,
++      /*item_sequence_number=*/1, /*document_sequence_number=*/1,
++      /*navigation_api_key=*/"", si_b2.get(),
++      /*source_site_instance=*/nullptr, b_url, url::Origin::Create(b_url),
++      Referrer(), /*initiator_origin=*/std::nullopt,
++      /*initiator_base_url=*/std::nullopt, /*redirect_chain=*/{},
++      root_fne->page_state(), "GET", /*post_id=*/-1,
++      /*blob_url_loader_factory=*/nullptr,
++      /*policy_container_policies=*/nullptr);
++  EXPECT_EQ(1u, nav_entry->root_node()->children.size());
++  si_b2.reset();
++
++  // 6. Navigate back to restore `rfh_a` from BackForwardCache. Replacing the
++  // siteless entry's root FrameNavigationEntry clears its child entries,
++  // dropping the last reference to `si_b2` and synchronously evicting `rfh_a`.
++  // Eviction cancels the BFCache restore and restarts it as a regular load, so
++  // wait for both navigations.
++  EXPECT_TRUE(process_b->IsInitializedAndNotDead());
++  EXPECT_TRUE(rfh_a->IsInBackForwardCache());
++  TestNavigationObserver back_observer(web_contents(),
++                                       /*expected_number_of_navigations=*/2);
++  web_contents()->GetController().GoBack();
++  back_observer.Wait();
++  EXPECT_TRUE(rfh_a_wrapper.WaitUntilRenderFrameDeleted());
++  EXPECT_EQ(a_url, web_contents()->GetLastCommittedURL());
++}
++
++INSTANTIATE_TEST_SUITE_P(
++    All,
++    UnassignedSiteInstanceBfCacheBrowserTest,
++    testing::Combine(testing::ValuesIn(RenderDocumentFeatureLevelValues()),
++                     testing::Values(true)),
++    UnassignedSiteInstanceBrowserTest::DescribeParams);
++
+ }  // namespace content

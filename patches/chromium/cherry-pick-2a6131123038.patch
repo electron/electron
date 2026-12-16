@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Joey Arhar <jarhar@chromium.org>
+Date: Mon, 7 Dec 2026 18:16:08 -0800
+Subject: Block ObservableEventListener::Invoke() under ScriptForbiddenScope
+
+ObservableEventListener inherits from NativeEventListener and skipped
+ScriptForbiddenScope and termination checks, allowing EventTarget.when()
+pipelines to run during ScriptForbiddenScope and reach v8::Object::Get()
+getters through ScriptIterator::CloseSync().
+
+Fixed: 579285865
+Bug: 594465372
+Change-Id: I238781d9c5bbad3a20f2495d9ea9e5098a6927d5
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8901664
+Reviewed-by: Kent Tamura <tkent@chromium.org>
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Commit-Queue: Joey Arhar <jarhar@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1765208}
+
+Electron adaptation notes (43-x-y):
+- third_party/blink/renderer/core/dom/events/event_target.cc: applied unchanged (ScriptForbiddenScope is already included and v8::Isolate::IsExecutionTerminating() exists on this branch).
+- third_party/blink/renderer/core/dom/events/event_target_test.cc: dropped (kept the branch version). All four conflict blocks had an empty branch side and contained large amounts of upstream test code from other changes that this branch lacks (e.g. the 306-702 block versus ~117 upstream-added lines), so the new DispatchInScriptForbiddenScopeListener helper and the two ObservableWhen* tests were not ported.
+
+diff --git a/third_party/blink/renderer/core/dom/events/event_target.cc b/third_party/blink/renderer/core/dom/events/event_target.cc
+index 87ea21b1fd6ce82760f16071c5c5a2dd62fe869b..015905fc02188feb1afe76c52e9c9d9fa17c74e4 100644
+--- a/third_party/blink/renderer/core/dom/events/event_target.cc
++++ b/third_party/blink/renderer/core/dom/events/event_target.cc
+@@ -291,7 +291,15 @@ void ObservableEventListener::Invoke(ExecutionContext* execution_context,
+   // is detached.
+   DCHECK(script_state_->ContextIsValid());
+ 
+-  if (!incumbent_script_state_->ContextIsValid()) {
++  // TODO(crbug.com/579285865): Share these script-listener guards and event
++  // wrapping with `JSBasedEventListener::Invoke()` via a common helper.
++  // Don't re-enter V8 if script is forbidden, execution is being terminated in
++  // this isolate (e.g., worker termination or DevTools TerminateExecution,
++  // matching `JSBasedEventListener::Invoke()`), or the incumbent context is
++  // invalid.
++  if (ScriptForbiddenScope::IsScriptForbidden() ||
++      script_state_->GetIsolate()->IsExecutionTerminating() ||
++      !incumbent_script_state_->ContextIsValid()) {
+     return;
+   }
+ 

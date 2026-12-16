@@ -1,0 +1,1206 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: James Price <jrprice@google.com>
+Date: Thu, 10 Dec 2026 13:09:03 -0800
+Subject: [M156] [spirv] Guard control flow conditions on Mali
+
+Original change's description:
+> [spirv] Guard control flow conditions on Mali
+>
+> This is a workaround for a buggy optimization for PHI nodes in the
+> Mali shader compiler.
+>
+> Combine every if/break-if/switch condition with a non-constant zero
+> value passed in as an internal immediate, to prevent the optimization
+> from triggering.
+>
+> Expand some CTS suppressions for an existing driver bug that now hits
+> more cases.
+>
+> Fixed: 589368929
+> Change-Id: Iebcd6e88af6cf7302c40d0bd3a5fc0ae7591a8d4
+> Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/366795
+> Reviewed-by: dan sinclair <dsinclair@chromium.org>
+> Commit-Queue: James Price <jrprice@google.com>
+
+(cherry picked from commit dc8b9ca86b686209fceb93b71635a8e59003d038)
+
+Bug: 593677663,589368929
+Change-Id: Iebcd6e88af6cf7302c40d0bd3a5fc0ae7591a8d4
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/370615
+Reviewed-by: dan sinclair <dsinclair@chromium.org>
+
+Electron adaptation notes (43-x-y):
+- src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.cc: on this branch the IR builder returns the instruction (CoreBinary*) rather than something convertible to ir::Value*, so the three new conditions passed to SetOperand() use `->Result()`.
+- Applied from the M156 merge (CL 370615). This branch's Tint immediate-data layout is still keyed by byte offset (PrepareImmediateDataConfig::AddInternalImmediateData(offset, name, type), ImmediateDataLayout::IndexOf(offset)); it has no core::InternalImmediate enum, ImmediateDataLayout::HasImmediate()/GetValue(), or Options::minimum_immediate_size. The fix was ported onto the offset-keyed API as described below; no semantics changed.
+- src/dawn/native/Toggles.h, src/dawn/native/Toggles.cpp: only Toggle::VulkanGuardControlFlowConditions was added (after VulkanPolyfillNestedAggregateConstruct); the neighbouring VulkanForkExplicitLayoutMatrixStructs belongs to a later CL.
+- src/dawn/native/ImmediatesLayout.h: added `struct NonConstantZero { uint32_t zero = 0; };` (taken verbatim from upstream, where it predates this CL) so the RenderImmediates/ComputeImmediates::nonConstantZero members added by this CL in ImmediatesLayoutVk.h compile. ComputePipelineVk.cpp, RenderPipelineVk.cpp, ImmediatesLayoutVk.h and PhysicalDeviceVk.cpp hunks applied cleanly.
+- src/dawn/native/vulkan/ShaderModuleVk.cpp: ported the `req.stage != SingleShaderStage::Compute &&` guard on the clampFragDepth immediate lookup (the compute immediates now overlap that slot) and the new VulkanGuardControlFlowConditions block; the upstream context lines setting tintOptions.minimum_immediate_size belong to a different CL and were not added.
+- src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/writer_fuzz.cc: added guard_control_flow_conditions after polyfill_nested_aggregate_construct (this branch's last workaround) in the field list, TINT_REFLECT and fuzz plumbing; non_constant_zero_offset and the fuzzer offset computation merged cleanly.
+- src/tint/lang/spirv/writer/raise/raise.cc: AddInternalImmediateData is called with (offset, name, u32) and GuardControlFlowConditions receives {immediate_data_layout, options.non_constant_zero_offset.value()}.
+- src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.h/.cc: GuardControlFlowConditionsConfig gained a `non_constant_zero_offset` member (same pattern as ShaderIOConfig::depth_range_offsets); the immediate is read with IndexOf(offset) + Access<ptr<immediate, u32>> + Load exactly as shader_io.cc reads the frag-depth immediates, and the precondition checks offset_to_index.Contains(offset) instead of HasImmediate(kNonConstantZero). The validator include is src/tint/lang/core/ir/validator.h on this branch.
+- src/tint/lang/spirv/writer/raise/guard_control_flow_conditions_test.cc: fixture adapted to the offset-keyed AddInternalImmediateData and the new config member; test bodies unchanged.
+- Dropped conflicting test-only hunks, keeping the branch versions: src/dawn/tests/end2end/ShaderTests.cpp, src/dawn/tests/white_box/ImmediateOffsetTests.cpp, src/tint/lang/spirv/writer/writer_test.cc. ImmediateDataTests.cpp and webgpu-cts/expectations.txt merged cleanly.
+
+diff --git a/src/dawn/native/ImmediatesLayout.h b/src/dawn/native/ImmediatesLayout.h
+index 01db16a3fddb6e8a2c9f088cd44fd2b6d0921f6e..255b59f75a2c9d6a49809e0847475fd6f8fc55ac 100644
+--- a/src/dawn/native/ImmediatesLayout.h
++++ b/src/dawn/native/ImmediatesLayout.h
+@@ -54,6 +54,11 @@ struct NumWorkgroupsDimensions {
+     uint32_t numWorkgroupsY = 0;
+     uint32_t numWorkgroupsZ = 0;
+ };
++
++// A non-constant zero value that is used to workaround buggy optimizations in downstream compilers.
++struct NonConstantZero {
++    uint32_t zero = 0;
++};
+ DAWN_DISABLE_STRUCT_PADDING_WARNINGS
+ 
+ // Convert byte sizes and offsets into immediate indices and offsets
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index 7d5b8b19f2c43aaf0b54cc4ba5669bab0fc2f21d..8a844ed8c479c29123e076eb65045ac5d333a508 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -964,6 +964,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "emitting OpCompositeConstruct. Works around a shader compiler bug in Qualcomm's "
+       "proprietary Adreno Vulkan driver.",
+       "https://crbug.com/590811404", ToggleStage::Device}},
++    {Toggle::VulkanGuardControlFlowConditions,
++     {"vulkan_guard_control_flow_conditions",
++      "Guard dynamic control-flow conditions (If, BreakIf, Switch) with a non-constant zero "
++      "immediate to work around a Mali CodeGenPrepare bug.",
++      "https://crbug.com/589368929", ToggleStage::Device}},
+ 
+     // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
+ }};
+diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
+index af1385806bd951b46e5da08ee5ee175ba6eea8e9..9b96dc1cd84c12a21a4d2bdc9cb64ab0eab9e041 100644
+--- a/src/dawn/native/Toggles.h
++++ b/src/dawn/native/Toggles.h
+@@ -231,6 +231,7 @@ enum class Toggle {
+     VulkanGuardSampleRateFragmentShaders,
+     GLLimitStorageBufferKeyLength,
+     VulkanPolyfillNestedAggregateConstruct,
++    VulkanGuardControlFlowConditions,
+ 
+     EnumCount,
+     InvalidEnum = EnumCount,
+diff --git a/src/dawn/native/vulkan/ComputePipelineVk.cpp b/src/dawn/native/vulkan/ComputePipelineVk.cpp
+index 2ad824c43c3a96db485a8367eba05d207332d306..70fb215b61907cb8b751c67c7f06f89df25c049e 100644
+--- a/src/dawn/native/vulkan/ComputePipelineVk.cpp
++++ b/src/dawn/native/vulkan/ComputePipelineVk.cpp
+@@ -35,6 +35,7 @@
+ #include "src/dawn/native/ImmediatesLayout.h"
+ #include "src/dawn/native/vulkan/DeviceVk.h"
+ #include "src/dawn/native/vulkan/FencedDeleter.h"
++#include "src/dawn/native/vulkan/ImmediatesLayoutVk.h"
+ #include "src/dawn/native/vulkan/PipelineCacheVk.h"
+ #include "src/dawn/native/vulkan/PipelineLayoutVk.h"
+ #include "src/dawn/native/vulkan/ShaderModuleVk.h"
+@@ -52,6 +53,11 @@ Ref<ComputePipeline> ComputePipeline::CreateUninitialized(
+ }
+ 
+ ResultOrError<Extent3D> ComputePipeline::InitializeImpl() {
++    if (GetDevice()->IsToggleEnabled(Toggle::VulkanGuardControlFlowConditions)) {
++        mImmediateMask |= GetImmediateBlockBits(offsetof(ComputeImmediates, nonConstantZero),
++                                                sizeof(NonConstantZero));
++    }
++
+     if (GetDevice()->NeedsStaticSamplerForExternalTexture() && GetLayout()->HasExternalTextures()) {
+         DAWN_ASSERT(!GetLayout()->HasAPIStaticSamplers());
+         mRequiresSpecialization = true;
+diff --git a/src/dawn/native/vulkan/ImmediatesLayoutVk.h b/src/dawn/native/vulkan/ImmediatesLayoutVk.h
+index 9008d7227780a3297f6296369066b972a9add883..6548e211ea60fddcd25ccd10a6579aef98bec74f 100644
+--- a/src/dawn/native/vulkan/ImmediatesLayoutVk.h
++++ b/src/dawn/native/vulkan/ImmediatesLayoutVk.h
+@@ -42,11 +42,14 @@ struct RenderImmediates {
+     UserImmediates userImmediates;
+ 
+     ClampFragDepthArgs clampFragDepth;
++    NonConstantZero nonConstantZero;
+ };
+ 
+ // Define compute pipeline immediates layout. Append members to expand the layout.
+ struct ComputeImmediates {
+     UserImmediates userImmediates;
++
++    NonConstantZero nonConstantZero;
+ };
+ DAWN_DISABLE_STRUCT_PADDING_WARNINGS
+ 
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index eb559ee8a66692955517382f1f33efb3f662e0f4..3dd8e258955c01c5770d100d0a608dc4037eb9e4 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1109,6 +1109,12 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         // dawn:500417361
+         // TODO: Add details once available.
+         deviceToggles->Default(Toggle::VulkanSleepAfterLostDeviceWait, true);
++
++        // crbug.com/589368929: Guard dynamic control-flow conditions with a non-constant zero
++        // immediate to work around a use-after-free in Mali's CodeGenPrepare when all incoming
++        // values of a PHI fold to zero.
++        // TODO(https://crbug.com/589368929): Limit this to old drivers once there's a driver fix.
++        deviceToggles->Default(Toggle::VulkanGuardControlFlowConditions, true);
+     }
+ 
+     if (IsAndroidSamsung() || IsAndroidQualcomm() || IsAndroidHuawei()) {
+diff --git a/src/dawn/native/vulkan/RenderPipelineVk.cpp b/src/dawn/native/vulkan/RenderPipelineVk.cpp
+index 97d0eb306532c41d6d5ea7366b2fd66f64d263bd..c0d36fccf5f9e0cda7225146fb134009da1c1687 100644
+--- a/src/dawn/native/vulkan/RenderPipelineVk.cpp
++++ b/src/dawn/native/vulkan/RenderPipelineVk.cpp
+@@ -396,6 +396,10 @@ MaybeError RenderPipeline::InitializeImpl() {
+         mImmediateMask |= GetImmediateBlockBits(offsetof(RenderImmediates, clampFragDepth),
+                                                 sizeof(ClampFragDepthArgs));
+     }
++    if (GetDevice()->IsToggleEnabled(Toggle::VulkanGuardControlFlowConditions)) {
++        mImmediateMask |= GetImmediateBlockBits(offsetof(RenderImmediates, nonConstantZero),
++                                                sizeof(NonConstantZero));
++    }
+ 
+     if (GetDevice()->NeedsStaticSamplerForExternalTexture() && GetLayout()->HasExternalTextures()) {
+         DAWN_ASSERT(!GetLayout()->HasAPIStaticSamplers());
+diff --git a/src/dawn/native/vulkan/ShaderModuleVk.cpp b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+index 382dbf61b85a2e1e3263bf2c2757c9a32336c071..de92f18871288ff80dd329c3817e78b810e079d6 100644
+--- a/src/dawn/native/vulkan/ShaderModuleVk.cpp
++++ b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+@@ -355,12 +355,23 @@ ResultOrError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpirv(
+     }
+ 
+     // Set internal immediate offsets
+-    if (HasImmediates(&RenderImmediates::clampFragDepth, in.immediateMask)) {
++    if (req.stage != SingleShaderStage::Compute &&
++        HasImmediates(&RenderImmediates::clampFragDepth, in.immediateMask)) {
+         uint32_t offsetStartBytes =
+             GetImmediateByteOffsetInPipeline(&RenderImmediates::clampFragDepth, in.immediateMask);
+         req.tintOptions.depth_range_offsets = {offsetStartBytes,
+                                                offsetStartBytes + kImmediateElementByteSize};
+     }
++    if (GetDevice()->IsToggleEnabled(Toggle::VulkanGuardControlFlowConditions)) {
++        req.tintOptions.workarounds.guard_control_flow_conditions = true;
++        if (req.stage == SingleShaderStage::Compute) {
++            req.tintOptions.non_constant_zero_offset = GetImmediateByteOffsetInPipeline(
++                &ComputeImmediates::nonConstantZero, in.immediateMask);
++        } else {
++            req.tintOptions.non_constant_zero_offset = GetImmediateByteOffsetInPipeline(
++                &RenderImmediates::nonConstantZero, in.immediateMask);
++        }
++    }
+ 
+     req.limits = LimitsForCompilationRequest::Create(GetDevice()->GetLimits().v1);
+     req.adapterSupportedLimits = UnsafeUnserializedValue(
+diff --git a/src/dawn/tests/end2end/ImmediateDataTests.cpp b/src/dawn/tests/end2end/ImmediateDataTests.cpp
+index e9ea5debe0148a4c833405429902616fd3198002..d9085b33b1293fe6b7a35d288d259d37eda96d0f 100644
+--- a/src/dawn/tests/end2end/ImmediateDataTests.cpp
++++ b/src/dawn/tests/end2end/ImmediateDataTests.cpp
+@@ -493,6 +493,95 @@ TEST_P(ImmediateDataTests, UsingImmediateDataDontAffectClampFragDepth) {
+     EXPECT_PIXEL_FLOAT_EQ(0.5f, depthTexture, 0, 0);
+ }
+ 
++// Test that a render pipeline using user immediate data, @builtin(frag_depth), and dynamic control
++// flow works properly alongside internal immediate slots (clampFragDepth + nonConstantZero).
++// See https://crbug.com/589368929.
++TEST_P(ImmediateDataTests, FragDepthWithUserImmediateAndControlFlow) {
++    // TODO(crbug.com/473870505): [Capture] support depth/stencil and multi-planar textures.
++    DAWN_SUPPRESS_TEST_IF(IsCaptureReplayCheckingEnabled());
++
++    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
++        var<immediate> mode: u32;
++
++        struct FsOut {
++            @location(0) color: vec4f,
++            @builtin(frag_depth) depth: f32,
++        }
++
++        @vertex fn vs() -> @builtin(position) vec4f {
++            return vec4f(0.0, 0.0, 0.5, 1.0);
++        }
++
++        @fragment fn fs() -> FsOut {
++            var out: FsOut;
++            if (mode != 0u) {
++                out.color = vec4f(0.0, 1.0, 0.0, 1.0);
++            } else {
++                out.color = vec4f(1.0, 0.0, 0.0, 1.0);
++            }
++            switch (mode) {
++                case 1u: {
++                    out.depth = 1.0;
++                }
++                default: {
++                    out.depth = 0.25;
++                }
++            }
++            return out;
++        }
++    )");
++
++    wgpu::PipelineLayoutDescriptor plDesc = {};
++    plDesc.immediateSize = 4;
++    wgpu::PipelineLayout layout = device.CreatePipelineLayout(&plDesc);
++
++    constexpr wgpu::TextureFormat kDepthFormat = wgpu::TextureFormat::Depth32Float;
++    utils::ComboRenderPipelineDescriptor pDesc;
++    pDesc.layout = layout;
++    pDesc.vertex.module = module;
++    pDesc.primitive.topology = wgpu::PrimitiveTopology::PointList;
++    pDesc.cFragment.module = module;
++    pDesc.cFragment.targetCount = 1;
++    pDesc.cTargets[0].format = wgpu::TextureFormat::RGBA8Unorm;
++
++    wgpu::DepthStencilState* pDescDS = pDesc.EnableDepthStencil(kDepthFormat);
++    pDescDS->depthWriteEnabled = wgpu::OptionalBool::True;
++    pDescDS->depthCompare = wgpu::CompareFunction::Always;
++    wgpu::RenderPipeline pipeline = device.CreateRenderPipeline(&pDesc);
++
++    wgpu::TextureDescriptor colorDesc = {};
++    colorDesc.size = {1, 1};
++    colorDesc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
++    colorDesc.format = wgpu::TextureFormat::RGBA8Unorm;
++    wgpu::Texture colorTexture = device.CreateTexture(&colorDesc);
++
++    wgpu::TextureDescriptor depthDesc = {};
++    depthDesc.size = {1, 1};
++    depthDesc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
++    depthDesc.format = kDepthFormat;
++    wgpu::Texture depthTexture = device.CreateTexture(&depthDesc);
++
++    utils::ComboRenderPassDescriptor renderPassDesc({colorTexture.CreateView()},
++                                                    depthTexture.CreateView());
++    renderPassDesc.cDepthStencilAttachmentInfo.stencilLoadOp = wgpu::LoadOp::Undefined;
++    renderPassDesc.cDepthStencilAttachmentInfo.stencilStoreOp = wgpu::StoreOp::Undefined;
++
++    uint32_t mode = 1u;
++    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++    wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&renderPassDesc);
++    pass.SetViewport(0, 0, 1, 1, 0.0, 0.5);
++    pass.SetPipeline(pipeline);
++    pass.SetImmediates(0, &mode, sizeof(mode));
++    pass.Draw(1);
++    pass.End();
++
++    wgpu::CommandBuffer commands = encoder.Finish();
++    queue.Submit(1, &commands);
++
++    EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8::kGreen, colorTexture, 0, 0);
++    EXPECT_PIXEL_FLOAT_EQ(0.5f, depthTexture, 0, 0);
++}
++
+ // Test that vertex_index (supported by internal immediates)
+ // works fine when the immediates are unused and optimized out by the driver.
+ TEST_P(ImmediateDataTests, VertexIndexOptimizedOut) {
+diff --git a/src/tint/lang/spirv/writer/common/options.h b/src/tint/lang/spirv/writer/common/options.h
+index 29457bf256d2dd3c39eb8d1d9b1096f9148d67e8..265e91e6c9e8da4bccbbaba6a05f4046eda53776 100644
+--- a/src/tint/lang/spirv/writer/common/options.h
++++ b/src/tint/lang/spirv/writer/common/options.h
+@@ -140,6 +140,10 @@ struct Options {
+         /// Works around a shader compiler bug in Qualcomm's proprietary Adreno driver.
+         bool polyfill_nested_aggregate_construct = false;
+ 
++        /// Set to `true` to guard dynamic control-flow conditions (`If`, `BreakIf`, `Switch`)
++        /// with a non-constant zero immediate. Works around a Mali CodeGenPrepare bug.
++        bool guard_control_flow_conditions = false;
++
+         TINT_REFLECT(Workarounds,
+                      polyfill_case_switch,
+                      scalarize_max_min_clamp,
+@@ -159,7 +163,8 @@ struct Options {
+                      collapse_subgroup_min_max,
+                      guard_sample_rate_fragment_shaders,
+                      polyfill_bool_vec_dynamic_load,
+-                     polyfill_nested_aggregate_construct);
++                     polyfill_nested_aggregate_construct,
++                     guard_control_flow_conditions);
+     };
+ 
+     /// Any options which are controlled by the presence/absence of a vulkan extension.
+@@ -266,6 +271,9 @@ struct Options {
+     /// Offsets of the minDepth and maxDepth push constants.
+     std::optional<RangeOffsets> depth_range_offsets = std::nullopt;
+ 
++    /// Offset of the non-constant zero immediate data.
++    std::optional<uint32_t> non_constant_zero_offset = std::nullopt;
++
+     /// SPIR-V binary version.
+     SpvVersion spirv_version = SpvVersion::kSpv13;
+ 
+@@ -293,6 +301,7 @@ struct Options {
+                  workarounds,
+                  extensions,
+                  depth_range_offsets,
++                 non_constant_zero_offset,
+                  spirv_version,
+                  resource_table,
+                  substitute_overrides_config);
+diff --git a/src/tint/lang/spirv/writer/raise/BUILD.bazel b/src/tint/lang/spirv/writer/raise/BUILD.bazel
+index 936ddf2a557064a45d51704847c11d6e65ec9b5e..b977b67dc2ad81f32806dada69ad927e5c0dbd2a 100644
+--- a/src/tint/lang/spirv/writer/raise/BUILD.bazel
++++ b/src/tint/lang/spirv/writer/raise/BUILD.bazel
+@@ -47,6 +47,7 @@ cc_library(
+     "case_switch_to_if_else.cc",
+     "expand_implicit_splats.cc",
+     "fork_explicit_layout_types.cc",
++    "guard_control_flow_conditions.cc",
+     "handle_matrix_arithmetic.cc",
+     "keep_binding_array_as_pointer.cc",
+     "merge_return.cc",
+@@ -64,6 +65,7 @@ cc_library(
+     "case_switch_to_if_else.h",
+     "expand_implicit_splats.h",
+     "fork_explicit_layout_types.h",
++    "guard_control_flow_conditions.h",
+     "handle_matrix_arithmetic.h",
+     "keep_binding_array_as_pointer.h",
+     "merge_return.h",
+@@ -114,6 +116,7 @@ cc_library(
+     "case_switch_to_if_else_test.cc",
+     "expand_implicit_splats_test.cc",
+     "fork_explicit_layout_types_test.cc",
++    "guard_control_flow_conditions_test.cc",
+     "handle_matrix_arithmetic_test.cc",
+     "keep_binding_array_as_pointer_test.cc",
+     "merge_return_test.cc",
+diff --git a/src/tint/lang/spirv/writer/raise/BUILD.cmake b/src/tint/lang/spirv/writer/raise/BUILD.cmake
+index c8a7066b90979b8b6f11e3371302bb2f7f10bbc5..596f6a836ad5ea6777bf61272969fd66c63811a5 100644
+--- a/src/tint/lang/spirv/writer/raise/BUILD.cmake
++++ b/src/tint/lang/spirv/writer/raise/BUILD.cmake
+@@ -49,6 +49,8 @@ tint_add_target(tint_lang_spirv_writer_raise lib
+   lang/spirv/writer/raise/expand_implicit_splats.h
+   lang/spirv/writer/raise/fork_explicit_layout_types.cc
+   lang/spirv/writer/raise/fork_explicit_layout_types.h
++  lang/spirv/writer/raise/guard_control_flow_conditions.cc
++  lang/spirv/writer/raise/guard_control_flow_conditions.h
+   lang/spirv/writer/raise/handle_matrix_arithmetic.cc
+   lang/spirv/writer/raise/handle_matrix_arithmetic.h
+   lang/spirv/writer/raise/keep_binding_array_as_pointer.cc
+@@ -116,6 +118,7 @@ tint_add_target(tint_lang_spirv_writer_raise_test test
+   lang/spirv/writer/raise/case_switch_to_if_else_test.cc
+   lang/spirv/writer/raise/expand_implicit_splats_test.cc
+   lang/spirv/writer/raise/fork_explicit_layout_types_test.cc
++  lang/spirv/writer/raise/guard_control_flow_conditions_test.cc
+   lang/spirv/writer/raise/handle_matrix_arithmetic_test.cc
+   lang/spirv/writer/raise/keep_binding_array_as_pointer_test.cc
+   lang/spirv/writer/raise/merge_return_test.cc
+diff --git a/src/tint/lang/spirv/writer/raise/BUILD.gn b/src/tint/lang/spirv/writer/raise/BUILD.gn
+index 1851e36ca2b5878e6411b84c43280b26cd821a70..e7b94cb3dbd102ca93b48a6c2f19a0562517f1de 100644
+--- a/src/tint/lang/spirv/writer/raise/BUILD.gn
++++ b/src/tint/lang/spirv/writer/raise/BUILD.gn
+@@ -53,6 +53,8 @@ if (tint_build_spv_writer) {
+       "expand_implicit_splats.h",
+       "fork_explicit_layout_types.cc",
+       "fork_explicit_layout_types.h",
++      "guard_control_flow_conditions.cc",
++      "guard_control_flow_conditions.h",
+       "handle_matrix_arithmetic.cc",
+       "handle_matrix_arithmetic.h",
+       "keep_binding_array_as_pointer.cc",
+@@ -113,6 +115,7 @@ if (tint_build_unittests) {
+         "case_switch_to_if_else_test.cc",
+         "expand_implicit_splats_test.cc",
+         "fork_explicit_layout_types_test.cc",
++        "guard_control_flow_conditions_test.cc",
+         "handle_matrix_arithmetic_test.cc",
+         "keep_binding_array_as_pointer_test.cc",
+         "merge_return_test.cc",
+diff --git a/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.cc b/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..d6c93f40305762ace2f9700bdd542dbefa7873d9
+--- /dev/null
++++ b/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.cc
+@@ -0,0 +1,157 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#include "src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.h"
++
++#include "src/tint/lang/core/fluent_types.h"
++#include "src/tint/lang/core/ir/break_if.h"
++#include "src/tint/lang/core/ir/builder.h"
++#include "src/tint/lang/core/ir/constant.h"
++#include "src/tint/lang/core/ir/if.h"
++#include "src/tint/lang/core/ir/module.h"
++#include "src/tint/lang/core/ir/switch.h"
++#include "src/tint/lang/core/ir/traverse.h"
++#include "src/tint/lang/core/ir/validator.h"
++#include "src/tint/lang/core/type/i32.h"
++#include "src/tint/lang/core/type/u32.h"
++#include "src/tint/utils/containers/vector.h"
++#include "src/tint/utils/rtti/switch.h"
++
++using namespace tint::core::fluent_types;     // NOLINT
++using namespace tint::core::number_suffixes;  // NOLINT
++
++namespace tint::spirv::writer::raise {
++namespace {
++
++/// PIMPL state for the transform.
++struct State {
++    /// The IR module.
++    core::ir::Module& ir;
++
++    /// The transform config.
++    const GuardControlFlowConditionsConfig& config;
++
++    /// The IR builder.
++    core::ir::Builder b{ir};
++
++    /// The type manager.
++    core::type::Manager& ty{ir.Types()};
++
++    /// Process the module.
++    void Process() {
++        for (auto& fn : ir.functions) {
++            ProcessFunction(fn);
++        }
++    }
++
++    /// Process a single function.
++    /// @param fn the function to process
++    void ProcessFunction(core::ir::Function* fn) {
++        Vector<core::ir::Instruction*, 16> worklist;
++        core::ir::Traverse(fn->Block(), [&](core::ir::Instruction* inst) {
++            if (inst->IsAnyOf<core::ir::If, core::ir::BreakIf, core::ir::Switch>()) {
++                worklist.Push(inst);
++            }
++        });
++        if (worklist.IsEmpty()) {
++            return;
++        }
++
++        // Extract the non-constant zero from the immediate block at the top of the function.
++        core::ir::InstructionResult* zero_u32 = nullptr;
++        auto get_zero_u32 = [&]() {
++            if (!zero_u32) {
++                b.InsertBefore(fn->Block()->Front(), [&] {
++                    auto* immediate_data = config.immediate_data_layout.var;
++                    auto idx = u32(config.immediate_data_layout.IndexOf(
++                        config.non_constant_zero_offset));
++                    auto* val = b.Load(b.Access<ptr<immediate, u32>>(immediate_data, idx));
++                    zero_u32 = val->Result();
++                    TINT_IR_ASSERT(ir, zero_u32 != nullptr);
++                });
++            }
++            return zero_u32;
++        };
++
++        for (auto* inst : worklist) {
++            tint::Switch(
++                inst,
++                [&](core::ir::If* if_inst) {
++                    auto* cond = if_inst->Condition();
++                    if (cond->Is<core::ir::Constant>()) {
++                        return;
++                    }
++                    b.InsertBefore(if_inst, [&] {
++                        auto* z_bool = b.NotEqual(get_zero_u32(), 0_u);
++                        if_inst->SetOperand(core::ir::If::kConditionOperandOffset,
++                                            b.NotEqual(cond, z_bool)->Result());
++                    });
++                },
++                [&](core::ir::BreakIf* break_if) {
++                    auto* cond = break_if->Condition();
++                    if (cond->Is<core::ir::Constant>()) {
++                        return;
++                    }
++                    b.InsertBefore(break_if, [&] {
++                        auto* z_bool = b.NotEqual(get_zero_u32(), 0_u);
++                        break_if->SetOperand(core::ir::BreakIf::kConditionOperandOffset,
++                                             b.NotEqual(cond, z_bool)->Result());
++                    });
++                },
++                [&](core::ir::Switch* swtch) {
++                    auto* cond = swtch->Condition();
++                    if (cond->Is<core::ir::Constant>()) {
++                        return;
++                    }
++                    b.InsertBefore(swtch, [&] {
++                        auto* zero = b.InsertBitcastIfNeeded(cond->Type(), get_zero_u32());
++                        swtch->SetOperand(core::ir::Switch::kConditionOperandOffset,
++                                          b.Xor(cond, zero)->Result());
++                    });
++                },
++                TINT_ICE_ON_NO_MATCH);
++        }
++    }
++};
++
++}  // namespace
++
++Result<SuccessType> GuardControlFlowConditions(core::ir::Module& ir,
++                                               const GuardControlFlowConditionsConfig& config) {
++    AssertValid(ir, "before spirv.GuardControlFlowConditions");
++
++    if (!config.immediate_data_layout.offset_to_index.Contains(
++            config.non_constant_zero_offset)) {
++        return Failure("GuardControlFlowConditions requires non-constant zero immediate data");
++    }
++
++    State{ir, config}.Process();
++
++    return Success;
++}
++
++}  // namespace tint::spirv::writer::raise
+diff --git a/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.h b/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6c8438c733d3798a17818493dd829e5a73e6388
+--- /dev/null
++++ b/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.h
+@@ -0,0 +1,60 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#ifndef SRC_TINT_LANG_SPIRV_WRITER_RAISE_GUARD_CONTROL_FLOW_CONDITIONS_H_
++#define SRC_TINT_LANG_SPIRV_WRITER_RAISE_GUARD_CONTROL_FLOW_CONDITIONS_H_
++
++#include "src/tint/lang/core/ir/transform/prepare_immediate_data.h"
++#include "src/tint/utils/result.h"
++
++// Forward declarations.
++namespace tint::core::ir {
++class Module;
++}  // namespace tint::core::ir
++
++namespace tint::spirv::writer::raise {
++
++struct GuardControlFlowConditionsConfig {
++    /// Immediate data layout providing the non-constant zero immediate.
++    const core::ir::transform::ImmediateDataLayout& immediate_data_layout;
++
++    /// Byte offset of the non-constant zero immediate in the immediate data block.
++    uint32_t non_constant_zero_offset = 0;
++};
++
++/// GuardControlFlowConditions is a transform that guards dynamic `If`, `BreakIf`, and `Switch`
++/// conditions with a non-constant zero immediate (`cond != (zero != 0u)` for booleans and
++/// `sel ^ zero` for integer switch selectors) to work around a Mali shader compiler bug.
++/// @param ir the module to transform
++/// @param config the transform config
++/// @returns success or failure
++Result<SuccessType> GuardControlFlowConditions(core::ir::Module& ir,
++                                               const GuardControlFlowConditionsConfig& config);
++
++}  // namespace tint::spirv::writer::raise
++
++#endif  // SRC_TINT_LANG_SPIRV_WRITER_RAISE_GUARD_CONTROL_FLOW_CONDITIONS_H_
+diff --git a/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions_test.cc b/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions_test.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..9586c11c863276df8ca856a4e79472b55918c22c
+--- /dev/null
++++ b/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions_test.cc
+@@ -0,0 +1,433 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#include "src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.h"
++
++#include "gtest/gtest.h"
++#include "src/tint/lang/core/fluent_types.h"
++#include "src/tint/lang/core/ir/transform/helper_test.h"
++#include "src/tint/lang/core/ir/transform/prepare_immediate_data.h"
++
++using namespace tint::core::fluent_types;     // NOLINT
++using namespace tint::core::number_suffixes;  // NOLINT
++
++namespace tint::spirv::writer::raise {
++namespace {
++
++class SpirvWriter_GuardControlFlowConditionsTest : public core::ir::transform::TransformTest {
++  protected:
++    void RunTransform() {
++        constexpr uint32_t kNonConstantZeroOffset = 8;
++        core::ir::transform::PrepareImmediateDataConfig immediate_data_config;
++        ASSERT_EQ(immediate_data_config.AddInternalImmediateData(0, mod.symbols.New("a"), ty.f32()),
++                  Success);
++        ASSERT_EQ(immediate_data_config.AddInternalImmediateData(
++                      kNonConstantZeroOffset, mod.symbols.New("tint_non_constant_zero"), ty.u32()),
++                  Success);
++        ASSERT_EQ(
++            immediate_data_config.AddInternalImmediateData(16, mod.symbols.New("b"), ty.f32()),
++            Success);
++        auto immediate_data = PrepareImmediateData(mod, immediate_data_config);
++        ASSERT_EQ(immediate_data, Success);
++
++        GuardControlFlowConditionsConfig config{
++            .immediate_data_layout = immediate_data.Get(),
++            .non_constant_zero_offset = kNonConstantZeroOffset,
++        };
++        Run(GuardControlFlowConditions, config);
++    }
++};
++
++TEST_F(SpirvWriter_GuardControlFlowConditionsTest, NoControlFlow) {
++    auto* func = b.Function("foo", ty.void_());
++    b.Append(func->Block(), [&] { b.Return(func); });
++
++    auto* src = R"(
++%foo = func():void {
++  $B1: {
++    ret
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++tint_immediate_data_struct = struct @align(4), @block {
++  a:f32 @offset(0)
++  tint_non_constant_zero:u32 @offset(8)
++  b:f32 @offset(16)
++}
++
++$B1: {  # root
++  %tint_immediate_data:ptr<immediate, tint_immediate_data_struct, read> = var undef
++}
++
++%foo = func():void {
++  $B2: {
++    ret
++  }
++}
++)";
++
++    RunTransform();
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_GuardControlFlowConditionsTest, ConstantConditionNotGuarded) {
++    auto* func = b.Function("foo", ty.void_());
++    b.Append(func->Block(), [&] {
++        auto* i = b.If(true);
++        b.Append(i->True(), [&] { b.ExitIf(i); });
++        auto* s = b.Switch(1_u);
++        auto* def = b.DefaultCase(s);
++        b.Append(def, [&] { b.ExitSwitch(s); });
++        b.Return(func);
++    });
++
++    auto* src = R"(
++%foo = func():void {
++  $B1: {
++    if true [t: $B2] {  # if_1
++      $B2: {  # true
++        exit_if  # if_1
++      }
++    }
++    switch 1u [c: (default, $B3)] {  # switch_1
++      $B3: {  # case
++        exit_switch  # switch_1
++      }
++    }
++    ret
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++tint_immediate_data_struct = struct @align(4), @block {
++  a:f32 @offset(0)
++  tint_non_constant_zero:u32 @offset(8)
++  b:f32 @offset(16)
++}
++
++$B1: {  # root
++  %tint_immediate_data:ptr<immediate, tint_immediate_data_struct, read> = var undef
++}
++
++%foo = func():void {
++  $B2: {
++    if true [t: $B3] {  # if_1
++      $B3: {  # true
++        exit_if  # if_1
++      }
++    }
++    switch 1u [c: (default, $B4)] {  # switch_1
++      $B4: {  # case
++        exit_switch  # switch_1
++      }
++    }
++    ret
++  }
++}
++)";
++
++    RunTransform();
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_GuardControlFlowConditionsTest, DynamicIf_FirstInstruction) {
++    auto* cond = b.FunctionParam<bool>("cond");
++    auto* func = b.Function("foo", ty.u32());
++    func->SetParams({cond});
++    b.Append(func->Block(), [&] {
++        auto* i = b.If(cond);
++        b.Append(i->True(), [&] { b.Return(func, 1_u); });
++        b.Return(func, 0_u);
++    });
++
++    auto* src = R"(
++%foo = func(%cond:bool):u32 {
++  $B1: {
++    if %cond [t: $B2] {  # if_1
++      $B2: {  # true
++        ret 1u
++      }
++    }
++    ret 0u
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++tint_immediate_data_struct = struct @align(4), @block {
++  a:f32 @offset(0)
++  tint_non_constant_zero:u32 @offset(8)
++  b:f32 @offset(16)
++}
++
++$B1: {  # root
++  %tint_immediate_data:ptr<immediate, tint_immediate_data_struct, read> = var undef
++}
++
++%foo = func(%cond:bool):u32 {
++  $B2: {
++    %4:ptr<immediate, u32, read> = access %tint_immediate_data, 1u
++    %5:u32 = load %4
++    %6:bool = neq %5, 0u
++    %7:bool = neq %cond, %6
++    if %7 [t: $B3] {  # if_1
++      $B3: {  # true
++        ret 1u
++      }
++    }
++    ret 0u
++  }
++}
++)";
++
++    RunTransform();
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_GuardControlFlowConditionsTest, MultipleIfsShareEntryLoad) {
++    auto* c1 = b.FunctionParam<bool>("c1");
++    auto* c2 = b.FunctionParam<bool>("c2");
++    auto* func = b.Function("foo", ty.u32());
++    func->SetParams({c1, c2});
++    b.Append(func->Block(), [&] {
++        auto* i1 = b.If(c1);
++        b.Append(i1->True(), [&] {
++            auto* i2 = b.If(c2);
++            b.Append(i2->True(), [&] { b.Return(func, 1_u); });
++            b.ExitIf(i1);
++        });
++        b.Return(func, 0_u);
++    });
++
++    auto* src = R"(
++%foo = func(%c1:bool, %c2:bool):u32 {
++  $B1: {
++    if %c1 [t: $B2] {  # if_1
++      $B2: {  # true
++        if %c2 [t: $B3] {  # if_2
++          $B3: {  # true
++            ret 1u
++          }
++        }
++        exit_if  # if_1
++      }
++    }
++    ret 0u
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++tint_immediate_data_struct = struct @align(4), @block {
++  a:f32 @offset(0)
++  tint_non_constant_zero:u32 @offset(8)
++  b:f32 @offset(16)
++}
++
++$B1: {  # root
++  %tint_immediate_data:ptr<immediate, tint_immediate_data_struct, read> = var undef
++}
++
++%foo = func(%c1:bool, %c2:bool):u32 {
++  $B2: {
++    %5:ptr<immediate, u32, read> = access %tint_immediate_data, 1u
++    %6:u32 = load %5
++    %7:bool = neq %6, 0u
++    %8:bool = neq %c1, %7
++    if %8 [t: $B3] {  # if_1
++      $B3: {  # true
++        %9:bool = neq %6, 0u
++        %10:bool = neq %c2, %9
++        if %10 [t: $B4] {  # if_2
++          $B4: {  # true
++            ret 1u
++          }
++        }
++        exit_if  # if_1
++      }
++    }
++    ret 0u
++  }
++}
++)";
++
++    RunTransform();
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_GuardControlFlowConditionsTest, DynamicBreakIf) {
++    auto* cond = b.FunctionParam<bool>("cond");
++    auto* func = b.Function("foo", ty.void_());
++    func->SetParams({cond});
++    b.Append(func->Block(), [&] {
++        auto* loop = b.Loop();
++        b.Append(loop->Body(), [&] {
++            b.Continue(loop);
++            b.Append(loop->Continuing(), [&] { b.BreakIf(loop, cond); });
++        });
++        b.Return(func);
++    });
++
++    auto* src = R"(
++%foo = func(%cond:bool):void {
++  $B1: {
++    loop [b: $B2, c: $B3] {  # loop_1
++      $B2: {  # body
++        continue  # -> $B3
++      }
++      $B3: {  # continuing
++        break_if %cond  # -> [t: exit_loop loop_1, f: $B2]
++      }
++    }
++    ret
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++tint_immediate_data_struct = struct @align(4), @block {
++  a:f32 @offset(0)
++  tint_non_constant_zero:u32 @offset(8)
++  b:f32 @offset(16)
++}
++
++$B1: {  # root
++  %tint_immediate_data:ptr<immediate, tint_immediate_data_struct, read> = var undef
++}
++
++%foo = func(%cond:bool):void {
++  $B2: {
++    %4:ptr<immediate, u32, read> = access %tint_immediate_data, 1u
++    %5:u32 = load %4
++    loop [b: $B3, c: $B4] {  # loop_1
++      $B3: {  # body
++        continue  # -> $B4
++      }
++      $B4: {  # continuing
++        %6:bool = neq %5, 0u
++        %7:bool = neq %cond, %6
++        break_if %7  # -> [t: exit_loop loop_1, f: $B3]
++      }
++    }
++    ret
++  }
++}
++)";
++
++    RunTransform();
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_GuardControlFlowConditionsTest, DynamicSwitchU32AndI32) {
++    auto* u_sel = b.FunctionParam<u32>("u_sel");
++    auto* i_sel = b.FunctionParam<i32>("i_sel");
++    auto* func = b.Function("foo", ty.void_());
++    func->SetParams({u_sel, i_sel});
++    b.Append(func->Block(), [&] {
++        auto* s1 = b.Switch(u_sel);
++        auto* d1 = b.DefaultCase(s1);
++        b.Append(d1, [&] { b.ExitSwitch(s1); });
++
++        auto* s2 = b.Switch(i_sel);
++        auto* d2 = b.DefaultCase(s2);
++        b.Append(d2, [&] { b.ExitSwitch(s2); });
++
++        b.Return(func);
++    });
++
++    auto* src = R"(
++%foo = func(%u_sel:u32, %i_sel:i32):void {
++  $B1: {
++    switch %u_sel [c: (default, $B2)] {  # switch_1
++      $B2: {  # case
++        exit_switch  # switch_1
++      }
++    }
++    switch %i_sel [c: (default, $B3)] {  # switch_2
++      $B3: {  # case
++        exit_switch  # switch_2
++      }
++    }
++    ret
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++tint_immediate_data_struct = struct @align(4), @block {
++  a:f32 @offset(0)
++  tint_non_constant_zero:u32 @offset(8)
++  b:f32 @offset(16)
++}
++
++$B1: {  # root
++  %tint_immediate_data:ptr<immediate, tint_immediate_data_struct, read> = var undef
++}
++
++%foo = func(%u_sel:u32, %i_sel:i32):void {
++  $B2: {
++    %5:ptr<immediate, u32, read> = access %tint_immediate_data, 1u
++    %6:u32 = load %5
++    %7:u32 = xor %u_sel, %6
++    switch %7 [c: (default, $B3)] {  # switch_1
++      $B3: {  # case
++        exit_switch  # switch_1
++      }
++    }
++    %8:i32 = bitcast<i32> %6
++    %9:i32 = xor %i_sel, %8
++    switch %9 [c: (default, $B4)] {  # switch_2
++      $B4: {  # case
++        exit_switch  # switch_2
++      }
++    }
++    ret
++  }
++}
++)";
++
++    RunTransform();
++
++    EXPECT_EQ(expect, str());
++}
++
++}  // namespace
++}  // namespace tint::spirv::writer::raise
+diff --git a/src/tint/lang/spirv/writer/raise/raise.cc b/src/tint/lang/spirv/writer/raise/raise.cc
+index f5fbcc06b1d8f562447e89c385c7c3b8dda027b2..89a511a3414fced8edc634b6196dc98b2e02e3c7 100644
+--- a/src/tint/lang/spirv/writer/raise/raise.cc
++++ b/src/tint/lang/spirv/writer/raise/raise.cc
+@@ -60,6 +60,7 @@
+ #include "src/tint/lang/spirv/writer/raise/case_switch_to_if_else.h"
+ #include "src/tint/lang/spirv/writer/raise/expand_implicit_splats.h"
+ #include "src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.h"
++#include "src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.h"
+ #include "src/tint/lang/spirv/writer/raise/handle_matrix_arithmetic.h"
+ #include "src/tint/lang/spirv/writer/raise/keep_binding_array_as_pointer.h"
+ #include "src/tint/lang/spirv/writer/raise/merge_return.h"
+@@ -114,9 +115,26 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+             options.depth_range_offsets.value().max, module.symbols.New("tint_frag_depth_max"),
+             module.Types().f32()));
+     }
++    if (options.workarounds.guard_control_flow_conditions) {
++        if (!options.non_constant_zero_offset.has_value()) {
++            return Failure("guard_control_flow_conditions requires non_constant_zero_offset");
++        }
++        TINT_CHECK_RESULT(immediate_data_config.AddInternalImmediateData(
++            options.non_constant_zero_offset.value(),
++            module.symbols.New("tint_non_constant_zero"), module.Types().u32()));
++    }
+     TINT_CHECK_RESULT_UNWRAP(immediate_data_layout, core::ir::transform::PrepareImmediateData(
+                                                         module, immediate_data_config));
+ 
++    // GuardControlFlowConditions runs right after PrepareImmediateData so it guards user control
++    // flow without guarding synthetic fixed-count loops introduced by later transforms such as
++    // ZeroInitWorkgroupMemory, PreservePadding, and DecomposeAccess (which should remain
++    // unrollable).
++    if (options.workarounds.guard_control_flow_conditions) {
++        TINT_CHECK_RESULT(raise::GuardControlFlowConditions(
++            module, {immediate_data_layout, options.non_constant_zero_offset.value()}));
++    }
++
+     core::ir::transform::BinaryPolyfillConfig binary_polyfills;
+     binary_polyfills.bitshift_modulo = true;
+     binary_polyfills.int_div_mod = !options.disable_polyfill_integer_div_mod;
+diff --git a/src/tint/lang/spirv/writer/writer_fuzz.cc b/src/tint/lang/spirv/writer/writer_fuzz.cc
+index 48d7ddb2cba26646029a9ab4b42dd0c4cacae8b6..752acbd7d895f389f986fa884ca99ee020fd4dad 100644
+--- a/src/tint/lang/spirv/writer/writer_fuzz.cc
++++ b/src/tint/lang/spirv/writer/writer_fuzz.cc
+@@ -25,6 +25,7 @@
+ // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++#include <algorithm>
+ #include <span>
+ #include <string>
+ #include <vector>
+@@ -33,10 +34,13 @@
+ #include "src/tint/cmd/fuzz/common/ir_fuzzer.h"
+ #include "src/tint/lang/core/ir/disassembler.h"
+ #include "src/tint/lang/core/ir/referenced_module_vars.h"
++#include "src/tint/lang/core/ir/var.h"
++#include "src/tint/lang/core/type/pointer.h"
+ #include "src/tint/lang/spirv/validate/validate.h"
+ #include "src/tint/lang/spirv/writer/printer/printer.h"
+ #include "src/tint/lang/spirv/writer/writer.h"
+ #include "src/tint/utils/macros/defer.h"
++#include "src/tint/utils/math/math.h"
+ 
+ #if TINT_BUILD_FUZZER_VULKAN_SUPPORT
+ #include <vulkan/vulkan.h>
+@@ -90,6 +94,7 @@ struct FuzzedOptions {
+     bool guard_sample_rate_fragment_shaders;
+     bool polyfill_bool_vec_dynamic_load;
+     bool polyfill_nested_aggregate_construct;
++    bool guard_control_flow_conditions;
+ 
+     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+     TINT_REFLECT(FuzzedOptions,
+@@ -129,7 +134,8 @@ struct FuzzedOptions {
+                  collapse_subgroup_min_max,
+                  guard_sample_rate_fragment_shaders,
+                  polyfill_bool_vec_dynamic_load,
+-                 polyfill_nested_aggregate_construct);
++                 polyfill_nested_aggregate_construct,
++                 guard_control_flow_conditions);
+     TINT_REFLECT_HASH_CODE(FuzzedOptions);
+ };
+ 
+@@ -357,8 +363,34 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+         fuzzed_options.polyfill_bool_vec_dynamic_load;
+     options.workarounds.polyfill_nested_aggregate_construct =
+         fuzzed_options.polyfill_nested_aggregate_construct;
++    options.workarounds.guard_control_flow_conditions =
++        fuzzed_options.guard_control_flow_conditions;
+     options.multisampled_framebuffer_fetch = fuzzed_options.multisampled_framebuffer_fetch;
+ 
++    // Find the next available immediate offset for the non-constant zero value if needed.
++    if (fuzzed_options.guard_control_flow_conditions) {
++        uint64_t offset = 0;
++        for (auto* inst : *module.root_block) {
++            if (auto* var = inst->As<core::ir::Var>()) {
++                auto* ptr = var->Result()->Type()->As<core::type::Pointer>();
++                if (ptr && ptr->AddressSpace() == core::AddressSpace::kImmediate) {
++                    offset = std::max<uint64_t>(
++                        offset, tint::RoundUp<uint64_t>(4u, uint64_t{ptr->StoreType()->Size()}));
++                }
++            }
++        }
++        if (options.depth_range_offsets.has_value()) {
++            offset = std::max<uint64_t>(
++                offset,
++                tint::RoundUp<uint64_t>(4u, uint64_t{options.depth_range_offsets->min} + 4u));
++            offset = std::max<uint64_t>(
++                offset,
++                tint::RoundUp<uint64_t>(4u, uint64_t{options.depth_range_offsets->max} + 4u));
++        }
++        options.non_constant_zero_offset =
++            static_cast<uint32_t>(std::min<uint64_t>(offset, 0x0FFCu));
++    }
++
+     TINT_CHECK_RESULT_UNWRAP(output, Generate(module, options));
+ 
+     spv_target_env target_env = SPV_ENV_VULKAN_1_1;
+diff --git a/webgpu-cts/expectations.txt b/webgpu-cts/expectations.txt
+index 676469cf83ded8b1951fae9f665b2be13647a379..4dbdd4ac28db853a31793f4cb9a3f413672fb8c7 100644
+--- a/webgpu-cts/expectations.txt
++++ b/webgpu-cts/expectations.txt
+@@ -548,8 +548,10 @@ crbug.com/42240846 [ android-t ] webgpu:api,operation,vertex_state,index_format:
+ crbug.com/42240846 [ android-t ] webgpu:api,operation,vertex_state,index_format:primitive_restart:indexFormat="uint32";primitiveTopology="point-list" [ Failure ]
+ crbug.com/42240846 [ android-t ] webgpu:api,operation,vertex_state,index_format:primitive_restart:indexFormat="uint32";primitiveTopology="triangle-list" [ Failure ]
+ 
+-# Shader corr failing very flakily on Android ARM (Pixel 6) (too flaky for RetryOnFailure)
++# Shader corr failing on Android ARM (Pixel 6)
+ crbug.com/41479550 [ android-t ] webgpu:shader,execution,memory_model,coherence:corr:memType="atomic_storage";testType="inter_workgroup" [ Failure ] # CAT:Critical
++crbug.com/41479550 [ android-t ] webgpu:shader,execution,memory_model,coherence:corr:memType="atomic_storage";testType="intra_workgroup" [ Failure ] # CAT:Critical
++crbug.com/41479550 [ android-t ] webgpu:shader,execution,memory_model,coherence:corr:memType="atomic_workgroup";testType="intra_workgroup" [ Failure ] # CAT:Critical
+ 
+ # Tint Pixel 4 failures
+ crbug.com/42251088 [ android-r ] webgpu:shader,execution,expression,call,builtin,atomics,atomicCompareExchangeWeak:compare_exchange_weak_storage_basic:workgroupSize=1;dispatchSize=16;mapId="remap";scalarType="u32" [ Failure ] # CAT:Critical

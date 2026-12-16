@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Martin Pan-Verde <thesalsa@google.com>
+Date: Sun, 6 Dec 2026 18:45:57 -0800
+Subject: [M156] Validate object lifetimes during service worker client focus
+
+Original change's description:
+> Validate object lifetimes during service worker client focus
+>
+> Focusing a frame, focusing its view, or activating a WebContents can
+> synchronously trigger focus notifications, platform input method calls,
+> or delegate callbacks that may destroy the target WebContents or
+> ServiceWorkerClient.
+>
+> Track the lifetimes of WebContents, RenderFrameHostImpl, and
+> ServiceWorkerClient using WeakPtrs across SetFocusedFrame(), Focus(),
+> and Activate() in FocusWindowClient() and DidOpenURL(). If an instance
+> is destroyed, or if GetWindowClientInfo() returns null, return
+> FocusError::CLIENT_NOT_FOUND rather than continuing execution with
+> invalidated instances or constructing an invalid FocusResult union.
+>
+> Bug: 581368754
+> Change-Id: Ib6bcaa2d84883e038580dcc9841eb5997aae3f7d
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8880064
+> Reviewed-by: Shunya Shishido <sisidovski@chromium.org>
+> Commit-Queue: Martin Pan-Verde <thesalsa@google.com>
+> Cr-Commit-Position: refs/heads/main@{#1759707}
+
+(cherry picked from commit d45b3f26b7d9ff23fd03c88a5ff9eafa0c583998)
+
+Bug: 593322431,581368754
+Change-Id: Ib6bcaa2d84883e038580dcc9841eb5997aae3f7d
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8910505
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Cr-Commit-Position: refs/branch-heads/8078@{#2607}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- content/browser/service_worker/service_worker_version_unittest.cc: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+
+diff --git a/content/browser/service_worker/service_worker_client_utils.cc b/content/browser/service_worker/service_worker_client_utils.cc
+index 4bb12b7fb6ba92a5f35784ee21d5ca543ba49d14..b226a1ca65a1132f8fe543bd3039c9a124eb9fc6 100644
+--- a/content/browser/service_worker/service_worker_client_utils.cc
++++ b/content/browser/service_worker/service_worker_client_utils.cc
+@@ -176,7 +176,12 @@ void DidOpenURL(OpenURLCallback callback, WebContents* web_contents) {
+   // the active application (https://crbug.com/470830). Since OpenWindow is
+   // always called from a user gesture (e.g. notification click), we should
+   // explicitly activate the window, which brings Chrome to the front.
++  base::WeakPtr<WebContents> weak_web_contents = web_contents->GetWeakPtr();
+   static_cast<WebContentsImpl*>(web_contents)->Activate();
++  if (!weak_web_contents) {
++    std::move(callback).Run(GlobalRenderFrameHostId());
++    return;
++  }
+ 
+   RenderFrameHostImpl* rfhi =
+       static_cast<RenderFrameHostImpl*>(web_contents->GetPrimaryMainFrame());
+@@ -455,6 +460,12 @@ void FocusWindowClient(
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+   DCHECK(service_worker_client->IsContainerForWindowClient());
+ 
++  auto fail_not_found = [&]() {
++    auto result = blink::mojom::FocusResult::NewErrorCode(
++        blink::mojom::FocusError::CLIENT_NOT_FOUND);
++    std::move(callback).Run(std::move(result));
++  };
++
+   GlobalRenderFrameHostId rfh_id =
+       service_worker_client->GetRenderFrameHostId();
+   auto* render_frame_host = RenderFrameHostImpl::FromID(rfh_id);
+@@ -462,9 +473,7 @@ void FocusWindowClient(
+       WebContents::FromRenderFrameHost(render_frame_host));
+ 
+   if (!render_frame_host || !web_contents) {
+-    auto result = blink::mojom::FocusResult::NewErrorCode(
+-        blink::mojom::FocusError::CLIENT_NOT_FOUND);
+-    std::move(callback).Run(std::move(result));
++    fail_not_found();
+     return;
+   }
+ 
+@@ -475,22 +484,51 @@ void FocusWindowClient(
+     return;
+   }
+ 
++  base::WeakPtr<ServiceWorkerClient> weak_service_worker_client =
++      service_worker_client->AsWeakPtr();
++  base::WeakPtr<RenderFrameHostImpl> weak_render_frame_host =
++      render_frame_host->GetWeakPtr();
++  base::WeakPtr<WebContents> weak_web_contents = web_contents->GetWeakPtr();
++
+   FrameTreeNode* frame_tree_node = render_frame_host->frame_tree_node();
+ 
+   // Focus the frame in the frame tree node, in case it has changed.
+   frame_tree_node->frame_tree().SetFocusedFrame(
+       frame_tree_node, render_frame_host->GetSiteInstance()->group());
++  if (!weak_render_frame_host || !weak_web_contents ||
++      !weak_service_worker_client) {
++    fail_not_found();
++    return;
++  }
+ 
+   // Focus the frame's view to make sure the frame is now considered as focused.
+-  render_frame_host->GetView()->Focus();
++  if (RenderWidgetHostView* view = render_frame_host->GetView()) {
++    // Focusing the view can synchronously invoke platform or delegate callbacks
++    // that destroy the WebContents, frame, or client.
++    view->Focus();
++    if (!weak_render_frame_host || !weak_web_contents ||
++        !weak_service_worker_client) {
++      fail_not_found();
++      return;
++    }
++  }
+ 
+   // Move the web contents to the foreground.
+   web_contents->Activate();
++  if (!weak_render_frame_host || !weak_web_contents ||
++      !weak_service_worker_client) {
++    fail_not_found();
++    return;
++  }
+ 
+   blink::mojom::ServiceWorkerClientInfoPtr info =
+-      GetWindowClientInfo(service_worker_client->creation_url(), rfh_id,
+-                          service_worker_client->create_time(),
+-                          service_worker_client->client_uuid());
++      GetWindowClientInfo(weak_service_worker_client->creation_url(), rfh_id,
++                          weak_service_worker_client->create_time(),
++                          weak_service_worker_client->client_uuid());
++  if (!info) {
++    fail_not_found();
++    return;
++  }
+   auto result = blink::mojom::FocusResult::NewClient(std::move(info));
+   std::move(callback).Run(std::move(result));
+ }

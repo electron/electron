@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 11 Dec 2026 22:05:02 -0800
+Subject: [M150-LTS][grid-lanes] Skip final baseline alignment during min/max
+ sizing
+
+ComputeGridLanesSizingTree() called CompleteFinalBaselineAlignment()
+even when sizing_constraint != SizingConstraint::kLayout (during
+ComputeMinMaxSizes()). That ran RunGridLanesPlacementPhase() with
+SizingConstraint::kLayout, laying out clean items with side effects
+enabled at intrinsic-sizing track widths while the cached container
+kept the old fragments, causing stale fragment references and
+container-query mutations.
+
+Guard CompleteFinalBaselineAlignment() with
+sizing_constraint == SizingConstraint::kLayout, matching
+GridLayoutAlgorithm.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+(cherry picked from commit 4c4246662b758b2d54a7473efd29c8ef179f6346)
+
+Fixed: 592157376
+Change-Id: I35a682c8564ee99785a53071d0d0643a6eb2bc81
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8883169
+Reviewed-by: Yanling Wang <yanlingwang@microsoft.com>
+Commit-Queue: Kurt Catti-Schmidt <kschmi@microsoft.com>
+Cr-Original-Commit-Position: refs/heads/main@{#1760441}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8927084
+Reviewed-by: Kurt Catti-Schmidt <kschmi@microsoft.com>
+Reviewed-by: Giovanni Pezzino <giovax@google.com>
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4802}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+diff --git a/third_party/blink/renderer/core/layout/grid_lanes/grid_lanes_layout_algorithm.cc b/third_party/blink/renderer/core/layout/grid_lanes/grid_lanes_layout_algorithm.cc
+index 722cd2a8e06c67903f31a46d0fdf14fcd0f38dd4..522b6b501557f82c7677f0bd3d2f497b66ffeb20 100644
+--- a/third_party/blink/renderer/core/layout/grid_lanes/grid_lanes_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/grid_lanes/grid_lanes_layout_algorithm.cc
+@@ -1562,7 +1562,9 @@ GridSizingTree GridLanesLayoutAlgorithm::ComputeGridLanesSizingTree(
+     }
+   }
+ 
+-  CompleteFinalBaselineAlignment(&sizing_tree);
++  if (sizing_constraint == SizingConstraint::kLayout) {
++    CompleteFinalBaselineAlignment(&sizing_tree);
++  }
+ 
+   auto& sizing_collection =
+       sizing_tree.LayoutData().SizingCollection(grid_axis_direction);
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-grid/grid-lanes/baseline/grid-lanes-baseline-min-max-container-query-ref.html b/third_party/blink/web_tests/external/wpt/css/css-grid/grid-lanes/baseline/grid-lanes-baseline-min-max-container-query-ref.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a2b4b7efd9658b622bebe8fb4e1e798fad30e00
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-grid/grid-lanes/baseline/grid-lanes-baseline-min-max-container-query-ref.html
+@@ -0,0 +1,18 @@
++<!DOCTYPE html>
++<html>
++<head>
++  <meta charset="utf-8">
++  <title>CSS Grid Lanes Reference: intrinsic sizing with baseline alignment does not mutate child layout</title>
++  <meta name="author" title="Kurt Catti-Schmidt" href="mailto:kschmi@microsoft.com" />
++  <style>
++    .box {
++      width: 100px;
++      height: 100px;
++      background: green;
++    }
++  </style>
++</head>
++<body>
++  <div class="box"></div>
++</body>
++</html>
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-grid/grid-lanes/baseline/grid-lanes-baseline-min-max-container-query.html b/third_party/blink/web_tests/external/wpt/css/css-grid/grid-lanes/baseline/grid-lanes-baseline-min-max-container-query.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..d839abca72a2dcefaa56580e96b376963b0169cc
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-grid/grid-lanes/baseline/grid-lanes-baseline-min-max-container-query.html
+@@ -0,0 +1,63 @@
++<!DOCTYPE html>
++<html class="reftest-wait">
++<head>
++  <meta charset="utf-8">
++  <title>CSS Grid Lanes: intrinsic sizing with baseline alignment does not mutate child layout</title>
++  <meta name="author" title="Kurt Catti-Schmidt" href="mailto:kschmi@microsoft.com" />
++  <link rel="help" href="https://drafts.csswg.org/css-grid-3/#alignment">
++  <link rel="match" href="grid-lanes-baseline-min-max-container-query-ref.html">
++  <style>
++    #parent {
++      display: flow-root;
++      width: 200px;
++      min-width: 200px;
++      max-width: 200px;
++    }
++
++    #grid {
++      display: grid-lanes;
++      grid-template-columns: 50%;
++    }
++
++    #baseline-item {
++      justify-self: baseline;
++      width: 200px;
++      height: 0;
++    }
++
++    #size-container {
++      container-type: inline-size;
++      height: 100px;
++    }
++
++    #target {
++      width: 100%;
++      height: 100px;
++      background: green;
++    }
++
++    @container (min-width: 150px) {
++      #target {
++        background: red;
++      }
++    }
++  </style>
++</head>
++<body>
++  <div id="parent">
++    <div id="grid">
++      <div id="baseline-item"></div>
++      <div id="item">
++        <div id="size-container">
++          <div id="target"></div>
++        </div>
++      </div>
++    </div>
++  </div>
++  <script>
++    document.body.offsetTop;
++    document.getElementById("parent").style.width = "fit-content";
++    document.documentElement.classList.remove("reftest-wait");
++  </script>
++</body>
++</html>

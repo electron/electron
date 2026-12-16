@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nathan Sanchez <nathanasanchez@google.com>
+Date: Tue, 1 Dec 2026 20:31:04 +0000
+Subject: [M150] [Ganesh][Vulkan] Don't readback on device lost
+
+Original change's description:
+> [Ganesh][Vulkan] Don't readback on device lost
+>
+> Fixed: 580866659
+> Bug: 580866659
+> Change-Id: I3deb1e61c9efd65be3048f187884b0cc68c1ec27
+> Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1446258
+> Reviewed-by: Thomas Smith <thomsmit@google.com>
+> Commit-Queue: Thomas Smith <thomsmit@google.com>
+> Commit-Queue: Nathan Sanchez <nathanasanchez@google.com>
+
+(cherry picked from commit 5a1e22c4887597b161802b62ed790465375fb725)
+
+Bug: 594283313,580866659,580866659
+Change-Id: I3deb1e61c9efd65be3048f187884b0cc68c1ec27
+Reviewed-on: https://skia-review.googlesource.com/c/skia/+/1450296
+Bot-Commit: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Auto-Submit: Chrome Cherry Picker <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+
+diff --git a/src/gpu/ganesh/GrGpuBuffer.cpp b/src/gpu/ganesh/GrGpuBuffer.cpp
+index d00e5707c36df6788a7f9ef25b6716f0731176b3..ab5e98572f4093a9bfafa55c40e727cbb7fbad15 100644
+--- a/src/gpu/ganesh/GrGpuBuffer.cpp
++++ b/src/gpu/ganesh/GrGpuBuffer.cpp
+@@ -26,7 +26,7 @@ GrGpuBuffer::GrGpuBuffer(GrGpu* gpu, size_t sizeInBytes, GrGpuBufferType type,
+         , fIntendedType(type) {}
+ 
+ void* GrGpuBuffer::map() {
+-    if (this->wasDestroyed()) {
++    if (this->wasDestroyed() || this->getGpu()->isDeviceLost()) {
+         return nullptr;
+     }
+     if (!fMapPtr) {

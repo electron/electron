@@ -1,0 +1,254 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Lin <robertlin@chromium.org>
+Date: Sun, 6 Dec 2026 22:47:19 -0800
+Subject: Prerender: Guard NavigationRequest in ReserveHostToActivate
+
+Follow-up to crrev.com/c/8887345. `CanNavigationActivateHost()` inside
+`ReserveHostToActivate()` and `FindPotentialHostToActivate()` can cancel
+hosts and synchronously notify observers. Re-entrant side effects can
+destroy the activating `NavigationRequest` or `PrerenderHostRegistry`
+(or cancel the target host) before returning.
+
+- Assert `!reserved_prerender_host_info.has_value()` on the `!this_ptr`
+  early return added in `OnPrerenderingActivationChecksComplete()`.
+- Guard `this`, `navigation_request`, and target host membership across
+  `CanNavigationActivateHost()` in both `ReserveHostToActivate()` (using
+  `find()` instead of `operator[]`) and `FindPotentialHostToActivate()`
+  (caching `host_id` first).
+- Clear `pending_prerenders_` before `CancelHosts()` in
+  `CanNavigationActivateHost()` and guard `this` in `CancelHosts()`.
+- Add a matching `weak_self` check (and null-id `CHECK`) in
+  `MaybeStartPrerenderingActivationChecks()`, and document re-entrant
+  destruction in the headers.
+- Add regression tests covering observer-driven `NavigationRequest`
+  destruction during both `FindPotentialHostToActivate()` and
+  `ReserveHostToActivate()`.
+
+This CL is intentionally scoped to prerender activation checks and
+reservation so it stays minimal and mergeable. Broader
+WebContents/PrerenderHostRegistry teardown hardening is left to
+follow-ups.
+
+Bug: 591378379
+Change-Id: I8b52ac2b29787b22e17d1eea20dec6380c181a4f
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8886924
+Reviewed-by: Taiyo Mizuhashi <taiyo@chromium.org>
+Reviewed-by: Rakina Zata Amni <rakina@chromium.org>
+Commit-Queue: Huanpo Lin <robertlin@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1764082}
+
+Electron adaptation notes (43-x-y):
+- content/browser/preloading/prerender/prerender_host_registry.cc: include hunk conflicted because the branch does not include base/memory_coordinator/memory_coordinator_features.h (upstream-only context); added only the new base/memory/weak_ptr.h include.
+- content/browser/preloading/prerender/prerender_host_registry.cc (FindPotentialHostToActivate): the branch has an extra UmaHistogramCounts100("Prerender.Experimental.MatchableHostCountOnActivation") block after selecting `host`, which upstream no longer has; kept the branch's block and inserted the new cached `const PrerenderHostId host_id` right after it, then applied the CancelHost(host_id, ...) and weak_this / weak_navigation_request / prerender_host_by_id_.contains(host_id) guard exactly as upstream.
+- content/browser/preloading/prerender/prerender_host_registry.cc (ReserveHostToActivate): applied the upstream weak-pointer guard, the re-lookup of `expected_host_id` via find(), and the move/erase through the iterator; dropped the upstream context line `RemoveFromArrivalOrderQueues(expected_host_id);` because that helper does not exist on this branch (the branch has no arrival-order queues). The CancelHosts() and CanNavigationActivateHost() hunks merged automatically.
+- content/browser/preloading/prerender/prerender_host_registry_unittest.cc: test-only file whose include blocks and new regression tests conflicted with the branch; kept the branch version (new tests not ported).
+- content/browser/preloading/prerender/prerender_host_registry.h, content/browser/renderer_host/navigation_request.{cc,h}: merged automatically (the branch already carries the M156 merge of crrev.com/c/8887345 that this CL follows up).
+
+diff --git a/content/browser/preloading/prerender/prerender_host_registry.cc b/content/browser/preloading/prerender/prerender_host_registry.cc
+index add86f1757f8e3e4610cbcd4a12397fa01d64817..7d8cabe5c5743876292854bb16eb246410a86d98 100644
+--- a/content/browser/preloading/prerender/prerender_host_registry.cc
++++ b/content/browser/preloading/prerender/prerender_host_registry.cc
+@@ -11,6 +11,7 @@
+ #include "base/check_op.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/memory_coordinator/utils.h"
+ #include "base/metrics/field_trial_params.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -1030,12 +1031,19 @@ std::set<PrerenderHostId> PrerenderHostRegistry::CancelHosts(
+   CHECK(!reserved_prerender_host_);
+ 
+   std::set<PrerenderHostId> cancelled_ids;
++  // TODO(crbug.com/591378379): `weak_this` guards the outer loop and
++  // activation callers only. Also guard `PrerenderHostRegistry`
++  // self-destruction inside `CancelHostInternal()` and `StartPrerendering()`.
++  base::WeakPtr<PrerenderHostRegistry> weak_this = weak_factory_.GetWeakPtr();
+ 
+   for (PrerenderHostId host_id : prerender_host_ids) {
+     if (CancelHostInternal(host_id, reason) ||
+         CancelNewTabHostInternal(host_id, reason)) {
+       cancelled_ids.insert(host_id);
+     }
++    if (!weak_this) {
++      return cancelled_ids;
++    }
+   }
+ 
+   // Start another prerender if the running prerender is cancelled.
+@@ -1223,16 +1231,21 @@ PrerenderHostId PrerenderHostRegistry::FindPotentialHostToActivate(
+   base::UmaHistogramCounts100(
+       "Prerender.Experimental.MatchableHostCountOnActivation",
+       matchable_hosts.size());
++  const PrerenderHostId host_id = host->prerender_host_id();
+   // Cannot activate if prerendering navigation has not started yet.
+   if (!host->GetInitialNavigationId().has_value()) {
+-    CancelHost(host->prerender_host_id(),
+-               PrerenderFinalStatus::kActivatedBeforeStarted);
++    CancelHost(host_id, PrerenderFinalStatus::kActivatedBeforeStarted);
+     return PrerenderHostId();
+   }
+ 
+-  return CanNavigationActivateHost(navigation_request, *host)
+-             ? host->prerender_host_id()
+-             : PrerenderHostId();
++  base::WeakPtr<PrerenderHostRegistry> weak_this = weak_factory_.GetWeakPtr();
++  base::WeakPtr<NavigationRequest> weak_navigation_request =
++      navigation_request.GetWeakPtr();
++  if (!CanNavigationActivateHost(navigation_request, *host) || !weak_this ||
++      !weak_navigation_request || !prerender_host_by_id_.contains(host_id)) {
++    return PrerenderHostId();
++  }
++  return host_id;
+ }
+ 
+ std::optional<ReservedPrerenderHostInfo>
+@@ -1270,14 +1283,26 @@ PrerenderHostRegistry::ReserveHostToActivate(
+     return std::nullopt;
+   }
+ 
+-  if (!CanNavigationActivateHost(navigation_request, host_ref)) {
++  base::WeakPtr<PrerenderHostRegistry> weak_this = weak_factory_.GetWeakPtr();
++  base::WeakPtr<NavigationRequest> weak_navigation_request =
++      navigation_request.GetWeakPtr();
++  if (!CanNavigationActivateHost(navigation_request, host_ref) || !weak_this ||
++      !weak_navigation_request) {
++    return std::nullopt;
++  }
++
++  // Re-lookup `expected_host_id`, as observer callbacks inside
++  // `CanNavigationActivateHost()` may have cancelled it without destroying
++  // `navigation_request`.
++  it = prerender_host_by_id_.find(expected_host_id);
++  if (it == prerender_host_by_id_.end()) {
+     return std::nullopt;
+   }
+ 
+   // Disallow activation when ongoing navigations exist. It can happen when the
+   // main frame navigation starts after PrerenderCommitDeferringCondition posts
+   // a task to resume activation and before the activation is completed.
+-  auto& prerender_frame_tree = host_ref.GetPrerenderFrameTree();
++  auto& prerender_frame_tree = it->second->GetPrerenderFrameTree();
+   if (prerender_frame_tree.root()->HasNavigation()) {
+     CancelHost(expected_host_id,
+                PrerenderFinalStatus::kActivatedDuringMainFrameNavigation);
+@@ -1285,9 +1310,8 @@ PrerenderHostRegistry::ReserveHostToActivate(
+   }
+ 
+   // Remove the host from the map of non-reserved hosts.
+-  std::unique_ptr<PrerenderHost> host =
+-      std::move(prerender_host_by_id_[expected_host_id]);
+-  prerender_host_by_id_.erase(expected_host_id);
++  std::unique_ptr<PrerenderHost> host = std::move(it->second);
++  prerender_host_by_id_.erase(it);
+   CHECK(host->IsUrlMatch(navigation_request.GetURL()));
+ 
+   if (match_type.value() == UrlMatchType::kNoVarySearch) {
+@@ -1859,10 +1883,19 @@ bool PrerenderHostRegistry::CanNavigationActivateHost(
+   for (const auto& [host_id, handle] : prerender_new_tab_handle_by_id_) {
+     cancelled_prerenders.push_back(handle->prerender_host_id());
+   }
++  base::WeakPtr<PrerenderHostRegistry> weak_this = weak_factory_.GetWeakPtr();
++  // Clear `pending_prerenders_` before `CancelHosts()` so `this` is not
++  // touched if `CancelHosts()` destroys the registry and any new pending
++  // prerenders queued by an observer are not discarded while still in
++  // `prerender_host_by_id_`. All other existing hosts are already listed in
++  // `cancelled_prerenders`.
++  pending_prerenders_.clear();
+   CancelHosts(cancelled_prerenders,
+               PrerenderCancellationReason(
+                   PrerenderFinalStatus::kOtherPrerenderedPageActivated));
+-  pending_prerenders_.clear();
++  if (!weak_this) {
++    return false;
++  }
+ 
+   return true;
+ }
+diff --git a/content/browser/preloading/prerender/prerender_host_registry.h b/content/browser/preloading/prerender/prerender_host_registry.h
+index 864c29952fac8886333bf7aaa69bc297a113bbd0..96b43662d053c0340511b4c466c85af980a67e2a 100644
+--- a/content/browser/preloading/prerender/prerender_host_registry.h
++++ b/content/browser/preloading/prerender/prerender_host_registry.h
+@@ -180,18 +180,26 @@ class CONTENT_EXPORT PrerenderHostRegistry
+   // NavigationRequest. Returns the PrerenderHostId of the prerendered page.
+   // This doesn't reserve the host so it can be destroyed or activated by
+   // another navigation. This also cancels all the prerender hosts except the
+-  // one to be activated. See also comments on ReserveHostToActivate().
++  // one to be activated (or the candidate host if activation is disallowed),
++  // which may synchronously run observers and destroy `navigation_request`
++  // (returning an invalid `PrerenderHostId` in that case). Callers must verify
++  // `navigation_request` is still alive upon return.
++  // See also comments on `ReserveHostToActivate()`.
+   PrerenderHostId FindPotentialHostToActivate(
+       NavigationRequest& navigation_request);
+ 
+   // For activators. Reserves the host to activate for a navigation for the
+   // given NavigationRequest.
+   // Returns a valid ReservedPrerenderHostInfo, which has the valid
+-  // PrerenderHostId of the prerendered page. Returns nullopt if it's not found
+-  // or not ready for activation yet.
+-  // The caller is responsible for calling OnActivationFinished() with the id to
+-  // release the reserved host. This also cancels all the prerender hosts except
+-  // the one to be activated.
++  // `PrerenderHostId` of the prerendered page. Returns `std::nullopt` if it's
++  // not found, not ready for activation yet, or if `navigation_request` or
++  // `expected_host_id` is destroyed/cancelled during the check.
++  // The caller is responsible for verifying `navigation_request` is still alive
++  // upon return (since cancelling hosts may synchronously run observers and
++  // destroy `navigation_request`), and for calling `OnActivationFinished()`
++  // with the id to release the reserved host when a non-`std::nullopt` value is
++  // returned. This also cancels all the prerender hosts except the one to be
++  // activated.
+   std::optional<ReservedPrerenderHostInfo> ReserveHostToActivate(
+       NavigationRequest& navigation_request,
+       PrerenderHostId expected_host_id);
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+index c5c64fc07e847a50a170b96404ad4f8fc93fb9e0..849c48f00f971f869cd194b0191ab58305dbf3b5 100644
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -2788,8 +2788,13 @@ void NavigationRequest::UpdateNavigationStartTime(const base::TimeTicks& time,
+ bool NavigationRequest::MaybeStartPrerenderingActivationChecks() {
+   // Find an available prerendered page for this request. If it's found, this
+   // request may activate it instead of loading a page via network.
++  base::WeakPtr<NavigationRequest> weak_self = weak_factory_.GetWeakPtr();
+   PrerenderHostId candidate_prerender_host_id =
+       GetPrerenderHostRegistry().FindPotentialHostToActivate(*this);
++  if (!weak_self) {
++    CHECK(candidate_prerender_host_id.is_null());
++    return false;
++  }
+   if (candidate_prerender_host_id.is_null()) {
+     return false;
+   }
+@@ -2841,14 +2846,14 @@ void NavigationRequest::OnPrerenderingActivationChecksComplete(
+   // Attempt to reserve the potential PrerenderHost.
+   //
+   // If it has been requested to cancel prerendered page activation during
+-  // CommitDeferringConditions, ReserveHostToActivate() returns an invalid
+-  // PrerenderHostId, and then NavigationRequest continues as regular
+-  // navigation.
++  // CommitDeferringConditions, ReserveHostToActivate() returns std::nullopt,
++  // and then NavigationRequest continues as regular navigation.
+   base::WeakPtr<NavigationRequest> this_ptr(weak_factory_.GetWeakPtr());
+   std::optional<ReservedPrerenderHostInfo> reserved_prerender_host_info =
+       GetPrerenderHostRegistry().ReserveHostToActivate(
+           *this, candidate_prerender_host_id.value());
+   if (!this_ptr) {
++    CHECK(!reserved_prerender_host_info.has_value());
+     // DO NOT ADD CODE after this. The previous call to
+     // ReserveHostToActivate() has destroyed the NavigationRequest.
+     return;
+diff --git a/content/browser/renderer_host/navigation_request.h b/content/browser/renderer_host/navigation_request.h
+index dc8886142fbab59c09450e7010313c88e64a82c0..72a960cf987222a9d01400766e4ce18658c03c66 100644
+--- a/content/browser/renderer_host/navigation_request.h
++++ b/content/browser/renderer_host/navigation_request.h
+@@ -1905,6 +1905,9 @@ class CONTENT_EXPORT NavigationRequest
+   // Checks if this navigation may activate a prerendered page. If it's
+   // possible, schedules to start running CommitDeferringConditions for
+   // prerendered page activation and returns true.
++  // Cancelling prerender hosts during the check may synchronously destroy
++  // `this` (returning false in that case), so callers must verify `this` is
++  // still alive upon return.
+   bool MaybeStartPrerenderingActivationChecks();
+ 
+   // Called from OnCommitDeferringConditionChecksComplete() if this request is

@@ -1,0 +1,790 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nidhi Jaju <nidhijaju@chromium.org>
+Date: Sun, 6 Dec 2026 19:04:43 -0800
+Subject: [M156] Prevent re-entrant OnStateChange in ResponseBodyLoader
+
+Original change's description:
+> Prevent re-entrant OnStateChange in ResponseBodyLoader
+>
+> ResponseBodyLoader::OnStateChange() and
+> ResponseBodyLoader::DelegatingBytesConsumer::OnStateChange() can be
+> invoked re-entrantly when a nested message loop runs during a
+> synchronous client callback (for example, during worker freeze/resume).
+>
+> Guard OnStateChange() against re-entrancy, track terminal completion
+> state so completed loaders ignore follow-up notifications, detach
+> chunks in ResponseBodyLoader::Buffer::DispatchChunk() before notifying
+> the owner, and enforce DataPipeBytesConsumer::BeginRead() is not
+> re-entered while a two-phase read is active.
+>
+> Bug: 589555669, 589824263
+> Change-Id: I3d1b20b53225a934723eca64e9570d3126ee0302
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8869544
+> Commit-Queue: Kouhei Ueno <kouhei@chromium.org>
+> Reviewed-by: Ted Janeczko <tjaneczko@google.com>
+> Reviewed-by: Kouhei Ueno <kouhei@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1758388}
+
+(cherry picked from commit 2a777cfdf9fdb9e7ed9cdf6cda33e6f63646c90f)
+
+Bug: 592451478,589555669,589824263
+Change-Id: I3d1b20b53225a934723eca64e9570d3126ee0302
+
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8887979
+Commit-Queue: Nidhi Jaju <nidhijaju@chromium.org>
+Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2608}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+diff --git a/third_party/blink/renderer/platform/loader/fetch/data_pipe_bytes_consumer.cc b/third_party/blink/renderer/platform/loader/fetch/data_pipe_bytes_consumer.cc
+index 89f2ec260e4977fc85c4fe5ca6d8421d4a504b95..7a410b7d504f1bc24396f56de388dbc80145052f 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/data_pipe_bytes_consumer.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/data_pipe_bytes_consumer.cc
+@@ -7,11 +7,13 @@
+ #include <algorithm>
+ 
+ #include "base/containers/span.h"
++#include "base/feature_list.h"
+ #include "base/location.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "third_party/blink/public/platform/task_type.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
++#include "third_party/blink/renderer/platform/loader/fetch/response_body_loader.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
+ 
+ namespace blink {
+@@ -57,7 +59,12 @@ DataPipeBytesConsumer::~DataPipeBytesConsumer() {}
+ 
+ BytesConsumer::Result DataPipeBytesConsumer::BeginRead(
+     base::span<const char>& buffer) {
+-  DCHECK(!is_in_two_phase_read_);
++  if (base::FeatureList::IsEnabled(
++          kPreventReentrantResponseBodyLoaderStateChange)) {
++    CHECK(!is_in_two_phase_read_);
++  } else {
++    DCHECK(!is_in_two_phase_read_);
++  }
+   buffer = {};
+   if (state_ == InternalState::kClosed)
+     return Result::kDone;
+diff --git a/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc b/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc
+index 84e622b87043a78ee9b9c4b19bec087722c00bb5..164caff99468fb11bcce008f33cff610c348da07 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc
+@@ -28,6 +28,9 @@
+ 
+ namespace blink {
+ 
++BASE_FEATURE(kPreventReentrantResponseBodyLoaderStateChange,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ class ResponseBodyLoader::DelegatingBytesConsumer final
+     : public BytesConsumer,
+       public BytesConsumer::Client {
+@@ -133,7 +136,7 @@ class ResponseBodyLoader::DelegatingBytesConsumer final
+     if (result == Result::kDone || result == Result::kError) {
+       has_pending_on_state_change_ = false;
+     } else if (!in_on_state_change_ && state_ == State::kLoading &&
+-               !loader_->IsAborted() &&
++               !loader_->IsAbortedOrFinished() &&
+                std::exchange(has_pending_on_state_change_, false)) {
+       task_runner_->PostTask(
+           FROM_HERE, base::BindOnce(&DelegatingBytesConsumer::OnStateChange,
+@@ -252,35 +255,48 @@ class ResponseBodyLoader::DelegatingBytesConsumer final
+   }
+ 
+   void OnStateChange() override {
+-    if (base::FeatureList::IsEnabled(
++    if ((loader_->IsAbortedOrFinished() || state_ != State::kLoading) &&
++        (base::FeatureList::IsEnabled(
++             kDeferBytesConsumerStateChangeInTwoPhaseRead) ||
++         base::FeatureList::IsEnabled(
++             kPreventReentrantResponseBodyLoaderStateChange))) {
++      return;
++    }
++    if (in_on_state_change_ &&
++        base::FeatureList::IsEnabled(
++            kPreventReentrantResponseBodyLoaderStateChange)) {
++      reentered_on_state_change_ = true;
++      return;
++    }
++    if (in_two_phase_read_ &&
++        base::FeatureList::IsEnabled(
+             kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
+-      if (loader_->IsAborted() || state_ != State::kLoading) {
+-        return;
+-      }
+-      if (in_two_phase_read_) {
+-        has_pending_on_state_change_ = true;
+-        return;
+-      }
++      has_pending_on_state_change_ = true;
++      return;
+     }
+     DCHECK(!in_on_state_change_);
+     DCHECK(!has_pending_state_change_signal_);
+     DCHECK(!waiting_for_lookahead_bytes_);
++    DCHECK(!reentered_on_state_change_);
+     base::AutoReset<bool> auto_reset_for_in_on_state_change(
+         &in_on_state_change_, true);
+     base::AutoReset<bool> auto_reset_for_has_pending_state_change_signal(
+         &has_pending_state_change_signal_, false);
+     base::AutoReset<bool> auto_reset_for_waiting_for_lookahead_bytes(
+         &waiting_for_lookahead_bytes_, false);
++    base::AutoReset<bool> auto_reset_for_reentered_on_state_change(
++        &reentered_on_state_change_, false);
+ 
+     // Do not proceed to read the data if loader is aborted, suspended for non
+     // back/forward cache reason, or the state is cancelled.
+-    if (loader_->IsAborted() || IsSuspendedButNotForBackForwardCache() ||
+-        state_ == State::kCancelled) {
++    if (loader_->IsAbortedOrFinished() ||
++        IsSuspendedButNotForBackForwardCache() || state_ == State::kCancelled) {
+       return;
+     }
+ 
+     // Proceed to read the data, even if in back/forward cache.
+     while (state_ == State::kLoading) {
++      reentered_on_state_change_ = false;
+       // Peek available bytes from |bytes_consumer_| and report them to
+       // |loader_|.
+       base::span<const char> buffer;
+@@ -316,15 +332,17 @@ class ResponseBodyLoader::DelegatingBytesConsumer final
+       }
+     }
+ 
+-    switch (GetPublicState()) {
+-      case PublicState::kReadableOrWaiting:
+-        break;
+-      case PublicState::kClosed:
+-        HandleResult(Result::kDone);
+-        break;
+-      case PublicState::kErrored:
+-        HandleResult(Result::kError);
+-        break;
++    if (!reentered_on_state_change_) {
++      switch (GetPublicState()) {
++        case PublicState::kReadableOrWaiting:
++          break;
++        case PublicState::kClosed:
++          HandleResult(Result::kDone);
++          break;
++        case PublicState::kErrored:
++          HandleResult(Result::kError);
++          break;
++      }
+     }
+ 
+     if (has_pending_state_change_signal_) {
+@@ -343,12 +361,20 @@ class ResponseBodyLoader::DelegatingBytesConsumer final
+       }
+     }
+ 
+-    if (!in_two_phase_read_ && state_ == State::kLoading &&
+-        !loader_->IsAborted() &&
+-        std::exchange(has_pending_on_state_change_, false)) {
+-      task_runner_->PostTask(
+-          FROM_HERE, base::BindOnce(&DelegatingBytesConsumer::OnStateChange,
+-                                    WrapPersistent(this)));
++    const bool should_repost =
++        std::exchange(has_pending_on_state_change_, false) ||
++        reentered_on_state_change_;
++    if (should_repost && state_ == State::kLoading &&
++        !loader_->IsAbortedOrFinished()) {
++      if (in_two_phase_read_ &&
++          base::FeatureList::IsEnabled(
++              kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++        has_pending_on_state_change_ = true;
++      } else if (!IsSuspendedButNotForBackForwardCache()) {
++        task_runner_->PostTask(
++            FROM_HERE, base::BindOnce(&DelegatingBytesConsumer::OnStateChange,
++                                      WrapPersistent(this)));
++      }
+     }
+   }
+ 
+@@ -422,6 +448,8 @@ class ResponseBodyLoader::DelegatingBytesConsumer final
+   // Set when BeginRead returns kShouldWait due to |lookahead_bytes_| in
+   // OnStateChange.
+   bool waiting_for_lookahead_bytes_ = false;
++  // Set when OnStateChange is invoked re-entrantly while already executing.
++  bool reentered_on_state_change_ = false;
+ };
+ 
+ class ResponseBodyLoader::Buffer final
+@@ -444,24 +472,27 @@ class ResponseBodyLoader::Buffer final
+   // Dispatches the frontmost chunk in |buffered_data_|. Returns the size of
+   // the data that got dispatched.
+   size_t DispatchChunk(size_t max_chunk_size) {
+-    // Dispatch the chunk at the front of the queue.
+-    const Vector<char>& current_chunk = buffered_data_.front();
+-    DCHECK_LT(offset_in_current_chunk_, current_chunk.size());
++    // Detach or copy the bytes to dispatch before notifying the owner.
++    const Vector<char>& front_chunk = buffered_data_.front();
++    DCHECK_LT(offset_in_current_chunk_, front_chunk.size());
++    const size_t remaining_size = front_chunk.size() - offset_in_current_chunk_;
+     // Send as much of the chunk as possible without exceeding |max_chunk_size|.
+-    base::span<const char> span(current_chunk);
+-    span = span.subspan(offset_in_current_chunk_);
+-    span = span.first(std::min(span.size(), max_chunk_size));
+-    owner_->DidReceiveData(span);
+-
+-    size_t sent_size = span.size();
+-    offset_in_current_chunk_ += sent_size;
+-    if (offset_in_current_chunk_ == current_chunk.size()) {
+-      // We've finished sending the chunk at the front of the queue, pop it so
++    const size_t sent_size = std::min(remaining_size, max_chunk_size);
++    if (sent_size == remaining_size) {
++      // We will finish sending the chunk at the front of the queue; pop it so
+       // that we'll send the next chunk next time.
+-      offset_in_current_chunk_ = 0;
+-      buffered_data_.pop_front();
++      const size_t offset = std::exchange(offset_in_current_chunk_, 0);
++      Vector<char> current_chunk = buffered_data_.TakeFirst();
++      owner_->DidReceiveData(
++          base::span(current_chunk).subspan(offset, sent_size));
++      return sent_size;
+     }
+ 
++    Vector<char> partial_chunk;
++    partial_chunk.append_range(
++        base::span(front_chunk).subspan(offset_in_current_chunk_, sent_size));
++    offset_in_current_chunk_ += sent_size;
++    owner_->DidReceiveData(base::span(partial_chunk));
+     return sent_size;
+   }
+ 
+@@ -526,9 +557,16 @@ BytesConsumer& ResponseBodyLoader::DrainAsBytesConsumer() {
+   return *delegating_bytes_consumer_;
+ }
+ 
++bool ResponseBodyLoader::IsAbortedOrFinished() const {
++  return aborted_ ||
++         (finished_ && base::FeatureList::IsEnabled(
++                           kPreventReentrantResponseBodyLoaderStateChange));
++}
++
+ void ResponseBodyLoader::DidReceiveData(base::span<const char> data) {
+-  if (aborted_)
++  if (IsAbortedOrFinished()) {
+     return;
++  }
+ 
+   if (IsSuspendedForBackForwardCache()) {
+     // Track the data size for both total per-process bytes and per-request
+@@ -547,14 +585,15 @@ void ResponseBodyLoader::DidReceiveData(base::span<const char> data) {
+ void ResponseBodyLoader::DidReceiveDecodedData(
+     const String& data,
+     std::unique_ptr<SecureStringDigest> digest) {
+-  if (aborted_)
++  if (IsAbortedOrFinished()) {
+     return;
++  }
+ 
+   client_->DidReceiveDecodedData(data, std::move(digest));
+ }
+ 
+ void ResponseBodyLoader::DidFinishLoadingBody() {
+-  if (aborted_) {
++  if (IsAbortedOrFinished()) {
+     return;
+   }
+ 
+@@ -566,11 +605,12 @@ void ResponseBodyLoader::DidFinishLoadingBody() {
+   }
+ 
+   finish_signal_is_pending_ = false;
++  finished_ = true;
+   client_->DidFinishLoadingBody();
+ }
+ 
+ void ResponseBodyLoader::DidFailLoadingBody() {
+-  if (aborted_) {
++  if (IsAbortedOrFinished()) {
+     return;
+   }
+ 
+@@ -582,11 +622,12 @@ void ResponseBodyLoader::DidFailLoadingBody() {
+   }
+ 
+   fail_signal_is_pending_ = false;
++  finished_ = true;
+   client_->DidFailLoadingBody();
+ }
+ 
+ void ResponseBodyLoader::DidCancelLoadingBody() {
+-  if (aborted_) {
++  if (IsAbortedOrFinished()) {
+     return;
+   }
+ 
+@@ -598,6 +639,7 @@ void ResponseBodyLoader::DidCancelLoadingBody() {
+   }
+ 
+   cancel_signal_is_pending_ = false;
++  finished_ = true;
+   client_->DidCancelLoadingBody();
+ }
+ 
+@@ -652,7 +694,7 @@ void ResponseBodyLoader::Suspend(LoaderFreezeMode mode) {
+     DCHECK(IsInflightNetworkRequestBackForwardCacheSupportEnabled());
+     // If we're already suspended (but not for back-forward cache), we might've
+     // ignored some OnStateChange calls.
+-    if (was_suspended) {
++    if (was_suspended && !IsAbortedOrFinished()) {
+       task_runner_->PostTask(FROM_HERE,
+                              base::BindOnce(&ResponseBodyLoader::OnStateChange,
+                                             WrapPersistent(this)));
+@@ -678,6 +720,10 @@ void ResponseBodyLoader::Resume() {
+   DCHECK(IsSuspended());
+   suspended_state_ = LoaderFreezeMode::kNone;
+ 
++  if (IsAbortedOrFinished()) {
++    return;
++  }
++
+   if (finish_signal_is_pending_) {
+     task_runner_->PostTask(
+         FROM_HERE, base::BindOnce(&ResponseBodyLoader::DidFinishLoadingBody,
+@@ -701,10 +747,19 @@ void ResponseBodyLoader::OnStateChange() {
+   if (!started_)
+     return;
+ 
++  if ((in_on_state_change_ || finished_) &&
++      base::FeatureList::IsEnabled(
++          kPreventReentrantResponseBodyLoaderStateChange)) {
++    return;
++  }
++
+   TRACE_EVENT0("blink", "ResponseBodyLoader::OnStateChange");
++  base::AutoReset<bool> auto_reset_for_in_on_state_change(&in_on_state_change_,
++                                                          true);
+ 
+   size_t num_bytes_consumed = 0;
+-  while (!aborted_ && (!IsSuspended() || IsSuspendedForBackForwardCache())) {
++  while (!IsAbortedOrFinished() &&
++         (!IsSuspended() || IsSuspendedForBackForwardCache())) {
+     const size_t chunk_size = network::kMaxNumConsumedBytesInTask;
+     if (chunk_size == num_bytes_consumed) {
+       // We've already consumed many bytes in this task. Defer the remaining
+diff --git a/third_party/blink/renderer/platform/loader/fetch/response_body_loader.h b/third_party/blink/renderer/platform/loader/fetch/response_body_loader.h
+index 8372b069edf0d7e9030360174936ac28f4d59e5a..8a5b69b4383cf750592817c908d4ad785be61c82 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/response_body_loader.h
++++ b/third_party/blink/renderer/platform/loader/fetch/response_body_loader.h
+@@ -6,6 +6,7 @@
+ #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_LOADER_FETCH_RESPONSE_BODY_LOADER_H_
+ 
+ #include "base/containers/span.h"
++#include "base/feature_list.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "mojo/public/cpp/system/data_pipe.h"
+ #include "third_party/blink/public/mojom/navigation/renderer_eviction_reason.mojom-blink-forward.h"
+@@ -24,6 +25,9 @@ class SingleThreadTaskRunner;
+ 
+ namespace blink {
+ 
++PLATFORM_EXPORT BASE_DECLARE_FEATURE(
++    kPreventReentrantResponseBodyLoaderStateChange);
++
+ class BackForwardCacheLoaderHelper;
+ class ResponseBodyLoader;
+ 
+@@ -140,6 +144,8 @@ class PLATFORM_EXPORT ResponseBodyLoader final
+   void OnStateChange() override;
+   String DebugName() const override { return "ResponseBodyLoader"; }
+ 
++  bool IsAbortedOrFinished() const;
++
+   const scoped_refptr<base::SingleThreadTaskRunner> task_runner_;
+   Member<Buffer> body_buffer_;
+   Member<BytesConsumer> bytes_consumer_;
+@@ -149,12 +155,14 @@ class PLATFORM_EXPORT ResponseBodyLoader final
+   LoaderFreezeMode suspended_state_ = LoaderFreezeMode::kNone;
+   bool started_ = false;
+   bool aborted_ = false;
++  bool finished_ = false;
+   bool drained_as_datapipe_ = false;
+   bool drained_as_bytes_consumer_ = false;
+   bool finish_signal_is_pending_ = false;
+   bool fail_signal_is_pending_ = false;
+   bool cancel_signal_is_pending_ = false;
+   bool in_two_phase_read_ = false;
++  bool in_on_state_change_ = false;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/loader/fetch/response_body_loader_test.cc b/third_party/blink/renderer/platform/loader/fetch/response_body_loader_test.cc
+index 5e155e10e6eeff87d2d9367b3c04f56182875345..4357154ce67a7edeba1dc100ba3ba7244c59319d 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/response_body_loader_test.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/response_body_loader_test.cc
+@@ -6,10 +6,15 @@
+ 
+ #include <memory>
+ #include <string>
++#include <string_view>
+ #include <utility>
+ 
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/memory/raw_ptr.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "base/test/bind.h"
+ #include "base/test/gtest_util.h"
+ #include "base/test/run_until.h"
+ #include "base/test/scoped_feature_list.h"
+@@ -1559,6 +1564,353 @@ TEST_F(ResponseBodyLoaderTest,
+   EXPECT_FALSE(client->LoadingIsCancelled());
+ }
+ 
++void WriteAllToPipe(mojo::DataPipeProducerHandle producer,
++                    std::string_view data) {
++  size_t actually_written_bytes = 0;
++  ASSERT_EQ(MOJO_RESULT_OK, producer.WriteData(base::as_byte_span(data),
++                                               MOJO_WRITE_DATA_FLAG_ALL_OR_NONE,
++                                               actually_written_bytes));
++  ASSERT_EQ(data.size(), actually_written_bytes);
++}
++
++class CallbackResponseBodyLoaderClient final
++    : public GarbageCollected<CallbackResponseBodyLoaderClient>,
++      public ResponseBodyLoaderClient {
++ public:
++  using ReceiveHook = base::RepeatingCallback<void(base::span<const char>)>;
++
++  explicit CallbackResponseBodyLoaderClient(ReceiveHook on_receive_data)
++      : on_receive_data_(std::move(on_receive_data)) {}
++
++  void DidReceiveData(base::span<const char> data) override {
++    EXPECT_EQ(0, finish_count_);
++    EXPECT_EQ(0, fail_count_);
++    const std::string before(data.begin(), data.end());
++    if (on_receive_data_) {
++      on_receive_data_.Run(data);
++    }
++    const std::string after(data.begin(), data.end());
++    EXPECT_EQ(before, after);
++    received_data_.append(after);
++  }
++  void DidReceiveDecodedData(
++      const String& data,
++      std::unique_ptr<SecureStringDigest> digest) override {}
++  void DidFinishLoadingBody() override {
++    ++finish_count_;
++    on_receive_data_.Reset();
++  }
++  void DidFailLoadingBody() override {
++    ++fail_count_;
++    on_receive_data_.Reset();
++  }
++  void DidCancelLoadingBody() override {
++    ++cancel_count_;
++    on_receive_data_.Reset();
++  }
++
++  const std::string& GetReceivedData() const { return received_data_; }
++  int FinishCount() const { return finish_count_; }
++  int FailCount() const { return fail_count_; }
++  int CancelCount() const { return cancel_count_; }
++
++ private:
++  ReceiveHook on_receive_data_;
++  std::string received_data_;
++  int finish_count_ = 0;
++  int fail_count_ = 0;
++  int cancel_count_ = 0;
++};
++
++class ReentrantDrainedClient final
++    : public GarbageCollected<ReentrantDrainedClient>,
++      public BytesConsumer::Client {
++ public:
++  ReentrantDrainedClient(
++      BytesConsumer& consumer,
++      ResponseBodyLoader& body_loader,
++      scoped_refptr<scheduler::FakeTaskRunner> task_runner,
++      mojo::ScopedDataPipeProducerHandle* producer_end,
++      DataPipeBytesConsumer::CompletionNotifier* completion_notifier,
++      std::string trailing_data,
++      bool trigger_during_two_phase_read = false)
++      : consumer_(consumer),
++        body_loader_(body_loader),
++        task_runner_(std::move(task_runner)),
++        producer_end_(producer_end),
++        completion_notifier_(completion_notifier),
++        trailing_data_(std::move(trailing_data)),
++        trigger_during_two_phase_read_(trigger_during_two_phase_read) {}
++
++  void OnStateChange() override {
++    while (true) {
++      base::span<const char> buffer;
++      auto result = consumer_->BeginRead(buffer);
++      if (result == BytesConsumer::Result::kShouldWait) {
++        return;
++      }
++      if (result == BytesConsumer::Result::kDone) {
++        saw_done_ = true;
++        return;
++      }
++      if (result != BytesConsumer::Result::kOk) {
++        saw_error_ = true;
++        return;
++      }
++      read_data_.append(buffer.begin(), buffer.end());
++      if (trigger_during_two_phase_read_) {
++        MaybeTriggerNestedLoop();
++      }
++      ASSERT_EQ(BytesConsumer::Result::kOk, consumer_->EndRead(buffer.size()));
++      if (!trigger_during_two_phase_read_) {
++        MaybeTriggerNestedLoop();
++      }
++    }
++  }
++
++  String DebugName() const override { return "ReentrantDrainedClient"; }
++
++  void Trace(Visitor* visitor) const override {
++    visitor->Trace(consumer_);
++    visitor->Trace(body_loader_);
++    visitor->Trace(completion_notifier_);
++    BytesConsumer::Client::Trace(visitor);
++  }
++
++  const std::string& GetReadData() const { return read_data_; }
++  bool SawDone() const { return saw_done_; }
++  bool SawError() const { return saw_error_; }
++
++ private:
++  void MaybeTriggerNestedLoop() {
++    if (triggered_nested_loop_) {
++      return;
++    }
++    triggered_nested_loop_ = true;
++    body_loader_->Suspend(LoaderFreezeMode::kBufferIncoming);
++    body_loader_->Resume();
++    if (!trailing_data_.empty()) {
++      WriteAllToPipe(producer_end_->get(), trailing_data_);
++    }
++    producer_end_->reset();
++    completion_notifier_->SignalComplete();
++    task_runner_->RunUntilIdle();
++  }
++
++  const Member<BytesConsumer> consumer_;
++  const Member<ResponseBodyLoader> body_loader_;
++  const scoped_refptr<scheduler::FakeTaskRunner> task_runner_;
++  raw_ptr<mojo::ScopedDataPipeProducerHandle> producer_end_;
++  const Member<DataPipeBytesConsumer::CompletionNotifier> completion_notifier_;
++  const std::string trailing_data_;
++  const bool trigger_during_two_phase_read_;
++  bool triggered_nested_loop_ = false;
++  std::string read_data_;
++  bool saw_done_ = false;
++  bool saw_error_ = false;
++};
++
++TEST_F(ResponseBodyLoaderTestAllowDrainAsBytesConsumerInBFCache,
++       ReentrantOnStateChangeDuringActiveRead) {
++  mojo::ScopedDataPipeConsumerHandle consumer_end;
++  mojo::ScopedDataPipeProducerHandle producer_end;
++  ASSERT_EQ(MOJO_RESULT_OK,
++            mojo::CreateDataPipe(nullptr, producer_end, consumer_end));
++
++  auto task_runner = base::MakeRefCounted<scheduler::FakeTaskRunner>();
++  DataPipeBytesConsumer::CompletionNotifier* completion_notifier = nullptr;
++  auto* consumer = MakeGarbageCollected<DataPipeBytesConsumer>(
++      task_runner, std::move(consumer_end), &completion_notifier);
++
++  ResponseBodyLoader* body_loader = nullptr;
++  bool triggered = false;
++  auto* client = MakeGarbageCollected<CallbackResponseBodyLoaderClient>(
++      base::BindLambdaForTesting([&](base::span<const char>) {
++        if (triggered) {
++          return;
++        }
++        triggered = true;
++        body_loader->Suspend(LoaderFreezeMode::kBufferIncoming);
++        body_loader->Resume();
++        body_loader->Suspend(LoaderFreezeMode::kBufferIncoming);
++        task_runner->RunUntilIdle();
++        body_loader->Resume();
++        WriteAllToPipe(producer_end.get(), " world");
++        producer_end.reset();
++        completion_notifier->SignalComplete();
++      }));
++
++  body_loader = MakeResponseBodyLoader(*consumer, *client, task_runner);
++  WriteAllToPipe(producer_end.get(), "hello");
++  body_loader->Start();
++  task_runner->RunUntilIdle();
++
++  EXPECT_EQ("hello world", client->GetReceivedData());
++  EXPECT_EQ(1, client->FinishCount());
++  EXPECT_EQ(0, client->FailCount());
++  EXPECT_EQ(0, client->CancelCount());
++}
++
++TEST_F(ResponseBodyLoaderTestAllowDrainAsBytesConsumerInBFCache,
++       ReentrantOnStateChangeDuringBufferedDispatch) {
++  mojo::ScopedDataPipeConsumerHandle consumer_end;
++  mojo::ScopedDataPipeProducerHandle producer_end;
++  ASSERT_EQ(MOJO_RESULT_OK,
++            mojo::CreateDataPipe(nullptr, producer_end, consumer_end));
++
++  auto task_runner = base::MakeRefCounted<scheduler::FakeTaskRunner>();
++  DataPipeBytesConsumer::CompletionNotifier* completion_notifier = nullptr;
++  auto* consumer = MakeGarbageCollected<DataPipeBytesConsumer>(
++      task_runner, std::move(consumer_end), &completion_notifier);
++
++  ResponseBodyLoader* body_loader = nullptr;
++  bool triggered = false;
++  std::string expected = "first";
++  auto* client = MakeGarbageCollected<CallbackResponseBodyLoaderClient>(
++      base::BindLambdaForTesting([&](base::span<const char>) {
++        if (triggered) {
++          return;
++        }
++        triggered = true;
++        body_loader->Suspend(LoaderFreezeMode::kBufferIncoming);
++        for (int i = 0; i < 20; ++i) {
++          std::string chunk = "c" + base::NumberToString(i);
++          expected.append(chunk);
++          WriteAllToPipe(producer_end.get(), chunk);
++          task_runner->RunUntilIdle();
++        }
++        producer_end.reset();
++        completion_notifier->SignalComplete();
++        body_loader->Resume();
++      }));
++
++  body_loader = MakeResponseBodyLoader(*consumer, *client, task_runner);
++  body_loader->Suspend(LoaderFreezeMode::kBufferIncoming);
++  body_loader->Start();
++  WriteAllToPipe(producer_end.get(), "first");
++  task_runner->RunUntilIdle();
++
++  body_loader->Resume();
++  task_runner->RunUntilIdle();
++
++  EXPECT_EQ(expected, client->GetReceivedData());
++  EXPECT_EQ(1, client->FinishCount());
++  EXPECT_EQ(0, client->FailCount());
++  EXPECT_EQ(0, client->CancelCount());
++}
++
++TEST_F(ResponseBodyLoaderTestAllowDrainAsBytesConsumerInBFCache,
++       ReentrantOnStateChangeOnDrainedBytesConsumer) {
++  mojo::ScopedDataPipeConsumerHandle consumer_end;
++  mojo::ScopedDataPipeProducerHandle producer_end;
++  ASSERT_EQ(MOJO_RESULT_OK,
++            mojo::CreateDataPipe(nullptr, producer_end, consumer_end));
++
++  auto task_runner = base::MakeRefCounted<scheduler::FakeTaskRunner>();
++  DataPipeBytesConsumer::CompletionNotifier* completion_notifier = nullptr;
++  auto* original_consumer = MakeGarbageCollected<DataPipeBytesConsumer>(
++      task_runner, std::move(consumer_end), &completion_notifier);
++
++  auto* client = MakeGarbageCollected<TestClient>();
++  auto* body_loader =
++      MakeResponseBodyLoader(*original_consumer, *client, task_runner);
++  BytesConsumer& drained_consumer = body_loader->DrainAsBytesConsumer();
++
++  auto* reading_client = MakeGarbageCollected<ReentrantDrainedClient>(
++      drained_consumer, *body_loader, task_runner, &producer_end,
++      completion_notifier, "_world");
++  drained_consumer.SetClient(reading_client);
++
++  base::span<const char> initial_buffer;
++  EXPECT_EQ(Result::kShouldWait, drained_consumer.BeginRead(initial_buffer));
++
++  WriteAllToPipe(producer_end.get(), "hello");
++  task_runner->RunUntilIdle();
++
++  EXPECT_EQ("hello_world", reading_client->GetReadData());
++  EXPECT_TRUE(reading_client->SawDone());
++  EXPECT_FALSE(reading_client->SawError());
++  EXPECT_EQ("hello_world", client->GetData());
++  EXPECT_TRUE(client->LoadingIsFinished());
++  EXPECT_FALSE(client->LoadingIsFailed());
++  EXPECT_FALSE(client->LoadingIsCancelled());
++}
++
++TEST_F(ResponseBodyLoaderTestAllowDrainAsBytesConsumerInBFCache,
++       ReentrantOnStateChangeOnDrainedBytesConsumerCloseWithoutTrailingBytes) {
++  mojo::ScopedDataPipeConsumerHandle consumer_end;
++  mojo::ScopedDataPipeProducerHandle producer_end;
++  ASSERT_EQ(MOJO_RESULT_OK,
++            mojo::CreateDataPipe(nullptr, producer_end, consumer_end));
++
++  auto task_runner = base::MakeRefCounted<scheduler::FakeTaskRunner>();
++  DataPipeBytesConsumer::CompletionNotifier* completion_notifier = nullptr;
++  auto* original_consumer = MakeGarbageCollected<DataPipeBytesConsumer>(
++      task_runner, std::move(consumer_end), &completion_notifier);
++
++  auto* client = MakeGarbageCollected<TestClient>();
++  auto* body_loader =
++      MakeResponseBodyLoader(*original_consumer, *client, task_runner);
++  BytesConsumer& drained_consumer = body_loader->DrainAsBytesConsumer();
++
++  auto* reading_client = MakeGarbageCollected<ReentrantDrainedClient>(
++      drained_consumer, *body_loader, task_runner, &producer_end,
++      completion_notifier, "");
++  drained_consumer.SetClient(reading_client);
++
++  base::span<const char> initial_buffer;
++  EXPECT_EQ(Result::kShouldWait, drained_consumer.BeginRead(initial_buffer));
++
++  WriteAllToPipe(producer_end.get(), "hello");
++  task_runner->RunUntilIdle();
++
++  EXPECT_EQ("hello", reading_client->GetReadData());
++  EXPECT_TRUE(reading_client->SawDone());
++  EXPECT_FALSE(reading_client->SawError());
++  EXPECT_EQ("hello", client->GetData());
++  EXPECT_TRUE(client->LoadingIsFinished());
++  EXPECT_FALSE(client->LoadingIsFailed());
++  EXPECT_FALSE(client->LoadingIsCancelled());
++}
++
++TEST_F(
++    ResponseBodyLoaderTestAllowDrainAsBytesConsumerInBFCache,
++    ReentrantOnStateChangeDuringTwoPhaseReadOnDrainedBytesConsumerCloseWithoutTrailingBytes) {
++  mojo::ScopedDataPipeConsumerHandle consumer_end;
++  mojo::ScopedDataPipeProducerHandle producer_end;
++  ASSERT_EQ(MOJO_RESULT_OK,
++            mojo::CreateDataPipe(nullptr, producer_end, consumer_end));
++
++  auto task_runner = base::MakeRefCounted<scheduler::FakeTaskRunner>();
++  DataPipeBytesConsumer::CompletionNotifier* completion_notifier = nullptr;
++  auto* original_consumer = MakeGarbageCollected<DataPipeBytesConsumer>(
++      task_runner, std::move(consumer_end), &completion_notifier);
++
++  auto* client = MakeGarbageCollected<TestClient>();
++  auto* body_loader =
++      MakeResponseBodyLoader(*original_consumer, *client, task_runner);
++  BytesConsumer& drained_consumer = body_loader->DrainAsBytesConsumer();
++
++  auto* reading_client = MakeGarbageCollected<ReentrantDrainedClient>(
++      drained_consumer, *body_loader, task_runner, &producer_end,
++      completion_notifier, "", /*trigger_during_two_phase_read=*/true);
++  drained_consumer.SetClient(reading_client);
++
++  base::span<const char> initial_buffer;
++  EXPECT_EQ(Result::kShouldWait, drained_consumer.BeginRead(initial_buffer));
++
++  WriteAllToPipe(producer_end.get(), "hello");
++  task_runner->RunUntilIdle();
++
++  EXPECT_EQ("hello", reading_client->GetReadData());
++  EXPECT_TRUE(reading_client->SawDone());
++  EXPECT_FALSE(reading_client->SawError());
++  EXPECT_EQ("hello", client->GetData());
++  EXPECT_TRUE(client->LoadingIsFinished());
++  EXPECT_FALSE(client->LoadingIsFailed());
++  EXPECT_FALSE(client->LoadingIsCancelled());
++}
++
+ }  // namespace
+ 
+ }  // namespace blink

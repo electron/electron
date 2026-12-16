@@ -1,0 +1,491 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kevin McNee <mcnee@chromium.org>
+Date: Fri, 4 Dec 2026 16:02:08 -0800
+Subject: [M156] [MimeHandlerView] Guard PostMessageSupport during context init
+
+Original change's description:
+> [MimeHandlerView] Guard PostMessageSupport during context init
+>
+> Calling blink::WebLocalFrame::MainWorldScriptContext() on a source frame
+> whose main-world V8 context has not yet been initialized (for example,
+> when script was blocked on commit and a same-origin document holds a
+> reference to it) triggers lazy context creation and
+> DidCreateScriptContext(). This can synchronously run page script that
+> detaches the plugin element or re-enters PostMessageSupport and destroys
+> the owning container, leading to a use-after-free in SetActive() or
+> dereferencing a detached target frame in PostJavaScriptMessage().
+>
+> Acquire a WeakPtr before calling MainWorldScriptContext() in
+> PostJavaScriptMessage() and PostMessageFromValue() and bail out if the
+> instance is destroyed or the context is empty, and re-validate
+> delegate_->GetTargetFrame() afterward in PostJavaScriptMessage(). Remove
+> the redundant MainWorldScriptContext() call from SetActive() so queued
+> messages are moved onto the stack before PostJavaScriptMessage()
+> initializes the context. Also mark PostMessageSupport final and add
+> browser test coverage for lazy source context initialization.
+>
+> Fixed: 590071828
+> Change-Id: I2d63b46fba2a5cf655ff281f884ba736b1a09c64
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8884515
+> Reviewed-by: Andy Phan <andyphan@chromium.org>
+> Auto-Submit: Kevin McNee <mcnee@chromium.org>
+> Commit-Queue: Kevin McNee <mcnee@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1760936}
+
+(cherry picked from commit 51eb070eea511a7e75a4eb482850d49e27458583)
+
+Bug: 593320697,590071828
+Change-Id: I2d63b46fba2a5cf655ff281f884ba736b1a09c64
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8901374
+Reviewed-by: Kelvin Jiang <kelvinjiang@chromium.org>
+Commit-Queue: Kevin McNee <mcnee@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2597}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (43-x-y):
+- chrome/browser/guest_view/BUILD.gn: conflicting non-shipping (test/doc/build-list or chrome-browser-only) file; kept the branch version, dropping the upstream hunks for this file. The code hunks applied as upstream.
+
+diff --git a/chrome/browser/guest_view/mime_handler_view/chrome_mime_handler_view_browsertest.cc b/chrome/browser/guest_view/mime_handler_view/chrome_mime_handler_view_browsertest.cc
+index 2722c59ccff2d6213ee0c9b9919b9b1d8a196fd2..036be7a6e1c49d6f7df50a3c5707f44ceec39c41 100644
+--- a/chrome/browser/guest_view/mime_handler_view/chrome_mime_handler_view_browsertest.cc
++++ b/chrome/browser/guest_view/mime_handler_view/chrome_mime_handler_view_browsertest.cc
+@@ -6,6 +6,7 @@
+ #include "base/location.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/run_loop.h"
++#include "base/strings/escape.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/test/bind.h"
+ #include "base/test/scoped_feature_list.h"
+@@ -13,11 +14,15 @@
+ #include "base/values.h"
+ #include "build/build_config.h"
+ #include "build/buildflag.h"
++#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/extensions/extension_apitest.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/test/base/ui_test_utils.h"
++#include "components/content_settings/core/browser/host_content_settings_map.h"
++#include "components/content_settings/core/common/content_settings.h"
++#include "components/content_settings/core/common/content_settings_types.h"
+ #include "components/guest_view/browser/guest_view_base.h"
+ #include "components/guest_view/browser/guest_view_manager.h"
+ #include "components/guest_view/browser/guest_view_manager_delegate.h"
+@@ -53,10 +58,12 @@
+ #include "extensions/test/extension_test_message_listener.h"
+ #include "extensions/test/result_catcher.h"
+ #include "mojo/public/cpp/bindings/associated_remote.h"
++#include "net/base/url_util.h"
+ #include "net/dns/mock_host_resolver.h"
+ #include "net/http/http_response_headers.h"
+ #include "net/test/embedded_test_server/embedded_test_server.h"
+ #include "net/test/embedded_test_server/http_request.h"
++#include "net/test/embedded_test_server/http_response.h"
+ #include "printing/buildflags/buildflags.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+@@ -80,6 +87,43 @@ using guest_view::TestGuestViewManagerFactory;
+ namespace {
+ // The value of the data is "content to read\n".
+ const char kDataUrlCsv[] = "data:text/csv;base64,Y29udGVudCB0byByZWFkCg==";
++
++// Dynamically serves the HTML pages used by `SetUpLazyContextSourceDocument()`.
++// Static test HTML files cannot be used because `b.com` has JavaScript blocked
++// (and its `a.com` subframe must commit without initializing a V8 context), so
++// neither page can use script to build URLs with the `EmbeddedTestServer`'s
++// runtime-assigned port (such as the cross-origin `<iframe src>` from `b.com`
++// to `a.com`).
++std::unique_ptr<net::test_server::HttpResponse> HandleLazyContextTestRequest(
++    const net::test_server::HttpRequest& request) {
++  const GURL url = request.GetURL();
++  if (url.path() == "/frame_page.html") {
++    std::string src;
++    net::GetValueForKeyInQuery(url, "src", &src);
++    auto response = std::make_unique<net::test_server::BasicHttpResponse>();
++    response->set_content_type("text/html");
++    response->set_content(base::StringPrintf(
++        "<!doctype html><iframe "
++        "style='position:fixed;inset:0;width:100%%;height:100%%;border:0' "
++        "src='%s'></iframe>",
++        src.c_str()));
++    return response;
++  }
++  if (url.path() == "/target_link.html") {
++    std::string href;
++    std::string target;
++    net::GetValueForKeyInQuery(url, "href", &href);
++    net::GetValueForKeyInQuery(url, "target", &target);
++    auto response = std::make_unique<net::test_server::BasicHttpResponse>();
++    response->set_content_type("text/html");
++    response->set_content(base::StringPrintf(
++        "<!doctype html><style>a{position:fixed;inset:0;display:block}</style>"
++        "<a href='%s' target='%s'>link</a>",
++        href.c_str(), target.c_str()));
++    return response;
++  }
++  return nullptr;
++}
+ }  // namespace
+ 
+ class ChromeMimeHandlerViewTest : public extensions::ExtensionApiTest,
+@@ -101,6 +145,8 @@ class ChromeMimeHandlerViewTest : public extensions::ExtensionApiTest,
+     extensions::ExtensionApiTest::SetUpOnMainThread();
+ 
+     host_resolver()->AddRule("*", "127.0.0.1");
++    embedded_test_server()->RegisterRequestHandler(
++        base::BindRepeating(&HandleLazyContextTestRequest));
+     embedded_test_server()->ServeFilesFromDirectory(
+         test_data_dir_.AppendASCII("mime_handler_view"));
+     embedded_test_server()->RegisterRequestMonitor(base::BindRepeating(
+@@ -165,6 +211,83 @@ class ChromeMimeHandlerViewTest : public extensions::ExtensionApiTest,
+     return browser()->tab_strip_model()->GetWebContentsAt(0);
+   }
+ 
++  // Navigates tab 0 to `a.com` (with scripts enabled) and opens a helper tab on
++  // `b.com` (with scripts blocked by content settings) containing a same-origin
++  // `a.com` subframe whose main-world V8 context is not yet initialized.
++  // Exposes that subframe's Document on tab 0 as `window.lazyContextDoc` via
++  // `NavigateEvent.sourceElement` without initializing the subframe's V8
++  // context.
++  void SetUpLazyContextSourceDocument() {
++    const GURL main_url =
++        embedded_test_server()->GetURL("a.com", "/title1.html");
++    const GURL link_url = embedded_test_server()->GetURL(
++        "a.com", "/target_link.html?href=" +
++                     base::EscapeQueryParamValue(main_url.spec() + "#ready",
++                                                 /*use_plus=*/true) +
++                     "&target=main_tab");
++    const GURL blocked_parent_url = embedded_test_server()->GetURL(
++        "b.com", "/frame_page.html?src=" +
++                     base::EscapeQueryParamValue(link_url.spec(),
++                                                 /*use_plus=*/true));
++
++    HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile())
++        ->SetContentSettingDefaultScope(blocked_parent_url, GURL(),
++                                        ContentSettingsType::JAVASCRIPT,
++                                        CONTENT_SETTING_BLOCK);
++
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), main_url));
++    content::WebContents* main_contents = GetEmbedderWebContents();
++
++    content::TestNavigationObserver popup_observer(nullptr);
++    popup_observer.StartWatchingNewWebContents();
++    ASSERT_TRUE(content::ExecJs(main_contents, content::JsReplace(
++                                                   R"(
++              window.name = 'main_tab';
++              window.lazyContextDocPromise = new Promise(resolve => {
++                navigation.addEventListener('navigate', e => {
++                  resolve(e.sourceElement.ownerDocument);
++                }, {once: true});
++              });
++              window.helperWin = window.open($1, 'helper_tab');
++            )",
++                                                   blocked_parent_url)));
++    popup_observer.Wait();
++
++    ASSERT_EQ(2, browser()->tab_strip_model()->count());
++    content::WebContents* helper_contents =
++        browser()->tab_strip_model()->GetWebContentsAt(1);
++    ASSERT_TRUE(content::WaitForLoadStop(helper_contents));
++    content::RenderFrameHost* child_rfh =
++        content::ChildFrameAt(helper_contents->GetPrimaryMainFrame(), 0);
++    ASSERT_TRUE(child_rfh);
++
++    content::WaitForHitTestData(child_rfh);
++    content::SimulateMouseClickAt(
++        helper_contents, 0, blink::WebMouseEvent::Button::kLeft,
++        child_rfh->GetView()->TransformPointToRootCoordSpace(
++            gfx::Point(10, 10)));
++
++    ASSERT_EQ(true, content::EvalJs(main_contents,
++                                    "(async () => {"
++                                    "  window.lazyContextDoc = "
++                                    "      await window.lazyContextDocPromise;"
++                                    "  return !!window.lazyContextDoc;"
++                                    "})()"));
++
++    // Re-allow JavaScript for `b.com` now that `child_rfh` has already
++    // committed without initializing its main-world V8 context. Because
++    // JavaScript was blocked at commit time, Blink skipped
++    // `DidClearWindowObject()`, so `DomAutomationController` did not force V8
++    // context creation. Re-allowing JavaScript here allows the non-PDF test
++    // `MimeHandlerView` plugin (`text/csv`) via
++    // `PluginUtils::GetPluginContentSetting()` without retroactively creating
++    // `child_rfh`'s V8 context.
++    HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile())
++        ->SetContentSettingDefaultScope(blocked_parent_url, GURL(),
++                                        ContentSettingsType::JAVASCRIPT,
++                                        CONTENT_SETTING_ALLOW);
++  }
++
+   int basic_count() const { return basic_count_; }
+ 
+  private:
+@@ -1244,3 +1367,164 @@ IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest,
+   // only if the `loadTimes` setter ran synchronously during that call.
+   EXPECT_EQ(true, content::EvalJs(web_contents, kReproScript));
+ }
++
++// Verifies that synchronous destruction of `extensions::PostMessageSupport`
++// during lazy V8 context initialization of the source frame inside
++// `extensions::PostMessageSupport::SetActive()` is handled safely without
++// crashing the renderer process.
++IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest,
++                       SetActiveSourceContextCreationDestroysSupport) {
++  TestGuestViewManager* manager = GetGuestViewManager();
++  TestMimeHandlerViewGuest::RegisterTestGuestViewType(manager);
++  ASSERT_TRUE(LoadTestExtension());
++  ASSERT_NO_FATAL_FAILURE(SetUpLazyContextSourceDocument());
++
++  content::WebContents* main_contents = GetEmbedderWebContents();
++
++  const char kQueueAndSetupSetterScript[] = R"(
++    (async () => {
++      const doc = window.lazyContextDoc;
++      doc.body.innerHTML =
++          '<embed src="/testEmbedded.csv" type="text/csv"><iframe></iframe>';
++      const [embed, frame] = doc.body.children;
++      const childWin = frame.contentWindow;
++      childWin.name = 'chrome';
++
++      while (typeof embed.postMessage !== 'function') {
++        await new Promise(r => setTimeout(r, 0));
++      }
++      const savedPostMessage = embed.postMessage;
++
++      let setterRan = false;
++      window.activationSetterDone = new Promise(resolve => {
++        Object.defineProperty(childWin, 'loadTimes', {
++          configurable: true,
++          set() {
++            setterRan = true;
++            embed.remove();
++            savedPostMessage('during_init');
++            setTimeout(() => resolve(true), 0);
++          }
++        });
++      });
++
++      if (setterRan) {
++        return false;
++      }
++      savedPostMessage('queued_before_load');
++      return !setterRan;
++    })();
++  )";
++
++  ASSERT_EQ(true, content::EvalJs(main_contents, kQueueAndSetupSetterScript));
++  EXPECT_EQ(true,
++            content::EvalJs(main_contents, "window.activationSetterDone"));
++  manager->WaitForAllGuestsDeleted();
++}
++
++// Verifies that if `extensions::PostMessageSupport::SetActive()` ran while the
++// message queue was empty (leaving the source frame's V8 context
++// uninitialized), detaching the `<embed>` element during lazy source context
++// initialization inside `PostMessageSupport::PostJavaScriptMessage()`
++// re-validates the target frame and does not dereference a detached frame.
++IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest,
++                       PostMessageSourceContextCreationDetachesTarget) {
++  TestGuestViewManager* manager = GetGuestViewManager();
++  TestMimeHandlerViewGuest::RegisterTestGuestViewType(manager);
++  ASSERT_TRUE(LoadTestExtension());
++  ASSERT_NO_FATAL_FAILURE(SetUpLazyContextSourceDocument());
++
++  content::WebContents* main_contents = GetEmbedderWebContents();
++
++  const char kInsertEmbedScript[] = R"(
++    (async () => {
++      const doc = window.lazyContextDoc;
++      doc.body.innerHTML =
++          '<embed src="/testEmbedded.csv" type="text/csv"><iframe></iframe>';
++      const [embed, frame] = doc.body.children;
++      const childWin = frame.contentWindow;
++      childWin.name = 'chrome';
++
++      while (typeof embed.postMessage !== 'function') {
++        await new Promise(r => setTimeout(r, 0));
++      }
++      window.savedPostMessage = embed.postMessage;
++      window.targetEmbed = embed;
++      window.setterRan = false;
++      Object.defineProperty(childWin, 'loadTimes', {
++        configurable: true,
++        set() {
++          window.setterRan = true;
++          window.targetEmbed.remove();
++        }
++      });
++      return !window.setterRan;
++    })();
++  )";
++
++  ASSERT_EQ(true, content::EvalJs(main_contents, kInsertEmbedScript));
++
++  guest_view::GuestViewBase* guest = manager->WaitForSingleGuestViewCreated();
++  ASSERT_TRUE(guest);
++  ASSERT_TRUE(manager->WaitUntilAttachedAndLoaded(guest));
++
++  // No messages were queued, so `SetActive()` left the source context
++  // uninitialized; sending a message now initializes it and detaches `embed`.
++  EXPECT_EQ(false, content::EvalJs(main_contents, "window.setterRan"));
++  EXPECT_EQ(true, content::EvalJs(main_contents,
++                                  "window.savedPostMessage('after_load');"
++                                  "window.setterRan"));
++  manager->WaitForAllGuestsDeleted();
++}
++
++// Verifies that queued messages in a same-origin embedder frame with an
++// uninitialized V8 context are still delivered in order once `SetActive()`
++// initializes the context without detaching the `<embed>`.
++IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest,
++                       SetActiveDeliversQueuedMessagesOnLazyContextCreation) {
++  TestGuestViewManager* manager = GetGuestViewManager();
++  TestMimeHandlerViewGuest::RegisterTestGuestViewType(manager);
++  ASSERT_TRUE(LoadTestExtension());
++  ASSERT_NO_FATAL_FAILURE(SetUpLazyContextSourceDocument());
++
++  extensions::ResultCatcher catcher;
++  content::WebContents* main_contents = GetEmbedderWebContents();
++
++  const char kQueueMessagesScript[] = R"(
++    (async () => {
++      const doc = window.lazyContextDoc;
++      doc.body.innerHTML =
++          '<embed src="/testPostMessage.csv" type="text/csv"><iframe></iframe>';
++      const [embed, frame] = doc.body.children;
++      const childWin = frame.contentWindow;
++      childWin.name = 'chrome';
++
++      while (typeof embed.postMessage !== 'function') {
++        await new Promise(r => setTimeout(r, 0));
++      }
++      const savedPostMessage = embed.postMessage;
++
++      window.setterRan = false;
++      Object.defineProperty(childWin, 'loadTimes', {
++        configurable: true,
++        set() {
++          window.setterRan = true;
++        }
++      });
++
++      if (window.setterRan) {
++        return false;
++      }
++      // Queue the message sequence expected by `testPostMessage` in index.js.
++      savedPostMessage('hey');
++      savedPostMessage(100);
++      savedPostMessage(25.0);
++      savedPostMessage('succeed');
++      return !window.setterRan;
++    })();
++  )";
++
++  ASSERT_EQ(true, content::EvalJs(main_contents, kQueueMessagesScript));
++  ASSERT_TRUE(catcher.GetNextResult()) << catcher.message();
++  EXPECT_EQ(true, content::EvalJs(main_contents, "window.setterRan"));
++}
+diff --git a/extensions/renderer/guest_view/mime_handler_view/post_message_support.cc b/extensions/renderer/guest_view/mime_handler_view/post_message_support.cc
+index 2e683175d06b4cf908ea6a632e196dfdf2d1859b..5671222111d562bd361e99217c3067af62d4f300 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/post_message_support.cc
++++ b/extensions/renderer/guest_view/mime_handler_view/post_message_support.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <utility>
+ 
++#include "base/check.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "content/public/renderer/render_frame.h"
+ #include "content/public/renderer/v8_value_converter.h"
+@@ -136,15 +137,28 @@ void PostMessageSupport::PostJavaScriptMessage(v8::Isolate* isolate,
+     return;
+   }
+ 
+-  auto* target_frame = delegate_->GetTargetFrame();
+-  if (!target_frame) {
+-    // |this| might be deleted at this point.
++  if (!delegate_->GetTargetFrame()) {
++    // `this` might be deleted at this point.
+     return;
+   }
+ 
+   auto weak_this = weak_factory_.GetWeakPtr();
+-  v8::Context::Scope context_scope(
+-      delegate_->GetSourceFrame()->MainWorldScriptContext());
++  v8::Local<v8::Context> source_context =
++      delegate_->GetSourceFrame()->MainWorldScriptContext();
++  if (!weak_this || source_context.IsEmpty()) {
++    // Lazily initializing the source frame's V8 context may synchronously run
++    // script that destroys `this`.
++    return;
++  }
++  v8::Context::Scope context_scope(source_context);
++
++  // Re-fetch the target frame in case script during source V8 context
++  // initialization detached the plugin element without destroying `this`.
++  auto* target_frame = delegate_->GetTargetFrame();
++  if (!target_frame) {
++    // `this` might be deleted at this point.
++    return;
++  }
+   v8::Local<v8::Object> target_window_proxy =
+       target_frame->GlobalProxy(isolate);
+   if (!weak_this) {
+@@ -178,9 +192,18 @@ void PostMessageSupport::PostMessageFromValue(const base::Value& message) {
+   auto* frame = delegate_->GetSourceFrame();
+   v8::Isolate* isolate = frame->GetAgentGroupScheduler()->Isolate();
+   v8::HandleScope handle_scope(isolate);
+-  v8::Context::Scope context_scope(frame->MainWorldScriptContext());
+-  PostJavaScriptMessage(isolate, content::V8ValueConverter::Create()->ToV8Value(
+-                                     message, frame->MainWorldScriptContext()));
++  auto weak_this = weak_factory_.GetWeakPtr();
++  v8::Local<v8::Context> context = frame->MainWorldScriptContext();
++  if (!weak_this || context.IsEmpty()) {
++    return;
++  }
++  v8::Context::Scope context_scope(context);
++  v8::Local<v8::Value> v8_message =
++      content::V8ValueConverter::Create()->ToV8Value(message, context);
++  // `ToV8Value()` creates fresh V8 values using `CreateDataProperty()` without
++  // executing script, so `this` must still be alive.
++  CHECK(weak_this);
++  PostJavaScriptMessage(isolate, v8_message);
+ }
+ 
+ void PostMessageSupport::SetActive() {
+@@ -194,13 +217,13 @@ void PostMessageSupport::SetActive() {
+   auto* source = delegate_->GetSourceFrame();
+   v8::Isolate* isolate = source->GetAgentGroupScheduler()->Isolate();
+   v8::HandleScope handle_scope(isolate);
+-  v8::Context::Scope context_scope(source->MainWorldScriptContext());
+ 
+-  // PostJavaScriptMessage() runs script (structured clone of attacker-supplied
+-  // values) and may re-enter delegate_->GetTargetFrame(), either of which can
+-  // synchronously delete |this| and free |pending_messages_|'s backing buffer.
+-  // Move the queue onto the stack and bail out if |this| goes away.
+-  // See crbug.com/506375731.
++  // `PostJavaScriptMessage()` runs script (during lazy source V8 context
++  // initialization or structured clone of attacker-supplied values) and may
++  // re-enter `delegate_->GetTargetFrame()`, either of which can synchronously
++  // delete `this` and free `pending_messages_`'s backing buffer. Move the queue
++  // onto the stack and bail out if `this` goes away.
++  // See crbug.com/506375731, crbug.com/590071828.
+   auto weak_this = weak_factory_.GetWeakPtr();
+   std::vector<v8::Global<v8::Value>> messages =
+       std::exchange(pending_messages_, {});
+diff --git a/extensions/renderer/guest_view/mime_handler_view/post_message_support.h b/extensions/renderer/guest_view/mime_handler_view/post_message_support.h
+index 288c9e2a467a991931161805ba31fb7d4675a344..01617c49a914ba573ae17c05b55cbc4c0f037626 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/post_message_support.h
++++ b/extensions/renderer/guest_view/mime_handler_view/post_message_support.h
+@@ -24,7 +24,7 @@ namespace extensions {
+ // embedder of MimeHandlerView (in an HTMLPlugInElement) to send messages to
+ // the extension loaded inside the MimeHandlerViewGuest process. This class is
+ // owned by its Delegate.
+-class PostMessageSupport {
++class PostMessageSupport final {
+  public:
+   // Provides source and target messages used for posting messages. It is
+   // expected to be alive for the lifetime of PostMessageSupport.
