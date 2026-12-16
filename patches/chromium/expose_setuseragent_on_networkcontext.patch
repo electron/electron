@@ -33,10 +33,10 @@ index 0ab8187b0db8ae6db46d81738f653a2bc4c566f6..de3d55e85c22317f7f9375eb94d0d5d4
  
  }  // namespace net
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index a995a6858f687346ee62536eb7ef80a00afe0d1f..a27908b2401c8236d311f6b05207f42dd8394cd4 100644
+index 394a1ebb3d9e60cddab3fe0febd0864c332623da..68e70abbcf209f41294a45c08262226af5c414f8 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -2660,6 +2660,13 @@ NetworkContext::GetIsolatedTransactionFactory(
+@@ -2664,6 +2664,13 @@ NetworkContext::GetIsolatedTransactionFactory(
    return session ? session->factory_handle : nullptr;
  }
  
@@ -51,7 +51,7 @@ index a995a6858f687346ee62536eb7ef80a00afe0d1f..a27908b2401c8236d311f6b05207f42d
    // This may only be called on NetworkContexts created with the constructor
    // that calls MakeURLRequestContext().
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index a171e3a156866d6dac59a2064f6170556079b4a8..ee5e94196f01dde5f114365697be3f515421085f 100644
+index 3fd6f81d86ec4659a08d652e53e15155769c440e..fc1bd7a5d9be84a27ea3bca432dc3a7dea7b8074 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
 @@ -401,6 +401,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext

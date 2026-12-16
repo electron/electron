@@ -7,7 +7,7 @@ This adds a callback from the network service that's used to implement
 session.setCertificateVerifyCallback.
 
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index c6e7b8e42d77ae4ef3c316a47d9fdfc4faae1620..a995a6858f687346ee62536eb7ef80a00afe0d1f 100644
+index 1bed12ceb92071f44a472d75c4f3a9b53d3afcc7..394a1ebb3d9e60cddab3fe0febd0864c332623da 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
 @@ -210,6 +210,11 @@
@@ -168,7 +168,7 @@ index c6e7b8e42d77ae4ef3c316a47d9fdfc4faae1620..a995a6858f687346ee62536eb7ef80a0
  void NetworkContext::CreateURLLoaderFactory(
      mojo::PendingReceiver<mojom::URLLoaderFactory> receiver,
      mojom::URLLoaderFactoryParamsPtr params) {
-@@ -3503,6 +3640,10 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
+@@ -3507,6 +3644,10 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
      cert_verifier = std::make_unique<net::CachingCertVerifier>(
          std::make_unique<net::CoalescingCertVerifier>(
              std::move(cert_verifier)));
@@ -180,7 +180,7 @@ index c6e7b8e42d77ae4ef3c316a47d9fdfc4faae1620..a995a6858f687346ee62536eb7ef80a0
  
    builder.SetCertVerifier(IgnoreErrorsCertVerifier::MaybeWrapCertVerifier(
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index ed9984a47f2cf00a4b84ef0c9ec6bd328ef843b1..a171e3a156866d6dac59a2064f6170556079b4a8 100644
+index 0d789cd3f98bb88f604d97bd4157125d659b36ac..3fd6f81d86ec4659a08d652e53e15155769c440e 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
 @@ -140,6 +140,7 @@ class SimpleUrlPatternMatcher;
@@ -200,7 +200,7 @@ index ed9984a47f2cf00a4b84ef0c9ec6bd328ef843b1..a171e3a156866d6dac59a2064f617055
    void ResetURLLoaderFactories() override;
    void CancelKeepaliveRequests(
        const std::vector<base::UnguessableToken>& tokens,
-@@ -1277,6 +1280,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+@@ -1278,6 +1281,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
    std::vector<base::OnceClosure> dismount_closures_;
  #endif  // BUILDFLAG(IS_DIRECTORY_TRANSFER_REQUIRED)
  

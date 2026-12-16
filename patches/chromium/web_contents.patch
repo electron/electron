@@ -9,10 +9,10 @@ is needed for OSR.
 Originally landed in https://github.com/electron/libchromiumcontent/pull/226.
 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index f8ce3b4cebe659fdb6aea2746e33579d7a081800..980068379cbd92081dda8e90974f75e1467976f0 100644
+index 2ccf3abf616f77e4f047d24ff2bfdcb57e2fac3d..651afb6ab783a3a598c8af9561cc11a8826ab414 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -4703,6 +4703,13 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
+@@ -4711,6 +4711,13 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
      }
    }
  
@@ -26,7 +26,7 @@ index f8ce3b4cebe659fdb6aea2746e33579d7a081800..980068379cbd92081dda8e90974f75e1
    std::unique_ptr<WebContentsViewDelegate> delegate =
        GetContentClient()->browser()->GetWebContentsViewDelegate(this);
  
-@@ -4713,6 +4720,7 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
+@@ -4721,6 +4728,7 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
      view_ = CreateWebContentsView(this, std::move(delegate),
                                    &render_view_host_delegate_view_);
    }
@@ -35,7 +35,7 @@ index f8ce3b4cebe659fdb6aea2746e33579d7a081800..980068379cbd92081dda8e90974f75e1
    CHECK(view_.get());
  
 diff --git a/content/public/browser/web_contents.h b/content/public/browser/web_contents.h
-index 8295aae1b8dbd8a61aae06177d442320c5f2496e..690368f05f41ea0d456715945c2381d84bf44f58 100644
+index 33ac86246b704b7af4cc05171c93aca99a9ae993..4ddc8a18044e679f411449fb26489c13c81bfe1b 100644
 --- a/content/public/browser/web_contents.h
 +++ b/content/public/browser/web_contents.h
 @@ -139,12 +139,14 @@ class PrerenderHandle;
@@ -51,9 +51,9 @@ index 8295aae1b8dbd8a61aae06177d442320c5f2496e..690368f05f41ea0d456715945c2381d8
  class WebContentsDelegate;
 +class WebContentsView;
  class WebUI;
+ struct ContextMenuParams;
  struct DropData;
- struct GlobalDOMNodeId;
-@@ -329,6 +331,10 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
+@@ -330,6 +332,10 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
      network::mojom::WebSandboxFlags starting_sandbox_flags =
          network::mojom::WebSandboxFlags::kNone;
  
