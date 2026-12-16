@@ -21,11 +21,13 @@ Commit-Queue: Mingyu Lei <leimy@chromium.org>
 Reviewed-by: Fergal Daly <fergal@chromium.org>
 Cr-Commit-Position: refs/heads/main@{#1745262}
 
+Electron adaptation notes (45-x-y): rebased onto the M156 merge of https://crrev.com/c/8870171 (https://crrev.com/c/8896868). As on main, DidConfirmSourceExistsForMove() guards the moved-descendant blocklist check with GetHandleType() == kDirectory instead of the M156-only DidCheckIsDirectoryForMove() round trip, and that change's directory-handle move tests expect HandleType::kDirectory.
+
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context_browsertest.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context_browsertest.cc
-index 869c9365518cd3cd7bb352bc6642f3d1b0447c3b..93c0ef9ffa5077010c8fb24b95c687b047cf95ac 100644
+index 0c6a250ddd4c43a213f750c44a8c782d3a2759b8..9f15eb544aa9129b6f451d6b34037cc0df075c83 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context_browsertest.cc
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context_browsertest.cc
-@@ -419,6 +419,53 @@ IN_PROC_BROWSER_TEST_F(ChromeFileSystemAccessPermissionContextBrowserTest,
+@@ -421,6 +421,53 @@ IN_PROC_BROWSER_TEST_F(ChromeFileSystemAccessPermissionContextBrowserTest,
    ui::SelectFileDialog::SetFactory(nullptr);
  }
  
@@ -107,10 +109,10 @@ index 9a3d205c8bf1a7eba2ec9a931c984991e6b3205d..0a9a85b9f3d91173119f216d1b9ee897
    base::WeakPtrFactory<FileSystemAccessDirectoryHandleImpl> weak_factory_
        GUARDED_BY_CONTEXT(sequence_checker_){this};
 diff --git a/content/browser/file_system_access/file_system_access_directory_handle_impl_unittest.cc b/content/browser/file_system_access/file_system_access_directory_handle_impl_unittest.cc
-index 40b93bebf0a977abee0054874ca9cc2107fbd116..a15a6dbd83c21bd0d84a28444d38debcede49724 100644
+index 8bf7d3d9a4a93dc5e0106e5ba7581dc9ea23839a..c2d491a511aa717bbf263a83839af490e04c0c28 100644
 --- a/content/browser/file_system_access/file_system_access_directory_handle_impl_unittest.cc
 +++ b/content/browser/file_system_access/file_system_access_directory_handle_impl_unittest.cc
-@@ -926,6 +926,74 @@ TEST_F(FileSystemAccessDirectoryHandleImplTest, MoveNoReadAccess) {
+@@ -952,6 +952,74 @@ TEST_F(FileSystemAccessDirectoryHandleImplTest, MoveNoReadAccess) {
    EXPECT_FALSE(base::DirectoryExists(moved_dir));
  }
  
@@ -182,9 +184,63 @@ index 40b93bebf0a977abee0054874ca9cc2107fbd116..a15a6dbd83c21bd0d84a28444d38debc
 +  EXPECT_FALSE(base::PathExists(moved_dir));
 +}
 +
- // Tests for `FileSystemAccessDirectoryHandleImpl::Remove()`.
- class FileSystemAccessDirectoryHandleImplRemoveTest
-     : public FileSystemAccessDirectoryHandleImplPermissionTestBase,
+ TEST_F(FileSystemAccessDirectoryHandleImplTest,
+        MoveChecksDescendantsAtDestination) {
+   base::FilePath source_dir = dir_.GetPath().AppendASCII("source.d");
+@@ -967,7 +1035,7 @@ TEST_F(FileSystemAccessDirectoryHandleImplTest,
+       EXPECT_CALL(permission_context_,
+                   ConfirmSensitiveEntryAccess_(
+                       test_src_storage_key_.origin(), PathInfo(moved_dir),
+-                      HandleType::kFile, AccessTrigger::kSave,
++                      HandleType::kDirectory, AccessTrigger::kSave,
+                       kBindingContext.frame_id, _))
+           .WillOnce(
+               base::test::RunOnceCallback<5>(SensitiveEntryResult::kAllowed));
+@@ -1020,7 +1088,7 @@ TEST_F(FileSystemAccessDirectoryHandleImplTest,
+       EXPECT_CALL(permission_context_,
+                   ConfirmSensitiveEntryAccess_(
+                       test_src_storage_key_.origin(), PathInfo(renamed_dir),
+-                      HandleType::kFile, AccessTrigger::kSave,
++                      HandleType::kDirectory, AccessTrigger::kSave,
+                       kBindingContext.frame_id, _))
+           .WillOnce(
+               base::test::RunOnceCallback<5>(SensitiveEntryResult::kAllowed));
+@@ -1059,7 +1127,7 @@ TEST_F(FileSystemAccessDirectoryHandleImplTest,
+   EXPECT_CALL(permission_context_,
+               ConfirmSensitiveEntryAccess_(
+                   test_src_storage_key_.origin(), PathInfo(moved_dir),
+-                  HandleType::kFile, AccessTrigger::kSave,
++                  HandleType::kDirectory, AccessTrigger::kSave,
+                   kBindingContext.frame_id, _))
+       .WillOnce(base::test::RunOnceCallback<5>(SensitiveEntryResult::kAllowed));
+   EXPECT_CALL(permission_context_,
+@@ -1110,7 +1178,7 @@ TEST_F(FileSystemAccessDirectoryHandleImplTest, MoveFromExternalPathFails) {
+   EXPECT_CALL(permission_context_,
+               ConfirmSensitiveEntryAccess_(
+                   test_src_storage_key_.origin(), PathInfo(moved_dir),
+-                  HandleType::kFile, AccessTrigger::kSave,
++                  HandleType::kDirectory, AccessTrigger::kSave,
+                   kBindingContext.frame_id, _))
+       .WillOnce(base::test::RunOnceCallback<5>(SensitiveEntryResult::kAllowed));
+ 
+@@ -1148,7 +1216,7 @@ TEST_F(FileSystemAccessDirectoryHandleImplTest,
+       EXPECT_CALL(permission_context_,
+                   ConfirmSensitiveEntryAccess_(
+                       test_src_storage_key_.origin(), PathInfo(moved_dir),
+-                      HandleType::kFile, AccessTrigger::kSave,
++                      HandleType::kDirectory, AccessTrigger::kSave,
+                       kBindingContext.frame_id, _))
+           .WillOnce(
+               base::test::RunOnceCallback<5>(SensitiveEntryResult::kAllowed));
+@@ -1200,7 +1268,7 @@ TEST_F(FileSystemAccessDirectoryHandleImplTest,
+     EXPECT_CALL(permission_context_,
+                 ConfirmSensitiveEntryAccess_(
+                     test_src_storage_key_.origin(), PathInfo(moved_dir),
+-                    HandleType::kFile, AccessTrigger::kSave,
++                    HandleType::kDirectory, AccessTrigger::kSave,
+                     kBindingContext.frame_id, _))
+         .WillOnce(
+             base::test::RunOnceCallback<5>(SensitiveEntryResult::kAllowed));
 diff --git a/content/browser/file_system_access/file_system_access_file_handle_impl.cc b/content/browser/file_system_access/file_system_access_file_handle_impl.cc
 index 07506b104444e280d29660a3fabd85a02c19fcf3..9800eabf59bf507a73de2c6375e07431ff98c417 100644
 --- a/content/browser/file_system_access/file_system_access_file_handle_impl.cc
@@ -314,10 +370,10 @@ index fa4eb7774f3f6b25b6d5f9f2babe3d366db534cb..1dfff472c2bc71f9e673bb1820a9bf6e
    base::WeakPtrFactory<FileSystemAccessFileWriterImpl> weak_factory_
        GUARDED_BY_CONTEXT(sequence_checker_){this};
 diff --git a/content/browser/file_system_access/file_system_access_handle_base.cc b/content/browser/file_system_access/file_system_access_handle_base.cc
-index bce86174d1de389bbbdec0abd3e6ce5f31babbe8..3d277734a2ddab154633382784871cb81fe7697a 100644
+index 8aa7cfdf203f1ec2a405252a16685a717b9f1827..7d159378ededa35a7c77869fb46519c9a3a9d411 100644
 --- a/content/browser/file_system_access/file_system_access_handle_base.cc
 +++ b/content/browser/file_system_access/file_system_access_handle_base.cc
-@@ -375,9 +375,7 @@ FileSystemAccessHandleBase::GetRenamePermission(
+@@ -534,9 +534,7 @@ FileSystemAccessHandleBase::GetRenamePermission(
    SharedHandleState destination_shared_handle_state =
        manager()->GetSharedHandleStateForNonSandboxedPath(
            content::PathInfo(destination_url.virtual_path(), new_entry_name),
@@ -328,7 +384,7 @@ index bce86174d1de389bbbdec0abd3e6ce5f31babbe8..3d277734a2ddab154633382784871cb8
            // TODO(crbug.com/545006893): Rename queries write_grant and should
            // use AccessTrigger::kProgrammaticWrite rather than
            // kProgrammaticRead. This CL is a pure refactoring so we avoid making
-@@ -641,9 +639,7 @@ void FileSystemAccessHandleBase::DidTakeMoveLocks(
+@@ -800,9 +798,7 @@ void FileSystemAccessHandleBase::DidTakeMoveLocks(
    // Request a sensitive entry access check which will decide if the destination
    // path should be allowed or blocked, and may spawn a confirmation UI.
    RunWithSensitiveEntryAccess(
@@ -339,10 +395,36 @@ index bce86174d1de389bbbdec0abd3e6ce5f31babbe8..3d277734a2ddab154633382784871cb8
        // TODO(crbug.com/545006893): Move currently passes kSave because the
        // move operation will save the file, but it can spawn unexpected
        // interactive UI dialogs when blocked. Revisit transitioning this to a
-@@ -671,6 +667,36 @@ void FileSystemAccessHandleBase::DidVerifySensitiveEntryAccessForMove(
+@@ -830,35 +826,22 @@ void FileSystemAccessHandleBase::DidVerifySensitiveEntryAccessForMove(
      base::OnceCallback<void(blink::mojom::FileSystemAccessErrorPtr)> callback) {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
  
+-  // Moving a directory also moves every entry under it, while only
+-  // `destination_url` itself passed the sensitive entry check above. Validate
+-  // each descendant's destination path so a move cannot create a write-blocked
+-  // path such as `.git/config` (crbug.com/580389132). Exclusive move locks
+-  // block writes, moves, and removals under `url()` in the meantime. Creating
+-  // an entry takes no lock, so empty files and directories can still appear,
+-  // but any later write into them is checked.
+-  if (url() != destination_url && manager()->permission_context() &&
+-      base::FeatureList::IsEnabled(
+-          features::kFileSystemAccessWriteBlocklistCheck) &&
+-      IsMatchedByPath(destination_url)) {
+-    // This handle does not know its own type here, so ask the file system
+-    // whether the source is a directory.
+-    manager()->DoFileSystemOperation(
+-        FROM_HERE, &storage::FileSystemOperationRunner::DirectoryExists,
+-        base::BindOnce(&FileSystemAccessHandleBase::DidCheckIsDirectoryForMove,
+-                       AsWeakPtr(), std::move(destination_url),
+-                       has_overwrite_permission, has_transient_user_activation,
+-                       std::move(locks), std::move(callback)),
+-        url());
+-    return;
+-  }
+-
+-  DidVerifyMoveDescendants(std::move(destination_url), has_overwrite_permission,
+-                           has_transient_user_activation, std::move(locks),
+-                           std::move(callback), /*allowed=*/true);
 +  // Confirm that the source entry still exists and matches this handle's type
 +  // while the exclusive lock on `url()` is held.
 +  auto exists_operation =
@@ -356,27 +438,93 @@ index bce86174d1de389bbbdec0abd3e6ce5f31babbe8..3d277734a2ddab154633382784871cb8
 +                     has_overwrite_permission, has_transient_user_activation,
 +                     std::move(locks), std::move(callback)),
 +      url());
-+}
-+
+ }
+ 
+-void FileSystemAccessHandleBase::DidCheckIsDirectoryForMove(
 +void FileSystemAccessHandleBase::DidConfirmSourceExistsForMove(
-+    storage::FileSystemURL destination_url,
-+    bool has_overwrite_permission,
-+    bool has_transient_user_activation,
-+    std::vector<scoped_refptr<LockHandle>> locks,
-+    base::OnceCallback<void(blink::mojom::FileSystemAccessErrorPtr)> callback,
-+    base::File::Error result) {
-+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+     storage::FileSystemURL destination_url,
+     bool has_overwrite_permission,
+     bool has_transient_user_activation,
+@@ -867,41 +850,51 @@ void FileSystemAccessHandleBase::DidCheckIsDirectoryForMove(
+     base::File::Error result) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+-  // A file has no entries to check.
+-  if (result == base::File::FILE_ERROR_NOT_A_DIRECTORY) {
+-    DidVerifyMoveDescendants(std::move(destination_url),
+-                             has_overwrite_permission,
+-                             has_transient_user_activation, std::move(locks),
+-                             std::move(callback), /*allowed=*/true);
+-    return;
+-  }
+   if (result != base::File::FILE_OK) {
+     locks.clear();
+     std::move(callback).Run(file_system_access_error::FromFileError(result));
+     return;
+   }
+ 
+-  // Fail closed when the source cannot be listed by path, such as an
+-  // external path or an Android content URI.
+-  if (!IsMatchedByPath(url())) {
+-    DidVerifyMoveDescendants(std::move(destination_url),
+-                             has_overwrite_permission,
+-                             has_transient_user_activation, std::move(locks),
+-                             std::move(callback), /*allowed=*/false);
++  // Moving a directory also moves every entry under it, while only
++  // `destination_url` itself passed the sensitive entry check above. Validate
++  // each descendant's destination path so a move cannot create a write-blocked
++  // path such as `.git/config` (crbug.com/580389132). Exclusive move locks
++  // block writes, moves, and removals under `url()` in the meantime. Creating
++  // an entry takes no lock, so empty files and directories can still appear,
++  // but any later write into them is checked.
++  if (GetHandleType() == HandleType::kDirectory && url() != destination_url &&
++      manager()->permission_context() &&
++      base::FeatureList::IsEnabled(
++          features::kFileSystemAccessWriteBlocklistCheck) &&
++      IsMatchedByPath(destination_url)) {
++    // Fail closed when the source cannot be listed by path, such as an
++    // external path or an Android content URI.
++    if (!IsMatchedByPath(url())) {
++      DidVerifyMoveDescendants(std::move(destination_url),
++                               has_overwrite_permission,
++                               has_transient_user_activation, std::move(locks),
++                               std::move(callback), /*allowed=*/false);
++      return;
++    }
++    base::FilePath destination_path = destination_url.path();
++    base::ThreadPool::PostTaskAndReplyWithResult(
++        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++        base::BindOnce(&GetMovedDescendants, url().path(),
++                       std::move(destination_path)),
++        base::BindOnce(
++            &ConfirmSensitiveEntriesAccess, AsWeakPtr(),
++            base::BindOnce(
++                &FileSystemAccessHandleBase::DidVerifyMoveDescendants,
++                AsWeakPtr(), std::move(destination_url),
++                has_overwrite_permission, has_transient_user_activation,
++                std::move(locks), std::move(callback))));
+     return;
+   }
+-  base::FilePath destination_path = destination_url.path();
+-  base::ThreadPool::PostTaskAndReplyWithResult(
+-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+-      base::BindOnce(&GetMovedDescendants, url().path(),
+-                     std::move(destination_path)),
+-      base::BindOnce(
+-          &ConfirmSensitiveEntriesAccess, AsWeakPtr(),
+-          base::BindOnce(
+-              &FileSystemAccessHandleBase::DidVerifyMoveDescendants,
+-              AsWeakPtr(), std::move(destination_url),
+-              has_overwrite_permission, has_transient_user_activation,
+-              std::move(locks), std::move(callback))));
 +
-+  if (result != base::File::FILE_OK) {
-+    locks.clear();
-+    std::move(callback).Run(file_system_access_error::FromFileError(result));
-+    return;
-+  }
-+
-   // Only allow overwriting moves if we have write access to the destination or
-   // the parent directory write permission.
-   if (has_overwrite_permission) {
-@@ -702,6 +728,7 @@ void FileSystemAccessHandleBase::ConfirmMoveWillNotOverwriteDestination(
++  DidVerifyMoveDescendants(std::move(destination_url), has_overwrite_permission,
++                           has_transient_user_activation, std::move(locks),
++                           std::move(callback), /*allowed=*/true);
+ }
+ 
+ void FileSystemAccessHandleBase::DidVerifyMoveDescendants(
+@@ -951,6 +944,7 @@ void FileSystemAccessHandleBase::ConfirmMoveWillNotOverwriteDestination(
        result == base::File::FILE_ERROR_NOT_EMPTY ||
        result == base::File::FILE_ERROR_NOT_A_FILE ||
        result == base::File::FILE_ERROR_INVALID_OPERATION) {
@@ -385,7 +533,7 @@ index bce86174d1de389bbbdec0abd3e6ce5f31babbe8..3d277734a2ddab154633382784871cb8
          blink::mojom::FileSystemAccessStatus::kInvalidModificationError));
      return;
 diff --git a/content/browser/file_system_access/file_system_access_handle_base.h b/content/browser/file_system_access/file_system_access_handle_base.h
-index bf48c5713b588680b66b508e9db17639210ec3ba..629b8b4aafabb4567a1554de4359f7e1773d5ca8 100644
+index af60995304501573ff47869b3339c711bde75aa7..edceae8a99c1ef6b18fc56ec20b2f6a1002db6b1 100644
 --- a/content/browser/file_system_access/file_system_access_handle_base.h
 +++ b/content/browser/file_system_access/file_system_access_handle_base.h
 @@ -169,6 +169,9 @@ class CONTENT_EXPORT FileSystemAccessHandleBase {
@@ -398,22 +546,19 @@ index bf48c5713b588680b66b508e9db17639210ec3ba..629b8b4aafabb4567a1554de4359f7e1
    // Checks whether the handle represents a non-sandboxed file system path
    // bound to a third-party execution context. Sandboxed file systems (OPFS)
    // are partitioned by storage key and exempt from third-party restrictions.
-@@ -250,6 +253,15 @@ class CONTENT_EXPORT FileSystemAccessHandleBase {
+@@ -250,9 +253,9 @@ class CONTENT_EXPORT FileSystemAccessHandleBase {
        std::vector<scoped_refptr<FileSystemAccessLockManager::LockHandle>> locks,
        base::OnceCallback<void(blink::mojom::FileSystemAccessErrorPtr)>
            callback);
+-  // Invoked with whether the source entry at `url()` is a directory, whose
+-  // entries move along with it, while holding exclusive move `locks`.
+-  void DidCheckIsDirectoryForMove(
 +  // Invoked after confirming that the source entry at `url()` still exists and
 +  // matches `GetHandleType()` while holding exclusive move `locks`.
 +  void DidConfirmSourceExistsForMove(
-+      storage::FileSystemURL destination_url,
-+      bool has_overwrite_permission,
-+      bool has_transient_user_activation,
-+      std::vector<scoped_refptr<FileSystemAccessLockManager::LockHandle>> locks,
-+      base::OnceCallback<void(blink::mojom::FileSystemAccessErrorPtr)> callback,
-+      base::File::Error result);
-   // Only called if the move operation is not allowed to overwrite the target.
-   void ConfirmMoveWillNotOverwriteDestination(
-       const storage::FileSystemURL& destination_url,
+       storage::FileSystemURL destination_url,
+       bool has_overwrite_permission,
+       bool has_transient_user_activation,
 diff --git a/content/browser/file_system_access/file_system_access_handle_base_unittest.cc b/content/browser/file_system_access/file_system_access_handle_base_unittest.cc
 index 0fc4ceb8dbe6513646ffaf25f0865745e1c4d387..920be14f33d105daca68a65d1f3f1e2fb6a02f04 100644
 --- a/content/browser/file_system_access/file_system_access_handle_base_unittest.cc
