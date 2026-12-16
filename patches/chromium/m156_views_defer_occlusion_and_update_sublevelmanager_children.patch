@@ -1,0 +1,230 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fred Shih <ffred@chromium.org>
+Date: Fri, 11 Dec 2026 15:30:04 -0800
+Subject: [M156] [views] Defer occlusion and update SublevelManager children
+ first
+
+Original change's description:
+> [views] Defer occlusion and update SublevelManager children first
+>
+> SublevelManager::OrderChildWidget() previously erased `child` from
+> `children_`, retained iterators (`insert_it` / `next_it`) into
+> `children_`, called Widget::StackAboveWidget(), and then re-inserted
+> `child` using the saved `insert_it`.
+>
+> On Aura, Widget::StackAboveWidget() reaches
+> aura::Window::StackChildRelativeTo(), whose local
+> WindowOcclusionTracker::ScopedPause triggers synchronous occlusion
+> recomputation and observer notifications on exit. Those observers can
+> create, reorder, or destroy child widgets mid-operation, invalidating
+> the saved iterators or mutating the widget tree before sublevel ordering
+> finishes.
+>
+> Fix this in two parts:
+> 1. Platform-agnostic: in SublevelManager::OrderChildWidget(), finish
+>    updating `children_` (erase, compute insertion position and
+>    neighbors, insert) before issuing any Widget::StackAboveWidget()
+>    calls (including ShouldStackAboveParent()) so iterators into
+>    `children_` are never held across native stacking calls and
+>    `children_` stays consistent if observers mutate it.
+> 2. Aura (USE_AURA): hold aura::WindowOcclusionTracker::ScopedPause
+>    across SublevelManager::EnsureOwnerSublevel(),
+>    SublevelManager::EnsureOwnerTreeSublevel(), and
+>    Widget::HandleShowRequested() so occlusion notifications are deferred
+>    until sublevel ordering (including the two-step `next_widget`
+>    stacking workaround) and OnAnyWidgetShown() finish. On macOS (the
+>    only non-Aura Views platform), WindowOcclusionCheckerMac already
+>    schedules occlusion updates asynchronously (crbug.com/1300929).
+>
+> TAG=agy
+> CONV=d602f1cd-dde6-4e8f-a415-78d1d1376bf3
+>
+> Bug: 590077497
+> Test: views_unittests --gtest_filter=*SublevelManager*
+> Change-Id: If26e66eaf1a80a9f4df25f4d63ac6ce85c11b9c6
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896948
+> Reviewed-by: David Yeung <dayeung@chromium.org>
+> Commit-Queue: Fred Shih <ffred@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1762224}
+
+(cherry picked from commit f1c76613ec0ff70d22151d43e9381d5212ae27d4)
+
+Bug: 593676891,590077497
+Change-Id: If26e66eaf1a80a9f4df25f4d63ac6ce85c11b9c6
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8967226
+Reviewed-by: David Yeung <dayeung@chromium.org>
+Commit-Queue: Fred Shih <ffred@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2731}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8896948, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8967226, upstream commit 3141021fbab0ec2da65733d207bbf668a42d9b23). Test-only conflicts in ui/views/widget/sublevel_manager_unittest.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/ui/views/widget/sublevel_manager.cc b/ui/views/widget/sublevel_manager.cc
+index 99bc5f99ee08fd6193ac3a427c2b1dff93df79c9..2a4716c650eb6c33ee89444c2fe6c984674df2c4 100644
+--- a/ui/views/widget/sublevel_manager.cc
++++ b/ui/views/widget/sublevel_manager.cc
+@@ -5,11 +5,17 @@
+ #include "ui/views/widget/sublevel_manager.h"
+ 
+ #include <algorithm>
++#include <iterator>
+ 
++#include "base/check_op.h"
+ #include "build/build_config.h"
+ #include "ui/views/widget/native_widget_private.h"
+ #include "ui/views/widget/widget.h"
+ 
++#if defined(USE_AURA)
++#include "ui/aura/window_occlusion_tracker.h"
++#endif
++
+ namespace {
+ 
+ bool ShouldStackAboveParent(views::Widget* widget) {
+@@ -56,6 +62,11 @@ int SublevelManager::GetSublevel() const {
+ }
+ 
+ void SublevelManager::EnsureOwnerSublevel() {
++#if defined(USE_AURA)
++  // Defer occlusion notifications until sublevel ordering completes so
++  // synchronous occlusion observers cannot mutate or destroy widgets mid-walk.
++  aura::WindowOcclusionTracker::ScopedPause pause_occlusion;
++#endif
+   // Walk through the path to the root and ensure sublevel on every widget
+   // on the path. This is to work around the behavior on some platforms
+   // where showing an activatable widget brings its ancestors to the front.
+@@ -69,6 +80,11 @@ void SublevelManager::EnsureOwnerSublevel() {
+ }
+ 
+ void SublevelManager::EnsureOwnerTreeSublevel() {
++#if defined(USE_AURA)
++  // Defer occlusion notifications until the entire tree walk completes so
++  // synchronous occlusion observers cannot mutate or destroy widgets mid-walk.
++  aura::WindowOcclusionTracker::ScopedPause pause_occlusion;
++#endif
+   auto children_copy = children_;
+   for (Widget* child : children_copy) {
+     if (IsTrackingChildWidget(child)) {
+@@ -103,46 +119,60 @@ void SublevelManager::OnWidgetChildRemoved(Widget* owner, Widget* child) {
+ }
+ 
+ void SublevelManager::OrderChildWidget(Widget* child) {
+-  auto removed = std::ranges::remove(children_, child);
+-  DCHECK_EQ(1u, removed.size());
+-  children_.erase(removed.begin(), removed.end());
++  Widget* prev_widget = nullptr;
++  Widget* next_widget = nullptr;
++  {
++    auto removed = std::ranges::remove(children_, child);
++    DCHECK_EQ(1u, removed.size());
++    children_.erase(removed.begin(), removed.end());
++
++    ui::ZOrderLevel child_level = child->GetZOrderLevel();
++    auto insert_it = FindInsertPosition(child);
++
++    // Stacking above an invisible widget is a no-op on Mac. Therefore, find
++    // only visible ones.
++    auto find_visible_widget_of_same_level = [child_level](Widget* widget) {
++      return widget->IsVisible() && widget->GetZOrderLevel() == child_level;
++    };
++
++    auto prev_it = std::ranges::find_if(std::make_reverse_iterator(insert_it),
++                                        std::crend(children_),
++                                        find_visible_widget_of_same_level);
++    if (prev_it != std::crend(children_)) {
++      prev_widget = *prev_it;
++    } else {
++      // x11 bug: stacking above the base `owner_` will cause `child` to become
++      // unresponsive after the base widget is minimized. As a workaround, we
++      // position `child` relative to the next child widget.
++
++      // Find the closest next widget at the same level.
++      auto next_it = std::ranges::find_if(insert_it, std::cend(children_),
++                                          find_visible_widget_of_same_level);
++      if (next_it != std::cend(children_)) {
++        next_widget = *next_it;
++      }
++    }
++
++    // Update `children_` before calling `StackAboveWidget()`, which may
++    // synchronously notify window observers and mutate `children_`,
++    // invalidating iterators.
++    children_.insert(insert_it, child);
++  }
+ 
++  // macOS fullscreen workaround: stack `child` above its parent `owner_` first
++  // so subsequent sibling stacking positions `child` among its siblings rather
++  // than having `StackAboveWidget(owner_)` move `child` below them.
+   if (ShouldStackAboveParent(child)) {
+     child->StackAboveWidget(owner_);
+   }
+ 
+-  ui::ZOrderLevel child_level = child->GetZOrderLevel();
+-  auto insert_it = FindInsertPosition(child);
+-
+-  // Stacking above an invisible widget is a no-op on Mac. Therefore, find only
+-  // visible ones.
+-  auto find_visible_widget_of_same_level = [child_level](Widget* widget) {
+-    return widget->IsVisible() && widget->GetZOrderLevel() == child_level;
+-  };
+-
+-  auto prev_it = std::ranges::find_if(std::make_reverse_iterator(insert_it),
+-                                      std::crend(children_),
+-                                      find_visible_widget_of_same_level);
+-
+-  if (prev_it == children_.rend()) {
+-    // x11 bug: stacking above the base `owner_` will cause `child` to become
+-    // unresponsive after the base widget is minimized. As a workaround, we
+-    // position `child` relative to the next child widget.
+-
+-    // Find the closest next widget at the same level.
+-    auto next_it = std::ranges::find_if(insert_it, std::cend(children_),
+-                                        find_visible_widget_of_same_level);
+-
+-    // Put `child` below `next_it`.
+-    if (next_it != std::end(children_)) {
+-      child->StackAboveWidget(*next_it);
+-      (*next_it)->StackAboveWidget(child);
+-    }
+-  } else {
+-    child->StackAboveWidget(*prev_it);
++  if (prev_widget) {
++    child->StackAboveWidget(prev_widget);
++  } else if (next_widget) {
++    // Put `child` below `next_widget`.
++    child->StackAboveWidget(next_widget);
++    next_widget->StackAboveWidget(child);
+   }
+-
+-  children_.insert(insert_it, child);
+ }
+ 
+ bool SublevelManager::IsTrackingChildWidget(Widget* child) {
+diff --git a/ui/views/widget/widget.cc b/ui/views/widget/widget.cc
+index c233996f2995b95b8f40f3c844ff19c7ea5298c5..eb6593fe2198615935b1f22aabc2a6a0fa0f20d0 100644
+--- a/ui/views/widget/widget.cc
++++ b/ui/views/widget/widget.cc
+@@ -80,6 +80,10 @@
+ #include "ui/ozone/public/ozone_platform.h"
+ #endif
+ 
++#if defined(USE_AURA)
++#include "ui/aura/window_occlusion_tracker.h"
++#endif
++
+ namespace views {
+ 
+ namespace {
+@@ -2971,6 +2975,12 @@ void Widget::MaybeNotifyParentAboutWindowModalVisibilityChanged(bool visible) {
+ }
+ 
+ void Widget::HandleShowRequested() {
++#if defined(USE_AURA)
++  // Defer occlusion notifications until after sublevel ordering and
++  // `OnAnyWidgetShown()` complete so occlusion observers cannot destroy `this`
++  // before `OnAnyWidgetShown()` runs.
++  aura::WindowOcclusionTracker::ScopedPause pause_occlusion;
++#endif
+   sublevel_manager_->EnsureOwnerSublevel();
+   internal::AnyWidgetObserverSingleton::GetInstance()->OnAnyWidgetShown(this);
+ }

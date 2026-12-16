@@ -1,0 +1,409 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 11 Dec 2026 13:41:09 +0000
+Subject: [M150-LTS] Retarget TouchEventManager touch points removed from
+ shadow trees
+
+Removing a touched node (or ancestor) from a closed or UA shadow root
+re-scopes it to Document, causing EventPath::AdjustTouchList to leak it
+to light DOM via event.touches.
+
+Record each touch point's OwnerShadowHost() chain at pointerdown and
+fall back to the shadow host in CreateDomTouch() and
+CurrentTouchDownElement() if a node leaves its recorded host.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+Bug: 591913137
+Change-Id: I869705f80bf1da5d1e77e2f0b9109ad82cb80352
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8902108
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Commit-Queue: Mustaq Ahmed <mustaq@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1764471}
+(cherry picked from commit 8dba77baa623976263a77f7f439369aba4957a19)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8902108, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8960470, upstream commit a8083ab009d3e049a454d9b904c0cd899883ee8b). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/input/touch_event_manager.cc b/third_party/blink/renderer/core/input/touch_event_manager.cc
+index 9b52f901a7915d2d05e286edc73ffd7f7881f0b5..655cd7f378db6ce927dc928e4577bced351eb1ad 100644
+--- a/third_party/blink/renderer/core/input/touch_event_manager.cc
++++ b/third_party/blink/renderer/core/input/touch_event_manager.cc
+@@ -10,6 +10,7 @@
+ #include "third_party/blink/public/common/input/web_coalesced_input_event.h"
+ #include "third_party/blink/public/common/input/web_touch_event.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/core/dom/element.h"
+ #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
+ #include "third_party/blink/renderer/core/dom/pseudo_element.h"
+ #include "third_party/blink/renderer/core/events/touch_event.h"
+@@ -24,6 +25,7 @@
+ #include "third_party/blink/renderer/core/page/chrome_client.h"
+ #include "third_party/blink/renderer/core/page/page.h"
+ #include "third_party/blink/renderer/platform/instrumentation/histogram.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/wtf/hash_map.h"
+ 
+ namespace blink {
+@@ -166,10 +168,45 @@ void TouchEventManager::Trace(Visitor* visitor) const {
+   visitor->Trace(touch_attribute_map_);
+ }
+ 
++// static
++void TouchEventManager::RecordShadowHosts(TouchPointAttributes* attributes) {
++  attributes->shadow_hosts_.clear();
++  if (!attributes->target_) {
++    return;
++  }
++  for (Element* host = attributes->target_->OwnerShadowHost(); host;
++       host = host->OwnerShadowHost()) {
++    attributes->shadow_hosts_.push_back(host);
++  }
++}
++
++// static
++Node* TouchEventManager::ResolveValidTarget(
++    const TouchPointAttributes* point_attr) {
++  Node* target = point_attr->target_;
++  if (!target || !RuntimeEnabledFeatures::RetargetTouchEventListsEnabled() ||
++      point_attr->shadow_hosts_.empty()) {
++    return target;
++  }
++
++  // Walk from outermost recorded shadow host inward. If any node left its
++  // recorded shadow host (e.g. removed from a closed or UA shadow root and
++  // adopted into Document), fall back to that host so inner shadow nodes are
++  // never leaked to outer scopes.
++  for (wtf_size_t i = point_attr->shadow_hosts_.size(); i > 0; --i) {
++    Element* host = point_attr->shadow_hosts_[i - 1];
++    Node* inner = (i == 1) ? target : point_attr->shadow_hosts_[i - 2].Get();
++    if (inner->OwnerShadowHost() != host) {
++      return host;
++    }
++  }
++  return target;
++}
++
+ Touch* TouchEventManager::CreateDomTouch(
+     const TouchEventManager::TouchPointAttributes* point_attr,
+     bool* known_target) {
+-  Node* touch_node = point_attr->target_;
++  Node* touch_node = ResolveValidTarget(point_attr);
+   *known_target = false;
+ 
+   LocalFrame* target_frame = nullptr;
+@@ -558,6 +595,9 @@ void TouchEventManager::UpdateTouchAttributeMapsForPointerDown(
+ 
+   TouchPointAttributes* attributes = touch_attribute_map_.at(event.id);
+   attributes->target_ = touch_node;
++  if (RuntimeEnabledFeatures::RetargetTouchEventListsEnabled()) {
++    RecordShadowHosts(attributes);
++  }
+ 
+   should_enforce_vertical_scroll_ =
+       touch_sequence_document_->IsVerticalScrollEnforced();
+@@ -681,6 +721,9 @@ void TouchEventManager::HandlePseudoElementRemoval(PseudoElement& pseudo) {
+     if (entry.value->target_ && entry.value->target_->IsPseudoElement() &&
+         pseudo.IsShadowIncludingInclusiveAncestorOf(*entry.value->target_)) {
+       entry.value->target_ = parent;
++      if (RuntimeEnabledFeatures::RetargetTouchEventListsEnabled()) {
++        RecordShadowHosts(entry.value);
++      }
+     }
+   }
+ }
+@@ -692,7 +735,7 @@ bool TouchEventManager::IsAnyTouchActive() const {
+ Element* TouchEventManager::CurrentTouchDownElement() {
+   if (touch_attribute_map_.empty() || touch_attribute_map_.size() > 1)
+     return nullptr;
+-  Node* touch_node = touch_attribute_map_.begin()->value->target_;
++  Node* touch_node = ResolveValidTarget(touch_attribute_map_.begin()->value);
+   return touch_node ? DynamicTo<Element>(*touch_node) : nullptr;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/input/touch_event_manager.h b/third_party/blink/renderer/core/input/touch_event_manager.h
+index 6df7ccf82ddec49ac6757f31e635bbb22e0ca9cc..aaaaa5b0f0c73bddda7dd43ea3932fbb6ed2e918 100644
+--- a/third_party/blink/renderer/core/input/touch_event_manager.h
++++ b/third_party/blink/renderer/core/input/touch_event_manager.h
+@@ -16,13 +16,15 @@
+ #include "third_party/blink/renderer/core/input/event_handling_util.h"
+ #include "third_party/blink/renderer/platform/graphics/touch_action.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ 
+ namespace blink {
+ 
+-class LocalFrame;
+ class Document;
++class Element;
++class LocalFrame;
+ class Touch;
+ 
+ // This class takes care of dispatching all touch events and
+@@ -77,7 +79,10 @@ class CORE_EXPORT TouchEventManager final
+   class TouchPointAttributes final
+       : public GarbageCollected<TouchPointAttributes> {
+    public:
+-    void Trace(Visitor* visitor) const { visitor->Trace(target_); }
++    void Trace(Visitor* visitor) const {
++      visitor->Trace(target_);
++      visitor->Trace(shadow_hosts_);
++    }
+ 
+     TouchPointAttributes() = default;
+     explicit TouchPointAttributes(WebPointerEvent event)
+@@ -91,9 +96,17 @@ class CORE_EXPORT TouchEventManager final
+     // unless more new events arrives for this touch point.
+     Vector<WebPointerEvent> coalesced_events_;
+     Member<Node> target_;  // The target of each active touch point.
++    // Ancestor shadow hosts of |target_| at pointerdown time, ordered from
++    // innermost to outermost. Empty if |target_| did not start in a shadow
++    // tree. Used to ensure nodes removed from a shadow tree (and re-scoped to
++    // Document) are never exposed to outer tree scopes.
++    HeapVector<Member<Element>> shadow_hosts_;
+     bool stale_;
+   };
+ 
++  static void RecordShadowHosts(TouchPointAttributes*);
++  static Node* ResolveValidTarget(const TouchPointAttributes*);
++
+   WebCoalescedInputEvent GenerateWebCoalescedInputEvent();
+   Touch* CreateDomTouch(const TouchPointAttributes*, bool* known_target);
+   void AllTouchesReleasedCleanup();
+diff --git a/third_party/blink/web_tests/external/wpt/touch-events/touch-retargeting-dom-mutation.html b/third_party/blink/web_tests/external/wpt/touch-events/touch-retargeting-dom-mutation.html
+index 5df09270ee84a6eb8c514fc24c7335aac714dcc3..a7f16227ef07747278f845a46ef8a4b858c286a7 100644
+--- a/third_party/blink/web_tests/external/wpt/touch-events/touch-retargeting-dom-mutation.html
++++ b/third_party/blink/web_tests/external/wpt/touch-events/touch-retargeting-dom-mutation.html
+@@ -58,4 +58,231 @@ promise_test(async t => {
+   assert_equals(savedEvent.targetTouches[0].target, host, "savedEvent.targetTouches[0].target should be retargeted to host");
+   assert_equals(savedEvent.changedTouches[0].target, host, "savedEvent.changedTouches[0].target should be retargeted to host");
+ }, "Saved TouchEvent touch lists do not retain shadow DOM node after stopPropagation");
++
++promise_test(async t => {
++  setupContainer(t);
++  const host = document.createElement("div");
++  host.className = "box";
++  const light = document.createElement("div");
++  light.className = "box";
++  container.append(host, light);
++
++  const shadow = host.attachShadow({ mode: "closed" });
++  const inner = document.createElement("div");
++  inner.id = "closed-shadow-inner";
++  inner.style.cssText = "width: 100%; height: 100%;";
++  shadow.appendChild(inner);
++
++  const seenTargets = [];
++  host.addEventListener("touchstart", () => {
++    // Detach the touched node from the closed shadow root while finger 1 is down.
++    inner.remove();
++  });
++  light.addEventListener("touchstart", e => {
++    for (const touch of e.touches) {
++      seenTargets.push(touch.target);
++    }
++  });
++
++  await new test_driver.Actions()
++    .addPointer("f1", "touch")
++    .addPointer("f2", "touch")
++    .pointerMove(0, 0, { origin: host, sourceName: "f1" })
++    .pointerDown({ sourceName: "f1" })
++    .addTick()
++    .pointerMove(0, 0, { origin: light, sourceName: "f2" })
++    .pointerDown({ sourceName: "f2" })
++    .addTick()
++    .pointerUp({ sourceName: "f2" })
++    .pointerUp({ sourceName: "f1" })
++    .send();
++
++  assert_equals(seenTargets.length, 2, "Expected both active touches on light touchstart");
++  assert_in_array(host, seenTargets, "Finger 1 should remain retargeted to host");
++  assert_in_array(light, seenTargets, "Finger 2 should target light");
++  for (const target of seenTargets) {
++    assert_not_equals(target, inner, "Closed shadow DOM node leaked via event.touches");
++  }
++}, "Removing touched node from closed Shadow DOM during multi-touch does not leak it");
++
++promise_test(async t => {
++  setupContainer(t);
++  const inp = document.createElement("input");
++  inp.className = "box";
++  inp.type = "text";
++  inp.value = "hello";
++  const light = document.createElement("div");
++  light.className = "box";
++  container.append(inp, light);
++
++  const seenTargets = [];
++  inp.addEventListener("touchstart", () => {
++    // Rebuilding/destroying the UA shadow subtree detaches the touched UA shadow node.
++    inp.type = "checkbox";
++  });
++  light.addEventListener("touchstart", e => {
++    for (const touch of e.touches) {
++      seenTargets.push(touch.target);
++    }
++  });
++
++  await new test_driver.Actions()
++    .addPointer("f1", "touch")
++    .addPointer("f2", "touch")
++    .pointerMove(0, 0, { origin: inp, sourceName: "f1" })
++    .pointerDown({ sourceName: "f1" })
++    .addTick()
++    .pointerMove(0, 0, { origin: light, sourceName: "f2" })
++    .pointerDown({ sourceName: "f2" })
++    .addTick()
++    .pointerUp({ sourceName: "f2" })
++    .pointerUp({ sourceName: "f1" })
++    .send();
++
++  assert_equals(seenTargets.length, 2, "Expected both active touches on light touchstart");
++  assert_in_array(inp, seenTargets, "Finger 1 should remain retargeted to input");
++  assert_in_array(light, seenTargets, "Finger 2 should target light");
++  for (const target of seenTargets) {
++    assert_true(
++      target === inp || target === light || target === document,
++      `Unexpected target leaked via event.touches: ${target && target.outerHTML}`
++    );
++  }
++}, "Changing <input>.type during multi-touch does not leak UA shadow DOM nodes");
++
++promise_test(async t => {
++  setupContainer(t);
++  const inp = document.createElement("input");
++  inp.className = "box";
++  inp.type = "text";
++  inp.value = "hello";
++  const light = document.createElement("div");
++  light.className = "box";
++  container.append(inp, light);
++
++  const seenTargets = [];
++  inp.addEventListener("touchstart", () => {
++    // Disconnecting the host before rebuilding the UA shadow subtree bypasses
++    // connected-only NodeWillBeRemoved hooks.
++    inp.remove();
++    inp.type = "checkbox";
++  });
++  light.addEventListener("touchstart", e => {
++    for (const touch of e.touches) {
++      seenTargets.push(touch.target);
++    }
++  });
++
++  await new test_driver.Actions()
++    .addPointer("f1", "touch")
++    .addPointer("f2", "touch")
++    .pointerMove(0, 0, { origin: inp, sourceName: "f1" })
++    .pointerDown({ sourceName: "f1" })
++    .addTick()
++    .pointerMove(0, 0, { origin: light, sourceName: "f2" })
++    .pointerDown({ sourceName: "f2" })
++    .addTick()
++    .pointerUp({ sourceName: "f2" })
++    .pointerUp({ sourceName: "f1" })
++    .send();
++
++  assert_equals(seenTargets.length, 2, "Expected both active touches on light touchstart");
++  assert_in_array(inp, seenTargets, "Finger 1 should remain retargeted to disconnected input");
++  assert_in_array(light, seenTargets, "Finger 2 should target light");
++  for (const target of seenTargets) {
++    assert_true(
++      target === inp || target === light || target === document,
++      `Unexpected target leaked via event.touches: ${target && target.outerHTML}`
++    );
++  }
++}, "Disconnecting <input> then changing .type during multi-touch does not leak UA shadow DOM nodes");
++
++promise_test(async t => {
++  setupContainer(t);
++  const outerHost = document.createElement("div");
++  outerHost.className = "box";
++  const light = document.createElement("div");
++  light.className = "box";
++  container.append(outerHost, light);
++
++  const outerShadow = outerHost.attachShadow({ mode: "closed" });
++  const innerHost = document.createElement("div");
++  innerHost.id = "inner-host-in-outer-shadow";
++  innerHost.style.cssText = "width: 100%; height: 100%;";
++  outerShadow.appendChild(innerHost);
++
++  const innerShadow = innerHost.attachShadow({ mode: "closed" });
++  const leaf = document.createElement("div");
++  leaf.id = "nested-shadow-leaf";
++  leaf.style.cssText = "width: 100%; height: 100%;";
++  innerShadow.appendChild(leaf);
++
++  const seenTargets = [];
++  outerHost.addEventListener("touchstart", () => {
++    // Detach innerHost from outerShadow while leaf stays inside innerShadow.
++    innerHost.remove();
++  });
++  light.addEventListener("touchstart", e => {
++    for (const touch of e.touches) {
++      seenTargets.push(touch.target);
++    }
++  });
++
++  await new test_driver.Actions()
++    .addPointer("f1", "touch")
++    .addPointer("f2", "touch")
++    .pointerMove(0, 0, { origin: outerHost, sourceName: "f1" })
++    .pointerDown({ sourceName: "f1" })
++    .addTick()
++    .pointerMove(0, 0, { origin: light, sourceName: "f2" })
++    .pointerDown({ sourceName: "f2" })
++    .addTick()
++    .pointerUp({ sourceName: "f2" })
++    .pointerUp({ sourceName: "f1" })
++    .send();
++
++  assert_equals(seenTargets.length, 2, "Expected both active touches on light touchstart");
++  assert_in_array(outerHost, seenTargets, "Finger 1 should fall back to outerHost");
++  assert_in_array(light, seenTargets, "Finger 2 should target light");
++  for (const target of seenTargets) {
++    assert_not_equals(target, leaf, "Inner shadow leaf leaked via event.touches");
++    assert_not_equals(target, innerHost, "Outer shadow child innerHost leaked via event.touches");
++  }
++}, "Removing inner shadow host from outer closed Shadow DOM does not leak it");
++
++promise_test(async t => {
++  setupContainer(t);
++  const detachedLight = document.createElement("div");
++  detachedLight.className = "box";
++  const light = document.createElement("div");
++  light.className = "box";
++  container.append(detachedLight, light);
++
++  const seenTargets = [];
++  detachedLight.addEventListener("touchstart", () => {
++    detachedLight.remove();
++  });
++  light.addEventListener("touchstart", e => {
++    for (const touch of e.touches) {
++      seenTargets.push(touch.target);
++    }
++  });
++
++  await new test_driver.Actions()
++    .addPointer("f1", "touch")
++    .addPointer("f2", "touch")
++    .pointerMove(0, 0, { origin: detachedLight, sourceName: "f1" })
++    .pointerDown({ sourceName: "f1" })
++    .addTick()
++    .pointerMove(0, 0, { origin: light, sourceName: "f2" })
++    .pointerDown({ sourceName: "f2" })
++    .addTick()
++    .pointerUp({ sourceName: "f2" })
++    .pointerUp({ sourceName: "f1" })
++    .send();
++
++  assert_equals(seenTargets.length, 2, "Expected both active touches on light touchstart");
++  assert_in_array(detachedLight, seenTargets, "Removed light DOM node should remain touch target");
++  assert_in_array(light, seenTargets, "Finger 2 should target light");
++}, "Removing a light DOM touch target preserves it in event.touches");
+ </script>

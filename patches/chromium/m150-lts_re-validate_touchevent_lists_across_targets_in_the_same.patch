@@ -1,0 +1,377 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 11 Dec 2026 13:44:08 +0000
+Subject: [M150-LTS] Re-validate TouchEvent lists across targets in the same
+ flush
+
+DispatchTouchEventFromAccumulatdTouchPoints builds TouchLists once
+before dispatching to all changed targets, so DOM mutations by an
+earlier listener in the same flush can leave detached shadow or
+cross-document nodes in lists passed to later targets.
+
+Re-validate the dispatch target and sanitize TouchLists on 2nd+
+dispatches within a flush.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+Fixed: 591913137
+Bug: 594227047
+Change-Id: I4640d20d8528355be33aeb3f3de97c5ee71c16fa
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8902109
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Commit-Queue: Mustaq Ahmed <mustaq@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1764861}
+(cherry picked from commit e3366659d530c0e1de3755487e7d8e925837cac7)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8902109, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8965127, upstream commit 8a1be7676ae1d2976d26c4cf58025726c4a5e3ad). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/input/touch_event_manager.cc b/third_party/blink/renderer/core/input/touch_event_manager.cc
+index 655cd7f378db6ce927dc928e4577bced351eb1ad..8f8a1181d53ab2dd15455772f5a92100845f320c 100644
+--- a/third_party/blink/renderer/core/input/touch_event_manager.cc
++++ b/third_party/blink/renderer/core/input/touch_event_manager.cc
+@@ -203,6 +203,33 @@ Node* TouchEventManager::ResolveValidTarget(
+   return target;
+ }
+ 
++TouchList* TouchEventManager::SanitizeTouchListForDispatch(
++    TouchList* touch_list) const {
++  TouchList* sanitized = TouchList::Create();
++  if (!touch_list || !touch_sequence_document_) {
++    return sanitized;
++  }
++  for (wtf_size_t i = 0; i < touch_list->length(); ++i) {
++    Touch* touch = touch_list->item(i);
++    Node* target_node = touch->target() ? touch->target()->ToNode() : nullptr;
++    if (TouchAttributeMap::IsValidKey(touch->identifier())) {
++      const auto it = touch_attribute_map_.find(touch->identifier());
++      if (it != touch_attribute_map_.end()) {
++        target_node = ResolveValidTarget(it->value);
++      }
++    }
++    if (!target_node ||
++        &target_node->GetDocument() != touch_sequence_document_.Get()) {
++      target_node = touch_sequence_document_.Get();
++    }
++    if (target_node != touch->target()) {
++      touch = touch->CloneWithNewTarget(target_node);
++    }
++    sanitized->Append(touch);
++  }
++  return sanitized;
++}
++
+ Touch* TouchEventManager::CreateDomTouch(
+     const TouchEventManager::TouchPointAttributes* point_attr,
+     bool* known_target) {
+@@ -493,6 +520,7 @@ TouchEventManager::DispatchTouchEventFromAccumulatdTouchPoints() {
+ 
+   // Now iterate through the |changedTouches| list and |m_targets| within it,
+   // sending TouchEvents to the targets as required.
++  bool dispatched_any = false;
+   for (unsigned action =
+            static_cast<int>(WebInputEvent::Type::kPointerTypeFirst);
+        action <= static_cast<int>(WebInputEvent::Type::kPointerTypeLast);
+@@ -506,11 +534,56 @@ TouchEventManager::DispatchTouchEventFromAccumulatdTouchPoints() {
+     const AtomicString& event_name(TouchEventNameForPointerEventType(
+         static_cast<WebInputEvent::Type>(action)));
+ 
++    HeapHashSet<Member<EventTarget>> dispatched_targets;
+     for (const auto& event_target : changed_touches[action_idx].targets_) {
+       EventTarget* touch_event_target = event_target;
++      TouchList* event_touches = touches;
++      TouchList* event_target_touches =
++          touches_by_target.at(touch_event_target);
++      TouchList* event_changed_touches = changed_touches[action_idx].touches_;
++
++      if (dispatched_any &&
++          RuntimeEnabledFeatures::RetargetTouchEventListsEnabled()) {
++        if (!touch_sequence_document_ ||
++            !touch_sequence_document_->GetFrame() ||
++            !touch_sequence_document_->GetFrame()->View()) {
++          break;
++        }
++        // Re-validate the dispatch target and touch lists in case a prior
++        // listener in this flush detached a shadow node or adopted a node into
++        // another document.
++        Node* target_node = touch_event_target->ToNode();
++        auto* target_element = DynamicTo<Element>(target_node);
++        // TODO(https://crbug.com/594227047): fix inward-retargeting
++        for (const auto& attr : touch_attribute_map_.Values()) {
++          if (attr->target_ == target_node ||
++              (target_element &&
++               attr->shadow_hosts_.Contains(target_element))) {
++            target_node = ResolveValidTarget(attr);
++            break;
++          }
++        }
++        if (!target_node ||
++            &target_node->GetDocument() != touch_sequence_document_.Get()) {
++          continue;
++        }
++        touch_event_target = target_node;
++        if (dispatched_targets.Contains(touch_event_target)) {
++          continue;
++        }
++        event_touches = SanitizeTouchListForDispatch(touches);
++        event_target_touches =
++            SanitizeTouchListForDispatch(event_target_touches);
++        event_changed_touches =
++            SanitizeTouchListForDispatch(event_changed_touches);
++      }
++
++      dispatched_targets.insert(touch_event_target);
++      dispatched_any = true;
++
+       TouchEvent* touch_event = TouchEvent::Create(
+-          coalesced_event, touches, touches_by_target.at(touch_event_target),
+-          changed_touches[action_idx].touches_, event_name,
++          coalesced_event, event_touches, event_target_touches,
++          event_changed_touches, event_name,
+           touch_event_target->ToNode()->GetDocument().domWindow(),
+           current_touch_action_);
+ 
+diff --git a/third_party/blink/renderer/core/input/touch_event_manager.h b/third_party/blink/renderer/core/input/touch_event_manager.h
+index aaaaa5b0f0c73bddda7dd43ea3932fbb6ed2e918..d0d5c15199d8d521662523db3b0497f7ed83a1a9 100644
+--- a/third_party/blink/renderer/core/input/touch_event_manager.h
++++ b/third_party/blink/renderer/core/input/touch_event_manager.h
+@@ -26,6 +26,7 @@ class Document;
+ class Element;
+ class LocalFrame;
+ class Touch;
++class TouchList;
+ 
+ // This class takes care of dispatching all touch events and
+ // maintaining related states.
+@@ -106,6 +107,7 @@ class CORE_EXPORT TouchEventManager final
+ 
+   static void RecordShadowHosts(TouchPointAttributes*);
+   static Node* ResolveValidTarget(const TouchPointAttributes*);
++  TouchList* SanitizeTouchListForDispatch(TouchList*) const;
+ 
+   WebCoalescedInputEvent GenerateWebCoalescedInputEvent();
+   Touch* CreateDomTouch(const TouchPointAttributes*, bool* known_target);
+diff --git a/third_party/blink/renderer/core/input/touch_event_manager_test.cc b/third_party/blink/renderer/core/input/touch_event_manager_test.cc
+index 5e9f5c384b8e15da8d6c94a1552e0ce3b0fd8051..102d0566862f87018b3acff289f43ab1716dad15 100644
+--- a/third_party/blink/renderer/core/input/touch_event_manager_test.cc
++++ b/third_party/blink/renderer/core/input/touch_event_manager_test.cc
+@@ -3,14 +3,18 @@
+ // found in the LICENSE file.
+ 
+ #include "third_party/blink/renderer/core/input/touch_event_manager.h"
++
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+ #include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
++#include "third_party/blink/renderer/core/events/touch_event.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/html/forms/html_input_element.h"
+ #include "third_party/blink/renderer/core/html/html_element.h"
+ #include "third_party/blink/renderer/core/html/parser/html_parser_idioms.h"
+ #include "third_party/blink/renderer/core/input/event_handler.h"
++#include "third_party/blink/renderer/core/input/touch.h"
++#include "third_party/blink/renderer/core/input/touch_list.h"
+ #include "third_party/blink/renderer/core/testing/sim/sim_compositor.h"
+ #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
+ #include "third_party/blink/renderer/core/testing/sim/sim_test.h"
+@@ -23,12 +27,15 @@ class TouchEventManagerTest : public SimTest {
+     return GetDocument().GetFrame()->GetEventHandler();
+   }
+ 
+-  WebPointerEvent CreateTouchPointerEvent(WebInputEvent::Type type) {
++  WebPointerEvent CreateTouchPointerEvent(WebInputEvent::Type type,
++                                          int id = 1,
++                                          float x = 100,
++                                          float y = 100) {
+     WebPointerEvent event(
+         type,
+-        WebPointerProperties(1, WebPointerProperties::PointerType::kTouch,
++        WebPointerProperties(id, WebPointerProperties::PointerType::kTouch,
+                              WebPointerProperties::Button::kLeft,
+-                             gfx::PointF(100, 100), gfx::PointF(100, 100)),
++                             gfx::PointF(x, y), gfx::PointF(x, y)),
+         1, 1);
+     event.SetFrameScale(1);
+     return event;
+@@ -105,4 +112,113 @@ TEST_F(TouchEventManagerTest, AbosolutePosWithScrollAndZoom) {
+   EXPECT_NEAR(23, ParseToDoubleForNumberType(input->Value()), 1);
+ }
+ 
++namespace {
++
++class IntraFlushMutatingListener final : public NativeEventListener {
++ public:
++  explicit IntraFlushMutatingListener(HTMLInputElement* input)
++      : input_(input) {}
++
++  void Invoke(ExecutionContext*, Event* event) override {
++    if (!mutated_) {
++      mutated_ = true;
++      input_->setType(AtomicString("checkbox"));
++    }
++    auto* touch_event = To<TouchEvent>(event);
++    max_changed_touches_ =
++        std::max(max_changed_touches_, touch_event->changedTouches()->length());
++    RecordTargets(touch_event->touches());
++    RecordTargets(touch_event->changedTouches());
++  }
++
++  unsigned MaxChangedTouches() const { return max_changed_touches_; }
++  const HeapVector<Member<EventTarget>>& SeenTargets() const {
++    return seen_targets_;
++  }
++
++  void Trace(Visitor* visitor) const override {
++    visitor->Trace(input_);
++    visitor->Trace(seen_targets_);
++    NativeEventListener::Trace(visitor);
++  }
++
++ private:
++  void RecordTargets(TouchList* list) {
++    for (unsigned i = 0; i < list->length(); ++i) {
++      seen_targets_.push_back(list->item(i)->target());
++    }
++  }
++
++  Member<HTMLInputElement> input_;
++  bool mutated_ = false;
++  unsigned max_changed_touches_ = 0;
++  HeapVector<Member<EventTarget>> seen_targets_;
++};
++
++}  // namespace
++
++TEST_F(TouchEventManagerTest, IntraFlushShadowRemovalDoesNotLeak) {
++  WebView().MainFrameViewWidget()->Resize(gfx::Size(400, 400));
++  SimRequest request("https://example.com/test.html", "text/html");
++  LoadURL("https://example.com/test.html");
++  request.Complete(R"HTML(
++    <body style='margin: 0; width: 400px; height: 400px;'>
++      <input id='inp' type='text' value='hello'
++             style='position: absolute; left: 0; top: 0; width: 100px; height: 50px;'>
++      <div id='light1'
++           style='position: absolute; left: 0; top: 100px; width: 100px; height: 50px;'></div>
++      <div id='light2'
++           style='position: absolute; left: 0; top: 200px; width: 100px; height: 50px;'></div>
++    </body>
++  )HTML");
++  Compositor().BeginFrame();
++
++  auto* input =
++      To<HTMLInputElement>(GetDocument().getElementById(AtomicString("inp")));
++  Element* light1 = GetDocument().getElementById(AtomicString("light1"));
++  Element* light2 = GetDocument().getElementById(AtomicString("light2"));
++
++  auto* listener = MakeGarbageCollected<IntraFlushMutatingListener>(input);
++  input->addEventListener(event_type_names::kTouchmove, listener);
++  light1->addEventListener(event_type_names::kTouchmove, listener);
++  light2->addEventListener(event_type_names::kTouchmove, listener);
++
++  // Start three touches: one on <input> (hits UA shadow DOM) and two on
++  // light-DOM elements.
++  GetEventHandler().HandlePointerEvent(
++      CreateTouchPointerEvent(WebInputEvent::Type::kPointerDown, 1, 50, 25), {},
++      {});
++  GetEventHandler().HandlePointerEvent(
++      CreateTouchPointerEvent(WebInputEvent::Type::kPointerDown, 2, 50, 125),
++      {}, {});
++  GetEventHandler().HandlePointerEvent(
++      CreateTouchPointerEvent(WebInputEvent::Type::kPointerDown, 3, 50, 225),
++      {}, {});
++  GetEventHandler().DispatchBufferedTouchEvents();
++
++  // Move all three touches in a single flush. The first listener mutates
++  // inp.type, detaching the UA shadow node before the remaining light-DOM
++  // target(s) are dispatched in the same flush.
++  GetEventHandler().HandlePointerEvent(
++      CreateTouchPointerEvent(WebInputEvent::Type::kPointerMove, 1, 60, 35), {},
++      {});
++  GetEventHandler().HandlePointerEvent(
++      CreateTouchPointerEvent(WebInputEvent::Type::kPointerMove, 2, 60, 135),
++      {}, {});
++  GetEventHandler().HandlePointerEvent(
++      CreateTouchPointerEvent(WebInputEvent::Type::kPointerMove, 3, 60, 235),
++      {}, {});
++  GetEventHandler().DispatchBufferedTouchEvents();
++
++  EXPECT_EQ(3u, listener->MaxChangedTouches());
++  ASSERT_FALSE(listener->SeenTargets().empty());
++  for (EventTarget* target : listener->SeenTargets()) {
++    EXPECT_TRUE(target == input || target == light1 || target == light2 ||
++                target == &GetDocument())
++        << "Leaked unexpected target: "
++        << (target && target->ToNode() ? target->ToNode()->DebugName()
++                                       : String("null"));
++  }
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/web_tests/external/wpt/touch-events/touch-retargeting-dom-mutation.html b/third_party/blink/web_tests/external/wpt/touch-events/touch-retargeting-dom-mutation.html
+index a7f16227ef07747278f845a46ef8a4b858c286a7..415a2fafc7b022ad7001beb37b095c2c7cd14795 100644
+--- a/third_party/blink/web_tests/external/wpt/touch-events/touch-retargeting-dom-mutation.html
++++ b/third_party/blink/web_tests/external/wpt/touch-events/touch-retargeting-dom-mutation.html
+@@ -285,4 +285,64 @@ promise_test(async t => {
+   assert_in_array(detachedLight, seenTargets, "Removed light DOM node should remain touch target");
+   assert_in_array(light, seenTargets, "Finger 2 should target light");
+ }, "Removing a light DOM touch target preserves it in event.touches");
++
++promise_test(async t => {
++  setupContainer(t);
++  const inp = document.createElement("input");
++  inp.className = "box";
++  inp.type = "text";
++  inp.value = "hello";
++  const light1 = document.createElement("div");
++  light1.className = "box";
++  const light2 = document.createElement("div");
++  light2.className = "box";
++  container.append(inp, light1, light2);
++
++  // Use two light-DOM targets plus <input> so whichever target dispatches first
++  // in the simultaneous touchmove flush mutates inp.type, guaranteeing at least
++  // one subsequent light-DOM dispatch in the same flush.
++  const seenTargets = [];
++  let mutated = false;
++  const onTouchMove = e => {
++    if (!mutated) {
++      mutated = true;
++      inp.type = "checkbox";
++    }
++    for (const touch of e.touches) {
++      seenTargets.push(touch.target);
++    }
++    for (const touch of e.changedTouches) {
++      seenTargets.push(touch.target);
++    }
++  };
++  inp.addEventListener("touchmove", onTouchMove);
++  light1.addEventListener("touchmove", onTouchMove);
++  light2.addEventListener("touchmove", onTouchMove);
++
++  await new test_driver.Actions()
++    .addPointer("f1", "touch")
++    .addPointer("f2", "touch")
++    .addPointer("f3", "touch")
++    .pointerMove(0, 0, { origin: inp, sourceName: "f1" })
++    .pointerMove(0, 0, { origin: light1, sourceName: "f2" })
++    .pointerMove(0, 0, { origin: light2, sourceName: "f3" })
++    .pointerDown({ sourceName: "f1" })
++    .pointerDown({ sourceName: "f2" })
++    .pointerDown({ sourceName: "f3" })
++    .pointerMove(10, 10, { origin: inp, duration: 0, sourceName: "f1" })
++    .pointerMove(10, 10, { origin: light1, duration: 0, sourceName: "f2" })
++    .pointerMove(10, 10, { origin: light2, duration: 0, sourceName: "f3" })
++    .pointerUp({ sourceName: "f1" })
++    .pointerUp({ sourceName: "f2" })
++    .pointerUp({ sourceName: "f3" })
++    .send();
++
++  assert_greater_than(seenTargets.length, 0, "Expected touchmove events to fire");
++  for (const target of seenTargets) {
++    assert_true(
++      target === inp || target === light1 || target === light2 || target === document,
++      `Unexpected target leaked intra-flush: ${target && target.outerHTML}`
++    );
++  }
++}, "Mutating <input>.type during simultaneous multi-touch touchmove flush does not leak UA shadow nodes");
+ </script>

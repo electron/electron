@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Etienne Pierre-doray <etiennep@chromium.org>
+Date: Thu, 10 Dec 2026 14:36:00 -0800
+Subject: [M159] [base] Start POSIX threads with the default floating-point
+ environment
+
+Original change's description:
+> [base] Start POSIX threads with the default floating-point environment
+>
+> On POSIX, a thread created with pthread_create() inherits the
+> floating-point environment (MXCSR on x86, FPCR/FPSCR on ARM) of the
+> thread that created it. A thread that is created while its creator has
+> temporarily changed that state (e.g. enabled flush-to-zero /
+> denormals-are-zero inside an audio rendering DenormalDisabler scope,
+> when posting a task makes ThreadGroup start a new worker
+> synchronously) keeps the non-default state for its whole lifetime.
+> Code running on such a thread, including V8 compile jobs on thread
+> pool workers, then silently runs with non-IEEE-754 semantics.
+>
+> Reset the floating-point environment to the platform default with
+> fesetenv(FE_DFL_ENV) in ThreadFunc(), before the delegate runs. This
+> clears the flush-to-zero/denormals-are-zero bits as well as any
+> inherited rounding mode or exception masks.
+>
+> Bug: 578297817
+> Change-Id: I1f17f55eefbee7445a03735d974be107ab08f251
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8901364
+> Reviewed-by: Francois Pierre Doray <fdoray@chromium.org>
+> Commit-Queue: Etienne Pierre-Doray <etiennep@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1764802}
+
+(cherry picked from commit 177d52a31fac1a449dc9a133243f2bc526dea659)
+
+Bug: 595017002,578297817
+Change-Id: I1f17f55eefbee7445a03735d974be107ab08f251
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8952398
+Commit-Queue: Etienne Pierre-Doray <etiennep@chromium.org>
+Reviewed-by: Etienne Pierre-Doray <etiennep@chromium.org>
+Reviewed-by: Francois Pierre Doray <fdoray@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8154@{#2964}
+Cr-Branched-From: 5abc82b75a12aba2070f008c93349d463e81dc10-refs/heads/main@{#1739869}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8901364, cherry-picked from its M159 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8952398, upstream commit ee536829b122d6f71317360ae4cf5267705b01c6). Applied without changes.
+
+diff --git a/base/threading/platform_thread_posix.cc b/base/threading/platform_thread_posix.cc
+index 2c34251a848d3b1c84eb6f9b03027effad92e1e2..fabf6cfbc9cba7d708bb62933a8be21b739ebc7c 100644
+--- a/base/threading/platform_thread_posix.cc
++++ b/base/threading/platform_thread_posix.cc
+@@ -13,9 +13,11 @@
+ #include <sys/types.h>
+ #include <unistd.h>
+ 
++#include <cfenv>
+ #include <memory>
+ #include <tuple>
+ 
++#include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/lazy_instance.h"
+ #include "base/logging.h"
+@@ -93,6 +95,17 @@ void* ThreadFunc(void* params) {
+     // where they were created. This explicitly sets the priority of all new
+     // threads.
+     PlatformThread::SetDefaultThreadType(thread_params->thread_type);
++
++    // Threads also inherit the floating-point environment (e.g. MXCSR on x86,
++    // FPCR on ARM) of the thread that created them. If that thread temporarily
++    // changed it, e.g. enabled flush-to-zero inside an audio rendering
++    // DenormalDisabler scope, the new thread would keep the non-default state
++    // for its whole lifetime. That breaks code that runs on it and relies on
++    // IEEE-754 semantics, such as V8 compile jobs on thread pool workers
++    // (https://crbug.com/578297817). Start all threads with the default
++    // floating-point environment.
++    const int fesetenv_result = std::fesetenv(FE_DFL_ENV);
++    DCHECK_EQ(fesetenv_result, 0);
+   }
+ 
+   ThreadIdNameManager::GetInstance()->RegisterThread(
+diff --git a/base/threading/platform_thread_unittest.cc b/base/threading/platform_thread_unittest.cc
+index e33f04ab91ef06be72dd56b2de57d1acb457f7c7..bab463c52927b0beda2d4bb900da88ff0d3fce04 100644
+--- a/base/threading/platform_thread_unittest.cc
++++ b/base/threading/platform_thread_unittest.cc
+@@ -5,8 +5,11 @@
+ #include "base/threading/platform_thread.h"
+ 
+ #include <stddef.h>
++#include <stdint.h>
+ 
+ #include <array>
++#include <cfenv>
++#include <limits>
+ 
+ #include "base/compiler_specific.h"
+ #include "base/message_loop/message_pump_type.h"
+@@ -49,6 +52,10 @@ std::ostream& operator<<(std::ostream& os, MessagePumpType type) {
+ }
+ }  // namespace base
+ 
++#if defined(ARCH_CPU_X86_FAMILY)
++#include <pmmintrin.h>
++#endif
++
+ #if BUILDFLAG(IS_POSIX)
+ #include "base/threading/platform_thread_internal_posix.h"
+ #elif BUILDFLAG(IS_WIN)
+@@ -294,6 +301,71 @@ TEST(PlatformThreadTest, FunctionTimesTen) {
+   EXPECT_EQ(main_thread_id, PlatformThread::CurrentId());
+ }
+ 
++#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
++namespace {
++
++bool ProducesSubnormals() {
++  // `volatile` prevents compile-time evaluation.
++  volatile double min_normal = std::numeric_limits<double>::min();
++  return min_normal / 3.0 > 0.0;
++}
++
++class FloatingPointEnvThread : public PlatformThread::Delegate {
++ public:
++  void ThreadMain() override {
++    rounding_mode_ = std::fegetround();
++    produces_subnormals_ = ProducesSubnormals();
++  }
++
++  int rounding_mode() const { return rounding_mode_; }
++  bool produces_subnormals() const { return produces_subnormals_; }
++
++ private:
++  int rounding_mode_ = -1;
++  bool produces_subnormals_ = false;
++};
++
++}  // namespace
++
++// Threads must not inherit the creator's floating-point environment, e.g.
++// flush-to-zero enabled by an audio DenormalDisabler (crbug.com/578297817).
++TEST(PlatformThreadTest, NewThreadHasDefaultFloatingPointEnvironment) {
++  std::fenv_t saved_env;
++  ASSERT_EQ(std::fegetenv(&saved_env), 0);
++  std::fesetround(FE_UPWARD);
++#if defined(ARCH_CPU_X86_FAMILY)
++  _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
++  _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
++#elif defined(ARCH_CPU_ARM64)
++  // Bit 24 of FPCR is flush-to-zero.
++  uint64_t fpcr;
++  asm volatile("mrs %0, fpcr" : "=r"(fpcr));
++  asm volatile("msr fpcr, %0" : : "r"(fpcr | (uint64_t{1} << 24)));
++#elif defined(ARCH_CPU_ARMEL)
++  // Bit 24 of FPSCR is flush-to-zero.
++  uint32_t fpscr;
++  asm volatile("vmrs %0, fpscr" : "=r"(fpscr));
++  asm volatile("vmsr fpscr, %0" : : "r"(fpscr | (uint32_t{1} << 24)));
++#endif
++#if defined(ARCH_CPU_X86_FAMILY) || defined(ARCH_CPU_ARM_FAMILY)
++  EXPECT_FALSE(ProducesSubnormals());
++#endif
++
++  FloatingPointEnvThread thread;
++  PlatformThreadHandle handle;
++  const bool created = PlatformThread::Create(0, &thread, &handle);
++  if (created) {
++    PlatformThread::Join(handle);
++  }
++  std::fesetenv(&saved_env);
++  EXPECT_TRUE(ProducesSubnormals());
++
++  ASSERT_TRUE(created);
++  EXPECT_EQ(thread.rounding_mode(), FE_TONEAREST);
++  EXPECT_TRUE(thread.produces_subnormals());
++}
++#endif  // BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
++
+ namespace {
+ 
+ constexpr ThreadType kAllThreadTypes[] = {

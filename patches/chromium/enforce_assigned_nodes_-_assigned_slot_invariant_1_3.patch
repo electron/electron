@@ -1,0 +1,402 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mason Freed <masonf@chromium.org>
+Date: Fri, 4 Dec 2026 17:44:43 -0800
+Subject: Enforce assigned_nodes_ <-> assigned_slot_ invariant [1/3]
+
+Design doc: go/fixing-slot-assignment-recalc-2
+
+HTMLSlotElement::assigned_nodes_ and Node's
+FlatTreeNodeData::assigned_slot_ could previously diverge when a <slot>
+was removed, moved (including via moveBefore()), or adopted into
+another document, or when a host child was removed from its shadow
+host. Stale assigned_slot_ pointers allowed
+Node::FlatTreeParentForChildDirty() to climb into another document and
+install a cross-document style recalc root, caused
+ShadowRoot::DetachLayoutTree() to skip detaching still-attached host
+children after moveBefore(), let reparented fallback slots bypass
+HTML-in-Canvas flag propagation, and left assigned nodes with stale
+IsInCanvasSubtree() flags after slot or ancestor removal.
+
+Enforce the bidirectional invariant between assigned_nodes_ and
+assigned_slot_:
+
+(1) HTMLSlotElement::ClearAssignedNodesAndFlatTreeChildren() clears
+each assigned node's FlatTreeNodeData back-pointer and resets
+IsInCanvasSubtree() on formerly assigned elements (and updates active
+fallback children if the slot stays in a canvas shadow tree)
+
+(2) ContainerNode::RemoveBetween() clears FlatTreeNodeData when a
+direct child leaves a shadow host
+
+(3) Node::AssignedSlotWithoutRecalc() validates SupportsAssignment()
+and ContainingShadowRoot() == root, Node::FlatTreeParentForChildDirty()
+delegates to it, and ClearFlatTreeNodeDataIfHostChanged() validates
+ContainingShadowRoot()
+
+(4) ShadowRoot::DetachLayoutTree() and DetachAssignedNodesLayoutTree()
+detach any host child that still owns a LayoutObject or ComputedStyle.
+
+Fixed: 591026414, 582922560, 582921929, 590484051, 586370038
+Fixed: 583608877, 581359201
+Bug: 582928267, 590071829
+Change-Id: I34a91687ca9f0b5549d93ba76cdd17d29e1b25f1
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8883747
+Commit-Queue: Mason Freed <masonf@chromium.org>
+Reviewed-by: David Baron <dbaron@chromium.org>
+Commit-Queue: David Baron <dbaron@chromium.org>
+Auto-Submit: Mason Freed <masonf@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1763472}
+
+Electron adaptation notes (44-x-y): Hand-applied hunks: node.cc FlatTreeParentForChildDirty() (the branch still had the older body returning data->AssignedSlot() directly and used DynamicTo<HTMLSlotElement>; replaced with AssignedSlotWithoutRecalc() and ToHTMLSlotElementIfSupportsAssignmentOrNull(parent) as upstream, keeping the branch's brace style) and AssignedSlotWithoutRecalc() (branch returned data->AssignedSlot() unvalidated; now validates SupportsAssignment() and ContainingShadowRoot() == root). html_slot_element.cc: added the LayoutContainerForSlotChildren() helper into the existing anonymous namespace while keeping the branch's `constexpr size_t kLCSTableSizeLimit`; ClearAssignedNodesAndFlatTreeChildren() got the FlatTreeNodeData back-pointer clearing and IsInCanvasSubtree reset/propagation, but the upstream context line `fallback_children_changed_ = true;` was not taken because that member does not exist on this branch. The DetachAssignedNodesLayoutTree hunk merged automatically into HTMLSlotElement::DetachLayoutTree() where that logic lives on this branch. container_node.cc, flat_tree_node_data.h and shadow_root.cc merged cleanly. Test files slot_assignment_test.cc and html_canvas_element_test.cc conflicted and were taken from the branch (new tests dropped); the two new WPT crashtests were kept.
+
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index 34dc85a85d38b99086880812bd157b677ddaa613..13ab1a2e07ad3986ce6fa67984d914b6e3d2f4c0 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -1114,6 +1114,10 @@ void ContainerNode::RemoveBetween(Node* previous_child,
+   old_child.SetNextSibling(nullptr);
+   old_child.SetParentNode(nullptr);
+ 
++  if (GetShadowRoot()) {
++    old_child.ClearFlatTreeNodeData();
++  }
++
+   GetDocument().AdoptIfNeeded(old_child);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/dom/flat_tree_node_data.h b/third_party/blink/renderer/core/dom/flat_tree_node_data.h
+index 86b448ef7ea5cbb11940ec5e37c4537d113fce4b..9e102c28703ef2951c6ab9256a31a7df097561fa 100644
+--- a/third_party/blink/renderer/core/dom/flat_tree_node_data.h
++++ b/third_party/blink/renderer/core/dom/flat_tree_node_data.h
+@@ -64,7 +64,6 @@ class FlatTreeNodeData final : public GarbageCollected<FlatTreeNodeData>,
+   friend void Node::ClearFlatTreeNodeDataIfHostChanged(const ContainerNode&);
+   friend void Node::SetManuallyAssignedSlot(HTMLSlotElement* slot);
+   friend HTMLSlotElement* Node::ManuallyAssignedSlot();
+-  friend Element* Node::FlatTreeParentForChildDirty() const;
+ 
+   WeakMember<HTMLSlotElement> assigned_slot_;
+   WeakMember<Node> previous_in_assigned_nodes_;
+diff --git a/third_party/blink/renderer/core/dom/node.cc b/third_party/blink/renderer/core/dom/node.cc
+index 397cfce08c5561e1e58dae14d543e917c25a093d..94a8d6a6fe2b9507cc1c2cd40351207b3daca9d3 100644
+--- a/third_party/blink/renderer/core/dom/node.cc
++++ b/third_party/blink/renderer/core/dom/node.cc
+@@ -1630,12 +1630,11 @@ Element* Node::FlatTreeParentForChildDirty() const {
+   if (IsPseudoElement())
+     return ParentOrShadowHostElement();
+   if (IsChildOfShadowHost()) {
+-    if (auto* data = GetFlatTreeNodeData())
+-      return data->AssignedSlot();
+-    return nullptr;
++    return AssignedSlotWithoutRecalc();
+   }
+   Element* parent = ParentOrShadowHostElement();
+-  if (HTMLSlotElement* slot = DynamicTo<HTMLSlotElement>(parent)) {
++  if (HTMLSlotElement* slot =
++          ToHTMLSlotElementIfSupportsAssignmentOrNull(parent)) {
+     if (slot->HasAssignedNodesNoRecalc())
+       return nullptr;
+   }
+@@ -1808,9 +1807,12 @@ void Node::ClearFlatTreeNodeData() {
+ 
+ void Node::ClearFlatTreeNodeDataIfHostChanged(const ContainerNode& parent) {
+   if (FlatTreeNodeData* data = GetFlatTreeNodeData()) {
+-    if (data->AssignedSlot() &&
+-        data->AssignedSlot()->OwnerShadowHost() != &parent) {
+-      data->Clear();
++    if (HTMLSlotElement* slot = data->AssignedSlot()) {
++      ShadowRoot* shadow_root = parent.GetShadowRoot();
++      if (!shadow_root || !slot->SupportsAssignment() ||
++          slot->ContainingShadowRoot() != shadow_root) {
++        data->Clear();
++      }
+     }
+   }
+ }
+@@ -3597,11 +3599,17 @@ HTMLSlotElement* Node::AssignedSlot() const {
+ // Used when assignment recalc is forbidden, i.e., DetachLayoutTree().
+ // Returned assignedSlot is not guaranteed up to date.
+ HTMLSlotElement* Node::AssignedSlotWithoutRecalc() const {
+-  if (!GetSlotAssignmentRoot())
++  ShadowRoot* root = GetSlotAssignmentRoot();
++  if (!root)
+     return nullptr;
+ 
+-  if (FlatTreeNodeData* data = GetFlatTreeNodeData())
+-    return data->AssignedSlot();
++  if (FlatTreeNodeData* data = GetFlatTreeNodeData()) {
++    HTMLSlotElement* slot = data->AssignedSlot();
++    if (slot && slot->SupportsAssignment() &&
++        slot->ContainingShadowRoot() == root) {
++      return slot;
++    }
++  }
+ 
+   return nullptr;
+ }
+diff --git a/third_party/blink/renderer/core/dom/shadow_root.cc b/third_party/blink/renderer/core/dom/shadow_root.cc
+index c8e2b6eeed4ab4498320e3ad1cf419b009acab39..b3f2ed754bbb1d07cca55c65075c8313b06a54c2 100644
+--- a/third_party/blink/renderer/core/dom/shadow_root.cc
++++ b/third_party/blink/renderer/core/dom/shadow_root.cc
+@@ -285,14 +285,30 @@ void ShadowRoot::RebuildLayoutTree(WhitespaceAttacher& whitespace_attacher) {
+ void ShadowRoot::DetachLayoutTree(bool performing_reattach) {
+   ContainerNode::DetachLayoutTree(performing_reattach);
+ 
+-  // Shadow host may contain unassigned light dom children that need detaching.
+-  // Assigned nodes are detached by the slot element.
++  // Shadow host may contain unassigned light dom children that need detaching,
++  // or children whose assigned slot did not detach them (for example if the
++  // slot's assigned nodes were cleared during an atomic move). Assigned nodes
++  // that were already detached by their slot have no LayoutObject (and no
++  // ComputedStyle when !performing_reattach). A display:contents child has no
++  // LayoutObject of its own, so still detach it even when performing_reattach
++  // is true in case its descendants still own LayoutObjects.
+   for (Node& child : NodeTraversal::ChildrenOf(host())) {
+-    if (!child.IsSlotable() || child.AssignedSlotWithoutRecalc())
++    if (!child.IsSlotable()) {
+       continue;
++    }
++    auto* child_element = DynamicTo<Element>(child);
++    const bool has_computed_style =
++        child_element && child_element->GetComputedStyle();
++    const bool has_display_contents =
++        child_element && child_element->HasDisplayContentsStyle();
++    if (child.AssignedSlotWithoutRecalc() && !child.GetLayoutObject() &&
++        !has_display_contents && (performing_reattach || !has_computed_style)) {
++      continue;
++    }
+ 
+-    if (child.GetDocument() == GetDocument())
++    if (child.GetDocument() == GetDocument()) {
+       child.DetachLayoutTree(performing_reattach);
++    }
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.cc b/third_party/blink/renderer/core/html/html_slot_element.cc
+index 33368880eee74d97347bc7b839025d44aebe058d..a059cec59f96619267dd2d24715278f0d458f5f4 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.cc
++++ b/third_party/blink/renderer/core/html/html_slot_element.cc
+@@ -34,6 +34,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/v8_assigned_nodes_options.h"
+ #include "third_party/blink/renderer/core/css/style_change_reason.h"
+ #include "third_party/blink/renderer/core/css/style_engine.h"
++#include "third_party/blink/renderer/core/dom/element_traversal.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+ #include "third_party/blink/renderer/core/dom/flat_tree_node_data.h"
+ #include "third_party/blink/renderer/core/dom/mutation_observer.h"
+@@ -44,6 +45,7 @@
+ #include "third_party/blink/renderer/core/dom/whitespace_attacher.h"
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
+ #include "third_party/blink/renderer/core/html_names.h"
++#include "third_party/blink/renderer/core/layout/layout_object.h"
+ #include "third_party/blink/renderer/core/probe/core_probes.h"
+ #include "third_party/blink/renderer/core/style/computed_style.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+@@ -53,8 +55,28 @@ namespace blink {
+ 
+ namespace {
+ constexpr size_t kLCSTableSizeLimit = 16;
++
++// Returns the LayoutObject that assigned children of `slot` are parented under
++// (either `slot`'s own LayoutObject or, for a display:contents slot, its
++// nearest layout-bearing flat-tree ancestor), without triggering slot
++// assignment recalc.
++LayoutObject* LayoutContainerForSlotChildren(const HTMLSlotElement& slot) {
++  for (const Element* current = &slot; current;
++       current = current->IsChildOfShadowHost()
++                     ? current->AssignedSlotWithoutRecalc()
++                     : current->ParentOrShadowHostElement()) {
++    if (LayoutObject* layout_object = current->GetLayoutObject()) {
++      return layout_object;
++    }
++    if (!current->HasDisplayContentsStyle()) {
++      return nullptr;
++    }
++  }
++  return nullptr;
+ }
+ 
++}  // namespace
++
+ HTMLSlotElement::HTMLSlotElement(Document& document)
+     : HTMLElement(html_names::kSlotTag, document) {
+   UseCounter::Count(document, WebFeature::kHTMLSlotElement);
+@@ -318,8 +340,27 @@ void HTMLSlotElement::ClearAssignedNodes() {
+ }
+ 
+ void HTMLSlotElement::ClearAssignedNodesAndFlatTreeChildren() {
++  HeapVector<Member<Element>> elements_to_clear_canvas;
++  for (Node* node : assigned_nodes_) {
++    if (FlatTreeNodeData* data = node->GetFlatTreeNodeData();
++        data && data->AssignedSlot() == this) {
++      data->Clear();
++      if (auto* element = DynamicTo<Element>(node);
++          element && element->IsInCanvasSubtree()) {
++        elements_to_clear_canvas.push_back(element);
++      }
++    }
++  }
+   ClearAssignedNodes();
+   flat_tree_children_.clear();
++  for (Element* element : elements_to_clear_canvas) {
++    element->SetIsInCanvasSubtree(false);
++  }
++  if (IsInCanvasSubtree() && SupportsAssignment()) {
++    for (Element& child : ElementTraversal::ChildrenOf(*this)) {
++      child.SetIsInCanvasSubtree(true);
++    }
++  }
+ }
+ 
+ void HTMLSlotElement::UpdateFlatTreeNodeDataForAssignedNodes() {
+@@ -447,6 +488,39 @@ void HTMLSlotElement::DetachLayoutTree(bool performing_reattach) {
+       if (host == node->parentNode())
+         node->DetachLayoutTree(performing_reattach);
+     }
++    // If `assigned_nodes_` was cleared during a state-preserving move (for
++    // example, moving the host while slot assignment was dirty, or moving this
++    // slot within the same shadow tree), unassigned light-DOM children of
++    // `host` may still have LayoutObjects parented under this slot's
++    // LayoutObject (or, for a display:contents slot, under its nearest layout
++    // ancestor). Check that layout-tree parenting relationship explicitly
++    // before detaching so unrelated children under other slots/wrappers are
++    // left untouched. For display:contents children (which have no
++    // LayoutObject of their own, though their descendants may even when
++    // `performing_reattach` is true), detach unconditionally rather than
++    // walking their descendants. Note that if two display:contents slots share
++    // the same layout container and both lost their `assigned_nodes_`, this
++    // can also detach unassigned children from the sibling slot, which is safe.
++    if (assigned_nodes_.empty() && host) {
++      if (LayoutObject* slot_layout_container =
++              LayoutContainerForSlotChildren(*this)) {
++        for (Node& child : NodeTraversal::ChildrenOf(*host)) {
++          if (!child.IsSlotable() || child.AssignedSlotWithoutRecalc() ||
++              child.GetDocument() != GetDocument()) {
++            continue;
++          }
++          const auto* child_element = DynamicTo<Element>(child);
++          const bool has_display_contents =
++              child_element && child_element->HasDisplayContentsStyle();
++          const LayoutObject* child_layout_object = child.GetLayoutObject();
++          if (has_display_contents ||
++              (child_layout_object &&
++               child_layout_object->IsDescendantOf(slot_layout_container))) {
++            child.DetachLayoutTree(performing_reattach);
++          }
++        }
++      }
++    }
+   }
+   HTMLElement::DetachLayoutTree(performing_reattach);
+ }
+diff --git a/third_party/blink/web_tests/external/wpt/shadow-dom/crashtests/move-slot-cross-document-style-recalc.html b/third_party/blink/web_tests/external/wpt/shadow-dom/crashtests/move-slot-cross-document-style-recalc.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..875fb5b08798a8f815e325f9d5d10b6adc382ced
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/shadow-dom/crashtests/move-slot-cross-document-style-recalc.html
+@@ -0,0 +1,31 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<link rel="author" href="mailto:masonf@chromium.org">
++<link rel="help" href="https://dom.spec.whatwg.org/#concept-slot">
++
++<div id="host">
++  <template shadowrootmode="open">
++    <slot id="s"></slot>
++  </template>
++  <div id="child">hello</div>
++</div>
++<iframe id="frame"></iframe>
++
++<script>
++const host = document.getElementById('host');
++const child = document.getElementById('child');
++const slot = host.shadowRoot.getElementById('s');
++const frame = document.getElementById('frame');
++
++// Force initial layout so child is slotted into slot.
++document.body.offsetTop;
++
++// Move slot into another document while child stays in host.
++frame.contentDocument.body.appendChild(slot);
++
++// Dirty style on the former assignee; this must not install a foreign-document
++// style recalc root or crash on lifecycle updates.
++child.style.color = 'green';
++document.body.offsetTop;
++frame.contentDocument.body.offsetTop;
++</script>
+diff --git a/third_party/blink/web_tests/external/wpt/shadow-dom/crashtests/movebefore-host-or-slot-then-remove.html b/third_party/blink/web_tests/external/wpt/shadow-dom/crashtests/movebefore-host-or-slot-then-remove.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f3293439569b9a3318cb777215546ba746e92ce
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/shadow-dom/crashtests/movebefore-host-or-slot-then-remove.html
+@@ -0,0 +1,68 @@
++<!DOCTYPE html>
++<meta charset="utf-8">
++<link rel="author" href="mailto:masonf@chromium.org">
++<link rel="help" href="https://dom.spec.whatwg.org/#dom-parentnode-movebefore">
++
++<div id="container">
++  <div id="host1" style="display:contents">
++    <template shadowrootmode="open">
++      <slot id="s1"></slot>
++    </template>
++    <div id="child1">one</div>
++  </div>
++  <div id="host2" style="display:contents">
++    <template shadowrootmode="open">
++      <slot id="s2"></slot>
++    </template>
++    <div id="child2">two</div>
++  </div>
++  <div id="host3">
++    <template shadowrootmode="open">
++      <slot id="s3" style="display:block"></slot>
++      <div id="marker"></div>
++    </template>
++    <div id="child3">three</div>
++  </div>
++  <div id="host4">
++    <template shadowrootmode="open">
++      <div id="wrapper4">
++        <slot id="s4" style="display:contents"></slot>
++        <div id="marker4"></div>
++      </div>
++    </template>
++    <div id="child4">four</div>
++  </div>
++</div>
++
++<script>
++const container = document.getElementById('container');
++const host1 = document.getElementById('host1');
++const host2 = document.getElementById('host2');
++const host3 = document.getElementById('host3');
++const host4 = document.getElementById('host4');
++const s2 = host2.shadowRoot.getElementById('s2');
++const s3 = host3.shadowRoot.getElementById('s3');
++const wrapper4 = host4.shadowRoot.getElementById('wrapper4');
++const s4 = host4.shadowRoot.getElementById('s4');
++
++document.body.offsetTop;
++
++// 1. Dirty slot assignment, moveBefore(host), then remove host.
++host1.appendChild(document.createElement('span'));
++container.moveBefore(host1, null);
++host1.remove();
++
++// 2. moveBefore(slot) out of shadow root, then remove host.
++document.body.moveBefore(s2, null);
++host2.remove();
++
++// 3. moveBefore(display:block slot) within same shadow root, then remove slot.
++host3.shadowRoot.moveBefore(s3, null);
++s3.remove();
++
++// 4. moveBefore(display:contents slot) within wrapper, then remove wrapper.
++wrapper4.moveBefore(s4, null);
++wrapper4.remove();
++
++document.body.offsetTop;
++</script>

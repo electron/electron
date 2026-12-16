@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Clark <daniec@microsoft.com>
+Date: Mon, 10 Aug 2026 13:14:44 -0700
+Subject: Bail out of paste command if frame is removed during paste event
+ handler
+
+When a paste into an iframe triggers a paste event handler the
+handler can disconnect the iframe. If this happens we crash in
+Editor.CanPaste() because the FrameSelection it relies on doesn't
+expect to be working in a disconnected frame.
+
+Fix the crash by bailing out after the paste event if we find the
+frame has gone away.
+
+Fixed: 542666937
+Change-Id: I1bdabc17ec8005cc1f41dee1ed071ab4919ba426
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8226608
+Reviewed-by: Jack Miller <jackmil@google.com>
+Commit-Queue: Dan Clark <daniec@microsoft.com>
+Cr-Commit-Position: refs/heads/main@{#1676681}
+
+Electron adaptation notes (44-x-y): prerequisite picked (verbatim main landing) for https://chromium-review.googlesource.com/c/chromium/src/+/8888286 "Abort editing commands when the frame navigates", whose Paste()/ExecutePasteAndMatchStyle() hunks are written against it. Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc b/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
+index 2d9979f27f87a349fbc98f6774fbe16f7af5057d..9dc6743553a2a70de1d8a39f62e34577ea60bb62 100644
+--- a/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
++++ b/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
+@@ -592,6 +592,10 @@ void ClipboardCommands::Paste(LocalFrame& frame, EditorCommandSource source) {
+ 
+   if (!DispatchPasteEvent(frame, PasteMode::kAllMimeTypes, source))
+     return;
++  // A 'paste' event handler may destroy target frame.
++  if (frame.GetDocument()->GetFrame() != frame) {
++    return;
++  }
+   if (!frame.GetEditor().CanPaste())
+     return;
+ 
+@@ -852,6 +856,10 @@ bool ClipboardCommands::ExecutePasteAndMatchStyle(LocalFrame& frame,
+                                                   const String&) {
+   if (!DispatchPasteEvent(frame, PasteMode::kPlainTextOnly, source))
+     return false;
++  // A 'paste' event handler may destroy target frame.
++  if (frame.GetDocument()->GetFrame() != frame) {
++    return false;
++  }
+   if (!frame.GetEditor().CanPaste())
+     return false;
+ 
+diff --git a/third_party/blink/web_tests/external/wpt/clipboard-apis/detached-iframe/paste-on-detaching-iframe.https.html b/third_party/blink/web_tests/external/wpt/clipboard-apis/detached-iframe/paste-on-detaching-iframe.https.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..34e456e4debf2eecfb6b2f0d434a0e52aea84290
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/clipboard-apis/detached-iframe/paste-on-detaching-iframe.https.html
+@@ -0,0 +1,49 @@
++<!doctype html>
++<meta charset=utf-8>
++<title>Paste command detaching its iframe during the paste event</title>
++<link rel='help' href='https://w3c.github.io/clipboard-apis/'>
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/resources/testdriver.js"></script>
++<script src="/resources/testdriver-vendor.js"></script>
++<script src="/resources/testdriver-actions.js"></script>
++<script src="../resources/user-activation.js"></script>
++<body>
++<iframe id="iframe"></iframe>
++<script>
++'use strict';
++
++promise_test(async t => {
++  await tryGrantReadPermission();
++  await waitForUserActivation();
++
++  const iframe = document.getElementById('iframe');
++  await new Promise(resolve => {
++    iframe.onload = resolve;
++    iframe.srcdoc =
++        "<body contenteditable='true'>[focus here and paste]</body>";
++  });
++
++  const iframeWindow = iframe.contentWindow;
++  const pasteHandled = new Promise(resolve => {
++    iframeWindow.document.addEventListener('paste', () => {
++      iframeWindow.navigator.clipboard.readText().catch(() => {});
++
++      // Synchronously detach the iframe while the paste command is still
++      // running.
++      iframe.remove();
++      resolve();
++    });
++  });
++
++  // Focus the editable body inside the iframe so the paste keyboard shortcut is
++  // routed to the child frame.
++  iframeWindow.document.body.focus();
++
++  await sendPasteShortcutKey();
++  await pasteHandled;
++
++  assert_false(iframe.isConnected, 'iframe should have been detached');
++}, 'Detaching an iframe during its paste event must not crash');
++</script>
++</body>

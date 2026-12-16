@@ -7,12 +7,15 @@
 #include <algorithm>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "base/base_paths.h"
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
+#include "base/functional/function_ref.h"
 #include "base/json/values_util.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/path_service.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
@@ -620,6 +623,50 @@ class FileSystemAccessPermissionContext::PermissionGrantImpl
     }
   }
 
+  // Calls `update` on the grant at `path` in `grants`, if present, and returns
+  // whether it called `update`.
+  static bool UpdateGrant(
+      std::map<base::FilePath, PermissionGrantImpl*>& grants,
+      const base::FilePath& path,
+      base::FunctionRef<void(const base::FilePath&, PermissionGrantImpl&)>
+          update) {
+    auto it = grants.find(path);
+    if (it == grants.end() || !it->second) {
+      return false;
+    }
+    // Keep the grant alive while `update` runs, since an observer may
+    // release its last reference.
+    scoped_refptr<PermissionGrantImpl> grant(it->second);
+    update(path, *grant);
+    return true;
+  }
+
+  // Calls `update` on each grant in `grants` whose path satisfies `predicate`,
+  // and returns whether it called `update`. `update` may notify observers, and
+  // an observer may release or replace any grant, which erases its entry from
+  // `grants`. So this collects the matching paths first and looks each one up
+  // again, instead of holding an iterator into `grants` across `update`.
+  // Looking up by path also skips a replaced grant, which must stay `DENIED`.
+  static bool UpdateGrants(
+      std::map<base::FilePath, PermissionGrantImpl*>& grants,
+      base::FunctionRef<bool(const base::FilePath&)> predicate,
+      base::FunctionRef<void(const base::FilePath&, PermissionGrantImpl&)>
+          update) {
+    std::vector<base::FilePath> paths;
+    for (const auto& [path, grant] : grants) {
+      if (grant && predicate(path)) {
+        paths.push_back(path);
+      }
+    }
+    bool updated = false;
+    for (const base::FilePath& path : paths) {
+      if (UpdateGrant(grants, path, update)) {
+        updated = true;
+      }
+    }
+    return updated;
+  }
+
   // Downgrades the in-memory read permission grant for the `path` if it exist
   // in `grants`. This is different from
   // ChromeFileSystemAccessPermissionContext::RevokeGrant in that this method
@@ -629,17 +676,12 @@ class FileSystemAccessPermissionContext::PermissionGrantImpl
       const content::PathInfo& path) {
     DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
-    auto entry_it = std::ranges::find_if(grants, [&path](const auto& entry) {
-      return entry.first == path.path;
-    });
-    if (entry_it == grants.end()) {
-      return;
-    }
-
-    DCHECK_EQ(entry_it->second->GetActivePermissionStatus(),
-              PermissionStatus::GRANTED);
-    auto* const grant_impl = entry_it->second;
-    grant_impl->SetStatus(PermissionStatus::DENIED);
+    UpdateGrant(grants, path.path,
+                [](const base::FilePath&, PermissionGrantImpl& grant) {
+                  DCHECK_EQ(grant.GetActivePermissionStatus(),
+                            PermissionStatus::GRANTED);
+                  grant.SetStatus(PermissionStatus::DENIED);
+                });
   }
 
  protected:
@@ -1260,25 +1302,18 @@ void FileSystemAccessPermissionContext::RevokeActiveGrants(
   auto origin_it = active_permissions_map_.find(origin);
   if (origin_it != active_permissions_map_.end()) {
     OriginState& origin_state = origin_it->second;
-    for (auto grant_iter = origin_state.read_grants.begin(),
-              grant_end = origin_state.read_grants.end();
-         grant_iter != grant_end;) {
-      // The grant may be removed from `read_grants`, so increase the iterator
-      // before continuing.
-      auto& grant = *(grant_iter++);
-      if (file_path.empty() || grant.first == file_path) {
-        grant.second->SetStatus(PermissionStatus::ASK);
-      }
-    }
-    for (auto grant_iter = origin_state.write_grants.begin(),
-              grant_end = origin_state.write_grants.end();
-         grant_iter != grant_end;) {
-      // The grant may be removed from `write_grants`, so increase the iterator
-      // before continuing.
-      auto& grant = *(grant_iter++);
-      if (file_path.empty() || grant.first == file_path) {
-        grant.second->SetStatus(PermissionStatus::ASK);
-      }
+    auto revoke = [](const base::FilePath&, PermissionGrantImpl& grant) {
+      grant.SetStatus(PermissionStatus::ASK);
+    };
+    if (file_path.empty()) {
+      auto all = [](const base::FilePath&) { return true; };
+      PermissionGrantImpl::UpdateGrants(origin_state.read_grants, all, revoke);
+      PermissionGrantImpl::UpdateGrants(origin_state.write_grants, all, revoke);
+    } else {
+      PermissionGrantImpl::UpdateGrant(origin_state.read_grants, file_path,
+                                       revoke);
+      PermissionGrantImpl::UpdateGrant(origin_state.write_grants, file_path,
+                                       revoke);
     }
   }
 }

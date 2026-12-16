@@ -1,0 +1,249 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jie Chen <jie.a.chen@intel.com>
+Date: Tue, 1 Dec 2026 10:44:48 +0800
+Subject: D3D11: Don't pass initial data when creating staging textures
+
+Image11 staging textures for formats with a data initializer (e.g. RGB
+formats emulated as RGBA, where alpha must default to 1) were created
+by passing D3D11_SUBRESOURCE_DATA to CreateTexture2D/3D. This can hit
+driver bugs on some Intel GPUs.
+
+Create the staging texture without initial data instead, then map each
+mip level and run the initializer in place. This also uses the row and
+depth pitch reported by the driver rather than assuming tight packing.
+
+GenerateInitialTextureData is no longer used, so remove it. Also remove
+the initData parameter from Renderer11::allocateTexture, since there are
+no remaining callers that pass initial data.
+
+Bug: chromium:591583380
+Change-Id: Ibc11f0409c86ccc3f3c5b0ecfbc9bce4f50656ec
+Reviewed-on: https://chromium-review.googlesource.com/c/angle/angle/+/8885705
+Reviewed-by: Ran Wang <wangra@google.com>
+Reviewed-by: Shahbaz Youssefi <syoussefi@chromium.org>
+Commit-Queue: Shahbaz Youssefi <syoussefi@chromium.org>
+
+Electron adaptation notes (44-x-y): Cherry-picked from the main landing (upstream commit d8691e906da5e223d48a7ee530cd1607bc4d39d7). Applied without changes.
+
+diff --git a/src/libANGLE/renderer/d3d/d3d11/Image11.cpp b/src/libANGLE/renderer/d3d/d3d11/Image11.cpp
+index 5128b36fb4ffe94d05f0af3dae60b9eb19348b70..b180c6243bbc76a7a54bf34fd04cb880b66ec3df 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/Image11.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/Image11.cpp
+@@ -648,21 +648,7 @@ angle::Result Image11::createStagingTexture(const gl::Context *context)
+             desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
+             desc.MiscFlags      = 0;
+ 
+-            if (formatInfo.dataInitializerFunction != nullptr)
+-            {
+-                gl::TexLevelArray<D3D11_SUBRESOURCE_DATA> initialData;
+-                ANGLE_TRY(d3d11::GenerateInitialTextureData(
+-                    context, mInternalFormat, mRenderer->getRenderer11DeviceCaps(), width, height,
+-                    depth, lodOffset + 1, &initialData));
+-
+-                ANGLE_TRY(mRenderer->allocateTexture(context11, desc, formatInfo,
+-                                                     initialData.data(), &mStagingTexture));
+-            }
+-            else
+-            {
+-                ANGLE_TRY(
+-                    mRenderer->allocateTexture(context11, desc, formatInfo, &mStagingTexture));
+-            }
++            ANGLE_TRY(mRenderer->allocateTexture(context11, desc, formatInfo, &mStagingTexture));
+ 
+             mStagingTexture.setInternalName("Image11::StagingTexture3D");
+             mStagingSubresource = D3D11CalcSubresource(lodOffset, 0, lodOffset + 1);
+@@ -686,21 +672,7 @@ angle::Result Image11::createStagingTexture(const gl::Context *context)
+             desc.CPUAccessFlags     = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
+             desc.MiscFlags          = 0;
+ 
+-            if (formatInfo.dataInitializerFunction != nullptr)
+-            {
+-                gl::TexLevelArray<D3D11_SUBRESOURCE_DATA> initialData;
+-                ANGLE_TRY(d3d11::GenerateInitialTextureData(
+-                    context, mInternalFormat, mRenderer->getRenderer11DeviceCaps(), width, height,
+-                    1, lodOffset + 1, &initialData));
+-
+-                ANGLE_TRY(mRenderer->allocateTexture(context11, desc, formatInfo,
+-                                                     initialData.data(), &mStagingTexture));
+-            }
+-            else
+-            {
+-                ANGLE_TRY(
+-                    mRenderer->allocateTexture(context11, desc, formatInfo, &mStagingTexture));
+-            }
++            ANGLE_TRY(mRenderer->allocateTexture(context11, desc, formatInfo, &mStagingTexture));
+ 
+             mStagingTexture.setInternalName("Image11::StagingTexture2D");
+             mStagingSubresource = D3D11CalcSubresource(lodOffset, 0, lodOffset + 1);
+@@ -711,6 +683,29 @@ angle::Result Image11::createStagingTexture(const gl::Context *context)
+             UNREACHABLE();
+     }
+ 
++    // Initialize the staging texture by mapping it rather than passing initial data to
++    // CreateTexture2D/3D, which is known to trigger driver bugs.
++    if (formatInfo.dataInitializerFunction != nullptr)
++    {
++        const UINT mipLevels = static_cast<UINT>(lodOffset + 1);
++        for (UINT mipLevel = 0; mipLevel < mipLevels; ++mipLevel)
++        {
++            const UINT subresource = D3D11CalcSubresource(mipLevel, 0, mipLevels);
++            D3D11_MAPPED_SUBRESOURCE mappedImage;
++            ANGLE_TRY(mRenderer->mapResource(context, mStagingTexture.get(), subresource,
++                                             D3D11_MAP_WRITE, 0, &mappedImage));
++
++            formatInfo.dataInitializerFunction(
++                std::max(static_cast<GLuint>(width) >> mipLevel, 1u),
++                std::max(static_cast<GLuint>(height) >> mipLevel, 1u),
++                std::max(static_cast<GLuint>(depth) >> mipLevel, 1u),
++                static_cast<uint8_t *>(mappedImage.pData), mappedImage.RowPitch,
++                mappedImage.DepthPitch);
++
++            mRenderer->getDeviceContext()->Unmap(mStagingTexture.get(), subresource);
++        }
++    }
++
+     mDirty = false;
+     return angle::Result::Continue;
+ }
+diff --git a/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp b/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
+index 0040fb025b67a58b86431fd7587966e7620c2e4d..36ef2e8241107462c8a35b17c636981cb96d8fff 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
+@@ -4123,11 +4123,10 @@ angle::Result Renderer11::createStagingTexture(const gl::Context *context,
+ angle::Result Renderer11::allocateTexture(d3d::Context *context,
+                                           const D3D11_TEXTURE2D_DESC &desc,
+                                           const d3d11::Format &format,
+-                                          const D3D11_SUBRESOURCE_DATA *initData,
+                                           TextureHelper11 *textureOut)
+ {
+     d3d11::Texture2D texture;
+-    ANGLE_TRY(mResourceManager11.allocate(context, this, &desc, initData, &texture));
++    ANGLE_TRY(mResourceManager11.allocate(context, this, &desc, nullptr, &texture));
+     textureOut->init(std::move(texture), desc, format);
+     return angle::Result::Continue;
+ }
+@@ -4135,11 +4134,10 @@ angle::Result Renderer11::allocateTexture(d3d::Context *context,
+ angle::Result Renderer11::allocateTexture(d3d::Context *context,
+                                           const D3D11_TEXTURE3D_DESC &desc,
+                                           const d3d11::Format &format,
+-                                          const D3D11_SUBRESOURCE_DATA *initData,
+                                           TextureHelper11 *textureOut)
+ {
+     d3d11::Texture3D texture;
+-    ANGLE_TRY(mResourceManager11.allocate(context, this, &desc, initData, &texture));
++    ANGLE_TRY(mResourceManager11.allocate(context, this, &desc, nullptr, &texture));
+     textureOut->init(std::move(texture), desc, format);
+     return angle::Result::Continue;
+ }
+diff --git a/src/libANGLE/renderer/d3d/d3d11/Renderer11.h b/src/libANGLE/renderer/d3d/d3d11/Renderer11.h
+index 00a10fcbe42b35a6341929d3113e4a348f299b8a..419c80ab51f7c9c01ba81af7c428ac077336afa1 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/Renderer11.h
++++ b/src/libANGLE/renderer/d3d/d3d11/Renderer11.h
+@@ -443,25 +443,14 @@ class Renderer11 : public RendererD3D
+         return mResourceManager11.allocate(context, this, nullptr, initData, resourceOut);
+     }
+ 
+-    template <typename DescT>
+-    angle::Result allocateTexture(d3d::Context *context,
+-                                  const DescT &desc,
+-                                  const d3d11::Format &format,
+-                                  TextureHelper11 *textureOut)
+-    {
+-        return allocateTexture(context, desc, format, nullptr, textureOut);
+-    }
+-
+     angle::Result allocateTexture(d3d::Context *context,
+                                   const D3D11_TEXTURE2D_DESC &desc,
+                                   const d3d11::Format &format,
+-                                  const D3D11_SUBRESOURCE_DATA *initData,
+                                   TextureHelper11 *textureOut);
+ 
+     angle::Result allocateTexture(d3d::Context *context,
+                                   const D3D11_TEXTURE3D_DESC &desc,
+                                   const d3d11::Format &format,
+-                                  const D3D11_SUBRESOURCE_DATA *initData,
+                                   TextureHelper11 *textureOut);
+ 
+     angle::Result clearRenderTarget(const gl::Context *context,
+diff --git a/src/libANGLE/renderer/d3d/d3d11/renderer11_utils.cpp b/src/libANGLE/renderer/d3d/d3d11/renderer11_utils.cpp
+index c0bc18d167ff5e31861adfa702270a32ee45d01c..db71344f54c6f0960330e26085b966ba49851c77 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/renderer11_utils.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/renderer11_utils.cpp
+@@ -1906,56 +1906,6 @@ void MakeValidSize(bool isImage,
+     levelOffset = upsampleCount;
+ }
+ 
+-angle::Result GenerateInitialTextureData(
+-    const gl::Context *context,
+-    GLint internalFormat,
+-    const Renderer11DeviceCaps &renderer11DeviceCaps,
+-    GLuint width,
+-    GLuint height,
+-    GLuint depth,
+-    GLuint mipLevels,
+-    gl::TexLevelArray<D3D11_SUBRESOURCE_DATA> *outSubresourceData)
+-{
+-    const d3d11::Format &d3dFormatInfo = d3d11::Format::Get(internalFormat, renderer11DeviceCaps);
+-    ASSERT(d3dFormatInfo.dataInitializerFunction != nullptr);
+-
+-    const d3d11::DXGIFormatSize &dxgiFormatInfo =
+-        d3d11::GetDXGIFormatSizeInfo(d3dFormatInfo.texFormat);
+-
+-    using CheckedSize        = angle::CheckedNumeric<size_t>;
+-    CheckedSize rowPitch     = CheckedSize(dxgiFormatInfo.pixelBytes) * CheckedSize(width);
+-    CheckedSize depthPitch   = rowPitch * CheckedSize(height);
+-    CheckedSize maxImageSize = depthPitch * CheckedSize(depth);
+-
+-    Context11 *context11 = GetImplAs<Context11>(context);
+-    ANGLE_CHECK_GL_ALLOC(context11, maxImageSize.IsValid());
+-
+-    angle::MemoryBuffer *scratchBuffer = nullptr;
+-    ANGLE_CHECK_GL_ALLOC(context11,
+-                         context->getScratchBuffer(maxImageSize.ValueOrDie(), &scratchBuffer));
+-
+-    d3dFormatInfo.dataInitializerFunction(width, height, depth, scratchBuffer->data(),
+-                                          rowPitch.ValueOrDie(), depthPitch.ValueOrDie());
+-
+-    for (unsigned int i = 0; i < mipLevels; i++)
+-    {
+-        unsigned int mipWidth  = std::max(width >> i, 1U);
+-        unsigned int mipHeight = std::max(height >> i, 1U);
+-
+-        using CheckedUINT         = angle::CheckedNumeric<UINT>;
+-        CheckedUINT mipRowPitch   = CheckedUINT(dxgiFormatInfo.pixelBytes) * CheckedUINT(mipWidth);
+-        CheckedUINT mipDepthPitch = mipRowPitch * CheckedUINT(mipHeight);
+-
+-        ANGLE_CHECK_GL_ALLOC(context11, mipRowPitch.IsValid() && mipDepthPitch.IsValid());
+-
+-        outSubresourceData->at(i).pSysMem          = scratchBuffer->data();
+-        outSubresourceData->at(i).SysMemPitch      = mipRowPitch.ValueOrDie();
+-        outSubresourceData->at(i).SysMemSlicePitch = mipDepthPitch.ValueOrDie();
+-    }
+-
+-    return angle::Result::Continue;
+-}
+-
+ UINT GetPrimitiveRestartIndex()
+ {
+     return std::numeric_limits<UINT>::max();
+diff --git a/src/libANGLE/renderer/d3d/d3d11/renderer11_utils.h b/src/libANGLE/renderer/d3d/d3d11/renderer11_utils.h
+index 7e9a37bd922cfe556d57f394b44afab05a7395d7..93e78d151c0918a7cdc6712bd818829ef894275f 100644
+--- a/src/libANGLE/renderer/d3d/d3d11/renderer11_utils.h
++++ b/src/libANGLE/renderer/d3d/d3d11/renderer11_utils.h
+@@ -107,16 +107,6 @@ void MakeValidSize(bool isImage,
+                    GLsizei &requestDepth,
+                    int &levelOffset);
+ 
+-angle::Result GenerateInitialTextureData(
+-    const gl::Context *context,
+-    GLint internalFormat,
+-    const Renderer11DeviceCaps &renderer11DeviceCaps,
+-    GLuint width,
+-    GLuint height,
+-    GLuint depth,
+-    GLuint mipLevels,
+-    gl::TexLevelArray<D3D11_SUBRESOURCE_DATA> *outSubresourceData);
+-
+ UINT GetPrimitiveRestartIndex();
+ 
+ struct PositionTexCoordVertex

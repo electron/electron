@@ -1,0 +1,278 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 4 Dec 2026 13:16:36 +0000
+Subject: [M150-LTS][layout] Prevent UAF with `TableConstraintSpaceData`
+
+Add `TableConstraintSpaceData::ActiveLayoutScope` to retain a
+`scoped_refptr<const TableConstraintSpaceData>` and track active layout
+nesting in `TableRowLayoutAlgorithm::Layout()` and
+`TableSectionLayoutAlgorithm::Layout()`. In
+`ConstraintSpace::RareData::ReplaceTableRowData()`, `CHECK` that the
+replaced `TableConstraintSpaceData` has no active layout on the stack.
+This prevents the UAF while crashing deterministically on re-entrant
+table layout so underlying invalidation bugs are not hidden.
+
+During simplified layout of a table row, `BlockNode::SimplifiedLayout()`
+passes `previous_result->GetConstraintSpaceForCaching()` by reference to
+`TableRowLayoutAlgorithm::Layout()`. If re-entrant layout (such as via
+SVG `<marker>` and `<foreignObject>` after a layout invalidation bug)
+reaches `LayoutBox::CachedLayoutResult()` for the same row,
+`ConstraintSpace::ReplaceTableRowData()` replaces the cached
+`TableConstraintSpaceData` in place via `const_cast`, freeing the old
+instance while `TableRowLayoutAlgorithm::Layout()` still holds
+references into it on the stack.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+Bug: 591012095, 591883276, 591887558, 591923417, 591927069, 591927070, 591958940, 591990714
+Change-Id: I59426a2f3a822b180627709a72adc93ee99b5b0e
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8875366
+Reviewed-by: Morten Stenshorne <mstensho@chromium.org>
+Commit-Queue: Koji Ishii <kojii@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1759162}
+(cherry picked from commit d287e5bdd04edcad850c9ce35ac181394525ca68)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8875366, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8901807, upstream commit 9424d95d80beb8236d99ee65effb78f65017bedb). Test-only conflicts in third_party/blink/web_tests/TestExpectations; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/third_party/blink/renderer/core/layout/constraint_space.h b/third_party/blink/renderer/core/layout/constraint_space.h
+index bbd2916e9bbee424a13173e032711e9d0327e2b2..a65729b62021640d1844090438bb24029d117b77 100644
+--- a/third_party/blink/renderer/core/layout/constraint_space.h
++++ b/third_party/blink/renderer/core/layout/constraint_space.h
+@@ -7,6 +7,7 @@
+ 
+ #include <optional>
+ 
++#include "base/check.h"
+ #include "base/check_op.h"
+ #include "base/notreached.h"
+ #include "third_party/blink/renderer/bindings/core/v8/serialization/serialized_script_value.h"
+@@ -1275,7 +1276,14 @@ class CORE_EXPORT ConstraintSpace final {
+           table_data.IsTableSpecificDataEqual(*(table_row_data_.table_data)));
+       DCHECK(table_data.MaySkipRowLayout(*table_row_data_.table_data, row_index,
+                                          table_row_data_.row_index));
+-      table_row_data_.table_data = &table_data;
++      if (table_row_data_.table_data.get() != &table_data) {
++        // TODO(crbug.com/591996483): Replacing `TableConstraintSpaceData` while
++        // it is actively used on the stack indicates re-entrant table layout,
++        // which would otherwise free the data out from under the active
++        // algorithm.
++        CHECK(!table_row_data_.table_data->HasActiveLayout());
++        table_row_data_.table_data = &table_data;
++      }
+       table_row_data_.row_index = row_index;
+     }
+ 
+diff --git a/third_party/blink/renderer/core/layout/constraint_space_builder_test.cc b/third_party/blink/renderer/core/layout/constraint_space_builder_test.cc
+index 99259ea68d3b28c1477c1efbc29e3b7b6057fafb..978298982187100b76772d5028460c90b8c9fa1f 100644
+--- a/third_party/blink/renderer/core/layout/constraint_space_builder_test.cc
++++ b/third_party/blink/renderer/core/layout/constraint_space_builder_test.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/layout/constraint_space_builder.h"
+ 
++#include "third_party/blink/renderer/core/layout/table/table_constraint_space_data.h"
+ #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
+ #include "third_party/blink/renderer/platform/testing/task_environment.h"
+ 
+@@ -75,6 +76,63 @@ TEST(ConstraintSpaceBuilderTest, AvailableSizeFromVerticalICB) {
+   EXPECT_EQ(space.PercentageResolutionInlineSize(), icb_size.width);
+ }
+ 
++scoped_refptr<TableConstraintSpaceData> CreateSingleRowTableData() {
++  auto data = base::MakeRefCounted<TableConstraintSpaceData>();
++  data->is_table_block_size_specified = false;
++  data->has_collapsed_borders = false;
++  data->rows.emplace_back(LayoutUnit(10), 0, 1, std::nullopt, false);
++  data->cells.emplace_back(BoxStrut(), kIndefiniteSize, 0, false, false);
++  return data;
++}
++
++TEST(ConstraintSpaceBuilderTest, ReplaceTableRowDataWhenInactive) {
++  test::TaskEnvironment task_environment;
++  scoped_refptr<TableConstraintSpaceData> data1 = CreateSingleRowTableData();
++  scoped_refptr<TableConstraintSpaceData> data2 = CreateSingleRowTableData();
++
++  ConstraintSpaceBuilder builder(
++      WritingMode::kHorizontalTb,
++      {WritingMode::kHorizontalTb, TextDirection::kLtr},
++      /* is_new_fc */ true);
++  builder.SetTableRowData(data1.get(), 0);
++  ConstraintSpace space = builder.ToConstraintSpace();
++
++  EXPECT_FALSE(data1->HasActiveLayout());
++  {
++    TableConstraintSpaceData::ActiveLayoutScope outer_scope(space.TableData());
++    EXPECT_TRUE(data1->HasActiveLayout());
++    {
++      TableConstraintSpaceData::ActiveLayoutScope inner_scope(
++          space.TableData());
++      EXPECT_TRUE(data1->HasActiveLayout());
++      // Replacing with the same TableConstraintSpaceData is a no-op.
++      space.ReplaceTableRowData(*data1, 0);
++      EXPECT_EQ(space.TableData(), data1.get());
++    }
++    EXPECT_TRUE(data1->HasActiveLayout());
++  }
++  EXPECT_FALSE(data1->HasActiveLayout());
++
++  space.ReplaceTableRowData(*data2, 0);
++  EXPECT_EQ(space.TableData(), data2.get());
++}
++
++TEST(ConstraintSpaceBuilderTest, ReplaceTableRowDataCrashesWhenActive) {
++  test::TaskEnvironment task_environment;
++  scoped_refptr<TableConstraintSpaceData> data1 = CreateSingleRowTableData();
++  scoped_refptr<TableConstraintSpaceData> data2 = CreateSingleRowTableData();
++
++  ConstraintSpaceBuilder builder(
++      WritingMode::kHorizontalTb,
++      {WritingMode::kHorizontalTb, TextDirection::kLtr},
++      /* is_new_fc */ true);
++  builder.SetTableRowData(data1.get(), 0);
++  ConstraintSpace space = builder.ToConstraintSpace();
++
++  TableConstraintSpaceData::ActiveLayoutScope scope(space.TableData());
++  EXPECT_DEATH_IF_SUPPORTED(space.ReplaceTableRowData(*data2, 0), "");
++}
++
+ }  // namespace
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/layout/table/table_constraint_space_data.h b/third_party/blink/renderer/core/layout/table/table_constraint_space_data.h
+index 1971c775402f413547d7839bd3d135906de189fa..457a34e7d7eb5a22e527328cbfffb4a8a063d5da 100644
+--- a/third_party/blink/renderer/core/layout/table/table_constraint_space_data.h
++++ b/third_party/blink/renderer/core/layout/table/table_constraint_space_data.h
+@@ -5,11 +5,14 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_LAYOUT_TABLE_TABLE_CONSTRAINT_SPACE_DATA_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_LAYOUT_TABLE_TABLE_CONSTRAINT_SPACE_DATA_H_
+ 
++#include "base/check.h"
+ #include "base/check_op.h"
++#include "base/memory/scoped_refptr.h"
+ #include "third_party/blink/renderer/core/layout/geometry/logical_size.h"
+ #include "third_party/blink/renderer/core/layout/table/table_column_location.h"
+ #include "third_party/blink/renderer/platform/geometry/layout_unit.h"
+ #include "third_party/blink/renderer/platform/text/writing_mode.h"
++#include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+ #include "third_party/blink/renderer/platform/wtf/ref_counted.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ 
+@@ -21,6 +24,35 @@ namespace blink {
+ // from most other algorithms, where the constraint space data is not shared.
+ class TableConstraintSpaceData : public RefCounted<TableConstraintSpaceData> {
+  public:
++  // TODO(crbug.com/591996483): Keeps a `TableConstraintSpaceData` alive and
++  // marks it as actively in use while a table section or row layout algorithm
++  // is on the stack, so re-entrant layout cannot free or replace it out from
++  // under the algorithm.
++  class ActiveLayoutScope {
++    STACK_ALLOCATED();
++
++   public:
++    explicit ActiveLayoutScope(const TableConstraintSpaceData* data)
++        : data_(data) {
++      CHECK(data_);
++      ++data_->active_layout_count_;
++    }
++    ActiveLayoutScope(const ActiveLayoutScope&) = delete;
++    ActiveLayoutScope& operator=(const ActiveLayoutScope&) = delete;
++    ~ActiveLayoutScope() {
++      DCHECK_GT(data_->active_layout_count_, 0u);
++      --data_->active_layout_count_;
++    }
++
++    const TableConstraintSpaceData& operator*() const { return *data_; }
++    const TableConstraintSpaceData* operator->() const { return data_.get(); }
++
++   private:
++    const scoped_refptr<const TableConstraintSpaceData> data_;
++  };
++
++  bool HasActiveLayout() const { return active_layout_count_ > 0; }
++
+   // |Section| holds the row index information used to map between table and
+   // section row indexes.
+   struct Section {
+@@ -185,6 +217,9 @@ class TableConstraintSpaceData : public RefCounted<TableConstraintSpaceData> {
+   // If the block-size of the table is specified (not 'auto').
+   bool is_table_block_size_specified;
+   bool has_collapsed_borders;
++
++ private:
++  mutable wtf_size_t active_layout_count_ = 0;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/layout/table/table_row_layout_algorithm.cc b/third_party/blink/renderer/core/layout/table/table_row_layout_algorithm.cc
+index 0e15d20290035f0bc75ea46104841eff902e15b8..f7bd73be373f50b5306959366e2d8c87056d6d87 100644
+--- a/third_party/blink/renderer/core/layout/table/table_row_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/table/table_row_layout_algorithm.cc
+@@ -35,8 +35,9 @@ TableRowLayoutAlgorithm::TableRowLayoutAlgorithm(
+     : LayoutAlgorithm(params) {}
+ 
+ const LayoutResult* TableRowLayoutAlgorithm::Layout() {
+-  const TableConstraintSpaceData& table_data =
+-      *GetConstraintSpace().TableData();
++  const TableConstraintSpaceData::ActiveLayoutScope table_data_scope(
++      GetConstraintSpace().TableData());
++  const TableConstraintSpaceData& table_data = *table_data_scope;
+   const auto& row = table_data.rows[GetConstraintSpace().TableRowIndex()];
+ 
+   auto CreateCellConstraintSpace =
+diff --git a/third_party/blink/renderer/core/layout/table/table_section_layout_algorithm.cc b/third_party/blink/renderer/core/layout/table/table_section_layout_algorithm.cc
+index 95587568e7a9ab182bda828aaa36cd2ea6a19cf1..d0b56503ec3ae29876140e82acaa6870ef47574c 100644
+--- a/third_party/blink/renderer/core/layout/table/table_section_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/table/table_section_layout_algorithm.cc
+@@ -31,7 +31,9 @@ TableSectionLayoutAlgorithm::TableSectionLayoutAlgorithm(
+ // +--------------------------+
+ const LayoutResult* TableSectionLayoutAlgorithm::Layout() {
+   const auto& constraint_space = GetConstraintSpace();
+-  const TableConstraintSpaceData& table_data = *constraint_space.TableData();
++  const TableConstraintSpaceData::ActiveLayoutScope table_data_scope(
++      constraint_space.TableData());
++  const TableConstraintSpaceData& table_data = *table_data_scope;
+   const auto& section =
+       table_data.sections[constraint_space.TableSectionIndex()];
+   const wtf_size_t start_row_index = section.start_row_index;
+diff --git a/third_party/blink/web_tests/external/wpt/css/css-anchor-position/container-queries/anchored-fallback-merge-anonymous-blocks.html b/third_party/blink/web_tests/external/wpt/css/css-anchor-position/container-queries/anchored-fallback-merge-anonymous-blocks.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca97861648d2e37388a5b4e49e54ee1162966d60
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/css/css-anchor-position/container-queries/anchored-fallback-merge-anonymous-blocks.html
+@@ -0,0 +1,36 @@
++<!DOCTYPE html>
++<title>CSS Anchor Positioning: Merging anonymous inline blocks on @container anchored(fallback)</title>
++<link rel="help" href="https://drafts.csswg.org/css-anchor-position-2/#anchored-container-queries">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<style>
++  #target {
++    position: absolute;
++    height: 9px;
++    container-type: anchored;
++    top: 100vh;
++    position-try-fallbacks: --f;
++  }
++  @position-try --f {
++    top: 0;
++  }
++  #toggle {
++    display: block;
++  }
++  @container anchored(fallback: --f) {
++    #toggle {
++      display: none;
++    }
++  }
++</style>
++<div id="target">
++  <div></div>
++  a
++  <div id="toggle"></div>
++  <span id="elm" style="display:inline-block; width:100px;"></span>
++</div>
++<script>
++  test(() => {
++    assert_equals(elm.offsetWidth, 100);
++  }, 'Merged inline-block is laid out after @container anchored(fallback)');
++</script>

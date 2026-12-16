@@ -1,0 +1,246 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Thu, 10 Dec 2026 06:09:36 +0000
+Subject: [M150-LTS][blink] Widen TaskAttributionId to 64 bits
+
+TaskAttributionId was previously backed by an unbounded 32-bit atomic
+counter, allowing it to wrap around or hit reserved HashMap sentinel
+values such as the empty and deleted keys used by MessagePort's pending
+task map.
+
+Widen the underlying ID and Mojo representation to 64 bits, restrict
+valid IDs to the positive signed 64-bit range so they stay valid as both
+HashMap keys and signed tracing IDs, and enforce that range when
+allocating, deserializing in C++ Mojo bindings, or indexing pending
+MessagePort tasks.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+Fixed: 592597760
+Change-Id: I700367f994a182994cb1d9cd8e990cf8dba13055
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896165
+Reviewed-by: Dominic Farolino <dom@chromium.org>
+Reviewed-by: Marijn Kruisselbrink <mek@chromium.org>
+Commit-Queue: Jeremy Roman <jbroman@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1762863}
+(cherry picked from commit 9661ecb88c9b222c77e355a919c522a99217bcc1)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8896165, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8949537, upstream commit 0944023d46a8334121d293f1cfac2b3fd81801bc). Applied without changes.
+
+diff --git a/third_party/blink/common/BUILD.gn b/third_party/blink/common/BUILD.gn
+index 8da7aacae01d2fc0aa073a2c8ddf77160fc07bc8..6593986b4a48ce216370d16e74e9fa05f42594e3 100644
+--- a/third_party/blink/common/BUILD.gn
++++ b/third_party/blink/common/BUILD.gn
+@@ -404,6 +404,7 @@ source_set("common_unittests_sources") {
+     "mediastream/media_devices_unittest.cc",
+     "mediastream/media_stream_mojom_traits_unittest.cc",
+     "messaging/message_port_descriptor_unittest.cc",
++    "messaging/task_attribution_id_mojom_traits_unittest.cc",
+     "mime_util/mime_util_unittest.cc",
+     "navigation/preloading_headers_unittest.cc",
+     "notifications/notification_mojom_traits_unittest.cc",
+diff --git a/third_party/blink/common/messaging/task_attribution_id_mojom_traits.cc b/third_party/blink/common/messaging/task_attribution_id_mojom_traits.cc
+index fc2362e3698a5312338fbaa29576b464426beb10..4f33e815cf420ec2f9282123a88726ddfc1531d7 100644
+--- a/third_party/blink/common/messaging/task_attribution_id_mojom_traits.cc
++++ b/third_party/blink/common/messaging/task_attribution_id_mojom_traits.cc
+@@ -12,6 +12,9 @@ bool StructTraits<blink::mojom::TaskAttributionId::DataView,
+                   blink::scheduler::TaskAttributionId>::
+     Read(blink::mojom::TaskAttributionId::DataView data,
+          blink::scheduler::TaskAttributionId* out) {
++  if (!blink::scheduler::TaskAttributionId::IsValidValue(data.value())) {
++    return false;
++  }
+   *out = blink::scheduler::TaskAttributionId(data.value());
+   return true;
+ }
+diff --git a/third_party/blink/common/messaging/task_attribution_id_mojom_traits_unittest.cc b/third_party/blink/common/messaging/task_attribution_id_mojom_traits_unittest.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..2261321eed026d5c131e6bf3ee77174f4522671b
+--- /dev/null
++++ b/third_party/blink/common/messaging/task_attribution_id_mojom_traits_unittest.cc
+@@ -0,0 +1,54 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "third_party/blink/public/common/messaging/task_attribution_id_mojom_traits.h"
++
++#include <limits>
++
++#include "mojo/public/cpp/test_support/test_utils.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/blink/public/common/scheduler/task_attribution_id.h"
++#include "third_party/blink/public/mojom/messaging/task_attribution_id.mojom.h"
++
++namespace blink {
++namespace {
++
++using scheduler::TaskAttributionId;
++using scheduler::TaskAttributionIdType;
++
++TEST(TaskAttributionIdMojomTraitsTest, ValidIdsRoundTrip) {
++  const TaskAttributionIdType kValidValues[] = {
++      1,
++      TaskAttributionId::NextId().value(),
++      static_cast<TaskAttributionIdType>(std::numeric_limits<uint32_t>::max()) +
++          1,
++      TaskAttributionId::kMaxValidId,
++  };
++
++  for (TaskAttributionIdType value : kValidValues) {
++    TaskAttributionId input(value);
++    TaskAttributionId output;
++    EXPECT_TRUE(mojo::test::SerializeAndDeserialize<mojom::TaskAttributionId>(
++        input, output));
++    EXPECT_EQ(output, input);
++  }
++}
++
++TEST(TaskAttributionIdMojomTraitsTest, InvalidIdsRejected) {
++  const TaskAttributionIdType kInvalidValues[] = {
++      0,
++      TaskAttributionId::kMaxValidId + 1,
++      std::numeric_limits<TaskAttributionIdType>::max(),
++  };
++
++  for (TaskAttributionIdType value : kInvalidValues) {
++    TaskAttributionId input(value);
++    TaskAttributionId output;
++    EXPECT_FALSE(mojo::test::SerializeAndDeserialize<mojom::TaskAttributionId>(
++        input, output));
++  }
++}
++
++}  // namespace
++}  // namespace blink
+diff --git a/third_party/blink/public/common/messaging/task_attribution_id_mojom_traits.h b/third_party/blink/public/common/messaging/task_attribution_id_mojom_traits.h
+index 7960678d6e87e3de747db86959b4475f41e75f6b..444bbef01adb27b4b5377b7286034d9288f42df6 100644
+--- a/third_party/blink/public/common/messaging/task_attribution_id_mojom_traits.h
++++ b/third_party/blink/public/common/messaging/task_attribution_id_mojom_traits.h
+@@ -16,7 +16,7 @@ template <>
+ struct BLINK_COMMON_EXPORT
+     StructTraits<blink::mojom::TaskAttributionId::DataView,
+                  blink::scheduler::TaskAttributionId> {
+-  static uint32_t value(const blink::scheduler::TaskAttributionId& input) {
++  static uint64_t value(const blink::scheduler::TaskAttributionId& input) {
+     return input.value();
+   }
+ 
+diff --git a/third_party/blink/public/common/scheduler/task_attribution_id.h b/third_party/blink/public/common/scheduler/task_attribution_id.h
+index 252127de6ff7119a74e7f6453a224136ebc61b68..8451bfd8440022c9e8741ace1d4fb32d328d24ea 100644
+--- a/third_party/blink/public/common/scheduler/task_attribution_id.h
++++ b/third_party/blink/public/common/scheduler/task_attribution_id.h
+@@ -8,21 +8,35 @@
+ #include <atomic>
+ #include <compare>
+ #include <cstdint>
++#include <limits>
++
++#include "base/check.h"
+ 
+ namespace blink::scheduler {
+ 
+-using TaskAttributionIdType = uint32_t;
++using TaskAttributionIdType = uint64_t;
+ 
+ // TaskAttributionId represents the ID of a task scope, encompassing a task and
+ // its continuations. It enables comparison and incrementation operations on it,
+ // while abstracting the underlying value from callers.
+ class TaskAttributionId {
+  public:
++  // Reserve 0 and values above int64_t::max() so IDs never collide with
++  // HashTraits empty/deleted sentinels (0 and UINT64_MAX), stay non-negative
++  // in signed 64-bit tracing fields, and leave a large guard band against wrap.
++  static constexpr TaskAttributionIdType kMaxValidId =
++      std::numeric_limits<int64_t>::max();
++
++  static constexpr bool IsValidValue(TaskAttributionIdType value) {
++    return value > 0 && value <= kMaxValidId;
++  }
++
+   TaskAttributionId() = default;
+   explicit TaskAttributionId(TaskAttributionIdType value) : value_(value) {}
+   TaskAttributionId(const TaskAttributionId&) = default;
+   TaskAttributionId& operator=(const TaskAttributionId&) = default;
+   TaskAttributionIdType value() const { return value_; }
++  bool IsValid() const { return IsValidValue(value_); }
+ 
+   bool operator==(const TaskAttributionId& id) const {
+     return value_ == id.value_;
+@@ -33,11 +47,12 @@ class TaskAttributionId {
+ 
+   static TaskAttributionId NextId() {
+     static std::atomic<TaskAttributionIdType> next_id(1);
+-    return TaskAttributionId(next_id.fetch_add(1, std::memory_order_relaxed));
++    TaskAttributionIdType id = next_id.fetch_add(1, std::memory_order_relaxed);
++    CHECK(IsValidValue(id));
++    return TaskAttributionId(id);
+   }
+ 
+  private:
+-
+   TaskAttributionIdType value_ = {0};
+ };
+ 
+diff --git a/third_party/blink/public/mojom/messaging/task_attribution_id.mojom b/third_party/blink/public/mojom/messaging/task_attribution_id.mojom
+index 26230e2f0a562a81a4b35bba781e047367ed4762..6023dfccd509128ebc721a8a17f448cba4a29db2 100644
+--- a/third_party/blink/public/mojom/messaging/task_attribution_id.mojom
++++ b/third_party/blink/public/mojom/messaging/task_attribution_id.mojom
+@@ -4,7 +4,9 @@
+ 
+ module blink.mojom;
+ 
+-// This struct represents a TaskAttributionTracker ID.
++// This struct represents a TaskAttributionTracker ID. Valid values are
++// strictly positive signed 64-bit integers ([1, INT64_MAX]), enforced by
++// the C++ StructTraits.
+ struct TaskAttributionId {
+-  uint32 value;
++  uint64 value;
+ };
+diff --git a/third_party/blink/renderer/core/messaging/message_port.cc b/third_party/blink/renderer/core/messaging/message_port.cc
+index c9fd4c68a467ba362dc944b2d28fac9075794df0..15c204ae295bad08f05d29eed005aa6463398a3f 100644
+--- a/third_party/blink/renderer/core/messaging/message_port.cc
++++ b/third_party/blink/renderer/core/messaging/message_port.cc
+@@ -481,9 +481,16 @@ void MessagePort::OnEntangledPortDisconnected() {
+ void MessagePort::PostMessageTaskContainer::AddPostMessageTask(
+     scheduler::TaskAttributionInfo* task) {
+   CHECK(task);
+-  auto it = post_message_tasks_.find(task->Id().value());
++  using KeyTraits = HashTraits<scheduler::TaskAttributionIdType>;
++  static_assert(
++      !scheduler::TaskAttributionId::IsValidValue(KeyTraits::EmptyValue()));
++  static_assert(
++      !scheduler::TaskAttributionId::IsValidValue(KeyTraits::DeletedValue()));
++  const scheduler::TaskAttributionId id = task->Id();
++  CHECK(id.IsValid());
++  auto it = post_message_tasks_.find(id.value());
+   if (it == post_message_tasks_.end()) {
+-    post_message_tasks_.insert(task->Id().value(),
++    post_message_tasks_.insert(id.value(),
+                                MakeGarbageCollected<PostMessageTask>(task));
+   } else {
+     it->value->IncrementCounter();
+@@ -496,7 +503,8 @@ MessagePort::PostMessageTaskContainer::GetAndDecrementPostMessageTask(
+   if (!id) {
+     return nullptr;
+   }
+-  auto it = post_message_tasks_.find(id.value().value());
++  CHECK(id->IsValid());
++  auto it = post_message_tasks_.find(id->value());
+   CHECK(it != post_message_tasks_.end());
+   CHECK(it->value);
+   scheduler::TaskAttributionInfo* task = it->value->GetTask();
+diff --git a/third_party/blink/renderer/core/scheduler/task_attribution_tracker_impl.cc b/third_party/blink/renderer/core/scheduler/task_attribution_tracker_impl.cc
+index 7cd840df9f5bfdcdd86bc915301ef71ea3635a94..6ef073bf89cfb8506569e97ae459baade5ca7e60 100644
+--- a/third_party/blink/renderer/core/scheduler/task_attribution_tracker_impl.cc
++++ b/third_party/blink/renderer/core/scheduler/task_attribution_tracker_impl.cc
+@@ -73,7 +73,7 @@ perfetto::protos::pbzero::BlinkTaskScope::TaskScopeType ToProtoEnum(
+ 
+ int64_t TaskStateIdForTracing(TaskAttributionTaskState* state) {
+   TaskAttributionInfo* info = state ? state->GetTaskAttributionInfo() : nullptr;
+-  return info ? info->Id().value() : 0;
++  return info ? static_cast<int64_t>(info->Id().value()) : 0;
+ }
+ 
+ void BeginBlinkTaskStateTrace(TaskAttributionTaskState* task_state,

@@ -1,0 +1,200 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonathan Ross <jonross@chromium.org>
+Date: Wed, 9 Dec 2026 21:02:42 -0800
+Subject: [M159] gpu: Reject ReadPixels with a row pitch >= 256MiB in
+ passthrough
+
+Original change's description:
+> gpu: Reject ReadPixels with a row pitch >= 256MiB in passthrough
+>
+> Reject client memory and async ReadPixels in the passthrough decoder
+> whose row pitch is >= kMaxReadbackRowBytes, matching the existing limit
+> on ReadbackARGBImagePixelsINTERNAL.
+>
+> Bug: 591908983
+> Change-Id: I21e89ca3634162f7a59e8eb28ee27ab376e9f7a7
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8902796
+> Reviewed-by: Zhenyao Mo <zmo@chromium.org>
+> Commit-Queue: Jonathan Ross <jonross@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1764865}
+
+(cherry picked from commit 7718390d2043a30784d02657ff0ceadeaf28647c)
+
+Bug: 595018388,591908983
+Change-Id: I21e89ca3634162f7a59e8eb28ee27ab376e9f7a7
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8944100
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Pure-Cherry-Pick: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: Jonathan Ross <jonross@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8154@{#2896}
+Cr-Branched-From: 5abc82b75a12aba2070f008c93349d463e81dc10-refs/heads/main@{#1739869}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8902796, cherry-picked from its M159 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8944100, upstream commit 5fcebfa8f76a3e890465d5b26a9db794605788ee). Applied without changes.
+
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+index 8c75754a1987ed491fab3596248a01a307e991a4..f35139a0c50e5d61a444be74a740507b1e1f14dd 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+@@ -303,6 +303,38 @@ class ScopedPackStateButAlignmentReset {
+   GLint row_length_ = 0;
+ };
+ 
++// Returns true if a ReadPixels of `width` pixels into client memory (or a
++// decoder staging buffer) has a row pitch of at least
++// CopySharedImageHelper::kMaxReadbackRowBytes. GL_PACK_ROW_LENGTH is reset to
++// 0 for these reads, but ANGLE's GL backend clips reads to the framebuffer and
++// then uses the unclipped `width` as the pack row length. Known GLES drivers
++// (ARM Mali, Imagination) compute the stride in bits in signed 32-bit math,
++// which wraps at this pitch and writes rows before the destination. Any read
++// this wide extends far past the largest framebuffer, so legitimate clients
++// never send one. The pitch is rounded up to the largest GL_PACK_ALIGNMENT.
++// Format/type pairs that GLES2Util cannot size are assumed to use the largest
++// pixel size, so that they fail closed.
++bool ReadPixelsRowPitchTooLarge(GLsizei width, GLenum format, GLenum type) {
++  if (width <= 0) {
++    return false;
++  }
++  constexpr uint32_t kMaxPackAlignment = 8;
++  // GL_RGBA32F / GL_RGBA32UI.
++  constexpr uint32_t kMaxBytesPerPixel = 16;
++  uint32_t bytes_per_pixel = GLES2Util::ComputeImageGroupSize(format, type);
++  if (bytes_per_pixel == 0) {
++    bytes_per_pixel = kMaxBytesPerPixel;
++  }
++  uint32_t padded_row_size = 0;
++  if (!((base::CheckMul(static_cast<uint32_t>(width), bytes_per_pixel) +
++         (kMaxPackAlignment - 1)) /
++        kMaxPackAlignment * kMaxPackAlignment)
++           .AssignIfValid(&padded_row_size)) {
++    return true;
++  }
++  return padded_row_size >= CopySharedImageHelper::kMaxReadbackRowBytes;
++}
++
+ bool ModifyAttachmentForEmulatedFramebuffer(GLenum* attachment) {
+   switch (*attachment) {
+     case GL_BACK:
+@@ -2688,6 +2720,13 @@ error::Error GLES2DecoderPassthroughImpl::DoReadPixels(GLint x,
+                                                        GLsizei* rows,
+                                                        void* pixels,
+                                                        int32_t* success) {
++  if (bound_buffers_[GL_PIXEL_PACK_BUFFER] == 0 &&
++      ReadPixelsRowPitchTooLarge(width, format, type)) {
++    InsertError(GL_INVALID_VALUE, "glReadPixels row pitch is too large");
++    *success = 0;
++    return error::kNoError;
++  }
++
+   if (!CheckReadFramebufferSharedImageAccess(GL_COLOR_BUFFER_BIT,
+                                              "glReadPixels")) {
+     *success = 0;
+@@ -2748,6 +2787,11 @@ error::Error GLES2DecoderPassthroughImpl::DoReadPixelsAsync(
+   DCHECK(feature_info_->feature_flags().use_async_readpixels &&
+          bound_buffers_[GL_PIXEL_PACK_BUFFER] == 0);
+ 
++  if (ReadPixelsRowPitchTooLarge(width, format, type)) {
++    InsertError(GL_INVALID_VALUE, "glReadPixels row pitch is too large");
++    return error::kNoError;
++  }
++
+   if (!CheckReadFramebufferSharedImageAccess(GL_COLOR_BUFFER_BIT,
+                                              "glReadPixels")) {
+     return error::kNoError;
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_framebuffers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_framebuffers.cc
+index a9abdb6a3e60dcae03ce8e2cb438371b19431c84..782413907db9144e501f8ac34bdcf2af07092e1d 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_framebuffers.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_framebuffers.cc
+@@ -4,6 +4,7 @@
+ 
+ #include <stdint.h>
+ 
++#include <limits>
+ #include <string>
+ 
+ #include "base/compiler_specific.h"
+@@ -63,6 +64,85 @@ TEST_F(GLES3DecoderPassthroughTest, ReadPixels2PixelPackBuffer) {
+   EXPECT_EQ(GL_NO_ERROR, GetGLError());
+ }
+ 
++// A client memory ReadPixels wider than the framebuffer is clipped by ANGLE,
++// which then packs with the unclipped width as GL_PACK_ROW_LENGTH. A row pitch
++// of >= 256MiB overflows the stride computation of known GLES drivers, so the
++// decoder rejects it before it reaches ANGLE. crbug.com/591908983
++TEST_F(GLES2DecoderPassthroughTest, ReadPixelsRejectsLargeRowPitch) {
++  auto* result = GetSharedMemoryAs<cmds::ReadPixels::Result*>();
++  uint32_t result_shm_id = shared_memory_id_;
++  uint32_t result_shm_offset = kSharedMemoryOffset;
++  uint32_t pixels_shm_id = shared_memory_id_;
++  uint32_t pixels_shm_offset = kSharedMemoryOffset + sizeof(*result);
++
++  struct {
++    GLsizei width;
++    GLenum format;
++    GLenum type;
++  } kCases[] = {
++      // 0x10000000 bytes per row.
++      {0x4000000, GL_RGBA, GL_UNSIGNED_BYTE},
++      // 0x0FFFFFFF bytes per row, padded to 0x10000000 by GL_PACK_ALIGNMENT.
++      {0x5555555, GL_RGB, GL_UNSIGNED_BYTE},
++      // Overflows the row size computation.
++      {std::numeric_limits<GLsizei>::max(), GL_RGBA, GL_UNSIGNED_BYTE},
++      // GLES2Util cannot size this type, so it is assumed to be 16 bytes per
++      // pixel: 0x10000000 bytes per row.
++      {0x1000000, GL_BGRA_EXT, GL_UNSIGNED_SHORT_4_4_4_4_REV_EXT},
++  };
++  for (const auto& test_case : kCases) {
++    SCOPED_TRACE(testing::Message() << "width " << test_case.width);
++    cmds::ReadPixels cmd;
++    cmd.Init(0, 0, test_case.width, 2, test_case.format, test_case.type,
++             pixels_shm_id, pixels_shm_offset, result_shm_id, result_shm_offset,
++             false);
++    result->success = 0;
++    EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
++    // GetGLError() reuses the result's shared memory, so check it first.
++    EXPECT_EQ(0u, result->success);
++    EXPECT_EQ(GL_INVALID_VALUE, GetGLError());
++  }
++}
++
++// A row pitch just below the limit is not rejected by the decoder. The read
++// still fails in ANGLE because the shared memory cannot hold it.
++TEST_F(GLES2DecoderPassthroughTest, ReadPixelsAllowsRowPitchBelowLimit) {
++  auto* result = GetSharedMemoryAs<cmds::ReadPixels::Result*>();
++  uint32_t result_shm_id = shared_memory_id_;
++  uint32_t result_shm_offset = kSharedMemoryOffset;
++  uint32_t pixels_shm_id = shared_memory_id_;
++  uint32_t pixels_shm_offset = kSharedMemoryOffset + sizeof(*result);
++
++  // 0x0FFFFFF8 bytes per row.
++  cmds::ReadPixels cmd;
++  cmd.Init(0, 0, 0x3FFFFFE, 2, GL_RGBA, GL_UNSIGNED_BYTE, pixels_shm_id,
++           pixels_shm_offset, result_shm_id, result_shm_offset, false);
++  result->success = 0;
++  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
++  // GetGLError() reuses the result's shared memory, so check it first.
++  EXPECT_EQ(0u, result->success);
++  EXPECT_EQ(GL_INVALID_OPERATION, GetGLError());
++}
++
++TEST_F(GLES3DecoderPassthroughTest, ReadPixelsAsyncRejectsLargeRowPitch) {
++  auto* result = GetSharedMemoryAs<cmds::ReadPixels::Result*>();
++  uint32_t result_shm_id = shared_memory_id_;
++  uint32_t result_shm_offset = kSharedMemoryOffset;
++  uint32_t pixels_shm_id = shared_memory_id_;
++  uint32_t pixels_shm_offset = kSharedMemoryOffset + sizeof(*result);
++
++  cmds::ReadPixels cmd;
++  cmd.Init(0, 0, 0x4000000, 2, GL_RGBA, GL_UNSIGNED_BYTE, pixels_shm_id,
++           pixels_shm_offset, result_shm_id, result_shm_offset, true);
++  result->success = 0;
++  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
++  // GetGLError() reuses the result's shared memory, so check it first.
++  EXPECT_EQ(0u, result->success);
++  EXPECT_EQ(GL_INVALID_VALUE, GetGLError());
++  EXPECT_FALSE(GetDecoder()->HasMoreIdleWork());
++  EXPECT_TRUE(GetPendingReadPixels().empty());
++}
++
+ TEST_F(GLES2DecoderPassthroughTest, DiscardFramebufferEXTUnsupported) {
+   const GLenum target = GL_FRAMEBUFFER;
+   const GLsizei count = 1;

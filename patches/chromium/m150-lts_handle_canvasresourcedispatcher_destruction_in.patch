@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 4 Dec 2026 14:31:06 +0000
+Subject: [M150-LTS] Handle CanvasResourceDispatcher destruction in
+ BeginFrame()
+
+`CanvasResourceDispatcher::OnBeginFrame()` and `OnFakeFrameTimer()` call
+`Client()->BeginFrame()` and then continue accessing member state.
+However, `BeginFrame()` can synchronously destroy the dispatcher (for
+example, when an `OffscreenCanvas` loses its context while committing a
+frame), causing a use-after-free when control returns.
+
+Guard both callbacks with a `WeakPtr` so they return immediately if the
+client destroyed the dispatcher.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+Fixed: 523691608
+Change-Id: I500102acdf3eb414052ff3d6ca6de23cb4f848a6
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8888048
+Commit-Queue: Jean-Philippe Gravel <jpgravel@chromium.org>
+Reviewed-by: Vasiliy Telezhnikov <vasilyt@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1759116}
+(cherry picked from commit 2968e2367fde9cfe5ff3be66283d36876ef01ae3)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8888048, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8887693, upstream commit 92d7b9c652a8a56809329602f2d00d679dd29dcc). Test-only conflicts in third_party/blink/renderer/modules/canvas/offscreencanvas/offscreen_canvas_test.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+Build adaptation (44-x-y): CanvasResourceDispatcher had no WeakPtrFactory on this branch; added weak_ptr_factory_ as the last member, as upstream has.
+
+diff --git a/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.cc b/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.cc
+index 10d89eb625b58e88db99a85d0533788a2ab726ba..0231182e5e895e513adafd535e43ab58172e022e 100644
+--- a/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.cc
++++ b/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.cc
+@@ -274,8 +274,17 @@ void CanvasResourceDispatcher::OnBeginFrame(
+   // We usually never get to BeginFrame if we are on RAF mode. But it could
+   // still happen that begin frame gets requested and we don't have a frame
+   // anymore, so we shouldn't let the compositor wait.
+-  const bool submitted_frame = Client() && Client()->BeginFrame();
+-
++  bool submitted_frame = false;
++  if (CanvasResourceDispatcherClient* client = Client()) {
++    base::WeakPtr<CanvasResourceDispatcher> weak_this =
++        weak_ptr_factory_.GetWeakPtr();
++    submitted_frame = client->BeginFrame();
++    if (!weak_this) {
++      // `BeginFrame()` may synchronously destroy `this` (e.g., on context
++      // loss).
++      return;
++    }
++  }
+   if (!submitted_frame) {
+     sink_->DidNotProduceFrame(current_begin_frame_ack_);
+   }
+@@ -293,9 +302,15 @@ void CanvasResourceDispatcher::OnFakeFrameTimer(TimerBase* timer) {
+ 
+   // Since this is a synthetic OBF, create a manual ack to go with it.
+   current_begin_frame_ack_ = viz::BeginFrameAck::CreateManualAckWithDamage();
++  base::WeakPtr<CanvasResourceDispatcher> weak_this =
++      weak_ptr_factory_.GetWeakPtr();
+   // It doesn't matter if this succeeds or fails, because viz didn't ask for a
+   // frame from us.
+   Client()->BeginFrame();
++  if (!weak_this) {
++    // `BeginFrame()` may synchronously destroy `this` (e.g., on context loss).
++    return;
++  }
+   current_begin_frame_ack_.frame_id.sequence_number =
+       viz::BeginFrameArgs::kInvalidFrameNumber;
+ }
+diff --git a/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h b/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h
+index a0aa04300af4bb102e60d62b528d13155d22a34a..f9cc6332ec68a9e6f8ed7621fe39dbdd1a85d0fe 100644
+--- a/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h
++++ b/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h
+@@ -7,6 +7,7 @@
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/read_only_shared_memory_region.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "cc/paint/paint_flags.h"
+ #include "components/viz/common/frame_sinks/begin_frame_args.h"
+@@ -30,6 +31,8 @@ class ExportedCanvasResource;
+ 
+ class CanvasResourceDispatcherClient {
+  public:
++  // Implementations may synchronously destroy the calling
++  // `CanvasResourceDispatcher` (e.g., on context loss).
+   virtual bool BeginFrame() = 0;
+   virtual void SetParentVisibility(bool visible) {}
+ };
+@@ -138,6 +141,8 @@ class PLATFORM_EXPORT CanvasResourceDispatcher
+   raw_ptr<CanvasResourceDispatcherClient> client_;
+ 
+   TaskRunnerTimer<CanvasResourceDispatcher> fake_frame_timer_;
++
++  base::WeakPtrFactory<CanvasResourceDispatcher> weak_ptr_factory_{this};
+ };
+ 
+ }  // namespace blink

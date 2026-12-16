@@ -1,0 +1,399 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alex Moshchuk <alexmos@chromium.org>
+Date: Fri, 18 Sep 2026 08:40:02 -0700
+Subject: Close and reject popup widgets when creator RenderFrameHost is
+ inactive
+
+Currently, RenderFrameHostImpl::CreateNewPopupWidget verifies that the
+creator frame is active at widget creation time, creating a self-owned
+RenderWidgetHostImpl stored in WebContentsImpl::pending_widgets_ and
+created_widgets_. However, WebContentsImpl::ShowCreatedWidget does not
+re-verify the creator frame's lifecycle state when showing the widget,
+nor does WebContentsImpl clean up popup widgets when their creator
+frame leaves LifecycleState::kActive (e.g., entering BackForwardCache
+on navigation) or is deleted. A compromised renderer could defer
+ShowPopup or suppress RequestClosePopup across a cross-origin
+navigation to show spoofed popup UI over another site.
+
+This CL fixes the issue by:
+
+1. Adding a check in WebContentsImpl::ShowCreatedWidget to verify that
+   the popup widget's creator RenderFrameHost exists, is active, and
+   belongs to the current WebContents. Otherwise, the widget is
+   immediately destroyed via ShutdownAndDestroyWidget(true).
+2. Removing the DCHECK(false) in WebContentsImpl::GetCreatedWidget
+   when a routing ID is not found in pending_widgets_, allowing late
+   or duplicate ShowPopup requests after cleanup to fail gracefully.
+3. Adding WebContentsImpl::ClosePopupWidgetsForFrame to destroy any
+   pending or shown popup widgets created by a frame when it leaves
+   LifecycleState::kActive (in RenderFrameHostStateChanged) or is
+   deleted (in RenderFrameDeleted).
+
+TAG=agy
+CONV=baaf02fe-2569-434c-a573-4803011aef64
+
+Bug: 556899544
+Change-Id: I4acababf68adda964184afcba24b1922921a02c0
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8424342
+Reviewed-by: Rakina Zata Amni <rakina@chromium.org>
+Commit-Queue: Alex Moshchuk <alexmos@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1700803}
+
+Electron adaptation notes (44-x-y): Picked as a prerequisite for
+https://chromium-review.googlesource.com/c/chromium/src/+/8844758 (Close popup
+widgets whose creator frame isn't focused), which relies on the
+creator_rfh/render_widget_host_impl lookup in ShowCreatedWidget() and on
+ClosePopupWidgetsForFrame(). Only one conflict, in ShowCreatedWidget(): the
+upstream hunk's context line `transformed_rect = ConstrainPopupBounds(...)`
+does not exist on this branch, so the hunk was applied by hand by removing the
+later `RenderWidgetHostImpl* render_widget_host_impl` declaration (moved to the
+top of the function, as upstream) without adding the ConstrainPopupBounds
+call. All other hunks (ShowCreatedWidget creator-active check, GetCreatedWidget
+DCHECK removal, ClosePopupWidgetsForFrame, RenderFrameDeleted,
+RenderFrameHostStateChanged, header) and the browsertest applied cleanly.
+
+diff --git a/content/browser/renderer_host/render_widget_host_browsertest.cc b/content/browser/renderer_host/render_widget_host_browsertest.cc
+index 254c10b6517b646dca4d7c4b8a0209445e680b71..fd2572ae949f12bdf1a707c5bb67c8029dad6ef3 100644
+--- a/content/browser/renderer_host/render_widget_host_browsertest.cc
++++ b/content/browser/renderer_host/render_widget_host_browsertest.cc
+@@ -12,6 +12,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/test/bind.h"
++#include "base/test/run_until.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "base/test/test_timeouts.h"
+ #include "base/time/time.h"
+@@ -699,6 +700,207 @@ IN_PROC_BROWSER_TEST_F(RenderWidgetHostSitePerProcessTest,
+             root_frame_host->GetGlobalId());
+ }
+ 
++namespace {
++
++// Helper to test browser-side popup widget lifecycle cleanup when a creator
++// RenderFrameHost becomes inactive or is deleted. Intercepts
++// CreateNewPopupWidget and PopupWidgetHost IPCs to simulate compromised
++// renderer behaviors:
++// - Always suppresses RequestClosePopup() so the renderer does not close its
++//   own popup during navigation or frame detachment, ensuring browser-side
++//   cleanup is responsible for destroying the widget.
++// - Optionally intercepts ShowPopup() (`defer_show_popup = true`) without
++//   forwarding it to the browser, leaving the popup in the pending state so
++//   tests can verify delayed ShowCreatedWidget() calls after frame changes.
++class PopupLifecycleTestInterceptor
++    : public blink::mojom::PopupWidgetHostInterceptorForTesting {
++ public:
++  PopupLifecycleTestInterceptor(RenderFrameHostImpl* frame_host,
++                                bool defer_show_popup)
++      : frame_host_(frame_host),
++        create_new_popup_widget_interceptor_(
++            std::in_place,
++            frame_host,
++            base::BindOnce(&PopupLifecycleTestInterceptor::DidCreatePopupWidget,
++                           base::Unretained(this))),
++        defer_show_popup_(defer_show_popup) {}
++
++  PopupLifecycleTestInterceptor(const PopupLifecycleTestInterceptor&) = delete;
++  PopupLifecycleTestInterceptor& operator=(
++      const PopupLifecycleTestInterceptor&) = delete;
++
++  ~PopupLifecycleTestInterceptor() override {
++    if (popup_widget_) {
++      std::ignore = popup_widget_->popup_widget_host_receiver_for_testing()
++                        .SwapImplForTesting(popup_widget_.get());
++    }
++  }
++
++  void OpenSelectPopupAndWait() {
++    // Ensure that `frame_host_` (especially when it is an out-of-process
++    // subframe) has received its non-empty viewport intersection from the
++    // embedder and completed a lifecycle update; otherwise
++    // MenuListSelectType::ShowPopup() sees an empty VisibleBoundsInLocalRoot()
++    // and silently aborts opening the popup.
++    ASSERT_EQ(true, EvalJs(frame_host_, R"(
++      new Promise(resolve => {
++        const select = document.querySelector('select');
++        const observer = new IntersectionObserver(entries => {
++          if (entries[0].isIntersecting &&
++              entries[0].intersectionRect.width > 0) {
++            observer.disconnect();
++            resolve(true);
++          }
++        });
++        observer.observe(select);
++      })
++    )"));
++
++    input::NativeWebKeyboardEvent event(
++        blink::WebInputEvent::Type::kChar, blink::WebInputEvent::kNoModifiers,
++        blink::WebInputEvent::GetStaticTimeStampForTests());
++    event.text[0] = ' ';
++
++    EXPECT_TRUE(ExecJs(frame_host_, "focusSelectMenu();"));
++    frame_host_->GetRenderWidgetHost()->ForwardKeyboardEvent(event);
++    ASSERT_TRUE(base::test::RunUntil([&]() { return show_popup_called_; }));
++    create_new_popup_widget_interceptor_.reset();
++    frame_host_ = nullptr;
++  }
++
++  void SimulateDelayedShowPopup(WebContentsImpl* contents) {
++    contents->ShowCreatedWidget(process_id_, routing_id_, initial_rect_,
++                                initial_anchor_rect_);
++  }
++
++  // blink::mojom::PopupWidgetHostInterceptorForTesting:
++  blink::mojom::PopupWidgetHost* GetForwardingInterface() override {
++    return popup_widget_.get();
++  }
++
++  void ShowPopup(const gfx::Rect& initial_rect,
++                 const gfx::Rect& initial_anchor_rect,
++                 ShowPopupCallback callback) override {
++    initial_rect_ = initial_rect;
++    initial_anchor_rect_ = initial_anchor_rect;
++    if (defer_show_popup_) {
++      std::move(callback).Run();
++    } else if (auto* forwarding = GetForwardingInterface()) {
++      forwarding->ShowPopup(initial_rect, initial_anchor_rect,
++                            std::move(callback));
++    }
++    show_popup_called_ = true;
++  }
++
++  void RequestClosePopup() override {
++    // Suppress renderer-initiated close requests to simulate a compromised
++    // renderer that keeps its popup open across navigation or frame deletion.
++  }
++
++  void DidCreatePopupWidget(RenderWidgetHost* render_widget_host) {
++    process_id_ = render_widget_host->GetProcess()->GetID();
++    routing_id_ = render_widget_host->GetRoutingID();
++    auto* rwhi = static_cast<RenderWidgetHostImpl*>(render_widget_host);
++    popup_widget_ = rwhi->GetWeakPtr();
++    std::ignore =
++        rwhi->popup_widget_host_receiver_for_testing().SwapImplForTesting(this);
++  }
++
++  RenderWidgetHostImpl* popup_widget() const { return popup_widget_.get(); }
++  int32_t process_id() const { return process_id_.value(); }
++  int32_t routing_id() const { return routing_id_; }
++
++ private:
++  raw_ptr<RenderFrameHostImpl> frame_host_;
++  std::optional<CreateNewPopupWidgetInterceptor>
++      create_new_popup_widget_interceptor_;
++  const bool defer_show_popup_;
++  bool show_popup_called_ = false;
++  gfx::Rect initial_rect_;
++  gfx::Rect initial_anchor_rect_;
++  base::WeakPtr<RenderWidgetHostImpl> popup_widget_;
++  int32_t routing_id_ = IPC::mojom::kRoutingIdNone;
++  ChildProcessId process_id_;
++};
++
++}  // namespace
++
++// Regression test for https://crbug.com/556899544:
++// Verify that a popup widget created while a document is active is destroyed
++// when the document leaves the active state (e.g. navigates away / enters
++// BFCache), and cannot be shown over the successor document.
++IN_PROC_BROWSER_TEST_F(RenderWidgetHostSitePerProcessTest,
++                       DeferredShowPopupAfterCreatorFrameInactive) {
++  GURL main_url(embedded_test_server()->GetURL(
++      "a.com", "/site_isolation/page-with-select.html"));
++  EXPECT_TRUE(NavigateToURL(shell(), main_url));
++  SimulateEndOfPaintHoldingOnPrimaryMainFrame(shell()->web_contents());
++
++  auto* contents = static_cast<WebContentsImpl*>(shell()->web_contents());
++  RenderFrameHostImpl* root_frame_host =
++      contents->GetPrimaryFrameTree().root()->current_frame_host();
++
++  PopupLifecycleTestInterceptor interceptor(root_frame_host,
++                                            /*defer_show_popup=*/true);
++  interceptor.OpenSelectPopupAndWait();
++
++  ASSERT_TRUE(interceptor.popup_widget());
++  EXPECT_EQ(1u, contents->GetPopupWidgets().size());
++  EXPECT_FALSE(contents->GetPopupWidgets()[0]->IsShowing());
++
++  // Navigate the tab cross-origin so the creator document leaves kActive.
++  GURL next_url(embedded_test_server()->GetURL("b.com", "/title1.html"));
++  EXPECT_TRUE(NavigateToURL(shell(), next_url));
++
++  // The pending popup widget should have been destroyed when the creator
++  // RenderFrameHost left LifecycleState::kActive.
++  EXPECT_FALSE(interceptor.popup_widget());
++  EXPECT_FALSE(RenderWidgetHost::FromID(interceptor.process_id(),
++                                        interceptor.routing_id()));
++  EXPECT_TRUE(contents->GetPopupWidgets().empty());
++
++  // Attempting to show the widget after its creator frame became inactive
++  // should safely no-op.
++  interceptor.SimulateDelayedShowPopup(contents);
++  EXPECT_TRUE(contents->GetPopupWidgets().empty());
++}
++
++// Verify that an already-shown popup widget created by an out-of-process
++// subframe is destroyed when the subframe is removed from the DOM, even if a
++// compromised renderer suppresses RequestClosePopup().
++IN_PROC_BROWSER_TEST_F(RenderWidgetHostSitePerProcessTest,
++                       ShownSubframePopupDestroyedWhenSubframeRemoved) {
++  GURL main_url(embedded_test_server()->GetURL(
++      "a.com", "/cross_site_iframe_factory.html?a(b)"));
++  EXPECT_TRUE(NavigateToURL(shell(), main_url));
++
++  auto* contents = static_cast<WebContentsImpl*>(shell()->web_contents());
++  FrameTreeNode* root = contents->GetPrimaryFrameTree().root();
++  ASSERT_EQ(1u, root->child_count());
++  FrameTreeNode* child_node = root->child_at(0);
++
++  GURL subframe_select_url(embedded_test_server()->GetURL(
++      "b.com", "/site_isolation/page-with-select.html"));
++  EXPECT_TRUE(NavigateToURLFromRenderer(child_node, subframe_select_url));
++  SimulateEndOfPaintHoldingOnPrimaryMainFrame(shell()->web_contents());
++
++  RenderFrameHostImpl* child_rfh = child_node->current_frame_host();
++  PopupLifecycleTestInterceptor interceptor(child_rfh,
++                                            /*defer_show_popup=*/false);
++  interceptor.OpenSelectPopupAndWait();
++
++  ASSERT_TRUE(interceptor.popup_widget());
++  ASSERT_EQ(1u, contents->GetPopupWidgets().size());
++  EXPECT_TRUE(contents->GetPopupWidgets()[0]->IsShowing());
++
++  // Remove the iframe from the main document.
++  EXPECT_TRUE(ExecJs(root->current_frame_host(),
++                     "document.querySelector('iframe').remove();"));
++
++  EXPECT_FALSE(interceptor.popup_widget());
++  EXPECT_TRUE(contents->GetPopupWidgets().empty());
++}
++
+ #endif
+ 
+ #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index 7496fda1e2dfe84707dea050dfbc74f0b724bfa5..cf7c9ef6ceb884c2e1411d767d709342f1d20fc4 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -6037,13 +6037,28 @@ void WebContentsImpl::ShowCreatedWidget(ChildProcessId process_id,
+     return;
+   }
+ 
++  RenderWidgetHostImpl* render_widget_host_impl = widget_host_view->host();
++
++  // Do not show a popup widget whose creator document is no longer active
++  // (e.g., pending deletion, in BFCache, prerendering, or already destroyed).
++  RenderFrameHostImpl* creator_rfh =
++      render_widget_host_impl->GetPopupCreatorFrameId().has_value()
++          ? RenderFrameHostImpl::FromID(
++                *render_widget_host_impl->GetPopupCreatorFrameId())
++          : nullptr;
++  if (!creator_rfh || !creator_rfh->IsActive() ||
++      WebContents::FromRenderFrameHost(creator_rfh) != this) {
++    render_widget_host_impl->ShutdownAndDestroyWidget(true);
++    return;
++  }
++
+   RenderWidgetHostImpl* rwh = GetPrimaryMainFrame()->GetRenderWidgetHost();
+   if (base::FeatureList::IsEnabled(
+           blink::features::kBlockSelectPopupUnfocusedWindow) &&
+       !rwh->is_active()) {
+     // If the OS window isn't focused, then don't open select element popups for
+     // it: https://issues.chromium.org/issues/365089001
+-    widget_host_view->host()->ShutdownAndDestroyWidget(true);
++    render_widget_host_impl->ShutdownAndDestroyWidget(true);
+     return;
+   }
+ 
+@@ -6087,8 +6102,6 @@ void WebContentsImpl::ShowCreatedWidget(ChildProcessId process_id,
+                   bottom_right.y() - origin.y());
+   }
+ 
+-  RenderWidgetHostImpl* render_widget_host_impl = widget_host_view->host();
+-
+   // A background tab cannot show a popup over the active tab.
+   if (GetVisibility() != Visibility::VISIBLE) {
+     render_widget_host_impl->ShutdownAndDestroyWidget(true);
+@@ -6157,7 +6170,6 @@ RenderWidgetHostView* WebContentsImpl::GetCreatedWidget(
+ 
+   auto iter = pending_widgets_.find(GlobalRoutingID(process_id, route_id));
+   if (iter == pending_widgets_.end()) {
+-    DCHECK(false);
+     return nullptr;
+   }
+ 
+@@ -6173,6 +6185,22 @@ RenderWidgetHostView* WebContentsImpl::GetCreatedWidget(
+   return widget_host->GetView();
+ }
+ 
++void WebContentsImpl::ClosePopupWidgetsForFrame(
++    RenderFrameHost* render_frame_host) {
++  GlobalRenderFrameHostId creator_frame_id = render_frame_host->GetGlobalId();
++  std::vector<base::WeakPtr<RenderWidgetHostImpl>> widgets_to_destroy;
++  for (const auto& [_, host] : created_widgets_) {
++    if (host->GetPopupCreatorFrameId() == creator_frame_id) {
++      widgets_to_destroy.push_back(host->GetWeakPtr());
++    }
++  }
++  for (base::WeakPtr<RenderWidgetHostImpl>& widget : widgets_to_destroy) {
++    if (widget) {
++      widget->ShutdownAndDestroyWidget(true);
++    }
++  }
++}
++
+ void WebContentsImpl::CreateMediaPlayerHostForRenderFrameHost(
+     RenderFrameHostImpl* frame_host,
+     mojo::PendingAssociatedReceiver<media::mojom::MediaPlayerHost> receiver) {
+@@ -9379,6 +9407,7 @@ void WebContentsImpl::RenderFrameDeleted(
+     RenderFrameHostImpl* render_frame_host) {
+   TRACE_EVENT1("content", "WebContentsImpl::RenderFrameDeleted",
+                "render_frame_host", render_frame_host);
++  ClosePopupWidgetsForFrame(render_frame_host);
+   {
+     SCOPED_UMA_HISTOGRAM_TIMER("WebContentsObserver.RenderFrameDeleted");
+     observers_.NotifyObservers(&WebContentsObserver::RenderFrameDeleted,
+@@ -12790,16 +12819,20 @@ void WebContentsImpl::RenderFrameHostStateChanged(
+                        "render_frame_host", render_frame_host, "old_state",
+                        old_state, "new_state", new_state);
+ 
++  if (old_state == LifecycleState::kActive) {
+ #if BUILDFLAG(IS_ANDROID)
+-  if (old_state == LifecycleState::kActive && !render_frame_host->GetParent()) {
+-    // TODO(sreejakshetty): Remove this reset when ColorChooserHolder becomes
+-    // per-frame.
+-    // Close the color chooser popup when RenderFrameHost changes state from
+-    // kActive.
+-    color_chooser_holder_.reset();
+-  }
++    if (!render_frame_host->GetParent()) {
++      // TODO(sreejakshetty): Remove this reset when ColorChooserHolder becomes
++      // per-frame.
++      // Close the color chooser popup when RenderFrameHost changes state from
++      // kActive.
++      color_chooser_holder_.reset();
++    }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
++    ClosePopupWidgetsForFrame(render_frame_host);
++  }
++
+   observers_.NotifyObservers(&WebContentsObserver::RenderFrameHostStateChanged,
+                              render_frame_host, old_state, new_state);
+ }
+diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
+index 8fe807ab53099149d396bb34f826ff4030d1c4a5..1d49102d4de6657cd790a6458153dd2aa4fb3968 100644
+--- a/content/browser/web_contents/web_contents_impl.h
++++ b/content/browser/web_contents/web_contents_impl.h
+@@ -2091,6 +2091,10 @@ class CONTENT_EXPORT WebContentsImpl
+   RenderWidgetHostView* GetCreatedWidget(ChildProcessId process_id,
+                                          int route_id);
+ 
++  // Closes and destroys any pending or shown popup widgets created by
++  // `render_frame_host`.
++  void ClosePopupWidgetsForFrame(RenderFrameHost* render_frame_host);
++
+   // Finds the new CreatedWindow by |main_frame_widget_route_id|, initializes
+   // it for renderer-initiated creation, and returns it. Note that this can only
+   // be called once as this call also removes it from the internal map.

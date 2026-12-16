@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Antonio Maiorano <amaiorano@google.com>
+Date: Mon, 7 Dec 2026 17:59:57 -0800
+Subject: [M158] [native] Fix off-by-one in oversized copy row thresholds
+
+Original change's description:
+> [native] Fix off-by-one in oversized copy row thresholds
+>
+> With >= thresholds on kMaxTexelsPerRow (16384) and kMaxBytesPerRow
+> (256 KiB), compact rows of 16384-wide textures trigger oversized-row
+> splitting even though per-row splitting cannot shrink a single row's
+> width (and depth/stencil copies cannot be split into partial
+> subresources at all).
+>
+> Intel GPUs encode a buffer<->texture copy's texels per row and bytes
+> per row as (value - 1) in 14-bit and 18-bit hardware register fields,
+> so up to 16384 texels and 256 KiB per row inclusive fit without
+> wrapping. Using strict > avoids pointless per-row splits on 16384-wide
+> textures and eliminates the need for horizontal row splitting (and
+> depth/stencil render-pass blit workarounds) in follow-up changes for
+> staging and depth/stencil copies.
+>
+> Update boundary unit tests and extend CopyTests to verify exact
+> inclusive and just-above limits for buffer-to-texture and
+> texture-to-buffer copies, including compact 16384-wide color and
+> depth/stencil textures.
+>
+> Bug: 587994305, 481934465
+> Change-Id: I66a6e55a93b7cb7cd6e9cef2a58efdb6b7527a26
+> Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/365396
+> Reviewed-by: Kai Ninomiya <kainino@chromium.org>
+> Commit-Queue: Antonio Maiorano <amaiorano@google.com>
+
+(cherry picked from commit e5c14141fc9b6bd82f9fc6a74dfd40bcbe989f5e)
+
+Bug: 593322301,587994305,481934465
+Change-Id: I66a6e55a93b7cb7cd6e9cef2a58efdb6b7527a26
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/369576
+Auto-Submit: Chrome Cherry Picker <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Bot-Commit: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+Commit-Queue: rubber-stamper@appspot.gserviceaccount.com <rubber-stamper@appspot.gserviceaccount.com>
+
+Electron adaptation notes (44-x-y): Backport of https://dawn-review.googlesource.com/c/dawn/+/365396, cherry-picked from its M158 landing (https://dawn-review.googlesource.com/c/dawn/+/369576, upstream commit eddeb7ff8831a645b5d17a44c4d7cfce17f4bc71). Test-only conflicts in src/dawn/tests/end2end/CopyTests.cpp; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/src/dawn/native/BufferTextureCopyOversizedRow.cpp b/src/dawn/native/BufferTextureCopyOversizedRow.cpp
+index 44ea551b2ba70b68f2033aa4eaed930033df65a5..e5f8f9bd86f75a2d53bd7a40ad859d1f6529d85d 100644
+--- a/src/dawn/native/BufferTextureCopyOversizedRow.cpp
++++ b/src/dawn/native/BufferTextureCopyOversizedRow.cpp
+@@ -39,11 +39,12 @@ namespace dawn::native {
+ 
+ namespace {
+ 
+-// Intel GPUs store a buffer<->texture copy's bytes per row and texels per row in two separate
+-// hardware register fields: bytes per row is 18 bits and texels per row is 14 bits. The two must
+-// be checked independently: bytesPerRow == texelsPerRow * bytesPerBlock, so a format with a small
+-// bytesPerBlock (e.g. R8Unorm, 1 byte/texel) can push texelsPerRow past 2^14 while bytesPerRow is
+-// still nowhere near 2^18. See crbug.com/481934465.
++// Intel GPUs encode a buffer<->texture copy's bytes per row and texels per row as (value - 1) in
++// 18-bit and 14-bit hardware register fields, so up to 2^18 bytes (256 KiB) and 2^14 (16384)
++// texels inclusive fit without wrapping. The two must be checked independently:
++// bytesPerRow == texelsPerRow * bytesPerBlock, so a format with a small bytesPerBlock (e.g.
++// R8Unorm, 1 byte/texel) can push texelsPerRow past 2^14 while bytesPerRow is still nowhere near
++// 2^18. See crbug.com/481934465.
+ // These thresholds also cover the larger row pitch overflow / wrap-around limits on ARM Mali
+ // (2^28 bytes, crbug.com/569161611), ImgTec PowerVR (2^28 bytes, crbug.com/529867799),
+ // Qualcomm Adreno (2^28 bytes, crbug.com/380487895), and NVIDIA (2^31 bytes, crbug.com/583083283).
+@@ -88,9 +89,9 @@ bool NeedsBufferTextureCopySplitForOversizedRow(const BufferCopy& bufferCopy,
+                                                 const BlockExtent3D& copySize,
+                                                 const TypedTexelBlockInfo& blockInfo) {
+     const uint64_t bytesPerRow = blockInfo.ToBytes(bufferCopy.blocksPerRow);
+-    const bool exceedsMaxBytesPerRow = bytesPerRow >= kMaxBytesPerRow;
++    const bool exceedsMaxBytesPerRow = bytesPerRow > kMaxBytesPerRow;
+     const bool exceedsMaxTexelsPerRow =
+-        static_cast<uint64_t>(blockInfo.ToTexelWidth(bufferCopy.blocksPerRow)) >= kMaxTexelsPerRow;
++        static_cast<uint64_t>(blockInfo.ToTexelWidth(bufferCopy.blocksPerRow)) > kMaxTexelsPerRow;
+     const bool exceedsMaxBytesPerImage =
+         copySize.depthOrArrayLayers > BlockCount{1u} &&
+         blockInfo.ToBytes(bufferCopy.blocksPerRow * bufferCopy.rowsPerImage) >= kMaxBytesPerImage;
+diff --git a/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp b/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp
+index 86b4d67e6a55f62c24cc2482134088adab65eca1..7ee84f8c8cc69391a554aaae7a90355efad7676b 100644
+--- a/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp
++++ b/src/dawn/tests/unittests/native/CommandBufferEncodingTests.cpp
+@@ -412,9 +412,9 @@ TEST_F(CommandBufferEncodingTests, DanglingDestroyedBufferPointerT2B) {
+ }
+ 
+ // Verify that multi-slice CopyBufferToTexture and CopyTextureToBuffer with oversized bytesPerRow
+-// (>= 256 KiB) are split into per-slice, per-row copy commands with 64-bit buffer offsets.
++// (> 256 KiB) are split into per-slice, per-row copy commands with 64-bit buffer offsets.
+ TEST_F(CommandBufferEncodingTests, OversizedBytesPerRowSplitsCopyCommands) {
+-    constexpr uint32_t kBytesPerRow = 1u << 18;  // 256 KiB
++    constexpr uint32_t kBytesPerRow = (1u << 18) + 256;  // > 256 KiB
+     constexpr uint32_t kRowsPerImage = 3;
+     constexpr uint64_t kBytesPerImage = uint64_t{kBytesPerRow} * kRowsPerImage;
+     constexpr wgpu::Extent3D kCopySize = {2, 2, 2};
+@@ -490,20 +490,20 @@ TEST(BufferTextureCopyOversizedRowTests, NeedsSplit) {
+         return copy;
+     };
+ 
+-    // bytesPerRow threshold (256 KiB == 16384 RGBA32 blocks, or 8192 32-byte blocks where
+-    // texelsPerRow == 8192 < 16384).
++    // bytesPerRow threshold (> 256 KiB == 16384 RGBA32 blocks, or 8192 32-byte blocks where
++    // texelsPerRow == 8192 <= 16384).
+     EXPECT_FALSE(
+-        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16383, 2), kSingleSlice, kRGBA32));
+-    EXPECT_TRUE(
+         NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16384, 2), kSingleSlice, kRGBA32));
+-    EXPECT_FALSE(
+-        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(8191, 2), kSingleSlice, kBlock32B));
+     EXPECT_TRUE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16385, 2), kSingleSlice, kRGBA32));
++    EXPECT_FALSE(
+         NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(8192, 2), kSingleSlice, kBlock32B));
++    EXPECT_TRUE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(8193, 2), kSingleSlice, kBlock32B));
+ 
+-    // texelsPerRow threshold (16384 R8 blocks, even though bytesPerRow == 16 KiB < 256 KiB).
+-    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16383, 2), kSingleSlice, kR8));
+-    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16384, 2), kSingleSlice, kR8));
++    // texelsPerRow threshold (> 16384 R8 blocks, even though bytesPerRow == 16 KiB <= 256 KiB).
++    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16384, 2), kSingleSlice, kR8));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16385, 2), kSingleSlice, kR8));
+ 
+     // bytesPerImage threshold (256 MiB == 64 RGBA8 blocks/row * 2^20 rows/image) applies only to
+     // multi-slice copies, and handles max `uint32_t` layout strides without `uint64_t` overflow.
+@@ -534,23 +534,23 @@ TEST(BufferTextureCopyOversizedRowTests, NeedsSplitLayout) {
+         return layout;
+     };
+ 
+-    // bytesPerRow (256 KiB == 1u << 18) and texelsPerRow (16384, including non-block-aligned
+-    // `16383 * 4 + 1` which rounds up to 16384 RGBA8 blocks).
+-    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout((1u << 18) - 32, 2),
+-                                                            kSingleSlice, kBlock32B));
+-    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout((1u << 18) - 31, 2),
++    // bytesPerRow (> 256 KiB == 1u << 18) and texelsPerRow (> 16384, including non-block-aligned
++    // `16384 * 4 + 1` which rounds up to 16385 RGBA8 blocks).
++    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(1u << 18, 2), kSingleSlice,
++                                                            kBlock32B));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout((1u << 18) + 1, 2),
+                                                            kSingleSlice, kBlock32B));
+-    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout((1u << 18) - 16, 2),
+-                                                            kSingleSlice, kRGBA32));
+-    EXPECT_TRUE(
++    EXPECT_FALSE(
+         NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(1u << 18, 2), kSingleSlice, kRGBA32));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout((1u << 18) + 1, 2),
++                                                           kSingleSlice, kRGBA32));
+     EXPECT_FALSE(
+-        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16383, 2), kSingleSlice, kR8));
+-    EXPECT_TRUE(
+         NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16384, 2), kSingleSlice, kR8));
++    EXPECT_TRUE(
++        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16385, 2), kSingleSlice, kR8));
+     EXPECT_FALSE(
+-        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16383 * 4, 2), kSingleSlice, kRGBA8));
+-    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16383 * 4 + 1, 2),
++        NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16384 * 4, 2), kSingleSlice, kRGBA8));
++    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeLayout(16384 * 4 + 1, 2),
+                                                            kSingleSlice, kRGBA8));
+ 
+     // Multi-slice bytesPerImage threshold (256 MiB == 256 * 2^20) and max `uint32_t` strides.

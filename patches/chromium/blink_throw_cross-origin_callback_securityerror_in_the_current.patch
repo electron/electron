@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jeremy Roman <jbroman@chromium.org>
+Date: Mon, 14 Dec 2026 18:37:19 -0800
+Subject: [blink] Throw cross-origin callback SecurityError in the current
+ realm
+
+When a Web IDL callback function or callback interface wraps a
+non-callable cross-origin object, its relevant realm is left unset so
+invoking it throws or reports a SecurityError. Previously, throwing
+unconditionally entered the callback's stored incumbent context, which
+created the thrown DOMException in that incumbent realm instead of the
+calling realm. That both leaked an exception object from the incumbent
+realm to synchronous callers and risked entering a detached context.
+
+Throw in the currently entered context whenever one is active, and only
+enter the stored incumbent context when no context is entered (such as
+asynchronous error reporting paths) and the incumbent context is still
+valid. Guard reporting against an invalid incumbent context as well.
+
+Fixed: 596059056
+Bug: 589392161
+Change-Id: I7a16184e459f22c118f5a1831f996c80f59652fd
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8866796
+Reviewed-by: Andrey Kosyakov <caseq@chromium.org>
+Commit-Queue: Jeremy Roman <jbroman@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1772591}
+
+Electron adaptation notes (44-x-y): Cherry-picked from the main landing (upstream commit 8381cc9b6f7cab2208a6a5526a8b36329e603fba). Test-only conflicts in third_party/blink/renderer/bindings/core/v8/binding_security_test.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/third_party/blink/renderer/platform/bindings/callback_function_base.cc b/third_party/blink/renderer/platform/bindings/callback_function_base.cc
+index 39ebe35849cf33d17854f0c5d2ea4665f1fc4437..47501679adb95b6ecdc455f598e093d403c5e68b 100644
+--- a/third_party/blink/renderer/platform/bindings/callback_function_base.cc
++++ b/third_party/blink/renderer/platform/bindings/callback_function_base.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/platform/bindings/callback_function_base.h"
+ 
++#include <optional>
++
+ #include "base/functional/callback.h"
+ #include "third_party/blink/renderer/platform/bindings/binding_security_for_platform.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_messages.h"
+@@ -59,6 +61,9 @@ ScriptState* CallbackFunctionBase::CallbackRelevantScriptStateOrReportError(
+   }
+ 
+   // Report a SecurityError due to a cross origin callback object.
++  if (!incumbent_script_state_->ContextIsValid()) {
++    return nullptr;
++  }
+   ScriptState::Scope incumbent_scope(incumbent_script_state_);
+   v8::TryCatch try_catch(GetIsolate());
+   try_catch.SetVerbose(true);
+@@ -78,8 +83,22 @@ ScriptState* CallbackFunctionBase::CallbackRelevantScriptStateOrThrowException(
+   }
+ 
+   // Throw a SecurityError due to a cross origin callback object.
+-  ScriptState::Scope incumbent_scope(incumbent_script_state_);
+-  ExceptionState exception_state(GetIsolate());
++  // When called synchronously from script, a context is already entered and
++  // the exception belongs in that current realm (matching standard Web IDL and
++  // HTML cross-origin access errors) rather than |incumbent_script_state_|,
++  // which may belong to a different or detached realm. When no context is
++  // entered (for example, async InvokeAndReportException() calls from C++),
++  // fall back to |incumbent_script_state_| if it is still valid so the error
++  // can be reported in the registering realm.
++  v8::Isolate* isolate = GetIsolate();
++  std::optional<ScriptState::Scope> incumbent_scope;
++  if (!isolate->InContext()) {
++    if (!incumbent_script_state_->ContextIsValid()) {
++      return nullptr;
++    }
++    incumbent_scope.emplace(incumbent_script_state_);
++  }
++  ExceptionState exception_state(isolate);
+   exception_state.ThrowSecurityError(ExceptionMessages::FailedToExecute(
+       operation_name, interface_name,
+       "An invocation of the provided callback failed due to cross origin "
+diff --git a/third_party/blink/renderer/platform/bindings/callback_interface_base.cc b/third_party/blink/renderer/platform/bindings/callback_interface_base.cc
+index 73ffcb1e8c6d8030a0aeebca4b5e6d540b3291d7..516b2968eb40d982ee0703e6c383bc10095d275b 100644
+--- a/third_party/blink/renderer/platform/bindings/callback_interface_base.cc
++++ b/third_party/blink/renderer/platform/bindings/callback_interface_base.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/platform/bindings/callback_interface_base.h"
+ 
++#include <optional>
++
+ #include "third_party/blink/renderer/platform/bindings/binding_security_for_platform.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_messages.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+@@ -53,10 +55,14 @@ void CallbackInterfaceBase::Trace(Visitor* visitor) const {
+ ScriptState* CallbackInterfaceBase::CallbackRelevantScriptStateOrReportError(
+     const char* interface_name,
+     const char* operation_name) {
+-  if (callback_relevant_script_state_)
++  if (callback_relevant_script_state_) [[likely]] {
+     return callback_relevant_script_state_.Get();
++  }
+ 
+   // Report a SecurityError due to a cross origin callback object.
++  if (!incumbent_script_state_->ContextIsValid()) {
++    return nullptr;
++  }
+   ScriptState::Scope incumbent_scope(incumbent_script_state_);
+   v8::TryCatch try_catch(GetIsolate());
+   try_catch.SetVerbose(true);
+@@ -71,12 +77,27 @@ ScriptState* CallbackInterfaceBase::CallbackRelevantScriptStateOrReportError(
+ ScriptState* CallbackInterfaceBase::CallbackRelevantScriptStateOrThrowException(
+     const char* interface_name,
+     const char* operation_name) {
+-  if (callback_relevant_script_state_)
++  if (callback_relevant_script_state_) [[likely]] {
+     return callback_relevant_script_state_.Get();
++  }
+ 
+   // Throw a SecurityError due to a cross origin callback object.
+-  ScriptState::Scope incumbent_scope(incumbent_script_state_);
+-  ExceptionState exception_state(GetIsolate());
++  // When called synchronously from script, a context is already entered and
++  // the exception belongs in that current realm (matching standard Web IDL and
++  // HTML cross-origin access errors) rather than |incumbent_script_state_|,
++  // which may belong to a different or detached realm. When no context is
++  // entered (for example, async InvokeAndReportException() calls from C++),
++  // fall back to |incumbent_script_state_| if it is still valid so the error
++  // can be reported in the registering realm.
++  v8::Isolate* isolate = GetIsolate();
++  std::optional<ScriptState::Scope> incumbent_scope;
++  if (!isolate->InContext()) {
++    if (!incumbent_script_state_->ContextIsValid()) {
++      return nullptr;
++    }
++    incumbent_scope.emplace(incumbent_script_state_);
++  }
++  ExceptionState exception_state(isolate);
+   exception_state.ThrowSecurityError(ExceptionMessages::FailedToExecute(
+       operation_name, interface_name,
+       "An invocation of the provided callback failed due to cross origin "
+diff --git a/third_party/blink/web_tests/bindings/node-filter-cross-origin-exception-realm.html b/third_party/blink/web_tests/bindings/node-filter-cross-origin-exception-realm.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..4d569fa182987cf7f41035a7d4ec255fa88bf01b
+--- /dev/null
++++ b/third_party/blink/web_tests/bindings/node-filter-cross-origin-exception-realm.html
+@@ -0,0 +1,38 @@
++<!doctype html>
++<meta charset="utf-8">
++<title>Cross-origin NodeFilter throws SecurityError in the caller's realm</title>
++<script src="../resources/testharness.js"></script>
++<script src="../resources/testharnessreport.js"></script>
++<body>
++<iframe id="cross-origin" sandbox></iframe>
++<script>
++"use strict";
++
++const crossOriginFrame = document.getElementById("cross-origin");
++const crossOriginWin = crossOriginFrame.contentWindow;
++
++function createIteratorInNewFrame(t) {
++  const frame = document.createElement("iframe");
++  document.body.appendChild(frame);
++  t.add_cleanup(() => frame.remove());
++  const win = frame.contentWindow;
++  win.crossOriginWin = crossOriginWin;
++  const iterator = win.eval(
++    "parent.document.createNodeIterator(parent.document.body, NodeFilter.SHOW_ELEMENT, crossOriginWin)"
++  );
++  return { frame, iterator };
++}
++
++test((t) => {
++  assert_equals(crossOriginFrame.contentDocument, null);
++  const { iterator } = createIteratorInNewFrame(t);
++  assert_throws_dom("SecurityError", DOMException, () => iterator.nextNode());
++}, "Cross-origin NodeFilter throws SecurityError in the calling realm");
++
++test((t) => {
++  const { frame, iterator } = createIteratorInNewFrame(t);
++  frame.remove();
++  assert_throws_dom("SecurityError", DOMException, () => iterator.nextNode());
++}, "Cross-origin NodeFilter throws SecurityError in the calling realm after creating frame detaches");
++</script>
++</body>

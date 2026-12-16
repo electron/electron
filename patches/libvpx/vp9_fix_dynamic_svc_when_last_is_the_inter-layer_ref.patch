@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marco Paniconi <marpan@google.com>
+Date: Sun, 29 Nov 2026 08:43:10 +0000
+Subject: vp9: Fix dynamic SVC when LAST is the inter-layer ref
+
+When svc_force_zero_mode is set and force_mv_inter_layer is 0
+(e.g., downsample_filter_phase == 0 after disabling/re-enabling
+the top spatial layer), vp9_pick_inter_mode() only checked
+frame_mv[this_mode][ref_frame].as_int != 0. If use_base_mv seeded
+frame_mv[NEWMV][LAST_FRAME] with (0, 0), NEWMV bypassed that check
+and ran search_new_mv() on the smaller unscaled LAST_FRAME buffer.
+
+Note that commit 3f3482688 avoids the phase == 0 trigger for 1/2
+scaling by resetting downsample_filter_phase back to 8, while this
+fixes the underlying use_base_mv and svc_force_zero_mode gap:
+- Disable use_base_mv in find_predictors() when vp9_is_scaled(sf).
+- Skip NEWMV at the svc_force_zero_mode gate.
+
+Also add a unit test in encode_api_test.cc.
+
+Bug: 590961992
+Change-Id: I655c1be623ee4b906b26b039eedfb0ce80c516fd
+(cherry picked from commit 3187592c8f904e7b975e715843a91df5b775f986)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/webm/libvpx/+/8878156, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/webm/libvpx/+/8892293, upstream commit 2eb729d98183338521ff0d5d63227f4f6bd6d97b). Test-only conflicts in test/encode_api_test.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/vp9/encoder/vp9_pickmode.c b/vp9/encoder/vp9_pickmode.c
+index 0529093bdb3eddd850386fd1248bd6c5cf6d1c18..0369b5b4159dd379e12527d76dae60f4dc0ecc82 100644
+--- a/vp9/encoder/vp9_pickmode.c
++++ b/vp9/encoder/vp9_pickmode.c
+@@ -1306,11 +1306,11 @@ static INLINE void find_predictors(
+                        x->mbmi_ext->mode_context);
+     } else {
+       // Only use base_mv when a lower spatial layer was encoded in this
+-      // superframe.
++      // superframe and the reference frame is not scaled.
+       const_motion[ref_frame] =
+           mv_refs_rt(cpi, cm, x, xd, tile_info, xd->mi[0], ref_frame,
+                      candidates, &frame_mv[NEWMV][ref_frame], mi_row, mi_col,
+-                     (int)(cpi->svc.use_base_mv &&
++                     (int)(cpi->svc.use_base_mv && !vp9_is_scaled(sf) &&
+                            cpi->svc.spatial_layer_id >
+                                cpi->svc.first_spatial_layer_to_encode));
+     }
+@@ -2217,8 +2217,11 @@ void vp9_pick_inter_mode(VP9_COMP *cpi, MACROBLOCK *x, TileDataEnc *tile_data,
+     }
+ 
+     if (cpi->use_svc) {
++      // Skip NEWMV on an unscaled inter-layer reference: search_new_mv()
++      // reads the unscaled reference buffer directly, and use_base_mv can
++      // seed NEWMV with (0, 0) on LAST_FRAME.
+       if (!force_mv_inter_layer && svc_force_zero_mode[ref_frame - 1] &&
+-          frame_mv[this_mode][ref_frame].as_int != 0)
++          (this_mode == NEWMV || frame_mv[this_mode][ref_frame].as_int != 0))
+         continue;
+     }
+ 

@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Emmanuele Bassi <ebassi@igalia.com>
+Date: Mon, 14 Dec 2026 08:28:55 -0800
+Subject: [M159] Validate text coalescing state and append errors in
+ xsltAddTextString
+
+Original change's description:
+> Validate text coalescing state and append errors in xsltAddTextString
+>
+> Update xsltAddTextString in third_party/libxslt to validate
+> xmlNodeAddContent return values and require a non-null ctxt->lasttext
+> before taking the text-coalescing cache fast path. Previously, an
+> unchecked xmlNodeAddContent failure could leave target->content
+> referencing a pooled xmlDict string while still caching that pointer in
+> ctxt->lasttext, and an unguarded pointer comparison could match when
+> both ctxt->lasttext and target->content were null.
+>
+> Handling append failures, updating the transform state on error, and
+> enforcing the cache ownership checks ensure that xmlRealloc is only
+> called on exclusively owned heap buffers. Also add unit tests in
+> xml_document_parser_test.cc to verify allocation failure handling and
+> xmlDict string lifetime preservation.
+>
+> TAG=agy
+>
+> Change-Id: Ib0205dffbb59ea5746b32d0a0576af966c34c63f
+> Fixed: 584257394
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8816933
+> Reviewed-by: Joey Arhar <jarhar@chromium.org>
+> Reviewed-by: Mason Freed <masonf@chromium.org>
+> Commit-Queue: Mason Freed <masonf@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1752308}
+
+(cherry picked from commit a1d8363fa687a714c30e9397017724e495be9fd4)
+
+Bug: 589981468,584257394
+Change-Id: Ib0205dffbb59ea5746b32d0a0576af966c34c63f
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8974811
+Commit-Queue: David Baron <dbaron@chromium.org>
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Reviewed-by: David Baron <dbaron@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8154@{#3258}
+Cr-Branched-From: 5abc82b75a12aba2070f008c93349d463e81dc10-refs/heads/main@{#1739869}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8816933, cherry-picked from its M159 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8974811, upstream commit a5f7e4829bd951cd71d35e978f085f46fa529310). Test-only conflicts in third_party/blink/renderer/core/xml/parser/xml_document_parser_test.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
+index 1125f05e936054082e5c7ff1664338d7df9fddab..d97c7bd7e5b038516f67fa65f4ba3126c524cbb3 100644
+--- a/third_party/blink/renderer/core/BUILD.gn
++++ b/third_party/blink/renderer/core/BUILD.gn
+@@ -1611,6 +1611,8 @@ source_set("unit_tests") {
+     "//third_party/blink/renderer/platform:test_support",
+     "//third_party/fuzztest",
+     "//third_party/harfbuzz",
++    "//third_party/libxml",
++    "//third_party/libxslt",
+     "//ui/accessibility:ax_base",
+     "//ui/base/cursor",
+     "//ui/base/cursor/mojom:cursor_type_blink",
+diff --git a/third_party/libxslt/chromium/0011-Check-allocation-failure-in-xsltAddTextString.patch b/third_party/libxslt/chromium/0011-Check-allocation-failure-in-xsltAddTextString.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec68ca91449b5e73558f114bbaecd627d3687ff6
+--- /dev/null
++++ b/third_party/libxslt/chromium/0011-Check-allocation-failure-in-xsltAddTextString.patch
+@@ -0,0 +1,57 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Emmanuele Bassi <ebassi@igalia.com>
++Date: Mon, 16 Nov 2026 09:35:00 +0000
++Subject: [PATCH] Check allocation failure in xsltAddTextString
++
++When appending text to an existing text or CDATA node outside the
++lasttext fast path, xsltAddTextString ignored the return value of
++xmlNodeAddContent and unconditionally stored target->content in
++ctxt->lasttext. If xmlStrncatNew failed (for example due to INT_MAX
++length limits or allocation failure), target->content remained unchanged
++(such as an interned string in style->dict) and a subsequent append
++passed that pointer to xmlRealloc.
++
++Use xmlNodeAddContentLen, reset ctxt->lasttext and report an error when
++it fails, and check that ctxt->lasttext is non-NULL before entering the
++in-place coalescing branch.
++---
++ libxslt/transform.c | 11 ++++++++---
++ 1 file changed, 8 insertions(+), 3 deletions(-)
++
++diff --git a/libxslt/transform.c b/libxslt/transform.c
++index 7e00995d87145..fedbe1f717795 100644
++--- a/libxslt/transform.c
+++++ b/libxslt/transform.c
++@@ -805,7 +805,7 @@ xsltAddChild(xmlNodePtr parent, xmlNodePtr cur) {
++  *
++  * Extend the current text node with the new string, it handles coalescing
++  *
++- * Returns: the text node
+++ * Returns: the text node, or NULL in case of error
++  */
++ static xmlNodePtr
++ xsltAddTextString(xsltTransformContextPtr ctxt, xmlNodePtr target,
++@@ -816,7 +816,7 @@ xsltAddTextString(xsltTransformContextPtr ctxt, xmlNodePtr target,
++     if ((len <= 0) || (string == NULL) || (target == NULL))
++         return(target);
++
++-    if (ctxt->lasttext == target->content) {
+++    if ((ctxt->lasttext != NULL) && (ctxt->lasttext == target->content)) {
++         int minSize;
++
++         /* Check for integer overflow accounting for NUL terminator. */
++@@ -857,7 +857,12 @@ xsltAddTextString(xsltTransformContextPtr ctxt, xmlNodePtr target,
++ 	ctxt->lasttuse += len;
++ 	target->content[ctxt->lasttuse] = 0;
++     } else {
++-	xmlNodeAddContent(target, string);
+++	if (xmlNodeAddContentLen(target, string, len) != 0) {
+++	    ctxt->lasttext = NULL;
+++	    xsltTransformError(ctxt, NULL, target,
+++		"xsltCopyText: text allocation failed\n");
+++	    return(NULL);
+++	}
++ 	ctxt->lasttext = target->content;
++ 	len = xmlStrlen(target->content);
++ 	ctxt->lasttsize = len;
++--
+diff --git a/third_party/libxslt/chromium/roll.py b/third_party/libxslt/chromium/roll.py
+index 2dfe3b7705faf2229ef0b2031de8c4110a3be59c..0b32cea4a915ad8f993060e05308cfbae7622b87 100755
+--- a/third_party/libxslt/chromium/roll.py
++++ b/third_party/libxslt/chromium/roll.py
+@@ -76,6 +76,7 @@ PATCHES = [
+     '0005-Verify-dictionary-ownership-before-aliasing-attribut.patch',
+     '0006-Fix-type-confusion-in-xsltParseTemplateContent.patch',
+     '0008-Fix-use-after-free-in-direct-pattern-match-cache.patch',
++    '0011-Check-allocation-failure-in-xsltAddTextString.patch',
+ ]
+ 
+ 
+diff --git a/third_party/libxslt/src/libxslt/transform.c b/third_party/libxslt/src/libxslt/transform.c
+index 7e00995d8714515dff57e9a808cf0e238daa7370..fedbe1f7177957e971a59bba64b0e012053ca9a3 100644
+--- a/third_party/libxslt/src/libxslt/transform.c
++++ b/third_party/libxslt/src/libxslt/transform.c
+@@ -805,7 +805,7 @@ xsltAddChild(xmlNodePtr parent, xmlNodePtr cur) {
+  *
+  * Extend the current text node with the new string, it handles coalescing
+  *
+- * Returns: the text node
++ * Returns: the text node, or NULL in case of error
+  */
+ static xmlNodePtr
+ xsltAddTextString(xsltTransformContextPtr ctxt, xmlNodePtr target,
+@@ -816,7 +816,7 @@ xsltAddTextString(xsltTransformContextPtr ctxt, xmlNodePtr target,
+     if ((len <= 0) || (string == NULL) || (target == NULL))
+         return(target);
+ 
+-    if (ctxt->lasttext == target->content) {
++    if ((ctxt->lasttext != NULL) && (ctxt->lasttext == target->content)) {
+         int minSize;
+ 
+         /* Check for integer overflow accounting for NUL terminator. */
+@@ -857,7 +857,12 @@ xsltAddTextString(xsltTransformContextPtr ctxt, xmlNodePtr target,
+ 	ctxt->lasttuse += len;
+ 	target->content[ctxt->lasttuse] = 0;
+     } else {
+-	xmlNodeAddContent(target, string);
++	if (xmlNodeAddContentLen(target, string, len) != 0) {
++	    ctxt->lasttext = NULL;
++	    xsltTransformError(ctxt, NULL, target,
++		"xsltCopyText: text allocation failed\n");
++	    return(NULL);
++	}
+ 	ctxt->lasttext = target->content;
+ 	len = xmlStrlen(target->content);
+ 	ctxt->lasttsize = len;

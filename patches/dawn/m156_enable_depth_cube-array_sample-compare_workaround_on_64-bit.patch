@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Natalie Chouinard <chouinard@google.com>
+Date: Thu, 3 Dec 2026 18:16:35 -0800
+Subject: [M156] Enable depth cube-array sample-compare workaround on 64-bit
+ Qualcomm
+
+Original change's description:
+> Enable depth cube-array sample-compare workaround on 64-bit Qualcomm
+>
+> Qualcomm's Adreno Vulkan shader compiler fails when compiling depth
+> cube-array comparison samples, including on 64-bit Adreno 8xx devices.
+> Dawn previously enabled the gather-based polyfill only on 32-bit builds
+> so expand it to other affected devices.
+>
+> Bug: 590462414, 590821495
+> Change-Id: I2c0a255653f95b9d924206e61ec6ad325c6516e7
+> Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/364515
+> Reviewed-by: James Price <jrprice@google.com>
+> Commit-Queue: Natalie Chouinard <chouinard@google.com>
+
+(cherry picked from commit 723133c63a619092289b87b970c0f882c13940a1)
+
+Bug: 592452902,590462414,590821495
+Change-Id: I2c0a255653f95b9d924206e61ec6ad325c6516e7
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/367935
+Reviewed-by: James Price <jrprice@google.com>
+
+Electron adaptation notes (44-x-y): Backport of https://dawn-review.googlesource.com/c/dawn/+/364515, cherry-picked from its M156 landing (https://dawn-review.googlesource.com/c/dawn/+/367935, upstream commit 7a16c1cf6ddce2569e1db8efee7db9cf9269aff3). Test-only conflicts in src/dawn/tests/end2end/PolyfillBuiltinSimpleTests.cpp; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index 7e0e2cd74057fc9b5564c9f134df77daf11da42a..3743b3e5b5e9fb981ee2fcb88f0c0e8fa4f6cca9 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1040,11 +1040,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         // passed by argument to functions.
+         deviceToggles->Default(Toggle::VulkanDirectVariableAccessTransformHandle, true);
+ 
+-        // Qualcomm has compiler error only in 32 bit. Modern devices (64 bit, adreno 8xx) do not
+-        // exhibit this compiler error.
+-#if DAWN_PLATFORM_IS(32_BIT)
++        // crbug.com/465179684, crbug.com/590462414: Qualcomm's shader compiler fails on
++        // textureSampleCompare(Level) with texture_depth_cube_array on multiple devices.
++        // TODO(crbug.com/590462414): Narrow this by driver version once the affected range and a
++        // fixed driver are confirmed.
+         deviceToggles->Default(Toggle::VulkanSampleCompareDepthCubeArrayWorkaround, true);
+-#endif
+         // crbug.com/469328925
+         deviceToggles->Default(Toggle::VulkanSampleCompare2DWorkaround, true);
+     }

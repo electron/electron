@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Philip=20J=C3=A4genstedt?= <foolip@chromium.org>
+Date: Tue, 15 Dec 2026 01:10:54 -0800
+Subject: [M150] Fullscreen: hide popovers after adding element to top layer
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Original change's description:
+> Fullscreen: hide popovers after adding element to top layer
+>
+> GoFullscreen() previously called HTMLElement::HideAllPopoversUntil()
+> before setting the fullscreen flag and adding the element to its
+> document's top layer. Because HideAllPopoversUntil() dispatches
+> synchronous 'beforetoggle' events, script could move the target element
+> to another document (e.g., an iframe) before AddToTopLayer() ran,
+> causing the element to be added to its old document's top layer while
+> living in the new document.
+>
+> Move HideAllPopoversUntil() to the end of GoFullscreen(), after
+> SetFullscreenFlag(), AddToTopLayer(), and FullscreenElementChanged(),
+> matching HTMLDialogElement::showModal(). If a 'beforetoggle' handler
+> moves or removes the fullscreen element, Fullscreen::ElementRemoved()
+> now cleanly exits fullscreen and removes it from the top layer.
+>
+> Fixed: 591946354
+> Change-Id: I17a3d7a271ef029ac203c99cc4c0cc37139d9961
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8888667
+> Auto-Submit: Philip Jägenstedt <foolip@chromium.org>
+> Commit-Queue: Philip Jägenstedt <foolip@chromium.org>
+> Reviewed-by: Joey Arhar <jarhar@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1760474}
+
+(cherry picked from commit b1bfc0c667b9679b27bca12bee1a64f259aeb38e)
+
+Bug: 594972653,591946354
+Change-Id: I17a3d7a271ef029ac203c99cc4c0cc37139d9961
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8983036
+Auto-Submit: chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com <chrome-cherry-picker@chops-service-accounts.iam.gserviceaccount.com>
+Reviewed-by: Rune Lillesveen <futhark@chromium.org>
+Commit-Queue: Rune Lillesveen <futhark@chromium.org>
+Reviewed-by: Philip Jägenstedt <foolip@chromium.org>
+Cr-Commit-Position: refs/branch-heads/7871@{#4840}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8888667, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8983036, upstream commit e2cd6c3599eab443ebc9300e036e0cd56aef42c4). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/fullscreen/build.gni b/third_party/blink/renderer/core/fullscreen/build.gni
+index 517f654fcfc971c08820f7e42c7c7edf4fb8eed8..c5f78517fb15bc670901021c66d54b396aab8cd5 100644
+--- a/third_party/blink/renderer/core/fullscreen/build.gni
++++ b/third_party/blink/renderer/core/fullscreen/build.gni
+@@ -15,4 +15,7 @@ blink_core_sources_fullscreen = [
+   "scoped_allow_fullscreen.h",
+ ]
+ 
+-blink_core_tests_fullscreen = [ "scoped_allow_fullscreen_test.cc" ]
++blink_core_tests_fullscreen = [
++  "fullscreen_test.cc",
++  "scoped_allow_fullscreen_test.cc",
++]
+diff --git a/third_party/blink/renderer/core/fullscreen/fullscreen.cc b/third_party/blink/renderer/core/fullscreen/fullscreen.cc
+index f6700361d848021d423983a8f2b65f4a5ea8c4ef..b9d3f262f0256ab0358d326c242699def7baadd2 100644
+--- a/third_party/blink/renderer/core/fullscreen/fullscreen.cc
++++ b/third_party/blink/renderer/core/fullscreen/fullscreen.cc
+@@ -246,16 +246,6 @@ void GoFullscreen(Element& element,
+     DCHECK(!HasFullscreenFlag(element));
+   }
+ 
+-  // Proposed new behavior: top layer elements like dialogs and fullscreen
+-  // elements can be nested inside popovers.
+-  // Old/existing behavior: showing a modal dialog or fullscreen
+-  // element should hide all open popovers.
+-  auto* hide_until = HTMLElement::TopLayerElementPopoverAncestor(
+-      element, TopLayerElementType::kFullscreen);
+-  HTMLElement::HideAllPopoversUntil(
+-      hide_until, document, HidePopoverFocusBehavior::kNone,
+-      HidePopoverTransitionBehavior::kFireEventsAndWaitForTransitions);
+-
+   // To fullscreen an |element| within a |document|, set the |element|'s
+   // fullscreen flag and add it to |document|'s top layer.
+   SetFullscreenFlag(element, request_type, options);
+@@ -264,6 +254,16 @@ void GoFullscreen(Element& element,
+   DCHECK_EQ(&element, Fullscreen::FullscreenElementFrom(document));
+   FullscreenElementChanged(document, old_element, &element, request_type,
+                            options);
++
++  // Hide popovers after adding |element| to the top layer so that if a
++  // synchronous `beforetoggle` handler moves or removes |element|,
++  // `Fullscreen::ElementRemoved` cleanly exits fullscreen and removes it from
++  // |document|'s top layer.
++  auto* hide_until = HTMLElement::TopLayerElementPopoverAncestor(
++      element, TopLayerElementType::kFullscreen);
++  HTMLElement::HideAllPopoversUntil(
++      hide_until, document, HidePopoverFocusBehavior::kNone,
++      HidePopoverTransitionBehavior::kFireEventsAndWaitForTransitions);
+ }
+ 
+ // https://fullscreen.spec.whatwg.org/#unfullscreen-an-element
+diff --git a/third_party/blink/renderer/core/fullscreen/fullscreen_test.cc b/third_party/blink/renderer/core/fullscreen/fullscreen_test.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c71f6e0adf24c5a7300e3c15d93f86c52a3a33d
+--- /dev/null
++++ b/third_party/blink/renderer/core/fullscreen/fullscreen_test.cc
+@@ -0,0 +1,90 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "third_party/blink/renderer/core/fullscreen/fullscreen.h"
++
++#include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/blink/public/mojom/frame/user_activation_notification_type.mojom-blink.h"
++#include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/renderer/core/exported/web_view_impl.h"
++#include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "third_party/blink/renderer/core/html/html_element.h"
++#include "third_party/blink/renderer/core/html/html_iframe_element.h"
++#include "third_party/blink/renderer/core/layout/layout_object.h"
++#include "third_party/blink/renderer/core/testing/sim/sim_request.h"
++#include "third_party/blink/renderer/core/testing/sim/sim_test.h"
++#include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
++
++namespace blink {
++
++class FullscreenTest : public SimTest {};
++
++// Regression test for crbug.com/591946354: moving the fullscreen target into
++// an iframe during a popover's synchronous `beforetoggle` event must not leave
++// it in the old document's top layer or marked as top-layer in the iframe.
++TEST_F(FullscreenTest, MoveTargetToIframeInPopoverBeforetoggle) {
++  ResizeView(gfx::Size(800, 600));
++  SimRequest main_resource("https://example.com/", "text/html");
++  SimRequest iframe_resource("https://example.com/iframe.html", "text/html");
++  LoadURL("https://example.com/");
++  main_resource.Complete(R"HTML(
++    <!doctype html>
++    <div id="popover" popover>popover</div>
++    <div id="target">target</div>
++    <iframe id="iframe" src="https://example.com/iframe.html"></iframe>
++    <script>
++      const popover = document.getElementById('popover');
++      const target = document.getElementById('target');
++      const iframe = document.getElementById('iframe');
++      popover.addEventListener('beforetoggle', (e) => {
++        if (e.newState === 'closed') {
++          iframe.contentDocument.getElementById('host').appendChild(target);
++        }
++      });
++    </script>
++  )HTML");
++  iframe_resource.Complete(R"HTML(
++    <!doctype html>
++    <div id="host"></div>
++  )HTML");
++  Compositor().BeginFrame();
++
++  Document& main_doc = GetDocument();
++  auto* popover = DynamicTo<HTMLElement>(main_doc.getElementById(AtomicString("popover")));
++  Element* target = main_doc.getElementById(AtomicString("target"));
++  auto* iframe = DynamicTo<HTMLIFrameElement>(main_doc.getElementById(AtomicString("iframe")));
++  ASSERT_NE(popover, nullptr);
++  ASSERT_NE(target, nullptr);
++  ASSERT_NE(iframe, nullptr);
++  Document* iframe_doc = iframe->contentDocument();
++  ASSERT_NE(iframe_doc, nullptr);
++
++  popover->showPopover(ASSERT_NO_EXCEPTION);
++  ASSERT_TRUE(popover->popoverOpen());
++
++  LocalFrame::NotifyUserActivation(
++      main_doc.GetFrame(), mojom::UserActivationNotificationType::kTest);
++  Fullscreen::RequestFullscreen(*target);
++  WebView().DidEnterFullscreen();
++  Compositor().BeginFrame();
++
++  EXPECT_FALSE(popover->popoverOpen());
++  EXPECT_EQ(&target->GetDocument(), iframe_doc);
++  EXPECT_EQ(Fullscreen::FullscreenElementFrom(main_doc), nullptr);
++  EXPECT_EQ(Fullscreen::FullscreenElementFrom(*iframe_doc), nullptr);
++  EXPECT_FALSE(Fullscreen::IsFullscreenFlagSetFor(*target));
++  EXPECT_FALSE(target->IsInTopLayer());
++  EXPECT_TRUE(main_doc.TopLayerElements().empty());
++  EXPECT_TRUE(iframe_doc->TopLayerElements().empty());
++
++  // |target| should be laid out normally under #host, not promoted to the
++  // iframe's LayoutView as a top-layer box.
++  Element* host = iframe_doc->getElementById(AtomicString("host"));
++  ASSERT_NE(host, nullptr);
++  ASSERT_NE(target->GetLayoutObject(), nullptr);
++  EXPECT_EQ(target->GetLayoutObject()->Parent(), host->GetLayoutObject());
++}
++
++}  // namespace blink
+diff --git a/third_party/blink/web_tests/external/wpt/fullscreen/api/element-request-fullscreen-and-remove-in-beforetoggle.tentative.html b/third_party/blink/web_tests/external/wpt/fullscreen/api/element-request-fullscreen-and-remove-in-beforetoggle.tentative.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..a08d5a7246a13079fce9207e098bfa46a04bb05d
+--- /dev/null
++++ b/third_party/blink/web_tests/external/wpt/fullscreen/api/element-request-fullscreen-and-remove-in-beforetoggle.tentative.html
+@@ -0,0 +1,50 @@
++<!DOCTYPE html>
++<title>Element#requestFullscreen() with element removed in popover beforetoggle</title>
++<link rel="help" href="https://github.com/whatwg/html/issues/13360">
++<script src="/resources/testharness.js"></script>
++<script src="/resources/testharnessreport.js"></script>
++<script src="/resources/testdriver.js"></script>
++<script src="/resources/testdriver-vendor.js"></script>
++<script src="../trusted-click.js"></script>
++<div id="log"></div>
++<div id="popover" popover>popover</div>
++<div id="target">target</div>
++<script>
++  promise_test(async (t) => {
++    t.add_cleanup(() => {
++      if (document.fullscreenElement) {
++        return document.exitFullscreen();
++      }
++    });
++    document.onfullscreenerror = t.unreached_func("fullscreenerror event");
++
++    const popover = document.getElementById("popover");
++    const target = document.getElementById("target");
++
++    let beforetoggleFired = false;
++    popover.addEventListener("beforetoggle", t.step_func((e) => {
++      if (e.newState === "closed") {
++        beforetoggleFired = true;
++        target.remove();
++        // Because |target| was removed from the top layer, the fullscreen
++        // element becomes null synchronously.
++        assert_equals(document.fullscreenElement, null);
++      }
++    }));
++
++    const [, event] = await Promise.all([
++      test_driver.bless("fullscreen", () => {
++        popover.showPopover();
++        return target.requestFullscreen();
++      }),
++      fullScreenChange(),
++    ]);
++
++    assert_true(beforetoggleFired);
++    assert_false(popover.matches(":popover-open"));
++    assert_false(target.isConnected);
++    assert_equals(document.fullscreenElement, null);
++    assert_false(target.matches(":fullscreen"));
++    assert_equals(event.target, document);
++  });
++</script>

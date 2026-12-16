@@ -1,0 +1,1970 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ted Janeczko <tjaneczko@google.com>
+Date: Mon, 7 Dec 2026 14:54:13 -0800
+Subject: [M156] Track BFCache buffered bytes via RAII on loaders
+
+Original change's description:
+> Track BFCache buffered bytes via RAII on loaders
+>
+> Add BackForwardCacheBufferLimitTracker::ScopedBufferedBytes and hold it
+> directly on the buffering owners: MojoURLLoaderClient,
+> BackgroundURLLoader::Context (for BackgroundResponseProcessor
+> SegmentedBuffers), and ResponseBodyLoader.
+>
+> This removes DidBufferLoadWhileInBackForwardCache,
+> update_process_wide_count, did_buffer_load_while_in_bfcache_callback_,
+> and per-frame/worker total_bytes_buffered_while_in_back_forward_cache_
+> fields, releasing buffered byte counts automatically on unfreeze,
+> cancel/abort, or destruction.
+>
+> Bug: 590196192
+> Change-Id: I5b2a623300a939c6fe165762a9ca8169e633b58e
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8867945
+> Reviewed-by: Dave Tapuska <dtapuska@chromium.org>
+> Commit-Queue: Ted Janeczko <tjaneczko@google.com>
+> Cr-Commit-Position: refs/heads/main@{#1762249}
+
+(cherry picked from commit 46e107ae57633556b8cfb3750efdbf8c4e1c25f7)
+
+Bug: 593677897,590196192
+Change-Id: I5b2a623300a939c6fe165762a9ca8169e633b58e
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8911024
+Commit-Queue: Ted Janeczko <tjaneczko@google.com>
+Reviewed-by: Dave Tapuska <dtapuska@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2633}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of
+https://chromium-review.googlesource.com/c/chromium/src/+/8867945 via the
+M156 merge (https://chromium-review.googlesource.com/c/chromium/src/+/8911024),
+which (unlike the M150-LTS rebase) applies on top of the MojoURLLoaderClient
+and ResourceRequestSender shape this branch already has. The only conflict was
+in local_dom_window.h, where the removed
+total_bytes_buffered_while_in_back_forward_cache_ member sits next to this
+branch's Member<Fence> fence_ declaration; the member was removed and fence_
+kept. All other hunks (BackForwardCacheBufferLimitTracker::ScopedBufferedBytes,
+MojoURLLoaderClient, BackgroundURLLoader, ResponseBodyLoader,
+ResourceRequestSender, SyncLoadContext, URLLoader, ResourceLoader,
+BackForwardCacheLoaderHelper{,Impl}, ExecutionContext, LocalFrame,
+LocalDOMWindow, DedicatedWorkerGlobalScope, WorkerOrWorkletGlobalScope, and
+the unittests) applied cleanly. As in M156, WorkletGlobalScope on this branch
+has no back-forward-cache byte accounting, so the main CL's
+worklet_global_scope.{h,cc} removals have no counterpart here. The call site
+owner_->DidBufferLoadWhileInBackForwardCache(num_bytes) introduced by
+Electron's m150-lts pause-body-buffer patch in mojo_url_loader_client.cc now
+resolves to the new single-argument RAII-backed method.
+
+diff --git a/third_party/blink/renderer/core/execution_context/execution_context.h b/third_party/blink/renderer/core/execution_context/execution_context.h
+index 60acbe30bcd82c2135eb8d6024a3d2646dec2beb..e627e8b412d0283315846a7bdc61e58b22e98fff 100644
+--- a/third_party/blink/renderer/core/execution_context/execution_context.h
++++ b/third_party/blink/renderer/core/execution_context/execution_context.h
+@@ -251,7 +251,7 @@ class CORE_EXPORT ExecutionContext : public Supplementable<ExecutionContext>,
+ 
+   virtual void RemoveURLFromMemoryCache(const KURL&);
+ 
+-  virtual void SetIsInBackForwardCache(bool);
++  void SetIsInBackForwardCache(bool);
+   bool is_in_back_forward_cache() const { return is_in_back_forward_cache_; }
+ 
+   void SetLifecycleState(mojom::FrameLifecycleState);
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+index 06ad17e5f65a9051d656558b04d69b4115e3b64b..4ef2df2ef68261895ed036232ff640fe3548a4ba 100644
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -146,7 +146,6 @@
+ #include "third_party/blink/renderer/core/trustedtypes/trusted_type_policy_factory.h"
+ #include "third_party/blink/renderer/core/trustedtypes/trusted_types_util.h"
+ #include "third_party/blink/renderer/core/view_transition/view_transition_supplement.h"
+-#include "third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h"
+ #include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_messages.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+@@ -1077,11 +1076,6 @@ void LocalDOMWindow::DispatchPopstateEvent(
+ LocalDOMWindow::~LocalDOMWindow() = default;
+ 
+ void LocalDOMWindow::Dispose() {
+-  BackForwardCacheBufferLimitTracker::Get()
+-      .DidRemoveFrameOrWorkerFromBackForwardCache(
+-          total_bytes_buffered_while_in_back_forward_cache_);
+-  total_bytes_buffered_while_in_back_forward_cache_ = 0;
+-
+   // Oilpan: should the LocalDOMWindow be GCed along with its LocalFrame without
+   // the frame having first notified its observers of imminent destruction, the
+   // LocalDOMWindow will not have had an opportunity to remove event listeners.
+@@ -1117,10 +1111,6 @@ void LocalDOMWindow::FrameDestroyed() {
+   TRACE_EVENT0("navigation", "LocalDOMWindow::FrameDestroyed");
+   base::ScopedUmaHistogramTimer histogram_timer(
+       "Navigation.LocalDOMWindow.FrameDestroyed");
+-  BackForwardCacheBufferLimitTracker::Get()
+-      .DidRemoveFrameOrWorkerFromBackForwardCache(
+-          total_bytes_buffered_while_in_back_forward_cache_);
+-  total_bytes_buffered_while_in_back_forward_cache_ = 0;
+ 
+   // Some unit tests manually call FrameDestroyed(). Don't run it a second time.
+   if (!GetFrame()) {
+@@ -2769,25 +2759,6 @@ bool LocalDOMWindow::ConsumeDisplayCaptureRequestToken() {
+   return display_capture_request_token_.ConsumeIfActive();
+ }
+ 
+-void LocalDOMWindow::SetIsInBackForwardCache(bool is_in_back_forward_cache) {
+-  ExecutionContext::SetIsInBackForwardCache(is_in_back_forward_cache);
+-  if (!is_in_back_forward_cache) {
+-    BackForwardCacheBufferLimitTracker::Get()
+-        .DidRemoveFrameOrWorkerFromBackForwardCache(
+-            total_bytes_buffered_while_in_back_forward_cache_);
+-    total_bytes_buffered_while_in_back_forward_cache_ = 0;
+-  }
+-}
+-
+-void LocalDOMWindow::DidBufferLoadWhileInBackForwardCache(
+-    bool update_process_wide_count,
+-    size_t num_bytes) {
+-  total_bytes_buffered_while_in_back_forward_cache_ += num_bytes;
+-  if (update_process_wide_count) {
+-    BackForwardCacheBufferLimitTracker::Get().DidBufferBytes(num_bytes);
+-  }
+-}
+-
+ bool LocalDOMWindow::credentialless() const {
+   return GetExecutionContext()
+       ->GetPolicyContainer()
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.h b/third_party/blink/renderer/core/frame/local_dom_window.h
+index a30e9de1a25cc89b9b199700ae38679bed297c75..c6da187254da8e709a2c8fd3bbbd7bd72e2f1bef 100644
+--- a/third_party/blink/renderer/core/frame/local_dom_window.h
++++ b/third_party/blink/renderer/core/frame/local_dom_window.h
+@@ -222,7 +222,6 @@ class CORE_EXPORT LocalDOMWindow final : public DOMWindow,
+       // If source_file is set to empty string,
+       // current JS file would be used as source_file instead.
+       const String& source_file = g_empty_string) const final;
+-  void SetIsInBackForwardCache(bool) final;
+   net::StorageAccessApiStatus GetStorageAccessApiStatus() const final;
+   std::optional<mojom::blink::PolicyDisposition> GetGuardrailsPolicyState()
+       const final;
+@@ -562,11 +561,6 @@ class CORE_EXPORT LocalDOMWindow final : public DOMWindow,
+     digital_credentials_get_token_.Activate();
+   }
+ 
+-  // Called when a network request buffered an additional `num_bytes` while this
+-  // frame is in back-forward cache.
+-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
+-                                            size_t num_bytes);
+-
+   // Whether the window is credentialless or not.
+   bool credentialless() const;
+ 
+@@ -721,11 +715,6 @@ class CORE_EXPORT LocalDOMWindow final : public DOMWindow,
+   // Fire "online" and "offline" events.
+   Member<NetworkStateObserver> network_state_observer_;
+ 
+-  // The total bytes buffered by all network requests in this frame while frozen
+-  // due to back-forward cache. This number gets reset when the frame gets out
+-  // of the back-forward cache.
+-  size_t total_bytes_buffered_while_in_back_forward_cache_ = 0;
+-
+   // Collection of fenced frame APIs.
+   // https://github.com/shivanigithub/fenced-frame/issues/14
+   Member<Fence> fence_;
+diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
+index 445572b11e6f4daa0ab74ad88f9086cec1f86b19..34a9ba2d347bb473e61d7ceec3daf92cb7003a5c 100644
+--- a/third_party/blink/renderer/core/frame/local_frame.cc
++++ b/third_party/blink/renderer/core/frame/local_frame.cc
+@@ -3478,13 +3478,6 @@ void LocalFrame::EvictFromBackForwardCache(
+       std::move(reason), std::move(source));
+ }
+ 
+-void LocalFrame::DidBufferLoadWhileInBackForwardCache(
+-    bool update_process_wide_count,
+-    size_t num_bytes) {
+-  DomWindow()->DidBufferLoadWhileInBackForwardCache(update_process_wide_count,
+-                                                    num_bytes);
+-}
+-
+ void LocalFrame::SetScaleFactor(float scale_factor) {
+   DCHECK(!GetDocument() || !GetDocument()->Printing());
+   DCHECK(IsMainFrame());
+diff --git a/third_party/blink/renderer/core/frame/local_frame.h b/third_party/blink/renderer/core/frame/local_frame.h
+index daaa49dfd315a2f522de00dd4e2f622435aeac8b..43d9d96f702800dfb62962a4e376ffbfe0baf62d 100644
+--- a/third_party/blink/renderer/core/frame/local_frame.h
++++ b/third_party/blink/renderer/core/frame/local_frame.h
+@@ -275,8 +275,6 @@ class CORE_EXPORT LocalFrame final
+   // BackForwardCacheLoaderHelperImpl::Delegate:
+   void EvictFromBackForwardCache(mojom::blink::RendererEvictionReason reason,
+                                  SourceLocation* source_location) override;
+-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
+-                                            size_t num_bytes) override;
+ 
+   void DidChangeThemeColor(bool update_theme_color_cache);
+   void DidChangeBackgroundColor(SkColor4f background_color, bool color_adjust);
+diff --git a/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.cc b/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.cc
+index 9c168055c9ff3bda107aaa9e3664f0436faf80aa..c48c4b7132a6b08d7ef6937adb5ad505ff122c20 100644
+--- a/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.cc
++++ b/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.cc
+@@ -23,15 +23,6 @@ void BackForwardCacheLoaderHelperImpl::EvictFromBackForwardCache(
+   delegate_->EvictFromBackForwardCache(reason, /*source_location=*/nullptr);
+ }
+ 
+-void BackForwardCacheLoaderHelperImpl::DidBufferLoadWhileInBackForwardCache(
+-    bool update_process_wide_count,
+-    size_t num_bytes) {
+-  if (!delegate_)
+-    return;
+-  delegate_->DidBufferLoadWhileInBackForwardCache(update_process_wide_count,
+-                                                  num_bytes);
+-}
+-
+ void BackForwardCacheLoaderHelperImpl::Detach() {
+   delegate_ = nullptr;
+ }
+diff --git a/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.h b/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.h
+index 8fada5f5a1d45e8e65cd1db76c476ff6d6483d84..158b6ded7d2aeb2d42376f855e4fb6240513ba4d 100644
+--- a/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.h
++++ b/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.h
+@@ -29,23 +29,12 @@ class BackForwardCacheLoaderHelperImpl : public BackForwardCacheLoaderHelper {
+     virtual void EvictFromBackForwardCache(
+         mojom::blink::RendererEvictionReason reason,
+         SourceLocation* source_location) = 0;
+-
+-    // Called when a network request buffered an additional `num_bytes` while
+-    // the delegate is in back-forward cache. Updates the total amount of bytes
+-    // buffered for back-forward cache in the delegate and in the process. Note
+-    // that `num_bytes` is the amount of additional bytes that are newly
+-    // buffered, on top of any previously buffered bytes for this delegate.
+-    virtual void DidBufferLoadWhileInBackForwardCache(
+-        bool update_process_wide_count,
+-        size_t num_bytes) = 0;
+   };
+ 
+   explicit BackForwardCacheLoaderHelperImpl(Delegate& delegate);
+ 
+   void EvictFromBackForwardCache(
+       mojom::blink::RendererEvictionReason reason) override;
+-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
+-                                            size_t num_bytes) override;
+   void Detach() override;
+   void Trace(Visitor*) const override;
+ 
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
+index d2bfaf79afd20fef013ed77ecc07cbb98191de5b..5ed108b1aaf53dd283ed7fe10b4beaf58022af60 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
++++ b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
+@@ -67,7 +67,6 @@
+ #include "third_party/blink/renderer/core/workers/worker_classic_script_loader.h"
+ #include "third_party/blink/renderer/core/workers/worker_clients.h"
+ #include "third_party/blink/renderer/core/workers/worker_module_tree_client.h"
+-#include "third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/bindings/source_location.h"
+@@ -230,10 +229,6 @@ DedicatedWorkerGlobalScope::DedicatedWorkerGlobalScope(
+ DedicatedWorkerGlobalScope::~DedicatedWorkerGlobalScope() = default;
+ 
+ void DedicatedWorkerGlobalScope::Dispose() {
+-  BackForwardCacheBufferLimitTracker::Get()
+-      .DidRemoveFrameOrWorkerFromBackForwardCache(
+-          total_bytes_buffered_while_in_back_forward_cache_);
+-  total_bytes_buffered_while_in_back_forward_cache_ = 0;
+   WorkerGlobalScope::Dispose();
+ }
+ 
+@@ -657,26 +652,6 @@ void DedicatedWorkerGlobalScope::EvictFromBackForwardCache(
+       /*reason=*/std::move(reason), /*source=*/nullptr);
+ }
+ 
+-void DedicatedWorkerGlobalScope::DidBufferLoadWhileInBackForwardCache(
+-    bool update_process_wide_count,
+-    size_t num_bytes) {
+-  total_bytes_buffered_while_in_back_forward_cache_ += num_bytes;
+-  if (update_process_wide_count) {
+-    BackForwardCacheBufferLimitTracker::Get().DidBufferBytes(num_bytes);
+-  }
+-}
+-
+-void DedicatedWorkerGlobalScope::SetIsInBackForwardCache(
+-    bool is_in_back_forward_cache) {
+-  WorkerGlobalScope::SetIsInBackForwardCache(is_in_back_forward_cache);
+-  if (!is_in_back_forward_cache) {
+-    BackForwardCacheBufferLimitTracker::Get()
+-        .DidRemoveFrameOrWorkerFromBackForwardCache(
+-            total_bytes_buffered_while_in_back_forward_cache_);
+-    total_bytes_buffered_while_in_back_forward_cache_ = 0;
+-  }
+-}
+-
+ net::StorageAccessApiStatus
+ DedicatedWorkerGlobalScope::GetStorageAccessApiStatus() const {
+   return storage_access_api_status_;
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h
+index e830a03e0e34fc3effeeb0d71bb16bdc3ad436e4..d0b4049d632c4e70b3b6617e7823ef03075b288e 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h
++++ b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h
+@@ -95,7 +95,6 @@ class CORE_EXPORT DedicatedWorkerGlobalScope final : public WorkerGlobalScope {
+   ~DedicatedWorkerGlobalScope() override;
+ 
+   // Implements ExecutionContext.
+-  void SetIsInBackForwardCache(bool) override;
+   bool IsDedicatedWorkerGlobalScope() const override { return true; }
+   net::StorageAccessApiStatus GetStorageAccessApiStatus() const override;
+ 
+@@ -155,8 +154,6 @@ class CORE_EXPORT DedicatedWorkerGlobalScope final : public WorkerGlobalScope {
+   // Implements BackForwardCacheLoaderHelperImpl::Delegate.
+   void EvictFromBackForwardCache(mojom::blink::RendererEvictionReason reason,
+                                  SourceLocation* source_location) override;
+-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
+-                                            size_t num_bytes) override;
+ 
+   // Called by the bindings (dedicated_worker_global_scope.idl).
+   const String name() const;
+@@ -249,11 +246,6 @@ class CORE_EXPORT DedicatedWorkerGlobalScope final : public WorkerGlobalScope {
+   HeapMojoRemote<mojom::blink::BackForwardCacheControllerHost>
+       back_forward_cache_controller_host_{this};
+ 
+-  // The total bytes buffered by all network requests in this worker while
+-  // frozen due to back-forward cache. This number gets reset when the worker
+-  // gets out of the back-forward cache.
+-  size_t total_bytes_buffered_while_in_back_forward_cache_ = 0;
+-
+   // The worker's Storage Access API status (inherited from the parent
+   // ExecutionContext).
+   net::StorageAccessApiStatus storage_access_api_status_;
+diff --git a/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h b/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h
+index c5a96913cea49c300202fb06a3ba226ff46512c3..e0919951c30ad4cf0de2639caec085fd35272c1b 100644
+--- a/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h
++++ b/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h
+@@ -98,8 +98,6 @@ class CORE_EXPORT WorkerOrWorkletGlobalScope
+   // BackForwardCacheLoaderHelperImpl::Delegate
+   void EvictFromBackForwardCache(mojom::blink::RendererEvictionReason reason,
+                                  SourceLocation* source_location) override {}
+-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
+-                                            size_t num_bytes) override {}
+ 
+   // Returns true when the WorkerOrWorkletGlobalScope is closing (e.g. via
+   // WorkerGlobalScope#close() method). If this returns true, the worker is
+diff --git a/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.cc b/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.cc
+index df6a42a40b7135411108cd1319349e0fc9ecace9..e1b0bfe8c9727f985eba41ae180b96f45a03b84f 100644
+--- a/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.cc
++++ b/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h"
+ 
++#include <utility>
++
+ #include "base/synchronization/lock.h"
+ #include "base/trace_event/trace_event.h"
+ #include "third_party/blink/renderer/platform/back_forward_cache_utils.h"
+@@ -19,6 +21,27 @@ constexpr size_t kDefaultMaxBufferedBodyBytesPerProcess = 1024 * 1000;
+ 
+ namespace blink {
+ 
++BackForwardCacheBufferLimitTracker::ScopedBufferedBytes::
++    ~ScopedBufferedBytes() {
++  Reset();
++}
++
++void BackForwardCacheBufferLimitTracker::ScopedBufferedBytes::Add(
++    size_t num_bytes) {
++  if (num_bytes == 0) {
++    return;
++  }
++  num_bytes_ += num_bytes;
++  BackForwardCacheBufferLimitTracker::Get().DidBufferBytes(num_bytes);
++}
++
++void BackForwardCacheBufferLimitTracker::ScopedBufferedBytes::Reset() {
++  if (num_bytes_ > 0) {
++    BackForwardCacheBufferLimitTracker::Get().DidRemoveBytes(
++        std::exchange(num_bytes_, 0));
++  }
++}
++
+ BackForwardCacheBufferLimitTracker& BackForwardCacheBufferLimitTracker::Get() {
+   DEFINE_THREAD_SAFE_STATIC_LOCAL(BackForwardCacheBufferLimitTracker, instance,
+                                   ());
+@@ -38,16 +61,13 @@ void BackForwardCacheBufferLimitTracker::DidBufferBytes(size_t num_bytes) {
+                "added_bytes", static_cast<int>(num_bytes));
+ }
+ 
+-void BackForwardCacheBufferLimitTracker::
+-    DidRemoveFrameOrWorkerFromBackForwardCache(size_t total_bytes) {
++void BackForwardCacheBufferLimitTracker::DidRemoveBytes(size_t total_bytes) {
+   base::AutoLock lock(lock_);
+   DCHECK(total_bytes_buffered_ >= total_bytes);
+   total_bytes_buffered_ -= total_bytes;
+-  TRACE_EVENT2("loading",
+-               "BackForwardCacheBufferLimitTracker::"
+-               "DidRemoveFrameOrWorkerFromBackForwardCache",
++  TRACE_EVENT2("loading", "BackForwardCacheBufferLimitTracker::DidRemoveBytes",
+                "total_bytes_buffered", static_cast<int>(total_bytes_buffered_),
+-               "substracted_bytes", static_cast<int>(total_bytes));
++               "subtracted_bytes", static_cast<int>(total_bytes));
+ }
+ 
+ bool BackForwardCacheBufferLimitTracker::IsUnderPerProcessBufferLimit() {
+@@ -60,4 +80,16 @@ size_t BackForwardCacheBufferLimitTracker::total_bytes_buffered_for_testing() {
+   return total_bytes_buffered_;
+ }
+ 
++size_t
++BackForwardCacheBufferLimitTracker::SetMaxBufferedBytesPerProcessForTesting(
++    size_t max_bytes) {
++  base::AutoLock lock(lock_);
++  return std::exchange(max_buffered_bytes_per_process_, max_bytes);
++}
++
++void BackForwardCacheBufferLimitTracker::ResetForTesting() {
++  base::AutoLock lock(lock_);
++  total_bytes_buffered_ = 0;
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h b/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h
+index 3cb82d9130c12a78a558c7db6ee56e346e18a76d..9da320ad64558b38cf1e67aa5df45217d6da8536 100644
+--- a/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h
++++ b/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h
+@@ -14,37 +14,61 @@
+ namespace blink {
+ 
+ // Singleton utility class for process-wide back-forward cache buffer limit
+-// tracking. All the methods are concurrent-safe.
++// tracking. All methods on BackForwardCacheBufferLimitTracker are
++// concurrent-safe. Distinct ScopedBufferedBytes instances are safe across
++// threads, while a single ScopedBufferedBytes instance is not thread-safe
++// without external synchronization.
+ class PLATFORM_EXPORT BackForwardCacheBufferLimitTracker {
+  public:
++  // RAII helper that tracks bytes buffered while in back-forward cache in the
++  // process-wide tracker and releases them on Reset() or destruction.
++  class PLATFORM_EXPORT ScopedBufferedBytes {
++   public:
++    ScopedBufferedBytes() = default;
++    ScopedBufferedBytes(ScopedBufferedBytes&&) = delete;
++    ScopedBufferedBytes& operator=(ScopedBufferedBytes&&) = delete;
++    ScopedBufferedBytes(const ScopedBufferedBytes&) = delete;
++    ScopedBufferedBytes& operator=(const ScopedBufferedBytes&) = delete;
++    ~ScopedBufferedBytes();
++
++    void Add(size_t num_bytes);
++    void Reset();
++
++   private:
++    size_t num_bytes_ = 0;
++  };
++
+   // Returns the singleton instance of this class.
+   static BackForwardCacheBufferLimitTracker& Get();
+ 
+-  // Called when a network request buffered an additional `num_bytes` while in
+-  // back-forward cache. May be called multiple times.
+-  void DidBufferBytes(size_t num_bytes) LOCKS_EXCLUDED(lock_);
+-
+-  void DidRemoveFrameOrWorkerFromBackForwardCache(size_t total_bytes)
+-      LOCKS_EXCLUDED(lock_);
+-
+   bool IsUnderPerProcessBufferLimit() LOCKS_EXCLUDED(lock_);
+ 
+   size_t total_bytes_buffered_for_testing() LOCKS_EXCLUDED(lock_);
+ 
++  // Overrides the per-process buffer limit for testing and returns the previous
++  // limit.
++  size_t SetMaxBufferedBytesPerProcessForTesting(size_t max_bytes)
++      LOCKS_EXCLUDED(lock_);
++
++  // Resets the process-wide buffered byte count to zero for testing.
++  void ResetForTesting() LOCKS_EXCLUDED(lock_);
++
+   BackForwardCacheBufferLimitTracker(BackForwardCacheBufferLimitTracker&) =
+       delete;
+ 
+  private:
+   BackForwardCacheBufferLimitTracker();
+ 
+-  const size_t max_buffered_bytes_per_process_;
++  void DidBufferBytes(size_t num_bytes) LOCKS_EXCLUDED(lock_);
++  void DidRemoveBytes(size_t total_bytes) LOCKS_EXCLUDED(lock_);
+ 
+   base::Lock lock_;
+ 
+-  // The total bytes buffered by all network requests in frames or workers while
+-  // frozen due to back-forward cache. This number gets reset for when the
+-  // process gets out of the back-forward cache. As this variable is accessed
+-  // from frames and workers, this must be protected by `lock_`.
++  size_t max_buffered_bytes_per_process_ GUARDED_BY(lock_);
++
++  // The total bytes buffered by all network requests while frozen due to
++  // back-forward cache. Protected by `lock_` since requests may run on main or
++  // background threads.
+   size_t total_bytes_buffered_ GUARDED_BY(lock_) = 0;
+ };
+ 
+diff --git a/third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h b/third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h
+index 192f92d62eee5976f74f62e943b69cf618d9512c..362543a098c98ccc6d6cb2b2c8c0f8ac6f771aab 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h
++++ b/third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h
+@@ -23,12 +23,6 @@ class PLATFORM_EXPORT BackForwardCacheLoaderHelper
+   virtual void EvictFromBackForwardCache(
+       mojom::blink::RendererEvictionReason reason) = 0;
+ 
+-  // Called when a network request buffered an additional `num_bytes` while the
+-  // in back-forward cache. May be called multiple times.
+-  virtual void DidBufferLoadWhileInBackForwardCache(
+-      bool update_process_wide_count,
+-      size_t num_bytes) = 0;
+-
+   virtual void Detach() = 0;
+ 
+   virtual void Trace(Visitor*) const {}
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc b/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
+index a017eb579ae7d6b945a9b01b85f0d5ca3db9bf1d..60129a5491bce53141a95559cb8be1bf7cc1874e 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
+@@ -1365,6 +1365,9 @@ void ResourceLoader::RequestAsynchronously() {
+ void ResourceLoader::Dispose() {
+   loader_ = nullptr;
+   progress_receiver_.reset();
++  if (response_body_loader_) {
++    response_body_loader_->ResetBackForwardCacheBufferedBytes();
++  }
+ 
+   // Release() should be called to release |scheduler_client_id_| beforehand in
+   // DidFinishLoading() or DidFail(), but when a timer to call Cancel() is
+diff --git a/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc b/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc
+index 164caff99468fb11bcce008f33cff610c348da07..a4ce84b121def4d746c6d01f395a1feda1d2d471 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc
+@@ -651,12 +651,16 @@ void ResponseBodyLoader::EvictFromBackForwardCache(
+   back_forward_cache_loader_helper_->EvictFromBackForwardCache(reason);
+ }
+ 
++void ResponseBodyLoader::ResetBackForwardCacheBufferedBytes() {
++  bfcache_buffered_bytes_.Reset();
++}
++
+ void ResponseBodyLoader::DidBufferLoadWhileInBackForwardCache(
+     size_t num_bytes) {
+-  if (!back_forward_cache_loader_helper_)
++  if (!IsSuspendedForBackForwardCache()) {
+     return;
+-  back_forward_cache_loader_helper_->DidBufferLoadWhileInBackForwardCache(
+-      /*update_process_wide_count=*/true, num_bytes);
++  }
++  bfcache_buffered_bytes_.Add(num_bytes);
+ }
+ 
+ void ResponseBodyLoader::Start() {
+@@ -673,6 +677,7 @@ void ResponseBodyLoader::Abort() {
+     return;
+ 
+   aborted_ = true;
++  bfcache_buffered_bytes_.Reset();
+ 
+   if (bytes_consumer_ && !in_two_phase_read_) {
+     bytes_consumer_->Cancel();
+@@ -690,6 +695,9 @@ void ResponseBodyLoader::Suspend(LoaderFreezeMode mode) {
+   bool was_suspended = (suspended_state_ == LoaderFreezeMode::kStrict);
+ 
+   suspended_state_ = mode;
++  if (mode != LoaderFreezeMode::kBufferIncoming) {
++    bfcache_buffered_bytes_.Reset();
++  }
+   if (IsSuspendedForBackForwardCache()) {
+     DCHECK(IsInflightNetworkRequestBackForwardCacheSupportEnabled());
+     // If we're already suspended (but not for back-forward cache), we might've
+@@ -719,6 +727,7 @@ void ResponseBodyLoader::Resume() {
+ 
+   DCHECK(IsSuspended());
+   suspended_state_ = LoaderFreezeMode::kNone;
++  bfcache_buffered_bytes_.Reset();
+ 
+   if (IsAbortedOrFinished()) {
+     return;
+diff --git a/third_party/blink/renderer/platform/loader/fetch/response_body_loader.h b/third_party/blink/renderer/platform/loader/fetch/response_body_loader.h
+index 8a5b69b4383cf750592817c908d4ad785be61c82..3879a7698a987b04c0e11dad7a9e74b4fd4f38d3 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/response_body_loader.h
++++ b/third_party/blink/renderer/platform/loader/fetch/response_body_loader.h
+@@ -10,6 +10,7 @@
+ #include "base/memory/scoped_refptr.h"
+ #include "mojo/public/cpp/system/data_pipe.h"
+ #include "third_party/blink/public/mojom/navigation/renderer_eviction_reason.mojom-blink-forward.h"
++#include "third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/member.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/bytes_consumer.h"
+@@ -122,6 +123,10 @@ class PLATFORM_EXPORT ResponseBodyLoader final
+   // passed and drained as bytes consumer.
+   void EvictFromBackForwardCacheIfDrainedAsBytesConsumer();
+ 
++  // Releases any process-wide BFCache buffered bytes tracked by this loader.
++  // Safe to call from pre-finalizers (does not allocate).
++  void ResetBackForwardCacheBufferedBytes();
++
+   void Trace(Visitor*) const override;
+ 
+  private:
+@@ -152,6 +157,8 @@ class PLATFORM_EXPORT ResponseBodyLoader final
+   Member<DelegatingBytesConsumer> delegating_bytes_consumer_;
+   const Member<ResponseBodyLoaderClient> client_;
+   WeakMember<BackForwardCacheLoaderHelper> back_forward_cache_loader_helper_;
++  BackForwardCacheBufferLimitTracker::ScopedBufferedBytes
++      bfcache_buffered_bytes_;
+   LoaderFreezeMode suspended_state_ = LoaderFreezeMode::kNone;
+   bool started_ = false;
+   bool aborted_ = false;
+diff --git a/third_party/blink/renderer/platform/loader/fetch/response_body_loader_test.cc b/third_party/blink/renderer/platform/loader/fetch/response_body_loader_test.cc
+index 4357154ce67a7edeba1dc100ba3ba7244c59319d..23726d057074c47b472135b443d6b1c21d94d6b9 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/response_body_loader_test.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/response_body_loader_test.cc
+@@ -22,8 +22,11 @@
+ #include "services/network/public/cpp/loading_params.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/mojom/navigation/renderer_eviction_reason.mojom-blink.h"
+ #include "third_party/blink/public/platform/web_runtime_features.h"
++#include "third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
++#include "third_party/blink/renderer/platform/heap/thread_state.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/data_pipe_bytes_consumer.h"
+ #include "third_party/blink/renderer/platform/loader/testing/bytes_consumer_test_reader.h"
+@@ -40,12 +43,18 @@ class TestBackForwardCacheLoaderHelper : public BackForwardCacheLoaderHelper {
+   TestBackForwardCacheLoaderHelper() = default;
+ 
+   void EvictFromBackForwardCache(
+-      mojom::blink::RendererEvictionReason reason) override {}
+-
+-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
+-                                            size_t num_bytes) override {}
++      mojom::blink::RendererEvictionReason reason) override {
++    evicted_reason_ = reason;
++  }
+ 
+   void Detach() override {}
++
++  std::optional<mojom::blink::RendererEvictionReason> evicted_reason() const {
++    return evicted_reason_;
++  }
++
++ private:
++  std::optional<mojom::blink::RendererEvictionReason> evicted_reason_;
+ };
+ 
+ class ResponseBodyLoaderTest : public testing::Test {
+@@ -168,13 +177,56 @@ class ResponseBodyLoaderTest : public testing::Test {
+       BytesConsumer& bytes_consumer,
+       ResponseBodyLoaderClient& client,
+       scoped_refptr<base::SingleThreadTaskRunner> task_runner) {
+-    return MakeGarbageCollected<ResponseBodyLoader>(
+-        bytes_consumer, client, task_runner,
++    return MakeResponseBodyLoader(
++        bytes_consumer, client, std::move(task_runner),
+         MakeGarbageCollected<TestBackForwardCacheLoaderHelper>());
+   }
+ 
++  ResponseBodyLoader* MakeResponseBodyLoader(
++      BytesConsumer& bytes_consumer,
++      ResponseBodyLoaderClient& client,
++      scoped_refptr<base::SingleThreadTaskRunner> task_runner,
++      BackForwardCacheLoaderHelper* back_forward_cache_loader_helper) {
++    return MakeGarbageCollected<ResponseBodyLoader>(
++        bytes_consumer, client, std::move(task_runner),
++        back_forward_cache_loader_helper);
++  }
++
++  void TearDown() override {
++    BackForwardCacheBufferLimitTracker::Get().ResetForTesting();
++    if (previous_max_buffered_bytes_per_process_.has_value()) {
++      BackForwardCacheBufferLimitTracker::Get()
++          .SetMaxBufferedBytesPerProcessForTesting(
++              *previous_max_buffered_bytes_per_process_);
++      previous_max_buffered_bytes_per_process_.reset();
++    }
++    if (previous_back_forward_cache_enabled_.has_value()) {
++      WebRuntimeFeatures::EnableBackForwardCache(
++          *previous_back_forward_cache_enabled_);
++      previous_back_forward_cache_enabled_.reset();
++    }
++  }
++
++  void EnableBackForwardCacheSupport() {
++    scoped_feature_list_.InitAndEnableFeature(
++        blink::features::kLoadingTasksUnfreezable);
++    previous_back_forward_cache_enabled_ =
++        WebRuntimeFeatures::IsBackForwardCacheEnabled();
++    WebRuntimeFeatures::EnableBackForwardCache(true);
++  }
++
++  void SetMaxBufferedBytesPerProcess(size_t max_bytes) {
++    size_t previous = BackForwardCacheBufferLimitTracker::Get()
++                          .SetMaxBufferedBytesPerProcessForTesting(max_bytes);
++    if (!previous_max_buffered_bytes_per_process_.has_value()) {
++      previous_max_buffered_bytes_per_process_ = previous;
++    }
++  }
++
+  private:
+   base::test::ScopedFeatureList scoped_feature_list_;
++  std::optional<size_t> previous_max_buffered_bytes_per_process_;
++  std::optional<bool> previous_back_forward_cache_enabled_;
+ };
+ 
+ class ResponseBodyLoaderDrainedBytesConsumerNotificationOutOfOnStateChangeTest
+@@ -1564,6 +1616,155 @@ TEST_F(ResponseBodyLoaderTest,
+   EXPECT_FALSE(client->LoadingIsCancelled());
+ }
+ 
++TEST_F(ResponseBodyLoaderTest,
++       BackForwardCacheBufferedBytesTrackedAndReleasedOnResume) {
++  EnableBackForwardCacheSupport();
++  auto task_runner = base::MakeRefCounted<scheduler::FakeTaskRunner>();
++  auto* consumer = MakeGarbageCollected<ReplayingBytesConsumer>(task_runner);
++  consumer->Add(Command(Command::kWait));
++  consumer->Add(Command(Command::kData, "hello"));
++  consumer->Add(Command(Command::kWait));
++  consumer->Add(Command(Command::kData, " world"));
++  consumer->Add(Command(Command::kDone));
++
++  auto* client = MakeGarbageCollected<TestClient>();
++  auto* helper = MakeGarbageCollected<TestBackForwardCacheLoaderHelper>();
++  auto* body_loader =
++      MakeResponseBodyLoader(*consumer, *client, task_runner, helper);
++
++  body_loader->Start();
++  body_loader->Suspend(LoaderFreezeMode::kBufferIncoming);
++  task_runner->RunUntilIdle();
++
++  EXPECT_EQ(11u, BackForwardCacheBufferLimitTracker::Get()
++                     .total_bytes_buffered_for_testing());
++  EXPECT_FALSE(helper->evicted_reason());
++  EXPECT_TRUE(client->GetData().empty());
++
++  body_loader->Resume();
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++  task_runner->RunUntilIdle();
++  EXPECT_EQ("hello world", client->GetData());
++  EXPECT_TRUE(client->LoadingIsFinished());
++}
++
++TEST_F(ResponseBodyLoaderTest,
++       BackForwardCacheBufferedBytesDrainedAndNullHelperReleasedOnAbort) {
++  EnableBackForwardCacheSupport();
++  auto task_runner = base::MakeRefCounted<scheduler::FakeTaskRunner>();
++  auto* original_consumer =
++      MakeGarbageCollected<ReplayingBytesConsumer>(task_runner);
++  original_consumer->Add(Command(Command::kWait));
++  original_consumer->Add(Command(Command::kData, "hello"));
++  original_consumer->Add(Command(Command::kDone));
++
++  auto* client = MakeGarbageCollected<TestClient>();
++  auto* body_loader = MakeResponseBodyLoader(
++      *original_consumer, *client, task_runner,
++      /*back_forward_cache_loader_helper=*/nullptr);
++  BytesConsumer& drained_consumer = body_loader->DrainAsBytesConsumer();
++  auto* reading_client =
++      MakeGarbageCollected<ReadingClient>(drained_consumer, *client);
++  drained_consumer.SetClient(reading_client);
++
++  // Trigger the initial kWait in ReplayingBytesConsumer before suspending.
++  base::span<const char> buffer;
++  EXPECT_EQ(Result::kShouldWait, drained_consumer.BeginRead(buffer));
++
++  body_loader->Suspend(LoaderFreezeMode::kBufferIncoming);
++  task_runner->RunUntilIdle();
++
++  EXPECT_EQ(5u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++  EXPECT_EQ("hello", client->GetData());
++
++  body_loader->Abort();
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++}
++
++TEST_F(ResponseBodyLoaderTest,
++       BackForwardCacheBufferedBytesReleasedOnStrictSuspend) {
++  EnableBackForwardCacheSupport();
++  auto task_runner = base::MakeRefCounted<scheduler::FakeTaskRunner>();
++  auto* consumer = MakeGarbageCollected<ReplayingBytesConsumer>(task_runner);
++  consumer->Add(Command(Command::kWait));
++  consumer->Add(Command(Command::kData, "hello"));
++  consumer->Add(Command(Command::kDone));
++
++  auto* client = MakeGarbageCollected<TestClient>();
++  auto* body_loader = MakeResponseBodyLoader(*consumer, *client, task_runner);
++
++  body_loader->Start();
++  body_loader->Suspend(LoaderFreezeMode::kBufferIncoming);
++  task_runner->RunUntilIdle();
++  EXPECT_EQ(5u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++
++  body_loader->Suspend(LoaderFreezeMode::kStrict);
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++}
++
++TEST_F(ResponseBodyLoaderTest,
++       BackForwardCacheBufferedBytesReleasedOnGarbageCollection) {
++  base::test::TaskEnvironment task_environment;
++  EnableBackForwardCacheSupport();
++  auto task_runner = base::MakeRefCounted<scheduler::FakeTaskRunner>();
++  Persistent<ReplayingBytesConsumer> consumer =
++      MakeGarbageCollected<ReplayingBytesConsumer>(task_runner);
++  consumer->Add(Command(Command::kWait));
++  consumer->Add(Command(Command::kData, "hello"));
++  consumer->Add(Command(Command::kDone));
++
++  Persistent<TestClient> client = MakeGarbageCollected<TestClient>();
++  WeakPersistent<ResponseBodyLoader> body_loader =
++      MakeResponseBodyLoader(*consumer, *client, task_runner);
++
++  body_loader->Start();
++  body_loader->Suspend(LoaderFreezeMode::kBufferIncoming);
++  task_runner->RunUntilIdle();
++  EXPECT_EQ(5u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++
++  consumer.Clear();
++  client.Clear();
++  ThreadState::Current()->CollectAllGarbageForTesting();
++  EXPECT_FALSE(body_loader);
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++}
++
++TEST_F(ResponseBodyLoaderTest,
++       BackForwardCacheBufferedBytesEvictsWhenExceedingLimit) {
++  EnableBackForwardCacheSupport();
++  SetMaxBufferedBytesPerProcess(4);
++  auto task_runner = base::MakeRefCounted<scheduler::FakeTaskRunner>();
++  auto* consumer = MakeGarbageCollected<ReplayingBytesConsumer>(task_runner);
++  consumer->Add(Command(Command::kWait));
++  consumer->Add(Command(Command::kData, "hello"));
++  consumer->Add(Command(Command::kDone));
++
++  auto* client = MakeGarbageCollected<TestClient>();
++  auto* helper = MakeGarbageCollected<TestBackForwardCacheLoaderHelper>();
++  auto* body_loader =
++      MakeResponseBodyLoader(*consumer, *client, task_runner, helper);
++
++  body_loader->Start();
++  body_loader->Suspend(LoaderFreezeMode::kBufferIncoming);
++  task_runner->RunUntilIdle();
++
++  EXPECT_EQ(5u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++  EXPECT_EQ(mojom::blink::RendererEvictionReason::kNetworkExceedsBufferLimit,
++            helper->evicted_reason());
++
++  body_loader->Resume();
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++}
++
+ void WriteAllToPipe(mojo::DataPipeProducerHandle producer,
+                     std::string_view data) {
+   size_t actually_written_bytes = 0;
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/background_url_loader.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/background_url_loader.cc
+index afe60e281308fef64b9a6d9d8b9b562472ea4957..336199a7e0bb50084e7cfbdba0aff09e71007bba 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/background_url_loader.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/background_url_loader.cc
+@@ -7,6 +7,7 @@
+ #include <atomic>
+ #include <cstdint>
+ #include <memory>
++#include <utility>
+ #include <variant>
+ 
+ #include "base/byte_size.h"
+@@ -140,6 +141,7 @@ class BackgroundURLLoader::Context
+     DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
+     canceled_ = true;
+     client_ = nullptr;
++    bfcache_buffered_bytes_.Reset();
+     PostCrossThreadTask(
+         *background_task_runner_, FROM_HERE,
+         CrossThreadBindOnce(&Context::CancelOnBackground, scoped_refptr(this)));
+@@ -155,9 +157,14 @@ class BackgroundURLLoader::Context
+       return;
+     }
+     freeze_mode_ = mode;
++    ++freeze_epoch_;
++    if (freeze_mode_ != LoaderFreezeMode::kBufferIncoming) {
++      bfcache_buffered_bytes_.Reset();
++    }
+     PostCrossThreadTask(*background_task_runner_, FROM_HERE,
+                         CrossThreadBindOnce(&Context::FreezeOnBackground,
+-                                            scoped_refptr(this), mode));
++                                            scoped_refptr(this), mode,
++                                            freeze_epoch_));
+ 
+     if (freeze_mode_ == LoaderFreezeMode::kNone) {
+       PostCrossThreadTask(*unfreezable_task_runner_, FROM_HERE,
+@@ -379,9 +386,8 @@ class BackgroundURLLoader::Context
+             ? &background_code_cache_host_->GetCodeCacheHost(
+                   background_task_runner_)
+             : nullptr,
+-        base::BindOnce(&Context::EvictFromBackForwardCacheOnBackground, this),
+-        base::BindRepeating(
+-            &Context::DidBufferLoadWhileInBackForwardCacheOnBackground, this));
++        base::BindRepeating(&Context::EvictFromBackForwardCacheOnBackground,
++                            this));
+   }
+ 
+   void CancelOnBackground() {
+@@ -394,8 +400,9 @@ class BackgroundURLLoader::Context
+     }
+   }
+ 
+-  void FreezeOnBackground(LoaderFreezeMode mode) {
++  void FreezeOnBackground(LoaderFreezeMode mode, uint64_t freeze_epoch) {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(background_sequence_checker_);
++    background_freeze_epoch_ = freeze_epoch;
+     if (request_id_ != -1) {
+       resource_request_sender_->Freeze(mode);
+     }
+@@ -501,6 +508,8 @@ class BackgroundURLLoader::Context
+       std::optional<network::URLLoaderCompletionStatus> deferred_status,
+       int request_id) {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
++    did_finish_background_response_processor_ = true;
++    bfcache_buffered_bytes_.Reset();
+ 
+     OnReceivedResponse(std::move(head), std::move(body),
+                        std::move(cached_metadata), request_id);
+@@ -534,53 +543,30 @@ class BackgroundURLLoader::Context
+   void EvictFromBackForwardCacheOnBackground(
+       mojom::blink::RendererEvictionReason reason) {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(background_sequence_checker_);
+-    PostCrossThreadTask(*unfreezable_task_runner_, FROM_HERE,
+-                        CrossThreadBindOnce(&Context::EvictFromBackForwardCache,
+-                                            scoped_refptr(this), reason));
+-  }
+-  void EvictFromBackForwardCache(mojom::blink::RendererEvictionReason reason) {
+-    DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
+-    if (back_forward_cache_loader_helper_ &&
+-        *back_forward_cache_loader_helper_) {
+-      (*back_forward_cache_loader_helper_)->EvictFromBackForwardCache(reason);
+-    }
+-  }
+-  void DidBufferLoadWhileInBackForwardCacheOnBackground(size_t num_bytes) {
+-    DCHECK_CALLED_ON_VALID_SEQUENCE(background_sequence_checker_);
+-    // Need to update the process wide count in the background thread.
+-    BackForwardCacheBufferLimitTracker::Get().DidBufferBytes(num_bytes);
+     PostCrossThreadTask(
+         *unfreezable_task_runner_, FROM_HERE,
+-        CrossThreadBindOnce(&Context::DidBufferLoadWhileInBackForwardCache,
+-                            scoped_refptr(this), num_bytes));
++        CrossThreadBindOnce(&Context::EvictFromBackForwardCache,
++                            scoped_refptr(this), reason,
++                            background_freeze_epoch_));
+   }
+-  void DidBufferLoadWhileInBackForwardCache(size_t num_bytes) {
++  void EvictFromBackForwardCache(mojom::blink::RendererEvictionReason reason,
++                                 uint64_t freeze_epoch) {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
+-    if (freeze_mode_ != LoaderFreezeMode::kBufferIncoming) {
+-      // This happens when the page was restored from BFCache, and
+-      // Context::Freeze(LoaderFreezeMode::kNone) was called in the main thread,
+-      // but Context::FreezeOnBackground(LoaderFreezeMode::kNone) was not called
+-      // in the background thread when MojoURLLoaderClient::BodyBuffer received
+-      // the data. In that case, we need to decrease the process-wide total
+-      // byte count tracked by BackForwardCacheBufferLimitTracker because we
+-      // have updated it in DidBufferLoadWhileInBackForwardCacheOnBackground().
+-      BackForwardCacheBufferLimitTracker::Get()
+-          .DidRemoveFrameOrWorkerFromBackForwardCache(num_bytes);
++    if (canceled_ || freeze_mode_ != LoaderFreezeMode::kBufferIncoming ||
++        freeze_epoch != freeze_epoch_) {
+       return;
+     }
+     if (back_forward_cache_loader_helper_ &&
+         *back_forward_cache_loader_helper_) {
+-      // We updated the process wide count in the background thread, so setting
+-      // `update_process_wide_count` to false.
+-      (*back_forward_cache_loader_helper_)
+-          ->DidBufferLoadWhileInBackForwardCache(
+-              /*update_process_wide_count=*/false, num_bytes);
++      (*back_forward_cache_loader_helper_)->EvictFromBackForwardCache(reason);
+     }
+   }
+-
+   void DidReadDataByBackgroundResponseProcessorOnBackground(
+       size_t total_read_size) {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(background_sequence_checker_);
++    if (canceled_.load(std::memory_order_relaxed)) {
++      return;
++    }
+     PostCrossThreadTask(
+         *unfreezable_task_runner_, FROM_HERE,
+         CrossThreadBindOnce(&Context::DidReadDataByBackgroundResponseProcessor,
+@@ -589,16 +575,15 @@ class BackgroundURLLoader::Context
+ 
+   void DidReadDataByBackgroundResponseProcessor(size_t total_read_size) {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
+-    if (freeze_mode_ != LoaderFreezeMode::kBufferIncoming ||
+-        !back_forward_cache_loader_helper_ ||
+-        !*back_forward_cache_loader_helper_) {
++    if (canceled_ || did_finish_background_response_processor_ ||
++        freeze_mode_ != LoaderFreezeMode::kBufferIncoming) {
+       return;
+     }
+-    (*back_forward_cache_loader_helper_)
+-        ->DidBufferLoadWhileInBackForwardCache(
+-            /*update_process_wide_count=*/true, total_read_size);
++    bfcache_buffered_bytes_.Add(total_read_size);
+     if (!BackForwardCacheBufferLimitTracker::Get()
+-             .IsUnderPerProcessBufferLimit()) {
++             .IsUnderPerProcessBufferLimit() &&
++        back_forward_cache_loader_helper_ &&
++        *back_forward_cache_loader_helper_) {
+       (*back_forward_cache_loader_helper_)
+           ->EvictFromBackForwardCache(
+               mojom::blink::RendererEvictionReason::kNetworkExceedsBufferLimit);
+@@ -644,6 +629,13 @@ class BackgroundURLLoader::Context
+   std::unique_ptr<ResourceRequestSender> resource_request_sender_
+       GUARDED_BY_CONTEXT(background_sequence_checker_);
+   int request_id_ GUARDED_BY_CONTEXT(background_sequence_checker_) = -1;
++  bool did_finish_background_response_processor_
++      GUARDED_BY_CONTEXT(main_thread_sequence_checker_) = false;
++  uint64_t freeze_epoch_ GUARDED_BY_CONTEXT(main_thread_sequence_checker_) = 0;
++  BackForwardCacheBufferLimitTracker::ScopedBufferedBytes
++      bfcache_buffered_bytes_ GUARDED_BY_CONTEXT(main_thread_sequence_checker_);
++  uint64_t background_freeze_epoch_
++      GUARDED_BY_CONTEXT(background_sequence_checker_) = 0;
+ 
+   std::atomic<bool> canceled_ = false;
+   SEQUENCE_CHECKER(main_thread_sequence_checker_);
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/background_url_loader_unittest.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/background_url_loader_unittest.cc
+index 951a2bd69a4744538585101aadf51aa72513318c..287a80b53546e39817c9256ba1187a74db947654 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/background_url_loader_unittest.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/background_url_loader_unittest.cc
+@@ -11,7 +11,6 @@
+ #include "base/memory/ref_counted.h"
+ #include "base/notreached.h"
+ #include "base/run_loop.h"
+-#include "base/strings/string_number_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/task/thread_pool.h"
+ #include "base/test/bind.h"
+@@ -243,14 +242,6 @@ class FakeBackForwardCacheLoaderHelper final
+       mojom::blink::RendererEvictionReason reason) override {
+     evicted_reason_ = reason;
+   }
+-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
+-                                            size_t num_bytes) override {
+-    if (update_process_wide_count) {
+-      process_wide_count_updated_ = true;
+-      BackForwardCacheBufferLimitTracker::Get().DidBufferBytes(num_bytes);
+-    }
+-    total_bytes_buffered_ += num_bytes;
+-  }
+   void Detach() override {}
+   void Trace(Visitor* visitor) const override {
+     BackForwardCacheLoaderHelper::Trace(visitor);
+@@ -260,15 +251,9 @@ class FakeBackForwardCacheLoaderHelper final
+       const {
+     return evicted_reason_;
+   }
+-  size_t total_bytes_buffered() const { return total_bytes_buffered_; }
+-  bool process_wide_count_updated() const {
+-    return process_wide_count_updated_;
+-  }
+ 
+  private:
+   std::optional<mojom::blink::RendererEvictionReason> evicted_reason_;
+-  size_t total_bytes_buffered_ = 0;
+-  bool process_wide_count_updated_ = false;
+ };
+ 
+ class FakeURLLoaderClient : public URLLoaderClient {
+@@ -436,11 +421,12 @@ class BackgroundResourceFecherTest : public testing::Test {
+     background_task_runner_ =
+         base::ThreadPool::CreateSingleThreadTaskRunner({});
+     WebRuntimeFeatures::EnableBackForwardCache(true);
+-    feature_list_.InitWithFeaturesAndParameters(
+-        {{blink::features::kLoadingTasksUnfreezable,
+-          {{"max_buffered_bytes_per_process",
+-            base::NumberToString(kMaxBufferedBytesPerProcess)}}}},
+-        {});
++    feature_list_.InitAndEnableFeature(
++        blink::features::kLoadingTasksUnfreezable);
++    previous_max_buffered_bytes_per_process_ =
++        BackForwardCacheBufferLimitTracker::Get()
++            .SetMaxBufferedBytesPerProcessForTesting(
++                kMaxBufferedBytesPerProcess);
+     bfcache_loader_helper_ =
+         MakeGarbageCollected<FakeBackForwardCacheLoaderHelper>();
+   }
+@@ -448,6 +434,15 @@ class BackgroundResourceFecherTest : public testing::Test {
+     // Need to run tasks to avoid memory leak.
+     task_environment_.RunUntilIdle();
+     unfreezable_task_runner_->RunUntilIdle();
++    const size_t remaining = BackForwardCacheBufferLimitTracker::Get()
++                                 .total_bytes_buffered_for_testing();
++    if (!HasFailure()) {
++      EXPECT_EQ(0u, remaining);
++    }
++    BackForwardCacheBufferLimitTracker::Get().ResetForTesting();
++    BackForwardCacheBufferLimitTracker::Get()
++        .SetMaxBufferedBytesPerProcessForTesting(
++            previous_max_buffered_bytes_per_process_);
+   }
+ 
+  protected:
+@@ -515,6 +510,7 @@ class BackgroundResourceFecherTest : public testing::Test {
+ 
+   ScopedTestingPlatformSupport<TestPlatformForRedirects> platform_;
+   base::test::ScopedFeatureList feature_list_;
++  size_t previous_max_buffered_bytes_per_process_ = 0;
+ };
+ 
+ TEST_F(BackgroundResourceFecherTest, SimpleRequest) {
+@@ -907,20 +903,15 @@ TEST_F(BackgroundResourceFecherTest, BufferIncomingFreezeAndResume) {
+   // Methods of `bfcache_loader_helper_` must called at
+   // `unfreezable_task_runner_`.
+   EXPECT_FALSE(bfcache_loader_helper_->evicted_reason());
+-  EXPECT_EQ(0u, bfcache_loader_helper_->total_bytes_buffered());
+   unfreezable_task_runner_->RunUntilIdle();
+   EXPECT_FALSE(bfcache_loader_helper_->evicted_reason());
+-  EXPECT_EQ(kTestBodyString.size(),
+-            bfcache_loader_helper_->total_bytes_buffered());
+-  EXPECT_FALSE(bfcache_loader_helper_->process_wide_count_updated());
+ 
+   // Restore from BFCache.
+-  BackForwardCacheBufferLimitTracker::Get()
+-      .DidRemoveFrameOrWorkerFromBackForwardCache(
+-          bfcache_loader_helper_->total_bytes_buffered());
+   background_url_loader->Freeze(LoaderFreezeMode::kNone);
+   task_environment_.RunUntilIdle();
+   unfreezable_task_runner_->RunUntilIdle();
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
+   EXPECT_TRUE(client.response());
+   EXPECT_TRUE(client.response_body_handle());
+   EXPECT_THAT(client.transfer_size_diffs(), testing::ElementsAreArray({10}));
+@@ -957,17 +948,16 @@ TEST_F(BackgroundResourceFecherTest,
+   // Methods of `bfcache_loader_helper_` must called at
+   // `unfreezable_task_runner_`.
+   EXPECT_FALSE(bfcache_loader_helper_->evicted_reason());
+-  EXPECT_EQ(0u, bfcache_loader_helper_->total_bytes_buffered());
+   unfreezable_task_runner_->RunUntilIdle();
+   EXPECT_THAT(bfcache_loader_helper_->evicted_reason(),
+               mojom::blink::RendererEvictionReason::kNetworkExceedsBufferLimit);
+-  EXPECT_EQ(kBodySize, bfcache_loader_helper_->total_bytes_buffered());
+-  EXPECT_FALSE(bfcache_loader_helper_->process_wide_count_updated());
+ 
+-  // Reset BackForwardCacheBufferLimitTracker not to interfere other tests.
+-  BackForwardCacheBufferLimitTracker::Get()
+-      .DidRemoveFrameOrWorkerFromBackForwardCache(
+-          bfcache_loader_helper_->total_bytes_buffered());
++  // Cancel the loader to release buffered bytes.
++  background_url_loader.reset();
++  task_environment_.RunUntilIdle();
++  unfreezable_task_runner_->RunUntilIdle();
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
+ }
+ 
+ TEST_F(BackgroundResourceFecherTest,
+@@ -989,23 +979,23 @@ TEST_F(BackgroundResourceFecherTest,
+   // Call RunUntilIdle() to receive Mojo IPC.
+   task_environment_.RunUntilIdle();
+ 
++  EXPECT_EQ(kTestBodyString.size(), BackForwardCacheBufferLimitTracker::Get()
++                                        .total_bytes_buffered_for_testing());
++
+   // Restore from BFCache before running tasks in `unfreezable_task_runner_`.
+   background_url_loader->Freeze(LoaderFreezeMode::kNone);
+ 
+-  // The BackForwardCacheBufferLimitTracker must be updated by the task in
+-  // `unfreezable_task_runner_`.
+-  EXPECT_EQ(kTestBodyString.size(), BackForwardCacheBufferLimitTracker::Get()
+-                                        .total_bytes_buffered_for_testing());
++  // `FreezeOnBackground(kNone)` releases the process-wide byte count.
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
+   unfreezable_task_runner_->RunUntilIdle();
+   EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
+                     .total_bytes_buffered_for_testing());
+ 
+   // Methods of `bfcache_loader_helper_` must not be called.
+   EXPECT_FALSE(bfcache_loader_helper_->evicted_reason());
+-  EXPECT_EQ(0u, bfcache_loader_helper_->total_bytes_buffered());
+ 
+-  task_environment_.RunUntilIdle();
+-  unfreezable_task_runner_->RunUntilIdle();
+   EXPECT_TRUE(client.response());
+   EXPECT_TRUE(client.response_body_handle());
+   EXPECT_THAT(client.transfer_size_diffs(), testing::ElementsAreArray({10}));
+@@ -1013,6 +1003,259 @@ TEST_F(BackgroundResourceFecherTest,
+   EXPECT_FALSE(client.error());
+ }
+ 
++TEST_F(BackgroundResourceFecherTest,
++       BufferIncomingCancelReleasesProcessWideBufferedBytes) {
++  FakeURLLoaderClient client(unfreezable_task_runner_);
++  auto background_url_loader =
++      CreateBackgroundURLLoaderAndStart(CreateTestRequest(), &client);
++
++  background_url_loader->Freeze(LoaderFreezeMode::kBufferIncoming);
++
++  mojo::Remote<network::mojom::URLLoaderClient> loader_client_remote(
++      std::move(loader_client_pending_remote_));
++  loader_client_remote->OnReceiveResponse(CreateTestResponse(),
++                                          CreateTestBody(),
++                                          /*cached_metadata=*/std::nullopt);
++  loader_client_remote->OnComplete(network::URLLoaderCompletionStatus(net::OK));
++
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(kTestBodyString.size(), BackForwardCacheBufferLimitTracker::Get()
++                                        .total_bytes_buffered_for_testing());
++
++  // Destroy (cancel) the loader before `unfreezable_task_runner_` executes.
++  background_url_loader.reset();
++  task_environment_.RunUntilIdle();
++  unfreezable_task_runner_->RunUntilIdle();
++
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++}
++
++TEST_F(BackgroundResourceFecherTest,
++       BufferIncomingNullHelperReleasesProcessWideBufferedBytes) {
++  bfcache_loader_helper_ = nullptr;
++  FakeURLLoaderClient client(unfreezable_task_runner_);
++  auto background_url_loader =
++      CreateBackgroundURLLoaderAndStart(CreateTestRequest(), &client);
++
++  background_url_loader->Freeze(LoaderFreezeMode::kBufferIncoming);
++
++  mojo::Remote<network::mojom::URLLoaderClient> loader_client_remote(
++      std::move(loader_client_pending_remote_));
++  loader_client_remote->OnReceiveResponse(CreateTestResponse(),
++                                          CreateTestBody(),
++                                          /*cached_metadata=*/std::nullopt);
++  loader_client_remote->OnComplete(network::URLLoaderCompletionStatus(net::OK));
++
++  task_environment_.RunUntilIdle();
++  unfreezable_task_runner_->RunUntilIdle();
++  EXPECT_EQ(kTestBodyString.size(), BackForwardCacheBufferLimitTracker::Get()
++                                        .total_bytes_buffered_for_testing());
++
++  background_url_loader.reset();
++  task_environment_.RunUntilIdle();
++  unfreezable_task_runner_->RunUntilIdle();
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++}
++
++TEST_F(BackgroundResourceFecherTest,
++       BufferIncomingExceedLimitThenResumeBeforeEvictionSkipsEviction) {
++  FakeURLLoaderClient client(unfreezable_task_runner_);
++  auto background_url_loader =
++      CreateBackgroundURLLoaderAndStart(CreateTestRequest(), &client);
++
++  background_url_loader->Freeze(LoaderFreezeMode::kBufferIncoming);
++
++  mojo::Remote<network::mojom::URLLoaderClient> loader_client_remote(
++      std::move(loader_client_pending_remote_));
++  loader_client_remote->OnReceiveResponse(
++      CreateTestResponse(),
++      CreateDataPipeConsumerHandleFilledWithString(
++          std::string(kMaxBufferedBytesPerProcess + 1, '*')),
++      /*cached_metadata=*/std::nullopt);
++  loader_client_remote->OnComplete(network::URLLoaderCompletionStatus(net::OK));
++
++  task_environment_.RunUntilIdle();
++  EXPECT_FALSE(
++      BackForwardCacheBufferLimitTracker::Get().IsUnderPerProcessBufferLimit());
++
++  // Unfreeze before `EvictFromBackForwardCache` runs on
++  // `unfreezable_task_runner_`.
++  background_url_loader->Freeze(LoaderFreezeMode::kNone);
++  task_environment_.RunUntilIdle();
++  unfreezable_task_runner_->RunUntilIdle();
++  EXPECT_FALSE(bfcache_loader_helper_->evicted_reason());
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++  EXPECT_TRUE(
++      BackForwardCacheBufferLimitTracker::Get().IsUnderPerProcessBufferLimit());
++}
++
++TEST_F(BackgroundResourceFecherTest,
++       BufferIncomingExceedLimitThenCancelBeforeEvictionSkipsEviction) {
++  FakeURLLoaderClient client(unfreezable_task_runner_);
++  auto background_url_loader =
++      CreateBackgroundURLLoaderAndStart(CreateTestRequest(), &client);
++
++  background_url_loader->Freeze(LoaderFreezeMode::kBufferIncoming);
++
++  mojo::Remote<network::mojom::URLLoaderClient> loader_client_remote(
++      std::move(loader_client_pending_remote_));
++  loader_client_remote->OnReceiveResponse(
++      CreateTestResponse(),
++      CreateDataPipeConsumerHandleFilledWithString(
++          std::string(kMaxBufferedBytesPerProcess + 1, '*')),
++      /*cached_metadata=*/std::nullopt);
++  loader_client_remote->OnComplete(network::URLLoaderCompletionStatus(net::OK));
++
++  task_environment_.RunUntilIdle();
++  EXPECT_FALSE(
++      BackForwardCacheBufferLimitTracker::Get().IsUnderPerProcessBufferLimit());
++
++  // Cancel before `EvictFromBackForwardCache` runs on
++  // `unfreezable_task_runner_`.
++  background_url_loader.reset();
++  task_environment_.RunUntilIdle();
++  unfreezable_task_runner_->RunUntilIdle();
++  EXPECT_FALSE(bfcache_loader_helper_->evicted_reason());
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++}
++
++TEST_F(BackgroundResourceFecherTest,
++       BufferIncomingExceedLimitThenUnfreezeAndRefreezeSkipsStaleEviction) {
++  FakeURLLoaderClient client(unfreezable_task_runner_);
++  auto background_url_loader =
++      CreateBackgroundURLLoaderAndStart(CreateTestRequest(), &client);
++
++  background_url_loader->Freeze(LoaderFreezeMode::kBufferIncoming);
++
++  mojo::Remote<network::mojom::URLLoaderClient> loader_client_remote(
++      std::move(loader_client_pending_remote_));
++  loader_client_remote->OnReceiveResponse(
++      CreateTestResponse(),
++      CreateDataPipeConsumerHandleFilledWithString(
++          std::string(kMaxBufferedBytesPerProcess + 1, '*')),
++      /*cached_metadata=*/std::nullopt);
++  loader_client_remote->OnComplete(network::URLLoaderCompletionStatus(net::OK));
++
++  task_environment_.RunUntilIdle();
++  EXPECT_FALSE(
++      BackForwardCacheBufferLimitTracker::Get().IsUnderPerProcessBufferLimit());
++
++  // Transition kBufferIncoming -> kNone -> kBufferIncoming before
++  // `unfreezable_task_runner_` executes the stale eviction task.
++  background_url_loader->Freeze(LoaderFreezeMode::kNone);
++  background_url_loader->Freeze(LoaderFreezeMode::kBufferIncoming);
++  task_environment_.RunUntilIdle();
++  unfreezable_task_runner_->RunUntilIdle();
++  EXPECT_FALSE(bfcache_loader_helper_->evicted_reason());
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++}
++
++TEST_F(BackgroundResourceFecherTest,
++       BackgroundResponseProcessorCancelBeforeFinishWithRawDataSkipsTracking) {
++  FakeURLLoaderClient client(unfreezable_task_runner_);
++  auto test_util = base::MakeRefCounted<BackgroundResponseProcessorTestUtil>();
++  auto background_url_loader = CreateBackgroundURLLoaderAndStart(
++      CreateTestRequest(), &client, test_util->CreateProcessorFactory());
++
++  mojo::Remote<network::mojom::URLLoaderClient> loader_client_remote(
++      std::move(loader_client_pending_remote_));
++  loader_client_remote->OnReceiveResponse(
++      CreateTestResponse(), CreateTestBody(), CreateTestCachedMetaData());
++  test_util->WaitUntilMaybeStartProcessingResponse();
++  ASSERT_TRUE(test_util->client());
++
++  background_url_loader->Freeze(LoaderFreezeMode::kBufferIncoming);
++
++  // Hold the background task runner so DidFinishBackgroundResponseProcessor
++  // is queued before CancelOnBackground() destroys RequestClient, while
++  // executing after background_url_loader.reset() sets canceled_ = true.
++  base::WaitableEvent allow_finish_event(
++      base::WaitableEvent::ResetPolicy::MANUAL,
++      base::WaitableEvent::InitialState::NOT_SIGNALED);
++  PostCrossThreadTask(
++      *test_util->background_task_runner(), FROM_HERE,
++      CrossThreadBindOnce(
++          [](base::WaitableEvent* event) {
++            base::ScopedAllowBaseSyncPrimitivesForTesting allow_wait;
++            event->Wait();
++          },
++          CrossThreadUnretained(&allow_finish_event)));
++  SegmentedBuffer body_raw_data;
++  body_raw_data.Append(Vector<char>(kMaxBufferedBytesPerProcess + 1, '*'));
++  PostCrossThreadTask(
++      *test_util->background_task_runner(), FROM_HERE,
++      CrossThreadBindOnce(&BackgroundResponseProcessor::Client::
++                              DidFinishBackgroundResponseProcessor,
++                          CrossThreadUnretained(test_util->client()),
++                          std::move(test_util->head()), std::move(body_raw_data),
++                          std::move(test_util->cached_metadata_buffer())));
++  background_url_loader.reset();
++  allow_finish_event.Signal();
++  task_environment_.RunUntilIdle();
++  unfreezable_task_runner_->RunUntilIdle();
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++  EXPECT_FALSE(bfcache_loader_helper_->evicted_reason());
++}
++
++TEST_F(BackgroundResourceFecherTest,
++       BackgroundResponseProcessorCancelAfterFinishOnBackgroundSkipsTracking) {
++  FakeURLLoaderClient client(unfreezable_task_runner_);
++  auto test_util = base::MakeRefCounted<BackgroundResponseProcessorTestUtil>();
++  auto background_url_loader = CreateBackgroundURLLoaderAndStart(
++      CreateTestRequest(), &client, test_util->CreateProcessorFactory());
++
++  mojo::Remote<network::mojom::URLLoaderClient> loader_client_remote(
++      std::move(loader_client_pending_remote_));
++  loader_client_remote->OnReceiveResponse(
++      CreateTestResponse(), CreateTestBody(), CreateTestCachedMetaData());
++  test_util->WaitUntilMaybeStartProcessingResponse();
++  ASSERT_TRUE(test_util->client());
++
++  background_url_loader->Freeze(LoaderFreezeMode::kBufferIncoming);
++
++  SegmentedBuffer body_raw_data;
++  body_raw_data.Append(Vector<char>(kMaxBufferedBytesPerProcess + 1, '*'));
++  PostCrossThreadTask(
++      *test_util->background_task_runner(), FROM_HERE,
++      CrossThreadBindOnce(&BackgroundResponseProcessor::Client::
++                              DidFinishBackgroundResponseProcessor,
++                          CrossThreadUnretained(test_util->client()),
++                          std::move(test_util->head()), std::move(body_raw_data),
++                          std::move(test_util->cached_metadata_buffer())));
++  task_environment_.RunUntilIdle();
++
++  // Hold the background task runner so `CancelOnBackground()` cannot destroy
++  // `Context` until after `unfreezable_task_runner_` executes the queued
++  // `DidReadDataByBackgroundResponseProcessor` task.
++  base::WaitableEvent allow_cancel_event(
++      base::WaitableEvent::ResetPolicy::MANUAL,
++      base::WaitableEvent::InitialState::NOT_SIGNALED);
++  PostCrossThreadTask(
++      *test_util->background_task_runner(), FROM_HERE,
++      CrossThreadBindOnce(
++          [](base::WaitableEvent* event) {
++            base::ScopedAllowBaseSyncPrimitivesForTesting allow_wait;
++            event->Wait();
++          },
++          CrossThreadUnretained(&allow_cancel_event)));
++
++  // Cancel on the main thread before `unfreezable_task_runner_` executes
++  // DidReadDataByBackgroundResponseProcessor.
++  background_url_loader.reset();
++  unfreezable_task_runner_->RunUntilIdle();
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++  EXPECT_FALSE(bfcache_loader_helper_->evicted_reason());
++  allow_cancel_event.Signal();
++  task_environment_.RunUntilIdle();
++}
++
+ TEST_F(BackgroundResourceFecherTest, ChangePriority) {
+   FakeURLLoaderClient client(unfreezable_task_runner_);
+   auto background_url_loader =
+@@ -1397,22 +1640,17 @@ TEST_F(BackgroundResourceFecherTest,
+   // Methods of `bfcache_loader_helper_` must called at
+   // `unfreezable_task_runner_`.
+   EXPECT_FALSE(bfcache_loader_helper_->evicted_reason());
+-  EXPECT_EQ(0u, bfcache_loader_helper_->total_bytes_buffered());
+   unfreezable_task_runner_->RunUntilIdle();
+   EXPECT_FALSE(bfcache_loader_helper_->evicted_reason());
+-  EXPECT_EQ(kTestBodyString.size(),
+-            bfcache_loader_helper_->total_bytes_buffered());
+-  EXPECT_FALSE(bfcache_loader_helper_->process_wide_count_updated());
+ 
+   // `background_processor` should not have received response yet.
+   EXPECT_FALSE(test_util->response_received());
+ 
+   // Restore from BFCache.
+-  BackForwardCacheBufferLimitTracker::Get()
+-      .DidRemoveFrameOrWorkerFromBackForwardCache(
+-          bfcache_loader_helper_->total_bytes_buffered());
+   background_url_loader->Freeze(LoaderFreezeMode::kNone);
+   task_environment_.RunUntilIdle();
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
+ 
+   // Wait until MaybeStartProcessingResponse() is called.
+   test_util->WaitUntilMaybeStartProcessingResponse();
+@@ -1490,25 +1728,20 @@ TEST_F(BackgroundResourceFecherTest,
+   // Methods of `bfcache_loader_helper_` must called at
+   // `unfreezable_task_runner_`.
+   EXPECT_FALSE(bfcache_loader_helper_->evicted_reason());
+-  EXPECT_EQ(0u, bfcache_loader_helper_->total_bytes_buffered());
+   unfreezable_task_runner_->RunUntilIdle();
+ 
+   EXPECT_FALSE(bfcache_loader_helper_->evicted_reason());
+-  EXPECT_EQ(kTestBodyString.size(),
+-            bfcache_loader_helper_->total_bytes_buffered());
+-  EXPECT_TRUE(bfcache_loader_helper_->process_wide_count_updated());
+   EXPECT_EQ(kTestBodyString.size(), BackForwardCacheBufferLimitTracker::Get()
+                                         .total_bytes_buffered_for_testing());
+   EXPECT_TRUE(
+       BackForwardCacheBufferLimitTracker::Get().IsUnderPerProcessBufferLimit());
+ 
+   // Restore from BFCache.
+-  BackForwardCacheBufferLimitTracker::Get()
+-      .DidRemoveFrameOrWorkerFromBackForwardCache(
+-          bfcache_loader_helper_->total_bytes_buffered());
+   background_url_loader->Freeze(LoaderFreezeMode::kNone);
+ 
+   unfreezable_task_runner_->RunUntilIdle();
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
+   EXPECT_TRUE(client.response());
+   EXPECT_FALSE(client.response_body_handle());
+   EXPECT_THAT(client.response_body_buffer().CopyAs<Vector<char>>(),
+@@ -1569,18 +1802,17 @@ TEST_F(BackgroundResourceFecherTest,
+   // Methods of `bfcache_loader_helper_` must called at
+   // `unfreezable_task_runner_`.
+   EXPECT_FALSE(bfcache_loader_helper_->evicted_reason());
+-  EXPECT_EQ(0u, bfcache_loader_helper_->total_bytes_buffered());
+   unfreezable_task_runner_->RunUntilIdle();
+ 
+   EXPECT_THAT(bfcache_loader_helper_->evicted_reason(),
+               mojom::blink::RendererEvictionReason::kNetworkExceedsBufferLimit);
+-  EXPECT_EQ(kBodySize, bfcache_loader_helper_->total_bytes_buffered());
+-  EXPECT_TRUE(bfcache_loader_helper_->process_wide_count_updated());
+ 
+-  // Reset BackForwardCacheBufferLimitTracker not to interfere other tests.
+-  BackForwardCacheBufferLimitTracker::Get()
+-      .DidRemoveFrameOrWorkerFromBackForwardCache(
+-          bfcache_loader_helper_->total_bytes_buffered());
++  // Cancel the loader to release buffered bytes.
++  background_url_loader.reset();
++  task_environment_.RunUntilIdle();
++  unfreezable_task_runner_->RunUntilIdle();
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
+ }
+ 
+ TEST_F(BackgroundResourceFecherTest,
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.cc
+index 402f8f1edebc9b71c684bd83a97173d6984009ab..1895b6d4366c1af9821debd051f6c8e225ab6e73 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.cc
+@@ -393,10 +393,8 @@ MojoURLLoaderClient::MojoURLLoaderClient(
+     scoped_refptr<base::SequencedTaskRunner> task_runner,
+     bool bypass_redirect_checks,
+     const GURL& request_url,
+-    base::OnceCallback<void(mojom::blink::RendererEvictionReason)>
++    base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>
+         evict_from_bfcache_callback,
+-    base::RepeatingCallback<void(size_t)>
+-        did_buffer_load_while_in_bfcache_callback,
+     bool keepalive)
+     : back_forward_cache_timeout_(
+           base::Seconds(GetLoadingTasksUnfreezableParamAsInt(
+@@ -409,8 +407,6 @@ MojoURLLoaderClient::MojoURLLoaderClient(
+       bypass_redirect_checks_(bypass_redirect_checks),
+       last_loaded_url_(request_url),
+       evict_from_bfcache_callback_(std::move(evict_from_bfcache_callback)),
+-      did_buffer_load_while_in_bfcache_callback_(
+-          std::move(did_buffer_load_while_in_bfcache_callback)),
+       keepalive_(keepalive) {}
+ 
+ MojoURLLoaderClient::~MojoURLLoaderClient() = default;
+@@ -422,6 +418,8 @@ void MojoURLLoaderClient::Freeze(LoaderFreezeMode mode) {
+     // Back/forward cache eviction should only be triggered when `freeze_mode_`
+     // is kBufferIncoming.
+     StopBackForwardCacheEvictionTimer();
++    bfcache_buffered_bytes_.Reset();
++    has_evicted_in_current_freeze_ = false;
+   }
+   if (mode == LoaderFreezeMode::kNone) {
+     task_runner_->PostTask(
+@@ -498,18 +496,20 @@ void MojoURLLoaderClient::EvictFromBackForwardCache(
+     mojom::blink::RendererEvictionReason reason) {
+   DCHECK_EQ(freeze_mode_, LoaderFreezeMode::kBufferIncoming);
+   StopBackForwardCacheEvictionTimer();
+-  if (!evict_from_bfcache_callback_) {
++  if (has_evicted_in_current_freeze_ || !evict_from_bfcache_callback_) {
+     return;
+   }
+-  std::move(evict_from_bfcache_callback_).Run(reason);
++  has_evicted_in_current_freeze_ = true;
++  auto callback = evict_from_bfcache_callback_;
++  callback.Run(reason);
+ }
+ 
+ void MojoURLLoaderClient::DidBufferLoadWhileInBackForwardCache(
+     size_t num_bytes) {
+-  if (!did_buffer_load_while_in_bfcache_callback_) {
++  if (freeze_mode_ != LoaderFreezeMode::kBufferIncoming) {
+     return;
+   }
+-  did_buffer_load_while_in_bfcache_callback_.Run(num_bytes);
++  bfcache_buffered_bytes_.Add(num_bytes);
+ }
+ 
+ bool MojoURLLoaderClient::CanContinueBufferingWhileInBackForwardCache() {
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.h b/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.h
+index 72f3ce00a4ebfc3206657a7e534cf33b5b24c42a..8f14da1d2f860184ae2679804df67b9f4dbea1af 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.h
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.h
+@@ -20,6 +20,7 @@
+ #include "services/network/public/mojom/url_loader.mojom.h"
+ #include "third_party/blink/public/mojom/navigation/renderer_eviction_reason.mojom-blink-forward.h"
+ #include "third_party/blink/public/platform/web_common.h"
++#include "third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/loader_freeze_mode.h"
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
+@@ -49,10 +50,8 @@ class BLINK_PLATFORM_EXPORT MojoURLLoaderClient final
+       scoped_refptr<base::SequencedTaskRunner> task_runner,
+       bool bypass_redirect_checks,
+       const GURL& request_url,
+-      base::OnceCallback<void(mojom::blink::RendererEvictionReason)>
++      base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>
+           evict_from_bfcache_callback,
+-      base::RepeatingCallback<void(size_t)>
+-          did_buffer_load_while_in_bfcache_callback,
+       bool keepalive);
+   ~MojoURLLoaderClient() override;
+ 
+@@ -116,10 +115,11 @@ class BLINK_PLATFORM_EXPORT MojoURLLoaderClient final
+   scoped_refptr<base::SequencedTaskRunner> task_runner_;
+   bool bypass_redirect_checks_ = false;
+   KURL last_loaded_url_;
+-  base::OnceCallback<void(mojom::blink::RendererEvictionReason)>
++  base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>
+       evict_from_bfcache_callback_;
+-  base::RepeatingCallback<void(size_t)>
+-      did_buffer_load_while_in_bfcache_callback_;
++  BackForwardCacheBufferLimitTracker::ScopedBufferedBytes
++      bfcache_buffered_bytes_;
++  bool has_evicted_in_current_freeze_ = false;
+   bool keepalive_;
+ 
+   base::WeakPtrFactory<MojoURLLoaderClient> weak_factory_{this};
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client_unittest.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client_unittest.cc
+index 84a8ae5c179b6ead0cd968bd0c35aa3c494bd2be..9c8fb32f48fad2c46d71b6469163e06a2ac9314d 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client_unittest.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client_unittest.cc
+@@ -25,9 +25,11 @@
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/loader/throttling_url_loader.h"
+ #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom.h"
++#include "third_party/blink/public/mojom/navigation/renderer_eviction_reason.mojom-blink.h"
+ #include "third_party/blink/public/platform/resource_load_info_notifier_wrapper.h"
+ #include "third_party/blink/public/platform/scheduler/test/renderer_scheduler_test_support.h"
+ #include "third_party/blink/public/platform/web_runtime_features.h"
++#include "third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.h"
+ #include "third_party/blink/renderer/platform/testing/testing_platform_support.h"
+@@ -170,9 +172,6 @@ class TestBackForwardCacheLoaderHelper : public BackForwardCacheLoaderHelper {
+   void EvictFromBackForwardCache(
+       mojom::blink::RendererEvictionReason reason) override {}
+ 
+-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
+-                                            size_t num_bytes) override {}
+-
+   void Detach() override {}
+ };
+ 
+@@ -201,10 +200,10 @@ class WebMojoURLLoaderClientTest : public ::testing::Test,
+     client_ = std::make_unique<MojoURLLoaderClient>(
+         resource_request_sender_.get(), loading_task_runner,
+         url_loader_factory->BypassRedirectChecks(), request->url,
+-        /*evict_from_bfcache_callback=*/
+-        base::OnceCallback<void(mojom::blink::RendererEvictionReason)>(),
+-        /*did_buffer_load_while_in_bfcache_callback=*/
+-        base::RepeatingCallback<void(size_t)>(), request->keepalive);
++        base::BindRepeating(
++            &WebMojoURLLoaderClientTest::EvictFromBackForwardCache,
++            base::Unretained(this)),
++        request->keepalive);
+     context_ = resource_request_sender_->context();
+     context_->url_laoder_client = client_.get();
+     url_loader_ = ThrottlingURLLoader::CreateLoaderAndStart(
+@@ -220,7 +219,37 @@ class WebMojoURLLoaderClientTest : public ::testing::Test,
+ 
+   bool DeferWithBackForwardCacheEnabled() { return GetParam(); }
+ 
+-  void TearDown() override { url_loader_client_.reset(); }
++  void TearDown() override {
++    url_loader_client_.reset();
++    url_loader_.reset();
++    if (context_) {
++      context_->url_laoder_client = nullptr;
++    }
++    client_.reset();
++    if (!HasFailure()) {
++      EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                        .total_bytes_buffered_for_testing());
++    }
++    BackForwardCacheBufferLimitTracker::Get().ResetForTesting();
++    if (previous_max_buffered_bytes_per_process_.has_value()) {
++      BackForwardCacheBufferLimitTracker::Get()
++          .SetMaxBufferedBytesPerProcessForTesting(
++              *previous_max_buffered_bytes_per_process_);
++      previous_max_buffered_bytes_per_process_.reset();
++    }
++  }
++
++  void EvictFromBackForwardCache(mojom::blink::RendererEvictionReason reason) {
++    evicted_reason_ = reason;
++  }
++
++  void SetMaxBufferedBytesPerProcess(size_t max_bytes) {
++    size_t previous = BackForwardCacheBufferLimitTracker::Get()
++                          .SetMaxBufferedBytesPerProcessForTesting(max_bytes);
++    if (!previous_max_buffered_bytes_per_process_.has_value()) {
++      previous_max_buffered_bytes_per_process_ = previous;
++    }
++  }
+ 
+   void CreateLoaderAndStart(
+       mojo::PendingReceiver<network::mojom::URLLoader> receiver,
+@@ -266,6 +295,8 @@ class WebMojoURLLoaderClientTest : public ::testing::Test,
+   raw_ptr<MockResourceRequestSender::Context> context_;
+   int request_id_ = 0;
+   mojo::Remote<network::mojom::URLLoaderClient> url_loader_client_;
++  std::optional<mojom::blink::RendererEvictionReason> evicted_reason_;
++  std::optional<size_t> previous_max_buffered_bytes_per_process_;
+ };
+ 
+ TEST_P(WebMojoURLLoaderClientTest, OnReceiveResponse) {
+@@ -881,6 +912,136 @@ TEST_P(WebMojoURLLoaderClientTest,
+   EXPECT_FALSE(context_->cancelled);
+ }
+ 
++TEST_P(WebMojoURLLoaderClientTest,
++       DeferredWithBackForwardCacheTracksAndReleasesOnNone) {
++  if (!DeferWithBackForwardCacheEnabled()) {
++    return;
++  }
++
++  client_->Freeze(LoaderFreezeMode::kBufferIncoming);
++
++  MojoCreateDataPipeOptions options = DataPipeOptions();
++  mojo::ScopedDataPipeProducerHandle data_pipe_producer;
++  mojo::ScopedDataPipeConsumerHandle data_pipe_consumer;
++  ASSERT_EQ(MOJO_RESULT_OK, mojo::CreateDataPipe(&options, data_pipe_producer,
++                                                 data_pipe_consumer));
++  url_loader_client_->OnReceiveResponse(network::mojom::URLResponseHead::New(),
++                                        std::move(data_pipe_consumer),
++                                        std::nullopt);
++  size_t bytes_written = 0;
++  ASSERT_EQ(MOJO_RESULT_OK,
++            data_pipe_producer->WriteData(base::byte_span_from_cstring("hello"),
++                                          MOJO_WRITE_DATA_FLAG_NONE,
++                                          bytes_written));
++  ASSERT_EQ(5u, bytes_written);
++
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(5u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++  EXPECT_FALSE(evicted_reason_);
++
++  client_->Freeze(LoaderFreezeMode::kNone);
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++}
++
++TEST_P(WebMojoURLLoaderClientTest,
++       DeferredWithBackForwardCacheReleasesOnStrictFreeze) {
++  if (!DeferWithBackForwardCacheEnabled()) {
++    return;
++  }
++
++  client_->Freeze(LoaderFreezeMode::kBufferIncoming);
++
++  MojoCreateDataPipeOptions options = DataPipeOptions();
++  mojo::ScopedDataPipeProducerHandle data_pipe_producer;
++  mojo::ScopedDataPipeConsumerHandle data_pipe_consumer;
++  ASSERT_EQ(MOJO_RESULT_OK, mojo::CreateDataPipe(&options, data_pipe_producer,
++                                                 data_pipe_consumer));
++  url_loader_client_->OnReceiveResponse(network::mojom::URLResponseHead::New(),
++                                        std::move(data_pipe_consumer),
++                                        std::nullopt);
++  size_t bytes_written = 0;
++  ASSERT_EQ(MOJO_RESULT_OK,
++            data_pipe_producer->WriteData(base::byte_span_from_cstring("hello"),
++                                          MOJO_WRITE_DATA_FLAG_NONE,
++                                          bytes_written));
++  ASSERT_EQ(5u, bytes_written);
++
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(5u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++
++  client_->Freeze(LoaderFreezeMode::kStrict);
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++}
++
++TEST_P(WebMojoURLLoaderClientTest,
++       DeferredWithBackForwardCacheReleasesOnDestruction) {
++  if (!DeferWithBackForwardCacheEnabled()) {
++    return;
++  }
++
++  client_->Freeze(LoaderFreezeMode::kBufferIncoming);
++
++  MojoCreateDataPipeOptions options = DataPipeOptions();
++  mojo::ScopedDataPipeProducerHandle data_pipe_producer;
++  mojo::ScopedDataPipeConsumerHandle data_pipe_consumer;
++  ASSERT_EQ(MOJO_RESULT_OK, mojo::CreateDataPipe(&options, data_pipe_producer,
++                                                 data_pipe_consumer));
++  url_loader_client_->OnReceiveResponse(network::mojom::URLResponseHead::New(),
++                                        std::move(data_pipe_consumer),
++                                        std::nullopt);
++  size_t bytes_written = 0;
++  ASSERT_EQ(MOJO_RESULT_OK,
++            data_pipe_producer->WriteData(base::byte_span_from_cstring("hello"),
++                                          MOJO_WRITE_DATA_FLAG_NONE,
++                                          bytes_written));
++  ASSERT_EQ(5u, bytes_written);
++
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(5u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++
++  url_loader_.reset();
++  context_->url_laoder_client = nullptr;
++  client_.reset();
++  EXPECT_EQ(0u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++}
++
++TEST_P(WebMojoURLLoaderClientTest,
++       DeferredWithBackForwardCacheEvictsWhenExceedingLimit) {
++  if (!DeferWithBackForwardCacheEnabled()) {
++    return;
++  }
++
++  SetMaxBufferedBytesPerProcess(4);
++  client_->Freeze(LoaderFreezeMode::kBufferIncoming);
++
++  MojoCreateDataPipeOptions options = DataPipeOptions();
++  mojo::ScopedDataPipeProducerHandle data_pipe_producer;
++  mojo::ScopedDataPipeConsumerHandle data_pipe_consumer;
++  ASSERT_EQ(MOJO_RESULT_OK, mojo::CreateDataPipe(&options, data_pipe_producer,
++                                                 data_pipe_consumer));
++  url_loader_client_->OnReceiveResponse(network::mojom::URLResponseHead::New(),
++                                        std::move(data_pipe_consumer),
++                                        std::nullopt);
++  size_t bytes_written = 0;
++  ASSERT_EQ(MOJO_RESULT_OK,
++            data_pipe_producer->WriteData(base::byte_span_from_cstring("hello"),
++                                          MOJO_WRITE_DATA_FLAG_NONE,
++                                          bytes_written));
++  ASSERT_EQ(5u, bytes_written);
++
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(5u, BackForwardCacheBufferLimitTracker::Get()
++                    .total_bytes_buffered_for_testing());
++  EXPECT_EQ(mojom::blink::RendererEvictionReason::kNetworkExceedsBufferLimit,
++            evicted_reason_);
++}
++
+ INSTANTIATE_TEST_SUITE_P(All, WebMojoURLLoaderClientTest, ::testing::Bool());
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc
+index aeccf06dc988e6ade0261e72b9fb9e7cfb267d72..db98de9d2eeeb1c9f97723cfdc749bf76985d500 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc
+@@ -234,10 +234,8 @@ int ResourceRequestSender::SendAsync(
+     std::unique_ptr<ResourceLoadInfoNotifierWrapper>
+         resource_load_info_notifier_wrapper,
+     CodeCacheHost* code_cache_host,
+-    base::OnceCallback<void(mojom::blink::RendererEvictionReason)>
+-        evict_from_bfcache_callback,
+-    base::RepeatingCallback<void(size_t)>
+-        did_buffer_load_while_in_bfcache_callback) {
++    base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>
++        evict_from_bfcache_callback) {
+   loading_task_runner_ = loading_task_runner;
+   CheckSchemeForReferrerPolicy(*request);
+ 
+@@ -294,8 +292,7 @@ int ResourceRequestSender::SendAsync(
+ 
+   auto url_loader_client = std::make_unique<MojoURLLoaderClient>(
+       this, loading_task_runner, url_loader_factory->BypassRedirectChecks(),
+-      request->url, std::move(evict_from_bfcache_callback),
+-      std::move(did_buffer_load_while_in_bfcache_callback), request->keepalive);
++      request->url, std::move(evict_from_bfcache_callback), request->keepalive);
+ 
+   std::vector<std::string> std_cors_exempt_header_list =
+       base::ToVector(cors_exempt_header_list,
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.h b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.h
+index 8f5e011af357a2da30bf1154fef5bf9990962f01..18a5efe849551b564517d47909e7d681089f60de 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.h
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.h
+@@ -115,10 +115,8 @@ class BLINK_PLATFORM_EXPORT ResourceRequestSender {
+       std::unique_ptr<ResourceLoadInfoNotifierWrapper>
+           resource_load_info_notifier_wrapper,
+       CodeCacheHost* code_cache_host,
+-      base::OnceCallback<void(mojom::blink::RendererEvictionReason)>
+-          evict_from_bfcache_callback,
+-      base::RepeatingCallback<void(size_t)>
+-          did_buffer_load_while_in_bfcache_callback);
++      base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>
++          evict_from_bfcache_callback);
+ 
+   // Cancels the current request and `request_info_` will be released.
+   virtual void Cancel(scoped_refptr<base::SequencedTaskRunner> task_runner);
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender_unittest.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender_unittest.cc
+index fe250764fbdf62f40d0bedebbccd5c3e9d457610..6121aa93bac1e0a6a159d50b3a8fe8bb191d1369 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender_unittest.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender_unittest.cc
+@@ -359,9 +359,7 @@ class ResourceRequestSenderTestBase : public testing::Test,
+             /*resource_load_info_notifier=*/nullptr),
+         code_cache_host,
+         /*evict_from_bfcache_callback=*/
+-        base::OnceCallback<void(mojom::blink::RendererEvictionReason)>(),
+-        /*did_buffer_load_while_in_bfcache_callback=*/
+-        base::RepeatingCallback<void(size_t)>());
++        base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>());
+   }
+ 
+   network::mojom::URLResponseHeadPtr CreateResponse() {
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
+index 1b037f5915617ecde3664b0c3fe36655313bd33a..a3d03460f4a12cb8dda5f7cc03cf5d7ee903a7cf 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
+@@ -151,9 +151,7 @@ void SyncLoadContext::StartAsyncWithWaitableEvent(
+       std::move(throttles), std::move(resource_load_info_notifier_wrapper),
+       /*code_cache_host=*/nullptr,
+       /*evict_from_bfcache_callback=*/
+-      base::OnceCallback<void(mojom::blink::RendererEvictionReason)>(),
+-      /*did_buffer_load_while_in_bfcache_callback=*/
+-      base::RepeatingCallback<void(size_t)>());
++      base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>());
+ }
+ 
+ void SyncLoadContext::InitializeRequest(
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.cc
+index 66b33386cc9f5fc30f20345249125122e6dbe1bf..3c99befe24571e83e5f6491af8ff2a7e2623c3b5 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.cc
+@@ -300,12 +300,9 @@ void URLLoader::Context::Start(
+       cors_exempt_header_list_, base::WrapRefCounted(this), url_loader_factory_,
+       std::move(throttles), std::move(resource_load_info_notifier_wrapper),
+       code_cache_host,
+-      base::BindOnce(&BackForwardCacheLoaderHelper::EvictFromBackForwardCache,
+-                     back_forward_cache_loader_helper_),
+       base::BindRepeating(
+-          &BackForwardCacheLoaderHelper::DidBufferLoadWhileInBackForwardCache,
+-          back_forward_cache_loader_helper_,
+-          /*update_process_wide_count=*/true));
++          &BackForwardCacheLoaderHelper::EvictFromBackForwardCache,
++          back_forward_cache_loader_helper_));
+ 
+   if (freeze_mode_ != LoaderFreezeMode::kNone) {
+     resource_request_sender_->Freeze(LoaderFreezeMode::kStrict);
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_unittest.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_unittest.cc
+index 89879a988feb09f52e081b4014a8afcf79d3ec41..89798cfaae35cf7c0fa44c64671be9b31cf0e273 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_unittest.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_unittest.cc
+@@ -107,10 +107,8 @@ class MockResourceRequestSender : public ResourceRequestSender {
+       std::unique_ptr<ResourceLoadInfoNotifierWrapper>
+           resource_load_info_notifier_wrapper,
+       CodeCacheHost* code_cache_host,
+-      base::OnceCallback<void(mojom::blink::RendererEvictionReason)>
+-          evict_from_bfcache_callback,
+-      base::RepeatingCallback<void(size_t)>
+-          did_buffer_load_while_in_bfcache_callback) override {
++      base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>
++          evict_from_bfcache_callback) override {
+     EXPECT_FALSE(resource_request_client_);
+     if (sync_load_response_.head->encoded_body_length) {
+       EXPECT_TRUE(loader_options & network::mojom::kURLLoadOptionSynchronous);

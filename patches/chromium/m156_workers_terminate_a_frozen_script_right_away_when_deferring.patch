@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anna Sato <annasato@chromium.org>
+Date: Sun, 6 Dec 2026 21:37:28 -0800
+Subject: [M156] Workers: Terminate a frozen script right away when deferring
+ shutdown
+
+Original change's description:
+> Workers: Terminate a frozen script right away when deferring shutdown
+>
+> Since https://crrev.com/c/8800633, a worker that is terminated while
+> frozen inside a V8 interrupt defers its shutdown until the interrupted
+> script finishes. A busy script usually doesn't finish on its own, so the
+> shutdown waited for the forcible termination after 2 seconds. This
+> regressed page loads that navigate away from and back to a page with
+> such a worker by 2 seconds.
+>
+> Terminate the interrupted script right away instead. It stops at the
+> first stack check after the interrupt returns, and DidProcessTask() of
+> the interrupted task then runs the deferred shutdown as before.
+>
+> Bug: 575891843
+> Change-Id: If5957d6165c2bd9395e8c3722e031d9f73a36537
+> Fixed: 592893701
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8899183
+> Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+> Commit-Queue: Anna Sato <annasato@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1762709}
+
+(cherry picked from commit 9430b534c88742187a4d0be7ce48bdedc04945b5)
+
+Bug: 592896143,575891843,592893701
+Change-Id: If5957d6165c2bd9395e8c3722e031d9f73a36537
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8910543
+Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+Cr-Commit-Position: refs/branch-heads/8078@{#2612}
+Cr-Branched-From: c50edc4214d81e4f944c3415d55104a49e46d214-refs/heads/main@{#1706539}
+
+Electron adaptation notes (44-x-y): Backport of the M156 merge
+(https://chromium-review.googlesource.com/c/chromium/src/+/8910543) of
+https://chromium-review.googlesource.com/c/chromium/src/+/8899183. The
+worker_thread.cc hunk (GetIsolate()->TerminateExecution() in the deferred
+shutdown path of PrepareForShutdownOnWorkerThread(), on top of the
+previously ported 8800633) applied cleanly and is unchanged. The only
+conflict was in the test file worker_thread_test.cc; per backport policy the
+branch's version of that test file was kept (this CL's test additions were
+dropped).
+
+diff --git a/third_party/blink/renderer/core/workers/worker_thread.cc b/third_party/blink/renderer/core/workers/worker_thread.cc
+index bbf73fc66f6cf79942870aff7738de022bb6c811..18d2c497a2515d6174db4bda943d9bb4a1b70ada 100644
+--- a/third_party/blink/renderer/core/workers/worker_thread.cc
++++ b/third_party/blink/renderer/core/workers/worker_thread.cc
+@@ -827,6 +827,10 @@ void WorkerThread::PrepareForShutdownOnWorkerThread() {
+             WorkerThreadDebugger::From(GetIsolate())) {
+       debugger->WorkerThreadDestroyed(this);
+     }
++    // Don't wait for the interrupted script to finish, which may take until
++    // the forcible termination. It stops at the first stack check after the
++    // interrupt returns.
++    GetIsolate()->TerminateExecution();
+     return;
+   }
+   {

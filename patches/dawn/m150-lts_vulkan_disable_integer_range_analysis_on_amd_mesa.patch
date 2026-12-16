@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 11 Dec 2026 02:57:22 +0000
+Subject: [M150-LTS] Vulkan: Disable integer range analysis on AMD Mesa
+
+There is a driver bug on AMD Mesa when integer range analysis omits
+clamping on array accesses in unreachable branches. Force-disable
+integer range analysis in robustness on AMD Mesa until a driver fix is
+available to gate against, and add an end2end regression test.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+Bug: 591582668
+Change-Id: I4e36cce845460a016659ce85df440c89ad7c94cf
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/367279
+Commit-Queue: Natalie Chouinard <chouinard@google.com>
+Reviewed-by: dan sinclair <dsinclair@chromium.org>
+(cherry picked from commit 850b97c9d258f5255290524207a6fc558559d5dd)
+
+Electron adaptation notes (44-x-y): Backport of https://dawn-review.googlesource.com/c/dawn/+/367279, cherry-picked from its M150 LTS landing (https://dawn-review.googlesource.com/c/dawn/+/371275, upstream commit 2fdf53ed522d27fe6d00fa7670bcb55e4810db04). Test-only conflicts in src/dawn/tests/end2end/ShaderTests.cpp; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index 3743b3e5b5e9fb981ee2fcb88f0c0e8fa4f6cca9..50f7aff157ae9097813c048bfb94ba12149c2b9b 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1289,9 +1289,16 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+ 
+     // Enable the integer range analysis for shader robustness by default if the corresponding
+     // platform feature is enabled.
+-    deviceToggles->Default(
+-        Toggle::EnableIntegerRangeAnalysisInRobustness,
+-        platform->IsFeatureEnabled(platform::Features::kWebGPUEnableRangeAnalysisForRobustness));
++    // TODO(https://crbug.com/593073046): Disabled on AMD Mesa due to a driver bug when integer
++    // range analysis omits clamping on array accesses. Can be re-enabled when we have a driver
++    // version to gate against.
++    if (IsAmdMesa()) {
++        deviceToggles->ForceSet(Toggle::EnableIntegerRangeAnalysisInRobustness, false);
++    } else {
++        deviceToggles->Default(Toggle::EnableIntegerRangeAnalysisInRobustness,
++                               platform->IsFeatureEnabled(
++                                   platform::Features::kWebGPUEnableRangeAnalysisForRobustness));
++    }
+ 
+     // TODO(https://issues.chromium.org/498659375): Re-enable on Android ARM.
+     if (GetDeviceInfo().HasExt(DeviceExt::Spirv14)) {

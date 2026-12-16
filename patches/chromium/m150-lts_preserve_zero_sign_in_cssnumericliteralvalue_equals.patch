@@ -1,0 +1,209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 11 Dec 2026 22:35:09 -0800
+Subject: [M150-LTS] Preserve zero sign in CSSNumericLiteralValue::Equals()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+CSSNumericLiteralValue::Equals() compared numeric values with
+num_ == other.num_, treating +0.0 and -0.0 as equal even though
+CSSNumericLiteralValue::Create() keeps them distinct and CustomHash()
+hashes the bit pattern. Inside a calc() expression where zero sign
+affects the result (for example dividing by -0px), a matched-properties
+cache hash collision let one declaration reuse the other's style.
+
+Also compare std::signbit() in CSSNumericLiteralValue::Equals() so
+opposite-signed zeros are not treated as equal.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+(cherry picked from commit c82cf954b7987260f87524ae9309da9691308120)
+
+Fixed: 590200884
+Change-Id: I9b77a7ce288c8b63426b50da0bef5ea90b855922
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8873925
+Reviewed-by: Fredrik Söderquist <fs@opera.com>
+Commit-Queue: Daniil Sakhapov <sakhapov@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1761396}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8927505
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Reviewed-by: Giovanni Pezzino <giovax@google.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4811}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8873925, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8927505, upstream commit d1827faa656c991950c65ce809def75f19b6a4c7). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/css/css_numeric_literal_value.cc b/third_party/blink/renderer/core/css/css_numeric_literal_value.cc
+index 691c8f9aba29b75baff5a1cf63085063c5c796c8..4367a8fc3985587c0fdf8e1914dc3f3234333d42 100644
+--- a/third_party/blink/renderer/core/css/css_numeric_literal_value.cc
++++ b/third_party/blink/renderer/core/css/css_numeric_literal_value.cc
+@@ -397,7 +397,7 @@ bool CSSNumericLiteralValue::Equals(const CSSNumericLiteralValue& other) const {
+     case UnitType::kRlhs:
+     case UnitType::kCaps:
+     case UnitType::kRcaps:
+-      return num_ == other.num_;
++      return EqualsPreservingZeroSign(num_, other.num_);
+     case UnitType::kQuirkyEms:
+     case UnitType::kIdent:
+       return false;
+diff --git a/third_party/blink/renderer/core/css/resolver/matched_properties_cache_test.cc b/third_party/blink/renderer/core/css/resolver/matched_properties_cache_test.cc
+index 9a820254901313c6686c80691ad91f076bb31ae4..b3e01aff65182377d9dc18c235e00dad9b4cd0b1 100644
+--- a/third_party/blink/renderer/core/css/resolver/matched_properties_cache_test.cc
++++ b/third_party/blink/renderer/core/css/resolver/matched_properties_cache_test.cc
+@@ -11,6 +11,9 @@
+ #include "third_party/blink/renderer/core/html/html_element.h"
+ #include "third_party/blink/renderer/core/style/computed_style.h"
+ #include "third_party/blink/renderer/core/testing/page_test_base.h"
++#include "third_party/blink/renderer/platform/geometry/calculation_expression_node.h"
++#include "third_party/blink/renderer/platform/geometry/calculation_value.h"
++#include "third_party/blink/renderer/platform/geometry/length.h"
+ 
+ namespace blink {
+ 
+@@ -341,4 +344,77 @@ TEST_F(MatchedPropertiesCacheTest, HighlightStyleGetsVariablesFromOriginating) {
+                           kPseudoIdHighlight));
+ }
+ 
++TEST_F(MatchedPropertiesCacheTest, CalcSignedZeroNotEquated) {
++  TestCache cache(GetDocument());
++
++  const auto& style = InitialStyle();
++  const auto& parent = InitialStyle();
++
++  TestKey pos_key(
++      "line-height: calc(2px + clamp(-1px, 1em / (calc(0px * 1) / 1px), 1px))",
++      1, GetDocument());
++  TestKey neg_key(
++      "line-height: calc(2px + clamp(-1px, 1em / (calc(0px * -1) / 1px), 1px))",
++      1, GetDocument());
++
++  cache.Add(pos_key, style, parent);
++  EXPECT_TRUE(cache.Find(pos_key, style, parent));
++  EXPECT_FALSE(cache.Find(neg_key, style, parent));
++}
++
++TEST_F(MatchedPropertiesCacheTest, CalcValueSignedZeroNotEquated) {
++  auto* pos_num = MakeGarbageCollected<CalculationExpressionNumberNode>(0.0f);
++  auto* neg_num = MakeGarbageCollected<CalculationExpressionNumberNode>(-0.0f);
++  EXPECT_FALSE(pos_num->Equals(*neg_num));
++
++  auto* pos_px_node =
++      MakeGarbageCollected<CalculationExpressionPixelsAndPercentNode>(
++          PixelsAndPercent(0.0f, 10.0f, /*has_explicit_pixels=*/true,
++                           /*has_explicit_percent=*/true));
++  auto* neg_px_node =
++      MakeGarbageCollected<CalculationExpressionPixelsAndPercentNode>(
++          PixelsAndPercent(-0.0f, 10.0f, /*has_explicit_pixels=*/true,
++                           /*has_explicit_percent=*/true));
++  EXPECT_FALSE(pos_px_node->Equals(*neg_px_node));
++
++  auto* pos_pct_node =
++      MakeGarbageCollected<CalculationExpressionPixelsAndPercentNode>(
++          PixelsAndPercent(10.0f, 0.0f, /*has_explicit_pixels=*/true,
++                           /*has_explicit_percent=*/true));
++  auto* neg_pct_node =
++      MakeGarbageCollected<CalculationExpressionPixelsAndPercentNode>(
++          PixelsAndPercent(10.0f, -0.0f, /*has_explicit_pixels=*/true,
++                           /*has_explicit_percent=*/true));
++  EXPECT_FALSE(pos_pct_node->Equals(*neg_pct_node));
++
++  const auto* pos_val = CalculationValue::CreateSimplified(
++      pos_px_node, Length::ValueRange::kAll);
++  const auto* neg_val = CalculationValue::CreateSimplified(
++      neg_px_node, Length::ValueRange::kAll);
++  EXPECT_NE(*pos_val, *neg_val);
++
++  const auto* pos_pct_val = CalculationValue::CreateSimplified(
++      pos_pct_node, Length::ValueRange::kAll);
++  const auto* neg_pct_val = CalculationValue::CreateSimplified(
++      neg_pct_node, Length::ValueRange::kAll);
++  EXPECT_NE(*pos_pct_val, *neg_pct_val);
++
++  auto parent_builder_pos = CreateStyleBuilder();
++  parent_builder_pos.SetTextIndent(Length(pos_val));
++  const auto* parent_pos = parent_builder_pos.TakeStyle();
++
++  auto parent_builder_neg = CreateStyleBuilder();
++  parent_builder_neg.SetTextIndent(Length(neg_val));
++  const auto* parent_neg = parent_builder_neg.TakeStyle();
++
++  EXPECT_NE(parent_pos->TextIndent(), parent_neg->TextIndent());
++
++  TestCache cache(GetDocument());
++  const auto& style = InitialStyle();
++  TestKey key("display:block", 1, GetDocument());
++  cache.Add(key, style, *parent_pos);
++  EXPECT_TRUE(cache.Find(key, style, *parent_pos));
++  EXPECT_FALSE(cache.Find(key, style, *parent_neg));
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/geometry/calculation_expression_node.cc b/third_party/blink/renderer/platform/geometry/calculation_expression_node.cc
+index 4dd9163fede9a704acd81a6a2f7c1f8932171652..dfc6e7ce44ece40d34a584f86b221bd19aa0c4a2 100644
+--- a/third_party/blink/renderer/platform/geometry/calculation_expression_node.cc
++++ b/third_party/blink/renderer/platform/geometry/calculation_expression_node.cc
+@@ -29,7 +29,7 @@ bool CalculationExpressionNumberNode::Equals(
+   if (!other_number) {
+     return false;
+   }
+-  return value_ == other_number->Value();
++  return EqualsPreservingZeroSign(value_, other_number->Value());
+ }
+ 
+ // ------ CalculationExpressionSizingKeywordNode ------
+@@ -149,8 +149,10 @@ bool CalculationExpressionPixelsAndPercentNode::Equals(
+   if (!other_pixels_and_percent) {
+     return false;
+   }
+-  return value_.pixels == other_pixels_and_percent->value_.pixels &&
+-         value_.percent == other_pixels_and_percent->value_.percent;
++  return EqualsPreservingZeroSign(value_.pixels,
++                                  other_pixels_and_percent->value_.pixels) &&
++         EqualsPreservingZeroSign(value_.percent,
++                                  other_pixels_and_percent->value_.percent);
+ }
+ 
+ const CalculationExpressionNode*
+diff --git a/third_party/blink/renderer/platform/geometry/calculation_value.cc b/third_party/blink/renderer/platform/geometry/calculation_value.cc
+index debfaa691abfd4c931432a3b524352a960192aab..2cbe986b77d3eb8160e08df1e5a846bc6ee2e8fc 100644
+--- a/third_party/blink/renderer/platform/geometry/calculation_value.cc
++++ b/third_party/blink/renderer/platform/geometry/calculation_value.cc
+@@ -7,6 +7,7 @@
+ #include "base/memory/values_equivalent.h"
+ #include "third_party/blink/renderer/platform/geometry/blend.h"
+ #include "third_party/blink/renderer/platform/geometry/calculation_expression_node.h"
++#include "third_party/blink/renderer/platform/wtf/math_extras.h"
+ #include "third_party/blink/renderer/platform/wtf/size_assertions.h"
+ 
+ namespace blink {
+@@ -53,8 +54,8 @@ float CalculationValue::Evaluate(float max_value,
+ }
+ 
+ bool CalculationValue::operator==(const CalculationValue& other) const {
+-  return value_.pixels == other.value_.pixels &&
+-         value_.percent == other.value_.percent &&
++  return EqualsPreservingZeroSign(value_.pixels, other.value_.pixels) &&
++         EqualsPreservingZeroSign(value_.percent, other.value_.percent) &&
+          base::ValuesEquivalent(expression_, other.expression_) &&
+          is_non_negative_ == other.is_non_negative_;
+ }
+diff --git a/third_party/blink/renderer/platform/wtf/math_extras.h b/third_party/blink/renderer/platform/wtf/math_extras.h
+index d4e94754f1331f5db70a1fe082c41076f003c479..08f3c9fabf7981b8e4e5a92f80fb04befd811f3e 100644
+--- a/third_party/blink/renderer/platform/wtf/math_extras.h
++++ b/third_party/blink/renderer/platform/wtf/math_extras.h
+@@ -347,6 +347,15 @@ constexpr size_t LowestCommonMultiple(size_t a, size_t b) {
+   return a && b ? a / GreatestCommonDivisor(a, b) * b : 0;
+ }
+ 
++// Compares two floating-point values for equality while distinguishing +0.0
++// and -0.0.
++inline bool EqualsPreservingZeroSign(float a, float b) {
++  return a == b && std::signbit(a) == std::signbit(b);
++}
++inline bool EqualsPreservingZeroSign(double a, double b) {
++  return a == b && std::signbit(a) == std::signbit(b);
++}
++
+ }  // namespace blink
+ 
+ #endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_WTF_MATH_EXTRAS_H_

@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Thu, 10 Dec 2026 19:58:23 -0800
+Subject: [M150-LTS] Guard lifecycle and proxy cleanup against re-entrancy
+
+Evicting a back/forward cached page can synchronously discard a
+speculative RenderFrameHost (and its PageLifecycleStateManager), and
+deleting one RenderFrameProxyHost can delete others. Check for deletion
+before continuing, and take proxies out of the map before destroying
+them.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+(cherry picked from commit 94fd699c7ec143815797f63c0187ff6f64b4cb3b)
+
+Fixed: 590106539, 590106542, 591253701
+Change-Id: Ib894726130f9c82a745d1e306c98124753a90e21
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8866582
+Reviewed-by: Arthur Sonzogni <arthursonzogni@chromium.org>
+Commit-Queue: Rakina Zata Amni <rakina@chromium.org>
+Auto-Submit: Rakina Zata Amni <rakina@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1759690}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8941594
+Reviewed-by: Giovanni Pezzino <giovax@google.com>
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Reviewed-by: Rakina Zata Amni <rakina@chromium.org>
+Cr-Commit-Position: refs/branch-heads/7871@{#4787}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8866582, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8941594, upstream commit 7718a920e2eb3d04fb9c4be2742ff70befd76a1f). Test-only conflicts in content/browser/back_forward_cache_internal_browsertest.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+Build adaptation (44-x-y): RenderFrameProxyHost::FromID() still takes an int process id on this branch, so GlobalRoutingID::child_id is passed via GetUnsafeValue().
+
+diff --git a/content/browser/renderer_host/browsing_context_state.cc b/content/browser/renderer_host/browsing_context_state.cc
+index 8b9b76697040d7a9d342888fdd5d1b8e3dd99762..7e2f5ddf8b4e5d3f48292dd80f3b15c1279208a5 100644
+--- a/content/browser/renderer_host/browsing_context_state.cc
++++ b/content/browser/renderer_host/browsing_context_state.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "content/browser/renderer_host/browsing_context_state.h"
+ 
++#include <tuple>
++#include <utility>
++
+ #include "base/memory/ptr_util.h"
+ #include "content/browser/renderer_host/frame_tree_node.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+@@ -111,7 +114,10 @@ void BrowsingContextState::DeleteRenderFrameProxyHost(
+               ChromeTrackEvent::kBrowsingContextState, this,
+               ChromeTrackEvent::kSiteInstanceGroup, site_instance_group);
+   site_instance_group->RemoveObserver(this);
+-  proxy_hosts_.erase(site_instance_group->GetId());
++  // Extract the proxy before destroying it, so that a re-entrant
++  // `DeleteRenderFrameProxyHost()` from `~RenderFrameProxyHost()` sees a
++  // consistent `proxy_hosts_`.
++  std::ignore = proxy_hosts_.extract(site_instance_group->GetId());
+ }
+ 
+ RenderFrameProxyHost* BrowsingContextState::CreateRenderFrameProxyHost(
+@@ -492,7 +498,10 @@ void BrowsingContextState::ResetProxyHosts() {
+   for (const auto& pair : proxy_hosts_) {
+     pair.second->site_instance_group()->RemoveObserver(this);
+   }
+-  proxy_hosts_.clear();
++  // Empty `proxy_hosts_` before destroying the proxies, so that a re-entrant
++  // `DeleteRenderFrameProxyHost()` from `~RenderFrameProxyHost()` sees a
++  // consistent `proxy_hosts_`.
++  std::ignore = std::exchange(proxy_hosts_, {});
+ }
+ 
+ void BrowsingContextState::UpdateOpener(
+diff --git a/content/browser/renderer_host/page_lifecycle_state_manager.cc b/content/browser/renderer_host/page_lifecycle_state_manager.cc
+index 703d0f584540c3ca13be4037dbe56a52acc7f0a8..2832908d5b9a3bc12669f317a58790cad5838dc3 100644
+--- a/content/browser/renderer_host/page_lifecycle_state_manager.cc
++++ b/content/browser/renderer_host/page_lifecycle_state_manager.cc
+@@ -314,7 +314,18 @@ void PageLifecycleStateManager::OnPageLifecycleStateChanged(
+   // an acknowledgement from the renderer that these handlers have run, call
+   // |MaybeEvictFromBackForwardCache| in case we need to start taking these
+   // features into account.
++  //
++  // MaybeEvictFromBackForwardCache() and EnforceBackForwardCacheSizeLimit() can
++  // synchronously destroy `this` (e.g. by cancelling a navigation and
++  // discarding a speculative RenderFrameHost that holds the last reference to
++  // `render_view_host_impl_`), even though BFCache eviction itself normally
++  // destroys entries asynchronously, so check `weak_self` after each.
++  base::WeakPtr<PageLifecycleStateManager> weak_self =
++      weak_ptr_factory_.GetWeakPtr();
+   render_view_host_impl_->MaybeEvictFromBackForwardCache();
++  if (!weak_self) {
++    return;
++  }
+ 
+   // A page that has not yet received an acknowledgement from renderer is not
+   // counted against the cache size limit because it might still be ineligible
+@@ -323,6 +334,9 @@ void PageLifecycleStateManager::OnPageLifecycleStateChanged(
+   // is eligible for caching and we should reconsider the cache size limits
+   // again.
+   render_view_host_impl_->EnforceBackForwardCacheSizeLimit();
++  if (!weak_self) {
++    return;
++  }
+ 
+   if (last_acknowledged_state_->is_in_back_forward_cache) {
+     back_forward_cache_timeout_monitor_.Stop();
+@@ -345,7 +359,7 @@ void PageLifecycleStateManager::OnSetPageLifecycleStateResponse(
+ void PageLifecycleStateManager::OnBackForwardCacheTimeout() {
+   DCHECK(!last_acknowledged_state_->is_in_back_forward_cache);
+   render_view_host_impl_->OnBackForwardCacheTimeout();
+-  back_forward_cache_timeout_monitor_.Stop();
++  // Do not touch `this` after this call: it can synchronously destroy `this`.
+ }
+ 
+ void PageLifecycleStateManager::SetDelegateForTesting(
+diff --git a/content/browser/renderer_host/render_frame_host_manager.cc b/content/browser/renderer_host/render_frame_host_manager.cc
+index 5f61ec165e2404a2beb48e6651d3e0716af276c0..b0ac21ed4cd5e7090aca21b40dc0ffee3cc18e38 100644
+--- a/content/browser/renderer_host/render_frame_host_manager.cc
++++ b/content/browser/renderer_host/render_frame_host_manager.cc
+@@ -5664,8 +5664,11 @@ void RenderFrameHostManager::CommitPending(
+     }
+ 
+     // Now that opener references are gone in both direction, we can clear the
+-    // underlying proxies that were used for that purpose.
+-    std::vector<RenderFrameProxyHost*> removed_proxies;
++    // underlying proxies that were used for that purpose. Collect IDs rather
++    // than raw pointers: deleting one proxy can synchronously delete other
++    // proxies in the list (e.g. via renderer fast shutdown when a
++    // SiteInstanceGroup's active frame count drops to zero).
++    std::vector<GlobalRoutingID> removed_proxy_ids;
+     for (auto& it :
+          render_frame_host_->browsing_context_state()->proxy_hosts()) {
+       const auto& proxy = it.second;
+@@ -5675,7 +5678,7 @@ void RenderFrameHostManager::CommitPending(
+                ->group()
+                ->IsRelatedSiteInstanceGroup(proxy->site_instance_group()) &&
+           proxy.get() != GetProxyToOuterDelegate()) {
+-        removed_proxies.push_back(proxy.get());
++        removed_proxy_ids.push_back(proxy->GetGlobalID());
+       }
+     }
+ 
+@@ -5684,7 +5687,13 @@ void RenderFrameHostManager::CommitPending(
+                 "DeleteProxiesFromOldBrowsingContextState",
+                 ChromeTrackEvent::kBrowsingContextState,
+                 old_browsing_context_state);
+-    for (auto* proxy : removed_proxies) {
++    for (const GlobalRoutingID& proxy_id : removed_proxy_ids) {
++      RenderFrameProxyHost* proxy =
++          RenderFrameProxyHost::FromID(proxy_id.child_id.GetUnsafeValue(),
++                                       proxy_id.route_id);
++      if (!proxy) {
++        continue;
++      }
+       // After deleting the proxy we will not have either a proxy or
+       // main frame associated with the RenderViewHost. Do not allow
+       // it to be used for new navigations in this inconsistent state.

@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 11 Dec 2026 05:51:26 +0000
+Subject: [M150-LTS] Check RFH before same-document history navigations
+
+When deciding whether a session history traversal can be performed as a
+same-document navigation, NavigationControllerImpl previously only
+compared the target FrameNavigationEntry against the previous
+FrameNavigationEntry in DetermineActionForHistoryNavigation(), and did
+not check the current RenderFrameHost there or in the redundant
+main-frame history navigation branch of
+NavigateToExistingPendingEntry(). In cases such as unique-name
+collisions across frames or an uncommitted early-swapped RenderFrameHost
+after a crash, this could leave an uncommitted frame in place or send a
+FrameNavigationEntry's URL, PageState, POST data, and referenced file
+access grants to a process for a different site or origin.
+
+Reload uncommitted early-swapped RenderFrameHosts cross-document in
+DetermineActionForHistoryNavigation() even when item sequence numbers
+match, and verify that the current RenderFrameHost is live and matches
+the target FrameNavigationEntry's SiteInstance and committed origin
+before starting a same-document history navigation (falling back to a
+cross-document load otherwise, including for entries without a
+SiteInstance or committed origin).
+
+This CL was mostly authored by AI.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+Fixed: 584893933, 586072209
+Change-Id: Ia4adaf26bed11a9c2766801414b45ab8500eb271
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8898249
+Reviewed-by: Liam Brady <lbrady@google.com>
+Commit-Queue: Charlie Reis <creis@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1763380}
+(cherry picked from commit 05f1078a1563c51f2ed207b9fb0dc4d6d0f67e69)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8898249, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8961328, upstream commit 8ac22d5b7c095e33e0923ce897b3f783ed9ab59f). Test-only conflicts in content/browser/renderer_host/navigation_controller_impl_browsertest.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/content/browser/renderer_host/navigation_controller_impl.cc b/content/browser/renderer_host/navigation_controller_impl.cc
+index 457ad54c7cb044688559ac017e04d8897393346f..045c23ad5e096fc4a0be25b9194b24fe37b2919d 100644
+--- a/content/browser/renderer_host/navigation_controller_impl.cc
++++ b/content/browser/renderer_host/navigation_controller_impl.cc
+@@ -531,6 +531,33 @@ bool DoesSandboxNavigationStayWithinSubtree(
+   return true;
+ }
+ 
++// Returns whether `frame_entry` could belong to the document currently in
++// `render_frame_host`, such that it is safe to send the entry's URL, PageState,
++// POST data, and referenced files to that document's process in a same-document
++// history navigation. This guards against both unique-name collisions across
++// frames (e.g., a removed frame) and uncommitted early-swapped RenderFrameHosts
++// whose frame still points to a prior document's NavigationEntry.
++//
++// Entries without a SiteInstance (e.g., restored entries that have not
++// committed in this session yet) or without a committed origin (e.g., error
++// pages) are never sent as same-document history navigations. Note that this
++// does not support same-document navigations to uncommitted entries after a
++// session restore; this is already true for other reasons (e.g.,
++// GetNavigationType() treats restored entries as cross-document RESTORE
++// navigations), though we may want to support that in the future.
++bool CanSendFrameEntryToSameDocument(const FrameNavigationEntry& frame_entry,
++                                     RenderFrameHostImpl& render_frame_host) {
++  if (!render_frame_host.IsRenderFrameLive()) {
++    return false;
++  }
++  if (frame_entry.site_instance() != render_frame_host.GetSiteInstance()) {
++    return false;
++  }
++  return frame_entry.committed_origin().has_value() &&
++         frame_entry.committed_origin()->IsSameOriginWith(
++             render_frame_host.GetLastCommittedOrigin());
++}
++
+ // Used for "Navigation.SessionHistoryCount" histogram.
+ enum class HistoryNavTypeForHistogram {
+   // A same-doc or cross-doc navigation of the main frame. We can only have one
+@@ -3777,11 +3804,19 @@ NavigationControllerImpl::NavigateToExistingPendingEntry(
+     // need to repeat history navigations until finding the one that works.
+     // Consider changing this behavior to keep looking for the first valid
+     // history entry that finds frames to navigate.
++    FrameNavigationEntry* root_frame_entry =
++        pending_entry_->GetFrameEntry(root);
++    // Only send `root_frame_entry` as a same-document navigation if it could
++    // belong to the document currently in `root` (e.g., not an uncommitted
++    // early-swapped RenderFrameHost after a crash; see
++    // https://crbug.com/586072209). Otherwise, reload it cross-document.
++    const bool is_same_document = CanSendFrameEntryToSameDocument(
++        *root_frame_entry, *root->current_frame_host());
+     std::unique_ptr<NavigationRequest> navigation_request =
+         CreateNavigationRequestFromEntry(
+-            root, pending_entry_, pending_entry_->GetFrameEntry(root),
++            root, pending_entry_, root_frame_entry,
+             ReloadType::NONE /* reload_type */,
+-            true /* is_same_document_history_load */,
++            is_same_document /* is_same_document_history_load */,
+             false /* is_history_navigation_in_new_child */,
+             initiator_frame_token, initiator_process_id,
+             initiator_navigation_state, actual_navigation_start);
+@@ -3790,7 +3825,11 @@ NavigationControllerImpl::NavigateToExistingPendingEntry(
+       DiscardPendingEntry(false);
+       return {};
+     }
+-    same_document_loads.push_back(std::move(navigation_request));
++    if (navigation_request->IsSameDocument()) {
++      same_document_loads.push_back(std::move(navigation_request));
++    } else {
++      different_document_loads.push_back(std::move(navigation_request));
++    }
+ 
+     // Sanity check that we never take this branch for any kinds of reloads,
+     // as those should've queued a different-document load in the main frame.
+@@ -4171,12 +4210,25 @@ NavigationControllerImpl::DetermineActionForHistoryNavigation(
+     return HistoryNavigationAction::kDifferentDocument;
+   }
+ 
++  // Also schedule a different-document load if the current RenderFrameHost was
++  // early-swapped before committing a navigation (e.g., after a renderer crash)
++  // and has not yet committed. Otherwise, FindFramesToNavigate() could treat it
++  // as already on `new_item` when `item_sequence_number()` matches via the
++  // `old_item` fallback, leaving the uncommitted frame in place or recursing
++  // into its children. See https://crbug.com/586072209.
++  if (render_frame_host->committed_speculative_rfh_before_navigation_commit()) {
++    return HistoryNavigationAction::kDifferentDocument;
++  }
++
+   if (new_item->item_sequence_number() != old_item->item_sequence_number()) {
+     // Starting a navigation after a crash early-promotes the speculative
+     // RenderFrameHost. Then we have a RenderFrameHost with no document in it
+     // committed yet, so we can not possibly perform a same-document history
+     // navigation. The frame would need to be reloaded with a cross-document
+-    // navigation.
++    // navigation. Note that `has_committed_any_navigation_` is set when
++    // CommitNavigation or FailedNavigation is sent and survives a cancelled
++    // commit, so `committed_speculative_rfh_before_navigation_commit()` above
++    // and CanSendFrameEntryToSameDocument() below are also required.
+     if (!frame->current_frame_host()->has_committed_any_navigation()) {
+       return HistoryNavigationAction::kDifferentDocument;
+     }
+@@ -4185,6 +4237,16 @@ NavigationControllerImpl::DetermineActionForHistoryNavigation(
+     // sequence number but different item sequence number.
+     if (new_item->document_sequence_number() ==
+         old_item->document_sequence_number()) {
++      // `new_item` and `old_item` may both belong to a different document than
++      // `render_frame_host` (e.g., if this frame reuses the unique name of a
++      // removed frame, or if `render_frame_host` is an uncommitted
++      // early-swapped frame after a crash). Only send `new_item` to this
++      // frame's process if it could belong to the current document, and
++      // otherwise load it in a new document. See https://crbug.com/584893933
++      // and https://crbug.com/586072209.
++      if (!CanSendFrameEntryToSameDocument(*new_item, *render_frame_host)) {
++        return HistoryNavigationAction::kDifferentDocument;
++      }
+       return HistoryNavigationAction::kSameDocument;
+     }
+ 
+diff --git a/content/browser/renderer_host/render_frame_host_impl.h b/content/browser/renderer_host/render_frame_host_impl.h
+index e9674c4a9c7357e1ede7d2cea75dba9f404f3176..e106b35a683bb194072f5133dfb63e684c87b217 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.h
++++ b/content/browser/renderer_host/render_frame_host_impl.h
+@@ -2794,6 +2794,9 @@ class CONTENT_EXPORT RenderFrameHostImpl
+   void OnCommittedSpeculativeBeforeNavigationCommit() {
+     committed_speculative_rfh_before_navigation_commit_ = true;
+   }
++  bool committed_speculative_rfh_before_navigation_commit() const {
++    return committed_speculative_rfh_before_navigation_commit_;
++  }
+ 
+   // Returns the child frame if |child_frame_routing_id| is an immediate child
+   // of this RenderFrameHost. |child_frame_routing_id| is considered untrusted,

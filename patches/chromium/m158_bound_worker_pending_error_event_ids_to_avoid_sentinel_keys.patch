@@ -1,0 +1,666 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ted Janeczko <tjaneczko@google.com>
+Date: Sun, 6 Dec 2026 17:50:00 -0800
+Subject: [M158] Bound worker pending error event IDs to avoid sentinel keys
+
+Original change's description:
+> Bound worker pending error event IDs to avoid sentinel keys
+>
+> Previously, WorkerGlobalScope tracked pending ErrorEvent instances in a
+> HeapHashMap keyed by an unguarded 32-bit signed int counter
+> (last_pending_error_event_id_). Incrementing this counter without bounds
+> checking could wrap into 0 or -1, which IntHashTraits<int> reserves as
+> the empty and deleted sentinel keys. Storing an entry under a sentinel
+> key causes Oilpan tracing to skip the bucket and breaks lookup
+> consistency when ExceptionUnhandled later retrieves the event.
+>
+> Move pending_error_events_ to DedicatedWorkerGlobalScope and update
+> DedicatedWorkerGlobalScope::NextPendingErrorEventId() to generate
+> uint64_t IDs bounded to [1, UINT64_MAX - 1], avoiding the
+> HashTraits<uint64_t> empty and deleted sentinel values while skipping any
+> ID still present in pending_error_events_. Also clear canceled or
+> orphaned entries via ExceptionHandled(), and remove the unused
+> exception_id parameter from WebSharedWorkerImpl::ReportException and
+> WorkerReportingProxy::ReportException.
+>
+> Bug: 590795360
+> Change-Id: Idb38d4bec7452a54341799124620671b31411eca
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8878034
+> Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+> Commit-Queue: Ted Janeczko <tjaneczko@google.com>
+> Cr-Commit-Position: refs/heads/main@{#1759749}
+
+(cherry picked from commit ccef545a05547db92ea916f5f89f9d97a5843311)
+
+Bug: 592896930,590795360
+Change-Id: Idb38d4bec7452a54341799124620671b31411eca
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8896689
+Reviewed-by: Yoshisato Yanagisawa <yyanagisawa@chromium.org>
+Commit-Queue: Ted Janeczko <tjaneczko@google.com>
+Cr-Commit-Position: refs/branch-heads/8127@{#3444}
+Cr-Branched-From: df5c5abe6527926adf7ebf8540a8e6a0f9df7945-refs/heads/main@{#1727472}
+
+Electron adaptation notes (44-x-y): Backport of
+https://chromium-review.googlesource.com/c/chromium/src/+/8878034 via the
+M158 merge (https://chromium-review.googlesource.com/c/chromium/src/+/8896689),
+chosen because it already carries the SanitizeScriptErrors parameter that this
+branch has in ExceptionThrown()/ReportException()/DispatchErrorEvent() (from the
+earlier pick "[Workers] Plumb SanitizeScriptErrors state through worker error
+reporting"). Hand-resolved hunks: dedicated_worker_global_scope.h (kept the
+branch's DidReceiveResponseForClassicScript/DidFetchClassicScript declarations
+next to the new ExceptionThrown override, NextPendingErrorEventId() and
+pending_error_events_/last_pending_error_event_id_ members; the upstream
+context member worker_script_initiator_url_ does not exist on this branch and
+was not added); shared_worker_global_scope.{h,cc} (removed the
+SharedWorkerGlobalScope::ExceptionThrown override while keeping the branch's
+adjacent DidFetchClassicScript code); shared_worker_reporting_proxy.cc (dropped
+exception_id from the WebSharedWorkerImpl::ReportException bind; this branch
+stores worker_ as a raw pointer so CrossThreadUnretained(worker_) is kept
+instead of worker_.get()); worker_global_scope.cc Trace() (dropped
+pending_error_events_; system_clipboard_ from the upstream context does not
+exist here). All other hunks applied as-is. Test-only file
+dedicated_worker_test.cc conflicted and was kept at the branch version;
+dedicated_worker_test.h applied cleanly and was kept (declarations only).
+
+diff --git a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
+index 63f7fb8c4316ed08a0dd05628619e457b393e54a..f87eb69b7ca0785ba61f1722fbf70ac1e569e31c 100644
+--- a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
+@@ -121,7 +121,6 @@ void WebSharedWorkerImpl::ReportException(const WebString& error_message,
+                                           const WebString& source_url,
+                                           int line_number,
+                                           int column_number,
+-                                          int exception_id,
+                                           bool is_eval_error) {
+   DCHECK(IsMainThread());
+   auto details = mojom::blink::SharedWorkerExceptionDetails::New();
+diff --git a/third_party/blink/renderer/core/exported/web_shared_worker_impl.h b/third_party/blink/renderer/core/exported/web_shared_worker_impl.h
+index 4e80c2984b75ce6ae9022c773774a895e4d04136..74fdc3ef688c73bc6409ad142956877b5e4608be 100644
+--- a/third_party/blink/renderer/core/exported/web_shared_worker_impl.h
++++ b/third_party/blink/renderer/core/exported/web_shared_worker_impl.h
+@@ -88,7 +88,6 @@ class CORE_EXPORT WebSharedWorkerImpl final : public WebSharedWorker {
+                        const WebString& source_url,
+                        int line_number,
+                        int column_number,
+-                       int exception_id,
+                        bool is_eval_error);
+   void DidFailToFetchClassicScript();
+   void DidFailToFetchModuleScript();
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
+index 765c9f2b285e5146b68e592eb110e87f2c08a864..d2bfaf79afd20fef013ed77ecc07cbb98191de5b 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
++++ b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
+@@ -30,8 +30,10 @@
+ 
+ #include "third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h"
+ 
++#include <limits>
+ #include <memory>
+ 
++#include "base/check.h"
+ #include "base/check_is_test.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+@@ -47,6 +49,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/v8_post_message_options.h"
+ #include "third_party/blink/renderer/bindings/core/v8/worker_or_worklet_script_controller.h"
+ #include "third_party/blink/renderer/core/event_target_names.h"
++#include "third_party/blink/renderer/core/events/error_event.h"
+ #include "third_party/blink/renderer/core/execution_context/agent.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/execution_context/security_context_init.h"
+@@ -71,6 +74,7 @@
+ #include "third_party/blink/renderer/platform/loader/fetch/fetch_client_settings_object_snapshot.h"
+ #include "third_party/blink/renderer/platform/runtime_feature_state/runtime_feature_state_override_context.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_policy.h"
++#include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
+ #include "third_party/perfetto/include/perfetto/tracing/track.h"
+ 
+ namespace blink {
+@@ -554,6 +558,50 @@ void DedicatedWorkerGlobalScope::cancelAnimationFrame(int id) {
+   animation_frame_provider_->CancelCallback(id);
+ }
+ 
++uint64_t DedicatedWorkerGlobalScope::NextPendingErrorEventId() {
++  // HashTraits<uint64_t> reserves 0 (empty) and UINT64_MAX (deleted).
++  // Keep generated IDs strictly within [1, UINT64_MAX - 1] and skip any
++  // ID still present in `pending_error_events_`.
++  constexpr uint64_t kMaxValidId = std::numeric_limits<uint64_t>::max() - 1;
++  static_assert(std::numeric_limits<wtf_size_t>::max() < kMaxValidId);
++  do {
++    last_pending_error_event_id_ = last_pending_error_event_id_ >= kMaxValidId
++                                       ? 1
++                                       : last_pending_error_event_id_ + 1;
++  } while (pending_error_events_.Contains(last_pending_error_event_id_));
++  CHECK(PendingErrorEventMap::IsValidKey(last_pending_error_event_id_));
++  return last_pending_error_event_id_;
++}
++
++void DedicatedWorkerGlobalScope::ExceptionThrown(
++    ErrorEvent* event,
++    SanitizeScriptErrors sanitize_script_errors) {
++  DCHECK(IsContextThread());
++  const uint64_t next_id = NextPendingErrorEventId();
++  const auto result = pending_error_events_.insert(next_id, event);
++  CHECK(result.is_new_entry);
++  WorkerObjectProxy().ReportExceptionToWorkerObject(event->MessageForConsole(),
++                                                    event->Location(), next_id,
++                                                    sanitize_script_errors);
++}
++
++void DedicatedWorkerGlobalScope::ExceptionUnhandled(uint64_t exception_id) {
++  DCHECK(IsContextThread());
++  CHECK(PendingErrorEventMap::IsValidKey(exception_id));
++  ErrorEvent* event = pending_error_events_.Take(exception_id);
++  CHECK(event);
++  if (WorkerThreadDebugger* debugger =
++          WorkerThreadDebugger::From(GetThread()->GetIsolate())) {
++    debugger->ExceptionThrown(GetThread(), event);
++  }
++}
++
++void DedicatedWorkerGlobalScope::ExceptionHandled(uint64_t exception_id) {
++  DCHECK(IsContextThread());
++  CHECK(PendingErrorEventMap::IsValidKey(exception_id));
++  pending_error_events_.erase(exception_id);
++}
++
+ DedicatedWorkerObjectProxy& DedicatedWorkerGlobalScope::WorkerObjectProxy()
+     const {
+   return static_cast<DedicatedWorkerThread*>(GetThread())->WorkerObjectProxy();
+@@ -577,6 +625,7 @@ void DedicatedWorkerGlobalScope::Trace(Visitor* visitor) const {
+   visitor->Trace(dedicated_worker_host_);
+   visitor->Trace(back_forward_cache_controller_host_);
+   visitor->Trace(animation_frame_provider_);
++  visitor->Trace(pending_error_events_);
+   WorkerGlobalScope::Trace(visitor);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h
+index ee82e8c8c3654e8715db69e2f2ef8f9b778dd4d6..e830a03e0e34fc3effeeb0d71bb16bdc3ad436e4 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h
++++ b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h
+@@ -31,6 +31,7 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_DEDICATED_WORKER_GLOBAL_SCOPE_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_DEDICATED_WORKER_GLOBAL_SCOPE_H_
+ 
++#include <cstdint>
+ #include <memory>
+ 
+ #include "base/types/pass_key.h"
+@@ -42,6 +43,7 @@
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/core/messaging/message_port.h"
+ #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+ #include "third_party/blink/renderer/platform/heap/visitor.h"
+ #include "third_party/blink/renderer/platform/wtf/casting.h"
+@@ -49,7 +51,9 @@
+ namespace blink {
+ 
+ class DedicatedWorkerObjectProxy;
++class DedicatedWorkerTest;
+ class DedicatedWorkerThread;
++class ErrorEvent;
+ class PostMessageOptions;
+ class ScriptState;
+ class SourceLocation;
+@@ -135,6 +139,16 @@ class CORE_EXPORT DedicatedWorkerGlobalScope final : public WorkerGlobalScope {
+       Script& worker_script,
+       std::optional<v8_inspector::V8StackTraceId> stack_id) override;
+ 
++  // Reports the pending ErrorEvent identified by `exception_id` to the worker
++  // thread debugger and removes it from `pending_error_events_`. Called when
++  // the parent context did not cancel the propagated error event.
++  void ExceptionUnhandled(uint64_t exception_id);
++
++  // Removes the pending ErrorEvent identified by `exception_id` from
++  // `pending_error_events_` without reporting it to the debugger. Called when
++  // the parent context handled the error event or cannot dispatch it.
++  void ExceptionHandled(uint64_t exception_id);
++
+   // Implements scheduler::WorkerScheduler::Delegate.
+   void UpdateBackForwardCacheDisablingFeatures(
+       BlockingDetails details) override;
+@@ -215,6 +229,11 @@ class CORE_EXPORT DedicatedWorkerGlobalScope final : public WorkerGlobalScope {
+   void DidFetchClassicScript(WorkerClassicScriptLoader* classic_script_loader,
+                              const v8_inspector::V8StackTraceId& stack_id);
+ 
++  friend class DedicatedWorkerTest;
++
++  void ExceptionThrown(ErrorEvent*, SanitizeScriptErrors) override;
++  uint64_t NextPendingErrorEventId();
++
+   DedicatedWorkerObjectProxy& WorkerObjectProxy() const;
+ 
+   // A unique ID for this context.
+@@ -244,6 +263,10 @@ class CORE_EXPORT DedicatedWorkerGlobalScope final : public WorkerGlobalScope {
+ 
+   // The timestamp taken when DedicatedWorker::Start() was called.
+   base::TimeTicks dedicated_worker_start_time_;
++
++  using PendingErrorEventMap = HeapHashMap<uint64_t, Member<ErrorEvent>>;
++  PendingErrorEventMap pending_error_events_;
++  uint64_t last_pending_error_event_id_ = 0;
+ };
+ 
+ template <>
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_messaging_proxy.cc b/third_party/blink/renderer/core/workers/dedicated_worker_messaging_proxy.cc
+index cc6414db460862ff669b52297748ec233faea3d7..9ceaed0067a13348a65ee6b27b9b6f7687c47407 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker_messaging_proxy.cc
++++ b/third_party/blink/renderer/core/workers/dedicated_worker_messaging_proxy.cc
+@@ -341,11 +341,24 @@ void DedicatedWorkerMessagingProxy::PostMessageToWorkerObject(
+ void DedicatedWorkerMessagingProxy::DispatchErrorEvent(
+     const String& error_message,
+     const CrossThreadSourceLocation& cross_location,
+-    int exception_id,
++    uint64_t exception_id,
+     SanitizeScriptErrors sanitize_script_errors) {
+   DCHECK(IsParentContextThread());
+-  if (!worker_object_)
++  auto notify_handled = [&]() {
++    if (GetWorkerThread() && !AskedToTerminate()) {
++      PostCrossThreadTask(
++          *GetWorkerThread()->GetTaskRunner(TaskType::kDOMManipulation),
++          FROM_HERE,
++          CrossThreadBindOnce(
++              &DedicatedWorkerObjectProxy::ProcessHandledException,
++              CrossThreadUnretained(worker_object_proxy_.get()), exception_id,
++              CrossThreadUnretained(GetWorkerThread())));
++    }
++  };
++  if (!worker_object_) {
++    notify_handled();
+     return;
++  }
+ 
+   SourceLocation* location = cross_location.ToSourceLocation();
+ 
+@@ -369,6 +382,7 @@ void DedicatedWorkerMessagingProxy::DispatchErrorEvent(
+           : event;
+   if (worker_object_->DispatchEvent(*event_for_worker_object) !=
+       DispatchEventResult::kNotCanceled) {
++    notify_handled();
+     return;
+   }
+ 
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_messaging_proxy.h b/third_party/blink/renderer/core/workers/dedicated_worker_messaging_proxy.h
+index 5cefc57175f46561a9a77c1582c101413d2eb994..b826fc6d1d1ca82bcf8066ddf7a1e2850952be4a 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker_messaging_proxy.h
++++ b/third_party/blink/renderer/core/workers/dedicated_worker_messaging_proxy.h
+@@ -5,6 +5,7 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_DEDICATED_WORKER_MESSAGING_PROXY_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_DEDICATED_WORKER_MESSAGING_PROXY_H_
+ 
++#include <cstdint>
+ #include <memory>
+ 
+ #include "base/functional/function_ref.h"
+@@ -92,7 +93,7 @@ class CORE_EXPORT DedicatedWorkerMessagingProxy
+   void PostMessageToWorkerObject(BlinkTransferableMessage);
+   void DispatchErrorEvent(const String& error_message,
+                           const CrossThreadSourceLocation&,
+-                          int exception_id,
++                          uint64_t exception_id,
+                           SanitizeScriptErrors);
+ 
+   // Freezes the WorkerThread. `is_in_back_forward_cache` is true only when the
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_object_proxy.cc b/third_party/blink/renderer/core/workers/dedicated_worker_object_proxy.cc
+index a519f94688d80267b64d395fe0aa0d6cdbdca426..3e2c14bd62fdab348f308f6af09c01c686fae972 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker_object_proxy.cc
++++ b/third_party/blink/renderer/core/workers/dedicated_worker_object_proxy.cc
+@@ -46,6 +46,7 @@
+ #include "third_party/blink/renderer/core/inspector/console_message.h"
+ #include "third_party/blink/renderer/core/messaging/blink_transferable_message.h"
+ #include "third_party/blink/renderer/core/workers/custom_event_message.h"
++#include "third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h"
+ #include "third_party/blink/renderer/core/workers/dedicated_worker_messaging_proxy.h"
+ #include "third_party/blink/renderer/core/workers/parent_execution_context_task_runners.h"
+ #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
+@@ -91,17 +92,25 @@ void DedicatedWorkerObjectProxy::ProcessCustomEventFromWorkerObject(
+ }
+ 
+ void DedicatedWorkerObjectProxy::ProcessUnhandledException(
+-    int exception_id,
++    uint64_t exception_id,
+     WorkerThread* worker_thread) {
+-  WorkerGlobalScope* global_scope =
+-      To<WorkerGlobalScope>(worker_thread->GlobalScope());
++  DedicatedWorkerGlobalScope* global_scope =
++      To<DedicatedWorkerGlobalScope>(worker_thread->GlobalScope());
+   global_scope->ExceptionUnhandled(exception_id);
+ }
+ 
+-void DedicatedWorkerObjectProxy::ReportException(
++void DedicatedWorkerObjectProxy::ProcessHandledException(
++    uint64_t exception_id,
++    WorkerThread* worker_thread) {
++  DedicatedWorkerGlobalScope* global_scope =
++      To<DedicatedWorkerGlobalScope>(worker_thread->GlobalScope());
++  global_scope->ExceptionHandled(exception_id);
++}
++
++void DedicatedWorkerObjectProxy::ReportExceptionToWorkerObject(
+     const String& error_message,
+     const SourceLocation* location,
+-    int exception_id,
++    uint64_t exception_id,
+     SanitizeScriptErrors sanitize_script_errors) {
+   CrossThreadSourceLocation cross_thread_location =
+       CrossThreadSourceLocation::From(location);
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_object_proxy.h b/third_party/blink/renderer/core/workers/dedicated_worker_object_proxy.h
+index 970855f2bec69ab3724b9d98b3774e35fd52b6bc..8d68d1ca0639b7de613fe0c673cd7cfdaf7c8754 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker_object_proxy.h
++++ b/third_party/blink/renderer/core/workers/dedicated_worker_object_proxy.h
+@@ -31,6 +31,8 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_DEDICATED_WORKER_OBJECT_PROXY_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_DEDICATED_WORKER_OBJECT_PROXY_H_
+ 
++#include <cstdint>
++
+ #include "third_party/blink/public/common/tokens/tokens.h"
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/core/messaging/message_port.h"
+@@ -65,7 +67,12 @@ class CORE_EXPORT DedicatedWorkerObjectProxy : public ThreadedObjectProxyBase {
+   ~DedicatedWorkerObjectProxy() override;
+ 
+   void PostMessageToWorkerObject(BlinkTransferableMessage);
+-  void ProcessUnhandledException(int exception_id, WorkerThread*);
++  void ReportExceptionToWorkerObject(const String& error_message,
++                                     const SourceLocation*,
++                                     uint64_t exception_id,
++                                     SanitizeScriptErrors);
++  void ProcessUnhandledException(uint64_t exception_id, WorkerThread*);
++  void ProcessHandledException(uint64_t exception_id, WorkerThread*);
+   void ProcessMessageFromWorkerObject(BlinkTransferableMessage, WorkerThread*);
+   void ProcessCustomEventFromWorkerObject(
+       CustomEventMessage,
+@@ -75,10 +82,6 @@ class CORE_EXPORT DedicatedWorkerObjectProxy : public ThreadedObjectProxyBase {
+       CrossThreadFunction<Event*(ScriptState*)> event_factory_error_callback);
+ 
+   // ThreadedObjectProxyBase overrides.
+-  void ReportException(const String& error_message,
+-                       const SourceLocation*,
+-                       int exception_id,
+-                       SanitizeScriptErrors) override;
+   void DidFailToFetchClassicScript() final;
+   void DidFailToFetchModuleScript() final;
+   void DidEvaluateTopLevelScript(
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_test.h b/third_party/blink/renderer/core/workers/dedicated_worker_test.h
+index 98dd7289f1a22c53d2a53dab9e229205372960db..a1910489dcf3f0c9584d69ec423c10648ffc8a61 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker_test.h
++++ b/third_party/blink/renderer/core/workers/dedicated_worker_test.h
+@@ -5,15 +5,19 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_DEDICATED_WORKER_TEST_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_DEDICATED_WORKER_TEST_H_
+ 
++#include <cstdint>
++
+ #include "third_party/blink/renderer/core/messaging/blink_transferable_message.h"
+ #include "third_party/blink/renderer/core/testing/page_test_base.h"
+ #include "third_party/blink/renderer/core/workers/global_scope_creation_params.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
++#include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
+ 
+ namespace blink {
+ 
+ class DedicatedWorker;
++class DedicatedWorkerGlobalScope;
+ class DedicatedWorkerThreadForTest;
+ class DedicatedWorkerMessagingProxyForTest;
+ 
+@@ -37,6 +41,17 @@ class DedicatedWorkerTest : public PageTestBase {
+ 
+   void RunOnWorkerThread(CrossThreadOnceFunction<void(ExecutionContext*)> task);
+ 
++  static void SetLastPendingErrorEventId(
++      DedicatedWorkerGlobalScope* global_scope,
++      uint64_t id);
++  static uint64_t GetLastPendingErrorEventId(
++      const DedicatedWorkerGlobalScope* global_scope);
++  static bool HasPendingErrorEvent(
++      const DedicatedWorkerGlobalScope* global_scope,
++      uint64_t id);
++  static wtf_size_t PendingErrorEventCount(
++      const DedicatedWorkerGlobalScope* global_scope);
++
+  protected:
+   Event* CreateAndDispatchEvent(
+       base::OnceCallback<void(BlinkTransferableMessage)> post_event_callback);
+diff --git a/third_party/blink/renderer/core/workers/shared_worker_global_scope.cc b/third_party/blink/renderer/core/workers/shared_worker_global_scope.cc
+index 4f85213a5418254020e0dd0176e6ecd22c40a535..8eaf3788cc100cb0564026717a2f619e8348c54c 100644
+--- a/third_party/blink/renderer/core/workers/shared_worker_global_scope.cc
++++ b/third_party/blink/renderer/core/workers/shared_worker_global_scope.cc
+@@ -43,7 +43,6 @@
+ #include "third_party/blink/renderer/core/execution_context/agent.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/inspector/console_message.h"
+-#include "third_party/blink/renderer/core/inspector/worker_thread_debugger.h"
+ #include "third_party/blink/renderer/core/origin_trials/origin_trial_context.h"
+ #include "third_party/blink/renderer/core/probe/core_probes.h"
+ #include "third_party/blink/renderer/core/workers/global_scope_creation_params.h"
+@@ -266,15 +265,6 @@ void SharedWorkerGlobalScope::DidFetchClassicScript(
+       classic_script_loader->GetScriptEncoding());
+ }
+ 
+-void SharedWorkerGlobalScope::ExceptionThrown(
+-    ErrorEvent* event,
+-    SanitizeScriptErrors sanitize_script_errors) {
+-  WorkerGlobalScope::ExceptionThrown(event, sanitize_script_errors);
+-  if (WorkerThreadDebugger* debugger =
+-          WorkerThreadDebugger::From(GetThread()->GetIsolate())) {
+-    debugger->ExceptionThrown(GetThread(), event);
+-  }
+-}
+ void SharedWorkerGlobalScope::Trace(Visitor* visitor) const {
+   WorkerGlobalScope::Trace(visitor);
+ }
+diff --git a/third_party/blink/renderer/core/workers/shared_worker_global_scope.h b/third_party/blink/renderer/core/workers/shared_worker_global_scope.h
+index 08a825a06205fe11e0139f63460ca78c334160be..e6a7402b2aad74f1e381565e52a8dc76ac32cccb 100644
+--- a/third_party/blink/renderer/core/workers/shared_worker_global_scope.h
++++ b/third_party/blink/renderer/core/workers/shared_worker_global_scope.h
+@@ -116,8 +116,6 @@ class CORE_EXPORT SharedWorkerGlobalScope final : public WorkerGlobalScope {
+   void DidFetchClassicScript(WorkerClassicScriptLoader* classic_script_loader,
+                              const v8_inspector::V8StackTraceId& stack_id);
+ 
+-  void ExceptionThrown(ErrorEvent*, SanitizeScriptErrors) override;
+-
+   const SharedWorkerToken token_;
+ 
+   const bool require_cross_site_request_for_cookies_;
+diff --git a/third_party/blink/renderer/core/workers/shared_worker_reporting_proxy.cc b/third_party/blink/renderer/core/workers/shared_worker_reporting_proxy.cc
+index 3bb44c199669835ff6fa68c5973ea013e8fc21c2..77d7fa55550a5165c8949f5b515a30af75bdd6cc 100644
+--- a/third_party/blink/renderer/core/workers/shared_worker_reporting_proxy.cc
++++ b/third_party/blink/renderer/core/workers/shared_worker_reporting_proxy.cc
+@@ -38,7 +38,6 @@ void SharedWorkerReportingProxy::CountFeature(WebFeature feature) {
+ void SharedWorkerReportingProxy::ReportException(
+     const String& error_message,
+     const SourceLocation* location,
+-    int exception_id,
+     SanitizeScriptErrors sanitize_script_errors) {
+   DCHECK(!IsMainThread());
+   // Exceptions during the script evaluation phase are reported to the clients,
+@@ -75,7 +74,7 @@ void SharedWorkerReportingProxy::ReportException(
+       *main_thread_task_runner_, FROM_HERE,
+       CrossThreadBindOnce(&WebSharedWorkerImpl::ReportException,
+                           CrossThreadUnretained(worker_), message,
+-                          source_url, line_number, column_number, exception_id,
++                          source_url, line_number, column_number,
+                           is_eval_error));
+ }
+ 
+diff --git a/third_party/blink/renderer/core/workers/shared_worker_reporting_proxy.h b/third_party/blink/renderer/core/workers/shared_worker_reporting_proxy.h
+index bb7580a25bbaeae5d18515209694196141a2599d..3e0544970e59c11b5e9d91b5fd2944e62f00daef 100644
+--- a/third_party/blink/renderer/core/workers/shared_worker_reporting_proxy.h
++++ b/third_party/blink/renderer/core/workers/shared_worker_reporting_proxy.h
+@@ -31,7 +31,6 @@ class SharedWorkerReportingProxy final
+   void CountFeature(WebFeature) override;
+   void ReportException(const String&,
+                        const SourceLocation*,
+-                       int exception_id,
+                        SanitizeScriptErrors) override;
+   void ReportConsoleMessage(mojom::ConsoleMessageSource,
+                             mojom::ConsoleMessageLevel,
+diff --git a/third_party/blink/renderer/core/workers/worker_global_scope.cc b/third_party/blink/renderer/core/workers/worker_global_scope.cc
+index 1f63208efea0cffa59777aaaebfe8b9f5e8c297d..6c58a480696803d89bcff686b2d435afb3272e0f 100644
+--- a/third_party/blink/renderer/core/workers/worker_global_scope.cc
++++ b/third_party/blink/renderer/core/workers/worker_global_scope.cc
+@@ -251,14 +251,6 @@ const base::UnguessableToken& WorkerGlobalScope::GetDevToolsToken() const {
+   return GetThread()->GetDevToolsWorkerToken();
+ }
+ 
+-void WorkerGlobalScope::ExceptionUnhandled(int exception_id) {
+-  ErrorEvent* event = pending_error_events_.Take(exception_id);
+-  DCHECK(event);
+-  if (WorkerThreadDebugger* debugger =
+-          WorkerThreadDebugger::From(GetThread()->GetIsolate()))
+-    debugger->ExceptionThrown(thread_, event);
+-}
+-
+ WorkerLocation* WorkerGlobalScope::location() const {
+   if (!location_)
+     location_ = MakeGarbageCollected<WorkerLocation>(Url());
+@@ -812,11 +804,12 @@ WorkerGlobalScope::WorkerGlobalScope(
+ void WorkerGlobalScope::ExceptionThrown(
+     ErrorEvent* event,
+     SanitizeScriptErrors sanitize_script_errors) {
+-  int next_id = ++last_pending_error_event_id_;
+-  pending_error_events_.Set(next_id, event);
+   ReportingProxy().ReportException(event->MessageForConsole(),
+-                                   event->Location(), next_id,
+-                                   sanitize_script_errors);
++                                   event->Location(), sanitize_script_errors);
++  if (WorkerThreadDebugger* debugger =
++          WorkerThreadDebugger::From(GetThread()->GetIsolate())) {
++    debugger->ExceptionThrown(GetThread(), event);
++  }
+ }
+ 
+ void WorkerGlobalScope::RemoveURLFromMemoryCache(const KURL& url) {
+@@ -887,7 +880,6 @@ WorkerGlobalScope::TakeWorkerMainScriptLoadingParametersForModules() {
+ void WorkerGlobalScope::Trace(Visitor* visitor) const {
+   visitor->Trace(location_);
+   visitor->Trace(navigator_);
+-  visitor->Trace(pending_error_events_);
+   visitor->Trace(font_selector_);
+   visitor->Trace(trusted_types_);
+   visitor->Trace(worker_script_);
+diff --git a/third_party/blink/renderer/core/workers/worker_global_scope.h b/third_party/blink/renderer/core/workers/worker_global_scope.h
+index 088955f76fd29a5fabc2f821043c7b0e75088222..c627dd0f7bddb61756f675c725cc2313845e02da 100644
+--- a/third_party/blink/renderer/core/workers/worker_global_scope.h
++++ b/third_party/blink/renderer/core/workers/worker_global_scope.h
+@@ -51,7 +51,6 @@
+ #include "third_party/blink/renderer/core/workers/custom_event_message.h"
+ #include "third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h"
+ #include "third_party/blink/renderer/core/workers/worker_settings.h"
+-#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/code_cache_host.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/url_loader/cached_metadata_handler.h"
+@@ -119,8 +118,6 @@ class CORE_EXPORT WorkerGlobalScope
+     return std::nullopt;
+   }
+ 
+-  void ExceptionUnhandled(int exception_id);
+-
+   // WorkerGlobalScope
+   WorkerGlobalScope* self() { return this; }
+   WorkerLocation* location() const;
+@@ -310,6 +307,9 @@ class CORE_EXPORT WorkerGlobalScope
+                     bool is_service_worker_global_scope);
+ 
+   // ExecutionContext
++  // Reports the exception to `ReportingProxy()` and `WorkerThreadDebugger`.
++  // Subclasses that coordinate error handling asynchronously with a parent
++  // context (e.g., `DedicatedWorkerGlobalScope`) override this method.
+   void ExceptionThrown(ErrorEvent*, SanitizeScriptErrors) override;
+   void RemoveURLFromMemoryCache(const KURL&) final;
+ 
+@@ -372,9 +372,6 @@ class CORE_EXPORT WorkerGlobalScope
+ 
+   const base::TimeTicks time_origin_;
+ 
+-  HeapHashMap<int, Member<ErrorEvent>> pending_error_events_;
+-  int last_pending_error_event_id_ = 0;
+-
+   Member<OffscreenFontSelector> font_selector_;
+ 
+   Member<AnimationFrameTimingMonitor> animation_frame_timing_monitor_;
+diff --git a/third_party/blink/renderer/core/workers/worker_reporting_proxy.h b/third_party/blink/renderer/core/workers/worker_reporting_proxy.h
+index eb19383aec8299b792f6adc1e6db67dd90bdd521..9129bf3b86008e9a2915698943b6de1862e15063 100644
+--- a/third_party/blink/renderer/core/workers/worker_reporting_proxy.h
++++ b/third_party/blink/renderer/core/workers/worker_reporting_proxy.h
+@@ -57,7 +57,6 @@ class CORE_EXPORT WorkerReportingProxy {
+   // by const reference.
+   virtual void ReportException(const String& error_message,
+                                const SourceLocation*,
+-                               int exception_id,
+                                SanitizeScriptErrors) {}
+   virtual void ReportConsoleMessage(mojom::ConsoleMessageSource,
+                                     mojom::ConsoleMessageLevel,
+diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
+index 072e631f4ae6df1000c330ffafb2cc9abc89cf1e..f6b7fb848b1dcfc8ab78b45c6108936a96f0c216 100644
+--- a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
++++ b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
+@@ -78,7 +78,6 @@
+ #include "third_party/blink/renderer/core/inspector/console_message.h"
+ #include "third_party/blink/renderer/core/inspector/request_debug_header_scope.h"
+ #include "third_party/blink/renderer/core/inspector/worker_inspector_controller.h"
+-#include "third_party/blink/renderer/core/inspector/worker_thread_debugger.h"
+ #include "third_party/blink/renderer/core/loader/threadable_loader.h"
+ #include "third_party/blink/renderer/core/loader/worker_resource_timing_notifier_impl.h"
+ #include "third_party/blink/renderer/core/messaging/blink_transferable_message.h"
+@@ -927,15 +926,6 @@ ServiceWorkerGlobalScope::CreateWorkerScriptCachedMetadataHandler(
+       this, script_url, std::move(meta_data), std::move(encoding));
+ }
+ 
+-void ServiceWorkerGlobalScope::ExceptionThrown(
+-    ErrorEvent* event,
+-    SanitizeScriptErrors sanitize_script_errors) {
+-  WorkerGlobalScope::ExceptionThrown(event, sanitize_script_errors);
+-  if (WorkerThreadDebugger* debugger =
+-          WorkerThreadDebugger::From(GetThread()->GetIsolate())) {
+-    debugger->ExceptionThrown(GetThread(), event);
+-  }
+-}
+ void ServiceWorkerGlobalScope::CountCacheStorageInstalledScript(
+     uint64_t script_size,
+     uint64_t script_metadata_size) {
+diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.h b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.h
+index 171ede78a9f4b59d35be5f654fd673162ecfc74d..0837d9f5c027169e0b560f8519a8ca1489529e5a 100644
+--- a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.h
++++ b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.h
+@@ -413,7 +413,6 @@ class MODULES_EXPORT ServiceWorkerGlobalScope final
+       const KURL& script_url,
+       std::unique_ptr<Vector<uint8_t>> meta_data,
+       TextEncoding encoding) override;
+-  void ExceptionThrown(ErrorEvent*, SanitizeScriptErrors) override;
+ 
+   void DidReceiveResponseForClassicScript(
+       WorkerClassicScriptLoader* classic_script_loader);
+diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc
+index 5bf5a6c4bd6914c27bce16d02e6c461a3da3e236..18477e058968e9bcf12dea1030e1af8d68b07350 100644
+--- a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc
++++ b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.cc
+@@ -122,7 +122,6 @@ void ServiceWorkerGlobalScopeProxy::CountFeature(WebFeature feature) {
+ void ServiceWorkerGlobalScopeProxy::ReportException(
+     const String& error_message,
+     const SourceLocation* location,
+-    int exception_id,
+     SanitizeScriptErrors sanitize_script_errors) {
+   DCHECK_CALLED_ON_VALID_THREAD(worker_thread_checker_);
+   Client().ReportException(error_message, location->LineNumber(),
+diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.h b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.h
+index 75fd42b32621ca70f94ea224fe2404b9d792ca44..0a32f4787d56e33cdfaeaf4e7fb1af4acc20723a 100644
+--- a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.h
++++ b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope_proxy.h
+@@ -124,7 +124,6 @@ class ServiceWorkerGlobalScopeProxy final : public WebServiceWorkerContextProxy,
+   void CountFeature(WebFeature) override;
+   void ReportException(const String& error_message,
+                        const SourceLocation*,
+-                       int exception_id,
+                        SanitizeScriptErrors) override;
+   void ReportConsoleMessage(mojom::ConsoleMessageSource,
+                             mojom::ConsoleMessageLevel,

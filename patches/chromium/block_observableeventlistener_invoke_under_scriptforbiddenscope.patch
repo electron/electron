@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Joey Arhar <jarhar@chromium.org>
+Date: Mon, 7 Dec 2026 18:16:08 -0800
+Subject: Block ObservableEventListener::Invoke() under ScriptForbiddenScope
+
+ObservableEventListener inherits from NativeEventListener and skipped
+ScriptForbiddenScope and termination checks, allowing EventTarget.when()
+pipelines to run during ScriptForbiddenScope and reach v8::Object::Get()
+getters through ScriptIterator::CloseSync().
+
+Fixed: 579285865
+Bug: 594465372
+Change-Id: I238781d9c5bbad3a20f2495d9ea9e5098a6927d5
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8901664
+Reviewed-by: Kent Tamura <tkent@chromium.org>
+Reviewed-by: Joey Arhar <jarhar@chromium.org>
+Commit-Queue: Joey Arhar <jarhar@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1765208}
+
+Electron adaptation notes (44-x-y): Cherry-picked from the main landing (upstream commit 2a61311230385c88878c676adba11987285fd0d5). Test-only conflicts in third_party/blink/renderer/core/dom/events/event_target_test.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/third_party/blink/renderer/core/dom/events/event_target.cc b/third_party/blink/renderer/core/dom/events/event_target.cc
+index aaf12b74ef70e70dc062aaad6e640205174f32df..18d1f42906863b679a2664956e8583f67794a08c 100644
+--- a/third_party/blink/renderer/core/dom/events/event_target.cc
++++ b/third_party/blink/renderer/core/dom/events/event_target.cc
+@@ -290,7 +290,15 @@ void ObservableEventListener::Invoke(ExecutionContext* execution_context,
+   // is detached.
+   DCHECK(script_state_->ContextIsValid());
+ 
+-  if (!incumbent_script_state_->ContextIsValid()) {
++  // TODO(crbug.com/579285865): Share these script-listener guards and event
++  // wrapping with `JSBasedEventListener::Invoke()` via a common helper.
++  // Don't re-enter V8 if script is forbidden, execution is being terminated in
++  // this isolate (e.g., worker termination or DevTools TerminateExecution,
++  // matching `JSBasedEventListener::Invoke()`), or the incumbent context is
++  // invalid.
++  if (ScriptForbiddenScope::IsScriptForbidden() ||
++      script_state_->GetIsolate()->IsExecutionTerminating() ||
++      !incumbent_script_state_->ContextIsValid()) {
+     return;
+   }
+ 

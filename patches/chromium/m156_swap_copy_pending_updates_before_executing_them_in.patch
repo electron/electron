@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Philip Rogers <pdr@chromium.org>
+Date: Thu, 3 Dec 2026 13:56:14 -0800
+Subject: [M156] Swap/copy pending updates before executing them in
+ LocalFrameView
+
+Original change's description:
+> Swap/copy pending updates before executing them in LocalFrameView
+>
+> This is a short-term fix to prevent iterator invalidation when
+> executing pending updates in
+> LocalFrameView::ExecuteAllPendingUpdates(),
+> ExecutePendingStickyUpdates(), and
+> ExecutePendingScrollMarkerSelectionUpdates().
+>
+> This patch copies pending transform/opacity updates into local weak
+> sets before iterating, skips destroyed objects via
+> LayoutObject::GetWeak(), and re-checks eligibility before executing
+> updates. This patch similarly swaps pending_sticky_updates_ and
+> pending_scroll_marker_selection_updates_ into local containers before
+> iterating and skips detached entries. This approach mirrors the fix for
+> ExecutePendingSnapUpdates() in https://crrev.com/c/8685261.
+>
+> Fixed: 589815785
+> Change-Id: I4307a2f396c6433dd435ab283acebe1bcd410556
+> Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8858283
+> Auto-Submit: Philip Rogers <pdr@chromium.org>
+> Reviewed-by: Vladimir Levin <vmpstr@chromium.org>
+> Commit-Queue: Vladimir Levin <vmpstr@chromium.org>
+> Cr-Commit-Position: refs/heads/main@{#1755937}
+
+(cherry picked from commit f817c8449ee5e2e2d996e53ef0a162cfe5badb44)
+
+Bug: 590971096,589815785
+Change-Id: I4307a2f396c6433dd435ab283acebe1bcd410556
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8858283, cherry-picked from its M156 landing (https://chromium-review.googlesource.com/c/chromium/src/+/8891605, upstream commit b64e300481b86604ef34e9e97d49adb7ae5fe7c3). Applied without changes.
+Prerequisite (44-x-y): LayoutObject::GetWeak() comes from the "[layout] Allow accessing a LayoutObject via a WeakMember<>" change, picked immediately before this one.
+
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 4f4e647a8f2f2bc920b1cfd5647e51dd86b15ad8..5f1d6c48def558da82a5420c00aef115885dd529 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -5563,28 +5563,52 @@ bool LocalFrameView::RemovePendingOpacityUpdate(const LayoutObject& object) {
+ 
+ bool LocalFrameView::ExecuteAllPendingUpdates() {
+   DCHECK(GetFrame().IsLocalRoot() || !IsAttached());
++  // Copy to a local weak set before iterating, since executing an update may
++  // detach layout objects and mutate the pending updates set.
++  auto take_as_weak_set = [](GCedHeapHashSet<Member<LayoutObject>>& updates) {
++    HeapHashSet<WeakMember<LayoutObject>> result;
++    result.ReserveCapacityForSize(updates.size());
++    for (LayoutObject* object : updates) {
++      result.insert(object);
++    }
++    updates.clear();
++    return result;
++  };
+   bool updated = false;
+-  ForAllNonThrottledLocalFrameViews([&updated](LocalFrameView& frame_view) {
++  ForAllNonThrottledLocalFrameViews([&updated, &take_as_weak_set](
++                                        LocalFrameView& frame_view) {
+     if (frame_view.pending_opacity_updates_ &&
+         !frame_view.pending_opacity_updates_->empty()) {
+-      for (LayoutObject* object : *frame_view.pending_opacity_updates_) {
++      for (const WeakMember<LayoutObject>& weak_object :
++           take_as_weak_set(*frame_view.pending_opacity_updates_)) {
++        LayoutObject* object = LayoutObject::GetWeak(weak_object);
++        if (!object ||
++            !PaintPropertyTreeBuilder::CanDoDeferredOpacityNodeUpdate(
++                *object)) {
++          continue;
++        }
+         DCHECK(
+             !DisplayLockUtilities::LockedAncestorPreventingPrePaint(*object));
+         PaintPropertyTreeBuilder::DirectlyUpdateOpacityValue(*object);
++        updated = true;
+       }
+-      updated = true;
+-      frame_view.pending_opacity_updates_->clear();
+     }
+     if (frame_view.pending_transform_updates_ &&
+         !frame_view.pending_transform_updates_->empty()) {
+-      for (LayoutObject* object : *frame_view.pending_transform_updates_) {
++      for (const WeakMember<LayoutObject>& weak_object :
++           take_as_weak_set(*frame_view.pending_transform_updates_)) {
++        LayoutObject* object = LayoutObject::GetWeak(weak_object);
++        if (!object ||
++            !PaintPropertyTreeBuilder::CanDoDeferredTransformNodeUpdate(
++                *object)) {
++          continue;
++        }
+         DCHECK(
+             !DisplayLockUtilities::LockedAncestorPreventingPrePaint(*object));
+         PaintPropertyTreeBuilder::DirectlyUpdateTransformMatrix(*object);
++        frame_view.SetIntersectionObservationState(kDesired);
++        updated = true;
+       }
+-      updated = true;
+-      frame_view.SetIntersectionObservationState(kDesired);
+-      frame_view.pending_transform_updates_->clear();
+     }
+   });
+   return updated;
+@@ -5629,15 +5653,22 @@ bool LocalFrameView::HasPendingStickyUpdate(
+ }
+ 
+ void LocalFrameView::ExecutePendingStickyUpdates() {
+-  if (pending_sticky_updates_) {
++  if (pending_sticky_updates_ && !pending_sticky_updates_->empty()) {
+     UseCounter::Count(frame_->GetDocument(), WebFeature::kPositionSticky);
+ 
++    // Move to a local set before iterating, since updating sticky constraints
++    // may detach layout objects and mutate `pending_sticky_updates_`.
++    HeapHashSet<Member<PaintLayerScrollableArea>> sticky_updates;
++    pending_sticky_updates_->swap(sticky_updates);
++
+     // Iteration order of the scrollable-areas doesn't matter as
+     // sticky-positioned objects are contained within each scrollable-area.
+-    for (PaintLayerScrollableArea* scrollable_area : *pending_sticky_updates_) {
++    for (PaintLayerScrollableArea* scrollable_area : sticky_updates) {
++      if (!scrollable_area->GetLayoutBox()) {
++        continue;
++      }
+       scrollable_area->UpdateAllStickyConstraints();
+     }
+-    pending_sticky_updates_->clear();
+   }
+ }
+ 
+@@ -5729,13 +5760,21 @@ void LocalFrameView::RemovePendingScrollMarkerSelectionUpdate(
+ }
+ 
+ void LocalFrameView::ExecutePendingScrollMarkerSelectionUpdates() {
+-  if (pending_scroll_marker_selection_updates_) {
+-    for (const auto& update : *pending_scroll_marker_selection_updates_) {
++  if (pending_scroll_marker_selection_updates_ &&
++      !pending_scroll_marker_selection_updates_->empty()) {
++    // Move to a local map before iterating, since scrolling a marker into view
++    // may detach layout objects and mutate
++    // `pending_scroll_marker_selection_updates_`.
++    HeapHashMap<Member<ScrollMarkerGroupPseudoElement>, bool> selection_updates;
++    pending_scroll_marker_selection_updates_->swap(selection_updates);
++    for (const auto& update : selection_updates) {
+       ScrollMarkerGroupPseudoElement* scroll_marker_group = update.key;
++      if (!scroll_marker_group->GetLayoutBox()) {
++        continue;
++      }
+       scroll_marker_group->ScrollSelectedIntoView(
+           /*apply_snap_alignment*/ update.value);
+     }
+-    pending_scroll_marker_selection_updates_->clear();
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/core/paint/paint_property_tree_builder.h b/third_party/blink/renderer/core/paint/paint_property_tree_builder.h
+index 344715dcae28f45380b90f2c4e17c2a1c0d2a22c..43c6f446adea1c12bf905c442f9b13328846564a 100644
+--- a/third_party/blink/renderer/core/paint/paint_property_tree_builder.h
++++ b/third_party/blink/renderer/core/paint/paint_property_tree_builder.h
+@@ -442,6 +442,9 @@ class PaintPropertyTreeBuilder {
+   static bool ScheduleDeferredTransformNodeUpdate(LayoutObject& object);
+   static bool ScheduleDeferredOpacityNodeUpdate(LayoutObject& object);
+ 
++  static bool CanDoDeferredTransformNodeUpdate(const LayoutObject& object);
++  static bool CanDoDeferredOpacityNodeUpdate(const LayoutObject& object);
++
+   // Returns the parent of the highest effect that has a reference filter
+   // applied.
+   static const blink::EffectPaintPropertyNode*
+@@ -460,9 +463,6 @@ class PaintPropertyTreeBuilder {
+ 
+   bool IsInNGFragmentTraversal() const { return pre_paint_info_; }
+ 
+-  static bool CanDoDeferredTransformNodeUpdate(const LayoutObject& object);
+-  static bool CanDoDeferredOpacityNodeUpdate(const LayoutObject& object);
+-
+   const LayoutObject& object_;
+   PrePaintInfo* pre_paint_info_;
+   PaintPropertyTreeBuilderContext& context_;

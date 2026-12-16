@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 11 Dec 2026 14:53:52 +0000
+Subject: [M150-LTS][ServiceWorker] Protect ServiceWorkerVersion lifetime in
+ FinishRequest
+
+ServiceWorkerVersion::StartExternalRequest() bound raw `this` (a
+scoped_refptr<ServiceWorkerVersion>) into the CleanUpExternalRequest()
+error callback stored inside `inflight_requests_`, creating a
+self-reference cycle. When FinishExternalRequest() was called via a
+WeakPtr (such as from HidService or WebUsbServiceImpl) while that
+callback held the final reference, `inflight_requests_.Remove()` in
+FinishRequestWithFetchCount() destroyed `this` before subsequent member
+accesses (HasWorkInBrowser() / OnNoWorkInBrowser()).
+
+Fix both lifetime issues:
+- Bind `weak_factory_.GetWeakPtr()` instead of `this` in
+  StartExternalRequest().
+- Hold a stack `scoped_refptr<ServiceWorkerVersion>` guard in
+  FinishRequestWithFetchCount() when `!in_dtor_`, move `error_callback`
+  onto the stack before erasing from `inflight_requests_` and reset it
+  afterward, and return early on `in_dtor_` in ScheduleUpdate() and
+  OnNoWorkInBrowser().
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+Fixed: 591500833
+Change-Id: I07b0d3e5b8b34993d7bad3dd6d18615d5469959c
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8910743
+Commit-Queue: Ted Janeczko <tjaneczko@google.com>
+Reviewed-by: Shunya Shishido <sisidovski@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1764071}
+(cherry picked from commit 7c22a255546ff8575226e1e4d4de89882a03d67e)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8910743, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8959771, upstream commit 3442c2bdef2cef60ac2bc6f0e2d8e3da038b8eb9). Test-only conflicts in content/browser/service_worker/service_worker_version_unittest.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
+index 163690fb232b619e3bf7a3df1275286fbb1279f6..31c65550307443d6f197ade5de8a45dd21859593 100644
+--- a/content/browser/service_worker/service_worker_version.cc
++++ b/content/browser/service_worker/service_worker_version.cc
+@@ -697,7 +697,7 @@ bool ServiceWorkerVersion::OnRequestTermination(
+ }
+ 
+ void ServiceWorkerVersion::ScheduleUpdate() {
+-  if (!context_) {
++  if (!context_ || in_dtor_) {
+     return;
+   }
+   if (update_timer_.IsRunning()) {
+@@ -828,8 +828,8 @@ ServiceWorkerExternalRequestResult ServiceWorkerVersion::StartExternalRequest(
+           : base::TimeDelta::Max();
+   int request_id = StartRequestWithCustomTimeout(
+       ServiceWorkerMetrics::EventType::EXTERNAL_REQUEST,
+-      base::BindOnce(&ServiceWorkerVersion::CleanUpExternalRequest, this,
+-                     request_uuid),
++      base::BindOnce(&ServiceWorkerVersion::CleanUpExternalRequest,
++                     weak_factory_.GetWeakPtr(), request_uuid),
+       request_timeout, CONTINUE_ON_TIMEOUT);
+   external_request_uuid_to_request_id_[request_uuid] = request_id;
+ 
+@@ -854,6 +854,14 @@ bool ServiceWorkerVersion::FinishRequestWithFetchCount(int request_id,
+   if (!request) {
+     return false;
+   }
++  // Protect `this` because removing `request_id` from `inflight_requests_`
++  // destroys the request's `error_callback`, which may hold the final
++  // reference to `this`, and `OnNoWorkInBrowser()` may also drop references.
++  scoped_refptr<ServiceWorkerVersion> protect;
++  if (!in_dtor_) {
++    protect = this;
++  }
++
+   ServiceWorkerMetrics::RecordEventDuration(
+       request->event_type, tick_clock_->NowTicks() - request->start_time_ticks,
+       was_handled, fetch_count);
+@@ -878,10 +886,14 @@ bool ServiceWorkerVersion::FinishRequestWithFetchCount(int request_id,
+     // Equivalent to the previous, non-optional iterator behavior. Maybe unsafe.
+     request_timeouts_.erase(request->timeout_iter.value_or({}));
+   }
++  // Move `error_callback` to the stack before erasing so its destructor cannot
++  // run while `inflight_requests_` is mid-removal.
++  StatusCallback error_callback = std::move(request->error_callback);
+   inflight_requests_.Remove(request_id);
+   // TODO(crbug.com/40864997): remove the following DCHECK when the cause
+   // identified.
+   DCHECK_EQ(request_timeouts_.size(), inflight_requests_.size());
++  error_callback.Reset();
+ 
+   if (!HasWorkInBrowser()) {
+     OnNoWorkInBrowser();
+@@ -3320,6 +3332,9 @@ void ServiceWorkerVersion::CleanUpExternalRequest(
+ 
+ void ServiceWorkerVersion::OnNoWorkInBrowser() {
+   DCHECK(!HasWorkInBrowser());
++  if (in_dtor_) {
++    return;
++  }
+   if (context_ && worker_is_idle_on_renderer_) {
+     // Protect `this` because ServiceWorkerRegistration::OnNoWork() can
+     // synchronously activate a waiting version and drop the registration's

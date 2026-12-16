@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Thu, 10 Dec 2026 07:01:46 +0000
+Subject: [M150-LTS][frame] Prevent mutating `LocalFrameView::plugins_` while
+ iterating
+
+Add `LocalFrameView::ForAllPlugins()` to track active iteration depth of
+`plugins_` across `UpdateStyleAndLayoutIfNeededRecursive()`,
+`ForAllChildViewsAndPlugins()`, and `UpdateRenderThrottlingStatus()`,
+and `CHECK` in `AddPlugin()` and `RemovePlugin()` that `plugins_` is not
+being iterated.
+
+During `UpdateStyleAndLayoutIfNeededRecursive()`,
+`WebPluginContainerImpl::UpdateAllLifecyclePhases()` traverses the flat
+tree via
+`DisplayLockUtilities::LockedInclusiveAncestorPreventingPaint()`. If a
+DOM or invalidation bug leaves a dirty shadow root on a plugin's
+ancestor chain, lazy `SlotAssignment::RecalcAssignment()` can detach
+plugins and call `RemovePlugin()`, rehashing `plugins_` and freeing its
+backing store under the active iterator. Crashing deterministically via
+`CHECK` prevents the use-after-poison without hiding underlying bugs.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+Bug: 591965513
+Change-Id: I7ca6ec1502898e4267c11c93ad5b2b8cb6bbb962
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8886610
+Reviewed-by: Kent Tamura <tkent@chromium.org>
+Commit-Queue: Koji Ishii <kojii@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#1761019}
+(cherry picked from commit 6d509a19a56bfb397ff69095d99cbc7c2cab7a36)
+
+Electron adaptation notes (44-x-y): Backport of
+https://chromium-review.googlesource.com/c/chromium/src/+/8886610 via the
+M150-LTS rebase (https://chromium-review.googlesource.com/c/chromium/src/+/8951436).
+All local_frame_view.{h,cc} hunks applied cleanly (ForAllPlugins() helper,
+plugins_iteration_count_ guard, conversion of the two plugins_ loops in
+ForAllChildViewsAndPlugins() and UpdateStyleAndLayoutIfNeededRecursive(),
+CHECKs in AddPlugin()/RemovePlugin()); like M150, this branch has no plugin
+loop in UpdateRenderThrottlingStatus(), so the third conversion present in the
+main CL has no counterpart here. runtime_enabled_features.json5 conflicted
+only with the adjacent LocalNetworkAccessForWebRTCOptOut entry; both entries
+were kept, with LocalFrameViewCheckPluginsIteration inserted in sorted order.
+Test-only file local_frame_view_test.cc conflicted and was kept at the branch
+version.
+
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 68415cdad4429b0bcb2778b19e3a75ad347b6cfd..3e63ae6844dc2f543a1966104d13a5a65077b5d9 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -31,11 +31,13 @@
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
++#include "base/check_op.h"
+ #include "base/feature_list.h"
+ #include "base/functional/callback.h"
+ #include "base/functional/function_ref.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/metrics/field_trial_params.h"
++#include "base/numerics/checked_math.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/timer/lap_timer.h"
+ #include "base/trace_event/typed_macros.h"
+@@ -396,6 +398,30 @@ void LocalFrameView::Trace(Visitor* visitor) const {
+   visitor->Trace(pending_scroll_marker_selection_updates_);
+ }
+ 
++void LocalFrameView::ForAllPlugins(
++    base::FunctionRef<void(WebPluginContainerImpl&)> function) {
++  if (plugins_.empty()) {
++    return;
++  }
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    base::AutoReset<int> iterating_plugins(
++        &plugins_iteration_count_,
++        base::CheckAdd(plugins_iteration_count_, 1).ValueOrDie());
++    for (const auto& plugin : plugins_) {
++      function(*plugin);
++    }
++    return;
++  }
++  // Kill-switch fallback: iterate a snapshot so mutating `plugins_` does not
++  // invalidate active iterators.
++  HeapVector<Member<WebPluginContainerImpl>, 4> plugins(plugins_);
++  for (const auto& plugin : plugins) {
++    if (plugins_.Contains(plugin)) {
++      function(*plugin);
++    }
++  }
++}
++
+ void LocalFrameView::ForAllChildViewsAndPlugins(
+     base::FunctionRef<void(EmbeddedContentView&)> function) {
+ #if DCHECK_IS_ON()
+@@ -415,9 +441,8 @@ void LocalFrameView::ForAllChildViewsAndPlugins(
+ #endif
+   }
+ 
+-  for (const auto& plugin : plugins_) {
+-    function(*plugin);
+-  }
++  ForAllPlugins(
++      [&function](WebPluginContainerImpl& plugin) { function(plugin); });
+ 
+   if (Document* document = frame_->GetDocument()) {
+     if (DocumentFencedFrames* fenced_frames =
+@@ -3471,9 +3496,9 @@ void LocalFrameView::UpdateStyleAndLayoutIfNeededRecursive() {
+   // TODO(rendering-core) This currently runs the entire lifecycle on plugin
+   // WebViews. We should have a way to only run these other Documents to the
+   // same lifecycle stage as this frame.
+-  for (const auto& plugin : plugins_) {
+-    plugin->UpdateAllLifecyclePhases();
+-  }
++  ForAllPlugins([](WebPluginContainerImpl& plugin) {
++    plugin.UpdateAllLifecyclePhases();
++  });
+   CheckDoesNotNeedLayout();
+ 
+   // FIXME: Calling layout() shouldn't trigger script execution or have any
+@@ -4127,11 +4152,21 @@ void LocalFrameView::DetachFromLayout() {
+ }
+ 
+ void LocalFrameView::AddPlugin(WebPluginContainerImpl* plugin) {
++  // Mutating `plugins_` while iterating it (e.g., via lazy slot assignment
++  // recalc detaching a plugin during lifecycle updates) can rehash the set and
++  // invalidate active iterators.
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    CHECK_EQ(plugins_iteration_count_, 0);
++  }
+   DCHECK(!plugins_.Contains(plugin));
+   plugins_.insert(plugin);
+ }
+ 
+ void LocalFrameView::RemovePlugin(WebPluginContainerImpl* plugin) {
++  // See comment in `AddPlugin()`.
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    CHECK_EQ(plugins_iteration_count_, 0);
++  }
+   DCHECK(plugins_.Contains(plugin));
+   plugins_.erase(plugin);
+ }
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.h b/third_party/blink/renderer/core/frame/local_frame_view.h
+index a97b44a294d78dda4bc317b4bba49c464318b9fd..0b7f805e9f9c6d7c59ea6433c137d4b2c0d518e4 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.h
++++ b/third_party/blink/renderer/core/frame/local_frame_view.h
+@@ -1095,6 +1095,7 @@ class CORE_EXPORT LocalFrameView final
+   void CollectDraggableRegions(LayoutObject&,
+                                Vector<DraggableRegionValue>&) const;
+ 
++  void ForAllPlugins(base::FunctionRef<void(WebPluginContainerImpl&)>);
+   void ForAllChildViewsAndPlugins(
+       base::FunctionRef<void(EmbeddedContentView&)>);
+ 
+@@ -1245,6 +1246,7 @@ class CORE_EXPORT LocalFrameView final
+ #endif
+ 
+   PluginSet plugins_;
++  int plugins_iteration_count_ = 0;
+   HeapHashSet<Member<Scrollbar>> scrollbars_;
+ 
+   // TODO(bokan): This is unneeded when root-layer-scrolls is turned on.
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index eb581a496fffbd1c09079291cf26a317ca1ddf44..74b8b5212f44341419ad0a6f34378f01387abdcf 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -3983,6 +3983,13 @@
+       name: "ListOwnerMustHaveCSSBox",
+       status: "stable",
+     },
++    {
++      // CHECKs that LocalFrameView::plugins_ is not mutated during iteration.
++      // When disabled, falls back to iterating a snapshot.
++      // https://crbug.com/591965513
++      name: "LocalFrameViewCheckPluginsIteration",
++      status: "stable",
++    },
+     {
+       // Reverse origin trial allowing sites to opt out of Local Network Access
+       // restrictions for WebRTC.

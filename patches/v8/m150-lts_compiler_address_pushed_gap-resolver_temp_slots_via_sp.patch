@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Sat, 12 Dec 2026 02:44:39 +0000
+Subject: [M150-LTS][compiler] Address pushed gap-resolver temp slots via SP
+
+When resolving move cycles, CodeGenerator::Push and Pop allocate
+temporary stack slots by decrementing SP, updating sp_delta, and
+encoding them as STACK_SLOT operands with slot_id >=
+frame_->GetTotalFrameSlotCount(). Previously,
+FrameAccessState::GetFrameOffset addressed all slots relative to FP
+whenever access_frame_with_fp() was true, so after dynamic SP
+adjustments (kArchPrepareCallCFunction or kArchSetStackPointer)
+temporary slots aliased the saved SP / C-call argument area or the
+previous stack instead of the pushed slot.
+
+Address slots below the static frame relative to SP in GetFrameOffset,
+where any prior dynamic SP shift cancels out against slot_id.
+
+TAG=agy
+CONV=37fcbfa5-6edc-4e8a-9a11-848f64ae9253
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+Fixed: 592265138
+Change-Id: Ic8e4c469bb119f5b6632a605ef536f1fed64e51b
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8892974
+Reviewed-by: Clemens Backes <clemensb@chromium.org>
+Commit-Queue: Thibaud Michaud <thibaudm@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#113121}
+(cherry picked from commit 154c344c9082428d2619dac18856c1b41eafb93c)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/v8/v8/+/8892974, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/v8/v8/+/8960989, upstream commit 8008b9569888ac73092ea5fd5fcc412d3967da7b). Test-only conflicts in test/cctest/compiler/test-code-generator.cc; kept the branch's version of those files, the non-test hunks applied unchanged.
+
+diff --git a/src/compiler/frame.cc b/src/compiler/frame.cc
+index 41d917463f7e8a8c619c766e078b63fa904cd833..2d407e9b305565a8f62c8ed22778a93089f8176a 100644
+--- a/src/compiler/frame.cc
++++ b/src/compiler/frame.cc
+@@ -56,10 +56,16 @@ void FrameAccessState::SetFrameAccessToDefault() {
+ 
+ FrameOffset FrameAccessState::GetFrameOffset(int spill_slot) const {
+   const int frame_offset = FrameSlotToFPOffset(spill_slot);
+-  if (access_frame_with_fp()) {
++  if (access_frame_with_fp() && spill_slot < frame_->GetTotalFrameSlotCount()) {
+     return FrameOffset::FromFramePointer(frame_offset);
+   } else {
+-    // No frame. Retrieve all parameters relative to stack pointer.
++    // Either there is no frame (or we are accessing relative to SP), or this is
++    // a temporary stack slot pushed below the frame (e.g., by GapResolver).
++    // Temporary stack slots must always be addressed relative to SP because SP
++    // may have been dynamically adjusted (e.g., aligned by PrepareCallCFunction
++    // or switched by SetStackPointer), in which case FP-relative addressing
++    // would not reach the pushed slot.
++    DCHECK_IMPLIES(access_frame_with_fp(), has_frame());
+     int sp_offset = frame_offset + GetSPToFPOffset();
+     DCHECK_GE(sp_offset, 0);
+     return FrameOffset::FromStackPointer(sp_offset);

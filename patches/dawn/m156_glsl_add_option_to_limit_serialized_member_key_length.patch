@@ -1,0 +1,269 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: James Price <jrprice@google.com>
+Date: Wed, 9 Dec 2026 08:37:57 -0800
+Subject: [M156] [glsl] Add option to limit serialized member key length
+
+Original change's description:
+> [glsl] Add option to limit serialized member key length
+>
+> A bug in PowerVR drivers causes a crash when a storage buffer contains
+> deeply nested composites, due to a serialized string overflowing a
+> fixed size buffer.
+>
+> Emulate the logic used to construct the strings and use that to reject
+> shaders that would cause overflow.
+>
+> Fixed: 588864303
+> Change-Id: I3ed8b97648c7c281ad2beb8ad7763a9c22fb2f6a
+> Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/365275
+> Commit-Queue: James Price <jrprice@google.com>
+> Reviewed-by: dan sinclair <dsinclair@chromium.org>
+
+(cherry picked from commit ca89d0558f807a2461b6c956fc68e6ba8ed3c90b)
+
+Bug: 592895528,588864303
+Change-Id: I3ed8b97648c7c281ad2beb8ad7763a9c22fb2f6a
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/368376
+Reviewed-by: dan sinclair <dsinclair@chromium.org>
+
+Electron adaptation notes (44-x-y): Backport of https://dawn-review.googlesource.com/c/dawn/+/365275 (picked the M156 merge 368376). Conflicts in Toggles.cpp/Toggles.h, opengl/PhysicalDeviceGL.cpp, opengl/ShaderModuleGL.cpp, glsl/writer/common/options.h and glsl/writer/writer_fuzz.cc were purely adjacent context with the previously ported PolyfillBoolVecDynamicLoad toggle / Workarounds struct, so both sides were kept: the GLLimitStorageBufferKeyLength toggle, its ImgTec default, the ShaderModuleGL assignment, the limit_storage_buffer_key_length Workarounds field (added to the existing Workarounds TINT_REFLECT instead of introducing the struct, which this branch already got from the bool-vector-load polyfill port) and the fuzzer option were added next to the existing entries; has_gl_ext_conservative_depth from the upstream fuzzer context was not added since it does not exist on this branch. writer.cc (the key length estimation and CanGenerate check) applied unchanged. The conflicting end2end ShaderTests.cpp and glsl writer_test.cc test additions were dropped, keeping the branch versions.
+
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index 71701fe56eee76eba5ff57e3e54a241b961fa183..6e54c2937cfd096042bc90bd593ae96aad75ef66 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -961,6 +961,12 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "emitting OpCompositeConstruct. Works around a shader compiler bug in Qualcomm's "
+       "proprietary Adreno Vulkan driver.",
+       "https://crbug.com/590811404", ToggleStage::Device}},
++    {Toggle::GLLimitStorageBufferKeyLength,
++     {"gl_limit_storage_buffer_key_length",
++      "Reject shaders with storage buffer types whose estimated serialized member key length "
++      "exceeds 31 bytes to work around buffer truncation and stack buffer overflow bugs in the "
++      "PowerVR GLSL compiler.",
++      "https://crbug.com/588864303", ToggleStage::Device}},
+ 
+     // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
+ }};
+diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
+index f70678aba75fde4ad3af8cb03cac4db70a455885..919b1346317c7736ecb1f03f41fc7cb5b3492274 100644
+--- a/src/dawn/native/Toggles.h
++++ b/src/dawn/native/Toggles.h
+@@ -231,6 +231,7 @@ enum class Toggle {
+     MetalPolyfillExtractBits,
+     VulkanGuardSampleRateFragmentShaders,
+     VulkanPolyfillNestedAggregateConstruct,
++    GLLimitStorageBufferKeyLength,
+ 
+     EnumCount,
+     InvalidEnum = EnumCount,
+diff --git a/src/dawn/native/opengl/PhysicalDeviceGL.cpp b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
+index 11f6d6d41f7fbdabf91ca85bbe1cb53068947adb..fe9b785c1ea159539c9627c97c78e07158c84b2d 100644
+--- a/src/dawn/native/opengl/PhysicalDeviceGL.cpp
++++ b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
+@@ -535,6 +535,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+     // TODO(crbug.com/587337006): Gate this on driver version once a fixed driver is available.
+     deviceToggles->Default(Toggle::PolyfillBoolVecDynamicLoad, gpu_info::IsQualcommPCI(mVendorId));
+ 
++    // (crbug.com/588864303): PowerVR GLSL compiler truncates/overflows fixed-size stack buffers
++    // when deserializing storage buffer types with long internal member keys.
++    deviceToggles->Default(Toggle::GLLimitStorageBufferKeyLength,
++                           mVendorId == gpu_info::kVendorID_ImgTec);
++
+     // Enable the integer range analysis for shader robustness by default if the corresponding
+     // platform feature is enabled.
+     deviceToggles->Default(
+diff --git a/src/dawn/native/opengl/ShaderModuleGL.cpp b/src/dawn/native/opengl/ShaderModuleGL.cpp
+index 28fd3b69013a968f4903a2dbf9fd159f5d9c4e38..85faab87b5b7c9e418b5da31b6a14aa74b951ae6 100644
+--- a/src/dawn/native/opengl/ShaderModuleGL.cpp
++++ b/src/dawn/native/opengl/ShaderModuleGL.cpp
+@@ -462,6 +462,9 @@ ResultOrError<GLuint> ShaderModule::CompileShader(
+     req.tintOptions.workarounds.polyfill_bool_vec_dynamic_load =
+         GetDevice()->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicLoad);
+ 
++    req.tintOptions.workarounds.limit_storage_buffer_key_length =
++        GetDevice()->IsToggleEnabled(Toggle::GLLimitStorageBufferKeyLength);
++
+     // If the size or alignment of the vertex and fragment stage immediate variables differ (e.g.,
+     // the vertex shader immediates contain a vec4 and the fragment shader do not), the generated
+     // structs may have differing alignment or size, and GLSL will give an error at link time. Count
+diff --git a/src/tint/lang/glsl/writer/common/options.h b/src/tint/lang/glsl/writer/common/options.h
+index 64914fc286cdbc6a1222134dbc6497d7599c9fc1..c3d4f17cf81a01bec2ba004564605a4973ab361b 100644
+--- a/src/tint/lang/glsl/writer/common/options.h
++++ b/src/tint/lang/glsl/writer/common/options.h
+@@ -152,8 +152,13 @@ struct Options {
+         /// element extractions and a branchless scalar select chain.
+         bool polyfill_bool_vec_dynamic_load = false;
+ 
++        /// Set to `true` to reject storage buffers whose estimated serialized member key length
++        /// exceeds 31 bytes to work around buffer truncation and stack buffer overflow bugs in the
++        /// PowerVR GLSL compiler (crbug.com/588864303).
++        bool limit_storage_buffer_key_length = false;
++
+         /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+-        TINT_REFLECT(Workarounds, polyfill_bool_vec_dynamic_load);
++        TINT_REFLECT(Workarounds, polyfill_bool_vec_dynamic_load, limit_storage_buffer_key_length);
+         TINT_REFLECT_HASH_CODE(Workarounds);
+ 
+         bool operator==(const Workarounds&) const = default;
+diff --git a/src/tint/lang/glsl/writer/writer.cc b/src/tint/lang/glsl/writer/writer.cc
+index 6035070b1c0337eb3d1543aa5289baa3714e054a..6224420e7526298f846db1b4abe949c6beaba696 100644
+--- a/src/tint/lang/glsl/writer/writer.cc
++++ b/src/tint/lang/glsl/writer/writer.cc
+@@ -27,12 +27,16 @@
+ 
+ #include "src/tint/lang/glsl/writer/writer.h"
+ 
++#include <algorithm>
++
+ #include "src/tint/lang/core/ir/core_builtin_call.h"
+ #include "src/tint/lang/core/ir/module.h"
+ #include "src/tint/lang/core/ir/referenced_module_vars.h"
+ #include "src/tint/lang/core/ir/validator.h"
+ #include "src/tint/lang/core/ir/var.h"
++#include "src/tint/lang/core/type/array.h"
+ #include "src/tint/lang/core/type/binding_array.h"
++#include "src/tint/lang/core/type/matrix.h"
+ #include "src/tint/lang/core/type/pointer.h"
+ #include "src/tint/lang/core/type/storage_texture.h"
+ #include "src/tint/lang/core/type/struct.h"
+@@ -41,12 +45,71 @@
+ #include "src/tint/lang/glsl/writer/common/option_helpers.h"
+ #include "src/tint/lang/glsl/writer/printer/printer.h"
+ #include "src/tint/lang/glsl/writer/raise/raise.h"
++#include "src/tint/utils/containers/hashmap.h"
+ #include "src/tint/utils/internal_limits.h"
++#include "src/tint/utils/rtti/switch.h"
+ 
+ namespace tint::glsl::writer {
+ 
+ namespace {
+ 
++size_t DecimalDigits(uint64_t n) {
++    size_t digits = 1;
++    while (n >= 10) {
++        n /= 10;
++        ++digits;
++    }
++    return digits;
++}
++
++// Estimates the maximum serialized global-info member key suffix length produced by the PowerVR
++// GLSL compiler for `type` inside a storage buffer:
++//   - Arrays add ".X.0" (4 bytes).
++//   - Matrices are conservatively treated as an array of columns (4 bytes).
++//   - Structs add ".<index>" (1 + decimal digits of the upper-bound GLSL member index,
++//     conservatively accounting for any padding fields inserted between/after members).
++size_t MaxStorageBufferKeySuffixLength(const core::type::Type* type,
++                                       Hashmap<const core::type::Type*, size_t, 16>& cache) {
++    return cache.GetOrAdd(type, [&] {
++        return tint::Switch(
++            type,  //
++            [](const core::type::Matrix*) -> size_t { return 4; },
++            [&](const core::type::Array* arr) -> size_t {
++                return 4 + MaxStorageBufferKeySuffixLength(arr->ElemType(), cache);
++            },
++            [&](const core::type::Struct* str) -> size_t {
++                uint64_t expected_offset = 0;
++                uint64_t max_glsl_idx = 0;
++                size_t max_len = 0;
++                bool has_padding = false;
++
++                for (const auto* member : str->Members()) {
++                    if (member->Offset() > expected_offset) {
++                        // Any emitted padding field occupies at least 2 bytes (f16).
++                        max_glsl_idx += (member->Offset() - expected_offset + 1) / 2;
++                        has_padding = true;
++                    }
++                    size_t member_len = 1 + DecimalDigits(max_glsl_idx) +
++                                        MaxStorageBufferKeySuffixLength(member->Type(), cache);
++                    max_len = std::max(max_len, member_len);
++                    ++max_glsl_idx;
++                    expected_offset = uint64_t{member->Offset()} + member->Type()->Size();
++                }
++                if (!str->StructFlags().Contains(core::type::kBlock) && str->HasFixedFootprint() &&
++                    str->Size() > expected_offset) {
++                    max_glsl_idx += (str->Size() - expected_offset + 1) / 2;
++                    has_padding = true;
++                }
++                if (has_padding) {
++                    // Conservatively allow a leaf padding struct (e.g. ".15") or array (".X.0").
++                    max_len = std::max(max_len, 1 + DecimalDigits(max_glsl_idx - 1) + 4);
++                }
++                return max_len;
++            },
++            [](Default) -> size_t { return 0; });
++    });
++}
++
+ Result<SuccessType> CanGenerate(const core::ir::Module& ir, const Options& options) {
+     // Check for unsupported types.
+     for (auto* ty : ir.Types()) {
+@@ -106,6 +169,7 @@ Result<SuccessType> CanGenerate(const core::ir::Module& ir, const Options& optio
+     auto& refs = referenced_module_vars.TransitiveReferences(ep_func);
+ 
+     Vector<tint::BindingPoint, 4> ext_tex_bps;
++    Hashmap<const core::type::Type*, size_t, 16> storage_key_len_cache;
+     for (auto* var : refs) {
+         auto* ptr = var->Result()->Type()->As<core::type::Pointer>();
+ 
+@@ -114,6 +178,28 @@ Result<SuccessType> CanGenerate(const core::ir::Module& ir, const Options& optio
+             return Failure("pixel_local address space is not supported by the GLSL backend");
+         }
+ 
++        if (options.workarounds.limit_storage_buffer_key_length &&
++            ptr->AddressSpace() == core::AddressSpace::kStorage) {
++            // PowerVR's GLSL compiler truncates serialized global-info member keys to a 32-byte
++            // buffer without NUL-termination (and overflows a 96-byte buffer at longer lengths).
++            // The SSBO block root key is 9 bytes ("bXXXXXXXX"). Unless the store type is already a
++            // block struct or contains a runtime-sized array, BlockDecoratedStructs wraps it in a
++            // single-member block struct (adding ".0" = 2 bytes).
++            constexpr size_t kMaxStorageBufferKeyLength = 31;
++            constexpr size_t kBlockRootLength = 9;
++            const auto* store_type = ptr->StoreType();
++            const auto* str = store_type->As<core::type::Struct>();
++            bool wrapped = !str || (!str->StructFlags().Contains(core::type::kBlock) &&
++                                    str->HasFixedFootprint());
++            size_t key_len = kBlockRootLength + (wrapped ? 2 : 0) +
++                             MaxStorageBufferKeySuffixLength(store_type, storage_key_len_cache);
++            if (key_len > kMaxStorageBufferKeyLength) {
++                return Failure("storage buffer type has estimated member key length of " +
++                               std::to_string(key_len) + ", maximum is " +
++                               std::to_string(kMaxStorageBufferKeyLength));
++            }
++        }
++
+         if (ptr->AddressSpace() == core::AddressSpace::kHandle) {
+             const core::type::Type* handle_type = ptr->StoreType();
+ 
+diff --git a/src/tint/lang/glsl/writer/writer_fuzz.cc b/src/tint/lang/glsl/writer/writer_fuzz.cc
+index d1a6f049b4020892e2ef0e9a136451e89b1a4b9d..b403064c33d6eecf12c54278be40c3be756fa6b8 100644
+--- a/src/tint/lang/glsl/writer/writer_fuzz.cc
++++ b/src/tint/lang/glsl/writer/writer_fuzz.cc
+@@ -52,6 +52,7 @@ struct FuzzedOptions {
+     std::unordered_set<uint32_t> bgra_swizzle_locations;
+     SubstituteOverridesConfig substitute_overrides_config;
+     bool polyfill_bool_vec_dynamic_load;
++    bool limit_storage_buffer_key_length;
+ 
+     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+     TINT_REFLECT(FuzzedOptions,
+@@ -63,7 +64,8 @@ struct FuzzedOptions {
+                  use_array_length_from_uniform,
+                  bgra_swizzle_locations,
+                  substitute_overrides_config,
+-                 polyfill_bool_vec_dynamic_load);
++                 polyfill_bool_vec_dynamic_load,
++                 limit_storage_buffer_key_length);
+     TINT_REFLECT_HASH_CODE(FuzzedOptions);
+ };
+ 
+@@ -109,6 +111,8 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+     options.substitute_overrides_config = fuzzed_options.substitute_overrides_config;
+     options.workarounds.polyfill_bool_vec_dynamic_load =
+         fuzzed_options.polyfill_bool_vec_dynamic_load;
++    options.workarounds.limit_storage_buffer_key_length =
++        fuzzed_options.limit_storage_buffer_key_length;
+ 
+     options.version = Version(Version::Standard::kES, 3, 1);
+ 

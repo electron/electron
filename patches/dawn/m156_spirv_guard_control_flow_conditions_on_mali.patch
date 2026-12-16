@@ -1,0 +1,1576 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: James Price <jrprice@google.com>
+Date: Thu, 10 Dec 2026 13:09:03 -0800
+Subject: [M156] [spirv] Guard control flow conditions on Mali
+
+Original change's description:
+> [spirv] Guard control flow conditions on Mali
+>
+> This is a workaround for a buggy optimization for PHI nodes in the
+> Mali shader compiler.
+>
+> Combine every if/break-if/switch condition with a non-constant zero
+> value passed in as an internal immediate, to prevent the optimization
+> from triggering.
+>
+> Expand some CTS suppressions for an existing driver bug that now hits
+> more cases.
+>
+> Fixed: 589368929
+> Change-Id: Iebcd6e88af6cf7302c40d0bd3a5fc0ae7591a8d4
+> Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/366795
+> Reviewed-by: dan sinclair <dsinclair@chromium.org>
+> Commit-Queue: James Price <jrprice@google.com>
+
+(cherry picked from commit dc8b9ca86b686209fceb93b71635a8e59003d038)
+
+Bug: 593677663,589368929
+Change-Id: Iebcd6e88af6cf7302c40d0bd3a5fc0ae7591a8d4
+Reviewed-on: https://dawn-review.googlesource.com/c/dawn/+/370615
+Reviewed-by: dan sinclair <dsinclair@chromium.org>
+
+Electron adaptation notes (44-x-y): Backport of https://dawn-review.googlesource.com/c/dawn/+/366795 (picked the M156 merge 370615). This branch predates the internal-immediate refactor (https://dawn-review.googlesource.com/c/dawn/+/334718, which keys PrepareImmediateDataConfig by a core::InternalImmediate enum and adds ImmediateDataLayout::GetValue/HasImmediate); that prerequisite touches every writer, so the minimal adaptation was inlined instead: GuardControlFlowConditionsConfig gained a non_constant_zero_offset member, raise.cc registers the immediate with the offset-keyed AddInternalImmediateData(offset, name, type) and passes {immediate_data_layout, offset}, and guard_control_flow_conditions.cc loads the zero via immediate_data_layout.IndexOf(offset) + Access<ptr<immediate, u32>>/Load (the same pattern this branch's spirv shader_io uses for the frag-depth immediates) and checks presence with offset_to_index.Contains(offset); the validator include uses this branch's core/ir/validator.h path. The guard logic itself (cond != (zero != 0u), sel ^ zero) is unchanged. The NonConstantZero immediate struct (introduced upstream by https://dawn-review.googlesource.com/c/dawn/+/334714 for the MSL u32 div/mod workaround, not on this branch) was added to src/dawn/native/ImmediatesLayout.h so ImmediatesLayoutVk.h compiles. In ShaderModuleVk.cpp the conflict was with upstream's checked_cast on minimum_immediate_size (not on this branch); the branch line was kept and only the `req.stage != SingleShaderStage::Compute &&` guard was added. spirv options.h / writer_fuzz.cc conflicts were adjacent-context clashes with previously ported workaround fields, resolved by appending guard_control_flow_conditions. The new unit test was adapted to the offset-keyed AddInternalImmediateData API and config; the conflicting white_box ImmediateOffsetTests.cpp and spirv writer_test.cc test changes were dropped, keeping the branch versions.
+Build adaptation (44-x-y): Instruction* does not convert implicitly to Value* on this branch, so the NotEqual/Xor results passed to SetOperand() use ->Result().
+
+diff --git a/src/dawn/native/ImmediatesLayout.h b/src/dawn/native/ImmediatesLayout.h
+index 3b863896130de5cbbc067b2f8b7613f3eed73689..bd90a1c9267256ce30479daed907a5c5823528b9 100644
+--- a/src/dawn/native/ImmediatesLayout.h
++++ b/src/dawn/native/ImmediatesLayout.h
+@@ -50,6 +50,11 @@ struct ClampFragDepthArgs {
+     float maxClampFragDepth = 0.0f;
+ };
+ 
++// A non-constant zero value that is used to workaround buggy optimizations in downstream compilers.
++struct NonConstantZero {
++    uint32_t zero = 0;
++};
++
+ struct NumWorkgroupsDimensions {
+     uint32_t numWorkgroupsX = 0;
+     uint32_t numWorkgroupsY = 0;
+diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
+index af2888257399ebfd3d40e26fcc164326d7b36080..57b2627c4b01581f4cf6b703ebc7d351c6ceabb3 100644
+--- a/src/dawn/native/Toggles.cpp
++++ b/src/dawn/native/Toggles.cpp
+@@ -978,6 +978,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "host-shareable address spaces to work around a matrix layout bug in Imagination/PowerVR "
+       "drivers.",
+       "https://crbug.com/591192563", ToggleStage::Device}},
++    {Toggle::VulkanGuardControlFlowConditions,
++     {"vulkan_guard_control_flow_conditions",
++      "Guard dynamic control-flow conditions (If, BreakIf, Switch) with a non-constant zero "
++      "immediate to work around a Mali CodeGenPrepare bug.",
++      "https://crbug.com/589368929", ToggleStage::Device}},
+ 
+     // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
+ }};
+diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
+index 2ccd214e9fffde5e2f4b8482d2b031d498302211..f5b413e49d609111b9505d0270daaeaefb572423 100644
+--- a/src/dawn/native/Toggles.h
++++ b/src/dawn/native/Toggles.h
+@@ -234,6 +234,7 @@ enum class Toggle {
+     GLLimitStorageBufferKeyLength,
+     PolyfillPow,
+     VulkanForkExplicitLayoutMatrixStructs,
++    VulkanGuardControlFlowConditions,
+ 
+     EnumCount,
+     InvalidEnum = EnumCount,
+diff --git a/src/dawn/native/vulkan/ComputePipelineVk.cpp b/src/dawn/native/vulkan/ComputePipelineVk.cpp
+index 8e91e18908517220c0956145259e2a05d9d38131..bb40e055ff889d7077bba594c3a80b6408331f1c 100644
+--- a/src/dawn/native/vulkan/ComputePipelineVk.cpp
++++ b/src/dawn/native/vulkan/ComputePipelineVk.cpp
+@@ -35,6 +35,7 @@
+ #include "src/dawn/native/ImmediatesLayout.h"
+ #include "src/dawn/native/vulkan/DeviceVk.h"
+ #include "src/dawn/native/vulkan/FencedDeleter.h"
++#include "src/dawn/native/vulkan/ImmediatesLayoutVk.h"
+ #include "src/dawn/native/vulkan/PipelineCacheVk.h"
+ #include "src/dawn/native/vulkan/PipelineLayoutVk.h"
+ #include "src/dawn/native/vulkan/ShaderModuleVk.h"
+@@ -52,6 +53,11 @@ Ref<ComputePipeline> ComputePipeline::CreateUninitialized(
+ }
+ 
+ ResultOrError<Extent3D> ComputePipeline::InitializeImpl() {
++    if (GetDevice()->IsToggleEnabled(Toggle::VulkanGuardControlFlowConditions)) {
++        mImmediateMask |= GetImmediateBlockBits(offsetof(ComputeImmediates, nonConstantZero),
++                                                sizeof(NonConstantZero));
++    }
++
+     if (GetDevice()->NeedsStaticSamplerForExternalTexture() && GetLayout()->HasExternalTextures()) {
+         DAWN_ASSERT(!GetLayout()->HasAPIStaticSamplers());
+         mRequiresSpecialization = true;
+diff --git a/src/dawn/native/vulkan/ImmediatesLayoutVk.h b/src/dawn/native/vulkan/ImmediatesLayoutVk.h
+index 9008d7227780a3297f6296369066b972a9add883..6548e211ea60fddcd25ccd10a6579aef98bec74f 100644
+--- a/src/dawn/native/vulkan/ImmediatesLayoutVk.h
++++ b/src/dawn/native/vulkan/ImmediatesLayoutVk.h
+@@ -42,11 +42,14 @@ struct RenderImmediates {
+     UserImmediates userImmediates;
+ 
+     ClampFragDepthArgs clampFragDepth;
++    NonConstantZero nonConstantZero;
+ };
+ 
+ // Define compute pipeline immediates layout. Append members to expand the layout.
+ struct ComputeImmediates {
+     UserImmediates userImmediates;
++
++    NonConstantZero nonConstantZero;
+ };
+ DAWN_DISABLE_STRUCT_PADDING_WARNINGS
+ 
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index ec7bbe87f75e7a1aa0e0dd52cd3bc566b80a64b2..038bdd163c315790ef8acfcbb0d357c3518b7a4a 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1129,6 +1129,12 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         // dawn:500417361
+         // TODO: Add details once available.
+         deviceToggles->Default(Toggle::VulkanSleepAfterLostDeviceWait, true);
++
++        // crbug.com/589368929: Guard dynamic control-flow conditions with a non-constant zero
++        // immediate to work around a use-after-free in Mali's CodeGenPrepare when all incoming
++        // values of a PHI fold to zero.
++        // TODO(https://crbug.com/589368929): Limit this to old drivers once there's a driver fix.
++        deviceToggles->Default(Toggle::VulkanGuardControlFlowConditions, true);
+     }
+ 
+     if (IsAndroidSamsung() || IsAndroidQualcomm() || IsAndroidHuawei()) {
+diff --git a/src/dawn/native/vulkan/RenderPipelineVk.cpp b/src/dawn/native/vulkan/RenderPipelineVk.cpp
+index 17fd7cd3fca5fe022ce9cc8a4f68bfcdb17b9fe6..681b219ae538c0ce4f9e1191a7c8625c26b6d316 100644
+--- a/src/dawn/native/vulkan/RenderPipelineVk.cpp
++++ b/src/dawn/native/vulkan/RenderPipelineVk.cpp
+@@ -398,6 +398,10 @@ MaybeError RenderPipeline::InitializeImpl() {
+         mImmediateMask |= GetImmediateBlockBits(offsetof(RenderImmediates, clampFragDepth),
+                                                 sizeof(ClampFragDepthArgs));
+     }
++    if (GetDevice()->IsToggleEnabled(Toggle::VulkanGuardControlFlowConditions)) {
++        mImmediateMask |= GetImmediateBlockBits(offsetof(RenderImmediates, nonConstantZero),
++                                                sizeof(NonConstantZero));
++    }
+ 
+     if (GetDevice()->NeedsStaticSamplerForExternalTexture() && GetLayout()->HasExternalTextures()) {
+         DAWN_ASSERT(!GetLayout()->HasAPIStaticSamplers());
+diff --git a/src/dawn/native/vulkan/ShaderModuleVk.cpp b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+index 12a955750b4a22f823ee5b0f165b90608aa5e1b3..03e7b056da1f8d87b9c67290956fb48e210e234d 100644
+--- a/src/dawn/native/vulkan/ShaderModuleVk.cpp
++++ b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+@@ -375,12 +375,23 @@ ResultOrError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpirv(
+     // Size the immediate block to the pipeline's used slots so the decomposed array matches the
+     // push constant range reserved by the pipeline layout (see ToPushConstantBytes).
+     req.tintOptions.minimum_immediate_size = in.immediateMask.count() * kImmediateElementByteSize;
+-    if (HasImmediates(&RenderImmediates::clampFragDepth, in.immediateMask)) {
++    if (req.stage != SingleShaderStage::Compute &&
++        HasImmediates(&RenderImmediates::clampFragDepth, in.immediateMask)) {
+         uint32_t offsetStartBytes =
+             GetImmediateByteOffsetInPipeline(&RenderImmediates::clampFragDepth, in.immediateMask);
+         req.tintOptions.depth_range_offsets = {offsetStartBytes,
+                                                offsetStartBytes + kImmediateElementByteSize};
+     }
++    if (GetDevice()->IsToggleEnabled(Toggle::VulkanGuardControlFlowConditions)) {
++        req.tintOptions.workarounds.guard_control_flow_conditions = true;
++        if (req.stage == SingleShaderStage::Compute) {
++            req.tintOptions.non_constant_zero_offset = GetImmediateByteOffsetInPipeline(
++                &ComputeImmediates::nonConstantZero, in.immediateMask);
++        } else {
++            req.tintOptions.non_constant_zero_offset = GetImmediateByteOffsetInPipeline(
++                &RenderImmediates::nonConstantZero, in.immediateMask);
++        }
++    }
+ 
+     req.limits = LimitsForCompilationRequest::Create(GetDevice()->GetLimits().v1);
+     req.adapterSupportedLimits = UnsafeUnserializedValue(
+diff --git a/src/dawn/tests/end2end/ImmediateDataTests.cpp b/src/dawn/tests/end2end/ImmediateDataTests.cpp
+index 5ef637c225aaa041586a683c4738e878912a0d3c..e49afbe124d74006a8db4cfb1607e0a99a9c296e 100644
+--- a/src/dawn/tests/end2end/ImmediateDataTests.cpp
++++ b/src/dawn/tests/end2end/ImmediateDataTests.cpp
+@@ -494,6 +494,95 @@ TEST_P(ImmediateDataTests, UsingImmediateDataDontAffectClampFragDepth) {
+     EXPECT_PIXEL_FLOAT_EQ(0.5f, depthTexture, 0, 0);
+ }
+ 
++// Test that a render pipeline using user immediate data, @builtin(frag_depth), and dynamic control
++// flow works properly alongside internal immediate slots (clampFragDepth + nonConstantZero).
++// See https://crbug.com/589368929.
++TEST_P(ImmediateDataTests, FragDepthWithUserImmediateAndControlFlow) {
++    // TODO(crbug.com/473870505): [Capture] support depth/stencil and multi-planar textures.
++    DAWN_SUPPRESS_TEST_IF(IsCaptureReplayCheckingEnabled());
++
++    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
++        var<immediate> mode: u32;
++
++        struct FsOut {
++            @location(0) color: vec4f,
++            @builtin(frag_depth) depth: f32,
++        }
++
++        @vertex fn vs() -> @builtin(position) vec4f {
++            return vec4f(0.0, 0.0, 0.5, 1.0);
++        }
++
++        @fragment fn fs() -> FsOut {
++            var out: FsOut;
++            if (mode != 0u) {
++                out.color = vec4f(0.0, 1.0, 0.0, 1.0);
++            } else {
++                out.color = vec4f(1.0, 0.0, 0.0, 1.0);
++            }
++            switch (mode) {
++                case 1u: {
++                    out.depth = 1.0;
++                }
++                default: {
++                    out.depth = 0.25;
++                }
++            }
++            return out;
++        }
++    )");
++
++    wgpu::PipelineLayoutDescriptor plDesc = {};
++    plDesc.immediateSize = 4;
++    wgpu::PipelineLayout layout = device.CreatePipelineLayout(&plDesc);
++
++    constexpr wgpu::TextureFormat kDepthFormat = wgpu::TextureFormat::Depth32Float;
++    utils::ComboRenderPipelineDescriptor pDesc;
++    pDesc.layout = layout;
++    pDesc.vertex.module = module;
++    pDesc.primitive.topology = wgpu::PrimitiveTopology::PointList;
++    pDesc.cFragment.module = module;
++    pDesc.cFragment.targetCount = 1;
++    pDesc.cTargets[0].format = wgpu::TextureFormat::RGBA8Unorm;
++
++    wgpu::DepthStencilState* pDescDS = pDesc.EnableDepthStencil(kDepthFormat);
++    pDescDS->depthWriteEnabled = wgpu::OptionalBool::True;
++    pDescDS->depthCompare = wgpu::CompareFunction::Always;
++    wgpu::RenderPipeline pipeline = device.CreateRenderPipeline(&pDesc);
++
++    wgpu::TextureDescriptor colorDesc = {};
++    colorDesc.size = {1, 1};
++    colorDesc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
++    colorDesc.format = wgpu::TextureFormat::RGBA8Unorm;
++    wgpu::Texture colorTexture = device.CreateTexture(&colorDesc);
++
++    wgpu::TextureDescriptor depthDesc = {};
++    depthDesc.size = {1, 1};
++    depthDesc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
++    depthDesc.format = kDepthFormat;
++    wgpu::Texture depthTexture = device.CreateTexture(&depthDesc);
++
++    utils::ComboRenderPassDescriptor renderPassDesc({colorTexture.CreateView()},
++                                                    depthTexture.CreateView());
++    renderPassDesc.cDepthStencilAttachmentInfo.stencilLoadOp = wgpu::LoadOp::Undefined;
++    renderPassDesc.cDepthStencilAttachmentInfo.stencilStoreOp = wgpu::StoreOp::Undefined;
++
++    uint32_t mode = 1u;
++    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++    wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&renderPassDesc);
++    pass.SetViewport(0, 0, 1, 1, 0.0, 0.5);
++    pass.SetPipeline(pipeline);
++    pass.SetImmediates(0, &mode, sizeof(mode));
++    pass.Draw(1);
++    pass.End();
++
++    wgpu::CommandBuffer commands = encoder.Finish();
++    queue.Submit(1, &commands);
++
++    EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8::kGreen, colorTexture, 0, 0);
++    EXPECT_PIXEL_FLOAT_EQ(0.5f, depthTexture, 0, 0);
++}
++
+ // Test that vertex_index (supported by internal immediates)
+ // works fine when the immediates are unused and optimized out by the driver.
+ TEST_P(ImmediateDataTests, VertexIndexOptimizedOut) {
+diff --git a/src/dawn/tests/end2end/ShaderTests.cpp b/src/dawn/tests/end2end/ShaderTests.cpp
+index e3aff13c9872c099f65931652facba132f9469c2..dd924817057bca5a3975b12f67cd9678aa7b8e85 100644
+--- a/src/dawn/tests/end2end/ShaderTests.cpp
++++ b/src/dawn/tests/end2end/ShaderTests.cpp
+@@ -4012,6 +4012,376 @@ fn main(@builtin(workgroup_id) g : vec3u) {
+     EXPECT_BUFFER_FLOAT_RANGE_EQ(expectedV.data(), buffer, 64, 3);
+ }
+ 
++// Regression test for crbug.com/589368929 where late vector-element constant propagation on Mali
++// produces a boolean PHI with two false inputs, causing CodeGenPrepare to delete the PHI and then
++// dereference it when advancing its instruction iterator.
++TEST_P(ShaderTests, F16VectorCompareZeroBoolPhi) {
++    DAWN_TEST_UNSUPPORTED_IF(!device.HasFeature(wgpu::FeatureName::ShaderF16));
++
++    std::string shader = R"(
++enable f16;
++
++struct Inputs {
++    choose: u32,
++    gate_a: u32,
++    gate_b: u32,
++    pad: u32,
++    a: vec2<f32>,
++    b: vec2<f32>,
++}
++
++struct Outputs {
++    arithmetic_a: vec2<f16>,
++    arithmetic_b: vec2<f16>,
++    mask_a: vec2<u32>,
++    mask_b: vec2<u32>,
++    result: u32,
++}
++
++@group(0) @binding(0) var<storage, read> inputs: Inputs;
++@group(0) @binding(1) var<storage, read_write> outputs: Outputs;
++
++@compute @workgroup_size(1)
++fn main(@builtin(global_invocation_id) id: vec3<u32>) {
++    var carried: bool;
++    if (inputs.choose != 0u) {
++        let v = vec2<f16>(1.5h, f16(inputs.a.x + f32(id.x))) +
++                vec2<f16>(-1.5h, f16(inputs.a.y + f32(id.y)));
++        let c = v < vec2<f16>(0.0h, 2.0h);
++        outputs.arithmetic_a = v;
++        outputs.mask_a = select(vec2<u32>(0u), vec2<u32>(1u), c);
++        if (inputs.gate_a + id.x < 10u) {
++            return;
++        }
++        carried = c.x;
++    } else {
++        let v = vec2<f16>(2.5h, f16(inputs.b.x + f32(id.y))) -
++                vec2<f16>(2.5h, f16(inputs.b.y + f32(id.z)));
++        let c = v > vec2<f16>(0.0h, 3.0h);
++        outputs.arithmetic_b = v;
++        outputs.mask_b = select(vec2<u32>(0u), vec2<u32>(1u), c);
++        if (inputs.gate_b + id.z < 20u) {
++            return;
++        }
++        carried = c.x;
++    }
++    if (carried) {
++        outputs.result = 65521u;
++    }
++}
++)";
++
++    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
++
++    struct Inputs {
++        uint32_t choose;
++        uint32_t gate_a;
++        uint32_t gate_b;
++        uint32_t pad;
++        float a[2];
++        float b[2];
++    };
++    static_assert(sizeof(Inputs) == 32);
++
++    Inputs inputs = {1u, 10u, 0u, 0u, {0.5f, 0.5f}, {0.0f, 0.0f}};
++    wgpu::Buffer inputBuffer =
++        utils::CreateBufferFromData(device, &inputs, sizeof(inputs), wgpu::BufferUsage::Storage);
++    wgpu::Buffer outputBuffer = CreateBuffer(8);
++
++    wgpu::BindGroup bindGroup = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
++                                                     {{0, inputBuffer}, {1, outputBuffer}});
++
++    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
++    pass.SetPipeline(pipeline);
++    pass.SetBindGroup(0, bindGroup);
++    pass.DispatchWorkgroups(1);
++    pass.End();
++    wgpu::CommandBuffer commands = encoder.Finish();
++    queue.Submit(1, &commands);
++
++    std::vector<uint32_t> expected = {0u, 1u, 0u, 0u, 0u};
++    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outputBuffer, 2 * sizeof(uint32_t),
++                               expected.size());
++}
++
++// Regression test for crbug.com/589368929: negated early return on a zero boolean PHI.
++TEST_P(ShaderTests, F16VectorCompareZeroBoolPhi_NegatedEarlyReturn) {
++    DAWN_TEST_UNSUPPORTED_IF(!device.HasFeature(wgpu::FeatureName::ShaderF16));
++
++    std::string shader = R"(
++enable f16;
++
++struct Inputs {
++    choose: u32,
++    gate_a: u32,
++    gate_b: u32,
++    pad: u32,
++    a: vec2<f32>,
++    b: vec2<f32>,
++}
++
++struct Outputs {
++    arithmetic_a: vec2<f16>,
++    arithmetic_b: vec2<f16>,
++    mask_a: vec2<u32>,
++    mask_b: vec2<u32>,
++    result: u32,
++}
++
++@group(0) @binding(0) var<storage, read> inputs: Inputs;
++@group(0) @binding(1) var<storage, read_write> outputs: Outputs;
++
++@compute @workgroup_size(1)
++fn main(@builtin(global_invocation_id) id: vec3<u32>) {
++    var carried: bool;
++    if (inputs.choose != 0u) {
++        let v = vec2<f16>(1.5h, f16(inputs.a.x + f32(id.x))) +
++                vec2<f16>(-1.5h, f16(inputs.a.y + f32(id.y)));
++        let c = v < vec2<f16>(0.0h, 2.0h);
++        outputs.arithmetic_a = v;
++        outputs.mask_a = select(vec2<u32>(0u), vec2<u32>(1u), c);
++        if (inputs.gate_a + id.x < 10u) {
++            return;
++        }
++        carried = c.x;
++    } else {
++        let v = vec2<f16>(2.5h, f16(inputs.b.x + f32(id.y))) -
++                vec2<f16>(2.5h, f16(inputs.b.y + f32(id.z)));
++        let c = v > vec2<f16>(0.0h, 3.0h);
++        outputs.arithmetic_b = v;
++        outputs.mask_b = select(vec2<u32>(0u), vec2<u32>(1u), c);
++        if (inputs.gate_b + id.z < 20u) {
++            return;
++        }
++        carried = c.x;
++    }
++    if (!carried) {
++        return;
++    }
++    outputs.result = 65521u;
++}
++)";
++
++    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
++
++    struct Inputs {
++        uint32_t choose;
++        uint32_t gate_a;
++        uint32_t gate_b;
++        uint32_t pad;
++        float a[2];
++        float b[2];
++    };
++    static_assert(sizeof(Inputs) == 32);
++
++    Inputs inputs = {1u, 10u, 0u, 0u, {0.5f, 0.5f}, {0.0f, 0.0f}};
++    wgpu::Buffer inputBuffer =
++        utils::CreateBufferFromData(device, &inputs, sizeof(inputs), wgpu::BufferUsage::Storage);
++    wgpu::Buffer outputBuffer = CreateBuffer(8);
++
++    wgpu::BindGroup bindGroup = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
++                                                     {{0, inputBuffer}, {1, outputBuffer}});
++
++    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
++    pass.SetPipeline(pipeline);
++    pass.SetBindGroup(0, bindGroup);
++    pass.DispatchWorkgroups(1);
++    pass.End();
++    wgpu::CommandBuffer commands = encoder.Finish();
++    queue.Submit(1, &commands);
++
++    std::vector<uint32_t> expected = {0u, 1u, 0u, 0u, 0u};
++    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outputBuffer, 2 * sizeof(uint32_t),
++                               expected.size());
++}
++
++// Regression test for crbug.com/589368929: zero u32 PHI feeding an `if`.
++TEST_P(ShaderTests, F16VectorCompareZeroU32Phi) {
++    DAWN_TEST_UNSUPPORTED_IF(!device.HasFeature(wgpu::FeatureName::ShaderF16));
++
++    std::string shader = R"(
++enable f16;
++
++struct Inputs {
++    choose: u32,
++    gate_a: u32,
++    gate_b: u32,
++    pad: u32,
++    a: vec2<f32>,
++    b: vec2<f32>,
++}
++
++struct Outputs {
++    arithmetic_a: vec2<f16>,
++    arithmetic_b: vec2<f16>,
++    mask_a: vec2<u32>,
++    mask_b: vec2<u32>,
++    result: u32,
++}
++
++@group(0) @binding(0) var<storage, read> inputs: Inputs;
++@group(0) @binding(1) var<storage, read_write> outputs: Outputs;
++
++@compute @workgroup_size(1)
++fn main(@builtin(global_invocation_id) id: vec3<u32>) {
++    var carried: u32;
++    if (inputs.choose != 0u) {
++        let v = vec2<f16>(1.5h, f16(inputs.a.x + f32(id.x))) +
++                vec2<f16>(-1.5h, f16(inputs.a.y + f32(id.y)));
++        let c = v < vec2<f16>(0.0h, 2.0h);
++        outputs.arithmetic_a = v;
++        outputs.mask_a = select(vec2<u32>(0u), vec2<u32>(1u), c);
++        if (inputs.gate_a + id.x < 10u) {
++            return;
++        }
++        carried = u32(c.x);
++    } else {
++        let v = vec2<f16>(2.5h, f16(inputs.b.x + f32(id.y))) -
++                vec2<f16>(2.5h, f16(inputs.b.y + f32(id.z)));
++        let c = v > vec2<f16>(0.0h, 3.0h);
++        outputs.arithmetic_b = v;
++        outputs.mask_b = select(vec2<u32>(0u), vec2<u32>(1u), c);
++        if (inputs.gate_b + id.z < 20u) {
++            return;
++        }
++        carried = u32(c.x);
++    }
++    if (carried != 0u) {
++        outputs.result = 65521u;
++    }
++}
++)";
++
++    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
++
++    struct Inputs {
++        uint32_t choose;
++        uint32_t gate_a;
++        uint32_t gate_b;
++        uint32_t pad;
++        float a[2];
++        float b[2];
++    };
++    static_assert(sizeof(Inputs) == 32);
++
++    Inputs inputs = {1u, 10u, 0u, 0u, {0.5f, 0.5f}, {0.0f, 0.0f}};
++    wgpu::Buffer inputBuffer =
++        utils::CreateBufferFromData(device, &inputs, sizeof(inputs), wgpu::BufferUsage::Storage);
++    wgpu::Buffer outputBuffer = CreateBuffer(8);
++
++    wgpu::BindGroup bindGroup = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
++                                                     {{0, inputBuffer}, {1, outputBuffer}});
++
++    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
++    pass.SetPipeline(pipeline);
++    pass.SetBindGroup(0, bindGroup);
++    pass.DispatchWorkgroups(1);
++    pass.End();
++    wgpu::CommandBuffer commands = encoder.Finish();
++    queue.Submit(1, &commands);
++
++    std::vector<uint32_t> expected = {0u, 1u, 0u, 0u, 0u};
++    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outputBuffer, 2 * sizeof(uint32_t),
++                               expected.size());
++}
++
++// Regression test for crbug.com/589368929: zero u32 PHI feeding a `switch`.
++TEST_P(ShaderTests, F16VectorCompareZeroU32Phi_Switch) {
++    DAWN_TEST_UNSUPPORTED_IF(!device.HasFeature(wgpu::FeatureName::ShaderF16));
++
++    std::string shader = R"(
++enable f16;
++
++struct Inputs {
++    choose: u32,
++    gate_a: u32,
++    gate_b: u32,
++    pad: u32,
++    a: vec2<f32>,
++    b: vec2<f32>,
++}
++
++struct Outputs {
++    arithmetic_a: vec2<f16>,
++    arithmetic_b: vec2<f16>,
++    mask_a: vec2<u32>,
++    mask_b: vec2<u32>,
++    result: u32,
++}
++
++@group(0) @binding(0) var<storage, read> inputs: Inputs;
++@group(0) @binding(1) var<storage, read_write> outputs: Outputs;
++
++@compute @workgroup_size(1)
++fn main(@builtin(global_invocation_id) id: vec3<u32>) {
++    var carried: u32;
++    if (inputs.choose != 0u) {
++        let v = vec2<f16>(1.5h, f16(inputs.a.x + f32(id.x))) +
++                vec2<f16>(-1.5h, f16(inputs.a.y + f32(id.y)));
++        let c = v < vec2<f16>(0.0h, 2.0h);
++        outputs.arithmetic_a = v;
++        outputs.mask_a = select(vec2<u32>(0u), vec2<u32>(1u), c);
++        if (inputs.gate_a + id.x < 10u) {
++            return;
++        }
++        carried = u32(c.x);
++    } else {
++        let v = vec2<f16>(2.5h, f16(inputs.b.x + f32(id.y))) -
++                vec2<f16>(2.5h, f16(inputs.b.y + f32(id.z)));
++        let c = v > vec2<f16>(0.0h, 3.0h);
++        outputs.arithmetic_b = v;
++        outputs.mask_b = select(vec2<u32>(0u), vec2<u32>(1u), c);
++        if (inputs.gate_b + id.z < 20u) {
++            return;
++        }
++        carried = u32(c.x);
++    }
++    switch (carried) {
++        case 0u: {}
++        default: {
++            outputs.result = 65521u;
++        }
++    }
++}
++)";
++
++    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
++
++    struct Inputs {
++        uint32_t choose;
++        uint32_t gate_a;
++        uint32_t gate_b;
++        uint32_t pad;
++        float a[2];
++        float b[2];
++    };
++    static_assert(sizeof(Inputs) == 32);
++
++    Inputs inputs = {1u, 10u, 0u, 0u, {0.5f, 0.5f}, {0.0f, 0.0f}};
++    wgpu::Buffer inputBuffer =
++        utils::CreateBufferFromData(device, &inputs, sizeof(inputs), wgpu::BufferUsage::Storage);
++    wgpu::Buffer outputBuffer = CreateBuffer(8);
++
++    wgpu::BindGroup bindGroup = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
++                                                     {{0, inputBuffer}, {1, outputBuffer}});
++
++    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
++    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
++    pass.SetPipeline(pipeline);
++    pass.SetBindGroup(0, bindGroup);
++    pass.DispatchWorkgroups(1);
++    pass.End();
++    wgpu::CommandBuffer commands = encoder.Finish();
++    queue.Submit(1, &commands);
++
++    std::vector<uint32_t> expected = {0u, 1u, 0u, 0u, 0u};
++    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outputBuffer, 2 * sizeof(uint32_t),
++                               expected.size());
++}
++
+ DAWN_INSTANTIATE_TEST(ShaderTests,
+                       D3D11Backend(),
+                       D3D12Backend(),
+diff --git a/src/tint/lang/spirv/writer/common/options.h b/src/tint/lang/spirv/writer/common/options.h
+index 9e4733ed619d89fb4df2bf441ef23866d0e9edaf..b91c8bd9afae3318e11751dd0506b96d21fb159e 100644
+--- a/src/tint/lang/spirv/writer/common/options.h
++++ b/src/tint/lang/spirv/writer/common/options.h
+@@ -165,6 +165,10 @@ struct Options {
+         /// Works around a shader compiler bug in Imagination/PowerVR drivers.
+         bool fork_explicit_layout_matrix_structs = false;
+ 
++        /// Set to `true` to guard dynamic control-flow conditions (`If`, `BreakIf`, `Switch`)
++        /// with a non-constant zero immediate. Works around a Mali CodeGenPrepare bug.
++        bool guard_control_flow_conditions = false;
++
+         TINT_REFLECT(Workarounds,
+                      polyfill_case_switch,
+                      scalarize_max_min_clamp,
+@@ -185,7 +189,8 @@ struct Options {
+                      guard_sample_rate_fragment_shaders,
+                      polyfill_nested_aggregate_construct,
+                      polyfill_pow,
+-                     fork_explicit_layout_matrix_structs);
++                     fork_explicit_layout_matrix_structs,
++                     guard_control_flow_conditions);
+     };
+ 
+     /// Any options which are controlled by the presence/absence of a vulkan extension.
+@@ -302,6 +307,9 @@ struct Options {
+     /// Offsets of the minDepth and maxDepth push constants.
+     std::optional<RangeOffsets> depth_range_offsets = std::nullopt;
+ 
++    /// Offset of the non-constant zero immediate data.
++    std::optional<uint32_t> non_constant_zero_offset = std::nullopt;
++
+     /// SPIR-V binary version.
+     SpvVersion spirv_version = SpvVersion::kSpv13;
+ 
+@@ -333,6 +341,7 @@ struct Options {
+                  workarounds,
+                  extensions,
+                  depth_range_offsets,
++                 non_constant_zero_offset,
+                  spirv_version,
+                  resource_table,
+                  substitute_overrides_config,
+diff --git a/src/tint/lang/spirv/writer/raise/BUILD.bazel b/src/tint/lang/spirv/writer/raise/BUILD.bazel
+index 936ddf2a557064a45d51704847c11d6e65ec9b5e..b977b67dc2ad81f32806dada69ad927e5c0dbd2a 100644
+--- a/src/tint/lang/spirv/writer/raise/BUILD.bazel
++++ b/src/tint/lang/spirv/writer/raise/BUILD.bazel
+@@ -47,6 +47,7 @@ cc_library(
+     "case_switch_to_if_else.cc",
+     "expand_implicit_splats.cc",
+     "fork_explicit_layout_types.cc",
++    "guard_control_flow_conditions.cc",
+     "handle_matrix_arithmetic.cc",
+     "keep_binding_array_as_pointer.cc",
+     "merge_return.cc",
+@@ -64,6 +65,7 @@ cc_library(
+     "case_switch_to_if_else.h",
+     "expand_implicit_splats.h",
+     "fork_explicit_layout_types.h",
++    "guard_control_flow_conditions.h",
+     "handle_matrix_arithmetic.h",
+     "keep_binding_array_as_pointer.h",
+     "merge_return.h",
+@@ -114,6 +116,7 @@ cc_library(
+     "case_switch_to_if_else_test.cc",
+     "expand_implicit_splats_test.cc",
+     "fork_explicit_layout_types_test.cc",
++    "guard_control_flow_conditions_test.cc",
+     "handle_matrix_arithmetic_test.cc",
+     "keep_binding_array_as_pointer_test.cc",
+     "merge_return_test.cc",
+diff --git a/src/tint/lang/spirv/writer/raise/BUILD.cmake b/src/tint/lang/spirv/writer/raise/BUILD.cmake
+index c8a7066b90979b8b6f11e3371302bb2f7f10bbc5..596f6a836ad5ea6777bf61272969fd66c63811a5 100644
+--- a/src/tint/lang/spirv/writer/raise/BUILD.cmake
++++ b/src/tint/lang/spirv/writer/raise/BUILD.cmake
+@@ -49,6 +49,8 @@ tint_add_target(tint_lang_spirv_writer_raise lib
+   lang/spirv/writer/raise/expand_implicit_splats.h
+   lang/spirv/writer/raise/fork_explicit_layout_types.cc
+   lang/spirv/writer/raise/fork_explicit_layout_types.h
++  lang/spirv/writer/raise/guard_control_flow_conditions.cc
++  lang/spirv/writer/raise/guard_control_flow_conditions.h
+   lang/spirv/writer/raise/handle_matrix_arithmetic.cc
+   lang/spirv/writer/raise/handle_matrix_arithmetic.h
+   lang/spirv/writer/raise/keep_binding_array_as_pointer.cc
+@@ -116,6 +118,7 @@ tint_add_target(tint_lang_spirv_writer_raise_test test
+   lang/spirv/writer/raise/case_switch_to_if_else_test.cc
+   lang/spirv/writer/raise/expand_implicit_splats_test.cc
+   lang/spirv/writer/raise/fork_explicit_layout_types_test.cc
++  lang/spirv/writer/raise/guard_control_flow_conditions_test.cc
+   lang/spirv/writer/raise/handle_matrix_arithmetic_test.cc
+   lang/spirv/writer/raise/keep_binding_array_as_pointer_test.cc
+   lang/spirv/writer/raise/merge_return_test.cc
+diff --git a/src/tint/lang/spirv/writer/raise/BUILD.gn b/src/tint/lang/spirv/writer/raise/BUILD.gn
+index 1851e36ca2b5878e6411b84c43280b26cd821a70..e7b94cb3dbd102ca93b48a6c2f19a0562517f1de 100644
+--- a/src/tint/lang/spirv/writer/raise/BUILD.gn
++++ b/src/tint/lang/spirv/writer/raise/BUILD.gn
+@@ -53,6 +53,8 @@ if (tint_build_spv_writer) {
+       "expand_implicit_splats.h",
+       "fork_explicit_layout_types.cc",
+       "fork_explicit_layout_types.h",
++      "guard_control_flow_conditions.cc",
++      "guard_control_flow_conditions.h",
+       "handle_matrix_arithmetic.cc",
+       "handle_matrix_arithmetic.h",
+       "keep_binding_array_as_pointer.cc",
+@@ -113,6 +115,7 @@ if (tint_build_unittests) {
+         "case_switch_to_if_else_test.cc",
+         "expand_implicit_splats_test.cc",
+         "fork_explicit_layout_types_test.cc",
++        "guard_control_flow_conditions_test.cc",
+         "handle_matrix_arithmetic_test.cc",
+         "keep_binding_array_as_pointer_test.cc",
+         "merge_return_test.cc",
+diff --git a/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.cc b/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..f00fd0cd4bdb0f3f5264e62c0c801478ea14c277
+--- /dev/null
++++ b/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.cc
+@@ -0,0 +1,155 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#include "src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.h"
++
++#include "src/tint/lang/core/fluent_types.h"
++#include "src/tint/lang/core/ir/break_if.h"
++#include "src/tint/lang/core/ir/builder.h"
++#include "src/tint/lang/core/ir/constant.h"
++#include "src/tint/lang/core/ir/if.h"
++#include "src/tint/lang/core/ir/module.h"
++#include "src/tint/lang/core/ir/switch.h"
++#include "src/tint/lang/core/ir/traverse.h"
++#include "src/tint/lang/core/ir/validator.h"
++#include "src/tint/lang/core/type/i32.h"
++#include "src/tint/lang/core/type/u32.h"
++#include "src/tint/utils/containers/vector.h"
++#include "src/tint/utils/rtti/switch.h"
++
++using namespace tint::core::fluent_types;     // NOLINT
++using namespace tint::core::number_suffixes;  // NOLINT
++
++namespace tint::spirv::writer::raise {
++namespace {
++
++/// PIMPL state for the transform.
++struct State {
++    /// The IR module.
++    core::ir::Module& ir;
++
++    /// The transform config.
++    const GuardControlFlowConditionsConfig& config;
++
++    /// The IR builder.
++    core::ir::Builder b{ir};
++
++    /// The type manager.
++    core::type::Manager& ty{ir.Types()};
++
++    /// Process the module.
++    void Process() {
++        for (auto& fn : ir.functions) {
++            ProcessFunction(fn);
++        }
++    }
++
++    /// Process a single function.
++    /// @param fn the function to process
++    void ProcessFunction(core::ir::Function* fn) {
++        Vector<core::ir::Instruction*, 16> worklist;
++        core::ir::Traverse(fn->Block(), [&](core::ir::Instruction* inst) {
++            if (inst->IsAnyOf<core::ir::If, core::ir::BreakIf, core::ir::Switch>()) {
++                worklist.Push(inst);
++            }
++        });
++        if (worklist.IsEmpty()) {
++            return;
++        }
++
++        // Extract the non-constant zero from the immediate block at the top of the function.
++        core::ir::InstructionResult* zero_u32 = nullptr;
++        auto get_zero_u32 = [&]() {
++            if (!zero_u32) {
++                b.InsertBefore(fn->Block()->Front(), [&] {
++                    auto* immediate_data = config.immediate_data_layout.var;
++                    auto idx = u32(config.immediate_data_layout.IndexOf(
++                        config.non_constant_zero_offset));
++                    zero_u32 =
++                        b.Load(b.Access<ptr<immediate, u32>>(immediate_data, idx))->Result();
++                });
++            }
++            return zero_u32;
++        };
++
++        for (auto* inst : worklist) {
++            tint::Switch(
++                inst,
++                [&](core::ir::If* if_inst) {
++                    auto* cond = if_inst->Condition();
++                    if (cond->Is<core::ir::Constant>()) {
++                        return;
++                    }
++                    b.InsertBefore(if_inst, [&] {
++                        auto* z_bool = b.NotEqual(get_zero_u32(), 0_u);
++                        if_inst->SetOperand(core::ir::If::kConditionOperandOffset,
++                                            b.NotEqual(cond, z_bool)->Result());
++                    });
++                },
++                [&](core::ir::BreakIf* break_if) {
++                    auto* cond = break_if->Condition();
++                    if (cond->Is<core::ir::Constant>()) {
++                        return;
++                    }
++                    b.InsertBefore(break_if, [&] {
++                        auto* z_bool = b.NotEqual(get_zero_u32(), 0_u);
++                        break_if->SetOperand(core::ir::BreakIf::kConditionOperandOffset,
++                                             b.NotEqual(cond, z_bool)->Result());
++                    });
++                },
++                [&](core::ir::Switch* swtch) {
++                    auto* cond = swtch->Condition();
++                    if (cond->Is<core::ir::Constant>()) {
++                        return;
++                    }
++                    b.InsertBefore(swtch, [&] {
++                        auto* zero = b.InsertBitcastIfNeeded(cond->Type(), get_zero_u32());
++                        swtch->SetOperand(core::ir::Switch::kConditionOperandOffset,
++                                          b.Xor(cond, zero)->Result());
++                    });
++                },
++                TINT_ICE_ON_NO_MATCH);
++        }
++    }
++};
++
++}  // namespace
++
++Result<SuccessType> GuardControlFlowConditions(core::ir::Module& ir,
++                                               const GuardControlFlowConditionsConfig& config) {
++    AssertValid(ir, "before spirv.GuardControlFlowConditions");
++
++    if (!config.immediate_data_layout.offset_to_index.Contains(config.non_constant_zero_offset)) {
++        return Failure("GuardControlFlowConditions requires non-constant zero immediate data");
++    }
++
++    State{ir, config}.Process();
++
++    return Success;
++}
++
++}  // namespace tint::spirv::writer::raise
+diff --git a/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.h b/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6c8438c733d3798a17818493dd829e5a73e6388
+--- /dev/null
++++ b/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.h
+@@ -0,0 +1,60 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#ifndef SRC_TINT_LANG_SPIRV_WRITER_RAISE_GUARD_CONTROL_FLOW_CONDITIONS_H_
++#define SRC_TINT_LANG_SPIRV_WRITER_RAISE_GUARD_CONTROL_FLOW_CONDITIONS_H_
++
++#include "src/tint/lang/core/ir/transform/prepare_immediate_data.h"
++#include "src/tint/utils/result.h"
++
++// Forward declarations.
++namespace tint::core::ir {
++class Module;
++}  // namespace tint::core::ir
++
++namespace tint::spirv::writer::raise {
++
++struct GuardControlFlowConditionsConfig {
++    /// Immediate data layout providing the non-constant zero immediate.
++    const core::ir::transform::ImmediateDataLayout& immediate_data_layout;
++
++    /// Byte offset of the non-constant zero immediate in the immediate data block.
++    uint32_t non_constant_zero_offset = 0;
++};
++
++/// GuardControlFlowConditions is a transform that guards dynamic `If`, `BreakIf`, and `Switch`
++/// conditions with a non-constant zero immediate (`cond != (zero != 0u)` for booleans and
++/// `sel ^ zero` for integer switch selectors) to work around a Mali shader compiler bug.
++/// @param ir the module to transform
++/// @param config the transform config
++/// @returns success or failure
++Result<SuccessType> GuardControlFlowConditions(core::ir::Module& ir,
++                                               const GuardControlFlowConditionsConfig& config);
++
++}  // namespace tint::spirv::writer::raise
++
++#endif  // SRC_TINT_LANG_SPIRV_WRITER_RAISE_GUARD_CONTROL_FLOW_CONDITIONS_H_
+diff --git a/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions_test.cc b/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions_test.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..9586c11c863276df8ca856a4e79472b55918c22c
+--- /dev/null
++++ b/src/tint/lang/spirv/writer/raise/guard_control_flow_conditions_test.cc
+@@ -0,0 +1,433 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#include "src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.h"
++
++#include "gtest/gtest.h"
++#include "src/tint/lang/core/fluent_types.h"
++#include "src/tint/lang/core/ir/transform/helper_test.h"
++#include "src/tint/lang/core/ir/transform/prepare_immediate_data.h"
++
++using namespace tint::core::fluent_types;     // NOLINT
++using namespace tint::core::number_suffixes;  // NOLINT
++
++namespace tint::spirv::writer::raise {
++namespace {
++
++class SpirvWriter_GuardControlFlowConditionsTest : public core::ir::transform::TransformTest {
++  protected:
++    void RunTransform() {
++        constexpr uint32_t kNonConstantZeroOffset = 8;
++        core::ir::transform::PrepareImmediateDataConfig immediate_data_config;
++        ASSERT_EQ(immediate_data_config.AddInternalImmediateData(0, mod.symbols.New("a"), ty.f32()),
++                  Success);
++        ASSERT_EQ(immediate_data_config.AddInternalImmediateData(
++                      kNonConstantZeroOffset, mod.symbols.New("tint_non_constant_zero"), ty.u32()),
++                  Success);
++        ASSERT_EQ(
++            immediate_data_config.AddInternalImmediateData(16, mod.symbols.New("b"), ty.f32()),
++            Success);
++        auto immediate_data = PrepareImmediateData(mod, immediate_data_config);
++        ASSERT_EQ(immediate_data, Success);
++
++        GuardControlFlowConditionsConfig config{
++            .immediate_data_layout = immediate_data.Get(),
++            .non_constant_zero_offset = kNonConstantZeroOffset,
++        };
++        Run(GuardControlFlowConditions, config);
++    }
++};
++
++TEST_F(SpirvWriter_GuardControlFlowConditionsTest, NoControlFlow) {
++    auto* func = b.Function("foo", ty.void_());
++    b.Append(func->Block(), [&] { b.Return(func); });
++
++    auto* src = R"(
++%foo = func():void {
++  $B1: {
++    ret
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++tint_immediate_data_struct = struct @align(4), @block {
++  a:f32 @offset(0)
++  tint_non_constant_zero:u32 @offset(8)
++  b:f32 @offset(16)
++}
++
++$B1: {  # root
++  %tint_immediate_data:ptr<immediate, tint_immediate_data_struct, read> = var undef
++}
++
++%foo = func():void {
++  $B2: {
++    ret
++  }
++}
++)";
++
++    RunTransform();
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_GuardControlFlowConditionsTest, ConstantConditionNotGuarded) {
++    auto* func = b.Function("foo", ty.void_());
++    b.Append(func->Block(), [&] {
++        auto* i = b.If(true);
++        b.Append(i->True(), [&] { b.ExitIf(i); });
++        auto* s = b.Switch(1_u);
++        auto* def = b.DefaultCase(s);
++        b.Append(def, [&] { b.ExitSwitch(s); });
++        b.Return(func);
++    });
++
++    auto* src = R"(
++%foo = func():void {
++  $B1: {
++    if true [t: $B2] {  # if_1
++      $B2: {  # true
++        exit_if  # if_1
++      }
++    }
++    switch 1u [c: (default, $B3)] {  # switch_1
++      $B3: {  # case
++        exit_switch  # switch_1
++      }
++    }
++    ret
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++tint_immediate_data_struct = struct @align(4), @block {
++  a:f32 @offset(0)
++  tint_non_constant_zero:u32 @offset(8)
++  b:f32 @offset(16)
++}
++
++$B1: {  # root
++  %tint_immediate_data:ptr<immediate, tint_immediate_data_struct, read> = var undef
++}
++
++%foo = func():void {
++  $B2: {
++    if true [t: $B3] {  # if_1
++      $B3: {  # true
++        exit_if  # if_1
++      }
++    }
++    switch 1u [c: (default, $B4)] {  # switch_1
++      $B4: {  # case
++        exit_switch  # switch_1
++      }
++    }
++    ret
++  }
++}
++)";
++
++    RunTransform();
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_GuardControlFlowConditionsTest, DynamicIf_FirstInstruction) {
++    auto* cond = b.FunctionParam<bool>("cond");
++    auto* func = b.Function("foo", ty.u32());
++    func->SetParams({cond});
++    b.Append(func->Block(), [&] {
++        auto* i = b.If(cond);
++        b.Append(i->True(), [&] { b.Return(func, 1_u); });
++        b.Return(func, 0_u);
++    });
++
++    auto* src = R"(
++%foo = func(%cond:bool):u32 {
++  $B1: {
++    if %cond [t: $B2] {  # if_1
++      $B2: {  # true
++        ret 1u
++      }
++    }
++    ret 0u
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++tint_immediate_data_struct = struct @align(4), @block {
++  a:f32 @offset(0)
++  tint_non_constant_zero:u32 @offset(8)
++  b:f32 @offset(16)
++}
++
++$B1: {  # root
++  %tint_immediate_data:ptr<immediate, tint_immediate_data_struct, read> = var undef
++}
++
++%foo = func(%cond:bool):u32 {
++  $B2: {
++    %4:ptr<immediate, u32, read> = access %tint_immediate_data, 1u
++    %5:u32 = load %4
++    %6:bool = neq %5, 0u
++    %7:bool = neq %cond, %6
++    if %7 [t: $B3] {  # if_1
++      $B3: {  # true
++        ret 1u
++      }
++    }
++    ret 0u
++  }
++}
++)";
++
++    RunTransform();
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_GuardControlFlowConditionsTest, MultipleIfsShareEntryLoad) {
++    auto* c1 = b.FunctionParam<bool>("c1");
++    auto* c2 = b.FunctionParam<bool>("c2");
++    auto* func = b.Function("foo", ty.u32());
++    func->SetParams({c1, c2});
++    b.Append(func->Block(), [&] {
++        auto* i1 = b.If(c1);
++        b.Append(i1->True(), [&] {
++            auto* i2 = b.If(c2);
++            b.Append(i2->True(), [&] { b.Return(func, 1_u); });
++            b.ExitIf(i1);
++        });
++        b.Return(func, 0_u);
++    });
++
++    auto* src = R"(
++%foo = func(%c1:bool, %c2:bool):u32 {
++  $B1: {
++    if %c1 [t: $B2] {  # if_1
++      $B2: {  # true
++        if %c2 [t: $B3] {  # if_2
++          $B3: {  # true
++            ret 1u
++          }
++        }
++        exit_if  # if_1
++      }
++    }
++    ret 0u
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++tint_immediate_data_struct = struct @align(4), @block {
++  a:f32 @offset(0)
++  tint_non_constant_zero:u32 @offset(8)
++  b:f32 @offset(16)
++}
++
++$B1: {  # root
++  %tint_immediate_data:ptr<immediate, tint_immediate_data_struct, read> = var undef
++}
++
++%foo = func(%c1:bool, %c2:bool):u32 {
++  $B2: {
++    %5:ptr<immediate, u32, read> = access %tint_immediate_data, 1u
++    %6:u32 = load %5
++    %7:bool = neq %6, 0u
++    %8:bool = neq %c1, %7
++    if %8 [t: $B3] {  # if_1
++      $B3: {  # true
++        %9:bool = neq %6, 0u
++        %10:bool = neq %c2, %9
++        if %10 [t: $B4] {  # if_2
++          $B4: {  # true
++            ret 1u
++          }
++        }
++        exit_if  # if_1
++      }
++    }
++    ret 0u
++  }
++}
++)";
++
++    RunTransform();
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_GuardControlFlowConditionsTest, DynamicBreakIf) {
++    auto* cond = b.FunctionParam<bool>("cond");
++    auto* func = b.Function("foo", ty.void_());
++    func->SetParams({cond});
++    b.Append(func->Block(), [&] {
++        auto* loop = b.Loop();
++        b.Append(loop->Body(), [&] {
++            b.Continue(loop);
++            b.Append(loop->Continuing(), [&] { b.BreakIf(loop, cond); });
++        });
++        b.Return(func);
++    });
++
++    auto* src = R"(
++%foo = func(%cond:bool):void {
++  $B1: {
++    loop [b: $B2, c: $B3] {  # loop_1
++      $B2: {  # body
++        continue  # -> $B3
++      }
++      $B3: {  # continuing
++        break_if %cond  # -> [t: exit_loop loop_1, f: $B2]
++      }
++    }
++    ret
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++tint_immediate_data_struct = struct @align(4), @block {
++  a:f32 @offset(0)
++  tint_non_constant_zero:u32 @offset(8)
++  b:f32 @offset(16)
++}
++
++$B1: {  # root
++  %tint_immediate_data:ptr<immediate, tint_immediate_data_struct, read> = var undef
++}
++
++%foo = func(%cond:bool):void {
++  $B2: {
++    %4:ptr<immediate, u32, read> = access %tint_immediate_data, 1u
++    %5:u32 = load %4
++    loop [b: $B3, c: $B4] {  # loop_1
++      $B3: {  # body
++        continue  # -> $B4
++      }
++      $B4: {  # continuing
++        %6:bool = neq %5, 0u
++        %7:bool = neq %cond, %6
++        break_if %7  # -> [t: exit_loop loop_1, f: $B3]
++      }
++    }
++    ret
++  }
++}
++)";
++
++    RunTransform();
++
++    EXPECT_EQ(expect, str());
++}
++
++TEST_F(SpirvWriter_GuardControlFlowConditionsTest, DynamicSwitchU32AndI32) {
++    auto* u_sel = b.FunctionParam<u32>("u_sel");
++    auto* i_sel = b.FunctionParam<i32>("i_sel");
++    auto* func = b.Function("foo", ty.void_());
++    func->SetParams({u_sel, i_sel});
++    b.Append(func->Block(), [&] {
++        auto* s1 = b.Switch(u_sel);
++        auto* d1 = b.DefaultCase(s1);
++        b.Append(d1, [&] { b.ExitSwitch(s1); });
++
++        auto* s2 = b.Switch(i_sel);
++        auto* d2 = b.DefaultCase(s2);
++        b.Append(d2, [&] { b.ExitSwitch(s2); });
++
++        b.Return(func);
++    });
++
++    auto* src = R"(
++%foo = func(%u_sel:u32, %i_sel:i32):void {
++  $B1: {
++    switch %u_sel [c: (default, $B2)] {  # switch_1
++      $B2: {  # case
++        exit_switch  # switch_1
++      }
++    }
++    switch %i_sel [c: (default, $B3)] {  # switch_2
++      $B3: {  # case
++        exit_switch  # switch_2
++      }
++    }
++    ret
++  }
++}
++)";
++    EXPECT_EQ(src, str());
++
++    auto* expect = R"(
++tint_immediate_data_struct = struct @align(4), @block {
++  a:f32 @offset(0)
++  tint_non_constant_zero:u32 @offset(8)
++  b:f32 @offset(16)
++}
++
++$B1: {  # root
++  %tint_immediate_data:ptr<immediate, tint_immediate_data_struct, read> = var undef
++}
++
++%foo = func(%u_sel:u32, %i_sel:i32):void {
++  $B2: {
++    %5:ptr<immediate, u32, read> = access %tint_immediate_data, 1u
++    %6:u32 = load %5
++    %7:u32 = xor %u_sel, %6
++    switch %7 [c: (default, $B3)] {  # switch_1
++      $B3: {  # case
++        exit_switch  # switch_1
++      }
++    }
++    %8:i32 = bitcast<i32> %6
++    %9:i32 = xor %i_sel, %8
++    switch %9 [c: (default, $B4)] {  # switch_2
++      $B4: {  # case
++        exit_switch  # switch_2
++      }
++    }
++    ret
++  }
++}
++)";
++
++    RunTransform();
++
++    EXPECT_EQ(expect, str());
++}
++
++}  // namespace
++}  // namespace tint::spirv::writer::raise
+diff --git a/src/tint/lang/spirv/writer/raise/raise.cc b/src/tint/lang/spirv/writer/raise/raise.cc
+index 583e88ba375ab085832f1a6fa7eb0c1016cb243e..0abb29a2ccba4bc112bf7e87df97fbca08c06356 100644
+--- a/src/tint/lang/spirv/writer/raise/raise.cc
++++ b/src/tint/lang/spirv/writer/raise/raise.cc
+@@ -60,6 +60,7 @@
+ #include "src/tint/lang/spirv/writer/raise/case_switch_to_if_else.h"
+ #include "src/tint/lang/spirv/writer/raise/expand_implicit_splats.h"
+ #include "src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.h"
++#include "src/tint/lang/spirv/writer/raise/guard_control_flow_conditions.h"
+ #include "src/tint/lang/spirv/writer/raise/handle_matrix_arithmetic.h"
+ #include "src/tint/lang/spirv/writer/raise/keep_binding_array_as_pointer.h"
+ #include "src/tint/lang/spirv/writer/raise/merge_return.h"
+@@ -114,9 +115,26 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+             options.depth_range_offsets.value().max, module.symbols.New("tint_frag_depth_max"),
+             module.Types().f32()));
+     }
++    if (options.workarounds.guard_control_flow_conditions) {
++        if (!options.non_constant_zero_offset.has_value()) {
++            return Failure("guard_control_flow_conditions requires non_constant_zero_offset");
++        }
++        TINT_CHECK_RESULT(immediate_data_config.AddInternalImmediateData(
++            options.non_constant_zero_offset.value(), module.symbols.New("tint_non_constant_zero"),
++            module.Types().u32()));
++    }
+     TINT_CHECK_RESULT_UNWRAP(immediate_data_layout, core::ir::transform::PrepareImmediateData(
+                                                         module, immediate_data_config));
+ 
++    // GuardControlFlowConditions runs right after PrepareImmediateData so it guards user control
++    // flow without guarding synthetic fixed-count loops introduced by later transforms such as
++    // ZeroInitWorkgroupMemory, PreservePadding, and DecomposeAccess (which should remain
++    // unrollable).
++    if (options.workarounds.guard_control_flow_conditions) {
++        TINT_CHECK_RESULT(raise::GuardControlFlowConditions(
++            module, {immediate_data_layout, options.non_constant_zero_offset.value()}));
++    }
++
+     core::ir::transform::BinaryPolyfillConfig binary_polyfills;
+     binary_polyfills.bitshift_modulo = true;
+     binary_polyfills.int_div_mod = !options.disable_polyfill_integer_div_mod;
+diff --git a/src/tint/lang/spirv/writer/writer_fuzz.cc b/src/tint/lang/spirv/writer/writer_fuzz.cc
+index 06d9a1918079db9ae75723d53d9bf594d5a61f8e..8464c182e708c9e7522559a60f86161bdde1eb13 100644
+--- a/src/tint/lang/spirv/writer/writer_fuzz.cc
++++ b/src/tint/lang/spirv/writer/writer_fuzz.cc
+@@ -25,6 +25,7 @@
+ // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++#include <algorithm>
+ #include <span>
+ #include <string>
+ #include <vector>
+@@ -33,10 +34,13 @@
+ #include "src/tint/cmd/fuzz/common/ir_fuzzer.h"
+ #include "src/tint/lang/core/ir/disassembler.h"
+ #include "src/tint/lang/core/ir/referenced_module_vars.h"
++#include "src/tint/lang/core/ir/var.h"
++#include "src/tint/lang/core/type/pointer.h"
+ #include "src/tint/lang/spirv/validate/validate.h"
+ #include "src/tint/lang/spirv/writer/printer/printer.h"
+ #include "src/tint/lang/spirv/writer/writer.h"
+ #include "src/tint/utils/macros/defer.h"
++#include "src/tint/utils/math/math.h"
+ 
+ #if TINT_BUILD_FUZZER_VULKAN_SUPPORT
+ #include <vulkan/vulkan.h>
+@@ -92,6 +96,7 @@ struct FuzzedOptions {
+     bool polyfill_nested_aggregate_construct;
+     bool polyfill_pow;
+     bool fork_explicit_layout_matrix_structs;
++    bool guard_control_flow_conditions;
+ 
+     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+     TINT_REFLECT(FuzzedOptions,
+@@ -133,7 +138,8 @@ struct FuzzedOptions {
+                  polyfill_bool_vec_dynamic_load,
+                  polyfill_nested_aggregate_construct,
+                  polyfill_pow,
+-                 fork_explicit_layout_matrix_structs);
++                 fork_explicit_layout_matrix_structs,
++                 guard_control_flow_conditions);
+     TINT_REFLECT_HASH_CODE(FuzzedOptions);
+ };
+ 
+@@ -370,8 +376,34 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
+     options.workarounds.polyfill_pow = fuzzed_options.polyfill_pow;
+     options.workarounds.fork_explicit_layout_matrix_structs =
+         fuzzed_options.fork_explicit_layout_matrix_structs;
++    options.workarounds.guard_control_flow_conditions =
++        fuzzed_options.guard_control_flow_conditions;
+     options.multisampled_framebuffer_fetch = fuzzed_options.multisampled_framebuffer_fetch;
+ 
++    // Find the next available immediate offset for the non-constant zero value if needed.
++    if (fuzzed_options.guard_control_flow_conditions) {
++        uint64_t offset = 0;
++        for (auto* inst : *module.root_block) {
++            if (auto* var = inst->As<core::ir::Var>()) {
++                auto* ptr = var->Result()->Type()->As<core::type::Pointer>();
++                if (ptr && ptr->AddressSpace() == core::AddressSpace::kImmediate) {
++                    offset = std::max<uint64_t>(
++                        offset, tint::RoundUp<uint64_t>(4u, uint64_t{ptr->StoreType()->Size()}));
++                }
++            }
++        }
++        if (options.depth_range_offsets.has_value()) {
++            offset = std::max<uint64_t>(
++                offset,
++                tint::RoundUp<uint64_t>(4u, uint64_t{options.depth_range_offsets->min} + 4u));
++            offset = std::max<uint64_t>(
++                offset,
++                tint::RoundUp<uint64_t>(4u, uint64_t{options.depth_range_offsets->max} + 4u));
++        }
++        options.non_constant_zero_offset =
++            static_cast<uint32_t>(std::min<uint64_t>(offset, 0x0FFCu));
++    }
++
+     TINT_CHECK_RESULT_UNWRAP(output, Generate(module, options));
+ 
+     validate::Options validation_options;
+diff --git a/webgpu-cts/expectations.txt b/webgpu-cts/expectations.txt
+index c4d34c6a3a1ca64785962a46d3527a5dc3ed51b6..f28bcb404dc55593815f86d4c40eb93ad3006470 100644
+--- a/webgpu-cts/expectations.txt
++++ b/webgpu-cts/expectations.txt
+@@ -549,8 +549,10 @@ crbug.com/42240846 [ android-t ] webgpu:api,operation,vertex_state,index_format:
+ crbug.com/42240846 [ android-t ] webgpu:api,operation,vertex_state,index_format:primitive_restart:indexFormat="uint32";primitiveTopology="point-list" [ Failure ]
+ crbug.com/42240846 [ android-t ] webgpu:api,operation,vertex_state,index_format:primitive_restart:indexFormat="uint32";primitiveTopology="triangle-list" [ Failure ]
+ 
+-# Shader corr failing very flakily on Android ARM (Pixel 6) (too flaky for RetryOnFailure)
++# Shader corr failing on Android ARM (Pixel 6)
+ crbug.com/41479550 [ android-t ] webgpu:shader,execution,memory_model,coherence:corr:memType="atomic_storage";testType="inter_workgroup" [ Failure ] # CAT:Critical
++crbug.com/41479550 [ android-t ] webgpu:shader,execution,memory_model,coherence:corr:memType="atomic_storage";testType="intra_workgroup" [ Failure ] # CAT:Critical
++crbug.com/41479550 [ android-t ] webgpu:shader,execution,memory_model,coherence:corr:memType="atomic_workgroup";testType="intra_workgroup" [ Failure ] # CAT:Critical
+ 
+ # Tint Pixel 4 failures
+ crbug.com/42251088 [ android-r ] webgpu:shader,execution,expression,call,builtin,atomics,atomicCompareExchangeWeak:compare_exchange_weak_storage_basic:workgroupSize=1;dispatchSize=16;mapId="remap";scalarType="u32" [ Failure ] # CAT:Critical

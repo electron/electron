@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Sun, 13 Dec 2026 19:21:22 -0800
+Subject: [M150-LTS][grid] Prevent stale subgrid fragments from measure cache
+
+We disabled layout side effects when an ancestor grid included a
+descendant grid item in its own track sizing. However, grid items that a
+subgrid measured directly for its standalone axis could replace their
+stored fragment while the cached subgrid still referenced the old one.
+
+Track whether a grid item's parent grid is a subgrid so both cases
+disable layout side effects. This is distinct from
+is_subgridded_to_parent_grid, which is set when the grid item is being
+measured by an ancestor grid rather than by its own parent grid.
+
+Unfortunately, this regresses the recent perf fix for
+nested-grid-subgrid-resize.html, and the test times out. I am working on
+a fix for this to make it more generalized, but in the mean time, this
+specific test will need to regress to prioritize the security issues.
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+(cherry picked from commit 1ecf6bae23789a48dab57914a3ace1f442708e71)
+
+Bug: 591927073, 575916165
+Change-Id: I5c9d3ab7c0c8267f687b8d6608564457c2213d21
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8886350
+Commit-Queue: Kurt Catti-Schmidt <kschmi@microsoft.com>
+Reviewed-by: Ian Kilpatrick <ikilpatrick@chromium.org>
+Cr-Original-Commit-Position: refs/heads/main@{#1761060}
+Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/8926685
+Reviewed-by: Kurt Catti-Schmidt <kschmi@microsoft.com>
+Commit-Queue: Gyuyoung Kim (xWF) <qkim@google.com>
+Cr-Commit-Position: refs/branch-heads/7871@{#4816}
+Cr-Branched-From: f542126b8c1b3e80104b26bb05ec830bd1206f29-refs/heads/main@{#1639810}
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/chromium/src/+/8886350, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/chromium/src/+/8926685, upstream commit 54f9c792a65c7cdf4ead310104fa950e9ea779cc). Applied without changes.
+
+diff --git a/third_party/blink/renderer/core/layout/grid/grid_item.h b/third_party/blink/renderer/core/layout/grid/grid_item.h
+index fa8d567074d9132573620ba474551fa936e3357f..a522848e86ae07321c1b7ff2429a3a7da9ef9179 100644
+--- a/third_party/blink/renderer/core/layout/grid/grid_item.h
++++ b/third_party/blink/renderer/core/layout/grid/grid_item.h
+@@ -278,6 +278,7 @@ struct CORE_EXPORT GridItemData : public GarbageCollected<GridItemData> {
+   bool is_overflow_safe_for_columns : 1 {false};
+   bool is_overflow_safe_for_rows : 1 {false};
+   bool is_parallel_with_root_grid : 1 {false};
++  bool is_parent_subgrid : 1 {false};
+   bool is_sizing_dependent_on_block_size : 1 {false};
+   bool is_subgridded_to_parent_grid : 1 {false};
+   bool must_consider_grid_items_for_column_sizing : 1 {false};
+diff --git a/third_party/blink/renderer/core/layout/grid/grid_layout_utils.cc b/third_party/blink/renderer/core/layout/grid/grid_layout_utils.cc
+index caf8185c20e48e9ff323da80e6a290eda7fe7969..55201ffe531e5772af8e0475aee5b911e8e12040 100644
+--- a/third_party/blink/renderer/core/layout/grid/grid_layout_utils.cc
++++ b/third_party/blink/renderer/core/layout/grid/grid_layout_utils.cc
+@@ -202,7 +202,7 @@ const LayoutResult* LayoutGridItemForMeasure(
+   std::optional<DisableLayoutSideEffectsScope> disable_side_effects;
+   if (!node.GetLayoutBox()->NeedsLayout() &&
+       (sizing_constraint != SizingConstraint::kLayout ||
+-       grid_item.is_subgridded_to_parent_grid)) {
++       grid_item.is_parent_subgrid)) {
+     disable_side_effects.emplace();
+   }
+   return node.Layout(constraint_space);
+diff --git a/third_party/blink/renderer/core/layout/grid/grid_node.cc b/third_party/blink/renderer/core/layout/grid/grid_node.cc
+index 9d2d3807095e0639106753a24cb719f2f68c7e4d..d0f18536010d38642c87ed953bd0096a5dc4daa1 100644
+--- a/third_party/blink/renderer/core/layout/grid/grid_node.cc
++++ b/third_party/blink/renderer/core/layout/grid/grid_node.cc
+@@ -43,6 +43,9 @@ GridItems* GridNode::ConstructGridItems(
+ 
+   GridItems* grid_items = MakeGarbageCollected<GridItems>();
+   auto* layout_grid = To<LayoutGrid>(box_.Get());
++  const bool is_parent_subgrid =
++      !line_resolver.HasStandaloneAxis(kForColumns) ||
++      !line_resolver.HasStandaloneAxis(kForRows);
+   const GridPlacementData* cached_placement_data = nullptr;
+ 
+   if (layout_grid->HasCachedPlacementData()) {
+@@ -84,6 +87,7 @@ GridItems* GridNode::ConstructGridItems(
+           To<BlockNode>(child), parent_grid_style, root_grid_style,
+           must_consider_grid_items_for_column_sizing,
+           must_consider_grid_items_for_row_sizing);
++      grid_item->is_parent_subgrid = is_parent_subgrid;
+ 
+       // If this grid is itself an auto-placed subgrid (e.g. inside a
+       // grid-lanes ancestor whose placement happens after track sizing), then
+diff --git a/third_party/blink/renderer/core/layout/grid_lanes/grid_lanes_node.cc b/third_party/blink/renderer/core/layout/grid_lanes/grid_lanes_node.cc
+index fcff22a0774476126481dd7be96a5d007e62fe10..aa307ebba524f980a3847af5d03349c37b456993 100644
+--- a/third_party/blink/renderer/core/layout/grid_lanes/grid_lanes_node.cc
++++ b/third_party/blink/renderer/core/layout/grid_lanes/grid_lanes_node.cc
+@@ -133,6 +133,9 @@ GridItems* GridLanesNode::ConstructGridItems(
+   const ComputedStyle& style = Style();
+   const GridTrackSizingDirection grid_axis_direction =
+       style.GridLanesTrackSizingDirection();
++  const bool is_parent_subgrid =
++      !line_resolver.HasStandaloneAxis(kForColumns) ||
++      !line_resolver.HasStandaloneAxis(kForRows);
+ 
+   // Unlike grid, a grid-lanes container does not cache the placement of its own
+   // items (placement happens after track sizing). However, a regular-grid
+@@ -185,6 +188,7 @@ GridItems* GridLanesNode::ConstructGridItems(
+           To<BlockNode>(child), /*parent_grid_style=*/style,
+           /*root_grid_style=*/style, must_consider_for_columns,
+           must_consider_for_rows);
++      grid_lanes_item->is_parent_subgrid = is_parent_subgrid;
+ 
+       // We'll need to sort when we encounter a non-initial order property.
+       should_sort_grid_lanes_items_by_order_property |=
+diff --git a/third_party/blink/web_tests/fast/css-grid-layout/subgrid-item-remeasure-stale-fragment.html b/third_party/blink/web_tests/fast/css-grid-layout/subgrid-item-remeasure-stale-fragment.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..151c9d8c33136120ff90098cc14a4db86ff275a5
+--- /dev/null
++++ b/third_party/blink/web_tests/fast/css-grid-layout/subgrid-item-remeasure-stale-fragment.html
+@@ -0,0 +1,105 @@
++<!DOCTYPE html>
++<title>CSS Grid: subgrid item measurements do not retain stale fragments</title>
++<script src="../../resources/testharness.js"></script>
++<script src="../../resources/testharnessreport.js"></script>
++<style>
++* {
++  overflow-anchor: none;
++}
++
++body {
++  margin: 0;
++}
++
++#root {
++  position: relative;
++  height: 80px;
++}
++
++u {
++  display: block;
++  width: 40px;
++  height: 20px;
++  margin-bottom: 20px;
++}
++
++#grid {
++  position: absolute;
++  left: 0;
++  top: 0;
++  width: 250px;
++  display: grid;
++  grid-template-columns: 200px 50px;
++  font: 20px/20px monospace;
++}
++
++#subgrid {
++  display: grid;
++  grid-template-columns: subgrid;
++  grid-column: 1 / -1;
++}
++
++#scroller {
++  overflow-y: auto;
++  height: 50%;
++  padding-bottom: 10px;
++}
++
++#scroller::-webkit-scrollbar {
++  width: 15px;
++}
++
++#item {
++  container-type: inline-size;
++  min-height: 150%;
++}
++
++#sibling {
++  height: 200px;
++}
++
++@container (min-width: 195px) {
++  span {
++    display: none;
++  }
++}
++</style>
++
++<div id="root">
++  <u></u>
++  <u></u>
++  <div id="grid">
++    <div id="subgrid">
++      <div id="scroller">
++        <div id="item"><span id="first">XXXX</span>y<br><br><span id="last">XXXX</span>y</div>
++      </div>
++      <div id="sibling"></div>
++    </div>
++  </div>
++</div>
++
++<script>
++promise_test(async () => {
++  const next_frame = () =>
++      new Promise(resolve =>
++          requestAnimationFrame(() => setTimeout(resolve)));
++
++  await next_frame();
++  await next_frame();
++
++  const moved_text = [first.firstChild, last.firstChild];
++  grid.style.paddingBottom = "1px";
++  document.body.offsetTop;
++
++  const detached = document.createElement("b");
++  detached.replaceChildren(...moved_text);
++  document.body.offsetTop;
++
++  for (let i = 0; i < 6; ++i)
++    await next_frame();
++
++  assert_equals(scroller.offsetHeight, 110);
++  assert_true(document.elementFromPoint(20, 10).isConnected);
++  assert_true(document.elementFromPoint(20, 50).isConnected);
++}, "Remeasuring a subgrid item does not retain its old fragment");
++</script>

@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gyuyoung Kim <qkim@google.com>
+Date: Fri, 11 Dec 2026 13:21:03 +0000
+Subject: [M150-LTS][lookup] Don't skip regular properties when processing
+ non-masking interceptors
+
+When a lookup restarts to process non-masking interceptors, stop
+skipping regular properties of each holder so LookupIterator stays
+consistent if a declining non-masking interceptor defines a property.
+
+TAG=agy
+CONV=d1c27a13-17ec-4522-aac6-8dff3c5fe2f6
+
+NO_IFTTT=This CL is to cherry-pick the patch to the M150 branch.
+
+Fixed: 589215591
+Change-Id: I1257adc0d5c39d57b8ea98c372186ef66fb2645e
+Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/8891290
+Reviewed-by: Leszek Swirski <leszeks@chromium.org>
+Commit-Queue: Igor Sheludko <ishell@chromium.org>
+Cr-Commit-Position: refs/heads/main@{#113181}
+(cherry picked from commit 084ccfb290883b24bf688c977ded91570c069b66)
+
+Electron adaptation notes (44-x-y): Backport of https://chromium-review.googlesource.com/c/v8/v8/+/8891290, cherry-picked from its M150 LTS landing (https://chromium-review.googlesource.com/c/v8/v8/+/8963669, upstream commit 1a677d0cec2b62dec3597f3ddd3d9bd71e67165a). Applied without changes.
+
+diff --git a/src/objects/lookup.cc b/src/objects/lookup.cc
+index 0547b2723eba2c85aaeb477ee61338dd03472390..ea6ae5c8c8e14de714a0ce5e219f32f470fe309e 100644
+--- a/src/objects/lookup.cc
++++ b/src/objects/lookup.cc
+@@ -1443,9 +1443,6 @@ template <bool is_element>
+ LookupIterator::State LookupIterator::LookupInRegularHolder(
+     Tagged<Map> const map, Tagged<JSReceiver> const holder) {
+   DisallowGarbageCollection no_gc;
+-  if (interceptor_state_ == InterceptorState::kProcessNonMasking) {
+-    return NOT_FOUND;
+-  }
+   DCHECK(!IsWasmObject(holder));
+   if (is_element && IsElement(holder)) {
+     Tagged<JSObject> js_object = Cast<JSObject>(holder);
+diff --git a/test/cctest/test-api-interceptors.cc b/test/cctest/test-api-interceptors.cc
+index 5b57bb40e92cc534629ce9605adbc62d7b53825d..cfacd8a24a7f1b099d4c1bed0bd864ebae1c2212 100644
+--- a/test/cctest/test-api-interceptors.cc
++++ b/test/cctest/test-api-interceptors.cc
+@@ -7075,6 +7075,68 @@ THREADED_TEST(NonMaskingIndexedInterceptorOwnProperty) {
+ 
+ namespace {
+ 
++struct DefiningGetterData {
++  int calls = 0;
++  v8::PropertyAttribute attributes = v8::None;
++};
++
++v8::Intercepted DefiningNamedGetter(
++    Local<Name> name, const v8::PropertyCallbackInfo<Value>& info) {
++  auto* data = GetWrappedObject<DefiningGetterData>(info.Data());
++  if (data->calls > 0) {
++    data->calls--;
++    auto context = info.GetIsolate()->GetCurrentContext();
++    info.Holder()
++        ->DefineOwnProperty(context, name, v8_num(1), data->attributes)
++        .FromJust();
++  }
++  return v8::Intercepted::kNo;
++}
++
++}  // namespace
++
++THREADED_TEST(NonMaskingInterceptorGetterDefinesProperty) {
++  LocalContext context;
++  auto isolate = context.isolate();
++  v8::HandleScope handle_scope(isolate);
++
++  DefiningGetterData data;
++  auto templ = v8::ObjectTemplate::New(isolate);
++  v8::NamedPropertyHandlerConfiguration conf(DefiningNamedGetter);
++  conf.flags = v8::PropertyHandlerFlags::kNonMasking;
++  conf.data = BuildWrappedObject<DefiningGetterData>(isolate, &data);
++  templ->SetHandler(conf);
++  auto obj = templ->NewInstance(context.local()).ToLocalChecked();
++  context->Global()->Set(context.local(), v8_str("obj"), obj).FromJust();
++
++  data.calls = 1;
++  data.attributes = v8::None;
++  CHECK(v8_run_bool("Object.hasOwn(obj, 'p');"));
++  CHECK_EQ(data.calls, 0);
++  ExpectInt32("obj.p", 1);
++
++  i::FlagScope<bool> allow_natives_syntax(&i::v8_flags.allow_natives_syntax,
++                                          true);
++  data.calls = 1;
++  data.attributes = v8::None;
++  CompileRun("%CreateDataProperty(obj, 'q', 2);");
++  CHECK_EQ(data.calls, 0);
++  ExpectInt32("Object.keys(obj).length", 2);
++  ExpectInt32("obj.q", 2);
++
++  data.calls = 1;
++  data.attributes = v8::DontDelete;
++  v8::TryCatch try_catch(isolate);
++  CHECK(CompileRun(context.local(), "%CreateDataProperty(obj, 'r', 2);")
++            .IsEmpty());
++  CHECK(try_catch.HasCaught());
++  CHECK_EQ(data.calls, 0);
++  ExpectInt32("Object.keys(obj).length", 3);
++  ExpectInt32("obj.r", 1);
++}
++
++namespace {
++
+ v8::Intercepted ConcatNamedPropertyGetter(
+     Local<Name> name, const v8::PropertyCallbackInfo<v8::Value>& info) {
+   info.GetReturnValue().Set(

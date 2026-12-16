@@ -105,3 +105,4 @@ cherry-pick-9684da72c67b.patch
 cherry-pick-a9dc0a6e19c4.patch
 cherry-pick-cce5cf7476ef.patch
 cherry-pick-8950f08906c7.patch
+d3d11_don_t_pass_initial_data_when_creating_staging_textures.patch
