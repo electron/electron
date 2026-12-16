@@ -73,7 +73,10 @@ describe('ServiceWorkerMain module', () => {
     expect(id).toBeTypeOf('string');
   }
 
-  async function loadWorkerScript(scriptUrl?: string) {
+  // Not async: callers fire and forget, and loadURL()'s own promise is already
+  // marked handled. An async wrapper would return a fresh, unhandled promise
+  // that rejects when afterEach destroys wc mid-load.
+  function loadWorkerScript(scriptUrl?: string) {
     const scriptParams = scriptUrl ? `?scriptUrl=${scriptUrl}` : '';
     return wc.loadURL(`${baseUrl}/index.html${scriptParams}`);
   }
