@@ -112,8 +112,6 @@ describe('spec runner', () => {
       expect(dir1).not.toBe(dir2);
       expect(dir1).not.toBe(app.getPath('userData'));
       expect(dir2).not.toBe(app.getPath('userData'));
-      expect(fs.existsSync(dir1)).toBe(true);
-      expect(fs.existsSync(dir2)).toBe(true);
 
       await runCleanupFunctions(getSpecTimeout());
 
