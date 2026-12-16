@@ -67,10 +67,10 @@ index 3b4a5543d40b822a0d4291549a2a20b94f3281aa..497fe0c15e5efec5c8d1808121873e68
    return _headless_info.get();
  }
 diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-index 555b907b32139b74f05356163d9a2fa49741344c..6095e2fa53494ca9f036fe1bfefc473fd913f0b2 100644
+index e9a179f84306e5c66bcf51b046155e3bae48c5f6..d2c45f6a6a452e442ac94e5c461e44505fd1fcf2 100644
 --- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
 +++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
-@@ -632,7 +632,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+@@ -633,7 +633,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
    is_translucent_window_ = params->is_translucent;
    pending_restoration_data_ = params->state_restoration_data.Clone();
  
@@ -80,7 +80,7 @@ index 555b907b32139b74f05356163d9a2fa49741344c..6095e2fa53494ca9f036fe1bfefc473f
    }
  
 diff --git a/components/remote_cocoa/common/native_widget_ns_window.mojom b/components/remote_cocoa/common/native_widget_ns_window.mojom
-index a222d5eba70b3fe43fa6bc4e38ab689779d8bbcf..02123df2d574a31d534fd550a08051a0532b7e75 100644
+index 55a611854ad7fe43978b019eebc4a15ac6c03491..4243c00b5452c7dfae45d01d68b17313f9b04cec 100644
 --- a/components/remote_cocoa/common/native_widget_ns_window.mojom
 +++ b/components/remote_cocoa/common/native_widget_ns_window.mojom
 @@ -98,6 +98,9 @@ struct NativeWidgetNSWindowInitParams {
@@ -106,10 +106,10 @@ index be83c9634176224a98eb1d93a84766722a106c13..321d66a4b85c0f8657edd98890bcdd0e
    bool is_visible_on_all_workspaces_ = false;
    gfx::Rect window_bounds_before_fullscreen_;
 diff --git a/ui/views/cocoa/native_widget_mac_ns_window_host.mm b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
-index f4821bb7fdad9eb01809890932d1c013e7ec85d1..85278778cd845adc42fd4053dacf71a59f266211 100644
+index abaca15f260b5c6b7f9d1788ab9a6af0556ee0f0..8d635956bf28b961b6e690cd0c924ca36c524feb 100644
 --- a/ui/views/cocoa/native_widget_mac_ns_window_host.mm
 +++ b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
-@@ -490,6 +490,7 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
+@@ -492,6 +492,7 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
    if (!is_tooltip) {
      tooltip_manager_ = std::make_unique<TooltipManagerMac>(GetNSWindowMojo());
    }
@@ -117,7 +117,7 @@ index f4821bb7fdad9eb01809890932d1c013e7ec85d1..85278778cd845adc42fd4053dacf71a5
  
    if (params.workspace.length()) {
      if (std::optional<std::vector<uint8_t>> restoration_data =
-@@ -507,6 +508,7 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
+@@ -509,6 +510,7 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
      window_params->modal_type = widget->widget_delegate()->GetModalType();
      window_params->is_translucent =
          params.opacity == Widget::InitParams::WindowOpacity::kTranslucent;
@@ -125,7 +125,7 @@ index f4821bb7fdad9eb01809890932d1c013e7ec85d1..85278778cd845adc42fd4053dacf71a5
      window_params->is_tooltip = is_tooltip;
  
      // macOS likes to put shadows on most things. However, frameless windows
-@@ -730,10 +732,11 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
+@@ -732,10 +734,11 @@ void HandleAccelerator(const ui::Accelerator& accelerator,
    // case it will never become visible but we want its compositor to produce
    // frames for screenshooting and screencasting.
    UpdateCompositorProperties();
@@ -141,10 +141,10 @@ index f4821bb7fdad9eb01809890932d1c013e7ec85d1..85278778cd845adc42fd4053dacf71a5
  
    // Register the CGWindowID (used to identify this window for video capture)
 diff --git a/ui/views/widget/widget.cc b/ui/views/widget/widget.cc
-index 74dab68cc5a3958693f835b8e67e4bc6b0a25600..e669214aef84b40870bc6b2344251161f682ca5a 100644
+index e25843c7a44fe5a5813d0fc9e3de35bf5a0e9607..045319a90feaf0148a6c7ba09fe3ae710e0de0cd 100644
 --- a/ui/views/widget/widget.cc
 +++ b/ui/views/widget/widget.cc
-@@ -298,6 +298,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
+@@ -300,6 +300,18 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
    }
  }
  
@@ -163,7 +163,7 @@ index 74dab68cc5a3958693f835b8e67e4bc6b0a25600..e669214aef84b40870bc6b2344251161
  void Widget::InitParams::SetParent(Widget* parent_widget) {
    SetParent(parent_widget->GetNativeView());
  }
-@@ -572,6 +584,7 @@ void Widget::Init(InitParams params) {
+@@ -574,6 +586,7 @@ void Widget::Init(InitParams params) {
  
    params.child |= (params.type == InitParams::TYPE_CONTROL);
    is_top_level_ = !params.child;
@@ -172,7 +172,7 @@ index 74dab68cc5a3958693f835b8e67e4bc6b0a25600..e669214aef84b40870bc6b2344251161
  
    if (params.opacity == views::Widget::InitParams::WindowOpacity::kInferred &&
 diff --git a/ui/views/widget/widget.h b/ui/views/widget/widget.h
-index c598c944cdc72dd08c37552c70280d92fb699421..81790b14db51dc8ea7cc32318e971be8be9558c5 100644
+index 0b9c6f6422c538affe6d79b3163e0dc122a638d8..0ce21aa7baf54ecc05b79ceef66362ba96a1d378 100644
 --- a/ui/views/widget/widget.h
 +++ b/ui/views/widget/widget.h
 @@ -328,6 +328,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
@@ -197,7 +197,7 @@ index c598c944cdc72dd08c37552c70280d92fb699421..81790b14db51dc8ea7cc32318e971be8
      // If set, the window size will follow the content preferred size.
      bool autosize = false;
  
-@@ -1320,6 +1328,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
+@@ -1321,6 +1329,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
    // with it. TYPE_CONTROL and TYPE_TOOLTIP is not considered top level.
    bool is_top_level() const { return is_top_level_; }
  
@@ -209,7 +209,7 @@ index c598c944cdc72dd08c37552c70280d92fb699421..81790b14db51dc8ea7cc32318e971be8
    // True if the window size will follow the content preferred size.
    bool is_autosized() const { return is_autosized_; }
  
-@@ -1861,6 +1874,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
+@@ -1862,6 +1875,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
    // If true, the mouse is currently down.
    bool is_mouse_button_pressed_ = false;
  

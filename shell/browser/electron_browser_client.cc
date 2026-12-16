@@ -249,7 +249,6 @@
 #include "components/pdf/browser/pdf_url_loader_request_interceptor.h"
 #include "components/pdf/common/constants.h"  // nogncheck
 #include "components/pdf/common/pdf_util.h"   // nogncheck
-#include "pdf/pdf_features.h"
 #include "shell/browser/electron_pdf_document_helper_client.h"
 #include "ui/webui/resources/cr_components/help_bubble/help_bubble.mojom.h"  // nogncheck
 #endif
@@ -2086,7 +2085,7 @@ bool ElectronBrowserClient::ShouldEnableStrictSiteIsolation() {
 
 bool ElectronBrowserClient::ShouldEnableSubframeZoom() {
 #if BUILDFLAG(ENABLE_PDF_VIEWER)
-  return chrome_pdf::features::IsOopifPdfEnabled();
+  return true;
 #else
   return false;
 #endif
@@ -2096,8 +2095,7 @@ bool ElectronBrowserClient::ShouldEnableSubframeZoom() {
 std::optional<network::CrossOriginEmbedderPolicy>
 ElectronBrowserClient::MaybeOverrideLocalURLCrossOriginEmbedderPolicy(
     content::NavigationHandle* navigation_handle) {
-  if (!chrome_pdf::features::IsOopifPdfEnabled() ||
-      !navigation_handle->IsPdf()) {
+  if (!navigation_handle->IsPdf()) {
     return std::nullopt;
   }
 

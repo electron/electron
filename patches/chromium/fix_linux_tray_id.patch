@@ -13,10 +13,10 @@ https://github.com/electron/electron/pull/48675#issuecomment-3452781711
 for more info.
 
 diff --git a/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc b/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
-index 1a0ae82b628a5a3cdb84b2f127df5c1086b81ab4..70047bb158a5b214234a8c991a64f3dec90b0a36 100644
+index 320e58a66657e96d1193205085da6d223e1d0588..f3eba4b5cfef753372e91411558f69448ac7cd73 100644
 --- a/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
 +++ b/chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc
-@@ -141,8 +141,9 @@ int NextServiceId() {
+@@ -144,8 +144,9 @@ int NextServiceId() {
    return ++status_icon_count;
  }
  
@@ -28,7 +28,7 @@ index 1a0ae82b628a5a3cdb84b2f127df5c1086b81ab4..70047bb158a5b214234a8c991a64f3de
  }
  
  using DbusImage = std::tuple</*width=*/int32_t,
-@@ -256,12 +257,14 @@ scoped_refptr<dbus::Bus> GetBusForNewStatusIcon() {
+@@ -259,12 +260,14 @@ scoped_refptr<dbus::Bus> GetBusForNewStatusIcon() {
  StatusIconLinuxDbus::StatusIconLinuxDbus()
      : StatusIconLinuxDbus(GetBusForNewStatusIcon()) {}
  
@@ -45,7 +45,7 @@ index 1a0ae82b628a5a3cdb84b2f127df5c1086b81ab4..70047bb158a5b214234a8c991a64f3de
    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
    if (bus_) {
      CheckStatusNotifierWatcherHasOwner();
-@@ -499,7 +502,8 @@ void StatusIconLinuxDbus::OnHostRegisteredResponse(
+@@ -504,7 +507,8 @@ void StatusIconLinuxDbus::OnHostRegisteredResponse(
    SetProperty<"s">(kPropertyAttentionIconName, "", false);
    SetProperty<"s">(kPropertyAttentionMovieName, "", false);
    SetProperty<"s">(kPropertyCategory, kPropertyValueCategory, false);
